@@ -23,8 +23,7 @@ const CALL_PAYLOAD_SQL: &str = "WITH device AS MATERIALIZED (
  WHERE i.id=$1::uuid AND i.status='pending' AND i.expires_at>clock_timestamp()
    AND (NOT c.is_private AND NOT c.is_dm AND NOT u.is_guest OR EXISTS(
        SELECT 1 FROM channel_user WHERE user_id=u.id AND channel_id=c.id))
-   AND NOT EXISTS(SELECT 1 FROM user_channel_notification_settings WHERE user_id=u.id AND channel_id=c.id AND notification_level='mute')
-           AND NOT EXISTS(SELECT 1 FROM user_event_settings WHERE user_id=u.id AND dnd_until>now())
+   AND NOT EXISTS(SELECT 1 FROM user_event_settings WHERE user_id=u.id AND dnd_until>now())
    AND (NOT $4::bool OR NOT EXISTS(
        SELECT 1 FROM call_rooms r WHERE r.channel_id=c.id AND r.mode='sfu'))";
 

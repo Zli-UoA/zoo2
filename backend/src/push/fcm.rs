@@ -502,8 +502,9 @@ mod tests {
             matchers::{body_json, header, method, path},
         };
         let server = MockServer::start().await;
-        let body =
-            json!({"message":{"token":"test-device-token","data":{"binding":"test-binding"}}});
+        let mut body = json!({"message":{"token":"test-device-token","data":{"binding":"test-binding"},"android":{"ttl":"300s"}}});
+        set_deadline(&mut body, (13, None));
+        assert_eq!(body["message"]["android"]["ttl"], "13s");
         let client = super::super::push_client().unwrap();
         for (status, response, expected) in [
             (200, json!({"name":"projects/test/messages/1"}), Some(false)),

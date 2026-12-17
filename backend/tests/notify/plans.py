@@ -31,6 +31,11 @@ def sql(file, start):
     return source[pos:end]
 
 
+def state(name):
+    source = (ROOT.parent/"infra/db/schema.sql").read_text()
+    return source.split("FUNCTION notify_private."+name+"(",1)[1].split("$$")[1].replace("public.","").replace("notify_private.","").strip()
+
+
 def cases(i,digest):
     owner = f"'owner{i}'"
     auth = sql("push.rs", "SELECT json_build_object('expires',CASE")
@@ -56,22 +61,24 @@ def cases(i,digest):
         rows = [{"id": f"new{i}-{n}", "kind":"event", "recipient":str(n+1)} for n in range(p)]
         yield f"insert_{p}", sql("push/worker.rs","INSERT INTO notify_jobs(id,job)"), "'"+json.dumps(rows)+"'", 2*p
     yield "invalidate", "SELECT invalidate($1,$2,NULLIF($3,'')::timestamp)::text", f"'invalid{i}','mine','2099-01-01'", 1
-    yield "delivery", sql("push/worker.rs","SELECT json_build_object('data',payload").replace("notify_private.",""), owner+",'mine'", 2
-    yield "android", sql("push/worker.rs","SELECT json_build_object('data',payload").replace("notify_private.",""), f"'android{i}','mine'", 2
+    yield "delivery", state("target"), owner+",'mine'", 2
+    yield "android", state("target"), f"'android{i}','mine'", 2
     yield "invalidate_web", "SELECT invalidate($1,$2,NULLIF($3,'')::timestamp)::text", f"'web{i}','mine',''", 1
-    yield "lag_ready", sql("push/worker.rs","SELECT json_build_object('lag'"), "", 1
-    yield "lag", sql("push/worker.rs","SELECT json_build_object('lag'"), "", 1
-    for key, start, args in [
-        ("status", "SELECT json_build_object('status'", owner),
-        ("start", "UPDATE notify_jobs j SET outcome='started'", owner+f",'mine','{digest}'"),
-        ("expired", "UPDATE notify_jobs j SET outcome='started'", owner+f",'stale','{digest}'"),
-        ("skip", "UPDATE notify_jobs SET outcome='skipped'", owner+",'mine'"),
-        ("finish", "UPDATE notify_jobs SET outcome=$3", owner+",'mine','ok'"),
-        ("cleanup", "DELETE FROM notify_jobs WHERE id", owner+",'mine'"),
-        ("empty", "WITH candidate AS MATERIALIZED", "'mine'"),
-        ("claim", "WITH candidate AS MATERIALIZED", "'mine'"),
+    yield "lag_ready", state("lag_seconds"), "", 1
+    yield "lag", state("lag_seconds"), "", 1
+    yield "status", sql("push/worker.rs","SELECT json_build_object('status'"), owner, 1
+    for key, name, args in [
+        ("start", "begin_send", owner+f",'mine','{digest}'"),
+        ("expired", "begin_send", owner+f",'stale','{digest}'"),
+        ("prepare_failed","prepare_failed",owner+",'mine'"),
+        ("skip", "skip", owner+",'mine'"),
+        ("finish", "finish", owner+",'mine','ok'"),
+        ("cleanup", "cleanup", owner+",'mine'"),
+        ("empty", "claim", "'mine'"),
+        ("claim", "claim", "'mine'"),
+        ("claim_call", "claim_call", "'mine'"),
     ]:
-        yield key, sql("push/worker.rs", start).replace("notify_private.",""), args, 8 if key=="claim" else 2 if key in ("start","expired") else 1
+        yield key, state(name), args, 8 if key.startswith("claim") else 2 if key in ("start","expired") else 1
 
 
 def inspect(node, counts, limit):
@@ -81,7 +88,7 @@ def inspect(node, counts, limit):
     name = node.get("Relation Name")
     if name and node["Node Type"] != "ModifyTable":
         counts[name] = counts.get(name,0)+work
-        assert counts[name] <= (2 if name=="users" else limit if name in ("notify_jobs","push_subscriptions","apns_subscriptions") else 1), counts
+        assert counts[name] <= (2 if name=="users" else limit if name in ("notify_jobs","push_subscriptions","apns_subscriptions","user_event_settings") else 1), counts
     assert work <= limit and node["Node Type"] != "Recursive Union" and node.get("Sort Space Type") != "Disk", node
     for child in node.get("Plans",[]):
         inspect(child, counts, limit)
@@ -120,7 +127,7 @@ def run(total, mode, workers, barrier, i):
             barrier.wait(60)
             # Repeated rollback of the preceding case leaves dead index entries.
             # Keep every sample including the first, but isolate distinct workloads.
-            if key in ("invalidate","delivery","android","invalidate_web","lag_ready","lag","status","start","expired","skip","finish","cleanup","empty","claim"):
+            if key in ("invalidate","delivery","android","invalidate_web","lag_ready","lag","status","start","expired","prepare_failed","skip","finish","cleanup","empty","claim","claim_call"):
                 if i==1:
                     request("VACUUM (INDEX_CLEANUP ON) notify_jobs")
                 barrier.wait(60)
@@ -131,6 +138,11 @@ def run(total, mode, workers, barrier, i):
             samples = []
             for attempt in range(30):
                 request("BEGIN")
+                if key in ("cleanup","finish"):
+                    status = "cleanup" if key=="cleanup" else "started"
+                    request(f"UPDATE notify_jobs SET outcome='{status}' WHERE id='owner{i}'")
+                if key=="claim_call":
+                    request(f"INSERT INTO notify_jobs(id,job) VALUES ('call{i}',jsonb_build_object('kind','start'))")
                 if key in ("claim","lag_ready"):
                     request(f"INSERT INTO notify_jobs(id,job) VALUES ('pending{i}','{{}}')")
                 t = time.perf_counter()
@@ -145,9 +157,9 @@ def run(total, mode, workers, barrier, i):
                 if key in ("delivery","android"):
                     assert root["Actual Rows"] == 1, key
                 if key.endswith(("_1","_2")) and not key.startswith("insert"):
-                    assert root["Actual Rows"] == int(key.endswith("_1")), key
-                if key in ("claim","empty","expired","start","absent","end_call"):
-                    assert root["Actual Rows"] == int(key in ("claim","start")), key
+                    assert root["Actual Rows"] == int(key.endswith("_1") or key in ("invite_2","voip_2")), key
+                if key in ("claim","claim_call","empty","expired","start","absent","end_call"):
+                    assert root["Actual Rows"] == int(key in ("claim","claim_call","start")), key
                 samples.append([plan["Planning Time"],plan["Execution Time"],elapsed,
                                 root["Shared Hit Blocks"]+root["Shared Read Blocks"]])
                 if not attempt:
@@ -174,8 +186,9 @@ def main():
         try:
             fixture = (HERE/"fixture.sql").read_text().replace(":total",str(total))
             analyze = "".join(f"ANALYZE {line.split()[2].split('(')[0]};" for line in fixture.splitlines() if line.startswith("CREATE TABLE"))
-            view = (ROOT/"sql/notify-delivery.sql").read_text()
-            revoke = (ROOT/"sql/notify-grants.sql").read_text().split("-- Only the exact")[1]
+            schema = (ROOT.parent/"infra/db/schema.sql").read_text()
+            view = schema[schema.index("CREATE OR REPLACE VIEW notify_private.delivery"):schema.index("-- Owner-only relations")]
+            revoke = schema.split("-- Only the exact device generation")[1]
             revoke = revoke[revoke.index("CREATE OR REPLACE FUNCTION"):revoke.index("REVOKE ALL ON FUNCTION")]
             definitions = (view+revoke).replace("public.",SCHEMA+".").replace("notify_private.",SCHEMA+".")
             execute(f"SET search_path={SCHEMA};"+fixture+analyze+definitions)

@@ -12,14 +12,25 @@ Android プレビューの添付候補は対象投稿の A 件を調べ先頭 1 
 
 ## 切り替え
 
-1. 追加のみのマイグレーションを適用する。API の DB ロールは notify_jobs に INSERT と SELECT が必要。専用の非所有者 LOGIN ロール zoo_notify_worker を他の権限を継承しない構成で用意し、所有者が [権限 SQL](../backend/sql/notify-grants.sql) を適用する。DB への接続権限は別途必要。public と notify_private に信頼しないロールの CREATE 権限を与えない。psql -X -f backend/sql/notify-grants.sql を使い、同梱のビューも更新する。ワーカーは Core の実表や購読表を直接読めない。notify_private.delivery は有効なリースと端末世代に対応する配送データを返し、失効関数は送信開始済みの世代だけを処理する。
+1. 追加のみのマイグレーションを適用する。API の DB ロールは notify_jobs に INSERT と SELECT が必要。専用の非所有者 LOGIN ロール zoo_notify_worker を他の権限を継承しない構成で用意し、所有者が [権限 SQL](../backend/sql/notify-grants.sql) を適用する。DB への接続権限は別途必要。public と notify_private に信頼しないロールの CREATE 権限を与えない。ビューと関数は schema.sql と Atlas のマイグレーションで管理する。ロール作成後の psql -X -1 -f backend/sql/notify-grants.sql は権限設定だけを行う。旧試作版があれば停止してから権限を切り替える。ワーカーは Core の実表、購読表、ジョブ表、配送ビューを直接読み書きできない。取得・認可・送信開始・結果確定・回収は所有者の関数だけで行う。失効関数は送信開始済みの世代だけを処理する。
 2. zoo2-infra の Git 管理で同じイメージの /home/nonroot/zoo_notify_worker を先に起動する。専用 DATABASE_URL は LISTEN 可能な直接接続を使う。レプリカ当たり DB_MAX_POOL_SIZE と常設 1 接続を確保する。公開 API の .env、S3 や OIDC の秘密情報は渡さない。
-3. 既存の資格情報を有効な配送先ごとにワーカーに渡す。Web Push は VAPID_PUBLIC_KEY、VAPID_PRIVATE_KEY、VAPID_SUBJECT。Android は zoo2-fcm の FCM_SERVICE_ACCOUNT_JSON。APNs は zoo2-apns の APPLE_TEAM_ID と環境ごとの APNS_SANDBOX_KEY_ID、APNS_SANDBOX_PRIVATE_KEY または APNS_PRODUCTION_KEY_ID、APNS_PRODUCTION_PRIVATE_KEY。各組の未設定はその配送を無効化し、不完全な鍵は起動時に拒否する。新規の秘密鍵は不要。全方式が無効なら取得前に起動を拒否する。一部の方式が無効でも既存の該当登録が残ると準備に失敗し、リースごとに再試行する。稼働中の全レプリカに同じ有効方式を設定する。
-4. 内部監視用の NOTIFY_WORKER_HOST（既定 0.0.0.0）、NOTIFY_WORKER_PORT（8084）で /healthz と /metrics を確認する。ループの停止は 503、DB 再試行中は 200。zoo_notify_ready_lag_seconds は各スクレイプ時点で処理可能な最古の未処理ジョブの期限超過秒数。空なら 0、DB 取得失敗時は NaN。処理中のリースと削除待ちは除く。success_total、failure_total、invalid_tokens_total は端末への送信成功、失敗、失効応答の件数。失効は失敗にも含む。
+3. 既存の資格情報を有効な配送先ごとにワーカーに渡す。Web Push は VAPID_PUBLIC_KEY、VAPID_PRIVATE_KEY、VAPID_SUBJECT。Android は zoo2-fcm の FCM_SERVICE_ACCOUNT_JSON。APNs は zoo2-apns の APPLE_TEAM_ID と環境ごとの APNS_SANDBOX_KEY_ID、APNS_SANDBOX_PRIVATE_KEY または APNS_PRODUCTION_KEY_ID、APNS_PRODUCTION_PRIVATE_KEY。各組の未設定はその配送を無効化し、不完全な鍵は起動時に拒否する。新規の秘密鍵は不要。全方式が無効なら取得前に起動を拒否する。一部方式が無効だと対応する既存登録で準備に失敗する。稼働中の全レプリカに同じ有効方式を設定する。
+4. 内部監視用の NOTIFY_WORKER_HOST（既定 0.0.0.0）、NOTIFY_WORKER_PORT（8084）で /healthz と /metrics を確認する。ループの停止は 503、DB 再試行中は 200。zoo_notify_ready_lag_seconds は各スクレイプ時点で処理可能な最古の未処理ジョブの期限超過秒数。空なら 0、DB 取得失敗時は NaN。処理中のリースと削除待ちは除く。success_total、failure_total、invalid_tokens_total は端末への送信成功、失敗、失効応答の件数。失効と送信準備失敗は失敗にも含む。zoo_notify_prepare_failure_total は準備失敗の延べ回数。増加時は鍵と有効方式の一致を確認する。
 5. API に ZOO_NOTIFY_MODE=dedicated と有効な方式の公開設定だけを渡す。VAPID_PUBLIC_KEY、FCM_PROJECT_ID、APNS_SANDBOX_ENABLED=true、APNS_PRODUCTION_ENABLED=true をワーカーと一致させる。未設定の方式は登録を受け付けない。API から配信用の秘密鍵を外す。ZOO_DELIVERY_MODE とは独立で、ZOO_NOTIFY_MODE の未設定、空、embedded は従来のプロセス内配送。不正値は起動エラー。戻す場合は鍵と embedded を API に戻してから、残ったジョブを処理したワーカーを止める。
 
 移行中は embedded と API の鍵読み込み、切替フラグを残す。全サービスの移行完了後、旧版の稼働がなく、
 未処理ジョブを解消し、切り戻し期間も終了した時点で、移行専用の経路と設定を別変更で撤去する（item 130）。
+
+### 専用 DB の認証情報
+
+導入時は環境ごとに zoo2-infra の PR で Secret `zoo2-notify-worker-db` を追加する。
+`DATABASE_URL` キーはワーカーに必須。未設定・空なら起動を拒否し、API の接続情報は読み込まない。
+専用ロールのパスワードは環境ごとにランダムに生成し、同じ Secret の `username` と `password`
+を CNPG の管理ロール zoo_notify_worker の passwordSecret に対応付ける構成を想定している。
+接続 URL には同じパスワードを URL エンコードして含める。値をログやコマンド引数に出さず、
+zoo2-infra の sops（age）で暗号化した *.sops.yaml だけをコミットする。
+更新時も同じ PR で両キーを同期し、Flux 反映後にワーカーの再起動と接続、滞留を確認する。
+この PR では Secret、実ロール、クラスタを変更しない。
 
 ## 配送の保証
 
@@ -28,10 +39,12 @@ notify_jobs に書き、NOTIFY する。投入失敗は Core の変更もロー�
 停止してもジョブは残る。通知一覧と Electric の認可は Core が引き続き扱う。
 送信準備後に一つの SQL でリース、登録世代、閲覧権限、削除、設定、配送内容の一致を確認して
 送信開始を記録する。明示メンションと不在着信はミュートの例外で、通常のチャンネル投稿には all が必要。
-Web と FCM の着信には DB 上の残存秒数を使う。通話終了はミュートや DND 変更後でも、
-閲覧権限と登録を確認して別端末の着信を閉じる。
+通常通知と不在着信は通知作成から 5 分で失効する。Web Push と FCM は残存秒数、APNs は絶対期限を使う。
+専用モードでは投入時と送信直前の両方で通常通知と着信の DND を確認し、一覧への保存は維持する。
+着信はチャンネルのミュート対象外で、Web と FCM は招待の残存秒数を使う。通話終了はミュートや DND 変更後でも、
+閲覧権限と登録を確認して別端末の着信を閉じる。終了と識別できない鍵なしの旧 Web 購読は除く。
 
-LISTEN の取りこぼしとリース切れを拾うため、空のときは最長 2 秒で再確認する。再接続の試行時間は別に最大 2 秒。1 プロセスで最大 8 件を並行処理する。30 秒のリース中に所有者が送信開始を記録し、失効した所有者は送れない。記録後は再送せず、同一イベントと同一招待の開始・終了それぞれを 1 日重複排除する。送信準備の失敗や停止で未着手の端末は、リース期限後に再取得する。APNs テストは端末の世代を照合し、API が 250 ms ごとに結果を確認して最大 15 秒で応答する。タイムアウト後に届く場合もある。SIGTERM と Ctrl+C で新規取得を止め、処理中のジョブを最大 45 秒待つ。
+LISTEN の取りこぼしとリース切れを拾うため、空のときは最長 2 秒で再確認する。再接続の試行時間は別に最大 2 秒。1 プロセスで最大 8 件を並行処理し、6 件以上が稼働中なら着信だけを取得する。30 秒のリース中に所有者が送信開始を記録し、失効した所有者は送れない。記録後は再送せず、同一イベントと同一招待の開始・終了それぞれを 1 日重複排除する。送信準備の失敗は 5 秒後に再試行し、3 回失敗で error を確定する。停止時の未着手端末はリース期限後に再取得する。APNs テストは端末の世代を照合し、API が 250 ms ごとに結果を確認して最大 15 秒で応答する。タイムアウト後に届く場合もある。SIGTERM と Ctrl+C で新規取得を止め、処理中のジョブを最大 45 秒待つ。
 
 ## 隔離 DB での検証
 
@@ -46,10 +59,12 @@ backend/sql/test-notify-budget.sql は psql の -v total=300000 と -v total=100
 別途、処理済みの全行が削除期限を過ぎた分布で、未処理が 1 件と 0 件の両方を確認した。
 両規模とも滞留の検索は部分索引の Index Only Scan で 1 行または 0 行、各 1 loop。
 処理済み行がすべて未来のケースでは通常の ready_at 索引も選ばれる。
+期限を過ぎた通常・削除待ちを半数ずつ混ぜた 30 万／100 万件では着信専用の部分索引を使用し、
+着信 1 行と空 0 行で各 1 loop。CI の backend e2e (core) では専用の空 DB で権限・競合・認可を検査する。
 
 ### 追加計測の上限
 
-投入 1 回の P 件に対して JSON 展開は P 件、登録 D 行に対し競合確認は D 件、各行の索引更新は最大 3 本。
+投入 1 回の P 件に対して JSON 展開は P 件、登録 D 行に対し競合確認は D 件、各行の索引更新は最大 4 本。
 状態照会・送信開始・テスト完了・掃除・購読世代確認と削除は主キー各 1 行。
 同時に取得中の W 接続に対して先頭から最大 W 行を検査する（別の長時間ロックを除く）。
 権限確認は users が受信者と送信者の合計 2 行、他表は各 1 行。
@@ -71,7 +86,7 @@ ZOO_NOTIFY_MODE=dedicated cargo test -p backend --lib push::worker::budget::enqu
 python3 tests/notify/report.py > ../docs/notify-worker-results.md
 ```
 
-- plans.py は本体の SQL リテラルと、Toasty のモデル・登録照合条件に対応する SELECT と DELETE を使う。
+- plans.py は schema.sql の関数本体、本体の SQL リテラルと、Toasty のモデル・登録照合条件に対応する SELECT と DELETE を使う。
   参照表の検索キーと型を再現した別スキーマを作り、履歴の大半を同じ受信者に集中させる。
   対象あり（末尾 1）、ミュート（末尾 2）、存在しない通知、終了前の招待、失効したリースも検査する。
   SQL の初回計画と全標本は規模・計画・同時数別の JSON に保存する。NOTIFY は実行計画を持たず、API 計測に含める。
@@ -96,3 +111,11 @@ python3 tests/notify/report.py > ../docs/notify-worker-results.md
 外部事業者が受理した後に応答が失われた場合と区別できないため、自動再送をしない。
 複数並列なら開始済みの各端末で起こりうる。事業者側の冪等性保証なしに重複と欠落の両方は防げない。
 最終 SQL のスナップショット後に確定した権限変更は配信を取り消せない。外部通信中は DB ロックを保持しない。
+
+### 状態遷移と着信枠の探索上限（設計）
+
+通常取得と着信専用取得はそれぞれ (ready_at,id) の全体索引と未処理着信の部分索引を使う。
+処理済み履歴 Q 件、同時にロックされる候補 W 件に対し O(log Q + W)、更新は 1 行。
+認可・開始・完了・回収は主キー 1 件から既存の配送照合と同じ上限。投入時の DND は
+P 人の各 user_id につき設定 1 行以内、O(P log N)。新しい集計、ソート、再帰はない。
+準備失敗は主キーの 1 行だけを条件付き更新し、最大 3 回。履歴の集計を使わない。

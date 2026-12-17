@@ -523,13 +523,21 @@ pub(crate) async fn queued_request(
         .header("apns-topic", "works.zli.zoo")
         .header("apns-push-type", "alert")
         .header("apns-priority", "10")
-        .header("apns-collapse-id", id)
-        .header(
-            "apns-expiration",
-            (SystemTime::now().duration_since(UNIX_EPOCH)?.as_secs() + 300).to_string(),
-        );
+        .header("apns-collapse-id", id);
+    let request = alert_expiration(request, data)?;
     Ok((request, body))
 }
+fn alert_expiration(
+    request: reqwest::RequestBuilder,
+    data: &Value,
+) -> anyhow::Result<reqwest::RequestBuilder> {
+    let deadline = match data["expires"].as_f64() {
+        Some(deadline) => deadline as u64,
+        None => SystemTime::now().duration_since(UNIX_EPOCH)?.as_secs() + 300,
+    };
+    Ok(request.header("apns-expiration", deadline.to_string()))
+}
+
 pub(crate) async fn send_queued(
     request: reqwest::RequestBuilder,
     body: Value,
@@ -559,6 +567,17 @@ impl ApnsConfig {
         let now = SystemTime::now()
             .duration_since(UNIX_EPOCH)
             .map_err(anyhow::Error::from)?;
+        let expiry = match event {
+            PushEvent::Channel(n) => {
+                n.created_at
+                    .to_zoned(jiff::tz::TimeZone::UTC)
+                    .map_err(anyhow::Error::from)?
+                    .timestamp()
+                    .as_second()
+                    + 300
+            }
+            PushEvent::Test(_) => now.as_secs() as i64 + 300,
+        };
         let request = client
             .post(url)
             .version(reqwest::Version::HTTP_2)
@@ -566,9 +585,13 @@ impl ApnsConfig {
             .header("apns-topic", "works.zli.zoo")
             .header("apns-push-type", "alert")
             .header("apns-priority", "10")
-            .header("apns-expiration", (now.as_secs() + 300).to_string())
+            .header("apns-expiration", expiry.to_string())
             .header("apns-collapse-id", event.id());
-        send_if_allowed(request, authorized_payload(db, sub, event)).await
+        send_if_allowed(request, async {
+            let body = authorized_payload(db, sub, event).await?;
+            Ok(body.filter(|_| expiry > jiff::Timestamp::now().as_second()))
+        })
+        .await
     }
 }
 
@@ -627,6 +650,24 @@ fn invalidation_time(body: &Value) -> anyhow::Result<jiff::civil::DateTime> {
 
 #[cfg(test)]
 mod tests {
+    #[tokio::test]
+    async fn queued_alert_keeps_absolute_deadline() -> anyhow::Result<()> {
+        use wiremock::{Mock, MockServer, ResponseTemplate, matchers::header};
+        let server = MockServer::start().await;
+        Mock::given(header("apns-expiration", "1950000017"))
+            .respond_with(ResponseTemplate::new(200))
+            .expect(1)
+            .mount(&server)
+            .await;
+        let request = reqwest::Client::builder()
+            .no_proxy()
+            .build()?
+            .post(server.uri());
+        let request = super::alert_expiration(request, &json!({"expires":1950000017.9}))?;
+        assert!(super::send_queued(request, json!({})).await?.is_none());
+        Ok(())
+    }
+
     use super::*;
 
     async fn can_deliver(

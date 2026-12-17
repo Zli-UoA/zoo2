@@ -126,13 +126,17 @@ const INSERT:&str="INSERT INTO notify_jobs(id,job)
      encode(sha256(convert_to(jsonb_build_array(p.endpoint,p.p256dh,p.auth_secret,extract(epoch FROM p.created_at))::text,'UTF8')),'hex') AS generation
    FROM push_subscriptions p
    WHERE p.user_id=j->>'recipient' AND j->>'kind'<>'test'
+     AND (j->>'kind'<>'end' OR p.endpoint LIKE 'fcm:%' OR (p.p256dh IS NOT NULL AND p.auth_secret IS NOT NULL))
    UNION ALL
    SELECT a.id,a.environment,encode(sha256(convert_to(jsonb_build_array(a.revocation_hash,extract(epoch FROM a.created_at))::text,'UTF8')),'hex')
    FROM apns_subscriptions a
    WHERE a.user_id=j->>'recipient' AND j->>'kind'<>'end'
      AND (j->>'kind'<>'test' OR a.id=j->>'device')
      AND (a.id=encode(sha256(('voip:'||a.environment||':'||a.device_token)::bytea),'hex'))=(j->>'kind'='start')
- ) d ON CONFLICT DO NOTHING";
+ ) d
+ WHERE j->>'kind' NOT IN ('event','start') OR NOT EXISTS (
+   SELECT 1 FROM user_event_settings WHERE user_id=j->>'recipient' AND dnd_until>statement_timestamp()
+ ) ON CONFLICT DO NOTHING";
 
 async fn insert(tx: &mut toasty::Transaction<'_>, rows: Vec<Value>) -> anyhow::Result<()> {
     toasty::sql::statement(INSERT)
@@ -188,6 +192,7 @@ pub(crate) async fn wait_test(db: &mut toasty::Db, id: String) -> Result<(), App
     .map_err(|_| AppError::ServiceUnavailable("テスト通知がタイムアウトしました".into()))?
 }
 
+static PREPARE_FAILED: AtomicU64 = AtomicU64::new(0);
 static SUCCESS: AtomicU64 = AtomicU64::new(0);
 static FAILED: AtomicU64 = AtomicU64::new(0);
 static REVOKED: AtomicU64 = AtomicU64::new(0);
@@ -197,8 +202,7 @@ pub(crate) fn record(accepted: bool, invalid: bool) {
     }
     if accepted { &SUCCESS } else { &FAILED }.fetch_add(1, Relaxed);
 }
-const LAG:&str="SELECT json_build_object('lag',COALESCE((SELECT floor(extract(epoch FROM now()-ready_at))
-    FROM notify_jobs WHERE outcome IS NULL AND ready_at<=now() ORDER BY ready_at,id LIMIT 1),0))::text";
+const LAG: &str = "SELECT * FROM notify_private.lag_seconds()";
 pub async fn metrics(mut db: toasty::Db) -> String {
     let lag = async {
         let mut tx = db.transaction().await?;
@@ -211,28 +215,26 @@ pub async fn metrics(mut db: toasty::Db) -> String {
     .await
     .unwrap_or(f64::NAN);
     format!(
-        "{}\nzoo_notify_ready_lag_seconds {}\nzoo_notify_success_total {}\nzoo_notify_failure_total {}\nzoo_notify_invalid_tokens_total {}\n",
+        "{}\nzoo_notify_ready_lag_seconds {}\nzoo_notify_success_total {}\nzoo_notify_failure_total {}\nzoo_notify_invalid_tokens_total {}\nzoo_notify_prepare_failure_total {}\n",
         crate::metrics::render_prometheus(),
         lag,
         SUCCESS.load(Relaxed),
         FAILED.load(Relaxed),
-        REVOKED.load(Relaxed)
+        REVOKED.load(Relaxed),
+        PREPARE_FAILED.load(Relaxed)
     )
 }
 
-const CLAIM: &str = "WITH candidate AS MATERIALIZED (
-    SELECT id,ready_at FROM notify_jobs WHERE ready_at<=now()
-    ORDER BY ready_at,id LIMIT 1 FOR UPDATE SKIP LOCKED
-) UPDATE notify_jobs j SET lease=$1,ready_at=now()+interval '30 seconds'
-FROM candidate c WHERE j.id=c.id RETURNING json_build_object('id',j.id,'job',j.job,
-    'cleanup',j.outcome IS NOT NULL,'lag',floor(extract(epoch FROM now()-c.ready_at)))::text";
+const CLAIM: &str = "SELECT * FROM notify_private.claim($1)";
+const CLAIM_CALL: &str = "SELECT * FROM notify_private.claim_call($1)";
 async fn claim(
+    query: &str,
     db: &mut toasty::Db,
     lease: &str,
     stop: &watch::Receiver<bool>,
 ) -> anyhow::Result<Option<Value>> {
     let mut tx = db.transaction().await?;
-    let row = apps::query(&mut tx, CLAIM, &[lease]).await?.pop();
+    let row = apps::query(&mut tx, query, &[lease]).await?.pop();
     if *stop.borrow() {
         return Ok(None);
     }
@@ -241,15 +243,8 @@ async fn claim(
 }
 
 /// Read from the owner view only. The digest also covers edited content and registration keys.
-const TARGET: &str = "SELECT json_build_object('data',payload,
-    'digest',encode(sha256(convert_to(payload::text,'UTF8')),'hex'))::text
-    FROM notify_private.delivery WHERE id=$1 AND lease=$2";
-const START: &str = "UPDATE notify_jobs j SET outcome='started',ready_at=now()+interval '1 day'
-    FROM notify_private.delivery d WHERE j.id=$1 AND j.lease=$2 AND j.outcome IS NULL
-      AND j.ready_at>clock_timestamp() AND d.id=j.id AND d.lease=j.lease
-      AND encode(sha256(convert_to(d.payload::text,'UTF8')),'hex')=$3
-    RETURNING json_build_object('remaining',CASE WHEN j.job->>'kind'='start'
-        THEN (d.payload->>'expires')::numeric-extract(epoch FROM clock_timestamp()) END)::text";
+const TARGET: &str = "SELECT * FROM notify_private.target($1,$2)";
+const START: &str = "SELECT * FROM notify_private.begin_send($1,$2,$3)";
 
 async fn begin_send(
     db: &mut toasty::Db,
@@ -442,7 +437,7 @@ impl Prepared {
         remaining: u32,
     ) -> anyhow::Result<Option<String>> {
         let ttl = match text(job, "kind") {
-            "start" => remaining,
+            "start" | "event" => remaining,
             "end" => 60,
             _ => 300,
         };
@@ -485,7 +480,7 @@ impl Prepared {
 async fn process(mut db: toasty::Db, row: Value, lease: String) -> anyhow::Result<()> {
     let id = text(&row, "id");
     if row["cleanup"] == true {
-        toasty::sql::statement("DELETE FROM notify_jobs WHERE id=$1 AND lease=$2")
+        toasty::sql::query("SELECT notify_private.cleanup($1,$2)::text")
             .bind(id)
             .bind(lease)
             .exec(&mut db)
@@ -499,12 +494,33 @@ async fn process(mut db: toasty::Db, row: Value, lease: String) -> anyhow::Resul
     };
     let client = super::push_client()?;
     let prepared = match target.as_ref() {
-        Some(t) => prepare(&client, job, &t["data"]).await?,
+        Some(t) => match prepare(&client, job, &t["data"]).await {
+            Ok(prepared) => prepared,
+            Err(_) => {
+                PREPARE_FAILED.fetch_add(1, Relaxed);
+                record(false, false);
+                let attempt = job["failures"].as_u64().unwrap_or(0) + 1;
+                tracing::warn!(
+                    provider = text(job, "provider"),
+                    attempt,
+                    "Push preparation failed"
+                );
+                toasty::sql::query("SELECT notify_private.prepare_failed($1,$2)::text")
+                    .bind(id)
+                    .bind(lease)
+                    .exec(&mut db)
+                    .await?;
+                return Ok(());
+            }
+        },
         None => None,
     };
     let Some(prepared) = prepared else {
-        toasty::sql::statement("UPDATE notify_jobs SET outcome='skipped',ready_at=now()+interval '1 day' WHERE id=$1 AND lease=$2 AND outcome IS NULL")
-          .bind(id).bind(lease).exec(&mut db).await?;
+        toasty::sql::query("SELECT notify_private.skip($1,$2)::text")
+            .bind(id)
+            .bind(lease)
+            .exec(&mut db)
+            .await?;
         return Ok(());
     };
     let target = target.unwrap();
@@ -512,7 +528,12 @@ async fn process(mut db: toasty::Db, row: Value, lease: String) -> anyhow::Resul
     let Some(deadline) = begin_send(&mut db, id, &lease, text(&target, "digest")).await? else {
         return Ok(());
     };
-    let ttl = super::remaining(&deadline, timer, super::CALL_INVITE_TTL_SECONDS);
+    let cap = if job["kind"] == "start" {
+        super::CALL_INVITE_TTL_SECONDS
+    } else {
+        300
+    };
+    let ttl = super::remaining(&deadline, timer, cap);
     let result = prepared.send(&client, job, &target["data"], ttl).await;
     if let Ok(Some(invalid)) = &result {
         toasty::sql::query(
@@ -529,7 +550,7 @@ async fn process(mut db: toasty::Db, row: Value, lease: String) -> anyhow::Resul
     } else {
         "error"
     };
-    toasty::sql::statement("UPDATE notify_jobs SET outcome=$3 WHERE id=$1 AND lease=$2")
+    toasty::sql::query("SELECT notify_private.finish($1,$2,$3)::text")
         .bind(id)
         .bind(lease)
         .bind(status)
@@ -542,6 +563,11 @@ async fn listen(url: &str) -> anyhow::Result<crate::db::PgNotificationListener> 
     let listener = crate::db::connect_raw_listener(url).await?;
     listener.client.batch_execute("LISTEN zoo_notify").await?;
     Ok(listener)
+}
+
+// Keep two of the eight slots available even while normal requests are blocked.
+fn claim_query(active: usize) -> &'static str {
+    if active >= 6 { CLAIM_CALL } else { CLAIM }
 }
 
 pub async fn worker_until(mut db: toasty::Db, url: String, mut stop: watch::Receiver<bool>) {
@@ -559,7 +585,9 @@ pub async fn worker_until(mut db: toasty::Db, url: String, mut stop: watch::Rece
         }
         let lease = uuid::Uuid::new_v4().to_string();
         let guard = stop.clone();
-        let next = tokio::select! {_=stop.changed()=>break,r=claim(&mut db,&lease,&guard)=>r};
+        let query = claim_query(active.len());
+        let next =
+            tokio::select! {_=stop.changed()=>break,r=claim(query, &mut db,&lease,&guard)=>r};
         match next {
             Ok(Some(row)) => {
                 let db = db.clone();
@@ -576,6 +604,7 @@ pub async fn worker_until(mut db: toasty::Db, url: String, mut stop: watch::Rece
         tokio::select! {
             _=stop.changed()=>break,
             _=sleep(poll)=>{},
+            _=active.join_next(), if !active.is_empty()=>{},
             closed=async{
                 if let Some(l)=listener.as_mut(){l.notifications.recv().await.is_none()}else{std::future::pending().await}
             }=>if closed{listener=None;sleep(poll).await;}
@@ -611,7 +640,10 @@ mod tests {
                 .is_some()
         );
         let (stop, rx) = watch::channel(false);
-        let (a, b) = tokio::try_join!(claim(&mut db, "old", &rx), claim(&mut peer, "old", &rx))?;
+        let (a, b) = tokio::try_join!(
+            claim(CLAIM, &mut db, "old", &rx),
+            claim(CLAIM, &mut peer, "old", &rx)
+        )?;
         assert_ne!(a.is_some(), b.is_some());
         let stale = a.or(b).unwrap();
         assert_eq!(stale["id"], id);
@@ -619,7 +651,7 @@ mod tests {
             .bind(&id)
             .exec(&mut admin)
             .await?;
-        let current = claim(&mut db, "new", &rx).await?.unwrap();
+        let current = claim(CLAIM, &mut db, "new", &rx).await?.unwrap();
         process(db.clone(), stale, "old".into()).await?;
         process(db.clone(), current, "new".into()).await?;
         let mut tx = admin.transaction().await?;
@@ -630,12 +662,12 @@ mod tests {
             .exec(&mut admin)
             .await?;
         stop.send_replace(true);
-        assert!(claim(&mut db, "stopped", &rx).await?.is_none());
+        assert!(claim(CLAIM, &mut db, "stopped", &rx).await?.is_none());
         stop.send_replace(false);
-        let cleanup = claim(&mut db, "cleanup", &rx).await?.unwrap();
+        let cleanup = claim(CLAIM, &mut db, "cleanup", &rx).await?.unwrap();
         assert_eq!(cleanup["cleanup"], true);
         process(db.clone(), cleanup, "cleanup".into()).await?;
-        assert!(claim(&mut db, "last", &rx).await?.is_none());
+        assert!(claim(CLAIM, &mut db, "last", &rx).await?.is_none());
         Ok(())
     }
 }

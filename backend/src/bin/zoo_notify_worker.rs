@@ -31,7 +31,11 @@ fn probes(worker: AbortHandle) -> Router {
 }
 
 async fn run() -> anyhow::Result<()> {
-    let url = backend::config::database_url_from_env();
+    // Do not fall back to the Core connection or load API credentials from .env.
+    let url = std::env::var("DATABASE_URL")
+        .ok()
+        .filter(|v| !v.trim().is_empty())
+        .ok_or_else(|| anyhow::anyhow!("worker DATABASE_URL is required"))?;
     backend::push::worker::validate_worker()?;
     let host = std::env::var("NOTIFY_WORKER_HOST").unwrap_or_else(|_| "0.0.0.0".into());
     let port = std::env::var("NOTIFY_WORKER_PORT")

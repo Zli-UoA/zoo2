@@ -627,7 +627,8 @@ impl Source<'_> {
         ]);
         let rows=apps::query(tx,"
             SELECT json_build_object('expires',CASE WHEN $6='start' THEN floor(extract(epoch FROM i.expires_at)) END,
-                'remaining',CASE WHEN $6='start' THEN extract(epoch FROM i.expires_at-clock_timestamp()) END)::text
+                'remaining',CASE WHEN $6='start' THEN extract(epoch FROM i.expires_at-clock_timestamp())
+                    WHEN $6='event' THEN extract(epoch FROM n.created_at)+300-extract(epoch FROM clock_timestamp()) END)::text
             FROM users u JOIN channels c ON c.id=$2
             JOIN push_subscriptions p ON p.id=$7 AND p.user_id=u.id AND p.endpoint=$8
               AND p.created_at=$9::text::timestamp AND p.p256dh IS NOT DISTINCT FROM NULLIF($10,'')
@@ -635,22 +636,22 @@ impl Source<'_> {
             LEFT JOIN user_channel_notification_settings s ON s.user_id=u.id AND s.channel_id=c.id
             LEFT JOIN call_invites i ON i.id=(CASE WHEN $6<>'event' THEN $4 END)::uuid
                 AND i.invitee_id=u.id AND i.channel_id=c.id AND i.inviter_id=$3
+            LEFT JOIN notification_events n ON $6='event' AND n.id=$4 AND n.user_id=$1 AND n.channel_id=$2
+            LEFT JOIN messages m ON m.id=n.message_id AND m.channel_id=n.channel_id AND m.deleted_at IS NULL
             WHERE u.id=$1 AND NOT u.is_deactivated AND c.deleted_at IS NULL
             AND (NOT c.is_private AND NOT c.is_dm AND NOT u.is_guest OR EXISTS(
                 SELECT 1 FROM channel_user WHERE user_id=u.id AND channel_id=c.id))
             AND ($6='end' OR NOT EXISTS(SELECT 1 FROM user_event_settings WHERE user_id=u.id AND dnd_until>now()))
-            AND CASE WHEN $6='event' THEN EXISTS (
-                SELECT 1 FROM notification_events n
-                LEFT JOIN messages m ON m.id=n.message_id AND m.channel_id=n.channel_id AND m.deleted_at IS NULL
-                WHERE n.id=$4 AND n.user_id=$1 AND n.channel_id=$2 AND NOT n.message_deleted
+            AND CASE WHEN $6='event' THEN (n.created_at+interval '5 minutes'>clock_timestamp() AT TIME ZONE 'UTC'
+                  AND NOT n.message_deleted
                   AND n.actor_id=$3 AND n.message_id IS NOT DISTINCT FROM NULLIF($5,'')
                   AND CASE WHEN n.notification_type IN ('mention','missed_call') THEN true
                            WHEN n.notification_type='channel_message' THEN s.notification_level='all'
                            ELSE coalesce(s.notification_level,'mentions')<>'mute' END
                   AND (m.id IS NOT NULL OR n.notification_type='missed_call'))
             WHEN $6='end' THEN i.status<>'pending'
-            ELSE c.archive_at IS NULL AND i.status='pending' AND i.expires_at>clock_timestamp()
-                AND coalesce(s.notification_level,'mentions')<>'mute' END", &params).await?;
+                AND (p.endpoint LIKE 'fcm:%' OR (p.p256dh IS NOT NULL AND p.auth_secret IS NOT NULL))
+            ELSE c.archive_at IS NULL AND i.status='pending' AND i.expires_at>clock_timestamp() END", &params).await?;
         Ok(rows.into_iter().next())
     }
 }

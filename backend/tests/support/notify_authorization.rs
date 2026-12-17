@@ -29,6 +29,28 @@ async fn final_check_uses_current_core_state() -> anyhow::Result<()> {
         invitee_id: id.clone(),
     };
     let event = json!({"kind":"event","id":id,"recipient":id});
+    toasty::sql::statement("INSERT INTO user_event_settings(user_id,dnd_until) VALUES($1,now()+interval '1 hour') ON CONFLICT(user_id) DO UPDATE SET dnd_until=EXCLUDED.dnd_until").bind(&id).exec(&mut tx).await?;
+    insert(
+        &mut tx,
+        vec![
+            event.clone(),
+            json!({"kind":"start","id":id,"recipient":id}),
+        ],
+    )
+    .await?;
+    assert!(
+        apps::query(
+            &mut tx,
+            "SELECT job::text FROM notify_jobs WHERE job->>'recipient'=$1",
+            &[&id]
+        )
+        .await?
+        .is_empty()
+    );
+    toasty::sql::statement("UPDATE user_event_settings SET dnd_until=NULL WHERE user_id=$1")
+        .bind(&id)
+        .exec(&mut tx)
+        .await?;
     insert(&mut tx, vec![event.clone(), event]).await?;
     let rows=apps::query(&mut tx,"UPDATE notify_jobs SET lease='test',ready_at=now()+interval '30 seconds'
         WHERE job->>'recipient'=$1 RETURNING json_build_object('key',id,'device',job->>'device')::text",&[&id]).await?;
@@ -54,19 +76,39 @@ async fn final_check_uses_current_core_state() -> anyhow::Result<()> {
     for (sql, event, call) in [
         ("SELECT $1::text", true, true),
         (
+            "UPDATE user_event_settings SET dnd_until=now()+interval '1 hour' WHERE user_id=$1",
+            false,
+            false,
+        ),
+        (
+            "UPDATE user_event_settings SET dnd_until=NULL WHERE user_id=$1",
+            true,
+            true,
+        ),
+        (
+            "UPDATE notification_events SET created_at=now()-interval '301 seconds' WHERE id=$1",
+            false,
+            true,
+        ),
+        (
+            "UPDATE notification_events SET created_at=now()-interval '280 seconds' WHERE id=$1",
+            true,
+            true,
+        ),
+        (
             "UPDATE user_channel_notification_settings SET notification_level='mute' WHERE user_id=$1",
             false,
-            false,
+            true,
         ),
         (
             "UPDATE notification_events SET notification_type='mention' WHERE id=$1",
             true,
-            false,
+            true,
         ),
         (
             "UPDATE notification_events SET notification_type='channel_message' WHERE id=$1",
             false,
-            false,
+            true,
         ),
         (
             "UPDATE user_channel_notification_settings SET notification_level='all' WHERE user_id=$1",
@@ -145,7 +187,7 @@ async fn final_check_uses_current_core_state() -> anyhow::Result<()> {
         Source::Call(&i, true)
             .allowed_in(&mut tx, &sub)
             .await?
-            .is_some()
+            .is_none()
     );
     toasty::sql::statement("SET LOCAL ROLE zoo_notify_worker")
         .exec(&mut tx)
@@ -157,12 +199,12 @@ async fn final_check_uses_current_core_state() -> anyhow::Result<()> {
             .await?
             .is_empty()
     );
-    assert_eq!(
-        apps::query(&mut tx, START, &[key, "test", fresh])
-            .await?
-            .len(),
-        1
-    );
+    let started = apps::one(&mut tx, START, &[key, "test", fresh]).await?;
+    assert!((1..=20).contains(&crate::push::remaining(
+        &started,
+        std::time::Instant::now(),
+        300
+    )));
     assert!(
         apps::query(&mut tx, START, &[key, "test", fresh])
             .await?
@@ -172,6 +214,7 @@ async fn final_check_uses_current_core_state() -> anyhow::Result<()> {
         apps::query(&mut tx, TARGET, &[other, "test"]).await?.len(),
         1
     );
+    toasty::sql::statement("RESET ROLE").exec(&mut tx).await?;
     // Simulate a crash after marking only the first device and expiry of the other lease.
     for (job, age) in [(key, "100"), (other, "11")] {
         toasty::sql::statement(
@@ -192,17 +235,43 @@ async fn final_check_uses_current_core_state() -> anyhow::Result<()> {
     assert_eq!(recovered["cleanup"], false);
     assert_eq!(apps::one(&mut tx, super::LAG, &[]).await?["lag"], 0);
     toasty::sql::statement("RESET ROLE").exec(&mut tx).await?;
+    toasty::sql::statement(
+        "UPDATE push_subscriptions SET p256dh='key',auth_secret='auth' WHERE id=$1",
+    )
+    .bind(&id)
+    .exec(&mut tx)
+    .await?;
+    let current = PushSubscription::get_by_id(&mut tx, id.as_str()).await?;
+    toasty::sql::statement(
+        "UPDATE user_event_settings SET dnd_until=now()+interval '1 hour' WHERE user_id=$1",
+    )
+    .bind(&id)
+    .exec(&mut tx)
+    .await?;
+    assert!(
+        Source::Call(&i, true)
+            .allowed_in(&mut tx, &current)
+            .await?
+            .is_some()
+    );
     for kind in ["start", "end"] {
         insert(&mut tx, vec![json!({"kind":kind,"id":id,"recipient":id})]).await?;
     }
     toasty::sql::statement("SET LOCAL ROLE zoo_notify_worker")
         .exec(&mut tx)
         .await?;
-    for _ in 0..4 {
+    {
         let job = apps::one(&mut tx, super::CLAIM, &["calls"]).await?;
         let target = apps::query(&mut tx, TARGET, &[job["id"].as_str().unwrap(), "calls"]).await?;
-        assert_eq!(!target.is_empty(), job["job"]["kind"] == "end");
+        assert_eq!(job["job"]["kind"], "end");
+        assert_eq!(job["job"]["device"], id);
+        assert!(!target.is_empty());
     }
+    assert!(
+        apps::query(&mut tx, super::CLAIM, &["none"])
+            .await?
+            .is_empty()
+    );
     Ok(())
 }
 
@@ -220,11 +289,11 @@ async fn queued_web_send_uses_remaining_lifetime() -> anyhow::Result<()> {
     Mock::given(method("POST"))
         .and(header("TTL", "3"))
         .respond_with(ResponseTemplate::new(410))
-        .expect(1)
+        .expect(2)
         .mount(&server)
         .await;
     let client = reqwest::Client::builder().no_proxy().build()?;
-    for ttl in [0, 3] {
+    for (kind, ttl) in [("start", 0), ("start", 3), ("event", 0), ("event", 3)] {
         let config = PushConfig::parse(
             TEST_PUBLIC.into(),
             TEST_PRIVATE.into(),
@@ -238,7 +307,7 @@ async fn queued_web_send_uses_remaining_lifetime() -> anyhow::Result<()> {
             None,
             &crate::push::Delivery::NORMAL,
         )?)
-        .send(&client, &json!({"kind":"start"}), &json!({}), ttl)
+        .send(&client, &json!({"kind":kind}), &json!({}), ttl)
         .await;
         if ttl == 0 {
             assert!(result.is_err());
@@ -247,4 +316,30 @@ async fn queued_web_send_uses_remaining_lifetime() -> anyhow::Result<()> {
         }
     }
     Ok(())
+}
+
+#[tokio::test]
+async fn stalled_requests_leave_two_incoming_slots() {
+    use wiremock::{Mock, MockServer, ResponseTemplate, matchers::method};
+    let server = MockServer::start().await;
+    Mock::given(method("POST"))
+        .respond_with(ResponseTemplate::new(201).set_delay(std::time::Duration::from_secs(10)))
+        .mount(&server)
+        .await;
+    let mut requests = tokio::task::JoinSet::new();
+    let client = reqwest::Client::builder().no_proxy().build().unwrap();
+    for _ in 0..6 {
+        assert_eq!(super::claim_query(requests.len()), super::CLAIM);
+        requests.spawn(client.post(server.uri()).send());
+    }
+    tokio::time::timeout(std::time::Duration::from_secs(3), async {
+        while server.received_requests().await.unwrap().len() < 6 {
+            tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+        }
+    })
+    .await
+    .unwrap();
+    assert_eq!(super::claim_query(requests.len()), super::CLAIM_CALL);
+    assert_eq!(super::claim_query(requests.len() + 1), super::CLAIM_CALL);
+    requests.shutdown().await;
 }

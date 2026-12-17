@@ -28,19 +28,33 @@ BEGIN
      OR has_any_column_privilege('user_channel_notification_settings','UPDATE,INSERT,SELECT')
      OR has_any_column_privilege('messages','UPDATE,INSERT,SELECT')
      OR has_any_column_privilege('users','SELECT')
-     OR has_any_column_privilege('notify_jobs','INSERT')
+     OR has_any_column_privilege('notify_jobs','INSERT,SELECT,UPDATE')
+     OR has_table_privilege('notify_jobs','DELETE')
+     OR has_table_privilege('notify_private.delivery','SELECT')
      OR has_column_privilege('notify_jobs','job','UPDATE')
      OR has_any_column_privilege('user_identities','SELECT')
      OR has_any_column_privilege('push_subscriptions','SELECT') OR has_table_privilege('push_subscriptions','DELETE')
      OR has_any_column_privilege('apns_subscriptions','SELECT,INSERT,UPDATE') OR has_table_privilege('apns_subscriptions','DELETE') THEN
     RAISE EXCEPTION 'unexpected notify worker privileges';
   END IF;
-  IF NOT EXISTS (SELECT FROM notify_private.delivery WHERE id='probe' AND payload->>'token'='dummy')
-     OR EXISTS (SELECT FROM notify_private.delivery WHERE payload->>'message_id'='other' OR payload->>'content'='unrelated') THEN
-    RAISE EXCEPTION 'wrong delivery scope';
+  BEGIN
+    UPDATE notify_jobs SET outcome='started',lease='mine' WHERE id='probe';
+    RAISE EXCEPTION 'forged send';
+  EXCEPTION WHEN insufficient_privilege THEN NULL;
+  END;
+  PERFORM notify_private.invalidate('probe','mine',timestamp '2099-01-01');
+  PERFORM notify_private.finish('probe','mine','started');
+  PERFORM notify_private.cleanup('probe','mine');
+  IF NOT EXISTS (SELECT FROM notify_private.target('probe','mine') t WHERE t::jsonb->'data'->>'token'='dummy')
+     OR EXISTS (SELECT FROM notify_private.target('other','mine'))
+     OR EXISTS (SELECT FROM notify_private.begin_send('probe','mine','wrong')) THEN
+    RAISE EXCEPTION 'wrong delivery scope or invalid transition';
   END IF;
-  UPDATE notify_jobs SET outcome='started' WHERE id='probe';
-  IF EXISTS (SELECT FROM notify_private.delivery WHERE id='probe') THEN
+  IF NOT EXISTS (SELECT FROM notify_private.begin_send('probe','mine',
+      (SELECT t::jsonb->>'digest' FROM notify_private.target('probe','mine') t))) THEN
+    RAISE EXCEPTION 'not started';
+  END IF;
+  IF EXISTS (SELECT FROM notify_private.target('probe','mine')) THEN
     RAISE EXCEPTION 'started job still readable';
   END IF;
   PERFORM notify_private.invalidate('probe','stale',timestamp '2099-01-01');
@@ -56,4 +70,39 @@ DO $$ BEGIN
  IF EXISTS(SELECT FROM apns_subscriptions WHERE id='probe')
     OR NOT EXISTS(SELECT FROM apns_revocations WHERE id='probe') THEN RAISE EXCEPTION 'invalidation failed'; END IF;
 END $$;
+-- Failed preparation must release the lease, fence stale retries and terminate.
+INSERT INTO notify_jobs(id,job,lease,ready_at) VALUES ('bad','{}','first',now()+interval '30 seconds');
+SET LOCAL ROLE zoo_notify_worker;
+SELECT notify_private.prepare_failed('bad','first');
+SELECT notify_private.prepare_failed('bad','first');
+RESET ROLE;
+DO $$ BEGIN
+ IF NOT EXISTS(SELECT FROM notify_jobs WHERE id='bad' AND lease IS NULL AND outcome IS NULL
+   AND job->>'failures'='1' AND ready_at=now()+interval '5 seconds') THEN RAISE EXCEPTION 'first failure'; END IF;
+END $$;
+UPDATE notify_jobs SET lease='second' WHERE id='bad';
+SET LOCAL ROLE zoo_notify_worker;
+SELECT notify_private.prepare_failed('bad','second');
+RESET ROLE;
+UPDATE notify_jobs SET lease='third' WHERE id='bad';
+SET LOCAL ROLE zoo_notify_worker;
+SELECT notify_private.prepare_failed('bad','third');
+SELECT notify_private.finish('bad','third','ok');
+RESET ROLE;
+DO $$ BEGIN
+ IF NOT EXISTS(SELECT FROM notify_jobs WHERE id='bad' AND lease IS NULL AND outcome='error'
+   AND job->>'failures'='3' AND ready_at=now()+interval '1 day') THEN RAISE EXCEPTION 'retry limit'; END IF;
+END $$;
+-- A full regular queue (including expired cleanup) cannot occupy the reserved slots.
+INSERT INTO notify_jobs(id,job,ready_at,outcome)
+ SELECT n::text,'{}',now()-interval '1 minute',CASE WHEN n%2=0 THEN 'ok' END FROM generate_series(1,240) n;
+INSERT INTO notify_jobs(id,job) VALUES ('incoming','{"kind":"start"}');
+SET LOCAL ROLE zoo_notify_worker;
+DO $$ BEGIN
+ IF (SELECT r::jsonb->>'id' FROM notify_private.claim_call('urgent') r) IS DISTINCT FROM 'incoming'
+    OR EXISTS(SELECT FROM notify_private.claim_call('second')) THEN
+    RAISE EXCEPTION 'reserved claim';
+ END IF;
+END $$;
+RESET ROLE;
 ROLLBACK;
