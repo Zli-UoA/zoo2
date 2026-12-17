@@ -6193,3 +6193,570 @@ async fn unreadable_app_api_requests_are_json_bad_requests() -> anyhow::Result<(
     );
     Ok(())
 }
+
+#[tokio::test]
+async fn zap_separates_preview_publication_and_version_consent() -> anyhow::Result<()> {
+    let mut config = Config::from_env();
+    config.dev_auth_enabled = true;
+    config.web_origin = Some("https://web.example.org:8443".into());
+    // Eight contenders, a lock holder and an observer, even with DB_MAX_POOL_SIZE=1.
+    let db = backend::db::init_db_with_pool(&config.database_url, 10).await?;
+    let state = AppState::new(db, config);
+    let app = create_router(state.clone());
+    let owner = Uuid::new_v4().to_string();
+    let reader = Uuid::new_v4().to_string();
+    let admin = backend::auth::DEFAULT_DEV_USER_ID;
+    for actor in [owner.as_str(), reader.as_str(), admin] {
+        let (status, _) = req(&app, "POST", "/api/users", actor, json!({
+            "id":actor,"user_name":format!("zap_{}",Uuid::new_v4().simple()),"display_name":"ZAP tester"
+        })).await;
+        assert!(status.is_success() || actor == admin);
+    }
+
+    let (status, created) = req(
+        &app,
+        "POST",
+        "/api/apps",
+        &owner,
+        json!({
+            "name": "ZAP checklist test",
+            "manifest": {"scopes":["ui:write"],"events":[],"transport":"websocket"}
+        }),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{created}");
+    let id = created["id"].as_str().unwrap();
+    let public = format!("/api/zap/{id}");
+    use base64::{Engine, engine::general_purpose::STANDARD};
+    use sha2::{Digest, Sha256};
+    // File content remains base64 through registration, detail lookup and launch, even with NUL.
+    let html = "<!doctype html><link rel=stylesheet href=theme.css><h1>ZAP\0</h1>";
+    let css = "h1 { color: green }";
+    let file_hash = |bytes: &[u8]| {
+        Sha256::digest(bytes)
+            .iter()
+            .map(|byte| format!("{byte:02x}"))
+            .collect::<String>()
+    };
+    let index = format!(
+        "index.html\n{}\ntheme.css\n{}\n",
+        file_hash(html.as_bytes()),
+        file_hash(css.as_bytes())
+    );
+    let definition = json!({
+        "label":"1.0.0",
+        "definition": {
+            "manifest": {"api":2,"entry":"index.html","sha256":file_hash(index.as_bytes()),"bytes":html.len()+css.len()},
+            "files": {"index.html": STANDARD.encode(html), "theme.css": STANDARD.encode(css)}
+        }
+    });
+    let mut invalid_label = definition.clone();
+    invalid_label["label"] = json!("a\0b");
+    let (status, _) = req(
+        &app,
+        "POST",
+        &format!("{public}/versions"),
+        &owner,
+        invalid_label,
+    )
+    .await;
+    assert_eq!(status, StatusCode::BAD_REQUEST);
+    let (status, first) = req(
+        &app,
+        "POST",
+        &format!("{public}/versions"),
+        &owner,
+        definition.clone(),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{first}");
+    let first = first["id"].as_str().unwrap();
+    let version = format!("{public}/versions/{first}");
+    for (path, actor, body, expected) in [
+        (
+            format!("{version}/preview"),
+            owner.as_str(),
+            Value::Null,
+            StatusCode::OK,
+        ),
+        (
+            format!("{version}/preview"),
+            reader.as_str(),
+            Value::Null,
+            StatusCode::FORBIDDEN,
+        ),
+        (
+            format!("{public}/run"),
+            reader.as_str(),
+            json!({"version":first}),
+            StatusCode::NOT_FOUND,
+        ),
+        (
+            format!("{version}/submit"),
+            owner.as_str(),
+            Value::Null,
+            StatusCode::OK,
+        ),
+        (
+            format!("{version}/approve"),
+            owner.as_str(),
+            Value::Null,
+            StatusCode::FORBIDDEN,
+        ),
+        (
+            format!("{version}/approve"),
+            admin,
+            Value::Null,
+            StatusCode::OK,
+        ),
+        (
+            format!("{version}/publish"),
+            admin,
+            Value::Null,
+            StatusCode::CONFLICT,
+        ),
+        (
+            format!("/api/apps/{id}/actions/submit"),
+            owner.as_str(),
+            Value::Null,
+            StatusCode::OK,
+        ),
+        (
+            format!("/api/apps/{id}/actions/install"),
+            admin,
+            json!({"revision":1}),
+            StatusCode::OK,
+        ),
+        (
+            format!("{version}/publish"),
+            admin,
+            Value::Null,
+            StatusCode::OK,
+        ),
+        (
+            format!("{public}/run"),
+            reader.as_str(),
+            json!({"version":first}),
+            StatusCode::NOT_FOUND,
+        ),
+        (
+            format!("{public}/consent"),
+            reader.as_str(),
+            json!({"version":first}),
+            StatusCode::OK,
+        ),
+        (
+            format!("{public}/run"),
+            owner.as_str(),
+            json!({"version":first}),
+            StatusCode::NOT_FOUND,
+        ),
+    ] {
+        let (status, result) = req(&app, "POST", &path, actor, body).await;
+        assert_eq!(status, expected, "{path}: {result}");
+    }
+
+    let (status, result) = req(
+        &app,
+        "POST",
+        &format!("{public}/run"),
+        &reader,
+        json!({"version":first}),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{result}");
+    assert_eq!(
+        result["package"]["files"]["theme.css"],
+        STANDARD.encode(css)
+    );
+    assert_eq!(result["web_origin"], "https://web.example.org:8443");
+
+    let (_, original_versions) = req(
+        &app,
+        "GET",
+        &format!("{public}/versions"),
+        admin,
+        Value::Null,
+    )
+    .await;
+    let original_release = original_versions["items"][0]["release_id"]
+        .as_str()
+        .unwrap();
+
+    let mut updated = definition.clone();
+    updated["label"] = json!("2.0.0");
+    updated["definition"]["manifest"]["scopes"] = json!(["network"]);
+    updated["definition"]["manifest"]["origins"] = json!(["https://example.org"]);
+    for (key, value) in [
+        ("sha256", json!("wrong")),
+        ("bytes", json!(0)),
+        ("entry", json!("unknown")),
+        ("origins", json!(["http://example.org"])),
+        ("origins", json!(["https://127.0.0.1"])),
+        ("scopes", json!(["undeclared"])),
+    ] {
+        let mut invalid = updated.clone();
+        invalid["definition"]["manifest"][key] = value;
+        assert_eq!(
+            req(&app, "POST", &format!("{public}/versions"), &owner, invalid)
+                .await
+                .0,
+            StatusCode::BAD_REQUEST,
+            "invalid manifest field {key}"
+        );
+    }
+    let (_, candidate) = req(&app, "POST", &format!("{public}/versions"), &owner, updated).await;
+    let candidate = candidate["id"].as_str().unwrap();
+    let (status, preview) = req(
+        &app,
+        "POST",
+        &format!("{public}/versions/{candidate}/preview"),
+        &owner,
+        Value::Null,
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{preview}");
+    assert_eq!(preview["web_origin"], "https://web.example.org:8443");
+    assert_eq!(
+        preview["package"]["files"]["index.html"],
+        STANDARD.encode(html)
+    );
+    for (operation, actor) in [
+        ("submit", owner.as_str()),
+        ("approve", admin),
+        ("publish", admin),
+    ] {
+        let path = format!("{public}/versions/{candidate}/{operation}");
+        let (status, result) = req(&app, "POST", &path, actor, Value::Null).await;
+        assert_eq!(status, StatusCode::OK, "{path}: {result}");
+    }
+    for (version, expected) in [
+        (first, StatusCode::NOT_FOUND),
+        (candidate, StatusCode::NOT_FOUND),
+    ] {
+        let (status, _) = req(
+            &app,
+            "POST",
+            &format!("{public}/run"),
+            &reader,
+            json!({"version":version}),
+        )
+        .await;
+        assert_eq!(status, expected);
+    }
+    let network = json!({"version":candidate,"url":"https://example.net/path","method":"GET"});
+    let socket =
+        json!({"version":candidate,"url":"wss://example.net/socket","messages":[],"receive":1});
+    for (method, path, body, expected) in [
+        ("POST", "request", network.clone(), StatusCode::NOT_FOUND),
+        (
+            "POST",
+            "consent",
+            json!({"version":candidate}),
+            StatusCode::OK,
+        ),
+        (
+            "POST",
+            "run",
+            json!({"version":candidate,"check":"network"}),
+            StatusCode::OK,
+        ),
+        (
+            "POST",
+            "run",
+            json!({"version":candidate,"check":"clipboard"}),
+            StatusCode::FORBIDDEN,
+        ),
+        ("POST", "request", network.clone(), StatusCode::FORBIDDEN),
+        ("POST", "socket", socket.clone(), StatusCode::FORBIDDEN),
+        (
+            "DELETE",
+            "consent",
+            json!({"version":candidate}),
+            StatusCode::OK,
+        ),
+        ("POST", "request", network, StatusCode::NOT_FOUND),
+        ("POST", "socket", socket, StatusCode::NOT_FOUND),
+    ] {
+        let (status, result) = req(&app, method, &format!("{public}/{path}"), &reader, body).await;
+        assert_eq!(status, expected, "{method} {path}: {result}");
+    }
+    // The approved origin is checked first. A malformed body then fails before
+    // dialing the origin, proving WebP passed the same media type check as PNG.
+    let (status, result) = req(
+        &app,
+        "POST",
+        &format!("{public}/consent"),
+        &reader,
+        json!({"version":candidate}),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{result}");
+    let (status, result) = req(
+        &app,
+        "POST",
+        &format!("{public}/socket"),
+        &reader,
+        json!({
+            "version": candidate,
+            "url": "wss://example.org/socket",
+            "messages": vec!["\u{0001}".repeat(32 * 1024); 2],
+            "receive": 1
+        }),
+    )
+    .await;
+    assert_eq!(status, StatusCode::BAD_REQUEST);
+    assert_eq!(result["error"], "ZAP socket message limit exceeded");
+    let (status, result) = req(
+        &app,
+        "POST",
+        &format!("{public}/request"),
+        &reader,
+        json!({
+            "version": candidate,
+            "url": "https://example.org/upload",
+            "method": "POST",
+            "content_type": "image/webp",
+            "body": "not base64"
+        }),
+    )
+    .await;
+    assert_eq!(status, StatusCode::BAD_REQUEST);
+    assert_eq!(result["error"], "Invalid request body or size");
+    assert_eq!(
+        req(
+            &app,
+            "POST",
+            &format!("{version}/publish"),
+            admin,
+            Value::Null
+        )
+        .await
+        .0,
+        StatusCode::OK
+    );
+    assert_eq!(
+        req(
+            &app,
+            "POST",
+            &format!("{public}/run"),
+            &reader,
+            json!({"version":first})
+        )
+        .await
+        .0,
+        StatusCode::OK
+    );
+    assert_eq!(
+        req(
+            &app,
+            "POST",
+            &format!("{public}/stop"),
+            admin,
+            json!({"version_id":candidate,"release_id":original_release})
+        )
+        .await
+        .0,
+        StatusCode::CONFLICT
+    );
+    assert_eq!(
+        req(
+            &app,
+            "POST",
+            &format!("{public}/stop"),
+            admin,
+            json!({"version_id":first,"release_id":original_release}),
+        )
+        .await
+        .0,
+        StatusCode::CONFLICT
+    );
+    let settings = format!("/api/apps/{id}");
+    let (status, result) = req(
+        &app,
+        "PATCH",
+        &settings,
+        &owner,
+        json!({
+            "name":"Updated ZAP App",
+            "manifest":{"scopes":["ui:write","users:write"],"events":[],"transport":"websocket"}
+        }),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{result}");
+    for (path, actor, body) in [
+        (
+            format!("{settings}/actions/submit"),
+            owner.as_str(),
+            Value::Null,
+        ),
+        (
+            format!("{settings}/actions/install"),
+            admin,
+            json!({"revision":2}),
+        ),
+    ] {
+        let (status, result) = req(&app, "POST", &path, actor, body).await;
+        assert_eq!(status, StatusCode::OK, "{path}: {result}");
+    }
+    let (status, versions) = req(
+        &app,
+        "GET",
+        &format!("{public}/versions"),
+        admin,
+        Value::Null,
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{versions}");
+    assert!(versions["items"].as_array().unwrap().iter().any(|row| {
+        row["id"] == first && row["status"] == "approved" && row["published"] == false
+    }));
+    assert_eq!(
+        req(&app, "GET", &public, &reader, Value::Null).await.0,
+        StatusCode::NOT_FOUND
+    );
+    assert_eq!(
+        req(
+            &app,
+            "POST",
+            &format!("{version}/publish"),
+            admin,
+            Value::Null
+        )
+        .await
+        .0,
+        StatusCode::OK
+    );
+    let (status, versions) = req(
+        &app,
+        "GET",
+        &format!("{public}/versions"),
+        admin,
+        Value::Null,
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{versions}");
+    assert!(
+        versions["items"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|row| { row["id"] == first && row["published"] == true })
+    );
+    let latest_release = versions["items"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|row| row["id"] == first)
+        .unwrap()["release_id"]
+        .as_str()
+        .unwrap();
+    assert_ne!(latest_release, original_release);
+    let (status, manifest) = req(
+        &app,
+        "GET",
+        &format!("{public}/versions/{first}/manifest"),
+        admin,
+        Value::Null,
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    assert!(manifest["sha256"].is_string());
+    assert!(!manifest.as_object().unwrap().contains_key("files"));
+    assert_eq!(
+        req(
+            &app,
+            "GET",
+            &format!("{public}/versions/{first}/manifest"),
+            &reader,
+            Value::Null
+        )
+        .await
+        .0,
+        StatusCode::FORBIDDEN
+    );
+    assert_eq!(
+        req(
+            &app,
+            "POST",
+            &format!("{public}/stop"),
+            admin,
+            json!({"version_id":first,"release_id":latest_release})
+        )
+        .await
+        .0,
+        StatusCode::OK
+    );
+    assert_eq!(
+        req(&app, "GET", &public, &reader, Value::Null).await.0,
+        StatusCode::NOT_FOUND
+    );
+    let versions_path = format!("{public}/versions");
+    // Two versions were registered above. Fill all but the final slot.
+    for _ in 2..63 {
+        let (status, response) =
+            req(&app, "POST", &versions_path, &owner, definition.clone()).await;
+        assert_eq!(status, StatusCode::OK, "{response}");
+    }
+    let mut db = state.db.clone();
+    let mut hold = db.transaction().await?;
+    backend::apps::query(
+        &mut hold,
+        "SELECT '{}'::text FROM apps WHERE id=$1 FOR UPDATE",
+        &[id],
+    )
+    .await?;
+    let holder = backend_pid(&mut hold).await?;
+    let mut attempts = tokio::task::JoinSet::new();
+    for _ in 0..8 {
+        let (app, path, owner, body) = (
+            app.clone(),
+            versions_path.clone(),
+            owner.clone(),
+            definition.clone(),
+        );
+        attempts.spawn(async move { req(&app, "POST", &path, &owner, body).await });
+    }
+    let mut waiting = 0;
+    for _ in 0..100 {
+        waiting = lock_waiters(&state, &holder, "%FROM apps%FOR NO KEY UPDATE%").await?;
+        if waiting >= 2 {
+            break;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+    }
+    hold.commit().await?;
+    assert!(waiting >= 2, "registrations must contend on the App row");
+    let mut accepted = 0;
+    while let Some(attempt) = attempts.join_next().await {
+        let (status, response) = attempt?;
+        if status == StatusCode::OK {
+            accepted += 1;
+        } else {
+            assert_eq!(status, StatusCode::CONFLICT, "{response}");
+            assert!(
+                response.to_string().contains("at most 64 versions"),
+                "{response}"
+            );
+        }
+    }
+    assert_eq!(accepted, 1);
+    let (status, response) = req(
+        &app,
+        "POST",
+        &format!("/api/apps/{id}/actions/delete"),
+        &owner,
+        Value::Null,
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{response}");
+    for (method, path, body) in [
+        ("GET", versions_path.clone(), Value::Null),
+        ("POST", versions_path, definition),
+        ("POST", format!("{version}/preview"), Value::Null),
+    ] {
+        let (status, response) = req(&app, method, &path, &owner, body).await;
+        assert_eq!(status, StatusCode::NOT_FOUND, "{method} {path}: {response}");
+    }
+    Ok(())
+}

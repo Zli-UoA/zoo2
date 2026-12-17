@@ -17,7 +17,7 @@ pub(crate) mod quotes;
 pub(crate) mod remote_counts;
 mod reposts;
 mod routes;
-mod transport;
+pub(crate) mod transport;
 use crate::{
     apps::{one, query},
     error::AppError,

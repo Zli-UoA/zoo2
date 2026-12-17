@@ -25,6 +25,7 @@ const USAGE: &str = "\
   run      チャット画面を開く (省略時の既定)
   login    ブラウザでコードを承認してログインする
   logout   この端末の暗号の鍵と、保存したトークンを消す
+  zap [APP_ID]  ZAP のカタログまたはモバイル起動案内をブラウザーで開く
   default-channels [--set [ID ...]]  新規アカウントの参加チャンネルを表示・設定 (管理者)
   help     このヘルプを表示する
 
@@ -37,6 +38,7 @@ async fn main() -> Result<()> {
         "run" => run().await,
         "login" => login().await,
         "logout" => logout().await,
+        "zap" => open_zap(),
         "default-channels" => default_channels().await,
         "help" | "-h" | "--help" => {
             println!("{USAGE}");
@@ -47,6 +49,32 @@ async fn main() -> Result<()> {
             std::process::exit(2);
         }
     }
+}
+
+fn open_zap() -> Result<()> {
+    let mut args = std::env::args().skip(2);
+    let app = args.next();
+    if args.next().is_some() {
+        bail!("使い方: zoo2-tui zap [APP_ID]");
+    }
+    let config = Config::load()?;
+    let web_base_url = std::env::var("ZOO_WEB_BASE_URL").unwrap_or(config.api_base_url);
+    let base = reqwest::Url::parse(&web_base_url).context("ZOO_WEB_BASE_URL が無効です")?;
+    if !matches!(base.scheme(), "http" | "https")
+        || !base.has_host()
+        || !base.username().is_empty()
+        || base.password().is_some()
+    {
+        bail!("ZOO_WEB_BASE_URL には認証情報を含まない HTTP または HTTPS URL を指定してください");
+    }
+    let mut url = base.join("/zap")?;
+    if let Some(app) = app {
+        let id = uuid::Uuid::parse_str(&app).context("ZAP の App ID は UUID で指定してください")?;
+        url.set_path(&format!("/zap/{id}"));
+    }
+    println!("{url}");
+    open_browser(url.as_str());
+    Ok(())
 }
 
 fn oidc_config(config: &Config) -> Result<&OidcConfig> {

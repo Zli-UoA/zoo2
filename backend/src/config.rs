@@ -313,6 +313,79 @@ impl SlackConfig {
 /// `WEBRTC_ICE_SERVERS_JSON` が未設定のときの STUN（Cloudflare。無料で、近くの拠点が答える）。
 pub const DEFAULT_STUN_URL: &str = "stun:stun.cloudflare.com:3478";
 
+const INVALID_WEB_ORIGIN: &str =
+    "ZOO_WEB_BASE_URL must be an HTTPS origin without credentials, a path, a query, or a fragment";
+
+fn parse_web_origin(raw: Option<&str>) -> Result<Option<String>, &'static str> {
+    let Some(raw) = raw.map(str::trim).filter(|value| !value.is_empty()) else {
+        return Ok(None);
+    };
+    let (scheme, authority) = raw.split_once("://").ok_or(INVALID_WEB_ORIGIN)?;
+    if !scheme.eq_ignore_ascii_case("https")
+        || authority.trim_end_matches('/').contains('/')
+        || authority.contains('\\')
+    {
+        return Err(INVALID_WEB_ORIGIN);
+    }
+    let url = reqwest::Url::parse(raw).map_err(|_| INVALID_WEB_ORIGIN)?;
+    (url.scheme() == "https"
+        && url.has_host()
+        && url.username().is_empty()
+        && url.password().is_none()
+        && url.path() == "/"
+        && url.query().is_none()
+        && url.fragment().is_none())
+    .then(|| Some(url.origin().ascii_serialization()))
+    .ok_or(INVALID_WEB_ORIGIN)
+}
+
+fn configured_web_origin() -> Option<String> {
+    let result = match env::var("ZOO_WEB_BASE_URL") {
+        Ok(value) => parse_web_origin(Some(&value)),
+        Err(env::VarError::NotPresent) => Ok(None),
+        Err(env::VarError::NotUnicode(_)) => Err(INVALID_WEB_ORIGIN),
+    };
+    match result {
+        Ok(origin) => origin,
+        Err(error) => {
+            tracing::warn!("{error}; using the API origin for ZAP sharing");
+            None
+        }
+    }
+}
+
+#[test]
+fn zap_web_origin_requires_a_public_https_origin() {
+    assert_eq!(
+        parse_web_origin(Some("https://web.example.org:8443/"))
+            .unwrap()
+            .as_deref(),
+        Some("https://web.example.org:8443")
+    );
+    for url in [
+        "http://web.example.org",
+        "https://user@web.example.org",
+        "https://web.example.org/zap",
+        "https://web.example.org/zap/..",
+        "https://web.example.org\\zap\\..",
+        "https://web.example.org/?next=other",
+        "not a URL",
+    ] {
+        assert_eq!(
+            parse_web_origin(Some(url)),
+            Err(INVALID_WEB_ORIGIN),
+            "{url}"
+        );
+    }
+}
+
+#[test]
+fn zap_web_origin_may_be_unset_or_blank() {
+    for raw in [None, Some(""), Some(" \t ")] {
+        assert_eq!(parse_web_origin(raw), Ok(None));
+    }
+}
+
 #[derive(Clone)]
 pub struct Config {
     pub database_url: String,
@@ -324,6 +397,7 @@ pub struct Config {
     pub dev_auth_enabled: bool,
     pub environment: String,
     pub cors_allowed_origins: Vec<String>,
+    pub web_origin: Option<String>,
     pub webrtc_ice_servers_json: String,
     pub sip_encryption_key: Option<String>,
     pub phone_gateway: crate::phone_gateway::GatewayConfig,
@@ -675,6 +749,7 @@ impl Config {
             dev_auth_enabled,
             environment,
             cors_allowed_origins,
+            web_origin: configured_web_origin(),
             webrtc_ice_servers_json,
             sip_encryption_key: env::var("SIP_ENCRYPTION_KEY")
                 .ok()
@@ -868,6 +943,7 @@ mod tests {
             dev_auth_enabled: false,
             environment: "production".to_string(),
             cors_allowed_origins: vec!["https://zoo.example.com".to_string()],
+            web_origin: None,
             webrtc_ice_servers_json: r#"[{"urls":["stun:stun.l.google.com:19302"]}]"#.to_string(),
             sip_encryption_key: None,
             phone_gateway: Default::default(),
@@ -902,6 +978,7 @@ mod tests {
             dev_auth_enabled: false,
             environment: "development".to_string(),
             cors_allowed_origins: vec![],
+            web_origin: None,
             webrtc_ice_servers_json: r#"[{"urls":["stun:stun.l.google.com:19302"]}]"#.to_string(),
             sip_encryption_key: None,
             phone_gateway: Default::default(),
@@ -948,6 +1025,7 @@ mod tests {
             dev_auth_enabled: false,
             environment: "production".to_string(),
             cors_allowed_origins: vec![],
+            web_origin: None,
             webrtc_ice_servers_json: r#"[{"urls":["stun:stun.l.google.com:19302"]}]"#.to_string(),
             sip_encryption_key: None,
             phone_gateway: Default::default(),
@@ -1052,6 +1130,7 @@ mod tests {
             dev_auth_enabled: false,
             environment: "production".to_string(),
             cors_allowed_origins: vec![],
+            web_origin: None,
             webrtc_ice_servers_json: r#"[{"urls":["stun:stun.l.google.com:19302"]}]"#.to_string(),
             sip_encryption_key: None,
             phone_gateway: Default::default(),
@@ -1091,6 +1170,7 @@ mod tests {
             dev_auth_enabled: false,
             environment: "production".to_string(),
             cors_allowed_origins: vec![],
+            web_origin: None,
             webrtc_ice_servers_json: "[]".to_string(),
             sip_encryption_key: None,
             phone_gateway: Default::default(),
@@ -1134,6 +1214,7 @@ mod tests {
             dev_auth_enabled: true,
             environment: "development".to_string(),
             cors_allowed_origins: vec![],
+            web_origin: None,
             webrtc_ice_servers_json: "[]".to_string(),
             sip_encryption_key: None,
             phone_gateway: Default::default(),
@@ -1193,6 +1274,7 @@ mod tests {
             dev_auth_enabled: true,
             environment: "development".to_string(),
             cors_allowed_origins: vec![],
+            web_origin: None,
             webrtc_ice_servers_json: json.to_string(),
             sip_encryption_key: None,
             phone_gateway: Default::default(),
@@ -1300,6 +1382,7 @@ mod tests {
             dev_auth_enabled: false,
             environment: "development".to_string(),
             cors_allowed_origins: vec![],
+            web_origin: None,
             webrtc_ice_servers_json: r#"[{"urls":["stun:stun.l.google.com:19302"]}]"#.to_string(),
             sip_encryption_key: None,
             phone_gateway: Default::default(),
@@ -1355,6 +1438,7 @@ mod tests {
             dev_auth_enabled: false,
             environment: "development".to_string(),
             cors_allowed_origins: vec![],
+            web_origin: None,
             webrtc_ice_servers_json: r#"[{"urls":["stun:stun.l.google.com:19302"]}]"#.to_string(),
             sip_encryption_key: None,
             phone_gateway: Default::default(),
@@ -1435,6 +1519,7 @@ mod tests {
             dev_auth_enabled: false,
             environment: "development".to_string(),
             cors_allowed_origins: vec![],
+            web_origin: None,
             webrtc_ice_servers_json: r#"[{"urls":["stun:stun.l.google.com:19302"]}]"#.to_string(),
             sip_encryption_key: None,
             phone_gateway: Default::default(),

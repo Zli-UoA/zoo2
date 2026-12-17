@@ -2737,5 +2737,51 @@
       "messageTooLong": "呢條訊息太長，翻譯唔到。",
       "draftChanged": "翻譯期間草稿改咗，所以冇取代。"
     }
+  },
+  "zap": {
+    "launchQrUnavailable": "無法為呢條啟動連結產生 QR Code。",
+    "webViewUpdate": "請將 Android System WebView 更新到 152 或以上先可以用 ZAP。",
+    "origins": "通訊目的地",
+    "none": "冇",
+    "bytes": "套件大小",
+    "openMobile": "喺 Android / iOS 應用程式開啟",
+    "launchQr": "開啟小程式嘅 QR Code",
+    "chooseChannel": "揀一個頻道",
+    "timeline": "Zoo 時間線",
+    "post": "發佈",
+    "back": "返去",
+    "launchLink": "啟動連結",
+    "linkCopied": "已複製",
+    "copyError": "複製唔到。請選取欄位再手動複製。",
+    "copyLink": "複製啟動連結",
+    "scopes": {
+      "notify": "喺 Zoo 顯示通知",
+      "login": "簽發小程式登入碼",
+      "network": "連接應用程式聲明嘅外部服務",
+      "profile": "讀取你嘅 Zoo 顯示名稱",
+      "clipboard": "存取剪貼簿",
+      "location": "取得目前位置",
+      "media": "揀相、睇相或者掃碼",
+      "share": "分享呢個小程式嘅啟動連結"
+    },
+    "uiPermission": "喺小程式入面顯示頁面（ui:write）",
+    "restart": "重新開啟",
+    "more": "顯示更多",
+    "register": "登記版本",
+    "definition": "套件（JSON）",
+    "preview": "預覽",
+    "publish": "發佈",
+    "stop": "停止發佈",
+    "published": "已發佈",
+    "rollback": "還原舊版",
+    "label": "版本標籤",
+    "approve": "批准",
+    "reject": "退回",
+    "status": {
+      "draft": "草稿",
+      "pending": "等候審核",
+      "approved": "已批准",
+      "rejected": "已退回"
+    }
   }
 }

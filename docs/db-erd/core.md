@@ -677,4 +677,29 @@ erDiagram
       jsonb theme_topics
       boolean apps_unjoined_posts
     }
+    zap_consents {
+      text app_id PK,FK
+      text version_id PK,FK
+      text user_id PK,FK
+    }
+    zap_consents }o--o| zap_versions : zap_consents_app_id_version_id_fkey
+    zap_consents }o--o| users : zap_consents_user_id_fkey
+    zap_releases {
+      text app_id PK,FK
+      text version_id FK
+      integer installation_revision
+      uuid release_id
+    }
+    zap_releases |o--o| apps : zap_releases_app_id_fkey
+    zap_releases }o--o| zap_versions : zap_releases_app_id_version_id_fkey
+    zap_versions {
+      text app_id PK,FK
+      text id PK
+      text label
+      text definition
+      text status
+      timestamptz reviewed_at
+      jsonb manifest
+    }
+    zap_versions }o--o| apps : zap_versions_app_id_fkey
 ```

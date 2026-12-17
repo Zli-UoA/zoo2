@@ -151,8 +151,26 @@
         "Details",
         "OwnerManagement",
         "OtherOwner",
+        "AppHomeChecklist",
         "Mobile"
       ]
+    },
+    {
+      "file": "src/components/apps/zap/Zap.stories.tsx",
+      "states": [
+        "Catalog",
+        "Empty",
+        "LoadError",
+        "OpenAndClose",
+        "Mobile",
+        "MobileLaunch",
+        "DesktopLaunch",
+        "LaunchWithoutQr"
+      ]
+    },
+    {
+      "file": "src/components/apps/zap/ZapVersions.stories.tsx",
+      "states": ["Review", "Preview", "LoadError", "RegistrationFailure"]
     },
     {
       "file": "src/components/chat/ChannelBrowserDialog.stories.tsx",
@@ -1317,6 +1335,20 @@
       "file": "src/components/auth/PreviewUserSwitcher.tsx",
       "reason": "プレビュー専用ビルドフラグとページ再読込を伴う開発補助UI。通常カタログの環境では表示されない。",
       "checks": ["src/lib/preview.test.ts", "e2e/oidc.spec.ts"]
+    },
+    {
+      "file": "src/components/apps/zap/Zap.tsx",
+      "story": "src/components/apps/zap/Zap.stories.tsx"
+    },
+    {
+      "file": "src/components/apps/zap/ZapHome.tsx",
+      "story": "src/components/apps/zap/Zap.stories.tsx",
+      "composed": true,
+      "reason": "OpenAndClose で起動リンクと QR コード、画面を閉じて起動元へ戻る操作を確認する。"
+    },
+    {
+      "file": "src/components/apps/zap/ZapVersions.tsx",
+      "story": "src/components/apps/zap/ZapVersions.stories.tsx"
     },
     {
       "file": "src/components/chat/AppBlocks.tsx",

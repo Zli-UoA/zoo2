@@ -369,11 +369,15 @@ it.each([401, 403, 400])(
 it("同期に失敗したチャンネルは、リンクを出し直しても取り直さず、`messages` が片付いたあとに取り直す", async () => {
   const logged = vi.spyOn(console, "error").mockImplementation(() => {});
   const failing = "c-recover";
-  stubFetch({ messagesStatus: 403 });
+  // 別のテストの 500 応答に対する遅延再試行と、このチャンネルの要求を区別する。
+  const requests = (recorded: Recorded) =>
+    recorded.messages.filter((params) => params.get("channel_id") === failing);
+  const failed = stubFetch({ messagesStatus: 403 });
   const view = renderBodies([link(failing, "m-1")], [channel(failing)]);
   await screen.findByText("リンク先を読み込めませんでした");
   const source = view.bundle.messages(failing);
   await waitFor(() => expect(source.status).toBe("error"));
+  expect(requests(failed).length).toBeGreaterThan(0);
 
   // 先の購読が片付いてからサーバーを回復させ、残ったコレクションで再表示を試す。
   await view.show(false);
@@ -382,15 +386,17 @@ it("同期に失敗したチャンネルは、リンクを出し直しても取�
   await view.show(true);
   expect(await screen.findByText("リンク先を読み込めませんでした")).toBeInTheDocument();
   await new Promise((resolve) => setTimeout(resolve, 500));
-  expect(recovered.messages.map((params) => params.toString())).toHaveLength(0);
+  expect(requests(recovered)).toHaveLength(0);
   expect(source.status).toBe("error");
 
   // 使う表示がなくなって 5 分（TanStack DB の既定の `gcTime`）たつと、ライブラリが `messages` を片付ける。
   // 待たずに、同じ片付けを呼ぶ。
   await view.show(false);
   await waitFor(() => expect(source.subscriberCount).toBe(0), { timeout: 10_000 });
+  expect(requests(recovered)).toHaveLength(0);
   await source.cleanup();
   await view.show(true);
   expect(await screen.findByText("本文 m-1", undefined, { timeout: 5_000 })).toBeInTheDocument();
+  expect(requests(recovered).length).toBeGreaterThan(0);
   logged.mockRestore();
 }, 40_000);
