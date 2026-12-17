@@ -19,11 +19,47 @@ private struct ZapApp: Decodable, Identifiable, Sendable {
     var path: String { "/api/zap/\(id.uuidString.lowercased())" }
 }
 
+func zapClipboardText(_ text: String) -> String? {
+    text.utf16.count <= 4096 ? text : nil
+}
+
+// Swift String considers canonically equivalent strings equal. The SDK preserves exact keys.
+struct ZapStorageKey: Hashable, Codable {
+    let value: String
+
+    init(_ value: String) { self.value = value }
+    init(from decoder: Decoder) throws { value = try String(from: decoder) }
+    func encode(to encoder: Encoder) throws { try value.encode(to: encoder) }
+    static func == (lhs: Self, rhs: Self) -> Bool { lhs.value.utf8.elementsEqual(rhs.value.utf8) }
+    func hash(into hasher: inout Hasher) { hasher.combine(Data(value.utf8)) }
+
+    static func restore(_ data: Data) throws -> [Self: JSONValue] {
+        let decoder = JSONDecoder()
+        if let entries = try? decoder.decode([Self: JSONValue].self, from: data) { return entries }
+        let previous = try decoder.decode([String: JSONValue].self, from: data)
+        return Dictionary(uniqueKeysWithValues: previous.map { (Self($0.key), $0.value) })
+    }
+}
+
 struct ZapLink: Identifiable {
     let id = UUID()
     let appID: UUID
     let preview: UUID?
     let page: String?
+
+    static func loginCode(_ issued: String, state: String) -> String? {
+        // OAuth appends its parameters after any query already on the callback URL.
+        guard let query = URLComponents(string: issued)?.queryItems,
+              query.last(where: { $0.name == "state" })?.value == state,
+              let code = query.last(where: { $0.name == "code" })?.value, !code.isEmpty
+        else { return nil }
+        return code
+    }
+
+    static func assetExtension(_ path: String) -> String {
+        guard let dot = path.lastIndex(of: ".") else { return "" }
+        return String(path[path.index(after: dot)...])
+    }
 
     // 同梱パスだけを照合し、クエリとフラグメントは再エンコードしない。
     static func canonicalPage(_ route: String, files: [String: Data]) -> String? {
@@ -396,7 +432,7 @@ private struct ZapBundle: Decodable, Sendable {
                   path.split(separator: "/", omittingEmptySubsequences: false).allSatisfy({
                       $0 != "." && $0 != ".." && $0.range(of: "^[a-zA-Z0-9._-]{1,64}$", options: .regularExpression) != nil
                   }),
-                  Self.types[(path as NSString).pathExtension] != nil,
+                  Self.types[ZapLink.assetExtension(path)] != nil,
                   let raw = files[path], raw.utf8.count <= 5_592_408,
                   let data = Data(base64Encoded: raw), data.base64EncodedString() == raw
             else { throw ZapError("ZAP_INTEGRITY") }
@@ -435,7 +471,7 @@ private final class ZapAssetHandler: NSObject, WKURLSchemeHandler {
 
     func webView(_ webView: WKWebView, start task: any WKURLSchemeTask) {
         guard let url = task.request.url, task.request.httpMethod == "GET",
-              let path = path(url), let data = files[path], let type = ZapBundle.types[(path as NSString).pathExtension]
+              let path = path(url), let data = files[path], let type = ZapBundle.types[ZapLink.assetExtension(path)]
         else {
             task.didFailWithError(URLError(.resourceUnavailable))
             return
@@ -553,7 +589,7 @@ private final class ZapHost: NSObject, WKNavigationDelegate, WKUIDelegate {
     private let preview: Bool
     let assets: ZapAssetHandler
     private let storageKey: String
-    private var local: [String: JSONValue] = [:]
+    private var local: [ZapStorageKey: JSONValue] = [:]
     private var grants: Set<String> = []
     private var dark = false
     private var inFlight = 0
@@ -595,7 +631,7 @@ private final class ZapHost: NSObject, WKNavigationDelegate, WKUIDelegate {
         assets = ZapAssetHandler(origin: origin, files: try bundle.verifiedFiles())
         storageKey = "zap." + ZapBundle.digest(try JSONEncoder().encode([api.settings.server, user.id, app.id.uuidString]))
         if !preview, let saved = UserDefaults.standard.data(forKey: storageKey) {
-            local = (try? JSONDecoder().decode([String: JSONValue].self, from: saved)) ?? [:]
+            local = try ZapStorageKey.restore(saved)
         }
     }
 
@@ -814,12 +850,16 @@ private final class ZapHost: NSObject, WKNavigationDelegate, WKUIDelegate {
             guard declared.contains(scope) else { throw ZapError("ZAP_PERMISSION_DENIED") }
             try await check(scope)
             let detail = scope == "network" ? "\n" + (bundle.manifest.origins ?? []).joined(separator: "\n") : ""
-            try await confirm(zapScopeLabel(scope) + detail)
+            guard prompt == nil, channelResult == nil else { throw ZapError("ZAP_BUSY") }
+            guard await choose(app.name, zapScopeLabel(scope) + detail, ["許可する"]) == 0 else { return .bool(false) }
             try await check(scope)
             grants.insert(scope)
             return .bool(true)
         case "getSetting":
             return .object(Dictionary(uniqueKeysWithValues: declared.map { ($0, .bool(grants.contains($0))) }))
+        case "validatePage":
+            guard case .string(let path) = args["path"] else { return .bool(false) }
+            return .bool(path.hasSuffix(".html") && assets.files[path] != nil)
         case "readAssetChunk":
             guard case .string(let path) = args["path"],
                   path.hasSuffix(".json") || path.hasSuffix(".wasm"),
@@ -864,17 +904,17 @@ private final class ZapHost: NSObject, WKNavigationDelegate, WKUIDelegate {
         case "hideLoading":
             loading = nil
         case "setStorage", "getStorage", "removeStorage", "clearStorage", "getStorageInfo":
-            let key: String
+            let key: ZapStorageKey
             if case .string(let value) = args["key"] {
                 guard value.utf16.count <= 96 else { throw ZapError("ZAP_INVALID_ARGUMENT") }
-                key = value
+                key = ZapStorageKey(value)
             } else {
-                key = ""
+                key = ZapStorageKey("")
             }
             let limit = 128 * 1024
             if method == "getStorage" { return local[key] ?? .null }
             if method == "getStorageInfo" {
-                return .object(["keys": .array(local.keys.sorted().map(JSONValue.string)),
+                return .object(["keys": .array(local.keys.map(\.value).sorted().map(JSONValue.string)),
                                 "bytes": .number(Double(try JSONEncoder().encode(local).count)), "limit": .number(Double(limit))])
             }
             var entries = local
@@ -917,16 +957,16 @@ private final class ZapHost: NSObject, WKNavigationDelegate, WKUIDelegate {
             ])
             let result = try JSONDecoder().decode([String: JSONValue].self, from: data)
             guard case .string(let issued) = result["redirect_uri"],
-                  let query = URLComponents(string: issued)?.queryItems,
-                  let code = query.first(where: { $0.name == "code" })?.value,
-                  query.first(where: { $0.name == "state" })?.value == state
+                  let code = ZapLink.loginCode(issued, state: state)
             else { throw ZapError("ZAP_FAILED") }
             return .object(["code": .string(code)])
         case "getClipboardData", "setClipboardData":
             try await confirm(zapScopeLabel("clipboard"))
             try await check("clipboard")
             if method == "getClipboardData" { return .string(String((UIPasteboard.general.string ?? "").prefix(4096))) }
-            UIPasteboard.general.string = string("data", limit: 4096)
+            guard case .string(let text) = args["data"], let validated = zapClipboardText(text)
+            else { throw ZapError("ZAP_INVALID_ARGUMENT") }
+            UIPasteboard.general.string = validated
         case "share":
             let server = try ConnectionSettings.secureURL(webOrigin ?? api.settings.server)
             let page: String
@@ -992,13 +1032,16 @@ private final class ZapHost: NSObject, WKNavigationDelegate, WKUIDelegate {
             return .object(["url": .string(href)])
         case "chooseImage":
             let jpeg = try await readPhoto()
-            return .object(["body": .string(jpeg.base64EncodedString()), "contentType": .string("image/jpeg")])
+            let body = jpeg.base64EncodedString()
+            try await check("media")
+            return .object(["body": .string(body), "contentType": .string("image/jpeg")])
         case "scanCode":
             let jpeg = try await readPhoto()
             guard let image = CIImage(data: jpeg),
                   let scanner = CIDetector(ofType: CIDetectorTypeQRCode, context: nil, options: nil),
                   let result = (scanner.features(in: image).first as? CIQRCodeFeature)?.messageString
             else { throw ZapError("ZAP_INVALID_IMAGE") }
+            try await check("media")
             return .object(["result": .string(result)])
         case "previewImage":
             guard let bytes = Data(base64Encoded: string("body", limit: 350_000)), bytes.count <= 256 * 1024,

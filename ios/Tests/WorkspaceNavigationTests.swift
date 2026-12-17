@@ -6,6 +6,40 @@ import Testing
 @MainActor
 @Suite("一覧から前の会話へ戻る")
 struct WorkspaceNavigationTests {
+    @Test("クリップボードは UTF-16 で 4096 単位までを切り詰めずに受け付ける")
+    func zapClipboardLimit() {
+        for text in [String(repeating: "a", count: 4096), String(repeating: "🐘", count: 2048)] {
+            #expect(zapClipboardText(text) == text)
+            #expect(zapClipboardText(text + "a") == nil)
+        }
+    }
+
+    @Test("正準等価な ZAP キーを保存後も区別し、以前の辞書も読める")
+    func zapStorageKeys() throws {
+        let first = ZapStorageKey("\u{e9}")
+        let second = ZapStorageKey("e\u{301}")
+        var entries = try ZapStorageKey.restore(JSONEncoder().encode([first.value: JSONValue.bool(true)]))
+        entries[second] = .bool(false)
+        let saved = try ZapStorageKey.restore(JSONEncoder().encode(entries))
+        #expect(saved[first] == .bool(true))
+        #expect(saved[second] == .bool(false))
+    }
+
+    @Test("登録済みのクエリより後に発行された OAuth 応答を照合する")
+    func zapLoginResponse() {
+        let url = "https://example.org/?code=old&state=old&code=new&state=nonce"
+        #expect(ZapLink.loginCode(url, state: "nonce") == "new")
+        #expect(ZapLink.loginCode(url, state: "old") == nil)
+        #expect(ZapLink.loginCode(url + "&code=", state: "nonce") == nil)
+    }
+
+    @Test("先頭がドットの同梱ファイルでも拡張子を照合する")
+    func zapAssetExtension() {
+        #expect(ZapLink.assetExtension("pages/.html") == "html")
+        #expect(ZapLink.assetExtension(".js") == "js")
+        #expect(ZapLink.assetExtension("html") == "")
+    }
+
     @Test("復元前に受け取った ZAP リンクは復元した API 接続先に照合する")
     func matchesPendingZapLinkToRestoredWorkspace() throws {
         let app = try #require(UUID(uuidString: "96f706ae-daa2-41b9-b35d-14eaf3c8c340"))
