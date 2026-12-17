@@ -25,6 +25,26 @@ struct ZapLink: Identifiable {
     let preview: UUID?
     let page: String?
 
+    // 同梱パスだけを照合し、クエリとフラグメントは再エンコードしない。
+    static func canonicalPage(_ route: String, files: [String: Data]) -> String? {
+        let end = route.firstIndex(where: { $0 == "?" || $0 == "#" }) ?? route.endIndex
+        var path = route[..<end]
+        if path.hasPrefix("/") { path = path.dropFirst() }
+        guard path.hasSuffix(".html") else { return nil }
+        let asset = path.split(separator: "/", omittingEmptySubsequences: false)
+            .filter { $0 != "." }.joined(separator: "/")
+        guard files[asset] != nil else { return nil }
+        return asset + route[end...]
+    }
+
+    static func launchURL(_ route: String, origin: URL, files: [String: Data]) -> URL? {
+        // 空白や日本語が混在しても Foundation が既存の %2B などを二重に変換しないようにする。
+        let allowed = CharacterSet.urlQueryAllowed.union(CharacterSet(charactersIn: "%#"))
+        guard let page = canonicalPage(route, files: files),
+              let encoded = page.addingPercentEncoding(withAllowedCharacters: allowed) else { return nil }
+        return URL(string: encoded, relativeTo: origin.appending(path: "/"))?.absoluteURL
+    }
+
     static func shareURL(server: URL, appID: UUID, page: String) -> URL? {
         let appURL = server.appending(path: "zap/\(appID.uuidString.lowercased())")
         guard !page.isEmpty else { return appURL }
@@ -603,7 +623,7 @@ private final class ZapHost: NSObject, WKNavigationDelegate, WKUIDelegate {
         webView = browser
         history = ZapBackHistory(browser)
         let entry = assets.origin.appending(path: bundle.manifest.entry)
-        let target = page.flatMap { URL(string: $0, relativeTo: assets.origin.appending(path: "/"))?.absoluteURL }
+        let target = page.flatMap { ZapLink.launchURL($0, origin: assets.origin, files: assets.files) }
         browser.load(URLRequest(url: target.flatMap { assets.path($0)?.hasSuffix(".html") == true ? $0 : nil } ?? entry))
     }
 
@@ -898,13 +918,11 @@ private final class ZapHost: NSObject, WKNavigationDelegate, WKUIDelegate {
             if let argument = args["url"] {
                 guard case .string(let value) = argument, value.utf8.count <= 2048
                 else { throw ZapError("ZAP_INVALID_ARGUMENT") }
-                page = value
+                guard let route = value.isEmpty ? "" : ZapLink.canonicalPage(value, files: assets.files)
+                else { throw ZapError("ZAP_INVALID_ROUTE") }
+                page = route
             } else {
                 page = ""
-            }
-            if !page.isEmpty {
-                guard let target = URL(string: page, relativeTo: assets.origin.appending(path: "/"))?.absoluteURL,
-                      assets.path(target)?.hasSuffix(".html") == true else { throw ZapError("ZAP_INVALID_ROUTE") }
             }
             guard let href = ZapLink.shareURL(server: server, appID: app.id, page: page)?.absoluteString
             else { throw ZapError("ZAP_INVALID_ARGUMENT") }

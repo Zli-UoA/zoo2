@@ -408,10 +408,8 @@ internal fun ZapRuntime(
                 obj("code" to code)
             }
             "share" -> {
-                val route = limited(args.text("url"), 2048)
-                if (verified == null || !verified.page(Uri.parse("https://shared.zap.invalid/${route.removePrefix("/")}"), "https://shared.zap.invalid")) {
-                    error("ZAP_INVALID_ROUTE")
-                }
+                val route = verified?.canonicalPage(limited(args.text("url"), 2048))
+                    ?: error("ZAP_INVALID_ROUTE")
                 val url = Uri.parse(webOrigin.ifBlank { api.config.apiBaseUrl }).buildUpon()
                     .appendPath("zap").appendPath(app.text("id")).appendQueryParameter("page", route).build().toString()
                 when (args.text("target")) {
@@ -590,8 +588,8 @@ internal fun ZapRuntime(
                     }
                 }
                 if (verified != null && configureZapBundle(browser, runtimeOrigin, verified, { controls.canGoBack = it }, handle)) {
-                    val target = launchUrl?.let { Uri.parse("$runtimeOrigin/${it.removePrefix("/")}") }
-                    browser.loadUrl(if (target != null && verified.page(target, runtimeOrigin)) target.toString() else "$runtimeOrigin/${verified.entry}")
+                    val route = launchUrl?.let(verified::canonicalPage) ?: verified.entry
+                    browser.loadUrl("$runtimeOrigin/$route")
                 } else browser.post { failure() }
                 browser
             },

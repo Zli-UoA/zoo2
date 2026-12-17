@@ -60,6 +60,19 @@ class ZapWebBundleTest {
     }
 
     @Test
+    fun shareAndLaunchUseVerifiedPathsWithoutChangingQueryOrFragment() {
+        val verified = assertNotNull(ZapWebBundle.parse(bundle()))
+        val suffix = "?via=share&next=./a%20b#C + D%2B"
+        for (path in listOf("./index.html", "/index.html", "././index.html", "index.html")) {
+            assertEquals("index.html$suffix", verified.canonicalPage(path + suffix))
+        }
+        for (path in listOf("//index.html", "https://example.org/index.html", "../index.html",
+            "%2e/index.html", "missing.html", "assets/theme.css", "index.html/.")) {
+            assertNull(verified.canonicalPage(path))
+        }
+    }
+
+    @Test
     fun onlyBundleHtmlOnThisLaunchOriginCanBeOpened() {
         val verified = assertNotNull(ZapWebBundle.parse(bundle()))
         assertTrue(verified.page(Uri.parse("$origin/index.html?tab=overview"), origin))

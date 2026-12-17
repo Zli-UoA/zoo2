@@ -47,6 +47,15 @@ internal class ZapWebBundle private constructor(
 
     fun page(url: Uri, origin: String): Boolean = path(url, origin)?.endsWith(".html") == true
 
+    // Match only the path against verified files. Keep the original query and fragment verbatim.
+    fun canonicalPage(route: String): String? {
+        val end = route.indexOfAny(charArrayOf('?', '#')).let { if (it < 0) route.length else it }
+        val path = route.substring(0, end).removePrefix("/")
+        if (!path.endsWith(".html")) return null
+        val asset = path.split('/').filterNot { it == "." }.joinToString("/")
+        return if (asset in files) asset + route.substring(end) else null
+    }
+
     fun assetChunk(path: String, offset: Int): String {
         val bytes = files[path] ?: error("ZAP_INVALID_ASSET")
         if ((!path.endsWith(".json") && !path.endsWith(".wasm")) || offset !in 0..bytes.size) {

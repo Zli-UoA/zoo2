@@ -24,6 +24,23 @@ struct WorkspaceNavigationTests {
         #expect(link.page == "probe.html")
     }
 
+    @Test("ZAP 共有・起動時に同梱パスだけを正規化する")
+    func normalizesBundledZapPages() throws {
+        let files = ["probe.html": Data(), "style.css": Data()]
+        let origin = try #require(URL(string: "zap-app://session"))
+        let suffix = "?via=share&next=./a%20b#C + D%2B"
+        for path in ["./probe.html", "/probe.html", "././probe.html", "probe.html"] {
+            let page = try #require(ZapLink.canonicalPage(path + suffix, files: files))
+            #expect(page == "probe.html" + suffix)
+            let url = try #require(ZapLink.launchURL(path + suffix, origin: origin, files: files))
+            #expect(url.absoluteString == "zap-app://session/probe.html?via=share&next=./a%20b#C%20+%20D%2B")
+        }
+        for path in ["//probe.html", "https://example.org/probe.html", "../probe.html",
+                     "%2e/probe.html", "missing.html", "style.css", "probe.html/."] {
+            #expect(ZapLink.canonicalPage(path, files: files) == nil)
+        }
+    }
+
     @Test("ZAP 共有リンクのプラス、空白、エンコード済み文字を区別する")
     func preservesZapPageThroughFormQueryDecoding() throws {
         let server = try #require(URL(string: "https://web.zoo.test"))
