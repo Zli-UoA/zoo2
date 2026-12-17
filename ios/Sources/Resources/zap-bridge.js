@@ -63,9 +63,11 @@
       catch (error) { pending.delete(id); reject(error); }
     });
   }
-  function navigate(url, replace) {
+  async function navigate(url, replace) {
     const target = new URL(url, location.href);
-    if (target.protocol !== location.protocol || target.host !== location.host) {
+    if (target.protocol !== location.protocol || target.host !== location.host ||
+        target.username || target.password || !target.pathname.endsWith(".html") ||
+        !await invoke("validatePage", { path: target.pathname.slice(1) })) {
       throw new Error("ZAP_INVALID_ROUTE");
     }
     if (replace) location.replace(target.href);
@@ -79,6 +81,12 @@
       const callbacks = listeners.get(event);
       callbacks.add(handler);
       return () => callbacks.delete(handler);
+    },
+    share: (args) => {
+      const prefix = location.protocol + "//" + location.host + "/";
+      const url = args?.url;
+      return invoke("share", typeof url === "string" && url.startsWith(prefix)
+        ? { ...args, url: url.slice(prefix.length) } : args);
     },
     getLaunchOptions: async () => current(),
     navigateTo: async ({ url }) => navigate(url, false),
@@ -128,7 +136,7 @@
     "authorize", "getSetting", "setStorage", "getStorage", "removeStorage", "clearStorage",
     "getStorageInfo", "showModal", "showActionSheet", "showToast", "showLoading", "hideLoading",
     "setNavigationBarTitle", "setNavigationBarColor", "request", "uploadFile",
-    "downloadFile", "login", "getUserProfile", "share", "notify", "requestPayment",
+    "downloadFile", "login", "getUserProfile", "notify", "requestPayment",
     "setClipboardData", "getClipboardData", "chooseImage", "previewImage", "scanCode", "vibrateShort",
     "getLocation",
   ]) {

@@ -26,6 +26,39 @@ for (const [engine, crypto] of [["SubtleCrypto", webcrypto], ["custom-scheme fal
 }
 
 for (const platform of ["android", "ios"]) {
+  test(`checks bundled pages and strips the ephemeral ${platform} host before sharing`, async () => {
+    const window = {};
+    window.top = window;
+    const origin = platform === "ios" ? "zap-app://session" : "https://session.zap-runtime.invalid";
+    const location = new URL(origin + "/probe.html?step=2#C++");
+    const visits = [];
+    location.assign = location.replace = (url) => visits.push(url);
+    const host = {
+      async postMessage(raw) {
+        const { method, args, id, token } = JSON.parse(raw);
+        const result = method === "share" ? args.url : method === "validatePage" && args.path === "probe.html";
+        if (platform === "ios") return JSON.stringify(result);
+        window.zapReceive({ type: "reply", id, token, result });
+      },
+    };
+    if (platform === "android") window.ZapNative = host;
+    else window.webkit = { messageHandlers: { zap: host } };
+    runInNewContext(read("../../ios/Sources/Resources/zap-bridge.js"), {
+      window, location, URL, crypto: webcrypto, TextEncoder, addEventListener() {},
+    });
+    assert.equal(await window.zap.share({ url: location.href }), "probe.html?step=2#C++");
+    for (const url of ["./probe.html", origin + ".other/probe.html", origin + ":9000/probe.html"]) {
+      assert.equal(await window.zap.share({ url }), url);
+    }
+    for (const name of ["navigateTo", "redirectTo", "reLaunch", "switchTab"]) {
+      for (const url of ["missing.html", "sample.json", "https://other/probe.html"]) {
+        await assert.rejects(window.zap[name]({ url }), /ZAP_INVALID_ROUTE/);
+      }
+      assert.equal(await window.zap[name]({ url: "./probe.html?step=2#C++" }), true);
+    }
+    assert.deepEqual(visits, Array(4).fill(location.href));
+  });
+
   test(`reads bundled JSON and Wasm through the ${platform} Bridge`, async () => {
     const files = new Map(["sample.json", "sample.wasm"].map((path) => [
       path, readFileSync(new URL(`./bundle/${path}`, import.meta.url)),
