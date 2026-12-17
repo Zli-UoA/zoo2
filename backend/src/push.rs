@@ -656,7 +656,8 @@ impl Source<'_> {
                 AND i.invitee_id=u.id AND i.channel_id=c.id AND i.inviter_id=$3
             LEFT JOIN notification_events n ON $6='event' AND n.id=$4 AND n.user_id=$1 AND n.channel_id=$2
             LEFT JOIN messages m ON m.id=n.message_id AND m.channel_id=n.channel_id AND m.deleted_at IS NULL
-            WHERE u.id=$1 AND NOT u.is_deactivated AND c.deleted_at IS NULL
+            WHERE u.id=$1 AND NOT u.is_deactivated
+            AND (c.deleted_at IS NULL OR ($6='end' AND p.endpoint NOT LIKE 'fcm:%'))
             AND ($6='end' OR NOT c.is_private AND NOT c.is_dm AND NOT u.is_guest OR EXISTS(
                 SELECT 1 FROM channel_user WHERE user_id=u.id AND channel_id=c.id))
             AND ($6='end' OR NOT EXISTS(SELECT 1 FROM user_event_settings WHERE user_id=u.id AND dnd_until>now()))

@@ -58,6 +58,7 @@ def cases(i,digest):
         yield f"apns_{n}", apns, f"'{n}','test','{n}','{n}','{n}','dm','3'", 2
         yield f"voip_{n}", voip, f"md5('{n}'),'{n}','test',true", 2
     yield "end_call", auth, "'1','1','3',md5('1'),'','end'"+registration(1), 2
+    yield "deleted_web_end", auth, "'90','90','3',md5('90'),'','end','90','90','2026-01-01','key','auth'", 2
     yield "test", apns, "'1','test','1',NULL,NULL,'',NULL", 2
     yield "absent", auth, "'1','1','3','absent','1','event'"+registration(1), 2
     for p in (1, 32):
@@ -176,7 +177,7 @@ def run(total, mode, workers, barrier, i):
                 inspect(root,counts,limit,key.startswith("insert_fcm_"))
                 if key.startswith("insert_fcm_"):
                     assert root["Tuples Inserted"] == 32, key
-                if key in ("delivery","android"):
+                if key in ("delivery","android","deleted_web_end"):
                     assert root["Actual Rows"] == 1, key
                 if key.endswith(("_1","_2")) and not key.startswith("insert"):
                     assert root["Actual Rows"] == int(key.endswith("_1") or key in ("invite_2","voip_2")), key

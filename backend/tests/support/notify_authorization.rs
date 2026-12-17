@@ -1224,3 +1224,138 @@ async fn sweep_repairs_join_before_blocked_outbox() -> anyhow::Result<()> {
     assert_eq!(repaired, true);
     Ok(())
 }
+
+#[tokio::test]
+#[ignore = "Isolated PostgreSQL and local Web Push mock"]
+async fn embedded_deleted_channel_only_closes_keyed_web_invite() -> anyhow::Result<()> {
+    use crate::push::{
+        self, SubscriptionKeys,
+        tests::{TEST_PRIVATE, TEST_PUBLIC},
+    };
+    use base64::{Engine, engine::general_purpose::URL_SAFE_NO_PAD};
+    use wiremock::{
+        Mock, MockServer, ResponseTemplate,
+        matchers::{header, method},
+    };
+    let server = MockServer::start().await;
+    Mock::given(method("POST"))
+        .and(header("Content-Encoding", "aes128gcm"))
+        .respond_with(ResponseTemplate::new(201))
+        .expect(1)
+        .mount(&server)
+        .await;
+    let (receiver, auth) = ece::generate_keypair_and_auth_secret().unwrap();
+    let keys = SubscriptionKeys {
+        p256dh: URL_SAFE_NO_PAD.encode(receiver.pub_as_raw().unwrap()),
+        auth: URL_SAFE_NO_PAD.encode(auth),
+    };
+    let mut db = crate::db::init_db(&std::env::var("DATABASE_URL")?).await?;
+    let mut tx = db.transaction().await?;
+    let id = uuid::Uuid::new_v4().to_string();
+    for sql in [
+        "INSERT INTO users(id,user_name,display_name) VALUES($1,$1,'private caller'),('other-'||$1,'other-'||$1,'other')",
+        "INSERT INTO channels(id,channel_name,created_user_id,is_private,is_dm) VALUES($1,$1,$1,true,true)",
+        "INSERT INTO channel_user(user_id,channel_id,joined_at) VALUES($1,$1,now())",
+        "INSERT INTO call_invites(id,inviter_id,invitee_id,channel_id,expires_at) VALUES($1::text::uuid,$1,$1,$1,now()+interval '1 hour')",
+        "INSERT INTO messages(id,user_id,channel_id,content) VALUES($1,$1,$1,'private message')",
+        "INSERT INTO notification_events(id,user_id,actor_id,channel_id,message_id,notification_type) VALUES($1,$1,$1,$1,$1,'mention')",
+    ] {
+        toasty::sql::statement(sql).bind(&id).exec(&mut tx).await?;
+    }
+    toasty::sql::statement(
+        "INSERT INTO push_subscriptions(id,user_id,endpoint,p256dh,auth_secret,created_at)
+        VALUES($1,$1,$2,$3,$4,now()),('legacy-'||$1,$1,'legacy-'||$1,NULL,NULL,now()),
+        ('android-'||$1,$1,'fcm:device:'||$1||':dm-calls',NULL,NULL,now())",
+    )
+    .bind(&id)
+    .bind(server.uri())
+    .bind(&keys.p256dh)
+    .bind(&keys.auth)
+    .exec(&mut tx)
+    .await?;
+    let invite = CallInvitePush {
+        id: id.clone(),
+        channel_id: id.clone(),
+        inviter_id: id.clone(),
+        invitee_id: id.clone(),
+    };
+    let sub = PushSubscription::get_by_id(&mut tx, id.as_str()).await?;
+    let notification = Notification::get_by_id(&mut tx, id.as_str()).await?;
+    let start = Source::Call(&invite, false);
+    let event = Source::Event(&notification);
+    let end = Source::Call(&invite, true);
+    assert!(start.allowed_in(&mut tx, &sub).await?.is_some());
+    assert!(event.allowed_in(&mut tx, &sub).await?.is_some());
+    toasty::sql::statement("UPDATE channels SET deleted_at=now() WHERE id=$1")
+        .bind(&id)
+        .exec(&mut tx)
+        .await?;
+    assert!(start.allowed_in(&mut tx, &sub).await?.is_none());
+    assert!(event.allowed_in(&mut tx, &sub).await?.is_none());
+    assert!(end.allowed_in(&mut tx, &sub).await?.is_none());
+    toasty::sql::statement("UPDATE call_invites SET status='cancelled' WHERE id=$1::text::uuid")
+        .bind(&id)
+        .exec(&mut tx)
+        .await?;
+    for prefix in ["legacy-", "android-"] {
+        let excluded =
+            PushSubscription::get_by_id(&mut tx, format!("{prefix}{id}").as_str()).await?;
+        assert!(end.allowed_in(&mut tx, &excluded).await?.is_none());
+    }
+    for stale in [
+        PushSubscription {
+            p256dh: Some("old".into()),
+            ..sub.clone()
+        },
+        PushSubscription {
+            auth_secret: Some("old".into()),
+            ..sub.clone()
+        },
+        PushSubscription {
+            created_at: "2000-01-01T00:00:00".parse()?,
+            ..sub.clone()
+        },
+    ] {
+        assert!(end.allowed_in(&mut tx, &stale).await?.is_none());
+    }
+    toasty::sql::statement(
+        "UPDATE call_invites SET invitee_id='other-'||$1 WHERE id=$1::text::uuid",
+    )
+    .bind(&id)
+    .exec(&mut tx)
+    .await?;
+    assert!(end.allowed_in(&mut tx, &sub).await?.is_none());
+    toasty::sql::statement("UPDATE call_invites SET invitee_id=$1 WHERE id=$1::text::uuid")
+        .bind(&id)
+        .exec(&mut tx)
+        .await?;
+    assert!(end.allowed_in(&mut tx, &sub).await?.is_some());
+    drop(tx);
+    let (payload, _) = push::call_invite_end_notification(&invite, true);
+    let config = push::PushConfig::parse(
+        TEST_PUBLIC.into(),
+        TEST_PRIVATE.into(),
+        "mailto:test@example.com".into(),
+    )?
+    .unwrap();
+    let client = reqwest::Client::builder().no_proxy().build()?;
+    push::send(
+        &client,
+        &config,
+        server.uri().parse()?,
+        Some(keys.encrypt_fitting(&payload)?),
+    )
+    .await?;
+    let requests = server.received_requests().await.unwrap();
+    let decoded = ece::decrypt(
+        &receiver.raw_components().unwrap(),
+        &auth,
+        &requests[0].body,
+    )
+    .unwrap();
+    assert_eq!(
+        serde_json::from_slice::<serde_json::Value>(&decoded)?,
+        json!({"title":"","body":"","url":"","tag":format!("zoo-call-{id}"),"notificationType":"call_invite_end","inviteId":id})
+    );
+    Ok(())
+}

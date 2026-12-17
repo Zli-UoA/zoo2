@@ -64,3 +64,7 @@ UPDATE push_subscriptions SET endpoint='fcm:device:'||md5(id)::uuid::text||':dm-
  WHERE id IN (SELECT n::text FROM generate_series(101,356) n);
 UPDATE notification_events SET user_id=id WHERE id IN (SELECT n::text FROM generate_series(101,356) n);
 DELETE FROM apns_subscriptions WHERE id IN (SELECT n::text FROM generate_series(101,356) n);
+-- A keyed Web subscription with a cancelled invite in a deleted DM.
+UPDATE channels SET deleted_at=clock_timestamp() AT TIME ZONE 'UTC' WHERE id='90';
+UPDATE call_invites SET status='cancelled' WHERE id=md5('90')::uuid;
+UPDATE push_subscriptions SET p256dh='key',auth_secret='auth' WHERE id='90';
