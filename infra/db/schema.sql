@@ -5677,3 +5677,13 @@ INSERT INTO apps(id,owner_id,bot_user_id,name,description,status,manifest,system
  'zoobot'
 );
 UPDATE users SET app_id='7a6f6f62-6f74-4a00-8000-000000000001' WHERE id='7a6f6f62-6f74-4a00-8000-000000000002';
+
+-- Private delivery references only. Never publish through Electric.
+CREATE TABLE notify_jobs (
+  id text PRIMARY KEY,
+  job jsonb NOT NULL,
+  ready_at timestamptz NOT NULL DEFAULT now(),
+  lease text,
+  outcome text
+);
+CREATE INDEX notify_jobs_ready ON notify_jobs (ready_at, id);

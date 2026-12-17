@@ -1451,7 +1451,7 @@ pub(crate) async fn create_message_impl(
         let gate = get_or_create_test_gate(&gate_key);
         gate.notify_waiters();
     }
-    crate::push::dispatch(state.clone(), notifications);
+    crate::push::dispatch(state.clone(), notifications).await;
 
     let mut response = MessageResponse::from(message);
     if sender.is_some() {
@@ -2181,7 +2181,7 @@ pub(crate) async fn add_reaction_with_validated_remote_emoji(
     let txid = get_current_txid(&mut tx).await?;
     tx.commit().await?;
 
-    crate::push::dispatch(state.clone(), notifications);
+    crate::push::dispatch(state.clone(), notifications).await;
     Ok(Json(ApiResponse::new(
         ReactionResponse::from(reaction),
         txid,

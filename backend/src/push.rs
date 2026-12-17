@@ -2,7 +2,9 @@
 pub mod fcm;
 #[cfg(test)]
 mod web_owner_tests;
+pub mod worker;
 use crate::{
+    apps,
     error::AppError,
     models::{Channel, Message, Notification, PushSubscription, User},
     state::AppState,
@@ -382,14 +384,24 @@ pub async fn payload_json(
 }
 
 /// Run only after commit. Delivery errors must never roll back a message or expose endpoint URLs.
-pub fn dispatch(state: AppState, notifications: Vec<Notification>) {
-    dispatch_db(state.db, notifications);
+pub async fn dispatch(state: AppState, notifications: Vec<Notification>) {
+    dispatch_db(state.db, notifications).await;
 }
 
 /// `dispatch` の、`AppState` を持たない呼び出し元 (定期処理) 向け。
-pub fn dispatch_db(db: toasty::Db, notifications: Vec<Notification>) {
+pub async fn dispatch_db(db: toasty::Db, notifications: Vec<Notification>) {
     if notifications.is_empty() {
         return;
+    }
+    if worker::dedicated() {
+        return worker::enqueue(
+            db,
+            notifications
+                .into_iter()
+                .map(|n| worker::Job::Event(n.id))
+                .collect(),
+        )
+        .await;
     }
     crate::apns::dispatch(db.clone(), notifications.clone());
     tokio::spawn(async move {
@@ -421,7 +433,7 @@ async fn deliver(mut db: toasty::Db, notifications: Vec<Notification>) -> anyhow
             config.as_ref(),
             android.as_ref(),
             &mut db,
-            &notification.user_id,
+            Source::Event(&notification),
             &payload,
             &Delivery::NORMAL,
         )
@@ -487,9 +499,6 @@ pub(crate) fn push_client() -> anyhow::Result<reqwest::Client> {
 struct Delivery {
     ttl: u32,
     urgent: bool,
-    /// 応答不可 (DND) のユーザーには送らない。着信を送らなかった人に取り消しだけが届かないよう、
-    /// 取り消し (`call_invite_end`) も同じ。
-    respect_dnd: bool,
     /// 送り終えていなければならない時刻。各購読への送信の直前に、残りの時間を TTL にする
     /// （前の購読への送信に時間がかかっても、期限の過ぎた着信を届けないため）。
     expires: Option<std::time::Instant>,
@@ -507,7 +516,6 @@ impl Delivery {
     const NORMAL: Self = Self {
         ttl: 300,
         urgent: false,
-        respect_dnd: true,
         expires: None,
     };
 }
@@ -566,20 +574,75 @@ async fn handle_web_push_response(
     Ok(())
 }
 
+enum Source<'a> {
+    Event(&'a Notification),
+    Call(&'a CallInvitePush, bool),
+}
+
+impl Source<'_> {
+    async fn allowed(&self, db: &mut toasty::Db) -> anyhow::Result<bool> {
+        let mut tx = db.transaction().await?;
+        self.allowed_in(&mut tx).await
+    }
+
+    async fn allowed_in(&self, tx: &mut toasty::Transaction<'_>) -> anyhow::Result<bool> {
+        let args: [&str; 6] = match self {
+            Self::Event(n) => [
+                &n.user_id,
+                &n.channel_id,
+                &n.actor_id,
+                &n.id,
+                n.message_id.as_deref().unwrap_or_default(),
+                "event",
+            ],
+            Self::Call(i, end) => [
+                &i.invitee_id,
+                &i.channel_id,
+                &i.inviter_id,
+                &i.id,
+                "",
+                if *end { "end" } else { "start" },
+            ],
+        };
+        // 送信前の一つのスナップショットで権限と対象を照合する。
+        let rows = apps::query(tx, "
+            SELECT 'true'::text FROM users u JOIN channels c ON c.id=$2
+            WHERE u.id=$1 AND NOT u.is_deactivated AND c.deleted_at IS NULL
+            AND (NOT c.is_private AND NOT c.is_dm AND NOT u.is_guest OR EXISTS(
+                SELECT 1 FROM channel_user WHERE user_id=u.id AND channel_id=c.id))
+            AND NOT EXISTS(SELECT 1 FROM user_event_settings WHERE user_id=u.id AND dnd_until>now())
+            AND NOT EXISTS(SELECT 1 FROM user_channel_notification_settings
+                WHERE user_id=u.id AND channel_id=c.id AND notification_level='mute')
+            AND CASE WHEN $6='event' THEN EXISTS (
+                SELECT 1 FROM notification_events n
+                LEFT JOIN messages m ON m.id=n.message_id AND m.channel_id=n.channel_id AND m.deleted_at IS NULL
+                WHERE n.id=$4 AND n.user_id=$1 AND n.channel_id=$2 AND NOT n.message_deleted
+                  AND n.actor_id=$3 AND n.message_id IS NOT DISTINCT FROM NULLIF($5,'')
+                  AND (m.id IS NOT NULL OR n.notification_type='missed_call'))
+            ELSE c.archive_at IS NULL AND EXISTS (
+                SELECT 1 FROM call_invites WHERE id=(CASE WHEN $6<>'event' THEN $4 END)::uuid
+                  AND invitee_id=$1 AND channel_id=$2 AND inviter_id=$3
+                  AND CASE WHEN $6='end' THEN status<>'pending'
+                           ELSE status='pending' AND expires_at>clock_timestamp() END)
+            END", &args).await?;
+        Ok(!rows.is_empty())
+    }
+}
+
 /// 1 人のユーザーの、すべての購読へ送る。
 async fn push_to_user(
     client: &reqwest::Client,
     config: Option<&PushConfig>,
     android: Option<&fcm::FcmConfig>,
     db: &mut toasty::Db,
-    user_id: &str,
+    source: Source<'_>,
     payload: &NotificationPayload,
     delivery: &Delivery,
 ) -> anyhow::Result<()> {
-    if delivery.respect_dnd {
-        let mut tx = db.transaction().await?;
-        if crate::apps::one(&mut tx,"SELECT json_build_object('quiet',EXISTS(SELECT 1 FROM user_event_settings WHERE user_id=$1 AND dnd_until>now()))::text",&[user_id]).await?["quiet"]==true{return Ok(());}
-    }
+    let user_id = match source {
+        Source::Event(n) => n.user_id.as_str(),
+        Source::Call(i, _) => i.invitee_id.as_str(),
+    };
     let subscriptions = PushSubscription::filter(PushSubscription::fields().user_id().eq(user_id))
         .exec(db)
         .await?;
@@ -588,24 +651,46 @@ async fn push_to_user(
             if let Some(android) = android.filter(|_| {
                 fcm::accepts_notification(&subscription.endpoint, &payload.notification_type)
             }) {
+                let Ok(access) = android.access_token(client).await else {
+                    worker::record(false, false);
+                    continue;
+                };
+                if PushSubscription::filter(web_registration_match(&subscription))
+                    .first()
+                    .exec(db)
+                    .await?
+                    .is_none()
+                    || !source.allowed(db).await?
+                {
+                    continue;
+                }
                 let ttl = delivery.remaining_ttl();
                 if ttl == 0 {
                     continue;
                 }
                 match android
-                    .send(client, &subscription.endpoint, user_id, payload, ttl)
+                    .send(
+                        client,
+                        &subscription.endpoint,
+                        user_id,
+                        payload,
+                        ttl,
+                        &access,
+                    )
                     .await
                 {
                     Ok(true) => {
-                        PushSubscription::filter(
-                            PushSubscription::fields().id().eq(subscription.id.as_str()),
-                        )
-                        .delete()
-                        .exec(db)
-                        .await?;
+                        worker::record(false, true);
+                        PushSubscription::filter(web_registration_match(&subscription))
+                            .delete()
+                            .exec(db)
+                            .await?;
                     }
-                    Ok(false) => {}
-                    Err(_) => tracing::warn!("Android push delivery failed"),
+                    Ok(false) => worker::record(true, false),
+                    Err(_) => {
+                        worker::record(false, false);
+                        tracing::warn!("Android push delivery failed")
+                    }
                 }
             }
             continue;
@@ -632,6 +717,9 @@ async fn push_to_user(
             // Older registrations receive a generic alert until the browser refreshes its keys.
             _ => None,
         };
+        if !source.allowed(db).await? {
+            continue;
+        }
         let result = send_current_web_push(db, &subscription, async {
             // 購読の照合を待つ間にも、着信の期限が過ぎることがある。
             let ttl = delivery.remaining_ttl();
@@ -645,6 +733,10 @@ async fn push_to_user(
         .await;
         match result {
             Ok(Some(response)) => {
+                worker::record(
+                    response.status().is_success(),
+                    matches!(response.status().as_u16(), 404 | 410),
+                );
                 if handle_web_push_response(db, &subscription, response)
                     .await
                     .is_err()
@@ -653,7 +745,10 @@ async fn push_to_user(
                 }
             }
             Ok(None) => {}
-            Err(_) => tracing::warn!("Web Pushの購読確認または配信に失敗しました"),
+            Err(_) => {
+                worker::record(false, false);
+                tracing::warn!("Web Pushの購読確認または配信に失敗しました")
+            }
         }
     }
     Ok(())
@@ -684,7 +779,7 @@ async fn missed_call_payload(
 }
 
 /// 通話の招待の、Web Push に必要な値。
-#[derive(Debug, Clone, Deserialize)]
+#[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct CallInvitePush {
     pub id: String,
     pub channel_id: String,
@@ -694,9 +789,23 @@ pub struct CallInvitePush {
 
 /// 招待の着信を、呼ばれた人の Push 購読へ送る。コミットの後に呼ぶ。失敗しても呼び出しは続く。
 /// `sfu_enabled` は通話の SFU が有効か（SFU の部屋では iOS の着信を送らないため）。
-pub fn dispatch_call_invites(db: toasty::Db, invites: Vec<CallInvitePush>, sfu_enabled: bool) {
+pub async fn dispatch_call_invites(
+    db: toasty::Db,
+    invites: Vec<CallInvitePush>,
+    sfu_enabled: bool,
+) {
     if invites.is_empty() {
         return;
+    }
+    if worker::dedicated() {
+        return worker::enqueue(
+            db,
+            invites
+                .into_iter()
+                .map(|i| worker::Job::Call(i, false, sfu_enabled))
+                .collect(),
+        )
+        .await;
     }
     crate::apns::dispatch_call_invites(db.clone(), invites.clone(), sfu_enabled);
     tokio::spawn(async move {
@@ -707,9 +816,19 @@ pub fn dispatch_call_invites(db: toasty::Db, invites: Vec<CallInvitePush>, sfu_e
 }
 
 /// 招待が終わった (応答・拒否・取り消し・不在) ことを、出ている通知を閉じるために送る。
-pub fn dispatch_call_invite_ends(db: toasty::Db, invites: Vec<CallInvitePush>) {
+pub async fn dispatch_call_invite_ends(db: toasty::Db, invites: Vec<CallInvitePush>) {
     if invites.is_empty() {
         return;
+    }
+    if worker::dedicated() {
+        return worker::enqueue(
+            db,
+            invites
+                .into_iter()
+                .map(|i| worker::Job::Call(i, true, false))
+                .collect(),
+        )
+        .await;
     }
     tokio::spawn(async move {
         if deliver_call_invites(db, invites, true).await.is_err() {
@@ -795,7 +914,6 @@ async fn deliver_call_invites(
             let delivery = Delivery {
                 ttl: if end { 60 } else { CALL_INVITE_TTL_SECONDS },
                 urgent: true,
-                respect_dnd: true,
                 // 着信は、招待の期限までに送れた購読にだけ送る（期限の過ぎた着信を、あとから出さない）。
                 expires: (!end).then_some(
                     started + std::time::Duration::from_secs(u64::from(CALL_INVITE_TTL_SECONDS)),
@@ -806,7 +924,7 @@ async fn deliver_call_invites(
                 config.as_ref(),
                 android_for_invite,
                 &mut db,
-                &invite.invitee_id,
+                Source::Call(&invite, end),
                 &payload,
                 &delivery,
             )

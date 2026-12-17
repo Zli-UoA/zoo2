@@ -1,5 +1,5 @@
 use crate::{
-    apns::{ApnsConfig, digest, lock_registration, validate_registration},
+    apns::{digest, lock_registration, validate_registration},
     auth::AuthUser,
     error::AppError,
     models::ApnsSubscription,
@@ -24,8 +24,8 @@ pub fn router() -> Router<AppState> {
 async fn config(_actor: AuthUser) -> Result<Json<Value>, AppError> {
     Ok(Json(json!({
         "voip": true,
-        "sandbox": ApnsConfig::from_env("sandbox").map_err(AppError::Internal)?.is_some(),
-        "production": ApnsConfig::from_env("production").map_err(AppError::Internal)?.is_some(),
+        "sandbox": crate::push::worker::apns_enabled("sandbox").map_err(AppError::Internal)?,
+        "production": crate::push::worker::apns_enabled("production").map_err(AppError::Internal)?,
     })))
 }
 
@@ -49,10 +49,7 @@ async fn subscribe(
         &body.environment,
         &body.revocation_secret,
     )?;
-    if ApnsConfig::from_env(&body.environment)
-        .map_err(AppError::Internal)?
-        .is_none()
-    {
+    if !crate::push::worker::apns_enabled(&body.environment).map_err(AppError::Internal)? {
         return Err(AppError::BadRequest(
             "iPhoneへの通知が設定されていません".into(),
         ));
@@ -182,7 +179,11 @@ async fn test_device(
     }
     let mut db = state.db.clone();
     let device = reserve_test(&mut db, &actor.id, &request.device).await?;
-    crate::apns::test_device(&mut db, &device, &request.test_id).await?;
+    if crate::push::worker::dedicated() {
+        crate::push::worker::test_device(&mut db, &device, &request.test_id).await?;
+    } else {
+        crate::apns::test_device(&mut db, &device, &request.test_id).await?;
+    }
     Ok(Json(json!({"ok": true})))
 }
 

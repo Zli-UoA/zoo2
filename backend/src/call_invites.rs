@@ -249,7 +249,7 @@ async fn cancel_orphaned_in(db: &mut toasty::Db, channel_id: Option<&str>) {
     .exec(db)
     .await;
     match result {
-        Ok(rows) => push::dispatch_call_invite_ends(db.clone(), parse_rows(rows)),
+        Ok(rows) => push::dispatch_call_invite_ends(db.clone(), parse_rows(rows)).await,
         Err(e) => tracing::warn!("Failed to cancel orphaned call invites: {e}"),
     }
 }
@@ -282,7 +282,7 @@ pub async fn sweep(db: &mut toasty::Db) -> Result<(), AppError> {
     ))
     .exec(db)
     .await?;
-    push::dispatch_call_invite_ends(db.clone(), parse_rows(rows));
+    push::dispatch_call_invite_ends(db.clone(), parse_rows(rows)).await;
     // 応答してから入った人で、入室の記録（`joined_at`）が残らなかったもの（記録の更新が失敗したときなど）を補う。
     // 残らないと、入室して退出したあとに、席の予約が戻ってしまう。`responded_at` は変えない。
     toasty::sql::statement(
@@ -355,8 +355,9 @@ pub async fn sweep(db: &mut toasty::Db) -> Result<(), AppError> {
                     invitee_id: m.invitee_id.clone(),
                 })
                 .collect(),
-        );
-        push::dispatch_db(db.clone(), notifications);
+        )
+        .await;
+        push::dispatch_db(db.clone(), notifications).await;
     }
     cancel_orphaned_in(db, None).await;
     Ok(())
@@ -461,7 +462,7 @@ pub async fn create(
         &ids,
     )
     .await?;
-    push::dispatch_call_invites(state.db.clone(), created.clone(), state.call_sfu.is_some());
+    push::dispatch_call_invites(state.db.clone(), created.clone(), state.call_sfu.is_some()).await;
 
     Ok(Json(serde_json::json!({
         "invites": created
@@ -552,7 +553,7 @@ async fn respond(
         return Err(AppError::Conflict("Invite is no longer pending".into()));
     }
     // 応答・拒否・取り消しを、呼ばれた人の他の端末に伝えて、出ている通知を閉じる。
-    push::dispatch_call_invite_ends(state.db.clone(), ended);
+    push::dispatch_call_invite_ends(state.db.clone(), ended).await;
 
     Ok(Json(
         serde_json::json!({ "ok": true, "channel_id": row.channel_id }),

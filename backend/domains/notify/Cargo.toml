@@ -9,6 +9,7 @@ sha2 = "0.11"
 
 [package.metadata.citadel]
 tables = [
+    "notify_jobs",
     "apns_revocation_capacity",
     "apns_revocations",
     "apns_subscriptions",

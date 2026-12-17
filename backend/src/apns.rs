@@ -1,6 +1,6 @@
 mod calls;
 mod preview;
-pub(crate) use calls::dispatch_call_invites;
+pub(crate) use calls::{deliver_invites, dispatch_call_invites};
 
 use crate::{
     error::AppError,
@@ -221,7 +221,10 @@ fn client() -> anyhow::Result<reqwest::Client> {
     Ok(CLIENT.get_or_init(|| client).clone())
 }
 
-async fn deliver_batch(mut db: toasty::Db, notifications: &[Notification]) -> anyhow::Result<()> {
+pub(crate) async fn deliver_batch(
+    mut db: toasty::Db,
+    notifications: &[Notification],
+) -> anyhow::Result<()> {
     let configs = delivery_configs()?;
     if configs.is_empty() {
         return Ok(());
@@ -317,6 +320,7 @@ async fn authorized_payload(
            AND ($4::text IS NULL OR (c.id IS NOT NULL AND c.deleted_at IS NULL AND actor.id IS NOT NULL
            AND (NOT c.is_private AND NOT c.is_dm AND NOT u.is_guest OR EXISTS(
                SELECT 1 FROM channel_user WHERE user_id=u.id AND channel_id=c.id))
+           AND NOT EXISTS(SELECT 1 FROM user_channel_notification_settings WHERE user_id=u.id AND channel_id=c.id AND notification_level='mute')
            AND NOT EXISTS(SELECT 1 FROM user_event_settings WHERE user_id=u.id AND dnd_until>now())
            AND (m.id IS NOT NULL OR ($5::text IS NULL AND $6='missed_call'))))",
     )
@@ -508,14 +512,22 @@ async fn send_if_allowed(
     let Some(body) = authorized.await? else {
         return Ok(DeliveryOutcome::Skipped);
     };
-    let response = request
-        .json(&body)
-        .send()
-        .await
-        .map_err(|_| AppError::BadGateway("Appleに接続できませんでした".into()))?;
-    delivery_response(response)
-        .await
-        .map_err(|_| AppError::BadGateway("Appleが通知を受理しませんでした".into()))
+    let result = async {
+        let response = request
+            .json(&body)
+            .send()
+            .await
+            .map_err(|_| AppError::BadGateway("Appleに接続できませんでした".into()))?;
+        delivery_response(response)
+            .await
+            .map_err(|_| AppError::BadGateway("Appleが通知を受理しませんでした".into()))
+    }
+    .await;
+    crate::push::worker::record(
+        matches!(result, Ok(DeliveryOutcome::Accepted)),
+        matches!(result, Ok(DeliveryOutcome::Invalid(_))),
+    );
+    result
 }
 
 async fn delivery_response(response: reqwest::Response) -> anyhow::Result<DeliveryOutcome> {
@@ -620,6 +632,16 @@ mod tests {
         .exec(&mut tx)
         .await?;
         assert!(can_deliver(&mut tx, &sub, Some(&notification)).await?);
+        toasty::sql::statement("INSERT INTO user_channel_notification_settings(user_id,channel_id,notification_level) VALUES($1,$2,'mute') ON CONFLICT(user_id,channel_id) DO UPDATE SET notification_level='mute'")
+            .bind(user.as_str()).bind(channel.as_str()).exec(&mut tx).await?;
+        assert!(!can_deliver(&mut tx, &sub, Some(&notification)).await?);
+        toasty::sql::statement(
+            "DELETE FROM user_channel_notification_settings WHERE user_id=$1 AND channel_id=$2",
+        )
+        .bind(user.as_str())
+        .bind(channel.as_str())
+        .exec(&mut tx)
+        .await?;
         let other_device = ApnsSubscription::create()
             .id(digest(&channel))
             .user_id(user.as_str())

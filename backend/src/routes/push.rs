@@ -11,7 +11,7 @@ use crate::{
     auth::AuthUser,
     error::AppError,
     models::{PushSubscription, now_utc_millis},
-    push::PushConfig,
+    push::worker,
     state::AppState,
 };
 
@@ -23,10 +23,10 @@ pub fn router() -> Router<AppState> {
 }
 
 async fn config(_actor: AuthUser) -> Result<Json<Value>, AppError> {
-    let config = PushConfig::from_env().map_err(AppError::Internal)?;
-    let android = crate::push::fcm::FcmConfig::from_env().map_err(AppError::Internal)?;
+    let config = worker::public_key().map_err(AppError::Internal)?;
+    let android = worker::project().map_err(AppError::Internal)?;
     Ok(Json(
-        json!({"publicKey": config.map(|c| c.public_key), "fcmDmCalls": android.is_some(), "fcmAtomicRegistration": true, "fcmProjectId": android.map(|c| c.project_id)}),
+        json!({"publicKey": config, "fcmDmCalls": android.is_some(), "fcmAtomicRegistration": true, "fcmProjectId": android}),
     ))
 }
 
@@ -87,10 +87,7 @@ async fn save_subscription(
 ) -> Result<Json<Value>, AppError> {
     let (p256dh, auth_secret) = match body.transport {
         Transport::Fcm => {
-            if crate::push::fcm::FcmConfig::from_env()
-                .map_err(AppError::Internal)?
-                .is_none()
-            {
+            if worker::project().map_err(AppError::Internal)?.is_none() {
                 return Err(AppError::BadRequest(
                     "Android push notifications are not configured".into(),
                 ));
@@ -103,10 +100,7 @@ async fn save_subscription(
             (None, None)
         }
         Transport::Webpush => {
-            if PushConfig::from_env()
-                .map_err(AppError::Internal)?
-                .is_none()
-            {
+            if worker::public_key().map_err(AppError::Internal)?.is_none() {
                 return Err(AppError::BadRequest(
                     "Push notifications are not configured".into(),
                 ));

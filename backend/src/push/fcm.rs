@@ -59,7 +59,7 @@ impl FcmConfig {
         }))
     }
 
-    async fn access_token(&self, client: &reqwest::Client) -> anyhow::Result<String> {
+    pub(super) async fn access_token(&self, client: &reqwest::Client) -> anyhow::Result<String> {
         struct CachedToken {
             key: Vec<u8>,
             token: String,
@@ -131,18 +131,19 @@ impl FcmConfig {
         user: &str,
         payload: &NotificationPayload,
         ttl: u32,
+        access: &str,
     ) -> anyhow::Result<bool> {
         let (token, binding) = registration(endpoint)
             .ok_or_else(|| anyhow::anyhow!("Invalid Android registration"))?;
         let body = fitting_message(token, binding, user, payload, ttl)?;
-        let access = self.access_token(client).await?;
+
         post_message(
             client,
             &format!(
                 "https://fcm.googleapis.com/v1/projects/{}/messages:send",
                 self.project_id
             ),
-            &access,
+            access,
             &body,
         )
         .await

@@ -331,7 +331,7 @@ async fn create(
         vec![]
     };
     tx.commit().await?;
-    crate::push::dispatch(state, notifications);
+    crate::push::dispatch(state, notifications).await;
     Ok((StatusCode::CREATED, Json(json!({"id":id}))))
 }
 async fn mutable_post(

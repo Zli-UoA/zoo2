@@ -23,7 +23,8 @@ const CALL_PAYLOAD_SQL: &str = "WITH device AS MATERIALIZED (
  WHERE i.id=$1::uuid AND i.status='pending' AND i.expires_at>clock_timestamp()
    AND (NOT c.is_private AND NOT c.is_dm AND NOT u.is_guest OR EXISTS(
        SELECT 1 FROM channel_user WHERE user_id=u.id AND channel_id=c.id))
-   AND NOT EXISTS(SELECT 1 FROM user_event_settings WHERE user_id=u.id AND dnd_until>now())
+   AND NOT EXISTS(SELECT 1 FROM user_channel_notification_settings WHERE user_id=u.id AND channel_id=c.id AND notification_level='mute')
+           AND NOT EXISTS(SELECT 1 FROM user_event_settings WHERE user_id=u.id AND dnd_until>now())
    AND (NOT $4::bool OR NOT EXISTS(
        SELECT 1 FROM call_rooms r WHERE r.channel_id=c.id AND r.mode='sfu'))";
 
@@ -63,24 +64,29 @@ pub(crate) fn dispatch_call_invites(
     invites: Vec<CallInvitePush>,
     sfu_enabled: bool,
 ) {
-    tokio::spawn(async move {
-        let result: anyhow::Result<()> = async {
-            let configs = delivery_configs()?;
-            if configs.is_empty() {
-                return Ok(());
-            }
-            let client = client()?;
-            deliver_calls(db, invites, |db, sub, invite| {
-                deliver_device(&client, &configs, db, sub, invite, sfu_enabled)
-            })
-            .await;
-            Ok(())
+    tokio::spawn(deliver_invites(db, invites, sfu_enabled));
+}
+pub(crate) async fn deliver_invites(
+    db: toasty::Db,
+    invites: Vec<CallInvitePush>,
+    sfu_enabled: bool,
+) {
+    let result: anyhow::Result<()> = async {
+        let configs = delivery_configs()?;
+        if configs.is_empty() {
+            return Ok(());
         }
+        let client = client()?;
+        deliver_calls(db, invites, |db, sub, invite| {
+            deliver_device(&client, &configs, db, sub, invite, sfu_enabled)
+        })
         .await;
-        if result.is_err() {
-            tracing::warn!("VoIP通知の設定を読み取れませんでした");
-        }
-    });
+        Ok(())
+    }
+    .await;
+    if result.is_err() {
+        tracing::warn!("VoIP通知の設定を読み取れませんでした");
+    }
 }
 
 async fn deliver_calls<F, Fut>(db: toasty::Db, invites: Vec<CallInvitePush>, send: F)
