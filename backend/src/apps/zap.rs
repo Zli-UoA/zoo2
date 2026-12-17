@@ -8,6 +8,7 @@ use axum::{
     routing::{get, post},
 };
 use base64::{Engine, engine::general_purpose::STANDARD};
+use futures_util::{SinkExt, Stream, StreamExt};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
@@ -15,6 +16,7 @@ use std::{
     collections::{BTreeMap, HashMap, HashSet},
     sync::{Arc, LazyLock, Mutex},
 };
+use tokio_tungstenite::tungstenite::{Error as SocketError, Message, protocol::WebSocketConfig};
 
 pub fn router() -> Router<AppState> {
     Router::new()
@@ -763,9 +765,7 @@ async fn socket(
     Path(app): Path<String>,
     Json(input): Json<Socket>,
 ) -> Result<Json<Value>, AppError> {
-    use futures_util::{SinkExt, StreamExt};
     use std::time::Duration;
-    use tokio_tungstenite::tungstenite::{Message, protocol::WebSocketConfig};
 
     const FRAME_BYTES: usize = 32 * 1024;
     // Leave room for the URL and RPC envelope within the mobile bridge's 400,000 bytes.
@@ -826,21 +826,32 @@ async fn socket(
                 .await
                 .map_err(|_| gateway())?;
         }
-        let mut messages = Vec::with_capacity(input.receive);
-        while messages.len() < input.receive {
-            match socket.next().await {
-                Some(Ok(Message::Text(text))) => messages.push(text.to_string()),
-                Some(Ok(Message::Close(_))) | None => break,
-                Some(Ok(_)) => {}
-                Some(Err(_)) => return Err(gateway()),
-            }
-        }
+        let messages = receive_messages(&mut socket, input.receive)
+            .await
+            .map_err(|_| gateway())?;
         let _ = socket.close(None).await;
-        Ok(Json(json!({ "messages": messages })))
+        Ok::<_, AppError>(Json(json!({ "messages": messages })))
     })
     .await
     .map_err(|_| AppError::BadGateway("ZAP upstream socket timed out".into()))??;
     Ok(result)
+}
+
+async fn receive_messages(
+    socket: &mut (impl Stream<Item = Result<Message, SocketError>> + Unpin),
+    mut remaining: usize,
+) -> Result<Vec<String>, SocketError> {
+    let mut messages = Vec::with_capacity(remaining);
+    while remaining > 0 {
+        match socket.next().await.transpose()? {
+            Some(Message::Text(text)) => messages.push(text.to_string()),
+            Some(Message::Binary(_)) => {} // Counts toward the limit but has no text to return.
+            Some(Message::Close(_)) | None => break,
+            Some(_) => continue,
+        }
+        remaining -= 1;
+    }
+    Ok(messages)
 }
 
 async fn consent(
@@ -897,6 +908,29 @@ async fn revoke(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[tokio::test]
+    async fn socket_counts_binary_and_text_but_skips_control_frames() {
+        let mut socket = futures_util::stream::iter([
+            Ok(Message::Ping(Default::default())),
+            Ok(Message::text("one")),
+            Ok(Message::Pong(Default::default())),
+            Ok(Message::binary(vec![1])),
+            Ok(Message::text("three")),
+        ]);
+        assert_eq!(receive_messages(&mut socket, 2).await.unwrap(), ["one"]);
+        assert_eq!(
+            socket.next().await.unwrap().unwrap(),
+            Message::text("three")
+        );
+
+        let mut binary = futures_util::stream::iter((0..9).map(|i| Ok(Message::binary(vec![i]))));
+        assert!(receive_messages(&mut binary, 8).await.unwrap().is_empty());
+        assert_eq!(
+            binary.next().await.unwrap().unwrap(),
+            Message::binary(vec![8])
+        );
+    }
 
     #[test]
     fn socket_uses_an_explicit_tls_provider() {
