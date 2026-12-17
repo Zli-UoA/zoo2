@@ -487,15 +487,43 @@ async fn deliver(
     let client = tokio::time::timeout_at(deadline, pinned_client(url))
         .await
         .map_err(timeout)??;
-    if !tokio::time::timeout_at(deadline, can_send(db, event, Some((url, signing))))
+    authorize_and_send(
+        deadline,
+        can_send(db, event, Some((url, signing))),
+        signed_post(client, url, signing, event),
+    )
+    .await
+}
+
+// 通常の再認可に 100ms を見込む。これを超えて送信時間が削られたときは、
+// 全体の期限切れだけでは宛先の遅延と区別できない。DNS・接続エラー・HTTP 応答は従来どおり扱う。
+const AUTHORIZATION_ALLOWANCE: Duration = Duration::from_millis(100);
+
+async fn authorize_and_send<T>(
+    deadline: tokio::time::Instant,
+    authorize: impl Future<Output = Result<bool, AppError>>,
+    send: impl Future<Output = Result<T, AppError>>,
+) -> Result<bool, AppError> {
+    let start = tokio::time::Instant::now();
+    if !tokio::time::timeout_at(deadline, authorize)
         .await
         .map_err(authorization_timeout)??
     {
         return Ok(false);
     }
-    tokio::time::timeout_at(deadline, signed_post(client, url, signing, event))
-        .await
-        .map_err(timeout)??;
+    let now = tokio::time::Instant::now();
+    if now >= deadline {
+        return Ok(false);
+    }
+    match tokio::time::timeout_at(deadline, send).await {
+        Ok(response) => {
+            response?;
+        }
+        Err(e) if now.duration_since(start) > AUTHORIZATION_ALLOWANCE => {
+            return Err(authorization_timeout(e));
+        }
+        Err(_) => return Err(AppError::BadGateway(MSG_TIMEOUT.into())),
+    }
     Ok(true)
 }
 
@@ -1154,6 +1182,48 @@ mod tests {
             breaker_outcome(&result),
             super::super::circuit::Outcome::Ignore
         ));
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn late_authorization_does_not_blame_the_endpoint() {
+        use super::super::circuit::Outcome;
+        use tokio::time::{Instant, sleep};
+        for (delay, expected) in [
+            (2900, Outcome::Ignore),
+            (100, Outcome::Failure),
+            (101, Outcome::Ignore),
+            (1, Outcome::Failure),
+        ] {
+            let start = Instant::now();
+            let result = authorize_and_send(
+                start + Duration::from_secs(3),
+                async {
+                    sleep(Duration::from_millis(delay)).await;
+                    Ok(true)
+                },
+                async {
+                    sleep(Duration::from_secs(4)).await;
+                    Ok(())
+                },
+            )
+            .await
+            .map(|_| ());
+            assert_eq!(start.elapsed(), Duration::from_secs(3));
+            assert_eq!(breaker_outcome(&result), expected);
+        }
+        for error in [MSG_SEND.to_owned(), format!("{MSG_STATUS_PREFIX}503")] {
+            let result = authorize_and_send(
+                Instant::now() + Duration::from_secs(3),
+                async {
+                    sleep(Duration::from_millis(2900)).await;
+                    Ok(true)
+                },
+                async { Err::<(), _>(AppError::BadGateway(error)) },
+            )
+            .await
+            .map(|_| ());
+            assert_eq!(breaker_outcome(&result), Outcome::Failure);
+        }
     }
 
     #[test]

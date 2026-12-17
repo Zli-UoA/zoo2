@@ -5503,7 +5503,16 @@ $$;
 
 -- 保留中の旧形式も含め、削除通知は投稿の識別に必要な項目だけを渡す。
 CREATE OR REPLACE FUNCTION app_delivery_payload(delivery app_deliveries) RETURNS jsonb LANGUAGE sql STABLE AS $$
- SELECT CASE WHEN delivery.event_type IN ('message.deleted','message.metadata_deleted')
+ SELECT CASE WHEN delivery.event_type='message.metadata_deleted' THEN
+  -- 投稿が残っていればメタデータ単独の削除。再送時にも現在の権限と投稿を照合する。
+  jsonb_set(delivery.payload::jsonb,'{data}',
+   jsonb_build_object('id',delivery.payload::jsonb #> '{data,id}') ||
+   CASE WHEN i.scopes::jsonb ? 'metadata:read' AND delivery.payload::jsonb->'data' ? 'previous_metadata'
+    AND EXISTS (SELECT 1 FROM messages m WHERE m.id=delivery.payload::jsonb #>> '{data,id}'
+     AND m.channel_id=delivery.channel_id AND m.deleted_at IS NULL)
+   THEN jsonb_build_object('previous_metadata',delivery.payload::jsonb #> '{data,previous_metadata}')
+   ELSE '{}'::jsonb END)
+ WHEN delivery.event_type='message.deleted'
  THEN jsonb_set(delivery.payload::jsonb,'{data}',jsonb_build_object(
   'id',delivery.payload::jsonb #> '{data,id}','channel_id',delivery.channel_id,
   'parent_id',delivery.payload::jsonb #> '{data,parent_id}','user_id',delivery.payload::jsonb #> '{data,user_id}',

@@ -3753,3 +3753,65 @@ async fn encrypted_delivery_requires_current_channel_mode_scope_and_grant() -> a
     assert!(!apps::delivery::can_send(&db, &deletion, None).await?);
     Ok(())
 }
+
+#[tokio::test]
+async fn metadata_deletion_only_carries_old_values_while_authorized_and_live() -> anyhow::Result<()>
+{
+    let f = fixture_with_events(json!(["message.metadata_deleted"])).await?;
+    let mut db = f.state.db.clone();
+    let metadata = json!({"event_type":"issue","event_payload":{"id":42}});
+    let posted = ok(
+        &f.app,
+        "POST",
+        "/api/messages",
+        &f.owner,
+        json!({"channel_id":f.channel,"content":"fixture body","metadata":metadata}),
+    )
+    .await;
+    let id = posted["data"]["id"].as_str().unwrap();
+    ok(
+        &f.app,
+        "DELETE",
+        &format!("/api/messages/{id}/metadata"),
+        &f.owner,
+        Value::Null,
+    )
+    .await;
+    let event = apps::delivery::claim(&db, &f.installation).await?.unwrap();
+    assert_eq!(
+        event["event"]["data"],
+        json!({"id":id,"previous_metadata":metadata})
+    );
+    assert!(apps::delivery::can_send(&db, &event, None).await?);
+    let delivery = event["delivery_id"].as_str().unwrap();
+    let inspect = "SELECT json_build_object('allowed',app_delivery_allowed(d),'data',app_delivery_payload(d)->'data')::text FROM app_deliveries d WHERE id=$1";
+    let mut tx = db.transaction().await?;
+    apps::query(&mut tx,"UPDATE app_installations SET scopes=(scopes::jsonb-'metadata:read')::text WHERE id=$1 RETURNING '{}'::text",&[&f.installation]).await?;
+    let revoked = apps::one(&mut tx, inspect, &[delivery]).await?;
+    assert_eq!(revoked, json!({"allowed":false,"data":{"id":id}}));
+    tx.commit().await?;
+    assert!(!apps::delivery::can_send(&db, &event, None).await?);
+    let mut tx = db.transaction().await?;
+    apps::query(
+        &mut tx,
+        "UPDATE app_installations SET scopes=$2 WHERE id=$1 RETURNING '{}'::text",
+        &[&f.installation, &json!(apps::SCOPES).to_string()],
+    )
+    .await?;
+    tx.commit().await?;
+    assert!(apps::delivery::can_send(&db, &event, None).await?);
+    ok(
+        &f.app,
+        "DELETE",
+        &format!("/api/messages/{id}"),
+        &f.owner,
+        Value::Null,
+    )
+    .await;
+    assert!(!apps::delivery::can_send(&db, &event, None).await?);
+    let mut tx = db.transaction().await?;
+    let deleted = apps::one(&mut tx, inspect, &[delivery]).await?;
+    assert_eq!(deleted, json!({"allowed":true,"data":{"id":id}}));
+    tx.commit().await?;
+    Ok(())
+}
