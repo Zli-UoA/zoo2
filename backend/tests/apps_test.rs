@@ -6199,8 +6199,10 @@ async fn zap_separates_preview_publication_and_version_consent() -> anyhow::Resu
     let mut config = Config::from_env();
     config.dev_auth_enabled = true;
     config.web_origin = Some("https://web.example.org:8443".into());
-    let db = init_db(&config.database_url).await?;
-    let app = create_router(AppState::new(db, config));
+    // Eight contenders, a lock holder and an observer, even with DB_MAX_POOL_SIZE=1.
+    let db = backend::db::init_db_with_pool(&config.database_url, 10).await?;
+    let state = AppState::new(db, config);
+    let app = create_router(state.clone());
     let owner = Uuid::new_v4().to_string();
     let reader = Uuid::new_v4().to_string();
     let admin = backend::auth::DEFAULT_DEV_USER_ID;
@@ -6227,7 +6229,8 @@ async fn zap_separates_preview_publication_and_version_consent() -> anyhow::Resu
     let public = format!("/api/zap/{id}");
     use base64::{Engine, engine::general_purpose::STANDARD};
     use sha2::{Digest, Sha256};
-    let html = "<!doctype html><link rel=stylesheet href=theme.css><h1>ZAP</h1>";
+    // File content remains base64 through registration, detail lookup and launch, even with NUL.
+    let html = "<!doctype html><link rel=stylesheet href=theme.css><h1>ZAP\0</h1>";
     let css = "h1 { color: green }";
     let file_hash = |bytes: &[u8]| {
         Sha256::digest(bytes)
@@ -6247,6 +6250,17 @@ async fn zap_separates_preview_publication_and_version_consent() -> anyhow::Resu
             "files": {"index.html": STANDARD.encode(html), "theme.css": STANDARD.encode(css)}
         }
     });
+    let mut invalid_label = definition.clone();
+    invalid_label["label"] = json!("a\0b");
+    let (status, _) = req(
+        &app,
+        "POST",
+        &format!("{public}/versions"),
+        &owner,
+        invalid_label,
+    )
+    .await;
+    assert_eq!(status, StatusCode::BAD_REQUEST);
     let (status, first) = req(
         &app,
         "POST",
@@ -6684,6 +6698,15 @@ async fn zap_separates_preview_publication_and_version_consent() -> anyhow::Resu
             req(&app, "POST", &versions_path, &owner, definition.clone()).await;
         assert_eq!(status, StatusCode::OK, "{response}");
     }
+    let mut db = state.db.clone();
+    let mut hold = db.transaction().await?;
+    backend::apps::query(
+        &mut hold,
+        "SELECT '{}'::text FROM apps WHERE id=$1 FOR UPDATE",
+        &[id],
+    )
+    .await?;
+    let holder = backend_pid(&mut hold).await?;
     let mut attempts = tokio::task::JoinSet::new();
     for _ in 0..8 {
         let (app, path, owner, body) = (
@@ -6694,6 +6717,16 @@ async fn zap_separates_preview_publication_and_version_consent() -> anyhow::Resu
         );
         attempts.spawn(async move { req(&app, "POST", &path, &owner, body).await });
     }
+    let mut waiting = 0;
+    for _ in 0..100 {
+        waiting = lock_waiters(&state, &holder, "%FROM apps%FOR NO KEY UPDATE%").await?;
+        if waiting >= 2 {
+            break;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+    }
+    hold.commit().await?;
+    assert!(waiting >= 2, "registrations must contend on the App row");
     let mut accepted = 0;
     while let Some(attempt) = attempts.join_next().await {
         let (status, response) = attempt?;

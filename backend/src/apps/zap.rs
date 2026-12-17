@@ -420,6 +420,9 @@ async fn register(
     Json(input): Json<Registration>,
 ) -> Result<Json<Value>, AppError> {
     input.definition.validate()?;
+    if input.label.contains('\0') {
+        return Err(invalid("Version labels cannot contain NUL"));
+    }
     if input.label.trim().is_empty() || input.label.chars().count() > 80 {
         return Err(invalid("Enter a version label of at most 80 characters"));
     }
@@ -765,6 +768,23 @@ struct Socket {
     receive: usize,
 }
 
+fn socket_url(value: &str, origins: &[String]) -> Result<reqwest::Url, AppError> {
+    let mut target = value
+        .strip_prefix("wss://")
+        .filter(|_| value.len() <= 2048)
+        .and_then(|rest| https_url(&format!("https://{rest}")))
+        .ok_or_else(|| invalid("A WSS URL on port 443 is required"))?;
+    if !origins.contains(&target.origin().ascii_serialization()) {
+        return Err(AppError::Forbidden(
+            "ZAP destination was not approved".into(),
+        ));
+    }
+    target
+        .set_scheme("wss")
+        .map_err(|_| invalid("Invalid WSS URL"))?;
+    Ok(target)
+}
+
 async fn socket(
     State(s): State<AppState>,
     actor: AuthUser,
@@ -779,20 +799,7 @@ async fn socket(
     let manifest: Manifest =
         live_version(&s, &actor, &app, &input.version, VersionField::Manifest).await?;
     manifest.require_scope("network")?;
-    let secure = input
-        .url
-        .strip_prefix("wss://")
-        .filter(|_| input.url.len() <= 2048)
-        .and_then(|rest| https_url(&format!("https://{rest}")))
-        .ok_or_else(|| invalid("A WSS URL on port 443 is required"))?;
-    if !manifest
-        .origins
-        .contains(&secure.origin().ascii_serialization())
-    {
-        return Err(AppError::Forbidden(
-            "ZAP destination was not approved".into(),
-        ));
-    }
+    let target = socket_url(&input.url, &manifest.origins)?;
     if !(1..=8).contains(&input.receive)
         || input.messages.len() > 8
         || input.messages.iter().any(|text| text.len() > FRAME_BYTES)
@@ -805,7 +812,7 @@ async fn socket(
     }
     let _slot = outbound_slot(&actor.id, &app)?;
     let result = tokio::time::timeout(Duration::from_secs(10), async {
-        let host = secure
+        let host = target
             .domain()
             .ok_or_else(|| invalid("A DNS hostname is required"))?;
         let addresses = crate::activitypub::transport::resolve_public_https(host).await?;
@@ -817,7 +824,7 @@ async fn socket(
             .max_message_size(Some(FRAME_BYTES))
             .max_frame_size(Some(FRAME_BYTES));
         let (mut socket, _) = tokio_tungstenite::client_async_tls_with_config(
-            input.url.as_str(),
+            target.as_str(),
             tcp,
             Some(config),
             Some(tokio_tungstenite::Connector::Rustls(
@@ -914,6 +921,15 @@ async fn revoke(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn socket_handshake_uses_the_approved_normalized_url() {
+        let origins = ["https://example.org".to_owned()];
+        let target = socket_url("wss://EXAMPLE.org:443/a/../b?q=x%2By", &origins).unwrap();
+        assert_eq!(target.as_str(), "wss://example.org/b?q=x%2By");
+        assert!(socket_url("wss://other.example.org/", &origins).is_err());
+        assert!(socket_url("wss://example.org:8443/", &origins).is_err());
+    }
 
     #[tokio::test]
     async fn socket_counts_binary_and_text_but_skips_control_frames() {

@@ -10,6 +10,21 @@ A を登録 App 数、V を登録した版の総数、C を同意の総数、K �
 
 登録時に `manifest` を `definition` と同じ行に保存する。登録・審査・公開・停止で変更する版または公開先は最大1行、監査ログ INSERT は1行。同意と取り消しは複合主キーの最大1行。公開・停止と同意は App → インストールの順でロックする。従来の版の `manifest` が NULL の場合、参照した1行だけ本文から値を読み出す。既存行の一括更新は行わない。
 
+## 公開先を増やした一覧の実行計画
+
+PostgreSQL 16.15 の隔離した検証用スキーマで、`apps`、`app_installations`、`zap_releases`、`zap_consents` を `LIKE ... INCLUDING ALL` で複製した UNLOGGED 表に、App ごとに各1行を投入した。全件で同じ利用者が同意済み。各規模で ANALYZE 後、JIT を無効にして公開一覧の SQL を `EXPLAIN (ANALYZE, BUFFERS, FORMAT JSON)` で2回ずつ計測した。下の HTTP 測定とは別の読み取り専用の計画比較で、接続待ちや通信は含まない。
+
+ページサイズは50。深いページは末尾100件手前、全件除外は末尾200件手前の ID をカーソルにした。後者では続く51件の設置を無効にした。利用可否は SQL が返すフラグを使ってアプリ側で判定するため、全件除外でも SQL は51件を返す。
+
+| 公開先 | 条件 | 公開先の論理ブロック | 計画全体の論理ブロック | 実行時間 ms（初回／再実行） |
+| ---: | --- | ---: | ---: | ---: |
+| 300,000 | 深いページ | 5 | 620 | 1.014／1.005 |
+| 300,000 | 全件除外 | 5 | 620 | 1.017／0.989 |
+| 1,000,000 | 深いページ | 4 | 620 | 1.040／0.998 |
+| 1,000,000 | 全件除外 | 5 | 621 | 1.188／1.116 |
+
+全条件で公開先の主キー走査は51行×1回、App・設置・同意の索引走査はそれぞれ1行×51回。各結合の出力とソート入力は51行で、SQL のフィルター除外は0行。論理ブロックは shared hit と read の合計で、初回と再実行は同数。計画全体には最上位ノードの値を使い、子ノードの値を二重に加算していない。
+
 ## 30万件・100万件での HTTP 測定
 
 PostgreSQL 16.15（macOS arm64、Docker 12 CPU、約7.75 GiB）で、各規模とも1つの App に版と同意を集中させた。1ページは50件、深い版一覧は末尾の100件手前を指定した。公開版は復号後4 MiBで、JSON は約5.59 MB。統計を更新し、JIT を無効にした。DB プールは4接続。HTTP と開発認証を使い、単独と8同時で各条件32回以上、合計2,944件を測定した。
@@ -217,7 +232,10 @@ HTTP 測定には `node sdk/pack-zap.mjs` で生成した登録 JSON を使う�
 
 ```sh
 export ZAP_TEST_API=http://127.0.0.1:8000
-export ZAP_TEST_APP="$TARGET_APP"
+# HTTP 200 の測定には各試行群ごとに新しい空の App を指定する。
+export ZAP_TEST_APP="$EMPTY_APP"
+# HTTP 409 の測定では代わりに上限に達した App を指定する。
+# export ZAP_TEST_APP="$TARGET_APP"
 export ZAP_TEST_ACTOR="$DEV_USER_ID"
 export ZAP_TEST_PACKAGE=/tmp/zap-registration.json
 seq 1 32 | xargs -P8 -I ID curl -sS -o /dev/null \
