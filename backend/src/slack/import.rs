@@ -481,8 +481,8 @@ pub(crate) async fn validate_mappings(
     mappings: &[Mapping],
 ) -> Result<(i64, Value), AppError> {
     let team = export["team_id"].as_str().unwrap_or_default().to_string();
-    // Slack チャンネル ID → (非公開か, 件数)
-    let known: HashMap<&str, (bool, i64)> = export["analysis"]["channels"]
+    // Slack チャンネル ID → (非公開か, 件数, アーカイブ済みか)
+    let known: HashMap<&str, (bool, i64, bool)> = export["analysis"]["channels"]
         .as_array()
         .map(|c| {
             c.iter()
@@ -492,6 +492,7 @@ pub(crate) async fn validate_mappings(
                         (
                             c["is_private"].as_bool().unwrap_or(false),
                             c["message_count"].as_i64().unwrap_or(0),
+                            c["is_archived"].as_bool().unwrap_or(false),
                         ),
                     ))
                 })
@@ -504,7 +505,8 @@ pub(crate) async fn validate_mappings(
     let mut new_names = HashSet::new();
     let mut targets = HashSet::new();
     for (entry, mapping) in approved.as_array_mut().into_iter().flatten().zip(mappings) {
-        let Some(&(slack_private, count)) = known.get(mapping.slack_channel_id.as_str()) else {
+        let Some(&(slack_private, count, archived)) = known.get(mapping.slack_channel_id.as_str())
+        else {
             return Err(AppError::BadRequest(format!(
                 "Unknown Slack channel {}",
                 mapping.slack_channel_id
@@ -522,7 +524,9 @@ pub(crate) async fn validate_mappings(
         ensure_same_target(tx, &team, mapping).await?;
         match &mapping.action {
             MappingAction::Create {
-                name, is_private, ..
+                name,
+                is_private,
+                archive,
             } => {
                 // 非公開チャンネルの履歴を、メンバー以外も読める公開チャンネルに出さない
                 if slack_private && *is_private == Some(false) {
@@ -558,6 +562,7 @@ pub(crate) async fn validate_mappings(
                     &[&own],
                 )
                 .await?;
+                entry["archive"] = json!(reused.is_empty() && (archived || *archive));
                 if reused.first().is_some_and(|c| c["encrypted"] == true) {
                     return Err(crate::routes::e2ee_channels::plaintext_forbidden());
                 }
@@ -641,10 +646,10 @@ pub(crate) async fn create_run(
          mappings,total_messages,source_id) \
          SELECT $1,$2,'importing',file_name,file_size,storage_key,team_id,$3,$4::bigint,id \
          FROM slack_import_jobs WHERE id=$5 RETURNING id,mappings) \
-         INSERT INTO slack_import_approvals(job_id,slack_channel_id,action,channel_id,creator,is_private) \
-         SELECT j.id,a.slack_channel_id,a.action,a.channel_id,a.creator,a.is_private FROM job j \
+         INSERT INTO slack_import_approvals(job_id,slack_channel_id,action,channel_id,creator,is_private,archive) \
+         SELECT j.id,a.slack_channel_id,a.action,a.channel_id,a.creator,a.is_private,COALESCE(a.archive,false) FROM job j \
          CROSS JOIN LATERAL jsonb_to_recordset(j.mappings::jsonb) \
-         AS a(slack_channel_id text,action text,channel_id text,creator text,is_private boolean) \
+         AS a(slack_channel_id text,action text,channel_id text,creator text,is_private boolean,archive boolean) \
          WHERE a.action IN ('existing','create')",
     )
     .bind(id.as_str())

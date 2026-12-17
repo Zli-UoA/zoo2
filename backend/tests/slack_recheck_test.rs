@@ -590,6 +590,28 @@ async fn recheck_updates_verified_legacy_slack_post() -> anyhow::Result<()> {
         .await?
         .get(0);
     assert_eq!(reactions, 1);
+    // 旧版が作れた不一致の対応では、編集も履歴からの削除も認めない。
+    let other = format!("B{}", uuid::Uuid::new_v4().simple());
+    db.execute("INSERT INTO slack_channels(team_id,slack_channel_id,channel_id) VALUES($1,'C1',$3),($2,'C2',$3)",&[&other,&f.team,&f.channel]).await?;
+    for (team, channel) in [(other.as_str(), "C1"), (f.team.as_str(), "C2"), ("", "")] {
+        db.execute("UPDATE messages SET import_team_id=NULLIF($2,''),import_channel_id=NULLIF($3,'') WHERE id=$1",&[&id,&team,&channel]).await?;
+        history(
+            &f,
+            json!([{"type":"message","ts":ts,"user":"UA","text":"wrong",
+            "edited":{"user":"UA","ts":format!("{sec}.000004")}}]),
+        )
+        .await;
+        trigger(&f, true).await?;
+        assert_eq!(row(&f, &id).await["content"], "new");
+        history(&f, json!([])).await;
+        trigger(&f, true).await?;
+        assert_eq!(row(&f, &id).await["deleted"], false);
+    }
+    db.execute(
+        "UPDATE messages SET import_team_id=$2,import_channel_id='C1' WHERE id=$1",
+        &[&id, &f.team],
+    )
+    .await?;
     history(&f, json!([])).await;
     trigger(&f, true).await?;
     assert_eq!(row(&f, &id).await["deleted"], true);

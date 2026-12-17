@@ -225,6 +225,7 @@ erDiagram
       timestamp(3) deleted_at
       boolean imported_from_slack
       text slack_import_kind
+      text slack_creation_job_id
       timestamp(3) slack_imported_at
       text topic
       text posting_policy

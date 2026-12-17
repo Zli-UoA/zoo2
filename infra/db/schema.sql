@@ -21,6 +21,7 @@ CREATE TABLE channels (
   deleted_at timestamp(3),
   imported_from_slack boolean NOT NULL DEFAULT false,
   slack_import_kind text,
+  slack_creation_job_id text,
   slack_imported_at timestamp(3),
   CONSTRAINT "Channel_pkey" PRIMARY KEY (id),
   CONSTRAINT channels_channel_name_key UNIQUE (channel_name),
@@ -2101,6 +2102,7 @@ CREATE INDEX idx_slack_import_jobs_source_id ON slack_import_jobs (source_id);
 
 -- API が開始時に承認した取り込み先。ワーカーには書き込み権限を与えない。
 CREATE TABLE slack_import_approvals (
+  archive boolean NOT NULL DEFAULT false,
   job_id text NOT NULL REFERENCES slack_import_jobs(id) ON DELETE CASCADE ON UPDATE CASCADE,
   slack_channel_id text NOT NULL,
   action text NOT NULL,

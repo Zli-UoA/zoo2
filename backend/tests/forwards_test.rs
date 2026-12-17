@@ -909,6 +909,11 @@ async fn slack_hints_and_backfill_forwards_restore_forwards_without_bumping_edit
     )
     .await?;
 
+    // この正例は、由来を確認して保存した Slack 投稿を使う。
+    sql_exec(&state, "UPDATE messages m SET import_team_id=z.team_id,import_channel_id=z.slack_channel_id,import_version=z.ts::numeric
+        FROM slack_message_map z WHERE m.id=z.message_id AND z.team_id=$1 AND z.slack_channel_id=$2 AND z.origin='slack'
+        RETURNING '{}'::text", &[&team,&slack_ch]).await?;
+
     let forward_attachment = json!([{
         "is_share": true,
         "channel_id": slack_ch,

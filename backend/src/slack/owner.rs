@@ -96,7 +96,7 @@ pub async fn apply(
     team: &str,
     slack_channel: &str,
 ) -> Result<i64, AppError> {
-    apply_with(tx, team, slack_channel, &[]).await
+    apply_with(tx, team, slack_channel, &[], "", "").await
 }
 
 /// ZIP の取り込みの完了時に、`archive` のチャンネル (取り込みで作ったもの) をアーカイブし、同じトランザクションで
@@ -106,28 +106,34 @@ pub async fn apply(
 pub async fn archive_and_apply(
     tx: &mut toasty::Transaction<'_>,
     team: &str,
-    archive: &[&str],
+    archive: &[(&str, &str)],
+    job: &str,
+    token: &str,
 ) -> Result<i64, AppError> {
-    apply_with(tx, team, "", archive).await
+    apply_with(tx, team, "", archive, job, token).await
 }
 
 async fn apply_with(
     tx: &mut toasty::Transaction<'_>,
     team: &str,
     slack_channel: &str,
-    archive: &[&str],
+    archive: &[(&str, &str)],
+    job: &str,
+    token: &str,
 ) -> Result<i64, AppError> {
     let mut params = vec![team];
     if !slack_channel.is_empty() {
         params.push(slack_channel);
     }
-    let archive = serde_json::to_string(archive).map_err(|e| AppError::Internal(e.into()))?;
+    let pairs: std::collections::BTreeMap<_, _> = archive.iter().copied().collect();
+    let archive = serde_json::to_string(&pairs.values().collect::<Vec<_>>())
+        .map_err(|e| AppError::Internal(e.into()))?;
     let archiving = (archive != "[]").then(|| {
         params.push(&archive);
         params.len()
     });
     let targets = targets(slack_channel, archiving);
-    let archive_sql = archiving.map(|_| crate::core_import::archive_channels());
+
     // 変えるものがなければ、全体の付け替えのロックを取らずに戻る。同期の終わりのたびに呼ぶので、
     // 連携の付け替え (1 回で最大数秒ロックを持つ) を、そろっているチャンネルの同期で待たない
     let needed = one(
@@ -137,9 +143,7 @@ async fn apply_with(
     )
     .await?;
     if needed["needed"] != true {
-        if let Some(sql) = &archive_sql {
-            exec(tx, sql, &[&archive]).await?;
-        }
+        archive_approved(tx, &pairs, team, job, token).await?;
         return Ok(0);
     }
     super::link::lock_links(tx).await?;
@@ -189,9 +193,7 @@ async fn apply_with(
         .into_iter()
         .filter_map(|row| row["id"].as_str().map(str::to_owned))
         .collect();
-    if let Some(sql) = &archive_sql {
-        exec(tx, sql, &[&archive]).await?;
-    }
+    archive_approved(tx, &pairs, team, job, token).await?;
     if locked.is_empty() {
         return Ok(0);
     }
@@ -212,15 +214,27 @@ async fn apply_with(
     Ok(changed["changed"].as_i64().unwrap_or_default())
 }
 
-async fn exec(
+async fn archive_approved(
     tx: &mut toasty::Transaction<'_>,
-    sql: &str,
-    params: &[&str],
+    pairs: &std::collections::BTreeMap<&str, &str>,
+    team: &str,
+    job: &str,
+    token: &str,
 ) -> Result<(), AppError> {
-    let mut statement = toasty::sql::statement(sql);
-    for value in params {
-        statement = statement.bind(*value);
+    if pairs.is_empty() {
+        return Ok(());
     }
-    statement.exec(tx).await?;
+    let json = serde_json::to_string(pairs).map_err(|e| AppError::Internal(e.into()))?;
+    let saved = query(
+        tx,
+        crate::core_import::archive_channels(),
+        &[&json, team, job, token],
+    )
+    .await?;
+    if saved.len() != pairs.len() {
+        return Err(AppError::Conflict(
+            "Slack archive approval or lease changed".into(),
+        ));
+    }
     Ok(())
 }

@@ -80,6 +80,19 @@ async fn main() -> anyhow::Result<()> {
                AND to_regprocedure('slack_private.finish_zip(text)') IS NULL
                AND to_regprocedure('slack_private.finish_zip(text,text,text,text,text)') IS NOT NULL
                AND to_regprocedure('slack_private.upload_verified(text)') IS NOT NULL
+               AND to_regprocedure('slack_private.lookup_message(text,text,text)') IS NULL
+               AND to_regprocedure('slack_private.lookup_message(text,text,text,text,text)') IS NOT NULL
+               AND to_regprocedure('slack_private.lookup_page(text,text)') IS NULL
+               AND to_regprocedure('slack_private.lookup_page(text,text,text,text)') IS NOT NULL
+               AND to_regprocedure('slack_private.edit_message(text,text,text,text,text,text)') IS NULL
+               AND to_regprocedure('slack_private.edit_message(text,text,text,text,text,text,text,text)') IS NOT NULL
+               AND to_regprocedure('slack_private.remove_message(text,text)') IS NULL
+               AND to_regprocedure('slack_private.remove_message(text,text,text,text)') IS NOT NULL
+               AND to_regprocedure('slack_private.archive_channels(text)') IS NULL
+               AND to_regprocedure('slack_private.archive_channels(text,text,text,text)') IS NOT NULL
+               AND NOT has_any_column_privilege('slack_private.import_map','INSERT')
+               AND to_regprocedure('slack_private.record_map(text,text,text,text)') IS NOT NULL
+               AND to_regprocedure('slack_private.recheck_candidates(text,text,text,text)') IS NOT NULL
                AND to_regprocedure('slack_private.pin_zip(text,text,text,text,text)') IS NOT NULL
                AND to_regprocedure('slack_private.unreact(text,text,text,text,text)') IS NULL
                AND to_regprocedure('slack_private.unreact(text,text,text,text,text,text)') IS NOT NULL

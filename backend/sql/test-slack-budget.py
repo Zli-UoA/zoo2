@@ -17,6 +17,7 @@ else:
 PSQL += ["-XAtq", "-v", "ON_ERROR_STOP=1"]
 COMMAND = (Path(__file__).parents[1] / "domains/core/src/import.sql").read_text()
 COMMAND += (Path(__file__).parents[1] / "domains/media/src/import.sql").read_text()
+COMMAND += (Path(__file__).parents[1] / "domains/slack/src/import.sql").read_text()
 BODY = COMMAND.split("FUNCTION slack_private.apply_message(")[1].split("$command$")[1]
 ARGS = "('72a3b9ac-6d01-147e-70c4-a1a599ece2d4','probe','test','a','1704070100','','root','','','1','off','','T','C','P')"
 EXPLAIN = "EXPLAIN (ANALYZE, BUFFERS, FORMAT JSON) "
@@ -95,9 +96,25 @@ def replay_and_lookup(total):
          "EXECUTE op('T','72a3b9ac-6d01-147e-70c4-a1a599ece2d4','{}')", 1),
         ("edit", f"PREPARE op({params}) AS {BODY}; EXECUTE op{orphan};",
          f"EXECUTE op{edit}", 12),
-        ("lookup", f"PREPARE op(text,text) AS {page};",
-         """EXECUTE op('[{"id":"root","ts":""},{"id":"hit","ts":""}]','test')""", 10),
+        ("lookup", f"PREPARE op(text,text,text,text) AS {page};",
+         """EXECUTE op('[{"id":"root","ts":""},{"id":"hit","ts":""}]','test','T','C')""", 10),
     ]
+    for name, args, limit in [
+        ("lookup_message", "'hit','test','','T','C'", 5),
+        ("edit_message", "'hit','new','','2','','1','T','C'", 6),
+        ("remove_message", "'hit','test','T','C'", 6),
+        ("record_map", "'T','C','1704070100','72a3b9ac-6d01-147e-70c4-a1a599ece2d4'", 5),
+        ("recheck_candidates", "'T','C','0','test'", 10),
+        ("recheck_candidates", "'T','D','0','test'", 10),
+    ]:
+        cmd = COMMAND.split(f"FUNCTION slack_private.{name}(")[1].split("$command$")[1]
+        types = ",".join(["text"] * (args.count(",") + 1))
+        seed = ""
+        if name == "record_map":
+            seed = f"PREPARE seed({params}) AS {BODY}; EXECUTE seed{orphan};"
+        if name == "recheck_candidates":
+            seed = "INSERT INTO slack_message_map(team_id,slack_channel_id,ts,message_id,origin) VALUES ('T','C','1','hit','slack');"
+        cases.append((name, f"{seed} PREPARE op({types}) AS {cmd};", f"EXECUTE op({args})", limit))
     for name in ["read_zip", "read_sync"]:
         read = COMMAND.split(f"FUNCTION slack_private.{name}(")[1].split("$command$")[1]
         for case in ["hit", "empty"]:
@@ -150,6 +167,9 @@ def zip_approvals(start, total):
           VALUES ('src','probe','file',1,'zip','T','ready');
         INSERT INTO slack_import_jobs(id,created_by,file_name,file_size,storage_key,team_id,status,source_id,lease_token,lease_until)
           VALUES ('run','probe','file',1,'zip','T','importing','src','active',now()+interval '1 hour');
+        INSERT INTO slack_import_approvals(job_id,slack_channel_id,action,is_private,archive) VALUES('run','N','create',false,true);
+        SELECT slack_private.create_channel('cc7c4ee9-4781-66d6-9bd2-b835dfd122b2','approved','','probe','false','0','T','N','run','active');
+        UPDATE channels SET slack_imported_at=now() WHERE id='cc7c4ee9-4781-66d6-9bd2-b835dfd122b2';
         INSERT INTO slack_import_approvals(job_id,slack_channel_id,action,channel_id,is_private) VALUES('run','C','existing','test',true);
         INSERT INTO slack_import_approvals(job_id,slack_channel_id,action,channel_id,is_private)
           SELECT 'run','C'||i,'existing','other',true FROM generate_series(1,20000) i;
@@ -221,6 +241,8 @@ def save_and_react(start, total):
             raise RuntimeError(plan)
     for command, args, limit in [
         ("finish_zip", "'test','T','C','run','active'", 8),
+        ("archive_channels", """'{"N":"cc7c4ee9-4781-66d6-9bd2-b835dfd122b2"}','T','run','active'""", 14),
+        ("archive_channels", """'{"N":"cc7c4ee9-4781-66d6-9bd2-b835dfd122b2"}','T','run','expired'""", 14),
         ("finish_zip", "'test','T','C','run','expired'", 8),
         ("pin_zip", "'other','T','C20000','run','active'", 6),
         ("pin_zip", "'other','T','missing','run','active'", 6),
@@ -233,8 +255,12 @@ def save_and_react(start, total):
     ]:
         body = COMMAND.split(f"FUNCTION slack_private.{command}(")[1].split("$command$")[1]
         params = ",".join(["text"] * (args.count(",") + 1))
+        setup = ""
+        if command == "archive_channels":
+            setup = """INSERT INTO slack_channels(team_id,slack_channel_id,channel_id) VALUES('T','N','cc7c4ee9-4781-66d6-9bd2-b835dfd122b2');"""
         sql = f"""
         BEGIN;
+        {setup}
         SET LOCAL plan_cache_mode=force_generic_plan;
         SET LOCAL zoo.suppress_app_events='on';
         PREPARE op({params}) AS {body};

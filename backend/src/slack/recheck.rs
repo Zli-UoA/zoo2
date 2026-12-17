@@ -215,10 +215,7 @@ async fn run_inner(
         let present: HashSet<&str> = messages.iter().map(|m| m.ts.as_str()).collect();
         let candidates = query(
             &mut tx,
-            "SELECT json_build_object('ts',m.ts,'id',m.message_id)::text FROM slack_message_map m \
-             JOIN messages x ON x.id=m.message_id \
-             WHERE m.team_id=$1 AND m.slack_channel_id=$2 AND m.origin='slack' AND m.ts::numeric>$3::numeric \
-             AND x.channel_id=$4 AND x.parent_id IS NULL AND x.deleted_at IS NULL",
+            crate::core_import::recheck_candidates(),
             &[team, slack_channel, &oldest, zoo_channel],
         )
         .await?;
@@ -237,7 +234,7 @@ async fn run_inner(
         } else {
             for row in missing {
                 if let Some(id) = row["id"].as_str() {
-                    exec_delete(&mut tx, id, zoo_channel).await?;
+                    exec_delete(&mut tx, id, zoo_channel, team, slack_channel).await?;
                 }
             }
         }
@@ -299,7 +296,12 @@ async fn load_chunk_state(
     for row in query(
         tx,
         crate::core_import::lookup_page(),
-        &[&serde_json::json!(wanted).to_string(), zoo_channel],
+        &[
+            &serde_json::json!(wanted).to_string(),
+            zoo_channel,
+            team,
+            slack_channel,
+        ],
     )
     .await?
     {
@@ -394,7 +396,7 @@ async fn apply_chunk(
         let zoo_origin = state.mapped.get(&message.ts).is_some_and(|(_, zoo)| *zoo);
         if message.subtype.as_deref() == Some("tombstone") {
             if !zoo_origin {
-                exec_delete(&mut tx, id, zoo_channel).await?;
+                exec_delete(&mut tx, id, zoo_channel, team, slack_channel).await?;
             }
             continue;
         }
@@ -402,7 +404,7 @@ async fn apply_chunk(
             continue;
         }
         if !zoo_origin {
-            edit(&mut tx, ctx, id, message, stored).await?;
+            edit(&mut tx, ctx, slack_channel, id, message, stored).await?;
         }
         insert_reactions(slack_channel, &mut tx, ctx, id, message).await?;
     }

@@ -83,6 +83,7 @@ erDiagram
       timestamptz created_at
     }
     slack_import_approvals {
+      boolean archive
       text job_id PK,FK
       text slack_channel_id PK
       text action

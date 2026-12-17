@@ -445,7 +445,7 @@ async fn apply(
             {
                 // `changed` / `reaction` のヒントで、メッセージが見つからないのは、取り直した時点で消えていたとき。
                 // 同じく削除として扱う (API が成功して「ない」と答えている)
-                exec_delete(&mut tx, &id, zoo_channel).await?;
+                exec_delete(&mut tx, &id, zoo_channel, team, slack_channel).await?;
             }
         }
         (None, None) => {}
@@ -478,7 +478,7 @@ async fn apply(
                 Some(row) if row["deleted"] == true => {}
                 Some(row) => {
                     if has("changed") && !zoo_origin && message.is_importable_for_team(Some(team)) {
-                        edit(&mut tx, ctx, &id, message, row).await?;
+                        edit(&mut tx, ctx, slack_channel, &id, message, row).await?;
                     }
                     if has("reaction") || has("changed") {
                         match &full_reactions {
@@ -584,7 +584,7 @@ async fn load_message_state(
                 ""
             } else {
                 ts
-            },
+            },team,slack_channel,
         ],
     )
     .await?}
@@ -663,9 +663,16 @@ pub(super) async fn exec_delete(
     tx: &mut toasty::Transaction<'_>,
     id: &str,
     zoo_channel: &str,
+    team: &str,
+    slack_channel: &str,
 ) -> Result<(), AppError> {
     // ユーザーの削除 (`routes/messages.rs`) と同じく、`deleted_at` と `updated_at` を入れる
-    query(tx, crate::core_import::remove_message(), &[id, zoo_channel]).await?;
+    query(
+        tx,
+        crate::core_import::remove_message(),
+        &[id, zoo_channel, team, slack_channel],
+    )
+    .await?;
     Ok(())
 }
 
@@ -673,6 +680,7 @@ pub(super) async fn exec_delete(
 pub(super) async fn edit(
     tx: &mut toasty::Transaction<'_>,
     ctx: &mut Context,
+    slack_channel: &str,
     id: &str,
     message: &SlackMessage,
     stored: &Value,
@@ -789,6 +797,8 @@ pub(super) async fn edit(
             edited.unwrap_or_default(),
             &forwarded_json,
             &message.ts,
+            &ctx.team,
+            slack_channel,
         ],
     )
     .await?;

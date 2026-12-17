@@ -1511,9 +1511,7 @@ async fn import(s: &WorkerState, job: &Job, lease: &Lease) -> Result<(), AppErro
             )
             .await?;
             // 取り込みが終わったあとにアーカイブするか (Slack でアーカイブ済みのチャンネルか、管理者の指定)
-            let archive = create
-                && (channel.is_archived
-                    || matches!(mapping.action, MappingAction::Create { archive: true, .. }));
+            let archive = matches!(mapping.action, MappingAction::Create { archive: true, .. });
             targets.push((channel.clone(), target.0, archive));
         }
         tx.commit().await?;
@@ -1779,13 +1777,13 @@ async fn import(s: &WorkerState, job: &Job, lease: &Lease) -> Result<(), AppErro
     // まとめてアーカイブする。途中でアーカイブすると、再開したときに取り込み先の確認 (`ensure_plaintext_allowed`) で止まるため。
     // アーカイブした公開チャンネルは、作った人を加えて所有者にする (`owner`)。上の所有者の確認はアーカイブの前なので、
     // アーカイブと同じトランザクションで (ジョブの完了と一緒に) もう一度そろえる
-    let archive: Vec<&str> = targets
+    let archive: Vec<(&str, &str)> = targets
         .iter()
         .filter(|(_, _, archive)| *archive)
-        .map(|(_, channel_id, _)| channel_id.as_str())
+        .map(|(channel, channel_id, _)| (channel.id.as_str(), channel_id.as_str()))
         .collect();
     if !archive.is_empty() {
-        super::owner::archive_and_apply(&mut tx, &team, &archive).await?;
+        super::owner::archive_and_apply(&mut tx, &team, &archive, &job.id, &job.token).await?;
     }
     // リースを持っているときだけ完了にする。アーカイブと所有者の変更 (ロック待ちが入る) の間にリースが切れて、
     // ほかのワーカーがジョブを取り直していたら、チャンネルの変更ごとロールバックする (進捗の更新と同じ)
@@ -2912,8 +2910,7 @@ pub(super) async fn insert_message(
     if job_id.is_empty() && message.parent_ts().is_none() {
         exec(
             tx,
-            &format!("INSERT INTO {}(team_id,slack_channel_id,ts,message_id,origin) \
-             SELECT $1,$2,$3,$4,'slack' WHERE EXISTS(SELECT 1 FROM messages WHERE id=$4) ON CONFLICT DO NOTHING",super::writable_map()),
+            super::record_map(crate::core_import::restricted()),
             &[&ctx.team, slack_channel, &message.ts, &id],
         )
         .await?;

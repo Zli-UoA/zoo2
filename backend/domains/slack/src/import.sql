@@ -36,3 +36,14 @@ UPDATE slack_import_jobs SET storage_key='',updated_at=now()
     AND source_id IS NULL AND status IN ('cancelled','failed')
     AND storage_key='slack-imports/'||id||'/export.zip'
 $command$;
+
+-- 再確認用の対応を作るのは、Core が同じ取り込み元と投稿時刻を確認した場合だけ。
+CREATE OR REPLACE FUNCTION slack_private.record_map(text,text,text,text) RETURNS void
+LANGUAGE sql SECURITY DEFINER SET search_path = pg_catalog, public, pg_temp AS $command$
+INSERT INTO slack_message_map(team_id,slack_channel_id,ts,message_id,origin)
+  SELECT $1,$2,$3,$4,'slack' FROM messages m
+  JOIN slack_channels sc ON sc.team_id=$1 AND sc.slack_channel_id=$2 AND sc.channel_id=m.channel_id
+  WHERE m.id=$4 AND m.import_version IS NOT NULL AND m.import_team_id=$1 AND m.import_channel_id=$2
+    AND m.id=substr(encode(sha256(convert_to('slack-message:'||$1||':'||$2||':'||$3,'UTF8')),'hex'),1,32)::uuid::text
+  ON CONFLICT DO NOTHING
+$command$;

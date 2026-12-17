@@ -64,3 +64,16 @@ pub fn zip_removed(restricted: bool) -> &'static str {
         .nth(1)
         .expect("zip_removed body")
 }
+
+pub fn record_map(restricted: bool) -> &'static str {
+    if restricted {
+        return "SELECT slack_private.record_map($1,$2,$3,$4)";
+    }
+    include_str!("import.sql")
+        .split_once("FUNCTION slack_private.record_map(")
+        .unwrap()
+        .1
+        .split("$command$")
+        .nth(1)
+        .expect("record_map body")
+}
