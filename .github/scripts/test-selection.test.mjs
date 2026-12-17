@@ -395,6 +395,7 @@ test('Android push runs viewer verification without publishing an unchanged APK'
   const apk = change('frontend-compose/androidApp/src/main/AndroidManifest.xml');
   const plan = (event, changes) => selectWorkflowPlan(event, 'ci-android', changes);
 
+  assert.equal(plan('push', [change('ios/Sources/Resources/zap-bridge.js')]).androidRelease, true);
   assert.equal(plan('push', [viewer]).androidMedia, true);
   assert.equal(plan('push', [viewer]).androidRelease, false);
   assert.equal(plan('push', [viewer, apk]).androidRelease, true);

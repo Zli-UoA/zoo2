@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { readFileSync } from 'node:fs';
-import { pathMatcher, PR_WORKFLOWS, selectWorkflows, WORKFLOWS } from './merge-queue-changes.mjs';
+import { pathMatcher, pullRequestPaths, PR_WORKFLOWS, selectWorkflows, WORKFLOWS } from './merge-queue-changes.mjs';
 import { aggregateChecks, expectedWorkflows } from './automerge-gate.mjs';
 import { selectPrPlans, selectWorkflowPlan } from './test-selection.mjs';
 import { workflowChanges } from './test-selection-diff.mjs';
@@ -115,12 +115,22 @@ test('expensive checks run on PRs and remain wired into the merge queue gate', (
   }
 });
 
+test('a shared ZAP Bridge edit alone triggers Android on PR and push', () => {
+  const source = readFileSync(new URL('../workflows/ci-android.yaml', import.meta.url), 'utf8');
+  for (const event of ['pull_request', 'push']) {
+    const paths = pullRequestPaths(source, event);
+    assert.ok(paths.length > 0);
+    assert.ok(pathMatcher(paths)('ios/Sources/Resources/zap-bridge.js'));
+  }
+});
+
 test('PR gate and merge queue agree on platform and test ownership', () => {
   const readWorkflow = name => readFileSync(new URL(`../workflows/${name}.yaml`, import.meta.url), 'utf8');
   const definitions = [...WORKFLOWS, 'pr-ci'].map(name => ({ path: `${name}.yaml`, source: readWorkflow(name) }));
   const scenarios = [
     ['frontend-compose/androidApp/src/main/App.kt', ['ci-android']],
     ['crates/zoo-crypto-ffi/src/lib.rs', ['ci-android', 'ci-ios']],
+    ['ios/Sources/Resources/zap-bridge.js', ['ci-android', 'ci-ios']],
     ['ios/Sources/App/ZooApp.swift', ['ci-ios']],
     ['ios/README.md', []],
     ['frontend/src/media-preview-entry.tsx', ['ci-android']],
