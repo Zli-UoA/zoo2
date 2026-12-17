@@ -1317,6 +1317,18 @@ async fn websocket_control_frames_and_scoped_presence_commands() -> anyhow::Resu
     .await
     .context("waiting for active presence subscription update")?;
     exhaust_event_quota(&f).await?;
+    // 通常の claim が active の確認を終え、ロック待ちになった時点で無効化する。
+    let mut db = f.state.db.clone();
+    let mut holder = db.transaction().await?;
+    apps::one(&mut holder,"SELECT json_build_object('locked',pg_advisory_xact_lock(hashtextextended($1,0)) IS NULL)::text",&[&format!("app-dispatch:{}",f.installation)]).await?;
+    tokio::time::timeout(std::time::Duration::from_secs(8),async {
+        loop {
+            let waiting=apps::one(&mut holder,"SELECT to_json(EXISTS(SELECT 1 FROM pg_locks l JOIN pg_locks w USING(locktype,database,classid,objid,objsubid) WHERE l.pid=pg_backend_pid() AND l.locktype='advisory' AND NOT w.granted))::text",&[]).await?;
+            if waiting==true {break;}
+            tokio::time::sleep(std::time::Duration::from_millis(25)).await;
+        }
+        anyhow::Ok(())
+    }).await??;
     ok(
         &f.app,
         "POST",
@@ -1325,6 +1337,7 @@ async fn websocket_control_frames_and_scoped_presence_commands() -> anyhow::Resu
         Value::Null,
     )
     .await;
+    holder.commit().await?;
     let mut terminal_types = Vec::new();
     tokio::time::timeout(std::time::Duration::from_secs(15), async {
         loop {
@@ -1592,6 +1605,15 @@ async fn link_callbacks_and_message_streams_obey_their_distinct_read_scopes() ->
     assert_eq!(link["data"]["links"], json!(["https://example.com/item"]));
     assert!(link["data"]["content"].is_null());
     assert!(!link.to_string().contains("secret surrounding"));
+    let claimed = apps::delivery::claim(&f.state.db, &f.installation)
+        .await?
+        .unwrap();
+    assert_eq!(claimed["event"]["data"]["links"], link["data"]["links"]);
+    let mut db = f.state.db.clone();
+    let mut tx = db.transaction().await?;
+    apps::query(&mut tx,"UPDATE app_installations SET manifest=(manifest::jsonb-'link_domains')::text WHERE id=$1 RETURNING '{}'::text",&[&f.installation]).await?;
+    tx.commit().await?;
+    assert!(!apps::delivery::can_send(&db, &claimed, None).await?);
     assert_eq!(
         request(
             &f.app,
@@ -3623,6 +3645,17 @@ async fn deleted_message_delivery_is_suppressed_after_rejoin() -> anyhow::Result
     assert_eq!(deletion["event"]["type"], "message.deleted");
     assert_eq!(deletion["event"]["data"]["id"], id);
     assert!(!deletion.to_string().contains("fixture"));
+    let mut cursor = None;
+    loop {
+        cursor = apps::delivery::expire_deleted_messages(&db, cursor).await?;
+        if cursor.is_none() {
+            break;
+        }
+    }
+    let mut tx = db.transaction().await?;
+    let expired=apps::one(&mut tx,"SELECT to_json(count(*))::text FROM app_deliveries WHERE installation_id=$1 AND expires_at<=now() AND available_at='infinity' AND acked_at IS NULL",&[&f.installation]).await?;
+    assert_eq!(expired, 2);
+    tx.commit().await?;
     assert!(apps::delivery::claim(&db, &f.installation).await?.is_none());
     Ok(())
 }
@@ -3667,5 +3700,56 @@ async fn http_delivery_rechecks_access_on_each_attempt() -> anyhow::Result<()> {
     .await?;
     tx.commit().await?;
     assert!(!apps::delivery::can_send(&db, &retry, target).await?);
+    Ok(())
+}
+
+#[tokio::test]
+async fn encrypted_delivery_requires_current_channel_mode_scope_and_grant() -> anyhow::Result<()> {
+    let f = fixture_with_events(json!(["message.created", "message.deleted"])).await?;
+    post_messages(&f, 1).await;
+    let mut db = f.state.db.clone();
+    let first = apps::delivery::claim(&db, &f.installation).await?.unwrap();
+    let mut tx = db.transaction().await?;
+    apps::query(
+        &mut tx,
+        "INSERT INTO e2ee_bot_grants(channel_id,bot_user_id) VALUES($1,$2) RETURNING '{}'::text",
+        &[&f.channel, &f.bot],
+    )
+    .await?;
+    apps::query(
+        &mut tx,
+        "UPDATE channels SET is_private=true,encrypted=true WHERE id=$1 RETURNING '{}'::text",
+        &[&f.channel],
+    )
+    .await?;
+    let data = json!({"id":first["event"]["data"]["id"],"channel_id":f.channel,"parent_id":null,"user_id":f.owner,"encrypted":true,"epoch":7,"revision":3,"message_kind":"message","created_at":"a","updated_at":"b","deleted_at":"c","ciphertext":null});
+    let mut raw = data.clone();
+    raw["ciphertext"] = json!("omit");
+    raw["previous"] = json!({"content":"omit"});
+    apps::query(&mut tx,"INSERT INTO app_deliveries(id,event_id,installation_id,channel_id,event_type,payload) VALUES($1,$1,$2,$3,'message.deleted',$4) RETURNING '{}'::text",&[&Uuid::new_v4().to_string(),&f.installation,&f.channel,&json!({"type":"message.deleted","data":raw}).to_string()]).await?;
+    tx.commit().await?;
+    assert!(!apps::delivery::can_send(&db, &first, None).await?);
+    let deletion = apps::delivery::claim(&db, &f.installation).await?.unwrap();
+    assert_eq!(deletion["event"]["data"], data);
+    assert!(apps::delivery::can_send(&db, &deletion, None).await?);
+    let mut tx = db.transaction().await?;
+    apps::query(&mut tx,"UPDATE app_installations SET scopes=(scopes::jsonb-'e2ee:device')::text WHERE id=$1 RETURNING '{}'::text",&[&f.installation]).await?;
+    tx.commit().await?;
+    assert!(!apps::delivery::can_send(&db, &deletion, None).await?);
+    let mut tx = db.transaction().await?;
+    apps::query(
+        &mut tx,
+        "UPDATE app_installations SET scopes=$2 WHERE id=$1 RETURNING '{}'::text",
+        &[&f.installation, &json!(apps::SCOPES).to_string()],
+    )
+    .await?;
+    apps::query(
+        &mut tx,
+        "DELETE FROM e2ee_bot_grants WHERE channel_id=$1 AND bot_user_id=$2 RETURNING '{}'::text",
+        &[&f.channel, &f.bot],
+    )
+    .await?;
+    tx.commit().await?;
+    assert!(!apps::delivery::can_send(&db, &deletion, None).await?);
     Ok(())
 }

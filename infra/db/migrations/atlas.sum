@@ -1,4 +1,4 @@
-h1:2UX9Ii/q07JEZBMqI/Y/f3BG67UVRdgAX0oh+21xcGI=
+h1:rv9SGWKW+3wI5PVSB+2rwNCtLNR75Ao3i2GRxNIsxjY=
 20261008000000_initial.sql h1:v3rZATh+MriHOzHYMS+oLMrabKMd7J8aLKuEYdsKNfc=
 20261015110156_snake_case_and_replica_identity.sql h1:gWKFhGTel2djLDzitJiG+ufrbKEjusudna0EhabxkZU=
 20261016171538_create_user_identities.sql h1:h8btCK61sRc0EaVuiKnON59nR594VVKdLtl8nes3KKc=
@@ -168,4 +168,5 @@ h1:2UX9Ii/q07JEZBMqI/Y/f3BG67UVRdgAX0oh+21xcGI=
 20261217000000_zap_versions.sql h1:ReYPSdQ8fDNe8lU33MdV07lBKvmSCMg9XQMMxLdGGz8=
 20261217000001_zap_version_manifest.sql h1:TpolOOeXFkfyFMLk66UbsVsZvI9u41L8Max331YUDtw=
 20261218000001_app_message_delivery_grant.sql h1:NgJlc8mZtUxWtqwmYSRExvcWfsrUg1dcw09lPWxHw90=
-20261218000002_app_message_delivery.sql h1:O3tm5oEQSH3lXoo4RNWKaK7XT5gn/u+OXoNwCl2SfWk=
+20261218000002_app_message_delivery.sql h1:lYIt5qjmIJtt5Qxv3CY2O6z1kV6x5H8NKuYELZRPYuI=
+20261218000003_app_delivery_cursor.sql h1:cl02hOReXdoCq8fngA7Kzo3dqTwEe4xPoPzaO6c5tww=
