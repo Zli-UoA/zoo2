@@ -14,6 +14,9 @@ DROP FUNCTION IF EXISTS slack_private.fill_edited(text,text,text);
 DROP FUNCTION IF EXISTS slack_private.join_member(text,text);
 DROP FUNCTION IF EXISTS slack_private.placeholder(text,text,text,text,text);
 DROP FUNCTION IF EXISTS slack_private.profile(text,text,text,text);
+DROP FUNCTION IF EXISTS slack_private.finish_zip(text);
+DROP FUNCTION IF EXISTS slack_private.react(text,text,text,text,text,text,text);
+DROP FUNCTION IF EXISTS slack_private.unreact(text,text,text,text,text);
 DROP FUNCTION IF EXISTS slack_private.epoch(text);
 DROP FUNCTION IF EXISTS slack_private.pin_zip(text);
 DROP FUNCTION IF EXISTS slack_private.react(text,text,text,text,text);
@@ -35,8 +38,8 @@ GRANT SELECT,UPDATE(status,team_id,analysis,total_messages,attempts,error,lease_
   ON slack_private.exports TO zoo_slack_worker;
 REVOKE UPDATE(team_id,analysis) ON slack_import_jobs FROM zoo_slack_worker;
 REVOKE UPDATE ON slack_import_jobs FROM zoo_slack_worker;
-REVOKE UPDATE(storage_key) ON slack_import_jobs FROM zoo_slack_worker;
-GRANT SELECT,UPDATE(status,total_messages,processed_messages,
+REVOKE UPDATE(storage_key,total_messages) ON slack_import_jobs FROM zoo_slack_worker;
+GRANT SELECT,UPDATE(status,processed_messages,
   total_files,processed_files,error,attempts,lease_until,lease_token,available_at,updated_at,
   finished_at,import_progress,handoffs) ON slack_import_jobs TO zoo_slack_worker;
 REVOKE INSERT,UPDATE,DELETE ON slack_channels FROM zoo_slack_worker;

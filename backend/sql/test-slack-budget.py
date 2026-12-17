@@ -150,6 +150,7 @@ def zip_approvals(start, total):
           VALUES ('src','probe','file',1,'zip','T','ready');
         INSERT INTO slack_import_jobs(id,created_by,file_name,file_size,storage_key,team_id,status,source_id,lease_token,lease_until)
           VALUES ('run','probe','file',1,'zip','T','importing','src','active',now()+interval '1 hour');
+        INSERT INTO slack_import_approvals(job_id,slack_channel_id,action,channel_id,is_private) VALUES('run','C','existing','test',true);
         INSERT INTO slack_import_approvals(job_id,slack_channel_id,action,channel_id,is_private)
           SELECT 'run','C'||i,'existing','other',true FROM generate_series(1,20000) i;
         """)
@@ -219,14 +220,16 @@ def save_and_react(start, total):
         if visits(plan) > 1 or "idx_slack_files_upload_key" not in str(plan):
             raise RuntimeError(plan)
     for command, args, limit in [
+        ("finish_zip", "'test','T','C','run','active'", 8),
+        ("finish_zip", "'test','T','C','run','expired'", 8),
         ("pin_zip", "'other','T','C20000','run','active'", 6),
         ("pin_zip", "'other','T','missing','run','active'", 6),
         ("pin_upload", "'T','F','hit','test','dfc07152-9136-6f24-a8dc-62708fd8859c','active'", 5),
         ("pin_upload", "'T','F','hit','test','dfc07152-9136-6f24-a8dc-62708fd8859c','stale'", 5),
-        ("react", "'new','hit','probe','heart','1704070900','T','P'", 8),
-        ("unreact", "'root','probe','eyes','T','P'", 10),
-        ("react", "'new','root','probe','eyes','1704070900','T','P'", 8),
-        ("react", "'new','root','probe','heart','1704070900','T','P'", 8),
+        ("react", "'new','hit','probe','heart','1704070900','T','P','C'", 8),
+        ("unreact", "'root','probe','eyes','T','P','C'", 10),
+        ("react", "'new','root','probe','eyes','1704070900','T','P','C'", 8),
+        ("react", "'new','root','probe','heart','1704070900','T','P','C'", 8),
     ]:
         body = COMMAND.split(f"FUNCTION slack_private.{command}(")[1].split("$command$")[1]
         params = ",".join(["text"] * (args.count(",") + 1))

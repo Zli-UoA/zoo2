@@ -2041,8 +2041,8 @@ async fn slack_zip_reimport_backfills_forwarded_ids_via_mock_s3() -> anyhow::Res
     .await?;
     sql_exec(
         &state,
-        "INSERT INTO slack_import_jobs(id, created_by, status, file_name, file_size, storage_key, team_id, source_id, mappings) \
-         VALUES($1, $2, 'importing', 'reimport.zip', $7::bigint, $3, $4, $5, $6) \
+        "INSERT INTO slack_import_jobs(id, created_by, status, file_name, file_size, storage_key, team_id, source_id, mappings, total_messages) \
+         VALUES($1, $2, 'importing', 'reimport.zip', $7::bigint, $3, $4, $5, $6, 4) \
          RETURNING json_build_object('ok', true)::text",
         &[&run_job, &alice, &storage_key, &team, &src_job, &mappings, &zip_size],
     )

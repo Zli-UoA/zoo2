@@ -487,9 +487,11 @@ async fn apply(
                                     reactions: reactions.clone(),
                                     ..message.clone()
                                 };
-                                insert_reactions(&mut tx, ctx, &id, &full).await?;
+                                insert_reactions(slack_channel, &mut tx, ctx, &id, &full).await?;
                             }
-                            None => insert_reactions(&mut tx, ctx, &id, message).await?,
+                            None => {
+                                insert_reactions(slack_channel, &mut tx, ctx, &id, message).await?
+                            }
                         }
                     }
                     for (user, emoji) in &removals {
@@ -505,7 +507,7 @@ async fn apply(
                             query(
                                 &mut tx,
                                 crate::core_import::unreact(),
-                                &[&id, zoo_user, emoji, team, user],
+                                &[&id, zoo_user, emoji, team, user, slack_channel],
                             )
                             .await?;
                         }

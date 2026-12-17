@@ -345,6 +345,77 @@ pub(super) async fn encryption_after_upload_retries_only_unreferenced_objects(
         assert!(!worker::orphan_files_once(&worker, &f.team).await?);
         storage.verify().await;
     }
+    // 切替前の取得待ち・登録前の PUT・共有キーを、同じ旧投稿で確認する。
+    let restricted = std::env::var("SLACK_WORKER_TEST_DATABASE_URL").ok();
+    for (uploaded, shared) in [(false, false), (true, false), (true, true)] {
+        if uploaded && restricted.is_none() {
+            continue;
+        }
+        let files = MockServer::start().await;
+        serve(&files, "OLD", b"hello").await;
+        let storage = MockServer::start().await;
+        Mock::given(method("HEAD"))
+            .respond_with(ResponseTemplate::new(200))
+            .mount(&storage)
+            .await;
+        let f = fixture(&files, |c| {
+            c.database_url = database_url.to_owned();
+            c.s3.endpoint = storage.uri();
+            c.s3.force_path_style = true;
+        })
+        .await?;
+        let message = f
+            .add(Row {
+                file: "OLD",
+                job: "",
+                content: "old",
+                in_content: false,
+                size: 5,
+            })
+            .await?;
+        let id = backend::slack::attachment_id(&f.team, &format!("OLD:{message}"));
+        let key = format!("attachments/{}/{id}", f.channel);
+        let path = format!("/{}/{key}", f.state.config.s3.bucket);
+        let mut worker = f.state.clone();
+        if let Some(url) = &restricted {
+            worker.db = init_db(url).await?;
+        }
+        if uploaded {
+            sql(&f.state,"UPDATE slack_files SET upload_key=$2,status='skipped',attempts=99 WHERE message_id=$1 RETURNING '{}'::text",&[&message,&key]).await?;
+        }
+        if shared {
+            sql(&f.state,"INSERT INTO attachments(id,message_id,uploader_id,channel_id,file_name,file_size,content_type,storage_key)
+               VALUES($1,$2,$3,$4,'shared.txt',5,'text/plain',$5) RETURNING '{}'::text",
+               &[&uuid::Uuid::new_v4().to_string(),&message,&f.user,&f.channel,&key]).await?;
+        }
+        Mock::given(method("PUT"))
+            .and(wiremock::matchers::path(&path))
+            .respond_with(ResponseTemplate::new(200))
+            .expect(if restricted.is_some() { 0 } else { 1 })
+            .mount(&storage)
+            .await;
+        Mock::given(method("DELETE"))
+            .and(wiremock::matchers::path(&path))
+            .respond_with(ResponseTemplate::new(204))
+            .expect(if uploaded && !shared { 1 } else { 0 })
+            .mount(&storage)
+            .await;
+        assert!(worker::orphan_files_once(&worker, &f.team).await?);
+        assert!(!worker::orphan_files_once(&worker, &f.team).await?);
+        assert_eq!(
+            files.received_requests().await.unwrap().len(),
+            usize::from(restricted.is_none())
+        );
+        assert_eq!(
+            f.file("OLD").await["status"],
+            if restricted.is_some() {
+                "skipped"
+            } else {
+                "done"
+            }
+        );
+        storage.verify().await;
+    }
     for encrypted in [false, true] {
         let files = MockServer::start().await;
         serve(&files, "F3", b"hello").await;
@@ -494,6 +565,12 @@ async fn lost_put_response(database_url: &str, job: bool, deleted: bool) -> anyh
             size: 5,
         })
         .await?;
+    sql(
+        &f.state,
+        "UPDATE messages SET import_version=1 WHERE id=$1 RETURNING '{}'::text",
+        &[&message],
+    )
+    .await?;
     let id = backend::slack::attachment_id(&f.team, &format!("F2:{message}"));
     let key = format!("attachments/{}/{id}", f.channel);
     let path = format!("/{}/{key}", f.state.config.s3.bucket);

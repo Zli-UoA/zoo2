@@ -357,9 +357,9 @@ BEGIN
   IF EXISTS(SELECT FROM slack_private.edit_message(second_id,'late','','1704070999.000001','','1704070000')) THEN
     RAISE EXCEPTION 'Older sub-millisecond edit accepted';
   END IF;
-  PERFORM slack_private.react('reaction',first_id,'old','ok','1704070900','T','U');
-  PERFORM slack_private.react('duplicate',first_id,'old','ok','1704070900','T','U');
-  PERFORM slack_private.react('invalid',unknown_id,'old','ok','1704070900','T','U');
+  PERFORM slack_private.react('reaction',first_id,'old','ok','1704070900','T','U','C');
+  PERFORM slack_private.react('duplicate',first_id,'old','ok','1704070900','T','U','C');
+  PERFORM slack_private.react('invalid',unknown_id,'old','ok','1704070900','T','U','C');
   PERFORM slack_private.remove_message(unknown_id,'old-ch');
   PERFORM slack_private.remove_history((SELECT jsonb_agg(jsonb_build_object('id',message_id,'ts',ts))::text FROM receipts WHERE i=2),'old-ch');
 END $$;
@@ -396,28 +396,28 @@ BEGIN
    RAISE EXCEPTION 'Old reaction command still available';
  END IF;
  INSERT INTO slack_users(team_id,slack_user_id,user_id,linked) VALUES ('T','U','other',true);
- PERFORM slack_private.react('forged','target','other','bad','1','T','U');
- PERFORM slack_private.react('wrongteam','target','actor','bad','1','X','U');
- PERFORM slack_private.react('wronguser','target','actor','bad','1','T','X');
- IF EXISTS(SELECT FROM slack_private.unreact('target','other','ok','T','U')) THEN
+ PERFORM slack_private.react('forged','target','other','bad','1','T','U','C');
+ PERFORM slack_private.react('wrongteam','target','actor','bad','1','X','U','C');
+ PERFORM slack_private.react('wronguser','target','actor','bad','1','T','X','C');
+ IF EXISTS(SELECT FROM slack_private.unreact('target','other','ok','T','U','C')) THEN
    RAISE EXCEPTION 'Unrelated reaction deleted';
  END IF;
- PERFORM slack_private.react('linked','target','actor','heart','1','T','U');
- PERFORM slack_private.react('guest','target',guest,'smile','1','T','U');
- IF EXISTS(SELECT FROM slack_private.unreact('target','actor','heart','X','U'))
- OR EXISTS(SELECT FROM slack_private.unreact('target','actor','heart','T','X'))
- OR NOT EXISTS(SELECT FROM slack_private.unreact('target','actor','heart','T','U'))
- OR NOT EXISTS(SELECT FROM slack_private.unreact('target','actor','smile','T','U')) THEN
+ PERFORM slack_private.react('linked','target','actor','heart','1','T','U','C');
+ PERFORM slack_private.react('guest','target',guest,'smile','1','T','U','C');
+ IF EXISTS(SELECT FROM slack_private.unreact('target','actor','heart','X','U','C'))
+ OR EXISTS(SELECT FROM slack_private.unreact('target','actor','heart','T','X','C'))
+ OR NOT EXISTS(SELECT FROM slack_private.unreact('target','actor','heart','T','U','C'))
+ OR NOT EXISTS(SELECT FROM slack_private.unreact('target','actor','smile','T','U','C')) THEN
    RAISE EXCEPTION 'Wrong actor or placeholder';
  END IF;
- PERFORM slack_private.react('before','target','actor','heart','1','T','U');
+ PERFORM slack_private.react('before','target','actor','heart','1','T','U','C');
 END $$;
 RESET ROLE;
 DELETE FROM slack_user_links WHERE user_id='actor';
 SET LOCAL ROLE zoo_slack_worker;
 UPDATE slack_users SET user_id='actor' WHERE team_id='T' AND slack_user_id='U';
-SELECT slack_private.react('after','target','actor','bad','1','T','U');
-SELECT slack_private.unreact('target','actor','heart','T','U');
+SELECT slack_private.react('after','target','actor','bad','1','T','U','C');
+SELECT slack_private.unreact('target','actor','heart','T','U','C');
 RESET ROLE;
 DO $$ BEGIN
  IF (SELECT array_agg(id ORDER BY id) FROM message_reactions) IS DISTINCT FROM ARRAY['before','protected'] THEN
@@ -629,4 +629,77 @@ SELECT slack_private.move_reads('ccdbce9c-6020-be7d-0adf-2d9d980719af','dest');
 RESET ROLE;
 DO $$ BEGIN IF (SELECT last_read_at FROM channel_read_states WHERE channel_id='shared' AND user_id='dest') IS DISTINCT FROM timestamp '2024-01-01 09:00'
  THEN RAISE EXCEPTION 'Replaced existing read'; END IF; END $$;
+ROLLBACK;
+
+-- 古い反応・完了関数と実行ジョブの予定件数を変更する権限を残さない。
+BEGIN;
+SET LOCAL ROLE zoo_slack_worker;
+DO $$ BEGIN
+ IF to_regprocedure('slack_private.react(text,text,text,text,text,text,text)') IS NOT NULL
+ OR to_regprocedure('slack_private.unreact(text,text,text,text,text)') IS NOT NULL
+ OR to_regprocedure('slack_private.finish_zip(text)') IS NOT NULL
+ OR has_column_privilege(current_user,'slack_import_jobs','total_messages','UPDATE')
+ THEN RAISE EXCEPTION 'Obsolete import privileges'; END IF;
+END $$;
+ROLLBACK;
+
+-- 複数の取り込み元と承認済み ZIP の完了境界。
+BEGIN;
+INSERT INTO users(id,user_name,display_name) VALUES ('a','a','A'),('b','b','B');
+INSERT INTO slack_user_links(user_id,team_id,slack_user_id,access_token_enc) VALUES ('a','T','U','dummy'),('b','B','U','dummy');
+INSERT INTO channels(id,channel_name,created_user_id,is_private) VALUES('ch','ch','a',false),('outside','outside','a',false);
+INSERT INTO slack_channels(team_id,slack_channel_id,channel_id) VALUES ('T','C','ch'),('T','D','ch'),('B','C','ch');
+INSERT INTO messages(id,user_id,channel_id,content,import_version,import_team_id,import_channel_id)
+ VALUES ('post','a','ch','post',1,'T','C'),('unknown','a','ch','unknown',1,NULL,NULL),('native','a','ch','zoo',NULL,NULL,NULL);
+INSERT INTO slack_message_map(team_id,slack_channel_id,ts,message_id,origin) VALUES ('T','C','1','native','zoo');
+INSERT INTO message_reactions(id,message_id,user_id,emoji) VALUES ('keep','post','b','ok'),('legacy','unknown','a','ok');
+INSERT INTO slack_import_jobs(id,created_by,status,file_name,file_size,storage_key,team_id) VALUES ('src','a','ready','zip',1,'zip','T');
+INSERT INTO slack_import_jobs(id,created_by,status,file_name,file_size,storage_key,team_id,source_id,lease_token,lease_until,total_messages)
+ VALUES ('run','a','importing','zip',1,'zip','T','src','active',now()+interval '1 hour',1);
+INSERT INTO slack_import_approvals(job_id,slack_channel_id,action,channel_id,is_private) VALUES('run','C','existing','ch',false);
+SET LOCAL ROLE zoo_slack_worker;
+SELECT slack_private.react('foreign','post','b','bad','1','B','U','C');
+SELECT slack_private.react('other','post','a','bad','1','T','U','D');
+SELECT slack_private.react('unverified','unknown','a','bad','1','T','U','C');
+SELECT slack_private.react('wrongzoo','native','a','bad','1','T','U','D');
+SELECT slack_private.react('valid','post','a','ok','1','T','U','C');
+SELECT slack_private.react('zoo','native','a','ok','1','T','U','C');
+SELECT slack_private.unreact('post','b','ok','B','U','C');
+SELECT slack_private.unreact('post','a','ok','T','U','D');
+SELECT slack_private.unreact('unknown','a','ok','T','U','C');
+SELECT slack_private.unreact('native','a','ok','T','U','D');
+SELECT slack_private.finish_zip('ch','T','C','run','active');
+RESET ROLE;
+DO $$ BEGIN
+ IF (SELECT array_agg(id ORDER BY id) FROM message_reactions) IS DISTINCT FROM ARRAY['keep','legacy','valid','zoo']
+ OR EXISTS(SELECT FROM channels WHERE slack_imported_at IS NOT NULL AND id='ch')
+ THEN RAISE EXCEPTION 'Cross-source reaction or premature ZIP completion'; END IF;
+END $$;
+UPDATE slack_import_jobs SET processed_messages=1 WHERE id='run';
+SET LOCAL ROLE zoo_slack_worker;
+SELECT slack_private.unreact('post','a','ok','T','U','C');
+SELECT slack_private.unreact('native','a','ok','T','U','C');
+SELECT slack_private.finish_zip('outside','T','C','run','active');
+SELECT slack_private.finish_zip('ch','B','C','run','active');
+SELECT slack_private.finish_zip('ch','T','D','run','active');
+SELECT slack_private.finish_zip('ch','T','C','src','active');
+SELECT slack_private.finish_zip('ch','T','C','run','stale');
+UPDATE slack_import_jobs SET lease_until=now()-interval '1 minute' WHERE id='run';
+SELECT slack_private.finish_zip('ch','T','C','run','active');
+UPDATE slack_import_jobs SET status='failed',lease_until=now()+interval '1 hour' WHERE id='run';
+SELECT slack_private.finish_zip('ch','T','C','run','active');
+RESET ROLE;
+DO $$ BEGIN
+ IF (SELECT array_agg(id ORDER BY id) FROM message_reactions) IS DISTINCT FROM ARRAY['keep','legacy']
+ OR EXISTS(SELECT FROM channels WHERE slack_imported_at IS NOT NULL AND id IN ('ch','outside'))
+ THEN RAISE EXCEPTION 'Invalid ZIP completion or valid reaction not removed'; END IF;
+END $$;
+UPDATE slack_import_jobs SET status='importing' WHERE id='run';
+SET LOCAL ROLE zoo_slack_worker;
+SELECT slack_private.finish_zip('ch','T','C','run','active');
+RESET ROLE;
+DO $$ BEGIN
+ IF NOT EXISTS(SELECT FROM channels WHERE id='ch' AND slack_imported_at IS NOT NULL)
+ THEN RAISE EXCEPTION 'Approved ZIP completion rejected'; END IF;
+END $$;
 ROLLBACK;

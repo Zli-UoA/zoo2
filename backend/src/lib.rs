@@ -44,7 +44,10 @@ mod core_import {
         if restricted() {
             "SELECT * FROM slack_private.pin_upload($1,$2,$3,$4,$5,$6)"
         } else {
-            citadel_media::import_body("pin_upload")
+            static BODY: std::sync::OnceLock<String> = std::sync::OnceLock::new();
+            BODY.get_or_init(|| {
+                citadel_media::import_body("pin_upload").replace("false /* embedded */", "true")
+            })
         }
     }
     pub fn attach() -> &'static str {

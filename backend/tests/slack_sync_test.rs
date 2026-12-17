@@ -1220,10 +1220,10 @@ async fn test_slack_sync_does_not_touch_a_message_in_another_channels_target() -
     .await?;
     sql(
         &state,
-        "INSERT INTO messages(id,user_id,channel_id,content,created_at,updated_at) \
+        "INSERT INTO messages(id,user_id,channel_id,content,created_at,updated_at,import_version,import_team_id,import_channel_id) \
          VALUES($1,$2,$3,'original',(to_timestamp($4::numeric) AT TIME ZONE 'UTC')::timestamp(3),\
-         (to_timestamp($4::numeric) AT TIME ZONE 'UTC')::timestamp(3)) RETURNING json_build_object('ok',true)::text",
-        &[&message_id, &alice, &public, &ts],
+         (to_timestamp($4::numeric) AT TIME ZONE 'UTC')::timestamp(3),$4::numeric,$5,'C1') RETURNING json_build_object('ok',true)::text",
+        &[&message_id, &alice, &public, &ts, &team],
     )
     .await?;
     sql(

@@ -404,7 +404,7 @@ async fn apply_chunk(
         if !zoo_origin {
             edit(&mut tx, ctx, id, message, stored).await?;
         }
-        insert_reactions(&mut tx, ctx, id, message).await?;
+        insert_reactions(slack_channel, &mut tx, ctx, id, message).await?;
     }
     tx.commit().await.map_err(AppError::from)?;
     Ok(())

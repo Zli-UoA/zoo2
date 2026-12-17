@@ -1722,7 +1722,10 @@ async fn import(s: &WorkerState, job: &Job, lease: &Lease) -> Result<(), AppErro
             }
             tx.commit().await?;
         }
-
+    }
+    // 全対象の処理件数が API で確定した件数と一致してから、完了日時と既読を一緒に保存する。
+    for (channel, channel_id, _) in &targets {
+        lease.check()?;
         // 既存メンバーに過去ログが未読として大量に出ないよう、既読位置を取り込んだ過去ログの最新まで進める。
         // Core が保存した取り込み投稿のうち現在までの最新を使い、それより新しい通常の投稿の未読は残す。
         let mut tx = db.transaction().await?;
@@ -1734,7 +1737,18 @@ async fn import(s: &WorkerState, job: &Job, lease: &Lease) -> Result<(), AppErro
         )
         .await?;
         // このチャンネルの取り込みが終わった日時 (UTC。`timestamp` の列はほかの列と同じく UTC で持つ)
-        exec(&mut tx, crate::core_import::finish_zip(), &[channel_id]).await?;
+        if query(
+            &mut tx,
+            crate::core_import::finish_zip(),
+            &[channel_id, &team, &channel.id, &job.id, &job.token],
+        )
+        .await?
+        .is_empty()
+        {
+            return Err(AppError::Conflict(
+                "Slack ZIP target, progress or lease changed".into(),
+            ));
+        }
         tx.commit().await?;
     }
 
@@ -2004,6 +2018,7 @@ pub(super) async fn create_channel(
 
 /// 投稿のリアクションを入れる (すでにあるものは変えない)。投稿が zoo になければ何もしない
 pub(super) async fn insert_reactions(
+    slack_channel: &str,
     tx: &mut toasty::Transaction<'_>,
     ctx: &mut Context,
     id: &str,
@@ -2026,6 +2041,7 @@ pub(super) async fn insert_reactions(
                     &message.ts,
                     &ctx.team,
                     slack_user,
+                    slack_channel,
                 ],
             )
             .await?;
@@ -2923,7 +2939,7 @@ pub(super) async fn insert_message(
         .await?;
     }
 
-    insert_reactions(tx, ctx, &id, message).await?;
+    insert_reactions(slack_channel, tx, ctx, &id, message).await?;
 
     for file in message.files.iter().filter(|f| f.is_importable()) {
         let url = file.url_private_download.as_deref().unwrap_or_default();
@@ -3170,7 +3186,7 @@ async fn fetch_files(s: &WorkerState, job: &Job, lease: &Lease) -> Result<(), Ap
                 let updated = query(
                     &mut tx,
                     "UPDATE slack_files SET status=$3,attachment_id=NULLIF($4,''),error=NULLIF($5,''),\
-                     upload_key=CASE WHEN $3='done' OR ($3='skipped' AND $5 IN ('Encrypted channel','Message deleted') AND NOT cleanup_started) THEN NULL ELSE upload_key END,\
+                     upload_key=CASE WHEN $3='done' OR ($3='skipped' AND $5 IN ('Encrypted channel','Message deleted','Unverified message') AND NOT cleanup_started) THEN NULL ELSE upload_key END,\
                      lease_token=NULL,lease_until=NULL,\
                      attempts=attempts+CASE WHEN $3 IN ('pending','failed') THEN 1 ELSE 0 END,updated_at=now() \
                      WHERE team_id=$1 AND slack_file_id=$2 AND message_id=$6 AND job_id=$7 AND status='pending' \
@@ -3462,6 +3478,11 @@ async fn claim_file(
     let mut tx = db.transaction().await?;
     // Bot トークンがなければ、差分同期の行 (`job_id` なし) だけを取る。ジョブの行は、ユーザーのトークンでは取らない
     // (Bot を設定するまで、未取得のまま残す)。
+    let verified = if crate::core_import::restricted() {
+        "slack_private.upload_verified(m.id)"
+    } else {
+        "NOT EXISTS(SELECT FROM slack_message_map z WHERE z.message_id=m.id AND z.origin='zoo')"
+    };
     // 削除・暗号化後も未確定の PUT は削除のために取り直す。削除の失敗で取得回数を使い切らない。
     // ジョブの行はロックしない (ハートビートと競合しないよう、`FOR UPDATE OF f`)
     let rows = query(
@@ -3470,7 +3491,7 @@ async fn claim_file(
             "WITH c AS (SELECT f.team_id,f.slack_file_id,f.message_id FROM slack_files f \
              JOIN channels ch ON ch.id=f.channel_id \
              CROSS JOIN LATERAL (SELECT ch.encrypted OR ch.deleted_at IS NOT NULL OR (f.upload_key IS NOT NULL AND NOT EXISTS(\
-               SELECT FROM messages m WHERE m.id=f.message_id AND m.channel_id=f.channel_id AND m.deleted_at IS NULL OFFSET 0)) AS blocked OFFSET 0) guard \
+               SELECT FROM messages m WHERE m.id=f.message_id AND m.channel_id=f.channel_id AND m.deleted_at IS NULL AND {verified} OFFSET 0)) AS blocked OFFSET 0) guard \
              WHERE ($1='' OR f.team_id=$1) \
              AND (f.status='pending' OR (f.upload_key IS NOT NULL AND NOT f.cleanup_started AND f.status IN ('failed','skipped'))) \
              AND ((f.status='pending' AND f.attempts<$3::integer AND NOT ch.encrypted) \
@@ -3650,7 +3671,7 @@ async fn write_file_result(
     let updated = query(
         &mut tx,
         "UPDATE slack_files SET status=$4,attachment_id=NULLIF($5,''),error=NULLIF($6,''),\
-         upload_key=CASE WHEN $4='done' OR ($4='skipped' AND $6 IN ('Encrypted channel','Message deleted') AND NOT cleanup_started) THEN NULL ELSE upload_key END,lease_token=NULL,\
+         upload_key=CASE WHEN $4='done' OR ($4='skipped' AND $6 IN ('Encrypted channel','Message deleted','Unverified message') AND NOT cleanup_started) THEN NULL ELSE upload_key END,lease_token=NULL,\
          lease_until=CASE WHEN $4='pending' THEN now()+make_interval(mins=>(attempts*10)::integer) END,\
          updated_at=now() \
          WHERE team_id=$1 AND slack_file_id=$2 AND message_id=$3 AND lease_token=$7 AND lease_until>clock_timestamp() AND status='pending' \
@@ -3948,7 +3969,10 @@ async fn fetch_one(
 }
 
 fn upload_blocked(row: &serde_json::Value) -> bool {
-    row["encrypted"] == true || row["deleted"] == true || row["retired"] == true
+    row["encrypted"] == true
+        || row["deleted"] == true
+        || row["unverified"] == true
+        || row["retired"] == true
 }
 
 async fn pin_upload(
@@ -3995,6 +4019,8 @@ async fn lock_file_result(
 fn blocked_reason(row: &serde_json::Value) -> &'static str {
     if row["deleted"] == true {
         "Message deleted"
+    } else if row["unverified"] == true {
+        "Unverified message"
     } else {
         "Encrypted channel"
     }

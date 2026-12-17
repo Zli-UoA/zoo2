@@ -24,12 +24,21 @@ UPDATE attachments SET uploader_id=$2 WHERE uploader_id=$1 AND EXISTS(SELECT 1 F
     AND src.id=substr(encode(sha256(convert_to('slack-user:'||l.team_id||':'||l.slack_user_id,'UTF8')),'hex'),1,32)::uuid::text)
 $command$;
 
+-- 取得待ちの行から回収対象を選ぶ。投稿本文や版の値は返さない。
+CREATE OR REPLACE FUNCTION slack_private.upload_verified(text) RETURNS boolean
+LANGUAGE sql STABLE SECURITY DEFINER SET search_path = pg_catalog, public, pg_temp AS $command$
+SELECT EXISTS(SELECT FROM messages m WHERE m.id=$1 AND m.import_version IS NOT NULL
+  AND NOT EXISTS(SELECT FROM slack_message_map z WHERE z.message_id=m.id AND z.origin='zoo'))
+$command$;
+
 -- 暗号化の変更とリースの交代を添付確定まで待たせる。
 CREATE OR REPLACE FUNCTION slack_private.pin_upload(text,text,text,text,text,text) RETURNS SETOF text
 LANGUAGE sql SECURITY DEFINER SET search_path = pg_catalog, public, pg_temp AS $command$
 SELECT json_build_object('encrypted', c.encrypted,
   'deleted', c.deleted_at IS NOT NULL OR NOT EXISTS(
     SELECT FROM messages WHERE id=$3 AND channel_id=$4 AND deleted_at IS NULL),
+  'unverified', NOT EXISTS(SELECT FROM messages m WHERE m.id=$3 AND (m.import_version IS NOT NULL OR false /* embedded */)
+    AND NOT EXISTS(SELECT FROM slack_message_map z WHERE z.message_id=m.id AND z.origin='zoo')),
   'registered', EXISTS(SELECT FROM attachments WHERE id=$5 AND message_id=$3),
   'referenced', EXISTS(SELECT FROM attachments WHERE storage_key='attachments/'||c.id||'/'||$5),
   'uploaded', sf.upload_key='attachments/'||c.id||'/'||$5,

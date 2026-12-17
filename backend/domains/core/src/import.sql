@@ -65,9 +65,23 @@ INSERT INTO channel_read_states(user_id,channel_id,last_read_at)
   SET last_read_at=GREATEST(channel_read_states.last_read_at,EXCLUDED.last_read_at)
 $command$;
 
-CREATE OR REPLACE FUNCTION slack_private.finish_zip(text) RETURNS void
+CREATE OR REPLACE FUNCTION slack_private.finish_zip(text,text,text,text,text) RETURNS SETOF text
 LANGUAGE sql SECURITY DEFINER SET search_path = pg_catalog, public, pg_temp AS $command$
-UPDATE channels SET slack_imported_at=(CURRENT_TIMESTAMP AT TIME ZONE 'UTC') WHERE id=$1
+WITH approved AS MATERIALIZED (
+  SELECT c.id,j.lease_until FROM channels c
+  JOIN slack_channels sc ON sc.channel_id=c.id AND sc.team_id=$2 AND sc.slack_channel_id=$3
+  JOIN slack_import_jobs j ON j.id=$4 AND j.team_id=sc.team_id
+  JOIN slack_import_approvals a ON a.job_id=j.id AND a.slack_channel_id=sc.slack_channel_id
+  WHERE c.id=$1 AND c.deleted_at IS NULL AND NOT c.encrypted AND NOT c.is_dm AND c.is_private=a.is_private
+    AND j.source_id IS NOT NULL AND j.status='importing' AND j.lease_token=$5 AND j.lease_until>clock_timestamp()
+    AND j.processed_messages=j.total_messages AND j.total_messages>=0
+    AND ((a.action='existing' AND a.channel_id=c.id) OR (a.action='create' AND c.slack_import_kind='created'
+      AND c.id=substr(encode(sha256(convert_to('slack-channel:'||$2||':'||$3,'UTF8')),'hex'),1,32)::uuid::text))
+  FOR UPDATE OF c FOR SHARE OF sc,j,a
+)
+UPDATE channels c SET slack_imported_at=clock_timestamp() AT TIME ZONE 'UTC'
+FROM approved a WHERE c.id=a.id AND a.lease_until>clock_timestamp()
+RETURNING '{}'::text
 $command$;
 
 CREATE OR REPLACE FUNCTION slack_private.pin_zip(text,text,text,text,text) RETURNS SETOF text
@@ -118,7 +132,7 @@ INSERT INTO channel_user(user_id,channel_id,joined_at)
   ) ON CONFLICT DO NOTHING
 $command$;
 
-CREATE OR REPLACE FUNCTION slack_private.react(text,text,text,text,text,text,text) RETURNS void
+CREATE OR REPLACE FUNCTION slack_private.react(text,text,text,text,text,text,text,text) RETURNS void
 LANGUAGE sql SECURITY DEFINER SET search_path = pg_catalog, public, pg_temp AS $command$
 INSERT INTO message_reactions(id,message_id,user_id,emoji,created_at)
   SELECT $1,$2,$3,$4,(to_timestamp($5::numeric) AT TIME ZONE 'UTC')::timestamp(3)
@@ -131,9 +145,10 @@ INSERT INTO message_reactions(id,message_id,user_id,emoji,created_at)
       WHERE l.user_id=a.id AND l.team_id=$6 AND l.slack_user_id=$7))
     OR (a.guest_kind='deactivated' AND a.id=substr(encode(sha256(convert_to('slack-user:'||$6||':'||$7,'UTF8')),'hex'),1,32)::uuid::text)))
   AND EXISTS(SELECT FROM messages m WHERE m.id=$2 AND (
-    (m.import_version IS NOT NULL AND EXISTS(SELECT FROM slack_channels sc WHERE sc.channel_id=m.channel_id AND sc.team_id=$6))
-    OR EXISTS(SELECT FROM slack_message_map z WHERE z.message_id=m.id AND z.team_id=$6 AND z.origin='zoo')
-    OR false /* embedded */))
+    (m.import_version IS NOT NULL AND m.import_team_id=$6 AND m.import_channel_id=$8
+      AND EXISTS(SELECT FROM slack_channels sc WHERE sc.channel_id=m.channel_id AND sc.team_id=$6 AND sc.slack_channel_id=$8))
+    OR EXISTS(SELECT FROM slack_message_map z WHERE z.message_id=m.id AND z.team_id=$6
+      AND z.slack_channel_id=$8 AND z.origin='zoo')))
   ON CONFLICT DO NOTHING
 $command$;
 
@@ -269,7 +284,7 @@ INSERT INTO channel_read_states(user_id,channel_id,last_read_at)
   RETURNING json_build_object('ok',true)::text
 $command$;
 
-CREATE OR REPLACE FUNCTION slack_private.unreact(text,text,text,text,text) RETURNS SETOF text
+CREATE OR REPLACE FUNCTION slack_private.unreact(text,text,text,text,text,text) RETURNS SETOF text
 LANGUAGE sql SECURITY DEFINER SET search_path = pg_catalog, public, pg_temp AS $command$
 DELETE FROM message_reactions r WHERE r.message_id=$1 AND r.emoji=$3
   AND r.user_id IN ($2,substr(encode(sha256(convert_to('slack-user:'||$4||':'||$5,'UTF8')),'hex'),1,32)::uuid::text)
@@ -278,9 +293,10 @@ DELETE FROM message_reactions r WHERE r.message_id=$1 AND r.emoji=$3
       WHERE l.user_id=a.id AND l.team_id=$4 AND l.slack_user_id=$5))
     OR (a.guest_kind='deactivated' AND a.id=substr(encode(sha256(convert_to('slack-user:'||$4||':'||$5,'UTF8')),'hex'),1,32)::uuid::text)))
   AND EXISTS(SELECT FROM messages m WHERE m.id=$1 AND (
-    (m.import_version IS NOT NULL AND EXISTS(SELECT FROM slack_channels sc WHERE sc.channel_id=m.channel_id AND sc.team_id=$4))
-    OR EXISTS(SELECT FROM slack_message_map z WHERE z.message_id=m.id AND z.team_id=$4 AND z.origin='zoo')
-    OR false /* embedded */))
+    (m.import_version IS NOT NULL AND m.import_team_id=$4 AND m.import_channel_id=$6
+      AND EXISTS(SELECT FROM slack_channels sc WHERE sc.channel_id=m.channel_id AND sc.team_id=$4 AND sc.slack_channel_id=$6))
+    OR EXISTS(SELECT FROM slack_message_map z WHERE z.message_id=m.id AND z.team_id=$4
+      AND z.slack_channel_id=$6 AND z.origin='zoo')))
   RETURNING json_build_object('ok',true)::text
 $command$;
 
