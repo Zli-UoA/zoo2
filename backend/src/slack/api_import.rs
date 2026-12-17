@@ -20,6 +20,7 @@ use axum::{
 use serde::Deserialize;
 use serde_json::{Value, json};
 
+use super::local::{Command, call};
 use super::{
     export::{SlackChannel, SlackUser},
     sync::{self, Slack, SyncError},
@@ -648,10 +649,21 @@ fn valid_slack_id(id: &str) -> bool {
 }
 
 async fn list(State(s): State<AppState>, user: AuthUser) -> Result<Json<Value>, AppError> {
-    let key = key(&s)?;
+    key(&s)?;
+    call(&s, Command::List(user.id)).await
+}
+pub(super) async fn list_for(
+    s: super::WorkerState,
+    user_id: String,
+) -> Result<Json<Value>, AppError> {
+    let key = s
+        .config
+        .slack
+        .encryption_key()
+        .ok_or_else(|| AppError::NotFound("Slack linking is not configured".into()))?;
     let mut db = s.db.clone();
     let mut tx = db.transaction().await?;
-    let link = load_link(&mut tx, &user.id).await?;
+    let link = load_link(&mut tx, &user_id).await?;
     tx.commit().await?;
     let Some(link) = link else {
         return Ok(unavailable(false, "not_linked"));
@@ -663,7 +675,11 @@ async fn list(State(s): State<AppState>, user: AuthUser) -> Result<Json<Value>, 
         return Ok(unavailable(true, "missing_scope"));
     }
 
-    let mut slack = Slack::single(&s, key, &user.id, &link.token)?;
+    let mut slack = Slack::from_tokens(
+        s.config.slack.api_base_url.clone(),
+        key,
+        vec![(user_id.clone(), link.token.clone())],
+    )?;
     let mut own: Vec<Value> = Vec::new();
     let mut cursor = String::new();
     for _ in 0..MAX_PAGES {
@@ -715,7 +731,7 @@ async fn list(State(s): State<AppState>, user: AuthUser) -> Result<Json<Value>, 
              FROM slack_channels sc JOIN channels c ON c.id=sc.channel_id \
              LEFT JOIN slack_channel_syncs t ON t.team_id=sc.team_id AND t.slack_channel_id=sc.slack_channel_id \
              WHERE sc.team_id=$1 AND sc.slack_channel_id=$2",
-            &[&link.team, &id, &user.id],
+            &[&link.team, &id, &user_id],
         )
         .await?
         .into_iter()
@@ -776,8 +792,8 @@ async fn list(State(s): State<AppState>, user: AuthUser) -> Result<Json<Value>, 
 }
 
 /// 1 回の要求で取り込むのは 1 チャンネル (複数を 1 つの要求にすると、途中で失敗したときに一部だけが確定する)
-#[derive(Deserialize)]
-struct StartRequest {
+#[derive(Deserialize, serde::Serialize)]
+pub(super) struct StartRequest {
     slack_channel_id: String,
     name: String,
 }
@@ -869,13 +885,25 @@ async fn start(
     user: AuthUser,
     Json(body): Json<StartRequest>,
 ) -> Result<Json<Value>, AppError> {
-    let key = key(&s)?;
+    key(&s)?;
+    call(&s, Command::Start(user.id, body)).await
+}
+pub(super) async fn start_for(
+    s: super::WorkerState,
+    user_id: String,
+    body: StartRequest,
+) -> Result<Json<Value>, AppError> {
+    let key = s
+        .config
+        .slack
+        .encryption_key()
+        .ok_or_else(|| AppError::NotFound("Slack linking is not configured".into()))?;
     if !valid_slack_id(&body.slack_channel_id) {
         return Err(AppError::BadRequest("Invalid Slack channel".into()));
     }
     let mut db = s.db.clone();
     let mut tx = db.transaction().await?;
-    let Some(link) = load_link(&mut tx, &user.id).await? else {
+    let Some(link) = load_link(&mut tx, &user_id).await? else {
         return Err(AppError::BadRequest(
             "Link your Slack account before importing".into(),
         ));
@@ -888,14 +916,18 @@ async fn start(
         return Err(AppError::Forbidden("missing_scope".into()));
     }
     // 通常のチャンネル作成と同じく、ゲストは作れない
-    if crate::apps::events::guest(&mut tx, &user.id).await? {
+    if crate::apps::events::guest(&mut tx, &user_id).await? {
         return Err(AppError::Forbidden(
             "Guests cannot create channels by importing from Slack".into(),
         ));
     }
     tx.commit().await?;
 
-    let mut slack = Slack::single(&s, key, &user.id, &link.token)?;
+    let mut slack = Slack::from_tokens(
+        s.config.slack.api_base_url.clone(),
+        key,
+        vec![(user_id.clone(), link.token.clone())],
+    )?;
     let pick = body;
     {
         let info = slack
@@ -964,11 +996,11 @@ async fn start(
         // resolve_members が全メンバーと作成者の users 行を (ID 順に) すでにロックして
         // いるので、ここで lock_membership_users を呼び直さない (メンバーごとの無駄な
         // ロック往復になる)。
-        let imported_users = resolve_members(&mut ctx, &mut tx, &member_ids, &user.id).await?;
+        let imported_users = resolve_members(&mut ctx, &mut tx, &member_ids, &user_id).await?;
         // Slack の応答を待つ間に種別が変わりうる。全参加者 (作成者を含む) の users 行は
         // resolve_members がロック済みなので、ここで読み直した作成者の状態は固定される。
         // 作成者がゲストになった場合はチャンネルを書き込まない。
-        if crate::apps::events::guest(&mut tx, &user.id).await? {
+        if crate::apps::events::guest(&mut tx, &user_id).await? {
             return Err(AppError::Forbidden(
                 "Guests cannot create channels by importing from Slack".into(),
             ));
@@ -980,7 +1012,7 @@ async fn start(
             &slack_channel,
             pick.name.trim(),
             true,
-            &user.id,
+            &user_id,
         )
         .await?;
         // カーソルを 0 にして同期のキューに入れると、同期が全履歴から取る
@@ -999,8 +1031,8 @@ async fn start(
         }
         exec(
             &mut tx,
-            "UPDATE channels SET imported_from_slack=true,slack_import_kind=COALESCE(slack_import_kind,'created') WHERE id=$1",
-            &[&target.0],
+            crate::core_import::mark_channel(),
+            &[&target.0, "created"],
         )
         .await?;
         for zoo_user in &imported_users {
@@ -1008,9 +1040,7 @@ async fn start(
             // 未連携のプレースホルダは、連携時に本人へ移せるよう参加情報を残す (エクスポートの取り込みと同じ)
             exec(
                 &mut tx,
-                "INSERT INTO channel_user(user_id,channel_id,joined_at) SELECT $1,$2,CURRENT_TIMESTAMP \
-                 WHERE NOT EXISTS(SELECT 1 FROM users WHERE id=$1 AND guest_kind IN ('single','multi')) \
-                 ON CONFLICT DO NOTHING",
+                crate::core_import::join_member(),
                 &[&zoo_user.id, &target.0],
             )
             .await?;

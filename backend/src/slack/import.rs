@@ -12,6 +12,7 @@ use std::{
     time::Duration,
 };
 
+use super::local::{Command, call};
 use axum::{
     Json, Router,
     extract::{Path, State},
@@ -25,7 +26,7 @@ use crate::{
     auth::{AuthUser, rbac::is_workspace_admin},
     error::AppError,
     state::AppState,
-    storage::{delete_storage_object, generate_presigned_put_url, verify_uploaded_object},
+    storage::generate_presigned_put_url,
     validation::{MAX_CHANNEL_NAME_LENGTH, validate_channel_name},
 };
 
@@ -412,15 +413,14 @@ async fn uploaded(
             "The export has already been uploaded".into(),
         ));
     }
-    let key = format!("slack-imports/{id}/export.zip");
-    verify_uploaded_object(
-        &s.s3_client,
-        &s.config.s3.bucket,
-        &key,
-        job["file_size"].as_i64().unwrap_or(-1),
-        ZIP_CONTENT_TYPE,
+    tx.commit().await?;
+    let _ = call(
+        &s,
+        Command::Verify(id.clone(), job["file_size"].as_i64().unwrap_or(-1)),
     )
     .await?;
+    let mut tx = db.transaction().await?;
+    require_admin(&mut tx, &s, &user).await?;
     transition(
         &mut tx,
         "UPDATE slack_import_jobs SET status='analyzing',available_at=now(),attempts=0,error=NULL,updated_at=now() WHERE id=$1 AND status='uploading'",
@@ -643,11 +643,14 @@ async fn fetch_files(
     let mut tx = db.transaction().await?;
     // トークンが設定されているかを、管理者でない人に推測させないよう、管理者の確認を先にする
     require_admin(&mut tx, &s, &user).await?;
-    if s.config.slack.import_bot_token.is_none() {
+    tx.commit().await?;
+    if call(&s, Command::HasBot).await?.0 != true {
         return Err(AppError::BadRequest(
             "SLACK_IMPORT_BOT_TOKEN is not configured".into(),
         ));
     }
+    let mut tx = db.transaction().await?;
+    require_admin(&mut tx, &s, &user).await?;
     let job = load_job(&mut tx, &id).await?;
     let retryable = job["pending_files"].as_i64().unwrap_or(0)
         + job["failed_files"].as_i64().unwrap_or(0)
@@ -729,8 +732,7 @@ async fn cancel(
     let job = load_job(&mut tx, &id).await?;
     tx.commit().await?;
     if export {
-        let key = format!("slack-imports/{id}/export.zip");
-        if let Err(e) = delete_storage_object(&s.s3_client, &s.config.s3.bucket, &key).await {
+        if let Err(e) = call(&s, Command::Delete(id.clone())).await {
             tracing::warn!(error = %e, import_id = %id, "Failed to delete cancelled Slack export");
         }
     }

@@ -505,8 +505,7 @@ async fn apply(
                             let placeholder = super::user_id(team, user);
                             query(
                                 &mut tx,
-                                "DELETE FROM message_reactions WHERE message_id=$1 AND user_id IN ($2,$4) AND emoji=$3 \
-                                 RETURNING json_build_object('ok',true)::text",
+                                crate::core_import::unreact(),
                                 &[&id, zoo_user, emoji, &placeholder],
                             )
                             .await?;
@@ -573,9 +572,7 @@ async fn load_message_state(
     };
     let existing = query(
         tx,
-        "SELECT json_build_object('deleted',deleted_at IS NOT NULL,'content',content,'card',COALESCE(card,''),'components',COALESCE(components,''),'forwarded_message_ids',forwarded_message_ids)::text \
-         FROM messages WHERE id=$1 AND channel_id=$2 \
-         AND ($3='' OR created_at=(to_timestamp($3::numeric) AT TIME ZONE 'UTC')::timestamp(3))",
+        crate::core_import::lookup_message(),
         &[
             &id,
             zoo_channel,
@@ -664,14 +661,7 @@ pub(super) async fn exec_delete(
     zoo_channel: &str,
 ) -> Result<(), AppError> {
     // ユーザーの削除 (`routes/messages.rs`) と同じく、`deleted_at` と `updated_at` を入れる
-    query(
-        tx,
-        "UPDATE messages SET deleted_at=(now() AT TIME ZONE 'UTC')::timestamp(3),\
-         updated_at=(now() AT TIME ZONE 'UTC')::timestamp(3) \
-         WHERE id=$1 AND channel_id=$2 AND deleted_at IS NULL RETURNING json_build_object('ok',true)::text",
-        &[id, zoo_channel],
-    )
-    .await?;
+    query(tx, crate::core_import::remove_message(), &[id, zoo_channel]).await?;
     Ok(())
 }
 
@@ -709,9 +699,7 @@ pub(super) async fn edit(
         if forwards_missing_backfill {
             query(
                 tx,
-                "UPDATE messages SET forwarded_message_ids=$2::jsonb \
-                 WHERE id=$1 AND deleted_at IS NULL AND forwarded_message_ids IS NULL \
-                 RETURNING json_build_object('ok',true)::text",
+                crate::core_import::fill_forwards(),
                 &[id, &forwarded_json],
             )
             .await?;
@@ -748,10 +736,7 @@ pub(super) async fn edit(
         if forwards_missing_backfill {
             query(
                 tx,
-                "UPDATE messages SET forwarded_message_ids=$2::jsonb \
-                 WHERE id=$1 AND deleted_at IS NULL AND forwarded_message_ids IS NULL \
-                 AND ($3='' OR updated_at IS NULL OR updated_at<=(to_timestamp($3::numeric) AT TIME ZONE 'UTC')::timestamp(3)) \
-                 RETURNING json_build_object('ok',true)::text",
+                crate::core_import::fill_edited(),
                 &[id, &forwarded_json, edited.unwrap_or_default()],
             )
             .await?;
@@ -765,13 +750,7 @@ pub(super) async fn edit(
     }
     let updated = query(
         tx,
-        "UPDATE messages SET content=$2,components=NULLIF($3,''),card=NULL,forwarded_message_ids=NULLIF($5,'')::jsonb,\
-         updated_at=CASE WHEN $4='' THEN (now() AT TIME ZONE 'UTC')::timestamp(3) \
-           ELSE (to_timestamp($4::numeric) AT TIME ZONE 'UTC')::timestamp(3) END,\
-         revision=revision+1 \
-         WHERE id=$1 AND deleted_at IS NULL \
-         AND ($4='' OR updated_at IS NULL OR updated_at<(to_timestamp($4::numeric) AT TIME ZONE 'UTC')::timestamp(3)) \
-         RETURNING json_build_object('ok',true)::text",
+        crate::core_import::edit_message(),
         &[
             id,
             &rendered.content,

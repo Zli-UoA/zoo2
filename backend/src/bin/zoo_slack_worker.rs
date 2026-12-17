@@ -1,7 +1,7 @@
 //! zoo-slack-worker: Slack の取り込み（解析・取り込み・添付の取得）と差分同期だけを行う独立プロセス。
 //!
 //! backend と同じイメージの別バイナリ。backend のローリング更新や再起動に巻き込まれずに、長い取り込みを
-//! 進められるようにする（`zoo_dispatcher` と同じ作り）。HTTP の API は持たず、`/healthz` だけを返す。
+//! 進められるようにする（`zoo_dispatcher` と同じ作り）。TCP は監視専用。取り込み操作は任意の Unix ソケットだけで受ける。
 //! 設定は backend と同じ環境変数（`DATABASE_URL`（または `POSTGRES_*`）、`S3_*`、`SLACK_*`、`ENVIRONMENT` など）。
 //! 本番でも OIDC・Slack OAuth のクライアント秘密鍵は不要。
 //!
@@ -51,10 +51,33 @@ async fn main() -> anyhow::Result<()> {
         .await
         .map_err(|e| anyhow::anyhow!("could not listen on {addr}: {e}"))?;
 
-    let db = backend::db::init_db(&config.database_url).await?;
+    match std::env::var("SLACK_CORE_MODE").as_deref() {
+        Ok("restricted") => citadel_core::import::use_restricted_role(),
+        Err(std::env::VarError::NotPresent) | Ok("embedded") => (),
+        _ => anyhow::bail!("SLACK_CORE_MODE must be embedded or restricted"),
+    }
+    let mut db = backend::db::init_db(&config.database_url).await?;
+    if citadel_core::import::restricted() {
+        let mut tx = db.transaction().await?;
+        let row=backend::apps::one(
+            &mut tx,
+            "SELECT json_build_object('ready',current_user='zoo_slack_worker'
+               AND NOT has_any_column_privilege('messages','UPDATE,INSERT')
+               AND has_schema_privilege('slack_private','USAGE')
+               AND to_regprocedure('slack_private.apply_message(text,text,text,text,text,text,text,text,text,text,text,text,text,text)') IS NOT NULL)::text",
+            &[],
+        ).await?;
+        anyhow::ensure!(
+            row["ready"] == true,
+            "Slack worker database role or commands are not configured"
+        );
+        tx.commit().await?;
+    }
     // 通話のレジストリの LISTEN 接続など、ワーカーが使わないものは起動しない
     let state = backend::slack::WorkerState::new(db, config);
 
+    #[cfg(unix)]
+    backend::slack::local::serve(state.clone()).await?;
     let (stop, stop_rx) = tokio::sync::watch::channel(false);
     let alive = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(true));
     // 取り込みのワーカーが（panic などで）終わったら /healthz を 503 にして、liveness probe で再起動させる

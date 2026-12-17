@@ -547,6 +547,13 @@ async fn test_slack_sync_resumes_after_429_without_duplicates() -> anyhow::Resul
     config.slack.api_base_url = slack.uri();
     let db = init_db(&config.database_url).await?;
     let state = AppState::new(db, config);
+    // 専用ロールの検証はこのテストだけを別プロセスで実行する。準備と結果確認は所有者、
+    // キューを読む処理と保存は専用ロールで行う。
+    let mut worker = state.clone();
+    if let Ok(url) = std::env::var("SLACK_WORKER_TEST_DATABASE_URL") {
+        worker.db = init_db(&url).await?;
+        citadel_core::import::use_restricted_role();
+    }
     let app = create_router(state.clone());
 
     // 返信の取り直しは最近のスレッドだけが対象なので、時刻は現在から相対にする
@@ -672,7 +679,7 @@ async fn test_slack_sync_resumes_after_429_without_duplicates() -> anyhow::Resul
         sync::enqueue_team(&mut tx, &team).await?;
         tx.commit().await?;
     }
-    drain(&state).await;
+    drain(&worker).await;
     // 429: 何も取り込まず、カーソルも動かさず、試行回数にも数えない。次の実行は Retry-After の後
     assert_eq!(count_messages(&state, &c1).await, 0);
     let row = &sql(
@@ -689,7 +696,7 @@ async fn test_slack_sync_resumes_after_429_without_duplicates() -> anyhow::Resul
 
     // 待ち時間が過ぎたら、最後まで同期する (2 ページ + スレッドの返信)
     due_now(&state, &team).await;
-    drain(&state).await;
+    drain(&worker).await;
     assert_eq!(count_messages(&state, &c1).await, 4);
     let reply = backend::slack::message_id(&team, "C1", &ts(310));
     let parent = backend::slack::message_id(&team, "C1", &ts(300));
@@ -736,7 +743,7 @@ async fn test_slack_sync_resumes_after_429_without_duplicates() -> anyhow::Resul
         .mount(&slack)
         .await;
     due_now(&state, &team).await;
-    drain(&state).await;
+    drain(&worker).await;
     assert_eq!(count_messages(&state, &c1).await, 4);
 
     // C3: 1 人目のトークンでは読めないチャンネルは、別の連携済みメンバーのトークンで取る
@@ -800,7 +807,7 @@ async fn test_slack_sync_resumes_after_429_without_duplicates() -> anyhow::Resul
         sync::request_channel(&mut tx, &team, slack_channel).await?;
         tx.commit().await?;
     }
-    drain(&state).await;
+    drain(&worker).await;
     assert_eq!(count_messages(&state, &c3).await, 1);
     assert_eq!(count_messages(&state, &c2).await, 0);
     let row = &sql(

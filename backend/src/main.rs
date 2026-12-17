@@ -74,6 +74,11 @@ async fn main() -> anyhow::Result<()> {
     // Slack の取り込み・差分同期は、専用の zoo_slack_worker に任せているときは動かさない (SLACK_IMPORT_WORKER=false)。
     // 起動時に読むので、変えたら再起動する。戻すときは、この env を外して再起動する
     let slack_workers = !dedicated && backend::slack::worker_enabled();
+    anyhow::ensure!(
+        !slack_workers || !backend::slack::local::configured(),
+        "Disable embedded Slack workers when using SLACK_WORKER_SOCKET"
+    );
+    backend::slack::local::init_client()?;
     if !slack_workers {
         tracing::info!(
             "Slack import and sync workers are disabled in this process (SLACK_IMPORT_WORKER)"

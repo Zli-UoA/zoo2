@@ -586,18 +586,7 @@ pub async fn lock_moves(
     crate::routes::e2ee_channels::lock_members(tx, &people).await?;
     let froms = serde_json::to_string(&pairs.iter().map(|(from, _)| *from).collect::<Vec<_>>())
         .map_err(|e| AppError::Internal(e.into()))?;
-    query(
-        tx,
-        "SELECT json_build_object('id',id)::text FROM channels \
-         WHERE id IN (SELECT channel_id FROM channel_user \
-           WHERE user_id IN (SELECT jsonb_array_elements_text($1::jsonb)) \
-           UNION SELECT o.id FROM channels o \
-           WHERE o.created_user_id=ANY(ARRAY(SELECT jsonb_array_elements_text($1::jsonb))) \
-           AND o.slack_import_kind='created') \
-         ORDER BY id FOR NO KEY UPDATE",
-        &[&froms],
-    )
-    .await?;
+    query(tx, crate::core_import::pin_moves(), &[&froms]).await?;
     Ok(())
 }
 
@@ -615,21 +604,13 @@ pub async fn move_content(
     if !guest {
         // 参加チャンネルを移すので、暗号化チャンネル (#367 で切り替えたもの) では、人の追加と退出と同じく
         // membership_epoch を増やす (ロックは `prepare_move` が取った)
-        exec(
-            tx,
-            "UPDATE channels SET membership_epoch=membership_epoch+1 \
-             WHERE encrypted AND deleted_at IS NULL \
-             AND id IN (SELECT channel_id FROM channel_user WHERE user_id=$1)",
-            &[from],
-        )
-        .await?;
+        exec(tx, crate::core_import::epoch(), &[from]).await?;
     }
     let mut statements = vec![
-        "UPDATE messages SET user_id=$2 WHERE user_id=$1",
+        crate::core_import::move_messages(),
         // 本人が同じ絵文字を付けていれば重複を消してから移す
-        "DELETE FROM message_reactions r WHERE r.user_id=$1 AND EXISTS(SELECT 1 FROM message_reactions x \
-         WHERE x.message_id=r.message_id AND x.user_id=$2 AND x.emoji=r.emoji)",
-        "UPDATE message_reactions SET user_id=$2 WHERE user_id=$1",
+        crate::core_import::merge_reactions(),
+        crate::core_import::move_reactions(),
     ];
     if !guest {
         statements.extend([
@@ -640,39 +621,23 @@ pub async fn move_content(
             // カーソルがなければ null で、既読の行を作らない)。保存していないチャンネル (連携の後に参加したもの) は、
             // 同期カーソルと連携した日時の早いほう。待ち行列に行がなければ (LEAST は NULL を無視する) 同期カーソルの
             // まま。同期カーソルのないチャンネルには、これまでどおり既読の行を作らない
-            "INSERT INTO channel_read_states(user_id,channel_id,last_read_at) \
-             SELECT $2,cu.channel_id,CASE WHEN s.saved THEN \
-             (to_timestamp(s.last_ts::numeric) AT TIME ZONE 'UTC')::timestamp(3) ELSE m.latest END \
-             FROM channel_user cu \
-             CROSS JOIN LATERAL (SELECT CASE WHEN max(sc.last_ts::numeric) IS NOT NULL THEN \
-             LEAST((to_timestamp(max(sc.last_ts::numeric)) AT TIME ZONE 'UTC')::timestamp(3),\
-             (SELECT (min(l.linked_at) AT TIME ZONE 'UTC')::timestamp(3) FROM slack_link_moves l WHERE l.user_id=$2)) END \
-             AS latest FROM slack_channels sc WHERE sc.channel_id=cu.channel_id AND sc.last_ts IS NOT NULL) m \
-             LEFT JOIN LATERAL (SELECT true AS saved,l.cursors->>cu.channel_id AS last_ts FROM slack_link_moves l \
-             WHERE l.user_id=$2 AND l.cursors->cu.channel_id IS NOT NULL ORDER BY l.linked_at LIMIT 1) s ON true \
-             WHERE cu.user_id=$1 \
-             AND CASE WHEN s.saved THEN s.last_ts IS NOT NULL ELSE m.latest IS NOT NULL END \
-             AND NOT EXISTS(SELECT 1 FROM channel_user mine WHERE mine.user_id=$2 AND mine.channel_id=cu.channel_id) \
-             ON CONFLICT (user_id,channel_id) DO NOTHING",
-            "INSERT INTO channel_user(user_id,channel_id,joined_at) SELECT $2,channel_id,joined_at \
-             FROM channel_user WHERE user_id=$1 ON CONFLICT DO NOTHING",
-            "DELETE FROM channel_user WHERE user_id=$1",
+            crate::core_import::move_reads(),
+            crate::core_import::move_members(),
+            crate::core_import::remove_members(),
             // Slack で作った人として、プレースホルダが持っていた取り込みチャンネルの所有者も本人へ移す (`owner`)。
             // ゲストはチャンネルを作れないので、ゲストには移さない。本人がメンバーのときだけ (上で参加を移した後。
             // 公開・非公開とも。メンバーでない人に管理の権限を渡さない)。Slack チャンネルが 2 つ以上対応する取り込み先は、
             // `owner::apply` と同じく所有者を変えない (管理者だけが管理できる状態を保つ。2 件目の対応で打ち切る)。
             // チャンネルの行は `lock_moves` で取ってある
-            "UPDATE channels SET created_user_id=$2 WHERE created_user_id=$1 AND slack_import_kind='created' \
-             AND EXISTS(SELECT 1 FROM channel_user m WHERE m.user_id=$2 AND m.channel_id=channels.id) \
-             AND NOT EXISTS(SELECT 1 FROM slack_channels sc WHERE sc.channel_id=channels.id OFFSET 1)",
+            crate::core_import::move_owner(),
         ]);
     }
     statements.extend([
-        "UPDATE attachments SET uploader_id=$2 WHERE uploader_id=$1",
+        crate::core_import::move_files(),
         "UPDATE slack_files SET uploader_id=$2 WHERE uploader_id=$1",
-        "UPDATE home_posts SET user_id=$2 WHERE user_id=$1",
+        crate::core_import::move_posts(),
         // Home の返信は、返信先の作者を reply_user_id に持つ (本人の Home に他人の返信を出すため)
-        "UPDATE home_posts SET reply_user_id=$2 WHERE reply_user_id=$1",
+        crate::core_import::move_replies(),
     ]);
     for sql in statements {
         exec(tx, sql, &[from, to]).await?;
@@ -742,9 +707,7 @@ async fn move_messages_batch(
     prepare_move(tx, from, to).await?;
     let moved = one(
         tx,
-        "WITH moved AS (UPDATE messages SET user_id=$2 WHERE id IN \
-         (SELECT id FROM messages WHERE user_id=$1 LIMIT $3::bigint FOR UPDATE) RETURNING 1) \
-         SELECT json_build_object('moved',count(*))::text FROM moved",
+        crate::core_import::move_batch(),
         &[from, to, &MOVE_BATCH.to_string()],
     )
     .await?;
@@ -1041,14 +1004,7 @@ async fn rewrite_mentions(
     // 読み直して外れる
     let rows = query(
         tx,
-        "SELECT json_build_object('id',m.id,'content',m.content,'card',m.card,'components',m.components)::text FROM messages m \
-         JOIN channels c ON c.id=m.channel_id \
-         WHERE m.channel_id IN (SELECT channel_id FROM slack_channels WHERE team_id=$1) \
-         AND NOT c.encrypted \
-         AND (strpos(m.content,$2)>0 OR strpos(COALESCE(m.components,''),$2)>0) \
-         AND EXISTS(SELECT 1 FROM json_array_elements_text($3::json) AS n(name) \
-         WHERE strpos(m.content,'@'||n.name)>0 OR strpos(COALESCE(m.components,''),'@'||n.name)>0) \
-         FOR UPDATE OF m FOR KEY SHARE OF c",
+        crate::core_import::pin_mentions(),
         &[team, needle, &targets],
     )
     .await?;
@@ -1080,8 +1036,13 @@ async fn rewrite_mentions(
         // 書き換えた本文は空にならないので、空文字は「変えない」の意味に使う
         exec(
             tx,
-            "UPDATE messages SET content=COALESCE(NULLIF($2,''),content),components=COALESCE(NULLIF($3,''),components),card=COALESCE(NULLIF($4,''),card) WHERE id=$1",
-            &[id, rewritten.as_deref().unwrap_or_default(), &components, &card],
+            crate::core_import::rewrite_mentions(),
+            &[
+                id,
+                rewritten.as_deref().unwrap_or_default(),
+                &components,
+                &card,
+            ],
         )
         .await?;
     }

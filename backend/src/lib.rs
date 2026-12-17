@@ -38,3 +38,20 @@ fn domain_dependencies_and_write_ownership() {
         .expect("python3 is required for domain ownership checks");
     assert!(status.success(), "domain ownership check failed");
 }
+mod core_import {
+    pub use citadel_core::import::*;
+    pub fn attach() -> &'static str {
+        if restricted() {
+            "SELECT * FROM slack_private.attach($1,$2,$3,$4,$5,$6,$7,$8,$9,$10)"
+        } else {
+            citadel_media::import_body("attach")
+        }
+    }
+    pub fn move_files() -> &'static str {
+        if restricted() {
+            "SELECT * FROM slack_private.move_files($1,$2)"
+        } else {
+            citadel_media::import_body("move_files")
+        }
+    }
+}

@@ -298,10 +298,7 @@ async fn load_chunk_state(
         .collect();
     for row in query(
         tx,
-        "SELECT json_build_object('id',m.id,'content',m.content,'card',COALESCE(m.card,''),'components',COALESCE(m.components,''),'forwarded_message_ids',m.forwarded_message_ids,'deleted',m.deleted_at IS NOT NULL)::text \
-         FROM messages m JOIN jsonb_to_recordset($1::jsonb) AS x(id text,ts text) ON x.id=m.id \
-         WHERE m.channel_id=$2 \
-         AND (x.ts='' OR m.created_at=(to_timestamp(x.ts::numeric) AT TIME ZONE 'UTC')::timestamp(3))",
+        crate::core_import::lookup_page(),
         &[&serde_json::json!(wanted).to_string(), zoo_channel],
     )
     .await?

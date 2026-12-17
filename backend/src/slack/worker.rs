@@ -166,6 +166,7 @@ struct Job {
     id: String,
     status: String,
     storage_key: String,
+    file_size: i64,
     team_id: Option<String>,
     mappings: Option<String>,
     created_by: String,
@@ -283,7 +284,7 @@ async fn claim(s: &WorkerState) -> Result<Option<Job>, AppError> {
              ORDER BY created_at,id FOR UPDATE SKIP LOCKED LIMIT 1) \
              UPDATE slack_import_jobs j SET attempts=j.attempts+1,lease_until=now()+{LEASE_SQL},\
              lease_token=$1,updated_at=now() FROM c WHERE j.id=c.id \
-             RETURNING json_build_object('id',j.id,'status',j.status,'storage_key',j.storage_key,\
+             RETURNING json_build_object('id',j.id,'status',j.status,'storage_key',j.storage_key,'file_size',j.file_size,\
              'team_id',j.team_id,'mappings',j.mappings,'created_by',j.created_by,\
              'attempts',j.attempts,'token',j.lease_token)::text"
         ),
@@ -583,7 +584,7 @@ fn remove_orphan_zips(dir: &Path) -> std::io::Result<usize> {
     Ok(removed)
 }
 
-async fn download(s: &WorkerState, key: &str) -> Result<TempZip, AppError> {
+async fn download(s: &WorkerState, key: &str, expected: i64) -> Result<TempZip, AppError> {
     let dir = s.config.slack.import_tmp_dir.clone();
     let (tmp, writer) = blocking(move || {
         TempZip::create(&dir).map_err(|e| {
@@ -602,6 +603,12 @@ async fn download(s: &WorkerState, key: &str) -> Result<TempZip, AppError> {
         .send()
         .await
         .map_err(|e| AppError::Internal(anyhow::anyhow!("Failed to read the Slack export: {e}")))?;
+    if expected <= 0
+        || expected as u64 > s.config.slack.import_max_zip_size
+        || object.content_length() != Some(expected)
+    {
+        return Err(AppError::BadRequest("Slack export size changed".into()));
+    }
     let mut reader = object.body.into_async_read();
     let mut file = tokio::fs::File::from_std(writer);
     tokio::io::copy(&mut reader, &mut file)
@@ -618,7 +625,7 @@ async fn download(s: &WorkerState, key: &str) -> Result<TempZip, AppError> {
 // ---------------------------------------------------------------------------
 
 async fn analyze(s: &WorkerState, job: &Job, lease: &Lease) -> Result<(), AppError> {
-    let tmp = download(s, &job.storage_key).await?;
+    let tmp = download(s, &job.storage_key, job.file_size).await?;
     lease.check()?;
     let path = tmp.path.clone();
     let (team, channels, user_count) =
@@ -1104,7 +1111,7 @@ async fn ensure_user(
             {
                 exec(
                     tx,
-                    "UPDATE users SET display_name=$2,is_bot=$3::boolean,avatar_url=NULLIF($4,'') WHERE id=$1",
+                    crate::core_import::profile(),
                     &[
                         id,
                         &merged.display,
@@ -1180,8 +1187,7 @@ async fn ensure_user(
     // ログインできず、メンバー一覧にも出ないよう無効化したユーザーとして作る
     exec(
         tx,
-        "INSERT INTO users(id,user_name,display_name,is_bot,avatar_url,guest_kind) \
-         VALUES($1,$2,$3,$4::boolean,NULLIF($5,''),'deactivated') ON CONFLICT (id) DO NOTHING",
+        crate::core_import::placeholder(),
         &[
             &id,
             &user_name,
@@ -1264,7 +1270,7 @@ async fn import(s: &WorkerState, job: &Job, lease: &Lease) -> Result<(), AppErro
         .ok_or_else(|| AppError::BadRequest("The export has not been analyzed".into()))?;
     let mappings: Vec<Mapping> = serde_json::from_str(job.mappings.as_deref().unwrap_or("[]"))
         .map_err(|e| AppError::BadRequest(format!("Invalid mappings: {e}")))?;
-    let tmp = download(s, &job.storage_key).await?;
+    let tmp = download(s, &job.storage_key, job.file_size).await?;
     lease.check()?;
     // ZIP の展開と JSON の解析は重いので、async のワーカースレッドを止めないよう別スレッドで行う
     let path = tmp.path.clone();
@@ -1453,7 +1459,7 @@ async fn import(s: &WorkerState, job: &Job, lease: &Lease) -> Result<(), AppErro
             // 最後に取り込んだ日時は、このチャンネルの取り込みが終わったときに更新する (下)
             exec(
                 &mut tx,
-                "UPDATE channels SET imported_from_slack=true,slack_import_kind=COALESCE(slack_import_kind,$2) WHERE id=$1",
+                crate::core_import::mark_channel(),
                 &[&target.0, if create { "created" } else { "existing" }],
             )
             .await?;
@@ -1515,9 +1521,7 @@ async fn import(s: &WorkerState, job: &Job, lease: &Lease) -> Result<(), AppErro
                 // 本人へ移せるよう参加情報を残す。
                 exec(
                     &mut tx,
-                    "INSERT INTO channel_user(user_id,channel_id,joined_at) SELECT $1,$2,CURRENT_TIMESTAMP \
-                     WHERE NOT EXISTS(SELECT 1 FROM users WHERE id=$1 AND guest_kind IN ('single','multi')) \
-                     ON CONFLICT DO NOTHING",
+                    crate::core_import::join_member(),
                     &[&user.id, channel_id],
                 )
                 .await?;
@@ -1584,22 +1588,20 @@ async fn import(s: &WorkerState, job: &Job, lease: &Lease) -> Result<(), AppErro
                 .filter(|m| m.is_importable_for_team(Some(&team)))
                 .map(|m| m.ts.as_str())
                 .collect();
-            let mut last_ts = None;
-            for message in &importable_messages {
-                // ZIP の取り込みは履歴。直近の返信でも、再Openも再参加もしない
-                insert_message(
-                    &mut tx,
-                    &mut ctx,
-                    &channel.id,
-                    channel_id,
-                    &job.id,
-                    false,
-                    message,
-                )
-                .await?;
-                last_ts = Some(message.ts.as_str());
-                processed += 1;
-            }
+            apply_batch(
+                &mut tx,
+                &mut ctx,
+                &channel.id,
+                channel_id,
+                &job.id,
+                false,
+                &importable_messages,
+            )
+            .await?;
+            let last_ts = importable_messages
+                .last()
+                .map(|message| message.ts.as_str());
+            processed += importable_messages.len() as u64;
             // 削除する行は、決定的な ID の行のうち、作成日時が Slack の投稿時刻と同じ行だけ (`id_taken_by_other` と同じ判定)
             let mut stale: Vec<serde_json::Value> = Vec::new();
             for event in messages.iter().filter(|m| m.is_history_event()) {
@@ -1620,10 +1622,7 @@ async fn import(s: &WorkerState, job: &Job, lease: &Lease) -> Result<(), AppErro
             if !stale.is_empty() {
                 exec(
                     &mut tx,
-                    "UPDATE messages m SET deleted_at=CURRENT_TIMESTAMP \
-                     FROM jsonb_to_recordset($1::jsonb) AS s(id text,ts text) \
-                     WHERE m.id=s.id AND m.channel_id=$2 AND m.deleted_at IS NULL \
-                     AND m.created_at=(to_timestamp(s.ts::numeric) AT TIME ZONE 'UTC')::timestamp(3)",
+                    crate::core_import::remove_history(),
                     &[&serde_json::json!(stale).to_string(), channel_id],
                 )
                 .await?;
@@ -1667,23 +1666,12 @@ async fn import(s: &WorkerState, job: &Job, lease: &Lease) -> Result<(), AppErro
         suppress_app_events(&mut tx).await?;
         exec(
             &mut tx,
-            "INSERT INTO channel_read_states(user_id,channel_id,last_read_at) \
-             SELECT cu.user_id,cu.channel_id,m.latest FROM channel_user cu JOIN users u ON u.id=cu.user_id \
-             CROSS JOIN (SELECT (to_timestamp(last_ts::numeric) AT TIME ZONE 'UTC')::timestamp(3) AS latest \
-             FROM slack_channels WHERE team_id=$2 AND slack_channel_id=$3 AND last_ts IS NOT NULL) m \
-             WHERE cu.channel_id=$1 AND NOT u.is_deactivated \
-             ON CONFLICT (user_id,channel_id) DO UPDATE \
-             SET last_read_at=GREATEST(channel_read_states.last_read_at,EXCLUDED.last_read_at)",
+            crate::core_import::read_zip(),
             &[channel_id, &team, &channel.id],
         )
         .await?;
         // このチャンネルの取り込みが終わった日時 (UTC。`timestamp` の列はほかの列と同じく UTC で持つ)
-        exec(
-            &mut tx,
-            "UPDATE channels SET slack_imported_at=(CURRENT_TIMESTAMP AT TIME ZONE 'UTC') WHERE id=$1",
-            &[channel_id],
-        )
-        .await?;
+        exec(&mut tx, crate::core_import::finish_zip(), &[channel_id]).await?;
         tx.commit().await?;
     }
 
@@ -1801,15 +1789,11 @@ async fn ensure_zip_target_allowed(
         )));
     }
 
-    let target = query(
-        tx,
-        "SELECT json_build_object('private',is_private,'deleted',deleted_at IS NOT NULL,'encrypted',encrypted)::text FROM channels WHERE id=$1 FOR SHARE",
-        &[channel_id],
-    )
-    .await?
-    .into_iter()
-    .next()
-    .ok_or_else(|| AppError::BadRequest(format!("Channel {channel_id} no longer exists")))?;
+    let target = query(tx, crate::core_import::pin_zip(), &[channel_id])
+        .await?
+        .into_iter()
+        .next()
+        .ok_or_else(|| AppError::BadRequest(format!("Channel {channel_id} no longer exists")))?;
     if target["deleted"] == true {
         return Err(AppError::BadRequest(format!(
             "Channel {channel_id} no longer exists"
@@ -1855,10 +1839,7 @@ pub(super) async fn create_channel(
     }
     let inserted = query(
         tx,
-        "INSERT INTO channels(id,channel_name,description,created_user_id,is_private,created_at) \
-         VALUES($1,$2,NULLIF($3,''),$4,$5::boolean,\
-         CASE WHEN $6::bigint>0 THEN (to_timestamp($6::bigint) AT TIME ZONE 'UTC')::timestamp(3) ELSE CURRENT_TIMESTAMP END) \
-         ON CONFLICT DO NOTHING RETURNING json_build_object('id',id)::text",
+        crate::core_import::create_channel(),
         &[
             &id,
             name,
@@ -1905,12 +1886,7 @@ pub(super) async fn create_channel(
         )));
     }
     // 作成した管理者もメンバーに入れる (zoo でチャンネルを作ったときと同じ)
-    exec(
-        tx,
-        "INSERT INTO channel_user(user_id,channel_id,joined_at) VALUES($1,$2,CURRENT_TIMESTAMP) ON CONFLICT DO NOTHING",
-        &[admin, &id],
-    )
-    .await?;
+    exec(tx, crate::core_import::join_creator(), &[admin, &id]).await?;
     let row = one(
         tx,
         "SELECT json_build_object('name',channel_name,'is_private',is_private)::text FROM channels WHERE id=$1",
@@ -1945,9 +1921,7 @@ pub(super) async fn insert_reactions(
             let reactor = ctx.user(tx, slack_user, None).await?;
             exec(
                 tx,
-                "INSERT INTO message_reactions(id,message_id,user_id,emoji,created_at) \
-                 SELECT $1,$2,$3,$4,(to_timestamp($5::numeric) AT TIME ZONE 'UTC')::timestamp(3) \
-                 WHERE EXISTS(SELECT 1 FROM messages WHERE id=$2) ON CONFLICT DO NOTHING",
+                crate::core_import::react(),
                 &[
                     &super::reaction_id(id, &reactor.id, &emoji),
                     id,
@@ -2482,6 +2456,36 @@ pub(super) async fn resolve_forwarded_ids(
     Ok(resolved)
 }
 
+pub(super) async fn apply_batch(
+    tx: &mut toasty::Transaction<'_>,
+    ctx: &mut Context,
+    conversation: &str,
+    channel: &str,
+    job: &str,
+    live: bool,
+    messages: &[&SlackMessage],
+) -> Result<(), AppError> {
+    let team = ctx.team.clone();
+    let app_id = ctx.app_id.clone();
+    let page: Vec<_> = crate::core_import::batch(
+        messages
+            .iter()
+            .copied()
+            .filter(|m| app_id.is_none() || m.app_id != app_id),
+        |m| crate::core_import::Revision {
+            team: &team,
+            conversation,
+            ts: &m.ts,
+            revision: m.edited.as_ref().map_or(&m.ts, |e| &e.ts),
+        },
+    )
+    .collect();
+    for message in page {
+        insert_message(tx, ctx, conversation, channel, job, live, message).await?;
+    }
+    Ok(())
+}
+
 /// `live_replies`: 直近の返信を、zoo の返信と同じライブの投稿として扱うか (スレッドの再Open・退出済みの
 /// 投稿者の再参加)。差分同期・イベントの取り込みは真。ZIP・API の履歴の取り込み (取り込みジョブ、API の
 /// 初回の全履歴の同期) は偽で、直近の返信でも履歴として入れるだけにする
@@ -2618,20 +2622,7 @@ pub(super) async fn insert_message(
     // 再検証しないよう、主キーで先に除外する。新規返信の制約はそのまま通す。
     exec(
         tx,
-        "WITH live AS MATERIALIZED (SELECT set_config('zoo.thread_live_import',$11,true) AS v) \
-         INSERT INTO messages(id,user_id,channel_id,content,created_at,updated_at,parent_id,components,forwarded_message_ids) \
-         SELECT $1,$2,$3,$4,(to_timestamp($5::numeric) AT TIME ZONE 'UTC')::timestamp(3),\
-         CASE WHEN $6='' THEN NULL ELSE (to_timestamp($6::numeric) AT TIME ZONE 'UTC')::timestamp(3) END,\
-         (SELECT m.id FROM messages m WHERE m.id=NULLIF($7,'') AND m.channel_id=$3 AND m.parent_id IS NULL \
-          AND ($9='' OR m.created_at=(to_timestamp($9::numeric) AT TIME ZONE 'UTC')::timestamp(3))),\
-         NULLIF($8,''),\
-         NULLIF($12,'')::jsonb \
-         FROM live WHERE NOT EXISTS(SELECT 1 FROM messages existing WHERE existing.id=$1 AND existing.parent_id IS NOT NULL) \
-         ON CONFLICT (id) DO UPDATE SET parent_id=EXCLUDED.parent_id \
-         WHERE messages.parent_id IS NULL AND EXCLUDED.parent_id IS NOT NULL \
-         AND messages.channel_id=EXCLUDED.channel_id \
-         AND ($10='' OR messages.created_at=EXCLUDED.created_at) \
-         AND NOT EXISTS(SELECT 1 FROM messages r WHERE r.parent_id=messages.id)",
+        crate::core_import::apply_message(),
         &[
             &id,
             &user.id,
@@ -2647,6 +2638,8 @@ pub(super) async fn insert_message(
             // ライブの返信として扱うか (`zoo.thread_live_import`)。毎回、この文で決める
             if live { "on" } else { "off" },
             &forwarded_json,
+            &ctx.team,
+            slack_channel,
         ],
     )
     .await?;
@@ -2664,10 +2657,7 @@ pub(super) async fn insert_message(
     if !forwarded_json.is_empty() {
         exec(
             tx,
-            "UPDATE messages SET forwarded_message_ids=$2::jsonb \
-             WHERE id=$1 AND channel_id=$3 AND deleted_at IS NULL \
-             AND forwarded_message_ids IS NULL \
-             AND ($4='' OR created_at=(to_timestamp($4::numeric) AT TIME ZONE 'UTC')::timestamp(3))",
+            crate::core_import::forwards(),
             &[
                 &id,
                 &forwarded_json,
@@ -2701,12 +2691,12 @@ pub(super) async fn insert_message(
             .collect();
         exec(
             tx,
-            "UPDATE messages m SET parent_id=$1 FROM jsonb_to_recordset($3::jsonb) AS r(id text,ts text) \
-             WHERE m.id=r.id AND m.channel_id=$2 AND m.parent_id IS NULL AND m.id<>$1 \
-             AND m.created_at=(to_timestamp(r.ts::numeric) AT TIME ZONE 'UTC')::timestamp(3) \
-             AND EXISTS(SELECT 1 FROM messages p WHERE p.id=$1 AND p.parent_id IS NULL) \
-             AND NOT EXISTS(SELECT 1 FROM messages c WHERE c.parent_id=m.id)",
-            &[&id, channel_id, &serde_json::to_string(&replies).unwrap_or_default()],
+            crate::core_import::restore_replies(),
+            &[
+                &id,
+                channel_id,
+                &serde_json::to_string(&replies).unwrap_or_default(),
+            ],
         )
         .await?;
     }
@@ -2821,12 +2811,7 @@ async fn record_file_result(
         suppress_app_events(tx).await?;
         let added = query(
             tx,
-            "UPDATE messages m SET content=CASE WHEN m.content='' THEN f.name ELSE m.content||E'\\n'||f.name END,\
-             updated_at=m.updated_at FROM slack_files f \
-             WHERE f.team_id=$1 AND f.slack_file_id=$3 AND f.message_id=$2 AND NOT f.in_content AND m.id=$2 \
-             AND NOT EXISTS(SELECT 1 FROM channels c WHERE c.id=m.channel_id AND c.encrypted) \
-             AND (m.content='' OR EXISTS(SELECT 1 FROM slack_files o WHERE o.team_id=$1 AND o.message_id=$2 AND o.in_content)) \
-             RETURNING json_build_object('ok',true)::text",
+            crate::core_import::add_name(),
             &[&file.team_id, &file.message_id, &file.slack_file_id],
         )
         .await?;
@@ -2846,13 +2831,7 @@ async fn record_file_result(
         suppress_app_events(tx).await?;
         exec(
             tx,
-            "UPDATE messages m SET content=COALESCE((SELECT array_to_string(array_agg(t.l ORDER BY t.n),E'\\n') \
-             FROM unnest(string_to_array(m.content,E'\\n')) WITH ORDINALITY AS t(l,n) \
-             WHERE t.n<>COALESCE((SELECT min(u.n) FROM unnest(string_to_array(m.content,E'\\n')) WITH ORDINALITY AS u(l,n) \
-             WHERE u.l=f.name),0)),''),\
-             updated_at=m.updated_at FROM slack_files f \
-             WHERE f.team_id=$1 AND f.slack_file_id=$3 AND f.message_id=$2 AND f.in_content AND m.id=$2 \
-             AND NOT EXISTS(SELECT 1 FROM channels c WHERE c.id=m.channel_id AND c.encrypted)",
+            crate::core_import::remove_name(),
             &[&file.team_id, &file.message_id, &file.slack_file_id],
         )
         .await?;
@@ -2922,7 +2901,7 @@ async fn fetch_files(s: &WorkerState, job: &Job, lease: &Lease) -> Result<(), Ap
                 // 投稿の編集 (messages → slack_files の順) と同じ順にロックして、行き違いのデッドロックを避ける
                 query(
                     &mut tx,
-                    "SELECT json_build_object('ok',true)::text FROM messages WHERE id=$1 FOR UPDATE",
+                    crate::core_import::pin_message(),
                     &[&file.message_id],
                 )
                 .await?;
@@ -3405,7 +3384,7 @@ async fn write_file_result(
     // `insert_message` と同じ順 (messages → slack_files) にロックして、同期との行き違いのデッドロックを避ける
     query(
         &mut tx,
-        "SELECT json_build_object('ok',true)::text FROM messages WHERE id=$1 FOR UPDATE",
+        crate::core_import::pin_message(),
         &[&file.message_id],
     )
     .await?;
@@ -3726,9 +3705,7 @@ async fn fetch_one(
     }
     exec(
         &mut tx,
-        "INSERT INTO attachments(id,message_id,uploader_id,channel_id,file_name,file_size,content_type,storage_key,created_at,is_sensitive) \
-         SELECT $1,m.id,COALESCE((SELECT sf.uploader_id FROM slack_files sf WHERE sf.team_id=$9 AND sf.slack_file_id=$10 AND sf.message_id=$2),$3),$4,$5,$6::bigint,$7,$8,m.created_at,(SELECT is_nsfw FROM channels WHERE id=$4) FROM messages m WHERE m.id=$2 \
-         ON CONFLICT (id) DO NOTHING",
+        crate::core_import::attach(),
         &[
             &attachment,
             &file.message_id,
@@ -4902,6 +4879,7 @@ mod tests {
             .bind(creator.as_str())
             .exec(&mut setup)
             .await?;
+            exec(&mut setup, "INSERT INTO slack_channels(team_id,slack_channel_id,channel_id) VALUES($1,'CZIP',$2)", &[&order_team,&channel_id]).await?;
             setup.commit().await?;
 
             let author = order_slack_ids[0].clone();
@@ -5014,6 +4992,7 @@ mod tests {
             exec(&mut cleanup, "DELETE FROM messages WHERE channel_id=$1", &[&channel_id]).await?;
             exec(&mut cleanup, "DELETE FROM channel_read_states WHERE channel_id=$1", &[&channel_id]).await?;
             exec(&mut cleanup, "DELETE FROM channel_user WHERE channel_id=$1", &[&channel_id]).await?;
+            exec(&mut cleanup, "DELETE FROM slack_channels WHERE team_id=$1", &[&order_team]).await?;
             exec(&mut cleanup, "DELETE FROM channels WHERE id=$1", &[&channel_id]).await?;
             exec(&mut cleanup, "DELETE FROM slack_message_map WHERE team_id IN ($1,$2)", &[&baseline_team, &order_team]).await?;
             exec(&mut cleanup, "DELETE FROM slack_users WHERE team_id IN ($1,$2)", &[&baseline_team, &order_team]).await?;

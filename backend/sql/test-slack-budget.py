@@ -1,0 +1,98 @@
+"""Run only on an empty disposable schema with slack-grants.sql installed.
+
+The owner loads skewed unrelated history. The actual write uses the restricted
+role, including triggers. Explain the same SQL body separately for scan counts.
+"""
+from concurrent.futures import ThreadPoolExecutor
+import json
+import os
+from pathlib import Path
+import subprocess
+
+if os.environ.get("SLACK_BUDGET_COMPOSE") == "1":
+    PSQL = ["docker", "compose", "-f", "infra/db/compose.yml", "exec", "-T",
+            "postgres", "psql", "-U", "root", "-d", "slack_budget"]
+else:
+    PSQL = ["psql", os.environ["SLACK_BUDGET_TEST_DATABASE_URL"]]
+PSQL += ["-XAtq", "-v", "ON_ERROR_STOP=1"]
+COMMAND = (Path(__file__).parents[1] / "domains/core/src/import.sql").read_text()
+BODY = COMMAND.split("FUNCTION slack_private.apply_message(")[1].split("$command$")[1]
+ARGS = "('72a3b9ac-6d01-147e-70c4-a1a599ece2d4','probe','test','a','1704070100','','root','','','1','off','','T','C')"
+EXPLAIN = "EXPLAIN (ANALYZE, BUFFERS, FORMAT JSON) "
+
+
+def run(sql):
+    subprocess.run(PSQL, input=sql, text=True, check=True)
+
+
+def visits(node):
+    rows = sum(node.get(key, 0) for key in (
+        "Actual Rows", "Rows Removed by Filter", "Rows Removed by Join Filter",
+        "Rows Removed by Index Recheck"))
+    if node.get("Temp Written Blocks", 0) or node["Node Type"] in ("Sort", "Recursive Union"):
+        raise RuntimeError(node)
+    own = rows * node["Actual Loops"] if "Relation Name" in node else 0
+    return own + sum(visits(child) for child in node.get("Plans", []))
+
+
+def sample(_):
+    setup = "BEGIN; SET LOCAL zoo.suppress_app_events='on'; SET LOCAL zoo.slack_import='on';"
+    pair = f"""
+    {setup}
+    {EXPLAIN} EXECUTE op{ARGS};
+    ROLLBACK;
+    {setup}
+    SET LOCAL ROLE zoo_slack_worker;
+    {EXPLAIN} SELECT * FROM slack_private.apply_message{ARGS};
+    ROLLBACK;
+    """
+    sql = "SET plan_cache_mode=force_generic_plan; PREPARE op(" + ",".join(["text"] * 14)
+    sql += ") AS " + BODY + ";" + pair * 30
+    raw = subprocess.check_output(PSQL, input=sql, text=True)
+    decoder = json.JSONDecoder()
+    for _ in range(30):
+        body, end = decoder.raw_decode(raw.lstrip())
+        raw = raw.lstrip()[end:].lstrip()
+        call, end = decoder.raw_decode(raw)
+        raw = raw[end:]
+        plan = call[0]["Plan"]
+        yield (visits(body[0]["Plan"]), plan["Shared Hit Blocks"] + plan["Shared Read Blocks"],
+               call[0]["Planning Time"], call[0]["Execution Time"])
+
+
+def measure():
+    run("""
+    DO $$ BEGIN
+      IF EXISTS(SELECT FROM messages) THEN RAISE EXCEPTION 'Expected empty DB'; END IF;
+    END $$;
+    INSERT INTO users(id,user_name,display_name) VALUES ('probe','probe','Test');
+    INSERT INTO channels(id,channel_name,created_user_id,is_private)
+      VALUES ('other','other','probe',true),('test','test','probe',true);
+    INSERT INTO slack_channels(team_id,slack_channel_id,channel_id) VALUES('T','C','test');
+    INSERT INTO messages(id,channel_id,user_id,content) VALUES ('root','test','probe','test');
+    """)
+    baseline = {}
+    for start, total in [(1, 300000), (300001, 1000000)]:
+        run(f"""
+        SET session_replication_role=replica;
+        INSERT INTO messages(id,channel_id,user_id,content)
+          SELECT 'load'||i,'other','probe','' FROM generate_series({start},{total}) i;
+        ANALYZE messages;
+        """)
+        for count in [1, 8]:
+            with ThreadPoolExecutor(count) as pool:
+                rows = [row for group in pool.map(lambda i: list(sample(i)), range(count))
+                        for row in group]
+            print(total, count, "visits / buffers / plan ms / execution ms")
+            for col in zip(*rows):
+                print("first, p50, p95, max", col[0], *[sorted(col)[i] for i in
+                      (len(col)//2, int(.95*len(col)), -1)])
+            buffers = sorted(row[1] for row in rows)[len(rows)//2]
+            # Parent, existing ID, origin and at most one child. Allow index
+            # height changes and contention, but not linear growth with history.
+            if max(row[0] for row in rows) > 10 or buffers > 2 * baseline.setdefault(count, buffers):
+                raise RuntimeError("Slack reply exceeded work budget")
+
+
+if __name__ == "__main__":
+    measure()

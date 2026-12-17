@@ -127,12 +127,7 @@ async fn apply_with(
         params.len()
     });
     let targets = targets(slack_channel, archiving);
-    let archive_sql = archiving.map(|n| {
-        format!(
-            "UPDATE channels SET archive_at=CURRENT_TIMESTAMP \
-             WHERE id = ANY(ARRAY(SELECT jsonb_array_elements_text(${n}::jsonb))) AND archive_at IS NULL"
-        )
-    });
+    let archive_sql = archiving.map(|_| crate::core_import::archive_channels());
     // 変えるものがなければ、全体の付け替えのロックを取らずに戻る。同期の終わりのたびに呼ぶので、
     // 連携の付け替え (1 回で最大数秒ロックを持つ) を、そろっているチャンネルの同期で待たない
     let needed = one(
@@ -143,7 +138,7 @@ async fn apply_with(
     .await?;
     if needed["needed"] != true {
         if let Some(sql) = &archive_sql {
-            exec(tx, sql, &params).await?;
+            exec(tx, sql, &[&archive]).await?;
         }
         return Ok(0);
     }
@@ -175,11 +170,11 @@ async fn apply_with(
     let also_archive = archiving
         .map(|n| format!(" UNION SELECT jsonb_array_elements_text(${n}::jsonb)"))
         .unwrap_or_default();
-    let locked: Vec<String> = query(
+    let candidates: Vec<String> = query(
         tx,
         &format!(
             "SELECT json_build_object('id',id)::text FROM channels \
-             WHERE id = ANY(ARRAY(SELECT c.id {targets}{also_archive})) ORDER BY id FOR NO KEY UPDATE"
+             WHERE id = ANY(ARRAY(SELECT c.id {targets}{also_archive}))"
         ),
         &params,
     )
@@ -187,43 +182,31 @@ async fn apply_with(
     .into_iter()
     .filter_map(|row| row["id"].as_str().map(str::to_string))
     .collect();
+    let candidates =
+        serde_json::to_string(&candidates).map_err(|e| AppError::Internal(e.into()))?;
+    let locked: Vec<String> = query(tx, crate::core_import::pin_owners(), &[&candidates])
+        .await?
+        .into_iter()
+        .filter_map(|row| row["id"].as_str().map(str::to_owned))
+        .collect();
     if let Some(sql) = &archive_sql {
-        exec(tx, sql, &params).await?;
+        exec(tx, sql, &[&archive]).await?;
     }
     if locked.is_empty() {
         return Ok(0);
     }
     let locked = serde_json::to_string(&locked).map_err(|e| AppError::Internal(e.into()))?;
     let joiners = serde_json::to_string(&joiners).map_err(|e| AppError::Internal(e.into()))?;
-    let ids = format!("${}", params.len() + 1);
-    let users = format!("${}", params.len() + 2);
-    params.push(&locked);
-    params.push(&joiners);
-    // 行を取った後の別の文で、アーカイブ済みの公開チャンネルかを読み直して加える (取る前にアーカイブを
-    // 解除された・非公開にされたものには加えない)。加えるのは、先にロックを取った人だけ
     one(
         tx,
-        &format!(
-            "WITH joined AS (INSERT INTO channel_user(user_id,channel_id,joined_at) \
-             SELECT su.user_id,c.id,CURRENT_TIMESTAMP {targets} AND c.joinable \
-             AND c.id IN (SELECT jsonb_array_elements_text({ids}::jsonb)) \
-             AND su.user_id IN (SELECT jsonb_array_elements_text({users}::jsonb)) \
-             ON CONFLICT DO NOTHING RETURNING 1) \
-             SELECT json_build_object('joined',count(*))::text FROM joined"
-        ),
-        &params,
+        crate::core_import::join_archived(),
+        &[team, slack_channel, &locked, &joiners],
     )
     .await?;
     let changed = one(
         tx,
-        &format!(
-            "WITH changed AS (UPDATE channels o SET created_user_id=t.user_id \
-             FROM (SELECT c.id,su.user_id {targets} AND {MEMBER} \
-               AND c.id IN (SELECT jsonb_array_elements_text({ids}::jsonb))) t \
-             WHERE o.id=t.id AND o.created_user_id<>t.user_id \
-             RETURNING 1) SELECT json_build_object('changed',count(*))::text FROM changed"
-        ),
-        &params,
+        crate::core_import::set_owner(),
+        &[team, slack_channel, &locked],
     )
     .await?;
     Ok(changed["changed"].as_i64().unwrap_or_default())
