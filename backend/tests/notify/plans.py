@@ -77,6 +77,7 @@ def cases(i,digest):
         ("empty", "claim", "'mine'"),
         ("claim", "claim", "'mine'"),
         ("claim_call", "claim_call", "'mine'"),
+        ("claim_end", "claim_call", "'mine'"),
     ]:
         yield key, state(name), args, 8 if key.startswith("claim") else 2 if key in ("start","expired") else 1
 
@@ -127,7 +128,7 @@ def run(total, mode, workers, barrier, i):
             barrier.wait(60)
             # Repeated rollback of the preceding case leaves dead index entries.
             # Keep every sample including the first, but isolate distinct workloads.
-            if key in ("invalidate","delivery","android","invalidate_web","lag_ready","lag","status","start","expired","prepare_failed","skip","finish","cleanup","empty","claim","claim_call"):
+            if key in ("invalidate","delivery","android","invalidate_web","lag_ready","lag","status","start","expired","prepare_failed","skip","finish","cleanup","empty","claim","claim_call","claim_end"):
                 if i==1:
                     request("VACUUM (INDEX_CLEANUP ON) notify_jobs")
                 barrier.wait(60)
@@ -141,8 +142,9 @@ def run(total, mode, workers, barrier, i):
                 if key in ("cleanup","finish"):
                     status = "cleanup" if key=="cleanup" else "started"
                     request(f"UPDATE notify_jobs SET outcome='{status}' WHERE id='owner{i}'")
-                if key=="claim_call":
-                    request(f"INSERT INTO notify_jobs(id,job) VALUES ('call{i}',jsonb_build_object('kind','start'))")
+                if key in ("claim_call","claim_end"):
+                    kind = "end" if key=="claim_end" else "start"
+                    request(f"INSERT INTO notify_jobs(id,job) VALUES ('call{i}',jsonb_build_object('kind','{kind}'))")
                 if key in ("claim","lag_ready"):
                     request(f"INSERT INTO notify_jobs(id,job) VALUES ('pending{i}','{{}}')")
                 t = time.perf_counter()
@@ -158,8 +160,8 @@ def run(total, mode, workers, barrier, i):
                     assert root["Actual Rows"] == 1, key
                 if key.endswith(("_1","_2")) and not key.startswith("insert"):
                     assert root["Actual Rows"] == int(key.endswith("_1") or key in ("invite_2","voip_2")), key
-                if key in ("claim","claim_call","empty","expired","start","absent","end_call"):
-                    assert root["Actual Rows"] == int(key in ("claim","claim_call","start")), key
+                if key in ("claim","claim_call","claim_end","empty","expired","start","absent","end_call"):
+                    assert root["Actual Rows"] == int(key in ("claim","claim_call","claim_end","start")), key
                 samples.append([plan["Planning Time"],plan["Execution Time"],elapsed,
                                 root["Shared Hit Blocks"]+root["Shared Read Blocks"]])
                 if not attempt:

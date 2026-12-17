@@ -95,13 +95,41 @@ DO $$ BEGIN
 END $$;
 -- A full regular queue (including expired cleanup) cannot occupy the reserved slots.
 INSERT INTO notify_jobs(id,job,ready_at,outcome)
- SELECT n::text,'{}',now()-interval '1 minute',CASE WHEN n%2=0 THEN 'ok' END FROM generate_series(1,240) n;
-INSERT INTO notify_jobs(id,job) VALUES ('incoming','{"kind":"start"}');
+ SELECT n::text,'{"kind":"event"}',now()-interval '1 minute',CASE WHEN n%2=0 THEN 'ok' END FROM generate_series(1,240) n;
+INSERT INTO channel_user(user_id,channel_id,joined_at) VALUES ('probe','other',now());
+INSERT INTO push_subscriptions(id,user_id,endpoint,p256dh,auth_secret,created_at)
+ VALUES ('web','probe','dummy','dummy','dummy',now());
+INSERT INTO call_invites(id,channel_id,inviter_id,invitee_id,status,expires_at)
+ SELECT md5(state)::uuid,'other','probe','probe',state,now()+interval '30 seconds'
+ FROM (VALUES ('pending'),('cancelled'),('accepted')) states(state);
+INSERT INTO notify_jobs(id,job,ready_at)
+ SELECT label,jsonb_build_object('kind',kind,'id',md5(state)::uuid,'recipient','probe','device','web','provider','web',
+ 'generation',encode(sha256(convert_to(jsonb_build_array(p.endpoint,p.p256dh,p.auth_secret,extract(epoch FROM p.created_at))::text,'UTF8')),'hex')),
+ now()-age*interval '1 second'
+ FROM push_subscriptions p CROSS JOIN (VALUES
+ ('incoming','start','pending',3),('cancelled','end','cancelled',2),('accepted','end','accepted',1),
+ ('late','start','cancelled',0)) jobs(label,kind,state,age) WHERE p.id='web';
 SET LOCAL ROLE zoo_notify_worker;
 DO $$ BEGIN
  IF (SELECT r::jsonb->>'id' FROM notify_private.claim_call('urgent') r) IS DISTINCT FROM 'incoming'
-    OR EXISTS(SELECT FROM notify_private.claim_call('second')) THEN
-    RAISE EXCEPTION 'reserved claim';
+  THEN RAISE EXCEPTION 'reserved start'; END IF;
+ IF (SELECT r::jsonb->>'id' FROM notify_private.claim_call('cancel') r) IS DISTINCT FROM 'cancelled'
+  THEN RAISE EXCEPTION 'reserved cancel'; END IF;
+ IF (SELECT r::jsonb->>'id' FROM notify_private.claim('fifo') r) IS DISTINCT FROM '1'
+  THEN RAISE EXCEPTION 'ordinary delivery starved'; END IF;
+ IF (SELECT r::jsonb->>'id' FROM notify_private.claim_call('answer') r) IS DISTINCT FROM 'accepted'
+  THEN RAISE EXCEPTION 'reserved answer'; END IF;
+ IF NOT EXISTS(SELECT FROM notify_private.target('cancelled','cancel'))
+    OR NOT EXISTS(SELECT FROM notify_private.target('accepted','answer'))
+    OR NOT EXISTS(SELECT FROM notify_private.target('incoming','urgent')) THEN
+    RAISE EXCEPTION 'authorized call missing';
+ END IF;
+ IF (SELECT r::jsonb->>'id' FROM notify_private.claim_call('late') r) IS DISTINCT FROM 'late'
+    OR EXISTS(SELECT FROM notify_private.target('late','late')) THEN
+    RAISE EXCEPTION 'cancelled start must be suppressed';
+ END IF;
+ IF EXISTS(SELECT FROM notify_private.claim_call('second')) THEN
+    RAISE EXCEPTION 'duplicate reservation';
  END IF;
 END $$;
 RESET ROLE;

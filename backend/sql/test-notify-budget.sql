@@ -42,9 +42,12 @@ INSERT INTO notify_jobs(id,job,ready_at,outcome)
 INSERT INTO notify_jobs(id,job) VALUES ('incoming','{"kind":"start"}');
 ANALYZE notify_jobs;
 PREPARE incoming AS SELECT id FROM notify_jobs
- WHERE ready_at<=now() AND outcome IS NULL AND job->>'kind'='start'
+ WHERE ready_at<=now() AND outcome IS NULL AND job->>'kind' IN ('start','end')
  ORDER BY ready_at,id LIMIT 1 FOR UPDATE SKIP LOCKED;
 EXPLAIN (ANALYZE,BUFFERS) EXECUTE incoming;
 DELETE FROM notify_jobs WHERE id='incoming';
+INSERT INTO notify_jobs(id,job) VALUES ('cancelled','{"kind":"end"}');
+EXPLAIN (ANALYZE,BUFFERS) EXECUTE incoming;
+DELETE FROM notify_jobs WHERE id='cancelled';
 EXPLAIN (ANALYZE,BUFFERS) EXECUTE incoming;
 ROLLBACK;

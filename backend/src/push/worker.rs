@@ -565,7 +565,8 @@ async fn listen(url: &str) -> anyhow::Result<crate::db::PgNotificationListener> 
     Ok(listener)
 }
 
-// Keep two of the eight slots available even while normal requests are blocked.
+// Reserve the last two slots for both ringing and dismissal. Earlier slots
+// keep using FIFO so ordinary notifications progress under sustained call load.
 fn claim_query(active: usize) -> &'static str {
     if active >= 6 { CLAIM_CALL } else { CLAIM }
 }
@@ -668,6 +669,27 @@ mod tests {
         assert_eq!(cleanup["cleanup"], true);
         process(db.clone(), cleanup, "cleanup".into()).await?;
         assert!(claim(CLAIM, &mut db, "last", &rx).await?.is_none());
+
+        // Both paths may race for the same end event. Exactly one lease must win.
+        for kind in ["start", "end"] {
+            toasty::sql::statement(
+                "INSERT INTO notify_jobs(id,job) VALUES($1,jsonb_build_object('kind',$2::text))",
+            )
+            .bind(&id)
+            .bind(kind)
+            .exec(&mut admin)
+            .await?;
+            let (normal, priority) = tokio::try_join!(
+                claim(claim_query(5), &mut db, "fifo", &rx),
+                claim(claim_query(6), &mut peer, "priority", &rx)
+            )?;
+            assert_ne!(normal.is_some(), priority.is_some());
+            assert_eq!(normal.or(priority).unwrap()["job"]["kind"], kind);
+            toasty::sql::statement("DELETE FROM notify_jobs WHERE id=$1")
+                .bind(&id)
+                .exec(&mut admin)
+                .await?;
+        }
         Ok(())
     }
 }

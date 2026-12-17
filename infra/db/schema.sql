@@ -5688,7 +5688,7 @@ CREATE TABLE notify_jobs (
 );
 CREATE INDEX notify_jobs_ready ON notify_jobs (ready_at, id);
 CREATE INDEX notify_jobs_pending ON notify_jobs (ready_at, id) WHERE outcome IS NULL;
-CREATE INDEX notify_jobs_calls ON notify_jobs (ready_at, id) WHERE outcome IS NULL AND job->>'kind' = 'start';
+CREATE INDEX notify_jobs_calls ON notify_jobs (ready_at, id) WHERE outcome IS NULL AND job->>'kind' IN ('start','end');
 
 CREATE SCHEMA IF NOT EXISTS notify_private;
 REVOKE ALL ON SCHEMA notify_private FROM PUBLIC;
@@ -5763,7 +5763,7 @@ REVOKE ALL ON FUNCTION notify_private.lag_seconds() FROM PUBLIC;
 CREATE OR REPLACE FUNCTION notify_private.claim_call(text)
 RETURNS SETOF text LANGUAGE sql SECURITY DEFINER SET search_path=pg_catalog,pg_temp AS $$
 WITH candidate AS MATERIALIZED (
-    SELECT id,ready_at FROM public.notify_jobs WHERE ready_at<=now() AND outcome IS NULL AND job->>'kind'='start'
+    SELECT id,ready_at FROM public.notify_jobs WHERE ready_at<=now() AND outcome IS NULL AND job->>'kind' IN ('start','end')
     ORDER BY ready_at,id LIMIT 1 FOR UPDATE SKIP LOCKED
 ) UPDATE public.notify_jobs j SET lease=$1,outcome=CASE WHEN j.outcome IS NOT NULL THEN 'cleanup' END,ready_at=now()+interval '30 seconds'
 FROM candidate c WHERE j.id=c.id RETURNING json_build_object('id',j.id,'job',j.job,

@@ -261,7 +261,7 @@ async fn final_check_uses_current_core_state() -> anyhow::Result<()> {
         .exec(&mut tx)
         .await?;
     {
-        let job = apps::one(&mut tx, super::CLAIM, &["calls"]).await?;
+        let job = apps::one(&mut tx, super::CLAIM_CALL, &["calls"]).await?;
         let target = apps::query(&mut tx, TARGET, &[job["id"].as_str().unwrap(), "calls"]).await?;
         assert_eq!(job["job"]["kind"], "end");
         assert_eq!(job["job"]["device"], id);
@@ -319,7 +319,7 @@ async fn queued_web_send_uses_remaining_lifetime() -> anyhow::Result<()> {
 }
 
 #[tokio::test]
-async fn stalled_requests_leave_two_incoming_slots() {
+async fn stalled_requests_leave_two_call_slots() {
     use wiremock::{Mock, MockServer, ResponseTemplate, matchers::method};
     let server = MockServer::start().await;
     Mock::given(method("POST"))
