@@ -50,6 +50,21 @@ class ZapWebBundleTest {
     }
 
     @Test
+    fun checksOriginalShareTextBeforeTrimmingInUtf16Units() {
+        for ((timeline, limit) in listOf(false to 280, true to 500)) {
+            for (text in listOf("あ".repeat(limit), "🐘".repeat(limit / 2), "e\u0301".repeat(limit / 2))) {
+                assertEquals(text, zapShareText(text, timeline))
+                for (suffix in listOf("a", " ")) {
+                    val failure = assertFailsWith<IllegalArgumentException> { zapShareText(text + suffix, timeline) }
+                    assertEquals("ZAP_INVALID_ARGUMENT", failure.message)
+                }
+            }
+            assertFailsWith<IllegalArgumentException> { zapShareText("x\u0000", timeline) }
+            assertEquals("", zapShareText("", timeline))
+        }
+    }
+
+    @Test
     fun validatesCombinedTimelineContentAndClearsBackState() {
         assertTrue(validZapTimelinePost("🦁".repeat(1000)))
         assertFalse(validZapTimelinePost("x".repeat(1001)))

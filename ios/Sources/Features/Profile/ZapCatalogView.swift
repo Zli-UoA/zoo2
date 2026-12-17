@@ -19,6 +19,14 @@ private struct ZapApp: Decodable, Identifiable, Sendable {
     var path: String { "/api/zap/\(id.uuidString.lowercased())" }
 }
 
+func zapShareContent(_ argument: JSONValue?, href: String, timeline: Bool) -> String? {
+    guard case .string(let text) = argument ?? .string(""),
+          text.utf16.count <= (timeline ? 500 : 280), !text.contains("\0") else { return nil }
+    let content = text + "\n" + href
+    guard !timeline || content.unicodeScalars.count <= 1000 else { return nil }
+    return content
+}
+
 func zapClipboardText(_ text: String) -> String? {
     text.utf16.count <= 4096 ? text : nil
 }
@@ -998,8 +1006,7 @@ private final class ZapHost: NSObject, WKNavigationDelegate, WKUIDelegate {
                 let qr = (0..<size).map { row in JSONValue.array((0..<size).map { .bool(pixels[row * size + $0] < 128) }) }
                 return .object(["url": .string(href), "qr": .array(qr)])
             case "timeline":
-                let content = string("text", limit: 500) + "\n" + href
-                guard content.unicodeScalars.count <= 1000, !content.contains("\0")
+                guard let content = zapShareContent(args["text"], href: href, timeline: true)
                 else { throw ZapError("ZAP_INVALID_ARGUMENT") }
                 try await confirm("Zoo のタイムラインに投稿\n\n" + content)
                 try await check("share")
@@ -1007,13 +1014,14 @@ private final class ZapHost: NSObject, WKNavigationDelegate, WKUIDelegate {
                     "visibility": .string("local"), "apub": .bool(false), "content": .string(content),
                 ])
             case "channel":
+                guard let content = zapShareContent(args["text"], href: href, timeline: false)
+                else { throw ZapError("ZAP_INVALID_ARGUMENT") }
                 guard active, prompt == nil, channelResult == nil else { throw ZapError("ZAP_BUSY") }
                 let destination: Channel? = await withCheckedContinuation { result in
                     channelResult = result
                     choosingChannel = true
                 }
                 guard let destination else { throw ZapError("ZAP_CANCELLED") }
-                let content = string("text", limit: 280) + "\n" + href
                 try await confirm(workspace.name(for: destination) + "\n" + content)
                 try await check("share")
                 guard let current = workspace.channels.first(where: { $0.id == destination.id }),

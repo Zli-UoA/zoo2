@@ -6,6 +6,26 @@ import Testing
 @MainActor
 @Suite("一覧から前の会話へ戻る")
 struct WorkspaceNavigationTests {
+    @Test("ZAP 共有は元の本文を UTF-16 で検証し、超過分を切り捨てない")
+    func zapShareLimits() {
+        let href = "https://example.org/zap/app"
+        for (timeline, limit) in [(false, 280), (true, 500)] {
+            for unit in ["あ", "🐘", "e\u{301}"] {
+                let text = String(repeating: unit, count: limit / unit.utf16.count)
+                #expect(zapShareContent(.string(text), href: href, timeline: timeline) == text + "\n" + href)
+                for suffix in ["a", " "] {
+                    #expect(zapShareContent(.string(text + suffix), href: href, timeline: timeline) == nil)
+                }
+            }
+            #expect(zapShareContent(.string("x\0"), href: href, timeline: timeline) == nil)
+            #expect(zapShareContent(nil, href: href, timeline: timeline) == "\n" + href)
+        }
+        let body = JSONValue.string(String(repeating: "🐘", count: 250))
+        let link = String(repeating: "a", count: 749)
+        #expect(zapShareContent(body, href: link, timeline: true) != nil)
+        #expect(zapShareContent(body, href: link + "a", timeline: true) == nil)
+    }
+
     @Test("クリップボードは UTF-16 で 4096 単位までを切り詰めずに受け付ける")
     func zapClipboardLimit() {
         for text in [String(repeating: "a", count: 4096), String(repeating: "🐘", count: 2048)] {

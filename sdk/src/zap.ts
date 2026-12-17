@@ -74,6 +74,10 @@ export interface ZapBridge {
   getSetting(): Promise<Partial<Record<ZapScope, boolean>>>;
   getUserProfile(): Promise<{ displayName: string }>;
   share(options: { url: string; target: "qr" }): Promise<{ url: string; qr: boolean[][] }>;
+  /** The original text is limited to 280 UTF-16 code units for channel and 500 for timeline.
+   * Timeline posts including the separator and launch URL must fit in 1,000 Unicode code points.
+   * Exceeding either limit rejects with ZAP_INVALID_ARGUMENT before confirmation.
+   */
   share(options: { url: string; target?: "link" | "timeline" | "channel"; text?: string }): Promise<{ url: string }>;
   notify(options: { title: string }): Promise<void>;
   requestPayment(options: { intentId: string }): Promise<never>;

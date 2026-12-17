@@ -199,6 +199,12 @@ internal fun zapLoginCode(issued: Uri, nonce: String): String {
     return issued.getQueryParameters("code").lastOrNull()?.takeIf { it.isNotEmpty() } ?: error("ZAP_FAILED")
 }
 
+internal fun zapShareText(text: String, timeline: Boolean): String {
+    val limit = if (timeline) 500 else 280
+    require(text.length <= limit && '\u0000' !in text) { "ZAP_INVALID_ARGUMENT" }
+    return text.trim()
+}
+
 internal fun validZapTimelinePost(content: String): Boolean =
     content.codePointCount(0, content.length) <= 1000 && '\u0000' !in content
 
@@ -463,9 +469,10 @@ internal fun ZapRuntime(
                         obj("url" to url, "qr" to modules)
                     }
                     "timeline", "channel" -> {
-                        val content = listOf(limited(args.text("text"), 280).trim(), url)
+                        val isTimeline = args.text("target") == "timeline"
+                        val content = listOf(zapShareText(args.text("text"), isTimeline), url)
                             .filter(String::isNotBlank).joinToString("\n\n")
-                        if (args.text("target") == "timeline" && !validZapTimelinePost(content)) error("ZAP_INVALID_ARGUMENT")
+                        if (isTimeline && !validZapTimelinePost(content)) error("ZAP_INVALID_ARGUMENT")
                         val options = eligibleChannels
                         val channel = if (args.text("target") == "channel") {
                             if (options.isEmpty()) error("ZAP_NO_DESTINATION")
