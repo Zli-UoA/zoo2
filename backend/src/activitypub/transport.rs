@@ -207,7 +207,7 @@ pub(super) async fn fetch_json_with_retry(
 // shared Inbox permit no longer than a single attempt's former worst-case budget.
 const ANNOUNCE_FETCH_TIMEOUT: Duration = Duration::from_secs(20);
 
-async fn retry_json_request<F, Fut>(mut fetch: F) -> Result<Value, AppError>
+pub(super) async fn retry_json_request<F, Fut>(mut fetch: F) -> Result<Value, AppError>
 where
     F: FnMut() -> Fut,
     Fut: std::future::Future<Output = Result<reqwest::Response, AppError>>,

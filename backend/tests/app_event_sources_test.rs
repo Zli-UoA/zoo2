@@ -1279,6 +1279,68 @@ async fn interaction_callbacks_and_remaining_lifecycle_events() -> anyhow::Resul
 }
 
 #[tokio::test]
+async fn presence_is_withheld_when_revoked_during_lookup() -> anyhow::Result<()> {
+    use futures_util::{SinkExt, StreamExt};
+    use tokio_tungstenite::tungstenite::Message;
+    let f = fixture_with_pool(json!(["app.uninstalled"]), 4).await?;
+    let ticket = ok(
+        &f.app,
+        "POST",
+        "/api/apps/v1/socket-ticket",
+        &f.token,
+        Value::Null,
+    )
+    .await;
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await?;
+    let address = listener.local_addr()?;
+    let app = f.app.clone();
+    let server = tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+    let url = format!(
+        "ws://{address}/api/apps/v1/socket?ticket={}",
+        ticket["ticket"].as_str().unwrap()
+    );
+    let (mut ws, _) = tokio_tungstenite::connect_async(&url).await?;
+    let hello: Value = serde_json::from_str(ws.next().await.unwrap()?.to_text()?)?;
+    assert_eq!(hello["type"], "hello");
+
+    let mut db = f.state.db.clone();
+    let mut holder = db.transaction().await?;
+    toasty::sql::statement("LOCK TABLE user_event_settings IN ACCESS EXCLUSIVE MODE")
+        .exec(&mut holder)
+        .await?;
+    ws.send(Message::Text(
+        json!({"type":"presence_query","id":"blocked","users":[f.owner]})
+            .to_string()
+            .into(),
+    ))
+    .await?;
+    tokio::time::timeout(std::time::Duration::from_secs(8),async {
+        loop {
+            let mut observer=f.state.db.clone();
+            let mut tx=observer.transaction().await?;
+            let waiting=apps::one(&mut tx,"SELECT to_json(EXISTS(SELECT 1 FROM pg_stat_activity WHERE wait_event_type='Lock' AND query LIKE '%LEFT JOIN user_event_settings e%'))::text",&[]).await?;
+            if waiting==true {break;}
+            tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+        }
+        anyhow::Ok(())
+    }).await??;
+    toasty::sql::statement("UPDATE app_credentials SET revoked_at=now() WHERE installation_id=$1")
+        .bind(f.installation.as_str())
+        .exec(&mut holder)
+        .await?;
+    holder.commit().await?;
+    let response = tokio::time::timeout(std::time::Duration::from_secs(8), ws.next())
+        .await?
+        .unwrap()?;
+    let frame: Value = serde_json::from_str(response.to_text()?)?;
+    assert_eq!(frame["request_id"], "blocked", "{frame}");
+    assert_eq!(frame["type"], "error", "{frame}");
+    assert!(frame.get("users").is_none());
+    server.abort();
+    Ok(())
+}
+
+#[tokio::test]
 async fn websocket_control_frames_and_scoped_presence_commands() -> anyhow::Result<()> {
     use anyhow::Context;
     use futures_util::{SinkExt, StreamExt};

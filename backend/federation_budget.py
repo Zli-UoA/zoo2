@@ -18,7 +18,7 @@ APPS = ROOT / 'backend/src/apps'
 FIXTURE = ROOT / 'backend/sql/federation-budget-fixture.sql'
 
 
-def queries(release, consent):
+def queries(release, consent, approval):
     # Extract the actual statements. Fail if the Rust templates change shape.
     mod, delivery, zap = [(APPS / f'{name}.rs').read_text() for name in ('mod', 'delivery', 'zap')]
 
@@ -30,6 +30,8 @@ def queries(release, consent):
         return find(src, r'"((?:SELECT |INSERT INTO |WITH authorized )[^"]*' + re.escape(part) + r'[^"]*)"')
 
     cred = find(mod, r'const LIVE_CREDENTIAL: &str = "([^"]+)"')
+    pending = find(mod, r'const AWAITING_APPROVAL: &str = "([^"]+)"')
+    yield 'pending', statement(mod, '{AWAITING_APPROVAL} AND t.token_hash').format(AWAITING_APPROVAL=pending), ['10004']
     tables = find(zap, r'const LIVE_TABLES: &str = "([^"]+)"')
     live = find(zap, r'const LIVE: &str = "([^"]+)"')
     auth = find(zap, r'"(\{LIVE_TABLES\} JOIN zap_consents [^"]+)"').format(LIVE_TABLES=tables, LIVE=live)
@@ -45,11 +47,12 @@ def queries(release, consent):
     ]:
         yield name, statement(src, part).format(LIVE_CREDENTIAL=cred), params
     yield 'delivery', leased.format(destination=destination), ['1', 'lease', '1', '1']
+    yield 'concentrated', leased.format(destination=destination), ['3', 'lease', '3', '1']
     yield 'consent', statement(zap, '{LIVE_TABLES} {LIVE} FOR SHARE').format(LIVE_TABLES=tables, LIVE=live), ['1', '1']
     for field in ('Bundle', 'Manifest'):
         projection = find(zap, f'VersionField::{field} => "([^"]+)"')
         yield field.lower(), columns.format(auth, projection=projection), ['1', '1', '1']
-    yield 'recheck', statement(zap, 'c.xmin::text=$5').format(auth), ['1', '1', '1', release, consent]
+    yield 'recheck', statement(zap, 'c.xmin::text=$5').format(auth), ['1', '1', '1', release, consent, approval]
     yield 'rate', statement(mod, 'app_rate_limits(installation_id,window_start,requests)'), ['1']
 
 
@@ -108,6 +111,22 @@ def nested_delivery(db, prepare, execute, path):
     if not any('SELECT identity.user_id' in plan['Query Text'] for plan in plans):
         raise RuntimeError('Missing nested app_event_access plan')
     path.write_text(json.dumps(plans, indent=2))
+    root, = (p['Plan'] for p in plans if 'SELECT identity.user_id' in p['Query Text'])
+    nodes = list(walk(root))
+    scans = [n for n in nodes if 'Relation Name' in n and n['Actual Loops']]
+    removed = sum(n.get('Rows Removed by Filter', 0) * n['Actual Loops'] for n in scans)
+    scanned = rows(scans) + removed
+    sort = rows(n['Plans'][0] for n in nodes if 'Sort' in n['Node Type'])
+    buffers = root['Shared Hit Blocks'] + root['Shared Read Blocks']
+    print(path.name, scanned, removed, sort, buffers)
+    if scanned > 8 or removed or sort or buffers > 48 or any(
+            n['Relation Name'] == 'app_credentials' or n['Node Type'] == 'Seq Scan' for n in scans):
+        raise RuntimeError(f'{path}: expected bounded Bot lookup')
+    if path.name.startswith('1000000-'):
+        previous = json.loads(path.with_name(path.name.replace('1000000-', '300000-')).read_text())
+        first, = (p['Plan'] for p in previous if 'SELECT identity.user_id' in p['Query Text'])
+        if buffers > first['Shared Hit Blocks'] + first['Shared Read Blocks'] + 8:
+            raise RuntimeError(f'{path}: excessive buffer growth')
 
 
 def old_scope(db, size, out):
@@ -137,7 +156,7 @@ def check_plan(plan, name, case, path):
     indexes = sorted({n['Index Name'] for n in scans if 'Index Name' in n})
     if name == 'scope' and 'app_credentials_pkey' not in indexes:
         raise RuntimeError(f'{path}: credential key lookup missing')
-    limit = 5 if name in ('delivery', 'recheck', 'bundle', 'manifest') else 4
+    limit = 5 if name in ('delivery', 'concentrated', 'recheck', 'bundle', 'manifest') else 4
     if scanned > limit or any(n['Node Type'] == 'Seq Scan' for n in scans):
         raise RuntimeError(f'{path}: {scanned} rows, indexes: {indexes}')
     if name not in ('session', 'rate') and root['Actual Rows'] != int(case in ('hit', 'legacy')):
@@ -149,9 +168,14 @@ def check_plan(plan, name, case, path):
 
 
 def measure(db, size, out):
+    access = sql(db, """SELECT app_event_access('3','messages:read','3',NULL),
+                           app_event_access('3','messages:read','3','4'),
+                           app_event_access('3','messages:read','3','10004')""")
+    if access != '3|4|':
+        raise RuntimeError('Expected Bot priority, delegated access and denial')
     old_scope(db, size, out)
-    keys = sql(db, """SELECT r.release_id,c.xmin FROM zap_releases r JOIN zap_consents c
-                       USING(app_id) WHERE r.app_id='1'""").split('|')
+    keys = sql(db, """SELECT r.release_id,c.xmin,extract(epoch from i.authorized_at)::text FROM zap_releases r JOIN zap_consents c
+                       USING(app_id) JOIN app_installations i USING(app_id) WHERE r.app_id='1'""").split('|')
     with (out / f'{size}.csv').open('w') as summary:
         writer = csv.writer(summary)
         writer.writerow(['query','mode','case','pass','plan_ms','exec_ms','scan','removed',
@@ -161,10 +185,14 @@ def measure(db, size, out):
             cases = {'hit': args}
             if name != 'rate':
                 cases['missing'] = ['absent', *args[1:]]
+            if name == 'pending':
+                cases['approved'] = ['1']
             if name == 'delivery':
                 cases.update(stale=['1', 'lease', '1', '0'], deleted=['2', 'lease', '2', '1'])
             if name in ('session', 'presence', 'recheck'):
                 cases['stale'] = [*args[:-1], '0']
+            if name == 'recheck':
+                cases['withdrawn'] = [*args[:4], '0', args[-1]]
             if name == 'manifest':
                 cases['legacy'] = ['2'] * 3
             if name == 'scope':
@@ -176,8 +204,8 @@ def measure(db, size, out):
                     execute = 'EXECUTE q(' + ','.join(map(repr, params)) + ');'
                     explain = 'EXPLAIN (ANALYZE,BUFFERS,FORMAT JSON) ' + execute
                     raw = sql(db, prepare + explain * 2)
-                    if name == 'delivery' and case == 'hit':
-                        nested_delivery(db, prepare, execute, out / f'{size}-{mode}-nested.json')
+                    if name in ('delivery', 'concentrated') and case == 'hit':
+                        nested_delivery(db, prepare, execute, out / f'{size}-{mode}-{name}-nested.json')
                     path = out / f'{size}-{name}-{mode}-{case}.json'
                     plans = json.loads('[' + raw.replace(']\n[', '],\n[') + ']')
                     path.write_text(json.dumps(plans, indent=2))

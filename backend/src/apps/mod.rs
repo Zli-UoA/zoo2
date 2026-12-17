@@ -470,6 +470,18 @@ pub async fn human(tx: &mut toasty::Transaction<'_>, actor: &AuthUser) -> Result
 const LIVE_CREDENTIAL: &str = "FROM app_credentials t JOIN app_installations i ON i.id=t.installation_id JOIN apps a ON a.id=i.app_id WHERE t.revoked_at IS NULL AND t.expires_at>clock_timestamp() AND i.active AND a.status='installed' AND i.revision=a.revision AND t.scopes::jsonb <@ i.scopes::jsonb AND NOT EXISTS(SELECT 1 FROM users u WHERE u.id=COALESCE(t.user_id,a.bot_user_id) AND u.is_deactivated)";
 
 #[cfg(test)]
+async fn test_reapprove(db: &mut toasty::Db, id: &str) -> anyhow::Result<()> {
+    for active in [false, true] {
+        toasty::sql::statement("UPDATE app_installations SET active=$2 WHERE app_id=$1")
+            .bind(id)
+            .bind(active)
+            .exec(&mut *db)
+            .await?;
+    }
+    Ok(())
+}
+
+#[cfg(test)]
 async fn test_ui_installation(tx: &mut toasty::Transaction<'_>, id: &str) -> anyhow::Result<()> {
     for statement in [
         "INSERT INTO apps(id,owner_id,bot_user_id,name,status) VALUES($1,$1,$1,$1,'installed')",
@@ -780,6 +792,18 @@ impl Principal {
         Ok(())
     }
 }
+async fn rejected_credential(
+    tx: &mut toasty::Transaction<'_>,
+    token_hash: &str,
+) -> Result<AppError, AppError> {
+    let waiting=query(tx,&format!("SELECT '{{}}'::text {AWAITING_APPROVAL} AND t.token_hash=$1 AND t.expires_at>clock_timestamp()"), &[token_hash]).await?;
+    Ok(if waiting.is_empty() {
+        AppError::Unauthorized("Invalid or expired app token".into())
+    } else {
+        pending_approval()
+    })
+}
+
 impl FromRequestParts<AppState> for Principal {
     type Rejection = AppError;
     async fn from_request_parts(parts: &mut Parts, state: &AppState) -> Result<Self, AppError> {
@@ -792,29 +816,17 @@ impl FromRequestParts<AppState> for Principal {
             .ok_or_else(|| AppError::Unauthorized("An app access token is required".into()))?;
         let mut db = state.db.clone();
         let mut tx = db.transaction().await?;
-        let rows=query(&mut tx,&format!("SELECT json_build_object('credential_id',t.id,'revision',i.revision::text,'installation_id',i.id,'app_id',a.id,'user_id',COALESCE(t.user_id,a.bot_user_id),'bot_user_id',a.bot_user_id,'scopes',t.scopes::jsonb,'manifest',i.manifest::jsonb,'delegated',t.user_id IS NOT NULL,'rate_limit',i.rate_limit_per_minute)::text {LIVE_CREDENTIAL} AND t.token_hash=$1"),&[&hash(token)]).await?;
+        let token_hash = hash(token);
+        let rows=query(&mut tx,&format!("SELECT json_build_object('credential_id',t.id,'revision',i.revision::text,'installation_id',i.id,'app_id',a.id,'user_id',COALESCE(t.user_id,a.bot_user_id),'bot_user_id',a.bot_user_id,'scopes',t.scopes::jsonb,'manifest',i.manifest::jsonb,'delegated',t.user_id IS NOT NULL,'rate_limit',i.rate_limit_per_minute)::text {LIVE_CREDENTIAL} AND t.token_hash=$1"),&[&token_hash]).await?;
         let Some(v) = rows.first() else {
-            // 期限内で、App の再承認だけを待っている資格情報は 403（恒久的な 401 と分ける）。
-            let waiting = query(
-                &mut tx,
-                &format!("SELECT '{{}}'::text {AWAITING_APPROVAL} AND t.token_hash=$1 AND t.expires_at>clock_timestamp()"),
-                &[&hash(token)],
-            )
-            .await?;
-            return Err(if waiting.is_empty() {
-                AppError::Unauthorized("Invalid or expired app token".into())
-            } else {
-                pending_approval()
-            });
+            return Err(rejected_credential(&mut tx, &token_hash).await?);
         };
         let count=one(&mut tx,"INSERT INTO app_rate_limits(installation_id,window_start,requests) VALUES($1,date_trunc('minute',now()),1) ON CONFLICT(installation_id,window_start) DO UPDATE SET requests=app_rate_limits.requests+1 RETURNING json_build_object('requests',requests)::text",&[v["installation_id"].as_str().unwrap()]).await?;
         // A concurrent request can hold the rate-limit row across a revocation.
         let revision = v["revision"].as_str().unwrap();
         let credential = v["credential_id"].as_str().unwrap();
         if !session_active(&mut tx, credential, revision).await? {
-            return Err(AppError::Unauthorized(
-                "Invalid or expired app token".into(),
-            ));
+            return Err(rejected_credential(&mut tx, &token_hash).await?);
         }
         tx.commit().await?;
         let limit = v["rate_limit"]

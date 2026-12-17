@@ -6873,34 +6873,50 @@ async fn unjoined_context_expiring_during_push_enqueue_aborts_post() -> anyhow::
 
 #[tokio::test]
 async fn authorization_rechecks_after_waiting_for_the_rate_limit_row() -> anyhow::Result<()> {
-    let (state, app, _, _, id, access, _) = fixture().await?;
-    let mut db = state.db.clone();
-    let mut tx = db.transaction().await?;
-    let holder = backend_pid(&mut tx).await?;
-    // Hold both windows so crossing a minute boundary cannot skip the wait.
-    toasty::sql::statement(
-        "INSERT INTO app_rate_limits(installation_id,window_start,requests)
+    for pending in [true, false] {
+        let (state, app, _, _, id, access, _) = fixture().await?;
+        let mut db = state.db.clone();
+        let mut tx = db.transaction().await?;
+        let holder = backend_pid(&mut tx).await?;
+        // Hold both windows so crossing a minute boundary cannot skip the wait.
+        toasty::sql::statement(
+            "INSERT INTO app_rate_limits(installation_id,window_start,requests)
         SELECT i.id,date_trunc('minute',now())+delta,1 FROM app_installations i
         CROSS JOIN (VALUES(interval '0 minutes'),(interval '1 minute')) AS windows(delta)
         WHERE i.app_id=$1 ON CONFLICT(installation_id,window_start) DO UPDATE SET requests=1",
-    )
-    .bind(id.as_str())
-    .exec(&mut tx)
-    .await?;
-    let request =
-        tokio::spawn(
-            async move { req(&app, "GET", "/api/apps/v1/auth", &access, Value::Null).await },
-        );
-    tokio::time::timeout(std::time::Duration::from_secs(5), async {
-        while lock_waiters(&state, &holder, "%app_rate_limits%").await? == 0 {
-            tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+        )
+        .bind(id.as_str())
+        .exec(&mut tx)
+        .await?;
+        let request = tokio::spawn(async move {
+            req(&app, "GET", "/api/apps/v1/auth", &access, Value::Null).await
+        });
+        tokio::time::timeout(std::time::Duration::from_secs(5), async {
+            while lock_waiters(&state, &holder, "%app_rate_limits%").await? == 0 {
+                tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+            }
+            Ok::<_, anyhow::Error>(())
+        })
+        .await??;
+        if pending {
+            sql(
+                &state,
+                "UPDATE apps SET status='pending' WHERE id=$1 RETURNING '{}'::text",
+                &[&id],
+            )
+            .await?;
+        } else {
+            sql(&state,"UPDATE app_credentials SET revoked_at=now() WHERE installation_id=(SELECT id FROM app_installations WHERE app_id=$1) RETURNING '{}'::text",&[&id]).await?;
         }
-        Ok::<_, anyhow::Error>(())
-    })
-    .await??;
-    sql(&state,"UPDATE app_credentials SET revoked_at=now() WHERE installation_id=(SELECT id FROM app_installations WHERE app_id=$1) RETURNING '{}'::text",&[&id]).await?;
-    tx.commit().await?;
-    assert_eq!(request.await?.0, StatusCode::UNAUTHORIZED);
+        tx.commit().await?;
+        let (status, body) = request.await?;
+        if pending {
+            assert_eq!(status, StatusCode::FORBIDDEN, "{body}");
+            assert_eq!(body["code"], "APP_PENDING_APPROVAL", "{body}");
+        } else {
+            assert_eq!(status, StatusCode::UNAUTHORIZED);
+        }
+    }
     Ok(())
 }
 

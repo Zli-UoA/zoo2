@@ -363,6 +363,11 @@ async fn presence_snapshot(
     let mut tx = db.transaction().await?;
     let identity=one(&mut tx,&format!("SELECT json_build_object('id',COALESCE(t.user_id,a.bot_user_id))::text {LIVE_CREDENTIAL} AND t.id=$1 AND i.revision::text=$2 AND t.scopes::jsonb ? 'users:read' AND i.scopes::jsonb ? 'users:read'"),&[credential,revision]).await?;
     let rows=query(&mut tx,"SELECT json_build_object('user_id',u.id,'presence',CASE WHEN u.is_deactivated THEN 'away' ELSE COALESCE(e.presence,'away') END)::text FROM users u LEFT JOIN user_event_settings e ON e.user_id=u.id WHERE $1::jsonb ? u.id AND (u.id=$2 OR NOT EXISTS(SELECT 1 FROM users WHERE id=$2 AND is_guest) OR EXISTS(SELECT 1 FROM channel_user me JOIN channel_user other ON other.channel_id=me.channel_id JOIN channels c ON c.id=me.channel_id WHERE me.user_id=$2 AND other.user_id=u.id AND c.deleted_at IS NULL)) ORDER BY u.id",&[&json!(users).to_string(),identity["id"].as_str().unwrap()]).await?;
+    if !session_active(&mut tx, credential, revision).await? {
+        return Err(AppError::Unauthorized(
+            "Presence subscription expired".into(),
+        ));
+    }
     Ok(json!(rows))
 }
 

@@ -664,7 +664,7 @@ async fn live_version<T: serde::de::DeserializeOwned>(
     };
     let row = one(
         &mut tx,
-        &format!("SELECT json_build_object('definition',{projection},'release',r.release_id,'consent',c.xmin::text)::text {}", authorized()),
+        &format!("SELECT json_build_object('definition',{projection},'release',r.release_id,'consent',c.xmin::text,'approval',extract(epoch from i.authorized_at)::text)::text {}", authorized()),
         &[app, version, &actor.id],
     ).await?;
     Ok((
@@ -679,6 +679,7 @@ async fn live_version<T: serde::de::DeserializeOwned>(
 struct Authorization {
     release: String,
     consent: String,
+    approval: String,
 }
 
 fn authorized() -> String {
@@ -701,10 +702,10 @@ impl Authorization {
         one(
             &mut tx,
             &format!(
-                "SELECT '{{}}'::text {} AND r.release_id::text=$4 AND c.xmin::text=$5",
+                "SELECT '{{}}'::text {} AND r.release_id::text=$4 AND c.xmin::text=$5 AND extract(epoch from i.authorized_at)::text=$6",
                 authorized()
             ),
-            &[app, version, &actor.id, &self.release, &self.consent],
+            &[app, version, &actor.id, &self.release, &self.consent,&self.approval],
         )
         .await?;
         Ok(())
@@ -1034,6 +1035,12 @@ mod tests {
         .await?;
         assert!(matches!(
             current.recheck(&state, &user, &id, &id).await,
+            Err(AppError::NotFound(_))
+        ));
+        let (_, before_disable) = authorize().await?;
+        super::super::test_reapprove(&mut db, &id).await?;
+        assert!(matches!(
+            before_disable.recheck(&state, &user, &id, &id).await,
             Err(AppError::NotFound(_))
         ));
         authorize().await?;
