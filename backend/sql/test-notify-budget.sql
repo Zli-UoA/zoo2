@@ -20,3 +20,15 @@ SET LOCAL plan_cache_mode=force_generic_plan;
 EXPLAIN (ANALYZE, BUFFERS) EXECUTE claim('c');
 EXPLAIN (ANALYZE, BUFFERS) EXECUTE claim('d');
 ROLLBACK;
+
+-- Completed rows may all be due for cleanup while the delivery loop is stalled.
+BEGIN;
+CREATE TEMP TABLE notify_jobs (LIKE public.notify_jobs INCLUDING ALL);
+INSERT INTO notify_jobs(id,job,ready_at,outcome)
+SELECT n::text,'{}',now()-interval '1 day','started' FROM generate_series(1,:total) n;
+INSERT INTO notify_jobs(id,job) VALUES ('due','{}');
+ANALYZE notify_jobs;
+EXPLAIN (ANALYZE,BUFFERS) SELECT ready_at FROM notify_jobs WHERE outcome IS NULL AND ready_at<=now() ORDER BY ready_at,id LIMIT 1;
+DELETE FROM notify_jobs WHERE id='due';
+EXPLAIN (ANALYZE,BUFFERS) SELECT ready_at FROM notify_jobs WHERE outcome IS NULL AND ready_at<=now() ORDER BY ready_at,id LIMIT 1;
+ROLLBACK;

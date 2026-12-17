@@ -330,6 +330,7 @@ async fn create(
     } else {
         vec![]
     };
+    crate::push::worker::events(&mut tx, &notifications).await?;
     tx.commit().await?;
     crate::push::dispatch(state, notifications).await;
     Ok((StatusCode::CREATED, Json(json!({"id":id}))))

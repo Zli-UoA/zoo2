@@ -171,8 +171,10 @@ async fn insert_invites(
     .bind(ids_json)
     .exec(&mut tx)
     .await?;
+    let created: Vec<CallInvitePush> = parse_rows(rows);
+    push::worker::calls(&mut tx, &created, false, sfu.is_some()).await?;
     tx.commit().await?;
-    Ok(parse_rows(rows))
+    Ok(created)
 }
 
 #[derive(Debug, Deserialize)]
@@ -194,6 +196,7 @@ pub async fn accept_on_join(
     channel_id: &str,
     user_id: &str,
 ) -> Result<Vec<CallInvitePush>, AppError> {
+    let mut tx = db.transaction().await?;
     let rows = toasty::sql::query(
         "WITH prev AS (
              SELECT id, status FROM call_invites
@@ -212,9 +215,9 @@ pub async fn accept_on_join(
     )
     .bind(channel_id.to_string())
     .bind(user_id.to_string())
-    .exec(db)
+    .exec(&mut tx)
     .await?;
-    Ok(parse_rows::<JoinedInvite>(rows)
+    let ended: Vec<_> = parse_rows::<JoinedInvite>(rows)
         .into_iter()
         .filter(|invite| invite.was_pending)
         .map(|invite| CallInvitePush {
@@ -223,7 +226,10 @@ pub async fn accept_on_join(
             inviter_id: invite.inviter_id,
             invitee_id: invite.invitee_id,
         })
-        .collect())
+        .collect();
+    push::worker::calls(&mut tx, &ended, true, false).await?;
+    tx.commit().await?;
+    Ok(ended)
 }
 
 /// 部屋が空になった（呼んだ人が全員抜けた）のに `pending` のままの招待を `cancelled` にする。
@@ -234,8 +240,10 @@ pub async fn cancel_orphaned(db: &mut toasty::Db, channel_id: &str) {
 }
 
 async fn cancel_orphaned_in(db: &mut toasty::Db, channel_id: Option<&str>) {
-    let result = toasty::sql::query(format!(
-        "UPDATE call_invites c SET status = 'cancelled', responded_at = statement_timestamp()
+    let result: Result<Vec<CallInvitePush>, AppError> = async {
+        let mut tx = db.transaction().await?;
+        let rows = toasty::sql::query(format!(
+            "UPDATE call_invites c SET status = 'cancelled', responded_at = statement_timestamp()
          WHERE c.status = 'pending'
            AND c.expires_at > statement_timestamp()
            AND ($1::text IS NULL OR c.channel_id = $1)
@@ -243,13 +251,19 @@ async fn cancel_orphaned_in(db: &mut toasty::Db, channel_id: Option<&str>) {
              SELECT 1 FROM call_presence p
              WHERE p.channel_id = c.channel_id AND p.expires_at > statement_timestamp())
          {RETURNING_INVITE}"
-    ))
-    // `None` は型を推測できず、bind が実行前に失敗する（定期処理の側が毎回失敗していた）。
-    .bind_typed(channel_id, toasty::schema::db::Type::Text)
-    .exec(db)
+        ))
+        // `None` は型を推測できず、bind が実行前に失敗する（定期処理の側が毎回失敗していた）。
+        .bind_typed(channel_id, toasty::schema::db::Type::Text)
+        .exec(&mut tx)
+        .await?;
+        let ended: Vec<_> = parse_rows(rows);
+        push::worker::calls(&mut tx, &ended, true, false).await?;
+        tx.commit().await?;
+        Ok(ended)
+    }
     .await;
     match result {
-        Ok(rows) => push::dispatch_call_invite_ends(db.clone(), parse_rows(rows)).await,
+        Ok(ended) => push::dispatch_call_invite_ends(db.clone(), ended).await,
         Err(e) => tracing::warn!("Failed to cancel orphaned call invites: {e}"),
     }
 }
@@ -271,6 +285,7 @@ struct MissedRow {
 /// 通知の id は招待から決まる値なので、やり直しても重複しない。
 pub async fn sweep(db: &mut toasty::Db) -> Result<(), AppError> {
     // 参加と呼び出しが同時に起きて、入室済みの人に `pending` が残ったものを応答済みにする。
+    let mut tx = db.transaction().await?;
     let rows = toasty::sql::query(format!(
         "UPDATE call_invites c SET status = 'accepted', responded_at = statement_timestamp(),
                 joined_at = statement_timestamp()
@@ -280,9 +295,12 @@ pub async fn sweep(db: &mut toasty::Db) -> Result<(), AppError> {
                AND p.expires_at > statement_timestamp())
          {RETURNING_INVITE}"
     ))
-    .exec(db)
+    .exec(&mut tx)
     .await?;
-    push::dispatch_call_invite_ends(db.clone(), parse_rows(rows)).await;
+    let ended: Vec<_> = parse_rows(rows);
+    push::worker::calls(&mut tx, &ended, true, false).await?;
+    tx.commit().await?;
+    push::dispatch_call_invite_ends(db.clone(), ended).await;
     // 応答してから入った人で、入室の記録（`joined_at`）が残らなかったもの（記録の更新が失敗したときなど）を補う。
     // 残らないと、入室して退出したあとに、席の予約が戻ってしまう。`responded_at` は変えない。
     toasty::sql::statement(
@@ -294,6 +312,7 @@ pub async fn sweep(db: &mut toasty::Db) -> Result<(), AppError> {
     )
     .exec(db)
     .await?;
+    let mut tx = db.transaction().await?;
     let rows = toasty::sql::query(
         "WITH due AS (
              SELECT i.id FROM call_invites i
@@ -325,12 +344,12 @@ pub async fn sweep(db: &mut toasty::Db) -> Result<(), AppError> {
                  SELECT 1 FROM notified n WHERE n.id = md5('missed_call:' || m.id::text)::uuid::text))::text
          FROM missed m",
     )
-    .exec(db)
+    .exec(&mut tx)
     .await?;
     let missed: Vec<MissedRow> = parse_rows(rows);
-    if !missed.is_empty() {
+    {
         let now = now_utc_millis();
-        let notifications = missed
+        let notifications: Vec<_> = missed
             .iter()
             .filter(|m| m.notified)
             .map(|m| Notification {
@@ -344,19 +363,19 @@ pub async fn sweep(db: &mut toasty::Db) -> Result<(), AppError> {
                 created_at: now,
             })
             .collect();
-        push::dispatch_call_invite_ends(
-            db.clone(),
-            missed
-                .iter()
-                .map(|m| CallInvitePush {
-                    id: m.id.clone(),
-                    channel_id: m.channel_id.clone(),
-                    inviter_id: m.inviter_id.clone(),
-                    invitee_id: m.invitee_id.clone(),
-                })
-                .collect(),
-        )
-        .await;
+        let ended: Vec<_> = missed
+            .iter()
+            .map(|m| CallInvitePush {
+                id: m.id.clone(),
+                channel_id: m.channel_id.clone(),
+                inviter_id: m.inviter_id.clone(),
+                invitee_id: m.invitee_id.clone(),
+            })
+            .collect();
+        push::worker::calls(&mut tx, &ended, true, false).await?;
+        push::worker::events(&mut tx, &notifications).await?;
+        tx.commit().await?;
+        push::dispatch_call_invite_ends(db.clone(), ended).await;
         push::dispatch_db(db.clone(), notifications).await;
     }
     cancel_orphaned_in(db, None).await;
@@ -537,6 +556,7 @@ async fn respond(
         authorize_call_access(&mut db, &row.channel_id, &user).await?;
     }
 
+    let mut tx = db.transaction().await?;
     let updated = toasty::sql::query(format!(
         "UPDATE call_invites SET status = $2, responded_at = statement_timestamp()
          WHERE id = $1::uuid AND status = 'pending'
@@ -546,12 +566,14 @@ async fn respond(
     .bind(id)
     .bind(action.status().to_string())
     .bind(action == Action::Accept)
-    .exec(&mut db)
+    .exec(&mut tx)
     .await?;
     let ended: Vec<CallInvitePush> = parse_rows(updated);
     if ended.is_empty() {
         return Err(AppError::Conflict("Invite is no longer pending".into()));
     }
+    push::worker::calls(&mut tx, &ended, true, false).await?;
+    tx.commit().await?;
     // 応答・拒否・取り消しを、呼ばれた人の他の端末に伝えて、出ている通知を閉じる。
     push::dispatch_call_invite_ends(state.db.clone(), ended).await;
 

@@ -930,6 +930,15 @@ pub(crate) async fn create_message_impl(
     }
 
     let conn_began = Instant::now();
+    #[cfg(test)]
+    let pool_timer = Instant::now();
+    #[cfg(test)]
+    let mut bench_connection = db.connection().await?;
+    #[cfg(test)]
+    let pool_ms = pool_timer.elapsed().as_secs_f64() * 1000.;
+    #[cfg(test)]
+    let mut tx = bench_connection.transaction().await?;
+    #[cfg(not(test))]
     let mut tx = db.transaction().await?;
     crate::notifications::emit_timing("conn_acquire", &id, conn_began);
     crate::apps::events::actor_context(&mut tx, &auth_user.id).await?;
@@ -1410,8 +1419,16 @@ pub(crate) async fn create_message_impl(
         .await?;
     }
     let txid = get_current_txid(&mut tx).await?;
+    #[cfg(test)]
+    let enqueue_timer = Instant::now();
+    crate::push::worker::events(&mut tx, &notifications).await?;
     let commit_began = Instant::now();
     let commit_result = tx.commit().await;
+    #[cfg(test)]
+    {
+        drop(bench_connection);
+        crate::push::worker::budget::record(pool_ms, enqueue_timer.elapsed().as_secs_f64() * 1000.);
+    }
     crate::notifications::emit_timing("commit", &id, commit_began);
     if let Err(err) = commit_result {
         if supplied_id.is_some() && AppError::is_unique_violation(&err, None) {
@@ -2179,6 +2196,7 @@ pub(crate) async fn add_reaction_with_validated_remote_emoji(
     };
 
     let txid = get_current_txid(&mut tx).await?;
+    crate::push::worker::events(&mut tx, &notifications).await?;
     tx.commit().await?;
 
     crate::push::dispatch(state.clone(), notifications).await;

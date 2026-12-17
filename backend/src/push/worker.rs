@@ -6,7 +6,7 @@ use crate::{
     error::AppError,
     models::{ApnsSubscription, Notification},
 };
-use serde::{Deserialize, Serialize};
+
 use serde_json::{Value, json};
 use std::{
     sync::atomic::{AtomicU64, Ordering::Relaxed},
@@ -29,6 +29,17 @@ pub fn credentials() -> anyhow::Result<()> {
     ApnsConfig::from_env("production")?;
     PushConfig::from_env()?;
     fcm::FcmConfig::from_env()?;
+    Ok(())
+}
+pub fn validate_worker() -> anyhow::Result<()> {
+    credentials()?;
+    anyhow::ensure!(
+        ApnsConfig::from_env("sandbox")?.is_some()
+            || ApnsConfig::from_env("production")?.is_some()
+            || PushConfig::from_env()?.is_some()
+            || fcm::FcmConfig::from_env()?.is_some(),
+        "no Push provider configured"
+    );
     Ok(())
 }
 pub fn validate_api() -> anyhow::Result<()> {
@@ -70,120 +81,87 @@ pub(crate) fn apns_enabled(environment: &str) -> anyhow::Result<bool> {
     }
 }
 
-#[derive(Serialize, Deserialize)]
-pub(super) enum Job {
-    Event(String),
-    Call(CallInvitePush, bool, bool),
-    Test {
-        device: String,
-        user: String,
-        generation: String,
-        test: String,
-    },
-}
-impl Job {
-    fn key(&self) -> String {
-        match self {
-            Self::Event(id) => format!("event:{id}"),
-            Self::Call(invite, end, _) => format!("call:{end}:{}", invite.id),
-            Self::Test { .. } => format!("test:{}", uuid::Uuid::new_v4()),
-        }
+/// Snapshot only device identity and generation, never the endpoint or message.
+pub(crate) async fn events(
+    tx: &mut toasty::Transaction<'_>,
+    events: &[Notification],
+) -> Result<(), AppError> {
+    if dedicated() && !events.is_empty() {
+        insert(
+            tx,
+            events
+                .iter()
+                .map(|n| json!({"kind":"event","id":n.id,"recipient":n.user_id}))
+                .collect(),
+        )
+        .await?;
     }
-    async fn deliver(self, mut db: toasty::Db) -> anyhow::Result<()> {
-        match self {
-            Self::Event(id) => {
-                let Some(n) = Notification::filter(Notification::fields().id().eq(id))
-                    .first()
-                    .exec(&mut db)
-                    .await?
-                else {
-                    return Ok(());
-                };
-                let (a, b) = tokio::join!(
-                    crate::apns::deliver_batch(db.clone(), std::slice::from_ref(&n)),
-                    super::deliver(db, vec![n.clone()])
-                );
-                a?;
-                b?;
-            }
-            Self::Call(invite, end, sfu) => {
-                let apns = async {
-                    if !end {
-                        crate::apns::deliver_invites(db.clone(), vec![invite.clone()], sfu).await;
-                    }
-                };
-                let (_, other) = tokio::join!(
-                    apns,
-                    super::deliver_call_invites(db.clone(), vec![invite.clone()], end)
-                );
-                other?;
-            }
-            Self::Test {
-                device,
-                user,
-                generation,
-                test,
-            } => {
-                let sub = ApnsSubscription::get_by_id(&mut db, device.as_str()).await?;
-                anyhow::ensure!(
-                    sub.user_id == user && sub.revocation_hash == generation,
-                    "registration changed"
-                );
-                crate::apns::test_device(&mut db, &sub, &test).await?;
-            }
-        }
-        Ok(())
-    }
+    Ok(())
 }
 
-async fn insert(db: &mut toasty::Db, jobs: Vec<Job>) -> anyhow::Result<String> {
-    let rows: Vec<_> = jobs
-        .into_iter()
-        .map(|job| json!({"id":job.key(),"job":job}))
-        .collect();
-    #[cfg(test)]
-    let timer = std::time::Instant::now();
-    #[cfg(test)]
-    let mut db = db.connection().await?;
-    #[cfg(test)]
-    let pool_ms = timer.elapsed().as_secs_f64() * 1000.;
-    let mut tx = db.transaction().await?;
-    toasty::sql::statement(
-        "INSERT INTO notify_jobs(id,job)
-        SELECT id,job FROM jsonb_to_recordset($1::text::jsonb) AS j(id text, job jsonb)
-        ON CONFLICT DO NOTHING",
-    )
-    .bind(json!(rows).to_string())
-    .exec(&mut tx)
-    .await?;
-    toasty::sql::statement("NOTIFY zoo_notify")
-        .exec(&mut tx)
-        .await?;
-    tx.commit().await?;
-    #[cfg(test)]
-    budget::record(pool_ms, timer.elapsed().as_secs_f64() * 1000.);
-    Ok(rows[0]["id"].as_str().unwrap().to_owned())
-}
-pub(super) async fn enqueue(mut db: toasty::Db, jobs: Vec<Job>) {
-    if insert(&mut db, jobs).await.is_err() {
-        tracing::error!("Push queue insert failed after commit");
+pub(crate) async fn calls(
+    tx: &mut toasty::Transaction<'_>,
+    invites: &[CallInvitePush],
+    end: bool,
+    sfu: bool,
+) -> Result<(), AppError> {
+    if dedicated() && !invites.is_empty() {
+        let kind = if end { "end" } else { "start" };
+        let jobs = invites
+            .iter()
+            .map(|i| json!({"kind":kind,"id":i.id,"recipient":i.invitee_id,"sfu":sfu}))
+            .collect();
+        insert(tx, jobs).await?;
     }
+    Ok(())
 }
-pub(crate) async fn test_device(
-    db: &mut toasty::Db,
+
+const INSERT:&str="INSERT INTO notify_jobs(id,job)
+ SELECT CASE WHEN j->>'kind'='test' THEN j->>'key'
+        ELSE concat_ws(':',j->>'kind',j->>'id',d.provider,d.device,d.generation) END,
+        j || jsonb_build_object('provider',d.provider,'device',d.device,'generation',d.generation)
+ FROM jsonb_array_elements($1::text::jsonb) j
+ CROSS JOIN LATERAL (
+   SELECT p.id AS device,CASE WHEN p.endpoint LIKE 'fcm:%' THEN 'fcm' ELSE 'web' END AS provider,
+     encode(sha256(convert_to(jsonb_build_array(p.endpoint,p.p256dh,p.auth_secret,extract(epoch FROM p.created_at))::text,'UTF8')),'hex') AS generation
+   FROM push_subscriptions p
+   WHERE p.user_id=j->>'recipient' AND j->>'kind'<>'test'
+   UNION ALL
+   SELECT a.id,a.environment,encode(sha256(convert_to(jsonb_build_array(a.revocation_hash,extract(epoch FROM a.created_at))::text,'UTF8')),'hex')
+   FROM apns_subscriptions a
+   WHERE a.user_id=j->>'recipient' AND j->>'kind'<>'end'
+     AND (j->>'kind'<>'test' OR a.id=j->>'device')
+     AND (a.id=encode(sha256(('voip:'||a.environment||':'||a.device_token)::bytea),'hex'))=(j->>'kind'='start')
+ ) d ON CONFLICT DO NOTHING";
+
+async fn insert(tx: &mut toasty::Transaction<'_>, rows: Vec<Value>) -> anyhow::Result<()> {
+    toasty::sql::statement(INSERT)
+        .bind(serde_json::to_string(&rows)?)
+        .exec(tx)
+        .await?;
+    toasty::sql::statement("NOTIFY zoo_notify").exec(tx).await?;
+    Ok(())
+}
+
+pub(crate) async fn reserve(
+    tx: &mut toasty::Transaction<'_>,
     sub: &ApnsSubscription,
     test: &str,
-) -> Result<(), AppError> {
-    let id = insert(
-        db,
-        vec![Job::Test {
-            device: sub.id.clone(),
-            user: sub.user_id.clone(),
-            generation: sub.revocation_hash.clone(),
-            test: test.into(),
-        }],
+) -> Result<String, AppError> {
+    if crate::apns::is_voip(sub) {
+        return Err(AppError::BadRequest(
+            "通話用トークンにはテスト通知を送れません".into(),
+        ));
+    }
+    let key = format!("test:{}", uuid::Uuid::new_v4());
+    insert(
+        tx,
+        vec![json!({"kind":"test","key":key,"id":test,"device":sub.id,"recipient":sub.user_id})],
     )
     .await?;
+    Ok(key)
+}
+pub(crate) async fn wait_test(db: &mut toasty::Db, id: String) -> Result<(), AppError> {
     // The existing endpoint promises Apple acceptance, not merely enqueue success.
     timeout(Duration::from_secs(15), async {
         loop {
@@ -197,7 +175,7 @@ pub(crate) async fn test_device(
             .await?;
             match result["status"].as_str() {
                 Some("ok") => return Ok(()),
-                Some("error") => {
+                Some("error" | "skipped") => {
                     return Err(AppError::BadGateway(
                         "Appleへのテスト通知に失敗しました".into(),
                     ));
@@ -210,7 +188,6 @@ pub(crate) async fn test_device(
     .map_err(|_| AppError::ServiceUnavailable("テスト通知がタイムアウトしました".into()))?
 }
 
-static LAG: AtomicU64 = AtomicU64::new(0);
 static SUCCESS: AtomicU64 = AtomicU64::new(0);
 static FAILED: AtomicU64 = AtomicU64::new(0);
 static REVOKED: AtomicU64 = AtomicU64::new(0);
@@ -220,11 +197,23 @@ pub(crate) fn record(accepted: bool, invalid: bool) {
     }
     if accepted { &SUCCESS } else { &FAILED }.fetch_add(1, Relaxed);
 }
-pub async fn metrics() -> String {
+const LAG:&str="SELECT json_build_object('lag',COALESCE((SELECT floor(extract(epoch FROM now()-ready_at))
+    FROM notify_jobs WHERE outcome IS NULL AND ready_at<=now() ORDER BY ready_at,id LIMIT 1),0))::text";
+pub async fn metrics(mut db: toasty::Db) -> String {
+    let lag = async {
+        let mut tx = db.transaction().await?;
+        Ok::<_, anyhow::Error>(
+            apps::one(&mut tx, LAG, &[]).await?["lag"]
+                .as_f64()
+                .unwrap_or(f64::NAN),
+        )
+    }
+    .await
+    .unwrap_or(f64::NAN);
     format!(
         "{}\nzoo_notify_ready_lag_seconds {}\nzoo_notify_success_total {}\nzoo_notify_failure_total {}\nzoo_notify_invalid_tokens_total {}\n",
         crate::metrics::render_prometheus(),
-        LAG.load(Relaxed),
+        lag,
         SUCCESS.load(Relaxed),
         FAILED.load(Relaxed),
         REVOKED.load(Relaxed)
@@ -248,17 +237,253 @@ async fn claim(
         return Ok(None);
     }
     tx.commit().await?;
-    LAG.store(
-        row.as_ref().and_then(|r| r["lag"].as_u64()).unwrap_or(0),
-        Relaxed,
-    );
     Ok(row)
 }
 
-// Fence stale claimants and persist a tombstone BEFORE external I/O. A crash after
-// this point may lose a push, but cannot replay devices that already accepted it.
+/// Read from the owner view only. The digest also covers edited content and registration keys.
+const TARGET: &str = "SELECT json_build_object('data',payload,
+    'digest',encode(sha256(convert_to(payload::text,'UTF8')),'hex'))::text
+    FROM notify_private.delivery WHERE id=$1 AND lease=$2";
+const START: &str = "UPDATE notify_jobs j SET outcome='started',ready_at=now()+interval '1 day'
+    FROM notify_private.delivery d WHERE j.id=$1 AND j.lease=$2 AND j.outcome IS NULL
+      AND j.ready_at>clock_timestamp() AND d.id=j.id AND d.lease=j.lease
+      AND encode(sha256(convert_to(d.payload::text,'UTF8')),'hex')=$3
+    RETURNING json_build_object('remaining',CASE WHEN j.job->>'kind'='start'
+        THEN (d.payload->>'expires')::numeric-extract(epoch FROM clock_timestamp()) END)::text";
+
+async fn begin_send(
+    db: &mut toasty::Db,
+    id: &str,
+    lease: &str,
+    digest: &str,
+) -> anyhow::Result<Option<Value>> {
+    let mut tx = db.transaction().await?;
+    let claimed = apps::query(&mut tx, START, &[id, lease, digest])
+        .await?
+        .pop();
+    tx.commit().await?;
+    Ok(claimed)
+}
+
+fn text<'a>(row: &'a Value, key: &str) -> &'a str {
+    row[key].as_str().unwrap_or_default()
+}
+
+fn preview(job: &Value, data: &Value) -> (Notification, super::NotificationPreview) {
+    let n = Notification {
+        id: text(job, "id").into(),
+        user_id: text(data, "user").into(),
+        actor_id: text(data, "actor_id").into(),
+        channel_id: text(data, "channel_id").into(),
+        message_id: data["message_id"].as_str().map(str::to_owned),
+        notification_type: text(data, "type").into(),
+        is_read: false,
+        created_at: crate::models::now_utc_millis(),
+    };
+    let content = data["content"].as_str().map(|s| {
+        if s.trim().is_empty() && data["forwarded"] == true {
+            super::FORWARDED_MESSAGE_BODY
+        } else {
+            s
+        }
+    });
+    let p = super::NotificationPreview::new(
+        &n,
+        text(data, "actor"),
+        text(data, "channel"),
+        data["dm"] == true,
+        content,
+    );
+    (n, p)
+}
+
+fn browser_payload(job: &Value, data: &Value) -> anyhow::Result<super::NotificationPayload> {
+    let id = text(job, "id");
+    let channel = text(data, "channel_id");
+    let actor: String = text(data, "actor").chars().take(60).collect();
+    let channel_name: String = text(data, "channel").chars().take(60).collect();
+    let dm = data["dm"] == true;
+    if job["kind"] != "event" {
+        let end = job["kind"] == "end";
+        return Ok(super::NotificationPayload {
+            title: if end {
+                String::new()
+            } else if dm {
+                actor
+            } else {
+                format!("{actor} · #{channel_name}")
+            },
+            body: if end {
+                ""
+            } else if dm {
+                "着信"
+            } else {
+                "通話に招待されています"
+            }
+            .into(),
+            url: if end {
+                format!("/channels/{channel}")
+            } else {
+                format!("/channels/{channel}?call_invite={id}")
+            },
+            tag: super::call_invite_tag(id),
+            notification_type: if end {
+                "call_invite_end"
+            } else {
+                "call_invite"
+            }
+            .into(),
+            e2ee: None,
+            invite_id: Some(id.into()),
+            android_preview: None,
+        });
+    }
+    let (n, p) = preview(job, data);
+    let e2ee = if data["encrypted"].is_null() {
+        None
+    } else {
+        Some(super::EncryptedPush {
+            recipient_id: n.user_id.clone(),
+            message: serde_json::from_value(data["encrypted"].clone())?,
+        })
+    };
+    let android_preview = n.message_id.as_ref().map(|_| super::AndroidPreview {
+        actor,
+        channel: if dm { String::new() } else { channel_name },
+        avatar_url: data["avatar_url"]
+            .as_str()
+            .filter(|s| s.starts_with("https://") && s.len() <= 512)
+            .map(str::to_owned),
+        image_id: data["image_id"].as_str().map(str::to_owned),
+    });
+    Ok(super::NotificationPayload {
+        title: p.title,
+        body: p.body,
+        notification_type: p.notification_type,
+        url: match n.message_id {
+            Some(m) => format!("/channels/{channel}?message={m}"),
+            None => format!("/channels/{channel}"),
+        },
+        tag: format!("zoo-{id}"),
+        invite_id: None,
+        e2ee,
+        android_preview,
+    })
+}
+
+enum Prepared {
+    Apple(reqwest::RequestBuilder, Value),
+    Web(reqwest::RequestBuilder),
+    Android(fcm::FcmConfig, String, Value),
+}
+
+async fn prepare(
+    client: &reqwest::Client,
+    job: &Value,
+    data: &Value,
+) -> anyhow::Result<Option<Prepared>> {
+    match text(job, "provider") {
+        "sandbox" | "production" => {
+            let preview = (job["kind"] == "event").then(|| preview(job, data));
+            let (request, body) = crate::apns::queued_request(
+                client,
+                job,
+                data,
+                preview.as_ref().map(|(n, p)| (n, p)),
+            )
+            .await?;
+            Ok(Some(Prepared::Apple(request, body)))
+        }
+        "web" => {
+            let config =
+                PushConfig::from_env()?.ok_or_else(|| anyhow::anyhow!("Web Push disabled"))?;
+            let endpoint = super::validate_endpoint(text(data, "endpoint"))?;
+            let body = match (data["p256dh"].as_str(), data["auth"].as_str()) {
+                (Some(key), Some(auth)) => Some(
+                    super::SubscriptionKeys {
+                        p256dh: key.into(),
+                        auth: auth.into(),
+                    }
+                    .encrypt_fitting(&browser_payload(job, data)?)?,
+                ),
+                _ => None,
+            };
+            let options = super::Delivery {
+                urgent: job["kind"] != "event",
+                ..super::Delivery::NORMAL
+            };
+            Ok(Some(Prepared::Web(super::web_request(
+                client, &config, endpoint, body, &options,
+            )?)))
+        }
+        "fcm" => {
+            let payload = browser_payload(job, data)?;
+            if (job["kind"] != "event" && data["dm"] != true)
+                || !fcm::accepts_notification(text(data, "endpoint"), &payload.notification_type)
+            {
+                return Ok(None);
+            }
+            let config =
+                fcm::FcmConfig::from_env()?.ok_or_else(|| anyhow::anyhow!("FCM disabled"))?;
+            let access = config.access_token(client).await?;
+            let body = fcm::prepare_message(text(data, "endpoint"), text(data, "user"), &payload)?;
+            Ok(Some(Prepared::Android(config, access, body)))
+        }
+        _ => anyhow::bail!("unrecognized provider"),
+    }
+}
+
+impl Prepared {
+    async fn send(
+        self,
+        client: &reqwest::Client,
+        job: &Value,
+        data: &Value,
+        remaining: u32,
+    ) -> anyhow::Result<Option<String>> {
+        let ttl = match text(job, "kind") {
+            "start" => remaining,
+            "end" => 60,
+            _ => 300,
+        };
+        anyhow::ensure!(ttl > 0, "expired call");
+        let result = match self {
+            Self::Apple(request, body) => return crate::apns::send_queued(request, body).await,
+            Self::Web(request) => request
+                .header("TTL", ttl.to_string())
+                .send()
+                .await
+                .map_err(anyhow::Error::from)
+                .and_then(|r| {
+                    let invalid = matches!(r.status().as_u16(), 404 | 410);
+                    anyhow::ensure!(r.status().is_success() || invalid, "push rejected");
+                    Ok(invalid)
+                }),
+            Self::Android(config, access, payload) => {
+                config
+                    .send(
+                        client,
+                        payload,
+                        (
+                            ttl,
+                            if job["kind"] == "start" {
+                                data["expires"].as_f64().map(|s| s as u64)
+                            } else {
+                                None
+                            },
+                        ),
+                        &access,
+                    )
+                    .await
+            }
+        };
+        record(matches!(result, Ok(false)), matches!(result, Ok(true)));
+        Ok(result?.then(String::new))
+    }
+}
+
 async fn process(mut db: toasty::Db, row: Value, lease: String) -> anyhow::Result<()> {
-    let id = row["id"].as_str().unwrap();
+    let id = text(&row, "id");
     if row["cleanup"] == true {
         toasty::sql::statement("DELETE FROM notify_jobs WHERE id=$1 AND lease=$2")
             .bind(id)
@@ -267,25 +492,50 @@ async fn process(mut db: toasty::Db, row: Value, lease: String) -> anyhow::Resul
             .await?;
         return Ok(());
     }
-    let mut tx = db.transaction().await?;
-    let owned=apps::query(&mut tx,"UPDATE notify_jobs SET outcome='started',ready_at=now()+interval '1 day'
-        WHERE id=$1 AND lease=$2 AND ready_at>clock_timestamp() AND outcome IS NULL RETURNING 'true'::text",&[id,&lease]).await?;
-    tx.commit().await?;
-    if owned.is_empty() {
+    let job = &row["job"];
+    let target = {
+        let mut tx = db.transaction().await?;
+        apps::query(&mut tx, TARGET, &[id, &lease]).await?.pop()
+    };
+    let client = super::push_client()?;
+    let prepared = match target.as_ref() {
+        Some(t) => prepare(&client, job, &t["data"]).await?,
+        None => None,
+    };
+    let Some(prepared) = prepared else {
+        toasty::sql::statement("UPDATE notify_jobs SET outcome='skipped',ready_at=now()+interval '1 day' WHERE id=$1 AND lease=$2 AND outcome IS NULL")
+          .bind(id).bind(lease).exec(&mut db).await?;
         return Ok(());
+    };
+    let target = target.unwrap();
+    let timer = std::time::Instant::now();
+    let Some(deadline) = begin_send(&mut db, id, &lease, text(&target, "digest")).await? else {
+        return Ok(());
+    };
+    let ttl = super::remaining(&deadline, timer, super::CALL_INVITE_TTL_SECONDS);
+    let result = prepared.send(&client, job, &target["data"], ttl).await;
+    if let Ok(Some(invalid)) = &result {
+        toasty::sql::query(
+            "SELECT notify_private.invalidate($1,$2,NULLIF($3,'')::timestamp)::text",
+        )
+        .bind(id)
+        .bind(&lease)
+        .bind(invalid)
+        .exec(&mut db)
+        .await?;
     }
-    let job: Job = serde_json::from_value(row["job"].clone())?;
-    let test = matches!(job, Job::Test { .. });
-    let result = job.deliver(db.clone()).await;
-    if test {
-        toasty::sql::statement("UPDATE notify_jobs SET outcome=$3 WHERE id=$1 AND lease=$2")
-            .bind(id)
-            .bind(lease)
-            .bind(if result.is_ok() { "ok" } else { "error" })
-            .exec(&mut db)
-            .await?;
-    }
-    result
+    let status = if matches!(result, Ok(None)) {
+        "ok"
+    } else {
+        "error"
+    };
+    toasty::sql::statement("UPDATE notify_jobs SET outcome=$3 WHERE id=$1 AND lease=$2")
+        .bind(id)
+        .bind(lease)
+        .bind(status)
+        .exec(&mut db)
+        .await?;
+    result.map(|_| ())
 }
 
 async fn listen(url: &str) -> anyhow::Result<crate::db::PgNotificationListener> {
@@ -347,11 +597,14 @@ mod tests {
         let mut peer = db.clone();
         let mut listener = listen(&url).await?;
         let event = uuid::Uuid::new_v4().to_string();
-        let id = insert(
-            &mut admin,
-            vec![Job::Event(event.clone()), Job::Event(event)],
-        )
-        .await?;
+        let id = format!("missing:{event}");
+        toasty::sql::statement("INSERT INTO notify_jobs(id,job) VALUES($1,'{}')")
+            .bind(&id)
+            .exec(&mut admin)
+            .await?;
+        toasty::sql::statement("NOTIFY zoo_notify")
+            .exec(&mut admin)
+            .await?;
         assert!(
             timeout(Duration::from_secs(2), listener.notifications.recv())
                 .await?
@@ -370,7 +623,7 @@ mod tests {
         process(db.clone(), stale, "old".into()).await?;
         process(db.clone(), current, "new".into()).await?;
         let mut tx = admin.transaction().await?;
-        assert_eq!(apps::one(&mut tx,"SELECT json_build_object('state',outcome,'lease',lease)::text FROM notify_jobs WHERE id=$1",&[&id]).await?,json!({"state":"started","lease":"new"}));
+        assert_eq!(apps::one(&mut tx,"SELECT json_build_object('state',outcome,'lease',lease)::text FROM notify_jobs WHERE id=$1",&[&id]).await?,json!({"state":"skipped","lease":"new"}));
         tx.commit().await?;
         toasty::sql::statement("UPDATE notify_jobs SET ready_at=now() WHERE id=$1")
             .bind(&id)
@@ -393,4 +646,4 @@ mod authorization_tests;
 
 #[cfg(test)]
 #[path = "../../tests/notify/api.rs"]
-mod budget;
+pub(crate) mod budget;

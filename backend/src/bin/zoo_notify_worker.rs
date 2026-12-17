@@ -15,26 +15,24 @@ async fn main() -> anyhow::Result<()> {
 }
 
 fn probes(worker: AbortHandle) -> Router {
-    Router::new()
-        .route(
-            "/healthz",
-            get(move || {
-                let stopped = worker.is_finished();
-                async move {
-                    if stopped {
-                        (StatusCode::SERVICE_UNAVAILABLE, "worker stopped")
-                    } else {
-                        (StatusCode::OK, "ok")
-                    }
+    Router::new().route(
+        "/healthz",
+        get(move || {
+            let stopped = worker.is_finished();
+            async move {
+                if stopped {
+                    (StatusCode::SERVICE_UNAVAILABLE, "worker stopped")
+                } else {
+                    (StatusCode::OK, "ok")
                 }
-            }),
-        )
-        .route("/metrics", get(backend::push::worker::metrics))
+            }
+        }),
+    )
 }
 
 async fn run() -> anyhow::Result<()> {
     let url = backend::config::database_url_from_env();
-    backend::push::worker::credentials()?;
+    backend::push::worker::validate_worker()?;
     let host = std::env::var("NOTIFY_WORKER_HOST").unwrap_or_else(|_| "0.0.0.0".into());
     let port = std::env::var("NOTIFY_WORKER_PORT")
         .unwrap_or_else(|_| "8084".into())
@@ -48,8 +46,11 @@ async fn run() -> anyhow::Result<()> {
     #[cfg(not(unix))]
     let terminate = std::future::pending::<()>();
     let (stop, rx) = tokio::sync::watch::channel(false);
-    let worker = tokio::spawn(backend::push::worker::worker_until(db, url, rx));
-    let app = probes(worker.abort_handle());
+    let worker = tokio::spawn(backend::push::worker::worker_until(db.clone(), url, rx));
+    let app = probes(worker.abort_handle()).route(
+        "/metrics",
+        get(move || backend::push::worker::metrics(db.clone())),
+    );
     let result = tokio::select! {
         result = axum::serve(listener, app) => result,
         result = tokio::signal::ctrl_c() => result,

@@ -6,7 +6,7 @@ use std::{sync::Mutex, time::Instant};
 use tokio_postgres::NoTls;
 
 static TIMES: Mutex<Option<Vec<[f64; 2]>>> = Mutex::new(None);
-pub(super) fn record(pool: f64, elapsed: f64) {
+pub(crate) fn record(pool: f64, elapsed: f64) {
     if let Some(rows) = TIMES.lock().unwrap().as_mut() {
         rows.push([pool, elapsed])
     }
@@ -37,7 +37,8 @@ async fn enqueue_api() -> anyhow::Result<()> {
     admin.batch_execute(&format!("
         INSERT INTO users(id,user_name,display_name) VALUES ('{A}','bencha','A'),('{B}','benchb','B');
         INSERT INTO channels(id,channel_name,created_user_id,is_private) VALUES ('{CHANNEL}','{CHANNEL}','{A}',true);
-        INSERT INTO channel_user(user_id,channel_id,joined_at) VALUES ('{A}','{CHANNEL}',now()),('{B}','{CHANNEL}',now())"
+        INSERT INTO channel_user(user_id,channel_id,joined_at) VALUES ('{A}','{CHANNEL}',now()),('{B}','{CHANNEL}',now());
+        INSERT INTO push_subscriptions(id,user_id,endpoint,created_at) VALUES ('stub','{B}','https://example.invalid',now())"
     )).await?;
     let mut groups = Vec::new();
     let mut previous = 0;
@@ -128,6 +129,21 @@ async fn enqueue_api() -> anyhow::Result<()> {
                     locks.push([wait, elapsed(t)]);
                 }
                 groups.push(json!({"total":total,"mode":mode,"workers":workers,"prepare":preparation,"api":api,"pool_enqueue":samples,"lock_api":locks}));
+                // A failed outbox write must abort both the message and the inbox event.
+                if groups.len() == 8 {
+                    let counts = "SELECT (SELECT count(*) FROM messages), (SELECT count(*) FROM notification_events)";
+                    let before = admin.query_one(counts, &[]).await?;
+                    admin.batch_execute("ALTER TABLE notify_jobs ADD CONSTRAINT reject_outbox CHECK (false) NOT VALID").await?;
+                    let failed = post().send().await?;
+                    admin
+                        .batch_execute("ALTER TABLE notify_jobs DROP CONSTRAINT reject_outbox")
+                        .await?;
+                    assert!(failed.status().is_server_error());
+                    let after = admin.query_one(counts, &[]).await?;
+                    for col in 0..2 {
+                        assert_eq!(before.get::<_, i64>(col), after.get::<_, i64>(col));
+                    }
+                }
                 server.abort();
             }
         }

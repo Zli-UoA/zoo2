@@ -179,7 +179,7 @@ pub struct EncryptedPush {
     message: EncryptedRow,
 }
 
-#[derive(Clone, Serialize)]
+#[derive(Clone, Serialize, Deserialize)]
 pub struct EncryptedRow {
     channel_id: String,
     message_id: String,
@@ -394,14 +394,7 @@ pub async fn dispatch_db(db: toasty::Db, notifications: Vec<Notification>) {
         return;
     }
     if worker::dedicated() {
-        return worker::enqueue(
-            db,
-            notifications
-                .into_iter()
-                .map(|n| worker::Job::Event(n.id))
-                .collect(),
-        )
-        .await;
+        return;
     }
     crate::apns::dispatch(db.clone(), notifications.clone());
     tokio::spawn(async move {
@@ -538,6 +531,7 @@ fn web_registration_match(subscription: &PushSubscription) -> toasty::stmt::Expr
         })
 }
 
+#[cfg(test)]
 async fn send_current_web_push(
     db: &mut dyn toasty::db::Executor,
     subscription: &PushSubscription,
@@ -580,12 +574,29 @@ enum Source<'a> {
 }
 
 impl Source<'_> {
-    async fn allowed(&self, db: &mut toasty::Db) -> anyhow::Result<bool> {
+    async fn ttl(
+        &self,
+        db: &mut toasty::Db,
+        sub: &PushSubscription,
+        delivery: &Delivery,
+    ) -> anyhow::Result<(u32, Option<u64>)> {
+        let timer = std::time::Instant::now();
         let mut tx = db.transaction().await?;
-        self.allowed_in(&mut tx).await
+        let row = self.allowed_in(&mut tx, sub).await?;
+        Ok(match row {
+            None => (0, None),
+            Some(value) => (
+                remaining(&value, timer, delivery.remaining_ttl()),
+                value["expires"].as_u64(),
+            ),
+        })
     }
 
-    async fn allowed_in(&self, tx: &mut toasty::Transaction<'_>) -> anyhow::Result<bool> {
+    async fn allowed_in(
+        &self,
+        tx: &mut toasty::Transaction<'_>,
+        sub: &PushSubscription,
+    ) -> anyhow::Result<Option<serde_json::Value>> {
         let args: [&str; 6] = match self {
             Self::Event(n) => [
                 &n.user_id,
@@ -605,28 +616,50 @@ impl Source<'_> {
             ],
         };
         // 送信前の一つのスナップショットで権限と対象を照合する。
-        let rows = apps::query(tx, "
-            SELECT 'true'::text FROM users u JOIN channels c ON c.id=$2
+        let mut params = args.to_vec();
+        let created = sub.created_at.to_string();
+        params.extend([
+            sub.id.as_str(),
+            sub.endpoint.as_str(),
+            created.as_str(),
+            sub.p256dh.as_deref().unwrap_or(""),
+            sub.auth_secret.as_deref().unwrap_or(""),
+        ]);
+        let rows=apps::query(tx,"
+            SELECT json_build_object('expires',CASE WHEN $6='start' THEN floor(extract(epoch FROM i.expires_at)) END,
+                'remaining',CASE WHEN $6='start' THEN extract(epoch FROM i.expires_at-clock_timestamp()) END)::text
+            FROM users u JOIN channels c ON c.id=$2
+            JOIN push_subscriptions p ON p.id=$7 AND p.user_id=u.id AND p.endpoint=$8
+              AND p.created_at=$9::text::timestamp AND p.p256dh IS NOT DISTINCT FROM NULLIF($10,'')
+              AND p.auth_secret IS NOT DISTINCT FROM NULLIF($11,'')
+            LEFT JOIN user_channel_notification_settings s ON s.user_id=u.id AND s.channel_id=c.id
+            LEFT JOIN call_invites i ON i.id=(CASE WHEN $6<>'event' THEN $4 END)::uuid
+                AND i.invitee_id=u.id AND i.channel_id=c.id AND i.inviter_id=$3
             WHERE u.id=$1 AND NOT u.is_deactivated AND c.deleted_at IS NULL
             AND (NOT c.is_private AND NOT c.is_dm AND NOT u.is_guest OR EXISTS(
                 SELECT 1 FROM channel_user WHERE user_id=u.id AND channel_id=c.id))
-            AND NOT EXISTS(SELECT 1 FROM user_event_settings WHERE user_id=u.id AND dnd_until>now())
-            AND NOT EXISTS(SELECT 1 FROM user_channel_notification_settings
-                WHERE user_id=u.id AND channel_id=c.id AND notification_level='mute')
+            AND ($6='end' OR NOT EXISTS(SELECT 1 FROM user_event_settings WHERE user_id=u.id AND dnd_until>now()))
             AND CASE WHEN $6='event' THEN EXISTS (
                 SELECT 1 FROM notification_events n
                 LEFT JOIN messages m ON m.id=n.message_id AND m.channel_id=n.channel_id AND m.deleted_at IS NULL
                 WHERE n.id=$4 AND n.user_id=$1 AND n.channel_id=$2 AND NOT n.message_deleted
                   AND n.actor_id=$3 AND n.message_id IS NOT DISTINCT FROM NULLIF($5,'')
+                  AND CASE WHEN n.notification_type IN ('mention','missed_call') THEN true
+                           WHEN n.notification_type='channel_message' THEN s.notification_level='all'
+                           ELSE coalesce(s.notification_level,'mentions')<>'mute' END
                   AND (m.id IS NOT NULL OR n.notification_type='missed_call'))
-            ELSE c.archive_at IS NULL AND EXISTS (
-                SELECT 1 FROM call_invites WHERE id=(CASE WHEN $6<>'event' THEN $4 END)::uuid
-                  AND invitee_id=$1 AND channel_id=$2 AND inviter_id=$3
-                  AND CASE WHEN $6='end' THEN status<>'pending'
-                           ELSE status='pending' AND expires_at>clock_timestamp() END)
-            END", &args).await?;
-        Ok(!rows.is_empty())
+            WHEN $6='end' THEN i.status<>'pending'
+            ELSE c.archive_at IS NULL AND i.status='pending' AND i.expires_at>clock_timestamp()
+                AND coalesce(s.notification_level,'mentions')<>'mute' END", &params).await?;
+        Ok(rows.into_iter().next())
     }
+}
+
+// Use the DB clock for both ends of the interval; subtract the full round trip conservatively.
+fn remaining(row: &serde_json::Value, timer: std::time::Instant, cap: u32) -> u32 {
+    row["remaining"].as_f64().map_or(cap, |seconds| {
+        ((seconds - timer.elapsed().as_secs_f64()) as u32).min(cap)
+    })
 }
 
 /// 1 人のユーザーの、すべての購読へ送る。
@@ -655,30 +688,12 @@ async fn push_to_user(
                     worker::record(false, false);
                     continue;
                 };
-                if PushSubscription::filter(web_registration_match(&subscription))
-                    .first()
-                    .exec(db)
-                    .await?
-                    .is_none()
-                    || !source.allowed(db).await?
-                {
-                    continue;
-                }
-                let ttl = delivery.remaining_ttl();
+                let body = fcm::prepare_message(&subscription.endpoint, user_id, payload)?;
+                let (ttl, expires) = source.ttl(db, &subscription, delivery).await?;
                 if ttl == 0 {
                     continue;
                 }
-                match android
-                    .send(
-                        client,
-                        &subscription.endpoint,
-                        user_id,
-                        payload,
-                        ttl,
-                        &access,
-                    )
-                    .await
-                {
+                match android.send(client, body, (ttl, expires), &access).await {
                     Ok(true) => {
                         worker::record(false, true);
                         PushSubscription::filter(web_registration_match(&subscription))
@@ -717,22 +732,14 @@ async fn push_to_user(
             // Older registrations receive a generic alert until the browser refreshes its keys.
             _ => None,
         };
-        if !source.allowed(db).await? {
+        let request = web_request(client, config, endpoint, body, delivery)?;
+        let (ttl, _) = source.ttl(db, &subscription, delivery).await?;
+        if ttl == 0 {
             continue;
         }
-        let result = send_current_web_push(db, &subscription, async {
-            // 購読の照合を待つ間にも、着信の期限が過ぎることがある。
-            let ttl = delivery.remaining_ttl();
-            if ttl == 0 {
-                return Ok(None);
-            }
-            send_with(client, config, endpoint, body, delivery, ttl)
-                .await
-                .map(Some)
-        })
-        .await;
+        let result = request.header("TTL", ttl.to_string()).send().await;
         match result {
-            Ok(Some(response)) => {
+            Ok(response) => {
                 worker::record(
                     response.status().is_success(),
                     matches!(response.status().as_u16(), 404 | 410),
@@ -744,7 +751,6 @@ async fn push_to_user(
                     tracing::warn!("Web Pushの配信結果を処理できませんでした");
                 }
             }
-            Ok(None) => {}
             Err(_) => {
                 worker::record(false, false);
                 tracing::warn!("Web Pushの購読確認または配信に失敗しました")
@@ -798,14 +804,7 @@ pub async fn dispatch_call_invites(
         return;
     }
     if worker::dedicated() {
-        return worker::enqueue(
-            db,
-            invites
-                .into_iter()
-                .map(|i| worker::Job::Call(i, false, sfu_enabled))
-                .collect(),
-        )
-        .await;
+        return;
     }
     crate::apns::dispatch_call_invites(db.clone(), invites.clone(), sfu_enabled);
     tokio::spawn(async move {
@@ -821,14 +820,7 @@ pub async fn dispatch_call_invite_ends(db: toasty::Db, invites: Vec<CallInvitePu
         return;
     }
     if worker::dedicated() {
-        return worker::enqueue(
-            db,
-            invites
-                .into_iter()
-                .map(|i| worker::Job::Call(i, true, false))
-                .collect(),
-        )
-        .await;
+        return;
     }
     tokio::spawn(async move {
         if deliver_call_invites(db, invites, true).await.is_err() {
@@ -949,30 +941,31 @@ async fn send(
     endpoint: Url,
     body: Option<Vec<u8>>,
 ) -> anyhow::Result<reqwest::Response> {
-    send_with(client, config, endpoint, body, &Delivery::NORMAL, 300).await
+    Ok(
+        web_request(client, config, endpoint, body, &Delivery::NORMAL)?
+            .header("TTL", "300")
+            .send()
+            .await?,
+    )
 }
 
-async fn send_with(
+fn web_request(
     client: &reqwest::Client,
     config: &PushConfig,
     endpoint: Url,
     body: Option<Vec<u8>>,
     delivery: &Delivery,
-    ttl: u32,
-) -> anyhow::Result<reqwest::Response> {
+) -> anyhow::Result<reqwest::RequestBuilder> {
     let claims = Claims {
         aud: endpoint.origin().ascii_serialization(),
         exp: SystemTime::now().duration_since(UNIX_EPOCH)?.as_secs() + 3600,
         sub: &config.subject,
     };
     let token = jsonwebtoken::encode(&Header::new(Algorithm::ES256), &claims, &config.private_key)?;
-    let request = client
-        .post(endpoint)
-        .header(
-            "Authorization",
-            format!("vapid t={token}, k={}", config.public_key),
-        )
-        .header("TTL", ttl.to_string());
+    let request = client.post(endpoint).header(
+        "Authorization",
+        format!("vapid t={token}, k={}", config.public_key),
+    );
     let request = if delivery.urgent {
         request.header("Urgency", "high")
     } else {
@@ -985,7 +978,7 @@ async fn send_with(
             .body(body),
         None => request.header("Content-Length", "0"),
     };
-    Ok(request.send().await?)
+    Ok(request)
 }
 
 #[cfg(test)]
@@ -1042,7 +1035,7 @@ mod tests {
         }
     }
     // Public test fixture only; never use this key for a deployment.
-    const TEST_PRIVATE: &str = r#"-----BEGIN PRIVATE KEY-----
+    pub(super) const TEST_PRIVATE: &str = r#"-----BEGIN PRIVATE KEY-----
 MIGHAgEAMBMGByqGSM49AgEGCCqGSM49AwEHBG0wawIBAQQgNTLZ8xmO7ci3rc/O
 pup2/Pw9uu5tLby4HMstZjD7D1ShRANCAAR2MMTJH8KJftvWJgrrjFBsR1QfP++g
 UdVeohAJI+VGOla+3dFZIArucgJHO20BQX3Hq4rjyEPc7QUhgmYVRhCf
@@ -1053,7 +1046,7 @@ MFkwEwYHKoZIzj0CAQYIKoZIzj0DAQcDQgAEdjDEyR/CiX7b1iYK64xQbEdUHz/v
 oFHVXqIQCSPlRjpWvt3RWSAK7nICRzttAUF9x6uK48hD3O0FIYJmFUYQnw==
 -----END PUBLIC KEY-----
 "#;
-    const TEST_PUBLIC: &str =
+    pub(super) const TEST_PUBLIC: &str =
         "BHYwxMkfwol-29YmCuuMUGxHVB8_76BR1V6iEAkj5UY6Vr7d0VkgCu5yAkc7bQFBfceriuPIQ9ztBSGCZhVGEJ8";
 
     #[test]

@@ -178,9 +178,9 @@ async fn test_device(
         ));
     }
     let mut db = state.db.clone();
-    let device = reserve_test(&mut db, &actor.id, &request.device).await?;
-    if crate::push::worker::dedicated() {
-        crate::push::worker::test_device(&mut db, &device, &request.test_id).await?;
+    let (device, key) = reserve_test(&mut db, &actor.id, &request.device, &request.test_id).await?;
+    if let Some(key) = key {
+        crate::push::worker::wait_test(&mut db, key).await?;
     } else {
         crate::apns::test_device(&mut db, &device, &request.test_id).await?;
     }
@@ -191,7 +191,8 @@ async fn reserve_test(
     db: &mut toasty::Db,
     user: &str,
     request: &Revocation,
-) -> Result<ApnsSubscription, AppError> {
+    test: &str,
+) -> Result<(ApnsSubscription, Option<String>), AppError> {
     let unavailable = || AppError::NotFound("この端末の通知登録を確認できません".into());
     if !crate::apns::is_hex(&request.id, 64, 64)
         || !crate::apns::is_hex(&request.revocation_secret, 64, 64)
@@ -225,8 +226,13 @@ async fn reserve_test(
     if claimed.is_empty() {
         return Err(AppError::RateLimited);
     }
+    let key = if crate::push::worker::dedicated() {
+        Some(crate::push::worker::reserve(&mut tx, &device, test).await?)
+    } else {
+        None
+    };
     tx.commit().await?;
-    Ok(device)
+    Ok((device, key))
 }
 
 // サインアウト後も以前の端末登録を解除できるよう、登録ごとに固有の解除情報を使う。
@@ -376,8 +382,8 @@ mod tests {
         };
         let mut other = db.clone();
         let (first, second) = tokio::join!(
-            reserve_test(&mut db, &user, &request),
-            reserve_test(&mut other, &user, &request)
+            reserve_test(&mut db, &user, &request, "test"),
+            reserve_test(&mut other, &user, &request, "test")
         );
         assert!(matches!(
             (first, second),

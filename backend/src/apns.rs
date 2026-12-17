@@ -1,6 +1,6 @@
 mod calls;
 mod preview;
-pub(crate) use calls::{deliver_invites, dispatch_call_invites};
+pub(crate) use calls::dispatch_call_invites;
 
 use crate::{
     error::AppError,
@@ -320,7 +320,9 @@ async fn authorized_payload(
            AND ($4::text IS NULL OR (c.id IS NOT NULL AND c.deleted_at IS NULL AND actor.id IS NOT NULL
            AND (NOT c.is_private AND NOT c.is_dm AND NOT u.is_guest OR EXISTS(
                SELECT 1 FROM channel_user WHERE user_id=u.id AND channel_id=c.id))
-           AND NOT EXISTS(SELECT 1 FROM user_channel_notification_settings WHERE user_id=u.id AND channel_id=c.id AND notification_level='mute')
+           AND CASE WHEN $6 IN ('mention','missed_call') THEN true
+                    WHEN $6='channel_message' THEN EXISTS(SELECT 1 FROM user_channel_notification_settings WHERE user_id=u.id AND channel_id=c.id AND notification_level='all')
+                    ELSE NOT EXISTS(SELECT 1 FROM user_channel_notification_settings WHERE user_id=u.id AND channel_id=c.id AND notification_level='mute') END
            AND NOT EXISTS(SELECT 1 FROM user_event_settings WHERE user_id=u.id AND dnd_until>now())
            AND (m.id IS NOT NULL OR ($5::text IS NULL AND $6='missed_call'))))",
     )
@@ -472,6 +474,71 @@ fn test_payload(user: &str, test_id: &str, revocation_hash: &str) -> Value {
         revocation_hash,
         &format!("zoo-preview-v1|{user}|{test_id}||"),
     )
+}
+
+/// Prepare signing and encrypted content before the per-device send fence.
+pub(crate) async fn queued_request(
+    client: &reqwest::Client,
+    job: &Value,
+    data: &Value,
+    notification: Option<(&Notification, &NotificationPreview)>,
+) -> anyhow::Result<(reqwest::RequestBuilder, Value)> {
+    let environment = job["provider"].as_str().unwrap_or_default();
+    let config =
+        ApnsConfig::from_env(environment)?.ok_or_else(|| anyhow::anyhow!("APNs disabled"))?;
+    let auth = config.authorization().await?;
+    let token = data["token"].as_str().unwrap_or_default();
+    let id = job["id"].as_str().unwrap_or_default();
+    if job["kind"] == "start" {
+        let request = calls::call_request(client, environment, token, &auth)?;
+        let caller: String = data["actor"]
+            .as_str()
+            .unwrap_or_default()
+            .chars()
+            .take(120)
+            .collect();
+        return Ok((
+            request,
+            json!({"type":"call_invite","invite_id":id,"channel_id":data["channel_id"],
+            "user_id":data["user"],"inviter_id":data["actor_id"],"caller_name":caller,
+            "expires_at":data["expires_at"],"aps":{"content-available":1}}),
+        ));
+    }
+    let hash = data["hash"].as_str().unwrap_or_default();
+    let body = if let Some((n, preview)) = notification {
+        let body = payload(n, preview, hash);
+        if data["encrypted"].is_null() {
+            body
+        } else {
+            preview::attach_e2ee(body, &n.user_id, data["encrypted"].clone())
+        }
+    } else {
+        anyhow::ensure!(job["kind"] == "test");
+        test_payload(data["user"].as_str().unwrap_or_default(), id, hash)
+    };
+    let request = client
+        .post(endpoint(environment, token)?)
+        .version(reqwest::Version::HTTP_2)
+        .bearer_auth(auth)
+        .header("apns-topic", "works.zli.zoo")
+        .header("apns-push-type", "alert")
+        .header("apns-priority", "10")
+        .header("apns-collapse-id", id)
+        .header(
+            "apns-expiration",
+            (SystemTime::now().duration_since(UNIX_EPOCH)?.as_secs() + 300).to_string(),
+        );
+    Ok((request, body))
+}
+pub(crate) async fn send_queued(
+    request: reqwest::RequestBuilder,
+    body: Value,
+) -> anyhow::Result<Option<String>> {
+    match send_if_allowed(request, async { Ok(Some(body)) }).await? {
+        DeliveryOutcome::Accepted => Ok(None),
+        DeliveryOutcome::Invalid(at) => Ok(Some(at.to_string())),
+        DeliveryOutcome::Skipped => anyhow::bail!("missing APNs payload"),
+    }
 }
 
 enum DeliveryOutcome {

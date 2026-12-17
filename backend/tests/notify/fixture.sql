@@ -28,3 +28,34 @@ INSERT INTO push_subscriptions(id,user_id,endpoint,created_at) SELECT id,id,id,'
 INSERT INTO notify_jobs(id,job,ready_at,lease)
  SELECT 'owner'||n,'{}',now()+interval '1 hour','mine' FROM generate_series(1,8) n;
 ANALYZE notify_jobs;
+ALTER TABLE users ADD COLUMN avatar_url text;
+ALTER TABLE channels ADD COLUMN is_nsfw boolean DEFAULT false;
+ALTER TABLE messages ADD COLUMN forwarded_message_ids jsonb;
+CREATE TABLE home_posts(id text PRIMARY KEY,channel_id text,deleted_at timestamp);
+CREATE TABLE attachments(id text PRIMARY KEY,channel_id text,message_id text,is_sensitive boolean,file_size bigint,content_type text,created_at timestamp);
+CREATE INDEX attachment_message ON attachments(message_id);
+INSERT INTO home_posts SELECT id,id FROM users;
+INSERT INTO attachments SELECT id,id,id,false,42,'image/png',now() FROM users;
+CREATE TABLE apns_revocations (LIKE public.apns_revocations INCLUDING ALL);
+CREATE TABLE apns_revocation_capacity (LIKE public.apns_revocation_capacity INCLUDING ALL);
+INSERT INTO apns_revocation_capacity VALUES (true,0);
+INSERT INTO apns_revocations(id,revoked_at) SELECT id,now() FROM users;
+UPDATE notify_jobs SET job=jsonb_build_object(
+  'provider','web','kind','event','id','1','recipient','1','device','1',
+  'generation',encode(sha256(convert_to(jsonb_build_array('1'::text,NULL,NULL,extract(epoch FROM timestamp '2026-01-01'))::text,'UTF8')),'hex'))
+WHERE id IN (SELECT 'owner'||n FROM generate_series(1,8) n);
+INSERT INTO notify_jobs(id,job,lease,ready_at,outcome)
+ SELECT 'invalid'||a.id,jsonb_build_object('provider','sandbox','device',a.id,'recipient',a.user_id,
+ 'generation',encode(sha256(convert_to(jsonb_build_array(a.revocation_hash,extract(epoch FROM a.created_at))::text,'UTF8')),'hex')),
+ 'mine',now()+interval '1 day','started'
+ FROM apns_subscriptions a WHERE a.id IN (SELECT n::text FROM generate_series(1,8) n);
+-- Exercise the Android preview join and the bounded attachment sort.
+UPDATE channels SET is_dm=false,is_private=false WHERE id='1';
+INSERT INTO notify_jobs(id,job,ready_at,lease)
+ SELECT 'android'||n,jsonb_set(job,'{provider}','"fcm"'),ready_at,lease
+ FROM notify_jobs CROSS JOIN generate_series(1,8) n WHERE id='owner1';
+INSERT INTO notify_jobs(id,job,lease,ready_at,outcome)
+ SELECT 'web'||p.id,jsonb_build_object('provider','web','device',p.id,'recipient',p.user_id,
+ 'generation',encode(sha256(convert_to(jsonb_build_array(p.endpoint,p.p256dh,p.auth_secret,extract(epoch FROM p.created_at))::text,'UTF8')),'hex')),
+ 'mine',now()+interval '1 day','started'
+ FROM push_subscriptions p WHERE p.id IN (SELECT n::text FROM generate_series(1,8) n);

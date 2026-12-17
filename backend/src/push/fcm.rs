@@ -127,15 +127,11 @@ impl FcmConfig {
     pub(super) async fn send(
         &self,
         client: &reqwest::Client,
-        endpoint: &str,
-        user: &str,
-        payload: &NotificationPayload,
-        ttl: u32,
+        mut body: Value,
+        deadline: (u32, Option<u64>),
         access: &str,
     ) -> anyhow::Result<bool> {
-        let (token, binding) = registration(endpoint)
-            .ok_or_else(|| anyhow::anyhow!("Invalid Android registration"))?;
-        let body = fitting_message(token, binding, user, payload, ttl)?;
+        set_deadline(&mut body, deadline);
 
         post_message(
             client,
@@ -148,6 +144,29 @@ impl FcmConfig {
         )
         .await
     }
+}
+
+fn set_deadline(body: &mut Value, (ttl, expires): (u32, Option<u64>)) {
+    body["message"]["android"]["ttl"] = json!(format!("{ttl}s"));
+    if let Some(expires) = expires {
+        body["message"]["data"]["expiresAt"] = json!(expires.to_string());
+    }
+}
+
+pub(super) fn prepare_message(
+    endpoint: &str,
+    user: &str,
+    payload: &NotificationPayload,
+) -> anyhow::Result<Value> {
+    let (token, binding) =
+        registration(endpoint).ok_or_else(|| anyhow::anyhow!("Invalid Android registration"))?;
+    // Size the payload before acquiring the send fence. The final query supplies the deadline.
+    let ttl = match payload.notification_type.as_str() {
+        "call_invite" => super::CALL_INVITE_TTL_SECONDS,
+        "call_invite_end" => 60,
+        _ => 300,
+    };
+    fitting_message(token, binding, user, payload, ttl)
 }
 
 /// FCM の data の上限（バイト）。
@@ -446,7 +465,9 @@ mod tests {
             invite_id: Some("invite".into()),
             android_preview: None,
         };
-        let body = message("token", "binding", "user", &payload, 17);
+        let mut body = message("token", "binding", "user", &payload, 30);
+        set_deadline(&mut body, (17, Some(1950000017)));
+        assert_eq!(body["message"]["data"]["expiresAt"], "1950000017");
         assert_eq!(body["message"]["android"]["ttl"], "17s");
         assert_eq!(body["message"]["data"]["inviteId"], "invite");
         assert!(

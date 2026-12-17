@@ -159,7 +159,7 @@ async fn deliver_device(
     }
 }
 
-fn call_request(
+pub(super) fn call_request(
     client: &reqwest::Client,
     environment: &str,
     token: &str,

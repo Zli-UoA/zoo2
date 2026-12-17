@@ -5687,3 +5687,4 @@ CREATE TABLE notify_jobs (
   outcome text
 );
 CREATE INDEX notify_jobs_ready ON notify_jobs (ready_at, id);
+CREATE INDEX notify_jobs_pending ON notify_jobs (ready_at, id) WHERE outcome IS NULL;

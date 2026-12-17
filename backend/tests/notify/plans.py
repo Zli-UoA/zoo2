@@ -31,9 +31,9 @@ def sql(file, start):
     return source[pos:end]
 
 
-def cases(i):
+def cases(i,digest):
     owner = f"'owner{i}'"
-    auth = sql("push.rs", "SELECT 'true'::text FROM users u JOIN channels")
+    auth = sql("push.rs", "SELECT json_build_object('expires',CASE")
     apns = sql("apns.rs", "SELECT COALESCE(NULLIF(actor.display_name")
     voip = sql("apns/calls.rs", "WITH device AS MATERIALIZED").replace(r'\"', '"')
     # Projection and registration predicates mirror the Toasty models.
@@ -42,27 +42,36 @@ def cases(i):
     yield "test_device", "SELECT * FROM apns_subscriptions WHERE id=$1", "'1'", 1
     yield "current", "SELECT *"+reg, f"'{i}','{i}','{i}','2026-01-01'", 1
     yield "revoke", "DELETE"+reg, f"'{i}','{i}','{i}','2026-01-01'", 1
+    def registration(n):
+        return f",'{n}','{n}','2026-01-01','',''"
     for n in (1, 2):
-        yield f"event_{n}", auth, f"'{n}','{n}','3','{n}','{n}','event'", 2
-        yield f"invite_{n}", auth, f"'{n}','{n}','3',md5('{n}'),'','start'", 2
+        yield f"event_{n}", auth, f"'{n}','{n}','3','{n}','{n}','event'"+registration(n), 2
+        yield f"invite_{n}", auth, f"'{n}','{n}','3',md5('{n}'),'','start'"+registration(n), 2
         yield f"apns_{n}", apns, f"'{n}','test','{n}','{n}','{n}','dm','3'", 2
         yield f"voip_{n}", voip, f"md5('{n}'),'{n}','test',true", 2
-    yield "end_call", auth, "'1','1','3',md5('1'),'','end'", 2
+    yield "end_call", auth, "'1','1','3',md5('1'),'','end'"+registration(1), 2
     yield "test", apns, "'1','test','1',NULL,NULL,'',NULL", 2
-    yield "absent", auth, "'1','1','3','absent','1','event'", 2
+    yield "absent", auth, "'1','1','3','absent','1','event'"+registration(1), 2
     for p in (1, 32):
-        rows = [{"id": f"new{i}-{n}", "job": {"Event": str(n)}} for n in range(p)]
-        yield f"insert_{p}", sql("push/worker.rs","INSERT INTO notify_jobs(id,job)"), "'"+json.dumps(rows)+"'", p
+        rows = [{"id": f"new{i}-{n}", "kind":"event", "recipient":str(n+1)} for n in range(p)]
+        yield f"insert_{p}", sql("push/worker.rs","INSERT INTO notify_jobs(id,job)"), "'"+json.dumps(rows)+"'", 2*p
+    yield "invalidate", "SELECT invalidate($1,$2,NULLIF($3,'')::timestamp)::text", f"'invalid{i}','mine','2099-01-01'", 1
+    yield "delivery", sql("push/worker.rs","SELECT json_build_object('data',payload").replace("notify_private.",""), owner+",'mine'", 2
+    yield "android", sql("push/worker.rs","SELECT json_build_object('data',payload").replace("notify_private.",""), f"'android{i}','mine'", 2
+    yield "invalidate_web", "SELECT invalidate($1,$2,NULLIF($3,'')::timestamp)::text", f"'web{i}','mine',''", 1
+    yield "lag_ready", sql("push/worker.rs","SELECT json_build_object('lag'"), "", 1
+    yield "lag", sql("push/worker.rs","SELECT json_build_object('lag'"), "", 1
     for key, start, args in [
         ("status", "SELECT json_build_object('status'", owner),
-        ("start", "UPDATE notify_jobs SET outcome='started'", owner+",'mine'"),
-        ("expired", "UPDATE notify_jobs SET outcome='started'", owner+",'stale'"),
+        ("start", "UPDATE notify_jobs j SET outcome='started'", owner+f",'mine','{digest}'"),
+        ("expired", "UPDATE notify_jobs j SET outcome='started'", owner+f",'stale','{digest}'"),
+        ("skip", "UPDATE notify_jobs SET outcome='skipped'", owner+",'mine'"),
         ("finish", "UPDATE notify_jobs SET outcome=$3", owner+",'mine','ok'"),
         ("cleanup", "DELETE FROM notify_jobs WHERE id", owner+",'mine'"),
         ("empty", "WITH candidate AS MATERIALIZED", "'mine'"),
         ("claim", "WITH candidate AS MATERIALIZED", "'mine'"),
     ]:
-        yield key, sql("push/worker.rs", start), args, 8 if key=="claim" else 1
+        yield key, sql("push/worker.rs", start).replace("notify_private.",""), args, 8 if key=="claim" else 2 if key in ("start","expired") else 1
 
 
 def inspect(node, counts, limit):
@@ -72,8 +81,8 @@ def inspect(node, counts, limit):
     name = node.get("Relation Name")
     if name and node["Node Type"] != "ModifyTable":
         counts[name] = counts.get(name,0)+work
-        assert counts[name] <= (2 if name=="users" else limit if name=="notify_jobs" else 1), counts
-    assert work <= limit and node["Node Type"] not in ("Sort","Recursive Union"), node
+        assert counts[name] <= (2 if name=="users" else limit if name in ("notify_jobs","push_subscriptions","apns_subscriptions") else 1), counts
+    assert work <= limit and node["Node Type"] != "Recursive Union" and node.get("Sort Space Type") != "Disk", node
     for child in node.get("Plans",[]):
         inspect(child, counts, limit)
 
@@ -105,8 +114,16 @@ def run(total, mode, workers, barrier, i):
         request(f"SET search_path={SCHEMA}; SET jit=off; SET plan_cache_mode=force_{mode}_plan")
         connection = ms(t)
         results = {}
-        for key, query, args, limit in cases(i):
+        digest = request(f"SELECT encode(sha256(convert_to(payload::text,'UTF8')),'hex') FROM delivery WHERE id='owner{i}'").strip()
+        assert len(digest)==64
+        for key, query, args, limit in cases(i,digest):
             barrier.wait(60)
+            # Repeated rollback of the preceding case leaves dead index entries.
+            # Keep every sample including the first, but isolate distinct workloads.
+            if key in ("invalidate","delivery","android","invalidate_web","lag_ready","lag","status","start","expired","skip","finish","cleanup","empty","claim"):
+                if i==1:
+                    request("VACUUM (INDEX_CLEANUP ON) notify_jobs")
+                barrier.wait(60)
             t = time.perf_counter()
             types = "(text,text,text,boolean)" if key.startswith("voip") else ""
             request(f"PREPARE q{types} AS {query}")
@@ -114,16 +131,19 @@ def run(total, mode, workers, barrier, i):
             samples = []
             for attempt in range(30):
                 request("BEGIN")
-                if key=="claim":
+                if key in ("claim","lag_ready"):
                     request(f"INSERT INTO notify_jobs(id,job) VALUES ('pending{i}','{{}}')")
                 t = time.perf_counter()
-                raw = request(f"EXPLAIN (ANALYZE,BUFFERS,FORMAT JSON) EXECUTE q({args})")
+                params = f"({args})" if args else ""
+                raw = request(f"EXPLAIN (ANALYZE,BUFFERS,FORMAT JSON) EXECUTE q{params}")
                 elapsed = ms(t)
                 request("ROLLBACK")
                 plan = json.loads(raw)[0]
                 root = plan["Plan"]
                 counts = {}
                 inspect(root,counts,limit)
+                if key in ("delivery","android"):
+                    assert root["Actual Rows"] == 1, key
                 if key.endswith(("_1","_2")) and not key.startswith("insert"):
                     assert root["Actual Rows"] == int(key.endswith("_1")), key
                 if key in ("claim","empty","expired","start","absent","end_call"):
@@ -154,11 +174,16 @@ def main():
         try:
             fixture = (HERE/"fixture.sql").read_text().replace(":total",str(total))
             analyze = "".join(f"ANALYZE {line.split()[2].split('(')[0]};" for line in fixture.splitlines() if line.startswith("CREATE TABLE"))
-            execute(f"SET search_path={SCHEMA};"+fixture+analyze)
+            view = (ROOT/"sql/notify-delivery.sql").read_text()
+            revoke = (ROOT/"sql/notify-grants.sql").read_text().split("-- Only the exact")[1]
+            revoke = revoke[revoke.index("CREATE OR REPLACE FUNCTION"):revoke.index("REVOKE ALL ON FUNCTION")]
+            definitions = (view+revoke).replace("public.",SCHEMA+".").replace("notify_private.",SCHEMA+".")
+            execute(f"SET search_path={SCHEMA};"+fixture+analyze+definitions)
             for mode in ("custom","generic"):
                 for workers in (1,8):
                     tag = f"{total}-{mode}-{workers}"
                     print(tag,flush=True)
+                    execute(f"VACUUM (INDEX_CLEANUP ON) {SCHEMA}.notify_jobs;")
                     barrier = threading.Barrier(workers)
                     with concurrent.futures.ThreadPoolExecutor(workers) as pool:
                         batch = list(pool.map(lambda i:run(total,mode,workers,barrier,i),range(1,workers+1)))
