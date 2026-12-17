@@ -862,6 +862,11 @@ INSERT INTO slack_message_map(team_id,slack_channel_id,ts,message_id,origin)
 INSERT INTO slack_files(team_id,slack_channel_id,slack_file_id,channel_id,message_id,uploader_id,name,mimetype,lease_token,lease_until)
  SELECT team,src,'F','ch','75b2b88a-6ff7-d80e-dc8d-a5073bebc377','alice','old','text/plain','token',now()+interval '1 hour'
  FROM (VALUES('T','D'),('B','C')) f(team,src);
+-- 会話が未確認の行に、確認済みの会話 ID だけを付けない。
+INSERT INTO slack_files(team_id,slack_file_id,channel_id,message_id,uploader_id,name,mimetype,size,url_private_download,in_content,lease_until)
+ SELECT 'T',id,'ch','75b2b88a-6ff7-d80e-dc8d-a5073bebc377','alice','old','image/png',32,'https://files.slack.com/old',true,
+   CASE WHEN id='leased' THEN now()+interval '1 hour' END
+ FROM (VALUES('legacy'),('leased')) f(id);
 SET LOCAL ROLE zoo_slack_worker;
 DO $$ DECLARE
  mid text := '75b2b88a-6ff7-d80e-dc8d-a5073bebc377';
@@ -870,6 +875,17 @@ DO $$ DECLARE
  r record;
  fid text;
 BEGIN
+ PERFORM slack_private.enqueue_file('T','legacy','',mid,'ch','alice','new','text/plain','64','','false','C','true');
+ PERFORM slack_private.enqueue_file('T','legacy','',mid,'ch','alice','new','text/plain','64','denied','false','C','false');
+ PERFORM slack_private.enqueue_file('T','legacy','',mid,'ch','alice','new','text/plain','64','https://files.slack.com/new','false','D','true');
+ PERFORM slack_private.enqueue_file('T','leased','',mid,'ch','alice','new','text/plain','64','https://files.slack.com/new','false','C','true');
+ IF EXISTS(SELECT FROM slack_files WHERE slack_file_id IN ('legacy','leased')
+     AND (slack_channel_id IS NOT NULL OR url_private_download<>'https://files.slack.com/old'))
+ THEN RAISE EXCEPTION 'Unverified or leased file adopted'; END IF;
+ PERFORM slack_private.enqueue_file('T','legacy','',mid,'ch','alice','new','text/plain','64','https://files.slack.com/new','false','C','true');
+ IF NOT EXISTS(SELECT FROM slack_files WHERE slack_file_id='legacy' AND slack_channel_id='C'
+     AND name='new' AND mimetype='text/plain' AND size=64 AND NOT in_content AND url_private_download='https://files.slack.com/new')
+ THEN RAISE EXCEPTION 'Legacy metadata retained'; END IF;
  IF has_any_column_privilege('slack_files','INSERT') OR EXISTS(SELECT FROM slack_private.pin_mentions('B','@slack-',pairs))
  THEN RAISE EXCEPTION 'Untrusted access'; END IF;
  FOR r IN SELECT * FROM (VALUES ('T','D'),('B','C')) x(team,src) LOOP

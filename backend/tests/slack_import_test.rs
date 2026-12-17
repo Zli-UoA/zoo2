@@ -6880,7 +6880,7 @@ async fn zip_edit_preserves_author_file_line_after_fetch() -> anyhow::Result<()>
                 .insert_header("content-type", "text/plain")
                 .set_body_bytes(vec![b'x'; 64]),
         )
-        .expect(6)
+        .expect(9)
         .mount(&files)
         .await;
     let mut config = Config::from_env();
@@ -6996,6 +6996,12 @@ async fn zip_edit_preserves_author_file_line_after_fetch() -> anyhow::Result<()>
                     pending(2, version != 1),
                     pending(3, fetch),
                     pending(4, false),
+                    pending(5, true),
+                    if version==1 || fetch {pending(6,true)} else if version==2 {pending(6,false)} else {
+                        json!({"ts":"1704070000.000016","user":"U1","text":"report.pdf","edited":{"ts":"1704070004.000001"},"files":[{"id":"Z6"}]})
+                    },
+                    {"ts":"1704070000.000017","user":"U1","text":"report.pdf","files":[{"id":"Z7","size":999999999999i64,"mimetype":"application/x-executable","name":"report.pdf"}]},
+                    {"ts":"1704070000.000017","user":"U1","text":"report.pdf","files":[{"id":"Z7","url_private_download":format!("{}/files/report.pdf",files.uri())}]},
                     msg(1, version, "ignored"),
                     msg(1, version, "replay"),
                     if fetch {
@@ -7118,7 +7124,7 @@ async fn zip_edit_preserves_author_file_line_after_fetch() -> anyhow::Result<()>
         assert_eq!(saved[0]["text"], expected);
         let pending_rows = sql(
             &api,
-            "SELECT json_build_object('url',f.url_private_download,'name',f.name,'mime',f.mimetype,
+            "SELECT json_build_object('src',f.slack_channel_id,'url',f.url_private_download,'name',f.name,'mime',f.mimetype,
              'size',f.size,'body',m.content,'status',f.status,'marked',f.in_content,
              'attached',EXISTS(SELECT FROM attachments a WHERE a.message_id=m.id))::text
              FROM slack_files f JOIN messages m ON m.id=f.message_id
@@ -7126,7 +7132,29 @@ async fn zip_edit_preserves_author_file_line_after_fetch() -> anyhow::Result<()>
             &[&team],
         )
         .await?;
-        assert_eq!(pending_rows.len(), 4);
+        assert_eq!(pending_rows.len(), 7);
+        for row in &pending_rows[4..6] {
+            if row["src"].is_null() {
+                assert!(!fetch && version != 1);
+                assert_eq!(row["name"], "old.txt");
+                assert_eq!(row["url"], format!("{}/files/old", files.uri()));
+            } else {
+                assert_eq!(row["src"], "C1");
+                assert_eq!(row["url"], format!("{}/files/report.pdf", files.uri()));
+                assert_eq!(row["name"], "report.pdf");
+                assert_eq!(row["size"], 64);
+                assert_eq!(row["mime"], "text/plain");
+                assert_eq!(row["attached"], fetch);
+                assert_eq!(row["body"], "report.pdf");
+            }
+        }
+        assert_eq!(pending_rows[4]["src"], "C1");
+        assert_eq!(pending_rows[5]["src"].is_null(), version != 1 && !fetch);
+        assert_eq!(pending_rows[6]["attached"], fetch);
+        if version == 1 {
+            sql(&api,"UPDATE slack_files SET slack_channel_id=NULL,name='old.txt',size=32,mimetype='image/png',url_private_download=$2,in_content=true
+                WHERE team_id=$1 AND slack_file_id IN ('Z5','Z6') RETURNING '{}'::text",&[&team,&format!("{}/files/old",files.uri())]).await?;
+        }
         for (row, valid) in pending_rows.iter().zip([true, version != 1, fetch, false]) {
             assert_eq!(row["attached"], valid && fetch, "{row}");
             if valid {

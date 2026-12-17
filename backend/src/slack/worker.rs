@@ -2587,14 +2587,70 @@ fn merge_message_parts(first: &mut SlackMessage, next: &SlackMessage, policy: &F
             first.files.push(file.clone());
             continue;
         };
-        if !policy.can_download(current) && policy.can_download(file) {
+        // 取得可能な方を土台にし、片方の不正な値で他の有効な補完まで失わない。
+        if policy.can_download(current) {
+            fill_file_metadata(current, file, policy);
+        } else if policy.can_download(file) {
             let mut complete = file.clone();
-            if complete.display_name().is_none() {
-                complete.name = current.display_name().map(str::to_owned);
-            }
-            complete.size = complete.size.or(current.size);
-            complete.mimetype = complete.mimetype.or_else(|| current.mimetype.clone());
+            fill_file_metadata(&mut complete, current, policy);
             *current = complete;
+        }
+    }
+}
+
+fn fill_file_metadata(current: &mut SlackFile, extra: &SlackFile, policy: &FilePolicy) {
+    if current.display_name().is_none() {
+        current.name = extra.display_name().map(str::to_owned);
+    }
+    if current.size.is_none() && extra.size.is_some() {
+        current.size = extra.size;
+        if !policy.can_download(current) {
+            current.size = None;
+        }
+    }
+    if current.mimetype.is_none() && extra.mimetype.is_some() {
+        current.mimetype.clone_from(&extra.mimetype);
+        if !policy.can_download(current) {
+            current.mimetype = None;
+        }
+    }
+}
+
+#[test]
+fn duplicate_files_only_fill_downloadable_metadata() {
+    let policy = FilePolicy {
+        token: true,
+        max_size: 100,
+        base_url: "https://files.slack.com".into(),
+    };
+    let message = |file| {
+        serde_json::from_value::<SlackMessage>(serde_json::json!({"ts":"2","files":[file]}))
+            .unwrap()
+    };
+    let good = message(
+        serde_json::json!({"id":"F","url_private_download":"https://files.slack.com/file"}),
+    );
+    for (size, mime) in [
+        (101, "text/plain"),
+        (64, "application/x-executable"),
+        (101, "application/x-executable"),
+        (64, "text/plain"),
+    ] {
+        let partial =
+            message(serde_json::json!({"id":"F","name":"report.pdf","size":size,"mimetype":mime}));
+        for (mut first, next) in [(partial.clone(), &good), (good.clone(), &partial)] {
+            for _ in 0..2 {
+                merge_message_parts(&mut first, next, &policy);
+                assert_eq!(first.files.len(), 1);
+                let f = &first.files[0];
+                assert!(policy.will_fetch(f));
+                assert_eq!(f.display_name(), Some("report.pdf"));
+                assert_eq!(f.size, (size <= 100).then_some(size));
+                assert_eq!(
+                    f.mimetype.as_deref(),
+                    (mime == "text/plain").then_some(mime)
+                );
+            }
         }
     }
 }
@@ -2944,7 +3000,8 @@ pub(super) async fn insert_message(
     let mut queued = HashMap::new();
     if !message.files.is_empty() && !updated.first().is_some_and(|row| row["edited"] == false) {
         for row in query(tx, include_str!("queued_files.sql"), &[&ctx.team, &id]).await? {
-            let retry = row["retry"] == true;
+            // 会話が未確認の旧行からは、許可範囲内の URL も引き継がない。
+            let retry = row["slack_channel_id"].is_null() || row["retry"] == true;
             let stored: SlackFile =
                 serde_json::from_value(row).map_err(|e| AppError::Internal(e.into()))?;
             queued.insert(stored.id.clone(), (stored, retry));
