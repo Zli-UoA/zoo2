@@ -138,6 +138,40 @@ async fn claim_filtered(
     }
     Ok(value)
 }
+/// claim 後に変わり得る権限・本文の公開状態・宛先を、同じリースの最新の行で確認する。
+/// 外部 I/O の間はトランザクションを保持しない。
+pub async fn can_send(
+    db: &toasty::Db,
+    event: &Value,
+    http: Option<(&str, &str)>,
+) -> Result<bool, AppError> {
+    let mut db = db.clone();
+    let mut tx = db.transaction().await?;
+    let (url, signing) = http.unwrap_or_default();
+    let rows = query(
+        &mut tx,
+        r#"WITH leased AS MATERIALIZED (
+ SELECT d AS delivery FROM app_deliveries d WHERE d.id=$1 AND d.lease_token=$2
+ )
+ SELECT app_delivery_payload(delivery)::text
+ FROM leased JOIN app_installations i ON i.id=(delivery).installation_id
+ WHERE (delivery).acked_at IS NULL
+ AND (delivery).lease_until>clock_timestamp() AND (delivery).expires_at>clock_timestamp()
+ AND i.manifest::jsonb->>'transport'=$3
+ AND ($3='websocket' OR (i.manifest::jsonb->>'event_url'=$4 AND i.signing_secret=$5))
+ AND app_delivery_allowed(delivery)"#,
+        &[
+            event["delivery_id"].as_str().unwrap(),
+            event["ack_token"].as_str().unwrap(),
+            if http.is_some() { "http" } else { "websocket" },
+            url,
+            signing,
+        ],
+    )
+    .await?;
+    Ok(rows.first() == Some(&event["event"]))
+}
+
 /// ACK を記録し、成功時はイベント作成から ACK までの秒数を返す。
 pub async fn ack(
     db: &toasty::Db,
@@ -205,6 +239,8 @@ async fn run_socket_inner(
          }
          for _ in 0..16 {match claim(&s.db,installation).await{
           Ok(Some(event))=>{
+           if !active(s,credential).await.unwrap_or(false){return;}
+           if !can_send(&s.db,&event,None).await.unwrap_or(false){break;}
            if ws.send(Message::Text(event.to_string().into())).await.is_err(){break;}
           },Ok(None)=>break,Err(_)=>return
          }}
@@ -264,6 +300,9 @@ async fn terminal_socket(s: &AppState, ws: &mut WebSocket, installation: &str) {
             break;
         }
         if let Ok(Some(event)) = claim_filtered(&s.db, installation, true, 3, None).await {
+            if !can_send(&s.db, &event, None).await.unwrap_or(false) {
+                return;
+            }
             if ws
                 .send(Message::Text(event.to_string().into()))
                 .await
@@ -348,11 +387,7 @@ fn status_class(e: &AppError) -> &'static str {
         "other"
     }
 }
-async fn signed_post(
-    url: &str,
-    signing: &str,
-    event: &Value,
-) -> Result<reqwest::Response, AppError> {
+async fn pinned_client(url: &str) -> Result<reqwest::Client, AppError> {
     validate_https(url)?;
     let url = reqwest::Url::parse(url).map_err(|e| AppError::Internal(e.into()))?;
     let host = url.host_str().unwrap();
@@ -372,6 +407,15 @@ async fn signed_post(
         .timeout(Duration::from_secs(3))
         .build()
         .map_err(|e| AppError::Internal(e.into()))?;
+    Ok(client)
+}
+
+async fn signed_post(
+    client: reqwest::Client,
+    url: &str,
+    signing: &str,
+    event: &Value,
+) -> Result<reqwest::Response, AppError> {
     let timestamp = jiff::Timestamp::now().as_second().to_string();
     let body = event.to_string();
     let mut mac = Hmac::<Sha256>::new_from_slice(signing.as_bytes()).unwrap();
@@ -408,14 +452,24 @@ async fn signed_post(
     }
     Ok(response)
 }
-async fn deliver(url: &str, signing: &str, event: &Value) -> Result<(), AppError> {
-    signed_post(url, signing, event).await?;
-    Ok(())
+async fn deliver(
+    db: &toasty::Db,
+    url: &str,
+    signing: &str,
+    event: &Value,
+) -> Result<bool, AppError> {
+    let client = pinned_client(url).await?;
+    if !can_send(db, event, Some((url, signing))).await? {
+        return Ok(false);
+    }
+    signed_post(client, url, signing, event).await?;
+    Ok(true)
 }
 
 pub async fn verify_endpoint(url: &str, signing: &str) -> Result<(), AppError> {
     let challenge = secret("zoo_challenge_");
     let response = signed_post(
+        pinned_client(url).await?,
         url,
         signing,
         &json!({"type":"url_verification","challenge":challenge}),
@@ -864,6 +918,7 @@ async fn http_install(
         let result = tokio::time::timeout(
             Duration::from_secs(3),
             deliver(
+                db,
                 i["url"].as_str().unwrap_or(""),
                 i["secret"].as_str().unwrap(),
                 &event,
@@ -871,6 +926,13 @@ async fn http_install(
         )
         .await
         .unwrap_or_else(|_| Err(AppError::BadGateway(MSG_TIMEOUT.into())));
+        let result = match result {
+            Ok(false) => {
+                breakers.record(&host, super::circuit::Outcome::Ignore);
+                return Ok(false);
+            }
+            other => other.map(|_| ()),
+        };
         breakers.record(&host, breaker_outcome(&result));
         match result {
             Ok(()) => {

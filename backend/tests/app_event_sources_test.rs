@@ -2379,6 +2379,14 @@ async fn terminal_events_survive_source_and_http_dispatch_quotas() -> anyhow::Re
 }
 
 async fn seed_http_candidates(f: &Fixture, count: i64, joined: bool) -> anyhow::Result<String> {
+    let message = ok(
+        &f.app,
+        "POST",
+        "/api/messages",
+        &f.owner,
+        json!({"channel_id":f.channel,"content":"candidate"}),
+    )
+    .await;
     let prefix = format!("review-http-{}-", Uuid::new_v4());
     let manifest=json!({"scopes":["messages:read"],"events":["message.created"],"transport":"http","event_url":"https://127.0.0.1:1/events"}).to_string();
     let mut db = f.state.db.clone();
@@ -2389,7 +2397,7 @@ async fn seed_http_candidates(f: &Fixture, count: i64, joined: bool) -> anyhow::
     if joined {
         apps::one(&mut tx,"WITH rows AS(INSERT INTO channel_user(channel_id,user_id,joined_at) SELECT $3,$1||n,now() FROM generate_series(1,$2::integer) n RETURNING user_id) SELECT '{}'::text FROM rows LIMIT 1",&[&prefix,&count.to_string(),&f.channel]).await?;
     }
-    apps::one(&mut tx,"WITH rows AS(INSERT INTO app_deliveries(id,event_id,installation_id,channel_id,event_type,payload,required_scope,access_user_id) SELECT gen_random_uuid()::text,gen_random_uuid()::text,$1||n,$3,'message.created','{}','messages:read',$1||n FROM generate_series(1,$2::integer) n RETURNING id) SELECT '{}'::text FROM rows LIMIT 1",&[&prefix,&count.to_string(),&f.channel]).await?;
+    apps::one(&mut tx,"WITH rows AS(INSERT INTO app_deliveries(id,event_id,installation_id,channel_id,event_type,payload,required_scope,access_user_id) SELECT gen_random_uuid()::text,gen_random_uuid()::text,$1||n,$3,'message.created',$4,'messages:read',$1||n FROM generate_series(1,$2::integer) n RETURNING id) SELECT '{}'::text FROM rows LIMIT 1",&[&prefix,&count.to_string(),&f.channel,&json!({"data":{"id":message["data"]["id"]}}).to_string()]).await?;
     tx.commit().await?;
     Ok(prefix)
 }
@@ -3557,5 +3565,107 @@ async fn delivery_role_checks(f: &Fixture, login: &str) -> anyhow::Result<()> {
             "the delivery role must be denied (not fail for another reason): {sql}: {err:?}"
         );
     }
+    Ok(())
+}
+
+#[tokio::test]
+async fn deleted_message_delivery_is_suppressed_after_rejoin() -> anyhow::Result<()> {
+    let f = fixture_with_events(json!([
+        "message.created",
+        "message.updated",
+        "message.deleted"
+    ]))
+    .await?;
+    let mut db = f.state.db.clone();
+    let message = ok(
+        &f.app,
+        "POST",
+        "/api/messages",
+        &f.owner,
+        json!({"channel_id":f.channel,"content":"original fixture"}),
+    )
+    .await;
+    let id = message["data"]["id"].as_str().unwrap();
+    let path = format!("/api/messages/{id}");
+    let first = apps::delivery::claim(&db, &f.installation).await?.unwrap();
+    assert!(apps::delivery::can_send(&db, &first, None).await?);
+    assert_eq!(first["event"]["data"]["content"], "original fixture");
+    ok(
+        &f.app,
+        "PATCH",
+        &path,
+        &f.owner,
+        json!({"content":"edited fixture"}),
+    )
+    .await;
+    ok(&f.app, "DELETE", &path, &f.owner, Value::Null).await;
+    assert!(!apps::delivery::can_send(&db, &first, None).await?);
+    let mut tx = db.transaction().await?;
+    apps::query(&mut tx,"UPDATE app_deliveries SET lease_until=NULL,available_at=now() WHERE installation_id=$1 RETURNING '{}'::text",&[&f.installation]).await?;
+    apps::query(
+        &mut tx,
+        "DELETE FROM channel_user WHERE channel_id=$1 AND user_id=$2 RETURNING '{}'::text",
+        &[&f.channel, &f.bot],
+    )
+    .await?;
+    tx.commit().await?;
+    assert!(apps::delivery::claim(&db, &f.installation).await?.is_none());
+    ok(
+        &f.app,
+        "POST",
+        &format!("/api/apps/{}/channels/{}", f.id, f.channel),
+        &f.owner,
+        Value::Null,
+    )
+    .await;
+    let deletion = apps::delivery::claim(&db, &f.installation).await?.unwrap();
+    assert!(apps::delivery::can_send(&db, &deletion, None).await?);
+    assert_eq!(deletion["event"]["type"], "message.deleted");
+    assert_eq!(deletion["event"]["data"]["id"], id);
+    assert!(!deletion.to_string().contains("fixture"));
+    assert!(apps::delivery::claim(&db, &f.installation).await?.is_none());
+    Ok(())
+}
+
+#[tokio::test]
+async fn http_delivery_rechecks_access_on_each_attempt() -> anyhow::Result<()> {
+    let _guard = HTTP_WORKER_TEST_LOCK.lock().await;
+    let f = fixture().await?;
+    let url = "https://127.0.0.1:1/events";
+    reconfigure(&f,json!({"scopes":["messages:read"],"events":["message.created"],"transport":"http","event_url":url})).await?;
+    post_messages(&f, 1).await;
+    let mut db = f.state.db.clone();
+    let mut tx = db.transaction().await?;
+    let key = apps::one(
+        &mut tx,
+        "SELECT to_json(signing_secret)::text FROM app_installations WHERE id=$1",
+        &[&f.installation],
+    )
+    .await?;
+    tx.commit().await?;
+    let target = Some((url, key.as_str().unwrap()));
+    let (_, stop) = tokio::sync::watch::channel(false);
+    let first = apps::delivery::claim_http(&db, &f.installation, &stop)
+        .await?
+        .unwrap();
+    assert!(apps::delivery::can_send(&db, &first, target).await?);
+    let mut tx = db.transaction().await?;
+    apps::query(&mut tx,"UPDATE app_deliveries SET lease_until=NULL,available_at=now() WHERE id=$1 RETURNING '{}'::text",&[first["delivery_id"].as_str().unwrap()]).await?;
+    tx.commit().await?;
+    let retry = apps::delivery::claim_http(&db, &f.installation, &stop)
+        .await?
+        .unwrap();
+    assert_eq!(retry["attempt"], 2);
+    assert!(!apps::delivery::can_send(&db, &first, target).await?);
+    assert!(apps::delivery::can_send(&db, &retry, target).await?);
+    let mut tx = db.transaction().await?;
+    apps::query(
+        &mut tx,
+        "DELETE FROM channel_user WHERE channel_id=$1 AND user_id=$2 RETURNING '{}'::text",
+        &[&f.channel, &f.bot],
+    )
+    .await?;
+    tx.commit().await?;
+    assert!(!apps::delivery::can_send(&db, &retry, target).await?);
     Ok(())
 }

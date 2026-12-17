@@ -5484,7 +5484,24 @@ $$;
 -- scope と照らし合わせる。保存していない行（この変更より前のバックエンドが積んだ行）は、種別から同じ scope を求める
 -- （旧バックエンドのメッセージのショートカットは data.message を持たず data.message_id だけを持つので、どちらかで判別する）。
 CREATE OR REPLACE FUNCTION app_delivery_allowed(delivery app_deliveries) RETURNS boolean LANGUAGE sql STABLE AS $$
- SELECT app_event_access(delivery.installation_id,
+ SELECT CASE
+ WHEN delivery.event_type IN ('message.created','message.updated','message.replied',
+  'message.thread_broadcast','message.emote','message.metadata_posted','message.metadata_updated',
+  'app.mentioned','link.shared')
+  OR delivery.event_type='shortcut.invoked' AND jsonb_typeof(delivery.payload::jsonb #> '{data,message}')='object'
+ THEN EXISTS (
+  SELECT 1 FROM messages m
+  WHERE m.id=CASE delivery.event_type
+   WHEN 'message.replied' THEN delivery.payload::jsonb #>> '{data,reply,id}'
+   WHEN 'shortcut.invoked' THEN delivery.payload::jsonb #>> '{data,message_id}'
+   ELSE delivery.payload::jsonb #>> '{data,id}' END
+  AND m.channel_id=delivery.channel_id AND m.deleted_at IS NULL
+  AND (delivery.payload::jsonb #>> '{data,encrypted}' IS DISTINCT FROM 'true'
+   OR EXISTS (SELECT 1 FROM app_installations i JOIN apps a ON a.id=i.app_id
+    JOIN e2ee_bot_grants g ON g.bot_user_id=a.bot_user_id AND g.channel_id=m.channel_id
+    WHERE i.id=delivery.installation_id AND i.scopes::jsonb ? 'e2ee:device')))
+ ELSE true END
+ AND app_event_access(delivery.installation_id,
  COALESCE(delivery.required_scope,
   CASE WHEN delivery.event_type='command.invoked' THEN 'commands:read'
    WHEN delivery.event_type IN('home.opened','action.invoked','view.submitted','options.requested') THEN 'ui:write'
@@ -5506,6 +5523,27 @@ CREATE OR REPLACE FUNCTION app_delivery_allowed(delivery app_deliveries) RETURNS
     OR EXISTS(SELECT 1 FROM channel_user me JOIN channels c ON c.id=me.channel_id JOIN users u ON u.id=me.user_id WHERE me.channel_id=delivery.channel_id AND me.user_id=delivery.actor_id AND c.deleted_at IS NULL AND c.archive_at IS NULL AND NOT u.is_deactivated)
     OR app_addressed_access(delivery.installation_id,delivery.channel_id,delivery.actor_id,delivery.event_type)))
 $$;
+
+-- 保留中の旧形式も含め、削除通知は投稿の識別に必要な項目だけを渡す。
+CREATE OR REPLACE FUNCTION app_delivery_payload(delivery app_deliveries) RETURNS jsonb LANGUAGE sql STABLE AS $$
+ SELECT CASE WHEN delivery.event_type IN ('message.deleted','message.metadata_deleted')
+ THEN jsonb_set(delivery.payload::jsonb,'{data}',jsonb_build_object(
+  'id',delivery.payload::jsonb #> '{data,id}','channel_id',delivery.channel_id,
+  'parent_id',delivery.payload::jsonb #> '{data,parent_id}','user_id',delivery.payload::jsonb #> '{data,user_id}',
+  'deleted_at',delivery.payload::jsonb #> '{data,deleted_at}'))
+ ELSE app_filter_payload(delivery.payload::jsonb,i.manifest,i.scopes) END
+ FROM app_installations i WHERE i.id=delivery.installation_id
+$$;
+
+DO $$
+BEGIN
+ IF EXISTS (SELECT 1 FROM pg_roles WHERE rolname='zoo_dispatcher') THEN
+  GRANT SELECT (id,channel_id,deleted_at) ON messages TO zoo_dispatcher;
+  GRANT SELECT (channel_id,bot_user_id) ON e2ee_bot_grants TO zoo_dispatcher;
+ ELSE
+  RAISE NOTICE 'Create zoo_dispatcher and reapply the message delivery grant';
+ END IF;
+END $$;
 
 -- zoo_dispatcher は配信の判定（app_addressed_access）で channels の暗号化とアーカイブを読む。
 -- マイグレーションでは 20261212000001_app_addressed_dispatcher_grant に分けてある（ロールを後から作った環境で
