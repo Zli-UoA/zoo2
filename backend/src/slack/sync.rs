@@ -34,7 +34,7 @@ use super::{
     export::{SlackMessage, SlackUser},
     worker::{Context, FilePolicy, insert_message, resolve_message_users, suppress_app_events},
 };
-use crate::{apps::query, error::AppError, state::AppState};
+use crate::{apps::query, error::AppError, slack::WorkerState};
 
 /// 1 回の同期が終わってから、同じチャンネルをもう一度同期するまでの間隔
 const SYNC_INTERVAL_SECS: u64 = 300;
@@ -75,14 +75,14 @@ const ACCESS_ERRORS: &[&str] = &[
     "team_access_not_granted",
 ];
 
-pub async fn worker(s: AppState) {
+pub async fn worker(s: WorkerState) {
     let mut ticks = tokio::time::interval(Duration::from_secs(2));
     let mut last_enqueue: Option<std::time::Instant> = None;
     loop {
         ticks.tick().await;
         // 新しく対応付いたチャンネルを、30 秒ごとにキューへ入れる
         if last_enqueue.is_none_or(|t| t.elapsed() >= Duration::from_secs(30))
-            && s.config.slack.oauth_enabled()
+            && s.config.slack.encryption_key().is_some()
         {
             last_enqueue = Some(std::time::Instant::now());
             let result = async {
@@ -261,20 +261,16 @@ impl From<AppError> for SyncError {
 }
 
 /// キューから 1 チャンネルを取り、進められるところまで進める。取ったら true
-pub async fn run_once(s: &AppState) -> Result<bool, AppError> {
+pub async fn run_once(s: &impl super::WorkerSource) -> Result<bool, AppError> {
+    let s = &*s.worker_state();
     run_once_for_team(s, "").await
 }
 
 /// Process one queued channel, optionally limited to a single workspace.
 /// An empty team preserves the worker's normal global queue behavior.
-pub async fn run_once_for_team(s: &AppState, team: &str) -> Result<bool, AppError> {
-    let Some(key) = s
-        .config
-        .slack
-        .oauth_enabled()
-        .then(|| s.config.slack.encryption_key())
-        .flatten()
-    else {
+pub async fn run_once_for_team(s: &impl super::WorkerSource, team: &str) -> Result<bool, AppError> {
+    let s = &*s.worker_state();
+    let Some(key) = s.config.slack.encryption_key() else {
         return Ok(false);
     };
     let Some(task) = claim(s, team).await? else {
@@ -352,7 +348,7 @@ pub fn claim_sql(wake: bool, team: bool) -> String {
         .replace("{LEASE_SQL}", LEASE_SQL)
 }
 
-async fn claim(s: &AppState, team: &str) -> Result<Option<Task>, AppError> {
+async fn claim(s: &WorkerState, team: &str) -> Result<Option<Task>, AppError> {
     let mut db = s.db.clone();
     let mut tx = db.transaction().await?;
     let token = uuid::Uuid::new_v4().to_string();
@@ -388,7 +384,7 @@ async fn claim(s: &AppState, team: &str) -> Result<Option<Task>, AppError> {
 
 /// リースを手放し、`secs` 秒後に次の処理を行う。`bump` なら試行回数を増やす (増えるほど待ちが延びる)
 async fn release(
-    s: &AppState,
+    s: &WorkerState,
     task: &Task,
     secs: u64,
     error: Option<&str>,
@@ -418,7 +414,7 @@ async fn release(
     Ok(())
 }
 
-async fn reset_run(s: &AppState, task: &Task, reason: &str) -> Result<(), AppError> {
+async fn reset_run(s: &WorkerState, task: &Task, reason: &str) -> Result<(), AppError> {
     let mut db = s.db.clone();
     let mut tx = db.transaction().await?;
     query(
@@ -472,7 +468,7 @@ impl Slack {
 
     /// 1 人のトークンだけで Slack を呼ぶ (ユーザーが自分で始める取り込み用)
     pub(super) fn single(
-        s: &AppState,
+        s: &crate::state::AppState,
         key: [u8; 32],
         user: &str,
         enc: &str,
@@ -687,7 +683,7 @@ pub(super) async fn load_channel_tokens(
     Ok(tokens)
 }
 
-async fn load_tokens(s: &AppState, task: &Task) -> Result<Vec<(String, String)>, AppError> {
+async fn load_tokens(s: &WorkerState, task: &Task) -> Result<Vec<(String, String)>, AppError> {
     let mut db = s.db.clone();
     load_channel_tokens(
         &mut db,
@@ -699,7 +695,7 @@ async fn load_tokens(s: &AppState, task: &Task) -> Result<Vec<(String, String)>,
     .await
 }
 
-async fn sync_channel(s: &AppState, key: &[u8; 32], task: &Task) -> Result<Step, SyncError> {
+async fn sync_channel(s: &WorkerState, key: &[u8; 32], task: &Task) -> Result<Step, SyncError> {
     if !s.config.slack.team_allowed(&task.team_id) {
         return Ok(Step::Park(86_400, "team_mismatch".into()));
     }
@@ -1284,7 +1280,7 @@ pub(super) async fn lookup_profiles(
 }
 
 /// 同期を終える。カーソルを進め、次の実行を予約する
-async fn finish(s: &AppState, task: &Task, progress: &Progress) -> Result<Step, SyncError> {
+async fn finish(s: &WorkerState, task: &Task, progress: &Progress) -> Result<Step, SyncError> {
     let mut db = s.db.clone();
     let mut tx = db.transaction().await.map_err(AppError::from)?;
     // store と同じ順序で、カーソル更新の間も対応先を固定する。store の commit 後に

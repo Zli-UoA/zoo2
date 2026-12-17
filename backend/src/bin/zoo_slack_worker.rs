@@ -3,7 +3,7 @@
 //! backend と同じイメージの別バイナリ。backend のローリング更新や再起動に巻き込まれずに、長い取り込みを
 //! 進められるようにする（`zoo_dispatcher` と同じ作り）。HTTP の API は持たず、`/healthz` だけを返す。
 //! 設定は backend と同じ環境変数（`DATABASE_URL`（または `POSTGRES_*`）、`S3_*`、`SLACK_*`、`ENVIRONMENT` など）。
-//! `Config::validate` は backend と同じ検査をする（本番では OIDC の設定も必要）。
+//! 本番でも OIDC・Slack OAuth のクライアント秘密鍵は不要。
 //!
 //! 環境変数: `SLACK_WORKER_PORT`（既定 8082）、`SLACK_WORKER_HOST`（既定 0.0.0.0）、`SLACK_IMPORT_TMP_DIR`
 //! （ZIP を置く、書き込めるディレクトリ。Kubernetes では `emptyDir` を使う）。
@@ -27,12 +27,7 @@ async fn main() -> anyhow::Result<()> {
         "backend=info,zoo_slack_worker=info,info",
     );
 
-    let config = backend::config::Config::from_env();
-    if let Err(err) = config.validate() {
-        tracing::error!("Configuration validation error: {err}");
-        anyhow::bail!("Configuration error: {err}");
-    }
-
+    let config = backend::config::SlackWorkerConfig::from_env().map_err(anyhow::Error::msg)?;
     let host = std::env::var("SLACK_WORKER_HOST").unwrap_or_else(|_| "0.0.0.0".into());
     // 設定ミスは握りつぶさず起動時に失敗させる。ワーカーを動かす前に失敗しないと、ジョブを取ってから
     // プロセスが終わり、再起動のたびに試行回数を消費する
@@ -58,7 +53,7 @@ async fn main() -> anyhow::Result<()> {
 
     let db = backend::db::init_db(&config.database_url).await?;
     // 通話のレジストリの LISTEN 接続など、ワーカーが使わないものは起動しない
-    let state = backend::state::AppState::new_for_worker(db, config);
+    let state = backend::slack::WorkerState::new(db, config);
 
     let (stop, stop_rx) = tokio::sync::watch::channel(false);
     let alive = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(true));

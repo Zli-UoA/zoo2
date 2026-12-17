@@ -153,23 +153,16 @@ pub(super) async fn queue_media_blurhash(
     Ok(())
 }
 
-pub(super) async fn blurhash_worker(state: &AppState) {
-    loop {
-        match complete_next_media_blurhash(state).await {
-            Ok(true) => {}
-            Ok(false) => tokio::time::sleep(Duration::from_secs(2)).await,
-            Err(error) => {
-                tracing::warn!(%error, "ActivityPub image BlurHash worker failed");
-                tokio::time::sleep(Duration::from_secs(5)).await;
-            }
-        }
-    }
-}
-
-async fn complete_next_media_blurhash(state: &AppState) -> Result<bool, AppError> {
-    let mut db = state.db.clone();
+pub(super) async fn complete_next_media_blurhash(
+    state: &impl FederationStore,
+    stop: Stop<'_>,
+) -> Result<bool, AppError> {
+    let mut db = state.store().clone();
     let lease = uuid::Uuid::new_v4().to_string();
     let mut tx = db.transaction().await?;
+    if stopping(stop) {
+        return Ok(false);
+    }
     let rows = query(
         &mut tx,
         "WITH claimed AS (
@@ -186,7 +179,9 @@ async fn complete_next_media_blurhash(state: &AppState) -> Result<bool, AppError
         &[&lease],
     )
     .await?;
-    tx.commit().await?;
+    if !commit_claim(tx, stop).await? {
+        return Ok(false);
+    }
     let Some(job) = rows.first() else {
         return Ok(false);
     };
@@ -304,7 +299,7 @@ async fn finish_media_blurhash(
     Ok(())
 }
 
-async fn store_blurhashes(
+pub(super) async fn store_blurhashes(
     db: &mut impl toasty::db::Executor,
     post_id: &str,
     actor_id: &str,

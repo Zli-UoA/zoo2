@@ -10,7 +10,7 @@ use crate::{
 use jsonwebtoken::{Algorithm, EncodingKey, Header};
 use serde::Serialize;
 use serde_json::{Value, json};
-use sha2::{Digest, Sha256};
+
 use std::{
     sync::OnceLock,
     time::{SystemTime, UNIX_EPOCH},
@@ -141,21 +141,7 @@ pub(crate) async fn lock_registration(
     Ok(())
 }
 
-pub fn digest(value: &str) -> String {
-    Sha256::digest(value.as_bytes())
-        .iter()
-        .map(|b| format!("{b:02x}"))
-        .collect()
-}
-
-pub fn is_hex(value: &str, minimum: usize, maximum: usize) -> bool {
-    (minimum..=maximum).contains(&value.len())
-        && value.len().is_multiple_of(2)
-        && value
-            .bytes()
-            .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
-}
-
+pub use citadel_notify::{digest, is_hex};
 pub fn validate_registration(token: &str, environment: &str, secret: &str) -> Result<(), AppError> {
     if !is_hex(token, 2, 512)
         || !["sandbox", "production"].contains(&environment)
