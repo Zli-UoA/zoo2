@@ -6,6 +6,29 @@ import Testing
 @MainActor
 @Suite("一覧から前の会話へ戻る")
 struct WorkspaceNavigationTests {
+    @Test("共有QRは日本語を含むURLを誤り訂正Lの上限まで生成し、超過を区別する")
+    func zapShareQRCapacity() throws {
+        let server = try #require(URL(string: "https://example.com"))
+        let id = UUID()
+        let page = "index.html?title=" + String(repeating: "猫", count: 60)
+        let href = try #require(ZapLink.shareURL(server: server, appID: id, page: page)).absoluteString
+        #expect(href.utf8.count > 512)
+        let image = try zapShareQR(href)
+        #expect(image.width > 0)
+
+        // 小文字だけのクエリで英数字モードへの圧縮を避ける。
+        let prefix = "https://example.com/zap/\(id.uuidString.lowercased())?page=index.html?title="
+        let maximum = prefix + String(repeating: "a", count: 2953 - prefix.utf8.count)
+        #expect(maximum.utf8.count == 2953)
+        _ = try zapShareQR(maximum)
+        do {
+            _ = try zapShareQR(maximum + "a")
+            Issue.record("容量超過の共有QRを受け付けた")
+        } catch let error as ZapError {
+            #expect(error.code == "ZAP_PAYLOAD_LIMIT")
+        }
+    }
+
     @Test("ZAP 共有は元の本文を UTF-16 で検証し、超過分を切り捨てない")
     func zapShareLimits() {
         let href = "https://example.org/zap/app"

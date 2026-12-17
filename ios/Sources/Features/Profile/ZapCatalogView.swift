@@ -459,7 +459,19 @@ private struct ZapBundle: Decodable, Sendable {
     }
 }
 
-private struct ZapError: Error { let code: String; init(_ code: String) { self.code = code } }
+func zapShareQR(_ href: String) throws -> CGImage {
+    // Android の ZXing と同じ誤り訂正 L。共有 URL はバイトモードで最大 Version 40。
+    guard href.utf8.count <= 2953 else { throw ZapError("ZAP_PAYLOAD_LIMIT") }
+    let filter = CIFilter.qrCodeGenerator()
+    filter.correctionLevel = "L"
+    filter.message = Data(href.utf8)
+    guard let image = filter.outputImage,
+          let cg = CIContext().createCGImage(image, from: image.extent)
+    else { throw ZapError("ZAP_FAILED") }
+    return cg
+}
+
+struct ZapError: Error { let code: String; init(_ code: String) { self.code = code } }
 
 private struct ZapWebView: UIViewRepresentable {
     let host: ZapHost
@@ -991,10 +1003,7 @@ private final class ZapHost: NSObject, WKNavigationDelegate, WKUIDelegate {
             else { throw ZapError("ZAP_INVALID_ARGUMENT") }
             switch string("target") {
             case "qr":
-                let filter = CIFilter.qrCodeGenerator()
-                filter.message = Data(href.utf8)
-                guard let image = filter.outputImage,
-                      let cg = CIContext().createCGImage(image, from: image.extent) else { throw ZapError("ZAP_FAILED") }
+                let cg = try zapShareQR(href)
                 let size = cg.width
                 var pixels = [UInt8](repeating: 255, count: size * size)
                 pixels.withUnsafeMutableBytes { memory in
