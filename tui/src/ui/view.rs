@@ -926,9 +926,11 @@ fn draw_messages(frame: &mut Frame, app: &mut App, area: Rect) {
         .ranges
         .partition_point(|(_, range)| range.start < scroll + height)
         .checked_sub(1);
-    // `G` がメッセージ欄に効くとき（通常の操作で、メッセージ欄にフォーカスがある）だけ案内する。
+    // `G` がメッセージ欄に効くとき（通常の操作で、メッセージ欄にフォーカスがあり、キーを先に受け取る
+    // 検証のダイアログが開いていない）だけ案内する。
     let far_from_latest = app.mode == Mode::Normal
         && app.focus == Focus::Messages
+        && !app.devices.has_open_verification()
         && last_shown.is_some_and(|index| is_far_from_latest(index, built.ranges.len()));
     // 全文検索の画面、端末と検証の画面、検証のダイアログ、リンクを選ぶ画面が覆っている間は、背後の
     // タイムラインを読んだことにしない（既読を進めない）。
@@ -2477,6 +2479,28 @@ mod tests {
             KeyModifiers::NONE,
         )));
         assert!(!render(&mut app).contains("最新のメッセージへ"));
+
+        // 検証のダイアログが開いている間は、G がダイアログに渡るので案内しない。
+        app.selected = Some("far-150".into());
+        assert!(render_sized(&mut app, 100, 40).contains("G: 最新のメッセージへ"));
+        let (_tx, stores) = tokio::sync::watch::channel(None);
+        app.attach_encryption(crate::ui::encryption::E2eeContext {
+            oidc: None,
+            stores,
+            crypto_root: None,
+            events: None,
+        });
+        app.on_app_event(AppEvent::Verification(
+            crate::e2ee::verification::VerificationEvent::View(sas_view(
+                zoo_crypto::SasPhase::Incoming,
+            )),
+        ));
+        assert!(app.devices.has_open_verification());
+        assert_eq!(app.mode, Mode::Normal);
+        assert_eq!(app.focus, Focus::Messages);
+        let screen = render_sized(&mut app, 100, 40);
+        assert!(screen.contains("さんが検証を求めています"), "{screen}");
+        assert!(!screen.contains("最新のメッセージへ"), "{screen}");
     }
 
     /// 画面を文字列にする。全角文字の後ろのセルは空白で埋まっているので読み飛ばす。
