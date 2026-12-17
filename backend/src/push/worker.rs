@@ -13,7 +13,7 @@ use std::{
     time::Duration,
 };
 use tokio::{
-    sync::watch,
+    sync::{Notify, watch},
     task::JoinSet,
     time::{Instant, sleep, timeout, timeout_at},
 };
@@ -640,25 +640,56 @@ pub async fn worker_until(db: toasty::Db, url: String, stop: watch::Receiver<boo
     run_loop(db, url, stop, |_, _| {}).await
 }
 
+const POLL: Duration = Duration::from_secs(2);
+
+// LISTEN is a wake-up hint. Never put its connection or retry delay on the
+// claim path. A single pending permit suffices because claims drain the queue.
+async fn watch_notifications<F>(wake: &Notify, mut connect: impl FnMut() -> F)
+where
+    F: Future<Output = anyhow::Result<crate::db::PgNotificationListener>> + Send,
+{
+    loop {
+        if let Ok(Ok(mut listener)) = timeout(POLL, connect()).await {
+            // Cover notifications missed while disconnected or subscribing.
+            wake.notify_one();
+            while listener.notifications.recv().await.is_some() {
+                wake.notify_one();
+            }
+        }
+        sleep(POLL).await;
+    }
+}
+
 async fn run_loop(
-    mut db: toasty::Db,
+    db: toasty::Db,
     url: String,
+    stop: watch::Receiver<bool>,
+    on_claim: impl FnMut(usize, &Value),
+) {
+    let wake = Notify::new();
+    let mut active = JoinSet::new();
+    // Dropping the watcher cancels an in-flight connect or backoff before drain.
+    tokio::select! {
+        _ = watch_notifications(&wake, || listen(&url)) => unreachable!(),
+        _ = claim_loop(db, stop, on_claim, &wake, &mut active) => {}
+    }
+    while active.join_next().await.is_some() {}
+}
+
+async fn claim_loop(
+    mut db: toasty::Db,
     mut stop: watch::Receiver<bool>,
     mut on_claim: impl FnMut(usize, &Value),
+    wake: &Notify,
+    active: &mut JoinSet<()>,
 ) {
     // Fast cleanups can keep the reserve empty forever. Probe even then.
     let mut fifo = 0;
-    let mut listener = None;
-    let mut active = JoinSet::new();
-    let poll = Duration::from_secs(2);
     while !*stop.borrow() {
         while active.try_join_next().is_some() {}
         if active.len() >= 8 {
             tokio::select! {_=active.join_next()=>{},_=stop.changed()=>break}
             continue;
-        }
-        if listener.is_none() {
-            listener = timeout(poll, listen(&url)).await.ok().and_then(Result::ok);
         }
         let lease = uuid::Uuid::new_v4().to_string();
         let guard = stop.clone();
@@ -689,14 +720,11 @@ async fn run_loop(
         }
         tokio::select! {
             _=stop.changed()=>break,
-            _=sleep(poll)=>{},
+            _=sleep(POLL)=>{},
             _=active.join_next(), if !active.is_empty()=>{},
-            closed=async{
-                if let Some(l)=listener.as_mut(){l.notifications.recv().await.is_none()}else{std::future::pending().await}
-            }=>if closed{listener=None;sleep(poll).await;}
+            _=wake.notified()=>{},
         }
     }
-    while active.join_next().await.is_some() {}
 }
 
 #[cfg(test)]

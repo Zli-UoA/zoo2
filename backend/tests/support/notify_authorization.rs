@@ -799,3 +799,117 @@ async fn pool_wait_is_already_in_the_database_ttl() -> anyhow::Result<()> {
         .await?;
     Ok(())
 }
+
+#[tokio::test]
+#[ignore = "Dedicated empty PostgreSQL with sql/notify-grants.sql"]
+async fn stalled_listen_does_not_block_claims_or_shutdown() -> anyhow::Result<()> {
+    use tokio::{
+        net::TcpListener,
+        time::{Duration, Instant, timeout},
+    };
+    let url = std::env::var("NOTIFY_TEST_DATABASE_URL")?;
+    let mut db = crate::db::init_db_with_pool(&url, 2).await?;
+    // Establish the working pool before pointing only LISTEN at a silent peer.
+    let mut tx = db.transaction().await?;
+    apps::one(&mut tx, super::LAG, &[]).await?;
+    tx.commit().await?;
+    let mut admin = crate::db::init_db(&std::env::var("DATABASE_URL")?).await?;
+    let prefix = uuid::Uuid::new_v4().to_string();
+    // Missing recipients exercise the real claim/skip path without external delivery.
+    toasty::sql::statement(
+        "INSERT INTO notify_jobs(id,job,ready_at)
+        SELECT $1||n::text,jsonb_build_object('kind',CASE WHEN n<=16 THEN 'start' ELSE 'event' END),
+        now()-CASE WHEN n<=16 THEN interval '1 second' ELSE interval '2 seconds' END
+        FROM generate_series(1,18) n",
+    )
+    .bind(&prefix)
+    .exec(&mut admin)
+    .await?;
+    let socket = TcpListener::bind("127.0.0.1:0").await?;
+    let silent = format!(
+        "postgresql://mock@{}/test?sslmode=disable",
+        socket.local_addr()?
+    );
+    let (stop, rx) = tokio::sync::watch::channel(false);
+    let (sent, mut claims) = tokio::sync::mpsc::unbounded_channel();
+    let mut worker = tokio::spawn(super::run_loop(db, silent, rx, move |_, row| {
+        sent.send(row.clone()).unwrap();
+    }));
+    let start = Instant::now();
+    let (mut conn, _) = timeout(Duration::from_secs(3), socket.accept()).await??;
+    let mut seen = std::collections::HashSet::new();
+    let mut calls = 0;
+    let result = timeout(Duration::from_secs(5), async {
+        while seen.len() < 18 {
+            let row = claims.recv().await.unwrap();
+            assert!(seen.insert(row["id"].as_str().unwrap().to_owned()));
+            if row["job"]["kind"] == "start" {
+                calls += 1;
+            }
+        }
+    })
+    .await;
+    eprintln!(
+        "LISTEN stalled: {} unique claims ({calls} calls) in {:?}",
+        seen.len(),
+        start.elapsed()
+    );
+    stop.send_replace(true);
+    timeout(Duration::from_secs(1), &mut worker).await??;
+    result?;
+    assert_eq!(calls, 16);
+    let mut bytes = Vec::new();
+    timeout(
+        Duration::from_secs(1),
+        tokio::io::AsyncReadExt::read_to_end(&mut conn, &mut bytes),
+    )
+    .await??;
+    assert!(!bytes.is_empty());
+    let mut tx = admin.transaction().await?;
+    let skipped=apps::query(&mut tx,"DELETE FROM notify_jobs WHERE id LIKE $1||'%' AND outcome='skipped' RETURNING to_json(id)::text",&[&prefix]).await?;
+    assert_eq!(skipped.len(), 18);
+    tx.commit().await?;
+    Ok(())
+}
+
+#[tokio::test]
+#[ignore = "Dedicated empty PostgreSQL with sql/notify-grants.sql"]
+async fn listen_retries_are_spaced_and_recovery_wakes_claims() -> anyhow::Result<()> {
+    use tokio::{
+        sync::Notify,
+        time::{Duration, Instant, timeout},
+    };
+    let url = std::env::var("NOTIFY_TEST_DATABASE_URL")?;
+    let mut admin = crate::db::init_db(&std::env::var("DATABASE_URL")?).await?;
+    let wake = Notify::new();
+    let mut attempts = Vec::new();
+    let watcher = super::watch_notifications(&wake, || {
+        attempts.push(Instant::now());
+        let count = attempts.len();
+        let url = &url;
+        async move {
+            match count {
+                1 => anyhow::bail!("connection refused"),
+                2 => std::future::pending().await,
+                _ => super::listen(url).await,
+            }
+        }
+    });
+    let check = async {
+        // The first wake covers jobs queued during the outage. No NOTIFY yet.
+        timeout(Duration::from_secs(10), wake.notified()).await?;
+        toasty::sql::statement("NOTIFY zoo_notify")
+            .exec(&mut admin)
+            .await?;
+        timeout(Duration::from_secs(2), wake.notified()).await?;
+        Ok::<_, anyhow::Error>(())
+    };
+    tokio::select! {
+        _=watcher=>unreachable!(),
+        result=check=>result?,
+    }
+    assert_eq!(attempts.len(), 3);
+    assert!(attempts[1] - attempts[0] >= Duration::from_secs(2));
+    assert!(attempts[2] - attempts[1] >= Duration::from_secs(4));
+    Ok(())
+}
