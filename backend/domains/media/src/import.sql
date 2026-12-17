@@ -23,3 +23,17 @@ UPDATE attachments SET uploader_id=$2 WHERE uploader_id=$1 AND EXISTS(SELECT 1 F
     WHERE src.id=$1 AND src.guest_kind='deactivated' AND NOT dest.is_deactivated
     AND src.id=substr(encode(sha256(convert_to('slack-user:'||l.team_id||':'||l.slack_user_id,'UTF8')),'hex'),1,32)::uuid::text)
 $command$;
+
+-- 暗号化の変更とリースの交代を添付確定まで待たせる。
+CREATE OR REPLACE FUNCTION slack_private.pin_upload(text,text,text,text,text,text) RETURNS SETOF text
+LANGUAGE sql SECURITY DEFINER SET search_path = pg_catalog, public, pg_temp AS $command$
+SELECT json_build_object('encrypted', c.encrypted,
+  'registered', EXISTS(SELECT FROM attachments WHERE id=$5 AND message_id=$3),
+  'referenced', EXISTS(SELECT FROM attachments WHERE storage_key='attachments/'||c.id||'/'||$5),
+  'uploaded', sf.error='Slack upload awaiting confirmation')::text
+FROM slack_files sf JOIN channels c ON c.id=sf.channel_id
+WHERE sf.team_id=$1 AND sf.slack_file_id=$2 AND sf.message_id=$3 AND c.id=$4
+  AND sf.status='pending' AND sf.lease_token=$6
+  AND $5=substr(encode(sha256(convert_to('slack-file:'||$1||':'||$2||':'||$3,'UTF8')),'hex'),1,32)::uuid::text
+FOR SHARE OF c FOR UPDATE OF sf
+$command$;

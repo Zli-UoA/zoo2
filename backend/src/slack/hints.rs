@@ -502,11 +502,10 @@ async fn apply(
                         if let Some(zoo_user) = found.first().and_then(|r| r["id"].as_str()) {
                             // 連携した人のリアクションは、付け替えが終わるまでプレースホルダに残っていることがある
                             // (`link::run_moves`)。本人とプレースホルダの両方から外す
-                            let placeholder = super::user_id(team, user);
                             query(
                                 &mut tx,
                                 crate::core_import::unreact(),
-                                &[&id, zoo_user, emoji, &placeholder],
+                                &[&id, zoo_user, emoji, team, user],
                             )
                             .await?;
                         }

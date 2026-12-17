@@ -4,6 +4,7 @@ BEGIN;
 CREATE SCHEMA IF NOT EXISTS slack_private;
 REVOKE ALL ON SCHEMA slack_private FROM PUBLIC;
 -- 古い引数の関数にも権限が残らないようにする。
+DROP FUNCTION IF EXISTS slack_private.unreact(text,text,text,text);
 DROP FUNCTION IF EXISTS slack_private.epoch(text);
 DROP FUNCTION IF EXISTS slack_private.pin_zip(text);
 DROP FUNCTION IF EXISTS slack_private.react(text,text,text,text,text);

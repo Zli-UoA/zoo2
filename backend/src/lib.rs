@@ -40,6 +40,13 @@ fn domain_dependencies_and_write_ownership() {
 }
 mod core_import {
     pub use citadel_core::import::*;
+    pub fn pin_upload() -> &'static str {
+        if restricted() {
+            "SELECT * FROM slack_private.pin_upload($1,$2,$3,$4,$5,$6)"
+        } else {
+            citadel_media::import_body("pin_upload")
+        }
+    }
     pub fn attach() -> &'static str {
         if restricted() {
             "SELECT * FROM slack_private.attach($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12)"

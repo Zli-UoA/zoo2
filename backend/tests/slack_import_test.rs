@@ -2447,6 +2447,9 @@ async fn private_zip_import_stops_after_target_is_public_or_deleted() -> anyhow:
     Ok(())
 }
 
+#[path = "slack/files.rs"]
+mod files;
+
 #[ignore = "requires an explicitly configured disposable SLACK_IMPORT_TEST_DATABASE_URL"]
 #[tokio::test]
 async fn private_zip_save_guard_rejects_changed_targets_without_a_transient_database_error()
@@ -2501,6 +2504,11 @@ async fn private_zip_save_guard_rejects_changed_targets_without_a_transient_data
         CleanupFailure::None,
         false,
     )
+    .await?;
+    // 添付も ZIP 本体と同様、保存直前に取り込み先が暗号化された場合を確認する。
+    files::encryption_after_upload_retries_only_unreferenced_objects(&std::env::var(
+        "SLACK_IMPORT_TEST_DATABASE_URL",
+    )?)
     .await?;
     Ok(())
 }

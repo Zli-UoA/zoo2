@@ -4,145 +4,23 @@
 //! 同じバイナリの中のほかのテストと並列に動かしても、互いの行を取らない。
 //! ただし、ジョブの取得 (`run_once`) は DB 上のどのジョブでも拾うので、それを使うテストは `SERIAL` で順に実行する。
 
+#[path = "slack/files.rs"]
+mod files;
 use axum::{
-    Router,
-    body::{Body, to_bytes},
+    body::Body,
     http::{Request, StatusCode},
 };
-use serde_json::{Value, json};
+use backend::{config::Config, routes::create_router, slack::worker};
+use files::{Fixture, Row, fixture, request, serve, sql};
+use serde_json::json;
 use tower::ServiceExt;
 use wiremock::{
     Mock, MockServer, ResponseTemplate,
     matchers::{header, method, path},
 };
-
-use backend::{
-    apps::query, config::Config, db::init_db, routes::create_router, slack::worker,
-    state::AppState, storage::ensure_bucket_exists,
-};
-
-async fn request(app: &Router, uri: &str, user: &str, body: Value) -> anyhow::Result<StatusCode> {
-    let response = app
-        .clone()
-        .oneshot(
-            Request::builder()
-                .method("POST")
-                .uri(uri)
-                .header("X-Dev-User", user)
-                .header("content-type", "application/json")
-                .body(Body::from(serde_json::to_vec(&body)?))?,
-        )
-        .await?;
-    let status = response.status();
-    let _ = to_bytes(response.into_body(), usize::MAX).await?;
-    Ok(status)
-}
-
-async fn sql(state: &AppState, statement: &str, params: &[&str]) -> anyhow::Result<Vec<Value>> {
-    let mut db = state.db.clone();
-    let mut tx = db.transaction().await?;
-    let rows = query(&mut tx, statement, params).await?;
-    tx.commit().await?;
-    Ok(rows)
-}
-
 static SERIAL: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
 
-struct Fixture {
-    state: AppState,
-    team: String,
-    user: String,
-    channel: String,
-}
-
-/// モックのファイルサーバー (`/files/…`) を許可 URL にした状態と、ユーザー・チャンネルを作る
-async fn fixture(files: &MockServer, mut tune: impl FnMut(&mut Config)) -> anyhow::Result<Fixture> {
-    dotenvy::dotenv().ok();
-    dotenvy::from_filename("../.env").ok();
-    let mut config = Config::from_env();
-    config.dev_auth_enabled = true;
-    config.slack.import_bot_token = Some("xoxb-test".into());
-    config.slack.files_base_url = format!("{}/files/", files.uri());
-    tune(&mut config);
-    let db = init_db(&config.database_url).await?;
-    let state = AppState::new(db, config.clone());
-    ensure_bucket_exists(&state.s3_client, &config.s3.bucket).await;
-    let app = create_router(state.clone());
-    let user = uuid::Uuid::new_v4().to_string();
-    let status = request(
-        &app,
-        "/api/users",
-        &user,
-        json!({"id": user, "user_name": format!("files_{}", uuid::Uuid::new_v4().simple()), "display_name": "files"}),
-    )
-    .await?;
-    assert_eq!(status, StatusCode::OK);
-    let channel = uuid::Uuid::new_v4().to_string();
-    let status = request(
-        &app,
-        "/api/channels",
-        &user,
-        json!({"id": channel, "channel_name": format!("files_{}", uuid::Uuid::new_v4().simple()), "is_private": false}),
-    )
-    .await?;
-    assert_eq!(status, StatusCode::OK);
-    Ok(Fixture {
-        state,
-        team: format!("TFILES{}", &uuid::Uuid::new_v4().simple().to_string()[..8]),
-        user,
-        channel,
-    })
-}
-
-struct Row<'a> {
-    file: &'a str,
-    job: &'a str,
-    content: &'a str,
-    in_content: bool,
-    size: i64,
-}
-
 impl Fixture {
-    /// 投稿と `slack_files` の行を作る。`url` は `/files/<file>/<file>.txt`。投稿の ID を返す
-    async fn add(&self, row: Row<'_>) -> anyhow::Result<String> {
-        let url = format!(
-            "{}{}/{}.txt",
-            self.state.config.slack.files_base_url, row.file, row.file
-        );
-        self.add_url(row, &url).await
-    }
-
-    async fn add_url(&self, row: Row<'_>, url: &str) -> anyhow::Result<String> {
-        let message = uuid::Uuid::new_v4().to_string();
-        sql(
-            &self.state,
-            "INSERT INTO messages(id,user_id,channel_id,content,created_at) VALUES($1,$2,$3,$4,'2026-01-01 00:00:00') \
-             RETURNING json_build_object('ok',true)::text",
-            &[&message, &self.user, &self.channel, row.content],
-        )
-        .await?;
-        sql(
-            &self.state,
-            "INSERT INTO slack_files(team_id,slack_file_id,job_id,message_id,channel_id,uploader_id,name,mimetype,size,\
-             url_private_download,in_content) VALUES($1,$2,NULLIF($3,''),$4,$5,$6,$7,'text/plain',$8::bigint,$9,$10::boolean) \
-             RETURNING json_build_object('ok',true)::text",
-            &[
-                &self.team,
-                row.file,
-                row.job,
-                &message,
-                &self.channel,
-                &self.user,
-                &format!("{}.txt", row.file),
-                &row.size.to_string(),
-                url,
-                if row.in_content { "true" } else { "false" },
-            ],
-        )
-        .await?;
-        Ok(message)
-    }
-
     async fn job(&self, status: &str) -> anyhow::Result<String> {
         let id = uuid::Uuid::new_v4().to_string();
         sql(
@@ -154,19 +32,6 @@ impl Fixture {
         )
         .await?;
         Ok(id)
-    }
-
-    async fn file(&self, file: &str) -> Value {
-        sql(
-            &self.state,
-            "SELECT json_build_object('status',status,'attempts',attempts,'error',error,'attachment',attachment_id,\
-             'in_content',in_content,'leased',lease_token IS NOT NULL,'waiting',lease_until>now(),'job',job_id)::text \
-             FROM slack_files WHERE team_id=$1 AND slack_file_id=$2",
-            &[&self.team, file],
-        )
-        .await
-        .unwrap()
-        .remove(0)
     }
 
     async fn content(&self, message: &str) -> String {
@@ -187,33 +52,7 @@ impl Fixture {
             .await
             .unwrap()
     }
-
-    /// 失敗後の待ちを終わらせる
-    async fn expire_wait(&self) {
-        sql(
-            &self.state,
-            "UPDATE slack_files SET lease_until=now()-interval '1 second' WHERE team_id=$1 \
-             RETURNING json_build_object('ok',true)::text",
-            &[&self.team],
-        )
-        .await
-        .unwrap();
-    }
 }
-
-async fn serve(files: &MockServer, file: &str, body: &[u8]) {
-    Mock::given(method("GET"))
-        .and(path(format!("/files/{file}/{file}.txt")))
-        .and(header("authorization", "Bearer xoxb-test"))
-        .respond_with(
-            ResponseTemplate::new(200)
-                .insert_header("content-type", "text/plain")
-                .set_body_bytes(body.to_vec()),
-        )
-        .mount(files)
-        .await;
-}
-
 #[tokio::test]
 async fn test_orphan_files_fetch_sync_rows_and_remove_the_filled_name() -> anyhow::Result<()> {
     let _serial = SERIAL.lock().await;
@@ -1108,4 +947,15 @@ async fn test_orphan_files_do_not_confirm_a_denial_when_a_token_cannot_be_decryp
         (Some("pending"), Some(1))
     );
     Ok(())
+}
+
+#[tokio::test]
+async fn encryption_after_upload_retries_only_unreferenced_objects() -> anyhow::Result<()> {
+    let _serial = SERIAL.lock().await;
+    dotenvy::dotenv().ok();
+    dotenvy::from_filename("../.env").ok();
+    files::encryption_after_upload_retries_only_unreferenced_objects(
+        &Config::from_env().database_url,
+    )
+    .await
 }

@@ -111,7 +111,15 @@ INSERT INTO message_reactions(id,message_id,user_id,emoji,created_at)
     WHERE r.message_id=$2 AND r.emoji=$4 AND r.user_id IN (
       (SELECT s.user_id FROM slack_users s WHERE s.team_id=$6 AND s.slack_user_id=$7),
       substr(encode(sha256(convert_to('slack-user:'||$6||':'||$7,'UTF8')),'hex'),1,32)::uuid::text))
-  AND EXISTS(SELECT 1 FROM messages WHERE id=$2 AND (messages.import_version IS NOT NULL OR EXISTS(SELECT FROM slack_message_map z WHERE z.message_id=messages.id AND z.origin='zoo') OR false /* embedded */)) ON CONFLICT DO NOTHING
+  AND EXISTS(SELECT FROM users a WHERE a.id=$3 AND $7<>'' AND (
+    (NOT a.is_deactivated AND EXISTS(SELECT FROM slack_user_links l
+      WHERE l.user_id=a.id AND l.team_id=$6 AND l.slack_user_id=$7))
+    OR (a.guest_kind='deactivated' AND a.id=substr(encode(sha256(convert_to('slack-user:'||$6||':'||$7,'UTF8')),'hex'),1,32)::uuid::text)))
+  AND EXISTS(SELECT FROM messages m WHERE m.id=$2 AND (
+    (m.import_version IS NOT NULL AND EXISTS(SELECT FROM slack_channels sc WHERE sc.channel_id=m.channel_id AND sc.team_id=$6))
+    OR EXISTS(SELECT FROM slack_message_map z WHERE z.message_id=m.id AND z.team_id=$6 AND z.origin='zoo')
+    OR false /* embedded */))
+  ON CONFLICT DO NOTHING
 $command$;
 
 CREATE OR REPLACE FUNCTION slack_private.apply_message(text,text,text,text,text,text,text,text,text,text,text,text,text,text,text) RETURNS void
@@ -235,9 +243,18 @@ INSERT INTO channel_read_states(user_id,channel_id,last_read_at)
   RETURNING json_build_object('ok',true)::text
 $command$;
 
-CREATE OR REPLACE FUNCTION slack_private.unreact(text,text,text,text) RETURNS SETOF text
+CREATE OR REPLACE FUNCTION slack_private.unreact(text,text,text,text,text) RETURNS SETOF text
 LANGUAGE sql SECURITY DEFINER SET search_path = pg_catalog, public, pg_temp AS $command$
-DELETE FROM message_reactions WHERE EXISTS(SELECT FROM messages WHERE id=$1 AND (messages.import_version IS NOT NULL OR EXISTS(SELECT FROM slack_message_map z WHERE z.message_id=messages.id AND z.origin='zoo') OR false /* embedded */)) AND message_id=$1 AND user_id IN ($2,$4) AND emoji=$3
+DELETE FROM message_reactions r WHERE r.message_id=$1 AND r.emoji=$3
+  AND r.user_id IN ($2,substr(encode(sha256(convert_to('slack-user:'||$4||':'||$5,'UTF8')),'hex'),1,32)::uuid::text)
+  AND EXISTS(SELECT FROM users a WHERE a.id=r.user_id AND $5<>'' AND (
+    (NOT a.is_deactivated AND EXISTS(SELECT FROM slack_user_links l
+      WHERE l.user_id=a.id AND l.team_id=$4 AND l.slack_user_id=$5))
+    OR (a.guest_kind='deactivated' AND a.id=substr(encode(sha256(convert_to('slack-user:'||$4||':'||$5,'UTF8')),'hex'),1,32)::uuid::text)))
+  AND EXISTS(SELECT FROM messages m WHERE m.id=$1 AND (
+    (m.import_version IS NOT NULL AND EXISTS(SELECT FROM slack_channels sc WHERE sc.channel_id=m.channel_id AND sc.team_id=$4))
+    OR EXISTS(SELECT FROM slack_message_map z WHERE z.message_id=m.id AND z.team_id=$4 AND z.origin='zoo')
+    OR false /* embedded */))
   RETURNING json_build_object('ok',true)::text
 $command$;
 

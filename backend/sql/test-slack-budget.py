@@ -16,6 +16,7 @@ else:
     PSQL = ["psql", os.environ["SLACK_BUDGET_TEST_DATABASE_URL"]]
 PSQL += ["-XAtq", "-v", "ON_ERROR_STOP=1"]
 COMMAND = (Path(__file__).parents[1] / "domains/core/src/import.sql").read_text()
+COMMAND += (Path(__file__).parents[1] / "domains/media/src/import.sql").read_text()
 BODY = COMMAND.split("FUNCTION slack_private.apply_message(")[1].split("$command$")[1]
 ARGS = "('72a3b9ac-6d01-147e-70c4-a1a599ece2d4','probe','test','a','1704070100','','root','','','1','off','','T','C','P')"
 EXPLAIN = "EXPLAIN (ANALYZE, BUFFERS, FORMAT JSON) "
@@ -150,6 +151,8 @@ def zip_approvals(start, total):
 def save_and_react(start, total):
     if start == 1:
         run("""
+        INSERT INTO slack_files(team_id,slack_file_id,message_id,channel_id,uploader_id,name,mimetype,lease_token)
+          VALUES ('T','F','hit','test','probe','test','text/plain','active');
         INSERT INTO slack_users(team_id,slack_user_id,user_id,linked) VALUES('T','P','probe',true);
         INSERT INTO message_reactions(id,message_id,user_id,emoji) VALUES ('prior','root','probe','eyes');
         """)
@@ -157,13 +160,20 @@ def save_and_react(start, total):
     SET session_replication_role=replica;
     INSERT INTO message_reactions(id,message_id,user_id,emoji)
       SELECT 'noise'||i,'load'||i,'probe','eyes' FROM generate_series({start},{total}) i;
+    INSERT INTO attachments(id,message_id,channel_id,uploader_id,file_name,file_size,content_type,storage_key)
+      SELECT 'att'||i,'load'||i,'other','probe','noise',1,'text/plain','noise'||i FROM generate_series({start},{total}) i;
+    ANALYZE attachments;
     ANALYZE message_reactions;
     ANALYZE slack_users;
     """)
     for command, args, limit in [
         ("pin_zip", "'other','T','C20000','run','active'", 6),
         ("pin_zip", "'other','T','missing','run','active'", 6),
-        ("react", "'new','root','placeholder','eyes','1704070900','T','P'", 8),
+        ("pin_upload", "'T','F','hit','test','dfc07152-9136-6f24-a8dc-62708fd8859c','active'", 5),
+        ("pin_upload", "'T','F','hit','test','dfc07152-9136-6f24-a8dc-62708fd8859c','stale'", 5),
+        ("react", "'new','hit','probe','heart','1704070900','T','P'", 8),
+        ("unreact", "'root','probe','eyes','T','P'", 10),
+        ("react", "'new','root','probe','eyes','1704070900','T','P'", 8),
         ("react", "'new','root','probe','heart','1704070900','T','P'", 8),
     ]:
         body = COMMAND.split(f"FUNCTION slack_private.{command}(")[1].split("$command$")[1]

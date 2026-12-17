@@ -67,7 +67,10 @@ async fn main() -> anyhow::Result<()> {
                AND NOT has_table_privilege('slack_import_approvals','DELETE,TRUNCATE')
                AND has_schema_privilege('slack_private','USAGE')
                AND to_regprocedure('slack_private.create_channel(text,text,text,text,text,text,text,text,text,text)') IS NOT NULL
+               AND to_regprocedure('slack_private.pin_upload(text,text,text,text,text,text)') IS NOT NULL
                AND to_regprocedure('slack_private.pin_zip(text,text,text,text,text)') IS NOT NULL
+               AND to_regprocedure('slack_private.unreact(text,text,text,text,text)') IS NOT NULL
+               AND to_regprocedure('slack_private.unreact(text,text,text,text)') IS NULL
                AND to_regprocedure('slack_private.react(text,text,text,text,text,text,text)') IS NOT NULL
                AND to_regprocedure('slack_private.advance_version(text,text)') IS NOT NULL
                AND to_regprocedure('slack_private.apply_message(text,text,text,text,text,text,text,text,text,text,text,text,text,text,text)') IS NOT NULL)::text",

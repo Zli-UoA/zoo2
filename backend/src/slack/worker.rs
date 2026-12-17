@@ -2859,7 +2859,7 @@ pub(super) async fn insert_message(
              name,mimetype,size,url_private_download,in_content) \
              SELECT $1,$2,NULLIF($3,''),$4,$5,$6,$7,$8,$9::bigint,$10,$11::boolean WHERE EXISTS(SELECT 1 FROM messages WHERE id=$4) \
              ON CONFLICT (team_id,slack_file_id,message_id) DO UPDATE SET job_id=COALESCE(EXCLUDED.job_id,slack_files.job_id),\
-             status='pending',attempts=0,error=NULL,lease_until=NULL,lease_token=NULL,updated_at=now() \
+             status='pending',attempts=0,error=CASE WHEN slack_files.error='Slack upload awaiting confirmation' THEN slack_files.error END,lease_until=NULL,lease_token=NULL,updated_at=now() \
              WHERE slack_files.status IN ('pending','failed') AND $3<>''",
             &[
                 &ctx.team,
@@ -3053,18 +3053,9 @@ async fn fetch_files(s: &WorkerState, job: &Job, lease: &Lease) -> Result<(), Ap
                 };
                 let (status, attachment, error) = match outcome {
                     Ok(FileOutcome::Done(attachment, size)) => {
-                        if let Some(size) = size {
-                            if !commit_attachment(&mut tx, &file, &attachment, size).await? {
-                                (
-                                    "skipped",
-                                    String::new(),
-                                    "Message unavailable or lease lost".to_string(),
-                                )
-                            } else {
-                                ("done", attachment, String::new())
-                            }
-                        } else {
-                            ("done", attachment, String::new())
+                        match commit_attachment(s, &mut tx, &file, &attachment, size).await? {
+                            Some(reason) => ("skipped", String::new(), reason.to_string()),
+                            None => ("done", attachment, String::new()),
                         }
                     }
                     Ok(FileOutcome::Skipped(reason)) => ("skipped", String::new(), reason),
@@ -3316,7 +3307,7 @@ pub enum FileStep {
 async fn fail_exhausted_files(s: &WorkerState, team: &str) -> Result<(), AppError> {
     let mut db = s.db.clone();
     let mut tx = db.transaction().await?;
-    let condition = "status='pending' AND lease_token IS NOT NULL AND lease_until<now() AND attempts>=$2::integer \
+    let condition = "status='pending' AND lease_token IS NOT NULL AND lease_until<now() AND attempts>=$2::integer AND error IS DISTINCT FROM 'Slack upload awaiting confirmation' \
                      AND ($1='' OR team_id=$1)";
     let limit = MAX_FILE_ATTEMPTS.to_string();
     // 終わったジョブの行は、ジョブの `processed_files` も数え直す。結果を書くときと同じく、ジョブの行を先にロックする
@@ -3372,16 +3363,16 @@ async fn claim_file(
     let mut tx = db.transaction().await?;
     // Bot トークンがなければ、差分同期の行 (`job_id` なし) だけを取る。ジョブの行は、ユーザーのトークンでは取らない
     // (Bot を設定するまで、未取得のまま残す)。
-    // 削除済みと暗号化 (平文の添付を置けない) チャンネルの行は取らない。リースが切れた行と、失敗後の待ちが終わった行を取る。
+    // 暗号化後も未確定の PUT は削除のために取り直す。削除の失敗で取得回数を使い切らない。
     // ジョブの行はロックしない (ハートビートと競合しないよう、`FOR UPDATE OF f`)
     let rows = query(
         &mut tx,
         &format!(
             "WITH c AS (SELECT f.team_id,f.slack_file_id,f.message_id FROM slack_files f \
              JOIN channels ch ON ch.id=f.channel_id \
-             WHERE f.status='pending' AND ($1='' OR f.team_id=$1) AND f.attempts<$3::integer \
+             WHERE f.status='pending' AND ($1='' OR f.team_id=$1) AND (f.attempts<$3::integer OR f.error='Slack upload awaiting confirmation') \
              AND (f.lease_until IS NULL OR f.lease_until<now()) \
-             AND ch.deleted_at IS NULL AND NOT COALESCE(ch.encrypted,false) \
+             AND ch.deleted_at IS NULL AND (NOT ch.encrypted OR f.error='Slack upload awaiting confirmation') \
              AND ($4::boolean OR f.job_id IS NULL) \
              AND (f.job_id IS NULL OR EXISTS(SELECT 1 FROM slack_import_jobs j WHERE j.id=f.job_id \
                   AND j.status IN ('completed','failed','cancelled'))) \
@@ -3516,7 +3507,7 @@ async fn orphan_files_step(
             Ok(FileStep::Done)
         }
         Err(e) => {
-            if let Err(release) = release_file(s, &file, true, 0, "").await {
+            if let Err(release) = release_file(s, &file, true, 60, "").await {
                 tracing::warn!(error = %release, "Failed to release a Slack file");
             }
             Err(e)
@@ -3551,10 +3542,10 @@ async fn write_file_result(
         )
         .await?;
     }
-    let (status, attachment, error) = if let Some(size) = stored_size
-        && !commit_attachment(&mut tx, file, attachment, size).await?
+    let (status, attachment, error) = if status == "done"
+        && let Some(reason) = commit_attachment(s, &mut tx, file, attachment, stored_size).await?
     {
-        ("skipped", "", "Message unavailable or lease lost")
+        ("skipped", "", reason)
     } else {
         (status, attachment, error)
     };
@@ -3724,6 +3715,23 @@ async fn fetch_one(
     tokens: &[String],
     file: &PendingFile,
 ) -> Result<FileOutcome, AppError> {
+    // 同じファイルを共有するメッセージごとに添付を作る
+    let attachment = super::attachment_id(
+        &file.team_id,
+        &format!("{}:{}", file.slack_file_id, file.message_id),
+    );
+    let key = format!("attachments/{}/{attachment}", file.channel_id);
+    // 削除の再試行では Slack の URL や取得権限に依存しない。
+    {
+        let mut db = s.db.clone();
+        let mut tx = db.transaction().await?;
+        let encrypted =
+            crate::routes::e2ee_channels::is_encrypted_channel(&mut tx, &file.channel_id).await?;
+        tx.commit().await?;
+        if encrypted {
+            return Ok(FileOutcome::Done(attachment, None));
+        }
+    }
     let Some(url) = file
         .url
         .as_deref()
@@ -3738,20 +3746,6 @@ async fn fetch_one(
     if crate::routes::attachments::validate_upload_mime(&file.mimetype).is_err() {
         return Ok(FileOutcome::Skipped("Unsupported content type".into()));
     }
-    // 取り込みのあとに暗号化へ切り替えたチャンネル (#367) には、平文の添付を置かない (行単位の取得は、
-    // 取る行を選ぶときにも外している)。取得の途中で切り替わったら、添付の INSERT を DB のトリガーが拒否し、
-    // 次の試行でここに来る
-    {
-        let mut db = s.db.clone();
-        let mut tx = db.transaction().await?;
-        let encrypted =
-            crate::routes::e2ee_channels::is_encrypted_channel(&mut tx, &file.channel_id).await?;
-        tx.commit().await?;
-        if encrypted {
-            return Ok(FileOutcome::Skipped("Encrypted channel".into()));
-        }
-    }
-
     let mut transient = None;
     let mut found = None;
     for (i, token) in tokens.iter().enumerate() {
@@ -3817,12 +3811,29 @@ async fn fetch_one(
         return Ok(FileOutcome::Skipped(format!("File exceeds {max} bytes")));
     };
 
-    // 同じファイルを共有するメッセージごとに添付を作る
-    let attachment = super::attachment_id(
-        &file.team_id,
-        &format!("{}:{}", file.slack_file_id, file.message_id),
-    );
-    let key = format!("attachments/{}/{attachment}", file.channel_id);
+    // PUT の前に未確定状態を残す。削除に失敗しても、暗号化後にこの行だけを取り直せる。
+    let mut db = s.db.clone();
+    let mut tx = db.transaction().await?;
+    let Some(row) = pin_upload(&mut tx, file, &attachment).await? else {
+        return Ok(FileOutcome::Skipped("Lease lost".into()));
+    };
+    if row["registered"] == true || row["encrypted"] == true || row["referenced"] == true {
+        tx.commit().await?;
+        return Ok(FileOutcome::Done(attachment, None));
+    }
+    exec(
+        &mut tx,
+        "UPDATE slack_files SET error='Slack upload awaiting confirmation' \
+         WHERE team_id=$1 AND slack_file_id=$2 AND message_id=$3 AND lease_token=$4",
+        &[
+            &file.team_id,
+            &file.slack_file_id,
+            &file.message_id,
+            &file.lease_token,
+        ],
+    )
+    .await?;
+    tx.commit().await?;
     let size = buffer.len();
     s.s3_client
         .put_object()
@@ -3834,51 +3845,65 @@ async fn fetch_one(
         .await
         .map_err(|e| AppError::Internal(anyhow::anyhow!("Failed to store Slack file: {e}")))?;
 
-    let mut db = s.db.clone();
-    let mut tx = db.transaction().await?;
-    // 取得の途中で取り込み先が暗号化に切り替わっていたら (#367)、平文の添付の行を作らず、置いたオブジェクトも消す。
-    // チャンネルの行を FOR KEY SHARE で読むので、この確認から INSERT までが切り替えと直列になる。
-    // 保存先のキーは同じファイルなら同じなので、前の取得が切り替えの前に行を作っていたら (取り直し)、その添付の
-    // 実体を消さず、その行を結果にする (切り替える前の添付は残す)
-    if crate::routes::e2ee_channels::lock_encryption(&mut tx, &file.channel_id).await? {
-        let registered = !query(
-            &mut tx,
-            "SELECT json_build_object('ok',true)::text FROM attachments WHERE id=$1",
-            &[&attachment],
-        )
-        .await?
-        .is_empty();
-        tx.rollback().await?;
-        if registered {
-            return Ok(FileOutcome::Done(attachment, None));
-        }
-        if let Err(e) = s
-            .s3_client
-            .delete_object()
-            .bucket(&s.config.s3.bucket)
-            .key(&key)
-            .send()
-            .await
-        {
-            tracing::warn!(
-                key,
-                "Failed to remove a Slack file stored for an encrypted channel: {e}"
-            );
-        }
-        return Ok(FileOutcome::Skipped("Encrypted channel".into()));
-    }
-    tx.commit().await?;
     Ok(FileOutcome::Done(attachment, Some(size)))
+}
+
+async fn pin_upload(
+    tx: &mut toasty::Transaction<'_>,
+    file: &PendingFile,
+    attachment: &str,
+) -> Result<Option<serde_json::Value>, AppError> {
+    Ok(query(
+        tx,
+        crate::core_import::pin_upload(),
+        &[
+            &file.team_id,
+            &file.slack_file_id,
+            &file.message_id,
+            &file.channel_id,
+            attachment,
+            &file.lease_token,
+        ],
+    )
+    .await?
+    .into_iter()
+    .next())
 }
 
 // 取得後のリース確認、添付と取得結果の保存を同じトランザクションで行う。
 async fn commit_attachment(
+    s: &WorkerState,
     tx: &mut toasty::Transaction<'_>,
     file: &PendingFile,
     attachment: &str,
-    size: usize,
-) -> Result<bool, AppError> {
+    size: Option<usize>,
+) -> Result<Option<&'static str>, AppError> {
     let key = format!("attachments/{}/{attachment}", file.channel_id);
+    let Some(row) = pin_upload(tx, file, attachment).await? else {
+        return Ok(Some("Lease lost"));
+    };
+    if row["registered"] == true {
+        return Ok(None);
+    }
+    if row["encrypted"] == true {
+        if row["uploaded"] == true && row["referenced"] != true {
+            s.s3_client
+                .delete_object()
+                .bucket(&s.config.s3.bucket)
+                .key(&key)
+                .send()
+                .await
+                .map_err(|e| {
+                    AppError::Internal(anyhow::anyhow!(
+                        "Failed to remove unregistered Slack file: {e}"
+                    ))
+                })?;
+        }
+        return Ok(Some("Encrypted channel"));
+    }
+    let Some(size) = size else {
+        return Ok(Some("Storage key already in use"));
+    };
     let saved = query(
         tx,
         crate::core_import::attach(),
@@ -3898,7 +3923,9 @@ async fn commit_attachment(
         ],
     )
     .await?;
-    Ok(!saved.is_empty())
+    Ok(saved
+        .is_empty()
+        .then_some("Message unavailable or lease lost"))
 }
 
 #[cfg(test)]

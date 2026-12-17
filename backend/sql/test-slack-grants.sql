@@ -373,3 +373,53 @@ DO $$ BEGIN
   END IF;
 END $$;
 ROLLBACK;
+
+-- 書き換えられる対応を本人の証明に使わない。Zoo 投稿の反応も同じ境界で守る。
+BEGIN;
+INSERT INTO users(id,user_name,display_name) VALUES ('actor','actor','Actor'),('other','other','Other');
+INSERT INTO users(id,user_name,display_name,guest_kind)
+ SELECT substr(encode(sha256(convert_to('slack-user:T:U','UTF8')),'hex'),1,32)::uuid::text,'guest','Guest','deactivated';
+INSERT INTO slack_user_links(user_id,team_id,slack_user_id,access_token_enc) VALUES('actor','T','U','dummy');
+INSERT INTO channels(id,channel_name,created_user_id,is_private) VALUES('test','test','actor',false);
+INSERT INTO slack_channels(team_id,slack_channel_id,channel_id) VALUES('T','C','test');
+INSERT INTO messages(id,user_id,channel_id,content) VALUES('target','actor','test','test');
+INSERT INTO slack_message_map(team_id,slack_channel_id,ts,message_id,origin) VALUES('T','C','1','target','zoo');
+INSERT INTO message_reactions(id,message_id,user_id,emoji) VALUES('protected','target','other','ok');
+SET LOCAL ROLE zoo_slack_worker;
+DO $$
+DECLARE guest text := substr(encode(sha256(convert_to('slack-user:T:U','UTF8')),'hex'),1,32)::uuid::text;
+BEGIN
+ IF to_regprocedure('slack_private.unreact(text,text,text,text)') IS NOT NULL
+ OR to_regprocedure('slack_private.react(text,text,text,text,text)') IS NOT NULL THEN
+   RAISE EXCEPTION 'Old reaction command still available';
+ END IF;
+ INSERT INTO slack_users(team_id,slack_user_id,user_id,linked) VALUES ('T','U','other',true);
+ PERFORM slack_private.react('forged','target','other','bad','1','T','U');
+ PERFORM slack_private.react('wrongteam','target','actor','bad','1','X','U');
+ PERFORM slack_private.react('wronguser','target','actor','bad','1','T','X');
+ IF EXISTS(SELECT FROM slack_private.unreact('target','other','ok','T','U')) THEN
+   RAISE EXCEPTION 'Unrelated reaction deleted';
+ END IF;
+ PERFORM slack_private.react('linked','target','actor','heart','1','T','U');
+ PERFORM slack_private.react('guest','target',guest,'smile','1','T','U');
+ IF EXISTS(SELECT FROM slack_private.unreact('target','actor','heart','X','U'))
+ OR EXISTS(SELECT FROM slack_private.unreact('target','actor','heart','T','X'))
+ OR NOT EXISTS(SELECT FROM slack_private.unreact('target','actor','heart','T','U'))
+ OR NOT EXISTS(SELECT FROM slack_private.unreact('target','actor','smile','T','U')) THEN
+   RAISE EXCEPTION 'Wrong actor or placeholder';
+ END IF;
+ PERFORM slack_private.react('before','target','actor','heart','1','T','U');
+END $$;
+RESET ROLE;
+DELETE FROM slack_user_links WHERE user_id='actor';
+SET LOCAL ROLE zoo_slack_worker;
+UPDATE slack_users SET user_id='actor' WHERE team_id='T' AND slack_user_id='U';
+SELECT slack_private.react('after','target','actor','bad','1','T','U');
+SELECT slack_private.unreact('target','actor','heart','T','U');
+RESET ROLE;
+DO $$ BEGIN
+ IF (SELECT array_agg(id ORDER BY id) FROM message_reactions) IS DISTINCT FROM ARRAY['before','protected'] THEN
+    RAISE EXCEPTION 'Forged or unlinked identity changed reactions';
+ END IF;
+END $$;
+ROLLBACK;

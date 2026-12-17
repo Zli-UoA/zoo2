@@ -58,7 +58,7 @@ commands! {
     pin_message("$1"),
     pin_sync("$1,$2"),
     read_sync("$1,$2,$3"),
-    unreact("$1,$2,$3,$4"),
+    unreact("$1,$2,$3,$4,$5"),
     remove_message("$1,$2"),
     fill_forwards("$1,$2"),
     advance_version("$1,$2"),
