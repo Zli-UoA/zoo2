@@ -7,6 +7,8 @@ import androidx.activity.compose.setContent
 import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.junit4.createEmptyComposeRule
 import androidx.compose.ui.test.onAllNodesWithText
+import androidx.compose.ui.test.onNodeWithContentDescription
+import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.onNodeWithText
 import org.junit.Rule
 import io.ktor.client.HttpClient
@@ -35,19 +37,7 @@ class ZapDialogCaptureTest {
                 headers = headersOf(HttpHeaders.ContentType, "application/json"),
             )
         })
-        val controller = Robolectric.buildActivity(ComponentActivity::class.java)
-        try {
-            controller.get().setTheme(android.R.style.Theme_Material_Light_NoActionBar)
-            val activity = controller.setup().get()
-            val config = zoo.Config("https://zoo.test", "/api/shapes", "me", false)
-            val platform = AndroidPlatform(activity, http, DeviceAuth(http), config.apiBaseUrl, "me",
-                {}, { emptyList() }, RecentPhotos(activity), {}, { true }, { _, _, _ -> })
-            platform.online(false)
-            val transport = object : Platform by platform {
-                override suspend fun headers() = emptyMap<String, String>()
-            }
-            val api = ZooApi(config, transport, http)
-            activity.setContent { ZapDialog(api, false, "ja") {} }
+        withCatalog(http) {
             ui.waitUntil(timeoutMillis = 10_000) {
                 ui.onAllNodesWithText("予定ボード").fetchSemanticsNodes().isNotEmpty()
             }
@@ -61,6 +51,66 @@ class ZapDialogCaptureTest {
                 file.outputStream().use { bitmap.compress(Bitmap.CompressFormat.PNG, 100, it) }
                 assertTrue(file.length() > 0)
             }
+        }
+    }
+
+    @Test fun retryAndConsentUpdateTheNextCatalogLaunch() {
+        val runs = java.util.concurrent.CopyOnWriteArrayList<String>()
+        val headers = headersOf(HttpHeaders.ContentType, "application/json")
+        val http = HttpClient(MockEngine { request ->
+            when (request.url.encodedPath) {
+                "/api/zap" -> respond(
+                    """{"items":[{"id":"board","name":"予定ボード","version":"old","consented":true}]}""",
+                    headers = headers,
+                )
+                "/api/zap/board" -> respond(
+                    """{"id":"board","name":"予定ボード","version":"new","consented":false}""",
+                    headers = headers,
+                )
+                "/api/zap/board/consent" -> respond("{}", headers = headers)
+                "/api/zap/board/run" -> {
+                    runs.add(request.body.toByteArray().decodeToString())
+                    // Keep the viewer closed so the test can exercise the catalog without a WebView.
+                    respond("{}", HttpStatusCode.Forbidden, headers)
+                }
+                else -> error("Unexpected request: ${request.url}")
+            }
+        })
+        withCatalog(http) {
+            fun waitFor(label: String) {
+                ui.waitUntil(timeoutMillis = 10_000) {
+                    ui.onAllNodesWithText(label).fetchSemanticsNodes().isNotEmpty()
+                }
+            }
+            waitFor("予定ボード")
+            ui.onNodeWithText("予定ボード").performClick()
+            waitFor("再試行")
+            ui.onNodeWithText("再試行").performClick()
+            waitFor("許可する")
+            ui.onNodeWithText("許可する").performClick()
+            waitFor("再試行")
+            ui.onNodeWithContentDescription("閉じる").performClick()
+            ui.onNodeWithText("予定ボード").performClick()
+            waitFor("再試行")
+            assertEquals(listOf("old", "new", "new"), runs.map { json.parseToJsonElement(it).objectOrEmpty().text("version") })
+        }
+    }
+
+    private fun withCatalog(http: HttpClient, test: () -> Unit) {
+        val controller = Robolectric.buildActivity(ComponentActivity::class.java)
+        try {
+            controller.get().setTheme(android.R.style.Theme_Material_Light_NoActionBar)
+            val activity = controller.setup().get()
+            val config = zoo.Config("https://zoo.test", "/api/shapes", "me", false)
+            val platform = AndroidPlatform(activity, http, DeviceAuth(http), config.apiBaseUrl, "me",
+                {}, { emptyList() }, RecentPhotos(activity), {}, { true }, { _, _, _ -> })
+            platform.online(false)
+            val transport = object : Platform by platform {
+                override suspend fun headers() = emptyMap<String, String>()
+            }
+            val api = ZooApi(config, transport, http)
+            activity.setContent { ZapDialog(api, false, "ja") {} }
+            test()
         } finally {
             controller.pause().stop().destroy()
             http.close()

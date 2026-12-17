@@ -13,6 +13,25 @@ import zoo.obj
 
 class ZapDialogTest {
     @Test
+    fun reopeningAfterRetryUsesTheNewlyConsentedVersion() {
+        val old = obj("id" to "app", "version" to "v1", "consented" to true)
+        val details = obj("id" to "app", "version" to "v2", "consented" to false)
+        val accepted = obj("id" to "app", "version" to "v2", "consented" to true)
+        val other = obj("id" to "other")
+        val page = ZapCatalogPage(listOf(other, old), "cursor")
+        val refreshed = page.updated(old, details)
+        assertEquals(listOf(other, details), refreshed.items)
+        val reopened = refreshed.updated(details, accepted)
+        assertEquals(listOf(other, accepted), reopened.items)
+        assertEquals("cursor", reopened.next)
+        assertEquals(reopened, reopened.updated(old, details))
+        assertEquals(reopened, reopened.updated(details, details))
+        assertEquals(reopened, reopened.updated(accepted, other))
+        val delayed = obj("items" to JsonArray(listOf(old)), "next" to "next")
+        assertEquals(reopened.items, ZapCatalogPage.from(delayed, reopened).items)
+    }
+
+    @Test
     fun emptyCatalogPageWithNextCursorKeepsPaginationAvailable() {
         val first = ZapCatalogPage.from(obj("items" to JsonArray(emptyList()), "next" to "cursor"))
         assertFalse(first.isEmpty)

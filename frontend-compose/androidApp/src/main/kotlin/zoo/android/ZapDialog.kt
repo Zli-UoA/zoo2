@@ -90,12 +90,19 @@ internal fun ZapDialog(
         try {
             val suffix = if (after.isEmpty()) "" else "?after=${after.encodeURLPathPart()}"
             val data = api.request("/api/zap$suffix") as JsonObject
+            currentCoroutineContext().ensureActive()
             catalog = ZapCatalogPage.from(data, previous = catalog.takeIf { after.isNotEmpty() })
         } catch (failure: CancellationException) {
             throw failure
         } catch (_: Exception) {
             catalogFailed = true
         }
+    }
+
+    fun updatePublished(previous: Row, current: Row) {
+        opened = current
+        allowed = current.flag("consented")
+        if (launch == null) catalog = catalog?.updated(previous, current)
     }
 
     fun perform(app: Row, consent: Boolean = false) {
@@ -112,7 +119,8 @@ internal fun ZapDialog(
                 if (consent) {
                     api.request("$base/consent", "POST", obj("version" to version))
                     currentCoroutineContext().ensureActive()
-                    allowed = true
+                    if (opened != app) return@launch
+                    updatePublished(app, JsonObject(app + ("consented" to JsonPrimitive(true))))
                 }
                 val result = if (preview == null) api.request("$base/run", "POST", obj("version" to version)) as JsonObject
                 else api.request("$base/versions/${preview.encodeURLPathPart()}/preview", "POST") as JsonObject
@@ -174,15 +182,17 @@ internal fun ZapDialog(
         failed = false
         try {
             val details = api.request("/api/zap/${row.text("id").encodeURLPathPart()}") as Row
-            if (opened?.text("id") != row.text("id")) return@LaunchedEffect
-            opened = details
-            allowed = details.flag("consented")
+            currentCoroutineContext().ensureActive()
+            if (pendingDetails !== row || opened != row) return@LaunchedEffect
+            require(details.text("id") == row.text("id"))
+            updatePublished(row, details)
             pendingDetails = null
             if (allowed) perform(details)
         } catch (failure: CancellationException) {
             throw failure
         } catch (_: Exception) {
-            if (opened?.text("id") == row.text("id")) failed = true
+            currentCoroutineContext().ensureActive()
+            if (pendingDetails === row && opened == row) failed = true
         }
     }
 
@@ -288,6 +298,12 @@ internal fun ZapDialog(
 
 internal data class ZapCatalogPage(val items: List<Row>, val next: String?) {
     val isEmpty: Boolean get() = items.isEmpty() && next == null
+
+    // Don't replace a newer version or consent state with a late response.
+    fun updated(previous: Row, current: Row): ZapCatalogPage {
+        if (previous.text("id") != current.text("id")) return this
+        return copy(items = items.map { if (it == previous) current else it })
+    }
 
     companion object {
         fun from(response: Row, previous: ZapCatalogPage? = null): ZapCatalogPage {
