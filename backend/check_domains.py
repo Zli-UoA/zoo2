@@ -78,6 +78,13 @@ def violations(owners):
     return counts
 
 
+def check_budget(actual, allowed):
+    extra = actual - allowed
+    stale = allowed - actual
+    if extra or stale:
+        sys.exit(f"new cross-domain writes: {dict(extra)}; unused legacy allowances: {dict(stale)}")
+
+
 def check():
     metadata = json.loads(subprocess.check_output(
         ["cargo", "metadata", "--locked", "--no-deps", "--format-version=1"]
@@ -109,8 +116,7 @@ def check():
         sys.exit(f"table ownership mismatch: {tables ^ owners.keys()}")
     actual = violations(owners)
     allowed = Counter(json.loads(Path("legacy-writes.json").read_text()))
-    if actual - allowed:
-        sys.exit(f"new cross-domain writes: {actual - allowed}")
+    check_budget(actual, allowed)
     print(f"{len(owners)} tables, {len(DOMAINS)} domains")
 
 

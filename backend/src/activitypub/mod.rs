@@ -79,6 +79,12 @@ pub async fn keys(state: &impl FederationStore, user: &str) -> Result<Value, App
     if let Some(key) = found.into_iter().next() {
         return Ok(key);
     }
+    let key = generate_key(&mut tx, user).await?;
+    tx.commit().await?;
+    Ok(key)
+}
+
+async fn generate_key(tx: &mut toasty::Transaction<'_>, user: &str) -> Result<Value, AppError> {
     let (private, public) = tokio::task::spawn_blocking(|| -> Result<_, AppError> {
         let rsa = openssl::rsa::Rsa::generate(2048).map_err(internal)?;
         let key = openssl::pkey::PKey::from_rsa(rsa).map_err(internal)?;
@@ -90,15 +96,13 @@ pub async fn keys(state: &impl FederationStore, user: &str) -> Result<Value, App
     })
     .await
     .map_err(internal)??;
-    toasty::sql::statement("INSERT INTO apub_keys(user_id,private_key,public_key) VALUES($1,$2,$3) ON CONFLICT DO NOTHING").bind(user).bind(private).bind(public).exec(&mut tx).await?;
-    let key = one(
-        &mut tx,
+    toasty::sql::statement("INSERT INTO apub_keys(user_id,private_key,public_key) VALUES($1,$2,$3) ON CONFLICT DO NOTHING").bind(user).bind(private).bind(public).exec(&mut *tx).await?;
+    one(
+        tx,
         "SELECT row_to_json(k)::text FROM apub_keys k WHERE user_id=$1",
         &[user],
     )
-    .await?;
-    tx.commit().await?;
-    Ok(key)
+    .await
 }
 pub fn note_value(post: &Value) -> Result<Value, AppError> {
     let id = string(post, "id")?;
@@ -392,23 +396,44 @@ impl FederationStore for toasty::Db {
     }
 }
 pub async fn worker(state: impl FederationStore) {
+    let (_stop, rx) = tokio::sync::watch::channel(false);
+    worker_until(state, rx).await;
+}
+
+pub async fn worker_until(state: impl FederationStore, stop: tokio::sync::watch::Receiver<bool>) {
     if base_url().is_err() {
         return;
     }
-    let blurhash_workers =
-        futures_util::future::join_all((0..4).map(|_| emoji::blurhash_worker(&state)));
-    tokio::join!(delivery_worker(&state), blurhash_workers);
+    // All five loops share one task. A panic ends the task observed by /healthz.
+    let blurhash_workers = futures_util::future::join_all((0..4).map(|_| {
+        run_queue("blurhash", stop.clone(), || {
+            emoji::complete_next_media_blurhash(&state)
+        })
+    }));
+    let delivery = run_queue("delivery", stop.clone(), || {
+        deliver_unless_stopping(&state, Some(&stop))
+    });
+    tokio::join!(delivery, blurhash_workers);
 }
 
-async fn delivery_worker(state: &impl FederationStore) {
-    loop {
-        match deliver_next(state).await {
-            Ok(true) => {}
-            Ok(false) => tokio::time::sleep(Duration::from_secs(2)).await,
-            Err(e) => {
-                tracing::warn!(error=%e,"ActivityPub delivery worker failed");
-                tokio::time::sleep(Duration::from_secs(5)).await;
+async fn run_queue<F: Future<Output = Result<bool, AppError>>>(
+    queue: &str,
+    mut stop: tokio::sync::watch::Receiver<bool>,
+    mut step: impl FnMut() -> F,
+) {
+    while !*stop.borrow() {
+        // Never race a leased operation against shutdown. Its result must be recorded.
+        let delay = match step().await {
+            Ok(true) => continue,
+            Ok(false) => 2,
+            Err(error) => {
+                tracing::warn!(%error, queue, "ActivityPub worker failed");
+                5
             }
+        };
+        tokio::select! {
+            _ = tokio::time::sleep(Duration::from_secs(delay)) => {},
+            _ = stop.changed() => break,
         }
     }
 }
@@ -421,10 +446,20 @@ pub async fn queue_next_actor_update(state: &impl FederationStore) -> Result<boo
 }
 
 pub async fn deliver_next(state: &impl FederationStore) -> Result<bool, AppError> {
+    deliver_unless_stopping(state, None).await
+}
+
+async fn deliver_unless_stopping(
+    state: &impl FederationStore,
+    stop: Option<&tokio::sync::watch::Receiver<bool>>,
+) -> Result<bool, AppError> {
     if base_url().is_err() {
         return Ok(false);
     }
     queue_next_actor_update(state).await?;
+    if stop.is_some_and(|rx| *rx.borrow()) {
+        return Ok(false);
+    }
     let Some(delivery) = claim_delivery(state).await? else {
         return Ok(false);
     };

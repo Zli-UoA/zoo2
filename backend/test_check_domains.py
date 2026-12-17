@@ -1,4 +1,5 @@
 """Regression cases for the ownership checks run by cargo test --lib."""
+from collections import Counter
 from pathlib import Path
 import os
 import tempfile
@@ -8,6 +9,14 @@ import check_domains
 
 
 class OwnershipTests(unittest.TestCase):
+    def test_legacy_counts_must_match_in_both_directions(self):
+        key = "src/slack/reformat.rs update messages"
+        allowed = Counter({key: 2})
+        check_domains.check_budget(Counter({key: 2}), allowed)
+        for count in (0, 1, 3):
+            with self.subTest(count=count), self.assertRaisesRegex(SystemExit, key):
+                check_domains.check_budget(Counter({key: count}), allowed)
+
     def test_repository(self):
         check_domains.check()
 

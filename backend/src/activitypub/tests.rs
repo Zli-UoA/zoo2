@@ -76,20 +76,28 @@ async fn durable_signed_delivery_retries_and_preserves_order() -> anyhow::Result
         .bind(string(&first, "id")?)
         .exec(&mut db)
         .await?;
-    let retry = claim_delivery(&state).await?.unwrap();
-    assert_eq!(retry["id"], first["id"]);
-    assert_eq!(retry["attempts"], 2);
-    let response = transport::request_with_client(
-        &state,
-        Some(&user),
-        reqwest::Method::POST,
-        &url,
-        Some(&payload),
-        &client,
-    )
+    let (stop, rx) = tokio::sync::watch::channel(false);
+    run_queue("delivery", rx, || async {
+        let retry = claim_delivery(&state).await?.unwrap();
+        assert_eq!(retry["id"], first["id"]);
+        assert_eq!(retry["attempts"], 2);
+        // A stop after claim must allow the request and ACK, but no next claim.
+        stop.send_replace(true);
+        tokio::task::yield_now().await;
+        let response = transport::request_with_client(
+            &state,
+            Some(&user),
+            reqwest::Method::POST,
+            &url,
+            Some(&payload),
+            &client,
+        )
+        .await;
+        assert_eq!(response.as_ref().unwrap().status(), 202);
+        complete_delivery(&state, &retry, response).await?;
+        Ok(true)
+    })
     .await;
-    assert_eq!(response.as_ref().unwrap().status(), 202);
-    complete_delivery(&state, &retry, response).await?;
     let next = claim_delivery(&state).await?.unwrap();
     assert_ne!(next["id"], first["id"]);
     let mut tx = db.transaction().await?;
@@ -713,6 +721,10 @@ async fn channel_delivery_prepares_media_as_federation_role() -> anyhow::Result<
             .await?;
     }
     for sql in [
+        "INSERT INTO apub_actors(id,inbox,followers_url,user_name,display_name,key_id,public_key) VALUES('fed-actor','inbox','followers','name','display','key','dummy')",
+        "INSERT INTO apub_remote_posts(id,actor_id,content,visibility,published,updated_at,media) VALUES('fed-post','fed-actor','text','public',now(),'2026-01-01T00:00:00Z','[]')",
+        "INSERT INTO apub_media_blurhash_queue(post_id) VALUES('fed-post')",
+        "INSERT INTO apub_emoji_images(id,url,last_seen_at) VALUES('fed-old','https://example.org/old.png',now()-interval '31 days')",
         "INSERT INTO users(id,user_name,display_name) VALUES('fed-test','fed-test','Test')",
         "INSERT INTO channels(id,channel_name,created_user_id,is_private,is_nsfw) VALUES('fed-test','fed-test','fed-test',false,true)",
         "INSERT INTO home_posts(id,user_id,content,channel_id,visibility,apub) VALUES('plain','fed-test','test','fed-test','public',true),('image','fed-test','test','fed-test','public',true)",
@@ -723,6 +735,44 @@ async fn channel_delivery_prepares_media_as_federation_role() -> anyhow::Result<
     toasty::sql::statement(format!("SET LOCAL ROLE {role}"))
         .exec(&mut tx)
         .await?;
+    let key = generate_key(&mut tx, "fed-test").await?;
+    assert!(string(&key, "public_key")?.contains("BEGIN PUBLIC KEY"));
+    let image_id = "a".repeat(64);
+    emoji::remember(
+        &mut tx,
+        &[json!({"image_id":image_id,"url":"https://example.org/new.png"})],
+    )
+    .await?;
+    let images = query(
+        &mut tx,
+        "SELECT json_build_object('id',id)::text FROM apub_emoji_images WHERE id IN ('fed-old',$1)",
+        &[&image_id],
+    )
+    .await?;
+    assert_eq!(images, vec![json!({"id":image_id})]);
+
+    let claimed = query(&mut tx, "UPDATE apub_media_blurhash_queue SET available_at=now()+interval '30 seconds',lease_id='lease',image_retry_counts='{}' WHERE post_id='fed-post' RETURNING json_build_object('lease',lease_id)::text", &[]).await?;
+    assert_eq!(claimed, vec![json!({"lease":"lease"})]);
+    let enriched = json!([{"blurhash":"LEHV6nWB2yk8pyo0adR*.7kCMdnj"}]);
+    emoji::store_blurhashes(
+        &mut tx,
+        "fed-post",
+        "fed-actor",
+        "2026-01-01T00:00:00Z".parse()?,
+        "[]",
+        &enriched.to_string(),
+    )
+    .await?;
+    let saved = one(
+        &mut tx,
+        "SELECT json_build_object('media',media)::text FROM apub_remote_posts WHERE id='fed-post'",
+        &[],
+    )
+    .await?;
+    assert_eq!(saved["media"], enriched);
+    let deleted = query(&mut tx, "DELETE FROM apub_media_blurhash_queue WHERE post_id='fed-post' AND lease_id='lease' RETURNING '{}'::text", &[]).await?;
+    assert_eq!(deleted.len(), 1);
+
     for kind in ["Create", "Update", "Delete"] {
         for (id, media, expected) in [
             ("plain", json!([]), None),
