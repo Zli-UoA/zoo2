@@ -125,8 +125,8 @@ function UserZap({ appId, previewVersion, page, openApp, closeApp }: Props) {
           leading={
             <Button
               variant="ghost"
-              size="icon-lg"
-              className="size-11 md:hidden"
+              size="icon-touch"
+              className="md:hidden"
               aria-label={t("channels.back")}
               onClick={showSidebar}
             >

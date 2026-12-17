@@ -137,6 +137,7 @@ export function ZapVersions({
         className="space-y-3"
         onSubmit={(event) => {
           event.preventDefault();
+          if (busy || readOnly) return;
           void perform(async () => {
             await client.request(base, {
               method: "POST",
@@ -151,6 +152,7 @@ export function ZapVersions({
         <label className="block space-y-1">
           <span>{t("zap.label")}</span>
           <Input
+            disabled={busy || readOnly}
             value={label}
             onChange={(event) => setLabel(event.target.value)}
             required
@@ -160,6 +162,7 @@ export function ZapVersions({
         <label className="block space-y-1">
           <span>{t("zap.definition")}</span>
           <Textarea
+            disabled={busy || readOnly}
             value={source}
             onChange={(event) => setSource(event.target.value)}
             required

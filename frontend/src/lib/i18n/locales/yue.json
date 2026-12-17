@@ -2741,7 +2741,7 @@
   "zap": {
     "launchQrUnavailable": "無法為呢條啟動連結產生 QR Code。",
     "webViewUpdate": "請將 Android System WebView 更新到 152 或以上先可以用 ZAP。",
-    "origins": "通訊來源",
+    "origins": "通訊目的地",
     "none": "冇",
     "bytes": "套件大小",
     "openMobile": "喺 Android / iOS 應用程式開啟",

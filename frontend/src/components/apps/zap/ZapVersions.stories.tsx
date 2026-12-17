@@ -110,14 +110,20 @@ export const RegistrationFailure: Story = {
   },
   play: playForImplementation(async () => {
     const button = screen.getByRole("button", { name: "版を登録" });
-    await userEvent.type(screen.getByRole("textbox", { name: "ラベル" }), "3.0.0");
+    const label = screen.getByRole("textbox", { name: "ラベル" });
+    await userEvent.type(label, "3.0.0");
     const input = screen.getByRole("textbox", { name: "パッケージ（JSON）" });
     await userEvent.click(input);
     await userEvent.paste("{}");
     await userEvent.click(button);
     await expect(button).toBeDisabled();
+    await expect(input).toBeDisabled();
+    await expect(label).toBeDisabled();
     await expect(await screen.findByRole("alert")).toBeVisible();
     await expect(button).toBeEnabled();
+    await expect(input).toBeEnabled();
+    await expect(label).toBeEnabled();
+    await expect(label).toHaveValue("3.0.0");
     await expect(input).toHaveValue("{}");
   }),
 };
