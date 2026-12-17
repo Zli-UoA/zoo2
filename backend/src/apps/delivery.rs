@@ -161,8 +161,37 @@ pub async fn can_send(
     event: &Value,
     target: DeliveryTarget<'_>,
 ) -> Result<bool, AppError> {
+    can_send_before(
+        db,
+        event,
+        target,
+        tokio::time::Instant::now() + Duration::from_secs(3),
+    )
+    .await
+}
+
+async fn can_send_before(
+    db: &toasty::Db,
+    event: &Value,
+    target: DeliveryTarget<'_>,
+    deadline: tokio::time::Instant,
+) -> Result<bool, AppError> {
     let mut db = db.clone();
     let mut tx = db.transaction().await?;
+    // Future の破棄だけでは PostgreSQL のロック待ちは止まらない。
+    // プール待ちを差し引いた残り時間を、再認可の文にも設定する（0 は無制限）。
+    let millis = deadline
+        .saturating_duration_since(tokio::time::Instant::now())
+        .as_millis();
+    if millis == 0 {
+        return Ok(false);
+    }
+    one(
+        &mut tx,
+        "SELECT to_json(set_config('statement_timeout',$1,true))::text",
+        &[&format!("{millis}ms")],
+    )
+    .await?;
     let mut params = vec![
         event["delivery_id"].as_str().unwrap(),
         event["ack_token"].as_str().unwrap(),
@@ -332,6 +361,21 @@ async fn terminal_socket(
     installation: &str,
     claimed: Option<Value>,
 ) {
+    let deadline = tokio::time::Instant::now() + Duration::from_secs(5);
+    let _ = tokio::time::timeout_at(
+        deadline,
+        send_terminal_events(s, ws, installation, claimed, deadline),
+    )
+    .await;
+}
+
+async fn send_terminal_events(
+    s: &AppState,
+    ws: &mut WebSocket,
+    installation: &str,
+    claimed: Option<Value>,
+    deadline: tokio::time::Instant,
+) {
     let mut pending = claimed.filter(|e| {
         matches!(
             e["event"]["type"].as_str(),
@@ -347,7 +391,6 @@ async fn terminal_socket(
     if !disabled {
         return;
     }
-    let deadline = tokio::time::Instant::now() + Duration::from_secs(5);
     for _ in 0..64 {
         if tokio::time::Instant::now() >= deadline {
             break;
@@ -357,11 +400,14 @@ async fn terminal_socket(
             None => claim_filtered(&s.db, installation, true, 3, None).await,
         };
         if let Ok(Some(event)) = next {
-            if !can_send(&s.db, &event, DeliveryTarget::Terminal)
+            if !can_send_before(&s.db, &event, DeliveryTarget::Terminal, deadline)
                 .await
                 .unwrap_or(false)
             {
                 continue;
+            }
+            if tokio::time::Instant::now() >= deadline {
+                return;
             }
             if ws
                 .send(Message::Text(event.to_string().into()))
@@ -530,7 +576,7 @@ async fn deliver(
         .map_err(timeout)??;
     authorize_and_send(
         deadline,
-        can_send(db, event, DeliveryTarget::Http(url, signing)),
+        can_send_before(db, event, DeliveryTarget::Http(url, signing), deadline),
         signed_post(client, url, signing, event),
     )
     .await
@@ -728,7 +774,7 @@ pub async fn prune_delivery_queue(
  ) d
 ), expired AS (
  UPDATE app_deliveries d SET available_at='infinity',expires_at=LEAST(d.expires_at,now()),
- lease_token=CASE WHEN d.expires_at<=now() THEN d.lease_token END,
+ -- 送信済みの同じ試行の ACK は、投稿の回収後も受理する。
  lease_until=CASE WHEN d.expires_at<=now() THEN d.lease_until END,
  last_error=CASE WHEN d.expires_at<=now() THEN d.last_error ELSE 'Message no longer available' END
  FROM stale WHERE d.id=stale.id

@@ -1,4 +1,4 @@
-h1:lJo/xPOceDHxpNO1sE5CG4F7h2QIG2KpyXtSL+7nMvs=
+h1:c5tpYyG1F0axMlkAHQfhRREou7nMRtC9mUFuPhyfbBg=
 20261008000000_initial.sql h1:v3rZATh+MriHOzHYMS+oLMrabKMd7J8aLKuEYdsKNfc=
 20261015110156_snake_case_and_replica_identity.sql h1:gWKFhGTel2djLDzitJiG+ufrbKEjusudna0EhabxkZU=
 20261016171538_create_user_identities.sql h1:h8btCK61sRc0EaVuiKnON59nR594VVKdLtl8nes3KKc=
@@ -172,5 +172,5 @@ h1:lJo/xPOceDHxpNO1sE5CG4F7h2QIG2KpyXtSL+7nMvs=
 20261217093000_notify_calls.sql h1:6AF1JAFI7gipOFgn05oGOcQTmCDPFY34K0syYSgsSns=
 20261218000001_app_message_delivery_grant.sql h1:BO8ViuETboKkNCh3TYR29yS5Ri62oMI3EboPT1xkNsQ=
 20261218000002_app_message_delivery.sql h1:ZhDTFUJdYQXwce2oZWv0cqF1sAJDblcs388giHNqrA8=
-20261218000003_app_delivery_cursor.sql h1:swKTE0ltjAAKuT8dLlv1C6pqx46OmTaxVOg2MEfyJ/Q=
-20261218000004_app_delivery_claim_order.sql h1:TRBYM9EiskgDMLrG3bQZb4cE4T46c4piuI0VHutf33I=
+20261218000003_app_delivery_cursor.sql h1:EMoFDpzz+5pUjrZzuWkvv+HPaF5UUhlrZ75sNd+x280=
+20261218000004_app_delivery_claim_order.sql h1:axwMPOWuRYk+g1QiLkck+ETBY0Ln2Epg6Lh8lBA7MRs=

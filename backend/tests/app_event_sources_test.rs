@@ -280,9 +280,16 @@ async fn fixture() -> anyhow::Result<Fixture> {
 }
 
 async fn fixture_with_events(events: Value) -> anyhow::Result<Fixture> {
+    fixture_with_pool(events, backend::db::configured_max_pool_size()).await
+}
+
+async fn fixture_with_pool(events: Value, pool: usize) -> anyhow::Result<Fixture> {
     let mut config = Config::from_env();
     config.dev_auth_enabled = true;
-    let state = AppState::new(init_db(&config.database_url).await?, config);
+    let state = AppState::new(
+        backend::db::init_db_with_pool(&config.database_url, pool).await?,
+        config,
+    );
     let app = create_router(state.clone());
     let owner = Uuid::new_v4().to_string();
     let other = Uuid::new_v4().to_string();
@@ -1251,11 +1258,11 @@ async fn websocket_control_frames_and_scoped_presence_commands() -> anyhow::Resu
     use futures_util::{SinkExt, StreamExt};
     use tokio_tungstenite::tungstenite::Message;
     // Avoid unrelated events from other parallel fixtures occupying the socket.
-    let f = fixture_with_events(json!([
-        "app.uninstalled",
-        "tokens.revoked",
-        "app.rate_limited"
-    ]))
+    // ロック保持、claim の待機、無効化の要求が同時に接続を使う。
+    let f = fixture_with_pool(
+        json!(["app.uninstalled", "tokens.revoked", "app.rate_limited"]),
+        backend::db::configured_max_pool_size().max(3),
+    )
     .await?;
     let ticket = ok(
         &f.app,
@@ -3484,6 +3491,18 @@ async fn delivery_role_checks(f: &Fixture, login: &str) -> anyhow::Result<()> {
     let event = apps::delivery::claim(&db, &f.installation)
         .await?
         .expect("a fresh delivery is claimable");
+    // ループバック宛ては DNS 検査で止まるので、再認可も配送ロールで直接実行する。
+    let mut role_db = db.clone();
+    let mut tx = role_db.transaction().await?;
+    let key = apps::one(
+        &mut tx,
+        "SELECT to_json(signing_secret)::text FROM app_installations WHERE id=$1",
+        &[&f.installation],
+    )
+    .await?;
+    tx.commit().await?;
+    let target = DeliveryTarget::Http("https://127.0.0.1:1/events", key.as_str().unwrap());
+    assert!(apps::delivery::can_send(&db, &event, target).await?);
     assert!(
         apps::delivery::ack(
             &db,
@@ -3664,6 +3683,24 @@ async fn deleted_message_delivery_is_suppressed_after_rejoin() -> anyhow::Result
     assert_eq!(expired, 2);
     tx.commit().await?;
     assert!(apps::delivery::claim(&db, &f.installation).await?.is_none());
+    // 回収は再取得だけを止める。送出済みの試行への 2xx / ACK は一度だけ受理する。
+    let delivery = first["delivery_id"].as_str().unwrap();
+    let lease = first["ack_token"].as_str().unwrap();
+    assert!(
+        apps::delivery::ack(&db, &f.installation, delivery, "wrong")
+            .await?
+            .is_none()
+    );
+    assert!(
+        apps::delivery::ack(&db, &f.installation, delivery, lease)
+            .await?
+            .is_some()
+    );
+    assert!(
+        apps::delivery::ack(&db, &f.installation, delivery, lease)
+            .await?
+            .is_none()
+    );
     Ok(())
 }
 
