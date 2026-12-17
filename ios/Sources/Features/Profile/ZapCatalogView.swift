@@ -97,6 +97,21 @@ struct ZapCatalogView: View {
     @State private var busy = false
     @State private var failed = false
 
+    #if DEBUG
+    static func capture(api: APIClient, workspace: WorkspaceStore) -> Self {
+        var view = Self(api: api, user: workspace.user, workspace: workspace)
+        // 初回の task が通信を始める前に、取得済みの一覧を渡す。
+        view._apps = State(initialValue: [
+            ZapApp(id: UUID(uuidString: "00000000-0000-4000-8000-000000000001")!,
+                   name: "予定ボード", description: "みんなの予定を確認します",
+                   version: UUID(uuidString: "00000000-0000-4000-8000-000000000002")!,
+                   consented: false, scopes: [], origins: []),
+        ])
+        view._loaded = State(initialValue: true)
+        return view
+    }
+    #endif
+
     private struct Page: Decodable, Sendable {
         let items: [ZapApp]
         let next: String?

@@ -42,6 +42,12 @@ struct WorkspaceView: View {
                   let link = ZapLink(url, server: server) else { return }
             zapLink = link
         }
+        #if DEBUG
+        .fullScreenCover(isPresented: $workspace.captureZapCatalog) {
+            ZapCatalogView.capture(api: session.captureAPI, workspace: workspace)
+                .allowsHitTesting(false)
+        }
+        #endif
         .fullScreenCover(item: $zapLink) { link in
             if let client = workspace.client as? NativeChatClient {
                 ZapCatalogView(api: client.api, user: workspace.user, link: link, workspace: workspace)
