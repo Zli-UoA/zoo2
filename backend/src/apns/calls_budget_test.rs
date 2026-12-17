@@ -137,6 +137,7 @@ async fn run_budget(url: &str, schema: &str) -> anyhow::Result<()> {
             CREATE TABLE call_invites(id uuid PRIMARY KEY,channel_id text,inviter_id text,invitee_id text,status text,expires_at timestamptz);
             CREATE TABLE channel_user(user_id text,channel_id text,PRIMARY KEY(user_id,channel_id));
             CREATE TABLE user_event_settings(user_id text PRIMARY KEY,dnd_until timestamptz);
+            CREATE TABLE user_channel_notification_settings(user_id text,channel_id text,notification_level text,PRIMARY KEY(user_id,channel_id));
             CREATE TABLE call_rooms(channel_id text PRIMARY KEY,mode text NOT NULL DEFAULT 'mesh',epoch bigint NOT NULL DEFAULT 0,track_version bigint NOT NULL DEFAULT 0);
             INSERT INTO users(id,user_name,display_name,is_deactivated,is_guest) SELECT 'u'||n,'利用者','発信者',false,false FROM generate_series(1,{total}) n;
             INSERT INTO user_identities(id,user_id,iss,sub) SELECT 'i'||n,'u'||n,'https://incoming.example.invalid','u'||n FROM generate_series(1,{total}) n;
@@ -147,6 +148,7 @@ async fn run_budget(url: &str, schema: &str) -> anyhow::Result<()> {
             -- 招待 3（c3、非公開の DM）の受信者 u2 も会員にする。会員でないと、部屋のモードに関係なく 0 件になる。
             INSERT INTO channel_user VALUES ('u2','c3');
             INSERT INTO user_event_settings SELECT 'u'||n,NULL FROM generate_series(1,{total}) n;
+            INSERT INTO user_channel_notification_settings SELECT 'u'||n,'c'||n,'mentions' FROM generate_series(1,{total}) n;
             -- 招待 1 の部屋（c1）は mesh、ほかは SFU（偏った分布）。
             INSERT INTO call_rooms(channel_id,mode) SELECT 'c'||n,CASE WHEN n=1 THEN 'mesh' ELSE 'sfu' END FROM generate_series(1,{total}) n;
             ANALYZE;" )).await?;
@@ -154,7 +156,7 @@ async fn run_budget(url: &str, schema: &str) -> anyhow::Result<()> {
         samples.extend(measure(url.to_owned(), schema.to_owned(), 8).await?);
         let api = api::measure(url, schema).await?;
         results.push(json!({"件数":total,"測定":samples,"API":api}));
-        client.batch_execute("DROP TABLE call_rooms,user_event_settings,channel_user,call_invites,apns_subscriptions,channels,user_identities,users").await?;
+        client.batch_execute("DROP TABLE call_rooms,user_channel_notification_settings,user_event_settings,channel_user,call_invites,apns_subscriptions,channels,user_identities,users").await?;
     }
     for (small, large) in results[0]["測定"]
         .as_array()

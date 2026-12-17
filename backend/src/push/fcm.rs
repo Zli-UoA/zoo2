@@ -12,6 +12,11 @@ use tokio::sync::Mutex;
 
 const TOKEN_URL: &str = "https://oauth2.googleapis.com/token";
 
+#[cfg(test)]
+tokio::task_local! {
+    pub(super) static MOCK_AUTH: (String, String);
+}
+
 pub struct FcmConfig {
     pub project_id: String,
     email: String,
@@ -27,7 +32,23 @@ struct ServiceAccount {
 }
 
 impl FcmConfig {
+    pub(super) fn validate_project(project: &str) -> anyhow::Result<()> {
+        anyhow::ensure!(
+            !project.is_empty()
+                && project.len() <= 100
+                && project
+                    .bytes()
+                    .all(|c| c.is_ascii_alphanumeric() || c == b'-'),
+            "Invalid FCM_PROJECT_ID"
+        );
+        Ok(())
+    }
+
     pub fn from_env() -> anyhow::Result<Option<Self>> {
+        #[cfg(test)]
+        if let Ok(config) = MOCK_AUTH.try_with(|(raw, _)| Self::parse(raw)) {
+            return config;
+        }
         Self::parse(&std::env::var("FCM_SERVICE_ACCOUNT_JSON").unwrap_or_default())
     }
 
@@ -37,15 +58,10 @@ impl FcmConfig {
         }
         let account: ServiceAccount = serde_json::from_str(raw)
             .map_err(|_| anyhow::anyhow!("Invalid FCM_SERVICE_ACCOUNT_JSON"))?;
+        Self::validate_project(&account.project_id)?;
         anyhow::ensure!(
-            !account.project_id.is_empty()
-                && account.project_id.len() <= 100
-                && account
-                    .project_id
-                    .bytes()
-                    .all(|c| c.is_ascii_alphanumeric() || c == b'-')
-                && account.client_email.ends_with(".iam.gserviceaccount.com"),
-            "Invalid FCM service account project or email"
+            account.client_email.ends_with(".iam.gserviceaccount.com"),
+            "Invalid FCM service account email"
         );
         let key = EncodingKey::from_rsa_pem(account.private_key.as_bytes())
             .map_err(|_| anyhow::anyhow!("Invalid FCM service account private key"))?;
@@ -59,7 +75,7 @@ impl FcmConfig {
         }))
     }
 
-    async fn access_token(&self, client: &reqwest::Client) -> anyhow::Result<String> {
+    pub(super) async fn access_token(&self, client: &reqwest::Client) -> anyhow::Result<String> {
         struct CachedToken {
             key: Vec<u8>,
             token: String,
@@ -94,8 +110,13 @@ impl FcmConfig {
             &self.key,
         )
         .map_err(|_| anyhow::anyhow!("FCM OAuth assertion failed"))?;
+        let token_url = TOKEN_URL;
+        #[cfg(test)]
+        let token_url = MOCK_AUTH
+            .try_with(|(_, url)| url.clone())
+            .unwrap_or_else(|_| token_url.to_owned());
         let response = client
-            .post(TOKEN_URL)
+            .post(token_url)
             .form(&[
                 ("grant_type", "urn:ietf:params:oauth:grant-type:jwt-bearer"),
                 ("assertion", assertion.as_str()),
@@ -127,26 +148,45 @@ impl FcmConfig {
     pub(super) async fn send(
         &self,
         client: &reqwest::Client,
-        endpoint: &str,
-        user: &str,
-        payload: &NotificationPayload,
-        ttl: u32,
+        mut body: Value,
+        deadline: (u32, Option<u64>),
+        access: &str,
     ) -> anyhow::Result<bool> {
-        let (token, binding) = registration(endpoint)
-            .ok_or_else(|| anyhow::anyhow!("Invalid Android registration"))?;
-        let body = fitting_message(token, binding, user, payload, ttl)?;
-        let access = self.access_token(client).await?;
-        post_message(
-            client,
-            &format!(
-                "https://fcm.googleapis.com/v1/projects/{}/messages:send",
-                self.project_id
-            ),
-            &access,
-            &body,
-        )
-        .await
+        set_deadline(&mut body, deadline);
+
+        let url = format!(
+            "https://fcm.googleapis.com/v1/projects/{}/messages:send",
+            self.project_id
+        );
+        #[cfg(test)]
+        let url = MOCK_AUTH
+            .try_with(|(_, base)| format!("{base}/send"))
+            .unwrap_or(url);
+        post_message(client, &url, access, &body).await
     }
+}
+
+fn set_deadline(body: &mut Value, (ttl, expires): (u32, Option<u64>)) {
+    body["message"]["android"]["ttl"] = json!(format!("{ttl}s"));
+    if let Some(expires) = expires {
+        body["message"]["data"]["expiresAt"] = json!(expires.to_string());
+    }
+}
+
+pub(super) fn prepare_message(
+    endpoint: &str,
+    user: &str,
+    payload: &NotificationPayload,
+) -> anyhow::Result<Value> {
+    let (token, binding) =
+        registration(endpoint).ok_or_else(|| anyhow::anyhow!("Invalid Android registration"))?;
+    // Size the payload before acquiring the send fence. The final query supplies the deadline.
+    let ttl = match payload.notification_type.as_str() {
+        "call_invite" => super::CALL_INVITE_TTL_SECONDS,
+        "call_invite_end" => 60,
+        _ => 300,
+    };
+    fitting_message(token, binding, user, payload, ttl)
 }
 
 /// FCM の data の上限（バイト）。
@@ -445,7 +485,9 @@ mod tests {
             invite_id: Some("invite".into()),
             android_preview: None,
         };
-        let body = message("token", "binding", "user", &payload, 17);
+        let mut body = message("token", "binding", "user", &payload, 30);
+        set_deadline(&mut body, (17, Some(1950000017)));
+        assert_eq!(body["message"]["data"]["expiresAt"], "1950000017");
         assert_eq!(body["message"]["android"]["ttl"], "17s");
         assert_eq!(body["message"]["data"]["inviteId"], "invite");
         assert!(
@@ -480,8 +522,9 @@ mod tests {
             matchers::{body_json, header, method, path},
         };
         let server = MockServer::start().await;
-        let body =
-            json!({"message":{"token":"test-device-token","data":{"binding":"test-binding"}}});
+        let mut body = json!({"message":{"token":"test-device-token","data":{"binding":"test-binding"},"android":{"ttl":"300s"}}});
+        set_deadline(&mut body, (13, None));
+        assert_eq!(body["message"]["android"]["ttl"], "13s");
         let client = super::super::push_client().unwrap();
         for (status, response, expected) in [
             (200, json!({"name":"projects/test/messages/1"}), Some(false)),

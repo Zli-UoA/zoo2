@@ -63,24 +63,29 @@ pub(crate) fn dispatch_call_invites(
     invites: Vec<CallInvitePush>,
     sfu_enabled: bool,
 ) {
-    tokio::spawn(async move {
-        let result: anyhow::Result<()> = async {
-            let configs = delivery_configs()?;
-            if configs.is_empty() {
-                return Ok(());
-            }
-            let client = client()?;
-            deliver_calls(db, invites, |db, sub, invite| {
-                deliver_device(&client, &configs, db, sub, invite, sfu_enabled)
-            })
-            .await;
-            Ok(())
+    tokio::spawn(deliver_invites(db, invites, sfu_enabled));
+}
+pub(crate) async fn deliver_invites(
+    db: toasty::Db,
+    invites: Vec<CallInvitePush>,
+    sfu_enabled: bool,
+) {
+    let result: anyhow::Result<()> = async {
+        let configs = delivery_configs()?;
+        if configs.is_empty() {
+            return Ok(());
         }
+        let client = client()?;
+        deliver_calls(db, invites, |db, sub, invite| {
+            deliver_device(&client, &configs, db, sub, invite, sfu_enabled)
+        })
         .await;
-        if result.is_err() {
-            tracing::warn!("VoIP通知の設定を読み取れませんでした");
-        }
-    });
+        Ok(())
+    }
+    .await;
+    if result.is_err() {
+        tracing::warn!("VoIP通知の設定を読み取れませんでした");
+    }
 }
 
 async fn deliver_calls<F, Fut>(db: toasty::Db, invites: Vec<CallInvitePush>, send: F)
@@ -153,7 +158,7 @@ async fn deliver_device(
     }
 }
 
-fn call_request(
+pub(super) fn call_request(
     client: &reqwest::Client,
     environment: &str,
     token: &str,
