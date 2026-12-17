@@ -730,13 +730,16 @@ impl FilePolicy {
     /// 添付として取得するファイルか。取り込めないファイル (外部サービスの共有など)、トークンがなくて保留する
     /// ファイル、サイズ・形式・URL で取得をスキップするファイルは偽
     pub(super) fn will_fetch(&self, file: &super::export::SlackFile) -> bool {
+        self.token && self.can_download(file)
+    }
+
+    fn can_download(&self, file: &SlackFile) -> bool {
         let mimetype = file
             .mimetype
             .as_deref()
             .filter(|m| !m.is_empty())
             .unwrap_or("application/octet-stream");
         file.is_importable()
-            && self.token
             && allowed_file_url(
                 file.url_private_download.as_deref().unwrap_or_default(),
                 &self.base_url,
@@ -2551,7 +2554,7 @@ pub(super) async fn resolve_forwarded_ids(
     Ok(resolved)
 }
 
-fn merge_message_parts(first: &mut SlackMessage, next: &SlackMessage) {
+fn merge_message_parts(first: &mut SlackMessage, next: &SlackMessage, policy: &FilePolicy) {
     if first.thread_ts.is_none() {
         first.thread_ts.clone_from(&next.thread_ts);
     }
@@ -2575,9 +2578,20 @@ fn merge_message_parts(first: &mut SlackMessage, next: &SlackMessage) {
             first.reactions.push(added);
         }
     }
+    first.merge_forwards(next);
     for file in &next.files {
-        if !first.files.iter().any(|f| f.id == file.id) {
+        let Some(current) = first.files.iter_mut().find(|f| f.id == file.id) else {
             first.files.push(file.clone());
+            continue;
+        };
+        if !policy.can_download(current) && policy.can_download(file) {
+            let mut complete = file.clone();
+            if complete.display_name().is_none() {
+                complete.name = current.display_name().map(str::to_owned);
+            }
+            complete.size = complete.size.or(current.size);
+            complete.mimetype = complete.mimetype.or_else(|| current.mimetype.clone());
+            *current = complete;
         }
     }
 }
@@ -2593,7 +2607,15 @@ fn duplicate_revision_keeps_late_thread_and_files() {
     )
     .unwrap();
     for _ in 0..2 {
-        merge_message_parts(&mut first, &next);
+        merge_message_parts(
+            &mut first,
+            &next,
+            &FilePolicy {
+                token: false,
+                max_size: 100,
+                base_url: "https://files.slack.com".into(),
+            },
+        );
     }
     assert_eq!(first.thread_ts.as_deref(), Some("1"));
     assert_eq!(first.replies.len(), 1);
@@ -2659,7 +2681,7 @@ pub(super) async fn apply_batch(
             ts: &m.ts,
             revision: m.edited.as_ref().map_or(&m.ts, |e| &e.ts),
         },
-        merge_message_parts,
+        |first, next| merge_message_parts(first, next, &ctx.files),
     );
     for message in &page {
         insert_message(tx, ctx, conversation, channel, job, live, message).await?;
@@ -3125,12 +3147,12 @@ async fn fetch_files(s: &WorkerState, job: &Job, lease: &Lease) -> Result<(), Ap
                             AttachmentResult::Skipped(reason) => {
                                 ("skipped", String::new(), reason.to_string())
                             }
-                            AttachmentResult::Delete(key) => {
+                            AttachmentResult::Delete(key, reason) => {
                                 tx.commit().await?;
                                 delete_upload(s, &key).await?;
                                 tx = db.transaction().await?;
                                 lock_file_result(&mut tx, &file).await?;
-                                ("skipped", String::new(), "Encrypted channel".to_owned())
+                                ("skipped", String::new(), reason.to_owned())
                             }
                         }
                     }
@@ -3148,7 +3170,7 @@ async fn fetch_files(s: &WorkerState, job: &Job, lease: &Lease) -> Result<(), Ap
                 let updated = query(
                     &mut tx,
                     "UPDATE slack_files SET status=$3,attachment_id=NULLIF($4,''),error=NULLIF($5,''),\
-                     upload_key=CASE WHEN $3='done' OR ($3='skipped' AND $5='Encrypted channel' AND NOT cleanup_started) THEN NULL ELSE upload_key END,\
+                     upload_key=CASE WHEN $3='done' OR ($3='skipped' AND $5 IN ('Encrypted channel','Message deleted') AND NOT cleanup_started) THEN NULL ELSE upload_key END,\
                      lease_token=NULL,lease_until=NULL,\
                      attempts=attempts+CASE WHEN $3 IN ('pending','failed') THEN 1 ELSE 0 END,updated_at=now() \
                      WHERE team_id=$1 AND slack_file_id=$2 AND message_id=$6 AND job_id=$7 AND status='pending' \
@@ -3440,20 +3462,22 @@ async fn claim_file(
     let mut tx = db.transaction().await?;
     // Bot トークンがなければ、差分同期の行 (`job_id` なし) だけを取る。ジョブの行は、ユーザーのトークンでは取らない
     // (Bot を設定するまで、未取得のまま残す)。
-    // 暗号化後も未確定の PUT は削除のために取り直す。削除の失敗で取得回数を使い切らない。
+    // 削除・暗号化後も未確定の PUT は削除のために取り直す。削除の失敗で取得回数を使い切らない。
     // ジョブの行はロックしない (ハートビートと競合しないよう、`FOR UPDATE OF f`)
     let rows = query(
         &mut tx,
         &format!(
             "WITH c AS (SELECT f.team_id,f.slack_file_id,f.message_id FROM slack_files f \
              JOIN channels ch ON ch.id=f.channel_id \
+             CROSS JOIN LATERAL (SELECT ch.encrypted OR ch.deleted_at IS NOT NULL OR (f.upload_key IS NOT NULL AND NOT EXISTS(\
+               SELECT FROM messages m WHERE m.id=f.message_id AND m.channel_id=f.channel_id AND m.deleted_at IS NULL OFFSET 0)) AS blocked OFFSET 0) guard \
              WHERE ($1='' OR f.team_id=$1) \
              AND (f.status='pending' OR (f.upload_key IS NOT NULL AND NOT f.cleanup_started AND f.status IN ('failed','skipped'))) \
              AND ((f.status='pending' AND f.attempts<$3::integer AND NOT ch.encrypted) \
-             OR (ch.encrypted AND f.upload_key IS NOT NULL)) \
+             OR (guard.blocked AND f.upload_key IS NOT NULL)) \
              AND (f.lease_until IS NULL OR f.lease_until<now()) \
-             AND (ch.deleted_at IS NULL OR ch.encrypted) \
-             AND ($4::boolean OR f.job_id IS NULL OR ch.encrypted) \
+             AND (ch.deleted_at IS NULL OR f.upload_key IS NOT NULL) \
+             AND ($4::boolean OR f.job_id IS NULL OR guard.blocked) \
              AND (f.job_id IS NULL OR EXISTS(SELECT 1 FROM slack_import_jobs j WHERE j.id=f.job_id \
                   AND j.status IN ('completed','failed','cancelled'))) \
              ORDER BY f.created_at,f.slack_file_id,f.message_id LIMIT 1 FOR UPDATE OF f SKIP LOCKED) \
@@ -3610,12 +3634,12 @@ async fn write_file_result(
         match commit_attachment(&mut tx, file, attachment, stored_size).await? {
             AttachmentResult::Saved => (status, attachment, error),
             AttachmentResult::Skipped(reason) => ("skipped", "", reason),
-            AttachmentResult::Delete(key) => {
+            AttachmentResult::Delete(key, reason) => {
                 tx.commit().await?;
                 delete_upload(s, &key).await?;
                 tx = db.transaction().await?;
                 lock_file_result(&mut tx, file).await?;
-                ("skipped", "", "Encrypted channel")
+                ("skipped", "", reason)
             }
         }
     } else {
@@ -3626,7 +3650,7 @@ async fn write_file_result(
     let updated = query(
         &mut tx,
         "UPDATE slack_files SET status=$4,attachment_id=NULLIF($5,''),error=NULLIF($6,''),\
-         upload_key=CASE WHEN $4='done' OR ($4='skipped' AND $6='Encrypted channel' AND NOT cleanup_started) THEN NULL ELSE upload_key END,lease_token=NULL,\
+         upload_key=CASE WHEN $4='done' OR ($4='skipped' AND $6 IN ('Encrypted channel','Message deleted') AND NOT cleanup_started) THEN NULL ELSE upload_key END,lease_token=NULL,\
          lease_until=CASE WHEN $4='pending' THEN now()+make_interval(mins=>(attempts*10)::integer) END,\
          updated_at=now() \
          WHERE team_id=$1 AND slack_file_id=$2 AND message_id=$3 AND lease_token=$7 AND lease_until>clock_timestamp() AND status='pending' \
@@ -3798,10 +3822,11 @@ async fn fetch_one(
     {
         let mut db = s.db.clone();
         let mut tx = db.transaction().await?;
-        let encrypted =
-            crate::routes::e2ee_channels::is_encrypted_channel(&mut tx, &file.channel_id).await?;
+        let Some(row) = pin_upload(&mut tx, file, &attachment).await? else {
+            return Ok(FileOutcome::Skipped("Lease lost".into()));
+        };
         tx.commit().await?;
-        if encrypted {
+        if upload_blocked(&row) {
             return Ok(FileOutcome::Done(attachment, None));
         }
     }
@@ -3890,11 +3915,7 @@ async fn fetch_one(
     let Some(row) = pin_upload(&mut tx, file, &attachment).await? else {
         return Ok(FileOutcome::Skipped("Lease lost".into()));
     };
-    if row["registered"] == true
-        || row["encrypted"] == true
-        || row["referenced"] == true
-        || row["retired"] == true
-    {
+    if row["registered"] == true || upload_blocked(&row) || row["referenced"] == true {
         tx.commit().await?;
         return Ok(FileOutcome::Done(attachment, None));
     }
@@ -3924,6 +3945,10 @@ async fn fetch_one(
         .map_err(|e| AppError::Internal(anyhow::anyhow!("Failed to store Slack file: {e}")))?;
 
     Ok(FileOutcome::Done(attachment, Some(size)))
+}
+
+fn upload_blocked(row: &serde_json::Value) -> bool {
+    row["encrypted"] == true || row["deleted"] == true || row["retired"] == true
 }
 
 async fn pin_upload(
@@ -3967,10 +3992,18 @@ async fn lock_file_result(
     Ok(())
 }
 
+fn blocked_reason(row: &serde_json::Value) -> &'static str {
+    if row["deleted"] == true {
+        "Message deleted"
+    } else {
+        "Encrypted channel"
+    }
+}
+
 enum AttachmentResult {
     Saved,
     Skipped(&'static str),
-    Delete(String),
+    Delete(String, &'static str),
 }
 
 async fn delete_upload(s: &WorkerState, key: &str) -> Result<(), AppError> {
@@ -3999,7 +4032,7 @@ async fn commit_attachment(
     let Some(mut row) = pin_upload(tx, file, attachment).await? else {
         return Ok(AttachmentResult::Skipped("Lease lost"));
     };
-    if row["encrypted"] == true && row["uploaded"] == true {
+    if upload_blocked(&row) && row["uploaded"] == true {
         // 同じ取得行をロックする登録トリガーのコミットを待った場合は、新しいスナップショットで参照を確認する。
         let Some(current) = pin_upload(tx, file, attachment).await? else {
             return Ok(AttachmentResult::Skipped("Lease lost"));
@@ -4015,15 +4048,15 @@ async fn commit_attachment(
                 &[&file.team_id,&file.slack_file_id,&file.message_id,&file.lease_token,&key,file.job_id.as_deref().unwrap_or("")],
             ).await?;
             if !reserved.is_empty() {
-                return Ok(AttachmentResult::Delete(key));
+                return Ok(AttachmentResult::Delete(key, blocked_reason(&row)));
             }
         }
     }
     if row["registered"] == true {
         return Ok(AttachmentResult::Saved);
     }
-    if row["encrypted"] == true || row["retired"] == true {
-        return Ok(AttachmentResult::Skipped("Encrypted channel"));
+    if upload_blocked(&row) {
+        return Ok(AttachmentResult::Skipped(blocked_reason(&row)));
     }
     let Some(size) = size else {
         return Ok(AttachmentResult::Skipped("Storage key already in use"));

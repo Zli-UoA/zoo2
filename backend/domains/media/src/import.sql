@@ -28,6 +28,8 @@ $command$;
 CREATE OR REPLACE FUNCTION slack_private.pin_upload(text,text,text,text,text,text) RETURNS SETOF text
 LANGUAGE sql SECURITY DEFINER SET search_path = pg_catalog, public, pg_temp AS $command$
 SELECT json_build_object('encrypted', c.encrypted,
+  'deleted', c.deleted_at IS NOT NULL OR NOT EXISTS(
+    SELECT FROM messages WHERE id=$3 AND channel_id=$4 AND deleted_at IS NULL),
   'registered', EXISTS(SELECT FROM attachments WHERE id=$5 AND message_id=$3),
   'referenced', EXISTS(SELECT FROM attachments WHERE storage_key='attachments/'||c.id||'/'||$5),
   'uploaded', sf.upload_key='attachments/'||c.id||'/'||$5,

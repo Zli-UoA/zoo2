@@ -418,6 +418,15 @@ impl SlackMessage {
         Self::extract_forwarded_ref(a, None).is_some()
     }
 
+    // 後続のカード本文は取り込まず、転送元だけを元の順序で補う。
+    pub(super) fn merge_forwards(&mut self, next: &Self) {
+        for item in &next.attachments {
+            if Self::is_resolvable_forwarded_attachment(item) && !self.attachments.contains(item) {
+                self.attachments.push(item.clone());
+            }
+        }
+    }
+
     /// Slack 添付配列からメッセージ転送・引用（`is_share` / `is_msg_unfurl`）の対象を取り出す。
     /// 他ワークスペースの参照は `team` 指定時に除外し、重複排除して最大件数までに制限する。
     pub fn forwarded_refs(&self, team: Option<&str>) -> Vec<SlackForwardRef> {

@@ -189,8 +189,15 @@ pub(super) async fn serve(files: &MockServer, file: &str, body: &[u8]) {
 pub(super) async fn encryption_after_upload_retries_only_unreferenced_objects(
     database_url: &str,
 ) -> anyhow::Result<()> {
-    for (encrypt, existing) in [(false, false), (true, false), (true, true)] {
-        let cleanup = encrypt && !existing;
+    for (encrypt, existing, deleted) in [
+        (false, false, false),
+        (true, false, false),
+        (true, true, false),
+        (false, false, true),
+        (false, true, true),
+        (true, false, true),
+    ] {
+        let cleanup = (encrypt || deleted) && !existing;
         let files = MockServer::start().await;
         serve(&files, "F1", b"hello").await;
         let storage = MockServer::start().await;
@@ -272,10 +279,25 @@ pub(super) async fn encryption_after_upload_retries_only_unreferenced_objects(
             }
         })
         .await?;
+        // 同一 ID の登録と、別の添付から同じキーを参照する場合を分ける。
+        let shared = existing && deleted;
         if existing {
+            let reference = if shared {
+                uuid::Uuid::new_v4().to_string()
+            } else {
+                attachment.clone()
+            };
             query(&mut tx,"INSERT INTO attachments(id,message_id,uploader_id,channel_id,file_name,file_size,content_type,storage_key)
                 VALUES($1,$2,$3,$4,'F1.txt',5,'text/plain',$5) RETURNING '{}'::text",
-                &[&attachment,&message,&f.user,&f.channel,&key]).await?;
+                &[&reference,&message,&f.user,&f.channel,&key]).await?;
+        }
+        if deleted {
+            query(
+                &mut tx,
+                "UPDATE messages SET deleted_at=now() WHERE id=$1 RETURNING '{}'::text",
+                &[&message],
+            )
+            .await?;
         }
         if encrypt {
             query(
@@ -287,7 +309,20 @@ pub(super) async fn encryption_after_upload_retries_only_unreferenced_objects(
         }
         tx.commit().await?;
         let result = run.await?;
-        if !cleanup {
+        if shared {
+            assert!(result?);
+            assert_eq!(f.file("F1").await["status"], "skipped");
+            assert_eq!(
+                sql(
+                    &f.state,
+                    "SELECT '{}'::text FROM attachments WHERE storage_key=$1",
+                    &[&key]
+                )
+                .await?
+                .len(),
+                1
+            );
+        } else if !cleanup {
             assert!(result?);
             assert_eq!(f.file("F1").await["attachment"], attachment);
         } else {
@@ -310,10 +345,60 @@ pub(super) async fn encryption_after_upload_retries_only_unreferenced_objects(
         assert!(!worker::orphan_files_once(&worker, &f.team).await?);
         storage.verify().await;
     }
-    for job in [false, true] {
+    for encrypted in [false, true] {
+        let files = MockServer::start().await;
+        serve(&files, "F3", b"hello").await;
+        let storage = MockServer::start().await;
+        Mock::given(method("HEAD"))
+            .respond_with(ResponseTemplate::new(200))
+            .mount(&storage)
+            .await;
+        let f = fixture(&files, |c| {
+            c.database_url = database_url.to_owned();
+            c.s3.endpoint = storage.uri();
+            c.s3.force_path_style = true;
+        })
+        .await?;
+        let message = f
+            .add(Row {
+                file: "F3",
+                job: "",
+                content: "body",
+                in_content: false,
+                size: 5,
+            })
+            .await?;
+        sql(
+            &f.state,
+            "UPDATE messages SET deleted_at=now() WHERE id=$1 RETURNING '{}'::text",
+            &[&message],
+        )
+        .await?;
+        if encrypted {
+            sql(&f.state,"UPDATE channels SET is_private=true,encrypted=true WHERE id=$1 RETURNING '{}'::text",&[&f.channel]).await?;
+        }
+        let mut worker = f.state.clone();
+        if let Ok(url) = std::env::var("SLACK_WORKER_TEST_DATABASE_URL") {
+            worker.db = init_db(&url).await?;
+        }
+        worker::orphan_files_once(&worker, &f.team).await?;
+        if !encrypted {
+            assert_eq!(f.file("F3").await["status"], "skipped");
+        }
+        assert!(
+            storage
+                .received_requests()
+                .await
+                .unwrap()
+                .iter()
+                .all(|r| r.method == "HEAD")
+        );
+        assert!(files.received_requests().await.unwrap().is_empty());
+    }
+    for (job, deleted) in [(false, false), (true, false), (false, true), (true, true)] {
         tokio::time::timeout(
             std::time::Duration::from_secs(45),
-            lost_put_response(database_url, job),
+            lost_put_response(database_url, job, deleted),
         )
         .await??;
     }
@@ -321,7 +406,7 @@ pub(super) async fn encryption_after_upload_retries_only_unreferenced_objects(
 }
 
 // 本体の受信後に接続を切り、DELETE の応答だけを別接続の検査が終わるまで止める。
-async fn lost_put_response(database_url: &str, job: bool) -> anyhow::Result<()> {
+async fn lost_put_response(database_url: &str, job: bool, deleted: bool) -> anyhow::Result<()> {
     use tokio::io::{AsyncReadExt, AsyncWriteExt};
     use tokio::sync::mpsc;
     let files = MockServer::start().await;
@@ -425,12 +510,21 @@ async fn lost_put_response(database_url: &str, job: bool) -> anyhow::Result<()> 
     };
     let mut task = run();
     assert_eq!(events.recv().await, Some(("put", path.clone())));
-    sql(
-        &f.state,
-        "UPDATE channels SET is_private=true,encrypted=true WHERE id=$1 RETURNING '{}'::text",
-        &[&f.channel],
-    )
-    .await?;
+    if deleted {
+        sql(
+            &f.state,
+            "UPDATE messages SET deleted_at=now() WHERE id=$1 RETURNING '{}'::text",
+            &[&message],
+        )
+        .await?;
+    } else {
+        sql(
+            &f.state,
+            "UPDATE channels SET is_private=true,encrypted=true WHERE id=$1 RETURNING '{}'::text",
+            &[&f.channel],
+        )
+        .await?;
+    }
     resume.send(()).await?;
     if !job {
         assert!(task.await??);

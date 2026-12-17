@@ -6927,12 +6927,31 @@ async fn zip_edit_preserves_author_file_line_after_fetch() -> anyhow::Result<()>
             (
                 format!("{name}/2024-01-01.json"),
                 json!([
-                    msg(1, version, text),
+                    {"ts":"1704070000.000001","user":"U1","text":text,
+                     "edited":{"ts":format!("170407000{version}.000001"),"user":"U1"},
+                     "files":[{"id":"F1","name":"report.pdf"}]},
+                    {"ts":"1704070000.000001","user":"U1","text":"ignored",
+                     "edited":{"ts":format!("170407000{version}.000001"),"user":"U1"},
+                     "files":[{"id":"F1","url_private_download":"https://example.invalid/denied"}]},
+                    msg(1, version, "ignored"),
+                    msg(1, version, "replay"),
                     if fetch {
                         msg(2, 3, body)
                     } else {
                         msg(2, 1, "")
                     },
+                    {"ts":"1704070000.000006","user":"U1","text":"new","edited":{"ts":"1704070001.000001"}},
+                    {"ts":"1704070000.000006","user":"U1","text":"old","attachments":[
+                        {"is_share":true,"channel_id":"C1","ts":"1704070000.000001"}
+                    ]},
+                    {"ts":"1704070000.000005","user":"U1","text":"first"},
+                    {"ts":"1704070000.000005","user":"U1","text":"ignored","attachments":[
+                        {"text":"ignored card"},
+                        {"is_share":true,"channel_id":"C1","ts":"1704070000.000002"},
+                        {"is_share":true,"channel_id":"C1","ts":"1704070000.000001"},
+                        {"is_share":true,"channel_id":"C1","ts":"1704070000.000002"},
+                        {"is_share":true,"team_id":"OTHER","channel_id":"C1","ts":"1704070000.000003"}
+                    ]},
                     {"ts":"1704070000.000003","user":"U1","text":edit,"edited":{"ts":edit,"user":"U1"}},
                     {"ts":"1704070000.000004","user":"U1","text":sub.to_string(),"edited":{"ts":format!("1704070002.000{sub}"),"user":"U1"}}
                 ]),
@@ -6963,6 +6982,18 @@ async fn zip_edit_preserves_author_file_line_after_fetch() -> anyhow::Result<()>
             sql(&api,"UPDATE messages SET content='Zoo',updated_at=to_timestamp(1704070002) AT TIME ZONE 'UTC',revision=revision+1 WHERE id=$1 RETURNING '{}'::text",&[&edited_id]).await?;
             sql(&api,"UPDATE messages SET content='Zoo',updated_at=t,import_local_edited_at=t,revision=revision+1 FROM (SELECT to_timestamp(1704070002.000900) AT TIME ZONE 'UTC' AS t) clock WHERE id=$1 RETURNING '{}'::text",&[&same_ms_id]).await?;
         }
+        let forwarded=sql(&api,"SELECT json_build_object('text',content,'ids',forwarded_message_ids)::text FROM messages WHERE id=$1",&[&backend::slack::message_id(&team,"C1","1704070000.000005")]).await?;
+        let newer=sql(&api,"SELECT json_build_object('text',content,'ids',forwarded_message_ids)::text FROM messages WHERE id=$1",&[&backend::slack::message_id(&team,"C1","1704070000.000006")]).await?;
+        assert_eq!(newer[0]["text"], "new");
+        assert!(newer[0]["ids"].is_null() || newer[0]["ids"] == json!([]));
+        assert_eq!(forwarded[0]["text"], "first");
+        assert_eq!(
+            forwarded[0]["ids"],
+            json!([
+                backend::slack::message_id(&team, "C1", "1704070000.000002"),
+                backend::slack::message_id(&team, "C1", "1704070000.000001")
+            ])
+        );
         let same_ms=sql(&api,"SELECT json_build_object('text',content,'local',import_local_edited_at IS NOT NULL)::text FROM messages WHERE id=$1",&[&same_ms_id]).await?;
         assert_eq!(same_ms[0]["text"], same_ms_expected);
         assert_eq!(same_ms[0]["local"], same_ms_expected == "Zoo");
