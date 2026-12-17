@@ -188,6 +188,12 @@ fn require_existing_app(app: &Value) -> Result<(), AppError> {
     Ok(())
 }
 
+// Keep reads and the administrator stop endpoint available for legacy releases.
+fn require_editable_app(app: &Value) -> Result<(), AppError> {
+    require_existing_app(app)?;
+    super::management::standard_app_is_read_only(app)
+}
+
 fn identifier(value: &str) -> bool {
     (1..=64).contains(&value.len())
         && value
@@ -426,7 +432,7 @@ async fn register(
     }
     let mut db = s.db.clone();
     let mut tx = db.transaction().await?;
-    require_existing_app(&can_manage(&mut tx, &s, &actor, &app).await?)?;
+    require_editable_app(&can_manage(&mut tx, &s, &actor, &app).await?)?;
     // can_manage holds the App row lock until commit, including across replicas.
     let limit = MAX_VERSIONS_PER_APP.to_string();
     let full = one(
@@ -482,7 +488,7 @@ async fn change(
     let mut db = s.db.clone();
     let mut tx = db.transaction().await?;
     let zoo_app = can_manage(&mut tx, &s, &actor, &app).await?;
-    require_existing_app(&zoo_app)?;
+    require_editable_app(&zoo_app)?;
     if operation != "submit" {
         admin(&mut tx, &s, &actor).await?;
     }
