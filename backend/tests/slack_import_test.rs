@@ -1153,6 +1153,8 @@ async fn test_slack_zip_preserves_message_username_for_pre_resolved_mentions_and
 #[derive(Clone, Copy)]
 enum ZipTargetRace {
     Public,
+    PublicSource,
+    BeforeMembers,
     Deleted,
     Encrypted,
     Remapped,
@@ -1230,10 +1232,12 @@ async fn run_private_zip_visibility_race(
             exec(&mut tx, "INSERT INTO channel_user(user_id,channel_id,joined_at) VALUES($1,$2,now())", &[&admin, &target]).await?;
             tx.commit().await?;
         }
+        let public_source = matches!(change, ZipTargetRace::PublicSource | ZipTargetRace::BeforeMembers);
+        let source = json!([{"id":"C-PRIVATE","name":"private","created":1704067200,"members":["U-PRIVATE"]}]);
         let zip = build_zip(&[
             ("users.json".into(), json!([{"id":"U-PRIVATE","team_id":team,"name":"private-user"}])),
-            ("channels.json".into(), json!([])),
-            ("groups.json".into(), json!([{"id":"C-PRIVATE","name":"private","created":1704067200,"members":["U-PRIVATE"]}])),
+            ("channels.json".into(), if public_source { source.clone() } else { json!([]) }),
+            ("groups.json".into(), if public_source { json!([]) } else { source }),
             ("private/2024-01-01.json".into(), json!([{"ts":"1704070000.000100","user":"U-PRIVATE","text":"first private day"}])),
             ("private/2024-01-02.json".into(), json!([{"ts":"1704156400.000100","user":"U-LATE","text":"second private day"}])),
         ]);
@@ -1256,11 +1260,16 @@ async fn run_private_zip_visibility_race(
         } else {
             String::new()
         };
+        let gated_user = if matches!(change, ZipTargetRace::BeforeMembers) { &slack_member } else { &slack_late_author };
         let gate = format!(
-            "CREATE FUNCTION {function}() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN IF NEW.id = '{slack_late_author}' THEN PERFORM pg_advisory_xact_lock({lock_key}); {failure} END IF; RETURN NEW; END $$; CREATE TRIGGER {trigger} BEFORE INSERT ON users FOR EACH ROW EXECUTE FUNCTION {function}()"
+            "CREATE FUNCTION {function}() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN IF NEW.id = '{gated_user}' THEN PERFORM pg_advisory_xact_lock({lock_key}); {failure} END IF; RETURN NEW; END $$; CREATE TRIGGER {trigger} BEFORE INSERT ON users FOR EACH ROW EXECUTE FUNCTION {function}()"
         );
         connection.batch_execute(&gate).await?;
-        let worker_state = state.clone();
+        let mut worker_state = state.clone();
+        if let Ok(url) = std::env::var("SLACK_WORKER_TEST_DATABASE_URL") {
+            worker_state.db = init_db(&url).await?;
+            citadel_core::import::use_restricted_role();
+        }
         worker_handle = Some(tokio::spawn(async move {
             backend::slack::worker::run_once(&worker_state).await
         }));
@@ -1354,7 +1363,7 @@ async fn run_private_zip_visibility_race(
             let mut tx_db = state.db.clone();
             let mut tx = tx_db.transaction().await?;
             match change {
-                ZipTargetRace::Public => exec(&mut tx, "UPDATE channels SET is_private=false WHERE id=$1", &[&target]).await?,
+                ZipTargetRace::Public | ZipTargetRace::PublicSource | ZipTargetRace::BeforeMembers => exec(&mut tx, "UPDATE channels SET is_private=false WHERE id=$1", &[&target]).await?,
                 ZipTargetRace::Deleted => exec(&mut tx, "UPDATE channels SET deleted_at=CURRENT_TIMESTAMP WHERE id=$1", &[&target]).await?,
                 ZipTargetRace::Encrypted => exec(&mut tx, "UPDATE channels SET encrypted=true WHERE id=$1", &[&target]).await?,
                 ZipTargetRace::Remapped => exec(&mut tx, "UPDATE slack_channels SET channel_id=$3 WHERE team_id=$1 AND slack_channel_id=$2", &[&team, "C-PRIVATE", &remapped_target]).await?,
@@ -1399,6 +1408,12 @@ async fn run_private_zip_visibility_race(
         }
 
         let rows = sql(&state, "SELECT json_build_object('n',count(*))::text FROM messages WHERE channel_id=$1", &[&target]).await?;
+        if matches!(change, ZipTargetRace::BeforeMembers) {
+            anyhow::ensure!(rows[0]["n"] == 0);
+            let saved = sql(&state,"SELECT json_build_object('progress',import_progress,'status',status,'processed',processed_messages,'member',EXISTS(SELECT FROM users WHERE id=$2))::text FROM slack_import_jobs WHERE id=$1", &[&run,&slack_member]).await?;
+            anyhow::ensure!(saved[0]["status"]=="failed" && saved[0]["processed"]==0 && saved[0]["member"]==false && (saved[0]["progress"].is_null() || saved[0]["progress"]=="{}"), "membership guard: {saved:?}");
+            return Ok(());
+        }
         anyhow::ensure!(rows[0]["n"] == 1, "later private ZIP data was saved after target state changed: {rows:?}");
         let later = sql(&state, "SELECT json_build_object('n',count(*))::text FROM messages WHERE channel_id=$1 AND content='second private day'", &[&target]).await?;
         anyhow::ensure!(later[0]["n"] == 0, "second day's private content must not be saved: {later:?}");
@@ -1418,7 +1433,7 @@ async fn run_private_zip_visibility_race(
             )?;
             anyhow::ensure!(progress.get("C-PRIVATE").and_then(Value::as_str) == Some("private/2024-01-01.json"), "second day advanced import progress: {guarded:?}");
             match change {
-                ZipTargetRace::Public => anyhow::ensure!(guarded["status"] == "failed" && guarded["error"].as_str().is_some_and(|e| e.contains("private channel")), "public target did not fail in the save guard: {guarded:?}"),
+                ZipTargetRace::Public | ZipTargetRace::PublicSource | ZipTargetRace::BeforeMembers => anyhow::ensure!(guarded["status"] == "failed" && guarded["error"].as_str().is_some_and(|e| e.contains("private channel")), "public target did not fail in the save guard: {guarded:?}"),
                 ZipTargetRace::Deleted => anyhow::ensure!(guarded["status"] == "failed" && guarded["error"].as_str().is_some_and(|e| e.contains("no longer exists")), "deleted target did not fail in the save guard: {guarded:?}"),
                 ZipTargetRace::Encrypted => anyhow::ensure!(guarded["status"] == "importing" && guarded["error"].as_str().is_some_and(|e| e.contains("E2EE_PLAINTEXT_FORBIDDEN")), "encrypted target did not fail in the save guard: {guarded:?}"),
                 ZipTargetRace::Remapped => anyhow::ensure!(guarded["status"] == "importing" && guarded["error"].as_str().is_some_and(|e| e.contains("no longer maps")), "remapped target did not fail in the save guard: {guarded:?}"),
@@ -1469,7 +1484,7 @@ async fn run_private_zip_visibility_race(
         )?;
         anyhow::ensure!(retried_progress == transient_progress, "rejected second day must not advance import progress: {retried:?}");
         match change {
-            ZipTargetRace::Public => {
+            ZipTargetRace::Public | ZipTargetRace::PublicSource | ZipTargetRace::BeforeMembers => {
                 anyhow::ensure!(retried[0]["status"] == "failed" && retried[0]["finished_at"].is_string(), "public-target BadRequest must permanently fail: {retried:?}");
                 anyhow::ensure!(retried[0]["error"].as_str().is_some_and(|e| e.contains("private channel")), "public target should be rejected as non-private: {retried:?}");
             }
@@ -1494,7 +1509,7 @@ async fn run_private_zip_visibility_race(
             &[&target],
         ).await?;
         match change {
-            ZipTargetRace::Public => anyhow::ensure!(actual_target[0]["private"] == false && actual_target[0]["encrypted"] == false && actual_target[0]["deleted"] == false, "public case did not actually make the target public: {actual_target:?}"),
+            ZipTargetRace::Public | ZipTargetRace::PublicSource | ZipTargetRace::BeforeMembers => anyhow::ensure!(actual_target[0]["private"] == false && actual_target[0]["encrypted"] == false && actual_target[0]["deleted"] == false, "public case did not actually make the target public: {actual_target:?}"),
             ZipTargetRace::Deleted => anyhow::ensure!(actual_target[0]["private"] == true && actual_target[0]["deleted"] == true, "deleted case did not actually delete the target: {actual_target:?}"),
             ZipTargetRace::Encrypted => anyhow::ensure!(actual_target[0]["private"] == true && actual_target[0]["encrypted"] == true && actual_target[0]["deleted"] == false, "encrypted case did not actually encrypt the target: {actual_target:?}"),
             ZipTargetRace::Remapped => {
@@ -2440,6 +2455,17 @@ async fn private_zip_save_guard_rejects_changed_targets_without_a_transient_data
     dotenvy::dotenv().ok();
     dotenvy::from_filename("../.env").ok();
     std::env::var("SLACK_IMPORT_TEST_DATABASE_URL")?;
+    for change in [ZipTargetRace::PublicSource, ZipTargetRace::BeforeMembers] {
+        run_private_zip_visibility_race(
+            change,
+            false,
+            false,
+            TestBodyFailure::None,
+            CleanupFailure::None,
+            false,
+        )
+        .await?;
+    }
     run_private_zip_visibility_race(
         ZipTargetRace::Public,
         false,
@@ -3747,6 +3773,13 @@ async fn test_slack_reimport_relinks_replies_and_serializes_targets() -> anyhow:
         "the reply is a root until its parent arrives"
     );
 
+    // 旧 ZIP は版がなく、親の replies にも載っていない。返信の thread_ts だけでつなぐ。
+    sql(
+        &state,
+        "UPDATE messages SET import_version=NULL WHERE id=$1 RETURNING '{}'::text",
+        &[&reply_id],
+    )
+    .await?;
     // 親を含む ZIP を取り込み直すと、返信がスレッドに戻る
     let again = upload(&state, &app, &admin, &both).await?;
     let (status, body) = start(

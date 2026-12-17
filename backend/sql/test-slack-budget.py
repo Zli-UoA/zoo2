@@ -147,6 +147,43 @@ def zip_approvals(start, total):
             raise RuntimeError(plan)
 
 
+def save_and_react(start, total):
+    if start == 1:
+        run("""
+        INSERT INTO slack_users(team_id,slack_user_id,user_id,linked) VALUES('T','P','probe',true);
+        INSERT INTO message_reactions(id,message_id,user_id,emoji) VALUES ('prior','root','probe','eyes');
+        """)
+    run(f"""
+    SET session_replication_role=replica;
+    INSERT INTO message_reactions(id,message_id,user_id,emoji)
+      SELECT 'noise'||i,'load'||i,'probe','eyes' FROM generate_series({start},{total}) i;
+    ANALYZE message_reactions;
+    ANALYZE slack_users;
+    """)
+    for command, args, limit in [
+        ("pin_zip", "'other','T','C20000','run','active'", 6),
+        ("pin_zip", "'other','T','missing','run','active'", 6),
+        ("react", "'new','root','placeholder','eyes','1704070900','T','P'", 8),
+        ("react", "'new','root','probe','heart','1704070900','T','P'", 8),
+    ]:
+        body = COMMAND.split(f"FUNCTION slack_private.{command}(")[1].split("$command$")[1]
+        params = ",".join(["text"] * (args.count(",") + 1))
+        sql = f"""
+        BEGIN;
+        SET LOCAL plan_cache_mode=force_generic_plan;
+        SET LOCAL zoo.suppress_app_events='on';
+        PREPARE op({params}) AS {body};
+        {EXPLAIN} EXECUTE op({args});
+        ROLLBACK;
+        """
+        result = json.loads(subprocess.check_output(PSQL, input=sql, text=True))[0]
+        plan = result["Plan"]
+        print(command, total, visits(plan), result["Execution Time"],
+              plan["Shared Hit Blocks"] + plan["Shared Read Blocks"])
+        if visits(plan) > limit:
+            raise RuntimeError(plan)
+
+
 def measure():
     run("""
     DO $$ BEGIN
@@ -172,6 +209,7 @@ def measure():
         ANALYZE messages;
         """)
         zip_approvals(start, total)
+        save_and_react(start, total)
         mentions(total)
         replay_and_lookup(total)
         for count in [1, 8]:

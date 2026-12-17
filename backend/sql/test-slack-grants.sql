@@ -204,6 +204,12 @@ DO $$ BEGIN
     OR EXISTS(SELECT FROM slack_private.register_zip('T','N','existing','run','active')) THEN
     RAISE EXCEPTION 'Unapproved target accepted';
   END IF;
+  IF NOT EXISTS(SELECT FROM slack_private.pin_zip('existing','T','E','run','active') AS t(v)
+       WHERE v::jsonb->'approved'='true' AND v::jsonb->'private'='true')
+     OR EXISTS(SELECT FROM slack_private.pin_zip('existing','T','E','run','lost') AS t(v)
+       WHERE v::jsonb->>'approved' IS NOT NULL) THEN
+    RAISE EXCEPTION 'Invalid ZIP save approval';
+  END IF;
   IF NOT EXISTS(SELECT FROM slack_private.register_zip('T','E','existing','run','active')) THEN
     RAISE EXCEPTION 'Approved target rejected';
   END IF;
@@ -339,13 +345,19 @@ BEGIN
   IF (SELECT count(*) FROM slack_private.pin_mentions('T','@slack-','["slack-user"]'))<>2 THEN
     RAISE EXCEPTION 'Verified mentions not found';
   END IF;
+  -- 返信の ts と決定的 ID が合っても、専用ロールは未照合の旧投稿を接続しない。
+  PERFORM slack_private.apply_message(unknown_id,'old','old-ch','ignored','1704070008.000001','',
+    first_id,'','1704070001.000001','1','off','','T','C','U');
+  IF EXISTS(SELECT FROM messages WHERE id=unknown_id AND parent_id IS NOT NULL) THEN
+    RAISE EXCEPTION 'Unverified legacy reply reconnected';
+  END IF;
   PERFORM slack_private.rewrite_mentions(first_id,'hi @user','','');
   IF EXISTS(SELECT FROM slack_private.edit_message(second_id,'late','','1704070999.000001','')) THEN
     RAISE EXCEPTION 'Older sub-millisecond edit accepted';
   END IF;
-  PERFORM slack_private.react('reaction',first_id,'old','ok','1704070900');
-  PERFORM slack_private.react('duplicate',first_id,'old','ok','1704070900');
-  PERFORM slack_private.react('invalid',unknown_id,'old','ok','1704070900');
+  PERFORM slack_private.react('reaction',first_id,'old','ok','1704070900','T','U');
+  PERFORM slack_private.react('duplicate',first_id,'old','ok','1704070900','T','U');
+  PERFORM slack_private.react('invalid',unknown_id,'old','ok','1704070900','T','U');
   PERFORM slack_private.remove_message(unknown_id,'old-ch');
   PERFORM slack_private.remove_history((SELECT jsonb_agg(jsonb_build_object('id',message_id,'ts',ts))::text FROM receipts WHERE i=2),'old-ch');
 END $$;

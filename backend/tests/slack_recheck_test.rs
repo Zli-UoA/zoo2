@@ -1743,3 +1743,52 @@ async fn test_recheck_fails_closed_when_conversations_info_omits_is_private() ->
     );
     Ok(())
 }
+#[tokio::test]
+async fn recheck_does_not_duplicate_former_members_reaction() -> anyhow::Result<()> {
+    let _serial = SERIAL.lock().await;
+    let f = fixture(Some(SECRET), None).await?;
+    let former = create_user(&f.app, "former_member").await?;
+    let db = observe_connect(&f.state).await?;
+    db.execute(
+        "INSERT INTO slack_users(team_id,slack_user_id,user_id,linked) VALUES($1,'UB',$2,true)",
+        &[&f.team, &former],
+    )
+    .await?;
+    db.execute("INSERT INTO slack_user_links(team_id,slack_user_id,user_id,access_token_enc) VALUES($1,'UB',$2,'dummy')", &[&f.team,&former]).await?;
+    let ts = ts_at(10);
+    let id = backend::slack::message_id(&f.team, "C1", &ts);
+    let post = json!({"type":"message","ts":ts,"user":"UA","text":"first","reactions":[{"name":"eyes","users":["UB"],"count":1}]});
+    history(&f, json!([post])).await;
+    deliver(&f, &message_event(&f.team, "C1", &ts, None)).await?;
+    let reactors = "SELECT user_id FROM message_reactions WHERE message_id=$1";
+    assert_eq!(
+        db.query_one(reactors, &[&id]).await?.get::<_, String>(0),
+        former
+    );
+    db.execute("DELETE FROM slack_user_links WHERE user_id=$1", &[&former])
+        .await?;
+    let next = json!({"type":"message","ts":f.ts_new,"user":"UB","text":"after","reactions":[{"name":"eyes","users":["UB"],"count":1}]});
+    for _ in 0..2 {
+        history(&f, json!([next, post])).await;
+        trigger(&f, true).await?;
+        assert_eq!(
+            db.query_one(reactors, &[&id]).await?.get::<_, String>(0),
+            former
+        );
+        let new_id = backend::slack::message_id(&f.team, "C1", &f.ts_new);
+        let placeholder = backend::slack::user_id(&f.team, "UB");
+        assert_eq!(
+            db.query_one("SELECT user_id FROM messages WHERE id=$1", &[&new_id])
+                .await?
+                .get::<_, String>(0),
+            placeholder
+        );
+        assert_eq!(
+            db.query_one(reactors, &[&new_id])
+                .await?
+                .get::<_, String>(0),
+            placeholder
+        );
+    }
+    Ok(())
+}

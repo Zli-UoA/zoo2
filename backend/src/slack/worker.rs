@@ -1524,13 +1524,21 @@ async fn import(s: &WorkerState, job: &Job, lease: &Lease) -> Result<(), AppErro
             // locked in stable ID order, so there is no separate membership lock pass.
             // The Slack-target advisory lock is already held. Keep users -> channel row order
             // consistent with encryption conversion and Channel Notes: checking the target
-            // (`ensure_zip_target_allowed`) takes KEY SHARE on channels; the membership
+            // (`ensure_zip_target_allowed`) takes SHARE on channels; the membership
             // trigger and note writers can hold users while waiting for that channel row,
             // so the users locks must already be taken before this check.
             let imported_users = channel_users(&mut ctx, &mut tx, &channel.members).await?;
             // メンバーを足す直前にも、実行者がまだ取り込み先にメンバーを足せるか確かめる
-            ensure_zip_target_allowed(&mut tx, &team, &channel.id, channel_id, channel.is_private)
-                .await?;
+            ensure_zip_target_allowed(
+                &mut tx,
+                &team,
+                &channel.id,
+                channel_id,
+                channel.is_private,
+                &job.id,
+                &job.token,
+            )
+            .await?;
             for user in &imported_users {
                 // 連携したゲストは、管理者が決めたチャンネルにだけ参加する (取り込みでは足さない)。
                 // 未連携のプレースホルダ (guest_kind='deactivated' で is_guest も立つ) は、連携時に
@@ -1584,8 +1592,16 @@ async fn import(s: &WorkerState, job: &Job, lease: &Lease) -> Result<(), AppErro
             // Keep the stable Slack-channel lock before user rows and the target channel.
             // Revalidate the mapping and privacy/deletion/encryption state in every save
             // transaction so a mid-import visibility change cannot leak private history.
-            ensure_zip_target_allowed(&mut tx, &team, &channel.id, channel_id, channel.is_private)
-                .await?;
+            ensure_zip_target_allowed(
+                &mut tx,
+                &team,
+                &channel.id,
+                channel_id,
+                channel.is_private,
+                &job.id,
+                &job.token,
+            )
+            .await?;
             // 編集・削除の履歴を含むエクスポートの記録 (`message_changed` / `message_deleted`) は、投稿として取り込まない。
             // 以前の取り込みで、これらを投稿として入れてしまった分 (編集した日時の重複した投稿、編集してから削除した
             // 投稿の本文) と、削除された元の投稿 (記録はエクスポートに残らない) は、ここで論理削除する。
@@ -1790,6 +1806,8 @@ async fn ensure_zip_target_allowed(
     slack_channel_id: &str,
     channel_id: &str,
     slack_private: bool,
+    job: &str,
+    token: &str,
 ) -> Result<(), AppError> {
     let mapping = query(
         tx,
@@ -1805,20 +1823,34 @@ async fn ensure_zip_target_allowed(
         )));
     }
 
-    let target = query(tx, crate::core_import::pin_zip(), &[channel_id])
-        .await?
-        .into_iter()
-        .next()
-        .ok_or_else(|| AppError::BadRequest(format!("Channel {channel_id} no longer exists")))?;
+    let target = query(
+        tx,
+        crate::core_import::pin_zip(),
+        &[channel_id, team, slack_channel_id, job, token],
+    )
+    .await?
+    .into_iter()
+    .next()
+    .ok_or_else(|| AppError::BadRequest(format!("Channel {channel_id} no longer exists")))?;
     if target["deleted"] == true {
         return Err(AppError::BadRequest(format!(
             "Channel {channel_id} no longer exists"
         )));
     }
-    if slack_private && target["private"] != true {
+    let Some(approved) = target["approved"].as_bool() else {
+        return Err(AppError::Conflict(
+            "Slack import approval or lease changed".into(),
+        ));
+    };
+    if (slack_private || approved) && target["private"] != true {
         return Err(AppError::BadRequest(format!(
             "Private Slack channel {slack_channel_id} must be imported into a private channel"
         )));
+    }
+    if target["private"] != approved {
+        return Err(AppError::BadRequest(
+            "Slack import visibility changed".into(),
+        ));
     }
     if target["encrypted"] == true {
         return Err(crate::routes::e2ee_channels::plaintext_forbidden());
@@ -1961,6 +1993,8 @@ pub(super) async fn insert_reactions(
                     &reactor.id,
                     &emoji,
                     &message.ts,
+                    &ctx.team,
+                    slack_user,
                 ],
             )
             .await?;
@@ -5475,6 +5509,9 @@ mod tests {
                 .bind(channel.as_str())
                 .exec(&mut tx)
                 .await?;
+                exec(&mut tx, "INSERT INTO slack_import_jobs(id,created_by,file_name,file_size,storage_key,team_id,status) VALUES($1||'-src',$2,'test',1,'zip',$1,'ready')", &[&team,&member]).await?;
+                exec(&mut tx, "INSERT INTO slack_import_jobs(id,created_by,file_name,file_size,storage_key,team_id,status,source_id,lease_token,lease_until) VALUES($1,$2,'test',1,'zip',$1,'importing',$1||'-src','lease',now()+interval '1 minute')", &[&team,&member]).await?;
+                exec(&mut tx, "INSERT INTO slack_import_approvals(job_id,slack_channel_id,action,channel_id,is_private) VALUES($1,$2,'existing',$3,true)", &[&team,&slack_channel,&channel]).await?;
                 tx.commit().await?;
             }
 
@@ -5537,6 +5574,8 @@ mod tests {
                     &import_slack_channel,
                     &import_channel,
                     true,
+                    &ctx.team,
+                    "lease",
                 )
                 .await?;
                 tx.commit().await?;
@@ -5589,6 +5628,12 @@ mod tests {
         let cleanup_result: anyhow::Result<()> = async {
             let mut cleanup_db = db.clone();
             let mut tx = cleanup_db.transaction().await?;
+            exec(
+                &mut tx,
+                "DELETE FROM slack_import_jobs WHERE team_id=$1",
+                &[&team],
+            )
+            .await?;
             toasty::sql::statement("DELETE FROM channel_user WHERE user_id=$1")
                 .bind(member.as_str())
                 .exec(&mut tx)

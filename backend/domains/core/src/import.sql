@@ -55,9 +55,19 @@ LANGUAGE sql SECURITY DEFINER SET search_path = pg_catalog, public, pg_temp AS $
 UPDATE channels SET slack_imported_at=(CURRENT_TIMESTAMP AT TIME ZONE 'UTC') WHERE id=$1
 $command$;
 
-CREATE OR REPLACE FUNCTION slack_private.pin_zip(text) RETURNS SETOF text
+CREATE OR REPLACE FUNCTION slack_private.pin_zip(text,text,text,text,text) RETURNS SETOF text
 LANGUAGE sql SECURITY DEFINER SET search_path = pg_catalog, public, pg_temp AS $command$
-SELECT json_build_object('private',is_private,'deleted',deleted_at IS NOT NULL,'encrypted',encrypted)::text FROM channels WHERE id=$1 FOR SHARE
+SELECT json_build_object('private',c.is_private,'deleted',c.deleted_at IS NOT NULL OR c.is_dm,
+  'encrypted',c.encrypted,'approved',(
+    SELECT a.is_private FROM slack_import_jobs j
+    JOIN slack_import_approvals a ON a.job_id=j.id AND a.slack_channel_id=$3
+    WHERE j.team_id=$2 AND j.id=$4 AND j.source_id IS NOT NULL AND j.status='importing'
+      AND j.lease_token=$5 AND j.lease_until>now()
+      AND ((a.action='existing' AND a.channel_id=c.id)
+        OR (a.action='create' AND c.slack_import_kind='created'
+          AND c.id=substr(encode(sha256(convert_to('slack-channel:'||$2||':'||$3,'UTF8')),'hex'),1,32)::uuid::text))
+    FOR SHARE OF a))::text
+FROM channels c WHERE c.id=$1 FOR SHARE OF c
 $command$;
 
 CREATE OR REPLACE FUNCTION slack_private.create_channel(text,text,text,text,text,text,text,text,text,text) RETURNS SETOF text
@@ -93,11 +103,15 @@ INSERT INTO channel_user(user_id,channel_id,joined_at)
   ) ON CONFLICT DO NOTHING
 $command$;
 
-CREATE OR REPLACE FUNCTION slack_private.react(text,text,text,text,text) RETURNS void
+CREATE OR REPLACE FUNCTION slack_private.react(text,text,text,text,text,text,text) RETURNS void
 LANGUAGE sql SECURITY DEFINER SET search_path = pg_catalog, public, pg_temp AS $command$
 INSERT INTO message_reactions(id,message_id,user_id,emoji,created_at)
   SELECT $1,$2,$3,$4,(to_timestamp($5::numeric) AT TIME ZONE 'UTC')::timestamp(3)
-  WHERE EXISTS(SELECT 1 FROM messages WHERE id=$2 AND (messages.import_version IS NOT NULL OR EXISTS(SELECT FROM slack_message_map z WHERE z.message_id=messages.id AND z.origin='zoo') OR false /* embedded */)) ON CONFLICT DO NOTHING
+  WHERE NOT EXISTS(SELECT FROM message_reactions r
+    WHERE r.message_id=$2 AND r.emoji=$4 AND r.user_id IN (
+      (SELECT s.user_id FROM slack_users s WHERE s.team_id=$6 AND s.slack_user_id=$7),
+      substr(encode(sha256(convert_to('slack-user:'||$6||':'||$7,'UTF8')),'hex'),1,32)::uuid::text))
+  AND EXISTS(SELECT 1 FROM messages WHERE id=$2 AND (messages.import_version IS NOT NULL OR EXISTS(SELECT FROM slack_message_map z WHERE z.message_id=messages.id AND z.origin='zoo') OR false /* embedded */)) ON CONFLICT DO NOTHING
 $command$;
 
 CREATE OR REPLACE FUNCTION slack_private.apply_message(text,text,text,text,text,text,text,text,text,text,text,text,text,text,text) RETURNS void
@@ -141,7 +155,7 @@ WITH live AS MATERIALIZED (SELECT set_config('zoo.thread_live_import',$11,true) 
   WHERE NOT EXISTS(SELECT FROM edited)
   AND NOT EXISTS(SELECT 1 FROM messages existing WHERE existing.id=$1 AND existing.parent_id IS NOT NULL)
   ON CONFLICT (id) DO UPDATE SET parent_id=EXCLUDED.parent_id
-  WHERE messages.import_version IS NOT NULL AND messages.deleted_at IS NULL
+  WHERE (messages.import_version IS NOT NULL OR false /* embedded */) AND messages.deleted_at IS NULL
   AND messages.parent_id IS NULL AND EXCLUDED.parent_id IS NOT NULL
   AND messages.channel_id=EXCLUDED.channel_id AND messages.created_at=EXCLUDED.created_at
   AND NOT EXISTS(SELECT 1 FROM messages r WHERE r.parent_id=messages.id)
