@@ -46,6 +46,8 @@ pub fn validate_api() -> anyhow::Result<()> {
     match setting("ZOO_NOTIFY_MODE").as_deref() {
         None | Some("embedded") => credentials(),
         Some("dedicated") => {
+            public_key()?;
+            project()?;
             apns_enabled("sandbox")?;
             apns_enabled("production")?;
             Ok(())
@@ -55,14 +57,22 @@ pub fn validate_api() -> anyhow::Result<()> {
 }
 pub(crate) fn public_key() -> anyhow::Result<Option<String>> {
     if dedicated() {
-        Ok(setting("VAPID_PUBLIC_KEY"))
+        let key = setting("VAPID_PUBLIC_KEY");
+        if let Some(value) = &key {
+            PushConfig::validate_public(value)?;
+        }
+        Ok(key)
     } else {
         Ok(PushConfig::from_env()?.map(|c| c.public_key))
     }
 }
 pub(crate) fn project() -> anyhow::Result<Option<String>> {
     if dedicated() {
-        Ok(setting("FCM_PROJECT_ID"))
+        let project = setting("FCM_PROJECT_ID");
+        if let Some(value) = &project {
+            fcm::FcmConfig::validate_project(value)?;
+        }
+        Ok(project)
     } else {
         Ok(fcm::FcmConfig::from_env()?.map(|c| c.project_id))
     }
@@ -126,7 +136,14 @@ const INSERT:&str="INSERT INTO notify_jobs(id,job)
      encode(sha256(convert_to(jsonb_build_array(p.endpoint,p.p256dh,p.auth_secret,extract(epoch FROM p.created_at))::text,'UTF8')),'hex') AS generation
    FROM push_subscriptions p
    WHERE p.user_id=j->>'recipient' AND j->>'kind'<>'test'
-     AND (j->>'kind'<>'end' OR p.endpoint LIKE 'fcm:%' OR (p.p256dh IS NOT NULL AND p.auth_secret IS NOT NULL))
+     AND CASE
+       WHEN p.endpoint NOT LIKE 'fcm:%' THEN j->>'kind'<>'end' OR (p.p256dh IS NOT NULL AND p.auth_secret IS NOT NULL)
+       WHEN j->>'kind'='event' THEN (SELECT n.notification_type<>'missed_call'
+           FROM notification_events n WHERE n.id=j->>'id' AND n.user_id=p.user_id)
+       WHEN j->>'kind' IN ('start','end') AND p.endpoint LIKE 'fcm:%:dm-calls' THEN
+           (SELECT c.is_dm FROM call_invites i JOIN channels c ON c.id=i.channel_id
+            WHERE i.id=(j->>'id')::uuid AND i.invitee_id=p.user_id)
+       ELSE false END
    UNION ALL
    SELECT a.id,a.environment,encode(sha256(convert_to(jsonb_build_array(a.revocation_hash,extract(epoch FROM a.created_at))::text,'UTF8')),'hex')
    FROM apns_subscriptions a

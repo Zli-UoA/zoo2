@@ -32,6 +32,18 @@ struct ServiceAccount {
 }
 
 impl FcmConfig {
+    pub(super) fn validate_project(project: &str) -> anyhow::Result<()> {
+        anyhow::ensure!(
+            !project.is_empty()
+                && project.len() <= 100
+                && project
+                    .bytes()
+                    .all(|c| c.is_ascii_alphanumeric() || c == b'-'),
+            "Invalid FCM_PROJECT_ID"
+        );
+        Ok(())
+    }
+
     pub fn from_env() -> anyhow::Result<Option<Self>> {
         #[cfg(test)]
         if let Ok(config) = MOCK_AUTH.try_with(|(raw, _)| Self::parse(raw)) {
@@ -46,15 +58,10 @@ impl FcmConfig {
         }
         let account: ServiceAccount = serde_json::from_str(raw)
             .map_err(|_| anyhow::anyhow!("Invalid FCM_SERVICE_ACCOUNT_JSON"))?;
+        Self::validate_project(&account.project_id)?;
         anyhow::ensure!(
-            !account.project_id.is_empty()
-                && account.project_id.len() <= 100
-                && account
-                    .project_id
-                    .bytes()
-                    .all(|c| c.is_ascii_alphanumeric() || c == b'-')
-                && account.client_email.ends_with(".iam.gserviceaccount.com"),
-            "Invalid FCM service account project or email"
+            account.client_email.ends_with(".iam.gserviceaccount.com"),
+            "Invalid FCM service account email"
         );
         let key = EncodingKey::from_rsa_pem(account.private_key.as_bytes())
             .map_err(|_| anyhow::anyhow!("Invalid FCM service account private key"))?;

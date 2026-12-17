@@ -59,3 +59,8 @@ INSERT INTO notify_jobs(id,job,lease,ready_at,outcome)
  'generation',encode(sha256(convert_to(jsonb_build_array(p.endpoint,p.p256dh,p.auth_secret,extract(epoch FROM p.created_at))::text,'UTF8')),'hex')),
  'mine',now()+interval '1 day','started'
  FROM push_subscriptions p WHERE p.id IN (SELECT n::text FROM generate_series(1,8) n);
+-- Disjoint 32-device FCM batches for each concurrent session.
+UPDATE push_subscriptions SET endpoint='fcm:device:'||md5(id)::uuid::text||':dm-calls'
+ WHERE id IN (SELECT n::text FROM generate_series(101,356) n);
+UPDATE notification_events SET user_id=id WHERE id IN (SELECT n::text FROM generate_series(101,356) n);
+DELETE FROM apns_subscriptions WHERE id IN (SELECT n::text FROM generate_series(101,356) n);

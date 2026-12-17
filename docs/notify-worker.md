@@ -16,7 +16,7 @@ Android プレビューの添付候補は対象投稿の A 件を調べ先頭 1 
 2. zoo2-infra の Git 管理で同じイメージの /home/nonroot/zoo_notify_worker を先に起動する。専用 DATABASE_URL は LISTEN 可能な直接接続を使う。レプリカ当たり DB_MAX_POOL_SIZE と常設 1 接続を確保する。公開 API の .env、S3 や OIDC の秘密情報は渡さない。
 3. 既存の資格情報を有効な配送先ごとにワーカーに渡す。Web Push は VAPID_PUBLIC_KEY、VAPID_PRIVATE_KEY、VAPID_SUBJECT。Android は zoo2-fcm の FCM_SERVICE_ACCOUNT_JSON。APNs は zoo2-apns の APPLE_TEAM_ID と環境ごとの APNS_SANDBOX_KEY_ID、APNS_SANDBOX_PRIVATE_KEY または APNS_PRODUCTION_KEY_ID、APNS_PRODUCTION_PRIVATE_KEY。各組の未設定はその配送を無効化し、不完全な鍵は起動時に拒否する。新規の秘密鍵は不要。全方式が無効なら取得前に起動を拒否する。一部方式が無効だと対応する既存登録で準備に失敗する。稼働中の全レプリカに同じ有効方式を設定する。
 4. 内部監視用の NOTIFY_WORKER_HOST（既定 0.0.0.0）、NOTIFY_WORKER_PORT（8084）で /healthz と /metrics を確認する。ループの停止は 503、DB 再試行中は 200。zoo_notify_ready_lag_seconds は各スクレイプ時点で処理可能な最古の未処理ジョブの期限超過秒数。空なら 0、DB 取得失敗時は NaN。処理中のリースと削除待ちは除く。success_total、failure_total、invalid_tokens_total は端末への送信成功、失敗、失効応答の件数。失効と送信準備失敗は失敗にも含む。zoo_notify_prepare_failure_total は準備失敗の延べ回数。増加時は鍵と有効方式の一致を確認する。
-5. API に ZOO_NOTIFY_MODE=dedicated と有効な方式の公開設定だけを渡す。VAPID_PUBLIC_KEY、FCM_PROJECT_ID、APNS_SANDBOX_ENABLED=true、APNS_PRODUCTION_ENABLED=true をワーカーと一致させる。未設定の方式は登録を受け付けない。API から配信用の秘密鍵を外す。ZOO_DELIVERY_MODE とは独立で、ZOO_NOTIFY_MODE の未設定、空、embedded は従来のプロセス内配送。不正値は起動エラー。戻す場合は鍵と embedded を API に戻してから、残ったジョブを処理したワーカーを止める。
+5. API に ZOO_NOTIFY_MODE=dedicated と有効な方式の公開設定だけを渡す。VAPID_PUBLIC_KEY、FCM_PROJECT_ID、APNS_SANDBOX_ENABLED=true、APNS_PRODUCTION_ENABLED=true をワーカーと一致させる。未設定または空の方式は登録を受け付けない。専用 API は起動時に VAPID_PUBLIC_KEY がパディングなしの base64url で表した非圧縮 P-256 曲線上の点であることと、FCM_PROJECT_ID が 100 字以内の ASCII 英数字・ハイフンだけであることを検査する。これらの検査に秘密鍵は不要。API から配信用の秘密鍵を外す。ZOO_DELIVERY_MODE とは独立で、ZOO_NOTIFY_MODE の未設定、空、embedded は従来のプロセス内配送。不正値は起動エラー。戻す場合は鍵と embedded を API に戻してから、残ったジョブを処理したワーカーを止める。
 
 移行中は embedded と API の鍵読み込み、切替フラグを残す。全サービスの移行完了後、旧版の稼働がなく、
 未処理ジョブを解消し、切り戻し期間も終了した時点で、移行専用の経路と設定を別変更で撤去する（item 130）。
@@ -91,6 +91,7 @@ python3 tests/notify/report.py > ../docs/notify-worker-results.md
 - plans.py は schema.sql の関数本体、本体の SQL リテラルと、Toasty のモデル・登録照合条件に対応する SELECT と DELETE を使う。
   参照表の検索キーと型を再現した別スキーマを作り、履歴の大半を同じ受信者に集中させる。
   対象あり（末尾 1）、ミュート（末尾 2）、存在しない通知、終了前の招待、失効したリースも検査する。
+  FCM 登録だけを持つ 32 人の通常通知、DM 着信、終了を接続ごとに異なる宛先で投入し、各回の挿入件数が 32 件であることも検査する。
   SQL の初回計画と全標本は規模・計画・同時数別の JSON に保存する。NOTIFY は実行計画を持たず、API 計測に含める。
 - 全標本で除外行と loops を含む走査・中間行数を検査し、各ソート入力にも上限を設け、ディスクソートと再帰を禁止する。
   100 万件時の最大論理ブロック数は同条件の 30 万件時の 2 倍 + 32 以下とした。索引高の差やページ分割を許容する。
@@ -129,3 +130,7 @@ P 人の各 user_id につき設定 1 行以内、O(P log N)。新しい集計�
 ### 退出後の着信終了
 
 終了時だけ、終了済みの招待先本人と一致する有効な購読世代へ閉じるための識別子を送る。Web は暗号化できる購読、Android は DM 着信対応の登録に限定する。配送ビューは終了時に購読情報だけを返し、チャンネル・発信者・本文は返さない。開始と通常通知の閲覧権限は従来どおり確認する。ジョブ・招待・購読はそれぞれ主キー 1 件、所属は複合キー 1 件以内で、最大表サイズ N に対し O(log N)。追加の結合、集計、ソートはない。
+
+### FCM の配送対象と探索上限
+
+FCM は不在着信を除外し、通話の開始・終了は DM かつ末尾が `:dm-calls` の登録だけを対象にする。投入時と配送ビューで同じ条件を確認する。登録 D 件のうち FCM 登録 F 件について、イベントなら通知主キー 1 件、通話なら招待主キーとチャンネル主キー各 1 件まで参照する。参照表の最大行数 N に対し追加分は O(F log N)。配送ビューは既存の結合先を使い、走査、ソート、集計を追加しない。判定に使うのは現在のチャンネルと通知で、投入済みの対象外ジョブも送信開始できない。

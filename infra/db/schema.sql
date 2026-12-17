@@ -5766,6 +5766,9 @@ LEFT JOIN public.messages m ON m.id=n.message_id AND m.channel_id=c.id AND m.del
 LEFT JOIN public.user_channel_notification_settings s ON s.user_id=u.id AND s.channel_id=c.id
 WHERE q.outcome IS NULL AND q.lease IS NOT NULL AND q.ready_at>clock_timestamp()
  AND (p.id IS NOT NULL OR a.id IS NOT NULL)
+ AND (q.job->>'provider'<>'fcm' OR CASE q.job->>'kind'
+      WHEN 'event' THEN n.notification_type<>'missed_call'
+      ELSE c.is_dm AND p.endpoint LIKE 'fcm:%:dm-calls' END)
  AND ((q.job->>'kind'='test' AND a.id IS NOT NULL) OR (
     c.id IS NOT NULL AND c.deleted_at IS NULL AND actor.id IS NOT NULL
     AND (q.job->>'kind'='end' OR NOT c.is_private AND NOT c.is_dm AND NOT u.is_guest OR EXISTS(

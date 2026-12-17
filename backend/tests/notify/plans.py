@@ -1,6 +1,7 @@
 """Run against an isolated PostgreSQL with schema.sql applied, using psql and stdlib."""
 import concurrent.futures
 import json
+import hashlib
 import math
 import os
 import pathlib
@@ -62,6 +63,11 @@ def cases(i,digest):
     for p in (1, 32):
         rows = [{"id": f"new{i}-{n}", "kind":"event", "recipient":str(n+1)} for n in range(p)]
         yield f"insert_{p}", sql("push/worker.rs","INSERT INTO notify_jobs(id,job)"), "'"+json.dumps(rows)+"'", 2*p
+    for kind in ("event", "start", "end"):
+        recipients = [str(101 + (i-1)*32 + n) for n in range(32)]
+        rows = [{"id": user if kind=="event" else hashlib.md5(user.encode()).hexdigest(),
+                 "kind": kind, "recipient": user} for user in recipients]
+        yield f"insert_fcm_{kind}", sql("push/worker.rs","INSERT INTO notify_jobs(id,job)"), "'"+json.dumps(rows)+"'", 64
     yield "invalidate", "SELECT invalidate($1,$2,NULLIF($3,'')::timestamp)::text", f"'invalid{i}','mine','2099-01-01'", 1
     yield "delivery", state("target"), owner+",'mine'", 2
     yield "android", state("target"), f"'android{i}','mine'", 2
@@ -84,17 +90,17 @@ def cases(i,digest):
         yield key, state(name), args, 8 if key.startswith("claim") else 2 if key in ("start","expired") else 1
 
 
-def inspect(node, counts, limit):
+def inspect(node, counts, limit, fcm_batch=False):
     work = (node["Actual Rows"] + node.get("Rows Removed by Filter",0)
             + node.get("Rows Removed by Index Recheck",0)
             + node.get("Rows Removed by Join Filter",0)) * node["Actual Loops"]
     name = node.get("Relation Name")
     if name and node["Node Type"] != "ModifyTable":
         counts[name] = counts.get(name,0)+work
-        assert counts[name] <= (2 if name=="users" else limit if name in ("notify_jobs","push_subscriptions","apns_subscriptions","user_event_settings") else 1), counts
+        assert counts[name] <= (32 if fcm_batch and name in ("notification_events","channels","call_invites") else 2 if name=="users" else limit if name in ("notify_jobs","push_subscriptions","apns_subscriptions","user_event_settings") else 1), counts
     assert work <= limit and node["Node Type"] != "Recursive Union" and node.get("Sort Space Type") != "Disk", node
     for child in node.get("Plans",[]):
-        inspect(child, counts, limit)
+        inspect(child, counts, limit, fcm_batch)
 
 
 def ms(t):
@@ -157,7 +163,9 @@ def run(total, mode, workers, barrier, i):
                 plan = json.loads(raw)[0]
                 root = plan["Plan"]
                 counts = {}
-                inspect(root,counts,limit)
+                inspect(root,counts,limit,key.startswith("insert_fcm_"))
+                if key.startswith("insert_fcm_"):
+                    assert root["Tuples Inserted"] == 32, key
                 if key in ("delivery","android"):
                     assert root["Actual Rows"] == 1, key
                 if key.endswith(("_1","_2")) and not key.startswith("insert"):

@@ -22,6 +22,26 @@ pub struct PushConfig {
 }
 
 impl PushConfig {
+    fn validate_public(public: &str) -> anyhow::Result<()> {
+        use openssl::{
+            bn::BigNumContext,
+            ec::{EcGroup, EcPoint},
+            nid::Nid,
+        };
+        const INVALID: &str = "VAPID_PUBLIC_KEY must be an uncompressed P-256 base64url public key";
+        anyhow::ensure!(public.len() == 87, INVALID);
+        let bytes = URL_SAFE_NO_PAD
+            .decode(public)
+            .map_err(|_| anyhow::anyhow!(INVALID))?;
+        anyhow::ensure!(bytes.len() == 65 && bytes[0] == 4, INVALID);
+        let group = EcGroup::from_curve_name(Nid::X9_62_PRIME256V1)?;
+        let mut ctx = BigNumContext::new()?;
+        let point =
+            EcPoint::from_bytes(&group, &bytes, &mut ctx).map_err(|_| anyhow::anyhow!(INVALID))?;
+        anyhow::ensure!(point.is_on_curve(&group, &mut ctx)?, INVALID);
+        Ok(())
+    }
+
     pub fn from_env() -> anyhow::Result<Option<Self>> {
         let public = std::env::var("VAPID_PUBLIC_KEY").unwrap_or_default();
         let private = std::env::var("VAPID_PRIVATE_KEY").unwrap_or_default();
@@ -33,14 +53,7 @@ impl PushConfig {
         if public.is_empty() && private.is_empty() && subject.is_empty() {
             return Ok(None);
         }
-        anyhow::ensure!(
-            public.len() == 87
-                && public.starts_with('B')
-                && public
-                    .bytes()
-                    .all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_'),
-            "VAPID_PUBLIC_KEY must be an uncompressed P-256 base64url public key"
-        );
+        Self::validate_public(&public)?;
         anyhow::ensure!(
             subject.starts_with("mailto:") || subject.starts_with("https://"),
             "VAPID_SUBJECT must be a mailto: or https: contact"

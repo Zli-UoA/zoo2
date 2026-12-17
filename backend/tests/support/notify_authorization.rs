@@ -913,3 +913,162 @@ async fn listen_retries_are_spaced_and_recovery_wakes_claims() -> anyhow::Result
     assert!(attempts[2] - attempts[1] >= Duration::from_secs(4));
     Ok(())
 }
+
+#[test]
+fn dedicated_public_configuration() -> anyhow::Result<()> {
+    const CHILD: &str = "NOTIFY_PUBLIC_TEST_CHILD";
+    if let Ok(valid) = std::env::var(CHILD) {
+        assert!(super::dedicated());
+        assert_eq!(super::validate_api().is_ok(), valid == "true");
+        if valid == "true" {
+            assert_eq!(super::public_key()?, super::setting("VAPID_PUBLIC_KEY"));
+            assert_eq!(super::project()?, super::setting("FCM_PROJECT_ID"));
+        }
+        return Ok(());
+    }
+    let mut failed = vec![];
+    for (name, key, project, valid) in [
+        ("disabled", "", "", true),
+        (
+            "public only",
+            crate::push::tests::TEST_PUBLIC,
+            "test-project",
+            true,
+        ),
+        ("invalid key", "invalid", "", false),
+        ("invalid point", &format!("B{}", "A".repeat(86)), "", false),
+        ("invalid project", "", "../invalid", false),
+        ("long project", "", &"x".repeat(101), false),
+    ] {
+        let status = std::process::Command::new(std::env::current_exe()?)
+            .arg("dedicated_public_configuration")
+            .env_clear()
+            .env(CHILD, valid.to_string())
+            .env("ZOO_NOTIFY_MODE", "dedicated")
+            .env("VAPID_PUBLIC_KEY", key)
+            .env("FCM_PROJECT_ID", project)
+            .output()?;
+        if !status.status.success() || !String::from_utf8_lossy(&status.stdout).contains("1 passed")
+        {
+            failed.push(name);
+        }
+    }
+    assert!(failed.is_empty(), "{failed:?}");
+    Ok(())
+}
+
+#[tokio::test]
+#[ignore = "Isolated PostgreSQL with sql/notify-grants.sql"]
+async fn dedicated_fcm_scope() -> anyhow::Result<()> {
+    let mut db = crate::db::init_db(&std::env::var("DATABASE_URL")?).await?;
+    let mut tx = db.transaction().await?;
+    let id = uuid::Uuid::new_v4().to_string();
+    for sql in [
+        "INSERT INTO users(id,user_name,display_name) VALUES($1,$1,'fcm')",
+        "INSERT INTO channels(id,channel_name,created_user_id,is_private,is_dm) VALUES($1,$1,$1,true,true)",
+        "INSERT INTO channel_user(user_id,channel_id,joined_at) VALUES($1,$1,now())",
+        "INSERT INTO messages(id,user_id,channel_id,content) VALUES($1,$1,$1,'test')",
+        "INSERT INTO notification_events(id,user_id,actor_id,channel_id,message_id,notification_type) VALUES($1,$1,$1,$1,$1,'dm')",
+        "INSERT INTO call_invites(id,inviter_id,invitee_id,channel_id,expires_at) VALUES($1::text::uuid,$1,$1,$1,now()+interval '1 hour')",
+        "INSERT INTO push_subscriptions(id,user_id,endpoint,created_at) VALUES($1,$1,'fcm:device:'||$1,now()),('opt-'||$1,$1,'fcm:second:'||$1||':dm-calls',now())",
+    ] {
+        toasty::sql::statement(sql).bind(&id).exec(&mut tx).await?;
+    }
+    let mut observed = Vec::new();
+    for (kind, dm, missed) in [
+        ("event", true, false),
+        ("event", true, true),
+        ("start", false, false),
+        ("start", true, false),
+        ("end", false, false),
+        ("end", true, false),
+    ] {
+        toasty::sql::statement("UPDATE channels SET is_dm=$2::text::boolean WHERE id=$1")
+            .bind(&id)
+            .bind(dm.to_string())
+            .exec(&mut tx)
+            .await?;
+        if missed {
+            toasty::sql::statement("UPDATE notification_events SET notification_type='missed_call',message_id=NULL WHERE id=$1").bind(&id).exec(&mut tx).await?;
+        }
+        if kind == "end" {
+            toasty::sql::statement(
+                "UPDATE call_invites SET status='accepted' WHERE id=$1::text::uuid",
+            )
+            .bind(&id)
+            .exec(&mut tx)
+            .await?;
+        }
+        let job = json!({"kind":kind,"id":id,"recipient":id});
+        insert(&mut tx, vec![job]).await?;
+        let rows = apps::query(
+            &mut tx,
+            "DELETE FROM notify_jobs WHERE job->>'recipient'=$1 RETURNING job::text",
+            &[&id],
+        )
+        .await?;
+        // Recreate legacy rows independently of the enqueue filter.
+        toasty::sql::statement("INSERT INTO notify_jobs(id,lease,ready_at,job)
+            SELECT id,'probe',now()+interval '1 hour',jsonb_build_object('id',$1::text,'kind',$2::text,'provider','fcm','recipient',$1,'device',id,
+              'generation',encode(sha256(convert_to(jsonb_build_array(endpoint,p256dh,auth_secret,extract(epoch FROM created_at))::text,'UTF8')),'hex'))
+            FROM push_subscriptions WHERE user_id=$1").bind(&id).bind(kind).exec(&mut tx).await?;
+        for device in [id.clone(), format!("opt-{id}")] {
+            let allowed = if kind == "event" {
+                !missed
+            } else {
+                dm && device != id
+            };
+            let queued = rows.iter().any(|r| r["device"] == device);
+            toasty::sql::statement("SET LOCAL ROLE zoo_notify_worker")
+                .exec(&mut tx)
+                .await?;
+            let target = apps::query(&mut tx, TARGET, &[&device, "probe"])
+                .await?
+                .pop();
+            let digest = target
+                .as_ref()
+                .and_then(|t| t["digest"].as_str())
+                .unwrap_or("missing");
+            let started = !apps::query(&mut tx, START, &[&device, "probe", digest])
+                .await?
+                .is_empty();
+            if !allowed {
+                toasty::sql::query("SELECT notify_private.invalidate($1,'probe',NULL)::text")
+                    .bind(&device)
+                    .exec(&mut tx)
+                    .await?;
+            }
+            toasty::sql::statement("RESET ROLE").exec(&mut tx).await?;
+            let kept = PushSubscription::get_by_id(&mut tx, device.as_str())
+                .await
+                .is_ok();
+            if (queued, target.is_some(), started, kept) != (allowed, allowed, allowed, true) {
+                observed.push((
+                    kind,
+                    dm,
+                    missed,
+                    device != id,
+                    queued,
+                    target.is_some(),
+                    started,
+                    kept,
+                ));
+            }
+            if !kept {
+                break;
+            }
+        }
+        if !observed.is_empty() {
+            break;
+        }
+        toasty::sql::statement("DELETE FROM notify_jobs WHERE job->>'recipient'=$1")
+            .bind(&id)
+            .exec(&mut tx)
+            .await?;
+    }
+    assert!(
+        observed.is_empty(),
+        "kind,dm,missed,opt,queued,read,started,kept: {observed:?}"
+    );
+    Ok(())
+}
