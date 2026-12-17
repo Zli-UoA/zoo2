@@ -881,22 +881,10 @@ impl App {
                         }
                     }
                     if batch_up_to_date && self.channels_resyncing {
-                        // 再同期した最新スナップショットで平文のまま確認できた行だけ保留を解除する。
-                        // 中断した古い購読の空バッチが残っていても、リセット直後の空ストアでは解除しない。
-                        let store = &self.store;
-                        self.uncertain_encrypt_channels
-                            .retain(|channel_id| store.channel(channel_id).is_none());
-                        self.uncertain_encrypt_dm_names.retain(|name| {
-                            !store
-                                .channels()
-                                .iter()
-                                .any(|channel| channel.channel_name == *name)
-                        });
-                        if self.uncertain_encrypt_channels.is_empty()
-                            && self.uncertain_encrypt_dm_names.is_empty()
-                        {
-                            self.channels_resyncing = false;
-                        }
+                        // Electric は主 DB より遅れて古い平文行を返し得るため、平文行だけでは
+                        // uncertain_encrypt_* を解除しない（暗号化行の到着または主 DB の POST /api/dms
+                        // 応答でのみ解除する）。
+                        self.channels_resyncing = false;
                     }
                 } else {
                     self.store.apply(&id, batch);
@@ -1128,7 +1116,7 @@ impl App {
                 requested_encryption,
                 encrypted,
             } => {
-                self.settle_encrypt_dm_success(seq, &channel_id);
+                self.settle_encrypt_dm_success(seq, &channel_id, requested_encryption, encrypted);
                 // 最後に選んだ作成の応答だけが開く（古い応答で送り先を変えない）。
                 let open = seq == self.create_seq;
                 self.finish_created(channel_id, requested_encryption, encrypted, open);
@@ -1354,7 +1342,7 @@ impl App {
                 requested_encryption,
                 encrypted,
             } => {
-                self.settle_encrypt_dm_success(seq, &channel_id);
+                self.settle_encrypt_dm_success(seq, &channel_id, requested_encryption, encrypted);
                 // 選び直し（平文→暗号化など）や、待つ間に別のチャンネルを開いたあとの古い応答では開かない。
                 let open = seq == self.create_seq && self.self_dm_pending;
                 self.finish_created(channel_id, requested_encryption, encrypted, open);
@@ -2380,14 +2368,45 @@ impl App {
         })
     }
 
-    fn settle_encrypt_dm_success(&mut self, seq: u64, channel_id: &str) {
+    fn settle_encrypt_dm_success(
+        &mut self,
+        seq: u64,
+        channel_id: &str,
+        requested_encryption: bool,
+        encrypted: bool,
+    ) {
+        let pending = self.in_flight_encrypt_dms.remove(&seq);
+        // 暗号化要求に対して平文応答が返った（格下げの疑い）場合は、平文送信の保留を解除しない。
+        if requested_encryption && !encrypted {
+            self.uncertain_encrypt_channels
+                .insert(channel_id.to_owned());
+            if let Some(pending) = pending {
+                if let Some(id) = pending.channel_id {
+                    self.uncertain_encrypt_channels.insert(id);
+                }
+                self.uncertain_encrypt_dm_names.insert(pending.plain_name);
+            }
+            self.refresh_forward_destinations();
+            return;
+        }
+        // 主 DB からの応答で暗号化状態が確定した（暗号化済み、または平文要求で平文のまま確認）。
         self.uncertain_encrypt_channels.remove(channel_id);
-        if let Some(pending) = self.in_flight_encrypt_dms.remove(&seq) {
+        if let Some(channel) = self.store.channel(channel_id) {
+            if let Some(rest) = channel.channel_name.strip_prefix("edm:") {
+                self.uncertain_encrypt_dm_names
+                    .remove(&format!("dm:{rest}"));
+            } else {
+                self.uncertain_encrypt_dm_names
+                    .remove(&channel.channel_name);
+            }
+        }
+        if let Some(pending) = pending {
             if let Some(id) = pending.channel_id {
                 self.uncertain_encrypt_channels.remove(&id);
             }
             self.uncertain_encrypt_dm_names.remove(&pending.plain_name);
         }
+        self.refresh_forward_destinations();
     }
 
     pub async fn recv_channels_shape(&mut self) -> Option<(u64, ShapeEvent)> {
@@ -2487,7 +2506,7 @@ impl App {
                 self.uncertain_encrypt_dm_names.insert(pending.plain_name);
                 self.resync_channels();
                 self.notify(format!(
-                    "{message}（暗号化の切り替え結果を確認できなかったため、チャンネル一覧を再同期して確認するまで平文送信を止めています）"
+                    "{message}（暗号化の切り替え結果を確認できなかったため、主 DB の応答または暗号化完了を確認するまで平文送信を止めています。もう一度 DM を開き直してください）"
                 ));
             }
             self.refresh_forward_destinations();
@@ -7253,7 +7272,8 @@ mod tests {
         assert!(app.is_pending_encrypt_dm("d1"));
         assert!(app.store.channel("d1").is_none());
 
-        // 現在の世代の新しいスナップショットで平文のまま確認できたら保留を解除する。
+        // 現在の世代の新しいスナップショットでも、Electric が主 DB より遅れている可能性があるため
+        // 平文行の存在だけでは保留を解除せず、平文送信・転送を止め続ける。
         let current_gen = app.channels_sync_gen;
         app.on_channels_shape(
             current_gen,
@@ -7272,6 +7292,19 @@ mod tests {
                 },
             ),
         );
+        assert!(app.is_pending_encrypt_dm("d1"));
+        assert!(!app.can_forward_to(app.store.channel("d1").unwrap()));
+        app.submit();
+        assert_eq!(app.composer.lines().join("\n"), "secret draft");
+
+        // 主 DB の POST /api/dms 応答（平文要求で平文のまま確認）が届いたときに初めて保留を解除する。
+        let confirm_seq = app.create_seq + 1;
+        app.on_app_event(AppEvent::Created {
+            seq: confirm_seq,
+            channel_id: "d1".into(),
+            requested_encryption: false,
+            encrypted: false,
+        });
         assert!(!app.is_pending_encrypt_dm("d1"));
         assert!(app.can_forward_to(app.store.channel("d1").unwrap()));
 
