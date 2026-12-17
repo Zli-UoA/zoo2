@@ -6883,6 +6883,12 @@ async fn zip_edit_preserves_author_file_line_after_fetch() -> anyhow::Result<()>
         .expect(9)
         .mount(&files)
         .await;
+    Mock::given(method("GET"))
+        .and(path("/files/old"))
+        .respond_with(ResponseTemplate::new(200))
+        .expect(0)
+        .mount(&files)
+        .await;
     let mut config = Config::from_env();
     config.dev_auth_enabled = true;
     config.slack.import_bot_token = None;
@@ -6913,6 +6919,16 @@ async fn zip_edit_preserves_author_file_line_after_fetch() -> anyhow::Result<()>
     let edited_id = backend::slack::message_id(&team, "C1", "1704070000.000003");
     let same_ms_id = backend::slack::message_id(&team, "C1", "1704070000.000004");
     // 4件目は Slack の .000601 と Zoo の .000900 がともに .001 と表示される。
+    let fetch_and_replay = (
+        3,
+        body,
+        true,
+        false,
+        "1704070002.000701",
+        "1704070002.000702",
+        901,
+        "902",
+    );
     for (version, text, fetch, marked, edit, expected, sub, same_ms_expected) in [
         (1, "", false, true, "1704070001.000000", "Zoo", 601, "Zoo"),
         (
@@ -6945,16 +6961,9 @@ async fn zip_edit_preserves_author_file_line_after_fetch() -> anyhow::Result<()>
             902,
             "902",
         ),
-        (
-            3,
-            body,
-            true,
-            false,
-            "1704070002.000701",
-            "1704070002.000702",
-            901,
-            "902",
-        ),
+        fetch_and_replay,
+        // 取得後の同じ ZIP では再ダウンロードしない。
+        fetch_and_replay,
     ] {
         if fetch {
             config.slack.import_bot_token = Some("xoxb-test".into());
@@ -7154,6 +7163,30 @@ async fn zip_edit_preserves_author_file_line_after_fetch() -> anyhow::Result<()>
         if version == 1 {
             sql(&api,"UPDATE slack_files SET slack_channel_id=NULL,name='old.txt',size=32,mimetype='image/png',url_private_download=$2,in_content=true
                 WHERE team_id=$1 AND slack_file_id IN ('Z5','Z6') RETURNING '{}'::text",&[&team,&format!("{}/files/old",files.uri())]).await?;
+            // 完了ジョブの旧行 Z6 を行単位のワーカーが先に処理する。Z5 は待機のまま。
+            sql(
+                &api,
+                "UPDATE slack_files SET created_at=now()-interval '1 day'
+                WHERE team_id=$1 AND slack_file_id='Z6' RETURNING '{}'::text",
+                &[&team],
+            )
+            .await?;
+            let mut enabled = config.clone();
+            enabled.slack.import_bot_token = Some("xoxb-test".into());
+            let early = AppState::new(worker_db.clone(), enabled);
+            assert!(backend::slack::worker::orphan_files_once(&early, &team).await?);
+            let skipped = sql(
+                &api,
+                "SELECT json_build_object('status',f.status,'error',f.error,'job',j.status)::text
+                FROM slack_files f JOIN slack_import_jobs j ON j.id=f.job_id
+                WHERE f.team_id=$1 AND f.slack_file_id='Z6'",
+                &[&team],
+            )
+            .await?;
+            assert_eq!(
+                skipped,
+                [json!({"status":"skipped","error":"Unverified message","job":"completed"})]
+            );
         }
         for (row, valid) in pending_rows.iter().zip([true, version != 1, fetch, false]) {
             assert_eq!(row["attached"], valid && fetch, "{row}");

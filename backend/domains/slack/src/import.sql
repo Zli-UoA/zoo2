@@ -147,5 +147,17 @@ ON CONFLICT (team_id,slack_file_id,message_id) DO UPDATE
       OR (slack_files.slack_channel_id=EXCLUDED.slack_channel_id AND $3<>''))
     AND (slack_files.status IN ('pending','failed') OR (slack_files.status='skipped' AND $13::boolean
       AND (slack_files.error IN ('Unsupported file URL','Unsupported content type')
-        OR slack_files.error LIKE 'File exceeds % bytes')))
+        OR slack_files.error LIKE 'File exceeds % bytes'
+        -- 行単位の取得が先に旧行を拒否した場合だけ、承認済み ZIP から復旧する。
+        OR (slack_files.error='Unverified message' AND slack_files.slack_channel_id IS NULL
+          AND EXISTS (
+            SELECT FROM slack_import_jobs j
+            JOIN channels c ON c.id=$5 AND NOT c.encrypted AND NOT c.is_dm AND c.deleted_at IS NULL
+            JOIN slack_import_approvals a ON a.job_id=j.id AND a.slack_channel_id=$12 AND a.is_private=c.is_private
+            WHERE j.id=$3 AND j.team_id=$1 AND j.source_id IS NOT NULL AND j.status='importing'
+              AND j.lease_token IS NOT NULL AND j.lease_until>clock_timestamp()
+              AND ((a.action='existing' AND a.channel_id=c.id)
+                OR (a.action='create' AND c.slack_import_kind='created'
+                  AND c.id=substr(encode(sha256(convert_to('slack-channel:'||$1||':'||$12,'UTF8')),'hex'),1,32)::uuid::text))
+            FOR SHARE OF a,c)))))
 $command$;

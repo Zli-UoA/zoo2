@@ -867,6 +867,22 @@ INSERT INTO slack_files(team_id,slack_file_id,channel_id,message_id,uploader_id,
  SELECT 'T',id,'ch','75b2b88a-6ff7-d80e-dc8d-a5073bebc377','alice','old','image/png',32,'https://files.slack.com/old',true,
    CASE WHEN id='leased' THEN now()+interval '1 hour' END
  FROM (VALUES('legacy'),('leased')) f(id);
+-- 完了ジョブの旧添付を行単位のワーカーが先に拒否した場合。
+INSERT INTO slack_import_jobs(id,created_by,file_name,file_size,storage_key,team_id,status)
+ VALUES ('src','alice','file',1,'zip','T','ready');
+INSERT INTO slack_import_jobs(id,created_by,file_name,file_size,storage_key,team_id,status,source_id,lease_token,lease_until)
+ SELECT id,'alice','file',1,'zip','T',CASE WHEN id='prior' THEN 'completed' ELSE 'importing' END,'src','token',
+   CASE WHEN id='expired' THEN now()-interval '1 hour' ELSE now()+interval '1 hour' END
+ FROM (VALUES('prior'),('run'),('expired'),('wrong')) jobs(id);
+INSERT INTO slack_import_approvals(job_id,slack_channel_id,action,channel_id,is_private)
+ SELECT id,'C','existing',CASE WHEN id='wrong' THEN 'else' ELSE 'ch' END,false
+ FROM (VALUES('prior'),('run'),('expired'),('wrong')) jobs(id);
+INSERT INTO slack_files(team_id,slack_file_id,channel_id,message_id,uploader_id,name,mimetype,url_private_download,
+ job_id,status,error,slack_channel_id,upload_key,cleanup_started,lease_until)
+ SELECT 'T',id,'ch','75b2b88a-6ff7-d80e-dc8d-a5073bebc377','alice','old','image/png','https://files.slack.com/old',
+   'prior','skipped','Unverified message',CASE WHEN id='known' THEN 'C' END,
+   CASE WHEN id='put' THEN 'reserved' END,id='cleanup',CASE WHEN id='busy' THEN now()+interval '1 hour' END
+ FROM (VALUES('recover'),('known'),('put'),('cleanup'),('busy')) files(id);
 SET LOCAL ROLE zoo_slack_worker;
 DO $$ DECLARE
  mid text := '75b2b88a-6ff7-d80e-dc8d-a5073bebc377';
@@ -875,6 +891,22 @@ DO $$ DECLARE
  r record;
  fid text;
 BEGIN
+ FOR r IN SELECT * FROM (VALUES
+   ('recover','','C','true'),('recover','prior','C','true'),('recover','wrong','C','true'),
+   ('recover','expired','C','true'),('recover','run','D','true'),('recover','run','C','false'),
+   ('known','run','C','true'),('put','run','C','true'),('cleanup','run','C','true'),('busy','run','C','true')
+ ) x(file,job,src,valid) LOOP
+   PERFORM slack_private.enqueue_file('T',r.file,r.job,mid,'ch','alice','new','text/plain','64','https://files.slack.com/new','false',r.src,r.valid);
+   IF NOT EXISTS(SELECT FROM slack_files WHERE slack_file_id=r.file AND job_id='prior' AND status='skipped'
+     AND error='Unverified message' AND url_private_download='https://files.slack.com/old')
+   THEN RAISE EXCEPTION 'Unexpected recovery: %',r; END IF;
+ END LOOP;
+ FOR i IN 1..2 LOOP
+   PERFORM slack_private.enqueue_file('T','recover','run',mid,'ch','alice','new','text/plain','64','https://files.slack.com/new','false','C','true');
+ END LOOP;
+ IF NOT EXISTS(SELECT FROM slack_files WHERE slack_file_id='recover' AND job_id='run' AND status='pending'
+   AND error IS NULL AND slack_channel_id='C' AND url_private_download='https://files.slack.com/new')
+ THEN RAISE EXCEPTION 'Verified ZIP did not restore skipped file'; END IF;
  PERFORM slack_private.enqueue_file('T','legacy','',mid,'ch','alice','new','text/plain','64','','false','C','true');
  PERFORM slack_private.enqueue_file('T','legacy','',mid,'ch','alice','new','text/plain','64','denied','false','C','false');
  PERFORM slack_private.enqueue_file('T','legacy','',mid,'ch','alice','new','text/plain','64','https://files.slack.com/new','false','D','true');
