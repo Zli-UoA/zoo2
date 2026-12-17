@@ -2750,6 +2750,9 @@
     "timeline": "Zoo timeline",
     "post": "Post",
     "back": "Back",
+    "launchLink": "Launch link",
+    "linkCopied": "Copied",
+    "copyError": "Could not copy. Select the field and copy it manually.",
     "copyLink": "Copy launch link",
     "scopes": {
       "notify": "Show notifications in Zoo",

@@ -164,6 +164,7 @@
         "OpenAndClose",
         "Mobile",
         "MobileLaunch",
+        "DesktopLaunch",
         "LaunchWithoutQr"
       ]
     },

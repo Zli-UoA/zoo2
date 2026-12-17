@@ -2750,6 +2750,9 @@
     "timeline": "Zoo のタイムライン",
     "post": "投稿する",
     "back": "戻る",
+    "launchLink": "起動リンク",
+    "linkCopied": "コピーしました",
+    "copyError": "コピーできませんでした。欄を選択して手動でコピーしてください。",
     "copyLink": "起動リンクをコピー",
     "scopes": {
       "notify": "Zoo 内に通知を表示する",

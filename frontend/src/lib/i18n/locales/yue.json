@@ -2750,6 +2750,9 @@
     "timeline": "Zoo 時間線",
     "post": "發佈",
     "back": "返去",
+    "launchLink": "啟動連結",
+    "linkCopied": "已複製",
+    "copyError": "複製唔到。請選取欄位再手動複製。",
     "copyLink": "複製啟動連結",
     "scopes": {
       "notify": "喺 Zoo 顯示通知",

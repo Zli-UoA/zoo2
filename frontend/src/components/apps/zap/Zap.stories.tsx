@@ -4,6 +4,7 @@ import { expect, screen, userEvent } from "storybook/test";
 import { playForImplementation } from "../../../../.storybook/play-for-implementation";
 import { StoryShell } from "../../../../.storybook/shell";
 import { CollectionsProvider, useCollections } from "../../../lib/electric/collections-context";
+import { ZapHome } from "./ZapHome";
 import { ZapRoute } from "./Zap";
 const app = {
   id: "96f706ae-daa2-41b9-b35d-14eaf3c8c340",
@@ -107,5 +108,20 @@ export const LaunchWithoutQr: Story = {
     await expect(
       screen.queryByRole("img", { name: "ミニアプリの起動 QR コード" }),
     ).not.toBeInTheDocument();
+  }),
+};
+
+export const DesktopLaunch: Story = {
+  render: () => (
+    <SeparateApiOrigin>
+      <ZapHome appId={app.id} page="probe.html#C + D" desktop />
+    </SeparateApiOrigin>
+  ),
+  play: playForImplementation(async () => {
+    await expect(screen.getByRole("textbox", { name: "起動リンク" })).toHaveValue(
+      `${window.location.origin}/zap/${app.id}?page=probe.html%23C%20%2B%20D`,
+    );
+    await expect(screen.getByRole("button", { name: "起動リンクをコピー" })).toBeVisible();
+    await expect(screen.getByRole("img", { name: "ミニアプリの起動 QR コード" })).toBeVisible();
   }),
 };

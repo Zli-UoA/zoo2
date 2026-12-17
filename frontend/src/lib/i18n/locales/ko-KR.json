@@ -2750,6 +2750,9 @@
     "timeline": "Zoo 타임라인",
     "post": "게시",
     "back": "뒤로",
+    "launchLink": "실행 링크",
+    "linkCopied": "복사했습니다",
+    "copyError": "복사하지 못했습니다. 입력란을 선택하여 직접 복사해 주세요.",
     "copyLink": "실행 링크 복사",
     "scopes": {
       "notify": "Zoo에 알림 표시",
