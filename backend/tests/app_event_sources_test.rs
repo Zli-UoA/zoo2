@@ -4,6 +4,7 @@ use axum::{
     body::{Body, to_bytes},
     http::{Request, StatusCode},
 };
+use backend::apps::delivery::DeliveryTarget;
 use backend::{apps, config::Config, db::init_db, routes::create_router, state::AppState};
 use serde_json::{Value, json};
 use tower::ServiceExt;
@@ -1609,11 +1610,14 @@ async fn link_callbacks_and_message_streams_obey_their_distinct_read_scopes() ->
         .await?
         .unwrap();
     assert_eq!(claimed["event"]["data"]["links"], link["data"]["links"]);
+    let credential = socket_credential(&f).await?;
     let mut db = f.state.db.clone();
     let mut tx = db.transaction().await?;
     apps::query(&mut tx,"UPDATE app_installations SET manifest=(manifest::jsonb-'link_domains')::text WHERE id=$1 RETURNING '{}'::text",&[&f.installation]).await?;
     tx.commit().await?;
-    assert!(!apps::delivery::can_send(&db, &claimed, None).await?);
+    assert!(
+        !apps::delivery::can_send(&db, &claimed, DeliveryTarget::WebSocket(&credential)).await?
+    );
     assert_eq!(
         request(
             &f.app,
@@ -3598,6 +3602,7 @@ async fn deleted_message_delivery_is_suppressed_after_rejoin() -> anyhow::Result
         "message.deleted"
     ]))
     .await?;
+    let credential = socket_credential(&f).await?;
     let mut db = f.state.db.clone();
     let message = ok(
         &f.app,
@@ -3610,7 +3615,7 @@ async fn deleted_message_delivery_is_suppressed_after_rejoin() -> anyhow::Result
     let id = message["data"]["id"].as_str().unwrap();
     let path = format!("/api/messages/{id}");
     let first = apps::delivery::claim(&db, &f.installation).await?.unwrap();
-    assert!(apps::delivery::can_send(&db, &first, None).await?);
+    assert!(apps::delivery::can_send(&db, &first, DeliveryTarget::WebSocket(&credential)).await?);
     assert_eq!(first["event"]["data"]["content"], "original fixture");
     ok(
         &f.app,
@@ -3621,7 +3626,7 @@ async fn deleted_message_delivery_is_suppressed_after_rejoin() -> anyhow::Result
     )
     .await;
     ok(&f.app, "DELETE", &path, &f.owner, Value::Null).await;
-    assert!(!apps::delivery::can_send(&db, &first, None).await?);
+    assert!(!apps::delivery::can_send(&db, &first, DeliveryTarget::WebSocket(&credential)).await?);
     let mut tx = db.transaction().await?;
     apps::query(&mut tx,"UPDATE app_deliveries SET lease_until=NULL,available_at=now() WHERE installation_id=$1 RETURNING '{}'::text",&[&f.installation]).await?;
     apps::query(
@@ -3641,7 +3646,9 @@ async fn deleted_message_delivery_is_suppressed_after_rejoin() -> anyhow::Result
     )
     .await;
     let deletion = apps::delivery::claim(&db, &f.installation).await?.unwrap();
-    assert!(apps::delivery::can_send(&db, &deletion, None).await?);
+    assert!(
+        apps::delivery::can_send(&db, &deletion, DeliveryTarget::WebSocket(&credential)).await?
+    );
     assert_eq!(deletion["event"]["type"], "message.deleted");
     assert_eq!(deletion["event"]["data"]["id"], id);
     assert!(!deletion.to_string().contains("fixture"));
@@ -3676,7 +3683,7 @@ async fn http_delivery_rechecks_access_on_each_attempt() -> anyhow::Result<()> {
     )
     .await?;
     tx.commit().await?;
-    let target = Some((url, key.as_str().unwrap()));
+    let target = DeliveryTarget::Http(url, key.as_str().unwrap());
     let (_, stop) = tokio::sync::watch::channel(false);
     let first = apps::delivery::claim_http(&db, &f.installation, &stop)
         .await?
@@ -3707,6 +3714,7 @@ async fn http_delivery_rechecks_access_on_each_attempt() -> anyhow::Result<()> {
 async fn encrypted_delivery_requires_current_channel_mode_scope_and_grant() -> anyhow::Result<()> {
     let f = fixture_with_events(json!(["message.created", "message.deleted"])).await?;
     post_messages(&f, 1).await;
+    let credential = socket_credential(&f).await?;
     let mut db = f.state.db.clone();
     let first = apps::delivery::claim(&db, &f.installation).await?.unwrap();
     let mut tx = db.transaction().await?;
@@ -3728,14 +3736,18 @@ async fn encrypted_delivery_requires_current_channel_mode_scope_and_grant() -> a
     raw["previous"] = json!({"content":"omit"});
     apps::query(&mut tx,"INSERT INTO app_deliveries(id,event_id,installation_id,channel_id,event_type,payload) VALUES($1,$1,$2,$3,'message.deleted',$4) RETURNING '{}'::text",&[&Uuid::new_v4().to_string(),&f.installation,&f.channel,&json!({"type":"message.deleted","data":raw}).to_string()]).await?;
     tx.commit().await?;
-    assert!(!apps::delivery::can_send(&db, &first, None).await?);
+    assert!(!apps::delivery::can_send(&db, &first, DeliveryTarget::WebSocket(&credential)).await?);
     let deletion = apps::delivery::claim(&db, &f.installation).await?.unwrap();
     assert_eq!(deletion["event"]["data"], data);
-    assert!(apps::delivery::can_send(&db, &deletion, None).await?);
+    assert!(
+        apps::delivery::can_send(&db, &deletion, DeliveryTarget::WebSocket(&credential)).await?
+    );
     let mut tx = db.transaction().await?;
     apps::query(&mut tx,"UPDATE app_installations SET scopes=(scopes::jsonb-'e2ee:device')::text WHERE id=$1 RETURNING '{}'::text",&[&f.installation]).await?;
     tx.commit().await?;
-    assert!(!apps::delivery::can_send(&db, &deletion, None).await?);
+    assert!(
+        !apps::delivery::can_send(&db, &deletion, DeliveryTarget::WebSocket(&credential)).await?
+    );
     let mut tx = db.transaction().await?;
     apps::query(
         &mut tx,
@@ -3750,7 +3762,9 @@ async fn encrypted_delivery_requires_current_channel_mode_scope_and_grant() -> a
     )
     .await?;
     tx.commit().await?;
-    assert!(!apps::delivery::can_send(&db, &deletion, None).await?);
+    assert!(
+        !apps::delivery::can_send(&db, &deletion, DeliveryTarget::WebSocket(&credential)).await?
+    );
     Ok(())
 }
 
@@ -3758,6 +3772,7 @@ async fn encrypted_delivery_requires_current_channel_mode_scope_and_grant() -> a
 async fn metadata_deletion_only_carries_old_values_while_authorized_and_live() -> anyhow::Result<()>
 {
     let f = fixture_with_events(json!(["message.metadata_deleted"])).await?;
+    let credential = socket_credential(&f).await?;
     let mut db = f.state.db.clone();
     let metadata = json!({"event_type":"issue","event_payload":{"id":42}});
     let posted = ok(
@@ -3782,7 +3797,7 @@ async fn metadata_deletion_only_carries_old_values_while_authorized_and_live() -
         event["event"]["data"],
         json!({"id":id,"previous_metadata":metadata})
     );
-    assert!(apps::delivery::can_send(&db, &event, None).await?);
+    assert!(apps::delivery::can_send(&db, &event, DeliveryTarget::WebSocket(&credential)).await?);
     let delivery = event["delivery_id"].as_str().unwrap();
     let inspect = "SELECT json_build_object('allowed',app_delivery_allowed(d),'data',app_delivery_payload(d)->'data')::text FROM app_deliveries d WHERE id=$1";
     let mut tx = db.transaction().await?;
@@ -3790,7 +3805,7 @@ async fn metadata_deletion_only_carries_old_values_while_authorized_and_live() -
     let revoked = apps::one(&mut tx, inspect, &[delivery]).await?;
     assert_eq!(revoked, json!({"allowed":false,"data":{"id":id}}));
     tx.commit().await?;
-    assert!(!apps::delivery::can_send(&db, &event, None).await?);
+    assert!(!apps::delivery::can_send(&db, &event, DeliveryTarget::WebSocket(&credential)).await?);
     let mut tx = db.transaction().await?;
     apps::query(
         &mut tx,
@@ -3799,7 +3814,7 @@ async fn metadata_deletion_only_carries_old_values_while_authorized_and_live() -
     )
     .await?;
     tx.commit().await?;
-    assert!(apps::delivery::can_send(&db, &event, None).await?);
+    assert!(apps::delivery::can_send(&db, &event, DeliveryTarget::WebSocket(&credential)).await?);
     ok(
         &f.app,
         "DELETE",
@@ -3808,7 +3823,7 @@ async fn metadata_deletion_only_carries_old_values_while_authorized_and_live() -
         Value::Null,
     )
     .await;
-    assert!(!apps::delivery::can_send(&db, &event, None).await?);
+    assert!(!apps::delivery::can_send(&db, &event, DeliveryTarget::WebSocket(&credential)).await?);
     let mut tx = db.transaction().await?;
     let deleted = apps::one(&mut tx, inspect, &[delivery]).await?;
     assert_eq!(deleted, json!({"allowed":true,"data":{"id":id}}));
@@ -3861,6 +3876,7 @@ async fn claim_preserves_priority_and_order_beyond_inaccessible_rows() -> anyhow
 async fn expired_delivery_leaves_the_queue_until_manual_retry() -> anyhow::Result<()> {
     let f = fixture_with_events(json!(["message.created"])).await?;
     post_messages(&f, 1).await;
+    let credential = socket_credential(&f).await?;
     let mut db = f.state.db.clone();
     let first = apps::delivery::claim(&db, &f.installation).await?.unwrap();
     let id = first["delivery_id"].as_str().unwrap();
@@ -3881,7 +3897,7 @@ async fn expired_delivery_leaves_the_queue_until_manual_retry() -> anyhow::Resul
         json!({"expiry":before,"removed":true,"error":"fixture","attempts":1,"ack":null,"token":first["ack_token"]})
     );
     tx.commit().await?;
-    assert!(!apps::delivery::can_send(&db, &first, None).await?);
+    assert!(!apps::delivery::can_send(&db, &first, DeliveryTarget::WebSocket(&credential)).await?);
     assert!(apps::delivery::claim(&db, &f.installation).await?.is_none());
     ok(
         &f.app,
@@ -3895,6 +3911,53 @@ async fn expired_delivery_leaves_the_queue_until_manual_retry() -> anyhow::Resul
     assert_eq!(retry["delivery_id"], id);
     assert_eq!(retry["attempt"], 2);
     assert_ne!(retry["ack_token"], first["ack_token"]);
-    assert!(apps::delivery::can_send(&db, &retry, None).await?);
+    assert!(apps::delivery::can_send(&db, &retry, DeliveryTarget::WebSocket(&credential)).await?);
+    Ok(())
+}
+
+async fn socket_credential(f: &Fixture) -> anyhow::Result<String> {
+    let mut db = f.state.db.clone();
+    let mut tx = db.transaction().await?;
+    let id = apps::one(&mut tx, "SELECT to_json(id)::text FROM app_credentials WHERE installation_id=$1 AND user_id IS NULL AND revoked_at IS NULL", &[&f.installation]).await?;
+    Ok(id.as_str().unwrap().to_owned())
+}
+
+#[tokio::test]
+async fn websocket_delivery_rechecks_the_connected_credential_on_every_attempt()
+-> anyhow::Result<()> {
+    let f = fixture_with_events(json!(["message.created"])).await?;
+    let credential = socket_credential(&f).await?;
+    let other = socket_credential(&fixture_with_events(json!(["message.created"])).await?).await?;
+    post_messages(&f, 1).await;
+    let mut db = f.state.db.clone();
+    let first = apps::delivery::claim(&db, &f.installation).await?.unwrap();
+    assert!(apps::delivery::can_send(&db, &first, DeliveryTarget::WebSocket(&credential)).await?);
+    assert!(!apps::delivery::can_send(&db, &first, DeliveryTarget::Terminal).await?);
+    assert!(!apps::delivery::can_send(&db, &first, DeliveryTarget::WebSocket(&other)).await?);
+    let mut tx = db.transaction().await?;
+    apps::one(
+        &mut tx,
+        "UPDATE app_credentials SET expires_at=now() WHERE id=$1 RETURNING '{}'::text",
+        &[&credential],
+    )
+    .await?;
+    tx.commit().await?;
+    assert!(!apps::delivery::can_send(&db, &first, DeliveryTarget::WebSocket(&credential)).await?);
+    let mut tx = db.transaction().await?;
+    apps::one(&mut tx,"UPDATE app_credentials SET expires_at=now()+interval '1 hour' WHERE id=$1 RETURNING '{}'::text",&[&credential]).await?;
+    apps::one(&mut tx,"UPDATE app_deliveries SET lease_until=NULL,available_at=now() WHERE id=$1 RETURNING '{}'::text",&[first["delivery_id"].as_str().unwrap()]).await?;
+    tx.commit().await?;
+    let retry = apps::delivery::claim(&db, &f.installation).await?.unwrap();
+    assert_eq!(retry["attempt"], 2);
+    assert!(apps::delivery::can_send(&db, &retry, DeliveryTarget::WebSocket(&credential)).await?);
+    let mut tx = db.transaction().await?;
+    apps::one(
+        &mut tx,
+        "UPDATE app_credentials SET revoked_at=now() WHERE id=$1 RETURNING '{}'::text",
+        &[&credential],
+    )
+    .await?;
+    tx.commit().await?;
+    assert!(!apps::delivery::can_send(&db, &retry, DeliveryTarget::WebSocket(&credential)).await?);
     Ok(())
 }

@@ -147,18 +147,54 @@ async fn claim_filtered(
     }
     Ok(value)
 }
+#[derive(Clone, Copy)]
+pub enum DeliveryTarget<'a> {
+    Http(&'a str, &'a str),
+    WebSocket(&'a str),
+    Terminal,
+}
+
 /// claim 後に変わり得る権限・本文の公開状態・宛先を、同じリースの最新の行で確認する。
 /// 外部 I/O の間はトランザクションを保持しない。
 pub async fn can_send(
     db: &toasty::Db,
     event: &Value,
-    http: Option<(&str, &str)>,
+    target: DeliveryTarget<'_>,
 ) -> Result<bool, AppError> {
     let mut db = db.clone();
     let mut tx = db.transaction().await?;
-    let (url, signing) = http.unwrap_or_default();
-    let rows = query(
-        &mut tx,
+    let mut params = vec![
+        event["delivery_id"].as_str().unwrap(),
+        event["ack_token"].as_str().unwrap(),
+    ];
+    // HTTP ワーカーには app_credentials.id の参照権限を与えない。
+    // SQL に埋め込むのは固定の条件だけで、接続ごとの値はすべてバインドする。
+    let destination = match target {
+        DeliveryTarget::Http(url, signing) => {
+            params.extend([url, signing]);
+            "i.manifest::jsonb->>'transport'='http' AND i.manifest::jsonb->>'event_url'=$3 AND i.signing_secret=$4"
+        }
+        DeliveryTarget::WebSocket(credential) => {
+            params.push(credential);
+            r#"i.manifest::jsonb->>'transport'='websocket' AND i.active AND EXISTS (
+                WITH connected AS MATERIALIZED (
+                    SELECT installation_id, user_id, revoked_at, expires_at, scopes
+                    FROM app_credentials WHERE id=$3
+                )
+                SELECT 1 FROM connected t JOIN apps a ON a.id=i.app_id
+                JOIN users u ON u.id=a.bot_user_id
+                WHERE t.installation_id=i.id AND t.user_id IS NULL
+                AND t.revoked_at IS NULL AND t.expires_at>clock_timestamp()
+                AND t.scopes::jsonb <@ i.scopes::jsonb
+                AND a.status='installed' AND a.deleted_at IS NULL AND NOT u.is_deactivated)"#
+        }
+        DeliveryTarget::Terminal => {
+            r#"i.manifest::jsonb->>'transport'='websocket'
+                AND (delivery).event_type IN ('app.uninstalled','tokens.revoked','app.deleted')
+                AND EXISTS (SELECT 1 FROM apps a WHERE a.id=i.app_id AND a.status='disabled')"#
+        }
+    };
+    let sql = format!(
         r#"WITH leased AS MATERIALIZED (
  SELECT d AS delivery FROM app_deliveries d WHERE d.id=$1 AND d.lease_token=$2
  )
@@ -166,18 +202,10 @@ pub async fn can_send(
  FROM leased JOIN app_installations i ON i.id=(delivery).installation_id
  WHERE (delivery).acked_at IS NULL
  AND (delivery).lease_until>clock_timestamp() AND (delivery).expires_at>clock_timestamp()
- AND i.manifest::jsonb->>'transport'=$3
- AND ($3='websocket' OR (i.manifest::jsonb->>'event_url'=$4 AND i.signing_secret=$5))
- AND app_delivery_allowed(delivery)"#,
-        &[
-            event["delivery_id"].as_str().unwrap(),
-            event["ack_token"].as_str().unwrap(),
-            if http.is_some() { "http" } else { "websocket" },
-            url,
-            signing,
-        ],
-    )
-    .await?;
+ AND {destination}
+ AND app_delivery_allowed(delivery)"#
+    );
+    let rows = query(&mut tx, &sql, &params).await?;
     Ok(rows.first() == Some(&event["event"]))
 }
 
@@ -248,11 +276,13 @@ async fn run_socket_inner(
          }
          for _ in 0..16 {match claim(&s.db,installation).await{
           Ok(Some(event))=>{
-           if !active(s,credential).await.unwrap_or(false){
-            terminal_socket(s,ws,installation,Some(event)).await;
-            break 'socket;
+           if !can_send(&s.db,&event,DeliveryTarget::WebSocket(credential)).await.unwrap_or(false){
+            if !active(s,credential).await.unwrap_or(false){
+             terminal_socket(s,ws,installation,Some(event)).await;
+             break 'socket;
+            }
+            break;
            }
-           if !can_send(&s.db,&event,None).await.unwrap_or(false){break;}
            if ws.send(Message::Text(event.to_string().into())).await.is_err(){break;}
           },Ok(None)=>break,Err(_)=>return
          }}
@@ -327,7 +357,10 @@ async fn terminal_socket(
             None => claim_filtered(&s.db, installation, true, 3, None).await,
         };
         if let Ok(Some(event)) = next {
-            if !can_send(&s.db, &event, None).await.unwrap_or(false) {
+            if !can_send(&s.db, &event, DeliveryTarget::Terminal)
+                .await
+                .unwrap_or(false)
+            {
                 continue;
             }
             if ws
@@ -497,7 +530,7 @@ async fn deliver(
         .map_err(timeout)??;
     authorize_and_send(
         deadline,
-        can_send(db, event, Some((url, signing))),
+        can_send(db, event, DeliveryTarget::Http(url, signing)),
         signed_post(client, url, signing, event),
     )
     .await
