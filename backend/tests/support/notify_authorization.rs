@@ -343,3 +343,76 @@ async fn stalled_requests_leave_two_call_slots() {
     assert_eq!(super::claim_query(requests.len() + 1), super::CLAIM_CALL);
     requests.shutdown().await;
 }
+
+#[tokio::test]
+#[ignore = "Dedicated empty PostgreSQL with sql/notify-grants.sql"]
+async fn apns_test_distinguishes_unregistered_device_from_delivery_error() -> anyhow::Result<()> {
+    use crate::models::ApnsSubscription;
+    use axum::{http::StatusCode, response::IntoResponse};
+
+    let mut core = crate::db::init_db(&std::env::var("DATABASE_URL")?).await?;
+    let mut worker = crate::db::init_db(&std::env::var("NOTIFY_TEST_DATABASE_URL")?).await?;
+    let (_stop, rx) = tokio::sync::watch::channel(false);
+    let user = uuid::Uuid::new_v4().to_string();
+    toasty::sql::statement(
+        "INSERT INTO users(id,user_name,display_name) VALUES($1,$1,'APNs test')",
+    )
+    .bind(&user)
+    .exec(&mut core)
+    .await?;
+
+    for expected in [StatusCode::NOT_FOUND, StatusCode::BAD_GATEWAY] {
+        let device = uuid::Uuid::new_v4().to_string();
+        let mut tx = core.transaction().await?;
+        let sub = ApnsSubscription::create()
+            .id(device.as_str())
+            .user_id(user.as_str())
+            .device_token(device.as_str())
+            .environment("sandbox")
+            .revocation_hash(device.as_str())
+            .created_at(crate::models::now_utc_millis())
+            .exec(&mut tx)
+            .await?;
+        let key = super::reserve(&mut tx, &sub, &device).await?;
+        tx.commit().await?;
+        let lease = "apns-contract";
+        let row = super::claim(super::CLAIM, &mut worker, lease, &rx)
+            .await?
+            .unwrap();
+        assert_eq!(row["id"], key);
+        if expected == StatusCode::NOT_FOUND {
+            // Deregistration between reservation and the worker's first lookup.
+            ApnsSubscription::filter(ApnsSubscription::fields().id().eq(device.as_str()))
+                .delete()
+                .exec(&mut core)
+                .await?;
+            super::process(worker.clone(), row, lease.into()).await?;
+        } else {
+            // Simulate a failed delivery only after passing the actual authorization fence.
+            let mut tx = worker.transaction().await?;
+            let target = apps::one(&mut tx, TARGET, &[&key, lease]).await?;
+            tx.commit().await?;
+            assert!(
+                super::begin_send(&mut worker, &key, lease, target["digest"].as_str().unwrap())
+                    .await?
+                    .is_some()
+            );
+            toasty::sql::query("SELECT notify_private.finish($1,$2,'error')::text")
+                .bind(&key)
+                .bind(lease)
+                .exec(&mut worker)
+                .await?;
+        }
+        let err = super::wait_test(&mut core, key.clone()).await.unwrap_err();
+        assert_eq!(err.into_response().status(), expected);
+        toasty::sql::statement("DELETE FROM notify_jobs WHERE id=$1")
+            .bind(&key)
+            .exec(&mut core)
+            .await?;
+    }
+    toasty::sql::statement("DELETE FROM users WHERE id=$1")
+        .bind(&user)
+        .exec(&mut core)
+        .await?;
+    Ok(())
+}

@@ -179,7 +179,12 @@ pub(crate) async fn wait_test(db: &mut toasty::Db, id: String) -> Result<(), App
             .await?;
             match result["status"].as_str() {
                 Some("ok") => return Ok(()),
-                Some("error" | "skipped") => {
+                Some("skipped") => {
+                    return Err(AppError::NotFound(
+                        "この端末の通知登録を確認できません".into(),
+                    ));
+                }
+                Some("error") => {
                     return Err(AppError::BadGateway(
                         "Appleへのテスト通知に失敗しました".into(),
                     ));
