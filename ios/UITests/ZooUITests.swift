@@ -1616,6 +1616,7 @@ final class ZooUITests: XCTestCase {
         let custom = app.buttons["reaction-\(messageID)-:sakura:"]
         XCTAssertTrue(custom.waitForExistence(timeout: 5))
         XCTAssertEqual(custom.value as? String, "1人、自分も付けています")
+        XCTAssertGreaterThan(custom.frame.minX, otherOnly.frame.maxX)
         custom.tap()
         XCTAssertTrue(custom.waitForNonExistence(timeout: 5))
 
