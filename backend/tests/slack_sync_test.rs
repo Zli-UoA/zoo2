@@ -569,6 +569,8 @@ async fn test_slack_sync_resumes_after_429_without_duplicates() -> anyhow::Resul
     link(&state, &key, &alice, &team, "UA", "xoxp-alice").await?;
     link(&state, &key, &bob, &team, "UB", "xoxp-bob").await?;
 
+    let former = create_user(&app, "sync_former").await?;
+    sql(&state, "INSERT INTO slack_users(team_id,slack_user_id,user_id,linked) VALUES($1,'UD',$2,true) RETURNING json_build_object('ok',true)::text", &[&team, &former]).await?;
     // C1: 公開チャンネル。同期カーソルは 1704067200.000000 (エクスポートの最後)
     let c1 = create_channel(&app, &alice, false).await?;
     sql(
@@ -638,7 +640,7 @@ async fn test_slack_sync_resumes_after_429_without_duplicates() -> anyhow::Resul
         .and(query_param("cursor", "page2"))
         .respond_with(ResponseTemplate::new(200).set_body_json(json!({
             "ok": true,
-            "messages": [message(&ts(210), "UB", "first")],
+            "messages": [message(&ts(210), "UD", "first")],
             "has_more": false,
         })))
         .with_priority(4)
@@ -698,6 +700,14 @@ async fn test_slack_sync_resumes_after_429_without_duplicates() -> anyhow::Resul
     due_now(&state, &team).await;
     drain(&worker).await;
     assert_eq!(count_messages(&state, &c1).await, 4);
+    let unlinked = backend::slack::message_id(&team, "C1", &ts(210));
+    let authors = sql(
+        &state,
+        "SELECT json_build_object('author',user_id)::text FROM messages WHERE id=$1",
+        &[&unlinked],
+    )
+    .await?;
+    assert_eq!(authors[0]["author"], backend::slack::user_id(&team, "UD"));
     let reply = backend::slack::message_id(&team, "C1", &ts(310));
     let parent = backend::slack::message_id(&team, "C1", &ts(300));
     let rows = sql(

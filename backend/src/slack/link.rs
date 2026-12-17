@@ -727,7 +727,8 @@ async fn linked_pairs(
     let linked = query(
         tx,
         "SELECT json_build_object('slack_user_id',slack_user_id,'user_id',user_id)::text \
-         FROM slack_users WHERE team_id=$1 AND linked",
+         FROM slack_users s WHERE team_id=$1 AND linked AND EXISTS( \
+           SELECT FROM slack_user_links l WHERE l.team_id=s.team_id AND l.slack_user_id=s.slack_user_id AND l.user_id=s.user_id)",
         &[team],
     )
     .await?;
@@ -917,7 +918,8 @@ async fn still_linked(
     Ok(!query(
         tx,
         "SELECT json_build_object('ok',true)::text FROM slack_users \
-         WHERE team_id=$1 AND slack_user_id=$2 AND user_id=$3 AND linked",
+         WHERE team_id=$1 AND slack_user_id=$2 AND user_id=$3 AND linked \
+           AND EXISTS(SELECT FROM slack_user_links WHERE team_id=$1 AND slack_user_id=$2 AND user_id=$3)",
         &[team, slack_user, user],
     )
     .await?

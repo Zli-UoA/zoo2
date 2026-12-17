@@ -1017,7 +1017,7 @@ pub(super) async fn start_for(
             pick.name.trim(),
             true,
             &user_id,
-            "",
+            None,
         )
         .await?;
         // 新規チャンネルと初期カーソルは Core が同じ文で作成する。

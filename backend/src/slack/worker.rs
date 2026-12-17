@@ -5,7 +5,7 @@
 //! 別の台が同じ段階をやり直す。書き込みは決定的 ID と `ON CONFLICT DO NOTHING` で冪等。
 
 use std::{
-    collections::HashMap,
+    collections::{HashMap, HashSet},
     path::{Path, PathBuf},
     sync::{
         Arc,
@@ -853,7 +853,8 @@ async fn resolve_users_in_id_order_with_additional_users(
         let rows = query(
             tx,
             "SELECT json_build_object('slack_user_id',slack_user_id,'id',user_id)::text \
-             FROM slack_users WHERE team_id=$1 \
+             FROM slack_users s WHERE team_id=$1 \
+             AND EXISTS(SELECT FROM slack_user_links l WHERE l.user_id=s.user_id AND l.team_id=s.team_id AND l.slack_user_id=s.slack_user_id) \
              AND slack_user_id IN (SELECT jsonb_array_elements_text($2::jsonb))",
             &[&ctx.team, &json!(slack_ids).to_string()],
         )
@@ -1060,11 +1061,15 @@ async fn ensure_user(
     fallback_name: Option<&str>,
 ) -> Result<ZooUser, AppError> {
     let fallback_name = fallback_name.filter(|name| !name.is_empty());
+    // 解除後も slack_users は再連携用に残る。現在の本人連携がないときは決定的な ID を使う。
+    let id = super::user_id(team, slack_id);
     if let Some(found) = query(
         tx,
         "SELECT json_build_object('id',u.id,'user_name',u.user_name,'linked',s.linked,'name',s.name,'real_name',s.real_name,'profile_source',s.profile_source,'display_name',u.display_name,'is_bot',u.is_bot,'avatar_url',u.avatar_url)::text FROM slack_users s \
-         JOIN users u ON u.id=s.user_id WHERE s.team_id=$1 AND s.slack_user_id=$2",
-        &[team, slack_id],
+         JOIN users u ON u.id=s.user_id WHERE s.team_id=$1 AND s.slack_user_id=$2 \
+         AND ((u.id=$3 AND u.guest_kind='deactivated') OR (NOT u.is_deactivated AND EXISTS( \
+           SELECT FROM slack_user_links l WHERE l.team_id=$1 AND l.slack_user_id=$2 AND l.user_id=u.id)))",
+        &[team, slack_id, &id],
     )
     .await?
     .into_iter()
@@ -1143,7 +1148,6 @@ async fn ensure_user(
         });
     }
 
-    let id = super::user_id(team, slack_id);
     let handle = profile
         .map(|p| p.name.as_str())
         .filter(|n| !n.trim().is_empty())
@@ -1222,12 +1226,15 @@ async fn ensure_user(
         ],
     )
     .await?;
-    // 既存行があった場合 (別ジョブとの競合など) はそちらを正とする
+    // 過去の本人対応は上書きしない。再連携が先に確定した場合だけ本人を優先する。
     let row = one(
         tx,
-        "SELECT json_build_object('id',u.id,'user_name',u.user_name)::text FROM slack_users s \
-         JOIN users u ON u.id=s.user_id WHERE s.team_id=$1 AND s.slack_user_id=$2",
-        &[team, slack_id],
+        "SELECT json_build_object('id',u.id,'user_name',u.user_name)::text FROM users u \
+         WHERE u.id=COALESCE((SELECT l.user_id FROM slack_user_links l JOIN users linked ON linked.id=l.user_id \
+           JOIN slack_users s ON s.user_id=l.user_id AND s.team_id=l.team_id AND s.slack_user_id=l.slack_user_id \
+           WHERE l.team_id=$1 AND l.slack_user_id=$2 AND NOT linked.is_deactivated),$3) \
+         AND (u.id<>$3 OR u.guest_kind='deactivated')",
+        &[team, slack_id, &id],
     )
     .await?;
     Ok(ZooUser {
@@ -1416,7 +1423,7 @@ async fn import(s: &WorkerState, job: &Job, lease: &Lease) -> Result<(), AppErro
                         name,
                         private,
                         &job.created_by,
-                        &job.id,
+                        Some((&job.id, &job.token)),
                     )
                     .await?
                 }
@@ -1826,8 +1833,9 @@ pub(super) async fn create_channel(
     name: &str,
     is_private: bool,
     admin: &str,
-    job_id: &str,
+    job: Option<(&str, &str)>,
 ) -> Result<((String, String), bool), AppError> {
+    let (job_id, token) = job.unwrap_or_default();
     validate_channel_name(name)?;
     let id = super::channel_id(team, &channel.id);
     let description: String = channel
@@ -1847,26 +1855,29 @@ pub(super) async fn create_channel(
             "Channel name '{name}' is already taken"
         )));
     }
-    let inserted = query(
-        tx,
-        if job_id.is_empty() && crate::core_import::restricted() {
-            "SELECT * FROM slack_private.create_private($1,$2,$3,$4,$5,$6,$7,$8,$9)"
-        } else {
-            crate::core_import::create_channel()
-        },
-        &[
-            &id,
-            name,
-            &description,
-            admin,
-            if is_private { "true" } else { "false" },
-            &channel.created.max(0).to_string(),
-            team,
-            &channel.id,
-            job_id,
-        ],
-    )
-    .await?;
+    let created = channel.created.max(0).to_string();
+    let args: [&str; 10] = [
+        &id,
+        name,
+        &description,
+        admin,
+        if is_private { "true" } else { "false" },
+        &created,
+        team,
+        &channel.id,
+        job_id,
+        token,
+    ];
+    let inserted = if job.is_none() && crate::core_import::restricted() {
+        query(
+            tx,
+            "SELECT * FROM slack_private.create_private($1,$2,$3,$4,$5,$6,$7,$8,$9)",
+            &args[..9],
+        )
+        .await?
+    } else {
+        query(tx, crate::core_import::create_channel(), &args).await?
+    };
     if job_id.is_empty() && !crate::core_import::restricted() && !inserted.is_empty() {
         exec(tx,"INSERT INTO slack_channels(team_id,slack_channel_id,channel_id,last_ts,creator_slack_user_id)
          SELECT $1,$2,$3,'0',slack_user_id FROM slack_user_links WHERE user_id=$4 AND team_id=$1",
@@ -2487,6 +2498,21 @@ fn merge_message_parts(first: &mut SlackMessage, next: &SlackMessage) {
             first.replies.push(reply.clone());
         }
     }
+    let mut seen: HashSet<_> = HashSet::new();
+    for reaction in &mut first.reactions {
+        reaction
+            .users
+            .retain(|user| seen.insert((reaction.name.clone(), user.clone())));
+    }
+    for reaction in &next.reactions {
+        let mut added = reaction.clone();
+        added
+            .users
+            .retain(|user| seen.insert((added.name.clone(), user.clone())));
+        if !added.users.is_empty() {
+            first.reactions.push(added);
+        }
+    }
     for file in &next.files {
         if !first.files.iter().any(|f| f.id == file.id) {
             first.files.push(file.clone());
@@ -2496,10 +2522,12 @@ fn merge_message_parts(first: &mut SlackMessage, next: &SlackMessage) {
 
 #[test]
 fn duplicate_revision_keeps_late_thread_and_files() {
-    let mut first: SlackMessage =
-        serde_json::from_value(serde_json::json!({"ts":"2","text":"first"})).unwrap();
+    let mut first: SlackMessage = serde_json::from_value(
+        serde_json::json!({"ts":"2","text":"first","reactions":[{"name":"eyes","users":["U"]}]}),
+    )
+    .unwrap();
     let next = serde_json::from_value(
-        serde_json::json!({"ts":"2","thread_ts":"1","replies":[{"ts":"3"}],"files":[{"id":"F"}]}),
+        serde_json::json!({"ts":"2","thread_ts":"1","replies":[{"ts":"3"}],"files":[{"id":"F"}],"reactions":[{"name":"eyes","users":["U","V","V"]},{"name":"heart","users":["U"]}]}),
     )
     .unwrap();
     for _ in 0..2 {
@@ -2508,6 +2536,12 @@ fn duplicate_revision_keeps_late_thread_and_files() {
     assert_eq!(first.thread_ts.as_deref(), Some("1"));
     assert_eq!(first.replies.len(), 1);
     assert_eq!(first.files.len(), 1);
+    let pairs: Vec<_> = first
+        .reactions
+        .iter()
+        .flat_map(|r| r.users.iter().map(|u| (r.name.as_str(), u.as_str())))
+        .collect();
+    assert_eq!(pairs, [("eyes", "U"), ("eyes", "V"), ("heart", "U")]);
     assert_eq!(first.text, "first");
 }
 
@@ -2700,7 +2734,16 @@ pub(super) async fn insert_message(
     )
     .await?;
     // 確認と INSERT の間に、別の行が同じ ID で確定していた場合も、その行には何も結び付けない
-    if derived && id_taken_by_other(tx, &id, channel_id, &message.ts).await? {
+    // 解決後に連携解除などで Core が拒否した場合、進捗だけを確定させない。
+    let saved = one(
+        tx,
+        "SELECT json_build_object('other',channel_id<>$2 OR \
+          created_at<>(to_timestamp($3::numeric) AT TIME ZONE 'UTC')::timestamp(3))::text \
+         FROM messages WHERE id=$1",
+        &[&id, channel_id, &message.ts],
+    )
+    .await?;
+    if derived && saved["other"] == true {
         tracing::warn!(
             message_id = %id,
             slack_channel,
@@ -3959,6 +4002,7 @@ mod tests {
                 "INSERT INTO slack_users(team_id,slack_user_id,user_id,linked,name,real_name) VALUES($1,$2,$3,true,'linked-original','Linked Original')",
                 &[&team, &linked_slack_id, &linked_user_id],
             ).await?;
+            exec(&mut setup,"INSERT INTO slack_user_links(team_id,slack_user_id,user_id,access_token_enc) VALUES($1,$2,$3,'dummy')",&[&team, &linked_slack_id, &linked_user_id]).await?;
             setup.commit().await?;
         }
         let result: anyhow::Result<()> = async {
@@ -4082,6 +4126,7 @@ mod tests {
                 &[&team, linked_slack, &low_user],
             )
             .await?;
+            exec(&mut tx,"INSERT INTO slack_user_links(team_id,slack_user_id,user_id,access_token_enc) VALUES($1,$2,$3,'dummy')",&[&team, linked_slack, &low_user]).await?;
             tx.commit().await?;
         }
 
@@ -4397,6 +4442,7 @@ mod tests {
         );
         {
             let mut tx = db.transaction().await?;
+            exec(&mut tx,"INSERT INTO slack_user_links(team_id,slack_user_id,user_id,access_token_enc) VALUES($1,$2,$3,'dummy')",&[&team, &slack_user, &linked_user]).await?;
             super::super::link::reassign(&mut tx, &team, &slack_user, "target-name", &linked_user)
                 .await?;
             tx.commit().await?;
@@ -4630,6 +4676,7 @@ mod tests {
         );
         {
             let mut tx = db.transaction().await?;
+            exec(&mut tx,"INSERT INTO slack_user_links(team_id,slack_user_id,user_id,access_token_enc) VALUES($1,$2,$3,'dummy')",&[&team, &slack_user, &linked_user]).await?;
             super::super::link::reassign(&mut tx, &team, &slack_user, "target-name", &linked_user)
                 .await?;
             tx.commit().await?;
@@ -5391,7 +5438,7 @@ mod tests {
             {
                 let mut tx = db.transaction().await?;
                 toasty::sql::statement(
-                    "INSERT INTO users(id,user_name,display_name) VALUES($1,$2,$2)",
+                    "INSERT INTO users(id,user_name,display_name,guest_kind) VALUES($1,$2,$2,'deactivated')",
                 )
                 .bind(member.as_str())
                 .bind(format!("slack_lock_{}", uuid::Uuid::new_v4().simple()))

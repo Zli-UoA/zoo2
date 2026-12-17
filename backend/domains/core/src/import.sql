@@ -60,7 +60,7 @@ LANGUAGE sql SECURITY DEFINER SET search_path = pg_catalog, public, pg_temp AS $
 SELECT json_build_object('private',is_private,'deleted',deleted_at IS NOT NULL,'encrypted',encrypted)::text FROM channels WHERE id=$1 FOR SHARE
 $command$;
 
-CREATE OR REPLACE FUNCTION slack_private.create_channel(text,text,text,text,text,text,text,text,text) RETURNS SETOF text
+CREATE OR REPLACE FUNCTION slack_private.create_channel(text,text,text,text,text,text,text,text,text,text) RETURNS SETOF text
 LANGUAGE sql SECURITY DEFINER SET search_path = pg_catalog, public, pg_temp AS $command$
 -- 非公開チャンネルを新設した場合だけ、この INSERT が返した作成者を参加させる。
 WITH created AS (
@@ -72,7 +72,9 @@ WITH created AS (
     AND (($9='' AND $5::boolean AND EXISTS(SELECT FROM slack_user_links WHERE user_id=$4 AND team_id=$7))
       OR EXISTS(SELECT FROM slack_import_jobs j WHERE j.id=$9 AND j.team_id=$7 AND j.created_by=$4
         AND j.source_id IS NOT NULL AND j.status='importing'
-        AND j.mappings::jsonb @> jsonb_build_array(jsonb_build_object('slack_channel_id',$8,'action','create'))))
+        AND j.lease_token=$10 AND j.lease_until>now()
+        AND EXISTS(SELECT FROM slack_import_approvals a WHERE a.job_id=j.id AND a.slack_channel_id=$8
+          AND a.action='create' AND a.is_private=$5::boolean)))
     AND NOT EXISTS(SELECT FROM slack_channels WHERE team_id=$7 AND slack_channel_id=$8)
   ON CONFLICT DO NOTHING RETURNING id,created_user_id,is_private
 ), joined AS (
@@ -120,8 +122,10 @@ WITH live AS MATERIALIZED (SELECT set_config('zoo.thread_live_import',$11,true) 
         AND ($9='' OR p.created_at=(to_timestamp($9::numeric) AT TIME ZONE 'UTC')::timestamp(3)))
       ELSE target.parent_id END,
     content=$4,components=NULLIF($8,''),card=NULL,forwarded_message_ids=NULLIF($12,'')::jsonb,
-    updated_at=(to_timestamp(NULLIF($6,'')::numeric) AT TIME ZONE 'UTC')::timestamp(3),
-    revision=revision+1,import_version=NULLIF($6,'')::numeric
+    updated_at=CASE WHEN (target.content,target.components,target.forwarded_message_ids) IS NOT DISTINCT FROM ($4,NULLIF($8,''),NULLIF($12,'')::jsonb)
+      THEN target.updated_at ELSE (to_timestamp(NULLIF($6,'')::numeric) AT TIME ZONE 'UTC')::timestamp(3) END,
+    revision=CASE WHEN (target.content,target.components,target.forwarded_message_ids) IS NOT DISTINCT FROM ($4,NULLIF($8,''),NULLIF($12,'')::jsonb)
+      THEN revision ELSE revision+1 END,import_version=NULLIF($6,'')::numeric
   FROM live WHERE id=$1 AND channel_id=$3 AND deleted_at IS NULL
     AND import_version<NULLIF($6,'')::numeric
   RETURNING id
@@ -245,9 +249,19 @@ UPDATE messages SET forwarded_message_ids=$2::jsonb
   RETURNING json_build_object('ok',true)::text
 $command$;
 
+CREATE OR REPLACE FUNCTION slack_private.advance_version(text,text) RETURNS SETOF text
+LANGUAGE sql SECURITY DEFINER SET search_path = pg_catalog, public, pg_temp AS $command$
+UPDATE messages SET import_version=$2::numeric
+  WHERE id=$1 AND deleted_at IS NULL AND import_version<$2::numeric
+  AND NOT EXISTS(SELECT FROM slack_message_map z WHERE z.message_id=messages.id AND z.origin='zoo')
+  AND EXISTS(SELECT FROM slack_channels sc WHERE sc.channel_id=messages.channel_id)
+  RETURNING json_build_object('ok',true)::text
+$command$;
+
 CREATE OR REPLACE FUNCTION slack_private.fill_edited(text,text,text) RETURNS SETOF text
 LANGUAGE sql SECURITY DEFINER SET search_path = pg_catalog, public, pg_temp AS $command$
-UPDATE messages SET forwarded_message_ids=$2::jsonb
+UPDATE messages SET forwarded_message_ids=$2::jsonb,
+  import_version=CASE WHEN import_version IS NULL OR $3='' THEN import_version ELSE $3::numeric END
   WHERE (messages.import_version IS NOT NULL OR false /* embedded */)
   AND NOT EXISTS(SELECT 1 FROM slack_message_map z WHERE z.message_id=messages.id AND z.origin='zoo')
   AND id=$1 AND deleted_at IS NULL AND forwarded_message_ids IS NULL

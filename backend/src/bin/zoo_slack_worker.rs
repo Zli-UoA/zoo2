@@ -63,7 +63,11 @@ async fn main() -> anyhow::Result<()> {
             &mut tx,
             "SELECT json_build_object('ready',current_user='zoo_slack_worker'
                AND NOT has_any_column_privilege('messages','UPDATE,INSERT')
+               AND NOT has_any_column_privilege('slack_import_approvals','UPDATE,INSERT')
+               AND NOT has_table_privilege('slack_import_approvals','DELETE,TRUNCATE')
                AND has_schema_privilege('slack_private','USAGE')
+               AND to_regprocedure('slack_private.create_channel(text,text,text,text,text,text,text,text,text,text)') IS NOT NULL
+               AND to_regprocedure('slack_private.advance_version(text,text)') IS NOT NULL
                AND to_regprocedure('slack_private.apply_message(text,text,text,text,text,text,text,text,text,text,text,text,text,text,text)') IS NOT NULL)::text",
             &[],
         ).await?;

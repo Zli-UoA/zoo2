@@ -526,6 +526,32 @@ fn ts_at(offset: u64) -> String {
 }
 
 #[tokio::test]
+async fn recheck_keeps_newest_version_when_text_returns_to_original() -> anyhow::Result<()> {
+    let _serial = SERIAL.lock().await;
+    let f = fixture(Some(SECRET), None).await?;
+    let ts = ts_at(10);
+    let id = backend::slack::message_id(&f.team, "C1", &ts);
+    history(&f, json!([m(&ts, "A")])).await;
+    deliver(&f, &message_event(&f.team, "C1", &ts, None)).await?;
+    let initial = row(&f, &id).await;
+    assert_eq!(initial["content"], "A");
+    let sec = now_secs() - 30;
+    for (text, sub) in [("A", 3), ("B", 2), ("A", 3)] {
+        history(&f,json!([{"type":"message","ts":ts,"user":"UA","text":text,"edited":{"user":"UA","ts":format!("{sec}.00000{sub}")}}])).await;
+        trigger(&f, true).await?;
+        assert_eq!(row(&f, &id).await, initial);
+        let version = sql(
+            &f.state,
+            "SELECT json_build_object('v',import_version::text)::text FROM messages WHERE id=$1",
+            &[&id],
+        )
+        .await?;
+        assert_eq!(version[0]["v"], format!("{sec}.000003"));
+    }
+    Ok(())
+}
+
+#[tokio::test]
 async fn recheck_restores_zoo_reaction_without_editing_body() -> anyhow::Result<()> {
     let _serial = SERIAL.lock().await;
     let f = fixture(Some(SECRET), None).await?;

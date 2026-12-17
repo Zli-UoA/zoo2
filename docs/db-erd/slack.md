@@ -80,6 +80,15 @@ erDiagram
       text ts
       timestamptz created_at
     }
+    slack_import_approvals {
+      text job_id PK,FK
+      text slack_channel_id PK
+      text action
+      text channel_id
+      text creator
+      boolean is_private
+    }
+    slack_import_approvals }o--o| slack_import_jobs : slack_import_approvals_job_id_fkey
     slack_import_jobs {
       text id PK
       text created_by FK

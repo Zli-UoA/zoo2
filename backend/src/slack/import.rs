@@ -448,8 +448,8 @@ async fn start(
     let mut tx = db.transaction().await?;
     require_admin(&mut tx, &s, &user).await?;
     let export = lock_export(&mut tx, &id).await?;
-    let total = validate_mappings(&mut tx, &export, &body.mappings).await?;
-    let run = create_run(&mut tx, &export, &user.id, &body.mappings, total).await?;
+    let (total, approved) = validate_mappings(&mut tx, &export, &body.mappings).await?;
+    let run = create_run(&mut tx, &export, &user.id, approved, total).await?;
     tx.commit().await?;
     Ok(Json(run))
 }
@@ -479,7 +479,7 @@ pub(crate) async fn validate_mappings(
     tx: &mut toasty::Transaction<'_>,
     export: &Value,
     mappings: &[Mapping],
-) -> Result<i64, AppError> {
+) -> Result<(i64, Value), AppError> {
     let team = export["team_id"].as_str().unwrap_or_default().to_string();
     // Slack チャンネル ID → (非公開か, 件数)
     let known: HashMap<&str, (bool, i64)> = export["analysis"]["channels"]
@@ -498,11 +498,12 @@ pub(crate) async fn validate_mappings(
                 .collect()
         })
         .unwrap_or_default();
+    let mut approved = serde_json::to_value(mappings).map_err(|e| AppError::Internal(e.into()))?;
     let mut total_messages = 0i64;
     let mut seen_channels = HashSet::new();
     let mut new_names = HashSet::new();
     let mut targets = HashSet::new();
-    for mapping in mappings {
+    for (entry, mapping) in approved.as_array_mut().into_iter().flatten().zip(mappings) {
         let Some(&(slack_private, count)) = known.get(mapping.slack_channel_id.as_str()) else {
             return Err(AppError::BadRequest(format!(
                 "Unknown Slack channel {}",
@@ -560,6 +561,8 @@ pub(crate) async fn validate_mappings(
                 if reused.first().is_some_and(|c| c["encrypted"] == true) {
                     return Err(crate::routes::e2ee_channels::plaintext_forbidden());
                 }
+                entry["is_private"] =
+                    json!(private || reused.first().is_some_and(|c| c["is_private"] == true));
                 if private && reused.first().is_some_and(|c| c["is_private"] != true) {
                     return Err(AppError::BadRequest(format!(
                         "Slack channel {} was imported into a public channel; it cannot be imported as private",
@@ -589,6 +592,7 @@ pub(crate) async fn validate_mappings(
                         mapping.slack_channel_id
                     )));
                 }
+                entry["is_private"] = found["is_private"].clone();
                 if !targets.insert(channel_id.as_str()) {
                     return Err(AppError::BadRequest(format!(
                         "Channel {channel_id} is a target of two Slack channels"
@@ -604,7 +608,7 @@ pub(crate) async fn validate_mappings(
     {
         return Err(AppError::BadRequest("Select at least one channel".into()));
     }
-    Ok(total_messages)
+    Ok((total_messages, approved))
 }
 
 /// エクスポートの ZIP を使って取り込むジョブを作る。`created_by` が新しく作るチャンネルの作成者になる。
@@ -612,7 +616,7 @@ pub(crate) async fn create_run(
     tx: &mut toasty::Transaction<'_>,
     export: &Value,
     created_by: &str,
-    mappings: &[Mapping],
+    mut approved: Value,
     total_messages: i64,
 ) -> Result<Value, AppError> {
     let id = uuid::Uuid::new_v4().to_string();
@@ -623,18 +627,25 @@ pub(crate) async fn create_run(
         .flatten()
         .filter_map(|c| Some((c["slack_channel_id"].as_str()?, c["creator"].as_str()?)))
         .collect();
-    let mut approved = serde_json::to_value(mappings).map_err(|e| AppError::Internal(e.into()))?;
-    for (entry, mapping) in approved.as_array_mut().into_iter().flatten().zip(mappings) {
-        if let Some(creator) = creators.get(mapping.slack_channel_id.as_str()) {
+    for entry in approved.as_array_mut().into_iter().flatten() {
+        if let Some(creator) = entry["slack_channel_id"]
+            .as_str()
+            .and_then(|id| creators.get(id))
+        {
             entry["creator"] = json!(creator);
         }
     }
     let mappings = approved.to_string();
     toasty::sql::statement(
-        "INSERT INTO slack_import_jobs(id,created_by,status,file_name,file_size,storage_key,team_id,\
+        "WITH job AS (INSERT INTO slack_import_jobs(id,created_by,status,file_name,file_size,storage_key,team_id,\
          mappings,total_messages,source_id) \
          SELECT $1,$2,'importing',file_name,file_size,storage_key,team_id,$3,$4::bigint,id \
-         FROM slack_import_jobs WHERE id=$5",
+         FROM slack_import_jobs WHERE id=$5 RETURNING id,mappings) \
+         INSERT INTO slack_import_approvals(job_id,slack_channel_id,action,channel_id,creator,is_private) \
+         SELECT j.id,a.slack_channel_id,a.action,a.channel_id,a.creator,a.is_private FROM job j \
+         CROSS JOIN LATERAL jsonb_to_recordset(j.mappings::jsonb) \
+         AS a(slack_channel_id text,action text,channel_id text,creator text,is_private boolean) \
+         WHERE a.action IN ('existing','create')",
     )
     .bind(id.as_str())
     .bind(created_by)

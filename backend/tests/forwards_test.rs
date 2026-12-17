@@ -2048,6 +2048,15 @@ async fn slack_zip_reimport_backfills_forwarded_ids_via_mock_s3() -> anyhow::Res
     )
     .await?;
 
+    sql_exec(
+        &state,
+        "INSERT INTO slack_import_approvals(job_id,slack_channel_id,action,channel_id,is_private) \
+         SELECT $1,'CZ1','existing',id,is_private FROM channels WHERE id=$2 \
+         RETURNING json_build_object('ok',true)::text",
+        &[&run_job, &zoo_ch],
+    )
+    .await?;
+
     for _ in 0..30 {
         if !worker::run_once(&state).await? {
             let status_row = sql_one(

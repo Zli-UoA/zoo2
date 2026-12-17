@@ -2088,6 +2088,18 @@ CREATE INDEX idx_slack_import_jobs_runnable ON slack_import_jobs (available_at)
   WHERE status IN ('analyzing', 'importing', 'fetching_files');
 CREATE INDEX idx_slack_import_jobs_source_id ON slack_import_jobs (source_id);
 
+-- API が開始時に承認した取り込み先。ワーカーには書き込み権限を与えない。
+CREATE TABLE slack_import_approvals (
+  job_id text NOT NULL REFERENCES slack_import_jobs(id) ON DELETE CASCADE ON UPDATE CASCADE,
+  slack_channel_id text NOT NULL,
+  action text NOT NULL,
+  channel_id text,
+  creator text,
+  is_private boolean NOT NULL,
+  PRIMARY KEY (job_id, slack_channel_id)
+);
+
+
 -- Slack ユーザーと zoo ユーザーの対応。linked=false はプレースホルダ。
 CREATE TABLE slack_users (
   team_id text NOT NULL,

@@ -734,6 +734,9 @@ pub(super) async fn edit(
     };
     if content_and_components_same {
         if stored_forwards == forwarded_ids {
+            if let Some(version) = edited {
+                query(tx, crate::core_import::advance_version(), &[id, version]).await?;
+            }
             return Ok(());
         }
         if forwards_missing_backfill {

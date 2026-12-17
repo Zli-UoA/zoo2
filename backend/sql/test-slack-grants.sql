@@ -26,7 +26,7 @@ SET LOCAL zoo.slack_import='on';
 DO $$
 DECLARE relation text;
 BEGIN
-  FOREACH relation IN ARRAY ARRAY['messages','channels','channel_user','users','attachments','user_role','slack_user_links']
+  FOREACH relation IN ARRAY ARRAY['messages','channels','channel_user','users','attachments','user_role','slack_user_links','slack_import_approvals']
   LOOP
     IF has_any_column_privilege(relation,'INSERT,UPDATE') OR has_table_privilege(relation,'DELETE,TRUNCATE') THEN
       RAISE EXCEPTION 'Unexpected direct write access on %',relation;
@@ -190,9 +190,15 @@ INSERT INTO slack_import_jobs(id,created_by,file_name,file_size,storage_key,team
  '[{"slack_channel_id":"E","action":"existing","channel_id":"existing","creator":"M"},
    {"slack_channel_id":"N","action":"create","creator":"M"},
    {"slack_channel_id":"H","action":"create","creator":"U"}]');
+INSERT INTO slack_import_approvals(job_id,slack_channel_id,action,channel_id,creator,is_private)
+ VALUES ('run','E','existing','existing','M',true),('run','N','create',NULL,'M',false),
+        ('run','H','create',NULL,'U',false),('run','PRIV','create',NULL,NULL,true),('run','X','existing','existing','M',false);
 SET LOCAL ROLE zoo_slack_worker;
 DO $$ BEGIN
-  IF EXISTS(SELECT FROM slack_private.register_zip('T','E','unapproved','run','active'))
+  IF EXISTS(SELECT FROM slack_private.register_zip('T','X','existing','run','active'))
+    OR EXISTS(SELECT FROM slack_private.create_channel('5c7a5f66-f63f-d4a9-cf7a-3593a47ad3d7','leak','','admin','false','0','T','PRIV','run','active'))
+    OR EXISTS(SELECT FROM slack_private.create_channel('5c7a5f66-f63f-d4a9-cf7a-3593a47ad3d7','stale','','admin','true','0','T','PRIV','run','lost'))
+    OR EXISTS(SELECT FROM slack_private.register_zip('T','E','unapproved','run','active'))
     OR EXISTS(SELECT FROM slack_private.register_zip('T','E','existing','run','lost'))
     OR EXISTS(SELECT FROM slack_private.register_zip('wrong','E','existing','run','active'))
     OR EXISTS(SELECT FROM slack_private.register_zip('T','N','existing','run','active')) THEN
@@ -207,7 +213,7 @@ DO $$ BEGIN
   IF NOT EXISTS(SELECT FROM channels WHERE id='existing' AND created_user_id='admin' AND slack_import_kind='existing') THEN
     RAISE EXCEPTION 'Existing target owner changed';
   END IF;
-  PERFORM slack_private.create_channel('cc7c4ee9-4781-66d6-9bd2-b835dfd122b2','approved','','admin','false','0','T','N','run');
+  PERFORM slack_private.create_channel('cc7c4ee9-4781-66d6-9bd2-b835dfd122b2','approved','','admin','false','0','T','N','run','active');
   PERFORM slack_private.register_zip('T','N','cc7c4ee9-4781-66d6-9bd2-b835dfd122b2','run','active');
   PERFORM slack_private.join_member('other','cc7c4ee9-4781-66d6-9bd2-b835dfd122b2');
   PERFORM slack_private.join_member('member','cc7c4ee9-4781-66d6-9bd2-b835dfd122b2');
@@ -221,16 +227,43 @@ DO $$ BEGIN
   IF NOT EXISTS(SELECT FROM channels WHERE id='cc7c4ee9-4781-66d6-9bd2-b835dfd122b2' AND created_user_id='member') THEN
     RAISE EXCEPTION 'Linked creator rejected';
   END IF;
-  PERFORM slack_private.create_channel('4f5d0cae-89a9-7bbc-4e98-48a60dd2285b','historical','','admin','false','0','T','H','run');
+  PERFORM slack_private.create_channel('4f5d0cae-89a9-7bbc-4e98-48a60dd2285b','historical','','admin','false','0','T','H','run','active');
   PERFORM slack_private.register_zip('T','H','4f5d0cae-89a9-7bbc-4e98-48a60dd2285b','run','active');
+  PERFORM slack_private.create_channel('5c7a5f66-f63f-d4a9-cf7a-3593a47ad3d7','private','','admin','true','0','T','PRIV','run','active');
+  FOR i IN 1..2 LOOP
+    IF NOT EXISTS(SELECT FROM slack_private.register_zip('T','PRIV','5c7a5f66-f63f-d4a9-cf7a-3593a47ad3d7','run','active')) THEN
+      RAISE EXCEPTION 'Private approval or replay rejected';
+    END IF;
+  END LOOP;
   PERFORM slack_private.join_member('ccdbce9c-6020-be7d-0adf-2d9d980719af','4f5d0cae-89a9-7bbc-4e98-48a60dd2285b');
   PERFORM slack_private.set_owner('T','H','["4f5d0cae-89a9-7bbc-4e98-48a60dd2285b"]');
   PERFORM slack_private.apply_message('f9bd4500-0c0a-cb40-9090-ccfb96717c44','ccdbce9c-6020-be7d-0adf-2d9d980719af','4f5d0cae-89a9-7bbc-4e98-48a60dd2285b','from Slack','1704070000','','','','','1','off','','T','H','U');
+  PERFORM slack_private.apply_message('f9bd4500-0c0a-cb40-9090-ccfb96717c44','ccdbce9c-6020-be7d-0adf-2d9d980719af','4f5d0cae-89a9-7bbc-4e98-48a60dd2285b','from Slack','1704070000','1704070001.000003','','','','1','off','','T','H','U');
+  PERFORM slack_private.apply_message('f9bd4500-0c0a-cb40-9090-ccfb96717c44','ccdbce9c-6020-be7d-0adf-2d9d980719af','4f5d0cae-89a9-7bbc-4e98-48a60dd2285b','late','1704070000','1704070001.000002','','','','1','off','','T','H','U');
   IF NOT EXISTS(SELECT FROM channels WHERE id='4f5d0cae-89a9-7bbc-4e98-48a60dd2285b' AND created_user_id='ccdbce9c-6020-be7d-0adf-2d9d980719af')
  THEN
     RAISE EXCEPTION 'Placeholder rejected';
   END IF;
 END $$;
 RESET ROLE;
-DO $$ BEGIN IF NOT EXISTS(SELECT FROM messages WHERE id='f9bd4500-0c0a-cb40-9090-ccfb96717c44' AND user_id='ccdbce9c-6020-be7d-0adf-2d9d980719af') THEN RAISE EXCEPTION 'Placeholder author mismatch'; END IF; END $$;
+DO $$ BEGIN IF NOT EXISTS(SELECT FROM messages WHERE id='f9bd4500-0c0a-cb40-9090-ccfb96717c44' AND user_id='ccdbce9c-6020-be7d-0adf-2d9d980719af'
+  AND revision=0 AND content='from Slack' AND import_version=1704070001.000003 AND updated_at IS NULL) THEN RAISE EXCEPTION 'Placeholder author or edit version mismatch'; END IF; END $$;
+-- 確定済みの対応があっても、公開範囲の変更、承認の欠落、期限切れは再送時に拒否する。
+UPDATE channels SET is_private=false WHERE id='5c7a5f66-f63f-d4a9-cf7a-3593a47ad3d7';
+DELETE FROM slack_import_approvals WHERE job_id='run' AND slack_channel_id='N';
+SET LOCAL ROLE zoo_slack_worker;
+DO $$ BEGIN
+  IF EXISTS(SELECT FROM slack_private.register_zip('T','PRIV','5c7a5f66-f63f-d4a9-cf7a-3593a47ad3d7','run','active'))
+    OR EXISTS(SELECT FROM slack_private.register_zip('T','N','cc7c4ee9-4781-66d6-9bd2-b835dfd122b2','run','active')) THEN
+    RAISE EXCEPTION 'Replay bypassed visibility or approval';
+  END IF;
+END $$;
+RESET ROLE;
+UPDATE slack_import_jobs SET lease_until=now()-interval '1 second' WHERE id='run';
+SET LOCAL ROLE zoo_slack_worker;
+DO $$ BEGIN
+  IF EXISTS(SELECT FROM slack_private.register_zip('T','E','existing','run','active')) THEN
+    RAISE EXCEPTION 'Expired lease accepted';
+  END IF;
+END $$;
 ROLLBACK;

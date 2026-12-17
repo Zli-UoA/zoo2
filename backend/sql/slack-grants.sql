@@ -8,6 +8,7 @@ DROP FUNCTION IF EXISTS slack_private.epoch(text);
 DROP FUNCTION IF EXISTS slack_private.attach(text,text,text,text,text,text,text,text,text,text);
 DROP FUNCTION IF EXISTS slack_private.apply_message(text,text,text,text,text,text,text,text,text,text,text,text,text,text);
 DROP FUNCTION IF EXISTS slack_private.create_channel(text,text,text,text,text,text);
+DROP FUNCTION IF EXISTS slack_private.create_channel(text,text,text,text,text,text,text,text,text);
 \ir ../domains/core/src/import.sql
 \ir ../domains/media/src/import.sql
 \ir ../domains/slack/src/import.sql

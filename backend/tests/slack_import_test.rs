@@ -986,6 +986,7 @@ async fn test_slack_zip_preserves_message_username_for_pre_resolved_mentions_and
             json!([
                 {"ts":"1704070000.000100","user":"U-FALLBACK","username":"deploybot","bot_profile":{"name":"lower-priority"},"text":"posted"},
                 {"ts":"1704070050.000150","bot_id":"B-BOT","subtype":"bot_message","bot_profile":{"name":"profilebot"},"text":"bot posted"},
+                {"ts":"1704070100.000200","user":"U-OTHER","text":"<@U-FALLBACK>"},
                 {"ts":"1704070100.000200","user":"U-OTHER","text":"<@U-FALLBACK>","reactions":[{"name":"+1","users":["U-FALLBACK"]}]}
             ]),
         ),
@@ -1002,8 +1003,10 @@ async fn test_slack_zip_preserves_message_username_for_pre_resolved_mentions_and
         .as_str()
         .ok_or_else(|| anyhow::anyhow!("import job has no id: {started}"))?;
     run_id = Some(run.to_string());
+    // 解除後に本人対応だけが残っていても、投稿はプレースホルダーに保存する。
+    sql(&state, "INSERT INTO slack_users(team_id,slack_user_id,user_id,linked) VALUES($1,'U-OTHER',$2,true) RETURNING json_build_object('ok',true)::text", &[&team, &admin]).await?;
     let done = drive_checked(&state, &app, &admin, run, "completed").await?;
-    anyhow::ensure!(done["processed_messages"] == 3, "unexpected processed count: {done}");
+    anyhow::ensure!(done["processed_messages"] == 4, "unexpected processed count: {done}");
     let placeholder = backend::slack::user_id(&team, "U-FALLBACK");
     let users = sql(&state, "SELECT json_build_object('user_name',user_name,'display_name',display_name)::text FROM users WHERE id=$1", &[&placeholder]).await?;
     anyhow::ensure!(users.len() == 1, "expected one fallback placeholder");
@@ -4135,12 +4138,14 @@ async fn test_slack_import_guards_private_channels_and_restores_threads() -> any
         &export,
         json!([
             {"slack_channel_id":"C1","action":"skip"},
-            {"slack_channel_id":"G1","action":"create","name":format!("secret-{suffix}"),"is_private":true}
+            {"slack_channel_id":"G1","action":"create","name":format!("secret-{suffix}")}
         ]),
     )
     .await?;
     assert_eq!(status, StatusCode::OK, "{body}");
     let run = body["id"].as_str().unwrap().to_string();
+    let approval = sql(&state,"SELECT json_build_object('private',is_private)::text FROM slack_import_approvals WHERE job_id=$1", &[&run]).await?;
+    assert_eq!(approval, [json!({"private":true})]);
     sql(
         &state,
         "UPDATE channels SET is_private=false WHERE id=$1 RETURNING json_build_object('id',id)::text",

@@ -108,6 +108,45 @@ def replay_and_lookup(total):
             raise RuntimeError(plan)
 
 
+def zip_approvals(start, total):
+    # One large unrelated job, with the matching approval at the end of this job.
+    if start == 1:
+        run("""
+        INSERT INTO slack_import_jobs(id,created_by,file_name,file_size,storage_key,team_id,status)
+          VALUES ('src','probe','file',1,'zip','T','ready');
+        INSERT INTO slack_import_jobs(id,created_by,file_name,file_size,storage_key,team_id,status,source_id,lease_token,lease_until)
+          VALUES ('run','probe','file',1,'zip','T','importing','src','active',now()+interval '1 hour');
+        INSERT INTO slack_import_approvals(job_id,slack_channel_id,action,channel_id,is_private)
+          SELECT 'run','C'||i,'existing','other',true FROM generate_series(1,20000) i;
+        """)
+    run(f"""
+    SET session_replication_role=replica;
+    INSERT INTO slack_import_approvals(job_id,slack_channel_id,action,channel_id,is_private)
+      SELECT 'src','C'||i,'existing','test',true FROM generate_series({start},{total}) i;
+    ANALYZE slack_import_approvals;
+    ANALYZE slack_import_jobs;
+    ANALYZE slack_channels;
+    """)
+    source = (Path(__file__).parents[1] / "domains/slack/src/import.sql").read_text()
+    register = source.split("FUNCTION slack_private.register_zip(")[1].split("$command$")[1]
+    for channel, expected in [("C20000", 1), ("missing", 0)]:
+        sql = f"""
+        BEGIN;
+        SET LOCAL plan_cache_mode=force_generic_plan;
+        PREPARE target(text,text,text,text,text) AS {register};
+        {EXPLAIN} EXECUTE target('T','{channel}','other','run','active');
+        ROLLBACK;
+        """
+        result = json.loads(subprocess.check_output(PSQL, input=sql, text=True))[0]
+        plan = result["Plan"]
+        print("approval", total, channel, visits(plan), result["Execution Time"],
+              plan["Shared Hit Blocks"] + plan["Shared Read Blocks"])
+        # Count the INSERT result and both rows of the small jobs fixture, too.
+        if (visits(plan) > 5 or plan["Actual Rows"] != expected
+                or "slack_import_approvals_pkey" not in json.dumps(plan)):
+            raise RuntimeError(plan)
+
+
 def measure():
     run("""
     DO $$ BEGIN
@@ -132,6 +171,7 @@ def measure():
           SELECT 'load'||i,'other','probe','unrelated',1 FROM generate_series({start},{total}) i;
         ANALYZE messages;
         """)
+        zip_approvals(start, total)
         mentions(total)
         replay_and_lookup(total)
         for count in [1, 8]:
