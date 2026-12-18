@@ -1,3 +1,5 @@
+#[path = "support/test_db.rs"]
+mod test_db;
 use axum::{
     body::{Body, to_bytes},
     http::{Request, StatusCode, header},
@@ -137,7 +139,7 @@ async fn queue_status_isolates_a_locked_queue() -> anyhow::Result<()> {
         statuses.iter().any(|entry| entry["id"] == "slack"
             && entry["queue"] == json!({"due": 100, "capped": false}))
     );
-    let waiting = backend::apps::one(
+    let waiting = crate::test_db::one(
         &mut lock,
         "SELECT count(*)::text FROM pg_locks
          WHERE relation = 'public.apub_delivery_due_counts'::regclass AND NOT granted",

@@ -342,8 +342,6 @@ impl CallTurn {
 }
 
 use citadel_calls::has_turn_url;
-#[cfg(test)]
-use citadel_calls::is_ice_url;
 /// Cloudflare の応答から、ブラウザで使えない URL（ブラウザが塞ぐポート 53）を除き、形の崩れたものを捨てる。
 /// trickle ICE でも、塞がれた URL は候補の集め終わりを遅らせるだけなので、最初から渡さない。
 pub use citadel_calls::sanitize_ice_servers;
@@ -463,42 +461,6 @@ mod tests {
                 {"urls": ["stun:mixed.example:3478"], "credential": "c"}
             ])
         );
-    }
-
-    #[test]
-    fn ice_url_requires_host_and_valid_port() {
-        for ok in [
-            "stun:stun.cloudflare.com:3478",
-            "stun:stun.cloudflare.com",
-            "turn:turn.cloudflare.com:3478?transport=udp",
-            "TURNS:turn.cloudflare.com:443?transport=tcp",
-            "turn:[2606:4700::1]:3478",
-            "turn:192.0.2.1:80?transport=tcp",
-            "turn:turn.cloudflare.com.:3478?transport=udp",
-            "stun:stun.cloudflare.com.",
-        ] {
-            assert!(is_ice_url(ok), "{ok}");
-        }
-        for bad in [
-            "turn:",
-            "turns:?transport=tcp",
-            "turn::3478",
-            "turn:host:",
-            "turn:host:0",
-            "turn:host:65536",
-            "turn:bad host:3478",
-            "turn:-bad.example",
-            "turn:a..b",
-            "turn:.",
-            "turn:host..:3478",
-            "turn:.host:3478",
-            "turn:[not-ipv6]:3478",
-            "turn:host:3478?transport=sctp",
-            "stun:host:3478?transport=udp",
-            "https://not-ice.example",
-        ] {
-            assert!(!is_ice_url(bad), "{bad}");
-        }
     }
 
     #[test]

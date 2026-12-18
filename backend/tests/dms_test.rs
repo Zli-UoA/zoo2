@@ -1,3 +1,5 @@
+#[path = "support/test_db.rs"]
+mod test_db;
 use axum::{
     body::{Body, to_bytes},
     http::{Request, StatusCode},
@@ -1325,7 +1327,7 @@ async fn test_concurrent_guest_transition_rejects_dm_creation() -> anyhow::Resul
 
         let mut blocker_db = state.db.clone();
         let mut blocker = blocker_db.transaction().await?;
-        let pid_rows = backend::apps::query(
+        let pid_rows = crate::test_db::query(
             &mut blocker,
             "SELECT json_build_object('pid', pg_backend_pid())::text",
             &[],
@@ -1365,7 +1367,7 @@ async fn test_concurrent_guest_transition_rejects_dm_creation() -> anyhow::Resul
         let blocker_str = blocker_pid.to_string();
         for _ in 0..100 {
             let mut wait_tx = db.transaction().await?;
-            let rows = backend::apps::query(
+            let rows = crate::test_db::query(
                 &mut wait_tx,
                 "SELECT json_build_object('pid', a.pid)::text
                  FROM pg_stat_activity a
@@ -1409,7 +1411,7 @@ async fn test_concurrent_guest_transition_rejects_dm_creation() -> anyhow::Resul
         );
 
         let mut check_tx = db.transaction().await?;
-        let created = backend::apps::query(
+        let created = crate::test_db::query(
             &mut check_tx,
             "SELECT json_build_object('id', id)::text FROM channels WHERE id = $1",
             &[dm_id.as_str()],
@@ -1451,7 +1453,7 @@ async fn test_concurrent_deactivation_rejects_dm_creation() -> anyhow::Result<()
         // この時点では通るため、users ロックの待ち後に再確認しないと作成が通ってしまう。
         let mut blocker_db = state.db.clone();
         let mut blocker = blocker_db.transaction().await?;
-        let pid_rows = backend::apps::query(
+        let pid_rows = crate::test_db::query(
             &mut blocker,
             "SELECT json_build_object('pid', pg_backend_pid())::text",
             &[],
@@ -1496,7 +1498,7 @@ async fn test_concurrent_deactivation_rejects_dm_creation() -> anyhow::Result<()
                 );
             }
             let mut wait_tx = db.transaction().await?;
-            let rows = backend::apps::query(
+            let rows = crate::test_db::query(
                 &mut wait_tx,
                 "SELECT json_build_object('pid', a.pid)::text
                  FROM pg_stat_activity a
@@ -1538,7 +1540,7 @@ async fn test_concurrent_deactivation_rejects_dm_creation() -> anyhow::Result<()
         );
 
         let mut check_tx = db.transaction().await?;
-        let created = backend::apps::query(
+        let created = crate::test_db::query(
             &mut check_tx,
             "SELECT json_build_object('id', id)::text FROM channels WHERE id = $1",
             &[dm_id.as_str()],

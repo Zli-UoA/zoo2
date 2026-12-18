@@ -21,7 +21,12 @@ pub mod worker;
 #[path = "../../domains/core/tests/fixtures/slack.rs"]
 mod core_fixture;
 
-pub use citadel_slack::*;
+pub use citadel_slack::{attachment_id, channel_id, is_valid_ts, message_id, user_id};
+use citadel_slack::{
+    cancel_stale, enqueue_file, exhaust_jobs, fail_job, finish_analysis, finish_files,
+    finish_import, move_queued_files, reaction_id, record_map, refresh_names, register_zip,
+    reserve_upload, retire_export, stable_id, zip_removed,
+};
 /// 直近の返信の境から引く余裕 (秒)。期間の端の返信は、再Openしても、活動時刻 (Slack の投稿時刻) がすぐ期間を
 /// 外れ、アーカイブの処理 (60 秒ごと、1 回に最大 1,000 件) に閉じ直される。再参加だけが残り、スレッドが一瞬
 /// ツリーに出て消えるので、処理の周期と少しの遅れの分だけ、境を内側へ寄せる。

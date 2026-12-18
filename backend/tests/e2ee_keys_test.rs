@@ -4,6 +4,8 @@
 //! 再認証（`X-Zoo-Reauth`）は、テストの鍵で署名した ID トークンで確かめる。実際の AuthZ で `max_age=0` が
 //! 再ログインになり、`authenticated_at` が入ることは AuthZ#102 の E2E（`tests/e2e/reauth.spec.ts`）で確かめた。
 
+#[path = "support/test_db.rs"]
+mod test_db;
 use std::collections::HashMap;
 
 use axum::{
@@ -293,7 +295,7 @@ impl Env {
     async fn query(&self, sql: &str, params: &[&str]) -> Vec<Value> {
         let mut db = self.db.clone();
         let mut tx = db.transaction().await.unwrap();
-        let rows = backend::apps::query(&mut tx, sql, params).await.unwrap();
+        let rows = crate::test_db::query(&mut tx, sql, params).await.unwrap();
         tx.commit().await.unwrap();
         rows
     }
@@ -2098,11 +2100,11 @@ async fn a_concurrent_shrink_does_not_hide_an_increase_past_the_cap() {
     // B：版の行をロックして 2048 バイト縮める（コミットはまだ）。
     let mut db = env.db.clone();
     let mut shrink = db.transaction().await.unwrap();
-    let shrink_pid = backend::apps::query(&mut shrink, "SELECT pg_backend_pid()::text", &[])
+    let shrink_pid = crate::test_db::query(&mut shrink, "SELECT pg_backend_pid()::text", &[])
         .await
         .unwrap()[0]
         .to_string();
-    backend::apps::query(
+    crate::test_db::query(
         &mut shrink,
         "UPDATE e2ee_key_backup_versions SET session_bytes = session_bytes - 2048
          WHERE user_id = $1 AND version = 1 RETURNING '{}'::text",

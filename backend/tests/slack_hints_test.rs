@@ -1,6 +1,8 @@
 //! Slack の Events API が知らせた「確かめ直すメッセージ」の反映 (#293)。編集・削除・tombstone・リアクションの
 //! 追加と削除・範囲外のスレッドの返信・Zoo にないメッセージ・失敗し続けるヒントを、モックの Slack API で確かめる。
 
+#[path = "support/test_db.rs"]
+mod test_db;
 use axum::{
     Router,
     body::{Body, to_bytes},
@@ -10,15 +12,14 @@ use base64::Engine;
 use hmac::{Hmac, KeyInit, Mac};
 use serde_json::{Value, json};
 use sha2::Sha256;
+use test_db::query;
 use tower::ServiceExt;
 use wiremock::{
     Mock, MockServer, ResponseTemplate,
     matchers::{method, path, query_param},
 };
 
-use backend::{
-    apps::query, config::Config, db::init_db, routes::create_router, slack::sync, state::AppState,
-};
+use backend::{config::Config, db::init_db, routes::create_router, slack::sync, state::AppState};
 
 const SECRET: &str = "test-signing-secret";
 

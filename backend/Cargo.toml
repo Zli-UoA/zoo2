@@ -86,6 +86,7 @@ zoo-crypto = { path = "../crates/zoo-crypto" }
 zoo-components = { path = "../crates/zoo-components" }
 
 [dev-dependencies]
+citadel-apps = { path = "domains/apps", features = ["test-support"] }
 tokio = { version = "1", features = ["test-util"] }
 wiremock = "0.6"
 # E2EE の結合テストで、クロス署名鍵の署名を作る（zoo-crypto と同じ版）。

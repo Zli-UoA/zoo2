@@ -4,6 +4,9 @@ version = "0.1.0"
 edition = "2024"
 publish = false
 
+[features]
+test-support = []
+
 [dependencies]
 toasty = { version = "0.11", features = ["postgresql"] }
 tokio = { version="1", features=["sync"] }

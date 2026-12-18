@@ -6,6 +6,8 @@
 
 #[path = "slack/files.rs"]
 mod files;
+#[path = "support/test_db.rs"]
+mod test_db;
 use axum::{
     body::Body,
     http::{Request, StatusCode},

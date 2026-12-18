@@ -1,14 +1,71 @@
 """Regression cases for the ownership checks run by cargo test --lib."""
 from collections import Counter
-from pathlib import Path
+from pathlib import Path, PurePosixPath, PureWindowsPath
 import os
 import tempfile
 import unittest
+from unittest.mock import patch
 
 import check_domains
 
 
 class OwnershipTests(unittest.TestCase):
+    def test_source_ownership_on_both_path_styles(self):
+        paths = {
+            "apps/management.rs": "apps",
+            "apps/zap.rs": "zap",
+            "routes/pbx.rs": "calls",
+            "storage/cleanup.rs": "media",
+            "integrations/slack.rs": "slack",
+            "integrations/activitypub.rs": "federation",
+            "bin/zoo_dispatcher.rs": "apps",
+            "bin/zoo_federation_worker.rs": "federation",
+            "bin/zoo_notify_worker.rs": "notify",
+            "bin/zoo_slack_worker.rs": "slack",
+            "bin/zoo_components_backfill.rs": "core",
+        }
+        for style in (PurePosixPath, PureWindowsPath):
+            for name, owner in paths.items():
+                path = style("src", name)
+                with self.subTest(path=path):
+                    self.assertEqual(check_domains.source_domain(path), owner)
+
+    def test_notify_worker_cannot_update_messages(self):
+        with tempfile.TemporaryDirectory() as root:
+            previous = Path.cwd()
+            try:
+                os.chdir(root)
+                Path("src/bin").mkdir(parents=True)
+                Path("src/bin/zoo_notify_worker.rs").write_text(
+                    'let sql = "UPDATE messages SET content=$1; DELETE FROM notify_jobs";'
+                )
+                self.assertEqual(check_domains.violations({"messages": "core", "notify_jobs": "notify"}), {
+                    "src/bin/zoo_notify_worker.rs update messages": 1,
+                })
+            finally:
+                os.chdir(previous)
+
+    def test_domain_dependencies_use_package_identity_even_without_a_path(self):
+        for dep in [
+            {"name": "backend", "rename": "api", "source": "git+https://example.invalid/zoo2"},
+            {"name": "citadel-core", "rename": "shared", "kind": "build", "target": "cfg(windows)"},
+            {"name": "helper", "path": "/local/helper", "kind": "dev"},
+        ]:
+            with self.subTest(dep=dep), self.assertRaisesRegex(SystemExit, "independent leaves"):
+                check_domains.check_dependencies("apps", [dep])
+        check_domains.check_dependencies("apps", [{"name": "serde", "rename": "backend"}])
+
+    def test_missing_schema_requires_explicit_deploy_build(self):
+        with tempfile.TemporaryDirectory() as root, patch.dict(os.environ):
+            schema = Path(root, "db", "schema.sql")
+            os.environ.pop("ZOO_DEPLOY_WITHOUT_SCHEMA", None)
+            with self.assertRaisesRegex(SystemExit, "missing database schema"):
+                check_domains.checked_tables(schema, build=True)
+            os.environ["ZOO_DEPLOY_WITHOUT_SCHEMA"] = "1"
+            self.assertIsNone(check_domains.checked_tables(schema, build=True))
+            with self.assertRaisesRegex(SystemExit, "missing database schema"):
+                check_domains.checked_tables(schema, build=False)
+
     def test_legacy_counts_must_match_in_both_directions(self):
         key = "src/slack/reformat.rs update messages"
         allowed = Counter({key: 2})
@@ -16,9 +73,6 @@ class OwnershipTests(unittest.TestCase):
         for count in (0, 1, 3):
             with self.subTest(count=count), self.assertRaisesRegex(SystemExit, key):
                 check_domains.check_budget(Counter({key: count}), allowed)
-
-    def test_repository(self):
-        check_domains.check()
 
     def test_compatibility_view_shares_the_queue_write_budget(self):
         queue = "home_image_deletion_queue"

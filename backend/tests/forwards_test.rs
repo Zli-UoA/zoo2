@@ -23,8 +23,9 @@ use zip::write::SimpleFileOptions;
 
 #[cfg(unix)]
 use backend::slack::worker;
+#[path = "support/test_db.rs"]
+mod test_db;
 use backend::{
-    apps::{one, query},
     config::Config,
     db::init_db,
     routes::create_router,
@@ -32,6 +33,7 @@ use backend::{
     slack::{self, backfill_forwards, sync},
     state::AppState,
 };
+use test_db::{one, query};
 
 /// `sync::run_once` / `worker::run_once` は DB 全体からジョブを拾うため、Slack テスト群は直列実行する。
 static SERIAL: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());

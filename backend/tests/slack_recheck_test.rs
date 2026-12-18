@@ -1,6 +1,8 @@
 //! 直近 24 時間の履歴の再確認 (#293)。取りこぼした編集・削除を、30 分に 1 回の突き合わせで反映すること。Zoo で作った
 //! 投稿や ZIP で取り込んだ投稿 (対応表にない) は、消えたと見なさないこと。履歴が不完全なときに大量に消さないこと。
 
+#[path = "support/test_db.rs"]
+mod test_db;
 use axum::{
     Router,
     body::{Body, to_bytes},
@@ -10,15 +12,14 @@ use base64::Engine;
 use hmac::{Hmac, KeyInit, Mac};
 use serde_json::{Value, json};
 use sha2::Sha256;
+use test_db::query;
 use tower::ServiceExt;
 use wiremock::{
     Mock, MockServer, ResponseTemplate,
     matchers::{method, path, query_param},
 };
 
-use backend::{
-    apps::query, config::Config, db::init_db, routes::create_router, slack::sync, state::AppState,
-};
+use backend::{config::Config, db::init_db, routes::create_router, slack::sync, state::AppState};
 
 const SECRET: &str = "test-signing-secret";
 

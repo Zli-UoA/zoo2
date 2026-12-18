@@ -1,4 +1,6 @@
 //! Requires the migrated PostgreSQL test database.
+#[path = "support/test_db.rs"]
+mod test_db;
 #[path = "support/thread_db.rs"]
 mod thread_db;
 use axum::{
@@ -190,7 +192,7 @@ async fn nested_threads_archive_and_home_replies_reopen_them() -> anyhow::Result
     // A normal reply can be timestamped before a concurrent archive and inserted after it.
     let mut pending_db = db.clone();
     let mut pending = pending_db.transaction().await?;
-    let started = backend::apps::one(
+    let started = crate::test_db::one(
         &mut pending,
         "SELECT json_build_object('at',date_trunc('milliseconds',now() AT TIME ZONE 'UTC'))::text",
         &[],

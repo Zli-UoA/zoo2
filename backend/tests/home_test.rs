@@ -1,4 +1,6 @@
 //! Requires the normal migrated test PostgreSQL database.
+#[path = "support/test_db.rs"]
+mod test_db;
 use axum::{
     Router,
     body::{Body, to_bytes},
@@ -717,7 +719,7 @@ async fn replies_derive_the_channel_from_the_parent_and_nonmembers_can_reply_in_
         assert_eq!(detail["channel_id"], json!(expected_channel));
         assert_eq!(detail["parent_id"], parent_id);
         let mut tx = db.transaction().await?;
-        let rows=backend::apps::query(&mut tx,"SELECT json_build_object('source',source)::text FROM notification_events WHERE user_id=$1 AND (message_id=$2 OR post_id=$2)",&[&owner,reply_id]).await?;
+        let rows=crate::test_db::query(&mut tx,"SELECT json_build_object('source',source)::text FROM notification_events WHERE user_id=$1 AND (message_id=$2 OR post_id=$2)",&[&owner,reply_id]).await?;
         assert_eq!(
             rows.len(),
             1,
@@ -1201,7 +1203,7 @@ async fn home_image_limits_discard_and_gc_preserve_live_references() -> anyhow::
             .await
             .is_err()
     );
-    let rows = backend::apps::query(
+    let rows = crate::test_db::query(
         &mut db.transaction().await?,
         "SELECT json_build_object('id',id)::text FROM home_image_deletion_queue WHERE id=$1",
         &[draft_id],
@@ -1209,7 +1211,7 @@ async fn home_image_limits_discard_and_gc_preserve_live_references() -> anyhow::
     .await?;
     assert_eq!(rows.len(), 1, "failed S3 deletion must remain queued");
     backend::routes::home_images::collect_garbage(&state).await?;
-    let remaining = backend::apps::query(
+    let remaining = crate::test_db::query(
         &mut db.transaction().await?,
         "SELECT json_build_object('id',id)::text FROM home_image_deletion_queue WHERE id=$1",
         &[draft_id],
@@ -1535,7 +1537,7 @@ async fn home_image_upload_failure_and_interruption_leave_durable_cleanup() -> a
         .0,
         StatusCode::INTERNAL_SERVER_ERROR
     );
-    let queued = backend::apps::query(
+    let queued = crate::test_db::query(
         &mut db.transaction().await?,
         "SELECT json_build_object('id',id,'pending',original_write_pending,'file_size',file_size)::text FROM home_image_deletion_queue WHERE uploader_id=$1",
         &[&owner],
@@ -1543,7 +1545,7 @@ async fn home_image_upload_failure_and_interruption_leave_durable_cleanup() -> a
     .await?;
     assert_eq!(queued.len(), 1, "even a failed PUT must be durably queued");
     assert_eq!(queued[0]["pending"], true);
-    let legacy_quota = backend::apps::query(
+    let legacy_quota = crate::test_db::query(
         &mut db.transaction().await?,
         "SELECT json_build_object('bytes',(SELECT COALESCE(sum(file_size),0) FROM home_images WHERE uploader_id=$1)+(SELECT COALESCE(sum(file_size),0) FROM home_image_deletions WHERE uploader_id=$1))::text",
         &[&owner],
@@ -1551,7 +1553,7 @@ async fn home_image_upload_failure_and_interruption_leave_durable_cleanup() -> a
     .await?;
     assert_eq!(legacy_quota[0]["bytes"], queued[0]["file_size"]);
     let mut old_worker = db.transaction().await?;
-    let old_candidates = backend::apps::query(
+    let old_candidates = crate::test_db::query(
         &mut old_worker,
         "SELECT json_build_object('id',id)::text FROM home_image_deletions ORDER BY created_at LIMIT 100 FOR UPDATE SKIP LOCKED",
         &[],
@@ -1565,7 +1567,7 @@ async fn home_image_upload_failure_and_interruption_leave_durable_cleanup() -> a
     old_worker.commit().await?;
     let failed_id = queued[0]["id"].as_str().unwrap().to_owned();
     backend::routes::home_images::collect_garbage(&state).await?;
-    let queued = backend::apps::query(
+    let queued = crate::test_db::query(
         &mut db.transaction().await?,
         "SELECT json_build_object('id',id)::text FROM home_image_deletion_queue WHERE uploader_id=$1",
         &[&owner],
@@ -1593,7 +1595,7 @@ async fn home_image_upload_failure_and_interruption_leave_durable_cleanup() -> a
         }));
         reserved = tokio::time::timeout(std::time::Duration::from_secs(5), async {
             loop {
-                let rows = backend::apps::query(
+                let rows = crate::test_db::query(
                     &mut db.transaction().await?,
                     "SELECT json_build_object('id',id)::text FROM home_images WHERE uploader_id=$1",
                     &[&owner],
@@ -1635,7 +1637,7 @@ async fn home_image_upload_failure_and_interruption_leave_durable_cleanup() -> a
                 .any(|r| r.method == "PUT" && r.body.is_empty() && r.url.path().ends_with(&id))
         );
     }
-    let remaining = backend::apps::query(
+    let remaining = crate::test_db::query(
         &mut db.transaction().await?,
         "SELECT json_build_object('id',id)::text FROM home_image_deletion_queue WHERE uploader_id=$1",
         &[&owner],
@@ -1710,7 +1712,7 @@ async fn local_home_posts_include_joined_workspace_emoji_dimensions() -> anyhow:
     );
     let local_url = emoji["url"].as_str().unwrap();
     let mut tx = db.transaction().await?;
-    let count = backend::apps::one(
+    let count = crate::test_db::one(
         &mut tx,
         "SELECT json_build_object('count',count(*))::text FROM apub_emoji_images WHERE url=$1",
         &[local_url],
@@ -1744,7 +1746,7 @@ async fn local_home_posts_include_joined_workspace_emoji_dimensions() -> anyhow:
         );
     }
     let mut tx = db.transaction().await?;
-    let count = backend::apps::one(
+    let count = crate::test_db::one(
         &mut tx,
         "SELECT json_build_object('count',count(*))::text FROM apub_emoji_images WHERE url=$1",
         &[local_url],
@@ -1836,7 +1838,7 @@ async fn home_notifications_join_local_content_emoji_aliases_and_dimensions() ->
         assert_eq!(emoji["width"], 120);
         assert_eq!(emoji["height"], 20);
         let mut tx = db.transaction().await?;
-        let count = backend::apps::one(
+        let count = crate::test_db::one(
             &mut tx,
             "SELECT json_build_object('count',count(*))::text FROM apub_emoji_images WHERE url=$1",
             &[&url],
@@ -2026,7 +2028,7 @@ async fn nsfw_channel_requires_management_and_protects_existing_home_images() ->
         outbox["orderedItems"][0]["object"]["attachment"][0]["sensitive"],
         true
     );
-    let deliveries = backend::apps::query(&mut db.transaction().await?, "SELECT json_build_object('actor_id',actor_id,'user_id',user_id,'payload',payload::jsonb)::text FROM apub_deliveries WHERE payload::jsonb->'zoo_post'->>'id'=$1 AND payload::jsonb->>'type'='Update'", &[post_id]).await?;
+    let deliveries = crate::test_db::query(&mut db.transaction().await?, "SELECT json_build_object('actor_id',actor_id,'user_id',user_id,'payload',payload::jsonb)::text FROM apub_deliveries WHERE payload::jsonb->'zoo_post'->>'id'=$1 AND payload::jsonb->>'type'='Update'", &[post_id]).await?;
     assert_eq!(deliveries.len(), 1);
     assert_eq!(deliveries[0]["actor_id"], actors[0]);
     assert_eq!(deliveries[0]["user_id"], owner);
@@ -2043,7 +2045,7 @@ async fn nsfw_channel_requires_management_and_protects_existing_home_images() ->
         Some(json!({"is_nsfw":true})),
     )
     .await?;
-    let deliveries = backend::apps::query(&mut db.transaction().await?, "SELECT json_build_object('id',id)::text FROM apub_deliveries WHERE payload::jsonb->'zoo_post'->>'id'=$1 AND payload::jsonb->>'type'='Update'", &[post_id]).await?;
+    let deliveries = crate::test_db::query(&mut db.transaction().await?, "SELECT json_build_object('id',id)::text FROM apub_deliveries WHERE payload::jsonb->'zoo_post'->>'id'=$1 AND payload::jsonb->>'type'='Update'", &[post_id]).await?;
     assert_eq!(deliveries.len(), 1);
     for actor in &actors {
         toasty::sql::statement("DELETE FROM apub_deliveries WHERE actor_id=$1")

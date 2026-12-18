@@ -122,15 +122,8 @@ mod tests {
     }
 }
 
-pub fn import_body(name: &str) -> &'static str {
-    include_str!("import.sql")
-        .split_once(&format!("FUNCTION slack_private.{name}("))
-        .expect("Media command")
-        .1
-        .split("$command$")
-        .nth(1)
-        .expect("Media command body")
-}
+mod import;
+pub use import::{attach, move_files, pin_upload, queued_files};
 
 mod attachments;
 pub use attachments::{

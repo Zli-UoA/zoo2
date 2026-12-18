@@ -1,3 +1,5 @@
+#[path = "support/test_db.rs"]
+mod test_db;
 use axum::{
     Router,
     body::{Body, to_bytes},
@@ -335,7 +337,7 @@ async fn sip_personal_and_shared_authorization_and_encryption() -> anyhow::Resul
     assert!(authorization["data"]["revision"].is_string());
     assert!(!authorization.to_string().contains("dummy-sip-password"));
     let mut tx = db.transaction().await?;
-    let stored = backend::apps::one(
+    let stored = crate::test_db::one(
         &mut tx,
         "SELECT json_build_object('secret',password_ciphertext)::text FROM sip_lines WHERE id=$1",
         &[&personal],
