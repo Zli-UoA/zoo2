@@ -18,7 +18,6 @@
 //! cannot `SHOW data_directory`) it is `null`.
 use backend::{
     config::Config,
-    notifications::mention_auto_join_sql,
     routes::threads::{participants_sql, thread_tracked_sql},
 };
 #[path = "support/spread.rs"]
@@ -379,7 +378,7 @@ async fn participants_sql_does_not_scan_users() -> anyhow::Result<()> {
 
         // Mention auto-join UPSERT for 1 user (the owner): runs in a rolled-back transaction so the
         // fixture stays unchanged, and must probe only the primary key without scanning other threads.
-        let mention_join = mention_auto_join_sql();
+        let mention_join = include_str!("../domains/core/src/mention_auto_join.sql");
         let mention_users = serde_json::json!([&owner]).to_string();
         let custom = mention_join
             .replace("$1", &quoted(&case.thread))

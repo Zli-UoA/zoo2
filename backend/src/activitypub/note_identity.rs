@@ -151,10 +151,7 @@ mod tests {
         let impostor = format!("https://remote.example/users/{}", uuid::Uuid::new_v4());
         let real = format!("https://remote.example/users/{}", uuid::Uuid::new_v4());
         let id = format!("https://remote.example/notes/{}", uuid::Uuid::new_v4());
-        toasty::sql::statement("INSERT INTO users(id,user_name,display_name) VALUES($1,$1,$1)")
-            .bind(user.as_str())
-            .exec(&mut db)
-            .await?;
+        crate::core_fixtures::user(&mut db, &user, &user).await?;
         for actor in [&impostor, &real] {
             toasty::sql::statement("INSERT INTO apub_actors(id,inbox,followers_url,user_name,display_name,key_id,public_key) VALUES($1,$1,$1,'peer','Peer',$1,'test')").bind(actor.as_str()).exec(&mut db).await?;
         }
@@ -206,10 +203,7 @@ mod tests {
             .bind(id)
             .exec(&mut db)
             .await?;
-        toasty::sql::statement("DELETE FROM users WHERE id=$1")
-            .bind(user)
-            .exec(&mut db)
-            .await?;
+        crate::core_fixtures::remove_user(&mut db, &user).await?;
         Ok(())
     }
 }

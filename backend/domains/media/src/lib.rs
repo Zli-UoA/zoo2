@@ -131,3 +131,9 @@ pub fn import_body(name: &str) -> &'static str {
         .nth(1)
         .expect("Media command body")
 }
+
+mod attachments;
+pub use attachments::{
+    MessageAttachment, attach_home_images, attach_verified_upload,
+    delete_unattached_channel_uploads, mark_channel_attachments_sensitive,
+};

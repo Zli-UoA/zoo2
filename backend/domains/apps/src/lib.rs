@@ -409,3 +409,12 @@ mod tests {
         assert!("::1".parse::<std::net::IpAddr>().is_ok());
     }
 }
+
+mod notification_webhooks;
+pub use notification_webhooks::disable_notification_app_without_webhooks;
+
+mod component_backfill;
+pub use component_backfill::{
+    backfill_ui_document, backfill_unfurl_components, restore_ui_document,
+    restore_unfurl_components,
+};

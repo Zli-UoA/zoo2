@@ -31,3 +31,5 @@ pub async fn update_channel_pattern(
 ) -> Result<Option<serde_json::Value>, toasty::Error> {
     repository::update_channel_pattern(tx, pattern).await
 }
+mod post_delivery;
+pub use post_delivery::enqueue_post_update;

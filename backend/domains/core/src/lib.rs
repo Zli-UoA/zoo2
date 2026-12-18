@@ -10,3 +10,5 @@ pub mod import;
 
 mod message_maintenance;
 pub use message_maintenance::MessageMaintenance;
+mod thread_membership;
+pub use thread_membership::join_mentioned_thread_members;

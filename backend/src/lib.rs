@@ -77,3 +77,10 @@ mod core_import {
 }
 
 pub mod integrations;
+
+#[cfg(test)]
+#[path = "../domains/core/tests/support/fixtures.rs"]
+mod core_fixtures;
+#[cfg(test)]
+#[path = "../domains/media/tests/support/fixtures.rs"]
+mod media_fixtures;
