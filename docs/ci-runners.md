@@ -79,7 +79,7 @@ PRをまたいで検証を先行させる場合は、リポジトリのmain向�
 
 PRではフロントエンドの型検査・ビルドと、変更に対応する単体・ブラウザー・VRT・Storybookテストを実行します。バックエンドではフォーマット・lint・単体テストと、対象を特定できる結合テストを実行します。認証・E2EEのE2E、対象を絞れないバックエンド結合テスト、本番イメージ検証、DBの負荷検証、Android・Tauriの検証も、影響するPRで実行します。
 
-マージキューは候補コミットの変更パスに応じて対象のworkflowを呼び出し、いずれかが失敗すると必須チェック `automerge-gate/all-passed` を失敗にします。2026-11-28 時点で main の Ruleset に Merge Queue は設定されていません。PR の必須 CI でマージ前の検証を行います。backend・Web・TUI・GitHub Bot の対象パスは各 workflow の `push.paths` を参照し、ほかの workflow は `pull_request.paths` を参照します。既存のmainへのpushと手動実行でも、対象の検証を実行します。
+マージキューは候補コミットの変更パスに応じて対象のworkflowを呼び出し、いずれかが失敗すると必須チェック `automerge-gate/all-passed` を失敗にします。2026-11-28 時点で main の Ruleset に Merge Queue は設定されていません。PR の必須 CI でマージ前の検証を行います。backend・Web・TUI・GitHub Bot の対象パスは各 workflow の `push.paths` を参照し、DB 負荷検証は下記の共通一覧を、それ以外は原則として `pull_request.paths` を参照します。既存のmainへのpushと手動実行でも、対象の検証を実行します。
 
 Android専用の電話エンジン・APKメディアビューアの入口とビルド設定は、Webのテスト・Storybookプレビュー・イメージビルドの対象外です。共有のSIP・通話・メディアUIは双方の対象です。実ブラウザーを使う共有WebRTCテストはCI Frontendで実行し、APKメディアビューアのsmoke testはAndroidでGradleが生成したバンドルを使って実行します。
 
@@ -102,6 +102,8 @@ PR で既存の翻訳 JSON を編集するときは、選別ジョブで JSON �
 PR では変更ファイルごとに検証を選び、選んだスイートと Rust の結合テストターゲットの和集合を実行します。同じ PR に Web 実装・Playwright の spec・proxy 設定が含まれても、Vitest は Web の入力だけから関連ファイルを選びます。Storybook 設定を変更した場合は Storybook・VRT・静的カタログを選び、Service Worker の変更では PWA・オフライン CSP・コンテナを選びます。共有の DB スキーマや Rust の未分類の実装変更はバックエンドの広い検証を選び、結合テストの全件実行は該当する PR とマージキューで行います。分類できない共有入力や差分が取得できない場合は従来の広い検証に戻ります。
 
 PR では `pr-ci.yaml` が GitHub-hosted runner の選別ジョブを一度実行し、backend・Web・TUI・GitHub Bot 用の計画を各 workflow に渡します。対象が空の workflow は起動しません。候補のパスは各 workflow の main push と同じ一覧を使います。差分を読めない場合は全候補を残し、判定や回帰テストで失敗した場合は PR の必須 CI を失敗させます。通常の実装変更では選別スクリプト自身の回帰テストを省き、CI 設定やスクリプトを変えた場合に実行します。Storybook Preview はデプロイの成否が必須 CI に影響しないよう、独立した workflow で選別します。
+
+DB 負荷検証の 5 本も `pr-ci.yaml` の選別結果から呼び出します。PR とマージキューは `.github/scripts/merge-queue-changes.mjs` の `sharedBudgetInputs` と `budgetInputs` を使い、Git の差分全体を調べます。スキーマ・マイグレーション・DB 接続などの共有部分を変更すると全件、個別のハンドラや計測コードを変更すると関連する検証を実行します。クエリやハンドラを移すときはこの一覧も更新してください。PR のゲートは呼び出し元の `CI` の結果を待ちます。
 
 ## Wasm パッケージの再利用
 
