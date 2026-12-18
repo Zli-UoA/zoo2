@@ -254,7 +254,16 @@ test('branch updates retry fast-forward conflicts', async () => {
   assert.ok(sha);
   assert.equal(state.calls.length, 2);
   assert.ok(state.calls.every(c => c.force === false));
-  assert.equal(await updateBranch({github, repo, branch: 'ci-pr-images', message: 'm', change: files => files}), null);
+  assert.match(Buffer.from(state.blobs.get(state.branch.files.get('README.md'))).toString(), /保存期間を過ぎたときに消し/, 'an old README is rewritten');
+});
+
+test('composePrBodyLink ignores marker examples inside text and skips ambiguous sections', () => {
+  const url = 'https://example.test/c';
+  const example = `説明: \`${LINK_START}\` と \`${LINK_END}\` の間を置き換えます。\n\n## CI の画像\n${LINK_START}\nold\n${LINK_END}\n`;
+  assert.equal(composePrBodyLink(example, url), `説明: \`${LINK_START}\` と \`${LINK_END}\` の間を置き換えます。\n\n## CI の画像\n${LINK_START}\n[CI の画像](${url})\n${LINK_END}\n`);
+  const twice = `${LINK_START}\na\n${LINK_END}\n${LINK_START}\nb\n${LINK_END}\n`;
+  assert.equal(composePrBodyLink(twice, url), null);
+  assert.equal(composePrBodyLink(`${LINK_END}\n${LINK_START}\n`, url), null);
 });
 
 test('cleanup plan removes only images past the retention period, whether or not the pull request is closed', () => {
@@ -262,6 +271,10 @@ test('cleanup plan removes only images past the retention period, whether or not
   const now = new Date('2026-12-12T00:00:00Z');
   assert.deepEqual(planCleanup(paths, {retentionDays: 14, now}).map(r => [r.number, r.reason]), [[1, 'expired']]);
   assert.deepEqual(planCleanup(paths, {retentionDays: 14, now: new Date('2026-12-30T00:00:00Z')}).map(r => r.number), [1, 2, 3]);
+  // 貼った時刻は分からないので、その日の終わりから数える。12-01 に貼ったものは 12-16 0 時までは残る。
+  const one = ['pr/9/android/2026-12-01-1-1/after/a.png'];
+  assert.deepEqual(planCleanup(one, {retentionDays: 14, now: new Date('2026-12-15T18:41:00Z')}), []);
+  assert.equal(planCleanup(one, {retentionDays: 14, now: new Date('2026-12-16T00:00:00Z')}).length, 1);
 });
 
 test('cleanup squashes the branch and notes removed images in the comment', async () => {

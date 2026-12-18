@@ -205,7 +205,7 @@ export function composeComment(body, key, section, config, repo) {
     MARKER,
     '## CI の画像',
     '',
-    `CI が撮った画像のうち、main と違うものを貼ります（[説明](https://github.com/${repo.owner}/${repo.repo}/blob/main/docs/pr-images.md)）。新しい実行のたびに、このコメントを更新します。画像は \`${config.branch}\` ブランチに置き、PR を閉じたときと、${config.retentionDays} 日たったときに消します。`,
+    `CI が撮った画像のうち、main と違うものを貼ります（[説明](https://github.com/${repo.owner}/${repo.repo}/blob/main/docs/pr-images.md)）。新しい実行のたびに、このコメントを更新します。画像は \`${config.branch}\` ブランチに置き、PR を閉じても消さず、最後に貼ってから ${config.retentionDays} 日以上たったものを消します。`,
     '',
     section,
   ].join('\n');
@@ -240,7 +240,7 @@ export async function updateBranch({github, repo, branch, message, change, squas
   for (let attempt = 1; ; attempt++) {
     const head = await readBranch(github, repo, branch);
     const next = change(new Map(head?.files ?? []));
-    next.set('README.md', head?.files.get('README.md') ?? {content: Buffer.from(README)});
+    next.set('README.md', {content: Buffer.from(README)});
     const tree = [];
     for (const [path, value] of [...next].sort(([a], [b]) => (a < b ? -1 : 1))) {
       let sha = value;
@@ -276,11 +276,21 @@ async function findComment(github, repo, number) {
 // 本文に欄（LINK_START〜LINK_END）がある PR だけ、その中をコメントへのリンクに置き換える。欄のない本文は変えない。
 // 置き換えが不要（欄がない、すでに同じ）なら null を返す。
 export function composePrBodyLink(body, url) {
-  if (!body || !url || !body.includes(LINK_START) || !body.includes(LINK_END)) return null;
-  const from = body.indexOf(LINK_START);
-  const to = body.indexOf(LINK_END, from);
-  if (to < 0) return null;
-  const next = `${body.slice(0, from)}${LINK_START}\n[CI の画像](${url})\n${LINK_END}${body.slice(to + LINK_END.length)}`;
+  if (!body || !url) return null;
+  // 開始・終了の印は、単独の行にあるものだけを数える（説明文の中の例示は対象にしない）。
+  const lines = body.split('\n');
+  let offset = 0;
+  const starts = [];
+  const ends = [];
+  for (const line of lines) {
+    const text = line.replace(/\r$/, '').trim();
+    if (text === LINK_START) starts.push({from: offset, to: offset + line.length});
+    if (text === LINK_END) ends.push({from: offset, to: offset + line.length});
+    offset += line.length + 1;
+  }
+  // 欄が1組に決まらないときは、本文を壊さないよう更新しない。
+  if (starts.length !== 1 || ends.length !== 1 || ends[0].from < starts[0].to) return null;
+  const next = `${body.slice(0, starts[0].from)}${LINK_START}\n[CI の画像](${url})\n${LINK_END}${body.slice(ends[0].to)}`;
   return next === body ? null : next;
 }
 
@@ -441,7 +451,8 @@ export async function publish({github, context, core, config = loadConfig(), now
 }
 
 // 消すディレクトリ（pr/<番号>/<source>/）を決める。PR を閉じただけでは消さず、最後に貼ってから
-// retentionDays を過ぎたものだけを消す。日付はディレクトリ名の先頭（YYYY-MM-DD）。
+// retentionDays を過ぎたものだけを消す。日付はディレクトリ名の先頭（YYYY-MM-DD）で、貼った時刻は分からない
+// ため、その日の終わり（翌日 0 時）から数える。これで、貼ってから retentionDays 日は必ず残る。
 export function planCleanup(paths, {retentionDays, now = new Date()}) {
   const dirs = new Map();
   for (const path of paths) {
@@ -455,9 +466,9 @@ export function planCleanup(paths, {retentionDays, now = new Date()}) {
     dirs.set(prefix, entry);
   }
   const removals = [];
-  const limit = now.getTime() - retentionDays * 24 * 60 * 60 * 1000;
+  const limit = now.getTime() - (retentionDays + 1) * 24 * 60 * 60 * 1000;
   for (const [prefix, {number, key, newest}] of dirs) {
-    if (newest < limit) removals.push({prefix, number, key, reason: 'expired'});
+    if (newest <= limit) removals.push({prefix, number, key, reason: 'expired'});
   }
   return removals;
 }
