@@ -17,6 +17,7 @@ on:
       # TUI は E2EE の暗号コアを path で依存する（#359）。
       - "crates/zoo-crypto/**"
       - "rust-toolchain.toml"
+      - ".cargo/**"
       - ".github/workflows/select-tests.yaml"
       - ".github/scripts/*test-selection*.mjs"
       - ".github/workflows/ci-tui.yaml"

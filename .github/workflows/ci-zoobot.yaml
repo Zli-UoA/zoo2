@@ -29,6 +29,7 @@ on:
       - "backend/src/notifications.rs"
       - "infra/Dockerfile-zoobot-deploy*"
       - "rust-toolchain.toml"
+      - ".cargo/**"
       - ".github/workflows/ci-zoobot.yaml"
       - ".github/workflows/select-runner.yaml"
   push:
@@ -56,6 +57,7 @@ on:
       - "backend/src/notifications.rs"
       - "infra/Dockerfile-zoobot-deploy*"
       - "rust-toolchain.toml"
+      - ".cargo/**"
       - ".github/workflows/ci-zoobot.yaml"
       - ".github/workflows/select-runner.yaml"
 permissions:

@@ -42,6 +42,7 @@ export const BUDGET_WORKFLOWS = Object.keys(budgetInputs);
 const sharedBudgetInputs = [
   'infra/db/**', '!infra/db/erd.sh', '!infra/db/compare-*.py', '!infra/db/test-*.py',
   'rust-toolchain.toml', '.cargo/**', 'backend/.cargo/**', 'backend/Cargo.*', 'backend/build.rs', 'backend/domains/**',
+  'backend/check_domains.py', 'backend/legacy-writes.json',
   '.github/scripts/backend-test-selection.mjs', '.github/scripts/backend-test-selection.py',
   'backend/sql/**', 'backend/src/auth/**', 'backend/src/apps/events.rs',
   'backend/src/auth.rs', 'backend/src/config.rs', 'backend/src/db.rs', 'backend/src/lib.rs',
@@ -86,7 +87,11 @@ export function testWorkflowPaths(workflow, source, eventName) {
   }
   const usePush = PR_WORKFLOWS.includes(workflow) ||
     (workflow === 'ci-frontend-e2ee-e2e' && eventName !== 'pull_request');
-  return pullRequestPaths(source, usePush ? 'push' : 'pull_request');
+  const paths = pullRequestPaths(source, usePush ? 'push' : 'pull_request');
+  // The Bot's main push also publishes its image. Cargo config only affects
+  // the SDK Wasm test, so add it to PR and queue plans without a new publish.
+  if (workflow === 'ci-github-bot' && paths.length) paths.push('.cargo/**');
+  return paths;
 }
 
 export function selectWorkflows(changed, readWorkflow) {
@@ -115,6 +120,7 @@ export function selectMergeQueue(base, readWorkflow, git = execFileSync) {
     console.warn('::warning::Merge queue diff unavailable; running all workflows');
     return Object.fromEntries(WORKFLOWS.map(workflow => [workflow, true]));
   }
+  if (!changes.length) return Object.fromEntries(WORKFLOWS.map(workflow => [workflow, true]));
   const changed = changes.map(c => c.path);
   console.log(`changed:\n${changed.join('\n')}`);
   const selected = selectWorkflows(changed, readWorkflow);

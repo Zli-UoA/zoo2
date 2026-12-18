@@ -167,6 +167,13 @@ test('PR gate and merge queue agree on platform and test ownership', () => {
     assert.deepEqual(expectedWorkflows([path], definitions).sort(),
       [...expected.filter(name => ![...PR_WORKFLOWS, ...BUDGET_WORKFLOWS].includes(name)).map(name => `${name}.yaml`), 'pr-ci.yaml'].sort(), path);
   }
+  const cargo = selectWorkflows(['.cargo/config.toml'], readWorkflow);
+  for (const key of ['ci-android', 'ci-ios', 'ci-tui', 'ci-desktop-tauri', 'ci-crypto', 'ci-frontend',
+    'ci-frontend-auth-e2e', 'ci-frontend-e2ee-e2e', 'ci-backend', 'ci-zoobot', 'ci-zoo-app-sdk', 'ci-github-bot']) {
+    assert.ok(cargo[key], key);
+  }
+  assert.deepEqual(selectPrPlans([{ status: 'M', path: '.cargo/config.toml' }])['ci-github-bot'].bots,
+    { bot: false, image: false, sdk: true });
   const schema = selectPrPlans([{ status: 'M', path: 'docs/app-events.schema.json' }]);
   assert.deepEqual(schema['ci-backend'].backend.targets, ['app_event_sources_test']);
   const selected = selectWorkflows(['frontend/src/lib/sip/controller.ts', 'frontend/src/lib/call/audio-media.browser.test.ts'], readWorkflow);
@@ -305,10 +312,10 @@ test('client checks follow native and script consumers across both plan entry po
   }
 });
 
-test('merge queue selects every workflow on fetch or diff failure only', () => {
+test('merge queue keeps every workflow on a failed or empty diff', () => {
   const read = name => readFileSync(new URL(`../workflows/${name}.yaml`, import.meta.url), 'utf8');
   const base = 'a'.repeat(40);
-  for (const failure of ['fetch', 'diff']) {
+  for (const failure of ['fetch', 'diff', 'empty']) {
     const git = (_, [command]) => {
       if (command === failure) throw new Error(command);
       return '';
@@ -454,6 +461,7 @@ test('budget jobs use the same full diff in PR CI and the merge queue', () => {
     [['backend/src/apps/ui.rs'], [components]],
     [['backend/src/slack/link.rs'], [worker, components]],
     [['backend/src/db.rs'], BUDGET_WORKFLOWS],
+    [['backend/check_domains.py'], BUDGET_WORKFLOWS],
     [['infra/db/schema.sql'], BUDGET_WORKFLOWS],
     [[...Array.from({ length: 301 }, (_, i) => `docs/${i}.md`), 'infra/db/migrations/new.sql'], BUDGET_WORKFLOWS],
   ]) {
