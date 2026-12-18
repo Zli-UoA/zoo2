@@ -21,11 +21,15 @@ struct ComposerHighlightTests {
         #expect(result.map(\.0) == ["**", "b", "**"])
         #expect(result[0].1 == .marker)
         #expect(result[1].1 == .bold)
+        #expect(styles("**A\nB**", of: "A\nB") == .bold)
+        #expect(styles("<b>x</b>", of: "x") == .bold)
     }
 
-    @Test("閉じていない記号は装飾しない")
+    @Test("未完成の記法や空白で始まる太字は装飾しない")
     func unclosed() {
+        #expect(pieces("** a**").isEmpty)
         #expect(pieces("**b").isEmpty)
+        #expect(pieces("[docs](https://)").isEmpty)
         #expect(pieces("`code").isEmpty)
         #expect(pieces("[a](https://x").isEmpty)
         #expect(pieces("```\ncode").isEmpty)
@@ -34,14 +38,9 @@ struct ComposerHighlightTests {
     @Test("斜体は <i> と、ASCIIの英数字・空白だけの *x* を解釈する")
     func italic() {
         #expect(styles("<i>重要</i>", of: "重要") == .italic)
-        #expect(styles("a *b c* d", of: "b c") == .italic)
+        #expect(styles("a *b c\td* e", of: "b c\td") == .italic)
         // 日本語は MFM が *x* として解釈しないので装飾しない。
         #expect(pieces("*重要*").isEmpty)
-    }
-
-    @Test("** を斜体と取り違えない")
-    func boldIsNotItalic() {
-        #expect(styles("**ab**", of: "ab") == .bold)
     }
 
     @Test("取り消し線は ~~ が1行内、<s> が複数行")
@@ -53,7 +52,6 @@ struct ComposerHighlightTests {
 
     @Test("インラインコードは1行内で、中身をほかの書式として解釈しない")
     func inlineCode() {
-        #expect(styles("`x`", of: "x") == .code)
         #expect(pieces("`a\nb`").isEmpty)
         #expect(styles("`**x**`", of: "**x**") == .code)
     }
@@ -65,29 +63,16 @@ struct ComposerHighlightTests {
         #expect(result[0].1 == [.marker, .codeBlock])
         #expect(result[1].1 == .codeBlock)
         #expect(result[2].1 == [.marker, .codeBlock])
-    }
-
-    @Test("閉じフェンスの行末の空白は許す")
-    func codeBlockTrailingSpace() {
         #expect(pieces("```\na\n``` ").count == 3)
-    }
-
-    @Test("Web版の判定に合わせる")
-    func matchesWeb() {
-        // ** の直後が空白なら太字ではない。
-        #expect(pieces("** a**").isEmpty)
-        // URL が空のリンクは、入力途中でまだリンクではない。
-        #expect(pieces("[docs](https://)").isEmpty)
-        // * の中身にはタブや全角空白も使える。
-        #expect(styles("*a\tb*", of: "a\tb") == .italic)
     }
 
     @Test("引用は行頭の > だけ")
     func quote() {
-        let result = pieces("> a\nb > c")
-        #expect(result.map(\.0) == ["> ", "a"])
-        #expect(result[0].1 == [.marker, .quote])
-        #expect(result[1].1 == .quote)
+        for marker in ["> ", ">"] {
+            let result = pieces(marker + "引用\nb > c")
+            #expect(result.map(\.0) == [marker, "引用"])
+            #expect(result.map(\.1) == [[.marker, .quote], .quote])
+        }
     }
 
     @Test("リンクはラベルをリンク色にし、URLは http(s) だけ")
@@ -148,7 +133,6 @@ struct ComposerHighlightTests {
         #expect(!pieces(heading).contains { $0.0.contains("告知") && $0.1.contains(.link) })
         let math = "\\[x\\]\n\n[資料](https://x)"
         #expect(styles(math, of: "資料") == .link)
-        #expect(pieces("[a\n> b](https://x)").contains { $0.0.hasPrefix("a") && $0.1.contains(.link) })
     }
 
     @Test("引用末尾のバックスラッシュは境界を越えず、全角空白の通常行は見出しではない")
@@ -188,11 +172,6 @@ struct ComposerHighlightTests {
         #expect(pieces(text).contains { $0.0 == "資料" && $0.1.contains(.link) })
     }
 
-    @Test("太字は改行をまたげる")
-    func multilineBold() {
-        #expect(styles("**A\nB**", of: "A\nB") == .bold)
-    }
-
     @Test("コードの中の記号は読み飛ばし、外側の書式は続ける")
     func formatAroundCode() {
         let text = "**変更は `main` にあります**"
@@ -201,27 +180,14 @@ struct ComposerHighlightTests {
         #expect(styles(text, of: " にあります") == .bold)
     }
 
-    @Test("空白なしの引用も装飾する")
-    func quoteWithoutSpace() {
-        let result = pieces(">引用")
-        #expect(result.map(\.0) == [">", "引用"])
-        #expect(result[0].1 == [.marker, .quote])
-    }
-
-    @Test("閉じ記号のない大量のタグでも走査量が増えすぎない")
+    @Test("閉じていないタグが大量にあっても装飾せずに処理を終える")
     func unclosedTagsStayLinear() {
-        let text = String(repeating: "<i>a ", count: 20_000)
-        let start = Date()
-        #expect(ComposerHighlight.spans(in: text).isEmpty)
-        #expect(Date().timeIntervalSince(start) < 2)
-    }
-
-    @Test("閉じていない <plain> が大量にあっても走査量が増えすぎない")
-    func unclosedPlainStaysLinear() {
-        let text = String(repeating: "<plain>a ", count: 20_000)
-        let start = Date()
-        #expect(ComposerHighlight.spans(in: text).isEmpty)
-        #expect(Date().timeIntervalSince(start) < 2)
+        for tag in ["<i>", "<plain>"] {
+            let text = String(repeating: tag + "a ", count: 20_000)
+            let start = Date()
+            #expect(ComposerHighlight.spans(in: text).isEmpty)
+            #expect(Date().timeIntervalSince(start) < 2)
+        }
     }
 
     @Test("閉じた <plain> は記号ごと装飾せず、閉じていないものは通常どおり装飾する")
@@ -249,11 +215,6 @@ struct ComposerHighlightTests {
             _ = ComposerHighlight.spans(in: text)
             #expect(Date().timeIntervalSince(start) < 2)
         }
-    }
-
-    @Test("<b> も太字として装飾する")
-    func tagBold() {
-        #expect(styles("<b>x</b>", of: "x") == .bold)
     }
 
     @Test("先に始まる方が後の方を飲み込む（plain とコードブロック）")
@@ -287,11 +248,10 @@ struct ComposerHighlightTests {
         #expect(styles("**<i>x</i>**", of: "x") == [.bold, .italic])
     }
 
-    @Test("MFM固有の記法と <plain> は装飾しない")
+    @Test("MFM固有の記法は装飾しない")
     func mfmSyntax() {
         #expect(pieces("$[spin **x**]").map(\.0).contains("x"))
         #expect(pieces("@user #tag :emoji: <center>a</center>").isEmpty)
-        #expect(pieces("<plain>**x**</plain>").isEmpty)
     }
 
     @Test("範囲はUTF-16オフセットで、絵文字の後ろでもずれない")

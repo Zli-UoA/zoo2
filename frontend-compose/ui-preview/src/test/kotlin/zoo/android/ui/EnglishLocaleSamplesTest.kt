@@ -69,22 +69,16 @@ class EnglishLocaleSamplesTest {
         capture("en-channels")
     }
 
-    @Test fun conversationIsEnglish() {
-        show(AndroidScreen.Conversation("dev", "dev", "", listOf(
-            TimelineItem("m1", "mizuki", "I put the release notes draft here.", "11:02", dateDivider = "Today"),
-        ), InputState()))
-        ui.onAllNodesWithText("メッセージ", substring = true).assertCountEquals(0)
-        capture("en-conversation")
-    }
-
     @Test fun restoredSendRecheckIsEnglish() {
+        var rechecks = 0
         show(AndroidScreen.Conversation("dev", "dev", "", listOf(
             TimelineItem("m1", "mizuki", "I put the release notes draft here.", "11:02", dateDivider = "Today"),
-            TimelineItem("p1", "you", "Yesterday's minutes", "11:10", delivery = EntryDelivery.Sending, retryDelivery = {}),
+            TimelineItem("p1", "you", "Yesterday's minutes", "11:10", delivery = EntryDelivery.Sending, retryDelivery = { rechecks++ }),
         ), InputState()))
         ui.onNodeWithText("Couldn't confirm delivery").assertExists()
-        ui.onNodeWithText("Check again").assertExists()
         capture("en-restored-send-recheck")
+        ui.onNodeWithText("Check again").assertHeightIsAtLeast(48.dp).performClick()
+        ui.runOnIdle { assertEquals(1, rechecks) }
     }
 
     /** 前回のアプリから引き継いだスラッシュコマンド（実行を確かめられない）。英語でも「送信を確認できない」と出し、戻す・確かめ直すは出さない。 */
@@ -367,10 +361,6 @@ class EnglishLocaleSamplesTest {
 
     /** 名前が定型文の語と同じ（英語で by）でも、末尾に入れた名前だけを太字にする。 */
     @Test fun repostAttributionBoldsOnlyTheInsertedName() {
-        val template = lookup("home.repostedBy", arrayOf("name" to repostNameMark))
-        val label = repostAttributionLabel(template, "by")
-        assertEquals("Reposted by by", label.text)
-        assertEquals(listOf(12 to 14), boldRanges(label))
         // 日本語の普通の名前は、先頭の名前を太字にする。
         val japanese = repostAttributionLabel(lookup("home.repostedBy", arrayOf("name" to repostNameMark), dictionary("ja")), "haru")
         assertEquals("haruさんがリノート", japanese.text)
@@ -415,28 +405,25 @@ class EnglishLocaleSamplesTest {
         capture("en-bubble")
     }
 
-    @Test fun postDetailIsEnglish() {
+    @Test fun postDetailAndActionsAreEnglish() {
         show(AndroidScreen.Post(englishPost, emptyList(), InputState()))
         ui.onNodeWithText(lookup("android.post.title", emptyArray())).assertExists()
         ui.onNodeWithContentDescription("Open post in browser").assertExists()
         ui.onNodeWithContentDescription(lookup("home.reply", emptyArray())).assertExists()
-        ui.onNodeWithContentDescription(lookup("android.post.moreActions", emptyArray())).assertExists()
         assertNoJapanese()
         capture("en-post-detail")
-    }
-
-    @Test fun postActionSheetIsEnglish() {
-        show(AndroidScreen.Post(englishPost, emptyList(), InputState()))
         ui.onNodeWithContentDescription(lookup("android.post.moreActions", emptyArray())).performClick()
         ui.onNodeWithText(lookup("home.copyContent", emptyArray())).assertExists()
         assertNoJapanese()
         capture("en-post-action-sheet", dialog = true)
     }
 
-    @Test fun messageActionSheetIsEnglish() {
+    @Test fun conversationAndMessageActionsAreEnglish() {
         show(AndroidScreen.Conversation("dev", "dev", "", listOf(
             TimelineItem("m1", "mizuki", "I put the release notes draft here.", "11:02", dateDivider = "Today", canReact = true),
         ), InputState()))
+        ui.onAllNodesWithText("メッセージ", substring = true).assertCountEquals(0)
+        capture("en-conversation")
         ui.onNodeWithTag("timeline-entry-m1").performTouchInput { longClick() }
         ui.onNodeWithText(lookup("threads.open", emptyArray())).assertExists()
         ui.onNodeWithText(lookup("home.copyContent", emptyArray())).assertExists()

@@ -35,15 +35,11 @@ class EmojiRankTest {
     }
 
     @Test
-    fun matchesCodepointValue() {
+    fun matchesAsciiAndFullWidthCodepoints() {
         val choices = listOf(EmojiChoice("1f602", "😂", "face with tears of joy"), EmojiChoice("1f600", "😀", "grinning face"))
-        assertEquals(listOf("face with tears of joy"), rankEmojiChoices(choices, "1f602").map { it.name })
-    }
-
-    @Test
-    fun normalizesFullWidthQuery() {
-        val choices = listOf(EmojiChoice("1f602", "😂", "face with tears of joy"), EmojiChoice("1f600", "😀", "grinning face"))
-        assertEquals(listOf("face with tears of joy"), rankEmojiChoices(choices, "１ｆ６０２").map { it.name })
+        for (query in listOf("1f602", "１ｆ６０２")) {
+            assertEquals(listOf("face with tears of joy"), rankEmojiChoices(choices, query).map { it.name })
+        }
     }
 
     @Test

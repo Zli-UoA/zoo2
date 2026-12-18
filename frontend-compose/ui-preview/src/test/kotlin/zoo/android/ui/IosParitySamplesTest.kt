@@ -32,7 +32,6 @@ import org.robolectric.RobolectricTestRunner
 import org.robolectric.annotation.Config
 import org.robolectric.annotation.GraphicsMode
 import org.robolectric.shadows.ShadowDialog
-import kotlinx.serialization.json.*
 import zoo.GlobalSearchType
 import zoo.SearchPeriod
 
@@ -451,30 +450,24 @@ class IosParitySamplesTest {
     }
 
     @Test
-    fun aFailedThreadLoadOffersRetry() {
+    fun aFailedThreadLoadDisablesRetryWhileReloading() {
+        var loading by mutableStateOf(false)
         val actions = mutableListOf<AndroidUiAction>()
         ui.setContent {
             AndroidScreens(AndroidScreen.Channels(listOf(ChannelSection("参加中", listOf(ChannelItem("dev", "開発")))),
-                moreThreads = true, threadsFailed = true), false, true, dispatch = { actions += it }, language = "ja") { _, _ -> }
+                moreThreads = true, threadsFailed = true, threadsLoading = loading), false, true, dispatch = { actions += it }, language = "ja") { _, _ -> }
         }
         ui.onNodeWithTag("threads-error").assertExists()
         ui.onNodeWithText("さらに表示").assertDoesNotExist()
         ui.onNodeWithText("再試行").performClick()
         ui.runOnIdle { assertEquals(AndroidUiAction.RetryThreads, actions.last()) }
+        ui.runOnIdle { loading = true }
+        ui.onNodeWithText("再試行").assertIsNotEnabled().performClick()
+        ui.runOnIdle { assertEquals(1, actions.count { it == AndroidUiAction.RetryThreads }) }
+        capture("channels-threads-retrying-light")
+        ui.runOnIdle { loading = false }
         ui.onNodeWithText("参加中").performClick()
         ui.onNodeWithTag("threads-error").assertDoesNotExist()
-    }
-
-    @Test
-    fun theRetryIsDisabledWhileThreadsLoad() {
-        val actions = mutableListOf<AndroidUiAction>()
-        ui.setContent {
-            AndroidScreens(AndroidScreen.Channels(listOf(ChannelSection("参加中", listOf(ChannelItem("dev", "開発")))),
-                moreThreads = true, threadsFailed = true, threadsLoading = true), false, true, dispatch = { actions += it }, language = "ja") { _, _ -> }
-        }
-        ui.onNodeWithText("再試行").assertIsNotEnabled().performClick()
-        ui.runOnIdle { assertTrue(actions.none { it == AndroidUiAction.RetryThreads }) }
-        capture("channels-threads-retrying-light")
     }
 
     @Test
@@ -551,32 +544,6 @@ class IosParitySamplesTest {
         ui.onNodeWithText("下書きに戻す").assertDoesNotExist()
         capture("conversation-restored-send-recheck-light")
         ui.onNodeWithText("確認し直す").performClick()
-        ui.runOnIdle { assertEquals(1, rechecks) }
-    }
-
-    /** 英語設定では、届いたかを確かめられなかった状態と「確認し直す」も辞書（`android.message.*`）の英語で出す。 */
-    @Test
-    @Config(qualifiers = "en-rUS-w360dp-h760dp-xhdpi")
-    fun aRestoredSendThatCouldNotBeCheckedIsTranslatedInEnglish() {
-        val dictionary = Json.parseToJsonElement(File("../../frontend/src/lib/i18n/locales/en.json").readText()).jsonObject
-        fun translate(key: String): String =
-            key.split('.').fold<String, JsonElement?>(dictionary) { node, part -> (node as? JsonObject)?.get(part) }
-                ?.jsonPrimitive?.contentOrNull ?: key
-        var rechecks = 0
-        val english = listOf(
-            TimelineItem("m1", "Mizuki", "I put the release notes draft up.", "11:02", dateDivider = "Today"),
-            TimelineItem("p1", "You", "Here are yesterday's meeting notes", "11:10", delivery = EntryDelivery.Sending,
-                retryDelivery = { rechecks++ }),
-        )
-        ui.setContent {
-            CompositionLocalProvider(LocalAndroidTranslation provides { key, _ -> translate(key) }) {
-                AndroidScreens(AndroidScreen.Conversation("dev", "Development", "", english, InputState()), false, true,
-                    dispatch = {}, language = "en") { _, _ -> }
-            }
-        }
-        ui.onNodeWithText("Couldn't confirm delivery").assertExists()
-        capture("conversation-restored-send-recheck-en-light")
-        ui.onNodeWithText("Check again").assertHeightIsAtLeast(48.dp).performClick()
         ui.runOnIdle { assertEquals(1, rechecks) }
     }
 
