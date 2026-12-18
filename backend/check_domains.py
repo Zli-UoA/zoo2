@@ -20,7 +20,7 @@ INCLUDE_SQL = re.compile(
     r'\binclude_str\s*!\s*[(\[{]\s*(?:r#*)?"([^"]+\.sql)"', re.I
 )
 TABLE_DDL = re.compile(
-    r'^(CREATE|DROP|ALTER)\s+TABLE\s+(?:IF (?:NOT )?EXISTS\s+)?(?:public\.)?(\w+)'
+    r'^(CREATE|DROP|ALTER)\s+(?:UNLOGGED\s+)?TABLE\s+(?:IF (?:NOT )?EXISTS\s+)?(?:public\.)?(\w+)'
     r'(?:\s+RENAME\s+TO\s+(\w+))?', re.I | re.M
 )
 

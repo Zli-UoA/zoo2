@@ -253,3 +253,82 @@ it("puts the front/back switch on the self tile only when two cameras exist, and
     await close();
   }
 });
+
+it("opens a tile full screen with zoom controls, keeps the mirror, and resets on exit", async () => {
+  const { a, close } = await pair(true, true);
+  const camera = canvasTrack();
+  vi.spyOn(navigator.mediaDevices, "getUserMedia").mockImplementation(
+    async () => new MediaStream([camera.track.clone()]),
+  );
+  vi.spyOn(navigator.mediaDevices, "enumerateDevices").mockResolvedValue([]);
+  const fullscreen: boolean[] = [];
+  const video = new AndroidVideo(
+    a,
+    (event, payload) => {
+      if (event === "video_fullscreen") fullscreen.push((payload as { on: boolean }).on);
+    },
+    parseVideoLabels({
+      fullscreen: "全画面確認",
+      exit_fullscreen: "全画面終了確認",
+      zoom_in: "拡大確認",
+      zoom_out: "縮小確認",
+      zoom: "拡大率確認",
+    }),
+    () => [],
+  );
+  const button = (label: string) =>
+    document.querySelector<HTMLButtonElement>(`button[aria-label="${label}"]`);
+  const slider = () => document.querySelector<HTMLInputElement>('input[aria-label="拡大率確認"]');
+  try {
+    await video.setCamera(true, "user");
+    await vi.waitFor(() => expect(button("全画面確認")).not.toBeNull());
+    const tile = button("全画面確認")!.parentElement!;
+    const stage = tile.parentElement!;
+    stage.style.height = "36px";
+    const name = tile.querySelector("div > span:last-child")!;
+    expect(name.getBoundingClientRect().top).toBeGreaterThanOrEqual(
+      button("全画面確認")!.getBoundingClientRect().bottom,
+    );
+    expect(stage.scrollHeight).toBeGreaterThan(stage.clientHeight);
+    expect(getComputedStyle(stage).overflowY).toBe("auto");
+    stage.style.height = "";
+    // 小さいタイルには拡大の操作を出さない
+    expect(slider()).toBeNull();
+    button("全画面確認")!.click();
+    expect(fullscreen).toEqual([true]);
+    expect(slider()).not.toBeNull();
+    const videoEl = document.querySelector("video")!;
+    const layer = videoEl.parentElement!;
+    const caption = layer.nextElementSibling!;
+    expect(caption.getBoundingClientRect().bottom).toBeLessThan(
+      slider()!.parentElement!.getBoundingClientRect().top,
+    );
+    // ＋は ×1.25。鏡像は中の video に残す
+    button("拡大確認")!.click();
+    expect(layer.style.transform).toContain("scale(1.25)");
+    expect(videoEl.style.transform).toBe("scaleX(-1)");
+    expect(slider()!.getAttribute("aria-valuetext")).toBe("125%");
+    button("縮小確認")!.click();
+    expect(layer.style.transform).toBe("none");
+    // スライダーの右端は 800%
+    slider()!.value = slider()!.max;
+    slider()!.dispatchEvent(new Event("input"));
+    expect(slider()!.getAttribute("aria-valuetext")).toBe("800%");
+    // Kotlin から閉じると、100% に戻して操作を外す
+    video.setFullscreen(null);
+    expect(fullscreen).toEqual([true, false]);
+    expect(layer.style.transform).toBe("none");
+    expect(slider()).toBeNull();
+    expect(button("全画面確認")).not.toBeNull();
+    // 全画面のタイルが消えたら（カメラを止めた）、全画面を閉じる
+    button("全画面確認")!.click();
+    await video.setCamera(false);
+    expect(fullscreen).toEqual([true, false, true, false]);
+  } finally {
+    video.close();
+    vi.restoreAllMocks();
+    camera.stop();
+    camera.track.stop();
+    await close();
+  }
+});

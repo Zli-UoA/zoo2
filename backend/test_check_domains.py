@@ -44,7 +44,7 @@ class OwnershipTests(unittest.TestCase):
                 os.chdir(previous)
 
     def test_renamed_table_and_shared_includes(self):
-        schema = """CREATE TABLE old_queue (id text);
+        schema = """CREATE UNLOGGED TABLE old_queue (id text);
 ALTER TABLE old_queue RENAME TO home_image_deletion_queue;
 CREATE VIEW old_queue AS SELECT * FROM home_image_deletion_queue;
 """
