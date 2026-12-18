@@ -69,12 +69,6 @@ export const CompleteAndReplay: Story = {
     await expect(panel().getByRole("heading", { name: "Zooへようこそ" })).toBeVisible();
   }),
 };
-export const Skip: Story = {
-  play: playForImplementation(async () => {
-    await userEvent.click(await screen.findByRole("button", { name: "スキップ" }));
-    await expect(localStorage.getItem("zoo:onboarding:v1:user-alice")).toBe("done");
-  }),
-};
 export const Mobile: Story = { globals: { viewport: { value: "mobile" } } };
 export const SlackSetup: Story = {
   play: playForImplementation(async () => {

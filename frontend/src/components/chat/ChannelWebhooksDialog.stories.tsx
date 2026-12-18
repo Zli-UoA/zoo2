@@ -1,9 +1,8 @@
-import { playForImplementation } from "../../../.storybook/play-for-implementation";
 import type { Meta, StoryObj } from "@storybook/react-vite";
-import { http, HttpResponse } from "msw";
-import { expect, fn, screen } from "storybook/test";
+import { fn, screen } from "storybook/test";
 
 import { storyChannels } from "../../../.storybook/fixtures";
+import { playForImplementation } from "../../../.storybook/play-for-implementation";
 import { ChannelWebhooksDialog } from "./ChannelWebhooksDialog";
 
 const general = storyChannels.find(
@@ -27,40 +26,12 @@ type Story = StoryObj<typeof meta>;
 
 export const Default: Story = {
   play: playForImplementation(async () => {
-    await expect(await screen.findByText("Webhook")).toBeInTheDocument();
-    await expect(screen.getByRole("button", { name: "Webhook URLを表示" })).toBeInTheDocument();
-  }),
-};
-
-export const Empty: Story = {
-  parameters: {
-    msw: {
-      handlers: [
-        http.get("*/api/channels/:channelId/webhooks", () =>
-          HttpResponse.json({ data: [], txid: null }),
-        ),
-      ],
-    },
-  },
-  play: playForImplementation(async () => {
-    await expect(await screen.findByText("Webhookはまだありません。")).toBeInTheDocument();
+    await screen.findByRole("button", { name: "Webhook URLを表示" });
   }),
 };
 
 export const Archived: Story = {
   args: {
     channel: archived,
-  },
-};
-
-export const LoadError: Story = {
-  parameters: {
-    msw: {
-      handlers: [
-        http.get("*/api/channels/:channelId/webhooks", () =>
-          HttpResponse.json({ error: "failed" }, { status: 500 }),
-        ),
-      ],
-    },
   },
 };

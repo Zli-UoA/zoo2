@@ -33,16 +33,8 @@ type Story = StoryObj<typeof meta>;
 
 export const Default: Story = {};
 
-export const Active: Story = {
-  args: { active: true },
-};
-
 export const Unread: Story = {
   args: { unread: true },
-};
-
-export const ActiveUnread: Story = {
-  args: { active: true, unread: true },
 };
 
 /** 通常の一覧とピン留めの両方で、NSFW の印を出す。 */

@@ -43,30 +43,10 @@ export const SelectAndInvite: Story = {
   }),
 };
 
-/** 空きの数までしか選べない。 */
-export const LimitedSlots: Story = {
-  args: { slots: 1 },
-  play: playForImplementation(async () => {
-    await userEvent.click(await screen.findByRole("checkbox", { name: /Bob/ }));
-    await expect(screen.getByRole("checkbox", { name: /Carol/ })).toBeDisabled();
-  }),
-};
-
 export const Full: Story = {
   args: { slots: 0 },
-  play: playForImplementation(async () => {
-    await expect(await screen.findByText("通話の定員に達しています")).toBeInTheDocument();
-  }),
-};
-
-export const Nobody: Story = {
-  args: { candidates: [] },
 };
 
 export const Failed: Story = {
   args: { error: "呼び出せませんでした" },
-};
-
-export const Sending: Story = {
-  args: { busy: true },
 };

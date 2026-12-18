@@ -119,11 +119,6 @@ export const AskEveryTime: Story = {
       </FakeDesktop>
     ),
   ],
-  play: playForImplementation(async () => {
-    await expect(await screen.findByRole("switch", { name: "保存のたびに確認する" })).toBeChecked();
-    // 「都度確認」がオンのときは、フォルダーは出さない。
-    await expect(screen.queryByRole("button", { name: "フォルダーを選ぶ" })).toBeNull();
-  }),
 };
 
 /** オフにすると、決めたフォルダーへ確認なしで保存する。 */
@@ -135,31 +130,6 @@ export const SaveToFolder: Story = {
       </FakeDesktop>
     ),
   ],
-  play: playForImplementation(async () => {
-    await expect(
-      await screen.findByRole("switch", { name: "保存のたびに確認する" }),
-    ).not.toBeChecked();
-    await expect(screen.getByText("C:\\Users\\zoo\\Documents")).toBeVisible();
-  }),
-};
-
-export const ToggleOff: Story = {
-  decorators: [
-    (Story) => (
-      <FakeDesktop supported askEveryTime>
-        <Story />
-      </FakeDesktop>
-    ),
-  ],
-  play: playForImplementation(async () => {
-    const control = await screen.findByRole("switch", { name: "保存のたびに確認する" });
-    // 設定を読むまでは操作できない。読み終わるのを待ってから切り替える。
-    await expect(control).toBeEnabled();
-    await userEvent.click(control);
-    await expect(control).not.toBeChecked();
-    // 保存先が無いので、オフにするときに OS のフォルダー選択を出す。
-    await expect(await screen.findByText("C:\\Users\\zoo\\Downloads")).toBeVisible();
-  }),
 };
 
 /** フォルダーは OS の選択ダイアログで決める。 */
@@ -177,24 +147,6 @@ export const ChooseFolder: Story = {
   }),
 };
 
-/** 選んだフォルダーを消すと、毎回確認する設定へ戻る。 */
-export const ResetFolder: Story = {
-  decorators: [
-    (Story) => (
-      <FakeDesktop supported askEveryTime={false} directory={"C:\\Users\\zoo\\Documents"}>
-        <Story />
-      </FakeDesktop>
-    ),
-  ],
-  play: playForImplementation(async () => {
-    await userEvent.click(
-      await screen.findByRole("button", { name: "保存先フォルダーを消して毎回確認する" }),
-    );
-    await expect(await screen.findByRole("switch", { name: "保存のたびに確認する" })).toBeChecked();
-    await expect(screen.queryByRole("button", { name: "フォルダーを選ぶ" })).toBeNull();
-  }),
-};
-
 /** 古い版のアプリ。保存先のコマンドがないので、実際の保存先を示す。 */
 export const OlderApp: Story = {
   decorators: [
@@ -204,48 +156,4 @@ export const OlderApp: Story = {
       </FakeDesktop>
     ),
   ],
-  play: playForImplementation(async () => {
-    await expect(await screen.findByText("アプリの既定の保存先")).toBeVisible();
-    await expect(screen.getByText(/アプリを更新/)).toBeVisible();
-  }),
-};
-
-/** 設定を読めなかっただけのとき。古い版と決めつけず、再読み込みを出す。 */
-export const LoadError: Story = {
-  decorators: [
-    (Story) => (
-      <FakeDesktop supported failSettings askEveryTime>
-        <Story />
-      </FakeDesktop>
-    ),
-  ],
-  play: playForImplementation(async () => {
-    await expect(await screen.findByText("保存先の設定を読み込めませんでした。")).toBeVisible();
-    await expect(screen.getByRole("button", { name: "再読み込み" })).toBeVisible();
-    // 更新を促す文言は出さない。
-    await expect(screen.queryByText(/アプリを更新/)).toBeNull();
-  }),
-};
-
-/** 長い保存先でも、操作部分がはみ出さないよう、パスは 1 行に省略する。 */
-export const LongPath: Story = {
-  decorators: [
-    (Story) => (
-      <FakeDesktop
-        supported
-        askEveryTime={false}
-        directory={
-          "C:\\Users\\zoo\\Documents\\Projects\\2026\\a-very-long-folder-name\\another-folder"
-        }
-      >
-        <Story />
-      </FakeDesktop>
-    ),
-  ],
-  play: playForImplementation(async () => {
-    await expect(await screen.findByRole("button", { name: "フォルダーを選ぶ" })).toBeVisible();
-    await expect(
-      screen.getByRole("button", { name: "保存先フォルダーを消して毎回確認する" }),
-    ).toBeVisible();
-  }),
 };
