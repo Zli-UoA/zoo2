@@ -297,6 +297,68 @@ def save_and_react(start, total):
             raise RuntimeError(plan)
 
 
+def queued_files(total):
+    # F rows via (team_id, message_id), F sort inputs, <= F primary key probes.
+    body = COMMAND.split("FUNCTION slack_private.queued_files(")[1].split("$command$")[1]
+    installed = subprocess.check_output(PSQL, input="""
+        SELECT prosrc FROM pg_proc WHERE oid='slack_private.queued_files(text,text,text)'::regprocedure;
+    """, text=True)
+    if installed.strip() != body.strip():
+        raise RuntimeError("queued_files differs from installed function")
+
+    def nodes(plan):
+        yield plan
+        for child in plan.get("Plans", []):
+            yield from nodes(child)
+
+    for count in (0, 1, 8, 32):
+        for mode in ("force_generic_plan", "force_custom_plan"):
+            sql = f"""
+            BEGIN;
+            SET LOCAL plan_cache_mode={mode};
+            WITH files AS (
+                SELECT 'Q'||i AS file, substr(encode(sha256(convert_to(
+                    'slack-file:T:Q'||i||':root','UTF8')),'hex'),1,32)::uuid::text AS id
+                FROM generate_series(1,{count}) i
+            ), added AS (
+                INSERT INTO attachments(id,message_id,channel_id,uploader_id,file_name,file_size,content_type,storage_key)
+                SELECT id,'root','test','probe',file,1,'text/plain',id FROM files
+            )
+            INSERT INTO slack_files(team_id,slack_channel_id,slack_file_id,message_id,channel_id,uploader_id,name,mimetype,status,attachment_id)
+                SELECT 'T','C',file,'root','test','probe',file,'text/plain','done',id FROM files;
+            PREPARE lookup(text,text,text) AS {body};
+            {EXPLAIN} EXECUTE lookup('T','root','C');
+            SET LOCAL ROLE zoo_slack_worker;
+            SELECT coalesce(json_agg(f::json), '[]'::json) FROM slack_private.queued_files('T','root','C') AS f;
+            ROLLBACK;"""
+            output = subprocess.check_output(PSQL, input=sql, text=True)
+            result, end = json.JSONDecoder().raw_decode(output)
+            actual = json.loads(output[end:])
+            expected = sorted(f"Q{i+1}" for i in range(count))
+            if [r["id"] for r in actual] != expected or not all(r["attached"] for r in actual):
+                raise RuntimeError((count, actual))
+            plan = result[0]["Plan"]
+            scans = {}
+            sort_inputs = 0
+            for node in nodes(plan):
+                rows = node["Actual Rows"] * node["Actual Loops"]
+                if rows > count or node.get("Temp Written Blocks", 0):
+                    raise RuntimeError(node)
+                if node["Node Type"] == "Sort":
+                    child = node["Plans"][0]
+                    sort_inputs += child["Actual Rows"] * child["Actual Loops"]
+                if "Relation Name" in node:
+                    if node.get("Index Name") in scans:
+                        raise RuntimeError(node)
+                    scans[node.get("Index Name")] = (rows, node["Actual Loops"])
+                    if visits({**node, "Plans": []}) != rows:
+                        raise RuntimeError(node)
+            print("queued_files", total, mode, count, scans, sort_inputs, result[0]["Planning Time"],
+                  result[0]["Execution Time"], plan["Shared Hit Blocks"] + plan["Shared Read Blocks"])
+            if sort_inputs > count or scans != {"idx_slack_files_message": (count, 1), "attachments_pkey": (count, count)}:
+                raise RuntimeError(plan)
+
+
 def cleanup_budget(start, total):
     # Keep the backlog outside the due window. Even an empty pass must stop at
     # the time bound, including when all cleanup leases are still held.
@@ -384,6 +446,7 @@ def measure():
         """)
         zip_approvals(start, total)
         save_and_react(start, total)
+        queued_files(total)
         mentions(total, baseline)
         replay_and_lookup(total)
         cleanup_budget(start, total)
