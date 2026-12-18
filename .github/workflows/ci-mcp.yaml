@@ -6,13 +6,18 @@ on:
     paths:
       - "apps/mcp/**"
       - "sdk/**"
+      - "!sdk/src/e2ee.ts"
+      - "!sdk/src/e2ee.test.ts"
+      - "!sdk/src/testing/**"
       - ".github/workflows/ci-mcp.yaml"
+      - ".github/workflows/select-runner.yaml"
   push:
     branches: [main]
     paths:
       - "apps/mcp/**"
       - "sdk/**"
       - ".github/workflows/ci-mcp.yaml"
+      - ".github/workflows/select-runner.yaml"
   workflow_dispatch:
 
 permissions:

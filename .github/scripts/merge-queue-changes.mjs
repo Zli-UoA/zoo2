@@ -50,7 +50,7 @@ const sharedBudgetInputs = [
   'backend/src/routes/response.rs', '.github/scripts/merge-queue-changes.mjs',
 ];
 
-export const WORKFLOWS = ['ci-backend', ...BUDGET_WORKFLOWS, 'ci-frontend', 'ci-frontend-auth-e2e', 'ci-frontend-e2ee-e2e', 'ci-tui', 'ci-desktop-tauri', 'ci-crypto', 'ci-zoo-app-sdk', 'ci-zoobot', 'ci-ios', 'ci-github-bot', 'ci-mcp', 'ci-flux-status', 'ci-db-erd', 'terraform-r2', 'ci-android'];
+export const WORKFLOWS = ['ci-backend', ...BUDGET_WORKFLOWS, 'ci-frontend', 'ci-frontend-auth-e2e', 'ci-frontend-e2ee-e2e', 'ci-tui', 'ci-desktop-tauri', 'ci-crypto', 'ci-zoo-app-sdk', 'ci-zoobot', 'ci-sfu-bridge', 'ci-ios', 'ci-github-bot', 'ci-mcp', 'ci-flux-status', 'ci-db-erd', 'terraform-r2', 'ci-android'];
 
 // These workflows are called by PR CI and use the same paths as main.
 export const PR_WORKFLOWS = ['ci-backend', 'ci-frontend', 'ci-tui', 'ci-github-bot'];

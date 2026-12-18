@@ -96,6 +96,7 @@ test('expensive checks run on PRs and remain wired into the merge queue gate', (
     'ci-frontend-auth-e2e': ['crypto-wasm'],
     'ci-frontend-e2ee-e2e': ['crypto-wasm'],
     'ci-android': ['android'],
+    'ci-sfu-bridge': ['test'],
     'ci-desktop-tauri': ['check', 'macos', 'windows'],
     'ci-ios': ['check', 'capture'],
     'ci-home-query-budget': ['query-budget'],
@@ -152,7 +153,10 @@ test('PR gate and merge queue agree on platform and test ownership', () => {
     ['infra/db/erd.sh', ['ci-db-erd']],
     ['infra/db/compare-phone-work.py', ['ci-phone-query-budget']],
     ['infra/db/compare-search-work.py', ['ci-search-query-budget']],
-    ['sdk/src/e2ee.ts', ['ci-github-bot', 'ci-mcp']],
+    ['sdk/src/e2ee.ts', ['ci-github-bot']],
+    ['sdk/src/index.ts', ['ci-frontend-auth-e2e', 'ci-github-bot', 'ci-mcp']],
+    ['sfu-bridge/go.mod', ['ci-sfu-bridge']],
+    ['docs/app-events.schema.json', ['ci-backend', 'ci-zoo-app-sdk']],
     ['apps/mcp/src/http.ts', ['ci-frontend-auth-e2e', 'ci-mcp']],
   ];
   for (const [path, expected] of scenarios) {
@@ -161,6 +165,8 @@ test('PR gate and merge queue agree on platform and test ownership', () => {
     assert.deepEqual(expectedWorkflows([path], definitions).sort(),
       [...expected.filter(name => ![...PR_WORKFLOWS, ...BUDGET_WORKFLOWS].includes(name)).map(name => `${name}.yaml`), 'pr-ci.yaml'].sort(), path);
   }
+  const schema = selectPrPlans([{ status: 'M', path: 'docs/app-events.schema.json' }]);
+  assert.deepEqual(schema['ci-backend'].backend.targets, ['app_event_sources_test']);
   const selected = selectWorkflows(['frontend/src/lib/sip/controller.ts', 'frontend/src/lib/call/audio-media.browser.test.ts'], readWorkflow);
   assert.equal(selected['ci-frontend'], true);
   assert.equal(selected['ci-android'], false);

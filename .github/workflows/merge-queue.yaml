@@ -35,6 +35,7 @@ jobs:
       ci-crypto: ${{ steps.match.outputs.ci-crypto }}
       ci-zoo-app-sdk: ${{ steps.match.outputs.ci-zoo-app-sdk }}
       ci-zoobot: ${{ steps.match.outputs.ci-zoobot }}
+      ci-sfu-bridge: ${{ steps.match.outputs.ci-sfu-bridge }}
       ci-ios: ${{ steps.match.outputs.ci-ios }}
       ci-github-bot: ${{ steps.match.outputs.ci-github-bot }}
       ci-mcp: ${{ steps.match.outputs.ci-mcp }}
@@ -123,6 +124,12 @@ jobs:
     uses: ./.github/workflows/ci-zoo-app-sdk.yaml
     secrets: inherit
 
+  ci-sfu-bridge:
+    needs: changes
+    if: needs.changes.outputs.ci-sfu-bridge == 'true'
+    uses: ./.github/workflows/ci-sfu-bridge.yaml
+    secrets: inherit
+
   ci-zoobot:
     needs: changes
     if: needs.changes.outputs.ci-zoobot == 'true'
@@ -198,6 +205,7 @@ jobs:
       - ci-crypto
       - ci-zoo-app-sdk
       - ci-zoobot
+      - ci-sfu-bridge
       - ci-ios
       - ci-github-bot
       - ci-mcp
