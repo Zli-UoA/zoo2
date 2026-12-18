@@ -7,6 +7,10 @@
 - ユーザーが言語や出力形式を明示した場合は、その指定を優先する。
 - 通常の実装依頼を、レビューだけの依頼として扱わない。
 
+# テストの作成と整理
+
+- テストを新規作成・修正・レビュー・整理するときは、機能実装やバグ修正に伴う場合も含め、[test-discipline](.agents/skills/test-discipline/SKILL.md) に従う。
+
 # PR の画面撮影
 
 - 画面を追加する PR は、同じ PR で固定データの撮影用の入り口も追加する。Web は Pages の Story、Android は ui-preview または androidApp の撮影テスト、iOS は DEBUG の初期遷移と ScreenCaptureUITests の一覧に追加する。詳細は docs/pr-images.md を参照し、CI の画像を確認する。
