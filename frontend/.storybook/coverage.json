@@ -1445,11 +1445,10 @@
       "file": "src/components/call/VideoTile.tsx",
       "story": "src/components/call/CallStage.stories.tsx",
       "composed": true,
-      "reason": "映像のタイルは CallStage の中だけで使う。Cameras で鏡像と発話の枠、WaitingForVideo で映像が届かないときのアバター、QualityPaused・QualityReduced・QualityAudioOnly で送信の段階の表示、ReceivePaused で受信側から止めてもらっている表示、LongNames で名前の切り詰め、ZoomedScreenShare・ZoomedSelfCamera で拡大の操作（画面共有と鏡像の自分のカメラ）を確認する。拡大の計算は useZoomPan.test.ts、ボタン・スライダー・ダブルクリック・ホイール・全画面中の操作は VideoTile.browser.test.tsx で検証する。",
+      "reason": "映像のタイルは CallStage の中だけで使う。Cameras で鏡像と発話の枠、WaitingForVideo で映像が届かないときのアバター、QualityPaused・QualityReduced・QualityAudioOnly で送信の段階の表示、ReceivePaused で受信側から止めてもらっている表示、LongNames で名前の切り詰め、ZoomedScreenShare・ZoomedSelfCamera で拡大の操作（画面共有と鏡像の自分のカメラ）を確認する。ボタン・スライダー・ダブルクリック・ホイール・全画面中の操作は VideoTile.browser.test.tsx で検証する。",
       "checks": [
         "src/components/chat/CallBar.browser.test.tsx",
-        "src/components/call/VideoTile.browser.test.tsx",
-        "src/components/call/useZoomPan.test.ts"
+        "src/components/call/VideoTile.browser.test.tsx"
       ]
     },
     {
@@ -1472,9 +1471,8 @@
     {
       "file": "src/components/call/CallStatusPanel.tsx",
       "story": "src/components/call/CallStatusPanel.stories.tsx",
-      "reason": "通話バーの通信状況パネル。getStats の集計・品質判定・整形は call-diagnostics.test.ts で、送信を下げている様子の表示は CallStatusPanel.browser.test.tsx で検証し、通話状態の取得は call-context.tsx の getCallDiagnostics が担う。",
+      "reason": "通話バーの通信状況パネル。call-context.tsx の getCallDiagnostics で通話状態を取得する。相手ごとの送信品質の低下とその理由の表示を CallStatusPanel.browser.test.tsx で検証する。",
       "checks": [
-        "src/lib/call/call-diagnostics.test.ts",
         "src/components/call/CallStatusPanel.browser.test.tsx",
         "src/lib/call/call-context.tsx"
       ]
@@ -1486,12 +1484,8 @@
     },
     {
       "file": "src/components/chat/CallBar.tsx",
-      "reason": "通話バーの、通話の状態・招待・映像のタイルを組み立てて CallBarView に渡す層。見た目の状態は CallBarView.stories.tsx で確認する。UI表示状態（idle, connecting, connected, DM表示名, ミュート切替, 発話リング, アバター, 招待ボタンと呼び出し中の表示・取り消し, カメラと画面共有のボタン・SFU の部屋での無効化・共有中の表示・映像のパネル）はCallBar.browser.test.tsxで検証し、マイク操作とPeerライフサイクルはcall-context.test.tsで検証する。",
-      "checks": [
-        "src/components/chat/CallBar.browser.test.tsx",
-        "src/lib/call/call-context.test.ts",
-        "src/lib/call/call-context.tsx"
-      ]
+      "reason": "通話の状態、招待、映像のタイルを組み立てて CallBarView に渡す。表示状態は CallBarView.stories.tsx で確認する。参加者の表示、退出、招待の取り消し、ミュートやカメラ、画面共有の切り替え、SFU での操作制限は CallBar.browser.test.tsx で検証する。",
+      "checks": ["src/components/chat/CallBar.browser.test.tsx", "src/lib/call/call-context.tsx"]
     },
     {
       "file": "src/components/chat/ChannelBrowserDialog.tsx",
@@ -1526,11 +1520,10 @@
     {
       "file": "src/components/chat/ChannelSidebar.tsx",
       "story": "src/components/chat/ChannelSidebar.stories.tsx",
-      "reason": "ThemeFolders で既読のみのフォルダを開閉し、親子アイコンの段差と行の寸法を確認する。UnreadThemeFolders・MobileThemeFolders で折りたたみ中の未読の強調、複数未読の順序と枝の終点、スレッドとキーボード操作を確認する。SelectedThemeFolder で既読の選択行と未読行の混在を確認する。既読化と移動後の表示・フォーカス、開閉の復元、アカウント・接続先ごとの分離、ピン留め解除後のフォーカス復帰は ChannelSidebar.browser.test.tsx で検証する。",
+      "reason": "ThemeFolders で既読のみのフォルダを開閉し、親子アイコンの段差と行の寸法を確認する。UnreadThemeFolders・MobileThemeFolders で折りたたみ中の未読の強調、複数未読の順序と枝の終点、スレッドとキーボード操作を確認する。SelectedThemeFolder で既読の選択行と未読行の混在を確認する。既読化と移動後の表示・フォーカス、テーマトピックの開閉状態の復元、アカウント・接続先ごとの分離、ピン留め解除後のフォーカス復帰は ChannelSidebar.browser.test.tsx で検証する。",
       "checks": [
         "src/lib/electric/collections.persistence.test.ts",
-        "src/components/chat/ChannelSidebar.browser.test.tsx",
-        "src/components/chat/themeTopicFolders.test.ts"
+        "src/components/chat/ChannelSidebar.browser.test.tsx"
       ]
     },
     {
@@ -1691,8 +1684,8 @@
     },
     {
       "file": "src/components/pwa/AppBadgeBridge.tsx",
-      "reason": "インストール済み PWA のアイコンの未読バッジを合わせる制御層で、画面を持たない。未読数の反映と再同期は AppBadgeBridge.browser.test.tsx、App Badging API の呼び出しは badge.test.ts で確認する。",
-      "checks": ["src/components/pwa/AppBadgeBridge.browser.test.tsx", "src/lib/pwa/badge.test.ts"]
+      "reason": "インストール済み PWA の未読バッジを更新する制御層で、画面を持たない。未読数の変更時とページの再表示時に setAppBadge に渡す値と、アンマウント時にバッジを消さないことを AppBadgeBridge.browser.test.tsx で検証する。",
+      "checks": ["src/components/pwa/AppBadgeBridge.browser.test.tsx"]
     },
     {
       "file": "src/components/ui/image-preview.tsx",
@@ -2260,9 +2253,8 @@
       "file": "src/components/ui/pdf-preview.tsx",
       "story": "src/components/ui/media-preview.stories.tsx",
       "composed": true,
-      "reason": "PDFとMediaPreviewのブラウザーテストでキャンバス描画・縦スクロール・前後ページボタン・ページ番号ジャンプ・拡大縮小を確認する。",
+      "reason": "PDF のページ番号入力と IME 変換中の操作は media-preview.browser.test.tsx で、タイムアウト、ページ数の上限、ページ移動時のキャンバスの維持は pdf-preview-timeout.browser.test.tsx で検証する。",
       "checks": [
-        "src/components/ui/pdf-preview.test.ts",
         "src/components/ui/media-preview.browser.test.tsx",
         "src/components/ui/pdf-preview-timeout.browser.test.tsx"
       ]
