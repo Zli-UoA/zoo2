@@ -1,5 +1,5 @@
 import childProcess from 'node:child_process';
-import { join } from 'node:path';
+import { fileURLToPath } from 'node:url';
 
 // The backend crate wires all domains together. These are DB budget consumers,
 // not Cargo edges. Media and Slack embed import SQL, so keep every budget.
@@ -14,10 +14,9 @@ const budgets = {
   'citadel-core': null,
 };
 
-function metadata() {
-  return JSON.parse(childProcess.execFileSync('cargo', [
-    'metadata', '--format-version=1', '--locked', '--offline', '--no-deps',
-  ], { cwd: new URL('../../backend/', import.meta.url), encoding: 'utf8', timeout: 30000 }));
+function workspaceGraph() {
+  const script = fileURLToPath(new URL('./backend-test-selection.py', import.meta.url));
+  return JSON.parse(childProcess.execFileSync('python3', [script], { encoding: 'utf8', timeout: 5000 }));
 }
 
 export function backendPackages(changes) {
@@ -37,26 +36,19 @@ export function backendPackages(changes) {
   }
 
   try {
-    const { packages, workspace_root: root } = metadata();
-    const manifests = new Map([['backend', join(root, 'Cargo.toml')]]);
-    for (const name of Object.keys(budgets)) {
-      manifests.set(name, join(root, 'domains', name.slice('citadel-'.length), 'Cargo.toml'));
-    }
-    if (packages.length !== manifests.size) return;
-    const consumers = new Map(packages.map(p => [p.name, []]));
-    for (const pkg of packages) {
-      if (!manifests.has(pkg.name) || manifests.get(pkg.name) !== pkg.manifest_path) return;
-      manifests.delete(pkg.name);
-      for (const dep of pkg.dependencies) {
-        // Include optional, build, dev, renamed and target-specific dependencies.
-        if (consumers.has(dep.name)) consumers.get(dep.name).push(pkg.name);
-        else if (pkg.name !== 'backend' && dep.path) return;
-      }
+    const graph = workspaceGraph();
+    const consumers = new Map(['backend', ...Object.keys(budgets)].map(name => [name, []]));
+    if (Object.keys(graph).length !== consumers.size) return;
+    for (const [name, dependencies] of Object.entries(graph)) {
+      if (!consumers.has(name) || !Array.isArray(dependencies)) return;
+      for (const dependency of dependencies) consumers.get(dependency).push(name);
     }
     // Set iteration visits newly discovered consumers too.
     for (const name of affected) for (const consumer of consumers.get(name)) affected.add(consumer);
     if (!affected.has('backend') || affected.has('citadel-core')) return;
-    return [...affected].sort();
+    const packages = [...affected].sort();
+    console.log(`Backend packages: ${packages.join(', ')}`);
+    return packages;
   } catch {
     console.warn('Backend workspace metadata unavailable; keeping all checks');
   }

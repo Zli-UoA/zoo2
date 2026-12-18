@@ -24,6 +24,7 @@ on:
       - "rust-toolchain.toml"
       - ".cargo/**"
       - ".github/scripts/*test-selection*.mjs"
+      - ".github/scripts/backend-test-selection.py"
       - ".github/scripts/backend-e2e-selection.mjs"
       - ".github/scripts/rust-test-selection/**"
       - ".github/workflows/select-tests.yaml"
