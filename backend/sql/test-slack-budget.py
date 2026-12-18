@@ -66,11 +66,13 @@ def sample(_):
 
 def mentions(total, baseline):
     body = COMMAND.split("FUNCTION slack_private.pin_mentions(")[1].split("$command$")[1]
-    for needle, expected in [("@missing", 0), ("@slack-probe", 1), ("@", 1), ("@slack-", 1)]:
+    for needle, expected, other in [("@missing", 0, 0), ("@slack-probe", 1, 0), ("@", 1, 0), ("@slack-", 1, 0), ("@slack-probe", 1, 32)]:
         sql = f"""
         BEGIN;
         SET LOCAL plan_cache_mode=force_generic_plan;
         INSERT INTO users(id,user_name,display_name,guest_kind) VALUES('46a88c21-0ed8-8e60-2dcf-22bbc6004fab','slack-probe','Slack','deactivated');
+        INSERT INTO messages(id,channel_id,user_id,content,import_version,import_team_id,import_channel_id)
+          SELECT 'foreign'||i,'other','probe','@slack-probe',1,'OTHER','C' FROM generate_series(1,{other}) i;
         PREPARE lookup(text,text,text) AS {body};
         {EXPLAIN} EXECUTE lookup('T','{needle}','[{{"f":"46a88c21-0ed8-8e60-2dcf-22bbc6004fab","t":"probe"}}]');
         ROLLBACK;
@@ -78,9 +80,9 @@ def mentions(total, baseline):
         result = json.loads(subprocess.check_output(PSQL, input=sql, text=True))[0]
         plan = result["Plan"]
         rows = visits(plan)
-        print("mentions", total, needle, rows, result["Execution Time"], plan["Shared Hit Blocks"] + plan["Shared Read Blocks"])
+        print("mentions", total, needle, other, rows, result["Execution Time"], plan["Shared Hit Blocks"] + plan["Shared Read Blocks"])
         blocks = plan["Shared Hit Blocks"] + plan["Shared Read Blocks"]
-        if blocks > 2 * baseline.setdefault(needle, blocks):
+        if blocks > 2 * baseline.setdefault((needle, other), blocks):
             raise RuntimeError("Slack mention buffers grew with history")
         if plan["Actual Rows"] != expected or rows > 10 or "idx_messages_import_mentions" not in json.dumps(plan):
             raise RuntimeError(plan)
@@ -252,6 +254,11 @@ def save_and_react(start, total):
         if visits(plan) > 1 or "idx_slack_files_upload_key" not in str(plan):
             raise RuntimeError(plan)
     for command, args, limit in [
+        ("create_private", "'ff9f79f2-7e56-b858-be4e-20a103349152','new-private','','probe','true','0','T','NEW','P'", 5),
+        ("enqueue_file", "'T','X','','hit','test','','a','text/plain','1','https://files.slack.com/a','false','C','true'", 6),
+        ("zip_removed", """'["ff9f79f2-7e56-b858-be4e-20a103349152"]'""", 2),
+        ("finish_import", "'run','active','completed','0','0'", 4),
+        ("move_files", "'46a88c21-0ed8-8e60-2dcf-22bbc6004fab','probe'", 9),
         ("finish_zip", "'test','T','C','run','active'", 8),
         ("archive_channels", """'{"N":"cc7c4ee9-4781-66d6-9bd2-b835dfd122b2"}','T','run','active'""", 14),
         ("archive_channels", """'{"N":"cc7c4ee9-4781-66d6-9bd2-b835dfd122b2"}','T','run','expired'""", 14),
@@ -269,6 +276,20 @@ def save_and_react(start, total):
         params = ",".join(["text"] * (args.count(",") + 1))
         setup = ""
         verify = ""
+        if command == "zip_removed":
+            setup = """INSERT INTO slack_import_jobs(id,created_by,file_name,file_size,status,error,storage_key)
+              VALUES('ff9f79f2-7e56-b858-be4e-20a103349152','probe','zip',1,'cancelled','ZIP deletion pending',
+              'slack-imports/ff9f79f2-7e56-b858-be4e-20a103349152/export.zip');"""
+            verify = """DO $$ BEGIN IF NOT EXISTS(SELECT FROM slack_import_jobs
+              WHERE id='ff9f79f2-7e56-b858-be4e-20a103349152' AND storage_key='' AND error IS NULL)
+              THEN RAISE EXCEPTION 'zip not cleared'; END IF; END $$;"""
+        if command == "move_files":
+            setup = """INSERT INTO users(id,user_name,display_name,guest_kind)
+                VALUES('46a88c21-0ed8-8e60-2dcf-22bbc6004fab','slack-probe','Slack','deactivated');
+                INSERT INTO attachments(id,message_id,channel_id,uploader_id,file_name,file_size,content_type,storage_key)
+                VALUES('move','hit','test','46a88c21-0ed8-8e60-2dcf-22bbc6004fab','a',1,'text/plain','move');"""
+            verify = """DO $$ BEGIN IF NOT EXISTS(SELECT FROM attachments WHERE id='move' AND uploader_id='probe')
+                THEN RAISE EXCEPTION 'attachment not moved'; END IF; END $$;"""
         if command == "react":
             expected = "NOT EXISTS" if "'eyes'" in args else "EXISTS"
             verify = f"""DO $$ BEGIN IF NOT ({expected} (SELECT FROM message_reactions WHERE id='new'))
@@ -293,6 +314,8 @@ def save_and_react(start, total):
             expected = 0 if "'expired'" in args or "'stale'" in args else 1
             if plan["Actual Rows"] != expected:
                 raise RuntimeError((command, args, plan["Actual Rows"]))
+        if command == "move_files" and "idx_attachments_uploader_id" not in str(plan):
+            raise RuntimeError(plan)
         if visits(plan) > limit:
             raise RuntimeError(plan)
 
@@ -359,6 +382,13 @@ def queued_files(total):
                 raise RuntimeError(plan)
 
 
+def intermediate(plan):
+    # Include CTE scans, materialization, join filters and repeated loops.
+    rows = sum(plan.get(k, 0) for k in ("Actual Rows", "Rows Removed by Filter",
+               "Rows Removed by Join Filter", "Rows Removed by Index Recheck"))
+    return rows * plan["Actual Loops"] + sum(intermediate(n) for n in plan.get("Plans", []))
+
+
 def cleanup_budget(start, total):
     # Keep the backlog outside the due window. Even an empty pass must stop at
     # the time bound, including when all cleanup leases are still held.
@@ -378,14 +408,24 @@ def cleanup_budget(start, total):
     directory = Path(__file__).parents[1] / "src/slack"
     # 16 candidates + 16 locks + 16 updates + 16 RETURNING rows. For HEAD recovery
     # the UPDATE matches the full key. The lease takes only the first candidate.
+    generation = subprocess.check_output(PSQL, input="SELECT xmin::text FROM slack_files WHERE team_id='T' AND slack_file_id='noise1' AND message_id='load1';", text=True).strip()
     for name, index, cap, params, args, hits in [
         ("retry_zip", "idx_slack_zip_retry", 64, "", "", 16),
         ("retired_uploads", "idx_slack_retired_uploads", 64, "", "", 16),
-        ("recover_upload", ("slack_files_pkey", "idx_slack_files_upload_key"), 1, "(text,text,text,text)",
-         "('T','noise1','load1','noise1')", 1),
+        ("recover_upload", ("slack_files_pkey", "idx_slack_files_upload_key"), 1, "(text,text,text,text,text,text)",
+         "('T','noise1','load1','noise1',':generation','true')", 1),
+        ("recover_upload", ("slack_files_pkey", "idx_slack_files_upload_key"), 1, "(text,text,text,text,text,text)",
+         "('T','noise1','load1','noise1',':generation','false')", 1),
+        ("late_put", ("slack_files_pkey", "idx_slack_files_upload_key"), 1, "(text,text,text,text,text)",
+         "('T','noise1','load1','noise1','expired')", 1),
+        ("increment_files", "slack_import_jobs_pkey", 1, "(text)", "('zip1')", 1),
+        ("claim_cleanup", "idx_slack_team_cleanup", 5, "(text,text)", "('T','claim')", 1),
         ("claim_cleanup", "idx_slack_pending_cleanup", 5, "(text,text)", "('','claim')", 1),
     ]:
         body = (directory / (name + ".sql")).read_text()
+        if index == "idx_slack_team_cleanup":
+            body = body.replace("/*team*/", "team_id BETWEEN $1 AND $1 AND").replace("lease_until NULLS FIRST,team_id", "team_id,lease_until NULLS FIRST")
+        args = args.replace(":generation", generation) if ":generation" in args else args
         for due in (False, True):
             setup = ""
             if due and name == "retry_zip":
@@ -399,7 +439,15 @@ def cleanup_budget(start, total):
                 setup = """UPDATE slack_files SET lease_until=NULL WHERE team_id='T'
                           AND (slack_file_id,message_id) IN
                           (SELECT 'pending'||i,'load'||i FROM generate_series(1,64) i);"""
-            values = args if due else args.replace("'noise1'", "'missing'")
+            values = args
+            if not due:
+                values = args.replace("'zip1'", "'missing'")
+                if name == "late_put":
+                    values = args.replace("'load1'", "'missing'")
+                if name == "recover_upload":
+                    # 同じキーが HEAD 後に新しい世代に変わった場合は pending に戻さない。
+                    setup = """UPDATE slack_files SET updated_at=now()
+                               WHERE team_id='T' AND slack_file_id='noise1' AND message_id='load1';"""
             for mode in ("force_generic_plan", "force_custom_plan"):
                 sql = f"""BEGIN;
                 {setup}
@@ -410,13 +458,46 @@ def cleanup_budget(start, total):
                 ROLLBACK;"""
                 result = json.loads(subprocess.check_output(PSQL, input=sql, text=True))[0]
                 plan = result["Plan"]
-                print(name, total, mode, due, visits(plan), result["Execution Time"],
+                print(name, total, mode, due, visits(plan), intermediate(plan), result["Execution Time"],
                       plan["Shared Hit Blocks"] + plan["Shared Read Blocks"])
-                matched = plan["Plans"][0] if name == "recover_upload" else plan
+                matched = plan["Plans"][0] if name in ("increment_files","recover_upload","late_put") else plan
                 indexes = (index,) if isinstance(index, str) else index
-                if (matched["Actual Rows"] != (hits if due else 0) or visits(plan) > cap
+                if (matched["Actual Rows"] != (hits if due else 0) or visits(plan) > cap or intermediate(plan) > cap * 8
                         or not any(key in json.dumps(plan) for key in indexes)):
                     raise RuntimeError((name, total, mode, due, plan))
+
+
+    body = (directory / "reap_files.sql").read_text()
+    for size in (0, 8, 64):
+        for mode in ("force_generic_plan", "force_custom_plan"):
+            sql = f"""BEGIN;
+            UPDATE slack_files SET cleanup_started=false,job_id='zip1',lease_token='expired',
+              attempts=3,lease_until=now()-interval '1 hour' WHERE team_id='T'
+              AND (slack_file_id,message_id) IN (SELECT 'pending'||i,'load'||i FROM generate_series(1,{size}) i);
+            SET LOCAL ROLE zoo_slack_worker;
+            SET LOCAL plan_cache_mode={mode};
+            PREPARE op(text,text) AS {body};
+            {EXPLAIN} EXECUTE op('T','3');
+            DO $$ BEGIN
+              IF (SELECT processed_files FROM slack_import_jobs WHERE id='zip1') IS DISTINCT FROM {min(size,32)}
+              THEN RAISE EXCEPTION 'unexpected processed files'; END IF;
+            END $$;
+            ROLLBACK;"""
+            result = json.loads(subprocess.check_output(PSQL, input=sql, text=True))[0]
+            plan = result["Plan"]
+            # 候補、ジョブのロック、更新と加算。各ソートの入力は確保した件数以下。
+            pending = [plan]
+            while pending:
+                node = pending.pop()
+                pending.extend(node.get("Plans", []))
+                if node["Node Type"] == "Sort":
+                    child = node["Plans"][0]
+                    if child["Actual Rows"] * child["Actual Loops"] > min(32, size):
+                        raise RuntimeError(node)
+            print("reap", total, mode, size, intermediate(plan), result["Execution Time"])
+            if ("idx_slack_expired_files" not in json.dumps(plan)
+                    or intermediate(plan) > min(32, size) * 20 or plan["Temp Written Blocks"]):
+                raise RuntimeError(plan)
 
 
 def measure():
@@ -436,12 +517,25 @@ def measure():
            INSERT INTO messages(id,channel_id,user_id,content,import_version)
            VALUES ('hit','test','probe','@slack-probe',1);
            UPDATE messages SET import_team_id='T',import_channel_id='C' WHERE id='hit';""")
+    # Keep even the small lookup tables large enough for stable index plans.
+    run("""
+    SET session_replication_role=replica;
+    INSERT INTO channels(id,channel_name,created_user_id,is_private)
+      SELECT 'extra'||i,'extra'||i,'probe',true FROM generate_series(1,1024) i;
+    INSERT INTO slack_channels(team_id,slack_channel_id,channel_id)
+      SELECT 'Z','C'||i,'extra'||i FROM generate_series(1,1024) i;
+    INSERT INTO slack_import_jobs(id,created_by,file_name,file_size,status,storage_key)
+      SELECT 'extra'||i,'probe','file',1,'completed','zip' FROM generate_series(1,1024) i;
+    ANALYZE channels;
+    ANALYZE slack_channels;
+    ANALYZE slack_import_jobs;
+    """)
     baseline = {}
     for start, total in [(1, 300000), (300001, 1000000)]:
         run(f"""
         SET session_replication_role=replica;
         INSERT INTO messages(id,channel_id,user_id,content,import_version,import_team_id,import_channel_id)
-          SELECT 'load'||i,'test','probe','@slack-other',1,'T','B' FROM generate_series({start},{total}) i;
+          SELECT 'load'||i,'test','probe','@slack-other @slack-probe',1,'OTHER','B' FROM generate_series({start},{total}) i;
         VACUUM ANALYZE messages;
         """)
         zip_approvals(start, total)
