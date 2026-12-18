@@ -1,0 +1,41 @@
+[package]
+name = "citadel-federation"
+version = "0.1.0"
+edition = "2024"
+publish = false
+
+[dependencies]
+serde_json = "1"
+toasty = { version = "0.11", features = ["postgresql"] }
+base64 = "0.22"
+openssl = "0.10"
+
+[package.metadata.citadel]
+tables = [
+    "activitypub_settings",
+    "apub_actor_updates",
+    "apub_actors",
+    "apub_deliveries",
+    "apub_delivery_heads",
+    "apub_delivery_head_changes",
+    "apub_emoji_catalog",
+    "apub_emoji_images",
+    "apub_follows",
+    "apub_inbox_receipts",
+    "apub_keys",
+    "apub_media_blurhash_queue",
+    "apub_notifications",
+    "apub_post_reaction_emojis",
+    "apub_profiles",
+    "apub_public_reply_counts",
+    "apub_quote_grants",
+    "apub_quote_originals",
+    "apub_reactions",
+    "apub_remote_posts",
+    "apub_remote_recipients",
+    "apub_remote_tombstones",
+    "apub_reply_counts",
+    "apub_repost_recipients",
+    "apub_reposts",
+    "apub_undone_activities",
+]

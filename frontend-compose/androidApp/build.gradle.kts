@@ -107,6 +107,8 @@ dependencies {
     implementation("androidx.credentials:credentials:1.5.0")
     implementation("androidx.credentials:credentials-play-services-auth:1.5.0")
     implementation("androidx.browser:browser:1.9.0")
+    implementation("androidx.webkit:webkit:1.12.1")
+
     // 他のユーザーの検証の QR（#567）：描画と読み取り（ZXing）と、読み取りのカメラ（CameraX）。
     implementation("com.google.zxing:core:3.5.3")
     implementation("androidx.camera:camera-camera2:1.4.2")
@@ -130,12 +132,18 @@ val emojiCatalogs by tasks.registering(Sync::class) {
     into(layout.buildDirectory.dir("generated/app-assets/emoji"))
 }
 
+val zapBridge by tasks.registering(Sync::class) {
+    from("../../ios/Sources/Resources/zap-bridge.js")
+    into(layout.buildDirectory.dir("generated/app-assets/zap-native"))
+}
+
 android.sourceSets["main"].assets.srcDir(layout.buildDirectory.dir("generated/app-assets"))
 
-tasks.named("preBuild") { dependsOn(translations, emojiCatalogs) }
+tasks.named("preBuild") { dependsOn(translations, emojiCatalogs, zapBridge) }
 
 dependencies {
     testImplementation(kotlin("test-junit"))
+    testImplementation("androidx.compose.ui:ui-test-junit4:1.9.0")
     testImplementation(project(":electric4k"))
     testImplementation("org.robolectric:robolectric:4.16.1")
     testImplementation("com.squareup.okhttp3:mockwebserver:4.12.0")

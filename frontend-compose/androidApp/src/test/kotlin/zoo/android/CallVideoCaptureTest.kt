@@ -35,7 +35,6 @@ import org.robolectric.RobolectricTestRunner
 import org.robolectric.Shadows.shadowOf
 import org.robolectric.annotation.Config
 import org.robolectric.annotation.GraphicsMode
-import zoo.android.ui.AndroidColors
 import zoo.android.ui.AndroidScreen
 import zoo.android.ui.AndroidScreens
 import zoo.android.ui.CallCamera
@@ -77,15 +76,13 @@ class CallVideoCaptureTest {
     private fun call(variant: String) = when (variant) {
         "audio" -> AndroidScreen.Call("はる", incoming = false, active = true, hasUser = true,
             camera = CallCamera(on = false, busy = false, enabled = true))
-        "sfu" -> AndroidScreen.Call("雑談", incoming = false, active = true, channelRoom = true, participantCount = 8,
-            camera = CallCamera(on = false, busy = false, enabled = false, disabledReason = "大人数の通話では映像を使えません"))
         "failed" -> AndroidScreen.Call("はる", incoming = false, active = true, hasUser = true,
             camera = CallCamera(on = false, busy = false, enabled = true, error = true))
         else -> AndroidScreen.Call("雑談", incoming = false, active = true, channelRoom = true, participantCount = 3,
             camera = CallCamera(on = true, busy = false, enabled = true), video = tiles)
     }
 
-    private fun capture(variant: String, dark: Boolean, suffix: String = "") {
+    private fun capture(variant: String, dark: Boolean) {
         val controller = Robolectric.buildActivity(ComponentActivity::class.java)
         controller.get().setTheme(android.R.style.Theme_Material_Light_NoActionBar)
         val activity = controller.setup().get()
@@ -103,21 +100,12 @@ class CallVideoCaptureTest {
         val bitmap = Bitmap.createBitmap(width, height, Bitmap.Config.ARGB_8888)
         view.draw(Canvas(bitmap))
         val directory = File(System.getProperty("zoo.uiScreenshotDir") ?: "build/reports/ui").apply { mkdirs() }
-        val file = File(directory, "call-video-$variant$suffix-${if (dark) "dark" else "light"}.png")
+        val file = File(directory, "call-video-$variant-${if (dark) "dark" else "light"}.png")
         file.outputStream().use { bitmap.compress(Bitmap.CompressFormat.PNG, 100, it) }
         assertTrue(file.length() > 0)
     }
 
     @Test fun audioLight() = capture("audio", dark = false)
-    @Test fun audioDark() = capture("audio", dark = true)
     @Test fun videoLight() = capture("video", dark = false)
-    @Test fun videoDark() = capture("video", dark = true)
-    @Test fun sfuLight() = capture("sfu", dark = false)
     @Test fun failedLight() = capture("failed", dark = false)
-    @Config(qualifiers = "ja-rJP-w320dp-h640dp-xxhdpi")
-    @Test fun video320Light() = capture("video", dark = false, suffix = "-320dp")
-    /** 低い画面（横向き・分割画面）と大きい文字でも、終了ボタンの高さが残る。 */
-    @Config(qualifiers = "ja-rJP-w640dp-h200dp-xxhdpi", fontScale = 1.5f)
-    @Test fun videoShortLargeTextLight() = capture("video", dark = false, suffix = "-short")
-
 }

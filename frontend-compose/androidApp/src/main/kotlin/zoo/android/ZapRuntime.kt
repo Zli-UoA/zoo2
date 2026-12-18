@@ -1,0 +1,756 @@
+package zoo.android
+
+import android.Manifest
+import android.content.ClipData
+import android.content.ClipboardManager
+import android.content.Context
+import android.content.pm.PackageManager
+import android.graphics.Bitmap
+import android.graphics.BitmapFactory
+import android.location.Location
+import android.location.LocationManager
+import android.net.Uri
+import android.os.Build
+import android.os.CancellationSignal
+import android.util.Base64
+import android.view.HapticFeedbackConstants
+import android.webkit.WebView
+import android.widget.Toast
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.PickVisualMediaRequest
+import androidx.activity.result.contract.ActivityResultContracts
+import androidx.annotation.RequiresApi
+import androidx.annotation.RequiresPermission
+import androidx.compose.foundation.Image
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.Surface
+import androidx.compose.material3.Text
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.rememberUpdatedState
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.asImageBitmap
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalView
+import androidx.compose.ui.viewinterop.AndroidView
+import androidx.compose.ui.window.Dialog
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.compose.LocalLifecycleOwner
+import androidx.lifecycle.compose.currentStateAsState
+import com.google.zxing.BinaryBitmap
+import com.google.zxing.BarcodeFormat
+import com.google.zxing.EncodeHintType
+import com.google.zxing.MultiFormatReader
+import com.google.zxing.WriterException
+import com.google.zxing.RGBLuminanceSource
+import com.google.zxing.common.HybridBinarizer
+import com.google.zxing.qrcode.QRCodeWriter
+import io.ktor.http.encodeURLPathPart
+import java.io.ByteArrayOutputStream
+import java.io.InputStream
+import java.util.concurrent.Executor
+import java.util.UUID
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.suspendCancellableCoroutine
+import kotlinx.coroutines.withContext
+import kotlinx.coroutines.withTimeoutOrNull
+import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.JsonArray
+import kotlinx.serialization.json.JsonElement
+import kotlinx.serialization.json.JsonNull
+import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.JsonPrimitive
+import kotlinx.serialization.json.intOrNull
+import zoo.ApiException
+import zoo.Row
+import zoo.ZooApi
+import zoo.android.ui.AndroidColors
+import zoo.android.ui.AndroidControlSize
+import zoo.android.ui.TextAction
+import zoo.android.ui.TextActionStyle
+import zoo.android.ui.androidLabel
+import zoo.array
+import zoo.flag
+import zoo.nested
+import zoo.obj
+import zoo.text
+import kotlin.coroutines.resume
+
+private const val storageBytes = 128 * 1024
+private const val mediaBytes = 256 * 1024
+internal const val zapScanInputBytes = 12 * 1024 * 1024
+private const val scanMaxSide = 2048
+private const val maxSourcePixels = 64L * 1024 * 1024
+private val imageTypes = setOf("image/png", "image/jpeg", "image/webp")
+private val operationScopes = mapOf(
+    "request" to "network", "uploadFile" to "network", "downloadFile" to "network", "connectSocket" to "network",
+    "getUserProfile" to "profile", "setClipboardData" to "clipboard", "getClipboardData" to "clipboard",
+    "chooseImage" to "media", "previewImage" to "media", "scanCode" to "media",
+    "getLocation" to "location", "share" to "share", "notify" to "notify", "login" to "login",
+)
+
+@Composable
+internal fun zapScopeLabel(scope: String): String = when (scope) {
+    "network" -> androidLabel("zap.scopes.network", "アプリが宣言した外部サービスと通信する")
+    "profile" -> androidLabel("zap.scopes.profile", "Zooの表示名を読み取る")
+    "clipboard" -> androidLabel("zap.scopes.clipboard", "クリップボードにアクセスする")
+    "location" -> androidLabel("zap.scopes.location", "現在地を取得する")
+    "media" -> androidLabel("zap.scopes.media", "画像の選択・表示・コードの読み取り")
+    "share" -> androidLabel("zap.scopes.share", "このミニアプリの起動リンクを共有する")
+    "notify" -> androidLabel("zap.scopes.notify", "Zoo 内に通知を表示する")
+    "login" -> androidLabel("zap.scopes.login", "ミニアプリ用のサインインコードを発行する")
+    else -> scope
+}
+
+internal data class ZapLaunchLink(
+    val appId: String,
+    val page: String?,
+    val preview: String? = null,
+    // 同じ URL の再受信でも、現在のページ履歴を破棄して指定ページを開く。
+    val requestId: UUID = UUID.randomUUID(),
+) {
+    companion object {
+        fun parse(incoming: Uri, workspace: Uri): ZapLaunchLink? {
+            val link = if (incoming.scheme == "zoo2-zap" && incoming.host == "open") {
+                Uri.parse(incoming.getQueryParameter("url") ?: return null)
+            } else incoming
+            if (!matchesOrigin(link, workspace)) return null
+            return parsePath(link)
+        }
+
+        fun webGuide(incoming: Uri, trustedWebHost: String): Uri? =
+            incoming.takeIf {
+                it.scheme == "https" && it.host?.equals(trustedWebHost, ignoreCase = true) == true && parsePath(it) != null
+            }
+
+        private fun matchesOrigin(link: Uri, origin: Uri): Boolean =
+            link.scheme == "https" && origin.scheme == "https" &&
+                link.host?.equals(origin.host, ignoreCase = true) == true &&
+                (if (link.port == -1) 443 else link.port) == (if (origin.port == -1) 443 else origin.port)
+
+        private fun parsePath(link: Uri): ZapLaunchLink? {
+            if (link.userInfo != null || link.pathSegments.size != 2 || link.pathSegments.first() != "zap") return null
+            val app = link.pathSegments[1]
+            if (!app.matches(Regex("[a-fA-F0-9-]{36}"))) return null
+            val preview = link.getQueryParameter("preview")
+            if (preview != null && !preview.matches(Regex("[a-fA-F0-9-]{36}"))) return null
+            return ZapLaunchLink(app.lowercase(), link.getQueryParameter("page")?.takeIf { it.length <= 2048 }, preview?.lowercase())
+        }
+    }
+}
+
+private data class ZapPrompt(
+    val title: String,
+    val description: String,
+    val alternatives: List<String>,
+    val complete: (Int) -> Unit,
+)
+
+internal class ZapPhotoPicker {
+    private var pending: ((Uri?) -> Unit)? = null
+
+    fun complete(uri: Uri?) {
+        val result = pending
+        pending = null
+        result?.invoke(uri)
+    }
+
+    suspend fun pick(launch: () -> Unit): Uri = suspendCancellableCoroutine<Uri?> { result ->
+        if (pending != null) result.resume(null)
+        else {
+            pending = { if (result.isActive) result.resume(it) }
+            try {
+                launch()
+            } catch (failure: RuntimeException) {
+                pending = null
+                throw failure
+            }
+        }
+    } ?: error("ZAP_CANCELLED")
+}
+
+internal suspend fun <T> checkedZapPhoto(check: suspend () -> Unit, read: suspend () -> T): T {
+    check()
+    val result = read()
+    check()
+    return result
+}
+
+internal fun zapLoginCode(issued: Uri, nonce: String): String {
+    if (issued.getQueryParameters("state").lastOrNull() != nonce) error("ZAP_FAILED")
+    return issued.getQueryParameters("code").lastOrNull()?.takeIf { it.isNotEmpty() } ?: error("ZAP_FAILED")
+}
+
+internal fun zapShareUrl(origin: String, appId: String, route: String): String =
+    Uri.parse(origin).buildUpon().appendPath("zap").appendPath(appId)
+        .appendQueryParameter("page", route).build().toString()
+
+internal fun zapShareQr(url: String): JsonArray {
+    // The mini app draws the quiet zone. Let ZXing choose the smallest version that fits.
+    val matrix = try {
+        QRCodeWriter().encode(url, BarcodeFormat.QR_CODE, 0, 0, mapOf(EncodeHintType.MARGIN to 0))
+    } catch (_: WriterException) {
+        error("ZAP_PAYLOAD_LIMIT")
+    }
+    return JsonArray((0 until matrix.height).map { y ->
+        JsonArray((0 until matrix.width).map { x -> JsonPrimitive(matrix[x, y]) })
+    })
+}
+
+internal fun zapShareText(text: String, timeline: Boolean): String {
+    val limit = if (timeline) 500 else 280
+    require(text.length <= limit && '\u0000' !in text) { "ZAP_INVALID_ARGUMENT" }
+    return text.trim()
+}
+
+internal fun validZapTimelinePost(content: String): Boolean =
+    content.codePointCount(0, content.length) <= 1000 && '\u0000' !in content
+
+internal class ZapRuntimeControls {
+    var canGoBack by mutableStateOf(false)
+    var title by mutableStateOf("")
+    var barColor by mutableStateOf<Color?>(null)
+    var webView: WebView? = null
+
+    fun send(value: Row) {
+        // Quote the JSON as data. Untrusted strings cannot become JavaScript tokens.
+        webView?.evaluateJavascript("globalThis.zapReceive(JSON.parse(${JsonPrimitive(value.toString())}))", null)
+    }
+
+    fun detach() {
+        webView = null
+        canGoBack = false
+    }
+
+    fun back() {
+        webView?.goBack()
+    }
+}
+
+@Composable
+internal fun ZapRuntime(
+    api: ZooApi,
+    app: Row,
+    bundle: Row,
+    controls: ZapRuntimeControls,
+    colors: AndroidColors,
+    dark: Boolean,
+    language: String,
+    displayName: String,
+    shareChannels: List<Pair<String, String>>,
+    launchUrl: String?,
+    preview: Boolean = false,
+    webOrigin: String,
+    onFailure: () -> Unit,
+) {
+    val context = LocalContext.current
+    if (!remember(context) { zapWebViewCanIsolate(context) }) {
+        Text(
+            androidLabel("zap.webViewUpdate", "ZAP を利用するには Android System WebView を 152 以降に更新してください。"),
+            modifier = Modifier.padding(AndroidControlSize.textInset),
+            color = colors.foreground,
+        )
+        return
+    }
+    val view = LocalView.current
+    val lifecycle by LocalLifecycleOwner.current.lifecycle.currentStateAsState()
+    val state by rememberUpdatedState(Triple(dark, language, displayName))
+    val eligibleChannels by rememberUpdatedState(shareChannels)
+    val failure by rememberUpdatedState(onFailure)
+    val scope = rememberCoroutineScope()
+    val base = "/api/zap/${app.text("id").encodeURLPathPart()}"
+    val version = app.text("version")
+    val storageKey = JsonArray(listOf(api.config.apiBaseUrl, api.config.userId, app.text("id")).map(::JsonPrimitive)).toString()
+    val preferences = remember(context) { context.getSharedPreferences("zap-storage", Context.MODE_PRIVATE) }
+    val manifest = bundle.nested("manifest")
+    val verified = remember(bundle) { ZapWebBundle.parse(bundle) }
+    var previewStorage by remember { mutableStateOf("{}") }
+    var callsInFlight by remember { mutableStateOf(0) }
+    val declared = manifest.array("scopes").mapNotNull { (it as? JsonPrimitive)?.content }.toSet()
+    val grants = remember { mutableSetOf<String>() }
+    var readyDocuments by remember { mutableIntStateOf(0) }
+    val started = readyDocuments != 0
+    var wasBackgrounded by remember { mutableStateOf(false) }
+    var loading by remember { mutableStateOf<String?>(null) }
+    var prompt by remember { mutableStateOf<ZapPrompt?>(null) }
+    var image by remember { mutableStateOf<Bitmap?>(null) }
+    var previousNotice by remember { mutableStateOf(-10000L) }
+    val photoPicker = remember { ZapPhotoPicker() }
+    var locationResult by remember { mutableStateOf<((Boolean) -> Unit)?>(null) }
+    val pickPhoto = rememberLauncherForActivityResult(ActivityResultContracts.PickVisualMedia()) { uri ->
+        photoPicker.complete(uri)
+    }
+    val locationPermission = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { allowed ->
+        locationResult?.invoke(allowed)
+        locationResult = null
+    }
+
+    val allow = androidLabel("apps.allow", "許可する")
+    val ok = androidLabel("common.ok", "OK")
+    val copy = androidLabel("zap.copyLink", "起動リンクをコピー")
+    val timeline = androidLabel("zap.timeline", "Zoo のタイムライン")
+    val pickChannel = androidLabel("zap.chooseChannel", "投稿先のチャンネルを選択")
+    val post = androidLabel("zap.post", "投稿する")
+    val translations = mapOf(
+        "network" to zapScopeLabel("network"), "profile" to zapScopeLabel("profile"),
+        "clipboard" to zapScopeLabel("clipboard"), "location" to zapScopeLabel("location"),
+        "media" to zapScopeLabel("media"), "share" to zapScopeLabel("share"), "notify" to zapScopeLabel("notify"),
+        "login" to zapScopeLabel("login"),
+    )
+
+    suspend fun check(permission: String) {
+        if (preview) error("ZAP_PREVIEW_ONLY")
+        api.request("$base/run", "POST", obj("version" to version, "check" to permission))
+    }
+
+    suspend fun choose(title: String, description: String, alternatives: List<String>): Int =
+        suspendCancellableCoroutine { result ->
+            if (prompt != null) {
+                result.resume(-1)
+            } else {
+                prompt = ZapPrompt(title, description, alternatives) {
+                    prompt = null
+                    if (result.isActive) result.resume(it)
+                }
+            }
+        }
+
+    suspend fun confirm(title: String) {
+        if (choose(app.text("name"), title, listOf(allow)) != 0) error("ZAP_CANCELLED")
+    }
+
+    fun limited(value: String, size: Int): String {
+        require(value.length <= size) { "ZAP_INVALID_ARGUMENT" }
+        return value
+    }
+
+    suspend fun readPhoto(maxBytes: Int, transform: (ByteArray, String) -> JsonElement): JsonElement {
+        confirm(translations.getValue("media"))
+        check("media")
+        val uri = photoPicker.pick {
+            pickPhoto.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly))
+        }
+        return checkedZapPhoto({ check("media") }) {
+            val (bytes, type) = withContext(Dispatchers.IO) {
+                val type = context.contentResolver.getType(uri)
+                if (type !in imageTypes) error("ZAP_INVALID_IMAGE")
+                val bytes = context.contentResolver.openInputStream(uri)?.use { readZapPhotoBytes(it, maxBytes) }
+                    ?: error("ZAP_INVALID_IMAGE")
+                bytes to requireNotNull(type)
+            }
+            withContext(Dispatchers.Default) { transform(bytes, type) }
+        }
+    }
+
+    suspend fun invoke(method: String, args: Row): JsonElement {
+        operationScopes[method]?.let { required ->
+            if (required !in grants) error("ZAP_PERMISSION_DENIED")
+            if (required != "network") check(required)
+        }
+        return when (method) {
+            "authorize" -> {
+                val requested = args.text("scope")
+                if (requested !in declared) error("ZAP_PERMISSION_DENIED")
+                check(requested)
+                val hosts = if (requested == "network") manifest.array("origins")
+                    .joinToString(", ") { (it as JsonPrimitive).content } else ""
+                val description = listOf(translations.getValue(requested), hosts).filter(String::isNotBlank).joinToString("\n")
+                if (prompt != null) error("ZAP_BUSY")
+                if (choose(app.text("name"), description, listOf(allow)) != 0) return JsonPrimitive(false)
+                check(requested)
+                grants.add(requested)
+                JsonPrimitive(true)
+            }
+            "setNavigationBarTitle" -> {
+                controls.title = limited(args.text("title"), 80)
+                JsonNull
+            }
+            "setNavigationBarColor" -> {
+                val color = args.text("color")
+                if (!color.matches(Regex("#[0-9a-fA-F]{6}"))) error("ZAP_INVALID_COLOR")
+                controls.barColor = Color(android.graphics.Color.parseColor(color))
+                JsonNull
+            }
+            "validatePage" -> JsonPrimitive(verified?.containsPage(args.text("path")) == true)
+            "readAssetChunk" -> {
+                val offset = args.text("offset").toIntOrNull() ?: error("ZAP_INVALID_ASSET")
+                JsonPrimitive(verified?.assetChunk(args.text("path"), offset) ?: error("ZAP_INVALID_ASSET"))
+            }
+            "getSystemInfo" -> obj(
+                "platform" to "android", "os" to "Android ${Build.VERSION.RELEASE}",
+                "theme" to if (state.first) "dark" else "light",
+                "language" to state.second, "safeArea" to obj("top" to 0, "right" to 0, "bottom" to 0, "left" to 0),
+            )
+            "showModal" -> obj("confirm" to (choose(
+                limited(args.text("title"), 120), limited(args.text("content"), 2000), listOf(ok),
+            ) == 0))
+            "showActionSheet" -> obj("tapIndex" to choose(
+                app.text("name"), "", args.array("items").take(8).map { limited((it as JsonPrimitive).content, 80) },
+            ))
+            "getSetting" -> JsonObject(declared.associateWith { JsonPrimitive(it in grants) })
+            "showToast" -> {
+                Toast.makeText(context, limited(args.text("title"), 160), Toast.LENGTH_SHORT).show()
+                JsonNull
+            }
+            "showLoading" -> {
+                loading = limited(args.text("title"), 120)
+                JsonNull
+            }
+            "hideLoading" -> {
+                loading = null
+                JsonNull
+            }
+            "setStorage", "getStorage", "removeStorage", "clearStorage", "getStorageInfo" -> {
+                val stored = if (preview) previewStorage else preferences.getString(storageKey, "{}") ?: "{}"
+                val entries = (Json.parseToJsonElement(stored) as JsonObject).toMutableMap()
+                val key = limited(args.text("key"), 96)
+                when (method) {
+                    "getStorage" -> entries[key] ?: JsonNull
+                    "getStorageInfo" -> obj(
+                        "keys" to JsonArray(entries.keys.map(::JsonPrimitive)), "bytes" to stored.toByteArray().size,
+                        "limit" to storageBytes,
+                    )
+                    else -> {
+                        when (method) {
+                            "setStorage" -> entries[key] = args["data"] ?: JsonNull
+                            "removeStorage" -> entries.remove(key)
+                            else -> entries.clear()
+                        }
+                        val encoded = JsonObject(entries).toString()
+                        if (encoded.toByteArray().size > storageBytes) error("ZAP_STORAGE_LIMIT")
+                        if (preview) previewStorage = encoded else preferences.edit().putString(storageKey, encoded).apply()
+                        JsonNull
+                    }
+                }
+            }
+            "connectSocket" -> api.request("$base/socket", "POST", obj(
+                "version" to version, "url" to limited(args.text("url"), 2048),
+                "messages" to args.array("messages"), "receive" to (args["receive"] ?: JsonPrimitive(1)),
+            ))
+            "request", "uploadFile", "downloadFile" -> api.request("$base/request", "POST", obj(
+                "version" to version, "url" to limited(args.text("url"), 2048),
+                "method" to when (method) {
+                    "uploadFile" -> "POST"
+                    "downloadFile" -> "GET"
+                    else -> args.text("method").ifBlank { "GET" }
+                },
+                "body" to args["body"], "content_type" to args["contentType"],
+            ))
+            "getUserProfile" -> obj("displayName" to state.third)
+            "login" -> {
+                val redirect = limited(args.text("redirectUri"), 2048)
+                val uri = Uri.parse(redirect)
+                if (uri.scheme != "https" || uri.userInfo != null || uri.host.isNullOrBlank()) error("ZAP_INVALID_ARGUMENT")
+                val challenge = limited(args.text("codeChallenge"), 43)
+                confirm("${translations.getValue("login")}\nhttps://${uri.authority}")
+                check("login")
+                val nonce = UUID.randomUUID().toString()
+                val response = api.request("/api/apps/oauth/authorize", "POST", obj(
+                    "app_id" to app.text("id"), "redirect_uri" to redirect, "code_challenge" to challenge,
+                    "scopes" to JsonArray(emptyList()), "state" to nonce,
+                )) as Row
+                val issued = Uri.parse(response.text("redirect_uri"))
+                obj("code" to zapLoginCode(issued, nonce))
+            }
+            "share" -> {
+                val route = verified?.canonicalPage(limited(args.text("url"), 2048))
+                    ?: error("ZAP_INVALID_ROUTE")
+                val url = zapShareUrl(webOrigin.ifBlank { api.config.apiBaseUrl }, app.text("id"), route)
+                when (args.text("target")) {
+                    "qr" -> withContext(Dispatchers.Default) { obj("url" to url, "qr" to zapShareQr(url)) }
+                    "timeline", "channel" -> {
+                        val isTimeline = args.text("target") == "timeline"
+                        val content = listOf(zapShareText(args.text("text"), isTimeline), url)
+                            .filter(String::isNotBlank).joinToString("\n\n")
+                        if (isTimeline && !validZapTimelinePost(content)) error("ZAP_INVALID_ARGUMENT")
+                        val options = eligibleChannels
+                        val channel = if (args.text("target") == "channel") {
+                            if (options.isEmpty()) error("ZAP_NO_DESTINATION")
+                            val index = choose(app.text("name"), pickChannel, options.map { it.second })
+                            options.getOrNull(index) ?: error("ZAP_CANCELLED")
+                        } else null
+                        val destination = channel?.let { "#${it.second}" } ?: timeline
+                        if (choose(app.text("name"), "$destination\n\n$content", listOf(post)) != 0) error("ZAP_CANCELLED")
+                        check("share")
+                        if (channel == null) api.request("/api/home", "POST", obj(
+                            "visibility" to "local", "apub" to false, "content" to content,
+                        ))
+                        else api.request("/api/messages", "POST", obj(
+                            "id" to UUID.randomUUID().toString(), "channel_id" to channel.first, "content" to content,
+                        ))
+                        obj("url" to url)
+                    }
+                    else -> {
+                        if (choose(app.text("name"), url, listOf(copy)) != 0) error("ZAP_CANCELLED")
+                        check("share")
+                        context.getSystemService(ClipboardManager::class.java).setPrimaryClip(ClipData.newPlainText("ZAP", url))
+                        obj("url" to url)
+                    }
+                }
+            }
+            "getClipboardData", "setClipboardData" -> {
+                confirm(translations.getValue("clipboard"))
+                check("clipboard")
+                val clipboard = context.getSystemService(ClipboardManager::class.java)
+                if (method == "getClipboardData") {
+                    JsonPrimitive(clipboard.primaryClip?.getItemAt(0)?.text?.take(4096)?.toString().orEmpty())
+                } else {
+                    clipboard.setPrimaryClip(ClipData.newPlainText("ZAP", limited(args.text("data"), 4096)))
+                    JsonNull
+                }
+            }
+            "chooseImage" -> readPhoto(mediaBytes) { bytes, type ->
+                obj("body" to Base64.encodeToString(bytes, Base64.NO_WRAP), "contentType" to type)
+            }
+            "scanCode" -> readPhoto(zapScanInputBytes) { bytes, _ -> obj("result" to scanZapCode(bytes)) }
+            "previewImage" -> {
+                if (args.text("contentType") !in imageTypes) error("ZAP_INVALID_IMAGE")
+                val bytes = Base64.decode(limited(args.text("body"), 350000), Base64.DEFAULT)
+                image = withContext(Dispatchers.Default) { decodeZapImage(bytes) }
+                JsonNull
+            }
+            "vibrateShort" -> {
+                view.performHapticFeedback(HapticFeedbackConstants.CLOCK_TICK)
+                JsonNull
+            }
+            "notify" -> {
+                val now = android.os.SystemClock.elapsedRealtime()
+                if (now - previousNotice < 10000) error("ZAP_BUSY")
+                previousNotice = now
+                Toast.makeText(context, "${app.text("name")}\n${limited(args.text("title"), 160)}", Toast.LENGTH_SHORT).show()
+                JsonNull
+            }
+            "getLocation" -> {
+                confirm(translations.getValue("location"))
+                val permission = Manifest.permission.ACCESS_COARSE_LOCATION
+                val allowed = context.checkSelfPermission(permission) == PackageManager.PERMISSION_GRANTED ||
+                    suspendCancellableCoroutine { result ->
+                        if (locationResult != null) result.resume(false)
+                        else {
+                            locationResult = { if (result.isActive) result.resume(it) }
+                            locationPermission.launch(permission)
+                        }
+                    }
+                if (!allowed) error("ZAP_PERMISSION_DENIED")
+                check("location")
+                val manager = context.getSystemService(LocationManager::class.java)
+                val provider = LocationManager.NETWORK_PROVIDER
+                val location = if (Build.VERSION.SDK_INT >= 30 && manager.isProviderEnabled(provider)) {
+                    withTimeoutOrNull(10000) { manager.awaitZapLocation(provider, context.mainExecutor) }
+                } else {
+                    manager.getLastKnownLocation(provider)?.takeIf {
+                        android.os.SystemClock.elapsedRealtimeNanos() - it.elapsedRealtimeNanos < 60_000_000_000L
+                    }
+                } ?: error("ZAP_LOCATION_UNAVAILABLE")
+                check("location")
+                obj("latitude" to location.latitude, "longitude" to location.longitude, "accuracy" to location.accuracy)
+            }
+            "requestPayment" -> error("ZAP_PAYMENT_UNAVAILABLE")
+            else -> error("ZAP_UNSUPPORTED")
+        }
+    }
+
+    LaunchedEffect(started) {
+        if (!started) {
+            delay(8000)
+            failure()
+        }
+    }
+
+    LaunchedEffect(dark, language, readyDocuments) {
+        if (started) controls.send(obj(
+            "type" to "appearance", "theme" to if (dark) "dark" else "light", "language" to language,
+        ))
+    }
+    LaunchedEffect(lifecycle, started) {
+        if (!started) return@LaunchedEffect
+        val visible = lifecycle.isAtLeast(Lifecycle.State.RESUMED)
+        controls.send(obj("type" to "visibility", "visible" to visible))
+        if (!visible) wasBackgrounded = true
+        else if (wasBackgrounded && !preview) {
+            wasBackgrounded = false
+            try {
+                check("runtime")
+            } catch (denied: ApiException) {
+                if (denied.status in setOf(401, 403, 404)) failure()
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (_: Exception) {
+                // Local pages remain usable while reconnecting.
+            }
+        }
+    }
+
+    Box(Modifier.fillMaxSize()) {
+        AndroidView(
+            modifier = Modifier.fillMaxSize(),
+            factory = { owner ->
+                val browser = WebView(owner)
+                val runtimeOrigin = "https://${UUID.randomUUID()}.zap-runtime.invalid"
+                controls.webView = browser
+                val handle: (String) -> Unit = message@{ raw ->
+                    if (raw.length > 400000) return@message
+                    browser.post {
+                        if (controls.webView !== browser) return@post
+                        val message = runCatching { Json.parseToJsonElement(raw) as? JsonObject }.getOrNull() ?: return@post
+                        when (message.text("type")) {
+                            "ready" -> readyDocuments++
+                            "call" -> {
+                                val id = (message["id"] as? JsonPrimitive)?.intOrNull ?: return@post
+                                val token = message.text("token").take(64)
+                                if (callsInFlight >= 16) {
+                                    controls.send(obj("type" to "reply", "id" to id, "token" to token, "error" to "ZAP_BUSY"))
+                                    return@post
+                                }
+                                callsInFlight++
+                                scope.launch {
+                                    val reply = try {
+                                        obj("type" to "reply", "id" to id, "token" to token, "result" to invoke(message.text("method"), message.nested("args")))
+                                    } catch (cancelled: CancellationException) {
+                                        throw cancelled
+                                    } catch (error: Exception) {
+                                        val code = error.message?.takeIf { it.matches(Regex("ZAP_[A-Z_]+")) } ?: "ZAP_FAILED"
+                                        obj("type" to "reply", "id" to id, "token" to token, "error" to code)
+                                    } finally {
+                                        callsInFlight--
+                                    }
+                                    controls.send(reply)
+                                }
+                            }
+                        }
+                    }
+                }
+                if (verified != null && configureZapBundle(browser, runtimeOrigin, verified, { controls.canGoBack = it }, handle)) {
+                    val route = launchUrl?.let(verified::canonicalPage) ?: verified.entry
+                    browser.loadUrl("$runtimeOrigin/$route")
+                } else browser.post { failure() }
+                browser
+            },
+            onRelease = { browser ->
+                controls.detach()
+                browser.stopLoading()
+                browser.destroy()
+            },
+        )
+        loading?.let { title ->
+            Surface(
+                modifier = Modifier.align(Alignment.Center),
+                shape = androidx.compose.material3.MaterialTheme.shapes.medium,
+                color = colors.background,
+            ) {
+                Column(
+                    Modifier.padding(AndroidControlSize.textInset),
+                    horizontalAlignment = Alignment.CenterHorizontally,
+                    verticalArrangement = Arrangement.spacedBy(AndroidControlSize.textVerticalInset),
+                ) {
+                    CircularProgressIndicator()
+                    if (title.isNotBlank()) Text(title, color = colors.foreground)
+                }
+            }
+        }
+    }
+
+    prompt?.let { request ->
+        AlertDialog(
+            onDismissRequest = { request.complete(-1) },
+            title = { Text(request.title) },
+            text = {
+                Column(
+                    Modifier.verticalScroll(rememberScrollState()),
+                    verticalArrangement = Arrangement.spacedBy(AndroidControlSize.textVerticalInset),
+                ) {
+                    if (request.description.isNotEmpty()) Text(request.description)
+                    request.alternatives.forEachIndexed { index, label ->
+                        TextAction(label, colors, style = TextActionStyle.Neutral) { request.complete(index) }
+                    }
+                }
+            },
+            confirmButton = {
+                TextAction(androidLabel("common.cancel", "キャンセル"), colors, style = TextActionStyle.Plain) {
+                    request.complete(-1)
+                }
+            },
+        )
+    }
+    image?.let { bitmap ->
+        Dialog(onDismissRequest = { image = null }) {
+            Column(Modifier.fillMaxWidth().padding(AndroidControlSize.textInset)) {
+                Image(bitmap.asImageBitmap(), translations.getValue("media"))
+                TextAction(androidLabel("apps.close", "閉じる"), colors) { image = null }
+            }
+        }
+    }
+}
+
+@RequiresApi(30)
+@RequiresPermission(anyOf = [Manifest.permission.ACCESS_COARSE_LOCATION, Manifest.permission.ACCESS_FINE_LOCATION])
+private suspend fun LocationManager.awaitZapLocation(provider: String, executor: Executor): Location? =
+    suspendCancellableCoroutine { result ->
+        val cancellation = CancellationSignal()
+        result.invokeOnCancellation { cancellation.cancel() }
+        getCurrentLocation(provider, cancellation, executor) {
+            if (result.isActive) result.resume(it)
+        }
+    }
+
+internal fun readZapPhotoBytes(input: InputStream, maxBytes: Int): ByteArray {
+    val output = ByteArrayOutputStream()
+    val buffer = ByteArray(8 * 1024)
+    while (true) {
+        val count = input.read(buffer, 0, minOf(buffer.size, maxBytes + 1 - output.size()))
+        if (count < 0) return output.toByteArray()
+        if (count > maxBytes - output.size()) error("ZAP_PAYLOAD_LIMIT")
+        output.write(buffer, 0, count)
+    }
+}
+
+internal fun scanZapCode(bytes: ByteArray): String {
+    val bitmap = decodeZapImage(bytes, maxBytes = zapScanInputBytes, maxSide = scanMaxSide)
+    return try {
+        val pixels = IntArray(bitmap.width * bitmap.height)
+        bitmap.getPixels(pixels, 0, bitmap.width, 0, 0, bitmap.width, bitmap.height)
+        val source = RGBLuminanceSource(bitmap.width, bitmap.height, pixels)
+        MultiFormatReader().decode(BinaryBitmap(HybridBinarizer(source))).text
+    } finally {
+        bitmap.recycle()
+    }
+}
+
+private fun decodeZapImage(bytes: ByteArray, maxBytes: Int = mediaBytes, maxSide: Int = 1024): Bitmap {
+    if (bytes.size > maxBytes) error("ZAP_PAYLOAD_LIMIT")
+    val options = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+    BitmapFactory.decodeByteArray(bytes, 0, bytes.size, options)
+    if (options.outWidth <= 0 || options.outHeight <= 0 || options.outMimeType !in imageTypes) error("ZAP_INVALID_IMAGE")
+    if (options.outWidth.toLong() * options.outHeight > maxSourcePixels) error("ZAP_INVALID_IMAGE")
+    options.inSampleSize = 1
+    while (maxOf(options.outWidth, options.outHeight).toLong() > maxSide.toLong() * options.inSampleSize) {
+        options.inSampleSize *= 2
+    }
+    options.inJustDecodeBounds = false
+    val bitmap = BitmapFactory.decodeByteArray(bytes, 0, bytes.size, options) ?: error("ZAP_INVALID_IMAGE")
+    if (bitmap.width > maxSide || bitmap.height > maxSide) {
+        bitmap.recycle()
+        error("ZAP_INVALID_IMAGE")
+    }
+    return bitmap
+}

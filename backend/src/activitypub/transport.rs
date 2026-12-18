@@ -12,9 +12,7 @@ use std::{
     time::{Duration, SystemTime},
 };
 
-pub fn digest(body: &[u8]) -> String {
-    format!("SHA-256={}", STANDARD.encode(openssl::sha::sha256(body)))
-}
+pub use citadel_federation::digest;
 fn signature_config() -> Config {
     Config::new()
         .mastodon_compat()
@@ -100,6 +98,20 @@ pub async fn safe_client(url: &reqwest::Url) -> Result<reqwest::Client, AppError
         ));
     }
     let host = url.host_str().unwrap();
+    let addresses = resolve_public_https(host).await?;
+    reqwest::Client::builder()
+        .no_proxy()
+        .redirect(reqwest::redirect::Policy::none())
+        .resolve_to_addrs(host, &addresses)
+        .timeout(Duration::from_secs(15))
+        .connect_timeout(Duration::from_secs(5))
+        .build()
+        .map_err(internal)
+}
+
+pub(crate) async fn resolve_public_https(
+    host: &str,
+) -> Result<Vec<std::net::SocketAddr>, AppError> {
     let addresses: Vec<_> =
         tokio::time::timeout(Duration::from_secs(5), tokio::net::lookup_host((host, 443)))
             .await
@@ -115,17 +127,10 @@ pub async fn safe_client(url: &reqwest::Url) -> Result<reqwest::Client, AppError
             "Federation endpoint must resolve to public addresses".into(),
         ));
     }
-    reqwest::Client::builder()
-        .no_proxy()
-        .redirect(reqwest::redirect::Policy::none())
-        .resolve_to_addrs(host, &addresses)
-        .timeout(Duration::from_secs(15))
-        .connect_timeout(Duration::from_secs(5))
-        .build()
-        .map_err(internal)
+    Ok(addresses)
 }
 pub async fn request(
-    state: &AppState,
+    state: &impl FederationStore,
     user: Option<&str>,
     method: reqwest::Method,
     raw_url: &str,
@@ -133,12 +138,24 @@ pub async fn request(
 ) -> Result<reqwest::Response, AppError> {
     let url = reqwest::Url::parse(raw_url)
         .map_err(|_| AppError::BadRequest("Invalid federation URL".into()))?;
+    if bridge::enabled() {
+        if method != reqwest::Method::GET || payload.is_some() {
+            return Err(AppError::ServiceUnavailable(
+                "Delivery requires federation worker".into(),
+            ));
+        }
+        return bridge::call(bridge::Command::Get {
+            user: user.map(str::to_owned),
+            url: url.to_string(),
+        })
+        .await;
+    }
     let client = safe_client(&url).await?;
     request_with_client(state, user, method, &url, payload, &client).await
 }
 // Keep the signed request builder shared with the loopback transport test.
 pub(super) async fn request_with_client(
-    state: &AppState,
+    state: &impl FederationStore,
     user: Option<&str>,
     method: reqwest::Method,
     url: &reqwest::Url,
@@ -151,7 +168,7 @@ pub(super) async fn request_with_client(
         .header("Accept", CONTENT_TYPE)
         .header("User-Agent", "Zoo-ActivityPub/1.0");
     if let Some(user) = user {
-        let key = keys(state, user).await?;
+        let key = local_keys(state, user).await?;
         for (k, v) in sign_headers(
             method.as_str(),
             url,
@@ -170,7 +187,7 @@ pub(super) async fn request_with_client(
         .map_err(|_| AppError::BadGateway("Federation request failed".into()))
 }
 pub async fn fetch_json(
-    state: &AppState,
+    state: &impl FederationStore,
     user: Option<&str>,
     url: &str,
 ) -> Result<Value, AppError> {
@@ -179,7 +196,7 @@ pub async fn fetch_json(
 // Unknown Announce originals can briefly be unavailable while their Create is being published.
 // Retry only transport failures and transient HTTP statuses; never bypass origin validation.
 pub(super) async fn fetch_json_with_retry(
-    state: &AppState,
+    state: &impl FederationStore,
     user: Option<&str>,
     url: &str,
 ) -> Result<Value, AppError> {
@@ -190,7 +207,7 @@ pub(super) async fn fetch_json_with_retry(
 // shared Inbox permit no longer than a single attempt's former worst-case budget.
 const ANNOUNCE_FETCH_TIMEOUT: Duration = Duration::from_secs(20);
 
-async fn retry_json_request<F, Fut>(mut fetch: F) -> Result<Value, AppError>
+pub(super) async fn retry_json_request<F, Fut>(mut fetch: F) -> Result<Value, AppError>
 where
     F: FnMut() -> Fut,
     Fut: std::future::Future<Output = Result<reqwest::Response, AppError>>,
@@ -247,7 +264,7 @@ fn retry_after(value: &str) -> Option<Duration> {
 }
 
 pub(super) async fn fetch_json_limit(
-    state: &AppState,
+    state: &impl FederationStore,
     user: Option<&str>,
     url: &str,
     limit: usize,

@@ -1,0 +1,20 @@
+[package]
+name = "citadel-notify"
+version = "0.1.0"
+edition = "2024"
+publish = false
+
+[dependencies]
+sha2 = "0.11"
+
+[package.metadata.citadel]
+tables = [
+    "notify_jobs",
+    "apns_revocation_capacity",
+    "apns_revocations",
+    "apns_subscriptions",
+    "notification_events",
+    "notifications",
+    "push_subscriptions",
+    "user_channel_notification_settings",
+]

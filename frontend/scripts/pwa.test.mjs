@@ -1505,3 +1505,57 @@ test("avatar background work extends the fetch event during dispatch", async () 
   assert.equal(await response.text(), "first");
   await Promise.all(background);
 });
+
+function callPushWorker(cache, beforeShow = async () => {}) {
+  const { context, handlers } = worker({ caches: cache });
+  const open = new Set();
+  context.self.registration = {
+    async showNotification(_, options) {
+      if (options.requireInteraction) await beforeShow();
+      open.add(options.tag);
+    },
+    async getNotifications({ tag }) {
+      return open.has(tag) ? [{ close: () => open.delete(tag) }] : [];
+    },
+  };
+  const push = (id, end = false) =>
+    dispatch(handlers, "push", {
+      data: {
+        json: () => ({
+          notificationType: end ? "call_invite_end" : "call_invite",
+          inviteId: id,
+          tag: `zoo-call-${id}`,
+        }),
+      },
+    });
+  return { open, push };
+}
+
+test("answer or cancellation closes only that invite, even after restart and late delivery", async () => {
+  const cache = memoryCaches().api;
+  const first = callPushWorker(cache);
+  await first.push("answered");
+  await first.push("other");
+  await first.push("answered", true);
+  await first.push("cancelled", true);
+  assert.deepEqual([...first.open], ["zoo-call-other"]);
+  const next = callPushWorker(cache, () => assert.fail("late invite must not ring"));
+  await next.push("cancelled");
+  await next.push("answered");
+  assert.equal(next.open.size, 0);
+});
+
+test("end racing with showNotification cannot leave a ringing notification", async () => {
+  const started = Promise.withResolvers();
+  const resume = Promise.withResolvers();
+  const { push, open } = callPushWorker(memoryCaches().api, () => {
+    started.resolve();
+    return resume.promise;
+  });
+  const ringing = push("racing");
+  await started.promise;
+  await push("racing", true);
+  resume.resolve();
+  await ringing;
+  assert.equal(open.size, 0);
+});

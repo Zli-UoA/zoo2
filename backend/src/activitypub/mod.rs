@@ -1,4 +1,5 @@
 //! Zoo federation: durable delivery, signed inboxes, local channel-linked posts.
+pub mod bridge;
 pub(crate) mod channel_reactions;
 pub(crate) mod client_ip;
 pub(crate) mod emoji;
@@ -17,7 +18,7 @@ pub(crate) mod quotes;
 pub(crate) mod remote_counts;
 mod reposts;
 mod routes;
-mod transport;
+pub(crate) mod transport;
 use crate::{
     apps::{one, query},
     error::AppError,
@@ -66,8 +67,16 @@ pub fn base_url() -> Result<String, AppError> {
 pub fn actor_id(user: &str) -> Result<String, AppError> {
     Ok(format!("{}/api/activitypub/users/{user}", base_url()?))
 }
-pub async fn keys(state: &AppState, user: &str) -> Result<Value, AppError> {
-    let mut db = state.db.clone();
+pub async fn keys(state: &impl FederationStore, user: &str) -> Result<Value, AppError> {
+    if bridge::enabled() {
+        return bridge::json(bridge::Command::PublicKey(user.to_owned())).await;
+    }
+    let key = local_keys(state, user).await?;
+    Ok(json!({"public_key":string(&key,"public_key")?}))
+}
+
+async fn local_keys(state: &impl FederationStore, user: &str) -> Result<Value, AppError> {
+    let mut db = state.store().clone();
     let mut tx = db.transaction().await?;
     query(&mut tx,"SELECT '{}'::text FROM (SELECT pg_advisory_xact_lock(hashtextextended('apub-key:' || $1,0))) locked",&[user]).await?;
     let found = query(
@@ -79,6 +88,12 @@ pub async fn keys(state: &AppState, user: &str) -> Result<Value, AppError> {
     if let Some(key) = found.into_iter().next() {
         return Ok(key);
     }
+    let key = generate_key(&mut tx, user).await?;
+    tx.commit().await?;
+    Ok(key)
+}
+
+async fn generate_key(tx: &mut toasty::Transaction<'_>, user: &str) -> Result<Value, AppError> {
     let (private, public) = tokio::task::spawn_blocking(|| -> Result<_, AppError> {
         let rsa = openssl::rsa::Rsa::generate(2048).map_err(internal)?;
         let key = openssl::pkey::PKey::from_rsa(rsa).map_err(internal)?;
@@ -90,15 +105,13 @@ pub async fn keys(state: &AppState, user: &str) -> Result<Value, AppError> {
     })
     .await
     .map_err(internal)??;
-    toasty::sql::statement("INSERT INTO apub_keys(user_id,private_key,public_key) VALUES($1,$2,$3) ON CONFLICT DO NOTHING").bind(user).bind(private).bind(public).exec(&mut tx).await?;
-    let key = one(
-        &mut tx,
+    toasty::sql::statement("INSERT INTO apub_keys(user_id,private_key,public_key) VALUES($1,$2,$3) ON CONFLICT DO NOTHING").bind(user).bind(private).bind(public).exec(&mut *tx).await?;
+    one(
+        tx,
         "SELECT row_to_json(k)::text FROM apub_keys k WHERE user_id=$1",
         &[user],
     )
-    .await?;
-    tx.commit().await?;
-    Ok(key)
+    .await
 }
 pub fn note_value(post: &Value) -> Result<Value, AppError> {
     let id = string(post, "id")?;
@@ -254,12 +267,12 @@ fn same_origin(a: &str, b: &str) -> bool {
     }
 }
 async fn load_remote_actor(
-    state: &AppState,
+    state: &impl FederationStore,
     user: Option<&str>,
     id: &str,
     force: bool,
 ) -> Result<(Value, bool), AppError> {
-    let mut db = state.db.clone();
+    let mut db = state.store().clone();
     let mut tx = db.transaction().await?;
     let rows=query(&mut tx,"SELECT row_to_json(a)::text FROM apub_actors a WHERE id=$1 AND fetched_at>now()-interval '5 minutes'",&[id]).await?;
     if !force && let Some(a) = rows.into_iter().next() {
@@ -312,8 +325,11 @@ async fn load_remote_actor(
         true,
     ))
 }
-async fn save_remote_actor(state: &AppState, candidate: &Value) -> Result<Value, AppError> {
-    let mut db = state.db.clone();
+async fn save_remote_actor(
+    state: &impl FederationStore,
+    candidate: &Value,
+) -> Result<Value, AppError> {
+    let mut db = state.store().clone();
     let mut tx = db.transaction().await?;
     let actor_emojis = candidate["emojis"].as_array().cloned().unwrap_or_default();
     emoji::remember(&mut tx, &actor_emojis).await?;
@@ -328,7 +344,7 @@ async fn save_remote_actor(state: &AppState, candidate: &Value) -> Result<Value,
     Ok(actor)
 }
 async fn remote_actor(
-    state: &AppState,
+    state: &impl FederationStore,
     user: Option<&str>,
     id: &str,
     force: bool,
@@ -375,41 +391,103 @@ pub(crate) async fn remember_display_emojis(
     }
     Ok(())
 }
-pub async fn worker(state: AppState) {
+pub trait FederationStore {
+    fn store(&self) -> &toasty::Db;
+}
+impl FederationStore for AppState {
+    fn store(&self) -> &toasty::Db {
+        &self.db
+    }
+}
+impl FederationStore for toasty::Db {
+    fn store(&self) -> &toasty::Db {
+        self
+    }
+}
+pub async fn worker(state: impl FederationStore) {
+    let (_stop, rx) = tokio::sync::watch::channel(false);
+    worker_until(state, rx).await;
+}
+
+pub async fn worker_until(state: impl FederationStore, stop: tokio::sync::watch::Receiver<bool>) {
     if base_url().is_err() {
         return;
     }
-    let blurhash_workers =
-        futures_util::future::join_all((0..4).map(|_| emoji::blurhash_worker(&state)));
-    tokio::join!(delivery_worker(&state), blurhash_workers);
+    // All five loops share one task. A panic ends the task observed by /healthz.
+    let blurhash_workers = futures_util::future::join_all((0..4).map(|_| {
+        run_queue("blurhash", stop.clone(), || {
+            emoji::complete_next_media_blurhash(&state, Some(&stop))
+        })
+    }));
+    let delivery = run_queue("delivery", stop.clone(), || {
+        deliver_unless_stopping(&state, Some(&stop))
+    });
+    tokio::join!(delivery, blurhash_workers);
 }
 
-async fn delivery_worker(state: &AppState) {
-    loop {
-        match deliver_next(state).await {
-            Ok(true) => {}
-            Ok(false) => tokio::time::sleep(Duration::from_secs(2)).await,
-            Err(e) => {
-                tracing::warn!(error=%e,"ActivityPub delivery worker failed");
-                tokio::time::sleep(Duration::from_secs(5)).await;
+async fn run_queue<F: Future<Output = Result<bool, AppError>>>(
+    queue: &str,
+    mut stop: tokio::sync::watch::Receiver<bool>,
+    mut step: impl FnMut() -> F,
+) {
+    while !*stop.borrow() {
+        // Never race a leased operation against shutdown. Its result must be recorded.
+        let delay = match step().await {
+            Ok(true) => continue,
+            Ok(false) => 2,
+            Err(error) => {
+                tracing::warn!(%error, queue, "ActivityPub worker failed");
+                5
             }
+        };
+        tokio::select! {
+            _ = tokio::time::sleep(Duration::from_secs(delay)) => {},
+            _ = stop.changed() => break,
         }
     }
 }
 /// Materialize a pending profile update without making network requests.
-pub async fn queue_next_actor_update(state: &AppState) -> Result<bool, AppError> {
+pub async fn queue_next_actor_update(state: &impl FederationStore) -> Result<bool, AppError> {
     if base_url().is_err() {
         return Ok(false);
     }
-    profile::queue_next_update(state).await
+    profile::queue_next_update(state, None).await
 }
 
-pub async fn deliver_next(state: &AppState) -> Result<bool, AppError> {
+pub async fn deliver_next(state: &impl FederationStore) -> Result<bool, AppError> {
+    deliver_unless_stopping(state, None).await
+}
+
+// The decision to commit is the handoff to the in-flight operation. A stop
+// during pool or SQL lock waits must not leave a lease, attempt or queue edit.
+// Once COMMIT starts, always await its result and drain the claimed work.
+type Stop<'a> = Option<&'a tokio::sync::watch::Receiver<bool>>;
+
+fn stopping(stop: Stop<'_>) -> bool {
+    stop.is_some_and(|rx| *rx.borrow())
+}
+
+async fn commit_claim(tx: toasty::Transaction<'_>, stop: Stop<'_>) -> Result<bool, AppError> {
+    if stopping(stop) {
+        tx.rollback().await?;
+        return Ok(false);
+    }
+    tx.commit().await?;
+    Ok(true)
+}
+
+async fn deliver_unless_stopping(
+    state: &impl FederationStore,
+    stop: Stop<'_>,
+) -> Result<bool, AppError> {
     if base_url().is_err() {
         return Ok(false);
     }
-    queue_next_actor_update(state).await?;
-    let Some(delivery) = claim_delivery(state).await? else {
+    profile::queue_next_update(state, stop).await?;
+    if stopping(stop) {
+        return Ok(false);
+    }
+    let Some(delivery) = claim_delivery(state, stop).await? else {
         return Ok(false);
     };
     let delivery = &delivery;
@@ -420,7 +498,7 @@ pub async fn deliver_next(state: &AppState) -> Result<bool, AppError> {
         let a = remote_actor(state, Some(user), actor, false).await?;
         let mut payload = payload.clone();
         if payload.get("zoo_post").is_some() {
-            let mut db = state.db.clone();
+            let mut db = state.store().clone();
             let mut tx = db.transaction().await?;
             payload["zoo_post"] = with_workspace_emojis(&mut tx, &payload["zoo_post"]).await?;
         }
@@ -438,34 +516,8 @@ pub async fn deliver_next(state: &AppState) -> Result<bool, AppError> {
     complete_delivery(state, delivery, result).await?;
     Ok(true)
 }
-async fn claim_delivery(state: &AppState) -> Result<Option<Value>, AppError> {
-    let mut db = state.db.clone();
-    let mut tx = db.transaction().await?;
-    let rows=query(&mut tx,"UPDATE apub_deliveries SET lease_until=now()+interval '60 seconds',attempts=attempts+1 WHERE id=(SELECT d.id FROM apub_deliveries d WHERE delivered_at IS NULL AND NOT failed AND next_attempt_at<=now() AND (lease_until IS NULL OR lease_until<now()) AND NOT EXISTS(SELECT 1 FROM apub_deliveries earlier WHERE earlier.user_id=d.user_id AND earlier.actor_id=d.actor_id AND earlier.delivered_at IS NULL AND NOT earlier.failed AND earlier.sequence<d.sequence) ORDER BY sequence LIMIT 1 FOR UPDATE SKIP LOCKED) RETURNING row_to_json(apub_deliveries)::text",&[]).await?;
-    tx.commit().await?;
-    Ok(rows.into_iter().next())
-}
-async fn complete_delivery(
-    state: &AppState,
-    delivery: &Value,
-    result: Result<reqwest::Response, AppError>,
-) -> Result<(), AppError> {
-    let id = string(delivery, "id")?;
-    let status = result.as_ref().map(|r| r.status().as_u16()).unwrap_or(0);
-    let success = (200..300).contains(&status);
-    let terminal = delivery["attempts"].as_i64().unwrap_or(1) >= 10
-        || matches!(status, 404 | 410)
-        || matches!(
-            result,
-            Err(AppError::Forbidden(_) | AppError::BadRequest(_))
-        );
-    let mut db = state.db.clone();
-    let mut tx = db.transaction().await?;
-    toasty::sql::statement("UPDATE apub_deliveries SET delivered_at=CASE WHEN $2::boolean THEN now() ELSE NULL END, failed=$3::boolean,last_status=$4::integer,lease_until=NULL,next_attempt_at=now()+make_interval(secs=>LEAST(86400,power(2,attempts)::integer*30)) WHERE id=$1 AND attempts=$5::integer")
-        .bind(id).bind(success.to_string()).bind((!success && terminal).to_string()).bind(status.to_string()).bind(delivery["attempts"].as_i64().unwrap_or(1).to_string()).exec(&mut tx).await?;
-    tx.commit().await?;
-    Ok(())
-}
+mod delivery_repository;
+use delivery_repository::{claim_delivery, complete_delivery};
 
 #[cfg(test)]
 mod tests;

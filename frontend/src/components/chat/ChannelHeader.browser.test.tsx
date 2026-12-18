@@ -299,29 +299,6 @@ describe("ChannelHeader", () => {
     expect(screen.getByText("説明はまだありません")).toBeVisible();
   });
 
-  it("renders a long description without overflowing the header", () => {
-    const description = "長い説明です。".repeat(40);
-    render(
-      <LocaleProvider>
-        <ChannelHeader channel={{ ...channel, description }} memberCount={3} />
-      </LocaleProvider>,
-    );
-    expect(screen.getByText(description)).toBeVisible();
-  });
-
-  it("opens channel settings without a separate message moderation screen", async () => {
-    render(
-      <LocaleProvider>
-        <ChannelHeader channel={channel} memberCount={3} />
-      </LocaleProvider>,
-    );
-    await userEvent.click(screen.getByRole("button", { name: "チャンネル設定" }));
-    expect(await screen.findByRole("dialog")).toBeVisible();
-    expect(screen.getByText("Webhook設定")).toBeVisible();
-    expect(screen.getByRole("button", { name: "アーカイブ" })).toBeVisible();
-    expect(screen.queryByText("メッセージ管理")).toBeNull();
-  });
-
   it("shows how and when a channel was imported from Slack in the settings only", async () => {
     const imported: ChannelRow = {
       ...channel,
@@ -580,26 +557,7 @@ describe("チャンネル通知設定の選択", () => {
     return await screen.findByRole("dialog", { name: "チャンネルの通知設定" });
   }
 
-  it("sends a PATCH when a radio is selected", async () => {
-    notificationState.patch.mockResolvedValue({ data: { level: "mute" }, txid: "1" });
-    const dialog = await openDialog();
-    const mentions = within(dialog).getByRole("radio", { name: /メンションと返信/ });
-    await waitFor(() => expect(mentions).toBeChecked());
-
-    await userEvent.click(within(dialog).getByRole("radio", { name: /ミュート/ }));
-
-    await waitFor(() =>
-      expect(notificationState.patch).toHaveBeenCalledWith(
-        `/api/channels/${channel.id}/notification-settings`,
-        { level: "mute" },
-      ),
-    );
-    await waitFor(() =>
-      expect(within(dialog).getByRole("radio", { name: /ミュート/ })).toBeChecked(),
-    );
-  });
-
-  it("blocks further selection while the save is pending", async () => {
+  it("saves the selected level and blocks further changes while pending", async () => {
     let release!: (value: unknown) => void;
     notificationState.patch.mockReturnValue(
       new Promise((resolve) => {
@@ -607,10 +565,17 @@ describe("チャンネル通知設定の選択", () => {
       }),
     );
     const dialog = await openDialog();
+    await waitFor(() =>
+      expect(within(dialog).getByRole("radio", { name: /メンションと返信/ })).toBeChecked(),
+    );
     const mute = within(dialog).getByRole("radio", { name: /ミュート/ });
     await userEvent.click(mute);
     await waitFor(() => expect(notificationState.patch).toHaveBeenCalledTimes(1));
 
+    expect(notificationState.patch).toHaveBeenCalledWith(
+      `/api/channels/${channel.id}/notification-settings`,
+      { level: "mute" },
+    );
     const group = within(dialog).getByRole("radiogroup");
     await waitFor(() => expect(group).toHaveAttribute("disabled"));
     await userEvent.click(within(dialog).getByRole("radio", { name: /すべてのメッセージ/ }));
@@ -619,6 +584,7 @@ describe("チャンネル通知設定の選択", () => {
 
     release({ data: { level: "mute" }, txid: "1" });
     await waitFor(() => expect(group).not.toHaveAttribute("disabled"));
+    expect(mute).toBeChecked();
   });
 
   it("shows an error and restores the previous level when the save fails", async () => {

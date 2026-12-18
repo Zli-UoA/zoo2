@@ -646,6 +646,17 @@ async fn test_slack_export_import_flow() -> anyhow::Result<()> {
             .await?;
         tx.commit().await?;
     }
+    sql(&state,"UPDATE slack_files SET upload_scope='other' WHERE job_id=$1 AND status='failed' RETURNING '{}'::text",&[&run]).await?;
+    let (status, _) = request(
+        &app,
+        "POST",
+        &format!("/api/admin/slack-imports/{run}/fetch-files"),
+        &admin,
+        None,
+    )
+    .await?;
+    assert_eq!(status, StatusCode::CONFLICT);
+    sql(&state,"UPDATE slack_files SET upload_scope=$2 WHERE job_id=$1 AND status='failed' RETURNING '{}'::text",&[&run,&backend::slack::local::storage_scope(&state.config.s3)]).await?;
     let (status, _) = request(
         &app,
         "POST",
@@ -986,6 +997,7 @@ async fn test_slack_zip_preserves_message_username_for_pre_resolved_mentions_and
             json!([
                 {"ts":"1704070000.000100","user":"U-FALLBACK","username":"deploybot","bot_profile":{"name":"lower-priority"},"text":"posted"},
                 {"ts":"1704070050.000150","bot_id":"B-BOT","subtype":"bot_message","bot_profile":{"name":"profilebot"},"text":"bot posted"},
+                {"ts":"1704070100.000200","user":"U-OTHER","text":"<@U-FALLBACK>"},
                 {"ts":"1704070100.000200","user":"U-OTHER","text":"<@U-FALLBACK>","reactions":[{"name":"+1","users":["U-FALLBACK"]}]}
             ]),
         ),
@@ -1002,8 +1014,10 @@ async fn test_slack_zip_preserves_message_username_for_pre_resolved_mentions_and
         .as_str()
         .ok_or_else(|| anyhow::anyhow!("import job has no id: {started}"))?;
     run_id = Some(run.to_string());
+    // 解除後に本人対応だけが残っていても、投稿はプレースホルダーに保存する。
+    sql(&state, "INSERT INTO slack_users(team_id,slack_user_id,user_id,linked) VALUES($1,'U-OTHER',$2,true) RETURNING json_build_object('ok',true)::text", &[&team, &admin]).await?;
     let done = drive_checked(&state, &app, &admin, run, "completed").await?;
-    anyhow::ensure!(done["processed_messages"] == 3, "unexpected processed count: {done}");
+    anyhow::ensure!(done["processed_messages"] == 4, "unexpected processed count: {done}");
     let placeholder = backend::slack::user_id(&team, "U-FALLBACK");
     let users = sql(&state, "SELECT json_build_object('user_name',user_name,'display_name',display_name)::text FROM users WHERE id=$1", &[&placeholder]).await?;
     anyhow::ensure!(users.len() == 1, "expected one fallback placeholder");
@@ -1150,6 +1164,8 @@ async fn test_slack_zip_preserves_message_username_for_pre_resolved_mentions_and
 #[derive(Clone, Copy)]
 enum ZipTargetRace {
     Public,
+    PublicSource,
+    BeforeMembers,
     Deleted,
     Encrypted,
     Remapped,
@@ -1227,10 +1243,12 @@ async fn run_private_zip_visibility_race(
             exec(&mut tx, "INSERT INTO channel_user(user_id,channel_id,joined_at) VALUES($1,$2,now())", &[&admin, &target]).await?;
             tx.commit().await?;
         }
+        let public_source = matches!(change, ZipTargetRace::PublicSource | ZipTargetRace::BeforeMembers);
+        let source = json!([{"id":"C-PRIVATE","name":"private","created":1704067200,"members":["U-PRIVATE"]}]);
         let zip = build_zip(&[
             ("users.json".into(), json!([{"id":"U-PRIVATE","team_id":team,"name":"private-user"}])),
-            ("channels.json".into(), json!([])),
-            ("groups.json".into(), json!([{"id":"C-PRIVATE","name":"private","created":1704067200,"members":["U-PRIVATE"]}])),
+            ("channels.json".into(), if public_source { source.clone() } else { json!([]) }),
+            ("groups.json".into(), if public_source { json!([]) } else { source }),
             ("private/2024-01-01.json".into(), json!([{"ts":"1704070000.000100","user":"U-PRIVATE","text":"first private day"}])),
             ("private/2024-01-02.json".into(), json!([{"ts":"1704156400.000100","user":"U-LATE","text":"second private day"}])),
         ]);
@@ -1253,11 +1271,16 @@ async fn run_private_zip_visibility_race(
         } else {
             String::new()
         };
+        let gated_user = if matches!(change, ZipTargetRace::BeforeMembers) { &slack_member } else { &slack_late_author };
         let gate = format!(
-            "CREATE FUNCTION {function}() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN IF NEW.id = '{slack_late_author}' THEN PERFORM pg_advisory_xact_lock({lock_key}); {failure} END IF; RETURN NEW; END $$; CREATE TRIGGER {trigger} BEFORE INSERT ON users FOR EACH ROW EXECUTE FUNCTION {function}()"
+            "CREATE FUNCTION {function}() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN IF NEW.id = '{gated_user}' THEN PERFORM pg_advisory_xact_lock({lock_key}); {failure} END IF; RETURN NEW; END $$; CREATE TRIGGER {trigger} BEFORE INSERT ON users FOR EACH ROW EXECUTE FUNCTION {function}()"
         );
         connection.batch_execute(&gate).await?;
-        let worker_state = state.clone();
+        let mut worker_state = state.clone();
+        if let Ok(url) = std::env::var("SLACK_WORKER_TEST_DATABASE_URL") {
+            worker_state.db = init_db(&url).await?;
+            citadel_core::import::use_restricted_role();
+        }
         worker_handle = Some(tokio::spawn(async move {
             backend::slack::worker::run_once(&worker_state).await
         }));
@@ -1351,7 +1374,7 @@ async fn run_private_zip_visibility_race(
             let mut tx_db = state.db.clone();
             let mut tx = tx_db.transaction().await?;
             match change {
-                ZipTargetRace::Public => exec(&mut tx, "UPDATE channels SET is_private=false WHERE id=$1", &[&target]).await?,
+                ZipTargetRace::Public | ZipTargetRace::PublicSource | ZipTargetRace::BeforeMembers => exec(&mut tx, "UPDATE channels SET is_private=false WHERE id=$1", &[&target]).await?,
                 ZipTargetRace::Deleted => exec(&mut tx, "UPDATE channels SET deleted_at=CURRENT_TIMESTAMP WHERE id=$1", &[&target]).await?,
                 ZipTargetRace::Encrypted => exec(&mut tx, "UPDATE channels SET encrypted=true WHERE id=$1", &[&target]).await?,
                 ZipTargetRace::Remapped => exec(&mut tx, "UPDATE slack_channels SET channel_id=$3 WHERE team_id=$1 AND slack_channel_id=$2", &[&team, "C-PRIVATE", &remapped_target]).await?,
@@ -1396,6 +1419,12 @@ async fn run_private_zip_visibility_race(
         }
 
         let rows = sql(&state, "SELECT json_build_object('n',count(*))::text FROM messages WHERE channel_id=$1", &[&target]).await?;
+        if matches!(change, ZipTargetRace::BeforeMembers) {
+            anyhow::ensure!(rows[0]["n"] == 0);
+            let saved = sql(&state,"SELECT json_build_object('progress',import_progress,'status',status,'processed',processed_messages,'member',EXISTS(SELECT FROM users WHERE id=$2))::text FROM slack_import_jobs WHERE id=$1", &[&run,&slack_member]).await?;
+            anyhow::ensure!(saved[0]["status"]=="failed" && saved[0]["processed"]==0 && saved[0]["member"]==false && (saved[0]["progress"].is_null() || saved[0]["progress"]=="{}"), "membership guard: {saved:?}");
+            return Ok(());
+        }
         anyhow::ensure!(rows[0]["n"] == 1, "later private ZIP data was saved after target state changed: {rows:?}");
         let later = sql(&state, "SELECT json_build_object('n',count(*))::text FROM messages WHERE channel_id=$1 AND content='second private day'", &[&target]).await?;
         anyhow::ensure!(later[0]["n"] == 0, "second day's private content must not be saved: {later:?}");
@@ -1415,7 +1444,7 @@ async fn run_private_zip_visibility_race(
             )?;
             anyhow::ensure!(progress.get("C-PRIVATE").and_then(Value::as_str) == Some("private/2024-01-01.json"), "second day advanced import progress: {guarded:?}");
             match change {
-                ZipTargetRace::Public => anyhow::ensure!(guarded["status"] == "failed" && guarded["error"].as_str().is_some_and(|e| e.contains("private channel")), "public target did not fail in the save guard: {guarded:?}"),
+                ZipTargetRace::Public | ZipTargetRace::PublicSource | ZipTargetRace::BeforeMembers => anyhow::ensure!(guarded["status"] == "failed" && guarded["error"].as_str().is_some_and(|e| e.contains("private channel")), "public target did not fail in the save guard: {guarded:?}"),
                 ZipTargetRace::Deleted => anyhow::ensure!(guarded["status"] == "failed" && guarded["error"].as_str().is_some_and(|e| e.contains("no longer exists")), "deleted target did not fail in the save guard: {guarded:?}"),
                 ZipTargetRace::Encrypted => anyhow::ensure!(guarded["status"] == "importing" && guarded["error"].as_str().is_some_and(|e| e.contains("E2EE_PLAINTEXT_FORBIDDEN")), "encrypted target did not fail in the save guard: {guarded:?}"),
                 ZipTargetRace::Remapped => anyhow::ensure!(guarded["status"] == "importing" && guarded["error"].as_str().is_some_and(|e| e.contains("no longer maps")), "remapped target did not fail in the save guard: {guarded:?}"),
@@ -1466,7 +1495,7 @@ async fn run_private_zip_visibility_race(
         )?;
         anyhow::ensure!(retried_progress == transient_progress, "rejected second day must not advance import progress: {retried:?}");
         match change {
-            ZipTargetRace::Public => {
+            ZipTargetRace::Public | ZipTargetRace::PublicSource | ZipTargetRace::BeforeMembers => {
                 anyhow::ensure!(retried[0]["status"] == "failed" && retried[0]["finished_at"].is_string(), "public-target BadRequest must permanently fail: {retried:?}");
                 anyhow::ensure!(retried[0]["error"].as_str().is_some_and(|e| e.contains("private channel")), "public target should be rejected as non-private: {retried:?}");
             }
@@ -1491,7 +1520,7 @@ async fn run_private_zip_visibility_race(
             &[&target],
         ).await?;
         match change {
-            ZipTargetRace::Public => anyhow::ensure!(actual_target[0]["private"] == false && actual_target[0]["encrypted"] == false && actual_target[0]["deleted"] == false, "public case did not actually make the target public: {actual_target:?}"),
+            ZipTargetRace::Public | ZipTargetRace::PublicSource | ZipTargetRace::BeforeMembers => anyhow::ensure!(actual_target[0]["private"] == false && actual_target[0]["encrypted"] == false && actual_target[0]["deleted"] == false, "public case did not actually make the target public: {actual_target:?}"),
             ZipTargetRace::Deleted => anyhow::ensure!(actual_target[0]["private"] == true && actual_target[0]["deleted"] == true, "deleted case did not actually delete the target: {actual_target:?}"),
             ZipTargetRace::Encrypted => anyhow::ensure!(actual_target[0]["private"] == true && actual_target[0]["encrypted"] == true && actual_target[0]["deleted"] == false, "encrypted case did not actually encrypt the target: {actual_target:?}"),
             ZipTargetRace::Remapped => {
@@ -2387,6 +2416,12 @@ async fn delete_s3_object_and_confirm(
 #[tokio::test]
 async fn private_zip_import_stops_after_target_is_public_or_deleted() -> anyhow::Result<()> {
     let _serial = SERIAL.lock().await;
+    if files::isolated(
+        "private_zip_import_stops_after_target_is_public_or_deleted",
+        true,
+    )? {
+        return Ok(());
+    }
     dotenvy::dotenv().ok();
     dotenvy::from_filename("../.env").ok();
     std::env::var("SLACK_IMPORT_TEST_DATABASE_URL")?;
@@ -2429,14 +2464,34 @@ async fn private_zip_import_stops_after_target_is_public_or_deleted() -> anyhow:
     Ok(())
 }
 
+#[path = "slack/files.rs"]
+mod files;
+
 #[ignore = "requires an explicitly configured disposable SLACK_IMPORT_TEST_DATABASE_URL"]
 #[tokio::test]
 async fn private_zip_save_guard_rejects_changed_targets_without_a_transient_database_error()
 -> anyhow::Result<()> {
     let _serial = SERIAL.lock().await;
+    if files::isolated(
+        "private_zip_save_guard_rejects_changed_targets_without_a_transient_database_error",
+        true,
+    )? {
+        return Ok(());
+    }
     dotenvy::dotenv().ok();
     dotenvy::from_filename("../.env").ok();
     std::env::var("SLACK_IMPORT_TEST_DATABASE_URL")?;
+    for change in [ZipTargetRace::PublicSource, ZipTargetRace::BeforeMembers] {
+        run_private_zip_visibility_race(
+            change,
+            false,
+            false,
+            TestBodyFailure::None,
+            CleanupFailure::None,
+            false,
+        )
+        .await?;
+    }
     run_private_zip_visibility_race(
         ZipTargetRace::Public,
         false,
@@ -2472,6 +2527,11 @@ async fn private_zip_save_guard_rejects_changed_targets_without_a_transient_data
         CleanupFailure::None,
         false,
     )
+    .await?;
+    // 添付も ZIP 本体と同様、保存直前に取り込み先が暗号化された場合を確認する。
+    files::encryption_after_upload_retries_only_unreferenced_objects(&std::env::var(
+        "SLACK_IMPORT_TEST_DATABASE_URL",
+    )?)
     .await?;
     Ok(())
 }
@@ -2488,6 +2548,12 @@ async fn start_returns_request_construction_errors() {
 #[tokio::test]
 async fn private_zip_worker_timeout_aborts_worker_and_releases_test_gate() -> anyhow::Result<()> {
     let _serial = SERIAL.lock().await;
+    if files::isolated(
+        "private_zip_worker_timeout_aborts_worker_and_releases_test_gate",
+        true,
+    )? {
+        return Ok(());
+    }
     dotenvy::dotenv().ok();
     dotenvy::from_filename("../.env").ok();
     std::env::var("SLACK_IMPORT_TEST_DATABASE_URL")?;
@@ -2538,6 +2604,12 @@ async fn private_zip_worker_timeout_aborts_worker_and_releases_test_gate() -> an
 async fn private_zip_target_update_lock_timeout_still_aborts_worker_and_releases_gate()
 -> anyhow::Result<()> {
     let _serial = SERIAL.lock().await;
+    if files::isolated(
+        "private_zip_target_update_lock_timeout_still_aborts_worker_and_releases_gate",
+        true,
+    )? {
+        return Ok(());
+    }
     dotenvy::dotenv().ok();
     dotenvy::from_filename("../.env").ok();
     std::env::var("SLACK_IMPORT_TEST_DATABASE_URL")?;
@@ -2567,6 +2639,12 @@ async fn private_zip_target_update_lock_timeout_still_aborts_worker_and_releases
 async fn private_zip_cleanup_errors_are_reported_and_remaining_cleanup_runs() -> anyhow::Result<()>
 {
     let _serial = SERIAL.lock().await;
+    if files::isolated(
+        "private_zip_cleanup_errors_are_reported_and_remaining_cleanup_runs",
+        true,
+    )? {
+        return Ok(());
+    }
     dotenvy::dotenv().ok();
     dotenvy::from_filename("../.env").ok();
     std::env::var("SLACK_IMPORT_TEST_DATABASE_URL")?;
@@ -2600,6 +2678,12 @@ async fn private_zip_cleanup_errors_are_reported_and_remaining_cleanup_runs() ->
 #[tokio::test]
 async fn private_zip_reports_real_job_delete_failure_and_recovers_rows() -> anyhow::Result<()> {
     let _serial = SERIAL.lock().await;
+    if files::isolated(
+        "private_zip_reports_real_job_delete_failure_and_recovers_rows",
+        true,
+    )? {
+        return Ok(());
+    }
     dotenvy::dotenv().ok();
     dotenvy::from_filename("../.env").ok();
     std::env::var("SLACK_IMPORT_TEST_DATABASE_URL")?;
@@ -2674,6 +2758,12 @@ async fn private_zip_reports_real_job_delete_failure_and_recovers_rows() -> anyh
 #[tokio::test]
 async fn private_zip_body_panics_and_empty_results_still_clean_up() -> anyhow::Result<()> {
     let _serial = SERIAL.lock().await;
+    if files::isolated(
+        "private_zip_body_panics_and_empty_results_still_clean_up",
+        true,
+    )? {
+        return Ok(());
+    }
     dotenvy::dotenv().ok();
     dotenvy::from_filename("../.env").ok();
     std::env::var("SLACK_IMPORT_TEST_DATABASE_URL")?;
@@ -2708,6 +2798,12 @@ async fn private_zip_body_panics_and_empty_results_still_clean_up() -> anyhow::R
 async fn private_zip_cleanup_errors_do_not_hide_other_cleanup_and_leave_no_fixtures()
 -> anyhow::Result<()> {
     let _serial = SERIAL.lock().await;
+    if files::isolated(
+        "private_zip_cleanup_errors_do_not_hide_other_cleanup_and_leave_no_fixtures",
+        true,
+    )? {
+        return Ok(());
+    }
     dotenvy::dotenv().ok();
     dotenvy::from_filename("../.env").ok();
     std::env::var("SLACK_IMPORT_TEST_DATABASE_URL")?;
@@ -3534,6 +3630,15 @@ async fn test_slack_import_rejects_invalid_archives_and_can_be_cancelled() -> an
     .await?;
     assert_eq!(status, StatusCode::OK);
     assert_eq!(cancelled["status"], "cancelled");
+    let (retry, _) = request(
+        &app,
+        "DELETE",
+        &format!("/api/admin/slack-imports/{id}"),
+        &admin,
+        None,
+    )
+    .await?;
+    assert_eq!(retry, StatusCode::OK);
 
     // channels.json がない ZIP はすぐ失敗にする
     let zip = build_zip(&[("users.json".into(), json!([]))]);
@@ -3645,7 +3750,16 @@ async fn test_slack_reimport_relinks_replies_and_serializes_targets() -> anyhow:
                  "files":[{"id":"FBIG","name":"huge.bin","size":999999999999i64,"url_private_download":"https://files.slack.com/files-pri/T1-FBIG/huge.bin"}]}
             ]),
         ),
-        ("general/2024-01-02.json".into(), json!([reply])),
+        (
+            "general/2024-01-02.json".into(),
+            json!([
+                reply,
+                {"ts":"1704160001","user":"U1","text":"new reply","thread_ts":"1704070001"},
+                {"ts":"1704160002","user":"U1","text":"wrong time","thread_ts":"1704070002"},
+                {"ts":"1704160003","user":"U1","text":"wrong source","thread_ts":"1704070003"},
+                {"ts":"1704160004","user":"U1","text":"known source","thread_ts":"1704070004"}
+            ]),
+        ),
     ]);
 
     // 同じ Slack チャンネルを別々の取り込み先へ入れるジョブを、どちらも開始してしまう
@@ -3744,6 +3858,25 @@ async fn test_slack_reimport_relinks_replies_and_serializes_targets() -> anyhow:
         "the reply is a root until its parent arrives"
     );
 
+    // 移行直後の旧親は由来の3列がすべて NULL。作成日時が違う行と由来が一部残る行は除外する。
+    let mid = |ts| backend::slack::message_id(&team, "C1", ts);
+    for (ts, created, source) in [
+        ("1704070001", "1704070001", ""),
+        ("1704070002", "1704070099", ""),
+        ("1704070003", "1704070003", "OTHER"),
+        ("1704070004", "1704070004", "C1"),
+    ] {
+        sql(&state, "INSERT INTO messages(id,channel_id,user_id,content,created_at,import_channel_id,import_team_id)
+            VALUES($1,$2,$3,'old parent',to_timestamp($4::numeric) AT TIME ZONE 'UTC',NULLIF($5,''),CASE WHEN $5='C1' THEN $6 END) RETURNING '{}'::text",
+            &[&mid(ts),&general,&admin,created,source,&team]).await?;
+    }
+    // 親の replies にも載っていない旧返信を thread_ts だけでつなぐ。
+    sql(
+        &state,
+        "UPDATE messages SET import_version=NULL,import_team_id=NULL,import_channel_id=NULL WHERE id=$1 RETURNING '{}'::text",
+        &[&reply_id],
+    )
+    .await?;
     // 親を含む ZIP を取り込み直すと、返信がスレッドに戻る
     let again = upload(&state, &app, &admin, &both).await?;
     let (status, body) = start(
@@ -3772,6 +3905,21 @@ async fn test_slack_reimport_relinks_replies_and_serializes_targets() -> anyhow:
         parent_of(rows),
         json!(backend::slack::message_id(&team, "C1", "1704070000.000100"))
     );
+
+    for (ts, expected) in [
+        ("1704160001", json!(mid("1704070001"))),
+        ("1704160002", Value::Null),
+        ("1704160003", Value::Null),
+        ("1704160004", json!(mid("1704070004"))),
+    ] {
+        let rows = sql(
+            &state,
+            "SELECT json_build_object('parent_id',parent_id)::text FROM messages WHERE id=$1",
+            &[&mid(ts)],
+        )
+        .await?;
+        assert_eq!(parent_of(rows), expected, "{ts}");
+    }
 
     // attachments だけの bot 投稿も取り込まれ、部品と本文が保存される (リンクの展開は除く)
     let card = sql(
@@ -4045,6 +4193,17 @@ async fn test_slack_import_guards_private_channels_and_restores_threads() -> any
     let mention = rows[0]["content"].as_str().unwrap();
     assert!(mention.starts_with("hi @slack-carol"), "{mention}");
 
+    // 旧親と旧返信は版も由来も持たない。親の replies だけで照合し、本文は上書きしない。
+    sql(&state,"INSERT INTO messages(id,channel_id,user_id,content,created_at)
+         SELECT $1,channel_id,user_id,'legacy',to_timestamp($2::numeric) AT TIME ZONE 'UTC' FROM messages
+         WHERE id=$3 RETURNING '{}'::text",&[&message(parent_ts),parent_ts,&message(reply_ts)]).await?;
+    sql(
+        &state,
+        "UPDATE messages SET import_version=NULL,import_team_id=NULL,import_channel_id=NULL
+         WHERE id=$1 RETURNING '{}'::text",
+        &[&message(reply_ts)],
+    )
+    .await?;
     // 親だけの ZIP を後から取り込んでも、replies に挙がっている返信がスレッドに戻る
     let parent_only = build_zip(&[
         ("users.json".into(), users),
@@ -4083,6 +4242,9 @@ async fn test_slack_import_guards_private_channels_and_restores_threads() -> any
     )
     .await?;
     assert_eq!(rows[0]["parent_id"], json!(message(parent_ts)));
+
+    let stored = sql(&state,"SELECT json_build_object('content',content,'version',import_version)::text FROM messages WHERE id=$1",&[&message(parent_ts)]).await?;
+    assert_eq!(stored[0], json!({"content":"legacy","version":null}));
 
     // 公開で取り込んだ後に Slack 側で非公開になったチャンネルは、create で指定しても公開先へ入れない
     let users = json!([{"id":"U1","team_id":team,"name":"alice"}]);
@@ -4135,12 +4297,14 @@ async fn test_slack_import_guards_private_channels_and_restores_threads() -> any
         &export,
         json!([
             {"slack_channel_id":"C1","action":"skip"},
-            {"slack_channel_id":"G1","action":"create","name":format!("secret-{suffix}"),"is_private":true}
+            {"slack_channel_id":"G1","action":"create","name":format!("secret-{suffix}")}
         ]),
     )
     .await?;
     assert_eq!(status, StatusCode::OK, "{body}");
     let run = body["id"].as_str().unwrap().to_string();
+    let approval = sql(&state,"SELECT json_build_object('private',is_private)::text FROM slack_import_approvals WHERE job_id=$1", &[&run]).await?;
+    assert_eq!(approval, [json!({"private":true})]);
     sql(
         &state,
         "UPDATE channels SET is_private=false WHERE id=$1 RETURNING json_build_object('id',id)::text",
@@ -4303,11 +4467,13 @@ async fn test_slack_import_guards_private_channels_and_restores_threads() -> any
 
 /// アップロード中に取り消したエクスポートは、取り消した後で PUT が終わっても、掃除で ZIP を消す
 #[tokio::test]
+#[ignore = "requires an explicitly configured disposable SLACK_IMPORT_TEST_DATABASE_URL"]
 async fn test_slack_import_removes_zip_uploaded_after_cancel() -> anyhow::Result<()> {
     let _serial = SERIAL.lock().await;
     dotenvy::dotenv().ok();
     dotenvy::from_filename("../.env").ok();
     let mut config = Config::from_env();
+    config.database_url = std::env::var("SLACK_IMPORT_TEST_DATABASE_URL")?;
     config.dev_auth_enabled = true;
     let db = init_db(&config.database_url).await?;
     let state = AppState::new(db.clone(), config.clone());
@@ -4340,6 +4506,27 @@ async fn test_slack_import_removes_zip_uploaded_after_cancel() -> anyhow::Result
     assert_eq!(status, StatusCode::OK, "{created}");
     let id = created["import"]["id"].as_str().unwrap().to_string();
     let key = format!("slack-imports/{id}/export.zip");
+    sql(
+        &state,
+        "UPDATE slack_import_jobs SET storage_scope=NULL WHERE id=$1 RETURNING '{}'::text",
+        &[&id],
+    )
+    .await?;
+    let (status, cancelled) = request(
+        &app,
+        "DELETE",
+        &format!("/api/admin/slack-imports/{id}"),
+        &admin,
+        None,
+    )
+    .await?;
+    assert_eq!(status, StatusCode::CONFLICT, "{cancelled}");
+    sql(
+        &state,
+        "UPDATE slack_import_jobs SET storage_scope=$2 WHERE id=$1 RETURNING '{}'::text",
+        &[&id, &backend::slack::local::storage_scope(&state.config.s3)],
+    )
+    .await?;
     let (status, cancelled) = request(
         &app,
         "DELETE",
@@ -4349,6 +4536,27 @@ async fn test_slack_import_removes_zip_uploaded_after_cancel() -> anyhow::Result
     )
     .await?;
     assert_eq!(status, StatusCode::OK, "{cancelled}");
+    assert_eq!(
+        sql(
+            &state,
+            "SELECT '{}'::text FROM slack_import_jobs WHERE id=$1 AND storage_scope IS NOT NULL",
+            &[&id]
+        )
+        .await?
+        .len(),
+        1
+    );
+    sql(&state,"UPDATE slack_import_jobs SET error='ZIP deletion pending' WHERE id=$1 RETURNING '{}'::text",&[&id]).await?;
+    let (status, retried) = request(
+        &app,
+        "DELETE",
+        &format!("/api/admin/slack-imports/{id}"),
+        &admin,
+        None,
+    )
+    .await?;
+    assert_eq!(status, StatusCode::OK);
+    assert!(retried["error"].is_null());
     // 取り消した後で、ブラウザからの PUT が終わった
     let put = reqwest::Client::new()
         .put(created["upload_url"].as_str().unwrap())
@@ -5013,7 +5221,7 @@ async fn test_slack_import_does_not_commit_archive_owners_after_losing_the_lease
     // 待っている間に、ほかのワーカーがジョブを取り直した (リースが変わった) ことにする
     sql(
         &state,
-        "UPDATE slack_import_jobs SET lease_token=gen_random_uuid()::text WHERE id=$1 \
+        "UPDATE slack_import_jobs SET lease_token='zip-v2:'||storage_scope||':'||gen_random_uuid()::text WHERE id=$1 \
          RETURNING json_build_object('ok',true)::text",
         &[&job],
     )
@@ -6254,18 +6462,19 @@ async fn test_slack_import_releases_the_job_on_shutdown() -> anyhow::Result<()> 
     drop(stop_tx);
 
     // ワーカーが取って (attempts が増え、リースを持つ)、処理中に落ちる直前の状態を作る
-    sql(
+    let claimed=sql(
         &state,
-        "UPDATE slack_import_jobs SET attempts=3,lease_token='tok',lease_until=now()+interval '2 minutes' \
-         WHERE id=$1 RETURNING json_build_object('ok',true)::text",
+        "UPDATE slack_import_jobs SET attempts=3,lease_token='zip-v2:'||storage_scope||':tok',lease_until=now()+interval '2 minutes' \
+         WHERE id=$1 RETURNING json_build_object('token',lease_token)::text",
         &[&id],
     )
     .await?;
+    let token = claimed[0]["token"].as_str().unwrap();
     // 別のトークン (リースを奪われた) では、何もしない
     assert!(!backend::slack::worker::release_job(&state, &id, "other").await?);
     assert_eq!(job(&state).await["attempts"], 3);
 
-    assert!(backend::slack::worker::release_job(&state, &id, "tok").await?);
+    assert!(backend::slack::worker::release_job(&state, &id, token).await?);
     let released = job(&state).await;
     assert_eq!(
         released["attempts"], 2,
@@ -6275,7 +6484,7 @@ async fn test_slack_import_releases_the_job_on_shutdown() -> anyhow::Result<()> 
     assert!(released["token"].is_null(), "{released}");
     assert_eq!(released["waiting"], true, "not taken again right away");
     // 2 回目の手放しは、トークンが消えているので何もしない (attempts を二重に戻さない)
-    assert!(!backend::slack::worker::release_job(&state, &id, "tok").await?);
+    assert!(!backend::slack::worker::release_job(&state, &id, token).await?);
     assert_eq!(job(&state).await["attempts"], 2);
 
     // 待ち時間が過ぎれば、別のワーカーが取って完了する
@@ -6704,5 +6913,1056 @@ async fn test_import_job_of_a_non_admin_fails_instead_of_running() -> anyhow::Re
     // ユーザー向けの取り込み API は、もうない
     let (status, _) = request(&app, "GET", "/api/slack/imports", &alice, None).await?;
     assert_eq!(status, StatusCode::NOT_FOUND);
+    Ok(())
+}
+
+#[tokio::test]
+#[ignore = "requires an explicitly configured disposable SLACK_IMPORT_TEST_DATABASE_URL"]
+async fn cleanup_retries_only_the_exports_own_zip() -> anyhow::Result<()> {
+    let _serial = SERIAL.lock().await;
+    if files::isolated("cleanup_retries_only_the_exports_own_zip", true)? {
+        return Ok(());
+    }
+    let storage = MockServer::start().await;
+    let mut config = Config::from_env();
+    config.database_url = std::env::var("SLACK_IMPORT_TEST_DATABASE_URL")?;
+    config.s3.endpoint = storage.uri();
+    config.s3.force_path_style = true;
+    let state = AppState::new(init_db(&config.database_url).await?, config.clone());
+    let mut worker = state.clone();
+    if let Ok(url) = std::env::var("SLACK_WORKER_TEST_DATABASE_URL") {
+        worker.db = init_db(&url).await?;
+        citadel_core::import::use_restricted_role();
+    }
+    let uuid = || uuid::Uuid::new_v4().to_string();
+    let owner = uuid();
+    let export = uuid();
+    let key = format!("slack-imports/{export}/export.zip");
+    let other = format!("slack-imports/{}/export.zip", uuid());
+    sql(
+        &state,
+        "INSERT INTO users(id,user_name,display_name) VALUES($1,$1,'export') RETURNING '{}'::text",
+        &[&owner],
+    )
+    .await?;
+    for (id, target) in [
+        (export.clone(), key.as_str()),
+        (uuid(), other.as_str()),
+        (uuid(), "attachments/c/ordinary"),
+    ] {
+        sql(&state,"INSERT INTO slack_import_jobs(id,created_by,file_name,file_size,status,storage_key,updated_at)
+                VALUES($1,$2,'test.zip',1,'cancelled',$3,now()-interval '30 days') RETURNING '{}'::text",&[&id,&owner,target]).await?;
+    }
+    // 同じ正規キーでも、別の保存先を消したり保留を解除したりしない。
+    let foreign = uuid();
+    sql(&state,"INSERT INTO slack_import_jobs(id,created_by,file_name,file_size,status,storage_key,storage_scope,error,updated_at)
+        VALUES($1,$2,'test.zip',1,'cancelled','slack-imports/'||$1||'/export.zip','other','ZIP deletion pending',now()-interval '30 days') RETURNING '{}'::text",&[&foreign,&owner]).await?;
+    let object = format!("/{}/{key}", config.s3.bucket);
+    Mock::given(method("DELETE"))
+        .and(path(&object))
+        .respond_with(ResponseTemplate::new(403))
+        .up_to_n_times(1)
+        .expect(1)
+        .mount(&storage)
+        .await;
+    Mock::given(method("DELETE"))
+        .and(path(&object))
+        .respond_with(ResponseTemplate::new(204))
+        .expect(2)
+        .mount(&storage)
+        .await;
+    // ソケット障害後はすぐに再試行する。初回の失敗は次回へ残し、成功後も遅着 PUT を回収する。
+    sql(&state,"UPDATE slack_import_jobs SET error='ZIP deletion pending',storage_scope=$2,updated_at=now() WHERE id=$1 RETURNING '{}'::text",&[&export,&backend::slack::local::storage_scope(&config.s3)]).await?;
+    for pending in [true, false] {
+        backend::slack::worker::cleanup(&worker).await?;
+        let row=sql(&state,"UPDATE slack_import_jobs SET available_at=now() WHERE id=$1 RETURNING json_build_object('pending',error IS NOT NULL,'key',storage_key)::text",&[&export]).await?;
+        assert_eq!(row[0], json!({"pending":pending,"key":key}));
+    }
+    sql(&state,"UPDATE slack_import_jobs SET error='ZIP deletion pending',available_at=now()+interval '1 day',updated_at=now()-interval '30 days' WHERE id=$1 RETURNING '{}'::text",&[&export]).await?;
+    for expected in ["", ""] {
+        backend::slack::worker::cleanup(&worker).await?;
+        let rows = sql(
+            &state,
+            "SELECT json_build_object('key',storage_key)::text FROM slack_import_jobs WHERE id=$1 AND error IS NULL",
+            &[&export],
+        )
+        .await?;
+        assert_eq!(rows[0]["key"], expected);
+    }
+    let requests = storage.received_requests().await.unwrap();
+    assert!(
+        !requests
+            .iter()
+            .any(|r| r.url.path().ends_with(&other) || r.url.path().contains("/attachments/"))
+    );
+    assert!(!requests.iter().any(|r| r.url.path().contains(&foreign)));
+    assert_eq!(sql(&state,"SELECT '{}'::text FROM slack_import_jobs WHERE id=$1 AND storage_key<>'' AND error='ZIP deletion pending'",&[&foreign]).await?.len(),1);
+    storage.verify().await;
+    Ok(())
+}
+
+#[tokio::test]
+async fn zip_edit_preserves_author_file_line_after_fetch() -> anyhow::Result<()> {
+    let _serial = SERIAL.lock().await;
+    if files::isolated("zip_edit_preserves_author_file_line_after_fetch", false)? {
+        return Ok(());
+    }
+    let files = MockServer::start().await;
+    Mock::given(method("GET"))
+        .and(path("/files/report.pdf"))
+        .respond_with(
+            ResponseTemplate::new(200)
+                .insert_header("content-type", "text/plain")
+                .set_body_bytes(vec![b'x'; 64]),
+        )
+        .expect(15)
+        .mount(&files)
+        .await;
+    Mock::given(method("GET"))
+        .and(path("/files/old"))
+        .respond_with(ResponseTemplate::new(200))
+        .expect(0)
+        .mount(&files)
+        .await;
+    let mut config = Config::from_env();
+    config.dev_auth_enabled = true;
+    config.slack.import_bot_token = None;
+    config.slack.files_base_url = format!("{}/files/", files.uri());
+    let db = init_db(&config.database_url).await?;
+    let api = AppState::new(db.clone(), config.clone());
+    ensure_bucket_exists(&api.s3_client, &config.s3.bucket).await;
+    let app = create_router(api.clone());
+    let admin = create_user(&app, "zip_edit_files").await?;
+    sql(
+        &api,
+        "INSERT INTO user_role(user_id,role_id) VALUES($1,'role_admin') RETURNING '{}'::text",
+        &[&admin],
+    )
+    .await?;
+    let worker_db = if let Ok(url) = std::env::var("SLACK_WORKER_TEST_DATABASE_URL") {
+        citadel_core::import::use_restricted_role();
+        init_db(&url).await?
+    } else {
+        db
+    };
+    let suffix = uuid::Uuid::new_v4().simple().to_string();
+    let team = format!("T{suffix}");
+    let name = format!("edited-{suffix}");
+    let body = "report.pdf\n説明";
+    // 1件目は取得前に新版・同版・旧版、2件目はトークン設定時に初めて新版を渡す。
+    // 3件目は初回後に Zoo で編集し、遅着・同じミリ秒の新版・逆順を検証する。
+    let edited_id = backend::slack::message_id(&team, "C1", "1704070000.000003");
+    let same_ms_id = backend::slack::message_id(&team, "C1", "1704070000.000004");
+    // 4件目は Slack の .000601 と Zoo の .000900 がともに .001 と表示される。
+    let fetch_and_replay = (
+        3,
+        body,
+        true,
+        false,
+        "1704070002.000701",
+        "1704070002.000702",
+        901,
+        "902",
+    );
+    for (version, text, fetch, marked, edit, expected, sub, same_ms_expected) in [
+        (1, "", false, true, "1704070001.000000", "Zoo", 601, "Zoo"),
+        (
+            3,
+            body,
+            false,
+            false,
+            "1704070001.999999",
+            "Zoo",
+            702,
+            "Zoo",
+        ),
+        (
+            3,
+            "",
+            false,
+            false,
+            "1704070002.000701",
+            "1704070002.000701",
+            901,
+            "901",
+        ),
+        (
+            2,
+            "",
+            false,
+            false,
+            "1704070002.000702",
+            "1704070002.000702",
+            902,
+            "902",
+        ),
+        fetch_and_replay,
+        // 取得後の同じ ZIP では再ダウンロードしない。
+        fetch_and_replay,
+    ] {
+        if fetch {
+            config.slack.import_bot_token = Some("xoxb-test".into());
+        }
+        let worker = AppState::new(worker_db.clone(), config.clone());
+        let msg = |n, ver, content: &str| {
+            json!({"ts":format!("1704070000.00000{n}"),"user":"U1","text":content,
+            "edited":{"ts":format!("170407000{ver}.000001"),"user":"U1"},
+            "files":[{"id":format!("F{n}"),"name":"report.pdf","mimetype":"text/plain","url_private_download":format!("{}/files/report.pdf",files.uri())}]})
+        };
+        // トークンがない間に同版・旧版の ZIP が届く。Z2 は逆順、Z3 は旧処理で拒否済み。
+        let pending = |n, valid: bool| {
+            json!({"ts":format!("1704070000.00001{n}"),"user":"U1","text":"report.pdf",
+                "edited":{"ts":if version==1 || (!text.is_empty() && !fetch) {"1704070004.000001"} else {"1704070002.000001"}},
+                "files":[{"id":format!("Z{n}"),"name":if valid {"report.pdf"} else {"wrong.exe"},
+                    "size":if valid {64i64} else {999999999999i64},
+                    "mimetype":if valid {"text/plain"} else {"text/html"},
+                    "url_private_download":if valid {format!("{}/files/report.pdf",files.uri())} else {"https://example.invalid/denied".to_owned()}}]})
+        };
+        // URL は初回だけ。新版で改名、本人の同名本文、取得できない別の添付を含める。
+        let late_url = |n: i32| {
+            let mut f = json!({"id":format!("L{n}"),"name":"report.pdf","mimetype":"text/plain"});
+            if version != 1 {
+                f["url_private_download"] = json!(format!("{}/files/report.pdf", files.uri()));
+            }
+            json!({"ts":format!("1704070000.00003{n}"),"user":"U1","text":if n==1 {""}else{"report.pdf"},"files":[f]})
+        };
+        let missing_url = |n: i32| {
+            let mut file = json!({"id":format!("M{n}"),"name":if n==2 && version==3 {"renamed.pdf"} else {"report.pdf"},"mimetype":"text/plain"});
+            if version == 1 {
+                file["url_private_download"] = json!(format!("{}/files/report.pdf", files.uri()));
+            }
+            let mut attachments = vec![file];
+            if n == 4 {
+                attachments.push(json!({"id":"external","name":"other.txt"}));
+            }
+            json!({"ts":format!("1704070000.00002{n}"),"user":"U1","text":if n==3 && version!=1 {"report.pdf"} else {""},
+                "edited":{"ts":format!("170407000{version}.000001")},"files":attachments})
+        };
+        let zip = build_zip(&[
+            (
+                "users.json".into(),
+                json!([{"id":"U1","team_id":team,"name":"alice"}]),
+            ),
+            (
+                "channels.json".into(),
+                json!([{"id":"C1","name":name,"members":["U1"]}]),
+            ),
+            (
+                format!("{name}/2024-01-01.json"),
+                json!([
+                    {"ts":"1704070000.000001","user":"U1","text":text,
+                     "edited":{"ts":format!("170407000{version}.000001"),"user":"U1"},
+                     "files":[{"id":"F1","name":"report.pdf"}]},
+                    {"ts":"1704070000.000001","user":"U1","text":"ignored",
+                     "edited":{"ts":format!("170407000{version}.000001"),"user":"U1"},
+                     "files":[{"id":"F1","url_private_download":"https://example.invalid/denied"}]},
+                    late_url(1),late_url(2),
+                    missing_url(1), missing_url(2), missing_url(3), missing_url(4),
+                    pending(1, version == 1),
+                    pending(2, version != 1),
+                    pending(3, fetch),
+                    pending(4, false),
+                    pending(5, true),
+                    if version==1 || fetch {pending(6,true)} else if version==2 {pending(6,false)} else {
+                        json!({"ts":"1704070000.000016","user":"U1","text":"report.pdf","edited":{"ts":"1704070004.000001"},"files":[{"id":"Z6"}]})
+                    },
+                    {"ts":"1704070000.000017","user":"U1","text":"report.pdf","files":[{"id":"Z7","size":999999999999i64,"mimetype":"application/x-executable","name":"report.pdf"}]},
+                    {"ts":"1704070000.000017","user":"U1","text":"report.pdf","files":[{"id":"Z7","url_private_download":format!("{}/files/report.pdf",files.uri())}]},
+                    msg(1, version, "ignored"),
+                    msg(1, version, "replay"),
+                    if fetch {
+                        msg(2, 3, body)
+                    } else {
+                        msg(2, 1, "")
+                    },
+                    {"ts":"1704070000.000009","user":"U1","text":"orphan"},
+                    {"ts":"1704070000.000010","user":"U1","text":"parent",
+                     "replies":[{"ts":"1704070000.000009","user":"U1"}],
+                     "attachments":[{"is_share":true,"channel_id":"C1","ts":"1704070000.000001"}]},
+                    // 添付なしの新版を先に保存。旧版で初めて届く添付と本人の本文は同名。
+                    if version == 1 {
+                        json!({"ts":"1704070000.000007","user":"U1","text":"report.pdf","edited":{"ts":"1704070004.000001"}})
+                    } else {
+                        msg(7, 2, "")
+                    },
+                    {"ts":"1704070000.000006","user":"U1","text":"new","edited":{"ts":"1704070001.000001"}},
+                    {"ts":"1704070000.000006","user":"U1","text":"old","attachments":[
+                        {"is_share":true,"channel_id":"C1","ts":"1704070000.000001"}
+                    ]},
+                    {"ts":"1704070000.000005","user":"U1","text":"first"},
+                    {"ts":"1704070000.000005","user":"U1","text":"ignored","attachments":[
+                        {"text":"ignored card"},
+                        {"is_share":true,"channel_id":"C1","ts":"1704070000.000002"},
+                        {"is_share":true,"channel_id":"C1","ts":"1704070000.000001"},
+                        {"is_share":true,"channel_id":"C1","ts":"1704070000.000002"},
+                        {"is_share":true,"team_id":"OTHER","channel_id":"C1","ts":"1704070000.000003"}
+                    ]},
+                    {"ts":"1704070000.000003","user":"U1","text":edit,"edited":{"ts":edit,"user":"U1"}},
+                    {"ts":"1704070000.000004","user":"U1","text":sub.to_string(),"edited":{"ts":format!("1704070002.000{sub}"),"user":"U1"}}
+                ]),
+            ),
+        ]);
+        let export = upload(&worker, &app, &admin, &zip).await?;
+        let mapping = match export["analysis"]["channels"][0]["existing_channel"]["id"].as_str() {
+            Some(id) => json!({"slack_channel_id":"C1","action":"existing","channel_id":id}),
+            None => json!({"slack_channel_id":"C1","action":"create","name":name}),
+        };
+        let (status, run) = start(
+            &app,
+            &admin,
+            export["id"].as_str().unwrap(),
+            json!([mapping]),
+        )
+        .await?;
+        assert_eq!(status, StatusCode::OK, "{run}");
+        drive(
+            &worker,
+            &app,
+            &admin,
+            run["id"].as_str().unwrap(),
+            "completed",
+        )
+        .await?;
+        let parent = backend::slack::message_id(&team, "C1", "1704070000.000010");
+        let child = backend::slack::message_id(&team, "C1", "1704070000.000009");
+        if version == 1 {
+            // 旧対応が同じ Zoo チャンネルの別会話を指す状態にしてから再送する。
+            let before = sql(
+                &api,
+                "SELECT json_build_object('parent',parent_id)::text FROM messages WHERE id=$1",
+                &[&child],
+            )
+            .await?;
+            assert_eq!(before[0]["parent"], parent);
+            sql(
+                &api,
+                "INSERT INTO slack_channels(team_id,slack_channel_id,channel_id)
+                SELECT $1,'OTHER',channel_id FROM messages WHERE id=$2 RETURNING '{}'::text",
+                &[&team, &parent],
+            )
+            .await?;
+            sql(&api,"UPDATE messages SET import_channel_id='OTHER',forwarded_message_ids=NULL WHERE id=$1 RETURNING '{}'::text",&[&parent]).await?;
+            sql(
+                &api,
+                "UPDATE messages SET parent_id=NULL WHERE id=$1 RETURNING '{}'::text",
+                &[&child],
+            )
+            .await?;
+            sql(
+                &api,
+                "INSERT INTO slack_message_map(team_id,slack_channel_id,ts,message_id,origin)
+                VALUES($1,'C1','1704070000.000010',$2,'slack') RETURNING '{}'::text",
+                &[&team, &parent],
+            )
+            .await?;
+            sql(&api,"UPDATE messages SET content='Zoo',updated_at=to_timestamp(1704070002) AT TIME ZONE 'UTC',revision=revision+1 WHERE id=$1 RETURNING '{}'::text",&[&edited_id]).await?;
+            sql(&api,"UPDATE messages SET content='Zoo',updated_at=t,import_local_edited_at=t,revision=revision+1 FROM (SELECT to_timestamp(1704070002.000900) AT TIME ZONE 'UTC' AS t) clock WHERE id=$1 RETURNING '{}'::text",&[&same_ms_id]).await?;
+        }
+        let guarded = sql(
+            &api,
+            "SELECT json_build_object('parent',c.parent_id,'ids',p.forwarded_message_ids)::text
+            FROM messages c, messages p WHERE c.id=$1 AND p.id=$2",
+            &[&child, &parent],
+        )
+        .await?;
+        assert_eq!(guarded[0], json!({"parent":null,"ids":null}));
+        let forwarded=sql(&api,"SELECT json_build_object('text',content,'ids',forwarded_message_ids)::text FROM messages WHERE id=$1",&[&backend::slack::message_id(&team,"C1","1704070000.000005")]).await?;
+        let newer=sql(&api,"SELECT json_build_object('text',content,'ids',forwarded_message_ids)::text FROM messages WHERE id=$1",&[&backend::slack::message_id(&team,"C1","1704070000.000006")]).await?;
+        assert_eq!(newer[0]["text"], "new");
+        assert!(newer[0]["ids"].is_null() || newer[0]["ids"] == json!([]));
+        assert_eq!(forwarded[0]["text"], "first");
+        assert_eq!(
+            forwarded[0]["ids"],
+            json!([
+                backend::slack::message_id(&team, "C1", "1704070000.000002"),
+                backend::slack::message_id(&team, "C1", "1704070000.000001")
+            ])
+        );
+        let same_ms=sql(&api,"SELECT json_build_object('text',content,'local',import_local_edited_at IS NOT NULL)::text FROM messages WHERE id=$1",&[&same_ms_id]).await?;
+        assert_eq!(same_ms[0]["text"], same_ms_expected);
+        assert_eq!(same_ms[0]["local"], same_ms_expected == "Zoo");
+        let saved = sql(
+            &api,
+            "SELECT json_build_object('text',content)::text FROM messages WHERE id=$1",
+            &[&edited_id],
+        )
+        .await?;
+        assert_eq!(saved[0]["text"], expected);
+        if fetch {
+            for _ in 0..4 {
+                if !backend::slack::worker::orphan_files_once(&worker, &team).await? {
+                    break;
+                }
+            }
+        }
+        let missing=sql(&api,"SELECT json_build_object('body',m.content,'name',f.name,'url',f.url_private_download,
+            'marked',f.in_content,'status',f.status)::text FROM slack_files f JOIN messages m ON m.id=f.message_id
+            WHERE f.team_id=$1 AND f.slack_file_id LIKE 'M%' ORDER BY f.slack_file_id",&[&team]).await?;
+        let late=sql(&api,"SELECT json_build_object('body',m.content,'mark',f.in_content,'status',f.status)::text
+        FROM slack_files f JOIN messages m ON m.id=f.message_id WHERE f.team_id=$1 AND f.slack_file_id IN ('L1','L2') ORDER BY slack_file_id",&[&team]).await?;
+        assert_eq!(late.len(), if version == 1 { 1 } else { 2 });
+        assert_eq!(late[0]["mark"], !fetch);
+        assert_eq!(late[0]["body"], if fetch { "" } else { "report.pdf" });
+        if version != 1 {
+            assert_eq!(late[1]["body"], "report.pdf");
+            assert_eq!(late[1]["mark"], false);
+            for row in late {
+                assert_eq!(row["status"], if fetch { "done" } else { "pending" });
+            }
+        }
+        assert_eq!(missing.len(), 4);
+        for (i, row) in missing.iter().enumerate() {
+            let name = if i == 1 && version != 1 {
+                "renamed.pdf"
+            } else {
+                "report.pdf"
+            };
+            let authored = i == 2 && version != 1;
+            let content = match (i, fetch) {
+                (3, true) => "other.txt",
+                (3, false) => "report.pdf\nother.txt",
+                (_, true) if !authored => "",
+                _ => name,
+            };
+            assert_eq!(row["body"], content, "{row}");
+            assert_eq!(row["name"], name);
+            assert_eq!(row["url"], format!("{}/files/report.pdf", files.uri()));
+            assert_eq!(row["status"], if fetch { "done" } else { "pending" });
+            if !fetch {
+                assert_eq!(row["marked"], !authored, "{row}");
+            }
+        }
+        let pending_rows = sql(
+            &api,
+            "SELECT json_build_object('src',f.slack_channel_id,'url',f.url_private_download,'name',f.name,'mime',f.mimetype,
+             'size',f.size,'body',m.content,'status',f.status,'marked',f.in_content,
+             'attached',EXISTS(SELECT FROM attachments a WHERE a.message_id=m.id))::text
+             FROM slack_files f JOIN messages m ON m.id=f.message_id
+             WHERE f.team_id=$1 AND f.slack_file_id LIKE 'Z%' ORDER BY f.slack_file_id",
+            &[&team],
+        )
+        .await?;
+        assert_eq!(pending_rows.len(), 7);
+        for row in &pending_rows[4..6] {
+            if row["src"].is_null() {
+                assert!(!fetch && version != 1);
+                assert_eq!(row["name"], "old.txt");
+                assert_eq!(row["url"], format!("{}/files/old", files.uri()));
+            } else {
+                assert_eq!(row["src"], "C1");
+                assert_eq!(row["url"], format!("{}/files/report.pdf", files.uri()));
+                assert_eq!(row["name"], "report.pdf");
+                assert_eq!(row["size"], 64);
+                assert_eq!(row["mime"], "text/plain");
+                assert_eq!(row["attached"], fetch);
+                assert_eq!(row["body"], "report.pdf");
+            }
+        }
+        assert_eq!(pending_rows[4]["src"], "C1");
+        assert_eq!(pending_rows[5]["src"].is_null(), version != 1 && !fetch);
+        assert_eq!(pending_rows[6]["attached"], fetch);
+        if version == 1 {
+            sql(&api,"UPDATE slack_files SET slack_channel_id=NULL,name='old.txt',size=32,mimetype='image/png',url_private_download=$2,in_content=true
+                WHERE team_id=$1 AND slack_file_id IN ('Z5','Z6') RETURNING '{}'::text",&[&team,&format!("{}/files/old",files.uri())]).await?;
+            // 完了ジョブの旧行 Z6 を行単位のワーカーが先に処理する。Z5 は待機のまま。
+            sql(
+                &api,
+                "UPDATE slack_files SET created_at=now()-interval '1 day'
+                WHERE team_id=$1 AND slack_file_id='Z6' RETURNING '{}'::text",
+                &[&team],
+            )
+            .await?;
+            let mut enabled = config.clone();
+            enabled.slack.import_bot_token = Some("xoxb-test".into());
+            let early = AppState::new(worker_db.clone(), enabled);
+            assert!(backend::slack::worker::orphan_files_once(&early, &team).await?);
+            let skipped = sql(
+                &api,
+                "SELECT json_build_object('status',f.status,'error',f.error,'job',j.status)::text
+                FROM slack_files f JOIN slack_import_jobs j ON j.id=f.job_id
+                WHERE f.team_id=$1 AND f.slack_file_id='Z6'",
+                &[&team],
+            )
+            .await?;
+            assert_eq!(
+                skipped,
+                [json!({"status":"skipped","error":"Unverified message","job":"completed"})]
+            );
+        }
+        for (row, valid) in pending_rows.iter().zip([true, version != 1, fetch, false]) {
+            assert_eq!(row["attached"], valid && fetch, "{row}");
+            if valid {
+                assert_eq!(row["url"], format!("{}/files/report.pdf", files.uri()));
+                assert_eq!(row["size"], 64);
+                assert_eq!(row["name"], "report.pdf");
+                assert_eq!(row["mime"], "text/plain");
+                assert_eq!(row["body"], "report.pdf");
+                assert_eq!(row["marked"], false);
+            } else if fetch {
+                assert_eq!(row["status"], "skipped");
+            }
+        }
+        if version == 1 {
+            sql(
+                &api,
+                "UPDATE slack_files SET status='skipped',error='Unsupported file URL'
+                WHERE team_id=$1 AND slack_file_id='Z3' RETURNING '{}'::text",
+                &[&team],
+            )
+            .await?;
+        }
+        let rows=sql(&api,"SELECT json_build_object('marked',f.in_content,'body',m.content,'attached',EXISTS(SELECT FROM attachments a WHERE a.message_id=m.id))::text FROM slack_files f JOIN messages m ON m.id=f.message_id WHERE f.team_id=$1 AND f.slack_file_id LIKE 'F%' ORDER BY f.slack_file_id",&[&team]).await?;
+        assert_eq!(rows.len(), if version == 1 { 2 } else { 3 });
+        if version != 1 {
+            assert_eq!(rows[2]["marked"], false);
+            assert_eq!(rows[2]["body"], "report.pdf");
+            assert_eq!(rows[2]["attached"], fetch);
+        }
+        for (row, expected) in rows.iter().zip([marked, !fetch]) {
+            assert_eq!(row["marked"], expected, "{rows:?}");
+            assert_eq!(row["body"], if expected { "report.pdf" } else { body });
+            assert_eq!(row["attached"], fetch);
+        }
+    }
+    // 取得後にトークンを外す。空本文・未取得との混在・本人の同名本文を新版と再送で確認する。
+    config.slack.import_bot_token = None;
+    let worker = AppState::new(worker_db, config);
+    for (version, latest) in [(5, 5), (6, 6), (6, 6), (5, 6), (7, 6), (8, 8), (9, 9)] {
+        let file = |id: &str, name: &str| {
+            json!({"id":id,"name":name,"mimetype":"text/plain",
+            "url_private_download":format!("{}/files/report.pdf",files.uri())})
+        };
+        let edit = |n, text: &str, files: Vec<Value>| {
+            json!({"ts":format!("1704070000.{n:06}"),
+            "user":"U1","text":text,"edited":{"ts":format!("170407000{version}.000001")},"files":files})
+        };
+        let mut mixed = vec![file("F2", "report.pdf"), file("WAIT", "waiting.pdf")];
+        if version == 6 {
+            mixed.reverse();
+        }
+        let zip = build_zip(&[
+            (
+                "users.json".into(),
+                json!([{"id":"U1","team_id":team,"name":"alice"}]),
+            ),
+            (
+                "channels.json".into(),
+                json!([{"id":"C1","name":name,"members":["U1"]}]),
+            ),
+            (
+                format!("{name}/2024-01-01.json"),
+                json!([
+                    edit(
+                        1,
+                        if matches!(version, 5 | 8) {
+                            "説明"
+                        } else {
+                            ""
+                        },
+                        vec![if version == 7 {
+                            json!({"id":"F1","mode":"tombstone"})
+                        } else if version >= 8 {
+                            json!({"id":"F1","name":"report.pdf"})
+                        } else {
+                            json!({"id":"F1"})
+                        }]
+                    ),
+                    edit(81, "", vec![json!({"id":"F1"})]),
+                    edit(91, "", vec![json!({"id":"WAIT"})]),
+                    edit(2, "", mixed),
+                    edit(
+                        7,
+                        if version == 5 { "report.pdf" } else { "" },
+                        if version == 7 {
+                            vec![json!({"id":"F7","mode":"hidden_by_limit"})]
+                        } else {
+                            vec![json!({"id":"unknown"}), json!({"id":"F7"})]
+                        }
+                    ),
+                    edit(92, "", vec![json!({"id":"F1","mode":"external"})])
+                ]),
+            ),
+        ]);
+        let export = upload(&worker, &app, &admin, &zip).await?;
+        let target = &export["analysis"]["channels"][0]["existing_channel"]["id"];
+        let (status, run) = start(
+            &app,
+            &admin,
+            export["id"].as_str().unwrap(),
+            json!([{"slack_channel_id":"C1","action":"existing","channel_id":target}]),
+        )
+        .await?;
+        assert_eq!(status, StatusCode::OK, "{run}");
+        let completed = drive(
+            &worker,
+            &app,
+            &admin,
+            run["id"].as_str().unwrap(),
+            "completed",
+        )
+        .await?;
+        let rows=sql(&api,"SELECT json_build_object('text',m.content,'mark',f.in_content,'status',f.status)::text
+            FROM slack_files f JOIN messages m ON m.id=f.message_id
+            WHERE f.team_id=$1 AND f.slack_file_id IN ('F1','F2','F7','WAIT') ORDER BY f.slack_file_id",&[&team]).await?;
+        let saved = sql(&api, "SELECT json_build_object('version',m.import_version::text,
+            'files',(SELECT count(*) FROM attachments a WHERE a.message_id=m.id AND a.id=f.attachment_id))::text
+            FROM messages m JOIN slack_files f ON f.message_id=m.id
+            WHERE f.team_id=$1 AND f.slack_file_id IN ('F1','F7')", &[&team]).await?;
+        assert_eq!(
+            saved,
+            vec![json!({"version":format!("170407000{latest}.000001"), "files":1}); 2]
+        );
+        let candidates = if version == 7 { 3 } else { 5 };
+        assert_eq!(
+            export["analysis"]["channels"][0]["message_count"],
+            candidates
+        );
+        assert_eq!(run["total_messages"], candidates);
+        assert_eq!(completed["processed_messages"], candidates);
+        for ts in [
+            "1704070000.000081",
+            "1704070000.000091",
+            "1704070000.000092",
+        ] {
+            let id = backend::slack::message_id(&team, "C1", ts);
+            assert!(
+                sql(&api, "SELECT '{}'::text FROM messages WHERE id=$1", &[&id])
+                    .await?
+                    .is_empty()
+            );
+        }
+        assert_eq!(rows.len(), 4);
+        for (i, text) in [
+            if matches!(latest, 5 | 8) {
+                "説明"
+            } else {
+                ""
+            },
+            "waiting.pdf",
+            if latest == 5 { "report.pdf" } else { "" },
+            "waiting.pdf",
+        ]
+        .iter()
+        .enumerate()
+        {
+            assert_eq!(rows[i]["text"], *text, "{rows:?}");
+            assert_eq!(rows[i]["mark"], i == 3);
+            assert_eq!(rows[i]["status"], if i == 3 { "pending" } else { "done" });
+        }
+        if version == 5 && latest == 5 {
+            // 112 より前に取得済みで、投稿だけを旧手順で復元済みの状態から再開する。
+            let (db, driver) =
+                tokio_postgres::connect(&api.config.database_url, tokio_postgres::NoTls).await?;
+            tokio::spawn(driver);
+            db.batch_execute(include_str!("../sql/slack-legacy.sql"))
+                .await?;
+            let id = backend::slack::message_id(&team, "C1", "1704070000.000001");
+            assert_eq!(db.execute("UPDATE slack_files SET slack_channel_id=NULL WHERE team_id=$1 AND message_id=$2 AND slack_file_id='F1' AND status='done'", &[&team,&id]).await?,1);
+            let receipt: String = db.query_one("SELECT jsonb_build_array(jsonb_build_object(
+              'team_id',$1::text,'slack_channel_id','C1','ts','1704070000.000001','edited_ts','1704070005.000001',
+              'slack_user_id','U1','channel_id',channel_id,'message_id',id,'user_id',user_id,'revision',revision,
+              'payload_sha256',encode(sha256(convert_to(jsonb_build_array('説明',NULL,NULL,NULL)::text,'UTF8')),'hex')))::text
+              FROM messages WHERE id=$2", &[&team,&id]).await?.get(0);
+            let restore = "SELECT * FROM pg_temp.restore_slack_versions($1::text::jsonb)";
+            assert_eq!(db.query(restore, &[&receipt]).await?.len(), 1);
+            assert!(db.query(restore, &[&receipt]).await?.is_empty());
+        }
+    }
+    Ok(())
+}
+
+#[tokio::test]
+async fn legacy_zip_counts_only_selected_channels_on_start_and_resume() -> anyhow::Result<()> {
+    let _serial = SERIAL.lock().await;
+    if files::isolated(
+        "legacy_zip_counts_only_selected_channels_on_start_and_resume",
+        false,
+    )? {
+        return Ok(());
+    }
+    let (api, app, admin) = admin_state().await?;
+    let files = MockServer::start().await;
+    Mock::given(method("GET"))
+        .and(path("/files/report.pdf"))
+        .respond_with(
+            ResponseTemplate::new(200)
+                .insert_header("content-type", "text/plain")
+                .set_body_bytes(b"test".to_vec()),
+        )
+        .expect(1)
+        .mount(&files)
+        .await;
+    let mut worker = if let Ok(url) = std::env::var("SLACK_WORKER_TEST_DATABASE_URL") {
+        citadel_core::import::use_restricted_role();
+        AppState::new(init_db(&url).await?, api.config.clone())
+    } else {
+        api.clone()
+    };
+    worker.config.slack.import_bot_token = Some("xoxb-test".into());
+    worker.config.slack.files_base_url = format!("{}/files/", files.uri());
+    let suffix = uuid::Uuid::new_v4().simple().to_string();
+    let team = format!("T{suffix}");
+    let name = format!("old-{suffix}");
+    let edit = |n: u32, file: Value| json!({"ts":format!("1704070000.{n:06}"),"user":"U1","edited":{"ts":"1704070001.000001"},"files":[file]});
+    let record = |n: u32, text: &str| {
+        let mut m = edit(n, json!({"id":format!("F{n}")}));
+        m["text"] = json!(text);
+        m
+    };
+    let body = "資料を共有します";
+    let zip = build_zip(&[
+        (
+            "users.json".into(),
+            json!([{"id":"U1","team_id":team,"name":"alice"}]),
+        ),
+        (
+            "channels.json".into(),
+            json!([{"id":"C1","name":name,"members":["U1"]},{"id":"C2","name":"omit","members":["U1"]}]),
+        ),
+        (
+            format!("{name}/2024-01-01.json"),
+            json!([
+                {"ts":"1704070000.000001","user":"U1","text":"hello","files":[{"id":"report","name":"report.pdf","mimetype":"text/plain",
+                 "url_private_download":format!("{}/files/report.pdf",files.uri())}]},
+                {"ts":"1704070000.000002","user":"U1","edited":{"ts":"1704070001.000001"},"files":[{"id":"F"}]},
+                edit(4,json!({"id":"F4"})), edit(4,json!({"id":"F4","name":"report.pdf"})),
+                edit(5,json!({"id":"F5","title":" report.pdf "})), edit(5,json!({"id":"F5"})),
+                record(6,""),record(6,body),
+                record(7,body),record(7,""),
+                record(8,""),record(8,""),record(8,body),record(8,"別の本文"),
+                record(9,body),record(9,"別の本文")
+            ]),
+        ),
+        // 翌日は照合候補しかない。再開時も同期の起点は前日の最後の通常投稿。
+        (
+            format!("{name}/2024-01-02.json"),
+            json!([{"ts":"1704156400.000001","user":"U1","edited":{"ts":"1704156401.000001"},"files":[{"id":"F10"}]}]),
+        ),
+        (
+            "omit/2024-01-01.json".into(),
+            json!([{"ts":"1704070000.000003","user":"U1","text":"skip"}]),
+        ),
+    ]);
+    let export = upload(&worker, &app, &admin, &zip).await?;
+    let id = export["id"].as_str().unwrap();
+    let mut wrong_api = api.clone();
+    wrong_api.config.s3.bucket.push_str("-other");
+    let wrong_app = create_router(wrong_api);
+    assert_eq!(
+        request(
+            &wrong_app,
+            "DELETE",
+            &format!("/api/admin/slack-imports/{id}"),
+            &admin,
+            None
+        )
+        .await?
+        .0,
+        StatusCode::CONFLICT
+    );
+    let mut old = export["analysis"].clone();
+    old.as_object_mut().unwrap().remove("count_version");
+    for c in old["channels"].as_array_mut().unwrap() {
+        c["message_count"] = if c["slack_channel_id"] == "C1" {
+            json!(9)
+        } else {
+            json!(1)
+        };
+    }
+    sql(&api,"UPDATE slack_import_jobs SET analysis=$2,total_messages=10 WHERE id=$1 RETURNING '{}'::text",&[id,&old.to_string()]).await?;
+    let mappings = json!([{"slack_channel_id":"C1","action":"create","name":name},{"slack_channel_id":"C2","action":"skip"}]);
+    sql(
+        &api,
+        "UPDATE slack_import_jobs SET file_size=file_size+1 WHERE id=$1 RETURNING '{}'::text",
+        &[id],
+    )
+    .await?;
+    // 開始側から保存先に接続できなくても、承認済みの旧 ZIP をキューに置ける。
+    let mut offline = api.config.clone();
+    offline.s3.endpoint = "http://127.0.0.1:1".into();
+    let scope = backend::slack::local::storage_scope(&api.config.s3);
+    // AppState のストレージクライアントだけを到達不能にする。承認時に照合する設定は維持する。
+    let mut unavailable = AppState::new(api.db.clone(), offline);
+    unavailable.config.s3 = api.config.s3.clone();
+    assert_eq!(
+        backend::slack::local::storage_scope(&unavailable.config.s3),
+        scope
+    );
+    let (status, invalid) =
+        start(&create_router(unavailable), &admin, id, mappings.clone()).await?;
+    assert_eq!(status, StatusCode::OK, "{invalid}");
+    let invalid_id = invalid["id"].as_str().unwrap();
+    assert!(backend::slack::worker::run_job_once(&worker, invalid_id).await?);
+    let failed = sql(&api,
+        "SELECT json_build_object('status',status,'error',error)::text FROM slack_import_jobs WHERE id=$1",
+        &[invalid_id],
+    ).await?;
+    assert_eq!(failed[0]["status"], "failed");
+    assert!(
+        failed[0]["error"]
+            .as_str()
+            .unwrap()
+            .contains("Slack export size changed")
+    );
+    sql(
+        &api,
+        "UPDATE slack_import_jobs SET file_size=file_size-1 WHERE id=$1 RETURNING '{}'::text",
+        &[id],
+    )
+    .await?;
+    let (status, run) = start(&app, &admin, id, mappings.clone()).await?;
+    assert_eq!(status, StatusCode::OK, "{run}");
+    let run_id = run["id"].as_str().unwrap();
+    // 旧ワーカーの取得文と、別の保存先を持つ新版では試行回数を消費しない。
+    let jobs = if citadel_core::import::restricted() {
+        "slack_private.runnable_jobs"
+    } else {
+        "slack_import_jobs"
+    };
+    assert!(sql(&worker,&format!("UPDATE {jobs} SET attempts=attempts+1,lease_token=gen_random_uuid()::text,lease_until=now()+interval '1 minute' WHERE id=$1 RETURNING '{{}}'::text"),&[run_id]).await?.is_empty());
+    let mut wrong_worker = worker.clone();
+    wrong_worker.config.s3.bucket.push_str("-other");
+    assert!(!backend::slack::worker::run_job_once(&wrong_worker, run_id).await?);
+    assert_eq!(sql(&api,"SELECT '{}'::text FROM slack_import_jobs WHERE id=$1 AND attempts=0 AND lease_token IS NULL AND storage_scope IS NOT NULL",&[run_id]).await?.len(),1);
+    // 故障を注入するトリガーは明示した使い捨て DB だけに置く。
+    if std::env::var("SLACK_IMPORT_TEST_DATABASE_URL").as_deref()
+        == Ok(api.config.database_url.as_str())
+    {
+        // 2日目を連続で止める。リース再取得時に初日を保存し直すと別のエラーになる。
+        let (pg, connection) =
+            tokio_postgres::connect(&api.config.database_url, tokio_postgres::NoTls).await?;
+        tokio::spawn(connection);
+        let gate = format!("resume_{suffix}");
+        pg.batch_execute(&format!("CREATE FUNCTION {gate}() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN
+        IF NEW.import_progress LIKE '%2024-01-02.json%' THEN RAISE EXCEPTION 'interrupt day two'; END IF;
+        IF OLD.import_progress IS NOT NULL THEN RAISE EXCEPTION 'replayed day one'; END IF; RETURN NEW; END $$;
+        CREATE TRIGGER {gate} BEFORE UPDATE OF import_progress ON slack_import_jobs
+        FOR EACH ROW WHEN (NEW.id='{run_id}') EXECUTE FUNCTION {gate}()")).await?;
+        for _ in 0..2 {
+            assert!(backend::slack::worker::run_job_once(&worker, run_id).await?);
+            let retry=sql(&api,"UPDATE slack_import_jobs SET available_at=now() WHERE id=$1 AND status='importing' AND lease_token IS NULL RETURNING json_build_object('count',processed_messages,'error',error)::text",&[run_id]).await?;
+            assert_eq!(retry[0]["count"], 9, "{retry:?}");
+            assert!(
+                retry[0]["error"]
+                    .as_str()
+                    .unwrap()
+                    .contains("interrupt day two"),
+                "{retry:?}"
+            );
+        }
+        pg.batch_execute(&format!(
+            "DROP TRIGGER {gate} ON slack_import_jobs; DROP FUNCTION {gate}()"
+        ))
+        .await?;
+    }
+    let done = drive(&worker, &app, &admin, run_id, "completed").await?;
+    assert_eq!(run["total_messages"], 9);
+    assert_eq!(done["processed_messages"], 9);
+    sql(&api,"UPDATE slack_import_jobs SET analysis=$2,total_messages=18 WHERE id=$1 RETURNING '{}'::text",&[id,&export["analysis"].to_string()]).await?;
+    let check_names = || async {
+        let cursor = sql(&api,
+            "SELECT json_build_object('ts',last_ts)::text FROM slack_channels WHERE team_id=$1 AND slack_channel_id='C1'",
+            &[&team]).await?;
+        assert_eq!(cursor[0]["ts"], "1704070000.000009");
+        for (ts, file) in [("1704070000.000004", "F4"), ("1704070000.000005", "F5")] {
+            let rows = sql(
+                &api,
+                "SELECT json_build_object('text',m.content,'file',f.slack_file_id,'marked',f.in_content,'status',f.status)::text \
+                 FROM messages m LEFT JOIN slack_files f ON f.message_id=m.id WHERE m.id=$1",
+                &[&backend::slack::message_id(&team,"C1",ts)],
+            ).await?;
+            assert_eq!(
+                rows,
+                vec![json!({"text":"report.pdf","file":file,"marked":true,"status":"skipped"})]
+            );
+        }
+        for n in 6..=9 {
+            let rows = sql(
+                &api,
+                "SELECT json_build_object('text',content)::text FROM messages WHERE id=$1",
+                &[&backend::slack::message_id(
+                    &team,
+                    "C1",
+                    &format!("1704070000.{n:06}"),
+                )],
+            )
+            .await?;
+            assert_eq!(rows, vec![json!({"text":body})], "record {n}");
+        }
+        Ok::<_, anyhow::Error>(())
+    };
+    check_names().await?;
+    assert_eq!(done["processed_files"], 3);
+    assert_eq!(done["total_files"], 3);
+    let target = backend::slack::channel_id(&team, "C1");
+    let existing = json!([{"slack_channel_id":"C1","action":"existing","channel_id":target}]);
+    let (first, second) = tokio::join!(
+        start(&app, &admin, id, existing.clone()),
+        start(&app, &admin, id, existing.clone())
+    );
+    for result in [first?, second?] {
+        assert_eq!(result.0, StatusCode::OK, "{result:?}");
+        let run_id = result.1["id"].as_str().unwrap();
+        let done = drive(&worker, &app, &admin, run_id, "completed").await?;
+        assert_eq!(done["processed_messages"], 17);
+    }
+    for processed in [0, 9, 16] {
+        let (status, run) = start(&app, &admin, id, existing.clone()).await?;
+        assert_eq!(status, StatusCode::OK, "{run}");
+        assert_eq!(run["total_messages"], 17);
+        let run_id = run["id"].as_str().unwrap();
+        let progress = if processed == 0 {
+            json!({})
+        } else {
+            json!({"C1":format!("{name}/2024-01-01.json")})
+        };
+        sql(&api,"UPDATE slack_import_jobs SET total_messages=9,processed_messages=$2::bigint,import_progress=$3,mappings=$4 WHERE id=$1 RETURNING '{}'::text",&[run_id,&processed.to_string(),&progress.to_string(),&existing.to_string()]).await?;
+        let done = drive(&worker, &app, &admin, run_id, "completed").await?;
+        assert_eq!(done["processed_messages"], 9);
+        assert_eq!(done["total_messages"], 9);
+    }
+    assert!(
+        sql(
+            &api,
+            "SELECT '{}'::text FROM slack_channels WHERE team_id=$1 AND slack_channel_id='C2'",
+            &[&team]
+        )
+        .await?
+        .is_empty()
+    );
+    check_names().await
+}
+
+#[tokio::test]
+async fn zip_skipped_edits_are_fetched_by_the_first_sync() -> anyhow::Result<()> {
+    use backend::slack::{sync, worker};
+    use base64::Engine;
+    use wiremock::matchers::query_param;
+    let _serial = SERIAL.lock().await;
+    if files::isolated("zip_skipped_edits_are_fetched_by_the_first_sync", false)? {
+        return Ok(());
+    }
+    let (api, app, admin) = admin_state().await?;
+    let mut worker = if let Ok(url) = std::env::var("SLACK_WORKER_TEST_DATABASE_URL") {
+        citadel_core::import::use_restricted_role();
+        AppState::new(init_db(&url).await?, api.config.clone())
+    } else {
+        api.clone()
+    };
+    let slack = MockServer::start().await;
+    let team = format!("T{}", uuid::Uuid::new_v4().simple());
+    let name = format!("cursor-{team}");
+    let key = [3u8; 32];
+    worker.config.slack.team_id = Some(team.clone());
+    worker.config.slack.token_encryption_key =
+        Some(base64::engine::general_purpose::STANDARD.encode(key));
+    worker.config.slack.api_base_url = slack.uri();
+    worker.config.slack.files_base_url = slack.uri();
+    let first = "1704070000.000001";
+    let mut rows = vec![json!({"ts":first,"user":"U1","text":"first"})];
+    let mut history = vec![];
+    for n in [2, 3] {
+        let file = format!("F{n}");
+        let mut message = json!({"type":"message","ts":format!("1704070000.00000{n}"),"user":"U1",
+            "edited":{"ts":"1704070001.000001"},"files":[{"id":file}]});
+        rows.push(message.clone());
+        let url = format!("/files-pri/{team}-{file}/file.txt");
+        message["files"][0] = json!({"id":file,"name":"file.txt","mimetype":"text/plain","size":5,
+            "url_private_download":format!("{}{url}",slack.uri())});
+        history.push(message);
+        Mock::given(method("GET"))
+            .and(path(url))
+            .and(header("authorization", "Bearer xoxp-test"))
+            .respond_with(
+                ResponseTemplate::new(200)
+                    .insert_header("content-type", "text/plain")
+                    .set_body_string("hello"),
+            )
+            .expect(1)
+            .mount(&slack)
+            .await;
+    }
+    let zip = build_zip(&[
+        (
+            "users.json".into(),
+            json!([{"id":"U1","team_id":team,"name":"alice"}]),
+        ),
+        (
+            "channels.json".into(),
+            json!([{"id":"C1","name":name,"members":["U1"]}]),
+        ),
+        (format!("{name}/2024-01-01.json"), json!(rows)),
+    ]);
+    let export = upload(&worker, &app, &admin, &zip).await?;
+    let id = export["id"].as_str().unwrap();
+    let target = backend::slack::channel_id(&team, "C1");
+    let run = |mapping: Value| start(&app, &admin, id, json!([mapping]));
+    let (status, job) = run(json!({"slack_channel_id":"C1","action":"create","name":name})).await?;
+    assert_eq!(status, StatusCode::OK, "{job}");
+    let done = drive(
+        &worker,
+        &app,
+        &admin,
+        job["id"].as_str().unwrap(),
+        "completed",
+    )
+    .await?;
+    assert_eq!(done["processed_messages"], 3);
+    assert_eq!(done["total_messages"], 3);
+    let cursor = || async {
+        sql(&api,"SELECT json_build_object('ts',last_ts)::text FROM slack_channels WHERE team_id=$1 AND slack_channel_id='C1'",&[&team]).await
+    };
+    assert_eq!(cursor().await?[0]["ts"], first);
+    let token = backend::slack::crypto::encrypt(&key, "xoxp-test")?;
+    sql(&api,"INSERT INTO slack_user_links(user_id,team_id,slack_user_id,access_token_enc,scopes) VALUES($1,$2,'UA',$3,'files:read') RETURNING '{}'::text",&[&admin,&team,&token]).await?;
+    Mock::given(method("GET"))
+        .and(path("/conversations.info"))
+        .respond_with(
+            ResponseTemplate::new(200)
+                .set_body_json(json!({"ok":true,"channel":{"id":"C1","is_private":false}})),
+        )
+        .mount(&slack)
+        .await;
+    history.reverse();
+    Mock::given(method("GET"))
+        .and(path("/conversations.history"))
+        .and(query_param("oldest", first))
+        .respond_with(
+            ResponseTemplate::new(200)
+                .set_body_json(json!({"ok":true,"messages":history,"has_more":false})),
+        )
+        .expect(1)
+        .mount(&slack)
+        .await;
+    let mut db = api.db.clone();
+    let mut tx = db.transaction().await?;
+    sync::enqueue_team(&mut tx, &team).await?;
+    tx.commit().await?;
+    for _ in 0..10 {
+        if !sync::run_once_for_team(&worker, &team).await? {
+            break;
+        }
+    }
+    for _ in 0..2 {
+        assert!(worker::orphan_files_once(&worker, &team).await?);
+    }
+    assert!(!worker::orphan_files_once(&worker, &team).await?);
+    let (status, job) =
+        run(json!({"slack_channel_id":"C1","action":"existing","channel_id":target})).await?;
+    assert_eq!(status, StatusCode::OK, "{job}");
+    drive(
+        &worker,
+        &app,
+        &admin,
+        job["id"].as_str().unwrap(),
+        "completed",
+    )
+    .await?;
+    assert_eq!(cursor().await?[0]["ts"], "1704070000.000003");
+    for n in [2, 3] {
+        let mid = backend::slack::message_id(&team, "C1", &format!("1704070000.00000{n}"));
+        let result=sql(&api,"SELECT json_build_object('text',m.content,'team',m.import_team_id,'channel',m.import_channel_id)::text FROM messages m JOIN attachments a ON a.message_id=m.id WHERE m.id=$1",&[&mid]).await?;
+        assert_eq!(result, vec![json!({"text":"","team":team,"channel":"C1"})]);
+    }
     Ok(())
 }

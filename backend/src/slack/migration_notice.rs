@@ -56,9 +56,6 @@ fn notice(payload: &Value) -> Option<Value> {
 /// API待ちを受信口へ持ち込まず、過負荷時は案内を省略する。
 pub(super) fn dispatch(s: &AppState, payload: &Value, retry: bool) {
     let config = &s.config.slack;
-    let Some(token) = config.import_bot_token.as_ref() else {
-        return;
-    };
     // ワークスペース共通のBotトークンを、別チームのイベントに使わない。
     if retry || config.team_id.as_deref() != payload["team_id"].as_str() || config.team_id.is_none()
     {
@@ -80,18 +77,37 @@ pub(super) fn dispatch(s: &AppState, payload: &Value, retry: bool) {
         }
         seen.insert(key, Instant::now());
     }
-    let client = s.http_client.clone();
-    let token = token.clone();
+    let s = s.clone();
+    let team = payload["team_id"].as_str().unwrap_or_default().to_owned();
+    tokio::spawn(async move {
+        let _permit = permit;
+        if super::local::call(
+            &s,
+            super::local::Command::Notice(team, body, s.config.slack.api_base_url.clone()),
+        )
+        .await
+        .is_err()
+        {
+            tracing::warn!("Slack migration notice worker unavailable");
+        }
+    });
+}
+
+pub(super) async fn deliver(config: &crate::config::SlackConfig, team: &str, body: Value) {
+    let Some(token) = config.import_bot_token.as_ref() else {
+        return;
+    };
+    if config.team_id.as_deref() != Some(team) {
+        return;
+    }
     let url = format!(
         "{}/chat.postEphemeral",
         config.api_base_url.trim_end_matches('/')
     );
-    tokio::spawn(async move {
-        let _permit = permit;
-        if !send(&client, &url, &token, &body).await {
-            tracing::warn!("Slack migration notice could not be delivered");
-        }
-    });
+    static CLIENT: LazyLock<reqwest::Client> = LazyLock::new(reqwest::Client::new);
+    if !send(&CLIENT, &url, token, &body).await {
+        tracing::warn!("Slack migration notice could not be delivered");
+    }
 }
 
 async fn send(client: &reqwest::Client, url: &str, token: &str, body: &Value) -> bool {

@@ -4,145 +4,23 @@
 //! 同じバイナリの中のほかのテストと並列に動かしても、互いの行を取らない。
 //! ただし、ジョブの取得 (`run_once`) は DB 上のどのジョブでも拾うので、それを使うテストは `SERIAL` で順に実行する。
 
+#[path = "slack/files.rs"]
+mod files;
 use axum::{
-    Router,
-    body::{Body, to_bytes},
+    body::Body,
     http::{Request, StatusCode},
 };
-use serde_json::{Value, json};
+use backend::{config::Config, routes::create_router, slack::worker};
+use files::{Fixture, Row, fixture, request, serve, sql};
+use serde_json::json;
 use tower::ServiceExt;
 use wiremock::{
     Mock, MockServer, ResponseTemplate,
     matchers::{header, method, path},
 };
-
-use backend::{
-    apps::query, config::Config, db::init_db, routes::create_router, slack::worker,
-    state::AppState, storage::ensure_bucket_exists,
-};
-
-async fn request(app: &Router, uri: &str, user: &str, body: Value) -> anyhow::Result<StatusCode> {
-    let response = app
-        .clone()
-        .oneshot(
-            Request::builder()
-                .method("POST")
-                .uri(uri)
-                .header("X-Dev-User", user)
-                .header("content-type", "application/json")
-                .body(Body::from(serde_json::to_vec(&body)?))?,
-        )
-        .await?;
-    let status = response.status();
-    let _ = to_bytes(response.into_body(), usize::MAX).await?;
-    Ok(status)
-}
-
-async fn sql(state: &AppState, statement: &str, params: &[&str]) -> anyhow::Result<Vec<Value>> {
-    let mut db = state.db.clone();
-    let mut tx = db.transaction().await?;
-    let rows = query(&mut tx, statement, params).await?;
-    tx.commit().await?;
-    Ok(rows)
-}
-
 static SERIAL: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
 
-struct Fixture {
-    state: AppState,
-    team: String,
-    user: String,
-    channel: String,
-}
-
-/// モックのファイルサーバー (`/files/…`) を許可 URL にした状態と、ユーザー・チャンネルを作る
-async fn fixture(files: &MockServer, mut tune: impl FnMut(&mut Config)) -> anyhow::Result<Fixture> {
-    dotenvy::dotenv().ok();
-    dotenvy::from_filename("../.env").ok();
-    let mut config = Config::from_env();
-    config.dev_auth_enabled = true;
-    config.slack.import_bot_token = Some("xoxb-test".into());
-    config.slack.files_base_url = format!("{}/files/", files.uri());
-    tune(&mut config);
-    let db = init_db(&config.database_url).await?;
-    let state = AppState::new(db, config.clone());
-    ensure_bucket_exists(&state.s3_client, &config.s3.bucket).await;
-    let app = create_router(state.clone());
-    let user = uuid::Uuid::new_v4().to_string();
-    let status = request(
-        &app,
-        "/api/users",
-        &user,
-        json!({"id": user, "user_name": format!("files_{}", uuid::Uuid::new_v4().simple()), "display_name": "files"}),
-    )
-    .await?;
-    assert_eq!(status, StatusCode::OK);
-    let channel = uuid::Uuid::new_v4().to_string();
-    let status = request(
-        &app,
-        "/api/channels",
-        &user,
-        json!({"id": channel, "channel_name": format!("files_{}", uuid::Uuid::new_v4().simple()), "is_private": false}),
-    )
-    .await?;
-    assert_eq!(status, StatusCode::OK);
-    Ok(Fixture {
-        state,
-        team: format!("TFILES{}", &uuid::Uuid::new_v4().simple().to_string()[..8]),
-        user,
-        channel,
-    })
-}
-
-struct Row<'a> {
-    file: &'a str,
-    job: &'a str,
-    content: &'a str,
-    in_content: bool,
-    size: i64,
-}
-
 impl Fixture {
-    /// 投稿と `slack_files` の行を作る。`url` は `/files/<file>/<file>.txt`。投稿の ID を返す
-    async fn add(&self, row: Row<'_>) -> anyhow::Result<String> {
-        let url = format!(
-            "{}{}/{}.txt",
-            self.state.config.slack.files_base_url, row.file, row.file
-        );
-        self.add_url(row, &url).await
-    }
-
-    async fn add_url(&self, row: Row<'_>, url: &str) -> anyhow::Result<String> {
-        let message = uuid::Uuid::new_v4().to_string();
-        sql(
-            &self.state,
-            "INSERT INTO messages(id,user_id,channel_id,content,created_at) VALUES($1,$2,$3,$4,'2026-01-01 00:00:00') \
-             RETURNING json_build_object('ok',true)::text",
-            &[&message, &self.user, &self.channel, row.content],
-        )
-        .await?;
-        sql(
-            &self.state,
-            "INSERT INTO slack_files(team_id,slack_file_id,job_id,message_id,channel_id,uploader_id,name,mimetype,size,\
-             url_private_download,in_content) VALUES($1,$2,NULLIF($3,''),$4,$5,$6,$7,'text/plain',$8::bigint,$9,$10::boolean) \
-             RETURNING json_build_object('ok',true)::text",
-            &[
-                &self.team,
-                row.file,
-                row.job,
-                &message,
-                &self.channel,
-                &self.user,
-                &format!("{}.txt", row.file),
-                &row.size.to_string(),
-                url,
-                if row.in_content { "true" } else { "false" },
-            ],
-        )
-        .await?;
-        Ok(message)
-    }
-
     async fn job(&self, status: &str) -> anyhow::Result<String> {
         let id = uuid::Uuid::new_v4().to_string();
         sql(
@@ -154,19 +32,6 @@ impl Fixture {
         )
         .await?;
         Ok(id)
-    }
-
-    async fn file(&self, file: &str) -> Value {
-        sql(
-            &self.state,
-            "SELECT json_build_object('status',status,'attempts',attempts,'error',error,'attachment',attachment_id,\
-             'in_content',in_content,'leased',lease_token IS NOT NULL,'waiting',lease_until>now(),'job',job_id)::text \
-             FROM slack_files WHERE team_id=$1 AND slack_file_id=$2",
-            &[&self.team, file],
-        )
-        .await
-        .unwrap()
-        .remove(0)
     }
 
     async fn content(&self, message: &str) -> String {
@@ -187,33 +52,7 @@ impl Fixture {
             .await
             .unwrap()
     }
-
-    /// 失敗後の待ちを終わらせる
-    async fn expire_wait(&self) {
-        sql(
-            &self.state,
-            "UPDATE slack_files SET lease_until=now()-interval '1 second' WHERE team_id=$1 \
-             RETURNING json_build_object('ok',true)::text",
-            &[&self.team],
-        )
-        .await
-        .unwrap();
-    }
 }
-
-async fn serve(files: &MockServer, file: &str, body: &[u8]) {
-    Mock::given(method("GET"))
-        .and(path(format!("/files/{file}/{file}.txt")))
-        .and(header("authorization", "Bearer xoxb-test"))
-        .respond_with(
-            ResponseTemplate::new(200)
-                .insert_header("content-type", "text/plain")
-                .set_body_bytes(body.to_vec()),
-        )
-        .mount(files)
-        .await;
-}
-
 #[tokio::test]
 async fn test_orphan_files_fetch_sync_rows_and_remove_the_filled_name() -> anyhow::Result<()> {
     let _serial = SERIAL.lock().await;
@@ -402,6 +241,80 @@ async fn test_orphan_files_skip_oversized_files_and_keep_the_name() -> anyhow::R
     assert!(row["error"].as_str().unwrap().contains("exceeds"));
     // 添付だけの投稿が空にならないよう、名前を本文に足す
     assert_eq!(f.content(&message).await, "F1.txt");
+    Ok(())
+}
+
+// 最終試行の HTTP エラーが返る直前にリースが切れたら、その試行では断念を確定しない。
+#[tokio::test]
+async fn expired_final_download_is_only_failed_by_the_reaper() -> anyhow::Result<()> {
+    if files::isolated("expired_final_download_is_only_failed_by_the_reaper", false)? {
+        return Ok(());
+    }
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+    let _serial = SERIAL.lock().await;
+    let files = MockServer::start().await;
+    let server = tokio::net::TcpListener::bind("127.0.0.1:0").await?;
+    let url = format!("http://{}/files/", server.local_addr()?);
+    let f = fixture(&files, |c| c.slack.files_base_url = url.clone()).await?;
+    let message = f
+        .add(Row {
+            file: "F1",
+            job: "",
+            content: "",
+            in_content: false,
+            size: 1,
+        })
+        .await?;
+    sql(
+        &f.state,
+        "UPDATE messages SET import_version=1 WHERE id=$1 RETURNING '{}'::text",
+        &[&message],
+    )
+    .await?;
+    sql(
+        &f.state,
+        "UPDATE slack_files SET attempts=2 WHERE team_id=$1 RETURNING '{}'::text",
+        &[&f.team],
+    )
+    .await?;
+    let mut worker = f.state.clone();
+    if let Ok(url) = std::env::var("SLACK_WORKER_TEST_DATABASE_URL") {
+        worker.db = backend::db::init_db(&url).await?;
+        citadel_core::import::use_restricted_role();
+    }
+    let respond = async {
+        let (mut socket, _) = server.accept().await?;
+        let mut buf = [0; 1024];
+        assert!(socket.read(&mut buf).await? > 0);
+        assert_eq!(
+            sql(
+                &f.state,
+                "UPDATE slack_files SET lease_until=now()-interval '1 second'
+            WHERE team_id=$1 AND lease_token IS NOT NULL AND attempts=3 RETURNING '{}'::text",
+                &[&f.team]
+            )
+            .await?
+            .len(),
+            1
+        );
+        socket
+            .write_all(b"HTTP/1.1 500 Error\r\nContent-Length: 0\r\nConnection: close\r\n\r\n")
+            .await?;
+        Ok::<_, anyhow::Error>(())
+    };
+    tokio::time::timeout(std::time::Duration::from_secs(10), async {
+        tokio::try_join!(respond, async {
+            worker::orphan_files_once(&worker, &f.team).await?;
+            Ok(())
+        })
+    })
+    .await??;
+    let lost = f.file("F1").await;
+    assert_eq!(lost["status"], "pending");
+    assert!(lost["error"].is_null());
+    assert_eq!(lost["leased"], true);
+    assert!(!worker::orphan_files_once(&worker, &f.team).await?);
+    assert_eq!(f.file("F1").await["status"], "failed");
     Ok(())
 }
 
@@ -1107,5 +1020,202 @@ async fn test_orphan_files_do_not_confirm_a_denial_when_a_token_cannot_be_decryp
         (row["status"].as_str(), row["attempts"].as_i64()),
         (Some("pending"), Some(1))
     );
+    Ok(())
+}
+
+#[tokio::test]
+#[ignore = "requires an explicitly configured disposable SLACK_IMPORT_TEST_DATABASE_URL"]
+async fn encryption_after_upload_retries_only_unreferenced_objects() -> anyhow::Result<()> {
+    let _serial = SERIAL.lock().await;
+    if files::isolated(
+        "encryption_after_upload_retries_only_unreferenced_objects",
+        true,
+    )? {
+        return Ok(());
+    }
+    dotenvy::dotenv().ok();
+    dotenvy::from_filename("../.env").ok();
+    files::encryption_after_upload_retries_only_unreferenced_objects(&std::env::var(
+        "SLACK_IMPORT_TEST_DATABASE_URL",
+    )?)
+    .await
+}
+
+#[tokio::test]
+#[ignore = "requires an explicitly configured disposable SLACK_IMPORT_TEST_DATABASE_URL"]
+async fn offline_cleanup_is_scoped_and_counts_each_file_once() -> anyhow::Result<()> {
+    let _serial = SERIAL.lock().await;
+    if files::isolated("offline_cleanup_is_scoped_and_counts_each_file_once", true)? {
+        return Ok(());
+    }
+    let mock = MockServer::start().await;
+    let storage = MockServer::start().await;
+    Mock::given(method("DELETE"))
+        .respond_with(ResponseTemplate::new(204))
+        .expect(2)
+        .mount(&storage)
+        .await;
+    let database = std::env::var("SLACK_IMPORT_TEST_DATABASE_URL")?;
+    let f = fixture(&mock, |c| {
+        c.database_url = database.clone();
+        c.s3.endpoint = storage.uri();
+        c.s3.force_path_style = true;
+    })
+    .await?;
+    // 完了ジョブ由来の旧待機行はジョブの保存先、差分同期の待機行は自身の保存先を使う。
+    let scope_a = backend::slack::local::storage_scope(&f.state.config.s3);
+    let source = f.job("completed").await?;
+    sql(
+        &f.state,
+        "UPDATE slack_import_jobs SET storage_scope=$2 WHERE id=$1 RETURNING '{}'::text",
+        &[&source, &scope_a],
+    )
+    .await?;
+    let mut active = f.state.clone();
+    if let Ok(url) = std::env::var("SLACK_WORKER_TEST_DATABASE_URL") {
+        active.db = backend::db::init_db(&url).await?;
+        citadel_core::import::use_restricted_role();
+    }
+    let foreign = MockServer::start().await;
+    let mut cfg = active.config.clone();
+    cfg.s3.endpoint = foreign.uri();
+    let wrong_active = backend::state::AppState::new(active.db.clone(), cfg);
+    Mock::given(method("PUT"))
+        .respond_with(ResponseTemplate::new(200))
+        .expect(2)
+        .mount(&storage)
+        .await;
+    for (file, job) in [("zip", source.as_str()), ("sync", "")] {
+        serve(&mock, file, b"x").await;
+        let mid = f
+            .add(Row {
+                file,
+                job,
+                content: "body",
+                in_content: false,
+                size: 1,
+            })
+            .await?;
+        sql(
+            &f.state,
+            "UPDATE messages SET import_version=1 WHERE id=$1 RETURNING '{}'::text",
+            &[&mid],
+        )
+        .await?;
+        if job.is_empty() {
+            sql(
+                &f.state,
+                "UPDATE slack_files SET upload_scope=$2 WHERE message_id=$1 RETURNING '{}'::text",
+                &[&mid, &scope_a],
+            )
+            .await?;
+        }
+        assert!(!worker::orphan_files_once(&wrong_active, &f.team).await?);
+        assert_eq!(f.file(file).await["attempts"], 0);
+        assert!(worker::orphan_files_once(&active, &f.team).await?);
+        assert!(!worker::orphan_files_once(&active, &f.team).await?);
+        assert_eq!(f.file(file).await["status"], "done");
+        assert_eq!(sql(&f.state,"SELECT '{}'::text FROM slack_files WHERE message_id=$1 AND upload_scope=$2 AND upload_key IS NULL",&[&mid,&scope_a]).await?.len(),1);
+    }
+    assert!(foreign.received_requests().await.unwrap().is_empty());
+    assert_eq!(mock.received_requests().await.unwrap().len(), 2);
+    mock.reset().await;
+    let job = f.job("completed").await?;
+    let message = f.add_pri("F1", &job).await?;
+    let key = format!(
+        "attachments/{}/{}",
+        f.channel,
+        backend::slack::attachment_id(&f.team, &format!("F1:{message}"))
+    );
+    sql(
+        &f.state,
+        "UPDATE messages SET import_version=1 WHERE id=$1 RETURNING '{}'::text",
+        &[&message],
+    )
+    .await?;
+    sql(
+        &f.state,
+        "UPDATE slack_import_jobs SET total_files=2 WHERE id=$1 RETURNING '{}'::text",
+        &[&job],
+    )
+    .await?;
+    sql(&f.state,"UPDATE slack_files SET cleanup_started=true,upload_key=$2,lease_until=now()-interval '1 minute' WHERE message_id=$1 RETURNING '{}'::text",&[&message,&key]).await?;
+    sql(&f.state,"INSERT INTO slack_files(team_id,slack_file_id,message_id,channel_id,uploader_id,name,mimetype,cleanup_started,upload_key)
+        SELECT 'A'||team_id,'other',message_id,channel_id,uploader_id,name,mimetype,true,'other' FROM slack_files WHERE message_id=$1 RETURNING '{}'::text",&[&message]).await?;
+    let mut offline = f.state.clone();
+    offline.config.slack.import_bot_token = None;
+    offline.config.slack.token_encryption_key = None;
+    if let Ok(url) = std::env::var("SLACK_WORKER_TEST_DATABASE_URL") {
+        offline.db = backend::db::init_db(&url).await?;
+        citadel_core::import::use_restricted_role();
+    }
+    // 旧行はキーだけではバケットを識別できない。
+    assert!(!worker::orphan_files_once(&offline, &f.team).await?);
+    assert!(
+        storage
+            .received_requests()
+            .await
+            .unwrap()
+            .iter()
+            .all(|r| r.method != "DELETE")
+    );
+    let scope = backend::slack::local::storage_scope(&offline.config.s3);
+    sql(
+        &f.state,
+        "UPDATE slack_files SET upload_scope=$2 WHERE team_id=$1 RETURNING '{}'::text",
+        &[&f.team, &scope],
+    )
+    .await?;
+    let wrong_store = MockServer::start().await;
+    let mut cfg = offline.config.clone();
+    cfg.s3.endpoint = wrong_store.uri();
+    let wrong = backend::state::AppState::new(offline.db.clone(), cfg);
+    assert!(!worker::orphan_files_once(&wrong, &f.team).await?);
+    for retry in [false, true] {
+        if retry {
+            // 一度目の HEAD は失敗。取得予約だけが残り、1 分後には再確認できる。
+            Mock::given(method("HEAD"))
+                .and(wiremock::matchers::path(format!(
+                    "/{}/{}",
+                    f.state.config.s3.bucket, key
+                )))
+                .respond_with(ResponseTemplate::new(403))
+                .up_to_n_times(1)
+                .expect(1)
+                .mount(&storage)
+                .await;
+            Mock::given(method("HEAD"))
+                .and(wiremock::matchers::path(format!(
+                    "/{}/{}",
+                    f.state.config.s3.bucket, key
+                )))
+                .respond_with(ResponseTemplate::new(200))
+                .expect(1)
+                .mount(&storage)
+                .await;
+            sql(&f.state,"UPDATE slack_files SET updated_at=now()-interval '2 hours' WHERE team_id=$1 RETURNING '{}'::text",&[&f.team]).await?;
+            worker::cleanup(&wrong).await?;
+            assert!(wrong_store.received_requests().await.unwrap().is_empty());
+            assert_eq!(f.file("F1").await["status"], "skipped");
+            worker::cleanup(&offline).await?;
+            worker::cleanup(&offline).await?;
+            assert!(!worker::orphan_files_once(&offline, &f.team).await?);
+            sql(&f.state,"UPDATE slack_files SET updated_at=updated_at-interval '61 seconds' WHERE team_id=$1 RETURNING '{}'::text",&[&f.team]).await?;
+            worker::cleanup(&offline).await?;
+        }
+        assert!(!worker::orphan_files_once(&wrong, &f.team).await?);
+        assert!(wrong_store.received_requests().await.unwrap().is_empty());
+        assert!(worker::orphan_files_once(&offline, &f.team).await?);
+        assert!(!worker::orphan_files_once(&offline, &f.team).await?);
+        let counts=sql(&f.state,"SELECT json_build_object('n',processed_files)::text FROM slack_import_jobs WHERE id=$1",&[&job]).await?;
+        assert_eq!(counts[0]["n"], 1);
+    }
+    assert!(mock.received_requests().await.unwrap().is_empty());
+    sql(
+        &f.state,
+        "DELETE FROM slack_files WHERE team_id='A'||$1 RETURNING '{}'::text",
+        &[&f.team],
+    )
+    .await?;
     Ok(())
 }

@@ -686,6 +686,7 @@ describe("MessageRow", () => {
     const mine = screen.getByRole("button", {
       name: "👍 3 件（自分もリアクション済み）",
     });
+    expect(mine.textContent).toContain("3");
     expect(mine.getAttribute("aria-pressed")).toBe("true");
     expect(mine.className).toContain("border-brand/40");
 
@@ -699,12 +700,15 @@ describe("MessageRow", () => {
 
   it("renders the reply count only for a root message", async () => {
     const onOpenThread = vi.fn();
-    renderRow(buildItem(), false, { replyCount: 4, onOpenThread });
+    const { update, container } = renderRow(buildItem(), false, { replyCount: 4, onOpenThread });
 
     const reply = screen.getByRole("button", { name: "4 件の返信（スレッドを開く）" });
     expect(reply.textContent).toContain("4 件の返信");
     await userEvent.click(reply);
     expect(onOpenThread).toHaveBeenCalledOnce();
+
+    update({ replyCount: 0 });
+    expect(container.textContent).not.toContain("件の返信");
   });
 
   it("groups the overflow menu and quick actions within one toolbar", () => {
@@ -823,7 +827,7 @@ describe("copy message link", () => {
     const copy = vi.spyOn(navigator.clipboard, "writeText").mockResolvedValue();
     const success = vi.spyOn(toast, "success").mockReturnValue("link-success");
     try {
-      renderRow(buildItem({ channel_id }));
+      renderRow(buildItem({ channel_id, content: "secret body" }));
       await openMenu();
       await userEvent.click(screen.getByRole("menuitem", { name: "メッセージリンクをコピー" }));
       await waitFor(() =>
@@ -851,23 +855,6 @@ describe("copy message link", () => {
           `${window.location.origin}/channels/channel-1?thread=thread-root&message=message-1`,
         ),
       );
-    } finally {
-      copy.mockRestore();
-      success.mockRestore();
-    }
-  });
-
-  it("sits next to the original-text copy and does not copy the body", async () => {
-    const copy = vi.spyOn(navigator.clipboard, "writeText").mockResolvedValue();
-    const success = vi.spyOn(toast, "success").mockReturnValue("link-success");
-    try {
-      renderRow(buildItem({ channel_id, content: "secret body" }));
-      await openMenu();
-      const names = screen.getAllByRole("menuitem").map((item) => item.textContent);
-      expect(names.indexOf("メッセージリンクをコピー")).toBe(names.indexOf("原文をコピー") + 1);
-      await userEvent.click(screen.getByRole("menuitem", { name: "メッセージリンクをコピー" }));
-      await waitFor(() => expect(copy).toHaveBeenCalledOnce());
-      expect(copy.mock.calls[0]![0]).not.toContain("secret body");
     } finally {
       copy.mockRestore();
       success.mockRestore();
@@ -963,13 +950,10 @@ describe("link target highlight", () => {
     });
   });
 
-  it("shows nothing unless a run is given", () => {
-    renderRow(buildItem());
+  it("starts a three-blink highlight only when a run is given, then fades out", async () => {
+    const view = renderRow(buildItem());
     expect(overlay()).toBeNull();
-  });
-
-  it("blinks three times in 0.5s, stays lit for 1.5s, then fades out in 0.5s", async () => {
-    renderRow(buildItem(), false, { highlightRun: 1 });
+    view.update({ highlightRun: 1 });
     const element = overlay()!;
     await waitFor(() => expect(element.getAnimations()).toHaveLength(1));
     const timing = element.getAnimations()[0]!.effect!.getTiming();

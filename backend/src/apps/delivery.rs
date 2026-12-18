@@ -51,7 +51,8 @@ async fn socket(
     let v=one(&mut tx,"SELECT json_build_object('id',i.id)::text FROM app_credentials t JOIN app_installations i ON i.id=t.installation_id JOIN apps a ON a.id=i.app_id WHERE t.id=$1 AND t.revoked_at IS NULL AND t.expires_at>now() AND i.active AND a.status='installed' AND i.manifest::jsonb->>'transport'='websocket'",&[&credential]).await?;
     let installation = v["id"].as_str().unwrap().to_owned();
     lock_installation(&mut tx, &installation).await?;
-    one(&mut tx,"SELECT '{}'::text FROM app_credentials t JOIN app_installations i ON i.id=t.installation_id JOIN apps a ON a.id=i.app_id WHERE t.id=$1 AND t.user_id IS NULL AND t.revoked_at IS NULL AND t.expires_at>now() AND i.active AND a.status='installed' AND t.scopes::jsonb <@ i.scopes::jsonb",&[&credential]).await?;
+    let live=one(&mut tx,&format!("SELECT json_build_object('revision',i.revision)::text {LIVE_CREDENTIAL} AND t.id=$1 AND t.user_id IS NULL AND i.manifest::jsonb->>'transport'='websocket'"),&[&credential]).await?;
+    let revision = live["revision"].to_string();
     let count=one(&mut tx,"SELECT json_build_object('count',count(*))::text FROM app_socket_sessions WHERE installation_id=$1 AND expires_at>now()",&[&installation]).await?;
     if count["count"].as_u64().unwrap_or(0) >= 4 {
         return Err(AppError::RateLimited);
@@ -67,12 +68,12 @@ async fn socket(
     tx.commit().await?;
     Ok(upgrade
         .max_message_size(64 * 1024)
-        .on_upgrade(move |ws| run_socket(s, ws, installation, credential, session)))
+        .on_upgrade(move |ws| run_socket(s, ws, installation, credential, session, revision)))
 }
-pub(crate) async fn active(s: &AppState, credential: &str) -> Result<bool, AppError> {
+async fn active_revision(s: &AppState, credential: &str, revision: &str) -> Result<bool, AppError> {
     let mut db = s.db.clone();
     let mut tx = db.transaction().await?;
-    Ok(one(&mut tx,"SELECT json_build_object('ok',EXISTS(SELECT 1 FROM app_credentials t JOIN app_installations i ON i.id=t.installation_id JOIN apps a ON a.id=i.app_id WHERE t.id=$1 AND t.revoked_at IS NULL AND t.expires_at>now() AND i.active AND a.status='installed' AND t.scopes::jsonb <@ i.scopes::jsonb AND NOT EXISTS(SELECT 1 FROM users u WHERE u.id=COALESCE(t.user_id,a.bot_user_id) AND u.is_deactivated)))::text",&[credential]).await?["ok"]==true)
+    session_active(&mut tx, credential, revision).await
 }
 /// WebSocket 向け。リースは 3 秒。
 pub async fn claim(db: &toasty::Db, installation: &str) -> Result<Option<Value>, AppError> {
@@ -124,8 +125,17 @@ async fn claim_filtered(
     // 待ちで開始から時間が経つと、リースが実質的に短くなり送信中に再取得されるため。
     // 初回の配信時刻（first_delivered_at。イベントを根拠にした書き込みの 15 分の起点）も、同じ理由で
     // advisory lock を取った後の clock_timestamp() にする。再配信では、保存済みの初回の時刻を変えない。
+    // 他のインストールの履歴が多いと、推定件数が少なくなり、全候補を認可してから
+    // ソートする計画が選ばれる。取得中だけ app_deliveries_claim_order の順に読み、
+    // 最初の認可済み行で止める。入れ子の関数でソートのコスト補正による JIT 起動も避ける。
+    one(
+        &mut tx,
+        "SELECT json_build_array(set_config('enable_sort','off',true),set_config('jit','off',true))::text",
+        &[],
+    ).await?;
+    // ロック待ち中に作成された終了通知も、この文の開始時点で取得できるようにする。
     let lease = uuid::Uuid::new_v4().to_string();
-    let rows=query(&mut tx,"WITH candidate AS(SELECT d.id FROM app_deliveries d WHERE d.installation_id=$1 AND app_delivery_allowed(d) AND (NOT $4::boolean OR d.event_type IN('app.uninstalled','tokens.revoked','app.deleted')) AND (NOT $3::boolean OR d.first_delivered_at IS NOT NULL OR app_event_quota_exempt(d.event_type)) AND d.acked_at IS NULL AND d.available_at<=now() AND d.expires_at>now() AND (d.lease_until IS NULL OR d.lease_until<now()) ORDER BY CASE WHEN d.event_type='app.uninstalled' THEN 0 ELSE 1 END,d.created_at,d.id FOR UPDATE SKIP LOCKED LIMIT 1) UPDATE app_deliveries d SET attempts=attempts+1,first_delivered_at=COALESCE(first_delivered_at,clock_timestamp()),lease_until=clock_timestamp()+make_interval(secs=>$5::text::int),lease_token=$2,available_at=clock_timestamp()+make_interval(secs=>LEAST(3600,power(2,LEAST(attempts+1,12))::integer)) FROM candidate c WHERE d.id=c.id RETURNING json_build_object('delivery_id',d.id,'ack_token',d.lease_token,'event',app_delivery_payload(d),'attempt',d.attempts)::text",&[installation,&lease,if limited {"true"}else{"false"},if terminal_only {"true"}else{"false"},&lease_secs.to_string()]).await?;
+    let rows=query(&mut tx,"WITH candidate AS(SELECT d.id FROM app_deliveries d WHERE d.installation_id=$1 AND app_delivery_allowed(d) AND (NOT $4::boolean OR d.event_type IN('app.uninstalled','tokens.revoked','app.deleted')) AND (NOT $3::boolean OR d.first_delivered_at IS NOT NULL OR app_event_quota_exempt(d.event_type)) AND d.acked_at IS NULL AND d.available_at<'infinity'::timestamptz AND d.available_at<=statement_timestamp() AND d.expires_at>statement_timestamp() AND (d.lease_until IS NULL OR d.lease_until<statement_timestamp()) ORDER BY CASE WHEN d.event_type='app.uninstalled' THEN 0 ELSE 1 END,d.created_at,d.id FOR UPDATE SKIP LOCKED LIMIT 1) UPDATE app_deliveries d SET attempts=attempts+1,first_delivered_at=COALESCE(first_delivered_at,clock_timestamp()),lease_until=clock_timestamp()+make_interval(secs=>$5::text::int),lease_token=$2,available_at=clock_timestamp()+make_interval(secs=>LEAST(3600,power(2,LEAST(attempts+1,12))::integer)) FROM candidate c WHERE d.id=c.id RETURNING json_build_object('delivery_id',d.id,'ack_token',d.lease_token,'event',app_delivery_payload(d),'attempt',d.attempts)::text",&[installation,&lease,if limited {"true"}else{"false"},if terminal_only {"true"}else{"false"},&lease_secs.to_string()]).await?;
     tx.commit().await?;
     let value = rows.into_iter().next();
     if let Some(event) = &value {
@@ -138,6 +148,104 @@ async fn claim_filtered(
     }
     Ok(value)
 }
+#[derive(Clone, Copy)]
+pub enum DeliveryTarget<'a> {
+    Http(&'a str, &'a str),
+    WebSocket(&'a str),
+    Session(&'a str, &'a str),
+    Terminal,
+}
+
+/// claim 後に変わり得る権限・本文の公開状態・宛先を、同じリースの最新の行で確認する。
+/// 外部 I/O の間はトランザクションを保持しない。
+pub async fn can_send(
+    db: &toasty::Db,
+    event: &Value,
+    target: DeliveryTarget<'_>,
+) -> Result<bool, AppError> {
+    can_send_before(
+        db,
+        event,
+        target,
+        tokio::time::Instant::now() + Duration::from_secs(3),
+    )
+    .await
+}
+
+async fn can_send_before(
+    db: &toasty::Db,
+    event: &Value,
+    target: DeliveryTarget<'_>,
+    deadline: tokio::time::Instant,
+) -> Result<bool, AppError> {
+    let mut db = db.clone();
+    let mut tx = db.transaction().await?;
+    // Future の破棄だけでは PostgreSQL のロック待ちは止まらない。
+    // プール待ちを差し引いた残り時間を、再認可の文にも設定する（0 は無制限）。
+    let millis = deadline
+        .saturating_duration_since(tokio::time::Instant::now())
+        .as_millis();
+    if millis == 0 {
+        return Ok(false);
+    }
+    one(
+        &mut tx,
+        "SELECT to_json(set_config('statement_timeout',$1,true))::text",
+        &[&format!("{millis}ms")],
+    )
+    .await?;
+    let mut params = vec![
+        event["delivery_id"].as_str().unwrap(),
+        event["ack_token"].as_str().unwrap(),
+    ];
+    // HTTP ワーカーには app_credentials.id の参照権限を与えない。
+    // SQL に埋め込むのは固定の条件だけで、接続ごとの値はすべてバインドする。
+    let destination = match target {
+        DeliveryTarget::Http(url, signing) => {
+            params.extend([url, signing]);
+            "i.manifest::jsonb->>'transport'='http' AND i.manifest::jsonb->>'event_url'=$3 AND i.signing_secret=$4"
+        }
+        DeliveryTarget::WebSocket(credential) | DeliveryTarget::Session(credential, _) => {
+            let revision = if let DeliveryTarget::Session(_, revision) = target {
+                revision
+            } else {
+                ""
+            };
+            params.extend([credential, revision]);
+            r#"i.manifest::jsonb->>'transport'='websocket' AND i.active AND EXISTS (
+                WITH connected AS MATERIALIZED (
+                    SELECT installation_id, user_id, revoked_at, expires_at, scopes
+                    FROM app_credentials WHERE id=$3
+                )
+                SELECT 1 FROM connected t JOIN apps a ON a.id=i.app_id
+                JOIN users u ON u.id=a.bot_user_id
+                WHERE t.installation_id=i.id AND t.user_id IS NULL
+                AND t.revoked_at IS NULL AND t.expires_at>clock_timestamp()
+                AND t.scopes::jsonb <@ i.scopes::jsonb
+                AND a.status='installed' AND a.deleted_at IS NULL AND NOT u.is_deactivated
+                AND a.revision=i.revision AND ($4='' OR i.revision::text=$4))"#
+        }
+        DeliveryTarget::Terminal => {
+            r#"i.manifest::jsonb->>'transport'='websocket'
+                AND (delivery).event_type IN ('app.uninstalled','tokens.revoked','app.deleted')
+                AND EXISTS (SELECT 1 FROM apps a WHERE a.id=i.app_id AND a.status='disabled')"#
+        }
+    };
+    let sql = format!(
+        r#"WITH leased AS MATERIALIZED (
+ SELECT d AS delivery FROM app_deliveries d WHERE d.id=$1 AND d.lease_token=$2
+ )
+ SELECT app_delivery_payload(delivery)::text
+ FROM leased JOIN app_installations i ON i.id=(delivery).installation_id
+ WHERE (delivery).acked_at IS NULL
+ AND (delivery).lease_until>clock_timestamp() AND (delivery).expires_at>clock_timestamp()
+ AND {destination}
+ AND app_delivery_allowed(delivery)"#
+    );
+    let rows = query(&mut tx, &sql, &params).await?;
+    Ok(rows.first() == Some(&event["event"]))
+}
+
 /// ACK を記録し、成功時はイベント作成から ACK までの秒数を返す。
 pub async fn ack(
     db: &toasty::Db,
@@ -157,9 +265,10 @@ async fn run_socket(
     installation: String,
     credential: String,
     session: String,
+    revision: String,
 ) {
     let _ws_guard = crate::metrics::WsConnectionGuard::enter("app_delivery");
-    run_socket_inner(&s, &mut ws, &installation, &credential, &session).await;
+    run_socket_inner(&s, &mut ws, &installation, &credential, &session, &revision).await;
     let mut db = s.db.clone();
     if let Ok(mut tx) = db.transaction().await {
         let _ = toasty::sql::statement("DELETE FROM app_socket_sessions WHERE id=$1")
@@ -175,6 +284,7 @@ async fn run_socket_inner(
     installation: &str,
     credential: &str,
     session: &str,
+    revision: &str,
 ) {
     if ws
         .send(Message::Text(
@@ -192,31 +302,38 @@ async fn run_socket_inner(
     let mut ticks = tokio::time::interval(Duration::from_secs(1));
     let mut frames = FrameBudget::default();
     let mut last_presence = std::time::Instant::now() - Duration::from_secs(5);
-    loop {
+    'socket: loop {
         tokio::select! {
         _=ticks.tick()=>{
-         if !active(s,credential).await.unwrap_or(false){terminal_socket(s,ws,installation).await;break;}
+         if !active_revision(s,credential,revision).await.unwrap_or(false){terminal_socket(s,ws,installation,None).await;break;}
          if !renew_socket(s,session).await.unwrap_or(false){break;}
          if !subscriptions.is_empty() && last_presence.elapsed()>=Duration::from_secs(5) {
           last_presence=std::time::Instant::now();
-          match presence_snapshot(s,credential,&subscriptions).await {
+          match presence_snapshot(s,credential,revision,&subscriptions).await {
            Ok(snapshot)=>{if snapshot!=previous_presence {previous_presence=snapshot.clone();if ws.send(Message::Text(json!({"type":"presence_snapshot","users":snapshot}).to_string().into())).await.is_err(){break;}}},Err(_)=>break
           }
          }
          for _ in 0..16 {match claim(&s.db,installation).await{
           Ok(Some(event))=>{
+           if !can_send(&s.db,&event,DeliveryTarget::Session(credential,revision)).await.unwrap_or(false){
+            if !active_revision(s,credential,revision).await.unwrap_or(false){
+             terminal_socket(s,ws,installation,Some(event)).await;
+             break 'socket;
+            }
+            break;
+           }
            if ws.send(Message::Text(event.to_string().into())).await.is_err(){break;}
           },Ok(None)=>break,Err(_)=>return
          }}
         },
         frame=ws.recv()=>{if !frames.allow(){break;}match frame{
          Some(Ok(Message::Text(text)))=>{
-          if !active(s,credential).await.unwrap_or(false){terminal_socket(s,ws,installation).await;break;}
+          if !active_revision(s,credential,revision).await.unwrap_or(false){terminal_socket(s,ws,installation,None).await;break;}
           if let Ok(v)=serde_json::from_str::<Value>(&text)
            && matches!(v["type"].as_str(),Some("presence_query"|"presence_sub")) {
             if !presence_allowed(s,installation).await.unwrap_or(false){if ws.send(Message::Text(json!({"type":"error","error":"presence_rate_limited"}).to_string().into())).await.is_err(){break;}continue;}
             let users=v["users"].as_array().filter(|ids|ids.len()<=500).and_then(|ids|ids.iter().map(|id|id.as_str().map(str::to_owned)).collect::<Option<Vec<_>>>());
-            let result=match users.as_ref(){Some(ids)=>presence_snapshot(s,credential,ids).await,None=>Err(AppError::BadRequest("users must contain at most 500 user IDs".into()))};
+            let result=match users.as_ref(){Some(ids)=>presence_snapshot(s,credential,revision,ids).await,None=>Err(AppError::BadRequest("users must contain at most 500 user IDs".into()))};
             match result {Ok(snapshot)=>{if v["type"]=="presence_sub"{subscriptions=users.unwrap();previous_presence=snapshot.clone();}
             if ws.send(Message::Text(json!({"type":"presence_snapshot","request_id":v["id"],"users":snapshot}).to_string().into())).await.is_err(){break;}},Err(_)=>{if ws.send(Message::Text(json!({"type":"error","request_id":v["id"],"error":"Presence request denied or invalid"}).to_string().into())).await.is_err(){break;}}}
             continue;
@@ -239,16 +356,48 @@ async fn run_socket_inner(
 async fn presence_snapshot(
     s: &AppState,
     credential: &str,
+    revision: &str,
     users: &[String],
 ) -> Result<Value, AppError> {
     let mut db = s.db.clone();
     let mut tx = db.transaction().await?;
-    let identity=one(&mut tx,"SELECT json_build_object('id',COALESCE(t.user_id,a.bot_user_id))::text FROM app_credentials t JOIN app_installations i ON i.id=t.installation_id JOIN apps a ON a.id=i.app_id WHERE t.id=$1 AND t.revoked_at IS NULL AND t.expires_at>now() AND i.active AND a.status='installed' AND t.scopes::jsonb ? 'users:read' AND i.scopes::jsonb ? 'users:read'",&[credential]).await?;
+    let identity=one(&mut tx,&format!("SELECT json_build_object('id',COALESCE(t.user_id,a.bot_user_id))::text {LIVE_CREDENTIAL} AND t.id=$1 AND i.revision::text=$2 AND t.scopes::jsonb ? 'users:read' AND i.scopes::jsonb ? 'users:read'"),&[credential,revision]).await?;
     let rows=query(&mut tx,"SELECT json_build_object('user_id',u.id,'presence',CASE WHEN u.is_deactivated THEN 'away' ELSE COALESCE(e.presence,'away') END)::text FROM users u LEFT JOIN user_event_settings e ON e.user_id=u.id WHERE $1::jsonb ? u.id AND (u.id=$2 OR NOT EXISTS(SELECT 1 FROM users WHERE id=$2 AND is_guest) OR EXISTS(SELECT 1 FROM channel_user me JOIN channel_user other ON other.channel_id=me.channel_id JOIN channels c ON c.id=me.channel_id WHERE me.user_id=$2 AND other.user_id=u.id AND c.deleted_at IS NULL)) ORDER BY u.id",&[&json!(users).to_string(),identity["id"].as_str().unwrap()]).await?;
+    if !session_active(&mut tx, credential, revision).await? {
+        return Err(AppError::Unauthorized(
+            "Presence subscription expired".into(),
+        ));
+    }
     Ok(json!(rows))
 }
 
-async fn terminal_socket(s: &AppState, ws: &mut WebSocket, installation: &str) {
+async fn terminal_socket(
+    s: &AppState,
+    ws: &mut WebSocket,
+    installation: &str,
+    claimed: Option<Value>,
+) {
+    let deadline = tokio::time::Instant::now() + Duration::from_secs(5);
+    let _ = tokio::time::timeout_at(
+        deadline,
+        send_terminal_events(s, ws, installation, claimed, deadline),
+    )
+    .await;
+}
+
+async fn send_terminal_events(
+    s: &AppState,
+    ws: &mut WebSocket,
+    installation: &str,
+    claimed: Option<Value>,
+    deadline: tokio::time::Instant,
+) {
+    let mut pending = claimed.filter(|e| {
+        matches!(
+            e["event"]["type"].as_str(),
+            Some("app.uninstalled" | "tokens.revoked" | "app.deleted")
+        )
+    });
     let mut db = s.db.clone();
     let Ok(mut tx) = db.transaction().await else {
         return;
@@ -258,12 +407,24 @@ async fn terminal_socket(s: &AppState, ws: &mut WebSocket, installation: &str) {
     if !disabled {
         return;
     }
-    let deadline = tokio::time::Instant::now() + Duration::from_secs(5);
     for _ in 0..64 {
         if tokio::time::Instant::now() >= deadline {
             break;
         }
-        if let Ok(Some(event)) = claim_filtered(&s.db, installation, true, 3, None).await {
+        let next = match pending.take() {
+            Some(event) => Ok(Some(event)),
+            None => claim_filtered(&s.db, installation, true, 3, None).await,
+        };
+        if let Ok(Some(event)) = next {
+            if !can_send_before(&s.db, &event, DeliveryTarget::Terminal, deadline)
+                .await
+                .unwrap_or(false)
+            {
+                continue;
+            }
+            if tokio::time::Instant::now() >= deadline {
+                return;
+            }
             if ws
                 .send(Message::Text(event.to_string().into()))
                 .await
@@ -348,11 +509,7 @@ fn status_class(e: &AppError) -> &'static str {
         "other"
     }
 }
-async fn signed_post(
-    url: &str,
-    signing: &str,
-    event: &Value,
-) -> Result<reqwest::Response, AppError> {
+async fn pinned_client(url: &str) -> Result<reqwest::Client, AppError> {
     validate_https(url)?;
     let url = reqwest::Url::parse(url).map_err(|e| AppError::Internal(e.into()))?;
     let host = url.host_str().unwrap();
@@ -372,6 +529,15 @@ async fn signed_post(
         .timeout(Duration::from_secs(3))
         .build()
         .map_err(|e| AppError::Internal(e.into()))?;
+    Ok(client)
+}
+
+async fn signed_post(
+    client: reqwest::Client,
+    url: &str,
+    signing: &str,
+    event: &Value,
+) -> Result<reqwest::Response, AppError> {
     let timestamp = jiff::Timestamp::now().as_second().to_string();
     let body = event.to_string();
     let mut mac = Hmac::<Sha256>::new_from_slice(signing.as_bytes()).unwrap();
@@ -408,14 +574,66 @@ async fn signed_post(
     }
     Ok(response)
 }
-async fn deliver(url: &str, signing: &str, event: &Value) -> Result<(), AppError> {
-    signed_post(url, signing, event).await?;
-    Ok(())
+fn authorization_timeout(error: tokio::time::error::Elapsed) -> AppError {
+    AppError::Internal(error.into())
+}
+
+async fn deliver(
+    db: &toasty::Db,
+    url: &str,
+    signing: &str,
+    event: &Value,
+) -> Result<bool, AppError> {
+    // 3 秒の予算は共通。DB 待ちの期限切れは送信先の障害に数えない。
+    let deadline = tokio::time::Instant::now() + Duration::from_secs(3);
+    let timeout = |_| AppError::BadGateway(MSG_TIMEOUT.into());
+    let client = tokio::time::timeout_at(deadline, pinned_client(url))
+        .await
+        .map_err(timeout)??;
+    authorize_and_send(
+        deadline,
+        can_send_before(db, event, DeliveryTarget::Http(url, signing), deadline),
+        signed_post(client, url, signing, event),
+    )
+    .await
+}
+
+// 通常の再認可に 100ms を見込む。これを超えて送信時間が削られたときは、
+// 全体の期限切れだけでは宛先の遅延と区別できない。DNS・接続エラー・HTTP 応答は従来どおり扱う。
+const AUTHORIZATION_ALLOWANCE: Duration = Duration::from_millis(100);
+
+async fn authorize_and_send<T>(
+    deadline: tokio::time::Instant,
+    authorize: impl Future<Output = Result<bool, AppError>>,
+    send: impl Future<Output = Result<T, AppError>>,
+) -> Result<bool, AppError> {
+    let start = tokio::time::Instant::now();
+    if !tokio::time::timeout_at(deadline, authorize)
+        .await
+        .map_err(authorization_timeout)??
+    {
+        return Ok(false);
+    }
+    let now = tokio::time::Instant::now();
+    if now >= deadline {
+        return Ok(false);
+    }
+    match tokio::time::timeout_at(deadline, send).await {
+        Ok(response) => {
+            response?;
+        }
+        Err(e) if now.duration_since(start) > AUTHORIZATION_ALLOWANCE => {
+            return Err(authorization_timeout(e));
+        }
+        Err(_) => return Err(AppError::BadGateway(MSG_TIMEOUT.into())),
+    }
+    Ok(true)
 }
 
 pub async fn verify_endpoint(url: &str, signing: &str) -> Result<(), AppError> {
     let challenge = secret("zoo_challenge_");
     let response = signed_post(
+        pinned_client(url).await?,
         url,
         signing,
         &json!({"type":"url_verification","challenge":challenge}),
@@ -528,7 +746,62 @@ pub async fn maintenance_loop(db: toasty::Db) {
             }
         }
     };
-    tokio::join!(maintain, expiry);
+    // HTTP を停止した API でも WebSocket の滞留を掃除する。末尾まで進んだら 1 分休む。
+    let prune = async {
+        let mut cursor = None;
+        loop {
+            match prune_delivery_queue(&db, cursor.take()).await {
+                Ok(next) => cursor = next,
+                Err(e) => tracing::warn!(error=%e,"App delivery expiry failed"),
+            }
+            tokio::time::sleep(if cursor.is_some() {
+                Duration::from_millis(100)
+            } else {
+                Duration::from_secs(60)
+            })
+            .await;
+        }
+    };
+    tokio::join!(maintain, expiry, prune);
+}
+
+/// 未 ACK 行を期限順に最大 256 件確認。自然期限切れは履歴と遅着 ACK 用のリースを残す。
+/// 回収済みの行は取得と巡回の両索引から外し、手動再送で available_at が戻れば再び対象にする。
+pub async fn prune_delivery_queue(
+    db: &toasty::Db,
+    cursor: Option<(String, String)>,
+) -> Result<Option<(String, String)>, AppError> {
+    let mut db = db.clone();
+    let mut tx = db.transaction().await?;
+    // 同一期限の行が多いと expiry 単列の索引と incremental sort は LIMIT 前に全件読む。
+    // このトランザクションだけ、期限と ID の両方で順序付けた索引から取得する。
+    one(&mut tx, "SELECT json_build_array(set_config('enable_incremental_sort','off',true),set_config('enable_sort','off',true))::text",&[]).await?;
+    let (expiry, id) = cursor.unwrap_or_else(|| ("-infinity".into(), String::new()));
+    let row = one(&mut tx,r#"WITH page AS MATERIALIZED (
+ SELECT expires_at,id FROM app_deliveries
+ WHERE acked_at IS NULL AND available_at<'infinity'::timestamptz AND (expires_at,id)>($1::text::timestamptz,$2)
+ ORDER BY expires_at,id LIMIT 256
+), stale AS MATERIALIZED (
+ SELECT d.id FROM page p CROSS JOIN LATERAL (
+  SELECT id FROM app_deliveries q WHERE q.id=p.id AND q.acked_at IS NULL
+   AND q.expires_at=p.expires_at AND q.available_at<'infinity'::timestamptz
+   AND CASE WHEN q.expires_at<=now() THEN true ELSE NOT app_delivery_source_exists(q) END
+  FOR UPDATE SKIP LOCKED
+ ) d
+), expired AS (
+ UPDATE app_deliveries d SET available_at='infinity',expires_at=LEAST(d.expires_at,now()),
+ -- 送信済みの同じ試行の ACK は、投稿の回収後も受理する。
+ lease_until=CASE WHEN d.expires_at<=now() THEN d.lease_until END,
+ last_error=CASE WHEN d.expires_at<=now() THEN d.last_error ELSE 'Message no longer available' END
+ FROM stale WHERE d.id=stale.id
+)
+SELECT json_build_object('expiry',max(expires_at),'id',max(id))::text FROM page
+ WHERE expires_at=(SELECT max(expires_at) FROM page) AND (SELECT count(*) FROM page)=256"#,&[&expiry,&id]).await?;
+    tx.commit().await?;
+    Ok(row["expiry"]
+        .as_str()
+        .zip(row["id"].as_str())
+        .map(|(e, i)| (e.to_owned(), i.to_owned())))
 }
 
 /// HTTP 配信と配信履歴（30 日保持）の削除のループ。`shutdown` が true になると新しい配信（リース）を取らず、
@@ -861,16 +1134,20 @@ async fn http_install(
         return Ok(false);
     };
     {
-        let result = tokio::time::timeout(
-            Duration::from_secs(3),
-            deliver(
-                i["url"].as_str().unwrap_or(""),
-                i["secret"].as_str().unwrap(),
-                &event,
-            ),
+        let result = deliver(
+            db,
+            i["url"].as_str().unwrap_or(""),
+            i["secret"].as_str().unwrap(),
+            &event,
         )
-        .await
-        .unwrap_or_else(|_| Err(AppError::BadGateway(MSG_TIMEOUT.into())));
+        .await;
+        let result = match result {
+            Ok(false) => {
+                breakers.record(&host, super::circuit::Outcome::Ignore);
+                return Ok(false);
+            }
+            other => other.map(|_| ()),
+        };
         breakers.record(&host, breaker_outcome(&result));
         match result {
             Ok(()) => {
@@ -1003,6 +1280,59 @@ mod tests {
         assert!(b.reserve("slow.example"));
         assert!(!b.reserve("slow.example"));
     }
+    #[tokio::test]
+    async fn authorization_timeout_does_not_open_the_host_circuit() {
+        let result = tokio::time::timeout(Duration::ZERO, std::future::pending::<()>())
+            .await
+            .map_err(authorization_timeout);
+        assert!(matches!(
+            breaker_outcome(&result),
+            super::super::circuit::Outcome::Ignore
+        ));
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn late_authorization_does_not_blame_the_endpoint() {
+        use super::super::circuit::Outcome;
+        use tokio::time::{Instant, sleep};
+        for (delay, expected) in [
+            (2900, Outcome::Ignore),
+            (100, Outcome::Failure),
+            (101, Outcome::Ignore),
+            (1, Outcome::Failure),
+        ] {
+            let start = Instant::now();
+            let result = authorize_and_send(
+                start + Duration::from_secs(3),
+                async {
+                    sleep(Duration::from_millis(delay)).await;
+                    Ok(true)
+                },
+                async {
+                    sleep(Duration::from_secs(4)).await;
+                    Ok(())
+                },
+            )
+            .await
+            .map(|_| ());
+            assert_eq!(start.elapsed(), Duration::from_secs(3));
+            assert_eq!(breaker_outcome(&result), expected);
+        }
+        for error in [MSG_SEND.to_owned(), format!("{MSG_STATUS_PREFIX}503")] {
+            let result = authorize_and_send(
+                Instant::now() + Duration::from_secs(3),
+                async {
+                    sleep(Duration::from_millis(2900)).await;
+                    Ok(true)
+                },
+                async { Err::<(), _>(AppError::BadGateway(error)) },
+            )
+            .await
+            .map(|_| ());
+            assert_eq!(breaker_outcome(&result), Outcome::Failure);
+        }
+    }
+
     #[test]
     fn classifies_delivery_errors_without_leaking_details() {
         let bad = |m: &str| AppError::BadGateway(m.into());

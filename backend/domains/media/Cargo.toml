@@ -1,0 +1,19 @@
+[package]
+name = "citadel-media"
+version = "0.1.0"
+edition = "2024"
+publish = false
+
+[dependencies]
+percent-encoding = "2"
+
+[package.metadata.citadel]
+tables = [
+    "attachments",
+    "home_image_deletion_queue",
+    "home_image_upload_rates",
+    "home_images",
+    "shared_emoji_source",
+    "shared_emojis",
+    "workspace_emojis",
+]

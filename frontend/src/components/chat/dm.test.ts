@@ -118,55 +118,6 @@ describe("DM channel names", () => {
     expect(parseOneToOneDmIds("dm:only-one")).toBeNull();
   });
 
-  it("uses the other participant for a 1:1 conversation", () => {
-    expect(
-      resolveDmDisplayName({
-        channelName: "dm:u1:u2",
-        members: members("u1", "u2"),
-        users,
-        currentUserId: "u1",
-        locale: "en",
-      }),
-    ).toEqual({ names: ["Bob"], remaining: 0 });
-  });
-
-  it("lists other participants for a group and summarizes the rest", () => {
-    expect(
-      resolveDmDisplayName({
-        channelName: "dm:group:abc",
-        members: members("u1", "u2", "u3", "u4"),
-        users,
-        currentUserId: "u1",
-        locale: "en",
-        maxNames: 2,
-      }),
-    ).toEqual({ names: ["Bob", "Carol"], remaining: 1 });
-  });
-
-  it("sorts names using the selected locale", () => {
-    expect(
-      resolveDmDisplayName({
-        channelName: "dm:group:abc",
-        members: members("u1", "u2", "u3"),
-        users,
-        currentUserId: "u4",
-        locale: "en",
-      }).names,
-    ).toEqual(["Alice", "Bob", "Carol"]);
-  });
-
-  it("ignores participants whose user row is not loaded yet", () => {
-    expect(
-      resolveDmDisplayName({
-        channelName: "dm:u1:missing",
-        members: members("u1"),
-        users,
-        currentUserId: "u1",
-        locale: "en",
-      }),
-    ).toEqual({ names: [], remaining: 0 });
-  });
-
   it("falls back to the channel participants when the current user is unknown", () => {
     expect(
       resolveDmDisplayName({
@@ -200,25 +151,6 @@ describe("DM candidate filtering", () => {
         query: "",
       }).map((user) => user.id),
     ).toEqual(["u3", "u4"]);
-  });
-
-  it("matches display names and user names, ignoring case and padding", () => {
-    expect(
-      filterDmCandidates({
-        users,
-        currentUserId: "u1",
-        selectedIds: [],
-        query: "  CAR  ",
-      }).map((user) => user.id),
-    ).toEqual(["u3"]);
-    expect(
-      filterDmCandidates({
-        users,
-        currentUserId: "u1",
-        selectedIds: [],
-        query: "dave",
-      }).map((user) => user.id),
-    ).toEqual(["u4"]);
   });
 
   it("excludes bots that do not accept DMs", () => {

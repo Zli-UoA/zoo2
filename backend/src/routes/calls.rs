@@ -1812,12 +1812,14 @@ async fn call_stream(
     // 招待の更新 (失敗しても通話への参加は妨げない)。
     // 呼ばれた人が入ったら、その招待は応答済み。DM は、空の部屋に最初の 1 人が入ったら相手を呼ぶ。
     match call_invites::accept_on_join(&mut db, &channel_id, &user.id).await {
-        Ok(ended) => push::dispatch_call_invite_ends(state.db.clone(), ended),
+        Ok(ended) => push::dispatch_call_invite_ends(state.db.clone(), ended).await,
         Err(e) => tracing::warn!("Failed to mark call invites accepted on join: {e}"),
     }
     if ch.is_dm && first_in_room {
         match call_invites::create_dm_invites(&mut db, sfu, &channel_id, &user.id).await {
-            Ok(created) => push::dispatch_call_invites(state.db.clone(), created, sfu.is_some()),
+            Ok(created) => {
+                push::dispatch_call_invites(state.db.clone(), created, sfu.is_some()).await
+            }
             Err(e) => tracing::warn!("Failed to create DM call invites: {e}"),
         }
     }

@@ -40,6 +40,10 @@ export const ConsistentSize: Story = {
       await expect(element.getBoundingClientRect().width).toBe(20);
       await expect(element.getBoundingClientRect().height).toBe(20);
     }
+    await expect(canvasElement).toHaveTextContent("🎉");
+    await expect(canvasElement).toHaveTextContent("😀");
+    await expect(canvasElement.querySelectorAll("img")).toHaveLength(1);
+    await expect(image).toHaveAttribute("alt", "");
     await expect(image).toHaveAttribute("width", "20");
     await expect(image).toHaveAttribute("height", "20");
   }),

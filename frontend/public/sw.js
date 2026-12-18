@@ -999,6 +999,38 @@ async function markCall(kind, inviteId) {
   await cache.put(`/__call-${kind}/${inviteId}`, new Response(String(Date.now())));
 }
 
+// Push は終了→着信の順にも届く。着信の最大 TTL (30 秒) を超えて終了を覚え、
+// Worker が停止しても同じ招待だけは再表示しない。ストレージが使えない間はメモリで照合する。
+const endedCalls = new Map();
+const END_TTL = 60_000;
+const END_LIMIT = 128;
+const endPath = (tag) => `/__call-ended/${encodeURIComponent(tag)}`;
+
+async function rememberCallEnd(tag) {
+  const now = Date.now();
+  endedCalls.set(tag, now);
+  if (endedCalls.size > END_LIMIT) endedCalls.delete(endedCalls.keys().next().value);
+  try {
+    const cache = await caches.open("zoo-call-ended");
+    await cache.put(endPath(tag), new Response(String(now)));
+    const keys = await cache.keys();
+    await Promise.all(keys.slice(0, -END_LIMIT).map((key) => cache.delete(key)));
+  } catch {
+    // 終了の記録に失敗しても、表示中の通知は閉じる。
+  }
+}
+
+async function callEnded(tag) {
+  if (Date.now() - endedCalls.get(tag) < END_TTL) return true;
+  try {
+    const cache = await caches.open("zoo-call-ended");
+    const mark = await cache.match(endPath(tag));
+    return mark && Date.now() - Number(await mark.text()) < END_TTL;
+  } catch {
+    return false;
+  }
+}
+
 async function closeCallInvite(tag) {
   const open = await self.registration.getNotifications({ tag });
   for (const notification of open) notification.close();
@@ -1028,7 +1060,7 @@ self.addEventListener("push", (event) => {
   const title = typeof payload.title === "string" ? payload.title : "Zoo";
   if (payload.notificationType === "call_invite_end" && typeof payload.tag === "string") {
     // 通話の招待が終わった（応答・拒否・取り消し・不在）。出ている着信の通知を閉じる。
-    event.waitUntil(closeCallInvite(payload.tag));
+    event.waitUntil(Promise.all([rememberCallEnd(payload.tag), closeCallInvite(payload.tag)]));
     return;
   }
   event.waitUntil(
@@ -1053,6 +1085,11 @@ self.addEventListener("push", (event) => {
       }
       const isCallInvite =
         payload.notificationType === "call_invite" && typeof payload.inviteId === "string";
+      if (isCallInvite && (await callEnded(payload.tag))) {
+        // ブラウザーの代替通知も残さないよう、終了と同じ手順で閉じる。
+        await closeCallInvite(payload.tag);
+        return;
+      }
       await self.registration.showNotification(title, {
         body,
         icon: "/icons/icon-192.png",
@@ -1088,6 +1125,8 @@ self.addEventListener("push", (event) => {
             }
           : {}),
       });
+      // showNotification の完了待ちに終了した場合も閉じる。
+      if (isCallInvite && (await callEnded(payload.tag))) await closeCallInvite(payload.tag);
     })(),
   );
 });

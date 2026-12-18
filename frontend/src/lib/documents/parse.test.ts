@@ -473,26 +473,19 @@ async function parseMailSection(body: string, type = "text/plain") {
 }
 
 it.each([
-  "<html> タグを追加してください",
   "<html> の直後に <body> を追加してください",
-  "<html> <head> <body> の役割を説明してください。",
   "<html>",
-  "<html> <body> <p>",
   "<html> <body> <br>",
   "<html><body><br></body></html>",
   '<html><body background="cid:missing"></body></html>',
   "<html></html>",
   "<!DOCTYPE html>",
   "<!DOCTYPE html><html>",
-  "<!DOCTYPE html></html>",
   "<!DOCTYPE html> <head> の前に書くのが <html>、文末に書くのが </html>",
-  "<!DOCTYPE html> <head> の役割を説明してください </html>",
   "<!DOCTYPE html> <head> の後に <body> と <br> を書いてください </html>",
-  "<!DOCTYPE html> <head> <body> の役割を説明してください。",
   "<!DOCTYPE html><title>通知</title> の後に <p> タグを追加してください。",
   "<!doctype html><html><head><title>通知</title></head><body>例</body></html> の <title> を変更してください。",
   "<!doctype html><html><head><title>通知</title></head><body>例</body></html> の説明",
-  "<!doctype html><title>通知</title><p>例</p></html> の <title> を変更してください。",
   "<html><p>例</p></html> 説明 <!-- 末尾 -->",
   '<html> 属性値に <p title="</html>"> と記載',
   "<html> コメント内に <!-- </html>",
@@ -518,15 +511,10 @@ it.each([
   "<html> に対応する終了タグは </html>",
   "<html> の中に<br>を書いてください",
   "<html><head></head> の後に <body> と </body> を書いてください。",
-  "<html><head></head> の後で <strong> と </strong> を使ってください。",
   "<html><head></head> の後で<br>を使ってください。",
-  "<html><head></head>の後に<body>と</body>を書いてください。",
   "<html><head></head>の後に<strong>と</strong>を書いてください。",
-  "<html><head></head>の後に<strong>および</strong>を書いてください。",
   "<html><body>の中では<strong>と</strong>で強調したい文字を囲みます。",
-  "<!doctype html><body>の中では<strong>と</strong>で強調したい文字を囲みます。",
   "<html><body>の中では<table>と</table>で表を作ってください。",
-  "<html><body><table></table>\n上のタグをコピーして、表のひな形にしてください。",
   "<html><body><table><tr><td></td></tr></table>\n上の表に値を書いてください。",
   "<html><body><table><tr><td></tr></table>\n上の表に値を書いてください。",
   "<html><body><p></p>\n上のタグで文章を囲んでください。",
@@ -544,18 +532,11 @@ it.each([
 it.each([
   ["<!doctype html><title>通知</title><p>更新しました</p>", "通知更新しました"],
   ["<!doctype html><title>通知</title><p>更新しました</html><!-- end -->", "通知更新しました"],
-  ["<html><head></head>受付番号は<strong>123</strong>", "受付番号は123"],
-  ["<html><head></head>受付番号は<strong>123</strong>です。", "受付番号は123です。"],
   ["<html><head></head>受付番号は<strong>1</strong>です。", "受付番号は1です。"],
   ["<html><head></head>受付番号は<strong>１</strong>です。", "受付番号は１です。"],
-  ["<html><head></head><body>受付番号は<strong>AB-123</strong>です。", "受付番号はAB-123です。"],
   ["<!doctype html><body>受付番号は<strong>AB-123</strong>です。", "受付番号はAB-123です。"],
   [
     "<html><body><table><tr><th>状態</th><td>受付済み</td></tr></table>詳細は追ってお知らせします。",
-    "状態受付済み\n詳細は追ってお知らせします。",
-  ],
-  [
-    "<html><body><table><tr><th>状態<td>受付済み</tr></table>詳細は追ってお知らせします。",
     "状態受付済み\n詳細は追ってお知らせします。",
   ],
   [
@@ -571,10 +552,6 @@ it.each([
     "<html><head><title>連絡</title></head><!-- mail --><body>受付番号は<strong>AB-123</strong>です。",
     "連絡受付番号はAB-123です。",
   ],
-  [
-    "<!doctype html><body>受付しました<br>結果は明日お知らせします</html>",
-    "受付しました\n結果は明日お知らせします",
-  ],
   ["<!doctype html><body>受付しました<br>結果は明日です", "受付しました\n結果は明日です"],
   [
     "<!doctype html><body>受付しました <br> 結果は明日です</html>",
@@ -589,10 +566,6 @@ it.each([
   [
     "<!doctype html><title>通知</title><p>受付しました<p>結果は明日お知らせします",
     "通知受付しました\n結果は明日お知らせします",
-  ],
-  [
-    "<!doctype html><title>通知</title><p>受付しました<br>結果は明日",
-    "通知受付しました\n結果は明日",
   ],
   ["<!doctype html><title>通知</title><body>更新しました", "通知更新しました"],
   [

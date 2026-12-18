@@ -894,6 +894,18 @@ impl ApiClient {
         Ok((channel, envelope.txid))
     }
 
+    /// 主 DB からチャンネル情報を読み取り専用で取得する（`GET /api/channels/{id}`）。
+    /// 暗号化の切り替え結果が不明な DM を開き直したときに、退出済みの相手を再参加させずに
+    /// 現在の暗号化状態を確認するために使う。
+    pub async fn channel(&self, channel_id: &str) -> Result<CreatedChannel> {
+        let path = format!("/api/channels/{}", segment(channel_id));
+        Ok(self
+            .send_coded(Method::GET, &path, None)
+            .await?
+            .json()
+            .await?)
+    }
+
     /// [`Self::send`] と同じだが、エラーを [`crate::http::ApiError`] にする。
     async fn send_coded(
         &self,

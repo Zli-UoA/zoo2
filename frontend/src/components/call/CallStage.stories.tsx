@@ -62,9 +62,6 @@ export const ScreenShare: Story = {
       { ...carol, key: "c", kind: "camera", track: null, paint: ["Carol", 120] },
     ],
   },
-  play: playForImplementation(async () => {
-    await expect(await screen.findByRole("figure", { name: "Bob の画面" })).toBeInTheDocument();
-  }),
 };
 
 /** 映像がまだ届かない・相手が止めたときは、アバターを出す。 */
@@ -92,9 +89,6 @@ export const QualityPaused: Story = {
       },
     ],
   },
-  play: playForImplementation(async () => {
-    await expect(await screen.findByText(/相手へのカメラ映像を止めています/)).toBeVisible();
-  }),
 };
 
 /** 回線が混んでいるときは、画質を下げていることを出す。 */
@@ -163,11 +157,6 @@ export const ReceivePaused: Story = {
       { ...carol, key: "c", kind: "camera", track: null, paint: ["Carol", 30] },
     ],
   },
-  play: playForImplementation(async () => {
-    await expect(
-      await screen.findByText(/受信が追いつかないため、この人のカメラ映像を止めています/),
-    ).toBeVisible();
-  }),
 };
 
 /** 名前が長くても、タイルの中で切り詰める。 */

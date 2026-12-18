@@ -570,24 +570,35 @@ async fn shape(
         "cache-control",
         axum::http::HeaderValue::from_static("private, no-store"),
     );
-    // 資格情報とチャンネルの権限の再確認は、1 本ごとに毎秒ではなく 30 秒おきにする（接続プールを使い切らないため）。
-    let interval = tokio::time::interval(std::time::Duration::from_secs(30));
+    // Check after waiting for data, including the initial snapshot. During
+    // silence retain the existing 30 s cleanup budget without holding a DB connection.
     let stream = futures_util::stream::unfold(
         (
             body.into_data_stream(),
-            interval,
             guard_state,
             guard_principal,
             guard_channel,
         ),
-        |(mut source, mut ticks, state, p, channel)| async move {
+        |(mut source, state, p, channel)| async move {
             loop {
-                tokio::select! {
-                 _=ticks.tick()=>{
-                  if !super::delivery::active(&state,&p.credential_id).await.unwrap_or(false){return None;}
-                  if let Some(id)=&channel {let mut db=state.db.clone();let Ok(mut tx)=db.transaction().await else{return None;};if p.channel(&mut tx,id,false).await.is_err(){return None;}}
-                 },
-                 data=source.next()=>return data.map(|d|(d,(source,ticks,state,p,channel)))
+                let next =
+                    tokio::time::timeout(std::time::Duration::from_secs(30), source.next()).await;
+                if matches!(next, Ok(None)) {
+                    return None;
+                }
+                let mut db = state.db.clone();
+                let mut tx = db.transaction().await.ok()?;
+                if !session_active(&mut tx, &p.credential_id, &p.revision)
+                    .await
+                    .ok()?
+                {
+                    return None;
+                }
+                if let Some(id) = &channel {
+                    p.channel(&mut tx, id, false).await.ok()?;
+                }
+                if let Ok(Some(chunk)) = next {
+                    return Some((chunk, (source, state, p, channel)));
                 }
             }
         },

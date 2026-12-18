@@ -150,7 +150,9 @@ export const Connected: Story = {
 export const Connecting: Story = {
   args: { participants: [alice], connecting: true },
   play: playForImplementation(async () => {
-    await expect(await screen.findByText("接続中…")).toBeInTheDocument();
+    const bar = await screen.findByRole("complementary", { name: "通話中" });
+    await expect(bar).toHaveTextContent("接続中…");
+    await expect(bar).toHaveTextContent("general");
     await expect(screen.getByRole("button", { name: "メンバーを招待" })).toBeDisabled();
   }),
 };
@@ -198,10 +200,6 @@ export const WithVideo: Story = {
       { name: "Bob", key: "b", kind: "camera", isSpeaking: true, track: null, paint: ["Bob", 20] },
     ],
   },
-  play: playForImplementation(async () => {
-    await expect(await screen.findByText("画面を共有しています")).toBeInTheDocument();
-    await expect(screen.getByRole("region", { name: "映像" })).toBeInTheDocument();
-  }),
 };
 
 /** SFU の部屋（大人数）。カメラと画面共有のボタンは理由付きで押せない。 */

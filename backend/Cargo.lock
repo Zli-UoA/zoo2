@@ -634,6 +634,14 @@ dependencies = [
  "axum",
  "base64 0.22.1",
  "blurhash",
+ "citadel-apps",
+ "citadel-calls",
+ "citadel-core",
+ "citadel-federation",
+ "citadel-media",
+ "citadel-notify",
+ "citadel-slack",
+ "citadel-zap",
  "dotenvy",
  "ece",
  "emojis",
@@ -675,6 +683,7 @@ dependencies = [
  "tracing-subscriber",
  "uuid",
  "vodozemac",
+ "webpki-roots 1.0.10",
  "wiremock",
  "zip",
  "zoo-components",
@@ -1043,6 +1052,64 @@ dependencies = [
  "inout 0.2.6",
  "zeroize",
 ]
+
+[[package]]
+name = "citadel-apps"
+version = "0.1.0"
+dependencies = [
+ "reqwest 0.12.28",
+ "tokio",
+]
+
+[[package]]
+name = "citadel-calls"
+version = "0.1.0"
+dependencies = [
+ "serde_json",
+]
+
+[[package]]
+name = "citadel-core"
+version = "0.1.0"
+dependencies = [
+ "toasty",
+]
+
+[[package]]
+name = "citadel-federation"
+version = "0.1.0"
+dependencies = [
+ "base64 0.22.1",
+ "openssl",
+ "serde_json",
+ "toasty",
+]
+
+[[package]]
+name = "citadel-media"
+version = "0.1.0"
+dependencies = [
+ "percent-encoding",
+]
+
+[[package]]
+name = "citadel-notify"
+version = "0.1.0"
+dependencies = [
+ "sha2 0.11.0",
+]
+
+[[package]]
+name = "citadel-slack"
+version = "0.1.0"
+dependencies = [
+ "sha2 0.11.0",
+ "uuid",
+]
+
+[[package]]
+name = "citadel-zap"
+version = "0.1.0"
 
 [[package]]
 name = "clang-sys"
@@ -2346,7 +2413,7 @@ dependencies = [
  "tokio",
  "tokio-rustls",
  "tower-service",
- "webpki-roots",
+ "webpki-roots 1.0.10",
 ]
 
 [[package]]
@@ -4191,7 +4258,7 @@ dependencies = [
  "wasm-bindgen-futures",
  "wasm-streams",
  "web-sys",
- "webpki-roots",
+ "webpki-roots 1.0.10",
 ]
 
 [[package]]
@@ -4944,7 +5011,7 @@ dependencies = [
  "tokio-stream",
  "tracing",
  "url",
- "webpki-roots",
+ "webpki-roots 1.0.10",
 ]
 
 [[package]]
@@ -5453,8 +5520,12 @@ checksum = "8f72a05e828585856dacd553fba484c242c46e391fb0e58917c942ee9202915c"
 dependencies = [
  "futures-util",
  "log",
+ "rustls",
+ "rustls-pki-types",
  "tokio",
+ "tokio-rustls",
  "tungstenite",
+ "webpki-roots 0.26.11",
 ]
 
 [[package]]
@@ -5691,6 +5762,8 @@ dependencies = [
  "httparse",
  "log",
  "rand 0.9.5",
+ "rustls",
+ "rustls-pki-types",
  "sha1 0.10.7",
  "thiserror 2.0.21",
 ]
@@ -6221,9 +6294,18 @@ dependencies = [
 
 [[package]]
 name = "webpki-roots"
-version = "1.0.9"
+version = "0.26.11"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "7dcd9d09a39985f5344844e66b0c530a33843579125f23e21e9f0f220850f22a"
+checksum = "521bc38abb08001b01866da9f51eb7c5d647a19260e00054a8c7fd5f9e57f7a9"
+dependencies = [
+ "webpki-roots 1.0.10",
+]
+
+[[package]]
+name = "webpki-roots"
+version = "1.0.10"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "1c1c8e20c8a38fc7d65abfe74eb7280e4aa667e8eec8bc84996d2874810748d9"
 dependencies = [
  "rustls-pki-types",
 ]

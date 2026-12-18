@@ -146,7 +146,8 @@ async fn run_inner(
         }
         let page = slack.get("conversations.history", &params).await?;
         let raw = page["messages"].as_array().map_or(0, Vec::len);
-        let parsed = parse_messages(&page);
+        let mut parsed = parse_messages(&page);
+        parsed.retain(|m| m.posted_ts().is_some());
         if parsed.len() != raw {
             intact = false;
         }
@@ -215,10 +216,7 @@ async fn run_inner(
         let present: HashSet<&str> = messages.iter().map(|m| m.ts.as_str()).collect();
         let candidates = query(
             &mut tx,
-            "SELECT json_build_object('ts',m.ts,'id',m.message_id)::text FROM slack_message_map m \
-             JOIN messages x ON x.id=m.message_id \
-             WHERE m.team_id=$1 AND m.slack_channel_id=$2 AND m.origin='slack' AND m.ts::numeric>$3::numeric \
-             AND x.channel_id=$4 AND x.parent_id IS NULL AND x.deleted_at IS NULL",
+            crate::core_import::recheck_candidates(),
             &[team, slack_channel, &oldest, zoo_channel],
         )
         .await?;
@@ -237,7 +235,7 @@ async fn run_inner(
         } else {
             for row in missing {
                 if let Some(id) = row["id"].as_str() {
-                    exec_delete(&mut tx, id, zoo_channel).await?;
+                    exec_delete(&mut tx, id, zoo_channel, team, slack_channel).await?;
                 }
             }
         }
@@ -292,17 +290,19 @@ async fn load_chunk_state(
         .iter()
         .zip(&ids)
         .map(|(m, id)| {
-            let check = !mapped.contains_key(&m.ts) && super::is_valid_ts(&m.ts);
+            let check = !mapped.contains_key(&m.ts);
             serde_json::json!({"id": id, "ts": if check { m.ts.as_str() } else { "" }})
         })
         .collect();
     for row in query(
         tx,
-        "SELECT json_build_object('id',m.id,'content',m.content,'card',COALESCE(m.card,''),'components',COALESCE(m.components,''),'forwarded_message_ids',m.forwarded_message_ids,'deleted',m.deleted_at IS NOT NULL)::text \
-         FROM messages m JOIN jsonb_to_recordset($1::jsonb) AS x(id text,ts text) ON x.id=m.id \
-         WHERE m.channel_id=$2 \
-         AND (x.ts='' OR m.created_at=(to_timestamp(x.ts::numeric) AT TIME ZONE 'UTC')::timestamp(3))",
-        &[&serde_json::json!(wanted).to_string(), zoo_channel],
+        crate::core_import::lookup_page(),
+        &[
+            &serde_json::json!(wanted).to_string(),
+            zoo_channel,
+            team,
+            slack_channel,
+        ],
     )
     .await?
     {
@@ -326,11 +326,7 @@ fn collect_chunk_users(team: &str, chunk: &[SlackMessage], state: &ChunkState) -
         }
         let zoo_origin = state.mapped.get(&message.ts).is_some_and(|(_, zoo)| *zoo);
         if !zoo_origin {
-            let edited = message
-                .edited
-                .as_ref()
-                .map(|e| e.ts.as_str())
-                .filter(|ts| super::is_valid_ts(ts));
+            let edited = message.edited_ts();
             if edited.is_some() || message.bot_id.is_some() {
                 members.extend(mentioned_users(&message.text));
             }
@@ -397,7 +393,7 @@ async fn apply_chunk(
         let zoo_origin = state.mapped.get(&message.ts).is_some_and(|(_, zoo)| *zoo);
         if message.subtype.as_deref() == Some("tombstone") {
             if !zoo_origin {
-                exec_delete(&mut tx, id, zoo_channel).await?;
+                exec_delete(&mut tx, id, zoo_channel, team, slack_channel).await?;
             }
             continue;
         }
@@ -405,9 +401,9 @@ async fn apply_chunk(
             continue;
         }
         if !zoo_origin {
-            edit(&mut tx, ctx, id, message, stored).await?;
+            edit(&mut tx, ctx, slack_channel, id, message, stored).await?;
         }
-        insert_reactions(&mut tx, ctx, id, message).await?;
+        insert_reactions(slack_channel, &mut tx, ctx, id, message).await?;
     }
     tx.commit().await.map_err(AppError::from)?;
     Ok(())

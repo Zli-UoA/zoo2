@@ -41,6 +41,20 @@ erDiagram
     }
     apub_deliveries }o--o| apub_actors : apub_deliveries_actor_id_fkey
     apub_deliveries }o--o| users : apub_deliveries_user_id_fkey
+    apub_delivery_head_changes {
+      xid8 writer PK
+      boolean flush PK
+      text user_id PK
+      text actor_id PK
+      bigint first_sequence
+    }
+    apub_delivery_heads {
+      text user_id PK
+      text actor_id PK
+      text delivery_id
+      bigint sequence
+      timestamptz ready_at
+    }
     apub_emoji_catalog {
       text origin PK
       text software

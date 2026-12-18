@@ -1,4 +1,20 @@
 {
+  "integrationStatus": {
+    "title": "統合の状態",
+    "loadError": "統合の状態を取得できませんでした。",
+    "empty": "登録された統合がありません。",
+    "service": "サービス",
+    "enabled": "有効",
+    "disabled": "無効",
+    "oauth": "アカウント連携の設定",
+    "configuration": "設定",
+    "configured": "設定済み",
+    "unconfigured": "未設定",
+    "worker": "ワーカーモード",
+    "embedded": "組み込み",
+    "dedicated": "専用プロセス",
+    "off": "停止"
+  },
   "themeTopics": {
     "title": "テーマトピック",
     "description": "参加中のチャンネルは、名前の先頭が登録した文字列（例：z-、z_）と一致するフォルダに入ります。複数一致すると、最も長いプレフィックスが使われます。",
@@ -2736,6 +2752,52 @@
       "messageIncomplete": "このメッセージは最後まで翻訳できませんでした。",
       "messageTooLong": "このメッセージは長すぎるため翻訳できません。",
       "draftChanged": "翻訳中に下書きが変わったため、置き換えませんでした。"
+    }
+  },
+  "zap": {
+    "launchQrUnavailable": "この起動リンクの QR コードを作成できません。",
+    "webViewUpdate": "ZAP を利用するには Android System WebView を 152 以降に更新してください。",
+    "origins": "通信先",
+    "none": "なし",
+    "bytes": "バンドルのサイズ",
+    "openMobile": "Android / iOS アプリで開く",
+    "launchQr": "ミニアプリの起動 QR コード",
+    "chooseChannel": "投稿先のチャンネルを選択",
+    "timeline": "Zoo のタイムライン",
+    "post": "投稿する",
+    "back": "戻る",
+    "launchLink": "起動リンク",
+    "linkCopied": "コピーしました",
+    "copyError": "コピーできませんでした。欄を選択して手動でコピーしてください。",
+    "copyLink": "起動リンクをコピー",
+    "scopes": {
+      "notify": "Zoo 内に通知を表示する",
+      "login": "ミニアプリ用のサインインコードを発行する",
+      "network": "アプリが宣言した外部サービスと通信する",
+      "profile": "Zooの表示名を読み取る",
+      "clipboard": "クリップボードにアクセスする",
+      "location": "現在地を取得する",
+      "media": "画像の選択・表示・コードの読み取り",
+      "share": "このミニアプリの起動リンクを共有する"
+    },
+    "uiPermission": "ミニアプリ内に画面を表示する（ui:write）",
+    "restart": "最初から開く",
+    "more": "さらに表示",
+    "register": "版を登録",
+    "definition": "パッケージ（JSON）",
+    "preview": "プレビュー",
+    "publish": "公開",
+    "stop": "公開を停止",
+    "published": "公開中",
+    "rollback": "切り戻す",
+    "label": "ラベル",
+    "approve": "承認",
+    "reject": "却下",
+    "status": {
+      "draft": "下書き",
+      "pending": "審査待ち",
+      "approved": "承認済み",
+      "rejected": "却下"
     }
   }
 }

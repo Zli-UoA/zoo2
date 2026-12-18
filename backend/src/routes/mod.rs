@@ -51,6 +51,13 @@ use tower_http::cors::CorsLayer;
 use crate::state::AppState;
 
 pub fn create_router(state: AppState) -> Router {
+    create_router_with_integrations(state, crate::integrations::Modes::default())
+}
+
+pub fn create_router_with_integrations(
+    state: AppState,
+    modes: crate::integrations::Modes,
+) -> Router {
     // 環境変数 `CORS_ALLOWED_ORIGINS` 由来の許可リストのみ受け付ける。
     // 不正な値は無視し、許可リストが空ならクロスオリジンは一切許可しない。
     let allowed_origins: Vec<HeaderValue> = state
@@ -100,8 +107,9 @@ pub fn create_router(state: AppState) -> Router {
         .merge(default_channels::router())
         .merge(theme_topics::router())
         .merge(home::router())
-        .merge(crate::activitypub::router())
+        .merge(crate::integrations::router(modes))
         .merge(crate::apps::management::router())
+        .merge(crate::apps::zap::router())
         .merge(crate::apps::api::router())
         .merge(crate::apps::e2ee::router())
         .merge(crate::apps::oauth::router())
@@ -130,10 +138,6 @@ pub fn create_router(state: AppState) -> Router {
         .merge(threads::router())
         .merge(search::router())
         .merge(attachments::router())
-        .merge(crate::slack::import::router())
-        .merge(crate::slack::link::router())
-        .merge(crate::slack::events::router())
-        .merge(crate::slack::api_import::router())
         .merge(typing::router())
         .merge(bubble_chat::router())
         .merge(calls::router())

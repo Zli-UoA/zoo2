@@ -155,7 +155,7 @@ const rankedSearchFixtures = [
   { ...customEmojiFixture, name: "xkusa", category: "Zoo", aliases: [] },
   { ...customEmojiFixture, name: "kusa_hayasu", category: "Zoo", aliases: [] },
   { ...customEmojiFixture, name: "kusa", category: "Zoo", aliases: [] },
-  { ...customEmojiFixture, name: "kusaa", category: "Zoo", aliases: [] },
+  { ...customEmojiFixture, name: "kusaa", category: "Animals", aliases: [] },
 ];
 
 export const SearchExactFirst: Story = {

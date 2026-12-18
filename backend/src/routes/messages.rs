@@ -930,6 +930,15 @@ pub(crate) async fn create_message_impl(
     }
 
     let conn_began = Instant::now();
+    #[cfg(test)]
+    let pool_timer = Instant::now();
+    #[cfg(test)]
+    let mut bench_connection = db.connection().await?;
+    #[cfg(test)]
+    let pool_ms = pool_timer.elapsed().as_secs_f64() * 1000.;
+    #[cfg(test)]
+    let mut tx = bench_connection.transaction().await?;
+    #[cfg(not(test))]
     let mut tx = db.transaction().await?;
     crate::notifications::emit_timing("conn_acquire", &id, conn_began);
     crate::apps::events::actor_context(&mut tx, &auth_user.id).await?;
@@ -1000,6 +1009,8 @@ pub(crate) async fn create_message_impl(
                                 && crate::apps::grants::is_context_limit(&err) =>
                         {
                             let _ = tx.rollback().await;
+                            #[cfg(test)]
+                            drop(bench_connection);
                             let mut retry_db = state.db.clone();
                             if let Some(msg_res) = stored_retry(
                                 &mut retry_db,
@@ -1209,13 +1220,7 @@ pub(crate) async fn create_message_impl(
             .unwrap_or_else(|_| id.clone());
         crate::slack::lock_message_id_reservation(&mut tx, std::slice::from_ref(&canonical_id))
             .await?;
-        let reserved = crate::apps::query(
-            &mut tx,
-            "SELECT json_build_object('ok', true)::text FROM slack_forward_targets WHERE message_id = $1",
-            &[canonical_id.as_str()],
-        )
-        .await?;
-        if !reserved.is_empty() {
+        if crate::slack::reserved(&mut tx, &canonical_id).await? {
             return Err(AppError::Conflict("Message ID is reserved".into()));
         }
     }
@@ -1295,6 +1300,8 @@ pub(crate) async fn create_message_impl(
         Ok(_) => Message::get_by_id(&mut tx, id.as_str()).await?,
         Err(err) if supplied_id.is_some() && AppError::is_unique_violation(&err, None) => {
             let _ = tx.rollback().await;
+            #[cfg(test)]
+            drop(bench_connection);
             let mut retry_db = state.db.clone();
             for _ in 0..10 {
                 tokio::time::sleep(tokio::time::Duration::from_millis(20)).await;
@@ -1397,7 +1404,11 @@ pub(crate) async fn create_message_impl(
         Vec::new()
     };
 
-    // 参加していないチャンネルへの投稿は、最後に待つロック（スレッドの親・投稿 ID の予約・添付の行）の後、
+    let txid = get_current_txid(&mut tx).await?;
+    #[cfg(test)]
+    let enqueue_timer = Instant::now();
+    crate::push::worker::events(&mut tx, &notifications).await?;
+    // 参加していないチャンネルへの投稿は、最後に待つロック（スレッドの親・投稿 ID の予約・添付の行・通知投入）の後、
     // コミットの前に、トークンと文脈の期限を確かめ直す。失効・期限切れなら、投稿・監査・使用回数をまとめて
     // ロールバックする（401・403）。
     if unjoined_checked && let Some(unjoined) = &payload.app_unjoined {
@@ -1409,9 +1420,13 @@ pub(crate) async fn create_message_impl(
         )
         .await?;
     }
-    let txid = get_current_txid(&mut tx).await?;
     let commit_began = Instant::now();
     let commit_result = tx.commit().await;
+    #[cfg(test)]
+    {
+        drop(bench_connection);
+        crate::push::worker::budget::record(pool_ms, enqueue_timer.elapsed().as_secs_f64() * 1000.);
+    }
     crate::notifications::emit_timing("commit", &id, commit_began);
     if let Err(err) = commit_result {
         if supplied_id.is_some() && AppError::is_unique_violation(&err, None) {
@@ -1451,7 +1466,7 @@ pub(crate) async fn create_message_impl(
         let gate = get_or_create_test_gate(&gate_key);
         gate.notify_waiters();
     }
-    crate::push::dispatch(state.clone(), notifications);
+    crate::push::dispatch(state.clone(), notifications).await;
 
     let mut response = MessageResponse::from(message);
     if sender.is_some() {
@@ -1623,9 +1638,8 @@ pub(crate) async fn update_message(
     if current.encrypted && row["legacy"] == true {
         return Err(e2ee_channels::legacy_immutable());
     }
-    let now = crate::models::now_utc_millis();
-
     if current.encrypted {
+        let now = crate::models::now_utc_millis();
         if !payload.content.is_empty() {
             return Err(e2ee_channels::plaintext_forbidden());
         }
@@ -1686,8 +1700,13 @@ pub(crate) async fn update_message(
             };
             validate_message_content_with_options(&payload.content, has_extras)?;
         }
+        // 表示用の updated_at はミリ秒。Slack 取り込み済みの投稿だけ、遅着判定に同じ時計の元の時刻を残す。
+        let now = jiff::Timestamp::now()
+            .to_zoned(jiff::tz::TimeZone::UTC)
+            .datetime();
         toasty::sql::statement(
-            "UPDATE messages SET content = $2, updated_at = $3::timestamp, revision = revision + 1
+            "UPDATE messages SET content = $2, updated_at = $3::timestamp, revision = revision + 1,
+               import_local_edited_at = CASE WHEN import_version IS NOT NULL THEN $3::timestamp END
              WHERE id = $1",
         )
         .bind(id.as_str())
@@ -1697,12 +1716,7 @@ pub(crate) async fn update_message(
         .await?;
         // 本文を書き換えたので、Slack の同期が補ったファイル名の行も投稿者の文字として扱い、
         // 添付を取得できたときに本文から外さない
-        toasty::sql::statement(
-            "UPDATE slack_files SET in_content = false WHERE message_id = $1 AND in_content",
-        )
-        .bind(id.as_str())
-        .exec(&mut tx)
-        .await?;
+        crate::slack::retain_file_names(&mut tx, &id).await?;
     }
 
     // 最後のロック（投稿・添付の行）を待った後、コミットの前に、トークンと文脈の期限を確かめ直す。
@@ -2179,9 +2193,10 @@ pub(crate) async fn add_reaction_with_validated_remote_emoji(
     };
 
     let txid = get_current_txid(&mut tx).await?;
+    crate::push::worker::events(&mut tx, &notifications).await?;
     tx.commit().await?;
 
-    crate::push::dispatch(state.clone(), notifications);
+    crate::push::dispatch(state.clone(), notifications).await;
     Ok(Json(ApiResponse::new(
         ReactionResponse::from(reaction),
         txid,
