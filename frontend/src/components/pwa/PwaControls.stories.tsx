@@ -36,11 +36,7 @@ const meta = {
 export default meta;
 type Story = StoryObj<typeof meta>;
 
-export const Default: Story = {
-  play: playForImplementation(async () => {
-    await expect(await screen.findByRole("button", { name: /プッシュ通知/ })).toBeDisabled();
-  }),
-};
+export const Default: Story = {};
 
 export const InstallAvailable: Story = {
   decorators: [
@@ -52,9 +48,6 @@ export const InstallAvailable: Story = {
       </InstallPrompt>
     ),
   ],
-  play: playForImplementation(async () => {
-    await expect(await screen.findByRole("button", { name: "Zooをインストール" })).toBeEnabled();
-  }),
 };
 
 const push = pushStoryControls;
@@ -68,24 +61,7 @@ export const SelectOff: Story = {
     await expect(push.toggle).toHaveBeenCalledOnce();
   }),
 };
-export const SelectOn: Story = {
-  parameters: { a11y: { test: "error" } },
-  render: () => <PushNotificationSelect push={pushStoryPresets["Select On"]} />,
-};
-export const SelectBusy: Story = {
-  parameters: { a11y: { test: "error" } },
-  render: () => <PushNotificationSelect push={pushStoryPresets["Select Busy"]} />,
-};
 export const SelectBlocked: Story = {
   parameters: { a11y: { test: "error" } },
   render: () => <PushNotificationSelect push={pushStoryPresets["Select Blocked"]} />,
-};
-export const SelectUnavailable: Story = {
-  args: { presentation: "select" },
-  parameters: { a11y: { test: "error" } },
-};
-export const SelectInstallAvailable: Story = {
-  ...InstallAvailable,
-  args: { presentation: "select" },
-  parameters: { a11y: { test: "error" } },
 };

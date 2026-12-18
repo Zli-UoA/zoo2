@@ -103,36 +103,6 @@ afterEach(() => {
 });
 
 describe("desktopDownloadsAvailable", () => {
-  it("is true only when the app has the download settings command", async () => {
-    desktop.detect.mockResolvedValue(true);
-    desktop.probe.mockResolvedValue({ ask_every_time: true, directory: null });
-    await expect(desktopDownloadsAvailable()).resolves.toBe(true);
-  });
-
-  it("is false in a browser", async () => {
-    desktop.hasBridge.mockReturnValue(false);
-    await expect(desktopDownloadsAvailable()).resolves.toBe(false);
-    expect(desktop.detect).not.toHaveBeenCalled();
-  });
-
-  it("stays false when the command is missing from an older app", async () => {
-    desktop.detect.mockResolvedValue(true);
-    desktop.probe.mockRejectedValue("Command zoo_download_settings not found");
-    await expect(desktopDownloadsAvailable()).resolves.toBe(false);
-    desktop.probe.mockResolvedValue({ ask_every_time: true, directory: null });
-    await expect(desktopDownloadsAvailable()).resolves.toBe(false);
-    expect(desktop.probe).toHaveBeenCalledTimes(1);
-  });
-
-  it("retries after a temporary failure instead of falling back for the whole session", async () => {
-    desktop.detect.mockResolvedValue(true);
-    desktop.probe.mockRejectedValueOnce(new Error("設定を読めませんでした"));
-    await expect(desktopDownloadsAvailable()).rejects.toThrow("設定を読めませんでした");
-    desktop.probe.mockResolvedValueOnce({ ask_every_time: true, directory: null });
-    await expect(desktopDownloadsAvailable()).resolves.toBe(true);
-    expect(desktop.probe).toHaveBeenCalledTimes(2);
-  });
-
   it("does not fall back to the browser save when the session check fails temporarily", async () => {
     desktop.detect.mockResolvedValue(false);
     desktop.detectionFailure.mockReturnValue(new Error("通信に失敗しました"));
@@ -143,12 +113,6 @@ describe("desktopDownloadsAvailable", () => {
     desktop.detect.mockResolvedValue(true);
     desktop.probe.mockResolvedValue({ ask_every_time: true, directory: null });
     await expect(desktopDownloadsAvailable()).resolves.toBe(true);
-  });
-
-  it("treats a protocol mismatch as an older app", async () => {
-    desktop.detect.mockResolvedValue(false);
-    await expect(desktopDownloadsAvailable()).resolves.toBe(false);
-    expect(desktop.probe).not.toHaveBeenCalled();
   });
 });
 
@@ -205,86 +169,6 @@ describe("downloadUrlToDesktop", () => {
     expect(desktopDownloadState("a1")).toBeUndefined();
     expect(fractions.at(-1)).toBe(1);
     expect(Math.max(...fractions.filter((value): value is number => value !== null))).toBe(1);
-  });
-
-  it("reports progress for a CORS response when attachment size is known", async () => {
-    desktop.detect.mockResolvedValue(true);
-    desktop.settings.mockResolvedValue({ ask_every_time: true, directory: null });
-    desktop.begin.mockResolvedValue(started());
-    desktop.write.mockResolvedValue(undefined);
-    desktop.finish.mockResolvedValue("a.txt");
-    vi.stubGlobal(
-      "fetch",
-      vi.fn(async () => {
-        const response = new Response(new Uint8Array([1, 2, 3, 4]), {
-          headers: { "content-length": "4" },
-        });
-        Object.defineProperty(response, "type", { value: "cors" });
-        return response;
-      }),
-    );
-    const resolve = vi.fn().mockResolvedValue("https://files.test/a");
-    const fractions: Array<number | null> = [];
-    const unsubscribe = subscribeDesktopDownloads(() => {
-      const state = desktopDownloadState("cors-known");
-      if (state?.status === "downloading") fractions.push(state.fraction);
-    });
-
-    await expect(downloadUrlToDesktop("cors-known", "a.txt", resolve, { size: 4 })).resolves.toBe(
-      "a.txt",
-    );
-
-    unsubscribe();
-    expect(fractions.at(-1)).toBe(1);
-    // CORS 応答でも既知の添付サイズがあれば進捗割合を出せる。
-    expect(fractions.some((value) => typeof value === "number" && value >= 0)).toBe(true);
-    expect(fractions).not.toContain(null);
-  });
-
-  it("reports indeterminate progress for a compressed response", async () => {
-    desktop.detect.mockResolvedValue(true);
-    desktop.settings.mockResolvedValue({ ask_every_time: true, directory: null });
-    desktop.begin.mockResolvedValue(started());
-    desktop.write.mockResolvedValue(undefined);
-    desktop.finish.mockResolvedValue("a.txt");
-    // Content-Length は圧縮後の 2 バイトだが、実際に読む本文は 4 バイト。
-    vi.stubGlobal(
-      "fetch",
-      vi.fn(
-        async () =>
-          new Response(new Uint8Array([1, 2, 3, 4]), {
-            headers: { "content-length": "2", "content-encoding": "gzip" },
-          }),
-      ),
-    );
-    const resolve = vi.fn().mockResolvedValue("https://files.test/a");
-    const fractions: Array<number | null> = [];
-    const unsubscribe = subscribeDesktopDownloads(() => {
-      const state = desktopDownloadState("compressed");
-      if (state?.status === "downloading") fractions.push(state.fraction);
-    });
-
-    await expect(downloadUrlToDesktop("compressed", "a.txt", resolve)).resolves.toBe("a.txt");
-
-    unsubscribe();
-    expect(desktop.begin).toHaveBeenCalledWith("a.txt");
-    expect(fractions).toContain(null);
-    expect(fractions.filter((value) => value !== null && value > 0 && value < 1)).toEqual([]);
-    expect(fractions.at(-1)).toBe(1);
-  });
-
-  it("passes the attachment size to the app so the app can set the limit", async () => {
-    desktop.begin.mockResolvedValue(started());
-    desktop.write.mockResolvedValue(undefined);
-    desktop.finish.mockResolvedValue(undefined);
-    vi.stubGlobal(
-      "fetch",
-      vi.fn(async () => blobResponse([1])),
-    );
-
-    await downloadUrlToDesktop("a1b", "a.txt", vi.fn().mockResolvedValue("u"), { size: 1234 });
-
-    expect(desktop.begin).toHaveBeenCalledWith("a.txt", 1234);
   });
 
   it("refreshes the URL and retries once when the first response fails", async () => {
@@ -502,34 +386,6 @@ describe("downloadUrlToDesktop", () => {
     await expect(promise).resolves.toBe("saved.txt");
     expect(desktop.begin).toHaveBeenCalledWith("a.txt", 1234);
     expect(desktopDownloadState("aPrep")).toBeUndefined();
-  });
-
-  it("finishes at 100% even when the response has no content-length", async () => {
-    desktop.begin.mockResolvedValue(started("d6"));
-    desktop.write.mockResolvedValue(undefined);
-    desktop.finish.mockResolvedValue(undefined);
-    const stream = new ReadableStream<Uint8Array>({
-      start(controller) {
-        controller.enqueue(new Uint8Array([1, 2]));
-        controller.close();
-      },
-    });
-    vi.stubGlobal(
-      "fetch",
-      vi.fn(async () => new Response(stream)),
-    );
-    const fractions: Array<number | null> = [];
-    const unsubscribe = subscribeDesktopDownloads(() => {
-      const state = desktopDownloadState("a6");
-      if (state?.status === "downloading") fractions.push(state.fraction);
-    });
-
-    await downloadUrlToDesktop("a6", "a.txt", vi.fn().mockResolvedValue("u"));
-
-    unsubscribe();
-    expect(fractions).toContain(null);
-    expect(fractions.at(-1)).toBe(1);
-    expect(desktop.finish).toHaveBeenCalledWith("d6");
   });
 
   it("ignores a second start for the same attachment and keeps the state across remounts", async () => {

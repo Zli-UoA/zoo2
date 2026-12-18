@@ -24,6 +24,8 @@ citadel-federation = { path = "domains/federation" }
 citadel-zap = { path = "domains/zap" }
 axum = { version = "0.8", features = ["ws"] }
 tokio = { version = "1", features = ["full"] }
+async-trait = "0.1"
+toasty-core = "0.11"
 toasty = { version = "0.11", features = ["postgresql", "jiff", "serde"] }
 toasty-driver-postgresql = { version = "0.11", features = ["jiff"] }
 jiff = { version = "0.2", features = ["serde"] }

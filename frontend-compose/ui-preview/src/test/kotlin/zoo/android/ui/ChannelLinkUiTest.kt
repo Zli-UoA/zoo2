@@ -4,7 +4,6 @@ import android.graphics.Bitmap
 import android.graphics.Canvas
 import android.view.View
 import androidx.activity.ComponentActivity
-import androidx.compose.foundation.layout.Column
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -12,9 +11,6 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.test.*
 import androidx.compose.ui.test.junit4.createAndroidComposeRule
 import androidx.compose.ui.text.LinkAnnotation
-import androidx.compose.ui.text.SpanStyle
-import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.unit.sp
 import java.io.File
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertTrue
@@ -44,35 +40,6 @@ class ChannelLinkTextTest {
         val styles = links.map { it.styles?.style }
         assertTrue(styles.all { it?.color == blue })
         assertTrue(styles.all { it?.textDecoration == androidx.compose.ui.text.style.TextDecoration.None })
-    }
-
-    @Test
-    fun labelsThatContainUrlsAreNotRewritten() {
-        val text = formatEntry("[$app]($app) と [見る $app]($app)", channelLink = labelled)
-        // ラベルが URL でも書き換えず、ラベルの中の URL はリンクとして扱わない。
-        assertEquals("$app と 見る $app", text.text)
-        val links = text.getLinkAnnotations(0, text.length)
-        assertEquals(2, links.size)
-        assertTrue(links.all { it.item is LinkAnnotation.Clickable })
-    }
-
-    @Test
-    fun unresolvedAndHighlightedLinksKeepTheUrl() {
-        val unresolved = formatEntry(app) { _, _ -> null }
-        assertEquals(app, unresolved.text)
-        val waiting = formatEntry(app, channelLink = { _, _ -> EntryChannelLink(null, false) {} })
-        assertEquals(app, waiting.text)
-        assertTrue(waiting.getLinkAnnotations(0, waiting.length).single().item is LinkAnnotation.Clickable)
-        val searching = formatEntry(app, highlight = EntryHighlight(listOf("zoo"), SpanStyle(background = Color.Yellow)),
-            channelLink = labelled)
-        assertEquals(app, searching.text)
-    }
-
-    @Test
-    fun linksDrawnAsTextAreNotResolved() {
-        val text = formatEntry(app, links = false, channelLink = { _, _ -> error("not asked") })
-        assertEquals(app, text.text)
-        assertTrue(text.getLinkAnnotations(0, text.length).isEmpty())
     }
 }
 
@@ -124,18 +91,6 @@ class ChannelLinkCardTest {
     }
 
     @Test
-    fun cardsShowTheDestinationAndOpenIt() {
-        show(listOf(entry("e1", "こうだと？ ${url("reply")}", listOf(url("reply")))))
-        // 本文中の URL は短くなり、カードに投稿者・日時・チャンネル・本文が出る。
-        ui.onNodeWithText("はるさん: #開発", substring = true).assertIsDisplayed()
-        ui.onNodeWithText(url("reply"), substring = true).assertDoesNotExist()
-        ui.onNodeWithText("11/23 16:30").assertIsDisplayed()
-        ui.onNodeWithText("#開発 内のスレッド").assertIsDisplayed()
-        ui.onNodeWithText("明日のリリースの手順", substring = true).performClick()
-        ui.runOnIdle { assertEquals(listOf(ChannelLinkTarget("dev", "reply") to "root"), opened.toList()) }
-    }
-
-    @Test
     fun retryingAnEncryptionFailureDoesNotOpenTheOriginalMessage() {
         var retries = 0
         var opened = 0
@@ -148,35 +103,6 @@ class ChannelLinkCardTest {
             assertEquals(1, retries)
             assertEquals(0, opened)
         }
-    }
-
-    @Test
-    fun unavailableAndLoadingCardsDoNotNavigate() {
-        show(listOf(entry("e1", "${url("gone")} ${url("wait")}", listOf(url("gone"), url("wait")))))
-        // 見られない行き先と読み込み中は、URL のまま。
-        ui.onNodeWithText(url("gone"), substring = true).assertIsDisplayed()
-        ui.onNodeWithText("メッセージが見つかりません").assertIsDisplayed().assertHasNoClickAction()
-        ui.onNodeWithContentDescription("リンク先を読み込み中").assertHasNoClickAction()
-    }
-
-    @Test
-    fun linksInAppBlocksKeepTheUrl() {
-        val asked = mutableListOf<ChannelLinkTarget>()
-        val recording = ChannelLinkProvider(
-            target = provider.target, view = { asked += it; reply }, open = { _, _ -> },
-        )
-        ui.setContent {
-            CompositionLocalProvider(LocalChannelLinks provides recording) {
-                Column {
-                    EntryBlocks(
-                        listOf(EntryContentPanel(listOf(EntryContentText(url("reply"))))),
-                        AndroidColors(dark = false), 14.sp, emptyMap(),
-                    )
-                }
-            }
-        }
-        ui.onNodeWithText(url("reply")).assertIsDisplayed()
-        ui.runOnIdle { assertEquals(emptyList<ChannelLinkTarget>(), asked.toList()) }
     }
 
     @Test

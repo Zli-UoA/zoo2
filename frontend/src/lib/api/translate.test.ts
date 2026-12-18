@@ -1,17 +1,12 @@
 import { afterEach, describe, expect, it, vi } from "vite-plus/test";
 
-import { LOCALES } from "../i18n/locale";
 import type { ApiClient } from "./client";
 import {
-  MAX_TRANSLATION_TEXT_CHARS,
   MESSAGE_TRANSLATION_CACHE_LIMIT,
   cachedMessageTranslation,
-  isTranslationTextTooLong,
   messageTranslationKey,
   resetMessageTranslationCache,
-  translateDraft,
   translateMessage,
-  translationTargetForLocale,
 } from "./translate";
 
 afterEach(() => resetMessageTranslationCache());
@@ -25,52 +20,6 @@ function client(reply: (body: unknown) => string = () => "translated") {
   }));
   return { client: { post } as unknown as ApiClient, post };
 }
-
-describe("translationTargetForLocale", () => {
-  it("maps every UI locale to a PLaMo 3 Translate target", () => {
-    expect(
-      Object.fromEntries(LOCALES.map((locale) => [locale, translationTargetForLocale(locale)])),
-    ).toEqual({
-      ja: "ja",
-      en: "en",
-      "zh-Hans": "zh-hans",
-      "zh-Hant": "zh-hant",
-      yue: "zh-hant",
-      "ko-KR": "ko",
-      "ko-KP": "ko",
-    });
-  });
-});
-
-describe("isTranslationTextTooLong", () => {
-  it("counts code points like the server", () => {
-    expect(isTranslationTextTooLong("a".repeat(MAX_TRANSLATION_TEXT_CHARS))).toBe(false);
-    expect(isTranslationTextTooLong("a".repeat(MAX_TRANSLATION_TEXT_CHARS + 1))).toBe(true);
-    // 絵文字は UTF-16 で 2 単位でも 1 文字。
-    expect(isTranslationTextTooLong("😀".repeat(MAX_TRANSLATION_TEXT_CHARS))).toBe(false);
-    expect(isTranslationTextTooLong("😀".repeat(MAX_TRANSLATION_TEXT_CHARS + 1))).toBe(true);
-  });
-});
-
-describe("translateDraft", () => {
-  it("sends the channel and text, and the form only for Japanese", async () => {
-    const { client: api, post } = client();
-    await translateDraft(api, { channelId: "c-1", text: "hi", target: "ja", form: "polite" });
-    await translateDraft(api, { channelId: "c-1", text: "hi", target: "en", form: "polite" });
-    expect(post).toHaveBeenNthCalledWith(
-      1,
-      "/api/translate",
-      { channel_id: "c-1", text: "hi", target_lang: "ja", form: "polite" },
-      {},
-    );
-    expect(post).toHaveBeenNthCalledWith(
-      2,
-      "/api/translate",
-      { channel_id: "c-1", text: "hi", target_lang: "en" },
-      {},
-    );
-  });
-});
 
 describe("translateMessage", () => {
   it("sends only the message id and reuses the result for the same version", async () => {

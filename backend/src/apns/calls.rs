@@ -6,6 +6,10 @@ use futures_util::{StreamExt, stream};
 #[path = "calls_budget_test.rs"]
 mod budget_tests;
 
+#[cfg(test)]
+#[path = "../../domains/calls/tests/fixtures/apns.rs"]
+mod calls_fixture;
+
 // 招待、端末、利用者、チャンネルは各主キー1行、会員資格・DNDも一意キー各1行に限定する。
 const CALL_PAYLOAD_SQL: &str = "WITH device AS MATERIALIZED (
  SELECT user_id, revocation_hash FROM apns_subscriptions WHERE id=$2
@@ -218,12 +222,7 @@ mod tests {
         ];
         let mut tx = db.transaction().await?;
         for user in &users {
-            toasty::sql::statement(
-                "INSERT INTO users(id,user_name,display_name) VALUES($1,$1,'着信テスト')",
-            )
-            .bind(user.as_str())
-            .exec(&mut tx)
-            .await?;
+            core_fixture::insert_user(&mut tx, user.as_str(), "着信テスト").await?;
             for _ in 0..2 {
                 let token = digest(&uuid::Uuid::new_v4().to_string());
                 ApnsSubscription::create()
@@ -275,10 +274,7 @@ mod tests {
         };
         let (_, result) = tokio::join!(delivery, observe);
         for user in &users {
-            toasty::sql::statement("DELETE FROM users WHERE id=$1")
-                .bind(user.as_str())
-                .exec(&mut db)
-                .await?;
+            core_fixture::delete_user(&mut db, user.as_str()).await?;
         }
         result
     }
@@ -309,17 +305,17 @@ mod tests {
         let channel = uuid::Uuid::new_v4().to_string();
         let invite = uuid::Uuid::new_v4().to_string();
         for id in [&user, &actor] {
-            toasty::sql::statement(
-                "INSERT INTO users(id,user_name,display_name) VALUES($1,$1,'発信者')",
-            )
-            .bind(id.as_str())
-            .exec(&mut tx)
-            .await?;
+            core_fixture::insert_user(&mut tx, id.as_str(), "発信者").await?;
         }
-        toasty::sql::statement("INSERT INTO channels(id,channel_name,created_user_id,is_private,is_dm) VALUES($1,'通話',$2,true,true)")
-            .bind(channel.as_str()).bind(actor.as_str()).exec(&mut tx).await?;
-        toasty::sql::statement("INSERT INTO call_invites(id,channel_id,inviter_id,invitee_id,expires_at) VALUES($1::uuid,$2,$3,$4,now()+interval '30 seconds')")
-            .bind(invite.as_str()).bind(channel.as_str()).bind(actor.as_str()).bind(user.as_str()).exec(&mut tx).await?;
+        core_fixture::insert_call_channel(&mut tx, channel.as_str(), actor.as_str()).await?;
+        calls_fixture::insert_pending_invite(
+            &mut tx,
+            invite.as_str(),
+            channel.as_str(),
+            actor.as_str(),
+            user.as_str(),
+        )
+        .await?;
         let token = digest(&user);
         let sub = ApnsSubscription::create()
             .id(PushKind::Voip.registration_id("sandbox", &token))
@@ -331,13 +327,7 @@ mod tests {
             .exec(&mut tx)
             .await?;
         assert!(call_payload(&mut tx, &sub, &invite, false).await?.is_none());
-        toasty::sql::statement(
-            "INSERT INTO channel_user(user_id,channel_id,joined_at) VALUES($1,$2,now())",
-        )
-        .bind(user.as_str())
-        .bind(channel.as_str())
-        .exec(&mut tx)
-        .await?;
+        core_fixture::join_channel(&mut tx, user.as_str(), channel.as_str()).await?;
         let payload = call_payload(&mut tx, &sub, &invite, false).await?.unwrap();
         assert_eq!(payload["user_id"], user);
         assert_eq!(payload["invite_id"], invite);
@@ -345,39 +335,20 @@ mod tests {
         assert_eq!(payload["type"], "call_invite");
         assert!(payload["expires_at"].as_str().unwrap().ends_with('Z'));
         // SFU モードの部屋への招待は、SFU が有効なときだけ iOS に送らない。
-        toasty::sql::statement("INSERT INTO call_rooms(channel_id,mode) VALUES($1,'sfu')")
-            .bind(channel.as_str())
-            .exec(&mut tx)
-            .await?;
+        calls_fixture::use_sfu_room(&mut tx, channel.as_str()).await?;
         assert!(call_payload(&mut tx, &sub, &invite, true).await?.is_none());
         assert!(call_payload(&mut tx, &sub, &invite, false).await?.is_some());
-        toasty::sql::statement("UPDATE call_rooms SET mode='mesh' WHERE channel_id=$1")
-            .bind(channel.as_str())
-            .exec(&mut tx)
-            .await?;
+        calls_fixture::switch_to_mesh(&mut tx, channel.as_str()).await?;
         assert!(call_payload(&mut tx, &sub, &invite, true).await?.is_some());
         // チャンネルの暗号化はメッセージ本文の設定であり、通話招待を抑制しない。
-        toasty::sql::statement("UPDATE channels SET encrypted=true WHERE id=$1")
-            .bind(channel.as_str())
-            .exec(&mut tx)
-            .await?;
+        core_fixture::encrypt_channel(&mut tx, channel.as_str()).await?;
         assert_eq!(
             call_payload(&mut tx, &sub, &invite, false).await?,
             Some(payload.clone())
         );
-        toasty::sql::statement("DELETE FROM channel_user WHERE user_id=$1 AND channel_id=$2")
-            .bind(user.as_str())
-            .bind(channel.as_str())
-            .exec(&mut tx)
-            .await?;
+        core_fixture::leave_channel(&mut tx, user.as_str(), channel.as_str()).await?;
         assert!(call_payload(&mut tx, &sub, &invite, false).await?.is_none());
-        toasty::sql::statement(
-            "INSERT INTO channel_user(user_id,channel_id,joined_at) VALUES($1,$2,now())",
-        )
-        .bind(user.as_str())
-        .bind(channel.as_str())
-        .exec(&mut tx)
-        .await?;
+        core_fixture::join_channel(&mut tx, user.as_str(), channel.as_str()).await?;
         let mut wrong = sub.clone();
         wrong.revocation_hash = digest("別の解除情報");
         assert!(
@@ -393,28 +364,13 @@ mod tests {
                 .is_none()
         );
         for status in ["accepted", "declined", "cancelled", "missed"] {
-            toasty::sql::statement("UPDATE call_invites SET status=$2 WHERE id=$1::uuid")
-                .bind(invite.as_str())
-                .bind(status)
-                .exec(&mut tx)
-                .await?;
+            calls_fixture::set_invite_status(&mut tx, invite.as_str(), status).await?;
             assert!(call_payload(&mut tx, &sub, &invite, false).await?.is_none());
         }
-        toasty::sql::statement("UPDATE call_invites SET status='pending', expires_at=now()-interval '1 second' WHERE id=$1::uuid")
-            .bind(invite.as_str()).exec(&mut tx).await?;
+        calls_fixture::expire_invite(&mut tx, invite.as_str()).await?;
         assert!(call_payload(&mut tx, &sub, &invite, false).await?.is_none());
-        toasty::sql::statement(
-            "UPDATE call_invites SET expires_at=now()+interval '30 seconds' WHERE id=$1::uuid",
-        )
-        .bind(invite.as_str())
-        .exec(&mut tx)
-        .await?;
-        toasty::sql::statement(
-            "INSERT INTO user_event_settings(user_id,dnd_until) VALUES($1,now()+interval '1 hour')",
-        )
-        .bind(user.as_str())
-        .exec(&mut tx)
-        .await?;
+        calls_fixture::extend_invite(&mut tx, invite.as_str()).await?;
+        core_fixture::enable_dnd(&mut tx, user.as_str()).await?;
         assert!(call_payload(&mut tx, &sub, &invite, false).await?.is_none());
         tx.rollback().await?;
         Ok(())

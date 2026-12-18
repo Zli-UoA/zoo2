@@ -17,6 +17,10 @@ pub mod reformat;
 pub mod sync;
 pub mod worker;
 
+#[cfg(test)]
+#[path = "../../domains/core/tests/fixtures/slack.rs"]
+mod core_fixture;
+
 pub use citadel_slack::*;
 /// 直近の返信の境から引く余裕 (秒)。期間の端の返信は、再Openしても、活動時刻 (Slack の投稿時刻) がすぐ期間を
 /// 外れ、アーカイブの処理 (60 秒ごと、1 回に最大 1,000 件) に閉じ直される。再参加だけが残り、スレッドが一瞬
@@ -325,12 +329,22 @@ fn writable_map() -> &'static str {
 
 /// 専用ワーカーと同じ権限で動かす保守コマンドも、Slack 通信前に接続先の権限を確認する。
 pub async fn worker_database(database_url: &str) -> anyhow::Result<toasty::Db> {
+    check_worker_database(crate::db::init_db(database_url)).await
+}
+
+pub async fn delivery_database(database_url: &str) -> anyhow::Result<toasty::Db> {
+    check_worker_database(crate::db::init_worker_db(database_url, "zoo-slack-worker")).await
+}
+
+async fn check_worker_database(
+    connect: impl Future<Output = toasty::Result<toasty::Db>>,
+) -> anyhow::Result<toasty::Db> {
     match std::env::var("SLACK_CORE_MODE").as_deref() {
         Ok("restricted") => citadel_core::import::use_restricted_role(),
         Err(std::env::VarError::NotPresent) | Ok("embedded") => (),
         _ => anyhow::bail!("SLACK_CORE_MODE must be embedded or restricted"),
     }
-    let mut db = crate::db::init_db(database_url).await?;
+    let mut db = connect.await?;
     if citadel_core::import::restricted() {
         let mut tx = db.transaction().await?;
         let row=crate::apps::one(

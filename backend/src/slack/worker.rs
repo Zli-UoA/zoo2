@@ -4681,6 +4681,7 @@ async fn commit_attachment(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::slack::core_fixture;
     use std::io::Cursor;
 
     /// Combine a test result with its fixture-cleanup result: the test failure is
@@ -4803,11 +4804,14 @@ mod tests {
         {
             let mut setup_db = db.clone();
             let mut setup = setup_db.transaction().await?;
-            exec(
+            core_fixture::create_account_with_avatar(
                 &mut setup,
-                "INSERT INTO users(id,user_name,display_name,avatar_url) VALUES($1,$2,'Linked original','https://avatars.example/original.png')",
-                &[&linked_user_id, &format!("profile_linked_{}", uuid::Uuid::new_v4().simple())],
-            ).await?;
+                &linked_user_id,
+                &format!("profile_linked_{}", uuid::Uuid::new_v4().simple()),
+                "Linked original",
+                "https://avatars.example/original.png",
+            )
+            .await?;
             exec(
                 &mut setup,
                 "INSERT INTO slack_users(team_id,slack_user_id,user_id,linked,name,real_name) VALUES($1,$2,$3,true,'linked-original','Linked Original')",
@@ -4862,13 +4866,8 @@ mod tests {
         }.await;
         let mut cleanup_db = db.clone();
         let mut cleanup = cleanup_db.transaction().await?;
-        exec(&mut cleanup, "DELETE FROM users WHERE id=$1", &[&user_id]).await?;
-        exec(
-            &mut cleanup,
-            "DELETE FROM users WHERE id=$1",
-            &[&linked_user_id],
-        )
-        .await?;
+        core_fixture::remove_account(&mut cleanup, &user_id).await?;
+        core_fixture::remove_account(&mut cleanup, &linked_user_id).await?;
         cleanup.commit().await?;
         result
     }
@@ -4913,16 +4912,12 @@ mod tests {
         {
             let mut fixture_db = db.clone();
             let mut tx = fixture_db.transaction().await?;
-            exec(
+            core_fixture::create_account(&mut tx, &low_user, &username, "Low ID real user").await?;
+            core_fixture::create_deactivated_account(
                 &mut tx,
-                "INSERT INTO users(id,user_name,display_name) VALUES($1,$2,'Low ID real user')",
-                &[&low_user, &username],
-            )
-            .await?;
-            exec(
-                &mut tx,
-                "INSERT INTO users(id,user_name,display_name,guest_kind) VALUES($1,$2,'Generic placeholder','deactivated')",
-                &[&generic_id, &format!("slack_generic_{}", uuid::Uuid::new_v4().simple())],
+                &generic_id,
+                &format!("slack_generic_{}", uuid::Uuid::new_v4().simple()),
+                "Generic placeholder",
             )
             .await?;
             exec(
@@ -5055,12 +5050,7 @@ mod tests {
             &[&team],
         )
         .await?;
-        exec(
-            &mut cleanup,
-            "DELETE FROM users WHERE id IN ($1,$2)",
-            &[&low_user, &generic_id],
-        )
-        .await?;
+        core_fixture::remove_accounts(&mut cleanup, &[&low_user, &generic_id]).await?;
         cleanup.commit().await?;
         import_result.map_err(|error| anyhow::anyhow!("import task panicked: {error}"))??;
         e2ee_result.map_err(|error| anyhow::anyhow!("E2EE task panicked: {error}"))??;
@@ -5170,13 +5160,16 @@ mod tests {
         let placeholder = super::super::user_id(&team, &slack_user);
         {
             let mut tx = db.transaction().await?;
-            exec(
+            core_fixture::create_account(&mut tx, &linked_user, &linked_name, "Linked account")
+                .await?;
+            core_fixture::create_channel(
                 &mut tx,
-                "INSERT INTO users(id,user_name,display_name) VALUES($1,$2,'Linked account')",
-                &[&linked_user, &linked_name],
+                &channel_id,
+                &zoo_channel_name,
+                &linked_user,
+                false,
             )
             .await?;
-            exec(&mut tx, "INSERT INTO channels(id,channel_name,created_user_id,is_private) VALUES($1,$2,$3,false)", &[&channel_id, &zoo_channel_name, &linked_user]).await?;
             exec(
                 &mut tx,
                 "INSERT INTO slack_channels(team_id,slack_channel_id,channel_id) VALUES($1,$2,$3)",
@@ -5389,13 +5382,9 @@ mod tests {
         let mention_id = super::super::message_id(&team, &channel.id, &first_messages[0].ts);
         {
             let mut tx = db.transaction().await?;
-            exec(
-                &mut tx,
-                "INSERT INTO users(id,user_name,display_name) VALUES($1,$2,'Linked account')",
-                &[&linked_user, &linked_name],
-            )
+            core_fixture::create_account(&mut tx, &linked_user, &linked_name, "Linked account")
             .await?;
-            exec(&mut tx, "INSERT INTO channels(id,channel_name,created_user_id,is_private) VALUES($1,$2,$3,false)", &[&channel_id, &channel_name, &linked_user]).await?;
+            core_fixture::create_channel(&mut tx, &channel_id, &channel_name, &linked_user, false).await?;
             // insert_message records the Slack timestamp in slack_message_map, whose
             // channel foreign key requires the corresponding Slack channel mapping.
             exec(
@@ -5524,34 +5513,23 @@ mod tests {
             let mut tx = cleanup_db.transaction().await?;
             // Remove message_map rows through their message FK before dropping the
             // Slack channel mapping and its backing Zoo channel.
-            exec(
-                &mut tx,
-                "DELETE FROM messages WHERE channel_id=$1",
-                &[&channel_id],
-            )
-            .await?;
-            exec(
-                &mut tx,
-                "DELETE FROM channel_user WHERE channel_id=$1",
-                &[&channel_id],
-            )
-            .await?;
+            core_fixture::remove_channel_messages(&mut tx, &channel_id).await?;
+            core_fixture::remove_channel_members(&mut tx, &channel_id).await?;
             exec(
                 &mut tx,
                 "DELETE FROM slack_channels WHERE team_id=$1 AND slack_channel_id=$2",
                 &[&team, &slack_channel],
             )
             .await?;
-            exec(&mut tx, "DELETE FROM channels WHERE id=$1", &[&channel_id]).await?;
+            core_fixture::remove_channel(&mut tx, &channel_id).await?;
             exec(
                 &mut tx,
                 "DELETE FROM slack_users WHERE team_id=$1",
                 &[&team],
             )
             .await?;
-            exec(
+            core_fixture::remove_accounts(
                 &mut tx,
-                "DELETE FROM users WHERE id IN ($1,$2,$3)",
                 &[
                     &linked_user,
                     &placeholder,
@@ -5637,22 +5615,11 @@ mod tests {
         };
         {
             let mut tx = db.transaction().await?;
-            exec(
-                &mut tx,
-                "INSERT INTO users(id,user_name,display_name) VALUES($1,$2,'Linked user')",
-                &[
-                    &real_user,
-                    &format!("linked_{}", uuid::Uuid::new_v4().simple()),
-                ],
-            )
+            core_fixture::create_account(&mut tx, &real_user, &format!("linked_{}", uuid::Uuid::new_v4().simple()), "Linked user")
             .await?;
             let resolved = channel_users(&mut ctx, &mut tx, &channel.members).await?;
-            exec(&mut tx, "INSERT INTO channels(id,channel_name,created_user_id,is_private) VALUES($1,$2,$3,false)", &[&channel_id, &format!("linked_{}", uuid::Uuid::new_v4().simple()), &real_user]).await?;
-            exec(
-                &mut tx,
-                "INSERT INTO channel_user(user_id,channel_id,joined_at) VALUES($1,$2,now())",
-                &[&resolved[0].id, &channel_id],
-            )
+            core_fixture::create_channel(&mut tx, &channel_id, &format!("linked_{}", uuid::Uuid::new_v4().simple()), &real_user, false).await?;
+            core_fixture::add_member(&mut tx, &resolved[0].id, &channel_id)
             .await?;
             tx.commit().await?;
         }
@@ -5704,25 +5671,15 @@ mod tests {
                 &[&real_user],
             )
             .await?;
-            exec(
-                &mut tx,
-                "DELETE FROM channel_user WHERE channel_id=$1",
-                &[&channel_id],
-            )
-            .await?;
-            exec(&mut tx, "DELETE FROM channels WHERE id=$1", &[&channel_id]).await?;
+            core_fixture::remove_channel_members(&mut tx, &channel_id).await?;
+            core_fixture::remove_channel(&mut tx, &channel_id).await?;
             exec(
                 &mut tx,
                 "DELETE FROM slack_users WHERE team_id=$1",
                 &[&team],
             )
             .await?;
-            exec(
-                &mut tx,
-                "DELETE FROM users WHERE id IN ($1,$2)",
-                &[&real_user, &placeholder],
-            )
-            .await?;
+            core_fixture::remove_accounts(&mut tx, &[&real_user, &placeholder]).await?;
             tx.commit().await?;
             Ok(())
         }
@@ -5833,18 +5790,10 @@ mod tests {
         {
             let mut setup_db = db.clone();
             let mut setup = setup_db.transaction().await?;
-            toasty::sql::statement("INSERT INTO users(id,user_name,display_name) VALUES($1,$2,$2)")
-                .bind(creator.as_str())
-                .bind(format!("zip_batch_owner_{}", uuid::Uuid::new_v4().simple()))
-                .exec(&mut setup)
+            let username = format!("zip_batch_owner_{}", uuid::Uuid::new_v4().simple());
+            core_fixture::create_account(&mut setup, creator.as_str(), &username, &username)
                 .await?;
-            toasty::sql::statement(
-                "INSERT INTO channels(id,channel_name,created_user_id,is_private,is_dm) VALUES($1,$2,$3,false,false)",
-            )
-            .bind(channel_id.as_str())
-            .bind(format!("zip_batch_channel_{}", uuid::Uuid::new_v4().simple()))
-            .bind(creator.as_str())
-            .exec(&mut setup)
+            core_fixture::create_channel(&mut setup, channel_id.as_str(), &format!("zip_batch_channel_{}", uuid::Uuid::new_v4().simple()), creator.as_str(), false)
             .await?;
             exec(&mut setup, "INSERT INTO slack_channels(team_id,slack_channel_id,channel_id) VALUES($1,'CZIP',$2)", &[&order_team,&channel_id]).await?;
             setup.commit().await?;
@@ -5955,16 +5904,31 @@ mod tests {
                 .collect();
             let mut cleanup_db = db.clone();
             let mut cleanup = cleanup_db.transaction().await?;
-            exec(&mut cleanup, "DELETE FROM message_reactions WHERE message_id IN (SELECT id FROM messages WHERE channel_id=$1)", &[&channel_id]).await?;
-            exec(&mut cleanup, "DELETE FROM messages WHERE channel_id=$1", &[&channel_id]).await?;
-            exec(&mut cleanup, "DELETE FROM channel_read_states WHERE channel_id=$1", &[&channel_id]).await?;
-            exec(&mut cleanup, "DELETE FROM channel_user WHERE channel_id=$1", &[&channel_id]).await?;
-            exec(&mut cleanup, "DELETE FROM slack_channels WHERE team_id=$1", &[&order_team]).await?;
-            exec(&mut cleanup, "DELETE FROM channels WHERE id=$1", &[&channel_id]).await?;
-            exec(&mut cleanup, "DELETE FROM slack_message_map WHERE team_id IN ($1,$2)", &[&baseline_team, &order_team]).await?;
-            exec(&mut cleanup, "DELETE FROM slack_users WHERE team_id IN ($1,$2)", &[&baseline_team, &order_team]).await?;
+            core_fixture::remove_channel_reactions(&mut cleanup, &channel_id).await?;
+            core_fixture::remove_channel_messages(&mut cleanup, &channel_id).await?;
+            core_fixture::remove_channel_read_states(&mut cleanup, &channel_id).await?;
+            core_fixture::remove_channel_members(&mut cleanup, &channel_id).await?;
+            exec(
+                &mut cleanup,
+                "DELETE FROM slack_channels WHERE team_id=$1",
+                &[&order_team],
+            )
+            .await?;
+            core_fixture::remove_channel(&mut cleanup, &channel_id).await?;
+            exec(
+                &mut cleanup,
+                "DELETE FROM slack_message_map WHERE team_id IN ($1,$2)",
+                &[&baseline_team, &order_team],
+            )
+            .await?;
+            exec(
+                &mut cleanup,
+                "DELETE FROM slack_users WHERE team_id IN ($1,$2)",
+                &[&baseline_team, &order_team],
+            )
+            .await?;
             for user in &test_users {
-                exec(&mut cleanup, "DELETE FROM users WHERE id=$1", &[user]).await?;
+                core_fixture::remove_account(&mut cleanup, user).await?;
             }
             cleanup.commit().await?;
             Ok(())
@@ -6081,28 +6045,19 @@ mod tests {
         let created = uuid::Uuid::new_v4().to_string();
         {
             let mut tx = db.transaction().await?;
-            toasty::sql::statement("INSERT INTO users(id,user_name,display_name) VALUES($1,$2,$2)")
-                .bind(creator.as_str())
-                .bind(format!("slack_lock_{}", uuid::Uuid::new_v4().simple()))
-                .exec(&mut tx)
-                .await?;
+            let username = format!("slack_lock_{}", uuid::Uuid::new_v4().simple());
+            core_fixture::create_account(&mut tx, creator.as_str(), &username, &username).await?;
             for channel in [&existing, &created] {
-                toasty::sql::statement(
-                    "INSERT INTO channels(id,channel_name,created_user_id,is_private,is_dm) VALUES($1,$2,$3,false,false)",
+                core_fixture::create_channel(
+                    &mut tx,
+                    channel.as_str(),
+                    &format!("slack_lock_{}", uuid::Uuid::new_v4().simple()),
+                    creator.as_str(),
+                    false,
                 )
-                .bind(channel.as_str())
-                .bind(format!("slack_lock_{}", uuid::Uuid::new_v4().simple()))
-                .bind(creator.as_str())
-                .exec(&mut tx)
                 .await?;
             }
-            toasty::sql::statement(
-                "INSERT INTO channel_user(user_id,channel_id,joined_at) VALUES($1,$2,now())",
-            )
-            .bind(creator.as_str())
-            .bind(existing.as_str())
-            .exec(&mut tx)
-            .await?;
+            core_fixture::add_member(&mut tx, creator.as_str(), existing.as_str()).await?;
             tx.commit().await?;
         }
 
@@ -6151,17 +6106,9 @@ mod tests {
                 .await?;
             let _ = started_tx.send(());
             lock_creator_for_channel_creation(&mut tx, &[mapping], &import_creator).await?;
-            toasty::sql::statement("UPDATE channels SET imported_from_slack=true WHERE id=$1")
-                .bind(import_existing.as_str())
-                .exec(&mut tx)
+            core_fixture::mark_existing_import(&mut tx, import_existing.as_str()).await?;
+            core_fixture::ensure_member(&mut tx, import_creator.as_str(), import_created.as_str())
                 .await?;
-            toasty::sql::statement(
-                "INSERT INTO channel_user(user_id,channel_id,joined_at) VALUES($1,$2,now()) ON CONFLICT DO NOTHING",
-            )
-            .bind(import_creator.as_str())
-            .bind(import_created.as_str())
-            .exec(&mut tx)
-            .await?;
             tx.commit().await?;
             Ok::<_, AppError>(())
         });
@@ -6195,20 +6142,11 @@ mod tests {
         .await;
         let cleanup_result: anyhow::Result<()> = async {
             let mut tx = db.transaction().await?;
-            toasty::sql::statement("DELETE FROM channel_user WHERE user_id=$1")
-                .bind(creator.as_str())
-                .exec(&mut tx)
-                .await?;
+            core_fixture::remove_account_memberships(&mut tx, creator.as_str()).await?;
             for channel in [&existing, &created] {
-                toasty::sql::statement("DELETE FROM channels WHERE id=$1")
-                    .bind(channel.as_str())
-                    .exec(&mut tx)
-                    .await?;
+                core_fixture::remove_channel(&mut tx, channel.as_str()).await?;
             }
-            toasty::sql::statement("DELETE FROM users WHERE id=$1")
-                .bind(creator.as_str())
-                .exec(&mut tx)
-                .await?;
+            core_fixture::remove_account(&mut tx, creator.as_str()).await?;
             tx.commit().await?;
             Ok(())
         }
@@ -6251,12 +6189,8 @@ mod tests {
         let test_result: anyhow::Result<()> = async {
             {
                 let mut tx = db.transaction().await?;
-                toasty::sql::statement(
-                    "INSERT INTO users(id,user_name,display_name,guest_kind) VALUES($1,$2,$2,'deactivated')",
-                )
-                .bind(member.as_str())
-                .bind(format!("slack_lock_{}", uuid::Uuid::new_v4().simple()))
-                .exec(&mut tx)
+                let username = format!("slack_lock_{}", uuid::Uuid::new_v4().simple());
+                core_fixture::create_deactivated_account(&mut tx, member.as_str(), &username, &username)
                 .await?;
                 toasty::sql::statement(
                     "INSERT INTO slack_users(team_id,slack_user_id,user_id,linked,name,real_name) VALUES($1,$2,$3,false,$2,'')",
@@ -6266,13 +6200,7 @@ mod tests {
                 .bind(member.as_str())
                 .exec(&mut tx)
                 .await?;
-                toasty::sql::statement(
-                    "INSERT INTO channels(id,channel_name,created_user_id,is_private,is_dm) VALUES($1,$2,$3,true,false)",
-                )
-                .bind(channel.as_str())
-                .bind(format!("slack_lock_{}", uuid::Uuid::new_v4().simple()))
-                .bind(member.as_str())
-                .exec(&mut tx)
+                core_fixture::create_channel(&mut tx, channel.as_str(), &format!("slack_lock_{}", uuid::Uuid::new_v4().simple()), member.as_str(), true)
                 .await?;
                 toasty::sql::statement(
                     "INSERT INTO slack_channels(team_id,slack_channel_id,channel_id) VALUES($1,$2,$3)",
@@ -6282,12 +6210,7 @@ mod tests {
                 .bind(channel.as_str())
                 .exec(&mut tx)
                 .await?;
-                toasty::sql::statement(
-                    "INSERT INTO channel_user(user_id,channel_id,joined_at) VALUES($1,$2,now())",
-                )
-                .bind(member.as_str())
-                .bind(channel.as_str())
-                .exec(&mut tx)
+                core_fixture::add_member(&mut tx, member.as_str(), channel.as_str())
                 .await?;
                 exec(&mut tx, "INSERT INTO slack_import_jobs(id,created_by,file_name,file_size,storage_key,team_id,status) VALUES($1||'-src',$2,'test',1,'zip',$1,'ready')", &[&team,&member]).await?;
                 exec(&mut tx, "INSERT INTO slack_import_jobs(id,created_by,file_name,file_size,storage_key,team_id,status,source_id,lease_token,lease_until) VALUES($1,$2,'test',1,'zip',$1,'importing',$1||'-src','lease',now()+interval '1 minute')", &[&team,&member]).await?;
@@ -6414,26 +6337,17 @@ mod tests {
                 &[&team],
             )
             .await?;
-            toasty::sql::statement("DELETE FROM channel_user WHERE user_id=$1")
-                .bind(member.as_str())
-                .exec(&mut tx)
-                .await?;
+            core_fixture::remove_account_memberships(&mut tx, member.as_str()).await?;
             toasty::sql::statement("DELETE FROM slack_channels WHERE team_id=$1")
                 .bind(team.as_str())
                 .exec(&mut tx)
                 .await?;
-            toasty::sql::statement("DELETE FROM channels WHERE id=$1")
-                .bind(channel.as_str())
-                .exec(&mut tx)
-                .await?;
+            core_fixture::remove_channel(&mut tx, channel.as_str()).await?;
             toasty::sql::statement("DELETE FROM slack_users WHERE team_id=$1")
                 .bind(team.as_str())
                 .exec(&mut tx)
                 .await?;
-            toasty::sql::statement("DELETE FROM users WHERE id=$1")
-                .bind(member.as_str())
-                .exec(&mut tx)
-                .await?;
+            core_fixture::remove_account(&mut tx, member.as_str()).await?;
             tx.commit().await?;
             Ok(())
         }
@@ -6627,11 +6541,7 @@ mod tests {
                 &[&team, &slack_id],
             )
             .await?;
-            exec(
-                &mut legacy,
-                "UPDATE users SET display_name='Alice Ops' WHERE id=$1",
-                &[&placeholder_id],
-            )
+            core_fixture::rename_account(&mut legacy, &placeholder_id, "Alice Ops")
             .await?;
             ensure_user(&mut legacy, &team, &slack_id, None, Some("zip-author")).await?;
             let legacy_rows = query(
@@ -6644,11 +6554,7 @@ mod tests {
                 legacy_rows[0]["display_name"] == "Alice Ops",
                 "a fallback must preserve a meaningful legacy display name: {legacy_rows:?}"
             );
-            exec(
-                &mut legacy,
-                "UPDATE users SET display_name=$2 WHERE id=$1",
-                &[&placeholder_id, &slack_id],
-            )
+            core_fixture::rename_account(&mut legacy, &placeholder_id, &slack_id)
             .await?;
             ensure_user(&mut legacy, &team, &slack_id, None, Some("zip-author")).await?;
             let legacy_rows = query(
@@ -6667,12 +6573,7 @@ mod tests {
         .await;
         let cleanup_result = async {
             let mut cleanup = db.transaction().await?;
-            exec(
-                &mut cleanup,
-                "DELETE FROM users WHERE id=$1",
-                &[&placeholder_id],
-            )
-            .await?;
+            core_fixture::remove_account(&mut cleanup, &placeholder_id).await?;
             cleanup.commit().await?;
             Ok(())
         }
@@ -7062,7 +6963,7 @@ mod tests {
                 &[&team],
             )
             .await?;
-            exec(&mut tx, "DELETE FROM users WHERE id=$1", &[&user_id]).await?;
+            core_fixture::remove_account(&mut tx, &user_id).await?;
             tx.commit().await?;
             Ok(())
         }
@@ -7184,7 +7085,7 @@ mod tests {
                 &[&team],
             )
             .await?;
-            exec(&mut tx, "DELETE FROM users WHERE id=$1", &[&user_id]).await?;
+            core_fixture::remove_account(&mut tx, &user_id).await?;
             tx.commit().await?;
             Ok(())
         }
@@ -7284,12 +7185,7 @@ mod tests {
                 &[&team],
             )
             .await?;
-            exec(
-                &mut tx,
-                "DELETE FROM users WHERE id IN ($1,$2)",
-                &[&empty_user, &bot_user],
-            )
-            .await?;
+            core_fixture::remove_accounts(&mut tx, &[&empty_user, &bot_user]).await?;
             tx.commit().await?;
             Ok(())
         }
@@ -7406,21 +7302,13 @@ mod tests {
             };
             {
                 let mut tx = db.transaction().await?;
-                exec(
-                    &mut tx,
-                    "INSERT INTO users(id,user_name,display_name) VALUES($1,$2,'Import owner')",
-                    &[&owner, &format!("priv_owner_{}", uuid::Uuid::new_v4().simple())],
-                )
+                core_fixture::create_account(&mut tx, &owner, &format!("priv_owner_{}", uuid::Uuid::new_v4().simple()), "Import owner")
                 .await?;
                 for (channel_id, name, private) in [
                     (&secret_channel, "priv-secret", true),
                     (&open_channel, "priv-open", false),
                 ] {
-                    exec(
-                        &mut tx,
-                        "INSERT INTO channels(id,channel_name,created_user_id,is_private) VALUES($1,$2,$3,$4::boolean)",
-                        &[channel_id, &format!("priv_{}_{}", name, uuid::Uuid::new_v4().simple()), &owner, if private { "true" } else { "false" }],
-                    )
+                    core_fixture::create_channel(&mut tx, channel_id, &format!("priv_{}_{}", name, uuid::Uuid::new_v4().simple()), &owner, private)
                     .await?;
                 }
                 tx.commit().await?;
@@ -7530,42 +7418,24 @@ mod tests {
         let cleanup_result: anyhow::Result<()> = async {
             let mut cleanup_db = db.clone();
             let mut tx = cleanup_db.transaction().await?;
-            exec(
-                &mut tx,
-                "DELETE FROM messages WHERE channel_id IN ($1,$2)",
-                &[&secret_channel, &open_channel],
-            )
-            .await?;
-            exec(
-                &mut tx,
-                "DELETE FROM channel_user WHERE channel_id IN ($1,$2)",
-                &[&secret_channel, &open_channel],
-            )
-            .await?;
+            core_fixture::remove_channels_messages(&mut tx, &[&secret_channel, &open_channel])
+                .await?;
+            core_fixture::remove_channels_members(&mut tx, &[&secret_channel, &open_channel])
+                .await?;
             exec(
                 &mut tx,
                 "DELETE FROM slack_channels WHERE team_id=$1",
                 &[&team],
             )
             .await?;
-            exec(
-                &mut tx,
-                "DELETE FROM channels WHERE id IN ($1,$2)",
-                &[&secret_channel, &open_channel],
-            )
-            .await?;
+            core_fixture::remove_channels(&mut tx, &[&secret_channel, &open_channel]).await?;
             exec(
                 &mut tx,
                 "DELETE FROM slack_users WHERE team_id=$1",
                 &[&team],
             )
             .await?;
-            exec(
-                &mut tx,
-                "DELETE FROM users WHERE id IN ($1,$2,$3,$4)",
-                &[&owner, &upriv, &upub, &useed],
-            )
-            .await?;
+            core_fixture::remove_accounts(&mut tx, &[&owner, &upriv, &upub, &useed]).await?;
             tx.commit().await?;
             Ok(())
         }

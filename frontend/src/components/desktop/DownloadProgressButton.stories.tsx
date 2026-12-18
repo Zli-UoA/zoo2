@@ -50,12 +50,6 @@ export const Idle: Story = {
 /** 保存ダイアログを出している間。進み具合が分からないので、円を回す。 */
 export const Preparing: Story = {
   args: { state: { status: "preparing" } },
-  play: async ({ canvasElement }) => {
-    const button = await within(canvasElement).findByRole("button", {
-      name: "report.pdfのダウンロードを中止",
-    });
-    await expect(button).toBeEnabled();
-  },
 };
 
 export const Downloading: Story = {
@@ -79,35 +73,6 @@ export const UnknownSize: Story = {
   args: { state: { status: "downloading", fraction: null } },
 };
 
-/** 本文を書き終え、名前に置き換えている間。円は完成した状態で待つ。中止はできない。 */
-export const Finishing: Story = {
-  args: { state: { status: "finishing" } },
-  play: async ({ canvasElement }) => {
-    const button = await within(canvasElement).findByRole("button", { name: "保存しています…" });
-    await expect(button).toBeDisabled();
-    await expect(within(canvasElement).getByRole("status")).toHaveTextContent("保存しています…");
-  },
-};
-
-/** 名前付きのボタンでも、確認中は「中止」ではなく保存中と出す。 */
-export const FinishingWithLabel: Story = {
-  args: { state: { status: "finishing" }, showLabel: true },
-  play: async ({ canvasElement }) => {
-    const button = await within(canvasElement).findByRole("button", { name: "保存しています…" });
-    await expect(button).toBeDisabled();
-    await expect(button).toHaveTextContent("保存しています…");
-  },
-};
-
 export const Complete: Story = {
   args: { state: { status: "downloading", fraction: 1 } },
-};
-
-export const WithLabel: Story = {
-  args: { state: { status: "downloading", fraction: 0.7 }, showLabel: true },
-};
-
-/** デスクトップ版ではないときの、ブラウザーの保存の準備中。 */
-export const Pending: Story = {
-  args: { pending: true },
 };

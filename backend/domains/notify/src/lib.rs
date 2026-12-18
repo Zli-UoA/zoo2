@@ -1,3 +1,7 @@
+mod apns_registration;
+
+pub use apns_registration::{invalidate_apns_registration, lock_registration, prune_revocations};
+
 use sha2::{Digest, Sha256};
 pub fn digest(value: &str) -> String {
     Sha256::digest(value.as_bytes())

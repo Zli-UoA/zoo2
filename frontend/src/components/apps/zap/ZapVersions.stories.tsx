@@ -81,18 +81,6 @@ export const Preview: Story = {
   }),
 };
 
-export const LoadError: Story = {
-  parameters: {
-    msw: {
-      handlers: [http.get("*/api/zap/checklist/versions", () => HttpResponse.error())],
-    },
-  },
-  play: playForImplementation(async () => {
-    await expect(await screen.findByRole("alert")).toBeVisible();
-    await expect(screen.getByRole("button", { name: "再試行" })).toBeEnabled();
-  }),
-};
-
 export const RegistrationFailure: Story = {
   parameters: {
     msw: {

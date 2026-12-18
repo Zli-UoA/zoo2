@@ -104,6 +104,7 @@ erDiagram
       timestamptz available_at
       text lease_id
       jsonb image_retry_counts
+      bigint schedule_order
       boolean queue_status_tracked
     }
     apub_media_blurhash_queue |o--o| apub_remote_posts : apub_media_blurhash_queue_post_id_fkey
@@ -144,6 +145,22 @@ erDiagram
       text parent_id PK
       text actor_id PK
       bigint n
+    }
+    apub_queue_radix {
+      smallint kind PK
+      text owner_id PK
+      text recipient_id PK
+      bytea prefix PK
+      bit(256) occupied
+    }
+    apub_queue_radix_changes {
+      xid8 writer PK
+      smallint kind PK
+      text owner_id PK
+      text recipient_id PK
+      bytea slot PK
+      smallint delta
+      boolean backfill
     }
     apub_quote_grants {
       text post_id PK,FK

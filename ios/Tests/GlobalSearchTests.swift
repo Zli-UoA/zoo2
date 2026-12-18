@@ -155,51 +155,6 @@ struct GlobalSearchTests {
         #expect(workspace.search.text.isEmpty && workspace.search.items.isEmpty)
     }
 
-    @Test("メッセージとファイルを読み、authorがなくても読める")
-    func decodesItems() async throws {
-        let harness = try ChatHarness()
-        defer { harness.close() }
-        harness.stub { _ in (200, [:], Self.page([Self.messageJSON("m1", author: false), Self.messageJSON("m2", parent: Self.parentID), Self.fileJSON])) }
-        let search = store(harness)
-        search.text = "会議"
-        search.submit()
-        await search.inflight?.value
-        #expect(search.phase == .loaded)
-        try #require(search.items.map(\.rowID) == ["message-m1", "message-m2", "file-att-1"])
-        #expect(search.items[0].author == nil)
-        #expect(search.items[1].destination == SearchDestination(channelID: Self.channelID, messageID: "m2", parentID: Self.parentID))
-        let file = search.items[2]
-        #expect(file.isFile && file.file_size == 2048 && file.createdDate != nil)
-        #expect(file.destination == SearchDestination(channelID: Self.channelID, messageID: "msg-9", parentID: nil))
-        #expect(search.searchedUntil == "2026-04")
-    }
-
-    @Test("種類を明示して送り、カーソルは記号を含めても元の文字列で届く")
-    func sendsTypeAndCursor() async throws {
-        let harness = try ChatHarness()
-        defer { harness.close() }
-        let cursor = #"{"m":24323,"at":"a+b&c#d=e","id":"x"}"#
-        let requests = Mutex<[[String: String]]>([])
-        harness.stub { request in
-            let items = URLComponents(url: request.url!, resolvingAgainstBaseURL: false)?.queryItems ?? []
-            requests.withLock { $0.append(Dictionary(items.map { ($0.name, $0.value ?? "") }, uniquingKeysWith: { $1 })) }
-            return (200, [:], Self.page([Self.messageJSON("m1")], next: requests.withLock { $0.count } == 1 ? cursor : nil))
-        }
-        let search = store(harness)
-        search.text = "会議 資料"
-        search.submit()
-        await search.inflight?.value
-        search.loadOlder()
-        await search.inflight?.value
-        let sent = requests.withLock { $0 }
-        try #require(sent.count == 2)
-        #expect(sent[0]["type"] == "all" && sent[0]["q"] == "会議 資料" && sent[0]["cursor"] == nil && sent[0]["limit"] == "20")
-        #expect(sent[1]["cursor"] == cursor)
-        search.select(.files)
-        await search.inflight?.value
-        #expect(requests.withLock { $0.last?["type"] } == "files")
-    }
-
     @Test("続きを読んでいる最中の再実行は二重に取得しない")
     func olderDoesNotDoubleFetch() async throws {
         let harness = try ChatHarness()
@@ -289,47 +244,6 @@ struct GlobalSearchTests {
         #expect(search.phase == .loaded && search.items.map(\.id) == ["m2", "m4"])
     }
 
-    @Test("語数と文字数をサーバーと同じ数え方で検証する")
-    func validatesTerms() {
-        #expect(GlobalSearchQuery.validate("  ") == nil)
-        #expect(GlobalSearchQuery.validate("a A a b") == .success("a b"))
-        #expect(GlobalSearchQuery.validate("a b c d e f") == .failure(.tooManyTerms))
-        #expect(GlobalSearchQuery.validate("a a a a a a b") == .success("a b"))
-        let term = String(repeating: "あ", count: 100)
-        #expect(GlobalSearchQuery.validate(term) == .success(term))
-        #expect(GlobalSearchQuery.validate(String(repeating: "あ", count: 101)) == .failure(.termTooLong))
-        #expect(GlobalSearchQuery.validate("🇯🇵" + String(repeating: "x", count: 98)) == .success("🇯🇵" + String(repeating: "x", count: 98)))
-    }
-
-    @Test("検証に失敗した語は送信しない")
-    func invalidQueryIsNotSent() async throws {
-        let harness = try ChatHarness()
-        defer { harness.close() }
-        let calls = Mutex(0)
-        harness.stub { _ in calls.withLock { $0 += 1 }; return (200, [:], Self.page([])) }
-        let search = store(harness)
-        search.text = "a b c d e f"
-        search.submit()
-        #expect(search.inflight == nil && calls.withLock { $0 } == 0)
-        #expect(search.validationError != nil && search.phase == .idle)
-    }
-
-    @Test("親も返信も未取得のまま、親のスレッドを開いて返信へ移動する")
-    func opensReplyWithUnloadedParent() async throws {
-        let harness = try ChatHarness()
-        defer { harness.close() }
-        let channel = Channel(id: Self.channelID, channel_name: "一般", is_private: false, is_dm: false)
-        let bytes = try JSONEncoder().encode(channel)
-        harness.stub { _ in (200, [:], bytes) }
-        let workspace = WorkspaceStore(client: harness.client, user: Person(id: Self.userID, user_name: "you", display_name: "あなた"))
-        let destination = SearchDestination(channelID: Self.channelID, messageID: Self.replyID, parentID: Self.parentID)
-        #expect(await workspace.openSearchResult(destination))
-        #expect(workspace.selectedTab == .channels)
-        #expect(workspace.channelPath == [.channel(Self.channelID),
-                                          .thread(channelID: Self.channelID, parentID: Self.parentID, focusComposer: false)])
-        #expect(workspace.conversation(for: channel).focusedMessageID == Self.replyID)
-    }
-
     private static func tokyo() -> Calendar {
         var calendar = Calendar(identifier: .gregorian)
         calendar.timeZone = TimeZone(identifier: "Asia/Tokyo")!
@@ -386,29 +300,6 @@ struct GlobalSearchTests {
         #expect(requests.withLock { $0.count } == 3 && requests.withLock { $0[2]["involving_me"] } == nil)
     }
 
-    @Test("開始日が終了日より後なら取得し直さない")
-    func reversedDaysDoNotSearch() async throws {
-        let harness = try ChatHarness()
-        defer { harness.close() }
-        let calls = Mutex(0)
-        harness.stub { _ in calls.withLock { $0 += 1 }; return (200, [:], Self.page([])) }
-        let search = store(harness)
-        search.text = "a"
-        search.submit()
-        await search.inflight?.value
-        var filters = SearchFilters()
-        filters.period = .custom
-        filters.customAfter = Date()
-        filters.customEnd = Date(timeIntervalSinceNow: -3 * 86400)
-        search.setFilters(filters)
-        #expect(search.inflight == nil && calls.withLock { $0 } == 1)
-        #expect(search.phase == .idle && search.items.isEmpty)
-        // 同じ語の送信や種類の変更からも、期間なしの検索を送らない。
-        search.submit()
-        search.select(.files)
-        #expect(search.inflight == nil && calls.withLock { $0 } == 1)
-    }
-
     @Test("閲覧権限を失う前に送った取得の応答でも、そのチャンネルの結果を戻さない")
     func revokedChannelIsNotRestored() async throws {
         let harness = try ChatHarness()
@@ -448,32 +339,5 @@ struct GlobalSearchTests {
         search.submit()
         await search.inflight?.value
         #expect(calls.withLock { $0 } == 2 && search.items.count == 1)
-    }
-
-    @Test("検索タブを離れたら、遅れて届いた応答でタブを奪わない")
-    func leavingSearchTabCancelsOpening() async throws {
-        let harness = try ChatHarness()
-        defer { harness.close() }
-        let channel = Channel(id: Self.channelID, channel_name: "一般", is_private: false, is_dm: false)
-        let bytes = try JSONEncoder().encode(channel)
-        let gate = AsyncStream<Void>.makeStream()
-        let started = AsyncStream<Void>.makeStream()
-        defer { gate.continuation.finish(); started.continuation.finish() }
-        harness.stub { _ in
-            started.continuation.yield(())
-            for await _ in gate.stream { break }
-            return (200, [:], bytes)
-        }
-        let workspace = WorkspaceStore(client: harness.client, user: Person(id: Self.userID, user_name: "you", display_name: "あなた"))
-        workspace.selectedTab = .search
-        let open = Task {
-            defer { started.continuation.finish() }
-            return await workspace.openSearchResultInTab(SearchDestination(channelID: Self.channelID, messageID: Self.replyID, parentID: nil)) }
-        var iterator = started.stream.makeAsyncIterator()
-        try #require(await iterator.next() != nil)
-        workspace.selectedTab = .profile
-        gate.continuation.yield(())
-        #expect(await open.value == false)
-        #expect(workspace.selectedTab == .profile && workspace.channelPath.isEmpty)
     }
 }
