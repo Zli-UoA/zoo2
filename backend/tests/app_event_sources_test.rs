@@ -121,6 +121,32 @@ async fn app_message_shapes_exclude_display_data_with_and_without_metadata_scope
         assert!(row["value"].get("display_data").is_none());
         assert_eq!(row["value"].get("metadata").is_some(), metadata_allowed);
     }
+    // Revoke after obtaining the response but before polling its first chunk.
+    let token = reconfigure(
+        &f,
+        json!({"scopes":["messages:read"],"events":[],"transport":"websocket"}),
+    )
+    .await?;
+    let pending = f
+        .app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .uri(format!(
+                    "/api/apps/v1/shapes/messages?channel_id={}&offset=-1",
+                    f.channel
+                ))
+                .header("authorization", format!("Bearer {token}"))
+                .body(Body::empty())?,
+        )
+        .await?;
+    assert!(pending.status().is_success());
+    let mut db = f.state.db.clone();
+    toasty::sql::statement("UPDATE app_credentials SET revoked_at=now() WHERE installation_id=$1")
+        .bind(f.installation.as_str())
+        .exec(&mut db)
+        .await?;
+    assert!(to_bytes(pending.into_body(), usize::MAX).await?.is_empty());
     // The user-facing Shape still needs the joined projection to render.
     let response = f
         .app
@@ -1249,6 +1275,68 @@ async fn interaction_callbacks_and_remaining_lifecycle_events() -> anyhow::Resul
     ] {
         assert!(types.contains(name), "Missing {name}: {types:?}");
     }
+    Ok(())
+}
+
+#[tokio::test]
+async fn presence_is_withheld_when_revoked_during_lookup() -> anyhow::Result<()> {
+    use futures_util::{SinkExt, StreamExt};
+    use tokio_tungstenite::tungstenite::Message;
+    let f = fixture_with_pool(json!(["app.uninstalled"]), 4).await?;
+    let ticket = ok(
+        &f.app,
+        "POST",
+        "/api/apps/v1/socket-ticket",
+        &f.token,
+        Value::Null,
+    )
+    .await;
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await?;
+    let address = listener.local_addr()?;
+    let app = f.app.clone();
+    let server = tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+    let url = format!(
+        "ws://{address}/api/apps/v1/socket?ticket={}",
+        ticket["ticket"].as_str().unwrap()
+    );
+    let (mut ws, _) = tokio_tungstenite::connect_async(&url).await?;
+    let hello: Value = serde_json::from_str(ws.next().await.unwrap()?.to_text()?)?;
+    assert_eq!(hello["type"], "hello");
+
+    let mut db = f.state.db.clone();
+    let mut holder = db.transaction().await?;
+    toasty::sql::statement("LOCK TABLE user_event_settings IN ACCESS EXCLUSIVE MODE")
+        .exec(&mut holder)
+        .await?;
+    ws.send(Message::Text(
+        json!({"type":"presence_query","id":"blocked","users":[f.owner]})
+            .to_string()
+            .into(),
+    ))
+    .await?;
+    tokio::time::timeout(std::time::Duration::from_secs(8),async {
+        loop {
+            let mut observer=f.state.db.clone();
+            let mut tx=observer.transaction().await?;
+            let waiting=apps::one(&mut tx,"SELECT to_json(EXISTS(SELECT 1 FROM pg_stat_activity WHERE wait_event_type='Lock' AND query LIKE '%LEFT JOIN user_event_settings e%'))::text",&[]).await?;
+            if waiting==true {break;}
+            tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+        }
+        anyhow::Ok(())
+    }).await??;
+    toasty::sql::statement("UPDATE app_credentials SET revoked_at=now() WHERE installation_id=$1")
+        .bind(f.installation.as_str())
+        .exec(&mut holder)
+        .await?;
+    holder.commit().await?;
+    let response = tokio::time::timeout(std::time::Duration::from_secs(8), ws.next())
+        .await?
+        .unwrap()?;
+    let frame: Value = serde_json::from_str(response.to_text()?)?;
+    assert_eq!(frame["request_id"], "blocked", "{frame}");
+    assert_eq!(frame["type"], "error", "{frame}");
+    assert!(frame.get("users").is_none());
+    server.abort();
     Ok(())
 }
 
@@ -3971,6 +4059,12 @@ async fn websocket_delivery_rechecks_the_connected_credential_on_every_attempt()
     assert!(apps::delivery::can_send(&db, &first, DeliveryTarget::WebSocket(&credential)).await?);
     assert!(!apps::delivery::can_send(&db, &first, DeliveryTarget::Terminal).await?);
     assert!(!apps::delivery::can_send(&db, &first, DeliveryTarget::WebSocket(&other)).await?);
+    assert!(
+        apps::delivery::can_send(&db, &first, DeliveryTarget::Session(&credential, "1")).await?
+    );
+    assert!(
+        !apps::delivery::can_send(&db, &first, DeliveryTarget::Session(&credential, "0")).await?
+    );
     let mut tx = db.transaction().await?;
     apps::one(
         &mut tx,

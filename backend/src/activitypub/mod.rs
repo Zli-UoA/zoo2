@@ -1,4 +1,5 @@
 //! Zoo federation: durable delivery, signed inboxes, local channel-linked posts.
+pub mod bridge;
 pub(crate) mod channel_reactions;
 pub(crate) mod client_ip;
 pub(crate) mod emoji;
@@ -67,6 +68,14 @@ pub fn actor_id(user: &str) -> Result<String, AppError> {
     Ok(format!("{}/api/activitypub/users/{user}", base_url()?))
 }
 pub async fn keys(state: &impl FederationStore, user: &str) -> Result<Value, AppError> {
+    if bridge::enabled() {
+        return bridge::json(bridge::Command::PublicKey(user.to_owned())).await;
+    }
+    let key = local_keys(state, user).await?;
+    Ok(json!({"public_key":string(&key,"public_key")?}))
+}
+
+async fn local_keys(state: &impl FederationStore, user: &str) -> Result<Value, AppError> {
     let mut db = state.store().clone();
     let mut tx = db.transaction().await?;
     query(&mut tx,"SELECT '{}'::text FROM (SELECT pg_advisory_xact_lock(hashtextextended('apub-key:' || $1,0))) locked",&[user]).await?;

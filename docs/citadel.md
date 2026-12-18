@@ -60,6 +60,6 @@ backend で `python3 check_domains.py` を実行すると、Cargo の依存、�
 
 - Push は [専用ワーカーの切り替え](notify-worker.md)を参照。通知 inbox と設定の正本、Electric の認可は Core に残す。
 - Slack の [取り込みと専用ロールの切り替え](slack-core.md) は既存のキューと対応表を引き継ぐ。
-- #1077 で App/ZAP の失効判定、連合の同期リクエストと署名鍵の隔離を進める。現段階では API も署名やリモート取得を行う。
+- [App/ZAP の失効判定と連合の分離](federation-isolation.md)を参照。同期取得と署名鍵の分離には専用配備に加えて FEDERATION_WORKER_SOCKET と DB ロールの設定が必要。
 
 Lilac は対象外。クライアント、公開 API 契約、Shape、アプリケーション SQL の内容は変更しない。

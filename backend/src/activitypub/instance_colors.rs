@@ -53,7 +53,7 @@ pub(super) async fn read(
     )
 }
 
-fn origin(host: &str) -> Option<reqwest::Url> {
+pub(super) fn origin(host: &str) -> Option<reqwest::Url> {
     if host.len() > 253
         || !host.contains('.')
         || !host
@@ -79,10 +79,19 @@ async fn color_for(host: &str, origin: reqwest::Url) -> Option<Option<String>> {
         return Some(color);
     }
     let _permit = LOOKUPS.try_acquire().ok()?;
-    let color = tokio::time::timeout(Duration::from_secs(5), lookup(origin))
-        .await
-        .ok()
-        .flatten();
+    let color = tokio::time::timeout(Duration::from_secs(5), async {
+        if super::bridge::enabled() {
+            super::bridge::json(super::bridge::Command::Color(host.to_owned()))
+                .await
+                .ok()
+                .flatten()
+        } else {
+            lookup(origin).await
+        }
+    })
+    .await
+    .ok()
+    .flatten();
     let mut cache = CACHE.lock().unwrap();
     if cache.len() >= CACHE_SIZE && !cache.contains_key(host) {
         if let Some(oldest) = cache
@@ -108,7 +117,7 @@ async fn color_for(host: &str, origin: reqwest::Url) -> Option<Option<String>> {
     Some(color)
 }
 
-async fn lookup(origin: reqwest::Url) -> Option<String> {
+pub(super) async fn lookup(origin: reqwest::Url) -> Option<String> {
     let client = transport::safe_client(&origin).await.ok()?;
     let meta = client
         .post(origin.join("api/meta").ok()?)

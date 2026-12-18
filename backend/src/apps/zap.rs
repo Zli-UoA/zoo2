@@ -612,8 +612,12 @@ async fn preview(
     ))
 }
 
-const LIVE: &str = "FROM apps a JOIN app_installations i ON i.app_id=a.id JOIN zap_releases r ON r.app_id=a.id
-    WHERE a.id=$1 AND r.version_id=$2 AND a.status='installed' AND i.active AND i.scopes::jsonb ? 'ui:write' AND r.installation_revision=i.revision";
+const LIVE_TABLES: &str = "FROM apps a JOIN app_installations i ON i.app_id=a.id
+    JOIN zap_releases r ON r.app_id=a.id
+    JOIN zap_versions v ON v.app_id=r.app_id AND v.id=r.version_id";
+const LIVE: &str = "WHERE a.id=$1 AND r.version_id=$2 AND v.status='approved'
+    AND a.status='installed' AND i.active AND i.scopes::jsonb ? 'ui:write'
+    AND r.installation_revision=i.revision AND i.revision=a.revision";
 
 async fn run(
     State(s): State<AppState>,
@@ -623,14 +627,17 @@ async fn run(
 ) -> Result<Json<Value>, AppError> {
     if let Some(scope) = input.check {
         let manifest: Manifest =
-            live_version(&s, &actor, &app, &input.version, VersionField::Manifest).await?;
+            live_version(&s, &actor, &app, &input.version, VersionField::Manifest)
+                .await?
+                .0;
         if scope != "runtime" {
             manifest.require_scope(&scope)?;
         }
         return Ok(Json(json!({})));
     }
-    let package: Package =
-        live_version(&s, &actor, &app, &input.version, VersionField::Bundle).await?;
+    let package: Package = live_version(&s, &actor, &app, &input.version, VersionField::Bundle)
+        .await?
+        .0;
     Ok(Json(
         json!({ "package": package, "web_origin": s.config.web_origin }),
     ))
@@ -647,7 +654,7 @@ async fn live_version<T: serde::de::DeserializeOwned>(
     app: &str,
     version: &str,
     field: VersionField,
-) -> Result<T, AppError> {
+) -> Result<(T, Authorization), AppError> {
     let mut db = s.db.clone();
     let mut tx = db.transaction().await?;
     human(&mut tx, actor).await?;
@@ -657,11 +664,52 @@ async fn live_version<T: serde::de::DeserializeOwned>(
     };
     let row = one(
         &mut tx,
-        &format!("SELECT json_build_object('definition',(SELECT {projection} FROM zap_versions v WHERE v.app_id=$1 AND v.id=$2 AND v.status='approved'))::text
-            {LIVE} AND EXISTS (SELECT 1 FROM zap_consents c WHERE c.app_id=$1 AND c.version_id=$2 AND c.user_id=$3)"),
-        &[&app, &version, &actor.id],
+        &format!("SELECT json_build_object('definition',{projection},'release',r.release_id,'consent',c.xmin::text,'approval',extract(epoch from i.authorized_at)::text)::text {}", authorized()),
+        &[app, version, &actor.id],
     ).await?;
-    decode(&row)
+    Ok((
+        decode(&row)?,
+        serde_json::from_value(row).map_err(|e| AppError::Internal(e.into()))?,
+    ))
+}
+
+// xmin is compared only within one bounded (10 s) request, never persisted or
+// accepted from a client. Re-consenting must not revive a pending operation.
+#[derive(Deserialize)]
+struct Authorization {
+    release: String,
+    consent: String,
+    approval: String,
+}
+
+fn authorized() -> String {
+    format!(
+        "{LIVE_TABLES} JOIN zap_consents c ON c.app_id=r.app_id AND c.version_id=r.version_id {LIVE} AND c.user_id=$3"
+    )
+}
+
+impl Authorization {
+    async fn recheck(
+        &self,
+        s: &AppState,
+        actor: &AuthUser,
+        app: &str,
+        version: &str,
+    ) -> Result<(), AppError> {
+        let mut db = s.db.clone();
+        let mut tx = db.transaction().await?;
+        human(&mut tx, actor).await?;
+        one(
+            &mut tx,
+            &format!(
+                "SELECT '{{}}'::text {} AND r.release_id::text=$4 AND c.xmin::text=$5 AND extract(epoch from i.authorized_at)::text=$6",
+                authorized()
+            ),
+            &[app, version, &actor.id, &self.release, &self.consent,&self.approval],
+        )
+        .await?;
+        Ok(())
+    }
 }
 
 #[derive(Deserialize)]
@@ -684,7 +732,7 @@ async fn network(
     use std::time::Duration;
 
     const MAX_BYTES: usize = 256 * 1024;
-    let manifest: Manifest =
+    let (manifest, authorization): (Manifest, _) =
         live_version(&s, &actor, &app, &input.version, VersionField::Manifest).await?;
     manifest.require_scope("network")?;
     let url = https_url(&input.url)
@@ -731,6 +779,7 @@ async fn network(
     if method == reqwest::Method::GET && body.is_some() {
         return Err(invalid("GET does not accept a body"));
     }
+    let recheck = || authorization.recheck(&s, &actor, &app, &input.version);
     let _slot = outbound_slot(&actor.id, &app)?;
     let response = tokio::time::timeout(Duration::from_secs(10), async {
         let client = crate::activitypub::transport::safe_client(&url).await?;
@@ -739,6 +788,7 @@ async fn network(
             request = request.header("content-type", content_type).body(body);
         }
         let upstream = || AppError::BadGateway("ZAP upstream request failed".into());
+        recheck().await?;
         let mut reply = request.send().await.map_err(|_| upstream())?;
         if reply.status().is_redirection() {
             return Err(AppError::BadGateway("ZAP redirects are disabled".into()));
@@ -753,6 +803,7 @@ async fn network(
             }
             bytes.extend_from_slice(&chunk);
         }
+        recheck().await?;
         Ok(Json(json!({ "status": status, "contentType": content_type, "body": STANDARD.encode(bytes) })))
     }).await.map_err(|_| AppError::BadGateway("ZAP upstream request timed out".into()))??;
     Ok(response)
@@ -796,7 +847,7 @@ async fn socket(
     const FRAME_BYTES: usize = 32 * 1024;
     // Leave room for the URL and RPC envelope within the mobile bridge's 400,000 bytes.
     const MESSAGE_LIST_BYTES: usize = 384_000;
-    let manifest: Manifest =
+    let (manifest, authorization): (Manifest, _) =
         live_version(&s, &actor, &app, &input.version, VersionField::Manifest).await?;
     manifest.require_scope("network")?;
     let target = socket_url(&input.url, &manifest.origins)?;
@@ -810,6 +861,7 @@ async fn socket(
     {
         return Err(invalid("ZAP socket message limit exceeded"));
     }
+    let recheck = || authorization.recheck(&s, &actor, &app, &input.version);
     let _slot = outbound_slot(&actor.id, &app)?;
     let result = tokio::time::timeout(Duration::from_secs(10), async {
         let host = target
@@ -817,12 +869,14 @@ async fn socket(
             .ok_or_else(|| invalid("A DNS hostname is required"))?;
         let addresses = crate::activitypub::transport::resolve_public_https(host).await?;
         let gateway = || AppError::BadGateway("ZAP upstream socket failed".into());
+        recheck().await?;
         let tcp = tokio::net::TcpStream::connect(addresses.as_slice())
             .await
             .map_err(|_| gateway())?;
         let config = WebSocketConfig::default()
             .max_message_size(Some(FRAME_BYTES))
             .max_frame_size(Some(FRAME_BYTES));
+        recheck().await?;
         let (mut socket, _) = tokio_tungstenite::client_async_tls_with_config(
             target.as_str(),
             tcp,
@@ -834,6 +888,7 @@ async fn socket(
         .await
         .map_err(|_| gateway())?;
         for text in input.messages {
+            recheck().await?;
             socket
                 .send(Message::Text(text.into()))
                 .await
@@ -843,6 +898,7 @@ async fn socket(
             .await
             .map_err(|_| gateway())?;
         let _ = socket.close(None).await;
+        recheck().await?;
         Ok::<_, AppError>(Json(json!({ "messages": messages })))
     })
     .await
@@ -886,7 +942,7 @@ async fn consent(
     .await?;
     one(
         &mut tx,
-        &format!("SELECT '{{}}'::text {LIVE} FOR SHARE OF i,r"),
+        &format!("SELECT '{{}}'::text {LIVE_TABLES} {LIVE} FOR SHARE OF i,r"),
         &[&app, &input.version],
     )
     .await?;
@@ -921,6 +977,75 @@ async fn revoke(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[tokio::test]
+    #[ignore = "requires migrated PostgreSQL"]
+    async fn pending_operation_cannot_cross_reconsent_or_republication() -> anyhow::Result<()> {
+        let config = crate::config::Config::from_env();
+        let mut db = crate::db::init_db(&config.database_url).await?;
+        let state = AppState::new(db.clone(), config);
+        let id = uuid::Uuid::new_v4().to_string();
+        let user = AuthUser {
+            id: id.clone(),
+            user_name: id.clone(),
+            display_name: id.clone(),
+        };
+        crate::auth::test_actor(&mut db, &id).await?;
+        let mut tx = db.transaction().await?;
+        super::super::test_ui_installation(&mut tx, &id).await?;
+        for sql in [
+            "INSERT INTO zap_versions(app_id,id,label,definition,status) VALUES($1,$1,$1,'{}','approved')",
+            "INSERT INTO zap_releases(app_id,version_id,installation_revision) VALUES($1,$1,1)",
+            "INSERT INTO zap_consents(app_id,version_id,user_id) VALUES($1,$1,$1)",
+        ] {
+            toasty::sql::statement(sql)
+                .bind(id.as_str())
+                .exec(&mut tx)
+                .await?;
+        }
+        tx.commit().await?;
+        let authorize = || live_version::<Value>(&state, &user, &id, &id, VersionField::Bundle);
+        let (_, old) = authorize().await?;
+        old.recheck(&state, &user, &id, &id).await?;
+        toasty::sql::statement("DELETE FROM zap_consents WHERE app_id=$1")
+            .bind(id.as_str())
+            .exec(&mut db)
+            .await?;
+        assert!(matches!(
+            old.recheck(&state, &user, &id, &id).await,
+            Err(AppError::NotFound(_))
+        ));
+        toasty::sql::statement(
+            "INSERT INTO zap_consents(app_id,version_id,user_id) VALUES($1,$1,$1)",
+        )
+        .bind(id.as_str())
+        .exec(&mut db)
+        .await?;
+        let (_, current) = authorize().await?;
+        assert!(matches!(
+            old.recheck(&state, &user, &id, &id).await,
+            Err(AppError::NotFound(_))
+        ));
+        current.recheck(&state, &user, &id, &id).await?;
+        toasty::sql::statement(
+            "UPDATE zap_releases SET release_id=gen_random_uuid() WHERE app_id=$1",
+        )
+        .bind(id.as_str())
+        .exec(&mut db)
+        .await?;
+        assert!(matches!(
+            current.recheck(&state, &user, &id, &id).await,
+            Err(AppError::NotFound(_))
+        ));
+        let (_, before_disable) = authorize().await?;
+        super::super::test_reapprove(&mut db, &id).await?;
+        assert!(matches!(
+            before_disable.recheck(&state, &user, &id, &id).await,
+            Err(AppError::NotFound(_))
+        ));
+        authorize().await?;
+        Ok(())
+    }
 
     #[test]
     fn socket_handshake_uses_the_approved_normalized_url() {

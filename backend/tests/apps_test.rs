@@ -6492,6 +6492,52 @@ async fn zap_separates_preview_publication_and_version_consent() -> anyhow::Resu
     )
     .await;
     assert_eq!(status, StatusCode::OK, "{result}");
+    // Change each condition independently while keeping the release and consent.
+    // An unauthorized network call must stop before even validating its origin.
+    for (change, restore) in [
+        ("active=false", "active=true"),
+        ("revision=revision+1", "revision=revision-1"),
+        ("scopes='[]'", r#"scopes='["ui:write"]'"#),
+    ] {
+        let set = |assignment: &str| {
+            format!(
+                "UPDATE app_installations SET {assignment} WHERE app_id=$1 RETURNING '{{}}'::text"
+            )
+        };
+        sql(&state, &set(change), &[id]).await?;
+        for (route, body) in [
+            ("run", json!({"version":candidate,"check":"runtime"})),
+            (
+                "request",
+                json!({"version":candidate,"url":"https://example.net","method":"GET"}),
+            ),
+            (
+                "socket",
+                json!({"version":candidate,"url":"wss://example.net","receive":1}),
+            ),
+        ] {
+            assert_eq!(
+                req(&app, "POST", &format!("{public}/{route}"), &reader, body)
+                    .await
+                    .0,
+                StatusCode::NOT_FOUND,
+                "{change} {route}"
+            );
+        }
+        sql(&state, &set(restore), &[id]).await?;
+        assert_eq!(
+            req(
+                &app,
+                "POST",
+                &format!("{public}/run"),
+                &reader,
+                json!({"version":candidate,"check":"runtime"})
+            )
+            .await
+            .0,
+            StatusCode::OK
+        );
+    }
     let (status, result) = req(
         &app,
         "POST",
@@ -6822,5 +6868,79 @@ async fn unjoined_context_expiring_during_push_enqueue_aborts_post() -> anyhow::
         .is_empty()
     );
     assert_eq!(sql(&state, jobs, &[&owner]).await?, before);
+    Ok(())
+}
+
+#[tokio::test]
+async fn authorization_rechecks_after_waiting_for_the_rate_limit_row() -> anyhow::Result<()> {
+    for pending in [true, false] {
+        let (state, app, _, _, id, access, _) = fixture().await?;
+        let mut db = state.db.clone();
+        let mut tx = db.transaction().await?;
+        let holder = backend_pid(&mut tx).await?;
+        // Hold both windows so crossing a minute boundary cannot skip the wait.
+        toasty::sql::statement(
+            "INSERT INTO app_rate_limits(installation_id,window_start,requests)
+        SELECT i.id,date_trunc('minute',now())+delta,1 FROM app_installations i
+        CROSS JOIN (VALUES(interval '0 minutes'),(interval '1 minute')) AS windows(delta)
+        WHERE i.app_id=$1 ON CONFLICT(installation_id,window_start) DO UPDATE SET requests=1",
+        )
+        .bind(id.as_str())
+        .exec(&mut tx)
+        .await?;
+        let request = tokio::spawn(async move {
+            req(&app, "GET", "/api/apps/v1/auth", &access, Value::Null).await
+        });
+        tokio::time::timeout(std::time::Duration::from_secs(5), async {
+            while lock_waiters(&state, &holder, "%app_rate_limits%").await? == 0 {
+                tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+            }
+            Ok::<_, anyhow::Error>(())
+        })
+        .await??;
+        if pending {
+            sql(
+                &state,
+                "UPDATE apps SET status='pending' WHERE id=$1 RETURNING '{}'::text",
+                &[&id],
+            )
+            .await?;
+        } else {
+            sql(&state,"UPDATE app_credentials SET revoked_at=now() WHERE installation_id=(SELECT id FROM app_installations WHERE app_id=$1) RETURNING '{}'::text",&[&id]).await?;
+        }
+        tx.commit().await?;
+        let (status, body) = request.await?;
+        if pending {
+            assert_eq!(status, StatusCode::FORBIDDEN, "{body}");
+            assert_eq!(body["code"], "APP_PENDING_APPROVAL", "{body}");
+        } else {
+            assert_eq!(status, StatusCode::UNAUTHORIZED);
+        }
+    }
+    Ok(())
+}
+
+#[tokio::test]
+async fn live_credential_binds_the_token_to_its_installation_and_scopes() -> anyhow::Result<()> {
+    let (state, _, _, _, app, _, _) = fixture().await?;
+    let mut db = state.db.clone();
+    let mut tx = db.transaction().await?;
+    let row = backend::apps::one(
+        &mut tx,
+        "SELECT json_build_object('credential',t.id,'installation',i.id)::text
+        FROM app_installations i JOIN app_credentials t ON t.installation_id=i.id
+        WHERE i.app_id=$1 AND t.user_id IS NULL AND t.revoked_at IS NULL",
+        &[&app],
+    )
+    .await?;
+    let credential = row["credential"].as_str().unwrap();
+    let installation = row["installation"].as_str().unwrap();
+    backend::apps::live_credential(&mut tx, credential, installation, &["messages:read"]).await?;
+    for (requested, scope) in [("other", "messages:read"), (installation, "users:read")] {
+        assert!(matches!(
+            backend::apps::live_credential(&mut tx, credential, requested, &[scope]).await,
+            Err(backend::error::AppError::Unauthorized(_))
+        ));
+    }
     Ok(())
 }

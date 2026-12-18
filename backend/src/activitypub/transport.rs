@@ -138,6 +138,18 @@ pub async fn request(
 ) -> Result<reqwest::Response, AppError> {
     let url = reqwest::Url::parse(raw_url)
         .map_err(|_| AppError::BadRequest("Invalid federation URL".into()))?;
+    if bridge::enabled() {
+        if method != reqwest::Method::GET || payload.is_some() {
+            return Err(AppError::ServiceUnavailable(
+                "Delivery requires federation worker".into(),
+            ));
+        }
+        return bridge::call(bridge::Command::Get {
+            user: user.map(str::to_owned),
+            url: url.to_string(),
+        })
+        .await;
+    }
     let client = safe_client(&url).await?;
     request_with_client(state, user, method, &url, payload, &client).await
 }
@@ -156,7 +168,7 @@ pub(super) async fn request_with_client(
         .header("Accept", CONTENT_TYPE)
         .header("User-Agent", "Zoo-ActivityPub/1.0");
     if let Some(user) = user {
-        let key = keys(state, user).await?;
+        let key = local_keys(state, user).await?;
         for (k, v) in sign_headers(
             method.as_str(),
             url,
@@ -195,7 +207,7 @@ pub(super) async fn fetch_json_with_retry(
 // shared Inbox permit no longer than a single attempt's former worst-case budget.
 const ANNOUNCE_FETCH_TIMEOUT: Duration = Duration::from_secs(20);
 
-async fn retry_json_request<F, Fut>(mut fetch: F) -> Result<Value, AppError>
+pub(super) async fn retry_json_request<F, Fut>(mut fetch: F) -> Result<Value, AppError>
 where
     F: FnMut() -> Fut,
     Fut: std::future::Future<Output = Result<reqwest::Response, AppError>>,

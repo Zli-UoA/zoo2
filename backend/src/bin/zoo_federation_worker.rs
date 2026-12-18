@@ -51,11 +51,35 @@ async fn run() -> anyhow::Result<()> {
     #[cfg(not(unix))]
     let terminate = std::future::pending::<()>();
     let (stop, rx) = tokio::sync::watch::channel(false);
-    let worker = tokio::spawn(backend::activitypub::worker_until(db, rx));
+    let bridge = async {
+        let Some(path) = backend::activitypub::bridge::socket_path()? else {
+            return std::future::pending::<anyhow::Result<()>>().await;
+        };
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::FileTypeExt;
+            if let Ok(meta) = std::fs::symlink_metadata(&path) {
+                anyhow::ensure!(meta.file_type().is_socket(), "expected a federation socket");
+                match tokio::net::UnixStream::connect(&path).await {
+                    Err(e) if e.kind() == std::io::ErrorKind::ConnectionRefused => {
+                        std::fs::remove_file(&path)?
+                    }
+                    _ => anyhow::bail!("federation socket already in use"),
+                }
+            }
+            let listener = tokio::net::UnixListener::bind(path)?;
+            axum::serve(listener, backend::activitypub::bridge::router(db.clone())).await?;
+            Ok(())
+        }
+        #[cfg(not(unix))]
+        anyhow::bail!("FEDERATION_WORKER_SOCKET requires Unix")
+    };
+    let worker = tokio::spawn(backend::activitypub::worker_until(db.clone(), rx));
     let app = probes(worker.abort_handle());
     let result = tokio::select! {
-        result = axum::serve(listener, app) => result,
-        result = tokio::signal::ctrl_c() => result,
+        result = axum::serve(listener, app) => result.map_err(anyhow::Error::from),
+        result = bridge => result,
+        result = tokio::signal::ctrl_c() => result.map_err(anyhow::Error::from),
         _ = terminate => Ok(()),
     };
     stop.send_replace(true);

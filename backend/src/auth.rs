@@ -826,6 +826,15 @@ impl FromRequestParts<AppState> for AuthUser {
 }
 
 #[cfg(test)]
+pub(crate) async fn test_actor(db: &mut toasty::Db, id: &str) -> anyhow::Result<()> {
+    toasty::sql::statement("INSERT INTO users(id,user_name,display_name) VALUES($1,$1,$1)")
+        .bind(id)
+        .exec(db)
+        .await?;
+    Ok(())
+}
+
+#[cfg(test)]
 mod tests {
     use super::*;
 
