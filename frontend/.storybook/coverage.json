@@ -1470,7 +1470,7 @@
     {
       "file": "src/components/call/CallStatusPanel.tsx",
       "story": "src/components/call/CallStatusPanel.stories.tsx",
-      "reason": "通話バーの通信状況パネル。getStats の集計・品質判定・整形は call-diagnostics.test.ts で、送信を下げている様子の表示は ScreenTargets の Story で検証し、通話状態の取得は call-context.tsx の getCallDiagnostics が担う。",
+      "reason": "通話バーの通信状況パネル。getStats の集計・品質判定・整形は call-diagnostics.test.ts で、画面共有の解像度とフレームレートの選択は ScreenTargets の Story で検証する。通話状態の取得は call-context.tsx の getCallDiagnostics が担う。",
       "checks": ["src/lib/call/call-diagnostics.test.ts", "src/lib/call/call-context.tsx"]
     },
     {
