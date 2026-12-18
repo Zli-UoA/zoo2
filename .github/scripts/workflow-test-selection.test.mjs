@@ -138,6 +138,11 @@ test('PR gate and merge queue agree on platform and test ownership', () => {
     ['ios/Sources/App/ZooApp.swift', ['ci-ios']],
     ['ios/README.md', []],
     ['frontend/src/media-preview-entry.tsx', ['ci-android']],
+    ['frontend/src/android-phone/video.browser.test.ts', ['ci-android']],
+    ['frontend/src/components/ui/Button.stories.tsx', ['ci-frontend']],
+    ['frontend/src/components/ui/Button.browser.test.tsx', ['ci-frontend']],
+    ['frontend/.storybook/coverage.json', ['ci-frontend']],
+    ['frontend/src/components/ui/Button.tsx', ['ci-android', 'ci-frontend', 'ci-frontend-auth-e2e']],
     ['frontend/scripts/media-preview-bundle.test.mjs', ['ci-android']],
     ['frontend/e2e/oidc.spec.ts', ['ci-frontend-auth-e2e']],
     ['frontend/e2e/e2ee.spec.ts', ['ci-frontend-e2ee-e2e']],
@@ -203,6 +208,25 @@ test('one PR plan covers all required callers, including when the diff cannot be
   assert.ok(mixed['ci-frontend'].frontend.browser);
   assert.deepEqual(selectPrPlans([change('frontend/README.md'), change('frontend-compose/androidApp/App.kt')]), {});
   assert.deepEqual(Object.keys(selectPrPlans(undefined)), [...PR_WORKFLOWS, ...BUDGET_WORKFLOWS]);
+});
+
+test('a test cleanup with the Storybook inventory keeps the owning suite and catalog audit', () => {
+  const inventory = { status: 'M', path: 'frontend/.storybook/coverage.json' };
+  for (const [path, suite] of [
+    ['frontend/src/lib/i18n/locale.test.ts', 'unit'],
+    ['frontend/src/components/ui/image-preview.browser.test.tsx', 'browser'],
+  ]) {
+    const changes = [inventory, { status: 'D', path }];
+    const plans = selectPrPlans(changes);
+    assert.deepEqual(Object.keys(plans), ['ci-frontend']);
+    const { frontend, frontendBuild } = plans['ci-frontend'];
+    assert.deepEqual(Object.keys(frontend).filter(key => frontend[key]), [suite]);
+    assert.ok(frontendBuild.check && frontendBuild.wasm && !frontendBuild.build);
+    assert.equal(selectWorkflowPlan('pull_request', '', changes).storybookPreview, false);
+    const mixed = [...changes, { status: 'A', path: 'frontend/src/components/ui/Button.stories.tsx' }];
+    assert.ok(selectWorkflowPlan('pull_request', '', mixed).storybookPreview);
+    assert.ok(selectPrPlans(mixed)['ci-frontend'].frontend.storybook);
+  }
 });
 
 test('the existing merge gate subscription receives the required PR workflow result', () => {
