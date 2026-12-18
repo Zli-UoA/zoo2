@@ -1136,6 +1136,11 @@ async fn unfurl_rechecks_membership_and_token_after_waiting_for_an_edited_post()
         ("membership", StatusCode::NOT_FOUND),
         ("revocation", StatusCode::UNAUTHORIZED),
         ("scope", StatusCode::UNAUTHORIZED),
+        ("draft", StatusCode::FORBIDDEN),
+        ("pending", StatusCode::FORBIDDEN),
+        ("expired_draft", StatusCode::UNAUTHORIZED),
+        ("revoked_pending", StatusCode::UNAUTHORIZED),
+        ("scope_pending", StatusCode::UNAUTHORIZED),
     ] {
         let f = fixture_with_pool(json!([]), 8).await?;
         let message = ok(
@@ -1169,17 +1174,37 @@ async fn unfurl_rechecks_membership_and_token_after_waiting_for_an_edited_post()
             "membership" => {
                 apps::one(&mut holder,"DELETE FROM channel_user WHERE channel_id=$1 AND user_id=$2 RETURNING '{}'::text",&[&f.channel,&f.bot]).await?;
             }
-            "revocation" => {
+            "revocation" | "revoked_pending" => {
                 apps::one(&mut holder,"UPDATE app_credentials SET revoked_at=now() WHERE installation_id=$1 AND user_id IS NULL RETURNING '{}'::text",&[&f.installation]).await?;
             }
-            "scope" => {
+            "scope" | "scope_pending" => {
                 apps::one(&mut holder,"UPDATE app_credentials SET scopes=(scopes::jsonb-'links:write')::text WHERE installation_id=$1 AND user_id IS NULL RETURNING '{}'::text",&[&f.installation]).await?;
             }
+            "expired_draft" => {
+                apps::one(&mut holder,"UPDATE app_credentials SET expires_at=now() WHERE installation_id=$1 AND user_id IS NULL RETURNING '{}'::text",&[&f.installation]).await?;
+            }
+            "draft" | "pending" => {}
             _ => unreachable!(),
+        }
+        let app_status = match change {
+            "draft" | "expired_draft" => Some("draft"),
+            "pending" | "revoked_pending" | "scope_pending" => Some("pending"),
+            _ => None,
+        };
+        if let Some(app_status) = app_status {
+            apps::one(
+                &mut holder,
+                "UPDATE apps SET status=$2 WHERE id=$1 RETURNING '{}'::text",
+                &[&f.id, app_status],
+            )
+            .await?;
         }
         holder.commit().await?;
         let (actual, body) = request.await?;
-        assert_eq!(actual, status, "{body}");
+        assert_eq!(actual, status, "{change}: {body}");
+        if status == StatusCode::FORBIDDEN {
+            assert_eq!(body["code"], "APP_PENDING_APPROVAL", "{change}: {body}");
+        }
         let mut check = db.transaction().await?;
         let unchanged = apps::one(&mut check, "SELECT to_json(app_unfurls IS NULL AND NOT EXISTS(SELECT 1 FROM app_link_unfurls WHERE message_id=$1))::text FROM messages WHERE id=$1", &[id]).await?;
         assert_eq!(unchanged, true);
@@ -1247,9 +1272,9 @@ async fn unfurl_same_key_waits_for_the_unfurl_row_before_locking_the_post() -> a
 }
 
 #[tokio::test]
-async fn message_extensions_discard_writes_when_the_token_is_revoked_during_a_post_lock()
+async fn message_extensions_discard_writes_when_authorization_changes_during_a_post_lock()
 -> anyhow::Result<()> {
-    for (suffix, method, payload, waiting) in [
+    let routes = [
         (
             "files",
             "POST",
@@ -1268,7 +1293,15 @@ async fn message_extensions_discard_writes_when_the_token_is_revoked_during_a_po
             json!({"flag":"changed"}),
             "%UPDATE messages SET metadata%",
         ),
-    ] {
+    ];
+    for (awaits_approval, (suffix, method, payload, waiting)) in
+        [false, true].into_iter().flat_map(|awaits_approval| {
+            routes
+                .iter()
+                .cloned()
+                .map(move |route| (awaits_approval, route))
+        })
+    {
         let f = fixture_with_pool(json!([]), 8).await?;
         let token = f.token.clone();
         let message = ok(
@@ -1290,10 +1323,24 @@ async fn message_extensions_discard_writes_when_the_token_is_revoked_during_a_po
         let pending =
             tokio::spawn(async move { request(&router, method, &path, &token, payload).await });
         wait_for_message_write(&f.state, &mut holder, waiting).await?;
-        apps::one(&mut holder,"UPDATE app_credentials SET revoked_at=now() WHERE installation_id=$1 AND user_id IS NULL RETURNING '{}'::text",&[&f.installation]).await?;
+        if awaits_approval {
+            apps::one(
+                &mut holder,
+                "UPDATE apps SET status='pending' WHERE id=$1 RETURNING '{}'::text",
+                &[&f.id],
+            )
+            .await?;
+        } else {
+            apps::one(&mut holder,"UPDATE app_credentials SET revoked_at=now() WHERE installation_id=$1 AND user_id IS NULL RETURNING '{}'::text",&[&f.installation]).await?;
+        }
         holder.commit().await?;
         let (status, body) = pending.await?;
-        assert_eq!(status, StatusCode::UNAUTHORIZED, "{suffix}: {body}");
+        if awaits_approval {
+            assert_eq!(status, StatusCode::FORBIDDEN, "{suffix}: {body}");
+            assert_eq!(body["code"], "APP_PENDING_APPROVAL", "{suffix}: {body}");
+        } else {
+            assert_eq!(status, StatusCode::UNAUTHORIZED, "{suffix}: {body}");
+        }
         let mut after = db.transaction().await?;
         assert_eq!(apps::one(&mut after, snapshot, &[id]).await?, before);
     }

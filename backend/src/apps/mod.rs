@@ -525,14 +525,16 @@ pub(crate) fn pending_approval() -> AppError {
     }
 }
 
+const SCOPED_CREDENTIAL_FILTER: &str = "AND t.id=$1
+    AND t.scopes::jsonb ?& string_to_array($3,',')
+    AND i.scopes::jsonb ?& string_to_array($3,',')";
+
 fn scoped_credential_lookup() -> String {
     // 主キーで候補を確定してから installation_id を比較する。generic plan で同じ
     // インストールの資格情報をまとめて走査しないよう CTE をインライン化しない。
     format!(
         "WITH authorized AS MATERIALIZED (
-            SELECT t.installation_id {LIVE_CREDENTIAL} AND t.id=$1
-            AND t.scopes::jsonb ?& string_to_array($3,',')
-            AND i.scopes::jsonb ?& string_to_array($3,',')
+            SELECT t.installation_id {LIVE_CREDENTIAL} {SCOPED_CREDENTIAL_FILTER}
         )"
     )
 }
@@ -795,9 +797,17 @@ impl Principal {
         let value = one(
             tx,
             &format!(
-                "{lookup}
+                "{lookup},
+                 awaiting_approval AS MATERIALIZED (
+                     SELECT t.installation_id {AWAITING_APPROVAL} {SCOPED_CREDENTIAL_FILTER}
+                     AND t.expires_at>clock_timestamp()
+                 )
                  SELECT json_build_object(
-                     'live', EXISTS(SELECT 1 FROM authorized WHERE installation_id=$2),
+                     'credential', CASE
+                         WHEN EXISTS(SELECT 1 FROM authorized WHERE installation_id=$2) THEN 'live'
+                         WHEN EXISTS(SELECT 1 FROM awaiting_approval WHERE installation_id=$2) THEN 'pending'
+                         ELSE 'invalid'
+                     END,
                      {CHANNEL_ACCESS_FIELDS}
                  )::text
                  FROM (VALUES ($4::text,$5::text,true)) AS requested(id,user_id,for_write)"
@@ -811,12 +821,13 @@ impl Principal {
             ],
         )
         .await?;
-        if value["live"] != true {
-            return Err(AppError::Unauthorized(
+        match value["credential"].as_str() {
+            Some("live") => self.require_channel_access(&value, false),
+            Some("pending") => Err(pending_approval()),
+            _ => Err(AppError::Unauthorized(
                 "Invalid or expired app token".into(),
-            ));
+            )),
         }
-        self.require_channel_access(&value, false)
     }
 
     async fn channel_with(
