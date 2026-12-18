@@ -38,6 +38,17 @@ const integrations = new Map([
   ['zap/src/lib.rs', ['apps_test', 'app_console_test', 'standard_apps_test', 'message_components_test']],
 ]);
 const domainPrefix = 'backend/domains/';
+// Catalog and storage modules can serve several HTTP routes and worker processes.
+const mediaRust = new Set([
+  'media/src/attachment_upload.rs', 'media/src/attachments.rs', 'media/src/emoji_accounts.rs',
+  'media/src/emoji_service.rs', 'media/src/emoji_shortcodes.rs', 'media/src/error.rs',
+  'media/src/home_images.rs', 'media/src/import.rs', 'media/src/lib.rs',
+  'media/src/resource_rows.rs', 'media/src/workspace_emoji.rs',
+  'media/src/storage/client.rs', 'media/src/storage/delete.rs', 'media/src/storage/format.rs',
+  'media/src/storage/image_dimensions.rs', 'media/src/storage/mod.rs',
+  'media/src/storage/presign.rs', 'media/src/storage/verify.rs',
+  'media/tests/support/fixtures.rs',
+]);
 const knownSql = new Set([
   'media/src/import.sql', 'slack/src/import.sql',
   'media/src/delete_unattached_channel_uploads.sql', 'media/src/mark_channel_attachments_sensitive.sql',
@@ -80,8 +91,9 @@ export function backendPackages(changes, graph) {
       if (!Object.hasOwn(budgets, name) || name === 'citadel-core') return;
       const file = path.slice(domainPrefix.length);
       if (domain[3] === 'sql' && !knownSql.has(file) && !integrations.has(file)) return;
+      if (name === 'citadel-media' && domain[3] === 'rs' && !mediaRust.has(file)) return;
       affected.add(name);
-    } else if (status === 'M' && /^backend\/src\/(?:apps\/circuit|slack\/mod|activitypub\/transport|storage\/format|call_turn|apns|routes\/(?:calls|push|apns|sip|phone_sessions))\.rs$/.test(path)) {
+    } else if (status === 'M' && /^backend\/src\/(?:apps\/circuit|slack\/mod|activitypub\/transport|call_turn|apns|routes\/(?:calls|push|apns|sip|phone_sessions))\.rs$/.test(path)) {
       // No sub-crate inference: lint and test the entire binary-owning package.
       affected.add('backend');
     } else return;

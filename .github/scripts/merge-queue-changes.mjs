@@ -42,7 +42,8 @@ export const BUDGET_WORKFLOWS = Object.keys(budgetInputs);
 const sharedBudgetInputs = [
   'infra/db/**', '!infra/db/erd.sh', '!infra/db/compare-*.py', '!infra/db/test-*.py',
   'rust-toolchain.toml', '.cargo/**', 'backend/.cargo/**', 'backend/Cargo.*', 'backend/build.rs', 'backend/domains/**',
-  'backend/check_domains.py', 'backend/legacy-writes.json',
+  'backend/check_domains.py', 'backend/test_check_domains.py', 'backend/legacy-writes.json',
+  'backend/src/media/**',
   '.github/scripts/backend-test-selection.mjs', '.github/scripts/backend-test-selection.py',
   'backend/sql/**', 'backend/src/auth/**', 'backend/src/apps/events.rs',
   'backend/src/auth.rs', 'backend/src/config.rs', 'backend/src/db.rs', 'backend/src/lib.rs',

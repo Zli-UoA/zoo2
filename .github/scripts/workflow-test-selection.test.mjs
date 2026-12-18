@@ -356,6 +356,27 @@ const hasTomllib = childProcess.spawnSync('python3', ['-c', 'import tomllib'], {
   timeout: 5000, stdio: 'ignore',
 }).status === 0;
 
+test('Media source edits retain shared integration checks, and moves retain all packages', () => {
+  const media = { status: 'M', path: 'backend/domains/media/src/storage/format.rs' };
+  const read = name => readFileSync(new URL('../workflows/' + name + '.yaml', import.meta.url), 'utf8');
+  for (const changes of [
+    [media],
+    [{ status: 'M', path: 'backend/domains/media/src/new_operation.rs' }],
+    [{ status: 'D', path: 'backend/src/storage/format.rs' }, { ...media, status: 'A' }],
+  ]) {
+    const pr = selectPrPlans(changes);
+    const queue = selectMergeQueue('a'.repeat(40), read,
+      () => changes.map(c => c.status + '\0' + c.path + '\0').join(''));
+    assert.ok(queue['ci-backend']);
+    for (const plan of [pr, queue]) assert.ok(BUDGET_WORKFLOWS.every(name => plan[name]));
+    for (const backend of [pr['ci-backend'].backend, selectWorkflowPlan('merge_group', 'ci-backend', changes).backend]) {
+      assert.ok(backend.full && backend.run && backend.emoji);
+      if (changes[0] !== media) assert.equal(backend.packages, undefined);
+      else if (backend.graph) assert.deepEqual(backend.packages, ['backend', 'citadel-media']);
+    }
+  }
+});
+
 test('a Calls edit retains shared builds and all special DB checks in PRs and the merge queue', () => {
   const path = 'backend/domains/calls/src/lib.rs';
   const changes = [{ status: 'M', path }];
@@ -488,6 +509,7 @@ test('budget jobs use the same full diff in PR CI and the merge queue', () => {
     [['backend/src/slack/link.rs'], [worker, components]],
     [['backend/src/db.rs'], BUDGET_WORKFLOWS],
     [['backend/check_domains.py'], BUDGET_WORKFLOWS],
+    [['backend/src/media/emoji_service.rs'], BUDGET_WORKFLOWS],
     [['infra/db/schema.sql'], BUDGET_WORKFLOWS],
     [[...Array.from({ length: 301 }, (_, i) => `docs/${i}.md`), 'infra/db/migrations/new.sql'], BUDGET_WORKFLOWS],
   ]) {
