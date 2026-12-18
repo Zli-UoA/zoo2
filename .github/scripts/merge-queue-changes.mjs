@@ -9,13 +9,15 @@ import { pathToFileURL } from 'node:url';
 // diff for both, so a migration beyond the PR event's path limit still runs.
 const budgetInputs = {
   'ci-home-query-budget': [
-    'backend/src/routes/home*', 'backend/src/routes/home/**',
+    'backend/src/routes/home*', 'backend/src/routes/home/**', 'backend/src/apps/events.rs',
+    'backend/src/activitypub/mod.rs', 'backend/src/activitypub/quotes.rs',
     'backend/tests/home_scale_test.rs', 'infra/db/compare-home-plan-work.py',
     'infra/db/test-migrate-recovery.py',
   ],
   'ci-read-state-worker-budget': [
     'backend/src/routes/read_states*', 'backend/src/display_refresh*', 'backend/src/slack/**',
-    'backend/src/routes/threads*', 'backend/src/notifications.rs',
+    'backend/src/routes/threads*', 'backend/src/notifications.rs', 'backend/src/apps/events.rs',
+    'backend/tests/support/spread.rs',
     'backend/tests/thread_participants_scale_test.rs', 'infra/db/compare-thread-participants-work.py',
     'backend/tests/read_state_worker_scale_test.rs', 'backend/tests/fixtures/legacy_slack_claim.sql',
     'infra/db/compare-read-state-worker-work.py', 'infra/db/test-read-state-worker-work.py',
@@ -26,7 +28,7 @@ const budgetInputs = {
     'infra/db/compare-phone-work.py', 'infra/db/test-phone-work.py',
   ],
   'ci-search-query-budget': [
-    'backend/src/routes/search*', 'backend/tests/search_query_budget_test.rs',
+    'backend/src/routes/search*', 'backend/src/apps/events.rs', 'backend/tests/search_query_budget_test.rs',
     'infra/db/compare-search-work.py', 'infra/db/test-search-work.py',
   ],
   'ci-components-query-budget': [
@@ -39,7 +41,7 @@ export const BUDGET_WORKFLOWS = Object.keys(budgetInputs);
 const sharedBudgetInputs = [
   'infra/db/**', '!infra/db/erd.sh', '!infra/db/compare-*.py', '!infra/db/test-*.py',
   'rust-toolchain.toml', 'backend/Cargo.*', 'backend/build.rs', 'backend/domains/**',
-  'backend/sql/**', 'backend/tests/support/**', 'backend/src/auth/**',
+  'backend/sql/**', 'backend/src/auth/**',
   'backend/src/auth.rs', 'backend/src/config.rs', 'backend/src/db.rs', 'backend/src/lib.rs',
   'backend/src/error.rs', 'backend/src/state.rs', 'backend/src/metrics.rs',
   'backend/src/models/**', 'backend/src/apps/mod.rs', 'backend/src/routes/mod.rs',

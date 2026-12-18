@@ -263,6 +263,11 @@ test('budget jobs use the same full diff in PR CI and the merge queue', () => {
   for (const [files, expected] of [
     [['backend/src/routes/typing.rs'], []],
     [['backend/src/routes/home_page.sql'], [home]],
+    [['backend/src/activitypub/mod.rs'], [home]],
+    [['backend/src/activitypub/quotes.rs'], [home]],
+    [['backend/src/apps/events.rs'], [home, worker, search, components]],
+    [['backend/tests/support/spread.rs'], [worker]],
+    [['backend/tests/support/apns_kind_budget.rs'], []],
     [['backend/src/routes/threads.rs'], [worker]],
     [['backend/src/slack/claim.sql'], [worker]],
     [['infra/db/compare-thread-participants-work.py'], [worker]],

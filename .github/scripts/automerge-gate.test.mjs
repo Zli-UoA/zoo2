@@ -199,7 +199,8 @@ test('fork review relay without linked PRs re-evaluates current reviews after a 
 test('resolve skips only unlinked default-branch pushes and still receives rerun starts', () => {
   const gate = readFileSync(new URL('../workflows/automerge-gate.yaml', import.meta.url), 'utf8');
   assert.match(gate, /types: \[requested, in_progress, completed\]/);
-  assert.ok(!gate.includes('      - "DB ER diagram"'));
+  const subscription = gate.split('  workflow_run:\n')[1].split('  check_run:')[0];
+  assert.ok(subscription.includes('      - "DB ER diagram"'));
   const condition = gate.split('  resolve:\n')[1].split('    if: >-\n')[1].split('    runs-on:')[0];
   assert.ok(condition.includes(`(github.event_name != 'workflow_run' || github.event.workflow_run.event != 'push' ||
        github.event.workflow_run.head_branch != github.event.repository.default_branch ||

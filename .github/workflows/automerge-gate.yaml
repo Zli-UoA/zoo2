@@ -24,6 +24,8 @@ on:
       - "CI Zoo App SDK"
       - "CI zoobot"
       - "Check DB ER diagram"
+      # Older PR commits can still rerun the standalone ERD build.
+      - "DB ER diagram"
       - "Deployment badges"
       - "Home query budget"
       - "Phone query budget"
