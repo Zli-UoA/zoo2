@@ -25,9 +25,10 @@ CREATE OR REPLACE FUNCTION slack_private.create_private(text,text,text,text,text
 LANGUAGE sql SECURITY DEFINER SET search_path = pg_catalog, public, pg_temp AS $command$
 INSERT INTO slack_channels(team_id,slack_channel_id,channel_id,last_ts,creator_slack_user_id)
   SELECT $7,$8,created.result::jsonb->>'id','0',l.slack_user_id
-  FROM slack_private.create_channel($1,$2,$3,$4,$5,$6,$7,$8,$9,'') AS created(result)
-  JOIN slack_user_links l ON l.user_id=$4 AND l.team_id=$7
-  WHERE $9='' AND $5::boolean
+  FROM (SELECT slack_user_id,team_id FROM slack_user_links
+        WHERE user_id=$4 AND team_id=$7 AND slack_user_id=$9 AND $9<>'' FOR SHARE) l
+  CROSS JOIN LATERAL slack_private.create_channel($1,$2,$3,$4,$5,$6,l.team_id,$8,'','') AS created(result)
+  WHERE $5::boolean
   RETURNING json_build_object('id',channel_id)::text
 $command$;
 
@@ -151,7 +152,7 @@ ON CONFLICT (team_id,slack_file_id,message_id) DO UPDATE
   WHERE EXCLUDED.url_private_download<>'' AND NOT slack_files.cleanup_started AND slack_files.upload_key IS NULL
     AND slack_files.channel_id=EXCLUDED.channel_id AND (slack_files.lease_until IS NULL OR slack_files.lease_until<now())
     AND ((slack_files.slack_channel_id IS NULL AND $13::boolean
-          AND ($3<>'' OR slack_files.status IN ('pending','failed')))
+          AND slack_files.attachment_id IS NULL AND ($3<>'' OR slack_files.job_id IS NULL))
       OR (slack_files.slack_channel_id=EXCLUDED.slack_channel_id AND (
           ($3<>'' AND (slack_files.job_id IS NOT NULL OR $13::boolean))
           OR ($3='' AND slack_files.status='skipped' AND slack_files.error='Missing URL'
@@ -159,9 +160,9 @@ ON CONFLICT (team_id,slack_file_id,message_id) DO UPDATE
     AND (slack_files.status IN ('pending','failed') OR (slack_files.status='skipped' AND $13::boolean
       AND (slack_files.error IN ('Missing URL','Unsupported file URL','Unsupported content type')
         OR slack_files.error LIKE 'File exceeds % bytes'
-        -- 行単位の取得が先に旧行を拒否した場合だけ、承認済み ZIP から復旧する。
+        -- 旧同期行は同期の新しい入力で、ジョブ付きの拒否行は承認済み ZIP で復旧する。
         OR (slack_files.error='Unverified message' AND slack_files.slack_channel_id IS NULL
-          AND EXISTS (
+          AND (($3='' AND slack_files.job_id IS NULL AND slack_files.attachment_id IS NULL) OR EXISTS (
             SELECT FROM slack_import_jobs j
             JOIN channels c ON c.id=$5 AND NOT c.encrypted AND NOT c.is_dm AND c.deleted_at IS NULL
             JOIN slack_import_approvals a ON a.job_id=j.id AND a.slack_channel_id=$12 AND a.is_private=c.is_private
@@ -170,7 +171,7 @@ ON CONFLICT (team_id,slack_file_id,message_id) DO UPDATE
               AND ((a.action='existing' AND a.channel_id=c.id)
                 OR (a.action='create' AND c.slack_import_kind='created'
                   AND c.id=substr(encode(sha256(convert_to('slack-channel:'||$1||':'||$12,'UTF8')),'hex'),1,32)::uuid::text))
-            FOR SHARE OF a,c)))))
+            FOR SHARE OF a,c))))))
 $command$;
 
 -- 取得先やリースを変えず、今回本文に補った行だけを取得時に取り除けるようにする。

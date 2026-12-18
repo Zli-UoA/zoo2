@@ -894,10 +894,14 @@ async fn test_slack_sync_files_are_fetched_later_by_the_file_worker() -> anyhow:
     sql(&state,"INSERT INTO slack_import_jobs(id,created_by,status,file_name,file_size,storage_key,team_id)
         VALUES($1,$2,'completed','a.zip',1,'zip',$1) RETURNING '{}'::text",&[&team,&alice]).await?;
     let mut history = vec![];
-    for n in 2..=9 {
+    for n in 0..=9 {
         let stamp = format!("{t0}.00010{n}");
         let id = backend::slack::message_id(&team, "C1", &stamp);
-        let file = format!("F{n}");
+        let file = match n {
+            0 => "F00".into(),
+            1 => "F0".into(),
+            _ => format!("F{n}"),
+        };
         let path = format!("/files-pri/{team}-{file}/report.pdf");
         let url = if n == 4 {
             "https://example.invalid/report.pdf".to_string()
@@ -920,7 +924,14 @@ async fn test_slack_sync_files_are_fetched_later_by_the_file_worker() -> anyhow:
             CASE $2 WHEN 'F6' THEN NULL WHEN 'F7' THEN 'C2' ELSE 'C1' END,
             CASE WHEN $2='F8' THEN now()+interval '1 hour' END,$2='F9','') RETURNING '{}'::text",
             &[&team,&file,&id,&c1,&alice]).await?;
-        history.push(json!({"type":"message","ts":stamp,"user":"UA","text":if n==3 {"report.pdf"} else {""},
+        if n <= 1 {
+            // 旧同期の取得待ち行と会話がなく拒否された行。再送した URL だけを使い、同名の本文は維持する。
+            sql(&state,"UPDATE slack_files SET job_id=NULL,slack_channel_id=NULL,
+                status=CASE WHEN $2='F0' THEN 'skipped' ELSE 'pending' END,
+                error=CASE WHEN $2='F0' THEN 'Unverified message' END,url_private_download='https://files.slack.com/old'
+                WHERE team_id=$1 AND slack_file_id=$2 RETURNING '{}'::text",&[&team,&file]).await?;
+        }
+        history.push(json!({"type":"message","ts":stamp,"user":"UA","text":if n<=3 && n!=2 {"report.pdf"} else {""},
             "files":[{"id":file,"name":"renamed.pdf","mimetype":"text/plain","size":5,"url_private_download":url}]}));
         if n <= 3 {
             Mock::given(method("GET"))
@@ -1031,20 +1042,25 @@ async fn test_slack_sync_files_are_fetched_later_by_the_file_worker() -> anyhow:
 
     // 行単位の取得が添付にして、補った名前を本文から外す
     let rows=sql(&state,"SELECT json_build_object('file',slack_file_id,'status',status,'zip',job_id IS NOT NULL)::text FROM slack_files WHERE team_id=$1 ORDER BY slack_file_id",&[&team]).await?;
-    assert_eq!(rows.len(), 9);
+    assert_eq!(rows.len(), 11);
     for (i, row) in rows.iter().enumerate() {
         assert_eq!(
             row["status"],
-            if i < 3 { "pending" } else { "skipped" },
+            if i < 5 { "pending" } else { "skipped" },
             "{row}"
         );
-        assert_eq!(row["zip"], i >= 3);
+        assert_eq!(row["zip"], i >= 5);
     }
-    for _ in 0..3 {
+    for _ in 0..5 {
         assert!(backend::slack::worker::orphan_files_once(&worker, &team).await?);
     }
     assert!(!backend::slack::worker::orphan_files_once(&worker, &team).await?);
-    for (n, expected) in [(2, ""), (3, "report.pdf")] {
+    for (n, expected) in [
+        (0, "report.pdf"),
+        (1, "report.pdf"),
+        (2, ""),
+        (3, "report.pdf"),
+    ] {
         let id = backend::slack::message_id(&team, "C1", &format!("{t0}.00010{n}"));
         assert_eq!(content(state.clone(), id.clone()).await, expected);
         assert_eq!(

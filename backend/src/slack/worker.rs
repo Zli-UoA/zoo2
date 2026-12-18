@@ -2108,7 +2108,17 @@ pub(super) async fn create_channel(
         query(
             tx,
             "SELECT * FROM slack_private.create_private($1,$2,$3,$4,$5,$6,$7,$8,$9)",
-            &args[..9],
+            &[
+                &id,
+                name,
+                &description,
+                admin,
+                "true",
+                &created,
+                team,
+                &channel.id,
+                &channel.creator,
+            ],
         )
         .await?
     } else {
@@ -2116,8 +2126,8 @@ pub(super) async fn create_channel(
     };
     if job_id.is_empty() && !crate::core_import::restricted() && !inserted.is_empty() {
         if query(tx,"INSERT INTO slack_channels(team_id,slack_channel_id,channel_id,last_ts,creator_slack_user_id)
-         SELECT $1,$2,$3,'0',slack_user_id FROM slack_user_links WHERE user_id=$4 AND team_id=$1 FOR SHARE RETURNING '{}'::text",
-         &[team,&channel.id,&id,admin]).await?.is_empty(){return Err(AppError::Conflict("Slack link changed".into()));}
+         SELECT $1,$2,$3,'0',slack_user_id FROM slack_user_links WHERE user_id=$4 AND team_id=$1 AND slack_user_id=$5 FOR SHARE RETURNING '{}'::text",
+         &[team,&channel.id,&id,admin,&channel.creator]).await?.is_empty(){return Err(AppError::Conflict("Slack link changed".into()));}
     }
     // 決定的な ID のチャンネルがすでにあるのに、この Slack チャンネルの取り込み先として記録されていなければ、
     // 取り込みで作ったものではない (`POST /api/channels` は任意の ID を受け付ける)。他人のチャンネルを再利用して
@@ -2867,7 +2877,7 @@ fn merge_page_parts(first: &mut SlackMessage, rest: &[&SlackMessage], policy: &F
             .retain(|user| seen.insert((reaction.name.clone(), user.clone())));
     }
     for next in rest {
-        if first.thread_ts.is_none() {
+        if first.parent_ts().is_none() && next.parent_ts().is_some() {
             first.thread_ts.clone_from(&next.thread_ts);
         }
         for reply in &next.replies {
@@ -3093,7 +3103,20 @@ fn duplicate_revision_keeps_late_thread_and_files() {
             },
         );
     }
-    assert_eq!(first.thread_ts.as_deref(), Some("1"));
+    assert_eq!(first.parent_ts(), Some("1"));
+    for (current, expected) in [("", "1"), ("invalid", "1"), ("2", "1"), ("0.9", "0.9")] {
+        first.thread_ts = Some(current.into());
+        merge_message_parts(
+            &mut first,
+            &next,
+            &FilePolicy {
+                token: false,
+                max_size: 100,
+                base_url: String::new(),
+            },
+        );
+        assert_eq!(first.parent_ts(), Some(expected));
+    }
     assert_eq!(first.replies.len(), 1);
     assert_eq!(first.files.len(), 1);
     let pairs: Vec<_> = first

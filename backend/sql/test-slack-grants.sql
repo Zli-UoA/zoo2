@@ -93,7 +93,10 @@ BEGIN
   IF EXISTS(SELECT FROM channel_user WHERE user_id='probe' AND channel_id='test') THEN
     RAISE EXCEPTION 'Rejoined without approval';
   END IF;
-  PERFORM slack_private.create_private('ff9f79f2-7e56-b858-be4e-20a103349152','new-private','','probe','true','0','T','NEW','');
+  PERFORM slack_private.create_private('ff9f79f2-7e56-b858-be4e-20a103349152','new-private','','probe','true','0','T','NEW','wrong');
+  IF EXISTS(SELECT FROM slack_channels WHERE team_id='T' AND slack_channel_id='NEW') THEN RAISE EXCEPTION 'changed creator'; END IF;
+  PERFORM slack_private.create_private('ff9f79f2-7e56-b858-be4e-20a103349152','new-private','','probe','true','0','T','NEW','P');
+  IF NOT EXISTS(SELECT FROM slack_channels WHERE team_id='T' AND slack_channel_id='NEW' AND creator_slack_user_id='P') THEN RAISE EXCEPTION 'missing creator'; END IF;
   PERFORM slack_private.create_private('test','existing','','normal','true','0','T','NEW','');
   PERFORM slack_private.move_messages('stopped','linked');
   PERFORM slack_private.transfer_members('stopped','linked');
