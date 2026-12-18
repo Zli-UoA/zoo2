@@ -306,6 +306,14 @@ ROLLBACK;
 -- 旧版の ZIP（対応なし）、履歴同期、Zoo 由来、情報不足を同じバッチにする。
 BEGIN;
 \ir slack-legacy.sql
+DO $$ BEGIN
+ BEGIN
+   PERFORM pg_temp.restore_slack_versions(NULL);
+   RAISE EXCEPTION 'Accepted empty CSV';
+ EXCEPTION WHEN raise_exception THEN
+   IF SQLERRM <> 'Expected 1 to 500 verified Slack receipts' THEN RAISE; END IF;
+ END;
+END $$;
 INSERT INTO users(id,user_name,display_name) VALUES ('old','user','Old');
 INSERT INTO users(id,user_name,display_name,guest_kind) VALUES('ccdbce9c-6020-be7d-0adf-2d9d980719af','slack-user','Slack','deactivated');
 INSERT INTO slack_user_links(user_id,team_id,slack_user_id,access_token_enc) VALUES ('old','T','U','dummy');
@@ -811,6 +819,16 @@ SELECT slack_private.create_channel('cc7c4ee9-4781-66d6-9bd2-b835dfd122b2','appr
 SELECT slack_private.create_channel('4f5d0cae-89a9-7bbc-4e98-48a60dd2285b','historical','','admin','false','0','T','H','run','active');
 SELECT slack_private.register_zip('T','N','cc7c4ee9-4781-66d6-9bd2-b835dfd122b2','run','active');
 SELECT slack_private.register_zip('T','H','4f5d0cae-89a9-7bbc-4e98-48a60dd2285b','run','active');
+RESET ROLE;
+UPDATE slack_import_approvals SET creator='U1' WHERE job_id='run' AND slack_channel_id='N';
+SET LOCAL ROLE zoo_slack_worker;
+SELECT slack_private.register_zip('T','N','cc7c4ee9-4781-66d6-9bd2-b835dfd122b2','run','active');
+RESET ROLE;
+UPDATE slack_import_approvals SET creator='U2' WHERE job_id='run' AND slack_channel_id='N';
+SET LOCAL ROLE zoo_slack_worker;
+SELECT slack_private.register_zip('T','N','cc7c4ee9-4781-66d6-9bd2-b835dfd122b2','run','active');
+DO $$ BEGIN IF NOT EXISTS(SELECT FROM slack_channels WHERE team_id='T' AND slack_channel_id='N' AND creator_slack_user_id='U1')
+ THEN RAISE EXCEPTION 'Creator not restored or overwritten'; END IF; END $$;
 SELECT slack_private.finish_zip('cc7c4ee9-4781-66d6-9bd2-b835dfd122b2','T','N','run','active');
 SELECT slack_private.finish_zip('4f5d0cae-89a9-7bbc-4e98-48a60dd2285b','T','H','run','active');
 DO $$ DECLARE n text := '{"N":"cc7c4ee9-4781-66d6-9bd2-b835dfd122b2"}'; BEGIN
@@ -852,6 +870,9 @@ DO $$ DECLARE n text := '{"N":"cc7c4ee9-4781-66d6-9bd2-b835dfd122b2"}'; BEGIN
  OR NOT EXISTS(SELECT FROM slack_private.finish_import('run','fresh','completed','0','0')) THEN RAISE EXCEPTION 'Bad transition'; END IF;
 END $$;
 RESET ROLE;
+DO $$ BEGIN
+ IF NOT EXISTS(SELECT FROM channels WHERE channel_name='approved' AND archive_at IS NOT NULL) THEN RAISE EXCEPTION 'Archive not saved'; END IF;
+END $$;
 UPDATE channels SET archive_at=NULL WHERE channel_name='approved';
 SET LOCAL ROLE zoo_slack_worker;
 DO $$ BEGIN
@@ -991,6 +1012,14 @@ DO $$ BEGIN
    AND components::jsonb#>>'{components,0,content}'='@alice' AND card::jsonb->>'description'='@alice')
  THEN RAISE EXCEPTION 'Valid replacement rejected'; END IF;
 END $$;
+INSERT INTO users(id,user_name,display_name) VALUES ('dotted','alice..','Dotted');
+UPDATE messages SET content='@slack-user @slack-user.' WHERE id='75b2b88a-6ff7-d80e-dc8d-a5073bebc377';
+SET LOCAL ROLE zoo_slack_worker;
+SELECT slack_private.rewrite_mentions('75b2b88a-6ff7-d80e-dc8d-a5073bebc377','@alice @slack-user.','','','T','C',
+ '[{"f":"ccdbce9c-6020-be7d-0adf-2d9d980719af","t":"alice"}]');
+RESET ROLE;
+DO $$ BEGIN IF NOT EXISTS(SELECT FROM messages WHERE content='@alice @slack-user.')
+ THEN RAISE EXCEPTION 'Dotted recipient'; END IF; END $$;
 ROLLBACK;
 
 -- 同じチームの新しい解析済み ZIP だけが置き換え先になる。使用中と再送は変更しない。
@@ -1142,5 +1171,39 @@ DO $$ BEGIN
  IF NOT EXISTS(SELECT FROM messages WHERE id='versioned' AND import_version=4 AND content='restored' AND import_local_edited_at IS NULL)
     OR EXISTS(SELECT FROM messages WHERE channel_id='plain' AND parent_id IS NOT NULL)
  THEN RAISE EXCEPTION 'Restored edit failed or unverified reply moved'; END IF;
+END $$;
+ROLLBACK;
+
+-- トランザクション開始後に失効したリースは、トークンが交代していなくても使えない。
+BEGIN;
+INSERT INTO users(id,user_name,display_name) VALUES('admin','admin','Admin');
+INSERT INTO slack_import_jobs(id,created_by,file_name,file_size,storage_key,team_id,status,lease_token,lease_until)
+ VALUES ('analysis','admin','zip',1,'zip','T','analyzing','active',clock_timestamp()),
+        ('files','admin','zip',1,'zip','T','fetching_files','active',clock_timestamp());
+INSERT INTO slack_import_jobs(id,created_by,file_name,file_size,storage_key,team_id,status,lease_token,lease_until,source_id)
+ VALUES ('run','admin','zip',1,'zip','T','importing','active',clock_timestamp(),'analysis');
+INSERT INTO slack_import_approvals(job_id,slack_channel_id,action,is_private) VALUES ('run','N','create',false);
+SET LOCAL ROLE zoo_slack_worker;
+DO $$ BEGIN
+ IF EXISTS(SELECT FROM slack_private.finish_analysis('analysis','active','T','{}','0'))
+ OR EXISTS(SELECT FROM slack_private.finish_files('files','active'))
+ OR EXISTS(SELECT FROM slack_private.create_channel('cc7c4ee9-4781-66d6-9bd2-b835dfd122b2','free','','admin','false','0','T','N','run','active'))
+ THEN RAISE EXCEPTION 'Expired token accepted'; END IF;
+END $$;
+UPDATE slack_private.runnable_jobs SET lease_until=clock_timestamp()+interval '1 hour',lease_token='next';
+DO $$ BEGIN
+ IF NOT EXISTS(SELECT FROM slack_private.finish_analysis('analysis','next','T','{}','0'))
+ OR NOT EXISTS(SELECT FROM slack_private.finish_files('files','next'))
+ OR NOT EXISTS(SELECT FROM slack_private.create_channel('cc7c4ee9-4781-66d6-9bd2-b835dfd122b2','free','','admin','false','0','T','N','run','next'))
+ THEN RAISE EXCEPTION 'New lease rejected'; END IF;
+END $$;
+RESET ROLE;
+UPDATE slack_import_jobs SET lease_until=clock_timestamp() WHERE id='run';
+SET LOCAL ROLE zoo_slack_worker;
+DO $$ BEGIN
+ IF EXISTS(SELECT FROM slack_private.register_zip('T','N','cc7c4ee9-4781-66d6-9bd2-b835dfd122b2','run','next'))
+ OR EXISTS(SELECT FROM slack_private.pin_zip('cc7c4ee9-4781-66d6-9bd2-b835dfd122b2','T','N','run','next') v
+           WHERE v::jsonb->>'approved' IS NOT NULL)
+ THEN RAISE EXCEPTION 'Expired mapping'; END IF;
 END $$;
 ROLLBACK;

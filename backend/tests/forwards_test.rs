@@ -1736,6 +1736,10 @@ async fn slack_sync_exercises_worker_insert_message_backfill_and_commentless_for
     )
     .await?;
 
+    sql_exec(&state, "UPDATE messages m SET import_team_id=z.team_id,import_channel_id=z.slack_channel_id,import_version=z.ts::numeric,
+        created_at=(to_timestamp(z.ts::numeric) AT TIME ZONE 'UTC')::timestamp(3)
+        FROM slack_message_map z WHERE m.id=z.message_id AND z.team_id=$1 AND z.slack_channel_id=$2 AND z.origin='slack'
+        RETURNING '{}'::text", &[&team,&slack_ch]).await?;
     let fwd_att = json!([{
         "is_share": true,
         "channel_id": slack_ch,
@@ -1943,14 +1947,14 @@ async fn slack_zip_reimport_backfills_forwarded_ids_via_mock_s3() -> anyhow::Res
     // 作成日時は Slack の ts と一致させ worker::insert_message の derived 判定を通す）
     sql_exec(
         &state,
-        "INSERT INTO messages(id, user_id, channel_id, parent_id, content, created_at, revision) \
+        "INSERT INTO messages(id, user_id, channel_id, parent_id, content, created_at, revision,import_team_id,import_channel_id,import_version) \
          VALUES\
-         ($1, $2, $3, NULL, 'existing src', (to_timestamp($6::numeric) AT TIME ZONE 'UTC')::timestamp(3), 1), \
-         ($4, $2, $3, NULL, 'with fwd', (to_timestamp($7::numeric) AT TIME ZONE 'UTC')::timestamp(3), 1), \
-         ($5, $2, $3, $4, 'reply fwd', (to_timestamp($8::numeric) AT TIME ZONE 'UTC')::timestamp(3), 1) \
+         ($1, $2, $3, NULL, 'existing src', (to_timestamp($6::numeric) AT TIME ZONE 'UTC')::timestamp(3), 1,$9,'CZ1',$6::numeric), \
+         ($4, $2, $3, NULL, 'with fwd', (to_timestamp($7::numeric) AT TIME ZONE 'UTC')::timestamp(3), 1,$9,'CZ1',$7::numeric), \
+         ($5, $2, $3, $4, 'reply fwd', (to_timestamp($8::numeric) AT TIME ZONE 'UTC')::timestamp(3), 1,$9,'CZ1',$8::numeric) \
          RETURNING json_build_object('ok', true)::text",
         &[
-            &id_src, &alice, &zoo_ch, &id_fwd, &id_reply, ts_src, ts_fwd, ts_reply,
+            &id_src, &alice, &zoo_ch, &id_fwd, &id_reply, ts_src, ts_fwd, ts_reply,&team,
         ],
     )
     .await?;

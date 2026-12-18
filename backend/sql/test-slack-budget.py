@@ -58,13 +58,15 @@ def sample(_):
         call, end = decoder.raw_decode(raw)
         raw = raw[end:]
         plan = call[0]["Plan"]
+        if plan["Actual Rows"] != 1 or body[0]["Plan"]["Actual Rows"] != 1:
+            raise RuntimeError("reply was not saved")
         yield (visits(body[0]["Plan"]), plan["Shared Hit Blocks"] + plan["Shared Read Blocks"],
                call[0]["Planning Time"], call[0]["Execution Time"])
 
 
-def mentions(total):
+def mentions(total, baseline):
     body = COMMAND.split("FUNCTION slack_private.pin_mentions(")[1].split("$command$")[1]
-    for needle, expected in [("@missing", 0), ("@slack-probe", 1)]:
+    for needle, expected in [("@missing", 0), ("@slack-probe", 1), ("@", 1), ("@slack-", 1)]:
         sql = f"""
         BEGIN;
         SET LOCAL plan_cache_mode=force_generic_plan;
@@ -77,6 +79,9 @@ def mentions(total):
         plan = result["Plan"]
         rows = visits(plan)
         print("mentions", total, needle, rows, result["Execution Time"], plan["Shared Hit Blocks"] + plan["Shared Read Blocks"])
+        blocks = plan["Shared Hit Blocks"] + plan["Shared Read Blocks"]
+        if blocks > 2 * baseline.setdefault(needle, blocks):
+            raise RuntimeError("Slack mention buffers grew with history")
         if plan["Actual Rows"] != expected or rows > 10 or "idx_messages_import_mentions" not in json.dumps(plan):
             raise RuntimeError(plan)
 
@@ -138,6 +143,9 @@ def replay_and_lookup(total):
         cases.append((f"read_move_{case}", f"{seed} {extra} PREPARE op(text,text) AS {move};",
                       f"EXECUTE op('{src}','probe')", 12))
     for name, setup, statement, limit in cases:
+        verify = """DO $$ BEGIN IF NOT EXISTS(SELECT FROM slack_files WHERE team_id='T'
+          AND slack_file_id='F' AND message_id='72a3b9ac-6d01-147e-70c4-a1a599ece2d4' AND NOT in_content)
+          THEN RAISE EXCEPTION 'mark not cleared'; END IF; END $$;""" if name == "edit_file" else ""
         sql = f"""
         BEGIN;
         SET LOCAL plan_cache_mode=force_generic_plan;
@@ -147,6 +155,7 @@ def replay_and_lookup(total):
         {setup}
         \\o
         {EXPLAIN} {statement};
+        {verify}
         ROLLBACK;
         """
         result = json.loads(subprocess.check_output(PSQL, input=sql, text=True))[0]
@@ -259,6 +268,11 @@ def save_and_react(start, total):
         body = COMMAND.split(f"FUNCTION slack_private.{command}(")[1].split("$command$")[1]
         params = ",".join(["text"] * (args.count(",") + 1))
         setup = ""
+        verify = ""
+        if command == "react":
+            expected = "NOT EXISTS" if "'eyes'" in args else "EXISTS"
+            verify = f"""DO $$ BEGIN IF NOT ({expected} (SELECT FROM message_reactions WHERE id='new'))
+             THEN RAISE EXCEPTION 'unexpected reaction result'; END IF; END $$;"""
         if command == "archive_channels":
             setup = """INSERT INTO slack_channels(team_id,slack_channel_id,channel_id) VALUES('T','N','cc7c4ee9-4781-66d6-9bd2-b835dfd122b2');"""
         sql = f"""
@@ -268,12 +282,17 @@ def save_and_react(start, total):
         SET LOCAL zoo.suppress_app_events='on';
         PREPARE op({params}) AS {body};
         {EXPLAIN} EXECUTE op({args});
+        {verify}
         ROLLBACK;
         """
         result = json.loads(subprocess.check_output(PSQL, input=sql, text=True))[0]
         plan = result["Plan"]
         print(command, total, visits(plan), result["Execution Time"],
               plan["Shared Hit Blocks"] + plan["Shared Read Blocks"])
+        if command in ("archive_channels", "finish_zip", "pin_upload", "unreact"):
+            expected = 0 if "'expired'" in args or "'stale'" in args else 1
+            if plan["Actual Rows"] != expected:
+                raise RuntimeError((command, args, plan["Actual Rows"]))
         if visits(plan) > limit:
             raise RuntimeError(plan)
 
@@ -300,12 +319,12 @@ def measure():
         run(f"""
         SET session_replication_role=replica;
         INSERT INTO messages(id,channel_id,user_id,content,import_version,import_team_id,import_channel_id)
-          SELECT 'load'||i,'test','probe','unrelated',1,'T','B' FROM generate_series({start},{total}) i;
-        ANALYZE messages;
+          SELECT 'load'||i,'test','probe','@slack-other',1,'T','B' FROM generate_series({start},{total}) i;
+        VACUUM ANALYZE messages;
         """)
         zip_approvals(start, total)
         save_and_react(start, total)
-        mentions(total)
+        mentions(total, baseline)
         replay_and_lookup(total)
         for count in [1, 8]:
             with ThreadPoolExecutor(count) as pool:

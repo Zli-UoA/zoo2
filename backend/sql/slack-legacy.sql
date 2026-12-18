@@ -11,7 +11,7 @@ DECLARE
   r record;
   version numeric;
 BEGIN
-  IF jsonb_array_length(receipts) NOT BETWEEN 1 AND 500 THEN
+  IF receipts IS NULL OR jsonb_array_length(receipts) NOT BETWEEN 1 AND 500 THEN
     RAISE EXCEPTION 'Expected 1 to 500 verified Slack receipts';
   END IF;
   IF EXISTS (SELECT FROM jsonb_array_elements(receipts) e GROUP BY e->>'message_id' HAVING count(*)>1) THEN

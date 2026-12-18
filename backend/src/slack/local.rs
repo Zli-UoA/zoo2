@@ -9,7 +9,7 @@ use serde_json::{Value, json};
 #[derive(Serialize, Deserialize)]
 pub(super) enum Command {
     List(String, Option<String>),
-    UserName(String, String),
+    UserName(String, String, String),
     Start(String, api_import::StartRequest, Option<String>),
     Verify(String, i64),
     Delete(String),
@@ -32,7 +32,10 @@ async fn execute(
         Command::Start(_, _, team) if team != s.config.slack.team_id => {
             Err(AppError::Forbidden("team_mismatch".into()))
         }
-        Command::UserName(token, user) => Ok(Json(json!(
+        Command::UserName(_, _, base) if base != s.config.slack.api_base_url => {
+            Err(AppError::Forbidden("slack_endpoint_mismatch".into()))
+        }
+        Command::UserName(token, user, _) => Ok(Json(json!(
             super::link::user_name(&s.config.slack.api_base_url, &token, &user).await
         ))),
         Command::List(id, _) => api_import::list_for(s, id).await,
@@ -194,9 +197,22 @@ mod tests {
             .expect(1)
             .mount(&mock)
             .await;
+        assert!(matches!(
+            execute(
+                State(worker.clone()),
+                Json(Command::UserName(
+                    "dummy".into(),
+                    "U".into(),
+                    "https://example.invalid".into()
+                ))
+            )
+            .await,
+            Err(AppError::Forbidden(_))
+        ));
+        let base = worker.config.slack.api_base_url.clone();
         let result = execute(
             State(worker),
-            Json(Command::UserName("dummy".into(), "U".into())),
+            Json(Command::UserName("dummy".into(), "U".into(), base)),
         )
         .await?;
         assert_eq!(result.0, "alice");

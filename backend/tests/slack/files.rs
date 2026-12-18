@@ -664,6 +664,7 @@ pub(super) async fn encryption_after_upload_retries_only_unreferenced_objects(
         (false, Delete),
         (true, Delete),
         (false, RestoreMapping),
+        (false, LatePut),
     ] {
         tokio::time::timeout(
             std::time::Duration::from_secs(45),
@@ -679,6 +680,7 @@ enum UploadChange {
     Encrypt,
     Delete,
     RestoreMapping,
+    LatePut,
 }
 
 // 本体の受信後に接続を切り、DELETE の応答だけを別接続の検査が終わるまで止める。
@@ -687,6 +689,7 @@ async fn lost_put_response(
     job: bool,
     change: UploadChange,
 ) -> anyhow::Result<()> {
+    let late = change == UploadChange::LatePut;
     let restore = change == UploadChange::RestoreMapping;
     use tokio::io::{AsyncReadExt, AsyncWriteExt};
     use tokio::sync::mpsc;
@@ -699,7 +702,15 @@ async fn lost_put_response(
     let server = tokio::spawn(async move {
         let mut stored = false;
         let mut deletes = 0;
-        while deletes < if restore { 3 } else { 2 } {
+        while deletes
+            < if late {
+                1
+            } else if restore {
+                3
+            } else {
+                2
+            }
+        {
             let (mut socket, _) = listener.accept().await?;
             let mut request = Vec::new();
             let mut buf = [0; 2048];
@@ -728,6 +739,13 @@ async fn lost_put_response(
                     gate.recv().await.unwrap();
                 }
                 stored = true;
+                if late {
+                    socket
+                        .write_all(
+                            b"HTTP/1.1 200 OK\r\nContent-Length: 0\r\nConnection: close\r\n\r\n",
+                        )
+                        .await?;
+                }
                 continue;
             }
             if request.starts_with(b"DELETE ") {
@@ -792,9 +810,10 @@ async fn lost_put_response(
     let run = || {
         let worker = worker.clone();
         let team = f.team.clone();
+        let job_id = job_id.clone();
         tokio::spawn(async move {
             if job {
-                worker::run_once(&worker).await
+                worker::run_job_once(&worker, &job_id).await
             } else {
                 worker::orphan_files_once(&worker, &team).await
             }
@@ -825,6 +844,22 @@ async fn lost_put_response(
             &[&f.channel],
         )
         .await?;
+    }
+    if late {
+        // 別リースが先に未参照キーを削除し、確定した直後に PUT を完了させる。
+        sql(&f.state,"UPDATE slack_files SET status='skipped',lease_token=NULL,lease_until=NULL,cleanup_started=true
+            WHERE team_id=$1 AND upload_key=$2 RETURNING '{}'::text",&[&f.team,&key]).await?;
+        resume.send(()).await?;
+        task.await??;
+        assert_eq!(f.file("F2").await["status"], "pending");
+        let cleanup = run();
+        assert_eq!(events.recv().await, Some(("delete", path)));
+        resume.send(()).await?;
+        assert!(cleanup.await??);
+        server.await??;
+        assert_eq!(f.file("F2").await["status"], "skipped");
+        assert!(!run().await??);
+        return Ok(());
     }
     resume.send(()).await?;
     if !job {
@@ -938,4 +973,20 @@ async fn lost_put_response(
     assert!(!worker::orphan_files_once(&worker, &f.team).await?);
     server.await??;
     Ok(())
+}
+
+// 専用ロールの切り替えはプロセス全体に作用する。複数試験の実行時も子プロセスだけで切り替える。
+pub(super) fn isolated(name: &str, ignored: bool) -> anyhow::Result<bool> {
+    if std::env::var_os("SLACK_WORKER_TEST_DATABASE_URL").is_none()
+        || std::env::var("SLACK_ISOLATED_CASE").as_deref() == Ok(name)
+    {
+        return Ok(false);
+    }
+    let mut cmd = std::process::Command::new(std::env::current_exe()?);
+    cmd.env("SLACK_ISOLATED_CASE", name).args(["--exact", name]);
+    if ignored {
+        cmd.arg("--ignored");
+    }
+    anyhow::ensure!(cmd.status()?.success(), "restricted test failed: {name}");
+    Ok(true)
 }

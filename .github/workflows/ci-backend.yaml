@@ -380,7 +380,7 @@ jobs:
         run: atlas migrate apply --config file://db/atlas.hcl --env local
 
       - name: Check Slack worker role and import replay
-        if: matrix.leg == 'core'
+        if: matrix.leg == 'core' || matrix.leg == 'slack'
         working-directory: .
         run: |
           compose=(docker compose -f infra/db/compose.yml)

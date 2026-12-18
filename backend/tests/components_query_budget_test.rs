@@ -458,7 +458,7 @@ ANALYZE;
         ),
         // 専用ロールの関数と同じ本体を PREPARE し、内部の走査行数も測る。
         q(
-            "history-slack-mentions",
+            "slack-mentions",
             CORE_IMPORT,
             CORE_IMPORT
                 .split_once("FUNCTION slack_private.pin_mentions(")
@@ -472,7 +472,7 @@ ANALYZE;
                 "@slack-",
                 r#"[{"f":"681353a2-f862-3817-b319-c3ab2dd7ac96","t":"cb-noise"}]"#,
             ],
-            &[("messages", 1.2 * n as f64), ("channels", 1.2 * n as f64)],
+            &[("messages", 2.0), ("channels", 2.0)],
         ),
         q(
             "history-slack-mentions-before",
@@ -640,7 +640,7 @@ ANALYZE;
     }
     queries
         .iter_mut()
-        .find(|q| q.name == "history-slack-mentions")
+        .find(|q| q.name == "slack-mentions")
         .unwrap()
         .rows = Some(1);
     queries.extend(extra);

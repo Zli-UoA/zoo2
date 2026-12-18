@@ -728,6 +728,11 @@ async fn cancel(
     let job = load_job(&mut tx, &id).await?;
     let status = job["status"].as_str().unwrap_or_default();
     let export = job["source_id"].is_null();
+    if export && status == "cancelled" {
+        tx.commit().await?;
+        let _ = call(&s, Command::Delete(id)).await?;
+        return Ok(Json(job));
+    }
     let allowed = if export {
         matches!(status, "uploading" | "ready" | "failed")
     } else {

@@ -419,9 +419,10 @@ impl SlackMessage {
     }
 
     // 後続のカード本文は取り込まず、転送元だけを元の順序で補う。
-    pub(super) fn merge_forwards(&mut self, next: &Self) {
-        for item in &next.attachments {
-            if Self::is_resolvable_forwarded_attachment(item) && !self.attachments.contains(item) {
+    pub(super) fn merge_forwards(&mut self, rest: &[&Self]) {
+        let mut seen: std::collections::HashSet<_> = self.attachments.iter().cloned().collect();
+        for item in rest.iter().flat_map(|next| &next.attachments) {
+            if Self::is_resolvable_forwarded_attachment(item) && seen.insert(item.clone()) {
                 self.attachments.push(item.clone());
             }
         }

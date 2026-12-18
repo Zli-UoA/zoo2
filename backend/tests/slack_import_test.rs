@@ -2405,6 +2405,12 @@ async fn delete_s3_object_and_confirm(
 #[tokio::test]
 async fn private_zip_import_stops_after_target_is_public_or_deleted() -> anyhow::Result<()> {
     let _serial = SERIAL.lock().await;
+    if files::isolated(
+        "private_zip_import_stops_after_target_is_public_or_deleted",
+        true,
+    )? {
+        return Ok(());
+    }
     dotenvy::dotenv().ok();
     dotenvy::from_filename("../.env").ok();
     std::env::var("SLACK_IMPORT_TEST_DATABASE_URL")?;
@@ -2455,6 +2461,12 @@ mod files;
 async fn private_zip_save_guard_rejects_changed_targets_without_a_transient_database_error()
 -> anyhow::Result<()> {
     let _serial = SERIAL.lock().await;
+    if files::isolated(
+        "private_zip_save_guard_rejects_changed_targets_without_a_transient_database_error",
+        true,
+    )? {
+        return Ok(());
+    }
     dotenvy::dotenv().ok();
     dotenvy::from_filename("../.env").ok();
     std::env::var("SLACK_IMPORT_TEST_DATABASE_URL")?;
@@ -2525,6 +2537,12 @@ async fn start_returns_request_construction_errors() {
 #[tokio::test]
 async fn private_zip_worker_timeout_aborts_worker_and_releases_test_gate() -> anyhow::Result<()> {
     let _serial = SERIAL.lock().await;
+    if files::isolated(
+        "private_zip_worker_timeout_aborts_worker_and_releases_test_gate",
+        true,
+    )? {
+        return Ok(());
+    }
     dotenvy::dotenv().ok();
     dotenvy::from_filename("../.env").ok();
     std::env::var("SLACK_IMPORT_TEST_DATABASE_URL")?;
@@ -2575,6 +2593,12 @@ async fn private_zip_worker_timeout_aborts_worker_and_releases_test_gate() -> an
 async fn private_zip_target_update_lock_timeout_still_aborts_worker_and_releases_gate()
 -> anyhow::Result<()> {
     let _serial = SERIAL.lock().await;
+    if files::isolated(
+        "private_zip_target_update_lock_timeout_still_aborts_worker_and_releases_gate",
+        true,
+    )? {
+        return Ok(());
+    }
     dotenvy::dotenv().ok();
     dotenvy::from_filename("../.env").ok();
     std::env::var("SLACK_IMPORT_TEST_DATABASE_URL")?;
@@ -2604,6 +2628,12 @@ async fn private_zip_target_update_lock_timeout_still_aborts_worker_and_releases
 async fn private_zip_cleanup_errors_are_reported_and_remaining_cleanup_runs() -> anyhow::Result<()>
 {
     let _serial = SERIAL.lock().await;
+    if files::isolated(
+        "private_zip_cleanup_errors_are_reported_and_remaining_cleanup_runs",
+        true,
+    )? {
+        return Ok(());
+    }
     dotenvy::dotenv().ok();
     dotenvy::from_filename("../.env").ok();
     std::env::var("SLACK_IMPORT_TEST_DATABASE_URL")?;
@@ -2637,6 +2667,12 @@ async fn private_zip_cleanup_errors_are_reported_and_remaining_cleanup_runs() ->
 #[tokio::test]
 async fn private_zip_reports_real_job_delete_failure_and_recovers_rows() -> anyhow::Result<()> {
     let _serial = SERIAL.lock().await;
+    if files::isolated(
+        "private_zip_reports_real_job_delete_failure_and_recovers_rows",
+        true,
+    )? {
+        return Ok(());
+    }
     dotenvy::dotenv().ok();
     dotenvy::from_filename("../.env").ok();
     std::env::var("SLACK_IMPORT_TEST_DATABASE_URL")?;
@@ -2711,6 +2747,12 @@ async fn private_zip_reports_real_job_delete_failure_and_recovers_rows() -> anyh
 #[tokio::test]
 async fn private_zip_body_panics_and_empty_results_still_clean_up() -> anyhow::Result<()> {
     let _serial = SERIAL.lock().await;
+    if files::isolated(
+        "private_zip_body_panics_and_empty_results_still_clean_up",
+        true,
+    )? {
+        return Ok(());
+    }
     dotenvy::dotenv().ok();
     dotenvy::from_filename("../.env").ok();
     std::env::var("SLACK_IMPORT_TEST_DATABASE_URL")?;
@@ -2745,6 +2787,12 @@ async fn private_zip_body_panics_and_empty_results_still_clean_up() -> anyhow::R
 async fn private_zip_cleanup_errors_do_not_hide_other_cleanup_and_leave_no_fixtures()
 -> anyhow::Result<()> {
     let _serial = SERIAL.lock().await;
+    if files::isolated(
+        "private_zip_cleanup_errors_do_not_hide_other_cleanup_and_leave_no_fixtures",
+        true,
+    )? {
+        return Ok(());
+    }
     dotenvy::dotenv().ok();
     dotenvy::from_filename("../.env").ok();
     std::env::var("SLACK_IMPORT_TEST_DATABASE_URL")?;
@@ -3571,6 +3619,15 @@ async fn test_slack_import_rejects_invalid_archives_and_can_be_cancelled() -> an
     .await?;
     assert_eq!(status, StatusCode::OK);
     assert_eq!(cancelled["status"], "cancelled");
+    let (retry, _) = request(
+        &app,
+        "DELETE",
+        &format!("/api/admin/slack-imports/{id}"),
+        &admin,
+        None,
+    )
+    .await?;
+    assert_eq!(retry, StatusCode::OK);
 
     // channels.json がない ZIP はすぐ失敗にする
     let zip = build_zip(&[("users.json".into(), json!([]))]);
@@ -6806,6 +6863,9 @@ async fn test_import_job_of_a_non_admin_fails_instead_of_running() -> anyhow::Re
 #[tokio::test]
 async fn cleanup_retries_only_the_exports_own_zip() -> anyhow::Result<()> {
     let _serial = SERIAL.lock().await;
+    if files::isolated("cleanup_retries_only_the_exports_own_zip", false)? {
+        return Ok(());
+    }
     let storage = MockServer::start().await;
     let mut config = Config::from_env();
     config.s3.endpoint = storage.uri();
@@ -6872,6 +6932,9 @@ async fn cleanup_retries_only_the_exports_own_zip() -> anyhow::Result<()> {
 #[tokio::test]
 async fn zip_edit_preserves_author_file_line_after_fetch() -> anyhow::Result<()> {
     let _serial = SERIAL.lock().await;
+    if files::isolated("zip_edit_preserves_author_file_line_after_fetch", false)? {
+        return Ok(());
+    }
     let files = MockServer::start().await;
     Mock::given(method("GET"))
         .and(path("/files/report.pdf"))
@@ -6880,7 +6943,7 @@ async fn zip_edit_preserves_author_file_line_after_fetch() -> anyhow::Result<()>
                 .insert_header("content-type", "text/plain")
                 .set_body_bytes(vec![b'x'; 64]),
         )
-        .expect(13)
+        .expect(15)
         .mount(&files)
         .await;
     Mock::given(method("GET"))
@@ -6984,6 +7047,13 @@ async fn zip_edit_preserves_author_file_line_after_fetch() -> anyhow::Result<()>
                     "url_private_download":if valid {format!("{}/files/report.pdf",files.uri())} else {"https://example.invalid/denied".to_owned()}}]})
         };
         // URL は初回だけ。新版で改名、本人の同名本文、取得できない別の添付を含める。
+        let late_url = |n: i32| {
+            let mut f = json!({"id":format!("L{n}"),"name":"report.pdf","mimetype":"text/plain"});
+            if version != 1 {
+                f["url_private_download"] = json!(format!("{}/files/report.pdf", files.uri()));
+            }
+            json!({"ts":format!("1704070000.00003{n}"),"user":"U1","text":if n==1 {""}else{"report.pdf"},"files":[f]})
+        };
         let missing_url = |n: i32| {
             let mut file = json!({"id":format!("M{n}"),"name":if n==2 && version==3 {"renamed.pdf"} else {"report.pdf"},"mimetype":"text/plain"});
             if version == 1 {
@@ -7014,6 +7084,7 @@ async fn zip_edit_preserves_author_file_line_after_fetch() -> anyhow::Result<()>
                     {"ts":"1704070000.000001","user":"U1","text":"ignored",
                      "edited":{"ts":format!("170407000{version}.000001"),"user":"U1"},
                      "files":[{"id":"F1","url_private_download":"https://example.invalid/denied"}]},
+                    late_url(1),late_url(2),
                     missing_url(1), missing_url(2), missing_url(3), missing_url(4),
                     pending(1, version == 1),
                     pending(2, version != 1),
@@ -7155,6 +7226,18 @@ async fn zip_edit_preserves_author_file_line_after_fetch() -> anyhow::Result<()>
         let missing=sql(&api,"SELECT json_build_object('body',m.content,'name',f.name,'url',f.url_private_download,
             'marked',f.in_content,'status',f.status)::text FROM slack_files f JOIN messages m ON m.id=f.message_id
             WHERE f.team_id=$1 AND f.slack_file_id LIKE 'M%' ORDER BY f.slack_file_id",&[&team]).await?;
+        let late=sql(&api,"SELECT json_build_object('body',m.content,'mark',f.in_content,'status',f.status)::text
+        FROM slack_files f JOIN messages m ON m.id=f.message_id WHERE f.team_id=$1 AND f.slack_file_id IN ('L1','L2') ORDER BY slack_file_id",&[&team]).await?;
+        assert_eq!(late.len(), if version == 1 { 1 } else { 2 });
+        assert_eq!(late[0]["mark"], !fetch);
+        assert_eq!(late[0]["body"], if fetch { "" } else { "report.pdf" });
+        if version != 1 {
+            assert_eq!(late[1]["body"], "report.pdf");
+            assert_eq!(late[1]["mark"], false);
+            for row in late {
+                assert_eq!(row["status"], if fetch { "done" } else { "pending" });
+            }
+        }
         assert_eq!(missing.len(), 4);
         for (i, row) in missing.iter().enumerate() {
             let name = if i == 1 && version != 1 {

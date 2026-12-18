@@ -952,6 +952,12 @@ async fn test_orphan_files_do_not_confirm_a_denial_when_a_token_cannot_be_decryp
 #[tokio::test]
 async fn encryption_after_upload_retries_only_unreferenced_objects() -> anyhow::Result<()> {
     let _serial = SERIAL.lock().await;
+    if files::isolated(
+        "encryption_after_upload_retries_only_unreferenced_objects",
+        false,
+    )? {
+        return Ok(());
+    }
     dotenvy::dotenv().ok();
     dotenvy::from_filename("../.env").ok();
     files::encryption_after_upload_retries_only_unreferenced_objects(

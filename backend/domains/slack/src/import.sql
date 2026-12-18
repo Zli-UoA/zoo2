@@ -7,12 +7,16 @@ INSERT INTO slack_channels(team_id,slack_channel_id,channel_id,creator_slack_use
   JOIN channels c ON c.id=$3 AND NOT c.encrypted AND NOT c.is_dm AND c.deleted_at IS NULL
   JOIN slack_import_approvals a ON a.job_id=j.id AND a.slack_channel_id=$2 AND a.is_private=c.is_private
   WHERE j.id=$4 AND j.team_id=$1 AND j.source_id IS NOT NULL AND j.status='importing'
-    AND j.lease_token=$5 AND j.lease_until>now()
+    AND j.lease_token=$5 AND j.lease_until>clock_timestamp()
     AND ((a.action='existing' AND a.channel_id=c.id)
       OR (a.action='create' AND c.slack_import_kind='created'
         AND c.id=substr(encode(sha256(convert_to('slack-channel:'||$1||':'||$2,'UTF8')),'hex'),1,32)::uuid::text))
-  ON CONFLICT (team_id,slack_channel_id) DO UPDATE SET updated_at=now()
+  ON CONFLICT (team_id,slack_channel_id) DO UPDATE SET updated_at=now(),
+    -- API の承認に記録された作成者だけを補う。既存の作成者は変更しない。
+    creator_slack_user_id=COALESCE(slack_channels.creator_slack_user_id,EXCLUDED.creator_slack_user_id)
     WHERE slack_channels.channel_id=EXCLUDED.channel_id
+      AND EXISTS(SELECT FROM slack_import_jobs j WHERE j.id=$4 AND j.team_id=$1 AND j.status='importing'
+        AND j.lease_token=$5 AND j.lease_until>clock_timestamp())
   RETURNING json_build_object('ok',true)::text
 $command$;
 
@@ -123,8 +127,9 @@ $command$;
 CREATE OR REPLACE FUNCTION slack_private.enqueue_file(text,text,text,text,text,text,text,text,text,text,text,text,text) RETURNS void
 LANGUAGE sql SECURITY DEFINER SET search_path = pg_catalog, public, pg_temp AS $command$
 INSERT INTO slack_files(team_id,slack_file_id,job_id,message_id,channel_id,uploader_id,
-  name,mimetype,size,url_private_download,in_content,slack_channel_id)
-SELECT $1,$2,NULLIF($3,''),$4,$5,m.user_id,$7,$8,$9::bigint,$10,$11::boolean,$12
+  name,mimetype,size,url_private_download,in_content,slack_channel_id,status,error)
+SELECT $1,$2,NULLIF($3,''),$4,$5,m.user_id,$7,$8,$9::bigint,$10,$11::boolean,$12,
+  CASE WHEN $10='' AND $11::boolean THEN 'skipped' ELSE 'pending' END, CASE WHEN $10='' AND $11::boolean THEN 'Missing URL' END
 FROM messages m
 JOIN slack_channels sc ON sc.team_id=m.import_team_id AND sc.slack_channel_id=m.import_channel_id AND sc.channel_id=m.channel_id
 -- 旧呼び出しの投稿者引数は型だけ維持し、帰属は投稿のロック下で決定する。
@@ -142,12 +147,12 @@ ON CONFLICT (team_id,slack_file_id,message_id) DO UPDATE
     size=CASE WHEN $13::boolean THEN EXCLUDED.size ELSE slack_files.size END,
     url_private_download=CASE WHEN $13::boolean THEN EXCLUDED.url_private_download ELSE slack_files.url_private_download END,
     status='pending',attempts=0,error=NULL,lease_until=NULL,lease_token=NULL,updated_at=now()
-  WHERE NOT slack_files.cleanup_started AND slack_files.upload_key IS NULL
+  WHERE EXCLUDED.url_private_download<>'' AND NOT slack_files.cleanup_started AND slack_files.upload_key IS NULL
     AND slack_files.channel_id=EXCLUDED.channel_id AND (slack_files.lease_until IS NULL OR slack_files.lease_until<now())
     AND ((slack_files.slack_channel_id IS NULL AND $13::boolean AND EXCLUDED.url_private_download<>'')
       OR (slack_files.slack_channel_id=EXCLUDED.slack_channel_id AND $3<>''))
     AND (slack_files.status IN ('pending','failed') OR (slack_files.status='skipped' AND $13::boolean
-      AND (slack_files.error IN ('Unsupported file URL','Unsupported content type')
+      AND (slack_files.error IN ('Missing URL','Unsupported file URL','Unsupported content type')
         OR slack_files.error LIKE 'File exceeds % bytes'
         -- 行単位の取得が先に旧行を拒否した場合だけ、承認済み ZIP から復旧する。
         OR (slack_files.error='Unverified message' AND slack_files.slack_channel_id IS NULL

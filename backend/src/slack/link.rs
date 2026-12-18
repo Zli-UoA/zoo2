@@ -323,7 +323,11 @@ async fn store_link(
     lock_account(&mut tx, &team.id, &authed.id).await?;
     let response = super::local::call(
         s,
-        super::local::Command::UserName(token.to_string(), authed.id.clone()),
+        super::local::Command::UserName(
+            token.to_string(),
+            authed.id.clone(),
+            s.config.slack.api_base_url.clone(),
+        ),
     )
     .await?;
     let Some(slack_user_name) = response.0.as_str() else {

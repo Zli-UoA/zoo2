@@ -92,7 +92,7 @@ SELECT json_build_object('private',c.is_private,'deleted',c.deleted_at IS NOT NU
     SELECT a.is_private FROM slack_import_jobs j
     JOIN slack_import_approvals a ON a.job_id=j.id AND a.slack_channel_id=$3
     WHERE j.team_id=$2 AND j.id=$4 AND j.source_id IS NOT NULL AND j.status='importing'
-      AND j.lease_token=$5 AND j.lease_until>now()
+      AND j.lease_token=$5 AND j.lease_until>clock_timestamp()
       AND ((a.action='existing' AND a.channel_id=c.id)
         OR (a.action='create' AND c.slack_import_kind='created'
           AND c.id=substr(encode(sha256(convert_to('slack-channel:'||$2||':'||$3,'UTF8')),'hex'),1,32)::uuid::text))
@@ -112,7 +112,7 @@ WITH created AS (
     AND (($9='' AND $5::boolean AND EXISTS(SELECT FROM slack_user_links WHERE user_id=$4 AND team_id=$7))
       OR EXISTS(SELECT FROM slack_import_jobs j WHERE j.id=$9 AND j.team_id=$7 AND j.created_by=$4
         AND j.source_id IS NOT NULL AND j.status='importing'
-        AND j.lease_token=$10 AND j.lease_until>now()
+        AND j.lease_token=$10 AND j.lease_until>clock_timestamp()
         AND EXISTS(SELECT FROM slack_import_approvals a WHERE a.job_id=j.id AND a.slack_channel_id=$8
           AND a.action='create' AND a.is_private=$5::boolean)))
     AND NOT EXISTS(SELECT FROM slack_channels WHERE team_id=$7 AND slack_channel_id=$8)
@@ -579,13 +579,21 @@ WITH linked AS MATERIALIZED (
 )
 SELECT json_build_object('id',m.id,'source',m.import_channel_id,'content',m.content,'card',m.card,'components',m.components)::text
   FROM messages m
-  WHERE m.import_version IS NOT NULL AND m.import_team_id=$1
+  WHERE m.id IN (
+    SELECT hit.id FROM linked n
+    CROSS JOIN LATERAL (
+      SELECT candidate.id FROM messages candidate
+      WHERE candidate.import_version IS NOT NULL AND candidate.import_team_id=$1
+        AND (candidate.content || E'\n' || COALESCE(candidate.components,'')) LIKE public.likequery('@'||n.user_name)
+      OFFSET 0
+    ) hit
+  ) AND m.import_version IS NOT NULL AND m.import_team_id=$1
   AND NOT EXISTS(SELECT 1 FROM slack_message_map z WHERE z.message_id=m.id AND z.origin='zoo')
   AND EXISTS(SELECT FROM slack_channels sc WHERE sc.team_id=$1 AND sc.slack_channel_id=m.import_channel_id
     AND sc.channel_id=m.channel_id FOR SHARE)
   AND m.deleted_at IS NULL AND EXISTS(SELECT FROM channels c WHERE c.id=m.channel_id
     AND NOT c.encrypted AND c.deleted_at IS NULL FOR SHARE)
-  AND (m.content || E'\n' || COALESCE(m.components,'')) LIKE '%' || $2 || '%'
+  AND strpos(m.content || E'\n' || COALESCE(m.components,''),$2)>0
   AND EXISTS(SELECT FROM linked n
     WHERE strpos(m.content,'@'||n.user_name)>0 OR strpos(COALESCE(m.components,''),'@'||n.user_name)>0)
   FOR UPDATE OF m
@@ -651,7 +659,10 @@ FROM target WHERE m.id=target.id
       SELECT string_agg(CASE WHEN prev ~ '[[:space:]([{<（「『"''。、]$' OR (i=2 AND prev='')
         THEN COALESCE((SELECT new_name||substr(piece,length(old_name)+1) FROM linked
           WHERE old_name=token OR (old_name=rtrim(token,'.') AND new_name NOT LIKE '%.'
-            AND NOT EXISTS(SELECT FROM users WHERE user_name=token OR user_name=new_name||substr(token,length(old_name)+1)))
+            AND NOT EXISTS(SELECT FROM users WHERE user_name=token)
+            -- Rust の MAX_USER_NAME_LENGTH まで、末尾のドット数が異なる別人も除く。
+            AND NOT EXISTS(SELECT FROM generate_series(1,80-length(new_name)) dots
+              WHERE EXISTS(SELECT FROM users WHERE user_name=new_name||repeat('.',dots) OFFSET 0)))
           LIMIT 1),piece) ELSE piece END,'@' ORDER BY i) AS expected
       FROM (SELECT piece,i,lag(piece) OVER (ORDER BY i) AS prev,substring(piece FROM '^[-A-Za-z0-9_.]+') AS token
         FROM string_to_table(f.original,'@') WITH ORDINALITY t(piece,i)) tokens

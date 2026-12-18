@@ -1711,8 +1711,8 @@ async fn test_slack_sync_sets_the_imported_channel_owner_to_the_slack_creator() 
     // 作った人が連携すると、所有者も本人へ移る
     {
         let mut db = state.db.clone();
-        let mut tx = db.transaction().await?;
         link(&state, &[1; 32], &carol, &team, "UC", "dummy").await?;
+        let mut tx = db.transaction().await?;
         backend::slack::link::reassign(&mut tx, &team, "UC", "carol", &carol).await?;
         tx.commit().await?;
     }
@@ -1891,8 +1891,8 @@ async fn test_slack_sync_owner_skips_non_members_and_shared_targets() -> anyhow:
     .await?;
     {
         let mut db = state.db.clone();
-        let mut tx = db.transaction().await?;
         link(&state, &[1; 32], &carol, &team, "UC", "dummy").await?;
+        let mut tx = db.transaction().await?;
         backend::slack::link::reassign(&mut tx, &team, "UC", "carol", &carol).await?;
         tx.commit().await?;
     }
@@ -2031,8 +2031,8 @@ async fn test_slack_owner_joins_the_creator_to_archived_public_channels() -> any
     // 連携すると、加えた参加と所有者が本人へ移る
     {
         let mut db = state.db.clone();
-        let mut tx = db.transaction().await?;
         link(&state, &[1; 32], &carol, &team, "UC", "dummy").await?;
+        let mut tx = db.transaction().await?;
         backend::slack::link::reassign(&mut tx, &team, "UC", "carol", &carol).await?;
         tx.commit().await?;
     }

@@ -198,11 +198,28 @@ pub async fn run_once_until(
     s: &impl super::WorkerSource,
     stop: &mut Stop,
 ) -> Result<Step, AppError> {
+    run_selected(s, stop, None).await
+}
+
+/// 指定したジョブだけを一段階進める。別のジョブのリースは取得しない。
+pub async fn run_job_once(s: &impl super::WorkerSource, id: &str) -> Result<bool, AppError> {
+    let (_keep, mut stop) = tokio::sync::watch::channel(false);
+    Ok(matches!(
+        run_selected(s, &mut stop, Some(id)).await?,
+        Step::Ran
+    ))
+}
+
+async fn run_selected(
+    s: &impl super::WorkerSource,
+    stop: &mut Stop,
+    id: Option<&str>,
+) -> Result<Step, AppError> {
     let s = &*s.worker_state();
     if *stop.borrow() {
         return Ok(Step::Stopped);
     }
-    let Some(job) = claim(s).await? else {
+    let Some(job) = claim(s, id).await? else {
         return Ok(Step::Idle);
     };
     let lease = Lease::start(s.clone(), job.id.clone(), job.token.clone());
@@ -260,22 +277,33 @@ pub async fn run_once_until(
     Ok(Step::Ran)
 }
 
-async fn claim(s: &WorkerState) -> Result<Option<Job>, AppError> {
+async fn claim(s: &WorkerState, id: Option<&str>) -> Result<Option<Job>, AppError> {
     let mut db = s.db.clone();
     let mut tx = db.transaction().await?;
     let token = uuid::Uuid::new_v4().to_string();
     // 処理中にプロセスが落ちると fail() を通らないので、試行回数の上限はここでも見る
-    let exhausted = query(
-        &mut tx,
-        super::exhaust_jobs(crate::core_import::restricted()),
-        &[&MAX_ATTEMPTS.to_string()],
-    )
-    .await?;
+    let exhausted = if id.is_some() {
+        Vec::new()
+    } else {
+        query(
+            &mut tx,
+            super::exhaust_jobs(crate::core_import::restricted()),
+            &[&MAX_ATTEMPTS.to_string()],
+        )
+        .await?
+    };
+    let mut params = vec![token.as_str()];
+    let filter = if let Some(id) = id {
+        params.push(id);
+        "AND id=$2"
+    } else {
+        ""
+    };
     let rows = query(
         &mut tx,
         &format!(
             "WITH c AS (SELECT id FROM slack_import_jobs \
-             WHERE status IN ('analyzing','importing','fetching_files') AND available_at<=now() \
+             WHERE status IN ('analyzing','importing','fetching_files') {filter} AND available_at<=now() \
              AND (lease_until IS NULL OR lease_until<now()) AND attempts<{MAX_ATTEMPTS} \
              ORDER BY created_at,id FOR UPDATE SKIP LOCKED LIMIT 1) \
              UPDATE {jobs} j SET attempts=j.attempts+1,lease_until=now()+{LEASE_SQL},\
@@ -284,7 +312,7 @@ async fn claim(s: &WorkerState) -> Result<Option<Job>, AppError> {
              'team_id',j.team_id,'mappings',j.mappings,'created_by',j.created_by,\
              'attempts',j.attempts,'token',j.lease_token)::text", jobs=if crate::core_import::restricted() {"slack_private.runnable_jobs"} else {"slack_import_jobs"}
         ),
-        &[&token],
+        &params,
     )
     .await?;
     tx.commit().await?;
@@ -658,7 +686,7 @@ async fn analyze(s: &WorkerState, job: &Job, lease: &Lease) -> Result<(), AppErr
     }
     // 以前の取り込み先や名前の衝突は、取り込むときの状態で決まるので読み出し時に足す (import::annotate_channels)
     let analysis = json!({ "team_id": team, "user_count": user_count, "channels": entries });
-    exec(
+    if query(
         &mut tx,
         super::finish_analysis(crate::core_import::restricted()),
         &[
@@ -669,7 +697,11 @@ async fn analyze(s: &WorkerState, job: &Job, lease: &Lease) -> Result<(), AppErr
             &total.to_string(),
         ],
     )
-    .await?;
+    .await?
+    .is_empty()
+    {
+        return Err(AppError::Conflict(LEASE_LOST.into()));
+    }
     tx.commit().await?;
     // 同じワークスペースの古いエクスポートは置き換える
     retire_superseded(s).await
@@ -1502,6 +1534,7 @@ async fn import(s: &WorkerState, job: &Job, lease: &Lease) -> Result<(), AppErro
             let archive = matches!(mapping.action, MappingAction::Create { archive: true, .. });
             targets.push((channel.clone(), target.0, archive));
         }
+        check_zip_lease(&mut tx, job).await?;
         tx.commit().await?;
     }
 
@@ -1567,6 +1600,7 @@ async fn import(s: &WorkerState, job: &Job, lease: &Lease) -> Result<(), AppErro
                 )
                 .await?;
             }
+            check_zip_lease(&mut tx, job).await?;
             tx.commit().await?;
         }
 
@@ -1711,6 +1745,7 @@ async fn import(s: &WorkerState, job: &Job, lease: &Lease) -> Result<(), AppErro
                 let _ = tx.rollback().await;
                 return Err(AppError::Conflict(LEASE_LOST.into()));
             }
+            check_zip_lease(&mut tx, job).await?;
             tx.commit().await?;
         }
     }
@@ -1830,6 +1865,21 @@ pub(super) async fn lock_zip_target_advisory(
     Ok(())
 }
 
+// 宛先などのロック待ちが終わってから、ジョブ行を固定して期限を確認する。
+async fn check_zip_lease(tx: &mut toasty::Transaction<'_>, job: &Job) -> Result<(), AppError> {
+    if query(
+        tx,
+        include_str!("check_zip_lease.sql"),
+        &[&job.id, &job.token],
+    )
+    .await?
+    .is_empty()
+    {
+        return Err(AppError::Conflict(LEASE_LOST.into()));
+    }
+    Ok(())
+}
+
 /// Lock and revalidate the ZIP's selected destination at the point each data
 /// transaction is saved. Call after membership users are locked.
 async fn ensure_zip_target_allowed(
@@ -1943,9 +1993,9 @@ pub(super) async fn create_channel(
         query(tx, crate::core_import::create_channel(), &args).await?
     };
     if job_id.is_empty() && !crate::core_import::restricted() && !inserted.is_empty() {
-        exec(tx,"INSERT INTO slack_channels(team_id,slack_channel_id,channel_id,last_ts,creator_slack_user_id)
-         SELECT $1,$2,$3,'0',slack_user_id FROM slack_user_links WHERE user_id=$4 AND team_id=$1",
-         &[team,&channel.id,&id,admin]).await?;
+        if query(tx,"INSERT INTO slack_channels(team_id,slack_channel_id,channel_id,last_ts,creator_slack_user_id)
+         SELECT $1,$2,$3,'0',slack_user_id FROM slack_user_links WHERE user_id=$4 AND team_id=$1 FOR SHARE RETURNING '{}'::text",
+         &[team,&channel.id,&id,admin]).await?.is_empty(){return Err(AppError::Conflict("Slack link changed".into()));}
     }
     // 決定的な ID のチャンネルがすでにあるのに、この Slack チャンネルの取り込み先として記録されていなければ、
     // 取り込みで作ったものではない (`POST /api/channels` は任意の ID を受け付ける)。他人のチャンネルを再利用して
@@ -1976,6 +2026,12 @@ pub(super) async fn create_channel(
             return Err(AppError::BadRequest(format!(
                 "Channel name '{name}' is already taken"
             )));
+        }
+        if query(tx, "SELECT '{}'::text FROM channels WHERE id=$1", &[&id])
+            .await?
+            .is_empty()
+        {
+            return Err(AppError::Conflict(LEASE_LOST.into()));
         }
         return Err(AppError::BadRequest(format!(
             "Slack channel {} cannot be imported into a new channel because a channel with the same ID already exists",
@@ -2275,10 +2331,7 @@ pub(super) async fn render_message(
                     .join("\n"),
             );
             for ((file, name), line) in names.into_iter().zip(content.split('\n')) {
-                if name == line
-                    && !name.is_empty()
-                    && (file.is_importable() || queued.contains_key(&file.id))
-                {
+                if name == line && !name.is_empty() && !file.id.is_empty() {
                     filled.insert(file.id.clone(), json!(name));
                 }
             }
@@ -2602,47 +2655,63 @@ pub(super) async fn resolve_forwarded_ids(
     Ok(resolved)
 }
 
+#[cfg(test)]
 fn merge_message_parts(first: &mut SlackMessage, next: &SlackMessage, policy: &FilePolicy) {
-    if first.thread_ts.is_none() {
-        first.thread_ts.clone_from(&next.thread_ts);
-    }
-    for reply in &next.replies {
-        if !first.replies.iter().any(|r| r.ts == reply.ts) {
-            first.replies.push(reply.clone());
-        }
-    }
+    merge_page_parts(first, &[next], policy);
+}
+
+fn merge_page_parts(first: &mut SlackMessage, rest: &[&SlackMessage], policy: &FilePolicy) {
+    let mut replies: HashSet<_> = first.replies.iter().map(|r| r.ts.clone()).collect();
+    let mut files: HashMap<_, _> = first
+        .files
+        .iter()
+        .enumerate()
+        .map(|(i, f)| (f.id.clone(), i))
+        .collect();
+    first.merge_forwards(rest);
     let mut seen: HashSet<_> = HashSet::new();
     for reaction in &mut first.reactions {
         reaction
             .users
             .retain(|user| seen.insert((reaction.name.clone(), user.clone())));
     }
-    for reaction in &next.reactions {
-        let mut added = reaction.clone();
-        added
-            .users
-            .retain(|user| seen.insert((added.name.clone(), user.clone())));
-        if !added.users.is_empty() {
-            first.reactions.push(added);
+    for next in rest {
+        if first.thread_ts.is_none() {
+            first.thread_ts.clone_from(&next.thread_ts);
         }
-    }
-    first.merge_forwards(next);
-    for file in &next.files {
-        let Some(current) = first.files.iter_mut().find(|f| f.id == file.id) else {
-            first.files.push(file.clone());
-            continue;
-        };
-        // 取得可能な方を土台にし、片方の不正な値で他の有効な補完まで失わない。
-        if policy.can_download(current) {
-            fill_file_metadata(current, file, policy);
-        } else if policy.can_download(file) {
-            let mut complete = file.clone();
-            fill_file_metadata(&mut complete, current, policy);
-            *current = complete;
+        for reply in &next.replies {
+            if replies.insert(reply.ts.clone()) {
+                first.replies.push(reply.clone());
+            }
+        }
+        for reaction in &next.reactions {
+            let mut added = reaction.clone();
+            added
+                .users
+                .retain(|user| seen.insert((added.name.clone(), user.clone())));
+            if !added.users.is_empty() {
+                first.reactions.push(added);
+            }
+        }
+
+        for file in &next.files {
+            let Some(&index) = files.get(&file.id) else {
+                files.insert(file.id.clone(), first.files.len());
+                first.files.push(file.clone());
+                continue;
+            };
+            let current = &mut first.files[index];
+            // 取得可能な方を土台にし、片方の不正な値で他の有効な補完まで失わない。
+            if policy.can_download(current) {
+                fill_file_metadata(current, file, policy);
+            } else if policy.can_download(file) {
+                let mut complete = file.clone();
+                fill_file_metadata(&mut complete, current, policy);
+                *current = complete;
+            }
         }
     }
 }
-
 fn fill_file_metadata(current: &mut SlackFile, extra: &SlackFile, policy: &FilePolicy) {
     if current.display_name().is_none() {
         current.name = extra.display_name().map(str::to_owned);
@@ -2698,6 +2767,39 @@ fn duplicate_files_only_fill_downloadable_metadata() {
             }
         }
     }
+}
+
+#[test]
+fn many_duplicate_rows_merge_once_in_input_order() {
+    let mut first: SlackMessage = serde_json::from_value(json!({"ts":"2","text":"first"})).unwrap();
+    let rows: Vec<SlackMessage> = (0..1000)
+        .map(|i| {
+            serde_json::from_value(json!({"ts":"2","text":"other",
+        "files":[{"id":format!("F{i}")}],"replies":[{"ts":i.to_string()}],
+        "attachments":[{"is_share":true,"channel_id":"C1","ts":format!("170407{i:04}.000001")}],
+        "reactions":[{"name":"eyes","users":[format!("U{i}")]}]}))
+            .unwrap()
+        })
+        .collect();
+    merge_page_parts(
+        &mut first,
+        &rows.iter().chain(&rows).collect::<Vec<_>>(),
+        &FilePolicy {
+            token: false,
+            max_size: 100,
+            base_url: String::new(),
+        },
+    );
+    assert_eq!(
+        (
+            first.replies.len(),
+            first.reactions.len(),
+            first.files.len(),
+            first.attachments.len()
+        ),
+        (1000, 1000, 1000, 1000)
+    );
+    assert_eq!(first.files[999].id, "F999");
 }
 
 #[test]
@@ -2774,7 +2876,7 @@ pub(super) async fn apply_batch(
             ts: &m.ts,
             revision: m.edited.as_ref().map_or(&m.ts, |e| &e.ts),
         },
-        |first, next| merge_message_parts(first, next, &ctx.files),
+        |first, rest| merge_page_parts(first, rest, &ctx.files),
     );
     for message in &page {
         insert_message(tx, ctx, conversation, channel, job, live, message).await?;
@@ -3031,7 +3133,23 @@ pub(super) async fn insert_message(
 
     insert_reactions(slack_channel, tx, ctx, &id, message).await?;
 
-    for file in message.files.iter().filter(|f| f.is_importable()) {
+    // URL がまだないときも、補った行の由来を skipped として保存する。
+    // 同版の再送で取得先を補う際は、この記録だけを信用する。
+    for file in message.files.iter().filter(|f| {
+        f.is_importable()
+            || (!job_id.is_empty()
+                && !updated.is_empty()
+                && filled.contains_key(&f.id)
+                && !queued.contains_key(&f.id)
+                && f.url_private_download
+                    .as_deref()
+                    .unwrap_or_default()
+                    .is_empty()
+                && !matches!(
+                    f.mode.as_deref(),
+                    Some("external" | "tombstone" | "hidden_by_limit")
+                ))
+    }) {
         // トークンの有無とは独立に判定する。同版・旧版では取得できる既存情報を優先する。
         let replace = ctx.files.can_download(file)
             && queued.get(&file.id).is_some_and(|(old, retry)| {
@@ -3316,13 +3434,17 @@ async fn fetch_files(s: &WorkerState, job: &Job, lease: &Lease) -> Result<(), Ap
         super::link::drain_team(&mut db, team).await?;
     }
     let mut tx = db.transaction().await?;
-    exec(
+    if query(
         &mut tx,
         // 行単位の取得が先に取った行 (書き込みを飛ばした行) があっても合うよう、完了時に数え直す
         super::finish_files(crate::core_import::restricted()),
         &[&job.id, &job.token],
     )
-    .await?;
+    .await?
+    .is_empty()
+    {
+        return Err(AppError::Conflict(LEASE_LOST.into()));
+    }
     tx.commit().await?;
     Ok(())
 }
@@ -4045,15 +4167,32 @@ async fn fetch_one(
     .await?;
     tx.commit().await?;
     let size = buffer.len();
-    s.s3_client
+    let put = s
+        .s3_client
         .put_object()
         .bucket(&s.config.s3.bucket)
         .key(&key)
         .content_type(&file.mimetype)
         .body(buffer.into())
         .send()
-        .await
-        .map_err(|e| AppError::Internal(anyhow::anyhow!("Failed to store Slack file: {e}")))?;
+        .await;
+    // PUT 中に別のリースが削除を予約したら、先に DELETE が完了していても
+    // 清掃をやり直す。進行中の古い DELETE の確定もトークンで拒否される。
+    let mut tx = db.transaction().await?;
+    exec(
+        &mut tx,
+        include_str!("late_put.sql"),
+        &[
+            &file.team_id,
+            &file.slack_file_id,
+            &file.message_id,
+            &key,
+            &file.lease_token,
+        ],
+    )
+    .await?;
+    tx.commit().await?;
+    put.map_err(|e| AppError::Internal(anyhow::anyhow!("Failed to store Slack file: {e}")))?;
 
     Ok(FileOutcome::Done(attachment, Some(size)))
 }

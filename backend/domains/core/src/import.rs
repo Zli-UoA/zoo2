@@ -100,19 +100,27 @@ pub struct Revision<'a> {
 pub fn batch<'a, T: Clone + 'a>(
     items: impl IntoIterator<Item = &'a T>,
     key: impl Fn(&'a T) -> Revision<'a>,
-    merge: impl Fn(&mut T, &T),
+    merge: impl Fn(&mut T, &[&T]),
 ) -> Vec<T> {
     let mut seen = std::collections::HashMap::new();
     let mut result = Vec::new();
     for item in items {
         let index = *seen.entry(key(item)).or_insert(result.len());
         if index == result.len() {
-            result.push(item.clone());
+            result.push((item.clone(), Vec::new()));
         } else {
-            merge(&mut result[index], item);
+            result[index].1.push(item);
         }
     }
     result
+        .into_iter()
+        .map(|(mut first, rest)| {
+            if !rest.is_empty() {
+                merge(&mut first, &rest);
+            }
+            first
+        })
+        .collect()
 }
 
 #[test]

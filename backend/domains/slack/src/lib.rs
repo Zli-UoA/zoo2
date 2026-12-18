@@ -47,6 +47,9 @@ pub fn register_zip(restricted: bool) -> &'static str {
         return "SELECT * FROM slack_private.register_zip($1,$2,$3,$4,$5)";
     }
     include_str!("import.sql")
+        .split_once("FUNCTION slack_private.register_zip(")
+        .unwrap()
+        .1
         .split("$command$")
         .nth(1)
         .expect("register_zip body")
