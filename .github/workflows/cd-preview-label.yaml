@@ -2,36 +2,50 @@ name: Preview label
 # The site1 Flux Operator deploys open PRs that carry the preview label (zoo2-infra docs/preview.md).
 # Ready same-repository PRs that change the frontend get the label, except Dependabot PRs.
 # PRs that change only backend, migrate, docs and the like get no preview. If a push first adds a frontend change, it gets the label then.
-# pull_request_target supplies a token that can label; this workflow never checks out or runs PR code.
+# Publish images calls this before planning. The target event only removes
+# labels from drafts and Dependabot PRs. Never check out or run PR code.
 on:
+  workflow_call:
+    outputs:
+      eligible:
+        value: ${{ jobs.label.outputs.eligible }}
   pull_request_target:
-    types: [opened, reopened, ready_for_review, converted_to_draft, synchronize]
+    types: [opened, reopened, ready_for_review, converted_to_draft, synchronize, labeled]
 permissions:
   contents: read
 concurrency:
   group: preview-label-${{ github.event.pull_request.number }}
-  cancel-in-progress: true
+  cancel-in-progress: false
+  queue: max
 jobs:
   label:
     # Fork PRs publish no images, so a preview of them would only fail and take a slot.
-    if: github.event.pull_request.head.repo.full_name == github.repository
+    if: >-
+      github.event.pull_request.head.repo.full_name == github.repository &&
+      (github.event_name == 'pull_request' ||
+       (github.event_name == 'pull_request_target' &&
+        (github.event.pull_request.draft || github.event.pull_request.user.login == 'dependabot[bot]')))
     runs-on: ${{ github.event.pull_request.head.repo.fork && 'ubuntu-latest' || 'zli-kubecamp-no-docker' }}
     permissions:
-      pull-requests: write
+      contents: read
+      pull-requests: read
       issues: write
+    outputs:
+      eligible: ${{ steps.preview.outputs.eligible }}
     steps:
       # Never check out the PR head in this privileged workflow.
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
           persist-credentials: false
           ref: ${{ github.event.repository.default_branch }}
-      - uses: actions/github-script@3a2844b7e9c422d3c10d287c895573f7108da1b3 # v9
+      - id: preview
+        uses: actions/github-script@3a2844b7e9c422d3c10d287c895573f7108da1b3 # v9
         with:
           script: |
             const {wantsPreview, hadPreviewChanges} = await import(`${process.env.GITHUB_WORKSPACE}/.github/scripts/image-plan.mjs`);
             // Read the current state: the event may be stale by the time this job runs.
             const {data: pr} = await github.rest.pulls.get({...context.repo, pull_number: context.payload.pull_request.number});
-            if (pr.state !== 'open') return;
+            if (pr.state !== 'open' || pr.head.repo?.full_name !== `${context.repo.owner}/${context.repo.repo}`) return;
             const labeled = pr.labels.some(l => l.name === 'preview');
             const isDependabot = pr.user.login === 'dependabot[bot]';
             if (pr.draft || isDependabot) {
@@ -41,7 +55,11 @@ jobs:
               }
               return;
             }
-            if (labeled) return;
+            if (context.eventName !== 'pull_request') return;
+            if (labeled) return core.setOutput('eligible', 'true');
+            // Do not undo a manual removal during queueing or on a retry.
+            if (context.payload.action === 'labeled' || context.payload.pull_request.labels.some(l => l.name === 'preview') ||
+                Number(process.env.GITHUB_RUN_ATTEMPT) > 1) return;
             const files = await github.paginate(github.rest.pulls.listFiles, {...context.repo, pull_number: pr.number, per_page: 100});
             if (!wantsPreview(files)) {
               core.notice('No frontend change; no preview label');
@@ -60,4 +78,5 @@ jobs:
               if (hadChanges) return;
             }
             await github.rest.issues.addLabels({...context.repo, issue_number: pr.number, labels: ['preview']});
+            core.setOutput('eligible', 'true');
             core.notice('Added the preview label');

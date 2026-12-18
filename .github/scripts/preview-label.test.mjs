@@ -9,12 +9,14 @@ const AsyncFunction = Object.getPrototypeOf(async function () {}).constructor;
 const run = new AsyncFunction('github', 'context', 'core', 'process', source);
 const processEnv = {env: {GITHUB_WORKSPACE: fileURLToPath(new URL('../../', import.meta.url))}};
 
-async function labelChanges({author, actor = author, labeled = false}) {
+async function labelChanges({author, actor = author, labeled = false, action = 'ready_for_review',
+  eventLabeled = labeled, draft = false, eventName = 'pull_request'}) {
   const calls = [];
   const pr = {
     number: 42,
+    head: {repo: {full_name: "Zli-UoA/zoo2"}},
     state: 'open',
-    draft: false,
+    draft,
     user: {login: author},
     labels: labeled ? [{name: 'preview'}] : [],
   };
@@ -31,10 +33,11 @@ async function labelChanges({author, actor = author, labeled = false}) {
   };
   const context = {
     actor,
+    eventName,
     repo: {owner: 'Zli-UoA', repo: 'zoo2'},
-    payload: {action: 'ready_for_review', pull_request: {number: pr.number}},
+    payload: {action, pull_request: {number: pr.number, labels: eventLabeled ? [{name: 'preview'}] : []}},
   };
-  await run(github, context, {notice() {}}, processEnv);
+  await run(github, context, {notice() {}, setOutput: (name, value) => calls.push([name, value])}, processEnv);
   return calls;
 }
 
@@ -47,5 +50,17 @@ test('removes an existing preview label from a Dependabot PR', async () => {
 });
 
 test('still assigns a preview to a ready human-authored frontend PR', async () => {
-  assert.deepEqual(await labelChanges({author: 'contributor'}), [['add', ['preview']]]);
+  assert.deepEqual(await labelChanges({author: 'contributor'}), [['add', ['preview']], ['eligible', 'true']]);
+});
+
+test("manual labeling and subsequent updates continue without another label write", async () => {
+  for (const action of ["labeled", "synchronize"]) {
+    assert.deepEqual(await labelChanges({author: "human", action, labeled: true}), [["eligible", "true"]]);
+  }
+});
+
+test("removal while queued and draft conversion cannot authorize publishing", async () => {
+  assert.deepEqual(await labelChanges({author: "human", eventLabeled: true, action: "synchronize"}), []);
+  assert.deepEqual(await labelChanges({author: "human", draft: true, labeled: true, eventName: "pull_request_target"}),
+    [["remove", "preview"]]);
 });

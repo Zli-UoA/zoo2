@@ -4,7 +4,7 @@ on:
     branches: [main]
   pull_request:
     # labeled publishes the tags a PR opened before the preview existed may lack.
-    types: [opened, synchronize, reopened, labeled]
+    types: [opened, synchronize, reopened, ready_for_review, labeled]
   workflow_dispatch:
 permissions:
   contents: read
@@ -24,17 +24,33 @@ env:
   VITE_OIDC_POST_LOGOUT_REDIRECT_URI: ${{ github.event_name != 'pull_request' && vars.VITE_OIDC_POST_LOGOUT_REDIRECT_URI || '' }}
 # runner ジョブがDocker不要用とDocker必須用の実行先を選びます。
 jobs:
+  # The label token is confined to a job reading only default-branch code.
+  # GITHUB_TOKEN label writes need not trigger another pull_request event.
+  preview-label:
+    if: >-
+      github.event_name == 'pull_request' && (github.event.action != 'labeled' || github.event.label.name == 'preview') &&
+      github.event.pull_request.head.repo.full_name == github.repository &&
+      !github.event.pull_request.draft && github.event.pull_request.user.login != 'dependabot[bot]'
+    permissions:
+      contents: read
+      pull-requests: read
+      issues: write
+    uses: ./.github/workflows/cd-preview-label.yaml
+
   runner:
     needs: plan
-    if: needs.plan.outputs.enabled == 'true' && needs.plan.outputs.has_images == 'true'
+    if: "!cancelled() && needs.plan.result == 'success' && needs.plan.outputs.enabled == 'true' && needs.plan.outputs.has_images == 'true'"
     uses: ./.github/workflows/select-runner.yaml
     secrets:
       runner-status-token: ${{ secrets.RUNNER_STATUS_TOKEN }}
 
   plan:
+    needs: preview-label
     if: >-
-      (github.event_name != 'workflow_dispatch' || github.ref == 'refs/heads/main') &&
-      (github.event.action != 'labeled' || github.event.label.name == 'preview')
+      !cancelled() &&
+      ((github.event_name == 'pull_request' && needs.preview-label.result == 'success' &&
+        needs.preview-label.outputs.eligible == 'true') ||
+       (github.event_name != 'pull_request' && github.ref == 'refs/heads/main'))
     runs-on: ubuntu-latest
     permissions:
       contents: read
@@ -74,7 +90,9 @@ jobs:
             await plan({github, context, core});
   build:
     needs: [runner, plan]
-    if: needs.plan.outputs.enabled == 'true' && needs.plan.outputs.has_images == 'true'
+    if: >-
+      !cancelled() && needs.runner.result == 'success' && needs.plan.result == 'success' &&
+      needs.plan.outputs.enabled == 'true' && needs.plan.outputs.has_images == 'true'
     runs-on: ${{ github.event.pull_request.head.repo.fork && 'ubuntu-latest' || fromJSON(needs.runner.outputs.docker-runs-on || '"ubuntu-latest"') }}
     environment: ${{ github.event_name == 'pull_request' && 'preview-images' || 'production-images' }}
     permissions:
@@ -381,8 +399,10 @@ jobs:
             const tag = `pr-${event.number}-${event.head.sha}`;
             // A closed or updated PR is no longer deployed; its newer run publishes the current head.
             const {data: pr} = await github.rest.pulls.get({...context.repo, pull_number: event.number});
-            if (pr.state !== 'open' || pr.head.sha !== event.head.sha) {
-              core.notice('PR closed or changed; not tagging');
+            if (pr.state !== 'open' || pr.head.sha !== event.head.sha || pr.draft ||
+                pr.head.repo?.full_name !== `${context.repo.owner}/${context.repo.repo}` ||
+                pr.user.login === 'dependabot[bot]' || !pr.labels.some(l => l.name === 'preview')) {
+              core.notice('PR no longer eligible for Preview; not tagging');
               return;
             }
             const aliases = Object.fromEntries(JSON.parse(process.env.ALIASES).map(({component, source}) => [component, source]));

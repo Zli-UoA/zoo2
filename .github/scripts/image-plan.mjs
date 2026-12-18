@@ -262,9 +262,23 @@ export default async function plan({github, context, core, changedPaths = change
   if (pr) {
     // イベントの発生後に PR が close・更新されていれば、古いコミットはビルドしない。
     const {data: current} = await github.rest.pulls.get({...context.repo, pull_number: pr.number});
-    if (current.state !== 'open' || current.head.sha !== pr.head.sha) {
+    if (current.state !== 'open' || current.head.sha !== pr.head.sha || current.draft ||
+        current.head.repo?.full_name !== `${context.repo.owner}/${context.repo.repo}` ||
+        current.user.login === 'dependabot[bot]' || !current.labels.some(l => l.name === 'preview')) {
       core.setOutput('enabled', 'false');
       return;
+    }
+    // Manual labeling can overlap an automatic label or a push. The PR
+    // queue serializes runs. Check migrate (published last) first, and
+    // only skip a complete set so interrupted publications remain repairable.
+    if (context.payload.action === "labeled" || pr.labels?.every(l => l.name !== "preview")) {
+      const tag = `pr-${pr.number}-${pr.head.sha}`;
+      const published = async component => (await packageVersions(github, context.repo.owner, `preview-${component}`))
+        .some(version => version.metadata?.container?.tags?.includes(tag));
+      if (await published("migrate") &&
+          (await Promise.all(components.filter(c => c !== "migrate").map(published))).every(Boolean)) {
+        return core.setOutput("enabled", "false");
+      }
     }
     const files = await github.paginate(github.rest.pulls.listFiles, {...context.repo, pull_number: pr.number, per_page: 100});
     selected = pullRequestComponents(files);

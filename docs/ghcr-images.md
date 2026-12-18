@@ -20,7 +20,7 @@ main の公開では、コンポーネントごとに前回発行したリリー
 
 Flux は本番パッケージごとに最新のリリースタグを引き、digest で配備します。migrate と backend のタグがそろってから migration を実行し、その成功後に backend、dispatcher、slack-worker を更新します。frontend、sfu-bridge、zoobot のタグは、それぞれの変更時に進みます。[zoo2-infra の配備手順](https://github.com/Zli-UoA/zoo2-infra/blob/main/docs/zoo2-app.md)
 
-PR では変更があったコンポーネントをビルドし、変更がないものには公開済みの Preview ベースラインから PR タグを付けます。すべてのビルドが成功してからタグを付け、migrate を最後にします。別名の元には不変の SHA タグを使います。fork の PR は公開対象外です。[Preview の使い方](preview-environments.md)
+PR では同一リポジトリの `preview` ラベル付きの Ready PR だけを対象にし、Dependabot は除外します。変更があったコンポーネントをビルドし、変更がないものには公開済みの Preview ベースラインから PR タグを付けます。すべてのビルドが成功してからタグを付け、migrate を最後にします。別名の元には不変の SHA タグを使います。fork の PR は公開対象外です。[Preview の使い方](preview-environments.md)
 
 ## リポジトリの設定
 

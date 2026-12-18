@@ -113,13 +113,14 @@ import {readFileSync, mkdirSync, writeFileSync, mkdtempSync, rmSync} from "node:
 import {tmpdir} from "node:os";
 import {join} from "node:path";
 import {execFileSync} from "node:child_process";
-function planFixture({files = [], fork = false, state = 'open', currentSha = sha(1)} = {}) {
+function planFixture({files = [], fork = false, labeled = true, draft = false, author = 'contributor', state = 'open', currentSha = sha(1)} = {}) {
   const outputs = {};
   let requestedPages = false;
   const core = {setOutput: (key, value) => {outputs[key] = value;}, summary: {addHeading() {return this;}, addCodeBlock() {return this;}, async write() {}}};
   const context = {repo: {owner: 'Zli-UoA', repo: 'zoo2'}, sha: sha(99), payload: {pull_request: {number: 7, head: {sha: sha(1), repo: {full_name: fork ? 'someone/zoo2' : 'Zli-UoA/zoo2'}}}}};
   let requestedVersions = false;
-  const github = {rest: {repos: {getBranch: async () => ({data: {commit: {sha: context.sha}}})}, pulls: {get: async () => ({data: {state, head: {sha: currentSha}}}), listFiles: 'listFiles'}, packages: {getAllPackageVersionsForPackageOwnedByOrg: 'versions'}}, paginate: async (method, params) => {
+  const github = {rest: {repos: {getBranch: async () => ({data: {commit: {sha: context.sha}}})}, pulls: {get: async () => ({data: {state, draft, user: {login: author},
+    labels: labeled ? [{name: 'preview'}] : [], head: {sha: currentSha, repo: context.payload.pull_request.head.repo}}}), listFiles: 'listFiles'}, packages: {getAllPackageVersionsForPackageOwnedByOrg: 'versions'}}, paginate: async (method, params) => {
     assert.equal(params.per_page, 100);
     // latest は main の SHA 98 を指す。より新しいバージョンがあっても昇格済みの SHA を使う。
     if (method === 'versions') { requestedVersions = true; return [version(2, [sha(97)]), version(1, ['latest', sha(98), '1.0.10'])]; }
@@ -158,14 +159,33 @@ test('renames include the original path; huge diffs build all images', async () 
   assert.deepEqual(JSON.parse(huge.outputs.aliases), []);
   assert.equal(huge.readVersions(), false);
 });
-test('fork, closed and stale PRs do not publish', async () => {
-  for (const options of [{fork: true}, {state: 'closed'}, {currentSha: sha(2)}]) {
+test('only labeled ready same-repository PRs at the current head may publish', async () => {
+  for (const options of [{fork: true}, {state: 'closed'}, {currentSha: sha(2)}, {labeled: false}, {draft: true}, {author: 'dependabot[bot]'}]) {
     const fixture = planFixture(options);
     await plan(fixture);
     assert.equal(fixture.outputs.enabled, 'false');
     assert.equal(fixture.outputs.matrix, undefined);
+    assert.equal(fixture.paginated(), false);
+    assert.equal(fixture.readVersions(), false);
   }
 });
+test("an overlapping manual label skips a complete Preview but repairs missing tags", async () => {
+  const fixture = planFixture();
+  fixture.context.payload.action = "labeled";
+  let complete = true;
+  fixture.github.paginate = async (method, {package_name}) => {
+    if (method === "listFiles") return [{filename: "frontend/src/app.ts"}];
+    if (!complete && package_name === "zoo2-preview-frontend") return [];
+    return [version(1, [`pr-7-${sha(1)}`])];
+  };
+  await plan(fixture);
+  assert.equal(fixture.outputs.enabled, "false");
+  complete = false;
+  await plan(fixture);
+  assert.equal(fixture.outputs.enabled, "true");
+  assert.equal(fixture.outputs.sha, sha(1));
+});
+
 test('docs-only PR publishes nothing and does not read the main SHA', async () => {
   const fixture = planFixture({files: [{filename: 'frontend/README.md'}, {filename: 'docs/a.md', previous_filename: 'docs/b.md'}]});
   await plan(fixture);

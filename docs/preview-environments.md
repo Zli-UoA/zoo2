@@ -4,21 +4,21 @@
 
 ## 使い方
 
-1. 同じリポジトリのブランチから、draft ではない PR を作ります。`Preview label` ワークフローが `preview` ラベルを自動で付けます。draft の PR は、ready for review にした時点で付きます。
-2. `Publish images` が成功すると、1分ほどで配備が始まります。手でラベルを付けた場合は `Publish images` も実行し直し、足りないタグがあれば付けます（この仕組みより前に作られた PR 向け）。
+1. 同じリポジトリのブランチから、draft ではない PR を作ります。frontend を変更した場合は `Publish images` が `Preview label` を呼び出し、`preview` ラベルを自動で付けます。draft の PR は、ready for review にした時点で判定します。
+2. `Publish images` が成功すると、1分ほどで配備が始まります。手でラベルを付けた場合も `labeled` イベントで公開が始まります。
 3. 準備ができると、PR に URL 付きのコメントと head SHA の commit status が付きます。コメントは作り直さずに更新されます。
 4. push すると、新しい head SHA のイメージで更新されます。
 5. PR を close するか、`preview` ラベルを外すと環境は削除されます。PR を draft に戻した場合も、ワークフローがラベルを外します。
 
-ラベルが自動で付くのは、frontend に影響する変更（`frontend/`、`infra/Dockerfile-frontend-deploy*`、`infra/frontend-nginx.conf`、`infra/csp-hashes.mjs`、`infra/frontend-entrypoint.sh`）を含む PR だけです。backend・migrate だけ、ビルド用の共有ファイル（`.github/scripts/` など）だけを変更する PR には付けません。`Publish images` はこれらの PR でもイメージを発行するので、Preview が必要なら手でラベルを付けてください。変更ファイルが3000件以上の PR は、見落としを避けるため付けます。
+ラベルが自動で付くのは、frontend に影響する変更（`frontend/`、`infra/Dockerfile-frontend-deploy*`、`infra/frontend-nginx.conf`、`infra/csp-hashes.mjs`、`infra/frontend-entrypoint.sh`）を含む PR だけです。backend・migrate だけ、ビルド用の共有ファイル（`.github/scripts/` など）だけを変更する PR には付けません。Preview が必要なら手でラベルを付けてください。ラベルがなければ runner 選択、ビルド、タグの公開を省きます。変更ファイルが3000件以上の PR は、見落としを避けるため付けます。
 
 ドキュメントなどだけを変更する PR（frontend・backend・migrate のイメージに影響するファイルを含まない PR）には、`Publish images` もイメージのタグを付けません。Preview 環境は作られず、環境数の枠も使いません。手でラベルを付けても、イメージが発行されないので配備されません。この PR に最初の frontend の変更を含む push をした時点で、ラベルが付きます。ただし、push 前の差分が300ファイル以上ある PR では自動で付きません。GitHub の Compare API が300件までしか返さず、push 前に frontend の変更があったかを確かめられないためです（手で外したラベルを付け直さないよう、すでに対象だったものとして扱います）。この場合は手でラベルを付けてください。
 
-自動で付くのは、frontend の変更を含む PR の opened・reopened・ready_for_review のときと、上の「最初の frontend の変更を含む push」のときだけです。ラベルを手で外した PR には、reopen するか draft から戻すまで付け直しません。fork の PR には付けません。ラベルの追加は `GITHUB_TOKEN` で行うので、その labeled イベントでは `Publish images` は動きません（新しい PR は opened のときにイメージを発行します）。この仕組みより前から open の PR には自動では付かないので、必要なら手で付けてください。
+自動で付くのは、frontend の変更を含む PR の opened・reopened・ready_for_review のときと、上の「最初の frontend の変更を含む push」のときだけです。ラベルを手で外した PR には、reopen するか draft から戻すまで付け直しません。fork の PR には付けません。Dependabot の PR も対象外です。自動付与は同じ実行の公開計画より先に完了するため、`GITHUB_TOKEN` の書き込みによるイベントの再発火は不要です。ラベル操作は既定ブランチのコードだけを使い、`pull_request_target` では draft・Dependabot のラベル削除だけを行います。公開計画とタグ付けの直前にラベル、PR の状態、head SHA を再確認します。手動付与と更新が重なった場合も PR ごとに直列化し、5つのタグがそろっていれば再公開を省きます。この仕組みより前から open の PR には自動では付かないので、必要なら手で付けてください。
 
 ラベルを付けられるのは write 権限と Triage 権限を持つメンバーです。ラベルを付けると PR のコードが共有の DB 認証情報とともにクラスタで動くので、どちらの権限も信頼できるメンバーに限ってください。fork の PR にはラベルを付けないでください。fork の PR はイメージを発行しないため配備に失敗し、上限の枠だけを使います。クラスタ側には fork を除外する条件がありません。同じリポジトリにブランチを push できるのは write 権限を持つメンバーだけなので、自動でラベルを付けても、クラスタでコードを動かせる人の範囲は変わりません。
 
-同時に動かせるのは5環境までです。6件目のラベル付き PR ができると、**作成日が最も古いラベル付き PR の環境が削除されます**（DB も消えます）。判定はラベルを付けた順ではなく、PR を作成した順です。以前の構成のように新しい配備を失敗させて既存の環境を残すことはしません。不要になった環境は、早めにラベルを外してください。draft ではない PR には自動でラベルが付くので、open な PR が6件以上になると、作成日の古い PR から Preview が消えていきます。
+同時に動かせるのは5環境までです。6件目のラベル付き PR ができると、**作成日が最も古いラベル付き PR の環境が削除されます**（DB も消えます）。判定はラベルを付けた順ではなく、PR を作成した順です。以前の構成のように新しい配備を失敗させて既存の環境を残すことはしません。不要になった環境は、早めにラベルを外してください。対象の frontend 変更には自動でラベルが付くので、対象の PR が6件以上になると、作成日の古い PR から Preview が消えていきます。
 
 ## 構成
 
