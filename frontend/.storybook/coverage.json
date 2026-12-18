@@ -1470,12 +1470,8 @@
     {
       "file": "src/components/call/CallStatusPanel.tsx",
       "story": "src/components/call/CallStatusPanel.stories.tsx",
-      "reason": "通話バーの通信状況パネル。getStats の集計・品質判定・整形は call-diagnostics.test.ts で、送信を下げている様子の表示は CallStatusPanel.browser.test.tsx で検証し、通話状態の取得は call-context.tsx の getCallDiagnostics が担う。",
-      "checks": [
-        "src/lib/call/call-diagnostics.test.ts",
-        "src/components/call/CallStatusPanel.browser.test.tsx",
-        "src/lib/call/call-context.tsx"
-      ]
+      "reason": "通話バーの通信状況パネル。getStats の集計・品質判定・整形は call-diagnostics.test.ts で、送信を下げている様子の表示は ScreenTargets の Story で検証し、通話状態の取得は call-context.tsx の getCallDiagnostics が担う。",
+      "checks": ["src/lib/call/call-diagnostics.test.ts", "src/lib/call/call-context.tsx"]
     },
     {
       "file": "src/components/call/CallSoundsSwitch.tsx",
@@ -1507,8 +1503,7 @@
     },
     {
       "file": "src/components/chat/ChannelScreen.tsx",
-      "story": "src/components/chat/ChannelScreen.stories.tsx",
-      "checks": ["src/components/chat/ChannelScreen.browser.test.tsx"]
+      "story": "src/components/chat/ChannelScreen.stories.tsx"
     },
     {
       "file": "src/components/chat/notes/ChannelNotesScreen.tsx",
@@ -1679,7 +1674,6 @@
       "checks": [
         "src/components/chat/messages/LinkPreviews.browser.test.tsx",
         "src/components/home/HomePostContent.browser.test.tsx",
-        "src/components/home/HomePostContent.no-summaly.browser.test.tsx",
         "src/components/chat/messages/ChannelLinkEmbed.browser.test.tsx"
       ]
     },
@@ -1694,8 +1688,7 @@
     },
     {
       "file": "src/components/ui/image-preview.tsx",
-      "story": "src/components/ui/image-preview.stories.tsx",
-      "checks": ["src/components/ui/image-preview.browser.test.tsx"]
+      "story": "src/components/ui/image-preview.stories.tsx"
     },
     {
       "file": "src/components/chat/messages/MessageAttachments.tsx",
@@ -2108,12 +2101,9 @@
     {
       "file": "src/components/home/HomePostContent.tsx",
       "story": "src/components/home/HomeScreen.stories.tsx",
-      "checks": [
-        "src/components/home/HomePostContent.browser.test.tsx",
-        "src/components/home/HomePostContent.no-summaly.browser.test.tsx"
-      ],
+      "checks": ["src/components/home/HomePostContent.browser.test.tsx"],
       "composed": true,
-      "reason": "HomePostContent.browser.test.tsxで通常URL3件と引用の併存・ローカル引用の内部リンク・表示できないローカル引用のリンク省略・単独実行・取得共有・引用専用カードとSummalyの分離を、no-summaly.browser.test.tsxで未設定時の本文リンク維持を、LinkPreviewStatesで通常URLの成功・取得中・失敗を、QuotedRenoteでコメント付き・コメントなし・表示できない引用と画像・MFMを、MfmDecoratedPostで共通MFM本文・リンク・絵文字を、ImageOnly/ImageOnlyDetail/ReplyToImageOnly/TextWithImageで空本文・添付表示・画像プレビューを確認する。"
+      "reason": "HomePostContent.browser.test.tsxで通常URL3件と引用の併存・単独実行・取得共有・引用専用カードとSummalyの分離を、LinkPreviewStatesで通常URLの成功・取得中・失敗を、QuotedRenoteでコメント付き・コメントなし・表示できない引用と画像・MFMを、MfmDecoratedPostで共通MFM本文・リンク・絵文字を、ImageOnly/ImageOnlyDetail/ReplyToImageOnly/TextWithImageで空本文・添付表示・画像プレビューを確認する。"
     },
     {
       "file": "src/components/apps/console/AppConsole.tsx",
@@ -2310,10 +2300,7 @@
       "story": "src/components/chat/messages/MessageRow.stories.tsx",
       "composed": true,
       "reason": "MessageRowのForwardedMessage・ForwardedCommentless・ForwardedDeleted・ForwardedUnavailable・ForwardedNestedの各ストーリーで通常のリンクと共通のカード、削除済み・未取り込みの案内を確認する。ForwardedEncryptionCheckFailedで暗号化確認の再試行、ForwardReplyで送信前のプレビューも確認する。",
-      "checks": [
-        "src/components/chat/messages/ForwardedMessageCard.browser.test.tsx",
-        "src/components/chat/messages/ChannelLinkEmbed.browser.test.tsx"
-      ]
+      "checks": ["src/components/chat/messages/ChannelLinkEmbed.browser.test.tsx"]
     },
     {
       "file": "src/components/chat/messages/ForwardMessageDialog.tsx",
@@ -2322,8 +2309,11 @@
     },
     {
       "file": "src/components/chat/AppDialogHost.tsx",
-      "reason": "ダイアログを開く要求を保持する制御層。表示はAppsDialogのStory、イベント購読はブラウザーテストで確認する。",
-      "checks": ["src/components/chat/AppDialogHost.browser.test.tsx"]
+      "reason": "ダイアログを開く要求を保持する制御層で、独自の表示を持たない。MessageRow からのアプリとメッセージ操作のイベント発行はブラウザーテストで、ダイアログの表示は AppsDialog の Story で確認する。",
+      "checks": [
+        "src/components/chat/messages/MessageRow.browser.test.tsx",
+        "src/components/chat/AppsDialog.stories.tsx"
+      ]
     },
     {
       "file": "src/components/layout/LabsPanel.tsx",

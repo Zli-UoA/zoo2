@@ -1,3 +1,4 @@
+import { requestMessageJump } from "./messageLink";
 import "../../../styles.css";
 
 import {
@@ -1234,6 +1235,61 @@ describe("MessageList and ThreadPane initial bottom landing & channel switch", (
       expect(targetOverlay()).not.toBe(firstOverlay);
     });
     expect(router.state.location.href).toBe(`/channels/${channelId}?message=j-8`);
+  });
+
+  it("scrolls back to the same reply when its link is opened again in ThreadPane", async () => {
+    const root = makeMessage("root-h", 0, 2, "chan-thread-h");
+    const replies = Array.from(
+      { length: 40 },
+      (_, index) =>
+        ({
+          ...makeMessage(`reply-${index}`, index + 1, 4, "chan-thread-h"),
+          parent_id: "root-h",
+        }) as FeedMessage,
+    );
+    render(
+      <CollectionsProvider value={testCollections}>
+        <LocaleProvider>
+          <div style={{ position: "relative", width: 800, height: 480, display: "flex" }}>
+            <ThreadPane
+              root={root}
+              replies={replies}
+              targetMessageId="reply-3"
+              isLoading={false}
+              isError={false}
+              currentUserId="alice"
+              reactions={new Map()}
+              kitchenCatalog={null}
+              canReact={false}
+              onReaction={noop}
+              onPickReaction={noop}
+              editingId={null}
+              editingText=""
+              onEditingTextChange={noop}
+              onStartEdit={noop}
+              onCancelEdit={noop}
+              onSaveEdit={noop}
+              onRequestDelete={noop}
+              onSendReply={async () => true}
+              onClose={noop}
+            />
+          </div>
+        </LocaleProvider>
+      </CollectionsProvider>,
+    );
+    const scroller = () =>
+      document.querySelector<HTMLElement>('[data-scroll-restoration-id="thread-scroll:root-h"]')!;
+    const row = () => scroller().querySelector<HTMLElement>('[data-message-id="reply-3"]')!;
+    const inView = () => {
+      const sr = scroller().getBoundingClientRect();
+      const tr = row().getBoundingClientRect();
+      return tr.top >= sr.top - 4 && tr.bottom <= sr.bottom + 4;
+    };
+    await waitFor(() => expect(inView()).toBe(true));
+    scroller().scrollTop = scroller().scrollHeight;
+    await waitFor(() => expect(inView()).toBe(false));
+    act(() => requestMessageJump("reply-3"));
+    await waitFor(() => expect(inView()).toBe(true));
   });
 
   it("opens directly at bottom (or targetMessageId) in ThreadPane without an initial scrollTop=0 flash", async () => {

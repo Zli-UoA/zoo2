@@ -154,6 +154,17 @@ describe("message translation in MessageRow", () => {
     const english = "The release meeting starts at ten tomorrow.";
     const suggestion = () => screen.queryByRole("button", { name: "翻訳する" });
 
+    it("offers 翻訳する under a post in another language without translating it", async () => {
+      labs.messageTranslation = true;
+      renderRow({ item: buildItem({ content: english }) });
+      expect(await screen.findByRole("button", { name: "翻訳する" })).toBeTruthy();
+      expect(translate.calls).toHaveLength(0);
+
+      await userEvent.click(screen.getByRole("button", { name: "翻訳する" }));
+      expect(await screen.findByText("PLaMo 3 Translate による翻訳")).toBeTruthy();
+      expect(translate.calls).toHaveLength(1);
+    });
+
     it("does not offer it while the lab is off or in an encrypted channel", () => {
       renderRow({ item: buildItem({ content: english }) });
       expect(suggestion()).toBeNull();

@@ -589,6 +589,32 @@ it("shows pinned channels and unpins them from the row menu", async () => {
   expect(fixture.navigate).not.toHaveBeenCalled();
 });
 
+it("shares one thread request between the pinned and regular channel rows", async () => {
+  fixture.memberships = [{ user_id: "me", channel_id: "general" }];
+  fixture.pins = [pinRow("general", 0)];
+  fixture.threads = [
+    {
+      id: "pinned-thread",
+      channel_id: "general",
+      content: "Pinned conversation",
+      thread_archive_at: null,
+      reply_count: 2,
+    },
+  ];
+  render(
+    <LocaleProvider>
+      <ChannelSidebar channels={[generalChannel]} loading={false} error={false} />
+    </LocaleProvider>,
+  );
+  const pinned = await screen.findByRole("region", { name: "ピン留め" });
+  const thread = { name: /Pinned conversation/ };
+  await within(pinned).findByRole("link", thread);
+  expect(await screen.findAllByRole("link", thread)).toHaveLength(2);
+  expect(fixture.get.mock.calls.filter(([path]) => path.startsWith("/api/threads"))).toHaveLength(
+    1,
+  );
+});
+
 it.each([true, false])("keeps focus when a read channel is left (%s)", async (inside) => {
   fixture.memberships = [
     { user_id: "me", channel_id: "general" },

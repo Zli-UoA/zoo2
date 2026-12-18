@@ -598,6 +598,37 @@ it.each([390, 1440])(
   },
 );
 
+it("fetches the thread only once when opening a post from the timeline", async () => {
+  await mount();
+  const get = fixture.get.getMockImplementation()!;
+  let release!: (posts: HomePost[]) => void;
+  let threadRequests = 0;
+  fixture.get.mockImplementation((path: string) => {
+    if (path.endsWith("/p-0/thread")) {
+      threadRequests++;
+      return new Promise<HomePost[]>((resolve) => {
+        release = resolve;
+      });
+    }
+    return get(path);
+  });
+  fireEvent.click(root.querySelector('[data-home-post="p-0"] article')!);
+  await waitFor(() => expect(router.state.location.pathname).toBe("/home/posts/p-0"));
+  await screen.findByRole("button", { name: "戻る" });
+  expect(screen.getByText(/^投稿 0/)).toBeVisible();
+  await waitFor(() => expect(threadRequests).toBe(1));
+  await act(async () =>
+    release([
+      { ...rows[0], content: "更新済みの投稿" },
+      { ...rows[1], content: "取得した返信", parent_id: "p-0", tree_depth: 1 },
+    ]),
+  );
+  await screen.findByText("更新済みの投稿");
+  await screen.findByText("取得した返信");
+  expect(screen.queryByText(/^投稿 0/)).toBeNull();
+  expect(threadRequests).toBe(1);
+});
+
 it.each([500, 403, 404])("handles a %s response after displaying a known post", async (status) => {
   await mount();
   const get = fixture.get.getMockImplementation()!;
