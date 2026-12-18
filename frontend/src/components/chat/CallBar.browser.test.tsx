@@ -474,6 +474,14 @@ describe("CallBar の映像", () => {
     expect(screen.queryByRole("figure", { name: "Bob" })).toBeNull();
   });
 
+  it("カメラをオフにして画面だけを共有しても、共有中の表示と停止ボタンが出る", () => {
+    mockCallState.localScreen = canvasTrack();
+    mockCallState.participants = [{ ...self, is_screen_sharing: true }, bob];
+    renderCallBar();
+    expect(screen.getByText("画面を共有しています")).toBeVisible();
+    expect(screen.getByRole("button", { name: "画面の共有を止める" })).toBeVisible();
+  });
+
   it("送信の段階を下げたら、自分のタイルに理由を出す", () => {
     mockCallState.localCamera = canvasTrack();
     mockCallState.sendQuality = { camera: "paused", screen: null };
