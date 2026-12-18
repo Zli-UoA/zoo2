@@ -39,40 +39,27 @@ fn domain_dependencies_and_write_ownership() {
     assert!(status.success(), "domain ownership check failed");
 }
 mod core_import {
-    pub use citadel_core::import::*;
+    pub use citadel_core::import::{
+        Revision, add_name, advance_version, apply_message, archive_channels, batch,
+        create_channel, edit_message, fill_edited, fill_forwards, finish_zip, forwards,
+        join_archived, join_creator, join_member, lookup_message, lookup_page, mark_channel,
+        merge_reactions, move_batch, move_messages, move_owner, move_posts, move_reactions,
+        move_reads, move_replies, pin_encryption, pin_mentions, pin_message, pin_moves, pin_owners,
+        pin_sync, pin_user, pin_users, pin_zip, placeholder, profile, react, read_sync, read_zip,
+        recheck_candidates, remove_history, remove_message, remove_name, restore_replies,
+        restricted, rewrite_mentions, saved_message, set_owner, transfer_members, unreact,
+    };
     pub fn queued_files() -> &'static str {
-        if restricted() {
-            "SELECT * FROM slack_private.queued_files($1,$2,$3)"
-        } else {
-            citadel_media::import_body("queued_files")
-        }
+        citadel_media::queued_files(restricted())
     }
     pub fn pin_upload() -> &'static str {
-        if restricted() {
-            "SELECT * FROM slack_private.pin_upload($1,$2,$3,$4,$5,$6)"
-        } else {
-            static BODY: std::sync::OnceLock<String> = std::sync::OnceLock::new();
-            BODY.get_or_init(|| {
-                citadel_media::import_body("pin_upload").replace("false /* embedded */", "true")
-            })
-        }
+        citadel_media::pin_upload(restricted())
     }
     pub fn attach() -> &'static str {
-        if restricted() {
-            "SELECT * FROM slack_private.attach($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12)"
-        } else {
-            static BODY: std::sync::OnceLock<String> = std::sync::OnceLock::new();
-            BODY.get_or_init(|| {
-                citadel_media::import_body("attach").replace("false /* embedded */", "true")
-            })
-        }
+        citadel_media::attach(restricted())
     }
     pub fn move_files() -> &'static str {
-        if restricted() {
-            "SELECT * FROM slack_private.move_files($1,$2)"
-        } else {
-            citadel_media::import_body("move_files")
-        }
+        citadel_media::move_files(restricted())
     }
 }
 
