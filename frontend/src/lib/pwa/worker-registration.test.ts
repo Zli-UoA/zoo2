@@ -34,7 +34,11 @@ function setup(controlled: boolean, updating: boolean) {
       })
     : null;
   const registration = {
-    active: active as EventTarget & { state: string; scriptURL: string; postMessage: () => void },
+    active: active as EventTarget & {
+      state: string;
+      scriptURL: string;
+      postMessage: (...args: unknown[]) => void;
+    },
     installing,
     waiting: null,
     update: vi.fn(async () => {}),
@@ -74,7 +78,7 @@ it.each([false, true])(
     await vi.advanceTimersByTimeAsync(0);
     expect(settled).toBe(false);
     installing!.state = "activated";
-    registration.active = installing;
+    registration.active = installing!;
     container.controller = installing;
     container.dispatchEvent(new Event("controllerchange"));
     await preparing;
