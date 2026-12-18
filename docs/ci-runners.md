@@ -39,8 +39,12 @@ forkの `pull_request` は、選択処理と各ジョブの両方でGitHub-hoste
 
 ### 有効化と切り戻し
 
-1. [infra の軽量枠](https://github.com/Zli-UoA/zoo2-infra/pull/261) は未登録です。登録名は `zli-light-zoo2`、`runs-on` で使うラベルは `zli-k8s-light` です。public の PR はラベルを直指定できるので、先に GitHub の専用 runner group `zoo2-automerge` でリポジトリと `Zli-UoA/zoo2/.github/workflows/automerge-gate.yaml@refs/heads/main` の両方を制限します。main の保護、別 workflow・別 ref・fork の拒否を確認できなければ登録も有効化もしません。
-2. 既存 ARC の GitHub App と `arc-github-app` の参照を共用します。ARC が listener 用の Secret に App 設定を自動で格納します。runner Pod に App の鍵や管理権限は渡しません。infra 側の手順で登録し、グループとラベルの一意性を確認してから変数を設定します。対象通知の両ジョブで Pod 起動、checkout、Node テスト、必須ステータスの更新を確認します。待機 0 台、最大 2 台です。待ち時間と実行時間を分けて比較します。
+[infra #261](https://github.com/Zli-UoA/zoo2-infra/pull/261) を取り込んだ main（`9a27214a`）では、軽量枠の定義が共通の Secret 参照を専用の `arc-light-github-app` に上書きしています。Flux の適用対象外で、軽量枠は未登録です。
+
+**有効化には [infra #264](https://github.com/Zli-UoA/zoo2-infra/pull/264) の先行マージと Flux での反映が必要です。** この Draft PR で上書きを外し、既存 ARC の GitHub App と base の `arc-github-app` を共用する予定です。App への権限追加や鍵の手動複製は行いません。登録名は `zli-light-zoo2`、実行ラベルは `zli-k8s-light` です。
+
+1. public の PR はラベルを直指定できるので、先に GitHub の専用 runner group `zoo2-automerge` でリポジトリと `Zli-UoA/zoo2/.github/workflows/automerge-gate.yaml@refs/heads/main` の両方を制限します。main の保護、別 workflow・別 ref・fork の拒否を確認できなければ登録も有効化もしません。
+2. 登録前に既存 App の権限と空き容量を確認します。登録時に ARC が listener 用の Secret に鍵を含む App 設定を自動で格納します。runner Pod に App の鍵や管理権限は渡しません。登録後にグループとラベルの一意性を確認してから変数を設定します。対象通知の両ジョブで Pod 起動、checkout、Node テスト、必須ステータスの更新を確認します。待機 0 台、最大 2 台です。待ち時間と実行時間を分けて比較します。
 3. キュー待ちにはジョブのタイムアウトが効かず、自動で hosted へ移りません。障害時は変数を空にし、実行中の書き込みは完了を待ちます。待機中の run はキャンセルし、全ジョブを再実行します。専用枠の撤去はその後に行います。
 
 ### 他の軽量ジョブ
