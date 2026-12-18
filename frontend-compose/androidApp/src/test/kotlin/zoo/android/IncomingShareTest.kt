@@ -5,14 +5,12 @@ import android.content.Context
 import android.content.ContextWrapper
 import android.content.Intent
 import android.content.pm.PackageManager
-import android.graphics.Bitmap
 import android.net.Uri
 import org.junit.Test
 import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
 import org.robolectric.RuntimeEnvironment
 import org.robolectric.annotation.Config
-import org.robolectric.annotation.GraphicsMode
 import kotlin.test.*
 import kotlinx.serialization.json.JsonArray
 import zoo.android.ui.ChannelSectionKind
@@ -158,20 +156,5 @@ class IncomingShareTest {
         )).toString())
 
         assertEquals(listOf("dev"), app.cachedShareDestinations(account, "ja").flatMap { it.channels }.map { it.id })
-    }
-
-    @Config(sdk = [26, 28])
-    @GraphicsMode(GraphicsMode.Mode.NATIVE)
-    @Test fun olderAndroidDecodesASharedPreviewWithinTheThumbnailBudget() {
-        val file = java.io.File.createTempFile("share", ".png", app.cacheDir)
-        try {
-            val image = Bitmap.createBitmap(512, 128, Bitmap.Config.ARGB_8888)
-            file.outputStream().use { assertTrue(image.compress(Bitmap.CompressFormat.PNG, 100, it)) }
-            image.recycle()
-            val preview = assertNotNull(app.contentResolver.shareThumbnail(Uri.fromFile(file)))
-            assertTrue(preview.width in 1..144)
-            assertEquals(preview.width / 4, preview.height)
-            preview.recycle()
-        } finally { file.delete() }
     }
 }

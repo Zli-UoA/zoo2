@@ -9,7 +9,7 @@
 
 # テストの作成と整理
 
-- テストを新規作成・修正・レビュー・整理するときは、機能実装やバグ修正に伴う場合も含め、[test-discipline](.agents/skills/test-discipline/SKILL.md) に従う。
+- 機能実装やバグ修正でテストの要否を判断するときや、テストを新規作成・修正・レビュー・整理するときは、[test-discipline](.agents/skills/test-discipline/SKILL.md) に従う。
 
 # PR の画面撮影
 

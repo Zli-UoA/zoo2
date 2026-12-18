@@ -169,7 +169,9 @@ test('Android-only inputs, test files and DB measurement tooling do not build ap
     'frontend/scripts/media-preview-bundle.test.mjs', 'infra/db/compare-phone-work.py', 'infra/db/erd.sh',
     'frontend/e2e/oidc.spec.ts', 'frontend/src/components/Button.browser.test.tsx', 'backend/tests/apns_test.rs'];
   assert.deepEqual(changedComponents(paths), []);
-  assert.equal(wantsPreview(paths.map(filename => ({ filename }))), false);
+  const files = [...paths, 'frontend/.storybook/coverage.json', 'frontend/src/ui/Button.stories.tsx'].map(filename => ({ filename }));
+  assert.equal(wantsPreview(files), false);
+  assert.deepEqual(pullRequestComponents(files), []);
   assert.deepEqual(changedComponents([...paths, 'frontend/src/lib/sip/controller.ts', 'infra/db/schema.sql']), ['frontend', 'migrate']);
 });
 

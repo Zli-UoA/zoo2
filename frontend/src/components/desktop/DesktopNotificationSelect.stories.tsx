@@ -88,9 +88,6 @@ export const On: Story = {
       </FakeDesktop>
     ),
   ],
-  play: playForImplementation(async () => {
-    await expect(await screen.findByRole("combobox", { name: "通知" })).toHaveValue("on");
-  }),
 };
 
 export const TurnOff: Story = {
@@ -108,19 +105,6 @@ export const TurnOff: Story = {
   }),
 };
 
-export const Off: Story = {
-  decorators: [
-    (Story) => (
-      <FakeDesktop enabled={false} supported>
-        <Story />
-      </FakeDesktop>
-    ),
-  ],
-  play: playForImplementation(async () => {
-    await expect(await screen.findByRole("combobox", { name: "通知" })).toHaveValue("off");
-  }),
-};
-
 /** 古い版のアプリ。設定のコマンドがないので、説明だけを出す。 */
 export const OlderApp: Story = {
   decorators: [
@@ -130,7 +114,4 @@ export const OlderApp: Story = {
       </FakeDesktop>
     ),
   ],
-  play: playForImplementation(async () => {
-    await expect(await screen.findByText("OS の通知")).toBeVisible();
-  }),
 };

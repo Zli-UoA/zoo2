@@ -1,5 +1,9 @@
 mod calls;
 mod preview;
+
+#[cfg(test)]
+#[path = "../domains/core/tests/fixtures/apns.rs"]
+mod core_fixture;
 pub(crate) use calls::dispatch_call_invites;
 
 use crate::{
@@ -133,12 +137,7 @@ pub(crate) async fn lock_registration(
     tx: &mut toasty::Transaction<'_>,
     id: &str,
 ) -> Result<(), AppError> {
-    // 登録行を作る前に届いた解除も同じ端末の登録と直列化する。
-    toasty::sql::query("SELECT 1::text FROM pg_advisory_xact_lock(hashtextextended($1, 0))")
-        .bind(id)
-        .exec(tx)
-        .await?;
-    Ok(())
+    Ok(citadel_notify::lock_registration(tx, id).await?)
 }
 
 pub use citadel_notify::{digest, is_hex};
@@ -366,24 +365,8 @@ async fn authorized_payload(
     Ok(Some(envelope))
 }
 
-// TRUNCATE と同じ順序で履歴表、容量行をロックし、相互に解放を待つのを防ぐ。
 pub(crate) async fn prune_revocations(tx: &mut toasty::Transaction<'_>) -> Result<(), AppError> {
-    toasty::sql::statement("LOCK TABLE apns_revocations IN ROW EXCLUSIVE MODE")
-        .exec(tx)
-        .await?;
-    toasty::sql::query("SELECT id::text FROM apns_revocation_capacity WHERE id FOR UPDATE")
-        .exec(tx)
-        .await?;
-    toasty::sql::statement(
-        "WITH expired AS (
-             SELECT id FROM apns_revocations
-             WHERE revoked_at < (statement_timestamp() AT TIME ZONE 'UTC') - interval '11 minutes'
-             ORDER BY revoked_at LIMIT 128 FOR UPDATE SKIP LOCKED
-         ) DELETE FROM apns_revocations r USING expired WHERE r.id=expired.id",
-    )
-    .exec(tx)
-    .await?;
-    Ok(())
+    Ok(citadel_notify::prune_revocations(tx).await?)
 }
 
 async fn delete_invalid(
@@ -391,35 +374,13 @@ async fn delete_invalid(
     subscription: &ApnsSubscription,
     invalid_at: jiff::civil::DateTime,
 ) -> anyhow::Result<()> {
-    let mut tx = db.transaction().await?;
-    lock_registration(&mut tx, &subscription.id).await?;
-    prune_revocations(&mut tx).await?;
-    // 失効後に届く登録を拒否し、実際に削除した世代は後のログアウトでも本人と認識する。
-    let capability = digest(&format!(
-        "{}:{}",
-        subscription.id, subscription.revocation_hash
-    ));
-    toasty::sql::statement(
-        "WITH removed AS (
-            DELETE FROM apns_subscriptions WHERE id=$1 AND revocation_hash=$2
-              AND created_at <= $3::text::timestamp RETURNING id
-         ), markers AS (
-            SELECT $1::text AS id UNION ALL SELECT $4::text FROM removed
-         )
-         INSERT INTO apns_revocations(id,revoked_at,invalidated_at)
-         SELECT id, statement_timestamp() AT TIME ZONE 'UTC', $3::text::timestamp FROM markers
-         ON CONFLICT (id) DO UPDATE SET revoked_at=EXCLUDED.revoked_at,
-             invalidated_at=GREATEST(apns_revocations.invalidated_at, EXCLUDED.invalidated_at)
-         WHERE apns_revocations.invalidated_at IS NOT NULL
-            OR apns_revocations.revoked_at < (statement_timestamp() AT TIME ZONE 'UTC') - interval '11 minutes'",
+    citadel_notify::invalidate_apns_registration(
+        db,
+        &subscription.id,
+        &subscription.revocation_hash,
+        invalid_at,
     )
-    .bind(subscription.id.as_str())
-    .bind(subscription.revocation_hash.as_str())
-    .bind(invalid_at.to_string())
-    .bind(capability)
-    .exec(&mut tx)
     .await?;
-    tx.commit().await?;
     Ok(())
 }
 
@@ -686,24 +647,17 @@ mod tests {
         let user = uuid::Uuid::new_v4().to_string();
         let other = uuid::Uuid::new_v4().to_string();
         for id in [&user, &other] {
-            toasty::sql::statement(
-                "INSERT INTO users(id,user_name,display_name) VALUES($1,$1,'通知テスト')",
-            )
-            .bind(id.as_str())
-            .exec(&mut tx)
-            .await?;
+            core_fixture::insert_user(&mut tx, id.as_str(), "通知テスト").await?;
         }
         let channel = uuid::Uuid::new_v4().to_string();
         let message = uuid::Uuid::new_v4().to_string();
-        toasty::sql::statement("INSERT INTO channels(id,channel_name,created_user_id,is_private,is_dm) VALUES($1,$1,$2,true,true)")
-            .bind(channel.as_str()).bind(user.as_str()).exec(&mut tx).await?;
-        toasty::sql::statement(
-            "INSERT INTO messages(id,channel_id,user_id,content) VALUES($1,$2,$3,'通知テスト')",
+        core_fixture::insert_alert_channel(&mut tx, channel.as_str(), user.as_str()).await?;
+        core_fixture::insert_alert_message(
+            &mut tx,
+            message.as_str(),
+            channel.as_str(),
+            user.as_str(),
         )
-        .bind(message.as_str())
-        .bind(channel.as_str())
-        .bind(user.as_str())
-        .exec(&mut tx)
         .await?;
         let sub = ApnsSubscription::create()
             .id(digest(&user))
@@ -725,13 +679,7 @@ mod tests {
             created_at: crate::models::now_utc_millis(),
         };
         assert!(!can_deliver(&mut tx, &sub, Some(&notification)).await?);
-        toasty::sql::statement(
-            "INSERT INTO channel_user(user_id,channel_id,joined_at) VALUES($1,$2,now())",
-        )
-        .bind(user.as_str())
-        .bind(channel.as_str())
-        .exec(&mut tx)
-        .await?;
+        core_fixture::join_channel(&mut tx, user.as_str(), channel.as_str()).await?;
         assert!(can_deliver(&mut tx, &sub, Some(&notification)).await?);
         toasty::sql::statement("INSERT INTO user_channel_notification_settings(user_id,channel_id,notification_level) VALUES($1,$2,'mute') ON CONFLICT(user_id,channel_id) DO UPDATE SET notification_level='mute'")
             .bind(user.as_str()).bind(channel.as_str()).exec(&mut tx).await?;
@@ -772,10 +720,7 @@ mod tests {
         toasty::sql::statement("SAVEPOINT before_edit")
             .exec(&mut tx)
             .await?;
-        toasty::sql::statement("UPDATE messages SET content='編集後' WHERE id=$1")
-            .bind(message.as_str())
-            .exec(&mut tx)
-            .await?;
+        core_fixture::edit_alert_message(&mut tx, message.as_str()).await?;
         let edited = authorized_payload(&mut tx, &other_device, PushEvent::Channel(&notification))
             .await?
             .unwrap();
@@ -783,10 +728,7 @@ mod tests {
             preview(edited, &notification, &other_device)["body"],
             "編集後"
         );
-        toasty::sql::statement("UPDATE channels SET encrypted=true WHERE id=$1")
-            .bind(channel.as_str())
-            .exec(&mut tx)
-            .await?;
+        core_fixture::encrypt_channel(&mut tx, channel.as_str()).await?;
         let redacted =
             authorized_payload(&mut tx, &other_device, PushEvent::Channel(&notification))
                 .await?
@@ -831,22 +773,13 @@ mod tests {
         toasty::sql::statement("ROLLBACK TO SAVEPOINT original_device")
             .exec(&mut tx)
             .await?;
-        toasty::sql::statement(
-            "INSERT INTO user_event_settings(user_id,dnd_until) VALUES($1,now()+interval '1 hour')
-             ON CONFLICT(user_id) DO UPDATE SET dnd_until=EXCLUDED.dnd_until",
-        )
-        .bind(user.as_str())
-        .exec(&mut tx)
-        .await?;
+        core_fixture::enable_dnd(&mut tx, user.as_str()).await?;
         assert!(!can_deliver(&mut tx, &sub, Some(&notification)).await?);
         assert!(can_deliver(&mut tx, &sub, None).await?);
         toasty::sql::statement("ROLLBACK TO SAVEPOINT original_device")
             .exec(&mut tx)
             .await?;
-        toasty::sql::statement("UPDATE users SET is_deactivated=true WHERE id=$1")
-            .bind(user.as_str())
-            .exec(&mut tx)
-            .await?;
+        core_fixture::deactivate_user(&mut tx, user.as_str()).await?;
         assert!(!can_deliver(&mut tx, &sub, Some(&notification)).await?);
         toasty::sql::statement("ROLLBACK TO SAVEPOINT original_device")
             .exec(&mut tx)
@@ -863,10 +796,7 @@ mod tests {
             .exec(&mut tx)
             .await?;
         assert!(can_deliver(&mut tx, &sub, Some(&notification)).await?);
-        toasty::sql::statement("UPDATE messages SET deleted_at=now() WHERE id=$1")
-            .bind(message.as_str())
-            .exec(&mut tx)
-            .await?;
+        core_fixture::delete_message(&mut tx, message.as_str()).await?;
         assert!(!can_deliver(&mut tx, &sub, Some(&notification)).await?);
         let missed = Notification {
             notification_type: "missed_call".into(),
@@ -874,10 +804,7 @@ mod tests {
             ..notification
         };
         assert!(can_deliver(&mut tx, &sub, Some(&missed)).await?);
-        toasty::sql::statement("UPDATE channels SET deleted_at=now() WHERE id=$1")
-            .bind(channel.as_str())
-            .exec(&mut tx)
-            .await?;
+        core_fixture::delete_channel(&mut tx, channel.as_str()).await?;
         assert!(!can_deliver(&mut tx, &sub, Some(&missed)).await?);
         tx.rollback().await?;
         Ok(())
@@ -889,12 +816,7 @@ mod tests {
         let mut db = crate::db::init_db(&crate::config::Config::from_env().database_url).await?;
         let user = uuid::Uuid::new_v4().to_string();
         let id = digest(&user);
-        toasty::sql::statement(
-            "INSERT INTO users(id,user_name,display_name) VALUES($1,$1,'再登録テスト')",
-        )
-        .bind(user.as_str())
-        .exec(&mut db)
-        .await?;
+        core_fixture::insert_user(&mut db, user.as_str(), "再登録テスト").await?;
         let invalid_at = crate::models::now_utc_millis();
         let sub = ApnsSubscription::create()
             .id(id.as_str())

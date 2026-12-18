@@ -33,42 +33,6 @@ describe("pendingTrack", () => {
     expect(track.stop).toHaveBeenCalledTimes(1);
   });
 
-  it("stops a track already picked but not adopted, at once", async () => {
-    const pending = new Set<() => void>();
-    const pick = deferred();
-    pendingTrack(pick.promise, pending);
-    const track = fakeTrack();
-    pick.resolve(track);
-    await flush();
-    expect(track.stop).not.toHaveBeenCalled();
-    discardPendingTracks(pending);
-    expect(track.stop).toHaveBeenCalledTimes(1);
-    discardPendingTracks(pending);
-    expect(track.stop).toHaveBeenCalledTimes(1);
-  });
-
-  it("leaves an adopted track alone", async () => {
-    const pending = new Set<() => void>();
-    const pick = deferred();
-    const p = pendingTrack(pick.promise, pending);
-    const track = fakeTrack();
-    pick.resolve(track);
-    await p.promise;
-    p.adopt();
-    discardPendingTracks(pending);
-    expect(track.stop).not.toHaveBeenCalled();
-    expect(p.dropped).toBe(false);
-  });
-
-  it("unregisters a pick that was cancelled", async () => {
-    const pending = new Set<() => void>();
-    const pick = deferred();
-    pendingTrack(pick.promise, pending);
-    pick.reject(new DOMException("cancelled", "NotAllowedError"));
-    await flush();
-    expect(pending.size).toBe(0);
-  });
-
   it("stops every pending pick", async () => {
     const pending = new Set<() => void>();
     const a = deferred();

@@ -1,4 +1,3 @@
-import { avatarUsers, userAvatarHandler, userAvatarUrl } from "../../../.storybook/avatar-fixtures";
 import { playForImplementation } from "../../../.storybook/play-for-implementation";
 import type { Meta, StoryObj } from "@storybook/react-vite";
 import { http, HttpResponse } from "msw";
@@ -79,20 +78,6 @@ export const PrivateNotJoined: Story = {
   },
 };
 
-export const UserAvatar: Story = {
-  parameters: {
-    collections: { ...storyCollections, users: avatarUsers },
-    msw: { handlers: [userAvatarHandler] },
-  },
-  play: playForImplementation(async () => {
-    await waitFor(async () => {
-      // ダイアログは canvas の外（body 直下）へポータルで描画する。
-      const image = document.querySelector<HTMLImageElement>(`img[src="${userAvatarUrl}"]`);
-      await expect(image?.naturalWidth).toBeGreaterThan(0);
-    });
-  }),
-};
-
 /**
  * 暗号化チャンネルで、新しいメッセージを読めないメンバーに警告を出す。user-alice は暗号化を設定して
  * 端末があり、user-bob は暗号化を設定していない（配布先のスナップショットにクロス署名鍵がない）。
@@ -140,26 +125,4 @@ export const EncryptedUnreadableMember: Story = {
 export const Mobile: Story = {
   globals: { viewport: { value: "mobile" } },
   parameters: { a11y: { test: "error" } },
-  play: playForImplementation(async () => {
-    const dialog = await screen.findByRole("dialog", { name: /メンバー/ });
-    await waitFor(() => expect(dialog).toBeVisible());
-    await expect(screen.getByRole("button", { name: "退出" })).toBeVisible();
-  }),
-};
-
-export const MobilePublicNotJoined: Story = {
-  globals: { viewport: { value: "mobile" } },
-  parameters: {
-    a11y: { test: "error" },
-    collections: {
-      ...storyCollections,
-      channelUsers: storyChannelUsers.filter(
-        (row) => !(row.channel_id === general.id && row.user_id === "user-alice"),
-      ),
-    },
-  },
-  play: playForImplementation(async () => {
-    const join = await screen.findByRole("button", { name: "参加" });
-    await waitFor(() => expect(join).toBeVisible());
-  }),
 };

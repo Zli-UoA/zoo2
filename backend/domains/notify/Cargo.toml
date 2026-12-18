@@ -5,6 +5,8 @@ edition = "2024"
 publish = false
 
 [dependencies]
+jiff = "0.2"
+toasty = { version = "0.11", default-features = false }
 sha2 = "0.11"
 
 [package.metadata.citadel]

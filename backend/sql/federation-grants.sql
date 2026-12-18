@@ -14,6 +14,7 @@ GRANT SELECT, INSERT ON public.apub_keys TO zoo_federation_worker;
 GRANT SELECT, INSERT (id, user_id, actor_id, payload),
     UPDATE (lease_until, attempts, delivered_at, failed, last_status, next_attempt_at)
     ON public.apub_deliveries TO zoo_federation_worker;
+GRANT SELECT (delivery_id, ready_at, sequence) ON public.apub_delivery_heads TO zoo_federation_worker;
 GRANT SELECT, INSERT (id, inbox, followers_url, user_name, display_name, key_id, public_key, emojis, avatar, summary),
     UPDATE (inbox, followers_url, user_name, display_name, key_id, public_key, emojis, avatar, summary, fetched_at)
     ON public.apub_actors TO zoo_federation_worker;

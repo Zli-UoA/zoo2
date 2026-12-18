@@ -629,6 +629,7 @@ version = "0.1.0"
 dependencies = [
  "aes-gcm 0.10.3",
  "anyhow",
+ "async-trait",
  "aws-credential-types",
  "aws-sdk-s3",
  "axum",
@@ -671,6 +672,7 @@ dependencies = [
  "sha2 0.11.0",
  "thiserror 2.0.21",
  "toasty",
+ "toasty-core",
  "toasty-driver-postgresql",
  "tokio",
  "tokio-postgres",
@@ -1071,6 +1073,9 @@ dependencies = [
 [[package]]
 name = "citadel-core"
 version = "0.1.0"
+dependencies = [
+ "toasty",
+]
 
 [[package]]
 name = "citadel-federation"
@@ -1078,6 +1083,8 @@ version = "0.1.0"
 dependencies = [
  "base64 0.22.1",
  "openssl",
+ "serde_json",
+ "toasty",
 ]
 
 [[package]]
@@ -1091,7 +1098,9 @@ dependencies = [
 name = "citadel-notify"
 version = "0.1.0"
 dependencies = [
+ "jiff",
  "sha2 0.11.0",
+ "toasty",
 ]
 
 [[package]]
