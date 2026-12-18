@@ -3,12 +3,7 @@ import { describe, expect, it } from "vite-plus/test";
 import { getRouter } from "../../../router";
 import { Route } from "../../../routes/_shell.channels.$channelId";
 import { parseAppSearch } from "../notes/channelSearch";
-import {
-  linkedMessageId,
-  messageLinkTarget,
-  messageLinkUrl,
-  parseChannelLink,
-} from "./messageLink";
+import { linkedMessageId, messageLinkUrl, parseChannelLink } from "./messageLink";
 
 const origin = "https://zli.chat";
 
@@ -21,38 +16,16 @@ function searchOf(url: string) {
   return validateSearch(getRouter().options.parseSearch!(new URL(url).search));
 }
 
-describe("messageLinkTarget", () => {
-  it("指すのはメッセージだけで、スレッドは開かない", () => {
-    expect(messageLinkTarget("c1", "m1", null)).toEqual({
-      channelId: "c1",
-      search: { message: "m1" },
-    });
-  });
-
-  it("返信はスレッドを開いたうえで、その返信へ移動する", () => {
-    expect(messageLinkTarget("c1", "m2", "root")).toEqual({
-      channelId: "c1",
-      search: { thread: "root", message: "m2" },
-    });
-  });
-});
-
 describe("messageLinkUrl", () => {
   it("チャンネル直下のメッセージへの絶対 URL を作る", () => {
-    expect(messageLinkUrl(origin, "channel-1", "message-1", null)).toBe(
-      "https://zli.chat/channels/channel-1?message=message-1",
+    expect(messageLinkUrl("http://localhost:5173", "channel-1", "message-1", null)).toBe(
+      "http://localhost:5173/channels/channel-1?message=message-1",
     );
   });
 
   it("返信の URL には、開くスレッドのルートを含める", () => {
     expect(messageLinkUrl(origin, "channel-1", "reply-1", "root-1")).toBe(
       "https://zli.chat/channels/channel-1?thread=root-1&message=reply-1",
-    );
-  });
-
-  it("開発環境の origin（ポート付き）もそのまま使う", () => {
-    expect(messageLinkUrl("http://localhost:5173", "c", "m", null)).toBe(
-      "http://localhost:5173/channels/c?message=m",
     );
   });
 

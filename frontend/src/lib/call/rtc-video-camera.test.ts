@@ -1,6 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vite-plus/test";
 
-import { acquireCamera, CAMERA_CONSTRAINTS } from "./rtc-video";
+import { acquireCamera } from "./rtc-video";
 
 const track = { kind: "video", contentHint: "" } as unknown as MediaStreamTrack;
 const stream = { getVideoTracks: () => [track] } as unknown as MediaStream;
@@ -18,37 +18,41 @@ afterEach(() => {
   vi.unstubAllGlobals();
 });
 
-const videoOf = (call: number) =>
-  (getUserMedia.mock.calls[call]?.[0] as MediaStreamConstraints).video as MediaTrackConstraints;
-
 describe("acquireCamera の制約", () => {
   it("受け付けられれば、最初の制約で開く", async () => {
     const result = await acquireCamera();
     expect(result).toEqual({ track, fellBack: false });
     expect(getUserMedia).toHaveBeenCalledTimes(1);
-    expect(videoOf(0)).toEqual(CAMERA_CONSTRAINTS[0]);
+    expect(getUserMedia).toHaveBeenCalledWith({
+      audio: false,
+      video: { width: expect.anything(), height: expect.anything(), frameRate: expect.anything() },
+    });
   });
 
-  it("WebKit が制約を拒んだら、緩めた制約で開き直す", async () => {
-    getUserMedia.mockRejectedValueOnce(overconstrained());
-    const result = await acquireCamera();
-    expect(result.fellBack).toBe(false);
+  it("WebKit がフレームレートを拒んでも、選んだカメラと解像度を維持する", async () => {
+    getUserMedia.mockImplementation(async ({ video }) => {
+      if (typeof video !== "object" || video.frameRate) throw overconstrained();
+      expect(video).toEqual({
+        width: expect.anything(),
+        height: expect.anything(),
+        deviceId: { exact: "cam-1" },
+      });
+      return stream;
+    });
+    await expect(acquireCamera("cam-1", { exact: true })).resolves.toEqual({
+      track,
+      fellBack: false,
+    });
     expect(getUserMedia).toHaveBeenCalledTimes(2);
-    expect(videoOf(1)).toEqual(CAMERA_CONSTRAINTS[1]);
-    expect(videoOf(1).frameRate).toBeUndefined();
   });
 
-  it("緩めても拒まれたら、制約なしで開く", async () => {
-    getUserMedia.mockRejectedValueOnce(overconstrained()).mockRejectedValueOnce(overconstrained());
-    await acquireCamera();
+  it("解像度も拒まれたら、制約なしで開く", async () => {
+    getUserMedia.mockImplementation(async ({ video }) => {
+      if (typeof video !== "object" || Object.keys(video).length) throw overconstrained();
+      return stream;
+    });
+    await expect(acquireCamera()).resolves.toEqual({ track, fellBack: false });
     expect(getUserMedia).toHaveBeenCalledTimes(3);
-    expect(videoOf(2)).toEqual({});
-  });
-
-  it("選んだカメラは、緩めた制約でも指定し続ける", async () => {
-    getUserMedia.mockRejectedValueOnce(overconstrained());
-    await acquireCamera("cam-1", { exact: true });
-    expect(videoOf(1).deviceId).toEqual({ exact: "cam-1" });
   });
 
   it("許可の拒否は、緩めて試さずにそのまま投げる", async () => {
@@ -73,6 +77,6 @@ describe("acquireCamera の制約", () => {
     await expect(acquireCamera("cam-1", { exact: true })).rejects.toMatchObject({
       name: "OverconstrainedError",
     });
-    expect(getUserMedia).toHaveBeenCalledTimes(CAMERA_CONSTRAINTS.length);
+    expect(getUserMedia).toHaveBeenCalledTimes(3);
   });
 });

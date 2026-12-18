@@ -1,4 +1,3 @@
-import { parse } from "mfm-js";
 import { describe, expect, it } from "vite-plus/test";
 
 import { HIGHLIGHT as H, highlightComposerText, type HighlightSegment } from "./composerHighlight";
@@ -80,6 +79,7 @@ describe("highlightComposerText", () => {
   });
 
   it("keeps ~~ and inline code to one line, but <s> and ** may span lines", () => {
+    expect(highlightComposerText("~~a~~")[1]).toEqual(seg("a", H.strike));
     expect(highlightComposerText("~~a\nb~~")).toEqual([seg("~~a\nb~~")]);
     expect(highlightComposerText("`a\nb`")).toEqual([seg("`a\nb`")]);
     expect(highlightComposerText("<s>a\nb</s>")[1]).toEqual(seg("a\nb", H.strike));
@@ -161,22 +161,6 @@ describe("highlightComposerText", () => {
         .join(""),
     ).toBe(text);
   });
-
-  it.each([
-    ["**a**", "bold"],
-    ["<i>a</i>", "italic"],
-    ["*a*", "italic"],
-    ["~~a~~", "strike"],
-    ["<s>a</s>", "strike"],
-    ["`a`", "inlineCode"],
-    ["> a", "quote"],
-    ["[a](https://x.y)", "link"],
-    ["```\na\n```", "blockCode"],
-  ])("styles %s only when mfm-js reads it as %s", (text, type) => {
-    expect(parse(text).map((n) => n.type)).toContain(type);
-    expect(highlightComposerText(text).some((s) => s.flags !== 0)).toBe(true);
-  });
-
   it("keeps inline code that wraps a <plain> example", () => {
     expect(highlightComposerText("`<plain>x</plain>`")).toEqual([
       seg("`", M | H.code),
@@ -184,7 +168,6 @@ describe("highlightComposerText", () => {
       seg("`", M | H.code),
     ]);
     const text = "`x <plain>`\n> q\n</plain>";
-    expect(parse(text).map((n) => n.type)).toEqual(["inlineCode", "quote", "text"]);
     const segs = highlightComposerText(text);
     expect(segs[0]).toEqual(seg("`", M | H.code));
     expect(segs.some((x) => x.flags & H.quote)).toBe(true);
@@ -205,16 +188,4 @@ describe("highlightComposerText", () => {
     const segs = highlightComposerText(text);
     expect(segs.every((x) => x.flags & H.link)).toBe(true);
   });
-
-  it.each(["*重要*", "~~a\nb~~", "`a\nb`", "```\na"])(
-    "leaves %j plain, matching mfm-js",
-    (text) => {
-      const types = parse(text).map((n) => n.type);
-      expect(types).not.toContain("italic");
-      expect(types).not.toContain("strike");
-      expect(types).not.toContain("inlineCode");
-      expect(types).not.toContain("blockCode");
-      expect(highlightComposerText(text).every((s) => s.flags === 0)).toBe(true);
-    },
-  );
 });

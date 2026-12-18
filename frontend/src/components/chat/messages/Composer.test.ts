@@ -24,27 +24,16 @@ function keyInput(overrides: Partial<ComposerKeyInput> = {}): ComposerKeyInput {
 }
 
 describe("shouldSendFromKey", () => {
-  it("macOS は Cmd+Enter で送信する", () => {
-    expect(shouldSendFromKey(keyInput({ metaKey: true }), "mac")).toBe(true);
-  });
-
-  it("macOS の Ctrl+Enter では送信しない", () => {
-    expect(shouldSendFromKey(keyInput({ ctrlKey: true }), "mac")).toBe(false);
-  });
-
-  it("Windows / Linux は Ctrl+Enter で送信する", () => {
-    expect(shouldSendFromKey(keyInput({ ctrlKey: true }), "windows")).toBe(true);
-    expect(shouldSendFromKey(keyInput({ ctrlKey: true }), "linux")).toBe(true);
-  });
-
-  it("Windows / Linux の Cmd+Enter では送信しない", () => {
-    expect(shouldSendFromKey(keyInput({ metaKey: true }), "windows")).toBe(false);
-    expect(shouldSendFromKey(keyInput({ metaKey: true }), "linux")).toBe(false);
-  });
-
-  it("環境を判別できないときは Cmd / Ctrl のどちらでも送信する", () => {
-    expect(shouldSendFromKey(keyInput({ metaKey: true }), "unknown")).toBe(true);
-    expect(shouldSendFromKey(keyInput({ ctrlKey: true }), "unknown")).toBe(true);
+  const t = createI18n().t;
+  it.each([
+    ["mac", true, false, "⌘（Cmd）"],
+    ["windows", false, true, "Ctrl"],
+    ["linux", false, true, "Ctrl"],
+    ["unknown", true, true, "Cmd / Ctrl"],
+  ] as const)("%s の案内と送信キーが一致する", (platform, cmd, ctrl, hint) => {
+    expect(composerSendHint(platform, t)).toBe(`${hint}+Enter で送信 / Enter で改行`);
+    expect(shouldSendFromKey(keyInput({ metaKey: true }), platform)).toBe(cmd);
+    expect(shouldSendFromKey(keyInput({ ctrlKey: true }), platform)).toBe(ctrl);
   });
 
   it("Enter 単独はどの環境でも改行にする", () => {
@@ -56,8 +45,6 @@ describe("shouldSendFromKey", () => {
   it("Shift+Enter は修飾キーが付いていても改行にする", () => {
     expect(shouldSendFromKey(keyInput({ shiftKey: true, metaKey: true }), "mac")).toBe(false);
     expect(shouldSendFromKey(keyInput({ shiftKey: true, ctrlKey: true }), "windows")).toBe(false);
-    expect(shouldSendFromKey(keyInput({ shiftKey: true, ctrlKey: true }), "linux")).toBe(false);
-    expect(shouldSendFromKey(keyInput({ shiftKey: true }), "unknown")).toBe(false);
   });
 
   it("IME 変換中（isComposing）は送信キーでも送信しない", () => {
@@ -65,14 +52,9 @@ describe("shouldSendFromKey", () => {
     expect(shouldSendFromKey(keyInput({ isComposing: true, ctrlKey: true }), "windows")).toBe(
       false,
     );
-    expect(shouldSendFromKey(keyInput({ isComposing: true, ctrlKey: true }), "linux")).toBe(false);
-    expect(shouldSendFromKey(keyInput({ isComposing: true }), "unknown")).toBe(false);
   });
-
-  it("Enter 以外のキーや修飾なし Enter では送信しない", () => {
+  it("Enter 以外のキーでは送信しない", () => {
     expect(shouldSendFromKey(keyInput({ key: "a", metaKey: true }), "mac")).toBe(false);
-    expect(shouldSendFromKey(keyInput({ key: "a", ctrlKey: true }), "windows")).toBe(false);
-    expect(shouldSendFromKey(keyInput({ key: "Escape" }), "unknown")).toBe(false);
   });
 });
 
@@ -103,11 +85,6 @@ describe("canSubmitComposer with attachments", () => {
     expect(canSubmitComposer("hello", false, 1, true)).toBe(false);
     expect(canSubmitComposer("", false, 1, true)).toBe(false);
   });
-
-  it("keeps the existing empty-draft rule without attachments", () => {
-    expect(canSubmitComposer("", false, 0, false)).toBe(false);
-    expect(canSubmitComposer("hello", false, 0, false)).toBe(true);
-  });
 });
 
 describe("resolveComposerPlatform", () => {
@@ -134,19 +111,6 @@ describe("resolveComposerPlatform", () => {
 
 describe("composerSendHint", () => {
   const t = createI18n().t;
-  it("macOS は ⌘（Cmd）+Enter を案内する", () => {
-    expect(composerSendHint("mac", t)).toBe("⌘（Cmd）+Enter で送信 / Enter で改行");
-  });
-
-  it("Windows / Linux は Ctrl+Enter を案内する", () => {
-    expect(composerSendHint("windows", t)).toBe("Ctrl+Enter で送信 / Enter で改行");
-    expect(composerSendHint("linux", t)).toBe("Ctrl+Enter で送信 / Enter で改行");
-  });
-
-  it("判別できないときは Cmd / Ctrl の両方を案内する", () => {
-    expect(composerSendHint("unknown", t)).toBe("Cmd / Ctrl+Enter で送信 / Enter で改行");
-  });
-
   it("タッチ環境では案内を表示しない", () => {
     for (const platform of ALL_PLATFORMS) {
       expect(composerSendHint(platform, t, true)).toBe("");

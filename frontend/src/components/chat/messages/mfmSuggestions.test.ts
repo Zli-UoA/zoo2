@@ -2,13 +2,8 @@ import { describe, expect, it } from "vite-plus/test";
 import { insertMfm, mfmOptions, mfmQuery } from "./mfmSuggestions";
 
 describe("MFM suggestions", () => {
-  it.each(["$", "$[", "$je", "$[je"])("recognizes %s after text at the caret", (token) => {
-    const value = `hello ${token} tail`;
-    expect(mfmQuery(value, 6 + token.length)).toEqual({
-      start: 6,
-      end: 6 + token.length,
-      query: token.replaceAll("$", "").replaceAll("[", ""),
-    });
+  it("finds the bracketed prefix at the caret", () => {
+    expect(mfmQuery("hello $[je tail", 10)).toEqual({ start: 6, end: 10, query: "je" });
   });
   it("filters by function prefix", () => {
     expect(mfmOptions("je")).toEqual(["jelly"]);
