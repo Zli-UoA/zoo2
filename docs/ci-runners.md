@@ -25,9 +25,9 @@ forkの `pull_request` は、選択処理と各ジョブの両方でGitHub-hoste
 5. **heavyを選んだジョブが、実際にheavyで起動することを確認します。** 上のログは、使用状況のAPIを読めたことしか示しません。scale setが登録済みでも、Runner Podの起動が失敗すると（イメージのpull、ノードの空き、`arc-github-app` のSecretなど）、heavyを選んだ重いジョブは待ち続けます。重いジョブ（`ci-backend` の `check`、`ci-frontend` の `check`・`build`）のジョブの画面で、Runner名が `zli-k8s-zoo2-heavy-runner-…`、ラベルが `zli-k8s-heavy` になって、数分以内に実行が始まることを確認します。`kubectl -n arc-runners get pods -o wide` で、`zli-k8s-zoo2-heavy-runner-…` のPodが `Running` になっていることも確認できます。
 6. **数分たっても起動しない（ジョブが `queued` のまま）ときは、戻します。** 次の順に行います。(a) zoo2のActions variable `CI_LARGE_RUNNER` を空にします。(b) 待っているrunを**キャンセル**します（ジョブが `queued` の間は、runが完了していないので、そのままでは再実行できません）。(c) キャンセルが完了してから、「Re-run all jobs」で選び直します。「Re-run failed jobs」は前回の選択を使うので、heavyのままになります。原因の調査は、zoo2-infra側（`kubectl -n arc-runners describe pod`、listenerのログ）で行います。
 
-## automerge-gate の軽量枠（既定は無効）
+## automerge-gate の軽量枠
 
-`resolve` と `gate` は共通の式で直接実行先を選びます。selector のジョブや空き確認の API は追加しません。
+軽量枠は既定で無効です。`resolve` と `gate` は共通の式で直接実行先を選びます。selector のジョブや空き確認の API は追加しません。
 `CI_LIGHT_RUNNER` が未設定、空、または指定ラベル以外なら両方とも `ubuntu-latest` です。GitHub Actions の文字列比較では大文字と小文字を区別しません。変数の値をそのままラベルとして渡すことはありません。
 
 `CI_LIGHT_RUNNER=zli-k8s-light` の場合も、次の条件がすべてそろう通知だけが対象です。
@@ -40,7 +40,7 @@ forkの `pull_request` は、選択処理と各ジョブの両方でGitHub-hoste
 ### 有効化と切り戻し
 
 1. [infra の軽量枠](https://github.com/Zli-UoA/zoo2-infra/pull/261) は未登録です。登録名は `zli-light-zoo2`、`runs-on` で使うラベルは `zli-k8s-light` です。public の PR はラベルを直指定できるので、先に GitHub の専用 runner group `zoo2-automerge` でリポジトリと `Zli-UoA/zoo2/.github/workflows/automerge-gate.yaml@refs/heads/main` の両方を制限します。main の保護、別 workflow・別 ref・fork の拒否を確認できなければ登録も有効化もしません。
-2. infra 側の手順で登録し、グループとラベルの一意性を確認してから変数を設定します。対象通知の両ジョブで Pod 起動、checkout、Node テスト、必須ステータスの更新を確認します。待機 0 台、最大 2 台です。待ち時間と実行時間を分けて比較します。
+2. 既存 ARC の GitHub App と `arc-github-app` の参照を共用します。ARC が listener 用の Secret に App 設定を自動で格納します。runner Pod に App の鍵や管理権限は渡しません。infra 側の手順で登録し、グループとラベルの一意性を確認してから変数を設定します。対象通知の両ジョブで Pod 起動、checkout、Node テスト、必須ステータスの更新を確認します。待機 0 台、最大 2 台です。待ち時間と実行時間を分けて比較します。
 3. キュー待ちにはジョブのタイムアウトが効かず、自動で hosted へ移りません。障害時は変数を空にし、実行中の書き込みは完了を待ちます。待機中の run はキャンセルし、全ジョブを再実行します。専用枠の撤去はその後に行います。
 
 ### 他の軽量ジョブ
@@ -152,7 +152,7 @@ GitHub BotとSDKのNodeテストは、import・再export・静的なdynamic impo
 
 ## 待機しないマージゲート
 
-`automerge-gate` は一度だけAPIを読み、未完了なら`automerge-gate/all-passed`をpendingにして終了します。CIの開始・完了、外部チェックの更新、PR更新、承認・承認取消で再判定し、Runner内のポーリングとsleepをなくします。イベント処理はHostedで動き、上限は5分です。API失敗時も成功扱いにせずpendingのまま終了します。必要ならworkflow_dispatchの`pull_number`で再判定できます。
+`automerge-gate` は一度だけAPIを読み、未完了なら`automerge-gate/all-passed`をpendingにして終了します。CIの開始・完了、外部チェックの更新、PR更新、承認・承認取消で再判定し、Runner内のポーリングとsleepをなくします。イベント処理の既定は GitHub-hosted です。[軽量枠の条件](#automerge-gate-の軽量枠)を満たす `workflow_run` だけは、有効化すると `zli-k8s-light` で動きます。実行時間の上限は `resolve` が 3 分、`gate` が 5 分で、キュー待ちは含みません。API失敗時も成功扱いにせずpendingのまま終了します。必要ならworkflow_dispatchの`pull_number`で再判定できます。
 
 forkのレビューイベントは書き込み権限のない `PR review relay` を経由し、その完了を信頼済みの `workflow_run` で再評価します。手動実行もイベント実行も先にPR番号を解決し、PR単位の同じ排他グループでstatusを書き込みます。期待workflowの定義はPRのマージ結果からデータとして読み、既定ブランチの古い定義で削除済みworkflowを要求しません。ゲートコードは特権イベントでは信頼済みの既定ブランチに固定します。
 
