@@ -22,6 +22,25 @@ INSERT INTO attachments(id,message_id,uploader_id,channel_id,file_name,file_size
  SELECT id,id,user_id,channel_id,'notes',4,'text/plain','test/'||id FROM messages WHERE id IN ('ordinary','owned');
 INSERT INTO slack_files(team_id,slack_file_id,message_id,channel_id,uploader_id,name,mimetype)
  SELECT 'T',id,id,channel_id,user_id,'notes','text/plain' FROM messages WHERE id IN ('ordinary','owned');
+-- 同じファイル名や取得済み印だけで、別投稿の添付を空本文の根拠にしない。
+SAVEPOINT attachment_check;
+INSERT INTO slack_files(team_id,slack_channel_id,slack_file_id,message_id,channel_id,uploader_id,name,mimetype,status,attachment_id)
+ SELECT 'T','C',fid,'owned','test','probe','notes','text/plain',state,
+   substr(encode(sha256(convert_to('slack-file:T:'||fid||':owned','UTF8')),'hex'),1,32)::uuid::text
+ FROM (VALUES ('ok','done'),('other','done'),('missing','done'),('waiting','pending'),('denied','skipped')) f(fid,state);
+INSERT INTO attachments(id,message_id,uploader_id,channel_id,file_name,file_size,content_type,storage_key)
+ SELECT attachment_id,CASE WHEN slack_file_id='other' THEN 'ordinary' ELSE 'owned' END,
+   'probe','test','notes',4,'text/plain','attachments/test/'||attachment_id
+ FROM slack_files WHERE attachment_id IS NOT NULL AND slack_file_id<>'missing';
+SET LOCAL ROLE zoo_slack_worker;
+DO $$ BEGIN
+  IF (SELECT array_agg(r::json->>'id') FROM slack_private.queued_files('T','owned','C') r
+      WHERE (r::json->>'attached')::boolean) IS DISTINCT FROM ARRAY['ok']
+    OR EXISTS(SELECT FROM slack_private.queued_files('T','owned','OTHER') r WHERE (r::json->>'attached')::boolean)
+    OR EXISTS(SELECT FROM slack_private.queued_files('OTHER','owned','C'))
+  THEN RAISE EXCEPTION 'Unexpected attachment match'; END IF;
+END $$;
+ROLLBACK TO attachment_check;
 SET LOCAL ROLE zoo_slack_worker;
 SET LOCAL zoo.suppress_app_events='on';
 SET LOCAL zoo.slack_import='on';

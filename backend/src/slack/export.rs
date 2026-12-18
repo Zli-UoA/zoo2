@@ -186,10 +186,14 @@ impl SlackFile {
         self.url_private_download
             .as_deref()
             .is_some_and(|u| !u.is_empty())
-            && !matches!(
-                self.mode.as_deref(),
-                Some("tombstone" | "hidden_by_limit" | "external")
-            )
+            && self.is_visible_file()
+    }
+
+    pub(super) fn is_visible_file(&self) -> bool {
+        !matches!(
+            self.mode.as_deref(),
+            Some("tombstone" | "hidden_by_limit" | "external")
+        )
     }
 
     /// 表示に使う名前 (`name`、なければ `title`)

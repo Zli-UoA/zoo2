@@ -75,6 +75,7 @@ async fn main() -> anyhow::Result<()> {
                AND to_regprocedure('public.guard_slack_upload_key()') IS NOT NULL
                AND has_schema_privilege('slack_private','USAGE')
                AND COALESCE(has_function_privilege(to_regprocedure('slack_private.create_channel(text,text,text,text,text,text,text,text,text,text)'),'EXECUTE'),false)
+               AND COALESCE(has_function_privilege(to_regprocedure('slack_private.queued_files(text,text,text)'),'EXECUTE'),false)
                AND COALESCE(has_function_privilege(to_regprocedure('slack_private.pin_upload(text,text,text,text,text,text)'),'EXECUTE'),false)
                AND NOT has_column_privilege('slack_import_jobs','total_messages','UPDATE')
                AND to_regprocedure('slack_private.finish_zip(text)') IS NULL

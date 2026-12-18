@@ -2324,6 +2324,7 @@ pub(super) struct Rendered {
     pub(super) components: String,
     /// 投稿者の本文と区別するため、実際に名前を補ったファイルだけを記録する。
     pub(super) filled: serde_json::Map<String, serde_json::Value>,
+    has_attachment: bool,
     queued: HashMap<String, (SlackFile, bool)>,
 }
 
@@ -2333,6 +2334,7 @@ pub(super) async fn render_message(
     ctx: &mut Context,
     message: &SlackMessage,
     id: &str,
+    slack_channel: &str,
 ) -> Result<Rendered, AppError> {
     // メンションされた人のプレースホルダを先に作り、本文の <@U…> を解決できるようにする
     for mentioned in super::convert::mentioned_users(&message.text) {
@@ -2358,7 +2360,7 @@ pub(super) async fn render_message(
     // ファイルだけの投稿が空にならないようにする。取得する添付は添付として表示するので、名前は入れない
     // 補った名前の行は `slack_files.in_content` に覚える (投稿者が書いた本文と区別して、後から更新するため)
     let mut queued = HashMap::new();
-    let mut done = HashSet::new();
+    let mut done = HashMap::new();
     let mut filled = serde_json::Map::new();
     if !message.files.is_empty() {
         // 取得確定と同じ順で投稿、添付をロックする。新規投稿には取得行がない。
@@ -2366,11 +2368,17 @@ pub(super) async fn render_message(
         let rows = if existing.is_empty() {
             Vec::new()
         } else {
-            query(tx, include_str!("queued_files.sql"), &[&ctx.team, id]).await?
+            query(
+                tx,
+                crate::core_import::queued_files(),
+                &[&ctx.team, id, slack_channel],
+            )
+            .await?
         };
         for row in rows {
             if row["done"] == true {
-                done.insert(row["id"].as_str().unwrap_or_default().to_owned());
+                let file_id = row["id"].as_str().unwrap_or_default();
+                done.insert(file_id.to_owned(), row["attached"] == true);
                 continue;
             }
             let retry = row["slack_channel_id"].is_null() || row["retry"] == true;
@@ -2380,7 +2388,7 @@ pub(super) async fn render_message(
         }
         if content.trim().is_empty() {
             let include =
-                |file: &SlackFile| !done.contains(&file.id) && !ctx.files.will_fetch(file);
+                |file: &SlackFile| !done.contains_key(&file.id) && !ctx.files.will_fetch(file);
             // 新版で URL が欠けても、旧版から待機中の添付は後で取得できる。
             // 本文と同じ名前を ID ごとに覚え、切り詰めで欠けた行は対象にしない。
             let mut names = Vec::new();
@@ -2404,6 +2412,10 @@ pub(super) async fn render_message(
         }
     }
     Ok(Rendered {
+        has_attachment: message
+            .files
+            .iter()
+            .any(|f| !f.id.is_empty() && f.is_visible_file() && done.get(&f.id) == Some(&true)),
         content,
         components,
         filled,
@@ -3051,11 +3063,12 @@ pub(super) async fn insert_message(
         .filter(|ts| super::is_valid_ts(ts))
         .unwrap_or("");
     let Rendered {
+        has_attachment,
         content,
         components,
         filled,
         queued,
-    } = render_message(tx, ctx, message, &id).await?;
+    } = render_message(tx, ctx, message, &id, slack_channel).await?;
     // 削除済みの親への返信の許可 (`zoo.slack_import`) は、この保存トランザクションの呼び出し元が
     // トランザクションごとに 1 回 `allow_deleted_thread_parent` で与えておく。ここでは投稿ごとに
     // `set_config` しない (同じトランザクションで何度も同じ設定文が走るのを避けるため)。
@@ -3069,6 +3082,7 @@ pub(super) async fn insert_message(
     if forwarded_ids.is_empty()
         && content.trim().is_empty()
         && components.is_empty()
+        && !has_attachment
         && !message.files.iter().any(SlackFile::is_importable)
     {
         return Ok(());

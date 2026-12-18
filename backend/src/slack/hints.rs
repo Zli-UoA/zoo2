@@ -718,7 +718,7 @@ pub(super) async fn edit(
         }
         return Ok(());
     }
-    let rendered = render_message(tx, ctx, message, id).await?;
+    let rendered = render_message(tx, ctx, message, id, slack_channel).await?;
     // 書式の変換を入れる前に取り込んだ本文は、記号が変換されないまま保存されている。`edited` のない投稿 (bot) は、
     // 本文の違いが書式の変換だけなら書き換えない (内容は同じなのに、「編集済み」の印が付くため)
     let formatting_only = edited.is_none()

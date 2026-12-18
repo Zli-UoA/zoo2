@@ -7363,13 +7363,13 @@ async fn zip_edit_preserves_author_file_line_after_fetch() -> anyhow::Result<()>
     // 取得後にトークンを外す。空本文・未取得との混在・本人の同名本文を新版と再送で確認する。
     config.slack.import_bot_token = None;
     let worker = AppState::new(worker_db, config);
-    for version in [5, 6, 6, 5] {
+    for (version, latest) in [(5, 5), (6, 6), (6, 6), (5, 6), (7, 6)] {
         let file = |id: &str, name: &str| {
             json!({"id":id,"name":name,"mimetype":"text/plain",
             "url_private_download":format!("{}/files/report.pdf",files.uri())})
         };
         let edit = |n, text: &str, files: Vec<Value>| {
-            json!({"ts":format!("1704070000.00000{n}"),
+            json!({"ts":format!("1704070000.{n:06}"),
             "user":"U1","text":text,"edited":{"ts":format!("170407000{version}.000001")},"files":files})
         };
         let mut mixed = vec![file("F2", "report.pdf"), file("WAIT", "waiting.pdf")];
@@ -7388,7 +7388,17 @@ async fn zip_edit_preserves_author_file_line_after_fetch() -> anyhow::Result<()>
             (
                 format!("{name}/2024-01-01.json"),
                 json!([
-                    edit(1, "", vec![file("F1", "report.pdf")]),
+                    edit(
+                        1,
+                        if version == 5 { "説明" } else { "" },
+                        vec![if version == 7 {
+                            json!({"id":"F1","name":"report.pdf","mode":"tombstone"})
+                        } else {
+                            json!({"id":"F1","name":"report.pdf"})
+                        }]
+                    ),
+                    edit(81, "", vec![json!({"id":"F1"})]),
+                    edit(91, "", vec![json!({"id":"WAIT"})]),
                     edit(2, "", mixed),
                     edit(7, "report.pdf", vec![file("F7", "report.pdf")])
                 ]),
@@ -7415,10 +7425,31 @@ async fn zip_edit_preserves_author_file_line_after_fetch() -> anyhow::Result<()>
         let rows=sql(&api,"SELECT json_build_object('text',m.content,'mark',f.in_content,'status',f.status)::text
             FROM slack_files f JOIN messages m ON m.id=f.message_id
             WHERE f.team_id=$1 AND f.slack_file_id IN ('F1','F2','F7','WAIT') ORDER BY f.slack_file_id",&[&team]).await?;
+        let saved = sql(&api, "SELECT json_build_object('version',m.import_version::text,
+            'files',(SELECT count(*) FROM attachments a WHERE a.message_id=m.id AND a.id=f.attachment_id))::text
+            FROM messages m JOIN slack_files f ON f.message_id=m.id
+            WHERE f.team_id=$1 AND f.slack_file_id='F1'", &[&team]).await?;
+        assert_eq!(
+            saved,
+            vec![json!({"version":format!("170407000{latest}.000001"), "files":1})]
+        );
+        for ts in ["1704070000.000081", "1704070000.000091"] {
+            let id = backend::slack::message_id(&team, "C1", ts);
+            assert!(
+                sql(&api, "SELECT '{}'::text FROM messages WHERE id=$1", &[&id])
+                    .await?
+                    .is_empty()
+            );
+        }
         assert_eq!(rows.len(), 4);
-        for (i, text) in ["", "waiting.pdf", "report.pdf", "waiting.pdf"]
-            .iter()
-            .enumerate()
+        for (i, text) in [
+            if latest == 5 { "説明" } else { "" },
+            "waiting.pdf",
+            "report.pdf",
+            "waiting.pdf",
+        ]
+        .iter()
+        .enumerate()
         {
             assert_eq!(rows[i]["text"], *text, "{rows:?}");
             assert_eq!(rows[i]["mark"], i == 3);

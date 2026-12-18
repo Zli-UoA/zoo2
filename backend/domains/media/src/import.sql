@@ -62,3 +62,17 @@ WHERE sf.team_id=$1 AND sf.slack_file_id=$2 AND sf.message_id=$3 AND c.id=$4
   AND $5=substr(encode(sha256(convert_to('slack-file:'||$1||':'||$2||':'||$3,'UTF8')),'hex'),1,32)::uuid::text
 FOR SHARE OF c FOR UPDATE OF sf
 $command$;
+
+-- 取得状態だけで空本文を許可しない。投稿ロックの後に当該投稿の実添付も照合する。
+CREATE OR REPLACE FUNCTION slack_private.queued_files(text,text,text) RETURNS SETOF text
+LANGUAGE sql SECURITY DEFINER SET search_path = pg_catalog, public, pg_temp AS $command$
+SELECT json_build_object('id',f.slack_file_id,'url_private_download',f.url_private_download,
+  'slack_channel_id',f.slack_channel_id,'size',f.size,'mimetype',f.mimetype,'done',f.status='done',
+  'attached',f.status='done' AND f.slack_channel_id=$3 AND EXISTS (
+    -- 同じ投稿の全添付をファイルごとに再走査せず、主キーで 1 件に絞ってから投稿を照合する。
+    SELECT FROM attachments a WHERE a.id=f.attachment_id AND a.message_id IS NOT DISTINCT FROM f.message_id AND a.channel_id=f.channel_id
+      AND a.id=substr(encode(sha256(convert_to('slack-file:'||f.team_id||':'||f.slack_file_id||':'||f.message_id,'UTF8')),'hex'),1,32)::uuid::text),
+  'retry',f.status IN ('failed','skipped'))::text
+FROM slack_files f WHERE f.team_id=$1 AND f.message_id=$2
+ORDER BY f.slack_file_id FOR UPDATE OF f
+$command$;
