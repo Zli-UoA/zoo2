@@ -1328,15 +1328,12 @@ async fn unfurl(
     };
     let mut db = s.db.clone();
     let mut tx = db.transaction().await?;
-    one(
-        &mut tx,
-        "SELECT '{}'::text FROM messages WHERE id=$1 FOR NO KEY UPDATE",
-        &[&id],
-    )
-    .await?;
     let message = crate::models::Message::get_by_id(&mut tx, id.as_str()).await?;
     p.channel(&mut tx, &message.channel_id, true).await?;
-    if message.deleted_at.is_some() || !message.content.split_whitespace().any(|word| word == b.url)
+    let source = citadel_core::message_extensions::lock_live_link_source(&mut tx, &id).await?;
+    if !source
+        .as_deref()
+        .is_some_and(|content| content.split_whitespace().any(|word| word == b.url))
     {
         return Err(AppError::BadRequest(
             "Link is not present in this message".into(),
