@@ -45,7 +45,7 @@ export function runPlaywright({ suite, eventName, event, git = execFileSync, run
   const path = `frontend/e2e/${suite}.spec.ts`;
   if (usesSelectiveTests(eventName)) {
     try {
-      const base = testBaseSha(eventName, event);
+      const base = testBaseSha(eventName, event, git);
       const workflow = ['oidc', 'e2ee'].includes(suite)
         ? `ci-frontend-${suite === 'oidc' ? 'auth' : 'e2ee'}-e2e`
         : 'ci-frontend';
