@@ -1465,7 +1465,9 @@ async fn interaction_callbacks_and_remaining_lifecycle_events() -> anyhow::Resul
     for url in ["https://example.com/object", "https://example.com/other"] {
         assert!(previews.iter().any(|preview| preview["url"] == url));
     }
+    tx.rollback().await?;
     ok(a, "POST", &unfurls, &f.token, object).await;
+    let mut tx = db.transaction().await?;
     let after_retry = apps::one(
         &mut tx,
         "SELECT app_unfurls FROM messages WHERE id=$1",
