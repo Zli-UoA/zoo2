@@ -188,6 +188,18 @@ test('PR gate and merge queue agree on platform and test ownership', () => {
   assert.equal(selectWorkflows(['infra/db/schema.sql'], readWorkflow)['ci-components-query-budget'], true);
 });
 
+test('Zoobot exercises the live backend readiness, setup and message routes on PR, queue and main', () => {
+  const read = name => readFileSync(new URL('../workflows/' + name + '.yaml', import.meta.url), 'utf8');
+  const source = read('ci-zoobot');
+  for (const route of ['users', 'channels', 'messages', 'health']) {
+    const path = `backend/src/routes/${route}.rs`;
+    for (const event of ['pull_request', 'push']) {
+      assert.ok(pathMatcher(pullRequestPaths(source, event))(path), `${event}: ${path}`);
+    }
+    assert.ok(selectWorkflows([path], read)['ci-zoobot'], path);
+  }
+});
+
 test('MCP validation is required in the merge queue when MCP or its SDK changes', () => {
   const workflow = readFileSync(new URL('../workflows/ci-mcp.yaml', import.meta.url), 'utf8');
   const queue = readFileSync(new URL('../workflows/merge-queue.yaml', import.meta.url), 'utf8');

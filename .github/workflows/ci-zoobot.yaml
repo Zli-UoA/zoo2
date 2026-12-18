@@ -20,6 +20,11 @@ on:
       - "backend/src/state.rs"
       - "backend/src/db.rs"
       - "backend/src/routes/mod.rs"
+      # 起動確認、試験ユーザー・チャンネルの作成、Bot 宛ての投稿。
+      - "backend/src/routes/health.rs"
+      - "backend/src/routes/users.rs"
+      - "backend/src/routes/channels.rs"
+      - "backend/src/routes/messages.rs"
       - "docs/slack-event-coverage.json"
       - "infra/db/schema.sql"
       - "infra/db/migrations/**"
@@ -49,6 +54,11 @@ on:
       - "backend/src/state.rs"
       - "backend/src/db.rs"
       - "backend/src/routes/mod.rs"
+      # 起動確認、試験ユーザー・チャンネルの作成、Bot 宛ての投稿。
+      - "backend/src/routes/health.rs"
+      - "backend/src/routes/users.rs"
+      - "backend/src/routes/channels.rs"
+      - "backend/src/routes/messages.rs"
       - "docs/slack-event-coverage.json"
       - "infra/db/schema.sql"
       - "infra/db/migrations/**"
