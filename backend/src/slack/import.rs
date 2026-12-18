@@ -751,19 +751,11 @@ async fn fetch_files(
     }
     // トークンの権限を直した後などに備え、失敗した添付も試行回数を戻して再取得する。サイズの上限や取得を許可する
     // URL の設定を直した後に備え、それらが理由でスキップした添付も戻す (形式の非対応など、設定で変わらないものは戻さない)
-    toasty::sql::statement(
-        "UPDATE slack_files SET status='pending',cleanup_counted=false,attempts=0,error=NULL,lease_until=NULL,lease_token=NULL,updated_at=now() WHERE job_id=$1 AND NOT cleanup_started AND (lease_until IS NULL OR lease_until<now()) AND (status='failed' \
-         OR (status='skipped' AND (error LIKE 'File exceeds%' OR error='Unsupported file URL')))",
-    )
-    .bind(id.as_str())
-    .exec(&mut tx)
-    .await?;
-    transition(
-        &mut tx,
-        "UPDATE slack_import_jobs SET storage_scope=coalesce(storage_scope,$2),status='fetching_files',processed_files=(SELECT count(*) FROM slack_files WHERE job_id=$1 AND (status<>'pending' OR cleanup_counted)),available_at=now(),attempts=0,error=NULL,finished_at=NULL,updated_at=now() WHERE id=$1 AND status='completed' AND (storage_scope IS NULL OR storage_scope=$2)",
-        &[&id,&scope],
-    )
-    .await?;
+    toasty::sql::statement(include_str!("reset_files.sql"))
+        .bind(id.as_str())
+        .exec(&mut tx)
+        .await?;
+    transition(&mut tx, include_str!("restart_files.sql"), &[&id, &scope]).await?;
     let job = load_job(&mut tx, &id).await?;
     tx.commit().await?;
     Ok(Json(job))

@@ -255,6 +255,9 @@ def save_and_react(start, total):
             raise RuntimeError(plan)
     for command, args, limit in [
         ("create_channel", "'ff9f79f2-7e56-b858-be4e-20a103349152','new-private','','probe','true','0','T','NEW','',''", 5),
+        ("attach", "'dfc07152-9136-6f24-a8dc-62708fd8859c','hit','probe','test','abc','1','text/plain','attachments/test/dfc07152-9136-6f24-a8dc-62708fd8859c','T','F','file-v1:A:active',''", 8),
+        ("pin_sync", "'test','false'", 1),
+        ("fill_forwards", """'hit','["root"]','1','T','C'""", 5),
         ("reserve_upload", "'T','F','hit','file-v1:A:active','attachments/test/dfc07152-9136-6f24-a8dc-62708fd8859c','A'", 2),
         ("reserve_upload", "'T','F','hit','file-v1:A:active','attachments/test/dfc07152-9136-6f24-a8dc-62708fd8859c','B'", 2),
         ("enqueue_file", "'T','X','','hit','test','','a','text/plain','1','https://files.slack.com/a','false','C','true','A'", 6),
@@ -312,6 +315,8 @@ def save_and_react(start, total):
         plan = result["Plan"]
         print(command, total, visits(plan), result["Execution Time"],
               plan["Shared Hit Blocks"] + plan["Shared Read Blocks"])
+        if command in ("attach", "pin_sync", "fill_forwards") and plan["Actual Rows"] != 1:
+            raise RuntimeError((command, plan["Actual Rows"]))
         if command in ("archive_channels", "finish_zip", "pin_upload", "unreact"):
             expected = 0 if "'expired'" in args or "'stale'" in args else 1
             if plan["Actual Rows"] != expected:
@@ -330,11 +335,6 @@ def queued_files(total):
     """, text=True)
     if installed.strip() != body.strip():
         raise RuntimeError("queued_files differs from installed function")
-
-    def nodes(plan):
-        yield plan
-        for child in plan.get("Plans", []):
-            yield from nodes(child)
 
     for count in (0, 1, 8, 32):
         for mode in ("force_generic_plan", "force_custom_plan"):
@@ -391,6 +391,99 @@ def intermediate(plan):
     return rows * plan["Actual Loops"] + sum(intermediate(n) for n in plan.get("Plans", []))
 
 
+def nodes(plan):
+    yield plan
+    for child in plan.get("Plans", []):
+        yield from nodes(child)
+
+
+def job_budget(directory, total):
+    # The fixture also has one leased import. Pin its expiry inside this transaction.
+    body = (directory / "claim_job.sql").read_text().format(
+        jobs="slack_private.runnable_jobs", filter="", MAX_ATTEMPTS=5, LEASE_SQL="interval '2 minutes'")
+    for mode in ("force_generic_plan", "force_custom_plan"):
+        for count, scope in ((0, "B"), (8, "B"), (8, "A")):
+            sql = f"""BEGIN;
+            UPDATE slack_import_jobs SET lease_until=now()+interval '1 hour' WHERE id='run';
+            INSERT INTO slack_import_jobs(id,created_by,file_name,file_size,status,storage_key,storage_scope)
+              SELECT 'lease'||i,'probe','zip',1,'fetching_files','zip','B' FROM generate_series(1,{count}) i;
+            SET LOCAL ROLE zoo_slack_worker;
+            SET LOCAL plan_cache_mode={mode};
+            PREPARE op(text) AS {body};
+            {EXPLAIN} EXECUTE op('zip-v2:{scope}:claim');
+            ROLLBACK;"""
+            result = json.loads(subprocess.check_output(PSQL, input=sql, text=True))[0]
+            plan = result["Plan"]
+            cap = count + 1
+            work = sum(visits({**n, "Plans": []}) for n in nodes(plan) if "Relation Name" in n)
+            print("claim_job", total, mode, count, scope, work, intermediate(plan), result["Execution Time"])
+            if ("idx_slack_import_jobs_runnable" not in str(plan) or work > 2 * cap + 1
+                    or plan["Actual Rows"] != int(count > 0 and scope == "B")
+                    or intermediate(plan) > 12 * cap or plan["Temp Written Blocks"]
+                    or any(n["Node Type"] == "Sort" and n["Plans"][0]["Actual Rows"] > cap for n in nodes(plan))):
+                raise RuntimeError(("claim_job", mode, count, work, plan))
+
+
+def file_budget(directory, total):
+    # A holds N pending rows. B and legacy each contribute at most one immediately
+    # eligible candidate to the final sort. No blocked rows in these two ranges.
+    body = (directory / "claim_file.sql").read_text().replace(
+        "{verified}", "slack_private.upload_verified(m.id,f.team_id,f.slack_channel_id,f.channel_id)"
+    ).replace("{FILE_LEASE_SQL}", "interval '10 minutes'")
+    for mode in ("force_generic_plan", "force_custom_plan"):
+        for count in (0, 8):
+            sql = f"""BEGIN;
+            INSERT INTO slack_files(team_id,slack_file_id,message_id,channel_id,uploader_id,name,mimetype,status,upload_scope)
+              SELECT 'T','claim'||i,'load'||i,'test','probe','claim','text/plain','pending',
+                CASE WHEN i%2=0 THEN 'B' END FROM generate_series(1,{count}) i;
+            SET LOCAL ROLE zoo_slack_worker;
+            SET LOCAL plan_cache_mode={mode};
+            PREPARE op(text,text,text,text,text) AS {body};
+            {EXPLAIN} EXECUTE op('T','file-v1:B:claim','3','true','B');
+            ROLLBACK;"""
+            result = json.loads(subprocess.check_output(PSQL, input=sql, text=True))[0]
+            plan = result["Plan"]
+            scans = [n for n in nodes(plan) if n.get("Index Name") == "idx_slack_scoped_recovery"]
+            work = sum(visits({**n, "Plans": []}) for n in scans)
+            print("claim_file", total, mode, count, work, intermediate(plan), result["Execution Time"],
+                  plan["Shared Hit Blocks"] + plan["Shared Read Blocks"])
+            if (len(scans) != 1 or scans[0]["Actual Loops"] != 2 or work != min(count, 2)
+                    or "upload_scope" not in scans[0].get("Index Cond", "") or plan["Actual Rows"] != int(count > 0)
+                    or intermediate(plan) > 128 or plan["Temp Written Blocks"]):
+                raise RuntimeError(("claim_file", mode, count, work, scans))
+            for node in nodes(plan):
+                if node["Node Type"] in ("Sort", "Incremental Sort") and node["Plans"][0]["Actual Rows"] * node["Actual Loops"] > 2:
+                    raise RuntimeError(node)
+
+        # One job, J=8 rows. Run the API and worker statements without committing.
+        for name, params, args, cap, index in [
+            ("reset_files", "text", "'zip1'", 8, "idx_slack_files_job_status"),
+            ("restart_files", "text,text", "'zip1','A'", 9, "idx_slack_files_job_status"),
+            ("file_batch", "text,text", "'zip1','A'", 8, "idx_slack_files_job_status"),
+            ("late_zip", "text,text", "'86400','A'", 1, "idx_slack_import_jobs_zip_cleanup"),
+        ]:
+            body_sql = (directory / (name + ".sql")).read_text()
+            sql = f"""BEGIN;
+            UPDATE slack_import_jobs SET status='{"cancelled" if name == "late_zip" else "completed"}',
+              updated_at=now()-interval '2 days' WHERE id='zip1';
+            UPDATE slack_files SET cleanup_started=false,lease_until=NULL,
+              status='{"failed" if name == "reset_files" else "pending"}' WHERE job_id='zip1';
+            SET LOCAL plan_cache_mode={mode};
+            PREPARE op({params}) AS {body_sql};
+            {EXPLAIN} EXECUTE op({args});
+            ROLLBACK;"""
+            result = json.loads(subprocess.check_output(PSQL, input=sql, text=True))[0]
+            plan = result["Plan"]
+            scans = sum(visits({**n, "Plans": []}) for n in nodes(plan) if "Relation Name" in n)
+            print(name, total, mode, scans, result["Execution Time"])
+            matched = plan["Plans"][0] if name in ("reset_files", "restart_files") else plan
+            if (matched["Actual Rows"] != (8 if name in ("reset_files", "file_batch") else 1)
+                    or scans > cap or index not in str(plan) or intermediate(plan) > cap * 8
+                    or plan["Temp Written Blocks"] or any(n["Node Type"] == "Sort" and
+                    n["Plans"][0]["Actual Rows"] * n["Actual Loops"] > cap for n in nodes(plan))):
+                raise RuntimeError((name, plan))
+
+
 def cleanup_budget(start, total):
     # Keep the backlog outside the due window. Even an empty pass must stop at
     # the time bound, including when all cleanup leases are still held.
@@ -410,6 +503,8 @@ def cleanup_budget(start, total):
     ANALYZE slack_import_jobs;
     """)
     directory = Path(__file__).parents[1] / "src/slack"
+    job_budget(directory, total)
+    file_budget(directory, total)
     # 16 candidates + 16 locks + 16 updates + 16 RETURNING rows. For HEAD recovery
     # the UPDATE matches the full key. The lease takes only the first candidate.
     generation = subprocess.check_output(PSQL, input="SELECT xmin::text FROM slack_files WHERE team_id='T' AND slack_file_id='noise1' AND message_id='load1';", text=True).strip()

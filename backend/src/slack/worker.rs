@@ -311,15 +311,15 @@ async fn claim(s: &WorkerState, id: Option<&str>) -> Result<Option<Job>, AppErro
     let rows = query(
         &mut tx,
         &format!(
-            "WITH c AS (SELECT id FROM slack_import_jobs \
-             WHERE status IN ('analyzing','importing','fetching_files') {filter} AND available_at<=now() AND (storage_scope IS NULL OR storage_scope=split_part($1,':',2)) \
-             AND (lease_until IS NULL OR lease_until<now()) AND attempts<{MAX_ATTEMPTS} \
-             ORDER BY created_at,id FOR UPDATE SKIP LOCKED LIMIT 1) \
-             UPDATE {jobs} j SET attempts=j.attempts+1,lease_until=now()+{LEASE_SQL},\
-             lease_token=$1,updated_at=now() FROM c WHERE j.id=c.id \
-             RETURNING json_build_object('id',j.id,'status',j.status,'storage_key',j.storage_key,'file_size',j.file_size,\
-             'team_id',j.team_id,'mappings',j.mappings,'created_by',j.created_by,\
-             'attempts',j.attempts,'token',j.lease_token)::text", jobs=if crate::core_import::restricted() {"slack_private.runnable_jobs"} else {"slack_import_jobs"}
+            include_str!("claim_job.sql"),
+            filter = filter,
+            MAX_ATTEMPTS = MAX_ATTEMPTS,
+            LEASE_SQL = LEASE_SQL,
+            jobs = if crate::core_import::restricted() {
+                "slack_private.runnable_jobs"
+            } else {
+                "slack_import_jobs"
+            }
         ),
         &params,
     )
@@ -608,10 +608,11 @@ pub async fn cleanup(s: &impl super::WorkerSource) -> Result<(), AppError> {
     // もう一度だけ消す (消したら storage_key を空にして、次からは対象にしない)
     let late = query(
         &mut tx,
-        "SELECT json_build_object('id',id,'scope',storage_scope,'key',storage_key)::text FROM slack_import_jobs \
-         WHERE source_id IS NULL AND status IN ('cancelled','failed') AND storage_key='slack-imports/'||id||'/export.zip' \
-         AND storage_scope=$2 AND updated_at<now()-make_interval(secs=>$1::double precision) FOR UPDATE SKIP LOCKED",
-        &[&(s.config.s3.presigned_put_expiry_secs + LATE_UPLOAD_GRACE_SECS).to_string(),&super::local::storage_scope(&s.config.s3)],
+        include_str!("late_zip.sql"),
+        &[
+            &(s.config.s3.presigned_put_expiry_secs + LATE_UPLOAD_GRACE_SECS).to_string(),
+            &super::local::storage_scope(&s.config.s3),
+        ],
     )
     .await?;
     tx.commit().await?;
@@ -3625,16 +3626,7 @@ async fn fetch_files(s: &WorkerState, job: &Job, lease: &Lease) -> Result<(), Ap
         loop {
             lease.check()?;
             let mut tx = db.transaction().await?;
-            let batch = query(
-                &mut tx,
-                "SELECT json_build_object('team_id',team_id,'slack_file_id',slack_file_id,\
-                 'message_id',message_id,'channel_id',channel_id,'uploader_id',uploader_id,'name',name,\
-                 'mimetype',mimetype,'size',size,'url',url_private_download,'attempts',attempts)::text \
-                 FROM slack_files WHERE job_id=$1 AND status='pending' AND (upload_scope=$2 OR (upload_scope IS NULL AND upload_key IS NULL AND NOT cleanup_started)) \
-                 AND (lease_until IS NULL OR lease_until<now()) ORDER BY created_at,slack_file_id,message_id LIMIT 20",
-                &[&job.id,&scope],
-            )
-            .await?;
+            let batch = query(&mut tx, include_str!("file_batch.sql"), &[&job.id, &scope]).await?;
             tx.commit().await?;
             if batch.is_empty() {
                 break;
@@ -3998,31 +3990,9 @@ async fn claim_file(
     // 現在の保存先と、キーをまだ持たない旧行から各 1 件だけを取り、古い方を処理する。
     let rows = query(
         &mut tx,
-        &format!(
-            "WITH c AS (SELECT candidate.* FROM (VALUES ($5::text),('')) AS stores(scope) \
-             CROSS JOIN LATERAL (SELECT f.team_id,f.slack_file_id,f.message_id,f.created_at FROM slack_files f \
-             JOIN channels ch ON ch.id=f.channel_id \
-             CROSS JOIN LATERAL (SELECT ch.encrypted OR ch.deleted_at IS NOT NULL OR (f.upload_key IS NOT NULL AND (f.cleanup_started OR NOT EXISTS(\
-               SELECT FROM messages m WHERE m.id=f.message_id AND m.channel_id=f.channel_id AND m.deleted_at IS NULL AND {verified} OFFSET 0))) AS blocked OFFSET 0) guard \
-             WHERE ($1='' OR f.team_id=$1) \
-             AND COALESCE(f.upload_scope,'')=stores.scope AND (f.upload_scope=$5 OR (f.upload_scope IS NULL AND f.upload_key IS NULL AND NOT f.cleanup_started)) \
-             AND (f.status='pending' OR (f.upload_key IS NOT NULL AND NOT f.cleanup_started AND f.status IN ('failed','skipped'))) \
-             AND ((f.status='pending' AND f.attempts<$3::integer AND NOT ch.encrypted) \
-             OR (guard.blocked AND f.upload_key IS NOT NULL)) \
-             AND (f.lease_until IS NULL OR f.lease_until<now()) \
-             AND (ch.deleted_at IS NULL OR f.upload_key IS NOT NULL) \
-             AND ($4::boolean OR f.job_id IS NULL OR guard.blocked) \
-             AND (f.job_id IS NULL OR EXISTS(SELECT 1 FROM slack_import_jobs j WHERE j.id=f.job_id \
-                  AND (j.storage_scope IS NULL OR j.storage_scope=$5) AND j.status IN ('completed','failed','cancelled'))) \
-             ORDER BY f.created_at,f.slack_file_id,f.message_id LIMIT 1 FOR UPDATE OF f SKIP LOCKED) candidate \
-             ORDER BY candidate.created_at,candidate.slack_file_id,candidate.message_id LIMIT 1) \
-             UPDATE slack_files f SET cleanup_counted=f.cleanup_counted OR f.status<>'pending',status='pending',lease_token=$2,lease_until=now()+{FILE_LEASE_SQL},attempts=f.attempts+1,updated_at=now() \
-             FROM c WHERE f.team_id=c.team_id AND f.slack_file_id=c.slack_file_id AND f.message_id=c.message_id \
-             RETURNING json_build_object('team_id',f.team_id,'slack_file_id',f.slack_file_id,\
-             'message_id',f.message_id,'channel_id',f.channel_id,'uploader_id',f.uploader_id,'name',f.name,\
-             'mimetype',f.mimetype,'size',f.size,'url',f.url_private_download,'attempts',f.attempts,\
-             'job_id',f.job_id,'counted',f.cleanup_counted,'lease_token',f.lease_token)::text"
-        ),
+        &include_str!("claim_file.sql")
+            .replace("{verified}", verified)
+            .replace("{FILE_LEASE_SQL}", FILE_LEASE_SQL),
         &[
             team,
             token,
