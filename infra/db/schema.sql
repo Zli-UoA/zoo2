@@ -1790,6 +1790,10 @@ CREATE TABLE apub_deliveries (
   created_at timestamptz NOT NULL DEFAULT now()
 );
 CREATE INDEX idx_apub_delivery_pending ON apub_deliveries(next_attempt_at) WHERE delivered_at IS NULL AND NOT failed;
+CREATE INDEX idx_apub_delivery_recipient_sequence ON apub_deliveries(user_id, actor_id, sequence)
+  WHERE delivered_at IS NULL AND NOT failed;
+CREATE INDEX idx_apub_delivery_pending_sequence ON apub_deliveries(sequence)
+  WHERE delivered_at IS NULL AND NOT failed;
 CREATE TABLE apub_inbox_receipts (
   id text NOT NULL,
   user_id text NOT NULL REFERENCES users(id) ON DELETE CASCADE,

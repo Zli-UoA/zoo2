@@ -1,4 +1,4 @@
-h1:vQ+Qw/9inx9nmJiwdP9fnBU6u7qo7kV+y/rpqb11C10=
+h1:wxFpUsH6qwZfRmy4pJYN7f8xeuTk6jvfN+ukWq6Pu5I=
 20261008000000_initial.sql h1:v3rZATh+MriHOzHYMS+oLMrabKMd7J8aLKuEYdsKNfc=
 20261015110156_snake_case_and_replica_identity.sql h1:gWKFhGTel2djLDzitJiG+ufrbKEjusudna0EhabxkZU=
 20261016171538_create_user_identities.sql h1:h8btCK61sRc0EaVuiKnON59nR594VVKdLtl8nes3KKc=
@@ -199,3 +199,4 @@ h1:vQ+Qw/9inx9nmJiwdP9fnBU6u7qo7kV+y/rpqb11C10=
 20261218000123_slack_upload_scope.sql h1:zxnSPZhULaWtW6sS2j2jNYwN+KqE2xO2RiL+3H3vL9E=
 20261218000124_slack_scoped_cleanup.sql h1:oV9NOtpikOGiDJjmCh2VZP/HOKUwgi0OrP8Li9s9wq4=
 20261218000125_slack_scoped_expiry.sql h1:WYzBzYTMA3I+20CWqw4JJZNbCvP5Duzvuk/jAHe7vJA=
+20261218000126_apub_delivery_order.sql h1:/CVvQfGCNbPDgFaZUaGKWrYZgyNSzCdIzS69Mv1WHv0=

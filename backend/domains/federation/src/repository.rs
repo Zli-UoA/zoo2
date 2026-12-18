@@ -6,7 +6,31 @@ use toasty::{
 };
 
 pub(super) async fn claim_delivery(tx: &mut Transaction<'_>) -> Result<Option<Value>, Error> {
-    json_row(tx, sql::query("UPDATE apub_deliveries SET lease_until=now()+interval '60 seconds',attempts=attempts+1 WHERE id=(SELECT d.id FROM apub_deliveries d WHERE delivered_at IS NULL AND NOT failed AND next_attempt_at<=now() AND (lease_until IS NULL OR lease_until<now()) AND NOT EXISTS(SELECT 1 FROM apub_deliveries earlier WHERE earlier.user_id=d.user_id AND earlier.actor_id=d.actor_id AND earlier.delivered_at IS NULL AND NOT earlier.failed AND earlier.sequence<d.sequence) ORDER BY sequence LIMIT 1 FOR UPDATE SKIP LOCKED) RETURNING row_to_json(apub_deliveries)::text")).await
+    // Keep the recipient head independent of d.sequence so PostgreSQL can
+    // reuse the same indexed lookup across a recipient's waiting deliveries.
+    json_row(
+        tx,
+        sql::query(
+            "UPDATE apub_deliveries SET lease_until=now()+interval '60 seconds', attempts=attempts+1
+             WHERE id=(
+                 SELECT d.id FROM apub_deliveries d
+                 LEFT JOIN LATERAL (
+                     SELECT h.sequence FROM apub_deliveries h
+                     WHERE h.delivered_at IS NULL AND NOT h.failed
+                       AND (h.user_id, h.actor_id, h.sequence)
+                           >= (d.user_id, d.actor_id, '-9223372036854775808'::bigint)
+                       AND (h.user_id, h.actor_id, h.sequence)
+                           <= (d.user_id, d.actor_id, '9223372036854775807'::bigint)
+                     ORDER BY h.user_id, h.actor_id, h.sequence LIMIT 1
+                 ) head ON true
+                 WHERE d.delivered_at IS NULL AND NOT d.failed AND d.next_attempt_at<=now()
+                   AND (d.lease_until IS NULL OR d.lease_until<now())
+                   AND COALESCE(head.sequence=d.sequence, false)
+                 ORDER BY d.sequence LIMIT 1 FOR UPDATE OF d SKIP LOCKED
+             ) RETURNING row_to_json(apub_deliveries)::text",
+        ),
+    )
+    .await
 }
 
 pub(super) async fn complete_delivery(

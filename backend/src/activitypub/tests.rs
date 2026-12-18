@@ -77,13 +77,23 @@ async fn durable_signed_delivery_retries_and_preserves_order() -> anyhow::Result
         .bind(string(&first, "id")?)
         .exec(&mut db)
         .await?;
+    let expired = claim_delivery(&state, None).await?.unwrap();
+    assert_eq!(expired["id"], first["id"]);
+    assert_eq!(expired["attempts"], 2);
+    assert!(claim_delivery(&state, None).await?.is_none());
+    // The worker vanished without recording any result. Only lease expiry permits reclaim.
+    toasty::sql::statement(
+        "UPDATE apub_deliveries SET lease_until=now()-interval '1 second' WHERE id=$1",
+    )
+    .bind(string(&expired, "id")?)
+    .exec(&mut db)
+    .await?;
     let (stop, rx) = tokio::sync::watch::channel(false);
     run_queue("delivery", rx, || async {
         let retry = claim_delivery(&state, None).await?.unwrap();
         assert_eq!(retry["id"], first["id"]);
-        assert_eq!(retry["attempts"], 2);
-        // A late terminal result from attempt 1 must leave attempt 2 in flight.
-        complete_delivery(&state, &first, Err(AppError::Forbidden("late".into()))).await?;
+        assert_eq!(retry["attempts"], 3);
+        complete_delivery(&state, &expired, Err(AppError::Forbidden("late".into()))).await?;
         let mut read_db = db.clone();
         let mut tx = read_db.transaction().await?;
         let current = one(
