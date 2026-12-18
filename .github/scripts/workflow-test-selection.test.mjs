@@ -203,6 +203,9 @@ test('Zoobot exercises the live backend readiness, setup and message routes on P
 test('MCP validation is required in the merge queue when MCP or its SDK changes', () => {
   const workflow = readFileSync(new URL('../workflows/ci-mcp.yaml', import.meta.url), 'utf8');
   const queue = readFileSync(new URL('../workflows/merge-queue.yaml', import.meta.url), 'utf8');
+  const runner = '.github/workflows/select-runner.yaml';
+  assert.ok(pathMatcher(pullRequestPaths(workflow, 'pull_request'))(runner));
+  assert.equal(pathMatcher(pullRequestPaths(workflow, 'push'))(runner), false);
   assert.match(workflow, /^  workflow_call:$/m);
   assert.match(queue, /ci-mcp: \$\{\{ steps\.match\.outputs\.ci-mcp \}\}/);
   const call = queue.split('  ci-mcp:\n')[1].split(/^  [\w-]+:\s*$/m)[0];
