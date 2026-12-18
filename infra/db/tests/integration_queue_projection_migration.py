@@ -4,20 +4,19 @@ import os
 from pathlib import Path
 import subprocess
 import time
-from urllib.parse import urlsplit
+from local_test_postgres import local_test_connection
 
-url = os.environ["INTEGRATION_QUEUE_MIGRATION_TEST_DATABASE_URL"]
-database = urlsplit(url)
-if database.hostname not in {"127.0.0.1", "::1", "localhost"} or database.path != "/zoo_integration_queue_migration":
-    raise SystemExit("Use a disposable local DB named zoo_integration_queue_migration")
+raw_url = os.environ["INTEGRATION_QUEUE_MIGRATION_TEST_DATABASE_URL"]
+database = "zoo_integration_queue_migration"
+url, connection_env = local_test_connection(raw_url, database)
 infra = Path(__file__).resolve().parents[2]
 psql = ["psql", url, "-XqAt", "-v", "ON_ERROR_STOP=1"]
 atlas = [os.environ.get("ATLAS", "atlas"), "migrate", "apply", "--config", "file://db/atlas.hcl", "--env", "local"]
-atlas_env = {**os.environ, "DATABASE_URL": url}
+atlas_env = {**connection_env, "DATABASE_URL": url}
 
 
 def sql(statement):
-    return subprocess.check_output([*psql, "-c", statement], text=True, timeout=10).strip()
+    return subprocess.check_output([*psql, "-c", statement], env=connection_env, text=True, timeout=10).strip()
 
 
 versions = sorted(path.name.split("_", 1)[0] for path in (infra / "db/migrations").glob("*.sql"))
@@ -44,14 +43,14 @@ assert sql("SELECT max(version) FROM atlas_schema_revisions.atlas_schema_revisio
 assert sql("SELECT delivery_id FROM apub_delivery_heads") == "d0001"
 assert sql("SELECT count(schedule_order) FROM apub_media_blurhash_queue") == "255"
 subprocess.run([*atlas, "1"], cwd=infra, env=atlas_env, check=True, timeout=60)
-lock = subprocess.Popen(psql, text=True, stdin=subprocess.PIPE, stdout=subprocess.PIPE)
+lock = subprocess.Popen(psql, env=connection_env, text=True, stdin=subprocess.PIPE, stdout=subprocess.PIPE)
 try:
     lock.stdin.write("BEGIN; SELECT id FROM apub_deliveries WHERE id='d0257' FOR UPDATE;\n")
     lock.stdin.flush()
     assert lock.stdout.readline().strip() == "d0257"
     # Observe the real Atlas backend while it waits in its second batch.
-    separator = "&" if database.query else "?"
-    migrate_env = {**atlas_env, "DATABASE_URL": url + separator + "application_name=queue_backfill_probe"}
+    probe_url, _ = local_test_connection(raw_url, database, application_name="queue_backfill_probe")
+    migrate_env = {**atlas_env, "DATABASE_URL": probe_url}
     with subprocess.Popen([*atlas, "1"], cwd=infra, env=migrate_env,
                           stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True) as migrate:
         try:
@@ -80,6 +79,14 @@ try:
         finally:
             if migrate.poll() is None:
                 migrate.terminate()
+    # Retry from a fresh process while the original blocker is still held.
+    # With lock_timeout=0 on the connection, only the migration can stop it.
+    assert sql("SHOW lock_timeout") == "0"
+    start = time.monotonic()
+    retry = subprocess.run([*atlas, "1"], cwd=infra, env=atlas_env,
+                           stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, timeout=8)
+    assert retry.returncode and "55P03" in retry.stdout and "lock timeout" in retry.stdout, retry.stdout
+    print(f"Retry hit the migration's lock timeout (55P03) in {time.monotonic() - start:.3f}s.", flush=True)
 finally:
     lock.stdin.close()
     lock.wait(timeout=10)

@@ -7,23 +7,18 @@ import subprocess
 import pathlib
 import re
 import statistics
+import sys
 import threading
 import time
-from urllib.parse import unquote, urlsplit
 
-dsn = urlsplit(os.environ["INTEGRATION_QUEUE_TEST_DATABASE_URL"])
-if dsn.hostname not in {"localhost", "127.0.0.1", "::1"} or dsn.path != "/zoo_integration_queue_budget":
-    raise SystemExit("Use local PostgreSQL with a disposable database named zoo_integration_queue_budget")
-connection_env = {
-    "PGHOST": dsn.hostname,
-    "PGPORT": str(dsn.port or 5432),
-    "PGDATABASE": dsn.path[1:],
-}
-if dsn.username is not None:
-    connection_env["PGUSER"] = unquote(dsn.username)
-if dsn.password is not None:
-    connection_env["PGPASSWORD"] = unquote(dsn.password)
 root = pathlib.Path(__file__).resolve().parents[2]
+sys.path.insert(0, str(root / "infra/db/tests"))
+from local_test_postgres import local_test_connection
+
+url, connection_env = local_test_connection(
+    os.environ["INTEGRATION_QUEUE_TEST_DATABASE_URL"], "zoo_integration_queue_budget"
+)
+psql = ["psql", url, "-qXAt", "-v", "ON_ERROR_STOP=1"]
 domains = ("federation", "slack")
 queries = {
     name: (root / f"backend/domains/{name}/src/queue_due.sql").read_text()
@@ -69,31 +64,68 @@ clear_due = [
 class Session:
     """Keep psql open so repeated plans use the same connection and prepared SQL."""
 
+    def __init__(self, *, timeout=None):
+        self.timeout = timeout
+
     def __enter__(self):
-        env = {**os.environ, **connection_env}
         self.proc = subprocess.Popen(
-            ["psql", "-qXAt", "-v", "ON_ERROR_STOP=1"],
-            env=env, stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
+            psql, env=connection_env, stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
             text=True,
         )
-        self.execute("SELECT 1")
+        try:
+            self.execute("SELECT 1", timeout=10)
+            if self.timeout is not None:
+                self.execute(f"SET statement_timeout='{self.timeout * 0.8:g}s'")
+        except BaseException:
+            self.__exit__()
+            raise
         return self
 
     def __exit__(self, *_):
-        self.proc.stdin.close()
-        self.proc.wait()
+        try:
+            self.proc.stdin.close()
+            self.proc.wait(timeout=10)
+        except (BrokenPipeError, subprocess.TimeoutExpired):
+            self.proc.kill()
+            self.proc.wait()
+        finally:
+            self.proc.stdout.close()
 
-    def execute(self, sql, *numbers):
+    def execute(self, sql, *numbers, timeout=None, operation=None):
         if numbers:
             sql = sql % tuple(numbers)
-        self.proc.stdin.write(sql.strip() + ";\n\\echo __end_integration_queue__\n")
-        self.proc.stdin.flush()
+        deadline = self.timeout if timeout is None else timeout
+        expired = threading.Event()
+
+        def stop():
+            expired.set()
+            self.proc.kill()
+
+        alarm = None if deadline is None else threading.Timer(deadline, stop)
+        if alarm is not None:
+            alarm.start()
         rows = []
-        for line in self.proc.stdout:
-            if line.rstrip() == "__end_integration_queue__":
-                return "\n".join(rows)
-            rows.append(line.rstrip())
-        raise RuntimeError(f"psql exited while running: {sql}\n" + "\n".join(rows))
+        complete = False
+        try:
+            self.proc.stdin.write(sql.strip() + ";\n\\echo __end_integration_queue__\n")
+            self.proc.stdin.flush()
+            for line in self.proc.stdout:
+                if line.rstrip() == "__end_integration_queue__":
+                    complete = True
+                    break
+                rows.append(line.rstrip())
+        except BrokenPipeError:
+            pass
+        finally:
+            if alarm is not None:
+                alarm.cancel()
+                alarm.join()
+        if expired.is_set():
+            self.proc.wait()
+            raise TimeoutError(f"psql exceeded {deadline}s while running: {operation or sql}")
+        if not complete:
+            raise RuntimeError(f"psql exited while running: {operation or sql}\n" + "\n".join(rows))
+        return "\n".join(rows)
 
 
 def complete_due(fixture):
@@ -215,6 +247,25 @@ def check_empty_writes(db):
         assert db.execute(f"SELECT count(*) FROM {journal}") == "0", table
 
 
+def check_reset_visibility(writer):
+    for (table, target), insert in zip(projection.items(), add_due, strict=True):
+        due = f"SELECT public.integration_queue_due('public.{target}',now())"
+        truncate = f"TRUNCATE {table} CASCADE"
+        writer.execute(insert, 1)
+        with Session(timeout=10) as reader:
+            reader.execute("BEGIN ISOLATION LEVEL REPEATABLE READ")
+            reader.execute("SELECT pg_current_snapshot()")
+            writer.execute("BEGIN", timeout=10)
+            writer.execute(truncate, timeout=10)
+            writer.execute(insert, 2, timeout=10)
+            writer.execute("COMMIT", timeout=10, operation=f"{table} reset COMMIT")
+            assert reader.execute(due) == "1", table
+            reader.execute("COMMIT")
+        assert writer.execute(due) == "2", table
+        writer.execute(truncate, timeout=10)
+        assert writer.execute(due) == "0", table
+
+
 def write_plan_stats(statement_log, commit_log, statement, table, target, jobs, completion):
     statement_plans, commit_plans = map(logged_plans, (statement_log, commit_log))
     plans = statement_plans + commit_plans
@@ -313,8 +364,10 @@ def check_write_budget(db, sizes):
         probe_ids = ",".join(f"'write-{n:07}'" for n in range(probe_first, probe_last + 1))
         finish_probe = f"{finish} WHERE {extra_key}{key} IN ({probe_ids})"
 
-        def due(expected):
-            assert db.execute(f"SELECT public.integration_queue_due('public.{target}',now())") == str(expected)
+        def due(expected, *, timeout=None):
+            assert db.execute(
+                f"SELECT public.integration_queue_due('public.{target}',now())", timeout=timeout
+            ) == str(expected)
 
         previous = previous_buckets = 0
         baseline = {}
@@ -336,7 +389,7 @@ def check_write_budget(db, sizes):
 
             # The journal has unrelated entries (uncommitted, and therefore
             # invisible to scans of this writer). Never force plans in psql.
-            with Session() as other:
+            with Session(timeout=10) as other:
                 other.execute("SET session_replication_role=replica")
                 other.execute("BEGIN")
                 other.execute(insert(1_500_001, 1_503_000))
@@ -344,18 +397,19 @@ def check_write_budget(db, sizes):
                     ("enqueue", insert(probe_first, probe_last), jobs),
                     ("complete", finish_probe, 0),
                 ):
-                    db.execute("SET auto_explain.log_min_duration = 0")
-                    db.execute("BEGIN")
+                    db.execute("SET auto_explain.log_min_duration = 0", timeout=10)
+                    db.execute("BEGIN", timeout=10)
+                    db.execute("SET LOCAL statement_timeout='8s'", timeout=10)
                     start = time.perf_counter()
-                    statement_log = db.execute(statement)
+                    statement_log = db.execute(statement, timeout=10)
                     before_commit = time.perf_counter()
-                    commit_log = db.execute("COMMIT")
+                    commit_log = db.execute("COMMIT", timeout=10, operation=f"{table} {operation} COMMIT")
                     committed = time.perf_counter()
-                    db.execute("SET auto_explain.log_min_duration = -1")
+                    db.execute("SET auto_explain.log_min_duration = -1", timeout=10)
                     buffers, visits, upsert, source_blocks, plans = write_plan_stats(
                         statement_log, commit_log, statement, table, target, jobs, operation == "complete"
                     )
-                    due(expected)
+                    due(expected, timeout=10)
                     if operation in baseline:
                         for step, count in buffers.items():
                             # Allow a new B-tree level per index visit plus
@@ -393,7 +447,7 @@ def reverse_order_writers():
           ORDER BY id LIMIT 1
         """)
 
-    with Session() as admin, concurrent.futures.ThreadPoolExecutor(2) as pool:
+    with Session(timeout=10) as admin, concurrent.futures.ThreadPoolExecutor(2) as pool:
         combined = admin.execute("SELECT to_regclass('public.apub_delivery_heads')") != ""
         if combined:
             admin.execute("ALTER TABLE apub_media_blurhash_queue ENABLE ALWAYS TRIGGER apub_media_schedule_order")
@@ -406,7 +460,7 @@ def reverse_order_writers():
             rendezvous = threading.Barrier(2, timeout=5)
 
             def write(label, first):
-                with Session() as db:
+                with Session(timeout=10) as db:
                     db.execute("SET session_replication_role=replica")
                     db.execute("SET statement_timeout='5s'")
                     db.execute("BEGIN")
@@ -453,13 +507,13 @@ def reverse_order_writers():
 
         # A commit on a shared shard must not wait for another writer that
         # has finished its statement but still holds an open transaction.
-        with Session() as open_writer:
+        with Session(timeout=10) as open_writer:
             open_writer.execute("SET session_replication_role=replica")
             open_writer.execute("BEGIN")
             delivery(open_writer, "open", 1, 0)
 
             def unrelated():
-                with Session() as db:
+                with Session(timeout=10) as db:
                     db.execute("SET session_replication_role=replica")
                     db.execute("SET statement_timeout='2s'")
                     delivery(db, "independent", 1, 0)
@@ -468,7 +522,7 @@ def reverse_order_writers():
             assert admin.execute("SELECT public.activitypub_queue_due()") == "91"
             open_writer.execute("ROLLBACK")
 
-        with Session() as completing:
+        with Session(timeout=10) as completing:
             completing.execute("SET session_replication_role=replica")
             completing.execute("BEGIN")
             completing.execute("UPDATE apub_deliveries SET delivered_at=now() WHERE actor_id='paired-independent-1'")
@@ -480,7 +534,7 @@ def reverse_order_writers():
             assert admin.execute("SELECT count(*) FROM public.apub_delivery_heads WHERE actor_id LIKE 'paired-%'") == "61"
             # While a head flush waits, an unrelated writer can still
             # commit on the same counter shard.
-            with Session() as writer, Session() as head_lock:
+            with Session(timeout=10) as writer, Session(timeout=10) as head_lock:
                 writer.execute("SET session_replication_role=replica")
                 writer.execute("SET statement_timeout='5s'")
                 pid = int(writer.execute("SELECT pg_backend_pid()"))
@@ -524,7 +578,7 @@ def reverse_order_writers():
 
 
 def unrelated_after_completion(delivery):
-    with Session() as db:
+    with Session(timeout=10) as db:
         db.execute("SET session_replication_role=replica")
         db.execute("SET statement_timeout='2s'")
         delivery(db, "after-completion", 1, 0)
@@ -532,14 +586,14 @@ def unrelated_after_completion(delivery):
 
 
 def unrelated_after_head_wait(delivery):
-    with Session() as db:
+    with Session(timeout=10) as db:
         db.execute("SET session_replication_role=replica")
         db.execute("SET statement_timeout='2s'")
         delivery(db, "head-independent", 1, 0)
 
 
 def check_repair():
-    with Session() as db:
+    with Session(timeout=10) as db:
         db.execute("SET session_replication_role=replica")
         # A restored row can be untracked; a manually damaged bucket can
         # also be wrong for rows already present in the projection.
@@ -557,14 +611,13 @@ def check_repair():
         assert db.execute(verify + ",true)") == f"{buckets}|1"
         # The source lock must protect replacement until it commits. A
         # different queue can still complete while maintenance is open.
-        env = {**os.environ, **connection_env}
         blocked = subprocess.run(
-            ["psql", "-qXAt", "-v", "ON_ERROR_STOP=1", "-c",
+            [*psql, "-c",
              "SET lock_timeout='100ms'; DELETE FROM apub_media_blurhash_queue WHERE post_id='restored'"],
-            env=env, capture_output=True, text=True, timeout=5,
+            env=connection_env, capture_output=True, text=True, timeout=5,
         )
         assert blocked.returncode and "lock timeout" in blocked.stderr, blocked.stderr
-        with Session() as unrelated:
+        with Session(timeout=10) as unrelated:
             unrelated.execute("SET lock_timeout='250ms'")
             unrelated.execute("SET session_replication_role=replica")
             unrelated.execute("INSERT INTO slack_channel_syncs(team_id,slack_channel_id) VALUES ('fixture','repair-independent')")
@@ -609,6 +662,7 @@ with Session() as fixture:
     for table, target in projection.items():
         for event in ("track", "insert", "update", "delete", "clear"):
             fixture.execute(f"ALTER TABLE {table} ENABLE ALWAYS TRIGGER {event}_{target}")
+    check_reset_visibility(fixture)
     check_empty_writes(fixture)
     check_write_budget(fixture, sizes if len(sizes) > 1 else (300, 3000))
     previous = 0
@@ -656,7 +710,7 @@ with Session() as fixture:
         previous = size
 
     def write_job(n, finishing=False, rollback=False):
-        with Session() as connection:
+        with Session(timeout=10) as connection:
             connection.execute("SET session_replication_role=replica")
             connection.execute("BEGIN")
             if finishing:
