@@ -195,6 +195,9 @@ ANALYZE;
         rows: None,
     };
     let unfurls_of = "(SELECT COALESCE(jsonb_agg(jsonb_strip_nulls(jsonb_build_object('app_id',i.app_id,'name',a.name,'url',u.url,'card',u.card::jsonb,'components',u.components::jsonb))),'[]'::jsonb)::text FROM app_link_unfurls u JOIN app_installations i ON i.id=u.installation_id JOIN apps a ON a.id=i.app_id WHERE u.message_id=m.id)";
+    let unfurl_aggregate = "SELECT COALESCE(jsonb_agg(jsonb_strip_nulls(jsonb_build_object('app_id',i.app_id,'name',a.name,'url',u.url,'card',u.card::jsonb,'components',u.components::jsonb))),'[]'::jsonb)::text FROM app_link_unfurls u JOIN app_installations i ON i.id=u.installation_id JOIN apps a ON a.id=i.app_id WHERE u.message_id=$1";
+    let projection: String = db.query_one(unfurl_aggregate, &[&mid]).await?.get(0);
+    assert_eq!(serde_json::from_str::<Vec<Value>>(&projection)?.len(), U);
     let batch = BATCH as f64;
     let per_batch = batch * DENSITY as f64;
     // A: App の数（履歴では増えない）。fixture の 2 件に、マイグレーションが入れる標準 App（zoobot など）が加わる。
@@ -330,7 +333,7 @@ ANALYZE;
         q(
             "unfurl-aggregate",
             UI,
-            "SELECT COALESCE(jsonb_agg(jsonb_strip_nulls(jsonb_build_object('app_id',i.app_id,'name',a.name,'url',u.url,'card',u.card::jsonb,'components',u.components::jsonb))),'[]'::jsonb)::text FROM app_link_unfurls u JOIN app_installations i ON i.id=u.installation_id JOIN apps a ON a.id=i.app_id WHERE u.message_id=$1",
+            unfurl_aggregate,
             &[&mid],
             &[
                 ("app_link_unfurls", 3. * U as f64),
@@ -342,7 +345,7 @@ ANALYZE;
             "unfurl-update",
             MESSAGE_EXTENSIONS,
             "UPDATE messages SET app_unfurls=$2,updated_at=CURRENT_TIMESTAMP WHERE id=$1",
-            &[&mid, "[]"],
+            &[&mid, &projection],
             &[],
         ),
         q(
