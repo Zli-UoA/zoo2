@@ -21,22 +21,21 @@ const BLOCK_GROWTH: u64 = 32;
 // with the stored display data and can evaluate the projection again to write it.
 const DISPLAY_ATTACHMENTS: u64 = 2;
 const DISPLAY_MAX_BLOCKS: u64 = 256;
-type DisplayPlans = Arc<Mutex<Vec<Value>>>;
+type NestedPlans = Arc<Mutex<Vec<Value>>>;
 
 async fn measuring_connection(
     settings: &tokio_postgres::Config,
     sql: &str,
-) -> Result<(Client, DisplayPlans)> {
+) -> Result<(Client, NestedPlans)> {
     let (client, mut connection) = settings.connect(NoTls).await?;
-    let plans = DisplayPlans::default();
+    let plans = NestedPlans::default();
     let output = plans.clone();
     tokio::spawn(async move {
         while let Some(message) = std::future::poll_fn(|cx| connection.poll_message(cx)).await {
             if let Ok(tokio_postgres::AsyncMessage::Notice(notice)) = message
                 && let Some(at) = notice.message().find('{')
                 && let Ok(plan) = serde_json::from_str::<Value>(&notice.message()[at..])
-                && plan["Plan"]["Operation"] == "Update"
-                && plan["Plan"]["Relation Name"] == "messages"
+                && plan.get("Plan").is_some()
             {
                 output.lock().unwrap().push(plan);
             }
@@ -68,144 +67,40 @@ async fn connect(settings: &tokio_postgres::Config) -> Result<Client> {
 
 #[tokio::test]
 async fn attachment_writes_only_scan_the_target_channel() -> Result<()> {
-    let mut settings: tokio_postgres::Config = Config::from_env().database_url.parse()?;
+    let settings: tokio_postgres::Config = Config::from_env().database_url.parse()?;
     let admin = connect(&settings).await?;
-    let database = format!("attachment_budget_{}", Uuid::new_v4().simple());
-    admin
-        .batch_execute(&format!("CREATE DATABASE {database}"))
-        .await?;
-    settings.dbname(&database);
-    let result = check(&settings).await;
-    admin
-        .batch_execute(&format!("DROP DATABASE {database} WITH (FORCE)"))
-        .await?;
-    result
-}
-
-async fn check(settings: &tokio_postgres::Config) -> Result<()> {
-    let fixture = connect(settings).await?;
-    fixture.batch_execute(SCHEMA).await?;
-    fixture.batch_execute("
-        INSERT INTO users(id,user_name,display_name) VALUES ('author','author','Author');
-        INSERT INTO channels(id,channel_name,created_user_id,is_private)
-        VALUES ('target','target','author',false), ('background','background','author',false);
-        INSERT INTO messages(id,user_id,channel_id,content)
-        VALUES ('target','author','target','target'), ('background','author','background','background');
-        INSERT INTO attachments(id,message_id,uploader_id,channel_id,file_name,file_size,content_type,storage_key)
-        VALUES ('attached','target','author','target','photo',1,'image/png','attached'),
-               ('unattached',NULL,'author','target','photo',1,'image/png','unattached');
-    ").await?;
     let mut errors = Vec::new();
-    let mut small_blocks = [0; 2];
-    let mut small_display_blocks = 0;
-    for (start, history) in [(1_i64, 300_000_i64), (300_001, 1_000_000)] {
-        // Seed unrelated history without running the display trigger (the
-        // measured writes still run all production triggers).
-        fixture.batch_execute(&format!("
-            BEGIN;
-            SET LOCAL session_replication_role=replica;
-            INSERT INTO attachments(id,message_id,uploader_id,channel_id,file_name,file_size,content_type,storage_key)
-            SELECT 'history-'||i, CASE WHEN i%4=0 THEN NULL ELSE 'background' END,
-                   'author','background','photo',1,'image/png','history-'||i
-            FROM generate_series({start},{history}) i;
-            COMMIT;
-            ANALYZE attachments;
-        ")).await?;
-        for (index, (label, sql, expected, max_blocks)) in [
-            (
-                "delete",
-                DELETE,
-                vec![("attached".to_owned(), false)],
-                DELETE_MAX_BLOCKS,
-            ),
-            (
-                "mark",
-                MARK,
-                vec![
-                    ("attached".to_owned(), true),
-                    ("unattached".to_owned(), true),
-                ],
-                MARK_MAX_BLOCKS,
-            ),
-        ]
-        .into_iter()
-        .enumerate()
-        {
-            let mark = label == "mark";
-            let (mut single, plans) = measuring_connection(settings, sql).await?;
-            let first = measure(&mut single, &plans, &expected, mark).await?;
-            let mut solo = vec![first.elapsed];
-            let mut largest_scan = first.scanned;
-            let mut largest_blocks = first.blocks;
-            let mut indexed = first.indexed;
-            let mut display = first.display_work;
-            eprintln!("{history} {label} first_plan={}", first.plan);
-            if let Some(plan) = first.display_plan {
-                eprintln!("{history} {label} first_display_plan={plan}");
-            }
-            for _ in 1..30 {
-                let sample = measure(&mut single, &plans, &expected, mark).await?;
-                solo.push(sample.elapsed);
-                largest_scan = largest_scan.max(sample.scanned);
-                largest_blocks = largest_blocks.max(sample.blocks);
-                indexed &= sample.indexed;
-                display.include(sample.display_work);
-            }
-
-            let mut workers = tokio::task::JoinSet::new();
-            let barrier = std::sync::Arc::new(tokio::sync::Barrier::new(8));
-            for _ in 0..8 {
-                let (mut client, plans) = measuring_connection(settings, sql).await?;
-                let expected = expected.clone();
-                let barrier = barrier.clone();
-                workers.spawn(async move {
-                    barrier.wait().await;
-                    let mut result = Vec::with_capacity(4);
-                    for _ in 0..4 {
-                        result.push(measure(&mut client, &plans, &expected, mark).await?);
-                    }
-                    Ok::<_, anyhow::Error>(result)
-                });
-            }
-            let mut concurrent = Vec::with_capacity(32);
-            while let Some(batch) = workers.join_next().await {
-                for sample in batch?? {
-                    concurrent.push(sample.elapsed);
-                    largest_scan = largest_scan.max(sample.scanned);
-                    largest_blocks = largest_blocks.max(sample.blocks);
-                    indexed &= sample.indexed;
-                    display.include(sample.display_work);
-                }
-            }
-            eprintln!(
-                "{history} {label} scanned={largest_scan} blocks={largest_blocks} channel_index={indexed}                  single_ms={:?} parallel_ms={:?}",
-                percentiles(solo),
-                percentiles(concurrent)
-            );
-            if largest_scan > TARGET_ATTACHMENTS || largest_blocks > max_blocks || !indexed {
-                errors.push(format!("{history} {label}: scanned={largest_scan}, blocks={largest_blocks}, channel_index={indexed}"));
-            }
-            if mark {
-                eprintln!("{history} {label} display={display:?}");
-                if display.rows > DISPLAY_ATTACHMENTS
-                    || !display.indexed
-                    || display.blocks > DISPLAY_MAX_BLOCKS
-                {
-                    errors.push(format!(
-                        "{history} {label}: display budget exceeded: {display:?}"
-                    ));
-                }
-                if start == 1 {
-                    small_display_blocks = display.blocks;
-                } else if display.blocks > small_display_blocks + BLOCK_GROWTH {
-                    errors.push(format!("{history} {label}: display blocks grew from {small_display_blocks} to {} (allowance {BLOCK_GROWTH})", display.blocks));
-                }
-            }
-            if start == 1 {
-                small_blocks[index] = largest_blocks;
-            } else if largest_blocks > small_blocks[index] + BLOCK_GROWTH {
-                errors.push(format!("{history} {label}: blocks grew from {} to {largest_blocks} (allowance {BLOCK_GROWTH})", small_blocks[index]));
-            }
+    for (sql, label, mark, max_blocks) in [
+        (DELETE, "delete", false, DELETE_MAX_BLOCKS),
+        (MARK, "mark", true, MARK_MAX_BLOCKS),
+    ] {
+        let mut baseline = None;
+        for history in [300_000, 1_000_000] {
+            // Start each scale and operation from committed fixtures. The
+            // preceding case's rolled-back row and index versions would
+            // otherwise carry over into this measurement.
+            let database = format!("attachment_budget_{}", Uuid::new_v4().simple());
+            admin
+                .batch_execute(&format!("CREATE DATABASE {database}"))
+                .await?;
+            let mut case_settings = settings.clone();
+            case_settings.dbname(&database);
+            let result = check(
+                &case_settings,
+                history,
+                sql,
+                label,
+                mark,
+                max_blocks,
+                baseline,
+            )
+            .await;
+            admin
+                .batch_execute(&format!("DROP DATABASE {database} WITH (FORCE)"))
+                .await?;
+            let (blocks, display_blocks, violations) = result?;
+            baseline = Some((blocks, display_blocks));
+            errors.extend(violations);
         }
     }
     ensure!(
@@ -214,6 +109,123 @@ async fn check(settings: &tokio_postgres::Config) -> Result<()> {
         errors.join("\n")
     );
     Ok(())
+}
+
+async fn check(
+    settings: &tokio_postgres::Config,
+    history: i64,
+    sql: &str,
+    label: &'static str,
+    mark: bool,
+    max_blocks: u64,
+    baseline: Option<(u64, u64)>,
+) -> Result<(u64, u64, Vec<String>)> {
+    let fixture = connect(settings).await?;
+    fixture.batch_execute(SCHEMA).await?;
+    fixture.batch_execute(&format!("
+        INSERT INTO users(id,user_name,display_name) VALUES ('author','author','Author');
+        INSERT INTO channels(id,channel_name,created_user_id,is_private)
+        VALUES ('target','target','author',false), ('background','background','author',false);
+        INSERT INTO messages(id,user_id,channel_id,content)
+        VALUES ('target','author','target','target'), ('background','author','background','background');
+        INSERT INTO attachments(id,message_id,uploader_id,channel_id,file_name,file_size,content_type,storage_key)
+        VALUES ('attached','target','author','target','photo',1,'image/png','attached'),
+               ('unattached',NULL,'author','target','photo',1,'image/png','unattached');
+        BEGIN;
+        SET LOCAL session_replication_role=replica;
+        INSERT INTO attachments(id,message_id,uploader_id,channel_id,file_name,file_size,content_type,storage_key)
+        SELECT 'history-'||i, CASE WHEN i%4=0 THEN NULL ELSE 'background' END,
+               'author','background','photo',1,'image/png','history-'||i
+        FROM generate_series(1,{history}) i;
+        COMMIT;
+        ANALYZE attachments;
+    ")).await?;
+    let expected = if mark {
+        vec![
+            ("attached".to_owned(), true),
+            ("unattached".to_owned(), true),
+        ]
+    } else {
+        vec![("attached".to_owned(), false)]
+    };
+    let mut errors = Vec::new();
+    let (mut single, plans) = measuring_connection(settings, sql).await?;
+    let mut solo = Vec::with_capacity(30);
+    for _ in 0..30 {
+        solo.push(measure(&mut single, &plans, &expected, mark).await?);
+    }
+    solo[0].log(history, label, "solo first");
+
+    let mut workers = tokio::task::JoinSet::new();
+    let barrier = std::sync::Arc::new(tokio::sync::Barrier::new(8));
+    for _ in 0..8 {
+        let (mut client, plans) = measuring_connection(settings, sql).await?;
+        let expected = expected.clone();
+        let barrier = barrier.clone();
+        workers.spawn(async move {
+            let mut result = Vec::with_capacity(4);
+            for _ in 0..4 {
+                // Each wave starts after all sessions have rolled back the
+                // preceding one, with eight contenders on the same rows.
+                barrier.wait().await;
+                result.push(measure(&mut client, &plans, &expected, mark).await?);
+            }
+            Ok::<_, anyhow::Error>(result)
+        });
+    }
+    let mut concurrent = Vec::with_capacity(8);
+    while let Some(batch) = workers.join_next().await {
+        concurrent.push(batch??);
+    }
+    for batch in &concurrent {
+        batch[0].log(history, label, "parallel first");
+    }
+    let concurrent: Vec<_> = concurrent.into_iter().flatten().collect();
+    let samples = solo.iter().chain(&concurrent);
+    let largest_scan = samples.clone().map(|sample| sample.scanned).max().unwrap();
+    let indexed = samples.clone().all(|sample| sample.indexed);
+    let parent_peak = samples.clone().max_by_key(|sample| sample.blocks).unwrap();
+    let largest_blocks = parent_peak.blocks;
+    let display_peak = samples
+        .clone()
+        .max_by_key(|sample| sample.display_work.blocks)
+        .unwrap();
+    let mut display = display_peak.display_work;
+    for sample in samples {
+        display.include(sample.display_work);
+    }
+    eprintln!(
+        "{history} {label} scanned={largest_scan} blocks={largest_blocks} channel_index={indexed} single_ms={:?} parallel_ms={:?}",
+        percentiles(solo.iter().map(|sample| sample.elapsed).collect()),
+        percentiles(concurrent.iter().map(|sample| sample.elapsed).collect())
+    );
+    parent_peak.log(history, label, "parent peak");
+    if mark {
+        display_peak.log(history, label, "display peak");
+    }
+    if largest_scan > TARGET_ATTACHMENTS || largest_blocks > max_blocks || !indexed {
+        errors.push(format!("{history} {label}: scanned={largest_scan}, blocks={largest_blocks}, channel_index={indexed}"));
+    }
+    if mark {
+        eprintln!("{history} {label} display={display:?}");
+        if display.rows > DISPLAY_ATTACHMENTS
+            || !display.indexed
+            || display.blocks > DISPLAY_MAX_BLOCKS
+        {
+            errors.push(format!(
+                "{history} {label}: display budget exceeded: {display:?}"
+            ));
+        }
+    }
+    if let Some((small_blocks, small_display_blocks)) = baseline {
+        if largest_blocks > small_blocks + BLOCK_GROWTH {
+            errors.push(format!("{history} {label}: blocks grew from {small_blocks} to {largest_blocks} (allowance {BLOCK_GROWTH})"));
+        }
+        if display.blocks > small_display_blocks + BLOCK_GROWTH {
+            errors.push(format!("{history} {label}: display blocks grew from {small_display_blocks} to {} (allowance {BLOCK_GROWTH})", display.blocks));
+        }
+    }
+    Ok((largest_blocks, display.blocks, errors))
 }
 
 #[derive(Debug, Clone, Copy)]
@@ -236,19 +248,31 @@ struct Sample {
     scanned: u64,
     blocks: u64,
     indexed: bool,
-    display_plan: Option<Value>,
+    nested: Vec<Value>,
     display_work: DisplayWork,
     elapsed: Duration,
 }
 
+impl Sample {
+    fn log(&self, history: i64, label: &str, sample: &str) {
+        eprintln!(
+            "{history} {label} {sample}: {}",
+            serde_json::json!({"parent": self.plan, "nested": self.nested}),
+        );
+    }
+}
+
 async fn measure(
     client: &mut Client,
-    plans: &DisplayPlans,
+    plans: &NestedPlans,
     expected: &[(String, bool)],
     mark: bool,
 ) -> Result<Sample> {
     let start = Instant::now();
     let tx = client.transaction().await?;
+    // auto_explain also reports the post-write assertions from the previous
+    // transaction on this connection. Keep only plans from the measured write.
+    plans.lock().unwrap().clear();
     let explain = tx
         .simple_query("EXPLAIN (ANALYZE, BUFFERS, FORMAT JSON) EXECUTE scoped_write('target')")
         .await?;
@@ -262,15 +286,20 @@ async fn measure(
         })
         .ok_or_else(|| anyhow::anyhow!("missing EXPLAIN plan"))??;
     let elapsed = start.elapsed();
-    let mut display_plans = std::mem::take(&mut *plans.lock().unwrap());
+    let nested = std::mem::take(&mut *plans.lock().unwrap());
+    let display_plans: Vec<_> = nested
+        .iter()
+        .filter(|plan| {
+            plan["Plan"]["Operation"] == "Update" && plan["Plan"]["Relation Name"] == "messages"
+        })
+        .collect();
     ensure!(
         display_plans.len() == usize::from(mark),
         "expected {} refresh_message_display UPDATE plans, got {}",
         usize::from(mark),
         display_plans.len()
     );
-    let display_plan = display_plans.pop();
-    let display_work = display_plan.as_ref().map_or(
+    let display_work = display_plans.first().map_or(
         DisplayWork {
             rows: 0,
             blocks: 0,
@@ -327,7 +356,7 @@ async fn measure(
         scanned,
         blocks,
         indexed,
-        display_plan,
+        nested,
         display_work,
         elapsed,
     })
