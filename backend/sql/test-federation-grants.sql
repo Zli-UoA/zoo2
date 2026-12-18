@@ -18,7 +18,7 @@ BEGIN
  OR has_table_privilege(current_user,'apub_delivery_heads','INSERT, UPDATE, DELETE, TRUNCATE')
  OR has_column_privilege(current_user,'apub_delivery_heads','user_id','SELECT')
  OR has_table_privilege(current_user,'apub_delivery_head_changes','SELECT, INSERT, UPDATE, DELETE, TRUNCATE')
- OR has_function_privilege(current_user,'refresh_apub_delivery_head(text,text)','EXECUTE') THEN
+ OR has_function_privilege(current_user,'refresh_apub_delivery_head(text,text,bigint)','EXECUTE') THEN
    RAISE EXCEPTION 'federation head privileges or lease projection are incorrect';
  END IF;
  IF has_table_privilege(current_user,'messages','INSERT')

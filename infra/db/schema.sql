@@ -1789,14 +1789,12 @@ CREATE TABLE apub_deliveries (
   failed boolean NOT NULL DEFAULT false,
   created_at timestamptz NOT NULL DEFAULT now()
 );
-CREATE INDEX idx_apub_delivery_pending ON apub_deliveries(next_attempt_at) WHERE delivered_at IS NULL AND NOT failed;
 CREATE INDEX idx_apub_delivery_recipient_sequence ON apub_deliveries(user_id, actor_id, sequence)
-  WHERE delivered_at IS NULL AND NOT failed;
-CREATE INDEX idx_apub_delivery_pending_sequence ON apub_deliveries(sequence)
   WHERE delivered_at IS NULL AND NOT failed;
 -- Transactional projection of the earliest unfinished delivery for each recipient.
 -- Flushes lock only projection rows, in recipient-key order.
 CREATE TABLE apub_delivery_heads (
+  pending_count bigint NOT NULL DEFAULT 0 CHECK (pending_count>=0),
   user_id text NOT NULL,
   actor_id text NOT NULL,
   delivery_id text,
@@ -1808,6 +1806,8 @@ CREATE INDEX idx_apub_delivery_heads_ready ON apub_delivery_heads(ready_at, sequ
 
 -- Uncommitted recipient keys and a single deferred flush event per writer.
 CREATE TABLE apub_delivery_head_changes (
+  pending_delta bigint NOT NULL DEFAULT 0,
+  first_added bigint,
   writer xid8 NOT NULL,
   flush boolean NOT NULL,
   user_id text NOT NULL,
@@ -1816,7 +1816,7 @@ CREATE TABLE apub_delivery_head_changes (
   PRIMARY KEY (writer, flush, user_id, actor_id)
 );
 
-CREATE FUNCTION refresh_apub_delivery_head(owner_id text, recipient_id text) RETURNS void
+CREATE FUNCTION refresh_apub_delivery_head(owner_id text, recipient_id text, first_candidate bigint) RETURNS void
 LANGUAGE plpgsql SET search_path = pg_catalog, pg_temp AS $$
 DECLARE head record;
 BEGIN
@@ -1825,7 +1825,7 @@ BEGIN
   INTO head
   FROM public.apub_deliveries d
   WHERE d.delivered_at IS NULL AND NOT d.failed
-    AND (d.user_id,d.actor_id,d.sequence) >= (owner_id,recipient_id,'-9223372036854775808'::bigint)
+    AND (d.user_id,d.actor_id,d.sequence) >= (owner_id,recipient_id,first_candidate)
     AND (d.user_id,d.actor_id,d.sequence) <= (owner_id,recipient_id,'9223372036854775807'::bigint)
   ORDER BY d.user_id,d.actor_id,d.sequence LIMIT 1;
 
@@ -1835,10 +1835,10 @@ BEGIN
     WHERE user_id=owner_id AND actor_id=recipient_id
       AND (delivery_id,sequence,ready_at) IS DISTINCT FROM (head.id,head.sequence,head.ready_at);
   ELSE
-    DELETE FROM public.apub_delivery_heads WHERE user_id=owner_id AND actor_id=recipient_id;
+    RAISE EXCEPTION 'pending delivery count has no corresponding head';
   END IF;
 END $$;
-REVOKE EXECUTE ON FUNCTION refresh_apub_delivery_head(text,text) FROM PUBLIC;
+REVOKE EXECUTE ON FUNCTION refresh_apub_delivery_head(text,text,bigint) FROM PUBLIC;
 
 CREATE FUNCTION stage_apub_delivery_head() RETURNS trigger
 LANGUAGE plpgsql SECURITY DEFINER SET search_path = pg_catalog, pg_temp AS $$
@@ -1866,14 +1866,18 @@ BEGIN
   END IF;
 
   writer_id := pg_current_xact_id();
-  INSERT INTO public.apub_delivery_head_changes AS staged(writer,flush,user_id,actor_id,first_sequence)
-  SELECT writer_id,false,owner_id,recipient_id,min(sequence)
-  FROM (VALUES (old_owner,old_recipient,old_sequence),(new_owner,new_recipient,new_sequence))
-       keys(owner_id,recipient_id,sequence)
+  INSERT INTO public.apub_delivery_head_changes AS staged(
+    writer,flush,user_id,actor_id,first_sequence,pending_delta,first_added)
+  SELECT writer_id,false,owner_id,recipient_id,min(sequence),sum(delta),
+         min(sequence) FILTER (WHERE delta=1)
+  FROM (VALUES (old_owner,old_recipient,old_sequence,-1),(new_owner,new_recipient,new_sequence,1))
+       keys(owner_id,recipient_id,sequence,delta)
   WHERE owner_id IS NOT NULL
   GROUP BY owner_id,recipient_id
   ON CONFLICT (writer,flush,user_id,actor_id) DO UPDATE
-  SET first_sequence=EXCLUDED.first_sequence WHERE staged.first_sequence>EXCLUDED.first_sequence;
+  SET first_sequence=LEAST(staged.first_sequence,EXCLUDED.first_sequence),
+      pending_delta=staged.pending_delta+EXCLUDED.pending_delta,
+      first_added=LEAST(staged.first_added,EXCLUDED.first_added);
   IF FOUND THEN
     INSERT INTO public.apub_delivery_head_changes(writer,flush,user_id,actor_id,first_sequence)
     VALUES (writer_id,true,'','',0) ON CONFLICT DO NOTHING;
@@ -1897,16 +1901,30 @@ BEGIN
   ON CONFLICT (user_id,actor_id) DO UPDATE SET sequence=current_head.sequence WHERE false;
 
   FOR recipient IN
-    SELECT changed.user_id,changed.actor_id
+    SELECT changed.user_id,changed.actor_id,changed.first_sequence,changed.first_added,
+           head.sequence,
+           head.pending_count+changed.pending_delta AS remaining,
+           changed.pending_delta
     FROM public.apub_delivery_head_changes changed
     CROSS JOIN LATERAL (
-      SELECT sequence FROM public.apub_delivery_heads
+      SELECT sequence,pending_count FROM public.apub_delivery_heads
       WHERE user_id=changed.user_id AND actor_id=changed.actor_id LIMIT 1
     ) head
     WHERE changed.writer=NEW.writer AND NOT changed.flush
-      AND (head.sequence IS NULL OR head.sequence>=changed.first_sequence)
   LOOP
-    PERFORM public.refresh_apub_delivery_head(recipient.user_id,recipient.actor_id);
+    IF recipient.remaining=0 THEN
+      DELETE FROM public.apub_delivery_heads
+      WHERE user_id=recipient.user_id AND actor_id=recipient.actor_id;
+    ELSE
+      IF recipient.pending_delta<>0 THEN
+        UPDATE public.apub_delivery_heads SET pending_count=recipient.remaining
+        WHERE user_id=recipient.user_id AND actor_id=recipient.actor_id;
+      END IF;
+      IF recipient.sequence IS NULL OR recipient.sequence>=recipient.first_sequence THEN
+        PERFORM public.refresh_apub_delivery_head(recipient.user_id,recipient.actor_id,
+          LEAST(recipient.sequence,recipient.first_added));
+      END IF;
+    END IF;
   END LOOP;
   DELETE FROM public.apub_delivery_head_changes WHERE writer=NEW.writer;
   RETURN NULL;
