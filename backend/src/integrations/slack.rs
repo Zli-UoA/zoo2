@@ -12,6 +12,7 @@ use crate::{
 pub(super) const DESCRIPTOR: Descriptor = Descriptor {
     id: "slack",
     name: "Slack",
+    queue_due_sql: citadel_slack::QUEUE_DUE_SQL,
     mode_env: "ZOO_INTEGRATION_SLACK_MODE",
     legacy_mode: |dedicated| {
         if dedicated || !slack::worker_enabled() {

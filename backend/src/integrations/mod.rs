@@ -44,6 +44,7 @@ fn configured_mode(name: &str) -> anyhow::Result<Option<Mode>> {
 struct Descriptor {
     id: &'static str,
     name: &'static str,
+    queue_due_sql: &'static str,
     mode_env: &'static str,
     legacy_mode: fn(bool) -> Mode,
     configure_api: fn(Mode, &Config) -> anyhow::Result<()>,
@@ -114,6 +115,25 @@ struct Status {
     enabled: bool,
     configured: bool,
     worker_mode: Mode,
+    queue: Option<Queue>,
+}
+
+#[derive(Serialize)]
+struct Queue {
+    due: u64,
+    capped: bool,
+}
+
+async fn queue_status(db: &mut toasty::Db, entry: &Descriptor) -> Result<Queue, AppError> {
+    let mut tx = db.transaction().await?;
+    let value = crate::apps::one(&mut tx, entry.queue_due_sql, &[]).await?;
+    let count = value
+        .as_u64()
+        .ok_or_else(|| AppError::Internal(anyhow::anyhow!("Invalid integration queue count")))?;
+    Ok(Queue {
+        due: count.min(100),
+        capped: count > 100,
+    })
 }
 
 async fn status(
@@ -130,16 +150,24 @@ async fn status(
     }
     drop(tx);
 
-    let statuses = modes
-        .entries()
-        .map(|(entry, mode)| Status {
+    let mut statuses = Vec::with_capacity(REGISTRY.len());
+    for (entry, mode) in modes.entries() {
+        let queue = queue_status(&mut db, entry).await.ok();
+        if queue.is_none() {
+            tracing::warn!(
+                integration = entry.id,
+                "Integration queue status unavailable"
+            );
+        }
+        statuses.push(Status {
             id: entry.id,
             name: entry.name,
             enabled: (entry.enabled)(&state.config),
             configured: (entry.configured)(&state.config),
             worker_mode: mode,
-        })
-        .collect::<Vec<_>>();
+            queue,
+        });
+    }
     Ok(([(header::CACHE_CONTROL, "no-store")], Json(statuses)))
 }
 

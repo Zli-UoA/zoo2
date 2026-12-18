@@ -30,7 +30,16 @@ async fn integration_status_requires_an_administrator_and_exposes_only_status() 
         .exec(&mut db)
         .await?;
 
-    let app = create_router(AppState::new(db, config));
+    toasty::sql::statement(
+        "INSERT INTO slack_import_jobs(id,created_by,status,file_name,file_size,storage_key)
+         SELECT $1 || ':' || n, $1, 'analyzing', 'sample.zip', 1, 'unused'
+         FROM generate_series(1,101) AS n",
+    )
+    .bind(admin.as_str())
+    .exec(&mut db)
+    .await?;
+
+    let app = create_router(AppState::new(db.clone(), config));
     let request = |user: &str| {
         Request::get("/api/integrations/status")
             .header("x-dev-user", user)
@@ -45,13 +54,18 @@ async fn integration_status_requires_an_administrator_and_exposes_only_status() 
     assert_eq!(response.status(), StatusCode::OK);
     assert_eq!(response.headers()[header::CACHE_CONTROL], "no-store");
     let data: Vec<Value> = serde_json::from_slice(&to_bytes(response.into_body(), 8192).await?)?;
+    toasty::sql::statement("DELETE FROM slack_import_jobs WHERE created_by=$1")
+        .bind(admin.as_str())
+        .exec(&mut db)
+        .await?;
     assert!(data.iter().any(|entry| entry["id"] == "activitypub"));
     assert!(data.contains(&json!({
         "id": "slack",
         "name": "Slack",
         "enabled": true,
         "configured": true,
-        "worker_mode": "embedded"
+        "worker_mode": "embedded",
+        "queue": { "due": 100, "capped": true }
     })));
     Ok(())
 }
