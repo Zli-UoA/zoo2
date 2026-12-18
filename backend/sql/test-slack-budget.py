@@ -37,14 +37,33 @@ def visits(node):
     return own + sum(visits(child) for child in node.get("Plans", []))
 
 
-def check_buffers(samples, key, plan, allowance=16):
+def shared_blocks(plan):
+    return plan["Shared Hit Blocks"] + plan["Shared Read Blocks"]
+
+
+def check_buffers(samples, key, plan, allowance=16, *, context=None):
     # Root buffers include child and trigger work. Allow 16 blocks for index
     # height and page boundaries, or 50% for work that touches many keys.
-    blocks = plan["Shared Hit Blocks"] + plan["Shared Read Blocks"]
+    blocks = shared_blocks(plan)
     first = samples.setdefault(key, blocks)
     if blocks > first + max(allowance, first // 2):
-        raise RuntimeError((key, "shared buffers", first, blocks))
+        raise RuntimeError((key, "shared buffers", first, blocks, context if context is not None else plan))
     return blocks
+
+
+def measure_case(setup, execute, verify=""):
+    # Compare executions of the same prepared statement in the same backend.
+    # A savepoint restores the fixture and releases locks before the second
+    # execution, while leaving the prepared plan and backend caches available.
+    attempt = f"SAVEPOINT measured; {EXPLAIN} {execute}; {verify} ROLLBACK TO measured; RELEASE measured;"
+    try:
+        raw = subprocess.check_output(PSQL, input=setup + attempt * 2 + "ROLLBACK;", text=True).lstrip()
+    except subprocess.CalledProcessError as error:
+        raise RuntimeError(("case execution failed", execute, error.output)) from error
+    first, end = json.JSONDecoder().raw_decode(raw)
+    repeat = json.loads(raw[end:])
+    yield "first", first[0]
+    yield "repeat", repeat[0]
 
 
 def sample(_):
@@ -84,18 +103,17 @@ def mentions(total, baseline):
         INSERT INTO messages(id,channel_id,user_id,content,import_version,import_team_id,import_channel_id)
           SELECT 'foreign'||i,'other','probe','@slack-probe',1,'OTHER','C' FROM generate_series(1,{other}) i;
         PREPARE lookup(text,text,text) AS {body};
-        {EXPLAIN} EXECUTE lookup('T','{needle}','[{{"f":"46a88c21-0ed8-8e60-2dcf-22bbc6004fab","t":"probe"}}]');
-        ROLLBACK;
         """
-        result = json.loads(subprocess.check_output(PSQL, input=sql, text=True))[0]
-        plan = result["Plan"]
-        rows = visits(plan)
-        print("mentions", total, needle, other, rows, result["Execution Time"], plan["Shared Hit Blocks"] + plan["Shared Read Blocks"])
-        blocks = plan["Shared Hit Blocks"] + plan["Shared Read Blocks"]
-        if blocks > 2 * baseline.setdefault((needle, other), blocks):
-            raise RuntimeError("Slack mention buffers grew with history")
-        if plan["Actual Rows"] != expected or rows > 10 or "idx_messages_import_mentions" not in json.dumps(plan):
-            raise RuntimeError(plan)
+        selector = json.dumps([{"f": "46a88c21-0ed8-8e60-2dcf-22bbc6004fab", "t": "probe"}])
+        for attempt, result in measure_case(sql, f"EXECUTE lookup('T','{needle}','{selector}')"):
+            plan = result["Plan"]
+            rows = visits(plan)
+            blocks = shared_blocks(plan)
+            print("mentions", total, needle, other, attempt, rows, result["Execution Time"], blocks)
+            if attempt == "repeat" and blocks > 2 * baseline.setdefault((needle, other), blocks):
+                raise RuntimeError(("Slack mention buffers grew with history", plan))
+            if plan["Actual Rows"] != expected or rows > 10 or "idx_messages_import_mentions" not in json.dumps(plan):
+                raise RuntimeError(plan)
 
 
 def replay_and_lookup(total):
@@ -317,24 +335,23 @@ def save_and_react(start, total, samples):
         SET LOCAL plan_cache_mode=force_generic_plan;
         SET LOCAL zoo.suppress_app_events='on';
         PREPARE op({params}) AS {body};
-        {EXPLAIN} EXECUTE op({args});
-        {verify}
-        ROLLBACK;
         """
-        result = json.loads(subprocess.check_output(PSQL, input=sql, text=True))[0]
-        plan = result["Plan"]
-        blocks = check_buffers(samples, (command, args), plan)
-        print(command, total, visits(plan), result["Execution Time"], blocks)
-        if command in ("attach", "pin_sync", "fill_forwards") and plan["Actual Rows"] != 1:
-            raise RuntimeError((command, plan["Actual Rows"]))
-        if command in ("archive_channels", "finish_zip", "pin_upload", "unreact"):
-            expected = 0 if "'expired'" in args or "'stale'" in args else 1
-            if plan["Actual Rows"] != expected:
-                raise RuntimeError((command, args, plan["Actual Rows"]))
-        if command == "move_files" and "idx_attachments_uploader_id" not in str(plan):
-            raise RuntimeError(plan)
-        if visits(plan) > limit:
-            raise RuntimeError(plan)
+        for attempt, result in measure_case(sql, f"EXECUTE op({args})", verify):
+            plan = result["Plan"]
+            blocks = shared_blocks(plan)
+            if attempt == "repeat":
+                blocks = check_buffers(samples, (command, args), plan)
+            print(command, total, attempt, visits(plan), result["Execution Time"], blocks)
+            if command in ("attach", "pin_sync", "fill_forwards") and plan["Actual Rows"] != 1:
+                raise RuntimeError((command, plan["Actual Rows"]))
+            if command in ("archive_channels", "finish_zip", "pin_upload", "unreact"):
+                expected = 0 if "'expired'" in args or "'stale'" in args else 1
+                if plan["Actual Rows"] != expected:
+                    raise RuntimeError((command, args, plan["Actual Rows"]))
+            if command == "move_files" and "idx_attachments_uploader_id" not in str(plan):
+                raise RuntimeError(plan)
+            if visits(plan) > limit:
+                raise RuntimeError(plan)
 
 
 def queued_files(total):
@@ -420,19 +437,20 @@ def job_budget(directory, total, samples):
             SET LOCAL ROLE zoo_slack_worker;
             SET LOCAL plan_cache_mode={mode};
             PREPARE op(text) AS {body};
-            {EXPLAIN} EXECUTE op('zip-v2:{scope}:claim');
-            ROLLBACK;"""
-            result = json.loads(subprocess.check_output(PSQL, input=sql, text=True))[0]
-            plan = result["Plan"]
-            cap = count + 1
-            work = sum(visits({**n, "Plans": []}) for n in nodes(plan) if "Relation Name" in n)
-            blocks = check_buffers(samples, ("claim_job", mode, count, scope), plan)
-            print("claim_job", total, mode, count, scope, work, intermediate(plan), result["Execution Time"], blocks)
-            if ("idx_slack_import_jobs_runnable" not in str(plan) or work > 2 * cap + 1
-                    or plan["Actual Rows"] != int(count > 0 and scope == "B")
-                    or intermediate(plan) > 12 * cap or plan["Temp Written Blocks"]
-                    or any(n["Node Type"] == "Sort" and n["Plans"][0]["Actual Rows"] > cap for n in nodes(plan))):
-                raise RuntimeError(("claim_job", mode, count, work, plan))
+            """
+            for attempt, result in measure_case(sql, f"EXECUTE op('zip-v2:{scope}:claim')"):
+                plan = result["Plan"]
+                cap = count + 1
+                work = sum(visits({**n, "Plans": []}) for n in nodes(plan) if "Relation Name" in n)
+                blocks = shared_blocks(plan)
+                if attempt == "repeat":
+                    blocks = check_buffers(samples, ("claim_job", mode, count, scope), plan)
+                print("claim_job", total, mode, count, scope, attempt, work, intermediate(plan), result["Execution Time"], blocks)
+                if ("idx_slack_import_jobs_runnable" not in str(plan) or work > 2 * cap + 1
+                        or plan["Actual Rows"] != int(count > 0 and scope == "B")
+                        or intermediate(plan) > 12 * cap or plan["Temp Written Blocks"]
+                        or any(n["Node Type"] == "Sort" and n["Plans"][0]["Actual Rows"] > cap for n in nodes(plan))):
+                    raise RuntimeError(("claim_job", mode, count, work, plan))
 
 
 def file_budget(directory, total, samples):
@@ -450,13 +468,8 @@ def file_budget(directory, total, samples):
             SET LOCAL ROLE zoo_slack_worker;
             SET LOCAL plan_cache_mode={mode};
             PREPARE op(text,text,text,text,text) AS {body};
-            {EXPLAIN} EXECUTE op('T','file-v1:B:claim','3','true','B');
-            ROLLBACK;"""
-            # The first execution after a bulk load can visit obsolete index
-            # pages even when it visits no live rows. Bound its full plan as
-            # well as comparing repeat executions at both scales.
-            for attempt in ("first", "repeat"):
-                result = json.loads(subprocess.check_output(PSQL, input=sql, text=True))[0]
+            """
+            for attempt, result in measure_case(sql, "EXECUTE op('T','file-v1:B:claim','3','true','B')"):
                 plan = result["Plan"]
                 scans = [n for n in nodes(plan) if n.get("Index Name") == "idx_slack_scoped_recovery"]
                 work = sum(visits({**n, "Plans": []}) for n in scans)
@@ -466,7 +479,7 @@ def file_budget(directory, total, samples):
                         or intermediate(plan) > 128 or plan["Temp Written Blocks"] or blocks > 256):
                     raise RuntimeError(("claim_file", mode, count, attempt, work, blocks, plan))
                 if attempt == "repeat":
-                    check_buffers(samples, ("claim_file_range", mode, count), scans[0])
+                    check_buffers(samples, ("claim_file_range", mode, count), scans[0], context=plan)
                     check_buffers(samples, ("claim_file", mode, count), plan)
                 print("claim_file", total, mode, count, attempt, work, intermediate(plan), result["Execution Time"], blocks)
                 for node in nodes(plan):
@@ -487,20 +500,21 @@ def file_budget(directory, total, samples):
               status='{"failed" if name == "reset_files" else "pending"}' WHERE job_id='zip1';
             SET LOCAL plan_cache_mode={mode};
             PREPARE op({params}) AS {body_sql};
-            {EXPLAIN} EXECUTE op({args});
-            ROLLBACK;"""
-            result = json.loads(subprocess.check_output(PSQL, input=sql, text=True))[0]
-            plan = result["Plan"]
-            scans = sum(visits({**n, "Plans": []}) for n in nodes(plan) if "Relation Name" in n)
-            # Allow up to four extra index/heap blocks per fixture row.
-            blocks = check_buffers(samples, (name, mode), plan, allowance=4 * 8)
-            print(name, total, mode, scans, result["Execution Time"], blocks)
-            matched = plan["Plans"][0] if name in ("reset_files", "restart_files") else plan
-            if (matched["Actual Rows"] != (8 if name in ("reset_files", "file_batch") else 1)
-                    or scans > cap or index not in str(plan) or intermediate(plan) > cap * 8
-                    or plan["Temp Written Blocks"] or any(n["Node Type"] == "Sort" and
-                    n["Plans"][0]["Actual Rows"] * n["Actual Loops"] > cap for n in nodes(plan))):
-                raise RuntimeError((name, plan))
+            """
+            for attempt, result in measure_case(sql, f"EXECUTE op({args})"):
+                plan = result["Plan"]
+                scans = sum(visits({**n, "Plans": []}) for n in nodes(plan) if "Relation Name" in n)
+                # Allow up to four extra index/heap blocks per fixture row.
+                blocks = shared_blocks(plan)
+                if attempt == "repeat":
+                    blocks = check_buffers(samples, (name, mode), plan, allowance=4 * 8)
+                print(name, total, mode, attempt, scans, result["Execution Time"], blocks)
+                matched = plan["Plans"][0] if name in ("reset_files", "restart_files") else plan
+                if (matched["Actual Rows"] != (8 if name in ("reset_files", "file_batch") else 1)
+                        or scans > cap or index not in str(plan) or intermediate(plan) > cap * 8
+                        or plan["Temp Written Blocks"] or any(n["Node Type"] == "Sort" and
+                        n["Plans"][0]["Actual Rows"] * n["Actual Loops"] > cap for n in nodes(plan))):
+                    raise RuntimeError((name, plan))
 
 
 def cleanup_budget(start, total, samples):
@@ -622,12 +636,8 @@ def deadline_budget(directory, start, total, samples):
             PREPARE op(text,text,text,text) AS {late};
             """
             deadline = "2020-01-02 00:00:00+00" if cursor else "-infinity"
-            op = f"{EXPLAIN} EXECUTE op('86400','A','{deadline}','{cursor}');"
-            output = subprocess.check_output(PSQL, input=sql + op + op + "ROLLBACK;", text=True).lstrip()
-            decoder = json.JSONDecoder()
-            first, end = decoder.raw_decode(output)
-            repeat = json.loads(output[end:])
-            for attempt, (result,) in (("first", first), ("repeat", repeat)):
+            execute = f"EXECUTE op('86400','A','{deadline}','{cursor}')"
+            for attempt, result in measure_case(sql, execute):
                 plan = result["Plan"]
                 index = [n for n in nodes(plan) if n.get("Index Name") == "idx_slack_scoped_zip_cleanup"]
                 blocks = plan["Shared Hit Blocks"] + plan["Shared Read Blocks"]
@@ -650,24 +660,28 @@ def deadline_budget(directory, start, total, samples):
                 SET LOCAL ROLE zoo_slack_worker;
                 SET LOCAL plan_cache_mode={mode};
                 PREPARE op(text,text) AS {reap};
-                {EXPLAIN} EXECUTE op('{team}','A');
-                DO $$ BEGIN
+                """
+                verify = f"""DO $$ BEGIN
                   IF (SELECT processed_files FROM slack_import_jobs WHERE id='zip1') IS DISTINCT FROM {min(size,32)}
                   THEN RAISE EXCEPTION 'unexpected processed files'; END IF;
-                END $$;
-                ROLLBACK;"""
-                result = json.loads(subprocess.check_output(PSQL, input=sql, text=True))[0]
-                plan = result["Plan"]
-                active = [n for n in nodes(plan) if n.get("Index Name") == index and n["Actual Loops"]]
-                blocks = check_buffers(samples, ("reap", mode, size, team), plan)
-                scans = sum(visits({**n, "Plans": []}) for n in nodes(plan) if "Relation Name" in n)
-                print("reap", total, mode, size, team, scans, result["Planning Time"], result["Execution Time"], blocks)
-                if (len(active) != 1 or active[0]["Actual Loops"] != 2 or visits(active[0]) != size
-                        or "upload_scope" not in active[0].get("Index Cond", "")
-                        or scans > size + 96 or intermediate(plan) > 16 + size * 20 or plan["Temp Written Blocks"]
-                        or any(n["Node Type"] == "Sort" and
-                               n["Plans"][0]["Actual Rows"] * n["Actual Loops"] > size for n in nodes(plan))):
-                    raise RuntimeError(plan)
+                END $$;"""
+                for attempt, result in measure_case(sql, f"EXECUTE op('{team}','A')", verify):
+                    plan = result["Plan"]
+                    active = [n for n in nodes(plan) if n.get("Index Name") == index and n["Actual Loops"]]
+                    blocks = shared_blocks(plan)
+                    scans = sum(visits({**n, "Plans": []}) for n in nodes(plan) if "Relation Name" in n)
+                    print("reap", total, mode, size, team, attempt, scans,
+                          result["Planning Time"], result["Execution Time"], blocks,
+                          [(node["Index Name"], visits(node), shared_blocks(node)) for node in active])
+                    if (len(active) != 1 or active[0]["Actual Loops"] != 2 or visits(active[0]) != size
+                            or "upload_scope" not in active[0].get("Index Cond", "")
+                            or scans > size + 96 or intermediate(plan) > 16 + size * 20 or plan["Temp Written Blocks"]
+                            or any(n["Node Type"] == "Sort" and
+                                   n["Plans"][0]["Actual Rows"] * n["Actual Loops"] > size for n in nodes(plan))):
+                        raise RuntimeError(("reap plan", total, mode, size, team, attempt, scans, plan))
+                    if attempt == "repeat":
+                        check_buffers(samples, ("reap_range", mode, size, team), active[0], context=plan)
+                        check_buffers(samples, ("reap", mode, size, team), plan)
 
 
 def measure():
