@@ -234,13 +234,17 @@ export async function verifiedFrontend(github, org, sha, config, expected, env =
   if (config === oidcConfig(env) && env.VITE_OIDC_ISSUER?.trim() && env.VITE_OIDC_CLIENT_ID?.trim()) {
     const build = expected?.build ?? sha;
     const versions = await packageVersions(github, org, "frontend");
-    const matches = versions.filter(v => v.metadata?.container?.tags?.includes(build));
-    const digest = matches[0]?.name;
-    if (matches.length === 1 && /^sha256:[a-f0-9]{64}$/.test(digest) &&
-        (!expected || expected.digest === digest) &&
-        matches[0].metadata.container.tags.includes(`oidc-${build}-${config}`)) {
-      return {build, digest};
-    }
+    const verifiedDigest = source => {
+      const matches = versions.filter(v => v.metadata?.container?.tags?.includes(source));
+      if (matches.length !== 1 || !/^sha256:[a-f0-9]{64}$/.test(matches[0].name)) return null;
+      const markers = matches[0].metadata.container.tags.filter(t => t.startsWith(`oidc-${source}-`));
+      return markers.length === 1 && markers[0] === `oidc-${source}-${config}` ? matches[0].name : null;
+    };
+    // Reusing an older matching build must not mask a conflicting same-SHA image.
+    const targetExists = versions.some(v => v.metadata?.container?.tags?.includes(sha));
+    const digest = verifiedDigest(build);
+    if (digest && (!expected || expected.digest === digest) &&
+        (sha === build || !targetExists || verifiedDigest(sha))) return {build, digest};
   }
   throw new Error("Cannot verify frontend OIDC settings for this digest. Keep the immutable SHA tag and publish a new commit with the intended configuration.");
 }

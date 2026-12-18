@@ -297,6 +297,11 @@ test("a same-SHA retry binds the current OIDC settings to the exact digest befor
   image.metadata.container.tags.push(marker);
   assert.deepEqual(await verify(), {build, digest});
   await assert.rejects(verify({build, digest: "sha256:" + "b".repeat(64)}), /new commit/);
+  const older = sha(98);
+  const candidate = {...version(3, [older, `oidc-${older}-${config}`]), name: "sha256:" + "c".repeat(64)};
+  f.github.paginate = async () => [candidate, version(4, [build])];
+  await assert.rejects(verify({build: older, digest: candidate.name}), /new commit/);
+  f.github.paginate = async () => [image];
   env.VITE_OIDC_CLIENT_ID = "changed";
   await assert.rejects(verify(), /new commit/);
 });
