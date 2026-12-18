@@ -147,7 +147,8 @@ async fn main() -> anyhow::Result<()> {
     home_image_worker.abort();
     note_cleanup_worker.abort();
     delivery_worker.abort();
-    integration_workers.finish().await;
+    // A failed integration loop does not prevent shutdown of the API and its other tasks.
+    let _ = integration_workers.finish().await;
     thread_archive_worker.abort();
     if let Some(handle) = mcp_server {
         let _ = tokio::time::timeout(std::time::Duration::from_secs(5), handle).await;

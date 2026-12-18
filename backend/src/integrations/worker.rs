@@ -50,25 +50,34 @@ impl Workers {
         });
     }
 
-    pub async fn finish(mut self) {
+    pub async fn finish(mut self) -> anyhow::Result<()> {
         self.stop.send_replace(true);
         for task in &self.tasks {
             if task.drain.is_none() {
                 task.handle.abort();
             }
         }
-        futures_util::future::join_all(self.tasks.iter_mut().map(|task| async {
-            if let Some(limit) = task.drain {
-                match tokio::time::timeout(limit, &mut task.handle).await {
-                    Ok(Ok(())) => {}
-                    Ok(Err(error)) => tracing::warn!(worker = task.id, %error, "Integration worker stopped unexpectedly"),
+        let results = futures_util::future::join_all(self.tasks.iter_mut().map(|task| async {
+            let result = match task.drain {
+                Some(limit) => match tokio::time::timeout(limit, &mut task.handle).await {
+                    Ok(result) => result,
                     Err(_) => {
                         task.handle.abort();
                         tracing::warn!(worker = task.id, "Integration worker drain timed out; unfinished leases will expire");
+                        return Ok(());
                     }
+                },
+                None => (&mut task.handle).await,
+            };
+            match result {
+                Err(error) if task.drain.is_some() || error.is_panic() => {
+                    tracing::warn!(worker = task.id, %error, "Integration worker stopped unexpectedly");
+                    Err(anyhow::Error::new(error).context(task.id))
                 }
+                _ => Ok(()),
             }
         })).await;
+        results.into_iter().collect::<anyhow::Result<()>>()
     }
 }
 
@@ -136,8 +145,8 @@ where
             result = bridge => result,
             () = shutdown_signal() => Ok(()),
         };
-        workers.finish().await;
-        result
+        let drained = workers.finish().await;
+        result.and(drained)
     }
     .await;
     telemetry.shutdown().await;
@@ -197,8 +206,31 @@ mod tests {
         let mut workers = Workers::new();
         workers.spawn("test", Some(Duration::from_secs(5)), std::future::pending());
         let handle = workers.tasks[0].handle.abort_handle();
-        workers.finish().await;
+        workers.finish().await.unwrap();
         tokio::task::yield_now().await;
         assert!(handle.is_finished());
+    }
+    #[tokio::test(start_paused = true)]
+    async fn shutdown_reports_panic_after_draining_other_tasks() {
+        let mut workers = Workers::new();
+        workers.spawn("federation", Some(Duration::from_secs(5)), async {
+            panic!("worker panic");
+        });
+        let mut stop = workers.subscribe();
+        let (drained, mut finished) = tokio::sync::oneshot::channel();
+        workers.spawn("other", Some(Duration::from_secs(5)), async move {
+            stop.wait_for(|stopping| *stopping).await.unwrap();
+            tokio::time::sleep(Duration::from_secs(1)).await;
+            drained.send(()).unwrap();
+        });
+        let error = workers.finish().await.unwrap_err();
+        assert!(
+            error
+                .downcast_ref::<tokio::task::JoinError>()
+                .unwrap()
+                .is_panic()
+        );
+        assert_eq!(error.to_string(), "federation");
+        finished.try_recv().unwrap();
     }
 }
