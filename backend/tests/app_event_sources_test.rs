@@ -1200,14 +1200,11 @@ async fn unfurl_same_key_waits_for_the_unfurl_row_before_locking_the_post() -> a
     .await;
     let id = message["data"]["id"].as_str().unwrap();
     let path = format!("/api/apps/v1/messages/{id}/unfurls");
-    ok(
-        &f.app,
-        "POST",
-        &path,
-        &f.token,
-        json!({"url":"https://example.com/object","card":{"title":"Original"}}),
-    )
-    .await;
+    let original = json!({"url":"https://example.com/object","card":{"title":"Original"}});
+    tokio::join!(
+        ok(&f.app, "POST", &path, &f.token, original.clone()),
+        ok(&f.app, "POST", &path, &f.token, original),
+    );
     let mut db = f.state.db.clone();
     let mut legacy = db.transaction().await?;
     apps::one(&mut legacy,"UPDATE app_link_unfurls SET card='{\"title\":\"Legacy\"}' WHERE message_id=$1 AND installation_id=$2 AND url='https://example.com/object' RETURNING '{}'::text", &[id,&f.installation]).await?;

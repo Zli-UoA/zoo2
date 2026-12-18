@@ -1337,8 +1337,29 @@ async fn unfurl(
     let mut tx = db.transaction().await?;
     let message = crate::models::Message::get_by_id(&mut tx, id.as_str()).await?;
     p.channel(&mut tx, &message.channel_id, true).await?;
-    // 旧版と変換・復元処理も展開行を先に更新する。集計する前に投稿の更新を直列化する。
-    toasty::sql::statement("INSERT INTO app_link_unfurls(message_id,installation_id,url,components,card) VALUES($1,$2,$3,$4,NULLIF($5,'')) ON CONFLICT(message_id,installation_id,url) DO UPDATE SET components=EXCLUDED.components,card=EXCLUDED.card").bind(id.as_str()).bind(p.installation_id.as_str()).bind(b.url.as_str()).bind(doc.to_json()).bind(b.card.as_ref().map(|c| c.to_string()).unwrap_or_default()).exec(&mut tx).await?;
+    // 同じ展開キーを先に直列化し、UPSERT が同じ行で繰り返し待つのを防ぐ。
+    // 行ロックは旧版・変換処理と同じく、展開行から投稿行へ進む。
+    one(
+        &mut tx,
+        "SELECT '{}'::text FROM pg_advisory_xact_lock(
+            hashtextextended('app-link-unfurl:' || json_build_array($1::text,$2::text,$3::text)::text,0)
+         )",
+        &[&id, &p.installation_id, &b.url],
+    )
+    .await?;
+    toasty::sql::statement(
+        "INSERT INTO app_link_unfurls(message_id,installation_id,url,components,card)
+         VALUES($1,$2,$3,$4,NULLIF($5,''))
+         ON CONFLICT(message_id,installation_id,url) DO UPDATE
+         SET components=EXCLUDED.components,card=EXCLUDED.card",
+    )
+    .bind(id.as_str())
+    .bind(p.installation_id.as_str())
+    .bind(b.url.as_str())
+    .bind(doc.to_json())
+    .bind(b.card.as_ref().map(Value::to_string).unwrap_or_default())
+    .exec(&mut tx)
+    .await?;
     let source = citadel_core::message_extensions::lock_live_link_source(&mut tx, &id).await?;
     p.recheck_channel_write(&mut tx, &message.channel_id, &["links:write"])
         .await?;

@@ -307,6 +307,13 @@ ANALYZE;
             &[("users", 16.)],
         ),
         q(
+            "unfurl-queue-lock",
+            UI,
+            "SELECT '{}'::text FROM pg_advisory_xact_lock(hashtextextended('app-link-unfurl:' || json_build_array($1::text,$2::text,$3::text)::text,0))",
+            &[&mid, "cb-inst", "https://t.example/1"],
+            &[],
+        ),
+        q(
             "unfurl-upsert",
             UI,
             "INSERT INTO app_link_unfurls(message_id,installation_id,url,components,card) VALUES($1,$2,$3,$4,NULLIF($5,'')) ON CONFLICT(message_id,installation_id,url) DO UPDATE SET components=EXCLUDED.components,card=EXCLUDED.card",
