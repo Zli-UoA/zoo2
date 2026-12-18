@@ -22,7 +22,7 @@ mod repository {
         category: &str,
         aliases: &str,
     ) -> Result<Option<serde_json::Value>, crate::resource_rows::Error> {
-        crate::resource_rows::fetch(tx, "WITH image AS (SELECT width,height,image_id FROM workspace_emojis WHERE url=$2 ORDER BY (width IS NULL),name LIMIT 1) INSERT INTO workspace_emojis(name,url,created_by,category,aliases,width,height,image_id) VALUES($1,$2,$3,$4,$5::jsonb,(SELECT width FROM image),(SELECT height FROM image),(SELECT image_id FROM image)) ON CONFLICT(name) DO UPDATE SET url=EXCLUDED.url,category=EXCLUDED.category,aliases=EXCLUDED.aliases,width=EXCLUDED.width,height=EXCLUDED.height,image_id=EXCLUDED.image_id,updated_at=now() RETURNING row_to_json(workspace_emojis)::text", &[name, url, actor_id, category, aliases]).await
+        crate::resource_rows::fetch(tx, "WITH image AS (SELECT width,height,image_id FROM workspace_emojis WHERE left(url, 64) = left($2, 64) AND url=$2 ORDER BY (width IS NULL),name LIMIT 1) INSERT INTO workspace_emojis(name,url,created_by,category,aliases,width,height,image_id) VALUES($1,$2,$3,$4,$5::jsonb,(SELECT width FROM image),(SELECT height FROM image),(SELECT image_id FROM image)) ON CONFLICT(name) DO UPDATE SET url=EXCLUDED.url,category=EXCLUDED.category,aliases=EXCLUDED.aliases,width=EXCLUDED.width,height=EXCLUDED.height,image_id=EXCLUDED.image_id,updated_at=now() RETURNING row_to_json(workspace_emojis)::text", &[name, url, actor_id, category, aliases]).await
     }
 
     pub async fn remove(tx: &mut toasty::Transaction<'_>, name: &str) -> Result<(), toasty::Error> {
