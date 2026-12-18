@@ -985,6 +985,9 @@ export const RemoteAvatar: Story = {
   parameters: {
     msw: { handlers: [http.get("*/api/home", () => HttpResponse.json([avatarPost]))] },
   },
+  play: playForImplementation(async ({ canvasElement }) => {
+    await within(canvasElement).findByRole("img", { name: avatarPost.display_name });
+  }),
 };
 export const SinglePost: Story = {
   args: { postId: posts[0].id },
@@ -1014,6 +1017,7 @@ export const SinglePost: Story = {
       ],
     },
   },
+  play: Default.play,
 };
 let profileFollowing: boolean | null = null;
 export const UserProfile: Story = {

@@ -28,6 +28,9 @@ export const NotFound: Story = {
   parameters: {
     msw: { handlers: [http.get(endpoint, () => new HttpResponse(null, { status: 404 }))] },
   },
+  play: playForImplementation(async ({ canvasElement }) => {
+    await within(canvasElement).findByRole("alert");
+  }),
 };
 export const Mobile: Story = { globals: { viewport: { value: "mobile", isRotated: false } } };
 export const Pagination: Story = {
@@ -45,6 +48,9 @@ export const Pagination: Story = {
       ],
     },
   },
+  play: playForImplementation(async ({ canvasElement }) => {
+    await within(canvasElement).findByRole("article");
+  }),
 };
 
 export const WithImages: Story = {
@@ -53,4 +59,7 @@ export const WithImages: Story = {
       handlers: [http.get(endpoint, () => HttpResponse.json(imagePublicProfile)), homeImageHandler],
     },
   },
+  play: playForImplementation(async ({ canvasElement }) => {
+    await within(canvasElement).findByRole("img", { name: "profile-photo.png" });
+  }),
 };
