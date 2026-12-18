@@ -54,6 +54,26 @@ Cargo feature による ActivityPub の除外については、Home のプロフ
 
 1文で R 行を変更すると、差分入力は最大2R行です。トランザクション全体で同じ時刻・シャードの増減を相殺し、残った D 組から最大32D行を生成して更新順に並べます。一時差分はコミット時に削除され、状態 API は差分表を参照しません。コミット時のシャード競合は残るため、長いトランザクションや大量の個別時刻を含むバッチのコストは別途計測します。
 
+### ずれの検査と修復
+
+バックアップ復元などの後は、対象キューの所有者で検査関数を呼び出します。関数は元表から期待値を一時表に作り、投影と突き合わせます。戻り値は異なる集計キー数と、投影に登録されていない対象行数です。実行時には対象の元表に読み取りを許す書き込み排他ロックを取得します。他のキューは照会・更新できます。既存の書き込みと競合した場合は、下記の設定で2秒まで待ち、取れなければトランザクションを終了して後で再試行します。検査・再計算は対象表を読む保守操作です。
+
+```sql
+BEGIN;
+SET LOCAL lock_timeout = '2s';
+SELECT * FROM public.integration_queue_reconcile('public.apub_deliveries');
+COMMIT;
+```
+
+差があれば新しい READ COMMITTED トランザクションで同じ関数に `true` を渡してください。置き換えは同じ元表ロックの下で行われ、コミットまでは利用者に以前の集計が見えます。戻り値は修復前の検査値です。コミット後に検査を再実行して両方が0であることを確認します。対象名は `apub_deliveries`、`apub_media_blurhash_queue`、`slack_import_jobs`、`slack_channel_syncs` のいずれかです。整合性検査と修復は管理用ロールの操作で、API とワーカーの接続ロールでは実行できません。
+
+```sql
+BEGIN;
+SET LOCAL lock_timeout = '2s';
+SELECT * FROM public.integration_queue_reconcile('public.apub_deliveries', true);
+COMMIT;
+```
+
 ### 探索量の検証
 
 CI Backend の core レッグは、4つの元キューを走査しないこと、時間変更と0・100・101件超、並行した追加・完了、ロールバック、片側の排他ロックを確認します。ローカルの空の `zoo_integration_queue_budget` に宣言スキーマを適用し、接続先を `INTEGRATION_QUEUE_TEST_DATABASE_URL` に指定して `python3 backend/sql/test-integration-queue-budget.py` を実行します。`INTEGRATION_QUEUE_SCALE=1` で30万・100万件の既存履歴と一括完了も検証します。`INTEGRATION_QUEUE_PLAN_DIR` を指定すると初回と再実行の計画とネストした照会の走査統計を保存できます。既存履歴の生成時だけトリガーを外し、一括完了と通常の操作は投影トリガーを通します。

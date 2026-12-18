@@ -320,3 +320,78 @@ BEGIN
   END IF;
 END
 $$;
+
+-- Owner-only maintenance. Serialize one source at a time against writers so
+-- the comparison and optional replacement describe the same committed state.
+CREATE FUNCTION public.integration_queue_reconcile(source_table regclass, repair boolean DEFAULT false)
+RETURNS TABLE (different_buckets bigint, untracked_rows bigint)
+LANGUAGE plpgsql SET search_path = pg_catalog, pg_temp AS $$
+DECLARE
+  target_table regclass;
+  time_column text;
+  shard_sql text;
+  eligibility text;
+  writer_id xid8;
+BEGIN
+  CASE source_table
+    WHEN 'public.apub_deliveries'::regclass THEN
+      target_table := 'public.apub_delivery_due_counts';
+      time_column := 'next_attempt_at';
+      shard_sql := 'hashtextextended(id,0) & 7';
+      eligibility := 'delivered_at IS NULL AND NOT failed';
+    WHEN 'public.apub_media_blurhash_queue'::regclass THEN
+      target_table := 'public.apub_media_due_counts';
+      time_column := 'available_at';
+      shard_sql := 'hashtextextended(post_id,0) & 7';
+      eligibility := 'true';
+    WHEN 'public.slack_import_jobs'::regclass THEN
+      target_table := 'public.slack_zip_due_counts';
+      time_column := 'available_at';
+      shard_sql := 'hashtextextended(id,0) & 7';
+      eligibility := 'status IN (''analyzing'',''importing'',''fetching_files'')';
+    WHEN 'public.slack_channel_syncs'::regclass THEN
+      target_table := 'public.slack_sync_due_counts';
+      time_column := 'available_at';
+      shard_sql := 'hashtextextended(concat_ws('':'',team_id,slack_channel_id),0) & 7';
+      eligibility := 'true';
+    ELSE
+      RAISE EXCEPTION 'Unknown integration queue';
+  END CASE;
+  IF current_setting('transaction_isolation') <> 'read committed' THEN
+    RAISE EXCEPTION 'Use a fresh READ COMMITTED transaction for queue maintenance';
+  END IF;
+  writer_id := pg_current_xact_id();
+  IF EXISTS (SELECT 1 FROM public.integration_queue_changes WHERE writer=writer_id) THEN
+    RAISE EXCEPTION 'Use a fresh transaction without queue writes for queue maintenance';
+  END IF;
+  EXECUTE format('LOCK TABLE %s IN SHARE ROW EXCLUSIVE MODE',source_table);
+  EXECUTE format('CREATE TEMP TABLE integration_queue_expected (LIKE %s INCLUDING INDEXES) ON COMMIT DROP',target_table);
+  PERFORM public.integration_queue_apply('pg_temp.integration_queue_expected',format(
+    'SELECT public.integration_queue_tick(%I) AS tick, %s AS shard, 1 AS delta FROM %s WHERE %s',
+    time_column,shard_sql,source_table,eligibility
+  ),writer_id);
+  EXECUTE format($query$
+    SELECT count(*) FROM pg_temp.integration_queue_expected e
+    FULL JOIN %s a USING (stride,prefix,shard)
+    WHERE (coalesce(e.n0,0),coalesce(e.n1,0),coalesce(e.n2,0),coalesce(e.n3,0))
+       IS DISTINCT FROM
+          (coalesce(a.n0,0),coalesce(a.n1,0),coalesce(a.n2,0),coalesce(a.n3,0))
+  $query$,target_table) INTO different_buckets;
+  EXECUTE format('SELECT count(*) FROM %s WHERE (%s) AND NOT queue_status_tracked',
+    source_table,eligibility) INTO untracked_rows;
+  IF repair AND (different_buckets <> 0 OR untracked_rows <> 0) THEN
+    IF untracked_rows <> 0 THEN
+      EXECUTE format('UPDATE %s SET queue_status_tracked=true WHERE (%s) AND NOT queue_status_tracked',
+        source_table,eligibility);
+      -- The rebuilt count includes these rows already. Keep the sentinel so
+      -- its deferred event still cleans up its own transaction.
+      DELETE FROM public.integration_queue_changes WHERE writer=writer_id AND target=target_table;
+    END IF;
+    EXECUTE format('DELETE FROM %s',target_table);
+    EXECUTE format('INSERT INTO %s SELECT * FROM pg_temp.integration_queue_expected',target_table);
+  END IF;
+  DROP TABLE pg_temp.integration_queue_expected;
+  RETURN NEXT;
+END
+$$;
+REVOKE ALL ON FUNCTION public.integration_queue_reconcile(regclass,boolean) FROM PUBLIC;

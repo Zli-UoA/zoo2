@@ -315,6 +315,54 @@ def unrelated_after_head_wait(delivery):
         delivery(db, "head-independent", 1, 0)
 
 
+def check_repair():
+    with Session() as db:
+        db.execute("SET session_replication_role=replica")
+        # A restored row can be untracked; a manually damaged bucket can
+        # also be wrong for rows already present in the projection.
+        db.execute("ALTER TABLE apub_media_blurhash_queue DISABLE TRIGGER track_apub_media_due_counts")
+        db.execute("ALTER TABLE apub_media_blurhash_queue DISABLE TRIGGER insert_apub_media_due_counts")
+        db.execute("INSERT INTO apub_media_blurhash_queue(post_id) VALUES ('restored')")
+        db.execute("ALTER TABLE apub_media_blurhash_queue ENABLE ALWAYS TRIGGER track_apub_media_due_counts")
+        db.execute("ALTER TABLE apub_media_blurhash_queue ENABLE ALWAYS TRIGGER insert_apub_media_due_counts")
+        db.execute("UPDATE apub_media_due_counts SET n0=n0+1")
+        db.execute("SET session_replication_role=origin")
+        verify = "SELECT * FROM public.integration_queue_reconcile('apub_media_blurhash_queue'"
+        buckets, untracked = map(int, db.execute(verify + ")").split("|"))
+        assert buckets > 0 and untracked == 1
+        db.execute("BEGIN")
+        assert db.execute(verify + ",true)") == f"{buckets}|1"
+        # The source lock must protect replacement until it commits. A
+        # different queue can still complete while maintenance is open.
+        env = {**os.environ, **connection_env}
+        blocked = subprocess.run(
+            ["psql", "-qXAt", "-v", "ON_ERROR_STOP=1", "-c",
+             "SET lock_timeout='100ms'; DELETE FROM apub_media_blurhash_queue WHERE post_id='restored'"],
+            env=env, capture_output=True, text=True, timeout=5,
+        )
+        assert blocked.returncode and "lock timeout" in blocked.stderr, blocked.stderr
+        with Session() as unrelated:
+            unrelated.execute("SET lock_timeout='250ms'")
+            unrelated.execute("SET session_replication_role=replica")
+            unrelated.execute("INSERT INTO slack_channel_syncs(team_id,slack_channel_id) VALUES ('fixture','repair-independent')")
+            assert unrelated.execute("SELECT public.slack_queue_due()") == "1"
+            unrelated.execute("DELETE FROM slack_channel_syncs WHERE slack_channel_id='repair-independent'")
+        db.execute("COMMIT")
+        assert db.execute("SELECT public.activitypub_queue_due()") == "1"
+        assert db.execute(verify + ",true)") == "0|0"
+        db.execute("DELETE FROM apub_media_blurhash_queue WHERE post_id='restored'")
+        assert db.execute("SELECT public.activitypub_queue_due()") == "0"
+        db.execute("BEGIN")
+        db.execute("CREATE ROLE zoo_queue_budget_unprivileged")
+        assert db.execute("""
+          SELECT NOT has_function_privilege('zoo_queue_budget_unprivileged',
+            'public.integration_queue_reconcile(regclass,boolean)','EXECUTE')
+          AND NOT has_table_privilege('zoo_queue_budget_unprivileged',
+            'public.integration_queue_changes','INSERT')
+        """) == "t"
+        db.execute("ROLLBACK")
+
+
 with Session() as fixture:
     print(fixture.execute("SELECT version()"), flush=True)
     assert fixture.execute("SELECT current_database()") == "zoo_integration_queue_budget"
@@ -423,3 +471,4 @@ with Session() as fixture:
     fixture.execute("DELETE FROM apub_media_blurhash_queue WHERE post_id='boundary'")
 
 reverse_order_writers()
+check_repair()
