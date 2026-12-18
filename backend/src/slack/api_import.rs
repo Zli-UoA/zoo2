@@ -651,7 +651,15 @@ fn valid_slack_id(id: &str) -> bool {
 
 async fn list(State(s): State<AppState>, user: AuthUser) -> Result<Json<Value>, AppError> {
     key(&s)?;
-    call(&s, Command::List(user.id, s.config.slack.team_id.clone())).await
+    call(
+        &s,
+        Command::List(
+            user.id,
+            s.config.slack.team_id.clone(),
+            s.config.slack.api_base_url.clone(),
+        ),
+    )
+    .await
 }
 pub(super) async fn list_for(
     s: super::WorkerState,
@@ -893,6 +901,7 @@ async fn start(
             user.id.clone(),
             body.clone(),
             s.config.slack.team_id.clone(),
+            s.config.slack.api_base_url.clone(),
         ),
     )
     .await?;

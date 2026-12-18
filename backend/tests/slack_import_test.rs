@@ -7677,18 +7677,32 @@ async fn legacy_zip_counts_only_selected_channels_on_start_and_resume() -> anyho
         &[id],
     )
     .await?;
+    // 開始側から保存先に接続できなくても、承認済みの旧 ZIP をキューに置ける。
+    let mut offline = api.config.clone();
+    offline.s3.endpoint = "http://127.0.0.1:1".into();
+    let scope = backend::slack::local::storage_scope(&api.config.s3);
+    // AppState のストレージクライアントだけを到達不能にする。承認時に照合する設定は維持する。
+    let mut unavailable = AppState::new(api.db.clone(), offline);
+    unavailable.config.s3 = api.config.s3.clone();
     assert_eq!(
-        start(&app, &admin, id, mappings.clone()).await?.0,
-        StatusCode::BAD_REQUEST
+        backend::slack::local::storage_scope(&unavailable.config.s3),
+        scope
     );
+    let (status, invalid) =
+        start(&create_router(unavailable), &admin, id, mappings.clone()).await?;
+    assert_eq!(status, StatusCode::OK, "{invalid}");
+    let invalid_id = invalid["id"].as_str().unwrap();
+    assert!(backend::slack::worker::run_job_once(&worker, invalid_id).await?);
+    let failed = sql(&api,
+        "SELECT json_build_object('status',status,'error',error)::text FROM slack_import_jobs WHERE id=$1",
+        &[invalid_id],
+    ).await?;
+    assert_eq!(failed[0]["status"], "failed");
     assert!(
-        sql(
-            &api,
-            "SELECT '{}'::text FROM slack_import_jobs WHERE source_id=$1",
-            &[id]
-        )
-        .await?
-        .is_empty()
+        failed[0]["error"]
+            .as_str()
+            .unwrap()
+            .contains("Slack export size changed")
     );
     sql(
         &api,

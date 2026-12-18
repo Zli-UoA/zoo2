@@ -81,9 +81,12 @@ pub(super) fn dispatch(s: &AppState, payload: &Value, retry: bool) {
     let team = payload["team_id"].as_str().unwrap_or_default().to_owned();
     tokio::spawn(async move {
         let _permit = permit;
-        if super::local::call(&s, super::local::Command::Notice(team, body))
-            .await
-            .is_err()
+        if super::local::call(
+            &s,
+            super::local::Command::Notice(team, body, s.config.slack.api_base_url.clone()),
+        )
+        .await
+        .is_err()
         {
             tracing::warn!("Slack migration notice worker unavailable");
         }

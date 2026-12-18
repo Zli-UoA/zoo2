@@ -1,12 +1,25 @@
 -- 行単位の期限切れを最大 32 件ずつ確定する。ジョブを先に ID 順でロックする。
 WITH due AS MATERIALIZED (
-  SELECT ctid,job_id FROM slack_files
-  WHERE status='pending' AND lease_token IS NOT NULL AND NOT cleanup_started
-    AND lease_until<now() AND attempts>=$2::integer AND ($1='' OR team_id=$1)
-  AND (upload_scope=$3 OR (upload_scope IS NULL AND upload_key IS NULL))
-  ORDER BY lease_until LIMIT 32
+  SELECT picked.ctid,picked.job_id
+  FROM (VALUES ($2),('')) AS scopes(scope)
+  CROSS JOIN LATERAL (
+    (SELECT ctid,job_id,lease_until FROM slack_files
+     WHERE $1='' AND COALESCE(upload_scope,'')=scopes.scope
+       AND (upload_scope<>'' OR (upload_scope IS NULL AND upload_key IS NULL))
+       AND status='pending' AND lease_token IS NOT NULL AND NOT cleanup_started
+       AND attempts>=3 AND lease_until<now()
+     ORDER BY lease_until LIMIT 32)
+    UNION ALL
+    (SELECT ctid,job_id,lease_until FROM slack_files
+     WHERE $1<>'' AND team_id=$1 AND COALESCE(upload_scope,'')=scopes.scope
+       AND (upload_scope<>'' OR (upload_scope IS NULL AND upload_key IS NULL))
+       AND status='pending' AND lease_token IS NOT NULL AND NOT cleanup_started
+       AND attempts>=3 AND lease_until<now()
+     ORDER BY lease_until LIMIT 32)
+  ) picked
+  ORDER BY picked.lease_until LIMIT 32
 ), jobs AS MATERIALIZED (
-  SELECT id FROM slack_import_jobs WHERE id IN (SELECT job_id FROM due) AND (storage_scope IS NULL OR storage_scope=$3)
+  SELECT id FROM slack_import_jobs WHERE id IN (SELECT job_id FROM due) AND (storage_scope IS NULL OR storage_scope=$2)
   ORDER BY id FOR UPDATE
 ), failed AS (
   UPDATE slack_files f SET status='failed',lease_token=NULL,lease_until=NULL,updated_at=now(),

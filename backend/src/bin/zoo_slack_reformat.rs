@@ -68,11 +68,11 @@ async fn main() -> anyhow::Result<()> {
             other => anyhow::bail!("unknown argument: {other}"),
         }
     }
+    let database_url = backend::config::database_url_from_env();
     match std::env::var("SLACK_CORE_MODE").as_deref() {
         Err(std::env::VarError::NotPresent) | Ok("embedded") => (),
         _ => anyhow::bail!("zoo_slack_reformat requires the embedded maintenance connection"),
     }
-    let database_url = backend::config::database_url_from_env();
     let db = backend::db::init_db(&database_url).await?;
 
     if let Some(path) = restore {

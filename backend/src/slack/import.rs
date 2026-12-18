@@ -487,21 +487,9 @@ async fn start(
     let mut tx = db.transaction().await?;
     require_admin(&mut tx, &s, &user).await?;
     let scope = super::local::storage_scope(&s.config.s3);
-    let mut export = lock_export(&mut tx, &id).await?;
+    let export = lock_export(&mut tx, &id).await?;
     check_storage(&mut tx, &id, &scope).await?;
-    if export["analysis"]["count_version"] != 1 {
-        // サイズだけを確認し、旧条件との件数照合はリース更新のある取り込みジョブで行う。
-        let size = export["file_size"].as_i64().unwrap_or(-1);
-        tx.commit().await?;
-        let _ = call(&s, Command::Verify(id.clone(), size, scope.clone())).await?;
-        tx = db.transaction().await?;
-        require_admin(&mut tx, &s, &user).await?;
-        export = lock_export(&mut tx, &id).await?;
-        check_storage(&mut tx, &id, &scope).await?;
-        if export["file_size"] != size {
-            return Err(AppError::Conflict("Slack export changed".into()));
-        }
-    }
+    // 原本の読み出しとサイズの照合は、新旧ともにリースを持つ取り込みジョブが行う。
     let (total, approved) = validate_mappings(&mut tx, &export, &body.mappings).await?;
     let run = create_run(&mut tx, &export, &user.id, approved, total, &scope).await?;
     tx.commit().await?;

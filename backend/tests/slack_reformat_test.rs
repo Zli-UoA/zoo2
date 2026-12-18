@@ -21,6 +21,42 @@ use backend::{
     state::AppState,
 };
 
+#[test]
+fn reformat_checks_the_core_mode_loaded_from_dotenv() -> anyhow::Result<()> {
+    let dir = std::env::temp_dir().join(format!("slack-reformat-{}", uuid::Uuid::new_v4()));
+    std::fs::create_dir(&dir)?;
+    let run = |setting: &str| -> anyhow::Result<std::process::Output> {
+        std::fs::write(
+            dir.join(".env"),
+            format!("DATABASE_URL=postgresql://root@127.0.0.1:1/invalid\n{setting}\n"),
+        )?;
+        Ok(
+            std::process::Command::new(env!("CARGO_BIN_EXE_zoo_slack_reformat"))
+                .current_dir(&dir)
+                .env_remove("SLACK_CORE_MODE")
+                .env_remove("DATABASE_URL")
+                .output()?,
+        )
+    };
+    let results = [
+        run("SLACK_CORE_MODE=restricted"),
+        run("SLACK_CORE_MODE=embedded"),
+        run(""),
+    ];
+    std::fs::remove_dir_all(&dir)?;
+    for (result, rejected) in results.into_iter().zip([true, false, false]) {
+        let output = result?;
+        let error = String::from_utf8_lossy(&output.stderr);
+        assert!(!output.status.success(), "{error}");
+        assert_eq!(
+            error.contains("requires the embedded maintenance connection"),
+            rejected,
+            "{error}"
+        );
+    }
+    Ok(())
+}
+
 async fn sql(state: &AppState, statement: &str, params: &[&str]) -> anyhow::Result<Vec<Value>> {
     let mut db = state.db.clone();
     let mut tx = db.transaction().await?;

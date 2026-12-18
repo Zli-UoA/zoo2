@@ -5,41 +5,69 @@ use crate::{error::AppError, state::AppState};
 use axum::{Json, extract::State};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
+use std::time::Duration;
 
 #[derive(Serialize, Deserialize)]
 pub(super) enum Command {
-    List(String, Option<String>),
+    List(String, Option<String>, String),
     UserName(String, String, String),
-    CheckPrivate(String, api_import::StartRequest, Option<String>),
+    CheckPrivate(String, api_import::StartRequest, Option<String>, String),
     Verify(String, i64, String),
     Delete(String, String),
     HasBot,
-    Notice(String, Value),
+    Notice(String, Value, String),
 }
 
 pub fn configured() -> bool {
     std::env::var_os("SLACK_WORKER_SOCKET").is_some()
 }
 
+// 51 Slack 呼び出し（会話情報とメンバー 50 ページ）、名前の補完、DB 往復に使う期限。
+const PRIVATE_DEADLINE: Duration = Duration::from_secs(28 * 60);
+const SOCKET_RESPONSE_MARGIN: Duration = Duration::from_secs(10);
+
+impl Command {
+    fn private_deadline(&self) -> Option<Duration> {
+        matches!(self, Self::List(..) | Self::CheckPrivate(..)).then_some(PRIVATE_DEADLINE)
+    }
+}
+
 async fn execute(
     State(s): State<WorkerState>,
     Json(cmd): Json<Command>,
 ) -> Result<Json<Value>, AppError> {
+    if let Some(deadline) = cmd.private_deadline() {
+        tokio::time::timeout(deadline, dispatch(s, cmd))
+            .await
+            .map_err(|_| AppError::BadGateway("Slack private channel lookup timed out".into()))?
+    } else {
+        dispatch(s, cmd).await
+    }
+}
+
+async fn dispatch(s: WorkerState, cmd: Command) -> Result<Json<Value>, AppError> {
     match cmd {
-        Command::List(_, team) if team != s.config.slack.team_id => {
+        Command::List(_, team, _) if team != s.config.slack.team_id => {
             Ok(api_import::unavailable(true, "team_mismatch"))
         }
-        Command::CheckPrivate(_, _, team) if team != s.config.slack.team_id => {
+        Command::CheckPrivate(_, _, team, _) if team != s.config.slack.team_id => {
             Err(AppError::Forbidden("team_mismatch".into()))
         }
-        Command::UserName(_, _, base) if base != s.config.slack.api_base_url => {
+        Command::List(_, _, base) if base != s.config.slack.api_base_url => {
+            Ok(api_import::unavailable(true, "slack_endpoint_mismatch"))
+        }
+        Command::CheckPrivate(_, _, _, base)
+        | Command::UserName(_, _, base)
+        | Command::Notice(_, _, base)
+            if base != s.config.slack.api_base_url =>
+        {
             Err(AppError::Forbidden("slack_endpoint_mismatch".into()))
         }
         Command::UserName(token, user, _) => Ok(Json(json!(
             super::link::user_name(&s.config.slack.api_base_url, &token, &user).await
         ))),
-        Command::List(id, _) => api_import::list_for(s, id).await,
-        Command::CheckPrivate(id, body, _) => api_import::start_for(s, id, body).await,
+        Command::List(id, _, _) => api_import::list_for(s, id).await,
+        Command::CheckPrivate(id, body, _, _) => api_import::start_for(s, id, body).await,
         Command::HasBot => Ok(Json(json!(s.config.slack.import_bot_token.is_some()))),
         Command::Verify(_, _, scope) | Command::Delete(_, scope)
             if scope != storage_scope(&s.config.s3) =>
@@ -62,7 +90,7 @@ async fn execute(
                 .await?;
             Ok(Json(Value::Null))
         }
-        Command::Notice(team, body) => {
+        Command::Notice(team, body, _) => {
             super::migration_notice::deliver(&s.config.slack, &team, body).await;
             Ok(Json(Value::Null))
         }
@@ -95,9 +123,7 @@ pub(super) async fn call(s: &AppState, cmd: Command) -> Result<Json<Value>, AppE
     }
     let unavailable = || AppError::ServiceUnavailable("Slack worker unavailable".into());
     let client = CLIENT.get().ok_or_else(unavailable)?;
-    let response = client
-        .post("http://localhost/command")
-        .json(&cmd)
+    let response = socket_request(client, &cmd)
         .send()
         .await
         .map_err(|_| unavailable())?;
@@ -116,6 +142,14 @@ pub(super) async fn call(s: &AppState, cmd: Command) -> Result<Json<Value>, AppE
         429 => Err(AppError::RateLimited),
         502 => Err(AppError::BadGateway(error)),
         _ => Err(unavailable()),
+    }
+}
+
+fn socket_request(client: &reqwest::Client, cmd: &Command) -> reqwest::RequestBuilder {
+    let request = client.post("http://localhost/command").json(cmd);
+    match cmd.private_deadline() {
+        Some(deadline) => request.timeout(deadline + SOCKET_RESPONSE_MARGIN),
+        None => request,
     }
 }
 
@@ -183,6 +217,30 @@ pub async fn serve(s: WorkerState) -> anyhow::Result<()> {
 mod tests {
     use super::*;
     use wiremock::{Mock, MockServer, ResponseTemplate, matchers::path};
+    #[test]
+    fn private_socket_timeout_covers_the_shared_operation_deadline() -> anyhow::Result<()> {
+        let body = serde_json::from_value(json!({"slack_channel_id":"C","name":"test"}))?;
+        let client = reqwest::Client::new();
+        for cmd in [
+            Command::List("user".into(), None, "https://slack.com/api".into()),
+            Command::CheckPrivate("user".into(), body, None, "https://slack.com/api".into()),
+        ] {
+            let deadline = cmd.private_deadline().unwrap();
+            assert!(deadline >= Duration::from_secs(51 * 30 + 90));
+            assert_eq!(
+                socket_request(&client, &cmd).build()?.timeout(),
+                Some(&(deadline + SOCKET_RESPONSE_MARGIN))
+            );
+        }
+        assert!(
+            socket_request(&client, &Command::HasBot)
+                .build()?
+                .timeout()
+                .is_none()
+        );
+        Ok(())
+    }
+
     #[tokio::test]
     #[ignore = "run explicitly with the isolated Slack worker database in CI"]
     async fn rejects_mismatched_team_before_calling_slack() -> anyhow::Result<()> {
@@ -207,19 +265,41 @@ mod tests {
         }
         for team in [None, Some("old".to_owned())] {
             worker.config.slack.team_id = team;
-            let list = Command::List("user".into(), Some("new".into()));
+            let list = Command::List("user".into(), Some("new".into()), mock.uri());
             let listed = execute(State(worker.clone()), Json(list)).await?;
             assert_eq!(listed.0["reason"], "team_mismatch");
             let start = Command::CheckPrivate(
                 "user".into(),
                 serde_json::from_value(json!({"slack_channel_id":"C","name":"test"}))?,
                 Some("new".into()),
+                mock.uri(),
             );
             assert!(matches!(
                 execute(State(worker.clone()), Json(start)).await,
                 Err(AppError::Forbidden(_))
             ));
         }
+        let other_endpoint = "https://example.invalid".to_string();
+        let listed = execute(
+            State(worker.clone()),
+            Json(Command::List(
+                "user".into(),
+                worker.config.slack.team_id.clone(),
+                other_endpoint.clone(),
+            )),
+        )
+        .await?;
+        assert_eq!(listed.0["reason"], "slack_endpoint_mismatch");
+        let start = Command::CheckPrivate(
+            "user".into(),
+            serde_json::from_value(json!({"slack_channel_id":"C","name":"test"}))?,
+            worker.config.slack.team_id.clone(),
+            other_endpoint,
+        );
+        assert!(matches!(
+            execute(State(worker.clone()), Json(start)).await,
+            Err(AppError::Forbidden(_))
+        ));
         assert!(mock.received_requests().await.unwrap().is_empty());
         Mock::given(path("/users.info"))
             .respond_with(

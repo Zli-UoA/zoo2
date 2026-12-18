@@ -37,6 +37,16 @@ def visits(node):
     return own + sum(visits(child) for child in node.get("Plans", []))
 
 
+def check_buffers(samples, key, plan, allowance=16):
+    # Root buffers include child and trigger work. Allow 16 blocks for index
+    # height and page boundaries, or 50% for work that touches many keys.
+    blocks = plan["Shared Hit Blocks"] + plan["Shared Read Blocks"]
+    first = samples.setdefault(key, blocks)
+    if blocks > first + max(allowance, first // 2):
+        raise RuntimeError((key, "shared buffers", first, blocks))
+    return blocks
+
+
 def sample(_):
     setup = "BEGIN; SET LOCAL zoo.suppress_app_events='on'; SET LOCAL zoo.slack_import='on';"
     pair = f"""
@@ -216,7 +226,7 @@ def zip_approvals(start, total):
             raise RuntimeError(plan)
 
 
-def save_and_react(start, total):
+def save_and_react(start, total, samples):
     if start == 1:
         run("""
         INSERT INTO slack_files(team_id,slack_file_id,message_id,channel_id,uploader_id,name,mimetype,lease_token,lease_until,slack_channel_id)
@@ -313,8 +323,8 @@ def save_and_react(start, total):
         """
         result = json.loads(subprocess.check_output(PSQL, input=sql, text=True))[0]
         plan = result["Plan"]
-        print(command, total, visits(plan), result["Execution Time"],
-              plan["Shared Hit Blocks"] + plan["Shared Read Blocks"])
+        blocks = check_buffers(samples, (command, args), plan)
+        print(command, total, visits(plan), result["Execution Time"], blocks)
         if command in ("attach", "pin_sync", "fill_forwards") and plan["Actual Rows"] != 1:
             raise RuntimeError((command, plan["Actual Rows"]))
         if command in ("archive_channels", "finish_zip", "pin_upload", "unreact"):
@@ -397,7 +407,7 @@ def nodes(plan):
         yield from nodes(child)
 
 
-def job_budget(directory, total):
+def job_budget(directory, total, samples):
     # The fixture also has one leased import. Pin its expiry inside this transaction.
     body = (directory / "claim_job.sql").read_text().format(
         jobs="slack_private.runnable_jobs", filter="", MAX_ATTEMPTS=5, LEASE_SQL="interval '2 minutes'")
@@ -416,7 +426,8 @@ def job_budget(directory, total):
             plan = result["Plan"]
             cap = count + 1
             work = sum(visits({**n, "Plans": []}) for n in nodes(plan) if "Relation Name" in n)
-            print("claim_job", total, mode, count, scope, work, intermediate(plan), result["Execution Time"])
+            blocks = check_buffers(samples, ("claim_job", mode, count, scope), plan)
+            print("claim_job", total, mode, count, scope, work, intermediate(plan), result["Execution Time"], blocks)
             if ("idx_slack_import_jobs_runnable" not in str(plan) or work > 2 * cap + 1
                     or plan["Actual Rows"] != int(count > 0 and scope == "B")
                     or intermediate(plan) > 12 * cap or plan["Temp Written Blocks"]
@@ -424,7 +435,7 @@ def job_budget(directory, total):
                 raise RuntimeError(("claim_job", mode, count, work, plan))
 
 
-def file_budget(directory, total):
+def file_budget(directory, total, samples):
     # A holds N pending rows. B and legacy each contribute at most one immediately
     # eligible candidate to the final sort. No blocked rows in these two ranges.
     body = (directory / "claim_file.sql").read_text().replace(
@@ -445,8 +456,12 @@ def file_budget(directory, total):
             plan = result["Plan"]
             scans = [n for n in nodes(plan) if n.get("Index Name") == "idx_slack_scoped_recovery"]
             work = sum(visits({**n, "Plans": []}) for n in scans)
-            print("claim_file", total, mode, count, work, intermediate(plan), result["Execution Time"],
-                  plan["Shared Hit Blocks"] + plan["Shared Read Blocks"])
+            # Check each index range separately from one-off executor startup
+            # in the first execution after bulk loading and ANALYZE.
+            for scan in scans:
+                check_buffers(samples, ("claim_file_range", mode, count), scan)
+            blocks = check_buffers(samples, ("claim_file", mode, count), plan, allowance=128)
+            print("claim_file", total, mode, count, work, intermediate(plan), result["Execution Time"], blocks)
             if (len(scans) != 1 or scans[0]["Actual Loops"] != 2 or work != min(count, 2)
                     or "upload_scope" not in scans[0].get("Index Cond", "") or plan["Actual Rows"] != int(count > 0)
                     or intermediate(plan) > 128 or plan["Temp Written Blocks"]):
@@ -460,11 +475,10 @@ def file_budget(directory, total):
             ("reset_files", "text", "'zip1'", 8, "idx_slack_files_job_status"),
             ("restart_files", "text,text", "'zip1','A'", 9, "idx_slack_files_job_status"),
             ("file_batch", "text,text", "'zip1','A'", 8, "idx_slack_files_job_status"),
-            ("late_zip", "text,text", "'86400','A'", 1, "idx_slack_import_jobs_zip_cleanup"),
         ]:
             body_sql = (directory / (name + ".sql")).read_text()
             sql = f"""BEGIN;
-            UPDATE slack_import_jobs SET status='{"cancelled" if name == "late_zip" else "completed"}',
+            UPDATE slack_import_jobs SET status='completed',
               updated_at=now()-interval '2 days' WHERE id='zip1';
             UPDATE slack_files SET cleanup_started=false,lease_until=NULL,
               status='{"failed" if name == "reset_files" else "pending"}' WHERE job_id='zip1';
@@ -475,7 +489,8 @@ def file_budget(directory, total):
             result = json.loads(subprocess.check_output(PSQL, input=sql, text=True))[0]
             plan = result["Plan"]
             scans = sum(visits({**n, "Plans": []}) for n in nodes(plan) if "Relation Name" in n)
-            print(name, total, mode, scans, result["Execution Time"])
+            blocks = check_buffers(samples, (name, mode), plan)
+            print(name, total, mode, scans, result["Execution Time"], blocks)
             matched = plan["Plans"][0] if name in ("reset_files", "restart_files") else plan
             if (matched["Actual Rows"] != (8 if name in ("reset_files", "file_batch") else 1)
                     or scans > cap or index not in str(plan) or intermediate(plan) > cap * 8
@@ -484,7 +499,7 @@ def file_budget(directory, total):
                 raise RuntimeError((name, plan))
 
 
-def cleanup_budget(start, total):
+def cleanup_budget(start, total, samples):
     # Keep the backlog outside the due window. Even an empty pass must stop at
     # the time bound, including when all cleanup leases are still held.
     run(f"""
@@ -503,8 +518,8 @@ def cleanup_budget(start, total):
     ANALYZE slack_import_jobs;
     """)
     directory = Path(__file__).parents[1] / "src/slack"
-    job_budget(directory, total)
-    file_budget(directory, total)
+    job_budget(directory, total, samples)
+    file_budget(directory, total, samples)
     # 16 candidates + 16 locks + 16 updates + 16 RETURNING rows. For HEAD recovery
     # the UPDATE matches the full key. The lease takes only the first candidate.
     generation = subprocess.check_output(PSQL, input="SELECT xmin::text FROM slack_files WHERE team_id='T' AND slack_file_id='noise1' AND message_id='load1';", text=True).strip()
@@ -574,37 +589,75 @@ def cleanup_budget(start, total):
                     raise RuntimeError((name, total, mode, due, plan))
 
 
-    body = (directory / "reap_files.sql").read_text()
-    for size in (0, 8, 64):
-        for mode in ("force_generic_plan", "force_custom_plan"):
+    deadline_budget(directory, start, total, samples)
+
+
+def deadline_budget(directory, start, total, samples):
+    run(f"""
+    SET session_replication_role=replica;
+    INSERT INTO slack_import_jobs(id,created_by,file_name,file_size,status,storage_key,updated_at,storage_scope)
+      SELECT 'expired'||i,'probe','zip',1,'cancelled',
+             'slack-imports/expired'||i||'/export.zip','2020-01-01 00:00:00+00','B'
+      FROM generate_series({start},{total}) i;
+    INSERT INTO slack_files(team_id,slack_file_id,message_id,channel_id,uploader_id,name,mimetype,
+                            upload_key,lease_until,lease_token,attempts,upload_scope)
+      SELECT 'T','expired'||i,'load'||i,'other','probe','expired','text/plain',
+             'expired'||i,'2020-01-01 00:00:00+00','expired',3,'D' FROM generate_series({start},{total}) i;
+    ANALYZE slack_files;
+    ANALYZE slack_import_jobs;
+    """)
+    late = (directory / "late_zip.sql").read_text()
+    reap = (directory / "reap_files.sql").read_text()
+    for mode in ("force_generic_plan", "force_custom_plan"):
+        for size, cursor, count in ((0, "", 0), (105, "", 100), (105, "probezip100", 5)):
             sql = f"""BEGIN;
-            UPDATE slack_files SET cleanup_started=false,job_id='zip1',lease_token='expired',
-              attempts=3,lease_until=now()-interval '1 hour' WHERE team_id='T'
-              AND (slack_file_id,message_id) IN (SELECT 'pending'||i,'load'||i FROM generate_series(1,{size}) i);
+            INSERT INTO slack_import_jobs(id,created_by,file_name,file_size,status,storage_key,updated_at,storage_scope)
+              SELECT id,'probe','zip',1,'failed','slack-imports/'||id||'/export.zip','2020-01-02 00:00:00+00','A'
+              FROM (SELECT 'probezip'||lpad(i::text,3,'0') AS id FROM generate_series(1,{size}) i) fixture;
             SET LOCAL ROLE zoo_slack_worker;
             SET LOCAL plan_cache_mode={mode};
-            PREPARE op(text,text,text) AS {body};
-            {EXPLAIN} EXECUTE op('T','3','A');
-            DO $$ BEGIN
-              IF (SELECT processed_files FROM slack_import_jobs WHERE id='zip1') IS DISTINCT FROM {min(size,32)}
-              THEN RAISE EXCEPTION 'unexpected processed files'; END IF;
-            END $$;
+            PREPARE op(text,text,text,text) AS {late};
+            {EXPLAIN} EXECUTE op('86400','A','{"2020-01-02 00:00:00+00" if cursor else "-infinity"}','{cursor}');
             ROLLBACK;"""
             result = json.loads(subprocess.check_output(PSQL, input=sql, text=True))[0]
             plan = result["Plan"]
-            # 候補、ジョブのロック、更新と加算。各ソートの入力は確保した件数以下。
-            pending = [plan]
-            while pending:
-                node = pending.pop()
-                pending.extend(node.get("Plans", []))
-                if node["Node Type"] == "Sort":
-                    child = node["Plans"][0]
-                    if child["Actual Rows"] * child["Actual Loops"] > min(32, size):
-                        raise RuntimeError(node)
-            print("reap", total, mode, size, intermediate(plan), result["Execution Time"])
-            if ("idx_slack_expired_files" not in json.dumps(plan)
-                    or intermediate(plan) > min(32, size) * 20 or plan["Temp Written Blocks"]):
+            index = [n for n in nodes(plan) if n.get("Index Name") == "idx_slack_scoped_zip_cleanup"]
+            blocks = check_buffers(samples, ("late_zip", mode, size, cursor), plan)
+            print("late_zip", total, mode, size, cursor, visits(plan), result["Planning Time"], result["Execution Time"], blocks)
+            if (len(index) != 1 or visits(plan) != count or plan["Actual Rows"] != count
+                    or "storage_scope" not in index[0].get("Index Cond", "")
+                    or any(n["Node Type"] == "Sort" for n in nodes(plan))):
                 raise RuntimeError(plan)
+
+        for size in (0, 8, 64):
+            for team, index in (("T", "idx_slack_scoped_team_expired_files"), ("", "idx_slack_scoped_expired_files")):
+                sql = f"""BEGIN;
+                UPDATE slack_files SET cleanup_started=false,job_id='zip1',lease_token='expired',
+                  attempts=3,lease_until=now()-interval '1 hour',upload_key=NULL,
+                  upload_scope=CASE WHEN right(slack_file_id,1) IN ('0','2','4','6','8') THEN 'A' END
+                  WHERE team_id='T' AND (slack_file_id,message_id) IN
+                    (SELECT 'pending'||i,'load'||i FROM generate_series(1,{size}) i);
+                SET LOCAL ROLE zoo_slack_worker;
+                SET LOCAL plan_cache_mode={mode};
+                PREPARE op(text,text) AS {reap};
+                {EXPLAIN} EXECUTE op('{team}','A');
+                DO $$ BEGIN
+                  IF (SELECT processed_files FROM slack_import_jobs WHERE id='zip1') IS DISTINCT FROM {min(size,32)}
+                  THEN RAISE EXCEPTION 'unexpected processed files'; END IF;
+                END $$;
+                ROLLBACK;"""
+                result = json.loads(subprocess.check_output(PSQL, input=sql, text=True))[0]
+                plan = result["Plan"]
+                active = [n for n in nodes(plan) if n.get("Index Name") == index and n["Actual Loops"]]
+                blocks = check_buffers(samples, ("reap", mode, size, team), plan)
+                scans = sum(visits({**n, "Plans": []}) for n in nodes(plan) if "Relation Name" in n)
+                print("reap", total, mode, size, team, scans, result["Planning Time"], result["Execution Time"], blocks)
+                if (len(active) != 1 or active[0]["Actual Loops"] != 2 or visits(active[0]) != size
+                        or "upload_scope" not in active[0].get("Index Cond", "")
+                        or scans > size + 96 or intermediate(plan) > 16 + size * 20 or plan["Temp Written Blocks"]
+                        or any(n["Node Type"] == "Sort" and
+                               n["Plans"][0]["Actual Rows"] * n["Actual Loops"] > size for n in nodes(plan))):
+                    raise RuntimeError(plan)
 
 
 def measure():
@@ -638,6 +691,7 @@ def measure():
     ANALYZE slack_import_jobs;
     """)
     baseline = {}
+    samples = {}
     for start, total in [(1, 300000), (300001, 1000000)]:
         run(f"""
         SET session_replication_role=replica;
@@ -646,11 +700,11 @@ def measure():
         VACUUM ANALYZE messages;
         """)
         zip_approvals(start, total)
-        save_and_react(start, total)
+        save_and_react(start, total, samples)
         queued_files(total)
         mentions(total, baseline)
         replay_and_lookup(total)
-        cleanup_budget(start, total)
+        cleanup_budget(start, total, samples)
         for count in [1, 8]:
             with ThreadPoolExecutor(count) as pool:
                 rows = [row for group in pool.map(lambda i: list(sample(i)), range(count))

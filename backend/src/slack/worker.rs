@@ -606,23 +606,29 @@ pub async fn cleanup(s: &impl super::WorkerSource) -> Result<(), AppError> {
     // アップロード中に取り消したエクスポートは、取り消した後でブラウザからの PUT が終わって
     // ZIP が残ることがある。署名付き URL の期限と、それまでに始まった PUT が終わる分 (1 日) を待ってから、
     // もう一度だけ消す (消したら storage_key を空にして、次からは対象にしない)
-    let late = query(
-        &mut tx,
-        include_str!("late_zip.sql"),
-        &[
-            &(s.config.s3.presigned_put_expiry_secs + LATE_UPLOAD_GRACE_SECS).to_string(),
-            &super::local::storage_scope(&s.config.s3),
-        ],
-    )
-    .await?;
     tx.commit().await?;
     for row in stale {
         discard_zip(s, &row).await;
     }
-    for batch in late.chunks(100) {
+    let scope = super::local::storage_scope(&s.config.s3);
+    let grace = (s.config.s3.presigned_put_expiry_secs + LATE_UPLOAD_GRACE_SECS).to_string();
+    let mut updated_at = "-infinity".to_string();
+    let mut id = String::new();
+    loop {
+        let mut tx = db.transaction().await?;
+        let batch = query(
+            &mut tx,
+            include_str!("late_zip.sql"),
+            &[&grace, &scope, &updated_at, &id],
+        )
+        .await?;
+        tx.commit().await?;
+        let Some(last) = batch.last() else { break };
+        updated_at = last["updated_at"].as_str().unwrap().to_owned();
+        id = last["id"].as_str().unwrap().to_owned();
         let mut removed = Vec::new();
         for row in batch {
-            if discard_zip(s, row).await {
+            if discard_zip(s, &row).await {
                 removed.push(row["id"].clone());
             }
         }
@@ -631,10 +637,7 @@ pub async fn cleanup(s: &impl super::WorkerSource) -> Result<(), AppError> {
             exec(
                 &mut tx,
                 super::zip_removed(crate::core_import::restricted()),
-                &[
-                    &serde_json::Value::Array(removed).to_string(),
-                    &super::local::storage_scope(&s.config.s3),
-                ],
+                &[&serde_json::Value::Array(removed).to_string(), &scope],
             )
             .await?;
             tx.commit().await?;
@@ -751,11 +754,27 @@ async fn download(s: &WorkerState, key: &str, expected: i64) -> Result<TempZip, 
     {
         return Err(AppError::BadRequest("Slack export size changed".into()));
     }
-    let mut reader = object.body.into_async_read();
+    if object.content_type().is_some_and(|content_type| {
+        !content_type
+            .split(';')
+            .next()
+            .unwrap_or_default()
+            .trim()
+            .eq_ignore_ascii_case(super::import::ZIP_CONTENT_TYPE)
+    }) {
+        return Err(AppError::BadRequest(
+            "Slack export content type changed".into(),
+        ));
+    }
+    use tokio::io::AsyncReadExt;
+    let mut reader = object.body.into_async_read().take(expected as u64 + 1);
     let mut file = tokio::fs::File::from_std(writer);
-    tokio::io::copy(&mut reader, &mut file)
+    let copied = tokio::io::copy(&mut reader, &mut file)
         .await
         .map_err(|e| AppError::Internal(e.into()))?;
+    if copied != expected as u64 {
+        return Err(AppError::BadRequest("Slack export size changed".into()));
+    }
     file.sync_all()
         .await
         .map_err(|e| AppError::Internal(e.into()))?;
@@ -3943,11 +3962,12 @@ pub enum FileStep {
 async fn fail_exhausted_files(s: &WorkerState, team: &str) -> Result<(), AppError> {
     let mut db = s.db.clone();
     let mut tx = db.transaction().await?;
-    let limit = MAX_FILE_ATTEMPTS.to_string();
+    // reap_files.sql の部分索引の述語とそろえる。
+    const { assert!(MAX_FILE_ATTEMPTS == 3) };
     exec(
         &mut tx,
         include_str!("reap_files.sql"),
-        &[team, &limit, &super::local::storage_scope(&s.config.s3)],
+        &[team, &super::local::storage_scope(&s.config.s3)],
     )
     .await?;
     tx.commit().await?;
