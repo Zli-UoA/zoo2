@@ -227,6 +227,10 @@ export function makeGistPublisher(
         continue;
       }
       if (response.ok) return;
+      if (response.status === 401)
+        throw new Error(
+          "Gist update failed: HTTP 401. Check BADGE_GIST_TOKEN and follow docs/deployment-badges.md to renew it.",
+        );
       if (attempt === 2 || (response.status !== 429 && response.status < 500))
         throw new Error(`Gist update failed: HTTP ${response.status}`);
       const retryAfter = Number(response.headers.get("retry-after"));

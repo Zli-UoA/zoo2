@@ -40,6 +40,7 @@ import {
   getAnchorScrollDelta,
   getChannelMeasurementCache,
   getChannelMeasurementCacheGeneration,
+  isFarFromLatest,
   isNearBottom,
   recordLastViewportRect,
   resolveScrollBehavior,
@@ -221,6 +222,8 @@ interface MessageScrollViewportProps {
   onForward?: (message: FeedMessage, attachments: AttachmentRow[]) => void;
   loadOlder: () => void;
   historyNewerEdgeId?: string;
+  /** 一覧の下に既存の「最新のメッセージへ」があるか。あれば浮かせるボタンを重ねて出さない。 */
+  hasReturnToLatestAction: boolean;
   waitForScrollInput: boolean;
   hasOlder: boolean;
   isLoadingOlder: boolean;
@@ -469,6 +472,7 @@ export function MessageList({
           onForward={onForward}
           loadOlder={loadOlder}
           historyNewerEdgeId={historyNewerEdgeId}
+          hasReturnToLatestAction={onReturnToLatest !== undefined}
           waitForScrollInput={readState !== undefined && !targetMessageId}
           hasOlder={hasOlder}
           isLoadingOlder={isLoadingOlder}
@@ -556,6 +560,7 @@ function MessageScrollViewport({
   onForward,
   loadOlder,
   historyNewerEdgeId,
+  hasReturnToLatestAction,
   waitForScrollInput,
   hasOlder,
   isLoadingOlder,
@@ -697,6 +702,8 @@ function MessageScrollViewport({
     if (editingId !== null) atBottomRef.current = false;
   }, [editingId]);
   const [hasNewBelow, setHasNewBelow] = useState(false);
+  // 画面の下に最新までのメッセージが多く隠れているか（「最新のメッセージへ」ボタンを出す）。
+  const [farFromLatest, setFarFromLatest] = useState(false);
   const snapshotRef = useRef<ScrollSnapshot>({ firstId: null, lastId: null });
   const previousHistoryEdge = useRef(historyNewerEdgeId);
   const pendingHiddenNewMessageIdsRef = useRef<Set<string>>(new Set());
@@ -766,7 +773,40 @@ function MessageScrollViewport({
     [items.length, virtualizer, prefersReducedMotion],
   );
 
+  // 最新まで遠いときの移動。smooth だと数百件ぶんの未計測行を描画しながら進むため、即時に移る。
+  // scrollToIndex は実測で末尾がずれても合わせ直す。
+  const jumpToLatest = useCallback(() => {
+    setFarFromLatest(false);
+    scrollToBottom("auto");
+    if (items.length > 0) {
+      virtualizer.scrollToIndex(items.length - 1, { align: "end" });
+    }
+  }, [items.length, scrollToBottom, virtualizer]);
+
+  // 下端の行から、最新までに隠れている件数を数える。仮想スクロールの計測済みの位置だけを使い、
+  // DOM を走査しない。
+  const updateFarFromLatest = useCallback(() => {
+    const element = scrollRef.current;
+    if (!element || element.clientHeight <= 0 || settlingRef.current) return;
+    if (isNearBottom(element.scrollTop, element.scrollHeight, element.clientHeight)) {
+      setFarFromLatest(false);
+      return;
+    }
+    // 仮想行の位置は一覧の先頭から測るので、スクロール領域の上余白 (py-3) を除く。
+    const paddingTop = parseFloat(getComputedStyle(element).paddingTop) || 0;
+    const bottomItem = virtualizer.getVirtualItemForOffset(
+      Math.max(0, element.scrollTop + element.clientHeight - paddingTop - 1),
+    );
+    setFarFromLatest(isFarFromLatest(bottomItem?.index ?? -1, items.length));
+  }, [items.length, virtualizer]);
+
   const totalSize = virtualizer.getTotalSize();
+
+  // 新着で件数が増えたときと、行の実測で高さが変わったときも判定し直す（スクロールイベントは起きない）。
+  useEffect(() => {
+    if (!isActive) return;
+    updateFarFromLatest();
+  }, [isActive, updateFarFromLatest, totalSize]);
 
   // `display_data` のリアクション集計はスクロールのたびに走らせない。
   const displayReactions = useMemo(
@@ -796,6 +836,7 @@ function MessageScrollViewport({
       return;
     }
     captureScrollAnchor();
+    updateFarFromLatest();
     const near = isNearBottom(element.scrollTop, element.scrollHeight, element.clientHeight);
     atBottomRef.current = near && editingId === null;
     if (near) {
@@ -818,6 +859,7 @@ function MessageScrollViewport({
   }, [
     isActive,
     captureScrollAnchor,
+    updateFarFromLatest,
     editingId,
     markRead,
     readStatePending,
@@ -845,6 +887,7 @@ function MessageScrollViewport({
     scrollToBottom,
     alignIndexSync,
     captureScrollAnchor,
+    updateFarFromLatest,
     initialPlan,
   });
   useLayoutEffect(() => {
@@ -859,6 +902,7 @@ function MessageScrollViewport({
       scrollToBottom,
       alignIndexSync,
       captureScrollAnchor,
+      updateFarFromLatest,
       initialPlan,
     };
   });
@@ -956,6 +1000,8 @@ function MessageScrollViewport({
       if (width <= 0 || height <= 0) return;
       latestMetricsRef.current = { width, height };
       recordLastViewportRect(width, height);
+      // 表示領域の高さが変わると、下に隠れる件数も変わる。
+      latestMountDepsRef.current.updateFarFromLatest();
       if (measuredWidthRef.current === null) {
         measuredWidthRef.current = width;
       } else if (Math.abs(width - measuredWidthRef.current) > 2) {
@@ -1002,6 +1048,8 @@ function MessageScrollViewport({
       realignWhileSettlingRef.current = null;
       const deps = latestMountDepsRef.current;
       deps.captureScrollAnchor();
+      // 未読の先頭やリンク先へ初回配置したとき、最新から遠ければボタンを出す。
+      deps.updateFarFromLatest();
       const el = scrollRef.current;
       if (el && el.clientWidth > 0 && el.clientHeight > 0) {
         latestMetricsRef.current = { width: el.clientWidth, height: el.clientHeight };
@@ -1701,9 +1749,22 @@ function MessageScrollViewport({
 
       {hasNewBelow ? (
         <div className="absolute bottom-3 left-1/2 -translate-x-1/2 rounded-full shadow-md">
-          <Button shape="circle" size="sm" onClick={() => scrollToBottom("smooth")}>
+          <Button
+            shape="circle"
+            size="sm"
+            onClick={() => (farFromLatest ? jumpToLatest() : scrollToBottom("smooth"))}
+          >
             <ArrowDownIcon />
             {t("messages.new")}
+          </Button>
+        </div>
+      ) : farFromLatest && !historyNewerEdgeId && !hasReturnToLatestAction ? (
+        // 履歴の表示中や、未読位置を取得できず既読の更新を止めているときは、一覧の下にある既存の
+        // 「最新のメッセージへ」を使う（押すと既読の更新を再開する）。同じボタンを重ねて出さない。
+        <div className="absolute bottom-3 left-1/2 -translate-x-1/2 rounded-full shadow-md">
+          <Button shape="circle" size="sm" variant="outline" onClick={jumpToLatest}>
+            <ArrowDownIcon />
+            {t("messages.returnToLatest")}
           </Button>
         </div>
       ) : null}

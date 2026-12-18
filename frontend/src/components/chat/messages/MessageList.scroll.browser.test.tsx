@@ -2539,4 +2539,147 @@ describe("MessageList and ThreadPane initial bottom landing & channel switch", (
 
     view.unmount();
   });
+
+  it("shows the jump-to-latest button only after scrolling up 100 or more messages", async () => {
+    const messages = Array.from({ length: 300 }, (_, index) =>
+      makeMessage(`far-${index}`, index, 1, "chan-far"),
+    );
+    const view = render(
+      <CollectionsProvider value={testCollections}>
+        <LocaleProvider>
+          <div style={{ width: 640, height: 420, display: "flex", flexDirection: "column" }}>
+            <MessageList {...listProps("chan-far", messages, { unreadBoundaryId: null })} />
+          </div>
+        </LocaleProvider>
+      </CollectionsProvider>,
+    );
+    const scroller = document.querySelector<HTMLElement>('[data-testid="message-scroll"]')!;
+    const jumpButton = () =>
+      screen.queryByRole("button", { name: /最新のメッセージへ|Jump to latest messages/ });
+    await waitFor(() => {
+      const maxTop = scroller.scrollHeight - scroller.clientHeight;
+      expect(Math.abs(scroller.scrollTop - maxTop)).toBeLessThanOrEqual(2);
+    });
+    expect(jumpButton()).toBeNull();
+
+    // 実装と同じく、表示領域の下端から 1px 内側の点を含む行を、画面の下端にある行とする。
+    const lastVisibleIndex = () => {
+      const y = scroller.getBoundingClientRect().bottom - 1;
+      const row = Array.from(scroller.querySelectorAll<HTMLElement>("[data-index]")).find(
+        (candidate) => {
+          const rect = candidate.getBoundingClientRect();
+          return rect.top <= y && y < rect.bottom;
+        },
+      );
+      return row ? Number(row.dataset.index) : -1;
+    };
+    const scrollToIndex = async (index: number) => {
+      const row = () => scroller.querySelector<HTMLElement>(`[data-index="${index}"]`);
+      // 仮想スクロールの未描画行は推定位置へ移ってから合わせる。
+      for (let attempt = 0; attempt < 5 && !row(); attempt += 1) {
+        await act(async () => {
+          scroller.scrollTop = (index / messages.length) * scroller.scrollHeight;
+          fireEvent.scroll(scroller);
+          await new Promise((resolve) => requestAnimationFrame(resolve));
+        });
+      }
+      // 表示領域の下端を対象の行の中ほどに置き、小数ピクセルの誤差で隣の行に移らないようにする。
+      // 行の実測で位置が動くことがあるので、もう一度合わせ直す。
+      for (let attempt = 0; attempt < 2; attempt += 1) {
+        await act(async () => {
+          const rect = row()!.getBoundingClientRect();
+          scroller.scrollTop +=
+            rect.top + rect.height / 2 - scroller.getBoundingClientRect().bottom;
+          fireEvent.scroll(scroller);
+          await new Promise((resolve) => requestAnimationFrame(resolve));
+        });
+      }
+      expect(lastVisibleIndex()).toBe(index);
+    };
+
+    // 下に 99 件しか隠れていなければ出さない。
+    await scrollToIndex(200);
+    expect(messages.length - 1 - lastVisibleIndex()).toBe(99);
+    expect(jumpButton()).toBeNull();
+
+    // ちょうど 100 件隠れたら出す（スクロール領域の上余白で 1 行ずれない）。
+    await scrollToIndex(199);
+    expect(messages.length - 1 - lastVisibleIndex()).toBe(100);
+    await waitFor(() => expect(jumpButton()).not.toBeNull());
+
+    // 表示領域の高さが変わったら、スクロールしなくても判定し直す。
+    await scrollToIndex(200);
+    await waitFor(() => expect(jumpButton()).toBeNull());
+    const frame = scroller.closest<HTMLElement>("[style*='height']")!;
+    const resizeTo = async (height: number) => {
+      await act(async () => {
+        frame.style.height = `${height}px`;
+        await new Promise((resolve) => setTimeout(resolve, 100));
+      });
+    };
+    // 狭めると、同じスクロール位置でも下に 100 件以上隠れる。
+    await resizeTo(200);
+    await waitFor(() => {
+      expect(messages.length - 1 - lastVisibleIndex()).toBeGreaterThanOrEqual(100);
+      expect(jumpButton()).not.toBeNull();
+    });
+    // 戻すと、隠れる件数が 100 件未満に戻る。
+    await resizeTo(420);
+    await waitFor(() => {
+      expect(messages.length - 1 - lastVisibleIndex()).toBeLessThan(100);
+      expect(jumpButton()).toBeNull();
+    });
+
+    // 押すと最新へ戻り、消える。
+    await scrollToIndex(150);
+    await waitFor(() => expect(jumpButton()).not.toBeNull());
+    fireEvent.click(jumpButton()!);
+    await waitFor(() => {
+      const maxTop = scroller.scrollHeight - scroller.clientHeight;
+      expect(Math.abs(scroller.scrollTop - maxTop)).toBeLessThanOrEqual(2);
+      expect(jumpButton()).toBeNull();
+    });
+
+    view.unmount();
+  });
+
+  it("does not duplicate the existing jump-to-latest action when far from latest", async () => {
+    const messages = Array.from({ length: 300 }, (_, index) =>
+      makeMessage(`dup-${index}`, index, 1, "chan-dup"),
+    );
+    const onReturnToLatest = vi.fn();
+    const view = render(
+      <CollectionsProvider value={testCollections}>
+        <LocaleProvider>
+          <div style={{ width: 640, height: 420, display: "flex", flexDirection: "column" }}>
+            <MessageList
+              {...listProps("chan-dup", messages, { unreadBoundaryId: null, onReturnToLatest })}
+            />
+          </div>
+        </LocaleProvider>
+      </CollectionsProvider>,
+    );
+    const scroller = document.querySelector<HTMLElement>('[data-testid="message-scroll"]')!;
+    const jumpButtons = () =>
+      screen.queryAllByRole("button", { name: /最新のメッセージへ|Jump to latest messages/ });
+    await waitFor(() => {
+      const maxTop = scroller.scrollHeight - scroller.clientHeight;
+      expect(Math.abs(scroller.scrollTop - maxTop)).toBeLessThanOrEqual(2);
+    });
+    // 未読位置を取得できないときなど、既読の更新を再開する既存のボタンだけを出す。
+    for (let attempt = 0; attempt < 5; attempt += 1) {
+      await act(async () => {
+        scroller.scrollTop = 0;
+        fireEvent.scroll(scroller);
+        await new Promise((resolve) => requestAnimationFrame(resolve));
+      });
+    }
+    expect(scroller.querySelector('[data-index="0"]')).not.toBeNull();
+    await new Promise((resolve) => setTimeout(resolve, 100));
+    expect(jumpButtons()).toHaveLength(1);
+    fireEvent.click(jumpButtons()[0]!);
+    expect(onReturnToLatest).toHaveBeenCalledTimes(1);
+
+    view.unmount();
+  });
 });

@@ -193,6 +193,8 @@ erDiagram
     channel_read_states }o--o| channels : channel_read_states_channel_id_fkey
     channel_read_states }o--o| users : channel_read_states_user_id_fkey
     channel_user {
+      text import_team_id
+      text import_channel_id
       text user_id PK,FK
       text channel_id PK,FK
       timestamp(3) joined_at
@@ -223,6 +225,7 @@ erDiagram
       timestamp(3) deleted_at
       boolean imported_from_slack
       text slack_import_kind
+      text slack_creation_job_id
       timestamp(3) slack_imported_at
       text topic
       text posting_policy
@@ -366,6 +369,10 @@ erDiagram
     message_reactions }o--o| messages : message_reactions_message_id_fkey
     message_reactions }o--o| users : message_reactions_user_id_fkey
     messages {
+      text import_team_id
+      text import_channel_id
+      numeric import_version
+      timestamp import_local_edited_at
       jsonb display_data
       text id PK
       text user_id FK
@@ -434,6 +441,13 @@ erDiagram
     notifications }o--o| channels : notifications_channel_id_fkey
     notifications }o--o| messages : notifications_message_id_fkey
     notifications }o--o| users : notifications_user_id_fkey
+    notify_jobs {
+      text id PK
+      jsonb job
+      timestamptz ready_at
+      text lease
+      text outcome
+    }
     phone_sessions {
       text id PK
       text user_id FK
@@ -677,4 +691,29 @@ erDiagram
       jsonb theme_topics
       boolean apps_unjoined_posts
     }
+    zap_consents {
+      text app_id PK,FK
+      text version_id PK,FK
+      text user_id PK,FK
+    }
+    zap_consents }o--o| zap_versions : zap_consents_app_id_version_id_fkey
+    zap_consents }o--o| users : zap_consents_user_id_fkey
+    zap_releases {
+      text app_id PK,FK
+      text version_id FK
+      integer installation_revision
+      uuid release_id
+    }
+    zap_releases |o--o| apps : zap_releases_app_id_fkey
+    zap_releases }o--o| zap_versions : zap_releases_app_id_version_id_fkey
+    zap_versions {
+      text app_id PK,FK
+      text id PK
+      text label
+      text definition
+      text status
+      timestamptz reviewed_at
+      jsonb manifest
+    }
+    zap_versions }o--o| apps : zap_versions_app_id_fkey
 ```

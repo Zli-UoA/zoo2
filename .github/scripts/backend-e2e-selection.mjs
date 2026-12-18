@@ -45,6 +45,7 @@ export function cargoCommands(selection, leg, files, cases = {}) {
     commands.push(['test', '--test', target, '--', '--exact', ...cases[target]]);
   }
   if (selection.full && leg === 'slack') commands.push(['test', '--lib', 'activitypub::', '--', '--include-ignored', '--test-threads=1']);
+  if (selection.full && leg === 'core') commands.push(['test', '--lib', 'apps::zap::', '--', '--ignored', '--test-threads=1']);
   return commands;
 }
 

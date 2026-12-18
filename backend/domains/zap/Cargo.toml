@@ -1,0 +1,10 @@
+[package]
+name = "citadel-zap"
+version = "0.1.0"
+edition = "2024"
+publish = false
+
+[package.metadata.citadel]
+tables = []
+# #1053 can land on either side of this change.
+optional_tables = ["zap_versions", "zap_releases", "zap_consents"]

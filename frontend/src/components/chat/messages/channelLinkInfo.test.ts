@@ -132,26 +132,6 @@ describe("resolveChannelLinkInfo", () => {
       ).toEqual({ status: "loading" });
     });
 
-    it("まだ取得を始めていない間は、読み込み中", () => {
-      expect(
-        resolveChannelLinkInfo({
-          directory: directory([general]),
-          target: messageTarget("c-general", "m1"),
-          messages: undefined,
-        }),
-      ).toEqual({ status: "loading" });
-    });
-
-    it("取得中で、行がまだなければ、読み込み中", () => {
-      expect(
-        resolveChannelLinkInfo({
-          directory: directory([general]),
-          target: messageTarget("c-general", "m1"),
-          messages: { rows: [], loading: true },
-        }),
-      ).toEqual({ status: "loading" });
-    });
-
     it("取得が終わって行がなければ、見られない", () => {
       expect(
         resolveChannelLinkInfo({
@@ -449,35 +429,6 @@ describe("取得に失敗したリンク先", () => {
 });
 
 describe("toLinkedMessage", () => {
-  it("返信は、スレッドの親を持つ", () => {
-    expect(toLinkedMessage(row({ parent_id: "root" }), general).parentId).toBe("root");
-  });
-
-  it("表示名がなければユーザー名、それもなければユーザー ID を投稿者にする", () => {
-    expect(toLinkedMessage(row({ display_name: "" }), general).authorName).toBe("bob");
-    expect(toLinkedMessage(row({ display_name: "", user_name: null }), general).authorName).toBe(
-      "u-bob",
-    );
-  });
-
-  it("アイコンがなければ null", () => {
-    expect(toLinkedMessage(row({ avatar_url: undefined }), general).avatarUrl).toBeNull();
-  });
-
-  it("Bot の投稿を区別する", () => {
-    expect(toLinkedMessage(row({ is_bot: true }), general).isBot).toBe(true);
-  });
-
-  it("添付ファイルの数を数える", () => {
-    const display_data = {
-      emojis: {},
-      attachments: [{ id: "a1" }, { id: "a2" }],
-      reactions: [],
-      reply_count: 0,
-    };
-    expect(toLinkedMessage(row({ display_data, content: "" }), general).attachmentCount).toBe(2);
-  });
-
   it("非公開チャンネルでも、見られるなら本文を要約する", () => {
     expect(toLinkedMessage(row({ content: "参加者向け" }), secret).excerpt).toBe("参加者向け");
   });

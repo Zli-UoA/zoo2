@@ -7,7 +7,7 @@ import { routeTestTargets, testLeg } from './backend-e2e-selection.mjs';
 import { isRelatedFrontendModule, isVitestInput } from './frontend-test-selection.mjs';
 import { fixtureTestChanges, isStorybookVitestInput } from './frontend-test-selection-paths.mjs';
 import { playwrightOwners } from './playwright-test-selection.mjs';
-import { PR_WORKFLOWS } from './merge-queue-changes.mjs';
+import { BUDGET_WORKFLOWS, PR_WORKFLOWS } from './merge-queue-changes.mjs';
 import { selectOtherJobs } from './test-selection-jobs.mjs';
 import { workflowJobs, restrictWorkflow } from './workflow-test-selection.mjs';
 
@@ -237,6 +237,9 @@ export function selectPrPlans(changes, base) {
     )) plans[workflow] = { frontend, frontendBuild };
     if (workflow === 'ci-tui' && clients.tui) plans[workflow] = { clients };
     if (workflow === 'ci-github-bot' && (bots.bot || bots.sdk)) plans[workflow] = { bots };
+  }
+  for (const workflow of BUDGET_WORKFLOWS) {
+    if (!changes?.length || workflowChanges(workflow, changes, 'pull_request').length) plans[workflow] = true;
   }
   return plans;
 }

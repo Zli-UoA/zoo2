@@ -1,3 +1,8 @@
+[workspace]
+members = ["domains/*"]
+default-members = [".", "domains/*"]
+resolver = "3"
+
 [package]
 name = "backend"
 version = "0.1.0"
@@ -9,6 +14,14 @@ default-run = "zoo_backend"
 strip = true
 
 [dependencies]
+citadel-media = { path = "domains/media" }
+citadel-apps = { path = "domains/apps" }
+citadel-core = { path = "domains/core" }
+citadel-slack = { path = "domains/slack" }
+citadel-notify = { path = "domains/notify" }
+citadel-calls = { path = "domains/calls" }
+citadel-federation = { path = "domains/federation" }
+citadel-zap = { path = "domains/zap" }
 axum = { version = "0.8", features = ["ws"] }
 tokio = { version = "1", features = ["full"] }
 toasty = { version = "0.11", features = ["postgresql", "jiff", "serde"] }
@@ -42,6 +55,8 @@ tokio-postgres-rustls = "0.14"
 rustls = { version = "0.23", default-features = false, features = ["std", "ring"] }
 reqwest = { version = "0.12", default-features = false, features = ["rustls-tls", "stream", "json", "http2"] }
 futures-util = "0.3"
+tokio-tungstenite = { version = "0.29", features = ["rustls-tls-webpki-roots"] }
+webpki-roots = "1"
 jsonwebtoken = { version = "10", features = ["rust_crypto"] }
 emojis = "0.6"
 imagesize = "0.14"
@@ -73,7 +88,6 @@ tokio = { version = "1", features = ["test-util"] }
 wiremock = "0.6"
 # E2EE の結合テストで、クロス署名鍵の署名を作る（zoo-crypto と同じ版）。
 vodozemac = "0.11.2"
-tokio-tungstenite = "0.29"
 # 参加していない Bot へのメンション判定（is_addressed_mention）を、表示の MFM パーサーと突き合わせる。
 zoo2-client-types = { path = "../client-types" }
 

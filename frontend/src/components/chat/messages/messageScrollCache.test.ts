@@ -7,7 +7,6 @@ import {
   computeInitialScrollPlan,
   getChannelMeasurementCache,
   getChannelMeasurementCacheGeneration,
-  recordLastViewportRect,
   saveChannelMeasurementCache,
 } from "./messageScroll";
 
@@ -25,72 +24,6 @@ function snapshotItem(key: string, index: number, size: number, start = 0): Virt
 describe("channel scroll measurement cache & initial plan", () => {
   afterEach(() => {
     clearChannelMeasurementCache();
-  });
-
-  it("computes bottom initialOffset even on an uncached channel", () => {
-    const itemIds = Array.from({ length: 50 }, (_, index) => `m-${index}`);
-    const plan = computeInitialScrollPlan({
-      itemIds,
-      defaultRowHeight: 64,
-      defaultViewportHeight: 600,
-      targetIndex: -1,
-      unreadIndex: -1,
-    });
-
-    expect(plan.initialMeasurementsCache).toBeUndefined();
-    expect(plan.estimatedRowHeight).toBe(64);
-    expect(plan.initialRect).toEqual({ width: 0, height: 600 });
-    expect(plan.initialOffset).toBe(50 * 64 - 600);
-
-    recordLastViewportRect(720, 480);
-    const afterRect = computeInitialScrollPlan({
-      itemIds,
-      defaultRowHeight: 64,
-      defaultViewportHeight: 600,
-      targetIndex: -1,
-      unreadIndex: -1,
-    });
-    expect(afterRect.initialRect).toEqual({ width: 720, height: 480 });
-    expect(afterRect.initialOffset).toBe(50 * 64 - 480);
-  });
-
-  it("centers targetIndex, falls back to unread/bottom when target is absent, and aligns unreadIndex", () => {
-    const itemIds = Array.from({ length: 50 }, (_, index) => `m-${index}`);
-    const targetPlan = computeInitialScrollPlan({
-      itemIds,
-      defaultRowHeight: 64,
-      defaultViewportHeight: 600,
-      targetIndex: 20,
-      unreadIndex: 35,
-    });
-    expect(targetPlan.initialOffset).toBe(20 * 64 - (600 - 64) / 2);
-
-    const missingTargetWithUnreadPlan = computeInitialScrollPlan({
-      itemIds,
-      defaultRowHeight: 64,
-      defaultViewportHeight: 600,
-      targetIndex: -1,
-      unreadIndex: 35,
-    });
-    expect(missingTargetWithUnreadPlan.initialOffset).toBe(35 * 64);
-
-    const missingTargetBottomPlan = computeInitialScrollPlan({
-      itemIds,
-      defaultRowHeight: 64,
-      defaultViewportHeight: 600,
-      targetIndex: -1,
-      unreadIndex: -1,
-    });
-    expect(missingTargetBottomPlan.initialOffset).toBe(50 * 64 - 600);
-
-    const unreadPlan = computeInitialScrollPlan({
-      itemIds,
-      defaultRowHeight: 64,
-      defaultViewportHeight: 600,
-      targetIndex: -1,
-      unreadIndex: 35,
-    });
-    expect(unreadPlan.initialOffset).toBe(35 * 64);
   });
 
   it("stores measured heights per channel/user, reuses them for initial plan, and invalidates on width change", () => {

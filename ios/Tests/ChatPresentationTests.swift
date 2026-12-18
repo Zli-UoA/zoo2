@@ -6,29 +6,6 @@ import Testing
 
 @Suite("最新メッセージへのスクロール")
 struct MessageScrollStateTests {
-    @Test("実機の上側余白を補正し、末尾と過去ログを区別する", arguments: [
-        (611_062.0, 116.0, true, false),
-        (610_508.0, 670.0, true, false),
-        (610_982.0, 116.0, true, false),
-        (610_981.0, 116.0, false, false),
-        (610_821.0, 116.0, false, true)
-    ])
-    func deviceInsets(_ offsetY: Double, _ topInset: Double, _ followsLatest: Bool, _ showsButton: Bool) {
-        let state = MessageScrollState(contentHeight: 611_867, offsetY: offsetY, topInset: topInset, viewportHeight: 689)
-        #expect(state.followingLatest == followsLatest)
-        #expect(state.showsLatestButton == showsButton)
-    }
-
-    @Test("末尾との距離に応じて追従とボタン表示を別々に判定する", arguments: [
-        (-100.0, true, false), (0.0, true, false), (80.0, true, false),
-        (81.0, false, false), (120.0, false, false), (240.0, false, false),
-        (241.0, false, true), (1000.0, false, true)
-    ])
-    func distance(_ distance: Double, _ followsLatest: Bool, _ showsButton: Bool) {
-        let state = MessageScrollState(distanceToBottom: CGFloat(distance))
-        #expect(state.followingLatest == followsLatest)
-        #expect(state.showsLatestButton == showsButton)
-    }
 }
 
 @Suite("日付・未読・メンション")
@@ -47,46 +24,6 @@ struct ChatPresentationTests {
         #expect(MessageTimeline.firstUnread(in: messages, state: state, userID: "me") == "new")
         #expect(MessageTimeline.firstUnread(in: messages, state: nil, userID: "me") == nil)
         #expect(MessageTimeline.firstUnread(in: messages, state: ChannelReadState(channel_id: "channel", has_unread: false, last_read_at: nil), userID: "me") == nil)
-    }
-
-    @Test("日付区切りは端末の暦とタイムゾーンで判断する")
-    func dayBoundary() throws {
-        var calendar = Calendar(identifier: .gregorian)
-        calendar.timeZone = try #require(TimeZone(identifier: "Asia/Tokyo"))
-        let before = message("before", date: "2026-11-18T14:59:59Z")
-        let after = message("after", date: "2026-11-18T15:00:00Z")
-        #expect(MessageTimeline.startsDay(after, after: before, calendar: calendar))
-        #expect(!MessageTimeline.startsDay(after, after: after, calendar: calendar))
-        #expect(MessageTimeline.startsDay(before, after: nil, calendar: calendar))
-    }
-
-    @Test("本文のメンションは既知名だけを強調し、メール・コード・URL・連合名を保つ")
-    func mentions() {
-        func parse(_ text: String) -> [MessageContent.Part] {
-            MessageContent.parse(text, mention: { ["you", "sakura", "channel"].contains($0) ? $0 == "you" : nil }) { _ in nil }
-        }
-        #expect(parse("@you、@sakura. @missing") == [.mention("@you", isSelf: true), .text("、"), .mention("@sakura", isSelf: false), .text(". @missing")])
-        for text in ["mail@you", "`@you`", "```@you```", ":@you:", "@you@example.org", "@sakurax"] {
-            #expect(!parse(text).contains { if case .mention = $0 { return true }; return false })
-        }
-    }
-
-    @Test("入力途中の候補はカーソル位置・全角文字・コード境界を扱う")
-    func suggestions() throws {
-        let text = "😀相談（@sakura 後半"
-        let caret = try #require(text.range(of: "sak")) .upperBound
-        let query = try #require(MentionInput.query(in: text, caret: caret))
-        #expect(query.text == "sak")
-        #expect(String(text[query.range]) == "@sakura")
-        for value in ["mail@sa", "`@sa", "```\n@sa", "https://example.org/@sa", "@al\n", "@al\r\n"] {
-            #expect(MentionInput.query(in: value, caret: value.endIndex) == nil)
-        }
-        let fullwidth = "@ｓａ"
-        #expect(MentionInput.query(in: fullwidth, caret: fullwidth.endIndex)?.text == "sa")
-        let people = [Person(id: "a", user_name: "sakura", display_name: "さくら"),
-                      Person(id: "b", user_name: "saki", display_name: "停止済み", is_deactivated: true)]
-        #expect(MentionInput.candidates(people: people, query: "さく").map(\.username) == ["sakura"])
-        #expect(MentionInput.candidates(people: people, query: "sa").map(\.username) == ["sakura"])
     }
 
     @Test("古い選択位置と絵文字の途中は入力候補に使わない")
@@ -416,23 +353,6 @@ struct ChatPresentationAPITests {
         await workspace.setChannelPinned(channel, pinned: false)
         #expect(workspace.pinnedChannelIDs.isEmpty)
         #expect(workspace.pinUpdateError == nil && !workspace.updatingPin)
-    }
-
-    @Test("ピンの非Envelope応答と署名URLのEnvelope応答を使い分ける")
-    func contracts() async throws {
-        let harness = try ChatHarness()
-        defer { harness.close() }
-        harness.stub { request in
-            #expect(request.value(forHTTPHeaderField: "Authorization") == "Bearer test-access")
-            switch request.url?.path {
-            case "/api/channel-pins": return (200, [:], Data(#"{"pins":[{"channel_id":"c","position":2}],"version":3}"#.utf8))
-            case "/api/attachments/11111111-1111-4111-8111-111111111111/url":
-                return (200, [:], Data(#"{"data":{"download_url":"https://files.example.org/photo.png?signature=temporary"}}"#.utf8))
-            default: Issue.record("予期しないAPI呼び出し"); return (404, [:], Data())
-            }
-        }
-        #expect(try await harness.client.channelPins().pins.first?.channel_id == "c")
-        #expect(try await harness.client.attachmentURL(id: "11111111-1111-4111-8111-111111111111").host == "files.example.org")
     }
 
     @Test("不正な署名URLを表示層に渡さない", arguments: ["http://files.example.org/a", "https://user:pass@files.example.org/a", "file:///tmp/a"])

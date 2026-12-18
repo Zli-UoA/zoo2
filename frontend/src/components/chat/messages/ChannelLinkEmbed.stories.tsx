@@ -90,7 +90,8 @@ const storyMessages: MessageData[] = [
     id: "m-reply",
     channel_id: general.id,
     parent_id: "m-1",
-    content: "スレッドへの返信です。**太字**や[リンク](https://example.com)は文字だけにします。",
+    content:
+      "スレッドへの返信です。**太字**や[リンク](https://example.com)と`code`は文字だけにします。",
     created_at: ts(31),
   }),
   message({
@@ -227,11 +228,11 @@ export const Message: Story = {
 export const ThreadReply: Story = {
   args: { content: url("c-general?thread=m-1&message=m-reply") },
   play: settled(async (canvas) => {
-    const embed = canvas.getByRole("link", { name: /スレッドへの返信/ });
+    const embed = canvas.getByRole("link", { name: /スレッドへの返信です。太字やリンクとcode/ });
     await expect(within(embed).getByText("#z_-amesyu 内のスレッド")).toBeVisible();
     await expect(embed).toHaveAttribute("href", "/channels/c-general?thread=m-1&message=m-reply");
     // 装飾とリンクは文字だけにして、リンクの中にリンクを作らない。
-    await expect(embed.querySelector("a, strong")).toBeNull();
+    await expect(embed.querySelector("a, strong, b, code")).toBeNull();
   }),
 };
 
@@ -265,7 +266,9 @@ export const CiphertextInPlainChannel: Story = {
 export const AppMessage: Story = {
   args: { content: url("c-general?message=m-card") },
   play: settled(async (canvas, root) => {
-    await expect(canvas.getByRole("link", { name: /Appのメッセージ/ })).toBeVisible();
+    const embed = canvas.getByRole("link", { name: /Appのメッセージ/ });
+    await expect(embed).toBeVisible();
+    await expect(within(embed).getByText("アメシュ")).toBeVisible();
     await expect(root.textContent).not.toContain("カードの代わりの本文");
   }),
 };
@@ -329,6 +332,7 @@ export const DirectMessage: Story = {
     await expect(
       canvas.getByRole("link", { name: "アメシュさん: ダイレクトメッセージ" }),
     ).toBeVisible();
+    await expect(canvas.getByRole("link", { name: /DM の内容/ })).toBeVisible();
     // 内部の名前（dm:…）は出さない。
     await expect(root.textContent).not.toContain("dm:u-alice");
   }),
@@ -346,6 +350,7 @@ export const ForwardOnly: Story = {
   args: { content: url("c-general?message=m-forward") },
   play: settled(async (canvas) => {
     const embed = canvas.getByRole("link", { name: /メッセージを転送しました/ });
+    await expect(within(embed).getByText("アメシュ")).toBeVisible();
     await expect(embed).toHaveAttribute("href", "/channels/c-general?message=m-forward");
     await expect(within(embed).queryByText("テスト")).toBeNull();
   }),
@@ -356,6 +361,7 @@ export const LongText: Story = {
   args: { content: url("c-projects?message=m-long") },
   play: settled(async (canvas) => {
     const embed = canvas.getByRole("link", { name: /長い本文は/ });
+    await expect(getComputedStyle(within(embed).getByText(/長い本文は/)).webkitLineClamp).toBe("3");
     await expect(embed.getBoundingClientRect().width).toBeLessThanOrEqual(448);
     await expect(embed.scrollWidth).toBeLessThanOrEqual(embed.clientWidth);
   }),

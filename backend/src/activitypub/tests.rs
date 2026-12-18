@@ -23,6 +23,7 @@ async fn durable_signed_delivery_retries_and_preserves_order() -> anyhow::Result
     let key = keys(&state, &user).await?;
     let local = actor_id(&user)?;
     toasty::sql::statement("INSERT INTO apub_actors(id,inbox,followers_url,user_name,display_name,key_id,public_key) VALUES($1,$1,$1,'remote','Remote',$1,$2)").bind(remote.as_str()).bind(string(&key,"public_key")?).exec(&mut db).await?;
+    check_stop_while_claims_are_blocked(&state, &user, &remote).await?;
     let mut tx = db.transaction().await?;
     for i in 0..2 {
         queue(&mut tx,&user,&remote,&json!({"id":format!("{local}/activities/{i}"),"type":"Follow","actor":local,"object":remote})).await?;
@@ -50,10 +51,10 @@ async fn durable_signed_delivery_retries_and_preserves_order() -> anyhow::Result
         .await;
     let client = reqwest::Client::new();
     let url = reqwest::Url::parse(&format!("{}/inbox", server.uri()))?;
-    let first = claim_delivery(&state).await?.unwrap();
+    let first = claim_delivery(&state, None).await?.unwrap();
     assert_eq!(first["attempts"], 1);
     assert!(
-        claim_delivery(&state).await?.is_none(),
+        claim_delivery(&state, None).await?.is_none(),
         "A leased predecessor must prevent concurrent delivery to this recipient"
     );
     let payload: Value = serde_json::from_str(string(&first, "payload")?)?;
@@ -69,28 +70,60 @@ async fn durable_signed_delivery_retries_and_preserves_order() -> anyhow::Result
     assert_eq!(response.as_ref().unwrap().status(), 503);
     complete_delivery(&state, &first, response).await?;
     assert!(
-        claim_delivery(&state).await?.is_none(),
+        claim_delivery(&state, None).await?.is_none(),
         "Backoff must also hold subsequent activities"
     );
     toasty::sql::statement("UPDATE apub_deliveries SET next_attempt_at=now() WHERE id=$1")
         .bind(string(&first, "id")?)
         .exec(&mut db)
         .await?;
-    let retry = claim_delivery(&state).await?.unwrap();
-    assert_eq!(retry["id"], first["id"]);
-    assert_eq!(retry["attempts"], 2);
-    let response = transport::request_with_client(
-        &state,
-        Some(&user),
-        reqwest::Method::POST,
-        &url,
-        Some(&payload),
-        &client,
+    let expired = claim_delivery(&state, None).await?.unwrap();
+    assert_eq!(expired["id"], first["id"]);
+    assert_eq!(expired["attempts"], 2);
+    assert!(claim_delivery(&state, None).await?.is_none());
+    // The worker vanished without recording any result. Only lease expiry permits reclaim.
+    toasty::sql::statement(
+        "UPDATE apub_deliveries SET lease_until=now()-interval '1 second' WHERE id=$1",
     )
+    .bind(string(&expired, "id")?)
+    .exec(&mut db)
+    .await?;
+    let (stop, rx) = tokio::sync::watch::channel(false);
+    run_queue("delivery", rx, || async {
+        let retry = claim_delivery(&state, None).await?.unwrap();
+        assert_eq!(retry["id"], first["id"]);
+        assert_eq!(retry["attempts"], 3);
+        complete_delivery(&state, &expired, Err(AppError::Forbidden("late".into()))).await?;
+        let mut read_db = db.clone();
+        let mut tx = read_db.transaction().await?;
+        let current = one(
+            &mut tx,
+            "SELECT row_to_json(d)::text FROM apub_deliveries d WHERE id=$1",
+            &[string(&retry, "id")?],
+        )
+        .await?;
+        assert_eq!(current["failed"], false);
+        assert_eq!(current["last_status"], 503);
+        assert_eq!(current["lease_until"], retry["lease_until"]);
+        tx.commit().await?;
+        // A stop after claim must allow the request and ACK, but no next claim.
+        stop.send_replace(true);
+        tokio::task::yield_now().await;
+        let response = transport::request_with_client(
+            &state,
+            Some(&user),
+            reqwest::Method::POST,
+            &url,
+            Some(&payload),
+            &client,
+        )
+        .await;
+        assert_eq!(response.as_ref().unwrap().status(), 202);
+        complete_delivery(&state, &retry, response).await?;
+        Ok(true)
+    })
     .await;
-    assert_eq!(response.as_ref().unwrap().status(), 202);
-    complete_delivery(&state, &retry, response).await?;
-    let next = claim_delivery(&state).await?.unwrap();
+    let next = claim_delivery(&state, None).await?.unwrap();
     assert_ne!(next["id"], first["id"]);
     let mut tx = db.transaction().await?;
     let saved = one(
@@ -102,12 +135,53 @@ async fn durable_signed_delivery_retries_and_preserves_order() -> anyhow::Result
     drop(tx);
     assert!(!saved["delivered_at"].is_null());
     assert_eq!(saved["failed"], false);
+
+    // An old writer appends while another transaction removes the leased head.
+    // The append sees the old head. The removal must publish the successor at commit.
+    let mut enqueue_db = db.clone();
+    let mut removal = db.transaction().await?;
+    toasty::sql::statement("DELETE FROM apub_deliveries WHERE id=$1")
+        .bind(string(&next, "id")?)
+        .exec(&mut removal)
+        .await?;
+    let mut enqueue = enqueue_db.transaction().await?;
+    let activity = json!({"id":format!("{local}/activities/after-removal"),"type":"Follow","actor":local,"object":remote});
+    queue(&mut enqueue, &user, &remote, &activity).await?;
+    enqueue.commit().await?;
+    assert!(claim_delivery(&state, None).await?.is_none());
+    removal.commit().await?;
+    let successor = claim_delivery(&state, None).await?.unwrap();
+    assert_eq!(
+        serde_json::from_str::<Value>(string(&successor, "payload")?)?,
+        activity
+    );
+
+    // Old writers can enqueue to overlapping recipients in opposite orders.
+    let other_remote = format!("{remote}-second");
+    toasty::sql::statement("INSERT INTO apub_actors(id,inbox,followers_url,user_name,display_name,key_id,public_key) VALUES($1,$1,$1,'remote','Remote',$1,$2)")
+        .bind(other_remote.as_str()).bind(string(&key,"public_key")?).exec(&mut db).await?;
+    let mut reversed_db = db.clone();
+    let mut forward = db.transaction().await?;
+    let mut reversed = reversed_db.transaction().await?;
+    queue(&mut forward, &user, &remote, &activity).await?;
+    queue(&mut reversed, &user, &other_remote, &activity).await?;
+    queue(&mut forward, &user, &other_remote, &activity).await?;
+    queue(&mut reversed, &user, &remote, &activity).await?;
+    tokio::time::timeout(Duration::from_secs(5), async {
+        tokio::try_join!(forward.commit(), reversed.commit())
+    })
+    .await??;
+    let other = claim_delivery(&state, None).await?.unwrap();
+    assert_eq!(other["actor_id"], other_remote);
+    assert!(claim_delivery(&state, None).await?.is_none());
+
     toasty::sql::statement("DELETE FROM users WHERE id=$1")
         .bind(user)
         .exec(&mut db)
         .await?;
-    toasty::sql::statement("DELETE FROM apub_actors WHERE id=$1")
+    toasty::sql::statement("DELETE FROM apub_actors WHERE id IN ($1,$2)")
         .bind(remote)
+        .bind(other_remote)
         .exec(&mut db)
         .await?;
     assert_eq!(attempts.load(Ordering::SeqCst), 2);
@@ -381,7 +455,7 @@ async fn actor_and_emoji_registration_requires_a_valid_inbox_signature() -> anyh
         .bind(user.as_str())
         .exec(&mut db)
         .await?;
-    let key = keys(&state, &user).await?;
+    let key = local_keys(&state, &user).await?;
     let remote = format!("https://remote.example/users/{}", uuid::Uuid::new_v4());
     let emojis = emoji::tags(
         &json!([{"type":"Emoji","name":":test:","icon":{"url":format!("https://cdn.remote.example/{}.png",uuid::Uuid::new_v4())}}]),
@@ -650,5 +724,258 @@ fn kitchen_body_has_federated_emoji_tag_and_preserves_source() -> anyhow::Result
         note["tag"][0]["icon"]["url"],
         "https://www.gstatic.com/android/keyboard/emojikitchen/20230301/u1f600/u1f600_u1f431.png"
     );
+    Ok(())
+}
+
+#[tokio::test]
+#[ignore = "requires disposable migrated PostgreSQL with CREATEROLE"]
+async fn federation_role_is_limited_to_delivery() -> anyhow::Result<()> {
+    // The ActivityPub CI leg runs ignored tests on its migrated PostgreSQL.
+    // Roll back even the temporary role and its grants.
+    let (mut client, connection) = tokio_postgres::connect(
+        &crate::config::database_url_from_env(),
+        tokio_postgres::NoTls,
+    )
+    .await?;
+    let connection = tokio::spawn(connection);
+    let role = format!("citadel_test_{}", uuid::Uuid::new_v4().simple());
+    let tx = client.transaction().await?;
+    tx.batch_execute(&format!("CREATE ROLE {role} NOLOGIN; CREATE ROLE {role}_api NOLOGIN; GRANT ALL ON apub_keys,apub_deliveries TO {role}_api"))
+        .await?;
+    for (script, end) in [
+        (include_str!("../../sql/federation-api.sql"), "COMMIT;"),
+        (include_str!("../../sql/federation-grants.sql"), "COMMIT;"),
+        (
+            include_str!("../../sql/test-federation-grants.sql"),
+            "ROLLBACK;",
+        ),
+    ] {
+        let body = script
+            .split_once("BEGIN;")
+            .unwrap()
+            .1
+            .trim_end()
+            .strip_suffix(end)
+            .unwrap();
+        tx.batch_execute(
+            &body
+                .replace("zoo_federation_worker", &role)
+                .replace("zoo_public_api", &format!("{role}_api")),
+        )
+        .await?;
+    }
+    tx.batch_execute(&format!("RESET ROLE; SET LOCAL ROLE {role}_api;
+        INSERT INTO apub_deliveries(id,user_id,actor_id,payload) VALUES('queued','role-test','actor','{{}}');
+        SELECT attempts FROM apub_deliveries WHERE id='queued';
+        DO $$
+        BEGIN
+         BEGIN
+          PERFORM private_key FROM apub_keys;
+          RAISE EXCEPTION 'API can read signing key';
+         EXCEPTION WHEN insufficient_privilege THEN NULL; END;
+         BEGIN
+          UPDATE apub_deliveries SET attempts=1 WHERE id='queued';
+          RAISE EXCEPTION 'API can update attempts';
+         EXCEPTION WHEN insufficient_privilege THEN NULL; END;
+        END $$;")).await?;
+    tx.rollback().await?;
+    drop(client);
+    connection.await??;
+    Ok(())
+}
+
+#[tokio::test]
+#[ignore = "requires migrated PostgreSQL, CREATEROLE and ACTIVITYPUB_BASE_URL"]
+async fn channel_delivery_prepares_media_as_federation_role() -> anyhow::Result<()> {
+    let mut db = crate::db::init_db(&crate::config::database_url_from_env()).await?;
+    let mut tx = db.transaction().await?;
+    let role = format!("citadel_test_{}", uuid::Uuid::new_v4().simple());
+    toasty::sql::statement(format!("CREATE ROLE {role} NOLOGIN"))
+        .exec(&mut tx)
+        .await?;
+    let grants = include_str!("../../sql/federation-grants.sql")
+        .split_once("BEGIN;")
+        .unwrap()
+        .1
+        .trim_end()
+        .strip_suffix("COMMIT;")
+        .unwrap();
+    for grant in grants.split_terminator(';') {
+        toasty::sql::statement(grant.replace("zoo_federation_worker", &role))
+            .exec(&mut tx)
+            .await?;
+    }
+    for sql in [
+        "INSERT INTO apub_actors(id,inbox,followers_url,user_name,display_name,key_id,public_key) VALUES('fed-actor','inbox','followers','name','display','key','dummy')",
+        "INSERT INTO apub_remote_posts(id,actor_id,content,visibility,published,updated_at,media) VALUES('fed-post','fed-actor','text','public',now(),'2026-01-01T00:00:00Z','[]')",
+        "INSERT INTO apub_media_blurhash_queue(post_id) VALUES('fed-post')",
+        "INSERT INTO apub_emoji_images(id,url,last_seen_at) VALUES('fed-old','https://example.org/old.png',now()-interval '31 days')",
+        "INSERT INTO users(id,user_name,display_name) VALUES('fed-test','fed-test','Test')",
+        "INSERT INTO channels(id,channel_name,created_user_id,is_private,is_nsfw) VALUES('fed-test','fed-test','fed-test',false,true)",
+        "INSERT INTO home_posts(id,user_id,content,channel_id,visibility,apub) VALUES('plain','fed-test','test','fed-test','public',true),('image','fed-test','test','fed-test','public',true)",
+        "INSERT INTO attachments(id,message_id,uploader_id,channel_id,file_name,file_size,content_type,storage_key) VALUES('photo','image','fed-test','fed-test','photo.png',1,'image/png','unused')",
+    ] {
+        toasty::sql::statement(sql).exec(&mut tx).await?;
+    }
+    toasty::sql::statement(format!("SET LOCAL ROLE {role}"))
+        .exec(&mut tx)
+        .await?;
+    let key = generate_key(&mut tx, "fed-test").await?;
+    assert!(string(&key, "public_key")?.contains("BEGIN PUBLIC KEY"));
+    let image_id = "a".repeat(64);
+    emoji::remember(
+        &mut tx,
+        &[json!({"image_id":image_id,"url":"https://example.org/new.png"})],
+    )
+    .await?;
+    let images = query(
+        &mut tx,
+        "SELECT json_build_object('id',id)::text FROM apub_emoji_images WHERE id IN ('fed-old',$1)",
+        &[&image_id],
+    )
+    .await?;
+    assert_eq!(images, vec![json!({"id":image_id})]);
+
+    let claimed = query(&mut tx, "UPDATE apub_media_blurhash_queue SET available_at=now()+interval '30 seconds',lease_id='lease',image_retry_counts='{}' WHERE post_id='fed-post' RETURNING json_build_object('lease',lease_id)::text", &[]).await?;
+    assert_eq!(claimed, vec![json!({"lease":"lease"})]);
+    let enriched = json!([{"blurhash":"LEHV6nWB2yk8pyo0adR*.7kCMdnj"}]);
+    emoji::store_blurhashes(
+        &mut tx,
+        "fed-post",
+        "fed-actor",
+        "2026-01-01T00:00:00Z".parse()?,
+        "[]",
+        &enriched.to_string(),
+    )
+    .await?;
+    let saved = one(
+        &mut tx,
+        "SELECT json_build_object('media',media)::text FROM apub_remote_posts WHERE id='fed-post'",
+        &[],
+    )
+    .await?;
+    assert_eq!(saved["media"], enriched);
+    let deleted = query(&mut tx, "DELETE FROM apub_media_blurhash_queue WHERE post_id='fed-post' AND lease_id='lease' RETURNING '{}'::text", &[]).await?;
+    assert_eq!(deleted.len(), 1);
+
+    for kind in ["Create", "Update", "Delete"] {
+        for (id, media, expected) in [
+            ("plain", json!([]), None),
+            ("image", json!([]), Some("photo")),
+            (
+                "image",
+                json!([{"url":"/api/home/images/snapshot","media_type":"image/png"}]),
+                Some("snapshot"),
+            ),
+        ] {
+            let post = json!({"id":id,"user_id":"fed-test","channel_id":"fed-test","visibility":"public","content":"test","media":media});
+            let post = with_workspace_emojis(&mut tx, &post).await?;
+            assert_eq!(post["sensitive"], true);
+            let activity =
+                delivery_activity(&json!({"activity_id":"event","type":kind,"zoo_post":post}))?;
+            assert_eq!(activity["type"], kind);
+            let object = &activity["object"];
+            if kind == "Delete" {
+                assert_eq!(object["type"], "Tombstone");
+                assert!(object.get("attachment").is_none());
+            } else if let Some(image) = expected {
+                assert_eq!(
+                    object["attachment"][0]["url"],
+                    format!("{}/api/home/images/{image}", base_url()?)
+                );
+                assert_eq!(object["attachment"][0]["sensitive"], true);
+            } else {
+                assert!(object.get("attachment").is_none());
+            }
+        }
+    }
+    // Dropping the transaction removes fixtures, role and grants.
+    Ok(())
+}
+
+// Use the signed delivery fixture before populating its normal queue. Give
+// each claim a connection even when DB_MAX_POOL_SIZE is small.
+async fn check_stop_while_claims_are_blocked(
+    state: &AppState,
+    user: &str,
+    remote: &str,
+) -> anyhow::Result<()> {
+    let url = &state.config.database_url;
+    let db = crate::db::init_db_with_pool(url, 3).await?;
+    let (mut client, connection) = tokio_postgres::connect(url, tokio_postgres::NoTls).await?;
+    let connection = tokio::spawn(connection);
+    let tx = client.transaction().await?;
+    tx.batch_execute("LOCK TABLE apub_deliveries, apub_media_blurhash_queue, apub_actor_updates IN ACCESS EXCLUSIVE MODE").await?;
+    let (stop, rx) = tokio::sync::watch::channel(false);
+    let claims = async {
+        tokio::try_join!(
+            claim_delivery(&db, Some(&rx)),
+            emoji::complete_next_media_blurhash(&db, Some(&rx)),
+            profile::queue_next_update(&db, Some(&rx)),
+        )
+    };
+    tokio::pin!(claims);
+    let waiting = async {
+        loop {
+            let row = tx
+                .query_one(
+                    "SELECT count(DISTINCT relation) FROM pg_locks
+                WHERE NOT granted AND relation IN ('apub_deliveries'::regclass,
+                'apub_media_blurhash_queue'::regclass, 'apub_actor_updates'::regclass)
+                AND pg_backend_pid() = ANY(pg_blocking_pids(pid))",
+                    &[],
+                )
+                .await
+                .unwrap();
+            if row.get::<_, i64>(0) == 3 {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+    };
+    tokio::select! {
+        result = &mut claims => panic!("claims returned before lock release: {result:?}"),
+        ready = tokio::time::timeout(Duration::from_secs(10),waiting) => ready?,
+    }
+    stop.send_replace(true);
+    // now() in each claiming transaction predates these inserts.
+    tx.execute(
+        "INSERT INTO apub_deliveries(id,user_id,actor_id,payload,next_attempt_at)
+        VALUES($1,$1,$2,'{}','epoch')",
+        &[&user, &remote],
+    )
+    .await?;
+    tx.execute(
+        "INSERT INTO apub_remote_posts(id,actor_id,content,visibility,published,updated_at,media)
+        VALUES($1,$2,'race','public',now(),now(),'[]')",
+        &[&user, &remote],
+    )
+    .await?;
+    tx.execute(
+        "INSERT INTO apub_media_blurhash_queue(post_id,available_at) VALUES($1,'epoch')",
+        &[&user],
+    )
+    .await?;
+    tx.execute("INSERT INTO apub_actor_updates(user_id,queued_at) VALUES($1,'epoch') ON CONFLICT(user_id) DO UPDATE SET queued_at='epoch'", &[&user]).await?;
+    tx.commit().await?;
+    assert_eq!(claims.await?, (None, false, false));
+    let row = client.query_one("SELECT
+        EXISTS(SELECT 1 FROM apub_deliveries WHERE id=$1 AND attempts=0 AND lease_until IS NULL),
+        EXISTS(SELECT 1 FROM apub_media_blurhash_queue WHERE post_id=$1 AND lease_id IS NULL AND available_at='epoch'),
+        EXISTS(SELECT 1 FROM apub_actor_updates WHERE user_id=$1)", &[&user]).await?;
+    for i in 0..3 {
+        assert!(row.get::<_, bool>(i), "queue {i} changed after stop");
+    }
+    client
+        .execute("DELETE FROM apub_deliveries WHERE id=$1", &[&user])
+        .await?;
+    client
+        .execute("DELETE FROM apub_remote_posts WHERE id=$1", &[&user])
+        .await?;
+    client
+        .execute("DELETE FROM apub_actor_updates WHERE user_id=$1", &[&user])
+        .await?;
+    drop(client);
+    connection.await??;
     Ok(())
 }

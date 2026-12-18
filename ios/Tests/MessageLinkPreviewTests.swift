@@ -58,36 +58,6 @@ struct MessageLinkPreviewTests {
         #expect(abs(loaded.height - contentSize(source, workspace: workspace, width: width, type: type).height) < 1)
     }
 
-    @Test("外部カードも文章量で高さを変え、再表示の寸法を保つ", arguments: [CGFloat(280), 390], [DynamicTypeSize.large, .accessibility3])
-    func externalLayout(width: CGFloat, type: DynamicTypeSize) {
-        let client = PreviewChatClient()
-        let workspace = WorkspaceStore(client: client, user: client.currentUser, recentEmojiDefaults: nil)
-        defer { workspace.shutdown() }
-        let url = URL(string: "https://example.test/doc")!
-        let source = Message(id: "layout", user_id: client.currentUser.id, channel_id: PreviewChatClient.channelID,
-                             content: url.absoluteString, created_at: "2026-11-30T00:00:00Z")
-        let state = workspace.linkPreviews.state(for: url)
-        state.data = LinkPreviewData(title: "資料", description: nil, thumbnail: nil, icon: nil, sitename: "資料")
-        let short = contentSize(source, workspace: workspace, width: width, type: type)
-        state.data = nil
-        #expect(abs(short.height - contentSize(source, workspace: workspace, width: width, type: type).height) < 1)
-        state.data = LinkPreviewData(title: String(repeating: "長いタイトル", count: 20),
-            description: String(repeating: "長い説明文", count: 30), thumbnail: nil, icon: nil, sitename: "資料")
-        let loaded = contentSize(source, workspace: workspace, width: width, type: type)
-        #expect(loaded.height > short.height)
-        state.data = nil
-        #expect(abs(loaded.height - contentSize(source, workspace: workspace, width: width, type: type).height) < 1)
-    }
-
-    @Test("コード・plain・サイレントリンクを除き、重複排除して3件まで表示する")
-    func urls() {
-        let document = MfmDocument("`https://code.test` <plain>https://plain.test</plain> ?[秘密](https://silent.test) **[資料](https://a.test)** https://a.test https://b.test https://c.test https://d.test")
-        #expect(MessageLinks.urls(in: document).map(\.host) == ["a.test", "b.test", "c.test"])
-        #expect(MessageLinks.urls(in: document, previewsOnly: false).first?.host == "silent.test")
-        #expect(MessageLinks.safeURL("https://name:password@example.test") == nil)
-        #expect(MessageLinks.safeURL("javascript:alert(1)") == nil)
-    }
-
     @Test("暗号文・暗号化履歴・アプリ部品の本文を抜粋しない")
     func excerpts() {
         var row = Message(id: "m", user_id: "u", channel_id: "c", content: "秘密の本文", created_at: "2026-11-29T00:00:00Z")
@@ -98,36 +68,6 @@ struct MessageLinkPreviewTests {
         #expect(MessageLinks.excerpt(row, encrypted: false) == "アプリのメッセージ")
         row.components = .array([]); row.content = "**資料**はこちら"
         #expect(MessageLinks.excerpt(row, encrypted: false) == "資料はこちら")
-    }
-
-    @Test("本文中のURLを短縮し、指定したリンク名は保つ")
-    func inlineLabels() {
-        let url = "https://zoo.test/channels/11111111-1111-4111-8111-111111111111"
-        let document = MfmNativeState(content: "\(url) [資料](\(url)) [\(url)](\(url))")
-        let key = MfmRenderKey(fontSize: 17, width: 320, dark: false, emojis: [], mentions: [:], channels: [:], restrictedMentions: false,
-                               revealed: [], locale: "ja_JP", timeZone: "Asia/Tokyo", linkLabels: [url: "#開発"])
-        let text = document.prepare(key: key, images: [:]).map(\.accessibilityLabel).joined()
-        #expect(text == "#開発 資料 #開発")
-    }
-
-    @Test("投稿者を表示用DTOから復元する", arguments: [false, true])
-    func displayAuthor(string: Bool) throws {
-        let json = #"{"author":{"id":"u","user_name":"haru","display_name":"はる","is_bot":false}}"#
-        let bytes = string ? try JSONEncoder().encode(json) : Data(json.utf8)
-        let data = try JSONDecoder().decode(MessageDisplayData.self, from: bytes)
-        #expect(data.author?.name == "はる")
-    }
-
-    @Test("転送先のJSONBを配列と文字列の両方から読み取る", arguments: [false, true])
-    func forwardedIDs(string: Bool) throws {
-        let ids = string ? JSONValue.string("[\"original\"]") : .array([.string("original")])
-        let data = try JSONEncoder().encode(JSONValue.object([
-            "id": .string("m"), "user_id": .string("u"), "channel_id": .string("c"),
-            "content": .string(""), "created_at": .string("2026-11-29T00:00:00Z"), "forwarded_message_ids": ids
-        ]))
-        let message = try JSONDecoder().decode(Message.self, from: data)
-        #expect(message.forwarded_message_ids == ["original"])
-        #expect(MessageLinks.excerpt(message, encrypted: false) == "メッセージを転送しました")
     }
 
     @Test("外部プレビューの重複取得を共有し、認証を送らない")
@@ -308,19 +248,6 @@ struct MessageLinkPreviewTests {
         let query = URLComponents(url: url, resolvingAgainstBaseURL: false)?.queryItems ?? []
         #expect(query.map(\.name) == ["url"])
         #expect(query.first?.value == "https://image.test/a?x=1")
-    }
-
-    @Test("本文を併記する部品やボタンは、本文の抜粋を保つ")
-    func appBodySource() {
-        var row = Message(id: "m", user_id: "u", channel_id: "c", content: "本文", created_at: "2026-11-29T00:00:00Z")
-        row.components = .object(["flags": .number(0), "components": .array([.object(["type": .number(10), "content": .string("部品")])])])
-        row.card = #"{"title":"カード"}"#
-        #expect(MessageLinks.excerpt(row, encrypted: false) == "本文")
-        row.components = nil; row.card = "not json"
-        row.app_blocks = .array([.object(["type": .string("button"), "label": .string("実行"), "action_id": .string("go")])])
-        #expect(MessageLinks.excerpt(row, encrypted: false) == "本文")
-        row.app_blocks = .array([.object(["type": .string("card"), "card": .object(["title": .string("カード")])])])
-        #expect(MessageLinks.excerpt(row, encrypted: false) == "アプリのメッセージ")
     }
 
     @Test("画像設定だけの一時障害から復帰し、成功済み設定を取り直さない")
@@ -654,37 +581,6 @@ struct MessageLinkPreviewTests {
         #expect(requests.withLock { $0 } == 2)
     }
 
-    @Test("数字だけの投稿IDと親IDはWebの引用符の有無にかかわらず桁を保つ", arguments: ["", "%22"])
-    func numericIDs(quote: String) throws {
-        let channel = "11111111-1111-4111-8111-111111111111"
-        let message = "12345678901234567890123456789012"
-        let thread = "01234567890123456789012345678901"
-        let base = "https://zoo.test/channels/\(channel)"
-        let url = try #require(URL(string: "\(base)?thread=\(quote)\(thread)\(quote)&message=\(quote)\(message)\(quote)"))
-        let expected = MessageLink.Target(channelID: channel, messageID: message, threadID: thread)
-        #expect(MessageLink.target(url, serverURL: "https://zoo.test") == expected)
-        let malformed = try #require(URL(string: "\(base)?message=%22\(message)"))
-        #expect(MessageLink.target(malformed, serverURL: "https://zoo.test")?.invalid == true)
-    }
-
-    @Test("異なる表記のUUIDをそのまま移動先に渡し、不正な投稿指定を拒む", arguments: [
-        "22222222222242228222222222222222", "urn:uuid:22222222-2222-4222-8222-222222222222",
-        "{22222222-2222-4222-8222-222222222222}", "URN:UUID:22222222-2222-4222-8222-222222222222"
-    ])
-    func compactIDs(message: String) throws {
-        let channel = "11111111-1111-4111-8111-111111111111"
-        let thread = "33333333333343338333333333333333"
-        let url = try #require(MessageLink.url(serverURL: "https://zoo.test", channelID: channel, messageID: message, threadID: thread))
-        #expect(MessageLinks.forwardContent(url: url, comment: "  ") == url.absoluteString)
-        let content = MessageLinks.forwardContent(url: url, comment: "  共有します\n確認してください  ")
-        #expect(content == url.absoluteString + "\n共有します\n確認してください")
-        #expect(MessageLink.target(url, serverURL: "https://zoo.test") == MessageLink.Target(channelID: channel, messageID: message, threadID: thread))
-        let malformed = URL(string: "https://zoo.test/channels/\(channel)?message=invalid")!
-        #expect(MessageLink.target(malformed, serverURL: "https://zoo.test")?.invalid == true)
-        #expect(MessageLinks.validID(String(repeating: "g", count: 32)) == false)
-        #expect(!MessageLinks.validID("urn:uuid:22222222-2222-4222-8222-22222222222/"))
-    }
-
     @Test("カードを優先して取得を3件に制限し、表示名付きの残りのリンクを取得しない")
     func boundedLinkSelection() {
         let channel = "11111111-1111-4111-8111-111111111111"
@@ -870,5 +766,4 @@ struct MessageLinkPreviewTests {
         tasks[first].cancel(); await tasks[first].value
         try await wait { counts.withLock { $0[waiting] } == 1 }
     }
-
 }

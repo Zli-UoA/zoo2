@@ -42,6 +42,7 @@ import { DefaultChannelsSettings } from "./DefaultChannelsSettings";
 import { ThemeTopicsSettings } from "./ThemeTopicsSettings";
 import { WorkspaceMembers } from "./WorkspaceMembers";
 import { EncryptionTab } from "../e2ee/EncryptionTab";
+import { IntegrationSettings } from "./IntegrationSettings";
 import { SlackImportPanel } from "./SlackImportPanel";
 import { SlackLinkPanel } from "./SlackLinkPanel";
 import { LabsPanel } from "./LabsPanel";
@@ -57,7 +58,7 @@ import { ConfirmActionDialog } from "../ui/confirm-action-dialog";
 import { PaneHeader } from "./PaneHeader";
 import { LogoutButton } from "../auth/LogoutSetting";
 
-const ADMIN_TABS: readonly SettingsTab[] = ["slack-import"];
+const ADMIN_TABS: readonly SettingsTab[] = ["slack-import", "integrations"];
 
 export function ZooSettings() {
   const { t, i18n } = useTranslation();
@@ -74,7 +75,7 @@ export function ZooSettings() {
   // 古い `?tab=devices` も、ここで暗号化タブの端末のセクションに直す。
   const search = useMemo(() => normalizeSettingsSearch(rawSearch), [rawSearch]);
   const { config } = useCollections();
-  const { isAdmin } = useCurrentUser();
+  const { isAdmin, currentUserId } = useCurrentUser();
   // 管理者向けのタブは、権限がなければ一般タブに戻す
   const tab: SettingsTab =
     search.tab && (isAdmin || !ADMIN_TABS.includes(search.tab)) ? search.tab : "general";
@@ -150,6 +151,11 @@ export function ZooSettings() {
             {isAdmin ? (
               <Tabs.Tab value="slack-import" className={panelTabClassName}>
                 {t("slackImport.tab")}
+              </Tabs.Tab>
+            ) : null}
+            {isAdmin ? (
+              <Tabs.Tab value="integrations" className={panelTabClassName}>
+                {t("integrationStatus.title")}
               </Tabs.Tab>
             ) : null}
             <Tabs.Tab value="labs" className={panelTabClassName}>
@@ -273,6 +279,12 @@ export function ZooSettings() {
             <Tabs.Panel value="slack-import" className="min-h-0">
               <h2 className="sr-only">{t("slackImport.tab")}</h2>
               <SlackImportPanel />
+            </Tabs.Panel>
+          ) : null}
+          {isAdmin ? (
+            <Tabs.Panel value="integrations" className="min-h-0">
+              <h2 className="sr-only">{t("integrationStatus.title")}</h2>
+              {tab === "integrations" ? <IntegrationSettings key={currentUserId} /> : null}
             </Tabs.Panel>
           ) : null}
           <Tabs.Panel value="labs" className="min-h-0">

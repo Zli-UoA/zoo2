@@ -21,6 +21,7 @@ CREATE TABLE channels (
   deleted_at timestamp(3),
   imported_from_slack boolean NOT NULL DEFAULT false,
   slack_import_kind text,
+  slack_creation_job_id text,
   slack_imported_at timestamp(3),
   CONSTRAINT "Channel_pkey" PRIMARY KEY (id),
   CONSTRAINT channels_channel_name_key UNIQUE (channel_name),
@@ -37,6 +38,10 @@ CREATE INDEX idx_channels_created_user_id ON channels (created_user_id);
 
 
 CREATE TABLE messages (
+  import_team_id text,
+  import_channel_id text,
+  import_version numeric,
+  import_local_edited_at timestamp,
   display_data jsonb NOT NULL DEFAULT '{}',
   id text NOT NULL,
   user_id text NOT NULL,
@@ -61,6 +66,8 @@ CREATE TABLE messages (
 );
 
 CREATE TABLE channel_user (
+  import_team_id text,
+  import_channel_id text,
   user_id text NOT NULL,
   channel_id text NOT NULL,
   joined_at timestamp(3) NOT NULL,
@@ -323,6 +330,10 @@ CREATE INDEX idx_messages_channel_unread ON messages (channel_id, created_at)
 -- 通常チャンネルの履歴は、返信と削除済み投稿を除いて複合カーソルで読む。
 CREATE INDEX idx_messages_root_history ON messages (channel_id, created_at DESC, id DESC)
   WHERE parent_id IS NULL AND deleted_at IS NULL;
+
+-- 既読位置は、通常投稿や削除済み行を走査せず、保存済みの取り込み投稿から決める。
+CREATE INDEX idx_messages_import_latest ON messages (channel_id, import_team_id, import_channel_id, created_at DESC)
+  WHERE import_version IS NOT NULL AND deleted_at IS NULL;
 
 -- App API の MCP 履歴は通常投稿と返信をまとめて新しい順に読む。
 CREATE INDEX idx_messages_channel_history ON messages (channel_id, created_at DESC, id DESC)
@@ -1779,6 +1790,142 @@ CREATE TABLE apub_deliveries (
   created_at timestamptz NOT NULL DEFAULT now()
 );
 CREATE INDEX idx_apub_delivery_pending ON apub_deliveries(next_attempt_at) WHERE delivered_at IS NULL AND NOT failed;
+CREATE INDEX idx_apub_delivery_recipient_sequence ON apub_deliveries(user_id, actor_id, sequence)
+  WHERE delivered_at IS NULL AND NOT failed;
+CREATE INDEX idx_apub_delivery_pending_sequence ON apub_deliveries(sequence)
+  WHERE delivered_at IS NULL AND NOT failed;
+-- Transactional projection of the earliest unfinished delivery for each recipient.
+-- Flushes lock only projection rows, in recipient-key order.
+CREATE TABLE apub_delivery_heads (
+  user_id text NOT NULL,
+  actor_id text NOT NULL,
+  delivery_id text,
+  sequence bigint,
+  ready_at timestamptz,
+  PRIMARY KEY (user_id, actor_id)
+);
+CREATE INDEX idx_apub_delivery_heads_ready ON apub_delivery_heads(ready_at, sequence);
+
+-- Uncommitted recipient keys and a single deferred flush event per writer.
+CREATE TABLE apub_delivery_head_changes (
+  writer xid8 NOT NULL,
+  flush boolean NOT NULL,
+  user_id text NOT NULL,
+  actor_id text NOT NULL,
+  first_sequence bigint NOT NULL,
+  PRIMARY KEY (writer, flush, user_id, actor_id)
+);
+
+CREATE FUNCTION refresh_apub_delivery_head(owner_id text, recipient_id text) RETURNS void
+LANGUAGE plpgsql SET search_path = pg_catalog, pg_temp AS $$
+DECLARE head record;
+BEGIN
+  -- The flush holds the recipient row lock before taking this snapshot.
+  SELECT d.id, d.sequence, GREATEST(d.next_attempt_at, d.lease_until) AS ready_at
+  INTO head
+  FROM public.apub_deliveries d
+  WHERE d.delivered_at IS NULL AND NOT d.failed
+    AND (d.user_id,d.actor_id,d.sequence) >= (owner_id,recipient_id,'-9223372036854775808'::bigint)
+    AND (d.user_id,d.actor_id,d.sequence) <= (owner_id,recipient_id,'9223372036854775807'::bigint)
+  ORDER BY d.user_id,d.actor_id,d.sequence LIMIT 1;
+
+  IF FOUND THEN
+    UPDATE public.apub_delivery_heads
+    SET delivery_id=head.id, sequence=head.sequence, ready_at=head.ready_at
+    WHERE user_id=owner_id AND actor_id=recipient_id
+      AND (delivery_id,sequence,ready_at) IS DISTINCT FROM (head.id,head.sequence,head.ready_at);
+  ELSE
+    DELETE FROM public.apub_delivery_heads WHERE user_id=owner_id AND actor_id=recipient_id;
+  END IF;
+END $$;
+REVOKE EXECUTE ON FUNCTION refresh_apub_delivery_head(text,text) FROM PUBLIC;
+
+CREATE FUNCTION stage_apub_delivery_head() RETURNS trigger
+LANGUAGE plpgsql SECURITY DEFINER SET search_path = pg_catalog, pg_temp AS $$
+DECLARE
+  old_owner text;
+  old_recipient text;
+  old_sequence bigint;
+  new_owner text;
+  new_recipient text;
+  new_sequence bigint;
+  writer_id xid8;
+BEGIN
+  IF TG_OP <> 'INSERT' AND OLD.delivered_at IS NULL AND NOT OLD.failed THEN
+    old_owner := OLD.user_id;
+    old_recipient := OLD.actor_id;
+    old_sequence := OLD.sequence;
+  END IF;
+  IF TG_OP <> 'DELETE' AND NEW.delivered_at IS NULL AND NOT NEW.failed THEN
+    new_owner := NEW.user_id;
+    new_recipient := NEW.actor_id;
+    new_sequence := NEW.sequence;
+  END IF;
+  IF old_owner IS NULL AND new_owner IS NULL THEN
+    RETURN NULL;
+  END IF;
+
+  writer_id := pg_current_xact_id();
+  INSERT INTO public.apub_delivery_head_changes AS staged(writer,flush,user_id,actor_id,first_sequence)
+  SELECT writer_id,false,owner_id,recipient_id,min(sequence)
+  FROM (VALUES (old_owner,old_recipient,old_sequence),(new_owner,new_recipient,new_sequence))
+       keys(owner_id,recipient_id,sequence)
+  WHERE owner_id IS NOT NULL
+  GROUP BY owner_id,recipient_id
+  ON CONFLICT (writer,flush,user_id,actor_id) DO UPDATE
+  SET first_sequence=EXCLUDED.first_sequence WHERE staged.first_sequence>EXCLUDED.first_sequence;
+  IF FOUND THEN
+    INSERT INTO public.apub_delivery_head_changes(writer,flush,user_id,actor_id,first_sequence)
+    VALUES (writer_id,true,'','',0) ON CONFLICT DO NOTHING;
+  END IF;
+  RETURN NULL;
+END $$;
+REVOKE EXECUTE ON FUNCTION stage_apub_delivery_head() FROM PUBLIC;
+CREATE TRIGGER apub_delivery_heads_stage
+  AFTER INSERT OR UPDATE OF delivered_at,failed,next_attempt_at,lease_until,user_id,actor_id,sequence,id OR DELETE
+  ON apub_deliveries FOR EACH ROW EXECUTE FUNCTION stage_apub_delivery_head();
+
+CREATE FUNCTION flush_apub_delivery_heads() RETURNS trigger
+LANGUAGE plpgsql SECURITY DEFINER SET search_path = pg_catalog, pg_temp AS $$
+DECLARE recipient record;
+BEGIN
+  -- Lock in the same order for every writer. PostgreSQL locks each
+  -- conflicting row before checking the filter, without rewriting it.
+  INSERT INTO public.apub_delivery_heads AS current_head(user_id,actor_id)
+  SELECT user_id,actor_id FROM public.apub_delivery_head_changes
+  WHERE writer=NEW.writer AND NOT flush ORDER BY user_id,actor_id
+  ON CONFLICT (user_id,actor_id) DO UPDATE SET sequence=current_head.sequence WHERE false;
+
+  FOR recipient IN
+    SELECT changed.user_id,changed.actor_id
+    FROM public.apub_delivery_head_changes changed
+    CROSS JOIN LATERAL (
+      SELECT sequence FROM public.apub_delivery_heads
+      WHERE user_id=changed.user_id AND actor_id=changed.actor_id LIMIT 1
+    ) head
+    WHERE changed.writer=NEW.writer AND NOT changed.flush
+      AND (head.sequence IS NULL OR head.sequence>=changed.first_sequence)
+  LOOP
+    PERFORM public.refresh_apub_delivery_head(recipient.user_id,recipient.actor_id);
+  END LOOP;
+  DELETE FROM public.apub_delivery_head_changes WHERE writer=NEW.writer;
+  RETURN NULL;
+END $$;
+REVOKE EXECUTE ON FUNCTION flush_apub_delivery_heads() FROM PUBLIC;
+CREATE CONSTRAINT TRIGGER apub_delivery_heads_sync
+  AFTER INSERT ON apub_delivery_head_changes DEFERRABLE INITIALLY DEFERRED
+  FOR EACH ROW WHEN (NEW.flush) EXECUTE FUNCTION flush_apub_delivery_heads();
+
+CREATE FUNCTION truncate_apub_delivery_heads() RETURNS trigger
+LANGUAGE plpgsql SECURITY DEFINER SET search_path = pg_catalog, pg_temp AS $$
+BEGIN
+  TRUNCATE public.apub_delivery_heads;
+  RETURN NULL;
+END $$;
+REVOKE EXECUTE ON FUNCTION truncate_apub_delivery_heads() FROM PUBLIC;
+CREATE TRIGGER apub_delivery_heads_truncate AFTER TRUNCATE ON apub_deliveries
+  FOR EACH STATEMENT EXECUTE FUNCTION truncate_apub_delivery_heads();
+
 CREATE TABLE apub_inbox_receipts (
   id text NOT NULL,
   user_id text NOT NULL REFERENCES users(id) ON DELETE CASCADE,
@@ -2070,6 +2217,7 @@ CREATE TABLE slack_import_jobs (
   source_id text,
   import_progress text,
   handoffs integer NOT NULL DEFAULT 0,
+  storage_scope text,
   PRIMARY KEY (id),
   CONSTRAINT slack_import_jobs_status_check CHECK (status IN (
     'uploading', 'analyzing', 'ready', 'importing',
@@ -2082,10 +2230,47 @@ CREATE TABLE slack_import_jobs (
     FOREIGN KEY (source_id) REFERENCES slack_import_jobs (id)
     ON UPDATE CASCADE ON DELETE RESTRICT
 );
+-- 旧ワーカーの UUID だけのリースでは、新しい集計条件のジョブを取得できない。
+CREATE FUNCTION check_slack_zip_lease() RETURNS trigger LANGUAGE plpgsql AS $$
+BEGIN
+  IF NOT starts_with(NEW.lease_token, 'zip-v2:' || OLD.storage_scope || ':') THEN
+    RETURN NULL;
+  END IF;
+  RETURN NEW;
+END
+$$;
+CREATE TRIGGER check_slack_zip_lease BEFORE UPDATE OF lease_token ON slack_import_jobs
+  FOR EACH ROW WHEN (OLD.storage_scope IS NOT NULL AND NEW.lease_token IS NOT NULL
+    AND OLD.lease_token IS DISTINCT FROM NEW.lease_token)
+  EXECUTE FUNCTION check_slack_zip_lease();
+
 
 CREATE INDEX idx_slack_import_jobs_runnable ON slack_import_jobs (available_at)
   WHERE status IN ('analyzing', 'importing', 'fetching_files');
+CREATE INDEX idx_slack_scoped_zip_retry ON slack_import_jobs (storage_scope,available_at,id)
+  WHERE source_id IS NULL AND status='cancelled' AND error='ZIP deletion pending' AND storage_key='slack-imports/'||id||'/export.zip';
+CREATE INDEX idx_slack_scoped_zip_cleanup ON slack_import_jobs (storage_scope,updated_at,id)
+  WHERE source_id IS NULL AND status IN ('cancelled','failed') AND storage_key='slack-imports/'||id||'/export.zip';
+CREATE INDEX idx_slack_import_jobs_ready ON slack_import_jobs (team_id,created_at,id)
+  WHERE source_id IS NULL AND status='ready';
+CREATE INDEX idx_slack_import_jobs_importing ON slack_import_jobs (source_id)
+  WHERE status='importing';
+CREATE INDEX idx_slack_import_jobs_uploading ON slack_import_jobs (created_at)
+  WHERE source_id IS NULL AND status='uploading';
 CREATE INDEX idx_slack_import_jobs_source_id ON slack_import_jobs (source_id);
+
+-- API が開始時に承認した取り込み先。ワーカーには書き込み権限を与えない。
+CREATE TABLE slack_import_approvals (
+  archive boolean NOT NULL DEFAULT false,
+  job_id text NOT NULL REFERENCES slack_import_jobs(id) ON DELETE CASCADE ON UPDATE CASCADE,
+  slack_channel_id text NOT NULL,
+  action text NOT NULL,
+  channel_id text,
+  creator text,
+  is_private boolean NOT NULL,
+  PRIMARY KEY (job_id, slack_channel_id)
+);
+
 
 -- Slack ユーザーと zoo ユーザーの対応。linked=false はプレースホルダ。
 CREATE TABLE slack_users (
@@ -2238,6 +2423,7 @@ CREATE TABLE slack_forward_targets (
 -- エクスポートに実体が含まれない添付ファイル。トークンで取得して attachments に移す。
 -- 同じファイルが複数のメッセージに共有されることがあるため、メッセージごとに 1 行持つ。
 CREATE TABLE slack_files (
+  slack_channel_id text,
   team_id text NOT NULL,
   slack_file_id text NOT NULL,
   job_id text,
@@ -2250,6 +2436,10 @@ CREATE TABLE slack_files (
   url_private_download text,
   status text NOT NULL DEFAULT 'pending',
   attachment_id text,
+  upload_key text,
+  cleanup_started boolean NOT NULL DEFAULT false,
+  cleanup_counted boolean NOT NULL DEFAULT false,
+  upload_scope text,
   error text,
   attempts integer NOT NULL DEFAULT 0,
   in_content boolean NOT NULL DEFAULT false,
@@ -2276,6 +2466,40 @@ CREATE TABLE slack_files (
 CREATE INDEX idx_slack_files_job_status ON slack_files (job_id, status);
 CREATE INDEX idx_slack_files_message ON slack_files (team_id, message_id);
 -- ジョブに紐づかない (または終わったジョブの) 添付を、順番に取得する行単位のループが引くためのインデックス
+CREATE INDEX idx_slack_scoped_recovery ON slack_files (COALESCE(upload_scope,''),created_at,slack_file_id,message_id)
+  WHERE status='pending' OR (upload_key IS NOT NULL AND NOT cleanup_started AND status IN ('failed','skipped'));
+CREATE INDEX idx_slack_scoped_expired_files ON slack_files (COALESCE(upload_scope,''),lease_until)
+  WHERE status='pending' AND lease_token IS NOT NULL AND NOT cleanup_started AND attempts>=3
+    AND (upload_scope<>'' OR (upload_scope IS NULL AND upload_key IS NULL));
+CREATE INDEX idx_slack_scoped_team_expired_files ON slack_files (COALESCE(upload_scope,''),team_id,lease_until)
+  WHERE status='pending' AND lease_token IS NOT NULL AND NOT cleanup_started AND attempts>=3
+    AND (upload_scope<>'' OR (upload_scope IS NULL AND upload_key IS NULL));
+CREATE INDEX idx_slack_scoped_pending_cleanup ON slack_files (upload_scope,lease_until NULLS FIRST,team_id,slack_file_id,message_id)
+  WHERE cleanup_started AND upload_key IS NOT NULL AND status='pending';
+CREATE INDEX idx_slack_scoped_team_cleanup ON slack_files (upload_scope,team_id,lease_until NULLS FIRST,slack_file_id,message_id)
+  WHERE cleanup_started AND upload_key IS NOT NULL AND status='pending';
+CREATE INDEX idx_slack_scoped_retired_uploads ON slack_files (upload_scope,updated_at,team_id,slack_file_id,message_id)
+  WHERE cleanup_started AND upload_key IS NOT NULL AND status='skipped' AND lease_token IS NULL;
+CREATE INDEX idx_slack_files_upload_key ON slack_files (upload_key) WHERE upload_key IS NOT NULL;
+-- 予約と競合した INSERT は予約側のコミットを待ち、削除中のキーを参照しない。
+CREATE FUNCTION guard_slack_upload_key() RETURNS trigger LANGUAGE plpgsql SECURITY DEFINER
+SET search_path = pg_catalog, public, pg_temp AS $$
+DECLARE reserved boolean;
+BEGIN
+  FOR reserved IN SELECT cleanup_started FROM public.slack_files
+    WHERE upload_key=NEW.storage_key
+      AND upload_key='attachments/'||channel_id||'/'||substr(encode(sha256(convert_to(
+        'slack-file:'||team_id||':'||slack_file_id||':'||message_id,'UTF8')),'hex'),1,32)::uuid::text
+    FOR UPDATE
+  LOOP
+    IF reserved THEN
+      RAISE EXCEPTION 'Slack upload key retired' USING ERRCODE = '23514';
+    END IF;
+  END LOOP;
+  RETURN NEW;
+END $$;
+CREATE TRIGGER attachments_guard_slack_upload BEFORE INSERT OR UPDATE OF storage_key ON attachments
+  FOR EACH ROW EXECUTE FUNCTION guard_slack_upload_key();
 CREATE INDEX idx_slack_files_pending_rows ON slack_files (created_at) WHERE status = 'pending';
 
 -- 過去ログの一括取り込みでアプリへイベントを大量配送しないよう、
@@ -2574,8 +2798,8 @@ CREATE TABLE slack_link_moves (
   user_id text NOT NULL,
   -- 連携した日時。新しく参加するチャンネルの既読の位置を、これより後にしない
   linked_at timestamptz NOT NULL DEFAULT now(),
-  -- 連携した時点で、プレースホルダが参加していたチャンネルの同期カーソル ({"<channels.id>": "<last_ts>" か null})。
-  -- 新しく参加するチャンネルの既読の位置にする (移すまでに同期が進んでも、連携の時点で未読だった投稿を残す)
+  -- 連携した時点で、参加元ごとの保存済み投稿時刻 ({"<channels.id>": "<last_ts>" か null})。
+  -- 新しく参加するチャンネルの既読の上限にする (移すまでに同期が進んでも、連携の時点で未読だった投稿を残す)
   cursors jsonb,
   available_at timestamptz NOT NULL DEFAULT now(),
   lease_until timestamptz,
@@ -5448,12 +5672,19 @@ $$;
 -- 自分宛てのイベントだけを app_addressed_access で通す。event_name が NULL の呼び出し（旧 backend の
 -- 配信の行など、actor_id の無い行）は、前と同じ結果になる。
 CREATE OR REPLACE FUNCTION app_event_access(installation text,scope_name text,channel text,subject text,departed text DEFAULT NULL,terminal boolean DEFAULT false,event_name text DEFAULT NULL,actor text DEFAULT NULL) RETURNS text LANGUAGE sql STABLE AS $$
- SELECT identity.user_id FROM app_installations i JOIN apps a ON a.id=i.app_id
+ -- PostgreSQL can stop the materialized CTE after the first eligible Bot.
+ -- If none exists, reuse the candidates already examined for the delegated fallback.
+ WITH eligible AS MATERIALIZED (
+ SELECT identity.user_id,identity.bot FROM app_installations i JOIN apps a ON a.id=i.app_id
  CROSS JOIN LATERAL (
   SELECT a.bot_user_id AS user_id,true AS bot
   UNION ALL
   SELECT t.user_id,false FROM app_credentials t JOIN users u ON u.id=t.user_id
    WHERE t.installation_id=i.id AND t.revoked_at IS NULL AND t.expires_at>now() AND NOT u.is_deactivated
+   -- Without a subject, membership or departure already qualifies the Bot.
+   -- Only public channels:read can admit a delegate but exclude a guest Bot.
+   AND (subject IS NOT NULL OR scope_name='channels:read'
+        AND EXISTS(SELECT 1 FROM users b WHERE b.id=a.bot_user_id AND b.is_guest))
    AND t.scopes::jsonb <@ i.scopes::jsonb AND (scope_name IS NULL OR t.scopes::jsonb ? scope_name)
  ) identity
  WHERE i.id=installation AND ((i.active AND a.status='installed' AND a.deleted_at IS NULL) OR terminal AND scope_name IS NULL)
@@ -5468,7 +5699,9 @@ CREATE OR REPLACE FUNCTION app_event_access(installation text,scope_name text,ch
   OR identity.bot AND subject IS NULL AND NOT terminal
    AND event_name IN('app.mentioned','command.invoked','shortcut.invoked','action.invoked','view.submitted','options.requested')
    AND app_addressed_access(i.id,channel,actor,event_name))
- ORDER BY identity.bot DESC LIMIT 1
+ )
+ SELECT COALESCE((SELECT user_id FROM eligible WHERE bot LIMIT 1),
+                 (SELECT user_id FROM eligible WHERE NOT bot LIMIT 1))
 $$;
 
 -- app.mentioned は、Bot が参加している間は is_mention（寛容な判定）で積まれる。配信のときに Bot が参加していなければ、
@@ -5483,8 +5716,71 @@ $$;
 -- ui:write、メッセージのショートカットは messages:read）を配信行の required_scope に保存し、再送のときも今の承認の
 -- scope と照らし合わせる。保存していない行（この変更より前のバックエンドが積んだ行）は、種別から同じ scope を求める
 -- （旧バックエンドのメッセージのショートカットは data.message を持たず data.message_id だけを持つので、どちらかで判別する）。
+-- 一時的な失権と、投稿自体が消えたイベントを区別する。
+CREATE OR REPLACE FUNCTION app_delivery_source_exists(delivery app_deliveries) RETURNS boolean LANGUAGE sql STABLE AS $$
+ SELECT CASE
+ WHEN delivery.event_type IN ('message.created','message.updated','message.replied',
+  'message.thread_broadcast','message.emote','message.metadata_posted','message.metadata_updated',
+  'app.mentioned','link.shared')
+  OR delivery.event_type='shortcut.invoked' AND jsonb_typeof(delivery.payload::jsonb #> '{data,message}')='object'
+ THEN EXISTS (
+  SELECT 1 FROM messages m
+  WHERE m.id=CASE delivery.event_type
+   WHEN 'message.replied' THEN delivery.payload::jsonb #>> '{data,reply,id}'
+   WHEN 'shortcut.invoked' THEN delivery.payload::jsonb #>> '{data,message_id}'
+   ELSE delivery.payload::jsonb #>> '{data,id}' END
+  AND m.channel_id=delivery.channel_id AND m.deleted_at IS NULL
+)
+ ELSE true END
+$$;
+
+-- 保留中の旧形式も含め、削除通知は投稿の識別に必要な項目だけを渡す。
+CREATE OR REPLACE FUNCTION app_delivery_payload(delivery app_deliveries) RETURNS jsonb LANGUAGE sql STABLE AS $$
+ SELECT CASE WHEN delivery.event_type='message.metadata_deleted' THEN
+  -- 投稿が残っていればメタデータ単独の削除。再送時にも現在の権限と投稿を照合する。
+  jsonb_set(delivery.payload::jsonb,'{data}',
+   jsonb_build_object('id',delivery.payload::jsonb #> '{data,id}') ||
+   CASE WHEN i.scopes::jsonb ? 'metadata:read' AND delivery.payload::jsonb->'data' ? 'previous_metadata'
+    AND EXISTS (SELECT 1 FROM messages m WHERE m.id=delivery.payload::jsonb #>> '{data,id}'
+     AND m.channel_id=delivery.channel_id AND m.deleted_at IS NULL)
+   THEN jsonb_build_object('previous_metadata',delivery.payload::jsonb #> '{data,previous_metadata}')
+   ELSE '{}'::jsonb END)
+ WHEN delivery.event_type='message.deleted'
+ THEN jsonb_set(delivery.payload::jsonb,'{data}',jsonb_build_object(
+  'id',delivery.payload::jsonb #> '{data,id}','channel_id',delivery.channel_id,
+  'parent_id',delivery.payload::jsonb #> '{data,parent_id}','user_id',delivery.payload::jsonb #> '{data,user_id}',
+  'deleted_at',delivery.payload::jsonb #> '{data,deleted_at}')
+  || CASE WHEN delivery.payload::jsonb #> '{data,encrypted}'='true'::jsonb THEN jsonb_build_object(
+   'encrypted',true,'epoch',delivery.payload::jsonb #> '{data,epoch}',
+   'revision',delivery.payload::jsonb #> '{data,revision}','ciphertext',NULL,
+   'message_kind',delivery.payload::jsonb #> '{data,message_kind}',
+   'created_at',delivery.payload::jsonb #> '{data,created_at}',
+   'updated_at',delivery.payload::jsonb #> '{data,updated_at}')
+  ELSE '{}'::jsonb END)
+ WHEN delivery.event_type='link.shared' THEN
+  jsonb_set(delivery.payload::jsonb,'{data}',jsonb_build_object(
+   'id',delivery.payload::jsonb #> '{data,id}',
+   'links',app_link_urls(COALESCE(
+    (SELECT string_agg(url,' ') FROM jsonb_array_elements_text(delivery.payload::jsonb #> '{data,links}') url),
+    delivery.payload::jsonb #>> '{data,content}',''),i.manifest::jsonb->'link_domains')))
+ ELSE app_filter_payload(delivery.payload::jsonb,i.manifest,i.scopes) END
+ FROM app_installations i WHERE i.id=delivery.installation_id
+$$;
+
 CREATE OR REPLACE FUNCTION app_delivery_allowed(delivery app_deliveries) RETURNS boolean LANGUAGE sql STABLE AS $$
- SELECT app_event_access(delivery.installation_id,
+ SELECT app_delivery_source_exists(delivery)
+ AND CASE WHEN delivery.event_type IN ('message.created','message.updated','message.deleted','message.replied',
+  'message.thread_broadcast','message.emote','message.metadata_posted','message.metadata_updated',
+  'message.metadata_deleted','app.mentioned','link.shared')
+ THEN EXISTS (SELECT 1 FROM channels c WHERE c.id=delivery.channel_id
+  AND c.encrypted=COALESCE(delivery.payload::jsonb #> '{data,encrypted}'='true'::jsonb,false)
+  AND (NOT c.encrypted OR EXISTS (
+   SELECT 1 FROM app_installations i JOIN apps a ON a.id=i.app_id
+   JOIN e2ee_bot_grants g ON g.bot_user_id=a.bot_user_id AND g.channel_id=c.id
+   WHERE i.id=delivery.installation_id AND i.scopes::jsonb ? 'e2ee:device')))
+ ELSE true END
+ AND (delivery.event_type<>'link.shared' OR jsonb_array_length(app_delivery_payload(delivery) #> '{data,links}')>0)
+ AND app_event_access(delivery.installation_id,
  COALESCE(delivery.required_scope,
   CASE WHEN delivery.event_type='command.invoked' THEN 'commands:read'
    WHEN delivery.event_type IN('home.opened','action.invoked','view.submitted','options.requested') THEN 'ui:write'
@@ -5506,6 +5802,24 @@ CREATE OR REPLACE FUNCTION app_delivery_allowed(delivery app_deliveries) RETURNS
     OR EXISTS(SELECT 1 FROM channel_user me JOIN channels c ON c.id=me.channel_id JOIN users u ON u.id=me.user_id WHERE me.channel_id=delivery.channel_id AND me.user_id=delivery.actor_id AND c.deleted_at IS NULL AND c.archive_at IS NULL AND NOT u.is_deactivated)
     OR app_addressed_access(delivery.installation_id,delivery.channel_id,delivery.actor_id,delivery.event_type)))
 $$;
+
+-- claim_filtered は未 ACK を終了通知優先・作成時刻・ID 順で読み、取得できた時点で止める。
+-- 元の投稿が消えて回収済みの行は、手動再送で available_at が戻るまで索引から外す。
+CREATE INDEX app_deliveries_claim_order ON app_deliveries
+ (installation_id,(CASE WHEN event_type='app.uninstalled' THEN 0 ELSE 1 END),created_at,id)
+ WHERE acked_at IS NULL AND available_at<'infinity'::timestamptz;
+CREATE INDEX app_deliveries_expiry_cursor ON app_deliveries(expires_at,id)
+ WHERE acked_at IS NULL AND available_at<'infinity'::timestamptz;
+
+DO $$
+BEGIN
+ IF EXISTS (SELECT 1 FROM pg_roles WHERE rolname='zoo_dispatcher') THEN
+  GRANT SELECT (id,channel_id,deleted_at) ON messages TO zoo_dispatcher;
+  GRANT SELECT (channel_id,bot_user_id) ON e2ee_bot_grants TO zoo_dispatcher;
+ ELSE
+  RAISE NOTICE 'Create zoo_dispatcher and reapply the message delivery grant';
+ END IF;
+END $$;
 
 -- zoo_dispatcher は配信の判定（app_addressed_access）で channels の暗号化とアーカイブを読む。
 -- マイグレーションでは 20261212000001_app_addressed_dispatcher_grant に分けてある（ロールを後から作った環境で
@@ -5677,3 +5991,258 @@ INSERT INTO apps(id,owner_id,bot_user_id,name,description,status,manifest,system
  'zoobot'
 );
 UPDATE users SET app_id='7a6f6f62-6f74-4a00-8000-000000000001' WHERE id='7a6f6f62-6f74-4a00-8000-000000000002';
+
+CREATE TABLE zap_versions (
+ app_id text NOT NULL REFERENCES apps(id),
+ id text NOT NULL,
+ label text NOT NULL,
+ definition text NOT NULL,
+ status text NOT NULL DEFAULT 'draft' CHECK (status IN ('draft','pending','approved','rejected')),
+ reviewed_at timestamptz,
+ manifest jsonb,
+
+ PRIMARY KEY (app_id,id)
+);
+
+CREATE TABLE zap_releases (
+ app_id text PRIMARY KEY REFERENCES apps(id),
+ version_id text NOT NULL,
+ installation_revision integer NOT NULL,
+ release_id uuid NOT NULL DEFAULT gen_random_uuid(),
+ FOREIGN KEY (app_id,version_id) REFERENCES zap_versions(app_id,id)
+);
+
+CREATE TABLE zap_consents (
+ app_id text NOT NULL,
+ version_id text NOT NULL,
+ user_id text NOT NULL REFERENCES users(id),
+ PRIMARY KEY (app_id,version_id,user_id),
+ FOREIGN KEY (app_id,version_id) REFERENCES zap_versions(app_id,id)
+);
+CREATE INDEX zap_consents_user_id_idx ON zap_consents(user_id);
+
+-- Private delivery references only. Never publish through Electric.
+CREATE TABLE notify_jobs (
+  id text PRIMARY KEY,
+  job jsonb NOT NULL,
+  ready_at timestamptz NOT NULL DEFAULT now(),
+  lease text,
+  outcome text
+);
+CREATE INDEX notify_jobs_ready ON notify_jobs (ready_at, id);
+CREATE INDEX notify_jobs_pending ON notify_jobs (ready_at, id) WHERE outcome IS NULL;
+CREATE INDEX notify_jobs_calls ON notify_jobs (ready_at, id) WHERE outcome IS NULL AND job->>'kind' IN ('start','end');
+
+CREATE SCHEMA IF NOT EXISTS notify_private;
+REVOKE ALL ON SCHEMA notify_private FROM PUBLIC;
+-- The worker can neither supply an arbitrary message id nor rewrite job data.
+CREATE OR REPLACE VIEW notify_private.delivery WITH (security_barrier=true) AS
+SELECT q.id,q.lease,CASE WHEN q.job->>'kind'='end' THEN jsonb_build_object(
+ 'user',u.id,'endpoint',p.endpoint,'p256dh',p.p256dh,'auth',p.auth_secret
+) ELSE jsonb_build_object(
+ 'user',u.id,'device',q.job->>'device','endpoint',p.endpoint,'p256dh',p.p256dh,'auth',p.auth_secret,
+ 'token',a.device_token,'hash',a.revocation_hash,
+ 'actor',coalesce(nullif(actor.display_name,''),actor.user_name),'actor_id',actor.id,
+ 'channel',c.channel_name,'channel_id',c.id,'dm',c.is_dm,
+ 'type',n.notification_type,'message_id',m.id,
+ 'content',CASE WHEN NOT c.encrypted THEN left(m.content,240) END,
+ 'forwarded',CASE WHEN NOT c.encrypted AND jsonb_typeof(m.forwarded_message_ids)='array' AND m.forwarded_message_ids<>'[]'::jsonb
+   THEN btrim(m.content,U&'\0009\000A\000B\000C\000D\0020\0085\00A0\1680\2000\2001\2002\2003\2004\2005\2006\2007\2008\2009\200A\2028\2029\202F\205F\3000')='' END,
+ 'avatar_url',CASE WHEN NOT c.encrypted AND q.job->>'provider'='fcm' THEN actor.avatar_url END,
+ 'image_id',CASE WHEN q.job->>'provider'='fcm' AND NOT c.encrypted AND NOT c.is_private AND NOT c.is_dm AND NOT c.is_nsfw
+       AND n.notification_type<>'reaction' THEN (
+   SELECT att.id FROM public.attachments att
+   JOIN public.home_posts h ON h.id=att.message_id AND h.channel_id=c.id AND h.deleted_at IS NULL
+   WHERE att.channel_id=c.id AND att.message_id=m.id AND NOT att.is_sensitive AND att.file_size<=4194304
+     AND att.content_type IN ('image/png','image/jpeg','image/webp','image/gif')
+   ORDER BY att.created_at,att.id LIMIT 1) END,
+ 'encrypted',CASE WHEN c.encrypted AND m.ciphertext IS NOT NULL THEN jsonb_build_object(
+    'channel_id',c.id,'message_id',m.id,'parent_id',m.parent_id,'user_id',m.user_id,
+    'message_kind',m.message_kind,'epoch',m.epoch,'revision',m.revision,'ciphertext',m.ciphertext) END,
+ 'expires',CASE WHEN n.id IS NOT NULL THEN extract(epoch FROM n.created_at)+300
+                ELSE extract(epoch FROM i.expires_at) END,
+ 'expires_at',to_char(i.expires_at AT TIME ZONE 'UTC','YYYY-MM-DD"T"HH24:MI:SS.MS"Z"')
+) END AS payload,
+ CASE WHEN q.job->>'kind'='test' THEN
+   encode(sha256(convert_to(jsonb_build_array(a.revocation_hash,extract(epoch FROM a.created_at))::text,'UTF8')),'hex')
+ END AS send_generation
+FROM public.notify_jobs q
+JOIN public.users u ON u.id=q.job->>'recipient' AND NOT u.is_deactivated
+LEFT JOIN public.push_subscriptions p ON p.id=q.job->>'device' AND p.user_id=u.id
+ AND q.job->>'provider' IN ('web','fcm')
+ AND encode(sha256(convert_to(jsonb_build_array(p.endpoint,p.p256dh,p.auth_secret,extract(epoch FROM p.created_at))::text,'UTF8')),'hex')=q.job->>'generation'
+LEFT JOIN public.apns_subscriptions a ON a.id=q.job->>'device' AND a.user_id=u.id
+ AND a.environment=q.job->>'provider'
+ AND (encode(sha256(convert_to(jsonb_build_array(a.revocation_hash,extract(epoch FROM a.created_at))::text,'UTF8')),'hex')=q.job->>'generation'
+   OR (q.job->>'kind'='test' AND encode(sha256(convert_to(a.revocation_hash,'UTF8')),'hex')=q.job->>'generation'))
+LEFT JOIN public.notification_events n ON n.id=q.job->>'id' AND q.job->>'kind'='event'
+ AND n.source='channel' AND n.user_id=u.id AND NOT n.message_deleted
+LEFT JOIN public.call_invites i ON i.id=(CASE WHEN q.job->>'kind' IN ('start','end') THEN q.job->>'id' END)::uuid AND i.invitee_id=u.id
+LEFT JOIN public.channels c ON c.id=coalesce(n.channel_id,i.channel_id)
+LEFT JOIN public.users actor ON actor.id=coalesce(n.actor_id,i.inviter_id)
+LEFT JOIN public.messages m ON m.id=n.message_id AND m.channel_id=c.id AND m.deleted_at IS NULL
+LEFT JOIN public.user_channel_notification_settings s ON s.user_id=u.id AND s.channel_id=c.id
+WHERE q.outcome IS NULL AND q.lease IS NOT NULL AND q.ready_at>clock_timestamp()
+ AND (p.id IS NOT NULL OR a.id IS NOT NULL)
+ AND (q.job->>'provider'<>'fcm' OR CASE q.job->>'kind'
+      WHEN 'event' THEN n.notification_type<>'missed_call'
+      ELSE c.is_dm AND p.endpoint LIKE 'fcm:%:dm-calls' END)
+ AND ((q.job->>'kind'='test' AND a.id IS NOT NULL) OR (
+    c.id IS NOT NULL AND (c.deleted_at IS NULL OR (q.job->>'kind'='end' AND q.job->>'provider'='web')) AND actor.id IS NOT NULL
+    AND (q.job->>'kind'='end' OR NOT c.is_private AND NOT c.is_dm AND NOT u.is_guest OR EXISTS(
+      SELECT 1 FROM public.channel_user WHERE user_id=u.id AND channel_id=c.id))
+    AND (q.job->>'kind'='end' OR NOT EXISTS(
+      SELECT 1 FROM public.user_event_settings WHERE user_id=u.id AND dnd_until>now()))
+    AND CASE q.job->>'kind'
+      WHEN 'event' THEN n.created_at+interval '5 minutes'>clock_timestamp() AT TIME ZONE 'UTC' AND (m.id IS NOT NULL OR n.notification_type='missed_call')
+        AND CASE WHEN n.notification_type IN ('mention','missed_call') THEN true
+                 WHEN n.notification_type='channel_message' THEN s.notification_level='all'
+                 ELSE coalesce(s.notification_level,'mentions')<>'mute' END
+      WHEN 'start' THEN i.status='pending' AND i.expires_at>clock_timestamp() AND c.archive_at IS NULL
+        AND NOT actor.is_deactivated
+        AND (a.id IS NULL OR q.job->>'sfu'<>'true' OR NOT EXISTS(
+          SELECT 1 FROM public.call_rooms WHERE channel_id=c.id AND mode='sfu'))
+      WHEN 'end' THEN i.status<>'pending' AND ((q.job->>'provider'='fcm' AND c.is_dm) OR (q.job->>'provider'='web' AND p.p256dh IS NOT NULL AND p.auth_secret IS NOT NULL))
+      ELSE false END));
+
+-- Owner-only relations. Each entry point enforces its own transition.
+CREATE OR REPLACE FUNCTION notify_private.lag_seconds()
+RETURNS SETOF text LANGUAGE sql SECURITY DEFINER SET search_path=pg_catalog,pg_temp AS $$
+SELECT json_build_object('lag',COALESCE((SELECT floor(extract(epoch FROM now()-ready_at))
+    FROM public.notify_jobs WHERE outcome IS NULL AND ready_at<=now() ORDER BY ready_at,id LIMIT 1),0))::text
+$$;
+REVOKE ALL ON FUNCTION notify_private.lag_seconds() FROM PUBLIC;
+
+CREATE OR REPLACE FUNCTION notify_private.claim_call(text)
+RETURNS SETOF text LANGUAGE sql SECURITY DEFINER SET search_path=pg_catalog,pg_temp AS $$
+WITH candidate AS MATERIALIZED (
+    SELECT id,ready_at FROM public.notify_jobs WHERE ready_at<=now() AND outcome IS NULL AND job->>'kind' IN ('start','end')
+    ORDER BY ready_at,id LIMIT 1 FOR UPDATE SKIP LOCKED
+) UPDATE public.notify_jobs j SET lease=$1,outcome=CASE WHEN j.outcome IS NOT NULL THEN 'cleanup' END,ready_at=now()+interval '30 seconds'
+FROM candidate c WHERE j.id=c.id RETURNING json_build_object('id',j.id,'job',j.job,
+    'cleanup',j.outcome IS NOT NULL,'lag',floor(extract(epoch FROM now()-c.ready_at)))::text
+$$;
+REVOKE ALL ON FUNCTION notify_private.claim_call(text) FROM PUBLIC;
+
+CREATE OR REPLACE FUNCTION notify_private.claim(text)
+RETURNS SETOF text LANGUAGE sql SECURITY DEFINER SET search_path=pg_catalog,pg_temp AS $$
+WITH candidate AS MATERIALIZED (
+    SELECT id,ready_at FROM public.notify_jobs WHERE ready_at<=now()
+    ORDER BY ready_at,id LIMIT 1 FOR UPDATE SKIP LOCKED
+) UPDATE public.notify_jobs j SET lease=$1,outcome=CASE WHEN j.outcome IS NOT NULL THEN 'cleanup' END,ready_at=now()+interval '30 seconds'
+FROM candidate c WHERE j.id=c.id RETURNING json_build_object('id',j.id,'job',j.job,
+    'cleanup',j.outcome IS NOT NULL,'lag',floor(extract(epoch FROM now()-c.ready_at)))::text
+$$;
+REVOKE ALL ON FUNCTION notify_private.claim(text) FROM PUBLIC;
+
+CREATE OR REPLACE FUNCTION notify_private.target(text,text)
+RETURNS SETOF text LANGUAGE sql SECURITY DEFINER SET search_path=pg_catalog,pg_temp AS $$
+SELECT json_build_object('data',payload,
+    'digest',encode(sha256(convert_to(payload::text,'UTF8')),'hex'))::text
+    FROM notify_private.delivery WHERE id=$1 AND lease=$2
+$$;
+REVOKE ALL ON FUNCTION notify_private.target(text,text) FROM PUBLIC;
+
+CREATE OR REPLACE FUNCTION notify_private.begin_send(text,text,text)
+RETURNS SETOF text LANGUAGE sql SECURITY DEFINER SET search_path=pg_catalog,pg_temp AS $$
+WITH locked AS MATERIALIZED (
+    SELECT id,ready_at FROM public.notify_jobs WHERE id=$1 AND lease=$2 AND outcome IS NULL FOR UPDATE
+)
+UPDATE public.notify_jobs j SET outcome='started',ready_at=now()+interval '1 day',
+    job=CASE WHEN d.send_generation IS NULL THEN j.job ELSE jsonb_set(j.job,'{generation}',to_jsonb(d.send_generation)) END
+    FROM notify_private.delivery d, locked l WHERE j.id=$1 AND l.id=j.id AND l.ready_at>clock_timestamp() AND j.lease=$2 AND j.outcome IS NULL
+      AND j.ready_at>clock_timestamp() AND d.id=j.id AND d.lease=j.lease
+      AND encode(sha256(convert_to(d.payload::text,'UTF8')),'hex')=$3
+    RETURNING json_build_object('remaining',CASE WHEN j.job->>'kind' IN ('event','start')
+        THEN (d.payload->>'expires')::numeric-extract(epoch FROM clock_timestamp()) END)::text
+$$;
+REVOKE ALL ON FUNCTION notify_private.begin_send(text,text,text) FROM PUBLIC;
+
+CREATE OR REPLACE FUNCTION notify_private.cleanup(text,text)
+RETURNS void LANGUAGE sql SECURITY DEFINER SET search_path=pg_catalog,pg_temp AS $$
+DELETE FROM public.notify_jobs WHERE id=$1 AND lease=$2 AND outcome='cleanup' AND ready_at>clock_timestamp()
+$$;
+REVOKE ALL ON FUNCTION notify_private.cleanup(text,text) FROM PUBLIC;
+
+CREATE OR REPLACE FUNCTION notify_private.skip(text,text)
+RETURNS void LANGUAGE sql SECURITY DEFINER SET search_path=pg_catalog,pg_temp AS $$
+UPDATE public.notify_jobs SET outcome='skipped',ready_at=now()+interval '1 day' WHERE id=$1 AND lease=$2 AND outcome IS NULL AND ready_at>clock_timestamp()
+$$;
+REVOKE ALL ON FUNCTION notify_private.skip(text,text) FROM PUBLIC;
+
+CREATE OR REPLACE FUNCTION notify_private.finish(text,text,text)
+RETURNS void LANGUAGE sql SECURITY DEFINER SET search_path=pg_catalog,pg_temp AS $$
+UPDATE public.notify_jobs SET outcome=$3 WHERE id=$1 AND lease=$2 AND outcome='started' AND $3 IN ('ok','error')
+$$;
+REVOKE ALL ON FUNCTION notify_private.finish(text,text,text) FROM PUBLIC;
+
+CREATE OR REPLACE FUNCTION notify_private.prepare_failed(text,text)
+RETURNS void LANGUAGE sql SECURITY DEFINER SET search_path=pg_catalog,pg_temp AS $$
+UPDATE public.notify_jobs
+SET job=jsonb_set(job,'{failures}',to_jsonb(coalesce((job->>'failures')::int,0)+1)),
+    outcome=CASE WHEN coalesce((job->>'failures')::int,0)>=2 THEN 'error' END,
+    ready_at=CASE WHEN coalesce((job->>'failures')::int,0)>=2 THEN now()+interval '1 day'
+                  ELSE now()+interval '5 seconds' END,
+    lease=NULL
+WHERE id=$1 AND lease=$2 AND outcome IS NULL AND ready_at>clock_timestamp()
+$$;
+REVOKE ALL ON FUNCTION notify_private.prepare_failed(text,text) FROM PUBLIC;
+
+-- Only the exact device generation marked for transmission can be revoked.
+CREATE OR REPLACE FUNCTION notify_private.invalidate(k text, owner_token text, invalid_at timestamp)
+RETURNS void LANGUAGE plpgsql SECURITY DEFINER SET search_path=pg_catalog,public,pg_temp
+SET lock_timeout='500ms' AS $$
+DECLARE
+  j jsonb;
+  device text;
+  previous_hash text;
+BEGIN
+  SELECT job INTO j FROM public.notify_jobs
+   WHERE id=k AND lease=owner_token AND outcome='started' FOR UPDATE;
+  IF NOT FOUND THEN RETURN; END IF;
+  device:=j->>'device';
+  IF j->>'provider' IN ('web','fcm') THEN
+    DELETE FROM public.push_subscriptions p WHERE p.id=device AND p.user_id=j->>'recipient'
+      AND encode(sha256(convert_to(jsonb_build_array(p.endpoint,p.p256dh,p.auth_secret,extract(epoch FROM p.created_at))::text,'UTF8')),'hex')=j->>'generation';
+    RETURN;
+  END IF;
+  IF invalid_at IS NULL THEN RETURN; END IF;
+  PERFORM pg_advisory_xact_lock(hashtextextended(device,0));
+  SELECT revocation_hash INTO previous_hash FROM public.apns_subscriptions a
+   WHERE a.id=device AND a.user_id=j->>'recipient'
+     AND encode(sha256(convert_to(jsonb_build_array(a.revocation_hash,extract(epoch FROM a.created_at))::text,'UTF8')),'hex')=j->>'generation';
+  IF NOT FOUND THEN RETURN; END IF;
+  LOCK TABLE public.apns_revocations IN ROW EXCLUSIVE MODE;
+  PERFORM id FROM public.apns_revocation_capacity WHERE id FOR UPDATE;
+  WITH expired AS (
+    SELECT id FROM public.apns_revocations
+    WHERE revoked_at < (statement_timestamp() AT TIME ZONE 'UTC') - interval '11 minutes'
+    ORDER BY revoked_at LIMIT 128 FOR UPDATE SKIP LOCKED
+  ) DELETE FROM public.apns_revocations r USING expired WHERE r.id=expired.id;
+  WITH removed AS (
+    DELETE FROM public.apns_subscriptions WHERE id=device AND revocation_hash=previous_hash
+       AND created_at<=invalid_at RETURNING id
+  ), markers AS (
+    SELECT device AS id UNION ALL SELECT encode(sha256(convert_to(device||':'||previous_hash,'UTF8')),'hex') FROM removed
+  )
+  INSERT INTO public.apns_revocations AS r(id,revoked_at,invalidated_at)
+  SELECT id,statement_timestamp() AT TIME ZONE 'UTC',invalid_at FROM markers
+  ON CONFLICT (id) DO UPDATE SET revoked_at=EXCLUDED.revoked_at,
+      invalidated_at=GREATEST(r.invalidated_at,EXCLUDED.invalidated_at)
+  WHERE r.invalidated_at IS NOT NULL
+     OR r.revoked_at < (statement_timestamp() AT TIME ZONE 'UTC') - interval '11 minutes';
+END $$;
+REVOKE ALL ON FUNCTION notify_private.invalidate(text,text,timestamp) FROM PUBLIC;
+
+-- 本文・部品の候補を取り込み元単位で探す。名前の上限と末尾の点は rewrite_mentions に合わせる。
+CREATE FUNCTION slack_mention_keys(text,text) RETURNS text[]
+LANGUAGE sql IMMUTABLE PARALLEL SAFE STRICT SET search_path=pg_catalog AS $$
+  SELECT ARRAY(
+    SELECT md5($1)||':'||rtrim(m[1],'.')
+    FROM regexp_matches($2 COLLATE "C",'@([-A-Za-z0-9_.]{1,80})','g') m
+  )
+$$;
+
+CREATE INDEX idx_messages_import_mentions ON messages USING gin (
+  public.slack_mention_keys(import_team_id,content || E'\n' || COALESCE(components,''))
+) WITH (fastupdate=off) WHERE import_version IS NOT NULL;

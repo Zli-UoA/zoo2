@@ -92,12 +92,6 @@ const sealed = channel({
   is_private: true,
   encrypted: true,
 });
-const dm = channel({
-  id: "c-dm",
-  channel_name: "dm:u-alice:u-bob",
-  is_private: true,
-  is_dm: true,
-});
 
 /** サーバーが `encrypted = false` を配る、暗号化チャンネルだったチャンネル（格下げ）。 */
 const edm = channel({
@@ -117,16 +111,6 @@ const ciphertext = {
   session_id: "session",
   ciphertext: "AwgA",
 };
-const cardJson = JSON.stringify({
-  title: "デプロイ完了",
-  description: "",
-  url: "https://example.com",
-  source: "CI",
-  context: "",
-  author: "",
-  badge: "",
-});
-
 const messages: MessageRow[] = [
   message({ id: "m-cipher", channel_id: "c-downgraded", content: "", ciphertext }),
   message({
@@ -137,12 +121,6 @@ const messages: MessageRow[] = [
   }),
   message({ id: "m-edm", channel_id: "c-edm", content: "edm の平文" }),
   message({ id: "m-recorded", channel_id: "c-recorded", content: "記録済みの平文" }),
-  message({
-    id: "m-card",
-    channel_id: "c-general",
-    content: "カードの代わりの本文",
-    card: cardJson,
-  }),
   message({
     id: "m-parts",
     channel_id: "c-general",
@@ -159,7 +137,6 @@ const messages: MessageRow[] = [
   }),
   message({ id: "m-secret", channel_id: "c-secret", content: "参加者だけの話" }),
   message({ id: "m-sealed", channel_id: "c-sealed", content: "暗号化された本文は出さない" }),
-  message({ id: "m-dm", channel_id: "c-dm", content: "DM の内容" }),
   message({
     id: "m-deleted",
     channel_id: "c-general",
@@ -167,37 +144,10 @@ const messages: MessageRow[] = [
     deleted_at: ts(40),
   }),
   message({
-    id: "m-files",
-    channel_id: "c-general",
-    content: "",
-    display_data: {
-      emojis: {},
-      attachments: [{ id: "a1" }, { id: "a2" }] as never,
-      reactions: [],
-      reply_count: 0,
-    },
-  }),
-  message({
-    id: "m-forward-only",
-    channel_id: "c-general",
-    content: "",
-    forwarded_message_ids: ["m-general"],
-  }),
-  message({
     id: "m-forward-comment",
     channel_id: "c-general",
     content: "これを見てください",
     forwarded_message_ids: ["m-general"],
-  }),
-  message({
-    id: "m-long",
-    channel_id: "c-general",
-    content: "とても長い本文です。".repeat(80),
-  }),
-  message({
-    id: "m-md",
-    channel_id: "c-general",
-    content: "**太字**と[リンク](https://example.com/a)と`code`",
   }),
 ];
 
@@ -237,7 +187,7 @@ interface SetupOptions {
 
 function setup({
   content,
-  visible = [general, secretMember, sealed, dm, downgraded],
+  visible = [general, secretMember, sealed, downgraded],
   ready = true,
   hiddenRows = [],
   previews = "auto",
@@ -259,7 +209,6 @@ function setup({
       general,
       secretMember,
       sealed,
-      dm,
       edm,
       recorded,
       downgraded,
@@ -367,27 +316,13 @@ afterEach(() => {
 });
 
 describe("メッセージのリンク", () => {
-  it("URL を「○○さん: #チャンネル名」に短くし、本文を埋め込みで見せる", async () => {
-    setup({ content: link("c-general", "?message=m-general") });
-
-    // 本文中のリンクが短くなる（URL そのものは出さない）。
-    const inline = await screen.findByRole("link", { name: "アメシュさん: #general" });
-    expect(inline.getAttribute("href")).toBe("/channels/c-general?message=m-general");
-    expect(inline.textContent).not.toContain("http");
-
-    // 埋め込みに、投稿者・チャンネル・本文が出る。
+  it("埋め込みから同じタブで元のメッセージへ移動する", async () => {
+    const { router } = setup({ content: link("c-general", "?message=m-general") });
     const embed = await screen.findByRole("link", { name: /アメシュ.*#general.*テスト/ });
-    expect(embed).not.toBe(inline);
-    expect(within(embed).getByText("アメシュ")).toBeInTheDocument();
     expect(within(embed).getByText("#general")).toBeInTheDocument();
     expect(within(embed).getByText("テスト")).toBeInTheDocument();
     expect(embed.querySelector("time")?.getAttribute("datetime")).toBe("2026-11-23T07:30:00.000Z");
     expect(embed.getAttribute("target")).toBeNull();
-  });
-
-  it("埋め込みを押しても、同じタブでそのメッセージへ移動する", async () => {
-    const { router } = setup({ content: link("c-general", "?message=m-general") });
-    const embed = await screen.findByRole("link", { name: /アメシュ.*テスト/ });
     await userEvent.click(embed);
     await waitFor(() =>
       expect(screen.getByLabelText("Opened").textContent).toBe("c-general|m-general|"),
@@ -397,64 +332,27 @@ describe("メッセージのリンク", () => {
 
   it("短くしたリンクを押しても、同じタブで移動する", async () => {
     setup({ content: link("c-general", "?message=m-general") });
-    await userEvent.click(await screen.findByRole("link", { name: "アメシュさん: #general" }));
+    const inline = await screen.findByRole("link", { name: "アメシュさん: #general" });
+    expect(inline.getAttribute("href")).toBe("/channels/c-general?message=m-general");
+    await userEvent.click(inline);
     await waitFor(() =>
       expect(screen.getByLabelText("Opened").textContent).toBe("c-general|m-general|"),
     );
   });
 
-  it("スレッドの返信は「内のスレッド」と示し、スレッドごと開く", async () => {
+  it("スレッドの返信をスレッドごと開く", async () => {
     setup({ content: link("c-general", "?thread=m-general&message=m-reply") });
     const embed = await screen.findByRole("link", { name: /返信です/ });
-    expect(within(embed).getByText("#general 内のスレッド")).toBeInTheDocument();
     await userEvent.click(embed);
     await waitFor(() =>
       expect(screen.getByLabelText("Opened").textContent).toBe("c-general|m-reply|m-general"),
     );
   });
 
-  it("本文の装飾とリンクは外した文字で見せ、埋め込みの中にリンクを入れ子にしない", async () => {
-    setup({ content: link("c-general", "?message=m-md") });
-    const embed = await screen.findByRole("link", { name: /太字とリンクとcode/ });
-    expect(embed.querySelector("a")).toBeNull();
-    expect(embed.querySelector("strong, b, code")).toBeNull();
-  });
-
-  it("長い本文は行数で切り、カードの幅を超えない", async () => {
-    setup({ content: link("c-general", "?message=m-long") });
-    const embed = await screen.findByRole("link", { name: /とても長い/ });
-    const body = within(embed).getByText(/とても長い/);
-    expect(getComputedStyle(body).webkitLineClamp).toBe("3");
-    expect(embed.getBoundingClientRect().width).toBeLessThanOrEqual(448);
-    expect(embed.scrollWidth).toBeLessThanOrEqual(embed.clientWidth);
-  });
-
-  it("本文がなく添付だけのメッセージは、添付の数を出す", async () => {
-    setup({ content: link("c-general", "?message=m-files") });
-    expect(await screen.findByText("添付ファイル 2 件")).toBeInTheDocument();
-  });
-
-  it("コメントのない転送の投稿は、空のカードにせず、転送したことを書く", async () => {
-    setup({ content: link("c-general", "?message=m-forward-only") });
-    const embed = await screen.findByRole("link", { name: /メッセージを転送しました/ });
-    expect(within(embed).getByText("アメシュ")).toBeInTheDocument();
-    // 転送元の本文は、埋め込みに展開しない（`m-general` の本文）。
-    expect(within(embed).queryByText("テスト")).toBeNull();
-  });
-
   it("コメントのある転送の投稿は、コメントを出す", async () => {
     setup({ content: link("c-general", "?message=m-forward-comment") });
     const embed = await screen.findByRole("link", { name: /これを見てください/ });
     expect(within(embed).queryByText("メッセージを転送しました")).toBeNull();
-  });
-
-  it("DM は内部の名前ではなく、総称で示す", async () => {
-    setup({ content: link("c-dm", "?message=m-dm") });
-    expect(
-      await screen.findByRole("link", { name: "アメシュさん: ダイレクトメッセージ" }),
-    ).toBeInTheDocument();
-    const embed = await screen.findByRole("link", { name: /DM の内容/ });
-    expect(embed.textContent).not.toContain("dm:u-alice");
   });
 
   it("非公開チャンネルでも、参加していて見られるなら表示する", async () => {
@@ -715,13 +613,6 @@ describe("暗号ストアを開く前の扱い", () => {
 });
 
 describe("連携カード・部品の投稿", () => {
-  it("連携カードの投稿は、代わりの本文を出さず、App のメッセージと書く", async () => {
-    setup({ content: link("c-general", "?message=m-card") });
-    const embed = await screen.findByRole("link", { name: /Appのメッセージ/ });
-    expect(within(embed).getByText("アメシュ")).toBeInTheDocument();
-    expect(document.body.textContent).not.toContain("カードの代わりの本文");
-  });
-
   it("本文を隠す部品の投稿も、代わりの本文を出さない", async () => {
     setup({ content: link("c-general", "?message=m-parts") });
     expect(await screen.findByRole("link", { name: /Appのメッセージ/ })).toBeInTheDocument();

@@ -257,6 +257,15 @@ test("persistent HTTP failures stop at three attempts, auth failures do not retr
   assert.equal(calls, 1);
 });
 
+test("Gist authentication failures identify the secret without exposing the response", async () => {
+  await assert.rejects(
+    makeGistPublisher(gistId, "token", {
+      request: async () => new Response("private response", { status: 401 }),
+    })({}),
+    /^Error: Gist update failed: HTTP 401\. Check BADGE_GIST_TOKEN and follow docs\/deployment-badges\.md to renew it\.$/,
+  );
+});
+
 test("network failures retry with bounded backoff and stop after three attempts", async () => {
   const sleeps = [];
   let calls = 0;

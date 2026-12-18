@@ -111,6 +111,7 @@
 		644870AD45E8598058E9CC4F /* WorkspaceStore.swift in Sources */ = {isa = PBXBuildFile; fileRef = 6FBEBA54FE1A0ADE7A4D2970 /* WorkspaceStore.swift */; };
 		654B3184131230C793D1F869 /* MessageEncryption.swift in Sources */ = {isa = PBXBuildFile; fileRef = 20D98B4BD6EBD1E34085071B /* MessageEncryption.swift */; };
 		6644D69BCA10E73231CFB538 /* AttachmentPreviewUITests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 14E4AAB4AE5607CB586D5A7B /* AttachmentPreviewUITests.swift */; };
+		C29A58F74D042B44E01ABA90 /* ZapCatalogView.swift in Sources */ = {isa = PBXBuildFile; fileRef = C29A58F74D042B44E01ABA91 /* ZapCatalogView.swift */; };
 		668F32106D62E0CC1E7850A2 /* ProfileView.swift in Sources */ = {isa = PBXBuildFile; fileRef = E17CDC3496D288695B1949AA /* ProfileView.swift */; };
 		671D24762ECA6B88367C5656 /* AttachmentRenderState.swift in Sources */ = {isa = PBXBuildFile; fileRef = BC38AB430AA1777D763AB387 /* AttachmentRenderState.swift */; };
 		68A8F60E90FC71AB8BF78D0C /* ChatPresentationTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = B38BCEDE645D8F594A866F0A /* ChatPresentationTests.swift */; };
@@ -198,6 +199,7 @@
 		A446A338342AD0D2D2B7A94A /* WebRTC in Frameworks */ = {isa = PBXBuildFile; productRef = BA4AC1C450DF77F6EBC8E959 /* WebRTC */; };
 		A4910DF2552E11E55ECD8393 /* ComponentControlView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 2538BDD5610A6AEF70FB32C8 /* ComponentControlView.swift */; };
 		A4C8E5DCD544E5833AE8C8B8 /* GlobalSearchFilters.swift in Sources */ = {isa = PBXBuildFile; fileRef = B7C83D3956A6E92C9C1838B5 /* GlobalSearchFilters.swift */; };
+		C29A58F74D042B44E01ABA92 /* zap-bridge.js in Resources */ = {isa = PBXBuildFile; fileRef = C29A58F74D042B44E01ABA93 /* zap-bridge.js */; };
 		A5B3B2174411ED707B979BEF /* IncomingCall.caf in Resources */ = {isa = PBXBuildFile; fileRef = 01F4605EEE99FB8A46EE593A /* IncomingCall.caf */; };
 		A6F7301A6860E3A2E25E2750 /* QrCodeKitTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 9E486702563C72D7348CB467 /* QrCodeKitTests.swift */; };
 		A74D571581DA830C6D2CDBBE /* CallTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = B5DD821D3B8BF904D7F0157B /* CallTests.swift */; };
@@ -374,6 +376,7 @@
 		0008063C3AC6136ED7882EB4 /* CallVideoTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = CallVideoTests.swift; sourceTree = "<group>"; };
 		00DAD03EF7A4F4E6D8A3EB3C /* AppDesign.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AppDesign.swift; sourceTree = "<group>"; };
 		019F8963EB44F005705FC8AF /* Person.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Person.swift; sourceTree = "<group>"; };
+		C29A58F74D042B44E01ABA93 /* zap-bridge.js */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.javascript; path = zap-bridge.js; sourceTree = "<group>"; };
 		01F4605EEE99FB8A46EE593A /* IncomingCall.caf */ = {isa = PBXFileReference; path = IncomingCall.caf; sourceTree = "<group>"; };
 		021C7A2A8F4C24BCFB0C47DB /* ChannelManagementUITests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ChannelManagementUITests.swift; sourceTree = "<group>"; };
 		0256C4522510179950227306 /* BlurHash.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = BlurHash.swift; sourceTree = "<group>"; };
@@ -614,6 +617,7 @@
 		DE5B4743146C553738E3F0EA /* EditMessageView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = EditMessageView.swift; sourceTree = "<group>"; };
 		DFCA31720FB7E1D5D737C4EF /* ZooDate.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ZooDate.swift; sourceTree = "<group>"; };
 		E0CE16C2812CC65FC426FC0B /* ComponentInteraction.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ComponentInteraction.swift; sourceTree = "<group>"; };
+		C29A58F74D042B44E01ABA91 /* ZapCatalogView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ZapCatalogView.swift; sourceTree = "<group>"; };
 		E17CDC3496D288695B1949AA /* ProfileView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ProfileView.swift; sourceTree = "<group>"; };
 		E4A1AC523FAE860C85755B77 /* ZooCallActivityWidget.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ZooCallActivityWidget.swift; sourceTree = "<group>"; };
 		E5C5172D3E0B0D4FA67BBCB6 /* MessageEncryptionTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = MessageEncryptionTests.swift; sourceTree = "<group>"; };
@@ -1214,6 +1218,7 @@
 				282DDBDDEB96DE924165AE86 /* emoji-kitchen.json */,
 				0D12A552929A7154204E90F7 /* emoji-shortcodes.json */,
 				971C80BE82DD7FAD2CD30559 /* Emojibase-LICENSE.txt */,
+				C29A58F74D042B44E01ABA93 /* zap-bridge.js */,
 				01F4605EEE99FB8A46EE593A /* IncomingCall.caf */,
 				48A7AE9F1620A0188FA8757C /* PreviewVideo.mp4 */,
 				FF44DD9C064D4786249C50F9 /* PrivacyInfo.xcprivacy */,
@@ -1257,6 +1262,7 @@
 		FA9B2BC4E85650E17B0E92C2 /* Profile */ = {
 			isa = PBXGroup;
 			children = (
+				C29A58F74D042B44E01ABA91 /* ZapCatalogView.swift */,
 				E17CDC3496D288695B1949AA /* ProfileView.swift */,
 			);
 			path = Profile;
@@ -1471,6 +1477,7 @@
 			files = (
 				3263A20A1D055056EC277DE4 /* Assets.xcassets in Resources */,
 				2D14BBEC6D95C29C58E9C2AD /* Emojibase-LICENSE.txt in Resources */,
+				C29A58F74D042B44E01ABA92 /* zap-bridge.js in Resources */,
 				A5B3B2174411ED707B979BEF /* IncomingCall.caf in Resources */,
 				6F7EC3297CC479A2FF50706E /* LaunchScreen.storyboard in Resources */,
 				C60AE94239D392D3FFAACB49 /* PreviewVideo.mp4 in Resources */,
@@ -1742,6 +1749,7 @@
 				E5B5B0DFDD68711DA3AEADAE /* PreviewE2eeServer.swift in Sources */,
 				D362DAEB447798B0C26FC87C /* PreviewNotificationStorage.swift in Sources */,
 				11A7169C31DFD409E3ADD512 /* PreviewSearch.swift in Sources */,
+				C29A58F74D042B44E01ABA90 /* ZapCatalogView.swift in Sources */,
 				668F32106D62E0CC1E7850A2 /* ProfileView.swift in Sources */,
 				D6E56687A4F4875274167259 /* PublicProfile.swift in Sources */,
 				6FE23D9AF44A22C289554B41 /* PushNotice.swift in Sources */,

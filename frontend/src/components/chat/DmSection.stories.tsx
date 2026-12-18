@@ -94,6 +94,21 @@ export const SelfDmCreated: Story = {
     await expect(canvas.queryByRole("button", { name: "Alice（自分）" })).not.toBeInTheDocument();
   }),
 };
+/** 暗号化された自分自身との DM があるときも、未作成用の行は出さない。 */
+export const SelfDmEncrypted: Story = {
+  args: {
+    channels: [
+      { ...dm, id: "dm-self-enc", channel_name: "edm:user-alice:user-alice", encrypted: true },
+    ],
+    onOpenSelf: fn(),
+  },
+  play: playForImplementation(async ({ canvasElement }) => {
+    const canvas = within(canvasElement);
+    const link = await canvas.findByRole("link", { name: /Alice（自分）/ });
+    await expect(link).toBeInTheDocument();
+    await expect(canvas.queryByRole("button", { name: "Alice（自分）" })).not.toBeInTheDocument();
+  }),
+};
 export const Loading: Story = { args: { channels: [], loading: true } };
 export const LoadError: Story = { args: { channels: [], error: true } };
 export const UsersError: Story = { args: { usersError: true } };

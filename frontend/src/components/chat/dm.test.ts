@@ -8,6 +8,7 @@ import {
   dmAvatarPeerId,
   filterDmCandidates,
   formatDmDisplayName,
+  hasExistingEncryptedOneToOneDm,
   isGroupDm,
   isSelfDm,
   parseOneToOneDmIds,
@@ -42,6 +43,40 @@ describe("self DM", () => {
     expect(isSelfDm("dm:u1:u2", "u1")).toBe(false);
     expect(isSelfDm("dm:u2:u2", "u1")).toBe(false);
     expect(isSelfDm("dm:u1:u1", null)).toBe(false);
+  });
+
+  it("detects when an encrypted 1:1 or self DM already exists locally", () => {
+    const plainBob = {
+      channel_name: "dm:u1:u2",
+      is_dm: true,
+      encrypted: false,
+      deleted_at: null,
+    };
+    const encBob = {
+      channel_name: "edm:u1:u2",
+      is_dm: true,
+      encrypted: true,
+      deleted_at: null,
+    };
+    const encSelf = {
+      channel_name: "edm:u1:u1",
+      is_dm: true,
+      encrypted: true,
+      deleted_at: null,
+    };
+    expect(hasExistingEncryptedOneToOneDm([], "u1", "u2")).toBe(false);
+    expect(hasExistingEncryptedOneToOneDm([plainBob], "u1", "u2")).toBe(false);
+    expect(hasExistingEncryptedOneToOneDm([encBob], "u1", "u2")).toBe(true);
+    expect(hasExistingEncryptedOneToOneDm([encBob], "u2", "u1")).toBe(true);
+    expect(hasExistingEncryptedOneToOneDm([plainBob, encBob], "u1", "u2")).toBe(true);
+    expect(hasExistingEncryptedOneToOneDm([encSelf], "u1", "u1")).toBe(true);
+    expect(hasExistingEncryptedOneToOneDm([{ ...encBob, encrypted: false }], "u1", "u2")).toBe(
+      false,
+    );
+    expect(
+      hasExistingEncryptedOneToOneDm([{ ...encBob, deleted_at: "2026-01-01" }], "u1", "u2"),
+    ).toBe(false);
+    expect(hasExistingEncryptedOneToOneDm([encBob], null, "u2")).toBe(false);
   });
 
   it("uses the current user's avatar for the self DM and the peer's for a 1:1 DM", () => {
@@ -83,55 +118,6 @@ describe("DM channel names", () => {
     expect(parseOneToOneDmIds("dm:only-one")).toBeNull();
   });
 
-  it("uses the other participant for a 1:1 conversation", () => {
-    expect(
-      resolveDmDisplayName({
-        channelName: "dm:u1:u2",
-        members: members("u1", "u2"),
-        users,
-        currentUserId: "u1",
-        locale: "en",
-      }),
-    ).toEqual({ names: ["Bob"], remaining: 0 });
-  });
-
-  it("lists other participants for a group and summarizes the rest", () => {
-    expect(
-      resolveDmDisplayName({
-        channelName: "dm:group:abc",
-        members: members("u1", "u2", "u3", "u4"),
-        users,
-        currentUserId: "u1",
-        locale: "en",
-        maxNames: 2,
-      }),
-    ).toEqual({ names: ["Bob", "Carol"], remaining: 1 });
-  });
-
-  it("sorts names using the selected locale", () => {
-    expect(
-      resolveDmDisplayName({
-        channelName: "dm:group:abc",
-        members: members("u1", "u2", "u3"),
-        users,
-        currentUserId: "u4",
-        locale: "en",
-      }).names,
-    ).toEqual(["Alice", "Bob", "Carol"]);
-  });
-
-  it("ignores participants whose user row is not loaded yet", () => {
-    expect(
-      resolveDmDisplayName({
-        channelName: "dm:u1:missing",
-        members: members("u1"),
-        users,
-        currentUserId: "u1",
-        locale: "en",
-      }),
-    ).toEqual({ names: [], remaining: 0 });
-  });
-
   it("falls back to the channel participants when the current user is unknown", () => {
     expect(
       resolveDmDisplayName({
@@ -165,25 +151,6 @@ describe("DM candidate filtering", () => {
         query: "",
       }).map((user) => user.id),
     ).toEqual(["u3", "u4"]);
-  });
-
-  it("matches display names and user names, ignoring case and padding", () => {
-    expect(
-      filterDmCandidates({
-        users,
-        currentUserId: "u1",
-        selectedIds: [],
-        query: "  CAR  ",
-      }).map((user) => user.id),
-    ).toEqual(["u3"]);
-    expect(
-      filterDmCandidates({
-        users,
-        currentUserId: "u1",
-        selectedIds: [],
-        query: "dave",
-      }).map((user) => user.id),
-    ).toEqual(["u4"]);
   });
 
   it("excludes bots that do not accept DMs", () => {

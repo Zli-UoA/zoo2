@@ -1,0 +1,25 @@
+[package]
+name = "citadel-slack"
+version = "0.1.0"
+edition = "2024"
+publish = false
+
+[dependencies]
+sha2 = "0.11"
+uuid = "1"
+
+[package.metadata.citadel]
+tables = [
+    "slack_channel_syncs",
+    "slack_channel_wakes",
+    "slack_channels",
+    "slack_files",
+    "slack_forward_targets",
+    "slack_import_approvals",
+    "slack_import_jobs",
+    "slack_link_moves",
+    "slack_message_hints",
+    "slack_message_map",
+    "slack_user_links",
+    "slack_users",
+]

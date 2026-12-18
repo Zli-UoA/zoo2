@@ -1,0 +1,43 @@
+[package]
+name = "citadel-apps"
+version = "0.1.0"
+edition = "2024"
+publish = false
+
+[dependencies]
+tokio = { version="1", features=["sync"] }
+reqwest = { version="0.12", default-features=false }
+
+[package.metadata.citadel]
+tables = [
+    "app_audit_log",
+    "app_collaborators",
+    "app_context_uses",
+    "app_credentials",
+    "app_deliveries",
+    "app_event_aliases",
+    "app_event_limits",
+    "app_event_types",
+    "app_file_shares",
+    "app_files",
+    "app_function_executions",
+    "app_installations",
+    "app_link_unfurls",
+    "app_oauth_codes",
+    "app_post_grants",
+    "app_rate_limits",
+    "app_responses",
+    "app_socket_presence_limits",
+    "app_socket_sessions",
+    "app_socket_tickets",
+    "app_submitted_files",
+    "app_ui",
+    "app_user_connections",
+    "app_versions",
+    "app_view_contexts",
+    "apps",
+    "mcp_oauth_clients",
+    "mcp_oauth_credentials",
+    "mcp_oauth_grants",
+    "mcp_oauth_registration_capacity",
+]
