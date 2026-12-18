@@ -29,6 +29,7 @@ erDiagram
       timestamptz swept_at
       boolean run_light
       timestamptz rechecked_at
+      boolean queue_status_tracked
     }
     slack_channel_syncs |o--o| slack_channels : slack_channel_syncs_channel_fkey
     slack_channel_wakes {
@@ -121,6 +122,7 @@ erDiagram
       text import_progress
       integer handoffs
       text storage_scope
+      boolean queue_status_tracked
     }
     slack_import_jobs }o--o| users : slack_import_jobs_created_by_fkey
     slack_import_jobs }o--o| slack_import_jobs : slack_import_jobs_source_id_fkey
@@ -161,6 +163,15 @@ erDiagram
     }
     slack_message_map }o--o| slack_channels : slack_message_map_channel_fkey
     slack_message_map |o--o| messages : slack_message_map_message_fkey
+    slack_sync_due_counts {
+      integer stride PK
+      bigint prefix PK
+      integer shard PK
+      bigint n0
+      bigint n1
+      bigint n2
+      bigint n3
+    }
     slack_user_links {
       text user_id PK,FK
       text team_id
@@ -185,4 +196,13 @@ erDiagram
       timestamptz updated_at
     }
     slack_users }o--o| users : slack_users_user_id_fkey
+    slack_zip_due_counts {
+      integer stride PK
+      bigint prefix PK
+      integer shard PK
+      bigint n0
+      bigint n1
+      bigint n2
+      bigint n3
+    }
 ```

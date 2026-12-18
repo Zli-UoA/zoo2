@@ -124,7 +124,7 @@ async fn queue_status_isolates_a_locked_queue() -> anyhow::Result<()> {
     };
     add_jobs(db.clone(), 1_i32, 100_i32).await?;
     let mut lock = db.transaction().await?;
-    toasty::sql::statement("LOCK TABLE public.apub_deliveries IN ACCESS EXCLUSIVE MODE")
+    toasty::sql::statement("LOCK TABLE public.apub_delivery_due_counts IN ACCESS EXCLUSIVE MODE")
         .exec(&mut lock)
         .await?;
     let statuses = tokio::time::timeout(std::time::Duration::from_secs(2), read()).await??;
@@ -140,7 +140,7 @@ async fn queue_status_isolates_a_locked_queue() -> anyhow::Result<()> {
     let waiting = backend::apps::one(
         &mut lock,
         "SELECT count(*)::text FROM pg_locks
-         WHERE relation = 'public.apub_deliveries'::regclass AND NOT granted",
+         WHERE relation = 'public.apub_delivery_due_counts'::regclass AND NOT granted",
         &[],
     )
     .await?;

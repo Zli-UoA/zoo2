@@ -1,5 +1,6 @@
 #!/usr/bin/env python3
 """Exercise the production queue SQL on a disposable database with the full schema."""
+import concurrent.futures
 import json
 import os
 import subprocess
@@ -19,10 +20,7 @@ if dsn.username is not None:
 if dsn.password is not None:
     connection_env["PGPASSWORD"] = unquote(dsn.password)
 root = pathlib.Path(__file__).resolve().parents[2]
-domains = {
-    "federation": ["idx_apub_delivery_pending", "apub_media_blurhash_queue_available"],
-    "slack": ["idx_slack_import_jobs_runnable", "slack_channel_syncs_due_order"],
-}
+domains = ("federation", "slack")
 queries = {
     name: (root / f"backend/domains/{name}/src/queue_due.sql").read_text()
     for name in domains
@@ -93,59 +91,6 @@ class Session:
         raise RuntimeError(f"psql exited while running: {sql}")
 
 
-def nodes(plan):
-    yield plan
-    for child in plan.get("Plans", ()):
-        yield from nodes(child)
-
-
-def verify(name, expected, largest_heap_fetches):
-    with Session() as conn:
-        conn.execute("PREPARE sample AS " + queries[name])
-        for mode in ("force_custom_plan", "force_generic_plan"):
-            conn.execute("SET plan_cache_mode = " + mode)
-            for attempt in range(2):
-                plan = json.loads(conn.execute(
-                    "EXPLAIN (ANALYZE, BUFFERS, FORMAT JSON) EXECUTE sample"
-                ))[0]
-                scans = [node for node in nodes(plan["Plan"]) if "Relation Name" in node]
-                active = [scan for scan in scans if scan["Actual Loops"]]
-                assert not any(
-                    "Sort" in node["Node Type"] and node["Actual Loops"]
-                    for node in nodes(plan["Plan"])
-                ), plan
-                if expected is None:
-                    assert len(scans) == 2 and not active, plan
-                else:
-                    assert sorted(scan.get("Index Name") for scan in active) == sorted(domains[name]), plan
-                    for scan in active:
-                        assert scan["Actual Loops"] == 1, plan
-                        assert scan["Actual Rows"] + scan.get("Rows Removed by Filter", 0) <= 101, plan
-                        assert scan.get("Heap Fetches", 0) <= largest_heap_fetches, plan
-                blocks = plan["Plan"]["Shared Hit Blocks"] + plan["Plan"]["Shared Read Blocks"]
-                if expected is None:
-                    assert blocks <= 128, plan
-                print(
-                    stage, name, mode, attempt + 1, "value", expected,
-                    "rows", [scan["Actual Rows"] for scan in active],
-                    "heap fetches", [scan.get("Heap Fetches", 0) for scan in active],
-                    "buffers", blocks, "planning ms", plan["Planning Time"],
-                    "execution ms", plan["Execution Time"],
-                    flush=True,
-                )
-                if directory := os.environ.get("INTEGRATION_QUEUE_PLAN_DIR"):
-                    output = pathlib.Path(directory)
-                    output.mkdir(parents=True, exist_ok=True)
-                    key = f"{name}-{expected}-{stage}-{mode}-{attempt}"
-                    (output / f"{key}.json").write_text(json.dumps(plan, indent=2))
-            assert json.loads(conn.execute("EXECUTE sample")) == expected
-
-
-def verify_both(expected, largest_heap_fetches=0):
-    for name in domains:
-        verify(name, expected, largest_heap_fetches)
-
-
 def complete_due(fixture):
     # Keep invisible entries in the old index ranges. No VACUUM between this
     # write and the check; the plans must account for visits to dead tuples.
@@ -155,60 +100,170 @@ def complete_due(fixture):
     fixture.execute("UPDATE slack_channel_syncs SET available_at=now()+interval '1 year' WHERE slack_channel_id LIKE 'due-%'")
 
 
-def add_due_rows(fixture, count):
-    for statement in add_due:
-        fixture.execute(statement, count)
-
-
 def clear_due_rows(fixture):
     for statement in clear_due:
         fixture.execute(statement)
 
 
+def scan_stats(db):
+    rows = db.execute("""
+        SELECT relname, seq_scan, idx_scan, idx_tup_fetch
+        FROM pg_stat_xact_user_tables WHERE relname IN (
+          'apub_deliveries','apub_media_blurhash_queue','slack_import_jobs','slack_channel_syncs',
+          'apub_delivery_due_counts','apub_media_due_counts','slack_zip_due_counts','slack_sync_due_counts'
+        )
+    """)
+    return {name: tuple(map(int, values)) for name, *values in (line.split("|") for line in rows.splitlines())}
+
+
+def profile(stage, expected):
+    for name in domains:
+        with Session() as db:
+            db.execute("PREPARE sample AS " + queries[name])
+            for mode in ("force_custom_plan", "force_generic_plan"):
+                db.execute("SET plan_cache_mode = " + mode)
+                for attempt in range(2):
+                    db.execute("BEGIN")
+                    before = scan_stats(db)
+                    result = json.loads(db.execute(
+                        "EXPLAIN (ANALYZE, BUFFERS, FORMAT JSON) EXECUTE sample"
+                    ))[0]
+                    after = scan_stats(db)
+                    stats = {table: tuple(x - y for x, y in zip(row, before[table])) for table, row in after.items()}
+                    for table, (seq, scans, heap) in stats.items():
+                        if table in fixtures:
+                            assert (seq, scans, heap) == (0, 0, 0), stats
+                        else:
+                            assert seq == 0 and scans <= 32 and heap <= 256, stats
+                    blocks = result["Plan"]["Shared Hit Blocks"] + result["Plan"]["Shared Read Blocks"]
+                    assert blocks <= 1600, result
+                    assert int(db.execute("EXECUTE sample")) == expected, (name, stage, expected)
+                    db.execute("COMMIT")
+                    print(stage, name, mode, attempt, "due", expected, "buffers", blocks,
+                          "execution ms", result["Execution Time"], stats, flush=True)
+                    if directory := os.environ.get("INTEGRATION_QUEUE_PLAN_DIR"):
+                        output = pathlib.Path(directory)
+                        output.mkdir(parents=True, exist_ok=True)
+                        (output / f"{stage}-{name}-{mode}-{attempt}.json").write_text(json.dumps(
+                            {"execution": result, "transaction_scans": stats}, indent=2
+                        ))
+
+
+projection = {
+    "apub_deliveries": "apub_delivery_due_counts",
+    "apub_media_blurhash_queue": "apub_media_due_counts",
+    "slack_import_jobs": "slack_zip_due_counts",
+    "slack_channel_syncs": "slack_sync_due_counts",
+}
+moves_to_due = (
+    "UPDATE apub_deliveries SET next_attempt_at=now() WHERE id LIKE 'due-%' AND delivered_at IS NULL",
+    "UPDATE apub_media_blurhash_queue SET available_at=now() WHERE post_id LIKE 'due-%'",
+    "UPDATE slack_import_jobs SET available_at=now() WHERE id LIKE 'due-%' AND status='importing'",
+    "UPDATE slack_channel_syncs SET available_at=now() WHERE slack_channel_id LIKE 'due-%'",
+)
+
 with Session() as fixture:
     print(fixture.execute("SELECT version()"), flush=True)
-    if fixture.execute("SELECT current_database()") != "zoo_integration_queue_budget":
-        raise RuntimeError("Use a disposable database named zoo_integration_queue_budget")
-    for table in fixtures:
-        if fixture.execute(f"SELECT EXISTS(SELECT 1 FROM {table})") != "f":
-            raise RuntimeError(f"Expected an empty fixture table: {table}")
+    assert fixture.execute("SELECT current_database()") == "zoo_integration_queue_budget"
+    for table in (*fixtures, *projection.values()):
+        assert fixture.execute(f"SELECT EXISTS(SELECT 1 FROM {table})") == "f", table
+        # Preserve the post-write heap and indexes for the immediate read.
+        fixture.execute(f"ALTER TABLE {table} SET (autovacuum_enabled = false)")
     fixture.execute("SET session_replication_role=replica")
-    for statement in fixtures.values():
-        fixture.execute(statement, 1, 3000)
-    for table in fixtures:
-        fixture.execute("ANALYZE " + table)
-    stage = "small-empty"
-    verify_both(0)
-    stage = "small-exact"
-    add_due_rows(fixture, 50)
-    verify_both(100, 101)
-    clear_due_rows(fixture)
-    add_due_rows(fixture, 51)
-    stage = "small-completed"
-    complete_due(fixture)
-    verify_both(0, 101)
-    clear_due_rows(fixture)
-    stage = "small-capped"
-    add_due_rows(fixture, 150)
-    verify_both(101, 256)
-    clear_due_rows(fixture)
+    sizes = (300_000, 1_000_000) if os.environ.get("INTEGRATION_QUEUE_SCALE") == "1" else (3000,)
+    previous = 0
+    for size in sizes:
+        # The original storage accumulates completed versions before migration.
+        # Manufacture that history without firing application triggers or FKs.
+        for table, target in projection.items():
+            fixture.execute(f"ALTER TABLE {table} DISABLE TRIGGER track_{target}")
+            for event in ("insert", "update", "delete"):
+                fixture.execute(f"ALTER TABLE {table} DISABLE TRIGGER {event}_{target}")
+        for table, statement in fixtures.items():
+            fixture.execute(statement, previous + 1, size)
+            if table in ("apub_media_blurhash_queue", "slack_channel_syncs"):
+                fixture.execute(f"DELETE FROM {table}")
+        fixture.execute("UPDATE apub_deliveries SET delivered_at=now() WHERE delivered_at IS NULL")
+        fixture.execute("UPDATE slack_import_jobs SET status='completed' WHERE status='analyzing'")
+        for table, target in projection.items():
+            fixture.execute(f"ALTER TABLE {table} ENABLE ALWAYS TRIGGER track_{target}")
+            for event in ("insert", "update", "delete"):
+                fixture.execute(f"ALTER TABLE {table} ENABLE ALWAYS TRIGGER {event}_{target}")
+        profile(f"{size}-history", 0)
 
-    # 4,000 padded rows per relation exercise the same physical guard cheaply
-    # in CI. The optional scale run uses ordinary rows and checks both sizes.
-    scale = os.environ.get("INTEGRATION_QUEUE_SCALE") == "1"
-    for size in ((300_000, 1_000_000) if scale else (4_000,)):
-        stage = f"oversized-active-{size}"
-        add_due_rows(fixture, size)
-        if not scale:
-            for table, column, key, value in (
-                ("apub_deliveries", "payload", "id", "repeat(md5(id),40)"),
-                ("apub_media_blurhash_queue", "image_retry_counts", "post_id", "to_jsonb(repeat(md5(post_id),40))"),
-                ("slack_import_jobs", "analysis", "id", "repeat(md5(id),40)"),
-                ("slack_channel_syncs", "last_error", "slack_channel_id", "repeat(md5(slack_channel_id),40)"),
-            ):
-                fixture.execute(f"UPDATE {table} SET {column}={value} WHERE {key} LIKE 'due-%'")
-        verify_both(None)
-        stage = f"oversized-completed-{size}"
+        for statement in add_due:
+            # Preserve the exact cutoff: first schedule in the future, then
+            # move the same rows to the past through regular updates.
+            fixture.execute(statement.replace("now() - interval '1 day'", "now() + interval '1 year'"), 50)
+        profile(f"{size}-future", 0)
+        for statement in moves_to_due:
+            fixture.execute(statement)
+        profile(f"{size}-100", 100)
+        for statement in add_due:
+            first = statement.replace("generate_series(1,%s)", "generate_series(51,%s)")
+            fixture.execute(first, 150)
+        profile(f"{size}-capped", 101)
         complete_due(fixture)
-        verify_both(None)
+        profile(f"{size}-completed-before-vacuum", 0)
         clear_due_rows(fixture)
+        if len(sizes) > 1:
+            for statement in add_due:
+                fixture.execute(statement, size)
+            profile(f"{size}-bulk-active", 101)
+            complete_due(fixture)
+            profile(f"{size}-bulk-completion-before-vacuum", 0)
+            clear_due_rows(fixture)
+        previous = size
+
+    def write_job(n, finishing=False, rollback=False):
+        with Session() as connection:
+            connection.execute("SET session_replication_role=replica")
+            connection.execute("BEGIN")
+            if finishing:
+                for statement in (
+                    "UPDATE apub_deliveries SET delivered_at=now() WHERE id='due-{n}'",
+                    "DELETE FROM apub_media_blurhash_queue WHERE post_id='due-{n}'",
+                    "UPDATE slack_import_jobs SET status='completed' WHERE id='due-{n}'",
+                    "UPDATE slack_channel_syncs SET available_at=now()+interval '1 year' WHERE slack_channel_id='due-{n}'",
+                ):
+                    connection.execute(statement.format(n=n))
+            else:
+                for statement in add_due:
+                    connection.execute(statement.replace("generate_series(1,%s)", f"generate_series({n},{n})"))
+            connection.execute("ROLLBACK" if rollback else "COMMIT")
+
+    write_job(1000, rollback=True)
+    profile("rolled-back-write", 0)
+    with concurrent.futures.ThreadPoolExecutor(8) as workers:
+        list(workers.map(write_job, range(1001, 1009)))
+        profile("concurrent-enqueue", 16)
+        list(workers.map(lambda n: write_job(n, finishing=True), range(1001, 1009)))
+    profile("concurrent-completion", 0)
+
+    # Check inclusion at exactly the stored microsecond. UPSERT must replace
+    # the old deadline, and DO NOTHING must not count a conflicting insert.
+    fixture.execute("""
+        INSERT INTO apub_media_blurhash_queue(post_id,available_at)
+        VALUES ('boundary','2000-01-01 00:00:00.000001+00')
+        ON CONFLICT DO NOTHING
+    """)
+    fixture.execute("""
+        INSERT INTO apub_media_blurhash_queue(post_id,available_at)
+        VALUES ('boundary','1999-12-31 23:59:59.999999+00')
+        ON CONFLICT DO NOTHING
+    """)
+    assert fixture.execute("""
+        SELECT public.integration_queue_due('public.apub_media_due_counts','2000-01-01 00:00:00+00')
+    """) == "0"
+    assert fixture.execute("""
+        SELECT public.integration_queue_due('public.apub_media_due_counts','2000-01-01 00:00:00.000001+00')
+    """) == "1"
+    fixture.execute("""
+        INSERT INTO apub_media_blurhash_queue(post_id,available_at)
+        VALUES ('boundary','1999-12-31 23:59:59.999999+00')
+        ON CONFLICT (post_id) DO UPDATE SET available_at=excluded.available_at
+    """)
+    assert fixture.execute("""
+        SELECT public.integration_queue_due('public.apub_media_due_counts','2000-01-01 00:00:00+00')
+    """) == "1"
+    fixture.execute("DELETE FROM apub_media_blurhash_queue WHERE post_id='boundary'")
