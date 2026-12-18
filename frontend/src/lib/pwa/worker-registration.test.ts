@@ -21,17 +21,30 @@ afterEach(() => {
 });
 
 function setup(controlled: boolean, updating: boolean) {
-  const active = Object.assign(new EventTarget(), { state: "activated", scriptURL });
+  const active = Object.assign(new EventTarget(), {
+    state: "activated",
+    scriptURL,
+    postMessage: vi.fn(),
+  });
   const installing = updating
-    ? Object.assign(new EventTarget(), { state: "installing", scriptURL })
+    ? Object.assign(new EventTarget(), {
+        state: "installing",
+        scriptURL,
+        postMessage: vi.fn(),
+      })
     : null;
-  const registration = { active, installing, waiting: null, update: vi.fn(async () => {}) };
+  const registration = {
+    active: active as EventTarget & { state: string; scriptURL: string; postMessage: () => void },
+    installing,
+    waiting: null,
+    update: vi.fn(async () => {}),
+  };
   const container = Object.assign(new EventTarget(), {
     controller: controlled ? active : null,
     getRegistration: vi.fn(async () => registration),
   });
   vi.stubGlobal("navigator", { serviceWorker: container });
-  return { container, installing, registration };
+  return { container, active, installing, registration };
 }
 
 it.each([false, true])(
@@ -52,7 +65,7 @@ it.each([false, true])(
 it.each([false, true])(
   "waits for an updating SW to take control (controlled=%s)",
   async (controlled) => {
-    const { container, installing } = setup(controlled, true);
+    const { container, installing, registration } = setup(controlled, true);
     const { prepareOfflineWorker } = await import("./worker-registration");
     let settled = false;
     const preparing = prepareOfflineWorker().then(() => {
@@ -61,10 +74,13 @@ it.each([false, true])(
     await vi.advanceTimersByTimeAsync(0);
     expect(settled).toBe(false);
     installing!.state = "activated";
+    registration.active = installing;
     container.controller = installing;
     container.dispatchEvent(new Event("controllerchange"));
     await preparing;
     expect(settled).toBe(true);
+    // 引き継いだ新しい SW にだけ、残りの precache を依頼する。
+    expect(installing!.postMessage).toHaveBeenCalledWith({ type: "FINISH_PRECACHE" });
   },
 );
 
