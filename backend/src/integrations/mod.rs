@@ -32,6 +32,15 @@ fn parse_mode(name: &str, value: &str) -> anyhow::Result<Mode> {
     }
 }
 
+fn configured_mode(name: &str) -> anyhow::Result<Option<Mode>> {
+    match std::env::var(name) {
+        Ok(value) if value.is_empty() => Ok(None),
+        Ok(value) => parse_mode(name, &value).map(Some),
+        Err(std::env::VarError::NotPresent) => Ok(None),
+        Err(std::env::VarError::NotUnicode(_)) => anyhow::bail!("{name} must be valid Unicode"),
+    }
+}
+
 struct Descriptor {
     id: &'static str,
     name: &'static str,
@@ -61,13 +70,8 @@ impl Modes {
     pub fn from_env(dedicated_delivery: bool) -> anyhow::Result<Self> {
         let mut modes = Self::default();
         for (entry, mode) in REGISTRY.iter().zip(&mut modes.0) {
-            *mode = match std::env::var(entry.mode_env) {
-                Ok(value) => parse_mode(entry.mode_env, &value)?,
-                Err(std::env::VarError::NotPresent) => (entry.legacy_mode)(dedicated_delivery),
-                Err(std::env::VarError::NotUnicode(_)) => {
-                    return Err(anyhow::anyhow!("{} must be valid Unicode", entry.mode_env));
-                }
-            };
+            *mode = configured_mode(entry.mode_env)?
+                .unwrap_or_else(|| (entry.legacy_mode)(dedicated_delivery));
         }
         Ok(modes)
     }

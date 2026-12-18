@@ -15,7 +15,7 @@ ActivityPub と Slack はバックエンドに組み込む first-party 統合で
 | ActivityPub | `ZOO_INTEGRATION_ACTIVITYPUB_MODE` | `ZOO_DELIVERY_MODE=dedicated` の場合は専用、その他は組み込み | `ACTIVITYPUB_BASE_URL` は公開オリジン。設定する場合は起動時に検証。API からの委譲には `FEDERATION_WORKER_SOCKET` を使う。 |
 | Slack | `ZOO_INTEGRATION_SLACK_MODE` | `ZOO_DELIVERY_MODE=dedicated` または従来の `SLACK_IMPORT_WORKER` の無効値で専用、その他は組み込み | OAuth の `SLACK_CLIENT_ID`、`SLACK_OAUTH_REDIRECT_URL` と、Secret の `SLACK_CLIENT_SECRET`、`SLACK_TOKEN_ENCRYPTION_KEY` は一式で設定。Events には追加で Secret の `SLACK_SIGNING_SECRET` が必要。 |
 
-いずれも `embedded`、`dedicated`、`off` のいずれかを明示できます。指定した場合は表の従来設定より優先されます。誤記は起動エラーになります。専用の実行ファイルはモード変数が未設定でも従来どおり起動し、指定する場合は `dedicated` が必要です。`ZOO_NOTIFY_MODE` と `APP_HTTP_DELIVERY_WORKER` はそれぞれ Push と App の配送に引き続き適用されます。
+いずれも `embedded`、`dedicated`、`off` のいずれかを明示できます。空文字は未設定と同じ扱いです。空でない指定は表の従来設定より優先され、値が不正なら起動エラーになります。API と専用ワーカーは、プロセス環境、作業ディレクトリの .env、親ディレクトリの .env の順に値を優先します。専用の実行ファイルはモード変数が未設定でも従来どおり起動し、指定する場合は `dedicated` が必要です。`ZOO_NOTIFY_MODE` と `APP_HTTP_DELIVERY_WORKER` はそれぞれ Push と App の配送に引き続き適用されます。
 
 `off` は対象ワーカーを止めます。公開ルートと既存の投入処理は動作するので、配送・取り込みの待機が増える可能性があります。停止中は専用ワーカーのソケットを API に設定できません。連合の利用条件や Slack OAuth の有効化は、モードとは別に表の設定で決まります。
 

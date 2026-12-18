@@ -7,7 +7,7 @@ use tokio::{
     task::{AbortHandle, JoinHandle},
 };
 
-use super::{Descriptor, Mode, parse_mode};
+use super::{Descriptor, Mode, configured_mode};
 use crate::telemetry;
 
 struct Task {
@@ -114,17 +114,13 @@ where
     let result = async {
         // The dedicated executable is itself the legacy opt-in. An explicit
         // mode must agree before the listener or DB is opened.
-        dotenvy::dotenv().ok();
-        match std::env::var(entry.mode_env) {
-            Ok(value) => anyhow::ensure!(
-                parse_mode(entry.mode_env, &value)? == Mode::Dedicated,
+        crate::config::load_dotenv();
+        if let Some(mode) = configured_mode(entry.mode_env)? {
+            anyhow::ensure!(
+                mode == Mode::Dedicated,
                 "{} must be dedicated to start {service}",
                 entry.mode_env
-            ),
-            Err(std::env::VarError::NotPresent) => {}
-            Err(std::env::VarError::NotUnicode(_)) => {
-                anyhow::bail!("{} must be valid Unicode", entry.mode_env)
-            }
+            );
         }
         let (listener, workers, bridge) = initialize.await?;
         let app = probes(
