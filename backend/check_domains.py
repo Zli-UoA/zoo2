@@ -96,6 +96,21 @@ def check_dependencies(domain, dependencies):
             sys.exit(f"{domain}: domain crates must be independent leaves (found {name})")
 
 
+def checked_tables(schema, *, build):
+    # Only the deploy image omits the schema. Cargo tracks the opt-in in build.rs.
+    if build and os.environ.get("ZOO_DEPLOY_WITHOUT_SCHEMA") == "1":
+        return None
+    if build:
+        print(f"cargo::rerun-if-changed={schema}")
+    if not schema.is_file():
+        sys.exit(f"missing database schema: {schema}")
+    tables = schema_tables(schema.read_text())
+    for view, target in WRITE_THROUGH_VIEWS.items():
+        if view in tables or target not in tables:
+            sys.exit(f"invalid compatibility view mapping: {view} -> {target}")
+    return tables
+
+
 def check(*, build=False):
     metadata = json.loads(subprocess.check_output(
         [os.environ.get("CARGO", "cargo"), "metadata", "--locked", "--no-deps", "--format-version=1"]
@@ -103,17 +118,7 @@ def check(*, build=False):
     packages = {p["name"]: p for p in metadata["packages"]}
     if set(packages) != {"backend"} | {"citadel-" + d for d in DOMAINS}:
         sys.exit(f"unexpected workspace packages: {sorted(packages)}")
-    # The deploy build context contains only application sources. In that
-    # context reserve optional tables too, without requiring the schema.
-    schema = Path("../infra/db/schema.sql")
-    tables = None
-    if not build or schema.parent.exists():
-        if build:
-            print(f"cargo::rerun-if-changed={schema}")
-        tables = schema_tables(schema.read_text())
-        for view, target in WRITE_THROUGH_VIEWS.items():
-            if view in tables or target not in tables:
-                sys.exit(f"invalid compatibility view mapping: {view} -> {target}")
+    tables = checked_tables(Path("../infra/db/schema.sql"), build=build)
     owners = {}
     for domain in sorted(DOMAINS):
         package = packages["citadel-" + domain]

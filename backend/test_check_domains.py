@@ -4,6 +4,7 @@ from pathlib import Path, PurePosixPath, PureWindowsPath
 import os
 import tempfile
 import unittest
+from unittest.mock import patch
 
 import check_domains
 
@@ -53,6 +54,17 @@ class OwnershipTests(unittest.TestCase):
             with self.subTest(dep=dep), self.assertRaisesRegex(SystemExit, "independent leaves"):
                 check_domains.check_dependencies("apps", [dep])
         check_domains.check_dependencies("apps", [{"name": "serde", "rename": "backend"}])
+
+    def test_missing_schema_requires_explicit_deploy_build(self):
+        with tempfile.TemporaryDirectory() as root, patch.dict(os.environ):
+            schema = Path(root, "db", "schema.sql")
+            os.environ.pop("ZOO_DEPLOY_WITHOUT_SCHEMA", None)
+            with self.assertRaisesRegex(SystemExit, "missing database schema"):
+                check_domains.checked_tables(schema, build=True)
+            os.environ["ZOO_DEPLOY_WITHOUT_SCHEMA"] = "1"
+            self.assertIsNone(check_domains.checked_tables(schema, build=True))
+            with self.assertRaisesRegex(SystemExit, "missing database schema"):
+                check_domains.checked_tables(schema, build=False)
 
     def test_legacy_counts_must_match_in_both_directions(self):
         key = "src/slack/reformat.rs update messages"

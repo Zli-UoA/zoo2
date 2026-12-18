@@ -394,8 +394,11 @@ backend パッケージを含む `cargo check`・`cargo build`・`cargo test` �
 Cargo はマニフェスト・ロックファイル、検査スクリプト・例外一覧、`src/`・`domains/`、
 そこから参照する外部 SQL、スキーマの更新を追跡する。変更がなければ再実行しない。
 ドメイン単体のビルドでは全体検査は走らない。手動実行は backend で `python3 check_domains.py`。
-配布用のように `infra/db/` を含まないビルドではマニフェストの予約表も所有表に含め、
-実スキーマとの照合はリポジトリでのビルドと手動検査で行う。
+通常ビルドと手動検査では `infra/db/schema.sql` がなければ失敗する。
+スキーマをコピーしない配布用 Dockerfile の cargo build に限り、
+`ZOO_DEPLOY_WITHOUT_SCHEMA=1` を指定して実表との照合を省略する。
+その場合も予約表を含むマニフェストの所有表で依存と書き込みを検査する。
+Cargo はこのビルド用環境変数の変更も追跡し、通常ビルドに戻ると再検査する。
 
 Rust の可視性は SQL 文字列の内容を制限しない。検査は Rust ソースとリテラルの
 `include_str!` で読み込む SQL のパターン照合で、動的 SQL、ORM、トリガー、

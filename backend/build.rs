@@ -12,6 +12,7 @@ fn main() {
     ] {
         println!("cargo::rerun-if-changed={input}");
     }
+    println!("cargo::rerun-if-env-changed=ZOO_DEPLOY_WITHOUT_SCHEMA");
     let status = Command::new("python3")
         .args(["-B", "check_domains.py", "--build"])
         .status()
