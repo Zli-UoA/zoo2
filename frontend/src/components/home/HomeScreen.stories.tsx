@@ -1696,6 +1696,7 @@ export const MfmUserProfile: Story = {
       ],
     },
   },
+  play: playForImplementation(async ({ canvasElement }) => checkMfmPost(canvasElement)),
 };
 
 export const TimelineReply: Story = {

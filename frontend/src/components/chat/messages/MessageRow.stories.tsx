@@ -1289,6 +1289,11 @@ export const TranslationSuggestedMobile: Story = {
   parameters: { a11y: { test: "error" }, msw: { handlers: suggestedHandlers } },
   beforeEach: enableTranslationLab,
   args: { item: foreignItem, canReact: false },
+  play: playForImplementation(async ({ canvasElement }) => {
+    await expect(
+      await within(canvasElement).findByRole("button", { name: "翻訳する" }),
+    ).toBeVisible();
+  }),
 };
 
 /** 訳文は本文の下に MFM で出し、出典と「原文を表示」を付ける。原文はそのまま残す。 */

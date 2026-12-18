@@ -699,4 +699,11 @@ export const LongJapanese: Story = {
 
 export const Mobile: Story = {
   globals: { viewport: { value: "mobile" } },
+  play: playForImplementation(async () => {
+    const region = await results();
+    const list = region.getByRole("list", { name: "すべて" });
+    await expect(within(list).getByText(fullText("会議資料_2026年11月.pdf"))).toBeVisible();
+    await expect(within(list).getByText("スレッドの返信")).toBeVisible();
+    await expect(list.scrollWidth).toBeLessThanOrEqual(list.clientWidth + 1);
+  }),
 };

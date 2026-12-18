@@ -714,8 +714,11 @@ describe("通話の画面", () => {
       mockCallState = { ...mockCallState, ...next };
       await act(async () => rerender(ui()));
     };
+    const bar = screen.getByRole("complementary", { name: "通話中" });
+    expect(within(bar).getByText("接続中…")).toBeVisible();
     await update({ participants: [self, { ...bob, is_screen_sharing: true }] });
     await update({ connectionState: "connected" });
+    expect(screen.queryByText("接続中…")).toBeNull();
     expect(screen.queryByText("Bobさんが画面共有を始めました")).toBeNull();
     await update({ participants: [self, bob] });
     await update({ participants: [self, { ...bob, is_screen_sharing: true }] });
