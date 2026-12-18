@@ -147,6 +147,12 @@ pub async fn worker_until(s: WorkerState, mut stop: Stop) {
             tracing::error!("The Slack file worker stopped unexpectedly");
             return;
         }
+        // 起動直後と通常は約 30 秒ごと。障害が続く場合も一度に扱う件数を制限する。
+        if passes.is_multiple_of(15)
+            && let Err(e) = retry_cleanup(&s).await
+        {
+            tracing::warn!(error = %e, "Slack cleanup retry failed");
+        }
         passes = passes.wrapping_add(1);
         match run_once_until(&s, &mut stop).await {
             Ok(Step::Stopped) => return finish(files.take()).await,
@@ -495,9 +501,70 @@ pub async fn retire_superseded(s: &impl super::WorkerSource) -> Result<(), AppEr
     Ok(())
 }
 
+// ソケットの停止中に取り消した ZIP を先に消す。遅着 PUT 用の storage_key と updated_at は残す。
+async fn retry_cleanup(s: &WorkerState) -> Result<(), AppError> {
+    let mut db = s.db.clone();
+    let mut tx = db.transaction().await?;
+    let exports = query(&mut tx, include_str!("retry_zip.sql"), &[]).await?;
+    tx.commit().await?;
+    for row in exports {
+        if discard_zip(s, &row).await {
+            let mut tx = db.transaction().await?;
+            exec(
+                &mut tx,
+                "UPDATE slack_import_jobs SET error=NULL WHERE id=$1 AND status='cancelled'
+                AND source_id IS NULL AND error='ZIP deletion pending'",
+                &[row["id"].as_str().unwrap()],
+            )
+            .await?;
+            tx.commit().await?;
+        }
+    }
+
+    // DELETE 確定後の PUT は、完了時の DB 障害やプロセス終了で通知が失われる。
+    // 退役済みキーを少数ずつ再確認し、実体があれば通常のリース・参照照合に戻す。
+    let mut tx = db.transaction().await?;
+    let retired = query(&mut tx, include_str!("retired_uploads.sql"), &[]).await?;
+    tx.commit().await?;
+    for row in retired {
+        let field = |k: &str| row[k].as_str().unwrap();
+        let team = field("team");
+        let file = field("file");
+        let message = field("message");
+        let key = field("key");
+        let id = super::attachment_id(team, &format!("{file}:{message}"));
+        if key != format!("attachments/{}/{id}", field("channel")) {
+            continue;
+        }
+        match s
+            .s3_client
+            .head_object()
+            .bucket(&s.config.s3.bucket)
+            .key(key)
+            .send()
+            .await
+        {
+            Ok(_) => {
+                let mut tx = db.transaction().await?;
+                exec(
+                    &mut tx,
+                    include_str!("recover_upload.sql"),
+                    &[team, file, message, key],
+                )
+                .await?;
+                tx.commit().await?;
+            }
+            Err(e) if e.as_service_error().is_some_and(|err| err.is_not_found()) => {}
+            Err(e) => tracing::warn!(error=%e,"Failed to check retired Slack upload"),
+        }
+    }
+    Ok(())
+}
+
 /// アップロードされないまま残ったジョブを取り消し、置きかけの ZIP を消す
 pub async fn cleanup(s: &impl super::WorkerSource) -> Result<(), AppError> {
     let s = &*s.worker_state();
+    retry_cleanup(s).await?;
     retire_superseded(s).await?;
     let mut db = s.db.clone();
     let mut tx = db.transaction().await?;
@@ -3137,8 +3204,7 @@ pub(super) async fn insert_message(
     // 同版の再送で取得先を補う際は、この記録だけを信用する。
     for file in message.files.iter().filter(|f| {
         f.is_importable()
-            || (!job_id.is_empty()
-                && !updated.is_empty()
+            || (!updated.is_empty()
                 && filled.contains_key(&f.id)
                 && !queued.contains_key(&f.id)
                 && f.url_private_download
@@ -3584,7 +3650,7 @@ pub async fn orphan_files_worker(s: WorkerState, mut stop: Stop) {
     loop {
         let wait = match orphan_files_step(&s, &client, &mut stop, "").await {
             // 次の行をすぐ取る。Slack に続けて要求しすぎないよう、少しだけ間を置く
-            Ok(FileStep::Done) => Duration::from_millis(200),
+            Ok(FileStep::Done | FileStep::LeaseLost) => Duration::from_millis(200),
             Ok(FileStep::Idle) => FILE_IDLE,
             Ok(FileStep::Wait(secs)) => Duration::from_secs(secs),
             Ok(FileStep::Stopped) => return,
@@ -3617,6 +3683,8 @@ pub async fn orphan_files_once(s: &impl super::WorkerSource, team: &str) -> Resu
 }
 
 pub enum FileStep {
+    /// 結果を書けるリースが既に別の試行に移った。
+    LeaseLost,
     /// 1 件を処理した
     Done,
     /// 取る行がなかった
@@ -3832,7 +3900,8 @@ async fn orphan_files_step(
     };
     // 結果の書き込みで失敗しても、試行に数えず、行を手放して取り直す
     match write_file_result(s, &file, status, &attachment, &error, stored_size).await {
-        Ok(()) => {
+        Ok(false) => Ok(FileStep::LeaseLost),
+        Ok(true) => {
             if status == "failed" {
                 tracing::warn!(
                     slack_file_id = %file.slack_file_id,
@@ -3859,7 +3928,7 @@ async fn write_file_result(
     attachment: &str,
     error: &str,
     stored_size: Option<usize>,
-) -> Result<(), AppError> {
+) -> Result<bool, AppError> {
     let mut db = s.db.clone();
     let mut tx = db.transaction().await?;
     lock_file_result(&mut tx, file).await?;
@@ -3901,24 +3970,22 @@ async fn write_file_result(
         ],
     )
     .await?;
-    if !updated.is_empty() {
-        record_file_result(&mut tx, file, status, error).await?;
-        if let Some(job_id) = file.job_id.as_deref() {
-            exec(
+    if updated.is_empty() {
+        tx.rollback().await?;
+        return Ok(false);
+    }
+    record_file_result(&mut tx, file, status, error).await?;
+    if let Some(job_id) = file.job_id.as_deref() {
+        exec(
                 &mut tx,
                 "UPDATE slack_import_jobs SET processed_files=(SELECT count(*) FROM slack_files WHERE job_id=$1 AND status<>'pending') \
                  WHERE id=$1",
                 &[job_id],
             )
             .await?;
-        }
-    }
-    if updated.is_empty() {
-        tx.rollback().await?;
-        return Ok(());
     }
     tx.commit().await?;
-    Ok(())
+    Ok(true)
 }
 
 /// 取得を許可した URL (`SLACK_FILES_BASE_URL` の下) へのリダイレクトだけを、最大 3 回まで追従して取得する。

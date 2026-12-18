@@ -2096,6 +2096,8 @@ CREATE TABLE slack_import_jobs (
 
 CREATE INDEX idx_slack_import_jobs_runnable ON slack_import_jobs (available_at)
   WHERE status IN ('analyzing', 'importing', 'fetching_files');
+CREATE INDEX idx_slack_zip_retry ON slack_import_jobs (available_at,id)
+  WHERE source_id IS NULL AND status='cancelled' AND error='ZIP deletion pending' AND storage_key='slack-imports/'||id||'/export.zip';
 CREATE INDEX idx_slack_import_jobs_zip_cleanup ON slack_import_jobs (updated_at,id)
   WHERE source_id IS NULL AND status IN ('cancelled','failed') AND storage_key='slack-imports/'||id||'/export.zip';
 CREATE INDEX idx_slack_import_jobs_ready ON slack_import_jobs (team_id,created_at,id)
@@ -2313,6 +2315,8 @@ CREATE INDEX idx_slack_files_message ON slack_files (team_id, message_id);
 -- ジョブに紐づかない (または終わったジョブの) 添付を、順番に取得する行単位のループが引くためのインデックス
 CREATE INDEX idx_slack_files_recovery ON slack_files (created_at,slack_file_id,message_id)
   WHERE status='pending' OR (upload_key IS NOT NULL AND NOT cleanup_started AND status IN ('failed','skipped'));
+CREATE INDEX idx_slack_retired_uploads ON slack_files (updated_at,team_id,slack_file_id,message_id)
+  WHERE cleanup_started AND upload_key IS NOT NULL AND status='skipped' AND lease_token IS NULL;
 CREATE INDEX idx_slack_files_upload_key ON slack_files (upload_key) WHERE upload_key IS NOT NULL;
 -- 予約と競合した INSERT は予約側のコミットを待ち、削除中のキーを参照しない。
 CREATE FUNCTION guard_slack_upload_key() RETURNS trigger LANGUAGE plpgsql SECURITY DEFINER

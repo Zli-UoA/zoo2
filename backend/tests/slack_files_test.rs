@@ -244,6 +244,77 @@ async fn test_orphan_files_skip_oversized_files_and_keep_the_name() -> anyhow::R
     Ok(())
 }
 
+// 最終試行の HTTP エラーが返る直前にリースが切れたら、その試行では断念を確定しない。
+#[tokio::test]
+async fn expired_final_download_is_only_failed_by_the_reaper() -> anyhow::Result<()> {
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+    let _serial = SERIAL.lock().await;
+    let files = MockServer::start().await;
+    let server = tokio::net::TcpListener::bind("127.0.0.1:0").await?;
+    let url = format!("http://{}/files/", server.local_addr()?);
+    let f = fixture(&files, |c| c.slack.files_base_url = url.clone()).await?;
+    let message = f
+        .add(Row {
+            file: "F1",
+            job: "",
+            content: "",
+            in_content: false,
+            size: 1,
+        })
+        .await?;
+    sql(
+        &f.state,
+        "UPDATE messages SET import_version=1 WHERE id=$1 RETURNING '{}'::text",
+        &[&message],
+    )
+    .await?;
+    sql(
+        &f.state,
+        "UPDATE slack_files SET attempts=2 WHERE team_id=$1 RETURNING '{}'::text",
+        &[&f.team],
+    )
+    .await?;
+    let mut worker = f.state.clone();
+    if let Ok(url) = std::env::var("SLACK_WORKER_TEST_DATABASE_URL") {
+        worker.db = backend::db::init_db(&url).await?;
+        citadel_core::import::use_restricted_role();
+    }
+    let respond = async {
+        let (mut socket, _) = server.accept().await?;
+        let mut buf = [0; 1024];
+        assert!(socket.read(&mut buf).await? > 0);
+        assert_eq!(
+            sql(
+                &f.state,
+                "UPDATE slack_files SET lease_until=now()-interval '1 second'
+            WHERE team_id=$1 AND lease_token IS NOT NULL AND attempts=3 RETURNING '{}'::text",
+                &[&f.team]
+            )
+            .await?
+            .len(),
+            1
+        );
+        socket
+            .write_all(b"HTTP/1.1 500 Error\r\nContent-Length: 0\r\nConnection: close\r\n\r\n")
+            .await?;
+        Ok::<_, anyhow::Error>(())
+    };
+    tokio::time::timeout(std::time::Duration::from_secs(10), async {
+        tokio::try_join!(respond, async {
+            worker::orphan_files_once(&worker, &f.team).await?;
+            Ok(())
+        })
+    })
+    .await??;
+    let lost = f.file("F1").await;
+    assert_eq!(lost["status"], "pending");
+    assert!(lost["error"].is_null());
+    assert_eq!(lost["leased"], true);
+    assert!(!worker::orphan_files_once(&worker, &f.team).await?);
+    assert_eq!(f.file("F1").await["status"], "failed");
+    Ok(())
+}
+
 #[tokio::test]
 async fn test_orphan_files_give_up_rows_that_keep_stopping_the_worker() -> anyhow::Result<()> {
     let _serial = SERIAL.lock().await;

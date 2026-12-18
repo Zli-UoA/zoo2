@@ -768,6 +768,11 @@ async fn cancel(
     if export {
         if let Err(e) = call(&s, Command::Delete(id.clone())).await {
             tracing::warn!(error = %e, import_id = %id, "Failed to delete cancelled Slack export");
+            let mut tx = db.transaction().await?;
+            query(&mut tx, "UPDATE slack_import_jobs SET error='ZIP deletion pending',available_at=now()
+               WHERE id=$1 AND status='cancelled' AND source_id IS NULL AND storage_key='slack-imports/'||id||'/export.zip'
+               RETURNING '{}'::text", &[&id]).await?;
+            tx.commit().await?;
         }
     }
     Ok(Json(job))

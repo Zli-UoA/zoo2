@@ -6906,10 +6906,18 @@ async fn cleanup_retries_only_the_exports_own_zip() -> anyhow::Result<()> {
     Mock::given(method("DELETE"))
         .and(path(&object))
         .respond_with(ResponseTemplate::new(204))
-        .expect(1)
+        .expect(2)
         .mount(&storage)
         .await;
-    for expected in [&key, "", ""] {
+    // ソケット障害後はすぐに再試行する。初回の失敗は次回へ残し、成功後も遅着 PUT を回収する。
+    sql(&state,"UPDATE slack_import_jobs SET error='ZIP deletion pending',updated_at=now() WHERE id=$1 RETURNING '{}'::text",&[&export]).await?;
+    for pending in [true, false] {
+        backend::slack::worker::cleanup(&worker).await?;
+        let row=sql(&state,"UPDATE slack_import_jobs SET available_at=now() WHERE id=$1 RETURNING json_build_object('pending',error IS NOT NULL,'key',storage_key)::text",&[&export]).await?;
+        assert_eq!(row[0], json!({"pending":pending,"key":key}));
+    }
+    sql(&state,"UPDATE slack_import_jobs SET updated_at=now()-interval '30 days' WHERE id=$1 RETURNING '{}'::text",&[&export]).await?;
+    for expected in ["", ""] {
         backend::slack::worker::cleanup(&worker).await?;
         let rows = sql(
             &state,

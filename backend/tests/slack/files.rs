@@ -665,6 +665,7 @@ pub(super) async fn encryption_after_upload_retries_only_unreferenced_objects(
         (true, Delete),
         (false, RestoreMapping),
         (false, LatePut),
+        (false, MissedRegistration),
     ] {
         tokio::time::timeout(
             std::time::Duration::from_secs(45),
@@ -681,6 +682,7 @@ enum UploadChange {
     Delete,
     RestoreMapping,
     LatePut,
+    MissedRegistration,
 }
 
 // 本体の受信後に接続を切り、DELETE の応答だけを別接続の検査が終わるまで止める。
@@ -689,7 +691,8 @@ async fn lost_put_response(
     job: bool,
     change: UploadChange,
 ) -> anyhow::Result<()> {
-    let late = change == UploadChange::LatePut;
+    let missed = change == UploadChange::MissedRegistration;
+    let late = change == UploadChange::LatePut || missed;
     let restore = change == UploadChange::RestoreMapping;
     use tokio::io::{AsyncReadExt, AsyncWriteExt};
     use tokio::sync::mpsc;
@@ -849,8 +852,27 @@ async fn lost_put_response(
         // 別リースが先に未参照キーを削除し、確定した直後に PUT を完了させる。
         sql(&f.state,"UPDATE slack_files SET status='skipped',lease_token=NULL,lease_until=NULL,cleanup_started=true
             WHERE team_id=$1 AND upload_key=$2 RETURNING '{}'::text",&[&f.team,&key]).await?;
+        // 隔離 DB で再登録の UPDATE だけを失敗させる。
+        let (db, driver) = tokio_postgres::connect(database_url, tokio_postgres::NoTls).await?;
+        tokio::spawn(driver);
+        if missed {
+            let fixture = uuid::Uuid::parse_str(&message)?;
+            db.batch_execute(&format!("ALTER TABLE slack_files ADD CONSTRAINT simulate_registration_failure CHECK (message_id<>'{fixture}' OR NOT (cleanup_started AND status='pending')) NOT VALID")).await?;
+        }
         resume.send(()).await?;
-        task.await??;
+        let outcome = task.await;
+        if missed {
+            db.batch_execute(
+                "ALTER TABLE slack_files DROP CONSTRAINT simulate_registration_failure",
+            )
+            .await?;
+        }
+        outcome??;
+        if missed {
+            assert_eq!(f.file("F2").await["status"], "skipped");
+            sql(&f.state,"UPDATE slack_files SET updated_at=now()-interval '2 hours' WHERE team_id=$1 RETURNING '{}'::text",&[&f.team]).await?;
+            worker::cleanup(&worker).await?;
+        }
         assert_eq!(f.file("F2").await["status"], "pending");
         let cleanup = run();
         assert_eq!(events.recv().await, Some(("delete", path)));

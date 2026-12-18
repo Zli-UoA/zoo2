@@ -951,6 +951,17 @@ async fn test_slack_sync_files_are_fetched_later_by_the_file_worker() -> anyhow:
             "url_private_download": format!("{}/files/F1/a.txt", files.uri()),
         }]}),
     );
+    // 初回も同期で、空本文にファイル名だけ補った場合。次の同期で同じ版に URL が届く。
+    Mock::given(method("GET"))
+        .and(path("/conversations.history"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(json!({
+            "ok": true, "messages":[{"type":"message","ts":&ts,"user":"UA","text":"",
+                "files":[{"id":"F1","name":"a.txt"}]}],"has_more":false
+        })))
+        .up_to_n_times(1)
+        .expect(1)
+        .mount(&slack)
+        .await;
     Mock::given(method("GET"))
         .and(path("/conversations.history"))
         .respond_with(ResponseTemplate::new(200).set_body_json(json!({
@@ -978,6 +989,20 @@ async fn test_slack_sync_files_are_fetched_later_by_the_file_worker() -> anyhow:
     }
     drain(&worker).await;
 
+    let missing = sql(&state,"SELECT json_build_object('mark',in_content,'status',status,'error',error,'job',job_id)::text
+        FROM slack_files WHERE team_id=$1 AND slack_file_id='F1'",&[&team]).await?;
+    assert_eq!(
+        missing,
+        vec![json!({"mark":true,"status":"skipped","error":"Missing URL","job":null})]
+    );
+    sql(
+        &state,
+        "UPDATE slack_channels SET last_ts=$2 WHERE team_id=$1 RETURNING '{}'::text",
+        &[&team, &format!("{t0}.000000")],
+    )
+    .await?;
+    due_now(&state, &team).await;
+    drain(&worker).await;
     let message = backend::slack::message_id(&team, "C1", &ts);
     let content = |state: AppState, message: String| async move {
         sql(
