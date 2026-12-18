@@ -223,6 +223,16 @@ test("finds a digest and SHA on subsequent package API pages", async () => {
   assert.match(calls[1], /per_page=100&page=2$/);
 });
 
+test("a reused digest reports each release against its own main commit", async () => {
+  const next = "d".repeat(40);
+  const tags = [sha, "1.0.1", "1.0.2", `commit-1.0.2-${next}`];
+  const api = async () => [{ name: digest, metadata: { container: { tags } } }];
+  assert.equal(await resolveSha(api, digest, "1.0.1"), sha);
+  assert.equal(await resolveSha(api, digest, "1.0.2"), next);
+  tags.push(`commit-1.0.2-${sha}`);
+  await assert.rejects(resolveSha(api, digest, "1.0.2"), /Invalid commit/);
+});
+
 test("missing digest or SHA tag warns and skips without writing", async () => {
   for (const versions of [
     [],
