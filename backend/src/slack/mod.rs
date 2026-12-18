@@ -9,6 +9,7 @@ pub mod hints;
 pub mod import;
 pub mod legacy_card;
 pub mod link;
+pub mod local;
 pub mod migration_notice;
 pub mod owner;
 pub mod recheck;
@@ -208,4 +209,214 @@ impl WorkerSource for crate::state::AppState {
             },
         })
     }
+}
+
+pub(crate) async fn reserved(
+    tx: &mut toasty::Transaction<'_>,
+    id: &str,
+) -> Result<bool, crate::error::AppError> {
+    Ok(!crate::apps::query(tx,"SELECT json_build_object('ok', true)::text FROM slack_forward_targets WHERE message_id = $1",&[id]).await?.is_empty())
+}
+
+pub(crate) async fn retain_file_names(
+    tx: &mut toasty::Transaction<'_>,
+    id: &str,
+) -> Result<(), crate::error::AppError> {
+    worker::exec(
+        tx,
+        "UPDATE slack_files SET in_content = false WHERE message_id = $1 AND in_content",
+        &[id],
+    )
+    .await
+}
+
+/// 転送元メッセージの一括解決 SQL（スケール検証テストと共有）。
+///
+/// `$1` = 重複排除済みの UUID 配列 JSON（最大 100 件）、`$2` = 閲覧者 `users.id`。
+/// 入力 ID 集合から主キー・索引で `messages`・`channels`・`users`・`channel_user`・`slack_forward_targets`・`slack_channels` を参照し、
+/// 総履歴 N に依存せず O(K log N) で解決する。
+pub const RESOLVE_FORWARDS_SQL: &str = "\
+SELECT json_build_object(
+  'id', m.id,
+  'status', CASE WHEN m.deleted_at IS NOT NULL THEN 'deleted' ELSE 'ok' END,
+  'channel_id', CASE WHEN m.deleted_at IS NULL THEN c.id ELSE NULL END,
+  'channel_name', CASE WHEN m.deleted_at IS NULL THEN c.channel_name ELSE NULL END,
+  'is_private', CASE WHEN m.deleted_at IS NULL THEN c.is_private ELSE NULL END,
+  'is_dm', CASE WHEN m.deleted_at IS NULL THEN c.is_dm ELSE NULL END,
+  'dm_participants', CASE WHEN m.deleted_at IS NULL AND c.is_dm THEN COALESCE((
+    SELECT jsonb_agg(
+      jsonb_build_object('id', pu.id, 'user_name', pu.user_name, 'display_name', pu.display_name)
+      ORDER BY pu.id
+    )
+    FROM (
+      SELECT cu2.user_id
+      FROM channel_user cu2
+      WHERE cu2.channel_id = c.id
+      ORDER BY cu2.user_id
+      LIMIT 10
+    ) p
+    JOIN users pu ON pu.id = p.user_id
+  ), '[]'::jsonb) ELSE NULL END,
+  'parent_id', CASE WHEN m.deleted_at IS NULL THEN m.parent_id ELSE NULL END,
+  'user_id', CASE WHEN m.deleted_at IS NULL THEN m.user_id ELSE NULL END,
+  'created_at', CASE WHEN m.deleted_at IS NULL THEN m.created_at::text ELSE NULL END,
+  'updated_at', CASE WHEN m.deleted_at IS NULL AND m.updated_at IS NOT NULL THEN m.updated_at::text ELSE NULL END,
+  'content', CASE WHEN m.deleted_at IS NULL THEN m.content ELSE NULL END,
+  'card', CASE WHEN m.deleted_at IS NULL THEN m.card ELSE NULL END,
+  'components', CASE WHEN m.deleted_at IS NULL THEN m.components ELSE NULL END,
+  'message_kind', CASE WHEN m.deleted_at IS NULL THEN m.message_kind ELSE NULL END,
+  'author', CASE WHEN m.deleted_at IS NULL THEN COALESCE(
+    NULLIF(m.display_data->'author', 'null'::jsonb),
+    (SELECT jsonb_build_object(
+      'id', au.id,
+      'user_name', au.user_name,
+      'display_name', au.display_name,
+      'avatar_url', au.avatar_url,
+      'is_bot', au.is_bot,
+      'app_id', au.app_id
+    ) FROM users au WHERE au.id = m.user_id)
+  ) ELSE NULL END,
+  'emojis', CASE WHEN m.deleted_at IS NULL THEN COALESCE(m.display_data->'emojis', '{}'::jsonb) ELSE NULL END,
+  'attachments', CASE WHEN m.deleted_at IS NULL THEN COALESCE(
+    NULLIF(m.display_data->'attachments', 'null'::jsonb),
+    (SELECT COALESCE(jsonb_agg(to_jsonb(a) ORDER BY a.created_at, a.id), '[]'::jsonb)
+     FROM attachments a WHERE a.message_id = m.id)
+  ) ELSE NULL END,
+  'has_forwards', CASE WHEN m.deleted_at IS NULL THEN (
+    m.forwarded_message_ids IS NOT NULL
+    AND jsonb_typeof(m.forwarded_message_ids) = 'array'
+    AND jsonb_array_length(m.forwarded_message_ids) > 0
+  ) ELSE NULL END
+)::text
+FROM jsonb_array_elements_text($1::jsonb) AS req(id)
+JOIN users viewer ON viewer.id = $2
+JOIN messages m ON m.id = req.id
+JOIN channels c ON c.id = m.channel_id
+LEFT JOIN channel_user cu ON cu.user_id = $2 AND cu.channel_id = c.id
+LEFT JOIN slack_forward_targets sft ON sft.message_id = m.id
+LEFT JOIN slack_channels sft_sc
+  ON sft.message_id IS NOT NULL
+  AND sft_sc.team_id = sft.team_id
+  AND sft_sc.slack_channel_id = sft.slack_channel_id
+WHERE NOT viewer.is_deactivated
+  AND c.deleted_at IS NULL
+  AND NOT c.encrypted
+  AND (
+    (NOT c.is_private AND NOT c.is_dm AND NOT viewer.is_guest AND NOT viewer.is_bot)
+    OR cu.user_id IS NOT NULL
+  )
+  AND (
+    CASE
+      WHEN sft.message_id IS NOT NULL THEN
+        m.created_at = (to_timestamp(sft.ts::numeric) AT TIME ZONE 'UTC')::timestamp(3)
+        AND (sft_sc.channel_id IS NULL OR m.channel_id = sft_sc.channel_id)
+      ELSE true
+    END
+  )";
+
+// Zoo が作った対応は専用ロールから追加・削除できない。
+fn writable_map() -> &'static str {
+    if crate::core_import::restricted() {
+        "slack_private.import_map"
+    } else {
+        "slack_message_map"
+    }
+}
+
+/// 専用ワーカーと同じ権限で動かす保守コマンドも、Slack 通信前に接続先の権限を確認する。
+pub async fn worker_database(database_url: &str) -> anyhow::Result<toasty::Db> {
+    match std::env::var("SLACK_CORE_MODE").as_deref() {
+        Ok("restricted") => citadel_core::import::use_restricted_role(),
+        Err(std::env::VarError::NotPresent) | Ok("embedded") => (),
+        _ => anyhow::bail!("SLACK_CORE_MODE must be embedded or restricted"),
+    }
+    let mut db = crate::db::init_db(database_url).await?;
+    if citadel_core::import::restricted() {
+        let mut tx = db.transaction().await?;
+        let row=crate::apps::one(
+            &mut tx,
+            "SELECT json_build_object('ready',current_user='zoo_slack_worker'
+               AND NOT has_any_column_privilege('messages','UPDATE,INSERT')
+               AND NOT has_column_privilege('messages','forwarded_message_ids','SELECT')
+               AND COALESCE(has_function_privilege(to_regprocedure('slack_private.fill_forwards(text,text,text,text,text)'),'EXECUTE'),false)
+               AND NOT has_any_column_privilege('slack_import_approvals','UPDATE,INSERT')
+               AND NOT has_table_privilege('slack_import_approvals','DELETE,TRUNCATE')
+               AND NOT has_column_privilege('slack_link_moves','cursors','UPDATE')
+               AND NOT has_column_privilege('slack_link_moves','linked_at','UPDATE')
+               AND to_regprocedure('slack_private.join_member(text,text)') IS NULL
+               AND COALESCE(has_function_privilege(to_regprocedure('slack_private.join_member(text,text,text,text)'),'EXECUTE'),false)
+               AND NOT has_column_privilege('slack_import_jobs','storage_key','UPDATE')
+               AND COALESCE(has_function_privilege(to_regprocedure('slack_private.forwards(text,text,text,text,text,text,text)'),'EXECUTE'),false)
+               AND to_regprocedure('public.guard_slack_upload_key()') IS NOT NULL
+               AND has_schema_privilege('slack_private','USAGE')
+               AND COALESCE(has_function_privilege(to_regprocedure('slack_private.create_channel(text,text,text,text,text,text,text,text,text,text)'),'EXECUTE'),false)
+               AND COALESCE(has_function_privilege(to_regprocedure('slack_private.queued_files(text,text,text)'),'EXECUTE'),false)
+               AND COALESCE(has_function_privilege(to_regprocedure('slack_private.pin_upload(text,text,text,text,text,text)'),'EXECUTE'),false)
+               AND NOT has_column_privilege('slack_import_jobs','total_messages','UPDATE')
+               AND to_regprocedure('slack_private.finish_zip(text)') IS NULL
+               AND COALESCE(has_function_privilege(to_regprocedure('slack_private.finish_zip(text,text,text,text,text)'),'EXECUTE'),false)
+               AND NOT has_column_privilege('slack_import_jobs','status','UPDATE')
+               AND NOT has_column_privilege('slack_import_jobs','lease_token','UPDATE')
+               AND NOT has_column_privilege('slack_import_jobs','lease_until','UPDATE')
+               AND NOT has_column_privilege('slack_private.exports','status','UPDATE')
+               AND NOT has_any_column_privilege('slack_files','INSERT')
+               AND NOT has_column_privilege('slack_files','slack_channel_id','UPDATE')
+               AND NOT has_column_privilege('slack_files','uploader_id','UPDATE')
+               AND COALESCE(has_function_privilege(to_regprocedure('slack_private.refresh_names(text,text,text)'),'EXECUTE'),false)
+               AND COALESCE(has_function_privilege(to_regprocedure('slack_private.move_queued_files(text,text)'),'EXECUTE'),false)
+               AND to_regprocedure('slack_private.enqueue_file(text,text,text,text,text,text,text,text,text,text,text,text)') IS NULL
+               AND to_regprocedure('slack_private.enqueue_file(text,text,text,text,text,text,text,text,text,text,text,text,text)') IS NULL
+               AND NOT has_column_privilege('slack_files','upload_scope','UPDATE')
+               AND to_regprocedure('slack_private.zip_removed(text)') IS NULL
+               AND COALESCE(has_function_privilege(to_regprocedure('slack_private.zip_removed(text,text)'),'EXECUTE'),false)
+               AND COALESCE(has_function_privilege(to_regprocedure('slack_private.reserve_upload(text,text,text,text,text,text)'),'EXECUTE'),false)
+               AND COALESCE(has_function_privilege(to_regprocedure('slack_private.enqueue_file(text,text,text,text,text,text,text,text,text,text,text,text,text,text)'),'EXECUTE'),false)
+               AND to_regprocedure('slack_private.upload_verified(text)') IS NULL
+               AND COALESCE(has_function_privilege(to_regprocedure('slack_private.upload_verified(text,text,text,text)'),'EXECUTE'),false)
+               AND to_regprocedure('slack_private.remove_history(text,text)') IS NULL
+               AND COALESCE(has_function_privilege(to_regprocedure('slack_private.remove_history(text,text,text,text)'),'EXECUTE'),false)
+               AND to_regprocedure('slack_private.rewrite_mentions(text,text,text,text)') IS NULL
+               AND COALESCE(has_function_privilege(to_regprocedure('slack_private.rewrite_mentions(text,text,text,text,text,text,text)'),'EXECUTE'),false)
+               AND COALESCE(has_function_privilege(to_regprocedure('slack_private.saved_message(text,text,text,text,text)'),'EXECUTE'),false)
+               AND COALESCE(has_function_privilege(to_regprocedure('slack_private.finish_import(text,text,text,text,text)'),'EXECUTE'),false)
+               AND to_regprocedure('slack_private.lookup_message(text,text,text)') IS NULL
+               AND COALESCE(has_function_privilege(to_regprocedure('slack_private.lookup_message(text,text,text,text,text)'),'EXECUTE'),false)
+               AND to_regprocedure('slack_private.lookup_page(text,text)') IS NULL
+               AND COALESCE(has_function_privilege(to_regprocedure('slack_private.lookup_page(text,text,text,text)'),'EXECUTE'),false)
+               AND to_regprocedure('slack_private.edit_message(text,text,text,text,text,text)') IS NULL
+               AND COALESCE(has_function_privilege(to_regprocedure('slack_private.edit_message(text,text,text,text,text,text,text,text)'),'EXECUTE'),false)
+               AND to_regprocedure('slack_private.remove_message(text,text)') IS NULL
+               AND COALESCE(has_function_privilege(to_regprocedure('slack_private.remove_message(text,text,text,text)'),'EXECUTE'),false)
+               AND to_regprocedure('slack_private.archive_channels(text)') IS NULL
+               AND COALESCE(has_function_privilege(to_regprocedure('slack_private.archive_channels(text,text,text,text)'),'EXECUTE'),false)
+               AND NOT has_any_column_privilege('slack_private.import_map','INSERT')
+               AND COALESCE(has_function_privilege(to_regprocedure('slack_private.record_map(text,text,text,text)'),'EXECUTE'),false)
+               AND COALESCE(has_function_privilege(to_regprocedure('slack_private.recheck_candidates(text,text,text,text)'),'EXECUTE'),false)
+               AND COALESCE(has_function_privilege(to_regprocedure('slack_private.pin_zip(text,text,text,text,text)'),'EXECUTE'),false)
+               AND to_regprocedure('slack_private.unreact(text,text,text,text,text)') IS NULL
+               AND COALESCE(has_function_privilege(to_regprocedure('slack_private.unreact(text,text,text,text,text,text)'),'EXECUTE'),false)
+               AND to_regprocedure('slack_private.unreact(text,text,text,text)') IS NULL
+               AND to_regprocedure('slack_private.react(text,text,text,text,text,text,text)') IS NULL
+               AND COALESCE(has_function_privilege(to_regprocedure('slack_private.react(text,text,text,text,text,text,text,text)'),'EXECUTE'),false)
+               AND to_regprocedure('slack_private.placeholder(text,text,text,text,text)') IS NULL
+               AND COALESCE(has_function_privilege(to_regprocedure('slack_private.placeholder(text,text,text,text,text,text,text)'),'EXECUTE'),false)
+               AND to_regprocedure('slack_private.profile(text,text,text,text)') IS NULL
+               AND COALESCE(has_function_privilege(to_regprocedure('slack_private.profile(text,text,text,text,text,text)'),'EXECUTE'),false)
+               AND COALESCE(has_function_privilege(to_regprocedure('slack_private.advance_version(text,text,text,text,text,text,text)'),'EXECUTE'),false)
+               AND to_regprocedure('slack_private.advance_version(text,text,text,text,text)') IS NULL
+               AND COALESCE(has_function_privilege(to_regprocedure('slack_private.restore_replies(text,text,text,text,text,text)'),'EXECUTE'),false)
+               AND COALESCE(has_function_privilege(to_regprocedure('slack_private.transfer_members(text,text)'),'EXECUTE'),false)
+               AND to_regprocedure('slack_private.move_members(text,text)') IS NULL
+               AND to_regprocedure('slack_private.remove_members(text,text)') IS NULL
+               AND to_regprocedure('slack_private.epoch(text,text)') IS NULL
+               AND COALESCE(has_function_privilege(to_regprocedure('slack_private.apply_message(text,text,text,text,text,text,text,text,text,text,text,text,text,text,text)'),'EXECUTE'),false))::text",
+            &[],
+        ).await?;
+        anyhow::ensure!(
+            row["ready"] == true,
+            "Slack worker database role or commands are not configured"
+        );
+        tx.commit().await?;
+    }
+    Ok(db)
 }

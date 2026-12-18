@@ -32,7 +32,7 @@ use serde_json::Value;
 use super::{
     crypto,
     export::{SlackMessage, SlackUser},
-    worker::{Context, FilePolicy, insert_message, resolve_message_users, suppress_app_events},
+    worker::{Context, FilePolicy, apply_batch, resolve_message_users, suppress_app_events},
 };
 use crate::{apps::query, error::AppError, slack::WorkerState};
 
@@ -92,10 +92,10 @@ pub async fn worker(s: WorkerState) {
                 // 取り込めずに残った合図 (同期の対象にならないチャンネルなど) は、1 日で捨てる
                 query(
                     &mut tx,
-                    "WITH w AS (DELETE FROM slack_channel_wakes WHERE last_at<now()-interval '1 day' RETURNING 1), \
+                    &format!("WITH w AS (DELETE FROM slack_channel_wakes WHERE last_at<now()-interval '1 day' RETURNING 1), \
                      h AS (DELETE FROM slack_message_hints WHERE created_at<now()-interval '1 day' OR attempts>=5 RETURNING 1), \
-                     m AS (DELETE FROM slack_message_map WHERE origin='slack' AND created_at<now()-interval '3 days' RETURNING 1) \
-                     SELECT json_build_object('ok',true)::text",
+                     m AS (DELETE FROM {} WHERE origin='slack' AND created_at<now()-interval '3 days' RETURNING 1) \
+                     SELECT json_build_object('ok',true)::text",super::writable_map()),
                     &[],
                 )
                 .await?;
@@ -467,6 +467,7 @@ impl Slack {
     }
 
     /// 1 人のトークンだけで Slack を呼ぶ (ユーザーが自分で始める取り込み用)
+    #[cfg(test)]
     pub(super) fn single(
         s: &crate::state::AppState,
         key: [u8; 32],
@@ -1094,8 +1095,7 @@ pub(super) async fn ensure_private_target(
 ) -> Result<(), SyncError> {
     let target = query(
         tx,
-        "SELECT json_build_object('valid',deleted_at IS NULL AND (NOT $2::boolean OR is_private))::text \
-         FROM channels WHERE id=$1 FOR SHARE",
+        crate::core_import::pin_sync(),
         &[zoo_channel, if slack_private { "true" } else { "false" }],
     )
     .await?;
@@ -1197,18 +1197,16 @@ async fn store(
     // 同じ区間をほかのトランザクションが同時に取り込んでも、決定的 ID で重複しない。
     // API の最初の全履歴の同期 (`is_initial`) は履歴なので、直近の返信でも、再Openも再参加もしない
     let live_replies = !is_initial(task);
-    for message in importable {
-        insert_message(
-            &mut tx,
-            ctx,
-            &task.slack_channel_id,
-            &task.channel_id,
-            "",
-            live_replies,
-            message,
-        )
-        .await?;
-    }
+    apply_batch(
+        &mut tx,
+        ctx,
+        &task.slack_channel_id,
+        &task.channel_id,
+        "",
+        live_replies,
+        &importable,
+    )
+    .await?;
     tx.commit().await.map_err(AppError::from)?;
     Ok(())
 }
@@ -1306,22 +1304,11 @@ async fn finish(s: &WorkerState, task: &Task, progress: &Progress) -> Result<Ste
         .await?;
     }
     // API から取り込みを始めたチャンネルの最初の同期では、既存メンバーに過去ログが未読として大量に出ないよう、
-    // 既読位置を取り込んだ過去ログの最新 (同期カーソルと、返信を含む取り込み済みの最新の投稿の新しいほう。
-    // 取り込みを始めたあとに Zoo で投稿された分は含めない) まで進める。ZIP の取り込みと同じで、それより新しい投稿の未読は残る
+    // ZIP と同様に、返信を含めて Core が保存した取り込み投稿のうち現在までの最新を既読にする。
     if is_initial(task) {
         query(
             &mut tx,
-            "INSERT INTO channel_read_states(user_id,channel_id,last_read_at) \
-             SELECT cu.user_id,cu.channel_id,m.latest FROM channel_user cu JOIN users u ON u.id=cu.user_id \
-             CROSS JOIN (SELECT GREATEST((to_timestamp(last_ts::numeric) AT TIME ZONE 'UTC')::timestamp(3),\
-               COALESCE((SELECT max(x.created_at) FROM messages x WHERE x.channel_id=$1 AND x.deleted_at IS NULL \
-                 AND x.created_at<(SELECT (t.created_at AT TIME ZONE 'UTC') FROM slack_channel_syncs t \
-                   WHERE t.team_id=$2 AND t.slack_channel_id=$3)),'-infinity'::timestamp)) AS latest \
-             FROM slack_channels WHERE team_id=$2 AND slack_channel_id=$3 AND last_ts IS NOT NULL AND last_ts<>'0') m \
-             WHERE cu.channel_id=$1 AND NOT u.is_deactivated \
-             ON CONFLICT (user_id,channel_id) DO UPDATE \
-             SET last_read_at=GREATEST(channel_read_states.last_read_at,EXCLUDED.last_read_at) \
-             RETURNING json_build_object('ok',true)::text",
+            crate::core_import::read_sync(),
             &[&task.channel_id, &task.team_id, &task.slack_channel_id],
         )
         .await?;
@@ -1679,7 +1666,7 @@ mod tests {
             )]),
             fallback_names: HashMap::new(),
             channel_names: HashMap::new(),
-            files: FilePolicy {
+            files: FilePolicy { scope: "test".into(),
                 token: false,
                 max_size: 0,
                 base_url: String::new(),

@@ -107,7 +107,7 @@ async fn main() -> anyhow::Result<()> {
     );
     let database_url = backend::config::database_url_from_env();
     let config = backend::config::SlackBackfillConfig::from_env();
-    let db = backend::db::init_db(&database_url).await?;
+    let db = backend::slack::worker_database(&database_url).await?;
     let report = run_with_settings(&db, &config, &opts).await?;
     println!("{}", serde_json::to_string_pretty(&report)?);
     Ok(())

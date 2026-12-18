@@ -20,6 +20,7 @@ use axum::{
 use serde::Deserialize;
 use serde_json::{Value, json};
 
+use super::local::{Command, call};
 use super::{
     export::{SlackChannel, SlackUser},
     sync::{self, Slack, SyncError},
@@ -138,6 +139,7 @@ mod tests {
                             fallback_names: HashMap::new(),
                             channel_names: HashMap::new(),
                             files: FilePolicy {
+                                scope: "test".into(),
                                 token: false,
                                 max_size: 0,
                                 base_url: String::new(),
@@ -276,7 +278,7 @@ mod tests {
                 let mut ctx = Context {
                     team: baseline_team, users: HashMap::new(), profiles: HashMap::new(),
                     fallback_names: HashMap::new(), channel_names: HashMap::new(),
-                    files: FilePolicy { token: false, max_size: 0, base_url: String::new() }, app_id: None,
+                    files: FilePolicy { scope: "test".into(), token: false, max_size: 0, base_url: String::new() }, app_id: None,
                 };
                 let users = super::super::worker::channel_users(&mut ctx, &mut tx, std::slice::from_ref(&baseline_slack)).await?;
                 let _ = member_locked_tx.send(());
@@ -320,7 +322,7 @@ mod tests {
                 let mut ctx = Context {
                     team: fixed_team, users: HashMap::new(), profiles: HashMap::new(),
                     fallback_names: HashMap::new(), channel_names: HashMap::new(),
-                    files: FilePolicy { token: false, max_size: 0, base_url: String::new() }, app_id: None,
+                    files: FilePolicy { scope: "test".into(), token: false, max_size: 0, base_url: String::new() }, app_id: None,
                 };
                 let resolved = super::resolve_members(&mut ctx, &mut tx, &[fixed_slack], &fixed_creator).await?;
                 tx.commit().await?;
@@ -439,7 +441,7 @@ mod tests {
                     profiles: HashMap::new(),
                     fallback_names: HashMap::new(),
                     channel_names: HashMap::new(),
-                    files: FilePolicy {
+                    files: FilePolicy { scope: "test".into(),
                         token: false,
                         max_size: 0,
                         base_url: String::new(),
@@ -635,7 +637,7 @@ fn map_sync(error: SyncError) -> AppError {
 }
 
 /// 一覧を返せない理由 (画面に出す)。`channels` は空
-fn unavailable(linked: bool, reason: &str) -> Json<Value> {
+pub(super) fn unavailable(linked: bool, reason: &str) -> Json<Value> {
     Json(json!({"linked": linked, "reason": reason, "channels": []}))
 }
 
@@ -648,10 +650,29 @@ fn valid_slack_id(id: &str) -> bool {
 }
 
 async fn list(State(s): State<AppState>, user: AuthUser) -> Result<Json<Value>, AppError> {
-    let key = key(&s)?;
+    key(&s)?;
+    call(
+        &s,
+        Command::List(
+            user.id,
+            s.config.slack.team_id.clone(),
+            s.config.slack.api_base_url.clone(),
+        ),
+    )
+    .await
+}
+pub(super) async fn list_for(
+    s: super::WorkerState,
+    user_id: String,
+) -> Result<Json<Value>, AppError> {
+    let key = s
+        .config
+        .slack
+        .encryption_key()
+        .ok_or_else(|| AppError::NotFound("Slack linking is not configured".into()))?;
     let mut db = s.db.clone();
     let mut tx = db.transaction().await?;
-    let link = load_link(&mut tx, &user.id).await?;
+    let link = load_link(&mut tx, &user_id).await?;
     tx.commit().await?;
     let Some(link) = link else {
         return Ok(unavailable(false, "not_linked"));
@@ -663,7 +684,11 @@ async fn list(State(s): State<AppState>, user: AuthUser) -> Result<Json<Value>, 
         return Ok(unavailable(true, "missing_scope"));
     }
 
-    let mut slack = Slack::single(&s, key, &user.id, &link.token)?;
+    let mut slack = Slack::from_tokens(
+        s.config.slack.api_base_url.clone(),
+        key,
+        vec![(user_id.clone(), link.token.clone())],
+    )?;
     let mut own: Vec<Value> = Vec::new();
     let mut cursor = String::new();
     for _ in 0..MAX_PAGES {
@@ -715,7 +740,7 @@ async fn list(State(s): State<AppState>, user: AuthUser) -> Result<Json<Value>, 
              FROM slack_channels sc JOIN channels c ON c.id=sc.channel_id \
              LEFT JOIN slack_channel_syncs t ON t.team_id=sc.team_id AND t.slack_channel_id=sc.slack_channel_id \
              WHERE sc.team_id=$1 AND sc.slack_channel_id=$2",
-            &[&link.team, &id, &user.id],
+            &[&link.team, &id, &user_id],
         )
         .await?
         .into_iter()
@@ -776,8 +801,8 @@ async fn list(State(s): State<AppState>, user: AuthUser) -> Result<Json<Value>, 
 }
 
 /// 1 回の要求で取り込むのは 1 チャンネル (複数を 1 つの要求にすると、途中で失敗したときに一部だけが確定する)
-#[derive(Deserialize)]
-struct StartRequest {
+#[derive(Clone, Deserialize, serde::Serialize)]
+pub(super) struct StartRequest {
     slack_channel_id: String,
     name: String,
 }
@@ -869,13 +894,133 @@ async fn start(
     user: AuthUser,
     Json(body): Json<StartRequest>,
 ) -> Result<Json<Value>, AppError> {
-    let key = key(&s)?;
+    key(&s)?;
+    let checked = call(
+        &s,
+        Command::CheckPrivate(
+            user.id.clone(),
+            body.clone(),
+            s.config.slack.team_id.clone(),
+            s.config.slack.api_base_url.clone(),
+        ),
+    )
+    .await?;
+    let VerifiedChannel {
+        user_id,
+        team,
+        slack_channel,
+        member_ids,
+        profiles,
+    } = serde_json::from_value(checked.0).map_err(|e| AppError::Internal(e.into()))?;
+    if user_id != user.id
+        || !s.config.slack.team_allowed(&team)
+        || slack_channel.id != body.slack_channel_id
+        || slack_channel.creator.is_empty()
+    {
+        return Err(AppError::Forbidden("Slack verification mismatch".into()));
+    }
+    let pick = body;
+    let mut db = s.db.clone();
+    let mut ctx = Context {
+        team: team.clone(),
+        users: HashMap::new(),
+        profiles,
+        fallback_names: HashMap::new(),
+        channel_names: HashMap::new(),
+        files: FilePolicy::new(&s),
+        app_id: s.config.slack.app_id.clone(),
+    };
+    let mut tx = db.transaction().await?;
+    suppress_app_events(&mut tx).await?;
+    // API 取り込みと ZIP 取り込み (最初の対応付けトランザクションも、日付ごとの保存
+    // トランザクションも) を、同じ Slack チャンネル単位の advisory lock で直列化する。
+    // この lock を `slack_channels` の確認とプレースホルダ作成 (`resolve_members`) の
+    // 前に取るので、並行する ZIP 取り込みが対応を確定させたあとに、この要求が別の
+    // 取り込み先を作って対応を上書きできない (ZIP 側の `ON CONFLICT DO UPDATE` も、
+    // この lock を待ってから対応を確認するので、API 側が確定させた対応を上書きしない)。
+    lock_zip_target_advisory(&mut tx, &team, &pick.slack_channel_id).await?;
+    let already = !query(
+            &mut tx,
+            "SELECT json_build_object('ok',true)::text FROM slack_channels WHERE team_id=$1 AND slack_channel_id=$2",
+            &[&team, &pick.slack_channel_id],
+        )
+        .await?
+        .is_empty();
+    if already {
+        return Err(AppError::Conflict(format!(
+            "Slack channel {} has already been imported",
+            pick.slack_channel_id
+        )));
+    }
+    // resolve_members が全メンバーと作成者の users 行を (ID 順に) すでにロックして
+    // いるので、ここで lock_membership_users を呼び直さない (メンバーごとの無駄な
+    // ロック往復になる)。
+    let imported_users = resolve_members(&mut ctx, &mut tx, &member_ids, &user_id).await?;
+    // Slack の応答を待つ間に種別が変わりうる。全参加者 (作成者を含む) の users 行は
+    // resolve_members がロック済みなので、ここで読み直した作成者の状態は固定される。
+    // 作成者がゲストになった場合はチャンネルを書き込まない。
+    if crate::apps::events::guest(&mut tx, &user_id).await? {
+        return Err(AppError::Forbidden(
+            "Guests cannot create channels by importing from Slack".into(),
+        ));
+    }
+    // 新しい zoo チャンネルは常に非公開で、作成者は本人
+    let (target, _) = create_channel(
+        &mut tx,
+        &team,
+        &slack_channel,
+        pick.name.trim(),
+        true,
+        &user_id,
+        None,
+    )
+    .await?;
+    // 新規チャンネルと初期カーソルは Core が同じトランザクションで作成する。
+    for zoo_user in &imported_users {
+        // 連携したゲストは、管理者が決めたチャンネルにだけ参加する (取り込みでは足さない)。
+        // 未連携のプレースホルダは、連携時に本人へ移せるよう参加情報を残す (エクスポートの取り込みと同じ)
+        exec(
+            &mut tx,
+            crate::core_import::join_member(),
+            &[&zoo_user.id, &target.0, &team, &pick.slack_channel_id],
+        )
+        .await?;
+    }
+    sync::request_channel(&mut tx, &team, &pick.slack_channel_id).await?;
+    tx.commit().await?;
+    Ok(Json(json!({
+        "slack_channel_id": pick.slack_channel_id,
+        "channel_id": target.0,
+        "channel_name": target.1,
+    })))
+}
+
+#[derive(Deserialize, serde::Serialize)]
+struct VerifiedChannel {
+    user_id: String,
+    team: String,
+    slack_channel: SlackChannel,
+    member_ids: Vec<String>,
+    profiles: HashMap<String, SlackUser>,
+}
+
+// 専用ロールは確認結果を返すだけで、非公開の作成・対応登録は API だけが行う。
+pub(super) async fn start_for(
+    s: super::WorkerState,
+    user_id: String,
+    body: StartRequest,
+) -> Result<Json<Value>, AppError> {
+    let key = s
+        .config
+        .slack
+        .encryption_key()
+        .ok_or_else(|| AppError::NotFound("Slack linking is not configured".into()))?;
     if !valid_slack_id(&body.slack_channel_id) {
         return Err(AppError::BadRequest("Invalid Slack channel".into()));
     }
     let mut db = s.db.clone();
     let mut tx = db.transaction().await?;
-    let Some(link) = load_link(&mut tx, &user.id).await? else {
+    let Some(link) = load_link(&mut tx, &user_id).await? else {
         return Err(AppError::BadRequest(
             "Link your Slack account before importing".into(),
         ));
@@ -888,14 +1033,18 @@ async fn start(
         return Err(AppError::Forbidden("missing_scope".into()));
     }
     // 通常のチャンネル作成と同じく、ゲストは作れない
-    if crate::apps::events::guest(&mut tx, &user.id).await? {
+    if crate::apps::events::guest(&mut tx, &user_id).await? {
         return Err(AppError::Forbidden(
             "Guests cannot create channels by importing from Slack".into(),
         ));
     }
     tx.commit().await?;
 
-    let mut slack = Slack::single(&s, key, &user.id, &link.token)?;
+    let mut slack = Slack::from_tokens(
+        s.config.slack.api_base_url.clone(),
+        key,
+        vec![(user_id.clone(), link.token.clone())],
+    )?;
     let pick = body;
     {
         let info = slack
@@ -907,7 +1056,11 @@ async fn start(
             .map_err(map_sync)?;
         let channel = &info["channel"];
         // DM・グループ DM と公開チャンネルは取り込まない (Slack の判定を使う)
-        if channel["is_private"] != true || channel["is_im"] == true || channel["is_mpim"] == true {
+        if channel["id"] != pick.slack_channel_id
+            || channel["is_private"] != true
+            || channel["is_im"] == true
+            || channel["is_mpim"] == true
+        {
             return Err(AppError::Forbidden(
                 "Only private Slack channels can be imported".into(),
             ));
@@ -939,88 +1092,12 @@ async fn start(
         };
         load_profiles(&mut db, &mut slack, &mut ctx, &member_ids).await?;
 
-        let mut tx = db.transaction().await?;
-        suppress_app_events(&mut tx).await?;
-        // API 取り込みと ZIP 取り込み (最初の対応付けトランザクションも、日付ごとの保存
-        // トランザクションも) を、同じ Slack チャンネル単位の advisory lock で直列化する。
-        // この lock を `slack_channels` の確認とプレースホルダ作成 (`resolve_members`) の
-        // 前に取るので、並行する ZIP 取り込みが対応を確定させたあとに、この要求が別の
-        // 取り込み先を作って対応を上書きできない (ZIP 側の `ON CONFLICT DO UPDATE` も、
-        // この lock を待ってから対応を確認するので、API 側が確定させた対応を上書きしない)。
-        lock_zip_target_advisory(&mut tx, &link.team, &pick.slack_channel_id).await?;
-        let already = !query(
-            &mut tx,
-            "SELECT json_build_object('ok',true)::text FROM slack_channels WHERE team_id=$1 AND slack_channel_id=$2",
-            &[&link.team, &pick.slack_channel_id],
-        )
-        .await?
-        .is_empty();
-        if already {
-            return Err(AppError::Conflict(format!(
-                "Slack channel {} has already been imported",
-                pick.slack_channel_id
-            )));
-        }
-        // resolve_members が全メンバーと作成者の users 行を (ID 順に) すでにロックして
-        // いるので、ここで lock_membership_users を呼び直さない (メンバーごとの無駄な
-        // ロック往復になる)。
-        let imported_users = resolve_members(&mut ctx, &mut tx, &member_ids, &user.id).await?;
-        // Slack の応答を待つ間に種別が変わりうる。全参加者 (作成者を含む) の users 行は
-        // resolve_members がロック済みなので、ここで読み直した作成者の状態は固定される。
-        // 作成者がゲストになった場合はチャンネルを書き込まない。
-        if crate::apps::events::guest(&mut tx, &user.id).await? {
-            return Err(AppError::Forbidden(
-                "Guests cannot create channels by importing from Slack".into(),
-            ));
-        }
-        // 新しい zoo チャンネルは常に非公開で、作成者は本人
-        let (target, _) = create_channel(
-            &mut tx,
-            &link.team,
-            &slack_channel,
-            pick.name.trim(),
-            true,
-            &user.id,
-        )
-        .await?;
-        // カーソルを 0 にして同期のキューに入れると、同期が全履歴から取る
-        let inserted = query(
-            &mut tx,
-            "INSERT INTO slack_channels(team_id,slack_channel_id,channel_id,last_ts) VALUES($1,$2,$3,'0') \
-             ON CONFLICT DO NOTHING RETURNING json_build_object('ok',true)::text",
-            &[&link.team, &pick.slack_channel_id, &target.0],
-        )
-        .await?;
-        if inserted.is_empty() {
-            return Err(AppError::Conflict(format!(
-                "Slack channel {} has already been imported",
-                pick.slack_channel_id
-            )));
-        }
-        exec(
-            &mut tx,
-            "UPDATE channels SET imported_from_slack=true,slack_import_kind=COALESCE(slack_import_kind,'created') WHERE id=$1",
-            &[&target.0],
-        )
-        .await?;
-        for zoo_user in &imported_users {
-            // 連携したゲストは、管理者が決めたチャンネルにだけ参加する (取り込みでは足さない)。
-            // 未連携のプレースホルダは、連携時に本人へ移せるよう参加情報を残す (エクスポートの取り込みと同じ)
-            exec(
-                &mut tx,
-                "INSERT INTO channel_user(user_id,channel_id,joined_at) SELECT $1,$2,CURRENT_TIMESTAMP \
-                 WHERE NOT EXISTS(SELECT 1 FROM users WHERE id=$1 AND guest_kind IN ('single','multi')) \
-                 ON CONFLICT DO NOTHING",
-                &[&zoo_user.id, &target.0],
-            )
-            .await?;
-        }
-        sync::request_channel(&mut tx, &link.team, &pick.slack_channel_id).await?;
-        tx.commit().await?;
-        Ok(Json(json!({
-            "slack_channel_id": pick.slack_channel_id,
-            "channel_id": target.0,
-            "channel_name": target.1,
+        Ok(Json(json!(VerifiedChannel {
+            user_id,
+            team: link.team,
+            slack_channel,
+            member_ids,
+            profiles: ctx.profiles
         })))
     }
 }

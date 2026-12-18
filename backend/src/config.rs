@@ -631,6 +631,7 @@ pub struct SlackWorkerConfig {
 }
 
 pub struct SlackBackfillConfig {
+    pub storage_scope: String,
     pub slack: SlackConfig,
     pub max_file_size: u64,
     pub environment: String,
@@ -638,6 +639,7 @@ pub struct SlackBackfillConfig {
 impl SlackBackfillConfig {
     pub fn from_env() -> Self {
         Self {
+            storage_scope: crate::slack::local::storage_scope(&S3Config::from_env()),
             slack: SlackConfig::from_env(true),
             max_file_size: attachment_size_limit(),
             environment: env::var("ENVIRONMENT").unwrap_or_else(|_| "development".into()),

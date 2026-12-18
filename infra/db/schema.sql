@@ -21,6 +21,7 @@ CREATE TABLE channels (
   deleted_at timestamp(3),
   imported_from_slack boolean NOT NULL DEFAULT false,
   slack_import_kind text,
+  slack_creation_job_id text,
   slack_imported_at timestamp(3),
   CONSTRAINT "Channel_pkey" PRIMARY KEY (id),
   CONSTRAINT channels_channel_name_key UNIQUE (channel_name),
@@ -37,6 +38,10 @@ CREATE INDEX idx_channels_created_user_id ON channels (created_user_id);
 
 
 CREATE TABLE messages (
+  import_team_id text,
+  import_channel_id text,
+  import_version numeric,
+  import_local_edited_at timestamp,
   display_data jsonb NOT NULL DEFAULT '{}',
   id text NOT NULL,
   user_id text NOT NULL,
@@ -61,6 +66,8 @@ CREATE TABLE messages (
 );
 
 CREATE TABLE channel_user (
+  import_team_id text,
+  import_channel_id text,
   user_id text NOT NULL,
   channel_id text NOT NULL,
   joined_at timestamp(3) NOT NULL,
@@ -323,6 +330,10 @@ CREATE INDEX idx_messages_channel_unread ON messages (channel_id, created_at)
 -- 通常チャンネルの履歴は、返信と削除済み投稿を除いて複合カーソルで読む。
 CREATE INDEX idx_messages_root_history ON messages (channel_id, created_at DESC, id DESC)
   WHERE parent_id IS NULL AND deleted_at IS NULL;
+
+-- 既読位置は、通常投稿や削除済み行を走査せず、保存済みの取り込み投稿から決める。
+CREATE INDEX idx_messages_import_latest ON messages (channel_id, import_team_id, import_channel_id, created_at DESC)
+  WHERE import_version IS NOT NULL AND deleted_at IS NULL;
 
 -- App API の MCP 履歴は通常投稿と返信をまとめて新しい順に読む。
 CREATE INDEX idx_messages_channel_history ON messages (channel_id, created_at DESC, id DESC)
@@ -2070,6 +2081,7 @@ CREATE TABLE slack_import_jobs (
   source_id text,
   import_progress text,
   handoffs integer NOT NULL DEFAULT 0,
+  storage_scope text,
   PRIMARY KEY (id),
   CONSTRAINT slack_import_jobs_status_check CHECK (status IN (
     'uploading', 'analyzing', 'ready', 'importing',
@@ -2082,10 +2094,47 @@ CREATE TABLE slack_import_jobs (
     FOREIGN KEY (source_id) REFERENCES slack_import_jobs (id)
     ON UPDATE CASCADE ON DELETE RESTRICT
 );
+-- 旧ワーカーの UUID だけのリースでは、新しい集計条件のジョブを取得できない。
+CREATE FUNCTION check_slack_zip_lease() RETURNS trigger LANGUAGE plpgsql AS $$
+BEGIN
+  IF NOT starts_with(NEW.lease_token, 'zip-v2:' || OLD.storage_scope || ':') THEN
+    RETURN NULL;
+  END IF;
+  RETURN NEW;
+END
+$$;
+CREATE TRIGGER check_slack_zip_lease BEFORE UPDATE OF lease_token ON slack_import_jobs
+  FOR EACH ROW WHEN (OLD.storage_scope IS NOT NULL AND NEW.lease_token IS NOT NULL
+    AND OLD.lease_token IS DISTINCT FROM NEW.lease_token)
+  EXECUTE FUNCTION check_slack_zip_lease();
+
 
 CREATE INDEX idx_slack_import_jobs_runnable ON slack_import_jobs (available_at)
   WHERE status IN ('analyzing', 'importing', 'fetching_files');
+CREATE INDEX idx_slack_scoped_zip_retry ON slack_import_jobs (storage_scope,available_at,id)
+  WHERE source_id IS NULL AND status='cancelled' AND error='ZIP deletion pending' AND storage_key='slack-imports/'||id||'/export.zip';
+CREATE INDEX idx_slack_scoped_zip_cleanup ON slack_import_jobs (storage_scope,updated_at,id)
+  WHERE source_id IS NULL AND status IN ('cancelled','failed') AND storage_key='slack-imports/'||id||'/export.zip';
+CREATE INDEX idx_slack_import_jobs_ready ON slack_import_jobs (team_id,created_at,id)
+  WHERE source_id IS NULL AND status='ready';
+CREATE INDEX idx_slack_import_jobs_importing ON slack_import_jobs (source_id)
+  WHERE status='importing';
+CREATE INDEX idx_slack_import_jobs_uploading ON slack_import_jobs (created_at)
+  WHERE source_id IS NULL AND status='uploading';
 CREATE INDEX idx_slack_import_jobs_source_id ON slack_import_jobs (source_id);
+
+-- API が開始時に承認した取り込み先。ワーカーには書き込み権限を与えない。
+CREATE TABLE slack_import_approvals (
+  archive boolean NOT NULL DEFAULT false,
+  job_id text NOT NULL REFERENCES slack_import_jobs(id) ON DELETE CASCADE ON UPDATE CASCADE,
+  slack_channel_id text NOT NULL,
+  action text NOT NULL,
+  channel_id text,
+  creator text,
+  is_private boolean NOT NULL,
+  PRIMARY KEY (job_id, slack_channel_id)
+);
+
 
 -- Slack ユーザーと zoo ユーザーの対応。linked=false はプレースホルダ。
 CREATE TABLE slack_users (
@@ -2238,6 +2287,7 @@ CREATE TABLE slack_forward_targets (
 -- エクスポートに実体が含まれない添付ファイル。トークンで取得して attachments に移す。
 -- 同じファイルが複数のメッセージに共有されることがあるため、メッセージごとに 1 行持つ。
 CREATE TABLE slack_files (
+  slack_channel_id text,
   team_id text NOT NULL,
   slack_file_id text NOT NULL,
   job_id text,
@@ -2250,6 +2300,10 @@ CREATE TABLE slack_files (
   url_private_download text,
   status text NOT NULL DEFAULT 'pending',
   attachment_id text,
+  upload_key text,
+  cleanup_started boolean NOT NULL DEFAULT false,
+  cleanup_counted boolean NOT NULL DEFAULT false,
+  upload_scope text,
   error text,
   attempts integer NOT NULL DEFAULT 0,
   in_content boolean NOT NULL DEFAULT false,
@@ -2276,6 +2330,40 @@ CREATE TABLE slack_files (
 CREATE INDEX idx_slack_files_job_status ON slack_files (job_id, status);
 CREATE INDEX idx_slack_files_message ON slack_files (team_id, message_id);
 -- ジョブに紐づかない (または終わったジョブの) 添付を、順番に取得する行単位のループが引くためのインデックス
+CREATE INDEX idx_slack_scoped_recovery ON slack_files (COALESCE(upload_scope,''),created_at,slack_file_id,message_id)
+  WHERE status='pending' OR (upload_key IS NOT NULL AND NOT cleanup_started AND status IN ('failed','skipped'));
+CREATE INDEX idx_slack_scoped_expired_files ON slack_files (COALESCE(upload_scope,''),lease_until)
+  WHERE status='pending' AND lease_token IS NOT NULL AND NOT cleanup_started AND attempts>=3
+    AND (upload_scope<>'' OR (upload_scope IS NULL AND upload_key IS NULL));
+CREATE INDEX idx_slack_scoped_team_expired_files ON slack_files (COALESCE(upload_scope,''),team_id,lease_until)
+  WHERE status='pending' AND lease_token IS NOT NULL AND NOT cleanup_started AND attempts>=3
+    AND (upload_scope<>'' OR (upload_scope IS NULL AND upload_key IS NULL));
+CREATE INDEX idx_slack_scoped_pending_cleanup ON slack_files (upload_scope,lease_until NULLS FIRST,team_id,slack_file_id,message_id)
+  WHERE cleanup_started AND upload_key IS NOT NULL AND status='pending';
+CREATE INDEX idx_slack_scoped_team_cleanup ON slack_files (upload_scope,team_id,lease_until NULLS FIRST,slack_file_id,message_id)
+  WHERE cleanup_started AND upload_key IS NOT NULL AND status='pending';
+CREATE INDEX idx_slack_scoped_retired_uploads ON slack_files (upload_scope,updated_at,team_id,slack_file_id,message_id)
+  WHERE cleanup_started AND upload_key IS NOT NULL AND status='skipped' AND lease_token IS NULL;
+CREATE INDEX idx_slack_files_upload_key ON slack_files (upload_key) WHERE upload_key IS NOT NULL;
+-- 予約と競合した INSERT は予約側のコミットを待ち、削除中のキーを参照しない。
+CREATE FUNCTION guard_slack_upload_key() RETURNS trigger LANGUAGE plpgsql SECURITY DEFINER
+SET search_path = pg_catalog, public, pg_temp AS $$
+DECLARE reserved boolean;
+BEGIN
+  FOR reserved IN SELECT cleanup_started FROM public.slack_files
+    WHERE upload_key=NEW.storage_key
+      AND upload_key='attachments/'||channel_id||'/'||substr(encode(sha256(convert_to(
+        'slack-file:'||team_id||':'||slack_file_id||':'||message_id,'UTF8')),'hex'),1,32)::uuid::text
+    FOR UPDATE
+  LOOP
+    IF reserved THEN
+      RAISE EXCEPTION 'Slack upload key retired' USING ERRCODE = '23514';
+    END IF;
+  END LOOP;
+  RETURN NEW;
+END $$;
+CREATE TRIGGER attachments_guard_slack_upload BEFORE INSERT OR UPDATE OF storage_key ON attachments
+  FOR EACH ROW EXECUTE FUNCTION guard_slack_upload_key();
 CREATE INDEX idx_slack_files_pending_rows ON slack_files (created_at) WHERE status = 'pending';
 
 -- 過去ログの一括取り込みでアプリへイベントを大量配送しないよう、
@@ -2574,8 +2662,8 @@ CREATE TABLE slack_link_moves (
   user_id text NOT NULL,
   -- 連携した日時。新しく参加するチャンネルの既読の位置を、これより後にしない
   linked_at timestamptz NOT NULL DEFAULT now(),
-  -- 連携した時点で、プレースホルダが参加していたチャンネルの同期カーソル ({"<channels.id>": "<last_ts>" か null})。
-  -- 新しく参加するチャンネルの既読の位置にする (移すまでに同期が進んでも、連携の時点で未読だった投稿を残す)
+  -- 連携した時点で、参加元ごとの保存済み投稿時刻 ({"<channels.id>": "<last_ts>" か null})。
+  -- 新しく参加するチャンネルの既読の上限にする (移すまでに同期が進んでも、連携の時点で未読だった投稿を残す)
   cursors jsonb,
   available_at timestamptz NOT NULL DEFAULT now(),
   lease_until timestamptz,
@@ -6009,3 +6097,16 @@ BEGIN
      OR r.revoked_at < (statement_timestamp() AT TIME ZONE 'UTC') - interval '11 minutes';
 END $$;
 REVOKE ALL ON FUNCTION notify_private.invalidate(text,text,timestamp) FROM PUBLIC;
+
+-- 本文・部品の候補を取り込み元単位で探す。名前の上限と末尾の点は rewrite_mentions に合わせる。
+CREATE FUNCTION slack_mention_keys(text,text) RETURNS text[]
+LANGUAGE sql IMMUTABLE PARALLEL SAFE STRICT SET search_path=pg_catalog AS $$
+  SELECT ARRAY(
+    SELECT md5($1)||':'||rtrim(m[1],'.')
+    FROM regexp_matches($2 COLLATE "C",'@([-A-Za-z0-9_.]{1,80})','g') m
+  )
+$$;
+
+CREATE INDEX idx_messages_import_mentions ON messages USING gin (
+  public.slack_mention_keys(import_team_id,content || E'\n' || COALESCE(components,''))
+) WITH (fastupdate=off) WHERE import_version IS NOT NULL;
