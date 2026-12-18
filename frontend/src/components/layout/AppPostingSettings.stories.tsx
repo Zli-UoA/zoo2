@@ -37,6 +37,9 @@ export const TurnOff: Story = {
 };
 export const Stopped: Story = {
   parameters: { msw: { handlers: [load(false)] } },
+  play: async () => {
+    await screen.findByRole("switch", { checked: false });
+  },
 };
 export const SaveError: Story = {
   parameters: {

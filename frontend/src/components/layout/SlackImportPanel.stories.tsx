@@ -205,6 +205,9 @@ export const Importing: Story = {
   parameters: {
     msw: { handlers: [list(run({ processed_messages: 4_210 }), base)] },
   },
+  play: async () => {
+    await screen.findByRole("progressbar");
+  },
 };
 
 export const CompletedWithPendingFiles: Story = {
@@ -225,6 +228,9 @@ export const CompletedWithPendingFiles: Story = {
         ),
       ],
     },
+  },
+  play: async () => {
+    await screen.findByRole("button", { name: /添付ファイルを取得/ });
   },
 };
 
@@ -256,5 +262,8 @@ export const FailedImport: Story = {
         list(run({ status: "failed", error: "Slack channel C1 was already imported" }), base),
       ],
     },
+  },
+  play: async () => {
+    await screen.findByRole("alert");
   },
 };
