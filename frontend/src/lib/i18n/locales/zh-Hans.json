@@ -1,5 +1,8 @@
 {
   "integrationStatus": {
+    "queueDue": "到期任务",
+    "queueUnavailable": "无法获取",
+    "queueMore": "超过 {{limit}} 项",
     "title": "集成状态",
     "loadError": "无法获取集成状态。",
     "empty": "没有已注册的集成。",

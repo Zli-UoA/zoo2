@@ -413,7 +413,14 @@ const integrationAdmin = http.get("*/api/users/me", () =>
 );
 const integrationStatus = [
   { id: "activitypub", name: "ActivityPub", enabled: false, configured: false, worker_mode: "off" },
-  { id: "slack", name: "Slack", enabled: true, configured: true, worker_mode: "dedicated" },
+  {
+    id: "slack",
+    name: "Slack",
+    enabled: true,
+    configured: true,
+    worker_mode: "dedicated",
+    queue: { due: 100, capped: true },
+  },
 ];
 
 export const Integrations: Story = {
@@ -432,8 +439,10 @@ export const Integrations: Story = {
     const tabs = await screen.findByRole("tablist", { name: "統合の状態" });
     const panel = screen.getByRole("tabpanel", { name: "ActivityPub" });
     await expect(within(panel).getByText("無効", { exact: true })).toBeVisible();
+    await expect(within(panel).getByText("取得できません", { exact: true })).toBeVisible();
     await userEvent.click(within(tabs).getByRole("tab", { name: "Slack" }));
     await expect(await screen.findByText("専用プロセス")).toBeVisible();
+    await expect(screen.getByText("100件超")).toBeVisible();
   }),
 };
 

@@ -1,5 +1,8 @@
 {
   "integrationStatus": {
+    "queueDue": "期限が来た処理",
+    "queueUnavailable": "取得できません",
+    "queueMore": "{{limit}}件超",
     "title": "統合の状態",
     "loadError": "統合の状態を取得できませんでした。",
     "empty": "登録された統合がありません。",

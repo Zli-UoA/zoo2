@@ -1,5 +1,8 @@
 {
   "integrationStatus": {
+    "queueDue": "기한이 지난 작업",
+    "queueUnavailable": "가져올 수 없음",
+    "queueMore": "{{limit}}개 초과",
     "title": "련동 상태",
     "loadError": "련동 상태를 불러오지 못했습니다.",
     "empty": "등록된 련동이 없습니다.",

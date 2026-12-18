@@ -1,5 +1,8 @@
 {
   "integrationStatus": {
+    "queueDue": "到期工作",
+    "queueUnavailable": "無法取得",
+    "queueMore": "超過 {{limit}} 項",
     "title": "整合狀態",
     "loadError": "無法取得整合狀態。",
     "empty": "沒有已註冊的整合。",

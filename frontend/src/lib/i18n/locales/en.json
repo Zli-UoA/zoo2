@@ -1,5 +1,8 @@
 {
   "integrationStatus": {
+    "queueDue": "Due jobs",
+    "queueUnavailable": "Unavailable",
+    "queueMore": "More than {{limit}}",
     "title": "Integration status",
     "loadError": "Couldn't load integration status.",
     "empty": "No integrations are registered.",
