@@ -1,6 +1,7 @@
 pub use repository::{open, update};
 
 mod repository {
+    #[allow(clippy::too_many_arguments)]
     pub async fn open(
         tx: &mut toasty::Transaction<'_>,
         session_id: &str,

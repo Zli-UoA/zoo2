@@ -33,6 +33,7 @@ mod repository {
         Ok(())
     }
 
+    #[allow(clippy::too_many_arguments)]
     pub async fn save_uploaded_image(
         tx: &mut toasty::Transaction<'_>,
         name: &str,
