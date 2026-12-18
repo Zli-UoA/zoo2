@@ -131,12 +131,26 @@ class IncomingShareTest {
         val items = dms(listOf(self), true)
         assertEquals(listOf("self"), items.map { it.id })
         assertEquals("はる（自分）", items.single().title)
-        // 暗号化のセルフ DM だけでは、平文の作成用の行は消えない。
+        // 暗号化のセルフ DM があるときも、未作成用の行は出さない（平文と暗号化で分かれない）。
         val encrypted = obj("id" to "enc", "channel_name" to "edm:me:me", "is_dm" to true, "encrypted" to true)
-        assertEquals(listOf(SelfDmPendingId, "enc"), dms(listOf(encrypted), true).map { it.id })
+        assertEquals(listOf("enc"), dms(listOf(encrypted), true).map { it.id })
         // 暗号化の印は名前に混ぜず、一覧と見出しが別のアイコンで出す。
-        assertEquals("はる（自分）", dms(listOf(encrypted), true).last().title)
-        assertEquals(true, dms(listOf(encrypted), true).last().encrypted)
+        assertEquals("はる（自分）", dms(listOf(encrypted), true).single().title)
+        assertEquals(true, dms(listOf(encrypted), true).single().encrypted)
+    }
+
+    @Test fun detectsExistingPlainOneToOneAndSelfDmBeforeEncrypting() {
+        val plainBob = obj("id" to "d1", "channel_name" to "dm:bob:me", "is_dm" to true, "encrypted" to false)
+        val encBob = obj("id" to "d2", "channel_name" to "edm:bob:me", "is_dm" to true, "encrypted" to true)
+        val plainSelf = obj("id" to "d3", "channel_name" to "dm:me:me", "is_dm" to true, "encrypted" to false)
+        val deletedPlain = obj("id" to "d4", "channel_name" to "dm:carol:me", "is_dm" to true, "encrypted" to false, "deleted_at" to "2026-12-01")
+        assertTrue(hasExistingPlainOneToOneDm(listOf(plainBob), "me", "bob"))
+        assertTrue(hasExistingPlainOneToOneDm(listOf(plainBob), "bob", "me"))
+        assertFalse(hasExistingPlainOneToOneDm(listOf(plainBob, encBob), "me", "bob"))
+        assertFalse(hasExistingPlainOneToOneDm(listOf(encBob), "me", "bob"))
+        assertTrue(hasExistingPlainOneToOneDm(listOf(plainSelf), "me", "me"))
+        assertFalse(hasExistingPlainOneToOneDm(listOf(deletedPlain), "me", "carol"))
+        assertFalse(hasExistingPlainOneToOneDm(emptyList(), "me", "bob"))
     }
 
     @Config(sdk = [26])
