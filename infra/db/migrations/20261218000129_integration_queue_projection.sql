@@ -93,8 +93,9 @@ BEGIN
 END
 $$;
 
+-- Scope journal reads to this writer even when statistics describe an empty journal.
 CREATE FUNCTION public.integration_queue_flush() RETURNS trigger
-LANGUAGE plpgsql SECURITY DEFINER SET search_path = pg_catalog, pg_temp AS $$
+LANGUAGE plpgsql SECURITY DEFINER SET search_path = pg_catalog, pg_temp SET enable_seqscan = off AS $$
 DECLARE queued record;
 BEGIN
   IF NEW.sequence = 0 THEN
@@ -133,8 +134,9 @@ BEGIN
 END
 $$;
 
+-- Clearing a queue only replaces this writer's pending changes for that queue.
 CREATE FUNCTION public.integration_queue_clear() RETURNS trigger
-LANGUAGE plpgsql SECURITY DEFINER SET search_path = pg_catalog, pg_temp AS $$
+LANGUAGE plpgsql SECURITY DEFINER SET search_path = pg_catalog, pg_temp SET enable_seqscan = off AS $$
 DECLARE
   writer_id xid8 := pg_current_xact_id();
   target_table regclass := TG_ARGV[0]::regclass;
