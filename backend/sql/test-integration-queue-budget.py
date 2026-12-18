@@ -181,6 +181,40 @@ def logged_plans(output):
     ]
 
 
+def check_empty_writes(db):
+    journal = "public.integration_queue_changes"
+    key_columns = ("id", "post_id", "id", "slack_channel_id")
+    for table, key, insert in zip(projection, key_columns, add_due, strict=True):
+        empty = (
+            insert.replace("generate_series(1,%s)", "generate_series(1,0)"),
+            f"UPDATE {table} SET {key} = {key} WHERE false",
+            f"DELETE FROM {table} WHERE false",
+        )
+        for statement in empty:
+            db.execute("BEGIN")
+            db.execute(statement)
+            # The projection triggers are enabled, while unrelated triggers
+            # and foreign keys are skipped in this replica session.
+            assert db.execute("SELECT pg_current_xact_id_if_assigned() IS NULL") == "t", (table, statement)
+            db.execute("SET auto_explain.log_min_duration = 0")
+            assert not logged_plans(db.execute("COMMIT")), (table, statement)
+            db.execute("SET auto_explain.log_min_duration = -1")
+
+        db.execute("BEGIN")
+        db.execute(insert, 1)
+        pending = f"SELECT sequence,tick,delta FROM {journal} ORDER BY sequence"
+        before = db.execute(pending).splitlines()
+        assert len(before) == 2 and before[0] == "0||", table
+        for statement in empty:
+            db.execute(statement)
+        db.execute(f"UPDATE {table} SET queue_status_tracked = true WHERE {key} = 'due-1'")
+        assert before == db.execute(pending).splitlines(), table
+        db.execute("COMMIT")
+        assert db.execute(f"SELECT public.integration_queue_due('public.{projection[table]}',now())") == "1", table
+        db.execute(f"DELETE FROM {table} WHERE {key} = 'due-1'")
+        assert db.execute(f"SELECT count(*) FROM {journal}") == "0", table
+
+
 def write_plan_stats(statement_log, commit_log, statement, table, target, jobs, completion):
     statement_plans, commit_plans = map(logged_plans, (statement_log, commit_log))
     plans = statement_plans + commit_plans
@@ -569,6 +603,7 @@ with Session() as fixture:
     for table, target in projection.items():
         for event in ("track", "insert", "update", "delete", "clear"):
             fixture.execute(f"ALTER TABLE {table} ENABLE ALWAYS TRIGGER {event}_{target}")
+    check_empty_writes(fixture)
     check_write_budget(fixture, sizes if len(sizes) > 1 else (300, 3000))
     previous = 0
     for size in sizes:

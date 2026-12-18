@@ -45,6 +45,8 @@ Cargo feature による ActivityPub の除外については、Home のプロフ
 
 移行130の `-- atlas:txmode none` は、空行でファイル本文から区切ります。Atlas 1.3.0と配備用イメージの1.3.4では、空行がないとファイル全体がトランザクションに入り、最初の256行に達したときの `COMMIT` が `2D000` で失敗します。空のローカル DB `zoo_integration_queue_migration` を `INTEGRATION_QUEUE_MIGRATION_TEST_DATABASE_URL` に指定し、`python3 infra/db/tests/integration_queue_projection_migration.py` で、旧版の書き込みと並行した補完、中断後の Atlas 再適用、4キューの集計整合性を確認できます。
 
+差分の記録は、変更文の遷移行だけを時刻とシャードで集約し、相殺後に差分が残ったときにトランザクションIDを取得します。4キューの0行更新では `pg_current_xact_id_if_assigned()` が未割当を返し、差分や遅延処理は発生しません。同じトランザクションで先に積んだ差分は、後続の0行更新や相殺される更新を経てもコミット時に反映されます。
+
 管理 API の DB ロールには統合単位の件数関数の実行だけを許可します。処理ループのロールは、既存のキュー書き込みを通じて集計を更新します。認可後は統合ごとに並行して照会し、接続待ちは150 ms、開始後のアプリ待機は300 ms、DB の文実行は100 msで打ち切ります。一方が取得できない場合は `queue: null` を返し、正常側の数値と HTTP 200 を維持します。
 
 
