@@ -77,12 +77,17 @@ pub async fn attach_home_images(
 
 /// Called during E2EE conversion with the channel row exclusively locked.
 /// Returned object keys are safe to enqueue for removal only after commit.
+///
+/// An inclusive single-key range keeps the channel index preferable to a
+/// scan of all unattached rows under a generic plan with skewed channel sizes.
 pub async fn delete_unattached_channel_uploads(
     tx: &mut Transaction<'_>,
     channel_id: &str,
 ) -> Result<Vec<String>> {
     let rows = toasty::sql::query(
-        "DELETE FROM attachments WHERE channel_id = $1 AND message_id IS NULL RETURNING storage_key",
+        "DELETE FROM attachments
+         WHERE channel_id BETWEEN $1 AND $1 AND message_id IS NULL
+         RETURNING storage_key",
     )
     .bind(channel_id)
     .exec(tx)
@@ -101,12 +106,14 @@ pub async fn delete_unattached_channel_uploads(
         .collect())
 }
 
+/// Mark all attachments in the channel using the same bounded channel range.
 pub async fn mark_channel_attachments_sensitive(
     tx: &mut Transaction<'_>,
     channel_id: &str,
 ) -> Result<()> {
     toasty::sql::statement(
-        "UPDATE attachments SET is_sensitive=true WHERE channel_id=$1 AND NOT is_sensitive",
+        "UPDATE attachments SET is_sensitive=true
+         WHERE channel_id BETWEEN $1 AND $1 AND NOT is_sensitive",
     )
     .bind(channel_id)
     .exec(tx)
