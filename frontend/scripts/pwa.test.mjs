@@ -743,6 +743,8 @@ for (const path of [
   "/pwa-assets.json",
   "/mfm-emojis.json",
   "/compose-catalog.html",
+  "/privacy.html",
+  "/support.html",
 ]) {
   test(`direct navigation to ${path} keeps the static response`, async () => {
     const cacheContext = memoryCaches([

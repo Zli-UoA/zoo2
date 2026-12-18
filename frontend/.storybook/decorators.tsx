@@ -92,6 +92,8 @@ export function StoryRouter({
     return createRouter({
       routeTree: rootRoute.addChildren([
         homeRoute,
+        createRoute({ getParentRoute: () => rootRoute, path: "privacy.html" }),
+        createRoute({ getParentRoute: () => rootRoute, path: "support.html" }),
         createRoute({ getParentRoute: () => rootRoute, path: "home/posts/$postId" }),
         createRoute({ getParentRoute: () => rootRoute, path: "home/users/$actorId" }),
         channelRoute,

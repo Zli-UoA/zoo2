@@ -4,6 +4,7 @@ import { useEffect, useLayoutEffect, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
 import { ActivityPubProfileDetails, type ProfileDetails } from "../home/ActivityPubProfileDetails";
 import { HomePostContent } from "../home/HomePostContent";
+import { PublicPageContent, PublicPageIntro, publicCardClassName } from "./PublicPage";
 import { Avatar, AvatarFallback, AvatarImage } from "../ui/avatar";
 import { Button, buttonVariants } from "../ui/button";
 import { Input } from "../ui/input";
@@ -75,17 +76,7 @@ export function PublicProfile({ userId, before }: { userId: string; before?: str
   const address = account ? `@${account.user_name}@${new URL(account.actor_id).host}` : "";
   return (
     <main ref={scrollRoot} className="h-dvh overflow-y-auto bg-muted text-foreground">
-      <div className="mx-auto max-w-2xl space-y-6 px-4 py-6 sm:py-12">
-        <Link
-          to="/"
-          aria-label="Zoo"
-          className="inline-flex items-center gap-2.5 text-4xl font-extrabold leading-none tracking-tighter text-foreground"
-        >
-          <img src="/icons/zoo.svg" alt="" width={40} height={40} className="size-10 rounded-xl" />
-          <span>
-            Zoo<span className="text-primary">.</span>
-          </span>
-        </Link>
+      <PublicPageContent>
         {account ? (
           <>
             <title>{name} · Zoo</title>
@@ -96,7 +87,7 @@ export function PublicProfile({ userId, before }: { userId: string; before?: str
             <meta property="og:url" content={account.url} />
             <link rel="canonical" href={account.url} />
             <link rel="alternate" type="application/activity+json" href={account.actor_id} />
-            <section className="space-y-4 rounded-2xl border bg-card p-5 sm:p-8">
+            <PublicPageIntro>
               <ActivityPubProfileDetails
                 headingLevel={1}
                 account={{ ...account, id: account.actor_id, remote: true }}
@@ -129,17 +120,13 @@ export function PublicProfile({ userId, before }: { userId: string; before?: str
               >
                 {t("publicProfile.openInZoo")}
               </Link>
-            </section>
+            </PublicPageIntro>
             <section aria-labelledby="posts-heading" className="space-y-4">
               <h2 id="posts-heading" className="font-semibold">
                 {t("publicProfile.posts")}
               </h2>
               {data.posts.map((post) => (
-                <article
-                  key={post.id}
-                  id={`post-${post.id}`}
-                  className="rounded-2xl border bg-card p-5 sm:p-6"
-                >
+                <article key={post.id} id={`post-${post.id}`} className={publicCardClassName}>
                   <a
                     href={`#post-${post.id}`}
                     className="text-sm text-muted-foreground underline-offset-4 hover:underline"
@@ -193,7 +180,7 @@ export function PublicProfile({ userId, before }: { userId: string; before?: str
         ) : (
           <p role="status">{t("home.loading")}</p>
         )}
-      </div>
+      </PublicPageContent>
     </main>
   );
 }
