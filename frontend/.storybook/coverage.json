@@ -841,6 +841,8 @@
         "ActivityPubError",
         "ActivityPubSaveError",
         "SlackImport",
+        "Integrations",
+        "IntegrationsError",
         "CustomEmojis",
         "CustomEmojisMobile",
         "CustomEmojisEmpty",
@@ -1840,6 +1842,10 @@
     {
       "file": "src/components/layout/WorkspaceMembers.tsx",
       "story": "src/components/layout/WorkspaceMembers.stories.tsx"
+    },
+    {
+      "file": "src/components/layout/IntegrationSettings.tsx",
+      "story": "src/components/layout/ZooSettings.stories.tsx"
     },
     {
       "file": "src/components/layout/ZooSettings.tsx",

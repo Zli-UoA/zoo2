@@ -1,4 +1,20 @@
 {
+  "integrationStatus": {
+    "title": "Integration status",
+    "loadError": "Couldn't load integration status.",
+    "empty": "No integrations are registered.",
+    "service": "Service",
+    "enabled": "Enabled",
+    "disabled": "Disabled",
+    "oauth": "Account linking configuration",
+    "configuration": "Configuration",
+    "configured": "Configured",
+    "unconfigured": "Unconfigured",
+    "worker": "Worker mode",
+    "embedded": "Embedded",
+    "dedicated": "Dedicated process",
+    "off": "Off"
+  },
   "themeTopics": {
     "title": "Theme topics",
     "description": "Group joined channels by the start of their names. Enter the exact prefix, such as z- or z_. The longest match wins.",
