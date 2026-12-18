@@ -2113,7 +2113,7 @@ CREATE INDEX idx_slack_import_jobs_runnable ON slack_import_jobs (available_at)
   WHERE status IN ('analyzing', 'importing', 'fetching_files');
 CREATE INDEX idx_slack_scoped_zip_retry ON slack_import_jobs (storage_scope,available_at,id)
   WHERE source_id IS NULL AND status='cancelled' AND error='ZIP deletion pending' AND storage_key='slack-imports/'||id||'/export.zip';
-CREATE INDEX idx_slack_import_jobs_zip_cleanup ON slack_import_jobs (updated_at,id)
+CREATE INDEX idx_slack_scoped_zip_cleanup ON slack_import_jobs (storage_scope,updated_at,id)
   WHERE source_id IS NULL AND status IN ('cancelled','failed') AND storage_key='slack-imports/'||id||'/export.zip';
 CREATE INDEX idx_slack_import_jobs_ready ON slack_import_jobs (team_id,created_at,id)
   WHERE source_id IS NULL AND status='ready';
@@ -2332,8 +2332,12 @@ CREATE INDEX idx_slack_files_message ON slack_files (team_id, message_id);
 -- ジョブに紐づかない (または終わったジョブの) 添付を、順番に取得する行単位のループが引くためのインデックス
 CREATE INDEX idx_slack_scoped_recovery ON slack_files (COALESCE(upload_scope,''),created_at,slack_file_id,message_id)
   WHERE status='pending' OR (upload_key IS NOT NULL AND NOT cleanup_started AND status IN ('failed','skipped'));
-CREATE INDEX idx_slack_expired_files ON slack_files (lease_until)
-  WHERE status='pending' AND lease_token IS NOT NULL AND NOT cleanup_started;
+CREATE INDEX idx_slack_scoped_expired_files ON slack_files (COALESCE(upload_scope,''),lease_until)
+  WHERE status='pending' AND lease_token IS NOT NULL AND NOT cleanup_started AND attempts>=3
+    AND (upload_scope<>'' OR (upload_scope IS NULL AND upload_key IS NULL));
+CREATE INDEX idx_slack_scoped_team_expired_files ON slack_files (COALESCE(upload_scope,''),team_id,lease_until)
+  WHERE status='pending' AND lease_token IS NOT NULL AND NOT cleanup_started AND attempts>=3
+    AND (upload_scope<>'' OR (upload_scope IS NULL AND upload_key IS NULL));
 CREATE INDEX idx_slack_scoped_pending_cleanup ON slack_files (upload_scope,lease_until NULLS FIRST,team_id,slack_file_id,message_id)
   WHERE cleanup_started AND upload_key IS NOT NULL AND status='pending';
 CREATE INDEX idx_slack_scoped_team_cleanup ON slack_files (upload_scope,team_id,lease_until NULLS FIRST,slack_file_id,message_id)
