@@ -5,8 +5,6 @@ import {
   CALL_SOUNDS_STORAGE_KEY,
   isCallSoundsEnabled,
   playCallSound,
-  RINGBACK_INTERVAL_MS,
-  RINGTONE_INTERVAL_MS,
   setCallSoundsEnabled,
   startRingback,
   startRingtone,
@@ -75,7 +73,7 @@ describe("call sounds setting", () => {
   });
 });
 
-const tones: { end: number }[] = [];
+const tones: { startTime: number; end: number; pitch: number }[] = [];
 class FakeContext {
   state = "running";
   currentTime = 0;
@@ -83,10 +81,17 @@ class FakeContext {
   createOscillator() {
     const osc = {
       type: "",
-      frequency: { setValueAtTime() {} },
+      pitch: 0,
+      frequency: {
+        setValueAtTime(value: number) {
+          osc.pitch = value;
+        },
+      },
       connect() {},
       end: Infinity,
-      start() {
+      startTime: 0,
+      start(when: number) {
+        this.startTime = when;
         tones.push(this);
       },
       stop(when?: number) {
@@ -118,17 +123,35 @@ describe("通話の呼び出し音", () => {
     vi.unstubAllGlobals();
   });
 
+  function expectRingtone() {
+    expect(tones).toHaveLength(4);
+    const [high, low, highAgain, lowAgain] = [...tones].sort((a, b) => a.startTime - b.startTime);
+    expect(high.startTime).toBeLessThan(low.startTime);
+    expect(low.startTime).toBeLessThan(highAgain.startTime);
+    expect(highAgain.startTime).toBeLessThan(lowAgain.startTime);
+    expect(high.pitch).toBeGreaterThan(low.pitch);
+    expect(highAgain.pitch).toBe(high.pitch);
+    expect(lowAgain.pitch).toBe(low.pitch);
+  }
+
+  function expectRingback() {
+    expect(tones).toHaveLength(2);
+    expect(tones[0].pitch).not.toBe(tones[1].pitch);
+    expect(tones[0].startTime).toBe(tones[1].startTime);
+  }
+
   it.each([
-    ["着信音", startRingtone, RINGTONE_INTERVAL_MS],
-    ["発信音", startRingback, RINGBACK_INTERVAL_MS],
-  ] as const)("%s はすぐに鳴り、前の音が終わってから停止まで繰り返す", (_, start, interval) => {
+    ["着信音", 1200, startRingtone, expectRingtone],
+    ["発信音", 2900, startRingback, expectRingback],
+  ] as const)("%s はすぐに鳴り、%i ミリ秒ごとに繰り返す", (_, interval, start, checkSound) => {
     const stop = start();
-    if (start === startRingtone) expect(interval).toBeLessThan(2000);
-    expect(tones.length).toBeGreaterThan(0);
+    checkSound();
     expect(Math.max(...tones.map((tone) => tone.end)) * 1000).toBeLessThan(interval);
     tones.length = 0;
-    vi.advanceTimersByTime(interval);
-    expect(tones.length).toBeGreaterThan(0);
+    vi.advanceTimersByTime(interval - 1);
+    expect(tones).toHaveLength(0);
+    vi.advanceTimersByTime(1);
+    checkSound();
     stop();
     tones.length = 0;
     vi.advanceTimersByTime(interval * 3);
@@ -138,7 +161,7 @@ describe("通話の呼び出し音", () => {
   it("設定がオフなら発信音は鳴らない", () => {
     setCallSoundsEnabled(false);
     const stop = startRingback();
-    vi.advanceTimersByTime(RINGBACK_INTERVAL_MS);
+    vi.advanceTimersByTime(2900);
     stop();
     expect(tones).toHaveLength(0);
   });

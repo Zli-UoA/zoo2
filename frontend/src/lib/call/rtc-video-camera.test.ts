@@ -25,7 +25,7 @@ describe("acquireCamera の制約", () => {
     expect(getUserMedia).toHaveBeenCalledTimes(1);
     expect(getUserMedia).toHaveBeenCalledWith({
       audio: false,
-      video: { width: expect.anything(), height: expect.anything(), frameRate: expect.anything() },
+      video: { width: { ideal: 640 }, height: { ideal: 360 }, frameRate: { ideal: 15, max: 30 } },
     });
   });
 
@@ -33,8 +33,8 @@ describe("acquireCamera の制約", () => {
     getUserMedia.mockImplementation(async ({ video }) => {
       if (typeof video !== "object" || video.frameRate) throw overconstrained();
       expect(video).toEqual({
-        width: expect.anything(),
-        height: expect.anything(),
+        width: { ideal: 640 },
+        height: { ideal: 360 },
         deviceId: { exact: "cam-1" },
       });
       return stream;

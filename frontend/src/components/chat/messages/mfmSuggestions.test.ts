@@ -3,6 +3,7 @@ import { insertMfm, mfmOptions, mfmQuery } from "./mfmSuggestions";
 
 describe("MFM suggestions", () => {
   it("finds the bracketed prefix at the caret", () => {
+    expect(mfmQuery("hello $[ tail", 8)).toEqual({ start: 6, end: 8, query: "" });
     expect(mfmQuery("hello $[je tail", 10)).toEqual({ start: 6, end: 10, query: "je" });
   });
   it("filters by function prefix", () => {

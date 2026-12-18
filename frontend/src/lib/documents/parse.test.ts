@@ -485,6 +485,7 @@ it.each([
   "<!DOCTYPE html> <head> の後に <body> と <br> を書いてください </html>",
   "<!DOCTYPE html><title>通知</title> の後に <p> タグを追加してください。",
   "<!doctype html><html><head><title>通知</title></head><body>例</body></html> の <title> を変更してください。",
+  "<!doctype html><html><head><title>通知</title></head><body>例</body></html> の説明",
   "<html><p>例</p></html> 説明 <!-- 末尾 -->",
   '<html> 属性値に <p title="</html>"> と記載',
   "<html> コメント内に <!-- </html>",
@@ -516,10 +517,12 @@ it.each([
   "<html><body>の中では<table>と</table>で表を作ってください。",
   "<html><body><table><tr><td></td></tr></table>\n上の表に値を書いてください。",
   "<html><body><table><tr><td></tr></table>\n上の表に値を書いてください。",
+  "<html><body><p></p>\n上のタグで文章を囲んでください。",
   "<html> <p>Example</p> is a paragraph element",
   '<html><body> の中では <br> と <img src="photo.png"> を使います。',
   '<!doctype html><head><title>受付通知</title></head><body> 受付票です。<img src="cid:missing">',
   "<!doctype html><head><title>記入例</title></head><body> 段落の先頭には <p> を書いてください。",
+  "<!doctype html><head><title>記入例</title></head><body> 段落の最後には </p> を書いてください。",
 ])("shows the source first when markup is used in prose (%s)", async (body) => {
   const section = await parseMailSection(body);
   expect(section.source?.trim()).toBe(body);
