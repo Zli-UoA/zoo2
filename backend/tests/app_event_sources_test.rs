@@ -1225,39 +1225,60 @@ async fn unfurl_rechecks_membership_and_token_after_waiting_for_an_edited_post()
 #[tokio::test]
 async fn oversized_unfurl_url_is_rejected_without_writing() -> anyhow::Result<()> {
     let f = fixture().await?;
+    let compressible_url = format!("https://example.com/object?q={}", "a".repeat(32_768));
     let message = ok(
         &f.app,
         "POST",
         "/api/messages",
         &f.owner,
-        json!({"channel_id":f.channel,"content":"https://example.com/object"}),
+        json!({"channel_id":f.channel,"content":compressible_url}),
     )
     .await;
     let id = message["data"]["id"].as_str().unwrap();
     let path = format!("/api/apps/v1/messages/{id}/unfurls");
-    // Use a long query with little repetition so PostgreSQL cannot compress it to fit the index.
-    let query: String = (0..160)
-        .map(|_| Uuid::new_v4().simple().to_string())
-        .collect();
-    let (status, body) = request(
+    // These keys exceed the B-tree page limit and the index tuple format limit, respectively.
+    for chunks in [160, 1_024] {
+        let query: String = (0..chunks)
+            .map(|_| Uuid::new_v4().simple().to_string())
+            .collect();
+        let (status, body) = request(
+            &f.app,
+            "POST",
+            &path,
+            &f.token,
+            json!({"url":format!("https://example.com/object?q={query}"),"card":{"title":"Preview"}}),
+        )
+        .await;
+        assert_eq!(status, StatusCode::BAD_REQUEST, "{chunks} chunks: {body}");
+
+        let mut db = f.state.db.clone();
+        let mut tx = db.transaction().await?;
+        let unchanged = apps::one(
+            &mut tx,
+            "SELECT to_json(app_unfurls IS NULL AND NOT EXISTS(SELECT 1 FROM app_link_unfurls WHERE message_id=$1))::text FROM messages WHERE id=$1",
+            &[id],
+        )
+        .await?;
+        assert_eq!(unchanged, true);
+    }
+
+    ok(
         &f.app,
         "POST",
         &path,
         &f.token,
-        json!({"url":format!("https://example.com/object?q={query}"),"card":{"title":"Preview"}}),
+        json!({"url":compressible_url,"card":{"title":"Preview"}}),
     )
     .await;
-    assert_eq!(status, StatusCode::BAD_REQUEST, "{body}");
-
     let mut db = f.state.db.clone();
     let mut tx = db.transaction().await?;
-    let unchanged = apps::one(
+    let projection = apps::one(
         &mut tx,
-        "SELECT to_json(app_unfurls IS NULL AND NOT EXISTS(SELECT 1 FROM app_link_unfurls WHERE message_id=$1))::text FROM messages WHERE id=$1",
+        "SELECT app_unfurls FROM messages WHERE id=$1",
         &[id],
     )
     .await?;
-    assert_eq!(unchanged, true);
+    assert_eq!(projection[0]["url"], compressible_url);
     Ok(())
 }
 

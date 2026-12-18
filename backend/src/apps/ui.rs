@@ -1391,12 +1391,21 @@ fn unfurl_upsert_error(err: toasty::Error) -> AppError {
             .downcast_ref::<tokio_postgres::Error>()
             .and_then(|cause| cause.as_db_error())
             && *pg.code() == tokio_postgres::error::SqlState::PROGRAM_LIMIT_EXCEEDED
-            && pg.table() == Some("app_link_unfurls")
-            && pg.constraint() == Some("app_link_unfurls_pkey")
-            && pg.routine() == Some("_bt_check_third_page")
         {
-            // PostgreSQL can reject the key before the locked message's URL check.
-            return bad("Link is too long for a preview");
+            let btree_page_limit = pg.routine() == Some("_bt_check_third_page")
+                && pg.table() == Some("app_link_unfurls")
+                && pg.constraint() == Some("app_link_unfurls_pkey");
+            // The tuple size check reports no relation. This UPSERT writes one index, and
+            // PostgreSQL includes a SQL context when the error comes from a nested statement.
+            let index_tuple_limit = pg.file() == Some("indextuple.c")
+                && matches!(
+                    pg.routine(),
+                    Some("index_form_tuple" | "index_form_tuple_context")
+                )
+                && pg.where_().is_none();
+            if btree_page_limit || index_tuple_limit {
+                return bad("Link is too long for a preview");
+            }
         }
         source = cause.source();
     }
