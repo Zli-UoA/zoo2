@@ -3,7 +3,7 @@ import { selectIos } from './ios-test-selection.mjs';
 import { appendFileSync, readFileSync } from 'node:fs';
 import { pathToFileURL } from 'node:url';
 import { classifyTranslationChanges, isFrontendLocale, isFrontendTestInput, isLightweightChange, readChanges, testBaseSha, usesSelectiveTests, validateChangedTranslations, workflowChanges } from './test-selection-diff.mjs';
-import { routeTestTargets, testLeg } from './backend-e2e-selection.mjs';
+import { e2eLegs, routeTestTargets } from './backend-e2e-selection.mjs';
 import { backendPackages, domainBudgets, domainTargets, workspaceGraph } from './backend-test-selection.mjs';
 import { isVitestInput } from './frontend-test-selection.mjs';
 import { fixtureTestChanges, isStorybookVitestInput } from './frontend-test-selection-paths.mjs';
@@ -48,7 +48,7 @@ export function selectSuites(eventName, changes) {
   const full = reason => ({
     reason, frontend: Object.fromEntries(suites.map(s => [s, true])),
     frontendBuild: { check: true, build: true, wasm: true },
-    backend: { full: true, targets: [], legs: ['slack', 'core'], run: true, emoji: true },
+    backend: { full: true, targets: [], legs: e2eLegs({ full: true }), run: true, emoji: true },
   });
   if (!usesSelectiveTests(eventName)) return full('push and manual runs use all suites by default');
   if (!changes?.length) return full('diff unavailable or empty');
@@ -103,7 +103,7 @@ export function selectSuites(eventName, changes) {
     frontendBuild: { check: true, build: false, wasm: true },
     backend: {
       full: false, targets: unique, run: unique.length > 0,
-      legs: [...new Set(unique.map(testLeg))].sort(), emoji: unique.includes('emoji_service_test'),
+      legs: e2eLegs({ targets: unique }), emoji: unique.includes('emoji_service_test'),
     },
   };
 }
@@ -204,7 +204,7 @@ function selectByInput(changes, full) {
   frontendBuild.check ||= frontendBuild.build || frontend.unit || frontend.browser || frontend.vrt || frontend.storybook;
   frontendBuild.wasm = frontendBuild.check || ['pwa', 'avatar', 'offline', 'i18n', 'layout', 'frontend-selection', 'catalog'].some(suite => frontend[suite]);
   backend.targets = backend.full ? [] : [...targets].sort();
-  backend.legs = backend.full ? ['slack', 'core'] : [...new Set(backend.targets.map(testLeg))].sort();
+  backend.legs = e2eLegs(backend);
   backend.run = backend.legs.length > 0;
   backend.emoji = backend.full || targets.has('emoji_service_test');
   return { reason: 'Suites selected by input', affected: Object.fromEntries(affected), frontend, frontendBuild, backend };
@@ -295,7 +295,8 @@ export function selectWorkflowPlan(eventName, workflow, changes, base) {
       const targets = domainTargets(changes, packages);
       if (targets) {
         Object.assign(selection.backend, { full: false, source: true, targets, domainChecks: true });
-        selection.reason = 'Audited domain consumers and both special DB partitions';
+        selection.backend.legs = e2eLegs(selection.backend);
+        selection.reason = 'Audited domain consumers and special DB checks';
       }
     }
   }

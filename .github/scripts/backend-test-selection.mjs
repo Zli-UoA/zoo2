@@ -46,9 +46,8 @@ const knownSql = new Set([
 export function domainTargets(changes, packages) {
   // A further reverse dependency can expose additional routes through backend.
   const owners = new Set(['backend']);
-  // Preserve both disposable DBs, including the queue, grants and ignored
-  // library tests. ActivityPub and integration status run on different legs.
-  const targets = new Set(['activitypub_test', 'integrations_status_test']);
+  // Special DB checks are selected independently of integration binaries.
+  const targets = new Set();
   for (const { path } of changes) {
     if (!path.startsWith(domainPrefix)) return;
     const file = path.slice(domainPrefix.length);

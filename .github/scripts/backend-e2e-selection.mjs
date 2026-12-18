@@ -16,10 +16,30 @@ export const slackTests = [
   // app_event_sources_test と同じく、全イベントを購読する App を入れるので、チャンネルを消すテストと DB を分ける。
   'message_components_test',
 ];
-export const testLeg = name => slackTests.includes(name) ? 'slack' : 'core';
+const ordinary = ['timeline', 'access', 'collab', 'slack'];
+const special = ['slack-budget', 'slack-replay', 'roles'];
+
+export function testLeg(name) {
+  // Preserve the isolated event subscribers. Split the old core binaries by
+  // measured runtime, keeping the attachment budget away from Slack imports.
+  if (slackTests.includes(name)) return 'slack';
+  if (/^(account_|api_|channel_|deleted_|display_|dm|emoji_|forward|home_|reaction|read_|reply_|search|theme_|thread|translate|typing)/.test(name)) return 'timeline';
+  if (/^(admin_|apns|attachment|call|e2ee_|oidc_|phone_|rbac|shape_|sip_|validation)/.test(name)) return 'access';
+  return 'collab';
+}
+
+export function e2eLegs({ full, domainChecks, targets }) {
+  if (full) return [...ordinary, ...special];
+  const legs = new Set(targets.map(testLeg));
+  if (domainChecks) return [...legs, ...special];
+  // Test-only edits can change the ignored cases or restricted-role paths.
+  if (targets.some(t => /^(slack_|forwards_test$)/.test(t))) legs.add('slack-replay');
+  if (targets.includes('integrations_status_test')) legs.add('roles');
+  return [...legs].sort();
+}
 
 // These routes have dedicated integration coverage. Shared routes, support code,
-// migrations and unclassified paths keep both partitions.
+// migrations and unclassified paths keep all partitions.
 export const routeTestTargets = {
   'backend/src/routes/apns.rs': ['apns_test'],
   'backend/src/routes/bubble_chat.rs': ['bubble_chat_test'],
@@ -31,7 +51,14 @@ export const routeTestTargets = {
 };
 
 export function cargoCommands(selection, leg, files, cases = {}) {
-  if (!['slack', 'core'].includes(leg)) throw new Error('Invalid E2E leg');
+  if (leg === 'roles' && (selection.full || selection.domainChecks)) {
+    return [
+      ['test', '--lib', 'activitypub::', '--', selection.check ? '--ignored' : '--include-ignored', '--test-threads=1'],
+      ['test', '--lib', 'apps::zap::', '--', '--ignored', '--test-threads=1'],
+    ];
+  }
+  if (special.includes(leg)) return [];
+  if (!ordinary.includes(leg)) throw new Error('Invalid E2E leg');
   const targets = selection.full ? files.filter(f => f.endsWith('.rs')).map(f => f.slice(0, -3)) : selection.targets;
   if (!Array.isArray(targets) || targets.some(t => !/^[a-zA-Z0-9_]+$/.test(t))) throw new Error('Invalid test targets');
   const selected = targets.filter(t => testLeg(t) === leg).sort();
@@ -44,8 +71,6 @@ export function cargoCommands(selection, leg, files, cases = {}) {
   for (const target of selected.filter(target => Object.hasOwn(cases, target))) {
     commands.push(['test', '--test', target, '--', '--exact', ...cases[target]]);
   }
-  if ((selection.full || selection.domainChecks) && leg === 'slack') commands.push(['test', '--lib', 'activitypub::', '--', '--include-ignored', '--test-threads=1']);
-  if ((selection.full || selection.domainChecks) && leg === 'core') commands.push(['test', '--lib', 'apps::zap::', '--', '--ignored', '--test-threads=1']);
   return commands;
 }
 
@@ -94,7 +119,7 @@ if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) 
   const commands = cargoCommands(selection, leg, readdirSync('tests'), cases);
   // Cargo auto-discovers domains/*/tests/*.rs and tests/*/main.rs, but
   // fixtures included by backend are not standalone test binaries.
-  if (leg === 'core' && (selection.full || selection.domainChecks)) {
+  if (leg === 'roles' && (selection.full || selection.domainChecks)) {
     const metadata = JSON.parse(execFileSync('cargo', [
       'metadata', '--no-deps', '--locked', '--offline', '--format-version=1',
     ], { encoding: 'utf8' }));
