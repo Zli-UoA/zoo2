@@ -649,7 +649,9 @@ export class AndroidVideo {
     const rows = Math.max(1, Math.ceil(shown / columns));
     stage.style.gap = full ? "0" : "8px";
     stage.style.gridTemplateColumns = `repeat(${columns}, minmax(0, 1fr))`;
-    stage.style.gridTemplateRows = `repeat(${rows}, minmax(${TARGET_PX}px, 1fr))`;
+    // 通常表示では操作ボタンの下に名前一行と上下の余白を確保する。
+    const minRow = full ? TARGET_PX : TARGET_PX + 38;
+    stage.style.gridTemplateRows = `repeat(${rows}, minmax(${minRow}px, 1fr))`;
   }
 
   /** 押したら Kotlin に切り替えを頼む（状態の送信と向きの決定は Kotlin が持つ）。 */

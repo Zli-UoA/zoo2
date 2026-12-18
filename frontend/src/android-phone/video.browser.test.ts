@@ -356,7 +356,10 @@ it("opens a tile full screen with zoom controls, keeps the mirror, and resets on
     const tile = button("全画面確認")!.parentElement!;
     const stage = tile.parentElement!;
     stage.style.height = "36px";
-    expect(tile.clientHeight).toBeGreaterThanOrEqual(48);
+    const name = tile.querySelector("div > span:last-child")!;
+    expect(name.getBoundingClientRect().top).toBeGreaterThanOrEqual(
+      button("全画面確認")!.getBoundingClientRect().bottom,
+    );
     expect(stage.scrollHeight).toBeGreaterThan(stage.clientHeight);
     expect(getComputedStyle(stage).overflowY).toBe("auto");
     stage.style.height = "";
