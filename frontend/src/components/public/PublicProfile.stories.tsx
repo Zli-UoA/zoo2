@@ -1,4 +1,6 @@
 import type { Meta, StoryObj } from "@storybook/react-vite";
+import { within } from "storybook/test";
+import { playForImplementation } from "../../../.storybook/play-for-implementation";
 import { http, HttpResponse } from "msw";
 import { publicProfile, imagePublicProfile } from "../../../.storybook/public-profile-fixtures";
 import { homeImageHandler } from "../../../.storybook/home-fixtures";
@@ -17,7 +19,11 @@ const meta = {
 export default meta;
 type Story = StoryObj<typeof meta>;
 
-export const Default: Story = {};
+export const Default: Story = {
+  play: playForImplementation(async ({ canvasElement }) => {
+    await within(canvasElement).findByRole("heading", { level: 1, name: "Alice / アリス" });
+  }),
+};
 export const NotFound: Story = {
   parameters: {
     msw: { handlers: [http.get(endpoint, () => new HttpResponse(null, { status: 404 }))] },

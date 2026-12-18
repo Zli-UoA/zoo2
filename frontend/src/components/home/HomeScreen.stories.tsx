@@ -84,7 +84,11 @@ async function expectComposerClosed() {
   );
 }
 
-export const Default: Story = {};
+export const Default: Story = {
+  play: playForImplementation(async ({ canvasElement }) => {
+    await within(canvasElement).findByText(/Homeから最初の公開投稿です/);
+  }),
+};
 export const Mobile: Story = { ...Default, globals: { viewport: { value: "mobile" } } };
 let submittedContent: string | null = null;
 export const Submit: Story = {

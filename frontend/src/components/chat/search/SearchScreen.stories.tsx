@@ -208,7 +208,11 @@ export const SubmitQuery: Story = {
   }),
 };
 
-export const All: Story = {};
+export const All: Story = {
+  play: playForImplementation(async ({ canvasElement }) => {
+    await within(canvasElement).findByRole("list", { name: "すべて" });
+  }),
+};
 
 /** 本文を押しても開く。`AppShell` と同じく、画面全体が `<main tabIndex={-1}>` の中にあっても。 */
 export const OpenFromRow: Story = {
