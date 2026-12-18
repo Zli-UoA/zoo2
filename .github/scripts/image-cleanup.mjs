@@ -7,6 +7,7 @@ import {components, mainReleases} from "./image-plan.mjs";
 // 本番ではリリースタグ付きの digest と、その OCI index の参照先を残す。
 // latest・preview などそれ以外のタグが付いたバージョンは削除しない。
 const SHA = '[a-f0-9]{40}';
+const oidcTag = new RegExp(`^oidc-${SHA}-[a-f0-9]{64}$`);
 const mainTag = new RegExp(`^${SHA}$`);
 const releaseTag = /^[01]\.0\.[1-9][0-9]*$/;
 const previewTag = new RegExp(`^preview-${SHA}$`);
@@ -48,7 +49,7 @@ export function candidates(versions, openPRs, {closedPR = null, mainHead = null,
     if (baseline && (tags.includes(baseline) || tags.includes(`preview-${baseline}`))) return false;
     if (!tags.length) return now - Date.parse(v.created_at) >= 24 * 60 * 60 * 1000;
     if (closedPR !== null) return !openPRs.has(closedPR) && tags.every(t => Number(t.match(prTag)?.[1]) === closedPR);
-    return !keep.has(v.id) && tags.every(t => mainTag.test(t) || releaseTag.test(t) || previewTag.test(t) || prTag.test(t));
+    return !keep.has(v.id) && tags.every(t => mainTag.test(t) || (production && oidcTag.test(t)) || releaseTag.test(t) || previewTag.test(t) || prTag.test(t));
   });
 }
 
@@ -148,7 +149,7 @@ export default async function cleanup({github, context, core, production = false
       const params = {org: owner, package_type: 'container', package_name};
       const versions = await ignoreMissing(() => registry.paginate(registry.rest.packages.getAllPackageVersionsForPackageOwnedByOrg, {...params, per_page: 100}));
       if (versions === null) { core.notice(`${package_name}: not found`); continue; }
-      const selected = candidates(versions, open, {closedPR, mainHead, baseline: baselines[component]?.sha, production});
+      const selected = candidates(versions, open, {closedPR, mainHead, baseline: baselines[component]?.build, production});
       if (!selected.length) continue;
       const selectedIDs = new Set(selected.map(v => v.id));
       // マニフェストの参照関係を読むため、GHCR の Registry API を pull 権限のトークンで呼ぶ。

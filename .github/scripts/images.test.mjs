@@ -119,7 +119,7 @@ function planFixture({files = [], fork = false, state = 'open', currentSha = sha
   const core = {setOutput: (key, value) => {outputs[key] = value;}, summary: {addHeading() {return this;}, addCodeBlock() {return this;}, async write() {}}};
   const context = {repo: {owner: 'Zli-UoA', repo: 'zoo2'}, sha: sha(99), payload: {pull_request: {number: 7, head: {sha: sha(1), repo: {full_name: fork ? 'someone/zoo2' : 'Zli-UoA/zoo2'}}}}};
   let requestedVersions = false;
-  const github = {rest: {pulls: {get: async () => ({data: {state, head: {sha: currentSha}}}), listFiles: 'listFiles'}, packages: {getAllPackageVersionsForPackageOwnedByOrg: 'versions'}}, paginate: async (method, params) => {
+  const github = {rest: {repos: {getBranch: async () => ({data: {commit: {sha: context.sha}}})}, pulls: {get: async () => ({data: {state, head: {sha: currentSha}}}), listFiles: 'listFiles'}, packages: {getAllPackageVersionsForPackageOwnedByOrg: 'versions'}}, paginate: async (method, params) => {
     assert.equal(params.per_page, 100);
     // latest は main の SHA 98 を指す。より新しいバージョンがあっても昇格済みの SHA を使う。
     if (method === 'versions') { requestedVersions = true; return [version(2, [sha(97)]), version(1, ['latest', sha(98), '1.0.10'])]; }
@@ -196,6 +196,34 @@ test('hadPreviewChanges treats a truncated Compare diff as already previewed', (
   assert.equal(hadPreviewChanges(truncated), true);
   assert.equal(hadPreviewChanges(truncated.slice(0, 299)), false);
 });
+test("main reuses an unpublished backend and the released migration without scheduling builds", async () => {
+  const f = planFixture();
+  f.context.payload = {};
+  f.context.runNumber = 42;
+  const backend = { ...version(1, [sha(97)]), name: "sha256:" + "a".repeat(64) };
+  const release = { ...version(2, [sha(98), "1.0.10"]), name: "sha256:" + "b".repeat(64) };
+  f.github.paginate = async (_, {package_name}) => package_name.endsWith("-backend") ? [backend, release] : [release];
+  await plan({...f, changedPaths: async base => base === sha(98) ? ["backend/src/lib.rs"] : ["AGENTS.md"]});
+  assert.equal(f.outputs.enabled, "true");
+  assert.equal(f.outputs.has_images, "false");
+  const selected = JSON.parse(f.outputs.selected);
+  assert.deepEqual(selected, ["backend", "migrate"]);
+  const aliases = promotionAliases(selected, sha(99), f.outputs.release, JSON.parse(f.outputs.reuse));
+  assert.deepEqual(aliases.slice(0, 2).map(([,tag]) => tag), Array(2).fill("plan-1.0.42-backend_migrate"));
+  assert.deepEqual(aliases.filter(([,tag]) => tag === "commit-1.0.42-" + sha(99)).map(a => a[2]),
+    [backend.name, release.name]);
+  assert.deepEqual(aliases.at(-1), ["ghcr.io/zli-uoa/zoo2-migrate", "1.0.42", release.name]);
+});
+
+test("stale main exits before reading package versions", async () => {
+  const f = planFixture();
+  f.context.payload = {};
+  f.github.rest.repos.getBranch = async () => ({data: {commit: {sha: sha(100)}}});
+  await plan(f);
+  assert.equal(f.outputs.enabled, "false");
+  assert.equal(f.readVersions(), false);
+});
+
 test("main selects only frontend for a frontend-only diff", async () => {
   const fixture = planFixture();
   fixture.context.payload = {};
