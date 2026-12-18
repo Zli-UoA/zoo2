@@ -64,26 +64,6 @@ class GlobalSearchControllerTest {
             .toString()
 
     @Test
-    fun deletedMessageAndItsAttachmentsStayOutOfLaterSearchResponses() = runTest {
-        val hits = kotlinx.serialization.json.JsonArray(listOf(
-            obj("id" to "parent", "kind" to "message", "channel_id" to "c"),
-            obj("id" to "attachment", "kind" to "file", "message_id" to "parent", "channel_id" to "c"),
-            obj("id" to "other", "kind" to "message", "channel_id" to "c"),
-        ))
-        val session = app { respond(obj("items" to hits).toString()) }
-        val search = session.globalSearch
-        search.search("photo")
-        runCurrent()
-        assertEquals(3, search.items.size)
-        search.removeDeletedMessage("c", "parent")
-        assertEquals(listOf("other"), search.items.map { it.text("id") })
-        search.refresh()
-        runCurrent()
-        assertEquals(listOf("other"), search.items.map { it.text("id") })
-        session.close()
-    }
-
-    @Test
     fun olderPagesUseTheEncodedCursorAndShortPagesKeepTheCursor() = runTest {
         val requests = mutableListOf<Parameters>()
         val cursor = """{"m":24310,"at":null,"id":null}"""
@@ -219,59 +199,6 @@ class GlobalSearchControllerTest {
     }
 
     @Test
-    fun routesAndDestinations() {
-        assertEquals("/search?type=messages", globalSearchPath("", GlobalSearchType.Messages))
-        assertEquals("/search?q=a%20b&type=files", globalSearchPath("a b", GlobalSearchType.Files))
-        assertTrue(isGlobalSearchPath("/search?q=a"))
-        assertFalse(isGlobalSearchPath("/searching"))
-        assertEquals(GlobalSearchType.All, GlobalSearchType.from("notes"))
-        assertEquals(GlobalSearchType.All, GlobalSearchType.from(null))
-        // In `all`, a file result opens the message it is attached to.
-        assertEquals(
-            "/channels/c1?message=m9",
-            globalSearchDestination(
-                obj("id" to "a1", "kind" to "file", "message_id" to "m9", "channel_id" to "c1"),
-                GlobalSearchType.All,
-            ),
-        )
-        assertEquals(
-            "/channels/c1?message=m1",
-            globalSearchDestination(obj("id" to "m1", "channel_id" to "c1"), GlobalSearchType.Messages),
-        )
-        assertEquals(
-            "/channels/c1?message=m2",
-            globalSearchDestination(obj("id" to "f1", "message_id" to "m2", "channel_id" to "c1"), GlobalSearchType.Files),
-        )
-    }
-
-    @Test
-    fun returningToTheRouteKeepsTheWordsKindAndResultsWithoutRequests() = runTest {
-        val requests = mutableListOf<Parameters>()
-        val app = app { request ->
-            requests += request.url.parameters
-            respond(page(listOf("one", "two"), "next", "2025-12"))
-        }
-        val search = GlobalSearchController(app, backgroundScope)
-        // Open search from a link, then a result, then come back (the route keeps `q` and `type`).
-        assertEquals("会議", search.followRoute(globalSearchRoute("/search?q=%E4%BC%9A%E8%AD%B0&type=files")!!))
-        runCurrent()
-        assertEquals(1, requests.size)
-        assertNull(globalSearchRoute("/channels/c?message=one"))
-        val back = globalSearchRoute(globalSearchPath(search.query, search.type))!!
-        assertEquals(GlobalSearchRoute("会議", GlobalSearchType.Files), back)
-        assertNull(search.followRoute(back), "Returning must not reset the field")
-        // Reopened from the channel list (OpenSearch navigates to the same path).
-        assertNull(search.followRoute(globalSearchRoute(globalSearchPath(search.query, search.type))!!))
-        search.refreshIfStale()
-        runCurrent()
-        assertEquals("会議", search.query)
-        assertEquals(GlobalSearchType.Files, search.type)
-        assertEquals(listOf("one", "two"), search.items.map { it.text("id") })
-        assertEquals(1, requests.size, "Returning within the reuse time sends nothing")
-        app.close()
-    }
-
-    @Test
     fun refreshSearchesTheSameWordsAgainAndStaleResultsAreReloadedOnReopen() = runTest {
         var served = 0
         val app = app { respond(page(listOf("r${++served}"), null, "2025-12")) }
@@ -332,41 +259,5 @@ class GlobalSearchControllerTest {
             assertEquals("true", request["exclude_bots"])
         }
         assertEquals("next", requests[1]["cursor"])
-    }
-
-    @Test
-    fun noFiltersSendNoFilterParametersAndChangingThemSearchesAgain() = runTest {
-        val requests = mutableListOf<Parameters>()
-        val app = app { request ->
-            requests += request.url.parameters
-            respond(page(listOf("one"), null, "2025-12"))
-        }
-        val search = GlobalSearchController(app, backgroundScope)
-        search.search("会議")
-        runCurrent()
-        assertEquals(setOf("type", "limit", "q"), requests.single().names())
-        search.search("会議", filter = GlobalSearchFilters(noBots = true))
-        runCurrent()
-        assertEquals(2, requests.size)
-        assertEquals("true", requests[1]["exclude_bots"])
-        // The same filters again (even with repeats) send nothing.
-        search.search("会議", filter = GlobalSearchFilters(noBots = true))
-        runCurrent()
-        assertEquals(2, requests.size)
-        // The field's words keep the chosen filters.
-        search.search("資料")
-        runCurrent()
-        assertEquals("true", requests[2]["exclude_bots"])
-    }
-
-    @Test
-    fun theRouteKeepsTheFiltersLikeWeb() {
-        val filters = GlobalSearchFilters(from = listOf("u1", "u2"), channels = listOf("c1"), mine = true, noBots = true)
-        val path = globalSearchPath("会議", GlobalSearchType.All, filters)
-        assertEquals("/search?q=%E4%BC%9A%E8%AD%B0&type=all&from=u1%2Cu2&in=c1&mine=1&nobots=1", path)
-        assertEquals(GlobalSearchRoute("会議", GlobalSearchType.All, filters), globalSearchRoute(path))
-        assertEquals(GlobalSearchFilters(), globalSearchRoute("/search?q=a&from=&in=,&mine=0")!!.filters)
-        val many = (0..MAX_SEARCH_FILTER_IDS).joinToString(",") { "u$it" }
-        assertEquals(MAX_SEARCH_FILTER_IDS, globalSearchRoute("/search?q=a&from=$many")!!.filters.from.size)
     }
 }

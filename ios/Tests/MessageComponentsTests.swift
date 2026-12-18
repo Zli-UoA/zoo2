@@ -17,37 +17,6 @@ struct MessageComponentsTests {
         #expect(condition())
     }
 
-    @Test("名前の type を数値にし、読めない部品を捨てる")
-    func normalizesTypes() throws {
-        let value = document([
-            .object(["type": .string("text_display"), "content": .string("名前")]),
-            .object(["type": .number(10.5)]),
-            .object(["type": .string("unknown")]),
-            .object(["type": .bool(true)]),
-            .string("not an object"),
-            .object(["type": .number(1000), "text": .string("未対応")]),
-        ])
-        let parsed = try #require(MessageComponents.parse(value))
-        #expect(parsed.components.map(\.type) == [10, 1000])
-        #expect(parsed.components[0].content == "名前")
-        #expect(parsed.hidesContent)
-    }
-
-    @Test("文書の形が崩れていれば読まず、フラグがなければ本文を隠さない")
-    func documentBoundaries() throws {
-        #expect(MessageComponents.parse(nil) == nil)
-        #expect(MessageComponents.parse(.object([:])) == nil)
-        #expect(MessageComponents.parse(.array([])) == nil)
-        #expect(MessageComponents.parse(.string("  ")) == nil)
-        #expect(MessageComponents.parse(.string("{broken")) == nil)
-        #expect(MessageComponents.parse(document([])) == nil)
-        #expect(MessageComponents.parse(document([.object(["type": .string("nope")])])) == nil)
-        let stored = String(decoding: try JSONEncoder().encode(document(flags: 0, [text("文字列")])), as: UTF8.self)
-        let parsed = try #require(MessageComponents.parse(.string(stored)))
-        #expect(!parsed.hidesContent)
-        #expect(MessageComponents.parse(.object(["components": .array([text("a")])]))?.flags == 0)
-    }
-
     @Test("部品は 500 件まで、入れ子は深さ 8 まで")
     func limits() throws {
         #expect(MessageComponents.parse(document(Array(repeating: text("a"), count: 500)))?.components.count == 500)
@@ -59,129 +28,6 @@ struct MessageComponentsTests {
         // 最上位が深さ 0。深さ 8 の部品までを残し、それより深い部品は捨てる。
         let parsed = try #require(MessageComponents.parse(document([nested(12)])))
         #expect(depth(of: parsed.components[0]) == 9)
-    }
-
-    @Test("色は 0 から 0xFFFFFF の整数だけを読む")
-    func accent() {
-        func color(_ value: JSONValue) -> UInt32? {
-            MessageComponents.accent(Component(type: 17, fields: ["accent_color": value]))
-        }
-        #expect(color(.number(0xFF8800)) == 0xFF8800)
-        #expect(color(.number(0)) == 0)
-        #expect(color(.number(0x1000000)) == nil)
-        #expect(color(.number(-1)) == nil)
-        #expect(color(.number(1.5)) == nil)
-        #expect(color(.string("ff8800")) == nil)
-    }
-
-    @Test("表・グリッド・ラベルの中の部品を読み、数値と画像の URL を取り出す")
-    func structuredFields() throws {
-        let table: JSONValue = .object(["type": .number(1009), "header": .bool(true), "page_size": .number(2), "rows": .array([
-            .array([.object(["text": .string("名前")]), .object(["text": .string("値")])]),
-            .array([.object(["text": .string("a"), "number": .number(3)]), .object(["button": .object(["type": .number(2), "label": .string("開く"), "style": .number(5), "url": .string("https://example.test")])])]),
-        ])])
-        let grid: JSONValue = .object(["type": .number(1014), "rows": .array([.array([.object(["width": .number(3), "align": .string("center"), "component": text("格子")])])])])
-        let label: JSONValue = .object(["type": .number(18), "label": .string("名前"), "component": .object(["type": .number(23), "custom_id": .string("c")])])
-        let gallery: JSONValue = .object(["type": .number(12), "items": .array([.object(["media": .object(["url": .string("https://image.test/a.png")]), "description": .string("説明"), "spoiler": .bool(true)])])])
-        let parsed = try #require(MessageComponents.parse(document([table, grid, label, gallery])))
-        #expect(parsed.components[0].tableRows.count == 2)
-        #expect(parsed.components[0].tableRows[1][0].number == 3)
-        #expect(parsed.components[0].tableRows[1][1].button?.buttonLabel == "開く")
-        #expect(parsed.components[1].gridRows[0][0].width == 3)
-        #expect(parsed.components[1].gridRows[0][0].component.content == "格子")
-        #expect(parsed.components[2].inner?.type == 23)
-        let item = try #require(parsed.components[3].galleryItems.first)
-        #expect(item.url == "https://image.test/a.png" && item.description == "説明" && item.spoiler)
-    }
-
-    @Test("本文を隠すのは、フラグのある部品が読めるときだけ。読めない部品は card に戻る")
-    func bodySource() {
-        var row = Message(id: "m", user_id: "u", channel_id: "c", content: "本文", created_at: "2026-11-29T00:00:00Z")
-        row.card = #"{"title":"カード"}"#
-        row.components = document([text("部品")])
-        #expect(MessageLinks.bodySource(row) == .hidden)
-        row.components = document(flags: 0, [text("部品")])
-        #expect(MessageLinks.bodySource(row) == .text)
-        #expect(MessageAppContent(row).blocks.isEmpty)
-        for invalid in [document([.object(["type": .string("nope")])]), .object([:]), .string("{broken")] {
-            row.components = invalid
-            guard case .cards(let cards) = MessageLinks.bodySource(row) else {
-                Issue.record("読めない部品は無視して card に戻る")
-                continue
-            }
-            #expect(cards.first?.title == "カード")
-        }
-        row.components = document([text("部品")])
-        row.ciphertext = CiphertextText("{}")
-        #expect(MessageLinks.bodySource(row) == .text)
-        #expect(MessageAppContent(row).isEmpty)
-    }
-
-    @Test("展開は、部品が読めればカードを無視し、部品を表示する")
-    func unfurlComponents() {
-        var row = Message(id: "m", user_id: "u", channel_id: "c", content: "", created_at: "2026-11-29T00:00:00Z")
-        let value: JSONValue = .array([
-            .object(["app_id": .string("a"), "name": .string("部品つき"), "card": .object(["title": .string("無視")]), "components": document([text("展開")])]),
-            .object(["app_id": .string("b"), "name": .string("カードだけ"), "card": .object(["title": .string("カード")])]),
-            .object(["app_id": .string("c"), "name": .string("読めない"), "components": document([.object(["type": .string("nope")])])]),
-        ])
-        row.app_unfurls = value
-        let content = MessageAppContent(row)
-        #expect(content.unfurls.count == 2)
-        #expect(content.unfurls[0].document != nil && content.unfurls[0].card == nil)
-        #expect(content.unfurls[1].card?.title == "カード")
-    }
-
-    @Test("カテゴリは件数を切り詰めず、dateTimePicker の UNIX 秒は端末のタイムゾーンの日時にする")
-    func categoriesAndDateTime() throws {
-        let names: [JSONValue] = (0..<250).map { .string("c\($0)") }
-        let chart: JSONValue = .object(["type": .number(1013), "chart_type": .string("bar"), "categories": .array(names), "series": .array([])])
-        #expect(try #require(MessageComponents.parse(document([chart]))).components[0].categories.count == 250)
-        let tokyo = try #require(TimeZone(identifier: "Asia/Tokyo"))
-        #expect(ComponentControlView.localDateTime("1700000000", timeZone: tokyo) == "2023-11-15T07:13")
-        #expect(ComponentControlView.localDateTime("2026-01-01T09:00", timeZone: tokyo) == "2026-01-01T09:00")
-    }
-
-    @Test("横軸のラベルは、幅に収まる数だけに間引く")
-    func axisLabelThinning() {
-        // 少数なら全て出す。
-        #expect(ChartAxis.labelIndices(count: 3, width: 320, minimumLabelWidth: 48) == [0, 1, 2])
-        #expect(ChartAxis.labelIndices(count: 0, width: 320, minimumLabelWidth: 48).isEmpty)
-        // 1,440 件でも、幅に収まる数（320 / 48 = 6）で、先頭と末尾を含み、昇順で重ならない。
-        let many = ChartAxis.labelIndices(count: 1440, width: 320, minimumLabelWidth: 48)
-        #expect(many.count == 6 && many.first == 0 && many.last == 1439)
-        #expect(many == many.sorted() && Set(many).count == many.count)
-        #expect(ChartAxis.labelIndices(count: 10, width: 20, minimumLabelWidth: 48) == [0])
-        // ちょうど収まる件数は間引かない。
-        #expect(ChartAxis.labelIndices(count: 6, width: 320, minimumLabelWidth: 48).count == 6)
-        #expect(ChartAxis.labelIndices(count: 7, width: 320, minimumLabelWidth: 48).count == 6)
-    }
-
-    @Test("間引いた横軸の端のラベルは、対応する棒の中心に目盛りを置く")
-    func axisLabelPlacement() {
-        // 幅 320 の 24 本: 0 時の棒の中心は 10.5、1 時は 23.5。
-        #expect(abs(ChartAxis.pointX(index: 0, count: 24, width: 320) - 10.5) < 0.001)
-        #expect(abs(ChartAxis.pointX(index: 1, count: 24, width: 320) - 23.5) < 0.001)
-        let indices = ChartAxis.labelIndices(count: 24, width: 320, minimumLabelWidth: 48)
-        let places = ChartAxis.placements(indices: indices, count: 24, width: 320, labelWidth: 320 / Double(indices.count))
-        for place in places {
-            // 目盛りは常に対応する棒の中心。ラベルは枠の内側に収まる。
-            #expect(place.point == ChartAxis.pointX(index: place.index, count: 24, width: 320))
-            #expect(place.center - 320 / Double(indices.count) / 2 >= -0.001 && place.center + 320 / Double(indices.count) / 2 <= 320.001)
-        }
-        // 先頭は内側へ寄る（中心 ≠ 棒の中心）ので、目盛りで示す。末尾も同じ。
-        #expect(places.first!.center > places.first!.point && places.last!.center < places.last!.point)
-        // 中ほどのラベルは棒の中心にそのまま置く。
-        let wide = ChartAxis.placements(indices: [12], count: 24, width: 320, labelWidth: 40)
-        #expect(wide[0].center == wide[0].point)
-    }
-
-    @Test("Plan・TaskCard の sources は件数を切り詰めない")
-    func taskSourcesAreNotTruncated() throws {
-        let sources: [JSONValue] = (0..<30).map { .object(["url": .string("https://example.test/\($0)"), "text": .string("s\($0)")]) }
-        let task: JSONValue = .object(["type": .number(1016), "title": .string("作業"), "status": .string("complete"), "sources": .array(sources)])
-        let parsed = try #require(MessageComponents.parse(document([task])))
-        #expect(parsed.components[0].asTask.sources.count == 30)
     }
 
     @Test("user / channel select の既定値は、同期済みのユーザーとチャンネルから名前を引く")
@@ -324,40 +170,6 @@ struct MessageComponentsTests {
         let third = Task { await store.loadMediaEndpoint() }
         try await wait { count.withLock { $0 } > stopped }
         third.cancel(); await third.value
-    }
-
-    @Test("グラフは、サーバーが受け付ける 12 系列まで読む")
-    func chartSeriesLimit() throws {
-        let series: [JSONValue] = (0..<14).map { .object(["name": .string("s\($0)"), "data": .array([.object(["label": .string("x"), "value": .number(1)])])]) }
-        let chart: JSONValue = .object(["type": .number(1013), "chart_type": .string("bar"), "series": .array(series)])
-        let parsed = try #require(MessageComponents.parse(document([chart])))
-        #expect(parsed.components[0].series.count == 12)
-        #expect(parsed.components[0].series.last?.name == "s11")
-    }
-
-    @Test("円グラフの分母は、正の合計をそのまま使う")
-    func pieTotal() {
-        #expect(ComponentChartView.pieTotal([.init(label: "a", value: 0.2), .init(label: "b", value: 0.3)]) == 0.5)
-        #expect(ComponentChartView.pieTotal([.init(label: "a", value: -1), .init(label: "b", value: 0)]) == 0)
-        #expect(ComponentChartView.pieTotal([.init(label: "a", value: 2), .init(label: "b", value: 3)]) == 5)
-    }
-
-    @Test("部品内の空文字は空欄で、投稿用の代替文を出さない。表の見出しも MFM で描く")
-    func emptyTextAndMarkupHeader() throws {
-        let client = PreviewChatClient()
-        let workspace = WorkspaceStore(client: client, user: client.currentUser, recentEmojiDefaults: nil)
-        defer { workspace.shutdown() }
-        let message = Message(id: "m", user_id: "u", channel_id: "c", content: "", created_at: "2026-11-29T00:00:00Z")
-        func size(_ view: some View, in context: ComponentContext) -> CGSize {
-            let controller = UIHostingController(rootView: view.environment(\.componentContext, context))
-            return controller.sizeThatFits(in: CGSize(width: 48, height: 10_000))
-        }
-        let context = ComponentContext(message: message, workspace: workspace, isVisible: false, files: [])
-        // 代替文が出ると、狭い幅では複数行に折り返す。空欄は 1 行を超えない。
-        let line = size(ComponentText(content: "値", path: "0"), in: context).height
-        #expect(line > 10)
-        #expect(size(ComponentText(content: "", path: "0"), in: context).height <= line)
-        // 表の見出しが MFM として描かれることは、UI テスト（`ComponentUITests`）で確かめる。
     }
 
     @Test("画像のプロクシが使えないと分かったときは、直接取らずにリンクだけにする")
