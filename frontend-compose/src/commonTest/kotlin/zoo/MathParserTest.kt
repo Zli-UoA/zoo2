@@ -24,4 +24,17 @@ class MathParserTest {
             assertEquals(MathNode.Literal(source), MathParser(source).parse(), source)
         }
     }
+
+    @Test
+    fun unbracedCommandChainsRespectTheDepthLimit() {
+        for (command in listOf("\\sqrt", "\\frac", "\\hat", "\\mathrm")) {
+            val source = command.repeat(5000)
+            assertEquals(MathNode.Literal(source), MathParser(source).parse())
+        }
+    }
+
+    @Test
+    fun deeplyNestedInputDoesNotOverflowTheStack() {
+        MathParser("{".repeat(1000) + "x" + "}".repeat(1000)).parse()
+    }
 }

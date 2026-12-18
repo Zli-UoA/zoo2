@@ -15,6 +15,12 @@ class MfmParserTest {
     }
 
     @Test
+    fun inlineLinksAcceptHttpsAndRejectJavascript() {
+        assertEquals("https://example.test", parseInline("[x](https://example.test)").single().url)
+        assertFalse(parseInline("[x](javascript:alert(1))").any { it.url != null })
+    }
+
+    @Test
     fun malformedInputPreservesSource() {
         for (source in listOf("$[spin unclosed", "<plain>unclosed", "`unclosed", "**unclosed")) {
             assertEquals(source, richSegments(source).joinToString("") { it.first })
