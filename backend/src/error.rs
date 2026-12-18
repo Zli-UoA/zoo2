@@ -314,3 +314,19 @@ mod tests {
         );
     }
 }
+
+impl From<citadel_media::Error> for AppError {
+    fn from(error: citadel_media::Error) -> Self {
+        use citadel_media::Error;
+        match error {
+            Error::RateLimited => Self::RateLimited,
+            Error::Database(value) => Self::from(value),
+            Error::NotFound(value) => Self::NotFound(value),
+            Error::BadRequest(value) => Self::BadRequest(value),
+            Error::Forbidden(value) => Self::Forbidden(value),
+            Error::BadGateway(value) => Self::BadGateway(value),
+            Error::ServiceUnavailable(value) => Self::ServiceUnavailable(value),
+            Error::Internal(value) => Self::Internal(value),
+        }
+    }
+}

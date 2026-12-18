@@ -1,5 +1,5 @@
 //! Shared standard shortcode catalog. Never mix Unicode entries into custom-image rows.
-use crate::error::AppError;
+use crate::Error;
 use serde_json::{Value, json};
 use std::{
     sync::LazyLock,
@@ -14,8 +14,8 @@ struct Cache {
     checked: Option<Instant>,
 }
 static CACHE: LazyLock<Mutex<Cache>> = LazyLock::new(|| Mutex::new(Cache::default()));
-fn validate(value: &Value) -> Result<(), AppError> {
-    let invalid = || AppError::BadGateway("Invalid shortcode catalog".into());
+fn validate(value: &Value) -> Result<(), Error> {
+    let invalid = || Error::BadGateway("Invalid shortcode catalog".into());
     let rows = value["shortcodes"].as_object().ok_or_else(invalid)?;
     for (name, unicode) in rows {
         if name.is_empty()
@@ -36,14 +36,14 @@ fn validate(value: &Value) -> Result<(), AppError> {
     }
     Ok(())
 }
-pub async fn catalog() -> Result<Value, AppError> {
-    let Some(origin) = crate::emoji_service::service_url()? else {
+pub async fn catalog(origin: Option<reqwest::Url>) -> Result<Value, Error> {
+    let Some(origin) = origin else {
         return Ok(json!({"shortcodes":{}}));
     };
     let mut cache = CACHE.lock().await;
     refresh(&mut cache, origin).await
 }
-async fn refresh(cache: &mut Cache, origin: reqwest::Url) -> Result<Value, AppError> {
+async fn refresh(cache: &mut Cache, origin: reqwest::Url) -> Result<Value, Error> {
     if cache.origin != origin.as_str() {
         *cache = Cache {
             origin: origin.to_string(),
@@ -62,14 +62,14 @@ async fn refresh(cache: &mut Cache, origin: reqwest::Url) -> Result<Value, AppEr
             .checked
             .is_some_and(|t| t.elapsed() < Duration::from_secs(60))
     {
-        return Err(AppError::BadGateway("Shortcode service unavailable".into()));
+        return Err(Error::BadGateway("Shortcode service unavailable".into()));
     }
     let result = async {
         let client = reqwest::Client::builder()
             .timeout(Duration::from_secs(10))
             .redirect(reqwest::redirect::Policy::none())
             .build()
-            .map_err(|e| AppError::Internal(e.into()))?;
+            .map_err(|e| Error::Internal(e.into()))?;
         let mut request = client.get(origin.join("/api/v1/shortcodes").unwrap());
         if let Some(etag) = &cache.etag {
             request = request.header("If-None-Match", etag);
@@ -77,12 +77,12 @@ async fn refresh(cache: &mut Cache, origin: reqwest::Url) -> Result<Value, AppEr
         let mut response = request
             .send()
             .await
-            .map_err(|_| AppError::BadGateway("Shortcode service unavailable".into()))?;
+            .map_err(|_| Error::BadGateway("Shortcode service unavailable".into()))?;
         if response.status() == reqwest::StatusCode::NOT_MODIFIED && cache.value.is_some() {
             return Ok(None);
         }
         if !response.status().is_success() {
-            return Err(AppError::BadGateway("Shortcode service unavailable".into()));
+            return Err(Error::BadGateway("Shortcode service unavailable".into()));
         }
         let etag = response
             .headers()
@@ -93,15 +93,15 @@ async fn refresh(cache: &mut Cache, origin: reqwest::Url) -> Result<Value, AppEr
         while let Some(chunk) = response
             .chunk()
             .await
-            .map_err(|_| AppError::BadGateway("Shortcode transfer failed".into()))?
+            .map_err(|_| Error::BadGateway("Shortcode transfer failed".into()))?
         {
             if bytes.len() + chunk.len() > 1024 * 1024 {
-                return Err(AppError::BadGateway("Shortcode catalog too large".into()));
+                return Err(Error::BadGateway("Shortcode catalog too large".into()));
             }
             bytes.extend_from_slice(&chunk);
         }
         let value: Value = serde_json::from_slice(&bytes)
-            .map_err(|_| AppError::BadGateway("Invalid shortcode catalog".into()))?;
+            .map_err(|_| Error::BadGateway("Invalid shortcode catalog".into()))?;
         validate(&value)?;
         Ok(Some((value, etag)))
     }

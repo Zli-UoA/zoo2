@@ -3,7 +3,7 @@ use aws_sdk_s3::presigning::PresigningConfig;
 use std::time::Duration;
 
 use super::format::{format_content_disposition, is_inline_allowed_mime};
-use crate::error::AppError;
+use crate::Error;
 
 /// Presigned PUT URL を生成する
 /// 署名に Content-Length と Content-Type を含めて強制する
@@ -16,9 +16,9 @@ pub async fn generate_presigned_put_url(
     content_type: &str,
     expiry: Duration,
     public_endpoint: Option<&str>,
-) -> Result<String, AppError> {
+) -> Result<String, Error> {
     let presigning_config = PresigningConfig::expires_in(expiry).map_err(|err| {
-        AppError::Internal(anyhow::anyhow!("Failed to create presigning config: {err}"))
+        Error::Internal(anyhow::anyhow!("Failed to create presigning config: {err}"))
     })?;
 
     let presigned_req = client
@@ -30,7 +30,7 @@ pub async fn generate_presigned_put_url(
         .presigned(presigning_config)
         .await
         .map_err(|err| {
-            AppError::Internal(anyhow::anyhow!(
+            Error::Internal(anyhow::anyhow!(
                 "Failed to generate presigned PUT url: {err}"
             ))
         })?;
@@ -49,9 +49,9 @@ pub async fn generate_presigned_get_url(
     file_name: &str,
     expiry: Duration,
     public_endpoint: Option<&str>,
-) -> Result<String, AppError> {
+) -> Result<String, Error> {
     let presigning_config = PresigningConfig::expires_in(expiry).map_err(|err| {
-        AppError::Internal(anyhow::anyhow!("Failed to create presigning config: {err}"))
+        Error::Internal(anyhow::anyhow!("Failed to create presigning config: {err}"))
     })?;
 
     let disposition_type = if is_inline_allowed_mime(content_type) {
@@ -70,7 +70,7 @@ pub async fn generate_presigned_get_url(
         .presigned(presigning_config)
         .await
         .map_err(|err| {
-            AppError::Internal(anyhow::anyhow!(
+            Error::Internal(anyhow::anyhow!(
                 "Failed to generate presigned GET url: {err}"
             ))
         })?;
@@ -86,24 +86,22 @@ pub async fn generate_presigned_get_url(
 pub fn rewrite_presigned_url(
     url_str: &str,
     public_endpoint: Option<&str>,
-) -> Result<String, AppError> {
+) -> Result<String, Error> {
     let Some(public_endpoint) = public_endpoint.filter(|s| !s.trim().is_empty()) else {
         return Ok(url_str.to_string());
     };
 
-    let mut url = reqwest::Url::parse(url_str).map_err(|err| {
-        AppError::Internal(anyhow::anyhow!("Failed to parse presigned url: {err}"))
-    })?;
+    let mut url = reqwest::Url::parse(url_str)
+        .map_err(|err| Error::Internal(anyhow::anyhow!("Failed to parse presigned url: {err}")))?;
     let public_url = reqwest::Url::parse(public_endpoint)
-        .map_err(|err| AppError::Internal(anyhow::anyhow!("Invalid public endpoint: {err}")))?;
+        .map_err(|err| Error::Internal(anyhow::anyhow!("Invalid public endpoint: {err}")))?;
 
-    url.set_scheme(public_url.scheme()).map_err(|_| {
-        AppError::Internal(anyhow::anyhow!("Failed to set scheme on presigned url"))
-    })?;
+    url.set_scheme(public_url.scheme())
+        .map_err(|_| Error::Internal(anyhow::anyhow!("Failed to set scheme on presigned url")))?;
     url.set_host(public_url.host_str())
-        .map_err(|_| AppError::Internal(anyhow::anyhow!("Failed to set host on presigned url")))?;
+        .map_err(|_| Error::Internal(anyhow::anyhow!("Failed to set host on presigned url")))?;
     url.set_port(public_url.port())
-        .map_err(|_| AppError::Internal(anyhow::anyhow!("Failed to set port on presigned url")))?;
+        .map_err(|_| Error::Internal(anyhow::anyhow!("Failed to set port on presigned url")))?;
 
     let prefix = public_url.path().trim_matches('/');
     if !prefix.is_empty() {
@@ -164,23 +162,16 @@ mod tests {
 
     #[tokio::test]
     async fn test_generate_presigned_get_url_preserves_query_bytes_with_non_ascii_filename() {
-        use crate::config::S3Config;
-        use crate::storage::client::create_s3_client;
+        use crate::storage::client::{ClientConfig, create_s3_client};
 
-        let s3_config = S3Config {
-            endpoint: "https://example.r2.cloudflarestorage.com".to_string(),
-            bucket: "zoo-attachments-prod".to_string(),
-            region: "auto".to_string(),
-            access_key_id: "test_key".to_string(),
-            secret_access_key: "test_secret".to_string(),
+        let bucket = "zoo-attachments-prod";
+        let client = create_s3_client(ClientConfig {
+            endpoint: "https://example.r2.cloudflarestorage.com",
+            region: "auto",
+            access_key_id: "test_key",
+            secret_access_key: "test_secret",
             force_path_style: true,
-            home_image_legacy_writes_drained: false,
-            presigned_put_expiry_secs: 900,
-            presigned_get_expiry_secs: 300,
-            max_file_size: 52428800,
-            public_endpoint: None,
-        };
-        let client = create_s3_client(&s3_config);
+        });
 
         let japanese_filename = "日本語 ファイル名 (2026年) [テスト].png";
         let content_type = "image/png";
@@ -190,7 +181,7 @@ mod tests {
         // 1. 公開エンドポイントなしで元の presigned GET URL を生成
         let original_url = generate_presigned_get_url(
             &client,
-            &s3_config.bucket,
+            bucket,
             key,
             content_type,
             japanese_filename,
@@ -243,7 +234,7 @@ mod tests {
         // 3. generate_presigned_get_url に直接 public_endpoint を渡した場合も同じホストに書き換わることを確認
         let direct_url = generate_presigned_get_url(
             &client,
-            &s3_config.bucket,
+            bucket,
             key,
             content_type,
             japanese_filename,

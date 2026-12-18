@@ -603,10 +603,17 @@ async fn remove_star(
 }
 
 async fn emoji_shortcodes(_user: crate::auth::AuthUser) -> Result<Json<Value>, AppError> {
-    Ok(Json(crate::emoji_shortcodes::catalog().await?))
+    Ok(Json(
+        citadel_media::emoji_shortcodes::catalog(crate::emoji_service::service_url()?).await?,
+    ))
 }
 async fn emoji_accounts(_user: crate::auth::AuthUser) -> Result<Json<Value>, AppError> {
-    Ok(Json(crate::emoji_accounts::catalog().await?))
+    Ok(Json(
+        citadel_media::emoji_accounts::catalog(
+            std::env::var("EMOJI_ACCOUNT_PROFILE_URL").ok().as_deref(),
+        )
+        .await?,
+    ))
 }
 
 async fn emoji_service(_user: crate::auth::AuthUser) -> Result<Json<Value>, AppError> {

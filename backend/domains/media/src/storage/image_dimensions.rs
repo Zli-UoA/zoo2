@@ -1,9 +1,9 @@
 //! Read image headers without decoding full images. Dimensions travel with the
 //! display read model so animated and wide emojis reserve the correct space.
-use crate::{error::AppError, state::AppState};
+use crate::{Error, resource_rows::query};
 
-pub fn emoji_image_id(url: &str) -> Option<String> {
-    let base = crate::activitypub::base_url().ok()?;
+pub fn emoji_image_id(url: &str, origin: Option<&str>) -> Option<String> {
+    let base = origin?;
     let url = if url.starts_with('/') {
         format!("{}{url}", base.trim_end_matches('/'))
     } else {
@@ -26,17 +26,22 @@ pub fn dimensions(bytes: &[u8]) -> Option<(i32, i32)> {
 
 /// Upgrade pre-existing uploads before accepting traffic. Failed/missing objects
 /// keep a stable square fallback and can be retried at the next startup.
-pub async fn backfill_emojis(state: &AppState) -> Result<(), AppError> {
+pub async fn backfill_emojis(
+    db: &toasty::Db,
+    client: &aws_sdk_s3::Client,
+    bucket: &str,
+    origin: Option<&str>,
+) -> Result<(), Error> {
     use futures_util::{StreamExt, stream};
     let values = {
-        let mut db = state.db.clone();
+        let mut db = db.clone();
         let mut tx = db.transaction().await?;
-        let sql = if crate::activitypub::base_url().is_ok() {
+        let sql = if origin.is_some() {
             "SELECT row_to_json(e)::text FROM workspace_emojis e WHERE width IS NULL OR height IS NULL OR image_id IS NULL"
         } else {
             "SELECT row_to_json(e)::text FROM workspace_emojis e WHERE width IS NULL OR height IS NULL"
         };
-        crate::apps::query(&mut tx, sql, &[]).await?
+        query(&mut tx, sql, &[]).await?
     };
     // Leave time inside the startup's 30s budget to commit successful reads.
     // Otherwise a large/slow registry would lose the whole batch on every boot.
@@ -45,8 +50,11 @@ pub async fn backfill_emojis(state: &AppState) -> Result<(), AppError> {
     // trigger runs once, with only the actually changed emoji names.
     let updates = stream::iter(values)
         .map(|emoji| async move {
-            match tokio::time::timeout(std::time::Duration::from_secs(10), read_one(state, &emoji))
-                .await
+            match tokio::time::timeout(
+                std::time::Duration::from_secs(10),
+                read_one(client, bucket, origin, &emoji),
+            )
+            .await
             {
                 Ok(Ok(value)) => Some(value),
                 _ => {
@@ -61,7 +69,7 @@ pub async fn backfill_emojis(state: &AppState) -> Result<(), AppError> {
         .collect::<Vec<_>>()
         .await;
     if !updates.is_empty() {
-        let mut db = state.db.clone();
+        let mut db = db.clone();
         let mut tx = db.transaction().await?;
         toasty::sql::statement("UPDATE workspace_emojis e SET width=v.width,height=v.height,image_id=COALESCE(NULLIF(v.image_id,''),e.image_id) FROM jsonb_to_recordset($1::jsonb) AS v(url text,width integer,height integer,image_id text) WHERE e.url=v.url AND ROW(e.width,e.height,e.image_id) IS DISTINCT FROM ROW(v.width,v.height,COALESCE(NULLIF(v.image_id,''),e.image_id))")
             .bind(serde_json::to_string(&updates).expect("serializable emoji metadata"))
@@ -72,7 +80,9 @@ pub async fn backfill_emojis(state: &AppState) -> Result<(), AppError> {
 }
 
 async fn read_one(
-    state: &AppState,
+    client: &aws_sdk_s3::Client,
+    bucket: &str,
+    origin: Option<&str>,
     emoji: &serde_json::Value,
 ) -> anyhow::Result<serde_json::Value> {
     let url = emoji["url"]
@@ -86,10 +96,9 @@ async fn read_one(
     let (width, height) = if let Some((width, height)) = existing {
         (i32::try_from(width)?, i32::try_from(height)?)
     } else {
-        let object = state
-            .s3_client
+        let object = client
             .get_object()
-            .bucket(&state.config.s3.bucket)
+            .bucket(bucket)
             .key(format!("custom-emojis/{id}"))
             .send()
             .await?;
@@ -103,7 +112,7 @@ async fn read_one(
         dimensions(&bytes).ok_or_else(|| anyhow::anyhow!("Invalid emoji image"))?
     };
     Ok(
-        serde_json::json!({"url":url,"width":width,"height":height,"image_id":emoji_image_id(url).unwrap_or_default()}),
+        serde_json::json!({"url":url,"width":width,"height":height,"image_id":emoji_image_id(url, origin).unwrap_or_default()}),
     )
 }
 

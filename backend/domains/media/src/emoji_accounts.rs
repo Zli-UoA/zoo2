@@ -1,4 +1,4 @@
-use crate::error::AppError;
+use crate::Error;
 use serde_json::{Value, json};
 use std::{
     sync::LazyLock,
@@ -19,29 +19,23 @@ struct CacheEntry {
 }
 static CACHE: LazyLock<Mutex<Option<CacheEntry>>> = LazyLock::new(|| Mutex::new(None));
 
-pub async fn catalog() -> Result<Value, AppError> {
-    let Some(source) = std::env::var("EMOJI_ACCOUNT_PROFILE_URL")
-        .ok()
-        .filter(|v| !v.is_empty())
-    else {
+pub async fn catalog(source: Option<&str>) -> Result<Value, Error> {
+    let Some(source) = source.filter(|v| !v.is_empty()) else {
         return Ok(json!({"accounts":[]}));
     };
-    cached_catalog(&source, &CACHE).await
+    cached_catalog(source, &CACHE).await
 }
 
-async fn cached_catalog(
-    source: &str,
-    cache: &Mutex<Option<CacheEntry>>,
-) -> Result<Value, AppError> {
+async fn cached_catalog(source: &str, cache: &Mutex<Option<CacheEntry>>) -> Result<Value, Error> {
     let url = reqwest::Url::parse(source)
-        .map_err(|_| AppError::BadGateway("Invalid account directory configuration".into()))?;
+        .map_err(|_| Error::BadGateway("Invalid account directory configuration".into()))?;
     if !matches!(url.scheme(), "http" | "https")
         || !url.username().is_empty()
         || url.password().is_some()
         || url.query().is_some()
         || url.fragment().is_some()
     {
-        return Err(AppError::BadGateway(
+        return Err(Error::BadGateway(
             "Invalid account directory configuration".into(),
         ));
     }
@@ -53,43 +47,43 @@ async fn cached_catalog(
         return entry
             .value
             .clone()
-            .ok_or_else(|| AppError::BadGateway("Account directory unavailable".into()));
+            .ok_or_else(|| Error::BadGateway("Account directory unavailable".into()));
     }
     let result = async {
         let client = reqwest::Client::builder()
             .timeout(Duration::from_secs(10))
             .redirect(reqwest::redirect::Policy::none())
             .build()
-            .map_err(|_| AppError::BadGateway("Account directory unavailable".into()))?;
+            .map_err(|_| Error::BadGateway("Account directory unavailable".into()))?;
         let mut response = client
             .get(url)
             .send()
             .await
-            .map_err(|_| AppError::BadGateway("Account directory unavailable".into()))?;
+            .map_err(|_| Error::BadGateway("Account directory unavailable".into()))?;
         if !response.status().is_success() {
-            return Err(AppError::BadGateway("Account directory unavailable".into()));
+            return Err(Error::BadGateway("Account directory unavailable".into()));
         }
         let mut bytes = Vec::new();
         while let Some(chunk) = response
             .chunk()
             .await
-            .map_err(|_| AppError::BadGateway("Account directory unavailable".into()))?
+            .map_err(|_| Error::BadGateway("Account directory unavailable".into()))?
         {
             if bytes.len() + chunk.len() > 2 * 1024 * 1024 {
-                return Err(AppError::BadGateway("Account directory too large".into()));
+                return Err(Error::BadGateway("Account directory too large".into()));
             }
             bytes.extend_from_slice(&chunk);
         }
         let value: Value = serde_json::from_slice(&bytes)
-            .map_err(|_| AppError::BadGateway("Invalid account directory".into()))?;
+            .map_err(|_| Error::BadGateway("Invalid account directory".into()))?;
         let rows = value["accounts"]
             .as_array()
-            .ok_or_else(|| AppError::BadGateway("Invalid account directory".into()))?;
+            .ok_or_else(|| Error::BadGateway("Invalid account directory".into()))?;
         let profiles = rows
             .iter()
             .map(|row| serde_json::from_value::<AccountProfile>(row.clone()))
             .collect::<Result<Vec<_>, _>>()
-            .map_err(|_| AppError::BadGateway("Invalid account directory".into()))?;
+            .map_err(|_| Error::BadGateway("Invalid account directory".into()))?;
         Ok(json!({"accounts":profiles}))
     }
     .await;

@@ -902,7 +902,7 @@ pub(crate) async fn create_message_impl(
             }
 
             // HeadObject による実体検証
-            crate::storage::verify_uploaded_object(
+            citadel_media::storage::verify_uploaded_object(
                 &state.s3_client,
                 &state.config.s3.bucket,
                 &att.storage_key,
@@ -915,7 +915,7 @@ pub(crate) async fn create_message_impl(
             let metadata = if sender.is_some() {
                 None
             } else {
-                crate::storage::verify::uploaded_image_metadata(
+                citadel_media::storage::verify::uploaded_image_metadata(
                     &state.s3_client,
                     &state.config.s3.bucket,
                     &att.storage_key,

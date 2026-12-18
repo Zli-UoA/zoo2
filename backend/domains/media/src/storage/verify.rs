@@ -1,6 +1,6 @@
 use aws_sdk_s3::Client;
 
-use crate::error::AppError;
+use crate::Error;
 
 /// ストレージ上のオブジェクトが存在し、サイズと Content-Type が申告通りか検証する
 pub async fn verify_uploaded_object(
@@ -9,7 +9,7 @@ pub async fn verify_uploaded_object(
     key: &str,
     expected_size: i64,
     expected_content_type: &str,
-) -> Result<(), AppError> {
+) -> Result<(), Error> {
     let head = client
         .head_object()
         .bucket(bucket)
@@ -18,14 +18,14 @@ pub async fn verify_uploaded_object(
         .await
         .map_err(|err| {
             tracing::warn!("HeadObject failed for key {key} in bucket {bucket}: {err:?}");
-            AppError::BadRequest(format!(
+            Error::BadRequest(format!(
                 "Attachment object not found or inaccessible: {key}"
             ))
         })?;
 
     let actual_size = head.content_length().unwrap_or(-1);
     if actual_size != expected_size {
-        return Err(AppError::BadRequest(format!(
+        return Err(Error::BadRequest(format!(
             "Attachment size mismatch for {key}: expected {expected_size}, got {actual_size}"
         )));
     }
@@ -46,7 +46,7 @@ pub async fn verify_uploaded_object(
             .to_ascii_lowercase();
 
         if actual_base != expected_base {
-            return Err(AppError::BadRequest(format!(
+            return Err(Error::BadRequest(format!(
                 "Attachment content-type mismatch for {key}: expected {expected_content_type}, got {actual_ct}"
             )));
         }
@@ -72,14 +72,14 @@ async fn image_storage_step<T>(
 }
 
 /// Read bounded image bytes before entering the message transaction. Other files keep HEAD-only validation.
-pub(crate) async fn uploaded_image_metadata(
+pub async fn uploaded_image_metadata(
     client: &Client,
     bucket: &str,
     key: &str,
     expected_size: i64,
     content_type: &str,
     legacy_thumbnail_etag: Option<&str>,
-) -> Result<Option<crate::routes::home_images::ImageMetadata>, AppError> {
+) -> Result<Option<crate::home_images::ImageMetadata>, Error> {
     let mime = content_type
         .split(';')
         .next()
@@ -98,8 +98,8 @@ pub(crate) async fn uploaded_image_metadata(
     let repair = legacy_thumbnail_etag.is_some();
     let download_permit = image_storage_step(repair, IMAGE_DOWNLOADS.acquire())
         .await
-        .ok_or(AppError::RateLimited)?
-        .map_err(|_| AppError::RateLimited)?;
+        .ok_or(Error::RateLimited)?
+        .map_err(|_| Error::RateLimited)?;
     let get = client.get_object().bucket(bucket).key(key).send();
     let Some(object) = image_storage_step(repair, get).await else {
         return Ok(None);
@@ -115,7 +115,7 @@ pub(crate) async fn uploaded_image_metadata(
         .content_length()
         .is_some_and(|length| length != expected_size)
     {
-        return Err(AppError::BadGateway("Attachment image size changed".into()));
+        return Err(Error::BadGateway("Attachment image size changed".into()));
     }
     let source_etag = object.e_tag().map(str::to_owned);
     let mut body = object.body;
@@ -143,21 +143,21 @@ pub(crate) async fn uploaded_image_metadata(
             }
         };
         if bytes.len() + chunk.len() > expected_size as usize {
-            return Err(AppError::BadGateway("Attachment image size changed".into()));
+            return Err(Error::BadGateway("Attachment image size changed".into()));
         }
         bytes.extend_from_slice(&chunk);
     }
     if bytes.len() != expected_size as usize {
-        return Err(AppError::BadGateway("Attachment image size changed".into()));
+        return Err(Error::BadGateway("Attachment image size changed".into()));
     }
-    let permit = image_storage_step(repair, crate::routes::home_images::DECODERS.acquire())
+    let permit = image_storage_step(repair, crate::home_images::DECODERS.acquire())
         .await
-        .ok_or(AppError::RateLimited)?
-        .map_err(|_| AppError::RateLimited)?;
+        .ok_or(Error::RateLimited)?
+        .map_err(|_| Error::RateLimited)?;
     match tokio::task::spawn_blocking(move || {
         let _download_permit = download_permit;
         let _permit = permit;
-        crate::routes::home_images::image_assets(&mime, &bytes)
+        crate::home_images::image_assets(&mime, &bytes)
     })
     .await
     {
@@ -169,7 +169,7 @@ pub(crate) async fn uploaded_image_metadata(
                 if let Some(etag) = source_etag.as_deref() {
                     image_storage_step(
                         repair,
-                        crate::routes::home_images::store_thumbnail(
+                        crate::home_images::store_thumbnail(
                             client,
                             bucket,
                             key,
@@ -185,7 +185,7 @@ pub(crate) async fn uploaded_image_metadata(
                 let delete = client
                     .delete_object()
                     .bucket(bucket)
-                    .key(crate::routes::home_images::thumbnail_key(key))
+                    .key(crate::home_images::thumbnail_key(key))
                     .if_match(legacy_etag)
                     .send();
                 if let Some(Err(error)) = image_storage_step(repair, delete).await {

@@ -15,7 +15,7 @@ class OwnershipTests(unittest.TestCase):
             "apps/management.rs": "apps",
             "apps/zap.rs": "zap",
             "routes/pbx.rs": "calls",
-            "storage/cleanup.rs": "media",
+            "media/storage.rs": "media",
             "integrations/slack.rs": "slack",
             "integrations/activitypub.rs": "federation",
             "bin/zoo_dispatcher.rs": "apps",
@@ -29,6 +29,15 @@ class OwnershipTests(unittest.TestCase):
                 path = style("src", name)
                 with self.subTest(path=path):
                     self.assertEqual(check_domains.source_domain(path), owner)
+
+    def test_row_locks_are_not_writes(self):
+        sql = """
+            SELECT id FROM attachments FOR UPDATE NOWAIT;
+            SELECT id FROM workspace_emojis FOR NO KEY UPDATE SKIP LOCKED;
+            SELECT id FROM home_images FOR UPDATE OF home_images;
+            UPDATE public.attachments SET width=1;
+        """
+        self.assertEqual(list(check_domains.sql_writes(sql)), [("update", "attachments")])
 
     def test_notify_worker_cannot_update_messages(self):
         with tempfile.TemporaryDirectory() as root:
@@ -85,7 +94,7 @@ class OwnershipTests(unittest.TestCase):
             previous = Path.cwd()
             try:
                 os.chdir(root)
-                for path in [Path("src/storage/cleanup.rs"), Path("src/slack/sync.rs")]:
+                for path in [Path("src/media/storage.rs"), Path("src/slack/sync.rs")]:
                     path.parent.mkdir(parents=True)
                     sql = f"DELETE FROM {view} WHERE id=$1; DELETE FROM {queue} WHERE id=$1;"
                     path.with_suffix(".sql").write_text(sql)
@@ -109,9 +118,9 @@ CREATE VIEW old_queue AS SELECT * FROM home_image_deletion_queue;
             try:
                 os.chdir(root)
                 Path("src/slack").mkdir(parents=True)
-                Path("src/storage").mkdir()
+                Path("src/media").mkdir()
                 Path("src/shared.sql").write_text("UPDATE home_image_deletion_queue SET id='x'")
-                Path("src/storage/mod.rs").write_text('include_str!("../shared.sql")')
+                Path("src/media/mod.rs").write_text('include_str!("../shared.sql")')
                 self.assertFalse(check_domains.violations(owners))
                 Path("src/slack/sync.rs").write_text(
                     'include_str!(\n r#"../shared.sql"#\n); include_str!("claim.sql")'
@@ -126,4 +135,5 @@ CREATE VIEW old_queue AS SELECT * FROM home_image_deletion_queue;
 
 
 if __name__ == "__main__":
+    os.chdir(Path(__file__).resolve().parent)
     unittest.main()
