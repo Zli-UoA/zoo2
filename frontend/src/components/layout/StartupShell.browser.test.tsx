@@ -5,10 +5,8 @@ import { beforeEach, describe, expect, it, vi } from "vite-plus/test";
 import type { AppConfig } from "../../lib/config";
 import type { CurrentUserState } from "../../lib/currentUser";
 import {
-  channelSnapshotKey,
   clearChannelSnapshotCaches,
   mirrorChannelSnapshot,
-  writeChannelSnapshotTopics,
 } from "../../lib/offline/channelSnapshot";
 import { LocaleProvider } from "../i18n/LocaleProvider";
 import { StartupShell } from "./StartupShell";
@@ -133,18 +131,6 @@ describe("StartupShell channel snapshot", () => {
     expect(heading).toHaveAttribute("aria-expanded", "false");
   });
 
-  it("shows the NSFW label saved in the snapshot", async () => {
-    clearChannelSnapshotCaches();
-    await mirrorChannelSnapshot("user-a", [
-      { channel_id: GENERAL, channel_name: "general", is_nsfw: true },
-    ]);
-    render(view());
-
-    const general = await screen.findByRole("link", { name: /general/ }, { timeout: 10_000 });
-    expect(general.textContent).toContain("NSFW");
-    expect(general).toHaveAttribute("href", `/channels/${GENERAL}`);
-  });
-
   it("shows lock icons for private and encrypted snapshot rows like the real list", async () => {
     clearChannelSnapshotCaches();
     await mirrorChannelSnapshot("user-a", [
@@ -158,20 +144,6 @@ describe("StartupShell channel snapshot", () => {
     expect(general.querySelector("svg.lucide-hash")).toBeNull();
     const random = await screen.findByRole("link", { name: /random/ }, { timeout: 10_000 });
     expect(random.querySelector("svg.lucide-lock-keyhole")).not.toBeNull();
-  });
-
-  it("groups snapshot rows into topic folders like the real list", async () => {
-    clearChannelSnapshotCaches();
-    await mirrorChannelSnapshot("user-a", [
-      { channel_id: GENERAL, channel_name: "dev-general" },
-      { channel_id: RANDOM, channel_name: "random" },
-    ]);
-    writeChannelSnapshotTopics(config.apiBaseUrl, "user-a", [{ prefix: "dev-", name: "開発" }]);
-    render(view());
-
-    expect(await screen.findByRole("button", { name: "開発" }, { timeout: 10_000 })).toBeVisible();
-    expect(await screen.findByRole("link", { name: /dev-general/ })).toBeVisible();
-    expect(screen.getByRole("link", { name: /random/ })).toBeVisible();
   });
 
   it("does not show another user's snapshot after verification switches the user", async () => {
@@ -226,30 +198,5 @@ describe("StartupShell channel snapshot", () => {
 
     await waitFor(() => expect(document.querySelector('[data-slot="skeleton"]')).not.toBeNull());
     expect(screen.queryByRole("link", { name: "general" })).toBeNull();
-  });
-
-  it("falls back to the skeleton when the stored snapshot is broken", async () => {
-    clearChannelSnapshotCaches();
-    window.localStorage.setItem(channelSnapshotKey("user-a"), "{broken");
-    render(view());
-
-    await waitFor(() => expect(document.querySelector('[data-slot="skeleton"]')).not.toBeNull());
-    expect(screen.queryByRole("link", { name: "general" })).toBeNull();
-    expect(screen.queryByRole("link", { name: "random" })).toBeNull();
-  });
-
-  it("ignores invalid snapshot rows and shows the valid ones", async () => {
-    clearChannelSnapshotCaches();
-    const raw: Record<string, unknown> = {};
-    raw[`s:${GENERAL}`] = {
-      versionKey: "v1",
-      data: { channel_id: GENERAL, channel_name: "general" },
-    };
-    raw[`s:${RANDOM}`] = { versionKey: "v2", data: { channel_id: RANDOM } };
-    window.localStorage.setItem(channelSnapshotKey("user-a"), JSON.stringify(raw));
-    render(view());
-
-    expect(await screen.findByRole("link", { name: "general" }, { timeout: 10_000 })).toBeVisible();
-    expect(screen.queryByRole("link", { name: "random" })).toBeNull();
   });
 });

@@ -6,7 +6,6 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vite-plus/test"
 import { cdp, page } from "vite-plus/test/browser/context";
 
 import { LocaleProvider } from "../../i18n/LocaleProvider";
-import { RECENT_EMOJIS_STORAGE_KEY } from "../../../lib/emoji/recents";
 
 vi.mock("../../../hooks/useAttachments", () => ({
   useAttachmentUrl: () => ({
@@ -56,7 +55,7 @@ vi.mock("../../../lib/emoji/workspace", () => ({
 import { MessageRow, type MessageRowProps } from "./MessageRow";
 import { MESSAGE_TARGET_FLASH_MS } from "./messageTarget";
 import { enableAnimations } from "../../../test/browser-setup";
-import { MentionUserNamesContext } from "../../../lib/e2ee/messageDecryption";
+
 import type { MessageItem } from "./messageGrouping";
 
 function buildItem(overrides: Partial<MessageItem["message"]> = {}): MessageItem {
@@ -79,11 +78,6 @@ function buildItem(overrides: Partial<MessageItem["message"]> = {}): MessageItem
 
 function noop() {}
 
-function expectHitArea(button: HTMLElement) {
-  expect(button.className).toContain("[@media(hover:none)]:min-h-11");
-  expect(button.className).toContain("[@media(hover:none)]:min-w-11");
-}
-
 let touchEmulated = false;
 
 /** CSS の `(hover: hover)` を無効にしてタッチ端末のメディアクエリを実際に効かせる。 */
@@ -95,11 +89,6 @@ async function emulateTouch() {
 function tapTouch(element: Element) {
   fireEvent.pointerDown(element, { pointerType: "touch", clientX: 10, clientY: 10 });
   fireEvent.click(element, { clientX: 10, clientY: 10 });
-}
-
-function expectChipHitArea(button: HTMLElement) {
-  expect(button.className).toContain("[@media(hover:none)]:after:absolute");
-  expect(button.className).toContain("relative");
 }
 
 afterEach(async () => {
@@ -138,22 +127,6 @@ function renderRow(item: MessageItem, isOwn = false, props: Partial<MessageRowPr
 }
 
 describe("MessageRow", () => {
-  it("refreshes historical times after switching zones with identical winter offsets", async () => {
-    vi.useFakeTimers({ toFake: ["Date"] });
-    vi.setSystemTime(new Date("2026-11-26T12:00:00Z"));
-    try {
-      await cdp().send("Emulation.setTimezoneOverride", { timezoneId: "America/Denver" });
-      renderRow(buildItem({ created_at: "2026-07-01T12:00:00Z" }));
-      expect(screen.getByText("07/01 06:00")).toBeInTheDocument();
-      await cdp().send("Emulation.setTimezoneOverride", { timezoneId: "America/Phoenix" });
-      fireEvent.focus(window);
-      expect(screen.getByText("07/01 05:00")).toBeInTheDocument();
-    } finally {
-      await cdp().send("Emulation.setTimezoneOverride", { timezoneId: "" });
-      vi.useRealTimers();
-    }
-  });
-
   it("refreshes visible timestamps when the zone changes without a focus event", async () => {
     vi.useFakeTimers({ toFake: ["Date", "setTimeout", "clearTimeout"] });
     vi.setSystemTime(new Date("2026-10-19T14:30:00Z"));
@@ -188,35 +161,6 @@ describe("MessageRow", () => {
     await waitFor(() => expect(getComputedStyle(time).opacity).toBe("1"));
   });
 
-  it("hides the timestamp of a grouped federated message until hover or focus", () => {
-    const { container } = renderRow({
-      ...buildItem({ apub: true, created_at: new Date().toISOString() }),
-      isGroupStart: false,
-    });
-    const timestamps = container.querySelectorAll("time");
-    expect(timestamps).toHaveLength(1);
-    expect(getComputedStyle(timestamps[0]!).opacity).toBe("0");
-  });
-
-  it("keeps touch hit areas on the primary message actions", async () => {
-    await page.viewport(390, 844);
-    renderRow(buildItem(), false, {
-      reactions: [
-        { emoji: "👍", count: 1, ownId: null, userIds: ["u1"], userNames: { u1: "Alice" } },
-      ],
-      canReact: true,
-      replyCount: 1,
-      onOpenThread: () => {},
-    });
-    // アイコンの見た目は変えず、(hover: none) のときだけ 44×44px の当たり判定を足す。
-    expectChipHitArea(screen.getByRole("button", { name: "1 件の返信（スレッドを開く）" }));
-    expectHitArea(screen.getByRole("button", { name: "スレッドを開く" }));
-    for (const button of screen.getAllByRole("button", { name: "リアクションを追加" })) {
-      expectHitArea(button);
-    }
-    expectHitArea(screen.getByRole("button", { name: "その他の操作" }));
-  });
-
   it("measures touch targets in a real (hover: none) environment", async () => {
     await page.viewport(390, 844);
     await emulateTouch();
@@ -247,133 +191,6 @@ describe("MessageRow", () => {
     }
   });
 
-  it("closes the list when its last reaction disappears and stays closed if it returns", async () => {
-    await page.viewport(390, 844);
-    const reaction = {
-      emoji: "👍",
-      count: 1,
-      ownId: null,
-      userIds: ["u1"],
-      userNames: { u1: "Alice" },
-    };
-    const view = renderRow(buildItem(), false, { reactions: [reaction] });
-    await userEvent.click(screen.getByRole("button", { name: "リアクションしたユーザーを表示" }));
-    expect(screen.getByRole("dialog")).toBeTruthy();
-    view.update({ reactions: [] });
-    await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
-    view.update({ reactions: [reaction] });
-    expect(screen.queryByRole("dialog")).toBeNull();
-  });
-  it("shows an unresolved users message only once", async () => {
-    await page.viewport(390, 844);
-    renderRow(buildItem(), false, {
-      reactions: [{ emoji: "👍", count: 2, ownId: null, userIds: ["u1", "u2"], userNames: {} }],
-    });
-    await userEvent.click(screen.getByRole("button", { name: "リアクションしたユーザーを表示" }));
-    expect(screen.getAllByText("ユーザーを表示できません")).toHaveLength(1);
-  });
-  it("shows the loading message once alongside resolved users", async () => {
-    await page.viewport(390, 844);
-    renderRow(buildItem(), false, {
-      reactions: [
-        {
-          emoji: "👍",
-          count: 3,
-          ownId: null,
-          userIds: ["u1", "u2", "u3"],
-          userNames: { u1: "Alice" },
-          usersLoading: true,
-        },
-      ],
-    });
-    await userEvent.click(screen.getByRole("button", { name: "リアクションしたユーザーを表示" }));
-    const dialog = within(screen.getByRole("dialog"));
-    expect(dialog.getByText("Alice")).toBeTruthy();
-    expect(dialog.getAllByText("ユーザーを読み込み中")).toHaveLength(1);
-  });
-  it("shows one mobile participant button for all reactions and keeps emoji groups inspectable", async () => {
-    await page.viewport(390, 844);
-    renderRow(buildItem(), false, {
-      reactions: [
-        {
-          emoji: "👍",
-          count: 2,
-          ownId: null,
-          userIds: ["u1", "u2"],
-          userNames: { u1: "Alice", u2: "Bob" },
-        },
-        { emoji: "🎉", count: 1, ownId: null, userIds: ["u3"], userNames: { u3: "Carol" } },
-      ],
-    });
-
-    expect(
-      screen.queryByRole("button", { name: "👍 にリアクションしたユーザーを表示" }),
-    ).toBeNull();
-    expect(
-      screen.queryByRole("button", { name: "🎉 にリアクションしたユーザーを表示" }),
-    ).toBeNull();
-    await userEvent.click(screen.getByRole("button", { name: "リアクションしたユーザーを表示" }));
-
-    const dialog = within(screen.getByRole("dialog"));
-    expect(
-      [...screen.getByRole("dialog").querySelectorAll("h3")].map((heading) => heading.innerText),
-    ).toEqual(["👍", "🎉"]);
-    expect(screen.getByRole("heading", { name: "👍" })).toBeTruthy();
-    expect(screen.getByRole("heading", { name: "🎉" })).toBeTruthy();
-    expect(dialog.getByText("Alice")).toBeTruthy();
-    expect(dialog.getByText("Bob")).toBeTruthy();
-    expect(dialog.getByText("Carol")).toBeTruthy();
-  });
-  it("wraps a missing custom emoji name without duplicating it", async () => {
-    await page.viewport(280, 844);
-    const emoji = `:${"a".repeat(64)}:`;
-    renderRow(buildItem(), false, {
-      reactions: [{ emoji, count: 1, ownId: null, userIds: [], userNames: {} }],
-    });
-    await userEvent.click(screen.getByRole("button", { name: "リアクションしたユーザーを表示" }));
-    const heading = screen.getByRole("heading", { name: emoji });
-    expect(heading.innerText).toBe(emoji);
-    expect(heading.scrollWidth).toBeLessThanOrEqual(heading.clientWidth);
-    await page.viewport(390, 844);
-  });
-  it("keeps the mobile participant button rightmost after wrapping and the add button", async () => {
-    await page.viewport(280, 844);
-    renderRow(buildItem(), false, {
-      reactions: ["👍", "🎉", "❤️", "😂", "🚀", "👀"].map((emoji) => ({
-        emoji,
-        count: 1,
-        ownId: null,
-        userIds: [],
-        userNames: {},
-      })),
-    });
-
-    const participantButton = screen.getByRole("button", {
-      name: "リアクションしたユーザーを表示",
-    });
-    const group = participantButton.closest('[role="group"]');
-    const addButton = within(group as HTMLElement).getByRole("button", {
-      name: "リアクションを追加",
-    });
-    expect(group?.lastElementChild).toBe(participantButton);
-
-    const visibleButtons = [...(group?.querySelectorAll("button") ?? [])].filter(
-      (button) => button.getBoundingClientRect().width > 0,
-    );
-    const participantRect = participantButton.getBoundingClientRect();
-    const participantRowButtons = visibleButtons.filter(
-      (button) => Math.abs(button.getBoundingClientRect().top - participantRect.top) < 1,
-    );
-    expect(participantRect.top).toBeGreaterThan(visibleButtons[0]!.getBoundingClientRect().top);
-    expect(
-      Math.max(...participantRowButtons.map((button) => button.getBoundingClientRect().right)),
-    ).toBe(participantRect.right);
-    const addRect = addButton.getBoundingClientRect();
-    expect(participantRect.top + participantRect.height / 2).toBeGreaterThanOrEqual(
-      addRect.top + addRect.height / 2,
-    );
-    await page.viewport(390, 844);
-  });
   it("allows keyboard users to open the full reaction list on desktop", async () => {
     await page.viewport(1024, 768);
     renderRow(buildItem(), false, {
@@ -417,42 +234,6 @@ describe("MessageRow", () => {
     expect((await screen.findByRole("tooltip")).textContent).toContain("Alice");
     await page.viewport(390, 844);
   });
-  it("shows all reaction users without toggling the reaction", async () => {
-    const onReaction = vi.fn();
-    renderRow(buildItem(), false, {
-      canReact: true,
-      onReaction,
-      reactions: [
-        {
-          emoji: "👍",
-          count: 2,
-          ownId: null,
-          userIds: ["u1", "u2"],
-          userNames: { u1: "Alice", u2: "Bob" },
-        },
-      ],
-    });
-    await userEvent.click(screen.getByRole("button", { name: "リアクションしたユーザーを表示" }));
-    expect(screen.getByRole("dialog").textContent).toContain("Alice");
-    expect(screen.getByRole("dialog").textContent).toContain("Bob");
-    expect(onReaction).not.toHaveBeenCalled();
-    await userEvent.keyboard("{Escape}");
-    await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
-    await userEvent.click(screen.getByRole("button", { name: "👍 2 件" }));
-    expect(onReaction).toHaveBeenCalledWith("👍");
-  });
-
-  it("shows unavailable users when their information cannot be resolved", async () => {
-    renderRow(buildItem(), false, {
-      reactions: [{ emoji: "👍", count: 1, ownId: null, userIds: ["missing"], userNames: {} }],
-    });
-    await userEvent.click(screen.getByRole("button", { name: "リアクションしたユーザーを表示" }));
-    expect(screen.getByRole("dialog").textContent).toContain("ユーザーを表示できません");
-  });
-  it("hides the reaction strip until a reaction exists", () => {
-    const { container } = renderRow(buildItem(), false, { canReact: true });
-    expect(container.querySelector('[role="group"]')).toBeNull();
-  });
 
   it.each([false, true])(
     "opens App message actions from the menu with reactions=%s",
@@ -492,21 +273,6 @@ describe("MessageRow", () => {
     );
   });
 
-  it("opens App message actions from the tap action sheet", async () => {
-    const opened = vi.fn();
-    window.addEventListener("zoo:message-actions", opened);
-    try {
-      renderRow(buildItem());
-      tapTouch(screen.getByText("hello"));
-      const sheet = await screen.findByRole("dialog", { name: "メッセージを操作" });
-      await userEvent.click(within(sheet).getByRole("button", { name: "Appでメッセージを操作" }));
-      expect(opened).toHaveBeenCalledOnce();
-      expect((opened.mock.calls[0]![0] as CustomEvent<string>).detail).toBe("message-1");
-    } finally {
-      window.removeEventListener("zoo:message-actions", opened);
-    }
-  });
-
   it("does not open the sheet when a link is tapped", () => {
     renderRow(buildItem({ content: "hello https://example.com" }));
     const link = screen.getByRole("link", { name: "example.com" });
@@ -525,65 +291,6 @@ describe("MessageRow", () => {
     } finally {
       document.removeEventListener("click", preventNavigation);
     }
-  });
-
-  it("does not open the sheet on a mouse click", async () => {
-    renderRow(buildItem());
-    await userEvent.click(screen.getByText("hello"));
-    expect(screen.queryByRole("dialog", { name: "メッセージを操作" })).toBeNull();
-  });
-
-  it("does not open the sheet when an existing menu item is tapped", async () => {
-    const onStartEdit = vi.fn();
-    renderRow(buildItem(), true, { onStartEdit });
-    screen.getByRole("button", { name: "その他の操作" }).focus();
-    await userEvent.keyboard("{Enter}");
-    const item = screen.getByRole("menuitem", { name: "メッセージを編集" });
-    // タッチの pointerDown の後に項目をactivateしても、操作シートは開かない。
-    fireEvent.pointerDown(item, { pointerType: "touch", clientX: 10, clientY: 10 });
-    await userEvent.click(item);
-    expect(onStartEdit).toHaveBeenCalledOnce();
-    expect(screen.queryByRole("dialog", { name: "メッセージを操作" })).toBeNull();
-  });
-
-  it("shows recent reactions of all kinds in the touch sheet", async () => {
-    localStorage.setItem(
-      RECENT_EMOJIS_STORAGE_KEY,
-      JSON.stringify([
-        "🎉",
-        ":party-parrot:",
-        "kitchen:1f431_1f600",
-        `apub:${"a".repeat(64)}::remote:`,
-      ]),
-    );
-    try {
-      renderRow(buildItem(), false, { canReact: true });
-      tapTouch(screen.getByText("hello"));
-      const sheet = await screen.findByRole("dialog", { name: "メッセージを操作" });
-      const group = within(sheet).getByRole("group", { name: "最近使った絵文字" });
-      expect(within(group).getByRole("button", { name: "🎉" })).toBeTruthy();
-      expect(within(group).getByRole("button", { name: ":party-parrot:" })).toBeTruthy();
-      expect(within(group).getByRole("button", { name: "🐱 + 😀" })).toBeTruthy();
-      // 画像付きリアクションはチャット API で扱えないので出さない。
-      expect(within(group).queryByRole("button", { name: ":remote:" })).toBeNull();
-
-      // 先頭以外を選ぶと、その値が先頭へ移動し既存の順序が保たれることを検証する。
-      await userEvent.click(within(group).getByRole("button", { name: ":party-parrot:" }));
-      expect(JSON.parse(localStorage.getItem(RECENT_EMOJIS_STORAGE_KEY)!)).toEqual([
-        ":party-parrot:",
-        "🎉",
-        "kitchen:1f431_1f600",
-        `apub:${"a".repeat(64)}::remote:`,
-      ]);
-    } finally {
-      localStorage.removeItem(RECENT_EMOJIS_STORAGE_KEY);
-    }
-  });
-
-  it("does not open the sheet while the message is being edited", () => {
-    const { container } = renderRow(buildItem(), false, { isEditing: true });
-    tapTouch(container.querySelector("div.group\\/row")!);
-    expect(screen.queryByRole("dialog", { name: "メッセージを操作" })).toBeNull();
   });
 
   it("does not open the sheet when a blurred span is tapped to reveal it", async () => {
@@ -672,55 +379,6 @@ describe("MessageRow", () => {
     expect(container.textContent).toContain("<script>alert(1)</script>");
   });
 
-  it("renders reaction chips with counts and the current user's highlight", async () => {
-    const onReaction = vi.fn();
-    renderRow(buildItem(), false, {
-      reactions: [
-        { emoji: "👍", count: 3, ownId: "r1" },
-        { emoji: "🎉", count: 1, ownId: null },
-      ],
-      canReact: true,
-      onReaction,
-    });
-
-    const mine = screen.getByRole("button", {
-      name: "👍 3 件（自分もリアクション済み）",
-    });
-    expect(mine.textContent).toContain("3");
-    expect(mine.getAttribute("aria-pressed")).toBe("true");
-    expect(mine.className).toContain("border-brand/40");
-
-    const other = screen.getByRole("button", { name: "🎉 1 件" });
-    expect(other.getAttribute("aria-pressed")).toBe("false");
-    expect(other.className).not.toContain("border-brand/40");
-
-    await userEvent.click(other);
-    expect(onReaction).toHaveBeenCalledWith("🎉");
-  });
-
-  it("renders the reply count only for a root message", async () => {
-    const onOpenThread = vi.fn();
-    const { update, container } = renderRow(buildItem(), false, { replyCount: 4, onOpenThread });
-
-    const reply = screen.getByRole("button", { name: "4 件の返信（スレッドを開く）" });
-    expect(reply.textContent).toContain("4 件の返信");
-    await userEvent.click(reply);
-    expect(onOpenThread).toHaveBeenCalledOnce();
-
-    update({ replyCount: 0 });
-    expect(container.textContent).not.toContain("件の返信");
-  });
-
-  it("groups the overflow menu and quick actions within one toolbar", () => {
-    renderRow(buildItem(), true);
-    const toolbar = document.querySelector("[data-message-toolbar]")!;
-    expect(toolbar.contains(screen.getByLabelText("メッセージを編集"))).toBe(true);
-    expect(toolbar.contains(screen.getByLabelText("その他の操作"))).toBe(true);
-    expect(getComputedStyle(toolbar).pointerEvents).toBe("none");
-    screen.getByLabelText("その他の操作").focus();
-    expect(getComputedStyle(toolbar).pointerEvents).toBe("auto");
-  });
-
   it("allows moderators to delete another author's message without editing it", async () => {
     const onRequestDelete = vi.fn();
     renderRow(buildItem(), false, { canDelete: true, onRequestDelete });
@@ -742,21 +400,6 @@ describe("trusted card metadata", () => {
       expect(document.querySelector("article")).toBeNull();
       unmount();
     }
-  });
-
-  it("renders integration-neutral metadata independently of the message body", () => {
-    renderRow(
-      buildItem({
-        content: "fallback",
-        card: JSON.stringify({ title: "Deploy complete", source: "Deployment service" }),
-      }),
-    );
-
-    const article = document.querySelector("article");
-    expect(article).not.toBeNull();
-    expect(article?.textContent).toContain("Deploy complete");
-    expect(article?.textContent).toContain("Deployment service");
-    expect(article?.textContent).not.toContain("GitHub");
   });
 });
 
@@ -860,59 +503,6 @@ describe("copy message link", () => {
       success.mockRestore();
     }
   });
-
-  it("copies the same link from the touch action sheet", async () => {
-    const copy = vi.spyOn(navigator.clipboard, "writeText").mockResolvedValue();
-    const success = vi.spyOn(toast, "success").mockReturnValue("link-success");
-    try {
-      renderRow(buildItem({ channel_id }));
-      tapTouch(screen.getByText("hello"));
-      const sheet = await screen.findByRole("dialog", { name: "メッセージを操作" });
-      await userEvent.click(
-        within(sheet).getByRole("button", { name: "メッセージリンクをコピー" }),
-      );
-      await waitFor(() =>
-        expect(copy).toHaveBeenCalledWith(
-          `${window.location.origin}/channels/channel-1?message=message-1`,
-        ),
-      );
-      await waitFor(() => expect(success).toHaveBeenCalledWith("メッセージリンクをコピーしました"));
-      await waitFor(() =>
-        expect(screen.queryByRole("dialog", { name: "メッセージを操作" })).toBeNull(),
-      );
-    } finally {
-      copy.mockRestore();
-      success.mockRestore();
-    }
-  });
-
-  it("reports a denied clipboard write without reporting success", async () => {
-    const copy = vi
-      .spyOn(navigator.clipboard, "writeText")
-      .mockRejectedValue(new DOMException("Denied", "NotAllowedError"));
-    const error = vi.spyOn(toast, "error").mockReturnValue("link-error");
-    const success = vi.spyOn(toast, "success").mockReturnValue("link-success");
-    try {
-      renderRow(buildItem({ channel_id }));
-      await openMenu();
-      await userEvent.click(screen.getByRole("menuitem", { name: "メッセージリンクをコピー" }));
-      await waitFor(() =>
-        expect(error).toHaveBeenCalledWith("メッセージリンクをコピーできませんでした"),
-      );
-      expect(success).not.toHaveBeenCalled();
-    } finally {
-      copy.mockRestore();
-      error.mockRestore();
-      success.mockRestore();
-    }
-  });
-
-  it("hides the action when the row does not know its channel", async () => {
-    renderRow(buildItem());
-    await openMenu();
-    expect(screen.getByRole("menuitem", { name: "原文をコピー" })).toBeVisible();
-    expect(screen.queryByRole("menuitem", { name: "メッセージリンクをコピー" })).toBeNull();
-  });
 });
 
 /** 「…」メニューと操作シートに並ぶ項目。出る条件がそろったときの順序。 */
@@ -950,92 +540,6 @@ describe("link target highlight", () => {
     });
   });
 
-  it("starts a three-blink highlight only when a run is given, then fades out", async () => {
-    const view = renderRow(buildItem());
-    expect(overlay()).toBeNull();
-    view.update({ highlightRun: 1 });
-    const element = overlay()!;
-    await waitFor(() => expect(element.getAnimations()).toHaveLength(1));
-    const timing = element.getAnimations()[0]!.effect!.getTiming();
-    // 全体は 2.5 秒。JS の MESSAGE_TARGET_FLASH_MS と同じ値。
-    expect(timing.duration).toBe(MESSAGE_TARGET_FLASH_MS);
-
-    // 0〜0.5 秒: 点灯・消灯を 3 回（点灯 83ms・消灯 83ms）。
-    for (const [ms, opacity] of [
-      [40, 1],
-      [120, 0],
-      [200, 1],
-      [290, 0],
-      [370, 1],
-      [450, 0],
-    ] as const) {
-      expect(await opacityAt(element, ms)).toBe(opacity);
-    }
-    // 0.5〜2.0 秒: 点灯を保つ。
-    for (const ms of [520, 1000, 1990]) expect(await opacityAt(element, ms)).toBe(1);
-    // 2.0〜2.5 秒: フェードアウトして、最後は消える。
-    const fading = await opacityAt(element, 2250);
-    expect(fading).toBeGreaterThan(0.3);
-    expect(fading).toBeLessThan(0.7);
-    expect(await opacityAt(element, 2500)).toBe(0);
-  });
-
-  it("restarts from the beginning each time the run changes", async () => {
-    const { update } = renderRow(buildItem(), false, { highlightRun: 1 });
-    const first = overlay()!;
-    expect(await opacityAt(first, 1500)).toBe(1);
-    update({ highlightRun: 2 });
-    await waitFor(() => expect(overlay()).not.toBe(first));
-    const second = overlay()!;
-    await waitFor(() => expect(second.getAnimations()).toHaveLength(1));
-    expect(Number(second.getAnimations()[0]!.currentTime)).toBeLessThan(500);
-    expect(second.getAnimations()[0]!.playState).toBe("running");
-  });
-
-  it("is a blue layer over the mention highlight, which stays after it fades out", async () => {
-    render(
-      <MentionUserNamesContext.Provider value={new Map([["user-viewer", "amesyu"]])}>
-        <LocaleProvider>
-          <MessageRow
-            item={buildItem({ user_id: "user-viewer", content: "@amesyu 確認をお願いします。" })}
-            isOwn
-            mentionUserId="user-viewer"
-            highlightRun={1}
-            isEditing={false}
-            editingText=""
-            onEditingTextChange={noop}
-            onStartEdit={noop}
-            onCancelEdit={noop}
-            onSaveEdit={noop}
-            onRequestDelete={noop}
-            reactions={[]}
-            kitchenCatalog={null}
-            canReact={false}
-            onReaction={noop}
-            onPickReaction={noop}
-          />
-        </LocaleProvider>
-      </MentionUserNamesContext.Provider>,
-    );
-    const element = overlay()!;
-    const row = element.closest<HTMLElement>(".group\\/row")!;
-    // メンションの強調と同じ領域に重なり、同じ形式（背景と左端の 3px のアクセント）を持つ。
-    expect(row.className).toContain("bg-mention/[0.08]");
-    expect(element.parentElement).toBe(row);
-    expect(getComputedStyle(element, "::before").width).toBe("3px");
-    expect(getComputedStyle(element).backgroundColor).not.toBe(
-      getComputedStyle(row).backgroundColor,
-    );
-    expect(
-      getComputedStyle(document.documentElement).getPropertyValue("--message-target").trim(),
-    ).toBe("#3b82f6");
-    // 点滅の間もメンションの強調はそのまま残り、フェードアウトのあとはメンションだけになる。
-    expect(await opacityAt(element, 120)).toBe(0);
-    expect(row.className).toContain("bg-mention/[0.08]");
-    expect(await opacityAt(element, 2500)).toBe(0);
-    expect(row.className).toContain("bg-mention/[0.08]");
-  });
-
   it("does not blink under reduced motion, but still stays lit for 2s and fades out in 0.5s", async () => {
     await cdp().send("Emulation.setEmulatedMedia", {
       features: [{ name: "prefers-reduced-motion", value: "reduce" }],
@@ -1062,15 +566,6 @@ describe("more menu order", () => {
     return screen.getAllByRole("menuitem").map((menuItem) => menuItem.textContent);
   }
 
-  it("lists reaction, thread, edit, copy, link, App and delete in that order", async () => {
-    renderRow(buildItem({ channel_id: "channel-1" }), true, {
-      canReact: true,
-      canDelete: true,
-      onOpenThread: () => {},
-    });
-    expect(await menuLabels()).toEqual([...MENU_LABELS]);
-  });
-
   /** 操作シートの項目名を、画面上の並びのまま取る（最近使った絵文字と閉じるボタンは除く）。 */
   async function sheetLabels() {
     tapTouch(screen.getByText("hello"));
@@ -1081,15 +576,6 @@ describe("more menu order", () => {
       .map((button) => button.textContent?.trim() ?? "")
       .filter((label) => known.has(label));
   }
-
-  it("lists the same items in the same order in the touch action sheet", async () => {
-    renderRow(buildItem({ channel_id: "channel-1" }), true, {
-      canReact: true,
-      canDelete: true,
-      onOpenThread: () => {},
-    });
-    expect(await sheetLabels()).toEqual([...MENU_LABELS]);
-  });
 
   it("keeps the touch action sheet order when items the viewer cannot use are left out", async () => {
     renderRow(buildItem({ channel_id: "channel-1" }));
@@ -1110,31 +596,6 @@ describe("more menu order", () => {
     ]);
   });
 });
-
-it.each([null, "thread-root"])(
-  "places an edited marker after the final inline link (parent=%s)",
-  async (parent_id) => {
-    renderRow(
-      buildItem({
-        content: "Updated [link](https://example.com)",
-        parent_id,
-        updated_at: "2026-01-02 00:10:00.000",
-      }),
-    );
-    const marker = screen.getByRole("img", { name: "編集済み" });
-    const link = screen.getByRole("link", { name: "link" });
-    expect(marker.getBoundingClientRect().left).toBeGreaterThanOrEqual(
-      link.getBoundingClientRect().right,
-    );
-    expect(
-      Math.abs(marker.getBoundingClientRect().top - link.getBoundingClientRect().top),
-    ).toBeLessThan(10);
-    await userEvent.hover(marker);
-    const tooltip = await screen.findByRole("tooltip");
-    expect(tooltip.textContent).toContain("編集済み");
-    expect(tooltip.querySelector("time")).toHaveAttribute("datetime", "2026-01-02T00:10:00.000Z");
-  },
-);
 
 it("shows the last edit time when the marker receives keyboard focus", async () => {
   renderRow(

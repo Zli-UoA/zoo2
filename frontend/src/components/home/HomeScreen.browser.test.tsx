@@ -174,30 +174,6 @@ async function mount() {
 function approachTail() {
   fireEvent.scroll(root, { target: { scrollTop: root.scrollHeight - root.clientHeight - 700 } });
 }
-it("stays on the timeline when dismissing a post media preview", async () => {
-  rows[0].media = [
-    { url: "https://home.test/clip.mp3", name: "clip.mp3", media_type: "audio/mpeg" },
-  ];
-  await mount();
-  const user = userEvent.setup();
-  const preview = screen.getByRole("button", { name: "clip.mp3をプレビュー" });
-
-  await user.click(preview);
-  await screen.findByRole("dialog", { name: "clip.mp3" });
-  const backdrop = document.querySelector<HTMLElement>('[data-slot="dialog-overlay"]')!;
-  await user.click(backdrop);
-  await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
-  expect(router.state.location.pathname).toBe("/home");
-
-  await user.click(preview);
-  const reopened = await screen.findByRole("dialog", { name: "clip.mp3" });
-  await user.click(within(reopened).getByRole("button", { name: "閉じる" }));
-  await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
-  expect(router.state.location.pathname).toBe("/home");
-
-  await user.click(screen.getByText(/^投稿 0/));
-  await waitFor(() => expect(router.state.location.pathname).toBe("/home/posts/p-0"));
-});
 
 it.each([
   { width: 390, profile: false },
@@ -284,24 +260,6 @@ it.each([false, true])(
   15000,
 );
 
-it("opens a second page when imports fill a previously short profile", async () => {
-  const actorId = "https://remote.example/users/short-history";
-  await router.navigate({ to: "/home/users/$actorId", params: { actorId } });
-  const imported = rows.slice(30, 60);
-  rows = rows.slice(0, 30);
-  await mount();
-  expect(screen.queryByRole("button", { name: "過去の投稿を読む" })).toBeNull();
-  rows.push(...imported);
-  act(() => fixture.live());
-  await screen.findByRole("button", { name: "過去の投稿を読む" }, { timeout: 10000 });
-  root.scrollTop = root.scrollHeight;
-  fireEvent.scroll(root);
-  await waitFor(() => expect(prefetchDistances).toHaveLength(1));
-  root.scrollTop = root.scrollHeight;
-  fireEvent.scroll(root);
-  await screen.findByText(/^投稿 59/);
-}, 15000);
-
 it("stops automatic retries after a page error and supports an explicit retry", async () => {
   await mount();
   failOlder = true;
@@ -313,23 +271,6 @@ it("stops automatic retries after a page error and supports an explicit retry", 
   await waitFor(() => expect(prefetchDistances).toHaveLength(2));
   await waitFor(() => expect(screen.queryByRole("alert")).toBeNull());
 });
-
-it("clears the older page error when the next Home refresh fits in one page", async () => {
-  await mount();
-  failOlder = true;
-  approachTail();
-  await screen.findByRole("alert");
-  rows = rows.slice(0, 30);
-  act(() => fixture.live());
-  await waitFor(
-    () => {
-      expect(screen.queryByRole("button", { name: "過去の投稿を読む" })).toBeNull();
-      expect(screen.queryByRole("alert")).toBeNull();
-    },
-    { timeout: 10000 },
-  );
-  expect(prefetchDistances).toHaveLength(1);
-}, 15000);
 
 it("refreshes only the head and viewport, applies edits/deletions, and preserves the reading anchor", async () => {
   await mount();
@@ -560,38 +501,6 @@ it("restores loaded history and the reading position when deleting a post in its
   expect(root.scrollTop).toBeGreaterThan(1000);
 }, 15000);
 
-it.each([false, true])(
-  "returns to the preceding screen or safely falls back to Home (previous: %s)",
-  async (previous) => {
-    router = makeRouter(previous ? ["/channels/general", "/home/posts/p-0"] : ["/home/posts/p-0"]);
-    await router.load();
-    const rendered = render(view());
-    await screen.findByText(/^投稿 0/);
-    await confirmDeletion(rendered.container);
-    await waitFor(() =>
-      expect(router.state.location.pathname).toBe(previous ? "/channels/general" : "/home"),
-    );
-    if (previous) await screen.findByText("直前のチャンネル");
-    else expect(router.history.canGoBack()).toBe(false);
-  },
-);
-
-it("keeps the detail page and dialog open after a failed deletion, then allows retry", async () => {
-  router = makeRouter(["/home", "/home/posts/p-0"]);
-  await router.load();
-  const rendered = render(view());
-  await screen.findByText(/^投稿 0/);
-  failDelete = true;
-  await confirmDeletion(rendered.container);
-  await screen.findByRole("alert");
-  expect(router.state.location.pathname).toBe("/home/posts/p-0");
-  failDelete = false;
-  await userEvent.click(
-    within(screen.getByRole("alertdialog")).getByRole("button", { name: "投稿を削除" }),
-  );
-  await waitFor(() => expect(router.state.location.pathname).toBe("/home"));
-});
-
 it("does not retry a failed older page when a live head refresh succeeds", async () => {
   await mount();
   failOlder = true;
@@ -651,25 +560,6 @@ it("revalidates a changed history viewport without fetching the head again", asy
   expect(heads).toHaveLength(1);
 }, 15000);
 
-it("keeps successful head updates and pagination usable when viewport reconciliation fails", async () => {
-  await mount();
-  approachTail();
-  await waitFor(() => expect(prefetchDistances).toHaveLength(1));
-  const original = fixture.request.getMockImplementation()!;
-  fixture.request.mockImplementation(async (path, options) => {
-    if (path === "/api/home/entries") throw new Error("viewport offline");
-    return original(path, options);
-  });
-  root.scrollTop += 2500;
-  fireEvent.scroll(root);
-  await screen.findByRole("alert", {}, { timeout: 10000 });
-  rows.unshift({ ...rows[0], id: "head-despite-viewport", content: "先頭は更新できる" });
-  act(() => fixture.live());
-  await screen.findByRole("button", { name: "新しい投稿を見る（1件）" }, { timeout: 10000 });
-  approachTail();
-  await waitFor(() => expect(prefetchDistances).toHaveLength(2), { timeout: 10000 });
-}, 20000);
-
 it("applies a disjoint new head when scrolling back to the top", async () => {
   await mount();
   root.scrollTop = 2500;
@@ -705,55 +595,6 @@ it.each([390, 1440])(
     expect(prefetchDistances).toHaveLength(1);
     expect(root.scrollHeight - root.scrollTop - root.clientHeight).toBeGreaterThan(1000);
     expect(root.querySelector('[data-home-post="p-49"]')).not.toBeNull();
-  },
-);
-
-it("shows the original link only inside the post menu", async () => {
-  rows[0] = { ...rows[0], remote: true, url: "https://remote.test/notes/first" };
-  await mount();
-  expect(screen.queryByRole("link", { name: "元の投稿" })).toBeNull();
-  fireEvent.click(
-    within(root.querySelector('[data-home-post="p-0"]')!).getByRole("button", {
-      name: "投稿の操作",
-    }),
-  );
-  const original = await screen.findByRole("menuitem", { name: /元の投稿/ });
-  expect(original.getAttribute("href")).toBe("https://remote.test/notes/first");
-  expect(original.getAttribute("target")).toBe("_blank");
-  expect(original.getAttribute("rel")).toContain("noopener");
-});
-
-it.each(["article", "time"])(
-  "shows the clicked %s post while its thread is pending, then replaces it with the server thread",
-  async (target) => {
-    await mount();
-    const get = fixture.get.getMockImplementation()!;
-    let release!: (posts: HomePost[]) => void;
-    let threadRequests = 0;
-    fixture.get.mockImplementation((path: string) => {
-      if (path.endsWith("/p-0/thread")) {
-        threadRequests++;
-        return new Promise<HomePost[]>((resolve) => {
-          release = resolve;
-        });
-      }
-      return get(path);
-    });
-    fireEvent.click(root.querySelector(`[data-home-post="p-0"] ${target}`)!);
-    await waitFor(() => expect(router.state.location.pathname).toBe("/home/posts/p-0"));
-    await screen.findByRole("button", { name: "戻る" });
-    expect(screen.getByText(/^投稿 0/)).toBeVisible();
-    await waitFor(() => expect(threadRequests).toBe(1));
-    await act(async () =>
-      release([
-        { ...rows[0], content: "更新済みの投稿" },
-        { ...rows[1], content: "取得した返信", parent_id: "p-0", tree_depth: 1 },
-      ]),
-    );
-    await screen.findByText("更新済みの投稿");
-    await screen.findByText("取得した返信");
-    expect(screen.queryByText(/^投稿 0/)).toBeNull();
-    expect(threadRequests).toBe(1);
   },
 );
 

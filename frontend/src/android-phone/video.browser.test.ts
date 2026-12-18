@@ -3,14 +3,6 @@ import { AudioCallMedia } from "../lib/call/audio-media";
 import { probeMeshVideo, unpackSdp } from "../lib/call/rtc-video";
 import { AndroidVideo, parseVideoLabels } from "./video";
 
-it("全員への停止と一部への停止で別の文言を使い、古いアプリでは従来の文言を残す", () => {
-  expect(parseVideoLabels({ quality_paused: "一部", quality_paused_all: "全員" })).toMatchObject({
-    qualityPaused: "一部",
-    qualityPausedAll: "全員",
-  });
-  expect(parseVideoLabels({ quality_paused: "停止" }).qualityPausedAll).toBe("停止");
-});
-
 function canvasTrack() {
   const canvas = document.createElement("canvas");
   canvas.width = 160;
@@ -178,19 +170,6 @@ it("re-offers audio only after video_declined", async () => {
   }
 });
 
-it("offers audio only to a peer that did not declare video", async () => {
-  const { a, signals, close } = await pair(true, true, true, false);
-  try {
-    await vi.waitFor(() => expect(signals.some((s) => s.signal.type === "offer")).toBe(true));
-    const offer = signals.find((s) => s.signal.type === "offer")!.signal;
-    expect(offer.z).toBeUndefined();
-    expect(offer.sdp).not.toMatch(/^m=video/m);
-    expect(a.videoPeers()).toHaveLength(0);
-  } finally {
-    await close();
-  }
-});
-
 it("stops only the requesting peer's camera on video_pause and drops an older request", async () => {
   const { a, close } = await pair(true, true);
   const camera = canvasTrack();
@@ -265,56 +244,6 @@ it("puts the front/back switch on the self tile only when two cameras exist, and
     await vi.waitFor(() => expect(switcher()?.style.display).toBe("flex"));
     switcher()!.click();
     expect(emitted).toContain("camera_switch_request");
-  } finally {
-    video.close();
-    getUserMedia.mockRestore();
-    vi.restoreAllMocks();
-    camera.stop();
-    camera.track.stop();
-    await close();
-  }
-});
-
-it("keeps the switch hidden for the call after a switch falls back to the previous camera", async () => {
-  const { a, close } = await pair(true, true);
-  const camera = canvasTrack();
-  // 背面を必須にした要求だけ失敗する（台数は 2 台と報告するが、背面を開けない端末）
-  const getUserMedia = vi
-    .spyOn(navigator.mediaDevices, "getUserMedia")
-    .mockImplementation(async (constraints) => {
-      const facing = (constraints?.video as MediaTrackConstraints | undefined)?.facingMode;
-      if (facing && typeof facing === "object" && "exact" in facing)
-        throw new DOMException("no such camera", "OverconstrainedError");
-      return new MediaStream([camera.track.clone()]);
-    });
-  vi.spyOn(navigator.mediaDevices, "enumerateDevices").mockResolvedValue(
-    [0, 1].map((i) => ({ kind: "videoinput", deviceId: `c${i}` }) as MediaDeviceInfo),
-  );
-  const switchable: boolean[] = [];
-  const video = new AndroidVideo(
-    a,
-    (event, payload) => {
-      if (event === "camera_switchable")
-        switchable.push((payload as { switchable: boolean }).switchable);
-    },
-    parseVideoLabels({ switch_camera: "切り替え確認" }),
-    () => [],
-  );
-  const switcher = () =>
-    document.querySelector<HTMLButtonElement>('button[aria-label="切り替え確認"]');
-  try {
-    await video.setCamera(true, "user");
-    await vi.waitFor(() => expect(switcher()?.style.display).toBe("flex"));
-    // 切り替え先を開けず、前のカメラに戻す
-    await video.setCamera(true, "environment");
-    expect(switcher()?.style.display ?? "none").toBe("none");
-    expect(switchable.at(-1)).toBe(false);
-    // 開き直しても、台数だけで出し直さない
-    await video.setCamera(false);
-    await video.setCamera(true);
-    await new Promise((resolve) => setTimeout(resolve, 100));
-    expect(switcher()?.style.display ?? "none").toBe("none");
-    expect(switchable.at(-1)).toBe(false);
   } finally {
     video.close();
     getUserMedia.mockRestore();

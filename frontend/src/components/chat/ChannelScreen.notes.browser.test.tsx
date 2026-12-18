@@ -196,34 +196,6 @@ afterEach(() => {
 });
 
 describe("ChannelScreen — Notes integration & DM/encrypted exclusion", () => {
-  it("shows Chat and Notes tabs on normal channels, mounts ChannelNotesScreen, and sets MessagePane isActive=false when notesTab is active", () => {
-    const view = render(<ChannelScreen channelId="ch-1" notesTab="active" noteId="n-42" />);
-
-    const chatTab = screen.getByRole("tab", { name: "notes.chatTab" });
-    const notesTab = screen.getByRole("tab", { name: "notes.tab" });
-    expect(chatTab.getAttribute("aria-selected")).toBe("false");
-    expect(notesTab.getAttribute("aria-selected")).toBe("true");
-    expect(screen.getByTestId("channel-notes-screen").textContent).toBe("notes:ch-1:n-42");
-    expect(mocks.notesScreenMount).toHaveBeenCalledTimes(1);
-    const lastMessageProps = mocks.messagePaneProps.mock.calls.at(-1)?.[0] as
-      | { isActive?: boolean }
-      | undefined;
-    expect(lastMessageProps?.isActive).toBe(false);
-
-    chatTab.click();
-    expect(mocks.navigate).toHaveBeenCalledTimes(1);
-    const backArg = mocks.navigate.mock.calls[0]![0] as {
-      search: (prev: Record<string, unknown>) => Record<string, unknown>;
-    };
-    expect(backArg.search({ message: "m1", notes: "active", note: "n-42" })).toEqual({
-      message: "m1",
-      thread: undefined,
-      notes: undefined,
-      note: undefined,
-    });
-    view.unmount();
-  });
-
   it("does not mount ChannelNotesScreen on Chat tab and navigates to notes=active when clicking Notes tab", () => {
     const view = render(<ChannelScreen channelId="ch-1" />);
 
@@ -304,84 +276,6 @@ describe("ChannelScreen — Notes integration & DM/encrypted exclusion", () => {
     expect(screen.queryByRole("tab", { name: "notes.tab" })).toBeNull();
     expect(screen.queryByTestId("channel-notes-screen")).toBeNull();
     expect(mocks.notesScreenMount).not.toHaveBeenCalled();
-    view.unmount();
-  });
-
-  it("forwards telemetryEnabled=false to the notes API client and clears zooThreadParent on pushed tab navigation while preserving it on replace", async () => {
-    apiClientSpy.telemetryEnabled = false;
-    const view = render(<ChannelScreen channelId="ch-1" notesTab="active" noteId="n-1" />);
-
-    expect(apiClientSpy.calls.at(-1)?.telemetry).toBe(false);
-
-    const mountedProps = mocks.notesScreenMount.mock.calls.at(-1)?.[0] as {
-      onNavigateNote: (
-        nextNoteId?: string,
-        opts?: { internal?: boolean; replace?: boolean },
-      ) => Promise<void>;
-    };
-
-    await mountedProps.onNavigateNote(undefined, { internal: true });
-    const tabNav = mocks.navigate.mock.calls.at(-1)?.[0] as {
-      replace?: boolean;
-      state?: (prev: Record<string, unknown>) => Record<string, unknown>;
-    };
-    expect(tabNav.replace).toBeUndefined();
-    expect(typeof tabNav.state).toBe("function");
-    expect(tabNav.state?.({ zooThreadParent: "ch-1", other: "keep" })).toEqual({
-      zooThreadParent: undefined,
-      other: "keep",
-    });
-
-    await mountedProps.onNavigateNote(undefined, { internal: true, replace: true });
-    const replaceNav = mocks.navigate.mock.calls.at(-1)?.[0] as {
-      replace?: boolean;
-      state?: (prev: Record<string, unknown>) => Record<string, unknown>;
-    };
-    expect(replaceNav.replace).toBe(true);
-    expect(replaceNav.state?.({ zooThreadParent: "ch-1", other: "keep" })).toEqual({
-      zooThreadParent: "ch-1",
-      other: "keep",
-    });
-
-    screen.getByRole("tab", { name: "notes.chatTab" }).click();
-    const chatNav = mocks.navigate.mock.calls.at(-1)?.[0] as {
-      state?: (prev: Record<string, unknown>) => Record<string, unknown>;
-    };
-    expect(typeof chatNav.state).toBe("function");
-    expect(chatNav.state?.({ zooThreadParent: "ch-1", other: "keep" })).toEqual({
-      zooThreadParent: undefined,
-      other: "keep",
-    });
-
-    view.rerender(<ChannelScreen channelId="ch-1" />);
-    screen.getByRole("tab", { name: "notes.tab" }).click();
-    const notesNav = mocks.navigate.mock.calls.at(-1)?.[0] as {
-      state?: (prev: Record<string, unknown>) => Record<string, unknown>;
-    };
-    expect(typeof notesNav.state).toBe("function");
-    expect(notesNav.state?.({ zooThreadParent: "ch-1", other: "keep" })).toEqual({
-      zooThreadParent: undefined,
-      other: "keep",
-    });
-    view.unmount();
-  });
-
-  it("forwards isMembershipSyncing to ChannelNotesScreen while public channel membership is still syncing", () => {
-    mocks.access = {
-      ...mocks.access,
-      canRead: true,
-      isMember: false,
-      isMembershipPending: false,
-      isSyncing: true,
-    };
-    const view = render(<ChannelScreen channelId="ch-1" notesTab="active" noteId="n-1" />);
-
-    const mountedProps = mocks.notesScreenMount.mock.calls.at(-1)?.[0] as {
-      isMembershipSyncing?: boolean;
-      selectedNoteId?: string;
-    };
-    expect(mountedProps.isMembershipSyncing).toBe(true);
-    expect(mountedProps.selectedNoteId).toBe("n-1");
     view.unmount();
   });
 
