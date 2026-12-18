@@ -1372,6 +1372,7 @@ async fn finish(s: &WorkerState, task: &Task, progress: &Progress) -> Result<Ste
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::slack::core_fixture;
 
     #[ignore = "requires an explicitly configured disposable SLACK_IMPORT_TEST_DATABASE_URL"]
     #[tokio::test]
@@ -1397,15 +1398,9 @@ mod tests {
         {
             let mut setup_db = db.clone();
             let mut tx = setup_db.transaction().await?;
+            core_fixture::create_account(&mut tx, &user_id, &username, "Before sync").await?;
+            core_fixture::create_channel(&mut tx, &channel_id, &username, &user_id, true).await?;
             for (sql, params) in [
-                (
-                    "INSERT INTO users(id,user_name,display_name) VALUES($1,$2,'Before sync')",
-                    vec![user_id.as_str(), username.as_str()],
-                ),
-                (
-                    "INSERT INTO channels(id,channel_name,created_user_id,is_private,is_dm) VALUES($1,$2,$3,true,false)",
-                    vec![channel_id.as_str(), username.as_str(), user_id.as_str()],
-                ),
                 (
                     "INSERT INTO slack_users(team_id,slack_user_id,user_id,linked,name,real_name) VALUES($1,$2,$3,false,$2,'')",
                     vec![team.as_str(), slack_user.as_str(), user_id.as_str()],
@@ -1493,8 +1488,7 @@ mod tests {
             link_try_user_rx
                 .await
                 .map_err(|_| anyhow::anyhow!("link update signal dropped"))?;
-            let result = tx
-                .execute("UPDATE users SET display_name='Linked' WHERE id=$1", &[&link_user])
+            let result = core_fixture::rename_account_on_connection(&tx, &link_user, "Linked")
                 .await;
             if result.is_ok() {
                 tx.commit().await?;
@@ -1562,11 +1556,7 @@ mod tests {
             convert_user_locked_rx
                 .await
                 .map_err(|_| anyhow::anyhow!("conversion user-lock signal dropped"))?;
-            let result = tx
-                .execute(
-                    "UPDATE users SET display_name='Old sync order' WHERE id=$1",
-                    &[&baseline_sync_user],
-                )
+            let result = core_fixture::rename_account_on_connection(&tx, &baseline_sync_user, "Old sync order")
                 .await;
             if result.is_ok() {
                 tx.commit().await?;
@@ -1642,10 +1632,7 @@ mod tests {
                 &[&convert_channel],
             )
             .await?;
-            tx.execute(
-                "UPDATE channels SET encrypted=true WHERE id=$1",
-                &[&convert_channel],
-            )
+            core_fixture::encrypt_channel_on_connection(&tx, &convert_channel)
             .await?;
             tx.commit().await?;
             Ok::<(), anyhow::Error>(())
@@ -1774,12 +1761,7 @@ mod tests {
         let cleanup_result: anyhow::Result<()> = async {
             let mut cleanup_db = db.clone();
             let mut cleanup = cleanup_db.transaction().await?;
-            crate::slack::worker::exec(
-                &mut cleanup,
-                "DELETE FROM messages WHERE channel_id=$1",
-                &[&channel_id],
-            )
-            .await?;
+            core_fixture::remove_channel_messages(&mut cleanup, &channel_id).await?;
             crate::slack::worker::exec(
                 &mut cleanup,
                 "DELETE FROM slack_channels WHERE team_id=$1",
@@ -1792,14 +1774,8 @@ mod tests {
                 &[&team],
             )
             .await?;
-            crate::slack::worker::exec(
-                &mut cleanup,
-                "DELETE FROM channels WHERE id=$1",
-                &[&channel_id],
-            )
-            .await?;
-            crate::slack::worker::exec(&mut cleanup, "DELETE FROM users WHERE id=$1", &[&user_id])
-                .await?;
+            core_fixture::remove_channel(&mut cleanup, &channel_id).await?;
+            core_fixture::remove_account(&mut cleanup, &user_id).await?;
             cleanup.commit().await?;
             Ok(())
         }
