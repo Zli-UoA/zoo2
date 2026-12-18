@@ -447,7 +447,7 @@ test("install precaches the hashed assets referenced by the app shell", async ()
   assert.ok(shell.has(`${ORIGIN}/assets/app.js`));
 });
 
-void test("install marks the shell complete only after its lazy assets are saved", async () => {
+void test("install publishes the shell incomplete and marks it complete after lazy assets", async () => {
   const indexPath = "/assets/index-installed.js";
   const lazyPath = "/assets/Dialog-installed.js";
   const html = `<script type="module" src="${indexPath}"></script>`;
@@ -464,8 +464,19 @@ void test("install marks the shell complete only after its lazy assets are saved
     });
     await dispatch(handlers, "install");
     const cache = await cacheContext.api.open("zoo-shell-installed");
+    // install 時点ではクリティカルのみで公開し、完全にはしない。
     const installed = await cache.match("/index.html");
-    assert.equal(installed.headers.get("x-zoo-shell-complete"), lazyAvailable ? "1" : null);
+    assert.equal(installed.headers.get("x-zoo-shell-complete"), null);
+    assert.equal(!!(await cache.match(lazyPath)), false);
+    // activate では残りをprecacheしない（有効化を止めない）。
+    await dispatch(handlers, "activate");
+    const activated = await cache.match("/index.html");
+    assert.equal(activated.headers.get("x-zoo-shell-complete"), null);
+    assert.equal(!!(await cache.match(lazyPath)), false);
+    // ページからの FINISH_PRECACHE で残りをprecacheし、揃えば完全にする。
+    await dispatch(handlers, "message", { data: { type: "FINISH_PRECACHE" } });
+    const finished = await cache.match("/index.html");
+    assert.equal(finished.headers.get("x-zoo-shell-complete"), lazyAvailable ? "1" : null);
     assert.equal(!!(await cache.match(lazyPath)), lazyAvailable);
     let cached;
     await dispatch(handlers, "message", {
@@ -827,12 +838,40 @@ for (const failure of ["lazy-asset", "mismatched-build"]) {
     const background = [];
     await fetchThrough(handlers, navigation(`${ORIGIN}/`), background);
     await Promise.all(background);
-    assert.equal(
-      await cacheContext.storeFor("zoo-shell-v2").get(`${ORIGIN}/index.html`).text(),
-      "saved-shell",
-    );
+    const saved = cacheContext.storeFor("zoo-shell-v2").get(`${ORIGIN}/index.html`);
+    // 全アセットが揃うまで既存シェルは公開しないため、旧シェルが残る。
+    assert.equal(await saved.text(), "saved-shell");
+    assert.equal(saved.headers.get("x-zoo-shell-complete"), "1");
   });
 }
+
+test("offline navigation falls back to the previous complete shell over an incomplete new one", async () => {
+  const cacheContext = memoryCaches([
+    [
+      "zoo-shell-old",
+      `${ORIGIN}/index.html`,
+      basicResponse("old-complete-shell", { headers: { "x-zoo-shell-complete": "1" } }),
+    ],
+    ["zoo-shell-old", `${ORIGIN}/__zoo_shell_meta__`, basicResponse("1")],
+    [
+      "zoo-shell-new",
+      `${ORIGIN}/index.html`,
+      basicResponse('<script src="/assets/index-new.js"></script>'),
+    ],
+    ["zoo-shell-new", `${ORIGIN}/__zoo_shell_meta__`, basicResponse("2")],
+  ]);
+  const { handlers } = worker({
+    caches: cacheContext.api,
+    fetch: async () => {
+      throw new Error("offline");
+    },
+  });
+  // テスト用CacheStorageは open されるまで名前を列挙しない。
+  await cacheContext.api.open("zoo-shell-old");
+  await cacheContext.api.open("zoo-shell-new");
+  const response = await fetchThrough(handlers, navigation(`${ORIGIN}/channels/123`));
+  assert.equal(await response.text(), "old-complete-shell");
+});
 
 test("the active worker reports the entry used by its installed shell", async () => {
   const cacheContext = memoryCaches([
