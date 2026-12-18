@@ -23,8 +23,11 @@ export function selectOtherJobs(eventName, changes) {
   for (const { path } of changes) {
     if (path.startsWith('.github/') || path === 'rust-toolchain.toml' || path === 'flake.nix') return full();
     if (/^(client-core|client-types|crates\/zoo-components)\//.test(path) || path.startsWith('tui/')) result.clients.tui = true;
-    else if (path.startsWith('crates/zoo-crypto/')) { result.clients.tui = true; result.bots.sdk = true; }
-    else if (path.startsWith('crates/zoo-crypto-wasm/') || path.startsWith('.cargo/')) result.bots.sdk = true;
+    else if (path.startsWith('crates/zoo-crypto/') || path.startsWith('.cargo/')) {
+      result.clients.tui = true;
+      result.bots.sdk = true;
+    }
+    else if (path.startsWith('crates/zoo-crypto-wasm/')) result.bots.sdk = true;
     else if (path.startsWith('apps/github-bot/')) {
       result.bots.bot = true;
       // sdk-e2ee installs its TypeScript parser from the Bot lockfile.

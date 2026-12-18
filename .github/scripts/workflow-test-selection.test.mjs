@@ -173,8 +173,13 @@ test('PR gate and merge queue agree on platform and test ownership', () => {
     'ci-frontend-auth-e2e', 'ci-frontend-e2ee-e2e', 'ci-backend', 'ci-zoobot', 'ci-zoo-app-sdk', 'ci-github-bot']) {
     assert.ok(cargo[key], key);
   }
-  assert.deepEqual(selectPrPlans([{ status: 'M', path: '.cargo/config.toml' }])['ci-github-bot'].bots,
-    { bot: false, image: false, sdk: true });
+  for (const status of ['A', 'M']) {
+    const changes = [{ status, path: '.cargo/config.toml' }];
+    const pr = selectPrPlans(changes);
+    assert.deepEqual(pr['ci-github-bot'].bots, { bot: false, image: false, sdk: true });
+    assert.equal(pr['ci-tui']?.clients.tui, true);
+    assert.equal(selectWorkflowPlan('merge_group', 'ci-tui', changes).clients.tui, true);
+  }
   const schema = selectPrPlans([{ status: 'M', path: 'docs/app-events.schema.json' }]);
   assert.deepEqual(schema['ci-backend'].backend.targets, ['app_event_sources_test']);
   const selected = selectWorkflows(['frontend/src/lib/sip/controller.ts', 'frontend/src/lib/call/audio-media.browser.test.ts'], readWorkflow);
