@@ -167,7 +167,6 @@ pub struct AttachmentUpload {
     pub file_size: i64,
     pub content_type: String,
     pub is_sensitive: bool,
-    pub created_at: jiff::civil::DateTime,
 }
 
 #[derive(Debug, serde::Serialize)]
@@ -196,6 +195,13 @@ pub async fn presign_upload(
     )
     .await?;
 
+    // Base the immutability window on a time after the signature has been issued.
+    let created_at = jiff::Timestamp::now()
+        .to_zoned(jiff::tz::TimeZone::UTC)
+        .datetime()
+        .round(jiff::Unit::Millisecond)
+        .expect("rounding a UTC civil time to milliseconds");
+
     // 先行 DB レコード作成 (message_id は None)
     toasty::create!(Attachment {
         id: attachment_id.clone(),
@@ -210,7 +216,7 @@ pub async fn presign_upload(
         height: None,
         blurhash: None,
         is_sensitive: upload.is_sensitive,
-        created_at: upload.created_at,
+        created_at,
     })
     .exec(db)
     .await?;

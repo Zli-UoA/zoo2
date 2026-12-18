@@ -160,7 +160,6 @@ async fn presign_attachment(
             file_size: payload.file_size,
             content_type: payload.content_type,
             is_sensitive: channel.is_nsfw,
-            created_at: now_utc_millis(),
         },
     )
     .await?;
