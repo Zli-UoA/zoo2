@@ -449,6 +449,53 @@ async fn apps_cannot_create_encrypted_channels_or_dms() {
             (StatusCode::FORBIDDEN, "E2EE_APPS_FORBIDDEN"),
             "{body}"
         );
+        // 委任トークンの持ち主と対象ユーザーに既存の暗号化 DM がある場合、
+        // encrypted: false でも暗号化 DM を返さず・新しい平文 DM も作らず 403 にする。
+        if enabled {
+            let (status, enc_dm) = env
+                .call(
+                    "POST",
+                    "/api/dms",
+                    &owner,
+                    json!({"target_user_ids": [target], "encrypted": true}),
+                )
+                .await;
+            assert_eq!(status, StatusCode::OK, "{enc_dm}");
+            let installation = env
+                .query(
+                    "SELECT json_build_object('id', id)::text FROM app_installations WHERE app_id = $1 LIMIT 1",
+                    &[id],
+                )
+                .await[0]["id"]
+                .as_str()
+                .unwrap()
+                .to_owned();
+            let mut db = env.db.clone();
+            let mut tx = db.transaction().await.unwrap();
+            let delegated_token = backend::apps::mint(
+                &mut tx,
+                &installation,
+                Some(&owner),
+                &json!(["messages:read", "dm:write"]),
+            )
+            .await
+            .unwrap();
+            tx.commit().await.unwrap();
+            let delegated_access = delegated_token["access_token"].as_str().unwrap();
+            let (status, body) = env
+                .call(
+                    "POST",
+                    "/api/apps/v1/dms",
+                    delegated_access,
+                    json!({"target_user_ids": [target]}),
+                )
+                .await;
+            assert_eq!(
+                (status, code(&body)),
+                (StatusCode::FORBIDDEN, "E2EE_APPS_FORBIDDEN"),
+                "{body}"
+            );
+        }
     }
 }
 
@@ -592,7 +639,7 @@ async fn only_current_members_can_add_to_encrypted_channels() {
 }
 
 #[tokio::test]
-async fn encrypted_dms_are_separate_rows_and_rejoin_bumps_the_epoch() {
+async fn encrypted_dms_upgrade_existing_plaintext_and_rejoin_bumps_the_epoch() {
     let env = env().await;
     let alice = env.user().await;
     let bob = env.user().await;
@@ -605,6 +652,21 @@ async fn encrypted_dms_are_separate_rows_and_rejoin_bumps_the_epoch() {
         )
         .await;
     assert_eq!(status, StatusCode::OK, "{plain}");
+    let plain_id = plain["data"]["id"].as_str().unwrap().to_owned();
+    assert_eq!(plain["data"]["encrypted"], false);
+
+    // 既存の平文メッセージを残したまま暗号化 DM を求めると、新しい行を作らずそのまま暗号化へ切り替える。
+    let msg_id = Uuid::new_v4().to_string();
+    let (status, msg_body) = env
+        .call(
+            "POST",
+            "/api/messages",
+            &alice,
+            json!({"id": msg_id, "channel_id": plain_id, "content": "before encryption"}),
+        )
+        .await;
+    assert_eq!(status, StatusCode::OK, "{msg_body}");
+
     let (status, encrypted) = env
         .call(
             "POST",
@@ -622,9 +684,34 @@ async fn encrypted_dms_are_separate_rows_and_rejoin_bumps_the_epoch() {
             .unwrap()
             .starts_with("edm:")
     );
-    assert_ne!(encrypted["id"], plain["data"]["id"]);
-    assert_eq!(plain["data"]["encrypted"], false);
+    assert_eq!(encrypted["id"], plain_id.as_str());
+    assert_eq!(encrypted["membership_epoch"], 1);
     let id = encrypted["id"].as_str().unwrap();
+
+    // 切り替え前の平文メッセージはそのまま同じチャンネルに残る。
+    let rows = env
+        .query(
+            "SELECT json_build_object('content', content, 'ciphertext', ciphertext, 'epoch', epoch)::text
+             FROM messages WHERE id = $1",
+            &[&msg_id],
+        )
+        .await;
+    assert_eq!(rows[0]["content"], "before encryption");
+    assert!(rows[0]["ciphertext"].is_null());
+    assert!(rows[0]["epoch"].is_null());
+
+    // 暗号化済みの相手に平文を求めても、新しい平文 DM は作らず同じ暗号化 DM を返す。
+    let (status, plain_again) = env
+        .call(
+            "POST",
+            "/api/dms",
+            &alice,
+            json!({"target_user_ids": [bob]}),
+        )
+        .await;
+    assert_eq!(status, StatusCode::OK, "{plain_again}");
+    assert_eq!(plain_again["data"]["id"], id);
+    assert_eq!(plain_again["data"]["encrypted"], true);
 
     // 退出して、もう一度 DM を開くと戻り、epoch が増える。
     let (status, _) = env
@@ -636,7 +723,7 @@ async fn encrypted_dms_are_separate_rows_and_rejoin_bumps_the_epoch() {
         )
         .await;
     assert_eq!(status, StatusCode::OK);
-    assert_eq!(env.epoch(id).await, 1);
+    assert_eq!(env.epoch(id).await, 2);
     let (status, again) = env
         .call(
             "POST",
@@ -647,8 +734,52 @@ async fn encrypted_dms_are_separate_rows_and_rejoin_bumps_the_epoch() {
         .await;
     assert_eq!(status, StatusCode::OK, "{again}");
     assert_eq!(again["data"]["id"], id);
-    assert_eq!(again["data"]["membership_epoch"], 2);
-    assert_eq!(env.epoch(id).await, 2);
+    assert_eq!(again["data"]["membership_epoch"], 3);
+    assert_eq!(env.epoch(id).await, 3);
+
+    // 既存データで dm: と edm: の両方が存在する場合は、平文要求でも edm: を優先して返す（DB 統合はしない）。
+    let dave = env.user().await;
+    let (da, db) = if alice < dave {
+        (&alice, &dave)
+    } else {
+        (&dave, &alice)
+    };
+    let legacy_plain_id = Uuid::new_v4().to_string();
+    let legacy_enc_id = Uuid::new_v4().to_string();
+    env.exec(
+        "INSERT INTO channels (id, channel_name, created_user_id, is_private, is_dm, encrypted)
+         VALUES ($1, $2, $3, true, true, false), ($4, $5, $3, true, true, true)",
+        &[
+            &legacy_plain_id,
+            &format!("dm:{da}:{db}"),
+            &alice,
+            &legacy_enc_id,
+            &format!("edm:{da}:{db}"),
+        ],
+    )
+    .await
+    .unwrap();
+    for ch in [&legacy_plain_id, &legacy_enc_id] {
+        for u in [&alice, &dave] {
+            env.exec(
+                "INSERT INTO channel_user (channel_id, user_id, joined_at) VALUES ($1, $2, CURRENT_TIMESTAMP)",
+                &[ch, u],
+            )
+            .await
+            .unwrap();
+        }
+    }
+    let (status, both_plain_req) = env
+        .call(
+            "POST",
+            "/api/dms",
+            &alice,
+            json!({"target_user_ids": [dave]}),
+        )
+        .await;
+    assert_eq!(status, StatusCode::OK, "{both_plain_req}");
+    assert_eq!(both_plain_req["data"]["id"], legacy_enc_id);
+    assert_eq!(both_plain_req["data"]["encrypted"], true);
 
     // edm: の行が encrypted = false という不整合は 409。
     let carol = env.user().await;
@@ -670,6 +801,19 @@ async fn encrypted_dms_are_separate_rows_and_rejoin_bumps_the_epoch() {
             "/api/dms",
             &alice,
             json!({"target_user_ids": [carol], "encrypted": true}),
+        )
+        .await;
+    assert_eq!(
+        (status, code(&body)),
+        (StatusCode::CONFLICT, "E2EE_ENCRYPTED_MISMATCH")
+    );
+    // 平文要求でも不整合な edm: 行があれば 409（平文へ格下げしない）。
+    let (status, body) = env
+        .call(
+            "POST",
+            "/api/dms",
+            &alice,
+            json!({"target_user_ids": [carol]}),
         )
         .await;
     assert_eq!(

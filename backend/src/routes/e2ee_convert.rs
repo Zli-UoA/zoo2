@@ -179,9 +179,33 @@ async fn try_encrypt(
 
     let channel_name = locked["channel_name"].as_str().unwrap_or_default();
     let renamed = encrypted_dm_name(channel_name);
+    let blockers = find_conversion_blockers(&mut tx, id, renamed.as_deref()).await?;
+    if !blockers.is_empty() {
+        return Err(conversion_blocked(&blockers));
+    }
+
+    // 切り替えでも epoch を増やす。切り替えの前に Shape で見ていた epoch のまま、送信の準備を進めないため。
+    let orphans = apply_channel_encryption(&mut tx, id, renamed.as_deref()).await?;
+
+    let channel = Channel::get_by_id(&mut tx, id).await?;
+    let txid = get_current_txid(&mut tx).await?;
+    tx.commit().await?;
+    if !orphans.is_empty() {
+        remove_orphan_objects(state, orphans);
+    }
+    Ok(Some(ApiResponse::new(ChannelResponse::from(channel), txid)))
+}
+
+/// 既存のチャンネルを暗号化に切り替えるのを止める理由を調べる（`channels` の行を `FOR UPDATE` で
+/// ロックしたトランザクションで呼ぶ）。
+pub(crate) async fn find_conversion_blockers(
+    tx: &mut toasty::Transaction<'_>,
+    channel_id: &str,
+    renamed: Option<&str>,
+) -> Result<Vec<&'static str>, AppError> {
     let mut blockers = Vec::new();
     let found = first(
-        &mut tx,
+        tx,
         "SELECT json_build_object(
            'apps', EXISTS (SELECT 1 FROM channel_user cu JOIN users u ON u.id = cu.user_id
              WHERE cu.channel_id = $1 AND u.is_bot
@@ -194,7 +218,7 @@ async fn try_encrypt(
              OR EXISTS (SELECT 1 FROM channel_notes
                WHERE channel_id = $1
                  AND deleted_at >= (statement_timestamp() AT TIME ZONE 'UTC') - interval '24 hours')))::text",
-        &[id, renamed.as_deref().unwrap_or("")],
+        &[channel_id, renamed.unwrap_or("")],
     )
     .await?
     .unwrap_or_default();
@@ -203,21 +227,26 @@ async fn try_encrypt(
             blockers.push(blocker);
         }
     }
-    if !blockers.is_empty() {
-        return Err(conversion_blocked(&blockers));
-    }
+    Ok(blockers)
+}
 
-    // 切り替えでも epoch を増やす。切り替えの前に Shape で見ていた epoch のまま、送信の準備を進めないため。
+/// `FOR UPDATE` でロック済みの平文チャンネルを暗号化へ切り替え、未紐付けの平文添付の
+/// `storage_key` 一覧を返す（コミット後に [`remove_orphan_objects`] で消す）。
+pub(crate) async fn apply_channel_encryption(
+    tx: &mut toasty::Transaction<'_>,
+    channel_id: &str,
+    renamed: Option<&str>,
+) -> Result<Vec<String>, AppError> {
     let now = crate::models::now_utc_millis();
     toasty::sql::statement(
         "UPDATE channels SET encrypted = true, membership_epoch = membership_epoch + 1,
            channel_name = COALESCE(NULLIF($2, ''), channel_name), updated_at = $3::timestamp
          WHERE id = $1",
     )
-    .bind(id)
-    .bind(renamed.as_deref().unwrap_or(""))
+    .bind(channel_id)
+    .bind(renamed.unwrap_or(""))
     .bind(now.to_string())
-    .exec(&mut tx)
+    .exec(tx)
     .await?;
 
     // 切り替える前に presign した、まだメッセージに紐付けていない添付の行を消す（チャンネルの行を FOR UPDATE で
@@ -225,31 +254,24 @@ async fn try_encrypt(
     // PUT が切り替えのあとに終わると、平文の本体がストレージに残るため（紐付けは DB のトリガーが拒否するので、
     // メッセージには入らない）。オブジェクトはコミットのあとに消し、署名付き URL の期限が切れたあとにもう一度消す。
     let orphans: Vec<String> = rows(
-        &mut tx,
+        tx,
         "DELETE FROM attachments
          WHERE channel_id = $1 AND message_id IS NULL
          RETURNING json_build_object('key', storage_key)::text",
-        &[id],
+        &[channel_id],
     )
     .await?
     .into_iter()
     .filter_map(|row| row["key"].as_str().map(str::to_owned))
     .collect();
-
-    let channel = Channel::get_by_id(&mut tx, id).await?;
-    let txid = get_current_txid(&mut tx).await?;
-    tx.commit().await?;
-    if !orphans.is_empty() {
-        remove_orphan_objects(state, orphans);
-    }
-    Ok(Some(ApiResponse::new(ChannelResponse::from(channel), txid)))
+    Ok(orphans)
 }
 
 /// 切り替えで消した、紐付けていない平文の添付のオブジェクトを消す。すぐに 1 回消し、進行中の PUT が終わりうる
 /// あいだ（署名付き URL の期限と余裕）を待ってから、もう一度消す。期限が切れた URL では PUT できないので、
 /// 2 回目のあとに残ることはない（その前に backend が止まった場合を除く。そのオブジェクトは DB の行がなく、
 /// API からは読めない）。
-fn remove_orphan_objects(state: &AppState, keys: Vec<String>) {
+pub(crate) fn remove_orphan_objects(state: &AppState, keys: Vec<String>) {
     let client = state.s3_client.clone();
     let bucket = state.config.s3.bucket.clone();
     let wait = std::time::Duration::from_secs(state.config.s3.presigned_put_expiry_secs + 60);
@@ -280,7 +302,10 @@ fn remove_orphan_objects(state: &AppState, keys: Vec<String>) {
 }
 
 /// チャンネルのメンバーの `user_id`（昇順）。
-async fn member_ids(tx: &mut toasty::Transaction<'_>, id: &str) -> Result<Vec<String>, AppError> {
+pub(crate) async fn member_ids(
+    tx: &mut toasty::Transaction<'_>,
+    id: &str,
+) -> Result<Vec<String>, AppError> {
     Ok(rows(
         tx,
         "SELECT json_build_object('user_id', user_id)::text FROM channel_user
@@ -293,9 +318,9 @@ async fn member_ids(tx: &mut toasty::Transaction<'_>, id: &str) -> Result<Vec<St
     .collect())
 }
 
-/// 1 対 1 の平文の DM（`dm:{a}:{b}`）は、暗号化 DM の名前（`edm:{a}:{b}`）に変える。平文の DM を求める
-/// `POST /api/dms` が、切り替えた DM を返さない（新しい平文の DM を作る）ようにするため。グループ DM と
-/// チャンネルは名前を変えない。
+/// 1 対 1 の平文の DM（`dm:{a}:{b}`）は、暗号化 DM の名前（`edm:{a}:{b}`）に変える。
+/// クライアントの格下げ検出（`edm:` 接頭辞）に使い、`POST /api/dms` は `edm:` を優先して返すため、
+/// 同じ 2 人で平文と暗号化の DM が分かれない。グループ DM とチャンネルは名前を変えない。
 pub(crate) fn encrypted_dm_name(channel_name: &str) -> Option<String> {
     let rest = channel_name.strip_prefix("dm:")?;
     if rest.starts_with("group:") {

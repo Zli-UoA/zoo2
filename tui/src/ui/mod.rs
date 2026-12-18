@@ -99,6 +99,12 @@ pub async fn run(
                     app.on_shape(event);
                 }
             }
+            Some((generation, event)) = app.recv_channels_shape() => {
+                app.on_channels_shape(generation, event);
+                while let Ok((generation, event)) = app.try_recv_channels_shape() {
+                    app.on_channels_shape(generation, event);
+                }
+            }
             Some(event) = app_rx.recv() => app.on_app_event(event),
             _ = tick.tick() => app.on_tick(),
         }

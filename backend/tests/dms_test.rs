@@ -615,14 +615,23 @@ async fn reopening_plain_dm_does_not_deadlock_with_concurrent_e2ee_conversion() 
     let reopened_name = reopened["data"]["channel_name"]
         .as_str()
         .ok_or_else(|| anyhow::anyhow!("DM response lacks channel name"))?;
-    assert!(
-        !reopened_encrypted,
-        "a plaintext DM request must not return the encrypted channel"
+    assert_eq!(
+        reopened_id, channel_id,
+        "a plaintext DM request must not split into a second DM channel"
     );
-    assert!(
-        reopened_name.starts_with("dm:"),
-        "a plaintext DM request must return a plaintext DM"
-    );
+    if reopened_encrypted {
+        assert!(
+            reopened_name.starts_with("edm:"),
+            "an encrypted DM response must use the edm: prefix"
+        );
+    } else {
+        // convert の 1 回目がメンバー変化でロールバックし、2 回目より先に reopen が確定した場合は
+        // 切替前の同一チャンネル（dm:）を返し、その直後に convert が同じチャンネルを暗号化する。
+        assert!(
+            reopened_name.starts_with("dm:"),
+            "a plaintext DM response before conversion must use the dm: prefix"
+        );
+    }
     let original_encrypted: bool = observer
         .query_one(
             "SELECT encrypted FROM channels WHERE id = $1",
@@ -1872,9 +1881,9 @@ async fn test_self_dm_is_unique_and_reopens() -> anyhow::Result<()> {
     Ok(())
 }
 
-/// 暗号化したセルフ DM は edm: の名前で、平文のセルフ DM とは別に 1 つだけ作られる。
+/// 暗号化したセルフ DM は既存の平文セルフ DM をそのまま暗号化に切り替え、平文要求でも同じチャンネルを返す。
 #[tokio::test]
-async fn test_self_dm_encrypted_is_separate_and_unique() -> anyhow::Result<()> {
+async fn test_self_dm_unifies_plaintext_and_encrypted() -> anyhow::Result<()> {
     dotenvy::dotenv().ok();
     dotenvy::from_filename("../.env").ok();
     let mut config = Config::from_env();
@@ -1888,14 +1897,88 @@ async fn test_self_dm_encrypted_is_separate_and_unique() -> anyhow::Result<()> {
 
     let (status, plain) = post_dm(&app, &alice, json!({"target_user_ids": [&alice]})).await?;
     assert_eq!(status, StatusCode::OK, "{plain}");
-    let payload = json!({"target_user_ids": [&alice], "encrypted": true});
-    let (status, enc) = post_dm(&app, &alice, payload.clone()).await?;
+    let plain_id = plain["data"]["id"].as_str().unwrap().to_string();
+
+    let enc_payload = json!({"target_user_ids": [&alice], "encrypted": true});
+    let (status, enc) = post_dm(&app, &alice, enc_payload.clone()).await?;
     assert_eq!(status, StatusCode::OK, "{enc}");
     assert_eq!(enc["data"]["encrypted"], true);
     assert_eq!(enc["data"]["channel_name"], format!("edm:{alice}:{alice}"));
-    assert_ne!(enc["data"]["id"], plain["data"]["id"]);
-    let (status, again) = post_dm(&app, &alice, payload).await?;
+    assert_eq!(enc["data"]["id"], plain_id);
+    assert_eq!(enc["data"]["membership_epoch"], 1);
+
+    let (status, again) = post_dm(&app, &alice, enc_payload).await?;
     assert_eq!(status, StatusCode::OK);
-    assert_eq!(again["data"]["id"], enc["data"]["id"]);
+    assert_eq!(again["data"]["id"], plain_id);
+
+    // 暗号化済みのセルフ DM に対して平文を求めても、新しい平文 DM は作らず同じ暗号化 DM を返す。
+    let (status, plain_after) = post_dm(&app, &alice, json!({"target_user_ids": [&alice]})).await?;
+    assert_eq!(status, StatusCode::OK, "{plain_after}");
+    assert_eq!(plain_after["data"]["id"], plain_id);
+    assert_eq!(plain_after["data"]["encrypted"], true);
+
+    // 退出したあと平文で開き直しても、元の暗号化セルフ DM に戻り epoch が増える。
+    let leave = Request::builder()
+        .method("POST")
+        .uri(format!("/api/channels/{plain_id}/leave"))
+        .header("X-Dev-User", &alice)
+        .body(Body::empty())?;
+    assert_eq!(app.clone().oneshot(leave).await?.status(), StatusCode::OK);
+    let (status, reopened) = post_dm(&app, &alice, json!({"target_user_ids": [&alice]})).await?;
+    assert_eq!(status, StatusCode::OK, "{reopened}");
+    assert_eq!(reopened["data"]["id"], plain_id);
+    assert_eq!(reopened["data"]["encrypted"], true);
+    assert_eq!(reopened["data"]["membership_epoch"], 3);
+    Ok(())
+}
+
+/// Slack 連携移行などで DM 名の 2 人と異なる実メンバーが `channel_user` にいる場合でも、
+/// 実メンバー全員をロックし直して安全に暗号化へ切り替えられる。
+#[tokio::test]
+async fn test_encrypting_dm_locks_actual_migrated_members() -> anyhow::Result<()> {
+    dotenvy::dotenv().ok();
+    dotenvy::from_filename("../.env").ok();
+    let mut config = Config::from_env();
+    config.dev_auth_enabled = true;
+    config.e2ee_encrypted_channels_enabled = true;
+    let mut db = backend::db::init_db_with_pool(&config.database_url, 4).await?;
+    let state = AppState::new(db.clone(), config);
+    let app = create_router(state.clone());
+
+    let alice = uuid::Uuid::new_v4().to_string();
+    let placeholder = uuid::Uuid::new_v4().to_string();
+    let migrated = uuid::Uuid::new_v4().to_string();
+    create_test_user(&state, &alice, "alice_slack_dm").await?;
+    create_test_user(&state, &placeholder, "placeholder_slack_dm").await?;
+    create_test_user(&state, &migrated, "migrated_slack_dm").await?;
+
+    let (status, plain) = post_dm(&app, &alice, json!({"target_user_ids": [&placeholder]})).await?;
+    assert_eq!(status, StatusCode::OK, "{plain}");
+    let channel_id = plain["data"]["id"].as_str().unwrap().to_string();
+
+    // Slack 連携移行後を模擬し、dm:{alice}:{placeholder} の所属を placeholder から migrated へ移す。
+    toasty::sql::statement("DELETE FROM channel_user WHERE channel_id = $1 AND user_id = $2")
+        .bind(channel_id.as_str())
+        .bind(placeholder.as_str())
+        .exec(&mut db)
+        .await?;
+    toasty::sql::statement(
+        "INSERT INTO channel_user (channel_id, user_id, joined_at) VALUES ($1, $2, NOW())",
+    )
+    .bind(channel_id.as_str())
+    .bind(migrated.as_str())
+    .exec(&mut db)
+    .await?;
+
+    let (status, enc) = post_dm(
+        &app,
+        &alice,
+        json!({"target_user_ids": [&placeholder], "encrypted": true}),
+    )
+    .await?;
+    assert_eq!(status, StatusCode::OK, "{enc}");
+    assert_eq!(enc["data"]["id"], channel_id);
+    assert_eq!(enc["data"]["encrypted"], true);
+    assert_eq!(enc["data"]["membership_epoch"], 1);
     Ok(())
 }

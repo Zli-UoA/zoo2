@@ -874,8 +874,9 @@ impl ApiClient {
         Ok((channel, envelope.txid))
     }
 
-    /// DM を作るか、あれば返す（`POST /api/dms`）。`encrypted` なら暗号化 DM（1 対 1 は `edm:` の名前で、
-    /// 平文の DM とは別の行になる）。エラーは [`crate::http::ApiError`]。
+    /// DM を作るか、あれば返す（`POST /api/dms`）。1 対 1 DM（自分自身との DM を含む）は同じ 2 人で
+    /// 1 つに統一され、既存の平文 DM があれば `encrypted: true` で暗号化へ切り替え、既存の暗号化 DM
+    /// があれば `encrypted: false` でもそれを返す。エラーは [`crate::http::ApiError`]。
     pub async fn create_dm(
         &self,
         target_user_ids: &[String],
@@ -891,6 +892,18 @@ impl ApiClient {
             .data
             .ok_or_else(|| anyhow::anyhow!("DM のデータがありません"))?;
         Ok((channel, envelope.txid))
+    }
+
+    /// 主 DB からチャンネル情報を読み取り専用で取得する（`GET /api/channels/{id}`）。
+    /// 暗号化の切り替え結果が不明な DM を開き直したときに、退出済みの相手を再参加させずに
+    /// 現在の暗号化状態を確認するために使う。
+    pub async fn channel(&self, channel_id: &str) -> Result<CreatedChannel> {
+        let path = format!("/api/channels/{}", segment(channel_id));
+        Ok(self
+            .send_coded(Method::GET, &path, None)
+            .await?
+            .json()
+            .await?)
     }
 
     /// [`Self::send`] と同じだが、エラーを [`crate::http::ApiError`] にする。
