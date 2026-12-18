@@ -115,6 +115,7 @@ fn squash(s: &str) -> String {
 const UI: &str = include_str!("../src/apps/ui.rs");
 const DELIVERY: &str = include_str!("../src/apps/delivery.rs");
 const BACKFILL: &str = include_str!("../src/components/backfill.rs");
+const MESSAGE_EXTENSIONS: &str = include_str!("../domains/core/src/message_extensions.rs");
 const CORE_IMPORT: &str = include_str!("../domains/core/src/import.sql");
 /// この PR より前の SQL（比べるためだけに測る。ソースにはない）
 const BEFORE: &str = "";
@@ -300,7 +301,7 @@ ANALYZE;
         ),
         q(
             "publish-update",
-            UI,
+            MESSAGE_EXTENSIONS,
             "UPDATE messages SET components=$2,app_blocks=NULLIF($6,''),app_origin_id=$3,content=CASE WHEN $5='1' THEN $4 ELSE content END,updated_at=CURRENT_TIMESTAMP WHERE id=$1",
             &[&mid, doc, "cb-app", "x", "1", ""],
             &[("users", 16.)],
@@ -313,15 +314,29 @@ ANALYZE;
             &[],
         ),
         q(
-            "unfurl-rebuild",
+            "unfurl-lock",
+            MESSAGE_EXTENSIONS,
+            "SELECT to_json(content)::text FROM messages WHERE id=$1 AND deleted_at IS NULL FOR NO KEY UPDATE",
+            &[&mid],
+            &[],
+        ),
+        q(
+            "unfurl-aggregate",
             UI,
-            "UPDATE messages SET app_unfurls=(SELECT COALESCE(jsonb_agg(jsonb_strip_nulls(jsonb_build_object('app_id',i.app_id,'name',a.name,'url',u.url,'card',u.card::jsonb,'components',u.components::jsonb))),'[]'::jsonb)::text FROM app_link_unfurls u JOIN app_installations i ON i.id=u.installation_id JOIN apps a ON a.id=i.app_id WHERE u.message_id=$1),updated_at=CURRENT_TIMESTAMP WHERE id=$1",
+            "SELECT COALESCE(jsonb_agg(jsonb_strip_nulls(jsonb_build_object('app_id',i.app_id,'name',a.name,'url',u.url,'card',u.card::jsonb,'components',u.components::jsonb))),'[]'::jsonb)::text FROM app_link_unfurls u JOIN app_installations i ON i.id=u.installation_id JOIN apps a ON a.id=i.app_id WHERE u.message_id=$1",
             &[&mid],
             &[
                 ("app_link_unfurls", 3. * U as f64),
                 ("app_installations", 3. * U as f64),
                 ("apps", 3. * U as f64),
             ],
+        ),
+        q(
+            "unfurl-update",
+            MESSAGE_EXTENSIONS,
+            "UPDATE messages SET app_unfurls=$2,updated_at=CURRENT_TIMESTAMP WHERE id=$1",
+            &[&mid, "[]"],
+            &[],
         ),
         q(
             "surfaces-list",
