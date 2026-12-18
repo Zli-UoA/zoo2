@@ -914,6 +914,30 @@ async fn slack_hints_and_backfill_forwards_restore_forwards_without_bumping_edit
         FROM slack_message_map z WHERE m.id=z.message_id AND z.team_id=$1 AND z.slack_channel_id=$2 AND z.origin='slack'
         RETURNING '{}'::text", &[&team,&slack_ch]).await?;
 
+    let ts_normal = format!("{}.000150", now_secs - 450);
+    let ts_bad_edit = format!("{}.000310", now_secs - 290);
+    let ts_stale = format!("{}.000320", now_secs - 280);
+    let ts_edited = format!("{}.000330", now_secs - 270);
+    let newer_version = format!("{}.000001", now_secs - 100);
+    let versions = [
+        (&ts_normal, &ts_normal),
+        (&ts_bad_edit, &ts_bad_edit),
+        (&ts_stale, &newer_version),
+        (&ts_edited, &newer_version),
+    ];
+    let ids = versions.map(|(ts, _)| slack::message_id(&team, &slack_ch, ts));
+    let [id_normal, id_bad_edit, id_stale, id_edited] = &ids;
+    for ((ts, version), id) in versions.into_iter().zip(&ids) {
+        sql_exec(
+            &state,
+            "INSERT INTO messages(id,user_id,channel_id,content,created_at,revision,import_team_id,import_channel_id,import_version)
+             VALUES($1,$2,$3,'saved',to_timestamp($4::numeric) AT TIME ZONE 'UTC',1,$5,$6,$7::numeric)
+             RETURNING '{}'::text",
+            &[id, &alice, &zoo_ch, ts, &team, &slack_ch, version],
+        )
+        .await?;
+    }
+
     let forward_attachment = json!([{
         "is_share": true,
         "channel_id": slack_ch,
@@ -951,6 +975,7 @@ async fn slack_hints_and_backfill_forwards_restore_forwards_without_bumping_edit
                     "type": "message",
                     "ts": ts_commentless,
                     "user": "UA",
+                    "edited": {},
                     "text": "",
                     "attachments": forward_attachment,
                 },
@@ -961,8 +986,14 @@ async fn slack_hints_and_backfill_forwards_restore_forwards_without_bumping_edit
                     "text": "existing root forward",
                     "thread_ts": ts_root,
                     "reply_count": 1,
+                    "edited": {"user": "UA"},
                     "attachments": forward_attachment,
                 },
+                {"ts": ts_normal, "user": "UA", "attachments": forward_attachment},
+                {"ts": ts_bad_edit, "user": "UA", "edited": {"ts": "17e9"}, "attachments": forward_attachment},
+                {"ts": ts_stale, "user": "UA", "edited": {"ts": "bad"}, "attachments": forward_attachment},
+                {"ts": "not-a-post-time", "user": "UA", "edited": {"ts": newer_version}, "attachments": forward_attachment},
+                {"ts": null, "user": "UA", "attachments": forward_attachment},
                 {
                     "type": "message",
                     "ts": ts_src,
@@ -970,9 +1001,25 @@ async fn slack_hints_and_backfill_forwards_restore_forwards_without_bumping_edit
                     "text": "slack original",
                 },
             ],
-            "has_more": false,
+            "has_more": true,
+            "response_metadata": {"next_cursor": "second-history-page"},
         })))
         .with_priority(5)
+        .mount(&slack)
+        .await;
+
+    Mock::given(method("GET"))
+        .and(path("/conversations.history"))
+        .and(query_param("channel", &slack_ch))
+        .and(query_param("cursor", "second-history-page"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(json!({
+            "ok": true,
+            "messages": [
+                {"ts": ts_edited, "user": "UA", "edited": {"ts": newer_version}, "attachments": forward_attachment},
+            ],
+            "has_more": false,
+        })))
+        .with_priority(4)
         .mount(&slack)
         .await;
 
@@ -997,6 +1044,7 @@ async fn slack_hints_and_backfill_forwards_restore_forwards_without_bumping_edit
                     "user": "UA",
                     "text": "existing reply forward",
                     "thread_ts": ts_root,
+                    "edited": {"ts": ""},
                     "attachments": forward_attachment,
                 },
             ],
@@ -1047,14 +1095,25 @@ async fn slack_hints_and_backfill_forwards_restore_forwards_without_bumping_edit
     };
     let dry = backfill(false).await?;
     assert_eq!(dry["channels"], 1);
-    assert_eq!(dry["matched_backfills"], 2);
+    assert_eq!(dry["matched_backfills"], 6);
     assert_eq!(dry["matched_inserts"], 1);
     assert_eq!(dry["applied_backfills"], 0);
     assert_eq!(dry["applied_inserts"], 0);
+    let before = sql_one(
+        &state,
+        "SELECT json_build_object('inserts',count(*) FILTER (WHERE id=$1),'fills',count(forwarded_message_ids))::text
+         FROM messages WHERE id IN ($1,$2,$3,$4,$5,$6,$7)",
+        &[&id_commentless, &id_root, &id_reply, id_normal, id_bad_edit, id_stale, id_edited],
+    )
+    .await?;
+    assert_eq!(before, json!({"inserts": 0, "fills": 0}));
     let applied = backfill(true).await?;
-    assert_eq!(applied["applied_backfills"], 2);
+    assert_eq!(applied["matched_backfills"], dry["matched_backfills"]);
+    assert_eq!(applied["matched_inserts"], dry["matched_inserts"]);
+    assert_eq!(applied["scanned_messages"], dry["scanned_messages"]);
+    assert_eq!(applied["applied_backfills"], 5);
     assert_eq!(applied["applied_inserts"], 1);
-    for id in [&id_root, &id_reply] {
+    for id in [&id_root, &id_reply, id_normal, id_bad_edit, id_edited] {
         let row = sql_one(
             &state,
             "SELECT json_build_object(\
@@ -1073,6 +1132,14 @@ async fn slack_hints_and_backfill_forwards_restore_forwards_without_bumping_edit
         );
         assert_eq!(row["rev"], json!(1), "revision bumped on {id}");
     }
+    let stale = sql_one(
+        &state,
+        "SELECT json_build_object('fwd',forwarded_message_ids,'version',import_version::text)::text FROM messages WHERE id=$1",
+        &[id_stale],
+    )
+    .await?;
+    assert!(stale["fwd"].is_null());
+    assert_eq!(stale["version"], newer_version);
     let inserted = sql_one(
         &state,
         "SELECT json_build_object('content', content, 'fwd', forwarded_message_ids)::text \
@@ -1084,6 +1151,7 @@ async fn slack_hints_and_backfill_forwards_restore_forwards_without_bumping_edit
     assert_eq!(inserted["fwd"], json!([id_src]));
 
     let second = backfill(true).await?;
+    assert_eq!(second["matched_backfills"], 1);
     assert_eq!(second["applied_backfills"], 0);
     assert_eq!(second["applied_inserts"], 0);
 
@@ -1091,7 +1159,7 @@ async fn slack_hints_and_backfill_forwards_restore_forwards_without_bumping_edit
     sql_exec(&state,"UPDATE messages SET forwarded_message_ids=NULL, import_channel_id=CASE WHEN id=$1 THEN 'OTHER' END WHERE id IN ($1,$2) RETURNING '{}'::text", &[&id_root,&id_reply]).await?;
     for apply in [false, true] {
         let skipped = backfill(apply).await?;
-        assert_eq!(skipped["matched_backfills"], 0);
+        assert_eq!(skipped["matched_backfills"], 1);
         assert_eq!(skipped["matched_inserts"], 0);
     }
     let untouched=sql_one(&state,"SELECT json_build_object('n',count(*))::text FROM messages WHERE id IN ($1,$2) AND forwarded_message_ids IS NULL",&[&id_root,&id_reply]).await?;

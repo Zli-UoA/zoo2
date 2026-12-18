@@ -146,7 +146,8 @@ async fn run_inner(
         }
         let page = slack.get("conversations.history", &params).await?;
         let raw = page["messages"].as_array().map_or(0, Vec::len);
-        let parsed = parse_messages(&page);
+        let mut parsed = parse_messages(&page);
+        parsed.retain(|m| m.posted_ts().is_some());
         if parsed.len() != raw {
             intact = false;
         }
@@ -289,7 +290,7 @@ async fn load_chunk_state(
         .iter()
         .zip(&ids)
         .map(|(m, id)| {
-            let check = !mapped.contains_key(&m.ts) && super::is_valid_ts(&m.ts);
+            let check = !mapped.contains_key(&m.ts);
             serde_json::json!({"id": id, "ts": if check { m.ts.as_str() } else { "" }})
         })
         .collect();
@@ -325,11 +326,7 @@ fn collect_chunk_users(team: &str, chunk: &[SlackMessage], state: &ChunkState) -
         }
         let zoo_origin = state.mapped.get(&message.ts).is_some_and(|(_, zoo)| *zoo);
         if !zoo_origin {
-            let edited = message
-                .edited
-                .as_ref()
-                .map(|e| e.ts.as_str())
-                .filter(|ts| super::is_valid_ts(ts));
+            let edited = message.edited_ts();
             if edited.is_some() || message.bot_id.is_some() {
                 members.extend(mentioned_users(&message.text));
             }

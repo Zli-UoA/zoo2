@@ -86,7 +86,7 @@ pub struct SlackChannel {
 
 #[derive(Debug, Clone, Deserialize)]
 pub struct SlackMessage {
-    #[serde(default)]
+    #[serde(default, deserialize_with = "deserialize_timestamp")]
     pub ts: String,
     #[serde(default)]
     pub thread_ts: Option<String>,
@@ -141,8 +141,16 @@ pub struct SlackReplyRef {
 
 #[derive(Debug, Clone, Deserialize)]
 pub struct SlackEdited {
-    #[serde(default)]
+    #[serde(default, deserialize_with = "deserialize_timestamp")]
     pub ts: String,
+}
+
+// 型が違う時刻も欠落と同じ扱いにし、ZIP の日付ファイル全体を失敗させない。
+fn deserialize_timestamp<'de, D: serde::Deserializer<'de>>(value: D) -> Result<String, D::Error> {
+    Ok(match serde_json::Value::deserialize(value)? {
+        serde_json::Value::String(ts) => ts,
+        _ => String::new(),
+    })
 }
 
 #[derive(Debug, Clone, Deserialize)]
@@ -347,8 +355,18 @@ impl SlackMessage {
                 .is_none_or(|t| !(t.starts_with("channel_") || t.starts_with("group_")))
     }
 
+    pub(super) fn posted_ts(&self) -> Option<&str> {
+        crate::slack::is_valid_ts(&self.ts).then_some(self.ts.as_str())
+    }
+
+    pub(super) fn edited_ts(&self) -> Option<&str> {
+        let posted = self.posted_ts()?;
+        let edited = self.edited.as_ref()?.ts.as_str();
+        (crate::slack::is_valid_ts(edited) && compare_ts(edited, posted).is_gt()).then_some(edited)
+    }
+
     fn has_importable_identity(&self) -> bool {
-        crate::slack::is_valid_ts(&self.ts)
+        self.posted_ts().is_some()
             && self.author().is_some()
             && !self
                 .subtype
@@ -360,9 +378,7 @@ impl SlackMessage {
     pub(super) fn is_zip_candidate(&self, team: &str) -> bool {
         self.is_importable_for_team(Some(team))
             || (self.has_importable_identity()
-                && self.edited.as_ref().is_some_and(|edit| {
-                    crate::slack::is_valid_ts(&edit.ts) && compare_ts(&edit.ts, &self.ts).is_gt()
-                })
+                && self.edited_ts().is_some()
                 && self
                     .files
                     .iter()
@@ -848,6 +864,41 @@ pub(crate) mod tests {
     fn compares_ts_numerically() {
         assert!(compare_ts("9.1", "10.0").is_lt());
         assert!(compare_ts("10.000002", "10.00001").is_lt());
+    }
+
+    #[test]
+    fn reads_zip_messages_with_malformed_posted_and_edited_timestamps() {
+        let zip = build_zip(
+            "",
+            &[
+                (
+                    "channels.json",
+                    serde_json::json!([{"id": "C", "name": "general"}]),
+                ),
+                (
+                    "general/2024-01-01.json",
+                    serde_json::json!([
+                        {"ts": null, "edited": {"ts": "20"}, "user": "U", "text": "bad post"},
+                        {"ts": "10", "edited": {"ts": 11}, "user": "U", "text": "bad edit"},
+                        {"ts": "11", "edited": {"ts": "11.0"}, "user": "U", "text": "same time"},
+                        {"ts": "12", "edited": {"ts": "11.999999999"}, "user": "U", "text": "older edit"},
+                        {"ts": "13", "edited": {"ts": "13.000000001"}, "user": "U", "text": "valid edit"}
+                    ]),
+                ),
+            ],
+        );
+        let mut archive = ExportArchive::new(Cursor::new(zip)).unwrap();
+        let messages = archive.messages("general/2024-01-01.json").unwrap();
+        assert_eq!(messages.len(), 5);
+        assert!(!messages[0].is_importable());
+        assert!(messages[1..].iter().all(SlackMessage::is_importable));
+        assert_eq!(
+            messages
+                .iter()
+                .map(SlackMessage::edited_ts)
+                .collect::<Vec<_>>(),
+            [None, None, None, None, Some("13.000000001")]
+        );
     }
 
     #[test]

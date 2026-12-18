@@ -638,11 +638,7 @@ fn collect_apply_users(
                 // ときは render_message が本文のメンション先を解決する。投稿者は
                 // 既存メッセージの書き込み (edit と insert_reactions) では解決しない。
                 // recheck の collect_chunk_users と同じ集合にする。
-                let edited = message
-                    .edited
-                    .as_ref()
-                    .map(|e| e.ts.as_str())
-                    .filter(|ts| super::is_valid_ts(ts));
+                let edited = message.edited_ts();
                 if edited.is_some() || message.bot_id.is_some() {
                     members.extend(mentioned_users(&message.text));
                 }
@@ -685,11 +681,10 @@ pub(super) async fn edit(
     message: &SlackMessage,
     stored: &Value,
 ) -> Result<(), AppError> {
-    let edited = message
-        .edited
-        .as_ref()
-        .map(|e| e.ts.as_str())
-        .filter(|ts| super::is_valid_ts(ts));
+    let Some(posted) = message.posted_ts() else {
+        return Ok(());
+    };
+    let edited = message.edited_ts();
     let forwarded_ids = super::worker::resolve_forwarded_ids(tx, &ctx.team, message, true).await?;
     let forwarded_json = if forwarded_ids.is_empty() {
         String::new()
@@ -712,7 +707,7 @@ pub(super) async fn edit(
             query(
                 tx,
                 crate::core_import::fill_forwards(),
-                &[id, &forwarded_json, &message.ts, &ctx.team, slack_channel],
+                &[id, &forwarded_json, posted, &ctx.team, slack_channel],
             )
             .await?;
         }
@@ -766,7 +761,7 @@ pub(super) async fn edit(
                 return super::worker::refresh_names(tx, ctx, id, &rendered.filled).await;
             }
         } else if forwards_missing_backfill {
-            let version = edited.unwrap_or(&message.ts);
+            let version = edited.unwrap_or(posted);
             if !query(
                 tx,
                 crate::core_import::fill_edited(),
@@ -812,7 +807,7 @@ pub(super) async fn edit(
             &rendered.components,
             edited.unwrap_or_default(),
             &forwarded_json,
-            &message.ts,
+            posted,
             &ctx.team,
             slack_channel,
         ],

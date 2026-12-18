@@ -581,6 +581,9 @@ async fn insert_candidates<'m>(
 ) -> Result<Vec<&'m SlackMessage>, AppError> {
     let mut candidates = Vec::new();
     for message in messages.iter().copied() {
+        let Some(posted) = message.posted_ts() else {
+            continue;
+        };
         let own = mapped(tx, &target.team_id, &target.slack_channel_id, &message.ts).await?;
         if let Some((mapped_id, origin)) = &own {
             if origin == "zoo" {
@@ -609,7 +612,7 @@ async fn insert_candidates<'m>(
         if forwarded_ids.is_empty() {
             continue;
         }
-        let ts_guard = if derived { message.ts.as_str() } else { "" };
+        let ts_guard = if derived { posted } else { "" };
         let existing = query(
             tx,
             "SELECT json_build_object('ok',true)::text FROM messages WHERE id=$1 AND channel_id=$2 \
@@ -676,6 +679,9 @@ async fn store_forwards(
     }
 
     for message in messages.iter().copied() {
+        let Some(posted) = message.posted_ts() else {
+            continue;
+        };
         let own = mapped(
             &mut tx,
             &target.team_id,
@@ -710,7 +716,7 @@ async fn store_forwards(
         if forwarded_ids.is_empty() {
             continue;
         }
-        let ts_guard = if derived { message.ts.as_str() } else { "" };
+        let ts_guard = if derived { posted } else { "" };
         let existing = query(
             &mut tx,
             crate::core_import::lookup_message(),
@@ -738,7 +744,7 @@ async fn store_forwards(
                         &[
                             &id,
                             &forwarded_json,
-                            message.edited.as_ref().map_or(&message.ts, |e| &e.ts),
+                            message.edited_ts().unwrap_or(posted),
                             &target.team_id,
                             &target.slack_channel_id,
                         ],

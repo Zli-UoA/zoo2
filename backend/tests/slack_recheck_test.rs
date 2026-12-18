@@ -881,6 +881,16 @@ async fn test_recheck_does_not_delete_when_the_history_is_incomplete() -> anyhow
     .await;
     trigger(&f, true).await?;
     assert_eq!(count_messages(&f.state, &f.channel).await, 3);
+    // 投稿時刻を読めない行が混ざっていても、有効な編集は反映し、欠落による削除は保留する。
+    let mut changed = m(&t1, "edited");
+    changed["edited"] = json!({"ts": ts_at(40)});
+    history(&f, json!([changed, m("bad", "unknown post")])).await;
+    trigger(&f, true).await?;
+    assert_eq!(count_messages(&f.state, &f.channel).await, 3);
+    assert_eq!(
+        row(&f, &backend::slack::message_id(&f.team, "C1", &t1)).await["content"],
+        "edited"
+    );
     Ok(())
 }
 

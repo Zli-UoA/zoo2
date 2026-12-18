@@ -3182,12 +3182,12 @@ pub(super) async fn apply_batch(
         messages
             .iter()
             .copied()
-            .filter(|m| app_id.is_none() || m.app_id != app_id),
+            .filter(|m| m.posted_ts().is_some() && (app_id.is_none() || m.app_id != app_id)),
         |m| crate::core_import::Revision {
             team: &team,
             conversation,
             ts: &m.ts,
-            revision: m.edited.as_ref().map_or(&m.ts, |e| &e.ts),
+            revision: m.edited_ts().unwrap_or(&m.ts),
         },
         |first, rest| {
             if job.is_empty() {
@@ -3219,6 +3219,9 @@ pub(super) async fn insert_message(
     if ctx.app_id.is_some() && message.app_id == ctx.app_id {
         return Ok(());
     }
+    let Some(posted) = message.posted_ts() else {
+        return Ok(());
+    };
     // `slack_message_map` に行があれば、その Zoo のメッセージを使う。Zoo で作った投稿 (`zoo`) は、Slack から取り込まない
     let own = mapped(tx, &ctx.team, slack_channel, &message.ts).await?;
     if own.as_ref().is_some_and(|(_, origin)| origin == "zoo") {
@@ -3297,12 +3300,7 @@ pub(super) async fn insert_message(
         },
         None => String::new(),
     };
-    let edited = message
-        .edited
-        .as_ref()
-        .map(|e| e.ts.as_str())
-        .filter(|ts| super::is_valid_ts(ts))
-        .unwrap_or("");
+    let edited = message.edited_ts();
     let Rendered {
         has_attachment,
         content,
@@ -3351,8 +3349,8 @@ pub(super) async fn insert_message(
             &user.id,
             channel_id,
             &content,
-            &message.ts,
-            edited,
+            posted,
+            edited.unwrap_or_default(),
             &parent,
             &components,
             parent_ts,
@@ -3428,11 +3426,7 @@ pub(super) async fn insert_message(
                 &forwarded_json,
                 channel_id,
                 if derived { message.ts.as_str() } else { "" },
-                if edited.is_empty() {
-                    &message.ts
-                } else {
-                    edited
-                },
+                edited.unwrap_or(posted),
                 &ctx.team,
                 slack_channel,
             ],
