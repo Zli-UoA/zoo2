@@ -821,6 +821,7 @@ pub(super) async fn edit(
 
 #[cfg(test)]
 mod tests {
+    use crate::slack::core_fixture;
     use serde_json::json;
 
     use super::*;
@@ -965,21 +966,18 @@ mod tests {
 
         {
             let mut tx = db.transaction().await?;
-            query(
+            core_fixture::create_account(
                 &mut tx,
-                "INSERT INTO users(id,user_name,display_name) VALUES($1,$2,'Owner') RETURNING json_build_object('ok',true)::text",
-                &[&owner, &format!("owner_{}", uuid::Uuid::new_v4().simple())],
+                &owner,
+                &format!("owner_{}", uuid::Uuid::new_v4().simple()),
+                "Owner",
             )
             .await?;
-            query(
+            core_fixture::create_encrypted_private_channel(
                 &mut tx,
-                "INSERT INTO channels(id,channel_name,created_user_id,is_private,is_dm,encrypted) \
-                 VALUES($1,$2,$3,true,false,true) RETURNING json_build_object('ok',true)::text",
-                &[
-                    &channel,
-                    &format!("enc_{}", uuid::Uuid::new_v4().simple()),
-                    &owner,
-                ],
+                &channel,
+                &format!("enc_{}", uuid::Uuid::new_v4().simple()),
+                &owner,
             )
             .await?;
             query(
@@ -1210,18 +1208,8 @@ mod tests {
             &[&team],
         )
         .await?;
-        query(
-            &mut tx,
-            "DELETE FROM channels WHERE id=$1 RETURNING json_build_object('ok',true)::text",
-            &[&channel],
-        )
-        .await?;
-        query(
-            &mut tx,
-            "DELETE FROM users WHERE id=$1 RETURNING json_build_object('ok',true)::text",
-            &[&owner],
-        )
-        .await?;
+        core_fixture::remove_channel(&mut tx, &channel).await?;
+        core_fixture::remove_account(&mut tx, &owner).await?;
         tx.commit().await?;
         Ok(())
     }
