@@ -230,10 +230,10 @@ def save_and_react(start, total):
       SELECT 'noise'||i,'load'||i,'probe','eyes' FROM generate_series({start},{total}) i;
     INSERT INTO attachments(id,message_id,channel_id,uploader_id,file_name,file_size,content_type,storage_key)
       SELECT 'att'||i,'load'||i,'other','probe','noise',1,'text/plain','noise'||i FROM generate_series({start},{total}) i;
-    INSERT INTO slack_files(team_id,slack_file_id,message_id,channel_id,uploader_id,name,mimetype,status,upload_key,cleanup_started)
-      SELECT 'T','noise'||i,'load'||i,'other','probe','noise','text/plain','skipped','noise'||i,true
+    INSERT INTO slack_files(team_id,slack_file_id,message_id,channel_id,uploader_id,name,mimetype,status,upload_key,cleanup_started,upload_scope)
+      SELECT 'T','noise'||i,'load'||i,'other','probe','noise','text/plain','skipped','noise'||i,true,'A'
       FROM generate_series({start},{total}) i;
-    UPDATE slack_files SET upload_key='attachments/test/dfc07152-9136-6f24-a8dc-62708fd8859c'
+    UPDATE slack_files SET upload_scope='A',lease_token='file-v1:A:active',upload_key='attachments/test/dfc07152-9136-6f24-a8dc-62708fd8859c'
       WHERE team_id='T' AND slack_file_id='F' AND message_id='hit';
     ANALYZE slack_files;
     ANALYZE attachments;
@@ -255,8 +255,10 @@ def save_and_react(start, total):
             raise RuntimeError(plan)
     for command, args, limit in [
         ("create_channel", "'ff9f79f2-7e56-b858-be4e-20a103349152','new-private','','probe','true','0','T','NEW','',''", 5),
-        ("enqueue_file", "'T','X','','hit','test','','a','text/plain','1','https://files.slack.com/a','false','C','true'", 6),
-        ("zip_removed", """'["ff9f79f2-7e56-b858-be4e-20a103349152"]'""", 2),
+        ("reserve_upload", "'T','F','hit','file-v1:A:active','attachments/test/dfc07152-9136-6f24-a8dc-62708fd8859c','A'", 2),
+        ("reserve_upload", "'T','F','hit','file-v1:A:active','attachments/test/dfc07152-9136-6f24-a8dc-62708fd8859c','B'", 2),
+        ("enqueue_file", "'T','X','','hit','test','','a','text/plain','1','https://files.slack.com/a','false','C','true','A'", 6),
+        ("zip_removed", """'["ff9f79f2-7e56-b858-be4e-20a103349152"]','A'""", 2),
         ("finish_import", "'run','active','completed','0','0'", 4),
         ("move_files", "'46a88c21-0ed8-8e60-2dcf-22bbc6004fab','probe'", 9),
         ("finish_zip", "'test','T','C','run','active'", 8),
@@ -265,7 +267,7 @@ def save_and_react(start, total):
         ("finish_zip", "'test','T','C','run','expired'", 8),
         ("pin_zip", "'other','T','C20000','run','active'", 6),
         ("pin_zip", "'other','T','missing','run','active'", 6),
-        ("pin_upload", "'T','F','hit','test','dfc07152-9136-6f24-a8dc-62708fd8859c','active'", 5),
+        ("pin_upload", "'T','F','hit','test','dfc07152-9136-6f24-a8dc-62708fd8859c','file-v1:A:active'", 5),
         ("pin_upload", "'T','F','hit','test','dfc07152-9136-6f24-a8dc-62708fd8859c','stale'", 5),
         ("react", "'new','hit','probe','heart','1704070900','T','P','C'", 8),
         ("unreact", "'root','probe','eyes','T','P','C'", 10),
@@ -277,9 +279,9 @@ def save_and_react(start, total):
         setup = ""
         verify = ""
         if command == "zip_removed":
-            setup = """INSERT INTO slack_import_jobs(id,created_by,file_name,file_size,status,error,storage_key)
+            setup = """INSERT INTO slack_import_jobs(id,created_by,file_name,file_size,status,error,storage_key,storage_scope)
               VALUES('ff9f79f2-7e56-b858-be4e-20a103349152','probe','zip',1,'cancelled','ZIP deletion pending',
-              'slack-imports/ff9f79f2-7e56-b858-be4e-20a103349152/export.zip');"""
+              'slack-imports/ff9f79f2-7e56-b858-be4e-20a103349152/export.zip','A');"""
             verify = """DO $$ BEGIN IF NOT EXISTS(SELECT FROM slack_import_jobs
               WHERE id='ff9f79f2-7e56-b858-be4e-20a103349152' AND storage_key='' AND error IS NULL)
               THEN RAISE EXCEPTION 'zip not cleared'; END IF; END $$;"""
@@ -394,14 +396,16 @@ def cleanup_budget(start, total):
     # the time bound, including when all cleanup leases are still held.
     run(f"""
     SET session_replication_role=replica;
-    INSERT INTO slack_import_jobs(id,created_by,file_name,file_size,status,error,storage_key,available_at)
+    INSERT INTO slack_import_jobs(id,created_by,file_name,file_size,status,error,storage_key,available_at,storage_scope)
       SELECT 'zip'||i,'probe','zip',1,'cancelled','ZIP deletion pending',
-             'slack-imports/zip'||i||'/export.zip',now()+interval '1 day'
+             'slack-imports/zip'||i||'/export.zip',now()+interval '1 day','A'
       FROM generate_series({start},{total}) i;
     INSERT INTO slack_files(team_id,slack_file_id,message_id,channel_id,uploader_id,name,mimetype,status,
-                            upload_key,cleanup_started,lease_until)
+                            upload_key,cleanup_started,lease_until,upload_scope)
       SELECT 'T','pending'||i,'load'||i,'other','probe','pending','text/plain','pending','pending'||i,true,
-             now()+interval '1 day' FROM generate_series({start},{total}) i;
+             now()+interval '1 day','A' FROM generate_series({start},{total}) i;
+    UPDATE slack_files SET job_id='zip1' WHERE team_id='T' AND
+      (slack_file_id,message_id) IN (SELECT 'pending'||i,'load'||i FROM generate_series(1,8) i);
     ANALYZE slack_files;
     ANALYZE slack_import_jobs;
     """)
@@ -410,25 +414,28 @@ def cleanup_budget(start, total):
     # the UPDATE matches the full key. The lease takes only the first candidate.
     generation = subprocess.check_output(PSQL, input="SELECT xmin::text FROM slack_files WHERE team_id='T' AND slack_file_id='noise1' AND message_id='load1';", text=True).strip()
     for name, index, cap, params, args, hits in [
-        ("retry_zip", "idx_slack_zip_retry", 64, "", "", 16),
-        ("retired_uploads", "idx_slack_retired_uploads", 64, "", "", 16),
-        ("recover_upload", ("slack_files_pkey", "idx_slack_files_upload_key"), 1, "(text,text,text,text,text,text)",
-         "('T','noise1','load1','noise1',':generation','true')", 1),
-        ("recover_upload", ("slack_files_pkey", "idx_slack_files_upload_key"), 1, "(text,text,text,text,text,text)",
-         "('T','noise1','load1','noise1',':generation','false')", 1),
-        ("late_put", ("slack_files_pkey", "idx_slack_files_upload_key"), 1, "(text,text,text,text,text)",
-         "('T','noise1','load1','noise1','expired')", 1),
+        ("retry_zip", "idx_slack_scoped_zip_retry", 64, "(text)", "('A')", 16),
+        ("retired_uploads", "idx_slack_scoped_retired_uploads", 64, "(text)", "('A')", 16),
+        ("recover_upload", ("slack_files_pkey", "idx_slack_files_upload_key"), 1, "(text,text,text,text,text,text,text)",
+         "('T','noise1','load1','noise1',':generation','true','A')", 1),
+        ("recover_upload", ("slack_files_pkey", "idx_slack_files_upload_key"), 1, "(text,text,text,text,text,text,text)",
+         "('T','noise1','load1','noise1',':generation','false','A')", 1),
+        ("late_put", ("slack_files_pkey", "idx_slack_files_upload_key"), 1, "(text,text,text,text,text,text)",
+         "('T','noise1','load1','noise1','expired','A')", 1),
+        ("check_file_storage", "idx_slack_files_job_status", 8, "(text,text)", "('zip1','A')", 1),
         ("check_storage", "slack_import_jobs_pkey", 1, "(text,text)", "('zip1','worker')", 1),
         ("increment_files", "slack_import_jobs_pkey", 1, "(text)", "('zip1')", 1),
-        ("claim_cleanup", "idx_slack_team_cleanup", 5, "(text,text)", "('T','claim')", 1),
-        ("claim_cleanup", "idx_slack_pending_cleanup", 5, "(text,text)", "('','claim')", 1),
+        ("claim_cleanup", "idx_slack_scoped_team_cleanup", 5, "(text,text,text)", "('T','claim','A')", 1),
+        ("claim_cleanup", "idx_slack_scoped_pending_cleanup", 5, "(text,text,text)", "('','claim','A')", 1),
     ]:
         body = (directory / (name + ".sql")).read_text()
-        if index == "idx_slack_team_cleanup":
+        if index == "idx_slack_scoped_team_cleanup":
             body = body.replace("/*team*/", "team_id BETWEEN $1 AND $1 AND").replace("lease_until NULLS FIRST,team_id", "team_id,lease_until NULLS FIRST")
         args = args.replace(":generation", generation) if ":generation" in args else args
         for due in (False, True):
             setup = ""
+            if due and name == "check_file_storage":
+                setup = "UPDATE slack_files SET upload_scope='B' WHERE job_id='zip1' AND slack_file_id='pending8';"
             if due and name == "check_storage":
                 setup = "UPDATE slack_import_jobs SET storage_scope='api' WHERE id='zip1';"
             if due and name == "retry_zip":
@@ -445,6 +452,8 @@ def cleanup_budget(start, total):
             values = args
             if not due:
                 values = args.replace("'zip1'", "'missing'")
+                if name == "check_file_storage":
+                    values = args
                 if name == "late_put":
                     values = args.replace("'load1'", "'missing'")
                 if name == "recover_upload":
@@ -479,8 +488,8 @@ def cleanup_budget(start, total):
               AND (slack_file_id,message_id) IN (SELECT 'pending'||i,'load'||i FROM generate_series(1,{size}) i);
             SET LOCAL ROLE zoo_slack_worker;
             SET LOCAL plan_cache_mode={mode};
-            PREPARE op(text,text) AS {body};
-            {EXPLAIN} EXECUTE op('T','3');
+            PREPARE op(text,text,text) AS {body};
+            {EXPLAIN} EXECUTE op('T','3','A');
             DO $$ BEGIN
               IF (SELECT processed_files FROM slack_import_jobs WHERE id='zip1') IS DISTINCT FROM {min(size,32)}
               THEN RAISE EXCEPTION 'unexpected processed files'; END IF;

@@ -3,9 +3,10 @@ WITH due AS MATERIALIZED (
   SELECT ctid,job_id FROM slack_files
   WHERE status='pending' AND lease_token IS NOT NULL AND NOT cleanup_started
     AND lease_until<now() AND attempts>=$2::integer AND ($1='' OR team_id=$1)
+  AND (upload_scope=$3 OR (upload_scope IS NULL AND upload_key IS NULL))
   ORDER BY lease_until LIMIT 32
 ), jobs AS MATERIALIZED (
-  SELECT id FROM slack_import_jobs WHERE id IN (SELECT job_id FROM due)
+  SELECT id FROM slack_import_jobs WHERE id IN (SELECT job_id FROM due) AND (storage_scope IS NULL OR storage_scope=$3)
   ORDER BY id FOR UPDATE
 ), failed AS (
   UPDATE slack_files f SET status='failed',lease_token=NULL,lease_until=NULL,updated_at=now(),

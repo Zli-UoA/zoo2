@@ -90,7 +90,12 @@ async fn main() -> anyhow::Result<()> {
                AND COALESCE(has_function_privilege(to_regprocedure('slack_private.refresh_names(text,text,text)'),'EXECUTE'),false)
                AND COALESCE(has_function_privilege(to_regprocedure('slack_private.move_queued_files(text,text)'),'EXECUTE'),false)
                AND to_regprocedure('slack_private.enqueue_file(text,text,text,text,text,text,text,text,text,text,text,text)') IS NULL
-               AND COALESCE(has_function_privilege(to_regprocedure('slack_private.enqueue_file(text,text,text,text,text,text,text,text,text,text,text,text,text)'),'EXECUTE'),false)
+               AND to_regprocedure('slack_private.enqueue_file(text,text,text,text,text,text,text,text,text,text,text,text,text)') IS NULL
+               AND NOT has_column_privilege('slack_files','upload_scope','UPDATE')
+               AND to_regprocedure('slack_private.zip_removed(text)') IS NULL
+               AND COALESCE(has_function_privilege(to_regprocedure('slack_private.zip_removed(text,text)'),'EXECUTE'),false)
+               AND COALESCE(has_function_privilege(to_regprocedure('slack_private.reserve_upload(text,text,text,text,text,text)'),'EXECUTE'),false)
+               AND COALESCE(has_function_privilege(to_regprocedure('slack_private.enqueue_file(text,text,text,text,text,text,text,text,text,text,text,text,text,text)'),'EXECUTE'),false)
                AND to_regprocedure('slack_private.upload_verified(text)') IS NULL
                AND COALESCE(has_function_privilege(to_regprocedure('slack_private.upload_verified(text,text,text,text)'),'EXECUTE'),false)
                AND to_regprocedure('slack_private.remove_history(text,text)') IS NULL

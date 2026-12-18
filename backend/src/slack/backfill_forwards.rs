@@ -74,6 +74,7 @@ pub async fn run(db: &toasty::Db, config: &Config, options: &Options) -> anyhow:
         db,
         &crate::config::SlackBackfillConfig {
             slack: config.slack.clone(),
+            storage_scope: super::local::storage_scope(&config.s3),
             max_file_size: config.s3.max_file_size,
             environment: config.environment.clone(),
         },
@@ -207,6 +208,7 @@ pub async fn run_with_settings(
                 .unwrap_or_default(),
             fallback_names: HashMap::new(),
             files: FilePolicy {
+                scope: config.storage_scope.clone(),
                 token: config.slack.import_bot_token.is_some(),
                 max_size: config.max_file_size,
                 base_url: config.slack.files_base_url.clone(),

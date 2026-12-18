@@ -11,7 +11,9 @@ INSERT INTO attachments(id,message_id,uploader_id,channel_id,file_name,file_size
     AND EXISTS(SELECT FROM slack_channels sc WHERE sc.team_id=sf.team_id AND sc.slack_channel_id=sf.slack_channel_id
       AND sc.channel_id=sf.channel_id FOR SHARE)
     AND NOT EXISTS(SELECT FROM slack_message_map z WHERE z.message_id=m.id AND z.origin='zoo')
-    AND NOT sf.cleanup_started AND sf.status='pending' AND sf.lease_token=$11 AND sf.lease_until>clock_timestamp()
+    AND NOT sf.cleanup_started AND sf.status='pending' AND sf.upload_key=$8 AND starts_with($11,'file-v1:'||sf.upload_scope||':')
+    AND (sf.job_id IS NULL OR EXISTS(SELECT FROM slack_import_jobs j WHERE j.id=sf.job_id AND (j.storage_scope IS NULL OR j.storage_scope=sf.upload_scope)))
+    AND sf.lease_token=$11 AND sf.lease_until>clock_timestamp()
     AND sf.job_id IS NOT DISTINCT FROM NULLIF($12,'')
     AND $1=substr(encode(sha256(convert_to('slack-file:'||$9||':'||$10||':'||$2,'UTF8')),'hex'),1,32)::uuid::text
     AND $8='attachments/'||$4||'/'||$1
@@ -58,6 +60,8 @@ SELECT json_build_object('encrypted', c.encrypted,
   'retired', sf.cleanup_started)::text
 FROM slack_files sf JOIN channels c ON c.id=sf.channel_id
 WHERE sf.team_id=$1 AND sf.slack_file_id=$2 AND sf.message_id=$3 AND c.id=$4
+  AND (starts_with($6,'file-v1:'||sf.upload_scope||':') OR (sf.upload_scope IS NULL AND sf.upload_key IS NULL AND NOT sf.cleanup_started))
+  AND (sf.job_id IS NULL OR EXISTS(SELECT FROM slack_import_jobs j WHERE j.id=sf.job_id AND (j.storage_scope IS NULL OR starts_with($6,'file-v1:'||j.storage_scope||':'))))
   AND sf.status='pending' AND sf.lease_token=$6 AND sf.lease_until>clock_timestamp()
   AND $5=substr(encode(sha256(convert_to('slack-file:'||$1||':'||$2||':'||$3,'UTF8')),'hex'),1,32)::uuid::text
 FOR SHARE OF c FOR UPDATE OF sf

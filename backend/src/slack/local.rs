@@ -70,7 +70,7 @@ async fn execute(
 }
 
 // 資格情報を含めず、署名付き PUT と内部アクセスの宛先を両方比較する。
-pub(super) fn storage_scope(s: &crate::config::S3Config) -> String {
+pub fn storage_scope(s: &crate::config::S3Config) -> String {
     use sha2::{Digest, Sha256};
     let destination = json!([
         s.endpoint,

@@ -416,6 +416,22 @@ async fn check_storage(
     Ok(())
 }
 
+pub(super) async fn check_file_storage(
+    tx: &mut toasty::Transaction<'_>,
+    id: &str,
+    scope: &str,
+) -> Result<(), AppError> {
+    if !query(tx, include_str!("check_file_storage.sql"), &[id, scope])
+        .await?
+        .is_empty()
+    {
+        return Err(AppError::Conflict(
+            "Slack attachment storage mismatch".into(),
+        ));
+    }
+    Ok(())
+}
+
 async fn uploaded(
     State(s): State<AppState>,
     user: AuthUser,
@@ -724,6 +740,7 @@ async fn fetch_files(
     let scope = super::local::storage_scope(&s.config.s3);
     check_storage(&mut tx, &id, &scope).await?;
     let job = load_job(&mut tx, &id).await?;
+    check_file_storage(&mut tx, &id, &scope).await?;
     let retryable = job["pending_files"].as_i64().unwrap_or(0)
         + job["failed_files"].as_i64().unwrap_or(0)
         + job["skipped_files"].as_i64().unwrap_or(0);
@@ -735,7 +752,7 @@ async fn fetch_files(
     // トークンの権限を直した後などに備え、失敗した添付も試行回数を戻して再取得する。サイズの上限や取得を許可する
     // URL の設定を直した後に備え、それらが理由でスキップした添付も戻す (形式の非対応など、設定で変わらないものは戻さない)
     toasty::sql::statement(
-        "UPDATE slack_files SET status='pending',cleanup_counted=false,attempts=0,error=NULL,lease_until=NULL,lease_token=NULL,updated_at=now() WHERE job_id=$1 AND (status='failed' \
+        "UPDATE slack_files SET status='pending',cleanup_counted=false,attempts=0,error=NULL,lease_until=NULL,lease_token=NULL,updated_at=now() WHERE job_id=$1 AND NOT cleanup_started AND (lease_until IS NULL OR lease_until<now()) AND (status='failed' \
          OR (status='skipped' AND (error LIKE 'File exceeds%' OR error='Unsupported file URL')))",
     )
     .bind(id.as_str())
@@ -743,8 +760,8 @@ async fn fetch_files(
     .await?;
     transition(
         &mut tx,
-        "UPDATE slack_import_jobs SET status='fetching_files',processed_files=(SELECT count(*) FROM slack_files WHERE job_id=$1 AND (status<>'pending' OR cleanup_counted)),available_at=now(),attempts=0,error=NULL,finished_at=NULL,updated_at=now() WHERE id=$1 AND status='completed'",
-        &[&id],
+        "UPDATE slack_import_jobs SET storage_scope=coalesce(storage_scope,$2),status='fetching_files',processed_files=(SELECT count(*) FROM slack_files WHERE job_id=$1 AND (status<>'pending' OR cleanup_counted)),available_at=now(),attempts=0,error=NULL,finished_at=NULL,updated_at=now() WHERE id=$1 AND status='completed' AND (storage_scope IS NULL OR storage_scope=$2)",
+        &[&id,&scope],
     )
     .await?;
     let job = load_job(&mut tx, &id).await?;
@@ -762,8 +779,6 @@ async fn cancel(
     let mut tx = db.transaction().await?;
     require_admin(&mut tx, &s, &user).await?;
     let scope = super::local::storage_scope(&s.config.s3);
-    // 旧原本の取り消しでも、失敗後の定期清掃に API の保存先を引き継ぐ。
-    query(&mut tx, "UPDATE slack_import_jobs SET storage_scope=$2 WHERE id=$1 AND source_id IS NULL AND storage_scope IS NULL RETURNING '{}'::text",&[&id,&scope]).await?;
     // 取り込みの開始 (lock_export) と入れ違わないよう、先に行をロックする
     query(
         &mut tx,
@@ -775,6 +790,17 @@ async fn cancel(
     let job = load_job(&mut tx, &id).await?;
     let status = job["status"].as_str().unwrap_or_default();
     let export = job["source_id"].is_null();
+    if export
+        && !query(
+            &mut tx,
+            "SELECT '{}'::text FROM slack_import_jobs WHERE id=$1 AND storage_scope IS NULL",
+            &[&id],
+        )
+        .await?
+        .is_empty()
+    {
+        return Err(AppError::Conflict("Unknown Slack ZIP storage".into()));
+    }
     if export && status == "cancelled" {
         tx.commit().await?;
         let _ = call(&s, Command::Delete(id.clone(), scope)).await?;

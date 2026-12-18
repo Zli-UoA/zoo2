@@ -139,6 +139,7 @@ mod tests {
                             fallback_names: HashMap::new(),
                             channel_names: HashMap::new(),
                             files: FilePolicy {
+                                scope: "test".into(),
                                 token: false,
                                 max_size: 0,
                                 base_url: String::new(),
@@ -277,7 +278,7 @@ mod tests {
                 let mut ctx = Context {
                     team: baseline_team, users: HashMap::new(), profiles: HashMap::new(),
                     fallback_names: HashMap::new(), channel_names: HashMap::new(),
-                    files: FilePolicy { token: false, max_size: 0, base_url: String::new() }, app_id: None,
+                    files: FilePolicy { scope: "test".into(), token: false, max_size: 0, base_url: String::new() }, app_id: None,
                 };
                 let users = super::super::worker::channel_users(&mut ctx, &mut tx, std::slice::from_ref(&baseline_slack)).await?;
                 let _ = member_locked_tx.send(());
@@ -321,7 +322,7 @@ mod tests {
                 let mut ctx = Context {
                     team: fixed_team, users: HashMap::new(), profiles: HashMap::new(),
                     fallback_names: HashMap::new(), channel_names: HashMap::new(),
-                    files: FilePolicy { token: false, max_size: 0, base_url: String::new() }, app_id: None,
+                    files: FilePolicy { scope: "test".into(), token: false, max_size: 0, base_url: String::new() }, app_id: None,
                 };
                 let resolved = super::resolve_members(&mut ctx, &mut tx, &[fixed_slack], &fixed_creator).await?;
                 tx.commit().await?;
@@ -440,7 +441,7 @@ mod tests {
                     profiles: HashMap::new(),
                     fallback_names: HashMap::new(),
                     channel_names: HashMap::new(),
-                    files: FilePolicy {
+                    files: FilePolicy { scope: "test".into(),
                         token: false,
                         max_size: 0,
                         base_url: String::new(),

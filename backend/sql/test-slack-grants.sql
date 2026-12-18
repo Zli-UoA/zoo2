@@ -127,17 +127,22 @@ BEGIN
     PERFORM slack_private.edit_message('75b2b88a-6ff7-d80e-dc8d-a5073bebc377','stale','','1704070000','','1704070000','T','C');
     PERFORM slack_private.remove_message('zoo','test','T','C');
     PERFORM slack_private.edit_message('zoo','echo','','1704070001','','1704070000','T','C');
-    PERFORM slack_private.enqueue_file('T','F','','75b2b88a-6ff7-d80e-dc8d-a5073bebc377','test','normal','notes','text/plain','4','','false','C','false');
-    UPDATE slack_files SET lease_token='active',lease_until=now()+interval '1 minute' WHERE team_id='T' AND slack_file_id='F';
-    PERFORM slack_private.enqueue_file('T','F','retry','75b2b88a-6ff7-d80e-dc8d-a5073bebc377','test','probe','changed','text/plain','10','changed','false','C','true');
+    PERFORM slack_private.enqueue_file('T','F','','75b2b88a-6ff7-d80e-dc8d-a5073bebc377','test','normal','notes','text/plain','4','','false','C','false','A');
+    UPDATE slack_files SET lease_token='file-v1:A:active',lease_until=now()+interval '1 minute' WHERE team_id='T' AND slack_file_id='F';
+    PERFORM slack_private.enqueue_file('T','F','retry','75b2b88a-6ff7-d80e-dc8d-a5073bebc377','test','probe','changed','text/plain','10','changed','false','C','true','A');
     IF to_regprocedure('slack_private.enqueue_file(text,text,text,text,text,text,text,text,text,text,text,text)') IS NOT NULL
-      OR NOT EXISTS(SELECT FROM slack_files WHERE team_id='T' AND slack_file_id='F' AND lease_token='active' AND name='notes' AND uploader_id='probe') THEN
+      OR NOT EXISTS(SELECT FROM slack_files WHERE team_id='T' AND slack_file_id='F' AND lease_token='file-v1:A:active' AND name='notes' AND uploader_id='probe') THEN
       RAISE EXCEPTION 'Old command or overwritten lease';
     END IF;
+    IF has_column_privilege('slack_files','upload_scope','UPDATE')
+      OR has_column_privilege('slack_import_jobs','storage_scope','UPDATE')
+      OR EXISTS(SELECT FROM slack_private.reserve_upload('T','F','75b2b88a-6ff7-d80e-dc8d-a5073bebc377','file-v1:A:active','attachments/test/820e5dd3-f021-17ef-5c01-dc7b2cbb9fc8','B'))
+      THEN RAISE EXCEPTION 'storage scope changed'; END IF;
+    PERFORM slack_private.reserve_upload('T','F','75b2b88a-6ff7-d80e-dc8d-a5073bebc377','file-v1:A:active','attachments/test/820e5dd3-f021-17ef-5c01-dc7b2cbb9fc8','A');
     IF EXISTS(SELECT FROM slack_private.attach('820e5dd3-f021-17ef-5c01-dc7b2cbb9fc8','75b2b88a-6ff7-d80e-dc8d-a5073bebc377','normal','test','notes','4','text/plain','attachments/test/820e5dd3-f021-17ef-5c01-dc7b2cbb9fc8','T','F','stale','')) THEN
       RAISE EXCEPTION 'Lease mismatch';
     END IF;
-    PERFORM slack_private.attach('820e5dd3-f021-17ef-5c01-dc7b2cbb9fc8','75b2b88a-6ff7-d80e-dc8d-a5073bebc377','normal','test','notes','4','text/plain','attachments/test/820e5dd3-f021-17ef-5c01-dc7b2cbb9fc8','T','F','active','');
+    PERFORM slack_private.attach('820e5dd3-f021-17ef-5c01-dc7b2cbb9fc8','75b2b88a-6ff7-d80e-dc8d-a5073bebc377','normal','test','notes','4','text/plain','attachments/test/820e5dd3-f021-17ef-5c01-dc7b2cbb9fc8','T','F','file-v1:A:active','');
   END LOOP;
   IF NOT EXISTS(SELECT FROM slack_private.lookup_message('75b2b88a-6ff7-d80e-dc8d-a5073bebc377','test','','T','C')) THEN RAISE EXCEPTION 'Missing import'; END IF;
 END $$;
@@ -146,7 +151,7 @@ RESET ROLE;
 UPDATE slack_files SET uploader_id='normal' WHERE slack_file_id='F';
 UPDATE attachments SET uploader_id='normal' WHERE id='820e5dd3-f021-17ef-5c01-dc7b2cbb9fc8';
 SET LOCAL ROLE zoo_slack_worker;
-SELECT slack_private.attach('820e5dd3-f021-17ef-5c01-dc7b2cbb9fc8','75b2b88a-6ff7-d80e-dc8d-a5073bebc377','normal','test','notes','4','text/plain','attachments/test/820e5dd3-f021-17ef-5c01-dc7b2cbb9fc8','T','F','active','');
+SELECT slack_private.attach('820e5dd3-f021-17ef-5c01-dc7b2cbb9fc8','75b2b88a-6ff7-d80e-dc8d-a5073bebc377','normal','test','notes','4','text/plain','attachments/test/820e5dd3-f021-17ef-5c01-dc7b2cbb9fc8','T','F','file-v1:A:active','');
 RESET ROLE;
 UPDATE users SET guest_kind='multi' WHERE id='linked';
 SET LOCAL ROLE zoo_slack_worker;
@@ -181,7 +186,7 @@ END $$;
 SET LOCAL ROLE zoo_slack_worker;
 SELECT slack_private.remove_message('75b2b88a-6ff7-d80e-dc8d-a5073bebc377','test','T','C');
 DO $$ BEGIN
- IF EXISTS(SELECT FROM slack_private.attach('820e5dd3-f021-17ef-5c01-dc7b2cbb9fc8','75b2b88a-6ff7-d80e-dc8d-a5073bebc377','normal','test','notes','4','text/plain','attachments/test/820e5dd3-f021-17ef-5c01-dc7b2cbb9fc8','T','F','active','')) THEN
+ IF EXISTS(SELECT FROM slack_private.attach('820e5dd3-f021-17ef-5c01-dc7b2cbb9fc8','75b2b88a-6ff7-d80e-dc8d-a5073bebc377','normal','test','notes','4','text/plain','attachments/test/820e5dd3-f021-17ef-5c01-dc7b2cbb9fc8','T','F','file-v1:A:active','')) THEN
     RAISE EXCEPTION 'Attached to deleted message';
  END IF;
 END $$;
@@ -545,12 +550,13 @@ INSERT INTO slack_import_jobs(id,created_by,file_name,file_size,status,storage_k
  VALUES('c04b7a2a-20b1-4a86-899a-ca78c0fe47e1','owner','a.zip',1,'cancelled','slack-imports/c04b7a2a-20b1-4a86-899a-ca78c0fe47e1/export.zip'),
        ('c04b7a2a-20b1-4a86-899a-ca78c0fe47e2','owner','b.zip',1,'cancelled','attachments/ch/file'),
        ('c04b7a2a-20b1-4a86-899a-ca78c0fe47e3','owner','c.zip',1,'ready','slack-imports/c04b7a2a-20b1-4a86-899a-ca78c0fe47e3/export.zip');
+UPDATE slack_import_jobs SET storage_scope='A' WHERE created_by='owner';
 INSERT INTO channels(id,channel_name,created_user_id,is_private) VALUES('test','test','owner',false);
 INSERT INTO slack_channels(team_id,slack_channel_id,channel_id) VALUES('T','C','test');
 INSERT INTO messages(id,user_id,channel_id,content,import_version,import_team_id,import_channel_id) VALUES('m','owner','test','current',2.000003,'T','C');
 SET LOCAL ROLE zoo_slack_worker;
 DO $$ BEGIN
- IF to_regprocedure('slack_private.advance_version(text,text)') IS NOT NULL
+ IF to_regprocedure('slack_private.zip_removed(text)') IS NOT NULL OR to_regprocedure('slack_private.advance_version(text,text)') IS NOT NULL
     OR to_regprocedure('slack_private.fill_edited(text,text,text)') IS NOT NULL
     OR has_column_privilege(current_user,'slack_import_jobs','storage_key','UPDATE')
     OR has_column_privilege(current_user,'slack_private.exports','storage_key','UPDATE')
@@ -563,7 +569,9 @@ DO $$ BEGIN
    RAISE EXCEPTION 'Worker changed the storage key';
  EXCEPTION WHEN insufficient_privilege THEN NULL;
  END;
- PERFORM slack_private.zip_removed(jsonb_build_array('c04b7a2a-20b1-4a86-899a-ca78c0fe47e2','c04b7a2a-20b1-4a86-899a-ca78c0fe47e3','c04b7a2a-20b1-4a86-899a-ca78c0fe47e1')::text);
+ PERFORM slack_private.zip_removed('["c04b7a2a-20b1-4a86-899a-ca78c0fe47e1"]','B');
+ IF EXISTS(SELECT FROM slack_import_jobs WHERE id='c04b7a2a-20b1-4a86-899a-ca78c0fe47e1' AND storage_key='') THEN RAISE EXCEPTION 'foreign ZIP cleared'; END IF;
+ PERFORM slack_private.zip_removed(jsonb_build_array('c04b7a2a-20b1-4a86-899a-ca78c0fe47e2','c04b7a2a-20b1-4a86-899a-ca78c0fe47e3','c04b7a2a-20b1-4a86-899a-ca78c0fe47e1')::text,'A');
  PERFORM slack_private.forwards('m','["old"]','test','','2.000002','T','C');
  PERFORM slack_private.fill_forwards('m','["old"]','1','T','C');
  PERFORM slack_private.fill_edited('m','["old"]','2.000002','current','','T','C');
@@ -994,13 +1002,13 @@ DO $$ DECLARE
 BEGIN
  -- 同期と ZIP のどちらが先でも、同版の再送で取得先とトークンの種類を切り離さない。
  FOREACH fid IN ARRAY ARRAY['sync-first','zip-first'] LOOP
-   PERFORM slack_private.enqueue_file('T',fid,'run',mid,'ch','alice','old','text/plain','0','','true','C','false');
+   PERFORM slack_private.enqueue_file('T',fid,'run',mid,'ch','alice','old','text/plain','0','','true','C','false','A');
    IF fid='zip-first' THEN
-     PERFORM slack_private.enqueue_file('T',fid,'run',mid,'ch','alice','zip','text/plain','5','https://files.slack.com/zip','false','C','true');
+     PERFORM slack_private.enqueue_file('T',fid,'run',mid,'ch','alice','zip','text/plain','5','https://files.slack.com/zip','false','C','true','A');
    END IF;
    FOR i IN 1..2 LOOP
-     PERFORM slack_private.enqueue_file('T',fid,'',mid,'ch','alice','sync','text/plain','5','https://files.slack.com/sync','false','C','true');
-     PERFORM slack_private.enqueue_file('T',fid,'run',mid,'ch','alice','zip','text/plain','5','https://files.slack.com/zip','false','C','false');
+     PERFORM slack_private.enqueue_file('T',fid,'',mid,'ch','alice','sync','text/plain','5','https://files.slack.com/sync','false','C','true','A');
+     PERFORM slack_private.enqueue_file('T',fid,'run',mid,'ch','alice','zip','text/plain','5','https://files.slack.com/zip','false','C','false','A');
    END LOOP;
    IF NOT EXISTS(SELECT FROM slack_files WHERE slack_file_id=fid AND status='pending' AND name='old' AND in_content
      AND ((fid='sync-first' AND job_id IS NULL AND url_private_download='https://files.slack.com/sync')
@@ -1012,25 +1020,25 @@ BEGIN
    ('recover','expired','C','true'),('recover','run','D','true'),('recover','run','C','false'),
    ('known','run','C','true'),('put','run','C','true'),('cleanup','run','C','true'),('busy','run','C','true')
  ) x(file,job,src,valid) LOOP
-   PERFORM slack_private.enqueue_file('T',r.file,r.job,mid,'ch','alice','new','text/plain','64','https://files.slack.com/new','false',r.src,r.valid);
+   PERFORM slack_private.enqueue_file('T',r.file,r.job,mid,'ch','alice','new','text/plain','64','https://files.slack.com/new','false',r.src,r.valid,'A');
    IF NOT EXISTS(SELECT FROM slack_files WHERE slack_file_id=r.file AND job_id='prior' AND status='skipped'
      AND error='Unverified message' AND url_private_download='https://files.slack.com/old')
    THEN RAISE EXCEPTION 'Unexpected recovery: %',r; END IF;
  END LOOP;
  FOR i IN 1..2 LOOP
-   PERFORM slack_private.enqueue_file('T','recover','run',mid,'ch','alice','new','text/plain','64','https://files.slack.com/new','false','C','true');
+   PERFORM slack_private.enqueue_file('T','recover','run',mid,'ch','alice','new','text/plain','64','https://files.slack.com/new','false','C','true','A');
  END LOOP;
  IF NOT EXISTS(SELECT FROM slack_files WHERE slack_file_id='recover' AND job_id='run' AND status='pending'
    AND error IS NULL AND slack_channel_id='C' AND url_private_download='https://files.slack.com/new')
  THEN RAISE EXCEPTION 'Verified ZIP did not restore skipped file'; END IF;
- PERFORM slack_private.enqueue_file('T','legacy','',mid,'ch','alice','new','text/plain','64','','false','C','true');
- PERFORM slack_private.enqueue_file('T','legacy','',mid,'ch','alice','new','text/plain','64','denied','false','C','false');
- PERFORM slack_private.enqueue_file('T','legacy','',mid,'ch','alice','new','text/plain','64','https://files.slack.com/new','false','D','true');
- PERFORM slack_private.enqueue_file('T','leased','',mid,'ch','alice','new','text/plain','64','https://files.slack.com/new','false','C','true');
+ PERFORM slack_private.enqueue_file('T','legacy','',mid,'ch','alice','new','text/plain','64','','false','C','true','A');
+ PERFORM slack_private.enqueue_file('T','legacy','',mid,'ch','alice','new','text/plain','64','denied','false','C','false','A');
+ PERFORM slack_private.enqueue_file('T','legacy','',mid,'ch','alice','new','text/plain','64','https://files.slack.com/new','false','D','true','A');
+ PERFORM slack_private.enqueue_file('T','leased','',mid,'ch','alice','new','text/plain','64','https://files.slack.com/new','false','C','true','A');
  IF EXISTS(SELECT FROM slack_files WHERE slack_file_id IN ('legacy','leased')
      AND (slack_channel_id IS NOT NULL OR url_private_download<>'https://files.slack.com/old'))
  THEN RAISE EXCEPTION 'Unverified or leased file adopted'; END IF;
- PERFORM slack_private.enqueue_file('T','legacy','',mid,'ch','alice','new','text/plain','64','https://files.slack.com/new','false','C','true');
+ PERFORM slack_private.enqueue_file('T','legacy','',mid,'ch','alice','new','text/plain','64','https://files.slack.com/new','false','C','true','A');
  IF NOT EXISTS(SELECT FROM slack_files WHERE slack_file_id='legacy' AND slack_channel_id='C'
      AND name='new' AND mimetype='text/plain' AND size=64 AND NOT in_content AND url_private_download='https://files.slack.com/new')
  THEN RAISE EXCEPTION 'Legacy metadata retained'; END IF;
@@ -1039,7 +1047,7 @@ BEGIN
  FOR r IN SELECT * FROM (VALUES ('T','D'),('B','C')) x(team,src) LOOP
    PERFORM slack_private.remove_history(jsonb_build_array(jsonb_build_object('id',mid,'ts','1704070000'))::text,'ch',r.team,r.src);
    PERFORM slack_private.rewrite_mentions(mid,changed,'','',r.team,r.src,pairs);
-   PERFORM slack_private.enqueue_file(r.team,'new','',mid,'ch','alice','file','text/plain','1','','false',r.src,'false');
+   PERFORM slack_private.enqueue_file(r.team,'new','',mid,'ch','alice','file','text/plain','1','','false',r.src,'false','A');
    fid:=substr(encode(sha256(convert_to('slack-file:'||r.team||':F:'||mid,'UTF8')),'hex'),1,32)::uuid::text;
    IF EXISTS(SELECT FROM slack_files WHERE slack_file_id='new')
      OR slack_private.upload_verified(mid,r.team,r.src,'ch')

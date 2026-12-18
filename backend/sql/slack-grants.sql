@@ -4,6 +4,7 @@ BEGIN;
 CREATE SCHEMA IF NOT EXISTS slack_private;
 REVOKE ALL ON SCHEMA slack_private FROM PUBLIC;
 -- 古い引数の関数にも権限が残らないようにする。
+DROP FUNCTION IF EXISTS slack_private.zip_removed(text);
 DROP FUNCTION IF EXISTS slack_private.unreact(text,text,text,text);
 DROP FUNCTION IF EXISTS slack_private.forwards(text,text,text,text);
 DROP FUNCTION IF EXISTS slack_private.fill_forwards(text,text);
@@ -42,6 +43,7 @@ DROP FUNCTION IF EXISTS slack_private.move_members(text,text);
 DROP FUNCTION IF EXISTS slack_private.remove_members(text,text);
 DROP FUNCTION IF EXISTS slack_private.advance_version(text,text,text,text,text);
 DROP FUNCTION IF EXISTS slack_private.restore_replies(text,text,text,text,text);
+DROP FUNCTION IF EXISTS slack_private.enqueue_file(text,text,text,text,text,text,text,text,text,text,text,text,text);
 DROP FUNCTION IF EXISTS slack_private.enqueue_file(text,text,text,text,text,text,text,text,text,text,text,text);
 \ir ../domains/core/src/import.sql
 \ir ../domains/media/src/import.sql
@@ -68,7 +70,7 @@ GRANT SELECT,UPDATE(lease_until,lease_token,attempts,handoffs,available_at,updat
 REVOKE INSERT,UPDATE,DELETE ON slack_channels FROM zoo_slack_worker;
 GRANT SELECT,UPDATE(last_ts,updated_at) ON slack_channels TO zoo_slack_worker;
 REVOKE INSERT,UPDATE ON slack_files FROM zoo_slack_worker;
-REVOKE UPDATE(uploader_id) ON slack_files FROM zoo_slack_worker;
+REVOKE UPDATE(uploader_id,upload_scope) ON slack_files FROM zoo_slack_worker;
 GRANT SELECT,UPDATE(status,attempts,error,lease_until,lease_token,updated_at,
   in_content,attachment_id,upload_key,cleanup_started,cleanup_counted) ON slack_files TO zoo_slack_worker;
 GRANT SELECT,INSERT,UPDATE ON slack_users,slack_channel_syncs TO zoo_slack_worker;

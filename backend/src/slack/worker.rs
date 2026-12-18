@@ -456,7 +456,7 @@ async fn fail(s: &WorkerState, job: &Job, error: &AppError) -> Result<(), AppErr
 async fn discard_zip(s: &WorkerState, row: &serde_json::Value) -> bool {
     if row["scope"]
         .as_str()
-        .is_some_and(|scope| scope != super::local::storage_scope(&s.config.s3))
+        .is_none_or(|scope| scope != super::local::storage_scope(&s.config.s3))
     {
         tracing::warn!("Slack ZIP storage mismatch; leaving deletion pending");
         return false;
@@ -515,7 +515,8 @@ pub async fn retire_superseded(s: &impl super::WorkerSource) -> Result<(), AppEr
 async fn retry_cleanup(s: &WorkerState) -> Result<(), AppError> {
     let mut db = s.db.clone();
     let mut tx = db.transaction().await?;
-    let exports = query(&mut tx, include_str!("retry_zip.sql"), &[]).await?;
+    let scope = super::local::storage_scope(&s.config.s3);
+    let exports = query(&mut tx, include_str!("retry_zip.sql"), &[&scope]).await?;
     tx.commit().await?;
     for row in exports {
         if discard_zip(s, &row).await {
@@ -523,8 +524,8 @@ async fn retry_cleanup(s: &WorkerState) -> Result<(), AppError> {
             exec(
                 &mut tx,
                 "UPDATE slack_import_jobs SET error=NULL WHERE id=$1 AND status='cancelled'
-                AND source_id IS NULL AND error='ZIP deletion pending'",
-                &[row["id"].as_str().unwrap()],
+                AND source_id IS NULL AND error='ZIP deletion pending' AND storage_scope=$2",
+                &[row["id"].as_str().unwrap(), &scope],
             )
             .await?;
             tx.commit().await?;
@@ -534,7 +535,7 @@ async fn retry_cleanup(s: &WorkerState) -> Result<(), AppError> {
     // DELETE 確定後の PUT は、完了時の DB 障害やプロセス終了で通知が失われる。
     // 退役済みキーを少数ずつ再確認し、実体があれば通常のリース・参照照合に戻す。
     let mut tx = db.transaction().await?;
-    let retired = query(&mut tx, include_str!("retired_uploads.sql"), &[]).await?;
+    let retired = query(&mut tx, include_str!("retired_uploads.sql"), &[&scope]).await?;
     tx.commit().await?;
     for row in retired {
         let field = |k: &str| row[k].as_str().unwrap();
@@ -567,7 +568,15 @@ async fn retry_cleanup(s: &WorkerState) -> Result<(), AppError> {
             exec(
                 &mut tx,
                 include_str!("recover_upload.sql"),
-                &[team, file, message, key, field("generation"), present],
+                &[
+                    team,
+                    file,
+                    message,
+                    key,
+                    field("generation"),
+                    present,
+                    &scope,
+                ],
             )
             .await?;
             tx.commit().await?;
@@ -601,8 +610,8 @@ pub async fn cleanup(s: &impl super::WorkerSource) -> Result<(), AppError> {
         &mut tx,
         "SELECT json_build_object('id',id,'scope',storage_scope,'key',storage_key)::text FROM slack_import_jobs \
          WHERE source_id IS NULL AND status IN ('cancelled','failed') AND storage_key='slack-imports/'||id||'/export.zip' \
-         AND updated_at<now()-make_interval(secs=>$1::double precision) FOR UPDATE SKIP LOCKED",
-        &[&(s.config.s3.presigned_put_expiry_secs + LATE_UPLOAD_GRACE_SECS).to_string()],
+         AND storage_scope=$2 AND updated_at<now()-make_interval(secs=>$1::double precision) FOR UPDATE SKIP LOCKED",
+        &[&(s.config.s3.presigned_put_expiry_secs + LATE_UPLOAD_GRACE_SECS).to_string(),&super::local::storage_scope(&s.config.s3)],
     )
     .await?;
     tx.commit().await?;
@@ -621,7 +630,10 @@ pub async fn cleanup(s: &impl super::WorkerSource) -> Result<(), AppError> {
             exec(
                 &mut tx,
                 super::zip_removed(crate::core_import::restricted()),
-                &[&serde_json::Value::Array(removed).to_string()],
+                &[
+                    &serde_json::Value::Array(removed).to_string(),
+                    &super::local::storage_scope(&s.config.s3),
+                ],
             )
             .await?;
             tx.commit().await?;
@@ -818,6 +830,7 @@ pub(super) struct Context {
 
 /// 添付ファイルを取得して添付にできるかを、取り込みの時点で判定する (`fetch_one` と同じ条件)
 pub(super) struct FilePolicy {
+    pub(super) scope: String,
     /// 添付を取得するトークンがあるか
     pub(super) token: bool,
     pub(super) max_size: u64,
@@ -828,6 +841,7 @@ impl FilePolicy {
     pub(super) fn new(s: &impl super::WorkerSource) -> Self {
         let s = &*s.worker_state();
         Self {
+            scope: super::local::storage_scope(&s.config.s3),
             token: s.config.slack.import_bot_token.is_some(),
             max_size: s.config.s3.max_file_size,
             base_url: s.config.slack.files_base_url.clone(),
@@ -2830,6 +2844,7 @@ fn merge_zip_parts(
 #[test]
 fn zip_uses_the_first_regular_record_with_its_components_and_forwards() {
     let policy = FilePolicy {
+        scope: "test".into(),
         token: false,
         max_size: 100,
         base_url: String::new(),
@@ -2960,6 +2975,7 @@ fn duplicate_files_keep_visible_names_without_granting_downloads() {
     let bare = message(json!({"id":"F"}));
     for token in [false, true] {
         let policy = FilePolicy {
+            scope: "test".into(),
             token,
             max_size: 100,
             base_url: "https://files.slack.com".into(),
@@ -3012,6 +3028,7 @@ fn duplicate_files_keep_visible_names_without_granting_downloads() {
 #[test]
 fn duplicate_files_only_fill_downloadable_metadata() {
     let policy = FilePolicy {
+        scope: "test".into(),
         token: true,
         max_size: 100,
         base_url: "https://files.slack.com".into(),
@@ -3064,6 +3081,7 @@ fn many_duplicate_rows_merge_once_in_input_order() {
         &mut first,
         &rows.iter().chain(&rows).collect::<Vec<_>>(),
         &FilePolicy {
+            scope: "test".into(),
             token: false,
             max_size: 100,
             base_url: String::new(),
@@ -3096,6 +3114,7 @@ fn duplicate_revision_keeps_late_thread_and_files() {
             &mut first,
             &next,
             &FilePolicy {
+                scope: "test".into(),
                 token: false,
                 max_size: 100,
                 base_url: "https://files.slack.com".into(),
@@ -3109,6 +3128,7 @@ fn duplicate_revision_keeps_late_thread_and_files() {
             &mut first,
             &next,
             &FilePolicy {
+                scope: "test".into(),
                 token: false,
                 max_size: 100,
                 base_url: String::new(),
@@ -3482,6 +3502,7 @@ pub(super) async fn insert_message(
                 },
                 slack_channel,
                 if replace { "true" } else { "false" },
+                &ctx.files.scope,
             ],
         )
         .await?;
@@ -3595,6 +3616,10 @@ async fn record_file_result(
 
 async fn fetch_files(s: &WorkerState, job: &Job, lease: &Lease) -> Result<(), AppError> {
     let mut db = s.db.clone();
+    let scope = super::local::storage_scope(&s.config.s3);
+    let mut tx = db.transaction().await?;
+    super::import::check_file_storage(&mut tx, &job.id, &scope).await?;
+    tx.commit().await?;
     if let Some(token) = s.config.slack.import_bot_token.as_deref() {
         let client = file_client()?;
         loop {
@@ -3605,9 +3630,9 @@ async fn fetch_files(s: &WorkerState, job: &Job, lease: &Lease) -> Result<(), Ap
                 "SELECT json_build_object('team_id',team_id,'slack_file_id',slack_file_id,\
                  'message_id',message_id,'channel_id',channel_id,'uploader_id',uploader_id,'name',name,\
                  'mimetype',mimetype,'size',size,'url',url_private_download,'attempts',attempts)::text \
-                 FROM slack_files WHERE job_id=$1 AND status='pending' \
+                 FROM slack_files WHERE job_id=$1 AND status='pending' AND (upload_scope=$2 OR (upload_scope IS NULL AND upload_key IS NULL AND NOT cleanup_started)) \
                  AND (lease_until IS NULL OR lease_until<now()) ORDER BY created_at,slack_file_id,message_id LIMIT 20",
-                &[&job.id],
+                &[&job.id,&scope],
             )
             .await?;
             tx.commit().await?;
@@ -3620,13 +3645,13 @@ async fn fetch_files(s: &WorkerState, job: &Job, lease: &Lease) -> Result<(), Ap
                     serde_json::from_value(value).map_err(|e| AppError::Internal(e.into()))?;
                 // 行単位の取得と同じリースを取ってから取得する。行単位の取得が取っている行は、取らない
                 // (同じファイルを並行して取得して、結果を取り違えないため。取れなかった行は、次の選び直しから外れる)
-                let lease_token = uuid::Uuid::new_v4().to_string();
+                let lease_token = file_lease(s);
                 let mut tx = db.transaction().await?;
                 let claimed = query(
                     &mut tx,
                     &format!(
                         "UPDATE slack_files SET lease_token=$4,lease_until=now()+{FILE_LEASE_SQL} \
-                         WHERE team_id=$1 AND slack_file_id=$2 AND message_id=$3 AND job_id=$5 AND status='pending' \
+                         WHERE team_id=$1 AND slack_file_id=$2 AND message_id=$3 AND job_id=$5 AND status='pending' AND (upload_scope=$6 OR (upload_scope IS NULL AND upload_key IS NULL AND NOT cleanup_started)) \
                          AND (lease_until IS NULL OR lease_until<now()) \
                          RETURNING json_build_object('ok',true)::text"
                     ),
@@ -3636,6 +3661,7 @@ async fn fetch_files(s: &WorkerState, job: &Job, lease: &Lease) -> Result<(), Ap
                         &file.message_id,
                         &lease_token,
                         &job.id,
+                        &scope,
                     ],
                 )
                 .await?;
@@ -3700,7 +3726,7 @@ async fn fetch_files(s: &WorkerState, job: &Job, lease: &Lease) -> Result<(), Ap
                      lease_token=NULL,lease_until=NULL,\
                      attempts=attempts+CASE WHEN $3 IN ('pending','failed') THEN 1 ELSE 0 END,updated_at=now() \
                      WHERE team_id=$1 AND slack_file_id=$2 AND message_id=$6 AND job_id=$7 AND status='pending' \
-                     AND lease_token=$8 AND lease_until>clock_timestamp() \
+                     AND lease_token=$8 AND lease_until>clock_timestamp() AND (upload_scope=$9 OR (upload_scope IS NULL AND upload_key IS NULL)) \
                      RETURNING json_build_object('counted',cleanup_counted)::text",
                     &[
                         &file.team_id,
@@ -3711,6 +3737,7 @@ async fn fetch_files(s: &WorkerState, job: &Job, lease: &Lease) -> Result<(), Ap
                         &file.message_id,
                         &job.id,
                         &file.lease_token,
+                        &scope,
                     ],
                 )
                 .await?;
@@ -3931,9 +3958,22 @@ async fn fail_exhausted_files(s: &WorkerState, team: &str) -> Result<(), AppErro
     let mut db = s.db.clone();
     let mut tx = db.transaction().await?;
     let limit = MAX_FILE_ATTEMPTS.to_string();
-    exec(&mut tx, include_str!("reap_files.sql"), &[team, &limit]).await?;
+    exec(
+        &mut tx,
+        include_str!("reap_files.sql"),
+        &[team, &limit, &super::local::storage_scope(&s.config.s3)],
+    )
+    .await?;
     tx.commit().await?;
     Ok(())
+}
+
+fn file_lease(s: &WorkerState) -> String {
+    format!(
+        "file-v1:{}:{}",
+        super::local::storage_scope(&s.config.s3),
+        uuid::Uuid::new_v4()
+    )
 }
 
 async fn claim_file(
@@ -3955,14 +3995,17 @@ async fn claim_file(
     };
     // 削除予約は対応が復旧しても取り消さない。取得上限に達してもリース切れ後に DELETE を再試行する。
     // ジョブの行はロックしない (ハートビートと競合しないよう、`FOR UPDATE OF f`)
+    // 現在の保存先と、キーをまだ持たない旧行から各 1 件だけを取り、古い方を処理する。
     let rows = query(
         &mut tx,
         &format!(
-            "WITH c AS (SELECT f.team_id,f.slack_file_id,f.message_id FROM slack_files f \
+            "WITH c AS (SELECT candidate.* FROM (VALUES ($5::text),('')) AS stores(scope) \
+             CROSS JOIN LATERAL (SELECT f.team_id,f.slack_file_id,f.message_id,f.created_at FROM slack_files f \
              JOIN channels ch ON ch.id=f.channel_id \
              CROSS JOIN LATERAL (SELECT ch.encrypted OR ch.deleted_at IS NOT NULL OR (f.upload_key IS NOT NULL AND (f.cleanup_started OR NOT EXISTS(\
                SELECT FROM messages m WHERE m.id=f.message_id AND m.channel_id=f.channel_id AND m.deleted_at IS NULL AND {verified} OFFSET 0))) AS blocked OFFSET 0) guard \
              WHERE ($1='' OR f.team_id=$1) \
+             AND COALESCE(f.upload_scope,'')=stores.scope AND (f.upload_scope=$5 OR (f.upload_scope IS NULL AND f.upload_key IS NULL AND NOT f.cleanup_started)) \
              AND (f.status='pending' OR (f.upload_key IS NOT NULL AND NOT f.cleanup_started AND f.status IN ('failed','skipped'))) \
              AND ((f.status='pending' AND f.attempts<$3::integer AND NOT ch.encrypted) \
              OR (guard.blocked AND f.upload_key IS NOT NULL)) \
@@ -3970,8 +4013,9 @@ async fn claim_file(
              AND (ch.deleted_at IS NULL OR f.upload_key IS NOT NULL) \
              AND ($4::boolean OR f.job_id IS NULL OR guard.blocked) \
              AND (f.job_id IS NULL OR EXISTS(SELECT 1 FROM slack_import_jobs j WHERE j.id=f.job_id \
-                  AND j.status IN ('completed','failed','cancelled'))) \
-             ORDER BY f.created_at,f.slack_file_id,f.message_id LIMIT 1 FOR UPDATE OF f SKIP LOCKED) \
+                  AND (j.storage_scope IS NULL OR j.storage_scope=$5) AND j.status IN ('completed','failed','cancelled'))) \
+             ORDER BY f.created_at,f.slack_file_id,f.message_id LIMIT 1 FOR UPDATE OF f SKIP LOCKED) candidate \
+             ORDER BY candidate.created_at,candidate.slack_file_id,candidate.message_id LIMIT 1) \
              UPDATE slack_files f SET cleanup_counted=f.cleanup_counted OR f.status<>'pending',status='pending',lease_token=$2,lease_until=now()+{FILE_LEASE_SQL},attempts=f.attempts+1,updated_at=now() \
              FROM c WHERE f.team_id=c.team_id AND f.slack_file_id=c.slack_file_id AND f.message_id=c.message_id \
              RETURNING json_build_object('team_id',f.team_id,'slack_file_id',f.slack_file_id,\
@@ -3984,6 +4028,7 @@ async fn claim_file(
             token,
             &MAX_FILE_ATTEMPTS.to_string(),
             if bot { "true" } else { "false" },
+            &super::local::storage_scope(&s.config.s3),
         ],
     )
     .await?;
@@ -4040,7 +4085,7 @@ async fn orphan_files_step(
         // 通常の行の試行回数や期限切れ判定には触れない。削除は通常と同じリースと参照の照合を通す。
         let mut db = s.db.clone();
         let mut tx = db.transaction().await?;
-        let token = uuid::Uuid::new_v4().to_string();
+        let token = file_lease(s);
         let base = include_str!("claim_cleanup.sql");
         let claim = if team.is_empty() {
             base.to_owned()
@@ -4051,7 +4096,12 @@ async fn orphan_files_step(
                     "team_id,lease_until NULLS FIRST",
                 )
         };
-        let rows = query(&mut tx, &claim, &[team, &token]).await?;
+        let rows = query(
+            &mut tx,
+            &claim,
+            &[team, &token, &super::local::storage_scope(&s.config.s3)],
+        )
+        .await?;
         tx.commit().await?;
         let Some(row) = rows.into_iter().next() else {
             return Ok(FileStep::Idle);
@@ -4065,7 +4115,7 @@ async fn orphan_files_step(
         return finish_file(s, &file, "done", &attachment, "", None).await;
     };
     fail_exhausted_files(s, team).await?;
-    let lease_token = uuid::Uuid::new_v4().to_string();
+    let lease_token = file_lease(s);
     let Some(file) = claim_file(
         s,
         team,
@@ -4185,7 +4235,7 @@ async fn write_file_result(
          lease_until=CASE WHEN $4='pending' THEN now()+make_interval(mins=>(attempts*10)::integer) END,\
          updated_at=now() \
          WHERE team_id=$1 AND slack_file_id=$2 AND message_id=$3 AND lease_token=$7 AND lease_until>clock_timestamp() AND status='pending' \
-         AND job_id IS NOT DISTINCT FROM NULLIF($8,'') \
+         AND job_id IS NOT DISTINCT FROM NULLIF($8,'') AND (upload_scope=$9 OR (upload_scope IS NULL AND upload_key IS NULL)) \
          RETURNING json_build_object('ok',true)::text",
         &[
             &file.team_id,
@@ -4196,6 +4246,7 @@ async fn write_file_result(
             error,
             &file.lease_token,
             file.job_id.as_deref().unwrap_or(""),
+            &super::local::storage_scope(&s.config.s3),
         ],
     )
     .await?;
@@ -4445,19 +4496,24 @@ async fn fetch_one(
         tx.commit().await?;
         return Ok(FileOutcome::Done(attachment, None));
     }
-    exec(
+    let scope = super::local::storage_scope(&s.config.s3);
+    if query(
         &mut tx,
-        "UPDATE slack_files SET upload_key=$5 \
-         WHERE team_id=$1 AND slack_file_id=$2 AND message_id=$3 AND lease_token=$4",
+        super::reserve_upload(crate::core_import::restricted()),
         &[
             &file.team_id,
             &file.slack_file_id,
             &file.message_id,
             &file.lease_token,
             &key,
+            &scope,
         ],
     )
-    .await?;
+    .await?
+    .is_empty()
+    {
+        return Err(AppError::Conflict("Slack upload reservation lost".into()));
+    }
     tx.commit().await?;
     let size = buffer.len();
     let put = s
@@ -4481,6 +4537,7 @@ async fn fetch_one(
             &file.message_id,
             &key,
             &file.lease_token,
+            &scope,
         ],
     )
     .await?;
@@ -4780,7 +4837,7 @@ mod tests {
                 team: team.clone(), users: HashMap::new(), profiles: HashMap::new(),
                 fallback_names: HashMap::from([(slack_id.clone(), "deploybot".into())]),
                 channel_names: HashMap::new(),
-                files: FilePolicy { token: false, max_size: 0, base_url: String::new() },
+                files: FilePolicy { scope: "test".into(), token: false, max_size: 0, base_url: String::new() },
                 app_id: None,
             };
             let first = {
@@ -4960,6 +5017,7 @@ mod tests {
                 )]),
                 channel_names: HashMap::new(),
                 files: FilePolicy {
+                    scope: "test".into(),
                     token: false,
                     max_size: 0,
                     base_url: String::new(),
@@ -5117,6 +5175,7 @@ mod tests {
             fallback_names,
             channel_names: HashMap::new(),
             files: FilePolicy {
+                scope: "test".into(),
                 token: false,
                 max_size: 0,
                 base_url: String::new(),
@@ -5335,7 +5394,7 @@ mod tests {
             profiles,
             fallback_names,
             channel_names: HashMap::new(),
-            files: FilePolicy {
+            files: FilePolicy { scope: "test".into(),
                 token: false,
                 max_size: 0,
                 base_url: String::new(),
@@ -5585,7 +5644,7 @@ mod tests {
             profiles,
             fallback_names: HashMap::new(),
             channel_names: HashMap::new(),
-            files: FilePolicy {
+            files: FilePolicy { scope: "test".into(),
                 token: false,
                 max_size: 0,
                 base_url: String::new(),
@@ -5746,7 +5805,7 @@ mod tests {
                     profiles: HashMap::new(),
                     fallback_names: HashMap::new(),
                     channel_names: HashMap::new(),
-                    files: FilePolicy {
+                    files: FilePolicy { scope: "test".into(),
                         token: false,
                         max_size: 0,
                         base_url: String::new(),
@@ -5842,7 +5901,7 @@ mod tests {
                         profiles: HashMap::new(),
                         fallback_names: HashMap::new(),
                         channel_names: HashMap::new(),
-                        files: FilePolicy {
+                        files: FilePolicy { scope: "test".into(),
                             token: false,
                             max_size: 0,
                             base_url: String::new(),
@@ -6296,7 +6355,7 @@ mod tests {
                     profiles: HashMap::new(),
                     fallback_names: HashMap::new(),
                     channel_names: HashMap::new(),
-                    files: FilePolicy {
+                    files: FilePolicy { scope: "test".into(),
                         token: false,
                         max_size: 0,
                         base_url: String::new(),
@@ -6904,7 +6963,7 @@ mod tests {
                 profiles: HashMap::from([(slack_id.clone(), full)]),
                 fallback_names: HashMap::new(),
                 channel_names: HashMap::new(),
-                files: FilePolicy {
+                files: FilePolicy { scope: "test".into(),
                     token: false,
                     max_size: 0,
                     base_url: String::new(),
@@ -6943,7 +7002,7 @@ mod tests {
                 profiles: HashMap::from([(slack_id.clone(), sparse)]),
                 fallback_names: HashMap::new(),
                 channel_names: HashMap::new(),
-                files: FilePolicy {
+                files: FilePolicy { scope: "test".into(),
                     token: false,
                     max_size: 0,
                     base_url: String::new(),
@@ -6980,7 +7039,7 @@ mod tests {
                 profiles: HashMap::from([(slack_id.clone(), renamed)]),
                 fallback_names: HashMap::new(),
                 channel_names: HashMap::new(),
-                files: FilePolicy {
+                files: FilePolicy { scope: "test".into(),
                     token: false,
                     max_size: 0,
                     base_url: String::new(),
@@ -7066,7 +7125,7 @@ mod tests {
                 profiles: HashMap::from([(slack_id.clone(), full)]),
                 fallback_names: HashMap::new(),
                 channel_names: HashMap::new(),
-                files: FilePolicy {
+                files: FilePolicy { scope: "test".into(),
                     token: false,
                     max_size: 0,
                     base_url: String::new(),
@@ -7104,7 +7163,7 @@ mod tests {
                 profiles: HashMap::from([(slack_id.clone(), sparse)]),
                 fallback_names: HashMap::new(),
                 channel_names: HashMap::new(),
-                files: FilePolicy {
+                files: FilePolicy { scope: "test".into(),
                     token: false,
                     max_size: 0,
                     base_url: String::new(),
@@ -7188,7 +7247,7 @@ mod tests {
                 profiles: HashMap::from([(empty_id.clone(), empty), (bot_id.clone(), bot_only)]),
                 fallback_names: HashMap::new(),
                 channel_names: HashMap::new(),
-                files: FilePolicy {
+                files: FilePolicy { scope: "test".into(),
                     token: false,
                     max_size: 0,
                     base_url: String::new(),
@@ -7354,7 +7413,7 @@ mod tests {
                 profiles,
                 fallback_names: fallbacks,
                 channel_names: HashMap::new(),
-                files: FilePolicy {
+                files: FilePolicy { scope: "test".into(),
                     token: false,
                     max_size: 0,
                     base_url: String::new(),

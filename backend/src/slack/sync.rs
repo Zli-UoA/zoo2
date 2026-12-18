@@ -1666,7 +1666,7 @@ mod tests {
             )]),
             fallback_names: HashMap::new(),
             channel_names: HashMap::new(),
-            files: FilePolicy {
+            files: FilePolicy { scope: "test".into(),
                 token: false,
                 max_size: 0,
                 base_url: String::new(),

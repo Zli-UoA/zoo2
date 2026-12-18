@@ -1062,6 +1062,64 @@ async fn offline_cleanup_is_scoped_and_counts_each_file_once() -> anyhow::Result
         c.s3.force_path_style = true;
     })
     .await?;
+    // 完了ジョブ由来の旧待機行はジョブの保存先、差分同期の待機行は自身の保存先を使う。
+    let scope_a = backend::slack::local::storage_scope(&f.state.config.s3);
+    let source = f.job("completed").await?;
+    sql(
+        &f.state,
+        "UPDATE slack_import_jobs SET storage_scope=$2 WHERE id=$1 RETURNING '{}'::text",
+        &[&source, &scope_a],
+    )
+    .await?;
+    let mut active = f.state.clone();
+    if let Ok(url) = std::env::var("SLACK_WORKER_TEST_DATABASE_URL") {
+        active.db = backend::db::init_db(&url).await?;
+        citadel_core::import::use_restricted_role();
+    }
+    let foreign = MockServer::start().await;
+    let mut cfg = active.config.clone();
+    cfg.s3.endpoint = foreign.uri();
+    let wrong_active = backend::state::AppState::new(active.db.clone(), cfg);
+    Mock::given(method("PUT"))
+        .respond_with(ResponseTemplate::new(200))
+        .expect(2)
+        .mount(&storage)
+        .await;
+    for (file, job) in [("zip", source.as_str()), ("sync", "")] {
+        serve(&mock, file, b"x").await;
+        let mid = f
+            .add(Row {
+                file,
+                job,
+                content: "body",
+                in_content: false,
+                size: 1,
+            })
+            .await?;
+        sql(
+            &f.state,
+            "UPDATE messages SET import_version=1 WHERE id=$1 RETURNING '{}'::text",
+            &[&mid],
+        )
+        .await?;
+        if job.is_empty() {
+            sql(
+                &f.state,
+                "UPDATE slack_files SET upload_scope=$2 WHERE message_id=$1 RETURNING '{}'::text",
+                &[&mid, &scope_a],
+            )
+            .await?;
+        }
+        assert!(!worker::orphan_files_once(&wrong_active, &f.team).await?);
+        assert_eq!(f.file(file).await["attempts"], 0);
+        assert!(worker::orphan_files_once(&active, &f.team).await?);
+        assert!(!worker::orphan_files_once(&active, &f.team).await?);
+        assert_eq!(f.file(file).await["status"], "done");
+        assert_eq!(sql(&f.state,"SELECT '{}'::text FROM slack_files WHERE message_id=$1 AND upload_scope=$2 AND upload_key IS NULL",&[&mid,&scope_a]).await?.len(),1);
+    }
+    assert!(foreign.received_requests().await.unwrap().is_empty());
+    assert_eq!(mock.received_requests().await.unwrap().len(), 2);
+    mock.reset().await;
     let job = f.job("completed").await?;
     let message = f.add_pri("F1", &job).await?;
     let key = format!(
@@ -1091,6 +1149,28 @@ async fn offline_cleanup_is_scoped_and_counts_each_file_once() -> anyhow::Result
         offline.db = backend::db::init_db(&url).await?;
         citadel_core::import::use_restricted_role();
     }
+    // 旧行はキーだけではバケットを識別できない。
+    assert!(!worker::orphan_files_once(&offline, &f.team).await?);
+    assert!(
+        storage
+            .received_requests()
+            .await
+            .unwrap()
+            .iter()
+            .all(|r| r.method != "DELETE")
+    );
+    let scope = backend::slack::local::storage_scope(&offline.config.s3);
+    sql(
+        &f.state,
+        "UPDATE slack_files SET upload_scope=$2 WHERE team_id=$1 RETURNING '{}'::text",
+        &[&f.team, &scope],
+    )
+    .await?;
+    let wrong_store = MockServer::start().await;
+    let mut cfg = offline.config.clone();
+    cfg.s3.endpoint = wrong_store.uri();
+    let wrong = backend::state::AppState::new(offline.db.clone(), cfg);
+    assert!(!worker::orphan_files_once(&wrong, &f.team).await?);
     for retry in [false, true] {
         if retry {
             // 一度目の HEAD は失敗。取得予約だけが残り、1 分後には再確認できる。
@@ -1114,12 +1194,17 @@ async fn offline_cleanup_is_scoped_and_counts_each_file_once() -> anyhow::Result
                 .mount(&storage)
                 .await;
             sql(&f.state,"UPDATE slack_files SET updated_at=now()-interval '2 hours' WHERE team_id=$1 RETURNING '{}'::text",&[&f.team]).await?;
+            worker::cleanup(&wrong).await?;
+            assert!(wrong_store.received_requests().await.unwrap().is_empty());
+            assert_eq!(f.file("F1").await["status"], "skipped");
             worker::cleanup(&offline).await?;
             worker::cleanup(&offline).await?;
             assert!(!worker::orphan_files_once(&offline, &f.team).await?);
             sql(&f.state,"UPDATE slack_files SET updated_at=updated_at-interval '61 seconds' WHERE team_id=$1 RETURNING '{}'::text",&[&f.team]).await?;
             worker::cleanup(&offline).await?;
         }
+        assert!(!worker::orphan_files_once(&wrong, &f.team).await?);
+        assert!(wrong_store.received_requests().await.unwrap().is_empty());
         assert!(worker::orphan_files_once(&offline, &f.team).await?);
         assert!(!worker::orphan_files_once(&offline, &f.team).await?);
         let counts=sql(&f.state,"SELECT json_build_object('n',processed_files)::text FROM slack_import_jobs WHERE id=$1",&[&job]).await?;

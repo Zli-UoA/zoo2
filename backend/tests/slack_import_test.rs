@@ -646,6 +646,17 @@ async fn test_slack_export_import_flow() -> anyhow::Result<()> {
             .await?;
         tx.commit().await?;
     }
+    sql(&state,"UPDATE slack_files SET upload_scope='other' WHERE job_id=$1 AND status='failed' RETURNING '{}'::text",&[&run]).await?;
+    let (status, _) = request(
+        &app,
+        "POST",
+        &format!("/api/admin/slack-imports/{run}/fetch-files"),
+        &admin,
+        None,
+    )
+    .await?;
+    assert_eq!(status, StatusCode::CONFLICT);
+    sql(&state,"UPDATE slack_files SET upload_scope=$2 WHERE job_id=$1 AND status='failed' RETURNING '{}'::text",&[&run,&backend::slack::local::storage_scope(&state.config.s3)]).await?;
     let (status, _) = request(
         &app,
         "POST",
@@ -4509,6 +4520,21 @@ async fn test_slack_import_removes_zip_uploaded_after_cancel() -> anyhow::Result
         None,
     )
     .await?;
+    assert_eq!(status, StatusCode::CONFLICT, "{cancelled}");
+    sql(
+        &state,
+        "UPDATE slack_import_jobs SET storage_scope=$2 WHERE id=$1 RETURNING '{}'::text",
+        &[&id, &backend::slack::local::storage_scope(&state.config.s3)],
+    )
+    .await?;
+    let (status, cancelled) = request(
+        &app,
+        "DELETE",
+        &format!("/api/admin/slack-imports/{id}"),
+        &admin,
+        None,
+    )
+    .await?;
     assert_eq!(status, StatusCode::OK, "{cancelled}");
     assert_eq!(
         sql(
@@ -6946,7 +6972,7 @@ async fn cleanup_retries_only_the_exports_own_zip() -> anyhow::Result<()> {
         .mount(&storage)
         .await;
     // ソケット障害後はすぐに再試行する。初回の失敗は次回へ残し、成功後も遅着 PUT を回収する。
-    sql(&state,"UPDATE slack_import_jobs SET error='ZIP deletion pending',updated_at=now() WHERE id=$1 RETURNING '{}'::text",&[&export]).await?;
+    sql(&state,"UPDATE slack_import_jobs SET error='ZIP deletion pending',storage_scope=$2,updated_at=now() WHERE id=$1 RETURNING '{}'::text",&[&export,&backend::slack::local::storage_scope(&config.s3)]).await?;
     for pending in [true, false] {
         backend::slack::worker::cleanup(&worker).await?;
         let row=sql(&state,"UPDATE slack_import_jobs SET available_at=now() WHERE id=$1 RETURNING json_build_object('pending',error IS NOT NULL,'key',storage_key)::text",&[&export]).await?;

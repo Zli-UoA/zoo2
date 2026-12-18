@@ -21,10 +21,10 @@ INSERT INTO slack_channels(team_id,slack_channel_id,channel_id,creator_slack_use
 $command$;
 
 -- エクスポートの正規キーを消去するだけで、任意の保存先を指定できない。
-CREATE OR REPLACE FUNCTION slack_private.zip_removed(text) RETURNS void
+CREATE OR REPLACE FUNCTION slack_private.zip_removed(text,text) RETURNS void
 LANGUAGE sql SECURITY DEFINER SET search_path = pg_catalog, public, pg_temp AS $command$
 UPDATE slack_import_jobs SET storage_key='',error=NULLIF(error,'ZIP deletion pending'),updated_at=now()
-  WHERE id IN (SELECT jsonb_array_elements_text($1::jsonb))
+  WHERE storage_scope=$2 AND id IN (SELECT jsonb_array_elements_text($1::jsonb))
     AND id ~ '^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$'
     AND source_id IS NULL AND status IN ('cancelled','failed')
     AND storage_key='slack-imports/'||id||'/export.zip'
@@ -113,22 +113,23 @@ RETURNING '{}'::text
 $command$;
 
 -- 投稿の取り込み元と現在の対応を固定してから取得待ちに入れる。旧行の URL は引き継がない。
-CREATE OR REPLACE FUNCTION slack_private.enqueue_file(text,text,text,text,text,text,text,text,text,text,text,text,text) RETURNS void
+CREATE OR REPLACE FUNCTION slack_private.enqueue_file(text,text,text,text,text,text,text,text,text,text,text,text,text,text) RETURNS void
 LANGUAGE sql SECURITY DEFINER SET search_path = pg_catalog, public, pg_temp AS $command$
 INSERT INTO slack_files(team_id,slack_file_id,job_id,message_id,channel_id,uploader_id,
-  name,mimetype,size,url_private_download,in_content,slack_channel_id,status,error)
+  name,mimetype,size,url_private_download,in_content,slack_channel_id,status,error,upload_scope)
 SELECT $1,$2,NULLIF($3,''),$4,$5,m.user_id,$7,$8,$9::bigint,$10,$11::boolean,$12,
-  CASE WHEN $10='' AND $11::boolean THEN 'skipped' ELSE 'pending' END, CASE WHEN $10='' AND $11::boolean THEN 'Missing URL' END
+  CASE WHEN $10='' AND $11::boolean THEN 'skipped' ELSE 'pending' END, CASE WHEN $10='' AND $11::boolean THEN 'Missing URL' END,$14
 FROM messages m
 JOIN slack_channels sc ON sc.team_id=m.import_team_id AND sc.slack_channel_id=m.import_channel_id AND sc.channel_id=m.channel_id
 -- 旧呼び出しの投稿者引数は型だけ維持し、帰属は投稿のロック下で決定する。
-WHERE $6::text IS NOT NULL AND m.id=$4 AND m.channel_id=$5 AND m.import_version IS NOT NULL AND m.deleted_at IS NULL
+WHERE $14<>'' AND ($3='' OR EXISTS(SELECT FROM slack_import_jobs j WHERE j.id=$3 AND (j.storage_scope IS NULL OR j.storage_scope=$14)))
+  AND $6::text IS NOT NULL AND m.id=$4 AND m.channel_id=$5 AND m.import_version IS NOT NULL AND m.deleted_at IS NULL
   AND m.import_team_id=$1 AND m.import_channel_id=$12
   AND NOT EXISTS(SELECT FROM slack_message_map z WHERE z.message_id=m.id AND z.origin='zoo')
 FOR SHARE OF m,sc
 ON CONFLICT (team_id,slack_file_id,message_id) DO UPDATE
   -- 差分同期に切り替えるときは必ず同期の URL に置換する。ZIP の URL に利用者トークンを使わない。
-  SET uploader_id=EXCLUDED.uploader_id,job_id=EXCLUDED.job_id,slack_channel_id=EXCLUDED.slack_channel_id,
+  SET upload_scope=EXCLUDED.upload_scope,uploader_id=EXCLUDED.uploader_id,job_id=EXCLUDED.job_id,slack_channel_id=EXCLUDED.slack_channel_id,
     -- 本文の補完行は、取得後に同じ名前で取り除く。取得条件は一組で更新する。
     in_content=CASE WHEN slack_files.slack_channel_id IS NULL THEN EXCLUDED.in_content ELSE slack_files.in_content END,
     name=CASE WHEN slack_files.slack_channel_id IS NULL OR EXCLUDED.in_content OR ($13::boolean AND NOT slack_files.in_content AND EXCLUDED.name<>EXCLUDED.slack_file_id)
@@ -137,7 +138,10 @@ ON CONFLICT (team_id,slack_file_id,message_id) DO UPDATE
     size=CASE WHEN $13::boolean THEN EXCLUDED.size ELSE slack_files.size END,
     url_private_download=CASE WHEN $13::boolean THEN EXCLUDED.url_private_download ELSE slack_files.url_private_download END,
     status='pending',cleanup_counted=false,attempts=0,error=NULL,lease_until=NULL,lease_token=NULL,updated_at=now()
-  WHERE EXCLUDED.url_private_download<>'' AND NOT slack_files.cleanup_started AND slack_files.upload_key IS NULL
+  WHERE (slack_files.upload_scope IS NULL OR slack_files.upload_scope=EXCLUDED.upload_scope)
+    AND (slack_files.job_id IS NULL OR EXISTS(SELECT FROM slack_import_jobs old WHERE old.id=slack_files.job_id
+      AND (old.storage_scope IS NULL OR old.storage_scope=EXCLUDED.upload_scope)))
+    AND EXCLUDED.url_private_download<>'' AND NOT slack_files.cleanup_started AND slack_files.upload_key IS NULL
     AND slack_files.channel_id=EXCLUDED.channel_id AND (slack_files.lease_until IS NULL OR slack_files.lease_until<now())
     AND ((slack_files.slack_channel_id IS NULL AND $13::boolean
           AND slack_files.attachment_id IS NULL AND ($3<>'' OR slack_files.job_id IS NULL))
@@ -193,4 +197,20 @@ WHERE f.uploader_id BETWEEN $1 AND $1 AND f.team_id=(
     AND src.id=substr(encode(sha256(convert_to('slack-user:'||l.team_id||':'||l.slack_user_id,'UTF8')),'hex'),1,32)::uuid::text
   FOR SHARE OF l)
   AND EXISTS(SELECT FROM messages m WHERE m.id=f.message_id AND m.channel_id=f.channel_id AND m.user_id=$2 FOR UPDATE)
+$command$;
+
+-- 旧待機行も PUT の前に保存先を固定する。保存先不明の既存キーは引き継がない。
+CREATE OR REPLACE FUNCTION slack_private.reserve_upload(text,text,text,text,text,text) RETURNS SETOF text
+LANGUAGE sql SECURITY DEFINER SET search_path = pg_catalog, public, pg_temp AS $command$
+UPDATE slack_files f SET upload_key=$5,upload_scope=$6
+WHERE team_id=$1 AND slack_file_id=$2 AND message_id=$3 AND status='pending'
+  AND lease_token=$4 AND lease_until>clock_timestamp() AND NOT cleanup_started
+  AND $6<>'' AND starts_with($4,'file-v1:'||$6||':')
+  AND (upload_scope=$6 OR (upload_scope IS NULL AND upload_key IS NULL))
+  AND (upload_key IS NULL OR upload_key=$5)
+  AND $5='attachments/'||channel_id||'/'||substr(encode(sha256(convert_to(
+    'slack-file:'||$1||':'||$2||':'||$3,'UTF8')),'hex'),1,32)::uuid::text
+  AND (job_id IS NULL OR EXISTS(SELECT FROM slack_import_jobs j WHERE j.id=f.job_id
+    AND (j.storage_scope IS NULL OR j.storage_scope=$6)))
+RETURNING '{}'::text
 $command$;

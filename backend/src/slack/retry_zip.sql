@@ -1,7 +1,7 @@
 -- 候補を絞ってから同じ文内の行版だけをロックする。競合した行は次回に回す。
 WITH due AS MATERIALIZED (
   SELECT ctid FROM slack_import_jobs
-  WHERE source_id IS NULL AND status='cancelled' AND error='ZIP deletion pending'
+  WHERE storage_scope=$1 AND source_id IS NULL AND status='cancelled' AND error='ZIP deletion pending'
     AND storage_key='slack-imports/'||id||'/export.zip' AND available_at<=now()
   ORDER BY available_at,id LIMIT 16
 ), pinned AS (

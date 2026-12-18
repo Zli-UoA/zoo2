@@ -57,7 +57,7 @@ pub fn register_zip(restricted: bool) -> &'static str {
 
 pub fn zip_removed(restricted: bool) -> &'static str {
     if restricted {
-        return "SELECT slack_private.zip_removed($1)";
+        return "SELECT slack_private.zip_removed($1,$2)";
     }
     include_str!("import.sql")
         .split_once("FUNCTION slack_private.zip_removed(")
@@ -98,7 +98,8 @@ macro_rules! job_commands {
 job_commands! {
     refresh_names("$1,$2,$3"),
     move_queued_files("$1,$2"),
-    enqueue_file("$1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13"),
+    reserve_upload("$1,$2,$3,$4,$5,$6"),
+    enqueue_file("$1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14"),
     exhaust_jobs("$1"),
     fail_job("$1,$2,$3,$4,$5"),
     retire_export("$1"),

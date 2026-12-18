@@ -1053,6 +1053,7 @@ mod tests {
             fallback_names: HashMap::new(),
             channel_names: HashMap::new(),
             files: super::super::worker::FilePolicy {
+                scope: "test".into(),
                 token: false,
                 max_size: 0,
                 base_url: String::new(),
@@ -1148,6 +1149,7 @@ mod tests {
             fallback_names: HashMap::new(),
             channel_names: HashMap::new(),
             files: super::super::worker::FilePolicy {
+                scope: "test".into(),
                 token: false,
                 max_size: 0,
                 base_url: String::new(),

@@ -585,7 +585,7 @@ pub(super) async fn encryption_after_upload_retries_only_unreferenced_objects(
             worker.db = db.clone();
         }
         if uploaded {
-            sql(&f.state,"UPDATE slack_files SET upload_key=$2,status='skipped',attempts=99 WHERE message_id=$1 RETURNING '{}'::text",&[&message,&key]).await?;
+            sql(&f.state,"UPDATE slack_files SET upload_key=$2,upload_scope=$3,status='skipped',attempts=99 WHERE message_id=$1 RETURNING '{}'::text",&[&message,&key,&backend::slack::local::storage_scope(&worker.config.s3)]).await?;
         }
         if shared {
             sql(&f.state,"INSERT INTO attachments(id,message_id,uploader_id,channel_id,file_name,file_size,content_type,storage_key)
@@ -860,6 +860,10 @@ async fn lost_put_response(
     }
     let mut task = run();
     assert_eq!(events.recv().await, Some(("put", path.clone())));
+    let scope = backend::slack::local::storage_scope(&worker.config.s3);
+    assert_eq!(sql(&f.state,"SELECT '{}'::text FROM slack_files WHERE message_id=$1 AND upload_key=$2 AND upload_scope=$3",&[&message,&key,&scope]).await?.len(),1);
+    let mut elsewhere = offline.clone();
+    elsewhere.config.s3.bucket.push_str("-other");
     if change == UploadChange::Delete {
         sql(
             &f.state,
@@ -965,6 +969,7 @@ async fn lost_put_response(
             assert_eq!(pending["waiting"], true);
             assert!(!worker::orphan_files_once(&offline, &f.team).await?);
             f.expire_wait().await;
+            assert!(!worker::orphan_files_once(&elsewhere, &f.team).await?);
             let result = worker::orphan_files_once(&offline, &f.team).await;
             if retry == 1 {
                 assert!(result.is_err());
