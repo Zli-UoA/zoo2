@@ -132,6 +132,8 @@ async fn component_queries_have_bounded_work() -> anyhow::Result<()> {
     db.batch_execute(&format!(r#"
 SET session_replication_role = replica;
 INSERT INTO users(id,user_name,display_name) VALUES('550e8400-e29b-41d4-a716-4466554400a1','550e8400-e29b-41d4-a716-4466554400a1','A'),('cb-noise','cb-noise','N'),('cb-bot','cb-bot','B'),('cb-bot-2','cb-bot-2','B');
+-- 初期 Bot と Slack の停止ユーザーを含む小表で全件走査が選ばれないよう、無関係な利用者も用意する。
+INSERT INTO users(id,user_name,display_name) SELECT 'cb-user-'||i,'cb-user-'||i,'N' FROM generate_series(1,1024) i;
 INSERT INTO channels(id,channel_name,created_user_id,is_private) VALUES('cb-ch','target','550e8400-e29b-41d4-a716-4466554400a1',false),('cb-noise-ch','noise','cb-noise',false);
 INSERT INTO channel_user(user_id,channel_id,joined_at) VALUES('550e8400-e29b-41d4-a716-4466554400a1','cb-ch',now()),('cb-bot','cb-ch',now());
 INSERT INTO apps(id,owner_id,bot_user_id,name,status) VALUES('cb-app','550e8400-e29b-41d4-a716-4466554400a1','cb-bot','App','installed'),('cb-app-2','cb-noise','cb-bot-2','Noise','installed');

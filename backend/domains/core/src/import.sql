@@ -574,20 +574,14 @@ LANGUAGE sql SECURITY DEFINER SET search_path = pg_catalog, public, pg_temp AS $
 WITH linked AS MATERIALIZED (
   SELECT p.user_name FROM jsonb_to_recordset($3::jsonb) x(f text,t text)
   JOIN LATERAL (SELECT team_id,slack_user_id FROM slack_user_links WHERE user_id=x.t AND team_id=$1 OFFSET 0) l ON true
-  JOIN users p ON p.id=x.f AND p.guest_kind='deactivated'
+  JOIN LATERAL (SELECT id,user_name FROM users WHERE id=x.f AND guest_kind='deactivated' OFFSET 0) p ON true
   WHERE p.id=substr(encode(sha256(convert_to('slack-user:'||l.team_id||':'||l.slack_user_id,'UTF8')),'hex'),1,32)::uuid::text
 )
 SELECT json_build_object('id',m.id,'source',m.import_channel_id,'content',m.content,'card',m.card,'components',m.components)::text
   FROM messages m
-  WHERE m.id IN (
-    SELECT hit.id FROM linked n
-    CROSS JOIN LATERAL (
-      SELECT candidate.id FROM messages candidate
-      WHERE candidate.import_version IS NOT NULL AND candidate.import_team_id=$1
-        AND (candidate.content || E'\n' || COALESCE(candidate.components,'')) LIKE public.likequery('@'||n.user_name)
-      OFFSET 0
-    ) hit
-  ) AND m.import_version IS NOT NULL AND m.import_team_id=$1
+  WHERE public.slack_mention_keys(m.import_team_id,m.content || E'\n' || COALESCE(m.components,''))
+        && ARRAY(SELECT md5($1)||':'||rtrim(user_name,'.') FROM linked)
+  AND m.import_version IS NOT NULL AND m.import_team_id=$1
   AND NOT EXISTS(SELECT 1 FROM slack_message_map z WHERE z.message_id=m.id AND z.origin='zoo')
   AND EXISTS(SELECT FROM slack_channels sc WHERE sc.team_id=$1 AND sc.slack_channel_id=m.import_channel_id
     AND sc.channel_id=m.channel_id FOR SHARE)
