@@ -10,9 +10,13 @@ on:
     branches: [main]
     paths:
       - "backend/**"
+      - "client-types/src/**"
+      - "client-types/Cargo.toml"
+      - "client-types/build.rs"
       - "crates/zoo-crypto/**"
       - "crates/zoo-components/**"
       - "docs/slack-event-coverage.json"
+      - "docs/app-events.schema.json"
       - "frontend/src/lib/emoji/emoji-kitchen.json"
       - "infra/db/**"
       - "!infra/db/erd.sh"

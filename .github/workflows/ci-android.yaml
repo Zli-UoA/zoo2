@@ -25,6 +25,23 @@ on:
       - "!frontend/src/lib/**/*.test.tsx"
       - "!frontend/src/lib/**/*.stories.tsx"
       - "frontend/src/lib/attachments.ts"
+      - "frontend/src/components/desktop/DownloadProgressButton.tsx"
+      - "frontend/src/components/desktop/PreviewDownloadButton.tsx"
+      - "frontend/src/hooks/useDesktopSave.ts"
+      - "frontend/src/lib/abortable.ts"
+      - "frontend/src/lib/api/attachments.ts"
+      - "frontend/src/lib/config.ts"
+      - "frontend/src/lib/desktop.ts"
+      - "frontend/src/lib/desktopDownloads.ts"
+      - "frontend/src/lib/electric/rowTypes.ts"
+      - "frontend/src/lib/electric/schema.ts"
+      - "frontend/src/lib/emoji/catalogStore.ts"
+      - "frontend/src/lib/offline/identity.ts"
+      - "frontend/src/lib/offline/readPositions.ts"
+      - "frontend/src/lib/offline/readStatesCache.ts"
+      - "frontend/src/lib/preview.ts"
+      - "frontend/src/lib/storage.ts"
+      - "frontend/src/lib/call/sfu/sfu.test.ts"
       - "frontend/src/lib/imageMetadata.ts"
       - "frontend/src/styles.css"
       - "frontend/src/media-preview-entry.tsx"
@@ -47,7 +64,11 @@ on:
       - "crates/zoo-crypto/**"
       - "crates/zoo-crypto-ffi/**"
       - "rust-toolchain.toml"
+      - ".cargo/**"
       - ".github/workflows/ci-android.yaml"
+      - ".github/scripts/android-release-paths.mjs"
+      - ".github/workflows/select-tests.yaml"
+      - ".github/scripts/test-selection.mjs"
       - ".github/scripts/android-update-manifest*.py"
       - ".github/scripts/android-release-eligible.sh"
   push:
@@ -76,6 +97,23 @@ on:
       - "!frontend/src/lib/**/*.test.tsx"
       - "!frontend/src/lib/**/*.stories.tsx"
       - "frontend/src/lib/attachments.ts"
+      - "frontend/src/components/desktop/DownloadProgressButton.tsx"
+      - "frontend/src/components/desktop/PreviewDownloadButton.tsx"
+      - "frontend/src/hooks/useDesktopSave.ts"
+      - "frontend/src/lib/abortable.ts"
+      - "frontend/src/lib/api/attachments.ts"
+      - "frontend/src/lib/config.ts"
+      - "frontend/src/lib/desktop.ts"
+      - "frontend/src/lib/desktopDownloads.ts"
+      - "frontend/src/lib/electric/rowTypes.ts"
+      - "frontend/src/lib/electric/schema.ts"
+      - "frontend/src/lib/emoji/catalogStore.ts"
+      - "frontend/src/lib/offline/identity.ts"
+      - "frontend/src/lib/offline/readPositions.ts"
+      - "frontend/src/lib/offline/readStatesCache.ts"
+      - "frontend/src/lib/preview.ts"
+      - "frontend/src/lib/storage.ts"
+      - "frontend/src/lib/call/sfu/sfu.test.ts"
       - "frontend/src/lib/imageMetadata.ts"
       - "frontend/src/styles.css"
       - "frontend/src/media-preview-entry.tsx"
@@ -98,7 +136,11 @@ on:
       - "crates/zoo-crypto/**"
       - "crates/zoo-crypto-ffi/**"
       - "rust-toolchain.toml"
+      - ".cargo/**"
       - ".github/workflows/ci-android.yaml"
+      - ".github/scripts/android-release-paths.mjs"
+      - ".github/workflows/select-tests.yaml"
+      - ".github/scripts/test-selection.mjs"
       - ".github/scripts/android-update-manifest*.py"
       - ".github/scripts/android-release-eligible.sh"
   workflow_dispatch:
@@ -189,9 +231,11 @@ jobs:
       - name: Test update manifest generation
         run: python3 .github/scripts/android-update-manifest.test.py
       - name: Check zoo-crypto-ffi (fmt, clippy, test)
+        if: fromJSON(needs.test-selection.outputs.plan).androidFfi
         working-directory: crates/zoo-crypto-ffi
         run: cargo fmt --check && cargo clippy --all-targets --locked -- -D warnings && cargo test --locked
       - name: Type-check and lint the Android WebView phone engine
+        if: fromJSON(needs.test-selection.outputs.plan).androidPhone
         run: pnpm --dir frontend exec vp check vite.android-phone.test.config.ts src/android-phone
       - name: Build, test and lint Android
         working-directory: frontend-compose
@@ -208,6 +252,7 @@ jobs:
       - name: Install Chromium for WebView and media tests
         run: pnpm --dir frontend exec playwright install --with-deps chromium
       - name: Test WebView phone transport
+        if: fromJSON(needs.test-selection.outputs.plan).androidPhone
         run: |
           pnpm --dir frontend test --run src/lib/call/sfu/sfu.test.ts
           pnpm --dir frontend exec vp test --config vite.android-phone.test.config.ts --run

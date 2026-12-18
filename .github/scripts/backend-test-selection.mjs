@@ -16,6 +16,50 @@ const budgets = {
   'citadel-core': null,
 };
 
+// Rust modules belong to their crate even when their HTTP/SQL consumers
+// are unknown. Only audited inputs may reduce the integration/budget suites.
+const calls = ['calls_test', 'call_turn_test', 'call_sfu_test', 'sip_test', 'phone_query_budget_test'];
+const apns = ['apns_test', 'apns_kind_test', 'push_test', 'calls_test'];
+const queue = ['integrations_status_test', 'integrations_worker_modes_test', 'worker_claim_test'];
+const integrations = new Map([
+  ['calls/src/lib.rs', calls],
+  ['calls/tests/fixtures/apns.rs', apns],
+  ['calls/tests/fixtures/apns_call_budget.rs', apns],
+  ['notify/tests/fixtures/apns_call_budget.rs', apns],
+  ['notify/src/apns_registration.rs', apns],
+  ['notify/src/missed_calls.rs', [...apns, 'notifications_test', 'notification_visibility_test',
+    'notification_context_test', 'notification_storage_test', 'notification_settings_test']],
+  ['apps/src/component_backfill.rs', ['components_query_budget_test', 'message_components_test',
+    'apps_test', 'app_event_sources_test', 'slack_link_test']],
+  ['apps/src/notification_webhooks.rs', ['channel_webhooks_test', 'apps_migration_test',
+    'e2ee_convert_test', 'e2ee_plaintext_features_test', 'app_console_test', 'apps_test', 'app_event_sources_test', 'notification_settings_test']],
+  ['federation/src/queue_due.sql', queue],
+  ['slack/src/queue_due.sql', queue],
+  ['zap/src/lib.rs', ['apps_test', 'app_console_test', 'standard_apps_test', 'message_components_test']],
+]);
+const domainPrefix = 'backend/domains/';
+const knownSql = new Set([
+  'media/src/import.sql', 'slack/src/import.sql',
+  'media/src/delete_unattached_channel_uploads.sql', 'media/src/mark_channel_attachments_sensitive.sql',
+]);
+
+export function domainTargets(changes, packages) {
+  // A further reverse dependency can expose additional routes through backend.
+  const owners = new Set(['backend']);
+  // Preserve both disposable DBs, including the queue, grants and ignored
+  // library tests. ActivityPub and integration status run on different legs.
+  const targets = new Set(['activitypub_test', 'integrations_status_test']);
+  for (const { path } of changes) {
+    if (!path.startsWith(domainPrefix)) return;
+    const file = path.slice(domainPrefix.length);
+    if (!integrations.has(file)) return;
+    owners.add('citadel-' + file.split('/')[0]);
+    for (const name of integrations.get(file)) targets.add(name);
+  }
+  if (packages.some(name => !owners.has(name))) return;
+  return [...targets].sort();
+}
+
 export function workspaceGraph() {
   const script = fileURLToPath(new URL('./backend-test-selection.py', import.meta.url));
   try {
@@ -30,13 +74,15 @@ export function backendPackages(changes, graph) {
   if (!changes?.length) return;
   const affected = new Set();
   for (const { status, path } of changes) {
-    if (status !== 'M') return;
-    const domain = /^backend\/domains\/([a-z]+)\/src\/lib\.rs$/.exec(path);
+    if (!['A', 'M'].includes(status)) return;
+    const domain = /^backend\/domains\/([a-z]+)\/(src|tests)\/(?:[\w-]+\/)*[\w-]+\.(rs|sql)$/.exec(path);
     if (domain) {
       const name = 'citadel-' + domain[1];
       if (!Object.hasOwn(budgets, name) || name === 'citadel-core') return;
+      const file = path.slice(domainPrefix.length);
+      if (domain[3] === 'sql' && !knownSql.has(file) && !integrations.has(file)) return;
       affected.add(name);
-    } else if (/^backend\/src\/(?:apps\/circuit|slack\/mod|activitypub\/transport|storage\/format|call_turn|apns|routes\/(?:calls|push|apns|sip|phone_sessions))\.rs$/.test(path)) {
+    } else if (status === 'M' && /^backend\/src\/(?:apps\/circuit|slack\/mod|activitypub\/transport|storage\/format|call_turn|apns|routes\/(?:calls|push|apns|sip|phone_sessions))\.rs$/.test(path)) {
       // No sub-crate inference: lint and test the entire binary-owning package.
       affected.add('backend');
     } else return;
@@ -65,12 +111,20 @@ export function backendPackages(changes, graph) {
 // Mixed diffs keep the original path rules, including any shared inputs.
 export function domainBudgets(changes, packages) {
   if (!packages || changes.some(c => !c.path.startsWith('backend/domains/'))) return;
+  // Newly split modules may implement shared queries. The package name
+  // alone is insufficient evidence to drop a budget for an unknown path.
+  for (const { path } of changes) {
+    const file = path.slice(domainPrefix.length);
+    if (!integrations.has(file) && !/^[a-z]+\/src\/lib\.rs$/.test(file) &&
+        !['federation/src/repository.rs', 'federation/src/post_delivery.rs'].includes(file)) return;
+  }
   const selected = new Set();
   for (const name of packages) {
     if (name === 'backend') continue;
     if (!budgets[name]) return;
     for (const workflow of budgets[name]) selected.add(workflow);
   }
+  if (changes.some(c => c.path.endsWith('/notify/src/missed_calls.rs'))) selected.add('ci-phone-query-budget');
   return selected.size ? selected : undefined;
 }
 
