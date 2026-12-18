@@ -7,3 +7,6 @@ pub fn account_shortcode_username(input: &str) -> Option<&str> {
     .then_some(name)
 }
 pub mod import;
+
+mod message_maintenance;
+pub use message_maintenance::MessageMaintenance;
