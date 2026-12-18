@@ -278,7 +278,10 @@ function finishPrecache(cache, manifest) {
   if (precacheFinishPromise) return precacheFinishPromise;
   const run = (async () => {
     try {
-      const resolved = manifest ?? (await fetchBuildManifest(await cache.match("/index.html")));
+      const existing = await cache.match("/index.html");
+      // 完了済みのシェルではマニフェストの再取得や全アセットの照合をしない。
+      if (existing?.headers.get(COMPLETE_BUILD_HEADER) === "1") return true;
+      const resolved = manifest ?? (await fetchBuildManifest(existing));
       if (!resolved || !(await precacheAssets(cache, resolved.assets))) return false;
       const index = await cache.match("/index.html");
       if (!index) return false;
@@ -302,6 +305,9 @@ async function findCompleteShellIndex() {
   let latest = null;
   for (const name of await caches.keys()) {
     if (!name.startsWith(CACHE_PREFIX)) continue;
+    // 現行ポリシーの Worker を提供できない旧シェルは返さない
+    // （CSP が変わると、旧 HTML が要求する Worker を取れず起動しない）。
+    if (!hasCurrentPolicy(name)) continue;
     const cache = await caches.open(name);
     const index = (await cache.match("/index.html")) || (await cache.match("/"));
     if (!index || index.headers.get(COMPLETE_BUILD_HEADER) !== "1") continue;
