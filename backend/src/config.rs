@@ -483,10 +483,14 @@ pub(crate) fn parse_reauth_audiences(value: Option<&str>) -> Vec<String> {
         .collect()
 }
 
-/// `DATABASE_URL`、なければ `POSTGRES_*` から接続 URL を組み立てる（dispatcher と共有）。
-pub fn database_url_from_env() -> String {
+pub(crate) fn load_dotenv() {
     dotenvy::dotenv().ok();
     dotenvy::from_filename("../.env").ok();
+}
+
+/// `DATABASE_URL`、なければ `POSTGRES_*` から接続 URL を組み立てる（dispatcher と共有）。
+pub fn database_url_from_env() -> String {
+    load_dotenv();
     env::var("DATABASE_URL").unwrap_or_else(|_| {
         let user = env::var("POSTGRES_USER").unwrap_or_else(|_| "root".to_string());
         let password = env::var("POSTGRES_PASSWORD").unwrap_or_else(|_| "password".to_string());
@@ -679,10 +683,6 @@ impl SlackWorkerConfig {
 
 impl Config {
     pub fn from_env() -> Self {
-        // .env または親ディレクトリの .env を読み込む
-        dotenvy::dotenv().ok();
-        dotenvy::from_filename("../.env").ok();
-
         let database_url = database_url_from_env();
 
         let host = env::var("HOST").unwrap_or_else(|_| "0.0.0.0".to_string());

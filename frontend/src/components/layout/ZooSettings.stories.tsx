@@ -264,6 +264,56 @@ export const SlackImport: Story = {
   }),
 };
 
+const integrationAdmin = http.get("*/api/users/me", () =>
+  HttpResponse.json({
+    id: "user-alice",
+    user_name: "alice",
+    display_name: "Alice",
+    is_admin: true,
+  }),
+);
+const integrationStatus = [
+  { id: "activitypub", name: "ActivityPub", enabled: false, configured: false, worker_mode: "off" },
+  { id: "slack", name: "Slack", enabled: true, configured: true, worker_mode: "dedicated" },
+];
+
+export const Integrations: Story = {
+  tags: ["capture"],
+  parameters: {
+    router: { initialEntries: ["/settings?tab=integrations"] },
+    msw: {
+      handlers: [
+        integrationAdmin,
+        http.get("*/api/integrations/status", () => HttpResponse.json(integrationStatus)),
+        ...appHandlers,
+      ],
+    },
+  },
+  play: playForImplementation(async () => {
+    const tabs = await screen.findByRole("tablist", { name: "統合の状態" });
+    const panel = screen.getByRole("tabpanel", { name: "ActivityPub" });
+    await expect(within(panel).getByText("無効", { exact: true })).toBeVisible();
+    await userEvent.click(within(tabs).getByRole("tab", { name: "Slack" }));
+    await expect(await screen.findByText("専用プロセス")).toBeVisible();
+  }),
+};
+
+export const IntegrationsError: Story = {
+  parameters: {
+    ...Integrations.parameters,
+    msw: {
+      handlers: [
+        integrationAdmin,
+        http.get("*/api/integrations/status", () => new HttpResponse(null, { status: 503 })),
+        ...appHandlers,
+      ],
+    },
+  },
+  play: playForImplementation(async () => {
+    await expect(await screen.findByText("統合の状態を取得できませんでした。")).toBeVisible();
+  }),
+};
+
 export const CustomEmojis: Story = {
   beforeEach: () => {
     savedEmoji = { ...customEmojiFixture };

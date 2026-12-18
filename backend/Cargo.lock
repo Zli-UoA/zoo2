@@ -1071,6 +1071,9 @@ dependencies = [
 [[package]]
 name = "citadel-core"
 version = "0.1.0"
+dependencies = [
+ "toasty",
+]
 
 [[package]]
 name = "citadel-federation"
@@ -1078,6 +1081,8 @@ version = "0.1.0"
 dependencies = [
  "base64 0.22.1",
  "openssl",
+ "serde_json",
+ "toasty",
 ]
 
 [[package]]

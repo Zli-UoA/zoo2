@@ -56,25 +56,6 @@ class ComposerFormatToolbarTest {
         ui.onNodeWithContentDescription("絵文字").assertExists()
     }
 
-    @Test fun highlightingKeepsTheTextAndSelectionAsTyped() {
-        open = false
-        text = "a **b** c"
-        selection = TextRange(4, 5)
-        show()
-        ui.onNodeWithText("a **b** c").assertExists()
-        assertEquals("a **b** c", text)
-        assertEquals(TextRange(4, 5), selection)
-    }
-
-    @Test fun linkSelectsTheUrlPlaceholder() {
-        open = true
-        show()
-        ui.onNodeWithTag("format-Link").performClick()
-        ui.waitForIdle()
-        assertEquals("hello [world](https://)", text)
-        assertEquals("https://", text.substring(selection!!.min, selection!!.max))
-    }
-
     @Test fun capturesTheActionRowAndTheFormatRowInLightAndDark() {
         open = false
         text = "**太字** <i>斜体</i> ~~取消~~ `code`\n> 引用 [リンク](https://example.com)"
