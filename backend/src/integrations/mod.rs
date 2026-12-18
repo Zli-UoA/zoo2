@@ -188,6 +188,22 @@ mod tests {
 
     #[test]
     fn api_workers_follow_the_launch_role() {
+        // The default roles assume no worker sockets. Other tests may use them concurrently.
+        const CHILD: &str = "ZOO_TEST_API_ROLES_CHILD";
+        if std::env::var_os(CHILD).is_none() {
+            let status = std::process::Command::new(std::env::current_exe().unwrap())
+                .args([
+                    "--exact",
+                    "integrations::tests::api_workers_follow_the_launch_role",
+                ])
+                .env_clear()
+                .env(CHILD, "1")
+                .status()
+                .unwrap();
+            assert!(status.success());
+            return;
+        }
+
         let modes = |environment, args: &[String]| {
             Modes::for_api(ApiRole::resolve(environment, args).unwrap())
                 .entries()
