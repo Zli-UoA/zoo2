@@ -3090,10 +3090,16 @@ async fn custom_emoji_storage_metadata_aliases_and_permissions() -> anyhow::Resu
     assert_eq!(stored.content_type(), Some("image/png"));
     let bytes = stored.body.collect().await?.into_bytes();
     assert_eq!(&bytes[16..24], &[0, 0, 0, 3, 0, 0, 0, 1]); // 3:1 is preserved.
+    // A valid non-hyphenated UUID still reads the canonical storage key.
+    let simple = Uuid::parse_str(id)?.simple();
     let image = f
         .app
         .clone()
-        .oneshot(Request::builder().uri(url).body(Body::empty())?)
+        .oneshot(
+            Request::builder()
+                .uri(format!("/api/emoji-images/{simple}"))
+                .body(Body::empty())?,
+        )
         .await?;
     assert_eq!(image.status(), StatusCode::OK);
     assert_eq!(image.headers()["content-type"], "image/png");

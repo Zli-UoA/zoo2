@@ -626,15 +626,7 @@ async fn emoji_service(_user: crate::auth::AuthUser) -> Result<Json<Value>, AppE
 async fn emoji_catalog(s: &AppState) -> Result<(String, String), AppError> {
     let mut db = s.db.clone();
     let mut tx = db.transaction().await?;
-    let body = json!(
-        query(
-            &mut tx,
-            "SELECT row_to_json(e)::text FROM display_workspace_emojis e ORDER BY name",
-            &[]
-        )
-        .await?
-    )
-    .to_string();
+    let body = json!(citadel_media::workspace_emoji::list_displayed(&mut tx).await?).to_string();
     let etag = format!(
         "\"{}\"",
         openssl::sha::sha256(body.as_bytes())
@@ -738,7 +730,7 @@ async fn put_emoji(
     {
         return Err(AppError::BadRequest("Invalid emoji name".into()));
     }
-    if !managed_emoji_url(&b.url) {
+    if citadel_media::workspace_emoji::images::managed_id(&b.url).is_none() {
         return Err(AppError::BadRequest(
             "Upload the emoji image to object storage first".into(),
         ));
@@ -1874,11 +1866,6 @@ async fn public_download(
     ))
 }
 
-// The registry keeps stable public URLs; image bytes use the same private bucket as attachments.
-fn managed_emoji_url(url: &str) -> bool {
-    url.strip_prefix("/api/emoji-images/")
-        .is_some_and(|id| uuid::Uuid::parse_str(id).is_ok())
-}
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 struct EmojiUpload {
@@ -1973,22 +1960,16 @@ async fn upload_emoji(
     {
         return Err(AppError::BadRequest("Emoji name already exists".into()));
     }
-    let dimensions = crate::storage::image_dimensions::dimensions(&bytes);
-    let id = uuid::Uuid::new_v4();
-    let key = format!("custom-emojis/{id}");
-    s.s3_client
-        .put_object()
-        .bucket(&s.config.s3.bucket)
-        .key(&key)
-        .content_type(&b.content_type)
-        .body(bytes.into())
-        .send()
-        .await
-        .map_err(|e| {
-            tracing::warn!(error=?e,"Emoji upload failed");
-            AppError::Internal(anyhow::anyhow!("Emoji upload failed"))
-        })?;
-    let url = format!("/api/emoji-images/{id}");
+    use citadel_media::workspace_emoji::images;
+    let origin = crate::activitypub::base_url().ok();
+    let image = images::upload(
+        &s.s3_client,
+        &s.config.s3.bucket,
+        &b.content_type,
+        bytes,
+        origin.as_deref(),
+    )
+    .await?;
     let result = async {
         // Recheck the
         // mutable ownership/name conditions after the S3 upload and row lock.
@@ -2022,23 +2003,13 @@ async fn upload_emoji(
         if previous != b.name {
             citadel_media::workspace_emoji::rename(&mut tx, previous, &b.name).await?;
         }
-        let width = dimensions
-            .map(|(width, _)| width.to_string())
-            .unwrap_or_default();
-        let height = dimensions
-            .map(|(_, height)| height.to_string())
-            .unwrap_or_default();
-        let image_id = crate::storage::image_dimensions::emoji_image_id(&url).unwrap_or_default();
         let value = citadel_media::workspace_emoji::save_uploaded_image(
             &mut tx,
             &b.name,
-            &url,
+            &image,
             &a.user.id,
             &b.category,
             &json!(b.aliases).to_string(),
-            &width,
-            &height,
-            &image_id,
         )
         .await?
         .ok_or_else(super::resource_not_found)?;
@@ -2047,13 +2018,7 @@ async fn upload_emoji(
     }
     .await;
     if result.is_err() {
-        let _ = s
-            .s3_client
-            .delete_object()
-            .bucket(&s.config.s3.bucket)
-            .key(&key)
-            .send()
-            .await;
+        images::discard_upload(&s.s3_client, &s.config.s3.bucket, image).await;
     }
     result.map(Json)
 }
@@ -2063,16 +2028,14 @@ async fn emoji_image(
     request: axum::extract::Request,
 ) -> Result<axum::response::Response, AppError> {
     use crate::activitypub::{client_ip, emoji_cache};
+    use citadel_media::workspace_emoji::images;
     if let Some(origin) = crate::emoji_service::service_url()?
         && crate::emoji_service::uses_shared_catalog(&s, &origin).await?
     {
         let id = uuid::Uuid::parse_str(&id)
             .map_err(|_| AppError::NotFound("Emoji image not found".into()))?;
         return Ok(axum::response::Redirect::temporary(
-            origin
-                .join(&format!("/api/emoji-images/{id}"))
-                .unwrap()
-                .as_str(),
+            origin.join(&images::image_path(id)).unwrap().as_str(),
         )
         .into_response());
     }
@@ -2092,28 +2055,10 @@ async fn emoji_image(
         ),
     )?;
     let image = emoji_cache::get(&format!("local:{id}"), peer, || async {
-        let image = s
-            .s3_client
-            .get_object()
-            .bucket(&s.config.s3.bucket)
-            .key(format!("custom-emojis/{id}"))
-            .send()
-            .await
-            .map_err(|_| AppError::NotFound("Emoji image not found".into()))?;
-        let mime = image
-            .content_type()
-            .unwrap_or("application/octet-stream")
-            .to_owned();
-        let bytes = image
-            .body
-            .collect()
-            .await
-            .map_err(|_| AppError::Internal(anyhow::anyhow!("Emoji image read failed")))?
-            .into_bytes()
-            .to_vec();
+        let image = images::download(&s.s3_client, &s.config.s3.bucket, id).await?;
         Ok(emoji_cache::Image {
-            mime,
-            bytes,
+            mime: image.mime,
+            bytes: image.bytes,
             blurhash: None,
         })
     })
@@ -2133,7 +2078,7 @@ pub(crate) async fn resolve_workspace_emoji(
     tx: &mut toasty::Transaction<'_>,
     name: &str,
 ) -> Result<Option<Value>, AppError> {
-    Ok(query(tx, "SELECT row_to_json(e)::text FROM display_workspace_emojis e WHERE name=$1 OR aliases ? $1 ORDER BY (name=$1) DESC,name LIMIT 1", &[name]).await?.into_iter().next())
+    Ok(citadel_media::workspace_emoji::resolve_displayed(tx, name).await?)
 }
 async fn validate_emoji_metadata(
     tx: &mut toasty::Transaction<'_>,

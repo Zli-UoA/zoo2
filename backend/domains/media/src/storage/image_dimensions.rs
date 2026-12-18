@@ -1,6 +1,6 @@
 //! Read image headers without decoding full images. Dimensions travel with the
 //! display read model so animated and wide emojis reserve the correct space.
-use crate::{Error, resource_rows::query};
+use crate::{Error, resource_rows::query, workspace_emoji::images};
 
 pub fn emoji_image_id(url: &str, origin: Option<&str>) -> Option<String> {
     let base = origin?;
@@ -88,20 +88,12 @@ async fn read_one(
     let url = emoji["url"]
         .as_str()
         .ok_or_else(|| anyhow::anyhow!("Missing emoji URL"))?;
-    let id = url
-        .strip_prefix("/api/emoji-images/")
-        .ok_or_else(|| anyhow::anyhow!("Not a managed emoji"))?;
-    uuid::Uuid::parse_str(id)?;
+    let id = images::managed_id(url).ok_or_else(|| anyhow::anyhow!("Not a managed emoji"))?;
     let existing = emoji["width"].as_i64().zip(emoji["height"].as_i64());
     let (width, height) = if let Some((width, height)) = existing {
         (i32::try_from(width)?, i32::try_from(height)?)
     } else {
-        let object = client
-            .get_object()
-            .bucket(bucket)
-            .key(format!("custom-emojis/{id}"))
-            .send()
-            .await?;
+        let object = images::read_object(client, bucket, id).await?;
         if object
             .content_length()
             .is_none_or(|size| !(1..=2 * 1024 * 1024).contains(&size))

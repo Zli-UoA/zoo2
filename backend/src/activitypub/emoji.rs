@@ -730,12 +730,7 @@ pub(super) async fn workspace_name_emojis(
 pub(crate) async fn workspace_options(
     tx: &mut toasty::Transaction<'_>,
 ) -> Result<Vec<Value>, AppError> {
-    let rows = query(
-        tx,
-        "SELECT row_to_json(e)::text FROM display_workspace_emojis e ORDER BY name",
-        &[],
-    )
-    .await?;
+    let rows = citadel_media::workspace_emoji::list_displayed(tx).await?;
 
     rows.iter().map(workspace_descriptor).collect()
 }

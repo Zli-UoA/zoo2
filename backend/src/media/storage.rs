@@ -18,13 +18,6 @@ pub fn create_s3_client(config: &S3Config) -> aws_sdk_s3::Client {
 pub mod image_dimensions {
     use crate::{error::AppError, state::AppState};
 
-    pub use citadel_media::storage::image_dimensions::dimensions;
-
-    pub fn emoji_image_id(url: &str) -> Option<String> {
-        let origin = crate::activitypub::base_url().ok();
-        citadel_media::storage::image_dimensions::emoji_image_id(url, origin.as_deref())
-    }
-
     pub async fn backfill_emojis(state: &AppState) -> Result<(), AppError> {
         let origin = crate::activitypub::base_url().ok();
         Ok(citadel_media::storage::image_dimensions::backfill_emojis(

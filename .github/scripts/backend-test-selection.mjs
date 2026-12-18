@@ -43,7 +43,7 @@ const mediaRust = new Set([
   'media/src/attachment_upload.rs', 'media/src/attachments.rs', 'media/src/emoji_accounts.rs',
   'media/src/emoji_service.rs', 'media/src/emoji_shortcodes.rs', 'media/src/error.rs',
   'media/src/home_images.rs', 'media/src/import.rs', 'media/src/lib.rs',
-  'media/src/resource_rows.rs', 'media/src/workspace_emoji.rs',
+  'media/src/resource_rows.rs', 'media/src/workspace_emoji.rs', 'media/src/workspace_emoji/images.rs',
   'media/src/storage/client.rs', 'media/src/storage/delete.rs', 'media/src/storage/format.rs',
   'media/src/storage/image_dimensions.rs', 'media/src/storage/mod.rs',
   'media/src/storage/presign.rs', 'media/src/storage/verify.rs',

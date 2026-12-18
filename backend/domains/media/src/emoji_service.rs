@@ -233,12 +233,7 @@ pub async fn project_catalog(
     rows: &[Value],
 ) -> Result<Vec<CatalogChange>, Error> {
     query(tx,"SELECT '{}'::text FROM (SELECT pg_advisory_xact_lock(hashtextextended('shared-emoji-projection',0))) locked",&[]).await?;
-    let old = query(
-        tx,
-        "SELECT row_to_json(e)::text FROM display_workspace_emojis e ORDER BY name",
-        &[],
-    )
-    .await?;
+    let old = crate::workspace_emoji::list_displayed(tx).await?;
     if source.is_some() {
         let raw = json!(rows).to_string();
         toasty::sql::statement("INSERT INTO shared_emojis(name,url,category,aliases,width,height,image_id) SELECT name,url,category,aliases,width,height,image_id FROM jsonb_to_recordset($1::jsonb) AS e(name text,url text,category text,aliases jsonb,width integer,height integer,image_id text) ON CONFLICT(name) DO UPDATE SET url=EXCLUDED.url,category=EXCLUDED.category,aliases=EXCLUDED.aliases,width=EXCLUDED.width,height=EXCLUDED.height,image_id=EXCLUDED.image_id,updated_at=now() WHERE (shared_emojis.url,shared_emojis.category,shared_emojis.aliases,shared_emojis.width,shared_emojis.height,shared_emojis.image_id) IS DISTINCT FROM (EXCLUDED.url,EXCLUDED.category,EXCLUDED.aliases,EXCLUDED.width,EXCLUDED.height,EXCLUDED.image_id)").bind(raw.clone()).exec(tx).await?;
@@ -246,12 +241,7 @@ pub async fn project_catalog(
     }
     toasty::sql::statement("INSERT INTO shared_emoji_source(id,url) VALUES('workspace',NULLIF($1,'')) ON CONFLICT(id) DO UPDATE SET url=EXCLUDED.url WHERE shared_emoji_source.url IS DISTINCT FROM EXCLUDED.url")
         .bind(source.map(|u|u.as_str()).unwrap_or("")).exec(tx).await?;
-    let current = query(
-        tx,
-        "SELECT row_to_json(e)::text FROM display_workspace_emojis e ORDER BY name",
-        &[],
-    )
-    .await?;
+    let current = crate::workspace_emoji::list_displayed(tx).await?;
     let mut changes = Vec::new();
     for row in &current {
         let prior = old.iter().find(|v| v["name"] == row["name"]);
