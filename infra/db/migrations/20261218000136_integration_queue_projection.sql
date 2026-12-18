@@ -111,7 +111,10 @@ BEGIN
     GROUP BY target ORDER BY target
   LOOP
     IF queued.reset THEN
-      EXECUTE format('TRUNCATE TABLE %s',queued.target);
+      -- Preserve old rows for readers that already hold a snapshot.
+      PERFORM set_config('enable_seqscan','on',true);
+      EXECUTE format('DELETE FROM %s',queued.target);
+      PERFORM set_config('enable_seqscan','off',true);
     END IF;
     PERFORM public.integration_queue_apply(queued.target,format(
       'SELECT tick,shard,delta FROM public.integration_queue_changes

@@ -1,8 +1,6 @@
 -- atlas:txmode none
 
 -- Commit bounded, restartable batches so old workers can keep writing.
-SET lock_timeout = '2s';
-
 DO $$
 DECLARE
   cursor_id text;
@@ -11,6 +9,7 @@ DECLARE
   processed integer;
 BEGIN
   LOOP
+    SET LOCAL lock_timeout = '2s';
     processed := 0;
     pending_tids := ARRAY[]::tid[];
     FOR candidate IN EXECUTE
@@ -47,6 +46,7 @@ DECLARE
   processed integer;
 BEGIN
   LOOP
+    SET LOCAL lock_timeout = '2s';
     processed := 0;
     pending_tids := ARRAY[]::tid[];
     FOR candidate IN EXECUTE
@@ -83,6 +83,7 @@ DECLARE
   processed integer;
 BEGIN
   LOOP
+    SET LOCAL lock_timeout = '2s';
     processed := 0;
     pending_tids := ARRAY[]::tid[];
     FOR candidate IN EXECUTE
@@ -120,6 +121,7 @@ DECLARE
   processed integer;
 BEGIN
   LOOP
+    SET LOCAL lock_timeout = '2s';
     processed := 0;
     pending_tids := ARRAY[]::tid[];
     FOR candidate IN EXECUTE
@@ -147,5 +149,3 @@ BEGIN
   END LOOP;
 END
 $$;
-
-RESET lock_timeout;
