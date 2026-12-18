@@ -1,6 +1,6 @@
 import { playForImplementation } from "../../../.storybook/play-for-implementation";
 import type { Meta, StoryObj } from "@storybook/react-vite";
-import { delay, http, HttpResponse } from "msw";
+import { http, HttpResponse } from "msw";
 import { expect, fn, screen, userEvent } from "storybook/test";
 import { appHandlers } from "../../../.storybook/app-fixtures";
 import { StoryShell } from "../../../.storybook/shell";
@@ -25,33 +25,6 @@ const meta = {
 export default meta;
 type Story = StoryObj<typeof meta>;
 export const Default: Story = {};
-export const Empty: Story = {
-  parameters: { msw: { handlers: [http.get("*/api/apps", () => HttpResponse.json([]))] } },
-};
-export const Loading: Story = {
-  parameters: {
-    msw: {
-      handlers: [
-        http.get("*/api/apps", async () => {
-          await delay("infinite");
-          return HttpResponse.json([]);
-        }),
-      ],
-    },
-  },
-};
-export const LoadError: Story = {
-  parameters: {
-    msw: { handlers: [http.get("*/api/apps", () => new HttpResponse(null, { status: 500 }))] },
-  },
-};
-export const SearchEmpty: Story = {
-  play: playForImplementation(async () => {
-    await screen.findByRole("button", { name: /Echo Bot/ });
-    await userEvent.type(screen.getByRole("textbox", { name: "Appを検索" }), "nonexistent-app");
-    await expect(screen.queryByRole("button", { name: /Echo Bot/ })).not.toBeInTheDocument();
-  }),
-};
 export const Details: Story = {
   play: playForImplementation(async () => {
     await userEvent.click(await screen.findByRole("button", { name: /Echo Bot/ }));

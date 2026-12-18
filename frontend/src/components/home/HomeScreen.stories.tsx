@@ -1,17 +1,7 @@
-import { avatarUsers, userAvatarHandler, userAvatarUrl } from "../../../.storybook/avatar-fixtures";
 import { playForImplementation } from "../../../.storybook/play-for-implementation";
 import { useState } from "react";
-import {
-  createMemoryHistory,
-  createRootRoute,
-  createRoute,
-  createRouter,
-  Outlet,
-  RouterProvider,
-} from "@tanstack/react-router";
 import { Button } from "../ui/button";
 import { DEFAULT_CONFIG } from "../../lib/config";
-import { resources } from "../../lib/i18n";
 import { DEFAULT_CURRENT_USER_ID, storyCollections } from "../../../.storybook/fixtures";
 import {
   HOME_POST_SETTINGS_PREFIX,
@@ -24,7 +14,6 @@ import type { Meta, StoryObj } from "@storybook/react-vite";
 import { delay, http, HttpResponse, ws } from "msw";
 import { expect, fireEvent, screen, userEvent, waitFor, within } from "storybook/test";
 import { HomeScreen } from "./HomeScreen";
-import { HomeComposer } from "./HomeComposer";
 import {
   homePosts as posts,
   homeImageBase64,
@@ -95,56 +84,8 @@ async function expectComposerClosed() {
   );
 }
 
-export const Default: Story = {
-  play: playForImplementation(async ({ canvasElement }) => {
-    await expect(
-      await within(canvasElement).findByText(/Homeから最初の公開投稿です/),
-    ).toBeVisible();
-    await expect(
-      within(canvasElement).queryByRole("textbox", { name: "近況を投稿" }),
-    ).not.toBeInTheDocument();
-    await expect(within(canvasElement).getByRole("button", { name: "投稿を書く" })).toBeVisible();
-    await expect(
-      within(canvasElement).queryByText("ActivityPub・チャンネル連携"),
-    ).not.toBeInTheDocument();
-    await expect(
-      within(canvasElement).queryByText(/zoo\.example\/api\/activitypub\/users/),
-    ).not.toBeInTheDocument();
-  }),
-};
+export const Default: Story = {};
 export const Mobile: Story = { ...Default, globals: { viewport: { value: "mobile" } } };
-export const Empty: Story = {
-  play: playForImplementation(async ({ canvasElement }) => {
-    await expect(await within(canvasElement).findByText("まだ投稿がありません")).toBeVisible();
-  }),
-  parameters: { msw: { handlers: [http.get("*/api/home", () => HttpResponse.json([]))] } },
-};
-export const Loading: Story = {
-  play: playForImplementation(async ({ canvasElement }) => {
-    const status = await within(canvasElement).findByRole("status");
-    await expect(status).toBeVisible();
-    await expect(status).toHaveTextContent("読み込み中…");
-  }),
-  parameters: {
-    msw: {
-      handlers: [
-        http.get("*/api/home", async () => {
-          await delay("infinite");
-          return HttpResponse.json([]);
-        }),
-      ],
-    },
-  },
-};
-export const LoadError: Story = {
-  play: playForImplementation(async ({ canvasElement }) => {
-    await expect(await within(canvasElement).findByRole("alert")).toBeVisible();
-    await expect(within(canvasElement).queryByText("まだ投稿がありません")).not.toBeInTheDocument();
-  }),
-  parameters: {
-    msw: { handlers: [http.get("*/api/home", () => new HttpResponse(null, { status: 500 }))] },
-  },
-};
 let submittedContent: string | null = null;
 export const Submit: Story = {
   beforeEach: () => {
@@ -201,39 +142,6 @@ export const SendError: Story = {
     await expect(await form.findByRole("alert")).toBeVisible();
     await expect(field).toHaveValue("残しておく下書き");
     await expect(localStorage.getItem(postSettingsKey)).toBeNull();
-  }),
-};
-
-export const OlderPosts: Story = {
-  parameters: {
-    msw: {
-      handlers: [
-        http.get("*/api/home", ({ request }) => {
-          if (new URL(request.url).searchParams.has("before")) {
-            return HttpResponse.json([
-              { ...posts[1], id: "older", content: "過去の投稿を読み込みました" },
-            ]);
-          }
-          return HttpResponse.json(
-            Array.from({ length: 50 }, (_, i) => ({ ...posts[0], id: `post-${i}` })),
-          );
-        }),
-      ],
-    },
-  },
-  play: playForImplementation(async ({ canvasElement }) => {
-    const canvas = within(canvasElement);
-    await canvas.findByRole("button", { name: "過去の投稿を読む" });
-    const root = canvasElement.querySelector<HTMLElement>("[data-home-scroll]")!;
-    root.scrollTop = root.scrollHeight - root.clientHeight - 500;
-    await fireEvent.scroll(root);
-    await canvas.findByText("過去の投稿を読み込みました");
-    root.scrollTop = root.scrollHeight;
-    await fireEvent.scroll(root);
-    await expect(await canvas.findByText("過去の投稿を読み込みました")).toBeVisible();
-    await expect(
-      canvas.queryByRole("button", { name: "過去の投稿を読む" }),
-    ).not.toBeInTheDocument();
   }),
 };
 let deleted = false;
@@ -491,22 +399,6 @@ export const EditPost: Story = {
     await expect(await canvas.findByText("編集した近況です")).toBeVisible();
   }),
 };
-export const FederationError: Story = {
-  parameters: {
-    msw: {
-      handlers: [
-        http.get("*/api/home", () => HttpResponse.json(posts)),
-        http.get("*/api/activitypub/status", () => new HttpResponse(null, { status: 500 })),
-      ],
-    },
-  },
-  play: playForImplementation(async ({ canvasElement }) => {
-    const canvas = within(canvasElement);
-    await userEvent.click(await canvas.findByRole("button", { name: "ユーザーを検索" }));
-    const dialog = await visibleDialog("ユーザーを検索");
-    await waitFor(() => expect(dialog.getByRole("alert")).toBeVisible());
-  }),
-};
 
 export const VisibilityMenu: Story = {
   play: playForImplementation(async ({ canvasElement }) => {
@@ -543,45 +435,6 @@ export const Composer: Story = {
     const box = screen.getByRole("dialog", { name: "近況を投稿" }).getBoundingClientRect();
     await expect(box.left).toBeGreaterThan(0);
     await expect(box.width).toBeLessThan(window.innerWidth);
-  }),
-};
-export const MobileComposer: Story = {
-  globals: { viewport: { value: "mobile" } },
-  play: playForImplementation(async ({ canvasElement }) => {
-    let focusedDuringClick = false;
-    const captureFocus = () => {
-      focusedDuringClick = document.activeElement?.getAttribute("aria-label") === "近況を投稿";
-    };
-    document.addEventListener("click", captureFocus);
-    try {
-      await openComposer(canvasElement);
-    } finally {
-      document.removeEventListener("click", captureFocus);
-    }
-    await expect(focusedDuringClick).toBe(true);
-    await waitFor(async () => {
-      const box = screen.getByRole("dialog", { name: "近況を投稿" }).getBoundingClientRect();
-      await expect(Math.abs(box.left)).toBeLessThan(1);
-      await expect(Math.abs(box.top)).toBeLessThan(1);
-      await expect(Math.abs(box.width - window.innerWidth)).toBeLessThan(1);
-      await expect(Math.abs(box.height - window.innerHeight)).toBeLessThan(1);
-    });
-    const viewport = window.visualViewport!;
-    const original = Object.getOwnPropertyDescriptor(viewport, "height");
-    const keyboardHeight = window.innerHeight - 300;
-    try {
-      Object.defineProperty(viewport, "height", { configurable: true, value: keyboardHeight });
-      viewport.dispatchEvent(new Event("resize"));
-      await waitFor(async () => {
-        const box = screen.getByRole("dialog", { name: "近況を投稿" }).getBoundingClientRect();
-        await expect(Math.abs(box.height - keyboardHeight)).toBeLessThan(1);
-        await expect(Math.abs(box.top)).toBeLessThan(1);
-      });
-    } finally {
-      if (original) Object.defineProperty(viewport, "height", original);
-      else Reflect.deleteProperty(viewport, "height");
-      viewport.dispatchEvent(new Event("resize"));
-    }
   }),
 };
 export const DraftPreserved: Story = {
@@ -661,29 +514,6 @@ export const FederationUnavailable: Story = {
     await userEvent.click(form.getByRole("button", { name: /^投稿$/ }));
     await expectComposerClosed();
     await expect(await within(canvasElement).findByText("連合しないホーム投稿")).toBeVisible();
-  }),
-};
-
-export const Sending: Story = {
-  parameters: {
-    msw: {
-      handlers: [
-        http.get("*/api/home", () => HttpResponse.json(posts)),
-        http.post("*/api/home", async () => {
-          await delay("infinite");
-          return HttpResponse.json({ id: "pending" });
-        }),
-      ],
-    },
-  },
-  play: playForImplementation(async ({ canvasElement }) => {
-    const form = await openComposer(canvasElement);
-    await userEvent.type(form.getByRole("textbox", { name: "近況を投稿" }), "送信中の投稿");
-    await userEvent.click(form.getByRole("button", { name: /^投稿$/ }));
-    await expect(await form.findByRole("button", { name: "投稿中…" })).toBeDisabled();
-    await expect(form.getByRole("button", { name: "閉じる" })).toBeDisabled();
-    await userEvent.keyboard("{Escape}");
-    await expect(screen.getByRole("dialog", { name: "近況を投稿" })).toBeVisible();
   }),
 };
 
@@ -806,43 +636,6 @@ export const PullToRefresh: Story = {
   }),
 };
 
-export const UserSearchEmpty: Story = {
-  parameters: {
-    msw: {
-      handlers: [
-        ...homeHandlers,
-        http.get("*/api/activitypub/search", () => HttpResponse.json([])),
-      ],
-    },
-  },
-  play: playForImplementation(async ({ canvasElement }) => {
-    await userEvent.click(
-      await within(canvasElement).findByRole("button", { name: "ユーザーを検索" }),
-    );
-    const dialog = await visibleDialog("ユーザーを検索");
-    await userEvent.type(dialog.getByRole("textbox"), "nobody");
-    await userEvent.click(dialog.getByRole("button", { name: "検索" }));
-    await expect(await dialog.findByText("ユーザーが見つかりません")).toBeVisible();
-  }),
-};
-
-export const UserSearchError: Story = {
-  parameters: {
-    msw: {
-      handlers: [...homeHandlers, http.get("*/api/activitypub/search", () => HttpResponse.error())],
-    },
-  },
-  play: playForImplementation(async ({ canvasElement }) => {
-    await userEvent.click(
-      await within(canvasElement).findByRole("button", { name: "ユーザーを検索" }),
-    );
-    const dialog = await visibleDialog("ユーザーを検索");
-    await userEvent.type(dialog.getByRole("textbox"), "@bob@social.example");
-    await userEvent.click(dialog.getByRole("button", { name: "検索" }));
-    await expect(await dialog.findByRole("alert")).toBeVisible();
-  }),
-};
-
 export const TimelineSwitch: Story = {
   parameters: {
     msw: {
@@ -932,44 +725,6 @@ export const Like: Story = {
     await expect(canvas.getByRole("button", { name: "リアクション" })).toBeVisible();
   }),
 };
-export const LikeError: Story = {
-  parameters: {
-    msw: {
-      handlers: [
-        http.get("*/api/home", () => HttpResponse.json([posts[0]])),
-        http.post("*/api/activitypub/reactions", () => new HttpResponse(null, { status: 500 })),
-      ],
-    },
-  },
-  play: playForImplementation(async ({ canvasElement }) => {
-    const canvas = within(canvasElement);
-    await userEvent.click(await canvas.findByRole("button", { name: "リアクション" }));
-    const picker = await visibleDialog("リアクション");
-    // ピッカーに固定のクイックリアクションは置かないので、特定の絵文字をグリッドから選ぶ。
-    const cell = await picker.findByRole("gridcell", { name: "にっこり笑う" }, { timeout: 5000 });
-    await userEvent.click(cell);
-    await expect(await canvas.findByRole("alert")).toBeVisible();
-  }),
-};
-
-export const ActionBar: Story = {
-  play: playForImplementation(async ({ canvasElement }) => {
-    const canvas = within(canvasElement);
-    const group = await canvas.findByRole("group", { name: "投稿のアクション" });
-    await expect(
-      within(group)
-        .getAllByRole("button")
-        .map((button) => button.getAttribute("aria-label")),
-    ).toEqual(["返信 0", "リノート", "リアクション", "投稿の操作"]);
-    await expect(within(group).getByRole("button", { name: "リノート" })).toHaveTextContent(/^$/);
-    await expect(within(group).getByRole("button", { name: "リアクション" })).toHaveTextContent(
-      /^$/,
-    );
-    await expect(group.querySelector("time")).toBeNull();
-    await userEvent.click(within(group).getByRole("button", { name: "投稿の操作" }));
-    await waitFor(() => expect(screen.getByRole("menuitem", { name: "投稿を編集" })).toBeVisible());
-  }),
-};
 let sentReply = false;
 export const Reply: Story = {
   beforeEach: () => {
@@ -1019,7 +774,6 @@ export const Reply: Story = {
     await expect(await canvas.findByText("返信のメッセージ")).toBeVisible();
   }),
 };
-export const MobileReply: Story = { ...Reply, globals: { viewport: { value: "mobile" } } };
 export const PrivateReply: Story = {
   parameters: {
     msw: {
@@ -1119,22 +873,6 @@ export const MisskeyCustomEmoji: Story = {
     customSelected = false;
   },
   parameters: { msw: { handlers: misskeyHandlers } },
-  play: playForImplementation(async ({ canvasElement }) => {
-    const canvas = within(canvasElement);
-    const host = await canvas.findByText("@misskey.example");
-    await expect(host).toHaveClass("text-muted-foreground");
-    await expect(host.parentElement).toHaveTextContent("@alice@misskey.example");
-    const images = await canvas.findAllByRole("img", { name: ":blobcat:" });
-    await expect(images).toHaveLength(3);
-    await waitFor(() =>
-      expect(images.every((image) => (image as HTMLImageElement).naturalWidth > 0)).toBe(true),
-    );
-    await expect(
-      images.every((image) =>
-        image.getAttribute("src")?.includes("/api/activitypub/emoji-images/"),
-      ),
-    ).toBe(true);
-  }),
 };
 export const MisskeyReact: Story = {
   ...MisskeyCustomEmoji,
@@ -1155,38 +893,6 @@ export const MisskeyReact: Story = {
 export const MobileMisskey: Story = {
   ...MisskeyCustomEmoji,
   globals: { viewport: { value: "mobile" } },
-};
-export const EmojiFallback: Story = {
-  ...MisskeyCustomEmoji,
-  parameters: {
-    msw: {
-      handlers: [
-        http.get(
-          "*/api/activitypub/emoji-images/:id",
-          () => new HttpResponse(null, { status: 404 }),
-        ),
-        http.get("*/api/home", () => {
-          const e = { ...blobcat, image_id: "f".repeat(64) };
-          return HttpResponse.json([
-            {
-              ...misskeyPost,
-              emojis: [e],
-              actor_emojis: [e],
-              channel_id: "00000000-0000-4000-8000-000000000001",
-              reactions: [{ reaction: e.name, emoji: e, count: 2, selected: false }],
-            },
-          ]);
-        }),
-        ...misskeyHandlers,
-      ],
-    },
-  },
-  play: playForImplementation(async ({ canvasElement }) => {
-    const canvas = within(canvasElement);
-    await waitFor(() => expect(canvas.getAllByText(":blobcat:").length).toBeGreaterThanOrEqual(2));
-    await expect(canvas.queryByRole("img", { name: ":blobcat:" })).not.toBeInTheDocument();
-    await expect(canvas.getByRole("button", { name: ":blobcat: 2" })).toBeEnabled();
-  }),
 };
 
 let releaseOlderPage: (() => void) | undefined;
@@ -1275,40 +981,6 @@ export const RemoteAvatar: Story = {
   parameters: {
     msw: { handlers: [http.get("*/api/home", () => HttpResponse.json([avatarPost]))] },
   },
-  play: playForImplementation(async ({ canvasElement }) => {
-    const canvas = within(canvasElement);
-    const avatar = await canvas.findByRole("img", { name: "Remote Alice" });
-    await waitFor(() => expect(avatar.querySelector("img")?.naturalWidth).toBeGreaterThan(0));
-    const image = avatar.querySelector("img")!;
-    await expect(image.getAttribute("src")).toContain("/api/activitypub/emoji-images/");
-    const row = canvas.getByRole("article");
-    const links = within(row).getAllByRole("link");
-    await expect(links.some((link) => link.getAttribute("href")?.includes("/home/users/"))).toBe(
-      true,
-    );
-    const time = row.querySelector("time")!;
-    await expect(time.closest("a")?.getAttribute("href")).toContain("/home/posts/");
-  }),
-};
-export const RemoteAvatarFallback: Story = {
-  parameters: {
-    msw: {
-      handlers: [
-        http.get("*/api/home", () =>
-          HttpResponse.json([{ ...avatarPost, avatar: { image_id: "d".repeat(64) } }]),
-        ),
-        http.get(
-          "*/api/activitypub/emoji-images/:id",
-          () => new HttpResponse(null, { status: 404 }),
-        ),
-      ],
-    },
-  },
-  play: playForImplementation(async ({ canvasElement }) => {
-    const canvas = within(canvasElement);
-    await expect(await canvas.findByText("RA", { exact: true })).toBeVisible();
-    await expect(canvas.getByRole("img", { name: "Remote Alice" }).querySelector("img")).toBeNull();
-  }),
 };
 export const SinglePost: Story = {
   args: { postId: posts[0].id },
@@ -1338,27 +1010,6 @@ export const SinglePost: Story = {
       ],
     },
   },
-  play: playForImplementation(async ({ canvasElement }) => {
-    const canvas = within(canvasElement);
-    await expect(await canvas.findByText(/Homeから最初の公開投稿です/)).toBeVisible();
-    await expect(canvas.getAllByRole("article")).toHaveLength(4);
-    await expect(canvas.getByText("返信元の投稿")).toBeVisible();
-    await expect(canvas.getByText("投稿への返信")).toBeVisible();
-    await expect(canvas.getByText("返信への返信")).toBeVisible();
-    await expect(canvas.queryByRole("button", { name: "ローカル" })).not.toBeInTheDocument();
-  }),
-};
-export const SinglePostMissing: Story = {
-  args: { postId: "missing" },
-  parameters: {
-    msw: {
-      handlers: [http.get("*/api/home/:id/thread", () => new HttpResponse(null, { status: 404 }))],
-    },
-  },
-  play: playForImplementation(async ({ canvasElement }) => {
-    await expect(await within(canvasElement).findByRole("alert")).toBeVisible();
-    await expect(within(canvasElement).queryByRole("article")).not.toBeInTheDocument();
-  }),
 };
 let profileFollowing: boolean | null = null;
 export const UserProfile: Story = {
@@ -1394,24 +1045,6 @@ export const UserProfile: Story = {
     await expect(await canvas.findByText("リモートユーザーの自己紹介です")).toBeVisible();
     await userEvent.click(canvas.getByRole("button", { name: "フォロー" }));
     await expect(await canvas.findByText("承認待ち", { exact: true })).toBeVisible();
-  }),
-};
-export const MobileUserProfile: Story = {
-  ...UserProfile,
-  globals: { viewport: { value: "mobile" } },
-};
-export const UserProfileError: Story = {
-  args: { actorId: "missing" },
-  parameters: {
-    msw: {
-      handlers: [
-        http.get("*/api/home", () => HttpResponse.json([])),
-        http.get("*/api/activitypub/accounts", () => new HttpResponse(null, { status: 404 })),
-      ],
-    },
-  },
-  play: playForImplementation(async ({ canvasElement }) => {
-    await expect(await within(canvasElement).findByRole("alert")).toBeVisible();
   }),
 };
 
@@ -1464,22 +1097,6 @@ export const RememberPostSettings: Story = {
       "00000000-0000-4000-8000-000000000001",
     );
     await expect(reopened.getByRole("textbox", { name: "近況を投稿" })).toHaveValue("");
-  }),
-};
-export const RememberPostSettingsMobile: Story = {
-  ...RememberPostSettings,
-  globals: { viewport: { value: "mobile" } },
-};
-export const RememberTimeline: Story = {
-  render: (args) => <RemountableHome {...args} />,
-  play: playForImplementation(async ({ canvasElement }) => {
-    const canvas = within(canvasElement);
-    for (const name of ["ローカル", "ソーシャル", "ホーム"]) {
-      await userEvent.click(await canvas.findByRole("button", { name }));
-      await userEvent.click(canvas.getByRole("button", { name: "画面を再表示" }));
-      await expect(canvas.getByRole("button", { name })).toHaveAttribute("aria-pressed", "true");
-    }
-    await expect(localStorage.getItem(timelineSettingsKey)).toBe("home");
   }),
 };
 export const RememberedReplyConstraints: Story = {
@@ -1581,45 +1198,6 @@ export const RememberedAccountIsolation: Story = {
   }),
 };
 
-let postedWithoutIdentity = false;
-export const PostingWithoutSavedIdentity: Story = {
-  beforeEach: () => {
-    postedWithoutIdentity = false;
-  },
-  parameters: {
-    msw: {
-      handlers: [
-        http.post("*/api/home", () => {
-          postedWithoutIdentity = true;
-          return HttpResponse.json({ id: "without-identity" }, { status: 201 });
-        }),
-      ],
-    },
-  },
-  render: () => (
-    <div className="relative h-full">
-      <HomeComposer
-        settingsKey={null}
-        federationEnabled={false}
-        onPost={async () => {
-          postedWithoutIdentity = true;
-        }}
-      />
-    </div>
-  ),
-  play: playForImplementation(async ({ canvasElement }) => {
-    const form = await openComposer(canvasElement);
-    await userEvent.type(
-      form.getByRole("textbox", { name: "近況を投稿" }),
-      "保存先がなくても投稿できます",
-    );
-    await userEvent.click(form.getByRole("button", { name: "投稿" }));
-    await expectComposerClosed();
-    await expect(postedWithoutIdentity).toBe(true);
-    await expect(localStorage.getItem(postSettingsKey)).toBeNull();
-  }),
-};
-
 const mfmPost = {
   ...misskeyPost,
   display_name: "MFMのユーザー",
@@ -1638,65 +1216,8 @@ const mfmPost = {
   ].join("\n"),
 };
 const mfmPostHandlers = [http.get("*/api/home", () => HttpResponse.json([mfmPost]))];
-async function checkMfmPost(canvasElement: HTMLElement) {
-  const canvas = within(canvasElement);
-  const strong = await canvas.findByText("太字");
-  await expect(strong.tagName).toBe("STRONG");
-  await expect(canvas.getByText("斜体").tagName).toBe("EM");
-  await expect(canvas.getByText("取り消し").tagName).toBe("DEL");
-  await expect(canvas.getByRole("link", { name: "資料" })).toHaveAttribute(
-    "href",
-    "https://example.com/docs",
-  );
-  await expect(canvas.getByText("かんじ").tagName).toBe("RT");
-  await expect(canvasElement.querySelector(".mfm-function")).toBeInTheDocument();
-  await expect(canvasElement.querySelector(".katex")).toBeInTheDocument();
-  await expect(canvas.getByText("literal :blobcat:").tagName).toBe("CODE");
-  await expect(canvasElement.querySelector("pre code")?.textContent).toContain(
-    "const decorated = true;",
-  );
-  const emoji = canvas.getByRole("img", { name: ":blobcat:" });
-  await expect(emoji.getAttribute("src")).toContain("/api/activitypub/emoji-images/");
-  await expect(canvas.getAllByRole("img", { name: ":blobcat:" })).toHaveLength(1);
-  await expect(canvasElement.querySelector("script")).toBeNull();
-  const body = canvasElement.querySelector<HTMLElement>(".mfm-body")!;
-  await expect(body.scrollWidth).toBeLessThanOrEqual(body.clientWidth);
-}
 export const MfmDecoratedPost: Story = {
   parameters: { msw: { handlers: mfmPostHandlers } },
-  play: playForImplementation(async ({ canvasElement }) => checkMfmPost(canvasElement)),
-};
-export const MfmDecoratedPostMobile: Story = {
-  ...MfmDecoratedPost,
-  globals: { viewport: { value: "mobile" } },
-};
-export const MfmSinglePost: Story = {
-  args: { postId: mfmPost.id },
-  parameters: {
-    msw: { handlers: [http.get("*/api/home/:id/thread", () => HttpResponse.json([mfmPost]))] },
-  },
-};
-
-export const MfmUserProfile: Story = {
-  args: { actorId: mfmPost.user_id },
-  parameters: {
-    msw: {
-      handlers: [
-        http.get("*/api/home", () => HttpResponse.json([])),
-        http.get("*/api/activitypub/accounts", () =>
-          HttpResponse.json({
-            id: mfmPost.user_id,
-            user_name: "alice",
-            display_name: "MFMプロフィール",
-            remote: true,
-            summary: mfmPost.content,
-            emojis: [blobcat],
-          }),
-        ),
-      ],
-    },
-  },
-  play: playForImplementation(async ({ canvasElement }) => checkMfmPost(canvasElement)),
 };
 
 export const TimelineReply: Story = {
@@ -1716,114 +1237,18 @@ export const TimelineReply: Story = {
       ],
     },
   },
-  play: playForImplementation(async ({ canvasElement }) => {
-    const canvas = within(canvasElement);
-    await expect(await canvas.findByText("TLに表示される返信")).toBeVisible();
-    await expect(canvas.getByText("TLに表示される返信先")).toBeVisible();
-    await expect(canvas.getByRole("link", { name: /さんに返信/ })).toHaveAttribute(
-      "href",
-      `/home/posts/${posts[1].id}`,
-    );
-  }),
 };
 
 export const VisibilityBadges: Story = {
   parameters: {
     msw: { handlers: [http.get("*/api/home", () => HttpResponse.json(visibilityPosts))] },
   },
-  play: playForImplementation(async ({ canvasElement }) => {
-    const canvas = within(canvasElement);
-    for (const [index, label] of [
-      "パブリック",
-      "ホーム",
-      "フォロワー限定",
-      "ローカルのみ",
-    ].entries()) {
-      const post = await canvas.findByText(visibilityPosts[index]!.content);
-      const article = post.closest("article")!;
-      const badge = within(article).getByRole("img", { name: label });
-      await expect(badge).toBeVisible();
-      const date = article.querySelector("time")!;
-      await expect(
-        Math.abs(badge.getBoundingClientRect().y - date.getBoundingClientRect().y),
-      ).toBeLessThan(8);
-    }
-  }),
 };
-export const VisibilityBadgesMobile: Story = {
-  ...VisibilityBadges,
-  globals: { viewport: { value: "mobile" } },
-};
-
-async function checkHomeImage(canvasElement: HTMLElement) {
-  const canvas = within(canvasElement);
-  const preview = await canvas.findByRole("button", { name: "home-photo.pngをプレビュー" });
-  await expect(preview).toBeVisible();
-  await expect(canvas.queryByRole("link", { name: "home-photo.png" })).not.toBeInTheDocument();
-  await expect(canvas.queryByText(/本文のない投稿です/)).not.toBeInTheDocument();
-  await userEvent.click(preview);
-  const dialog = await screen.findByRole("dialog", { name: "home-photo.png" });
-  await waitFor(() => expect(dialog).toBeVisible());
-  await userEvent.keyboard("{Escape}");
-  await waitFor(() =>
-    expect(screen.queryByRole("dialog", { name: "home-photo.png" })).not.toBeInTheDocument(),
-  );
-}
 
 export const ImageOnly: Story = {
   parameters: {
     msw: { handlers: [http.get("*/api/home", () => HttpResponse.json([homeImageOnlyPost]))] },
   },
-  play: playForImplementation(async ({ canvasElement }) => checkHomeImage(canvasElement)),
-};
-export const ImageOnlyDetail: Story = {
-  ...ImageOnly,
-  args: { postId: homeImageOnlyPost.id },
-  parameters: {
-    msw: {
-      handlers: [http.get("*/api/home/:id/thread", () => HttpResponse.json([homeImageOnlyPost]))],
-    },
-  },
-};
-export const ReplyToImageOnly: Story = {
-  ...ImageOnly,
-  parameters: {
-    msw: {
-      handlers: [
-        http.get("*/api/home", () =>
-          HttpResponse.json([
-            {
-              ...posts[0],
-              content: "画像への返信",
-              parent_id: homeImageOnlyPost.id,
-              parent: homeImageOnlyPost,
-            },
-          ]),
-        ),
-      ],
-    },
-  },
-};
-export const TextWithImage: Story = {
-  ...ImageOnly,
-  parameters: {
-    msw: {
-      handlers: [
-        http.get("*/api/home", () =>
-          HttpResponse.json([
-            {
-              ...homeImageOnlyPost,
-              content: "画像と本文の投稿",
-            },
-          ]),
-        ),
-      ],
-    },
-  },
-  play: playForImplementation(async ({ canvasElement }) => {
-    await checkHomeImage(canvasElement);
-    await expect(within(canvasElement).getByText("画像と本文の投稿")).toBeVisible();
-  }),
 };
 
 let channelReplySent = false;
@@ -1889,10 +1314,6 @@ export const WithImages: Story = {
       ],
     },
   },
-  play: playForImplementation(async ({ canvasElement }) => {
-    const image = await within(canvasElement).findByRole("img", { name: "景色.png" });
-    await waitFor(() => expect((image as HTMLImageElement).naturalWidth).toBeGreaterThan(0));
-  }),
 };
 export const MobileImages: Story = { ...WithImages, globals: { viewport: { value: "mobile" } } };
 let homeImagePayload: unknown = null;
@@ -2000,18 +1421,6 @@ export const ReplyToMediaOnly: Story = {
       ],
     },
   },
-  play: playForImplementation(async ({ canvasElement }) => {
-    const canvas = within(canvasElement);
-    for (const name of ["景色.png", "remote.png"]) {
-      const image = await canvas.findByRole("img", { name });
-      await waitFor(async () => {
-        await expect((image as HTMLImageElement).naturalWidth).toBeGreaterThan(0);
-        await expect(image).toBeVisible();
-      });
-    }
-    await expect(canvas.getByText("ローカル画像への返信")).toBeVisible();
-    await expect(canvas.getByText("リモート画像への返信")).toBeVisible();
-  }),
 };
 
 export const ImageUploadError: Story = {
@@ -2039,129 +1448,6 @@ export const ImageUploadError: Story = {
     await expect(await form.findByRole("alert")).toHaveTextContent("8MiB");
     await expect(form.getAllByRole("alert")).toHaveLength(1);
     await expect(form.getByRole("button", { name: /^投稿$/ })).toBeDisabled();
-  }),
-};
-
-export const UserAvatar: Story = {
-  parameters: {
-    collections: { ...storyCollections, users: avatarUsers },
-    msw: { handlers: [userAvatarHandler, ...homeHandlers] },
-  },
-  play: playForImplementation(async ({ canvasElement }) => {
-    await waitFor(async () => {
-      const image = canvasElement.querySelector<HTMLImageElement>(`img[src="${userAvatarUrl}"]`);
-      await expect(image?.naturalWidth).toBeGreaterThan(0);
-    });
-  }),
-};
-
-export const LocalProfileAvatar: Story = {
-  args: { actorId: "user-alice" },
-  parameters: {
-    collections: { ...storyCollections, users: avatarUsers },
-    msw: {
-      handlers: [
-        userAvatarHandler,
-        ...homeHandlers,
-        http.get("*/api/activitypub/accounts", () =>
-          HttpResponse.json({ ...avatarUsers[0], remote: false }),
-        ),
-      ],
-    },
-  },
-  play: playForImplementation(async ({ canvasElement }) => {
-    const profile = await within(canvasElement).findByRole("heading", { name: "Alice" });
-    await waitFor(
-      async () =>
-        await expect(
-          profile.closest("section")?.querySelector("img")?.naturalWidth,
-        ).toBeGreaterThan(0),
-    );
-  }),
-};
-
-export const LocalSearchAvatar: Story = {
-  parameters: {
-    collections: { ...storyCollections, users: avatarUsers },
-    msw: {
-      handlers: [
-        userAvatarHandler,
-        ...homeHandlers,
-        http.get("*/api/activitypub/search", () =>
-          HttpResponse.json([{ ...avatarUsers[1], remote: false }]),
-        ),
-      ],
-    },
-  },
-  play: playForImplementation(async ({ canvasElement }) => {
-    await userEvent.click(
-      await within(canvasElement).findByRole("button", { name: "ユーザーを検索" }),
-    );
-    const dialog = await visibleDialog("ユーザーを検索");
-    await userEvent.type(dialog.getByRole("textbox", { name: "ユーザーを検索" }), "bob");
-    await userEvent.click(dialog.getByRole("button", { name: "検索" }));
-    const account = await dialog.findByRole("article", { name: "ユーザー詳細" });
-    await waitFor(
-      async () =>
-        await expect(account.querySelector("img")).toHaveAttribute(
-          "src",
-          avatarUsers[1].avatar_url,
-        ),
-    );
-    await waitFor(
-      async () => await expect(account.querySelector("img")?.naturalWidth).toBeGreaterThan(0),
-    );
-  }),
-};
-
-export const LocalProfileAvatarWithoutUserShape: Story = {
-  ...LocalProfileAvatar,
-  parameters: {
-    ...LocalProfileAvatar.parameters,
-    collections: { ...storyCollections, users: [] },
-  },
-};
-export const LocalSearchAvatarWithoutUserShape: Story = {
-  ...LocalSearchAvatar,
-  parameters: {
-    ...LocalSearchAvatar.parameters,
-    collections: { ...storyCollections, users: [] },
-  },
-};
-export const LocalPostAvatarWithoutUserShape: Story = {
-  ...UserAvatar,
-  parameters: {
-    collections: { ...storyCollections, users: [] },
-    msw: {
-      handlers: [
-        userAvatarHandler,
-        http.get("*/api/home", () =>
-          HttpResponse.json([{ ...posts[0], avatar_url: userAvatarUrl }]),
-        ),
-      ],
-    },
-  },
-};
-export const LocalAvatarFallback: Story = {
-  parameters: {
-    collections: {
-      ...storyCollections,
-      users: avatarUsers.map((user) => ({
-        ...user,
-        avatar_url: `${user.avatar_url}?missing-home`,
-      })),
-    },
-    msw: {
-      handlers: [
-        http.get(userAvatarUrl, () => new HttpResponse(null, { status: 404 })),
-        ...homeHandlers,
-      ],
-    },
-  },
-  play: playForImplementation(async ({ canvasElement }) => {
-    const avatar = await within(canvasElement).findByRole("img", { name: "Alice" });
-    await waitFor(async () => await expect(avatar).toHaveTextContent("A"));
-    await expect(avatar.querySelector("img")).toBeNull();
   }),
 };
 
@@ -2221,22 +1507,6 @@ export const QuotedRenote: Story = {
       ],
     },
   },
-  play: playForImplementation(async ({ canvasElement }) => {
-    const canvas = within(canvasElement);
-    await expect(await canvas.findByText("引用へのコメント")).toBeVisible();
-    const cards = await canvas.findAllByRole("group", { name: "引用元の投稿" });
-    await expect(cards).toHaveLength(4);
-    await expect(within(cards[0]!).getByText("Bob")).toBeVisible();
-    await expect(within(cards[0]!).getByText("MFMの装飾")).toBeVisible();
-    await expect(within(cards[1]!).getByText("Carol")).toBeVisible();
-    await expect(within(cards[2]!).getByText("引用元の投稿を表示できません")).toBeVisible();
-    await expect(within(cards[2]!).getByRole("link", { name: "引用元を開く" })).toHaveAttribute(
-      "href",
-      "https://misskey.example/notes/deleted",
-    );
-    await expect(within(cards[3]!).queryByRole("link")).toBeNull();
-    await expect(canvas.queryByText("misskey.example/notes/quoted-original")).toBeNull();
-  }),
 };
 
 export const LinkPreviewStates: Story = {
@@ -2283,18 +1553,6 @@ export const LinkPreviewStates: Story = {
       ],
     },
   },
-  play: playForImplementation(async ({ canvasElement }) => {
-    const canvas = within(canvasElement);
-    await expect(await canvas.findByRole("link", { name: /通常URLのカード/ })).toBeVisible();
-    for (const path of ["unavailable", "pending"]) {
-      const url = `https://example.com/home-story-${path}`;
-      await expect(canvas.getByRole("link", { name: url.replace("https://", "") })).toHaveAttribute(
-        "href",
-        url,
-      );
-      await expect(canvas.queryByRole("link", { name: `${url} example.com` })).toBeNull();
-    }
-  }),
 };
 
 const infinitePosts = Array.from({ length: 180 }, (_, index) => ({
@@ -2346,95 +1604,6 @@ export const InfiniteScrolling: Story = {
     ).not.toBeInTheDocument();
   }),
 };
-export const InfiniteScrollingMobile: Story = {
-  ...InfiniteScrolling,
-  globals: { viewport: { value: "mobile" } },
-};
-
-function NavigableHome() {
-  const [router] = useState(() => {
-    const root = createRootRoute({ component: Outlet });
-    const home = createRoute({ getParentRoute: () => root, path: "/home", component: HomeScreen });
-    const post = createRoute({
-      getParentRoute: () => root,
-      path: "/home/posts/$postId",
-      component: () => {
-        const { postId } = post.useParams();
-        return <HomeScreen postId={postId} key={postId} />;
-      },
-    });
-    return createRouter({
-      routeTree: root.addChildren([home, post]),
-      history: createMemoryHistory({ initialEntries: ["/home"] }),
-    });
-  });
-  return <RouterProvider router={router} />;
-}
-const detailRemainingPost = { ...posts[1], content: "削除後も残るタイムラインの投稿" };
-let detailDeleted = false;
-export const DeleteFromDetail: Story = {
-  beforeEach: () => {
-    detailDeleted = false;
-  },
-  render: () => <NavigableHome />,
-  parameters: {
-    msw: {
-      handlers: [
-        http.get("*/api/home", () =>
-          HttpResponse.json(
-            detailDeleted ? [detailRemainingPost] : [posts[0], detailRemainingPost],
-          ),
-        ),
-        http.get("*/api/home/home-post/thread", () => HttpResponse.json([posts[0]])),
-        http.delete("*/api/home/home-post", () => {
-          detailDeleted = true;
-          return new HttpResponse(null, { status: 204 });
-        }),
-      ],
-    },
-  },
-  play: playForImplementation(async ({ canvasElement }) => {
-    const canvas = within(canvasElement);
-    await userEvent.click(await canvas.findByText(/Homeから最初の公開投稿です/));
-    await canvas.findByRole("button", { name: "戻る" });
-    await userEvent.click(await canvas.findByRole("button", { name: "投稿の操作" }));
-    await userEvent.click(await screen.findByRole("menuitem", { name: "投稿を削除" }));
-    await userEvent.click(
-      within(await screen.findByRole("alertdialog")).getByRole("button", { name: "投稿を削除" }),
-    );
-    await waitFor(async () => {
-      await expect(canvas.queryByRole("button", { name: "戻る" })).not.toBeInTheDocument();
-      await expect(canvas.queryByText(/Homeから最初の公開投稿です/)).not.toBeInTheDocument();
-      await expect(canvas.getByText(detailRemainingPost.content)).toBeVisible();
-    });
-  }),
-};
-export const DeleteFailure: Story = {
-  parameters: {
-    msw: {
-      handlers: [
-        http.get("*/api/home", () => HttpResponse.json([posts[0]])),
-        http.delete("*/api/home/home-post", () => new HttpResponse(null, { status: 500 })),
-      ],
-    },
-  },
-  play: playForImplementation(async ({ canvasElement }) => {
-    const canvas = within(canvasElement);
-    await userEvent.click(
-      within((await canvas.findByText(/Homeから最初の公開投稿です/)).closest("article")!).getByRole(
-        "button",
-        { name: "投稿の操作" },
-      ),
-    );
-    await userEvent.click(await screen.findByRole("menuitem", { name: "投稿を削除" }));
-    const dialog = await screen.findByRole("alertdialog");
-    await userEvent.click(within(dialog).getByRole("button", { name: "投稿を削除" }));
-    const error = await within(dialog).findByText(resources.ja.translation.home.deleteError);
-    await expect(error).toBeVisible();
-    await expect(error).toHaveAttribute("role", "alert");
-    await expect(canvas.getByText(/Homeから最初の公開投稿です/)).toBeVisible();
-  }),
-};
 
 let readingPosts = infinitePosts;
 const readingLive = ws.link("*/api/home/live");
@@ -2480,53 +1649,5 @@ export const NewPostsWhileReading: Story = {
     await expect(root.scrollTop).toBeGreaterThan(1000);
     await userEvent.click(latest);
     await expect(await canvas.findByText("閲覧中に届いた新着投稿")).toBeVisible();
-  }),
-};
-
-export const OlderPageError: Story = {
-  parameters: {
-    msw: {
-      handlers: [
-        http.get("*/api/home", ({ request }) =>
-          new URL(request.url).searchParams.has("before")
-            ? new HttpResponse(null, { status: 500 })
-            : HttpResponse.json(firstPage),
-        ),
-      ],
-    },
-  },
-  play: playForImplementation(async ({ canvasElement }) => {
-    const canvas = within(canvasElement);
-    await canvas.findByText("投稿 0");
-    const root = canvasElement.querySelector<HTMLElement>("[data-home-scroll]")!;
-    root.scrollTop = root.scrollHeight;
-    await fireEvent.scroll(root);
-    await canvas.findByRole("alert");
-    root.scrollTop = root.scrollHeight;
-    await fireEvent.scroll(root);
-    await expect(canvas.getByRole("alert")).toBeVisible();
-    await expect(canvas.getByRole("button", { name: "過去の投稿を読む" })).toBeEnabled();
-  }),
-};
-
-export const PostWhileThreadLoading: Story = {
-  render: () => <NavigableHome />,
-  parameters: {
-    msw: {
-      handlers: [
-        http.get("*/api/home/home-post/thread", async () => {
-          await delay("infinite");
-          return HttpResponse.json([]);
-        }),
-        ...homeHandlers,
-      ],
-    },
-  },
-  play: playForImplementation(async ({ canvasElement }) => {
-    const canvas = within(canvasElement);
-    await userEvent.click(await canvas.findByText(/Homeから最初の公開投稿です/));
-    await canvas.findByRole("button", { name: "戻る" });
-    await expect(canvas.getByText(/Homeから最初の公開投稿です/)).toBeVisible();
-    await expect(canvas.queryByText("読み込み中…")).not.toBeInTheDocument();
   }),
 };

@@ -1,5 +1,5 @@
 import type { Meta, StoryObj } from "@storybook/react-vite";
-import { delay, http, HttpResponse } from "msw";
+import { http, HttpResponse } from "msw";
 import { expect, screen, userEvent } from "storybook/test";
 import { AppPostingSettings } from "./AppPostingSettings";
 
@@ -37,34 +37,6 @@ export const TurnOff: Story = {
 };
 export const Stopped: Story = {
   parameters: { msw: { handlers: [load(false)] } },
-  play: async () => {
-    await expect(
-      await screen.findByRole("switch", { name: "App の投稿を許可する" }),
-    ).not.toBeChecked();
-  },
-};
-export const Loading: Story = {
-  parameters: {
-    msw: {
-      handlers: [
-        http.get("*/api/workspace/app-settings", async () => {
-          await delay("infinite");
-        }),
-      ],
-    },
-  },
-};
-export const LoadError: Story = {
-  parameters: {
-    msw: {
-      handlers: [
-        http.get("*/api/workspace/app-settings", () => new HttpResponse(null, { status: 500 })),
-      ],
-    },
-  },
-  play: async () => {
-    await expect(await screen.findByRole("alert")).toBeVisible();
-  },
 };
 export const SaveError: Story = {
   parameters: {

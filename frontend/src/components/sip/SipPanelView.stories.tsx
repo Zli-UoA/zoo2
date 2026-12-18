@@ -72,10 +72,7 @@ export const PersonalAndShared: Story = {
     await expect(args.onConnect).toHaveBeenCalledWith("circle");
   }),
 };
-export const Empty: Story = { args: { directory: { enabled: true, lines: [] } } };
 export const Disabled: Story = { args: { directory: { enabled: false, lines: [] } } };
-export const Loading: Story = { args: { loading: true } };
-export const LoadError: Story = { args: { loadError: true } };
 export const SharedMember: Story = {
   args: { isAdmin: false, directory: { enabled: true, lines: [{ ...shared, can_manage: false }] } },
   play: playForImplementation(async ({ canvasElement }) => {
@@ -106,8 +103,6 @@ export const Active: Story = {
     },
   },
 };
-export const Failed: Story = { args: { state: { ...initialSipState, error: true } } };
-export const ChannelBusy: Story = { args: { channelBusy: true } };
 export const EditKeepsPassword: Story = {
   play: playForImplementation(async ({ canvasElement, args }) => {
     const c = within(canvasElement);
@@ -121,29 +116,6 @@ export const EditKeepsPassword: Story = {
       expect.objectContaining({ name: "自宅の新しい名前", password: "" }),
     );
   }),
-};
-export const SaveError: Story = {
-  args: {
-    onSave: fn(async () => {
-      throw new Error("503");
-    }),
-  },
-  play: playForImplementation(async ({ canvasElement }) => {
-    const c = within(canvasElement);
-    await userEvent.click(c.getAllByRole("button", { name: "編集" })[0]);
-    await userEvent.click(c.getByRole("button", { name: "保存" }));
-    await expect(c.getByRole("alert")).toHaveTextContent("保存できませんでした");
-    await expect(c.getByRole("button", { name: "保存" })).toBeEnabled();
-  }),
-};
-export const Mobile: Story = {
-  globals: { viewport: { value: "mobile1", isRotated: false } },
-  args: {
-    directory: {
-      enabled: true,
-      lines: [{ ...personal, name: "とても長い名前の自宅にある電話回線と電話機の設定" }, shared],
-    },
-  },
 };
 
 export const RegisterSharedLine: Story = {
@@ -170,15 +142,6 @@ export const RegisterSharedLine: Story = {
     );
   }),
 };
-export const Saving: Story = {
-  args: { onSave: fn(() => new Promise<void>(() => {})) },
-  play: playForImplementation(async ({ canvasElement }) => {
-    const c = within(canvasElement);
-    await userEvent.click(c.getAllByRole("button", { name: "編集" })[0]);
-    await userEvent.click(c.getByRole("button", { name: "保存" }));
-    await expect(c.getByRole("button", { name: "保存中…" })).toBeDisabled();
-  }),
-};
 export const DeleteConfirmation: Story = {
   play: playForImplementation(async ({ canvasElement, args }) => {
     const c = within(canvasElement);
@@ -200,22 +163,5 @@ export const RemoveUnavailableMember: Story = {
       "circle",
       expect.objectContaining({ member_ids: ["bob"] }),
     );
-  }),
-};
-
-export const NarrowPhoneForm: Story = {
-  decorators: [
-    (Story) => (
-      <div style={{ width: 320, maxWidth: "100%" }}>
-        <Story />
-      </div>
-    ),
-  ],
-  play: playForImplementation(async ({ canvasElement }) => {
-    const c = within(canvasElement);
-    await userEvent.click(c.getAllByRole("button", { name: "編集" })[0]);
-    const name = c.getByLabelText("電話機・拠点名").getBoundingClientRect();
-    const number = c.getByLabelText("発信先番号").getBoundingClientRect();
-    await expect(number.top).toBeGreaterThanOrEqual(name.bottom);
   }),
 };

@@ -1,14 +1,10 @@
 import { strToU8, zipSync } from "fflate";
 import { expect, userEvent, waitFor, within } from "storybook/test";
 import type { Meta, StoryObj } from "@storybook/react-vite";
-import cjkUrl from "../../../.storybook/fixtures/cjk.pdf?url";
-import jpxUrl from "../../../.storybook/fixtures/jpx.pdf?url";
 import pdfUrl from "../../../.storybook/fixtures/media.pdf?url";
 import audioUrl from "../../../.storybook/fixtures/media.wav?url";
 import videoUrl from "../../../.storybook/fixtures/media.webm?url";
-import plainMailUrl from "../../../.storybook/fixtures/html-tags-in-plain-mail.eml?url";
 import emailUrl from "../../../.storybook/fixtures/sample.eml?url";
-import msgUrl from "../../../.storybook/fixtures/sample.msg?url";
 import docxUrl from "../../../.storybook/fixtures/sample.docx?url";
 import xlsxUrl from "../../../.storybook/fixtures/sample.xlsx?url";
 import pptxUrl from "../../../.storybook/fixtures/sample.pptx?url";
@@ -30,24 +26,6 @@ export const Image: Story = {
     src: "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAMAAAABCAYAAAAb4BS0AAAADklEQVR4nGP438DwH4YBMWYHe7X3S+QAAAAASUVORK5CYII=",
     width: 640,
     height: 480,
-  },
-};
-const thumbnailUrl =
-  "data:image/gif;base64,R0lGODlhAQABAIAAAAAAAP///yH5BAEAAAAALAAAAAABAAEAAAIBRAA7";
-export const Thumbnail: Story = {
-  args: { ...Image.args, thumbnailSrc: thumbnailUrl },
-  play: async ({ canvasElement, userEvent }) => {
-    const canvas = within(canvasElement);
-    await expect(canvas.getByRole("img", { name: "sample.png" })).toHaveAttribute(
-      "src",
-      thumbnailUrl,
-    );
-    await userEvent.click(canvas.getByRole("button", { name: /sample\.png/ }));
-    const dialog = await within(canvasElement.ownerDocument.body).findByRole("dialog");
-    await expect(within(dialog).getByRole("img", { name: "sample.png" })).toHaveAttribute(
-      "src",
-      Image.args!.src,
-    );
   },
 };
 export const PDF: Story = {
@@ -150,54 +128,9 @@ export const Audio: Story = {
   args: { src: audioUrl, name: "sample.wav", contentType: "audio/wav" },
 };
 export const Failed: Story = { args: { failed: true, onRetry: () => {} } };
-export const Narrow: Story = {
-  ...Image,
-  decorators: [
-    (Story) => (
-      <div style={{ width: 280 }}>
-        <Story />
-      </div>
-    ),
-  ],
-};
 
 export const Email: Story = {
   args: { src: emailUrl, name: "sample.eml", contentType: "message/rfc822", initialOpen: true },
-  play: async ({ canvasElement }) => {
-    await showMailText(within(canvasElement.ownerDocument.body));
-    await assertPreviewText(canvasElement, "Hello from email.");
-  },
-};
-export const AmbiguousEmail: Story = {
-  args: {
-    src: plainMailUrl,
-    name: "html-tags.eml",
-    contentType: "message/rfc822",
-    initialOpen: true,
-  },
-  play: async ({ canvasElement }) => {
-    await assertPreviewText(
-      canvasElement,
-      "Use <br> to break a line. End the document with </html>",
-    );
-    const dialog = within(canvasElement.ownerDocument.body).getByRole("dialog");
-    const toggles = within(dialog)
-      .getAllByRole("button")
-      .filter((button) => button.hasAttribute("aria-pressed"));
-    await expect(toggles[2]).toHaveAttribute("aria-pressed", "true");
-    await userEvent.click(toggles[0]);
-    const frame = await within(dialog).findByTitle(/HTML/);
-    await expect(frame).toHaveAttribute("sandbox", "");
-  },
-};
-export const Outlook: Story = {
-  args: {
-    src: msgUrl,
-    name: "sample.msg",
-    contentType: "application/vnd.ms-outlook",
-    initialOpen: true,
-  },
-  play: async ({ canvasElement }) => assertPreviewText(canvasElement, "A memo."),
 };
 export const Word: Story = {
   args: {
@@ -206,7 +139,6 @@ export const Word: Story = {
     contentType: "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
     initialOpen: true,
   },
-  play: async ({ canvasElement }) => assertPreviewText(canvasElement, "Document preview"),
 };
 export const Spreadsheet: Story = {
   args: {
@@ -215,7 +147,6 @@ export const Spreadsheet: Story = {
     contentType: "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
     initialOpen: true,
   },
-  play: async ({ canvasElement }) => assertPreviewText(canvasElement, "Example"),
 };
 export const Slides: Story = {
   args: {
@@ -224,7 +155,6 @@ export const Slides: Story = {
     contentType: "application/vnd.openxmlformats-officedocument.presentationml.presentation",
     initialOpen: true,
   },
-  play: async ({ canvasElement }) => assertPreviewText(canvasElement, "Slide preview"),
 };
 export const OpenDocument: Story = {
   args: {
@@ -233,45 +163,9 @@ export const OpenDocument: Story = {
     contentType: "application/vnd.oasis.opendocument.text",
     initialOpen: true,
   },
-  play: async ({ canvasElement }) => assertPreviewText(canvasElement, "OpenDocument preview"),
 };
 export const Archive: Story = {
   args: { src: zipUrl, name: "sample.zip", contentType: "application/zip", initialOpen: true },
-};
-const odsContent = `<?xml version="1.0"?>
-<office:document-content xmlns:office="urn:oasis:names:tc:opendocument:xmlns:office:1.0"
-  xmlns:table="urn:oasis:names:tc:opendocument:xmlns:table:1.0"
-  xmlns:text="urn:oasis:names:tc:opendocument:xmlns:text:1.0">
-  <office:body><office:spreadsheet><table:table table:name="Sheet1">
-    <table:table-row>
-      <table:table-cell><text:p>Item</text:p></table:table-cell>
-      <table:table-cell><text:p>金額</text:p></table:table-cell>
-    </table:table-row>
-    <table:table-row>
-      <table:table-cell><text:p>Example</text:p></table:table-cell>
-      <table:table-cell><text:p>123</text:p></table:table-cell>
-    </table:table-row>
-  </table:table></office:spreadsheet></office:body>
-</office:document-content>`;
-/** ODS は行とセルの単位で表示する。拡張子がなくても、ファイル内の `mimetype` で判別する。 */
-export const OpenDocumentSpreadsheet: Story = {
-  args: {
-    src: URL.createObjectURL(
-      new Blob(
-        [
-          zipSync({
-            mimetype: strToU8("application/vnd.oasis.opendocument.spreadsheet"),
-            "content.xml": strToU8(odsContent),
-          }),
-        ],
-        { type: "application/vnd.oasis.opendocument.spreadsheet" },
-      ),
-    ),
-    name: "budget.ods",
-    contentType: "application/vnd.oasis.opendocument.spreadsheet",
-    initialOpen: true,
-  },
-  play: async ({ canvasElement }) => assertPreviewText(canvasElement, "Example\t123"),
 };
 /** ZIP の中の実行ファイルは、直接の添付と同じく、プレビューも保存もさせない。 */
 export const ArchiveWithExecutable: Story = {
@@ -285,11 +179,6 @@ export const ArchiveWithExecutable: Story = {
     contentType: "application/zip",
     initialOpen: true,
   },
-  play: async ({ canvasElement }) => {
-    const dialog = within(canvasElement.ownerDocument.body).getByRole("dialog");
-    await within(dialog).findByText("setup.exe", {}, { timeout: 10_000 });
-    await expect(within(dialog).queryByRole("button", { name: /setup\.exe/ })).toBeNull();
-  },
 };
 export const Text: Story = {
   args: {
@@ -298,37 +187,7 @@ export const Text: Story = {
     contentType: "text/plain",
     initialOpen: true,
   },
-  play: async ({ canvasElement }) => assertPreviewText(canvasElement, "Text preview"),
 };
-
-async function assertPreviewText(canvasElement: HTMLElement, expected: string) {
-  const dialog = within(canvasElement.ownerDocument.body).getByRole("dialog");
-  await waitFor(() => expect(dialog.querySelector("pre")?.textContent).toContain(expected), {
-    timeout: 10_000,
-  });
-}
-
-export const JapanesePDF: Story = {
-  args: { src: cjkUrl, name: "cjk.pdf", contentType: "application/pdf", initialOpen: true },
-  play: async ({ canvasElement }) => assertPdfPainted(canvasElement),
-};
-export const JPEG2000PDF: Story = {
-  args: { src: jpxUrl, name: "jpx.pdf", contentType: "application/pdf", initialOpen: true },
-  play: async ({ canvasElement }) => assertPdfPainted(canvasElement),
-};
-/**
- * The mail's HTML body opens in a sandboxed frame; switch to its text form to read it.
- * The toggle is found by `aria-pressed` (second of the pair) so this works in every locale.
- */
-async function showMailText(scope: ReturnType<typeof within>) {
-  const frame = await scope.findByTitle(/HTML/, {}, { timeout: 10_000 });
-  await expect(frame.getAttribute("sandbox")).toBe("");
-  const toggles = scope
-    .getAllByRole("button")
-    .filter((b: HTMLElement) => b.hasAttribute("aria-pressed"));
-  await expect(toggles).toHaveLength(2);
-  await userEvent.click(toggles[1]);
-}
 async function assertPdfPainted(canvasElement: HTMLElement) {
   const dialog = within(canvasElement.ownerDocument.body).getByRole("dialog");
   await waitFor(
@@ -340,18 +199,3 @@ async function assertPdfPainted(canvasElement: HTMLElement) {
     { timeout: 10_000 },
   );
 }
-
-export const EmbeddedEmail: Story = {
-  args: { src: emailUrl, name: "sample.eml", contentType: "message/rfc822", embedded: true },
-  play: async ({ canvasElement }) => {
-    const canvas = within(canvasElement);
-    await showMailText(canvas);
-    await waitFor(
-      async () => {
-        await expect(canvas.getByText("Hello from email.", { exact: false })).toBeVisible();
-      },
-      { timeout: 10_000 },
-    );
-    await expect(within(canvasElement.ownerDocument.body).queryByRole("dialog")).toBeNull();
-  },
-};

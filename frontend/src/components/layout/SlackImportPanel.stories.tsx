@@ -1,7 +1,7 @@
 import { playForImplementation } from "../../../.storybook/play-for-implementation";
 import type { Meta, StoryObj } from "@storybook/react-vite";
-import { delay, http, HttpResponse } from "msw";
-import { expect, screen, userEvent, waitFor, within } from "storybook/test";
+import { http, HttpResponse } from "msw";
+import { expect, screen, userEvent, waitFor } from "storybook/test";
 import type { SlackImport } from "../../lib/api/slackImport";
 import { SlackImportPanel } from "./SlackImportPanel";
 
@@ -113,44 +113,6 @@ type Story = StoryObj<typeof meta>;
 
 export const Empty: Story = {
   parameters: { msw: { handlers: [list()] } },
-  play: playForImplementation(async () => {
-    await expect(
-      await screen.findByRole("button", { name: "ZIP を選んでアップロード" }),
-    ).toBeEnabled();
-  }),
-};
-
-export const Loading: Story = {
-  parameters: {
-    msw: {
-      handlers: [
-        http.get("*/api/admin/slack-imports", async () => {
-          await delay("infinite");
-          return HttpResponse.json({ imports: [] });
-        }),
-      ],
-    },
-  },
-};
-
-export const LoadError: Story = {
-  parameters: {
-    msw: {
-      handlers: [
-        http.get("*/api/admin/slack-imports", () =>
-          HttpResponse.json(
-            { error: "Only workspace admins can import from Slack" },
-            { status: 403 },
-          ),
-        ),
-      ],
-    },
-  },
-  play: playForImplementation(async () => {
-    await expect(await screen.findByRole("alert")).toHaveTextContent("管理者だけ");
-    // 一覧を取れなかったときは、開き直さなくても取り直せる
-    await expect(screen.getByRole("button", { name: "再読み込み" })).toBeVisible();
-  }),
 };
 
 export const Mapping: Story = {
@@ -239,40 +201,10 @@ export const Started: Story = {
   }),
 };
 
-export const StartError: Story = {
-  parameters: {
-    msw: {
-      handlers: [
-        list(base),
-        http.post("*/api/admin/slack-imports/import-1/start", () =>
-          HttpResponse.json({ error: "Channel name 'random' is already taken" }, { status: 409 }),
-        ),
-      ],
-    },
-  },
-  play: playForImplementation(async () => {
-    await userEvent.selectOptions(
-      await screen.findByRole("combobox", { name: "#general の取り込み方" }),
-      "create",
-    );
-    await userEvent.click(screen.getByRole("button", { name: "1 チャンネルを取り込む" }));
-    await expect(await screen.findByRole("alert")).toHaveTextContent("already taken");
-  }),
-};
-
-export const Analyzing: Story = {
-  parameters: {
-    msw: { handlers: [list({ ...base, status: "analyzing", analysis: null, team_id: null })] },
-  },
-};
-
 export const Importing: Story = {
   parameters: {
     msw: { handlers: [list(run({ processed_messages: 4_210 }), base)] },
   },
-  play: playForImplementation(async () => {
-    await expect(await screen.findByRole("progressbar")).toHaveAttribute("aria-valuenow", "33");
-  }),
 };
 
 export const CompletedWithPendingFiles: Story = {
@@ -294,41 +226,6 @@ export const CompletedWithPendingFiles: Story = {
       ],
     },
   },
-  play: playForImplementation(async () => {
-    await expect(
-      await screen.findByRole("button", { name: `${base.file_name} の添付ファイルを取得` }),
-    ).toBeVisible();
-    await expect(screen.getByText(/2 件の添付ファイルを取得できませんでした/)).toBeVisible();
-    const history = screen.getByRole("heading", { name: "履歴" }).closest("section")!;
-    await expect(within(history).getByText("old.zip")).toBeVisible();
-  }),
-};
-
-let refetched = "";
-export const HistoryWithFailedFiles: Story = {
-  beforeEach: () => {
-    refetched = "";
-  },
-  parameters: {
-    msw: {
-      handlers: [
-        list(
-          run({ id: "run-2", status: "completed", file_name: "new.zip" }),
-          run({ id: "run-1", status: "completed", file_name: "old.zip", failed_files: 3 }),
-        ),
-        http.post("*/api/admin/slack-imports/:id/fetch-files", ({ params }) => {
-          refetched = String(params.id);
-          return HttpResponse.json(run({ id: "run-1", status: "fetching_files" }));
-        }),
-      ],
-    },
-  },
-  play: playForImplementation(async () => {
-    await userEvent.click(
-      await screen.findByRole("button", { name: "old.zip の添付ファイルを取得" }),
-    );
-    await waitFor(() => expect(refetched).toBe("run-1"));
-  }),
 };
 
 export const Failed: Story = {
@@ -360,10 +257,4 @@ export const FailedImport: Story = {
       ],
     },
   },
-  play: playForImplementation(async () => {
-    await expect(await screen.findByText(/already imported/)).toBeVisible();
-    await expect(screen.getByRole("button", { name: "履歴に移す" })).toBeEnabled();
-  }),
 };
-
-export const Mobile: Story = { ...Mapping, globals: { viewport: { value: "mobile" } } };

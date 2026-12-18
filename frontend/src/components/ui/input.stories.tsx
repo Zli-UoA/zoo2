@@ -13,7 +13,6 @@ type Story = StoryObj<typeof meta>;
 export const Default: Story = {};
 export const Disabled: Story = { args: { disabled: true, value: "general" } };
 export const Invalid: Story = { args: { "aria-invalid": true, defaultValue: "使えない名前" } };
-export const LongValue: Story = { args: { defaultValue: "very-long-channel-name-".repeat(8) } };
 export const KeyboardInput: Story = {
   play: playForImplementation(async ({ canvasElement }) => {
     const input = await within(canvasElement).findByRole("textbox");

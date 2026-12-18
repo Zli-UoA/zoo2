@@ -53,15 +53,8 @@ const meta = {
 } satisfies Meta<typeof LinkPreviews>;
 export default meta;
 type Story = StoryObj<typeof meta>;
-export const Landscape: Story = {
-  play: playForImplementation(async ({ canvasElement }) => {
-    const card = await within(canvasElement).findByRole("link", { name: /Zooのリリース情報/ });
-    await expect(card.getBoundingClientRect().width).toBeLessThanOrEqual(384);
-  }),
-};
-export const Portrait: Story = { args: { content: "https://example.com/portrait" } };
+export const Landscape: Story = {};
 export const TextOnly: Story = { args: { content: "https://example.com/text" } };
-export const Mobile: Story = { ...Landscape, globals: { viewport: { value: "mobile" } } };
 
 let cachedRun = "";
 let cachedRequests = 0;

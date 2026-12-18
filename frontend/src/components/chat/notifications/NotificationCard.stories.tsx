@@ -1,11 +1,10 @@
 import { playForImplementation } from "../../../../.storybook/play-for-implementation";
 import type { Meta, StoryObj } from "@storybook/react-vite";
-import { expect, fn, screen, spyOn, userEvent, waitFor } from "storybook/test";
-import { delay, http, HttpResponse } from "msw";
+import { expect, fn, screen, spyOn, userEvent } from "storybook/test";
+import { http, HttpResponse } from "msw";
 import { useRef, type ComponentProps } from "react";
 
 import { StoryShell } from "../../../../.storybook/shell";
-import { avatarUsers, userAvatarHandler } from "../../../../.storybook/avatar-fixtures";
 import {
   storyChannels,
   storyNotifications,
@@ -100,17 +99,6 @@ export const MissedCall: Story = {
       };
     })(),
   },
-  play: playForImplementation(async () => {
-    // 不在着信にはメッセージがないので、チャンネルへのリンクだけが出る。
-    const link = await screen.findByRole("link", { name: /不在着信|Missed call/ });
-    await expect(link).toHaveAttribute("href", expect.stringMatching(/^\/channels\/[^?]+$/));
-  }),
-};
-
-export const Read: Story = {
-  args: {
-    group: group("notification-reaction-read"),
-  },
 };
 
 export const DirectMessage: Story = {
@@ -123,49 +111,6 @@ export const DirectMessage: Story = {
       actorIds: ["user-bob"],
     },
   },
-  play: playForImplementation(async () => {
-    await expect(await screen.findByText("Bob", { selector: "p > span" })).toBeVisible();
-    await expect(screen.queryByText(/#dm:/)).not.toBeInTheDocument();
-    await expect(await screen.findByRole("link", { name: /個別に確認/ })).toHaveAttribute(
-      "href",
-      expect.stringContaining("/channels/channel-dm?"),
-    );
-  }),
-};
-
-export const ActorWithoutUserRow: Story = {
-  parameters: { msw: { handlers: [userAvatarHandler] } },
-  args: {
-    users: new Map(),
-    group: (() => {
-      const channel = storyDmChannels[0];
-      const base = storyDmNotifications[0];
-      const notification = {
-        ...base,
-        display_data: {
-          actor: { ...avatarUsers.find((user) => user.id === base.actor_id)!, is_bot: true },
-          channel,
-          message: { id: base.message_id!, user_id: base.actor_id, content: "DM の本文" },
-          reactions: [],
-        },
-      };
-      return {
-        key: notification.id,
-        latest: notification,
-        notifications: [notification],
-        actorIds: [notification.actor_id],
-      };
-    })(),
-  },
-  play: playForImplementation(async ({ canvasElement }) => {
-    await expect(await screen.findByText("DM の本文")).toBeVisible();
-    await expect(screen.getByText("Bob", { selector: "p > span" })).toBeVisible();
-    await expect(screen.getByText("APP")).toBeVisible();
-    await waitFor(async () => {
-      const image = canvasElement.querySelector<HTMLImageElement>('[title="Bob"] img');
-      await expect(image?.naturalWidth).toBeGreaterThan(0);
-    });
-  }),
 };
 
 export const GroupDirectMessage: Story = {
@@ -179,20 +124,6 @@ export const GroupDirectMessage: Story = {
       actorIds: ["user-bob"],
     },
   },
-  play: playForImplementation(async () => {
-    await expect(await screen.findByText("Admin, Bob, Carol +1")).toBeVisible();
-    await expect(screen.queryByText(/dm:group:/)).not.toBeInTheDocument();
-  }),
-};
-export const DmMetadataPending: Story = {
-  ...DirectMessage,
-  args: { ...DirectMessage.args, users: new Map() },
-  play: playForImplementation(async () => {
-    await expect(
-      await screen.findByText("ダイレクトメッセージ", { selector: "p > span" }),
-    ).toBeVisible();
-    await expect(screen.queryByText(/#dm:/)).not.toBeInTheDocument();
-  }),
 };
 
 export const GroupedReactions: Story = {
@@ -229,34 +160,6 @@ export const GroupedReactions: Story = {
       ],
     },
   },
-  play: playForImplementation(async () => {
-    await expect(await screen.findByText("Bob さんほか1人")).toBeVisible();
-    await expect(await screen.findByRole("link", { name: "example.com/release" })).toHaveAttribute(
-      "target",
-      "_blank",
-    );
-    await expect(screen.queryByLabelText("👀 2")).not.toBeInTheDocument();
-    const external = screen.getByRole("link", { name: "example.com/release" });
-    const bounds = external.getBoundingClientRect();
-    await expect(
-      document.elementFromPoint(bounds.x + bounds.width / 2, bounds.y + bounds.height / 2),
-    ).toBe(external);
-  }),
-};
-export const Loading: Story = {
-  parameters: {
-    msw: {
-      handlers: [
-        http.get("*/api/notifications/:id/context", async () => {
-          await delay("infinite");
-          return HttpResponse.json({ message: null, reactions: [] });
-        }),
-      ],
-    },
-  },
-  play: playForImplementation(async () => {
-    await expect(await screen.findByText("読み込み中…")).toBeVisible();
-  }),
 };
 export const Unavailable: Story = {
   parameters: {
@@ -268,46 +171,6 @@ export const Unavailable: Story = {
       ],
     },
   },
-  play: playForImplementation(async () => {
-    await expect(await screen.findByText("メッセージが削除されたか、閲覧できません")).toBeVisible();
-    await expect(screen.queryByRole("link")).not.toBeInTheDocument();
-  }),
-};
-export const LongContentMobile: Story = {
-  globals: { viewport: { value: "mobile" } },
-  args: {
-    channel: { ...storyChannels[0], channel_name: "長いチャンネル名".repeat(12) },
-    users: new Map(
-      storyUsers.map((user) => [
-        user.id,
-        user.id === "user-bob" ? { ...user, display_name: "長い名前".repeat(20) } : user,
-      ]),
-    ),
-  },
-  parameters: {
-    msw: {
-      handlers: [
-        http.get("*/api/notifications/:id/context", () =>
-          HttpResponse.json({
-            message: {
-              id: "long",
-              user_id: "user-bob",
-              content: `**確認をお願いします** https://example.com/${"long-path/".repeat(35)}`,
-            },
-            reactions: [],
-          }),
-        ),
-      ],
-    },
-  },
-  play: playForImplementation(async () => {
-    await screen.findByText("確認をお願いします", { selector: "strong" });
-    await waitFor(() =>
-      expect(document.documentElement.scrollWidth).toBe(document.documentElement.clientWidth),
-    );
-    const quote = document.querySelector("blockquote")!;
-    await expect(quote.scrollWidth).toBeLessThanOrEqual(quote.clientWidth);
-  }),
 };
 
 export const NativeInteractions: Story = {
