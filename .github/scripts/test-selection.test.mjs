@@ -46,7 +46,7 @@ test('multiple test edits select their union, including backend partitions', () 
   assert.equal(plan.frontend.unit, true);
   assert.equal(plan.frontend.e2ee, false);
   assert.deepEqual(plan.backend.targets, ['slack_link_test', 'threads_test']);
-  assert.deepEqual(plan.backend.legs, ['core', 'slack']);
+  assert.deepEqual(plan.backend.legs, ['slack', 'slack-replay', 'timeline']);
   assert.equal(plan.backend.full, false);
 });
 
@@ -58,19 +58,25 @@ test('merge groups select the union across queued changes', () => {
   const plan = selectSuites('merge_group', changes);
   assert.deepEqual(Object.keys(plan.frontend).filter(suite => plan.frontend[suite]), ['layout']);
   assert.deepEqual(plan.backend.targets, ['threads_test']);
-  assert.deepEqual(plan.backend.legs, ['core']);
+  assert.deepEqual(plan.backend.legs, ['timeline']);
   assert.equal(plan.backend.full, false);
   assert.deepEqual(selectOtherJobs('merge_group', changes).clients, { tui: false });
   assert.equal(selectSuites('merge_group', [...changes, change('infra/db/schema.sql')]).backend.full, true);
 });
 
-test('Rust tests select only the required partition and special emoji job', () => {
-  for (const [name, leg, emoji] of [['threads_test', 'core', false], ['slack_link_test', 'slack', false], ['emoji_service_test', 'core', true]]) {
+test('isolated Rust edits retain their dedicated replay, queue and emoji checks', () => {
+  for (const [name, legs] of [
+    ['threads_test', ['timeline']],
+    ['slack_link_test', ['slack', 'slack-replay']],
+    ['forwards_test', ['slack-replay', 'timeline']],
+    ['integrations_status_test', ['collab', 'roles']],
+    ['emoji_service_test', ['timeline']],
+  ]) {
     const plan = selectSuites('pull_request', [change(`backend/tests/${name}.rs`)]);
-    assert.deepEqual(plan.backend.legs, [leg]);
-    assert.equal(plan.backend.emoji, emoji);
+    assert.deepEqual(plan.backend.legs, legs);
+    assert.equal(plan.backend.emoji, name === 'emoji_service_test');
     assert.ok(Object.values(plan.frontend).every(v => !v));
-    assert.deepEqual(cargoCommands(plan.backend, leg, []), [['test', '--test', name]]);
+    assert.deepEqual(legs.flatMap(leg => cargoCommands(plan.backend, leg, [])), [['test', '--test', name]]);
   }
 });
 
@@ -167,7 +173,11 @@ test('push, manual, deletions and missing diff always run all suites', () => {
     assert.equal(selectSuites(name, [change('frontend/e2e/oidc.spec.ts')]).backend.full, true);
   }
   for (const changes of [undefined, [], [{ status: 'D', path: 'backend/tests/threads_test.rs' }], [{ status: 'R100', path: 'backend/tests/threads_test.rs' }]]) {
-    for (const name of ['pull_request', 'merge_group']) assert.equal(selectSuites(name, changes).backend.full, true);
+    for (const name of ['pull_request', 'merge_group']) {
+      const { backend } = selectSuites(name, changes);
+      assert.equal(backend.full, true);
+      assert.deepEqual(backend.legs, selectSuites('push').backend.legs);
+    }
   }
 });
 
@@ -176,17 +186,22 @@ test('full Rust partitions cover every current test once and retain ignored Acti
   for (const name of [...slackTests, ...Object.values(routeTestTargets).flat()]) {
     assert.ok(files.includes(`${name}.rs`), name);
   }
-  const commands = ['slack', 'core'].map(leg => cargoCommands({ full: true }, leg, files));
-  const targets = commands.flatMap(c => c[0].filter((_, i) => i > 0 && i % 2 === 0));
+  const { backend } = selectWorkflowPlan('push', 'ci-backend');
+  assert.deepEqual(backend.legs, ['timeline', 'access', 'collab', 'slack', 'slack-budget', 'slack-replay', 'roles']);
+  const commands = backend.legs.flatMap(leg => cargoCommands(backend, leg, files));
+  const targets = commands.flatMap(args => args.filter((_, i) => args[i - 1] === '--test'));
   assert.deepEqual(targets.sort(), files.filter(f => f.endsWith('.rs')).map(f => f.slice(0, -3)).sort());
-  assert.deepEqual(commands[0][1], ['test', '--lib', 'activitypub::', '--', '--include-ignored', '--test-threads=1']);
-  assert.deepEqual(commands[1][1], ['test', '--lib', 'apps::zap::', '--', '--ignored', '--test-threads=1']);
+  assert.deepEqual(commands.filter(args => args.includes('--lib')), [
+    ['test', '--lib', 'activitypub::', '--', '--ignored', '--test-threads=1'],
+    ['test', '--lib', 'apps::zap::', '--', '--ignored', '--test-threads=1'],
+  ]);
+  assert.ok(cargoCommands({ ...backend, check: false }, 'roles', files)[0].includes('--include-ignored'));
 });
 
 test('empty selected Rust partitions never invoke a bare cargo test, invalid targets fail', () => {
   assert.deepEqual(cargoCommands({ full: false, targets: ['threads_test'] }, 'slack', []), []);
-  assert.throws(() => cargoCommands({ full: true }, 'core', []));
-  assert.throws(() => cargoCommands({ full: false, targets: ['--help'] }, 'core', []));
+  assert.throws(() => cargoCommands({ full: true }, 'timeline', []));
+  assert.throws(() => cargoCommands({ full: false, targets: ['--help'] }, 'timeline', []));
   assert.throws(() => cargoCommands({ full: false, targets: [] }, 'wrong', []));
 });
 
@@ -210,7 +225,7 @@ test('classified backend routes select dedicated targets and independently edite
   const { backend } = selectSuites('pull_request', changes);
   assert.equal(backend.source, true);
   assert.equal(backend.full, false);
-  assert.deepEqual(backend.legs, ['core', 'slack']);
+  assert.deepEqual(backend.legs, ['access', 'slack', 'timeline']);
   assert.deepEqual(backend.targets, ['apns_test', 'app_event_sources_test', 'channel_pins_test', 'typing_test']);
   assert.equal(selectSuites('merge_group', changes).backend.full, true);
   const shared = selectSuites('pull_request', [...changes, change('backend/src/routes/mod.rs')]);
@@ -273,7 +288,7 @@ test('Rust case filters run exact names and fall back independently per binary',
   const selection = { full: false, targets: ['threads_test', 'typing_test'] };
   const changes = [change('backend/tests/threads_test.rs'), change('backend/tests/typing_test.rs')];
   const input = {
-    selection, leg: 'core', base: 'a'.repeat(40), changes,
+    selection, leg: 'timeline', base: 'a'.repeat(40), changes,
     git: (command, args) => args[1].split(':')[1],
     run: (command, args, options) => ({
       status: 0,
@@ -282,7 +297,7 @@ test('Rust case filters run exact names and fall back independently per binary',
     log() {},
   };
   const filters = rustCaseFilters(input);
-  assert.deepEqual(cargoCommands(selection, 'core', [], filters), [
+  assert.deepEqual(cargoCommands(selection, 'timeline', [], filters), [
     ['test', '--test', 'typing_test'],
     ['test', '--test', 'threads_test', '--', '--exact', 'first', 'second'],
   ]);

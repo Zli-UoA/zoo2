@@ -268,9 +268,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        # テストバイナリーは 1 つの DB を共有し、プロセス内の Mutex で共有行を守っているので、
-        # バイナリー同士は並列に動かせない。そこで、DB ごと分けた 2 つの job に振り分ける。
-        # backend-e2e-selection.mjs と同じ区分で、選ばれたテストがある側だけ実行する。
+        # バイナリー間の共有行を守るため、各枠の DB は分離し、枠内は直列で実行する。
         leg: ${{ fromJSON(inputs.test-plan || needs.test-selection.outputs.plan || '{}').backend.legs }}
     env:
       COMPOSE_PROJECT_NAME: zoo-ci-backend-${{ matrix.leg }}-${{ github.run_id }}-${{ github.run_attempt }}
@@ -279,7 +277,7 @@ jobs:
       S3_PORT: "0"
       S3_CONSOLE_PORT: "0"
       ACTIVITYPUB_BASE_URL: https://zoo.example.com
-      # 34 個のテストバイナリーをそれぞれリンクするので、デバッグ情報を行番号だけにしてリンクを軽くする。
+      # テストバイナリーをそれぞれリンクするので、デバッグ情報を行番号だけにしてリンクを軽くする。
       # panic のバックトレースの行番号は残る。
       CARGO_PROFILE_DEV_DEBUG: line-tables-only
     if: >-
@@ -297,41 +295,61 @@ jobs:
         with:
           persist-credentials: false
       - name: Setup Node
+        if: matrix.leg != 'slack-budget'
         uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7
         with:
           node-version: 24
       - name: Read Rust toolchain
+        if: matrix.leg != 'slack-budget'
         id: rust-toolchain
         working-directory: .
         # Install only the toolchain pinned in rust-toolchain.toml, not stable as well.
         run: echo "channel=$(sed -n 's/^channel = "\(.*\)"$/\1/p' rust-toolchain.toml)" >> "$GITHUB_OUTPUT"
       - name: Setup Rust
+        if: matrix.leg != 'slack-budget'
         uses: dtolnay/rust-toolchain@683b588c487a69d01f6c6ddf40f036ff682cc2c8 # master
         with:
           toolchain: ${{ steps.rust-toolchain.outputs.channel }}
 
       - name: Restore Cache
+        if: matrix.leg != 'slack-budget'
         uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
         with:
           # キャッシュの保存は main だけにする。PR ごとに数百 MB ずつ保存すると、容量の上限（10GB）を超えて、main のキャッシュも追い出される。
           save-if: ${{ github.ref == 'refs/heads/main' }}
           workspaces: backend
 
-      - name: Start PostgreSQL, Electric, and RustFS
+      - name: Start isolated test services
+        env:
+          LEG: ${{ matrix.leg }}
         working-directory: .
         run: |
-          docker compose -f infra/db/compose.yml up -d --wait
-          postgres_port=$(docker compose -f infra/db/compose.yml port postgres 5432)
-          electric_port=$(docker compose -f infra/db/compose.yml port electric 3000)
-          rustfs_port=$(docker compose -f infra/db/compose.yml port rustfs 9000)
+          compose=(docker compose -f infra/db/compose.yml)
+          case "$LEG" in
+            slack-budget|roles) services=(postgres) ;;
+            slack-replay) services=(postgres rustfs) ;;
+            *) services=(postgres electric rustfs) ;;
+          esac
+          "${compose[@]}" up -d --wait "${services[@]}"
+          postgres_port=$("${compose[@]}" port postgres 5432)
           echo "DATABASE_URL=postgres://root:password@${postgres_port}/zoo?sslmode=disable" >> "$GITHUB_ENV"
-          echo "ELECTRIC_URL=http://${electric_port}" >> "$GITHUB_ENV"
-          echo "S3_ENDPOINT=http://${rustfs_port}" >> "$GITHUB_ENV"
+          for service in "${services[@]}"; do
+            case "$service" in
+              electric)
+                port=$("${compose[@]}" port electric 3000)
+                echo "ELECTRIC_URL=http://$port" >> "$GITHUB_ENV" ;;
+              rustfs)
+                port=$("${compose[@]}" port rustfs 9000)
+                echo "S3_ENDPOINT=http://$port" >> "$GITHUB_ENV" ;;
+            esac
+          done
 
       - name: Setup Atlas
+        if: matrix.leg != 'slack-budget' && matrix.leg != 'slack-replay'
         uses: ariga/setup-atlas@28f0b75814c08b1a265b75713c120cfad46433ae # v0
 
       - name: Validate migrations and upgrade path from base branch
+        if: matrix.leg != 'slack-budget' && matrix.leg != 'slack-replay'
         working-directory: .
         env:
           BASE_REF: ${{ github.event_name == 'pull_request' && github.base_ref || github.event.merge_group.base_ref || '' }}
@@ -393,11 +411,12 @@ jobs:
           fi
 
       - name: Apply migrations
+        if: matrix.leg != 'slack-budget' && matrix.leg != 'slack-replay'
         working-directory: ./infra
         run: atlas migrate apply --config file://db/atlas.hcl --env local
 
       - name: Check integration queue read limits
-        if: matrix.leg == 'core'
+        if: matrix.leg == 'roles'
         working-directory: .
         run: |
           db=(docker compose -f infra/db/compose.yml exec -T postgres psql -qX -U root -v ON_ERROR_STOP=1)
@@ -410,7 +429,7 @@ jobs:
             python3 backend/sql/test-integration-queue-budget.py
 
       - name: Check federation queue history budget
-        if: matrix.leg == 'core'
+        if: matrix.leg == 'roles'
         working-directory: .
         run: |
           compose=(docker compose -f infra/db/compose.yml)
@@ -419,25 +438,30 @@ jobs:
           "${db[@]}" -d federation_queue_budget -1 < infra/db/schema.sql
           python3 backend/sql/test-federation-queue-budget.py --compose federation_queue_budget
 
-      - name: Check Slack worker role and import replay
-        if: matrix.leg == 'core' || matrix.leg == 'slack'
+      - name: Prepare Slack worker grants and run budget or replay
+        env:
+          LEG: ${{ matrix.leg }}
+        if: matrix.leg == 'slack-budget' || matrix.leg == 'slack-replay'
         working-directory: .
         run: |
           compose=(docker compose -f infra/db/compose.yml)
           db=("${compose[@]}" exec -T postgres psql -qX -U root -v ON_ERROR_STOP=1)
-          "${db[@]}" -d postgres -c "CREATE DATABASE slack_test"
           password=$(openssl rand -hex 24)
           printf "CREATE ROLE zoo_slack_worker LOGIN NOINHERIT PASSWORD '%s';\n" "$password" | "${db[@]}" -d postgres
-          "${db[@]}" -d slack_test -1 < infra/db/schema.sql
           "${compose[@]}" exec -T postgres mkdir -p /tmp/slack/sql /tmp/slack/domains/{core,media,slack}/src
           for file in sql/{test-slack-grants,slack-grants,slack-legacy}.sql domains/{core,media,slack}/src/import.sql; do
             "${compose[@]}" cp "backend/$file" "postgres:/tmp/slack/$file"
           done
+          if [[ "$LEG" == slack-budget ]]; then
+            "${db[@]}" -d postgres -c "CREATE DATABASE slack_budget"
+            "${db[@]}" -d slack_budget -1 < infra/db/schema.sql
+            "${db[@]}" -d slack_budget -f /tmp/slack/sql/slack-grants.sql
+            SLACK_BUDGET_COMPOSE=1 python3 backend/sql/test-slack-budget.py
+            exit 0
+          fi
+          "${db[@]}" -d postgres -c "CREATE DATABASE slack_test"
+          "${db[@]}" -d slack_test -1 < infra/db/schema.sql
           "${db[@]}" -d slack_test -f /tmp/slack/sql/test-slack-grants.sql
-          "${db[@]}" -d postgres -c "CREATE DATABASE slack_budget"
-          "${db[@]}" -d slack_budget -1 < infra/db/schema.sql
-          "${db[@]}" -d slack_budget -f /tmp/slack/sql/slack-grants.sql
-          SLACK_BUDGET_COMPOSE=1 python3 backend/sql/test-slack-budget.py
           export DATABASE_URL="${DATABASE_URL/\/zoo\?/\/slack_test?}"
           export SLACK_IMPORT_TEST_DATABASE_URL="$DATABASE_URL"
           export SLACK_WORKER_TEST_DATABASE_URL="${DATABASE_URL/root:password@/zoo_slack_worker:$password@}"
@@ -448,7 +472,6 @@ jobs:
           env -u SLACK_WORKER_TEST_DATABASE_URL cargo test --locked -p backend --test slack_import_test -- test_slack_import_removes_zip_uploaded_after_cancel cleanup_retries_only_the_exports_own_zip --ignored --test-threads=1
           env -u SLACK_WORKER_TEST_DATABASE_URL cargo test --locked -p backend --test slack_files_test -- encryption_after_upload_retries_only_unreferenced_objects offline_cleanup_is_scoped_and_counts_each_file_once --ignored --test-threads=1
           cargo test --locked -p backend --lib -- slack::local::tests::rejects_mismatched_team_before_calling_slack --ignored --exact
-          cargo test --locked -p backend --test slack_reformat_test -- reformat_checks_the_core_mode_loaded_from_dotenv --exact
           socket_dir="$(mktemp -d /tmp/zoo-slack.XXXXXX)"
           trap 'rm -rf "$socket_dir"' EXIT
           SLACK_WORKER_SOCKET="$socket_dir/worker.sock" cargo test --locked -p backend --test slack_api_import_test -- test_user_imports_own_private_channel_through_the_api --exact
@@ -472,7 +495,12 @@ jobs:
           SLACK_IMPORT_TEST_DATABASE_URL="$DATABASE_URL" cargo test --locked -p backend --test slack_import_test -- private_zip_save_guard_rejects_changed_targets_without_a_transient_database_error --exact --ignored
 
       - name: Check notify role, lease fencing and delivery eligibility
-        if: matrix.leg == 'core'
+        env:
+          UNIT_TESTED: >-
+            ${{ fromJSON(inputs.test-plan || needs.test-selection.outputs.plan || '{}').backend.check &&
+                (fromJSON(inputs.test-plan || needs.test-selection.outputs.plan || '{}').backend.full ||
+                 fromJSON(inputs.test-plan || needs.test-selection.outputs.plan || '{}').backend.source) }}
+        if: matrix.leg == 'roles'
         working-directory: .
         run: |
           # Keep the role and fixtures in the disposable CI cluster only.
@@ -489,9 +517,12 @@ jobs:
           export DATABASE_URL="${DATABASE_URL/\/zoo\?/\/notify_test?}"
           export NOTIFY_TEST_DATABASE_URL="${DATABASE_URL/root:password@/zoo_notify_worker:$password@}"
           cd backend
-          cargo test --locked -p backend --lib push::worker:: -- --include-ignored --skip enqueue_api --test-threads=1
+          mode=--include-ignored
+          if [[ "$UNIT_TESTED" == true ]]; then mode=--ignored; fi
+          cargo test --locked -p backend --lib push::worker:: -- "$mode" --skip enqueue_api --test-threads=1
 
       - name: e2e test
+        if: matrix.leg != 'slack-budget' && matrix.leg != 'slack-replay'
         env:
           DEV_AUTH_ENABLED: "true"
           LEG: ${{ matrix.leg }}

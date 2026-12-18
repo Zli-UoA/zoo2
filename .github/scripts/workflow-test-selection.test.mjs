@@ -356,7 +356,7 @@ const hasTomllib = childProcess.spawnSync('python3', ['-c', 'import tomllib'], {
   timeout: 5000, stdio: 'ignore',
 }).status === 0;
 
-test('a Calls edit retains shared builds and both integration legs in PRs and the merge queue', () => {
+test('a Calls edit retains shared builds and all special DB checks in PRs and the merge queue', () => {
   const path = 'backend/domains/calls/src/lib.rs';
   const changes = [{ status: 'M', path }];
   const pr = selectPrPlans(changes);
@@ -378,7 +378,9 @@ test('a Calls edit retains shared builds and both integration legs in PRs and th
         assert.ok(commands.includes(target), target);
       }
     }
-    assert.deepEqual(backend.legs, ['slack', 'core']);
+    assert.deepEqual(backend.legs, narrow
+      ? ['access', 'slack-budget', 'slack-replay', 'roles']
+      : ['timeline', 'access', 'collab', 'slack', 'slack-budget', 'slack-replay', 'roles']);
   }
   assert.equal(selectWorkflowPlan('push', 'ci-backend', changes).backend.packages, undefined);
 });

@@ -62,7 +62,7 @@ backend/sql/test-notify-budget.sql は psql の -v total=300000 と -v total=100
 両規模とも滞留の検索は部分索引の Index Only Scan で 1 行または 0 行、各 1 loop。
 処理済み行がすべて未来のケースでは通常の ready_at 索引も選ばれる。
 期限を過ぎた通常・削除待ちを半数ずつ混ぜた 30 万／100 万件では通話専用の部分索引を使用し、
-着信、終了とも対象 1 行、空なら 0 行で各 1 loop。CI の backend e2e (core) では専用の空 DB で権限・競合・認可を検査する。
+着信、終了とも対象 1 行、空なら 0 行で各 1 loop。CI Backend の `e2e (roles)` では専用の空 DB で権限・競合・認可を検査する。
 
 ### 追加計測の上限
 
