@@ -680,11 +680,21 @@ pub(super) async fn encryption_after_upload_retries_only_unreferenced_objects(
         (false, LatePut),
         (false, MissedRegistration),
     ] {
-        tokio::time::timeout(
+        let constraint = format!("simulate_registration_{}", uuid::Uuid::new_v4().simple());
+        let result = tokio::time::timeout(
             std::time::Duration::from_secs(45),
-            lost_put_response(database_url, job, change),
+            lost_put_response(database_url, job, change, &constraint),
         )
-        .await??;
+        .await;
+        if change == MissedRegistration {
+            let (db, driver) = tokio_postgres::connect(database_url, tokio_postgres::NoTls).await?;
+            tokio::spawn(driver);
+            db.batch_execute(&format!(
+                "ALTER TABLE slack_files DROP CONSTRAINT IF EXISTS {constraint}"
+            ))
+            .await?;
+        }
+        result??;
     }
     Ok(())
 }
@@ -703,6 +713,7 @@ async fn lost_put_response(
     database_url: &str,
     job: bool,
     change: UploadChange,
+    constraint: &str,
 ) -> anyhow::Result<()> {
     let missed = change == UploadChange::MissedRegistration;
     let late = change == UploadChange::LatePut || missed;
@@ -873,14 +884,14 @@ async fn lost_put_response(
         tokio::spawn(driver);
         if missed {
             let fixture = uuid::Uuid::parse_str(&message)?;
-            db.batch_execute(&format!("ALTER TABLE slack_files ADD CONSTRAINT simulate_registration_failure CHECK (message_id<>'{fixture}' OR NOT (cleanup_started AND status='pending')) NOT VALID")).await?;
+            db.batch_execute(&format!("ALTER TABLE slack_files ADD CONSTRAINT {constraint} CHECK (message_id<>'{fixture}' OR NOT (cleanup_started AND status='pending')) NOT VALID")).await?;
         }
         resume.send(()).await?;
         let outcome = task.await;
         if missed {
-            db.batch_execute(
-                "ALTER TABLE slack_files DROP CONSTRAINT simulate_registration_failure",
-            )
+            db.batch_execute(&format!(
+                "ALTER TABLE slack_files DROP CONSTRAINT {constraint}"
+            ))
             .await?;
         }
         outcome??;

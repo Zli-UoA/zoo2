@@ -64,6 +64,7 @@ erDiagram
       text attachment_id
       text upload_key
       boolean cleanup_started
+      boolean cleanup_counted
       text error
       integer attempts
       boolean in_content

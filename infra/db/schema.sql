@@ -2287,6 +2287,7 @@ CREATE TABLE slack_files (
   attachment_id text,
   upload_key text,
   cleanup_started boolean NOT NULL DEFAULT false,
+  cleanup_counted boolean NOT NULL DEFAULT false,
   error text,
   attempts integer NOT NULL DEFAULT 0,
   in_content boolean NOT NULL DEFAULT false,
@@ -2316,6 +2317,10 @@ CREATE INDEX idx_slack_files_message ON slack_files (team_id, message_id);
 CREATE INDEX idx_slack_files_recovery ON slack_files (created_at,slack_file_id,message_id)
   WHERE status='pending' OR (upload_key IS NOT NULL AND NOT cleanup_started AND status IN ('failed','skipped'));
 CREATE INDEX idx_slack_pending_cleanup ON slack_files (lease_until NULLS FIRST,team_id,slack_file_id,message_id)
+  WHERE cleanup_started AND upload_key IS NOT NULL AND status='pending';
+CREATE INDEX idx_slack_expired_files ON slack_files (lease_until)
+  WHERE status='pending' AND lease_token IS NOT NULL AND NOT cleanup_started;
+CREATE INDEX idx_slack_team_cleanup ON slack_files (team_id,lease_until NULLS FIRST,slack_file_id,message_id)
   WHERE cleanup_started AND upload_key IS NOT NULL AND status='pending';
 CREATE INDEX idx_slack_retired_uploads ON slack_files (updated_at,team_id,slack_file_id,message_id)
   WHERE cleanup_started AND upload_key IS NOT NULL AND status='skipped' AND lease_token IS NULL;

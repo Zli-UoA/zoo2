@@ -110,7 +110,7 @@ $command$;
 CREATE OR REPLACE FUNCTION slack_private.finish_import(text,text,text,text,text) RETURNS SETOF text
 LANGUAGE sql SECURITY DEFINER SET search_path = pg_catalog, public, pg_temp AS $command$
 UPDATE slack_import_jobs SET status=$3,processed_messages=$4::bigint,total_files=$5::bigint,
-  processed_files=(SELECT count(*) FROM slack_files WHERE job_id=$1 AND status<>'pending'),
+  processed_files=(SELECT count(*) FROM slack_files WHERE job_id=$1 AND (status<>'pending' OR cleanup_counted)),
   attempts=0,error=NULL,lease_until=NULL,lease_token=NULL,available_at=now(),updated_at=now(),
   finished_at=CASE WHEN $3='completed' THEN now() END WHERE id=$1 AND lease_token=$2 AND status='importing' AND source_id IS NOT NULL AND $3 IN ('fetching_files','completed') AND processed_messages=total_messages AND $4::bigint=total_messages AND lease_until>clock_timestamp()
 RETURNING json_build_object('ok',true)::text
@@ -119,7 +119,7 @@ $command$;
 CREATE OR REPLACE FUNCTION slack_private.finish_files(text,text) RETURNS SETOF text
 LANGUAGE sql SECURITY DEFINER SET search_path = pg_catalog, public, pg_temp AS $command$
 UPDATE slack_import_jobs SET status='completed',finished_at=now(),attempts=0,error=NULL,
-  processed_files=(SELECT count(*) FROM slack_files WHERE job_id=$1 AND status<>'pending'),
+  processed_files=(SELECT count(*) FROM slack_files WHERE job_id=$1 AND (status<>'pending' OR cleanup_counted)),
   lease_until=NULL,lease_token=NULL,updated_at=now() WHERE id=$1 AND lease_token=$2 AND status='fetching_files' AND lease_until>clock_timestamp()
 RETURNING '{}'::text
 $command$;
@@ -148,7 +148,7 @@ ON CONFLICT (team_id,slack_file_id,message_id) DO UPDATE
     mimetype=CASE WHEN $13::boolean THEN EXCLUDED.mimetype ELSE slack_files.mimetype END,
     size=CASE WHEN $13::boolean THEN EXCLUDED.size ELSE slack_files.size END,
     url_private_download=CASE WHEN $13::boolean THEN EXCLUDED.url_private_download ELSE slack_files.url_private_download END,
-    status='pending',attempts=0,error=NULL,lease_until=NULL,lease_token=NULL,updated_at=now()
+    status='pending',cleanup_counted=false,attempts=0,error=NULL,lease_until=NULL,lease_token=NULL,updated_at=now()
   WHERE EXCLUDED.url_private_download<>'' AND NOT slack_files.cleanup_started AND slack_files.upload_key IS NULL
     AND slack_files.channel_id=EXCLUDED.channel_id AND (slack_files.lease_until IS NULL OR slack_files.lease_until<now())
     AND ((slack_files.slack_channel_id IS NULL AND $13::boolean

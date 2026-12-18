@@ -535,7 +535,7 @@ async fn retry_cleanup(s: &WorkerState) -> Result<(), AppError> {
         if key != format!("attachments/{}/{id}", field("channel")) {
             continue;
         }
-        match s
+        let present = match s
             .s3_client
             .head_object()
             .bucket(&s.config.s3.bucket)
@@ -543,18 +543,28 @@ async fn retry_cleanup(s: &WorkerState) -> Result<(), AppError> {
             .send()
             .await
         {
-            Ok(_) => {
-                let mut tx = db.transaction().await?;
-                exec(
-                    &mut tx,
-                    include_str!("recover_upload.sql"),
-                    &[team, file, message, key],
-                )
-                .await?;
-                tx.commit().await?;
+            Ok(_) => "true",
+            Err(e) if e.as_service_error().is_some_and(|err| err.is_not_found()) => "false",
+            Err(e) => {
+                tracing::warn!(error=%e,"Failed to check retired Slack upload");
+                continue;
             }
-            Err(e) if e.as_service_error().is_some_and(|err| err.is_not_found()) => {}
-            Err(e) => tracing::warn!(error=%e,"Failed to check retired Slack upload"),
+        };
+        // HEAD 済みの同じ世代だけ再登録または次回確認を 1 時間後に延ばす。
+        let result: Result<(), AppError> = async {
+            let mut tx = db.transaction().await?;
+            exec(
+                &mut tx,
+                include_str!("recover_upload.sql"),
+                &[team, file, message, key, field("generation"), present],
+            )
+            .await?;
+            tx.commit().await?;
+            Ok(())
+        }
+        .await;
+        if let Err(e) = result {
+            tracing::warn!(error=%e,"Failed to reschedule retired Slack upload");
         }
     }
     Ok(())
@@ -3486,6 +3496,9 @@ pub(super) async fn insert_message(
 
 #[derive(Debug, Deserialize)]
 struct PendingFile {
+    // 遅着 PUT の再清掃は、元の取得で処理済み件数に含まれている。
+    #[serde(default)]
+    counted: bool,
     team_id: String,
     slack_file_id: String,
     message_id: String,
@@ -3689,7 +3702,7 @@ async fn fetch_files(s: &WorkerState, job: &Job, lease: &Lease) -> Result<(), Ap
                      attempts=attempts+CASE WHEN $3 IN ('pending','failed') THEN 1 ELSE 0 END,updated_at=now() \
                      WHERE team_id=$1 AND slack_file_id=$2 AND message_id=$6 AND job_id=$7 AND status='pending' \
                      AND lease_token=$8 AND lease_until>clock_timestamp() \
-                     RETURNING json_build_object('ok',true)::text",
+                     RETURNING json_build_object('counted',cleanup_counted)::text",
                     &[
                         &file.team_id,
                         &file.slack_file_id,
@@ -3712,7 +3725,7 @@ async fn fetch_files(s: &WorkerState, job: &Job, lease: &Lease) -> Result<(), Ap
                     // 全件を数え直さず、処理済みになった分だけ進める
                     "UPDATE slack_import_jobs SET processed_files=processed_files+CASE WHEN $3='pending' THEN 0 ELSE 1 END,\
                      updated_at=now() WHERE id=$1 AND lease_token=$2",
-                    &[&job.id, &job.token, status],
+                    &[&job.id, &job.token, if updated[0]["counted"]==true {"pending"} else {status}],
                 )
                 .await?;
                 tx.commit().await?;
@@ -3918,48 +3931,8 @@ pub enum FileStep {
 async fn fail_exhausted_files(s: &WorkerState, team: &str) -> Result<(), AppError> {
     let mut db = s.db.clone();
     let mut tx = db.transaction().await?;
-    let condition = "status='pending' AND lease_token IS NOT NULL AND lease_until<now() AND attempts>=$2::integer AND NOT cleanup_started \
-                     AND ($1='' OR team_id=$1)";
     let limit = MAX_FILE_ATTEMPTS.to_string();
-    // 終わったジョブの行は、ジョブの `processed_files` も数え直す。結果を書くときと同じく、ジョブの行を先にロックする
-    let jobs: Vec<String> = query(
-        &mut tx,
-        &format!(
-            "SELECT json_build_object('job',job_id)::text FROM slack_files WHERE job_id IS NOT NULL AND {condition} \
-             GROUP BY job_id ORDER BY job_id"
-        ),
-        &[team, &limit],
-    )
-    .await?
-    .into_iter()
-    .filter_map(|row| row["job"].as_str().map(str::to_string))
-    .collect();
-    for job in &jobs {
-        query(
-            &mut tx,
-            "SELECT json_build_object('ok',true)::text FROM slack_import_jobs WHERE id=$1 FOR UPDATE",
-            &[job],
-        )
-        .await?;
-    }
-    exec(
-        &mut tx,
-        &format!(
-            "UPDATE slack_files SET status='failed',error='Fetching the file stopped repeatedly and was given up',\
-             lease_token=NULL,lease_until=NULL,updated_at=now() WHERE {condition}"
-        ),
-        &[team, &limit],
-    )
-    .await?;
-    for job in &jobs {
-        exec(
-            &mut tx,
-            "UPDATE slack_import_jobs SET processed_files=(SELECT count(*) FROM slack_files WHERE job_id=$1 AND status<>'pending') \
-             WHERE id=$1",
-            &[job],
-        )
-        .await?;
-    }
+    exec(&mut tx, include_str!("reap_files.sql"), &[team, &limit]).await?;
     tx.commit().await?;
     Ok(())
 }
@@ -4000,12 +3973,12 @@ async fn claim_file(
              AND (f.job_id IS NULL OR EXISTS(SELECT 1 FROM slack_import_jobs j WHERE j.id=f.job_id \
                   AND j.status IN ('completed','failed','cancelled'))) \
              ORDER BY f.created_at,f.slack_file_id,f.message_id LIMIT 1 FOR UPDATE OF f SKIP LOCKED) \
-             UPDATE slack_files f SET status='pending',lease_token=$2,lease_until=now()+{FILE_LEASE_SQL},attempts=f.attempts+1,updated_at=now() \
+             UPDATE slack_files f SET cleanup_counted=f.cleanup_counted OR f.status<>'pending',status='pending',lease_token=$2,lease_until=now()+{FILE_LEASE_SQL},attempts=f.attempts+1,updated_at=now() \
              FROM c WHERE f.team_id=c.team_id AND f.slack_file_id=c.slack_file_id AND f.message_id=c.message_id \
              RETURNING json_build_object('team_id',f.team_id,'slack_file_id',f.slack_file_id,\
              'message_id',f.message_id,'channel_id',f.channel_id,'uploader_id',f.uploader_id,'name',f.name,\
              'mimetype',f.mimetype,'size',f.size,'url',f.url_private_download,'attempts',f.attempts,\
-             'job_id',f.job_id,'lease_token',f.lease_token)::text"
+             'job_id',f.job_id,'counted',f.cleanup_counted,'lease_token',f.lease_token)::text"
         ),
         &[
             team,
@@ -4069,7 +4042,17 @@ async fn orphan_files_step(
         let mut db = s.db.clone();
         let mut tx = db.transaction().await?;
         let token = uuid::Uuid::new_v4().to_string();
-        let rows = query(&mut tx, include_str!("claim_cleanup.sql"), &[team, &token]).await?;
+        let base = include_str!("claim_cleanup.sql");
+        let claim = if team.is_empty() {
+            base.to_owned()
+        } else {
+            base.replace("/*team*/", "team_id BETWEEN $1 AND $1 AND")
+                .replace(
+                    "lease_until NULLS FIRST,team_id",
+                    "team_id,lease_until NULLS FIRST",
+                )
+        };
+        let rows = query(&mut tx, &claim, &[team, &token]).await?;
         tx.commit().await?;
         let Some(row) = rows.into_iter().next() else {
             return Ok(FileStep::Idle);
@@ -4222,14 +4205,11 @@ async fn write_file_result(
         return Ok(false);
     }
     record_file_result(&mut tx, file, status, error).await?;
-    if let Some(job_id) = file.job_id.as_deref() {
-        exec(
-                &mut tx,
-                "UPDATE slack_import_jobs SET processed_files=(SELECT count(*) FROM slack_files WHERE job_id=$1 AND status<>'pending') \
-                 WHERE id=$1",
-                &[job_id],
-            )
-            .await?;
+    if status != "pending"
+        && !file.counted
+        && let Some(job_id) = file.job_id.as_deref()
+    {
+        exec(&mut tx, include_str!("increment_files.sql"), &[job_id]).await?;
     }
     tx.commit().await?;
     Ok(true)
@@ -4546,7 +4526,7 @@ async fn lock_file_result(
 ) -> Result<(), AppError> {
     // `insert_message` と同じ順 (messages → slack_files) にロックして、同期との行き違いのデッドロックを避ける
     query(tx, crate::core_import::pin_message(), &[&file.message_id]).await?;
-    // 終わったジョブの行は、結果を書くときに、ジョブの `processed_files` も数え直す。同時に書く行の結果を
+    // 結果と同時に処理済み件数を加算する。同時に書く行の結果を
     // 取りこぼさないよう、ジョブの行を先にロックする (messages → ジョブ → slack_files の順)
     if let Some(job_id) = file.job_id.as_deref() {
         query(
