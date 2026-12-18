@@ -1,6 +1,8 @@
 """Read the backend workspace without invoking rustup in selection jobs."""
 import json
 from pathlib import Path
+import subprocess
+import sys
 import tomllib
 
 ROOT = Path(__file__).resolve().parents[2] / "backend"
@@ -54,5 +56,24 @@ def workspace_graph():
     return graph
 
 
+def check_against_cargo(graph):
+    # Only the backend check job has the pinned toolchain installed.
+    metadata = json.loads(subprocess.check_output(
+        ["cargo", "metadata", "--locked", "--offline", "--no-deps", "--format-version=1"],
+        cwd=ROOT,
+    ))
+    packages = metadata["packages"]
+    members = {Path(p["manifest_path"]).parent.resolve(): p["name"] for p in packages}
+    actual = {}
+    for package in packages:
+        paths = {Path(dep["path"]).resolve() for dep in package["dependencies"] if dep.get("path")}
+        actual[package["name"]] = sorted(members[path] for path in paths if path in members)
+    if actual != graph:
+        sys.exit(f"Workspace mismatch: selector={graph}, cargo={actual}")
+
+
 if __name__ == "__main__":
-    print(json.dumps(workspace_graph(), sort_keys=True))
+    graph = workspace_graph()
+    if sys.argv[1:] == ["--check"]:
+        check_against_cargo(graph)
+    print(json.dumps(graph, sort_keys=True))
