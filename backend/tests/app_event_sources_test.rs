@@ -1104,29 +1104,38 @@ async fn file_lifecycle_rate_limit_and_app_administration_have_real_sources() ->
     Ok(())
 }
 
-async fn wait_for_message_write(
-    state: &AppState,
-    holder: &mut toasty::Transaction<'_>,
-    query: &str,
-) -> anyhow::Result<()> {
-    let pid = apps::one(holder, "SELECT to_json(pg_backend_pid())::text", &[]).await?;
+async fn backend_pid(tx: &mut toasty::Transaction<'_>) -> anyhow::Result<i64> {
+    let pid = apps::one(tx, "SELECT to_json(pg_backend_pid())::text", &[]).await?;
+    pid.as_i64()
+        .ok_or_else(|| anyhow::anyhow!("PostgreSQL backend PID"))
+}
+
+async fn wait_for_blocked_session(state: &AppState, blocker: i64) -> anyhow::Result<i64> {
     let mut db = state.db.clone();
     tokio::time::timeout(std::time::Duration::from_secs(5), async {
         loop {
             let mut observer = db.transaction().await?;
             let blocked = apps::one(
                 &mut observer,
-                "SELECT to_json(EXISTS(SELECT 1 FROM pg_stat_activity WHERE $1::text::int=ANY(pg_blocking_pids(pid)) AND query LIKE $2))::text",
-                &[&pid.to_string(), query],
-            ).await?;
+                "SELECT COALESCE(json_agg(pid),'[]'::json)::text FROM pg_stat_activity
+                 WHERE datname=current_database() AND wait_event_type='Lock'
+                   AND $1::text::int=ANY(pg_blocking_pids(pid))",
+                &[&blocker.to_string()],
+            )
+            .await?;
             observer.rollback().await?;
-            if blocked == true {
-                return Ok::<_, anyhow::Error>(());
+            let sessions = blocked.as_array().expect("blocked sessions");
+            anyhow::ensure!(
+                sessions.len() <= 1,
+                "multiple sessions blocked by {blocker}: {blocked}"
+            );
+            if let [session] = sessions.as_slice() {
+                return Ok(session.as_i64().expect("blocked backend PID"));
             }
             tokio::time::sleep(std::time::Duration::from_millis(10)).await;
         }
-    }).await??;
-    Ok(())
+    })
+    .await?
 }
 
 #[tokio::test]
@@ -1179,7 +1188,7 @@ async fn unfurl_rechecks_membership_and_token_after_waiting_for_an_edited_post()
             )
             .await
         });
-        wait_for_message_write(&f.state, &mut holder, "%FOR NO KEY UPDATE%").await?;
+        wait_for_blocked_session(&f.state, backend_pid(&mut holder).await?).await?;
         match change {
             "membership" => {
                 apps::one(&mut holder,"DELETE FROM channel_user WHERE channel_id=$1 AND user_id=$2 RETURNING '{}'::text",&[&f.channel,&f.bot]).await?;
@@ -1212,6 +1221,9 @@ async fn unfurl_rechecks_membership_and_token_after_waiting_for_an_edited_post()
         holder.commit().await?;
         let (actual, body) = request.await?;
         assert_eq!(actual, status, "{change}: {body}");
+        if change == "removed" {
+            assert_eq!(body["error"], "Link is not present in this message");
+        }
         if status == StatusCode::FORBIDDEN {
             assert_eq!(body["code"], "APP_PENDING_APPROVAL", "{change}: {body}");
         }
@@ -1241,15 +1253,27 @@ async fn oversized_unfurl_url_is_rejected_without_writing() -> anyhow::Result<()
         let query: String = (0..chunks)
             .map(|_| Uuid::new_v4().simple().to_string())
             .collect();
+        let url = format!("https://example.com/object?q={query}");
+        let message = ok(
+            &f.app,
+            "POST",
+            "/api/messages",
+            &f.owner,
+            json!({"channel_id":f.channel,"content":url}),
+        )
+        .await;
+        let id = message["data"]["id"].as_str().unwrap();
         let (status, body) = request(
             &f.app,
             "POST",
-            &path,
+            &format!("/api/apps/v1/messages/{id}/unfurls"),
             &f.token,
-            json!({"url":format!("https://example.com/object?q={query}"),"card":{"title":"Preview"}}),
+            json!({"url":url,"card":{"title":"Preview"}}),
         )
         .await;
         assert_eq!(status, StatusCode::BAD_REQUEST, "{chunks} chunks: {body}");
+
+        assert_eq!(body["error"], "Link is too long for a preview");
 
         let mut db = f.state.db.clone();
         let mut tx = db.transaction().await?;
@@ -1315,7 +1339,7 @@ async fn unfurl_same_key_waits_for_the_unfurl_row_before_locking_the_post() -> a
         )
         .await
     });
-    wait_for_message_write(&f.state, &mut legacy, "%INSERT INTO app_link_unfurls%").await?;
+    wait_for_blocked_session(&f.state, backend_pid(&mut legacy).await?).await?;
     // The legacy writer can still update the message while the request waits on the same unfurl key.
     apps::one(
         &mut legacy,
@@ -1345,26 +1369,15 @@ async fn unfurl_same_key_waits_for_the_unfurl_row_before_locking_the_post() -> a
 async fn message_extensions_discard_writes_when_authorization_changes_during_a_post_lock()
 -> anyhow::Result<()> {
     let routes = [
-        (
-            "files",
-            "POST",
-            json!([]),
-            "%UPDATE messages SET app_attachments%",
-        ),
+        ("files", "POST", json!([])),
         (
             "components",
             "POST",
             json!({"flags":32768,"components":[{"type":10,"content":"changed"}]}),
-            "%FOR UPDATE%",
         ),
-        (
-            "metadata",
-            "PATCH",
-            json!({"flag":"changed"}),
-            "%UPDATE messages SET metadata%",
-        ),
+        ("metadata", "PATCH", json!({"flag":"changed"})),
     ];
-    for (awaits_approval, (suffix, method, payload, waiting)) in
+    for (awaits_approval, (suffix, method, payload)) in
         [false, true].into_iter().flat_map(|awaits_approval| {
             routes
                 .iter()
@@ -1392,7 +1405,7 @@ async fn message_extensions_discard_writes_when_authorization_changes_during_a_p
         let path = format!("/api/apps/v1/messages/{id}/{suffix}");
         let pending =
             tokio::spawn(async move { request(&router, method, &path, &token, payload).await });
-        wait_for_message_write(&f.state, &mut holder, waiting).await?;
+        wait_for_blocked_session(&f.state, backend_pid(&mut holder).await?).await?;
         if awaits_approval {
             apps::one(
                 &mut holder,
@@ -1418,8 +1431,7 @@ async fn message_extensions_discard_writes_when_authorization_changes_during_a_p
 }
 
 #[tokio::test]
-async fn restoring_mixed_message_changes_releases_the_message_before_waiting_on_an_unfurl()
--> anyhow::Result<()> {
+async fn restoring_unfurls_is_atomic_across_cancellation_and_resend() -> anyhow::Result<()> {
     use backend::components::backfill::{Change, restore};
 
     let f = fixture_with_pool(json!([]), 8).await?;
@@ -1443,8 +1455,11 @@ async fn restoring_mixed_message_changes_releases_the_message_before_waiting_on_
     )
     .await;
     let mut db = f.state.db.clone();
-    let mut holder = db.transaction().await?;
-    let previous = apps::one(&mut holder,"SELECT json_build_object('components',u.components,'projection',m.app_unfurls)::text FROM app_link_unfurls u JOIN messages m ON m.id=u.message_id WHERE u.message_id=$1 AND u.installation_id=$2 AND u.url=$3 FOR UPDATE OF u",&[id,&f.installation,url]).await?;
+    let mut read = db.transaction().await?;
+    let snapshot = "SELECT json_build_object('components',u.components,'projection',m.app_unfurls)::text FROM app_link_unfurls u JOIN messages m ON m.id=u.message_id WHERE u.message_id=$1 AND u.installation_id=$2 AND u.url=$3";
+    let args = [id, f.installation.as_str(), url];
+    let previous = apps::one(&mut read, snapshot, &args).await?;
+    read.rollback().await?;
     let changes = vec![
         Change {
             table: "messages.app_unfurls".into(),
@@ -1459,25 +1474,53 @@ async fn restoring_mixed_message_changes_releases_the_message_before_waiting_on_
             new: previous["components"].as_str().unwrap().to_owned(),
         },
     ];
-    let restore_db = f.state.db.clone();
-    let pending = tokio::spawn(async move { restore(&restore_db, &changes).await });
-    wait_for_message_write(
-        &f.state,
-        &mut holder,
-        "%UPDATE app_link_unfurls SET components=NULL%",
-    )
-    .await?;
-    apps::one(
-        &mut holder,
-        "SELECT '{}'::text FROM messages WHERE id=$1 FOR NO KEY UPDATE NOWAIT",
-        &[id],
-    )
-    .await?;
-    holder.commit().await?;
-    assert_eq!(pending.await??, 2);
-    let mut after = db.transaction().await?;
-    let restored = apps::one(&mut after,"SELECT json_build_array(m.app_unfurls::jsonb,u.components)::text FROM app_link_unfurls u JOIN messages m ON m.id=u.message_id WHERE u.message_id=$1 AND u.installation_id=$2 AND u.url=$3",&[id,&f.installation,url]).await?;
-    assert_eq!(restored, json!([[], null]));
+    for cancel in [true, false] {
+        let mut holder = db.transaction().await?;
+        apps::one(
+            &mut holder,
+            "SELECT '{}'::text FROM messages WHERE id=$1 FOR NO KEY UPDATE",
+            &[id],
+        )
+        .await?;
+        let restore_db = f.state.db.clone();
+        let changes = changes.clone();
+        let pending = tokio::spawn(async move { restore(&restore_db, &changes).await });
+        let restore_pid =
+            wait_for_blocked_session(&f.state, backend_pid(&mut holder).await?).await?;
+        assert_eq!(apps::one(&mut holder, snapshot, &args).await?, previous);
+        if cancel {
+            pending.abort();
+            assert!(pending.await.unwrap_err().is_cancelled());
+            holder.commit().await?;
+        } else {
+            let router = f.app.clone();
+            let token = f.token.clone();
+            let path = path.clone();
+            let resend = tokio::spawn(async move {
+                ok(
+                    &router,
+                    "POST",
+                    &path,
+                    &token,
+                    json!({"url":url,"card":{"title":"Backfilled"}}),
+                )
+                .await
+            });
+            wait_for_blocked_session(&f.state, restore_pid).await?;
+            holder.commit().await?;
+            assert_eq!(pending.await??, 2);
+            resend.await?;
+        }
+        let mut read = db.transaction().await?;
+        assert_eq!(apps::one(&mut read, snapshot, &args).await?, previous);
+        read.rollback().await?;
+    }
+    // A newer projection must prevent reverting the corresponding unfurl.
+    let mut changed = changes;
+    changed[0].new = "[]".into();
+    assert_eq!(restore(&db, &changed).await?, 0);
+    let mut read = db.transaction().await?;
+    assert_eq!(apps::one(&mut read, snapshot, &args).await?, previous);
     Ok(())
 }
 

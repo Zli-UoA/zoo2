@@ -247,42 +247,78 @@ pub async fn run(
     Ok(report)
 }
 
+async fn restore_change(tx: &mut toasty::Transaction<'_>, c: &Change) -> Result<usize, AppError> {
+    let (sql, old) = match c.table.as_str() {
+        "messages" => (
+            "UPDATE messages SET components=NULL WHERE id=$1 AND components=$2 AND $3='' RETURNING '{}'::text",
+            String::new(),
+        ),
+        "app_link_unfurls" => (
+            "UPDATE app_link_unfurls SET components=NULL WHERE message_id=$1::jsonb->>0 AND installation_id=$1::jsonb->>1 AND url=$1::jsonb->>2 AND components=$2 AND $3='' RETURNING '{}'::text",
+            String::new(),
+        ),
+        // 作り直した後に展開が付いた行（値が変わった行）は戻さない。old は保存していた文字列のまま戻す
+        "messages.app_unfurls" => (
+            "UPDATE messages SET app_unfurls=$3 WHERE id=$1 AND app_unfurls=$2 RETURNING '{}'::text",
+            c.old.as_str().unwrap_or_default().to_string(),
+        ),
+        "app_ui" => (
+            "UPDATE app_ui SET document=$3 WHERE id=$1 AND document=$2 RETURNING '{}'::text",
+            c.old.to_string(),
+        ),
+        _ => return Ok(0),
+    };
+    Ok(
+        query(tx, sql, &[c.id.as_str(), c.new.as_str(), old.as_str()])
+            .await?
+            .len(),
+    )
+}
+
 /// `run` が書いた変更を元に戻す。戻した件数を返す。
 pub async fn restore(db: &toasty::Db, changes: &[Change]) -> Result<usize, AppError> {
+    let mut unfurls = std::collections::BTreeMap::<String, Vec<&Change>>::new();
+    let mut other = Vec::new();
+    for change in changes {
+        match change.table.as_str() {
+            "app_link_unfurls" => {
+                let [message, _, _] = serde_json::from_str::<[String; 3]>(&change.id)
+                    .map_err(|_| AppError::BadRequest("Invalid unfurl backup key".into()))?;
+                unfurls.entry(message).or_default().push(change);
+            }
+            "messages.app_unfurls" => unfurls.entry(change.id.clone()).or_default().push(change),
+            _ => other.push(change),
+        }
+    }
+
+    let mut db = db.clone();
     let mut restored = 0;
-    // A request saves the unfurl before locking its message. Commit each run of
-    // the same table separately so restore never holds both kinds of row locks.
-    for batch in changes
-        .chunk_by(|first, next| first.table == next.table)
-        .flat_map(|table| table.chunks(BATCH))
-    {
-        let mut db = db.clone();
+    for entries in unfurls.values_mut() {
+        // The API locks its unfurl before its message. Order the remaining keys
+        // consistently across restores, even if the backup lines were reordered.
+        entries.sort_by_key(|change| (change.table.as_str(), change.id.as_str()));
         let mut tx = db.transaction().await?;
         suppress(&mut tx).await?;
-        for c in batch {
-            let (sql, old) = match c.table.as_str() {
-                "messages" => (
-                    "UPDATE messages SET components=NULL WHERE id=$1 AND components=$2 AND $3='' RETURNING '{}'::text",
-                    String::new(),
-                ),
-                "app_link_unfurls" => (
-                    "UPDATE app_link_unfurls SET components=NULL WHERE message_id=$1::jsonb->>0 AND installation_id=$1::jsonb->>1 AND url=$1::jsonb->>2 AND components=$2 AND $3='' RETURNING '{}'::text",
-                    String::new(),
-                ),
-                // 作り直した後に展開が付いた行（値が変わった行）は戻さない。old は保存していた文字列のまま戻す
-                "messages.app_unfurls" => (
-                    "UPDATE messages SET app_unfurls=$3 WHERE id=$1 AND app_unfurls=$2 RETURNING '{}'::text",
-                    c.old.as_str().unwrap_or_default().to_string(),
-                ),
-                "app_ui" => (
-                    "UPDATE app_ui SET document=$3 WHERE id=$1 AND document=$2 RETURNING '{}'::text",
-                    c.old.to_string(),
-                ),
-                _ => continue,
-            };
-            restored += query(&mut tx, sql, &[c.id.as_str(), c.new.as_str(), old.as_str()])
-                .await?
-                .len();
+        let mut count = 0;
+        for entry in entries.iter() {
+            if restore_change(&mut tx, entry).await? == 0 {
+                // Leave this message and its unfurls together if any value has changed.
+                break;
+            }
+            count += 1;
+        }
+        if count == entries.len() {
+            tx.commit().await?;
+            restored += count;
+        } else {
+            tx.rollback().await?;
+        }
+    }
+    for batch in other.chunks(BATCH) {
+        let mut tx = db.transaction().await?;
+        suppress(&mut tx).await?;
+        for change in batch {
+            restored += restore_change(&mut tx, change).await?;
         }
         tx.commit().await?;
     }
