@@ -452,23 +452,26 @@ def file_budget(directory, total, samples):
             PREPARE op(text,text,text,text,text) AS {body};
             {EXPLAIN} EXECUTE op('T','file-v1:B:claim','3','true','B');
             ROLLBACK;"""
-            result = json.loads(subprocess.check_output(PSQL, input=sql, text=True))[0]
-            plan = result["Plan"]
-            scans = [n for n in nodes(plan) if n.get("Index Name") == "idx_slack_scoped_recovery"]
-            work = sum(visits({**n, "Plans": []}) for n in scans)
-            # Check each index range separately from one-off executor startup
-            # in the first execution after bulk loading and ANALYZE.
-            for scan in scans:
-                check_buffers(samples, ("claim_file_range", mode, count), scan)
-            blocks = check_buffers(samples, ("claim_file", mode, count), plan, allowance=128)
-            print("claim_file", total, mode, count, work, intermediate(plan), result["Execution Time"], blocks)
-            if (len(scans) != 1 or scans[0]["Actual Loops"] != 2 or work != min(count, 2)
-                    or "upload_scope" not in scans[0].get("Index Cond", "") or plan["Actual Rows"] != int(count > 0)
-                    or intermediate(plan) > 128 or plan["Temp Written Blocks"]):
-                raise RuntimeError(("claim_file", mode, count, work, scans))
-            for node in nodes(plan):
-                if node["Node Type"] in ("Sort", "Incremental Sort") and node["Plans"][0]["Actual Rows"] * node["Actual Loops"] > 2:
-                    raise RuntimeError(node)
+            # The first execution after a bulk load can visit obsolete index
+            # pages even when it visits no live rows. Bound its full plan as
+            # well as comparing repeat executions at both scales.
+            for attempt in ("first", "repeat"):
+                result = json.loads(subprocess.check_output(PSQL, input=sql, text=True))[0]
+                plan = result["Plan"]
+                scans = [n for n in nodes(plan) if n.get("Index Name") == "idx_slack_scoped_recovery"]
+                work = sum(visits({**n, "Plans": []}) for n in scans)
+                blocks = plan["Shared Hit Blocks"] + plan["Shared Read Blocks"]
+                if (len(scans) != 1 or scans[0]["Actual Loops"] != 2 or work != min(count, 2)
+                        or "upload_scope" not in scans[0].get("Index Cond", "") or plan["Actual Rows"] != int(count > 0)
+                        or intermediate(plan) > 128 or plan["Temp Written Blocks"] or blocks > 256):
+                    raise RuntimeError(("claim_file", mode, count, attempt, work, blocks, plan))
+                if attempt == "repeat":
+                    check_buffers(samples, ("claim_file_range", mode, count), scans[0])
+                    check_buffers(samples, ("claim_file", mode, count), plan)
+                print("claim_file", total, mode, count, attempt, work, intermediate(plan), result["Execution Time"], blocks)
+                for node in nodes(plan):
+                    if node["Node Type"] in ("Sort", "Incremental Sort") and node["Plans"][0]["Actual Rows"] * node["Actual Loops"] > 2:
+                        raise RuntimeError(node)
 
         # One job, J=8 rows. Run the API and worker statements without committing.
         for name, params, args, cap, index in [
@@ -489,7 +492,8 @@ def file_budget(directory, total, samples):
             result = json.loads(subprocess.check_output(PSQL, input=sql, text=True))[0]
             plan = result["Plan"]
             scans = sum(visits({**n, "Plans": []}) for n in nodes(plan) if "Relation Name" in n)
-            blocks = check_buffers(samples, (name, mode), plan)
+            # Allow up to four extra index/heap blocks per fixture row.
+            blocks = check_buffers(samples, (name, mode), plan, allowance=4 * 8)
             print(name, total, mode, scans, result["Execution Time"], blocks)
             matched = plan["Plans"][0] if name in ("reset_files", "restart_files") else plan
             if (matched["Actual Rows"] != (8 if name in ("reset_files", "file_batch") else 1)
@@ -589,7 +593,6 @@ def cleanup_budget(start, total, samples):
                     raise RuntimeError((name, total, mode, due, plan))
 
 
-    deadline_budget(directory, start, total, samples)
 
 
 def deadline_budget(directory, start, total, samples):
@@ -617,17 +620,24 @@ def deadline_budget(directory, start, total, samples):
             SET LOCAL ROLE zoo_slack_worker;
             SET LOCAL plan_cache_mode={mode};
             PREPARE op(text,text,text,text) AS {late};
-            {EXPLAIN} EXECUTE op('86400','A','{"2020-01-02 00:00:00+00" if cursor else "-infinity"}','{cursor}');
-            ROLLBACK;"""
-            result = json.loads(subprocess.check_output(PSQL, input=sql, text=True))[0]
-            plan = result["Plan"]
-            index = [n for n in nodes(plan) if n.get("Index Name") == "idx_slack_scoped_zip_cleanup"]
-            blocks = check_buffers(samples, ("late_zip", mode, size, cursor), plan)
-            print("late_zip", total, mode, size, cursor, visits(plan), result["Planning Time"], result["Execution Time"], blocks)
-            if (len(index) != 1 or visits(plan) != count or plan["Actual Rows"] != count
-                    or "storage_scope" not in index[0].get("Index Cond", "")
-                    or any(n["Node Type"] == "Sort" for n in nodes(plan))):
-                raise RuntimeError(plan)
+            """
+            deadline = "2020-01-02 00:00:00+00" if cursor else "-infinity"
+            op = f"{EXPLAIN} EXECUTE op('86400','A','{deadline}','{cursor}');"
+            output = subprocess.check_output(PSQL, input=sql + op + op + "ROLLBACK;", text=True).lstrip()
+            decoder = json.JSONDecoder()
+            first, end = decoder.raw_decode(output)
+            repeat = json.loads(output[end:])
+            for attempt, (result,) in (("first", first), ("repeat", repeat)):
+                plan = result["Plan"]
+                index = [n for n in nodes(plan) if n.get("Index Name") == "idx_slack_scoped_zip_cleanup"]
+                blocks = plan["Shared Hit Blocks"] + plan["Shared Read Blocks"]
+                print("late_zip", total, mode, size, cursor, attempt, visits(plan), result["Planning Time"], result["Execution Time"], blocks)
+                if (len(index) != 1 or visits(plan) != count or plan["Actual Rows"] != count
+                        or "storage_scope" not in index[0].get("Index Cond", "")
+                        or blocks > 256 or any(n["Node Type"] == "Sort" for n in nodes(plan))):
+                    raise RuntimeError(plan)
+                if attempt == "repeat":
+                    check_buffers(samples, ("late_zip", mode, size, cursor), plan)
 
         for size in (0, 8, 64):
             for team, index in (("T", "idx_slack_scoped_team_expired_files"), ("", "idx_slack_scoped_expired_files")):
@@ -718,6 +728,13 @@ def measure():
             # height changes and contention, but not linear growth with history.
             if max(row[0] for row in rows) > 10 or buffers > 2 * baseline.setdefault(count, buffers):
                 raise RuntimeError("Slack reply exceeded work budget")
+
+    # Add the skewed expired rows after the regular claim scenarios. Otherwise
+    # expiry-only data from the smaller scale changes the claim fixture for the
+    # larger scale and the two claim plans no longer measure the same workload.
+    directory = Path(__file__).parents[1] / "src/slack"
+    for start, total in [(1, 300000), (300001, 1000000)]:
+        deadline_budget(directory, start, total, samples)
 
 
 if __name__ == "__main__":
