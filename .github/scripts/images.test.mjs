@@ -158,18 +158,11 @@ test('fork, closed and stale PRs do not publish', async () => {
   }
 });
 test('docs-only PR publishes nothing and does not read the main SHA', async () => {
-  const fixture = planFixture({files: [{filename: 'README.md'}, {filename: 'docs/a.md', previous_filename: 'docs/b.md'}]});
+  const fixture = planFixture({files: [{filename: 'frontend/README.md'}, {filename: 'docs/a.md', previous_filename: 'docs/b.md'}]});
   await plan(fixture);
   assert.equal(fixture.outputs.enabled, 'false');
   assert.equal(fixture.outputs.matrix, undefined);
   assert.equal(fixture.readVersions(), false);
-});
-test('pullRequestComponents covers renames and huge diffs', () => {
-  assert.deepEqual(pullRequestComponents([{filename: 'docs/a.md'}]), []);
-  assert.deepEqual(pullRequestComponents([{filename: 'frontend/README.md'}]), []);
-  assert.equal(wantsPreview([{filename: 'frontend/README.md'}]), false);
-  assert.deepEqual(pullRequestComponents([{filename: 'docs/a.rs', previous_filename: 'backend/a.rs'}]), ['backend']);
-  assert.equal(pullRequestComponents(Array.from({length: 3000}, () => ({filename: 'docs/a.md'}))).length, 5);
 });
 test('Android-only inputs, test files and DB measurement tooling do not build app images', () => {
   const paths = ['frontend/vite.media-preview.config.ts',
@@ -188,7 +181,7 @@ test('wantsPreview needs a frontend change', () => {
   }
   assert.equal(wantsPreview([{filename: 'docs/a.tsx', previous_filename: 'frontend/a.tsx'}]), true);
   // backend・migrate だけ、ビルド用の共有ファイルだけでは、イメージはビルドしても Preview は付けない。
-  for (const filename of ['backend/src/main.rs', 'infra/db/migrations/1.sql', 'infra/Dockerfile-backend-deploy', '.github/scripts/image-plan.mjs', '.github/workflows/cd-images.yaml', '.dockerignore', 'docs/a.md']) {
+  for (const filename of ['backend/src/main.rs', 'infra/db/migrations/1.sql', 'infra/Dockerfile-backend-deploy', '.github/scripts/image-plan.mjs', '.github/workflows/cd-images.yaml', '.dockerignore', 'frontend/README.md', 'docs/a.md']) {
     assert.equal(wantsPreview([{filename}]), false, filename);
   }
   assert.equal(wantsPreview(Array.from({length: 3000}, () => ({filename: 'docs/a.md'}))), true);

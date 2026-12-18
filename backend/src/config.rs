@@ -969,52 +969,6 @@ mod tests {
     }
 
     #[test]
-    fn test_config_validate_ice_servers() {
-        let base_config = Config {
-            database_url: "test".to_string(),
-            host: "127.0.0.1".to_string(),
-            port: 8080,
-            electric_url: "test".to_string(),
-            electric_secret: None,
-            oidc: None,
-            dev_auth_enabled: false,
-            environment: "development".to_string(),
-            cors_allowed_origins: vec![],
-            web_origin: None,
-            webrtc_ice_servers_json: r#"[{"urls":["stun:stun.l.google.com:19302"]}]"#.to_string(),
-            sip_encryption_key: None,
-            phone_gateway: Default::default(),
-            s3: dummy_s3_config(),
-            slack: SlackConfig::default(),
-            e2ee_encrypted_channels_enabled: false,
-            translate_url: None,
-            thread_participants_read_timeout_ms:
-                crate::routes::threads::THREAD_PARTICIPANTS_READ_TIMEOUT_MS,
-        };
-
-        // 有効な JSON 配列
-        assert!(base_config.validate().is_ok());
-
-        // 不正な JSON
-        let invalid_json = Config {
-            webrtc_ice_servers_json: "not valid json".to_string(),
-            sip_encryption_key: None,
-            phone_gateway: Default::default(),
-            ..base_config.clone()
-        };
-        assert!(invalid_json.validate().is_err());
-
-        // 配列でない JSON
-        let not_array = Config {
-            webrtc_ice_servers_json: r#"{"urls":["stun:stun.l.google.com:19302"]}"#.to_string(),
-            sip_encryption_key: None,
-            phone_gateway: Default::default(),
-            ..base_config
-        };
-        assert!(not_array.validate().is_err());
-    }
-
-    #[test]
     fn test_config_validate_in_production() {
         // 本番環境で OIDC 設定なしはエラー
         let prod_no_oidc = Config {
@@ -1302,6 +1256,7 @@ mod tests {
             .is_ok()
         );
 
+        assert!(create_config("not valid json").validate().is_err());
         // 異常系: 配列でない
         assert!(
             create_config(r#"{"urls":"stun:example.com"}"#)
