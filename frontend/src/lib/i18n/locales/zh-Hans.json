@@ -1,4 +1,20 @@
 {
+  "integrationStatus": {
+    "title": "集成状态",
+    "loadError": "无法获取集成状态。",
+    "empty": "没有已注册的集成。",
+    "service": "服务",
+    "enabled": "已启用",
+    "disabled": "已禁用",
+    "oauth": "账号关联设置",
+    "configuration": "配置",
+    "configured": "已配置",
+    "unconfigured": "未配置",
+    "worker": "工作进程模式",
+    "embedded": "内置",
+    "dedicated": "专用进程",
+    "off": "关闭"
+  },
   "themeTopics": {
     "title": "主题话题",
     "description": "将已加入的频道按名称开头归入文件夹。请输入实际使用的前缀，例如 z- 或 z_。匹配多个前缀时使用最长的一个。",

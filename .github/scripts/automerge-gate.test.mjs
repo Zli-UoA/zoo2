@@ -196,13 +196,41 @@ test('fork review relay without linked PRs re-evaluates current reviews after a 
   assert.deepEqual(await resolvePullRequestNumbers({ github, context }), []);
 });
 
-test('resolve skips only unlinked default-branch pushes and still receives rerun starts', () => {
+test('a first manual CI start can revoke success after the requested PR lookup returned 503', async () => {
+  const f = fixture({ status: 'in_progress', conclusion: null });
+  const workflow_run = { name: 'CI Frontend', event: 'workflow_dispatch', run_attempt: 1, head_sha: f.pr.head.sha, pull_requests: [] };
+  const resolve = action => resolvePullRequestNumbers({
+    github: f.github, context: { repo: f.repo, eventName: 'workflow_run', payload: { action, workflow_run } },
+  });
+  f.github.rest.repos.listPullRequestsAssociatedWithCommit = async () => { throw new Error('503'); };
+  await assert.rejects(resolve('requested'), /503/);
+  f.github.rest.repos.listPullRequestsAssociatedWithCommit = async () => ({ data: [f.pr] });
+  for (const number of await resolve('in_progress')) await evaluatePullRequest({ ...f, number });
+  assert.deepEqual(f.writes.map(w => [w.sha, w.state]), [[f.pr.head.sha, 'pending']]);
+});
+
+test('resolve accepts every start and completion for eligible runs, including the first attempt', () => {
   const gate = readFileSync(new URL('../workflows/automerge-gate.yaml', import.meta.url), 'utf8');
   assert.match(gate, /types: \[requested, in_progress, completed\]/);
   const subscription = gate.split('  workflow_run:\n')[1].split('  check_run:')[0];
   assert.ok(subscription.includes('      - "DB ER diagram"'));
-  const condition = gate.split('  resolve:\n')[1].split('    if: >-\n')[1].split('    runs-on:')[0];
-  assert.ok(condition.includes(`(github.event_name != 'workflow_run' || github.event.workflow_run.event != 'push' ||
+  const condition = gate.split('  resolve:\n')[1].split('    if: >-\n')[1].split('    concurrency:')[0];
+  assert.doesNotMatch(condition, /github\.event\.action|workflow_run\.run_attempt/);
+  assert.ok(condition.includes(`(github.event_name != 'workflow_run' ||
+       !contains(fromJSON('["push","status","workflow_run","schedule"]'), github.event.workflow_run.event) ||
        github.event.workflow_run.head_branch != github.event.repository.default_branch ||
        github.event.workflow_run.pull_requests[0].number != null) &&`));
+});
+
+test('resolve only replaces pending notifications with the same lookup and review semantics', () => {
+  const gate = readFileSync(new URL('../workflows/automerge-gate.yaml', import.meta.url), 'utf8');
+  const concurrency = gate.split('  resolve:\n')[1].split('    concurrency:\n')[1]?.split('    runs-on:')[0] ?? '';
+  for (const source of ['workflow_run', 'check_run', 'check_suite']) {
+    assert.ok(concurrency.includes(`github.event.${source}.head_sha`), source);
+    assert.ok(concurrency.includes(`github.event.${source}.pull_requests[0].number`), source);
+    assert.ok(concurrency.includes(`github.event.${source}.pull_requests[1].number`), source);
+  }
+  assert.match(concurrency, /github.event.workflow_run.name == 'PR review relay'/);
+  assert.match(concurrency, /github.run_id/);
+  assert.match(concurrency, /cancel-in-progress: false/);
 });
