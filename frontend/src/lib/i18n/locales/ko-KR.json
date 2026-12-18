@@ -1,5 +1,9 @@
 {
   "integrationStatus": {
+    "slackQueueDescription": "예약 시각이 지난 항목입니다. 리스와 깨우기 신호는 집계에 반영하지 않습니다.",
+    "queueDue": "기한이 지난 작업",
+    "queueUnavailable": "가져올 수 없음",
+    "queueMore": "{{limit}}개 초과",
     "title": "연동 상태",
     "loadError": "연동 상태를 불러오지 못했습니다.",
     "empty": "등록된 연동이 없습니다.",

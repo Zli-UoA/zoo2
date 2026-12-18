@@ -1,5 +1,9 @@
 {
   "integrationStatus": {
+    "slackQueueDescription": "Items whose scheduled time has arrived. Lease state and wake signals do not affect this count.",
+    "queueDue": "Due jobs",
+    "queueUnavailable": "Unavailable",
+    "queueMore": "More than {{limit}}",
     "title": "Integration status",
     "loadError": "Couldn't load integration status.",
     "empty": "No integrations are registered.",

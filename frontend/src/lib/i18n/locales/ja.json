@@ -1,5 +1,9 @@
 {
   "integrationStatus": {
+    "slackQueueDescription": "予定時刻に達した項目です。リースや前倒しの通知は反映しません。",
+    "queueDue": "期限が来た処理",
+    "queueUnavailable": "取得できません",
+    "queueMore": "{{limit}}件超",
     "title": "統合の状態",
     "loadError": "統合の状態を取得できませんでした。",
     "empty": "登録された統合がありません。",

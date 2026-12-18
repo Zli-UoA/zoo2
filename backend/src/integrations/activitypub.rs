@@ -10,6 +10,7 @@ use crate::{
 pub(super) const DESCRIPTOR: Descriptor = Descriptor {
     id: "activitypub",
     name: "ActivityPub",
+    queue_due_sql: citadel_federation::QUEUE_DUE_SQL,
     mode_env: "ZOO_INTEGRATION_ACTIVITYPUB_MODE",
     legacy_mode: |dedicated| {
         if dedicated {
