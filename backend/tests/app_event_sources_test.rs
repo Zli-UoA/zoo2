@@ -1121,7 +1121,7 @@ async fn interaction_callbacks_and_remaining_lifecycle_events() -> anyhow::Resul
     )
     .await?;
     drop(tx);
-    let m=ok(a,"POST","/api/messages",u,json!({"channel_id":c,"content":format!("@{} https://example.com/object",bot["name"].as_str().unwrap())})).await;
+    let m=ok(a,"POST","/api/messages",u,json!({"channel_id":c,"content":format!("@{} https://example.com/object https://example.com/other",bot["name"].as_str().unwrap())})).await;
     let mid = m["data"]["id"].as_str().unwrap();
     ok(
         a,
@@ -1139,14 +1139,35 @@ async fn interaction_callbacks_and_remaining_lifecycle_events() -> anyhow::Resul
         json!({"message_id":mid}),
     )
     .await;
-    ok(
-        a,
-        "POST",
-        &format!("/api/apps/v1/messages/{mid}/unfurls"),
-        &f.token,
-        json!({"url":"https://example.com/object","card":{"title":"Object"}}),
+    let unfurls = format!("/api/apps/v1/messages/{mid}/unfurls");
+    let object = json!({"url":"https://example.com/object","card":{"title":"Object"}});
+    let other = json!({"url":"https://example.com/other","card":{"title":"Other"}});
+    tokio::join!(
+        ok(a, "POST", &unfurls, &f.token, object.clone()),
+        ok(a, "POST", &unfurls, &f.token, other),
+    );
+    let mut tx = db.transaction().await?;
+    let previews = apps::one(
+        &mut tx,
+        "SELECT app_unfurls FROM messages WHERE id=$1",
+        &[mid],
     )
-    .await;
+    .await?;
+    let previews = previews.as_array().expect("unfurls projection");
+    assert_eq!(previews.len(), 2);
+    for url in ["https://example.com/object", "https://example.com/other"] {
+        assert!(previews.iter().any(|preview| preview["url"] == url));
+    }
+    ok(a, "POST", &unfurls, &f.token, object).await;
+    let after_retry = apps::one(
+        &mut tx,
+        "SELECT app_unfurls FROM messages WHERE id=$1",
+        &[mid],
+    )
+    .await?;
+    tx.rollback().await?;
+    assert_eq!(after_retry.as_array().expect("unfurls projection").len(), 2);
+
     for kind in ["details", "comments"] {
         ok(
             a,
