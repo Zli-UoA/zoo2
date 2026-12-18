@@ -140,6 +140,11 @@ internal class AndroidPhoneHost(
                 "quality_audio_only" to app.t("call.qualityAudioOnly"),
                 "quality_audio_some" to app.t("call.qualityAudioSome"),
                 "switch_camera" to app.t("call.cameraSwitchDescription"),
+                "fullscreen" to app.t("call.videoFullscreen"),
+                "exit_fullscreen" to app.t("call.videoExitFullscreen"),
+                "zoom_in" to app.t("call.videoZoomIn"),
+                "zoom_out" to app.t("call.videoZoomOut"),
+                "zoom" to app.t("call.videoZoom"),
             )
         },
     )
