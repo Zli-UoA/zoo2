@@ -124,21 +124,25 @@ export function OfflineProvider({
   const startupShell = useRef<Promise<"cached" | "first-visit" | "ready" | "reloading"> | null>(
     null,
   );
+  /** バックグラウンドの SW 準備はタブ内で1回だけ行う。 */
+  const shellPreparationStarted = useRef(false);
 
-  // On a first visit, prepare the current worker in parallel with authentication.
+  // SW の準備や更新の確認で OPFS のオープンを止めない。準備は裏で行い、
+  // 更新があれば `AppUpdateButton` で知らせる。旧シェルのアセットは
+  // SW が退役キャッシュとして保持し、取得に失敗した場合は
+  // `vite:preloadError` の自動リロードが拾う。
   useEffect(() => {
     startupShell.current ??= canOpenCachedShell().then(async (cached) => {
       if (cached) {
         markStartup("shellCheck");
         return "cached";
       }
-      // 初回訪問だけ SW インストールを待たず OPFS の準備を先に始める。
-      // 登録済み・更新あり・working-shell 控えありは従来どおり待つ。
       if (await canStartWithoutWorker()) {
         markStartup("shellCheck");
         return "first-visit";
       }
-      return (await prepareUpdatedShell()) ? "reloading" : "ready";
+      markStartup("shellCheck");
+      return "ready";
     });
   }, []);
 
@@ -241,11 +245,12 @@ export function OfflineProvider({
           error instanceof OfflinePersistenceUnavailableError ? "unavailable" : "error";
       }
       if (
-        (shell === "cached" || shell === "first-visit") &&
-        startupShell.current === initialShell
+        (shell === "cached" || shell === "first-visit" || shell === "ready") &&
+        startupShell.current === initialShell &&
+        !shellPreparationStarted.current
       ) {
-        // A compatible cached worker can open OPFS without waiting for the deployed HTML.
-        // 初回訪問も同様に、OPFS を開いた後に SW の準備をバックグラウンドで行う。
+        // OPFS を開いた後に SW の準備をバックグラウンドで行う。
+        shellPreparationStarted.current = true;
         startupShell.current = Promise.resolve("ready");
         void prepareOfflineWorker()
           .catch(() => {})
@@ -254,7 +259,7 @@ export function OfflineProvider({
             // 本画面はもう出ている。裏で新しい版が見つかっても自動では
             // 再読み込みしない（入力中のフォームを消さない）。更新は
             // `AppUpdateButton` で知らせ、再読み込みは利用者が決める。
-            // 自動再読み込みは、本画面を出す前の `prepareUpdatedShell` だけ。
+            // 自動再読み込みは、DBオープンに失敗したときの再試行（`prepareUpdatedShell`）だけ。
             if (await isShellOutdated()) {
               setAppUpdateAvailable(true);
               return;

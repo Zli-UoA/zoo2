@@ -104,17 +104,17 @@ afterEach(() => {
   clearChannelMeasurementCache();
 });
 
-it("waits for the updated document instead of opening SQLite from a stale shell", async () => {
+it("opens SQLite without waiting for the updated document", async () => {
+  // 新しい版が用意されていても、起動時に再読み込みせずそのまま開く。
   mocks.reload.mockResolvedValue(true);
   render(
     <OfflineProvider config={{ devUserId: "dev", oidc: null } as AppConfig}>
       <button>App</button>
     </OfflineProvider>,
   );
-  await act(async () => {});
-  expect(mocks.reload).toHaveBeenCalled();
-  expect(mocks.open).not.toHaveBeenCalled();
-  expect(screen.queryByRole("button", { name: "App" })).toBeNull();
+  expect(await screen.findByRole("button", { name: "App" })).toBeVisible();
+  expect(mocks.open).toHaveBeenCalledExactlyOnceWith("dev-dev");
+  expect(mocks.reload).not.toHaveBeenCalled();
 });
 
 it("opens OPFS without waiting for the Service Worker on a first visit", async () => {
@@ -162,7 +162,7 @@ it("does not reload after a background deployment when retrying or changing name
     </OfflineProvider>,
   );
   const retry = await screen.findByRole("button", { name: "Retry storage" });
-  expect(mocks.reload).toHaveBeenCalledOnce();
+  expect(mocks.reload).not.toHaveBeenCalled();
   // A newer shell is now cached, but the current page is already in use.
   mocks.reload.mockResolvedValue(true);
   await act(async () => retry.click());
@@ -176,7 +176,7 @@ it("does not reload after a background deployment when retrying or changing name
   expect(screen.queryByRole("button", { name: "Retry storage" })).toBeNull();
   await screen.findByRole("button", { name: "Retry storage" });
   expect(mocks.open).toHaveBeenCalledTimes(3);
-  expect(mocks.reload).toHaveBeenCalledOnce();
+  expect(mocks.reload).not.toHaveBeenCalled();
 });
 
 it("resolves the current user again after reconnecting from an offline startup", async () => {
@@ -278,7 +278,7 @@ it("waits for user resolution before opening storage and mounting interactive ch
   await act(async () => {});
   expect(screen.queryByRole("button")).toBeNull();
   expect(mocks.open).not.toHaveBeenCalled();
-  expect(mocks.prepare).toHaveBeenCalledOnce();
+  expect(mocks.prepare).not.toHaveBeenCalled();
 
   await act(async () => {
     mocks.state = {
@@ -292,6 +292,8 @@ it("waits for user resolution before opening storage and mounting interactive ch
   });
   expect(await screen.findByRole("button", { name: "Create channel" })).toBeTruthy();
   expect(mocks.open).toHaveBeenCalledExactlyOnceWith("user-user-a");
+  // SW の準備は DB オープン後にバックグラウンドで始まる。
+  expect(mocks.prepare).toHaveBeenCalledOnce();
 });
 
 it("does not show the offline account if its SQLite open finishes after an online account switch", async () => {
@@ -381,13 +383,8 @@ it("keeps the last-user cache available when offline", async () => {
   expect(mocks.open).toHaveBeenCalledExactlyOnceWith("user-previous-user");
 });
 
-it("shows static chrome during the Service Worker update and SQLite open", async () => {
-  let complete!: () => void;
-  mocks.prepare.mockReturnValueOnce(
-    new Promise<void>((resolve) => {
-      complete = resolve;
-    }),
-  );
+it("shows static chrome during the SQLite open while the Service Worker prepares in the background", async () => {
+  mocks.prepare.mockImplementation(() => new Promise(() => {}));
   let finishOpen!: (handle: { persistence: object }) => void;
   mocks.open.mockReturnValueOnce(
     new Promise((resolve) => {
@@ -408,16 +405,16 @@ it("shows static chrome during the Service Worker update and SQLite open", async
   );
   expect(screen.getByRole("navigation", { name: "Startup navigation" })).toBeVisible();
   await act(async () => {});
-  expect(mocks.prepare).toHaveBeenCalledTimes(1);
-  expect(mocks.open).not.toHaveBeenCalled();
-  await act(async () => complete());
-  expect(mocks.reload).toHaveBeenCalledBefore(mocks.open);
+  // SW の準備は SQLite が開くまで始まらず、開くことも止めない。
+  expect(mocks.prepare).not.toHaveBeenCalled();
   expect(mocks.open).toHaveBeenCalledTimes(1);
+  expect(mocks.reload).not.toHaveBeenCalled();
   expect(screen.getByRole("navigation")).toBeVisible();
   expect(screen.queryByRole("button", { name: "Ready" })).toBeNull();
 
   await act(async () => finishOpen({ persistence: {} }));
   await screen.findByRole("button", { name: "Ready" });
+  expect(mocks.prepare).toHaveBeenCalledTimes(1);
   expect(screen.queryByRole("navigation")).toBeNull();
 });
 
