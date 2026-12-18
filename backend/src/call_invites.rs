@@ -275,7 +275,6 @@ struct MissedRow {
     inviter_id: String,
     invitee_id: String,
     notification_id: String,
-    channel_active: bool,
 }
 
 /// 定期処理。期限を過ぎた `pending` を `missed` にして不在着信の通知を作り、空の部屋の招待を取り消す。
@@ -331,10 +330,7 @@ pub async fn sweep(db: &mut toasty::Db) -> Result<(), AppError> {
          SELECT json_build_object(
              'id', m.id, 'channel_id', m.channel_id, 'inviter_id', m.inviter_id,
              'invitee_id', m.invitee_id,
-             'notification_id', md5('missed_call:' || m.id::text)::uuid::text,
-             'channel_active', EXISTS (
-                 SELECT 1 FROM channels ch WHERE ch.id = m.channel_id AND ch.deleted_at IS NULL
-             ))::text
+             'notification_id', md5('missed_call:' || m.id::text)::uuid::text)::text
          FROM missed m",
     )
     .exec(&mut tx)
@@ -342,7 +338,6 @@ pub async fn sweep(db: &mut toasty::Db) -> Result<(), AppError> {
     let missed: Vec<MissedRow> = parse_rows(rows);
     let candidates: Vec<_> = missed
         .iter()
-        .filter(|invite| invite.channel_active)
         .map(|invite| citadel_notify::MissedCall {
             id: &invite.notification_id,
             user_id: &invite.invitee_id,

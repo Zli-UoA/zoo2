@@ -1350,6 +1350,61 @@ async fn test_call_invite_lifecycle_and_permissions() -> anyhow::Result<()> {
 }
 
 #[tokio::test]
+async fn test_missed_call_recording_skips_a_channel_deleted_after_expiry() -> anyhow::Result<()> {
+    let mut w = invite_world().await?;
+    let channel = &w.public_ch;
+    put_presence(&mut w.db, channel, &w.alice).await?;
+    let (status, body) = invite(&w, &w.alice, channel, &[&w.bob]).await?;
+    assert!(status.is_success());
+    let invite_id = body["invites"][0]["id"].as_str().unwrap();
+
+    // Hold the expiry transaction at the point where it hands the batch to Notify.
+    let mut expiry = w.db.transaction().await?;
+    let updated = toasty::sql::statement(
+        "UPDATE call_invites SET status='missed', responded_at=statement_timestamp(),
+             expires_at=statement_timestamp() - interval '1 second' WHERE id=$1::uuid",
+    )
+    .bind(invite_id)
+    .exec(&mut expiry)
+    .await?;
+    assert_eq!(updated, 1);
+    let (status, _) = request(
+        &w.app,
+        &w.alice,
+        "DELETE",
+        &format!("/api/channels/{channel}"),
+        None,
+    )
+    .await?;
+    assert_eq!(status, StatusCode::OK);
+
+    let notification_id = uuid::Uuid::new_v4().to_string();
+    let notified = citadel_notify::record_missed_calls(
+        &mut expiry,
+        &[citadel_notify::MissedCall {
+            id: &notification_id,
+            user_id: &w.bob,
+            actor_id: &w.alice,
+            channel_id: channel,
+        }],
+    )
+    .await?;
+    expiry.commit().await?;
+
+    assert_eq!(invite_status(&mut w.db, invite_id).await?, "missed");
+    assert!(
+        notified.is_empty(),
+        "deleted channel created notification {notified:?}"
+    );
+    let rows = toasty::sql::query("SELECT id FROM notification_events WHERE id=$1")
+        .bind(notification_id.as_str())
+        .exec(&mut w.db)
+        .await?;
+    assert!(rows.is_empty());
+    Ok(())
+}
+
+#[tokio::test]
 async fn test_expired_call_invite_becomes_missed_call_notification() -> anyhow::Result<()> {
     let mut w = invite_world().await?;
     let (alice, bob) = (w.alice.clone(), w.bob.clone());
