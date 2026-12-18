@@ -1645,8 +1645,11 @@ async fn import(s: &WorkerState, job: &Job, lease: &Lease) -> Result<(), AppErro
     // 記録がない (古いジョブや最初の試行) ときは、処理済みの件数も数え直す
     let (mut progress, mut processed, total) = load_progress(&mut db, &job.id).await?;
     // 版のない既存ジョブは旧解析と ID 対応後の解析が混在する。予定件数は書き換えない。
-    let mut legacy = false;
-    if mappings.first().is_some_and(|m| m.count_version.is_none()) {
+    // 空文字は Slack 会話 ID にならない。最初の日付と同時に集計条件を保存し、
+    // 旧ワーカーの進捗を破棄するのは互換処理を始める一度だけにする。
+    let unversioned = mappings.first().is_some_and(|m| m.count_version.is_none());
+    let mut legacy = unversioned && progress.get("").is_some_and(|v| v == "legacy-v1");
+    if unversioned && !legacy && !progress.get("").is_some_and(|v| v == "current-v1") {
         let selected: Vec<_> = targets.iter().map(|(c, _, _)| c.clone()).collect();
         let team = team.clone();
         let (returned, old, current) = blocking(move || {
@@ -1678,6 +1681,10 @@ async fn import(s: &WorkerState, job: &Job, lease: &Lease) -> Result<(), AppErro
             progress.clear();
             processed = 0;
         }
+        progress.insert(
+            String::new(),
+            if legacy { "legacy-v1" } else { "current-v1" }.into(),
+        );
     }
     for (channel, channel_id, _) in &targets {
         lease.check()?;
@@ -1853,7 +1860,7 @@ async fn import(s: &WorkerState, job: &Job, lease: &Lease) -> Result<(), AppErro
             let progress_rows = query(
                 &mut tx,
                 "UPDATE slack_import_jobs SET processed_messages=$3::bigint,import_progress=$4,updated_at=now() \
-                 WHERE id=$1 AND lease_token=$2 \
+                 WHERE id=$1 AND lease_token=$2 AND lease_until>clock_timestamp() \
                  RETURNING json_build_object('ok',true)::text",
                 &[
                     &job.id,

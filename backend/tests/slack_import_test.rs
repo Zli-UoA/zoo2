@@ -7635,6 +7635,32 @@ async fn legacy_zip_counts_only_selected_channels_on_start_and_resume() -> anyho
     let (status, run) = start(&app, &admin, id, mappings.clone()).await?;
     assert_eq!(status, StatusCode::OK, "{run}");
     let run_id = run["id"].as_str().unwrap();
+    // 2日目を連続で止める。リース再取得時に初日を保存し直すと別のエラーになる。
+    let (pg, connection) =
+        tokio_postgres::connect(&api.config.database_url, tokio_postgres::NoTls).await?;
+    tokio::spawn(connection);
+    let gate = format!("resume_{suffix}");
+    pg.batch_execute(&format!("CREATE FUNCTION {gate}() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN
+        IF NEW.import_progress LIKE '%2024-01-02.json%' THEN RAISE EXCEPTION 'interrupt day two'; END IF;
+        IF OLD.import_progress IS NOT NULL THEN RAISE EXCEPTION 'replayed day one'; END IF; RETURN NEW; END $$;
+        CREATE TRIGGER {gate} BEFORE UPDATE OF import_progress ON slack_import_jobs
+        FOR EACH ROW WHEN (NEW.id='{run_id}') EXECUTE FUNCTION {gate}()")).await?;
+    for _ in 0..2 {
+        assert!(backend::slack::worker::run_job_once(&worker, run_id).await?);
+        let retry=sql(&api,"UPDATE slack_import_jobs SET available_at=now() WHERE id=$1 AND status='importing' AND lease_token IS NULL RETURNING json_build_object('count',processed_messages,'error',error)::text",&[run_id]).await?;
+        assert_eq!(retry[0]["count"], 9, "{retry:?}");
+        assert!(
+            retry[0]["error"]
+                .as_str()
+                .unwrap()
+                .contains("interrupt day two"),
+            "{retry:?}"
+        );
+    }
+    pg.batch_execute(&format!(
+        "DROP TRIGGER {gate} ON slack_import_jobs; DROP FUNCTION {gate}()"
+    ))
+    .await?;
     let done = drive(&worker, &app, &admin, run_id, "completed").await?;
     assert_eq!(run["total_messages"], 9);
     assert_eq!(done["processed_messages"], 9);
