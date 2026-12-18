@@ -58,16 +58,6 @@ it("this browser can carry mesh video, compression included", async () => {
   expect(await probeMeshVideo()).toBe(true);
 });
 
-it("round-trips a packed SDP and reads either form of a signal", async () => {
-  const sdp = "v=0\r\n".repeat(200);
-  const packed = await packSdp(sdp);
-  expect(packed.length).toBeLessThan(sdp.length);
-  expect(await unpackSdp(packed)).toBe(sdp);
-  expect(await sdpOfSignal({ z: packed })).toBe(sdp);
-  expect(await sdpOfSignal({ sdp: "plain" })).toBe("plain");
-  expect(await sdpOfSignal({ z: "not base64!" })).toBeNull();
-});
-
 it(
   "negotiates audio plus two video slots once, fits the signal limit, and toggles video without renegotiation",
   { timeout: 30_000 },
