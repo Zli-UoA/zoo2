@@ -1,15 +1,16 @@
 import XCTest
 
 final class ComponentUITests: XCTestCase {
-    private func launch() -> XCUIApplication {
+    private func launch(actions: Bool = false) -> XCUIApplication {
         let app = XCUIApplication()
         app.launchArguments = ["--uitesting-workspace", "--uitesting-app-components"]
+        if actions { app.launchArguments.append("--uitesting-app-actions") }
         app.launch()
         app.buttons["channel-11111111-1111-4111-8111-111111111111"].tap()
         return app
     }
 
-    @MainActor func testFlaggedComponentsReplaceBodyAndDisableControls() {
+    @MainActor func testComponentFlagsControlBodyVisibilityAndAvailableActions() {
         let app = launch()
         let title = app.staticTexts["ビルド結果"]
         XCTAssertTrue(title.waitForExistence(timeout: 10))
@@ -22,6 +23,11 @@ final class ComponentUITests: XCTestCase {
         XCTAssertFalse(app.buttons["実行"].isEnabled)
         XCTAssertFalse(app.staticTexts["この操作は Web 版で行えます"].exists)
         XCTAssertTrue(app.descendants(matching: .any)["component-chart"].exists)
+
+        XCTAssertTrue(app.staticTexts["併記の本文"].waitForExistence(timeout: 10))
+        XCTAssertTrue(app.staticTexts["併記の部品"].exists)
+        XCTAssertTrue(app.staticTexts["読めない部品の本文"].exists)
+        XCTAssertTrue(app.staticTexts["展開の部品 · APP"].exists || app.staticTexts["Tracker · APP"].exists)
     }
 
     @MainActor func testTablePagesAndSpoilerImage() {
@@ -42,23 +48,7 @@ final class ComponentUITests: XCTestCase {
         XCTAssertTrue(app.buttons["画像を隠す"].waitForExistence(timeout: 5))
     }
 
-    @MainActor func testUnflaggedComponentsKeepBodyAndUnreadableOnesFallBack() {
-        let app = launch()
-        XCTAssertTrue(app.staticTexts["併記の本文"].waitForExistence(timeout: 10))
-        XCTAssertTrue(app.staticTexts["併記の部品"].exists)
-        XCTAssertTrue(app.staticTexts["読めない部品の本文"].exists)
-        XCTAssertTrue(app.staticTexts["展開の部品 · APP"].exists || app.staticTexts["Tracker · APP"].exists)
-    }
-
     // MARK: - 操作
-
-    private func launchActions() -> XCUIApplication {
-        let app = XCUIApplication()
-        app.launchArguments = ["--uitesting-workspace", "--uitesting-app-components", "--uitesting-app-actions"]
-        app.launch()
-        app.buttons["channel-11111111-1111-4111-8111-111111111111"].tap()
-        return app
-    }
 
     private func invocation(_ app: XCUIApplication) -> String {
         app.staticTexts["preview-last-invocation"].label
@@ -69,7 +59,7 @@ final class ComponentUITests: XCTestCase {
     }
 
     @MainActor func testButtonSendsActionWithCurrentValues() {
-        let app = launchActions()
+        let app = launch(actions: true)
         let run = app.buttons["実行"]
         XCTAssertTrue(run.waitForExistence(timeout: 10))
         XCTAssertTrue(run.isEnabled)
@@ -81,7 +71,7 @@ final class ComponentUITests: XCTestCase {
     }
 
     @MainActor func testConfirmDialogGatesTheAction() {
-        let app = launchActions()
+        let app = launch(actions: true)
         let remove = app.buttons["削除"]
         XCTAssertTrue(remove.waitForExistence(timeout: 10))
         remove.tap()
@@ -97,7 +87,7 @@ final class ComponentUITests: XCTestCase {
     }
 
     @MainActor func testFormSubmitSendsLabelledValues() {
-        let app = launchActions()
+        let app = launch(actions: true)
         let field = app.textFields["名前を入力"]
         XCTAssertTrue(field.waitForExistence(timeout: 10))
         // 必須の入力が空のまま送信しても、送らずに案内を出す。
@@ -114,7 +104,7 @@ final class ComponentUITests: XCTestCase {
     }
 
     @MainActor func testFailureShowsErrorAndModalOpens() {
-        let app = launchActions()
+        let app = launch(actions: true)
         let fail = app.buttons["失敗"]
         XCTAssertTrue(fail.waitForExistence(timeout: 10))
         fail.tap()
@@ -131,7 +121,7 @@ final class ComponentUITests: XCTestCase {
     }
 
     @MainActor func testUnfurlOffersDetailsAndComments() {
-        let app = launchActions()
+        let app = launch(actions: true)
         // 親の識別子が上書きされるので、ラベルで探す。
         let details = app.buttons["詳細"]
         for _ in 0..<6 where !details.exists { app.swipeDown() }

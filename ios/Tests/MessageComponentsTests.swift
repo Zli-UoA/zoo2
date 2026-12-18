@@ -102,8 +102,15 @@ struct MessageComponentsTests {
         #expect(MessageLinks.bodySource(row) == .hidden)
         row.components = document(flags: 0, [text("部品")])
         #expect(MessageLinks.bodySource(row) == .text)
-        row.components = document([.object(["type": .string("nope")])])
-        if case .cards = MessageLinks.bodySource(row) {} else { Issue.record("読めない部品は無視して card に戻る") }
+        #expect(MessageAppContent(row).blocks.isEmpty)
+        for invalid in [document([.object(["type": .string("nope")])]), .object([:]), .string("{broken")] {
+            row.components = invalid
+            guard case .cards(let cards) = MessageLinks.bodySource(row) else {
+                Issue.record("読めない部品は無視して card に戻る")
+                continue
+            }
+            #expect(cards.first?.title == "カード")
+        }
         row.components = document([text("部品")])
         row.ciphertext = CiphertextText("{}")
         #expect(MessageLinks.bodySource(row) == .text)

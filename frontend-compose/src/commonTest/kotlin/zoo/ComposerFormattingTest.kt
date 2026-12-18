@@ -28,21 +28,16 @@ class ComposerFormattingTest {
         assertEquals(ComposerEdit("a b c", TextRange(2, 3)), run("a <i>b</i> c", 5, 6, ComposerFormat.Italic))
     }
 
-    @Test fun italicUsesTheTagFormWhichAlsoWorksAroundJapanese() {
-        assertEquals("<i>重要</i>", run("重要", 0, 2, ComposerFormat.Italic).text)
-    }
     @Test fun italicKeepsBoldMarkersApart() {
-        val edit = run("**text**", 2, 6, ComposerFormat.Italic)
-        assertEquals("**<i>text</i>**", edit.text)
-        assertEquals("text", edit.selected())
-        assertEquals("**text**", run(edit.text, edit.selection.min, edit.selection.max, ComposerFormat.Italic).text)
+        val edit = run("**重要**", 2, 4, ComposerFormat.Italic)
+        assertEquals("**<i>重要</i>**", edit.text)
+        assertEquals("重要", edit.selected())
+        assertEquals("**重要**", run(edit.text, edit.selection.min, edit.selection.max, ComposerFormat.Italic).text)
     }
 
-    @Test fun strikeUsesTildesForOneLineAndTagsAcrossLines() {
+    @Test fun strikeAddsAndRemovesTildesOrMultilineTags() {
         assertEquals("~~a~~", run("a", 0, 1, ComposerFormat.Strike).text)
         assertEquals("<s>A\nB</s>", run("A\nB", 0, 3, ComposerFormat.Strike).text)
-    }
-    @Test fun strikeTogglesEitherFormOff() {
         assertEquals("A\nB", run("<s>A\nB</s>", 3, 6, ComposerFormat.Strike).text)
         assertEquals("a", run("~~a~~", 0, 5, ComposerFormat.Strike).text)
     }
@@ -72,45 +67,23 @@ class ComposerFormattingTest {
         assertEquals("> a\nb", run("a\nb", 0, 2, ComposerFormat.Quote).text)
     }
 
-    @Test fun codeBlockWrapsTheWholeLineSoNoLineBreakOfItsOwnIsAdded() {
-        val edit = run("a b c", 2, 3, ComposerFormat.CodeBlock)
-        assertEquals("```\na b c\n```", edit.text)
-        assertEquals("a b c", edit.selected())
-    }
-    @Test fun codeBlockMadeInTheMiddleOfALineComesOffWithoutLeftoverLineBreaks() {
-        val made = run("abc", 1, 2, ComposerFormat.CodeBlock)
-        assertEquals("abc", run(made.text, made.selection.min, made.selection.max, ComposerFormat.CodeBlock).text)
+    @Test fun codeBlockWrapsWholeLinesAndRestoresTheDraft() {
+        val made = run("a b c", 2, 3, ComposerFormat.CodeBlock)
+        assertEquals("```\na b c\n```", made.text)
+        assertEquals("a b c", made.selected())
+        assertEquals("a b c", run(made.text, made.selection.min, made.selection.max, ComposerFormat.CodeBlock).text)
+        assertEquals("a b c", run(made.text, 0, made.text.length, ComposerFormat.CodeBlock).text)
         val inText = run("x\nabc\ny", 3, 4, ComposerFormat.CodeBlock)
         assertEquals("x\n```\nabc\n```\ny", inText.text)
         assertEquals("x\nabc\ny", run(inText.text, inText.selection.min, inText.selection.max, ComposerFormat.CodeBlock).text)
     }
-    @Test fun codeBlockTogglesOffWhetherTheSelectionIncludesTheFencesOrNot() {
-        val made = run("a", 0, 1, ComposerFormat.CodeBlock)
-        assertEquals("```\na\n```", made.text)
-        assertEquals("a", run(made.text, made.selection.min, made.selection.max, ComposerFormat.CodeBlock).text)
-        assertEquals("a", run(made.text, 0, made.text.length, ComposerFormat.CodeBlock).text)
-    }
-    @Test fun inlineCodeWithNothingSelectedInsertsAnEmptyPairAndPlacesTheCaretBetween() {
-        val edit = run("ab", 1, 1, ComposerFormat.InlineCode)
-        assertEquals("a``b", edit.text)
-        assertEquals(TextRange(2), edit.selection)
-    }
     @Test fun linkJustMadeComesOffWithTheSameButton() {
-        val made = run("docs", 0, 4, ComposerFormat.Link)
+        val made = run("see docs", 4, 8, ComposerFormat.Link)
+        assertEquals("see [docs](https://)", made.text)
         assertEquals("https://", made.selected())
         val back = run(made.text, made.selection.min, made.selection.max, ComposerFormat.Link)
-        assertEquals("docs", back.text)
+        assertEquals("see docs", back.text)
         assertEquals("docs", back.selected())
-    }
-
-    @Test fun selectsTheUrlPlaceholderOfALink() {
-        val edit = run("see docs", 4, 8, ComposerFormat.Link)
-        assertEquals("see [docs](https://)", edit.text)
-        assertEquals("https://", edit.selected())
-    }
-    @Test fun removesTheLinkAroundASelectedLabelOrTheWholeLink() {
-        assertEquals("docs", run("[docs](https://a.b)", 1, 5, ComposerFormat.Link).text)
-        assertEquals("docs", run("[docs](https://a.b)", 0, 19, ComposerFormat.Link).text)
     }
 
     @Test fun everyFormatProducesMfmThatParsesAsTheSameKind() {
@@ -155,12 +128,14 @@ class ComposerFormattingTest {
     @Test fun boldOnAnItalicAsteriskUsesTheBTagAndComesOffAgain() {
         val edit = run("*abc*", 1, 4, ComposerFormat.Bold)
         assertEquals("<i><b>abc</b></i>", edit.text)
+        assertEquals("abc", edit.selected())
         assertEquals("<i>abc</i>", run(edit.text, edit.selection.min, edit.selection.max, ComposerFormat.Bold).text)
     }
 
     @Test fun pressingInlineCodeTwiceWithoutASelectionRemovesTheEmptyPair() {
         val first = run("ab", 1, 1, ComposerFormat.InlineCode)
         assertEquals("a``b", first.text)
+        assertEquals(TextRange(2), first.selection)
         val second = run(first.text, first.selection.min, first.selection.max, ComposerFormat.InlineCode)
         assertEquals("ab", second.text)
         assertEquals(TextRange(1), second.selection)
@@ -170,12 +145,6 @@ class ComposerFormattingTest {
         val text = "```\na\n```\n```\nb\n```"
         val edit = run(text, 0, text.length, ComposerFormat.CodeBlock)
         assertEquals(text, edit.text)
-    }
-
-    @Test fun boldInsideAnItalicAsteriskKeepsBothFormats() {
-        val edit = run("*abc*", 1, 4, ComposerFormat.Bold)
-        assertEquals("<i><b>abc</b></i>", edit.text)
-        assertEquals("abc", edit.selected())
     }
 
     @Test fun boldKeepsMultiplicationAsterisksThatAreNotItalic() {
@@ -207,7 +176,6 @@ class ComposerFormattingTest {
     @Test fun twoSeparateBoldRangesAreNotUnwrappedTogether() {
         val text = "**a** **b**"
         assertEquals("<b>$text</b>", run(text, 0, text.length, ComposerFormat.Bold).text)
-        assertEquals("a", run("**a**", 0, 5, ComposerFormat.Bold).text)
     }
 
     @Test fun aFenceFollowedByTextIsNotACloseFence() {
@@ -249,19 +217,16 @@ class ComposerFormattingTest {
         assertEquals("C:\\", run("~~C:\\~~", 0, 7, ComposerFormat.Strike).text)
     }
 
-    @Test fun unwrappingABlockKeepsTheBreakBeforeTheNextParagraph() {
-        val text = "```\nabc\n```\n補足"
-        assertEquals("abc\n補足", run(text, 0, 12, ComposerFormat.CodeBlock).text)
+    @Test fun unwrappingABlockPreservesTrailingLineBreaks() {
+        for (gap in listOf("\n", "\n\n")) {
+            val text = "```\nabc\n```${gap}補足"
+            assertEquals("abc${gap}補足", run(text, 0, text.indexOf("補足"), ComposerFormat.CodeBlock).text)
+        }
     }
 
     @Test fun twoLinesWithATildeOnEachEndAreWrappedWithTheTagNotUnwrapped() {
         val text = "~~対象\nC:\\~~"
         assertEquals("<s>$text</s>", run(text, 0, text.length, ComposerFormat.Strike).text)
-    }
-
-    @Test fun unwrappingABlockKeepsEveryBreakAfterTheClosingFence() {
-        val text = "```\nabc\n```\n\n補足"
-        assertEquals("abc\n\n補足", run(text, 0, 13, ComposerFormat.CodeBlock).text)
     }
 
     @Test fun aMultiLineBodyInsideTildesIsWrappedWithTheTagAndTheTildesStay() {

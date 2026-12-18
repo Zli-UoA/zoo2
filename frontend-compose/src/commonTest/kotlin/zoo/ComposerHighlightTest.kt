@@ -15,8 +15,11 @@ class ComposerHighlightTest {
     }
 
     @Test fun boldStylesTheInsideAndDimsTheMarkers() {
-        assertEquals(listOf("b"), kinds("a **b** c", ComposerHighlightKind.Bold))
-        assertEquals(listOf("**", "**"), kinds("a **b** c", ComposerHighlightKind.Marker))
+        for ((open, close) in listOf("**" to "**", "<b>" to "</b>")) {
+            val text = "a ${open}重要${close} c"
+            assertEquals(listOf("重要"), kinds(text, ComposerHighlightKind.Bold))
+            assertEquals(listOf(open, close), kinds(text, ComposerHighlightKind.Marker))
+        }
     }
 
     @Test fun unclosedMarkersAreNotDecorated() {
@@ -50,9 +53,9 @@ class ComposerHighlightTest {
     }
 
     @Test fun linkStylesTheLabelAndDimsTheRest() {
-        val text = "[docs](https://a.b)"
-        assertEquals(listOf("docs"), kinds(text, ComposerHighlightKind.Link))
-        assertEquals(listOf("[", "](https://a.b)"), kinds(text, ComposerHighlightKind.Marker))
+        val text = "[資料](https://example.com/A_(B)) 後"
+        assertEquals(listOf("資料"), kinds(text, ComposerHighlightKind.Link))
+        assertEquals(listOf("[", "](https://example.com/A_(B))"), kinds(text, ComposerHighlightKind.Marker))
         // 空の url の入力途中は、まだリンクではない。
         assertTrue(composerHighlights("[docs](https://)").isEmpty())
         assertTrue(composerHighlights("[docs](ftp://x)").isEmpty())
@@ -78,11 +81,6 @@ class ComposerHighlightTest {
         assertEquals(listOf("a"), kinds("<plain>**a**", ComposerHighlightKind.Bold))
     }
 
-    @Test fun theBTagIsBold() {
-        assertEquals(listOf("重要"), kinds("<b>重要</b>", ComposerHighlightKind.Bold))
-        assertEquals(listOf("<b>", "</b>"), kinds("<b>重要</b>", ComposerHighlightKind.Marker))
-    }
-
     @Test fun multiLinePlainLeavesQuotesAndFencesAlone() {
         listOf("<plain>\n> 引用の例\n</plain>", "<plain>\n```\na\n```\n</plain>").forEach {
             assertTrue(composerHighlights(it).isEmpty(), it)
@@ -97,9 +95,10 @@ class ComposerHighlightTest {
         assertEquals(listOf("b"), kinds("`<plain>` **b** </plain>", ComposerHighlightKind.Bold))
     }
 
-    @Test fun aLongLinkDestinationIsStillALink() {
-        val url = "https://" + "a".repeat(5000)
-        assertEquals(listOf("l"), kinds("[l]($url)", ComposerHighlightKind.Link))
+    @Test fun longLabelsAndDestinationsStillFormOneLink() {
+        val label = "a".repeat(400)
+        val url = "https://example.org/" + "b".repeat(5000)
+        assertEquals(listOf(label), kinds("[$label]($url)", ComposerHighlightKind.Link))
     }
 
     @Test fun stayFastOnLongTextFullOfUnclosedOpeners() {
@@ -157,14 +156,8 @@ class ComposerHighlightTest {
         assertTrue(kinds("\\**x**", ComposerHighlightKind.Bold).isEmpty())
     }
 
-    @Test fun aLinkDestinationWithBalancedParenthesesIsOneLink() {
-        val text = "[資料](https://example.com/A_(B)) 後"
-        assertEquals(listOf("](https://example.com/A_(B))"), kinds(text, ComposerHighlightKind.Marker).drop(1))
-        assertEquals(listOf("資料"), kinds(text, ComposerHighlightKind.Link))
-    }
-
     @Test fun aLinkLabelMayContainBrackets() {
-        assertEquals(listOf("区間 [0,1)"), kinds("[区間 [0,1)](https://example.org)", ComposerHighlightKind.Link).take(1).map { it })
+        assertEquals(listOf("区間 [0,1)"), kinds("[区間 [0,1)](https://example.org)", ComposerHighlightKind.Link))
     }
 
     @Test fun boldAroundBracketsStaysFastOnALongLine() {
@@ -175,11 +168,6 @@ class ComposerHighlightTest {
         val codes = "**" + "`a` ".repeat(10_000) + "**"
         val again = kotlin.time.measureTime { result = composerHighlights(codes) }
         assertTrue(result.isNotEmpty() && again.inWholeMilliseconds < 3000, "took $again")
-    }
-
-    @Test fun aLongLinkLabelIsStillALink() {
-        val label = "a".repeat(400)
-        assertEquals(listOf(label), kinds("[$label](https://example.org)", ComposerHighlightKind.Link))
     }
 
     @Test fun anEscapedMarkerDoesNotCloseBold() {

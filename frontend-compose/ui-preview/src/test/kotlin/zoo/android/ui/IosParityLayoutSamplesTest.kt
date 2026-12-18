@@ -311,18 +311,6 @@ class IosParityLayoutSamplesTest {
         ui.runOnIdle { assertEquals(AndroidUiAction.RetryPublicProfile, actions.last()) }
     }
 
-    @Test
-    @Config(qualifiers = "ja-rJP-w840dp-h900dp-xhdpi")
-    fun publicProfileEditorKeepsSettingsSelected() {
-        ui.setContent {
-            AndroidScreens(AndroidScreen.EditChannel("プロフィールを編集", "", "", "保存", true, parent = TopPage.Settings),
-                false, true, dispatch = {}, language = "ja") { _, _ -> }
-        }
-        val rail = hasAnyAncestor(hasTestTag("navigation-rail"))
-        ui.onNode(rail and hasText("設定") and isSelected(), useUnmergedTree = false).assertExists()
-        ui.onNode(rail and hasText("チャンネル") and isSelected()).assertDoesNotExist()
-    }
-
     /** チャンネルの投稿の詳細から開いたプロフィールと投稿の編集は、レールでチャンネルを選択中のままにする。 */
     @Test
     @Config(qualifiers = "ja-rJP-w840dp-h900dp-xhdpi")
@@ -360,6 +348,9 @@ class IosParityLayoutSamplesTest {
         screen = AndroidScreen.EditEntry(InputState("編集中", expanded = true))
         ui.onNode(rail and hasText("チャンネル") and isSelected()).assertExists()
         capture("entry-edit-rail-channels-light")
+        screen = AndroidScreen.EditChannel("プロフィールを編集", "", "", "保存", true, parent = TopPage.Settings)
+        ui.onNode(rail and hasText("設定") and isSelected()).assertExists()
+        ui.onNode(rail and hasText("チャンネル") and isSelected()).assertDoesNotExist()
     }
 
     @Test
