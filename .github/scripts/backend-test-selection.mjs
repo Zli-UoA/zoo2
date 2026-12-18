@@ -1,4 +1,4 @@
-import { execFileSync } from 'node:child_process';
+import childProcess from 'node:child_process';
 import { join } from 'node:path';
 
 // The backend crate wires all domains together. These are DB budget consumers,
@@ -15,12 +15,12 @@ const budgets = {
 };
 
 function metadata() {
-  return JSON.parse(execFileSync('cargo', [
+  return JSON.parse(childProcess.execFileSync('cargo', [
     'metadata', '--format-version=1', '--locked', '--offline', '--no-deps',
   ], { cwd: new URL('../../backend/', import.meta.url), encoding: 'utf8', timeout: 30000 }));
 }
 
-export function backendPackages(changes, read = metadata) {
+export function backendPackages(changes) {
   if (!changes?.length) return;
   const affected = new Set();
   for (const { status, path } of changes) {
@@ -37,7 +37,7 @@ export function backendPackages(changes, read = metadata) {
   }
 
   try {
-    const { packages, workspace_root: root } = read();
+    const { packages, workspace_root: root } = metadata();
     const manifests = new Map([['backend', join(root, 'Cargo.toml')]]);
     for (const name of Object.keys(budgets)) {
       manifests.set(name, join(root, 'domains', name.slice('citadel-'.length), 'Cargo.toml'));

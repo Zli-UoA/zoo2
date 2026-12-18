@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict';
+import childProcess from 'node:child_process';
 import { test } from 'node:test';
 import { readFileSync } from 'node:fs';
 import { backendPackages, domainBudgets } from './backend-test-selection.mjs';
@@ -264,7 +265,18 @@ test('merge queue selects every workflow on fetch or diff failure only', () => {
   assert.throws(() => selectMergeQueue(base, () => { throw new Error('invalid workflow'); }, git), /invalid workflow/);
 });
 
-test('a Calls edit retains shared builds and both integration legs, with only the phone budget', () => {
+// These selector tests also run in non-Rust workflows. Stub only the Cargo boundary.
+function mockWorkspace(t) {
+  const packages = ['apps', 'calls', 'core', 'federation', 'media', 'notify', 'slack', 'zap'].map(domain => ({
+    name: 'citadel-' + domain, manifest_path: '/repo/domains/' + domain + '/Cargo.toml', dependencies: [],
+  }));
+  packages.push({ name: 'backend', manifest_path: '/repo/Cargo.toml', dependencies: packages.map(({ name }) => ({ name })) });
+  t.mock.method(childProcess, 'execFileSync', () => JSON.stringify({ workspace_root: '/repo', packages }));
+  return packages;
+}
+
+test('a Calls edit retains shared builds and both integration legs, with only the phone budget', t => {
+  mockWorkspace(t);
   const path = 'backend/domains/calls/src/lib.rs';
   const changes = [{ status: 'M', path }];
   const pr = selectPrPlans(changes);
@@ -282,26 +294,29 @@ test('a Calls edit retains shared builds and both integration legs, with only th
   assert.equal(selectWorkflowPlan('push', 'ci-backend', changes).backend.packages, undefined);
 });
 
-test('transitive consumers contribute packages and their DB budgets', () => {
+test('transitive consumers contribute packages and their DB budgets', t => {
   const changes = [{ status: 'M', path: 'backend/domains/calls/src/lib.rs' }];
-  const packages = ['apps', 'calls', 'core', 'federation', 'media', 'notify', 'slack', 'zap'].map(domain => ({
-    name: 'citadel-' + domain, manifest_path: '/repo/domains/' + domain + '/Cargo.toml', dependencies: [],
-  }));
-  const workspace = () => ({ workspace_root: '/repo', packages });
-  packages.push({ name: 'backend', manifest_path: '/repo/Cargo.toml', dependencies: [{ name: 'citadel-calls' }] });
+  const packages = mockWorkspace(t);
   packages.find(p => p.name === 'citadel-notify').dependencies.push({ name: 'citadel-calls', optional: true });
   packages.find(p => p.name === 'citadel-apps').dependencies.push({ name: 'citadel-notify', rename: 'notifications' });
-  const selected = backendPackages(changes, workspace);
+  const selected = backendPackages(changes);
   assert.deepEqual(selected, ['backend', 'citadel-apps', 'citadel-calls', 'citadel-notify']);
   assert.deepEqual(domainBudgets(changes, selected), new Set([
     'ci-components-query-budget', 'ci-phone-query-budget', 'ci-read-state-worker-budget',
   ]));
   packages.find(p => p.name === 'citadel-core').dependencies.push({ name: 'citadel-apps' });
-  assert.equal(backendPackages(changes, workspace), undefined);
-  assert.equal(backendPackages(changes, () => { throw new Error('cargo unavailable'); }), undefined);
+  assert.equal(backendPackages(changes), undefined);
 });
 
-test('shared inputs and uncertain ownership cancel domain narrowing', () => {
+test('unavailable metadata keeps every domain budget and workspace package', t => {
+  t.mock.method(childProcess, 'execFileSync', () => { throw new Error('cargo unavailable'); });
+  const pr = selectPrPlans([{ status: 'M', path: 'backend/domains/calls/src/lib.rs' }]);
+  assert.equal(pr['ci-backend'].backend.packages, undefined);
+  assert.deepEqual(BUDGET_WORKFLOWS.filter(key => pr[key]), BUDGET_WORKFLOWS);
+});
+
+test('shared inputs and uncertain ownership cancel domain narrowing', t => {
+  mockWorkspace(t);
   const calls = { status: 'M', path: 'backend/domains/calls/src/lib.rs' };
   for (const change of [
     { ...calls, status: 'D' },
