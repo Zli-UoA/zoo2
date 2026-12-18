@@ -409,6 +409,7 @@ jobs:
           cargo test --locked -p backend --test slack_recheck_test -- recheck_updates_verified_legacy_slack_post --exact
           cargo test --locked -p backend --test slack_recheck_test -- recheck_does_not_duplicate_former_members_reaction --exact
           cargo test --locked -p backend --test slack_import_test -- cleanup_retries_only_the_exports_own_zip --exact
+          cargo test --locked -p backend --test slack_files_test -- encryption_after_upload_retries_only_unreferenced_objects --exact
           cargo test --locked -p backend --test slack_recheck_test -- recheck_respects_zoo_edit_and_later_slack_microseconds --exact
           cargo test --locked -p backend --test slack_recheck_test -- recheck_keeps_authored_single_filename_after_fetch --exact
           cargo test --locked -p backend --test slack_recheck_test -- recheck_keeps_newest_version_when_text_returns_to_original --exact

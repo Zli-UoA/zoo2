@@ -297,6 +297,66 @@ def save_and_react(start, total):
             raise RuntimeError(plan)
 
 
+def cleanup_budget(start, total):
+    # Keep the backlog outside the due window. Even an empty pass must stop at
+    # the time bound, including when all cleanup leases are still held.
+    run(f"""
+    SET session_replication_role=replica;
+    INSERT INTO slack_import_jobs(id,created_by,file_name,file_size,status,error,storage_key,available_at)
+      SELECT 'zip'||i,'probe','zip',1,'cancelled','ZIP deletion pending',
+             'slack-imports/zip'||i||'/export.zip',now()+interval '1 day'
+      FROM generate_series({start},{total}) i;
+    INSERT INTO slack_files(team_id,slack_file_id,message_id,channel_id,uploader_id,name,mimetype,status,
+                            upload_key,cleanup_started,lease_until)
+      SELECT 'T','pending'||i,'load'||i,'other','probe','pending','text/plain','pending','pending'||i,true,
+             now()+interval '1 day' FROM generate_series({start},{total}) i;
+    ANALYZE slack_files;
+    ANALYZE slack_import_jobs;
+    """)
+    directory = Path(__file__).parents[1] / "src/slack"
+    # 16 candidates + 16 locks + 16 updates + 16 RETURNING rows. For HEAD recovery
+    # the UPDATE matches the full key. The lease takes only the first candidate.
+    for name, index, cap, params, args, hits in [
+        ("retry_zip", "idx_slack_zip_retry", 64, "", "", 16),
+        ("retired_uploads", "idx_slack_retired_uploads", 64, "", "", 16),
+        ("recover_upload", ("slack_files_pkey", "idx_slack_files_upload_key"), 1, "(text,text,text,text)",
+         "('T','noise1','load1','noise1')", 1),
+        ("claim_cleanup", "idx_slack_pending_cleanup", 5, "(text,text)", "('','claim')", 1),
+    ]:
+        body = (directory / (name + ".sql")).read_text()
+        for due in (False, True):
+            setup = ""
+            if due and name == "retry_zip":
+                setup = """UPDATE slack_import_jobs SET available_at=now()
+                            WHERE id IN (SELECT 'zip'||i FROM generate_series(1,64) i);"""
+            if due and name == "retired_uploads":
+                setup = """UPDATE slack_files SET updated_at=now()-interval '2 hours' WHERE team_id='T'
+                          AND (slack_file_id,message_id) IN
+                          (SELECT 'noise'||i,'load'||i FROM generate_series(1,64) i);"""
+            if due and name == "claim_cleanup":
+                setup = """UPDATE slack_files SET lease_until=NULL WHERE team_id='T'
+                          AND (slack_file_id,message_id) IN
+                          (SELECT 'pending'||i,'load'||i FROM generate_series(1,64) i);"""
+            values = args if due else args.replace("'noise1'", "'missing'")
+            for mode in ("force_generic_plan", "force_custom_plan"):
+                sql = f"""BEGIN;
+                {setup}
+                SET LOCAL ROLE zoo_slack_worker;
+                SET LOCAL plan_cache_mode={mode};
+                PREPARE op{params} AS {body};
+                {EXPLAIN} EXECUTE op{values};
+                ROLLBACK;"""
+                result = json.loads(subprocess.check_output(PSQL, input=sql, text=True))[0]
+                plan = result["Plan"]
+                print(name, total, mode, due, visits(plan), result["Execution Time"],
+                      plan["Shared Hit Blocks"] + plan["Shared Read Blocks"])
+                matched = plan["Plans"][0] if name == "recover_upload" else plan
+                indexes = (index,) if isinstance(index, str) else index
+                if (matched["Actual Rows"] != (hits if due else 0) or visits(plan) > cap
+                        or not any(key in json.dumps(plan) for key in indexes)):
+                    raise RuntimeError((name, total, mode, due, plan))
+
+
 def measure():
     run("""
     DO $$ BEGIN
@@ -326,6 +386,7 @@ def measure():
         save_and_react(start, total)
         mentions(total, baseline)
         replay_and_lookup(total)
+        cleanup_budget(start, total)
         for count in [1, 8]:
             with ThreadPoolExecutor(count) as pool:
                 rows = [row for group in pool.map(lambda i: list(sample(i)), range(count))

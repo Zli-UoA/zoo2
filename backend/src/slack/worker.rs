@@ -127,9 +127,8 @@ pub async fn worker_until(s: WorkerState, mut stop: Stop) {
         Err(e) => tracing::warn!(error = %e, "Failed to clean up leftover Slack import ZIPs"),
     }
     // ジョブに紐づかない添付 (差分同期の添付など) の取得。ジョブの処理は長くかかるので、別のタスクで動かす。
-    // Bot トークンか、ユーザートークン (連携) を使えるときだけ動かす。終わるときは、取りかけの行を手放すのを待つ
-    let mut files =
-        file_worker_enabled(&s).then(|| tokio::spawn(orphan_files_worker(s.clone(), stop.clone())));
+    // Slack の認証設定がなくても削除予約だけは処理する。
+    let mut files = Some(tokio::spawn(orphan_files_worker(s.clone(), stop.clone())));
     let finish = |files: Option<tokio::task::JoinHandle<()>>| async move {
         if let Some(files) = files {
             let _ = tokio::time::timeout(RELEASE_TIMEOUT, files).await;
@@ -3525,7 +3524,7 @@ async fn fetch_files(s: &WorkerState, job: &Job, lease: &Lease) -> Result<(), Ap
 // 進行中のジョブ (`analyzing`/`importing`/`fetching_files`) や、まだ始まっていないジョブの行は、ジョブの取得に任せる。
 
 /// 行単位の取得を動かすか。Bot トークンがあるか、連携したユーザーのトークンを復号できる (OAuth と暗号化キー) とき
-fn file_worker_enabled(s: &WorkerState) -> bool {
+fn downloads_enabled(s: &WorkerState) -> bool {
     s.config.slack.import_bot_token.is_some() || user_tokens_enabled(s)
 }
 
@@ -3634,13 +3633,10 @@ async fn file_tokens(s: &WorkerState, file: &PendingFile) -> Result<FileTokens, 
     })
 }
 
-/// 行単位の取得のワーカー。取得に使えるトークンがなければ何もせず戻る (呼び出し側で、使えるときだけ起動する)。
+/// 行単位の取得と削除予約の処理。認証設定がなければ Slack クライアントを作らない。
 /// `stop` が `true` になったら、取りかけの行を手放して戻る
 pub async fn orphan_files_worker(s: WorkerState, mut stop: Stop) {
-    if !file_worker_enabled(&s) {
-        return;
-    }
-    let client = match file_client() {
+    let client = match downloads_enabled(&s).then(file_client).transpose() {
         Ok(client) => client,
         Err(e) => {
             tracing::error!(error = %e, "Failed to build the Slack file client");
@@ -3648,7 +3644,7 @@ pub async fn orphan_files_worker(s: WorkerState, mut stop: Stop) {
         }
     };
     loop {
-        let wait = match orphan_files_step(&s, &client, &mut stop, "").await {
+        let wait = match orphan_files_step(&s, client.as_ref(), &mut stop, "").await {
             // 次の行をすぐ取る。Slack に続けて要求しすぎないよう、少しだけ間を置く
             Ok(FileStep::Done | FileStep::LeaseLost) => Duration::from_millis(200),
             Ok(FileStep::Idle) => FILE_IDLE,
@@ -3670,14 +3666,11 @@ pub async fn orphan_files_worker(s: WorkerState, mut stop: Stop) {
 /// 取る行がなかったら `false`
 pub async fn orphan_files_once(s: &impl super::WorkerSource, team: &str) -> Result<bool, AppError> {
     let s = &*s.worker_state();
-    if !file_worker_enabled(s) {
-        return Ok(false);
-    }
-    let client = file_client()?;
+    let client = downloads_enabled(s).then(file_client).transpose()?;
     // 合図を送らない (止まらない) 取得。送り手をここで持ち続ける
     let (_keep, mut stop) = tokio::sync::watch::channel(false);
     Ok(!matches!(
-        orphan_files_step(s, &client, &mut stop, team).await?,
+        orphan_files_step(s, client.as_ref(), &mut stop, team).await?,
         FileStep::Idle
     ))
 }
@@ -3839,13 +3832,31 @@ async fn release_file(
 
 async fn orphan_files_step(
     s: &WorkerState,
-    client: &reqwest::Client,
+    client: Option<&reqwest::Client>,
     stop: &mut Stop,
     team: &str,
 ) -> Result<FileStep, AppError> {
     if *stop.borrow() {
         return Ok(FileStep::Stopped);
     }
+    let Some(client) = client else {
+        // 通常の行の試行回数や期限切れ判定には触れない。削除は通常と同じリースと参照の照合を通す。
+        let mut db = s.db.clone();
+        let mut tx = db.transaction().await?;
+        let token = uuid::Uuid::new_v4().to_string();
+        let rows = query(&mut tx, include_str!("claim_cleanup.sql"), &[team, &token]).await?;
+        tx.commit().await?;
+        let Some(row) = rows.into_iter().next() else {
+            return Ok(FileStep::Idle);
+        };
+        let file: PendingFile =
+            serde_json::from_value(row).map_err(|e| AppError::Internal(e.into()))?;
+        let attachment = super::attachment_id(
+            &file.team_id,
+            &format!("{}:{}", file.slack_file_id, file.message_id),
+        );
+        return finish_file(s, &file, "done", &attachment, "", None).await;
+    };
     fail_exhausted_files(s, team).await?;
     let lease_token = uuid::Uuid::new_v4().to_string();
     let Some(file) = claim_file(
@@ -3898,8 +3909,19 @@ async fn orphan_files_step(
         Err(e) if file.attempts >= MAX_FILE_ATTEMPTS => ("failed", String::new(), e.to_string()),
         Err(e) => ("pending", String::new(), e.to_string()),
     };
+    finish_file(s, &file, status, &attachment, &error, stored_size).await
+}
+
+async fn finish_file(
+    s: &WorkerState,
+    file: &PendingFile,
+    status: &str,
+    attachment: &str,
+    error: &str,
+    stored_size: Option<usize>,
+) -> Result<FileStep, AppError> {
     // 結果の書き込みで失敗しても、試行に数えず、行を手放して取り直す
-    match write_file_result(s, &file, status, &attachment, &error, stored_size).await {
+    match write_file_result(s, file, status, attachment, error, stored_size).await {
         Ok(false) => Ok(FileStep::LeaseLost),
         Ok(true) => {
             if status == "failed" {
@@ -3913,7 +3935,7 @@ async fn orphan_files_step(
             Ok(FileStep::Done)
         }
         Err(e) => {
-            if let Err(release) = release_file(s, &file, true, 60, "").await {
+            if let Err(release) = release_file(s, file, downloads_enabled(s), 60, "").await {
                 tracing::warn!(error = %release, "Failed to release a Slack file");
             }
             Err(e)

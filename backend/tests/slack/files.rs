@@ -437,6 +437,19 @@ pub(super) async fn encryption_after_upload_retries_only_unreferenced_objects(
         let result = run.await?;
         if shared {
             assert!(result?);
+            // 既存参照のあるキーを、認証設定を外してから再確認しても消さない。
+            sql(
+                &f.state,
+                "UPDATE slack_files SET status='pending',cleanup_started=true,upload_key=$2
+                WHERE team_id=$1 RETURNING '{}'::text",
+                &[&f.team, &key],
+            )
+            .await?;
+            let mut offline = worker.clone();
+            offline.config.slack.import_bot_token = None;
+            offline.config.slack.token_encryption_key = None;
+            assert!(worker::orphan_files_once(&offline, &f.team).await?);
+            assert!(!worker::orphan_files_once(&offline, &f.team).await?);
             assert_eq!(f.file("F1").await["status"], "skipped");
             assert_eq!(
                 sql(
@@ -810,6 +823,9 @@ async fn lost_put_response(
     let id = backend::slack::attachment_id(&f.team, &format!("F2:{message}"));
     let key = format!("attachments/{}/{id}", f.channel);
     let path = format!("/{}/{key}", f.state.config.s3.bucket);
+    let mut offline = worker.clone();
+    offline.config.slack.import_bot_token = None;
+    offline.config.slack.token_encryption_key = None;
     let run = || {
         let worker = worker.clone();
         let team = f.team.clone();
@@ -871,11 +887,21 @@ async fn lost_put_response(
         if missed {
             assert_eq!(f.file("F2").await["status"], "skipped");
             sql(&f.state,"UPDATE slack_files SET updated_at=now()-interval '2 hours' WHERE team_id=$1 RETURNING '{}'::text",&[&f.team]).await?;
-            worker::cleanup(&worker).await?;
+            worker::cleanup(&offline).await?;
         }
         assert_eq!(f.file("F2").await["status"], "pending");
-        let cleanup = run();
-        assert_eq!(events.recv().await, Some(("delete", path)));
+        let state = if missed {
+            offline.clone()
+        } else {
+            worker.clone()
+        };
+        let team = f.team.clone();
+        let cleanup = tokio::spawn(async move { worker::orphan_files_once(&state, &team).await });
+        assert_eq!(
+            tokio::time::timeout(std::time::Duration::from_secs(5), events.recv()).await?,
+            Some(("delete", path))
+        );
+        assert!(!worker::orphan_files_once(&offline, &f.team).await?);
         resume.send(()).await?;
         assert!(cleanup.await??);
         server.await??;
@@ -914,13 +940,21 @@ async fn lost_put_response(
         resume.send(()).await?;
         assert!(task.await?.is_err());
         sql(&f.state,"INSERT INTO slack_channels(team_id,slack_channel_id,channel_id) VALUES($1,'FILES',$2) RETURNING '{}'::text",&[&f.team,&f.channel]).await?;
+        f.add(Row {
+            file: "ordinary",
+            job: "",
+            content: "body",
+            in_content: false,
+            size: 5,
+        })
+        .await?;
         for retry in 1..=2 {
             let pending = f.file("F2").await;
             assert_eq!(pending["status"], "pending");
             assert_eq!(pending["waiting"], true);
-            assert!(!run().await??);
+            assert!(!worker::orphan_files_once(&offline, &f.team).await?);
             f.expire_wait().await;
-            let result = run().await?;
+            let result = worker::orphan_files_once(&offline, &f.team).await;
             if retry == 1 {
                 assert!(result.is_err());
             } else {
@@ -938,7 +972,8 @@ async fn lost_put_response(
         )
         .await?;
         assert_eq!(body[0]["content"], "");
-        assert!(!run().await??);
+        assert!(!worker::orphan_files_once(&offline, &f.team).await?);
+        assert_eq!(f.file("ordinary").await["attempts"], 0);
         assert_eq!(files.received_requests().await.unwrap().len(), 1);
         server.await??;
         return Ok(());
