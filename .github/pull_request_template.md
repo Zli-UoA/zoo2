@@ -72,3 +72,9 @@
 
 ## 関連する issue・docs
 - 
+
+## CI の画像
+<!-- CI が撮った画像のうち main と違うものがあると、github-actions[bot] のコメントへのリンクがここに入ります（`.github/workflows/pr-images.yaml`）。この区切りのコメントは消さないでください -->
+<!-- pr-images-link:start -->
+画像が撮られると、ここにリンクが入ります。
+<!-- pr-images-link:end -->

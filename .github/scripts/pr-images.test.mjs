@@ -4,7 +4,7 @@ import {readFileSync} from 'node:fs';
 import test from 'node:test';
 import {crc32, deflateRawSync, deflateSync} from 'node:zlib';
 import {
-  MARKER, cleanup, composeComment, diffImages, extractImages, imageName, loadConfig, noteSection,
+  LINK_END, LINK_START, MARKER, cleanup, composeComment, composePrBodyLink, diffImages, extractImages, imageName, loadConfig, noteSection,
   planCleanup, planImages, publish, readZip, updateBranch, validateConfig,
 } from './pr-images.mjs';
 
@@ -125,13 +125,15 @@ function fakeGitHub({pr = {}, comments = [], branch = null, artifacts = {}, zips
   const state = {branch, commits: [], comments: [...comments], blobs: new Map(), trees: new Map(), calls: []};
   let next = 0;
   const id = prefix => `${prefix}${++next}`;
-  const pull = {number: 7, state: 'open', head: {sha: 'a'.repeat(40), repo: {full_name: 'Zli-UoA/zoo2'}}, ...pr};
+  const pull = {number: 7, state: 'open', body: '', head: {sha: 'a'.repeat(40), repo: {full_name: 'Zli-UoA/zoo2'}}, ...pr};
+  state.pull = pull;
   const github = {
     paginate: async (fn, params) => (await fn(params)).data,
     rest: {
       pulls: {
         get: async ({pull_number}) => ({data: {...pull, number: pull_number, state: pull_number === pull.number ? pull.state : 'closed'}}),
         list: async () => ({data: [pull]}),
+        update: async ({body}) => { if (forbid) throw Object.assign(new Error('Resource not accessible'), {status: 403}); pull.body = body; },
       },
       actions: {
         listWorkflowRunArtifacts: async ({run_id, name}) => ({data: {artifacts: (artifacts[run_id] ?? []).filter(a => a.name === name)}}),
@@ -140,8 +142,8 @@ function fakeGitHub({pr = {}, comments = [], branch = null, artifacts = {}, zips
       },
       issues: {
         listComments: async () => ({data: state.comments}),
-        createComment: async ({body}) => { if (forbid) throw Object.assign(new Error('Resource not accessible'), {status: 403}); state.comments.push({id: 1, body, user: {login: 'github-actions[bot]'}}); },
-        updateComment: async ({comment_id, body}) => { state.comments.find(c => c.id === comment_id).body = body; },
+        createComment: async ({body}) => { if (forbid) throw Object.assign(new Error('Resource not accessible'), {status: 403}); state.comments.push({id: 1, body, user: {login: 'github-actions[bot]'}}); return {data: {html_url: 'https://github.com/Zli-UoA/zoo2/pull/7#issuecomment-1'}}; },
+        updateComment: async ({comment_id, body}) => { state.comments.find(c => c.id === comment_id).body = body; return {data: {html_url: 'https://github.com/Zli-UoA/zoo2/pull/7#issuecomment-1'}}; },
       },
       git: {
         getRef: async () => { if (!state.branch) throw Object.assign(new Error('Not Found'), {status: 404}); return {data: {object: {sha: state.branch.sha}}}; },
@@ -255,29 +257,28 @@ test('branch updates retry fast-forward conflicts', async () => {
   assert.equal(await updateBranch({github, repo, branch: 'ci-pr-images', message: 'm', change: files => files}), null);
 });
 
-test('cleanup plan removes closed pull requests and expired images', () => {
-  const paths = ['README.md', 'pr/1/android/2026-12-01-1-1/after/a.png', 'pr/2/android/2026-12-11-2-1/after/a.png', 'pr/3/android/2026-11-01-3-1/after/a.png'];
-  const openState = new Map([[1, false], [2, true], [3, true]]);
+test('cleanup plan removes only images past the retention period, whether or not the pull request is closed', () => {
+  const paths = ['README.md', 'pr/1/android/2026-11-20-1-1/after/a.png', 'pr/2/android/2026-12-11-2-1/after/a.png', 'pr/3/android/2026-11-01-3-1/after/a.png', 'pr/3/android/2026-12-11-4-1/after/b.png'];
   const now = new Date('2026-12-12T00:00:00Z');
-  assert.deepEqual(planCleanup(paths, {openState, retentionDays: 14, now}).map(r => [r.number, r.reason]), [[1, 'closed'], [3, 'expired']]);
-  assert.deepEqual(planCleanup(paths, {openState, closedNumber: 3, retentionDays: 14, now}), []);
-  assert.deepEqual(planCleanup(paths, {openState, closedNumber: 1, retentionDays: 14, now}).map(r => r.number), [1]);
+  assert.deepEqual(planCleanup(paths, {retentionDays: 14, now}).map(r => [r.number, r.reason]), [[1, 'expired']]);
+  assert.deepEqual(planCleanup(paths, {retentionDays: 14, now: new Date('2026-12-30T00:00:00Z')}).map(r => r.number), [1, 2, 3]);
 });
 
 test('cleanup squashes the branch and notes removed images in the comment', async () => {
-  const files = new Map([['README.md', 'r'], ['pr/7/android/2026-12-12-1-1/after/a.png', 'b1'], ['pr/8/android/2026-12-12-1-1/after/a.png', 'b2']]);
+  const files = new Map([['README.md', 'r'], ['pr/7/android/2026-12-01-1-1/after/a.png', 'b1'], ['pr/8/android/2026-12-12-1-1/after/a.png', 'b2']]);
   const section = noteSection(android, '<img src="x">');
   const comments = [{id: 5, body: composeComment(null, 'android', section, config, repo), user: {login: 'github-actions[bot]'}}];
-  const {github, state} = fakeGitHub({pr: {number: 8}, branch: {sha: 'c0', tree: 't0', parents: [{sha: 'p'}], files}, comments});
-  const event = {repo, eventName: 'pull_request_target', payload: {pull_request: {number: 7}}};
-  const dry = await cleanup({github, context: event, core: core(), config, dryRun: true});
+  const {github, state} = fakeGitHub({pr: {number: 8, state: 'closed'}, branch: {sha: 'c0', tree: 't0', parents: [{sha: 'p'}], files}, comments});
+  const event = {repo, eventName: 'schedule'};
+  const now = new Date('2026-12-20T00:00:00Z');
+  const dry = await cleanup({github, context: event, core: core(), config, dryRun: true, now});
   assert.deepEqual(dry.removals.map(r => r.prefix), ['pr/7/android/']);
   assert.equal(state.branch.sha, 'c0');
-  await cleanup({github, context: event, core: core(), config});
+  await cleanup({github, context: event, core: core(), config, now});
   assert.deepEqual([...state.branch.files.keys()].sort(), ['README.md', 'pr/8/android/2026-12-12-1-1/after/a.png']);
   assert.deepEqual(state.branch.parents, []);
   assert.deepEqual(state.calls.at(-1), {force: true});
-  assert.match(state.comments[0].body, /PR を閉じたため/);
+  assert.match(state.comments[0].body, /保存期間（14 日）を過ぎたため/);
   assert.doesNotMatch(state.comments[0].body, /<img/);
 });
 
@@ -312,13 +313,13 @@ test('a failed comment update keeps the images the comment still shows', async (
 });
 
 test('cleanup keeps images whose comment could not be updated and fails for a retry', async () => {
-  const files = new Map([['README.md', 'r'], ['pr/7/android/2026-12-12-1-1/after/a.png', 'b1']]);
+  const files = new Map([['README.md', 'r'], ['pr/7/android/2026-12-01-1-1/after/a.png', 'b1']]);
   const comments = [{id: 5, body: composeComment(null, 'android', noteSection(android, '<img src="x">'), config, repo), user: {login: 'github-actions[bot]'}}];
   const {github, state} = fakeGitHub({pr: {number: 8}, branch: {sha: 'c0', tree: 't0', parents: [], files}, comments});
   github.rest.issues.updateComment = async () => { throw Object.assign(new Error('Server Error'), {status: 500}); };
-  const event = {repo, eventName: 'pull_request_target', payload: {pull_request: {number: 7}}};
-  await assert.rejects(cleanup({github, context: event, core: core(), config}), /re-run/);
-  assert.ok(state.branch.sha === 'c0' || state.branch.files.has('pr/7/android/2026-12-12-1-1/after/a.png'));
+  const event = {repo, eventName: 'schedule'};
+  await assert.rejects(cleanup({github, context: event, core: core(), config, now: new Date('2026-12-20T00:00:00Z')}), /re-run/);
+  assert.ok(state.branch.sha === 'c0' || state.branch.files.has('pr/7/android/2026-12-01-1-1/after/a.png'));
 });
 
 test('a failed run with no visible changes does not claim there is no difference', async () => {
@@ -393,4 +394,41 @@ test('PNG comparison ignores encoding and less than 0.1% changed pixels', () => 
 test('Android collects app captures alongside ui-preview samples', () => {
   assert.equal(imageName('androidApp/build/reports/ui/zap.png', android), 'zap.png');
   assert.equal(imageName('androidApp/build/reports/tests/zap.png', android), null);
+});
+
+test('PR body link section is replaced only when the template section exists', () => {
+  const url = 'https://github.com/Zli-UoA/zoo2/pull/7#issuecomment-1';
+  const body = `説明\n\n${LINK_START}\nここにリンクが入ります。\n${LINK_END}\n`;
+  const next = composePrBodyLink(body, url);
+  assert.equal(next, `説明\n\n${LINK_START}\n[CI の画像](${url})\n${LINK_END}\n`);
+  assert.equal(composePrBodyLink(next, url), null);
+  assert.equal(composePrBodyLink('説明だけ', url), null);
+  assert.equal(composePrBodyLink(`${LINK_START}\n未完`, url), null);
+  assert.equal(composePrBodyLink(body, undefined), null);
+});
+
+test('publish links the comment from the PR body and leaves other bodies alone', async () => {
+  const zips = {1: androidZip({'home.png': 'new'}), 2: androidZip({'home.png': 'old'})};
+  const artifacts = {100: [artifact(1)], 900: [artifact(2)]};
+  const withSection = fakeGitHub({pr: {body: `説明\n${LINK_START}\nここにリンクが入ります。\n${LINK_END}`}, artifacts, zips});
+  await publish({github: withSection.github, context: context(runPayload()), core: core(), config, now: new Date('2026-12-12T00:00:00Z')});
+  assert.match(withSection.state.pull.body, /\[CI の画像\]\(https:\/\/github\.com\/Zli-UoA\/zoo2\/pull\/7#issuecomment-1\)/);
+  const without = fakeGitHub({pr: {body: '説明だけ'}, artifacts, zips});
+  await publish({github: without.github, context: context(runPayload()), core: core(), config, now: new Date('2026-12-12T00:00:00Z')});
+  assert.equal(without.state.pull.body, '説明だけ');
+});
+
+test('a failed PR body update warns and keeps the posted comment', async () => {
+  const warnings = [];
+  const {github, state} = fakeGitHub({
+    pr: {body: `${LINK_START}\nx\n${LINK_END}`},
+    artifacts: {100: [artifact(1)], 900: [artifact(2)]},
+    zips: {1: androidZip({'home.png': 'new'}), 2: androidZip({'home.png': 'old'})},
+  });
+  github.rest.pulls.update = async () => { throw Object.assign(new Error('Server Error'), {status: 500}); };
+  const c = core(); c.warning = m => warnings.push(m);
+  const result = await publish({github, context: context(runPayload()), core: c, config, now: new Date('2026-12-12T00:00:00Z')});
+  assert.equal(result.posted, 7);
+  assert.equal(state.comments.length, 1);
+  assert.ok(warnings.some(m => /could not link the comment/.test(m)));
 });
