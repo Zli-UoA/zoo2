@@ -2,13 +2,8 @@ name: Preview label
 # The site1 Flux Operator deploys open PRs that carry the preview label (zoo2-infra docs/preview.md).
 # Ready same-repository PRs that change the frontend get the label, except Dependabot PRs.
 # PRs that change only backend, migrate, docs and the like get no preview. If a push first adds a frontend change, it gets the label then.
-# Publish images calls this before planning. The target event only removes
-# labels from drafts and Dependabot PRs. Never check out or run PR code.
+# Only the trusted base workflow can write labels and request a Preview.
 on:
-  workflow_call:
-    outputs:
-      eligible:
-        value: ${{ jobs.label.outputs.eligible }}
   pull_request_target:
     types: [opened, reopened, ready_for_review, converted_to_draft, synchronize, labeled]
 permissions:
@@ -22,16 +17,13 @@ jobs:
     # Fork PRs publish no images, so a preview of them would only fail and take a slot.
     if: >-
       github.event.pull_request.head.repo.full_name == github.repository &&
-      (github.event_name == 'pull_request' ||
-       (github.event_name == 'pull_request_target' &&
-        (github.event.pull_request.draft || github.event.pull_request.user.login == 'dependabot[bot]')))
+      (github.event.action != 'labeled' || github.event.label.name == 'preview')
     runs-on: ${{ github.event.pull_request.head.repo.fork && 'ubuntu-latest' || 'zli-kubecamp-no-docker' }}
     permissions:
       contents: read
       pull-requests: read
       issues: write
-    outputs:
-      eligible: ${{ steps.preview.outputs.eligible }}
+      actions: write
     steps:
       # Never check out the PR head in this privileged workflow.
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
@@ -55,28 +47,35 @@ jobs:
               }
               return;
             }
-            if (context.eventName !== 'pull_request') return;
-            if (labeled) return core.setOutput('eligible', 'true');
-            // Do not undo a manual removal during queueing or on a retry.
-            if (context.payload.action === 'labeled' || context.payload.pull_request.labels.some(l => l.name === 'preview') ||
-                Number(process.env.GITHUB_RUN_ATTEMPT) > 1) return;
-            const files = await github.paginate(github.rest.pulls.listFiles, {...context.repo, pull_number: pr.number, per_page: 100});
-            if (!wantsPreview(files)) {
-              core.notice('No frontend change; no preview label');
-              return;
-            }
-            if (context.payload.action === 'synchronize') {
-              // A removed label stays removed: add it only when this push is the first to change the frontend.
-              // If the previous head is unavailable (force push) or its diff hits the 300-file Compare limit, assume it already had changes.
-              let hadChanges = true;
-              try {
-                const before = await github.paginate(github.rest.repos.compareCommitsWithBasehead, {...context.repo, basehead: `${pr.base.sha}...${context.payload.before}`, per_page: 100}, response => response.data.files);
-                hadChanges = hadPreviewChanges(before);
-              } catch (error) {
-                core.info(`Could not read the previous head: ${error.message}`);
+            if (!labeled) {
+              // An old event or a retry must not undo a manual removal.
+              if (context.payload.action === 'labeled' || context.payload.pull_request.labels.some(l => l.name === 'preview')) return;
+              const files = await github.paginate(github.rest.pulls.listFiles, {...context.repo, pull_number: pr.number, per_page: 100});
+              if (!wantsPreview(files)) return;
+              if (context.payload.action === 'synchronize') {
+                // A truncated comparison cannot establish that this is the first frontend edit.
+                try {
+                  const before = await github.paginate(github.rest.repos.compareCommitsWithBasehead, {...context.repo, basehead: `${pr.base.sha}...${context.payload.before}`, per_page: 100}, response => response.data.files);
+                  if (hadPreviewChanges(before)) return;
+                } catch (error) {
+                  if (error.status !== 404) throw error;
+                  core.notice("Previous head unavailable; add preview manually");
+                  return;
+                }
               }
-              if (hadChanges) return;
+              const history = await github.paginate(github.rest.issues.listEvents, {...context.repo, issue_number: pr.number, per_page: 100});
+              const last = history.findLast(e => e.event === 'reopened' || e.event === 'ready_for_review' ||
+                (e.event === 'unlabeled' && e.label?.name === 'preview'));
+              if (last?.event === 'unlabeled') return;
+              await github.rest.issues.addLabels({...context.repo, issue_number: pr.number, labels: ['preview']});
             }
-            await github.rest.issues.addLabels({...context.repo, issue_number: pr.number, labels: ['preview']});
-            core.setOutput('eligible', 'true');
-            core.notice('Added the preview label');
+            // Even a delayed opened event must publish the current head. Label
+            // writes by GITHUB_TOKEN need not cause another labeled event.
+            const {data: current} = await github.rest.pulls.get({...context.repo, pull_number: pr.number});
+            if (current.state !== 'open' || current.draft || current.user.login === 'dependabot[bot]' ||
+                current.head.repo?.full_name !== `${context.repo.owner}/${context.repo.repo}` ||
+                !current.labels.some(l => l.name === 'preview')) return;
+            await github.rest.actions.createWorkflowDispatch({
+              ...context.repo, workflow_id: 'cd-images.yaml', ref: context.payload.repository.default_branch,
+              inputs: {preview_pr: String(pr.number), preview_sha: current.head.sha},
+            });

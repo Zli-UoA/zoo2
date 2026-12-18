@@ -6,7 +6,10 @@ on:
   pull_request:
     paths:
       - .github/scripts/flux-status*.mjs
-      - .github/scripts/image-release.mjs
+      - .github/scripts/image*.mjs
+      - .github/scripts/preview-label.test.mjs
+      - .github/workflows/cd-images.yaml
+      - .github/workflows/cd-preview-label.yaml
       - .github/workflows/flux-status.yaml
       - .github/workflows/ci-flux-status.yaml
       - .github/workflows/select-runner.yaml
@@ -14,7 +17,10 @@ on:
     branches: [main]
     paths:
       - .github/scripts/flux-status*.mjs
-      - .github/scripts/image-release.mjs
+      - .github/scripts/image*.mjs
+      - .github/scripts/preview-label.test.mjs
+      - .github/workflows/cd-images.yaml
+      - .github/workflows/cd-preview-label.yaml
       - .github/workflows/flux-status.yaml
       - .github/workflows/ci-flux-status.yaml
       - .github/workflows/select-runner.yaml
@@ -39,4 +45,4 @@ jobs:
       - uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6
         with:
           node-version: "24.22.0"
-      - run: node --test .github/scripts/flux-status.test.mjs
+      - run: node --test .github/scripts/flux-status.test.mjs .github/scripts/images.test.mjs .github/scripts/preview-label.test.mjs

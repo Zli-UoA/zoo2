@@ -117,12 +117,13 @@ function planFixture({files = [], fork = false, labeled = true, draft = false, a
   const outputs = {};
   let requestedPages = false;
   const core = {setOutput: (key, value) => {outputs[key] = value;}, summary: {addHeading() {return this;}, addCodeBlock() {return this;}, async write() {}}};
-  const context = {repo: {owner: 'Zli-UoA', repo: 'zoo2'}, sha: sha(99), payload: {pull_request: {number: 7, head: {sha: sha(1), repo: {full_name: fork ? 'someone/zoo2' : 'Zli-UoA/zoo2'}}}}};
+  const context = {repo: {owner: 'Zli-UoA', repo: 'zoo2'}, sha: sha(99), payload: {inputs: {preview_pr: "7", preview_sha: sha(1)}}};
   let requestedVersions = false;
   const github = {rest: {repos: {getBranch: async () => ({data: {commit: {sha: context.sha}}})}, pulls: {get: async () => ({data: {state, draft, user: {login: author},
-    labels: labeled ? [{name: 'preview'}] : [], head: {sha: currentSha, repo: context.payload.pull_request.head.repo}}}), listFiles: 'listFiles'}, packages: {getAllPackageVersionsForPackageOwnedByOrg: 'versions'}}, paginate: async (method, params) => {
+    labels: labeled ? [{name: 'preview'}] : [], head: {sha: currentSha, repo: {full_name: fork ? 'someone/zoo2' : 'Zli-UoA/zoo2'}}}}), listFiles: 'listFiles'}, packages: {getAllPackageVersionsForPackageOwnedByOrg: 'versions'}}, paginate: async (method, params) => {
     assert.equal(params.per_page, 100);
     // latest は main の SHA 98 を指す。より新しいバージョンがあっても昇格済みの SHA を使う。
+    if (params.package_name?.startsWith('zoo2-preview-')) return [];
     if (method === 'versions') { requestedVersions = true; return [version(2, [sha(97)]), version(1, ['latest', sha(98), '1.0.10'])]; }
     assert.equal(method, 'listFiles'); requestedPages = true; return files;
   }};
@@ -171,7 +172,6 @@ test('only labeled ready same-repository PRs at the current head may publish', a
 });
 test("an overlapping manual label skips a complete Preview but repairs missing tags", async () => {
   const fixture = planFixture();
-  fixture.context.payload.action = "labeled";
   let complete = true;
   fixture.github.paginate = async (method, {package_name}) => {
     if (method === "listFiles") return [{filename: "frontend/src/app.ts"}];
@@ -371,7 +371,7 @@ test("Git planning reads beyond 300 paths without rebuilding unrelated component
 test('image planning cannot be excluded by GitHub path truncation', () => {
   const workflow = readFileSync(new URL('../workflows/cd-images.yaml', import.meta.url), 'utf8');
   assert.doesNotMatch(workflow, /^    paths:/m);
-  assert.match(workflow, /pull_request:\n/);
+  assert.match(workflow, /workflow_dispatch:\n/);
   assert.match(workflow, /push:\n    branches: \[main\]/);
 });
 

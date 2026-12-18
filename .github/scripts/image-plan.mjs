@@ -250,10 +250,11 @@ export function hasNewerRelease(deployed, runNumber) {
 }
 
 export default async function plan({github, context, core, changedPaths = changedGitPaths}) {
-  const pr = context.payload.pull_request;
-  if (pr && pr.head.repo.full_name !== `${context.repo.owner}/${context.repo.repo}`) {
-    core.setOutput('enabled', 'false');
-    return;
+  const {preview_pr, preview_sha} = context.payload.inputs ?? {};
+  let pr;
+  if (preview_pr || preview_sha) {
+    if (!/^[1-9][0-9]*$/.test(preview_pr) || !/^[a-f0-9]{40}$/.test(preview_sha)) throw new Error("Invalid Preview request");
+    pr = {number: Number(preview_pr), head: {sha: preview_sha}};
   }
   let selected = components;
   let aliases = [];
@@ -292,7 +293,9 @@ export default async function plan({github, context, core, changedPaths = change
     // Manual labeling can overlap an automatic label or a push. The PR
     // queue serializes runs. Check migrate (published last) first, and
     // only skip a complete set so interrupted publications remain repairable.
-    if (context.payload.action === "labeled" || pr.labels?.every(l => l.name !== "preview")) {
+    const files = await github.paginate(github.rest.pulls.listFiles, {...context.repo, pull_number: pr.number, per_page: 100});
+    selected = pullRequestComponents(files);
+    if (selected.length) {
       const tag = `pr-${pr.number}-${pr.head.sha}`;
       const published = async component => (await packageVersions(github, context.repo.owner, `preview-${component}`))
         .some(version => version.metadata?.container?.tags?.includes(tag));
@@ -301,8 +304,6 @@ export default async function plan({github, context, core, changedPaths = change
         return core.setOutput("enabled", "false");
       }
     }
-    const files = await github.paginate(github.rest.pulls.listFiles, {...context.repo, pull_number: pr.number, per_page: 100});
-    selected = pullRequestComponents(files);
     if (selected.length && selected.length < components.length) {
       selected = includeDatabasePair(selected);
       const deployed = await mainReleases(github, context.repo.owner);
