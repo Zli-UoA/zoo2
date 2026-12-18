@@ -156,12 +156,32 @@ async fn durable_signed_delivery_retries_and_preserves_order() -> anyhow::Result
         activity
     );
 
+    // Old writers can enqueue to overlapping recipients in opposite orders.
+    let other_remote = format!("{remote}-second");
+    toasty::sql::statement("INSERT INTO apub_actors(id,inbox,followers_url,user_name,display_name,key_id,public_key) VALUES($1,$1,$1,'remote','Remote',$1,$2)")
+        .bind(other_remote.as_str()).bind(string(&key,"public_key")?).exec(&mut db).await?;
+    let mut reversed_db = db.clone();
+    let mut forward = db.transaction().await?;
+    let mut reversed = reversed_db.transaction().await?;
+    queue(&mut forward, &user, &remote, &activity).await?;
+    queue(&mut reversed, &user, &other_remote, &activity).await?;
+    queue(&mut forward, &user, &other_remote, &activity).await?;
+    queue(&mut reversed, &user, &remote, &activity).await?;
+    tokio::time::timeout(Duration::from_secs(5), async {
+        tokio::try_join!(forward.commit(), reversed.commit())
+    })
+    .await??;
+    let other = claim_delivery(&state, None).await?.unwrap();
+    assert_eq!(other["actor_id"], other_remote);
+    assert!(claim_delivery(&state, None).await?.is_none());
+
     toasty::sql::statement("DELETE FROM users WHERE id=$1")
         .bind(user)
         .exec(&mut db)
         .await?;
-    toasty::sql::statement("DELETE FROM apub_actors WHERE id=$1")
+    toasty::sql::statement("DELETE FROM apub_actors WHERE id IN ($1,$2)")
         .bind(remote)
+        .bind(other_remote)
         .exec(&mut db)
         .await?;
     assert_eq!(attempts.load(Ordering::SeqCst), 2);

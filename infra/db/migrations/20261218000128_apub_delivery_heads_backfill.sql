@@ -1,7 +1,7 @@
 -- atlas:txmode none
 
 -- Existing writers already refresh the projection at commit. Walk recipients
--- by index and release the projection lock after at most 128 refreshes.
+-- by index and release the recipient row locks after at most 128 refreshes.
 DO $$
 DECLARE
   last_user text;
@@ -10,6 +10,7 @@ DECLARE
   final_actor text;
   recipient record;
   exhausted boolean := false;
+  writer_id xid8;
 BEGIN
   SELECT user_id,actor_id INTO final_user,final_actor FROM public.apub_deliveries
   WHERE delivered_at IS NULL AND NOT failed
@@ -20,7 +21,7 @@ BEGIN
 
   LOOP
     LOCK TABLE public.apub_deliveries IN ACCESS SHARE MODE;
-    PERFORM pg_advisory_xact_lock(20882, 0);
+    writer_id := pg_current_xact_id();
     FOR i IN 1..128 LOOP
       IF last_user IS NULL THEN
         SELECT user_id,actor_id INTO recipient FROM public.apub_deliveries
@@ -37,10 +38,13 @@ BEGIN
         exhausted := true;
         EXIT;
       END IF;
-      PERFORM public.refresh_apub_delivery_head(recipient.user_id,recipient.actor_id);
+      INSERT INTO public.apub_delivery_head_changes(writer,flush,user_id,actor_id,first_sequence)
+      VALUES (writer_id,false,recipient.user_id,recipient.actor_id,'-9223372036854775808'::bigint);
       last_user := recipient.user_id;
       last_actor := recipient.actor_id;
     END LOOP;
+    INSERT INTO public.apub_delivery_head_changes(writer,flush,user_id,actor_id,first_sequence)
+    VALUES (writer_id,true,'','',0);
     COMMIT;
     EXIT WHEN exhausted;
   END LOOP;
