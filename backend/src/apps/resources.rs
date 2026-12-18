@@ -2034,10 +2034,10 @@ async fn emoji_image(
     {
         let id = uuid::Uuid::parse_str(&id)
             .map_err(|_| AppError::NotFound("Emoji image not found".into()))?;
-        return Ok(axum::response::Redirect::temporary(
-            origin.join(&images::image_path(id)).unwrap().as_str(),
-        )
-        .into_response());
+        let url = origin
+            .join(&images::image_path(id))
+            .map_err(|error| AppError::Internal(error.into()))?;
+        return Ok(axum::response::Redirect::temporary(url.as_str()).into_response());
     }
     use axum::response::IntoResponse;
     let id = uuid::Uuid::parse_str(&id)

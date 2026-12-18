@@ -22,19 +22,33 @@ pub fn service_url(value: Option<&str>) -> Result<Option<reqwest::Url>, Error> {
     };
     let url = reqwest::Url::parse(value)
         .map_err(|_| Error::BadRequest("Invalid EMOJI_SERVICE_URL".into()))?;
-    if url.origin().ascii_serialization() != value
-        || !url.username().is_empty()
-        || url.password().is_some()
-        || (url.scheme() != "https"
-            && !(url.scheme() == "http"
-                && matches!(url.host_str(), Some("localhost" | "127.0.0.1"))))
-    {
+    if url.origin().ascii_serialization() != value || !is_service_origin(&url) {
         return Err(Error::BadRequest(
             "EMOJI_SERVICE_URL must be an HTTPS origin".into(),
         ));
     }
     Ok(Some(url))
 }
+
+fn is_service_origin(url: &reqwest::Url) -> bool {
+    (url.scheme() == "https"
+        || (url.scheme() == "http" && matches!(url.host_str(), Some("localhost" | "127.0.0.1"))))
+        && url.has_host()
+        && url.username().is_empty()
+        && url.password().is_none()
+        && url.path() == "/"
+        && url.query().is_none()
+        && url.fragment().is_none()
+}
+
+pub(crate) fn catalog_endpoint(origin: &reqwest::Url, path: &str) -> Result<reqwest::Url, Error> {
+    let invalid = || Error::BadRequest("Emoji service URL must be an HTTPS origin".into());
+    if !is_service_origin(origin) {
+        return Err(invalid());
+    }
+    origin.join(path).map_err(|_| invalid())
+}
+
 pub fn write_policy(shared: bool, pause: Option<&str>) -> Result<(), Error> {
     if shared {
         return Err(Error::Forbidden(
@@ -81,10 +95,12 @@ pub async fn refresh_shared(
     let Some(origin) = origin else {
         return Ok(None);
     };
+    let endpoint = catalog_endpoint(&origin, "/api/v1/emojis")?;
     let mut cache = CACHE.lock().await;
     let rows = refresh(
         &mut cache,
-        origin,
+        &origin,
+        endpoint,
         disk.filter(|value| !value.trim().is_empty()),
     )
     .await?;
@@ -95,7 +111,8 @@ pub async fn refresh_shared(
 }
 async fn refresh(
     cache: &mut Cache,
-    origin: reqwest::Url,
+    origin: &reqwest::Url,
+    endpoint: reqwest::Url,
     disk: Option<String>,
 ) -> Result<Option<Vec<Value>>, Error> {
     if cache.origin != origin.as_str() {
@@ -110,7 +127,7 @@ async fn refresh(
             && let Ok(bytes) = tokio::fs::read(path).await
             && let Ok(saved) = serde_json::from_slice::<Value>(&bytes)
             && saved["origin"] == origin.as_str()
-            && let Ok(rows) = decode(&saved["catalog"], &origin)
+            && let Ok(rows) = decode(&saved["catalog"], origin)
         {
             cache.rows = Some(rows);
             cache.version += 1;
@@ -129,7 +146,7 @@ async fn refresh(
         .redirect(reqwest::redirect::Policy::none())
         .build()
         .map_err(|e| Error::Internal(e.into()))?;
-    let mut request = client.get(origin.join("/api/v1/emojis").unwrap());
+    let mut request = client.get(endpoint);
     if let Some(etag) = &cache.etag {
         request = request.header("If-None-Match", etag);
     }
@@ -162,7 +179,7 @@ async fn refresh(
         }
         let value: Value = serde_json::from_slice(&bytes)
             .map_err(|_| Error::BadGateway("Invalid emoji catalog".into()))?;
-        Ok(Some((decode(&value, &origin)?, etag, value)))
+        Ok(Some((decode(&value, origin)?, etag, value)))
     }
     .await;
     match result {
@@ -322,6 +339,38 @@ mod tests {
         assert!(decode(&json!({"emojis":[bad]}), &origin).is_err());
     }
     #[tokio::test]
+    async fn invalid_origin_leaves_the_shared_catalog_available() {
+        use wiremock::{Mock, MockServer, ResponseTemplate, matchers::path};
+
+        let https = reqwest::Url::parse("https://emoji.test").unwrap();
+        assert_eq!(
+            catalog_endpoint(&https, "/api/v1/emojis").unwrap().as_str(),
+            "https://emoji.test/api/v1/emojis"
+        );
+        let server = MockServer::start().await;
+        Mock::given(path("/api/v1/emojis"))
+            .respond_with(ResponseTemplate::new(200).set_body_json(json!({"emojis":[]})))
+            .expect(1)
+            .mount(&server)
+            .await;
+        let origin = reqwest::Url::parse(&server.uri()).unwrap();
+        let before = refresh_shared(Some(origin.clone()), None)
+            .await
+            .unwrap()
+            .unwrap();
+
+        let invalid = reqwest::Url::parse("data:,test").unwrap();
+        assert!(matches!(
+            refresh_shared(Some(invalid), None).await,
+            Err(Error::BadRequest(_))
+        ));
+
+        let after = refresh_shared(Some(origin), None).await.unwrap().unwrap();
+        assert_eq!(after.rows, before.rows);
+        assert_eq!(after.version, before.version);
+    }
+
+    #[tokio::test]
     async fn cache_revalidates_and_retains_last_success_on_failure_and_restart() {
         use wiremock::{
             Mock, MockServer, ResponseTemplate,
@@ -330,6 +379,7 @@ mod tests {
         let server = MockServer::start().await;
         let origin = reqwest::Url::parse(&server.uri()).unwrap();
         let value = json!({"emojis":[{"name":"cat","aliases":["neko","ねこ"],"category":"animals","image_url":format!("/images/{}","a".repeat(64))}]});
+        let endpoint = catalog_endpoint(&origin, "/api/v1/emojis").unwrap();
         let file = std::env::temp_dir().join(format!("emoji-cache-{}.json", uuid::Uuid::new_v4()));
         let disk = Some(file.to_string_lossy().to_string());
         Mock::given(method("GET"))
@@ -343,7 +393,7 @@ mod tests {
             .mount(&server)
             .await;
         let mut cache = Cache::default();
-        let expected = refresh(&mut cache, origin.clone(), disk.clone())
+        let expected = refresh(&mut cache, &origin, endpoint.clone(), disk.clone())
             .await
             .unwrap();
         assert!(expected.as_ref().is_some_and(|r| r.len() == 1));
@@ -356,7 +406,7 @@ mod tests {
             .mount(&server)
             .await;
         assert_eq!(
-            refresh(&mut cache, origin.clone(), disk.clone())
+            refresh(&mut cache, &origin, endpoint.clone(), disk.clone())
                 .await
                 .unwrap(),
             expected
@@ -368,18 +418,20 @@ mod tests {
             .await;
         cache.checked = None;
         assert_eq!(
-            refresh(&mut cache, origin.clone(), disk.clone())
+            refresh(&mut cache, &origin, endpoint.clone(), disk.clone())
                 .await
                 .unwrap(),
             expected
         );
         let mut restarted = Cache::default();
         assert_eq!(
-            refresh(&mut restarted, origin.clone(), disk).await.unwrap(),
+            refresh(&mut restarted, &origin, endpoint.clone(), disk)
+                .await
+                .unwrap(),
             expected
         );
         let mut empty = Cache::default();
-        assert!(refresh(&mut empty, origin, None).await.is_err());
+        assert!(refresh(&mut empty, &origin, endpoint, None).await.is_err());
         let _ = tokio::fs::remove_file(file).await;
     }
 }
