@@ -56,15 +56,15 @@ def writes(path, *, build=False):
 
 
 def source_domain(path):
-    name = str(path.relative_to("src"))
+    name = path.relative_to("src").as_posix()
     for domain, pattern in {
         "zap": r"apps/zap\b",
         "apps": r"apps/|bin/zoo_dispatcher",
-        "slack": r"slack/|bin/zoo_slack",
-        "calls": r"(routes/)?(call|sip|phone)",
+        "slack": r"slack/|bin/zoo_slack|integrations/slack\b",
+        "calls": r"(routes/)?(call|sip|phone|pbx)",
         "media": r"storage/|routes/(attachment|home_image|emoji)|emoji",
-        "notify": r"(routes/)?(push|notification|apns)",
-        "federation": r"activitypub/|bin/zoo_federation",
+        "notify": r"(routes/)?(push|notification|apns)|bin/zoo_notify",
+        "federation": r"activitypub/|bin/zoo_federation|integrations/activitypub\b",
     }.items():
         if re.match(pattern, name):
             return domain
@@ -77,7 +77,7 @@ def violations(owners, *, build=False):
         domain = source_domain(path)
         for op, table in writes(path, build=build):
             if table in owners and owners[table] != domain:
-                counts[f"{path} {op.split()[0]} {table}"] += 1
+                counts[f"{path.as_posix()} {op.split()[0]} {table}"] += 1
     return counts
 
 

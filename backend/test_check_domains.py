@@ -1,6 +1,6 @@
 """Regression cases for the ownership checks run by cargo test --lib."""
 from collections import Counter
-from pathlib import Path
+from pathlib import Path, PurePosixPath, PureWindowsPath
 import os
 import tempfile
 import unittest
@@ -9,6 +9,41 @@ import check_domains
 
 
 class OwnershipTests(unittest.TestCase):
+    def test_source_ownership_on_both_path_styles(self):
+        paths = {
+            "apps/management.rs": "apps",
+            "apps/zap.rs": "zap",
+            "routes/pbx.rs": "calls",
+            "storage/cleanup.rs": "media",
+            "integrations/slack.rs": "slack",
+            "integrations/activitypub.rs": "federation",
+            "bin/zoo_dispatcher.rs": "apps",
+            "bin/zoo_federation_worker.rs": "federation",
+            "bin/zoo_notify_worker.rs": "notify",
+            "bin/zoo_slack_worker.rs": "slack",
+            "bin/zoo_components_backfill.rs": "core",
+        }
+        for style in (PurePosixPath, PureWindowsPath):
+            for name, owner in paths.items():
+                path = style("src", name)
+                with self.subTest(path=path):
+                    self.assertEqual(check_domains.source_domain(path), owner)
+
+    def test_notify_worker_cannot_update_messages(self):
+        with tempfile.TemporaryDirectory() as root:
+            previous = Path.cwd()
+            try:
+                os.chdir(root)
+                Path("src/bin").mkdir(parents=True)
+                Path("src/bin/zoo_notify_worker.rs").write_text(
+                    'let sql = "UPDATE messages SET content=$1; DELETE FROM notify_jobs";'
+                )
+                self.assertEqual(check_domains.violations({"messages": "core", "notify_jobs": "notify"}), {
+                    "src/bin/zoo_notify_worker.rs update messages": 1,
+                })
+            finally:
+                os.chdir(previous)
+
     def test_legacy_counts_must_match_in_both_directions(self):
         key = "src/slack/reformat.rs update messages"
         allowed = Counter({key: 2})
