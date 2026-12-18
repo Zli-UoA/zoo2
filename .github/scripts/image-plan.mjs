@@ -223,6 +223,28 @@ async function reusableImages(selected, deployed, pending, compare, config, gith
   return reuse;
 }
 
+export function oidcConfig(env = process.env) {
+  return createHash("sha256").update(JSON.stringify(["ISSUER", "CLIENT_ID", "REDIRECT_URI",
+    "SCOPE", "RESOURCE", "POST_LOGOUT_REDIRECT_URI"].map(key => env[`VITE_OIDC_${key}`] ?? ""))).digest("hex");
+}
+
+// A retry of a failed job may retain an old plan and use new repository variables.
+// Bind the build SHA and the current configuration to one immutable manifest.
+export async function verifiedFrontend(github, org, sha, config, expected, env = process.env) {
+  if (config === oidcConfig(env) && env.VITE_OIDC_ISSUER?.trim() && env.VITE_OIDC_CLIENT_ID?.trim()) {
+    const build = expected?.build ?? sha;
+    const versions = await packageVersions(github, org, "frontend");
+    const matches = versions.filter(v => v.metadata?.container?.tags?.includes(build));
+    const digest = matches[0]?.name;
+    if (matches.length === 1 && /^sha256:[a-f0-9]{64}$/.test(digest) &&
+        (!expected || expected.digest === digest) &&
+        matches[0].metadata.container.tags.includes(`oidc-${build}-${config}`)) {
+      return {build, digest};
+    }
+  }
+  throw new Error("Cannot verify frontend OIDC settings for this digest. Keep the immutable SHA tag and publish a new commit with the intended configuration.");
+}
+
 export function hasNewerRelease(deployed, runNumber) {
   return Object.values(deployed).some(item => item && Number(item.tag.slice(4)) > runNumber);
 }
@@ -252,8 +274,7 @@ export default async function plan({github, context, core, changedPaths = change
     selected = components.filter(c => changed.includes(c) ||
       (deployed[c]?.sha === context.sha &&
        (deployed[c].tag === releaseTag(context.runNumber) || (continuingApp && c !== "zoobot"))));
-    const config = createHash("sha256").update(JSON.stringify(["ISSUER", "CLIENT_ID", "REDIRECT_URI",
-      "SCOPE", "RESOURCE", "POST_LOGOUT_REDIRECT_URI"].map(key => process.env[`VITE_OIDC_${key}`] ?? ""))).digest("hex");
+    const config = oidcConfig();
     core.setOutput("config", config);
     reuse = await reusableImages(selected, deployed, pending, compare, config, github, context.repo.owner);
     core.setOutput("reuse", JSON.stringify(reuse));

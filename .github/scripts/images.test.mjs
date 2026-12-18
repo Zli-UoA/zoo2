@@ -108,7 +108,7 @@ test('only missing versions are ignored', async () => {
   await assert.rejects(ignoreMissing(async () => {throw new Error('403');}));
 });
 
-import plan, {pullRequestComponents, wantsPreview, hadPreviewChanges, mainComponents, changedGitPaths} from './image-plan.mjs';
+import plan, {oidcConfig, verifiedFrontend, pullRequestComponents, wantsPreview, hadPreviewChanges, mainComponents, changedGitPaths} from './image-plan.mjs';
 import {readFileSync, mkdirSync, writeFileSync, mkdtempSync, rmSync} from "node:fs";
 import {tmpdir} from "node:os";
 import {join} from "node:path";
@@ -274,6 +274,24 @@ test("a new main repairs a partially released plan even after the remaining chan
   const frontend = {tag: "1.0.11", sha: sha(99), tags: ["plan-1.0.11-frontend_backend_migrate"]};
   const deployed = {frontend, backend: old, migrate: old, "sfu-bridge": old, zoobot: old};
   assert.deepEqual(await mainComponents(sha(100), deployed, async () => []), ["frontend", "backend", "migrate"]);
+});
+
+test("a same-SHA retry binds the current OIDC settings to the exact digest before promotion", async () => {
+  const env = {VITE_OIDC_ISSUER: "https://example.invalid", VITE_OIDC_CLIENT_ID: "client"};
+  const config = oidcConfig(env);
+  const build = sha(99);
+  const digest = "sha256:" + "a".repeat(64);
+  const image = {...version(1, [build]), name: digest};
+  const marker = `oidc-${build}-${config}`;
+  const f = planFixture();
+  f.github.paginate = async () => [image, version(2, [marker])];
+  const verify = expected => verifiedFrontend(f.github, "Zli-UoA", build, config, expected, env);
+  await assert.rejects(verify(), /new commit/);
+  image.metadata.container.tags.push(marker);
+  assert.deepEqual(await verify(), {build, digest});
+  await assert.rejects(verify({build, digest: "sha256:" + "b".repeat(64)}), /new commit/);
+  env.VITE_OIDC_CLIENT_ID = "changed";
+  await assert.rejects(verify(), /new commit/);
 });
 
 test("main selects only frontend for a frontend-only diff", async () => {

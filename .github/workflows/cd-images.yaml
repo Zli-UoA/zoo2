@@ -144,13 +144,17 @@ jobs:
           [ "$image" = false ] || echo "::notice::$IMAGE:$TAG already exists; not rebuilding"
           echo "image=$image" >> "$GITHUB_OUTPUT"
       - name: Validate production OIDC configuration
-        if: matrix.component == 'frontend' && github.event_name != 'pull_request' && steps.existing.outputs.image == 'false'
+        if: matrix.component == 'frontend' && github.event_name != 'pull_request'
+        uses: actions/github-script@3a2844b7e9c422d3c10d287c895573f7108da1b3 # v9
         env:
-          ISSUER: ${{ env.VITE_OIDC_ISSUER }}
-          CLIENT_ID: ${{ env.VITE_OIDC_CLIENT_ID }}
-        run: |
-          test -n "${ISSUER//[[:space:]]/}" || { echo 'Set VITE_OIDC_ISSUER repository variable'; exit 1; }
-          test -n "${CLIENT_ID//[[:space:]]/}" || { echo 'Set VITE_OIDC_CLIENT_ID repository variable'; exit 1; }
+          CONFIG: ${{ needs.plan.outputs.config }}
+          EXISTING: ${{ steps.existing.outputs.image }}
+        with:
+          script: |
+            const {oidcConfig, verifiedFrontend} = await import(`${process.env.GITHUB_WORKSPACE}/.github/scripts/image-plan.mjs`);
+            if (!process.env.VITE_OIDC_ISSUER?.trim() || !process.env.VITE_OIDC_CLIENT_ID?.trim()) throw new Error("Set VITE_OIDC_ISSUER and VITE_OIDC_CLIENT_ID");
+            if (oidcConfig() !== process.env.CONFIG) throw new Error("OIDC settings changed since planning. Publish a new commit.");
+            if (process.env.EXISTING === "true") await verifiedFrontend(github, context.repo.owner, context.sha, process.env.CONFIG);
       # Save once per dependency set; a per-commit key would evict the buildx layer caches.
       # 保存するのは main だけにする（PR で保存すると、キャッシュの容量の上限を超えて、main のキャッシュも追い出される）。
       - name: Restore Rust cache mounts
@@ -329,11 +333,12 @@ jobs:
         uses: actions/github-script@3a2844b7e9c422d3c10d287c895573f7108da1b3 # v9
         env:
           IMAGE_SHA: ${{ needs.plan.outputs.sha }}
+          CONFIG: ${{ needs.plan.outputs.config }}
           SELECTED: ${{ needs.plan.outputs.selected }}
           REUSE: ${{ needs.plan.outputs.reuse }}
         with:
           script: |
-            const {promotionAliases, releaseTag, mainReleases, hasNewerRelease} = await import(`${process.env.GITHUB_WORKSPACE}/.github/scripts/image-plan.mjs`);
+            const {promotionAliases, releaseTag, mainReleases, hasNewerRelease, verifiedFrontend} = await import(`${process.env.GITHUB_WORKSPACE}/.github/scripts/image-plan.mjs`);
             const sha = process.env.IMAGE_SHA;
             if (context.ref !== 'refs/heads/main' || sha !== context.sha) throw new Error(`Refusing to promote ${sha} from ${context.ref}`);
             const {data} = await github.rest.repos.getBranch({...context.repo, branch: "main"});
@@ -349,6 +354,9 @@ jobs:
             }
             const selected = JSON.parse(process.env.SELECTED);
             const reuse = JSON.parse(process.env.REUSE);
+            if (selected.includes("frontend")) {
+              reuse.frontend = await verifiedFrontend(github, context.repo.owner, sha, process.env.CONFIG, reuse.frontend);
+            }
             for (const [image, alias, source] of promotionAliases(selected, sha, releaseTag(context.runNumber), reuse)) {
               const ref = source === sha ? `${image}:${sha}` : `${image}@${source}`;
               await exec.exec("docker", ["buildx", "imagetools", "create", "--prefer-index=false", "-t", `${image}:${alias}`, ref]);
