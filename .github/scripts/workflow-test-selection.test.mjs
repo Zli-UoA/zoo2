@@ -7,6 +7,7 @@ import { join } from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { BUDGET_WORKFLOWS, pathMatcher, pullRequestPaths, PR_WORKFLOWS, selectMergeQueue, selectWorkflows, WORKFLOWS } from './merge-queue-changes.mjs';
 import { aggregateChecks, expectedWorkflows } from './automerge-gate.mjs';
+import { cargoCommands } from './backend-e2e-selection.mjs';
 import { selectPrPlans, selectWorkflowPlan } from './test-selection.mjs';
 import { workflowChanges } from './test-selection-diff.mjs';
 import { changedSections, jobClosure, workflowJobs, restrictWorkflow } from './workflow-test-selection.mjs';
@@ -310,7 +311,14 @@ test('a Calls edit retains shared builds and both integration legs in PRs and th
   }
   for (const backend of [pr['ci-backend'].backend, selectWorkflowPlan('merge_group', 'ci-backend', changes).backend]) {
     assert.deepEqual(backend.packages, narrow ? ['backend', 'citadel-calls'] : undefined);
-    assert.ok(backend.check && backend.full && backend.deploy && backend.run && backend.emoji);
+    assert.ok(backend.check && backend.deploy && backend.run && backend.emoji);
+    assert.equal(backend.full, !narrow);
+    if (narrow) {
+      const commands = backend.legs.flatMap(leg => cargoCommands(backend, leg, [])).flat();
+      for (const target of ['calls_test', 'call_turn_test', 'call_sfu_test', 'activitypub::', 'apps::zap::']) {
+        assert.ok(commands.includes(target), target);
+      }
+    }
     assert.deepEqual(backend.legs, ['slack', 'core']);
   }
   assert.equal(selectWorkflowPlan('push', 'ci-backend', changes).backend.packages, undefined);
@@ -362,11 +370,26 @@ test('unavailable metadata keeps every domain budget and workspace package', t =
   assert.equal(check.status, 0, check.stderr.toString());
 });
 
+test('domain inputs union HTTP, fixture and SQL consumers without guessing new module coverage', t => {
+  if (!hasTomllib) return t.skip('Requires tomllib');
+  const plan = (...paths) => selectPrPlans(paths.map(path => ({ status: 'A', path: 'backend/domains/' + path })));
+  const mixed = plan('notify/src/missed_calls.rs', 'calls/tests/fixtures/apns.rs', 'federation/src/queue_due.sql');
+  assert.deepEqual(mixed['ci-backend'].backend.packages, ['backend', 'citadel-calls', 'citadel-federation', 'citadel-notify']);
+  for (const name of ['calls_test', 'apns_test', 'integrations_status_test', 'worker_claim_test']) {
+    assert.ok(mixed['ci-backend'].backend.targets.includes(name), name);
+  }
+  assert.deepEqual(BUDGET_WORKFLOWS.filter(key => mixed[key]), BUDGET_WORKFLOWS.slice(0, 3));
+  const shared = plan('media/src/import.sql', 'slack/src/import.sql', 'apps/src/new/handler.rs');
+  assert.deepEqual(shared['ci-backend'].backend.packages, ['backend', 'citadel-apps', 'citadel-media', 'citadel-slack']);
+  assert.ok(shared['ci-backend'].backend.full);
+  assert.ok(BUDGET_WORKFLOWS.every(key => shared[key]));
+});
+
 test('shared inputs and uncertain ownership cancel domain narrowing', () => {
   const calls = { status: 'M', path: 'backend/domains/calls/src/lib.rs' };
   for (const change of [
     { ...calls, status: 'D' },
-    ...['backend/domains/core/src/lib.rs', 'backend/domains/new/src/lib.rs', 'backend/domains/slack/src/import.sql',
+    ...['backend/domains/core/src/lib.rs', 'backend/domains/new/src/lib.rs', 'backend/domains/slack/src/unknown.sql',
       'backend/Cargo.toml', 'backend/Cargo.lock', 'backend/build.rs', 'infra/db/schema.sql', 'backend/src/lib.rs',
     ].map(path => ({ status: 'M', path })),
   ]) {

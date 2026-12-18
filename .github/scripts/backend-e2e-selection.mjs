@@ -44,8 +44,8 @@ export function cargoCommands(selection, leg, files, cases = {}) {
   for (const target of selected.filter(target => Object.hasOwn(cases, target))) {
     commands.push(['test', '--test', target, '--', '--exact', ...cases[target]]);
   }
-  if (selection.full && leg === 'slack') commands.push(['test', '--lib', 'activitypub::', '--', '--include-ignored', '--test-threads=1']);
-  if (selection.full && leg === 'core') commands.push(['test', '--lib', 'apps::zap::', '--', '--ignored', '--test-threads=1']);
+  if ((selection.full || selection.domainChecks) && leg === 'slack') commands.push(['test', '--lib', 'activitypub::', '--', '--include-ignored', '--test-threads=1']);
+  if ((selection.full || selection.domainChecks) && leg === 'core') commands.push(['test', '--lib', 'apps::zap::', '--', '--ignored', '--test-threads=1']);
   return commands;
 }
 
@@ -92,6 +92,18 @@ if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) 
     }
   }
   const commands = cargoCommands(selection, leg, readdirSync('tests'), cases);
+  // Cargo auto-discovers domains/*/tests/*.rs and tests/*/main.rs, but
+  // fixtures included by backend are not standalone test binaries.
+  if (leg === 'core' && (selection.full || selection.domainChecks)) {
+    const metadata = JSON.parse(execFileSync('cargo', [
+      'metadata', '--no-deps', '--locked', '--offline', '--format-version=1',
+    ], { encoding: 'utf8' }));
+    for (const pkg of metadata.packages) {
+      if (pkg.name === 'backend' || (selection.packages && !selection.packages.includes(pkg.name))) continue;
+      const tests = pkg.targets.filter(target => target.kind.includes('test'));
+      if (tests.length) commands.push(['test', '--locked', '-p', pkg.name, ...tests.flatMap(t => ['--test', t.name])]);
+    }
+  }
   console.log(`Rust Test Cases: ${JSON.stringify(cases)}`);
   console.log(`Backend Test Selection: ${JSON.stringify(selection)}; leg=${process.env.LEG}`);
   for (const args of commands) {

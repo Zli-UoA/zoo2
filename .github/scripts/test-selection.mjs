@@ -4,7 +4,7 @@ import { appendFileSync, readFileSync } from 'node:fs';
 import { pathToFileURL } from 'node:url';
 import { classifyTranslationChanges, isFrontendLocale, isFrontendTestInput, isLightweightChange, readChanges, testBaseSha, usesSelectiveTests, validateChangedTranslations, workflowChanges } from './test-selection-diff.mjs';
 import { routeTestTargets, testLeg } from './backend-e2e-selection.mjs';
-import { backendPackages, domainBudgets, workspaceGraph } from './backend-test-selection.mjs';
+import { backendPackages, domainBudgets, domainTargets, workspaceGraph } from './backend-test-selection.mjs';
 import { isVitestInput } from './frontend-test-selection.mjs';
 import { fixtureTestChanges, isStorybookVitestInput } from './frontend-test-selection-paths.mjs';
 import { playwrightOwners } from './playwright-test-selection.mjs';
@@ -230,7 +230,14 @@ export function selectWorkflowPlan(eventName, workflow, changes, base) {
   if (workflow === 'ci-backend' && selection.backend.check) {
     selection.backend.graph = workspaceGraph();
     const packages = usesSelectiveTests(eventName) && backendPackages(changes, selection.backend.graph);
-    if (packages) selection.backend.packages = packages;
+    if (packages) {
+      selection.backend.packages = packages;
+      const targets = domainTargets(changes, packages);
+      if (targets) {
+        Object.assign(selection.backend, { full: false, source: true, targets, domainChecks: true });
+        selection.reason = 'Audited domain consumers and both special DB partitions';
+      }
+    }
   }
   return selection;
 }
