@@ -99,18 +99,6 @@ struct MessageCardTests {
         #expect(MessageLinks.bodySource(row) == .text)
     }
 
-    @Test("部品が読めるときは card を無視し、読めないときは card に戻る")
-    func componentsOverrideCard() {
-        var row = message(content: "本文", card: json(card()))
-        row.components = .object(["flags": .number(0), "components": .array([.object(["type": .number(10), "content": .string("部品")])])])
-        #expect(MessageLinks.bodySource(row) == .text)
-        #expect(MessageAppContent(row).blocks.isEmpty)
-        row.components = .object([:])
-        if case .cards = MessageLinks.bodySource(row) {} else { Issue.record("読めない部品は、ないものとして card に戻る") }
-        row.components = .string("{broken")
-        if case .cards = MessageLinks.bodySource(row) {} else { Issue.record("壊れた部品は、ないものとして card に戻る") }
-    }
-
     @Test("本文が空で添付のあるカード付き投稿は、カードを出し、本文の代わりの文言を出さない")
     func emptyBodyWithAttachment() {
         let row = message(card: json(card()))

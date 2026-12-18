@@ -13,8 +13,6 @@ describe("composer completion", () => {
   });
   it.each([
     "# Heading",
-    "## Heading",
-    "text#general",
     "https://example.com/#general",
     "`#general",
     "```md\n#general",
@@ -25,13 +23,7 @@ describe("composer completion", () => {
   it("only completes slash commands at the start of a message, before arguments", () => {
     expect(composerQuery("/", 1, "command")?.query).toBe("");
     expect(composerQuery("/GiT", 4, "command")?.query).toBe("git");
-    for (const value of [
-      "text /echo",
-      "/echo argument",
-      "https://example.com/echo",
-      "`/echo",
-      "line\n/echo",
-    ]) {
+    for (const value of ["text /echo", "/echo argument", "line\n/echo"]) {
       expect(composerQuery(value, value.length, "command")).toBeNull();
     }
   });

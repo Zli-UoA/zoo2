@@ -2,11 +2,17 @@ import XCTest
 
 final class MfmUITests: XCTestCase {
     @MainActor
-    func testImageLinksAndBlur() {
+    private func openConversation(_ arguments: String...) -> XCUIApplication {
         let app = XCUIApplication()
-        app.launchArguments = ["--uitesting-workspace", "--uitesting-mfm-interactions"]
+        app.launchArguments = ["--uitesting-workspace"] + arguments
         app.launch()
         app.buttons["channel-11111111-1111-4111-8111-111111111111"].tap()
+        return app
+    }
+
+    @MainActor
+    func testImageLinksAndBlur() {
+        let app = openConversation("--uitesting-mfm-interactions")
         let blurred = app.staticTexts.matching(NSPredicate(format: "label == %@ AND value == %@", "ぼかしあり", "ぼかしあり")).firstMatch
         XCTAssertTrue(blurred.waitForExistence(timeout: 10))
         blurred.coordinate(withNormalizedOffset: CGVector(dx: 0, dy: 0.5)).withOffset(CGVector(dx: 12, dy: 0)).tap()
@@ -22,10 +28,7 @@ final class MfmUITests: XCTestCase {
 
     @MainActor
     func testRubyInnerLink() {
-        let app = XCUIApplication()
-        app.launchArguments = ["--uitesting-workspace", "--uitesting-mfm-interactions"]
-        app.launch()
-        app.buttons["channel-11111111-1111-4111-8111-111111111111"].tap()
+        let app = openConversation("--uitesting-mfm-interactions")
         let ruby = app.staticTexts["漢字（かんじ）"]
         XCTAssertTrue(ruby.waitForExistence(timeout: 10))
         ruby.coordinate(withNormalizedOffset: CGVector(dx: 0, dy: 0.8)).withOffset(CGVector(dx: 16, dy: 0)).tap()
@@ -34,10 +37,7 @@ final class MfmUITests: XCTestCase {
 
     @MainActor
     func testShiftedTextLink() {
-        let app = XCUIApplication()
-        app.launchArguments = ["--uitesting-workspace", "--uitesting-mfm-text-link"]
-        app.launch()
-        app.buttons["channel-11111111-1111-4111-8111-111111111111"].tap()
+        let app = openConversation("--uitesting-mfm-text-link")
         let link = app.staticTexts["a"]
         XCTAssertTrue(link.waitForExistence(timeout: 10))
         link.coordinate(withNormalizedOffset: CGVector(dx: 0, dy: 0.5))
@@ -47,10 +47,7 @@ final class MfmUITests: XCTestCase {
 
     @MainActor
     func testCenteredLink() {
-        let app = XCUIApplication()
-        app.launchArguments = ["--uitesting-workspace", "--uitesting-mfm-centered-link"]
-        app.launch()
-        app.buttons["channel-11111111-1111-4111-8111-111111111111"].tap()
+        let app = openConversation("--uitesting-mfm-centered-link")
         let link = app.staticTexts["中央リンク"]
         XCTAssertTrue(link.waitForExistence(timeout: 10))
         link.tap()
@@ -59,10 +56,7 @@ final class MfmUITests: XCTestCase {
 
     @MainActor
     func testPlainChannelLink() {
-        let app = XCUIApplication()
-        app.launchArguments = ["--uitesting-workspace", "--uitesting-mfm-plain-link"]
-        app.launch()
-        app.buttons["channel-11111111-1111-4111-8111-111111111111"].tap()
+        let app = openConversation("--uitesting-mfm-plain-link")
         let link = app.staticTexts.matching(NSPredicate(format: "label == %@", "#開発")).firstMatch
         XCTAssertTrue(link.waitForExistence(timeout: 10))
         link.coordinate(withNormalizedOffset: CGVector(dx: 0.2, dy: 0.2)).tap()
@@ -71,11 +65,8 @@ final class MfmUITests: XCTestCase {
 
     @MainActor
     func testCompletionKeyboardAndDismissal() {
-        let app = XCUIApplication()
-        app.launchArguments = ["--uitesting-workspace", "--uitesting-mfm-keyboard"]
-        app.launch()
-        app.buttons["channel-11111111-1111-4111-8111-111111111111"].tap()
-        let input = app.descendants(matching: .any).matching(NSPredicate(format: "identifier == %@ AND (elementType == %d OR elementType == %d)", "message-input", XCUIElement.ElementType.textField.rawValue, XCUIElement.ElementType.textView.rawValue)).firstMatch
+        let app = openConversation("--uitesting-mfm-keyboard")
+        let input = composer(app)
         input.coordinate(withNormalizedOffset: CGVector(dx: 0.2, dy: 0.5)).tap()
         input.typeText("$j")
         XCTAssertTrue(app.buttons["mfm-option-jelly"].waitForExistence(timeout: 5))
@@ -109,10 +100,7 @@ final class MfmUITests: XCTestCase {
 
     @MainActor
     func testCopyChannelLink() {
-        let app = XCUIApplication()
-        app.launchArguments = ["--uitesting-workspace"]
-        app.launch()
-        app.buttons["channel-11111111-1111-4111-8111-111111111111"].tap()
+        let app = openConversation()
         app.buttons["channel-details"].tap()
         app.buttons["copy-channel-link"].tap()
         app.buttons["閉じる"].tap()
@@ -123,10 +111,7 @@ final class MfmUITests: XCTestCase {
 
     @MainActor
     func testCopyMessageLink() {
-        let app = XCUIApplication()
-        app.launchArguments = ["--uitesting-workspace"]
-        app.launch()
-        app.buttons["channel-11111111-1111-4111-8111-111111111111"].tap()
+        let app = openConversation()
         app.staticTexts["message-content-22222222-2222-4222-8222-222222222222"].press(forDuration: 1)
         app.buttons["message-action-copy-link"].tap()
         let input = composer(app)
@@ -136,10 +121,7 @@ final class MfmUITests: XCTestCase {
 
     @MainActor
     func testCopyThreadLink() {
-        let app = XCUIApplication()
-        app.launchArguments = ["--uitesting-workspace"]
-        app.launch()
-        app.buttons["channel-11111111-1111-4111-8111-111111111111"].tap()
+        let app = openConversation()
         app.staticTexts["message-content-22222222-2222-4222-8222-222222222222"].press(forDuration: 1)
         app.buttons["message-action-reply"].tap()
         let menu = app.buttons["thread-link-actions"]
@@ -153,10 +135,7 @@ final class MfmUITests: XCTestCase {
 
     @MainActor
     func testMultilineComposer() {
-        let app = XCUIApplication()
-        app.launchArguments = ["--uitesting-workspace"]
-        app.launch()
-        app.buttons["channel-11111111-1111-4111-8111-111111111111"].tap()
+        let app = openConversation()
         let input = composer(app)
         input.coordinate(withNormalizedOffset: CGVector(dx: 0.2, dy: 0.5)).tap()
         input.typeText("1行目")
@@ -185,10 +164,7 @@ final class MfmUITests: XCTestCase {
 
     @MainActor
     func testRenderingAndCompletion() {
-        let app = XCUIApplication()
-        app.launchArguments = ["--uitesting-workspace", "--uitesting-mfm"]
-        app.launch()
-        app.buttons["channel-11111111-1111-4111-8111-111111111111"].tap()
+        let app = openConversation("--uitesting-mfm")
         let heading = app.staticTexts["MFMの表示"]
         XCTAssertTrue(heading.waitForExistence(timeout: 15))
         XCTAssertEqual(app.webViews.count, 0)
@@ -201,10 +177,7 @@ final class MfmUITests: XCTestCase {
         screenshot.name = "iOSのMFM表示"
         screenshot.lifetime = .keepAlways
         add(screenshot)
-        let input = app.descendants(matching: .any).matching(NSPredicate(
-            format: "identifier == %@ AND (elementType == %d OR elementType == %d)",
-            "message-input", XCUIElement.ElementType.textField.rawValue, XCUIElement.ElementType.textView.rawValue
-        )).firstMatch
+        let input = composer(app)
         input.coordinate(withNormalizedOffset: CGVector(dx: 0.2, dy: 0.5)).tap()
         input.typeText("$je")
         let option = app.buttons["mfm-option-jelly"]

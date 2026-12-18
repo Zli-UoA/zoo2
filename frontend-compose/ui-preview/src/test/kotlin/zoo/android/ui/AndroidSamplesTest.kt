@@ -1368,36 +1368,29 @@ class AndroidSamplesTest {
     }
 
     @Test
-    fun profileRefreshFailureShowsRetryInsteadOfAnEmptyFeed() {
-        val actions = mutableListOf<AndroidUiAction>()
-        ui.setContent {
-            AndroidScreens(AndroidScreen.Profile("はる", "", emptyList(), postsPending = true, postsLoadFailed = true),
-                false, true, dispatch = { actions.add(it) }, language = "ja") { _, _ -> }
-        }
-        ui.onNodeWithText("表示できる投稿はありません").assertDoesNotExist()
-        ui.onNodeWithText("再試行").assertIsDisplayed().performClick()
-        ui.runOnIdle { check(actions == listOf(AndroidUiAction.RetryProfile)) }
-    }
-
-    @Test
-    fun feedsOfferRetryWithoutRemovingLoadedPosts() {
+    fun feedsOfferRetryWithoutHidingPostsOrShowingAnEmptyState() {
         val actions = mutableListOf<AndroidUiAction>()
         val post = TimelineItem("post", "はる", "取得済みの本文", "12:05")
         var screen by mutableStateOf<AndroidScreen>(AndroidScreen.Home(emptyList(), timeline = "home", loadFailed = true))
         ui.setContent {
             AndroidScreens(screen, false, true, dispatch = { actions.add(it) }, language = "ja") { _, _ -> }
         }
+        fun retry(expected: AndroidUiAction) {
+            ui.runOnIdle { actions.clear() }
+            ui.onNodeWithText("再試行").assertIsDisplayed().performClick()
+            ui.runOnIdle { check(expected in actions) }
+        }
         ui.onNodeWithText("タイムラインを取得できませんでした。").assertIsDisplayed()
-        ui.onNodeWithText("再試行").assertIsDisplayed().performClick()
+        retry(AndroidUiAction.RetryTimeline)
         ui.runOnIdle { screen = AndroidScreen.Home(listOf(post), timeline = "home", loadFailed = true) }
         ui.onNodeWithText("取得済みの本文").assertIsDisplayed()
-        ui.onNodeWithText("再試行").performClick()
+        retry(AndroidUiAction.RetryTimeline)
         ui.runOnIdle { screen = AndroidScreen.Post(post, emptyList(), InputState(), loadFailed = true) }
         ui.onNodeWithText("取得済みの本文").assertIsDisplayed()
-        ui.onNodeWithText("再試行").performClick()
-        ui.runOnIdle {
-            check(actions == listOf(AndroidUiAction.RetryTimeline, AndroidUiAction.RetryTimeline, AndroidUiAction.RetryPost))
-        }
+        retry(AndroidUiAction.RetryPost)
+        ui.runOnIdle { screen = AndroidScreen.Profile("はる", "", emptyList(), postsPending = true, postsLoadFailed = true) }
+        ui.onNodeWithText("表示できる投稿はありません").assertDoesNotExist()
+        retry(AndroidUiAction.RetryProfile)
     }
 
     @Test

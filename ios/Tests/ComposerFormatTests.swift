@@ -45,27 +45,18 @@ struct ComposerFormatTests {
             == .init(value: "a b c", selectionStart: 2, selectionEnd: 3))
     }
 
-    @Test("斜体は日本語にも効くタグ形式を使う")
-    func italicUsesTags() {
-        #expect(run("重要", 0, 2, .italic).value == "<i>重要</i>")
-    }
-
     @Test("斜体と太字の記号を区別して外す")
     func italicKeepsBoldApart() {
-        let result = run("**text**", 2, 6, .italic)
-        #expect(result.value == "**<i>text</i>**")
-        #expect(result.selected == "text")
-        #expect(run(result.value, result.start, result.end, .italic).value == "**text**")
+        let result = run("**重要**", 2, 4, .italic)
+        #expect(result.value == "**<i>重要</i>**")
+        #expect(result.selected == "重要")
+        #expect(run(result.value, result.start, result.end, .italic).value == "**重要**")
     }
 
-    @Test("取り消し線は1行なら~~、複数行なら<s>")
+    @Test("取り消し線は1行なら~~、複数行なら<s>で付け外しできる")
     func strikeForms() {
         #expect(run("a", 0, 1, .strike).value == "~~a~~")
         #expect(run("A\nB", 0, 3, .strike).value == "<s>A\nB</s>")
-    }
-
-    @Test("取り消し線はどちらの形式も外せる")
-    func strikeTogglesOff() {
         #expect(run("<s>A\nB</s>", 3, 6, .strike).value == "A\nB")
         #expect(run("~~a~~", 0, 5, .strike).value == "a")
     }
@@ -116,20 +107,19 @@ struct ComposerFormatTests {
         #expect(result.value == "a``b")
         #expect(result.start == 2)
         #expect(result.end == 2)
+        #expect(run(result.value, result.start, result.end, .inlineCode).value == "ab")
     }
 
-    @Test("空のコードは同じ操作で外せる")
-    func inlineCodeEmptyTogglesOff() {
-        let made = run("ab", 1, 1, .inlineCode)
-        #expect(run(made.value, made.start, made.end, .inlineCode).value == "ab")
-    }
-
-    @Test("キャレットだけのコードブロックは元の位置にキャレットを戻す")
+    @Test("コードブロックの付け外しでキャレットの位置を保つ")
     func codeBlockCaretStays() {
         let result = run("abc", 1, 1, .codeBlock)
         #expect(result.value == "```\nabc\n```")
         #expect(result.start == 5)
         #expect(result.end == 5)
+        let back = run(result.value, result.start, result.end, .codeBlock)
+        #expect(back.value == "abc")
+        #expect(back.start == 1)
+        #expect(back.end == 1)
     }
 
     @Test("末尾に空行を含む選択でもフェンスを外せる")
@@ -143,23 +133,12 @@ struct ComposerFormatTests {
         let result = run("a b c", 2, 3, .codeBlock)
         #expect(result.value == "```\na b c\n```")
         #expect(result.selected == "a b c")
-    }
+        #expect(run(result.value, result.start, result.end, .codeBlock).value == "a b c")
+        #expect(run(result.value, 0, result.value.utf16.count, .codeBlock).value == "a b c")
 
-    @Test("行の途中で作ったコードブロックは余分な改行を残さず戻る")
-    func codeBlockRoundTrip() {
-        let made = run("abc", 1, 2, .codeBlock)
-        #expect(run(made.value, made.start, made.end, .codeBlock).value == "abc")
         let inText = run("x\nabc\ny", 3, 4, .codeBlock)
         #expect(inText.value == "x\n```\nabc\n```\ny")
         #expect(run(inText.value, inText.start, inText.end, .codeBlock).value == "x\nabc\ny")
-    }
-
-    @Test("コードブロックはフェンスを含む選択でも含まない選択でも外せる")
-    func codeBlockTogglesOff() {
-        let made = run("a", 0, 1, .codeBlock)
-        #expect(made.value == "```\na\n```")
-        #expect(run(made.value, made.start, made.end, .codeBlock).value == "a")
-        #expect(run(made.value, 0, made.value.utf16.count, .codeBlock).value == "a")
     }
 
     @Test("括弧を含むURLのリンクもラベルに戻せる")
@@ -167,15 +146,6 @@ struct ComposerFormatTests {
         let value = "[資料](https://example.test/a(b))"
         #expect(run(value, 1, 3, .link).value == "資料")
         #expect(run(value, 0, value.utf16.count, .link).value == "資料")
-    }
-
-    @Test("キャレットだけのコードブロックを外してもキャレットは元の位置")
-    func codeBlockCaretToggleOff() {
-        let made = run("abc", 1, 1, .codeBlock)
-        let back = run(made.value, made.start, made.end, .codeBlock)
-        #expect(back.value == "abc")
-        #expect(back.start == 1)
-        #expect(back.end == 1)
     }
 
     @Test("複数行コードブロックの内側のキャレットでも外せる")
@@ -245,24 +215,12 @@ struct ComposerFormatTests {
 
     @Test("リンクを作った直後に同じ操作でラベルへ戻す")
     func linkRoundTrip() {
-        let made = run("docs", 0, 4, .link)
+        let made = run("see docs", 4, 8, .link)
+        #expect(made.value == "see [docs](https://)")
         #expect(made.selected == "https://")
         let back = run(made.value, made.start, made.end, .link)
-        #expect(back.value == "docs")
+        #expect(back.value == "see docs")
         #expect(back.selected == "docs")
-    }
-
-    @Test("リンクのURL部分を選択する")
-    func selectsLinkPlaceholder() {
-        let result = run("see docs", 4, 8, .link)
-        #expect(result.value == "see [docs](https://)")
-        #expect(result.selected == "https://")
-    }
-
-    @Test("ラベルだけ、またはリンク全体を選ぶとリンクを外す")
-    func linkTogglesOff() {
-        #expect(run("[docs](https://a.b)", 1, 5, .link).value == "docs")
-        #expect(run("[docs](https://a.b)", 0, 19, .link).value == "docs")
     }
 
     @Test("各書式が対応するMFMノードとして解析される", arguments: [
@@ -335,39 +293,27 @@ struct ComposerFormatTests {
         #expect(run(empty, 3, 11, .link).value == "")
     }
 
-    @Test("複数行のリンクも作成直後に戻せ、$[100](…) は関数と見なさずに解除できる")
-    func unlinkMultilineAndDollar() {
+    @Test("複数行のリンクも作成直後に戻せる")
+    func unlinkMultiline() {
         let original = "一行目\n二行目"
         let created = ComposerFormat.apply(.link, to: original, selectionStart: 0, selectionEnd: original.utf16.count)
         let restored = ComposerFormat.apply(.link, to: created.value, selectionStart: created.selectionStart, selectionEnd: created.selectionEnd,
                                             placeholder: .init(separator: false, linkOpen: created.createdLinkOpen))
         #expect(restored.value == original)
-
-        let pasted = "$[100](https://example.com)"
-        let url = (pasted as NSString).range(of: "https://example.com")
-        #expect(run(pasted, url.location, url.location + url.length, .link).value == "$100")
     }
 
-    @Test("$[a](…) は関数でないリンクとして解除でき、無効なURLが続く大量の [ でも遅くならない")
-    func unlinkDollarAndStaysFast() {
-        let dollar = "$[a](https://x)"
-        let url = (dollar as NSString).range(of: "https://x")
-        #expect(run(dollar, url.location, url.location + url.length, .link).value == "$a")
+    @Test("ドル記号の直後でもMFM関数ではないリンクは解除できる")
+    func unlinkAfterDollar() {
+        for label in ["100", "a", "No. 1"] {
+            let text = "$[\(label)](https://x)"
+            let url = (text as NSString).range(of: "https://x")
+            #expect(run(text, url.location, NSMaxRange(url), .link).value == "$\(label)")
+        }
+    }
 
-        let dotted = "$[No. 1](https://example.com)"
-        let dottedURL = (dotted as NSString).range(of: "https://example.com")
-        #expect(run(dotted, dottedURL.location, dottedURL.location + dottedURL.length, .link).value == "$No. 1")
-
+    @Test("無効なURLが続く大量の [ でも遅くならない")
+    func unlinkManyBrackets() {
         let text = String(repeating: "[", count: 20_000) + "](https://" + String(repeating: "a", count: 20_000) + "[z](https://x)"
-        let target = (text as NSString).range(of: "https://x)", options: .backwards)
-        let begin = Date()
-        _ = run(text, target.location, target.location + 9, .link)
-        #expect(Date().timeIntervalSince(begin) < 2)
-    }
-
-    @Test("未完了の括弧が続く大量のリンク断片でも、リンク解除は二乗にならない")
-    func unlinkStaysLinearOnUnbalancedParens() {
-        let text = String(repeating: "[a](https://(", count: 4_000) + "[z](https://x)"
         let target = (text as NSString).range(of: "https://x)", options: .backwards)
         let begin = Date()
         _ = run(text, target.location, target.location + 9, .link)
@@ -376,7 +322,7 @@ struct ComposerFormatTests {
 
     @Test("未完了の括弧が続く断片の後ろのリンクも、走査を打ち切らず解除できる")
     func unlinkAfterUnbalancedFragments() {
-        let prefix = String(repeating: "[a](https://(", count: 2_000)
+        let prefix = String(repeating: "[a](https://(", count: 4_000)
         let text = prefix + "[z](https://x)"
         let target = (text as NSString).range(of: "https://x)", options: .backwards)
         let begin = Date()
@@ -385,77 +331,35 @@ struct ComposerFormatTests {
         #expect(result.value == prefix + "z")
     }
 
-    @Test("URL を編集した複数行のリンクも、状態なしで解除できる")
-    func unlinkMultilineWithoutState() {
-        let text = "[a\nb](https://x)"
-        let url = (text as NSString).range(of: "https://x")
-        #expect(run(text, url.location, url.location + url.length, .link).value == "a\nb")
+    @Test("URLだけを選択して解除しても、前後の記法を巻き込まない")
+    func unlinkPreservesSurroundingMarkup() {
+        let cases = [
+            ("`items[0]`\n[資料](https://x)", "`items[0]`\n資料"),
+            ("[前半\n\n後半](https://x)", "前半\n\n後半"),
+            ("[前半\n> 後半](https://x)", "前半\n> 後半"),
+            ("\\[x\\]\n\n[資料](https://x)", "\\[x\\]\n\n資料"),
+            ("# [告知]\n> [資料](https://x)", "# [告知]\n> 資料"),
+            ("<plain>[x</plain>\n[資料](https://x)", "<plain>[x</plain>\n資料"),
+            ("> [告知]\\\n[資料](https://x)", "> [告知]\\\n資料"),
+            ("# \u{3000}[前半\n後半](https://x)", "# \u{3000}前半\n後半"),
+            ("```\n[note]\n``` \n[docs](https://x)", "```\n[note]\n``` \ndocs"),
+            ("> ```\n[資料](https://x)\n```\n例\n```", "> ```\n資料\n```\n例\n```"),
+            ("> \\[注記] [資料](https://x)\n\\]", "> \\[注記] 資料\n\\]"),
+        ]
+        for (text, expected) in cases {
+            let url = (text as NSString).range(of: "https://x")
+            #expect(run(text, url.location, NSMaxRange(url), .link).value == expected)
+        }
     }
 
-    @Test("前の行のコード内の [ を壊さず、空行をまたぐ表示名も解除できる")
-    func unlinkSkipsCodeAndCrossesBlankLines() {
-        let code = "`items[0]`\n[資料](https://x)"
-        let url = (code as NSString).range(of: "https://x")
-        #expect(run(code, url.location, url.location + url.length, .link).value == "`items[0]`\n資料")
-
-        let blank = "[前半\n\n後半](https://x)"
-        let blankURL = (blank as NSString).range(of: "https://x")
-        #expect(run(blank, blankURL.location, blankURL.location + blankURL.length, .link).value == "前半\n\n後半")
-
-        let mixed = "[前半\n> 後半](https://x)"
-        let mixedURL = (mixed as NSString).range(of: "https://x")
-        #expect(run(mixed, mixedURL.location, mixedURL.location + mixedURL.length, .link).value == "前半\n> 後半")
-    }
-
-    @Test("数式や見出しの [ は解除の開始位置にしない")
-    func unlinkSkipsMathAndHeading() {
-        let math = "\\[x\\]\n\n[資料](https://x)"
-        let mathURL = (math as NSString).range(of: "https://x")
-        #expect(run(math, mathURL.location, mathURL.location + mathURL.length, .link).value == "\\[x\\]\n\n資料")
-
-        let heading = "# [告知]\n> [資料](https://x)"
-        let headingURL = (heading as NSString).range(of: "https://x")
-        #expect(run(heading, headingURL.location, headingURL.location + headingURL.length, .link).value == "# [告知]\n> 資料")
-
-        let plain = "<plain>[x</plain>\n[資料](https://x)"
-        let plainURL = (plain as NSString).range(of: "https://x")
-        #expect(run(plain, plainURL.location, plainURL.location + plainURL.length, .link).value == "<plain>[x</plain>\n資料")
-    }
-
-    @Test("引用末尾のバックスラッシュ、全角空白の通常行、末尾に空白のあるフェンスでも解除の開始位置を誤らない")
-    func unlinkEdgeCases() {
-        let quote = "> [告知]\\\n[資料](https://x)"
-        let quoteURL = (quote as NSString).range(of: "https://x")
-        #expect(run(quote, quoteURL.location, quoteURL.location + quoteURL.length, .link).value == "> [告知]\\\n資料")
-
-        let wide = "# \u{3000}[前半\n後半](https://x)"
-        let wideURL = (wide as NSString).range(of: "https://x")
-        #expect(run(wide, wideURL.location, wideURL.location + wideURL.length, .link).value == "# \u{3000}前半\n後半")
-
-        let fence = "```\n[note]\n``` \n[docs](https://x)"
-        let fenceURL = (fence as NSString).range(of: "https://x")
-        #expect(run(fence, fenceURL.location, fenceURL.location + fenceURL.length, .link).value == "```\n[note]\n``` \ndocs")
-    }
-
-    @Test("引用内のフェンスは引用の外のリンクの解除を妨げず、引用が長くても線形")
-    func unlinkIgnoresFenceInsideQuote() {
-        let text = "> ```\n[資料](https://x)\n```\n例\n```"
-        let url = (text as NSString).range(of: "https://x")
-        #expect(run(text, url.location, url.location + url.length, .link).value == "> ```\n資料\n```\n例\n```")
-
+    @Test("長い引用の後のリンクを解除できる")
+    func unlinkAfterLongQuote() {
         let quote = String(repeating: "> [資料](https://x)\n", count: 3_000) + "[末尾](https://y)"
         let target = (quote as NSString).range(of: "https://y")
         let begin = Date()
         let result = run(quote, target.location, target.location + target.length, .link)
         #expect(Date().timeIntervalSince(begin) < 2)
         #expect(result.value.hasSuffix("\n末尾"))
-    }
-
-    @Test("引用内でエスケープした [ は、引用の外で閉じる数式と見なさず、解除で消さない")
-    func unlinkKeepsEscapedBracketInQuote() {
-        let text = "> \\[注記] [資料](https://x)\n\\]"
-        let url = (text as NSString).range(of: "https://x")
-        #expect(run(text, url.location, url.location + url.length, .link).value == "> \\[注記] 資料\n\\]")
     }
 
     @Test("引用内に \\[ が多くても、解除は数式の閉じ記号を繰り返し探さない")

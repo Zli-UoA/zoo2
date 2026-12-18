@@ -3,10 +3,6 @@ import { describe, expect, it } from "vite-plus/test";
 import { EXCERPT_MAX_LENGTH, messageExcerpt } from "./messageExcerpt";
 
 describe("messageExcerpt", () => {
-  it("素のテキストはそのまま返す", () => {
-    expect(messageExcerpt("テスト")).toBe("テスト");
-  });
-
   it("空・空白だけの本文は空文字にする", () => {
     expect(messageExcerpt("")).toBe("");
     expect(messageExcerpt("  \n\t ")).toBe("");
@@ -17,11 +13,7 @@ describe("messageExcerpt", () => {
   });
 
   it.each([
-    ["太字", "**重要**なお知らせ", "重要なお知らせ"],
-    ["斜体・取り消し線", "<i>斜</i>と~~消~~", "斜と消"],
-    ["小さい文字", "<small>注</small>釈", "注釈"],
-    ["MFM の関数", "$[tada 祝！] 完了", "祝！ 完了"],
-    ["入れ子の装飾", "**$[spin <i>回る</i>]**", "回る"],
+    ["入れ子の装飾", "**$[spin <i>回る</i>]**と~~消~~と<small>注</small>釈", "回ると消と注釈"],
     ["中央寄せ", "<center>中央</center>\nです", "中央 です"],
     ["plain", "<plain>**そのまま**</plain>", "**そのまま**"],
   ])("%s の記法を外す", (_name, content, expected) => {

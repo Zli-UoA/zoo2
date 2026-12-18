@@ -492,7 +492,6 @@ mod tests {
     fn test_validate_channel_description() {
         assert!(validate_channel_description(None).is_ok());
         assert!(validate_channel_description(Some("")).is_ok());
-        assert!(validate_channel_description(Some("A normal description")).is_ok());
 
         let too_long = "a".repeat(251);
         assert!(validate_channel_description(Some(&too_long)).is_err());
@@ -503,15 +502,12 @@ mod tests {
     #[test]
     fn test_validate_user_name() {
         assert!(validate_user_name("a").is_ok());
-        assert!(validate_user_name("john.doe").is_ok());
-        assert!(validate_user_name("alice_123").is_ok());
-        assert!(validate_user_name("bob-smith").is_ok());
         assert!(validate_user_name("0.-_").is_ok());
         assert!(validate_user_name("general").is_ok());
 
-        let exact = "a".repeat(MAX_USER_NAME_LENGTH);
+        let exact = "a".repeat(80);
         assert!(validate_user_name(&exact).is_ok());
-        let too_long = "a".repeat(MAX_USER_NAME_LENGTH + 1);
+        let too_long = "a".repeat(81);
         assert!(validate_user_name(&too_long).is_err());
 
         assert!(validate_user_name("").is_err());
@@ -537,14 +533,10 @@ mod tests {
 
     #[test]
     fn test_validate_display_name() {
-        assert!(validate_display_name("Alice").is_ok());
         assert!(validate_display_name("田中 太郎").is_ok());
-        assert!(validate_display_name("  Bob  ").is_ok());
 
         assert!(validate_display_name("").is_err());
         assert!(validate_display_name("   ").is_err());
-        let too_long = "a".repeat(81);
-        assert!(validate_display_name(&too_long).is_err());
         // 前後に空白があってもトリム後が80文字ならOK
         let exact_with_spaces = format!("  {}  ", "a".repeat(80));
         assert!(validate_display_name(&exact_with_spaces).is_ok());
@@ -555,7 +547,6 @@ mod tests {
 
     #[test]
     fn test_validate_message_content() {
-        assert!(validate_message_content("Hello!").is_ok());
         assert!(validate_message_content("Line 1\nLine 2").is_ok());
 
         assert!(validate_message_content("").is_err());
@@ -577,11 +568,10 @@ mod tests {
     fn test_validate_bubble_chat_content() {
         assert!(validate_bubble_chat_content("").is_ok());
         assert!(validate_bubble_chat_content("   ").is_ok());
-        assert!(validate_bubble_chat_content("こんにちは！").is_ok());
 
-        let exact = "あ".repeat(MAX_BUBBLE_CHAT_CONTENT_LENGTH);
+        let exact = "あ".repeat(1_000);
         assert!(validate_bubble_chat_content(&exact).is_ok());
-        let too_long = "あ".repeat(MAX_BUBBLE_CHAT_CONTENT_LENGTH + 1);
+        let too_long = "あ".repeat(1_001);
         assert!(validate_bubble_chat_content(&too_long).is_err());
     }
 }

@@ -111,7 +111,7 @@ beforeEach(async () => {
 });
 
 describe("StartupShell channel snapshot", () => {
-  it("shows the restored user's previous channels as links without a DbProvider", async () => {
+  it("shows the restored user's channel links without a DbProvider and collapses the list", async () => {
     fixture.channelId = GENERAL;
     render(view());
 
@@ -125,6 +125,12 @@ describe("StartupShell channel snapshot", () => {
       `/channels/${RANDOM}`,
     );
     expect(screen.getByRole("link", { name: "random" })).not.toHaveAttribute("aria-current");
+
+    const heading = screen.getByRole("button", { name: "チャンネル" });
+    heading.click();
+
+    await waitFor(() => expect(screen.queryByRole("link", { name: "general" })).toBeNull());
+    expect(heading).toHaveAttribute("aria-expanded", "false");
   });
 
   it("shows the NSFW label saved in the snapshot", async () => {
@@ -166,17 +172,6 @@ describe("StartupShell channel snapshot", () => {
     expect(await screen.findByRole("button", { name: "開発" }, { timeout: 10_000 })).toBeVisible();
     expect(await screen.findByRole("link", { name: /dev-general/ })).toBeVisible();
     expect(screen.getByRole("link", { name: /random/ })).toBeVisible();
-  });
-
-  it("collapses the snapshot list from its section heading like the real sidebar", async () => {
-    render(view());
-    expect(await screen.findByRole("link", { name: "general" }, { timeout: 10_000 })).toBeVisible();
-
-    const heading = screen.getByRole("button", { name: "チャンネル" });
-    heading.click();
-
-    await waitFor(() => expect(screen.queryByRole("link", { name: "general" })).toBeNull());
-    expect(heading).toHaveAttribute("aria-expanded", "false");
   });
 
   it("does not show another user's snapshot after verification switches the user", async () => {
