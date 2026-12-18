@@ -724,7 +724,6 @@ async fn federation_role_is_limited_to_delivery() -> anyhow::Result<()> {
     let tx = client.transaction().await?;
     tx.batch_execute(&format!("CREATE ROLE {role} NOLOGIN; CREATE ROLE {role}_api NOLOGIN; GRANT ALL ON apub_keys,apub_deliveries TO {role}_api"))
         .await?;
-    crate::core_fixtures::federation_role_user(&tx).await?;
     for (script, end) in [
         (include_str!("../../sql/federation-api.sql"), "COMMIT;"),
         (include_str!("../../sql/federation-grants.sql"), "COMMIT;"),
@@ -742,6 +741,10 @@ async fn federation_role_is_limited_to_delivery() -> anyhow::Result<()> {
             .unwrap();
         tx.batch_execute(
             &body
+                .replace(
+                    r"\ir ../domains/core/tests/support/federation_role_user.sql",
+                    crate::core_fixtures::FEDERATION_ROLE_USER,
+                )
                 .replace("zoo_federation_worker", &role)
                 .replace("zoo_public_api", &format!("{role}_api")),
         )

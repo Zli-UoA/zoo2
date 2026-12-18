@@ -11,13 +11,7 @@ pub(crate) async fn user(db: &mut dyn Executor, id: &str, display_name: &str) ->
     Ok(())
 }
 
-pub(crate) async fn federation_role_user(
-    tx: &tokio_postgres::Transaction<'_>,
-) -> std::result::Result<(), tokio_postgres::Error> {
-    tx.execute(INSERT_USER, &[&"role-test", &"Role Test"])
-        .await?;
-    Ok(())
-}
+pub(crate) const FEDERATION_ROLE_USER: &str = include_str!("federation_role_user.sql");
 
 pub(crate) async fn remove_user(db: &mut dyn Executor, id: &str) -> Result<()> {
     toasty::sql::statement("DELETE FROM users WHERE id=$1")

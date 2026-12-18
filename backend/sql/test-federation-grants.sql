@@ -1,5 +1,6 @@
--- Only on an isolated CI database after federation-grants.sql. The test harness seeds role-test.
+-- Only on an isolated CI database after federation-grants.sql.
 BEGIN;
+\ir ../domains/core/tests/support/federation_role_user.sql
 INSERT INTO apub_actor_updates(user_id) VALUES('role-test') ON CONFLICT DO NOTHING;
 SET LOCAL ROLE zoo_federation_worker;
 INSERT INTO apub_actors(id,inbox,followers_url,user_name,display_name,key_id,public_key)
