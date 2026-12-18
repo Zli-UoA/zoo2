@@ -118,6 +118,8 @@ async fn refresh(
     if cache.origin != origin.as_str() {
         *cache = Cache {
             origin: origin.to_string(),
+            // Snapshots already handed to the caller can outlive this origin's cache.
+            version: cache.version,
             ..Default::default()
         };
         if let Some(path) = &disk
@@ -339,7 +341,7 @@ mod tests {
         assert!(decode(&json!({"emojis":[bad]}), &origin).is_err());
     }
     #[tokio::test]
-    async fn invalid_origin_leaves_the_shared_catalog_available() {
+    async fn invalid_origin_preserves_cache_and_origin_switches_advance_version() {
         use wiremock::{Mock, MockServer, ResponseTemplate, matchers::path};
 
         let https = reqwest::Url::parse("https://emoji.test").unwrap();
@@ -368,6 +370,33 @@ mod tests {
         let after = refresh_shared(Some(origin), None).await.unwrap().unwrap();
         assert_eq!(after.rows, before.rows);
         assert_eq!(after.version, before.version);
+        server.verify().await;
+        let other = MockServer::start().await;
+        Mock::given(path("/api/v1/emojis"))
+            .respond_with(ResponseTemplate::new(200).set_body_json(json!({"emojis":[]})))
+            .expect(1)
+            .mount(&other)
+            .await;
+        let switched = refresh_shared(Some(reqwest::Url::parse(&other.uri()).unwrap()), None)
+            .await
+            .unwrap()
+            .unwrap();
+        assert!(switched.version > before.version);
+
+        server.reset().await;
+        Mock::given(path("/api/v1/emojis"))
+            .respond_with(ResponseTemplate::new(200).set_body_json(json!({
+                "emojis":[{"name":"cat","aliases":[],"category":"animals","image_url":format!("/images/{}","a".repeat(64))}]
+            })))
+            .expect(1)
+            .mount(&server)
+            .await;
+        let returned = refresh_shared(Some(reqwest::Url::parse(&server.uri()).unwrap()), None)
+            .await
+            .unwrap()
+            .unwrap();
+        assert!(returned.version > switched.version);
+        assert_eq!(returned.rows[0]["name"], "cat");
     }
 
     #[tokio::test]
@@ -397,6 +426,7 @@ mod tests {
             .await
             .unwrap();
         assert!(expected.as_ref().is_some_and(|r| r.len() == 1));
+        let version = cache.version;
         server.reset().await;
         cache.checked = None;
         Mock::given(method("GET"))
@@ -411,6 +441,7 @@ mod tests {
                 .unwrap(),
             expected
         );
+        assert_eq!(cache.version, version);
         server.reset().await;
         Mock::given(method("GET"))
             .respond_with(ResponseTemplate::new(503))
