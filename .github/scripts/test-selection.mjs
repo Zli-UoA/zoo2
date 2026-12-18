@@ -187,12 +187,22 @@ function selectByInput(changes, full) {
   backend.legs = backend.full ? ['slack', 'core'] : [...new Set(backend.targets.map(testLeg))].sort();
   backend.run = backend.legs.length > 0;
   backend.emoji = backend.full || targets.has('emoji_service_test');
-  return { reason: 'PR suites selected by input', affected: Object.fromEntries(affected), frontend, frontendBuild, backend };
+  return { reason: 'Suites selected by input', affected: Object.fromEntries(affected), frontend, frontendBuild, backend };
 }
 
 export function selectWorkflowPlan(eventName, workflow, changes, base) {
-  // An edit to a test fixture outside frontend/ selects the same jobs as an edit to the test that reads it.
-  const relevant = workflowChanges(workflow, changes, eventName)?.flatMap(fixtureTestChanges);
+  // Resolve external test inputs only for their consuming workflow. TUI
+  // and Tauri still see the original client-types paths.
+  const relevant = workflowChanges(workflow, changes, eventName)?.flatMap(change => {
+    if (workflow === 'ci-frontend') return fixtureTestChanges(change);
+    if (workflow === 'ci-backend' && ['M', 'A'].includes(change.status)) {
+      // The event contract is included as text. The display MFM parser is
+      // a dev-dependency used only by the App mention compatibility test.
+      if (change.path === 'docs/app-events.schema.json') return [{ ...change, path: 'backend/tests/app_event_sources_test.rs' }];
+      if (change.path.startsWith('client-types/src/')) return [{ ...change, path: 'backend/tests/apps_test.rs' }];
+    }
+    return [change];
+  });
   const otherChanges = eventName === 'pull_request' && relevant?.length
     ? relevant.filter(change => !isLightweightChange(change) && isFrontendTestInput(change.path))
     : relevant;

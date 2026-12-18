@@ -24,7 +24,6 @@ export const isDedicatedPlaywrightTypecheckInput = path =>
 // so an edit to one is treated as an edit to the tests that read it, for both job and test selection.
 // The translation detection corpus runs in both the unit (Node) and browser projects.
 const fixtureTests = new Map([
-  ['docs/app-events.schema.json', ['backend/tests/app_event_sources_test.rs']],
   ['client-types/fixtures/translation-detect-corpus.json', [
     'frontend/src/lib/translationDetect.corpus.test.ts',
     'frontend/src/lib/translationDetect.corpus.browser.test.ts',

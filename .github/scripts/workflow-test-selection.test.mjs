@@ -159,6 +159,7 @@ test('PR gate and merge queue agree on platform and test ownership', () => {
     ['sdk/src/index.ts', ['ci-frontend-auth-e2e', 'ci-github-bot', 'ci-mcp']],
     ['sfu-bridge/go.mod', ['ci-sfu-bridge']],
     ['docs/app-events.schema.json', ['ci-backend', 'ci-zoo-app-sdk']],
+    ['client-types/src/mfm.rs', ['ci-backend', 'ci-desktop-tauri', 'ci-tui']],
     ['apps/mcp/src/http.ts', ['ci-frontend-auth-e2e', 'ci-mcp']],
   ];
   for (const [path, expected] of scenarios) {
@@ -300,6 +301,9 @@ test('isolated Web harnesses skip OIDC and keep their owning projects in the que
 });
 
 test('client checks follow native and script consumers across both plan entry points', () => {
+  const shared = selectPrPlans([{ status: 'M', path: 'client-types/src/mfm.rs' }]);
+  assert.deepEqual(shared['ci-backend'].backend.targets, ['apps_test']);
+  assert.ok(shared['ci-tui'].clients.types && shared['ci-tui'].clients.core);
   const core = [{ status: 'M', path: 'client-core/src/lib.rs' }];
   const script = [{ status: 'M', path: 'desktop-tauri/scripts/build-macos.test.mjs' }];
   for (const clients of [selectPrPlans(core)['ci-tui'].clients, selectWorkflowPlan('merge_group', 'ci-tui', core).clients]) {
