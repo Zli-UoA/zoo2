@@ -64,6 +64,7 @@ async fn resolve_members(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::slack::core_fixture;
     use std::{collections::HashMap, time::Duration};
 
     #[derive(Clone, Copy)]
@@ -182,12 +183,7 @@ mod tests {
         let mut cleanup_db = db.clone();
         let mut cleanup = cleanup_db.transaction().await?;
         for team in fixture_teams {
-            toasty::sql::statement(
-                "DELETE FROM users WHERE id IN (SELECT user_id FROM slack_users WHERE team_id=$1)",
-            )
-            .bind(team.as_str())
-            .exec(&mut cleanup)
-            .await?;
+            core_fixture::remove_mapped_accounts(&mut cleanup, team.as_str()).await?;
         }
         cleanup.commit().await?;
         test_result
@@ -231,16 +227,20 @@ mod tests {
         let setup: anyhow::Result<()> = async {
             let mut setup_db = db.clone();
             let mut tx = setup_db.transaction().await?;
-            toasty::sql::statement("INSERT INTO users(id,user_name,display_name) VALUES($1,$2,'Creator')")
-                .bind(creator_id.as_str())
-                .bind(format!("api_creator_{}", uuid::Uuid::new_v4().simple()))
-                .exec(&mut tx)
-                .await?;
-            toasty::sql::statement("INSERT INTO users(id,user_name,display_name,guest_kind) VALUES($1,$2,'Member','deactivated')")
-                .bind(member_id.as_str())
-                .bind(format!("api_member_{}", uuid::Uuid::new_v4().simple()))
-                .exec(&mut tx)
-                .await?;
+            core_fixture::create_account(
+                &mut tx,
+                &creator_id,
+                &format!("api_creator_{}", uuid::Uuid::new_v4().simple()),
+                "Creator",
+            )
+            .await?;
+            core_fixture::create_deactivated_account(
+                &mut tx,
+                &member_id,
+                &format!("api_member_{}", uuid::Uuid::new_v4().simple()),
+                "Member",
+            )
+            .await?;
             toasty::sql::statement("INSERT INTO slack_users(team_id,slack_user_id,user_id,linked,name,real_name,profile_source) VALUES($1,$2,$3,false,$2,'','fallback')")
                 .bind(team.as_str())
                 .bind(slack_id.as_str())
@@ -392,15 +392,12 @@ mod tests {
         let creator_id = uuid::Uuid::new_v4().to_string();
         let mut setup_db = db.clone();
         let mut setup = setup_db.transaction().await?;
-        toasty::sql::statement(
-            "INSERT INTO users(id,user_name,display_name) VALUES($1,$2,'Creator')",
+        core_fixture::create_account(
+            &mut setup,
+            creator_id.as_str(),
+            &format!("link_lock_creator_{}", uuid::Uuid::new_v4().simple()),
+            "Creator",
         )
-        .bind(creator_id.as_str())
-        .bind(format!(
-            "link_lock_creator_{}",
-            uuid::Uuid::new_v4().simple()
-        ))
-        .exec(&mut setup)
         .await?;
         setup.commit().await?;
         let mut tasks = tokio::task::JoinSet::new();
@@ -498,20 +495,17 @@ mod tests {
             probe_tx
                 .batch_execute("SET LOCAL lock_timeout = '200ms'")
                 .await?;
-            probe_tx
-                .execute(
-                    "INSERT INTO users(id,user_name,display_name) VALUES($1,$2,'Link lock probe')",
-                    &[
-                        &member_id,
-                        &format!("link_lock_probe_{}", uuid::Uuid::new_v4().simple()),
-                    ],
+            core_fixture::probe_account_insert(
+                &probe_tx,
+                &member_id,
+                &format!("link_lock_probe_{}", uuid::Uuid::new_v4().simple()),
+            )
+            .await
+            .map_err(|error| {
+                anyhow::anyhow!(
+                    "resolve_members inserted the placeholder before taking the link lock: {error}"
                 )
-                .await
-                .map_err(|error| {
-                    anyhow::anyhow!(
-                        "resolve_members inserted the placeholder before taking the link lock: {error}"
-                    )
-                })?;
+            })?;
             probe_tx.rollback().await?;
             // ロックを放し、取り込みが通ってプレースホルダを作るのを確認する。
             guard_tx.rollback().await?;
@@ -565,11 +559,7 @@ mod tests {
     async fn cleanup_fixture(db: &toasty::Db, team: &str, creator_id: &str) -> anyhow::Result<()> {
         let mut db = db.clone();
         let mut tx = db.transaction().await?;
-        toasty::sql::statement("DELETE FROM users WHERE id=$1 OR id IN (SELECT user_id FROM slack_users WHERE team_id=$2)")
-            .bind(creator_id)
-            .bind(team)
-            .exec(&mut tx)
-            .await?;
+        core_fixture::remove_mapped_accounts_and_creator(&mut tx, team, creator_id).await?;
         tx.commit().await?;
         Ok(())
     }

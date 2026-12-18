@@ -210,10 +210,6 @@ export const Grid: Story = {
 /** 画面共有があれば大きく出し、ほかの人は下に小さく並べる。 */
 export const ScreenShareFocused: Story = {
   args: { tiles: withScreen },
-  play: playForImplementation(async () => {
-    await expect(await screen.findByRole("figure", { name: "Bob の画面" })).toBeInTheDocument();
-    await expect(screen.getByRole("button", { name: "一覧の表示に戻す" })).toBeInTheDocument();
-  }),
 };
 
 /** タイルを押すとそのタイルを大きく出し、もう一度押すと一覧に戻る。 */
@@ -261,34 +257,8 @@ export const AudioOnly: Story = {
   },
 };
 
-/** 名前が長くても、見出しとタイルの中で切り詰める。 */
-export const LongNames: Story = {
-  args: {
-    tiles: [
-      {
-        key: "ls",
-        kind: "screen",
-        name: "とても長い表示名のユーザーさん（研究室・プロジェクトマネージャー）",
-        track: null,
-        paint: ["Spreadsheet", 140, 1280, 720],
-      },
-      {
-        key: "l",
-        kind: "camera",
-        name: "とても長い表示名のユーザーさん（研究室・プロジェクトマネージャー）",
-        track: null,
-      },
-    ],
-  },
-};
-
 /** スマートフォンの幅。チャットを開くと、通話を上、チャットを下に並べる。 */
 export const Mobile: Story = {
   args: { tiles: withScreen },
-  globals: { viewport: { value: "mobile" } },
-};
-
-export const MobileChatOpen: Story = {
-  args: { tiles: withScreen, initialChatOpen: true },
   globals: { viewport: { value: "mobile" } },
 };

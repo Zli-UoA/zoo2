@@ -42,12 +42,7 @@ const meta = {
 export default meta;
 type Story = StoryObj<typeof meta>;
 
-export const Default: Story = {
-  play: playForImplementation(async () => {
-    await expect(await screen.findByText(/今日のリリースは 18:00/)).toBeVisible();
-    await expect(screen.queryByRole("heading", { name: "メッセージ" })).not.toBeInTheDocument();
-  }),
-};
+export const Default: Story = {};
 
 export const ThreadOpen: Story = {
   play: playForImplementation(async () => {

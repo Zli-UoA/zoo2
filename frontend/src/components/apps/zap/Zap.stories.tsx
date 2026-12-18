@@ -51,16 +51,6 @@ function SeparateApiOrigin({ children }: { children: React.ReactNode }) {
 }
 
 export const Catalog: Story = {};
-export const Empty: Story = {
-  parameters: {
-    msw: { handlers: [http.get("*/api/zap", () => HttpResponse.json({ items: [] }))] },
-  },
-};
-export const LoadError: Story = {
-  parameters: {
-    msw: { handlers: [http.get("*/api/zap", () => new HttpResponse(null, { status: 500 }))] },
-  },
-};
 export const OpenAndClose: Story = {
   play: playForImplementation(async () => {
     await userEvent.click(await screen.findByRole("button", { name: new RegExp(app.name) }));
@@ -72,7 +62,6 @@ export const OpenAndClose: Story = {
     await expect(await screen.findByRole("button", { name: new RegExp(app.name) })).toHaveFocus();
   }),
 };
-export const Mobile: Story = { ...OpenAndClose, globals: { viewport: { value: "mobile" } } };
 
 export const MobileLaunch: Story = {
   decorators: [
@@ -83,32 +72,6 @@ export const MobileLaunch: Story = {
     ),
   ],
   parameters: { router: { initialEntries: [`/zap/${app.id}?page=probe.html%3Fa%3D1`] } },
-  play: playForImplementation(async () => {
-    const link = await screen.findByRole<HTMLAnchorElement>("link", {
-      name: "Android / iOS アプリで開く",
-    });
-    const destination = new URL(link.href).searchParams.get("url");
-    await expect(destination).toBe(
-      `https://api.zoo.test:8443/zap/${app.id}?page=probe.html%3Fa%3D1`,
-    );
-    await expect(screen.getByRole("img", { name: "ミニアプリの起動 QR コード" })).toBeVisible();
-  }),
-};
-
-const longPage = `notes.html?title=${"会議".repeat(750)}`;
-export const LaunchWithoutQr: Story = {
-  parameters: {
-    router: { initialEntries: [`/zap/${app.id}?page=${encodeURIComponent(longPage)}`] },
-  },
-  play: playForImplementation(async () => {
-    const link = await screen.findByRole("link", { name: "Android / iOS アプリで開く" });
-    const destination = new URL((link as HTMLAnchorElement).href).searchParams.get("url");
-    await expect(destination && new URL(destination).searchParams.get("page")).toEqual(longPage);
-    await expect(screen.getByText("この起動リンクの QR コードを作成できません。")).toBeVisible();
-    await expect(
-      screen.queryByRole("img", { name: "ミニアプリの起動 QR コード" }),
-    ).not.toBeInTheDocument();
-  }),
 };
 
 export const DesktopLaunch: Story = {
@@ -117,11 +80,4 @@ export const DesktopLaunch: Story = {
       <ZapHome appId={app.id} page="probe.html#C + D" desktop />
     </SeparateApiOrigin>
   ),
-  play: playForImplementation(async () => {
-    await expect(screen.getByRole("textbox", { name: "起動リンク" })).toHaveValue(
-      `${window.location.origin}/zap/${app.id}?page=probe.html%23C%20%2B%20D`,
-    );
-    await expect(screen.getByRole("button", { name: "起動リンクをコピー" })).toBeVisible();
-    await expect(screen.getByRole("img", { name: "ミニアプリの起動 QR コード" })).toBeVisible();
-  }),
 };

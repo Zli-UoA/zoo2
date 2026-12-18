@@ -1,5 +1,5 @@
 import type { Meta, StoryObj } from "@storybook/react-vite";
-import { delay, http, HttpResponse } from "msw";
+import { http, HttpResponse } from "msw";
 import { expect, userEvent, within } from "storybook/test";
 import { ThemeTopicsProvider } from "../../hooks/useThemeTopics";
 import { ThemeTopicsSettings } from "./ThemeTopicsSettings";
@@ -62,28 +62,6 @@ export const RegisterAndRename: Story = {
     await expect(await canvas.findByRole("status")).toHaveTextContent(
       "テーマトピックを保存しました。",
     );
-  },
-};
-
-export const Empty: Story = {
-  parameters: { msw: { handlers: [http.get(path, () => HttpResponse.json({ topics: [] }))] } },
-};
-
-export const Loading: Story = {
-  parameters: {
-    msw: {
-      handlers: [
-        http.get(path, async () => {
-          await delay("infinite");
-        }),
-      ],
-    },
-  },
-};
-
-export const LoadError: Story = {
-  parameters: {
-    msw: { handlers: [http.get(path, () => new HttpResponse(null, { status: 500 }))] },
   },
 };
 

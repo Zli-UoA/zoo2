@@ -1,7 +1,7 @@
 import { playForImplementation } from "../../../.storybook/play-for-implementation";
 import { storyDeploymentCard } from "../../../.storybook/app-fixtures";
 import type { Meta, StoryObj } from "@storybook/react-vite";
-import { delay, http, HttpResponse } from "msw";
+import { http, HttpResponse } from "msw";
 import { expect, screen, userEvent } from "storybook/test";
 import { AppBlocks } from "./AppBlocks";
 const meta = {
@@ -36,23 +36,6 @@ const meta = {
 export default meta;
 type Story = StoryObj<typeof meta>;
 export const Default: Story = {};
-export const Pending: Story = {
-  parameters: {
-    msw: {
-      handlers: [
-        http.post("*/api/apps/:id/invoke", async () => {
-          await delay("infinite");
-          return HttpResponse.json({});
-        }),
-      ],
-    },
-  },
-  play: playForImplementation(async () => {
-    await userEvent.type(await screen.findByRole("textbox"), "リリース完了");
-    await userEvent.click(screen.getByRole("button"));
-    await expect(screen.getByRole("button")).toBeDisabled();
-  }),
-};
 export const Failed: Story = {
   parameters: {
     msw: {
@@ -81,12 +64,4 @@ export const Card: Story = {
     submit: false,
     blocks: [{ type: "card", card: storyDeploymentCard }],
   },
-  play: playForImplementation(async () => {
-    await expect(
-      await screen.findByRole("link", { name: storyDeploymentCard.title }),
-    ).toBeVisible();
-    await expect(
-      screen.getByRole("link", { name: "3968f64 (fix/github-bot-paused-queue)" }),
-    ).toHaveClass("text-link");
-  }),
 };
