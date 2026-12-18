@@ -258,6 +258,26 @@ it("claims the attachment image cache for the account only after the pending log
   expect(mocks.claimAttachmentImages).toHaveBeenCalledWith("user-user-a");
 });
 
+it("does not auto-reload on a manual retry after the app is shown", async () => {
+  function Retry() {
+    const { retryPersistence } = useOfflineStatus();
+    return <button onClick={retryPersistence}>Retry storage</button>;
+  }
+  render(
+    <OfflineProvider config={{ devUserId: "dev", oidc: null } as AppConfig}>
+      <Retry />
+    </OfflineProvider>,
+  );
+  const retry = await screen.findByRole("button", { name: "Retry storage" });
+  // 表示後の再試行でオープンに失敗しても、再読み込みして入力内容を失わない。
+  const preparations = mocks.prepare.mock.calls.length;
+  mocks.open.mockRejectedValueOnce(new Error("OPFS unavailable"));
+  await act(async () => retry.click());
+  await screen.findByRole("button", { name: "Retry storage" });
+  expect(mocks.prepare).toHaveBeenCalledTimes(preparations);
+  expect(mocks.reload).not.toHaveBeenCalled();
+});
+
 it("only reopens storage when retrying it, without the pending deletion or the image cache owner", async () => {
   function Retry() {
     const { retryPersistence } = useOfflineStatus();

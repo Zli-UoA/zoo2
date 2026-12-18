@@ -126,6 +126,8 @@ export function OfflineProvider({
   );
   /** バックグラウンドの SW 準備はタブ内で1回だけ行う。 */
   const shellPreparationStarted = useRef(false);
+  /** 子要素を出せた名前空間。一度出した画面は自動再読み込みで壊さない。 */
+  const shownNamespace = useRef<string | null>(null);
 
   // SW の準備や更新の確認で OPFS のオープンを止めない。準備は裏で行い、
   // 更新があれば `AppUpdateButton` で知らせる。旧シェルのアセットは
@@ -222,7 +224,13 @@ export function OfflineProvider({
         const handle = await openOfflinePersistence(namespace).catch(async (error: unknown) => {
           // 最初のオープンに失敗した場合は、SW を準備してから1回だけ開き直す
           // （旧CSPでSQLiteのWasmが実行できないケースの自動復旧）。
-          if (cancelled || error instanceof OfflinePersistenceUnavailableError) {
+          // すでに子要素を出した名前空間の手動再試行では、再読み込みを伴う
+          // 復旧を行わず、入力中の内容を守る。
+          if (
+            cancelled ||
+            error instanceof OfflinePersistenceUnavailableError ||
+            shownNamespace.current === namespace
+          ) {
             throw error;
           }
           startupShell.current = prepareUpdatedShell().then((reloading) =>
@@ -270,6 +278,7 @@ export function OfflineProvider({
       markStartup("dbOpen");
       const bundle = collectionFactory?.(config, { persistence, namespace }) ?? null;
       if (!cancelled) {
+        shownNamespace.current = namespace;
         markStartup("collectionsReady");
         setReady({ config, namespace, bundle, persistenceStatus, persistenceError });
       }

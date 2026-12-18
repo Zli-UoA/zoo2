@@ -169,14 +169,37 @@ function htmlAssetPaths(html) {
   return assets;
 }
 
+// ナビゲーション更新とメッセージ経由の完了処理で、同じアセットを
+// 同時に取得しないよう、取得中の応答をパス単位で共有する。
+const precacheInFlight = new Map();
+
+function fetchAssetShared(path) {
+  let pending = precacheInFlight.get(path);
+  if (!pending) {
+    pending = (async () => {
+      try {
+        const response = await fetchStaticAsset(path);
+        return response.ok ? response : null;
+      } catch {
+        return null;
+      }
+    })();
+    precacheInFlight.set(path, pending);
+    pending.finally(() => {
+      if (precacheInFlight.get(path) === pending) precacheInFlight.delete(path);
+    });
+  }
+  return pending;
+}
+
 async function precacheAssets(cache, assets) {
   return Promise.all(
     assets.map(async (path) => {
       try {
         if (await cache.match(path)) return true;
-        const asset = await fetchStaticAsset(path);
-        if (!asset.ok) return false;
-        await cacheResponse(cache, path, asset);
+        const asset = await fetchAssetShared(path);
+        if (!asset) return false;
+        await cacheResponse(cache, path, asset.clone());
         return true;
       } catch {
         return false;
@@ -439,9 +462,24 @@ async function handleNavigation(request, event) {
 async function pruneShellCaches(active, activating = false) {
   const clients = await self.clients.matchAll({ type: "window", includeUncontrolled: true });
   const live = new Set(clients.map((client) => client.id));
+  const activeCache = await caches.open(active);
+  const activeIndex = (await activeCache.match("/index.html")) || (await activeCache.match("/"));
+  const activeComplete = activeIndex?.headers.get(COMPLETE_BUILD_HEADER) === "1";
   for (const name of await caches.keys()) {
     if (name === active || !name.startsWith(CACHE_PREFIX)) continue;
     const cache = await caches.open(name);
+    // 現在のシェルが未完成の間は、完全な旧シェルを削除せず保持する。
+    // オフライン時はその HTML を新しいタブへ返すことがあるため、
+    // 利用者記録が空でも消さない（記録は次の有効化で作り直す）。
+    if (!activeComplete) {
+      const index = (await cache.match("/index.html")) || (await cache.match("/"));
+      if (index?.headers.get(COMPLETE_BUILD_HEADER) === "1") {
+        if (activating && !(await cache.match(RETIRED_PATH))) {
+          await cache.put(RETIRED_PATH, new Response(JSON.stringify([...live])));
+        }
+        continue;
+      }
+    }
     const retired = await cache.match(RETIRED_PATH);
     if (retired) {
       const owners = await retired.json();
@@ -466,15 +504,30 @@ function hasCurrentPolicy(name) {
 
 async function matchRetiredAsset(request, active, clientId, samePolicy, workerPolicy) {
   if (!clientId || !new URL(request.url).pathname.startsWith("/assets/")) return;
+  const activeCache = await caches.open(active);
+  const activeIndex = (await activeCache.match("/index.html")) || (await activeCache.match("/"));
+  // 現在のシェルが未完成の間は、オフライン時に完全な旧シェルの HTML を
+  // 新しいタブへ返すことがある。そのタブへ旧アセットも返せるようにする。
+  const activeIncomplete = activeIndex?.headers.get(COMPLETE_BUILD_HEADER) !== "1";
   for (const name of await caches.keys()) {
     if (name === active || !name.startsWith(CACHE_PREFIX) || hasCurrentPolicy(name) !== samePolicy)
       continue;
     const cache = await caches.open(name);
+    const index = (await cache.match("/index.html")) || (await cache.match("/"));
+    if (activeIncomplete && index?.headers.get(COMPLETE_BUILD_HEADER) === "1") {
+      const response = await cache.match(request);
+      if (
+        response &&
+        (workerPolicy === undefined ||
+          response.headers.get("content-security-policy") === workerPolicy)
+      )
+        return response;
+      continue;
+    }
     const retired = await cache.match(RETIRED_PATH);
     // A new controller can receive fetches before the activation event has
     // recorded the previous shell's clients. The immutable URL still identifies the asset.
-    if (retired ? !(await retired.json()).includes(clientId) : !(await cache.match("/index.html")))
-      continue;
+    if (retired ? !(await retired.json()).includes(clientId) : !index) continue;
     const response = await cache.match(request);
     if (
       response &&
