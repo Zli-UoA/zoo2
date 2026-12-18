@@ -25,6 +25,33 @@ forkの `pull_request` は、選択処理と各ジョブの両方でGitHub-hoste
 5. **heavyを選んだジョブが、実際にheavyで起動することを確認します。** 上のログは、使用状況のAPIを読めたことしか示しません。scale setが登録済みでも、Runner Podの起動が失敗すると（イメージのpull、ノードの空き、`arc-github-app` のSecretなど）、heavyを選んだ重いジョブは待ち続けます。重いジョブ（`ci-backend` の `check`、`ci-frontend` の `check`・`build`）のジョブの画面で、Runner名が `zli-k8s-zoo2-heavy-runner-…`、ラベルが `zli-k8s-heavy` になって、数分以内に実行が始まることを確認します。`kubectl -n arc-runners get pods -o wide` で、`zli-k8s-zoo2-heavy-runner-…` のPodが `Running` になっていることも確認できます。
 6. **数分たっても起動しない（ジョブが `queued` のまま）ときは、戻します。** 次の順に行います。(a) zoo2のActions variable `CI_LARGE_RUNNER` を空にします。(b) 待っているrunを**キャンセル**します（ジョブが `queued` の間は、runが完了していないので、そのままでは再実行できません）。(c) キャンセルが完了してから、「Re-run all jobs」で選び直します。「Re-run failed jobs」は前回の選択を使うので、heavyのままになります。原因の調査は、zoo2-infra側（`kubectl -n arc-runners describe pod`、listenerのログ）で行います。
 
+## automerge-gate の軽量枠（既定は無効）
+
+`resolve` と `gate` は共通の式で直接実行先を選びます。selector のジョブや空き確認の API は追加しません。
+`CI_LIGHT_RUNNER` が未設定、空、または指定ラベル以外なら両方とも `ubuntu-latest` です。GitHub Actions の文字列比較では大文字と小文字を区別しません。変数の値をそのままラベルとして渡すことはありません。
+
+`CI_LIGHT_RUNNER=zli-k8s-light` の場合も、次の条件がすべてそろう通知だけが対象です。
+
+- `Zli-UoA/zoo2` の既定ブランチが main で、`refs/heads/main` 上の `workflow_run` が PR またはレビューの実行を受け取った場合。両ジョブともこの既定ブランチの完全な ref を checkout します。
+- 通知元の head リポジトリ名が自リポジトリに一致し、関連 PR が 1 件で、その head のリポジトリ ID も一致する場合。PR の定義は判定用のデータとしてだけ扱い、PR のスクリプトや成果物を実行しません。
+
+直接の `pull_request` は同一リポジトリでも PR のコードを使うので hosted に残します。fork の `pull_request_target`、手動実行、`check_run`、`check_suite`、関連 PR が不明・複数の通知も hosted です。実行先が違っても、同じ PR への書き込みは同じ concurrency group を使います。
+
+### 有効化と切り戻し
+
+1. [infra の軽量枠](https://github.com/Zli-UoA/zoo2-infra/pull/261) は未登録です。登録名は `zli-light-zoo2`、`runs-on` で使うラベルは `zli-k8s-light` です。public の PR はラベルを直指定できるので、先に GitHub の専用 runner group `zoo2-automerge` でリポジトリと `Zli-UoA/zoo2/.github/workflows/automerge-gate.yaml@refs/heads/main` の両方を制限します。main の保護、別 workflow・別 ref・fork の拒否を確認できなければ登録も有効化もしません。
+2. infra 側の手順で登録し、グループとラベルの一意性を確認してから変数を設定します。対象通知の両ジョブで Pod 起動、checkout、Node テスト、必須ステータスの更新を確認します。待機 0 台、最大 2 台です。待ち時間と実行時間を分けて比較します。
+3. キュー待ちにはジョブのタイムアウトが効かず、自動で hosted へ移りません。障害時は変数を空にし、実行中の書き込みは完了を待ちます。待機中の run はキャンセルし、全ジョブを再実行します。専用枠の撤去はその後に行います。
+
+### 他の軽量ジョブ
+
+| ジョブ | 判断 |
+| --- | --- |
+| `pr-ci` の plan（`select-tests`）、`pr-images` の test | PR のコードを実行するため hosted を維持します。[#1109](https://github.com/Zli-UoA/zoo2/pull/1109) の変更後も plan では PR の差分と Cargo の依存関係を扱い、絞り込みには Python 3.11 以上が必要です。 |
+| `select-runner`、`pr-review-relay` | checkout がなくても PR 側で workflow を変更できます。public の selector とレビュー通知は hosted を維持します。 |
+| `pr-assign`、`pr-images` の cleanup | 既定ブランチのコードに限定できる実行は将来の候補です。書き込み権限、fork、手動 ref の扱いを個別に確認するまで既存の実行先を維持します。 |
+| `pr-images` の publish | PR 由来の ZIP を展開するため専用枠から除外します。 |
+
 ## 判定ジョブの実行先
 
 public・fork PR・merge_groupでは、判定ジョブ自身もGitHub-hostedに固定し、`CI_SELECTOR_RUNNER` や `CI_RUNNER` で指定したself-hosted Runnerの待ちを避けます。privateではActions variableの `CI_SELECTOR_RUNNER`、既存の `CI_RUNNER`、GitHub-hostedの順で判定ジョブの実行先を選びます。これらの変数は本体ジョブの優先順位を変更しません。
