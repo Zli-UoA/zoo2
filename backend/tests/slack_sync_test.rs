@@ -858,7 +858,7 @@ async fn test_slack_sync_files_are_fetched_later_by_the_file_worker() -> anyhow:
     config.slack.token_encryption_key = Some(base64::engine::general_purpose::STANDARD.encode(key));
     config.slack.api_base_url = slack.uri();
     config.slack.import_bot_token = Some("xoxb-test".into());
-    config.slack.files_base_url = format!("{}/files/", files.uri());
+    config.slack.files_base_url = files.uri();
     let db = init_db(&config.database_url).await?;
     let state = AppState::new(db, config);
     backend::storage::ensure_bucket_exists(&state.s3_client, &state.config.s3.bucket).await;
@@ -879,6 +879,63 @@ async fn test_slack_sync_files_are_fetched_later_by_the_file_worker() -> anyhow:
         &[&team, &c1, &format!("{t0}.000000")],
     )
     .await?;
+    let mut worker = state.clone();
+    if let Ok(url) = std::env::var("SLACK_WORKER_TEST_DATABASE_URL") {
+        worker.db = init_db(&url).await?;
+        citadel_core::import::use_restricted_role();
+    }
+    // 直近の ZIP に名前しかなかった投稿。本人が同名の行を書いた投稿も含める。
+    sql(
+        &state,
+        "UPDATE slack_user_links SET scopes='files:read' WHERE team_id=$1 RETURNING '{}'::text",
+        &[&team],
+    )
+    .await?;
+    sql(&state,"INSERT INTO slack_import_jobs(id,created_by,status,file_name,file_size,storage_key,team_id)
+        VALUES($1,$2,'completed','a.zip',1,'zip',$1) RETURNING '{}'::text",&[&team,&alice]).await?;
+    let mut history = vec![];
+    for n in 2..=9 {
+        let stamp = format!("{t0}.00010{n}");
+        let id = backend::slack::message_id(&team, "C1", &stamp);
+        let file = format!("F{n}");
+        let path = format!("/files-pri/{team}-{file}/report.pdf");
+        let url = if n == 4 {
+            "https://example.invalid/report.pdf".to_string()
+        } else {
+            format!("{}{path}", files.uri())
+        };
+        sql(&state,"INSERT INTO messages(id,user_id,channel_id,content,created_at,import_team_id,import_channel_id,import_version)
+            VALUES($1,$2,$3,'report.pdf',to_timestamp($4::text::numeric) AT TIME ZONE 'UTC',$5,'C1',$4::text::numeric) RETURNING '{}'::text",
+            &[&id,&alice,&c1,&stamp,&team]).await?;
+        sql(
+            &state,
+            "INSERT INTO slack_message_map(team_id,slack_channel_id,ts,message_id,origin)
+            VALUES($1,'C1',$2,$3,'slack') RETURNING '{}'::text",
+            &[&team, &stamp, &id],
+        )
+        .await?;
+        sql(&state,"INSERT INTO slack_files(team_id,slack_file_id,job_id,message_id,channel_id,uploader_id,name,mimetype,status,error,in_content,slack_channel_id,lease_until,cleanup_started,url_private_download)
+            VALUES($1,$2,$1,$3,$4,$5,'report.pdf','application/octet-stream','skipped',
+            CASE WHEN $2='F5' THEN 'Unverified message' ELSE 'Missing URL' END,$2<>'F3',
+            CASE $2 WHEN 'F6' THEN NULL WHEN 'F7' THEN 'C2' ELSE 'C1' END,
+            CASE WHEN $2='F8' THEN now()+interval '1 hour' END,$2='F9','') RETURNING '{}'::text",
+            &[&team,&file,&id,&c1,&alice]).await?;
+        history.push(json!({"type":"message","ts":stamp,"user":"UA","text":if n==3 {"report.pdf"} else {""},
+            "files":[{"id":file,"name":"renamed.pdf","mimetype":"text/plain","size":5,"url_private_download":url}]}));
+        if n <= 3 {
+            Mock::given(method("GET"))
+                .and(wiremock::matchers::path(path))
+                .and(header("authorization", "Bearer xoxp-alice"))
+                .respond_with(
+                    ResponseTemplate::new(200)
+                        .insert_header("content-type", "text/plain")
+                        .set_body_string("hello"),
+                )
+                .expect(1)
+                .mount(&files)
+                .await;
+        }
+    }
     Mock::given(method("GET"))
         .and(path("/conversations.info"))
         .respond_with(
@@ -887,15 +944,19 @@ async fn test_slack_sync_files_are_fetched_later_by_the_file_worker() -> anyhow:
         )
         .mount(&slack)
         .await;
+    history.insert(
+        0,
+        json!({"type": "message", "ts": &ts, "user": "UA", "text": "", "files": [{
+            "id": "F1", "name": "a.txt", "mimetype": "text/plain", "size": 5,
+            "url_private_download": format!("{}/files/F1/a.txt", files.uri()),
+        }]}),
+    );
     Mock::given(method("GET"))
         .and(path("/conversations.history"))
         .respond_with(ResponseTemplate::new(200).set_body_json(json!({
             "ok": true,
             // 本文がなく、ファイルだけの投稿
-            "messages": [{"type": "message", "ts": &ts, "user": "UA", "text": "", "files": [{
-                "id": "F1", "name": "a.txt", "mimetype": "text/plain", "size": 5,
-                "url_private_download": format!("{}/files/F1/a.txt", files.uri()),
-            }]}],
+            "messages": history,
             "has_more": false,
         })))
         .mount(&slack)
@@ -915,7 +976,7 @@ async fn test_slack_sync_files_are_fetched_later_by_the_file_worker() -> anyhow:
         sync::enqueue_team(&mut tx, &team).await?;
         tx.commit().await?;
     }
-    drain(&state).await;
+    drain(&worker).await;
 
     let message = backend::slack::message_id(&team, "C1", &ts);
     let content = |state: AppState, message: String| async move {
@@ -944,7 +1005,33 @@ async fn test_slack_sync_files_are_fetched_later_by_the_file_worker() -> anyhow:
     assert_eq!(row["in_content"], true);
 
     // 行単位の取得が添付にして、補った名前を本文から外す
-    assert!(backend::slack::worker::orphan_files_once(&state, &team).await?);
+    let rows=sql(&state,"SELECT json_build_object('file',slack_file_id,'status',status,'zip',job_id IS NOT NULL)::text FROM slack_files WHERE team_id=$1 ORDER BY slack_file_id",&[&team]).await?;
+    assert_eq!(rows.len(), 9);
+    for (i, row) in rows.iter().enumerate() {
+        assert_eq!(
+            row["status"],
+            if i < 3 { "pending" } else { "skipped" },
+            "{row}"
+        );
+        assert_eq!(row["zip"], i >= 3);
+    }
+    for _ in 0..3 {
+        assert!(backend::slack::worker::orphan_files_once(&worker, &team).await?);
+    }
+    assert!(!backend::slack::worker::orphan_files_once(&worker, &team).await?);
+    for (n, expected) in [(2, ""), (3, "report.pdf")] {
+        let id = backend::slack::message_id(&team, "C1", &format!("{t0}.00010{n}"));
+        assert_eq!(content(state.clone(), id.clone()).await, expected);
+        assert_eq!(
+            sql(
+                &state,
+                "SELECT json_build_object('n',count(*))::text FROM attachments WHERE message_id=$1",
+                &[&id]
+            )
+            .await?[0]["n"],
+            1
+        );
+    }
     assert_eq!(content(state.clone(), message.clone()).await, "");
     let attached = sql(
         &state,

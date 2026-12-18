@@ -404,6 +404,7 @@ jobs:
           cd backend
           cargo test --locked -p backend --lib -- slack::local::tests::rejects_mismatched_team_before_calling_slack --ignored --exact
           cargo test --locked -p backend --test slack_sync_test -- test_slack_sync_resumes_after_429_without_duplicates --exact
+          cargo test --locked -p backend --test slack_sync_test -- test_slack_sync_files_are_fetched_later_by_the_file_worker --exact
           cargo test --locked -p backend --test slack_recheck_test -- recheck_restores_zoo_reaction_without_editing_body --exact
           cargo test --locked -p backend --test slack_recheck_test -- recheck_updates_verified_legacy_slack_post --exact
           cargo test --locked -p backend --test slack_recheck_test -- recheck_does_not_duplicate_former_members_reaction --exact

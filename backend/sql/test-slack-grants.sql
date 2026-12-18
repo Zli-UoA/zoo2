@@ -936,6 +936,21 @@ DO $$ DECLARE
  r record;
  fid text;
 BEGIN
+ -- 同期と ZIP のどちらが先でも、同版の再送で取得先とトークンの種類を切り離さない。
+ FOREACH fid IN ARRAY ARRAY['sync-first','zip-first'] LOOP
+   PERFORM slack_private.enqueue_file('T',fid,'run',mid,'ch','alice','old','text/plain','0','','true','C','false');
+   IF fid='zip-first' THEN
+     PERFORM slack_private.enqueue_file('T',fid,'run',mid,'ch','alice','zip','text/plain','5','https://files.slack.com/zip','false','C','true');
+   END IF;
+   FOR i IN 1..2 LOOP
+     PERFORM slack_private.enqueue_file('T',fid,'',mid,'ch','alice','sync','text/plain','5','https://files.slack.com/sync','false','C','true');
+     PERFORM slack_private.enqueue_file('T',fid,'run',mid,'ch','alice','zip','text/plain','5','https://files.slack.com/zip','false','C','false');
+   END LOOP;
+   IF NOT EXISTS(SELECT FROM slack_files WHERE slack_file_id=fid AND status='pending' AND name='old' AND in_content
+     AND ((fid='sync-first' AND job_id IS NULL AND url_private_download='https://files.slack.com/sync')
+       OR (fid='zip-first' AND job_id='run' AND url_private_download='https://files.slack.com/zip')))
+   THEN RAISE EXCEPTION 'File source changed: %',fid; END IF;
+ END LOOP;
  FOR r IN SELECT * FROM (VALUES
    ('recover','','C','true'),('recover','prior','C','true'),('recover','wrong','C','true'),
    ('recover','expired','C','true'),('recover','run','D','true'),('recover','run','C','false'),

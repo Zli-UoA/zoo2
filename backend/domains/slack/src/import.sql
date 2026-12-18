@@ -138,7 +138,8 @@ WHERE $6::text IS NOT NULL AND m.id=$4 AND m.channel_id=$5 AND m.import_version 
   AND NOT EXISTS(SELECT FROM slack_message_map z WHERE z.message_id=m.id AND z.origin='zoo')
 FOR SHARE OF m,sc
 ON CONFLICT (team_id,slack_file_id,message_id) DO UPDATE
-  SET uploader_id=EXCLUDED.uploader_id,job_id=COALESCE(EXCLUDED.job_id,slack_files.job_id),slack_channel_id=EXCLUDED.slack_channel_id,
+  -- 差分同期に切り替えるときは必ず同期の URL に置換する。ZIP の URL に利用者トークンを使わない。
+  SET uploader_id=EXCLUDED.uploader_id,job_id=EXCLUDED.job_id,slack_channel_id=EXCLUDED.slack_channel_id,
     -- 本文の補完行は、取得後に同じ名前で取り除く。取得条件は一組で更新する。
     in_content=CASE WHEN slack_files.slack_channel_id IS NULL THEN EXCLUDED.in_content ELSE slack_files.in_content END,
     name=CASE WHEN slack_files.slack_channel_id IS NULL OR EXCLUDED.in_content OR ($13::boolean AND NOT slack_files.in_content AND EXCLUDED.name<>EXCLUDED.slack_file_id)
@@ -149,8 +150,12 @@ ON CONFLICT (team_id,slack_file_id,message_id) DO UPDATE
     status='pending',attempts=0,error=NULL,lease_until=NULL,lease_token=NULL,updated_at=now()
   WHERE EXCLUDED.url_private_download<>'' AND NOT slack_files.cleanup_started AND slack_files.upload_key IS NULL
     AND slack_files.channel_id=EXCLUDED.channel_id AND (slack_files.lease_until IS NULL OR slack_files.lease_until<now())
-    AND ((slack_files.slack_channel_id IS NULL AND $13::boolean AND EXCLUDED.url_private_download<>'')
-      OR (slack_files.slack_channel_id=EXCLUDED.slack_channel_id AND $3<>''))
+    AND ((slack_files.slack_channel_id IS NULL AND $13::boolean
+          AND ($3<>'' OR slack_files.status IN ('pending','failed')))
+      OR (slack_files.slack_channel_id=EXCLUDED.slack_channel_id AND (
+          ($3<>'' AND (slack_files.job_id IS NOT NULL OR $13::boolean))
+          OR ($3='' AND slack_files.status='skipped' AND slack_files.error='Missing URL'
+              AND COALESCE(slack_files.url_private_download,'')='' AND $13::boolean))))
     AND (slack_files.status IN ('pending','failed') OR (slack_files.status='skipped' AND $13::boolean
       AND (slack_files.error IN ('Missing URL','Unsupported file URL','Unsupported content type')
         OR slack_files.error LIKE 'File exceeds % bytes'
