@@ -4,7 +4,7 @@ import { appendFileSync, readFileSync } from 'node:fs';
 import { pathToFileURL } from 'node:url';
 import { classifyTranslationChanges, isFrontendLocale, isFrontendTestInput, isLightweightChange, readChanges, testBaseSha, usesSelectiveTests, validateChangedTranslations, workflowChanges } from './test-selection-diff.mjs';
 import { routeTestTargets, testLeg } from './backend-e2e-selection.mjs';
-import { backendPackages, domainBudgets } from './backend-test-selection.mjs';
+import { backendPackages, domainBudgets, workspaceGraph } from './backend-test-selection.mjs';
 import { isRelatedFrontendModule, isVitestInput } from './frontend-test-selection.mjs';
 import { fixtureTestChanges, isStorybookVitestInput } from './frontend-test-selection-paths.mjs';
 import { playwrightOwners } from './playwright-test-selection.mjs';
@@ -222,8 +222,9 @@ export function selectWorkflowPlan(eventName, workflow, changes, base) {
   }
   selection.backend.check ??= true;
   selection.backend.deploy ??= selection.backend.full;
-  if (workflow === 'ci-backend' && usesSelectiveTests(eventName)) {
-    const packages = backendPackages(changes);
+  if (workflow === 'ci-backend' && selection.backend.check) {
+    selection.backend.graph = workspaceGraph();
+    const packages = usesSelectiveTests(eventName) && backendPackages(changes, selection.backend.graph);
     if (packages) selection.backend.packages = packages;
   }
   return selection;

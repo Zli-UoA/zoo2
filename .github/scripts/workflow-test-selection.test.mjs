@@ -1,9 +1,9 @@
 import assert from 'node:assert/strict';
 import childProcess from 'node:child_process';
 import { test } from 'node:test';
-import { appendFileSync, copyFileSync, globSync, mkdirSync, mkdtempSync, readFileSync, rmSync } from 'node:fs';
+import { appendFileSync, copyFileSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
-import { dirname, join } from 'node:path';
+import { join } from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { BUDGET_WORKFLOWS, pathMatcher, pullRequestPaths, PR_WORKFLOWS, selectMergeQueue, selectWorkflows, WORKFLOWS } from './merge-queue-changes.mjs';
 import { aggregateChecks, expectedWorkflows } from './automerge-gate.mjs';
@@ -274,6 +274,12 @@ test('a Calls edit retains shared builds and both integration legs, with only th
   const queue = selectMergeQueue('a'.repeat(40),
     name => readFileSync(new URL('../workflows/' + name + '.yaml', import.meta.url), 'utf8'),
     () => 'M\0' + path + '\0');
+  const graph = pr['ci-backend'].backend.graph;
+  if (!graph || Object.keys(graph).length !== 9) {
+    for (const plan of [pr, queue]) assert.deepEqual(BUDGET_WORKFLOWS.filter(key => plan[key]), BUDGET_WORKFLOWS);
+    assert.equal(pr['ci-backend'].backend.packages, undefined);
+    return;
+  }
   for (const plan of [pr, queue]) {
     assert.deepEqual(BUDGET_WORKFLOWS.filter(key => plan[key]), ['ci-phone-query-budget']);
   }
@@ -289,11 +295,19 @@ test('transitive consumers contribute packages and their DB budgets', async t =>
   const changes = [{ status: 'M', path: 'backend/domains/calls/src/lib.rs' }];
   const root = mkdtempSync(join(tmpdir(), 'backend-selection-'));
   t.after(() => rmSync(root, { recursive: true, force: true }));
-  const repo = new URL('../../', import.meta.url);
-  for (const file of globSync(['.github/scripts/backend-test-selection.{mjs,py}', 'backend/Cargo.toml', 'backend/domains/*/Cargo.toml'], { cwd: repo })) {
-    mkdirSync(dirname(join(root, file)), { recursive: true });
-    copyFileSync(new URL(file, repo), join(root, file));
+  mkdirSync(join(root, '.github/scripts'), { recursive: true });
+  for (const file of ['backend-test-selection.mjs', 'backend-test-selection.py']) {
+    copyFileSync(new URL(file, import.meta.url), join(root, '.github/scripts', file));
   }
+  const domains = ['apps', 'calls', 'core', 'federation', 'media', 'notify', 'slack', 'zap'];
+  for (const name of domains) {
+    const dir = join(root, 'backend/domains', name);
+    mkdirSync(dir, { recursive: true });
+    writeFileSync(join(dir, 'Cargo.toml'), `[package]\nname = "citadel-${name}"\n`);
+  }
+  const manifest = join(root, 'backend/Cargo.toml');
+  const layout = members => writeFileSync(manifest, `[workspace]\nmembers = ${JSON.stringify(members)}\n[package]\nname = "backend"\n[dependencies.citadel-calls]\npath = "domains/calls"\n`);
+  layout(['domains/*']);
   const add = (name, declaration) => appendFileSync(join(root, 'backend/domains', name, 'Cargo.toml'), '\n' + declaration + '\n');
   add('notify', '[dependencies.citadel-calls]\npath = "../calls"\noptional = true');
   add('apps', '[target.\'cfg(windows)\'.build-dependencies]\nalerts = { package = "citadel-notify", path = "../notify" }');
@@ -303,6 +317,9 @@ test('transitive consumers contribute packages and their DB budgets', async t =>
   assert.deepEqual(domainBudgets(changes, selected), new Set([
     'ci-components-query-budget', 'ci-phone-query-budget', 'ci-read-state-worker-budget',
   ]));
+  layout(domains.map(name => 'domains/' + name));
+  assert.equal(backendPackages(changes), undefined);
+  layout(['domains/*']);
   add('core', '[dev-dependencies]\ncitadel-apps = { path = "../apps" }');
   assert.equal(backendPackages(changes), undefined);
 });
@@ -310,8 +327,13 @@ test('transitive consumers contribute packages and their DB budgets', async t =>
 test('unavailable metadata keeps every domain budget and workspace package', t => {
   t.mock.method(childProcess, 'execFileSync', () => { throw new Error('python unavailable'); });
   const pr = selectPrPlans([{ status: 'M', path: 'backend/domains/calls/src/lib.rs' }]);
-  assert.equal(pr['ci-backend'].backend.packages, undefined);
+  const plan = pr['ci-backend'].backend;
+  assert.equal(plan.packages, undefined);
   assert.deepEqual(BUDGET_WORKFLOWS.filter(key => pr[key]), BUDGET_WORKFLOWS);
+  const check = childProcess.spawnSync(process.execPath, ['backend-test-selection.mjs'], {
+    cwd: import.meta.dirname, env: { BACKEND_PLAN: JSON.stringify(plan), PATH: '' },
+  });
+  assert.equal(check.status, 0, check.stderr.toString());
 });
 
 test('shared inputs and uncertain ownership cancel domain narrowing', () => {

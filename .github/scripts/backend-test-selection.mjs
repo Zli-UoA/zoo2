@@ -1,5 +1,7 @@
 import childProcess from 'node:child_process';
-import { fileURLToPath } from 'node:url';
+import { deepStrictEqual } from 'node:assert';
+import { dirname } from 'node:path';
+import { fileURLToPath, pathToFileURL } from 'node:url';
 
 // The backend crate wires all domains together. These are DB budget consumers,
 // not Cargo edges. Media and Slack embed import SQL, so keep every budget.
@@ -14,12 +16,17 @@ const budgets = {
   'citadel-core': null,
 };
 
-function workspaceGraph() {
+export function workspaceGraph() {
   const script = fileURLToPath(new URL('./backend-test-selection.py', import.meta.url));
-  return JSON.parse(childProcess.execFileSync('python3', [script], { encoding: 'utf8', timeout: 5000 }));
+  try {
+    return JSON.parse(childProcess.execFileSync('python3', [script], { encoding: 'utf8', timeout: 5000, stdio: 'pipe' }));
+  } catch {
+    console.warn('Backend workspace unavailable; keeping all packages and budgets');
+    return null;
+  }
 }
 
-export function backendPackages(changes) {
+export function backendPackages(changes, graph) {
   if (!changes?.length) return;
   const affected = new Set();
   for (const { status, path } of changes) {
@@ -35,23 +42,23 @@ export function backendPackages(changes) {
     } else return;
   }
 
-  try {
-    const graph = workspaceGraph();
-    const consumers = new Map(['backend', ...Object.keys(budgets)].map(name => [name, []]));
-    if (Object.keys(graph).length !== consumers.size) return;
-    for (const [name, dependencies] of Object.entries(graph)) {
-      if (!consumers.has(name) || !Array.isArray(dependencies)) return;
-      for (const dependency of dependencies) consumers.get(dependency).push(name);
+  if (graph === undefined) graph = workspaceGraph();
+  if (!graph) return;
+  const consumers = new Map(['backend', ...Object.keys(budgets)].map(name => [name, []]));
+  if (Object.keys(graph).length !== consumers.size) return;
+  for (const [name, dependencies] of Object.entries(graph)) {
+    if (!consumers.has(name) || !Array.isArray(dependencies)) return;
+    for (const dependency of dependencies) {
+      if (!consumers.has(dependency)) return;
+      consumers.get(dependency).push(name);
     }
-    // Set iteration visits newly discovered consumers too.
-    for (const name of affected) for (const consumer of consumers.get(name)) affected.add(consumer);
-    if (!affected.has('backend') || affected.has('citadel-core')) return;
-    const packages = [...affected].sort();
-    console.log(`Backend packages: ${packages.join(', ')}`);
-    return packages;
-  } catch {
-    console.warn('Backend workspace metadata unavailable; keeping all checks');
   }
+  // Set iteration visits newly discovered consumers too.
+  for (const name of affected) for (const consumer of consumers.get(name)) affected.add(consumer);
+  if (!affected.has('backend') || affected.has('citadel-core')) return;
+  const packages = [...affected].sort();
+  console.log(`Backend packages: ${packages.join(', ')}`);
+  return packages;
 }
 
 // Only replace the blanket domains/** match for isolated, audited edits.
@@ -65,4 +72,25 @@ export function domainBudgets(changes, packages) {
     for (const workflow of budgets[name]) selected.add(workflow);
   }
   return selected.size ? selected : undefined;
+}
+
+// Check the exact graph used on the hosted selector. Heavy runners have Node
+// and pinned Cargo here, but do not guarantee Python with tomllib.
+if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {
+  const { graph, packages } = JSON.parse(process.env.BACKEND_PLAN);
+  if (!graph) {
+    if (packages?.length) throw new Error('Missing dependency graph for a partial backend check');
+    console.log('No workspace graph; keeping the full backend check');
+  } else {
+    const metadata = JSON.parse(childProcess.execFileSync('cargo', [
+      'metadata', '--locked', '--offline', '--no-deps', '--format-version=1',
+    ], { cwd: new URL('../../backend/', import.meta.url), encoding: 'utf8' }));
+    const names = new Map(metadata.packages.map(p => [dirname(p.manifest_path), p.name]));
+    const actual = {};
+    for (const pkg of metadata.packages) {
+      const deps = pkg.dependencies.filter(dep => names.has(dep.path)).map(dep => names.get(dep.path));
+      actual[pkg.name] = [...new Set(deps)].sort();
+    }
+    deepStrictEqual(actual, graph, 'Selector dependencies differ from pinned Cargo');
+  }
 }
