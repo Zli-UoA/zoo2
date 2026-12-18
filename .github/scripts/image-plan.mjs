@@ -173,7 +173,11 @@ function compareInputs(sha, changedPaths) {
   };
 }
 
-export async function mainComponents(sha, deployed, changedPaths = changedGitPaths, compare = compareInputs(sha, changedPaths)) {
+export function mainComponents(sha, deployed, changedPaths = changedGitPaths) {
+  return selectedComponents(deployed, compareInputs(sha, changedPaths));
+}
+
+async function selectedComponents(deployed, compare) {
   const changed = await Promise.all(components.map(async component => {
     return (await compare(deployed[component]?.sha)).includes(component) ? component : null;
   }));
@@ -201,21 +205,26 @@ async function reusableImages(selected, deployed, pending, compare, config, gith
   await Promise.all(selected.map(async component => {
     const latest = deployed[component];
     if (!latest?.sha) return;
+    let previews;
     for (const candidate of [latest, ...pending[component]]) {
       const {build, digest, tags} = candidate;
       if (!build || !/^sha256:[a-f0-9]{64}$/.test(digest)) continue;
       if (component === "frontend" && !tags.includes(`oidc-${build}-${config}`)) continue;
       if (!(await compare(build)).includes(component)) {
-        const previews = await packageVersions(github, org, `preview-${component}`);
+        previews ??= await packageVersions(github, org, `preview-${component}`);
         if (previews.some(version => version.metadata?.container?.tags?.includes(baselineTag(component, build)) &&
             (component === "frontend" || version.name === digest))) {
           reuse[component] = {build, digest};
+          return;
         }
-        return;
       }
     }
   }));
   return reuse;
+}
+
+export function hasNewerRelease(deployed, runNumber) {
+  return Object.values(deployed).some(item => item && Number(item.tag.slice(4)) > runNumber);
 }
 
 export default async function plan({github, context, core, changedPaths = changedGitPaths}) {
@@ -232,11 +241,11 @@ export default async function plan({github, context, core, changedPaths = change
     if (data.commit.sha !== context.sha) return core.setOutput("enabled", "false");
     const pending = {};
     const deployed = await mainReleases(github, context.repo.owner, pending);
-    if (Object.values(deployed).some(item => item && Number(item.tag.slice(4)) > context.runNumber)) {
+    if (hasNewerRelease(deployed, context.runNumber)) {
       return core.setOutput("enabled", "false");
     }
     const compare = compareInputs(context.sha, changedPaths);
-    const changed = await mainComponents(context.sha, deployed, changedPaths, compare);
+    const changed = await selectedComponents(deployed, compare);
     // A fresh dispatch after partial promotion has a different run number.
     // Retag the already published members too: Flux may still use older digests.
     const continuingApp = changed.some(c => c !== "zoobot");

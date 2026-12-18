@@ -11,7 +11,17 @@ permissions:
 # Serialize runs per branch or PR only. Cleanup defers untagged deletion while any run is active.
 concurrency:
   group: ghcr-images-${{ github.event.pull_request.number && format('pr-{0}', github.event.pull_request.number) || github.ref }}
-  queue: max
+  cancel-in-progress: false
+  # Preserve PR queues and keep an old manual retry from replacing a pending push.
+  queue: ${{ github.ref == 'refs/heads/main' && github.run_attempt == '1' && 'single' || 'max' }}
+# Resolve the public build inputs once for the fingerprint and the Docker build.
+env:
+  VITE_OIDC_ISSUER: ${{ github.event_name != 'pull_request' && vars.VITE_OIDC_ISSUER || '' }}
+  VITE_OIDC_CLIENT_ID: ${{ github.event_name != 'pull_request' && vars.VITE_OIDC_CLIENT_ID || '' }}
+  VITE_OIDC_REDIRECT_URI: ${{ github.event_name != 'pull_request' && vars.VITE_OIDC_REDIRECT_URI || '' }}
+  VITE_OIDC_SCOPE: ${{ github.event_name != 'pull_request' && vars.VITE_OIDC_SCOPE || '' }}
+  VITE_OIDC_RESOURCE: ${{ github.event_name != 'pull_request' && vars.VITE_OIDC_RESOURCE || '' }}
+  VITE_OIDC_POST_LOGOUT_REDIRECT_URI: ${{ github.event_name != 'pull_request' && vars.VITE_OIDC_POST_LOGOUT_REDIRECT_URI || '' }}
 # runner ジョブがDocker不要用とDocker必須用の実行先を選びます。
 jobs:
   runner:
@@ -33,6 +43,9 @@ jobs:
       packages: read
     outputs:
       matrix: ${{ steps.plan.outputs.matrix }}
+      selected: ${{ steps.plan.outputs.selected }}
+      reuse: ${{ steps.plan.outputs.reuse }}
+      config: ${{ steps.plan.outputs.config }}
       sha: ${{ steps.plan.outputs.sha }}
       tags: ${{ steps.plan.outputs.tags }}
       aliases: ${{ steps.plan.outputs.aliases }}
@@ -115,8 +128,8 @@ jobs:
       - name: Validate production OIDC configuration
         if: matrix.component == 'frontend' && github.event_name != 'pull_request' && steps.existing.outputs.image == 'false'
         env:
-          ISSUER: ${{ vars.VITE_OIDC_ISSUER }}
-          CLIENT_ID: ${{ vars.VITE_OIDC_CLIENT_ID }}
+          ISSUER: ${{ env.VITE_OIDC_ISSUER }}
+          CLIENT_ID: ${{ env.VITE_OIDC_CLIENT_ID }}
         run: |
           test -n "${ISSUER//[[:space:]]/}" || { echo 'Set VITE_OIDC_ISSUER repository variable'; exit 1; }
           test -n "${CLIENT_ID//[[:space:]]/}" || { echo 'Set VITE_OIDC_CLIENT_ID repository variable'; exit 1; }
@@ -168,7 +181,9 @@ jobs:
           push: ${{ github.event_name != 'pull_request' }}
           outputs: ${{ github.event_name == 'pull_request' && format('type=image,name=ghcr.io/zli-uoa/zoo2-preview-{0},push-by-digest=true,name-canonical=true,push=true', matrix.component) || '' }}
           platforms: linux/amd64
-          tags: ${{ github.event_name != 'pull_request' && format('ghcr.io/zli-uoa/zoo2-{0}:{1}', matrix.component, fromJSON(needs.plan.outputs.tags)[matrix.component]) || '' }}
+          tags: |
+            ${{ github.event_name != 'pull_request' && format('ghcr.io/zli-uoa/zoo2-{0}:{1}', matrix.component, fromJSON(needs.plan.outputs.tags)[matrix.component]) || '' }}
+            ${{ github.event_name != 'pull_request' && matrix.component == 'frontend' && format('ghcr.io/zli-uoa/zoo2-frontend:oidc-{0}-{1}', needs.plan.outputs.sha, needs.plan.outputs.config) || '' }}
           labels: |
             org.opencontainers.image.source=https://github.com/Zli-UoA/zoo2
             org.opencontainers.image.revision=${{ needs.plan.outputs.sha }}
@@ -178,12 +193,12 @@ jobs:
             VITE_API_BASE_URL=
             ZOO_BUILD_SHA=${{ needs.plan.outputs.sha }}
             VITE_PREVIEW_AUTH=${{ github.event_name == 'pull_request' && 'true' || 'false' }}
-            VITE_OIDC_ISSUER=${{ github.event_name != 'pull_request' && vars.VITE_OIDC_ISSUER || '' }}
-            VITE_OIDC_CLIENT_ID=${{ github.event_name != 'pull_request' && vars.VITE_OIDC_CLIENT_ID || '' }}
-            VITE_OIDC_REDIRECT_URI=${{ github.event_name != 'pull_request' && vars.VITE_OIDC_REDIRECT_URI || '' }}
-            VITE_OIDC_SCOPE=${{ github.event_name != 'pull_request' && vars.VITE_OIDC_SCOPE || '' }}
-            VITE_OIDC_RESOURCE=${{ github.event_name != 'pull_request' && vars.VITE_OIDC_RESOURCE || '' }}
-            VITE_OIDC_POST_LOGOUT_REDIRECT_URI=${{ github.event_name != 'pull_request' && vars.VITE_OIDC_POST_LOGOUT_REDIRECT_URI || '' }}
+            VITE_OIDC_ISSUER=${{ env.VITE_OIDC_ISSUER }}
+            VITE_OIDC_CLIENT_ID=${{ env.VITE_OIDC_CLIENT_ID }}
+            VITE_OIDC_REDIRECT_URI=${{ env.VITE_OIDC_REDIRECT_URI }}
+            VITE_OIDC_SCOPE=${{ env.VITE_OIDC_SCOPE }}
+            VITE_OIDC_RESOURCE=${{ env.VITE_OIDC_RESOURCE }}
+            VITE_OIDC_POST_LOGOUT_REDIRECT_URI=${{ env.VITE_OIDC_POST_LOGOUT_REDIRECT_URI }}
       - name: Record PR image digest
         if: github.event_name == 'pull_request' && steps.image.outcome == 'success'
         env:
@@ -262,7 +277,10 @@ jobs:
   # migrate release tags before applying the migration and then the application.
   promote:
     needs: [plan, build]
-    if: github.event_name != 'pull_request' && github.ref == 'refs/heads/main'
+    if: >-
+      github.event_name != 'pull_request' && github.ref == 'refs/heads/main' && !cancelled() &&
+      needs.plan.result == 'success' && needs.plan.outputs.enabled == 'true' &&
+      (needs.build.result == 'success' || (needs.plan.outputs.has_images == 'false' && needs.build.result == 'skipped'))
     runs-on: zli-kubecamp-no-docker
     environment: production-images
     permissions:
@@ -293,10 +311,11 @@ jobs:
         uses: actions/github-script@3a2844b7e9c422d3c10d287c895573f7108da1b3 # v9
         env:
           IMAGE_SHA: ${{ needs.plan.outputs.sha }}
-          MATRIX: ${{ needs.plan.outputs.matrix }}
+          SELECTED: ${{ needs.plan.outputs.selected }}
+          REUSE: ${{ needs.plan.outputs.reuse }}
         with:
           script: |
-            const {promotionAliases, releaseTag} = await import(`${process.env.GITHUB_WORKSPACE}/.github/scripts/image-plan.mjs`);
+            const {promotionAliases, releaseTag, mainReleases, hasNewerRelease} = await import(`${process.env.GITHUB_WORKSPACE}/.github/scripts/image-plan.mjs`);
             const sha = process.env.IMAGE_SHA;
             if (context.ref !== 'refs/heads/main' || sha !== context.sha) throw new Error(`Refusing to promote ${sha} from ${context.ref}`);
             const {data} = await github.rest.repos.getBranch({...context.repo, branch: "main"});
@@ -304,9 +323,17 @@ jobs:
               core.notice("Newer main exists; keeping immutable tags without promoting aliases");
               return;
             }
-            const selected = JSON.parse(process.env.MATRIX).include.map(({component}) => component);
-            for (const [image, alias, source] of promotionAliases(selected, sha, releaseTag(context.runNumber))) {
-              await exec.exec("docker", ["buildx", "imagetools", "create", "--prefer-index=false", "-t", `${image}:${alias}`, `${image}:${source}`]);
+            // Re-running failed jobs can reuse a successful, now outdated plan.
+            if (Number(process.env.GITHUB_RUN_ATTEMPT) > 1 &&
+                hasNewerRelease(await mainReleases(github, context.repo.owner), context.runNumber)) {
+              core.notice("A later release exists; not moving latest backwards");
+              return;
+            }
+            const selected = JSON.parse(process.env.SELECTED);
+            const reuse = JSON.parse(process.env.REUSE);
+            for (const [image, alias, source] of promotionAliases(selected, sha, releaseTag(context.runNumber), reuse)) {
+              const ref = source === sha ? `${image}:${sha}` : `${image}@${source}`;
+              await exec.exec("docker", ["buildx", "imagetools", "create", "--prefer-index=false", "-t", `${image}:${alias}`, ref]);
             }
   # Give every PR component the same pr-<number>-<SHA> tag, which the site1 preview ResourceSet pulls.
   # Tags appear only after every build succeeded, and migrate last: the ResourceSet runs the migration as

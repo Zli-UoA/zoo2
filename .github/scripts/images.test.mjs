@@ -138,6 +138,15 @@ test('PR plan uses head SHA, paginated whole-PR diff, and aliases unchanged comp
   assert.deepEqual(JSON.parse(fixture.outputs.aliases), [{component: 'frontend', source: `preview-${sha(98)}`}, {component: 'sfu-bridge', source: sha(98)}, {component: 'zoobot', source: sha(98)}]);
   assert.deepEqual(JSON.parse(fixture.outputs.matrix), {include: [{component: 'backend'}, {component: 'migrate'}]});
 });
+test("PR aliases use the original Preview build after promotion to a later SHA", async () => {
+  const f = planFixture();
+  f.github.paginate = async method => method === "versions"
+    ? [version(1, [sha(97), "1.0.10", `commit-1.0.10-${sha(98)}`])]
+    : [{filename: "frontend/src/app.ts"}];
+  await plan(f);
+  assert.deepEqual(JSON.parse(f.outputs.aliases).map(a => a.source), Array(4).fill(sha(97)));
+});
+
 test('renames include the original path; huge diffs build all images', async () => {
   const rename = planFixture({files: [{filename: 'docs/old.rs', previous_filename: 'backend/src/old.rs'}]});
   await plan(rename);
@@ -222,6 +231,29 @@ test("stale main exits before reading package versions", async () => {
   await plan(f);
   assert.equal(f.outputs.enabled, "false");
   assert.equal(f.readVersions(), false);
+});
+
+test("missing Preview, changed client types and unverified OIDC prevent reuse", async () => {
+  const f = planFixture();
+  f.context.payload = {};
+  f.context.runNumber = 42;
+  const candidate = {...version(1, [sha(97)]), name: "sha256:" + "c".repeat(64)};
+  const release = {...version(2, [sha(98), "1.0.10"]), name: "sha256:" + "b".repeat(64)};
+  f.github.paginate = async (_, {package_name}) => {
+    if (package_name === "zoo2-preview-migrate") return [];
+    if (package_name === "zoo2-preview-frontend") return [version(3, [`preview-${sha(97)}`])];
+    return [candidate, release];
+  };
+  await plan({...f, changedPaths: async base => base === sha(98)
+    ? ["frontend/src/app.ts", "client-types/src/lib.rs"] : ["client-types/src/lib.rs"]});
+  assert.deepEqual(JSON.parse(f.outputs.matrix).include.map(c => c.component), ["frontend", "backend", "migrate"]);
+});
+
+test("a new main repairs a partially released plan even after the remaining change was reverted", async () => {
+  const old = {tag: "1.0.10", sha: sha(98)};
+  const frontend = {tag: "1.0.11", sha: sha(99), tags: ["plan-1.0.11-frontend_backend_migrate"]};
+  const deployed = {frontend, backend: old, migrate: old, "sfu-bridge": old, zoobot: old};
+  assert.deepEqual(await mainComponents(sha(100), deployed, async () => []), ["frontend", "backend", "migrate"]);
 });
 
 test("main selects only frontend for a frontend-only diff", async () => {
