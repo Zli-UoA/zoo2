@@ -75,7 +75,7 @@ export function clampPan(
 }
 
 /**
- * 倍率を変える。`focusX`・`focusY` はタイルの中心からの位置（ピンチの中点など）で、その点の下の映像を動かさない。
+ * 倍率を変える。`focusX`・`focusY` はタイルの中心からの位置（ピンチの中点など）で、その点の下の映像を中点の移動量 movement だけ動かす。
  * 省略すると中心（ボタン・スライダー）。
  */
 export function zoomAt(
@@ -86,14 +86,15 @@ export function zoomAt(
   focusX = 0,
   focusY = 0,
   content?: { width: number; height: number },
+  movement = { x: 0, y: 0 },
 ): ZoomState {
   const next = clampZoom(zoom);
   const ratio = next / clampZoom(state.zoom);
   return clampPan(
     {
       zoom: next,
-      x: focusX - (focusX - state.x) * ratio,
-      y: focusY - (focusY - state.y) * ratio,
+      x: focusX + movement.x - (focusX - state.x) * ratio,
+      y: focusY + movement.y - (focusY - state.y) * ratio,
     },
     width,
     height,

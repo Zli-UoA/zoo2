@@ -822,18 +822,16 @@ export class AndroidVideo {
         const dist = Math.hypot(e.clientX - other.x, e.clientY - other.y);
         const prevMid = { x: (before.x + other.x) / 2, y: (before.y + other.y) / 2 };
         const mid = { x: (e.clientX + other.x) / 2, y: (e.clientY + other.y) / 2 };
-        let next = tile.zoom;
-        if (prevDist > 0)
-          next = zoomAt(
-            next,
-            (next.zoom * dist) / prevDist,
-            c.w,
-            c.h,
-            prevMid.x - c.x,
-            prevMid.y - c.y,
-            c.content,
-          );
-        next = panBy(next, mid.x - prevMid.x, mid.y - prevMid.y, c.w, c.h, c.content);
+        const next = zoomAt(
+          tile.zoom,
+          prevDist > 0 ? (tile.zoom.zoom * dist) / prevDist : tile.zoom.zoom,
+          c.w,
+          c.h,
+          prevMid.x - c.x,
+          prevMid.y - c.y,
+          c.content,
+          { x: mid.x - prevMid.x, y: mid.y - prevMid.y },
+        );
         this.applyZoom(tile, next);
       } else {
         this.applyZoom(

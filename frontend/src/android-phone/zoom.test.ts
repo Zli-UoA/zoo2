@@ -116,3 +116,9 @@ describe("映像の表示寸法（contain の余白を含めない）", () => {
     expect(next).toEqual({ zoom: 2.5, x: 125, y: 0 });
   });
 });
+
+it("端で縮小するときは中点の移動を含めてからパンを制限する", () => {
+  const start = { zoom: 2, x: 50, y: -50 };
+  const next = zoomAt(start, 1.5, 100, 100, 0, 0, undefined, { x: -5, y: 5 });
+  expect(next).toEqual({ zoom: 1.5, x: 25, y: -25 });
+});
