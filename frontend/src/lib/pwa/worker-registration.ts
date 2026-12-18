@@ -222,8 +222,13 @@ export async function prepareOfflineWorker(): Promise<void> {
   void registerWorker()
     .then((registration) => {
       const notify = () => registration.active?.postMessage({ type: "FINISH_PRECACHE" });
-      if (registration.active) notify();
-      else navigator.serviceWorker.addEventListener("controllerchange", notify, { once: true });
+      if (registration.installing || registration.waiting) {
+        // 旧 Worker が制御中のまま新しい Worker をインストールしている間は、
+        // 制御が引き継がれてから（controllerchange）通知する。
+        navigator.serviceWorker.addEventListener("controllerchange", notify, { once: true });
+        return;
+      }
+      notify();
     })
     .catch(() => {
       // 準備の失敗は起動を止めない（次回の起動で再試行される）。
