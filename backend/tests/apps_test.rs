@@ -1,3 +1,5 @@
+#[path = "support/test_db.rs"]
+mod test_db;
 use axum::{
     Router,
     body::{Body, to_bytes},
@@ -157,7 +159,7 @@ async fn app_approval_auth_channel_events_and_revocation() -> anyhow::Result<()>
     );
     let mut database = db.clone();
     let mut tx = database.transaction().await?;
-    let installs = backend::apps::query(
+    let installs = crate::test_db::query(
         &mut tx,
         "SELECT json_build_object('id',id)::text FROM app_installations WHERE app_id=$1",
         &[id],
@@ -644,7 +646,7 @@ async fn mcp_oauth_posts_as_the_user_and_enforces_audience_and_grant() -> anyhow
     assert_eq!(status, StatusCode::OK, "{result}");
     let mut db = state.db.clone();
     let mut exit = db.transaction().await?;
-    let pid = backend::apps::one(&mut exit,
+    let pid = crate::test_db::one(&mut exit,
         "DELETE FROM channel_user WHERE channel_id=$1 AND user_id=$2 RETURNING to_json(pg_backend_pid()::text)::text",
         &[&public_channel, &owner]).await?;
     let pending = req(
@@ -663,7 +665,7 @@ async fn mcp_oauth_posts_as_the_user_and_enforces_audience_and_grant() -> anyhow
         result = tokio::time::timeout(std::time::Duration::from_secs(5), async {
             loop {
                 let mut observer = observer.transaction().await?;
-                let result = backend::apps::one(&mut observer,
+                let result = crate::test_db::one(&mut observer,
                     "SELECT to_json(EXISTS(SELECT 1 FROM pg_stat_activity WHERE wait_event_type='Lock' AND $1::text::integer = ANY(pg_blocking_pids(pid))))::text",
                     &[pid.as_str().unwrap()]).await;
                 drop(observer);
@@ -824,7 +826,7 @@ async fn mcp_oauth_posts_as_the_user_and_enforces_audience_and_grant() -> anyhow
     assert_eq!(result["data"]["mcp_app_name"], "MCP");
     assert_eq!(result["data"]["user_id"], owner);
     let mut tx = db.transaction().await?;
-    let usage = backend::apps::one(
+    let usage = crate::test_db::one(
         &mut tx,
         "SELECT json_build_object('used',used)::text FROM mcp_oauth_registration_capacity WHERE singleton",
         &[],
@@ -966,7 +968,7 @@ async fn private_ui_trigger_binding_and_transactional_events() -> anyhow::Result
     assert_eq!(status, StatusCode::OK, "{invocation}");
     let mut db = state.db.clone();
     let mut tx = db.transaction().await?;
-    let row = backend::apps::one(
+    let row = crate::test_db::one(
         &mut tx,
         "SELECT payload::jsonb::text FROM app_deliveries WHERE event_id=$1",
         &[invocation["event_id"].as_str().unwrap()],
@@ -1200,22 +1202,22 @@ async fn private_ui_trigger_binding_and_transactional_events() -> anyhow::Result
     let mut db = state.db.clone();
     let mut tx = db.transaction().await?;
     let check = "SELECT json_build_object('allowed',app_delivery_allowed(d))::text FROM app_deliveries d WHERE d.event_id=$1";
-    backend::apps::one(
+    crate::test_db::one(
         &mut tx,
         "UPDATE channels SET is_private=true WHERE id=$1 RETURNING '{}'::text",
         &[&channel],
     )
     .await?;
-    let private = backend::apps::one(&mut tx, check, &[home_event]).await?;
+    let private = crate::test_db::one(&mut tx, check, &[home_event]).await?;
     // The bot stays in the channel through the conversion, which needs an E2EE grant.
-    backend::apps::one(&mut tx,"INSERT INTO e2ee_bot_grants(channel_id,bot_user_id,granted_by) SELECT $2,bot_user_id,$3 FROM apps WHERE id=$1 RETURNING '{}'::text",&[&id,&channel,&owner]).await?;
-    backend::apps::one(
+    crate::test_db::one(&mut tx,"INSERT INTO e2ee_bot_grants(channel_id,bot_user_id,granted_by) SELECT $2,bot_user_id,$3 FROM apps WHERE id=$1 RETURNING '{}'::text",&[&id,&channel,&owner]).await?;
+    crate::test_db::one(
         &mut tx,
         "UPDATE channels SET encrypted=true WHERE id=$1 RETURNING '{}'::text",
         &[&channel],
     )
     .await?;
-    let encrypted = backend::apps::one(&mut tx, check, &[home_event]).await?;
+    let encrypted = crate::test_db::one(&mut tx, check, &[home_event]).await?;
     drop(tx);
     assert_eq!(private["allowed"], true);
     assert_eq!(encrypted["allowed"], false);
@@ -1232,7 +1234,7 @@ async fn private_ui_trigger_binding_and_transactional_events() -> anyhow::Result
     .await?;
     tx.rollback().await?;
     let mut tx = db.transaction().await?;
-    let v=backend::apps::one(&mut tx,"SELECT json_build_object('count',count(*))::text FROM app_deliveries WHERE payload::jsonb->'data'->>'id'=$1",&[&rolled_back]).await?;
+    let v=crate::test_db::one(&mut tx,"SELECT json_build_object('count',count(*))::text FROM app_deliveries WHERE payload::jsonb->'data'->>'id'=$1",&[&rolled_back]).await?;
     assert_eq!(v["count"], 0);
     Ok(())
 }
@@ -1289,11 +1291,11 @@ async fn websocket_delivery_ack_and_single_use_ticket() -> anyhow::Result<()> {
     ))
     .await?;
     tokio::time::timeout(std::time::Duration::from_secs(2),async{
- loop{let mut db=state.db.clone();let mut tx=db.transaction().await.unwrap();let v=backend::apps::one(&mut tx,"SELECT json_build_object('acked',acked_at IS NOT NULL)::text FROM app_deliveries WHERE id=$1",&[event["delivery_id"].as_str().unwrap()]).await.unwrap();if v["acked"]==true{break;}tokio::time::sleep(std::time::Duration::from_millis(20)).await;}
+ loop{let mut db=state.db.clone();let mut tx=db.transaction().await.unwrap();let v=crate::test_db::one(&mut tx,"SELECT json_build_object('acked',acked_at IS NOT NULL)::text FROM app_deliveries WHERE id=$1",&[event["delivery_id"].as_str().unwrap()]).await.unwrap();if v["acked"]==true{break;}tokio::time::sleep(std::time::Duration::from_millis(20)).await;}
  }).await?;
     let mut db = state.db.clone();
     let mut tx = db.transaction().await?;
-    backend::apps::one(
+    crate::test_db::one(
         &mut tx,
         "UPDATE apps SET status='disabled' WHERE id=$1 RETURNING '{}'::text",
         &[&id],
@@ -1388,7 +1390,7 @@ async fn reapproval_invalidates_old_codes_tokens_and_queued_events() -> anyhow::
     assert_eq!(req(&app,"POST","/api/apps/oauth/token",&owner,json!({"grant_type":"authorization_code","code":code,"redirect_uri":"https://example.com/callback","code_verifier":verifier})).await.0,StatusCode::UNAUTHORIZED);
     let mut db = state.db.clone();
     let mut tx = db.transaction().await?;
-    let row = backend::apps::one(
+    let row = crate::test_db::one(
         &mut tx,
         "SELECT json_build_object('id',id)::text FROM app_installations WHERE app_id=$1",
         &[&id],
@@ -1428,7 +1430,7 @@ async fn command_suggestions_only_include_available_approved_installations() -> 
     );
     let mut db = state.db.clone();
     let mut tx = db.transaction().await?;
-    let bot = backend::apps::one(
+    let bot = crate::test_db::one(
         &mut tx,
         "SELECT json_build_object('id',bot_user_id)::text FROM apps WHERE id=$1",
         &[&id],
@@ -1486,7 +1488,7 @@ async fn command_suggestions_only_include_available_approved_installations() -> 
     ] {
         let mut db = state.db.clone();
         let mut tx = db.transaction().await?;
-        backend::apps::one(&mut tx, sql, &[&id]).await?;
+        crate::test_db::one(&mut tx, sql, &[&id]).await?;
         tx.commit().await?;
         let (status, rows) = req(&app, "GET", &path, &owner, Value::Null).await;
         assert_eq!(status, StatusCode::OK, "{rows}");
@@ -1552,14 +1554,14 @@ async fn approved_app(
 async fn sql(state: &AppState, statement: &str, params: &[&str]) -> anyhow::Result<Vec<Value>> {
     let mut db = state.db.clone();
     let mut tx = db.transaction().await?;
-    let rows = backend::apps::query(&mut tx, statement, params).await?;
+    let rows = crate::test_db::query(&mut tx, statement, params).await?;
     tx.commit().await?;
     Ok(rows)
 }
 
 /// The backend PID of a test transaction (to find the requests that wait on its locks).
 async fn backend_pid(tx: &mut toasty::Transaction<'_>) -> anyhow::Result<String> {
-    let rows = backend::apps::query(
+    let rows = crate::test_db::query(
         tx,
         "SELECT json_build_object('pid',pg_backend_pid()::text)::text",
         &[],
@@ -4115,7 +4117,7 @@ async fn unjoined_paths_do_not_reveal_hidden_posts_or_channels() -> anyhow::Resu
     let retry = json!({"id":own,"channel_id":public,"content":"mine","context":context});
     let mut db = state.db.clone();
     let mut hold = db.transaction().await?;
-    backend::apps::query(
+    crate::test_db::query(
         &mut hold,
         "SELECT '{}'::text FROM messages WHERE id=$1 FOR UPDATE",
         &[&own],
@@ -4125,13 +4127,13 @@ async fn unjoined_paths_do_not_reveal_hidden_posts_or_channels() -> anyhow::Resu
     let try_encrypt = || async {
         let mut db = state.db.clone();
         let mut tx = db.transaction().await?;
-        backend::apps::query(
+        crate::test_db::query(
             &mut tx,
             "SELECT json_build_object('t',set_config('lock_timeout','300ms',true))::text",
             &[],
         )
         .await?;
-        let result = backend::apps::query(
+        let result = crate::test_db::query(
             &mut tx,
             "UPDATE channels SET is_private=true,encrypted=true WHERE id=$1 RETURNING '{}'::text",
             &[&public],
@@ -4337,7 +4339,7 @@ async fn a_retry_that_loses_the_last_event_use_returns_the_stored_post() -> anyh
     // Hold the counter so that both requests pass the stored-post check and then wait on it.
     let mut db = state.db.clone();
     let mut hold = db.transaction().await?;
-    backend::apps::query(
+    crate::test_db::query(
         &mut hold,
         "SELECT '{}'::text FROM app_context_uses WHERE delivery_id=$1 FOR UPDATE",
         &[&delivery],
@@ -4451,13 +4453,13 @@ async fn unjoined_writes_check_again_under_their_locks() -> anyhow::Result<()> {
     let target = posted[0].clone();
     let mut hold = db.transaction().await?;
     let holder = backend_pid(&mut hold).await?;
-    backend::apps::query(
+    crate::test_db::query(
         &mut hold,
         "SELECT '{}'::text FROM messages WHERE id=$1 FOR UPDATE",
         &[&target],
     )
     .await?;
-    backend::apps::query(
+    crate::test_db::query(
         &mut hold,
         "UPDATE messages SET deleted_at=now() WHERE id=$1 RETURNING '{}'::text",
         &[&target],
@@ -4498,7 +4500,7 @@ async fn unjoined_writes_check_again_under_their_locks() -> anyhow::Result<()> {
     let target = posted[1].clone();
     let mut hold = db.transaction().await?;
     let holder = backend_pid(&mut hold).await?;
-    backend::apps::query(
+    crate::test_db::query(
         &mut hold,
         "SELECT '{}'::text FROM messages WHERE id=$1 FOR UPDATE",
         &[&target],
@@ -4540,7 +4542,7 @@ async fn unjoined_writes_check_again_under_their_locks() -> anyhow::Result<()> {
     let target = posted[2].clone();
     let mut hold = db.transaction().await?;
     let holder = backend_pid(&mut hold).await?;
-    backend::apps::query(
+    crate::test_db::query(
         &mut hold,
         "UPDATE channels SET is_private=true WHERE id=$1 RETURNING '{}'::text",
         &[&public],
@@ -4700,7 +4702,7 @@ async fn unjoined_writes_stop_when_the_token_is_revoked_while_they_wait() -> any
             let token = new_token().await;
             let mut hold = db.transaction().await?;
             let holder = backend_pid(&mut hold).await?;
-            backend::apps::query(&mut hold, $lock, $params).await?;
+            crate::test_db::query(&mut hold, $lock, $params).await?;
             let pending = tokio::spawn({
                 let router = router.clone();
                 let path: String = $path;
@@ -5103,13 +5105,13 @@ async fn app_records_read_without_locking_the_app() -> anyhow::Result<()> {
     let (state, router, owner, _stranger, id, _access, _private) = fixture().await?;
     let mut db = state.db.clone();
     let mut hold = db.transaction().await?;
-    backend::apps::query(
+    crate::test_db::query(
         &mut hold,
         "SELECT '{}'::text FROM apps WHERE id=$1 FOR UPDATE",
         &[&id],
     )
     .await?;
-    backend::apps::query(
+    crate::test_db::query(
         &mut hold,
         "SELECT '{}'::text FROM app_installations WHERE app_id=$1 FOR UPDATE",
         &[&id],
@@ -5145,7 +5147,7 @@ async fn deactivated_while_waiting(
     let mut db = state.db.clone();
     let mut hold = db.transaction().await?;
     let holder = backend_pid(&mut hold).await?;
-    backend::apps::query(&mut hold, lock.0, lock.1).await?;
+    crate::test_db::query(&mut hold, lock.0, lock.1).await?;
     let (method, path, actor, body) = request;
     let pending = tokio::spawn({
         let router = router.clone();
@@ -5301,7 +5303,7 @@ async fn a_surface_saved_while_its_channel_is_deleted_is_not_kept() -> anyhow::R
     let mut db = state.db.clone();
     let mut hold = db.transaction().await?;
     let holder = backend_pid(&mut hold).await?;
-    backend::apps::query(
+    crate::test_db::query(
         &mut hold,
         "SELECT '{}'::text FROM channels WHERE id=$1 FOR UPDATE",
         &[&channel],
@@ -5327,7 +5329,7 @@ async fn a_surface_saved_while_its_channel_is_deleted_is_not_kept() -> anyhow::R
         tokio::time::sleep(std::time::Duration::from_millis(50)).await;
     }
     assert_eq!(waiting, 1, "the surface never waited on the channel");
-    backend::apps::query(
+    crate::test_db::query(
         &mut hold,
         "UPDATE channels SET deleted_at=now() WHERE id=$1 RETURNING '{}'::text",
         &[&channel],
@@ -5385,7 +5387,7 @@ async fn a_trigger_or_response_path_that_expires_while_the_surface_waits_is_not_
         let mut db = state.db.clone();
         let mut hold = db.transaction().await?;
         let holder = backend_pid(&mut hold).await?;
-        backend::apps::query(
+        crate::test_db::query(
             &mut hold,
             "SELECT '{}'::text FROM channels WHERE id=$1 FOR UPDATE",
             &[channel],
@@ -5640,7 +5642,7 @@ async fn unjoined_writes_answer_with_the_state_after_their_waits() -> anyhow::Re
     }
     let mut hold = db.transaction().await?;
     let holder = backend_pid(&mut hold).await?;
-    backend::apps::query(&mut hold,"UPDATE app_context_uses SET uses=uses+1 WHERE delivery_id=(SELECT id FROM app_deliveries WHERE installation_id=$1 AND event_id=$2) RETURNING '{}'::text",&[&installation,&event]).await?;
+    crate::test_db::query(&mut hold,"UPDATE app_context_uses SET uses=uses+1 WHERE delivery_id=(SELECT id FROM app_deliveries WHERE installation_id=$1 AND event_id=$2) RETURNING '{}'::text",&[&installation,&event]).await?;
     let pending = spawn(
         "POST",
         "/api/apps/v1/messages".into(),
@@ -5690,7 +5692,7 @@ async fn unjoined_writes_answer_with_the_state_after_their_waits() -> anyhow::Re
         .await?;
         let mut hold = db.transaction().await?;
         let holder = backend_pid(&mut hold).await?;
-        backend::apps::query(
+        crate::test_db::query(
             &mut hold,
             "UPDATE channels SET archive_at=NULL WHERE id=$1 RETURNING '{}'::text",
             &[&public],
@@ -5719,7 +5721,7 @@ async fn unjoined_writes_answer_with_the_state_after_their_waits() -> anyhow::Re
             .unwrap();
         let mut hold = db.transaction().await?;
         let holder = backend_pid(&mut hold).await?;
-        backend::apps::query(
+        crate::test_db::query(
             &mut hold,
             "UPDATE messages SET revision=revision+1 WHERE id=$1 RETURNING '{}'::text",
             &[&target],
@@ -5761,7 +5763,7 @@ async fn unjoined_writes_answer_with_the_state_after_their_waits() -> anyhow::Re
         .unwrap();
     let mut hold = db.transaction().await?;
     let holder = backend_pid(&mut hold).await?;
-    backend::apps::query(
+    crate::test_db::query(
         &mut hold,
         "UPDATE messages SET revision=revision+1 WHERE id=$1 RETURNING '{}'::text",
         &[&target],
@@ -5793,7 +5795,7 @@ async fn unjoined_writes_answer_with_the_state_after_their_waits() -> anyhow::Re
     let mut hold = db.transaction().await?;
     let holder = backend_pid(&mut hold).await?;
     // Both this minute's and the next minute's windows, so a minute boundary cannot skip the wait.
-    backend::apps::query(&mut hold,"INSERT INTO app_rate_limits(installation_id,window_start,requests) SELECT $1,w,0 FROM unnest(ARRAY[date_trunc('minute',clock_timestamp()),date_trunc('minute',clock_timestamp())+interval '1 minute']) w ON CONFLICT(installation_id,window_start) DO UPDATE SET requests=app_rate_limits.requests RETURNING '{}'::text",&[&installation]).await?;
+    crate::test_db::query(&mut hold,"INSERT INTO app_rate_limits(installation_id,window_start,requests) SELECT $1,w,0 FROM unnest(ARRAY[date_trunc('minute',clock_timestamp()),date_trunc('minute',clock_timestamp())+interval '1 minute']) w ON CONFLICT(installation_id,window_start) DO UPDATE SET requests=app_rate_limits.requests RETURNING '{}'::text",&[&installation]).await?;
     let pending = spawn(
         "DELETE",
         format!("/api/apps/v1/post-grants/{}", Uuid::new_v4()),
@@ -5857,7 +5859,7 @@ async fn the_first_delivery_time_is_taken_after_the_dispatch_lock() -> anyhow::R
     let mut db = state.db.clone();
     let mut hold = db.transaction().await?;
     let holder = backend_pid(&mut hold).await?;
-    backend::apps::query(&mut hold,"SELECT json_build_object('locked',pg_advisory_xact_lock(hashtextextended($1,0)) IS NULL)::text",&[&format!("app-dispatch:{installation}")]).await?;
+    crate::test_db::query(&mut hold,"SELECT json_build_object('locked',pg_advisory_xact_lock(hashtextextended($1,0)) IS NULL)::text",&[&format!("app-dispatch:{installation}")]).await?;
     let claim = tokio::spawn({
         let db = state.db.clone();
         let installation = installation.clone();
@@ -5896,7 +5898,7 @@ async fn expire_ui_row_while_waiting(
     let mut db = state.db.clone();
     let mut hold = db.transaction().await?;
     let holder = backend_pid(&mut hold).await?;
-    backend::apps::query(
+    crate::test_db::query(
         &mut hold,
         "SELECT '{}'::text FROM app_ui WHERE id=$1 FOR UPDATE",
         &[row],
@@ -6746,7 +6748,7 @@ async fn zap_separates_preview_publication_and_version_consent() -> anyhow::Resu
     }
     let mut db = state.db.clone();
     let mut hold = db.transaction().await?;
-    backend::apps::query(
+    crate::test_db::query(
         &mut hold,
         "SELECT '{}'::text FROM apps WHERE id=$1 FOR UPDATE",
         &[id],
@@ -6925,7 +6927,7 @@ async fn live_credential_binds_the_token_to_its_installation_and_scopes() -> any
     let (state, _, _, _, app, _, _) = fixture().await?;
     let mut db = state.db.clone();
     let mut tx = db.transaction().await?;
-    let row = backend::apps::one(
+    let row = crate::test_db::one(
         &mut tx,
         "SELECT json_build_object('credential',t.id,'installation',i.id)::text
         FROM app_installations i JOIN app_credentials t ON t.installation_id=i.id

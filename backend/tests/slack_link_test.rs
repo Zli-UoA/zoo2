@@ -1,3 +1,5 @@
+#[path = "support/test_db.rs"]
+mod test_db;
 use axum::{
     Router,
     body::{Body, to_bytes},
@@ -5,6 +7,7 @@ use axum::{
 };
 use base64::Engine;
 use serde_json::{Value, json};
+use test_db::query;
 use tower::ServiceExt;
 use wiremock::{
     Mock, MockServer, ResponseTemplate,
@@ -12,8 +15,7 @@ use wiremock::{
 };
 
 use backend::{
-    apps::query, config::Config, db::init_db, models::UserRole, routes::create_router,
-    state::AppState,
+    config::Config, db::init_db, models::UserRole, routes::create_router, state::AppState,
 };
 use std::time::Duration;
 

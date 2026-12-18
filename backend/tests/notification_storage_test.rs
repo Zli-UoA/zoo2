@@ -1,4 +1,6 @@
 //! The common inbox is authoritative; legacy stores are rolling-deployment projections.
+#[path = "support/test_db.rs"]
+mod test_db;
 use axum::{
     Router,
     body::{Body, to_bytes},
@@ -58,7 +60,7 @@ async fn setup() -> anyhow::Result<(Router, toasty::Db, String, String, String, 
 }
 async fn sql(db: &mut toasty::Db, query: &str, params: &[&str]) -> anyhow::Result<Vec<Value>> {
     let mut tx = db.transaction().await?;
-    let rows = backend::apps::query(&mut tx, query, params).await?;
+    let rows = crate::test_db::query(&mut tx, query, params).await?;
     tx.commit().await?;
     Ok(rows)
 }

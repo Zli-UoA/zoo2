@@ -4,6 +4,8 @@
 #[path = "support/thread_db.rs"]
 mod thread_db;
 
+#[path = "support/test_db.rs"]
+mod test_db;
 use axum::{
     Router,
     body::{Body, to_bytes},
@@ -108,7 +110,7 @@ async fn notification_settings_round_trip_and_authorization() -> anyhow::Result<
         json!({"level": "all"})
     );
     let mut check = db.transaction().await?;
-    let rows = backend::apps::query(
+    let rows = crate::test_db::query(
         &mut check,
         "SELECT json_build_object('level', s.notification_level, 'legacy', cu.notification_level)::text \
          FROM user_channel_notification_settings s \
@@ -379,7 +381,7 @@ async fn legacy_notification_level_write_is_mirrored_and_redacted() -> anyhow::R
         json!({"level": "mute"})
     );
     let mut check = db.transaction().await?;
-    let rows = backend::apps::query(
+    let rows = crate::test_db::query(
         &mut check,
         "SELECT json_build_object('level', s.notification_level, 'legacy', cu.notification_level)::text \
          FROM user_channel_notification_settings s \
@@ -413,7 +415,7 @@ async fn legacy_notification_level_write_is_mirrored_and_redacted() -> anyhow::R
         .exec(&mut db)
         .await?;
     let mut check = db.transaction().await?;
-    let rows = backend::apps::query(
+    let rows = crate::test_db::query(
         &mut check,
         "SELECT json_build_object('n', count(*)::text)::text FROM user_channel_notification_settings \
          WHERE user_id=$1 AND channel_id=$2",
@@ -438,7 +440,7 @@ async fn legacy_notification_level_write_is_mirrored_and_redacted() -> anyhow::R
         json!({"level": "all"})
     );
     let mut check = db.transaction().await?;
-    let rows = backend::apps::query(
+    let rows = crate::test_db::query(
         &mut check,
         "SELECT json_build_object('level', s.notification_level, 'legacy', cu.notification_level)::text \
          FROM user_channel_notification_settings s \
@@ -674,7 +676,7 @@ async fn patch_before_exit_does_not_restore_deleted_settings() -> anyhow::Result
 
     // 退出が後で確定したので、参加行も設定行も残らない (設定行が復活していない)。
     let mut check = db.transaction().await?;
-    let rows = backend::apps::query(
+    let rows = crate::test_db::query(
         &mut check,
         "SELECT json_build_object( \
            'members', (SELECT count(*) FROM channel_user WHERE user_id=$1 AND channel_id=$2), \

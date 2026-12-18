@@ -1,6 +1,8 @@
 //! Slack の差分同期 (#292)。モックの Slack API に対して、カーソル・429 からの再開・重複しないこと・
 //! トークンの切り替え・非公開チャンネルの扱いを確かめる。
 
+#[path = "support/test_db.rs"]
+mod test_db;
 use axum::{
     Router,
     body::{Body, to_bytes},
@@ -9,6 +11,7 @@ use axum::{
 use base64::Engine;
 use futures_util::FutureExt;
 use serde_json::{Value, json};
+use test_db::query;
 use tower::ServiceExt;
 use wiremock::{
     Mock, MockServer, ResponseTemplate,
@@ -16,7 +19,6 @@ use wiremock::{
 };
 
 use backend::{
-    apps::query,
     config::Config,
     db::{init_db, init_db_with_pool},
     routes::create_router,

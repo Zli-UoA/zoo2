@@ -3,6 +3,8 @@
 //! zoobot は固定の ID の 1 行なので、環境の DB（開発用の DB を兼ねる）では動かさない。`DATABASE_URL` のサーバーに
 //! 使い捨ての DB を作り、全マイグレーションを当ててから、その DB だけで zoobot を承認・無効化する（開発で承認して
 //! 使っている zoobot のトークン・投稿グラント・チャンネル参加を失効させず、承認待ちの DB に承認済みの状態も残さない）。
+#[path = "support/test_db.rs"]
+mod test_db;
 use axum::{
     Router,
     body::{Body, to_bytes},
@@ -188,7 +190,7 @@ async fn req(
 async fn sql(state: &AppState, statement: &str, params: &[&str]) -> anyhow::Result<Vec<Value>> {
     let mut db = state.db.clone();
     let mut tx = db.transaction().await?;
-    let rows = backend::apps::query(&mut tx, statement, params).await?;
+    let rows = crate::test_db::query(&mut tx, statement, params).await?;
     tx.commit().await?;
     Ok(rows)
 }
@@ -233,13 +235,13 @@ async fn approve(router: &Router, admin: &str) {
 async fn migrate(state: &AppState, statement: &str, params: &[&str]) -> anyhow::Result<Vec<Value>> {
     let mut db = state.db.clone();
     let mut tx = db.transaction().await?;
-    backend::apps::query(
+    crate::test_db::query(
         &mut tx,
         "SELECT json_build_object('on',set_config('zoo.system_app_migration','on',true))::text",
         &[],
     )
     .await?;
-    let rows = backend::apps::query(&mut tx, statement, params).await?;
+    let rows = crate::test_db::query(&mut tx, statement, params).await?;
     tx.commit().await?;
     Ok(rows)
 }

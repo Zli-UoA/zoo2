@@ -1,4 +1,6 @@
 //! 1 アカウントが同時に開ける shape のストリームの数には上限がある。
+#[path = "support/test_db.rs"]
+mod test_db;
 use axum::{
     Router,
     body::Body,
@@ -114,7 +116,7 @@ async fn first_chunk_is_not_sent_after_access_is_lost() -> anyhow::Result<()> {
     });
     tokio::time::sleep(std::time::Duration::from_millis(400)).await;
     let mut tx = db.transaction().await?;
-    backend::apps::query(
+    crate::test_db::query(
         &mut tx,
         "UPDATE users SET is_deactivated = true WHERE id = $1 RETURNING json_build_object('ok', true)::text",
         &[&user],

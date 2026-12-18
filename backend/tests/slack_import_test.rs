@@ -1,4 +1,7 @@
+#[path = "support/test_db.rs"]
+mod test_db;
 use std::io::{Cursor, Write};
+use test_db::query;
 
 use axum::{
     Router,
@@ -14,7 +17,6 @@ use wiremock::{
 };
 
 use backend::{
-    apps::query,
     config::Config,
     db::{init_db, init_db_with_pool},
     models::UserRole,

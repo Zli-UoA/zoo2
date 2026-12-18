@@ -1,4 +1,6 @@
 //! Exercise mutations through the public API and inspect the resulting durable deliveries.
+#[path = "support/test_db.rs"]
+mod test_db;
 use axum::{
     Router,
     body::{Body, to_bytes},
@@ -178,7 +180,7 @@ async fn special_message_events_exclude_the_joined_display_projection() -> anyho
     let f = fixture().await?;
     let mut db = f.state.db.clone();
     let mut tx = db.transaction().await?;
-    let bot = apps::one(
+    let bot = crate::test_db::one(
         &mut tx,
         "SELECT json_build_object('name',user_name)::text FROM users WHERE id=$1",
         &[&f.bot],
@@ -194,7 +196,7 @@ async fn special_message_events_exclude_the_joined_display_projection() -> anyho
     ).await;
     let mid = message["data"]["id"].as_str().unwrap();
     let mut tx = db.transaction().await?;
-    let cached = apps::one(
+    let cached = crate::test_db::one(
         &mut tx,
         "SELECT display_data::text FROM messages WHERE id=$1",
         &[mid],
@@ -238,7 +240,7 @@ async fn special_message_events_exclude_the_joined_display_projection() -> anyho
     .bind(mid)
     .exec(&mut tx)
     .await?;
-    let events = apps::query(&mut tx,
+    let events = crate::test_db::query(&mut tx,
         "SELECT payload::text FROM app_deliveries WHERE installation_id=$1 AND event_type IN ('app.mentioned','link.shared') AND payload::jsonb->'data'->>'id'=$2",
         &[&f.installation, mid],
     ).await?;
@@ -362,7 +364,7 @@ async fn fixture_with_pool(events: Value, pool: usize) -> anyhow::Result<Fixture
     let token = t["access_token"].as_str().unwrap().to_owned();
     let mut db = state.db.clone();
     let mut tx = db.transaction().await?;
-    let i = apps::one(
+    let i = crate::test_db::one(
         &mut tx,
         "SELECT json_build_object('id',id)::text FROM app_installations WHERE app_id=$1",
         &[&id],
@@ -409,7 +411,7 @@ async fn fixture_with_pool(events: Value, pool: usize) -> anyhow::Result<Fixture
 async fn event_types(f: &Fixture) -> anyhow::Result<std::collections::BTreeSet<String>> {
     let mut db = f.state.db.clone();
     let mut tx = db.transaction().await?;
-    Ok(apps::query(
+    Ok(crate::test_db::query(
         &mut tx,
         "SELECT to_json(event_type)::text FROM app_deliveries WHERE installation_id=$1",
         &[&f.installation],
@@ -757,7 +759,7 @@ async fn mutations_produce_authorized_events_and_private_state_requires_consent(
     // The queued personal events become undeliverable when the user withdraws consent.
     let mut db = f.state.db.clone();
     let mut tx = db.transaction().await?;
-    let private=apps::query(&mut tx,"SELECT json_build_object('type',event_type,'allowed',app_delivery_allowed(d))::text FROM app_deliveries d WHERE installation_id=$1 AND subject_user_id=$2",&[&f.installation,u]).await?;
+    let private=crate::test_db::query(&mut tx,"SELECT json_build_object('type',event_type,'allowed',app_delivery_allowed(d))::text FROM app_deliveries d WHERE installation_id=$1 AND subject_user_id=$2",&[&f.installation,u]).await?;
     assert!(!private.is_empty());
     assert!(private.iter().all(|v| v["allowed"] == true));
     drop(tx);
@@ -770,7 +772,7 @@ async fn mutations_produce_authorized_events_and_private_state_requires_consent(
     )
     .await;
     let mut tx = db.transaction().await?;
-    let private=apps::query(&mut tx,"SELECT json_build_object('allowed',app_delivery_allowed(d))::text FROM app_deliveries d WHERE installation_id=$1 AND subject_user_id=$2",&[&f.installation,u]).await?;
+    let private=crate::test_db::query(&mut tx,"SELECT json_build_object('allowed',app_delivery_allowed(d))::text FROM app_deliveries d WHERE installation_id=$1 AND subject_user_id=$2",&[&f.installation,u]).await?;
     assert!(private.iter().all(|v| v["allowed"] == false));
     Ok(())
 }
@@ -795,7 +797,7 @@ async fn channel_aliases_guest_restrictions_and_delivery_reauthorization() -> an
         ),
         ("group_joined", f.bot.as_str(), f.bot.as_str(), false),
     ] {
-        let v=apps::one(&mut tx,"SELECT json_build_object('matches',app_event_matches($1,'member.joined',$2,$3,$4))::text",&[&json!({"events":[name]}).to_string(),c,actor,identity]).await?;
+        let v=crate::test_db::one(&mut tx,"SELECT json_build_object('matches',app_event_matches($1,'member.joined',$2,$3,$4))::text",&[&json!({"events":[name]}).to_string(),c,actor,identity]).await?;
         assert_eq!(v["matches"], expected, "{name}");
     }
     drop(tx);
@@ -872,7 +874,7 @@ async fn channel_aliases_guest_restrictions_and_delivery_reauthorization() -> an
     )
     .await;
     let mut tx = db.transaction().await?;
-    let pending=apps::one(&mut tx,"SELECT json_build_object('id',id,'allowed',app_delivery_allowed(d))::text FROM app_deliveries d WHERE installation_id=$1 AND channel_id=$2 AND event_type='message.created' ORDER BY created_at DESC LIMIT 1",&[&f.installation,c]).await?;
+    let pending=crate::test_db::one(&mut tx,"SELECT json_build_object('id',id,'allowed',app_delivery_allowed(d))::text FROM app_deliveries d WHERE installation_id=$1 AND channel_id=$2 AND event_type='message.created' ORDER BY created_at DESC LIMIT 1",&[&f.installation,c]).await?;
     assert_eq!(pending["allowed"], true);
     drop(tx);
     ok(
@@ -892,7 +894,7 @@ async fn channel_aliases_guest_restrictions_and_delivery_reauthorization() -> an
     )
     .await;
     let mut tx = db.transaction().await?;
-    let v=apps::one(&mut tx,"SELECT json_build_object('allowed',app_delivery_allowed(d))::text FROM app_deliveries d WHERE id=$1",&[pending["id"].as_str().unwrap()]).await?;
+    let v=crate::test_db::one(&mut tx,"SELECT json_build_object('allowed',app_delivery_allowed(d))::text FROM app_deliveries d WHERE id=$1",&[pending["id"].as_str().unwrap()]).await?;
     assert_eq!(v["allowed"], false);
     drop(tx);
     let types = event_types(&f).await?;
@@ -949,8 +951,8 @@ async fn file_lifecycle_rate_limit_and_app_administration_have_real_sources() ->
     let mut tx = db.transaction().await?;
     let file = Uuid::new_v4().to_string();
     // Completed object storage upload state; no network or fabricated event insertion.
-    apps::one(&mut tx,"INSERT INTO app_files(id,installation_id,user_id,channel_id,object_key,name,content_type,size_bytes,completed) VALUES($1,$2,$3,$4,'private/object/'||$1,'test.txt','text/plain',5,false) RETURNING '{}'::text",&[&file,&f.installation,u,c]).await?;
-    apps::one(
+    crate::test_db::one(&mut tx,"INSERT INTO app_files(id,installation_id,user_id,channel_id,object_key,name,content_type,size_bytes,completed) VALUES($1,$2,$3,$4,'private/object/'||$1,'test.txt','text/plain',5,false) RETURNING '{}'::text",&[&file,&f.installation,u,c]).await?;
+    crate::test_db::one(
         &mut tx,
         "UPDATE app_files SET completed=true WHERE id=$1 RETURNING '{}'::text",
         &[&file],
@@ -1008,7 +1010,7 @@ async fn file_lifecycle_rate_limit_and_app_administration_have_real_sources() ->
         StatusCode::NOT_FOUND
     );
     let mut tx = db.transaction().await?;
-    let payloads=apps::query(&mut tx,"SELECT payload::text FROM app_deliveries WHERE installation_id=$1 AND event_type LIKE 'file.%'",&[&f.installation]).await?;
+    let payloads=crate::test_db::query(&mut tx,"SELECT payload::text FROM app_deliveries WHERE installation_id=$1 AND event_type LIKE 'file.%'",&[&f.installation]).await?;
     for p in payloads {
         let text = p.to_string();
         for secret in ["object_key", "public_token_hash", "private/object/key"] {
@@ -1016,7 +1018,7 @@ async fn file_lifecycle_rate_limit_and_app_administration_have_real_sources() ->
         }
     }
     // Cross the documented hourly limit with normal mutations, then check one warning.
-    apps::one(&mut tx,"INSERT INTO app_event_limits VALUES($1,date_trunc('hour',now()),30000) ON CONFLICT(installation_id,window_start) DO UPDATE SET events=30000 RETURNING '{}'::text",&[&f.installation]).await?;
+    crate::test_db::one(&mut tx,"INSERT INTO app_event_limits VALUES($1,date_trunc('hour',now()),30000) ON CONFLICT(installation_id,window_start) DO UPDATE SET events=30000 RETURNING '{}'::text",&[&f.installation]).await?;
     tx.commit().await?;
     for _ in 0..2 {
         ok(
@@ -1029,10 +1031,10 @@ async fn file_lifecycle_rate_limit_and_app_administration_have_real_sources() ->
         .await;
     }
     let mut tx = db.transaction().await?;
-    let limits=apps::one(&mut tx,"SELECT json_build_object('warnings',count(*) FILTER(WHERE event_type='app.rate_limited'),'messages',count(*) FILTER(WHERE event_type='message.created'))::text FROM app_deliveries WHERE installation_id=$1",&[&f.installation]).await?;
+    let limits=crate::test_db::one(&mut tx,"SELECT json_build_object('warnings',count(*) FILTER(WHERE event_type='app.rate_limited'),'messages',count(*) FILTER(WHERE event_type='message.created'))::text FROM app_deliveries WHERE installation_id=$1",&[&f.installation]).await?;
     assert_eq!(limits["warnings"], 1);
     assert_eq!(limits["messages"], 0);
-    apps::one(
+    crate::test_db::one(
         &mut tx,
         "UPDATE app_event_limits SET events=0 WHERE installation_id=$1 RETURNING '{}'::text",
         &[&f.installation],
@@ -1105,7 +1107,7 @@ async fn file_lifecycle_rate_limit_and_app_administration_have_real_sources() ->
 }
 
 async fn backend_pid(tx: &mut toasty::Transaction<'_>) -> anyhow::Result<i64> {
-    let pid = apps::one(tx, "SELECT to_json(pg_backend_pid())::text", &[]).await?;
+    let pid = crate::test_db::one(tx, "SELECT to_json(pg_backend_pid())::text", &[]).await?;
     pid.as_i64()
         .ok_or_else(|| anyhow::anyhow!("PostgreSQL backend PID"))
 }
@@ -1115,7 +1117,7 @@ async fn wait_for_blocked_session(state: &AppState, blocker: i64) -> anyhow::Res
     tokio::time::timeout(std::time::Duration::from_secs(5), async {
         loop {
             let mut observer = db.transaction().await?;
-            let blocked = apps::one(
+            let blocked = crate::test_db::one(
                 &mut observer,
                 "SELECT COALESCE(json_agg(pid),'[]'::json)::text FROM pg_stat_activity
                  WHERE datname=current_database() AND wait_event_type='Lock'
@@ -1169,7 +1171,7 @@ async fn unfurl_rechecks_membership_and_token_after_waiting_for_an_edited_post()
         let id = message["data"]["id"].as_str().unwrap();
         let mut db = f.state.db.clone();
         let mut holder = db.transaction().await?;
-        apps::one(
+        crate::test_db::one(
             &mut holder,
             "UPDATE messages SET content=$2 WHERE id=$1 RETURNING '{}'::text",
             &[id, edited_content],
@@ -1191,16 +1193,16 @@ async fn unfurl_rechecks_membership_and_token_after_waiting_for_an_edited_post()
         wait_for_blocked_session(&f.state, backend_pid(&mut holder).await?).await?;
         match change {
             "membership" => {
-                apps::one(&mut holder,"DELETE FROM channel_user WHERE channel_id=$1 AND user_id=$2 RETURNING '{}'::text",&[&f.channel,&f.bot]).await?;
+                crate::test_db::one(&mut holder,"DELETE FROM channel_user WHERE channel_id=$1 AND user_id=$2 RETURNING '{}'::text",&[&f.channel,&f.bot]).await?;
             }
             "revocation" | "revoked_pending" => {
-                apps::one(&mut holder,"UPDATE app_credentials SET revoked_at=now() WHERE installation_id=$1 AND user_id IS NULL RETURNING '{}'::text",&[&f.installation]).await?;
+                crate::test_db::one(&mut holder,"UPDATE app_credentials SET revoked_at=now() WHERE installation_id=$1 AND user_id IS NULL RETURNING '{}'::text",&[&f.installation]).await?;
             }
             "scope" | "scope_pending" => {
-                apps::one(&mut holder,"UPDATE app_credentials SET scopes=(scopes::jsonb-'links:write')::text WHERE installation_id=$1 AND user_id IS NULL RETURNING '{}'::text",&[&f.installation]).await?;
+                crate::test_db::one(&mut holder,"UPDATE app_credentials SET scopes=(scopes::jsonb-'links:write')::text WHERE installation_id=$1 AND user_id IS NULL RETURNING '{}'::text",&[&f.installation]).await?;
             }
             "expired_draft" => {
-                apps::one(&mut holder,"UPDATE app_credentials SET expires_at=now() WHERE installation_id=$1 AND user_id IS NULL RETURNING '{}'::text",&[&f.installation]).await?;
+                crate::test_db::one(&mut holder,"UPDATE app_credentials SET expires_at=now() WHERE installation_id=$1 AND user_id IS NULL RETURNING '{}'::text",&[&f.installation]).await?;
             }
             "removed" | "draft" | "pending" => {}
             _ => unreachable!(),
@@ -1211,7 +1213,7 @@ async fn unfurl_rechecks_membership_and_token_after_waiting_for_an_edited_post()
             _ => None,
         };
         if let Some(app_status) = app_status {
-            apps::one(
+            crate::test_db::one(
                 &mut holder,
                 "UPDATE apps SET status=$2 WHERE id=$1 RETURNING '{}'::text",
                 &[&f.id, app_status],
@@ -1228,7 +1230,7 @@ async fn unfurl_rechecks_membership_and_token_after_waiting_for_an_edited_post()
             assert_eq!(body["code"], "APP_PENDING_APPROVAL", "{change}: {body}");
         }
         let mut check = db.transaction().await?;
-        let unchanged = apps::one(&mut check, "SELECT to_json(app_unfurls IS NULL AND NOT EXISTS(SELECT 1 FROM app_link_unfurls WHERE message_id=$1))::text FROM messages WHERE id=$1", &[id]).await?;
+        let unchanged = crate::test_db::one(&mut check, "SELECT to_json(app_unfurls IS NULL AND NOT EXISTS(SELECT 1 FROM app_link_unfurls WHERE message_id=$1))::text FROM messages WHERE id=$1", &[id]).await?;
         assert_eq!(unchanged, true);
     }
     Ok(())
@@ -1277,7 +1279,7 @@ async fn oversized_unfurl_url_is_rejected_without_writing() -> anyhow::Result<()
 
         let mut db = f.state.db.clone();
         let mut tx = db.transaction().await?;
-        let unchanged = apps::one(
+        let unchanged = crate::test_db::one(
             &mut tx,
             "SELECT to_json(app_unfurls IS NULL AND NOT EXISTS(SELECT 1 FROM app_link_unfurls WHERE message_id=$1))::text FROM messages WHERE id=$1",
             &[id],
@@ -1296,7 +1298,7 @@ async fn oversized_unfurl_url_is_rejected_without_writing() -> anyhow::Result<()
     .await;
     let mut db = f.state.db.clone();
     let mut tx = db.transaction().await?;
-    let projection = apps::one(
+    let projection = crate::test_db::one(
         &mut tx,
         "SELECT app_unfurls FROM messages WHERE id=$1",
         &[id],
@@ -1326,7 +1328,7 @@ async fn unfurl_same_key_waits_for_the_unfurl_row_before_locking_the_post() -> a
     );
     let mut db = f.state.db.clone();
     let mut legacy = db.transaction().await?;
-    apps::one(&mut legacy,"UPDATE app_link_unfurls SET card='{\"title\":\"Legacy\"}' WHERE message_id=$1 AND installation_id=$2 AND url='https://example.com/object' RETURNING '{}'::text", &[id,&f.installation]).await?;
+    crate::test_db::one(&mut legacy,"UPDATE app_link_unfurls SET card='{\"title\":\"Legacy\"}' WHERE message_id=$1 AND installation_id=$2 AND url='https://example.com/object' RETURNING '{}'::text", &[id,&f.installation]).await?;
     let router = f.app.clone();
     let token = f.token.clone();
     let request = tokio::spawn(async move {
@@ -1341,18 +1343,18 @@ async fn unfurl_same_key_waits_for_the_unfurl_row_before_locking_the_post() -> a
     });
     wait_for_blocked_session(&f.state, backend_pid(&mut legacy).await?).await?;
     // The legacy writer can still update the message while the request waits on the same unfurl key.
-    apps::one(
+    crate::test_db::one(
         &mut legacy,
         "SELECT '{}'::text FROM messages WHERE id=$1 FOR NO KEY UPDATE NOWAIT",
         &[id],
     )
     .await?;
-    apps::one(&mut legacy,"UPDATE messages SET app_unfurls='[{\"card\":{\"title\":\"Legacy\"}}]' WHERE id=$1 RETURNING '{}'::text",&[id]).await?;
+    crate::test_db::one(&mut legacy,"UPDATE messages SET app_unfurls='[{\"card\":{\"title\":\"Legacy\"}}]' WHERE id=$1 RETURNING '{}'::text",&[id]).await?;
     legacy.commit().await?;
     let (status, body) = request.await?;
     assert_eq!(status, StatusCode::OK, "{body}");
     let mut check = db.transaction().await?;
-    let projection = apps::one(
+    let projection = crate::test_db::one(
         &mut check,
         "SELECT app_unfurls FROM messages WHERE id=$1",
         &[id],
@@ -1360,7 +1362,7 @@ async fn unfurl_same_key_waits_for_the_unfurl_row_before_locking_the_post() -> a
     .await?;
     assert_eq!(projection.as_array().unwrap().len(), 1);
     assert_eq!(projection[0]["card"]["title"], "Current");
-    let card = apps::one(&mut check,"SELECT card FROM app_link_unfurls WHERE message_id=$1 AND installation_id=$2 AND url='https://example.com/object'",&[id,&f.installation]).await?;
+    let card = crate::test_db::one(&mut check,"SELECT card FROM app_link_unfurls WHERE message_id=$1 AND installation_id=$2 AND url='https://example.com/object'",&[id,&f.installation]).await?;
     assert_eq!(card["title"], "Current");
     Ok(())
 }
@@ -1400,21 +1402,22 @@ async fn message_extensions_discard_writes_when_authorization_changes_during_a_p
         let mut holder = db.transaction().await?;
         let snapshot = "SELECT json_build_array(app_attachments,components,metadata,updated_at)::text FROM messages WHERE id=$1";
         let before =
-            apps::one(&mut holder, &format!("{snapshot} FOR NO KEY UPDATE"), &[id]).await?;
+            crate::test_db::one(&mut holder, &format!("{snapshot} FOR NO KEY UPDATE"), &[id])
+                .await?;
         let router = f.app.clone();
         let path = format!("/api/apps/v1/messages/{id}/{suffix}");
         let pending =
             tokio::spawn(async move { request(&router, method, &path, &token, payload).await });
         wait_for_blocked_session(&f.state, backend_pid(&mut holder).await?).await?;
         if awaits_approval {
-            apps::one(
+            crate::test_db::one(
                 &mut holder,
                 "UPDATE apps SET status='pending' WHERE id=$1 RETURNING '{}'::text",
                 &[&f.id],
             )
             .await?;
         } else {
-            apps::one(&mut holder,"UPDATE app_credentials SET revoked_at=now() WHERE installation_id=$1 AND user_id IS NULL RETURNING '{}'::text",&[&f.installation]).await?;
+            crate::test_db::one(&mut holder,"UPDATE app_credentials SET revoked_at=now() WHERE installation_id=$1 AND user_id IS NULL RETURNING '{}'::text",&[&f.installation]).await?;
         }
         holder.commit().await?;
         let (status, body) = pending.await?;
@@ -1425,7 +1428,10 @@ async fn message_extensions_discard_writes_when_authorization_changes_during_a_p
             assert_eq!(status, StatusCode::UNAUTHORIZED, "{suffix}: {body}");
         }
         let mut after = db.transaction().await?;
-        assert_eq!(apps::one(&mut after, snapshot, &[id]).await?, before);
+        assert_eq!(
+            crate::test_db::one(&mut after, snapshot, &[id]).await?,
+            before
+        );
     }
     Ok(())
 }
@@ -1458,7 +1464,7 @@ async fn restoring_unfurls_is_atomic_across_cancellation_and_resend() -> anyhow:
     let mut read = db.transaction().await?;
     let snapshot = "SELECT json_build_object('components',u.components,'projection',m.app_unfurls)::text FROM app_link_unfurls u JOIN messages m ON m.id=u.message_id WHERE u.message_id=$1 AND u.installation_id=$2 AND u.url=$3";
     let args = [id, f.installation.as_str(), url];
-    let previous = apps::one(&mut read, snapshot, &args).await?;
+    let previous = crate::test_db::one(&mut read, snapshot, &args).await?;
     read.rollback().await?;
     let changes = vec![
         Change {
@@ -1476,7 +1482,7 @@ async fn restoring_unfurls_is_atomic_across_cancellation_and_resend() -> anyhow:
     ];
     for cancel in [true, false] {
         let mut holder = db.transaction().await?;
-        apps::one(
+        crate::test_db::one(
             &mut holder,
             "SELECT '{}'::text FROM messages WHERE id=$1 FOR NO KEY UPDATE",
             &[id],
@@ -1487,7 +1493,10 @@ async fn restoring_unfurls_is_atomic_across_cancellation_and_resend() -> anyhow:
         let pending = tokio::spawn(async move { restore(&restore_db, &changes).await });
         let restore_pid =
             wait_for_blocked_session(&f.state, backend_pid(&mut holder).await?).await?;
-        assert_eq!(apps::one(&mut holder, snapshot, &args).await?, previous);
+        assert_eq!(
+            crate::test_db::one(&mut holder, snapshot, &args).await?,
+            previous
+        );
         if cancel {
             pending.abort();
             assert!(pending.await.unwrap_err().is_cancelled());
@@ -1512,7 +1521,10 @@ async fn restoring_unfurls_is_atomic_across_cancellation_and_resend() -> anyhow:
             resend.await?;
         }
         let mut read = db.transaction().await?;
-        assert_eq!(apps::one(&mut read, snapshot, &args).await?, previous);
+        assert_eq!(
+            crate::test_db::one(&mut read, snapshot, &args).await?,
+            previous
+        );
         read.rollback().await?;
     }
     // A newer projection must prevent reverting the corresponding unfurl.
@@ -1520,7 +1532,10 @@ async fn restoring_unfurls_is_atomic_across_cancellation_and_resend() -> anyhow:
     changed[0].new = "[]".into();
     assert_eq!(restore(&db, &changed).await?, 0);
     let mut read = db.transaction().await?;
-    assert_eq!(apps::one(&mut read, snapshot, &args).await?, previous);
+    assert_eq!(
+        crate::test_db::one(&mut read, snapshot, &args).await?,
+        previous
+    );
     Ok(())
 }
 
@@ -1534,7 +1549,7 @@ async fn interaction_callbacks_and_remaining_lifecycle_events() -> anyhow::Resul
     ok(a,"POST","/api/users",&created,json!({"id":created,"user_name":format!("new_{}",Uuid::new_v4().simple()),"display_name":"New member"})).await;
     let mut db = f.state.db.clone();
     let mut tx = db.transaction().await?;
-    let bot = apps::one(
+    let bot = crate::test_db::one(
         &mut tx,
         "SELECT json_build_object('name',user_name)::text FROM users WHERE id=$1",
         &[&f.bot],
@@ -1567,7 +1582,7 @@ async fn interaction_callbacks_and_remaining_lifecycle_events() -> anyhow::Resul
         ok(a, "POST", &unfurls, &f.token, other),
     );
     let mut tx = db.transaction().await?;
-    let previews = apps::one(
+    let previews = crate::test_db::one(
         &mut tx,
         "SELECT app_unfurls FROM messages WHERE id=$1",
         &[mid],
@@ -1581,7 +1596,7 @@ async fn interaction_callbacks_and_remaining_lifecycle_events() -> anyhow::Resul
     tx.rollback().await?;
     ok(a, "POST", &unfurls, &f.token, object).await;
     let mut tx = db.transaction().await?;
-    let after_retry = apps::one(
+    let after_retry = crate::test_db::one(
         &mut tx,
         "SELECT app_unfurls FROM messages WHERE id=$1",
         &[mid],
@@ -1650,7 +1665,7 @@ async fn interaction_callbacks_and_remaining_lifecycle_events() -> anyhow::Resul
     )
     .await;
     let mut tx = db.transaction().await?;
-    let callback = apps::one(
+    let callback = crate::test_db::one(
         &mut tx,
         "SELECT payload::jsonb::text FROM app_deliveries WHERE event_id=$1",
         &[invocation["event_id"].as_str().unwrap()],
@@ -1661,7 +1676,7 @@ async fn interaction_callbacks_and_remaining_lifecycle_events() -> anyhow::Resul
     ok(a,"POST",&format!("/api/apps/{}/invoke",f.id),u,json!({"kind":"submit","surface_id":surface["id"],"channel_id":c,"values":{"answer":"yes"}})).await;
     // Approval of a changed command registry is the source of commands.changed.
     let mut tx = db.transaction().await?;
-    let original = apps::one(
+    let original = crate::test_db::one(
         &mut tx,
         "SELECT json_build_object('manifest',manifest::jsonb)::text FROM apps WHERE id=$1",
         &[&f.id],
@@ -1761,7 +1776,7 @@ async fn presence_is_withheld_when_revoked_during_lookup() -> anyhow::Result<()>
         loop {
             let mut observer=f.state.db.clone();
             let mut tx=observer.transaction().await?;
-            let waiting=apps::one(&mut tx,"SELECT to_json(EXISTS(SELECT 1 FROM pg_stat_activity WHERE wait_event_type='Lock' AND query LIKE '%LEFT JOIN user_event_settings e%'))::text",&[]).await?;
+            let waiting=crate::test_db::one(&mut tx,"SELECT to_json(EXISTS(SELECT 1 FROM pg_stat_activity WHERE wait_event_type='Lock' AND query LIKE '%LEFT JOIN user_event_settings e%'))::text",&[]).await?;
             if waiting==true {break;}
             tokio::time::sleep(std::time::Duration::from_millis(20)).await;
         }
@@ -1859,10 +1874,10 @@ async fn websocket_control_frames_and_scoped_presence_commands() -> anyhow::Resu
     // 通常の claim が active の確認を終え、ロック待ちになった時点で無効化する。
     let mut db = f.state.db.clone();
     let mut holder = db.transaction().await?;
-    apps::one(&mut holder,"SELECT json_build_object('locked',pg_advisory_xact_lock(hashtextextended($1,0)) IS NULL)::text",&[&format!("app-dispatch:{}",f.installation)]).await?;
+    crate::test_db::one(&mut holder,"SELECT json_build_object('locked',pg_advisory_xact_lock(hashtextextended($1,0)) IS NULL)::text",&[&format!("app-dispatch:{}",f.installation)]).await?;
     tokio::time::timeout(std::time::Duration::from_secs(8),async {
         loop {
-            let waiting=apps::one(&mut holder,"SELECT to_json(EXISTS(SELECT 1 FROM pg_locks l JOIN pg_locks w USING(locktype,database,classid,objid,objsubid) WHERE l.pid=pg_backend_pid() AND l.locktype='advisory' AND NOT w.granted))::text",&[]).await?;
+            let waiting=crate::test_db::one(&mut holder,"SELECT to_json(EXISTS(SELECT 1 FROM pg_locks l JOIN pg_locks w USING(locktype,database,classid,objid,objsubid) WHERE l.pid=pg_backend_pid() AND l.locktype='advisory' AND NOT w.granted))::text",&[]).await?;
             if waiting==true {break;}
             tokio::time::sleep(std::time::Duration::from_millis(25)).await;
         }
@@ -1977,7 +1992,7 @@ async fn deployed_registry_and_contracts_match_the_reference_snapshot() -> anyho
     let config = Config::from_env();
     let mut db = init_db(&config.database_url).await?;
     let mut tx = db.transaction().await?;
-    let mut actual=apps::query(&mut tx,"SELECT json_build_object('name',name,'scope',required_scope,'audience',audience)::text FROM app_event_types",&[]).await?;
+    let mut actual=crate::test_db::query(&mut tx,"SELECT json_build_object('name',name,'scope',required_scope,'audience',audience)::text FROM app_event_types",&[]).await?;
     let mut expected = apps::events::coverage()["native_events"]
         .as_array()
         .unwrap()
@@ -1985,7 +2000,7 @@ async fn deployed_registry_and_contracts_match_the_reference_snapshot() -> anyho
     actual.sort_by_key(Value::to_string);
     expected.sort_by_key(Value::to_string);
     assert_eq!(actual, expected);
-    let mut actual=apps::query(&mut tx,"SELECT json_build_object('alias',alias,'event',event,'conversation_kind',conversation_kind)::text FROM app_event_aliases",&[]).await?;
+    let mut actual=crate::test_db::query(&mut tx,"SELECT json_build_object('alias',alias,'event',event,'conversation_kind',conversation_kind)::text FROM app_event_aliases",&[]).await?;
     let mut expected = apps::events::coverage()["aliases"]
         .as_array()
         .unwrap()
@@ -2049,7 +2064,7 @@ async fn reconfigure(f: &Fixture, manifest: Value) -> anyhow::Result<String> {
 async fn payloads(f: &Fixture, channel: &str) -> anyhow::Result<Vec<Value>> {
     let mut db = f.state.db.clone();
     let mut tx = db.transaction().await?;
-    Ok(apps::query(&mut tx,"SELECT payload::text FROM app_deliveries WHERE installation_id=$1 AND channel_id=$2 AND acked_at IS NULL AND expires_at>now()",&[&f.installation,channel]).await?)
+    Ok(crate::test_db::query(&mut tx,"SELECT payload::text FROM app_deliveries WHERE installation_id=$1 AND channel_id=$2 AND acked_at IS NULL AND expires_at>now()",&[&f.installation,channel]).await?)
 }
 
 #[tokio::test]
@@ -2124,7 +2139,7 @@ async fn delegated_consent_never_subscribes_the_app_to_unjoined_private_conversa
     .await;
     let mut db = f.state.db.clone();
     let mut tx = db.transaction().await?;
-    let allowed=apps::one(&mut tx,"SELECT json_build_object('allowed',app_delivery_allowed(d))::text FROM app_deliveries d WHERE installation_id=$1 AND channel_id=$2 AND event_type='message.created' LIMIT 1",&[&f.installation,&private]).await?;
+    let allowed=crate::test_db::one(&mut tx,"SELECT json_build_object('allowed',app_delivery_allowed(d))::text FROM app_deliveries d WHERE installation_id=$1 AND channel_id=$2 AND event_type='message.created' LIMIT 1",&[&f.installation,&private]).await?;
     assert_eq!(
         allowed["allowed"], false,
         "Delegated consent must not replace Bot membership at dispatch"
@@ -2151,7 +2166,7 @@ async fn link_callbacks_and_message_streams_obey_their_distinct_read_scopes() ->
     let credential = socket_credential(&f).await?;
     let mut db = f.state.db.clone();
     let mut tx = db.transaction().await?;
-    apps::query(&mut tx,"UPDATE app_installations SET manifest=(manifest::jsonb-'link_domains')::text WHERE id=$1 RETURNING '{}'::text",&[&f.installation]).await?;
+    crate::test_db::query(&mut tx,"UPDATE app_installations SET manifest=(manifest::jsonb-'link_domains')::text WHERE id=$1 RETURNING '{}'::text",&[&f.installation]).await?;
     tx.commit().await?;
     assert!(
         !apps::delivery::can_send(&db, &claimed, DeliveryTarget::WebSocket(&credential)).await?
@@ -2228,7 +2243,7 @@ async fn token_refresh_and_consent_revocation_serialize_on_the_installation() ->
             let challenge = URL_SAFE_NO_PAD.encode(Sha256::digest(verifier.as_bytes()));
             let mut db = f.state.db.clone();
             let mut tx = db.transaction().await?;
-            apps::one(&mut tx,"INSERT INTO app_oauth_codes(code_hash,installation_id,user_id,redirect_uri,code_challenge,scopes,expires_at) SELECT $1,id,$3,'https://example.com/callback',$4,scopes,now()+interval '5 minutes' FROM app_installations WHERE id=$2 RETURNING '{}'::text",&[&apps::hash(&code),&f.installation,&f.owner,&challenge]).await?;
+            crate::test_db::one(&mut tx,"INSERT INTO app_oauth_codes(code_hash,installation_id,user_id,redirect_uri,code_challenge,scopes,expires_at) SELECT $1,id,$3,'https://example.com/callback',$4,scopes,now()+interval '5 minutes' FROM app_installations WHERE id=$2 RETURNING '{}'::text",&[&apps::hash(&code),&f.installation,&f.owner,&challenge]).await?;
             tx.commit().await?;
             json!({"grant_type":"authorization_code","code":code,"redirect_uri":"https://example.com/callback","code_verifier":verifier})
         } else {
@@ -2495,7 +2510,7 @@ async fn reapproval_invalidates_private_ui_response_capabilities_and_unapproved_
     .await;
     let mut db = f.state.db.clone();
     let mut tx = db.transaction().await?;
-    let event = apps::one(
+    let event = crate::test_db::one(
         &mut tx,
         "SELECT payload::text FROM app_deliveries WHERE event_id=$1",
         &[invocation["event_id"].as_str().unwrap()],
@@ -2561,7 +2576,7 @@ async fn reapproval_invalidates_private_ui_response_capabilities_and_unapproved_
     );
     // A credential with more scopes than the approved installation is rejected, even if active.
     let mut tx = db.transaction().await?;
-    apps::one(&mut tx,"UPDATE app_credentials SET scopes='[\"messages:read\",\"messages:write\"]' WHERE installation_id=$1 AND revoked_at IS NULL RETURNING '{}'::text",&[&f.installation]).await?;
+    crate::test_db::one(&mut tx,"UPDATE app_credentials SET scopes='[\"messages:read\",\"messages:write\"]' WHERE installation_id=$1 AND revoked_at IS NULL RETURNING '{}'::text",&[&f.installation]).await?;
     tx.commit().await?;
     assert_eq!(
         request(
@@ -2595,8 +2610,8 @@ async fn public_file_capabilities_expire_when_the_app_is_disabled() -> anyhow::R
     let id = Uuid::new_v4().to_string();
     let mut db = f.state.db.clone();
     let mut tx = db.transaction().await?;
-    apps::one(&mut tx,"INSERT INTO app_files(id,installation_id,user_id,channel_id,object_key,name,content_type,size_bytes,completed) VALUES($1,$2,$3,$4,$1,'review.txt','text/plain',1,false) RETURNING '{}'::text",&[&id,&f.installation,&f.owner,&f.channel]).await?;
-    apps::one(
+    crate::test_db::one(&mut tx,"INSERT INTO app_files(id,installation_id,user_id,channel_id,object_key,name,content_type,size_bytes,completed) VALUES($1,$2,$3,$4,$1,'review.txt','text/plain',1,false) RETURNING '{}'::text",&[&id,&f.installation,&f.owner,&f.channel]).await?;
+    crate::test_db::one(
         &mut tx,
         "UPDATE app_files SET completed=true WHERE id=$1 RETURNING '{}'::text",
         &[&id],
@@ -2632,7 +2647,7 @@ async fn public_file_capabilities_expire_when_the_app_is_disabled() -> anyhow::R
         StatusCode::NOT_FOUND
     );
     let mut tx = db.transaction().await?;
-    assert_eq!(apps::one(&mut tx,"SELECT json_build_object('revoked',public_token_hash IS NULL)::text FROM app_files WHERE id=$1",&[&id]).await?["revoked"],true);
+    assert_eq!(crate::test_db::one(&mut tx,"SELECT json_build_object('revoked',public_token_hash IS NULL)::text FROM app_files WHERE id=$1",&[&id]).await?["revoked"],true);
     Ok(())
 }
 
@@ -2646,7 +2661,7 @@ async fn retention_uses_bounded_batches_and_keeps_fresh_deliveries() -> anyhow::
     let before = event_types(&f).await?.len();
     apps::delivery::cleanup(&f.state.db).await?;
     let mut tx = db.transaction().await?;
-    let count=apps::one(&mut tx,"SELECT json_build_object('old',count(*) FILTER(WHERE created_at<now()-interval '30 days'),'fresh',count(*) FILTER(WHERE created_at>=now()-interval '30 days'))::text FROM app_deliveries WHERE installation_id=$1",&[&f.installation]).await?;
+    let count=crate::test_db::one(&mut tx,"SELECT json_build_object('old',count(*) FILTER(WHERE created_at<now()-interval '30 days'),'fresh',count(*) FILTER(WHERE created_at>=now()-interval '30 days'))::text FROM app_deliveries WHERE installation_id=$1",&[&f.installation]).await?;
     assert_eq!(count["old"], 0);
     assert!(count["fresh"].as_u64().unwrap() > 0);
     assert!(before > 0);
@@ -2679,7 +2694,7 @@ async fn http_dispatch_batches_messages_and_keeps_revocation_only_apps_eligible(
     .await??;
     let mut db = f.state.db.clone();
     let mut tx = db.transaction().await?;
-    let count = apps::one(&mut tx, "SELECT json_build_object('attempted',count(*))::text FROM app_deliveries WHERE installation_id=$1 AND event_type='message.created' AND attempts>0", &[&f.installation]).await?;
+    let count = crate::test_db::one(&mut tx, "SELECT json_build_object('attempted',count(*))::text FROM app_deliveries WHERE installation_id=$1 AND event_type='message.created' AND attempts>0", &[&f.installation]).await?;
     assert_eq!(count["attempted"], 12);
     drop(tx);
     ok(
@@ -2696,7 +2711,7 @@ async fn http_dispatch_batches_messages_and_keeps_revocation_only_apps_eligible(
     )
     .await??;
     let mut tx = db.transaction().await?;
-    let count = apps::one(&mut tx, "SELECT json_build_object('attempted',count(*))::text FROM app_deliveries WHERE installation_id=$1 AND event_type='tokens.revoked' AND attempts>0", &[&f.installation]).await?;
+    let count = crate::test_db::one(&mut tx, "SELECT json_build_object('attempted',count(*))::text FROM app_deliveries WHERE installation_id=$1 AND event_type='tokens.revoked' AND attempts>0", &[&f.installation]).await?;
     assert_eq!(
         count["attempted"], 1,
         "disabled Apps must still dispatch revocation events"
@@ -2754,7 +2769,7 @@ async fn websocket_slots_and_presence_requests_have_distributed_limits() -> anyh
     );
     let mut db = f.state.db.clone();
     let mut tx = db.transaction().await?;
-    apps::one(&mut tx,"INSERT INTO app_socket_presence_limits VALUES($1,date_trunc('minute',now()),30) ON CONFLICT(installation_id,window_start) DO UPDATE SET requests=30 RETURNING '{}'::text",&[&f.installation]).await?;
+    crate::test_db::one(&mut tx,"INSERT INTO app_socket_presence_limits VALUES($1,date_trunc('minute',now()),30) ON CONFLICT(installation_id,window_start) DO UPDATE SET requests=30 RETURNING '{}'::text",&[&f.installation]).await?;
     tx.commit().await?;
     sockets[0]
         .send(Message::Text(
@@ -2843,7 +2858,7 @@ async fn reapproval_cannot_leave_a_concurrently_refreshed_overscoped_token() -> 
         StatusCode::OK
     );
     let mut tx = db.transaction().await?;
-    assert_eq!(apps::one(&mut tx,"SELECT json_build_object('count',count(*))::text FROM app_credentials t JOIN app_installations i ON i.id=t.installation_id WHERE i.id=$1 AND t.revoked_at IS NULL AND NOT(t.scopes::jsonb <@ i.scopes::jsonb)",&[&f.installation]).await?["count"],0);
+    assert_eq!(crate::test_db::one(&mut tx,"SELECT json_build_object('count',count(*))::text FROM app_credentials t JOIN app_installations i ON i.id=t.installation_id WHERE i.id=$1 AND t.revoked_at IS NULL AND NOT(t.scopes::jsonb <@ i.scopes::jsonb)",&[&f.installation]).await?["count"],0);
     Ok(())
 }
 
@@ -2855,13 +2870,13 @@ async fn concurrent_bot_profile_changes_do_not_lock_other_event_recipients() -> 
     let mut db_b = second.state.db.clone();
     let mut a = db_a.transaction().await?;
     let mut b = db_b.transaction().await?;
-    apps::one(
+    crate::test_db::one(
         &mut a,
         "SELECT '{}'::text FROM users WHERE id=$1 FOR UPDATE",
         &[&first.bot],
     )
     .await?;
-    apps::one(
+    crate::test_db::one(
         &mut b,
         "SELECT '{}'::text FROM users WHERE id=$1 FOR UPDATE",
         &[&second.bot],
@@ -2869,8 +2884,8 @@ async fn concurrent_bot_profile_changes_do_not_lock_other_event_recipients() -> 
     .await?;
     let (left,right)=tokio::time::timeout(std::time::Duration::from_secs(5),async {
         tokio::join!(
-            async {apps::one(&mut a,"UPDATE users SET display_name='Concurrent first' WHERE id=$1 RETURNING '{}'::text",&[&first.bot]).await},
-            async {apps::one(&mut b,"UPDATE users SET display_name='Concurrent second' WHERE id=$1 RETURNING '{}'::text",&[&second.bot]).await}
+            async {crate::test_db::one(&mut a,"UPDATE users SET display_name='Concurrent first' WHERE id=$1 RETURNING '{}'::text",&[&first.bot]).await},
+            async {crate::test_db::one(&mut b,"UPDATE users SET display_name='Concurrent second' WHERE id=$1 RETURNING '{}'::text",&[&second.bot]).await}
         )
     }).await?;
     left?;
@@ -2883,7 +2898,7 @@ async fn concurrent_bot_profile_changes_do_not_lock_other_event_recipients() -> 
 async fn exhaust_event_quota(f: &Fixture) -> anyhow::Result<()> {
     let mut db = f.state.db.clone();
     let mut tx = db.transaction().await?;
-    apps::one(&mut tx,"INSERT INTO app_event_limits VALUES($1,date_trunc('hour',now()),30000) ON CONFLICT(installation_id,window_start) DO UPDATE SET events=30000 RETURNING '{}'::text",&[&f.installation]).await?;
+    crate::test_db::one(&mut tx,"INSERT INTO app_event_limits VALUES($1,date_trunc('hour',now()),30000) ON CONFLICT(installation_id,window_start) DO UPDATE SET events=30000 RETURNING '{}'::text",&[&f.installation]).await?;
     toasty::sql::statement("INSERT INTO app_deliveries(id,event_id,installation_id,event_type,payload,first_delivered_at,acked_at) SELECT gen_random_uuid()::text,gen_random_uuid()::text,$1,'message.created','{}',now(),now() FROM generate_series(1,30000)").bind(f.installation.as_str()).exec(&mut tx).await?;
     tx.commit().await?;
     Ok(())
@@ -2955,13 +2970,13 @@ async fn seed_http_candidates(f: &Fixture, count: i64, joined: bool) -> anyhow::
     let manifest=json!({"scopes":["messages:read"],"events":["message.created"],"transport":"http","event_url":"https://127.0.0.1:1/events"}).to_string();
     let mut db = f.state.db.clone();
     let mut tx = db.transaction().await?;
-    apps::one(&mut tx,"WITH rows AS(INSERT INTO users(id,user_name,display_name,is_bot) SELECT $1||n,$1||n,'HTTP candidate',true FROM generate_series(1,$2::integer) n RETURNING id) SELECT '{}'::text FROM rows LIMIT 1",&[&prefix,&count.to_string()]).await?;
-    apps::one(&mut tx,"WITH rows AS(INSERT INTO apps(id,bot_user_id,owner_id,name,manifest,status) SELECT $1||n,$1||n,$3,'HTTP candidate',$4,'installed' FROM generate_series(1,$2::integer) n RETURNING id) SELECT '{}'::text FROM rows LIMIT 1",&[&prefix,&count.to_string(),&f.owner,&manifest]).await?;
-    apps::one(&mut tx,"WITH rows AS(INSERT INTO app_installations(id,app_id,scopes,manifest,revision) SELECT $1||n,$1||n,'[\"messages:read\"]',$3,1 FROM generate_series(1,$2::integer) n RETURNING id) SELECT '{}'::text FROM rows LIMIT 1",&[&prefix,&count.to_string(),&manifest]).await?;
+    crate::test_db::one(&mut tx,"WITH rows AS(INSERT INTO users(id,user_name,display_name,is_bot) SELECT $1||n,$1||n,'HTTP candidate',true FROM generate_series(1,$2::integer) n RETURNING id) SELECT '{}'::text FROM rows LIMIT 1",&[&prefix,&count.to_string()]).await?;
+    crate::test_db::one(&mut tx,"WITH rows AS(INSERT INTO apps(id,bot_user_id,owner_id,name,manifest,status) SELECT $1||n,$1||n,$3,'HTTP candidate',$4,'installed' FROM generate_series(1,$2::integer) n RETURNING id) SELECT '{}'::text FROM rows LIMIT 1",&[&prefix,&count.to_string(),&f.owner,&manifest]).await?;
+    crate::test_db::one(&mut tx,"WITH rows AS(INSERT INTO app_installations(id,app_id,scopes,manifest,revision) SELECT $1||n,$1||n,'[\"messages:read\"]',$3,1 FROM generate_series(1,$2::integer) n RETURNING id) SELECT '{}'::text FROM rows LIMIT 1",&[&prefix,&count.to_string(),&manifest]).await?;
     if joined {
-        apps::one(&mut tx,"WITH rows AS(INSERT INTO channel_user(channel_id,user_id,joined_at) SELECT $3,$1||n,now() FROM generate_series(1,$2::integer) n RETURNING user_id) SELECT '{}'::text FROM rows LIMIT 1",&[&prefix,&count.to_string(),&f.channel]).await?;
+        crate::test_db::one(&mut tx,"WITH rows AS(INSERT INTO channel_user(channel_id,user_id,joined_at) SELECT $3,$1||n,now() FROM generate_series(1,$2::integer) n RETURNING user_id) SELECT '{}'::text FROM rows LIMIT 1",&[&prefix,&count.to_string(),&f.channel]).await?;
     }
-    apps::one(&mut tx,"WITH rows AS(INSERT INTO app_deliveries(id,event_id,installation_id,channel_id,event_type,payload,required_scope,access_user_id) SELECT gen_random_uuid()::text,gen_random_uuid()::text,$1||n,$3,'message.created',$4,'messages:read',$1||n FROM generate_series(1,$2::integer) n RETURNING id) SELECT '{}'::text FROM rows LIMIT 1",&[&prefix,&count.to_string(),&f.channel,&json!({"data":{"id":message["data"]["id"]}}).to_string()]).await?;
+    crate::test_db::one(&mut tx,"WITH rows AS(INSERT INTO app_deliveries(id,event_id,installation_id,channel_id,event_type,payload,required_scope,access_user_id) SELECT gen_random_uuid()::text,gen_random_uuid()::text,$1||n,$3,'message.created',$4,'messages:read',$1||n FROM generate_series(1,$2::integer) n RETURNING id) SELECT '{}'::text FROM rows LIMIT 1",&[&prefix,&count.to_string(),&f.channel,&json!({"data":{"id":message["data"]["id"]}}).to_string()]).await?;
     tx.commit().await?;
     Ok(prefix)
 }
@@ -2976,7 +2991,7 @@ async fn http_selection_skips_inaccessible_events_and_rotates_beyond_one_page() 
     let leased = seed_http_candidates(&f, 1, true).await?;
     let mut db = f.state.db.clone();
     let mut tx = db.transaction().await?;
-    apps::one(&mut tx,"UPDATE app_deliveries SET lease_until=now()+interval '1 hour' WHERE installation_id=$1 RETURNING '{}'::text",&[&format!("{leased}1")]).await?;
+    crate::test_db::one(&mut tx,"UPDATE app_deliveries SET lease_until=now()+interval '1 hour' WHERE installation_id=$1 RETURNING '{}'::text",&[&format!("{leased}1")]).await?;
     tx.commit().await?;
     for _ in 0..2 {
         let page = apps::delivery::http_candidates(&f.state.db).await?;
@@ -2988,7 +3003,7 @@ async fn http_selection_skips_inaccessible_events_and_rotates_beyond_one_page() 
         );
     }
     let mut tx = db.transaction().await?;
-    let visited=apps::one(&mut tx,"SELECT json_build_object('count',count(*))::text FROM app_installations WHERE starts_with(id,$1) AND last_http_dispatch_at IS NOT NULL",&[&eligible]).await?;
+    let visited=crate::test_db::one(&mut tx,"SELECT json_build_object('count',count(*))::text FROM app_installations WHERE starts_with(id,$1) AND last_http_dispatch_at IS NOT NULL",&[&eligible]).await?;
     assert_eq!(
         visited["count"], 101,
         "Every eligible App must get a turn beyond LIMIT 100"
@@ -3469,7 +3484,7 @@ async fn emoji_backfill_commits_successes_before_the_startup_deadline() -> anyho
     )
     .await??;
     let mut tx = db.transaction().await?;
-    let restored=apps::one(&mut tx,"SELECT json_build_object('width',width,'height',height)::text FROM workspace_emojis WHERE name=$1",&[&format!("budget_{fast}")]).await?;
+    let restored=crate::test_db::one(&mut tx,"SELECT json_build_object('width',width,'height',height)::text FROM workspace_emojis WHERE name=$1",&[&format!("budget_{fast}")]).await?;
     assert_eq!(restored, json!({"width":3,"height":1}));
     toasty::sql::statement(
         "DELETE FROM workspace_emojis WHERE created_by=$1 AND name LIKE 'budget_%'",
@@ -3505,7 +3520,7 @@ async fn disabled_http_worker_leaves_deliveries_queued_until_another_worker_runs
         let installation = f.installation.clone();
         async move {
             let mut tx = db.transaction().await?;
-            let row = apps::one(&mut tx, "SELECT json_build_object('queued',count(*),'attempted',count(*) FILTER(WHERE attempts>0),'acked',count(*) FILTER(WHERE acked_at IS NOT NULL))::text FROM app_deliveries WHERE installation_id=$1 AND event_type='message.created'", &[&installation]).await?;
+            let row = crate::test_db::one(&mut tx, "SELECT json_build_object('queued',count(*),'attempted',count(*) FILTER(WHERE attempts>0),'acked',count(*) FILTER(WHERE acked_at IS NOT NULL))::text FROM app_deliveries WHERE installation_id=$1 AND event_type='message.created'", &[&installation]).await?;
             anyhow::Ok(row)
         }
     };
@@ -3531,7 +3546,7 @@ async fn disabled_http_worker_leaves_deliveries_queued_until_another_worker_runs
 async fn message_delivery_attempts(f: &Fixture) -> anyhow::Result<Vec<u64>> {
     let mut db = f.state.db.clone();
     let mut tx = db.transaction().await?;
-    let rows = apps::query(&mut tx, "SELECT json_build_object('attempts',attempts)::text FROM app_deliveries WHERE installation_id=$1 AND event_type='message.created' ORDER BY id", &[&f.installation]).await?;
+    let rows = crate::test_db::query(&mut tx, "SELECT json_build_object('attempts',attempts)::text FROM app_deliveries WHERE installation_id=$1 AND event_type='message.created' ORDER BY id", &[&f.installation]).await?;
     Ok(rows
         .iter()
         .map(|r| r["attempts"].as_u64().unwrap())
@@ -3646,7 +3661,7 @@ async fn lease_is_measured_from_the_claim_not_from_the_start_of_a_blocked_transa
     // 別の配信プロセスが advisory lock を持っている間、claim はロック待ちで止まる。
     let mut holder_db = f.state.db.clone();
     let mut holder = holder_db.transaction().await?;
-    apps::one(&mut holder,"SELECT json_build_object('locked',pg_advisory_xact_lock(hashtextextended($1,0)) IS NULL)::text",&[&format!("app-dispatch:{}",f.installation)]).await?;
+    crate::test_db::one(&mut holder,"SELECT json_build_object('locked',pg_advisory_xact_lock(hashtextextended($1,0)) IS NULL)::text",&[&format!("app-dispatch:{}",f.installation)]).await?;
     let db = f.state.db.clone();
     let installation = f.installation.clone();
     let (_keep, never_stops) = tokio::sync::watch::channel(false);
@@ -3660,7 +3675,7 @@ async fn lease_is_measured_from_the_claim_not_from_the_start_of_a_blocked_transa
     // now()（トランザクション開始）を起点にすると、残りは約 2.5 秒しかなくなり、送信中に再取得される。
     let mut db = f.state.db.clone();
     let mut tx = db.transaction().await?;
-    let row = apps::one(&mut tx,"SELECT json_build_object('left',extract(epoch from lease_until-clock_timestamp()))::text FROM app_deliveries WHERE id=$1",&[claimed["delivery_id"].as_str().unwrap()]).await?;
+    let row = crate::test_db::one(&mut tx,"SELECT json_build_object('left',extract(epoch from lease_until-clock_timestamp()))::text FROM app_deliveries WHERE id=$1",&[claimed["delivery_id"].as_str().unwrap()]).await?;
     let left = row["left"].as_f64().unwrap();
     assert!(
         left > 4.0,
@@ -3701,7 +3716,7 @@ async fn new_deliveries_and_manual_retries_notify_the_dispatcher() -> anyhow::Re
     // 手動再送は UPDATE なので、トリガーではなく再送ハンドラの pg_notify で起こす。
     let mut db = f.state.db.clone();
     let mut tx = db.transaction().await?;
-    let row = apps::one(&mut tx, "SELECT json_build_object('id',id)::text FROM app_deliveries WHERE installation_id=$1 AND event_type='message.created' AND acked_at IS NULL LIMIT 1", &[&f.installation]).await?;
+    let row = crate::test_db::one(&mut tx, "SELECT json_build_object('id',id)::text FROM app_deliveries WHERE installation_id=$1 AND event_type='message.created' AND acked_at IS NULL LIMIT 1", &[&f.installation]).await?;
     drop(tx);
     while next_notification(&mut listener, std::time::Duration::from_millis(300)).await {}
     ok(
@@ -3784,7 +3799,7 @@ async fn open_circuit_defers_deliveries_without_consuming_attempts() -> anyhow::
     assert!(message_delivery_attempts(&f).await?.iter().all(|a| *a == 0));
     let mut db = f.state.db.clone();
     let mut tx = db.transaction().await?;
-    let rows = apps::query(&mut tx, "SELECT json_build_object('wait',extract(epoch from available_at-now()))::text FROM app_deliveries WHERE installation_id=$1 AND event_type='message.created'", &[&f.installation]).await?;
+    let rows = crate::test_db::query(&mut tx, "SELECT json_build_object('wait',extract(epoch from available_at-now()))::text FROM app_deliveries WHERE installation_id=$1 AND event_type='message.created'", &[&f.installation]).await?;
     tx.commit().await?;
     assert_eq!(rows.len(), 3);
     assert!(
@@ -3907,7 +3922,7 @@ async fn deferring_a_large_backlog_is_batched_and_keeps_attempts() -> anyhow::Re
     )
     .await?;
     let mut tx = db.transaction().await?;
-    let row = apps::one(&mut tx,"SELECT json_build_object('due',count(*) FILTER(WHERE available_at<=now()),'deferred',count(*) FILTER(WHERE available_at>now()+interval '60 seconds'),'attempted',count(*) FILTER(WHERE attempts>0))::text FROM app_deliveries WHERE installation_id=$1 AND event_type='message.created' AND acked_at IS NULL",&[&f.installation]).await?;
+    let row = crate::test_db::one(&mut tx,"SELECT json_build_object('due',count(*) FILTER(WHERE available_at<=now()),'deferred',count(*) FILTER(WHERE available_at>now()+interval '60 seconds'),'attempted',count(*) FILTER(WHERE attempts>0))::text FROM app_deliveries WHERE installation_id=$1 AND event_type='message.created' AND acked_at IS NULL",&[&f.installation]).await?;
     assert_eq!(row["due"], 0, "{row}");
     assert!(row["deferred"].as_u64().unwrap() >= 2500, "{row}");
     assert_eq!(row["attempted"], 0, "{row}");
@@ -3923,7 +3938,7 @@ async fn a_claim_waiting_for_the_lock_takes_no_lease_after_the_stop_signal() -> 
     // 別の配信プロセスが advisory lock を持っている間、claim はロック待ちで止まる。
     let mut holder_db = f.state.db.clone();
     let mut holder = holder_db.transaction().await?;
-    apps::one(&mut holder,"SELECT json_build_object('locked',pg_advisory_xact_lock(hashtextextended($1,0)) IS NULL)::text",&[&format!("app-dispatch:{}",f.installation)]).await?;
+    crate::test_db::one(&mut holder,"SELECT json_build_object('locked',pg_advisory_xact_lock(hashtextextended($1,0)) IS NULL)::text",&[&format!("app-dispatch:{}",f.installation)]).await?;
     let (stop, stopped) = tokio::sync::watch::channel(false);
     let db = f.state.db.clone();
     let installation = f.installation.clone();
@@ -3956,7 +3971,7 @@ async fn delivery_role_runs_the_dispatch_path_but_cannot_read_messages_or_creden
     let mut admin = f.state.db.clone();
     // 以前のテストが途中で落ちて残した使い捨てロール（パスワードは失効済み）を先に掃除する。
     let mut tx = admin.transaction().await?;
-    let stale = apps::query(&mut tx,"SELECT json_build_object('name',rolname)::text FROM pg_roles WHERE rolname LIKE 'zoo\\_dispatcher\\_t\\_%' AND rolvaliduntil < now()",&[]).await?;
+    let stale = crate::test_db::query(&mut tx,"SELECT json_build_object('name',rolname)::text FROM pg_roles WHERE rolname LIKE 'zoo\\_dispatcher\\_t\\_%' AND rolvaliduntil < now()",&[]).await?;
     tx.commit().await?;
     for role in stale {
         let name = role["name"].as_str().unwrap();
@@ -4025,7 +4040,7 @@ async fn delivery_role_checks(f: &Fixture, login: &str) -> anyhow::Result<()> {
     // ループバック宛ては DNS 検査で止まるので、再認可も配送ロールで直接実行する。
     let mut role_db = db.clone();
     let mut tx = role_db.transaction().await?;
-    let key = apps::one(
+    let key = crate::test_db::one(
         &mut tx,
         "SELECT to_json(signing_secret)::text FROM app_installations WHERE id=$1",
         &[&f.installation],
@@ -4050,14 +4065,14 @@ async fn delivery_role_checks(f: &Fixture, login: &str) -> anyhow::Result<()> {
         let installation = f.installation.clone();
         async move {
             let mut tx = db.transaction().await?;
-            let row = apps::one(&mut tx,"SELECT json_build_object('n',count(*))::text FROM app_deliveries WHERE installation_id=$1 AND event_type='app.rate_limited'",&[&installation]).await?;
+            let row = crate::test_db::one(&mut tx,"SELECT json_build_object('n',count(*))::text FROM app_deliveries WHERE installation_id=$1 AND event_type='app.rate_limited'",&[&installation]).await?;
             anyhow::Ok(row["n"].as_u64().unwrap())
         }
     };
     let before = rate_limited_rows(f).await?;
     let mut role_db = db.clone();
     let mut tx = role_db.transaction().await?;
-    apps::one(&mut tx,"SELECT json_build_object('ok',app_emit('app.rate_limited','{}'::jsonb,NULL,NULL,NULL,$1) IS NULL)::text",&[&f.installation]).await?;
+    crate::test_db::one(&mut tx,"SELECT json_build_object('ok',app_emit('app.rate_limited','{}'::jsonb,NULL,NULL,NULL,$1) IS NULL)::text",&[&f.installation]).await?;
     tx.commit().await?;
     assert_eq!(
         rate_limited_rows(f).await?,
@@ -4070,12 +4085,12 @@ async fn delivery_role_checks(f: &Fixture, login: &str) -> anyhow::Result<()> {
     {
         let mut admin = f.state.db.clone();
         let mut tx = admin.transaction().await?;
-        apps::query(&mut tx,"DELETE FROM app_deliveries WHERE installation_id=$1 AND event_type='app.rate_limited' RETURNING '{}'::text",&[&f.installation]).await?;
+        crate::test_db::query(&mut tx,"DELETE FROM app_deliveries WHERE installation_id=$1 AND event_type='app.rate_limited' RETURNING '{}'::text",&[&f.installation]).await?;
         tx.commit().await?;
     }
     let mut tx = role_db.transaction().await?;
-    apps::one(&mut tx,"SELECT json_build_object('ok',set_config('plan_cache_mode','force_generic_plan',true) IS NOT NULL)::text",&[]).await?;
-    apps::one(&mut tx,"SELECT json_build_object('ok',app_emit('app.rate_limited','{}'::jsonb,NULL,NULL,NULL,$1) IS NULL)::text",&[&f.installation]).await?;
+    crate::test_db::one(&mut tx,"SELECT json_build_object('ok',set_config('plan_cache_mode','force_generic_plan',true) IS NOT NULL)::text",&[]).await?;
+    crate::test_db::one(&mut tx,"SELECT json_build_object('ok',app_emit('app.rate_limited','{}'::jsonb,NULL,NULL,NULL,$1) IS NULL)::text",&[&f.installation]).await?;
     tx.commit().await?;
     assert_eq!(
         rate_limited_rows(f).await?,
@@ -4101,14 +4116,14 @@ async fn delivery_role_checks(f: &Fixture, login: &str) -> anyhow::Result<()> {
     {
         let mut admin = f.state.db.clone();
         let mut tx = admin.transaction().await?;
-        let row = apps::one(&mut tx,"SELECT json_build_object('bot',EXISTS(SELECT 1 FROM channel_user WHERE channel_id=$1 AND user_id=$2))::text",&[&unjoined,&f.bot]).await?;
+        let row = crate::test_db::one(&mut tx,"SELECT json_build_object('bot',EXISTS(SELECT 1 FROM channel_user WHERE channel_id=$1 AND user_id=$2))::text",&[&unjoined,&f.bot]).await?;
         assert_eq!(row["bot"], false, "the bot must not be a member");
-        apps::one(&mut tx,"INSERT INTO app_deliveries(id,event_id,installation_id,channel_id,event_type,payload,actor_id,required_scope,acked_at) VALUES($1,$1,$2,$3,'command.invoked','{}',$4,'commands:read',now()) RETURNING '{}'::text",&[&addressed,&f.installation,&unjoined,&f.owner]).await?;
+        crate::test_db::one(&mut tx,"INSERT INTO app_deliveries(id,event_id,installation_id,channel_id,event_type,payload,actor_id,required_scope,acked_at) VALUES($1,$1,$2,$3,'command.invoked','{}',$4,'commands:read',now()) RETURNING '{}'::text",&[&addressed,&f.installation,&unjoined,&f.owner]).await?;
         tx.commit().await?;
     }
     let mut role_db = db.clone();
     let mut tx = role_db.transaction().await?;
-    let row = apps::one(&mut tx,"SELECT json_build_object('allowed',app_delivery_allowed(d))::text FROM app_deliveries d WHERE id=$1",&[&addressed]).await?;
+    let row = crate::test_db::one(&mut tx,"SELECT json_build_object('allowed',app_delivery_allowed(d))::text FROM app_deliveries d WHERE id=$1",&[&addressed]).await?;
     tx.commit().await?;
     assert_eq!(
         row["allowed"], true,
@@ -4178,8 +4193,8 @@ async fn deleted_message_delivery_is_suppressed_after_rejoin() -> anyhow::Result
     ok(&f.app, "DELETE", &path, &f.owner, Value::Null).await;
     assert!(!apps::delivery::can_send(&db, &first, DeliveryTarget::WebSocket(&credential)).await?);
     let mut tx = db.transaction().await?;
-    apps::query(&mut tx,"UPDATE app_deliveries SET lease_until=NULL,available_at=now() WHERE installation_id=$1 RETURNING '{}'::text",&[&f.installation]).await?;
-    apps::query(
+    crate::test_db::query(&mut tx,"UPDATE app_deliveries SET lease_until=NULL,available_at=now() WHERE installation_id=$1 RETURNING '{}'::text",&[&f.installation]).await?;
+    crate::test_db::query(
         &mut tx,
         "DELETE FROM channel_user WHERE channel_id=$1 AND user_id=$2 RETURNING '{}'::text",
         &[&f.channel, &f.bot],
@@ -4210,7 +4225,7 @@ async fn deleted_message_delivery_is_suppressed_after_rejoin() -> anyhow::Result
         }
     }
     let mut tx = db.transaction().await?;
-    let expired=apps::one(&mut tx,"SELECT to_json(count(*))::text FROM app_deliveries WHERE installation_id=$1 AND expires_at<=now() AND available_at='infinity' AND acked_at IS NULL",&[&f.installation]).await?;
+    let expired=crate::test_db::one(&mut tx,"SELECT to_json(count(*))::text FROM app_deliveries WHERE installation_id=$1 AND expires_at<=now() AND available_at='infinity' AND acked_at IS NULL",&[&f.installation]).await?;
     assert_eq!(expired, 2);
     tx.commit().await?;
     assert!(apps::delivery::claim(&db, &f.installation).await?.is_none());
@@ -4244,7 +4259,7 @@ async fn http_delivery_rechecks_access_on_each_attempt() -> anyhow::Result<()> {
     post_messages(&f, 1).await;
     let mut db = f.state.db.clone();
     let mut tx = db.transaction().await?;
-    let key = apps::one(
+    let key = crate::test_db::one(
         &mut tx,
         "SELECT to_json(signing_secret)::text FROM app_installations WHERE id=$1",
         &[&f.installation],
@@ -4258,7 +4273,7 @@ async fn http_delivery_rechecks_access_on_each_attempt() -> anyhow::Result<()> {
         .unwrap();
     assert!(apps::delivery::can_send(&db, &first, target).await?);
     let mut tx = db.transaction().await?;
-    apps::query(&mut tx,"UPDATE app_deliveries SET lease_until=NULL,available_at=now() WHERE id=$1 RETURNING '{}'::text",&[first["delivery_id"].as_str().unwrap()]).await?;
+    crate::test_db::query(&mut tx,"UPDATE app_deliveries SET lease_until=NULL,available_at=now() WHERE id=$1 RETURNING '{}'::text",&[first["delivery_id"].as_str().unwrap()]).await?;
     tx.commit().await?;
     let retry = apps::delivery::claim_http(&db, &f.installation, &stop)
         .await?
@@ -4267,7 +4282,7 @@ async fn http_delivery_rechecks_access_on_each_attempt() -> anyhow::Result<()> {
     assert!(!apps::delivery::can_send(&db, &first, target).await?);
     assert!(apps::delivery::can_send(&db, &retry, target).await?);
     let mut tx = db.transaction().await?;
-    apps::query(
+    crate::test_db::query(
         &mut tx,
         "DELETE FROM channel_user WHERE channel_id=$1 AND user_id=$2 RETURNING '{}'::text",
         &[&f.channel, &f.bot],
@@ -4286,13 +4301,13 @@ async fn encrypted_delivery_requires_current_channel_mode_scope_and_grant() -> a
     let mut db = f.state.db.clone();
     let first = apps::delivery::claim(&db, &f.installation).await?.unwrap();
     let mut tx = db.transaction().await?;
-    apps::query(
+    crate::test_db::query(
         &mut tx,
         "INSERT INTO e2ee_bot_grants(channel_id,bot_user_id) VALUES($1,$2) RETURNING '{}'::text",
         &[&f.channel, &f.bot],
     )
     .await?;
-    apps::query(
+    crate::test_db::query(
         &mut tx,
         "UPDATE channels SET is_private=true,encrypted=true WHERE id=$1 RETURNING '{}'::text",
         &[&f.channel],
@@ -4302,7 +4317,7 @@ async fn encrypted_delivery_requires_current_channel_mode_scope_and_grant() -> a
     let mut raw = data.clone();
     raw["ciphertext"] = json!("omit");
     raw["previous"] = json!({"content":"omit"});
-    apps::query(&mut tx,"INSERT INTO app_deliveries(id,event_id,installation_id,channel_id,event_type,payload) VALUES($1,$1,$2,$3,'message.deleted',$4) RETURNING '{}'::text",&[&Uuid::new_v4().to_string(),&f.installation,&f.channel,&json!({"type":"message.deleted","data":raw}).to_string()]).await?;
+    crate::test_db::query(&mut tx,"INSERT INTO app_deliveries(id,event_id,installation_id,channel_id,event_type,payload) VALUES($1,$1,$2,$3,'message.deleted',$4) RETURNING '{}'::text",&[&Uuid::new_v4().to_string(),&f.installation,&f.channel,&json!({"type":"message.deleted","data":raw}).to_string()]).await?;
     tx.commit().await?;
     assert!(!apps::delivery::can_send(&db, &first, DeliveryTarget::WebSocket(&credential)).await?);
     let deletion = apps::delivery::claim(&db, &f.installation).await?.unwrap();
@@ -4311,19 +4326,19 @@ async fn encrypted_delivery_requires_current_channel_mode_scope_and_grant() -> a
         apps::delivery::can_send(&db, &deletion, DeliveryTarget::WebSocket(&credential)).await?
     );
     let mut tx = db.transaction().await?;
-    apps::query(&mut tx,"UPDATE app_installations SET scopes=(scopes::jsonb-'e2ee:device')::text WHERE id=$1 RETURNING '{}'::text",&[&f.installation]).await?;
+    crate::test_db::query(&mut tx,"UPDATE app_installations SET scopes=(scopes::jsonb-'e2ee:device')::text WHERE id=$1 RETURNING '{}'::text",&[&f.installation]).await?;
     tx.commit().await?;
     assert!(
         !apps::delivery::can_send(&db, &deletion, DeliveryTarget::WebSocket(&credential)).await?
     );
     let mut tx = db.transaction().await?;
-    apps::query(
+    crate::test_db::query(
         &mut tx,
         "UPDATE app_installations SET scopes=$2 WHERE id=$1 RETURNING '{}'::text",
         &[&f.installation, &json!(apps::SCOPES).to_string()],
     )
     .await?;
-    apps::query(
+    crate::test_db::query(
         &mut tx,
         "DELETE FROM e2ee_bot_grants WHERE channel_id=$1 AND bot_user_id=$2 RETURNING '{}'::text",
         &[&f.channel, &f.bot],
@@ -4369,13 +4384,13 @@ async fn metadata_deletion_only_carries_old_values_while_authorized_and_live() -
     let delivery = event["delivery_id"].as_str().unwrap();
     let inspect = "SELECT json_build_object('allowed',app_delivery_allowed(d),'data',app_delivery_payload(d)->'data')::text FROM app_deliveries d WHERE id=$1";
     let mut tx = db.transaction().await?;
-    apps::query(&mut tx,"UPDATE app_installations SET scopes=(scopes::jsonb-'metadata:read')::text WHERE id=$1 RETURNING '{}'::text",&[&f.installation]).await?;
-    let revoked = apps::one(&mut tx, inspect, &[delivery]).await?;
+    crate::test_db::query(&mut tx,"UPDATE app_installations SET scopes=(scopes::jsonb-'metadata:read')::text WHERE id=$1 RETURNING '{}'::text",&[&f.installation]).await?;
+    let revoked = crate::test_db::one(&mut tx, inspect, &[delivery]).await?;
     assert_eq!(revoked, json!({"allowed":false,"data":{"id":id}}));
     tx.commit().await?;
     assert!(!apps::delivery::can_send(&db, &event, DeliveryTarget::WebSocket(&credential)).await?);
     let mut tx = db.transaction().await?;
-    apps::query(
+    crate::test_db::query(
         &mut tx,
         "UPDATE app_installations SET scopes=$2 WHERE id=$1 RETURNING '{}'::text",
         &[&f.installation, &json!(apps::SCOPES).to_string()],
@@ -4393,7 +4408,7 @@ async fn metadata_deletion_only_carries_old_values_while_authorized_and_live() -
     .await;
     assert!(!apps::delivery::can_send(&db, &event, DeliveryTarget::WebSocket(&credential)).await?);
     let mut tx = db.transaction().await?;
-    let deleted = apps::one(&mut tx, inspect, &[delivery]).await?;
+    let deleted = crate::test_db::one(&mut tx, inspect, &[delivery]).await?;
     assert_eq!(deleted, json!({"allowed":true,"data":{"id":id}}));
     tx.commit().await?;
     Ok(())
@@ -4406,7 +4421,7 @@ async fn claim_preserves_priority_and_order_beyond_inaccessible_rows() -> anyhow
     let mut db = f.state.db.clone();
     let mut tx = db.transaction().await?;
     // 同じ投稿に対する権限のない候補を先頭に置く。日時が同じ場合の順序も固定する。
-    apps::one(
+    crate::test_db::one(
         &mut tx,
         r#"WITH seeded AS (INSERT INTO app_deliveries
         (id,event_id,installation_id,event_type,channel_id,payload,subject_user_id,created_at)
@@ -4417,7 +4432,7 @@ async fn claim_preserves_priority_and_order_beyond_inaccessible_rows() -> anyhow
         &[&f.installation, &f.other],
     )
     .await?;
-    apps::one(&mut tx,"INSERT INTO app_deliveries(id,event_id,installation_id,event_type,payload) VALUES($1,$1,$1,'app.uninstalled','{}') RETURNING '{}'::text",&[&f.installation]).await?;
+    crate::test_db::one(&mut tx,"INSERT INTO app_deliveries(id,event_id,installation_id,event_type,payload) VALUES($1,$1,$1,'app.uninstalled','{}') RETURNING '{}'::text",&[&f.installation]).await?;
     tx.commit().await?;
     for expected in [
         f.installation.clone(),
@@ -4449,7 +4464,7 @@ async fn expired_delivery_leaves_the_queue_until_manual_retry() -> anyhow::Resul
     let first = apps::delivery::claim(&db, &f.installation).await?.unwrap();
     let id = first["delivery_id"].as_str().unwrap();
     let mut tx = db.transaction().await?;
-    let before=apps::one(&mut tx,"UPDATE app_deliveries SET expires_at=now()-interval '1 hour',available_at=now()-interval '2 hours',last_error='fixture' WHERE id=$1 RETURNING to_json(expires_at)::text",&[id]).await?;
+    let before=crate::test_db::one(&mut tx,"UPDATE app_deliveries SET expires_at=now()-interval '1 hour',available_at=now()-interval '2 hours',last_error='fixture' WHERE id=$1 RETURNING to_json(expires_at)::text",&[id]).await?;
     tx.commit().await?;
     let mut cursor = None;
     loop {
@@ -4459,7 +4474,7 @@ async fn expired_delivery_leaves_the_queue_until_manual_retry() -> anyhow::Resul
         }
     }
     let mut tx = db.transaction().await?;
-    let history=apps::one(&mut tx,"SELECT json_build_object('expiry',expires_at,'removed',available_at='infinity','error',last_error,'attempts',attempts,'ack',acked_at,'token',lease_token)::text FROM app_deliveries WHERE id=$1",&[id]).await?;
+    let history=crate::test_db::one(&mut tx,"SELECT json_build_object('expiry',expires_at,'removed',available_at='infinity','error',last_error,'attempts',attempts,'ack',acked_at,'token',lease_token)::text FROM app_deliveries WHERE id=$1",&[id]).await?;
     assert_eq!(
         history,
         json!({"expiry":before,"removed":true,"error":"fixture","attempts":1,"ack":null,"token":first["ack_token"]})
@@ -4486,7 +4501,7 @@ async fn expired_delivery_leaves_the_queue_until_manual_retry() -> anyhow::Resul
 async fn socket_credential(f: &Fixture) -> anyhow::Result<String> {
     let mut db = f.state.db.clone();
     let mut tx = db.transaction().await?;
-    let id = apps::one(&mut tx, "SELECT to_json(id)::text FROM app_credentials WHERE installation_id=$1 AND user_id IS NULL AND revoked_at IS NULL", &[&f.installation]).await?;
+    let id = crate::test_db::one(&mut tx, "SELECT to_json(id)::text FROM app_credentials WHERE installation_id=$1 AND user_id IS NULL AND revoked_at IS NULL", &[&f.installation]).await?;
     Ok(id.as_str().unwrap().to_owned())
 }
 
@@ -4509,7 +4524,7 @@ async fn websocket_delivery_rechecks_the_connected_credential_on_every_attempt()
         !apps::delivery::can_send(&db, &first, DeliveryTarget::Session(&credential, "0")).await?
     );
     let mut tx = db.transaction().await?;
-    apps::one(
+    crate::test_db::one(
         &mut tx,
         "UPDATE app_credentials SET expires_at=now() WHERE id=$1 RETURNING '{}'::text",
         &[&credential],
@@ -4518,14 +4533,14 @@ async fn websocket_delivery_rechecks_the_connected_credential_on_every_attempt()
     tx.commit().await?;
     assert!(!apps::delivery::can_send(&db, &first, DeliveryTarget::WebSocket(&credential)).await?);
     let mut tx = db.transaction().await?;
-    apps::one(&mut tx,"UPDATE app_credentials SET expires_at=now()+interval '1 hour' WHERE id=$1 RETURNING '{}'::text",&[&credential]).await?;
-    apps::one(&mut tx,"UPDATE app_deliveries SET lease_until=NULL,available_at=now() WHERE id=$1 RETURNING '{}'::text",&[first["delivery_id"].as_str().unwrap()]).await?;
+    crate::test_db::one(&mut tx,"UPDATE app_credentials SET expires_at=now()+interval '1 hour' WHERE id=$1 RETURNING '{}'::text",&[&credential]).await?;
+    crate::test_db::one(&mut tx,"UPDATE app_deliveries SET lease_until=NULL,available_at=now() WHERE id=$1 RETURNING '{}'::text",&[first["delivery_id"].as_str().unwrap()]).await?;
     tx.commit().await?;
     let retry = apps::delivery::claim(&db, &f.installation).await?.unwrap();
     assert_eq!(retry["attempt"], 2);
     assert!(apps::delivery::can_send(&db, &retry, DeliveryTarget::WebSocket(&credential)).await?);
     let mut tx = db.transaction().await?;
-    apps::one(
+    crate::test_db::one(
         &mut tx,
         "UPDATE app_credentials SET revoked_at=now() WHERE id=$1 RETURNING '{}'::text",
         &[&credential],

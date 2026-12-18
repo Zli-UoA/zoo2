@@ -3,6 +3,8 @@
 //! メンバーの明示的な許可（`e2ee_allowed`）、`e2ee:device` の scope、Bot の端末の用意を確かめてから入れること、
 //! Bot の端末の API（`/api/apps/v1/e2ee/...`）、暗号文だけのイベント、外したときの epoch と許可の削除を確かめる。
 
+#[path = "support/test_db.rs"]
+mod test_db;
 use axum::{
     Router,
     body::{Body, to_bytes},
@@ -81,7 +83,7 @@ impl Env {
     async fn query(&self, sql: &str, params: &[&str]) -> Vec<Value> {
         let mut db = self.db.clone();
         let mut tx = db.transaction().await.unwrap();
-        let rows = backend::apps::query(&mut tx, sql, params).await.unwrap();
+        let rows = crate::test_db::query(&mut tx, sql, params).await.unwrap();
         tx.commit().await.unwrap();
         rows
     }

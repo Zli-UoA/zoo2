@@ -1,5 +1,7 @@
 //! 既存のチャンネルの暗号化（#367）の結合テスト。仕様は docs/e2ee.md の「既存のチャンネルの暗号化」。
 
+#[path = "support/test_db.rs"]
+mod test_db;
 use std::time::Duration;
 
 use axum::{
@@ -78,7 +80,7 @@ impl Env {
     async fn query(&self, sql: &str, params: &[&str]) -> Vec<Value> {
         let mut db = self.db.clone();
         let mut tx = db.transaction().await.unwrap();
-        let rows = backend::apps::query(&mut tx, sql, params).await.unwrap();
+        let rows = crate::test_db::query(&mut tx, sql, params).await.unwrap();
         tx.commit().await.unwrap();
         rows
     }
@@ -666,7 +668,7 @@ async fn plaintext_writes_wait_for_the_switch() {
     // 切り替えと同じく、チャンネルの行を FOR UPDATE でロックしたまま、平文の送信とメンバーの追加を待たせる。
     let mut db = env.db.clone();
     let mut tx = db.transaction().await.unwrap();
-    let blocker = backend::apps::query(
+    let blocker = crate::test_db::query(
         &mut tx,
         "SELECT json_build_object('pid', pg_backend_pid())::text FROM channels WHERE id = $1 FOR UPDATE",
         &[&channel],
@@ -758,7 +760,7 @@ async fn moving_a_slack_placeholder_into_an_encrypted_channel_bumps_the_epoch() 
         .await
         .unwrap();
     // 同じ連携の再試行が待っている間に先行処理を取り消す。移行と世代更新は各1回だけ残る。
-    let blocker = backend::apps::query(&mut tx, "SELECT pg_backend_pid()::text", &[])
+    let blocker = crate::test_db::query(&mut tx, "SELECT pg_backend_pid()::text", &[])
         .await
         .unwrap()[0]
         .to_string();

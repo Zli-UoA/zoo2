@@ -1,4 +1,6 @@
 //! Isolated migrated PostgreSQL required. See docs/activitypub.md.
+#[path = "support/test_db.rs"]
+mod test_db;
 use axum::{
     Router,
     body::{Body, to_bytes},
@@ -78,7 +80,7 @@ async fn inbox(
 }
 async fn value(db: &mut toasty::Db, sql: &str, args: &[&str]) -> anyhow::Result<Value> {
     let mut tx = db.transaction().await?;
-    Ok(backend::apps::one(&mut tx, sql, args).await?)
+    Ok(crate::test_db::one(&mut tx, sql, args).await?)
 }
 
 #[tokio::test]
@@ -1460,7 +1462,7 @@ async fn advertised_reaction_emoji_is_reusable_without_the_origin_counts_cache()
         StatusCode::OK
     );
     let mut tx = f.db.transaction().await?;
-    let delivered = backend::apps::query(
+    let delivered = crate::test_db::query(
         &mut tx,
         "SELECT payload FROM apub_deliveries WHERE user_id=$1 ORDER BY sequence DESC LIMIT 1",
         &[&f.user],
@@ -1568,7 +1570,7 @@ async fn misskey_custom_reactions_preserve_tags_replace_with_undo_and_proxy_only
         StatusCode::OK
     );
     let mut tx = f.db.transaction().await?;
-    let queued = backend::apps::query(
+    let queued = crate::test_db::query(
         &mut tx,
         "SELECT payload FROM apub_deliveries WHERE user_id=$1 ORDER BY sequence",
         &[&f.user],
@@ -1842,7 +1844,7 @@ async fn reply_preserves_parent_recipient_and_audience_including_nonfollowed_aut
     )
     .await?;
     let mut tx = f.db.transaction().await?;
-    let deliveries = backend::apps::query(
+    let deliveries = crate::test_db::query(
         &mut tx,
         "SELECT payload FROM apub_deliveries WHERE user_id=$1 ORDER BY sequence",
         &[&f.user],

@@ -1,6 +1,8 @@
 //! ループ防止 (#293)。Zoo から Slack へ出した投稿 (`slack_message_map` の `zoo`、このアプリの `app_id`) を、Slack から
 //! 取り込み直さないこと。Zoo で作った投稿への Slack の返信・リアクションは、その投稿に付くこと。
 
+#[path = "support/test_db.rs"]
+mod test_db;
 use axum::{
     Router,
     body::{Body, to_bytes},
@@ -10,15 +12,14 @@ use base64::Engine;
 use hmac::{Hmac, KeyInit, Mac};
 use serde_json::{Value, json};
 use sha2::Sha256;
+use test_db::query;
 use tower::ServiceExt;
 use wiremock::{
     Mock, MockServer, ResponseTemplate,
     matchers::{method, path, query_param},
 };
 
-use backend::{
-    apps::query, config::Config, db::init_db, routes::create_router, slack::sync, state::AppState,
-};
+use backend::{config::Config, db::init_db, routes::create_router, slack::sync, state::AppState};
 
 const SECRET: &str = "test-signing-secret";
 

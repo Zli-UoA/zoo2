@@ -350,44 +350,13 @@ pub fn hash(value: &str) -> String {
         .collect()
 }
 
-/// Return one JSON text column, keeping all SQL parameters bound.
-pub async fn query(
-    tx: &mut toasty::Transaction<'_>,
-    sql: &str,
-    params: &[&str],
-) -> Result<Vec<Value>, AppError> {
-    let mut q = toasty::sql::query(sql);
-    for value in params {
-        q = q.bind(*value);
-    }
-    let rows = q.exec(tx).await?;
-    rows.into_iter()
-        .map(|row| {
-            if let toasty::stmt::Value::Record(r) = row
-                && let Some(toasty::stmt::Value::String(s)) = r.fields.into_iter().next()
-            {
-                return serde_json::from_str(&s).map_err(|e| AppError::Internal(e.into()));
-            }
-            Err(AppError::Internal(anyhow::anyhow!(
-                "Invalid platform query result"
-            )))
-        })
-        .collect()
-}
+mod rows;
+pub(crate) use rows::{one, query};
+
 /// How long a refresh token stays usable after its credential row is created. The OAuth refresh
 /// check and the console's credential records both read it so their answers cannot drift apart.
 pub const REFRESH_TOKEN_TTL: &str = "30 days";
-pub async fn one(
-    tx: &mut toasty::Transaction<'_>,
-    sql: &str,
-    params: &[&str],
-) -> Result<Value, AppError> {
-    query(tx, sql, params)
-        .await?
-        .into_iter()
-        .next()
-        .ok_or_else(|| AppError::NotFound("App resource not found".into()))
-}
+
 /// App API で、無いメッセージと見られないメッセージに返す 404（応答の違いから存在を探らせない）。
 pub fn message_not_found() -> AppError {
     AppError::NotFound("Message not found".into())
