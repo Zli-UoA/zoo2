@@ -140,6 +140,8 @@ test('PR gate and merge queue agree on platform and test ownership', () => {
     ['ios/Sources/App/ZooApp.swift', ['ci-ios']],
     ['ios/README.md', []],
     ['frontend/src/media-preview-entry.tsx', ['ci-android']],
+    ['frontend/src/lib/call/sfu/sfu.test.ts', ['ci-android', 'ci-frontend']],
+    ['frontend/src/components/desktop/PreviewDownloadButton.tsx', ['ci-android', 'ci-frontend', 'ci-frontend-auth-e2e']],
     ['frontend/src/android-phone/video.browser.test.ts', ['ci-android']],
     ['frontend/src/components/ui/Button.stories.tsx', ['ci-frontend']],
     ['frontend/src/components/ui/Button.browser.test.tsx', ['ci-frontend']],

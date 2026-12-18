@@ -397,6 +397,12 @@ test('Android push runs viewer verification without publishing an unchanged APK'
   const plan = (event, changes) => selectWorkflowPlan(event, 'ci-android', changes);
 
   assert.equal(plan('push', [change('ios/Sources/Resources/zap-bridge.js')]).androidRelease, true);
+  for (const event of ['pull_request', 'merge_group']) {
+    const media = plan(event, [viewer]);
+    assert.ok(media.androidMedia && !media.androidPhone && !media.androidFfi);
+    const mixed = plan(event, [viewer, change('crates/zoo-crypto-ffi/src/lib.rs')]);
+    assert.ok(mixed.androidMedia && mixed.androidPhone && mixed.androidFfi);
+  }
   assert.equal(plan('push', [viewer]).androidMedia, true);
   assert.equal(plan('push', [viewer]).androidRelease, false);
   assert.equal(plan('push', [viewer, apk]).androidRelease, true);

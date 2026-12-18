@@ -207,9 +207,16 @@ export function selectWorkflowPlan(eventName, workflow, changes, base) {
     selection = restrictWorkflow(selection, workflow, jobs);
   }
   selection.androidMedia = !relevant?.length || relevant.some(({ path }) =>
-    path === '.github/workflows/ci-android.yaml' ||
+    path.startsWith('.github/') || /^frontend-compose\/(?:[^/]+\.gradle\.kts|androidApp\/build\.gradle\.kts)$/.test(path) ||
     (path.startsWith('frontend/') && !/^(?:frontend\/src\/(?:android-phone|lib\/(?:sip|call))\/|frontend\/vite\.android-phone\.(?:test\.)?config\.ts$|frontend\/scripts\/android-phone-smoke\.mjs$)/.test(path)));
   if (workflow === 'ci-android') {
+    // The Gradle build and its APK/capture artifacts still run. Only
+    // standalone checks can be skipped for isolated WebView changes.
+    const webOnly = usesSelectiveTests(eventName) && relevant?.length &&
+      relevant.every(c => ['A', 'M'].includes(c.status) && c.path.startsWith('frontend/'));
+    selection.androidFfi = !webOnly;
+    selection.androidPhone = !webOnly || relevant.some(({ path }) =>
+      !/^frontend\/(?:src\/(?:components\/ui\/|lib\/documents\/|media-preview-entry\.tsx$)|media-preview\.html$|vite\.media-preview\.config\.ts$|scripts\/media-preview-bundle\.test\.mjs$|\.storybook\/fixtures\/)/.test(path));
     selection.androidRelease = eventName === 'workflow_dispatch' ||
       (eventName === 'push' && Boolean(changes?.some(({ path }) => isAndroidReleaseInput(path))));
   }

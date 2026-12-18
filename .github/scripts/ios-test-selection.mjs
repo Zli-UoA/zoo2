@@ -15,6 +15,9 @@ export const isIosToolInput = pathMatcher([
   'crates/zoo-crypto/**',
   'crates/zoo-crypto-ffi/**',
   '.github/workflows/ci-ios.yaml',
+  '.github/scripts/ios-test-selection.mjs',
+  '.github/workflows/select-tests.yaml',
+  '.github/scripts/test-selection.mjs',
 ]);
 
 // ci-ios.yaml の capture（シミュレーターでの画面撮影）を動かす入力。macOS は高いので、
@@ -37,6 +40,9 @@ export const isIosCaptureInput = pathMatcher([
   'crates/zoo-crypto/**',
   'crates/zoo-crypto-ffi/**',
   '.github/workflows/ci-ios.yaml',
+  '.github/scripts/ios-test-selection.mjs',
+  '.github/workflows/select-tests.yaml',
+  '.github/scripts/test-selection.mjs',
 ]);
 
 export function selectIos(eventName, changes) {

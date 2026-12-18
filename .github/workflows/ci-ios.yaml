@@ -17,6 +17,9 @@ on:
       - "crates/zoo-crypto/**"
       - "crates/zoo-crypto-ffi/**"
       - ".github/workflows/ci-ios.yaml"
+      - ".github/scripts/ios-test-selection.mjs"
+      - ".github/workflows/select-tests.yaml"
+      - ".github/scripts/test-selection.mjs"
       # 画面撮影（capture）の入力。.github/scripts/ios-test-selection.mjs の isIosCaptureInput と同じ。
       - "ios/**"
       - "!ios/**/*.md"
@@ -39,6 +42,9 @@ on:
       - "crates/zoo-crypto/**"
       - "crates/zoo-crypto-ffi/**"
       - ".github/workflows/ci-ios.yaml"
+      - ".github/scripts/ios-test-selection.mjs"
+      - ".github/workflows/select-tests.yaml"
+      - ".github/scripts/test-selection.mjs"
       # 画面撮影（capture）の入力。.github/scripts/ios-test-selection.mjs の isIosCaptureInput と同じ。
       - "ios/**"
       - "!ios/**/*.md"
