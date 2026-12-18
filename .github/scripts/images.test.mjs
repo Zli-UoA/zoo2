@@ -108,20 +108,22 @@ test('only missing versions are ignored', async () => {
   await assert.rejects(ignoreMissing(async () => {throw new Error('403');}));
 });
 
-import plan, {pullRequestComponents, wantsPreview, hadPreviewChanges, mainComponents, changedGitPaths} from './image-plan.mjs';
+import plan, {oidcConfig, verifiedFrontend, pullRequestComponents, wantsPreview, hadPreviewChanges, mainComponents, changedGitPaths} from './image-plan.mjs';
 import {readFileSync, mkdirSync, writeFileSync, mkdtempSync, rmSync} from "node:fs";
 import {tmpdir} from "node:os";
 import {join} from "node:path";
 import {execFileSync} from "node:child_process";
-function planFixture({files = [], fork = false, state = 'open', currentSha = sha(1)} = {}) {
+function planFixture({files = [], fork = false, labeled = true, draft = false, author = 'contributor', state = 'open', currentSha = sha(1)} = {}) {
   const outputs = {};
   let requestedPages = false;
   const core = {setOutput: (key, value) => {outputs[key] = value;}, summary: {addHeading() {return this;}, addCodeBlock() {return this;}, async write() {}}};
-  const context = {repo: {owner: 'Zli-UoA', repo: 'zoo2'}, sha: sha(99), payload: {pull_request: {number: 7, head: {sha: sha(1), repo: {full_name: fork ? 'someone/zoo2' : 'Zli-UoA/zoo2'}}}}};
+  const context = {repo: {owner: 'Zli-UoA', repo: 'zoo2'}, sha: sha(99), payload: {inputs: {preview_pr: "7", preview_sha: sha(1)}}};
   let requestedVersions = false;
-  const github = {rest: {pulls: {get: async () => ({data: {state, head: {sha: currentSha}}}), listFiles: 'listFiles'}, packages: {getAllPackageVersionsForPackageOwnedByOrg: 'versions'}}, paginate: async (method, params) => {
+  const github = {rest: {repos: {getBranch: async () => ({data: {commit: {sha: context.sha}}})}, pulls: {get: async () => ({data: {state, draft, user: {login: author},
+    labels: labeled ? [{name: 'preview'}] : [], head: {sha: currentSha, repo: {full_name: fork ? 'someone/zoo2' : 'Zli-UoA/zoo2'}}}}), listFiles: 'listFiles'}, packages: {getAllPackageVersionsForPackageOwnedByOrg: 'versions'}}, paginate: async (method, params) => {
     assert.equal(params.per_page, 100);
     // latest は main の SHA 98 を指す。より新しいバージョンがあっても昇格済みの SHA を使う。
+    if (params.package_name?.startsWith('zoo2-preview-')) return [];
     if (method === 'versions') { requestedVersions = true; return [version(2, [sha(97)]), version(1, ['latest', sha(98), '1.0.10'])]; }
     assert.equal(method, 'listFiles'); requestedPages = true; return files;
   }};
@@ -138,6 +140,15 @@ test('PR plan uses head SHA, paginated whole-PR diff, and aliases unchanged comp
   assert.deepEqual(JSON.parse(fixture.outputs.aliases), [{component: 'frontend', source: `preview-${sha(98)}`}, {component: 'sfu-bridge', source: sha(98)}, {component: 'zoobot', source: sha(98)}]);
   assert.deepEqual(JSON.parse(fixture.outputs.matrix), {include: [{component: 'backend'}, {component: 'migrate'}]});
 });
+test("PR aliases use the original Preview build after promotion to a later SHA", async () => {
+  const f = planFixture();
+  f.github.paginate = async method => method === "versions"
+    ? [version(1, [sha(97), "1.0.10", `commit-1.0.10-${sha(98)}`])]
+    : [{filename: "frontend/src/app.ts"}];
+  await plan(f);
+  assert.deepEqual(JSON.parse(f.outputs.aliases).map(a => a.source), Array(4).fill(sha(97)));
+});
+
 test('renames include the original path; huge diffs build all images', async () => {
   const rename = planFixture({files: [{filename: 'docs/old.rs', previous_filename: 'backend/src/old.rs'}]});
   await plan(rename);
@@ -149,14 +160,32 @@ test('renames include the original path; huge diffs build all images', async () 
   assert.deepEqual(JSON.parse(huge.outputs.aliases), []);
   assert.equal(huge.readVersions(), false);
 });
-test('fork, closed and stale PRs do not publish', async () => {
-  for (const options of [{fork: true}, {state: 'closed'}, {currentSha: sha(2)}]) {
+test('only labeled ready same-repository PRs at the current head may publish', async () => {
+  for (const options of [{fork: true}, {state: 'closed'}, {currentSha: sha(2)}, {labeled: false}, {draft: true}, {author: 'dependabot[bot]'}]) {
     const fixture = planFixture(options);
     await plan(fixture);
     assert.equal(fixture.outputs.enabled, 'false');
     assert.equal(fixture.outputs.matrix, undefined);
+    assert.equal(fixture.paginated(), false);
+    assert.equal(fixture.readVersions(), false);
   }
 });
+test("an overlapping manual label skips a complete Preview but repairs missing tags", async () => {
+  const fixture = planFixture();
+  let complete = true;
+  fixture.github.paginate = async (method, {package_name}) => {
+    if (method === "listFiles") return [{filename: "frontend/src/app.ts"}];
+    if (!complete && package_name === "zoo2-preview-frontend") return [];
+    return [version(1, [`pr-7-${sha(1)}`])];
+  };
+  await plan(fixture);
+  assert.equal(fixture.outputs.enabled, "false");
+  complete = false;
+  await plan(fixture);
+  assert.equal(fixture.outputs.enabled, "true");
+  assert.equal(fixture.outputs.sha, sha(1));
+});
+
 test('docs-only PR publishes nothing and does not read the main SHA', async () => {
   const fixture = planFixture({files: [{filename: 'frontend/README.md'}, {filename: 'docs/a.md', previous_filename: 'docs/b.md'}]});
   await plan(fixture);
@@ -196,6 +225,87 @@ test('hadPreviewChanges treats a truncated Compare diff as already previewed', (
   assert.equal(hadPreviewChanges(truncated), true);
   assert.equal(hadPreviewChanges(truncated.slice(0, 299)), false);
 });
+test("main reuses an unpublished backend and the released migration without scheduling builds", async () => {
+  const f = planFixture();
+  f.context.payload = {};
+  f.context.runNumber = 42;
+  const backend = { ...version(1, [sha(97)]), name: "sha256:" + "a".repeat(64) };
+  const release = { ...version(2, [sha(98), "1.0.10"]), name: "sha256:" + "b".repeat(64) };
+  f.github.paginate = async (_, {package_name}) => package_name.endsWith("-backend") ? [backend, release] : [release];
+  await plan({...f, changedPaths: async base => base === sha(98) ? ["backend/src/lib.rs"] : ["AGENTS.md"]});
+  assert.equal(f.outputs.enabled, "true");
+  assert.equal(f.outputs.has_images, "false");
+  const selected = JSON.parse(f.outputs.selected);
+  assert.deepEqual(selected, ["backend", "migrate"]);
+  const aliases = promotionAliases(selected, sha(99), f.outputs.release, JSON.parse(f.outputs.reuse));
+  assert.deepEqual(aliases.slice(0, 2).map(([,tag]) => tag), Array(2).fill("plan-1.0.42-backend_migrate"));
+  assert.deepEqual(aliases.filter(([,tag]) => tag === "commit-1.0.42-" + sha(99)).map(a => a[2]),
+    [backend.name, release.name]);
+  assert.deepEqual(aliases.at(-1), ["ghcr.io/zli-uoa/zoo2-migrate", "1.0.42", release.name]);
+});
+
+test("reverse push arrival keeps the newest main and drops stale work before package reads", async () => {
+  const workflow = readFileSync(new URL('../workflows/cd-images.yaml', import.meta.url), 'utf8');
+  assert.match(workflow, /^  queue: max$/m);
+  assert.match(workflow, /^  cancel-in-progress: false$/m);
+  const source = workflow.split("      - id: current")[1].split("          script: |\n")[1].split("      - if:")[0];
+  const check = new (async () => {}).constructor("github", "context", source);
+  const f = planFixture();
+  f.context.payload = {};
+  f.github.rest.repos.getBranch = async () => ({data: {commit: {sha: sha(100)}}});
+  assert.equal(await check(f.github, {...f.context, sha: sha(100)}), true);
+  assert.equal(await check(f.github, f.context), false);
+  await plan(f);
+  assert.equal(f.outputs.enabled, "false");
+  assert.equal(f.readVersions(), false);
+});
+
+test("missing Preview, changed client types and unverified OIDC prevent reuse", async () => {
+  const f = planFixture();
+  f.context.payload = {};
+  f.context.runNumber = 42;
+  const candidate = {...version(1, [sha(97)]), name: "sha256:" + "c".repeat(64)};
+  const release = {...version(2, [sha(98), "1.0.10"]), name: "sha256:" + "b".repeat(64)};
+  f.github.paginate = async (_, {package_name}) => {
+    if (package_name === "zoo2-preview-migrate") return [];
+    if (package_name === "zoo2-preview-frontend") return [version(3, [`preview-${sha(97)}`])];
+    return [candidate, release];
+  };
+  await plan({...f, changedPaths: async base => base === sha(98)
+    ? ["frontend/src/app.ts", "client-types/src/lib.rs"] : ["client-types/src/lib.rs"]});
+  assert.deepEqual(JSON.parse(f.outputs.matrix).include.map(c => c.component), ["frontend", "backend", "migrate"]);
+});
+
+test("a new main repairs a partially released plan even after the remaining change was reverted", async () => {
+  const old = {tag: "1.0.10", sha: sha(98)};
+  const frontend = {tag: "1.0.11", sha: sha(99), tags: ["plan-1.0.11-frontend_backend_migrate"]};
+  const deployed = {frontend, backend: old, migrate: old, "sfu-bridge": old, zoobot: old};
+  assert.deepEqual(await mainComponents(sha(100), deployed, async () => []), ["frontend", "backend", "migrate"]);
+});
+
+test("a same-SHA retry binds the current OIDC settings to the exact digest before promotion", async () => {
+  const env = {VITE_OIDC_ISSUER: "https://example.invalid", VITE_OIDC_CLIENT_ID: "client"};
+  const config = oidcConfig(env);
+  const build = sha(99);
+  const digest = "sha256:" + "a".repeat(64);
+  const image = {...version(1, [build]), name: digest};
+  const marker = `oidc-${build}-${config}`;
+  const f = planFixture();
+  f.github.paginate = async () => [image, version(2, [marker])];
+  const verify = expected => verifiedFrontend(f.github, "Zli-UoA", build, config, expected, env);
+  await assert.rejects(verify(), /new commit/);
+  image.metadata.container.tags.push(marker);
+  assert.deepEqual(await verify(), {build, digest});
+  await assert.rejects(verify({build, digest: "sha256:" + "b".repeat(64)}), /new commit/);
+  const older = sha(98);
+  const candidate = {...version(3, [older, `oidc-${older}-${config}`]), name: "sha256:" + "c".repeat(64)};
+  f.github.paginate = async () => [candidate, version(4, [build])];
+  await assert.rejects(verify({build: older, digest: candidate.name}), /new commit/);
+  f.github.paginate = async () => [image];
+  env.VITE_OIDC_CLIENT_ID = "changed";
+  await assert.rejects(verify(), /new commit/);
+});
+
 test("main selects only frontend for a frontend-only diff", async () => {
   const fixture = planFixture();
   fixture.context.payload = {};
@@ -266,18 +376,25 @@ test("Git planning reads beyond 300 paths without rebuilding unrelated component
 test('image planning cannot be excluded by GitHub path truncation', () => {
   const workflow = readFileSync(new URL('../workflows/cd-images.yaml', import.meta.url), 'utf8');
   assert.doesNotMatch(workflow, /^    paths:/m);
-  assert.match(workflow, /pull_request:\n/);
+  assert.match(workflow, /workflow_dispatch:\n/);
   assert.match(workflow, /push:\n    branches: \[main\]/);
 });
 
 import cleanup from './image-cleanup.mjs';
-function cleanupFixture({dryRun = false, changedTags = false, denied = false, reopened = false, publishing = false, missingManifest = false, deleteFails = false} = {}) {
+function cleanupFixture({pinned = false, dryRun = false, changedTags = false, denied = false, reopened = false, publishing = false, missingManifest = false, deleteFails = false} = {}) {
   const versions = [
     version(1, [`pr-7-${sha(1)}`]), version(2, []),
     version(3, ['latest']), version(4, []), version(5, [], 0.1), version(6, []),
   ];
   // index 3 は残す対象で 4 を参照する。index 1 は削除してよく、6 を参照する。
   const children = {[versions[2].name]: versions[3].name, [versions[0].name]: versions[5].name};
+  if (pinned) {
+    const index = "sha256:eec5515db6e70cadf667ea283fc61269bd9a1fe414eab21eef03ced4ee3bacdb";
+    versions[0] = {...version(1, [sha(1)], 30), name: index};
+    children[index] = versions[5].name;
+    children[versions[5].name] = versions[1].name;
+    versions.push(...Array.from({length: 16}, (_, i) => version(i + 7, [sha(i + 7)])));
+  }
   const deleted = [];
   const rows = [];
   const summary = {addHeading() {return this;}, addTable(table) {rows.push(...table.slice(1)); return this;}, async write() {}};
@@ -307,7 +424,7 @@ function cleanupFixture({dryRun = false, changedTags = false, denied = false, re
     paginate: async (method, params) => {
       assert.equal(params.per_page, 100);
       if (method === 'pulls') { calls.pulls++; return []; }
-      if (params.package_name !== 'zoo2-preview-frontend') throw {status: 404};
+      if (params.package_name !== (pinned ? 'zoo2-backend' : 'zoo2-preview-frontend')) throw {status: 404};
       return versions;
     },
   };
@@ -316,11 +433,11 @@ function cleanupFixture({dryRun = false, changedTags = false, denied = false, re
   const fetchMock = async url => {
     if (url.includes('/token?')) return {ok: true, json: async () => ({token: 'test'})};
     const digest = url.split('/').at(-1);
-    if (missingManifest && digest === versions[2].name) return {ok: false, status: 404};
+    if (missingManifest && digest === versions[pinned ? 0 : 2].name) return {ok: false, status: 404};
     const child = children[digest];
     return {ok: true, status: 200, json: async () => child ? {manifests: [{digest: child}]} : {}};
   };
-  return {github, context, core, deleted, rows, calls, fetchMock, dryRun};
+  return {github, context, core, deleted, rows, calls, fetchMock, dryRun, production: pinned};
 }
 async function runCleanupFixture(options, fixture = cleanupFixture(options)) {
   const originalFetch = globalThis.fetch;
@@ -334,6 +451,14 @@ async function runCleanupFixture(options, fixture = cleanupFixture(options)) {
   }
   return fixture;
 }
+test('production preserves the pinned backend index and nested manifests beyond 15 generations', async () => {
+  const fixture = await runCleanupFixture({pinned: true});
+  assert.deepEqual(fixture.deleted, [22]);
+  const missing = cleanupFixture({pinned: true, missingManifest: true});
+  await assert.rejects(runCleanupFixture({}, missing), /404/);
+  assert.deepEqual(missing.deleted, []);
+});
+
 test('cleanup API flow deletes disposable versions and protects retained index children', async () => {
   const fixture = await runCleanupFixture({});
   assert.deepEqual(fixture.deleted, [1, 2, 6]);
