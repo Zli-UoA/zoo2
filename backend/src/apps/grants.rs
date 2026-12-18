@@ -791,24 +791,14 @@ async fn update_workspace_settings(
     let mut db = s.db.clone();
     let mut tx = db.transaction().await?;
     require_admin(&mut tx, &s, &user).await?;
-    let enabled = if b.unjoined_posts_enabled {
-        "true"
-    } else {
-        "false"
-    };
-    // 設定の行を先にロックし、同じ値の指定でも、返す値が要求の確定まで他の変更に変わらないようにする。
-    one(&mut tx,"SELECT json_build_object('on',apps_unjoined_posts)::text FROM workspace_settings WHERE id='workspace' FOR UPDATE",&[]).await?;
-    // 値が変わったときだけ、誰がいつ変えたかを workspace_audit_log に同じトランザクションで残す。
-    let changed = query(&mut tx,"UPDATE workspace_settings SET apps_unjoined_posts=$1::boolean WHERE id='workspace' AND apps_unjoined_posts IS DISTINCT FROM $1::boolean RETURNING '{}'::text",&[enabled]).await?;
-    if !changed.is_empty() {
-        toasty::sql::statement(
-            "INSERT INTO workspace_audit_log(id,actor_id,action) VALUES($1,$2,$3)",
-        )
-        .bind(uuid::Uuid::new_v4().to_string().as_str())
-        .bind(user.id.as_str())
-        .bind(format!("app_settings.unjoined_posts enabled:{enabled}").as_str())
-        .exec(&mut tx)
-        .await?;
+    if !citadel_core::workspace_app_policy::set_unjoined_posting(
+        &mut tx,
+        &user.id,
+        b.unjoined_posts_enabled,
+    )
+    .await?
+    {
+        return Err(AppError::NotFound("App resource not found".into()));
     }
     let row = one(&mut tx,"SELECT json_build_object('unjoined_posts_enabled',apps_unjoined_posts)::text FROM workspace_settings WHERE id='workspace'",&[]).await?;
     // 設定の行のロックを待つ間に管理者でなくなった・停止された利用者の変更は、コミットの前に拒否する（403）。

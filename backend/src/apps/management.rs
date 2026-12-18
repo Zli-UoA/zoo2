@@ -53,10 +53,7 @@ pub async fn attach_webhook(
 ) -> Result<(), AppError> {
     toasty::sql::statement("INSERT INTO apps(id,owner_id,bot_user_id,name,status,manifest) VALUES($1,$2,$1,$3,'installed','{\"notification_only\":true,\"scopes\":[],\"events\":[]}')")
  .bind(user).bind(owner).bind(name).exec(tx).await?;
-    toasty::sql::statement("UPDATE users SET app_id=$1 WHERE id=$1")
-        .bind(user)
-        .exec(tx)
-        .await?;
+    citadel_core::app_bots::link_webhook_account(tx, user).await?;
     toasty::sql::statement("INSERT INTO app_installations(id,app_id,revision,manifest) SELECT id,id,revision,manifest FROM apps WHERE id=$1").bind(user).exec(tx).await?;
     Ok(())
 }
@@ -155,22 +152,16 @@ async fn create(
             &bot[..8]
         )
     });
-    toasty::sql::statement(
-        "INSERT INTO users(id,user_name,display_name,is_bot) VALUES($1,$2,$3,true)",
-    )
-    .bind(bot.as_str())
-    .bind(username)
-    .bind(input.name.trim())
-    .exec(&mut tx)
-    .await?;
+    citadel_core::app_bots::create_bot_account(&mut tx, &bot, &username, input.name.trim()).await?;
     toasty::sql::statement("INSERT INTO apps(id,owner_id,bot_user_id,name,description,icon_url,manifest) VALUES($1,$2,$3,$4,$5,NULLIF($6,''),$7)")
  .bind(id.as_str()).bind(actor.id.as_str()).bind(bot.as_str()).bind(input.name.trim()).bind(input.description.as_str()).bind(input.icon_url.as_deref().unwrap_or("")).bind(serde_json::to_string(&input.manifest).unwrap()).exec(&mut tx).await?;
-    toasty::sql::statement("UPDATE users SET app_id=$1,avatar_url=NULLIF($3,'') WHERE id=$2")
-        .bind(id.as_str())
-        .bind(bot.as_str())
-        .bind(input.icon_url.as_deref().unwrap_or(""))
-        .exec(&mut tx)
-        .await?;
+    citadel_core::app_bots::link_app_account(
+        &mut tx,
+        &id,
+        &bot,
+        input.icon_url.as_deref().unwrap_or(""),
+    )
+    .await?;
     audit(&mut tx, &id, &actor.id, "created").await?;
     tx.commit().await?;
     Ok(Json(json!({"id":id,"bot_user_id":bot,"status":"draft"})))
@@ -202,7 +193,14 @@ async fn update(
     let changed = old != input.manifest;
     toasty::sql::statement("UPDATE apps SET name=$2,description=$3,icon_url=NULLIF($4,''),manifest=$5,revision=revision+CASE WHEN $6::boolean THEN 1 ELSE 0 END,status=CASE WHEN $6::boolean THEN 'draft' ELSE status END,updated_at=CURRENT_TIMESTAMP WHERE id=$1")
  .bind(id.as_str()).bind(input.name.trim()).bind(input.description.as_str()).bind(input.icon_url.as_deref().unwrap_or("")).bind(serde_json::to_string(&input.manifest).unwrap()).bind(if changed {"true"}else{"false"}).exec(&mut tx).await?;
-    toasty::sql::statement("UPDATE users SET display_name=$2,avatar_url=NULLIF($3,''),user_name=COALESCE(NULLIF($4,''),user_name),updated_at=CURRENT_TIMESTAMP WHERE id=$1").bind(app["bot_user_id"].as_str().unwrap()).bind(input.name.trim()).bind(input.icon_url.as_deref().unwrap_or("")).bind(input.bot_username.as_deref().unwrap_or("")).exec(&mut tx).await?;
+    citadel_core::app_bots::update_bot_profile(
+        &mut tx,
+        app["bot_user_id"].as_str().unwrap(),
+        input.name.trim(),
+        input.icon_url.as_deref().unwrap_or(""),
+        input.bot_username.as_deref().unwrap_or(""),
+    )
+    .await?;
     audit(&mut tx, &id, &actor.id, "updated").await?;
     let saved = one(&mut tx,"SELECT json_build_object('updated_at',updated_at,'revision',revision)::text FROM apps WHERE id=$1",&[&id]).await?;
     tx.commit().await?;
@@ -269,7 +267,7 @@ async fn action(
   toasty::sql::statement("UPDATE apps SET status='disabled' WHERE id=$1").bind(id.as_str()).exec(&mut tx).await?;
   toasty::sql::statement("UPDATE app_installations SET active=false WHERE app_id=$1").bind(id.as_str()).exec(&mut tx).await?;
   toasty::sql::statement("UPDATE app_credentials SET revoked_at=now() WHERE installation_id IN(SELECT id FROM app_installations WHERE app_id=$1)").bind(id.as_str()).exec(&mut tx).await?;
-  toasty::sql::statement("DELETE FROM channel_user WHERE user_id=$1").bind(app["bot_user_id"].as_str().unwrap()).exec(&mut tx).await?;
+  citadel_core::app_bots::remove_bot_memberships(&mut tx, app["bot_user_id"].as_str().unwrap()).await?;
   json!({"status":"disabled"})
  },
  "rotate-signing-secret"=>{
@@ -411,9 +409,10 @@ async fn add_channel(
         if c.encrypted {
             crate::routes::e2ee_channels::check_member_limit(&mut tx, &channel, 1).await?;
             // 許可は channel_user の行より先に置く（DB のトリガー `e2ee_reject_bot_members` が見る）。
-            toasty::sql::statement("INSERT INTO e2ee_bot_grants(channel_id,bot_user_id,granted_by) VALUES($1,$2,$3) ON CONFLICT (channel_id,bot_user_id) DO UPDATE SET granted_by=EXCLUDED.granted_by,created_at=now()").bind(channel.as_str()).bind(bot.as_str()).bind(actor.id.as_str()).exec(&mut tx).await?;
+            citadel_core::app_bots::grant_encrypted_bot_access(&mut tx, &channel, &bot, &actor.id)
+                .await?;
         }
-        toasty::sql::statement("INSERT INTO channel_user(channel_id,user_id,joined_at) VALUES($1,$2,CURRENT_TIMESTAMP) ON CONFLICT DO NOTHING").bind(channel.as_str()).bind(bot.as_str()).exec(&mut tx).await?;
+        citadel_core::app_bots::join_bot(&mut tx, &channel, &bot).await?;
         // メンバーが実際に増えたときだけ増やす（参加した Bot の端末は、これ以降のセッションだけを受け取る）。
         if c.encrypted {
             crate::routes::e2ee_channels::bump_channel_epoch(&mut tx, &channel).await?;
@@ -449,15 +448,15 @@ async fn remove_channel(
     .await?
     .first()
     .is_some_and(|row| row["encrypted"] == true);
+    let bot = query(
+        &mut tx,
+        "SELECT to_json(bot_user_id)::text FROM apps WHERE id = $1",
+        &[&id],
+    )
+    .await?;
     if encrypted {
         // 退出と同じく、Bot のメンバー単位のロック、チャンネルの行の順に取る。
-        let bots = query(
-            &mut tx,
-            "SELECT to_json(bot_user_id)::text FROM apps WHERE id = $1",
-            &[id.as_str()],
-        )
-        .await?;
-        let bots: Vec<&str> = bots.iter().filter_map(Value::as_str).collect();
+        let bots: Vec<&str> = bot.iter().filter_map(Value::as_str).collect();
         crate::routes::e2ee_channels::lock_members(&mut tx, &bots).await?;
         toasty::sql::statement("SELECT 1 FROM channels WHERE id = $1 FOR NO KEY UPDATE")
             .bind(channel.as_str())
@@ -475,9 +474,13 @@ async fn remove_channel(
         return Err(AppError::Forbidden("Channel manager required".into()));
     }
     // Bot の許可（e2ee_bot_grants）は、channel_user の行の削除のトリガーで消える（#366）。
-    let removed = toasty::sql::statement("DELETE FROM channel_user WHERE channel_id=$1 AND user_id IN(SELECT bot_user_id FROM apps WHERE id=$2)").bind(channel.as_str()).bind(id.as_str()).exec(&mut tx).await?;
+    let removed = if let Some(bot_id) = bot.first().and_then(Value::as_str) {
+        citadel_core::app_bots::remove_bot_membership(&mut tx, &channel, bot_id).await?
+    } else {
+        false
+    };
     // 暗号化チャンネルでは、外した Bot の端末にそれ以降のセッションを配らないよう、epoch を増やす。
-    if c.encrypted && removed > 0 {
+    if c.encrypted && removed {
         crate::routes::e2ee_channels::bump_channel_epoch(&mut tx, &channel).await?;
     }
     audit(&mut tx, &id, &actor.id, "channel.removed").await?;

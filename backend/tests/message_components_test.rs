@@ -9,6 +9,9 @@ use serde_json::{Value, json};
 use tower::ServiceExt;
 use uuid::Uuid;
 
+// Both backfill tests can rewrite the other test's fixture in the shared database.
+static BACKFILL_TEST_LOCK: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
+
 async fn request_with_headers(
     app: &Router,
     method: &str,
@@ -493,7 +496,120 @@ async fn external_selects_ask_the_app_for_options() -> anyhow::Result<()> {
 }
 
 #[tokio::test]
+async fn restores_unfurls_after_the_projection_batch_is_interrupted() -> anyhow::Result<()> {
+    use backend::components::backfill::{from_line, restore, run, to_line};
+
+    let _guard = BACKFILL_TEST_LOCK.lock().await;
+    let f = fixture().await?;
+    let first = app_message(&f).await;
+    let second = app_message(&f).await;
+    let mut db = f.state.db.clone();
+    let legacy = r#"[{"url":"https://example.com/x","card":{"title":"X"}}]"#;
+    let mut tx = db.transaction().await?;
+    for mid in [&first, &second] {
+        apps::one(&mut tx, "INSERT INTO app_link_unfurls(message_id,installation_id,url,card) VALUES($1,$2,'https://example.com/x','{\"title\":\"X\"}') RETURNING '{}'::text", &[mid, &f.installation]).await?;
+        apps::one(
+            &mut tx,
+            "UPDATE messages SET app_unfurls=$2 WHERE id=$1 RETURNING '{}'::text",
+            &[mid, legacy],
+        )
+        .await?;
+    }
+    tx.commit().await?;
+
+    let belongs_to_fixture =
+        |change: &backend::components::backfill::Change| match change.table.as_str() {
+            "messages.app_unfurls" => change.id == first || change.id == second,
+            "app_link_unfurls" => {
+                let key: [String; 3] = serde_json::from_str(&change.id).unwrap();
+                key[0] == first || key[0] == second
+            }
+            _ => false,
+        };
+    let mut lines = Vec::new();
+    let mut projections = 0;
+    let interrupted = run(&db, true, |change| {
+        if !belongs_to_fixture(change) {
+            return Ok(());
+        }
+        lines.push(to_line(change));
+        if change.table == "messages.app_unfurls" {
+            projections += 1;
+            if projections == 2 {
+                return Err(std::io::Error::other(
+                    "stop after the second projection backup",
+                ));
+            }
+        }
+        Ok(())
+    })
+    .await;
+    assert!(interrupted.is_err());
+    assert_eq!(projections, 2);
+    let changes: Vec<_> = lines
+        .iter()
+        .map(|line| from_line(line))
+        .collect::<Result<_, _>>()?;
+    let snapshot = "SELECT json_build_array(m.app_unfurls,u.components IS NULL)::text
+                    FROM messages m JOIN app_link_unfurls u ON u.message_id=m.id WHERE m.id=$1";
+    let mut tx = db.transaction().await?;
+    for mid in [&first, &second] {
+        assert_eq!(
+            apps::one(&mut tx, snapshot, &[mid]).await?,
+            json!([legacy, false])
+        );
+    }
+    tx.rollback().await?;
+
+    assert_eq!(restore(&db, &changes).await?, 2);
+    assert_eq!(restore(&db, &changes).await?, 0);
+    let mut tx = db.transaction().await?;
+    for mid in [&first, &second] {
+        assert_eq!(
+            apps::one(&mut tx, snapshot, &[mid]).await?,
+            json!([legacy, true])
+        );
+    }
+    tx.rollback().await?;
+
+    let mut applied = Vec::new();
+    run(&db, true, |change| {
+        if belongs_to_fixture(change) {
+            applied.push(change.clone());
+        }
+        Ok(())
+    })
+    .await?;
+    let mut tx = db.transaction().await?;
+    apps::one(
+        &mut tx,
+        "UPDATE messages SET app_unfurls='[]' WHERE id=$1 RETURNING '{}'::text",
+        &[&first],
+    )
+    .await?;
+    tx.commit().await?;
+    let second_projection = applied
+        .iter_mut()
+        .find(|c| c.table == "messages.app_unfurls" && c.id == second)
+        .unwrap();
+    second_projection.old = Value::Null;
+    assert_eq!(restore(&db, &applied).await?, 2);
+    let mut tx = db.transaction().await?;
+    assert_eq!(
+        apps::one(&mut tx, snapshot, &[&first]).await?,
+        json!(["[]", false])
+    );
+    assert_eq!(
+        apps::one(&mut tx, snapshot, &[&second]).await?,
+        json!([null, true])
+    );
+    tx.rollback().await?;
+    Ok(())
+}
+
+#[tokio::test]
 async fn backfill_moves_legacy_cards_and_blocks_and_can_be_restored() -> anyhow::Result<()> {
+    let _guard = BACKFILL_TEST_LOCK.lock().await;
     let f = fixture().await?;
     let mid = app_message(&f).await;
     let mut db = f.state.db.clone();

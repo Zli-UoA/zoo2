@@ -1104,6 +1104,426 @@ async fn file_lifecycle_rate_limit_and_app_administration_have_real_sources() ->
     Ok(())
 }
 
+async fn backend_pid(tx: &mut toasty::Transaction<'_>) -> anyhow::Result<i64> {
+    let pid = apps::one(tx, "SELECT to_json(pg_backend_pid())::text", &[]).await?;
+    pid.as_i64()
+        .ok_or_else(|| anyhow::anyhow!("PostgreSQL backend PID"))
+}
+
+async fn wait_for_blocked_session(state: &AppState, blocker: i64) -> anyhow::Result<i64> {
+    let mut db = state.db.clone();
+    tokio::time::timeout(std::time::Duration::from_secs(5), async {
+        loop {
+            let mut observer = db.transaction().await?;
+            let blocked = apps::one(
+                &mut observer,
+                "SELECT COALESCE(json_agg(pid),'[]'::json)::text FROM pg_stat_activity
+                 WHERE datname=current_database() AND wait_event_type='Lock'
+                   AND $1::text::int=ANY(pg_blocking_pids(pid))",
+                &[&blocker.to_string()],
+            )
+            .await?;
+            observer.rollback().await?;
+            let sessions = blocked.as_array().expect("blocked sessions");
+            anyhow::ensure!(
+                sessions.len() <= 1,
+                "multiple sessions blocked by {blocker}: {blocked}"
+            );
+            if let [session] = sessions.as_slice() {
+                return Ok(session.as_i64().expect("blocked backend PID"));
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+        }
+    })
+    .await?
+}
+
+#[tokio::test]
+async fn unfurl_rechecks_membership_and_token_after_waiting_for_an_edited_post()
+-> anyhow::Result<()> {
+    for (change, status) in [
+        ("removed", StatusCode::BAD_REQUEST),
+        ("membership", StatusCode::NOT_FOUND),
+        ("revocation", StatusCode::UNAUTHORIZED),
+        ("scope", StatusCode::UNAUTHORIZED),
+        ("draft", StatusCode::FORBIDDEN),
+        ("pending", StatusCode::FORBIDDEN),
+        ("expired_draft", StatusCode::UNAUTHORIZED),
+        ("revoked_pending", StatusCode::UNAUTHORIZED),
+        ("scope_pending", StatusCode::UNAUTHORIZED),
+    ] {
+        let f = fixture_with_pool(json!([]), 8).await?;
+        let (initial_content, edited_content) = if change == "removed" {
+            ("https://example.com/new", "After the link was removed")
+        } else {
+            ("Before the link was added", "https://example.com/new")
+        };
+        let message = ok(
+            &f.app,
+            "POST",
+            "/api/messages",
+            &f.owner,
+            json!({"channel_id":f.channel,"content":initial_content}),
+        )
+        .await;
+        let id = message["data"]["id"].as_str().unwrap();
+        let mut db = f.state.db.clone();
+        let mut holder = db.transaction().await?;
+        apps::one(
+            &mut holder,
+            "UPDATE messages SET content=$2 WHERE id=$1 RETURNING '{}'::text",
+            &[id, edited_content],
+        )
+        .await?;
+        let router = f.app.clone();
+        let path = format!("/api/apps/v1/messages/{id}/unfurls");
+        let token = f.token.clone();
+        let request = tokio::spawn(async move {
+            request(
+                &router,
+                "POST",
+                &path,
+                &token,
+                json!({"url":"https://example.com/new","card":{"title":"New"}}),
+            )
+            .await
+        });
+        wait_for_blocked_session(&f.state, backend_pid(&mut holder).await?).await?;
+        match change {
+            "membership" => {
+                apps::one(&mut holder,"DELETE FROM channel_user WHERE channel_id=$1 AND user_id=$2 RETURNING '{}'::text",&[&f.channel,&f.bot]).await?;
+            }
+            "revocation" | "revoked_pending" => {
+                apps::one(&mut holder,"UPDATE app_credentials SET revoked_at=now() WHERE installation_id=$1 AND user_id IS NULL RETURNING '{}'::text",&[&f.installation]).await?;
+            }
+            "scope" | "scope_pending" => {
+                apps::one(&mut holder,"UPDATE app_credentials SET scopes=(scopes::jsonb-'links:write')::text WHERE installation_id=$1 AND user_id IS NULL RETURNING '{}'::text",&[&f.installation]).await?;
+            }
+            "expired_draft" => {
+                apps::one(&mut holder,"UPDATE app_credentials SET expires_at=now() WHERE installation_id=$1 AND user_id IS NULL RETURNING '{}'::text",&[&f.installation]).await?;
+            }
+            "removed" | "draft" | "pending" => {}
+            _ => unreachable!(),
+        }
+        let app_status = match change {
+            "draft" | "expired_draft" => Some("draft"),
+            "pending" | "revoked_pending" | "scope_pending" => Some("pending"),
+            _ => None,
+        };
+        if let Some(app_status) = app_status {
+            apps::one(
+                &mut holder,
+                "UPDATE apps SET status=$2 WHERE id=$1 RETURNING '{}'::text",
+                &[&f.id, app_status],
+            )
+            .await?;
+        }
+        holder.commit().await?;
+        let (actual, body) = request.await?;
+        assert_eq!(actual, status, "{change}: {body}");
+        if change == "removed" {
+            assert_eq!(body["error"], "Link is not present in this message");
+        }
+        if status == StatusCode::FORBIDDEN {
+            assert_eq!(body["code"], "APP_PENDING_APPROVAL", "{change}: {body}");
+        }
+        let mut check = db.transaction().await?;
+        let unchanged = apps::one(&mut check, "SELECT to_json(app_unfurls IS NULL AND NOT EXISTS(SELECT 1 FROM app_link_unfurls WHERE message_id=$1))::text FROM messages WHERE id=$1", &[id]).await?;
+        assert_eq!(unchanged, true);
+    }
+    Ok(())
+}
+
+#[tokio::test]
+async fn oversized_unfurl_url_is_rejected_without_writing() -> anyhow::Result<()> {
+    let f = fixture().await?;
+    let compressible_url = format!("https://example.com/object?q={}", "a".repeat(32_768));
+    let message = ok(
+        &f.app,
+        "POST",
+        "/api/messages",
+        &f.owner,
+        json!({"channel_id":f.channel,"content":compressible_url}),
+    )
+    .await;
+    let id = message["data"]["id"].as_str().unwrap();
+    let path = format!("/api/apps/v1/messages/{id}/unfurls");
+    // These keys exceed the B-tree page limit and the index tuple format limit, respectively.
+    for chunks in [160, 1_024] {
+        let query: String = (0..chunks)
+            .map(|_| Uuid::new_v4().simple().to_string())
+            .collect();
+        let url = format!("https://example.com/object?q={query}");
+        let message = ok(
+            &f.app,
+            "POST",
+            "/api/messages",
+            &f.owner,
+            json!({"channel_id":f.channel,"content":url}),
+        )
+        .await;
+        let id = message["data"]["id"].as_str().unwrap();
+        let (status, body) = request(
+            &f.app,
+            "POST",
+            &format!("/api/apps/v1/messages/{id}/unfurls"),
+            &f.token,
+            json!({"url":url,"card":{"title":"Preview"}}),
+        )
+        .await;
+        assert_eq!(status, StatusCode::BAD_REQUEST, "{chunks} chunks: {body}");
+
+        assert_eq!(body["error"], "Link is too long for a preview");
+
+        let mut db = f.state.db.clone();
+        let mut tx = db.transaction().await?;
+        let unchanged = apps::one(
+            &mut tx,
+            "SELECT to_json(app_unfurls IS NULL AND NOT EXISTS(SELECT 1 FROM app_link_unfurls WHERE message_id=$1))::text FROM messages WHERE id=$1",
+            &[id],
+        )
+        .await?;
+        assert_eq!(unchanged, true);
+    }
+
+    ok(
+        &f.app,
+        "POST",
+        &path,
+        &f.token,
+        json!({"url":compressible_url,"card":{"title":"Preview"}}),
+    )
+    .await;
+    let mut db = f.state.db.clone();
+    let mut tx = db.transaction().await?;
+    let projection = apps::one(
+        &mut tx,
+        "SELECT app_unfurls FROM messages WHERE id=$1",
+        &[id],
+    )
+    .await?;
+    assert_eq!(projection[0]["url"], compressible_url);
+    Ok(())
+}
+
+#[tokio::test]
+async fn unfurl_same_key_waits_for_the_unfurl_row_before_locking_the_post() -> anyhow::Result<()> {
+    let f = fixture_with_pool(json!([]), 8).await?;
+    let message = ok(
+        &f.app,
+        "POST",
+        "/api/messages",
+        &f.owner,
+        json!({"channel_id":f.channel,"content":"https://example.com/object"}),
+    )
+    .await;
+    let id = message["data"]["id"].as_str().unwrap();
+    let path = format!("/api/apps/v1/messages/{id}/unfurls");
+    let original = json!({"url":"https://example.com/object","card":{"title":"Original"}});
+    tokio::join!(
+        ok(&f.app, "POST", &path, &f.token, original.clone()),
+        ok(&f.app, "POST", &path, &f.token, original),
+    );
+    let mut db = f.state.db.clone();
+    let mut legacy = db.transaction().await?;
+    apps::one(&mut legacy,"UPDATE app_link_unfurls SET card='{\"title\":\"Legacy\"}' WHERE message_id=$1 AND installation_id=$2 AND url='https://example.com/object' RETURNING '{}'::text", &[id,&f.installation]).await?;
+    let router = f.app.clone();
+    let token = f.token.clone();
+    let request = tokio::spawn(async move {
+        request(
+            &router,
+            "POST",
+            &path,
+            &token,
+            json!({"url":"https://example.com/object","card":{"title":"Current"}}),
+        )
+        .await
+    });
+    wait_for_blocked_session(&f.state, backend_pid(&mut legacy).await?).await?;
+    // The legacy writer can still update the message while the request waits on the same unfurl key.
+    apps::one(
+        &mut legacy,
+        "SELECT '{}'::text FROM messages WHERE id=$1 FOR NO KEY UPDATE NOWAIT",
+        &[id],
+    )
+    .await?;
+    apps::one(&mut legacy,"UPDATE messages SET app_unfurls='[{\"card\":{\"title\":\"Legacy\"}}]' WHERE id=$1 RETURNING '{}'::text",&[id]).await?;
+    legacy.commit().await?;
+    let (status, body) = request.await?;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    let mut check = db.transaction().await?;
+    let projection = apps::one(
+        &mut check,
+        "SELECT app_unfurls FROM messages WHERE id=$1",
+        &[id],
+    )
+    .await?;
+    assert_eq!(projection.as_array().unwrap().len(), 1);
+    assert_eq!(projection[0]["card"]["title"], "Current");
+    let card = apps::one(&mut check,"SELECT card FROM app_link_unfurls WHERE message_id=$1 AND installation_id=$2 AND url='https://example.com/object'",&[id,&f.installation]).await?;
+    assert_eq!(card["title"], "Current");
+    Ok(())
+}
+
+#[tokio::test]
+async fn message_extensions_discard_writes_when_authorization_changes_during_a_post_lock()
+-> anyhow::Result<()> {
+    let routes = [
+        ("files", "POST", json!([])),
+        (
+            "components",
+            "POST",
+            json!({"flags":32768,"components":[{"type":10,"content":"changed"}]}),
+        ),
+        ("metadata", "PATCH", json!({"flag":"changed"})),
+    ];
+    for (awaits_approval, (suffix, method, payload)) in
+        [false, true].into_iter().flat_map(|awaits_approval| {
+            routes
+                .iter()
+                .cloned()
+                .map(move |route| (awaits_approval, route))
+        })
+    {
+        let f = fixture_with_pool(json!([]), 8).await?;
+        let token = f.token.clone();
+        let message = ok(
+            &f.app,
+            "POST",
+            "/api/apps/v1/messages",
+            &token,
+            json!({"channel_id":f.channel,"content":"Original"}),
+        )
+        .await;
+        let id = message["data"]["id"].as_str().unwrap();
+        let mut db = f.state.db.clone();
+        let mut holder = db.transaction().await?;
+        let snapshot = "SELECT json_build_array(app_attachments,components,metadata,updated_at)::text FROM messages WHERE id=$1";
+        let before =
+            apps::one(&mut holder, &format!("{snapshot} FOR NO KEY UPDATE"), &[id]).await?;
+        let router = f.app.clone();
+        let path = format!("/api/apps/v1/messages/{id}/{suffix}");
+        let pending =
+            tokio::spawn(async move { request(&router, method, &path, &token, payload).await });
+        wait_for_blocked_session(&f.state, backend_pid(&mut holder).await?).await?;
+        if awaits_approval {
+            apps::one(
+                &mut holder,
+                "UPDATE apps SET status='pending' WHERE id=$1 RETURNING '{}'::text",
+                &[&f.id],
+            )
+            .await?;
+        } else {
+            apps::one(&mut holder,"UPDATE app_credentials SET revoked_at=now() WHERE installation_id=$1 AND user_id IS NULL RETURNING '{}'::text",&[&f.installation]).await?;
+        }
+        holder.commit().await?;
+        let (status, body) = pending.await?;
+        if awaits_approval {
+            assert_eq!(status, StatusCode::FORBIDDEN, "{suffix}: {body}");
+            assert_eq!(body["code"], "APP_PENDING_APPROVAL", "{suffix}: {body}");
+        } else {
+            assert_eq!(status, StatusCode::UNAUTHORIZED, "{suffix}: {body}");
+        }
+        let mut after = db.transaction().await?;
+        assert_eq!(apps::one(&mut after, snapshot, &[id]).await?, before);
+    }
+    Ok(())
+}
+
+#[tokio::test]
+async fn restoring_unfurls_is_atomic_across_cancellation_and_resend() -> anyhow::Result<()> {
+    use backend::components::backfill::{Change, restore};
+
+    let f = fixture_with_pool(json!([]), 8).await?;
+    let url = "https://example.com/object";
+    let message = ok(
+        &f.app,
+        "POST",
+        "/api/messages",
+        &f.owner,
+        json!({"channel_id":f.channel,"content":url}),
+    )
+    .await;
+    let id = message["data"]["id"].as_str().unwrap();
+    let path = format!("/api/apps/v1/messages/{id}/unfurls");
+    ok(
+        &f.app,
+        "POST",
+        &path,
+        &f.token,
+        json!({"url":url,"card":{"title":"Backfilled"}}),
+    )
+    .await;
+    let mut db = f.state.db.clone();
+    let mut read = db.transaction().await?;
+    let snapshot = "SELECT json_build_object('components',u.components,'projection',m.app_unfurls)::text FROM app_link_unfurls u JOIN messages m ON m.id=u.message_id WHERE u.message_id=$1 AND u.installation_id=$2 AND u.url=$3";
+    let args = [id, f.installation.as_str(), url];
+    let previous = apps::one(&mut read, snapshot, &args).await?;
+    read.rollback().await?;
+    let changes = vec![
+        Change {
+            table: "messages.app_unfurls".into(),
+            id: id.into(),
+            old: json!("[]"),
+            new: previous["projection"].as_str().unwrap().to_owned(),
+        },
+        Change {
+            table: "app_link_unfurls".into(),
+            id: json!([id, f.installation, url]).to_string(),
+            old: Value::Null,
+            new: previous["components"].as_str().unwrap().to_owned(),
+        },
+    ];
+    for cancel in [true, false] {
+        let mut holder = db.transaction().await?;
+        apps::one(
+            &mut holder,
+            "SELECT '{}'::text FROM messages WHERE id=$1 FOR NO KEY UPDATE",
+            &[id],
+        )
+        .await?;
+        let restore_db = f.state.db.clone();
+        let changes = changes.clone();
+        let pending = tokio::spawn(async move { restore(&restore_db, &changes).await });
+        let restore_pid =
+            wait_for_blocked_session(&f.state, backend_pid(&mut holder).await?).await?;
+        assert_eq!(apps::one(&mut holder, snapshot, &args).await?, previous);
+        if cancel {
+            pending.abort();
+            assert!(pending.await.unwrap_err().is_cancelled());
+            holder.commit().await?;
+        } else {
+            let router = f.app.clone();
+            let token = f.token.clone();
+            let path = path.clone();
+            let resend = tokio::spawn(async move {
+                ok(
+                    &router,
+                    "POST",
+                    &path,
+                    &token,
+                    json!({"url":url,"card":{"title":"Backfilled"}}),
+                )
+                .await
+            });
+            wait_for_blocked_session(&f.state, restore_pid).await?;
+            holder.commit().await?;
+            assert_eq!(pending.await??, 2);
+            resend.await?;
+        }
+        let mut read = db.transaction().await?;
+        assert_eq!(apps::one(&mut read, snapshot, &args).await?, previous);
+        read.rollback().await?;
+    }
+    // A newer projection must prevent reverting the corresponding unfurl.
+    let mut changed = changes;
+    changed[0].new = "[]".into();
+    assert_eq!(restore(&db, &changed).await?, 0);
+    let mut read = db.transaction().await?;
+    assert_eq!(apps::one(&mut read, snapshot, &args).await?, previous);
+    Ok(())
+}
+
 #[tokio::test]
 async fn interaction_callbacks_and_remaining_lifecycle_events() -> anyhow::Result<()> {
     let f = fixture().await?;
@@ -1121,7 +1541,7 @@ async fn interaction_callbacks_and_remaining_lifecycle_events() -> anyhow::Resul
     )
     .await?;
     drop(tx);
-    let m=ok(a,"POST","/api/messages",u,json!({"channel_id":c,"content":format!("@{} https://example.com/object",bot["name"].as_str().unwrap())})).await;
+    let m=ok(a,"POST","/api/messages",u,json!({"channel_id":c,"content":format!("@{} https://example.com/object https://example.com/other",bot["name"].as_str().unwrap())})).await;
     let mid = m["data"]["id"].as_str().unwrap();
     ok(
         a,
@@ -1139,14 +1559,37 @@ async fn interaction_callbacks_and_remaining_lifecycle_events() -> anyhow::Resul
         json!({"message_id":mid}),
     )
     .await;
-    ok(
-        a,
-        "POST",
-        &format!("/api/apps/v1/messages/{mid}/unfurls"),
-        &f.token,
-        json!({"url":"https://example.com/object","card":{"title":"Object"}}),
+    let unfurls = format!("/api/apps/v1/messages/{mid}/unfurls");
+    let object = json!({"url":"https://example.com/object","card":{"title":"Object"}});
+    let other = json!({"url":"https://example.com/other","card":{"title":"Other"}});
+    tokio::join!(
+        ok(a, "POST", &unfurls, &f.token, object.clone()),
+        ok(a, "POST", &unfurls, &f.token, other),
+    );
+    let mut tx = db.transaction().await?;
+    let previews = apps::one(
+        &mut tx,
+        "SELECT app_unfurls FROM messages WHERE id=$1",
+        &[mid],
     )
-    .await;
+    .await?;
+    let previews = previews.as_array().expect("unfurls projection");
+    assert_eq!(previews.len(), 2);
+    for url in ["https://example.com/object", "https://example.com/other"] {
+        assert!(previews.iter().any(|preview| preview["url"] == url));
+    }
+    tx.rollback().await?;
+    ok(a, "POST", &unfurls, &f.token, object).await;
+    let mut tx = db.transaction().await?;
+    let after_retry = apps::one(
+        &mut tx,
+        "SELECT app_unfurls FROM messages WHERE id=$1",
+        &[mid],
+    )
+    .await?;
+    tx.rollback().await?;
+    assert_eq!(after_retry.as_array().expect("unfurls projection").len(), 2);
+
     for kind in ["details", "comments"] {
         ok(
             a,

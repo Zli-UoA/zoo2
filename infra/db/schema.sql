@@ -6964,3 +6964,15 @@ BEGIN
 END
 $$;
 REVOKE ALL ON FUNCTION public.integration_queue_reconcile(regclass,boolean) FROM PUBLIC;
+
+-- Ignore accounts and event settings that have no deadline during expiry.
+CREATE INDEX users_status_expiry ON users (status_expires_at)
+  WHERE status_expires_at IS NOT NULL;
+CREATE INDEX user_event_settings_active_expiry ON user_event_settings (active_until)
+  WHERE presence = 'active' AND active_until IS NOT NULL;
+CREATE INDEX user_event_settings_dnd_expiry ON user_event_settings (dnd_until)
+  WHERE dnd_until IS NOT NULL;
+
+-- Managed emoji URLs contain a UUID and are shorter than this index prefix.
+CREATE INDEX workspace_emojis_image_by_url ON workspace_emojis
+  (left(url, 64), (width IS NULL), name);
