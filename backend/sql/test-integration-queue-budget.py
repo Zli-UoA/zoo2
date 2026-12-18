@@ -1,12 +1,9 @@
 #!/usr/bin/env python3
 """Exercise the production queue SQL on a disposable database with the full schema."""
-import concurrent.futures
 import json
 import os
 import subprocess
 import pathlib
-import statistics
-import time
 from urllib.parse import unquote, urlsplit
 
 dsn = urlsplit(os.environ["INTEGRATION_QUEUE_TEST_DATABASE_URL"])
@@ -34,31 +31,31 @@ fixtures = {
     "apub_deliveries": """
         INSERT INTO apub_deliveries (id,user_id,actor_id,payload,next_attempt_at,delivered_at)
         SELECT n::text,'fixture','fixture','{}',
-           CASE WHEN (n %% 4)=0 THEN '2030-01-01 UTC'::timestamptz ELSE '2000-01-01 UTC' END,
-           CASE WHEN (n %% 4)=0 THEN NULL ELSE '2000-01-01 UTC'::timestamptz END
+           CASE WHEN (n %% 4)=0 THEN now() + interval '1 year' ELSE now() - interval '1 day' END,
+           CASE WHEN (n %% 4)=0 THEN NULL ELSE now() - interval '1 day' END
         FROM generate_series(%s,%s) AS n
     """,
     "apub_media_blurhash_queue": """
         INSERT INTO apub_media_blurhash_queue (post_id,available_at)
-        SELECT n::text,'2030-01-01 UTC' FROM generate_series(%s,%s) AS n
+        SELECT n::text,now() + interval '1 year' FROM generate_series(%s,%s) AS n
     """,
     "slack_import_jobs": """
         INSERT INTO slack_import_jobs (id,created_by,file_name,file_size,storage_key,status,available_at)
         SELECT n::text,'fixture','fixture.zip',1,'fixture',
            CASE WHEN (n %% 4)=0 THEN 'analyzing' ELSE 'completed' END,
-           CASE WHEN (n %% 4)=0 THEN '2030-01-01 UTC'::timestamptz ELSE '2000-01-01 UTC' END
+           CASE WHEN (n %% 4)=0 THEN now() + interval '1 year' ELSE now() - interval '1 day' END
         FROM generate_series(%s,%s) AS n
     """,
     "slack_channel_syncs": """
         INSERT INTO slack_channel_syncs (team_id,slack_channel_id,available_at)
-        SELECT 'fixture',n::text,'2030-01-01 UTC' FROM generate_series(%s,%s) AS n
+        SELECT 'fixture',n::text,now() + interval '1 year' FROM generate_series(%s,%s) AS n
     """,
 }
 add_due = [
-    "INSERT INTO apub_deliveries(id,user_id,actor_id,payload,next_attempt_at) SELECT 'due-'||n,'fixture','fixture','{}','2000-01-01 UTC' FROM generate_series(1,%s) n",
-    "INSERT INTO apub_media_blurhash_queue(post_id,available_at) SELECT 'due-'||n,'2000-01-01 UTC' FROM generate_series(1,%s) n",
-    "INSERT INTO slack_import_jobs(id,created_by,file_name,file_size,storage_key,status,available_at) SELECT 'due-'||n,'fixture','fixture.zip',1,'fixture','importing','2000-01-01 UTC' FROM generate_series(1,%s) n",
-    "INSERT INTO slack_channel_syncs(team_id,slack_channel_id,available_at) SELECT 'fixture','due-'||n,'2000-01-01 UTC' FROM generate_series(1,%s) n",
+    "INSERT INTO apub_deliveries(id,user_id,actor_id,payload,next_attempt_at) SELECT 'due-'||n,'fixture','fixture','{}',now() - interval '1 day' FROM generate_series(1,%s) n",
+    "INSERT INTO apub_media_blurhash_queue(post_id,available_at) SELECT 'due-'||n,now() - interval '1 day' FROM generate_series(1,%s) n",
+    "INSERT INTO slack_import_jobs(id,created_by,file_name,file_size,storage_key,status,available_at) SELECT 'due-'||n,'fixture','fixture.zip',1,'fixture','importing',now() - interval '1 day' FROM generate_series(1,%s) n",
+    "INSERT INTO slack_channel_syncs(team_id,slack_channel_id,available_at) SELECT 'fixture','due-'||n,now() - interval '1 day' FROM generate_series(1,%s) n",
 ]
 clear_due = [
     "DELETE FROM apub_deliveries WHERE id LIKE 'due-%'",
@@ -102,89 +99,116 @@ def nodes(plan):
         yield from nodes(child)
 
 
-def summarize(values):
-    values = sorted(values)
-    return [
-        round(statistics.median(values), 3),
-        round(values[int((len(values) - 1) * 0.95)], 3),
-        round(values[-1], 3),
-    ]
-
-def run_connection(name, concurrency, worker, expected, n, label):
-    start = time.perf_counter()
+def verify(name, expected, largest_heap_fetches):
     with Session() as conn:
-        connect = (time.perf_counter() - start) * 1000
-        sql = queries[name]
-        plans = []
+        conn.execute("PREPARE sample AS " + queries[name])
         for mode in ("force_custom_plan", "force_generic_plan"):
             conn.execute("SET plan_cache_mode = " + mode)
-            prep_start = time.perf_counter()
-            conn.execute("PREPARE sample AS " + sql)
-            prepare = (time.perf_counter() - prep_start) * 1000
-            for _ in range(30):
-                start = time.perf_counter()
-                plan = json.loads(conn.execute("EXPLAIN (ANALYZE, BUFFERS, FORMAT JSON) EXECUTE sample"))
-                elapsed = (time.perf_counter() - start) * 1000
-                data = plan[0]
-                scans = [node for node in nodes(data["Plan"]) if "Relation Name" in node]
-                assert sorted(s["Index Name"] for s in scans) == sorted(domains[name]), data
-                assert not any("Sort" in node["Node Type"] for node in nodes(data["Plan"])), data
-                for scan in scans:
-                    assert scan["Actual Loops"] == 1, data
-                    assert scan["Actual Rows"] + scan.get("Rows Removed by Filter", 0) <= 101, data
-                blocks = data["Plan"]["Shared Hit Blocks"] + data["Plan"]["Shared Read Blocks"]
-                assert blocks <= 240, data
-                plans.append((mode, elapsed, data["Planning Time"], data["Execution Time"], blocks,
-                              [s["Actual Rows"] for s in scans], connect, prepare))
-                if os.environ.get("INTEGRATION_QUEUE_PLAN_DIR") and worker == 0 and concurrency == 1 and len(plans) in (1, 2, 31, 32):
-                    output = pathlib.Path(os.environ["INTEGRATION_QUEUE_PLAN_DIR"])
+            for attempt in range(2):
+                plan = json.loads(conn.execute(
+                    "EXPLAIN (ANALYZE, BUFFERS, FORMAT JSON) EXECUTE sample"
+                ))[0]
+                scans = [node for node in nodes(plan["Plan"]) if "Relation Name" in node]
+                active = [scan for scan in scans if scan["Actual Loops"]]
+                assert not any(
+                    "Sort" in node["Node Type"] and node["Actual Loops"]
+                    for node in nodes(plan["Plan"])
+                ), plan
+                if expected is None:
+                    assert len(scans) == 2 and not active, plan
+                else:
+                    assert sorted(scan.get("Index Name") for scan in active) == sorted(domains[name]), plan
+                    for scan in active:
+                        assert scan["Actual Loops"] == 1, plan
+                        assert scan["Actual Rows"] + scan.get("Rows Removed by Filter", 0) <= 101, plan
+                        assert scan.get("Heap Fetches", 0) <= largest_heap_fetches, plan
+                blocks = plan["Plan"]["Shared Hit Blocks"] + plan["Plan"]["Shared Read Blocks"]
+                if expected is None:
+                    assert blocks <= 128, plan
+                print(
+                    stage, name, mode, attempt + 1, "value", expected,
+                    "rows", [scan["Actual Rows"] for scan in active],
+                    "heap fetches", [scan.get("Heap Fetches", 0) for scan in active],
+                    "buffers", blocks, "planning ms", plan["Planning Time"],
+                    "execution ms", plan["Execution Time"],
+                    flush=True,
+                )
+                if directory := os.environ.get("INTEGRATION_QUEUE_PLAN_DIR"):
+                    output = pathlib.Path(directory)
                     output.mkdir(parents=True, exist_ok=True)
-                    (output / f"{n}-{label}-{name}-{len(plans)}.json").write_text(json.dumps(data, indent=2))
-            actual = conn.execute("EXECUTE sample")
-            assert int(actual) == expected, (name, label, actual)
-            conn.execute("DEALLOCATE sample")
-        return plans
+                    key = f"{name}-{expected}-{stage}-{mode}-{attempt}"
+                    (output / f"{key}.json").write_text(json.dumps(plan, indent=2))
+            assert json.loads(conn.execute("EXECUTE sample")) == expected
+
+
+def verify_both(expected, largest_heap_fetches=0):
+    for name in domains:
+        verify(name, expected, largest_heap_fetches)
+
+
+def complete_due(fixture):
+    # Keep invisible entries in the old index ranges. No VACUUM between this
+    # write and the check; the plans must account for visits to dead tuples.
+    fixture.execute("UPDATE apub_deliveries SET delivered_at=now() WHERE id LIKE 'due-%'")
+    fixture.execute("UPDATE slack_import_jobs SET status='completed' WHERE id LIKE 'due-%'")
+    fixture.execute("DELETE FROM apub_media_blurhash_queue WHERE post_id LIKE 'due-%'")
+    fixture.execute("UPDATE slack_channel_syncs SET available_at=now()+interval '1 year' WHERE slack_channel_id LIKE 'due-%'")
+
+
+def add_due_rows(fixture, count):
+    for statement in add_due:
+        fixture.execute(statement, count)
+
+
+def clear_due_rows(fixture):
+    for statement in clear_due:
+        fixture.execute(statement)
+
 
 with Session() as fixture:
-    version = fixture.execute("SELECT version()")
-    print(version, flush=True)
+    print(fixture.execute("SELECT version()"), flush=True)
     if fixture.execute("SELECT current_database()") != "zoo_integration_queue_budget":
         raise RuntimeError("Use a disposable database named zoo_integration_queue_budget")
     for table in fixtures:
         if fixture.execute(f"SELECT EXISTS(SELECT 1 FROM {table})") != "f":
             raise RuntimeError(f"Expected an empty fixture table: {table}")
-    measurements = {}
     fixture.execute("SET session_replication_role=replica")
-    for lo, hi in ((1, 300000), (300001, 1000000)):
-        for statement in fixtures.values():
-            fixture.execute(statement, lo, hi)
-        for label, per_queue, expected in (("zero", 0, 0), ("small", 9, 18), ("capped", 800, 101)):
-            if per_queue:
-                for statement in add_due:
-                    fixture.execute(statement, per_queue)
-            for table in fixtures:
-                fixture.execute("VACUUM (ANALYZE, INDEX_CLEANUP ON) " + table)
-            for name in domains:
-                for nconn in (1, 8):
-                    with concurrent.futures.ThreadPoolExecutor(nconn) as executor:
-                        all_plans = list(executor.map(
-                            lambda worker: run_connection(name, nconn, worker, expected, hi, label),
-                            range(nconn),
-                        ))
-                    result = [row for conn in all_plans for row in conn]
-                    maximum_buffers = max(row[4] for row in result)
-                    comparison = (label, name, nconn)
-                    if lo == 1:
-                        measurements[comparison] = maximum_buffers
-                    else:
-                        # Permit extra B-tree levels and first execution reads.
-                        assert maximum_buffers <= measurements[comparison] + 16, (comparison, maximum_buffers)
-                    first = all_plans[0][0]
-                    print(hi, label, name, nconn, "rows", first[5], "buffers", maximum_buffers,
-                        "first roundtrip/planning/execution/connect/prepare", list(first[1:4]) + list(first[6:]),
-                        "roundtrip", summarize([row[1] for row in result]),
-                        "planning", summarize([row[2] for row in result]),
-                        "execution", summarize([row[3] for row in result]), flush=True)
-            if per_queue:
-                for statement in clear_due:
-                    fixture.execute(statement)
+    for statement in fixtures.values():
+        fixture.execute(statement, 1, 3000)
+    for table in fixtures:
+        fixture.execute("ANALYZE " + table)
+    stage = "small-empty"
+    verify_both(0)
+    stage = "small-exact"
+    add_due_rows(fixture, 50)
+    verify_both(100, 101)
+    clear_due_rows(fixture)
+    add_due_rows(fixture, 51)
+    stage = "small-completed"
+    complete_due(fixture)
+    verify_both(0, 101)
+    clear_due_rows(fixture)
+    stage = "small-capped"
+    add_due_rows(fixture, 150)
+    verify_both(101, 256)
+    clear_due_rows(fixture)
+
+    # 4,000 padded rows per relation exercise the same physical guard cheaply
+    # in CI. The optional scale run uses ordinary rows and checks both sizes.
+    scale = os.environ.get("INTEGRATION_QUEUE_SCALE") == "1"
+    for size in ((300_000, 1_000_000) if scale else (4_000,)):
+        stage = f"oversized-active-{size}"
+        add_due_rows(fixture, size)
+        if not scale:
+            for table, column, key, value in (
+                ("apub_deliveries", "payload", "id", "repeat(md5(id),40)"),
+                ("apub_media_blurhash_queue", "image_retry_counts", "post_id", "to_jsonb(repeat(md5(post_id),40))"),
+                ("slack_import_jobs", "analysis", "id", "repeat(md5(id),40)"),
+                ("slack_channel_syncs", "last_error", "slack_channel_id", "repeat(md5(slack_channel_id),40)"),
+            ):
+                fixture.execute(f"UPDATE {table} SET {column}={value} WHERE {key} LIKE 'due-%'")
+        verify_both(None)
+        stage = f"oversized-completed-{size}"
+        complete_due(fixture)
+        verify_both(None)
+        clear_due_rows(fixture)

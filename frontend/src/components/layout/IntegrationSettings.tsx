@@ -84,7 +84,12 @@ export function IntegrationSettings() {
       </Tabs.List>
       {status.integrations.map((integration) => (
         <Tabs.Panel key={integration.id} value={integration.id}>
-          <SettingsSection title={integration.name}>
+          <SettingsSection
+            title={integration.name}
+            description={
+              integration.id === "slack" ? t("integrationStatus.slackQueueDescription") : undefined
+            }
+          >
             <dl className="space-y-2 text-sm">
               <div className="flex flex-wrap justify-between gap-2">
                 <dt>{t("integrationStatus.service")}</dt>

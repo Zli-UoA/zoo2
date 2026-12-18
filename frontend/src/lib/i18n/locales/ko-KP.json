@@ -1,7 +1,8 @@
 {
   "integrationStatus": {
+    "slackQueueDescription": "예약 시각이 지난 항목입니다. 임대 상태와 깨우기 신호는 집계에 반영하지 않습니다.",
     "queueDue": "기한이 지난 작업",
-    "queueUnavailable": "가져올 수 없음",
+    "queueUnavailable": "가져올수 없음",
     "queueMore": "{{limit}}개 초과",
     "title": "련동 상태",
     "loadError": "련동 상태를 불러오지 못했습니다.",

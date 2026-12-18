@@ -124,16 +124,34 @@ struct Queue {
     capped: bool,
 }
 
-async fn queue_status(db: &mut toasty::Db, entry: &Descriptor) -> Result<Queue, AppError> {
-    let mut tx = db.transaction().await?;
-    let value = crate::apps::one(&mut tx, entry.queue_due_sql, &[]).await?;
-    let count = value
-        .as_u64()
-        .ok_or_else(|| AppError::Internal(anyhow::anyhow!("Invalid integration queue count")))?;
-    Ok(Queue {
-        due: count.min(100),
-        capped: count > 100,
+async fn queue_status(mut db: toasty::Db, entry: &Descriptor) -> Result<Option<Queue>, AppError> {
+    use std::time::Duration;
+
+    let deadline = || AppError::Internal(anyhow::anyhow!("Integration queue status timed out"));
+    let mut tx = tokio::time::timeout(Duration::from_millis(150), db.transaction())
+        .await
+        .map_err(|_| deadline())??;
+    tokio::time::timeout(Duration::from_millis(300), async {
+        // Limit server work even if the HTTP task or its connection is dropped.
+        toasty::sql::statement("SET LOCAL statement_timeout = '100ms'")
+            .exec(&mut tx)
+            .await?;
+        let value = crate::apps::one(&mut tx, entry.queue_due_sql, &[]).await;
+        tx.rollback().await?;
+        let value = value?;
+        if value.is_null() {
+            return Ok(None);
+        }
+        let count = value.as_u64().ok_or_else(|| {
+            AppError::Internal(anyhow::anyhow!("Invalid integration queue count"))
+        })?;
+        Ok(Some(Queue {
+            due: count.min(100),
+            capped: count > 100,
+        }))
     })
+    .await
+    .map_err(|_| deadline())?
 }
 
 async fn status(
@@ -150,24 +168,28 @@ async fn status(
     }
     drop(tx);
 
-    let mut statuses = Vec::with_capacity(REGISTRY.len());
-    for (entry, mode) in modes.entries() {
-        let queue = queue_status(&mut db, entry).await.ok();
-        if queue.is_none() {
-            tracing::warn!(
-                integration = entry.id,
-                "Integration queue status unavailable"
-            );
+    let statuses = futures_util::future::join_all(modes.entries().map(|(entry, mode)| {
+        let db = state.db.clone();
+        let config = &state.config;
+        async move {
+            let queue = queue_status(db, entry).await.unwrap_or_else(|_| {
+                tracing::warn!(
+                    integration = entry.id,
+                    "Integration queue status unavailable"
+                );
+                None
+            });
+            Status {
+                id: entry.id,
+                name: entry.name,
+                enabled: (entry.enabled)(config),
+                configured: (entry.configured)(config),
+                worker_mode: mode,
+                queue,
+            }
         }
-        statuses.push(Status {
-            id: entry.id,
-            name: entry.name,
-            enabled: (entry.enabled)(&state.config),
-            configured: (entry.configured)(&state.config),
-            worker_mode: mode,
-            queue,
-        });
-    }
+    }))
+    .await;
     Ok(([(header::CACHE_CONTROL, "no-store")], Json(statuses)))
 }
 

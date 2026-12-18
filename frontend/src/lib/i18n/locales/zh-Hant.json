@@ -1,5 +1,6 @@
 {
   "integrationStatus": {
+    "slackQueueDescription": "已到預定執行時間的工作。統計不考慮租約與提前喚醒訊號。",
     "queueDue": "到期工作",
     "queueUnavailable": "無法取得",
     "queueMore": "超過 {{limit}} 項",
