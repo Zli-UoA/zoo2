@@ -77,11 +77,35 @@ async fn durable_signed_delivery_retries_and_preserves_order() -> anyhow::Result
         .bind(string(&first, "id")?)
         .exec(&mut db)
         .await?;
+    let expired = claim_delivery(&state, None).await?.unwrap();
+    assert_eq!(expired["id"], first["id"]);
+    assert_eq!(expired["attempts"], 2);
+    assert!(claim_delivery(&state, None).await?.is_none());
+    // The worker vanished without recording any result. Only lease expiry permits reclaim.
+    toasty::sql::statement(
+        "UPDATE apub_deliveries SET lease_until=now()-interval '1 second' WHERE id=$1",
+    )
+    .bind(string(&expired, "id")?)
+    .exec(&mut db)
+    .await?;
     let (stop, rx) = tokio::sync::watch::channel(false);
     run_queue("delivery", rx, || async {
         let retry = claim_delivery(&state, None).await?.unwrap();
         assert_eq!(retry["id"], first["id"]);
-        assert_eq!(retry["attempts"], 2);
+        assert_eq!(retry["attempts"], 3);
+        complete_delivery(&state, &expired, Err(AppError::Forbidden("late".into()))).await?;
+        let mut read_db = db.clone();
+        let mut tx = read_db.transaction().await?;
+        let current = one(
+            &mut tx,
+            "SELECT row_to_json(d)::text FROM apub_deliveries d WHERE id=$1",
+            &[string(&retry, "id")?],
+        )
+        .await?;
+        assert_eq!(current["failed"], false);
+        assert_eq!(current["last_status"], 503);
+        assert_eq!(current["lease_until"], retry["lease_until"]);
+        tx.commit().await?;
         // A stop after claim must allow the request and ACK, but no next claim.
         stop.send_replace(true);
         tokio::task::yield_now().await;
@@ -111,12 +135,53 @@ async fn durable_signed_delivery_retries_and_preserves_order() -> anyhow::Result
     drop(tx);
     assert!(!saved["delivered_at"].is_null());
     assert_eq!(saved["failed"], false);
+
+    // An old writer appends while another transaction removes the leased head.
+    // The append sees the old head. The removal must publish the successor at commit.
+    let mut enqueue_db = db.clone();
+    let mut removal = db.transaction().await?;
+    toasty::sql::statement("DELETE FROM apub_deliveries WHERE id=$1")
+        .bind(string(&next, "id")?)
+        .exec(&mut removal)
+        .await?;
+    let mut enqueue = enqueue_db.transaction().await?;
+    let activity = json!({"id":format!("{local}/activities/after-removal"),"type":"Follow","actor":local,"object":remote});
+    queue(&mut enqueue, &user, &remote, &activity).await?;
+    enqueue.commit().await?;
+    assert!(claim_delivery(&state, None).await?.is_none());
+    removal.commit().await?;
+    let successor = claim_delivery(&state, None).await?.unwrap();
+    assert_eq!(
+        serde_json::from_str::<Value>(string(&successor, "payload")?)?,
+        activity
+    );
+
+    // Old writers can enqueue to overlapping recipients in opposite orders.
+    let other_remote = format!("{remote}-second");
+    toasty::sql::statement("INSERT INTO apub_actors(id,inbox,followers_url,user_name,display_name,key_id,public_key) VALUES($1,$1,$1,'remote','Remote',$1,$2)")
+        .bind(other_remote.as_str()).bind(string(&key,"public_key")?).exec(&mut db).await?;
+    let mut reversed_db = db.clone();
+    let mut forward = db.transaction().await?;
+    let mut reversed = reversed_db.transaction().await?;
+    queue(&mut forward, &user, &remote, &activity).await?;
+    queue(&mut reversed, &user, &other_remote, &activity).await?;
+    queue(&mut forward, &user, &other_remote, &activity).await?;
+    queue(&mut reversed, &user, &remote, &activity).await?;
+    tokio::time::timeout(Duration::from_secs(5), async {
+        tokio::try_join!(forward.commit(), reversed.commit())
+    })
+    .await??;
+    let other = claim_delivery(&state, None).await?.unwrap();
+    assert_eq!(other["actor_id"], other_remote);
+    assert!(claim_delivery(&state, None).await?.is_none());
+
     toasty::sql::statement("DELETE FROM users WHERE id=$1")
         .bind(user)
         .exec(&mut db)
         .await?;
-    toasty::sql::statement("DELETE FROM apub_actors WHERE id=$1")
+    toasty::sql::statement("DELETE FROM apub_actors WHERE id IN ($1,$2)")
         .bind(remote)
+        .bind(other_remote)
         .exec(&mut db)
         .await?;
     assert_eq!(attempts.load(Ordering::SeqCst), 2);
