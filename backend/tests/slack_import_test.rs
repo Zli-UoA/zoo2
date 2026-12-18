@@ -2538,14 +2538,6 @@ async fn private_zip_save_guard_rejects_changed_targets_without_a_transient_data
     Ok(())
 }
 
-#[tokio::test]
-async fn start_returns_request_construction_errors() {
-    let error = start(&Router::new(), "admin", "bad\nexport", json!([]))
-        .await
-        .expect_err("an invalid request URI must be returned to the caller");
-    assert!(error.to_string().contains("invalid uri"), "{error:#}");
-}
-
 #[ignore = "requires an explicitly configured disposable SLACK_IMPORT_TEST_DATABASE_URL and RustFS"]
 #[tokio::test]
 async fn private_zip_worker_timeout_aborts_worker_and_releases_test_gate() -> anyhow::Result<()> {

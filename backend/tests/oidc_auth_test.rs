@@ -160,29 +160,6 @@ fn encode_token(
     encode(&header, &claims, encoding_key).unwrap()
 }
 
-#[test]
-fn generated_token_without_nbf_passes_strict_validation() {
-    let token = generate_token(
-        TEST_KEY1_PEM,
-        "test-key-1",
-        "https://issuer.example",
-        "zoo-client-test",
-        "test-user",
-        None,
-        None,
-        None,
-        3600,
-    );
-    let jwk = serde_json::from_value(key1_jwk()).unwrap();
-    let key = jsonwebtoken::DecodingKey::from_jwk(&jwk).unwrap();
-    let mut validation = jsonwebtoken::Validation::new(Algorithm::RS256);
-    validation.set_issuer(&["https://issuer.example"]);
-    validation.set_audience(&["zoo-client-test"]);
-    validation.validate_nbf = true;
-    let decoded = jsonwebtoken::decode::<Value>(&token, &key, &validation).unwrap();
-    assert!(decoded.claims.get("nbf").is_none());
-}
-
 #[allow(clippy::too_many_arguments)]
 fn generate_token_with_typ(
     pem: &str,
@@ -328,9 +305,11 @@ async fn test_oidc_jit_provisioning_and_user_profile_flow() -> anyhow::Result<()
 
     let sub_1 = format!("kanidm-sub-{}", uuid::Uuid::new_v4().simple());
     let username = format!("alice_{}", &uuid::Uuid::new_v4().simple().to_string()[..6]);
-    let token = generate_token(
+    // nbf を省略したトークンでも初回ログインできることを API で確認する (#288)。
+    let token = generate_token_with_typ(
         TEST_KEY1_PEM,
         "test-key-1",
+        Some("at+jwt"),
         &oidc_cfg.issuer,
         &oidc_cfg.audience,
         &sub_1,
@@ -338,6 +317,7 @@ async fn test_oidc_jit_provisioning_and_user_profile_flow() -> anyhow::Result<()
         Some("Alice In Wonderland"),
         Some("openid profile"),
         3600,
+        None, // nbf
     );
 
     // 1. 初回ログイン (JIT プロビジョニング)
