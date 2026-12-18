@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { readFileSync } from 'node:fs';
+import { backendPackages, domainBudgets } from './backend-test-selection.mjs';
 import { BUDGET_WORKFLOWS, pathMatcher, pullRequestPaths, PR_WORKFLOWS, selectMergeQueue, selectWorkflows, WORKFLOWS } from './merge-queue-changes.mjs';
 import { aggregateChecks, expectedWorkflows } from './automerge-gate.mjs';
 import { selectPrPlans, selectWorkflowPlan } from './test-selection.mjs';
@@ -258,9 +259,60 @@ test('merge queue selects every workflow on fetch or diff failure only', () => {
     };
     assert.deepEqual(selectMergeQueue(base, read, git), Object.fromEntries(WORKFLOWS.map(name => [name, true])));
   }
-  const git = () => 'backend/src/activitypub/mod.rs\0';
+  const git = () => 'M\0backend/src/activitypub/mod.rs\0';
   assert.deepEqual(selectMergeQueue(base, read, git), selectWorkflows(['backend/src/activitypub/mod.rs'], read));
   assert.throws(() => selectMergeQueue(base, () => { throw new Error('invalid workflow'); }, git), /invalid workflow/);
+});
+
+test('a Calls edit retains shared builds and both integration legs, with only the phone budget', () => {
+  const path = 'backend/domains/calls/src/lib.rs';
+  const changes = [{ status: 'M', path }];
+  const pr = selectPrPlans(changes);
+  const queue = selectMergeQueue('a'.repeat(40),
+    name => readFileSync(new URL('../workflows/' + name + '.yaml', import.meta.url), 'utf8'),
+    () => 'M\0' + path + '\0');
+  for (const plan of [pr, queue]) {
+    assert.deepEqual(BUDGET_WORKFLOWS.filter(key => plan[key]), ['ci-phone-query-budget']);
+  }
+  for (const backend of [pr['ci-backend'].backend, selectWorkflowPlan('merge_group', 'ci-backend', changes).backend]) {
+    assert.deepEqual(backend.packages, ['backend', 'citadel-calls']);
+    assert.ok(backend.check && backend.full && backend.deploy && backend.run && backend.emoji);
+    assert.deepEqual(backend.legs, ['slack', 'core']);
+  }
+  assert.equal(selectWorkflowPlan('push', 'ci-backend', changes).backend.packages, undefined);
+});
+
+test('transitive consumers contribute packages and their DB budgets', () => {
+  const changes = [{ status: 'M', path: 'backend/domains/calls/src/lib.rs' }];
+  const packages = ['apps', 'calls', 'core', 'federation', 'media', 'notify', 'slack', 'zap'].map(domain => ({
+    name: 'citadel-' + domain, manifest_path: '/repo/domains/' + domain + '/Cargo.toml', dependencies: [],
+  }));
+  const workspace = () => ({ workspace_root: '/repo', packages });
+  packages.push({ name: 'backend', manifest_path: '/repo/Cargo.toml', dependencies: [{ name: 'citadel-calls' }] });
+  packages.find(p => p.name === 'citadel-notify').dependencies.push({ name: 'citadel-calls', optional: true });
+  packages.find(p => p.name === 'citadel-apps').dependencies.push({ name: 'citadel-notify', rename: 'notifications' });
+  const selected = backendPackages(changes, workspace);
+  assert.deepEqual(selected, ['backend', 'citadel-apps', 'citadel-calls', 'citadel-notify']);
+  assert.deepEqual(domainBudgets(changes, selected), new Set([
+    'ci-components-query-budget', 'ci-phone-query-budget', 'ci-read-state-worker-budget',
+  ]));
+  packages.find(p => p.name === 'citadel-core').dependencies.push({ name: 'citadel-apps' });
+  assert.equal(backendPackages(changes, workspace), undefined);
+  assert.equal(backendPackages(changes, () => { throw new Error('cargo unavailable'); }), undefined);
+});
+
+test('shared inputs and uncertain ownership cancel domain narrowing', () => {
+  const calls = { status: 'M', path: 'backend/domains/calls/src/lib.rs' };
+  for (const change of [
+    { ...calls, status: 'D' },
+    ...['backend/domains/core/src/lib.rs', 'backend/domains/new/src/lib.rs', 'backend/domains/slack/src/import.sql',
+      'backend/Cargo.toml', 'backend/Cargo.lock', 'backend/build.rs', 'infra/db/schema.sql', 'backend/src/lib.rs',
+    ].map(path => ({ status: 'M', path })),
+  ]) {
+    const pr = selectPrPlans([calls, change]);
+    assert.equal(pr['ci-backend'].backend.packages, undefined, change.path);
+    assert.deepEqual(BUDGET_WORKFLOWS.filter(key => pr[key]), BUDGET_WORKFLOWS, change.path);
+  }
 });
 
 test('budget jobs use the same full diff in PR CI and the merge queue', () => {

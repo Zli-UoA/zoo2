@@ -3,7 +3,7 @@ import { resolve } from 'node:path';
 import { execFileSync } from 'node:child_process';
 import { englishCopyKeys, koKpPolicyViolations, translationVariables } from "../../frontend/src/lib/i18n/translation-policy.ts";
 import { isAndroidFrontendOnly, isDedicatedPlaywrightTypecheckInput } from './frontend-test-selection-paths.mjs';
-import { pathMatcher, testWorkflowPaths } from './merge-queue-changes.mjs';
+import { parseChanges, pathMatcher, testWorkflowPaths } from './merge-queue-changes.mjs';
 import { fileURLToPath } from 'node:url';
 const root = fileURLToPath(new URL('../../', import.meta.url));
 const shaPattern = /^[a-f0-9]{40}$/;
@@ -49,11 +49,7 @@ export function readChanges(base, git = execFileSync) {
     git('git', ['fetch', '--no-tags', '--depth=1', 'origin', base], { ...options, stdio: 'pipe' });
   }
   // Disable rename detection so a rename includes a deletion and triggers a full run.
-  const fields = git('git', ['diff', '--no-renames', '--name-status', '-z', base, 'HEAD'], options).split('\0');
-  if (fields.pop() !== '' || fields.length % 2) throw new Error('Invalid git diff');
-  const changes = [];
-  for (let i = 0; i < fields.length; i += 2) changes.push({ status: fields[i], path: fields[i + 1] });
-  return changes;
+  return parseChanges(git('git', ['diff', '--no-renames', '--name-status', '-z', base, 'HEAD'], options));
 }
 
 function translationEntries(value, file, key = '', entries = new Map()) {

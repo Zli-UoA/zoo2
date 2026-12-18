@@ -4,7 +4,7 @@ import { appendFileSync, readFileSync } from 'node:fs';
 import { pathToFileURL } from 'node:url';
 import { classifyTranslationChanges, isFrontendLocale, isFrontendTestInput, isLightweightChange, readChanges, testBaseSha, usesSelectiveTests, validateChangedTranslations, workflowChanges } from './test-selection-diff.mjs';
 import { routeTestTargets, testLeg } from './backend-e2e-selection.mjs';
-import { backendPackages } from './backend-test-selection.mjs';
+import { backendPackages, domainBudgets } from './backend-test-selection.mjs';
 import { isRelatedFrontendModule, isVitestInput } from './frontend-test-selection.mjs';
 import { fixtureTestChanges, isStorybookVitestInput } from './frontend-test-selection-paths.mjs';
 import { playwrightOwners } from './playwright-test-selection.mjs';
@@ -243,7 +243,9 @@ export function selectPrPlans(changes, base) {
     if (workflow === 'ci-tui' && clients.tui) plans[workflow] = { clients };
     if (workflow === 'ci-github-bot' && (bots.bot || bots.sdk)) plans[workflow] = { bots };
   }
+  const budgets = domainBudgets(changes, plans['ci-backend']?.backend.packages);
   for (const workflow of BUDGET_WORKFLOWS) {
+    if (budgets && !budgets.has(workflow)) continue;
     if (!changes?.length || workflowChanges(workflow, changes, 'pull_request').length) plans[workflow] = true;
   }
   return plans;
