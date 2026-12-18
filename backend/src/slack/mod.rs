@@ -17,6 +17,10 @@ pub mod reformat;
 pub mod sync;
 pub mod worker;
 
+#[cfg(test)]
+#[path = "../../domains/core/tests/fixtures/slack.rs"]
+mod core_fixture;
+
 pub use citadel_slack::*;
 /// 直近の返信の境から引く余裕 (秒)。期間の端の返信は、再Openしても、活動時刻 (Slack の投稿時刻) がすぐ期間を
 /// 外れ、アーカイブの処理 (60 秒ごと、1 回に最大 1,000 件) に閉じ直される。再参加だけが残り、スレッドが一瞬
