@@ -84,14 +84,10 @@ pub async fn delete_unattached_channel_uploads(
     tx: &mut Transaction<'_>,
     channel_id: &str,
 ) -> Result<Vec<String>> {
-    let rows = toasty::sql::query(
-        "DELETE FROM attachments
-         WHERE channel_id BETWEEN $1 AND $1 AND message_id IS NULL
-         RETURNING storage_key",
-    )
-    .bind(channel_id)
-    .exec(tx)
-    .await?;
+    let rows = toasty::sql::query(include_str!("delete_unattached_channel_uploads.sql"))
+        .bind(channel_id)
+        .exec(tx)
+        .await?;
     Ok(rows
         .into_iter()
         .filter_map(|row| {
@@ -111,12 +107,9 @@ pub async fn mark_channel_attachments_sensitive(
     tx: &mut Transaction<'_>,
     channel_id: &str,
 ) -> Result<()> {
-    toasty::sql::statement(
-        "UPDATE attachments SET is_sensitive=true
-         WHERE channel_id BETWEEN $1 AND $1 AND NOT is_sensitive",
-    )
-    .bind(channel_id)
-    .exec(tx)
-    .await?;
+    toasty::sql::statement(include_str!("mark_channel_attachments_sensitive.sql"))
+        .bind(channel_id)
+        .exec(tx)
+        .await?;
     Ok(())
 }
