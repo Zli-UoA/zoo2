@@ -1,4 +1,4 @@
-h1:uqIqeWY7ifC5mZA6sEWlYG9w1qgq9np4wTTgDYkY2Os=
+h1:JDsqWFkxPwuqbzWJkozV1jB2tttFi6SLwKd/Ti7+SzE=
 20261008000000_initial.sql h1:v3rZATh+MriHOzHYMS+oLMrabKMd7J8aLKuEYdsKNfc=
 20261015110156_snake_case_and_replica_identity.sql h1:gWKFhGTel2djLDzitJiG+ufrbKEjusudna0EhabxkZU=
 20261016171538_create_user_identities.sql h1:h8btCK61sRc0EaVuiKnON59nR594VVKdLtl8nes3KKc=
@@ -196,3 +196,5 @@ h1:uqIqeWY7ifC5mZA6sEWlYG9w1qgq9np4wTTgDYkY2Os=
 20261218000120_slack_mention_keys.sql h1:gW6QG1ePlrsSz1oik7mk0gmw1/xYXXfDl1rTlarDoL0=
 20261218000121_message_import_mentions.sql h1:3EGM7C7X0pA9YtEWMctmthHWSx4QiOElaMGmAKq02lE=
 20261218000122_slack_zip_scope.sql h1:kHQOF47UXdfv2gp0SO7jFIv2EpqG2PoHPbn/PvoGk6k=
+20261218000123_slack_upload_scope.sql h1:zxnSPZhULaWtW6sS2j2jNYwN+KqE2xO2RiL+3H3vL9E=
+20261218000124_slack_scoped_cleanup.sql h1:oV9NOtpikOGiDJjmCh2VZP/HOKUwgi0OrP8Li9s9wq4=

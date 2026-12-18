@@ -65,6 +65,7 @@ erDiagram
       text upload_key
       boolean cleanup_started
       boolean cleanup_counted
+      text upload_scope
       text error
       integer attempts
       boolean in_content
