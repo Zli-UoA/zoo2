@@ -7,6 +7,21 @@ pub async fn init_db(database_url: &str) -> Result<toasty::Db, toasty::Error> {
     init_db_with_pool(database_url, configured_max_pool_size()).await
 }
 
+/// 配送プールの1接続を起動時にサンプリングする。計測の失敗で配送を止めない。
+pub async fn log_worker_work_mem(db: &mut toasty::Db, worker: &'static str) {
+    use toasty::stmt::Value;
+
+    let query = toasty::sql::query("SELECT pg_catalog.current_setting('work_mem')").exec(db);
+    if let Ok(Ok(rows)) = tokio::time::timeout(std::time::Duration::from_secs(1), query).await
+        && let Some(Value::Record(row)) = rows.first()
+        && let [Value::String(work_mem)] = row.fields.as_slice()
+    {
+        tracing::info!(worker, %work_mem, "Delivery pool work_mem");
+    } else {
+        tracing::warn!(worker, "Could not read delivery pool work_mem");
+    }
+}
+
 /// 環境変数 `DB_MAX_POOL_SIZE` から決めた接続プールの上限。
 ///
 /// 競合テストは `init_db_with_pool` にこの値以上を渡し、環境の設定で

@@ -53,7 +53,8 @@ async fn main() -> anyhow::Result<()> {
         .await
         .map_err(|e| anyhow::anyhow!("could not listen on {addr}: {e}"))?;
 
-    let db = backend::db::init_db(&database_url).await?;
+    let mut db = backend::db::init_db(&database_url).await?;
+    backend::db::log_worker_work_mem(&mut db, "zoo-dispatcher").await;
     let (stop, shutdown) = tokio::sync::watch::channel(false);
     // LISTEN で即時に起き、通知の取りこぼしやバックオフ明けは POLL ごとのポーリングで拾う。
     let wake = std::sync::Arc::new(tokio::sync::Notify::new());
