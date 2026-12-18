@@ -24,12 +24,9 @@ fn expected_kb(raw: &str) -> Result<i32> {
 }
 
 pub async fn init_worker_db(url: &str, worker: &'static str) -> Result<toasty::Db> {
-    let Some(raw) = std::env::var_os(EXPECTED) else {
-        let mut db = super::init_db(url).await?;
-        super::log_worker_work_mem(&mut db, worker).await;
-        return Ok(db);
-    };
-    let expected = expected_kb(raw.to_str().unwrap_or_default())?;
+    let expected = std::env::var_os(EXPECTED)
+        .map(|raw| expected_kb(raw.to_str().unwrap_or_default()))
+        .transpose()?;
     let inner = Connect::new(url)
         .await
         .map_err(|_| Error::validation_failed("Invalid worker database URL"))?;
@@ -56,7 +53,7 @@ struct State {
 struct CheckedDriver {
     inner: Connect,
     worker: &'static str,
-    expected: i32,
+    expected: Option<i32>,
     schema: Arc<Schema>,
     state: Mutex<State>,
 }
@@ -88,19 +85,51 @@ impl CheckedDriver {
         Some((value.clone(), *bytes))
     }
 
-    async fn checked(&self, cx: &ConnectContext, state: &mut State) -> Result<Box<dyn Connection>> {
-        let mut conn = timeout(Duration::from_secs(5), self.inner.connect(cx))
+    async fn open(&self, cx: &ConnectContext) -> Result<Box<dyn Connection>> {
+        self.inner
+            .connect(cx)
             .await
-            .ok()
-            .and_then(Result::ok)
-            .ok_or_else(|| Error::validation_failed("Worker database connection failed"))?;
+            .map_err(|_| Error::validation_failed("Worker database connection failed"))
+    }
+
+    async fn sample_once(&self, cx: &ConnectContext) -> Result<Box<dyn Connection>> {
+        let mut conn = self.open(cx).await?;
+        let worker = self.worker;
+        match timeout(Duration::from_secs(1), self.read(&mut *conn)).await {
+            Ok(Some((work_mem, _))) => tracing::info!(worker, %work_mem, "Delivery pool work_mem"),
+            Ok(None) if conn.is_valid() => {
+                tracing::warn!(worker, "Could not read delivery pool work_mem")
+            }
+            _ => {
+                // 応答待ちの接続を貸し出すと後続の BEGIN が巻き込まれる。
+                // プールへ渡す前に破棄し、代替接続では計測を繰り返さない。
+                drop(conn);
+                tracing::warn!(worker, "Could not read delivery pool work_mem");
+                return timeout(Duration::from_secs(5), self.open(cx))
+                    .await
+                    .map_err(|_| {
+                        Error::validation_failed("Worker database connection timed out")
+                    })?;
+            }
+        }
+        Ok(conn)
+    }
+
+    async fn checked(
+        &self,
+        cx: &ConnectContext,
+        state: &mut State,
+        expected_kb: i32,
+    ) -> Result<Box<dyn Connection>> {
+        let mut conn = timeout(Duration::from_secs(5), self.open(cx))
+            .await
+            .map_err(|_| Error::validation_failed("Worker database connection timed out"))??;
         let (work_mem, bytes) = timeout(Duration::from_secs(1), self.read(&mut *conn))
             .await
             .ok()
             .flatten()
             .ok_or_else(|| Error::validation_failed("Could not verify delivery pool work_mem"))?;
         let worker = self.worker;
-        let expected_kb = self.expected;
         if bytes != i64::from(expected_kb) * 1024 {
             tracing::error!(worker, %work_mem, expected_kb, "Delivery pool work_mem mismatch");
             return Err(Error::validation_failed("Delivery pool work_mem mismatch"));
@@ -116,14 +145,25 @@ impl CheckedDriver {
 #[async_trait::async_trait]
 impl Driver for CheckedDriver {
     async fn connect(&self, cx: &ConnectContext) -> Result<Box<dyn Connection>> {
-        // 初回も再接続も同時に1本まで。失敗後は待機中の要求で接続を繰り返さない。
         let mut state = self.state.lock().await;
+        let Some(expected_kb) = self.expected else {
+            // Pool 構築時は1本。計測後の接続作成は従来どおり並列に行う。
+            let first = !state.logged;
+            state.logged = true;
+            drop(state);
+            return if first {
+                self.sample_once(cx).await
+            } else {
+                self.open(cx).await
+            };
+        };
+        // 初回も再接続も同時に1本まで。失敗後は待機中の要求で接続を繰り返さない。
         if state.retry_after.is_some_and(|t| t > Instant::now()) {
             return Err(Error::validation_failed(
                 "Worker database connection on cooldown",
             ));
         }
-        let result = self.checked(cx, &mut state).await;
+        let result = self.checked(cx, &mut state, expected_kb).await;
         if result.is_err() {
             state.retry_after = Some(Instant::now() + Duration::from_secs(5));
         }
