@@ -59,6 +59,11 @@ VALUES('budget-remote','inbox','followers','probe','Probe','key','dummy');
 INSERT INTO apub_remote_posts(id,actor_id,content,visibility,published,updated_at)
 VALUES('sample','budget-remote','','public',now(),now());
 """)
+assert sql("""
+SELECT string_agg(relname||':'||relpersistence::text, ',' ORDER BY relname)
+FROM pg_class
+WHERE oid IN ('public.apub_queue_radix'::regclass, 'public.apub_queue_radix_changes'::regclass);
+""") == "apub_queue_radix:p,apub_queue_radix_changes:u"
 
 for size in (3000, 8000) if os.environ.get("FEDERATION_QUEUE_SCALE") != "1" else (300000, 1000000):
     sql(f"""
@@ -79,8 +84,10 @@ for size in (3000, 8000) if os.environ.get("FEDERATION_QUEUE_SCALE") != "1" else
     """)
     explain(f"{size} media empty", media_claim, 0, 1050)
     selector = nested_plans("BEGIN; " + media_claim + "; ROLLBACK;")
-    root_reads = [plan for plan in selector if "SELECT occupied" in plan["Query Text"]]
-    assert len(root_reads) == 32 and sum(map(blocks, root_reads)) <= 256, root_reads
+    root_reads = [plan for plan in selector if "WITH live_shards AS MATERIALIZED" in plan["Query Text"]]
+    assert len(root_reads) == 1 and blocks(root_reads[0]) <= 256, root_reads
+    assert not any("AND prefix=node" in plan["Query Text"] for plan in selector), selector
+    print(size, "empty media roots", blocks(root_reads[0]), flush=True)
     sql("INSERT INTO apub_media_blurhash_queue(post_id,available_at) VALUES('sample','epoch')")
     explain(f"{size} media ready", media_claim, 1, 1350)
     plans = nested_plans("""
