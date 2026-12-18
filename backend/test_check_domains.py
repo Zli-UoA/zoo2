@@ -44,6 +44,16 @@ class OwnershipTests(unittest.TestCase):
             finally:
                 os.chdir(previous)
 
+    def test_domain_dependencies_use_package_identity_even_without_a_path(self):
+        for dep in [
+            {"name": "backend", "rename": "api", "source": "git+https://example.invalid/zoo2"},
+            {"name": "citadel-core", "rename": "shared", "kind": "build", "target": "cfg(windows)"},
+            {"name": "helper", "path": "/local/helper", "kind": "dev"},
+        ]:
+            with self.subTest(dep=dep), self.assertRaisesRegex(SystemExit, "independent leaves"):
+                check_domains.check_dependencies("apps", [dep])
+        check_domains.check_dependencies("apps", [{"name": "serde", "rename": "backend"}])
+
     def test_legacy_counts_must_match_in_both_directions(self):
         key = "src/slack/reformat.rs update messages"
         allowed = Counter({key: 2})

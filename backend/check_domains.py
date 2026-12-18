@@ -88,6 +88,14 @@ def check_budget(actual, allowed):
         sys.exit(f"new cross-domain writes: {dict(extra)}; unused legacy allowances: {dict(stale)}")
 
 
+def check_dependencies(domain, dependencies):
+    # Cargo metadata reports the original package name in name, the alias in rename.
+    for dep in dependencies:
+        name = dep["name"]
+        if dep.get("path") or name == "backend" or name.startswith("citadel-"):
+            sys.exit(f"{domain}: domain crates must be independent leaves (found {name})")
+
+
 def check(*, build=False):
     metadata = json.loads(subprocess.check_output(
         [os.environ.get("CARGO", "cargo"), "metadata", "--locked", "--no-deps", "--format-version=1"]
@@ -109,9 +117,7 @@ def check(*, build=False):
     owners = {}
     for domain in sorted(DOMAINS):
         package = packages["citadel-" + domain]
-        if any(d.get("path") or d["name"].startswith("citadel-")
-               for d in package["dependencies"]):
-            sys.exit(f"{domain}: domain crates must be independent leaves")
+        check_dependencies(domain, package["dependencies"])
         contract = package["metadata"]["citadel"]
         optional = set(contract.get("optional_tables", []))
         owned = set(contract["tables"]) | (optional if tables is None else tables & optional)
