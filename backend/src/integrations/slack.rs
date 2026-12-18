@@ -13,14 +13,8 @@ pub(super) const DESCRIPTOR: Descriptor = Descriptor {
     id: "slack",
     name: "Slack",
     queue_due_sql: citadel_slack::QUEUE_DUE_SQL,
-    mode_env: "ZOO_INTEGRATION_SLACK_MODE",
-    legacy_mode: |dedicated| {
-        if dedicated || !slack::worker_enabled() {
-            Mode::Dedicated
-        } else {
-            Mode::Embedded
-        }
-    },
+    production: Mode::Dedicated,
+    socket_configured: slack::local::configured,
     configure_api,
     routes: || {
         Router::new()
@@ -63,7 +57,7 @@ fn start(state: WorkerState, workers: &mut Workers, limit: Duration) {
 }
 
 pub(super) async fn run_dedicated() -> anyhow::Result<()> {
-    worker::run(&DESCRIPTOR, "zoo-slack-worker", async {
+    worker::run("zoo-slack-worker", async {
         let config = SlackWorkerConfig::from_env().map_err(anyhow::Error::msg)?;
         let host = std::env::var("SLACK_WORKER_HOST").unwrap_or_else(|_| "0.0.0.0".into());
         let port = match std::env::var("SLACK_WORKER_PORT") {

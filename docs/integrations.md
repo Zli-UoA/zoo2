@@ -4,20 +4,19 @@ ActivityPub と Slack はバックエンドに組み込む first-party 統合で
 
 ## 統合を登録する
 
-`backend/src/integrations/` に descriptor を置き、`REGISTRY` に追加します。descriptor の ID は API と Web 管理設定で識別子に使うため、登録後も固定します。表示名、モード変数、従来設定からのモード解決、起動時の設定検証、ルーター、組み込みワーカー、設定状態の判定を実装します。ドメインのデータには所有側の公開口を使います。
+`backend/src/integrations/` に descriptor を置き、`REGISTRY` に追加します。descriptor の ID は API と Web 管理設定で識別子に使うため、登録後も固定します。表示名、本番の担当、専用ソケットの有無、起動時の設定検証、ルーター、組み込みワーカー、設定状態の判定を実装します。ドメインのデータには所有側の公開口を使います。
 
 専用ワーカーを追加する場合は `integrations::worker::run` に最小構成で接続する初期化処理を渡します。監視用 TCP リスナーはループを開始する前に確保します。各ループを `Workers` に登録すると `/healthz` が終了済みのループを検出し、`/metrics` でプロセスの指標を取得できます。処理中のリースを手放せるループには停止通知と待機上限を設定します。リースの解放は各ドメインのワーカーが担当します。
 
 ## ワーカーの設定
 
-| 統合 | モード変数 | 未設定時 | 設定と秘密情報 |
-| --- | --- | --- | --- |
-| ActivityPub | `ZOO_INTEGRATION_ACTIVITYPUB_MODE` | `ZOO_DELIVERY_MODE=dedicated` の場合は専用、その他は組み込み | `ACTIVITYPUB_BASE_URL` は公開オリジン。設定する場合は起動時に検証。API からの委譲には `FEDERATION_WORKER_SOCKET` を使う。 |
-| Slack | `ZOO_INTEGRATION_SLACK_MODE` | `ZOO_DELIVERY_MODE=dedicated` または従来の `SLACK_IMPORT_WORKER` の無効値で専用、その他は組み込み | OAuth の `SLACK_CLIENT_ID`、`SLACK_OAUTH_REDIRECT_URL` と、Secret の `SLACK_CLIENT_SECRET`、`SLACK_TOKEN_ENCRYPTION_KEY` は一式で設定。Events には追加で Secret の `SLACK_SIGNING_SECRET` が必要。 |
+[起動時の役割](citadel.md) に応じ、本番では ActivityPub を API、Slack を専用プロセスで動かします。
+ローカルでは両方を API で動かします。専用ソケットを指定した統合は配送も専用プロセスが担当します。
+Preview は両方とも `off` です。公開ルートと投入処理は残り、ジョブは待機します。専用ソケットは指定できません。
 
-いずれも `embedded`、`dedicated`、`off` のいずれかを明示できます。空文字は未設定と同じ扱いです。空でない指定は表の従来設定より優先され、値が不正なら起動エラーになります。API と専用ワーカーは、プロセス環境、作業ディレクトリの .env、親ディレクトリの .env の順に値を優先します。専用の実行ファイルはモード変数が未設定でも従来どおり起動し、指定する場合は `dedicated` が必要です。`ZOO_NOTIFY_MODE` と `APP_HTTP_DELIVERY_WORKER` はそれぞれ Push と App の配送に引き続き適用されます。
-
-`off` は対象ワーカーを止めます。公開ルートと既存の投入処理は動作するので、配送・取り込みの待機が増える可能性があります。停止中は専用ワーカーのソケットを API に設定できません。連合の利用条件や Slack OAuth の有効化は、モードとは別に表の設定で決まります。
+ActivityPub の公開オリジン `ACTIVITYPUB_BASE_URL` は起動時に検証します。
+Slack OAuth は `SLACK_CLIENT_ID`、`SLACK_OAUTH_REDIRECT_URL`、`SLACK_CLIENT_SECRET`、`SLACK_TOKEN_ENCRYPTION_KEY` を一式で設定し、Events には `SLACK_SIGNING_SECRET` も必要です。
+設定はプロセス環境、作業ディレクトリの .env、親ディレクトリの .env の順に優先します。
 
 ## 専用プロセスで動かす
 

@@ -14,13 +14,20 @@ API の Secret 一式や共有の .env をマウントしない。既定の構�
 | zoo_federation_worker | DB と ACTIVITYPUB_BASE_URL が必要。API と同一の公開 origin と ENVIRONMENT を指定する。既存の配送、再試行、プロフィール更新、BlurHash 生成ループを実行する。 |
 | 保守コマンド | zoo_components_backfill と zoo_slack_reformat は DB のみ。zoo_slack_backfill_forwards は DB、Slack API、暗号鍵、添付サイズ上限を使う。 |
 
-`ZOO_DELIVERY_MODE` は API の起動時に決める。未設定、空、`embedded` なら
-従来の `APP_HTTP_DELIVERY_WORKER` と `SLACK_IMPORT_WORKER` を尊重し、連合設定があれば配送する。
-`dedicated` では両スイッチに優先して App HTTP 配送、Slack 取り込み・同期、
-ActivityPub 配送と BlurHash のループをまとめて停止する。その他の値は起動エラーになる。
-有効な機能ごとに専用プロセスを先に立ち上げてから API を切り替える。
-未配備のまま切り替えるとキューが滞留する。戻す場合は先に API を従来モードで起動する。
-App ソケット、期限切れ削除、表示更新は引き続き API が担当する。
+本番の `zoo_backend`（`ENVIRONMENT=production`）は Push、ActivityPub 配送と BlurHash を実行する。
+App HTTP と配信履歴の削除は Dispatcher、Slack 取り込み・差分同期は Slack ワーカーが担当する。
+通知・連合の専用 Deployment は現在 0 台。専用連合ソケットを設定する場合だけ連合の配送も委譲する。
+Slack の同期操作はソケットを設定しない限り API が担当する。
+
+Preview（`ENVIRONMENT=development`、引数なし）では App HTTP、Slack 取り込み・差分同期、
+連合配送、BlurHash を起動しない。専用プロセスや Push の配信用資格情報も置かない。
+`make backend-dev` は開発専用の `--local` を渡して Slack と連合を API で動かす。
+App HTTP が必要なら別途 `make dispatcher-dev` を使う。
+App ソケット、期限切れ削除、表示更新はどの環境でも API が担当する。
+
+旧版との混在中は既存の配備設定を残す。新しい API が本番と対象の Preview に行き渡ってから
+zoo2-infra で旧版用の配送停止設定を外す。旧イメージを再利用する場合は先に停止設定を戻す。
+配送待ちの行は移し替えず、既存のリースと再試行で処理を続ける。
 
 ### Dispatcher と Slack の配送用接続で work_mem を確認する
 

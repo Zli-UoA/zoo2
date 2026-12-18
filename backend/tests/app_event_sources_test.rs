@@ -3482,8 +3482,7 @@ async fn emoji_backfill_commits_successes_before_the_startup_deadline() -> anyho
 }
 
 #[tokio::test]
-async fn disabled_http_worker_leaves_deliveries_queued_until_another_worker_runs()
--> anyhow::Result<()> {
+async fn api_maintenance_leaves_deliveries_queued_until_dispatcher_runs() -> anyhow::Result<()> {
     let _guard = HTTP_WORKER_TEST_LOCK.lock().await;
     let f = fixture().await?;
     reconfigure(&f,json!({"scopes":["messages:read"],"events":["message.created"],"transport":"http","event_url":"https://127.0.0.1:1/events"})).await?;
@@ -3497,8 +3496,8 @@ async fn disabled_http_worker_leaves_deliveries_queued_until_another_worker_runs
         )
         .await;
     }
-    // HTTP 配信を無効にしたプロセスのワーカーは、ポーリング間隔を十分超えて待っても送らない。
-    let worker = tokio::spawn(apps::delivery::worker_with(f.state.clone(), false));
+    // API の保守処理は、ポーリング間隔を十分超えて待っても送らない。
+    let worker = tokio::spawn(apps::delivery::maintenance_loop(f.state.db.clone()));
     tokio::time::sleep(std::time::Duration::from_millis(1800)).await;
     let count = |f: &Fixture| {
         let mut db = f.state.db.clone();
@@ -3557,7 +3556,7 @@ async fn concurrent_workers_never_claim_or_send_a_delivery_twice() -> anyhow::Re
     let f = fixture().await?;
     reconfigure(&f,json!({"scopes":["messages:read"],"events":["message.created"],"transport":"http","event_url":"https://127.0.0.1:1/events"})).await?;
     post_messages(&f, 24).await;
-    // 別プロセス（backend のワーカーと dispatcher）が同じ行を取り合う状況を、claim の並行実行で作る。
+    // 複数の dispatcherが同じ行を取り合う状況を、claim の並行実行で作る。
     let claimers: Vec<_> = (0..8)
         .map(|_| {
             let db = f.state.db.clone();

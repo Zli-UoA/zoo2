@@ -20,33 +20,12 @@ enum Mode {
     Off,
 }
 
-fn parse_mode(name: &str, value: &str) -> anyhow::Result<Mode> {
-    match value {
-        "embedded" => Ok(Mode::Embedded),
-        "dedicated" => Ok(Mode::Dedicated),
-        "off" => Ok(Mode::Off),
-        _ => {
-            tracing::warn!(variable = name, "Invalid integration worker mode");
-            anyhow::bail!("{name} must be embedded, dedicated, or off")
-        }
-    }
-}
-
-fn configured_mode(name: &str) -> anyhow::Result<Option<Mode>> {
-    match std::env::var(name) {
-        Ok(value) if value.is_empty() => Ok(None),
-        Ok(value) => parse_mode(name, &value).map(Some),
-        Err(std::env::VarError::NotPresent) => Ok(None),
-        Err(std::env::VarError::NotUnicode(_)) => anyhow::bail!("{name} must be valid Unicode"),
-    }
-}
-
 struct Descriptor {
     id: &'static str,
     name: &'static str,
     queue_due_sql: &'static str,
-    mode_env: &'static str,
-    legacy_mode: fn(bool) -> Mode,
+    production: Mode,
+    socket_configured: fn() -> bool,
     configure_api: fn(Mode, &Config) -> anyhow::Result<()>,
     routes: fn() -> Router<AppState>,
     start_embedded: fn(&AppState, &mut Workers),
@@ -68,13 +47,14 @@ impl Default for Modes {
 }
 
 impl Modes {
-    pub fn from_env(dedicated_delivery: bool) -> anyhow::Result<Self> {
-        let mut modes = Self::default();
-        for (entry, mode) in REGISTRY.iter().zip(&mut modes.0) {
-            *mode = configured_mode(entry.mode_env)?
-                .unwrap_or_else(|| (entry.legacy_mode)(dedicated_delivery));
-        }
-        Ok(modes)
+    pub fn for_api(role: crate::roles::ApiRole) -> Self {
+        use crate::roles::ApiRole;
+        Self(REGISTRY.each_ref().map(|entry| match role {
+            ApiRole::Preview => Mode::Off,
+            _ if (entry.socket_configured)() => Mode::Dedicated,
+            ApiRole::Production => entry.production,
+            ApiRole::Local => Mode::Embedded,
+        }))
     }
 
     fn entries(self) -> impl Iterator<Item = (&'static Descriptor, Mode)> {
@@ -204,14 +184,26 @@ pub async fn run_slack_worker() -> anyhow::Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::roles::ApiRole;
 
     #[test]
-    fn explicit_worker_modes_reject_typos_without_echoing_values() {
-        assert!(parse_mode("MODE", "off").unwrap() == Mode::Off);
-        assert!(parse_mode("MODE", "dedicated").unwrap() == Mode::Dedicated);
-        assert_eq!(
-            parse_mode("MODE", "invalid").unwrap_err().to_string(),
-            "MODE must be embedded, dedicated, or off"
+    fn api_workers_follow_the_launch_role() {
+        let modes = |environment, args: &[String]| {
+            Modes::for_api(ApiRole::resolve(environment, args).unwrap())
+                .entries()
+                .map(|(entry, mode)| (entry.id, mode))
+                .collect::<std::collections::HashMap<_, _>>()
+        };
+        let prod = modes("production", &[]);
+        assert_eq!(prod["activitypub"], Mode::Embedded);
+        assert_eq!(prod["slack"], Mode::Dedicated);
+        assert!(modes("development", &[]).values().all(|m| *m == Mode::Off));
+        let local = ["--local".to_owned()];
+        assert!(
+            modes("development", &local)
+                .values()
+                .all(|m| *m == Mode::Embedded)
         );
+        assert!(ApiRole::resolve("production", &local).is_err());
     }
 }
