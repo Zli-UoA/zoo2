@@ -64,11 +64,11 @@ test('a PR alias on a main version never deletes the main image', () => {
   assert.deepEqual(candidates(old, new Map([[7, sha(50)]])), []);
 });
 test('release tags follow the main generation they were promoted with', () => {
-  const versions = Array.from({length: 17}, (_, i) => version(i + 1, [sha(i + 1), `0.0.${i + 1}`]));
+  const versions = Array.from({length: 17}, (_, i) => version(i + 1, [sha(i + 1), `1.0.${i + 1}`]));
   assert.deepEqual(candidates(versions, new Map()).map(v => v.id), [16, 17]);
   // latest など別のタグも付いたバージョンは、リリースタグがあっても残す。
-  assert.deepEqual(candidates([version(1, ['0.0.1', 'latest'])], new Map()), []);
-  assert.deepEqual(candidates([version(1, ['0.0.1-rc'])], new Map()), []);
+  assert.deepEqual(candidates([version(1, ['1.0.1', 'latest'])], new Map()), []);
+  assert.deepEqual(candidates([version(1, ['1.0.1-rc'])], new Map()), []);
 });
 test("only selected components get a release tag; migrate follows backend", () => {
   const sha1 = sha(1);
@@ -90,7 +90,7 @@ test("only selected components get a release tag; migrate follows backend", () =
   assert.ok(["1.0.0", "1.0.01", "1.0.1-rc", "latest"].every(tag => !isReleaseTag(tag)));
 });
 test("production keeps released digests and Preview keeps the current baseline", () => {
-  const old = version(16, [sha(16), "0.0.16", "1.0.16"]);
+  const old = version(16, [sha(16), "1.0.16"]);
   const newer = Array.from({length: 15}, (_, i) => version(i + 1, [sha(i + 1)]));
   assert.deepEqual(candidates([...newer, old], new Map(), {production: true}), []);
   assert.deepEqual(candidates([...newer, old], new Map(), {baseline: sha(16)}), []);

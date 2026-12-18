@@ -7,7 +7,6 @@ import { isAndroidFrontendOnly } from './frontend-test-selection-paths.mjs';
 // Publish images（cd-images.yaml）の plan ジョブから呼ぶ。ビルドするコンポーネントと、付けるイメージタグを決める。
 // sfu-bridge は通話の SFU の中継（docs/calls-sfu.md）、zoobot はワークスペース標準 App（apps/zoobot/README.md）。
 export const components = ["frontend", "backend", "migrate", "sfu-bridge", "zoobot"];
-// 旧 ResourceSet が追う 0.0.N は切り替えまでレジストリに残す。
 export const releaseTag = runNumber => `1.0.${runNumber}`;
 export const isReleaseTag = tag => /^1\.0\.[1-9][0-9]*$/.test(tag);
 export const image = (component, preview = false) =>

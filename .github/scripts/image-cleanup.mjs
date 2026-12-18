@@ -1,4 +1,4 @@
-import {components, mainReleases} from "./image-plan.mjs";
+import {components, isReleaseTag, mainReleases} from "./image-plan.mjs";
 
 // GHCR の古いイメージを回収する。cd-image-cleanup.yaml から、PR の close 時と日次で呼ぶ。
 // DRY_RUN=false のときだけ実際に削除し、それ以外は削除対象をサマリーに出すだけにする。
@@ -6,8 +6,7 @@ import {components, mainReleases} from "./image-plan.mjs";
 // 回収対象にするタグの形式。main は `<SHA>`、Preview 用 frontend は `preview-<SHA>`、PR は `pr-<番号>-<SHA>`。
 // 本番ではリリースタグ付きの digest と、その OCI index の参照先を残す。
 // latest・preview などそれ以外のタグが付いたバージョンは削除しない。
-// zoo2-infra #262/#263 pin this unpublished backend for Slack and Dispatcher.
-// Keep through rollback until both workloads are unpinned.
+// Keep the unpublished backend from zoo2-infra #262/#263 until rollback is retired.
 const productionPins = {
   backend: ["sha256:eec5515db6e70cadf667ea283fc61269bd9a1fe414eab21eef03ced4ee3bacdb"],
 };
@@ -15,7 +14,6 @@ const productionPins = {
 const SHA = '[a-f0-9]{40}';
 const oidcTag = new RegExp(`^oidc-${SHA}-[a-f0-9]{64}$`);
 const mainTag = new RegExp(`^${SHA}$`);
-const releaseTag = /^[01]\.0\.[1-9][0-9]*$/;
 const previewTag = new RegExp(`^preview-${SHA}$`);
 const prTag = new RegExp(`^pr-([1-9][0-9]*)-(${SHA})$`);
 export const tagsOf = v => v.metadata?.container?.tags ?? [];
@@ -33,7 +31,7 @@ export function candidates(versions, openPRs, {closedPR = null, mainHead = null,
   const counts = new Map();
   for (const v of sorted) {
     const tags = tagsOf(v);
-    if (production && tags.some(t => releaseTag.test(t))) continue;
+    if (production && tags.some(isReleaseTag)) continue;
     const groups = new Set(tags.flatMap(t => {
       if (mainHead && (t === mainHead || t === `preview-${mainHead}`)) keep.add(v.id);
       if (mainTag.test(t)) return ['main'];
@@ -51,11 +49,11 @@ export function candidates(versions, openPRs, {closedPR = null, mainHead = null,
   return sorted.filter(v => {
     const tags = tagsOf(v);
     // Flux や切り戻しで参照する配備済み digest は保護する。
-    if (production && tags.some(t => releaseTag.test(t))) return false;
+    if (production && tags.some(isReleaseTag)) return false;
     if (baseline && (tags.includes(baseline) || tags.includes(`preview-${baseline}`))) return false;
     if (!tags.length) return now - Date.parse(v.created_at) >= 24 * 60 * 60 * 1000;
     if (closedPR !== null) return !openPRs.has(closedPR) && tags.every(t => Number(t.match(prTag)?.[1]) === closedPR);
-    return !keep.has(v.id) && tags.every(t => mainTag.test(t) || (production && oidcTag.test(t)) || releaseTag.test(t) || previewTag.test(t) || prTag.test(t));
+    return !keep.has(v.id) && tags.every(t => mainTag.test(t) || (production && oidcTag.test(t)) || isReleaseTag(t) || previewTag.test(t) || prTag.test(t));
   });
 }
 
