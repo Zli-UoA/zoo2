@@ -1096,7 +1096,9 @@ dependencies = [
 name = "citadel-notify"
 version = "0.1.0"
 dependencies = [
+ "jiff",
  "sha2 0.11.0",
+ "toasty",
 ]
 
 [[package]]
