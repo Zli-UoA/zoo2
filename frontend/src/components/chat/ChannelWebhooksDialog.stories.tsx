@@ -1,7 +1,8 @@
 import type { Meta, StoryObj } from "@storybook/react-vite";
-import { fn } from "storybook/test";
+import { fn, screen } from "storybook/test";
 
 import { storyChannels } from "../../../.storybook/fixtures";
+import { playForImplementation } from "../../../.storybook/play-for-implementation";
 import { ChannelWebhooksDialog } from "./ChannelWebhooksDialog";
 
 const general = storyChannels.find(
@@ -23,7 +24,11 @@ const meta = {
 export default meta;
 type Story = StoryObj<typeof meta>;
 
-export const Default: Story = {};
+export const Default: Story = {
+  play: playForImplementation(async () => {
+    await screen.findByRole("button", { name: "Webhook URLを表示" });
+  }),
+};
 
 export const Archived: Story = {
   args: {
