@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Exercise migrations 129–130 with Atlas on a fresh local PostgreSQL database."""
+"""Exercise the 128 → 135 → 137 upgrade with Atlas on a fresh local database."""
 import os
 from pathlib import Path
 import subprocess
@@ -20,10 +20,11 @@ def sql(statement):
     return subprocess.check_output([*psql, "-c", statement], text=True, timeout=10).strip()
 
 
-before_backfill = sum(path.name.split("_", 1)[0] <= "20261218000129"
-                      for path in (infra / "db/migrations").glob("*.sql"))
+versions = sorted(path.name.split("_", 1)[0] for path in (infra / "db/migrations").glob("*.sql"))
+through_128 = versions.index("20261218000128") + 1
+through_135 = versions.index("20261218000135") + 1
 assert sql("SELECT to_regclass('public.apub_deliveries') IS NULL") == "t"
-subprocess.run([*atlas, str(before_backfill - 1)], cwd=infra, env=atlas_env, check=True, timeout=180)
+subprocess.run([*atlas, str(through_128)], cwd=infra, env=atlas_env, check=True, timeout=180)
 sql("""
     INSERT INTO users(id,user_name,display_name) VALUES ('fixture','fixture','Fixture');
     INSERT INTO apub_actors(id,inbox,followers_url,user_name,display_name,key_id,public_key)
@@ -38,6 +39,10 @@ sql("""
     INSERT INTO slack_channel_syncs(team_id,slack_channel_id)
       SELECT 't'||(n%2),'c'||n FROM generate_series(1,257) n
 """)
+subprocess.run([*atlas, str(through_135 - through_128)], cwd=infra, env=atlas_env, check=True, timeout=60)
+assert sql("SELECT max(version) FROM atlas_schema_revisions.atlas_schema_revisions") == "20261218000135"
+assert sql("SELECT delivery_id FROM apub_delivery_heads") == "d0001"
+assert sql("SELECT count(schedule_order) FROM apub_media_blurhash_queue") == "255"
 subprocess.run([*atlas, "1"], cwd=infra, env=atlas_env, check=True, timeout=60)
 lock = subprocess.Popen(psql, text=True, stdin=subprocess.PIPE, stdout=subprocess.PIPE)
 try:
@@ -87,5 +92,10 @@ for table, expected in (("apub_deliveries", 781), ("apub_media_blurhash_queue", 
     assert sql(f"SELECT * FROM public.integration_queue_reconcile('public.{table}')") == "0|0"
 assert sql("SELECT count(*) FROM public.integration_queue_changes") == "0"
 assert sql("""SELECT applied=total FROM atlas_schema_revisions.atlas_schema_revisions
-              WHERE version='20261218000130'""") == "t"
+              WHERE version='20261218000137'""") == "t"
+assert sql("SELECT delivery_id FROM apub_delivery_heads") == "d0001"
+sql("UPDATE apub_deliveries SET delivered_at=now() WHERE id='d0001'")
+assert sql("SELECT delivery_id FROM apub_delivery_heads") == "d0002"
+assert sql("SELECT * FROM public.integration_queue_reconcile('public.apub_deliveries')") == "0|0"
+assert sql("SELECT count(*) FROM apub_queue_radix_changes") == "0"
 print("Batch limits, committed legacy writes, interrupted Atlas retry, and exact counters passed.")

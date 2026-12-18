@@ -192,9 +192,9 @@ def check_empty_writes(db):
         )
         for statement in empty:
             db.execute("BEGIN")
+            db.execute("SET LOCAL session_replication_role = origin")
             db.execute(statement)
-            # The projection triggers are enabled, while unrelated triggers
-            # and foreign keys are skipped in this replica session.
+            # Empty statements also let the normal federation and FK triggers run.
             assert db.execute("SELECT pg_current_xact_id_if_assigned() IS NULL") == "t", (table, statement)
             db.execute("SET auto_explain.log_min_duration = 0")
             assert not logged_plans(db.execute("COMMIT")), (table, statement)
@@ -396,7 +396,10 @@ def reverse_order_writers():
     with Session() as admin, concurrent.futures.ThreadPoolExecutor(2) as pool:
         combined = admin.execute("SELECT to_regclass('public.apub_delivery_heads')") != ""
         if combined:
-            admin.execute("ALTER TABLE apub_deliveries ENABLE ALWAYS TRIGGER apub_delivery_heads_stage")
+            admin.execute("ALTER TABLE apub_media_blurhash_queue ENABLE ALWAYS TRIGGER apub_media_schedule_order")
+            for event in ("insert", "update", "delete"):
+                admin.execute(f"ALTER TABLE apub_deliveries ENABLE ALWAYS TRIGGER apub_queue_radix_delivery_{event}")
+                admin.execute(f"ALTER TABLE apub_media_blurhash_queue ENABLE ALWAYS TRIGGER apub_queue_radix_media_{event}")
             admin.execute("ALTER TABLE apub_delivery_head_changes ENABLE ALWAYS TRIGGER apub_delivery_heads_sync")
         timings = []
         for round_number in range(15):
@@ -515,6 +518,9 @@ def reverse_order_writers():
         assert admin.execute("SELECT public.activitypub_queue_due()") == "0"
         assert admin.execute("SELECT public.slack_queue_due()") == "0"
         assert admin.execute("SELECT count(*) FROM public.integration_queue_changes") == "0"
+        if combined:
+            assert admin.execute("SELECT count(*) FROM public.apub_delivery_head_changes") == "0"
+            assert admin.execute("SELECT count(*) FROM public.apub_queue_radix_changes") == "0"
 
 
 def unrelated_after_completion(delivery):
