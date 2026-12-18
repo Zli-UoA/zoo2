@@ -20,6 +20,8 @@ tables = [
     "slack_link_moves",
     "slack_message_hints",
     "slack_message_map",
+    "slack_sync_due_counts",
     "slack_user_links",
     "slack_users",
+    "slack_zip_due_counts",
 ]

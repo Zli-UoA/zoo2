@@ -286,44 +286,100 @@ pub async fn run(
     Ok(report)
 }
 
+async fn restore_change(tx: &mut toasty::Transaction<'_>, c: &Change) -> Result<usize, AppError> {
+    let updated = match c.table.as_str() {
+        "messages" => {
+            toasty::sql::statement(
+                "UPDATE messages SET components=NULL WHERE id=$1 AND components=$2",
+            )
+            .bind(c.id.as_str())
+            .bind(c.new.as_str())
+            .exec(tx)
+            .await?
+        }
+        "app_link_unfurls" => citadel_apps::restore_unfurl_components(tx, &c.id, &c.new).await?,
+        // Restore the saved text or SQL NULL only while the backfilled value still matches.
+        "messages.app_unfurls" => toasty::sql::statement(
+            "UPDATE messages SET app_unfurls=($3::jsonb #>> '{}') WHERE id=$1 AND app_unfurls=$2",
+        )
+        .bind(c.id.as_str())
+        .bind(c.new.as_str())
+        .bind(c.old.to_string())
+        .exec(tx)
+        .await?,
+        "app_ui" => {
+            citadel_apps::restore_ui_document(tx, &c.id, &c.new, &c.old.to_string()).await?
+        }
+        _ => 0,
+    };
+    Ok(updated as usize)
+}
+
+/// A backup can contain a projection that the apply transaction never committed.
+async fn projection_is_already_restored(
+    tx: &mut toasty::Transaction<'_>,
+    change: &Change,
+) -> Result<bool, AppError> {
+    let rows = query(
+        tx,
+        "SELECT to_json(app_unfurls IS NOT DISTINCT FROM ($2::jsonb #>> '{}'))::text
+         FROM messages WHERE id=$1 FOR NO KEY UPDATE",
+        &[change.id.as_str(), &change.old.to_string()],
+    )
+    .await?;
+    Ok(rows.first() == Some(&Value::Bool(true)))
+}
+
 /// `run` が書いた変更を元に戻す。戻した件数を返す。
 pub async fn restore(db: &toasty::Db, changes: &[Change]) -> Result<usize, AppError> {
+    let mut unfurls = std::collections::BTreeMap::<String, Vec<&Change>>::new();
+    let mut other = Vec::new();
+    for change in changes {
+        match change.table.as_str() {
+            "app_link_unfurls" => {
+                let [message, _, _] = serde_json::from_str::<[String; 3]>(&change.id)
+                    .map_err(|_| AppError::BadRequest("Invalid unfurl backup key".into()))?;
+                unfurls.entry(message).or_default().push(change);
+            }
+            "messages.app_unfurls" => unfurls.entry(change.id.clone()).or_default().push(change),
+            _ => other.push(change),
+        }
+    }
+
+    let mut db = db.clone();
     let mut restored = 0;
-    for batch in changes.chunks(BATCH) {
-        let mut db = db.clone();
+    for entries in unfurls.values_mut() {
+        // The API locks its unfurl before its message. Order the remaining keys
+        // consistently across restores, even if the backup lines were reordered.
+        entries.sort_by_key(|change| (change.table.as_str(), change.id.as_str()));
         let mut tx = db.transaction().await?;
         suppress(&mut tx).await?;
-        for c in batch {
-            restored += match c.table.as_str() {
-                "messages" => {
-                    toasty::sql::statement(
-                        "UPDATE messages SET components=NULL WHERE id=$1 AND components=$2",
-                    )
-                    .bind(c.id.as_str())
-                    .bind(c.new.as_str())
-                    .exec(&mut tx)
-                    .await?
-                }
-                "app_link_unfurls" => {
-                    citadel_apps::restore_unfurl_components(&mut tx, &c.id, &c.new).await?
-                }
-                // 作り直した後に展開が付いた行は戻さない。old は保存していた文字列のまま戻す。
-                "messages.app_unfurls" => {
-                    toasty::sql::statement(
-                        "UPDATE messages SET app_unfurls=$3 WHERE id=$1 AND app_unfurls=$2",
-                    )
-                    .bind(c.id.as_str())
-                    .bind(c.new.as_str())
-                    .bind(c.old.as_str().unwrap_or_default())
-                    .exec(&mut tx)
-                    .await?
-                }
-                "app_ui" => {
-                    citadel_apps::restore_ui_document(&mut tx, &c.id, &c.new, &c.old.to_string())
-                        .await?
-                }
-                _ => continue,
-            } as usize;
+        let mut count = 0;
+        let mut compatible = true;
+        for entry in entries.iter() {
+            let updated = restore_change(&mut tx, entry).await?;
+            if updated == 0
+                && !(entry.table == "messages.app_unfurls"
+                    && projection_is_already_restored(&mut tx, entry).await?)
+            {
+                // Leave this message and its unfurls together if any value has changed.
+                compatible = false;
+                break;
+            }
+            count += updated;
+        }
+        if compatible {
+            tx.commit().await?;
+            restored += count;
+        } else {
+            tx.rollback().await?;
+        }
+    }
+    for batch in other.chunks(BATCH) {
+        let mut tx = db.transaction().await?;
+        suppress(&mut tx).await?;
+        for change in batch {
+            restored += restore_change(&mut tx, change).await?;
         }
         tx.commit().await?;
     }

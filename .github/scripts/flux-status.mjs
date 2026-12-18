@@ -1,3 +1,4 @@
+import { releaseCommit } from "./image-release.mjs";
 import { readFile, rename, writeFile } from "node:fs/promises";
 import { pathToFileURL } from "node:url";
 
@@ -115,10 +116,8 @@ async function resolveImage(api, digest, releaseTag, component = "migrate") {
     if (version.name !== digest) continue;
     const tags = version.metadata?.container?.tags ?? [];
     if (!tags.includes(releaseTag)) return null;
-    const shas = [...new Set(tags.filter((tag) => /^[a-f0-9]{40}$/.test(tag)))];
-    if (shas.length > 1)
-      throw new Error("Image digest has multiple commit SHA tags");
-    return shas.length ? { sha: shas[0], tags } : null;
+    const commit = releaseCommit(tags, releaseTag);
+    return commit ? { sha: commit.sha, tags } : null;
   }
   return null;
 }

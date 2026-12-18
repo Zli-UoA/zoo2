@@ -6,10 +6,13 @@ publish = false
 
 [dependencies]
 serde_json = "1"
-toasty = { version = "0.11", features = ["postgresql"] }
+thiserror = "2"
+toasty = { version = "0.11", features = ["postgresql", "jiff", "serde"] }
+uuid = { version = "1", features = ["v4"] }
 
 [package.metadata.citadel]
 tables = [
+    "integration_queue_changes",
     "assistant_sessions",
     "bubble_chat_presence",
     "channel_leave",

@@ -5,18 +5,25 @@
 | 用途 | パッケージ | タグ |
 |---|---|---|
 | 本番 | `ghcr.io/zli-uoa/zoo2-<component>` | `<SHA>`、`latest`、`1.0.<実行番号>` |
+| 本番の公開計画 | `ghcr.io/zli-uoa/zoo2-<component>` | `plan-1.0.<実行番号>-<対象一覧>`。zoobot を除く昇格対象すべて |
+| 本番の昇格先 | `ghcr.io/zli-uoa/zoo2-<component>` | `commit-1.0.<実行番号>-<昇格先SHA>`。ビルド元と異なる SHA への再利用時 |
+| 本番の認証設定 | `ghcr.io/zli-uoa/zoo2-frontend` | `oidc-<ビルド元SHA>-<SHA256>`。本番 frontend の新規ビルド時 |
 | Preview のベースライン | `ghcr.io/zli-uoa/zoo2-preview-<component>` | `<SHA>`。frontend は開発用認証でビルドした `preview-<SHA>` |
 | PR の Preview | `ghcr.io/zli-uoa/zoo2-preview-<component>` | `pr-<番号>-<head SHA>` |
 
 コンポーネントは frontend、backend、migrate、sfu-bridge、zoobot です。イメージは `linux/amd64` 用です。
 
-main の公開では、コンポーネントごとに前回発行したリリースタグのコミットから差分を調べます。変更があったイメージをビルドし、Preview のベースラインを公開してから本番用のリリースタグを付けます。backend と migrate のどちらかに変更があれば、両方を同じコミットからビルドし、migrate に最後にタグを付けます。
+main の公開では、コンポーネントごとに前回発行したリリースタグのコミットから差分を調べます。未昇格の SHA や `latest` は差分の起点にしません。backend と migrate のどちらかに変更があれば両方に同じリリース番号を付け、migrate を最後に公開します。対象外のパッケージにはタグを付けません。
+
+昇格対象ごとに、最新の正式版と直近15件までの未昇格ビルドを本番パッケージから探します。ビルド元が main の祖先で、対象の入力に差分がなく、対応する Preview ベースラインも残っていれば、本番 digest を直接昇格します。frontend は公開 OIDC 変数6件のハッシュを `oidc-<ビルド元SHA>-<SHA256>` タグで照合します。Preview frontend は開発用認証の別イメージです。他の Preview は本番と同じ digest を確認します。初回、差分が不明な場合、候補がない場合は従来のビルド経路を使います。同一 SHA の既存タグは上書きしません。既存 frontend の利用時と昇格直前に、ビルド元 SHA と現在の OIDC 設定のタグが同じ digest にあることを確認します。再試行で設定が変わった場合や照合できない場合は公開を止めます。設定を確認し、新しいコミットで公開してください。API の権限エラーでは公開を止めます。
+
+再利用した digest の40桁のタグ、OCI revision、画面のビルド表示はビルド元のままです。昇格先が異なる場合は `commit-1.0.<実行番号>-<昇格先SHA>` を追加します。Flux 通知と次回の差分計算には昇格先を使い、PR と清掃ではビルド元の Preview を参照します。
 
 本体の各イメージには、リリースタグを公開する前に `plan-1.0.<実行番号>-<対象一覧>` を付けます。例えば frontend と DB 関連の変更なら `plan-1.0.123-frontend_backend_migrate` です。対象は frontend、backend、migrate、sfu-bridge の順に並べ、独自の DB を持つ zoobot は除きます。公開途中で失敗したときは、同じ実行の失敗ジョブを再試行します。同じ SHA で新たに `workflow_dispatch` を起動して本体の未公開分を公開する場合は、その SHA で先に公開した本体イメージにも新しい実行番号のタグを付けます。これにより Flux がまだ古い digest を使っている間は配備成功を保留できます。[配備結果の記録](flux-status.md)でこのタグを使います。
 
 Flux は本番パッケージごとに最新のリリースタグを引き、digest で配備します。migrate と backend のタグがそろってから migration を実行し、その成功後に backend、dispatcher、slack-worker を更新します。frontend、sfu-bridge、zoobot のタグは、それぞれの変更時に進みます。[zoo2-infra の配備手順](https://github.com/Zli-UoA/zoo2-infra/blob/main/docs/zoo2-app.md)
 
-PR では変更があったコンポーネントをビルドし、変更がないものには公開済みの Preview ベースラインから PR タグを付けます。すべてのビルドが成功してからタグを付け、migrate を最後にします。別名の元には不変の SHA タグを使います。fork の PR は公開対象外です。[Preview の使い方](preview-environments.md)
+PR では同一リポジトリの `preview` ラベル付きの Ready PR だけを対象にし、Dependabot は除外します。変更があったコンポーネントをビルドし、変更がないものには公開済みの Preview ベースラインから PR タグを付けます。すべてのビルドが成功してからタグを付け、migrate を最後にします。別名の元には不変の SHA タグを使います。fork の PR は公開対象外です。[Preview の使い方](preview-environments.md)
 
 ## リポジトリの設定
 
@@ -63,6 +70,8 @@ PR では変更があったコンポーネントをビルドし、変更がな�
 
 本番のリリースタグ付きイメージは、稼働中の Pod や切り戻しが digest を参照するため保持します。本番ではリリース済みのバージョンを世代数に含めず、未リリースの main ビルドを15世代保持します。Preview のベースラインも15世代を保持します。公開済みの本番リリースに対応する Preview ベースラインと、main の head のイメージも保持します。
 
+[infra #262](https://github.com/Zli-UoA/zoo2-infra/pull/262) と [#263](https://github.com/Zli-UoA/zoo2-infra/pull/263) で個別に固定する backend は正式版タグがないため、`.github/scripts/image-cleanup.mjs` の `productionPins` で digest を指定します。15世代を超えても OCI index と参照先を再帰的に保持し、参照先が読めない場合はそのパッケージの削除を開始しません。Slack と Dispatcher の両方で固定を解除し、切り戻しや復旧にも不要と確認した後に限り、別 PR で一覧から外してください。解除後は dry run で削除候補を確認します。
+
 `Clean up images` が実行されるのは次の 3 つの場合です。
 
 - PR が閉じられたとき
@@ -91,10 +100,16 @@ PR では変更があったコンポーネントをビルドし、変更がな�
 
 | 対象 | concurrency group |
 | --- | --- |
-| イメージのビルド | ブランチまたは PR ごとの `ghcr-images-<ref>`。同じブランチや PR の中で直列に実行する |
-| クリーンアップ | 専用の `ghcr-cleanup` |
+| 本番の公開（`Publish images`） | `ghcr-images-<ref>`（main では `ghcr-images-refs/heads/main`） |
+| Preview の公開（`Publish images`） | `ghcr-images-pr-<番号>` |
+| Preview のラベル操作と公開依頼（`Preview label`） | `preview-label-<番号>` |
+| クリーンアップ（`Clean up images`） | `ghcr-cleanup` |
 
-どちらも `queue: max` を指定しているので、待機中の実行が置き換えられることはありません。GitHub が待機させられる実行は最大 100 件です。
+各グループ内では `queue: max`（待機は最大100件）で直列に実行します。新しい依頼が来ても実行中の公開を取り消さず、push が逆順で届いても新しい実行が待機から消えないようにします。main の本番公開では checkout 前に最新 HEAD と照合し、古い実行はそこで終了します。手動起動で本番を対象にする場合は main を選び、Preview の入力2件を空にしてください。
+
+Preview の公開は main 上の `workflow_dispatch` で起動するため、PR の Checks には表示されません。[Actions の Publish images](https://github.com/Zli-UoA/zoo2/actions/workflows/cd-images.yaml) で対象の PR 番号と head SHA に対応する実行を確認してください。
+
+計画時に main が進んでいれば何も作りません。ビルド中に進んだ場合は昇格前に止め、SHA タグを次回の候補に残します。昇格開始後は最後まで公開します。失敗したら失敗ジョブを再試行してください。main が進んだ場合や、新しい正式版が既にある場合は古い実行を昇格させません。必要なら現在の main で手動起動してください。途中まで公開した計画の対象も次の計画に含めます。
 
 定期クリーンアップは、`Publish images` の実行中に候補の削除を次回へ回します。PR が閉じられたときは、その PR だけに付いたタグを削除し、タグなしの候補は次回へ回します。削除の直前にはタグや PR の状態を確認し直します。
 

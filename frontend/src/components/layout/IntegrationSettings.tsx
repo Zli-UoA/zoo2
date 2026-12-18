@@ -12,6 +12,7 @@ type IntegrationStatus = {
   enabled: boolean;
   configured: boolean;
   worker_mode: "embedded" | "dedicated" | "off";
+  queue?: { due: number; capped: boolean } | null;
 };
 
 type StatusResult = { kind: "loaded"; integrations: IntegrationStatus[] } | { kind: "error" };
@@ -83,7 +84,12 @@ export function IntegrationSettings() {
       </Tabs.List>
       {status.integrations.map((integration) => (
         <Tabs.Panel key={integration.id} value={integration.id}>
-          <SettingsSection title={integration.name}>
+          <SettingsSection
+            title={integration.name}
+            description={
+              integration.id === "slack" ? t("integrationStatus.slackQueueDescription") : undefined
+            }
+          >
             <dl className="space-y-2 text-sm">
               <div className="flex flex-wrap justify-between gap-2">
                 <dt>{t("integrationStatus.service")}</dt>
@@ -114,6 +120,16 @@ export function IntegrationSettings() {
               <div className="flex flex-wrap justify-between gap-2">
                 <dt>{t("integrationStatus.worker")}</dt>
                 <dd>{t(`integrationStatus.${integration.worker_mode}`)}</dd>
+              </div>
+              <div className="flex flex-wrap justify-between gap-2">
+                <dt>{t("integrationStatus.queueDue")}</dt>
+                <dd>
+                  {integration.queue == null
+                    ? t("integrationStatus.queueUnavailable")
+                    : integration.queue.capped
+                      ? t("integrationStatus.queueMore", { limit: integration.queue.due })
+                      : integration.queue.due}
+                </dd>
               </div>
             </dl>
           </SettingsSection>

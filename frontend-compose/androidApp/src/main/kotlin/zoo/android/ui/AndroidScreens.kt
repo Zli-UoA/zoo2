@@ -358,7 +358,9 @@ internal sealed interface AndroidScreen {
         /** カメラの操作。null なら出さない（映像に非対応の端末・通話・着信中）。 */
         val camera: CallCamera? = null,
         /** 映像の面（通話エンジンが描く映像タイル）。映像がないときは null。 */
-        val video: (@Composable () -> Unit)? = null) : AndroidScreen
+        val video: (@Composable () -> Unit)? = null,
+        /** 映像タイルを横向きの全画面で出している（エンジンの WebView のタイルのボタンで開く）。[video] があるときだけ効く。 */
+        val videoFullscreen: Boolean = false) : AndroidScreen
 }
 
 internal sealed interface AndroidUiAction {
@@ -441,6 +443,8 @@ internal sealed interface AndroidUiAction {
     data object SpeakerCall : AndroidUiAction
     data object ToggleCamera : AndroidUiAction
     data object SwitchCamera : AndroidUiAction
+    /** 全画面の映像を閉じる（戻る操作・通話画面を離れたとき）。 */
+    data object ExitVideoFullscreen : AndroidUiAction
     data object DismissCameraError : AndroidUiAction
     /** 通信状況のシートを開いた（true）・閉じた（false）。開いている間だけ統計を集める。 */
     data class SetCallQuality(val mode: String) : AndroidUiAction

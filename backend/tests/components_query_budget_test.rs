@@ -122,6 +122,7 @@ const UI: &str = include_str!("../src/apps/ui.rs");
 const DELIVERY: &str = include_str!("../src/apps/delivery.rs");
 const BACKFILL: &str = include_str!("../src/components/backfill.rs");
 const APP_BACKFILL: &str = include_str!("../domains/apps/src/component_backfill.rs");
+const MESSAGE_EXTENSIONS: &str = include_str!("../domains/core/src/message_extensions.rs");
 const CORE_IMPORT: &str = include_str!("../domains/core/src/import.sql");
 /// この PR より前の SQL（比べるためだけに測る。ソースにはない）
 const BEFORE: &str = "";
@@ -201,6 +202,9 @@ ANALYZE;
         rows: None,
     };
     let unfurls_of = "(SELECT COALESCE(jsonb_agg(jsonb_strip_nulls(jsonb_build_object('app_id',i.app_id,'name',a.name,'url',u.url,'card',u.card::jsonb,'components',u.components::jsonb))),'[]'::jsonb)::text FROM app_link_unfurls u JOIN app_installations i ON i.id=u.installation_id JOIN apps a ON a.id=i.app_id WHERE u.message_id=m.id)";
+    let unfurl_aggregate = "SELECT COALESCE(jsonb_agg(jsonb_strip_nulls(jsonb_build_object('app_id',i.app_id,'name',a.name,'url',u.url,'card',u.card::jsonb,'components',u.components::jsonb))),'[]'::jsonb)::text FROM app_link_unfurls u JOIN app_installations i ON i.id=u.installation_id JOIN apps a ON a.id=i.app_id WHERE u.message_id=$1";
+    let projection: String = db.query_one(unfurl_aggregate, &[&mid]).await?.get(0);
+    assert_eq!(serde_json::from_str::<Vec<Value>>(&projection)?.len(), U);
     let batch = BATCH as f64;
     let per_batch = batch * DENSITY as f64;
     // A: App の数（履歴では増えない）。fixture の 2 件に、マイグレーションが入れる標準 App（zoobot など）が加わる。
@@ -307,10 +311,17 @@ ANALYZE;
         ),
         q(
             "publish-update",
-            UI,
+            MESSAGE_EXTENSIONS,
             "UPDATE messages SET components=$2,app_blocks=NULLIF($6,''),app_origin_id=$3,content=CASE WHEN $5='1' THEN $4 ELSE content END,updated_at=CURRENT_TIMESTAMP WHERE id=$1",
             &[&mid, doc, "cb-app", "x", "1", ""],
             &[("users", 16.)],
+        ),
+        q(
+            "unfurl-queue-lock",
+            UI,
+            "SELECT '{}'::text FROM pg_advisory_xact_lock(hashtextextended('app-link-unfurl:' || json_build_array($1::text,$2::text,$3::text)::text,0))",
+            &[&mid, "cb-inst", "https://t.example/1"],
+            &[],
         ),
         q(
             "unfurl-upsert",
@@ -320,15 +331,29 @@ ANALYZE;
             &[],
         ),
         q(
-            "unfurl-rebuild",
+            "unfurl-lock",
+            MESSAGE_EXTENSIONS,
+            "SELECT to_json(content)::text FROM messages WHERE id=$1 AND deleted_at IS NULL FOR NO KEY UPDATE",
+            &[&mid],
+            &[],
+        ),
+        q(
+            "unfurl-aggregate",
             UI,
-            "UPDATE messages SET app_unfurls=(SELECT COALESCE(jsonb_agg(jsonb_strip_nulls(jsonb_build_object('app_id',i.app_id,'name',a.name,'url',u.url,'card',u.card::jsonb,'components',u.components::jsonb))),'[]'::jsonb)::text FROM app_link_unfurls u JOIN app_installations i ON i.id=u.installation_id JOIN apps a ON a.id=i.app_id WHERE u.message_id=$1),updated_at=CURRENT_TIMESTAMP WHERE id=$1",
+            unfurl_aggregate,
             &[&mid],
             &[
                 ("app_link_unfurls", 3. * U as f64),
                 ("app_installations", 3. * U as f64),
                 ("apps", 3. * U as f64),
             ],
+        ),
+        q(
+            "unfurl-update",
+            MESSAGE_EXTENSIONS,
+            "UPDATE messages SET app_unfurls=$2,updated_at=CURRENT_TIMESTAMP WHERE id=$1",
+            &[&mid, &projection],
+            &[],
         ),
         q(
             "surfaces-list",
@@ -454,9 +479,16 @@ ANALYZE;
         q(
             "restore-app-unfurls",
             BACKFILL,
-            "UPDATE messages SET app_unfurls=$3 WHERE id=$1 AND app_unfurls=$2",
-            &["m-00000002", "[]", "[]"],
+            "UPDATE messages SET app_unfurls=($3::jsonb #>> '{}') WHERE id=$1 AND app_unfurls=$2",
+            &["m-00000002", "[]", r#""[]""#],
             &[],
+        ),
+        q(
+            "restore-app-unfurls-already-old",
+            BACKFILL,
+            "SELECT to_json(app_unfurls IS NOT DISTINCT FROM ($2::jsonb #>> '{}'))::text FROM messages WHERE id=$1 FOR NO KEY UPDATE",
+            &["m-00000002", "null"],
+            &[("messages", 1.)],
         ),
         q(
             "restore-ui",
@@ -538,7 +570,11 @@ ANALYZE;
             &queries,
             "restore-app-unfurls",
             "restore-app-unfurls-hit",
-            &["m-00000002", "[]", "[{\"url\":\"https://e.example/2\"}]"],
+            &[
+                "m-00000002",
+                "[]",
+                r#""[{\"url\":\"https://e.example/2\"}]""#,
+            ],
             "UPDATE messages SET app_unfurls='[]' WHERE id='m-00000002';",
             1,
         ),

@@ -1,5 +1,9 @@
 {
   "integrationStatus": {
+    "slackQueueDescription": "예약 시각이 지난 항목입니다. 리스와 깨우기 신호는 집계에 반영하지 않습니다.",
+    "queueDue": "기한이 지난 작업",
+    "queueUnavailable": "가져올 수 없음",
+    "queueMore": "{{limit}}개 초과",
     "title": "연동 상태",
     "loadError": "연동 상태를 불러오지 못했습니다.",
     "empty": "등록된 연동이 없습니다.",
@@ -922,6 +926,11 @@
     "cameraSwitchFailed": "카메라를 전환할 수 없습니다",
     "cameraFellBack": "선택한 카메라를 찾을 수 없어 기본 카메라를 사용합니다",
     "cameraSwitchDescription": "전면 카메라와 후면 카메라 전환",
+    "videoFullscreen": "전체 화면으로 보기",
+    "videoExitFullscreen": "전체 화면 닫기",
+    "videoZoomIn": "확대",
+    "videoZoomOut": "축소",
+    "videoZoom": "확대 비율",
     "screenShareStart": "화면 공유",
     "screenShareStop": "화면 공유 중지",
     "screenShareFailed": "화면을 공유할 수 없습니다.",

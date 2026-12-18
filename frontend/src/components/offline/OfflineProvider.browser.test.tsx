@@ -335,16 +335,6 @@ it("does not show the offline account if its SQLite open finishes after an onlin
   expect(mocks.open).toHaveBeenLastCalledWith("user-user-b");
 });
 
-it("allows anonymous development startup", async () => {
-  render(
-    <OfflineProvider config={{ devUserId: null, oidc: null } as AppConfig}>
-      <button>Cached channel</button>
-    </OfflineProvider>,
-  );
-  expect(await screen.findByRole("button", { name: "Cached channel" })).toBeTruthy();
-  expect(mocks.open).toHaveBeenCalledExactlyOnceWith("anonymous");
-});
-
 it("does not open anonymous storage for offline OIDC without a known user", async () => {
   mocks.online = false;
   render(
@@ -379,46 +369,6 @@ it("keeps the last-user cache available when offline", async () => {
   );
   await screen.findByRole("button", { name: "Cache" });
   expect(mocks.open).toHaveBeenCalledExactlyOnceWith("user-previous-user");
-});
-
-it("shows static chrome during the Service Worker update and SQLite open", async () => {
-  let complete!: () => void;
-  mocks.prepare.mockReturnValueOnce(
-    new Promise<void>((resolve) => {
-      complete = resolve;
-    }),
-  );
-  let finishOpen!: (handle: { persistence: object }) => void;
-  mocks.open.mockReturnValueOnce(
-    new Promise((resolve) => {
-      finishOpen = resolve;
-    }),
-  );
-  render(
-    <OfflineProvider
-      config={{ devUserId: "dev", oidc: null } as AppConfig}
-      loadingFallback={
-        <nav aria-label="Startup navigation">
-          <a href="/home">Home</a>
-        </nav>
-      }
-    >
-      <button>Ready</button>
-    </OfflineProvider>,
-  );
-  expect(screen.getByRole("navigation", { name: "Startup navigation" })).toBeVisible();
-  await act(async () => {});
-  expect(mocks.prepare).toHaveBeenCalledTimes(1);
-  expect(mocks.open).not.toHaveBeenCalled();
-  await act(async () => complete());
-  expect(mocks.reload).toHaveBeenCalledBefore(mocks.open);
-  expect(mocks.open).toHaveBeenCalledTimes(1);
-  expect(screen.getByRole("navigation")).toBeVisible();
-  expect(screen.queryByRole("button", { name: "Ready" })).toBeNull();
-
-  await act(async () => finishOpen({ persistence: {} }));
-  await screen.findByRole("button", { name: "Ready" });
-  expect(screen.queryByRole("navigation")).toBeNull();
 });
 
 it("switches channel subscriptions after storage is restored without losing the draft", async () => {

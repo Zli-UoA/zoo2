@@ -1,5 +1,9 @@
 {
   "integrationStatus": {
+    "slackQueueDescription": "予定時刻に達した項目です。リースや前倒しの通知は反映しません。",
+    "queueDue": "期限が来た処理",
+    "queueUnavailable": "取得できません",
+    "queueMore": "{{limit}}件超",
     "title": "統合の状態",
     "loadError": "統合の状態を取得できませんでした。",
     "empty": "登録された統合がありません。",
@@ -922,6 +926,11 @@
     "cameraSwitchFailed": "カメラを切り替えられませんでした",
     "cameraFellBack": "選んだカメラが見つからないため、既定のカメラを使っています",
     "cameraSwitchDescription": "前面と背面のカメラを切り替える",
+    "videoFullscreen": "全画面で表示",
+    "videoExitFullscreen": "全画面を閉じる",
+    "videoZoomIn": "拡大",
+    "videoZoomOut": "縮小",
+    "videoZoom": "拡大率",
     "screenShareStart": "画面を共有する",
     "screenShareStop": "画面の共有を止める",
     "screenShareFailed": "画面を共有できませんでした。",
