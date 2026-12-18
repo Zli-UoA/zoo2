@@ -18,11 +18,14 @@ pub async fn attach_verified_upload(
     attachment: MessageAttachment<'_>,
 ) -> Result<bool> {
     let rows = toasty::sql::query(
-        "UPDATE attachments SET message_id = $1, width = NULLIF($5,'')::integer, height = NULLIF($6,'')::integer, blurhash = NULLIF($7,''), is_sensitive = is_sensitive OR $8::boolean OR (SELECT is_nsfw FROM channels WHERE id=$4)
-             WHERE id = $2 AND uploader_id = $3 AND channel_id = $4
-               AND message_id IS NULL
-               AND created_at > (now() AT TIME ZONE 'UTC') - INTERVAL '23 hours'
-             RETURNING id",
+        "UPDATE attachments
+         SET message_id = $1, width = NULLIF($5,'')::integer, height = NULLIF($6,'')::integer,
+             blurhash = NULLIF($7,''),
+             is_sensitive = is_sensitive OR $8::boolean OR (SELECT is_nsfw FROM channels WHERE id=$4)
+         WHERE id = $2 AND uploader_id = $3 AND channel_id = $4
+           AND message_id IS NULL
+           AND created_at > (now() AT TIME ZONE 'UTC') - INTERVAL '23 hours'
+         RETURNING id",
     )
     .bind(attachment.message_id)
     .bind(attachment.id)
@@ -49,7 +52,17 @@ pub async fn attach_home_images(
     sensitive_ids: &[String],
 ) -> Result<()> {
     toasty::sql::statement(
-        "INSERT INTO attachments(id,message_id,uploader_id,channel_id,file_name,file_size,content_type,storage_key,created_at,width,height,blurhash,is_sensitive) SELECT gen_random_uuid()::text,$1,$2,$3,h.name,h.file_size,h.content_type,'home-images/' || h.id,date_trunc('milliseconds',statement_timestamp()) + (selected.ordinality-1)*interval '1 millisecond',h.width,h.height,h.blurhash,($5::boolean OR selected.id IN (SELECT jsonb_array_elements_text($6::jsonb))) FROM jsonb_array_elements_text($4::jsonb) WITH ORDINALITY AS selected(id,ordinality) JOIN home_images h ON h.id=selected.id WHERE h.uploader_id=$2 ORDER BY selected.ordinality",
+        "INSERT INTO attachments(
+             id,message_id,uploader_id,channel_id,file_name,file_size,content_type,storage_key,
+             created_at,width,height,blurhash,is_sensitive
+         )
+         SELECT gen_random_uuid()::text,$1,$2,$3,h.name,h.file_size,h.content_type,'home-images/' || h.id,
+                date_trunc('milliseconds',statement_timestamp()) + (selected.ordinality-1)*interval '1 millisecond',
+                h.width,h.height,h.blurhash,
+                ($5::boolean OR selected.id IN (SELECT jsonb_array_elements_text($6::jsonb)))
+         FROM jsonb_array_elements_text($4::jsonb) WITH ORDINALITY AS selected(id,ordinality)
+         JOIN home_images h ON h.id=selected.id
+         WHERE h.uploader_id=$2 ORDER BY selected.ordinality",
     )
     .bind(message_id)
     .bind(uploader_id)
