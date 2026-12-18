@@ -12,8 +12,8 @@ permissions:
 concurrency:
   group: ghcr-images-${{ github.event.pull_request.number && format('pr-{0}', github.event.pull_request.number) || github.ref }}
   cancel-in-progress: false
-  # Preserve PR queues and keep an old manual retry from replacing a pending push.
-  queue: ${{ github.ref == 'refs/heads/main' && github.run_attempt == '1' && 'single' || 'max' }}
+  # Event arrival is unordered. Never let an older push evict a newer one.
+  queue: max
 # Resolve the public build inputs once for the fingerprint and the Docker build.
 env:
   VITE_OIDC_ISSUER: ${{ github.event_name != 'pull_request' && vars.VITE_OIDC_ISSUER || '' }}
@@ -70,19 +70,30 @@ jobs:
       enabled: ${{ steps.plan.outputs.enabled }}
       release: ${{ steps.plan.outputs.release }}
     steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+      - id: current
+        uses: actions/github-script@3a2844b7e9c422d3c10d287c895573f7108da1b3 # v9
+        with:
+          script: |
+            if (context.eventName === "pull_request") return true;
+            const {data} = await github.rest.repos.getBranch({...context.repo, branch: "main"});
+            return data.commit.sha === context.sha;
+      - if: steps.current.outputs.result == 'true'
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
           persist-credentials: false
           fetch-depth: ${{ github.event_name == 'pull_request' && 1 || 0 }}
-      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
+      - if: steps.current.outputs.result == 'true'
+        uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
         with:
           node-version: 22
       - name: Test image planning, retention, and preview labeling
+        if: steps.current.outputs.result == 'true'
         run: node --test .github/scripts/images.test.mjs .github/scripts/preview-label.test.mjs
       - name: Test runner selection
+        if: steps.current.outputs.result == 'true'
         run: node .github/scripts/select-runner.test.mjs
       - id: plan
-        if: github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository
+        if: steps.current.outputs.result == 'true'
         uses: actions/github-script@3a2844b7e9c422d3c10d287c895573f7108da1b3 # v9
         with:
           script: |

@@ -244,10 +244,17 @@ test("main reuses an unpublished backend and the released migration without sche
   assert.deepEqual(aliases.at(-1), ["ghcr.io/zli-uoa/zoo2-migrate", "1.0.42", release.name]);
 });
 
-test("stale main exits before reading package versions", async () => {
+test("reverse push arrival keeps the newest main and drops stale work before package reads", async () => {
+  const workflow = readFileSync(new URL('../workflows/cd-images.yaml', import.meta.url), 'utf8');
+  assert.match(workflow, /^  queue: max$/m);
+  assert.match(workflow, /^  cancel-in-progress: false$/m);
+  const source = workflow.split("      - id: current")[1].split("          script: |\n")[1].split("      - if:")[0];
+  const check = new (async () => {}).constructor("github", "context", source);
   const f = planFixture();
   f.context.payload = {};
   f.github.rest.repos.getBranch = async () => ({data: {commit: {sha: sha(100)}}});
+  assert.equal(await check(f.github, {...f.context, sha: sha(100)}), true);
+  assert.equal(await check(f.github, f.context), false);
   await plan(f);
   assert.equal(f.outputs.enabled, "false");
   assert.equal(f.readVersions(), false);
