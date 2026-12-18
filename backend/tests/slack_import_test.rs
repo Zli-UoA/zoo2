@@ -7455,6 +7455,24 @@ async fn zip_edit_preserves_author_file_line_after_fetch() -> anyhow::Result<()>
             assert_eq!(rows[i]["mark"], i == 3);
             assert_eq!(rows[i]["status"], if i == 3 { "pending" } else { "done" });
         }
+        if version == 5 && latest == 5 {
+            // 112 より前に取得済みで、投稿だけを旧手順で復元済みの状態から再開する。
+            let (db, driver) =
+                tokio_postgres::connect(&api.config.database_url, tokio_postgres::NoTls).await?;
+            tokio::spawn(driver);
+            db.batch_execute(include_str!("../sql/slack-legacy.sql"))
+                .await?;
+            let id = backend::slack::message_id(&team, "C1", "1704070000.000001");
+            assert_eq!(db.execute("UPDATE slack_files SET slack_channel_id=NULL WHERE team_id=$1 AND message_id=$2 AND slack_file_id='F1' AND status='done'", &[&team,&id]).await?,1);
+            let receipt: String = db.query_one("SELECT jsonb_build_array(jsonb_build_object(
+              'team_id',$1::text,'slack_channel_id','C1','ts','1704070000.000001','edited_ts','1704070005.000001',
+              'slack_user_id','U1','channel_id',channel_id,'message_id',id,'user_id',user_id,'revision',revision,
+              'payload_sha256',encode(sha256(convert_to(jsonb_build_array('説明',NULL,NULL,NULL)::text,'UTF8')),'hex')))::text
+              FROM messages WHERE id=$2", &[&team,&id]).await?.get(0);
+            let restore = "SELECT * FROM pg_temp.restore_slack_versions($1::text::jsonb)";
+            assert_eq!(db.query(restore, &[&receipt]).await?.len(), 1);
+            assert!(db.query(restore, &[&receipt]).await?.is_empty());
+        }
     }
     Ok(())
 }

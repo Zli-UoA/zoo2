@@ -351,6 +351,20 @@ INSERT INTO messages(id,user_id,channel_id,content,created_at,updated_at)
    CASE WHEN i=2 THEN to_timestamp(1704070999) AT TIME ZONE 'UTC' END FROM receipts;
 INSERT INTO slack_message_map(team_id,slack_channel_id,ts,message_id,origin)
  SELECT team_id,slack_channel_id,ts,message_id,CASE WHEN i=3 THEN 'zoo' ELSE 'slack' END FROM receipts WHERE i IN (2,3);
+-- 移行 112 より前に取得を終えた行と、同じ投稿にある照合できない行。
+INSERT INTO slack_files(team_id,slack_file_id,message_id,channel_id,uploader_id,name,mimetype,status,attachment_id)
+ SELECT CASE WHEN fid='team' THEN 'OTHER' ELSE 'T' END,fid,message_id,'old-ch','old','notes','text/plain',
+   CASE WHEN fid='waiting' THEN 'pending' ELSE 'done' END,
+   substr(encode(sha256(convert_to('slack-file:'||CASE WHEN fid='team' THEN 'OTHER' ELSE 'T' END||':'||
+     CASE WHEN fid='wrong-id' THEN 'forged' ELSE fid END||':'||message_id,'UTF8')),'hex'),1,32)::uuid::text
+ FROM receipts CROSS JOIN unnest(ARRAY['valid','other-post','missing','team','wrong-id','waiting','wrong-key','other-channel']) fid
+ WHERE i IN (1,2,3,5);
+INSERT INTO attachments(id,message_id,uploader_id,channel_id,file_name,file_size,content_type,storage_key)
+ SELECT attachment_id,CASE WHEN slack_file_id='other-post' THEN (SELECT message_id FROM receipts WHERE i=9) ELSE message_id END,
+   'old','old-ch','notes',4,'text/plain',CASE WHEN slack_file_id='wrong-key' THEN 'other/' ELSE 'attachments/old-ch/' END||attachment_id
+ FROM slack_files WHERE slack_file_id<>'missing';
+UPDATE slack_files SET slack_channel_id='OTHER' WHERE slack_file_id='other-channel';
+INSERT INTO channels(id,channel_name,created_user_id,is_private) VALUES ('other-ch','other-ch','old',false);
 -- 8 は移行の根拠がない。専用ロールが後から対応を作っても移行できない。
 GRANT SELECT ON receipts TO zoo_slack_worker;
 INSERT INTO slack_message_map(team_id,slack_channel_id,ts,message_id,origin)
@@ -384,6 +398,27 @@ BEGIN
   END;
   IF (SELECT count(*) FROM pg_temp.restore_slack_versions(batch))<>2 THEN
     RAISE EXCEPTION 'Incorrect legacy promotion count';
+  END IF;
+  IF (SELECT count(*) FROM slack_files WHERE slack_channel_id='C')<>2
+     OR EXISTS(SELECT FROM slack_files f JOIN receipts r USING(message_id)
+        WHERE f.slack_channel_id IS DISTINCT FROM CASE WHEN f.slack_file_id='other-channel' THEN 'OTHER'
+          WHEN r.i IN (1,2) AND f.slack_file_id='valid' THEN 'C' END) THEN
+    RAISE EXCEPTION 'Incorrect legacy file source';
+  END IF;
+  UPDATE slack_files SET slack_channel_id=NULL WHERE slack_channel_id='C';
+  UPDATE slack_channels SET channel_id='other-ch' WHERE team_id='T' AND slack_channel_id='C';
+  IF EXISTS(SELECT FROM pg_temp.restore_slack_versions(batch)) THEN
+    RAISE EXCEPTION 'Restored files after channel remap';
+  END IF;
+  UPDATE slack_channels SET channel_id='old-ch' WHERE team_id='T' AND slack_channel_id='C';
+  UPDATE messages SET import_channel_id='OTHER' WHERE id=(SELECT message_id FROM receipts WHERE i=2);
+  IF (SELECT count(*) FROM pg_temp.restore_slack_versions(batch))<>1
+    OR EXISTS(SELECT FROM slack_files WHERE message_id=(SELECT message_id FROM receipts WHERE i=2) AND slack_channel_id='C') THEN
+    RAISE EXCEPTION 'Restored files for a different source';
+  END IF;
+  UPDATE messages SET import_channel_id='C' WHERE id=(SELECT message_id FROM receipts WHERE i=2);
+  IF (SELECT count(*) FROM pg_temp.restore_slack_versions(batch))<>1 THEN
+    RAISE EXCEPTION 'Could not resume file-only migration';
   END IF;
   IF EXISTS(SELECT FROM pg_temp.restore_slack_versions(batch)) THEN
     RAISE EXCEPTION 'Legacy replay changed a version';

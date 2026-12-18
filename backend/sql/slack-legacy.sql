@@ -10,6 +10,7 @@ AS $restore$
 DECLARE
   r record;
   version numeric;
+  restore_post boolean;
 BEGIN
   IF receipts IS NULL OR jsonb_array_length(receipts) NOT BETWEEN 1 AND 500 THEN
     RAISE EXCEPTION 'Expected 1 to 500 verified Slack receipts';
@@ -31,9 +32,12 @@ BEGIN
     version := coalesce(nullif(r.edited_ts,''),r.ts)::numeric;
     IF version<r.ts::numeric OR (r.edited_ts='' AND r.revision<>0) THEN CONTINUE; END IF;
 
-    UPDATE messages m SET import_version=version,import_team_id=r.team_id,import_channel_id=r.slack_channel_id
+    -- 投稿だけを復元した旧手順の再実行でも、同じ証跡と現在の対応先を照合する。
+    SELECT m.import_version IS NULL INTO restore_post FROM messages m
     WHERE m.id=r.message_id AND m.channel_id=r.channel_id AND m.user_id=r.user_id
-      AND m.import_version IS NULL AND m.deleted_at IS NULL AND m.app_origin_id IS NULL
+      AND ((m.import_version IS NULL AND m.import_team_id IS NULL AND m.import_channel_id IS NULL)
+        OR (m.import_version=version AND m.import_team_id=r.team_id AND m.import_channel_id=r.slack_channel_id))
+      AND m.import_local_edited_at IS NULL AND m.deleted_at IS NULL AND m.app_origin_id IS NULL
       AND m.id=substr(encode(sha256(convert_to('slack-message:'||r.team_id||':'||r.slack_channel_id||':'||r.ts,'UTF8')),'hex'),1,32)::uuid::text
       AND m.created_at=(to_timestamp(r.ts::numeric) AT TIME ZONE 'UTC')::timestamp(3)
       AND m.updated_at IS NOT DISTINCT FROM (to_timestamp(nullif(r.edited_ts,'')::numeric) AT TIME ZONE 'UTC')::timestamp(3)
@@ -41,7 +45,7 @@ BEGIN
       AND encode(sha256(convert_to(jsonb_build_array(m.content,m.components,m.card,m.forwarded_message_ids)::text,'UTF8')),'hex')=r.payload_sha256
       AND EXISTS(SELECT FROM slack_channels s JOIN channels c ON c.id=s.channel_id
         WHERE s.team_id=r.team_id AND s.slack_channel_id=r.slack_channel_id AND s.channel_id=r.channel_id
-          AND NOT c.encrypted AND NOT c.is_dm AND c.deleted_at IS NULL)
+          AND NOT c.encrypted AND NOT c.is_dm AND c.deleted_at IS NULL FOR SHARE OF s,c)
       AND EXISTS(SELECT FROM users u WHERE u.id=r.user_id AND (
         (u.guest_kind='deactivated' AND u.id=substr(encode(sha256(convert_to(
           'slack-user:'||r.team_id||':'||r.slack_user_id,'UTF8')),'hex'),1,32)::uuid::text)
@@ -51,8 +55,25 @@ BEGIN
         AND (z.origin<>'slack' OR (z.team_id,z.slack_channel_id,z.ts)<>(r.team_id,r.slack_channel_id,r.ts)))
       AND NOT EXISTS(SELECT FROM slack_message_map z
         WHERE z.team_id=r.team_id AND z.slack_channel_id=r.slack_channel_id AND z.ts=r.ts
-          AND (z.origin<>'slack' OR z.message_id<>r.message_id));
-    IF FOUND THEN RETURN NEXT r.message_id; END IF;
+          AND (z.origin<>'slack' OR z.message_id<>r.message_id))
+    FOR UPDATE OF m;
+    IF NOT FOUND THEN CONTINUE; END IF;
+    IF restore_post THEN
+      UPDATE messages SET import_version=version,import_team_id=r.team_id,import_channel_id=r.slack_channel_id
+      WHERE id=r.message_id;
+    END IF;
+
+    -- 112 より前に取得した添付だけを補う。別の会話、未取得、清掃中の行には触れない。
+    UPDATE slack_files f SET slack_channel_id=r.slack_channel_id
+    WHERE f.team_id=r.team_id AND f.message_id=r.message_id AND f.channel_id=r.channel_id
+      AND f.slack_channel_id IS NULL AND f.status='done' AND f.slack_file_id<>''
+      AND f.lease_token IS NULL AND f.upload_key IS NULL AND NOT f.cleanup_started
+      AND f.attachment_id=substr(encode(sha256(convert_to(
+        'slack-file:'||r.team_id||':'||f.slack_file_id||':'||r.message_id,'UTF8')),'hex'),1,32)::uuid::text
+      AND EXISTS(SELECT FROM attachments a WHERE a.id=f.attachment_id
+        AND a.message_id IS NOT DISTINCT FROM f.message_id AND a.channel_id=f.channel_id
+        AND a.storage_key='attachments/'||f.channel_id||'/'||f.attachment_id FOR SHARE OF a);
+    IF restore_post OR FOUND THEN RETURN NEXT r.message_id; END IF;
   END LOOP;
 END
 $restore$;
