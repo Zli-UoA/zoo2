@@ -11,6 +11,7 @@ async fn main() -> anyhow::Result<()> {
     let config = Config::from_env();
     let dedicated =
         backend::roles::dedicated_delivery(std::env::var("ZOO_DELIVERY_MODE").ok().as_deref())?;
+    backend::activitypub::bridge::configure_api(dedicated)?;
     if let Err(err) = config.validate() {
         tracing::error!("Configuration validation error: {err}");
         anyhow::bail!("Configuration error: {err}");

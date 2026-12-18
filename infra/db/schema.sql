@@ -5448,12 +5448,19 @@ $$;
 -- 自分宛てのイベントだけを app_addressed_access で通す。event_name が NULL の呼び出し（旧 backend の
 -- 配信の行など、actor_id の無い行）は、前と同じ結果になる。
 CREATE OR REPLACE FUNCTION app_event_access(installation text,scope_name text,channel text,subject text,departed text DEFAULT NULL,terminal boolean DEFAULT false,event_name text DEFAULT NULL,actor text DEFAULT NULL) RETURNS text LANGUAGE sql STABLE AS $$
- SELECT identity.user_id FROM app_installations i JOIN apps a ON a.id=i.app_id
+ -- PostgreSQL can stop the materialized CTE after the first eligible Bot.
+ -- If none exists, reuse the candidates already examined for the delegated fallback.
+ WITH eligible AS MATERIALIZED (
+ SELECT identity.user_id,identity.bot FROM app_installations i JOIN apps a ON a.id=i.app_id
  CROSS JOIN LATERAL (
   SELECT a.bot_user_id AS user_id,true AS bot
   UNION ALL
   SELECT t.user_id,false FROM app_credentials t JOIN users u ON u.id=t.user_id
    WHERE t.installation_id=i.id AND t.revoked_at IS NULL AND t.expires_at>now() AND NOT u.is_deactivated
+   -- Without a subject, membership or departure already qualifies the Bot.
+   -- Only public channels:read can admit a delegate but exclude a guest Bot.
+   AND (subject IS NOT NULL OR scope_name='channels:read'
+        AND EXISTS(SELECT 1 FROM users b WHERE b.id=a.bot_user_id AND b.is_guest))
    AND t.scopes::jsonb <@ i.scopes::jsonb AND (scope_name IS NULL OR t.scopes::jsonb ? scope_name)
  ) identity
  WHERE i.id=installation AND ((i.active AND a.status='installed' AND a.deleted_at IS NULL) OR terminal AND scope_name IS NULL)
@@ -5468,7 +5475,9 @@ CREATE OR REPLACE FUNCTION app_event_access(installation text,scope_name text,ch
   OR identity.bot AND subject IS NULL AND NOT terminal
    AND event_name IN('app.mentioned','command.invoked','shortcut.invoked','action.invoked','view.submitted','options.requested')
    AND app_addressed_access(i.id,channel,actor,event_name))
- ORDER BY identity.bot DESC LIMIT 1
+ )
+ SELECT COALESCE((SELECT user_id FROM eligible WHERE bot LIMIT 1),
+                 (SELECT user_id FROM eligible WHERE NOT bot LIMIT 1))
 $$;
 
 -- app.mentioned は、Bot が参加している間は is_mention（寛容な判定）で積まれる。配信のときに Bot が参加していなければ、

@@ -821,11 +821,23 @@ async fn serve_image(
     Ok(([(header::CONTENT_TYPE,cached.mime.as_str()),(header::CACHE_CONTROL,"public, max-age=300"),(header::X_CONTENT_TYPE_OPTIONS,"nosniff"),(header::CONTENT_SECURITY_POLICY,"sandbox; default-src 'none'; style-src 'unsafe-inline'; img-src data:; frame-ancestors 'none'")],cached.bytes).into_response())
 }
 async fn load_image(url: reqwest::Url, media: bool) -> Result<emoji_cache::Image, AppError> {
-    let (mime, bytes) = download_image(url, media).await?;
+    let (mime, bytes) = if bridge::enabled() {
+        let response = bridge::call(bridge::Command::Image {
+            url: url.to_string(),
+            media,
+        })
+        .await?;
+        read_image_bytes(response, media).await?
+    } else {
+        download_image(url, media).await?
+    };
     decode_image(mime, bytes, media, false).await
 }
 
-async fn download_image(url: reqwest::Url, media: bool) -> Result<(String, Vec<u8>), AppError> {
+pub(super) async fn download_image(
+    url: reqwest::Url,
+    media: bool,
+) -> Result<(String, Vec<u8>), AppError> {
     let response = transport::safe_client(&url)
         .await?
         .get(url)

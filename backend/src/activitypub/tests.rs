@@ -390,7 +390,7 @@ async fn actor_and_emoji_registration_requires_a_valid_inbox_signature() -> anyh
         .bind(user.as_str())
         .exec(&mut db)
         .await?;
-    let key = keys(&state, &user).await?;
+    let key = local_keys(&state, &user).await?;
     let remote = format!("https://remote.example/users/{}", uuid::Uuid::new_v4());
     let emojis = emoji::tags(
         &json!([{"type":"Emoji","name":":test:","icon":{"url":format!("https://cdn.remote.example/{}.png",uuid::Uuid::new_v4())}}]),
@@ -675,9 +675,10 @@ async fn federation_role_is_limited_to_delivery() -> anyhow::Result<()> {
     let connection = tokio::spawn(connection);
     let role = format!("citadel_test_{}", uuid::Uuid::new_v4().simple());
     let tx = client.transaction().await?;
-    tx.batch_execute(&format!("CREATE ROLE {role} NOLOGIN"))
+    tx.batch_execute(&format!("CREATE ROLE {role} NOLOGIN; CREATE ROLE {role}_api NOLOGIN; GRANT ALL ON apub_keys,apub_deliveries TO {role}_api"))
         .await?;
     for (script, end) in [
+        (include_str!("../../sql/federation-api.sql"), "COMMIT;"),
         (include_str!("../../sql/federation-grants.sql"), "COMMIT;"),
         (
             include_str!("../../sql/test-federation-grants.sql"),
@@ -691,9 +692,27 @@ async fn federation_role_is_limited_to_delivery() -> anyhow::Result<()> {
             .trim_end()
             .strip_suffix(end)
             .unwrap();
-        tx.batch_execute(&body.replace("zoo_federation_worker", &role))
-            .await?;
+        tx.batch_execute(
+            &body
+                .replace("zoo_federation_worker", &role)
+                .replace("zoo_public_api", &format!("{role}_api")),
+        )
+        .await?;
     }
+    tx.batch_execute(&format!("RESET ROLE; SET LOCAL ROLE {role}_api;
+        INSERT INTO apub_deliveries(id,user_id,actor_id,payload) VALUES('queued','role-test','actor','{{}}');
+        SELECT attempts FROM apub_deliveries WHERE id='queued';
+        DO $$
+        BEGIN
+         BEGIN
+          PERFORM private_key FROM apub_keys;
+          RAISE EXCEPTION 'API can read signing key';
+         EXCEPTION WHEN insufficient_privilege THEN NULL; END;
+         BEGIN
+          UPDATE apub_deliveries SET attempts=1 WHERE id='queued';
+          RAISE EXCEPTION 'API can update attempts';
+         EXCEPTION WHEN insufficient_privilege THEN NULL; END;
+        END $$;")).await?;
     tx.rollback().await?;
     drop(client);
     connection.await??;

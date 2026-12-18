@@ -85,6 +85,13 @@ pub(super) async fn add_name_emojis(
     Ok(())
 }
 
+async fn actor_key(state: &AppState, user: &str) -> Result<Value, AppError> {
+    if bridge::enabled() {
+        return bridge::json(bridge::Command::ActorKey(user.to_owned())).await;
+    }
+    keys(state, user).await
+}
+
 async fn actor(
     State(state): State<AppState>,
     Path(id): Path<String>,
@@ -114,7 +121,7 @@ async fn actor(
     let mut tx = db.transaction().await?;
     add_name_emojis(&mut tx, &mut user, false).await?;
     drop(tx);
-    let key = keys(&state, &id).await?;
+    let key = actor_key(&state, &id).await?;
     let actor = actor_id(&id)?;
     let mut result = response(actor_value(&user, &key, &actor));
     result
@@ -337,7 +344,7 @@ async fn search(
     }
     if term.starts_with("https://") || term.trim_start_matches('@').contains('@') {
         base_url()?;
-        keys(&state, &user.id).await?;
+        actor_key(&state, &user.id).await?;
         let remote = resolve(&state, &user.id, term).await?;
         return Ok(Json(vec![
             json!({"id":remote["id"],"user_name":remote["user_name"],"display_name":remote["display_name"],"emojis":remote["emojis"],"avatar":remote["avatar"],"remote":true,"url":remote["id"]}),
