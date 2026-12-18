@@ -51,8 +51,7 @@ async fn main() -> anyhow::Result<()> {
         .await
         .map_err(|e| anyhow::anyhow!("could not listen on {addr}: {e}"))?;
 
-    let mut db = backend::slack::worker_database(&config.database_url).await?;
-    backend::db::log_worker_work_mem(&mut db, "zoo-slack-worker").await;
+    let db = backend::slack::delivery_database(&config.database_url).await?;
     // 通話のレジストリの LISTEN 接続など、ワーカーが使わないものは起動しない
     let state = backend::slack::WorkerState::new(db, config);
 

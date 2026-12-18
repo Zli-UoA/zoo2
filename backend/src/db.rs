@@ -3,12 +3,15 @@ use crate::models::{
     Notification, Role, User, UserIdentity, UserRole,
 };
 
+mod worker;
+pub use worker::init_worker_db;
+
 pub async fn init_db(database_url: &str) -> Result<toasty::Db, toasty::Error> {
     init_db_with_pool(database_url, configured_max_pool_size()).await
 }
 
 /// 配送プールの1接続を起動時にサンプリングする。計測の失敗で配送を止めない。
-pub async fn log_worker_work_mem(db: &mut toasty::Db, worker: &'static str) {
+async fn log_worker_work_mem(db: &mut toasty::Db, worker: &'static str) {
     use toasty::stmt::Value;
 
     let query = toasty::sql::query("SELECT pg_catalog.current_setting('work_mem')").exec(db);
@@ -40,6 +43,13 @@ pub async fn init_db_with_pool(
 ) -> Result<toasty::Db, toasty::Error> {
     tracing::info!("Connecting to PostgreSQL via Toasty ORM...");
 
+    let db = db_builder(pool_size).connect(database_url).await?;
+
+    tracing::info!("Successfully connected to PostgreSQL database");
+    Ok(db)
+}
+
+fn db_builder(pool_size: usize) -> toasty::db::Builder {
     let mut builder = toasty::Db::builder();
     builder.models(toasty::models!(
         User,
@@ -59,10 +69,7 @@ pub async fn init_db_with_pool(
         Attachment
     ));
     builder.max_pool_size(pool_size.max(1));
-    let db = builder.connect(database_url).await?;
-
-    tracing::info!("Successfully connected to PostgreSQL database");
-    Ok(db)
+    builder
 }
 
 /// DB 接続プールの上限の既定値。
