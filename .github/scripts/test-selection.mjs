@@ -32,7 +32,14 @@ export function selectSuites(eventName, changes) {
   });
   if (!usesSelectiveTests(eventName)) return full('push and manual runs use all suites by default');
   if (!changes?.length) return full('diff unavailable or empty');
-  if (eventName === 'pull_request') return selectPullRequest(changes, full);
+  // Keep the queue's broad application checks. Isolated test harnesses
+  // have the same consumers on a candidate commit as on a PR.
+  if (eventName === 'pull_request' || changes.every(({ status, path }) =>
+    ['A', 'M'].includes(status) && (path.startsWith('frontend/.storybook/') ||
+      /^frontend\/src\/.+\.stories\.tsx$/.test(path) ||
+      (/^frontend\/(e2e\/|playwright\.)/.test(path) && playwrightOwners(path))))) {
+    return selectByInput(changes, full);
+  }
   // The proxy test uses mock Node servers, not the application or its Wasm.
   if (changes.every(c => ['A', 'M'].includes(c.status) && /^(infra\/proxy\/|infra\/Dockerfile-proxy-deploy)/.test(c.path))) {
     return {
@@ -81,7 +88,7 @@ export function selectSuites(eventName, changes) {
   };
 }
 
-function selectPullRequest(changes, full) {
+function selectByInput(changes, full) {
   const frontend = Object.fromEntries(suites.map(suite => [suite, false]));
   const frontendBuild = { check: false, build: false, wasm: false };
   const backend = { check: false, deploy: false, full: false, source: false, targets: [], legs: [], run: false, emoji: false };
@@ -152,8 +159,9 @@ function selectPullRequest(changes, full) {
       } else {
         frontendBuild.build = true;
         const selected = ['unit', 'browser', 'vrt', 'storybook'];
-        if (path.startsWith('frontend/src/lib/i18n/')) selected.push('i18n');
-        if (path === 'frontend/src/styles.css' || playwrightOwners(path)?.includes('layout')) selected.push('layout');
+        if (path.startsWith('frontend/src/lib/i18n/')) selected.push('i18n', 'layout');
+        if (path === 'frontend/src/styles.css') selected.push('layout');
+        selected.push(...(playwrightOwners(path) ?? []));
         if (/^frontend\/(public\/sw(?:-push)?\.js$|src\/(sw\/|lib\/pwa\/))/.test(path)) {
           selected.push('pwa', 'offline', 'container');
         }
@@ -205,7 +213,23 @@ export function selectWorkflowPlan(eventName, workflow, changes, base) {
     selection.androidRelease = eventName === 'workflow_dispatch' ||
       (eventName === 'push' && Boolean(changes?.some(({ path }) => isAndroidReleaseInput(path))));
   }
+  // The two release script tests run on Linux. Windows also invokes the
+  // updater verifier. Native sources and shared crates keep all three OSes.
+  if (workflow === 'ci-desktop-tauri' && usesSelectiveTests(eventName) && relevant?.length &&
+      relevant.every(({ path, status }) => ['A', 'M'].includes(status) &&
+        /^desktop-tauri\/scripts\/(build-macos\.sh|build-macos\.test\.mjs|verify-tauri-updater(?:\.test)?\.mjs)$/.test(path))) {
+    selection.desktopTauri = { check: true, macos: false,
+      windows: relevant.some(c => c.path === 'desktop-tauri/scripts/verify-tauri-updater.mjs') };
+  }
   selection.desktopTauri ??= { check: true, macos: true, windows: true };
+  if (workflow === 'ci-tui' && usesSelectiveTests(eventName) && relevant?.length &&
+      relevant.every(({ status, path }) => ['A', 'M'].includes(status) &&
+        /^(tui|client-core|client-types|crates\/zoo-components|crates\/zoo-crypto)\//.test(path))) {
+    // Ordered by reverse dependency. zoo-crypto feeds TUI directly.
+    selection.clients.components = relevant.some(c => c.path.startsWith('crates/zoo-components/'));
+    selection.clients.types = selection.clients.components || relevant.some(c => c.path.startsWith('client-types/'));
+    selection.clients.core = selection.clients.types || relevant.some(c => c.path.startsWith('client-core/'));
+  }
   if (eventName === 'pull_request' && relevant?.length &&
       ['ci-frontend-auth-e2e', 'ci-frontend-e2ee-e2e'].includes(workflow)) {
     const suite = workflow === 'ci-frontend-auth-e2e' ? 'auth' : 'e2ee';

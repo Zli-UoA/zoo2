@@ -276,11 +276,31 @@ test('visible translation changes reach dedicated E2E jobs before merge', () => 
   assert.equal(selectWorkflows([change.path], readWorkflow)['ci-frontend-e2ee-e2e'], false);
 });
 
-test('the layout fixture is not an input to dedicated auth E2E', () => {
-  const plan = selectWorkflowPlan('pull_request', 'ci-frontend-auth-e2e', [
-    { status: 'M', path: 'frontend/e2e/fixtures/layout.tsx' },
-  ]);
-  assert.equal(plan.frontend.auth, false);
+test('isolated Web harnesses skip OIDC and keep their owning projects in the queue', () => {
+  for (const [path, projects] of [
+    ['frontend/e2e/fixtures/layout.tsx', ['layout']],
+    ['frontend/.storybook/main.ts', ['vrt', 'storybook', 'catalog']],
+  ]) {
+    const changes = [{ status: 'M', path }];
+    for (const event of ['pull_request', 'merge_group']) {
+      assert.deepEqual(workflowChanges('ci-frontend-auth-e2e', changes, event), []);
+      const { frontend } = selectWorkflowPlan(event, 'ci-frontend', changes);
+      assert.deepEqual(Object.keys(frontend).filter(key => frontend[key]), projects);
+    }
+  }
+});
+
+test('client checks follow native and script consumers across both plan entry points', () => {
+  const core = [{ status: 'M', path: 'client-core/src/lib.rs' }];
+  const script = [{ status: 'M', path: 'desktop-tauri/scripts/build-macos.test.mjs' }];
+  for (const clients of [selectPrPlans(core)['ci-tui'].clients, selectWorkflowPlan('merge_group', 'ci-tui', core).clients]) {
+    assert.deepEqual(clients, { tui: true, components: false, types: false, core: true });
+  }
+  for (const event of ['pull_request', 'merge_group']) {
+    const desktop = changes => selectWorkflowPlan(event, 'ci-desktop-tauri', changes).desktopTauri;
+    assert.deepEqual(desktop(script), { check: true, macos: false, windows: false });
+    assert.deepEqual(desktop([...core, ...script]), { check: true, macos: true, windows: true });
+  }
 });
 
 test('merge queue selects every workflow on fetch or diff failure only', () => {

@@ -19,10 +19,16 @@ const suiteInputs = {
   'frontend/e2e/fixtures/message-content.ts': ['layout'],
   'frontend/e2e/layout.vite.config.ts': ['layout'],
   'frontend/e2e/frontend-api.mjs': ['frontend-selection'],
+  'frontend/e2e/http2-api-server.ts': ['oidc', 'e2ee'],
   'frontend/e2e/mock-idp-server.ts': ['oidc', 'e2ee'],
   'frontend/e2e/mock-idp.ts': ['oidc', 'e2ee'],
   'frontend/src/components/chat/messages/MessageList.tsx': ['layout'],
   'frontend/src/components/chat/messages/Composer.tsx': ['layout'],
+  'frontend/src/components/layout/paneResize.ts': ['layout'],
+  'frontend/src/components/layout/useMediaQuery.ts': ['layout'],
+  'frontend/src/components/layout/usePaneLayout.ts': ['layout'],
+  'frontend/src/components/ui/pane-resize-handle.tsx': ['layout'],
+  'frontend/src/components/i18n/LocaleProvider.tsx': ['layout', 'i18n'],
   'frontend/src/components/layout/useVisualViewport.ts': ['layout'],
 };
 
