@@ -472,7 +472,7 @@ Slack の転送・引用投稿やメッセージパーマリンク展開は `att
 - **既存投稿・スレッド返信の補完**: ZIP の再取り込み（`worker::insert_message`）および差分同期・イベント反映（`hints::edit`）は、既に取り込み済みの Slack 由来メッセージ（`parent_id IS NOT NULL` のスレッド返信を含む）で `forwarded_message_ids IS NULL` の行について、`updated_at` と `revision` を変えずに `forwarded_message_ids` を補完する。
 - **過去投稿バックフィル CLI (`zoo_slack_backfill_forwards`)**:
 
-専用ワーカーと同じ `DATABASE_URL`（`zoo_slack_worker`）、`SLACK_CORE_MODE=restricted`、`SLACK_TOKEN_ENCRYPTION_KEY`、チーム制限と保存先を使います。旧ワーカーを止め、所有者が更新版の `backend/sql/slack-grants.sql` を再適用してから実行してください。組み込みでは従来の接続で `embedded` または未設定を使います。権限エラー時に別の接続へ切り替えません。
+専用ワーカーと同じ `DATABASE_URL`（`zoo_slack_worker`）、`SLACK_CORE_MODE=restricted`、`SLACK_TOKEN_ENCRYPTION_KEY`、チーム制限と保存先を使います。旧ワーカーを止め、所有者が更新版の `backend/sql/slack-grants.sql` を再適用したら、新版の専用ワーカーを起動してから CLI を実行してください。従来の API 権限で CLI を使う場合は `SLACK_CORE_MODE` を `embedded` または未設定にします。権限エラー時に別の接続へ切り替えません。
 
 まず対象チャンネルを指定して dry-run の件数を確認し、同じ条件で適用してください。適用後は再実行で変更が 0 件になることを確認します。既存投稿は Core が取り込み元と現対応を確認し、保存版と一致し、Zoo 側で編集されていない場合だけ補完します。投稿時刻より新しい有効な編集時刻があればそれを照合に使います。それ以外は有効な投稿時刻を使い、投稿時刻を確認できない行は飛ばして次の行を処理します。dry-run は候補数で、保存時の版の違いや競合により適用数が減る場合があります。由来を確認できない旧投稿は補完も再作成もしません。
 
