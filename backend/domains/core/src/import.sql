@@ -311,7 +311,7 @@ $command$;
 
 CREATE OR REPLACE FUNCTION slack_private.pin_sync(text,text) RETURNS SETOF text
 LANGUAGE sql SECURITY DEFINER SET search_path = pg_catalog, public, pg_temp AS $command$
-SELECT json_build_object('valid',deleted_at IS NULL AND (NOT $2::boolean OR is_private))::text
+SELECT json_build_object('valid',deleted_at IS NULL AND (NOT $2::boolean OR is_private), 'deleted',deleted_at IS NOT NULL,'encrypted',encrypted,'is_private',is_private)::text
   FROM channels WHERE id=$1 FOR SHARE
 $command$;
 

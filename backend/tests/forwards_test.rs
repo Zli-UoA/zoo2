@@ -1005,45 +1005,55 @@ async fn slack_hints_and_backfill_forwards_restore_forwards_without_bumping_edit
         .mount(&slack)
         .await;
 
-    // dry-run: 件数のみ集計し DB は更新しない
-    let dry = backfill_forwards::run(
-        &state.db,
-        &config,
-        &backfill_forwards::Options {
-            apply: false,
-            channel: Some(slack_ch.clone()),
-            oldest: None,
-            max_pages: None,
-            cursor: None,
-            thread_roots: Vec::new(),
-            thread_cursor: None,
-        },
-    )
-    .await?;
-    assert_eq!(dry.channels, 1);
-    assert_eq!(dry.matched_backfills, 2, "{dry:?}"); // root + reply
-    assert_eq!(dry.matched_inserts, 1, "{dry:?}");
-    assert_eq!(dry.applied_backfills, 0);
-    assert_eq!(dry.applied_inserts, 0);
-
-    // apply=true: root と reply の forwarded_message_ids を補完（updated_at/revision 不変）、コメントなし転送を新規 INSERT
-    let applied = backfill_forwards::run(
-        &state.db,
-        &config,
-        &backfill_forwards::Options {
-            apply: true,
-            channel: Some(slack_ch.clone()),
-            oldest: None,
-            max_pages: None,
-            cursor: None,
-            thread_roots: Vec::new(),
-            thread_cursor: None,
-        },
-    )
-    .await?;
-    assert_eq!(applied.applied_backfills, 2, "{applied:?}");
-    assert_eq!(applied.applied_inserts, 1, "{applied:?}");
-
+    // 実際の CLI を別プロセスで実行し、API 用の接続・Core モードと分離する。
+    let backfill = |apply: bool| {
+        let mut cmd = std::process::Command::new(env!("CARGO_BIN_EXE_zoo_slack_backfill_forwards"));
+        let restricted = std::env::var("SLACK_WORKER_TEST_DATABASE_URL").ok();
+        cmd.env(
+            "DATABASE_URL",
+            restricted.as_ref().unwrap_or(&config.database_url),
+        )
+        .env(
+            "SLACK_CORE_MODE",
+            if restricted.is_some() {
+                "restricted"
+            } else {
+                "embedded"
+            },
+        )
+        .env("ENVIRONMENT", "development")
+        .env("SLACK_TEAM_ID", &team)
+        .env(
+            "SLACK_TOKEN_ENCRYPTION_KEY",
+            config.slack.token_encryption_key.as_ref().unwrap(),
+        )
+        .env("SLACK_API_BASE_URL", slack.uri())
+        .args(["--channel", &slack_ch]);
+        if apply {
+            cmd.arg("--apply");
+        }
+        async move {
+            let output = tokio::task::spawn_blocking(move || cmd.output()).await??;
+            anyhow::ensure!(
+                output.status.success(),
+                "{}",
+                String::from_utf8_lossy(&output.stderr)
+            );
+            let stdout = String::from_utf8(output.stdout)?;
+            Ok::<_, anyhow::Error>(serde_json::from_str::<serde_json::Value>(
+                &stdout[stdout.rfind("{\n").unwrap()..],
+            )?)
+        }
+    };
+    let dry = backfill(false).await?;
+    assert_eq!(dry["channels"], 1);
+    assert_eq!(dry["matched_backfills"], 2);
+    assert_eq!(dry["matched_inserts"], 1);
+    assert_eq!(dry["applied_backfills"], 0);
+    assert_eq!(dry["applied_inserts"], 0);
+    let applied = backfill(true).await?;
+    assert_eq!(applied["applied_backfills"], 2);
+    assert_eq!(applied["applied_inserts"], 1);
     for id in [&id_root, &id_reply] {
         let row = sql_one(
             &state,
@@ -1073,23 +1083,19 @@ async fn slack_hints_and_backfill_forwards_restore_forwards_without_bumping_edit
     assert_eq!(inserted["content"], "");
     assert_eq!(inserted["fwd"], json!([id_src]));
 
-    // 2 回目 apply=true は冪等（applied_* == 0）
-    let second = backfill_forwards::run(
-        &state.db,
-        &config,
-        &backfill_forwards::Options {
-            apply: true,
-            channel: Some(slack_ch.clone()),
-            oldest: None,
-            max_pages: None,
-            cursor: None,
-            thread_roots: Vec::new(),
-            thread_cursor: None,
-        },
-    )
-    .await?;
-    assert_eq!(second.applied_backfills, 0, "{second:?}");
-    assert_eq!(second.applied_inserts, 0, "{second:?}");
+    let second = backfill(true).await?;
+    assert_eq!(second["applied_backfills"], 0);
+    assert_eq!(second["applied_inserts"], 0);
+
+    // 対応が残っていても別会話の投稿と由来不明の投稿は補完も再作成もしない。
+    sql_exec(&state,"UPDATE messages SET forwarded_message_ids=NULL, import_channel_id=CASE WHEN id=$1 THEN 'OTHER' END WHERE id IN ($1,$2) RETURNING '{}'::text", &[&id_root,&id_reply]).await?;
+    for apply in [false, true] {
+        let skipped = backfill(apply).await?;
+        assert_eq!(skipped["matched_backfills"], 0);
+        assert_eq!(skipped["matched_inserts"], 0);
+    }
+    let untouched=sql_one(&state,"SELECT json_build_object('n',count(*))::text FROM messages WHERE id IN ($1,$2) AND forwarded_message_ids IS NULL",&[&id_root,&id_reply]).await?;
+    assert_eq!(untouched["n"], 2);
 
     // 2. hints::edit 経路: forwarded_message_ids が欠落している既存投稿への message_changed で
     // updated_at / revision を変えずに forwarded_message_ids のみ補完する

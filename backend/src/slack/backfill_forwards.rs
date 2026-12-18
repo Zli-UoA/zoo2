@@ -713,16 +713,20 @@ async fn store_forwards(
         let ts_guard = if derived { message.ts.as_str() } else { "" };
         let existing = query(
             &mut tx,
-            "SELECT json_build_object('deleted',deleted_at IS NOT NULL,'has_forwards',forwarded_message_ids IS NOT NULL)::text \
-             FROM messages WHERE id=$1 AND channel_id=$2 \
-             AND ($3='' OR created_at=(to_timestamp($3::numeric) AT TIME ZONE 'UTC')::timestamp(3))",
-            &[&id, &target.channel_id, ts_guard],
+            crate::core_import::lookup_message(),
+            &[
+                &id,
+                &target.channel_id,
+                ts_guard,
+                &target.team_id,
+                &target.slack_channel_id,
+            ],
         )
         .await?;
 
         match existing.first() {
             Some(row) => {
-                if row["deleted"] == true || row["has_forwards"] == true {
+                if row["deleted"] == true || !row["forwarded_message_ids"].is_null() {
                     continue;
                 }
                 report.matched_backfills += 1;
@@ -730,12 +734,14 @@ async fn store_forwards(
                     let forwarded_json = serde_json::to_string(&forwarded_ids)?;
                     let updated = query(
                         &mut tx,
-                        "UPDATE messages SET forwarded_message_ids=$2::jsonb \
-                         WHERE id=$1 AND channel_id=$3 AND deleted_at IS NULL \
-                         AND forwarded_message_ids IS NULL \
-                         AND ($4='' OR created_at=(to_timestamp($4::numeric) AT TIME ZONE 'UTC')::timestamp(3)) \
-                         RETURNING json_build_object('ok',true)::text",
-                        &[&id, &forwarded_json, &target.channel_id, ts_guard],
+                        crate::core_import::fill_forwards(),
+                        &[
+                            &id,
+                            &forwarded_json,
+                            message.edited.as_ref().map_or(&message.ts, |e| &e.ts),
+                            &target.team_id,
+                            &target.slack_channel_id,
+                        ],
                     )
                     .await?;
                     if !updated.is_empty() {
@@ -744,6 +750,17 @@ async fn store_forwards(
                 }
             }
             None => {
+                // Core が公開しない既存行は新規投稿としても扱わない。
+                if !query(
+                    &mut tx,
+                    "SELECT '{}'::text FROM messages WHERE id=$1",
+                    &[&id],
+                )
+                .await?
+                .is_empty()
+                {
+                    continue;
+                }
                 if apply && !resolved_insert_ts.contains(message.ts.as_str()) {
                     // 事前の候補抽出後に別トランザクションで挿入可能になった投稿は、
                     // channels のロック後に users を解決しないよう今回は飛ばす (次回実行で拾える)
@@ -763,12 +780,20 @@ async fn store_forwards(
                     .await?;
                     let inserted = query(
                         &mut tx,
-                        "SELECT json_build_object('ok',true)::text \
-                         FROM messages WHERE id=$1 AND channel_id=$2 AND forwarded_message_ids IS NOT NULL",
-                        &[&id, &target.channel_id],
+                        crate::core_import::lookup_message(),
+                        &[
+                            &id,
+                            &target.channel_id,
+                            ts_guard,
+                            &target.team_id,
+                            &target.slack_channel_id,
+                        ],
                     )
                     .await?;
-                    if !inserted.is_empty() {
+                    if inserted
+                        .first()
+                        .is_some_and(|row| !row["forwarded_message_ids"].is_null())
+                    {
                         report.applied_inserts += 1;
                     }
                 }
@@ -862,13 +887,8 @@ async fn ensure_target_writable(
 ) -> Result<(), AppError> {
     let rows = query(
         tx,
-        "SELECT json_build_object(\
-            'encrypted', encrypted, \
-            'is_private', is_private, \
-            'deleted', deleted_at IS NOT NULL \
-         )::text \
-         FROM channels WHERE id = $1 FOR SHARE",
-        &[channel_id],
+        crate::core_import::pin_sync(),
+        &[channel_id, if slack_private { "true" } else { "false" }],
     )
     .await?;
     let Some(row) = rows.into_iter().next() else {

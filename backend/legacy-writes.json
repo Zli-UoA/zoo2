@@ -87,7 +87,6 @@
   "src/routes/messages.rs update attachments": 1,
   "src/slack/api_import.rs delete users": 2,
   "src/slack/api_import.rs insert users": 4,
-  "src/slack/backfill_forwards.rs update messages": 1,
   "src/slack/hints.rs delete channels": 1,
   "src/slack/hints.rs delete users": 1,
   "src/slack/hints.rs insert channels": 1,

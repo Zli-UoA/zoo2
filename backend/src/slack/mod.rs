@@ -322,3 +322,101 @@ fn writable_map() -> &'static str {
         "slack_message_map"
     }
 }
+
+/// 専用ワーカーと同じ権限で動かす保守コマンドも、Slack 通信前に接続先の権限を確認する。
+pub async fn worker_database(database_url: &str) -> anyhow::Result<toasty::Db> {
+    match std::env::var("SLACK_CORE_MODE").as_deref() {
+        Ok("restricted") => citadel_core::import::use_restricted_role(),
+        Err(std::env::VarError::NotPresent) | Ok("embedded") => (),
+        _ => anyhow::bail!("SLACK_CORE_MODE must be embedded or restricted"),
+    }
+    let mut db = crate::db::init_db(database_url).await?;
+    if citadel_core::import::restricted() {
+        let mut tx = db.transaction().await?;
+        let row=crate::apps::one(
+            &mut tx,
+            "SELECT json_build_object('ready',current_user='zoo_slack_worker'
+               AND NOT has_any_column_privilege('messages','UPDATE,INSERT')
+               AND NOT has_column_privilege('messages','forwarded_message_ids','SELECT')
+               AND COALESCE(has_function_privilege(to_regprocedure('slack_private.fill_forwards(text,text,text,text,text)'),'EXECUTE'),false)
+               AND NOT has_any_column_privilege('slack_import_approvals','UPDATE,INSERT')
+               AND NOT has_table_privilege('slack_import_approvals','DELETE,TRUNCATE')
+               AND NOT has_column_privilege('slack_link_moves','cursors','UPDATE')
+               AND NOT has_column_privilege('slack_link_moves','linked_at','UPDATE')
+               AND to_regprocedure('slack_private.join_member(text,text)') IS NULL
+               AND COALESCE(has_function_privilege(to_regprocedure('slack_private.join_member(text,text,text,text)'),'EXECUTE'),false)
+               AND NOT has_column_privilege('slack_import_jobs','storage_key','UPDATE')
+               AND COALESCE(has_function_privilege(to_regprocedure('slack_private.forwards(text,text,text,text,text,text,text)'),'EXECUTE'),false)
+               AND to_regprocedure('public.guard_slack_upload_key()') IS NOT NULL
+               AND has_schema_privilege('slack_private','USAGE')
+               AND COALESCE(has_function_privilege(to_regprocedure('slack_private.create_channel(text,text,text,text,text,text,text,text,text,text)'),'EXECUTE'),false)
+               AND COALESCE(has_function_privilege(to_regprocedure('slack_private.queued_files(text,text,text)'),'EXECUTE'),false)
+               AND COALESCE(has_function_privilege(to_regprocedure('slack_private.pin_upload(text,text,text,text,text,text)'),'EXECUTE'),false)
+               AND NOT has_column_privilege('slack_import_jobs','total_messages','UPDATE')
+               AND to_regprocedure('slack_private.finish_zip(text)') IS NULL
+               AND COALESCE(has_function_privilege(to_regprocedure('slack_private.finish_zip(text,text,text,text,text)'),'EXECUTE'),false)
+               AND NOT has_column_privilege('slack_import_jobs','status','UPDATE')
+               AND NOT has_column_privilege('slack_import_jobs','lease_token','UPDATE')
+               AND NOT has_column_privilege('slack_import_jobs','lease_until','UPDATE')
+               AND NOT has_column_privilege('slack_private.exports','status','UPDATE')
+               AND NOT has_any_column_privilege('slack_files','INSERT')
+               AND NOT has_column_privilege('slack_files','slack_channel_id','UPDATE')
+               AND NOT has_column_privilege('slack_files','uploader_id','UPDATE')
+               AND COALESCE(has_function_privilege(to_regprocedure('slack_private.refresh_names(text,text,text)'),'EXECUTE'),false)
+               AND COALESCE(has_function_privilege(to_regprocedure('slack_private.move_queued_files(text,text)'),'EXECUTE'),false)
+               AND to_regprocedure('slack_private.enqueue_file(text,text,text,text,text,text,text,text,text,text,text,text)') IS NULL
+               AND to_regprocedure('slack_private.enqueue_file(text,text,text,text,text,text,text,text,text,text,text,text,text)') IS NULL
+               AND NOT has_column_privilege('slack_files','upload_scope','UPDATE')
+               AND to_regprocedure('slack_private.zip_removed(text)') IS NULL
+               AND COALESCE(has_function_privilege(to_regprocedure('slack_private.zip_removed(text,text)'),'EXECUTE'),false)
+               AND COALESCE(has_function_privilege(to_regprocedure('slack_private.reserve_upload(text,text,text,text,text,text)'),'EXECUTE'),false)
+               AND COALESCE(has_function_privilege(to_regprocedure('slack_private.enqueue_file(text,text,text,text,text,text,text,text,text,text,text,text,text,text)'),'EXECUTE'),false)
+               AND to_regprocedure('slack_private.upload_verified(text)') IS NULL
+               AND COALESCE(has_function_privilege(to_regprocedure('slack_private.upload_verified(text,text,text,text)'),'EXECUTE'),false)
+               AND to_regprocedure('slack_private.remove_history(text,text)') IS NULL
+               AND COALESCE(has_function_privilege(to_regprocedure('slack_private.remove_history(text,text,text,text)'),'EXECUTE'),false)
+               AND to_regprocedure('slack_private.rewrite_mentions(text,text,text,text)') IS NULL
+               AND COALESCE(has_function_privilege(to_regprocedure('slack_private.rewrite_mentions(text,text,text,text,text,text,text)'),'EXECUTE'),false)
+               AND COALESCE(has_function_privilege(to_regprocedure('slack_private.saved_message(text,text,text,text,text)'),'EXECUTE'),false)
+               AND COALESCE(has_function_privilege(to_regprocedure('slack_private.finish_import(text,text,text,text,text)'),'EXECUTE'),false)
+               AND to_regprocedure('slack_private.lookup_message(text,text,text)') IS NULL
+               AND COALESCE(has_function_privilege(to_regprocedure('slack_private.lookup_message(text,text,text,text,text)'),'EXECUTE'),false)
+               AND to_regprocedure('slack_private.lookup_page(text,text)') IS NULL
+               AND COALESCE(has_function_privilege(to_regprocedure('slack_private.lookup_page(text,text,text,text)'),'EXECUTE'),false)
+               AND to_regprocedure('slack_private.edit_message(text,text,text,text,text,text)') IS NULL
+               AND COALESCE(has_function_privilege(to_regprocedure('slack_private.edit_message(text,text,text,text,text,text,text,text)'),'EXECUTE'),false)
+               AND to_regprocedure('slack_private.remove_message(text,text)') IS NULL
+               AND COALESCE(has_function_privilege(to_regprocedure('slack_private.remove_message(text,text,text,text)'),'EXECUTE'),false)
+               AND to_regprocedure('slack_private.archive_channels(text)') IS NULL
+               AND COALESCE(has_function_privilege(to_regprocedure('slack_private.archive_channels(text,text,text,text)'),'EXECUTE'),false)
+               AND NOT has_any_column_privilege('slack_private.import_map','INSERT')
+               AND COALESCE(has_function_privilege(to_regprocedure('slack_private.record_map(text,text,text,text)'),'EXECUTE'),false)
+               AND COALESCE(has_function_privilege(to_regprocedure('slack_private.recheck_candidates(text,text,text,text)'),'EXECUTE'),false)
+               AND COALESCE(has_function_privilege(to_regprocedure('slack_private.pin_zip(text,text,text,text,text)'),'EXECUTE'),false)
+               AND to_regprocedure('slack_private.unreact(text,text,text,text,text)') IS NULL
+               AND COALESCE(has_function_privilege(to_regprocedure('slack_private.unreact(text,text,text,text,text,text)'),'EXECUTE'),false)
+               AND to_regprocedure('slack_private.unreact(text,text,text,text)') IS NULL
+               AND to_regprocedure('slack_private.react(text,text,text,text,text,text,text)') IS NULL
+               AND COALESCE(has_function_privilege(to_regprocedure('slack_private.react(text,text,text,text,text,text,text,text)'),'EXECUTE'),false)
+               AND to_regprocedure('slack_private.placeholder(text,text,text,text,text)') IS NULL
+               AND COALESCE(has_function_privilege(to_regprocedure('slack_private.placeholder(text,text,text,text,text,text,text)'),'EXECUTE'),false)
+               AND to_regprocedure('slack_private.profile(text,text,text,text)') IS NULL
+               AND COALESCE(has_function_privilege(to_regprocedure('slack_private.profile(text,text,text,text,text,text)'),'EXECUTE'),false)
+               AND COALESCE(has_function_privilege(to_regprocedure('slack_private.advance_version(text,text,text,text,text,text,text)'),'EXECUTE'),false)
+               AND to_regprocedure('slack_private.advance_version(text,text,text,text,text)') IS NULL
+               AND COALESCE(has_function_privilege(to_regprocedure('slack_private.restore_replies(text,text,text,text,text,text)'),'EXECUTE'),false)
+               AND COALESCE(has_function_privilege(to_regprocedure('slack_private.transfer_members(text,text)'),'EXECUTE'),false)
+               AND to_regprocedure('slack_private.move_members(text,text)') IS NULL
+               AND to_regprocedure('slack_private.remove_members(text,text)') IS NULL
+               AND to_regprocedure('slack_private.epoch(text,text)') IS NULL
+               AND COALESCE(has_function_privilege(to_regprocedure('slack_private.apply_message(text,text,text,text,text,text,text,text,text,text,text,text,text,text,text)'),'EXECUTE'),false))::text",
+            &[],
+        ).await?;
+        anyhow::ensure!(
+            row["ready"] == true,
+            "Slack worker database role or commands are not configured"
+        );
+        tx.commit().await?;
+    }
+    Ok(db)
+}
