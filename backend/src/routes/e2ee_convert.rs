@@ -224,17 +224,7 @@ async fn try_encrypt(
     // ロックしているので、今ある行はすべて切り替えの前に平文のチャンネルとして presign したもの）。発行済みの署名付き URL への
     // PUT が切り替えのあとに終わると、平文の本体がストレージに残るため（紐付けは DB のトリガーが拒否するので、
     // メッセージには入らない）。オブジェクトはコミットのあとに消し、署名付き URL の期限が切れたあとにもう一度消す。
-    let orphans: Vec<String> = rows(
-        &mut tx,
-        "DELETE FROM attachments
-         WHERE channel_id = $1 AND message_id IS NULL
-         RETURNING json_build_object('key', storage_key)::text",
-        &[id],
-    )
-    .await?
-    .into_iter()
-    .filter_map(|row| row["key"].as_str().map(str::to_owned))
-    .collect();
+    let orphans = citadel_media::delete_unattached_channel_uploads(&mut tx, id).await?;
 
     let channel = Channel::get_by_id(&mut tx, id).await?;
     let txid = get_current_txid(&mut tx).await?;

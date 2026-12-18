@@ -106,6 +106,12 @@ struct Query {
     rows: Option<u64>,
 }
 
+impl Query {
+    fn backfill_update(&self) -> bool {
+        matches!(self.source, BACKFILL | APP_BACKFILL) && self.sql.starts_with("UPDATE ")
+    }
+}
+
 fn squash(s: &str) -> String {
     s.chars()
         .filter(|c| !c.is_whitespace() && *c != '\\')
@@ -115,6 +121,7 @@ fn squash(s: &str) -> String {
 const UI: &str = include_str!("../src/apps/ui.rs");
 const DELIVERY: &str = include_str!("../src/apps/delivery.rs");
 const BACKFILL: &str = include_str!("../src/components/backfill.rs");
+const APP_BACKFILL: &str = include_str!("../domains/apps/src/component_backfill.rs");
 const MESSAGE_EXTENSIONS: &str = include_str!("../domains/core/src/message_extensions.rs");
 const CORE_IMPORT: &str = include_str!("../domains/core/src/import.sql");
 /// この PR より前の SQL（比べるためだけに測る。ソースにはない）
@@ -393,7 +400,7 @@ ANALYZE;
         q(
             "backfill-messages-update",
             BACKFILL,
-            "UPDATE messages SET components=$2 WHERE id=$1 AND components IS NULL RETURNING json_build_object('ok',true)::text",
+            "UPDATE messages SET components=$2 WHERE id=$1 AND components IS NULL",
             &["m-00000010", doc],
             &[],
         ),
@@ -413,8 +420,8 @@ ANALYZE;
         ),
         q(
             "backfill-unfurls-update",
-            BACKFILL,
-            "UPDATE app_link_unfurls SET components=$2 WHERE message_id=$1::jsonb->>0 AND installation_id=$1::jsonb->>1 AND url=$1::jsonb->>2 AND components IS NULL RETURNING json_build_object('ok',true)::text",
+            APP_BACKFILL,
+            "UPDATE app_link_unfurls SET components=$2 WHERE message_id=$1::jsonb->>0 AND installation_id=$1::jsonb->>1 AND url=$1::jsonb->>2 AND components IS NULL",
             &[&key, doc],
             &[],
         ),
@@ -436,7 +443,7 @@ ANALYZE;
         q(
             "backfill-app-unfurls-update",
             BACKFILL,
-            "UPDATE messages SET app_unfurls=$2 WHERE id=$1 RETURNING json_build_object('ok',true)::text",
+            "UPDATE messages SET app_unfurls=$2 WHERE id=$1",
             &["m-00000002", "[]"],
             &[],
         ),
@@ -449,8 +456,8 @@ ANALYZE;
         ),
         q(
             "backfill-ui-update",
-            BACKFILL,
-            "UPDATE app_ui SET document=$2 WHERE id=$1 AND NOT document::jsonb ? 'components' RETURNING json_build_object('ok',true)::text",
+            APP_BACKFILL,
+            "UPDATE app_ui SET document=$2 WHERE id=$1 AND NOT document::jsonb ? 'components'",
             &["ui-00000010", doc],
             &[],
         ),
@@ -458,21 +465,21 @@ ANALYZE;
         q(
             "restore-messages",
             BACKFILL,
-            "UPDATE messages SET components=NULL WHERE id=$1 AND components=$2 AND $3='' RETURNING '{}'::text",
-            &[&mid, doc, ""],
+            "UPDATE messages SET components=NULL WHERE id=$1 AND components=$2",
+            &[&mid, doc],
             &[],
         ),
         q(
             "restore-unfurls",
-            BACKFILL,
-            "UPDATE app_link_unfurls SET components=NULL WHERE message_id=$1::jsonb->>0 AND installation_id=$1::jsonb->>1 AND url=$1::jsonb->>2 AND components=$2 AND $3='' RETURNING '{}'::text",
-            &[&key, doc, ""],
+            APP_BACKFILL,
+            "UPDATE app_link_unfurls SET components=NULL WHERE message_id=$1::jsonb->>0 AND installation_id=$1::jsonb->>1 AND url=$1::jsonb->>2 AND components=$2",
+            &[&key, doc],
             &[],
         ),
         q(
             "restore-app-unfurls",
             BACKFILL,
-            "UPDATE messages SET app_unfurls=($3::jsonb #>> '{}') WHERE id=$1 AND app_unfurls=$2 RETURNING '{}'::text",
+            "UPDATE messages SET app_unfurls=($3::jsonb #>> '{}') WHERE id=$1 AND app_unfurls=$2",
             &["m-00000002", "[]", r#""[]""#],
             &[],
         ),
@@ -485,8 +492,8 @@ ANALYZE;
         ),
         q(
             "restore-ui",
-            BACKFILL,
-            "UPDATE app_ui SET document=$3 WHERE id=$1 AND document=$2 RETURNING '{}'::text",
+            APP_BACKFILL,
+            "UPDATE app_ui SET document=$3 WHERE id=$1 AND document=$2",
             &["ui-00000010", doc, "{}"],
             &[],
         ),
@@ -541,7 +548,7 @@ ANALYZE;
             &queries,
             "restore-messages",
             "restore-messages-hit",
-            &[&mid, doc, ""],
+            &[&mid, doc],
             &format!(
                 "UPDATE messages SET components={set_doc} WHERE id={};",
                 quote(&mid)
@@ -552,7 +559,7 @@ ANALYZE;
             &queries,
             "restore-unfurls",
             "restore-unfurls-hit",
-            &[&key, doc, ""],
+            &[&key, doc],
             &format!(
                 "UPDATE app_link_unfurls SET components={set_doc} WHERE message_id={} AND installation_id='cb-inst' AND url='https://t.example/1';",
                 quote(&mid)
@@ -682,9 +689,22 @@ ANALYZE;
         .unwrap()
         .rows = Some(1);
     queries.extend(extra);
+    for name in [
+        "backfill-messages-update",
+        "backfill-unfurls-update",
+        "backfill-app-unfurls-update",
+        "backfill-ui-update",
+    ] {
+        queries.iter_mut().find(|q| q.name == name).unwrap().rows = Some(1);
+    }
     for query in &queries {
         // バックフィルの app_unfurls の SELECT は、ソースでは UNFURLS_OF を format! で埋める
-        let source_sql = query.sql.replace(unfurls_of, "{UNFURLS_OF}");
+        let source_sql = if query.backfill_update() {
+            // 文末の条件が追加されても、古い前方一致で通さない。
+            format!("\"{}\"", query.sql)
+        } else {
+            query.sql.replace(unfurls_of, "{UNFURLS_OF}")
+        };
         assert!(
             query.source.is_empty() || squash(query.source).contains(&squash(&source_sql)),
             "{}: the measured SQL is not in the source",
@@ -695,6 +715,7 @@ ANALYZE;
     let samples = Arc::new(Mutex::new(Vec::<Value>::new()));
     let violations = Arc::new(Mutex::new(std::collections::BTreeSet::<String>::new()));
     for query in &queries {
+        let backfill_update = query.backfill_update();
         let max = query.args.len();
         let prepared = format!(
             "PREPARE budget({}) AS {}; EXPLAIN (ANALYZE,BUFFERS,FORMAT JSON) EXECUTE budget{};",
@@ -761,12 +782,21 @@ ANALYZE;
                         for child in &inner {
                             scan(&child["Plan"], &mut relations, &mut shape);
                         }
+                        let root = &plan["Plan"];
+                        let actual_rows = if backfill_update {
+                            // RETURNING のない UPDATE の親は 0 行を返す。更新対象は入力に出る。
+                            assert_eq!(root["Operation"], "Update", "{name}");
+                            let input = root["Plans"].as_array().unwrap();
+                            assert_eq!(input.len(), 1, "{name}");
+                            input[0]["Actual Rows"].as_u64()
+                        } else {
+                            root["Actual Rows"].as_u64()
+                        };
                         if let Some(rows) = expected
-                            && plan["Plan"]["Actual Rows"].as_u64() != Some(rows)
+                            && actual_rows != Some(rows)
                         {
                             violations.lock().unwrap().insert(format!(
-                                "{name}: {} rows, expected {rows}",
-                                plan["Plan"]["Actual Rows"]
+                                "{name}: {actual_rows:?} rows, expected {rows}"
                             ));
                         }
                         for (relation, work) in &relations {

@@ -585,10 +585,7 @@ mod tests {
         let actor = format!("https://{}.test/actor", uuid::Uuid::new_v4());
         let id = format!("{actor}/posts/1");
         let user = uuid::Uuid::new_v4().to_string();
-        toasty::sql::statement("INSERT INTO users(id,user_name,display_name) VALUES($1,$1,$1)")
-            .bind(user.as_str())
-            .exec(&mut db)
-            .await?;
+        crate::core_fixtures::user(&mut db, &user, &user).await?;
         toasty::sql::statement("INSERT INTO apub_actors(id,inbox,followers_url,user_name,display_name,key_id,public_key) VALUES($1,$1,$1,'remote','Remote',$1,'dummy')")
             .bind(actor.as_str()).exec(&mut db).await?;
         toasty::sql::statement("INSERT INTO apub_follows(user_id,actor_id,direction,activity_id,accepted) VALUES($1,$2,'outgoing',$2,true)")

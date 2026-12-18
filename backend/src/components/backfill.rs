@@ -70,6 +70,53 @@ pub enum Converted {
     Lossy(String),
 }
 
+#[derive(Clone, Copy)]
+enum Target {
+    Message,
+    MessageUnfurls,
+    AppUnfurl,
+    AppUi,
+}
+
+impl Target {
+    fn backup_key(self) -> &'static str {
+        match self {
+            Self::Message => "messages",
+            Self::MessageUnfurls => "messages.app_unfurls",
+            Self::AppUnfurl => "app_link_unfurls",
+            Self::AppUi => "app_ui",
+        }
+    }
+
+    async fn apply(
+        self,
+        tx: &mut toasty::Transaction<'_>,
+        id: &str,
+        new: &str,
+    ) -> toasty::Result<u64> {
+        match self {
+            Self::AppUnfurl => citadel_apps::backfill_unfurl_components(tx, id, new).await,
+            Self::AppUi => citadel_apps::backfill_ui_document(tx, id, new).await,
+            Self::Message => {
+                toasty::sql::statement(
+                    "UPDATE messages SET components=$2 WHERE id=$1 AND components IS NULL",
+                )
+                .bind(id)
+                .bind(new)
+                .exec(tx)
+                .await
+            }
+            Self::MessageUnfurls => {
+                toasty::sql::statement("UPDATE messages SET app_unfurls=$2 WHERE id=$1")
+                    .bind(id)
+                    .bind(new)
+                    .exec(tx)
+                    .await
+            }
+        }
+    }
+}
+
 #[allow(clippy::too_many_arguments)]
 /// 1 つの表を主キーの順に進める（keyset）。`select` は `$1`（前回の最後のキー。最初は `start`）を受け取り、
 /// `id`（文字列のキー）と `old` と変換元を返す。`update` は `$1`（キー）と `$2`（新しい値）を受け取る。
@@ -77,13 +124,13 @@ async fn each_batch(
     db: &toasty::Db,
     start: &str,
     select: &str,
-    update: &str,
-    table: &str,
+    target: Target,
     apply: bool,
     report: &mut Report,
     convert: impl Fn(&Value) -> Converted,
     on_change: &mut impl FnMut(&Change) -> std::io::Result<()>,
 ) -> Result<(), AppError> {
+    let table = target.backup_key();
     let mut last = start.to_string();
     loop {
         let mut db = db.clone();
@@ -120,9 +167,7 @@ async fn each_batch(
             on_change(&change).map_err(|e| {
                 AppError::Internal(anyhow::anyhow!("could not write the backup: {e}"))
             })?;
-            report.applied += query(&mut tx, update, &[id.as_str(), new.as_str()])
-                .await?
-                .len();
+            report.applied += target.apply(&mut tx, &id, &new).await? as usize;
         }
         if apply {
             tx.commit().await?;
@@ -158,8 +203,7 @@ pub async fn run(
          JOIN channels c ON c.id=m.channel_id \
          WHERE m.id>$1 AND m.components IS NULL AND (m.card IS NOT NULL OR m.app_blocks IS NOT NULL) \
          AND m.deleted_at IS NULL AND NOT c.encrypted ORDER BY m.id LIMIT 500 FOR UPDATE OF m",
-        "UPDATE messages SET components=$2 WHERE id=$1 AND components IS NULL RETURNING json_build_object('ok',true)::text",
-        "messages",
+        Target::Message,
         apply,
         &mut report,
         |row| {
@@ -184,10 +228,7 @@ pub async fn run(
          WHERE (u.message_id,u.installation_id,u.url)>($1::jsonb->>0,$1::jsonb->>1,$1::jsonb->>2) \
          AND u.components IS NULL AND u.card IS NOT NULL \
          ORDER BY u.message_id,u.installation_id,u.url LIMIT 500 FOR UPDATE OF u",
-        "UPDATE app_link_unfurls SET components=$2 \
-         WHERE message_id=$1::jsonb->>0 AND installation_id=$1::jsonb->>1 AND url=$1::jsonb->>2 AND components IS NULL \
-         RETURNING json_build_object('ok',true)::text",
-        "app_link_unfurls",
+        Target::AppUnfurl,
         apply,
         &mut report,
         |row| {
@@ -209,8 +250,7 @@ pub async fn run(
         &format!("SELECT json_build_object('id',m.id,'old',m.app_unfurls,'new',{UNFURLS_OF})::text FROM messages m JOIN channels c ON c.id=m.channel_id \
          WHERE m.id>$1 AND m.app_unfurls IS JSON ARRAY AND m.deleted_at IS NULL AND NOT c.encrypted \
          AND EXISTS(SELECT 1 FROM jsonb_array_elements(m.app_unfurls::jsonb) e WHERE NOT e ? 'components') ORDER BY m.id LIMIT 500 FOR UPDATE OF m"),
-        "UPDATE messages SET app_unfurls=$2 WHERE id=$1 RETURNING json_build_object('ok',true)::text",
-        "messages.app_unfurls",
+        Target::MessageUnfurls,
         apply,
         &mut report,
         |row| match row["new"].as_str() {
@@ -225,8 +265,7 @@ pub async fn run(
         "",
         "SELECT json_build_object('id',id,'old',document::jsonb,'kind',kind)::text FROM app_ui \
          WHERE id>$1 AND kind IN('home','modal','ephemeral') AND document IS JSON OBJECT AND document::jsonb ? 'blocks' AND NOT document::jsonb ? 'components' ORDER BY id LIMIT 500 FOR UPDATE",
-        "UPDATE app_ui SET document=$2 WHERE id=$1 AND NOT document::jsonb ? 'components' RETURNING json_build_object('ok',true)::text",
-        "app_ui",
+        Target::AppUi,
         apply,
         &mut report,
         |row| {
@@ -248,31 +287,32 @@ pub async fn run(
 }
 
 async fn restore_change(tx: &mut toasty::Transaction<'_>, c: &Change) -> Result<usize, AppError> {
-    let (sql, old) = match c.table.as_str() {
-        "messages" => (
-            "UPDATE messages SET components=NULL WHERE id=$1 AND components=$2 AND $3='' RETURNING '{}'::text",
-            String::new(),
-        ),
-        "app_link_unfurls" => (
-            "UPDATE app_link_unfurls SET components=NULL WHERE message_id=$1::jsonb->>0 AND installation_id=$1::jsonb->>1 AND url=$1::jsonb->>2 AND components=$2 AND $3='' RETURNING '{}'::text",
-            String::new(),
-        ),
-        // 作り直した後に展開が付いた行（値が変わった行）は戻さない。old は保存していた文字列のまま戻す
-        "messages.app_unfurls" => (
-            "UPDATE messages SET app_unfurls=($3::jsonb #>> '{}') WHERE id=$1 AND app_unfurls=$2 RETURNING '{}'::text",
-            c.old.to_string(),
-        ),
-        "app_ui" => (
-            "UPDATE app_ui SET document=$3 WHERE id=$1 AND document=$2 RETURNING '{}'::text",
-            c.old.to_string(),
-        ),
-        _ => return Ok(0),
-    };
-    Ok(
-        query(tx, sql, &[c.id.as_str(), c.new.as_str(), old.as_str()])
+    let updated = match c.table.as_str() {
+        "messages" => {
+            toasty::sql::statement(
+                "UPDATE messages SET components=NULL WHERE id=$1 AND components=$2",
+            )
+            .bind(c.id.as_str())
+            .bind(c.new.as_str())
+            .exec(tx)
             .await?
-            .len(),
-    )
+        }
+        "app_link_unfurls" => citadel_apps::restore_unfurl_components(tx, &c.id, &c.new).await?,
+        // Restore the saved text or SQL NULL only while the backfilled value still matches.
+        "messages.app_unfurls" => toasty::sql::statement(
+            "UPDATE messages SET app_unfurls=($3::jsonb #>> '{}') WHERE id=$1 AND app_unfurls=$2",
+        )
+        .bind(c.id.as_str())
+        .bind(c.new.as_str())
+        .bind(c.old.to_string())
+        .exec(tx)
+        .await?,
+        "app_ui" => {
+            citadel_apps::restore_ui_document(tx, &c.id, &c.new, &c.old.to_string()).await?
+        }
+        _ => 0,
+    };
+    Ok(updated as usize)
 }
 
 /// A backup can contain a projection that the apply transaction never committed.

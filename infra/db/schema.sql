@@ -290,6 +290,7 @@ CREATE TABLE channel_webhooks (
   created_at timestamp(3) NOT NULL DEFAULT CURRENT_TIMESTAMP
 );
 CREATE INDEX idx_channel_webhooks_channel_id ON channel_webhooks (channel_id);
+CREATE INDEX idx_channel_webhooks_user_id ON channel_webhooks (user_id);
 
 CREATE TABLE channel_notes_cleanup_cursor (
   id boolean PRIMARY KEY DEFAULT true CHECK (id),
@@ -4593,6 +4594,8 @@ CREATE INDEX home_public_profile_timeline ON home_posts(user_id,created_at DESC,
 CREATE INDEX apub_remote_posts_actor ON apub_remote_posts(actor_id);
 CREATE INDEX apub_remote_recipients_owner ON apub_remote_recipients(user_id,post_id);
 CREATE INDEX apub_follows_actor ON apub_follows(actor_id);
+CREATE INDEX apub_accepted_followers_by_user ON apub_follows(user_id,actor_id)
+    WHERE direction='incoming' AND accepted;
 CREATE INDEX apub_deliveries_actor ON apub_deliveries(actor_id);
 
 CREATE TABLE apub_reply_counts (

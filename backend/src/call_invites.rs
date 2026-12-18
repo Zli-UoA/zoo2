@@ -275,8 +275,6 @@ struct MissedRow {
     inviter_id: String,
     invitee_id: String,
     notification_id: String,
-    /// 通知を作ったか（チャンネルが削除済みなどで作らなかった招待には、push も送らない）。
-    notified: bool,
 }
 
 /// 定期処理。期限を過ぎた `pending` を `missed` にして不在着信の通知を作り、空の部屋の招待を取り消す。
@@ -328,31 +326,31 @@ pub async fn sweep(db: &mut toasty::Db) -> Result<(), AppError> {
              UPDATE call_invites c SET status = 'missed', responded_at = statement_timestamp()
              FROM due WHERE c.id = due.id
              RETURNING c.id, c.channel_id, c.inviter_id, c.invitee_id
-         ),
-         notified AS (
-             INSERT INTO notification_events (id, user_id, actor_id, channel_id, notification_type, source)
-             SELECT md5('missed_call:' || m.id::text)::uuid::text, m.invitee_id, m.inviter_id,
-                    m.channel_id, 'missed_call', 'channel'
-             FROM missed m JOIN channels ch ON ch.id = m.channel_id AND ch.deleted_at IS NULL
-             ON CONFLICT (id) DO NOTHING
-             RETURNING id
          )
          SELECT json_build_object(
              'id', m.id, 'channel_id', m.channel_id, 'inviter_id', m.inviter_id,
              'invitee_id', m.invitee_id,
-             'notification_id', md5('missed_call:' || m.id::text)::uuid::text,
-             'notified', EXISTS (
-                 SELECT 1 FROM notified n WHERE n.id = md5('missed_call:' || m.id::text)::uuid::text))::text
+             'notification_id', md5('missed_call:' || m.id::text)::uuid::text)::text
          FROM missed m",
     )
     .exec(&mut tx)
     .await?;
     let missed: Vec<MissedRow> = parse_rows(rows);
+    let candidates: Vec<_> = missed
+        .iter()
+        .map(|invite| citadel_notify::MissedCall {
+            id: &invite.notification_id,
+            user_id: &invite.invitee_id,
+            actor_id: &invite.inviter_id,
+            channel_id: &invite.channel_id,
+        })
+        .collect();
+    let notified = citadel_notify::record_missed_calls(&mut tx, &candidates).await?;
     {
         let now = now_utc_millis();
         let notifications: Vec<_> = missed
             .iter()
-            .filter(|m| m.notified)
+            .filter(|m| notified.contains(&m.notification_id))
             .map(|m| Notification {
                 id: m.notification_id.clone(),
                 user_id: m.invitee_id.clone(),

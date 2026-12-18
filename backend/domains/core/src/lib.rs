@@ -19,4 +19,6 @@ pub mod user_profiles;
 pub mod workspace_app_policy;
 pub mod workspace_directory;
 pub use message_maintenance::MessageMaintenance;
+mod thread_membership;
 pub use resource_rows::Error as ResourceError;
+pub use thread_membership::join_mentioned_thread_members;

@@ -368,12 +368,7 @@ mod tests {
         let token = digest(&uuid::Uuid::new_v4().to_string());
         let id = digest(&format!("sandbox:{token}"));
         let secret = "e".repeat(64);
-        toasty::sql::statement(
-            "INSERT INTO users(id,user_name,display_name) VALUES($1,$1,'通知予約テスト')",
-        )
-        .bind(user.as_str())
-        .exec(&mut db)
-        .await?;
+        crate::core_fixtures::user(&mut db, &user, "通知予約テスト").await?;
         ApnsSubscription::create()
             .id(id.as_str())
             .user_id(user.as_str())

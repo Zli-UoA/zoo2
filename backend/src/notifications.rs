@@ -218,24 +218,6 @@ pub fn notification_participants_sql() -> &'static str {
      WHERE tp.thread_id = $1"
 }
 
-/// スレッド返信で個別メンションされたチャンネルメンバー（`@username`・E2EE `mentions.user_ids`）を
-/// 1 回のバッチ UPSERT で自動参加させる SQL。退出済み（`left_at IS NOT NULL`）も再参加させる。
-///
-/// `$1` = 正規化済みスレッドルート ID、`$2` = 重複排除・昇順ソート済みのユーザー ID の JSON 配列。
-/// 主キー `(thread_id, user_id)` の一意インデックス参照のみで、走査・更新は個別メンション人数
-/// `C_direct` に比例し、総ユーザー数 `U` や無関係な参加履歴 `H` には比例しない。
-/// 呼び出し元はすでにスレッドルート行を `FOR NO KEY UPDATE` でロックしており、さらに `ORDER BY u` で
-/// 行ロック順を固定する。スケールテストと共用して実クエリの実行計画を検証する。
-pub fn mention_auto_join_sql() -> &'static str {
-    "INSERT INTO thread_participants(thread_id, user_id) \
-     SELECT $1, u FROM jsonb_array_elements_text($2::jsonb) AS u ORDER BY u \
-     ON CONFLICT (thread_id, user_id) DO UPDATE \
-       SET left_at = NULL, \
-           joined_at = now() AT TIME ZONE 'UTC', \
-           updated_at = now() AT TIME ZONE 'UTC' \
-       WHERE thread_participants.left_at IS NOT NULL"
-}
-
 fn is_muted(levels: &HashMap<String, String>, user_id: &str) -> bool {
     levels.get(user_id).is_some_and(|level| level == "mute")
 }
@@ -477,11 +459,7 @@ pub async fn create_message_notifications(
         let mut sorted: Vec<String> = direct_mention_ids.into_iter().collect();
         sorted.sort();
         let began = Instant::now();
-        toasty::sql::statement(mention_auto_join_sql())
-            .bind(root_id)
-            .bind(serde_json::json!(sorted).to_string())
-            .exec(tx)
-            .await?;
+        citadel_core::join_mentioned_thread_members(tx, root_id, &sorted).await?;
         emit_timing("notif_mention_join", &message.id, began);
     }
 

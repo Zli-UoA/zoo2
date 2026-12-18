@@ -387,12 +387,7 @@ pub(crate) async fn update_channel(
     }
     update_stmt.exec(&mut tx).await?;
     if payload.is_nsfw == Some(true) {
-        toasty::sql::statement(
-            "UPDATE attachments SET is_sensitive=true WHERE channel_id=$1 AND NOT is_sensitive",
-        )
-        .bind(id.as_str())
-        .exec(&mut tx)
-        .await?;
+        citadel_media::mark_channel_attachments_sensitive(&mut tx, &id).await?;
         let posts = crate::apps::query(
             &mut tx,
             "UPDATE home_posts SET media=(SELECT jsonb_agg(image || '{\"is_sensitive\":true}'::jsonb ORDER BY position) FROM jsonb_array_elements(media) WITH ORDINALITY AS images(image,position)), updated_at=statement_timestamp()
@@ -403,15 +398,13 @@ pub(crate) async fn update_channel(
         for post in posts {
             if post["apub"] == true {
                 let payload = serde_json::json!({"zoo_post":post,"type":"Update","activity_id":Uuid::new_v4().to_string()});
-                toasty::sql::statement(
-                    "INSERT INTO apub_deliveries(id,user_id,actor_id,payload)
-                     SELECT gen_random_uuid()::text,$1,a.id,$2 FROM apub_actors a
-                     WHERE NOT a.blocked AND (a.id=NULLIF($3,'') OR EXISTS(SELECT 1 FROM apub_follows f WHERE f.actor_id=a.id AND f.user_id=$1 AND f.direction='incoming' AND f.accepted))",
+                citadel_federation::enqueue_post_update(
+                    &mut tx,
+                    post["user_id"].as_str().unwrap(),
+                    &payload.to_string(),
+                    post["reply_actor"].as_str(),
                 )
-                .bind(post["user_id"].as_str().unwrap())
-                .bind(payload.to_string())
-                .bind(post["reply_actor"].as_str().unwrap_or_default())
-                .exec(&mut tx).await?;
+                .await?;
             }
         }
     }

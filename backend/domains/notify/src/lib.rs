@@ -17,3 +17,6 @@ pub fn is_hex(value: &str, minimum: usize, maximum: usize) -> bool {
             .bytes()
             .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
 }
+
+mod missed_calls;
+pub use missed_calls::{MissedCall, record_missed_calls};
