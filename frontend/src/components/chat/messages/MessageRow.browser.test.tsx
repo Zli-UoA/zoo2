@@ -686,6 +686,7 @@ describe("MessageRow", () => {
     const mine = screen.getByRole("button", {
       name: "👍 3 件（自分もリアクション済み）",
     });
+    expect(mine.textContent).toContain("3");
     expect(mine.getAttribute("aria-pressed")).toBe("true");
     expect(mine.className).toContain("border-brand/40");
 
@@ -699,12 +700,15 @@ describe("MessageRow", () => {
 
   it("renders the reply count only for a root message", async () => {
     const onOpenThread = vi.fn();
-    renderRow(buildItem(), false, { replyCount: 4, onOpenThread });
+    const { update, container } = renderRow(buildItem(), false, { replyCount: 4, onOpenThread });
 
     const reply = screen.getByRole("button", { name: "4 件の返信（スレッドを開く）" });
     expect(reply.textContent).toContain("4 件の返信");
     await userEvent.click(reply);
     expect(onOpenThread).toHaveBeenCalledOnce();
+
+    update({ replyCount: 0 });
+    expect(container.textContent).not.toContain("件の返信");
   });
 
   it("groups the overflow menu and quick actions within one toolbar", () => {

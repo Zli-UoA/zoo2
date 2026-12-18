@@ -82,13 +82,6 @@ afterEach(async () => {
   vi.unstubAllGlobals();
 });
 describe("CreateChannelDialog", () => {
-  it("starts with empty fields and keeps submit clickable to show the required error", () => {
-    expect(nameInput().value).toBe("");
-    expect(descriptionInput().value).toBe("");
-    // 空欄でも押せるようにして、エラー表示とフォーカス移動に到達できるようにする。
-    expect(submit().disabled).toBe(false);
-  });
-
   it("exposes form attributes and does not autofocus without a fine pointer", () => {
     expect(nameInput().getAttribute("name")).toBe("channel_name");
     expect(nameInput().getAttribute("aria-required")).toBe("true");
@@ -101,10 +94,16 @@ describe("CreateChannelDialog", () => {
     expect(nameHelp().textContent).toContain("80文字以内");
   });
 
-  it("validates an unsupported name inline, blocks submit, and focuses the error", async () => {
+  it("blocks an unsupported name, focuses the error and clears it after correction", async () => {
     await setValue(nameInput(), "Invalid Name");
     expect(nameInput().getAttribute("aria-invalid")).toBe("true");
     expect(nameHelp().textContent).toContain("半角ハイフン");
+
+    await setValue(nameInput(), "valid-name");
+    expect(nameInput().getAttribute("aria-invalid")).toBe("false");
+    expect(nameHelp().textContent).toContain("80文字以内");
+
+    await setValue(nameInput(), "Invalid Name");
     // 押したときにエラー欄へ案内できるよう、ボタン自体は有効なままにする。
     expect(submit().disabled).toBe(false);
     await send();
@@ -148,20 +147,16 @@ describe("CreateChannelDialog", () => {
     expect(insert).toHaveBeenCalledWith(expect.objectContaining({ channel_name: name }));
   });
 
-  it("reports a missing name and focuses the help text when the button is clicked", async () => {
+  it("focuses the required error when submitting the initially empty form", async () => {
+    expect(nameInput().value).toBe("");
+    expect(descriptionInput().value).toBe("");
+    // 空欄でも押せるようにして、エラー表示とフォーカス移動に到達できるようにする。
+    expect(submit().disabled).toBe(false);
     await flush(() => submit().click());
     expect(nameInput().getAttribute("aria-invalid")).toBe("true");
     expect(nameHelp().textContent).toContain("入力してください");
     expect(document.activeElement).toBe(nameHelp());
     expect(insert).not.toHaveBeenCalled();
-  });
-
-  it("clears the inline error once the name becomes valid", async () => {
-    await setValue(nameInput(), "Invalid Name");
-    expect(nameInput().getAttribute("aria-invalid")).toBe("true");
-    await setValue(nameInput(), "valid-name");
-    expect(nameInput().getAttribute("aria-invalid")).toBe("false");
-    expect(nameHelp().textContent).toContain("80文字以内");
   });
 
   it("creates a channel with trimmed name and description", async () => {
