@@ -351,7 +351,7 @@ jobs:
               pg_dump -U root --schema-only --no-owner --no-privileges "$1" |
               grep -v -e '^$' -e '^\\restrict ' -e '^\\unrestrict ' -e 'REPLICA IDENTITY' |
               awk '
-                /^CREATE TABLE / { print; in_table = 1; next }
+                /^CREATE (UNLOGGED )?TABLE / { print; in_table = 1; next }
                 in_table && /^\);/ { close("sort"); in_table = 0 }
                 in_table { sub(/,$/, ""); print | "sort"; next }
                 { print }

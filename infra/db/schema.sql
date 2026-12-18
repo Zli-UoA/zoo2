@@ -6256,7 +6256,9 @@ CREATE TABLE apub_queue_radix (
   occupied bit(256) NOT NULL,
   PRIMARY KEY (kind,owner_id,recipient_id,prefix)
 );
-CREATE TABLE apub_queue_radix_changes (
+-- These rows are staged and consumed by a deferred trigger in the same
+-- transaction. Crash recovery needs only the logged queue and radix.
+CREATE UNLOGGED TABLE apub_queue_radix_changes (
   writer xid8 NOT NULL,
   kind smallint NOT NULL,
   owner_id text NOT NULL,
@@ -6303,12 +6305,17 @@ BEGIN
     SELECT occupied INTO previous FROM public.apub_queue_radix
     WHERE kind=kind_id AND owner_id=owner_key AND recipient_id=recipient_key AND prefix=node;
     changed := set_bit(COALESCE(previous,0::bit(256)),get_byte(slot,depth),present::integer);
+    IF changed=COALESCE(previous,0::bit(256)) THEN
+      EXIT;
+    END IF;
     IF NOT present AND changed=0::bit(256) AND (kind_id<>1 OR depth<>0) THEN
       DELETE FROM public.apub_queue_radix
       WHERE kind=kind_id AND owner_id=owner_key AND recipient_id=recipient_key AND prefix=node;
+    ELSIF previous IS NOT NULL THEN
+      UPDATE public.apub_queue_radix SET occupied=changed
+      WHERE kind=kind_id AND owner_id=owner_key AND recipient_id=recipient_key AND prefix=node;
     ELSE
-      INSERT INTO public.apub_queue_radix VALUES(kind_id,owner_key,recipient_key,node,changed)
-      ON CONFLICT (kind,owner_id,recipient_id,prefix) DO UPDATE SET occupied=EXCLUDED.occupied;
+      INSERT INTO public.apub_queue_radix VALUES(kind_id,owner_key,recipient_key,node,changed);
     END IF;
     EXIT WHEN (COALESCE(previous,0::bit(256))=0::bit(256))=(changed=0::bit(256));
   END LOOP;
@@ -6439,8 +6446,16 @@ DECLARE
   cutoff bytea := public.apub_queue_media_key(now(),9223372036854775807);
 BEGIN
   LOOP
-    SELECT slot INTO candidate
-    FROM generate_series(0,31) shard
+    WITH live_shards AS MATERIALIZED (
+      SELECT shard FROM generate_series(0,31) shard
+      CROSS JOIN LATERAL (
+        SELECT occupied FROM public.apub_queue_radix
+        WHERE kind=1 AND owner_id='' AND recipient_id=shard::text AND prefix=''::bytea
+        LIMIT 1
+      ) root
+      WHERE occupied<>0::bit(256)
+    )
+    SELECT slot INTO candidate FROM live_shards
     CROSS JOIN LATERAL (SELECT public.next_apub_queue_radix(1,'',shard::text,cursor_slot,16) AS slot OFFSET 0) node
     WHERE slot<=cutoff ORDER BY slot LIMIT 1;
     IF NOT FOUND THEN RETURN NULL; END IF;
