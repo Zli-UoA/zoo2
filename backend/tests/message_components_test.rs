@@ -9,6 +9,9 @@ use serde_json::{Value, json};
 use tower::ServiceExt;
 use uuid::Uuid;
 
+// Both backfill tests can rewrite the other test's fixture in the shared database.
+static BACKFILL_TEST_LOCK: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
+
 async fn request_with_headers(
     app: &Router,
     method: &str,
@@ -496,6 +499,7 @@ async fn external_selects_ask_the_app_for_options() -> anyhow::Result<()> {
 async fn restores_unfurls_after_the_projection_batch_is_interrupted() -> anyhow::Result<()> {
     use backend::components::backfill::{from_line, restore, run, to_line};
 
+    let _guard = BACKFILL_TEST_LOCK.lock().await;
     let f = fixture().await?;
     let first = app_message(&f).await;
     let second = app_message(&f).await;
@@ -605,6 +609,7 @@ async fn restores_unfurls_after_the_projection_batch_is_interrupted() -> anyhow:
 
 #[tokio::test]
 async fn backfill_moves_legacy_cards_and_blocks_and_can_be_restored() -> anyhow::Result<()> {
+    let _guard = BACKFILL_TEST_LOCK.lock().await;
     let f = fixture().await?;
     let mid = app_message(&f).await;
     let mut db = f.state.db.clone();
