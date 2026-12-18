@@ -9,8 +9,9 @@ function previewInput({ path, status }) {
     return !isAndroidFrontendOnly(path) && path !== 'frontend/.storybook/coverage.json' &&
       !/\.(test|spec)\.tsx?$/.test(path) && !path.startsWith('frontend/src/test/') && !path.startsWith('frontend/e2e/');
   }
-  return !/^(backend|infra|docs|ios|frontend-compose|tui|client-core|client-types|apps\/github-bot|sdk|examples\/e2ee-echo-bot|crates\/zoo-components)\//.test(path) &&
-    !/\.(md|txt)$/.test(path);
+  if (/^(backend|infra|docs|ios|frontend-compose|tui|client-core|client-types|desktop-tauri)\//.test(path)) return false;
+  if (/^(apps\/(github-bot|mcp|zoobot)|sdk|examples\/e2ee-echo-bot|crates\/zoo-(components|app-sdk|crypto-ffi))\//.test(path)) return false;
+  return !/\.(md|txt)$/.test(path);
 }
 
 // Package path dependencies, rather than running every Rust client for every React edit.
