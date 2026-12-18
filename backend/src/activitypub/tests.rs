@@ -82,6 +82,20 @@ async fn durable_signed_delivery_retries_and_preserves_order() -> anyhow::Result
         let retry = claim_delivery(&state, None).await?.unwrap();
         assert_eq!(retry["id"], first["id"]);
         assert_eq!(retry["attempts"], 2);
+        // A late terminal result from attempt 1 must leave attempt 2 in flight.
+        complete_delivery(&state, &first, Err(AppError::Forbidden("late".into()))).await?;
+        let mut read_db = db.clone();
+        let mut tx = read_db.transaction().await?;
+        let current = one(
+            &mut tx,
+            "SELECT row_to_json(d)::text FROM apub_deliveries d WHERE id=$1",
+            &[string(&retry, "id")?],
+        )
+        .await?;
+        assert_eq!(current["failed"], false);
+        assert_eq!(current["last_status"], 503);
+        assert_eq!(current["lease_until"], retry["lease_until"]);
+        tx.commit().await?;
         // A stop after claim must allow the request and ACK, but no next claim.
         stop.send_replace(true);
         tokio::task::yield_now().await;

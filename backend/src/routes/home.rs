@@ -646,7 +646,9 @@ async fn update_settings(
             "Invalid channel regular expression".into(),
         ));
     }
-    let updated=one(&mut tx,"UPDATE activitypub_settings SET ltl_channel_pattern=$1 RETURNING row_to_json(activitypub_settings)::text",&[&body.ltl_channel_pattern]).await?;
+    let updated = citadel_federation::update_channel_pattern(&mut tx, &body.ltl_channel_pattern)
+        .await?
+        .ok_or_else(|| AppError::NotFound("App resource not found".into()))?;
     tx.commit().await?;
     Ok(Json(updated))
 }
