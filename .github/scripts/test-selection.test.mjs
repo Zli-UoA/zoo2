@@ -130,10 +130,11 @@ test('React edits do not run TUI', () => {
   assert.deepEqual(selectOtherJobs('pull_request', [change('frontend/src/example.browser.test.tsx')]).clients, { tui: false });
 });
 
-test('iOS の変更だけでは Storybook を起動せず、React の変更を含む場合は起動する', () => {
-  const ios = ['ios/Sources/App/ZooApp.swift', 'ios/project.yml', 'ios/Resources/Assets.xcassets/icon.png'].map(change);
-  assert.equal(selectOtherJobs('pull_request', ios).storybookPreview, false);
-  assert.equal(selectOtherJobs('pull_request', [...ios, change('frontend/src/App.tsx')]).storybookPreview, true);
+test('mobile test deletions do not publish Storybook unless the diff also includes a Web input', () => {
+  const mobile = [change('ios/Tests/AppTests.swift'), { status: 'D', path: 'frontend-compose/src/test/AppTest.kt' }];
+  assert.equal(selectOtherJobs('pull_request', mobile).storybookPreview, false);
+  assert.equal(selectOtherJobs('pull_request', [...mobile, change('frontend/src/App.tsx')]).storybookPreview, true);
+  assert.equal(selectOtherJobs('pull_request', [...mobile, change('crates/zoo-crypto-wasm/src/lib.rs')]).storybookPreview, true);
 });
 
 test('Rust clients follow package path dependencies and Bot changes do not trigger SDK crypto', () => {
