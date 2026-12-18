@@ -2,6 +2,7 @@
 use anyhow::{Result, ensure};
 use backend::config::Config;
 use serde_json::Value;
+use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 use tokio_postgres::{Client, NoTls, SimpleQueryMessage};
 use uuid::Uuid;
@@ -16,6 +17,48 @@ const DELETE_MAX_BLOCKS: u64 = 64;
 const MARK_MAX_BLOCKS: u64 = 512;
 // Allows index height and concurrent visibility/dead-tuple buffer differences.
 const BLOCK_GROWTH: u64 = 32;
+// The projection reads the message's single attachment to compare the JSON
+// with the stored display data and can evaluate the projection again to write it.
+const DISPLAY_ATTACHMENTS: u64 = 2;
+const DISPLAY_MAX_BLOCKS: u64 = 256;
+type DisplayPlans = Arc<Mutex<Vec<Value>>>;
+
+async fn measuring_connection(
+    settings: &tokio_postgres::Config,
+    sql: &str,
+) -> Result<(Client, DisplayPlans)> {
+    let (client, mut connection) = settings.connect(NoTls).await?;
+    let plans = DisplayPlans::default();
+    let output = plans.clone();
+    tokio::spawn(async move {
+        while let Some(message) = std::future::poll_fn(|cx| connection.poll_message(cx)).await {
+            if let Ok(tokio_postgres::AsyncMessage::Notice(notice)) = message
+                && let Some(at) = notice.message().find('{')
+                && let Ok(plan) = serde_json::from_str::<Value>(&notice.message()[at..])
+                && plan["Plan"]["Operation"] == "Update"
+                && plan["Plan"]["Relation Name"] == "messages"
+            {
+                output.lock().unwrap().push(plan);
+            }
+        }
+    });
+    client
+        .batch_execute(&format!(
+            "LOAD 'auto_explain';
+         SET auto_explain.log_min_duration=0;
+         SET auto_explain.log_analyze=on;
+         SET auto_explain.log_timing=off;
+         SET auto_explain.log_buffers=on;
+         SET auto_explain.log_nested_statements=on;
+         SET auto_explain.log_format=json;
+         SET auto_explain.log_level=notice;
+         SET jit=off;
+         SET plan_cache_mode=force_generic_plan;
+         PREPARE scoped_write(text) AS {sql}"
+        ))
+        .await?;
+    Ok((client, plans))
+}
 
 async fn connect(settings: &tokio_postgres::Config) -> Result<Client> {
     let (client, connection) = settings.connect(NoTls).await?;
@@ -54,6 +97,7 @@ async fn check(settings: &tokio_postgres::Config) -> Result<()> {
     ").await?;
     let mut errors = Vec::new();
     let mut small_blocks = [0; 2];
+    let mut small_display_blocks = 0;
     for (start, history) in [(1_i64, 300_000_i64), (300_001, 1_000_000)] {
         // Seed unrelated history without running the display trigger (the
         // measured writes still run all production triggers).
@@ -87,34 +131,38 @@ async fn check(settings: &tokio_postgres::Config) -> Result<()> {
         .into_iter()
         .enumerate()
         {
-            let mut single = connect(settings).await?;
-            prepare(&single, sql).await?;
-            let first = measure(&mut single, &expected).await?;
+            let mark = label == "mark";
+            let (mut single, plans) = measuring_connection(settings, sql).await?;
+            let first = measure(&mut single, &plans, &expected, mark).await?;
             let mut solo = vec![first.elapsed];
             let mut largest_scan = first.scanned;
             let mut largest_blocks = first.blocks;
             let mut indexed = first.indexed;
+            let mut display = first.display_work;
             eprintln!("{history} {label} first_plan={}", first.plan);
+            if let Some(plan) = first.display_plan {
+                eprintln!("{history} {label} first_display_plan={plan}");
+            }
             for _ in 1..30 {
-                let sample = measure(&mut single, &expected).await?;
+                let sample = measure(&mut single, &plans, &expected, mark).await?;
                 solo.push(sample.elapsed);
                 largest_scan = largest_scan.max(sample.scanned);
                 largest_blocks = largest_blocks.max(sample.blocks);
                 indexed &= sample.indexed;
+                display.include(sample.display_work);
             }
 
             let mut workers = tokio::task::JoinSet::new();
             let barrier = std::sync::Arc::new(tokio::sync::Barrier::new(8));
             for _ in 0..8 {
-                let mut client = connect(settings).await?;
-                prepare(&client, sql).await?;
+                let (mut client, plans) = measuring_connection(settings, sql).await?;
                 let expected = expected.clone();
                 let barrier = barrier.clone();
                 workers.spawn(async move {
                     barrier.wait().await;
                     let mut result = Vec::with_capacity(4);
                     for _ in 0..4 {
-                        result.push(measure(&mut client, &expected).await?);
+                        result.push(measure(&mut client, &plans, &expected, mark).await?);
                     }
                     Ok::<_, anyhow::Error>(result)
                 });
@@ -126,6 +174,7 @@ async fn check(settings: &tokio_postgres::Config) -> Result<()> {
                     largest_scan = largest_scan.max(sample.scanned);
                     largest_blocks = largest_blocks.max(sample.blocks);
                     indexed &= sample.indexed;
+                    display.include(sample.display_work);
                 }
             }
             eprintln!(
@@ -135,6 +184,22 @@ async fn check(settings: &tokio_postgres::Config) -> Result<()> {
             );
             if largest_scan > TARGET_ATTACHMENTS || largest_blocks > max_blocks || !indexed {
                 errors.push(format!("{history} {label}: scanned={largest_scan}, blocks={largest_blocks}, channel_index={indexed}"));
+            }
+            if mark {
+                eprintln!("{history} {label} display={display:?}");
+                if display.rows > DISPLAY_ATTACHMENTS
+                    || !display.indexed
+                    || display.blocks > DISPLAY_MAX_BLOCKS
+                {
+                    errors.push(format!(
+                        "{history} {label}: display budget exceeded: {display:?}"
+                    ));
+                }
+                if start == 1 {
+                    small_display_blocks = display.blocks;
+                } else if display.blocks > small_display_blocks + BLOCK_GROWTH {
+                    errors.push(format!("{history} {label}: display blocks grew from {small_display_blocks} to {} (allowance {BLOCK_GROWTH})", display.blocks));
+                }
             }
             if start == 1 {
                 small_blocks[index] = largest_blocks;
@@ -151,9 +216,19 @@ async fn check(settings: &tokio_postgres::Config) -> Result<()> {
     Ok(())
 }
 
-async fn prepare(client: &Client, sql: &str) -> Result<()> {
-    client.batch_execute(&format!("SET jit=off; SET plan_cache_mode=force_generic_plan; PREPARE scoped_write(text) AS {sql}")).await?;
-    Ok(())
+#[derive(Debug, Clone, Copy)]
+struct DisplayWork {
+    rows: u64,
+    blocks: u64,
+    indexed: bool,
+}
+
+impl DisplayWork {
+    fn include(&mut self, sample: Self) {
+        self.rows = self.rows.max(sample.rows);
+        self.blocks = self.blocks.max(sample.blocks);
+        self.indexed &= sample.indexed;
+    }
 }
 
 struct Sample {
@@ -161,10 +236,17 @@ struct Sample {
     scanned: u64,
     blocks: u64,
     indexed: bool,
+    display_plan: Option<Value>,
+    display_work: DisplayWork,
     elapsed: Duration,
 }
 
-async fn measure(client: &mut Client, expected: &[(String, bool)]) -> Result<Sample> {
+async fn measure(
+    client: &mut Client,
+    plans: &DisplayPlans,
+    expected: &[(String, bool)],
+    mark: bool,
+) -> Result<Sample> {
     let start = Instant::now();
     let tx = client.transaction().await?;
     let explain = tx
@@ -180,6 +262,30 @@ async fn measure(client: &mut Client, expected: &[(String, bool)]) -> Result<Sam
         })
         .ok_or_else(|| anyhow::anyhow!("missing EXPLAIN plan"))??;
     let elapsed = start.elapsed();
+    let mut display_plans = std::mem::take(&mut *plans.lock().unwrap());
+    ensure!(
+        display_plans.len() == usize::from(mark),
+        "expected {} refresh_message_display UPDATE plans, got {}",
+        usize::from(mark),
+        display_plans.len()
+    );
+    let display_plan = display_plans.pop();
+    let display_work = display_plan.as_ref().map_or(
+        DisplayWork {
+            rows: 0,
+            blocks: 0,
+            indexed: true,
+        },
+        |plan| {
+            let root = &plan["Plan"];
+            let (rows, indexed) = attachment_scan(root, "idx_attachments_message_id");
+            DisplayWork {
+                rows,
+                blocks: shared_blocks(root),
+                indexed: indexed && rows > 0,
+            }
+        },
+    );
     let rows = tx.query(
         "SELECT id,is_sensitive FROM attachments WHERE id IN ('attached','unattached','history-4','history-5') ORDER BY id",
         &[],
@@ -195,15 +301,34 @@ async fn measure(client: &mut Client, expected: &[(String, bool)]) -> Result<Sam
         state == expected,
         "unexpected state after scoped write: {state:?}"
     );
+    let display_matches: bool = tx
+        .query_one(
+            "SELECT jsonb_array_length(display_data->'attachments') = 1
+                AND display_data->'attachments'->0->>'id' = 'attached'
+                AND (display_data->'attachments'->0->>'is_sensitive')::boolean = $1
+         FROM messages WHERE id = 'target'",
+            &[&mark],
+        )
+        .await?
+        .try_get::<_, Option<bool>>(0)?
+        .unwrap_or(false);
+    ensure!(
+        display_matches,
+        "incorrect projected attachment for mark={mark}"
+    );
     tx.rollback().await?;
     let root = &plan[0]["Plan"];
-    let blocks = number(root, "Shared Hit Blocks") + number(root, "Shared Read Blocks");
-    let (scanned, indexed) = attachment_scan(root);
+    // Budget the parent and the display UPDATE separately. The latter already
+    // includes its descendants, so adding child or trigger-wrapper buffers double-counts work.
+    let blocks = shared_blocks(root);
+    let (scanned, indexed) = attachment_scan(root, "idx_attachments_channel_id");
     Ok(Sample {
         plan,
         scanned,
         blocks,
         indexed,
+        display_plan,
+        display_work,
         elapsed,
     })
 }
@@ -212,7 +337,11 @@ fn number(plan: &Value, field: &str) -> u64 {
     plan[field].as_u64().unwrap_or(0)
 }
 
-fn attachment_scan(node: &Value) -> (u64, bool) {
+fn shared_blocks(node: &Value) -> u64 {
+    number(node, "Shared Hit Blocks") + number(node, "Shared Read Blocks")
+}
+
+fn attachment_scan(node: &Value, index: &str) -> (u64, bool) {
     let scan = node["Relation Name"] == "attachments"
         && node["Node Type"]
             .as_str()
@@ -224,10 +353,10 @@ fn attachment_scan(node: &Value) -> (u64, bool) {
             + number(node, "Rows Removed by Filter")
             + number(node, "Rows Removed by Index Recheck"))
             * number(node, "Actual Loops");
-        indexed = node["Index Name"] == "idx_attachments_channel_id";
+        indexed = node["Index Name"] == index;
     }
     for child in node["Plans"].as_array().into_iter().flatten() {
-        let (child_rows, child_indexed) = attachment_scan(child);
+        let (child_rows, child_indexed) = attachment_scan(child, index);
         rows += child_rows;
         indexed |= child_indexed;
     }
