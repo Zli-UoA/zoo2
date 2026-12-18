@@ -100,10 +100,14 @@ PR では同一リポジトリの `preview` ラベル付きの Ready PR だけ�
 
 | 対象 | concurrency group |
 | --- | --- |
-| イメージのビルド | ブランチまたは PR ごとの `ghcr-images-<ref>`。同じブランチや PR の中で直列に実行する |
-| クリーンアップ | 専用の `ghcr-cleanup` |
+| 本番の公開（`Publish images`） | `ghcr-images-<ref>`（main では `ghcr-images-refs/heads/main`） |
+| Preview の公開（`Publish images`） | `ghcr-images-pr-<番号>` |
+| Preview のラベル操作と公開依頼（`Preview label`） | `preview-label-<番号>` |
+| クリーンアップ（`Clean up images`） | `ghcr-cleanup` |
 
-公開と清掃には `queue: max`（待機は最大100件）を使い、実行中の公開を取り消しません。push が逆順で届いても新しい実行が待機から消えないようにします。main は checkout 前に最新 HEAD と照合し、古い実行では軽量な照合だけで終了します。手動起動で本番を対象にする場合は main を選び、Preview の入力2件を空にしてください。
+各グループ内では `queue: max`（待機は最大100件）で直列に実行します。新しい依頼が来ても実行中の公開を取り消さず、push が逆順で届いても新しい実行が待機から消えないようにします。main の本番公開では checkout 前に最新 HEAD と照合し、古い実行はそこで終了します。手動起動で本番を対象にする場合は main を選び、Preview の入力2件を空にしてください。
+
+Preview の公開は main 上の `workflow_dispatch` で起動するため、PR の Checks には表示されません。[Actions の Publish images](https://github.com/Zli-UoA/zoo2/actions/workflows/cd-images.yaml) で対象の PR 番号と head SHA に対応する実行を確認してください。
 
 計画時に main が進んでいれば何も作りません。ビルド中に進んだ場合は昇格前に止め、SHA タグを次回の候補に残します。昇格開始後は最後まで公開します。失敗したら失敗ジョブを再試行してください。main が進んだ場合や、新しい正式版が既にある場合は古い実行を昇格させません。必要なら現在の main で手動起動してください。途中まで公開した計画の対象も次の計画に含めます。
 
