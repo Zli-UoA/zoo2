@@ -30,7 +30,7 @@ pub mod emoji_shortcodes;
 pub mod roles;
 
 #[test]
-fn domain_dependencies_and_write_ownership() {
+fn domain_checker_regressions() {
     let status = std::process::Command::new("python3")
         .current_dir(env!("CARGO_MANIFEST_DIR"))
         .args(["-B", "test_check_domains.py"])

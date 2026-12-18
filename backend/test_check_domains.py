@@ -17,9 +17,6 @@ class OwnershipTests(unittest.TestCase):
             with self.subTest(count=count), self.assertRaisesRegex(SystemExit, key):
                 check_domains.check_budget(Counter({key: count}), allowed)
 
-    def test_repository(self):
-        check_domains.check()
-
     def test_compatibility_view_shares_the_queue_write_budget(self):
         queue = "home_image_deletion_queue"
         view = "home_image_deletions"

@@ -1,6 +1,7 @@
-"""Run from backend/. Freeze existing cross-domain DML while repositories move."""
+"""Run from backend/. Check Cargo dependencies, table ownership and static writes."""
 from collections import Counter
 import json
+import os
 from pathlib import Path
 import re
 import subprocess
@@ -43,12 +44,14 @@ def sql_writes(text):
         yield op, WRITE_THROUGH_VIEWS.get(relation, relation)
 
 
-def writes(path):
+def writes(path, *, build=False):
     # Resolve relative to the Rust source, including shared SQL for each caller.
     source = path.read_text()
     yield from sql_writes(source)
     for relative in INCLUDE_SQL.findall(source):
         sql = path.parent / relative
+        if build and Path(os.path.relpath(sql)).parts[0] not in {"src", "domains"}:
+            print(f"cargo::rerun-if-changed={sql}")
         yield from sql_writes(sql.read_text())
 
 
@@ -68,11 +71,11 @@ def source_domain(path):
     return "core"
 
 
-def violations(owners):
+def violations(owners, *, build=False):
     counts = Counter()
     for path in Path("src").rglob("*.rs"):
         domain = source_domain(path)
-        for op, table in writes(path):
+        for op, table in writes(path, build=build):
             if table in owners and owners[table] != domain:
                 counts[f"{path} {op.split()[0]} {table}"] += 1
     return counts
@@ -85,16 +88,24 @@ def check_budget(actual, allowed):
         sys.exit(f"new cross-domain writes: {dict(extra)}; unused legacy allowances: {dict(stale)}")
 
 
-def check():
+def check(*, build=False):
     metadata = json.loads(subprocess.check_output(
-        ["cargo", "metadata", "--locked", "--no-deps", "--format-version=1"]
+        [os.environ.get("CARGO", "cargo"), "metadata", "--locked", "--no-deps", "--format-version=1"]
     ))
     packages = {p["name"]: p for p in metadata["packages"]}
-    schema = Path("../infra/db/schema.sql").read_text()
-    tables = schema_tables(schema)
-    for view, target in WRITE_THROUGH_VIEWS.items():
-        if view in tables or target not in tables:
-            sys.exit(f"invalid compatibility view mapping: {view} -> {target}")
+    if set(packages) != {"backend"} | {"citadel-" + d for d in DOMAINS}:
+        sys.exit(f"unexpected workspace packages: {sorted(packages)}")
+    # The deploy build context contains only application sources. In that
+    # context reserve optional tables too, without requiring the schema.
+    schema = Path("../infra/db/schema.sql")
+    tables = None
+    if not build or schema.parent.exists():
+        if build:
+            print(f"cargo::rerun-if-changed={schema}")
+        tables = schema_tables(schema.read_text())
+        for view, target in WRITE_THROUGH_VIEWS.items():
+            if view in tables or target not in tables:
+                sys.exit(f"invalid compatibility view mapping: {view} -> {target}")
     owners = {}
     for domain in sorted(DOMAINS):
         package = packages["citadel-" + domain]
@@ -102,23 +113,26 @@ def check():
                for d in package["dependencies"]):
             sys.exit(f"{domain}: domain crates must be independent leaves")
         contract = package["metadata"]["citadel"]
-        owned = set(contract["tables"]) | (tables & set(contract.get("optional_tables", [])))
+        optional = set(contract.get("optional_tables", []))
+        owned = set(contract["tables"]) | (optional if tables is None else tables & optional)
         for table in owned:
             if table in owners:
                 sys.exit(f"{table}: multiple owners")
             owners[table] = domain
         for path in Path("domains", domain).rglob("*.rs"):
-            for _, table in writes(path):
+            for _, table in writes(path, build=build):
                 if table not in {"set", "skip", "of"}:
                     if table not in owned:
                         sys.exit(f"{path}: cannot write {table}")
-    if tables != owners.keys():
+    if tables is not None and tables != owners.keys():
         sys.exit(f"table ownership mismatch: {tables ^ owners.keys()}")
-    actual = violations(owners)
+    actual = violations(owners, build=build)
     allowed = Counter(json.loads(Path("legacy-writes.json").read_text()))
+    if allowed:
+        sys.exit("legacy-writes.json must remain empty")
     check_budget(actual, allowed)
     print(f"{len(owners)} tables, {len(DOMAINS)} domains")
 
 
 if __name__ == "__main__":
-    check()
+    check(build=sys.argv[1:] == ["--build"])
