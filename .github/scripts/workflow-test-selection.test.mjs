@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { readFileSync } from 'node:fs';
-import { BUDGET_WORKFLOWS, pathMatcher, pullRequestPaths, PR_WORKFLOWS, selectWorkflows, WORKFLOWS } from './merge-queue-changes.mjs';
+import { BUDGET_WORKFLOWS, pathMatcher, pullRequestPaths, PR_WORKFLOWS, selectMergeQueue, selectWorkflows, WORKFLOWS } from './merge-queue-changes.mjs';
 import { aggregateChecks, expectedWorkflows } from './automerge-gate.mjs';
 import { selectPrPlans, selectWorkflowPlan } from './test-selection.mjs';
 import { workflowChanges } from './test-selection-diff.mjs';
@@ -248,6 +248,21 @@ test('the layout fixture is not an input to dedicated auth E2E', () => {
   assert.equal(plan.frontend.auth, false);
 });
 
+test('merge queue selects every workflow on fetch or diff failure only', () => {
+  const read = name => readFileSync(new URL(`../workflows/${name}.yaml`, import.meta.url), 'utf8');
+  const base = 'a'.repeat(40);
+  for (const failure of ['fetch', 'diff']) {
+    const git = (_, [command]) => {
+      if (command === failure) throw new Error(command);
+      return '';
+    };
+    assert.deepEqual(selectMergeQueue(base, read, git), Object.fromEntries(WORKFLOWS.map(name => [name, true])));
+  }
+  const git = () => 'backend/src/activitypub/mod.rs\0';
+  assert.deepEqual(selectMergeQueue(base, read, git), selectWorkflows(['backend/src/activitypub/mod.rs'], read));
+  assert.throws(() => selectMergeQueue(base, () => { throw new Error('invalid workflow'); }, git), /invalid workflow/);
+});
+
 test('budget jobs use the same full diff in PR CI and the merge queue', () => {
   const read = name => readFileSync(new URL(`../workflows/${name}.yaml`, import.meta.url), 'utf8');
   const definitions = ['pr-ci', ...BUDGET_WORKFLOWS].map(name => ({ path: `${name}.yaml`, source: read(name) }));
@@ -265,7 +280,7 @@ test('budget jobs use the same full diff in PR CI and the merge queue', () => {
     [['backend/src/routes/home_page.sql'], [home]],
     [['backend/src/activitypub/mod.rs'], [home]],
     [['backend/src/activitypub/quotes.rs'], [home]],
-    [['backend/src/apps/events.rs'], [home, worker, search, components]],
+    [['backend/src/apps/events.rs'], BUDGET_WORKFLOWS],
     [['backend/tests/support/spread.rs'], [worker]],
     [['backend/tests/support/apns_kind_budget.rs'], []],
     [['backend/src/routes/threads.rs'], [worker]],
