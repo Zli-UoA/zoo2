@@ -5,6 +5,7 @@ import json
 import os
 import subprocess
 import pathlib
+import re
 import statistics
 import threading
 import time
@@ -72,7 +73,8 @@ class Session:
         env = {**os.environ, **connection_env}
         self.proc = subprocess.Popen(
             ["psql", "-qXAt", "-v", "ON_ERROR_STOP=1"],
-            env=env, stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True,
+            env=env, stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
+            text=True,
         )
         self.execute("SELECT 1")
         return self
@@ -91,7 +93,7 @@ class Session:
             if line.rstrip() == "__end_integration_queue__":
                 return "\n".join(rows)
             rows.append(line.rstrip())
-        raise RuntimeError(f"psql exited while running: {sql}")
+        raise RuntimeError(f"psql exited while running: {sql}\n" + "\n".join(rows))
 
 
 def complete_due(fixture):
@@ -164,6 +166,187 @@ moves_to_due = (
     "UPDATE slack_import_jobs SET available_at=now() WHERE id LIKE 'due-%' AND status='importing'",
     "UPDATE slack_channel_syncs SET available_at=now() WHERE slack_channel_id LIKE 'due-%'",
 )
+
+
+def plan_nodes(plan):
+    yield plan
+    for child in plan.get("Plans", []):
+        yield from plan_nodes(child)
+
+
+def logged_plans(output):
+    return [
+        json.JSONDecoder().raw_decode(output[match.end():])[0]
+        for match in re.finditer(r"(?m)^NOTICE: +duration: .* plan:\n(?=\{)", output)
+    ]
+
+
+def write_plan_stats(statement_log, commit_log, statement, table, target, jobs, completion):
+    statement_plans, commit_plans = map(logged_plans, (statement_log, commit_log))
+    plans = statement_plans + commit_plans
+    by_step = {}
+    journal = "public.integration_queue_changes"
+    for entry in plans:
+        query = " ".join(entry["Query Text"].split())
+        if query.startswith(f"INSERT INTO {journal}(writer,target,tick,shard,delta)"):
+            step = "stage"
+        elif query.startswith(f"INSERT INTO {journal}(writer,sequence)"):
+            step = "defer" if "NEW.writer" in query else "sentinel"
+        elif query.startswith("SELECT target, bool_or") and journal in query:
+            step = "group"
+        elif query.startswith("WITH changes AS MATERIALIZED") and f"public.{target} AS counts" in query:
+            step = "apply"
+        elif query.startswith(f"DELETE FROM {journal}"):
+            step = "cleanup"
+        else:
+            continue
+        assert step not in by_step, (table, step, entry)
+        assert (entry in statement_plans) == (step in {"stage", "sentinel"}), (table, step, entry)
+        by_step[step] = entry["Plan"]
+    assert set(by_step) == {"stage", "sentinel", "defer", "group", "apply", "cleanup"}, (table, plans)
+
+    # UPDATE can contribute an old and a new schedule. Sentinels add two
+    # entries per transaction; each nonzero delta expands to 32 prefixes.
+    deltas = jobs * (2 if completion and table == "slack_channel_syncs" else 1)
+    visited = {}
+    buffers = {}
+    for step, root_plan in by_step.items():
+        nodes = list(plan_nodes(root_plan))
+        buffers[step] = root_plan["Shared Hit Blocks"] + root_plan["Shared Read Blocks"]
+        for node in nodes:
+            name = node.get("Relation Name")
+            assert name in {None, "integration_queue_changes", target}, (table, step, node)
+            rows = node["Actual Loops"] * (node["Actual Rows"]
+                + node.get("Rows Removed by Filter", 0) + node.get("Rows Removed by Index Recheck", 0))
+            assert rows <= 32 * deltas, (table, step, node)
+            if node["Node Type"] == "Named Tuplestore Scan":
+                assert rows == jobs, (table, step, node)
+            if name == "integration_queue_changes" and node["Node Type"] != "ModifyTable":
+                assert any(
+                    access.get("Index Name") == "integration_queue_changes_pkey"
+                    and "(writer = " in access.get("Index Cond", "")
+                    for access in plan_nodes(node)
+                ), (table, step, node)
+                assert rows <= deltas + 2, (table, step, node)
+                visited[step] = rows
+        assert root_plan.get("Temp Written Blocks", 0) == 0, (table, step, root_plan)
+    assert set(visited) == {"group", "apply", "cleanup"}, (table, visited)
+    apply = by_step["apply"]
+    apply_input = apply["Tuples Inserted"] + apply["Conflicting Tuples"]
+    assert 0 < apply_input <= 32 * deltas, (table, apply_input)
+    # Count each executor plan once. Parent DML and the PERFORM wrapper
+    # also include child accesses and would double-count these blocks.
+    for step, count in buffers.items():
+        limit = 24 * deltas * 32 + 64 if step == "apply" else 96
+        assert count <= limit, (table, step, count, limit)
+
+    # Report existing source DML separately. It includes the immediate
+    # trigger and can choose a scheduling index to locate the source rows.
+    source, = (entry["Plan"] for entry in statement_plans
+               if entry["Query Text"].strip().rstrip(";") == statement)
+    assert source["Relation Name"] == table
+    source_blocks = source["Shared Hit Blocks"] + source["Shared Read Blocks"]
+    return buffers, visited, apply_input, source_blocks, plans
+
+
+def check_write_budget(db, sizes):
+    jobs = 8
+    for table, target in projection.items():
+        key = {
+            "apub_deliveries": "id", "apub_media_blurhash_queue": "post_id",
+            "slack_import_jobs": "id", "slack_channel_syncs": "slack_channel_id",
+        }[table]
+        extra_key = "team_id='fixture' AND " if table == "slack_channel_syncs" else ""
+        finish = {
+            "apub_deliveries": "UPDATE apub_deliveries SET delivered_at=now()",
+            "apub_media_blurhash_queue": "DELETE FROM apub_media_blurhash_queue",
+            "slack_import_jobs": "UPDATE slack_import_jobs SET status='completed'",
+            "slack_channel_syncs": "UPDATE slack_channel_syncs SET available_at=available_at+interval '2 years'",
+        }[table]
+        enqueue = add_due[list(projection).index(table)].replace("'due-'||n", "'write-'||lpad(n::text,7,'0')")
+        enqueue = enqueue.replace(
+            "now() - interval '1 day'", "current_date - interval '1 day' + n * interval '4 microseconds'"
+        )
+
+        def insert(first, last):
+            return enqueue.replace("generate_series(1,%s)", f"generate_series({first},{last})")
+
+        def complete(first, last):
+            return f"{finish} WHERE {extra_key}{key} BETWEEN 'write-{first:07}' AND 'write-{last:07}'"
+
+        probe_first = 1_100_001
+        probe_last = probe_first + jobs - 1
+        probe_ids = ",".join(f"'write-{n:07}'" for n in range(probe_first, probe_last + 1))
+        finish_probe = f"{finish} WHERE {extra_key}{key} IN ({probe_ids})"
+
+        def due(expected):
+            assert db.execute(f"SELECT public.integration_queue_due('public.{target}',now())") == str(expected)
+
+        previous = previous_buckets = 0
+        baseline = {}
+        for size in sizes:
+            for first in range(previous + 1, size + 1, 10_000):
+                last = min(size, first + 9_999)
+                db.execute(insert(first, last))
+                db.execute(complete(first, last))
+                # Reclaim the ephemeral journal between history batches.
+                # Neither source nor projection is vacuumed during the check.
+                db.execute("VACUUM public.integration_queue_changes")
+            due(0)
+            buckets, bytes_ = map(int, db.execute(
+                f"SELECT count(*), pg_relation_size('{target}') FROM {target}"
+            ).split("|"))
+            assert buckets - previous_buckets >= size - previous, (table, size, buckets, previous_buckets)
+            print("write fixture", table, "history", size, "buckets", buckets, "heap bytes", bytes_, flush=True)
+            db.execute(f"ANALYZE {table}; ANALYZE {target}; ANALYZE public.integration_queue_changes")
+
+            # The journal has unrelated entries (uncommitted, and therefore
+            # invisible to scans of this writer). Never force plans in psql.
+            with Session() as other:
+                other.execute("SET session_replication_role=replica")
+                other.execute("BEGIN")
+                other.execute(insert(1_500_001, 1_503_000))
+                for operation, statement, expected in (
+                    ("enqueue", insert(probe_first, probe_last), jobs),
+                    ("complete", finish_probe, 0),
+                ):
+                    db.execute("SET auto_explain.log_min_duration = 0")
+                    db.execute("BEGIN")
+                    start = time.perf_counter()
+                    statement_log = db.execute(statement)
+                    before_commit = time.perf_counter()
+                    commit_log = db.execute("COMMIT")
+                    committed = time.perf_counter()
+                    db.execute("SET auto_explain.log_min_duration = -1")
+                    buffers, visits, upsert, source_blocks, plans = write_plan_stats(
+                        statement_log, commit_log, statement, table, target, jobs, operation == "complete"
+                    )
+                    due(expected)
+                    if operation in baseline:
+                        for step, count in buffers.items():
+                            # Allow a new B-tree level per index visit plus
+                            # page splits. The visit/upsert limits stay fixed.
+                            prior = baseline[operation][step]
+                            allowance = 4 * upsert + 32 if step == "apply" else 32
+                            assert count <= prior + allowance, (table, size, step, count, prior, allowance)
+                    else:
+                        baseline[operation] = buffers
+                    print("write profile", table, size, operation, "journal rows", visits,
+                          "upsert input", upsert, "buffers", buffers, "statement buffers", source_blocks,
+                          "statement/commit ms",
+                          round((before_commit - start) * 1000, 3), round((committed - before_commit) * 1000, 3),
+                          flush=True)
+                    if directory := os.environ.get("INTEGRATION_QUEUE_PLAN_DIR"):
+                        output = pathlib.Path(directory)
+                        output.mkdir(parents=True, exist_ok=True)
+                        (output / f"write-{size}-{table}-{operation}.json").write_text(json.dumps(plans, indent=2))
+                other.execute("ROLLBACK")
+            assert db.execute("SELECT count(*) FROM public.integration_queue_changes") == "0"
+            db.execute(f"DELETE FROM {table} WHERE {extra_key}{key} LIKE 'write-11%'")
+            previous, previous_buckets = size, buckets
+        db.execute(f"TRUNCATE {table} CASCADE")
+        assert db.execute(f"SELECT count(*) FROM {target}") == "0"
+
 
 def reverse_order_writers():
     def delivery(db, label, position, shard):
@@ -373,6 +556,20 @@ with Session() as fixture:
     fixture.execute("ALTER TABLE integration_queue_changes ENABLE ALWAYS TRIGGER flush_integration_queue_changes")
     fixture.execute("SET session_replication_role=replica")
     sizes = (300_000, 1_000_000) if os.environ.get("INTEGRATION_QUEUE_SCALE") == "1" else (3000,)
+    fixture.execute("""
+        LOAD 'auto_explain';
+        SET client_min_messages = notice;
+        SET auto_explain.log_level = notice;
+        SET auto_explain.log_format = json;
+        SET auto_explain.log_analyze = on;
+        SET auto_explain.log_buffers = on;
+        SET auto_explain.log_timing = off;
+        SET auto_explain.log_nested_statements = on
+    """)
+    for table, target in projection.items():
+        for event in ("track", "insert", "update", "delete", "clear"):
+            fixture.execute(f"ALTER TABLE {table} ENABLE ALWAYS TRIGGER {event}_{target}")
+    check_write_budget(fixture, sizes if len(sizes) > 1 else (300, 3000))
     previous = 0
     for size in sizes:
         # The original storage accumulates completed versions before migration.
