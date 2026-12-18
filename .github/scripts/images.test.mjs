@@ -376,13 +376,20 @@ test('image planning cannot be excluded by GitHub path truncation', () => {
 });
 
 import cleanup from './image-cleanup.mjs';
-function cleanupFixture({dryRun = false, changedTags = false, denied = false, reopened = false, publishing = false, missingManifest = false, deleteFails = false} = {}) {
+function cleanupFixture({pinned = false, dryRun = false, changedTags = false, denied = false, reopened = false, publishing = false, missingManifest = false, deleteFails = false} = {}) {
   const versions = [
     version(1, [`pr-7-${sha(1)}`]), version(2, []),
     version(3, ['latest']), version(4, []), version(5, [], 0.1), version(6, []),
   ];
   // index 3 は残す対象で 4 を参照する。index 1 は削除してよく、6 を参照する。
   const children = {[versions[2].name]: versions[3].name, [versions[0].name]: versions[5].name};
+  if (pinned) {
+    const index = "sha256:eec5515db6e70cadf667ea283fc61269bd9a1fe414eab21eef03ced4ee3bacdb";
+    versions[0] = {...version(1, [sha(1)], 30), name: index};
+    children[index] = versions[5].name;
+    children[versions[5].name] = versions[1].name;
+    versions.push(...Array.from({length: 16}, (_, i) => version(i + 7, [sha(i + 7)])));
+  }
   const deleted = [];
   const rows = [];
   const summary = {addHeading() {return this;}, addTable(table) {rows.push(...table.slice(1)); return this;}, async write() {}};
@@ -412,7 +419,7 @@ function cleanupFixture({dryRun = false, changedTags = false, denied = false, re
     paginate: async (method, params) => {
       assert.equal(params.per_page, 100);
       if (method === 'pulls') { calls.pulls++; return []; }
-      if (params.package_name !== 'zoo2-preview-frontend') throw {status: 404};
+      if (params.package_name !== (pinned ? 'zoo2-backend' : 'zoo2-preview-frontend')) throw {status: 404};
       return versions;
     },
   };
@@ -421,11 +428,11 @@ function cleanupFixture({dryRun = false, changedTags = false, denied = false, re
   const fetchMock = async url => {
     if (url.includes('/token?')) return {ok: true, json: async () => ({token: 'test'})};
     const digest = url.split('/').at(-1);
-    if (missingManifest && digest === versions[2].name) return {ok: false, status: 404};
+    if (missingManifest && digest === versions[pinned ? 0 : 2].name) return {ok: false, status: 404};
     const child = children[digest];
     return {ok: true, status: 200, json: async () => child ? {manifests: [{digest: child}]} : {}};
   };
-  return {github, context, core, deleted, rows, calls, fetchMock, dryRun};
+  return {github, context, core, deleted, rows, calls, fetchMock, dryRun, production: pinned};
 }
 async function runCleanupFixture(options, fixture = cleanupFixture(options)) {
   const originalFetch = globalThis.fetch;
@@ -439,6 +446,14 @@ async function runCleanupFixture(options, fixture = cleanupFixture(options)) {
   }
   return fixture;
 }
+test('production preserves the pinned backend index and nested manifests beyond 15 generations', async () => {
+  const fixture = await runCleanupFixture({pinned: true});
+  assert.deepEqual(fixture.deleted, [22]);
+  const missing = cleanupFixture({pinned: true, missingManifest: true});
+  await assert.rejects(runCleanupFixture({}, missing), /404/);
+  assert.deepEqual(missing.deleted, []);
+});
+
 test('cleanup API flow deletes disposable versions and protects retained index children', async () => {
   const fixture = await runCleanupFixture({});
   assert.deepEqual(fixture.deleted, [1, 2, 6]);

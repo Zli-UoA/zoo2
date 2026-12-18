@@ -6,6 +6,12 @@ import {components, mainReleases} from "./image-plan.mjs";
 // 回収対象にするタグの形式。main は `<SHA>`、Preview 用 frontend は `preview-<SHA>`、PR は `pr-<番号>-<SHA>`。
 // 本番ではリリースタグ付きの digest と、その OCI index の参照先を残す。
 // latest・preview などそれ以外のタグが付いたバージョンは削除しない。
+// zoo2-infra #262/#263 pin this unpublished backend for Slack and Dispatcher.
+// Keep through rollback until both workloads are unpinned.
+const productionPins = {
+  backend: ["sha256:eec5515db6e70cadf667ea283fc61269bd9a1fe414eab21eef03ced4ee3bacdb"],
+};
+
 const SHA = '[a-f0-9]{40}';
 const oidcTag = new RegExp(`^oidc-${SHA}-[a-f0-9]{64}$`);
 const mainTag = new RegExp(`^${SHA}$`);
@@ -165,7 +171,7 @@ export default async function cleanup({github, context, core, production = false
         Authorization: `Bearer ${token}`,
         Accept: 'application/vnd.oci.image.index.v1+json, application/vnd.docker.distribution.manifest.list.v2+json, application/vnd.oci.image.manifest.v1+json, application/vnd.docker.distribution.manifest.v2+json',
       }});
-      const readManifest = async digest => {
+      const readManifest = async (digest, required = false) => {
         let response = await requestManifest(digest);
         // 削除のループが長いと、途中で Registry のトークンが失効することがある。その場合は一度だけ取り直す。
         if (response.status === 401) {
@@ -173,12 +179,16 @@ export default async function cleanup({github, context, core, production = false
           response = await requestManifest(digest);
         }
         // 存在しないマニフェストは何も参照していないものとして扱う。
-        if (response.status === 404) return {};
+        if (!required && response.status === 404) return {};
         if (!response.ok) throw new Error(`Cannot inspect protected manifest ${digest}: ${response.status}`);
         return response.json();
       };
       // 削除候補にならなかったバージョンと、それらが参照する digest は削除しない。
-      const protectedDigests = await referencedDigests(versions.filter(v => !selectedIDs.has(v.id)).map(v => v.name), readManifest);
+      // Read explicit pins even if pagination missed the parent. A missing
+      // index or child makes it unsafe to delete anything in this package.
+      const pins = production ? productionPins[component] ?? [] : [];
+      const protectedDigests = await referencedDigests(pins, digest => readManifest(digest, true));
+      await referencedDigests(versions.filter(v => !selectedIDs.has(v.id)).map(v => v.name), readManifest, {protectedDigests});
       // 候補に選んだ後に残すと決めたバージョンは、参照先も一緒に残す。実行全体は中断せず、そのバージョンだけを飛ばす。
       const skip = async (version, message) => {
         core.notice(`${package_name}/${version.id}: ${message}; keeping it and its referenced manifests`);
@@ -192,6 +202,7 @@ export default async function cleanup({github, context, core, production = false
         // 一覧の取得後に削除済み、またはタグが変わったバージョンは削除しない。
         const current = await ignoreMissing(() => registry.rest.packages.getPackageVersionForOrganization({...params, package_version_id: version.id}));
         if (!current) continue;
+        if (protectedDigests.has(current.data.name)) continue;
         if (JSON.stringify([...tagsOf(current.data)].sort()) !== JSON.stringify([...tagsOf(version)].sort())) {
           await skip(version, 'tags changed during cleanup');
           continue;
