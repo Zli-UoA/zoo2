@@ -1,7 +1,7 @@
 import { playForImplementation } from "../../../../.storybook/play-for-implementation";
 import type { Meta, StoryObj } from "@storybook/react-vite";
 import { delay, http, HttpResponse } from "msw";
-import { expect, fn, screen } from "storybook/test";
+import { expect, fn, screen, within } from "storybook/test";
 
 import { storyMessages, storyReactions, storyUsers } from "../../../../.storybook/fixtures";
 import { groupReactions, reactionUserLabel } from "../../../lib/emoji/reactions";
@@ -219,4 +219,9 @@ export const DelayedLinkPreview: Story = {
       ],
     },
   },
+  play: playForImplementation(async ({ canvasElement }) => {
+    const card = await within(canvasElement).findByRole("link", { name: /Delayed URL card/ });
+    const image = await within(card).findByRole("presentation");
+    await (image as HTMLImageElement).decode();
+  }),
 };

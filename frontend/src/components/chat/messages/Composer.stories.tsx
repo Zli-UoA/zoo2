@@ -170,6 +170,11 @@ export const AttachmentUploadError: Story = {
       throw new Error("upload failed");
     }),
   },
+  play: playForImplementation(async ({ canvasElement }) => {
+    const canvas = within(canvasElement);
+    pasteImage(await canvas.findByRole("textbox"));
+    await canvas.findByRole("alert");
+  }),
 };
 
 export const SendError: Story = {

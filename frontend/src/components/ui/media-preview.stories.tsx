@@ -129,8 +129,16 @@ export const Audio: Story = {
 };
 export const Failed: Story = { args: { failed: true, onRetry: () => {} } };
 
+async function waitForDocumentBody({ canvasElement }: { canvasElement: HTMLElement }) {
+  const dialog = await within(canvasElement.ownerDocument.body).findByRole("dialog");
+  await waitFor(() => expect(dialog.querySelector("section pre, section li")).toBeVisible(), {
+    timeout: 10_000,
+  });
+}
+
 export const Email: Story = {
   args: { src: emailUrl, name: "sample.eml", contentType: "message/rfc822", initialOpen: true },
+  play: waitForDocumentBody,
 };
 export const Word: Story = {
   args: {
@@ -139,6 +147,7 @@ export const Word: Story = {
     contentType: "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
     initialOpen: true,
   },
+  play: waitForDocumentBody,
 };
 export const Spreadsheet: Story = {
   args: {
@@ -147,6 +156,7 @@ export const Spreadsheet: Story = {
     contentType: "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
     initialOpen: true,
   },
+  play: waitForDocumentBody,
 };
 export const Slides: Story = {
   args: {
@@ -155,6 +165,7 @@ export const Slides: Story = {
     contentType: "application/vnd.openxmlformats-officedocument.presentationml.presentation",
     initialOpen: true,
   },
+  play: waitForDocumentBody,
 };
 export const OpenDocument: Story = {
   args: {
@@ -163,9 +174,11 @@ export const OpenDocument: Story = {
     contentType: "application/vnd.oasis.opendocument.text",
     initialOpen: true,
   },
+  play: waitForDocumentBody,
 };
 export const Archive: Story = {
   args: { src: zipUrl, name: "sample.zip", contentType: "application/zip", initialOpen: true },
+  play: waitForDocumentBody,
 };
 /** ZIP の中の実行ファイルは、直接の添付と同じく、プレビューも保存もさせない。 */
 export const ArchiveWithExecutable: Story = {
@@ -179,6 +192,7 @@ export const ArchiveWithExecutable: Story = {
     contentType: "application/zip",
     initialOpen: true,
   },
+  play: waitForDocumentBody,
 };
 export const Text: Story = {
   args: {
@@ -187,6 +201,7 @@ export const Text: Story = {
     contentType: "text/plain",
     initialOpen: true,
   },
+  play: waitForDocumentBody,
 };
 async function assertPdfPainted(canvasElement: HTMLElement) {
   const dialog = within(canvasElement.ownerDocument.body).getByRole("dialog");
