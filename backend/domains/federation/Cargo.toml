@@ -16,6 +16,7 @@ tables = [
     "apub_actor_updates",
     "apub_actors",
     "apub_deliveries",
+    "apub_delivery_heads",
     "apub_emoji_catalog",
     "apub_emoji_images",
     "apub_follows",

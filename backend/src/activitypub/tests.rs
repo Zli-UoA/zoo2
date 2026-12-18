@@ -135,6 +135,27 @@ async fn durable_signed_delivery_retries_and_preserves_order() -> anyhow::Result
     drop(tx);
     assert!(!saved["delivered_at"].is_null());
     assert_eq!(saved["failed"], false);
+
+    // An old writer appends while another transaction removes the leased head.
+    // The append sees the old head. The removal must publish the successor at commit.
+    let mut enqueue_db = db.clone();
+    let mut removal = db.transaction().await?;
+    toasty::sql::statement("DELETE FROM apub_deliveries WHERE id=$1")
+        .bind(string(&next, "id")?)
+        .exec(&mut removal)
+        .await?;
+    let mut enqueue = enqueue_db.transaction().await?;
+    let activity = json!({"id":format!("{local}/activities/after-removal"),"type":"Follow","actor":local,"object":remote});
+    queue(&mut enqueue, &user, &remote, &activity).await?;
+    enqueue.commit().await?;
+    assert!(claim_delivery(&state, None).await?.is_none());
+    removal.commit().await?;
+    let successor = claim_delivery(&state, None).await?.unwrap();
+    assert_eq!(
+        serde_json::from_str::<Value>(string(&successor, "payload")?)?,
+        activity
+    );
+
     toasty::sql::statement("DELETE FROM users WHERE id=$1")
         .bind(user)
         .exec(&mut db)
