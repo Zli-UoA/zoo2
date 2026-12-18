@@ -27,6 +27,8 @@ tables = [
     "apub_notifications",
     "apub_post_reaction_emojis",
     "apub_profiles",
+    "apub_queue_radix",
+    "apub_queue_radix_changes",
     "apub_public_reply_counts",
     "apub_quote_grants",
     "apub_quote_originals",

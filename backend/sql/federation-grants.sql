@@ -24,5 +24,6 @@ GRANT SELECT (emoji) ON public.apub_reactions TO zoo_federation_worker;
 GRANT SELECT, DELETE, INSERT (id, url), UPDATE (last_seen_at) ON public.apub_emoji_images TO zoo_federation_worker;
 GRANT SELECT, DELETE, UPDATE (available_at, lease_id, image_retry_counts)
     ON public.apub_media_blurhash_queue TO zoo_federation_worker;
+GRANT SELECT ON public.apub_queue_radix TO zoo_federation_worker;
 GRANT SELECT, UPDATE (media) ON public.apub_remote_posts TO zoo_federation_worker;
 COMMIT;
