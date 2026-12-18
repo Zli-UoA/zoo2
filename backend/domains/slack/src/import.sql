@@ -35,7 +35,7 @@ $command$;
 -- エクスポートの正規キーを消去するだけで、任意の保存先を指定できない。
 CREATE OR REPLACE FUNCTION slack_private.zip_removed(text) RETURNS void
 LANGUAGE sql SECURITY DEFINER SET search_path = pg_catalog, public, pg_temp AS $command$
-UPDATE slack_import_jobs SET storage_key='',updated_at=now()
+UPDATE slack_import_jobs SET storage_key='',error=NULLIF(error,'ZIP deletion pending'),updated_at=now()
   WHERE id IN (SELECT jsonb_array_elements_text($1::jsonb))
     AND id ~ '^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$'
     AND source_id IS NULL AND status IN ('cancelled','failed')

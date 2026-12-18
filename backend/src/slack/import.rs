@@ -451,37 +451,15 @@ async fn start(
     require_admin(&mut tx, &s, &user).await?;
     let mut export = lock_export(&mut tx, &id).await?;
     if export["analysis"]["count_version"] != 1 {
-        // 旧 ZIP の再解析中は行ロックも DB 接続も保持しない。
+        // サイズだけを確認し、旧条件との件数照合はリース更新のある取り込みジョブで行う。
         let size = export["file_size"].as_i64().unwrap_or(-1);
         tx.commit().await?;
-        let Json(summary) = call(&s, Command::Recount(id.clone(), size)).await?;
+        let _ = call(&s, Command::Verify(id.clone(), size)).await?;
         tx = db.transaction().await?;
         require_admin(&mut tx, &s, &user).await?;
         export = lock_export(&mut tx, &id).await?;
-        if export["file_size"] != size || export["team_id"] != summary["team_id"] {
-            return Err(AppError::Conflict(
-                "Slack export changed during analysis".into(),
-            ));
-        }
-        // 承認の根拠はロック後の保存済み解析に限定し、件数だけを差し替える。
-        let counts: HashMap<_, _> = summary["channels"]
-            .as_array()
-            .into_iter()
-            .flatten()
-            .map(|c| (c["slack_channel_id"].as_str(), c))
-            .collect();
-        for channel in export["analysis"]["channels"]
-            .as_array_mut()
-            .into_iter()
-            .flatten()
-        {
-            let current = counts
-                .get(&channel["slack_channel_id"].as_str())
-                .filter(|c| c["is_private"] == channel["is_private"] && c["message_count"].is_u64())
-                .ok_or_else(|| {
-                    AppError::Conflict("Slack channel changed during analysis".into())
-                })?;
-            channel["message_count"] = current["message_count"].clone();
+        if export["file_size"] != size {
+            return Err(AppError::Conflict("Slack export changed".into()));
         }
     }
     let (total, approved) = validate_mappings(&mut tx, &export, &body.mappings).await?;
@@ -669,7 +647,7 @@ pub(crate) async fn create_run(
         .filter_map(|c| Some((c["slack_channel_id"].as_str()?, c["creator"].as_str()?)))
         .collect();
     for entry in approved.as_array_mut().into_iter().flatten() {
-        entry["count_version"] = json!(1);
+        entry["count_version"] = export["analysis"]["count_version"].clone();
         if let Some(creator) = entry["slack_channel_id"]
             .as_str()
             .and_then(|id| creators.get(id))
@@ -767,8 +745,12 @@ async fn cancel(
     let export = job["source_id"].is_null();
     if export && status == "cancelled" {
         tx.commit().await?;
-        let _ = call(&s, Command::Delete(id)).await?;
-        return Ok(Json(job));
+        let _ = call(&s, Command::Delete(id.clone())).await?;
+        let mut tx = db.transaction().await?;
+        query(&mut tx,"UPDATE slack_import_jobs SET error=NULL WHERE id=$1 AND source_id IS NULL AND status='cancelled' AND error='ZIP deletion pending' RETURNING '{}'::text",&[&id]).await?;
+        let current = load_job(&mut tx, &id).await?;
+        tx.commit().await?;
+        return Ok(Json(current));
     }
     let allowed = if export {
         matches!(status, "uploading" | "ready" | "failed")
@@ -809,7 +791,9 @@ async fn cancel(
             query(&mut tx, "UPDATE slack_import_jobs SET error='ZIP deletion pending',available_at=now()
                WHERE id=$1 AND status='cancelled' AND source_id IS NULL AND storage_key='slack-imports/'||id||'/export.zip'
                RETURNING '{}'::text", &[&id]).await?;
+            let current = load_job(&mut tx, &id).await?;
             tx.commit().await?;
+            return Ok(Json(current));
         }
     }
     Ok(Json(job))

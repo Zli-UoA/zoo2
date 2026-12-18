@@ -732,16 +732,6 @@ async fn download(s: &WorkerState, key: &str, expected: i64) -> Result<TempZip, 
 // 解析
 // ---------------------------------------------------------------------------
 
-pub(super) async fn recount(
-    s: &WorkerState,
-    key: &str,
-    size: i64,
-) -> Result<serde_json::Value, AppError> {
-    let tmp = download(s, key, size).await?;
-    let (team, channels, _) = blocking(move || ExportArchive::open(&tmp.path)?.summarize()).await?;
-    Ok(json!({"team_id":team,"channels":channels}))
-}
-
 async fn analyze(s: &WorkerState, job: &Job, lease: &Lease) -> Result<(), AppError> {
     let tmp = download(s, &job.storage_key, job.file_size).await?;
     lease.check()?;

@@ -4456,11 +4456,13 @@ async fn test_slack_import_guards_private_channels_and_restores_threads() -> any
 
 /// アップロード中に取り消したエクスポートは、取り消した後で PUT が終わっても、掃除で ZIP を消す
 #[tokio::test]
+#[ignore = "requires an explicitly configured disposable SLACK_IMPORT_TEST_DATABASE_URL"]
 async fn test_slack_import_removes_zip_uploaded_after_cancel() -> anyhow::Result<()> {
     let _serial = SERIAL.lock().await;
     dotenvy::dotenv().ok();
     dotenvy::from_filename("../.env").ok();
     let mut config = Config::from_env();
+    config.database_url = std::env::var("SLACK_IMPORT_TEST_DATABASE_URL")?;
     config.dev_auth_enabled = true;
     let db = init_db(&config.database_url).await?;
     let state = AppState::new(db.clone(), config.clone());
@@ -4502,6 +4504,17 @@ async fn test_slack_import_removes_zip_uploaded_after_cancel() -> anyhow::Result
     )
     .await?;
     assert_eq!(status, StatusCode::OK, "{cancelled}");
+    sql(&state,"UPDATE slack_import_jobs SET error='ZIP deletion pending' WHERE id=$1 RETURNING '{}'::text",&[&id]).await?;
+    let (status, retried) = request(
+        &app,
+        "DELETE",
+        &format!("/api/admin/slack-imports/{id}"),
+        &admin,
+        None,
+    )
+    .await?;
+    assert_eq!(status, StatusCode::OK);
+    assert!(retried["error"].is_null());
     // 取り消した後で、ブラウザからの PUT が終わった
     let put = reqwest::Client::new()
         .put(created["upload_url"].as_str().unwrap())
@@ -6861,13 +6874,15 @@ async fn test_import_job_of_a_non_admin_fails_instead_of_running() -> anyhow::Re
 }
 
 #[tokio::test]
+#[ignore = "requires an explicitly configured disposable SLACK_IMPORT_TEST_DATABASE_URL"]
 async fn cleanup_retries_only_the_exports_own_zip() -> anyhow::Result<()> {
     let _serial = SERIAL.lock().await;
-    if files::isolated("cleanup_retries_only_the_exports_own_zip", false)? {
+    if files::isolated("cleanup_retries_only_the_exports_own_zip", true)? {
         return Ok(());
     }
     let storage = MockServer::start().await;
     let mut config = Config::from_env();
+    config.database_url = std::env::var("SLACK_IMPORT_TEST_DATABASE_URL")?;
     config.s3.endpoint = storage.uri();
     config.s3.force_path_style = true;
     let state = AppState::new(init_db(&config.database_url).await?, config.clone());
@@ -6916,12 +6931,12 @@ async fn cleanup_retries_only_the_exports_own_zip() -> anyhow::Result<()> {
         let row=sql(&state,"UPDATE slack_import_jobs SET available_at=now() WHERE id=$1 RETURNING json_build_object('pending',error IS NOT NULL,'key',storage_key)::text",&[&export]).await?;
         assert_eq!(row[0], json!({"pending":pending,"key":key}));
     }
-    sql(&state,"UPDATE slack_import_jobs SET updated_at=now()-interval '30 days' WHERE id=$1 RETURNING '{}'::text",&[&export]).await?;
+    sql(&state,"UPDATE slack_import_jobs SET error='ZIP deletion pending',available_at=now()+interval '1 day',updated_at=now()-interval '30 days' WHERE id=$1 RETURNING '{}'::text",&[&export]).await?;
     for expected in ["", ""] {
         backend::slack::worker::cleanup(&worker).await?;
         let rows = sql(
             &state,
-            "SELECT json_build_object('key',storage_key)::text FROM slack_import_jobs WHERE id=$1",
+            "SELECT json_build_object('key',storage_key)::text FROM slack_import_jobs WHERE id=$1 AND error IS NULL",
             &[&export],
         )
         .await?;
@@ -7621,8 +7636,9 @@ async fn legacy_zip_counts_only_selected_channels_on_start_and_resume() -> anyho
     assert_eq!(status, StatusCode::OK, "{run}");
     let run_id = run["id"].as_str().unwrap();
     let done = drive(&worker, &app, &admin, run_id, "completed").await?;
-    assert_eq!(run["total_messages"], 17);
-    assert_eq!(done["processed_messages"], 17);
+    assert_eq!(run["total_messages"], 9);
+    assert_eq!(done["processed_messages"], 9);
+    sql(&api,"UPDATE slack_import_jobs SET analysis=$2,total_messages=18 WHERE id=$1 RETURNING '{}'::text",&[id,&export["analysis"].to_string()]).await?;
     let check_names = || async {
         let cursor = sql(&api,
             "SELECT json_build_object('ts',last_ts)::text FROM slack_channels WHERE team_id=$1 AND slack_channel_id='C1'",
