@@ -12,6 +12,7 @@ pub(super) enum Command {
     UserName(String, String, String),
     Start(String, api_import::StartRequest, Option<String>),
     Verify(String, i64),
+    Recount(String, i64),
     Delete(String),
     HasBot,
     Notice(String, Value),
@@ -41,6 +42,7 @@ async fn execute(
         Command::List(id, _) => api_import::list_for(s, id).await,
         Command::Start(id, body, _) => api_import::start_for(s, id, body).await,
         Command::HasBot => Ok(Json(json!(s.config.slack.import_bot_token.is_some()))),
+        Command::Recount(id, size) => Ok(Json(super::worker::recount(&s, &zip(&id)?, size).await?)),
         Command::Verify(id, size) => {
             crate::storage::verify_uploaded_object(
                 &s.s3_client,

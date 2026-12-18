@@ -7506,3 +7506,138 @@ async fn zip_edit_preserves_author_file_line_after_fetch() -> anyhow::Result<()>
     }
     Ok(())
 }
+
+#[tokio::test]
+async fn legacy_zip_counts_only_selected_channels_on_start_and_resume() -> anyhow::Result<()> {
+    let _serial = SERIAL.lock().await;
+    if files::isolated(
+        "legacy_zip_counts_only_selected_channels_on_start_and_resume",
+        false,
+    )? {
+        return Ok(());
+    }
+    let (api, app, admin) = admin_state().await?;
+    let files = MockServer::start().await;
+    Mock::given(method("GET"))
+        .and(path("/files/report.pdf"))
+        .respond_with(
+            ResponseTemplate::new(200)
+                .insert_header("content-type", "text/plain")
+                .set_body_bytes(b"test".to_vec()),
+        )
+        .expect(1)
+        .mount(&files)
+        .await;
+    let mut worker = if let Ok(url) = std::env::var("SLACK_WORKER_TEST_DATABASE_URL") {
+        citadel_core::import::use_restricted_role();
+        AppState::new(init_db(&url).await?, api.config.clone())
+    } else {
+        api.clone()
+    };
+    worker.config.slack.import_bot_token = Some("xoxb-test".into());
+    worker.config.slack.files_base_url = format!("{}/files/", files.uri());
+    let suffix = uuid::Uuid::new_v4().simple().to_string();
+    let team = format!("T{suffix}");
+    let name = format!("old-{suffix}");
+    let zip = build_zip(&[
+        (
+            "users.json".into(),
+            json!([{"id":"U1","team_id":team,"name":"alice"}]),
+        ),
+        (
+            "channels.json".into(),
+            json!([{"id":"C1","name":name,"members":["U1"]},{"id":"C2","name":"omit","members":["U1"]}]),
+        ),
+        (
+            format!("{name}/2024-01-01.json"),
+            json!([
+                {"ts":"1704070000.000001","user":"U1","text":"hello","files":[{"id":"report","name":"report.pdf","mimetype":"text/plain",
+                 "url_private_download":format!("{}/files/report.pdf",files.uri())}]},
+                {"ts":"1704070000.000002","user":"U1","edited":{"ts":"1704070001.000001"},"files":[{"id":"F"}]}
+            ]),
+        ),
+        (
+            "omit/2024-01-01.json".into(),
+            json!([{"ts":"1704070000.000003","user":"U1","text":"skip"}]),
+        ),
+    ]);
+    let export = upload(&worker, &app, &admin, &zip).await?;
+    let id = export["id"].as_str().unwrap();
+    let mut old = export["analysis"].clone();
+    old.as_object_mut().unwrap().remove("count_version");
+    for c in old["channels"].as_array_mut().unwrap() {
+        c["message_count"] = json!(1);
+    }
+    sql(&api,"UPDATE slack_import_jobs SET analysis=$2,total_messages=2 WHERE id=$1 RETURNING '{}'::text",&[id,&old.to_string()]).await?;
+    let mappings = json!([{"slack_channel_id":"C1","action":"create","name":name},{"slack_channel_id":"C2","action":"skip"}]);
+    sql(
+        &api,
+        "UPDATE slack_import_jobs SET file_size=file_size+1 WHERE id=$1 RETURNING '{}'::text",
+        &[id],
+    )
+    .await?;
+    assert_eq!(
+        start(&app, &admin, id, mappings.clone()).await?.0,
+        StatusCode::BAD_REQUEST
+    );
+    assert!(
+        sql(
+            &api,
+            "SELECT '{}'::text FROM slack_import_jobs WHERE source_id=$1",
+            &[id]
+        )
+        .await?
+        .is_empty()
+    );
+    sql(
+        &api,
+        "UPDATE slack_import_jobs SET file_size=file_size-1 WHERE id=$1 RETURNING '{}'::text",
+        &[id],
+    )
+    .await?;
+    let (status, run) = start(&app, &admin, id, mappings.clone()).await?;
+    assert_eq!(status, StatusCode::OK, "{run}");
+    let run_id = run["id"].as_str().unwrap();
+    let done = drive(&worker, &app, &admin, run_id, "completed").await?;
+    assert_eq!(run["total_messages"], 2);
+    assert_eq!(done["processed_messages"], 2);
+    assert_eq!(done["processed_files"], 1);
+    assert_eq!(done["total_files"], 1);
+    let target = backend::slack::channel_id(&team, "C1");
+    let existing = json!([{"slack_channel_id":"C1","action":"existing","channel_id":target}]);
+    let (first, second) = tokio::join!(
+        start(&app, &admin, id, existing.clone()),
+        start(&app, &admin, id, existing.clone())
+    );
+    for result in [first?, second?] {
+        assert_eq!(result.0, StatusCode::OK, "{result:?}");
+        let run_id = result.1["id"].as_str().unwrap();
+        let done = drive(&worker, &app, &admin, run_id, "completed").await?;
+        assert_eq!(done["processed_messages"], 2);
+    }
+    for processed in [0, 1, 2] {
+        let (status, run) = start(&app, &admin, id, existing.clone()).await?;
+        assert_eq!(status, StatusCode::OK, "{run}");
+        assert_eq!(run["total_messages"], 2);
+        let run_id = run["id"].as_str().unwrap();
+        let progress = if processed == 0 {
+            json!({})
+        } else {
+            json!({"C1":format!("{name}/2024-01-01.json")})
+        };
+        sql(&api,"UPDATE slack_import_jobs SET total_messages=1,processed_messages=$2::bigint,import_progress=$3,mappings=$4 WHERE id=$1 RETURNING '{}'::text",&[run_id,&processed.to_string(),&progress.to_string(),&existing.to_string()]).await?;
+        let done = drive(&worker, &app, &admin, run_id, "completed").await?;
+        assert_eq!(done["processed_messages"], 1);
+        assert_eq!(done["total_messages"], 1);
+    }
+    assert!(
+        sql(
+            &api,
+            "SELECT '{}'::text FROM slack_channels WHERE team_id=$1 AND slack_channel_id='C2'",
+            &[&team]
+        )
+        .await?
+        .is_empty()
+    );
+    Ok(())
+}

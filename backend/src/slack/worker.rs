@@ -732,6 +732,16 @@ async fn download(s: &WorkerState, key: &str, expected: i64) -> Result<TempZip, 
 // 解析
 // ---------------------------------------------------------------------------
 
+pub(super) async fn recount(
+    s: &WorkerState,
+    key: &str,
+    size: i64,
+) -> Result<serde_json::Value, AppError> {
+    let tmp = download(s, key, size).await?;
+    let (team, channels, _) = blocking(move || ExportArchive::open(&tmp.path)?.summarize()).await?;
+    Ok(json!({"team_id":team,"channels":channels}))
+}
+
 async fn analyze(s: &WorkerState, job: &Job, lease: &Lease) -> Result<(), AppError> {
     let tmp = download(s, &job.storage_key, job.file_size).await?;
     lease.check()?;
@@ -751,7 +761,7 @@ async fn analyze(s: &WorkerState, job: &Job, lease: &Lease) -> Result<(), AppErr
         entries.push(serde_json::to_value(&channel).map_err(|e| AppError::Internal(e.into()))?);
     }
     // 以前の取り込み先や名前の衝突は、取り込むときの状態で決まるので読み出し時に足す (import::annotate_channels)
-    let analysis = json!({ "team_id": team, "user_count": user_count, "channels": entries });
+    let analysis = json!({ "count_version": 1, "team_id": team, "user_count": user_count, "channels": entries });
     if query(
         &mut tx,
         super::finish_analysis(crate::core_import::restricted()),
@@ -1365,11 +1375,11 @@ async fn ensure_user(
 async fn load_progress(
     db: &mut toasty::Db,
     id: &str,
-) -> Result<(HashMap<String, String>, u64), AppError> {
+) -> Result<(HashMap<String, String>, u64, u64), AppError> {
     let mut tx = db.transaction().await?;
     let row = one(
         &mut tx,
-        "SELECT json_build_object('progress',import_progress,'processed',processed_messages)::text \
+        "SELECT json_build_object('progress',import_progress,'processed',processed_messages,'total',total_messages)::text \
          FROM slack_import_jobs WHERE id=$1",
         &[id],
     )
@@ -1384,7 +1394,11 @@ async fn load_progress(
     } else {
         row["processed"].as_u64().unwrap_or(0)
     };
-    Ok((progress, processed))
+    Ok((
+        progress,
+        processed,
+        row["total"].as_u64().unwrap_or_default(),
+    ))
 }
 
 async fn import(s: &WorkerState, job: &Job, lease: &Lease) -> Result<(), AppError> {
@@ -1629,7 +1643,42 @@ async fn import(s: &WorkerState, job: &Job, lease: &Lease) -> Result<(), AppErro
     // 前の試行が、日付ファイルまで取り込んで止まったなら、その続きから始める。日付ファイルは、取り込みの
     // トランザクションごとに、この記録と同時にコミットするので、記録にある分は、取り込み済み。
     // 記録がない (古いジョブや最初の試行) ときは、処理済みの件数も数え直す
-    let (mut progress, mut processed) = load_progress(&mut db, &job.id).await?;
+    let (mut progress, mut processed, total) = load_progress(&mut db, &job.id).await?;
+    // 版のない既存ジョブは旧解析と ID 対応後の解析が混在する。予定件数は書き換えない。
+    let mut legacy = false;
+    if mappings.first().is_some_and(|m| m.count_version.is_none()) {
+        let selected: Vec<_> = targets.iter().map(|(c, _, _)| c.clone()).collect();
+        let team = team.clone();
+        let (returned, old, current) = blocking(move || {
+            let mut archive = archive;
+            let mut old = 0;
+            let mut current = 0;
+            for channel in selected {
+                for entry in archive.day_files(&channel) {
+                    for m in archive.messages(&entry)? {
+                        if m.is_importable_for_team(Some(&team)) {
+                            old += 1;
+                            current += 1;
+                        } else if m.is_zip_candidate(&team) {
+                            current += 1;
+                        }
+                    }
+                }
+            }
+            Ok((archive, old, current))
+        })
+        .await?;
+        archive = returned;
+        if total != current {
+            if total != old {
+                return Err(AppError::Conflict("Slack ZIP message count changed".into()));
+            }
+            // 旧版が飛ばした編集や、新版で過大計上した日も同じ ID で再適用する。
+            legacy = true;
+            progress.clear();
+            processed = 0;
+        }
+    }
     for (channel, channel_id, _) in &targets {
         lease.check()?;
         {
@@ -1747,7 +1796,14 @@ async fn import(s: &WorkerState, job: &Job, lease: &Lease) -> Result<(), AppErro
             let last_ts = importable_messages
                 .last()
                 .map(|message| message.ts.as_str());
-            processed += importable_messages.len() as u64;
+            processed += if legacy {
+                importable_messages
+                    .iter()
+                    .filter(|m| m.is_importable_for_team(Some(&team)))
+                    .count()
+            } else {
+                importable_messages.len()
+            } as u64;
             // 削除する行は、決定的な ID の行のうち、作成日時が Slack の投稿時刻と同じ行だけ (`id_taken_by_other` と同じ判定)
             let mut stale: Vec<serde_json::Value> = Vec::new();
             for event in messages.iter().filter(|m| m.is_history_event()) {
@@ -5898,6 +5954,7 @@ mod tests {
         let import_existing = existing.clone();
         let import_created = created.clone();
         let mapping = Mapping {
+            count_version: Some(1),
             slack_channel_id: "new-slack-channel".into(),
             action: MappingAction::Create {
                 name: "new-channel".into(),
