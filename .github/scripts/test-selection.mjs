@@ -8,9 +8,29 @@ import { backendPackages, domainBudgets, domainTargets, workspaceGraph } from '.
 import { isVitestInput } from './frontend-test-selection.mjs';
 import { fixtureTestChanges, isStorybookVitestInput } from './frontend-test-selection-paths.mjs';
 import { playwrightOwners } from './playwright-test-selection.mjs';
-import { BUDGET_WORKFLOWS, PR_WORKFLOWS } from './merge-queue-changes.mjs';
+import { BUDGET_WORKFLOWS, pathMatcher, PR_WORKFLOWS } from './merge-queue-changes.mjs';
 import { selectOtherJobs } from './test-selection-jobs.mjs';
 import { workflowJobs, restrictWorkflow } from './workflow-test-selection.mjs';
+
+// Among ci-android's Web inputs, these feed the standalone viewer only.
+// Keep the phone checks for shared build inputs and unknown paths.
+const viewerOnly = pathMatcher([
+  'frontend/src/components/ui/**', 'frontend/src/components/i18n/**',
+  'frontend/src/components/desktop/PreviewDownloadButton.tsx',
+  'frontend/src/components/desktop/DownloadProgressButton.tsx',
+  'frontend/src/hooks/useDesktopSave.ts', 'frontend/src/lib/documents/**',
+  'frontend/src/lib/attachments.ts', 'frontend/src/lib/api/attachments.ts',
+  'frontend/src/lib/abortable.ts', 'frontend/src/lib/config.ts',
+  'frontend/src/lib/desktop.ts', 'frontend/src/lib/desktopDownloads.ts',
+  'frontend/src/lib/electric/rowTypes.ts', 'frontend/src/lib/electric/schema.ts',
+  'frontend/src/lib/emoji/catalogStore.ts', 'frontend/src/lib/imageMetadata.ts',
+  'frontend/src/lib/offline/identity.ts', 'frontend/src/lib/offline/readPositions.ts',
+  'frontend/src/lib/offline/readStatesCache.ts', 'frontend/src/lib/preview.ts',
+  'frontend/src/lib/storage.ts', 'frontend/src/styles.css',
+  'frontend/src/media-preview-entry.tsx', 'frontend/media-preview.html',
+  'frontend/vite.media-preview.config.ts', 'frontend/scripts/media-preview-bundle.test.mjs',
+  'frontend/.storybook/fixtures/**',
+]);
 
 const suites = ['unit', 'browser', 'vrt', 'storybook', 'pwa', 'avatar', 'offline',
   'i18n', 'layout', 'frontend-selection', 'container', 'proxy', 'auth', 'e2ee', 'catalog'];
@@ -225,8 +245,7 @@ export function selectWorkflowPlan(eventName, workflow, changes, base) {
     const webOnly = usesSelectiveTests(eventName) && relevant?.length &&
       relevant.every(c => ['A', 'M'].includes(c.status) && c.path.startsWith('frontend/'));
     selection.androidFfi = !webOnly;
-    selection.androidPhone = !webOnly || relevant.some(({ path }) =>
-      !/^frontend\/(?:src\/(?:components\/ui\/|lib\/documents\/|media-preview-entry\.tsx$)|media-preview\.html$|vite\.media-preview\.config\.ts$|scripts\/media-preview-bundle\.test\.mjs$|\.storybook\/fixtures\/)/.test(path));
+    selection.androidPhone = !webOnly || relevant.some(({ path }) => !viewerOnly(path));
     selection.androidRelease = eventName === 'workflow_dispatch' ||
       (eventName === 'push' && Boolean(changes?.some(({ path }) => isAndroidReleaseInput(path))));
   }
