@@ -7569,6 +7569,11 @@ async fn legacy_zip_counts_only_selected_channels_on_start_and_resume() -> anyho
                 record(9,body),record(9,"別の本文")
             ]),
         ),
+        // 翌日は照合候補しかない。再開時も同期の起点は前日の最後の通常投稿。
+        (
+            format!("{name}/2024-01-02.json"),
+            json!([{"ts":"1704156400.000001","user":"U1","edited":{"ts":"1704156401.000001"},"files":[{"id":"F10"}]}]),
+        ),
         (
             "omit/2024-01-01.json".into(),
             json!([{"ts":"1704070000.000003","user":"U1","text":"skip"}]),
@@ -7616,9 +7621,13 @@ async fn legacy_zip_counts_only_selected_channels_on_start_and_resume() -> anyho
     assert_eq!(status, StatusCode::OK, "{run}");
     let run_id = run["id"].as_str().unwrap();
     let done = drive(&worker, &app, &admin, run_id, "completed").await?;
-    assert_eq!(run["total_messages"], 16);
-    assert_eq!(done["processed_messages"], 16);
+    assert_eq!(run["total_messages"], 17);
+    assert_eq!(done["processed_messages"], 17);
     let check_names = || async {
+        let cursor = sql(&api,
+            "SELECT json_build_object('ts',last_ts)::text FROM slack_channels WHERE team_id=$1 AND slack_channel_id='C1'",
+            &[&team]).await?;
+        assert_eq!(cursor[0]["ts"], "1704070000.000009");
         for (ts, file) in [("1704070000.000004", "F4"), ("1704070000.000005", "F5")] {
             let rows = sql(
                 &api,
@@ -7659,12 +7668,12 @@ async fn legacy_zip_counts_only_selected_channels_on_start_and_resume() -> anyho
         assert_eq!(result.0, StatusCode::OK, "{result:?}");
         let run_id = result.1["id"].as_str().unwrap();
         let done = drive(&worker, &app, &admin, run_id, "completed").await?;
-        assert_eq!(done["processed_messages"], 16);
+        assert_eq!(done["processed_messages"], 17);
     }
     for processed in [0, 9, 16] {
         let (status, run) = start(&app, &admin, id, existing.clone()).await?;
         assert_eq!(status, StatusCode::OK, "{run}");
-        assert_eq!(run["total_messages"], 16);
+        assert_eq!(run["total_messages"], 17);
         let run_id = run["id"].as_str().unwrap();
         let progress = if processed == 0 {
             json!({})
@@ -7686,4 +7695,138 @@ async fn legacy_zip_counts_only_selected_channels_on_start_and_resume() -> anyho
         .is_empty()
     );
     check_names().await
+}
+
+#[tokio::test]
+async fn zip_skipped_edits_are_fetched_by_the_first_sync() -> anyhow::Result<()> {
+    use backend::slack::{sync, worker};
+    use base64::Engine;
+    use wiremock::matchers::query_param;
+    let _serial = SERIAL.lock().await;
+    if files::isolated("zip_skipped_edits_are_fetched_by_the_first_sync", false)? {
+        return Ok(());
+    }
+    let (api, app, admin) = admin_state().await?;
+    let mut worker = if let Ok(url) = std::env::var("SLACK_WORKER_TEST_DATABASE_URL") {
+        citadel_core::import::use_restricted_role();
+        AppState::new(init_db(&url).await?, api.config.clone())
+    } else {
+        api.clone()
+    };
+    let slack = MockServer::start().await;
+    let team = format!("T{}", uuid::Uuid::new_v4().simple());
+    let name = format!("cursor-{team}");
+    let key = [3u8; 32];
+    worker.config.slack.team_id = Some(team.clone());
+    worker.config.slack.token_encryption_key =
+        Some(base64::engine::general_purpose::STANDARD.encode(key));
+    worker.config.slack.api_base_url = slack.uri();
+    worker.config.slack.files_base_url = slack.uri();
+    let first = "1704070000.000001";
+    let mut rows = vec![json!({"ts":first,"user":"U1","text":"first"})];
+    let mut history = vec![];
+    for n in [2, 3] {
+        let file = format!("F{n}");
+        let mut message = json!({"type":"message","ts":format!("1704070000.00000{n}"),"user":"U1",
+            "edited":{"ts":"1704070001.000001"},"files":[{"id":file}]});
+        rows.push(message.clone());
+        let url = format!("/files-pri/{team}-{file}/file.txt");
+        message["files"][0] = json!({"id":file,"name":"file.txt","mimetype":"text/plain","size":5,
+            "url_private_download":format!("{}{url}",slack.uri())});
+        history.push(message);
+        Mock::given(method("GET"))
+            .and(path(url))
+            .and(header("authorization", "Bearer xoxp-test"))
+            .respond_with(
+                ResponseTemplate::new(200)
+                    .insert_header("content-type", "text/plain")
+                    .set_body_string("hello"),
+            )
+            .expect(1)
+            .mount(&slack)
+            .await;
+    }
+    let zip = build_zip(&[
+        (
+            "users.json".into(),
+            json!([{"id":"U1","team_id":team,"name":"alice"}]),
+        ),
+        (
+            "channels.json".into(),
+            json!([{"id":"C1","name":name,"members":["U1"]}]),
+        ),
+        (format!("{name}/2024-01-01.json"), json!(rows)),
+    ]);
+    let export = upload(&worker, &app, &admin, &zip).await?;
+    let id = export["id"].as_str().unwrap();
+    let target = backend::slack::channel_id(&team, "C1");
+    let run = |mapping: Value| start(&app, &admin, id, json!([mapping]));
+    let (status, job) = run(json!({"slack_channel_id":"C1","action":"create","name":name})).await?;
+    assert_eq!(status, StatusCode::OK, "{job}");
+    let done = drive(
+        &worker,
+        &app,
+        &admin,
+        job["id"].as_str().unwrap(),
+        "completed",
+    )
+    .await?;
+    assert_eq!(done["processed_messages"], 3);
+    assert_eq!(done["total_messages"], 3);
+    let cursor = || async {
+        sql(&api,"SELECT json_build_object('ts',last_ts)::text FROM slack_channels WHERE team_id=$1 AND slack_channel_id='C1'",&[&team]).await
+    };
+    assert_eq!(cursor().await?[0]["ts"], first);
+    let token = backend::slack::crypto::encrypt(&key, "xoxp-test")?;
+    sql(&api,"INSERT INTO slack_user_links(user_id,team_id,slack_user_id,access_token_enc,scopes) VALUES($1,$2,'UA',$3,'files:read') RETURNING '{}'::text",&[&admin,&team,&token]).await?;
+    Mock::given(method("GET"))
+        .and(path("/conversations.info"))
+        .respond_with(
+            ResponseTemplate::new(200)
+                .set_body_json(json!({"ok":true,"channel":{"id":"C1","is_private":false}})),
+        )
+        .mount(&slack)
+        .await;
+    history.reverse();
+    Mock::given(method("GET"))
+        .and(path("/conversations.history"))
+        .and(query_param("oldest", first))
+        .respond_with(
+            ResponseTemplate::new(200)
+                .set_body_json(json!({"ok":true,"messages":history,"has_more":false})),
+        )
+        .expect(1)
+        .mount(&slack)
+        .await;
+    let mut db = api.db.clone();
+    let mut tx = db.transaction().await?;
+    sync::enqueue_team(&mut tx, &team).await?;
+    tx.commit().await?;
+    for _ in 0..10 {
+        if !sync::run_once_for_team(&worker, &team).await? {
+            break;
+        }
+    }
+    for _ in 0..2 {
+        assert!(worker::orphan_files_once(&worker, &team).await?);
+    }
+    assert!(!worker::orphan_files_once(&worker, &team).await?);
+    let (status, job) =
+        run(json!({"slack_channel_id":"C1","action":"existing","channel_id":target})).await?;
+    assert_eq!(status, StatusCode::OK, "{job}");
+    drive(
+        &worker,
+        &app,
+        &admin,
+        job["id"].as_str().unwrap(),
+        "completed",
+    )
+    .await?;
+    assert_eq!(cursor().await?[0]["ts"], "1704070000.000003");
+    for n in [2, 3] {
+        let mid = backend::slack::message_id(&team, "C1", &format!("1704070000.00000{n}"));
+        let result=sql(&api,"SELECT json_build_object('text',m.content,'team',m.import_team_id,'channel',m.import_channel_id)::text FROM messages m JOIN attachments a ON a.message_id=m.id WHERE m.id=$1",&[&mid]).await?;
+        assert_eq!(result, vec![json!({"text":"","team":team,"channel":"C1"})]);
+    }
+    Ok(())
 }

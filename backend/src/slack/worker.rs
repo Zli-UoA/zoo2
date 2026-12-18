@@ -1793,8 +1793,11 @@ async fn import(s: &WorkerState, job: &Job, lease: &Lease) -> Result<(), AppErro
                 &importable_messages,
             )
             .await?;
+            // 添付 ID だけの編集は照合件数には含めるが、差分同期の起点にはしない。
+            // 保存を見送った投稿の URL を初回同期で取得できるよう、従来の対象だけで進める。
             let last_ts = importable_messages
-                .last()
+                .iter()
+                .rfind(|m| m.is_importable_for_team(Some(&team)))
                 .map(|message| message.ts.as_str());
             processed += if legacy {
                 importable_messages

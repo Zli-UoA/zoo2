@@ -414,6 +414,7 @@ jobs:
           cargo test --locked -p backend --test slack_recheck_test -- recheck_keeps_authored_single_filename_after_fetch --exact
           cargo test --locked -p backend --test slack_recheck_test -- recheck_keeps_newest_version_when_text_returns_to_original --exact
           cargo test --locked -p backend --test slack_import_test -- legacy_zip_counts_only_selected_channels_on_start_and_resume --exact
+          cargo test --locked -p backend --test slack_import_test -- zip_skipped_edits_are_fetched_by_the_first_sync --exact
           cargo test --locked -p backend --test slack_import_test -- zip_edit_preserves_author_file_line_after_fetch --exact
           cargo test --locked -p backend --test slack_recheck_test -- stale_forward_cannot_restore_a_removed_quote --exact
           cargo test --locked -p backend --test slack_link_test -- run_moves_drains_the_queue_without_a_sync --exact
