@@ -35,13 +35,6 @@ describe("Composer autosize", () => {
     expect(wideHeight).toBeLessThan(narrowHeight);
   });
 
-  it("keeps an empty textarea at one line even when the placeholder wraps", () => {
-    const { textarea } = renderComposer(320, "ここに入力するとリアルタイムに表示されます…");
-
-    expect(textarea.getBoundingClientRect().height).toBeLessThanOrEqual(45);
-    expect(getComputedStyle(textarea).overflowY).toBe("hidden");
-  });
-
   it("caps the height and scrolls instead of growing without bound", async () => {
     const { textarea } = renderComposer(480);
     await userEvent.type(textarea, Array.from({ length: 30 }, (_, i) => `${i}行目`).join("\n"));

@@ -1,5 +1,9 @@
 {
   "integrationStatus": {
+    "slackQueueDescription": "已到计划执行时间的任务。统计不考虑租约和提前唤醒信号。",
+    "queueDue": "到期任务",
+    "queueUnavailable": "无法获取",
+    "queueMore": "超过 {{limit}} 项",
     "title": "集成状态",
     "loadError": "无法获取集成状态。",
     "empty": "没有已注册的集成。",
@@ -922,6 +926,11 @@
     "cameraSwitchFailed": "无法切换摄像头",
     "cameraFellBack": "找不到所选摄像头，正在使用默认摄像头",
     "cameraSwitchDescription": "切换前置和后置摄像头",
+    "videoFullscreen": "全屏显示",
+    "videoExitFullscreen": "退出全屏",
+    "videoZoomIn": "放大",
+    "videoZoomOut": "缩小",
+    "videoZoom": "缩放比例",
     "screenShareStart": "共享屏幕",
     "screenShareStop": "停止共享屏幕",
     "screenShareFailed": "无法共享屏幕。",

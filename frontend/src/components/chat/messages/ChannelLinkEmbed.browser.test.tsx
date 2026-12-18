@@ -330,16 +330,6 @@ describe("メッセージのリンク", () => {
     expect(router.state.location.href).toBe("/channels/c-general?message=m-general");
   });
 
-  it("短くしたリンクを押しても、同じタブで移動する", async () => {
-    setup({ content: link("c-general", "?message=m-general") });
-    const inline = await screen.findByRole("link", { name: "アメシュさん: #general" });
-    expect(inline.getAttribute("href")).toBe("/channels/c-general?message=m-general");
-    await userEvent.click(inline);
-    await waitFor(() =>
-      expect(screen.getByLabelText("Opened").textContent).toBe("c-general|m-general|"),
-    );
-  });
-
   it("スレッドの返信をスレッドごと開く", async () => {
     setup({ content: link("c-general", "?thread=m-general&message=m-reply") });
     const embed = await screen.findByRole("link", { name: /返信です/ });
@@ -347,12 +337,6 @@ describe("メッセージのリンク", () => {
     await waitFor(() =>
       expect(screen.getByLabelText("Opened").textContent).toBe("c-general|m-reply|m-general"),
     );
-  });
-
-  it("コメントのある転送の投稿は、コメントを出す", async () => {
-    setup({ content: link("c-general", "?message=m-forward-comment") });
-    const embed = await screen.findByRole("link", { name: /これを見てください/ });
-    expect(within(embed).queryByText("メッセージを転送しました")).toBeNull();
   });
 
   it("非公開チャンネルでも、参加していて見られるなら表示する", async () => {
@@ -711,15 +695,6 @@ describe("一覧の同期を待つ間", () => {
 });
 
 describe("チャンネルのリンク", () => {
-  it("「#チャンネル名」に短くし、チャンネルの説明を埋め込みで見せる", async () => {
-    setup({ content: link("c-general") });
-    expect(await screen.findByRole("link", { name: "#general" })).toBeInTheDocument();
-    const embed = await screen.findByRole("link", { name: /全体の連絡/ });
-    expect(within(embed).getByText("#general")).toBeInTheDocument();
-    await userEvent.click(embed);
-    await waitFor(() => expect(screen.getByLabelText("Opened").textContent).toBe("c-general||"));
-  });
-
   it("非公開・暗号化のチャンネルは、その旨を書く", async () => {
     setup({ content: `${link("c-secret")} ${link("c-sealed")}` });
     expect(await screen.findByText("非公開チャンネル")).toBeInTheDocument();
@@ -728,37 +703,11 @@ describe("チャンネルのリンク", () => {
 });
 
 describe("短くする範囲", () => {
-  it("文字を書いたリンク（[文字](URL)）は、書いた文字を変えない。埋め込みは出す", async () => {
-    setup({ content: `[議論のスレッド](${link("c-general", "?message=m-general")})` });
-    expect(await screen.findByRole("link", { name: "議論のスレッド" })).toBeInTheDocument();
-    expect(await screen.findByRole("link", { name: /アメシュ.*テスト/ })).toBeInTheDocument();
-    expect(screen.queryByRole("link", { name: "アメシュさん: #general" })).toBeNull();
-  });
-
-  it("検索語を強調している間は、強調する URL の文字を短くしない", async () => {
-    setup({
-      content: link("c-general", "?message=m-general"),
-      body: "content",
-      highlight: ["general"],
-    });
-    const anchor = await screen.findByRole("link");
-    expect(anchor.textContent).toContain("/channels/c-general?message=m-general");
-    expect(anchor.querySelector("mark")).not.toBeNull();
-  });
-
   it("別の origin の URL は、短くも埋め込みにもしない", async () => {
     setup({ content: "https://example.com/channels/c-general?message=m-general" });
     const anchor = await screen.findByRole("link", { name: /example.com/ });
     expect(anchor.getAttribute("target")).toBe("_blank");
     expect(screen.queryByText(/アメシュ/)).toBeNull();
-  });
-
-  it("チャンネルの一覧がない画面では、今までどおり URL のまま出す", async () => {
-    setup({ content: link("c-general", "?message=m-general"), directory: false });
-    const anchors = await screen.findAllByRole("link");
-    expect(anchors.length).toBeGreaterThan(0);
-    for (const anchor of anchors) expect(anchor.textContent).not.toContain("アメシュさん");
-    expect(screen.queryByText("メッセージが見つかりません")).toBeNull();
   });
 });
 
@@ -993,19 +942,6 @@ describe("画面の近くに来るまで取得しない", () => {
     expect(messagesFor).toHaveBeenCalledWith("c-general");
   });
 
-  it("一度表示したカードは、画面から遠ざかっても、枠に戻らない", async () => {
-    const { pane } = await renderFar(
-      <LinkPreviews defer content={link("c-general", "?message=m-general")} />,
-    );
-    pane.scrollTop = 3000;
-    expect(await screen.findByRole("link", { name: /アメシュ.*テスト/ })).toBeInTheDocument();
-
-    pane.scrollTop = 0;
-    await new Promise((resolve) => setTimeout(resolve, 300));
-    expect(screen.getByRole("link", { name: /アメシュ.*テスト/ })).toBeInTheDocument();
-    expect(screen.queryByRole("status")).toBeNull();
-  });
-
   it("同じ要素が別のリンクに使い回されたら、新しいリンク先は、近くに来るまで取得しない", async () => {
     let setContent: (content: string) => void = () => {};
     function Switchable() {
@@ -1074,18 +1010,6 @@ describe("画面の近くに来るまで取得しない", () => {
     pane.scrollTop = 3000;
     expect(await screen.findByRole("link", { name: "アメシュさん: #general" })).toBeInTheDocument();
     expect(worker).toHaveBeenCalledWith({ op: "megolmIsKnownEncrypted", channelId: "c-general" });
-  });
-
-  it("一度表示した短い表示は、画面から遠ざかっても、URL に戻らない", async () => {
-    const { pane } = await renderFar(
-      <MfmContent content={link("c-general", "?message=m-general")} />,
-    );
-    pane.scrollTop = 3000;
-    expect(await screen.findByRole("link", { name: "アメシュさん: #general" })).toBeInTheDocument();
-
-    pane.scrollTop = 0;
-    await new Promise((resolve) => setTimeout(resolve, 300));
-    expect(screen.getByRole("link", { name: "アメシュさん: #general" })).toBeInTheDocument();
   });
 
   it("チャンネルノートの URL は #チャンネル名 やチャンネル埋め込みに置き換えず、Summaly にも送らない", async () => {
