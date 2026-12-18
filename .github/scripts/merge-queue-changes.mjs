@@ -4,6 +4,7 @@
 import { execFileSync } from 'node:child_process';
 import { appendFileSync, readFileSync } from 'node:fs';
 import { pathToFileURL } from 'node:url';
+import { backendPackages, domainBudgets } from './backend-test-selection.mjs';
 
 // Budget workflows are called from pr-ci and merge-queue. Use the full git
 // diff for both, so a migration beyond the PR event's path limit still runs.
@@ -40,7 +41,8 @@ const budgetInputs = {
 export const BUDGET_WORKFLOWS = Object.keys(budgetInputs);
 const sharedBudgetInputs = [
   'infra/db/**', '!infra/db/erd.sh', '!infra/db/compare-*.py', '!infra/db/test-*.py',
-  'rust-toolchain.toml', 'backend/Cargo.*', 'backend/build.rs', 'backend/domains/**',
+  'rust-toolchain.toml', '.cargo/**', 'backend/.cargo/**', 'backend/Cargo.*', 'backend/build.rs', 'backend/domains/**',
+  '.github/scripts/backend-test-selection.mjs', '.github/scripts/backend-test-selection.py',
   'backend/sql/**', 'backend/src/auth/**', 'backend/src/apps/events.rs',
   'backend/src/auth.rs', 'backend/src/config.rs', 'backend/src/db.rs', 'backend/src/lib.rs',
   'backend/src/error.rs', 'backend/src/state.rs', 'backend/src/metrics.rs',
@@ -96,18 +98,29 @@ export function selectWorkflows(changed, readWorkflow) {
   }));
 }
 
+export function parseChanges(diff) {
+  const fields = diff.split('\0');
+  if (fields.pop() !== '' || fields.length % 2) throw new Error('Invalid git diff');
+  const changes = [];
+  for (let i = 0; i < fields.length; i += 2) changes.push({ status: fields[i], path: fields[i + 1] });
+  return changes;
+}
+
 export function selectMergeQueue(base, readWorkflow, git = execFileSync) {
-  let diff;
+  let changes;
   try {
     git('git', ['fetch', '--no-tags', '--depth=1', 'origin', base], { stdio: 'inherit' });
-    diff = git('git', ['diff', '--no-renames', '--name-only', '-z', base, 'HEAD'], { encoding: 'utf8' });
+    changes = parseChanges(git('git', ['diff', '--no-renames', '--name-status', '-z', base, 'HEAD'], { encoding: 'utf8' }));
   } catch {
     console.warn('::warning::Merge queue diff unavailable; running all workflows');
     return Object.fromEntries(WORKFLOWS.map(workflow => [workflow, true]));
   }
-  const changed = diff.split('\0').filter(Boolean);
+  const changed = changes.map(c => c.path);
   console.log(`changed:\n${changed.join('\n')}`);
-  return selectWorkflows(changed, readWorkflow);
+  const selected = selectWorkflows(changed, readWorkflow);
+  const budgets = domainBudgets(changes, backendPackages(changes));
+  if (budgets) for (const workflow of BUDGET_WORKFLOWS) selected[workflow] = budgets.has(workflow);
+  return selected;
 }
 
 if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {

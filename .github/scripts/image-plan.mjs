@@ -68,7 +68,10 @@ function componentFile(c, f) {
 }
 
 const fileNames = files => files.flatMap(f => [f.filename, f.previous_filename].filter(Boolean));
-const previewInputs = files => fileNames(files).filter(path => path !== 'frontend/README.md');
+// Storybook has its own preview. Keep main release inputs unchanged.
+const previewInputs = files => fileNames(files).filter(path =>
+  path !== 'frontend/README.md' && path !== 'frontend/.storybook/coverage.json' &&
+  !/^frontend\/src\/.+\.stories\.tsx$/.test(path));
 
 // listFiles が返す PR 全体の差分から、ビルドが必要なコンポーネントを返す。
 // GitHub の変更ファイル一覧は3000件で打ち切られる。変更を見落とさないよう、3000件以上ならすべてビルドする。
