@@ -109,8 +109,8 @@ WITH created AS (
   CASE WHEN $6::bigint>0 THEN (to_timestamp($6::bigint) AT TIME ZONE 'UTC')::timestamp(3) ELSE CURRENT_TIMESTAMP END
   WHERE EXISTS(SELECT FROM users WHERE id=$4 AND guest_kind='none')
     AND $1=substr(encode(sha256(convert_to('slack-channel:'||$7||':'||$8,'UTF8')),'hex'),1,32)::uuid::text
-    AND (($9='' AND $5::boolean AND EXISTS(SELECT FROM slack_user_links WHERE user_id=$4 AND team_id=$7))
-      OR EXISTS(SELECT FROM slack_import_jobs j WHERE j.id=$9 AND j.team_id=$7 AND j.created_by=$4
+    AND ((false /* embedded */ AND $9='' AND $5::boolean AND EXISTS(SELECT FROM slack_user_links WHERE user_id=$4 AND team_id=$7))
+      OR EXISTS(SELECT FROM slack_import_jobs j WHERE $9<>'' AND j.id=$9 AND j.team_id=$7 AND j.created_by=$4
         AND j.source_id IS NOT NULL AND j.status='importing'
         AND j.lease_token=$10 AND j.lease_until>clock_timestamp()
         AND EXISTS(SELECT FROM slack_import_approvals a WHERE a.job_id=j.id AND a.slack_channel_id=$8

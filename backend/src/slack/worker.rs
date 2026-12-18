@@ -2111,27 +2111,8 @@ pub(super) async fn create_channel(
         job_id,
         token,
     ];
-    let inserted = if job.is_none() && crate::core_import::restricted() {
-        query(
-            tx,
-            "SELECT * FROM slack_private.create_private($1,$2,$3,$4,$5,$6,$7,$8,$9)",
-            &[
-                &id,
-                name,
-                &description,
-                admin,
-                "true",
-                &created,
-                team,
-                &channel.id,
-                &channel.creator,
-            ],
-        )
-        .await?
-    } else {
-        query(tx, crate::core_import::create_channel(), &args).await?
-    };
-    if job_id.is_empty() && !crate::core_import::restricted() && !inserted.is_empty() {
+    let inserted = query(tx, crate::core_import::create_channel(), &args).await?;
+    if job_id.is_empty() && !inserted.is_empty() {
         if query(tx,"INSERT INTO slack_channels(team_id,slack_channel_id,channel_id,last_ts,creator_slack_user_id)
          SELECT $1,$2,$3,'0',slack_user_id FROM slack_user_links WHERE user_id=$4 AND team_id=$1 AND slack_user_id=$5 FOR SHARE RETURNING '{}'::text",
          &[team,&channel.id,&id,admin,&channel.creator]).await?.is_empty(){return Err(AppError::Conflict("Slack link changed".into()));}

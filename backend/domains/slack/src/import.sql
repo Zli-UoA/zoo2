@@ -20,18 +20,6 @@ INSERT INTO slack_channels(team_id,slack_channel_id,channel_id,creator_slack_use
   RETURNING json_build_object('ok',true)::text
 $command$;
 
--- Core が今回作成した行だけに API 取り込みの初期カーソルを登録する。
-CREATE OR REPLACE FUNCTION slack_private.create_private(text,text,text,text,text,text,text,text,text) RETURNS SETOF text
-LANGUAGE sql SECURITY DEFINER SET search_path = pg_catalog, public, pg_temp AS $command$
-INSERT INTO slack_channels(team_id,slack_channel_id,channel_id,last_ts,creator_slack_user_id)
-  SELECT $7,$8,created.result::jsonb->>'id','0',l.slack_user_id
-  FROM (SELECT slack_user_id,team_id FROM slack_user_links
-        WHERE user_id=$4 AND team_id=$7 AND slack_user_id=$9 AND $9<>'' FOR SHARE) l
-  CROSS JOIN LATERAL slack_private.create_channel($1,$2,$3,$4,$5,$6,l.team_id,$8,'','') AS created(result)
-  WHERE $5::boolean
-  RETURNING json_build_object('id',channel_id)::text
-$command$;
-
 -- エクスポートの正規キーを消去するだけで、任意の保存先を指定できない。
 CREATE OR REPLACE FUNCTION slack_private.zip_removed(text) RETURNS void
 LANGUAGE sql SECURITY DEFINER SET search_path = pg_catalog, public, pg_temp AS $command$

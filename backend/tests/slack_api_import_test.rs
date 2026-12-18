@@ -179,6 +179,14 @@ async fn test_user_imports_own_private_channel_through_the_api() -> anyhow::Resu
     let name = format!("secret-{suffix}");
     mock_channel(&slack, "G1", &name, "UA", true).await;
     mock_channel(&slack, "G2", "bobs", "UB", true).await;
+    Mock::given(method("GET"))
+        .and(path("/conversations.info"))
+        .and(query_param("channel", "G3"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(
+            json!({"ok":true,"channel":{"id":"G1","creator":"UA","is_private":true}}),
+        ))
+        .mount(&slack)
+        .await;
     mock_channel(&slack, "C1", "public", "UA", false).await;
     Mock::given(method("GET"))
         .and(path("/users.conversations"))
@@ -275,7 +283,11 @@ async fn test_user_imports_own_private_channel_through_the_api() -> anyhow::Resu
     assert_eq!(listed["channels"][0]["status"], "new");
 
     // 公開チャンネルと他人のチャンネルは、指定しても取り込めない
-    for (id, expect) in [("C1", StatusCode::FORBIDDEN), ("G2", StatusCode::FORBIDDEN)] {
+    for (id, expect) in [
+        ("C1", StatusCode::FORBIDDEN),
+        ("G2", StatusCode::FORBIDDEN),
+        ("G3", StatusCode::FORBIDDEN),
+    ] {
         let (status, body) = request(
             &app,
             "POST",

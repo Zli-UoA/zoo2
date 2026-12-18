@@ -93,11 +93,9 @@ BEGIN
   IF EXISTS(SELECT FROM channel_user WHERE user_id='probe' AND channel_id='test') THEN
     RAISE EXCEPTION 'Rejoined without approval';
   END IF;
-  PERFORM slack_private.create_private('ff9f79f2-7e56-b858-be4e-20a103349152','new-private','','probe','true','0','T','NEW','wrong');
-  IF EXISTS(SELECT FROM slack_channels WHERE team_id='T' AND slack_channel_id='NEW') THEN RAISE EXCEPTION 'changed creator'; END IF;
-  PERFORM slack_private.create_private('ff9f79f2-7e56-b858-be4e-20a103349152','new-private','','probe','true','0','T','NEW','P');
-  IF NOT EXISTS(SELECT FROM slack_channels WHERE team_id='T' AND slack_channel_id='NEW' AND creator_slack_user_id='P') THEN RAISE EXCEPTION 'missing creator'; END IF;
-  PERFORM slack_private.create_private('test','existing','','normal','true','0','T','NEW','');
+  IF to_regprocedure('slack_private.create_private(text,text,text,text,text,text,text,text,text)') IS NOT NULL
+     OR EXISTS(SELECT FROM slack_private.create_channel('ff9f79f2-7e56-b858-be4e-20a103349152','new-private','','probe','true','0','T','NEW','',''))
+     THEN RAISE EXCEPTION 'private creation without API verification'; END IF;
   PERFORM slack_private.move_messages('stopped','linked');
   PERFORM slack_private.transfer_members('stopped','linked');
   PERFORM slack_private.move_files('stopped','linked');
@@ -172,7 +170,8 @@ DO $$ BEGIN
     OR NOT EXISTS(SELECT FROM slack_files WHERE slack_file_id='ordinary' AND uploader_id='stopped')
     OR NOT EXISTS(SELECT FROM attachments WHERE id='820e5dd3-f021-17ef-5c01-dc7b2cbb9fc8' AND uploader_id='probe')
     OR NOT EXISTS(SELECT FROM attachments WHERE id='owned' AND uploader_id='linked')
-    OR (SELECT count(*) FROM channel_user WHERE user_id IN ('linked','probe'))<>2
+    OR NOT EXISTS(SELECT FROM channel_user WHERE user_id='linked' AND channel_id='test')
+    OR EXISTS(SELECT FROM channel_user WHERE user_id='probe')
     OR NOT EXISTS(SELECT FROM messages WHERE id='zoo' AND deleted_at IS NULL AND content='original')
     OR NOT EXISTS(SELECT FROM messages WHERE id='75b2b88a-6ff7-d80e-dc8d-a5073bebc377' AND parent_id='zoo' AND content='changed' AND revision=1)
     OR (SELECT count(*) FROM attachments WHERE message_id='75b2b88a-6ff7-d80e-dc8d-a5073bebc377')<>1 THEN

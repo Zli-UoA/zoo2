@@ -19,7 +19,7 @@ use crate::error::AppError;
 /// 読み込んだバイト列と解析後の構造を同時に持つので、backend の memory limit (512Mi) より十分小さくする。
 const MAX_JSON_ENTRY_SIZE: u64 = 64 * 1024 * 1024;
 
-#[derive(Debug, Clone, Deserialize)]
+#[derive(Debug, Clone, Deserialize, Serialize)]
 pub struct SlackUser {
     pub id: String,
     #[serde(default)]
@@ -34,7 +34,7 @@ pub struct SlackUser {
     pub profile: SlackProfile,
 }
 
-#[derive(Debug, Clone, Default, Deserialize)]
+#[derive(Debug, Clone, Default, Deserialize, Serialize)]
 pub struct SlackProfile {
     #[serde(default)]
     pub real_name: String,
@@ -58,13 +58,13 @@ impl SlackUser {
     }
 }
 
-#[derive(Debug, Clone, Default, Deserialize)]
+#[derive(Debug, Clone, Default, Deserialize, Serialize)]
 pub struct SlackText {
     #[serde(default)]
     pub value: String,
 }
 
-#[derive(Debug, Clone, Deserialize)]
+#[derive(Debug, Clone, Deserialize, Serialize)]
 pub struct SlackChannel {
     pub id: String,
     pub name: String,

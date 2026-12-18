@@ -10,7 +10,7 @@ use serde_json::{Value, json};
 pub(super) enum Command {
     List(String, Option<String>),
     UserName(String, String, String),
-    Start(String, api_import::StartRequest, Option<String>),
+    CheckPrivate(String, api_import::StartRequest, Option<String>),
     Verify(String, i64),
     Delete(String),
     HasBot,
@@ -29,7 +29,7 @@ async fn execute(
         Command::List(_, team) if team != s.config.slack.team_id => {
             Ok(api_import::unavailable(true, "team_mismatch"))
         }
-        Command::Start(_, _, team) if team != s.config.slack.team_id => {
+        Command::CheckPrivate(_, _, team) if team != s.config.slack.team_id => {
             Err(AppError::Forbidden("team_mismatch".into()))
         }
         Command::UserName(_, _, base) if base != s.config.slack.api_base_url => {
@@ -39,7 +39,7 @@ async fn execute(
             super::link::user_name(&s.config.slack.api_base_url, &token, &user).await
         ))),
         Command::List(id, _) => api_import::list_for(s, id).await,
-        Command::Start(id, body, _) => api_import::start_for(s, id, body).await,
+        Command::CheckPrivate(id, body, _) => api_import::start_for(s, id, body).await,
         Command::HasBot => Ok(Json(json!(s.config.slack.import_bot_token.is_some()))),
         Command::Verify(id, size) => {
             crate::storage::verify_uploaded_object(
@@ -179,7 +179,7 @@ mod tests {
             let list = Command::List("user".into(), Some("new".into()));
             let listed = execute(State(worker.clone()), Json(list)).await?;
             assert_eq!(listed.0["reason"], "team_mismatch");
-            let start = Command::Start(
+            let start = Command::CheckPrivate(
                 "user".into(),
                 serde_json::from_value(json!({"slack_channel_id":"C","name":"test"}))?,
                 Some("new".into()),

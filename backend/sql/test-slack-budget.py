@@ -254,7 +254,7 @@ def save_and_react(start, total):
         if visits(plan) > 1 or "idx_slack_files_upload_key" not in str(plan):
             raise RuntimeError(plan)
     for command, args, limit in [
-        ("create_private", "'ff9f79f2-7e56-b858-be4e-20a103349152','new-private','','probe','true','0','T','NEW','P'", 5),
+        ("create_channel", "'ff9f79f2-7e56-b858-be4e-20a103349152','new-private','','probe','true','0','T','NEW','',''", 5),
         ("enqueue_file", "'T','X','','hit','test','','a','text/plain','1','https://files.slack.com/a','false','C','true'", 6),
         ("zip_removed", """'["ff9f79f2-7e56-b858-be4e-20a103349152"]'""", 2),
         ("finish_import", "'run','active','completed','0','0'", 4),

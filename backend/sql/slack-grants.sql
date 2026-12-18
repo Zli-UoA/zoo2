@@ -27,6 +27,7 @@ DROP FUNCTION IF EXISTS slack_private.pin_zip(text);
 DROP FUNCTION IF EXISTS slack_private.react(text,text,text,text,text);
 DROP FUNCTION IF EXISTS slack_private.attach(text,text,text,text,text,text,text,text,text,text);
 DROP FUNCTION IF EXISTS slack_private.apply_message(text,text,text,text,text,text,text,text,text,text,text,text,text,text);
+DROP FUNCTION IF EXISTS slack_private.create_private(text,text,text,text,text,text,text,text,text);
 DROP FUNCTION IF EXISTS slack_private.create_channel(text,text,text,text,text,text);
 DROP FUNCTION IF EXISTS slack_private.create_channel(text,text,text,text,text,text,text,text,text);
 DROP FUNCTION IF EXISTS slack_private.remove_history(text,text);
