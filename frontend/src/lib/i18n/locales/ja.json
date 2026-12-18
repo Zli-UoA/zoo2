@@ -1,4 +1,20 @@
 {
+  "integrationStatus": {
+    "title": "統合の状態",
+    "loadError": "統合の状態を取得できませんでした。",
+    "empty": "登録された統合がありません。",
+    "service": "サービス",
+    "enabled": "有効",
+    "disabled": "無効",
+    "oauth": "アカウント連携の設定",
+    "configuration": "設定",
+    "configured": "設定済み",
+    "unconfigured": "未設定",
+    "worker": "ワーカーモード",
+    "embedded": "組み込み",
+    "dedicated": "専用プロセス",
+    "off": "停止"
+  },
   "themeTopics": {
     "title": "テーマトピック",
     "description": "参加中のチャンネルは、名前の先頭が登録した文字列（例：z-、z_）と一致するフォルダに入ります。複数一致すると、最も長いプレフィックスが使われます。",

@@ -1,4 +1,20 @@
 {
+  "integrationStatus": {
+    "title": "연동 상태",
+    "loadError": "연동 상태를 불러오지 못했습니다.",
+    "empty": "등록된 연동이 없습니다.",
+    "service": "서비스",
+    "enabled": "켜짐",
+    "disabled": "꺼짐",
+    "oauth": "계정 연결 설정",
+    "configuration": "설정",
+    "configured": "설정됨",
+    "unconfigured": "설정되지 않음",
+    "worker": "작업자 모드",
+    "embedded": "내장",
+    "dedicated": "전용 프로세스",
+    "off": "중지"
+  },
   "themeTopics": {
     "title": "테마 토픽",
     "description": "참여 중인 채널 이름이 입력한 접두사(예: z-, z_)로 시작하면 해당 폴더에 모읍니다. 여러 개가 일치하면 가장 긴 접두사를 사용합니다.",

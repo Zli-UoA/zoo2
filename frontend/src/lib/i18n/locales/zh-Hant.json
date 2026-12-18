@@ -1,4 +1,20 @@
 {
+  "integrationStatus": {
+    "title": "整合狀態",
+    "loadError": "無法取得整合狀態。",
+    "empty": "沒有已註冊的整合。",
+    "service": "服務",
+    "enabled": "已啟用",
+    "disabled": "已停用",
+    "oauth": "帳號連結設定",
+    "configuration": "設定",
+    "configured": "已設定",
+    "unconfigured": "未設定",
+    "worker": "背景工作模式",
+    "embedded": "內嵌",
+    "dedicated": "專用程序",
+    "off": "關閉"
+  },
   "themeTopics": {
     "title": "主題話題",
     "description": "將已加入的頻道按名稱開頭歸入資料夾。請輸入實際使用的前綴，例如 z- 或 z_。符合多個前綴時使用最長的一個。",
