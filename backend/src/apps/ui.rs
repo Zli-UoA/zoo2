@@ -1359,7 +1359,8 @@ async fn unfurl(
     .bind(doc.to_json())
     .bind(b.card.as_ref().map(Value::to_string).unwrap_or_default())
     .exec(&mut tx)
-    .await?;
+    .await
+    .map_err(unfurl_upsert_error)?;
     let source = citadel_core::message_extensions::lock_live_link_source(&mut tx, &id).await?;
     p.recheck_channel_write(&mut tx, &message.channel_id, &["links:write"])
         .await?;
@@ -1381,6 +1382,25 @@ async fn unfurl(
         .await?;
     tx.commit().await?;
     Ok(Json(json!({"id":id})))
+}
+
+fn unfurl_upsert_error(err: toasty::Error) -> AppError {
+    let mut source: Option<&(dyn std::error::Error + 'static)> = Some(&err);
+    while let Some(cause) = source {
+        if let Some(pg) = cause
+            .downcast_ref::<tokio_postgres::Error>()
+            .and_then(|cause| cause.as_db_error())
+            && *pg.code() == tokio_postgres::error::SqlState::PROGRAM_LIMIT_EXCEEDED
+            && pg.table() == Some("app_link_unfurls")
+            && pg.constraint() == Some("app_link_unfurls_pkey")
+            && pg.routine() == Some("_bt_check_third_page")
+        {
+            // PostgreSQL can reject the key before the locked message's URL check.
+            return bad("Link is too long for a preview");
+        }
+        source = cause.source();
+    }
+    err.into()
 }
 
 pub async fn private_surfaces(
