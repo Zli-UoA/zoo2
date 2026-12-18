@@ -117,6 +117,18 @@ it("opens SQLite without waiting for the updated document", async () => {
   expect(mocks.reload).not.toHaveBeenCalled();
 });
 
+it("retries SQLite open once after preparing the worker when the first open fails", async () => {
+  mocks.open.mockRejectedValueOnce(new Error("wasm blocked"));
+  render(
+    <OfflineProvider config={{ devUserId: "dev", oidc: null } as AppConfig}>
+      <button>App</button>
+    </OfflineProvider>,
+  );
+  expect(await screen.findByRole("button", { name: "App" })).toBeVisible();
+  expect(mocks.open).toHaveBeenCalledTimes(2);
+  expect(mocks.prepare).toHaveBeenCalledOnce();
+});
+
 it("opens OPFS without waiting for the Service Worker on a first visit", async () => {
   mocks.canStartWithoutWorker.mockResolvedValue(true);
   // SW の準備が完了しない間も、OPFS を開いて子要素を出す。
@@ -462,15 +474,16 @@ it("switches channel subscriptions after storage is restored without losing the 
       <Form />
     </OfflineProvider>,
   );
-  const input = await screen.findByRole<HTMLInputElement>("textbox", { name: "Draft" });
-  await screen.findByText("Memory channel");
-  input.value = "unsent";
-  await act(async () => screen.getByRole("button", { name: "Retry storage" }).click());
-  expect(screen.getByRole("textbox")).toBe(input);
+  // 最初のオープン失敗時はSW準備後に自動で開き直すため、子要素はまだ出ない。
+  expect(screen.queryByRole("textbox", { name: "Draft" })).toBeNull();
   await act(async () => finishOpen({ persistence: {} }));
-  expect(screen.getByRole("textbox")).toBe(input);
   await screen.findByText("Restored channel");
   expect(screen.queryByText("Memory channel")).toBeNull();
+  const input = await screen.findByRole<HTMLInputElement>("textbox", { name: "Draft" });
+  input.value = "unsent";
+  await act(async () => screen.getByRole("button", { name: "Retry storage" }).click());
+  await screen.findByText("Restored channel");
+  expect(screen.getByRole("textbox")).toBe(input);
   expect(input).toHaveValue("unsent");
 });
 

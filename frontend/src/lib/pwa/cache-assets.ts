@@ -57,7 +57,7 @@ export function startAssetCaching(): () => void {
         });
   observer?.observe({ type: "resource", buffered: true });
   const timers = [setTimeout(scheduleSend, 1_000), setTimeout(scheduleSend, 4_000)];
-  navigator.serviceWorker.addEventListener("controllerchange", send);
+  navigator.serviceWorker.addEventListener("controllerchange", scheduleSend);
   window.addEventListener("load", scheduleSend);
   void navigator.serviceWorker.ready.then(scheduleSend).catch(() => {});
   return () => {
@@ -67,7 +67,7 @@ export function startAssetCaching(): () => void {
     if (idleId !== undefined && typeof cancelIdleCallback === "function")
       cancelIdleCallback(idleId);
     timers.forEach(clearTimeout);
-    navigator.serviceWorker.removeEventListener("controllerchange", send);
+    navigator.serviceWorker.removeEventListener("controllerchange", scheduleSend);
     window.removeEventListener("load", scheduleSend);
   };
 }

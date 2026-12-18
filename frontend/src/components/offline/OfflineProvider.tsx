@@ -220,11 +220,9 @@ export function OfflineProvider({
       let shellKey = currentShellKey();
       try {
         const handle = await openOfflinePersistence(namespace).catch(async (error: unknown) => {
-          if (
-            shell !== "cached" ||
-            cancelled ||
-            error instanceof OfflinePersistenceUnavailableError
-          ) {
+          // 最初のオープンに失敗した場合は、SW を準備してから1回だけ開き直す
+          // （旧CSPでSQLiteのWasmが実行できないケースの自動復旧）。
+          if (cancelled || error instanceof OfflinePersistenceUnavailableError) {
             throw error;
           }
           startupShell.current = prepareUpdatedShell().then((reloading) =>

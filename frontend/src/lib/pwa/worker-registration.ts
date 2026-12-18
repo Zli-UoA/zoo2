@@ -257,6 +257,13 @@ export async function prepareOfflineWorker(): Promise<void> {
         timer = setTimeout(() => reject(new Error("Service Worker update timed out")), 8_000);
       }),
     ]);
+    // 残りの precache は有効化を止めず、ページからのメッセージで進める。
+    try {
+      const registration = await registerWorker();
+      registration.active?.postMessage({ type: "FINISH_PRECACHE" });
+    } catch {
+      // 準備の失敗は起動を止めない（次回の起動で再試行される）。
+    }
   } finally {
     stopped = true;
     if (timer !== undefined) clearTimeout(timer);

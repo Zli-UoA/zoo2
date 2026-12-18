@@ -213,7 +213,7 @@ async function fetchBuildManifest(response) {
       )
     )
       return null;
-    return build.assets;
+    return { entry, assets: build.assets };
   } catch {
     return null;
   }
@@ -230,35 +230,65 @@ async function publishCriticalShell(cache, response, { allowWithoutManifest = fa
   } catch {
     return { published: false, manifestAssets: null };
   }
-  const manifestAssets = await fetchBuildManifest(response);
+  const manifest = await fetchBuildManifest(response);
   // 既存のシェルがあるナビゲーション更新では、マニフェストと食い違う版を公開しない。
-  if (!manifestAssets && !allowWithoutManifest) {
-    return { published: false, manifestAssets };
+  if (!manifest && !allowWithoutManifest) {
+    return { published: false, manifest };
   }
   const critical = htmlAssetPaths(html);
-  for (const path of manifestAssets ?? []) {
+  for (const path of manifest?.assets ?? []) {
     if (isCriticalBuildAsset(path)) critical.add(path);
   }
   if (!(await precacheAssets(cache, [...critical]))) {
-    return { published: false, manifestAssets };
+    return { published: false, manifest };
   }
   const cached = await cacheResponse(cache, "/index.html", response, { complete: false });
   await cache.put("/", cached.clone());
-  return { published: true, manifestAssets };
+  return { published: true, manifest };
 }
 
-async function finishPrecache(cache, manifestAssets) {
-  try {
-    const assets = manifestAssets ?? (await fetchBuildManifest(await cache.match("/index.html")));
-    if (!assets || !(await precacheAssets(cache, assets))) return false;
-    const index = await cache.match("/index.html");
-    if (!index) return false;
-    const saved = await cacheResponse(cache, "/index.html", index, { complete: true });
-    await cache.put("/", saved.clone());
-    return true;
-  } catch {
-    return false;
+let precacheFinishPromise = null;
+
+// 残りのビルドアセットを保存し、キャッシュ中のHTMLが同じビルドのときだけ
+// 完了の印を付ける。activate の完了は待たず、ページからのメッセージで始める。
+function finishPrecache(cache, manifest) {
+  if (precacheFinishPromise) return precacheFinishPromise;
+  const run = (async () => {
+    try {
+      const resolved = manifest ?? (await fetchBuildManifest(await cache.match("/index.html")));
+      if (!resolved || !(await precacheAssets(cache, resolved.assets))) return false;
+      const index = await cache.match("/index.html");
+      if (!index) return false;
+      const entry = (await index.clone().text()).match(/\/assets\/index-[^"'?#]+\.js/)?.[0];
+      if (entry !== resolved.entry) return false;
+      const saved = await cacheResponse(cache, "/index.html", index, { complete: true });
+      await cache.put("/", saved.clone());
+      return true;
+    } catch {
+      return false;
+    }
+  })();
+  precacheFinishPromise = run.finally(() => {
+    precacheFinishPromise = null;
+  });
+  return precacheFinishPromise;
+}
+
+/** 完全なシェルを持つキャッシュのindexを返す（新しい順）。 */
+async function findCompleteShellIndex() {
+  let latest = null;
+  for (const name of await caches.keys()) {
+    if (!name.startsWith(CACHE_PREFIX)) continue;
+    const cache = await caches.open(name);
+    const index = (await cache.match("/index.html")) || (await cache.match("/"));
+    if (!index || index.headers.get(COMPLETE_BUILD_HEADER) !== "1") continue;
+    const meta = await cache.match(META_PATH);
+    const installedAt = meta ? Number(await meta.text()) : null;
+    if (!latest || (installedAt ?? 0) > latest.installedAt) {
+      latest = { index, installedAt: installedAt ?? 0 };
+    }
   }
+  return latest?.index ?? null;
 }
 
 async function fetchShellIndex() {
@@ -331,23 +361,43 @@ async function precacheShell() {
   await cache.put(META_PATH, new Response(String(Date.now())));
 }
 
-async function saveNavigationShell(cache, response, hasCachedShell) {
-  // Publish new HTML once its boot-critical assets are cached, then finish
-  // precaching the remaining build assets in the background. Without an
-  // existing shell, publish even if the manifest is unavailable (first visit).
-  const { published, manifestAssets } = await publishCriticalShell(cache, response, {
-    allowWithoutManifest: !hasCachedShell,
+async function saveNavigationShell(cache, response) {
+  const existing = (await cache.match("/index.html")) || (await cache.match("/"));
+  if (existing) {
+    // 既存のHTMLがある場合は、全アセットが揃うまで公開しない
+    // （途中で切断された更新で完全な旧シェルを失わないため）。
+    const entryOf = (res) =>
+      res
+        ?.clone()
+        .text()
+        .then((html) => html.match(/\/assets\/index-[^"'?#]+\.js/)?.[0] ?? null)
+        .catch(() => null);
+    const existingEntry = await entryOf(existing);
+    const manifest = await fetchBuildManifest(response);
+    if (manifest && (await precacheAssets(cache, manifest.assets))) {
+      // 保存中に別の更新が公開していたらそちらを優先し、戻さない。
+      const currentEntry = await entryOf(await cache.match("/index.html"));
+      if (currentEntry === existingEntry || currentEntry === manifest.entry) {
+        const saved = await cacheResponse(cache, "/index.html", response, { complete: true });
+        await cache.put("/", saved.clone());
+      }
+    }
+    return;
+  }
+  // 保存済みHTMLが無い場合は、起動クリティカル分だけで公開する（初回訪問）。
+  const { published, manifest } = await publishCriticalShell(cache, response, {
+    allowWithoutManifest: true,
   });
-  if (published) await finishPrecache(cache, manifestAssets);
+  if (published) await finishPrecache(cache, manifest);
 }
 
-function refreshNavigation(request, event, cache, hasCachedShell) {
+function refreshNavigation(request, event, cache) {
   const network = fetch(request);
   event.waitUntil(
     network
       .then(async (response) => {
         if (response.ok && response.headers.get("content-type")?.includes("text/html")) {
-          await saveNavigationShell(cache, response.clone(), hasCachedShell);
+          await saveNavigationShell(cache, response.clone());
         }
       })
       .catch(() => {}),
@@ -369,14 +419,21 @@ async function handleNavigation(request, event) {
     return fetch(request).catch(async () => (await cache.match(request)) || Response.error());
   }
   const cached = (await cache.match("/index.html")) || (await cache.match("/"));
-  const network = refreshNavigation(request, event, cache, Boolean(cached));
+  const network = refreshNavigation(request, event, cache);
   // Explicit reloads reach the deployed document so vite:preloadError can recover.
   if (request.cache === "default" && cached?.headers.get(COMPLETE_BUILD_HEADER) === "1") {
     return cached;
   }
-  return network.catch(
-    async () => cached ?? (await cache.match("/offline.html")) ?? Response.error(),
-  );
+  return network.catch(async () => {
+    // 未完成の新シェルが先に選ばれていても、オフラインでは完全な旧シェルを優先する。
+    if (cached?.headers.get(COMPLETE_BUILD_HEADER) === "1") return cached;
+    return (
+      (await findCompleteShellIndex()) ??
+      cached ??
+      (await cache.match("/offline.html")) ??
+      Response.error()
+    );
+  });
 }
 
 async function pruneShellCaches(active, activating = false) {
@@ -901,10 +958,8 @@ self.addEventListener("activate", (event) => {
           await caches.delete(name);
       }
       await self.clients.claim();
-      // Finish precaching the remaining build assets after taking control,
-      // so startup is not blocked behind the full asset list.
-      const activeCache = await caches.open(active).catch(() => null);
-      if (activeCache) await finishPrecache(activeCache, null);
+      // 残りのprecache完了は activate では待たない（ページからの
+      // FINISH_PRECACHE メッセージで開始する）。
     })(),
   );
 });
@@ -936,6 +991,15 @@ self.addEventListener("message", (event) => {
     );
     return;
   }
+  if (data?.type === "FINISH_PRECACHE") {
+    event.waitUntil(
+      (async () => {
+        const cache = await caches.open(await findActiveShellCache());
+        await finishPrecache(cache, null);
+      })().catch(() => {}),
+    );
+    return;
+  }
   if (data?.type === "SHELL_ENTRY") {
     event.waitUntil(
       (async () => {
@@ -949,6 +1013,8 @@ self.addEventListener("message", (event) => {
           complete: index?.headers.get(COMPLETE_BUILD_HEADER) === "1",
         });
         await pruneShellCaches(active).catch(() => {});
+        // 回答した後に残りのprecacheを進める（回答は止めない）。
+        await finishPrecache(cache, null).catch(() => {});
       })().catch(() => event.ports?.[0]?.postMessage({ entry: null })),
     );
     return;

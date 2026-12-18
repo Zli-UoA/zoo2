@@ -70,6 +70,8 @@ it("resends known assets to a replacement controller", async () => {
   const next = vi.fn();
   serviceWorker.controller = { postMessage: next };
   serviceWorker.dispatchEvent(new Event("controllerchange"));
+  // 切り替え直後は即時送信せず、アイドル代替のタイマーで送る。
+  await vi.advanceTimersByTimeAsync(300);
   expect(next).toHaveBeenCalledExactlyOnceWith({ type: "CACHE_ASSETS", urls: ["/assets/app.js"] });
   expect(postMessage).toHaveBeenCalledTimes(1);
   stop();
