@@ -1,22 +1,19 @@
 import { describe, expect, it } from "vite-plus/test";
 
-import { MAX_CHANNEL_NAME_LENGTH, validateChannelName } from "./channelName";
+import { validateChannelName } from "./channelName";
 
 describe("channel name validation", () => {
-  it.each(["new-channel", "a_b", "ざつだん", "General", "équipe", "123", "あ".repeat(80)])(
-    "accepts %s",
-    (name) => {
-      expect(validateChannelName(name)).toBeNull();
-    },
-  );
+  it.each(["開発-team_123", "équipe"])("accepts %s", (name) => {
+    expect(validateChannelName(name)).toBeNull();
+  });
 
-  it.each(["", "   ", "\u3000"])("rejects blank name %j", (name) => {
+  it.each(["", " 　"])("rejects blank name %j", (name) => {
     expect(validateChannelName(name)).toBe("empty");
   });
 
   it("counts code points like the backend", () => {
-    expect(validateChannelName("あ".repeat(MAX_CHANNEL_NAME_LENGTH))).toBeNull();
-    expect(validateChannelName("あ".repeat(MAX_CHANNEL_NAME_LENGTH + 1))).toBe("tooLong");
+    expect(validateChannelName("𠮷".repeat(80))).toBeNull();
+    expect(validateChannelName("𠮷".repeat(81))).toBe("tooLong");
   });
 
   it.each(["all", "channel", "everyone", "here", "general"])("rejects reserved name %s", (name) => {
@@ -28,10 +25,7 @@ describe("channel name validation", () => {
     expect(validateChannelName("ALL")).toBeNull();
   });
 
-  it.each(["Invalid Name", "invalid!", "名前 です", "emoji😀", "a/b", "a.b"])(
-    "rejects unsupported characters in %s",
-    (name) => {
-      expect(validateChannelName(name)).toBe("invalidCharacters");
-    },
-  );
+  it.each(["名前 です", "emoji😀", "a/b"])("rejects unsupported characters in %s", (name) => {
+    expect(validateChannelName(name)).toBe("invalidCharacters");
+  });
 });

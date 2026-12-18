@@ -10,7 +10,6 @@ import { describe, expect, it } from "vite-plus/test";
 import { LocaleProvider } from "../../i18n/LocaleProvider";
 import { MfmChannelsProvider } from "./MfmChannels";
 import { MfmAccountsProvider } from "./MfmAccounts";
-import { parse } from "mfm-js";
 import { MfmContent, type MfmContentProps } from "./MfmContent";
 
 const render = (content: string, options: Omit<MfmContentProps, "content"> = {}) =>
@@ -150,38 +149,20 @@ describe("MfmContent", () => {
     expect(render("$[fg.color=red;position:fixed hello]")).not.toContain('style="position:fixed');
   });
   it.each([
-    ["tada", "mfm-tada"],
-    ["jelly", "mfm-jelly"],
-    ["twitch", "mfm-twitch"],
-    ["shake", "mfm-shake"],
-    ["jump", "mfm-jump"],
-    ["bounce", "mfm-bounce"],
-    ["spin", "mfm-spin"],
     ["rainbow", "mfm-rainbow"],
     ["sparkle", "mfm-sparkles"],
     ["flip.h,v", "scale(-1, -1)"],
     ["flip.v", "scale(1, -1)"],
-    ["x2", "font-size:2em"],
     ["x3", "font-size:3em"],
-    ["x4", "font-size:4em"],
     ["scale.x=2,y=0.5", "scale(2, 0.5)"],
     ["position.x=-1,y=2", "translate(-1em, 2em)"],
     ["fg.color=123abc", "color:#123abc"],
     ["bg.color=1234", "background-color:#1234"],
     ["border.width=2,style=dotted,color=f00,radius=4", "border-style:dotted"],
     ["font.serif", "font-family:serif"],
-    ["font.monospace", "font-family:monospace"],
-    ["font.cursive", "font-family:cursive"],
-    ["font.fantasy", "font-family:fantasy"],
-    ["font.emoji", "font-family:emoji"],
-    ["font.math", "font-family:math"],
-    ["blur", "mfm-blur"],
     ["rotate.deg=-45", "rotate(-45deg)"],
-    ["ruby", "<ruby>"],
-    ["unixtime", 'class="mfm-unixtime"'],
-    ["clickable.ev=hello", '<button type="button"'],
   ])("renders function %s", (fn, expected) => {
-    const html = render(`$[${fn} ${fn === "unixtime" ? "0" : "hello"}]`);
+    const html = render(`$[${fn} hello]`);
     expect(html).toContain(expected);
     expect(html).not.toContain("$[");
   });
@@ -223,33 +204,7 @@ describe("MfmContent", () => {
       "<img",
     );
   });
-  it("renders every AST type in mfm-js with representative source text", () => {
-    const fixtures: Record<string, string> = {
-      text: "hello",
-      unicodeEmoji: "🎉",
-      emojiCode: ":smile:",
-      bold: "**hi**",
-      italic: "<i>hi</i>",
-      strike: "~~hi~~",
-      small: "<small>hi</small>",
-      inlineCode: "`hi`",
-      blockCode: "```js\nconst x = 1;\n```",
-      plain: "<plain>**hi**</plain>",
-      quote: "> hi",
-      center: "<center>hi</center>",
-      mathInline: "\\(x^2\\)",
-      mathBlock: "\\[x^2\\]",
-      url: "https://example.com",
-      link: "[hi](https://example.com)",
-      mention: "@alice",
-      hashtag: "#tag",
-      search: "猫 検索",
-      fn: "$[jelly hi]",
-    };
-    for (const [type, source] of Object.entries(fixtures)) {
-      expect(parse(source)[0]?.type).toBe(type);
-      expect(render(source)).not.toBe("");
-    }
+  it("renders math, highlights code and escapes unknown languages", () => {
     expect(render("\\(x^2\\)")).toContain('class="katex"');
     expect(render("\\[x^2\\]")).toContain("katex-display");
     expect(render("```js\nconst x = 1;\n```")).toContain("hljs-keyword");

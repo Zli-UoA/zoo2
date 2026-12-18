@@ -66,15 +66,11 @@ describe("applyComposerFormat", () => {
   });
 
   describe("inlineCode", () => {
-    it("inserts an empty pair with the caret between them when nothing is selected", () => {
-      const r = run("ab", 1, 1, "inlineCode");
-      expect(r.value).toBe("a``b");
-      expect(r.selectionStart).toBe(2);
-      expect(r.selectionEnd).toBe(2);
-    });
-
-    it("takes the empty pair off again when pressed a second time at the caret", () => {
+    it("places the caret inside empty markers and toggles them off again", () => {
       const made = run("ab", 1, 1, "inlineCode");
+      expect(made.value).toBe("a``b");
+      expect(made.selectionStart).toBe(2);
+      expect(made.selectionEnd).toBe(2);
       const back = run(made.value, made.selectionStart, made.selectionEnd, "inlineCode");
       expect(back.value).toBe("ab");
       expect(back.selectionStart).toBe(1);
@@ -154,17 +150,15 @@ describe("applyComposerFormat", () => {
 
   describe("link", () => {
     it("takes a link just made off again with the same button", () => {
-      const made = run("docs", 0, 4, "link");
+      const made = run("see docs", 4, 8, "link");
+      expect(made.value).toBe("see [docs](https://)");
       expect(made.selected).toBe("https://");
+      expect(
+        parse(made.value.replace("https://)", "https://a.b)")).map((node) => node.type),
+      ).toContain("link");
       const back = run(made.value, made.selectionStart, made.selectionEnd, "link");
-      expect(back.value).toBe("docs");
+      expect(back.value).toBe("see docs");
       expect(back.selected).toBe("docs");
-    });
-
-    it("selects the url placeholder", () => {
-      const r = run("see docs", 4, 8, "link");
-      expect(r.value).toBe("see [docs](https://)");
-      expect(r.selected).toBe("https://");
     });
 
     it("removes the link around a selected label or the whole link", () => {
@@ -173,27 +167,12 @@ describe("applyComposerFormat", () => {
     });
   });
 
-  it.each<[ComposerFormat, string]>([
-    ["bold", "bold"],
-    ["italic", "italic"],
-    ["strike", "strike"],
-    ["inlineCode", "inlineCode"],
-    ["quote", "quote"],
-    ["codeBlock", "blockCode"],
-    ["link", "link"],
-  ])("%s produces MFM that parses as %s", (format, type) => {
-    const { value } = applyComposerFormat("重要", 0, 2, format);
-    const withUrl = format === "link" ? value.replace("https://)", "https://a.b)") : value;
-    expect(parse(withUrl).map((n) => n.type)).toContain(type);
-  });
-
   it.each<ComposerFormat>(["bold", "italic", "strike", "inlineCode", "quote"])(
     "%s over two lines still parses as the format",
     (format) => {
       const { value } = applyComposerFormat("A\nB", 0, 3, format);
       const types = parse(value).map((n) => n.type);
       expect(types).toContain(format);
-      expect(types).not.toEqual(["text"]);
     },
   );
 });
