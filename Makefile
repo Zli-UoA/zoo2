@@ -13,10 +13,9 @@ test-e2e:
 	cd backend && DEV_AUTH_ENABLED=true cargo test --test '*'
 
 backend-dev:
-	cd backend && DEV_AUTH_ENABLED=true cargo run
+	cd backend && DEV_AUTH_ENABLED=true cargo run -- --local
 
-# HTTP 配信を backend から分離して動かす（zoo-dispatcher）。backend 側は
-# `APP_HTTP_DELIVERY_WORKER=false make backend-dev` で自分の配信を止める。
+# App HTTP 配信と履歴削除は専用プロセスで実行する。
 dispatcher-dev:
 	cd backend && cargo run --bin zoo_dispatcher
 

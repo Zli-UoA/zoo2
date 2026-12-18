@@ -110,22 +110,11 @@ jobs:
           # Keep PR files out of the runner workspace root and cache mounts.
           path: ${{ inputs.preview_pr && 'preview-source' || '.' }}
       - uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4
-      - name: Validate production registry credentials
-        if: inputs.preview_pr == ''
-        env:
-          PRODUCTION_USER: ${{ vars.GHCR_PRODUCTION_USER }}
-          PRODUCTION_TOKEN: ${{ secrets.GHCR_PRODUCTION_TOKEN }}
-        run: |
-          if { [ -n "$PRODUCTION_USER" ] && [ -z "$PRODUCTION_TOKEN" ]; } ||
-             { [ -z "$PRODUCTION_USER" ] && [ -n "$PRODUCTION_TOKEN" ]; }; then
-            echo "::error::Set GHCR_PRODUCTION_USER and GHCR_PRODUCTION_TOKEN together"
-            exit 1
-          fi
       - uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550 # v4
         with:
           registry: ghcr.io
-          username: ${{ inputs.preview_pr && github.actor || vars.GHCR_PRODUCTION_USER || github.actor }}
-          password: ${{ !inputs.preview_pr && secrets.GHCR_PRODUCTION_TOKEN || secrets.GITHUB_TOKEN }}
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
       # Immutable tags are never rewritten; a rerun for the same commit reuses what was already published.
       - name: Check existing immutable tags
         id: existing
@@ -318,22 +307,11 @@ jobs:
         with:
           persist-credentials: false
           sparse-checkout: .github/scripts
-      - name: Validate production registry credentials
-        if: inputs.preview_pr == ''
-        env:
-          PRODUCTION_USER: ${{ vars.GHCR_PRODUCTION_USER }}
-          PRODUCTION_TOKEN: ${{ secrets.GHCR_PRODUCTION_TOKEN }}
-        run: |
-          if { [ -n "$PRODUCTION_USER" ] && [ -z "$PRODUCTION_TOKEN" ]; } ||
-             { [ -z "$PRODUCTION_USER" ] && [ -n "$PRODUCTION_TOKEN" ]; }; then
-            echo "::error::Set GHCR_PRODUCTION_USER and GHCR_PRODUCTION_TOKEN together"
-            exit 1
-          fi
       - uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550 # v4
         with:
           registry: ghcr.io
-          username: ${{ vars.GHCR_PRODUCTION_USER || github.actor }}
-          password: ${{ secrets.GHCR_PRODUCTION_TOKEN || secrets.GITHUB_TOKEN }}
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
       - name: Promote current main images
         uses: actions/github-script@3a2844b7e9c422d3c10d287c895573f7108da1b3 # v9
         env:

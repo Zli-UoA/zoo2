@@ -219,7 +219,7 @@ jobs:
           test "$rc" -ne 0
           grep -q "S3_ENDPOINT must be explicitly set" <<<"$output"
 
-      - name: Start production backend with OIDC configuration
+      - name: Start production backend and delivery workers
         env:
           OIDC_ISSUER: https://id.example
           OIDC_AUDIENCE: zoo
@@ -234,7 +234,7 @@ jobs:
           "${compose[@]}" up -d --wait postgres
           "${compose[@]}" run -T --rm migrate
           "${compose[@]}" up -d --wait electric
-          "${compose[@]}" up -d backend
+          "${compose[@]}" up -d backend dispatcher slack-worker
 
           backend_id=$("${compose[@]}" ps -q backend)
           for _ in $(seq 1 60); do
@@ -245,6 +245,9 @@ jobs:
               grep -qx "OIDC_JWKS_URL=https://id.example/jwks" <<<"$env_dump"
               docker run --rm --network "container:$backend_id" curlimages/curl:8.10.1 \
                 -fsS http://127.0.0.1:8000/health
+              docker run --rm --network "container:$backend_id" curlimages/curl:8.10.1 \
+                -fsS --fail-early --retry 5 --retry-connrefused --retry-delay 1 \
+                http://dispatcher:8081/healthz http://slack-worker:8082/healthz
               exit 0
             fi
             sleep 1
@@ -254,7 +257,7 @@ jobs:
 
       - name: Show container logs
         if: failure()
-        run: docker compose --project-directory . -f infra/compose.stack.yaml logs backend postgres migrate electric
+        run: docker compose --project-directory . -f infra/compose.stack.yaml logs backend dispatcher slack-worker postgres migrate electric
 
       - name: Stop containers
         if: always()

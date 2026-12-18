@@ -11,14 +11,8 @@ pub(super) const DESCRIPTOR: Descriptor = Descriptor {
     id: "activitypub",
     name: "ActivityPub",
     queue_due_sql: citadel_federation::QUEUE_DUE_SQL,
-    mode_env: "ZOO_INTEGRATION_ACTIVITYPUB_MODE",
-    legacy_mode: |dedicated| {
-        if dedicated {
-            Mode::Dedicated
-        } else {
-            Mode::Embedded
-        }
-    },
+    production: Mode::Embedded,
+    socket_configured: || std::env::var_os("FEDERATION_WORKER_SOCKET").is_some(),
     configure_api,
     routes: activitypub::router,
     start_embedded: |state, workers| {
@@ -37,7 +31,7 @@ fn configure_api(mode: Mode, _: &Config) -> anyhow::Result<()> {
 }
 
 pub(super) async fn run_dedicated() -> anyhow::Result<()> {
-    worker::run(&DESCRIPTOR, "zoo-federation-worker", async {
+    worker::run("zoo-federation-worker", async {
         let url = database_url_from_env();
         activitypub::base_url()?;
         let host = std::env::var("FEDERATION_WORKER_HOST").unwrap_or_else(|_| "0.0.0.0".into());

@@ -1,17 +1,19 @@
-/// 既存配備は個別スイッチを維持し、専用配備では一括して停止する。
-pub fn dedicated_delivery(mode: Option<&str>) -> anyhow::Result<bool> {
-    match mode {
-        None | Some("" | "embedded") => Ok(false),
-        Some("dedicated") => Ok(true),
-        _ => anyhow::bail!("ZOO_DELIVERY_MODE must be embedded or dedicated"),
-    }
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ApiRole {
+    Production,
+    Preview,
+    Local,
 }
-#[test]
-fn delivery_mode_is_explicit() {
-    assert!(!dedicated_delivery(None).unwrap());
-    assert!(!dedicated_delivery(Some("embedded")).unwrap());
-    assert!(dedicated_delivery(Some("dedicated")).unwrap());
-    assert!(dedicated_delivery(Some("external")).is_err());
+
+impl ApiRole {
+    pub fn resolve(environment: &str, args: &[String]) -> anyhow::Result<Self> {
+        match (environment, args) {
+            ("production", []) => Ok(Self::Production),
+            ("development", [arg]) if arg == "--local" => Ok(Self::Local),
+            (_, []) => Ok(Self::Preview),
+            _ => anyhow::bail!("Only development accepts --local"),
+        }
+    }
 }
 
 #[test]

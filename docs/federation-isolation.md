@@ -21,7 +21,7 @@ ZAP は公開中の承認済み版、App と installation の状態、ui:write�
 
 1. zoo2-infra で、表の所有者から分離したログインロール zoo_public_api と zoo_federation_worker を用意する。どちらにも管理権限や他の実行ロールへの切り替え権限を与えない。API の既存業務権限は別途必要。所有者が [ワーカー権限](../backend/sql/federation-grants.sql) を適用する。
 2. API と同じ ACTIVITYPUB_BASE_URL と ENVIRONMENT で zoo_federation_worker を起動する。両プロセスだけがアクセスできる、同じ UID の専用ディレクトリを共有する。FEDERATION_WORKER_SOCKET に同じ絶対パスを指定する。例は `/run/zoo-federation/worker.sock`。この Unix ソケットの利用者には署名付き GET を依頼する権限があるため、外部公開や他サービスとの共有は禁止する。ヘルスチェック用 TCP ポートには RPC を登録しない。
-3. API に ZOO_DELIVERY_MODE=dedicated と FEDERATION_WORKER_SOCKET を設定する。専用モードは App と Slack の配送も切り替えるので、既存の専用ワーカーの稼働を先に確認する。ソケット未設定なら同期取得と鍵操作は従来どおり各プロセス内で行う。空文字、相対パス、API の embedded との併用は起動エラー。設定後にワーカーが停止しても API が直接通信する経路には戻らない。
+3. API に FEDERATION_WORKER_SOCKET を設定すると、連合配送と BlurHash を専用ワーカーに委譲する。ソケット未設定なら同期取得と鍵操作は従来どおり各プロセス内で行う。空文字、相対パス、Preview での指定は起動エラー。設定後にワーカーが停止しても API が直接通信する経路には戻らない。
 4. 全 API が切り替わったら所有者が [API 権限](../backend/sql/federation-api.sql) を適用する。API は既存キューを参照し、配送先と本文を登録できる。秘密鍵と試行・リース・完了状態の更新はワーカーだけが扱う。Actor の公開鍵取得、プロフィール更新、キューの滞留と再試行を確認する。復旧時は旧権限と接続先を復元してからソケット設定を外す。既存のキューは残す。
 
 両方とも既存の DATABASE_URL を使う。専用接続先は zoo2-infra の zoo-public-api-db と zoo-federation-worker-db の各 DATABASE_URL キーを sops で管理する。新しいアプリ用 Secret 変数は不要。
