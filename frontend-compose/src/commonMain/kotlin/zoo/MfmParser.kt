@@ -36,6 +36,9 @@ fun isWorkspaceEmojiCandidate(code: String): Boolean =
 internal const val inlineEscapes = "\\`*_{}[]()#+-.!~$<>@:"
 
 private val functionHeader = Regex("[A-Za-z0-9_]+(?:\\.[A-Za-z0-9_=,+.\\-]+)?[ \\t\\n]")
+private const val standardMfmLimit = 256
+// Recursive grammar and escapes need Zoo's delimiter rules and shared work budget.
+private const val nestedMfmMarkers = "<([「（\\`*_~"
 private val formats = listOf(
     Triple("<small>", "</small>", "small"),
     Triple("<b>", "</b>", "bold"),
@@ -50,6 +53,8 @@ private val formats = listOf(
 )
 
 internal data class InlineSlice(val token: Inline, val start: Int, val end: Int)
+
+internal expect fun parseStandardMfm(source: String, body: String = source): Inline?
 
 fun parseInline(source: String, customEmojis: Set<String> = emptySet()): List<Inline> =
     inlineSlices(source, customEmojis).map { it.token }
@@ -171,6 +176,53 @@ private class MfmScanner(length: Int) {
         ) to (urlEnd + 1)
     }
 
+    private fun styleAt(source: String, at: Int): InlineSlice? {
+        for ((open, close, kind) in formats) {
+            if (!source.startsWith(open, at)) continue
+            val single = open.length == 1
+            if (single && source.getOrNull(at - 1)?.isLetterOrDigit() == true) continue
+            val start = at + open.length
+            val standard = standardContainerAt(source, at, start, close, if (kind == "tada") "effect" else kind)
+            if (standard != null) return standard
+
+            val stop = closing(source, start, close, open.takeIf { it.startsWith('<') }) ?: continue
+            if (stop == start) continue
+            val body = source.substring(start, stop)
+            if (single && '\n' in body) continue
+            val token = if (kind == "tada") Inline("$[tada $body]", "effect") else Inline(body, kind)
+            return InlineSlice(token, at, stop + close.length)
+        }
+        return null
+    }
+
+    /**
+     * The upstream finder has no work limit. Delegate bounded forms whose delimiters cannot be
+     * hidden by a nested function, escape, or literal. Zoo's scanner handles the other forms.
+     */
+    private fun standardContainerAt(
+        source: String, at: Int, start: Int, close: String, kind: String, workStart: Int = start,
+    ): InlineSlice? {
+        var end = start
+        val limit = minOf(source.length, at + standardMfmLimit)
+        val single = close == "*" || close == "_"
+        while (end < limit) {
+            if (source.startsWith(close, end)) {
+                if (end == start || (close == "*" && source.startsWith("**", end))) return null
+                val stop = end + close.length
+                val work = end - workStart + 1
+                if (stop > limit || work > remaining) return null
+                val token = parseStandardMfm(source.substring(at, stop), source.substring(start, end)) ?: return null
+                if (token.kind != kind) return null
+                remaining -= work
+                return InlineSlice(token, at, stop)
+            }
+            val ch = source[end]
+            if (ch in nestedMfmMarkers || (single && ch == '\n')) return null
+            end++
+        }
+        return null
+    }
+
     fun inlineSlices(source: String, customEmojis: Set<String>): List<InlineSlice> {
         val result = mutableListOf<InlineSlice>()
         var at = 0
@@ -184,6 +236,7 @@ private class MfmScanner(length: Int) {
         }
         while (at < source.length) {
             if (!step()) break
+            val function = if (source.startsWith("$[", at)) functionHeader.matchAt(source, at + 2) else null
             var token: Inline? = null
             var end = at
             val literal = literalEnd(source, at)
@@ -214,8 +267,12 @@ private class MfmScanner(length: Int) {
                 pending.append(source[at + 1])
                 at += 2
                 continue
-            } else if (source.startsWith("$[", at) && functionHeader.matchAt(source, at + 2) != null) {
-                functionEnd(source, at)?.let {
+            } else if (function != null) {
+                val standard = standardContainerAt(source, at, function.range.last + 1, "]", "effect", workStart = at + 2)
+                if (standard != null) {
+                    token = standard.token
+                    end = standard.end
+                } else functionEnd(source, at)?.let {
                     end = it
                     token = Inline(source.substring(at, end), "effect")
                 }
@@ -226,17 +283,10 @@ private class MfmScanner(length: Int) {
                     end = link.second
                 }
                 else {
-                    for ((open, close, kind) in formats) {
-                        if (!source.startsWith(open, at)) continue
-                        // Single delimiters inside words are literal.
-                        if (open.length == 1 && source.getOrNull(at - 1)?.isLetterOrDigit() == true) continue
-                        val stop = closing(source, at + open.length, close, open.takeIf { it.startsWith('<') }) ?: continue
-                        if (stop == at + open.length) continue
-                        val body = source.substring(at + open.length, stop)
-                        if (open.length == 1 && '\n' in body) continue
-                        token = if (kind == "tada") Inline("$[tada $body]", "effect") else Inline(body, kind)
-                        end = stop + close.length
-                        break
+                    val style = styleAt(source, at)
+                    if (style != null) {
+                        token = style.token
+                        end = style.end
                     }
                     val atom = if (token == null) atoms.matchAt(source, at) else null
                     val mayBeCustomEmoji = source[at] == ':' && customEmojis.isNotEmpty()
@@ -266,13 +316,17 @@ private class MfmScanner(length: Int) {
                             if (!overlapsRegistered && (kind !in setOf("mention", "hashtag") || boundary)) {
                                 val trimmed = if (kind == "link") leadingUrl(value) else value
                                 if (trimmed != null) {
-                                    token = Inline(trimmed, kind, trimmed.takeIf { kind == "link" }, kind == "link")
+                                    token = standardAtom(trimmed, kind)
+                                        ?: Inline(trimmed, kind, trimmed.takeIf { kind == "link" }, kind == "link")
                                     end = at + trimmed.length
                                 }
                             }
                         }
                     }
                 }
+            }
+            if (token != null && end - at <= standardMfmLimit && token.kind in standardBoundedKinds) {
+                token = standardBoundedToken(source.substring(at, end), token)
             }
             if (token != null) {
                 flush()
@@ -353,6 +407,28 @@ private class MfmScanner(length: Int) {
         return result
     }
 
+}
+
+private val standardBoundedKinds = setOf("code", "plain", "math", "link")
+
+private fun standardBoundedToken(source: String, fallback: Inline): Inline {
+    val safe = when (fallback.kind) {
+        "code" -> !source.startsWith("```") && '´' !in source
+        "plain", "math" -> true
+        "link" -> fallback.url?.none { it in "([" } == true &&
+            (if (fallback.bare) source.startsWith('<') else fallback.value.none { it in nestedMfmMarkers })
+        else -> false
+    }
+    if (!safe) return fallback
+    val token = parseStandardMfm(source, fallback.value)
+    return token?.takeIf { it == fallback } ?: fallback
+}
+
+private fun standardAtom(source: String, kind: String): Inline? {
+    // These punctuation marks can start a recursive URL/hashtag or a different inline construct.
+    if (kind == "accountEmoji" || source.length > standardMfmLimit ||
+        (kind in setOf("link", "hashtag") && source.any { it in "([「（" })) return null
+    return parseStandardMfm(source)?.takeIf { it.kind == kind && it.value == source }
 }
 
 data class MessageHeadingBlock(val content: String, val level: Int? = null)

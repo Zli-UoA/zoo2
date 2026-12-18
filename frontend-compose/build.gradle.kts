@@ -32,6 +32,8 @@ kotlin {
         }
         if (androidEnabled) named("androidMain") {
             dependencies {
+                // v0.0.3 ships a public release JAR with Java 8 bytecode and Kotlin 1.7 metadata.
+                implementation("com.github.samunohito:mfm.kt:0.0.3")
                 implementation("io.ktor:ktor-client-okhttp:3.1.3"); implementation("com.squareup.okhttp3:okhttp:4.12.0")
                 // zoo-crypto の UniFFI バインディング（#353）が使う。Android の各 ABI の libjnidispatch.so は aar に入っている。
                 implementation("net.java.dev.jna:jna:$jnaVersion@aar")
