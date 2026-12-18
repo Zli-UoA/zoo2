@@ -87,6 +87,11 @@ describe("MfmContent", () => {
     expect(render("$[constructor hello]")).toBe("$[constructor hello]");
   });
 
+  it("does not render a javascript: URL as a custom emoji image", () => {
+    expect(render(":party:", { emojiUrls: { party: "javascript:alert(1)" } })).not.toContain(
+      "<img",
+    );
+  });
   it("renders math, highlights code and escapes unknown languages", () => {
     expect(render("\\(x^2\\)")).toContain('class="katex"');
     expect(render("\\[x^2\\]")).toContain("katex-display");
