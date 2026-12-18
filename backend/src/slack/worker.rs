@@ -2839,14 +2839,37 @@ fn merge_page_parts(first: &mut SlackMessage, rest: &[&SlackMessage], policy: &F
                 let mut complete = file.clone();
                 fill_file_metadata(&mut complete, current, policy);
                 *current = complete;
+            } else {
+                // URL がなくても、空の本文を補う表示名は残す。
+                fill_file_name(current, file);
             }
         }
     }
 }
-fn fill_file_metadata(current: &mut SlackFile, extra: &SlackFile, policy: &FilePolicy) {
-    if current.display_name().is_none() {
-        current.name = extra.display_name().map(str::to_owned);
+
+fn fill_file_name(current: &mut SlackFile, extra: &SlackFile) {
+    if !current.is_visible_file()
+        || !extra.is_visible_file()
+        || current.id.trim().is_empty()
+        || current.display_name().is_some()
+    {
+        return;
     }
+    // 空白だけの name は title を隠す。解析済み ZIP の件数を変えず、統合時だけ補う。
+    current.name = [
+        current.title.as_deref(),
+        extra.name.as_deref(),
+        extra.title.as_deref(),
+    ]
+    .into_iter()
+    .flatten()
+    .map(str::trim)
+    .find(|name| !name.is_empty())
+    .map(str::to_owned);
+}
+
+fn fill_file_metadata(current: &mut SlackFile, extra: &SlackFile, policy: &FilePolicy) {
+    fill_file_name(current, extra);
     if current.size.is_none() && extra.size.is_some() {
         current.size = extra.size;
         if !policy.can_download(current) {
@@ -2858,6 +2881,62 @@ fn fill_file_metadata(current: &mut SlackFile, extra: &SlackFile, policy: &FileP
         if !policy.can_download(current) {
             current.mimetype = None;
         }
+    }
+}
+
+#[test]
+fn duplicate_files_keep_visible_names_without_granting_downloads() {
+    let message =
+        |file| serde_json::from_value::<SlackMessage>(json!({"ts":"2","files":[file]})).unwrap();
+    let bare = message(json!({"id":"F"}));
+    for token in [false, true] {
+        let policy = FilePolicy {
+            token,
+            max_size: 100,
+            base_url: "https://files.slack.com".into(),
+        };
+        for (file, expected) in [
+            (
+                json!({"id":"F","name":" report.pdf ","title":"other"}),
+                Some("report.pdf"),
+            ),
+            (
+                json!({"id":"F","name":" ","title":" report.pdf "}),
+                Some("report.pdf"),
+            ),
+            (json!({"id":"F","name":" ","title":" "}), None),
+            (
+                json!({"id":"F","title":"report.pdf","url_private_download":"https://example.org/file"}),
+                Some("report.pdf"),
+            ),
+        ] {
+            let named = message(file);
+            for (mut first, next) in [(bare.clone(), &named), (named.clone(), &bare)] {
+                let original = first.files[0].url_private_download.clone();
+                merge_page_parts(&mut first, &[next, next], &policy);
+                assert_eq!(first.files.len(), 1);
+                assert_eq!(first.files[0].display_name(), expected);
+                assert_eq!(first.files[0].url_private_download, original);
+                assert!(!policy.can_download(&first.files[0]));
+            }
+        }
+        for mode in ["tombstone", "external", "hidden_by_limit"] {
+            let mut first = bare.clone();
+            merge_message_parts(
+                &mut first,
+                &message(json!({"id":"F","mode":mode,"name":"hidden"})),
+                &policy,
+            );
+            assert_eq!(first.files[0].display_name(), None);
+        }
+        let mut first = bare.clone();
+        merge_message_parts(
+            &mut first,
+            &message(json!({"id":"other","name":"other.pdf"})),
+            &policy,
+        );
+        assert_eq!(first.files[0].display_name(), None);
+        assert_eq!(first.files[1].display_name(), Some("other.pdf"));
     }
 }
 
