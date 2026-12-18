@@ -996,17 +996,19 @@ async fn blocks(
         .map(|d| d.fallback_text(crate::validation::MAX_MESSAGE_CONTENT_LENGTH));
     let content = current["content"].as_str().unwrap_or_default();
     let regenerate = content.is_empty() || previous.as_deref() == Some(content);
-    toasty::sql::statement(
-        // 旧形式の入力では app_blocks にも同じ一覧を残し、移行前のクライアントでも表示・操作できるようにする
-        "UPDATE messages SET components=$2,app_blocks=NULLIF($6,''),app_origin_id=$3,content=CASE WHEN $5='1' THEN $4 ELSE content END,updated_at=CURRENT_TIMESTAMP WHERE id=$1",
+    // 旧形式の入力では移行前のクライアント向けに app_blocks も保存する。
+    let legacy = legacy_input(&b, format)
+        .map(|v| v.to_string())
+        .unwrap_or_default();
+    citadel_core::message_extensions::set_components(
+        &mut tx,
+        &id,
+        &doc.to_json(),
+        &p.app_id,
+        &fallback,
+        if regenerate { "1" } else { "" },
+        &legacy,
     )
-    .bind(id.as_str())
-    .bind(doc.to_json())
-    .bind(p.app_id.as_str())
-    .bind(fallback)
-    .bind(if regenerate { "1" } else { "" })
-    .bind(legacy_input(&b, format).map(|v| v.to_string()).unwrap_or_default())
-    .exec(&mut tx)
     .await?;
     // 最後の文（投稿の UPDATE。トリガーがスレッドの親の行をロックするので、同じスレッドの別の返信を待ちうる）の後、
     // コミットの前に、トークンと文脈の期限を確かめ直す。失効は 401、期限切れは 403 で、部品・使用回数・監査を
@@ -1326,6 +1328,12 @@ async fn unfurl(
     };
     let mut db = s.db.clone();
     let mut tx = db.transaction().await?;
+    one(
+        &mut tx,
+        "SELECT '{}'::text FROM messages WHERE id=$1 FOR NO KEY UPDATE",
+        &[&id],
+    )
+    .await?;
     let message = crate::models::Message::get_by_id(&mut tx, id.as_str()).await?;
     p.channel(&mut tx, &message.channel_id, true).await?;
     if message.deleted_at.is_some() || !message.content.split_whitespace().any(|word| word == b.url)
@@ -1335,7 +1343,12 @@ async fn unfurl(
         ));
     }
     toasty::sql::statement("INSERT INTO app_link_unfurls(message_id,installation_id,url,components,card) VALUES($1,$2,$3,$4,NULLIF($5,'')) ON CONFLICT(message_id,installation_id,url) DO UPDATE SET components=EXCLUDED.components,card=EXCLUDED.card").bind(id.as_str()).bind(p.installation_id).bind(b.url).bind(doc.to_json()).bind(b.card.as_ref().map(|c| c.to_string()).unwrap_or_default()).exec(&mut tx).await?;
-    toasty::sql::statement("UPDATE messages SET app_unfurls=(SELECT COALESCE(jsonb_agg(jsonb_strip_nulls(jsonb_build_object('app_id',i.app_id,'name',a.name,'url',u.url,'card',u.card::jsonb,'components',u.components::jsonb))),'[]'::jsonb)::text FROM app_link_unfurls u JOIN app_installations i ON i.id=u.installation_id JOIN apps a ON a.id=i.app_id WHERE u.message_id=$1),updated_at=CURRENT_TIMESTAMP WHERE id=$1").bind(id.as_str()).exec(&mut tx).await?;
+    let projection = one(
+        &mut tx,
+        "SELECT COALESCE(jsonb_agg(jsonb_strip_nulls(jsonb_build_object('app_id',i.app_id,'name',a.name,'url',u.url,'card',u.card::jsonb,'components',u.components::jsonb))),'[]'::jsonb)::text FROM app_link_unfurls u JOIN app_installations i ON i.id=u.installation_id JOIN apps a ON a.id=i.app_id WHERE u.message_id=$1",
+        &[&id],
+    ).await?;
+    citadel_core::message_extensions::set_unfurls(&mut tx, &id, &projection.to_string()).await?;
     tx.commit().await?;
     Ok(Json(json!({"id":id})))
 }

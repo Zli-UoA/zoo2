@@ -982,3 +982,25 @@ mod tests {
         assert!(m.validate().is_ok());
     }
 }
+
+fn resource_not_found() -> AppError {
+    AppError::NotFound("App resource not found".into())
+}
+
+impl From<citadel_core::ResourceError> for AppError {
+    fn from(error: citadel_core::ResourceError) -> Self {
+        match error {
+            citadel_core::ResourceError::Database(error) => error.into(),
+            error => Self::Internal(error.into()),
+        }
+    }
+}
+
+impl From<citadel_media::ResourceError> for AppError {
+    fn from(error: citadel_media::ResourceError) -> Self {
+        match error {
+            citadel_media::ResourceError::Database(error) => error.into(),
+            error => Self::Internal(error.into()),
+        }
+    }
+}
