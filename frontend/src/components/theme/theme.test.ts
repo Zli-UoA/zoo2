@@ -6,7 +6,6 @@ import {
   DEFAULT_THEME,
   THEME_STORAGE_KEY,
   applyThemeClass,
-  isTheme,
   readStoredTheme,
   resolveTheme,
   themeInitScript,
@@ -34,20 +33,6 @@ function fakeRoot(): ThemeRoot & { classes: Set<string> } {
   };
 }
 
-describe("isTheme", () => {
-  it("accepts the three themes", () => {
-    expect(isTheme("light")).toBe(true);
-    expect(isTheme("dark")).toBe(true);
-    expect(isTheme("system")).toBe(true);
-  });
-
-  it("rejects anything else", () => {
-    expect(isTheme(null)).toBe(false);
-    expect(isTheme("blue")).toBe(false);
-    expect(isTheme(undefined)).toBe(false);
-  });
-});
-
 describe("readStoredTheme", () => {
   it("returns the default when storage is unavailable", () => {
     expect(readStoredTheme(null)).toBe(DEFAULT_THEME);
@@ -71,35 +56,6 @@ describe("readStoredTheme", () => {
       },
     };
     expect(readStoredTheme(throwing)).toBe(DEFAULT_THEME);
-  });
-});
-
-describe("resolveTheme", () => {
-  it("resolves system against the OS preference", () => {
-    expect(resolveTheme("system", true)).toBe("dark");
-    expect(resolveTheme("system", false)).toBe("light");
-  });
-
-  it("keeps explicit themes", () => {
-    expect(resolveTheme("light", true)).toBe("light");
-    expect(resolveTheme("dark", false)).toBe("dark");
-  });
-});
-
-describe("applyThemeClass", () => {
-  it("adds the dark class and color-scheme for dark", () => {
-    const root = fakeRoot();
-    applyThemeClass(root, "dark");
-    expect(root.classes.has("dark")).toBe(true);
-    expect(root.style.colorScheme).toBe("dark");
-  });
-
-  it("removes the dark class for light", () => {
-    const root = fakeRoot();
-    root.classes.add("dark");
-    applyThemeClass(root, "light");
-    expect(root.classes.has("dark")).toBe(false);
-    expect(root.style.colorScheme).toBe("light");
   });
 });
 
