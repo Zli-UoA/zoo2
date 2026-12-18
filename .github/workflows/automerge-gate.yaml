@@ -52,12 +52,10 @@ permissions:
 
 jobs:
   resolve:
-    # requested invalidates old success even while queued. Reruns only get
-    # in_progress. Keep completed for the final snapshot, including forks.
+    # Keep in_progress even on the first attempt: requested may have failed
+    # to resolve the PR before revoking a previous success on the same SHA.
     # Badges and image publishing also run on the default branch without a PR.
     if: >-
-      (github.event_name != 'workflow_run' || github.event.action != 'in_progress' ||
-       github.event.workflow_run.run_attempt != 1) &&
       (github.event_name != 'workflow_run' ||
        !contains(fromJSON('["push","status","workflow_run","schedule"]'), github.event.workflow_run.event) ||
        github.event.workflow_run.head_branch != github.event.repository.default_branch ||
