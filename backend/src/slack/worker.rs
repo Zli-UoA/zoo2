@@ -285,7 +285,11 @@ async fn run_selected(
 async fn claim(s: &WorkerState, id: Option<&str>) -> Result<Option<Job>, AppError> {
     let mut db = s.db.clone();
     let mut tx = db.transaction().await?;
-    let token = uuid::Uuid::new_v4().to_string();
+    let token = format!(
+        "zip-v2:{}:{}",
+        super::local::storage_scope(&s.config.s3),
+        uuid::Uuid::new_v4()
+    );
     // 処理中にプロセスが落ちると fail() を通らないので、試行回数の上限はここでも見る
     let exhausted = if id.is_some() {
         Vec::new()
@@ -308,7 +312,7 @@ async fn claim(s: &WorkerState, id: Option<&str>) -> Result<Option<Job>, AppErro
         &mut tx,
         &format!(
             "WITH c AS (SELECT id FROM slack_import_jobs \
-             WHERE status IN ('analyzing','importing','fetching_files') {filter} AND available_at<=now() \
+             WHERE status IN ('analyzing','importing','fetching_files') {filter} AND available_at<=now() AND (storage_scope IS NULL OR storage_scope=split_part($1,':',2)) \
              AND (lease_until IS NULL OR lease_until<now()) AND attempts<{MAX_ATTEMPTS} \
              ORDER BY created_at,id FOR UPDATE SKIP LOCKED LIMIT 1) \
              UPDATE {jobs} j SET attempts=j.attempts+1,lease_until=now()+{LEASE_SQL},\
@@ -450,6 +454,13 @@ async fn fail(s: &WorkerState, job: &Job, error: &AppError) -> Result<(), AppErr
 
 /// ストレージに置いた ZIP を消す (失敗しても取り込みの結果には影響しない)
 async fn discard_zip(s: &WorkerState, row: &serde_json::Value) -> bool {
+    if row["scope"]
+        .as_str()
+        .is_some_and(|scope| scope != super::local::storage_scope(&s.config.s3))
+    {
+        tracing::warn!("Slack ZIP storage mismatch; leaving deletion pending");
+        return false;
+    }
     let Some(id) = row["id"].as_str() else {
         return false;
     };
@@ -588,7 +599,7 @@ pub async fn cleanup(s: &impl super::WorkerSource) -> Result<(), AppError> {
     // もう一度だけ消す (消したら storage_key を空にして、次からは対象にしない)
     let late = query(
         &mut tx,
-        "SELECT json_build_object('id',id,'key',storage_key)::text FROM slack_import_jobs \
+        "SELECT json_build_object('id',id,'scope',storage_scope,'key',storage_key)::text FROM slack_import_jobs \
          WHERE source_id IS NULL AND status IN ('cancelled','failed') AND storage_key='slack-imports/'||id||'/export.zip' \
          AND updated_at<now()-make_interval(secs=>$1::double precision) FOR UPDATE SKIP LOCKED",
         &[&(s.config.s3.presigned_put_expiry_secs + LATE_UPLOAD_GRACE_SECS).to_string()],

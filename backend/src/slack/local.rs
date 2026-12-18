@@ -11,8 +11,8 @@ pub(super) enum Command {
     List(String, Option<String>),
     UserName(String, String, String),
     CheckPrivate(String, api_import::StartRequest, Option<String>),
-    Verify(String, i64),
-    Delete(String),
+    Verify(String, i64, String),
+    Delete(String, String),
     HasBot,
     Notice(String, Value),
 }
@@ -41,7 +41,12 @@ async fn execute(
         Command::List(id, _) => api_import::list_for(s, id).await,
         Command::CheckPrivate(id, body, _) => api_import::start_for(s, id, body).await,
         Command::HasBot => Ok(Json(json!(s.config.slack.import_bot_token.is_some()))),
-        Command::Verify(id, size) => {
+        Command::Verify(_, _, scope) | Command::Delete(_, scope)
+            if scope != storage_scope(&s.config.s3) =>
+        {
+            Err(AppError::Conflict("Slack ZIP storage mismatch".into()))
+        }
+        Command::Verify(id, size, _) => {
             crate::storage::verify_uploaded_object(
                 &s.s3_client,
                 &s.config.s3.bucket,
@@ -52,7 +57,7 @@ async fn execute(
             .await?;
             Ok(Json(Value::Null))
         }
-        Command::Delete(id) => {
+        Command::Delete(id, _) => {
             crate::storage::delete_storage_object(&s.s3_client, &s.config.s3.bucket, &zip(&id)?)
                 .await?;
             Ok(Json(Value::Null))
@@ -62,6 +67,20 @@ async fn execute(
             Ok(Json(Value::Null))
         }
     }
+}
+
+// 資格情報を含めず、署名付き PUT と内部アクセスの宛先を両方比較する。
+pub(super) fn storage_scope(s: &crate::config::S3Config) -> String {
+    use sha2::{Digest, Sha256};
+    let destination = json!([
+        s.endpoint,
+        s.public_endpoint,
+        s.bucket,
+        s.region,
+        s.force_path_style
+    ]);
+    use base64::Engine;
+    base64::engine::general_purpose::URL_SAFE_NO_PAD.encode(Sha256::digest(destination.to_string()))
 }
 
 pub(super) fn zip(id: &str) -> Result<String, AppError> {
@@ -174,6 +193,18 @@ mod tests {
         config.slack.team_id = None;
         let db = crate::db::init_db(&config.database_url).await?;
         let mut worker = AppState::new(db, config).worker_state().into_owned();
+        let mut other = worker.config.s3.clone();
+        other.bucket.push_str("-other");
+        let id = uuid::Uuid::new_v4().to_string();
+        for cmd in [
+            Command::Verify(id.clone(), 1, storage_scope(&other)),
+            Command::Delete(id, storage_scope(&other)),
+        ] {
+            assert!(matches!(
+                execute(State(worker.clone()), Json(cmd)).await,
+                Err(AppError::Conflict(_))
+            ));
+        }
         for team in [None, Some("old".to_owned())] {
             worker.config.slack.team_id = team;
             let list = Command::List("user".into(), Some("new".into()));

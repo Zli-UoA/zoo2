@@ -10,4 +10,4 @@ WITH due AS MATERIALIZED (
 )
 UPDATE slack_import_jobs j SET available_at=now()+interval '1 minute'
 FROM pinned WHERE j.ctid=pinned.ctid
-RETURNING json_build_object('id',j.id,'key',j.storage_key)::text
+RETURNING json_build_object('id',j.id,'scope',j.storage_scope,'key',j.storage_key)::text

@@ -2081,6 +2081,7 @@ CREATE TABLE slack_import_jobs (
   source_id text,
   import_progress text,
   handoffs integer NOT NULL DEFAULT 0,
+  storage_scope text,
   PRIMARY KEY (id),
   CONSTRAINT slack_import_jobs_status_check CHECK (status IN (
     'uploading', 'analyzing', 'ready', 'importing',
@@ -2093,6 +2094,20 @@ CREATE TABLE slack_import_jobs (
     FOREIGN KEY (source_id) REFERENCES slack_import_jobs (id)
     ON UPDATE CASCADE ON DELETE RESTRICT
 );
+-- 旧ワーカーの UUID だけのリースでは、新しい集計条件のジョブを取得できない。
+CREATE FUNCTION check_slack_zip_lease() RETURNS trigger LANGUAGE plpgsql AS $$
+BEGIN
+  IF NOT starts_with(NEW.lease_token, 'zip-v2:' || OLD.storage_scope || ':') THEN
+    RETURN NULL;
+  END IF;
+  RETURN NEW;
+END
+$$;
+CREATE TRIGGER check_slack_zip_lease BEFORE UPDATE OF lease_token ON slack_import_jobs
+  FOR EACH ROW WHEN (OLD.storage_scope IS NOT NULL AND NEW.lease_token IS NOT NULL
+    AND OLD.lease_token IS DISTINCT FROM NEW.lease_token)
+  EXECUTE FUNCTION check_slack_zip_lease();
+
 
 CREATE INDEX idx_slack_import_jobs_runnable ON slack_import_jobs (available_at)
   WHERE status IN ('analyzing', 'importing', 'fetching_files');

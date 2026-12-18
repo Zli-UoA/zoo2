@@ -119,6 +119,7 @@ erDiagram
       text source_id FK
       text import_progress
       integer handoffs
+      text storage_scope
     }
     slack_import_jobs }o--o| users : slack_import_jobs_created_by_fkey
     slack_import_jobs }o--o| slack_import_jobs : slack_import_jobs_source_id_fkey

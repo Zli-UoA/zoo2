@@ -372,13 +372,14 @@ async fn create(
     let id = uuid::Uuid::new_v4().to_string();
     let key = format!("slack-imports/{id}/export.zip");
     toasty::sql::statement(
-        "INSERT INTO slack_import_jobs(id,created_by,file_name,file_size,storage_key) VALUES($1,$2,$3,$4::bigint,$5)",
+        "INSERT INTO slack_import_jobs(id,created_by,file_name,file_size,storage_key,storage_scope) VALUES($1,$2,$3,$4::bigint,$5,$6)",
     )
     .bind(id.as_str())
     .bind(user.id.as_str())
     .bind(file_name)
     .bind(body.file_size.to_string())
     .bind(key.as_str())
+    .bind(super::local::storage_scope(&s.config.s3))
     .exec(&mut tx)
     .await?;
 
@@ -401,6 +402,20 @@ async fn create(
     })))
 }
 
+async fn check_storage(
+    tx: &mut toasty::Transaction<'_>,
+    id: &str,
+    scope: &str,
+) -> Result<(), AppError> {
+    if !query(tx, include_str!("check_storage.sql"), &[id, scope])
+        .await?
+        .is_empty()
+    {
+        return Err(AppError::Conflict("Slack ZIP storage mismatch".into()));
+    }
+    Ok(())
+}
+
 async fn uploaded(
     State(s): State<AppState>,
     user: AuthUser,
@@ -409,6 +424,8 @@ async fn uploaded(
     let mut db = s.db.clone();
     let mut tx = db.transaction().await?;
     require_admin(&mut tx, &s, &user).await?;
+    let scope = super::local::storage_scope(&s.config.s3);
+    check_storage(&mut tx, &id, &scope).await?;
     let job = load_job(&mut tx, &id).await?;
     if job["status"] != "uploading" {
         return Err(AppError::Conflict(
@@ -418,15 +435,19 @@ async fn uploaded(
     tx.commit().await?;
     let _ = call(
         &s,
-        Command::Verify(id.clone(), job["file_size"].as_i64().unwrap_or(-1)),
+        Command::Verify(
+            id.clone(),
+            job["file_size"].as_i64().unwrap_or(-1),
+            scope.clone(),
+        ),
     )
     .await?;
     let mut tx = db.transaction().await?;
     require_admin(&mut tx, &s, &user).await?;
     transition(
         &mut tx,
-        "UPDATE slack_import_jobs SET status='analyzing',available_at=now(),attempts=0,error=NULL,updated_at=now() WHERE id=$1 AND status='uploading'",
-        &[&id],
+        "UPDATE slack_import_jobs SET status='analyzing',storage_scope=$2,available_at=now(),attempts=0,error=NULL,updated_at=now() WHERE id=$1 AND status='uploading'",
+        &[&id,&scope],
     )
     .await?;
     let job = load_job(&mut tx, &id).await?;
@@ -449,21 +470,24 @@ async fn start(
     let mut db = s.db.clone();
     let mut tx = db.transaction().await?;
     require_admin(&mut tx, &s, &user).await?;
+    let scope = super::local::storage_scope(&s.config.s3);
     let mut export = lock_export(&mut tx, &id).await?;
+    check_storage(&mut tx, &id, &scope).await?;
     if export["analysis"]["count_version"] != 1 {
         // サイズだけを確認し、旧条件との件数照合はリース更新のある取り込みジョブで行う。
         let size = export["file_size"].as_i64().unwrap_or(-1);
         tx.commit().await?;
-        let _ = call(&s, Command::Verify(id.clone(), size)).await?;
+        let _ = call(&s, Command::Verify(id.clone(), size, scope.clone())).await?;
         tx = db.transaction().await?;
         require_admin(&mut tx, &s, &user).await?;
         export = lock_export(&mut tx, &id).await?;
+        check_storage(&mut tx, &id, &scope).await?;
         if export["file_size"] != size {
             return Err(AppError::Conflict("Slack export changed".into()));
         }
     }
     let (total, approved) = validate_mappings(&mut tx, &export, &body.mappings).await?;
-    let run = create_run(&mut tx, &export, &user.id, approved, total).await?;
+    let run = create_run(&mut tx, &export, &user.id, approved, total, &scope).await?;
     tx.commit().await?;
     Ok(Json(run))
 }
@@ -637,6 +661,7 @@ pub(crate) async fn create_run(
     created_by: &str,
     mut approved: Value,
     total_messages: i64,
+    scope: &str,
 ) -> Result<Value, AppError> {
     let id = uuid::Uuid::new_v4().to_string();
     // 作成者はクライアント入力から受け取らず、開始時の解析結果をジョブに固定する。
@@ -658,8 +683,8 @@ pub(crate) async fn create_run(
     let mappings = approved.to_string();
     toasty::sql::statement(
         "WITH job AS (INSERT INTO slack_import_jobs(id,created_by,status,file_name,file_size,storage_key,team_id,\
-         mappings,total_messages,source_id) \
-         SELECT $1,$2,'importing',file_name,file_size,storage_key,team_id,$3,$4::bigint,id \
+         mappings,total_messages,source_id,storage_scope) \
+         SELECT $1,$2,'importing',file_name,file_size,storage_key,team_id,$3,$4::bigint,id,$6 \
          FROM slack_import_jobs WHERE id=$5 RETURNING id,mappings) \
          INSERT INTO slack_import_approvals(job_id,slack_channel_id,action,channel_id,creator,is_private,archive) \
          SELECT j.id,a.slack_channel_id,a.action,a.channel_id,a.creator,a.is_private,COALESCE(a.archive,false) FROM job j \
@@ -672,6 +697,7 @@ pub(crate) async fn create_run(
     .bind(mappings.as_str())
     .bind(total_messages.to_string())
     .bind(export["id"].as_str().unwrap_or_default())
+    .bind(scope)
     .exec(tx)
     .await?;
     load_job(tx, &id).await
@@ -695,6 +721,8 @@ async fn fetch_files(
     }
     let mut tx = db.transaction().await?;
     require_admin(&mut tx, &s, &user).await?;
+    let scope = super::local::storage_scope(&s.config.s3);
+    check_storage(&mut tx, &id, &scope).await?;
     let job = load_job(&mut tx, &id).await?;
     let retryable = job["pending_files"].as_i64().unwrap_or(0)
         + job["failed_files"].as_i64().unwrap_or(0)
@@ -733,6 +761,9 @@ async fn cancel(
     let mut db = s.db.clone();
     let mut tx = db.transaction().await?;
     require_admin(&mut tx, &s, &user).await?;
+    let scope = super::local::storage_scope(&s.config.s3);
+    // 旧原本の取り消しでも、失敗後の定期清掃に API の保存先を引き継ぐ。
+    query(&mut tx, "UPDATE slack_import_jobs SET storage_scope=$2 WHERE id=$1 AND source_id IS NULL AND storage_scope IS NULL RETURNING '{}'::text",&[&id,&scope]).await?;
     // 取り込みの開始 (lock_export) と入れ違わないよう、先に行をロックする
     query(
         &mut tx,
@@ -740,12 +771,13 @@ async fn cancel(
         &[&id],
     )
     .await?;
+    check_storage(&mut tx, &id, &scope).await?;
     let job = load_job(&mut tx, &id).await?;
     let status = job["status"].as_str().unwrap_or_default();
     let export = job["source_id"].is_null();
     if export && status == "cancelled" {
         tx.commit().await?;
-        let _ = call(&s, Command::Delete(id.clone())).await?;
+        let _ = call(&s, Command::Delete(id.clone(), scope)).await?;
         let mut tx = db.transaction().await?;
         query(&mut tx,"UPDATE slack_import_jobs SET error=NULL WHERE id=$1 AND source_id IS NULL AND status='cancelled' AND error='ZIP deletion pending' RETURNING '{}'::text",&[&id]).await?;
         let current = load_job(&mut tx, &id).await?;
@@ -785,7 +817,7 @@ async fn cancel(
     let job = load_job(&mut tx, &id).await?;
     tx.commit().await?;
     if export {
-        if let Err(e) = call(&s, Command::Delete(id.clone())).await {
+        if let Err(e) = call(&s, Command::Delete(id.clone(), scope)).await {
             tracing::warn!(error = %e, import_id = %id, "Failed to delete cancelled Slack export");
             let mut tx = db.transaction().await?;
             query(&mut tx, "UPDATE slack_import_jobs SET error='ZIP deletion pending',available_at=now()
@@ -793,6 +825,9 @@ async fn cancel(
                RETURNING '{}'::text", &[&id]).await?;
             let current = load_job(&mut tx, &id).await?;
             tx.commit().await?;
+            if matches!(e, AppError::Conflict(_)) {
+                return Err(e);
+            }
             return Ok(Json(current));
         }
     }

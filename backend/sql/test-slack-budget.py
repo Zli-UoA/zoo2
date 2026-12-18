@@ -418,6 +418,7 @@ def cleanup_budget(start, total):
          "('T','noise1','load1','noise1',':generation','false')", 1),
         ("late_put", ("slack_files_pkey", "idx_slack_files_upload_key"), 1, "(text,text,text,text,text)",
          "('T','noise1','load1','noise1','expired')", 1),
+        ("check_storage", "slack_import_jobs_pkey", 1, "(text,text)", "('zip1','worker')", 1),
         ("increment_files", "slack_import_jobs_pkey", 1, "(text)", "('zip1')", 1),
         ("claim_cleanup", "idx_slack_team_cleanup", 5, "(text,text)", "('T','claim')", 1),
         ("claim_cleanup", "idx_slack_pending_cleanup", 5, "(text,text)", "('','claim')", 1),
@@ -428,6 +429,8 @@ def cleanup_budget(start, total):
         args = args.replace(":generation", generation) if ":generation" in args else args
         for due in (False, True):
             setup = ""
+            if due and name == "check_storage":
+                setup = "UPDATE slack_import_jobs SET storage_scope='api' WHERE id='zip1';"
             if due and name == "retry_zip":
                 setup = """UPDATE slack_import_jobs SET available_at=now()
                             WHERE id IN (SELECT 'zip'||i FROM generate_series(1,64) i);"""

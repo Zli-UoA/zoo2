@@ -4495,6 +4495,12 @@ async fn test_slack_import_removes_zip_uploaded_after_cancel() -> anyhow::Result
     assert_eq!(status, StatusCode::OK, "{created}");
     let id = created["import"]["id"].as_str().unwrap().to_string();
     let key = format!("slack-imports/{id}/export.zip");
+    sql(
+        &state,
+        "UPDATE slack_import_jobs SET storage_scope=NULL WHERE id=$1 RETURNING '{}'::text",
+        &[&id],
+    )
+    .await?;
     let (status, cancelled) = request(
         &app,
         "DELETE",
@@ -4504,6 +4510,16 @@ async fn test_slack_import_removes_zip_uploaded_after_cancel() -> anyhow::Result
     )
     .await?;
     assert_eq!(status, StatusCode::OK, "{cancelled}");
+    assert_eq!(
+        sql(
+            &state,
+            "SELECT '{}'::text FROM slack_import_jobs WHERE id=$1 AND storage_scope IS NOT NULL",
+            &[&id]
+        )
+        .await?
+        .len(),
+        1
+    );
     sql(&state,"UPDATE slack_import_jobs SET error='ZIP deletion pending' WHERE id=$1 RETURNING '{}'::text",&[&id]).await?;
     let (status, retried) = request(
         &app,
@@ -5179,7 +5195,7 @@ async fn test_slack_import_does_not_commit_archive_owners_after_losing_the_lease
     // 待っている間に、ほかのワーカーがジョブを取り直した (リースが変わった) ことにする
     sql(
         &state,
-        "UPDATE slack_import_jobs SET lease_token=gen_random_uuid()::text WHERE id=$1 \
+        "UPDATE slack_import_jobs SET lease_token='zip-v2:'||storage_scope||':'||gen_random_uuid()::text WHERE id=$1 \
          RETURNING json_build_object('ok',true)::text",
         &[&job],
     )
@@ -6420,18 +6436,19 @@ async fn test_slack_import_releases_the_job_on_shutdown() -> anyhow::Result<()> 
     drop(stop_tx);
 
     // ワーカーが取って (attempts が増え、リースを持つ)、処理中に落ちる直前の状態を作る
-    sql(
+    let claimed=sql(
         &state,
-        "UPDATE slack_import_jobs SET attempts=3,lease_token='tok',lease_until=now()+interval '2 minutes' \
-         WHERE id=$1 RETURNING json_build_object('ok',true)::text",
+        "UPDATE slack_import_jobs SET attempts=3,lease_token='zip-v2:'||storage_scope||':tok',lease_until=now()+interval '2 minutes' \
+         WHERE id=$1 RETURNING json_build_object('token',lease_token)::text",
         &[&id],
     )
     .await?;
+    let token = claimed[0]["token"].as_str().unwrap();
     // 別のトークン (リースを奪われた) では、何もしない
     assert!(!backend::slack::worker::release_job(&state, &id, "other").await?);
     assert_eq!(job(&state).await["attempts"], 3);
 
-    assert!(backend::slack::worker::release_job(&state, &id, "tok").await?);
+    assert!(backend::slack::worker::release_job(&state, &id, token).await?);
     let released = job(&state).await;
     assert_eq!(
         released["attempts"], 2,
@@ -6441,7 +6458,7 @@ async fn test_slack_import_releases_the_job_on_shutdown() -> anyhow::Result<()> 
     assert!(released["token"].is_null(), "{released}");
     assert_eq!(released["waiting"], true, "not taken again right away");
     // 2 回目の手放しは、トークンが消えているので何もしない (attempts を二重に戻さない)
-    assert!(!backend::slack::worker::release_job(&state, &id, "tok").await?);
+    assert!(!backend::slack::worker::release_job(&state, &id, token).await?);
     assert_eq!(job(&state).await["attempts"], 2);
 
     // 待ち時間が過ぎれば、別のワーカーが取って完了する
@@ -6910,6 +6927,10 @@ async fn cleanup_retries_only_the_exports_own_zip() -> anyhow::Result<()> {
         sql(&state,"INSERT INTO slack_import_jobs(id,created_by,file_name,file_size,status,storage_key,updated_at)
                 VALUES($1,$2,'test.zip',1,'cancelled',$3,now()-interval '30 days') RETURNING '{}'::text",&[&id,&owner,target]).await?;
     }
+    // 同じ正規キーでも、別の保存先を消したり保留を解除したりしない。
+    let foreign = uuid();
+    sql(&state,"INSERT INTO slack_import_jobs(id,created_by,file_name,file_size,status,storage_key,storage_scope,error,updated_at)
+        VALUES($1,$2,'test.zip',1,'cancelled','slack-imports/'||$1||'/export.zip','other','ZIP deletion pending',now()-interval '30 days') RETURNING '{}'::text",&[&foreign,&owner]).await?;
     let object = format!("/{}/{key}", config.s3.bucket);
     Mock::given(method("DELETE"))
         .and(path(&object))
@@ -6948,6 +6969,8 @@ async fn cleanup_retries_only_the_exports_own_zip() -> anyhow::Result<()> {
             .iter()
             .any(|r| r.url.path().ends_with(&other) || r.url.path().contains("/attachments/"))
     );
+    assert!(!requests.iter().any(|r| r.url.path().contains(&foreign)));
+    assert_eq!(sql(&state,"SELECT '{}'::text FROM slack_import_jobs WHERE id=$1 AND storage_key<>'' AND error='ZIP deletion pending'",&[&foreign]).await?.len(),1);
     storage.verify().await;
     Ok(())
 }
@@ -7596,6 +7619,21 @@ async fn legacy_zip_counts_only_selected_channels_on_start_and_resume() -> anyho
     ]);
     let export = upload(&worker, &app, &admin, &zip).await?;
     let id = export["id"].as_str().unwrap();
+    let mut wrong_api = api.clone();
+    wrong_api.config.s3.bucket.push_str("-other");
+    let wrong_app = create_router(wrong_api);
+    assert_eq!(
+        request(
+            &wrong_app,
+            "DELETE",
+            &format!("/api/admin/slack-imports/{id}"),
+            &admin,
+            None
+        )
+        .await?
+        .0,
+        StatusCode::CONFLICT
+    );
     let mut old = export["analysis"].clone();
     old.as_object_mut().unwrap().remove("count_version");
     for c in old["channels"].as_array_mut().unwrap() {
@@ -7635,32 +7673,48 @@ async fn legacy_zip_counts_only_selected_channels_on_start_and_resume() -> anyho
     let (status, run) = start(&app, &admin, id, mappings.clone()).await?;
     assert_eq!(status, StatusCode::OK, "{run}");
     let run_id = run["id"].as_str().unwrap();
-    // 2日目を連続で止める。リース再取得時に初日を保存し直すと別のエラーになる。
-    let (pg, connection) =
-        tokio_postgres::connect(&api.config.database_url, tokio_postgres::NoTls).await?;
-    tokio::spawn(connection);
-    let gate = format!("resume_{suffix}");
-    pg.batch_execute(&format!("CREATE FUNCTION {gate}() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN
+    // 旧ワーカーの取得文と、別の保存先を持つ新版では試行回数を消費しない。
+    let jobs = if citadel_core::import::restricted() {
+        "slack_private.runnable_jobs"
+    } else {
+        "slack_import_jobs"
+    };
+    assert!(sql(&worker,&format!("UPDATE {jobs} SET attempts=attempts+1,lease_token=gen_random_uuid()::text,lease_until=now()+interval '1 minute' WHERE id=$1 RETURNING '{{}}'::text"),&[run_id]).await?.is_empty());
+    let mut wrong_worker = worker.clone();
+    wrong_worker.config.s3.bucket.push_str("-other");
+    assert!(!backend::slack::worker::run_job_once(&wrong_worker, run_id).await?);
+    assert_eq!(sql(&api,"SELECT '{}'::text FROM slack_import_jobs WHERE id=$1 AND attempts=0 AND lease_token IS NULL AND storage_scope IS NOT NULL",&[run_id]).await?.len(),1);
+    // 故障を注入するトリガーは明示した使い捨て DB だけに置く。
+    if std::env::var("SLACK_IMPORT_TEST_DATABASE_URL").as_deref()
+        == Ok(api.config.database_url.as_str())
+    {
+        // 2日目を連続で止める。リース再取得時に初日を保存し直すと別のエラーになる。
+        let (pg, connection) =
+            tokio_postgres::connect(&api.config.database_url, tokio_postgres::NoTls).await?;
+        tokio::spawn(connection);
+        let gate = format!("resume_{suffix}");
+        pg.batch_execute(&format!("CREATE FUNCTION {gate}() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN
         IF NEW.import_progress LIKE '%2024-01-02.json%' THEN RAISE EXCEPTION 'interrupt day two'; END IF;
         IF OLD.import_progress IS NOT NULL THEN RAISE EXCEPTION 'replayed day one'; END IF; RETURN NEW; END $$;
         CREATE TRIGGER {gate} BEFORE UPDATE OF import_progress ON slack_import_jobs
         FOR EACH ROW WHEN (NEW.id='{run_id}') EXECUTE FUNCTION {gate}()")).await?;
-    for _ in 0..2 {
-        assert!(backend::slack::worker::run_job_once(&worker, run_id).await?);
-        let retry=sql(&api,"UPDATE slack_import_jobs SET available_at=now() WHERE id=$1 AND status='importing' AND lease_token IS NULL RETURNING json_build_object('count',processed_messages,'error',error)::text",&[run_id]).await?;
-        assert_eq!(retry[0]["count"], 9, "{retry:?}");
-        assert!(
-            retry[0]["error"]
-                .as_str()
-                .unwrap()
-                .contains("interrupt day two"),
-            "{retry:?}"
-        );
+        for _ in 0..2 {
+            assert!(backend::slack::worker::run_job_once(&worker, run_id).await?);
+            let retry=sql(&api,"UPDATE slack_import_jobs SET available_at=now() WHERE id=$1 AND status='importing' AND lease_token IS NULL RETURNING json_build_object('count',processed_messages,'error',error)::text",&[run_id]).await?;
+            assert_eq!(retry[0]["count"], 9, "{retry:?}");
+            assert!(
+                retry[0]["error"]
+                    .as_str()
+                    .unwrap()
+                    .contains("interrupt day two"),
+                "{retry:?}"
+            );
+        }
+        pg.batch_execute(&format!(
+            "DROP TRIGGER {gate} ON slack_import_jobs; DROP FUNCTION {gate}()"
+        ))
+        .await?;
     }
-    pg.batch_execute(&format!(
-        "DROP TRIGGER {gate} ON slack_import_jobs; DROP FUNCTION {gate}()"
-    ))
-    .await?;
     let done = drive(&worker, &app, &admin, run_id, "completed").await?;
     assert_eq!(run["total_messages"], 9);
     assert_eq!(done["processed_messages"], 9);
