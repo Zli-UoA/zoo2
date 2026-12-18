@@ -5209,7 +5209,7 @@ CREATE TABLE apub_media_blurhash_queue (
   lease_id text,
   image_retry_counts jsonb
 );
-CREATE INDEX apub_media_blurhash_queue_available ON apub_media_blurhash_queue(available_at,post_id);
+CREATE INDEX apub_media_blurhash_queue_schedule ON apub_media_blurhash_queue(available_at,(post_id || ''));
 
 -- Keep private versions fetched for quotes outside the Inbox and notification store.
 CREATE TABLE apub_quote_originals (

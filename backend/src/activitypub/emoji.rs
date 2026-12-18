@@ -168,7 +168,7 @@ pub(super) async fn complete_next_media_blurhash(
         "WITH claimed AS (
              UPDATE apub_media_blurhash_queue SET available_at=now()+interval '30 seconds', lease_id=$1
              WHERE post_id=(SELECT post_id FROM apub_media_blurhash_queue WHERE available_at<=now()
-               ORDER BY available_at,post_id LIMIT 1 FOR UPDATE SKIP LOCKED)
+               ORDER BY available_at,(post_id || '') LIMIT 1 FOR UPDATE SKIP LOCKED)
              RETURNING post_id,image_retry_counts
          )
          SELECT json_build_object('id',p.id,'actor_id',p.actor_id,'updated_at',p.updated_at,
