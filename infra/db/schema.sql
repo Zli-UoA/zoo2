@@ -6325,12 +6325,13 @@ BEGIN
     );
   END IF;
   input_rows := concat_ws(' UNION ALL ', old_rows, new_rows);
+  -- Assign an XID only when a nonzero grouped delta reaches the INSERT.
   EXECUTE format(
     'INSERT INTO public.integration_queue_changes(writer,target,tick,shard,delta)
-     SELECT $1,$2,tick,shard,sum(delta) FROM (%s) AS input
+     SELECT pg_current_xact_id(),$1,tick,shard,sum(delta) FROM (%s) AS input
      WHERE tick IS NOT NULL GROUP BY tick,shard HAVING sum(delta)<>0',
     input_rows
-  ) USING pg_current_xact_id(),TG_ARGV[0]::regclass;
+  ) USING TG_ARGV[0]::regclass;
   GET DIAGNOSTICS staged = ROW_COUNT;
   IF staged > 0 THEN
     INSERT INTO public.integration_queue_changes(writer,sequence)
