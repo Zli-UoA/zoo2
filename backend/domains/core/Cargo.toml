@@ -6,6 +6,7 @@ publish = false
 
 [package.metadata.citadel]
 tables = [
+    "integration_queue_changes",
     "assistant_sessions",
     "bubble_chat_presence",
     "channel_leave",

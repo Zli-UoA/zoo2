@@ -323,6 +323,14 @@ erDiagram
       text post_id PK
       bigint n
     }
+    integration_queue_changes {
+      xid8 writer PK
+      bigint sequence PK
+      regclass target
+      bigint tick
+      integer shard
+      bigint delta
+    }
     mcp_oauth_clients {
       text id PK
       text redirect_uris

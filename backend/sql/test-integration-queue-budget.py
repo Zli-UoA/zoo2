@@ -5,6 +5,9 @@ import json
 import os
 import subprocess
 import pathlib
+import statistics
+import threading
+import time
 from urllib.parse import unquote, urlsplit
 
 dsn = urlsplit(os.environ["INTEGRATION_QUEUE_TEST_DATABASE_URL"])
@@ -162,6 +165,156 @@ moves_to_due = (
     "UPDATE slack_channel_syncs SET available_at=now() WHERE slack_channel_id LIKE 'due-%'",
 )
 
+def reverse_order_writers():
+    def delivery(db, label, position, shard):
+        prefix = f"paired-{label}-{position}"
+        db.execute(f"""
+          INSERT INTO apub_deliveries(id,user_id,actor_id,payload)
+          SELECT id,'fixture','{prefix}','{{}}'
+          FROM (SELECT '{prefix}-'||n AS id FROM generate_series(1,128) AS n) AS candidates
+          WHERE (hashtextextended(id,0) & 7)={shard}
+          ORDER BY id LIMIT 1
+        """)
+
+    with Session() as admin, concurrent.futures.ThreadPoolExecutor(2) as pool:
+        combined = admin.execute("SELECT to_regclass('public.apub_delivery_heads')") != ""
+        if combined:
+            admin.execute("ALTER TABLE apub_deliveries ENABLE ALWAYS TRIGGER apub_delivery_heads_stage")
+            admin.execute("ALTER TABLE apub_delivery_head_changes ENABLE ALWAYS TRIGGER apub_delivery_heads_sync")
+        timings = []
+        for round_number in range(15):
+            rendezvous = threading.Barrier(2, timeout=5)
+
+            def write(label, first):
+                with Session() as db:
+                    db.execute("SET session_replication_role=replica")
+                    db.execute("SET statement_timeout='5s'")
+                    db.execute("BEGIN")
+                    # Reverse table order as well as shard order. In the
+                    # combined tree one transaction thus stages heads first
+                    # and the other stages aggregate counts first.
+                    start = time.perf_counter()
+                    zip_job = (
+                        "INSERT INTO slack_import_jobs(id,created_by,status,file_name,file_size,storage_key) "
+                        f"VALUES ('paired-{label}','fixture','analyzing','fixture.zip',1,'fixture')"
+                    )
+                    sync_job = (
+                        "INSERT INTO slack_channel_syncs(team_id,slack_channel_id) "
+                        f"VALUES ('fixture','paired-{label}')"
+                    )
+                    if first == 1:
+                        db.execute(zip_job)
+                        db.execute(sync_job)
+                        db.execute(
+                            "INSERT INTO apub_media_blurhash_queue(post_id) "
+                            f"VALUES ('paired-{label}')"
+                        )
+                    delivery(db, label, 1, first)
+                    rendezvous.wait()
+                    delivery(db, label, 2, 1 - first)
+                    if first == 0:
+                        db.execute(
+                            "INSERT INTO apub_media_blurhash_queue(post_id) "
+                            f"VALUES ('paired-{label}')"
+                        )
+                    if first == 0:
+                        db.execute(sync_job)
+                        db.execute(zip_job)
+                    before_commit = time.perf_counter()
+                    db.execute("COMMIT")
+                    return ((before_commit - start) * 1000, (time.perf_counter() - before_commit) * 1000)
+
+            writers = [pool.submit(write, f"{round_number}-{first}", first) for first in (0, 1)]
+            timings.extend(writer.result(timeout=12) for writer in writers)
+        assert admin.execute("SELECT count(*) FROM apub_deliveries WHERE id LIKE 'paired-%'") == "60"
+        assert admin.execute("SELECT count(DISTINCT actor_id) FROM apub_deliveries WHERE id LIKE 'paired-%'") == "60"
+        assert admin.execute("SELECT public.activitypub_queue_due()") == "90"
+        assert admin.execute("SELECT public.slack_queue_due()") == "60"
+
+        # A commit on a shared shard must not wait for another writer that
+        # has finished its statement but still holds an open transaction.
+        with Session() as open_writer:
+            open_writer.execute("SET session_replication_role=replica")
+            open_writer.execute("BEGIN")
+            delivery(open_writer, "open", 1, 0)
+
+            def unrelated():
+                with Session() as db:
+                    db.execute("SET session_replication_role=replica")
+                    db.execute("SET statement_timeout='2s'")
+                    delivery(db, "independent", 1, 0)
+
+            pool.submit(unrelated).result(timeout=5)
+            assert admin.execute("SELECT public.activitypub_queue_due()") == "91"
+            open_writer.execute("ROLLBACK")
+
+        with Session() as completing:
+            completing.execute("SET session_replication_role=replica")
+            completing.execute("BEGIN")
+            completing.execute("UPDATE apub_deliveries SET delivered_at=now() WHERE actor_id='paired-independent-1'")
+            pool.submit(unrelated_after_completion, delivery).result(timeout=5)
+            assert admin.execute("SELECT public.activitypub_queue_due()") == "92"
+            completing.execute("COMMIT")
+        assert admin.execute("SELECT public.activitypub_queue_due()") == "91"
+        if combined:
+            assert admin.execute("SELECT count(*) FROM public.apub_delivery_heads WHERE actor_id LIKE 'paired-%'") == "61"
+            # While a head flush waits, an unrelated writer can still
+            # commit on the same counter shard.
+            with Session() as writer, Session() as head_lock:
+                writer.execute("SET session_replication_role=replica")
+                writer.execute("SET statement_timeout='5s'")
+                pid = int(writer.execute("SELECT pg_backend_pid()"))
+                head_lock.execute("BEGIN")
+                head_lock.execute(
+                    "INSERT INTO public.apub_delivery_heads(user_id,actor_id) VALUES ('fixture','paired-head-wait-1')"
+                )
+                writer.execute("BEGIN")
+                writer.execute("INSERT INTO apub_media_blurhash_queue(post_id) VALUES ('paired-head-wait')")
+                delivery(writer, "head-wait", 1, 0)
+                committing = pool.submit(writer.execute, "COMMIT")
+                for _ in range(100):
+                    if admin.execute(f"SELECT cardinality(pg_blocking_pids({pid})) > 0") == "t":
+                        break
+                    time.sleep(0.01)
+                else:
+                    raise AssertionError("head writer did not wait on the locked recipient")
+                pool.submit(unrelated_after_head_wait, delivery).result(timeout=5)
+                head_lock.execute("COMMIT")
+                committing.result(timeout=5)
+            assert admin.execute("SELECT public.activitypub_queue_due()") == "94"
+
+        def percentile(values):
+            ordered = sorted(values)
+            return [round(statistics.median(ordered), 3), round(ordered[28], 3), round(ordered[-1], 3)]
+
+        print("reverse writers statement ms", percentile([a for a, _ in timings]),
+              "commit ms", percentile([b for _, b in timings]), flush=True)
+
+        admin.execute("SET session_replication_role=replica")
+        admin.execute("DELETE FROM apub_deliveries WHERE id LIKE 'paired-%'")
+        admin.execute("DELETE FROM apub_media_blurhash_queue WHERE post_id LIKE 'paired-%'")
+        admin.execute("DELETE FROM slack_import_jobs WHERE id LIKE 'paired-%'")
+        admin.execute("DELETE FROM slack_channel_syncs WHERE slack_channel_id LIKE 'paired-%'")
+        assert admin.execute("SELECT public.activitypub_queue_due()") == "0"
+        assert admin.execute("SELECT public.slack_queue_due()") == "0"
+        assert admin.execute("SELECT count(*) FROM public.integration_queue_changes") == "0"
+
+
+def unrelated_after_completion(delivery):
+    with Session() as db:
+        db.execute("SET session_replication_role=replica")
+        db.execute("SET statement_timeout='2s'")
+        delivery(db, "after-completion", 1, 0)
+
+
+
+def unrelated_after_head_wait(delivery):
+    with Session() as db:
+        db.execute("SET session_replication_role=replica")
+        db.execute("SET statement_timeout='2s'")
+        delivery(db, "head-independent", 1, 0)
+
+
 with Session() as fixture:
     print(fixture.execute("SELECT version()"), flush=True)
     assert fixture.execute("SELECT current_database()") == "zoo_integration_queue_budget"
@@ -169,6 +322,7 @@ with Session() as fixture:
         assert fixture.execute(f"SELECT EXISTS(SELECT 1 FROM {table})") == "f", table
         # Preserve the post-write heap and indexes for the immediate read.
         fixture.execute(f"ALTER TABLE {table} SET (autovacuum_enabled = false)")
+    fixture.execute("ALTER TABLE integration_queue_changes ENABLE ALWAYS TRIGGER flush_integration_queue_changes")
     fixture.execute("SET session_replication_role=replica")
     sizes = (300_000, 1_000_000) if os.environ.get("INTEGRATION_QUEUE_SCALE") == "1" else (3000,)
     previous = 0
@@ -267,3 +421,5 @@ with Session() as fixture:
         SELECT public.integration_queue_due('public.apub_media_due_counts','2000-01-01 00:00:00+00')
     """) == "1"
     fixture.execute("DELETE FROM apub_media_blurhash_queue WHERE post_id='boundary'")
+
+reverse_order_writers()
