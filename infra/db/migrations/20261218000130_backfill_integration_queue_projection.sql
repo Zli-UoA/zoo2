@@ -1,4 +1,5 @@
 -- atlas:txmode none
+
 -- Commit bounded, restartable batches so old workers can keep writing.
 SET lock_timeout = '2s';
 
