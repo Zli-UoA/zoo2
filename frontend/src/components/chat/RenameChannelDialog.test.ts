@@ -93,13 +93,11 @@ afterEach(async () => {
   vi.unstubAllGlobals();
 });
 describe("RenameChannelDialog", () => {
-  it("starts with the current name and description and disables unchanged values", async () => {
+  it("disables saving the initial values and an empty name", async () => {
     expect(nameInput().value).toBe("original");
     expect(descriptionInput().value).toBe("keep");
     expect(submit().disabled).toBe(true);
-  });
 
-  it("disables submit for an empty name", async () => {
     await setValue(nameInput(), "");
     expect(submit().disabled).toBe(true);
     await send();

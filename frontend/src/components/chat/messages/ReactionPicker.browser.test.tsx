@@ -1,7 +1,7 @@
 import "../../../styles.css";
 import { delay, http, HttpResponse } from "msw";
 import { mockServer, startMockServer } from "../../../test/browser-setup";
-import { fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import type { ComponentProps, ReactNode } from "react";
 import { describe, expect, it, vi } from "vite-plus/test";
@@ -17,14 +17,16 @@ vi.mock("frimousse", async () => {
   function Root({
     children,
     onEmojiSelect,
+    onKeyDown,
   }: {
     children?: ReactNode;
+    onKeyDown?: ComponentProps<"div">["onKeyDown"];
     onEmojiSelect?: (emoji: { emoji: string; label: string }) => void;
   }) {
     return element(
       SelectContext.Provider,
       { value: onEmojiSelect },
-      element("div", null, children),
+      element("div", { onKeyDown }, children),
     );
   }
   // The grid only exists on the emoji panels, like the real frimousse viewport.
@@ -50,13 +52,20 @@ vi.mock("frimousse", async () => {
       locale: "ja",
       categories: [{ index: 0, label: "Smileys" }],
       skinTones: {},
-      emojis: [{ emoji: "😀", category: 0, label: "grinning face", version: 1, tags: [] }],
+      emojis: [
+        { emoji: "🙂", category: 0, label: "smile face", version: 1, tags: [] },
+        { emoji: "😄", category: 0, label: "big smile", version: 1, tags: [] },
+        { emoji: "😀", category: 0, label: "smile", version: 1, tags: [] },
+        { emoji: "🐱", category: 0, label: "cat", version: 1, tags: [] },
+      ],
     })),
     useSkinTone: () => ["none", () => {}, []],
     EmojiPicker: {
       Root,
-      Search: ({ value, onChange, placeholder }: ComponentProps<"input">) =>
+      Search: ({ value, onChange, placeholder, ...rest }: ComponentProps<"input">) =>
         element("input", {
+          ...rest,
+          "frimousse-search": "",
           type: "search",
           value,
           onChange,
@@ -116,6 +125,47 @@ async function createSolidPng(width: number, height: number): Promise<ArrayBuffe
 }
 
 describe("ReactionPicker", () => {
+  async function searchSmiles() {
+    await startMockServer();
+    // 多言語の検索語を取得できない場合も、ローカライズ済みのデータで検索できる。
+    mockServer.use(http.get("*/search-index.json", () => new HttpResponse(null, { status: 503 })));
+    const { onSelect } = renderPicker();
+    const input = screen.getByRole("searchbox", { name: "絵文字を検索" });
+    await userEvent.type(input, "smile");
+    const first = await screen.findByRole("gridcell", { name: "smile" });
+    return { input, first, onSelect };
+  }
+
+  it("orders standard emoji search results exact, prefix, then substring", async () => {
+    const { first, onSelect } = await searchSmiles();
+    expect(screen.getAllByRole("gridcell").map((cell) => cell.getAttribute("aria-label"))).toEqual([
+      "smile",
+      "smile face",
+      "big smile",
+    ]);
+    await userEvent.click(first);
+    expect(onSelect).toHaveBeenCalledExactlyOnceWith("😀");
+  });
+
+  it("keeps Enter for the IME and points the search box at the active result", async () => {
+    const { input, first, onSelect } = await searchSmiles();
+    await waitFor(() => expect(input.getAttribute("aria-activedescendant")).toBe(first.id));
+    fireEvent.keyDown(input, { key: "Enter", isComposing: true });
+    expect(onSelect).not.toHaveBeenCalled();
+    fireEvent.keyDown(input, { key: "Enter" });
+    expect(onSelect).toHaveBeenCalledExactlyOnceWith("😀");
+  });
+
+  it("shows frequently used emoji above the grid and selects them", async () => {
+    localStorage.setItem("zoo-emoji-usage", JSON.stringify({ "👍": 3, "🎉": 2, "🔥": 1 }));
+    const { onSelect } = renderPicker();
+    const group = await screen.findByRole("group", { name: "よく使う絵文字" });
+    const buttons = within(group).getAllByRole("button");
+    expect(buttons).toHaveLength(2);
+    await userEvent.click(buttons[0]!);
+    expect(onSelect).toHaveBeenCalledExactlyOnceWith("👍");
+  });
+
   it("searches registered custom emoji by alias and selects its canonical name", async () => {
     await startMockServer();
     mockServer.use(
@@ -140,9 +190,10 @@ describe("ReactionPicker", () => {
     await userEvent.click(screen.getByRole("tab", { name: "カスタム絵文字" }));
     await screen.findByRole("button", { name: ":party-parrot:" });
     await userEvent.type(screen.getByRole("searchbox", { name: "絵文字を検索" }), "挨拶");
+    expect(screen.getByText("Greetings")).toBeVisible();
     expect(screen.queryByRole("button", { name: ":other:" })).toBeNull();
     await userEvent.click(screen.getByRole("button", { name: ":party-parrot:" }));
-    expect(onSelect).toHaveBeenCalledWith(":party-parrot:");
+    expect(onSelect).toHaveBeenCalledExactlyOnceWith(":party-parrot:");
     expect(onOpenChange).toHaveBeenCalledWith(false);
     expect(JSON.parse(localStorage.getItem(RECENT_EMOJIS_STORAGE_KEY)!)).toEqual([
       ":party-parrot:",
@@ -165,7 +216,7 @@ describe("ReactionPicker", () => {
     const { onSelect } = renderPicker();
     await userEvent.type(screen.getByRole("searchbox", { name: "絵文字を検索" }), "挨拶");
     await userEvent.click(await screen.findByRole("button", { name: ":party-parrot:" }));
-    expect(onSelect).toHaveBeenCalledWith(":party-parrot:");
+    expect(onSelect).toHaveBeenCalledExactlyOnceWith(":party-parrot:");
   });
   it("shows the search box above the tabs and no description on the emoji tab", () => {
     renderPicker();
@@ -185,7 +236,7 @@ describe("ReactionPicker", () => {
 
     await userEvent.click(screen.getByTestId("mock-emoji"));
 
-    expect(onSelect).toHaveBeenCalledWith("😀");
+    expect(onSelect).toHaveBeenCalledExactlyOnceWith("😀");
     expect(onOpenChange).toHaveBeenCalledWith(false);
     expect(JSON.parse(localStorage.getItem(RECENT_EMOJIS_STORAGE_KEY)!)).toEqual(["😀"]);
     // ピッカー側には「最近」を出さない（保存先のシートで使う）。
@@ -205,7 +256,7 @@ describe("ReactionPicker", () => {
     expect(add.hasAttribute("disabled")).toBe(false);
     await userEvent.click(add);
 
-    expect(onSelect).toHaveBeenCalledWith("kitchen:1f431_1f600");
+    expect(onSelect).toHaveBeenCalledExactlyOnceWith("kitchen:1f431_1f600");
     expect(onOpenChange).toHaveBeenCalledWith(false);
     expect(JSON.parse(localStorage.getItem(RECENT_EMOJIS_STORAGE_KEY)!)).toEqual([
       "kitchen:1f431_1f600",
