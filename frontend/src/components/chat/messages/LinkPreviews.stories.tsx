@@ -53,7 +53,11 @@ const meta = {
 } satisfies Meta<typeof LinkPreviews>;
 export default meta;
 type Story = StoryObj<typeof meta>;
-export const Landscape: Story = {};
+export const Landscape: Story = {
+  play: playForImplementation(async ({ canvasElement }) => {
+    await within(canvasElement).findByRole("link", { name: /Zooのリリース情報/ });
+  }),
+};
 export const TextOnly: Story = { args: { content: "https://example.com/text" } };
 
 let cachedRun = "";

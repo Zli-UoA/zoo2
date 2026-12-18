@@ -90,6 +90,9 @@ export const Default: Story = {};
 
 export const SyncingWithSavedMessages: Story = {
   parameters: { collections: { ...collections, messageSyncPending: true } },
+  play: async () => {
+    await screen.findByText(collections.messages[1]!.content);
+  },
 };
 
 export const Empty: Story = {
@@ -211,6 +214,9 @@ export const MutedExcluded: Story = {
         { user_id: "user-alice", channel_id: "catchup-b", notification_level: "mentions" },
       ],
     },
+  },
+  play: async () => {
+    await screen.findByText(collections.messages[2]!.content);
   },
 };
 
