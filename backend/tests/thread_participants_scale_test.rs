@@ -8,7 +8,7 @@
 //! deactivated, still a channel member) ones. Bound: no Seq Scan on users/thread_participants/
 //! channel_user, `thread_participants` rows <= P, `users` and `channel_user` rows <= joined (not
 //! left), sort input <= L, logical blocks <= BLOCKS_PER_KEY*joined + 2P + 64.
-//! The mention auto-join batch UPSERT SQL (`mention_auto_join_sql`) and the `tracked`-only
+//! The mention auto-join batch UPSERT SQL (`domains/core/src/mention_auto_join.sql`) and the `tracked`-only
 //! SQL (`thread_tracked_sql`, the answer without the list) are measured too:
 //! no Seq Scan, `thread_participants` rows <= 2, `users` not read, logical blocks <= 64.
 //! Each plan is written to `SCALE_PLAN_DIR` before the bounds are checked, so a failing plan survives.
