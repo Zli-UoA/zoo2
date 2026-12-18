@@ -111,13 +111,22 @@ END $$;
 CREATE FUNCTION stage_apub_queue_radix() RETURNS trigger
 LANGUAGE plpgsql SECURITY DEFINER SET search_path = pg_catalog,pg_temp AS $$
 DECLARE
-  writer_id xid8 := pg_current_xact_id();
+  writer_id xid8;
   kind_id integer := TG_ARGV[0]::integer;
   source_sql text;
   old_sql text;
   new_sql text;
   input_sql text;
 BEGIN
+  -- Check the transition table that exists for this event. UPDATE populates
+  -- both tables for the same rows, including changes to the previous head.
+  IF TG_OP='DELETE' THEN
+    IF NOT EXISTS (SELECT 1 FROM radix_old) THEN RETURN NULL; END IF;
+  ELSE
+    IF NOT EXISTS (SELECT 1 FROM radix_new) THEN RETURN NULL; END IF;
+  END IF;
+  writer_id := pg_current_xact_id();
+
   IF kind_id=0 THEN
     source_sql := 'SELECT user_id AS owner_key,actor_id AS recipient_key,sequence,
         int8send(sequence # ''-9223372036854775808''::bigint) AS slot,%s AS delta
@@ -224,6 +233,7 @@ LANGUAGE plpgsql SECURITY DEFINER SET search_path = pg_catalog, pg_temp AS $$
 DECLARE
   recipient record;
   radix_change record;
+  media_shard text;
   present boolean;
 BEGIN
   -- Lock in the same order for every writer. PostgreSQL locks each
@@ -235,12 +245,15 @@ BEGIN
 
   -- Media changes share this deferred event. Lock their roots after
   -- delivery heads and before touching any sparse paths.
-  PERFORM 1 FROM public.apub_queue_radix radix
-  WHERE kind=1 AND owner_id='' AND prefix=''::bytea
-    AND recipient_id IN (
-      SELECT recipient_id FROM public.apub_queue_radix_changes
-      WHERE writer=NEW.writer AND kind=1 AND delta<>0)
-  ORDER BY recipient_id FOR UPDATE;
+  FOR media_shard IN
+    SELECT DISTINCT recipient_id FROM public.apub_queue_radix_changes
+    WHERE writer=NEW.writer AND kind=1 AND delta<>0
+    ORDER BY recipient_id
+  LOOP
+    PERFORM 1 FROM public.apub_queue_radix
+    WHERE kind=1 AND owner_id='' AND recipient_id=media_shard AND prefix=''::bytea
+    FOR UPDATE;
+  END LOOP;
   FOR radix_change IN
     SELECT kind,owner_id,recipient_id,slot,delta,backfill FROM public.apub_queue_radix_changes
     WHERE writer=NEW.writer AND delta<>0 ORDER BY kind,owner_id,recipient_id,slot
