@@ -115,7 +115,8 @@ fn squash(s: &str) -> String {
 const UI: &str = include_str!("../src/apps/ui.rs");
 const DELIVERY: &str = include_str!("../src/apps/delivery.rs");
 const BACKFILL: &str = include_str!("../src/components/backfill.rs");
-const LINK: &str = include_str!("../src/slack/link.rs");
+const MESSAGE_EXTENSIONS: &str = include_str!("../domains/core/src/message_extensions.rs");
+const CORE_IMPORT: &str = include_str!("../domains/core/src/import.sql");
 /// この PR より前の SQL（比べるためだけに測る。ソースにはない）
 const BEFORE: &str = "";
 
@@ -132,6 +133,8 @@ async fn component_queries_have_bounded_work() -> anyhow::Result<()> {
     db.batch_execute(&format!(r#"
 SET session_replication_role = replica;
 INSERT INTO users(id,user_name,display_name) VALUES('550e8400-e29b-41d4-a716-4466554400a1','550e8400-e29b-41d4-a716-4466554400a1','A'),('cb-noise','cb-noise','N'),('cb-bot','cb-bot','B'),('cb-bot-2','cb-bot-2','B');
+-- 初期 Bot と Slack の停止ユーザーを含む小表で全件走査が選ばれないよう、無関係な利用者も用意する。
+INSERT INTO users(id,user_name,display_name) SELECT 'cb-user-'||i,'cb-user-'||i,'N' FROM generate_series(1,1024) i;
 INSERT INTO channels(id,channel_name,created_user_id,is_private) VALUES('cb-ch','target','550e8400-e29b-41d4-a716-4466554400a1',false),('cb-noise-ch','noise','cb-noise',false);
 INSERT INTO channel_user(user_id,channel_id,joined_at) VALUES('550e8400-e29b-41d4-a716-4466554400a1','cb-ch',now()),('cb-bot','cb-ch',now());
 INSERT INTO apps(id,owner_id,bot_user_id,name,status) VALUES('cb-app','550e8400-e29b-41d4-a716-4466554400a1','cb-bot','App','installed'),('cb-app-2','cb-noise','cb-bot-2','Noise','installed');
@@ -147,6 +150,10 @@ FROM generate_series(1,{n}) i;
 -- Webhook や Slack の取り込みで部品を持つ行（1/DENSITY。対象のチャンネルの履歴の中）。圧縮の効かない約 3.2 KB の文字で、行の外（TOAST）に置かれる
 UPDATE messages SET components='{{"flags":32768,"components":[{{"type":10,"content":"'||(SELECT string_agg(md5(id||j::text),'') FROM generate_series(1,100) j)||'"}}]}}' WHERE id IN (SELECT 'm-'||lpad(i::text,8,'0') FROM generate_series(4,{n},{DENSITY}) i);
 INSERT INTO slack_channels(team_id,slack_channel_id,channel_id) VALUES('T1','C1','cb-ch');
+-- 部品だけにメンションを含む Slack 投稿を 1 件入れ、空振りだけの計測を防ぐ。
+INSERT INTO users(id,user_name,display_name,guest_kind) VALUES('681353a2-f862-3817-b319-c3ab2dd7ac96','slack-bob.x','Bob','deactivated');
+INSERT INTO slack_user_links(user_id,team_id,slack_user_id,access_token_enc) VALUES('cb-noise','T1','U1','dummy');
+UPDATE messages SET import_team_id='T1',import_channel_id='C1',import_version=1, components=replace(components,'"content":"','"content":"@slack-bob.x ') WHERE id='m-00000004';
 UPDATE messages SET user_id='cb-bot',channel_id='cb-ch',app_origin_id='cb-app',card=NULL,app_blocks=NULL,app_unfurls=NULL,
   components='{{"flags":32768,"components":[{{"type":1,"components":[{{"type":2,"style":1,"label":"Go","custom_id":"go"}}]}}]}}'
   WHERE id='{mid}';
@@ -188,6 +195,9 @@ ANALYZE;
         rows: None,
     };
     let unfurls_of = "(SELECT COALESCE(jsonb_agg(jsonb_strip_nulls(jsonb_build_object('app_id',i.app_id,'name',a.name,'url',u.url,'card',u.card::jsonb,'components',u.components::jsonb))),'[]'::jsonb)::text FROM app_link_unfurls u JOIN app_installations i ON i.id=u.installation_id JOIN apps a ON a.id=i.app_id WHERE u.message_id=m.id)";
+    let unfurl_aggregate = "SELECT COALESCE(jsonb_agg(jsonb_strip_nulls(jsonb_build_object('app_id',i.app_id,'name',a.name,'url',u.url,'card',u.card::jsonb,'components',u.components::jsonb))),'[]'::jsonb)::text FROM app_link_unfurls u JOIN app_installations i ON i.id=u.installation_id JOIN apps a ON a.id=i.app_id WHERE u.message_id=$1";
+    let projection: String = db.query_one(unfurl_aggregate, &[&mid]).await?.get(0);
+    assert_eq!(serde_json::from_str::<Vec<Value>>(&projection)?.len(), U);
     let batch = BATCH as f64;
     let per_batch = batch * DENSITY as f64;
     // A: App の数（履歴では増えない）。fixture の 2 件に、マイグレーションが入れる標準 App（zoobot など）が加わる。
@@ -294,10 +304,17 @@ ANALYZE;
         ),
         q(
             "publish-update",
-            UI,
+            MESSAGE_EXTENSIONS,
             "UPDATE messages SET components=$2,app_blocks=NULLIF($6,''),app_origin_id=$3,content=CASE WHEN $5='1' THEN $4 ELSE content END,updated_at=CURRENT_TIMESTAMP WHERE id=$1",
             &[&mid, doc, "cb-app", "x", "1", ""],
             &[("users", 16.)],
+        ),
+        q(
+            "unfurl-queue-lock",
+            UI,
+            "SELECT '{}'::text FROM pg_advisory_xact_lock(hashtextextended('app-link-unfurl:' || json_build_array($1::text,$2::text,$3::text)::text,0))",
+            &[&mid, "cb-inst", "https://t.example/1"],
+            &[],
         ),
         q(
             "unfurl-upsert",
@@ -307,15 +324,29 @@ ANALYZE;
             &[],
         ),
         q(
-            "unfurl-rebuild",
+            "unfurl-lock",
+            MESSAGE_EXTENSIONS,
+            "SELECT to_json(content)::text FROM messages WHERE id=$1 AND deleted_at IS NULL FOR NO KEY UPDATE",
+            &[&mid],
+            &[],
+        ),
+        q(
+            "unfurl-aggregate",
             UI,
-            "UPDATE messages SET app_unfurls=(SELECT COALESCE(jsonb_agg(jsonb_strip_nulls(jsonb_build_object('app_id',i.app_id,'name',a.name,'url',u.url,'card',u.card::jsonb,'components',u.components::jsonb))),'[]'::jsonb)::text FROM app_link_unfurls u JOIN app_installations i ON i.id=u.installation_id JOIN apps a ON a.id=i.app_id WHERE u.message_id=$1),updated_at=CURRENT_TIMESTAMP WHERE id=$1",
+            unfurl_aggregate,
             &[&mid],
             &[
                 ("app_link_unfurls", 3. * U as f64),
                 ("app_installations", 3. * U as f64),
                 ("apps", 3. * U as f64),
             ],
+        ),
+        q(
+            "unfurl-update",
+            MESSAGE_EXTENSIONS,
+            "UPDATE messages SET app_unfurls=$2,updated_at=CURRENT_TIMESTAMP WHERE id=$1",
+            &[&mid, &projection],
+            &[],
         ),
         q(
             "surfaces-list",
@@ -441,9 +472,16 @@ ANALYZE;
         q(
             "restore-app-unfurls",
             BACKFILL,
-            "UPDATE messages SET app_unfurls=$3 WHERE id=$1 AND app_unfurls=$2 RETURNING '{}'::text",
-            &["m-00000002", "[]", "[]"],
+            "UPDATE messages SET app_unfurls=($3::jsonb #>> '{}') WHERE id=$1 AND app_unfurls=$2 RETURNING '{}'::text",
+            &["m-00000002", "[]", r#""[]""#],
             &[],
+        ),
+        q(
+            "restore-app-unfurls-already-old",
+            BACKFILL,
+            "SELECT to_json(app_unfurls IS NOT DISTINCT FROM ($2::jsonb #>> '{}'))::text FROM messages WHERE id=$1 FOR NO KEY UPDATE",
+            &["m-00000002", "null"],
+            &[("messages", 1.)],
         ),
         q(
             "restore-ui",
@@ -452,14 +490,23 @@ ANALYZE;
             &["ui-00000010", doc, "{}"],
             &[],
         ),
-        // Slack 連携時のメンションの書き換え（連携 1 回につき 1 回）。連携した team のチャンネルの履歴を読む設計で、
-        // この PR より前から履歴に比例する。部品の文字も調べるようになった分を、前の SQL と比べて測る
+        // 専用ロールの関数と同じ本体を PREPARE し、内部の走査行数も測る。
         q(
-            "history-slack-mentions",
-            LINK,
-            "SELECT json_build_object('id',m.id,'content',m.content,'card',m.card,'components',m.components)::text FROM messages m JOIN channels c ON c.id=m.channel_id WHERE m.channel_id IN (SELECT channel_id FROM slack_channels WHERE team_id=$1) AND NOT c.encrypted AND (strpos(m.content,$2)>0 OR strpos(COALESCE(m.components,''),$2)>0) AND EXISTS(SELECT 1 FROM json_array_elements_text($3::json) AS n(name) WHERE strpos(m.content,'@'||n.name)>0 OR strpos(COALESCE(m.components,''),'@'||n.name)>0) FOR UPDATE OF m FOR KEY SHARE OF c",
-            &["T1", "@slack-", r#"["slack-bob.x"]"#],
-            &[("messages", 1.2 * n as f64), ("channels", 1.2 * n as f64)],
+            "slack-mentions",
+            CORE_IMPORT,
+            CORE_IMPORT
+                .split_once("FUNCTION slack_private.pin_mentions(")
+                .unwrap()
+                .1
+                .split("$command$")
+                .nth(1)
+                .unwrap(),
+            &[
+                "T1",
+                "@slack-",
+                r#"[{"f":"681353a2-f862-3817-b319-c3ab2dd7ac96","t":"cb-noise"}]"#,
+            ],
+            &[("messages", 2.0), ("channels", 2.0)],
         ),
         q(
             "history-slack-mentions-before",
@@ -516,7 +563,11 @@ ANALYZE;
             &queries,
             "restore-app-unfurls",
             "restore-app-unfurls-hit",
-            &["m-00000002", "[]", "[{\"url\":\"https://e.example/2\"}]"],
+            &[
+                "m-00000002",
+                "[]",
+                r#""[{\"url\":\"https://e.example/2\"}]""#,
+            ],
             "UPDATE messages SET app_unfurls='[]' WHERE id='m-00000002';",
             1,
         ),
@@ -625,6 +676,11 @@ ANALYZE;
     ] {
         queries.iter_mut().find(|q| q.name == name).unwrap().rows = Some(0);
     }
+    queries
+        .iter_mut()
+        .find(|q| q.name == "slack-mentions")
+        .unwrap()
+        .rows = Some(1);
     queries.extend(extra);
     for query in &queries {
         // バックフィルの app_unfurls の SELECT は、ソースでは UNFURLS_OF を format! で埋める

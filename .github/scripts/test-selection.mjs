@@ -4,10 +4,11 @@ import { appendFileSync, readFileSync } from 'node:fs';
 import { pathToFileURL } from 'node:url';
 import { classifyTranslationChanges, isFrontendLocale, isFrontendTestInput, isLightweightChange, readChanges, testBaseSha, usesSelectiveTests, validateChangedTranslations, workflowChanges } from './test-selection-diff.mjs';
 import { routeTestTargets, testLeg } from './backend-e2e-selection.mjs';
-import { isRelatedFrontendModule, isVitestInput } from './frontend-test-selection.mjs';
+import { backendPackages, domainBudgets, workspaceGraph } from './backend-test-selection.mjs';
+import { isVitestInput } from './frontend-test-selection.mjs';
 import { fixtureTestChanges, isStorybookVitestInput } from './frontend-test-selection-paths.mjs';
 import { playwrightOwners } from './playwright-test-selection.mjs';
-import { PR_WORKFLOWS } from './merge-queue-changes.mjs';
+import { BUDGET_WORKFLOWS, PR_WORKFLOWS } from './merge-queue-changes.mjs';
 import { selectOtherJobs } from './test-selection-jobs.mjs';
 import { workflowJobs, restrictWorkflow } from './workflow-test-selection.mjs';
 
@@ -131,11 +132,16 @@ function selectPullRequest(changes, full) {
       const owners = playwrightOwners(path) ?? ['i18n', 'layout', 'frontend-selection', 'csp', 'oidc', 'e2ee'];
       enable(path, ...owners.map(suite => suite === 'csp' ? 'container' : suite === 'oidc' ? 'auth' : suite));
     } else if (path.startsWith('frontend/')) {
-      const test = edit && isRelatedFrontendModule(path, 'pull_request');
+      // Vitest owns these entry points by suffix. A deleted test runs its
+      // entire project (readChanges emits both sides of a rename).
+      const test = ['A', 'M', 'D'].includes(status) && path.startsWith('frontend/src/');
       if (test && /\.vrt\.test\.tsx$/.test(path)) enable(path, 'vrt');
       else if (test && /\.browser\.test\.tsx?$/.test(path)) enable(path, 'browser');
       else if (test && /\.test\.ts$/.test(path)) enable(path, 'unit');
-      else if (path.startsWith('frontend/.storybook/')) {
+      else if (path === 'frontend/.storybook/coverage.json') {
+        // The inventory is read by check:storybook, not by the Storybook runtime.
+        frontendBuild.check = true;
+      } else if (path.startsWith('frontend/.storybook/')) {
         const selected = ['vrt', 'storybook', 'catalog'];
         for (const project of ['unit', 'browser']) {
           if (isStorybookVitestInput(path, project)) selected.push(project);
@@ -221,6 +227,11 @@ export function selectWorkflowPlan(eventName, workflow, changes, base) {
   }
   selection.backend.check ??= true;
   selection.backend.deploy ??= selection.backend.full;
+  if (workflow === 'ci-backend' && selection.backend.check) {
+    selection.backend.graph = workspaceGraph();
+    const packages = usesSelectiveTests(eventName) && backendPackages(changes, selection.backend.graph);
+    if (packages) selection.backend.packages = packages;
+  }
   return selection;
 }
 
@@ -237,6 +248,11 @@ export function selectPrPlans(changes, base) {
     )) plans[workflow] = { frontend, frontendBuild };
     if (workflow === 'ci-tui' && clients.tui) plans[workflow] = { clients };
     if (workflow === 'ci-github-bot' && (bots.bot || bots.sdk)) plans[workflow] = { bots };
+  }
+  const budgets = domainBudgets(changes, plans['ci-backend']?.backend.packages);
+  for (const workflow of BUDGET_WORKFLOWS) {
+    if (budgets && !budgets.has(workflow)) continue;
+    if (!changes?.length || workflowChanges(workflow, changes, 'pull_request').length) plans[workflow] = true;
   }
   return plans;
 }

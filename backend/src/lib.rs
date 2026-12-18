@@ -38,3 +38,42 @@ fn domain_dependencies_and_write_ownership() {
         .expect("python3 is required for domain ownership checks");
     assert!(status.success(), "domain ownership check failed");
 }
+mod core_import {
+    pub use citadel_core::import::*;
+    pub fn queued_files() -> &'static str {
+        if restricted() {
+            "SELECT * FROM slack_private.queued_files($1,$2,$3)"
+        } else {
+            citadel_media::import_body("queued_files")
+        }
+    }
+    pub fn pin_upload() -> &'static str {
+        if restricted() {
+            "SELECT * FROM slack_private.pin_upload($1,$2,$3,$4,$5,$6)"
+        } else {
+            static BODY: std::sync::OnceLock<String> = std::sync::OnceLock::new();
+            BODY.get_or_init(|| {
+                citadel_media::import_body("pin_upload").replace("false /* embedded */", "true")
+            })
+        }
+    }
+    pub fn attach() -> &'static str {
+        if restricted() {
+            "SELECT * FROM slack_private.attach($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12)"
+        } else {
+            static BODY: std::sync::OnceLock<String> = std::sync::OnceLock::new();
+            BODY.get_or_init(|| {
+                citadel_media::import_body("attach").replace("false /* embedded */", "true")
+            })
+        }
+    }
+    pub fn move_files() -> &'static str {
+        if restricted() {
+            "SELECT * FROM slack_private.move_files($1,$2)"
+        } else {
+            citadel_media::import_body("move_files")
+        }
+    }
+}
+
+pub mod integrations;

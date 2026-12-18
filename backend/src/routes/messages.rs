@@ -1220,13 +1220,7 @@ pub(crate) async fn create_message_impl(
             .unwrap_or_else(|_| id.clone());
         crate::slack::lock_message_id_reservation(&mut tx, std::slice::from_ref(&canonical_id))
             .await?;
-        let reserved = crate::apps::query(
-            &mut tx,
-            "SELECT json_build_object('ok', true)::text FROM slack_forward_targets WHERE message_id = $1",
-            &[canonical_id.as_str()],
-        )
-        .await?;
-        if !reserved.is_empty() {
+        if crate::slack::reserved(&mut tx, &canonical_id).await? {
             return Err(AppError::Conflict("Message ID is reserved".into()));
         }
     }
@@ -1644,9 +1638,8 @@ pub(crate) async fn update_message(
     if current.encrypted && row["legacy"] == true {
         return Err(e2ee_channels::legacy_immutable());
     }
-    let now = crate::models::now_utc_millis();
-
     if current.encrypted {
+        let now = crate::models::now_utc_millis();
         if !payload.content.is_empty() {
             return Err(e2ee_channels::plaintext_forbidden());
         }
@@ -1707,8 +1700,13 @@ pub(crate) async fn update_message(
             };
             validate_message_content_with_options(&payload.content, has_extras)?;
         }
+        // 表示用の updated_at はミリ秒。Slack 取り込み済みの投稿だけ、遅着判定に同じ時計の元の時刻を残す。
+        let now = jiff::Timestamp::now()
+            .to_zoned(jiff::tz::TimeZone::UTC)
+            .datetime();
         toasty::sql::statement(
-            "UPDATE messages SET content = $2, updated_at = $3::timestamp, revision = revision + 1
+            "UPDATE messages SET content = $2, updated_at = $3::timestamp, revision = revision + 1,
+               import_local_edited_at = CASE WHEN import_version IS NOT NULL THEN $3::timestamp END
              WHERE id = $1",
         )
         .bind(id.as_str())
@@ -1718,12 +1716,7 @@ pub(crate) async fn update_message(
         .await?;
         // 本文を書き換えたので、Slack の同期が補ったファイル名の行も投稿者の文字として扱い、
         // 添付を取得できたときに本文から外さない
-        toasty::sql::statement(
-            "UPDATE slack_files SET in_content = false WHERE message_id = $1 AND in_content",
-        )
-        .bind(id.as_str())
-        .exec(&mut tx)
-        .await?;
+        crate::slack::retain_file_names(&mut tx, &id).await?;
     }
 
     // 最後のロック（投稿・添付の行）を待った後、コミットの前に、トークンと文脈の期限を確かめ直す。

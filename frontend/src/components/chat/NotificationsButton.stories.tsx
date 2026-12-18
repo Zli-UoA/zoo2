@@ -22,18 +22,6 @@ type Story = StoryObj<typeof meta>;
 
 export const Unread: Story = {};
 
-export const SingleUnread: Story = {
-  parameters: {
-    collections: {
-      ...storyCollections,
-      notifications: storyNotifications.map((notification, index) => ({
-        ...notification,
-        is_read: index !== 0,
-      })),
-    },
-  },
-};
-
 export const AllRead: Story = {
   parameters: {
     collections: {

@@ -1,9 +1,11 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { readChanges, runTests, selectTests, testArguments } from './frontend-test-selection.mjs';
+import { testBaseSha } from './test-selection-diff.mjs';
+import { selectPrPlans } from './test-selection.mjs';
 
 const base = 'a'.repeat(40);
-const event = { pull_request: { base: { sha: base } } };
+const event = { pull_request: { base: { sha: base }, head: { sha: 'b'.repeat(40) } } };
 const changes = [{ status: 'M', path: 'frontend/src/lib/time.ts' }];
 
 test('source and test additions or edits select tests through imports', () => {
@@ -50,6 +52,23 @@ test('missing diff, invalid base and deletions never skip tests', () => {
   for (const payload of [undefined, {}, { pull_request: { base: { sha: '--help' } } }]) {
     assert.equal(selectTests('pull_request', payload, changes).mode, 'full');
   }
+});
+
+test('a regenerated PR merge excludes intervening main changes and rejects a different PR head', () => {
+  const parent = 'c'.repeat(40);
+  const git = (_, args) => {
+    if (args[1] === 'commit') return `parent ${parent}\nparent ${event.pull_request.head.sha}\n\nparent ${base}\n`;
+    if (args[0] === 'diff') return (args.includes(parent) ? '' : 'M\0backend/src/lib.rs\0M\0tui/src/main.rs\0') +
+      'D\0frontend-compose/src/Test.kt\0M\0ios/Tests/Test.swift\0';
+    return '';
+  };
+  const selected = head => {
+    const sha = testBaseSha('pull_request', { pull_request: { ...event.pull_request, head } }, git);
+    return selectPrPlans(sha && readChanges(sha, git), sha);
+  };
+  assert.deepEqual(selected(event.pull_request.head), {});
+  const unknown = selected({ sha: 'd'.repeat(40) });
+  assert.ok(unknown['ci-tui'] && unknown['ci-backend'].backend.full && unknown['ci-home-query-budget']);
 });
 
 test('diff includes the complete PR and preserves paths without shell interpolation', () => {
@@ -110,6 +129,7 @@ test('main does not fetch history and a selected test failure is not retried', (
       project: 'browser', eventName, event: payload, log() {},
       git(command, args) {
         assert.ok(selective);
+        if (args[1] === 'commit') return `parent ${base}\nparent ${event.pull_request.head.sha}\n`;
         assert.ok(args.some(arg => arg === base || arg === `${base}^{commit}`));
         return args[0] === 'diff' ? 'M\0frontend/src/lib/time.ts\0' : '';
       },

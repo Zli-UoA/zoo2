@@ -321,7 +321,16 @@ async fn store_link(
     // 同じ Slack アカウントの解除や、ほかの連携の失敗による失効と直列にする。ロックを取ってから
     // トークンが有効か確かめ、交換から保存までの間に失効した同じトークンを保存しない
     lock_account(&mut tx, &team.id, &authed.id).await?;
-    let Some(slack_user_name) = user_name(s, token, &authed.id).await else {
+    let response = super::local::call(
+        s,
+        super::local::Command::UserName(
+            token.to_string(),
+            authed.id.clone(),
+            s.config.slack.api_base_url.clone(),
+        ),
+    )
+    .await?;
+    let Some(slack_user_name) = response.0.as_str() else {
         return Err(AppError::BadGateway(
             "The Slack token was revoked while linking; try again".into(),
         ));
@@ -331,7 +340,7 @@ async fn store_link(
         &user.id,
         team,
         &authed.id,
-        &slack_user_name,
+        slack_user_name,
         &encrypt(key, token)?,
         &authed.scope,
     )
@@ -357,12 +366,12 @@ const INVALID_TOKEN_ERRORS: &[&str] = &[
 ];
 
 /// Slack の表示名 (取れなければ空)。トークンが無効 (失効済みなど) なら None
-async fn user_name(s: &AppState, token: &str, slack_user: &str) -> Option<String> {
+pub(super) async fn user_name(base: &str, token: &str, slack_user: &str) -> Option<String> {
     let Ok(client) = http() else {
         return Some(String::new());
     };
     let Ok(response) = client
-        .get(format!("{}/users.info", s.config.slack.api_base_url))
+        .get(format!("{base}/users.info"))
         .query(&[("user", slack_user)])
         .bearer_auth(token)
         .send()
@@ -544,11 +553,7 @@ async fn link_account(
     enqueue_move(tx, &team.id, slack_user, user).await
 }
 
-/// 連携した人の付け替えを待ち行列に入れる。プレースホルダが参加しているチャンネルの同期カーソルを、連携の
-/// 時点のまま保存する (`move_content` が新しく参加するチャンネルの既読の位置に使う。カーソルのないチャンネルは
-/// null)。同じ人の行が残っていれば、連携の日時とカーソルは最初のものを保つ。
-/// 探索: プレースホルダの参加チャンネル C 件を `channel_user` から引き、それぞれ `idx_slack_channels_channel_id`
-/// で引く (O(C log N))
+/// 連携時点の既読上限を保存する。参加先ごとに同じ取り込み元の最新の投稿を索引から 1 件だけ読む。
 async fn enqueue_move(
     tx: &mut toasty::Transaction<'_>,
     team: &str,
@@ -560,8 +565,13 @@ async fn enqueue_move(
         tx,
         "INSERT INTO slack_link_moves(team_id,slack_user_id,user_id,cursors) \
          SELECT $1,$2,$3,COALESCE(jsonb_object_agg(cu.channel_id,c.last_ts),'{}'::jsonb) \
-         FROM channel_user cu CROSS JOIN LATERAL (SELECT max(sc.last_ts::numeric)::text AS last_ts \
-         FROM slack_channels sc WHERE sc.channel_id=cu.channel_id AND sc.last_ts IS NOT NULL) c \
+         FROM channel_user cu LEFT JOIN LATERAL (
+           SELECT extract(epoch FROM m.created_at)::text AS last_ts FROM messages m
+           WHERE m.channel_id=cu.channel_id AND m.import_team_id=$1 AND m.import_channel_id=cu.import_channel_id
+             AND cu.import_team_id=$1 AND m.import_version IS NOT NULL AND m.deleted_at IS NULL
+             AND m.created_at<=now() AT TIME ZONE 'UTC'
+           ORDER BY m.created_at DESC LIMIT 1
+         ) c ON true
          WHERE cu.user_id=$4 \
          ON CONFLICT (team_id,slack_user_id) DO UPDATE SET \
          linked_at=CASE WHEN slack_link_moves.user_id=EXCLUDED.user_id THEN slack_link_moves.linked_at ELSE now() END,\
@@ -586,18 +596,7 @@ pub async fn lock_moves(
     crate::routes::e2ee_channels::lock_members(tx, &people).await?;
     let froms = serde_json::to_string(&pairs.iter().map(|(from, _)| *from).collect::<Vec<_>>())
         .map_err(|e| AppError::Internal(e.into()))?;
-    query(
-        tx,
-        "SELECT json_build_object('id',id)::text FROM channels \
-         WHERE id IN (SELECT channel_id FROM channel_user \
-           WHERE user_id IN (SELECT jsonb_array_elements_text($1::jsonb)) \
-           UNION SELECT o.id FROM channels o \
-           WHERE o.created_user_id=ANY(ARRAY(SELECT jsonb_array_elements_text($1::jsonb))) \
-           AND o.slack_import_kind='created') \
-         ORDER BY id FOR NO KEY UPDATE",
-        &[&froms],
-    )
-    .await?;
+    query(tx, crate::core_import::pin_moves(), &[&froms]).await?;
     Ok(())
 }
 
@@ -612,67 +611,31 @@ pub async fn move_content(
         return Ok(());
     }
     let guest = prepare_move(tx, from, to).await?;
-    if !guest {
-        // 参加チャンネルを移すので、暗号化チャンネル (#367 で切り替えたもの) では、人の追加と退出と同じく
-        // membership_epoch を増やす (ロックは `prepare_move` が取った)
-        exec(
-            tx,
-            "UPDATE channels SET membership_epoch=membership_epoch+1 \
-             WHERE encrypted AND deleted_at IS NULL \
-             AND id IN (SELECT channel_id FROM channel_user WHERE user_id=$1)",
-            &[from],
-        )
-        .await?;
-    }
     let mut statements = vec![
-        "UPDATE messages SET user_id=$2 WHERE user_id=$1",
+        crate::core_import::move_messages(),
         // 本人が同じ絵文字を付けていれば重複を消してから移す
-        "DELETE FROM message_reactions r WHERE r.user_id=$1 AND EXISTS(SELECT 1 FROM message_reactions x \
-         WHERE x.message_id=r.message_id AND x.user_id=$2 AND x.emoji=r.emoji)",
-        "UPDATE message_reactions SET user_id=$2 WHERE user_id=$1",
+        crate::core_import::merge_reactions(),
+        crate::core_import::move_reactions(),
     ];
     if !guest {
         statements.extend([
-            // 新しく参加するチャンネルの過去ログは既読にする。取り込みのワーカーと同じく、チャンネル全体の
-            // 最新ではなく同期カーソルまでにして、取り込んだ過去ログより新しい通常の投稿の未読は残す。
-            // 付け替えの待ち行列 (`run_moves`) に残っている連携は、連携の時点で保存したカーソル (`cursors`) を使う
-            // (移すまでの間に同期が進んでも、連携の時点で未読だった投稿と連携の後の投稿の未読を残す。保存したときに
-            // カーソルがなければ null で、既読の行を作らない)。保存していないチャンネル (連携の後に参加したもの) は、
-            // 同期カーソルと連携した日時の早いほう。待ち行列に行がなければ (LEAST は NULL を無視する) 同期カーソルの
-            // まま。同期カーソルのないチャンネルには、これまでどおり既読の行を作らない
-            "INSERT INTO channel_read_states(user_id,channel_id,last_read_at) \
-             SELECT $2,cu.channel_id,CASE WHEN s.saved THEN \
-             (to_timestamp(s.last_ts::numeric) AT TIME ZONE 'UTC')::timestamp(3) ELSE m.latest END \
-             FROM channel_user cu \
-             CROSS JOIN LATERAL (SELECT CASE WHEN max(sc.last_ts::numeric) IS NOT NULL THEN \
-             LEAST((to_timestamp(max(sc.last_ts::numeric)) AT TIME ZONE 'UTC')::timestamp(3),\
-             (SELECT (min(l.linked_at) AT TIME ZONE 'UTC')::timestamp(3) FROM slack_link_moves l WHERE l.user_id=$2)) END \
-             AS latest FROM slack_channels sc WHERE sc.channel_id=cu.channel_id AND sc.last_ts IS NOT NULL) m \
-             LEFT JOIN LATERAL (SELECT true AS saved,l.cursors->>cu.channel_id AS last_ts FROM slack_link_moves l \
-             WHERE l.user_id=$2 AND l.cursors->cu.channel_id IS NOT NULL ORDER BY l.linked_at LIMIT 1) s ON true \
-             WHERE cu.user_id=$1 \
-             AND CASE WHEN s.saved THEN s.last_ts IS NOT NULL ELSE m.latest IS NOT NULL END \
-             AND NOT EXISTS(SELECT 1 FROM channel_user mine WHERE mine.user_id=$2 AND mine.channel_id=cu.channel_id) \
-             ON CONFLICT (user_id,channel_id) DO NOTHING",
-            "INSERT INTO channel_user(user_id,channel_id,joined_at) SELECT $2,channel_id,joined_at \
-             FROM channel_user WHERE user_id=$1 ON CONFLICT DO NOTHING",
-            "DELETE FROM channel_user WHERE user_id=$1",
+            // 本人連携時刻と取り込み元を照合し、保存済みの履歴までを既読にする。
+            crate::core_import::move_reads(),
+            crate::core_import::transfer_members(),
             // Slack で作った人として、プレースホルダが持っていた取り込みチャンネルの所有者も本人へ移す (`owner`)。
             // ゲストはチャンネルを作れないので、ゲストには移さない。本人がメンバーのときだけ (上で参加を移した後。
             // 公開・非公開とも。メンバーでない人に管理の権限を渡さない)。Slack チャンネルが 2 つ以上対応する取り込み先は、
             // `owner::apply` と同じく所有者を変えない (管理者だけが管理できる状態を保つ。2 件目の対応で打ち切る)。
             // チャンネルの行は `lock_moves` で取ってある
-            "UPDATE channels SET created_user_id=$2 WHERE created_user_id=$1 AND slack_import_kind='created' \
-             AND EXISTS(SELECT 1 FROM channel_user m WHERE m.user_id=$2 AND m.channel_id=channels.id) \
-             AND NOT EXISTS(SELECT 1 FROM slack_channels sc WHERE sc.channel_id=channels.id OFFSET 1)",
+            crate::core_import::move_owner(),
         ]);
     }
     statements.extend([
-        "UPDATE attachments SET uploader_id=$2 WHERE uploader_id=$1",
-        "UPDATE slack_files SET uploader_id=$2 WHERE uploader_id=$1",
-        "UPDATE home_posts SET user_id=$2 WHERE user_id=$1",
+        crate::core_import::move_files(),
+        super::move_queued_files(crate::core_import::restricted()),
+        crate::core_import::move_posts(),
         // Home の返信は、返信先の作者を reply_user_id に持つ (本人の Home に他人の返信を出すため)
-        "UPDATE home_posts SET reply_user_id=$2 WHERE reply_user_id=$1",
+        crate::core_import::move_replies(),
     ]);
     for sql in statements {
         exec(tx, sql, &[from, to]).await?;
@@ -742,9 +705,7 @@ async fn move_messages_batch(
     prepare_move(tx, from, to).await?;
     let moved = one(
         tx,
-        "WITH moved AS (UPDATE messages SET user_id=$2 WHERE id IN \
-         (SELECT id FROM messages WHERE user_id=$1 LIMIT $3::bigint FOR UPDATE) RETURNING 1) \
-         SELECT json_build_object('moved',count(*))::text FROM moved",
+        crate::core_import::move_batch(),
         &[from, to, &MOVE_BATCH.to_string()],
     )
     .await?;
@@ -759,7 +720,8 @@ async fn linked_pairs(
     let linked = query(
         tx,
         "SELECT json_build_object('slack_user_id',slack_user_id,'user_id',user_id)::text \
-         FROM slack_users WHERE team_id=$1 AND linked",
+         FROM slack_users s WHERE team_id=$1 AND linked AND EXISTS( \
+           SELECT FROM slack_user_links l WHERE l.team_id=s.team_id AND l.slack_user_id=s.slack_user_id AND l.user_id=s.user_id)",
         &[team],
     )
     .await?;
@@ -949,7 +911,8 @@ async fn still_linked(
     Ok(!query(
         tx,
         "SELECT json_build_object('ok',true)::text FROM slack_users \
-         WHERE team_id=$1 AND slack_user_id=$2 AND user_id=$3 AND linked",
+         WHERE team_id=$1 AND slack_user_id=$2 AND user_id=$3 AND linked \
+           AND EXISTS(SELECT FROM slack_user_links WHERE team_id=$1 AND slack_user_id=$2 AND user_id=$3)",
         &[team, slack_user, user],
     )
     .await?
@@ -1034,22 +997,15 @@ async fn rewrite_mentions(
     };
     // 書き換える名前へのメンションを含む投稿だけをロックして読む。`@slack-` だけで絞ると、
     // 未連携の人へのメンションを含む投稿までチーム全体でロックし、長いトランザクションになる
-    let targets = keys;
+
     // 並行して本文を編集した人の変更を上書きしないよう、読む行をロックしてから書き換える。
     // 暗号化に切り替えたチャンネル (#367) の取り込み済みの投稿は、本文を変えない (DB のトリガーも拒否する)。
     // チャンネルの行を FOR KEY SHARE でロックするので、切り替えの途中なら待ち、切り替わった行は条件を
     // 読み直して外れる
     let rows = query(
         tx,
-        "SELECT json_build_object('id',m.id,'content',m.content,'card',m.card,'components',m.components)::text FROM messages m \
-         JOIN channels c ON c.id=m.channel_id \
-         WHERE m.channel_id IN (SELECT channel_id FROM slack_channels WHERE team_id=$1) \
-         AND NOT c.encrypted \
-         AND (strpos(m.content,$2)>0 OR strpos(COALESCE(m.components,''),$2)>0) \
-         AND EXISTS(SELECT 1 FROM json_array_elements_text($3::json) AS n(name) \
-         WHERE strpos(m.content,'@'||n.name)>0 OR strpos(COALESCE(m.components,''),'@'||n.name)>0) \
-         FOR UPDATE OF m FOR KEY SHARE OF c",
-        &[team, needle, &targets],
+        crate::core_import::pin_mentions(),
+        &[team, needle, &pairs],
     )
     .await?;
     for row in rows {
@@ -1080,8 +1036,16 @@ async fn rewrite_mentions(
         // 書き換えた本文は空にならないので、空文字は「変えない」の意味に使う
         exec(
             tx,
-            "UPDATE messages SET content=COALESCE(NULLIF($2,''),content),components=COALESCE(NULLIF($3,''),components),card=COALESCE(NULLIF($4,''),card) WHERE id=$1",
-            &[id, rewritten.as_deref().unwrap_or_default(), &components, &card],
+            crate::core_import::rewrite_mentions(),
+            &[
+                id,
+                rewritten.as_deref().unwrap_or_default(),
+                &components,
+                &card,
+                team,
+                row["source"].as_str().unwrap_or_default(),
+                &pairs,
+            ],
         )
         .await?;
     }

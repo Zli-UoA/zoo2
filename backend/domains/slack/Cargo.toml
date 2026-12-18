@@ -15,10 +15,13 @@ tables = [
     "slack_channels",
     "slack_files",
     "slack_forward_targets",
+    "slack_import_approvals",
     "slack_import_jobs",
     "slack_link_moves",
     "slack_message_hints",
     "slack_message_map",
+    "slack_sync_due_counts",
     "slack_user_links",
     "slack_users",
+    "slack_zip_due_counts",
 ]

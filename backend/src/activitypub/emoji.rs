@@ -167,13 +167,12 @@ pub(super) async fn complete_next_media_blurhash(
         &mut tx,
         "WITH claimed AS (
              UPDATE apub_media_blurhash_queue SET available_at=now()+interval '30 seconds', lease_id=$1
-             WHERE post_id=(SELECT post_id FROM apub_media_blurhash_queue WHERE available_at<=now()
-               ORDER BY available_at,post_id LIMIT 1 FOR UPDATE SKIP LOCKED)
-             RETURNING post_id,image_retry_counts
+             WHERE schedule_order=(SELECT next_apub_media_order())
+             RETURNING post_id,schedule_order,image_retry_counts
          )
          SELECT json_build_object('id',p.id,'actor_id',p.actor_id,'updated_at',p.updated_at,
              'active',p.deleted_at IS NULL AND NOT a.blocked,'media',p.media,
-             'image_retry_counts',claimed.image_retry_counts)::text
+             'image_retry_counts',claimed.image_retry_counts,'schedule_order',claimed.schedule_order::text)::text
          FROM claimed JOIN apub_remote_posts p ON p.id=claimed.post_id
          JOIN apub_actors a ON a.id=p.actor_id",
         &[&lease],
@@ -211,6 +210,7 @@ async fn finish_media_blurhash(
     limited: bool,
 ) -> Result<(), AppError> {
     let post_id = string(job, "id")?;
+    let schedule_order = string(job, "schedule_order")?;
     let mut tx = db.transaction().await?;
     // Inbound delivery locks the post before its queue entry. Use the same order here.
     let versions = query(
@@ -225,8 +225,8 @@ async fn finish_media_blurhash(
     let owned = query(
         &mut tx,
         "SELECT '{}'::text FROM apub_media_blurhash_queue
-         WHERE post_id=$1 AND lease_id=$2 FOR UPDATE",
-        &[post_id, lease],
+         WHERE schedule_order=$1::bigint AND lease_id=$2 FOR UPDATE",
+        &[schedule_order, lease],
     )
     .await?;
     if owned.is_empty() {
@@ -269,9 +269,9 @@ async fn finish_media_blurhash(
         toasty::sql::statement(
             "UPDATE apub_media_blurhash_queue SET lease_id=NULL, image_retry_counts=$3::jsonb,
              available_at=now()+$4::integer*interval '1 second'
-             WHERE post_id=$1 AND lease_id=$2",
+             WHERE schedule_order=$1::bigint AND lease_id=$2",
         )
-        .bind(post_id)
+        .bind(schedule_order)
         .bind(lease)
         .bind(json!(retry).to_string())
         .bind(delay.to_string())
@@ -280,17 +280,17 @@ async fn finish_media_blurhash(
     } else if retry_new_version {
         toasty::sql::statement(
             "UPDATE apub_media_blurhash_queue SET lease_id=NULL,image_retry_counts=NULL,
-             available_at=now() WHERE post_id=$1 AND lease_id=$2",
+             available_at=now() WHERE schedule_order=$1::bigint AND lease_id=$2",
         )
-        .bind(post_id)
+        .bind(schedule_order)
         .bind(lease)
         .exec(&mut tx)
         .await?;
     } else {
         toasty::sql::statement(
-            "DELETE FROM apub_media_blurhash_queue WHERE post_id=$1 AND lease_id=$2",
+            "DELETE FROM apub_media_blurhash_queue WHERE schedule_order=$1::bigint AND lease_id=$2",
         )
-        .bind(post_id)
+        .bind(schedule_order)
         .bind(lease)
         .exec(&mut tx)
         .await?;
@@ -1266,7 +1266,7 @@ mod media_proxy_tests {
         let row = one(&mut tx, "SELECT json_build_object('content',content,'media',media)::text FROM apub_remote_posts WHERE id=$1", &[&note]).await?;
         assert_eq!(row["content"], "updated");
         assert_eq!(row["media"], serde_json::from_str::<Value>(replacement)?);
-        let job = one(
+        let mut job = one(
             &mut tx,
             "SELECT json_build_object('id',id,'actor_id',actor_id,'updated_at',updated_at,
               'media',media,'active',true)::text FROM apub_remote_posts WHERE id=$1",
@@ -1274,12 +1274,15 @@ mod media_proxy_tests {
         )
         .await?;
         tx.commit().await?;
-        toasty::sql::statement(
-            "INSERT INTO apub_media_blurhash_queue(post_id,lease_id) VALUES($1,'current-lease')",
+        let mut tx = db.transaction().await?;
+        job["schedule_order"] = one(
+            &mut tx,
+            "INSERT INTO apub_media_blurhash_queue(post_id,lease_id) VALUES($1,'current-lease')
+             RETURNING to_json(schedule_order::text)::text",
+            &[&note],
         )
-        .bind(note.as_str())
-        .exec(&mut db)
         .await?;
+        tx.commit().await?;
         let replacement_hash =
             r#"[{"url":"https://example.test/replacement.png","blurhash":"000000"}]"#;
         finish_media_blurhash(
@@ -1319,13 +1322,15 @@ mod media_proxy_tests {
         let mut limited_job = job.clone();
         limited_job["media"] = completed["media"].clone();
         tx.commit().await?;
-        toasty::sql::statement(
-            "INSERT INTO apub_media_blurhash_queue(post_id,lease_id)
-             VALUES($1,'limited-lease')",
+        let mut tx = db.transaction().await?;
+        limited_job["schedule_order"] = one(
+            &mut tx,
+            "INSERT INTO apub_media_blurhash_queue(post_id,lease_id) VALUES($1,'limited-lease')
+             RETURNING to_json(schedule_order::text)::text",
+            &[&note],
         )
-        .bind(note.as_str())
-        .exec(&mut db)
         .await?;
+        tx.commit().await?;
         finish_media_blurhash(
             &mut db,
             &limited_job,

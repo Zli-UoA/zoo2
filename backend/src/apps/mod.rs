@@ -525,6 +525,20 @@ pub(crate) fn pending_approval() -> AppError {
     }
 }
 
+const SCOPED_CREDENTIAL_FILTER: &str = "AND t.id=$1
+    AND t.scopes::jsonb ?& string_to_array($3,',')
+    AND i.scopes::jsonb ?& string_to_array($3,',')";
+
+fn scoped_credential_lookup() -> String {
+    // 主キーで候補を確定してから installation_id を比較する。generic plan で同じ
+    // インストールの資格情報をまとめて走査しないよう CTE をインライン化しない。
+    format!(
+        "WITH authorized AS MATERIALIZED (
+            SELECT t.installation_id {LIVE_CREDENTIAL} {SCOPED_CREDENTIAL_FILTER}
+        )"
+    )
+}
+
 /// 資格情報 `credential`（インストール `installation` のもの）が今も [`LIVE_CREDENTIAL`] を満たし、トークンとインストールの
 /// 両方が `scopes` をすべて持つか（違えば受け付けのときと同じ 401）。書き込みの最後の文の後・コミットの前に呼び、
 /// ロック・トリガー・外部キーの検査を待つ間に、失効・再承認・App の無効化・利用者の停止がコミットしていれば書き込まない。
@@ -536,17 +550,10 @@ pub async fn live_credential(
     scopes: &[&str],
 ) -> Result<(), AppError> {
     let scopes = scopes.join(",");
+    let lookup = scoped_credential_lookup();
     let live = query(
         tx,
-        // installation_id も同時に絞ると、generic plan が app_credentials_live で
-        // 同じ installation の全トークンを調べる。主キーで候補を確定してから比較する。
-        &format!(
-            "WITH authorized AS MATERIALIZED (
-            SELECT t.installation_id {LIVE_CREDENTIAL} AND t.id=$1
-            AND t.scopes::jsonb ?& string_to_array($3,',')
-            AND i.scopes::jsonb ?& string_to_array($3,',')
-        ) SELECT '{{}}'::text FROM authorized WHERE installation_id=$2"
-        ),
+        &format!("{lookup} SELECT '{{}}'::text FROM authorized WHERE installation_id=$2"),
         &[credential, installation, &scopes],
     )
     .await?;
@@ -707,6 +714,16 @@ pub struct Principal {
     pub manifest: Manifest,
     pub delegated: bool,
 }
+// 共通のメンバー確認。投稿後の再認可は同じ述語を資格情報確認と一緒に評価する。
+const CHANNEL_ACCESS_FIELDS: &str = "
+    'allowed', EXISTS(
+        SELECT 1 FROM channels c JOIN channel_user cu ON cu.channel_id=c.id
+        WHERE c.id=requested.id AND c.deleted_at IS NULL
+          AND (NOT requested.for_write OR c.archive_at IS NULL)
+          AND cu.user_id=requested.user_id
+    ),
+    'encrypted', EXISTS(SELECT 1 FROM channels WHERE id=requested.id AND encrypted)";
+
 impl Principal {
     pub fn require(&self, scope: &str) -> Result<(), AppError> {
         if self.scopes.iter().any(|s| s == scope) {
@@ -769,6 +786,50 @@ impl Principal {
             && self.user_id == self.bot_user_id
             && self.scopes.iter().any(|s| s == E2EE_DEVICE_SCOPE)
     }
+    /// Recheck a write after waiting for locks or triggers.
+    async fn recheck_channel_write(
+        &self,
+        tx: &mut toasty::Transaction<'_>,
+        channel: &str,
+        scopes: &[&str],
+    ) -> Result<(), AppError> {
+        let lookup = scoped_credential_lookup();
+        let value = one(
+            tx,
+            &format!(
+                "{lookup},
+                 awaiting_approval AS MATERIALIZED (
+                     SELECT t.installation_id {AWAITING_APPROVAL} {SCOPED_CREDENTIAL_FILTER}
+                     AND t.expires_at>clock_timestamp()
+                 )
+                 SELECT json_build_object(
+                     'credential', CASE
+                         WHEN EXISTS(SELECT 1 FROM authorized WHERE installation_id=$2) THEN 'live'
+                         WHEN EXISTS(SELECT 1 FROM awaiting_approval WHERE installation_id=$2) THEN 'pending'
+                         ELSE 'invalid'
+                     END,
+                     {CHANNEL_ACCESS_FIELDS}
+                 )::text
+                 FROM (VALUES ($4::text,$5::text,true)) AS requested(id,user_id,for_write)"
+            ),
+            &[
+                &self.credential_id,
+                &self.installation_id,
+                &scopes.join(","),
+                channel,
+                &self.user_id,
+            ],
+        )
+        .await?;
+        match value["credential"].as_str() {
+            Some("live") => self.require_channel_access(&value, false),
+            Some("pending") => Err(pending_approval()),
+            _ => Err(AppError::Unauthorized(
+                "Invalid or expired app token".into(),
+            )),
+        }
+    }
+
     async fn channel_with(
         &self,
         tx: &mut toasty::Transaction<'_>,
@@ -776,7 +837,26 @@ impl Principal {
         write: bool,
         allow_bot_device: bool,
     ) -> Result<(), AppError> {
-        let value=one(tx,"SELECT json_build_object('allowed',EXISTS(SELECT 1 FROM channels c JOIN channel_user cu ON cu.channel_id=c.id WHERE c.id=$1 AND c.deleted_at IS NULL AND (NOT $3::boolean OR c.archive_at IS NULL) AND cu.user_id=$2),'encrypted',EXISTS(SELECT 1 FROM channels WHERE id=$1 AND encrypted),'granted',EXISTS(SELECT 1 FROM e2ee_bot_grants WHERE channel_id=$1 AND bot_user_id=$2))::text",&[id,&self.user_id,if write {"true"} else {"false"}]).await?;
+        let value = one(
+            tx,
+            &format!(
+                "SELECT json_build_object(
+                    {CHANNEL_ACCESS_FIELDS},
+                    'granted', EXISTS(SELECT 1 FROM e2ee_bot_grants WHERE channel_id=requested.id AND bot_user_id=requested.user_id)
+                )::text
+                FROM (VALUES ($1::text,$2::text,$3::boolean)) AS requested(id,user_id,for_write)"
+            ),
+            &[id, &self.user_id, if write { "true" } else { "false" }],
+        )
+        .await?;
+        self.require_channel_access(&value, allow_bot_device)
+    }
+
+    fn require_channel_access(
+        &self,
+        value: &Value,
+        allow_bot_device: bool,
+    ) -> Result<(), AppError> {
         if value["allowed"] != true {
             return Err(AppError::NotFound("Channel not found".into()));
         }
@@ -980,5 +1060,27 @@ mod tests {
             serde_json::from_value(json!({"scopes":["messages:write","messages:write.unjoined"]}))
                 .unwrap();
         assert!(m.validate().is_ok());
+    }
+}
+
+fn resource_not_found() -> AppError {
+    AppError::NotFound("App resource not found".into())
+}
+
+impl From<citadel_core::ResourceError> for AppError {
+    fn from(error: citadel_core::ResourceError) -> Self {
+        match error {
+            citadel_core::ResourceError::Database(error) => error.into(),
+            error => Self::Internal(error.into()),
+        }
+    }
+}
+
+impl From<citadel_media::ResourceError> for AppError {
+    fn from(error: citadel_media::ResourceError) -> Self {
+        match error {
+            citadel_media::ResourceError::Database(error) => error.into(),
+            error => Self::Internal(error.into()),
+        }
     }
 }

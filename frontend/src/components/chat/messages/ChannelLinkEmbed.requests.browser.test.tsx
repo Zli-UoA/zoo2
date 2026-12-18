@@ -87,6 +87,7 @@ function subsetRows(params: URLSearchParams) {
 }
 
 interface Recorded {
+  paths: string[];
   /** `messages` Shape への要求。 */
   messages: URLSearchParams[];
   /** そのうち、メッセージの行を取りにいく要求（subset snapshot）。 */
@@ -94,7 +95,7 @@ interface Recorded {
 }
 
 function stubFetch(options: { snapshotStatus?: number; messagesStatus?: number } = {}): Recorded {
-  const recorded: Recorded = { messages: [], snapshots: [] };
+  const recorded: Recorded = { paths: [], messages: [], snapshots: [] };
   vi.stubGlobal(
     "fetch",
     vi.fn<typeof fetch>((input, init) => {
@@ -102,6 +103,7 @@ function stubFetch(options: { snapshotStatus?: number; messagesStatus?: number }
         typeof input === "string" ? input : input instanceof URL ? input.href : input.url,
         window.location.href,
       );
+      recorded.paths.push(url.pathname);
       const hang = () =>
         new Promise<Response>((_resolve, reject) => {
           init?.signal?.addEventListener("abort", () => reject(init.signal?.reason), {
@@ -233,6 +235,8 @@ async function snapshotCount(contents: string[], visible: ChannelRow[], expected
   }
   // 遅れて出る要求も数える。
   await new Promise((resolve) => setTimeout(resolve, 300));
+  // リンク先の本文だけを購読し、添付やリアクションの Shape を開かない。
+  expect(recorded.paths.some((path) => /message_reactions|attachments/.test(path))).toBe(false);
   await cleanupFixtures();
   vi.unstubAllGlobals();
   return Object.assign(recorded.snapshots, {
@@ -241,7 +245,7 @@ async function snapshotCount(contents: string[], visible: ChannelRow[], expected
   });
 }
 
-it("同じメッセージへのリンクが何か所にあっても、メッセージの取得は 1 リンクのときと同じ", async () => {
+it("リンク先のメッセージごとに本文を取得し、チャンネルの変更はまとめて購読する", async () => {
   const visible = [channel(channelId)];
   const single = await snapshotCount([link(channelId, "m-1")], visible, ["本文 m-1"]);
   expect(single.length).toBeGreaterThan(0);
@@ -255,11 +259,7 @@ it("同じメッセージへのリンクが何か所にあっても、メッセ�
   // 同じチャンネルの変更の購読も、リンクの数によらず同じ（チャンネルごとに 1 組）。
   expect(single.streams.length).toBeGreaterThan(0);
   expect(many.streams).toHaveLength(single.streams.length);
-});
 
-it("別のメッセージへのリンクは、メッセージごとに取得し、チャンネルの全件は取得しない", async () => {
-  const visible = [channel(channelId)];
-  const single = await snapshotCount([link(channelId, "m-1")], visible, ["本文 m-1"]);
   const three = await snapshotCount(
     [link(channelId, "m-1"), link(channelId, "m-2"), link(channelId, "m-3")],
     visible,
@@ -291,25 +291,6 @@ it("チャンネルのリンク（メッセージを指さない）は、その�
   expect(await screen.findAllByRole("link", { name: /#general/ })).toHaveLength(2);
   await new Promise((resolve) => setTimeout(resolve, 300));
   expect(recorded.messages).toHaveLength(0);
-});
-
-it("リアクションや添付の Shape は、リンク先のチャンネルについて購読しない", async () => {
-  stubFetch();
-  const fetchMock = vi.mocked(fetch);
-  renderBodies([link(channelId, "m-1")], [channel(channelId)]);
-  await waitFor(() => expect(screen.getByText("本文 m-1")).toBeInTheDocument(), {
-    timeout: 5_000,
-  });
-  await new Promise((resolve) => setTimeout(resolve, 300));
-  const paths = fetchMock.mock.calls.map(
-    ([input]) =>
-      new URL(
-        typeof input === "string" ? input : input instanceof URL ? input.href : input.url,
-        window.location.href,
-      ).pathname,
-  );
-  expect(paths.some((path) => path.endsWith("/messages"))).toBe(true);
-  expect(paths.some((path) => /message_reactions|attachments/.test(path))).toBe(false);
 });
 
 it("サーバーが取得に失敗し続けても、枠を出し続けず、読み込めなかったと書く", async () => {

@@ -5,6 +5,9 @@ on:
   workflow_call:
   pull_request:
     paths:
+      - docs/erd/**
+      - .github/scripts/erd-publish.test.mjs
+      - .github/workflows/cd-db-erd.yaml
       - infra/db/schema.sql
       - infra/db/atlas.hcl
       - infra/db/erd.sh
@@ -43,7 +46,7 @@ jobs:
   check:
     needs: runner
     runs-on: ${{ (github.event.pull_request.head.repo.fork || github.event_name == 'merge_group') && 'ubuntu-latest' || fromJSON(needs.runner.outputs.docker-runs-on || '"ubuntu-latest"') }}
-    timeout-minutes: 10
+    timeout-minutes: 20
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
@@ -57,3 +60,27 @@ jobs:
 
       - name: Check ER diagram is up to date
         run: infra/db/erd.sh --check
+
+      # main builds the static site in cd-db-erd before publishing.
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7
+        if: github.event_name != 'push'
+        with:
+          node-version: 22
+          cache: npm
+          cache-dependency-path: docs/erd/package-lock.json
+      - name: Test deployment freshness check
+        if: github.event_name != 'push'
+        run: node --test .github/scripts/erd-publish.test.mjs
+      - run: npm ci
+        if: github.event_name != 'push'
+        working-directory: docs/erd
+      - run: npm run build
+        if: github.event_name != 'push'
+        working-directory: docs/erd
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
+        if: github.event_name == 'pull_request'
+        with:
+          name: db-erd
+          path: docs/erd/dist
+          if-no-files-found: error
+          retention-days: 7

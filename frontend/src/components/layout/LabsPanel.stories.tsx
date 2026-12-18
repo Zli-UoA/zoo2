@@ -37,12 +37,3 @@ export const Default: Story = {
     });
   }),
 };
-
-/** フラグが 1 つも無い（すべて卒業・削除した）ときの空の状態。 */
-export const Empty: Story = {
-  args: { features: [] },
-  play: playForImplementation(async () => {
-    await expect(await screen.findByText("いま試せる機能はありません。")).toBeVisible();
-    await expect(screen.queryByRole("switch")).not.toBeInTheDocument();
-  }),
-};

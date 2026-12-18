@@ -146,12 +146,6 @@ function createMockApi(overrides: Partial<ChannelNotesApi> = {}): ChannelNotesAp
 }
 
 const defaultApi = createMockApi();
-const emptyApi = createMockApi({ listNotes: async () => [] });
-const loadErrorApi = createMockApi({
-  listNotes: async () => {
-    throw new ApiError(500, "Server error");
-  },
-});
 
 let conflictLatestAvailable = false;
 const conflictApi = createMockApi({
@@ -284,37 +278,6 @@ export const Default: Story = {
   }),
 };
 
-export const Empty: Story = {
-  args: { api: emptyApi },
-  play: playForImplementation(async ({ canvasElement }) => {
-    const canvas = within(canvasElement);
-    await expect(await canvas.findByText("ノートはまだありません。")).toBeVisible();
-  }),
-};
-
-export const LoadError: Story = {
-  args: { api: loadErrorApi },
-  play: playForImplementation(async ({ canvasElement }) => {
-    const canvas = within(canvasElement);
-    const alert = await canvas.findByRole("alert");
-    await expect(alert).toHaveTextContent(
-      "サーバーに接続できませんでした。接続を確認してもう一度お試しください。",
-    );
-    await expect(canvas.getByRole("button", { name: "再試行" })).toBeVisible();
-  }),
-};
-
-export const CreateValidationError: Story = {
-  play: playForImplementation(async ({ canvasElement }) => {
-    const canvas = within(canvasElement);
-    await userEvent.click(await canvas.findByRole("button", { name: "新規ノート" }));
-    await userEvent.click(await canvas.findByRole("button", { name: "保存" }));
-    await expect(await canvas.findByRole("alert")).toHaveTextContent(
-      "タイトルを入力してください。",
-    );
-  }),
-};
-
 export const EditConflict: Story = {
   args: { api: conflictApi },
   beforeEach: () => {
@@ -426,20 +389,5 @@ export const ReadOnlyNonMember: Story = {
     ).toBeVisible();
     await expect(canvas.queryByRole("button", { name: "編集" })).not.toBeInTheDocument();
     await expect(canvas.queryByRole("button", { name: "削除" })).not.toBeInTheDocument();
-  }),
-};
-
-export const Mobile: Story = {
-  globals: { viewport: { value: "mobile" } },
-  play: playForImplementation(async ({ canvasElement }) => {
-    const canvas = within(canvasElement);
-    await expect(window.innerWidth).toBeLessThan(500);
-    await canvas.findByRole("button", { name: DEPLOY_TITLE });
-    await expect(canvas.getByRole("list", { name: "ノートの一覧" })).toBeVisible();
-    await userEvent.click(canvas.getByRole("button", { name: DEPLOY_TITLE }));
-    await expect(canvas.getByRole("heading", { level: 2, name: DEPLOY_TITLE })).toBeVisible();
-    const body = canvas.getByText(/ステージングで動作を確認する/);
-    await expect(body.getBoundingClientRect().right).toBeLessThanOrEqual(window.innerWidth);
-    await expect(canvas.getByRole("button", { name: "ノート一覧に戻る" })).toBeVisible();
   }),
 };

@@ -121,3 +121,16 @@ mod tests {
         assert!(!is_inline_allowed_mime("application/javascript"));
     }
 }
+
+pub fn import_body(name: &str) -> &'static str {
+    include_str!("import.sql")
+        .split_once(&format!("FUNCTION slack_private.{name}("))
+        .expect("Media command")
+        .1
+        .split("$command$")
+        .nth(1)
+        .expect("Media command body")
+}
+mod resource_rows;
+pub mod workspace_emoji;
+pub use resource_rows::Error as ResourceError;

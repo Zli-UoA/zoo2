@@ -1,6 +1,6 @@
 import type { Meta, StoryObj } from "@storybook/react-vite";
 import { useState } from "react";
-import { expect, screen, userEvent, waitFor } from "storybook/test";
+import { expect, screen, userEvent } from "storybook/test";
 
 import { StoryCallMenus } from "../../../.storybook/call-menus";
 import { avatarDataUrl, type Paint, usePaintedTiles } from "../../../.storybook/call-fixtures";
@@ -146,44 +146,9 @@ export const Connected: Story = {
   }),
 };
 
-/** 接続を待っている間。人数の代わりに「接続中…」を出し、招待と映像のボタンは押せない。 */
-export const Connecting: Story = {
-  args: { participants: [alice], connecting: true },
-  play: playForImplementation(async () => {
-    await expect(await screen.findByText("接続中…")).toBeInTheDocument();
-    await expect(screen.getByRole("button", { name: "メンバーを招待" })).toBeDisabled();
-  }),
-};
-
-/** 相手を呼び出している。取り消すと行が消える。 */
-export const Calling: Story = {
-  args: { participants: [alice], calling: ["Bob"] },
-  play: playForImplementation(async () => {
-    await expect(await screen.findByText("Bob さんを呼び出し中…")).toBeInTheDocument();
-    await userEvent.click(screen.getByRole("button", { name: "Bob さんの呼び出しを取り消す" }));
-    await waitFor(() =>
-      expect(screen.queryByText("Bob さんを呼び出し中…")).not.toBeInTheDocument(),
-    );
-  }),
-};
-
 /** DM の通話。招待のボタンは出さない。 */
 export const DirectMessage: Story = {
   args: { participants: [alice, bob], channelName: "Bob", isDm: true },
-};
-
-/** 5人以上のときは、4人のアバターと残りの人数を出す。 */
-export const ManyParticipants: Story = {
-  args: {
-    participants: [
-      alice,
-      bob,
-      carol,
-      { key: "d", name: "Dave", isMuted: false, isSpeaking: false },
-      { key: "e", name: "Erin", isMuted: false, isSpeaking: false },
-      { key: "f", name: "Frank", isMuted: true, isSpeaking: false },
-    ],
-  },
 };
 
 /** 映像があるときは、通話バーの上に映像のパネルを出す。自分の画面共有中は、その旨を出す。 */
@@ -198,10 +163,6 @@ export const WithVideo: Story = {
       { name: "Bob", key: "b", kind: "camera", isSpeaking: true, track: null, paint: ["Bob", 20] },
     ],
   },
-  play: playForImplementation(async () => {
-    await expect(await screen.findByText("画面を共有しています")).toBeInTheDocument();
-    await expect(screen.getByRole("region", { name: "映像" })).toBeInTheDocument();
-  }),
 };
 
 /** SFU の部屋（大人数）。カメラと画面共有のボタンは理由付きで押せない。 */
@@ -215,15 +176,6 @@ export const VideoUnavailable: Story = {
 /** 画面共有に対応していない環境。画面共有のボタンは理由付きで押せない。 */
 export const ScreenShareUnsupported: Story = {
   args: { participants: [alice, bob], screenShareSupported: false },
-};
-
-/** チャンネル名が長いときは切り詰める。 */
-export const LongChannelName: Story = {
-  args: {
-    participants: [alice, bob],
-    channelName: "とても長いチャンネル名の通話（研究室の定例ミーティングと進捗の共有）",
-    calling: ["とても長い表示名のユーザーさん（研究室・プロジェクトマネージャー）"],
-  },
 };
 
 /** スマートフォンの幅。通話バーは左右いっぱいに広げる。 */

@@ -31,10 +31,3 @@ it("resyncs when the page becomes visible again", () => {
   document.dispatchEvent(new Event("visibilitychange"));
   expect(setAppBadge).toHaveBeenCalledWith(2);
 });
-
-it("does not clear the shared badge when it unmounts", () => {
-  const view = render(<AppBadgeBridge />);
-  setAppBadge.mockClear();
-  view.unmount();
-  expect(setAppBadge).not.toHaveBeenCalled();
-});

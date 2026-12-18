@@ -19,7 +19,7 @@
 
 `info` かつ `ReconciliationSucceeded` を成功、`error` を失敗として扱います。`Progressing`、`ProgressingWithRetry` は Check Run だけに記録します（[進行中の表示](#進行中の表示check-run)）。完了以外の info は結果を投稿しません。不正な対象・リリースタグ・digest・timestamp は、完了・失敗のイベントでは workflow を失敗させます。進行中のイベントは、リリースタグ・digest・timestamp のいずれかが不正なら記録せず無視します。
 
-GHCR の対象コンポーネントのパッケージ のバージョンをページ送りし、digest とリリースタグの両方が一致するバージョンの40桁 SHA タグを探します。その SHA が zoo2 のコミットであることも確認します。該当バージョンや SHA タグがなければ warning で終了し、複数の SHA タグや API エラーでは失敗します。`latest` はコミットの特定に使いません。
+GHCR の対象コンポーネントのパッケージ のバージョンをページ送りし、digest とリリースタグの両方が一致するバージョンの40桁 SHA タグを探します。同じ digest を別のコミットで昇格した場合は、同じバージョンにある `commit-<リリースタグ>-<昇格先SHA>` からそのリリースの SHA を使います。対応が複数ある場合や形式が不正な場合は失敗します。通知先の SHA が zoo2 のコミットであることも確認します。該当バージョンや SHA タグがなければ warning で終了し、複数の SHA タグや API エラーでは失敗します。`latest` はコミットの特定に使いません。
 
 migrate と backend の更新は migrate のタグと digest で識別します。frontend または sfu-bridge の更新がより新しい場合、`zoo2` の通知はそのコンポーネントのタグと digest を使います。[イメージ公開の仕様](ghcr-images.md)
 

@@ -193,6 +193,8 @@ erDiagram
     channel_read_states }o--o| channels : channel_read_states_channel_id_fkey
     channel_read_states }o--o| users : channel_read_states_user_id_fkey
     channel_user {
+      text import_team_id
+      text import_channel_id
       text user_id PK,FK
       text channel_id PK,FK
       timestamp(3) joined_at
@@ -223,6 +225,7 @@ erDiagram
       timestamp(3) deleted_at
       boolean imported_from_slack
       text slack_import_kind
+      text slack_creation_job_id
       timestamp(3) slack_imported_at
       text topic
       text posting_policy
@@ -320,6 +323,14 @@ erDiagram
       text post_id PK
       bigint n
     }
+    integration_queue_changes {
+      xid8 writer PK
+      bigint sequence PK
+      regclass target
+      bigint tick
+      integer shard
+      bigint delta
+    }
     mcp_oauth_clients {
       text id PK
       text redirect_uris
@@ -366,6 +377,10 @@ erDiagram
     message_reactions }o--o| messages : message_reactions_message_id_fkey
     message_reactions }o--o| users : message_reactions_user_id_fkey
     messages {
+      text import_team_id
+      text import_channel_id
+      numeric import_version
+      timestamp import_local_edited_at
       jsonb display_data
       text id PK
       text user_id FK

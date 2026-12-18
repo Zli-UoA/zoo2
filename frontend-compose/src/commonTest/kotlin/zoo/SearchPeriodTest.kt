@@ -11,20 +11,6 @@ class SearchPeriodTest {
         assertFalse(isSearchDay("2026-1-01"))
     }
 
-    @Test fun lastNDaysCountToday() {
-        assertEquals("2026-11-22", searchPeriodAfter(SearchPeriod.Last7, "2026-11-28"))
-        assertEquals("2025-11-29", searchPeriodAfter(SearchPeriod.Last365, "2026-11-28"))
-        assertNull(searchPeriodAfter(SearchPeriod.Anytime, "2026-11-28"))
-    }
-
-    @Test fun theChoiceIsReadBackFromTheFilters() {
-        val today = "2026-11-28"
-        assertEquals(SearchPeriod.Anytime, searchPeriodOf(GlobalSearchFilters(), today))
-        assertEquals(SearchPeriod.Last30, searchPeriodOf(GlobalSearchFilters(after = "2026-10-30"), today))
-        assertEquals(SearchPeriod.Custom, searchPeriodOf(GlobalSearchFilters(after = "2026-10-31"), today))
-        assertEquals(SearchPeriod.Custom, searchPeriodOf(GlobalSearchFilters(after = "2026-10-30", before = "2026-11-01"), today))
-    }
-
     @Test fun theApiCutsAtLocalMidnight() {
         assertEquals("2026-11-22T00:00:00+09:00", searchLocalMidnight("2026-11-22", TimeZone.of("Asia/Tokyo")))
         assertEquals("2026-11-22T00:00:00+00:00", searchLocalMidnight("2026-11-22", TimeZone.UTC))

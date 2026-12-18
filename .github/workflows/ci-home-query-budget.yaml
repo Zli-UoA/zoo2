@@ -1,18 +1,6 @@
 name: Home query budget
 on:
-  pull_request:
-    paths:
-      - 'backend/**'
-      - "!backend/tests/*_test.rs"
-      - 'backend/tests/home_scale_test.rs'
-      - 'infra/db/**'
-      - "!infra/db/erd.sh"
-      - "!infra/db/compare-*.py"
-      - "!infra/db/test-*.py"
-      - "infra/db/compare-home-plan-work.py"
-      - "infra/db/test-migrate-recovery.py"
-      - 'rust-toolchain.toml'
-      - '.github/workflows/ci-home-query-budget.yaml'
+  # pr-ci and merge-queue share budgetInputs in merge-queue-changes.mjs.
   workflow_call:
 permissions:
   contents: read

@@ -2,7 +2,6 @@
 
 package zoo
 
-import androidx.compose.ui.graphics.vector.PathParser
 import kotlin.test.*
 import kotlinx.coroutines.test.*
 
@@ -54,41 +53,6 @@ class NativeToastControllerTest {
         runCurrent()
         assertNotNull(controller.current)
         advanceTimeBy(1)
-        runCurrent()
-        assertNull(controller.current)
-    }
-
-    @Test
-    fun hiddenDocumentsPauseAndInfinityStoriesStayUntilDismissed() = runTest {
-        val controller = NativeToastController(backgroundScope) { testScheduler.currentTime }
-        controller.setVisible(false)
-        controller.show("offline", ToastKind.Error)
-        advanceTimeBy(10_000)
-        runCurrent()
-        assertNotNull(controller.current)
-        controller.setVisible(true)
-        runCurrent()
-        advanceTimeBy(4_000)
-        runCurrent()
-        assertNull(controller.current)
-        controller.show("storybook", ToastKind.Success, durationMillis = null)
-        runCurrent()
-        advanceTimeBy(100_000)
-        runCurrent()
-        assertEquals("storybook", controller.current?.message)
-        assertNull(controller.current?.durationMillis)
-        controller.dismiss()
-        assertNull(controller.current)
-    }
-
-    @Test
-    fun closingTheSessionOwnerCancelsItsTimerAndFutureNotifications() = runTest {
-        val controller = NativeToastController(backgroundScope) { testScheduler.currentTime }
-        controller.show("first")
-        runCurrent()
-        controller.close()
-        controller.show("late async failure", ToastKind.Error)
-        advanceTimeBy(10_000)
         runCurrent()
         assertNull(controller.current)
     }

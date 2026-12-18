@@ -1,7 +1,8 @@
-use backend::slack::WorkerSource;
 use std::net::SocketAddr;
 
-use backend::{config::Config, db::init_db, routes::create_router, state::AppState};
+use backend::{
+    config::Config, db::init_db, routes::create_router_with_integrations, state::AppState,
+};
 
 #[tokio::main]
 async fn main() -> anyhow::Result<()> {
@@ -11,7 +12,7 @@ async fn main() -> anyhow::Result<()> {
     let config = Config::from_env();
     let dedicated =
         backend::roles::dedicated_delivery(std::env::var("ZOO_DELIVERY_MODE").ok().as_deref())?;
-    backend::activitypub::bridge::configure_api(dedicated)?;
+    let integrations = backend::integrations::Modes::from_env(dedicated)?;
     if let Err(err) = config.validate() {
         tracing::error!("Configuration validation error: {err}");
         anyhow::bail!("Configuration error: {err}");
@@ -24,9 +25,7 @@ async fn main() -> anyhow::Result<()> {
     );
 
     backend::push::worker::validate_api()?;
-    if std::env::var("ACTIVITYPUB_BASE_URL").is_ok_and(|v| !v.is_empty()) {
-        backend::activitypub::base_url()?;
-    }
+    integrations.configure_api(&config)?;
 
     backend::emoji_service::service_url()?;
     let call_sfu = backend::call_sfu::CallSfuConfig::from_env().map_err(|e| anyhow::anyhow!(e))?;
@@ -70,34 +69,8 @@ async fn main() -> anyhow::Result<()> {
         state.clone(),
         !dedicated && backend::apps::delivery::http_delivery_enabled(),
     ));
-    let federation_worker =
-        (!dedicated).then(|| tokio::spawn(backend::activitypub::worker(state.db.clone())));
-    // Slack の取り込み・差分同期は、専用の zoo_slack_worker に任せているときは動かさない (SLACK_IMPORT_WORKER=false)。
-    // 起動時に読むので、変えたら再起動する。戻すときは、この env を外して再起動する
-    let slack_workers = !dedicated && backend::slack::worker_enabled();
-    if !slack_workers {
-        tracing::info!(
-            "Slack import and sync workers are disabled in this process (SLACK_IMPORT_WORKER)"
-        );
-    }
-    // Slack の Events API の受信口 (#293)。Signing Secret の値はログに出さない
-    tracing::info!(
-        enabled = state.config.slack.events_enabled(),
-        "Slack Events API receiver (POST /api/slack/events; SLACK_SIGNING_SECRET)"
-    );
-    // SIGTERM を受けたら、処理中の取り込みを手放す (attempts を消費せず、別の台がすぐに再開できる)
-    let (slack_import_stop, slack_import_stop_rx) = tokio::sync::watch::channel(false);
-    let slack_import_worker = slack_workers.then(|| {
-        tokio::spawn(backend::slack::worker::worker_until(
-            state.worker_state().into_owned(),
-            slack_import_stop_rx,
-        ))
-    });
-    let slack_sync_worker = slack_workers.then(|| {
-        tokio::spawn(backend::slack::sync::worker(
-            state.worker_state().into_owned(),
-        ))
-    });
+    let integration_workers = integrations.start_embedded(&state);
+    let integration_stop = integration_workers.stop_signal();
     let home_image_worker = tokio::spawn(backend::routes::home_images::worker(state.clone()));
     let note_cleanup_worker = tokio::spawn(backend::routes::channel_notes::cleanup_worker(
         state.db.clone(),
@@ -106,7 +79,7 @@ async fn main() -> anyhow::Result<()> {
     let thread_archive_worker = tokio::spawn(backend::routes::threads::worker(state.clone()));
     let e2ee_worker = tokio::spawn(backend::routes::e2ee::worker(state.clone()));
     let mcp_cleanup = tokio::spawn(backend::apps::mcp_oauth::cleanup(state.clone()));
-    let app = create_router(state.clone());
+    let app = create_router_with_integrations(state.clone(), integrations);
     let (mcp_stop, mut mcp_stopped) = tokio::sync::watch::channel(false);
     let mcp_server = if let Some(port) = std::env::var("MCP_INTERNAL_PORT")
         .ok()
@@ -159,9 +132,9 @@ async fn main() -> anyhow::Result<()> {
         app.into_make_service_with_connect_info::<std::net::SocketAddr>(),
     )
     .with_graceful_shutdown(async move {
-        shutdown_signal().await;
+        backend::integrations::shutdown_signal().await;
         // 接続の終了を待つ間も、取り込みは先に手放す (待つ間に強制終了されると、attempts を消費する)
-        let _ = slack_import_stop.send(true);
+        integration_stop.send_replace(true);
         let _ = mcp_stop.send(true);
     })
     .await?;
@@ -173,21 +146,9 @@ async fn main() -> anyhow::Result<()> {
     mcp_cleanup.abort();
     home_image_worker.abort();
     note_cleanup_worker.abort();
-    if let Some(worker) = federation_worker {
-        worker.abort();
-    }
     delivery_worker.abort();
-    // 手放す処理は、合図を受けた時点で始まっている。残りの猶予の中で、終わるのを待つ
-    if let Some(worker) = slack_import_worker
-        && tokio::time::timeout(std::time::Duration::from_secs(10), worker)
-            .await
-            .is_err()
-    {
-        tracing::warn!("Slack import worker did not stop in time");
-    }
-    if let Some(worker) = slack_sync_worker {
-        worker.abort();
-    }
+    // A failed integration loop does not prevent shutdown of the API and its other tasks.
+    let _ = integration_workers.finish().await;
     thread_archive_worker.abort();
     if let Some(handle) = mcp_server {
         let _ = tokio::time::timeout(std::time::Duration::from_secs(5), handle).await;
@@ -202,30 +163,4 @@ async fn main() -> anyhow::Result<()> {
     tracing::info!("Server shut down gracefully");
     telemetry.shutdown().await;
     Ok(())
-}
-
-async fn shutdown_signal() {
-    let ctrl_c = async {
-        tokio::signal::ctrl_c()
-            .await
-            .expect("failed to install Ctrl+C handler");
-    };
-
-    #[cfg(unix)]
-    let terminate = async {
-        tokio::signal::unix::signal(tokio::signal::unix::SignalKind::terminate())
-            .expect("failed to install signal handler")
-            .recv()
-            .await;
-    };
-
-    #[cfg(not(unix))]
-    let terminate = std::future::pending::<()>();
-
-    tokio::select! {
-        _ = ctrl_c => {},
-        _ = terminate => {},
-    }
-
-    tracing::info!("Shutdown signal received, starting graceful shutdown...");
 }

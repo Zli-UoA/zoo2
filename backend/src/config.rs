@@ -483,10 +483,14 @@ pub(crate) fn parse_reauth_audiences(value: Option<&str>) -> Vec<String> {
         .collect()
 }
 
-/// `DATABASE_URL`、なければ `POSTGRES_*` から接続 URL を組み立てる（dispatcher と共有）。
-pub fn database_url_from_env() -> String {
+pub(crate) fn load_dotenv() {
     dotenvy::dotenv().ok();
     dotenvy::from_filename("../.env").ok();
+}
+
+/// `DATABASE_URL`、なければ `POSTGRES_*` から接続 URL を組み立てる（dispatcher と共有）。
+pub fn database_url_from_env() -> String {
+    load_dotenv();
     env::var("DATABASE_URL").unwrap_or_else(|_| {
         let user = env::var("POSTGRES_USER").unwrap_or_else(|_| "root".to_string());
         let password = env::var("POSTGRES_PASSWORD").unwrap_or_else(|_| "password".to_string());
@@ -631,6 +635,7 @@ pub struct SlackWorkerConfig {
 }
 
 pub struct SlackBackfillConfig {
+    pub storage_scope: String,
     pub slack: SlackConfig,
     pub max_file_size: u64,
     pub environment: String,
@@ -638,6 +643,7 @@ pub struct SlackBackfillConfig {
 impl SlackBackfillConfig {
     pub fn from_env() -> Self {
         Self {
+            storage_scope: crate::slack::local::storage_scope(&S3Config::from_env()),
             slack: SlackConfig::from_env(true),
             max_file_size: attachment_size_limit(),
             environment: env::var("ENVIRONMENT").unwrap_or_else(|_| "development".into()),
@@ -677,10 +683,6 @@ impl SlackWorkerConfig {
 
 impl Config {
     pub fn from_env() -> Self {
-        // .env または親ディレクトリの .env を読み込む
-        dotenvy::dotenv().ok();
-        dotenvy::from_filename("../.env").ok();
-
         let database_url = database_url_from_env();
 
         let host = env::var("HOST").unwrap_or_else(|_| "0.0.0.0".to_string());
@@ -964,52 +966,6 @@ mod tests {
         assert!(debug_str.contains("[REDACTED]"));
         assert!(debug_str.contains("8080"));
         assert!(debug_str.contains("https://idp.example.com"));
-    }
-
-    #[test]
-    fn test_config_validate_ice_servers() {
-        let base_config = Config {
-            database_url: "test".to_string(),
-            host: "127.0.0.1".to_string(),
-            port: 8080,
-            electric_url: "test".to_string(),
-            electric_secret: None,
-            oidc: None,
-            dev_auth_enabled: false,
-            environment: "development".to_string(),
-            cors_allowed_origins: vec![],
-            web_origin: None,
-            webrtc_ice_servers_json: r#"[{"urls":["stun:stun.l.google.com:19302"]}]"#.to_string(),
-            sip_encryption_key: None,
-            phone_gateway: Default::default(),
-            s3: dummy_s3_config(),
-            slack: SlackConfig::default(),
-            e2ee_encrypted_channels_enabled: false,
-            translate_url: None,
-            thread_participants_read_timeout_ms:
-                crate::routes::threads::THREAD_PARTICIPANTS_READ_TIMEOUT_MS,
-        };
-
-        // 有効な JSON 配列
-        assert!(base_config.validate().is_ok());
-
-        // 不正な JSON
-        let invalid_json = Config {
-            webrtc_ice_servers_json: "not valid json".to_string(),
-            sip_encryption_key: None,
-            phone_gateway: Default::default(),
-            ..base_config.clone()
-        };
-        assert!(invalid_json.validate().is_err());
-
-        // 配列でない JSON
-        let not_array = Config {
-            webrtc_ice_servers_json: r#"{"urls":["stun:stun.l.google.com:19302"]}"#.to_string(),
-            sip_encryption_key: None,
-            phone_gateway: Default::default(),
-            ..base_config
-        };
-        assert!(not_array.validate().is_err());
     }
 
     #[test]
@@ -1300,6 +1256,7 @@ mod tests {
             .is_ok()
         );
 
+        assert!(create_config("not valid json").validate().is_err());
         // 異常系: 配列でない
         assert!(
             create_config(r#"{"urls":"stun:example.com"}"#)

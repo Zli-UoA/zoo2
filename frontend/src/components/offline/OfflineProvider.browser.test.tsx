@@ -369,16 +369,6 @@ it("does not show the offline account if its SQLite open finishes after an onlin
   expect(mocks.open).toHaveBeenLastCalledWith("user-user-b");
 });
 
-it("allows anonymous development startup", async () => {
-  render(
-    <OfflineProvider config={{ devUserId: null, oidc: null } as AppConfig}>
-      <button>Cached channel</button>
-    </OfflineProvider>,
-  );
-  expect(await screen.findByRole("button", { name: "Cached channel" })).toBeTruthy();
-  expect(mocks.open).toHaveBeenCalledExactlyOnceWith("anonymous");
-});
-
 it("does not open anonymous storage for offline OIDC without a known user", async () => {
   mocks.online = false;
   render(

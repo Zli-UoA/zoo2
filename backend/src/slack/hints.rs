@@ -445,7 +445,7 @@ async fn apply(
             {
                 // `changed` / `reaction` のヒントで、メッセージが見つからないのは、取り直した時点で消えていたとき。
                 // 同じく削除として扱う (API が成功して「ない」と答えている)
-                exec_delete(&mut tx, &id, zoo_channel).await?;
+                exec_delete(&mut tx, &id, zoo_channel, team, slack_channel).await?;
             }
         }
         (None, None) => {}
@@ -478,7 +478,7 @@ async fn apply(
                 Some(row) if row["deleted"] == true => {}
                 Some(row) => {
                     if has("changed") && !zoo_origin && message.is_importable_for_team(Some(team)) {
-                        edit(&mut tx, ctx, &id, message, row).await?;
+                        edit(&mut tx, ctx, slack_channel, &id, message, row).await?;
                     }
                     if has("reaction") || has("changed") {
                         match &full_reactions {
@@ -487,9 +487,11 @@ async fn apply(
                                     reactions: reactions.clone(),
                                     ..message.clone()
                                 };
-                                insert_reactions(&mut tx, ctx, &id, &full).await?;
+                                insert_reactions(slack_channel, &mut tx, ctx, &id, &full).await?;
                             }
-                            None => insert_reactions(&mut tx, ctx, &id, message).await?,
+                            None => {
+                                insert_reactions(slack_channel, &mut tx, ctx, &id, message).await?
+                            }
                         }
                     }
                     for (user, emoji) in &removals {
@@ -502,12 +504,10 @@ async fn apply(
                         if let Some(zoo_user) = found.first().and_then(|r| r["id"].as_str()) {
                             // 連携した人のリアクションは、付け替えが終わるまでプレースホルダに残っていることがある
                             // (`link::run_moves`)。本人とプレースホルダの両方から外す
-                            let placeholder = super::user_id(team, user);
                             query(
                                 &mut tx,
-                                "DELETE FROM message_reactions WHERE message_id=$1 AND user_id IN ($2,$4) AND emoji=$3 \
-                                 RETURNING json_build_object('ok',true)::text",
-                                &[&id, zoo_user, emoji, &placeholder],
+                                crate::core_import::unreact(),
+                                &[&id, zoo_user, emoji, team, user, slack_channel],
                             )
                             .await?;
                         }
@@ -571,11 +571,12 @@ async fn load_message_state(
         Some((id, origin)) => (id, origin == "zoo", true),
         None => (super::message_id(team, slack_channel, ts), false, false),
     };
-    let existing = query(
+    // Zoo 側の本文は取り込まない。返信とリアクションには削除状態だけを使う。
+    let existing = if zoo_origin {
+        query(tx,"SELECT json_build_object('deleted',deleted_at IS NOT NULL)::text FROM messages WHERE id=$1 AND channel_id=$2",&[&id,zoo_channel]).await?
+    }else{query(
         tx,
-        "SELECT json_build_object('deleted',deleted_at IS NOT NULL,'content',content,'card',COALESCE(card,''),'components',COALESCE(components,''),'forwarded_message_ids',forwarded_message_ids)::text \
-         FROM messages WHERE id=$1 AND channel_id=$2 \
-         AND ($3='' OR created_at=(to_timestamp($3::numeric) AT TIME ZONE 'UTC')::timestamp(3))",
+        crate::core_import::lookup_message(),
         &[
             &id,
             zoo_channel,
@@ -583,10 +584,10 @@ async fn load_message_state(
                 ""
             } else {
                 ts
-            },
+            },team,slack_channel,
         ],
     )
-    .await?
+    .await?}
     .into_iter()
     .next();
     Ok(MessageState {
@@ -637,11 +638,7 @@ fn collect_apply_users(
                 // ときは render_message が本文のメンション先を解決する。投稿者は
                 // 既存メッセージの書き込み (edit と insert_reactions) では解決しない。
                 // recheck の collect_chunk_users と同じ集合にする。
-                let edited = message
-                    .edited
-                    .as_ref()
-                    .map(|e| e.ts.as_str())
-                    .filter(|ts| super::is_valid_ts(ts));
+                let edited = message.edited_ts();
                 if edited.is_some() || message.bot_id.is_some() {
                     members.extend(mentioned_users(&message.text));
                 }
@@ -662,14 +659,14 @@ pub(super) async fn exec_delete(
     tx: &mut toasty::Transaction<'_>,
     id: &str,
     zoo_channel: &str,
+    team: &str,
+    slack_channel: &str,
 ) -> Result<(), AppError> {
     // ユーザーの削除 (`routes/messages.rs`) と同じく、`deleted_at` と `updated_at` を入れる
     query(
         tx,
-        "UPDATE messages SET deleted_at=(now() AT TIME ZONE 'UTC')::timestamp(3),\
-         updated_at=(now() AT TIME ZONE 'UTC')::timestamp(3) \
-         WHERE id=$1 AND channel_id=$2 AND deleted_at IS NULL RETURNING json_build_object('ok',true)::text",
-        &[id, zoo_channel],
+        crate::core_import::remove_message(),
+        &[id, zoo_channel, team, slack_channel],
     )
     .await?;
     Ok(())
@@ -679,15 +676,15 @@ pub(super) async fn exec_delete(
 pub(super) async fn edit(
     tx: &mut toasty::Transaction<'_>,
     ctx: &mut Context,
+    slack_channel: &str,
     id: &str,
     message: &SlackMessage,
     stored: &Value,
 ) -> Result<(), AppError> {
-    let edited = message
-        .edited
-        .as_ref()
-        .map(|e| e.ts.as_str())
-        .filter(|ts| super::is_valid_ts(ts));
+    let Some(posted) = message.posted_ts() else {
+        return Ok(());
+    };
+    let edited = message.edited_ts();
     let forwarded_ids = super::worker::resolve_forwarded_ids(tx, &ctx.team, message, true).await?;
     let forwarded_json = if forwarded_ids.is_empty() {
         String::new()
@@ -709,16 +706,14 @@ pub(super) async fn edit(
         if forwards_missing_backfill {
             query(
                 tx,
-                "UPDATE messages SET forwarded_message_ids=$2::jsonb \
-                 WHERE id=$1 AND deleted_at IS NULL AND forwarded_message_ids IS NULL \
-                 RETURNING json_build_object('ok',true)::text",
-                &[id, &forwarded_json],
+                crate::core_import::fill_forwards(),
+                &[id, &forwarded_json, posted, &ctx.team, slack_channel],
             )
             .await?;
         }
         return Ok(());
     }
-    let rendered = render_message(tx, ctx, message).await?;
+    let rendered = render_message(tx, ctx, message, id, slack_channel).await?;
     // 書式の変換を入れる前に取り込んだ本文は、記号が変換されないまま保存されている。`edited` のない投稿 (bot) は、
     // 本文の違いが書式の変換だけなら書き換えない (内容は同じなのに、「編集済み」の印が付くため)
     let formatting_only = edited.is_none()
@@ -742,20 +737,60 @@ pub(super) async fn edit(
         }
     };
     if content_and_components_same {
+        // 同じバッチの先行編集で stored が古い場合は、通常の版比較付き更新に進む。
+        let content = stored["content"].as_str().unwrap_or_default();
+        let components = stored["components"].as_str().unwrap_or_default();
         if stored_forwards == forwarded_ids {
-            return Ok(());
-        }
-        if forwards_missing_backfill {
-            query(
+            let Some(version) = edited else { return Ok(()) };
+            if !query(
                 tx,
-                "UPDATE messages SET forwarded_message_ids=$2::jsonb \
-                 WHERE id=$1 AND deleted_at IS NULL AND forwarded_message_ids IS NULL \
-                 AND ($3='' OR updated_at IS NULL OR updated_at<=(to_timestamp($3::numeric) AT TIME ZONE 'UTC')::timestamp(3)) \
-                 RETURNING json_build_object('ok',true)::text",
-                &[id, &forwarded_json, edited.unwrap_or_default()],
+                crate::core_import::advance_version(),
+                &[
+                    id,
+                    version,
+                    content,
+                    components,
+                    &forwarded_json,
+                    &ctx.team,
+                    slack_channel,
+                ],
             )
-            .await?;
-            return Ok(());
+            .await?
+            .is_empty()
+            {
+                return super::worker::refresh_names(tx, ctx, id, &rendered.filled).await;
+            }
+        } else if forwards_missing_backfill {
+            let version = edited.unwrap_or(posted);
+            if !query(
+                tx,
+                crate::core_import::fill_edited(),
+                &[
+                    id,
+                    &forwarded_json,
+                    version,
+                    content,
+                    components,
+                    &ctx.team,
+                    slack_channel,
+                ],
+            )
+            .await?
+            .is_empty()
+            {
+                return super::worker::refresh_names(tx, ctx, id, &rendered.filled).await;
+            }
+            // 同版の引用だけを補う場合、現在の本文に対応する補完印を維持する。
+            if !query(
+                tx,
+                crate::core_import::fill_forwards(),
+                &[id, &forwarded_json, version, &ctx.team, slack_channel],
+            )
+            .await?
+            .is_empty()
+            {
+                return Ok(());
+            }
         }
         // `edited` のない bot 投稿では、古い Slack 応答で転送参照が空に見えただけで
         // 既に保存済みの転送参照を消したり revision / updated_at を進めない。
@@ -765,46 +800,28 @@ pub(super) async fn edit(
     }
     let updated = query(
         tx,
-        "UPDATE messages SET content=$2,components=NULLIF($3,''),card=NULL,forwarded_message_ids=NULLIF($5,'')::jsonb,\
-         updated_at=CASE WHEN $4='' THEN (now() AT TIME ZONE 'UTC')::timestamp(3) \
-           ELSE (to_timestamp($4::numeric) AT TIME ZONE 'UTC')::timestamp(3) END,\
-         revision=revision+1 \
-         WHERE id=$1 AND deleted_at IS NULL \
-         AND ($4='' OR updated_at IS NULL OR updated_at<(to_timestamp($4::numeric) AT TIME ZONE 'UTC')::timestamp(3)) \
-         RETURNING json_build_object('ok',true)::text",
+        crate::core_import::edit_message(),
         &[
             id,
             &rendered.content,
             &rendered.components,
             edited.unwrap_or_default(),
             &forwarded_json,
+            posted,
+            &ctx.team,
+            slack_channel,
         ],
     )
     .await?;
     if updated.is_empty() {
         return Ok(());
     }
-    // 補ったファイル名の行を、新しい本文に合わせる (取得できたら、補った名前だけを外すため)
-    for file in message.files.iter().filter(|f| f.is_importable()) {
-        let in_content = rendered.filled && !ctx.files.will_fetch(file);
-        query(
-            tx,
-            "UPDATE slack_files SET in_content=$3::boolean WHERE team_id=$1 AND slack_file_id=$2 AND message_id=$4 \
-             RETURNING json_build_object('ok',true)::text",
-            &[
-                &ctx.team,
-                &file.id,
-                if in_content { "true" } else { "false" },
-                id,
-            ],
-        )
-        .await?;
-    }
-    Ok(())
+    super::worker::refresh_names(tx, ctx, id, &rendered.filled).await
 }
 
 #[cfg(test)]
 mod tests {
+    use crate::slack::core_fixture;
     use serde_json::json;
 
     use super::*;
@@ -949,21 +966,18 @@ mod tests {
 
         {
             let mut tx = db.transaction().await?;
-            query(
+            core_fixture::create_account(
                 &mut tx,
-                "INSERT INTO users(id,user_name,display_name) VALUES($1,$2,'Owner') RETURNING json_build_object('ok',true)::text",
-                &[&owner, &format!("owner_{}", uuid::Uuid::new_v4().simple())],
+                &owner,
+                &format!("owner_{}", uuid::Uuid::new_v4().simple()),
+                "Owner",
             )
             .await?;
-            query(
+            core_fixture::create_encrypted_private_channel(
                 &mut tx,
-                "INSERT INTO channels(id,channel_name,created_user_id,is_private,is_dm,encrypted) \
-                 VALUES($1,$2,$3,true,false,true) RETURNING json_build_object('ok',true)::text",
-                &[
-                    &channel,
-                    &format!("enc_{}", uuid::Uuid::new_v4().simple()),
-                    &owner,
-                ],
+                &channel,
+                &format!("enc_{}", uuid::Uuid::new_v4().simple()),
+                &owner,
             )
             .await?;
             query(
@@ -1032,6 +1046,7 @@ mod tests {
             fallback_names: HashMap::new(),
             channel_names: HashMap::new(),
             files: super::super::worker::FilePolicy {
+                scope: "test".into(),
                 token: false,
                 max_size: 0,
                 base_url: String::new(),
@@ -1127,6 +1142,7 @@ mod tests {
             fallback_names: HashMap::new(),
             channel_names: HashMap::new(),
             files: super::super::worker::FilePolicy {
+                scope: "test".into(),
                 token: false,
                 max_size: 0,
                 base_url: String::new(),
@@ -1192,18 +1208,8 @@ mod tests {
             &[&team],
         )
         .await?;
-        query(
-            &mut tx,
-            "DELETE FROM channels WHERE id=$1 RETURNING json_build_object('ok',true)::text",
-            &[&channel],
-        )
-        .await?;
-        query(
-            &mut tx,
-            "DELETE FROM users WHERE id=$1 RETURNING json_build_object('ok',true)::text",
-            &[&owner],
-        )
-        .await?;
+        core_fixture::remove_channel(&mut tx, &channel).await?;
+        core_fixture::remove_account(&mut tx, &owner).await?;
         tx.commit().await?;
         Ok(())
     }

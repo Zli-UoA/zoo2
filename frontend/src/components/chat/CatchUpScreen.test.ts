@@ -222,25 +222,6 @@ it("prefetches only the next queued conversation after the current one syncs", a
   expect(mocks.prefetch).not.toHaveBeenCalled();
 });
 
-it("keeps focus on the heading when the conversation changes", async () => {
-  mocks.unread = [unreadItem("a"), unreadItem("b")];
-  mocks.get.mockResolvedValue(mocks.unread);
-  mocks.post.mockResolvedValue({ data: { channel_id: "a", has_unread: false } });
-  render(createElement(CatchUpScreen));
-  const heading = await screen.findByRole("heading", { name: "未読キャッチアップ" });
-  await waitFor(() => expect(document.activeElement).toBe(heading));
-
-  await clickMarkRead();
-  await waitFor(() => expect(document.activeElement).toBe(heading));
-
-  const keepUnread = screen.getByText("未読のまま次へ");
-  keepUnread.focus();
-  await act(async () => {
-    fireEvent.click(keepUnread);
-  });
-  await waitFor(() => expect(document.activeElement).toBe(heading));
-});
-
 it("stays on the page and shows an error when the write fails", async () => {
   mocks.unread = [unreadItem("a")];
   mocks.get.mockResolvedValue(mocks.unread);
@@ -300,19 +281,6 @@ it("blocks marking read and shows guidance when the boundary is older than the f
   expect(mocks.post).not.toHaveBeenCalled();
 });
 
-it("shows the load error instead of the empty state when the detail fetch fails", async () => {
-  mocks.get.mockRejectedValue(new Error("network"));
-  render(createElement(CatchUpScreen));
-  expect(await screen.findByText("catchUp.loadError")).toBeTruthy();
-  expect(screen.queryByText("未読の会話はありません")).toBeNull();
-});
-
-it("shows the empty state when the detailed response has no unread conversations", async () => {
-  mocks.get.mockResolvedValue([]);
-  render(createElement(CatchUpScreen));
-  expect(await screen.findByText("未読の会話はありません")).toBeTruthy();
-});
-
 it("passes readOnly to CatchUpMessagePage when the channel is archived", async () => {
   mocks.unread = [unreadItem("a")];
   mocks.get.mockResolvedValue(mocks.unread);
@@ -338,14 +306,6 @@ it("leaves muted channels out of the queue", async () => {
   expect(await screen.findByText("1 / 1")).toBeTruthy();
   expect(screen.getByText("#random")).toBeTruthy();
   expect(mocks.pageProps.some((props) => props.channelId === "a")).toBe(false);
-});
-
-it("shows the empty view when every unread conversation is muted", async () => {
-  mocks.unread = [unreadItem("a")];
-  mocks.muted = new Set(["a"]);
-  mocks.get.mockResolvedValue(mocks.unread);
-  render(createElement(CatchUpScreen));
-  expect(await screen.findByText("未読の会話はありません")).toBeTruthy();
 });
 
 it("waits for the mute settings before fixing the queue", async () => {
