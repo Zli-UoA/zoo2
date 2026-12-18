@@ -19,6 +19,23 @@ afterEach(() => {
 });
 
 describe("acquireCamera の制約", () => {
+  it("WebKit がフレームレートを拒んでも、選んだカメラと解像度を維持する", async () => {
+    getUserMedia.mockImplementation(async ({ video }) => {
+      if (typeof video !== "object" || video.frameRate) throw overconstrained();
+      expect(video).toEqual({
+        width: { ideal: 640 },
+        height: { ideal: 360 },
+        deviceId: { exact: "cam-1" },
+      });
+      return stream;
+    });
+    await expect(acquireCamera("cam-1", { exact: true })).resolves.toEqual({
+      track,
+      fellBack: false,
+    });
+    expect(getUserMedia).toHaveBeenCalledTimes(2);
+  });
+
   it("許可の拒否は、緩めて試さずにそのまま投げる", async () => {
     getUserMedia.mockRejectedValueOnce(
       Object.assign(new Error("denied"), { name: "NotAllowedError" }),
