@@ -160,23 +160,13 @@ function fetchStaticAsset(request) {
   });
 }
 
-/**
- * Cache the hashed JS/CSS referenced by the built index. The first page load
- * happens before this worker controls the page, so runtime caching alone would
- * leave an offline reload without its scripts.
- */
-async function precacheIndexAssets(cache, response) {
-  let html = "";
-  try {
-    html = await response.clone().text();
-  } catch {
-    return false;
-  }
+/** Cache the hashed JS/CSS referenced by the built index. */
+function htmlAssetPaths(html) {
   const assets = new Set();
   for (const match of html.matchAll(/(?:src|href)="(\/assets\/[^"]+)"/g)) {
     if (match[1]) assets.add(match[1]);
   }
-  return precacheAssets(cache, [...assets]);
+  return assets;
 }
 
 async function precacheAssets(cache, assets) {
@@ -196,16 +186,20 @@ async function precacheAssets(cache, assets) {
 }
 
 // A new document can reference lazy workers/chunks that the currently running
-// build will never request. Cache the complete build before publishing that HTML.
-async function precacheBuildAssets(cache, response) {
+// build will never request. The full build is precached, but only the assets
+// needed to boot (index-referenced files, the OPFS worker and its wasm) block
+// publishing the HTML; the rest follows in the background so a deploy does
+// not stall startup behind hundreds of asset fetches.
+async function fetchBuildManifest(response) {
+  if (!response) return null;
   try {
     const html = await response.clone().text();
     const entry = html.match(/\/assets\/index-[^"'?#]+\.js/)?.[0];
-    if (!entry) return false;
+    if (!entry) return null;
     const manifest = await fetch(`/pwa-assets.json?entry=${encodeURIComponent(entry)}`, {
       cache: "reload",
     });
-    if (!manifest.ok) return false;
+    if (!manifest.ok) return null;
     const build = await manifest.json();
     if (
       build.entry !== entry ||
@@ -218,8 +212,50 @@ async function precacheBuildAssets(cache, response) {
           new URL(path, self.location.origin).pathname === path,
       )
     )
-      return false;
-    return await precacheAssets(cache, build.assets);
+      return null;
+    return build.assets;
+  } catch {
+    return null;
+  }
+}
+
+function isCriticalBuildAsset(path) {
+  return /\/assets\/(?:opfs-worker-[^/]+\.js|[^/]+\.wasm)$/.test(path);
+}
+
+async function publishCriticalShell(cache, response, { allowWithoutManifest = false } = {}) {
+  let html = "";
+  try {
+    html = await response.clone().text();
+  } catch {
+    return { published: false, manifestAssets: null };
+  }
+  const manifestAssets = await fetchBuildManifest(response);
+  // 既存のシェルがあるナビゲーション更新では、マニフェストと食い違う版を公開しない。
+  if (!manifestAssets && !allowWithoutManifest) {
+    return { published: false, manifestAssets };
+  }
+  const critical = htmlAssetPaths(html);
+  for (const path of manifestAssets ?? []) {
+    if (isCriticalBuildAsset(path)) critical.add(path);
+  }
+  if (!(await precacheAssets(cache, [...critical]))) {
+    return { published: false, manifestAssets };
+  }
+  const cached = await cacheResponse(cache, "/index.html", response, { complete: false });
+  await cache.put("/", cached.clone());
+  return { published: true, manifestAssets };
+}
+
+async function finishPrecache(cache, manifestAssets) {
+  try {
+    const assets = manifestAssets ?? (await fetchBuildManifest(await cache.match("/index.html")));
+    if (!assets || !(await precacheAssets(cache, assets))) return false;
+    const index = await cache.match("/index.html");
+    if (!index) return false;
+    const saved = await cacheResponse(cache, "/index.html", index, { complete: true });
+    await cache.put("/", saved.clone());
+    return true;
   } catch {
     return false;
   }
@@ -249,13 +285,12 @@ async function precacheShell() {
   }
   const name = cacheNameForIndex(html);
   const cache = await caches.open(name);
-  const complete = await precacheBuildAssets(cache, index);
-  if (!complete && !(await precacheIndexAssets(cache, index))) {
+  // Publish after the boot-critical assets only; the remaining build assets
+  // are precached after activation (see the activate handler).
+  const { published } = await publishCriticalShell(cache, index, { allowWithoutManifest: true });
+  if (!published) {
     throw new Error("Cannot install an app shell without its entry assets");
   }
-  const cached = await cacheResponse(cache, "/index.html", index, { complete });
-  // Navigation fallbacks check /index.html first, but keep / for old clients.
-  await cache.put("/", cached.clone());
   // Fetch each entry separately: one missing icon must not fail the install.
   await Promise.all(
     SHELL.filter((path) => path !== "/" && path !== "/index.html").map(async (path) => {
@@ -297,11 +332,13 @@ async function precacheShell() {
 }
 
 async function saveNavigationShell(cache, response, hasCachedShell) {
-  // Publish new HTML for offline startup once its lazy assets are complete.
-  const complete = await precacheBuildAssets(cache, response);
-  if (complete || (!hasCachedShell && (await precacheIndexAssets(cache, response)))) {
-    await cacheResponse(cache, "/index.html", response, { complete });
-  }
+  // Publish new HTML once its boot-critical assets are cached, then finish
+  // precaching the remaining build assets in the background. Without an
+  // existing shell, publish even if the manifest is unavailable (first visit).
+  const { published, manifestAssets } = await publishCriticalShell(cache, response, {
+    allowWithoutManifest: !hasCachedShell,
+  });
+  if (published) await finishPrecache(cache, manifestAssets);
 }
 
 function refreshNavigation(request, event, cache, hasCachedShell) {
@@ -864,6 +901,10 @@ self.addEventListener("activate", (event) => {
           await caches.delete(name);
       }
       await self.clients.claim();
+      // Finish precaching the remaining build assets after taking control,
+      // so startup is not blocked behind the full asset list.
+      const activeCache = await caches.open(active).catch(() => null);
+      if (activeCache) await finishPrecache(activeCache, null);
     })(),
   );
 });
