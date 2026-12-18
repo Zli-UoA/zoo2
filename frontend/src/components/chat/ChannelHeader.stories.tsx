@@ -124,7 +124,10 @@ export const PinLimit: Story = {
 export const ControlPanelOpen: Story = {
   play: playForImplementation(async () => {
     await userEvent.click(await screen.findByRole("button", { name: "チャンネル設定" }));
-    await expect(await screen.findByRole("dialog")).toBeInTheDocument();
+    const dialog = within(await screen.findByRole("dialog"));
+    await expect(dialog.getByText("Webhook設定")).toBeVisible();
+    await expect(dialog.getByRole("button", { name: "アーカイブ" })).toBeVisible();
+    await expect(dialog.queryByText("メッセージ管理")).toBeNull();
   }),
 };
 
@@ -300,6 +303,11 @@ export const NoDescription: Story = {
 };
 
 export const LongDescription: Story = {
+  play: playForImplementation(async ({ canvasElement }) => {
+    const description = await within(canvasElement).findByText(/長い説明の表示確認用/);
+    await expect(description).toBeVisible();
+    await expect(canvasElement.scrollWidth).toBeLessThanOrEqual(canvasElement.clientWidth);
+  }),
   args: {
     channel: {
       ...general,

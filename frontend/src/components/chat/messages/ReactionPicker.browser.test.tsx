@@ -218,16 +218,12 @@ describe("ReactionPicker", () => {
     await userEvent.click(await screen.findByRole("button", { name: ":party-parrot:" }));
     expect(onSelect).toHaveBeenCalledExactlyOnceWith(":party-parrot:");
   });
-  it("shows the search box above the tabs and no description on the emoji tab", () => {
-    renderPicker();
+  it("shows the search above the tabs and records the selected emoji", async () => {
+    const { onSelect, onOpenChange } = renderPicker();
     const search = screen.getByRole("searchbox", { name: "絵文字を検索" });
     const tabs = screen.getByRole("tablist");
     expect(search.compareDocumentPosition(tabs) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
     expect(screen.queryByText("すべての絵文字から選べます。")).toBeNull();
-  });
-  it("shows all tabs and selects an emoji while recording it as recent", async () => {
-    const { onSelect, onOpenChange } = renderPicker();
-
     expect(screen.getAllByRole("tab").map((tab) => tab.textContent)).toEqual([
       "絵文字",
       "カスタム絵文字",

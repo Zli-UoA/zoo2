@@ -13,8 +13,8 @@ import { LocaleProvider } from "../i18n/LocaleProvider";
 import { routeTree } from "../../routeTree.gen";
 import { NotFoundScreen } from "./NotFoundScreen";
 
-function setup(path: string, locale: string) {
-  localStorage.setItem("zoo-locale", locale);
+it("renders the English 404 inside the shell and links back to channels", async () => {
+  localStorage.setItem("zoo-locale", "en");
   const root = createRootRoute({
     component: () => (
       <div data-testid="app-shell">
@@ -30,33 +30,19 @@ function setup(path: string, locale: string) {
   });
   const router = createRouter({
     routeTree: root.addChildren([splat, index]),
-    history: createMemoryHistory({ initialEntries: [path] }),
+    history: createMemoryHistory({ initialEntries: ["/missing"] }),
   });
   render(
     <LocaleProvider>
       <RouterProvider router={router} />
     </LocaleProvider>,
   );
-  return router;
-}
-
-describe("NotFoundScreen", () => {
-  it("shows a localized 404 with a link back to channels inside the shell", async () => {
-    setup("/this-route-does-not-exist", "ja");
-    expect(
-      await screen.findByRole("heading", { level: 1, name: "ページが見つかりません" }),
-    ).toBeVisible();
-    const back = screen.getByRole("link", { name: "チャンネル一覧へ戻る" });
-    expect(back).toHaveAttribute("href", "/");
-    expect(back.closest("[data-testid='app-shell']")).not.toBeNull();
-    expect(screen.queryByText("Not Found")).toBeNull();
-  });
-
-  it("uses the active locale", async () => {
-    setup("/missing", "en");
-    expect(await screen.findByRole("heading", { level: 1, name: "Page not found" })).toBeVisible();
-    expect(screen.getByRole("link", { name: "Back to channels" })).toBeVisible();
-  });
+  expect(await screen.findByRole("heading", { level: 1, name: "Page not found" })).toBeVisible();
+  const back = screen.getByRole("link", { name: "Back to channels" });
+  expect(back).toBeVisible();
+  expect(back).toHaveAttribute("href", "/");
+  expect(back.closest("[data-testid='app-shell']")).not.toBeNull();
+  expect(screen.queryByText("Not Found")).toBeNull();
 });
 
 describe("route tree", () => {

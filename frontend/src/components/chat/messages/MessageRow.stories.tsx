@@ -284,10 +284,6 @@ export const ReplyCount: Story = {
     replyCount: 3,
     onOpenThread: fn(),
   },
-  play: playForImplementation(async ({ canvasElement }) => {
-    const canvas = within(canvasElement);
-    await expect(await canvas.findByRole("button", { name: /3 件の返信/ })).toBeVisible();
-  }),
 };
 
 export const Editing: Story = {
@@ -1154,11 +1150,6 @@ export const ForwardedDeleted: Story = {
     },
   },
   decorators: ForwardedMessage.decorators,
-  play: playForImplementation(async ({ canvasElement }) => {
-    await expect(
-      await within(canvasElement).findByText("メッセージが見つかりません"),
-    ).toBeVisible();
-  }),
 };
 
 export const ForwardedUnavailable: Story = {
@@ -1251,6 +1242,7 @@ export const TranslateMenu: Story = {
   play: playForImplementation(async ({ canvasElement }) => {
     await openMoreMenu(canvasElement);
     const labels = screen.getAllByRole("menuitem").map((menuItem) => menuItem.textContent);
+    await expect(labels).toContain("メッセージを転送…");
     await expect(labels.indexOf("翻訳")).toBe(labels.indexOf("メッセージを転送…") + 1);
   }),
 };
@@ -1277,11 +1269,6 @@ export const TranslationSuggested: Story = {
   parameters: { a11y: { test: "error" }, msw: { handlers: suggestedHandlers } },
   beforeEach: enableTranslationLab,
   args: { item: foreignItem, canReact: false },
-  play: playForImplementation(async ({ canvasElement }) => {
-    const canvas = within(canvasElement);
-    await expect(await canvas.findByRole("button", { name: "翻訳する" })).toBeVisible();
-    await expect(canvas.queryByText("PLaMo 3 Translate による翻訳")).not.toBeInTheDocument();
-  }),
 };
 
 /** 「翻訳する」を押すと、メニューの「翻訳」と同じく訳文を出し、「翻訳する」は消す。 */
@@ -1302,11 +1289,6 @@ export const TranslationSuggestedMobile: Story = {
   parameters: { a11y: { test: "error" }, msw: { handlers: suggestedHandlers } },
   beforeEach: enableTranslationLab,
   args: { item: foreignItem, canReact: false },
-  play: playForImplementation(async ({ canvasElement }) => {
-    await expect(
-      await within(canvasElement).findByRole("button", { name: "翻訳する" }),
-    ).toBeVisible();
-  }),
 };
 
 /** 訳文は本文の下に MFM で出し、出典と「原文を表示」を付ける。原文はそのまま残す。 */

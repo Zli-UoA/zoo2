@@ -99,13 +99,6 @@ describe("message translation in MessageRow", () => {
     expect(await menuItems()).not.toContain("翻訳");
   });
 
-  it("shows Translate right after Forward in the menu", async () => {
-    labs.messageTranslation = true;
-    renderRow({ onForward: noop });
-    const items = await menuItems();
-    expect(items.indexOf("翻訳")).toBe(items.indexOf("メッセージを転送…") + 1);
-  });
-
   it("shows the translation under the body with attribution and a toggle", async () => {
     labs.messageTranslation = true;
     renderRow();

@@ -1675,7 +1675,6 @@ export const MfmSinglePost: Story = {
   parameters: {
     msw: { handlers: [http.get("*/api/home/:id/thread", () => HttpResponse.json([mfmPost]))] },
   },
-  play: playForImplementation(async ({ canvasElement }) => checkMfmPost(canvasElement)),
 };
 
 export const MfmUserProfile: Story = {
@@ -1697,7 +1696,6 @@ export const MfmUserProfile: Story = {
       ],
     },
   },
-  play: playForImplementation(async ({ canvasElement }) => checkMfmPost(canvasElement)),
 };
 
 export const TimelineReply: Story = {

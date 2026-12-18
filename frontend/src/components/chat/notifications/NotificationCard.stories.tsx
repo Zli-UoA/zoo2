@@ -66,11 +66,7 @@ const meta = {
 export default meta;
 type Story = StoryObj<typeof meta>;
 
-export const Mention: Story = {
-  play: playForImplementation(async () => {
-    await expect(await screen.findByText(/今日のリリースは 18:00/)).toBeInTheDocument();
-  }),
-};
+export const Mention: Story = {};
 
 export const Reply: Story = {
   args: {

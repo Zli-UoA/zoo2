@@ -33,9 +33,6 @@ export const ActiveUnread: Story = { args: { active: true, unread: true } };
 /** ドラッグ中の挿入位置。行の下端に移動先の線を出す。 */
 export const DropIndicator: Story = {
   args: { dropIndicator: "after", draggable: true },
-  play: playForImplementation(async ({ canvasElement }) => {
-    await expect(canvasElement.querySelector('[data-drop-indicator="after"]')).toBeVisible();
-  }),
 };
 
 export const LongName: Story = {

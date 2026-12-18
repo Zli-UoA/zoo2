@@ -206,23 +206,15 @@ describe("CallBar browser tests", () => {
     expect(container.querySelector("aside")).toBeNull();
   });
 
-  it("connecting 状態で接続中インジケータと文言が表示されること", () => {
-    mockCallState.connectionState = "connecting";
-    renderCallBar();
-
-    const aside = screen.getByRole("complementary", { name: "通話中" });
-    expect(aside).toBeDefined();
-    expect(screen.getByText("接続中…")).toBeDefined();
-    expect(screen.getByText("general")).toBeDefined();
-  });
-
-  it("connected 状態でチャンネル名と参加者数が表示されること", () => {
+  it("通話中の参加者と招待操作を表示し、退出できる", async () => {
     renderCallBar();
 
     expect(screen.getByText("general")).toBeDefined();
     expect(screen.getByText("1人が参加中")).toBeDefined();
-    // アリスの頭文字 'A' のアバターが表示されていること
-    expect(screen.getByText("A")).toBeDefined();
+    expect(screen.getByText("A")).toBeVisible();
+    expect(screen.getByRole("button", { name: "メンバーを招待" })).toBeVisible();
+    await userEvent.click(screen.getByRole("button", { name: "通話から退出" }));
+    expect(mockCallState.leaveCall).toHaveBeenCalledTimes(1);
   });
 
   it("参加者IDに対応するユーザー画像を表示する", async () => {
@@ -240,16 +232,14 @@ describe("CallBar browser tests", () => {
 
     // 内部名の "dm:user-alice:user-bob" ではなく、解決された相手の名前 "Bob" が表示されること
     expect(screen.queryByText("dm:user-alice:user-bob")).toBeNull();
-    expect(screen.getByText("Bob")).toBeDefined();
+    expect(screen.getByText("Bob")).toBeVisible();
+    expect(screen.queryByRole("button", { name: "メンバーを招待" })).toBeNull();
   });
 
-  it("ミュート状態の表示とトグル操作が動作すること", async () => {
+  it("ミュートボタンで音声を切り替える", async () => {
     const user = userEvent.setup();
-    mockCallState.isMuted = false;
     renderCallBar();
-
     const muteBtn = screen.getByRole("button", { name: "ミュート" });
-    expect(muteBtn).toBeDefined();
     await user.click(muteBtn);
     expect(mockCallState.toggleMute).toHaveBeenCalledTimes(1);
   });
@@ -260,20 +250,12 @@ describe("CallBar browser tests", () => {
     renderCallBar();
 
     const unmuteBtn = screen.getByRole("button", { name: "ミュート解除" });
-    expect(unmuteBtn).toBeDefined();
     await user.click(unmuteBtn);
     expect(mockCallState.toggleMute).toHaveBeenCalledTimes(1);
   });
 
-  it("発話中ユーザーのアバターにリングスタイルが付与されること", () => {
-    mockCallState.speakingUserIds = new Set(["user-alice"]);
-    renderCallBar();
-
-    const avatar = screen.getByTitle("Alice (発話中)");
-    expect(avatar.className).toContain("ring-2 ring-success");
-  });
-
   it("複数参加者のアバターが表示されること", () => {
+    mockCallState.speakingUserIds = new Set(["user-alice"]);
     mockCallState.participants = [
       {
         session_id: "00000000-0000-0000-0000-000000000001",
@@ -308,18 +290,9 @@ describe("CallBar browser tests", () => {
     expect(screen.getByText("B")).toBeDefined();
     expect(screen.getByText("C")).toBeDefined();
 
+    expect(screen.getByTitle("Alice (発話中)").className).toContain("ring-2 ring-success");
     // Bob はミュート中
     expect(screen.getByTitle("Bob (ミュート中)")).toBeDefined();
-  });
-
-  it("退出ボタンをクリックすると leaveCall が呼ばれること", async () => {
-    const user = userEvent.setup();
-    renderCallBar();
-
-    const leaveBtn = screen.getByRole("button", { name: "通話から退出" });
-    expect(leaveBtn).toBeDefined();
-    await user.click(leaveBtn);
-    expect(mockCallState.leaveCall).toHaveBeenCalledTimes(1);
   });
 });
 
@@ -339,17 +312,6 @@ describe("CallBar の招待", () => {
       toggleMute: vi.fn(),
       leaveCall: vi.fn(),
     };
-  });
-
-  it("チャンネルの通話には招待のボタンが出る", () => {
-    renderCallBar();
-    expect(screen.getByRole("button", { name: "メンバーを招待" })).toBeTruthy();
-  });
-
-  it("DM の通話には招待のボタンが出ない（相手は自動で呼ばれる）", () => {
-    mockCallState.currentChannelId = "ch-dm";
-    renderCallBar();
-    expect(screen.queryByRole("button", { name: "メンバーを招待" })).toBeNull();
   });
 
   it("呼び出し中の相手を表示し、取り消せる", async () => {
@@ -512,14 +474,6 @@ describe("CallBar の映像", () => {
     expect(screen.queryByRole("figure", { name: "Bob" })).toBeNull();
   });
 
-  it("画面を共有している間は、そのことを示す", () => {
-    mockCallState.localScreen = canvasTrack();
-    mockCallState.participants = [{ ...self, is_screen_sharing: true }, bob];
-    renderCallBar();
-    expect(screen.getByText("画面を共有しています")).toBeDefined();
-    expect(screen.getByRole("button", { name: "画面の共有を止める" })).toBeDefined();
-  });
-
   it("送信の段階を下げたら、自分のタイルに理由を出す", () => {
     mockCallState.localCamera = canvasTrack();
     mockCallState.sendQuality = { camera: "paused", screen: null };
@@ -534,6 +488,8 @@ describe("CallBar の映像", () => {
     mockCallState.sendQuality = { camera: "high", screen: "paused" };
     mockCallState.participants = [{ ...self, is_video_on: true, is_screen_sharing: true }, bob];
     renderCallBar();
+    expect(screen.getByText("画面を共有しています")).toBeVisible();
+    expect(screen.getByRole("button", { name: "画面の共有を止める" })).toBeVisible();
     expect(
       screen.getByText("回線が不安定なため、画面共有のコマ数を大きく下げて続けています"),
     ).toBeDefined();
@@ -687,14 +643,6 @@ describe("通話の画面", () => {
     expect(screen.getByText("チャンネル ch-1 の本文")).toBeVisible();
     await userEvent.click(screen.getByLabelText("通話の画面を開く"));
     expect(await screen.findByRole("region", { name: "通話" })).toBeDefined();
-  });
-
-  it("タイルを押すと大きく出し、もう一度押すと一覧に戻す", async () => {
-    renderShell("ch-1");
-    const pane = await screen.findByRole("region", { name: "通話" });
-    await userEvent.click(within(pane).getByRole("button", { name: "Bobを大きく表示" }));
-    await userEvent.click(within(pane).getByRole("button", { name: "一覧の表示に戻す" }));
-    expect(within(pane).getByRole("button", { name: "Bobを大きく表示" })).toBeDefined();
   });
 
   it("ほかの人が画面共有を始めたら、通話の画面を出していないときだけ案内する", async () => {

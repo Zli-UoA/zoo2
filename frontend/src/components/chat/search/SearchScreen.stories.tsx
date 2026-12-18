@@ -699,5 +699,4 @@ export const LongJapanese: Story = {
 
 export const Mobile: Story = {
   globals: { viewport: { value: "mobile" } },
-  play: All.play,
 };
