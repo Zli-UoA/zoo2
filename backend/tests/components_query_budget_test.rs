@@ -472,9 +472,16 @@ ANALYZE;
         q(
             "restore-app-unfurls",
             BACKFILL,
-            "UPDATE messages SET app_unfurls=$3 WHERE id=$1 AND app_unfurls=$2 RETURNING '{}'::text",
-            &["m-00000002", "[]", "[]"],
+            "UPDATE messages SET app_unfurls=($3::jsonb #>> '{}') WHERE id=$1 AND app_unfurls=$2 RETURNING '{}'::text",
+            &["m-00000002", "[]", r#""[]""#],
             &[],
+        ),
+        q(
+            "restore-app-unfurls-already-old",
+            BACKFILL,
+            "SELECT to_json(app_unfurls IS NOT DISTINCT FROM ($2::jsonb #>> '{}'))::text FROM messages WHERE id=$1 FOR NO KEY UPDATE",
+            &["m-00000002", "null"],
+            &[("messages", 1.)],
         ),
         q(
             "restore-ui",
@@ -556,7 +563,11 @@ ANALYZE;
             &queries,
             "restore-app-unfurls",
             "restore-app-unfurls-hit",
-            &["m-00000002", "[]", "[{\"url\":\"https://e.example/2\"}]"],
+            &[
+                "m-00000002",
+                "[]",
+                r#""[{\"url\":\"https://e.example/2\"}]""#,
+            ],
             "UPDATE messages SET app_unfurls='[]' WHERE id='m-00000002';",
             1,
         ),
