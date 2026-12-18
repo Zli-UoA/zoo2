@@ -43,7 +43,8 @@ function setup() {
 }
 it("sends new static assets only, ignoring repeated entries and API/Shape polling", async () => {
   const { postMessage, observe, stop } = setup();
-  await vi.advanceTimersByTimeAsync(1_000);
+  // 1秒後の送信予約がアイドル代替の300msタイマーを経て届く。
+  await vi.advanceTimersByTimeAsync(1_300);
   expect(postMessage).toHaveBeenCalledExactlyOnceWith({
     type: "CACHE_ASSETS",
     urls: ["/assets/app.js"],
