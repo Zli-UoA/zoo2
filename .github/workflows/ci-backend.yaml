@@ -22,6 +22,7 @@ on:
       - "infra/Dockerfile-migrate-deploy*"
       - "infra/compose.stack*.yaml"
       - "rust-toolchain.toml"
+      - ".cargo/**"
       - ".github/scripts/*test-selection*.mjs"
       - ".github/scripts/backend-e2e-selection.mjs"
       - ".github/scripts/rust-test-selection/**"
@@ -95,12 +96,16 @@ jobs:
         run: cargo test --locked --manifest-path ../.github/scripts/rust-test-selection/Cargo.toml
       - name: format check
         run: cargo fmt --check
-      - name: lint check
+      - name: Lint and unit test affected packages
         if: fromJSON(inputs.test-plan || needs.test-selection.outputs.plan || '{}').backend.full || fromJSON(inputs.test-plan || needs.test-selection.outputs.plan || '{}').backend.source
-        run: cargo clippy
-      - name: unit test
-        if: fromJSON(inputs.test-plan || needs.test-selection.outputs.plan || '{}').backend.full || fromJSON(inputs.test-plan || needs.test-selection.outputs.plan || '{}').backend.source
-        run: cargo test --lib
+        env:
+          PACKAGES: ${{ join(fromJSON(inputs.test-plan || needs.test-selection.outputs.plan || '{}').backend.packages || fromJSON('[]'), ' ') }}
+        run: |
+          read -ra names <<< "$PACKAGES"
+          args=()
+          for name in "${names[@]}"; do args+=(-p "$name"); done
+          cargo clippy "${args[@]}"
+          cargo test --lib "${args[@]}"
 
   deploy-image:
     if: >-
