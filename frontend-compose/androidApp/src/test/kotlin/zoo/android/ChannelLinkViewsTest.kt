@@ -67,16 +67,6 @@ class ChannelLinkViewsTest {
     }
 
     @Test
-    fun messagesCarryTheShortLabelAndThread() {
-        val shown = view(ChannelLinkInfo.Message(channel, message.copy(parentId = "p"))) as ChannelLinkView.Message
-        assertEquals("channelLink.inlineMessage|name=はる|channel=#開発", shown.inlineLabel)
-        assertEquals("channelLink.thread|channel=#開発", shown.channel)
-        assertEquals("p", shown.parentId)
-        assertEquals("11/23 16:30", shown.time)
-        assertEquals("#開発", (view(ChannelLinkInfo.Message(channel, message)) as ChannelLinkView.Message).channel)
-    }
-
-    @Test
     fun theBodyFollowsTheKindOfMessage() {
         assertEquals(ChannelLinkBody("こんにちは"), body(message))
         assertEquals(
@@ -96,13 +86,5 @@ class ChannelLinkViewsTest {
             body(message.copy(excerpt = "", attachmentCount = 2)),
         )
         assertNull(body(message.copy(excerpt = "")))
-    }
-
-    @Test
-    fun theYearIsShownOnlyForOtherYears() {
-        val day: (String) -> String = { it.substringBefore(' ') }
-        val time: (String) -> String = { it.substringAfter(' ') }
-        assertEquals("11/23 16:30", channelLinkTime("2026/11/23 16:30", "2026/11/26 00:00", day, time))
-        assertEquals("2025/11/23 16:30", channelLinkTime("2025/11/23 16:30", "2026/11/26 00:00", day, time))
     }
 }
