@@ -2791,6 +2791,63 @@ fn merge_message_parts(first: &mut SlackMessage, next: &SlackMessage, policy: &F
     merge_page_parts(first, &[next], policy);
 }
 
+/// 添付 ID の照合だけで選ばれた編集より、従来の条件で取り込める最初の記録を優先する。
+/// 同版の全記録が照合候補なら、取得済み添付の説明を消せるよう先頭を残す。
+fn merge_zip_parts(
+    first: &mut SlackMessage,
+    rest: &[&SlackMessage],
+    team: &str,
+    policy: &FilePolicy,
+) {
+    if !first.is_importable_for_team(Some(team))
+        && let Some(index) = rest
+            .iter()
+            .position(|m| m.is_importable_for_team(Some(team)))
+    {
+        let candidate = std::mem::replace(first, rest[index].clone());
+        let mut others = Vec::with_capacity(rest.len());
+        others.push(&candidate);
+        others.extend_from_slice(&rest[..index]);
+        others.extend_from_slice(&rest[index + 1..]);
+        merge_page_parts(first, &others, policy);
+    } else {
+        merge_page_parts(first, rest, policy);
+    }
+}
+
+#[test]
+fn zip_uses_the_first_regular_record_with_its_components_and_forwards() {
+    let policy = FilePolicy {
+        token: false,
+        max_size: 100,
+        base_url: String::new(),
+    };
+    let record = |mut row: serde_json::Value| {
+        row["ts"] = json!("1704070000.000002");
+        row["edited"] = json!({"ts":"1704070001.000002"});
+        row["user"] = json!("U");
+        serde_json::from_value::<SlackMessage>(row).unwrap()
+    };
+    let candidate = record(json!({"files":[{"id":"F"}],"thread_ts":"1704070000.000001"}));
+    let later = record(json!({"text":"later"}));
+    for regular in [
+        record(json!({"blocks":[{"type":"section","text":{"type":"plain_text","text":"資料"}}]})),
+        record(
+            json!({"attachments":[{"is_share":true,"channel_id":"C","ts":"1704070000.000001"}]}),
+        ),
+    ] {
+        assert!(regular.is_importable_for_team(Some("T")));
+        let mut first = candidate.clone();
+        merge_zip_parts(&mut first, &[&candidate, &regular, &later], "T", &policy);
+        assert!(first.text.is_empty());
+        assert_eq!(first.blocks, regular.blocks);
+        assert_eq!(first.attachments, regular.attachments);
+        assert_eq!(first.thread_ts, candidate.thread_ts);
+        assert_eq!(first.files.len(), 1);
+        assert_eq!(first.files[0].id, "F");
+    }
+}
+
 fn merge_page_parts(first: &mut SlackMessage, rest: &[&SlackMessage], policy: &FilePolicy) {
     let mut replies: HashSet<_> = first.replies.iter().map(|r| r.ts.clone()).collect();
     let mut files: HashMap<_, _> = first
@@ -3086,7 +3143,13 @@ pub(super) async fn apply_batch(
             ts: &m.ts,
             revision: m.edited.as_ref().map_or(&m.ts, |e| &e.ts),
         },
-        |first, rest| merge_page_parts(first, rest, &ctx.files),
+        |first, rest| {
+            if job.is_empty() {
+                merge_page_parts(first, rest, &ctx.files);
+            } else {
+                merge_zip_parts(first, rest, &team, &ctx.files);
+            }
+        },
     );
     for message in &page {
         insert_message(tx, ctx, conversation, channel, job, live, message).await?;

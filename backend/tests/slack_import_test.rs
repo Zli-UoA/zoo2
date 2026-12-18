@@ -7540,6 +7540,12 @@ async fn legacy_zip_counts_only_selected_channels_on_start_and_resume() -> anyho
     let team = format!("T{suffix}");
     let name = format!("old-{suffix}");
     let edit = |n: u32, file: Value| json!({"ts":format!("1704070000.{n:06}"),"user":"U1","edited":{"ts":"1704070001.000001"},"files":[file]});
+    let record = |n: u32, text: &str| {
+        let mut m = edit(n, json!({"id":format!("F{n}")}));
+        m["text"] = json!(text);
+        m
+    };
+    let body = "資料を共有します";
     let zip = build_zip(&[
         (
             "users.json".into(),
@@ -7556,7 +7562,11 @@ async fn legacy_zip_counts_only_selected_channels_on_start_and_resume() -> anyho
                  "url_private_download":format!("{}/files/report.pdf",files.uri())}]},
                 {"ts":"1704070000.000002","user":"U1","edited":{"ts":"1704070001.000001"},"files":[{"id":"F"}]},
                 edit(4,json!({"id":"F4"})), edit(4,json!({"id":"F4","name":"report.pdf"})),
-                edit(5,json!({"id":"F5","title":" report.pdf "})), edit(5,json!({"id":"F5"}))
+                edit(5,json!({"id":"F5","title":" report.pdf "})), edit(5,json!({"id":"F5"})),
+                record(6,""),record(6,body),
+                record(7,body),record(7,""),
+                record(8,""),record(8,""),record(8,body),record(8,"別の本文"),
+                record(9,body),record(9,"別の本文")
             ]),
         ),
         (
@@ -7570,12 +7580,12 @@ async fn legacy_zip_counts_only_selected_channels_on_start_and_resume() -> anyho
     old.as_object_mut().unwrap().remove("count_version");
     for c in old["channels"].as_array_mut().unwrap() {
         c["message_count"] = if c["slack_channel_id"] == "C1" {
-            json!(3)
+            json!(9)
         } else {
             json!(1)
         };
     }
-    sql(&api,"UPDATE slack_import_jobs SET analysis=$2,total_messages=4 WHERE id=$1 RETURNING '{}'::text",&[id,&old.to_string()]).await?;
+    sql(&api,"UPDATE slack_import_jobs SET analysis=$2,total_messages=10 WHERE id=$1 RETURNING '{}'::text",&[id,&old.to_string()]).await?;
     let mappings = json!([{"slack_channel_id":"C1","action":"create","name":name},{"slack_channel_id":"C2","action":"skip"}]);
     sql(
         &api,
@@ -7606,8 +7616,8 @@ async fn legacy_zip_counts_only_selected_channels_on_start_and_resume() -> anyho
     assert_eq!(status, StatusCode::OK, "{run}");
     let run_id = run["id"].as_str().unwrap();
     let done = drive(&worker, &app, &admin, run_id, "completed").await?;
-    assert_eq!(run["total_messages"], 6);
-    assert_eq!(done["processed_messages"], 6);
+    assert_eq!(run["total_messages"], 16);
+    assert_eq!(done["processed_messages"], 16);
     let check_names = || async {
         for (ts, file) in [("1704070000.000004", "F4"), ("1704070000.000005", "F5")] {
             let rows = sql(
@@ -7620,6 +7630,19 @@ async fn legacy_zip_counts_only_selected_channels_on_start_and_resume() -> anyho
                 rows,
                 vec![json!({"text":"report.pdf","file":file,"marked":true,"status":"skipped"})]
             );
+        }
+        for n in 6..=9 {
+            let rows = sql(
+                &api,
+                "SELECT json_build_object('text',content)::text FROM messages WHERE id=$1",
+                &[&backend::slack::message_id(
+                    &team,
+                    "C1",
+                    &format!("1704070000.{n:06}"),
+                )],
+            )
+            .await?;
+            assert_eq!(rows, vec![json!({"text":body})], "record {n}");
         }
         Ok::<_, anyhow::Error>(())
     };
@@ -7636,22 +7659,22 @@ async fn legacy_zip_counts_only_selected_channels_on_start_and_resume() -> anyho
         assert_eq!(result.0, StatusCode::OK, "{result:?}");
         let run_id = result.1["id"].as_str().unwrap();
         let done = drive(&worker, &app, &admin, run_id, "completed").await?;
-        assert_eq!(done["processed_messages"], 6);
+        assert_eq!(done["processed_messages"], 16);
     }
-    for processed in [0, 3, 6] {
+    for processed in [0, 9, 16] {
         let (status, run) = start(&app, &admin, id, existing.clone()).await?;
         assert_eq!(status, StatusCode::OK, "{run}");
-        assert_eq!(run["total_messages"], 6);
+        assert_eq!(run["total_messages"], 16);
         let run_id = run["id"].as_str().unwrap();
         let progress = if processed == 0 {
             json!({})
         } else {
             json!({"C1":format!("{name}/2024-01-01.json")})
         };
-        sql(&api,"UPDATE slack_import_jobs SET total_messages=3,processed_messages=$2::bigint,import_progress=$3,mappings=$4 WHERE id=$1 RETURNING '{}'::text",&[run_id,&processed.to_string(),&progress.to_string(),&existing.to_string()]).await?;
+        sql(&api,"UPDATE slack_import_jobs SET total_messages=9,processed_messages=$2::bigint,import_progress=$3,mappings=$4 WHERE id=$1 RETURNING '{}'::text",&[run_id,&processed.to_string(),&progress.to_string(),&existing.to_string()]).await?;
         let done = drive(&worker, &app, &admin, run_id, "completed").await?;
-        assert_eq!(done["processed_messages"], 3);
-        assert_eq!(done["total_messages"], 3);
+        assert_eq!(done["processed_messages"], 9);
+        assert_eq!(done["total_messages"], 9);
     }
     assert!(
         sql(
