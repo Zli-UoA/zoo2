@@ -990,6 +990,10 @@ async fn blocks(
     } else if current["live"] != true {
         return Err(AppError::Forbidden("Only the author may set blocks".into()));
     }
+    if unjoined.is_none() {
+        p.recheck_channel_write(&mut tx, &m.channel_id, &["messages:write"])
+            .await?;
+    }
     let previous = current["components"]
         .as_str()
         .and_then(crate::components::stored)
@@ -1015,6 +1019,9 @@ async fn blocks(
     // まとめてロールバックする。
     if let Some(unjoined) = &unjoined {
         super::grants::recheck(&mut tx, unjoined, &m.channel_id, s.config.dev_auth_enabled).await?;
+    } else {
+        p.recheck_channel_write(&mut tx, &m.channel_id, &["messages:write"])
+            .await?;
     }
     tx.commit().await?;
     Ok((deprecation(format), Json(json!({"id":id,"components":doc}))))
@@ -1330,7 +1337,11 @@ async fn unfurl(
     let mut tx = db.transaction().await?;
     let message = crate::models::Message::get_by_id(&mut tx, id.as_str()).await?;
     p.channel(&mut tx, &message.channel_id, true).await?;
+    // 旧版と変換・復元処理も展開行を先に更新する。集計する前に投稿の更新を直列化する。
+    toasty::sql::statement("INSERT INTO app_link_unfurls(message_id,installation_id,url,components,card) VALUES($1,$2,$3,$4,NULLIF($5,'')) ON CONFLICT(message_id,installation_id,url) DO UPDATE SET components=EXCLUDED.components,card=EXCLUDED.card").bind(id.as_str()).bind(p.installation_id.as_str()).bind(b.url.as_str()).bind(doc.to_json()).bind(b.card.as_ref().map(|c| c.to_string()).unwrap_or_default()).exec(&mut tx).await?;
     let source = citadel_core::message_extensions::lock_live_link_source(&mut tx, &id).await?;
+    p.recheck_channel_write(&mut tx, &message.channel_id, &["links:write"])
+        .await?;
     if !source
         .as_deref()
         .is_some_and(|content| content.split_whitespace().any(|word| word == b.url))
@@ -1339,13 +1350,14 @@ async fn unfurl(
             "Link is not present in this message".into(),
         ));
     }
-    toasty::sql::statement("INSERT INTO app_link_unfurls(message_id,installation_id,url,components,card) VALUES($1,$2,$3,$4,NULLIF($5,'')) ON CONFLICT(message_id,installation_id,url) DO UPDATE SET components=EXCLUDED.components,card=EXCLUDED.card").bind(id.as_str()).bind(p.installation_id).bind(b.url).bind(doc.to_json()).bind(b.card.as_ref().map(|c| c.to_string()).unwrap_or_default()).exec(&mut tx).await?;
     let projection = one(
         &mut tx,
         "SELECT COALESCE(jsonb_agg(jsonb_strip_nulls(jsonb_build_object('app_id',i.app_id,'name',a.name,'url',u.url,'card',u.card::jsonb,'components',u.components::jsonb))),'[]'::jsonb)::text FROM app_link_unfurls u JOIN app_installations i ON i.id=u.installation_id JOIN apps a ON a.id=i.app_id WHERE u.message_id=$1",
         &[&id],
     ).await?;
     citadel_core::message_extensions::set_unfurls(&mut tx, &id, &projection.to_string()).await?;
+    p.recheck_channel_write(&mut tx, &message.channel_id, &["links:write"])
+        .await?;
     tx.commit().await?;
     Ok(Json(json!({"id":id})))
 }

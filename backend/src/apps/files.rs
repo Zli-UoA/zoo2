@@ -297,6 +297,8 @@ async fn attach(
     }
     citadel_core::message_extensions::set_attachments(&mut tx, &id, &json!(metadata).to_string())
         .await?;
+    p.recheck_channel_write(&mut tx, &m.channel_id, &["files:write", "messages:write"])
+        .await?;
     tx.commit().await?;
     Ok(Json(json!({"id":id})))
 }

@@ -1200,6 +1200,12 @@ async fn message_metadata(
     )
     .await?
     .ok_or_else(super::resource_not_found)?;
+    if let Some(p) = &a.principal {
+        p.recheck_channel_write(&mut tx, &m.channel_id, &["metadata:write"])
+            .await?;
+    } else {
+        a.channel(&mut tx, &m.channel_id, true).await?;
+    }
     tx.commit().await?;
     Ok(Json(v))
 }

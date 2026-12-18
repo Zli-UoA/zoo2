@@ -769,6 +769,17 @@ impl Principal {
             && self.user_id == self.bot_user_id
             && self.scopes.iter().any(|s| s == E2EE_DEVICE_SCOPE)
     }
+    /// Recheck a write after waiting for locks or triggers.
+    async fn recheck_channel_write(
+        &self,
+        tx: &mut toasty::Transaction<'_>,
+        channel: &str,
+        scopes: &[&str],
+    ) -> Result<(), AppError> {
+        live_credential(tx, &self.credential_id, &self.installation_id, scopes).await?;
+        self.channel(tx, channel, true).await
+    }
+
     async fn channel_with(
         &self,
         tx: &mut toasty::Transaction<'_>,

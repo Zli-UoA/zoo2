@@ -250,7 +250,12 @@ pub async fn run(
 /// `run` が書いた変更を元に戻す。戻した件数を返す。
 pub async fn restore(db: &toasty::Db, changes: &[Change]) -> Result<usize, AppError> {
     let mut restored = 0;
-    for batch in changes.chunks(BATCH) {
+    // A request saves the unfurl before locking its message. Commit each run of
+    // the same table separately so restore never holds both kinds of row locks.
+    for batch in changes
+        .chunk_by(|first, next| first.table == next.table)
+        .flat_map(|table| table.chunks(BATCH))
+    {
         let mut db = db.clone();
         let mut tx = db.transaction().await?;
         suppress(&mut tx).await?;
