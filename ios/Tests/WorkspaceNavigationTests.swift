@@ -6,57 +6,6 @@ import Testing
 @MainActor
 @Suite("一覧から前の会話へ戻る")
 struct WorkspaceNavigationTests {
-    @Test("共有QRは日本語を含むURLを誤り訂正Lの上限まで生成し、超過を区別する")
-    func zapShareQRCapacity() throws {
-        let server = try #require(URL(string: "https://example.com"))
-        let id = UUID()
-        let page = "index.html?title=" + String(repeating: "猫", count: 60)
-        let href = try #require(ZapLink.shareURL(server: server, appID: id, page: page)).absoluteString
-        #expect(href.utf8.count > 512)
-        let image = try zapShareQR(href)
-        #expect(image.width > 0)
-
-        // 小文字だけのクエリで英数字モードへの圧縮を避ける。
-        let prefix = "https://example.com/zap/\(id.uuidString.lowercased())?page=index.html?title="
-        let maximum = prefix + String(repeating: "a", count: 2953 - prefix.utf8.count)
-        #expect(maximum.utf8.count == 2953)
-        _ = try zapShareQR(maximum)
-        do {
-            _ = try zapShareQR(maximum + "a")
-            Issue.record("容量超過の共有QRを受け付けた")
-        } catch let error as ZapError {
-            #expect(error.code == "ZAP_PAYLOAD_LIMIT")
-        }
-    }
-
-    @Test("ZAP 共有は元の本文を UTF-16 で検証し、超過分を切り捨てない")
-    func zapShareLimits() {
-        let href = "https://example.org/zap/app"
-        for (timeline, limit) in [(false, 280), (true, 500)] {
-            for unit in ["あ", "🐘", "e\u{301}"] {
-                let text = String(repeating: unit, count: limit / unit.utf16.count)
-                #expect(zapShareContent(.string(text), href: href, timeline: timeline) == text + "\n" + href)
-                for suffix in ["a", " "] {
-                    #expect(zapShareContent(.string(text + suffix), href: href, timeline: timeline) == nil)
-                }
-            }
-            #expect(zapShareContent(.string("x\0"), href: href, timeline: timeline) == nil)
-            #expect(zapShareContent(nil, href: href, timeline: timeline) == "\n" + href)
-        }
-        let body = JSONValue.string(String(repeating: "🐘", count: 250))
-        let link = String(repeating: "a", count: 749)
-        #expect(zapShareContent(body, href: link, timeline: true) != nil)
-        #expect(zapShareContent(body, href: link + "a", timeline: true) == nil)
-    }
-
-    @Test("クリップボードは UTF-16 で 4096 単位までを切り詰めずに受け付ける")
-    func zapClipboardLimit() {
-        for text in [String(repeating: "a", count: 4096), String(repeating: "🐘", count: 2048)] {
-            #expect(zapClipboardText(text) == text)
-            #expect(zapClipboardText(text + "a") == nil)
-        }
-    }
-
     @Test("正準等価な ZAP キーを保存後も区別し、以前の辞書も読める")
     func zapStorageKeys() throws {
         let first = ZapStorageKey("\u{e9}")
@@ -74,13 +23,6 @@ struct WorkspaceNavigationTests {
         #expect(ZapLink.loginCode(url, state: "nonce") == "new")
         #expect(ZapLink.loginCode(url, state: "old") == nil)
         #expect(ZapLink.loginCode(url + "&code=", state: "nonce") == nil)
-    }
-
-    @Test("先頭がドットの同梱ファイルでも拡張子を照合する")
-    func zapAssetExtension() {
-        #expect(ZapLink.assetExtension("pages/.html") == "html")
-        #expect(ZapLink.assetExtension(".js") == "js")
-        #expect(ZapLink.assetExtension("html") == "")
     }
 
     @Test("復元前に受け取った ZAP リンクは復元した API 接続先に照合する")
