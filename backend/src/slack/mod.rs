@@ -325,12 +325,22 @@ fn writable_map() -> &'static str {
 
 /// 専用ワーカーと同じ権限で動かす保守コマンドも、Slack 通信前に接続先の権限を確認する。
 pub async fn worker_database(database_url: &str) -> anyhow::Result<toasty::Db> {
+    check_worker_database(crate::db::init_db(database_url)).await
+}
+
+pub async fn delivery_database(database_url: &str) -> anyhow::Result<toasty::Db> {
+    check_worker_database(crate::db::init_worker_db(database_url, "zoo-slack-worker")).await
+}
+
+async fn check_worker_database(
+    connect: impl Future<Output = toasty::Result<toasty::Db>>,
+) -> anyhow::Result<toasty::Db> {
     match std::env::var("SLACK_CORE_MODE").as_deref() {
         Ok("restricted") => citadel_core::import::use_restricted_role(),
         Err(std::env::VarError::NotPresent) | Ok("embedded") => (),
         _ => anyhow::bail!("SLACK_CORE_MODE must be embedded or restricted"),
     }
-    let mut db = crate::db::init_db(database_url).await?;
+    let mut db = connect.await?;
     if citadel_core::import::restricted() {
         let mut tx = db.transaction().await?;
         let row=crate::apps::one(
