@@ -123,6 +123,7 @@ const TAP_SLOP_PX = 10;
 const CPU_HOLD_MS = 30_000;
 
 interface Tile {
+  caption: HTMLDivElement;
   root: HTMLDivElement;
   video: HTMLVideoElement;
   label: HTMLSpanElement;
@@ -601,6 +602,7 @@ export class AndroidVideo {
       const isFull = full === w.key;
       tile.root.style.display = full && !isFull ? "none" : "block";
       tile.root.style.borderRadius = isFull ? "0" : "12px";
+      tile.caption.style.bottom = isFull ? `${TARGET_PX + 16}px` : "8px";
       // 拡大の操作（ピンチ・ドラッグ）は全画面のときだけ。小さいタイルでは WebView の既定のままにする
       tile.root.style.touchAction = isFull ? "none" : "auto";
       tile.expanderIcon.setAttribute("d", isFull ? FULLSCREEN_EXIT_ICON : FULLSCREEN_ICON);
@@ -647,7 +649,7 @@ export class AndroidVideo {
     const rows = Math.max(1, Math.ceil(shown / columns));
     stage.style.gap = full ? "0" : "8px";
     stage.style.gridTemplateColumns = `repeat(${columns}, minmax(0, 1fr))`;
-    stage.style.gridTemplateRows = `repeat(${rows}, minmax(0, 1fr))`;
+    stage.style.gridTemplateRows = `repeat(${rows}, minmax(${TARGET_PX}px, 1fr))`;
   }
 
   /** 押したら Kotlin に切り替えを頼む（状態の送信と向きの決定は Kotlin が持つ）。 */
@@ -872,6 +874,7 @@ export class AndroidVideo {
       position: "fixed",
       inset: "0",
       display: "grid",
+      overflowY: "auto",
       gap: "8px",
       padding: "0",
       boxSizing: "border-box",
@@ -983,7 +986,7 @@ function makeTile(): Tile {
   Object.assign(expander.style, { position: "absolute", top: "0", left: "0" });
   const expanderIcon = expander.querySelector("path") as SVGPathElement;
   root.append(layer, caption, expander);
-  return { root, video, label, note, layer, expander, expanderIcon, zoom: ZOOM_RESET };
+  return { root, caption, video, label, note, layer, expander, expanderIcon, zoom: ZOOM_RESET };
 }
 
 /**

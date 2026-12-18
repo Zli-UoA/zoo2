@@ -353,6 +353,13 @@ it("opens a tile full screen with zoom controls, keeps the mirror, and resets on
   try {
     await video.setCamera(true, "user");
     await vi.waitFor(() => expect(button("全画面確認")).not.toBeNull());
+    const tile = button("全画面確認")!.parentElement!;
+    const stage = tile.parentElement!;
+    stage.style.height = "36px";
+    expect(tile.clientHeight).toBeGreaterThanOrEqual(48);
+    expect(stage.scrollHeight).toBeGreaterThan(stage.clientHeight);
+    expect(getComputedStyle(stage).overflowY).toBe("auto");
+    stage.style.height = "";
     // 小さいタイルには拡大の操作を出さない
     expect(slider()).toBeNull();
     button("全画面確認")!.click();
@@ -360,6 +367,10 @@ it("opens a tile full screen with zoom controls, keeps the mirror, and resets on
     expect(slider()).not.toBeNull();
     const videoEl = document.querySelector("video")!;
     const layer = videoEl.parentElement!;
+    const caption = layer.nextElementSibling!;
+    expect(caption.getBoundingClientRect().bottom).toBeLessThan(
+      slider()!.parentElement!.getBoundingClientRect().top,
+    );
     // ＋は ×1.25。鏡像は中の video に残す
     button("拡大確認")!.click();
     expect(layer.style.transform).toContain("scale(1.25)");
