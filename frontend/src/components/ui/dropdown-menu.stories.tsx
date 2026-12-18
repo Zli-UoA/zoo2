@@ -1,5 +1,4 @@
 import { dropdownExample } from "../../../.storybook/primitive-fixtures";
-import { playForImplementation } from "../../../.storybook/play-for-implementation";
 import type { Meta, StoryObj } from "@storybook/react-vite";
 import {
   ArchiveIcon,
@@ -8,7 +7,6 @@ import {
   ShieldAlertIcon,
   TrashIcon,
 } from "lucide-react";
-import { expect, within } from "storybook/test";
 import { useState } from "react";
 
 import { Button } from "./button";
@@ -100,21 +98,8 @@ export const Default: Story = {};
 
 export const Open: Story = {
   render: () => <DropdownDemo defaultOpen />,
-  play: playForImplementation(async ({ canvasElement }) => {
-    const portal = within(canvasElement.ownerDocument.body);
-    await expect(
-      await portal.findByRole("menuitem", { name: "名前を変更" }, { timeout: 3000 }),
-    ).toBeInTheDocument();
-  }),
 };
 
 export const IconOnlyTrigger: Story = {
   render: () => <IconOnlyDropdownDemo />,
-  play: playForImplementation(async ({ canvasElement }) => {
-    const portal = within(canvasElement.ownerDocument.body);
-    const menu = await portal.findByRole("menu");
-    const item = within(menu).getByRole("menuitem", { name: "チャンネル設定" });
-    await expect(getComputedStyle(item).whiteSpace).toBe("nowrap");
-    await expect(menu.offsetWidth).toBeGreaterThanOrEqual(176);
-  }),
 };

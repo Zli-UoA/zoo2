@@ -361,7 +361,7 @@ jobs:
               pg_dump -U root --schema-only --no-owner --no-privileges "$1" |
               grep -v -e '^$' -e '^\\restrict ' -e '^\\unrestrict ' -e 'REPLICA IDENTITY' |
               awk '
-                /^CREATE TABLE / { print; in_table = 1; next }
+                /^CREATE (UNLOGGED )?TABLE / { print; in_table = 1; next }
                 in_table && /^\);/ { close("sort"); in_table = 0 }
                 in_table { sub(/,$/, ""); print | "sort"; next }
                 { print }
@@ -388,6 +388,16 @@ jobs:
       - name: Apply migrations
         working-directory: ./infra
         run: atlas migrate apply --config file://db/atlas.hcl --env local
+
+      - name: Check federation queue history budget
+        if: matrix.leg == 'core'
+        working-directory: .
+        run: |
+          compose=(docker compose -f infra/db/compose.yml)
+          db=("${compose[@]}" exec -T postgres psql -qX -U root -v ON_ERROR_STOP=1)
+          "${db[@]}" -d postgres -c "CREATE DATABASE federation_queue_budget"
+          "${db[@]}" -d federation_queue_budget -1 < infra/db/schema.sql
+          python3 backend/sql/test-federation-queue-budget.py --compose federation_queue_budget
 
       - name: Check Slack worker role and import replay
         if: matrix.leg == 'core' || matrix.leg == 'slack'

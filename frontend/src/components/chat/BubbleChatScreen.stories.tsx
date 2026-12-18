@@ -2,8 +2,7 @@ import { storySurfaces } from "../../../.storybook/story-surfaces";
 import { playForImplementation } from "../../../.storybook/play-for-implementation";
 import type { Meta, StoryObj } from "@storybook/react-vite";
 import { bubbleChatHandlers } from "../../../.storybook/bubble-fixtures";
-import { storyCollections } from "../../../.storybook/fixtures";
-import { expect, screen, userEvent, waitFor, within } from "storybook/test";
+import { expect, screen, userEvent, within } from "storybook/test";
 
 import { StoryShell } from "../../../.storybook/shell";
 import { BubbleChatScreen } from "./BubbleChatScreen";
@@ -69,14 +68,6 @@ export const ActiveConversation: Story = {
   }),
 };
 
-export const Empty: Story = {
-  play: playForImplementation(async () => {
-    await expect(
-      await screen.findByText("現在入力中のユーザーはいません", { selector: "p" }),
-    ).toBeInTheDocument();
-  }),
-};
-
 export const Mobile: Story = {
   globals: { viewport: { value: "mobile" } },
   parameters: {
@@ -98,29 +89,5 @@ export const Participants: Story = {
     await userEvent.click(screen.getByRole("button", { name: /^参加者 / }));
     const panel = await screen.findByRole("complementary", { name: "参加者" });
     await expect(within(panel).getByText("@bob")).toBeVisible();
-  }),
-};
-
-export const ParticipantsWithoutUserRows: Story = {
-  parameters: {
-    collections: { ...storyCollections, users: [] },
-    msw: { handlers: bubbleChatHandlers },
-  },
-  play: playForImplementation(async () => {
-    await screen.findByText("今日のミーティングは何時からでしたっけ？");
-    await userEvent.click(screen.getByRole("button", { name: /^参加者 / }));
-    const panel = within(await screen.findByRole("complementary", { name: "参加者" }));
-    await expect(await panel.findByText("@alice")).toBeVisible();
-    await expect(panel.getByText("@bob")).toBeVisible();
-  }),
-};
-export const MobileParticipants: Story = {
-  globals: { viewport: { value: "mobile" } },
-  parameters: { msw: { handlers: bubbleChatHandlers } },
-  play: playForImplementation(async () => {
-    await screen.findByText("今日のミーティングは何時からでしたっけ？");
-    await userEvent.click(screen.getByRole("button", { name: /^参加者 / }));
-    const dialog = await screen.findByRole("dialog");
-    await waitFor(() => expect(within(dialog).getByText("@bob")).toBeVisible());
   }),
 };

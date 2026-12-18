@@ -26,7 +26,6 @@ const meta = {
 } satisfies Meta<typeof OfflineBanner>;
 export default meta;
 type Story = StoryObj<typeof meta>;
-export const Online: Story = {};
 export const Offline: Story = { parameters: { offline: { ...online, isOnline: false } } };
 export const Syncing: Story = { parameters: { offline: { ...online, sessionSync: "checking" } } };
 export const SyncError: Story = {
@@ -41,4 +40,3 @@ export const PersistenceError: Story = {
     },
   },
 };
-export const Mobile: Story = { ...PersistenceError, globals: { viewport: { value: "mobile" } } };

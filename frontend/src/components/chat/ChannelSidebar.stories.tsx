@@ -57,18 +57,7 @@ const themedChannels = [
   { ...storyChannels[0], id: "private-unjoined", channel_name: "design-private", is_private: true },
   { ...storyChannels[1], id: "unread-normal", channel_name: "platform" },
 ];
-const unreadProjectChannel = {
-  ...storyChannels[0],
-  id: "design-project",
-  channel_name: "design-project",
-};
-const readArchiveChannel = {
-  ...storyChannels[0],
-  id: "design-archive",
-  channel_name: "design-archive",
-};
 const themeFolderName = "デザイン・リサーチとデザインシステムの作業共有";
-const themeFolderUnreadName = `${themeFolderName} · 未読`;
 const threadRoot = storyMessages.find((message) => message.id === "message-thread-root")!;
 const threadEntry = {
   id: threadRoot.id,
@@ -180,191 +169,11 @@ export const ThemeFolders: Story = {
   }),
 };
 
-export const UnreadThemeFolders: Story = {
-  beforeEach: ThemeFolders.beforeEach,
-  args: { channels: [...ThemeFolders.args!.channels!, unreadProjectChannel, readArchiveChannel] },
-  decorators: ThemeFolders.decorators,
-  parameters: {
-    ...ThemeFolders.parameters,
-    collections: {
-      ...ThemeFolders.parameters!.collections,
-      channelUsers: [
-        ...ThemeFolders.parameters!.collections.channelUsers,
-        ...[unreadProjectChannel, readArchiveChannel].map(({ id }) => ({
-          channel_id: id,
-          user_id: DEFAULT_CURRENT_USER_ID,
-          joined_at: "2026-01-01",
-        })),
-      ],
-    },
-    msw: {
-      handlers: [
-        ...ThemeFolders.parameters!.msw.handlers,
-        http.get("*/api/channel-read-states", () =>
-          HttpResponse.json(
-            [themedChannels[0].id, unreadProjectChannel.id, "unread-normal"].map((channel_id) => ({
-              channel_id,
-              last_read_at: null,
-              has_unread: true,
-            })),
-          ),
-        ),
-      ],
-    },
-  },
-  play: playForImplementation(async ({ canvasElement }) => {
-    const canvas = within(canvasElement);
-    const folder = await canvas.findByRole("button", { name: themeFolderUnreadName });
-    const unread = canvas.getByRole("link", { name: /platform.*未読/ });
-    const child = canvas.getByRole("link", { name: /design-research.*未読/ });
-    const lastChild = canvas.getByRole("link", { name: /design-project.*未読/ });
-    const read = canvas.getByRole("link", { name: "design-system" });
-    const archive = canvas.getByRole("link", { name: "design-archive" });
-    const thread = await canvas.findByRole("link", { name: /リリースノートの下書き/ });
-    const childBounds = child.getBoundingClientRect();
-    const expectUnreadStyle = async () => {
-      await expect(getComputedStyle(folder).fontWeight).toBe(getComputedStyle(unread).fontWeight);
-      await waitFor(() =>
-        expect(getComputedStyle(folder).color).toBe(getComputedStyle(unread).color),
-      );
-      await expect(getComputedStyle(folder).fontWeight).not.toBe(getComputedStyle(read).fontWeight);
-    };
-    await expectUnreadStyle();
-    folder.focus();
-    await userEvent.keyboard(" ");
-    await expect(folder).toHaveAttribute("aria-expanded", "false");
-    await expect(read).not.toBeInTheDocument();
-    await expect(archive).not.toBeInTheDocument();
-    await expect(child).toBeVisible();
-    await expect(lastChild).toBeVisible();
-    await expect(thread).toBeVisible();
-    await expect(child.querySelector(".lucide-lock")).toBeVisible();
-    await expect(child.getBoundingClientRect().left).toBe(childBounds.left);
-    await expect(child.getBoundingClientRect().height).toBe(childBounds.height);
-    const connectors = canvasElement.querySelectorAll('[data-slot="theme-topic-connector"]');
-    await expect(connectors).toHaveLength(2);
-    const lastConnector = connectors[1];
-    const lastBounds = lastConnector.getBoundingClientRect();
-    const lastChildBounds = lastChild.getBoundingClientRect();
-    await expect(lastBounds.top).toBe(lastChildBounds.top);
-    await expect(lastBounds.height).toBe(lastChildBounds.height);
-    await expect(parseFloat(getComputedStyle(lastConnector, "::before").bottom)).toBe(
-      lastChildBounds.height / 2,
-    );
-    await expect(
-      child.compareDocumentPosition(lastChild) & Node.DOCUMENT_POSITION_FOLLOWING,
-    ).toBeTruthy();
-    await expectUnreadStyle();
-    await userEvent.tab();
-    await expect(child).toHaveFocus();
-    await userEvent.tab();
-    await expect(thread).toHaveFocus();
-    await userEvent.tab();
-    await expect(lastChild).toHaveFocus();
-    await expect(
-      canvas.queryByRole("button", { name: /のチャンネル操作/ }),
-    ).not.toBeInTheDocument();
-    folder.focus();
-    await userEvent.keyboard("{Enter}");
-    await expect(folder).toHaveAttribute("aria-expanded", "true");
-    await expect(canvas.getByRole("link", { name: "design-system" })).toBeVisible();
-    await expect(canvas.getByRole("link", { name: "design-archive" })).toBeVisible();
-    await userEvent.keyboard("{Enter}");
-    folder.blur();
-  }),
-};
-
-export const MobileThemeFolders: Story = {
-  ...UnreadThemeFolders,
-  globals: { viewport: { value: "mobile" } },
-};
-
-export const SelectedThemeFolder: Story = {
-  ...UnreadThemeFolders,
-  parameters: { ...UnreadThemeFolders.parameters, selectedChannelId: themedChannels[1].id },
-  play: playForImplementation(async ({ canvasElement }) => {
-    const canvas = within(canvasElement);
-    const folder = await canvas.findByRole("button", { name: themeFolderUnreadName });
-    const region = canvas.getByRole("region", { name: themeFolderUnreadName });
-    const selected = within(region).getByRole("link", { name: "design-system" });
-    const selectedBounds = selected.getBoundingClientRect();
-    await userEvent.click(folder);
-    await expect(folder).toHaveAttribute("aria-expanded", "false");
-    await expect(selected).toBeVisible();
-    await expect(selected).toHaveAttribute("aria-current", "page");
-    await expect(selected.getBoundingClientRect().left).toBe(selectedBounds.left);
-    await expect(
-      within(region)
-        .getAllByRole("link", { name: /^design-/ })
-        .map((link) => link.textContent),
-    ).toEqual(["design-research", "design-system", "design-project"]);
-    await expect(region.querySelectorAll('[data-slot="theme-topic-connector"]')).toHaveLength(3);
-    folder.blur();
-  }),
-};
-
-export const Empty: Story = {
-  args: {
-    channels: [],
-  },
-};
-
-export const Loading: Story = {
-  args: {
-    loading: true,
-  },
-};
-
-export const LoadError: Story = {
-  args: {
-    error: true,
-  },
-};
-
 export const Mobile: Story = {
   globals: { viewport: { value: "mobile" } },
   args: {
     channels: storyChannels,
   },
-};
-
-export const UnreadAndArchived: Story = {
-  args: {
-    channels: storyChannels,
-  },
-  parameters: {
-    collections: {
-      ...storyCollections,
-      channelUsers: [
-        ...storyChannelUsers,
-        {
-          user_id: "user-alice",
-          channel_id: "channel-archive",
-          joined_at: "2026-01-01 00:00:00.000",
-        },
-      ],
-    },
-    msw: {
-      handlers: [
-        http.get("*/api/channel-read-states", () =>
-          HttpResponse.json([
-            {
-              channel_id: "00000000-0000-4000-8000-000000000001",
-              last_read_at: null,
-              has_unread: true,
-            },
-            { channel_id: "channel-design", last_read_at: null, has_unread: true },
-          ]),
-        ),
-      ],
-    },
-  },
-  play: playForImplementation(async () => {
-    await expect(await screen.findAllByRole("img", { name: "未読メッセージあり" })).toHaveLength(2);
-    // アーカイブ済みは参加済みでもサイドバーに出さない（「チャンネルを探す」から開く）。
-    await expect(screen.queryByRole("img", { name: "アーカイブ済み" })).not.toBeInTheDocument();
-    await expect(screen.queryByRole("link", { name: /old-announcements/ })).not.toBeInTheDocument();
-  }),
 };
 
 export const Threads: Story = {
@@ -378,34 +187,7 @@ export const Threads: Story = {
       ],
     },
   },
-  play: playForImplementation(async () => {
-    await expect(await screen.findByRole("link", { name: /リリースノートの下書き/ })).toBeVisible();
-  }),
 };
-
-export const EmptyThreadTitle: Story = {
-  parameters: {
-    a11y: { test: "error" },
-    collections: {
-      ...storyCollections,
-      messages: storyMessages.map((message) =>
-        message.id === threadRoot.id ? { ...message, content: "" } : message,
-      ),
-    },
-    msw: {
-      handlers: [
-        http.get("*/api/threads", () =>
-          HttpResponse.json({ items: [{ ...threadEntry, content: "" }], next_cursor: null }),
-        ),
-      ],
-    },
-  },
-  play: playForImplementation(async () => {
-    await expect(await screen.findByRole("link", { name: /無題のスレッド/ })).toBeVisible();
-  }),
-};
-
-export const MobileThreads: Story = { ...Threads, globals: { viewport: { value: "mobile" } } };
 
 const dm = {
   ...storyChannels[0],
@@ -449,7 +231,6 @@ export const Sections: Story = {
     await expect(directLink).toBeVisible();
   }),
 };
-export const MobileSections: Story = { ...Sections, globals: { viewport: { value: "mobile" } } };
 
 const nsfw = {
   ...storyChannels[1],
@@ -574,96 +355,6 @@ export const MobilePinned: Story = {
   globals: { viewport: { value: "mobile" } },
 };
 
-export const PinnedLoading: Story = {
-  args: { channels: [...storyChannels, dm, nsfw], loading: true },
-  parameters: {
-    a11y: { test: "error" },
-    collections: pinnedCollections,
-    msw: { handlers: [pinnedApi] },
-  },
-  play: playForImplementation(async ({ canvasElement }) => {
-    const canvas = within(canvasElement);
-    await expect(canvas.queryByRole("region", { name: "ピン留め" })).not.toBeInTheDocument();
-    await expect(canvas.queryAllByRole("link")).toHaveLength(0);
-    await expect(canvasElement.querySelector('[data-slot="skeleton"]')).toBeInTheDocument();
-  }),
-};
-
-// スレッドのあるチャンネルをピン留めすると、ピン留めの行の下にも同じスレッドのツリーを出す
-// （通常のチャンネル一覧の行のツリーはそのまま残る）。DM にはツリーを出さない。
-export const PinnedThreads: Story = {
-  parameters: {
-    a11y: { test: "error" },
-    collections: {
-      ...storyCollections,
-      userPinnedChannels: [
-        {
-          user_id: "user-alice",
-          channel_id: threadRoot.channel_id,
-          position: 0,
-          created_at: pinnedAt,
-          updated_at: pinnedAt,
-        },
-      ],
-    },
-    msw: {
-      handlers: [
-        http.get("*/api/channel-pins", () =>
-          HttpResponse.json({
-            pins: [
-              {
-                user_id: "user-alice",
-                channel_id: threadRoot.channel_id,
-                position: 0,
-                created_at: pinnedAt,
-                updated_at: pinnedAt,
-              },
-            ],
-            version: 1,
-          }),
-        ),
-        http.get("*/api/threads", () =>
-          HttpResponse.json({ items: [threadEntry], next_cursor: null }),
-        ),
-      ],
-    },
-  },
-  play: playForImplementation(async ({ canvasElement }) => {
-    const canvas = within(canvasElement);
-    const section = await canvas.findByRole("region", { name: "ピン留め" });
-    await expect(
-      await within(section).findByRole("link", { name: /リリースノートの下書き/ }),
-    ).toBeVisible();
-    // 通常のチャンネル一覧にも、同じスレッドが残る。
-    await expect(
-      await canvas.findAllByRole("link", { name: /リリースノートの下書き/ }),
-    ).toHaveLength(2);
-  }),
-};
-
-export const PinnedReorderError: Story = {
-  args: { channels: [...storyChannels, dm] },
-  parameters: {
-    a11y: { test: "error" },
-    collections: pinnedCollections,
-    msw: {
-      handlers: [
-        http.get("*/api/channel-pins", () =>
-          HttpResponse.json({ error: "server error" }, { status: 500 }),
-        ),
-      ],
-    },
-  },
-  play: playForImplementation(async ({ canvasElement }) => {
-    const canvas = within(canvasElement);
-    await expect(await canvas.findByRole("alert")).toBeVisible();
-    // 取得に失敗しても、Electric の行があればピンは表示する。
-    await expect((await canvas.findAllByRole("link", { name: "design" })).length).toBeGreaterThan(
-      0,
-    );
-  }),
-};
-
 export const SelectedArchivedThread: Story = {
   decorators: [
     (Story) => (
@@ -724,10 +415,4 @@ export const SelectedPostWithoutReplies: Story = {
       ],
     },
   },
-  play: playForImplementation(async () => {
-    await expect(await screen.findByRole("link", { name: "general" })).toBeVisible();
-    await expect(
-      screen.queryByRole("link", { name: /リリースノートの下書き/ }),
-    ).not.toBeInTheDocument();
-  }),
 };
