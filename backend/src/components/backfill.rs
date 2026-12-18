@@ -259,8 +259,8 @@ async fn restore_change(tx: &mut toasty::Transaction<'_>, c: &Change) -> Result<
         ),
         // 作り直した後に展開が付いた行（値が変わった行）は戻さない。old は保存していた文字列のまま戻す
         "messages.app_unfurls" => (
-            "UPDATE messages SET app_unfurls=$3 WHERE id=$1 AND app_unfurls=$2 RETURNING '{}'::text",
-            c.old.as_str().unwrap_or_default().to_string(),
+            "UPDATE messages SET app_unfurls=($3::jsonb #>> '{}') WHERE id=$1 AND app_unfurls=$2 RETURNING '{}'::text",
+            c.old.to_string(),
         ),
         "app_ui" => (
             "UPDATE app_ui SET document=$3 WHERE id=$1 AND document=$2 RETURNING '{}'::text",
@@ -273,6 +273,21 @@ async fn restore_change(tx: &mut toasty::Transaction<'_>, c: &Change) -> Result<
             .await?
             .len(),
     )
+}
+
+/// A backup can contain a projection that the apply transaction never committed.
+async fn projection_is_already_restored(
+    tx: &mut toasty::Transaction<'_>,
+    change: &Change,
+) -> Result<bool, AppError> {
+    let rows = query(
+        tx,
+        "SELECT to_json(app_unfurls IS NOT DISTINCT FROM ($2::jsonb #>> '{}'))::text
+         FROM messages WHERE id=$1 FOR NO KEY UPDATE",
+        &[change.id.as_str(), &change.old.to_string()],
+    )
+    .await?;
+    Ok(rows.first() == Some(&Value::Bool(true)))
 }
 
 /// `run` が書いた変更を元に戻す。戻した件数を返す。
@@ -300,14 +315,20 @@ pub async fn restore(db: &toasty::Db, changes: &[Change]) -> Result<usize, AppEr
         let mut tx = db.transaction().await?;
         suppress(&mut tx).await?;
         let mut count = 0;
+        let mut compatible = true;
         for entry in entries.iter() {
-            if restore_change(&mut tx, entry).await? == 0 {
+            let updated = restore_change(&mut tx, entry).await?;
+            if updated == 0
+                && !(entry.table == "messages.app_unfurls"
+                    && projection_is_already_restored(&mut tx, entry).await?)
+            {
                 // Leave this message and its unfurls together if any value has changed.
+                compatible = false;
                 break;
             }
-            count += 1;
+            count += updated;
         }
-        if count == entries.len() {
+        if compatible {
             tx.commit().await?;
             restored += count;
         } else {
