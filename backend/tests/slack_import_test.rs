@@ -7363,7 +7363,7 @@ async fn zip_edit_preserves_author_file_line_after_fetch() -> anyhow::Result<()>
     // 取得後にトークンを外す。空本文・未取得との混在・本人の同名本文を新版と再送で確認する。
     config.slack.import_bot_token = None;
     let worker = AppState::new(worker_db, config);
-    for (version, latest) in [(5, 5), (6, 6), (6, 6), (5, 6), (7, 6)] {
+    for (version, latest) in [(5, 5), (6, 6), (6, 6), (5, 6), (7, 6), (8, 8), (9, 9)] {
         let file = |id: &str, name: &str| {
             json!({"id":id,"name":name,"mimetype":"text/plain",
             "url_private_download":format!("{}/files/report.pdf",files.uri())})
@@ -7390,17 +7390,32 @@ async fn zip_edit_preserves_author_file_line_after_fetch() -> anyhow::Result<()>
                 json!([
                     edit(
                         1,
-                        if version == 5 { "説明" } else { "" },
-                        vec![if version == 7 {
-                            json!({"id":"F1","name":"report.pdf","mode":"tombstone"})
+                        if matches!(version, 5 | 8) {
+                            "説明"
                         } else {
+                            ""
+                        },
+                        vec![if version == 7 {
+                            json!({"id":"F1","mode":"tombstone"})
+                        } else if version >= 8 {
                             json!({"id":"F1","name":"report.pdf"})
+                        } else {
+                            json!({"id":"F1"})
                         }]
                     ),
                     edit(81, "", vec![json!({"id":"F1"})]),
                     edit(91, "", vec![json!({"id":"WAIT"})]),
                     edit(2, "", mixed),
-                    edit(7, "report.pdf", vec![file("F7", "report.pdf")])
+                    edit(
+                        7,
+                        if version == 5 { "report.pdf" } else { "" },
+                        if version == 7 {
+                            vec![json!({"id":"F7","mode":"hidden_by_limit"})]
+                        } else {
+                            vec![json!({"id":"unknown"}), json!({"id":"F7"})]
+                        }
+                    ),
+                    edit(92, "", vec![json!({"id":"F1","mode":"external"})])
                 ]),
             ),
         ]);
@@ -7414,7 +7429,7 @@ async fn zip_edit_preserves_author_file_line_after_fetch() -> anyhow::Result<()>
         )
         .await?;
         assert_eq!(status, StatusCode::OK, "{run}");
-        drive(
+        let completed = drive(
             &worker,
             &app,
             &admin,
@@ -7428,12 +7443,23 @@ async fn zip_edit_preserves_author_file_line_after_fetch() -> anyhow::Result<()>
         let saved = sql(&api, "SELECT json_build_object('version',m.import_version::text,
             'files',(SELECT count(*) FROM attachments a WHERE a.message_id=m.id AND a.id=f.attachment_id))::text
             FROM messages m JOIN slack_files f ON f.message_id=m.id
-            WHERE f.team_id=$1 AND f.slack_file_id='F1'", &[&team]).await?;
+            WHERE f.team_id=$1 AND f.slack_file_id IN ('F1','F7')", &[&team]).await?;
         assert_eq!(
             saved,
-            vec![json!({"version":format!("170407000{latest}.000001"), "files":1})]
+            vec![json!({"version":format!("170407000{latest}.000001"), "files":1}); 2]
         );
-        for ts in ["1704070000.000081", "1704070000.000091"] {
+        let candidates = if version == 7 { 3 } else { 5 };
+        assert_eq!(
+            export["analysis"]["channels"][0]["message_count"],
+            candidates
+        );
+        assert_eq!(run["total_messages"], candidates);
+        assert_eq!(completed["processed_messages"], candidates);
+        for ts in [
+            "1704070000.000081",
+            "1704070000.000091",
+            "1704070000.000092",
+        ] {
             let id = backend::slack::message_id(&team, "C1", ts);
             assert!(
                 sql(&api, "SELECT '{}'::text FROM messages WHERE id=$1", &[&id])
@@ -7443,9 +7469,13 @@ async fn zip_edit_preserves_author_file_line_after_fetch() -> anyhow::Result<()>
         }
         assert_eq!(rows.len(), 4);
         for (i, text) in [
-            if latest == 5 { "説明" } else { "" },
+            if matches!(latest, 5 | 8) {
+                "説明"
+            } else {
+                ""
+            },
             "waiting.pdf",
-            "report.pdf",
+            if latest == 5 { "report.pdf" } else { "" },
             "waiting.pdf",
         ]
         .iter()

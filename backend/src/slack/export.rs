@@ -340,25 +340,37 @@ impl SlackMessage {
 
     /// スレッドの親として `conversations.replies` を辿る候補にできるか（親投稿自身の取り込み可否とは独立）。
     pub fn is_thread_root_candidate(&self) -> bool {
-        crate::slack::is_valid_ts(&self.ts)
-            && self.author().is_some()
-            && !self
-                .subtype
-                .as_deref()
-                .is_some_and(|s| SKIPPED_SUBTYPES.contains(&s))
+        self.has_importable_identity()
             && self
                 .subtype
                 .as_deref()
                 .is_none_or(|t| !(t.starts_with("channel_") || t.starts_with("group_")))
     }
 
-    pub fn is_importable_for_team(&self, team: Option<&str>) -> bool {
+    fn has_importable_identity(&self) -> bool {
         crate::slack::is_valid_ts(&self.ts)
             && self.author().is_some()
             && !self
                 .subtype
                 .as_deref()
                 .is_some_and(|s| SKIPPED_SUBTYPES.contains(&s))
+    }
+
+    // ZIP では取得済み添付の ID だけが残る編集も数える。保存時に実添付を照合する。
+    pub(super) fn is_zip_candidate(&self, team: &str) -> bool {
+        self.is_importable_for_team(Some(team))
+            || (self.has_importable_identity()
+                && self.edited.as_ref().is_some_and(|edit| {
+                    crate::slack::is_valid_ts(&edit.ts) && compare_ts(&edit.ts, &self.ts).is_gt()
+                })
+                && self
+                    .files
+                    .iter()
+                    .any(|f| f.is_visible_file() && !f.id.trim().is_empty()))
+    }
+
+    pub fn is_importable_for_team(&self, team: Option<&str>) -> bool {
+        self.has_importable_identity()
             && (!self.text.trim().is_empty()
                 || self.files.iter().any(SlackFile::is_importable)
                 || !self.files_text(|_| true).is_empty()
@@ -708,7 +720,7 @@ impl<R: Read + Seek> ExportArchive<R> {
                 count += self
                     .messages(&entry)?
                     .iter()
-                    .filter(|m| m.is_importable_for_team(Some(&team_id)))
+                    .filter(|m| m.is_zip_candidate(&team_id))
                     .count() as u64;
             }
             summaries.push(ChannelSummary {
@@ -836,6 +848,30 @@ pub(crate) mod tests {
     fn compares_ts_numerically() {
         assert!(compare_ts("9.1", "10.0").is_lt());
         assert!(compare_ts("10.000002", "10.00001").is_lt());
+    }
+
+    #[test]
+    fn id_only_edits_are_zip_candidates_only() {
+        let mut input = serde_json::json!({"ts":"10.000001","user":"U1","files":[{"id":"F"}]});
+        let parse = |value: &serde_json::Value| {
+            serde_json::from_value::<SlackMessage>(value.clone()).unwrap()
+        };
+        assert!(!parse(&input).is_zip_candidate("T"));
+        for ts in ["bad", "9", "10.000001", "10.000002"] {
+            input["edited"] = serde_json::json!({"ts":ts});
+            let message = parse(&input);
+            assert_eq!(message.is_zip_candidate("T"), ts == "10.000002");
+            assert!(!message.is_importable_for_team(Some("T")));
+        }
+        for file in [
+            serde_json::json!({"id":" "}),
+            serde_json::json!({"id":"F","mode":"tombstone"}),
+            serde_json::json!({"id":"F","mode":"external"}),
+            serde_json::json!({"id":"F","mode":"hidden_by_limit"}),
+        ] {
+            input["files"][0] = file;
+            assert!(!parse(&input).is_zip_candidate("T"));
+        }
     }
 
     #[test]

@@ -1691,7 +1691,7 @@ async fn import(s: &WorkerState, job: &Job, lease: &Lease) -> Result<(), AppErro
             suppress_app_events(&mut tx).await?;
             let importable_messages: Vec<&SlackMessage> = messages
                 .iter()
-                .filter(|message| message.is_importable_for_team(Some(&team)))
+                .filter(|message| message.is_zip_candidate(&team))
                 .collect();
             lock_zip_target_advisory(&mut tx, &team, &channel.id).await?;
             resolve_message_users(
@@ -1732,11 +1732,8 @@ async fn import(s: &WorkerState, job: &Job, lease: &Lease) -> Result<(), AppErro
                 .iter()
                 .filter_map(|m| m.deleted_original_ts())
                 .collect();
-            let real_ts: std::collections::HashSet<&str> = messages
-                .iter()
-                .filter(|m| m.is_importable_for_team(Some(&team)))
-                .map(|m| m.ts.as_str())
-                .collect();
+            let real_ts: std::collections::HashSet<&str> =
+                importable_messages.iter().map(|m| m.ts.as_str()).collect();
             apply_batch(
                 &mut tx,
                 &mut ctx,
@@ -2272,7 +2269,7 @@ fn collect_archive_fallback_names<R: std::io::Read + std::io::Seek>(
         }
         for entry in archive.day_files(channel) {
             for message in archive.messages(&entry)? {
-                if !message.is_importable_for_team(Some(team))
+                if !message.is_zip_candidate(team)
                     || message
                         .app_id
                         .as_deref()
