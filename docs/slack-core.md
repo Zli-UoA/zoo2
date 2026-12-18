@@ -36,7 +36,7 @@ Events は公開 API で署名、アプリ、チームを確認し、従来の w
 
 1. zoo2-infra の変更として、既存ロールの権限を継承しない専用ログイン zoo_slack_worker と専用の接続先を用意する。DB の所有権、スキーマ作成権限、他ロールへの切り替え権限を与えない。ワーカー用の DATABASE_URL は既存の接続設定を差し替える。新規 Secret を使う場合の名前とキーは zoo2-slack-worker-db の DATABASE_URL を想定し、sops で管理する。平文を Git に置かない。
 2. スキーマの適用後、信頼できる非ログインのオブジェクト所有者が backend/sql/slack-grants.sql を psql で適用する。public と slack_private には信頼できる所有者だけが CREATE できる状態にする。専用スキーマはこの関数群と対応表・解析元の更新用ビューだけに使う。関数は search_path を固定し、PUBLIC から実行権限を取り消す。権限 SQL は再適用できる。旧アプリは追加した nullable 列を使わず動作する。専用ワーカーを更新するときは、引数が変わる旧関数の削除前に旧ワーカーを止める。
-3. ワーカーだけ SLACK_CORE_MODE=restricted にする。未設定または embedded なら従来の API 権限で実行する。不明な値、専用モードのロール不一致、投稿への直接書き込み権限、適用関数の欠落は起動エラーになる。ワーカーに OIDC、OAuth クライアント秘密鍵、Events 署名鍵は渡さない。差分同期には既存の SLACK_TOKEN_ENCRYPTION_KEY、ZIP の添付取得と案内には任意の SLACK_IMPORT_BOT_TOKEN を使う。
+3. API には設定せず、専用ワーカーと同じ接続で実行する転送補完コマンドには SLACK_CORE_MODE=restricted を設定する。未設定または embedded なら従来の API 権限で実行する。不明な値、専用モードのロール不一致、投稿への直接書き込み権限、適用関数の欠落は起動エラーになる。ワーカーに OIDC、OAuth クライアント秘密鍵、Events 署名鍵は渡さない。差分同期には既存の SLACK_TOKEN_ENCRYPTION_KEY、ZIP の添付取得と案内には任意の SLACK_IMPORT_BOT_TOKEN を使う。
 4. 同期的な操作も委譲する場合は同じ Pod の API とワーカーで同じ UID を使い、両者だけが使える 0700 のディレクトリを共有する。両方の SLACK_WORKER_SOCKET に同じ絶対パスを設定する。接続できるプロセスを API として信頼するため、共用の一時ディレクトリには置かない。ワーカーの TCP ポートは監視専用。API では SLACK_IMPORT_WORKER=false または ZOO_DELIVERY_MODE=dedicated を設定する。ほかの配送に影響させたくない場合は前者を使う。未設定のソケットは従来のプロセス内実行を選ぶ。設定時の接続失敗は 503 になり、API 内で処理をやり直さない。切り替え後は API から Bot トークンを外せる。
 5. /healthz と /metrics、ジョブの attempts、lease_until、processed_messages、同期の last_error、last_ts を確認する。非公開チャンネルの一覧、ZIP 解析、テスト用投稿の返信と添付を確認する。実際の環境への適用は別途行う。
 

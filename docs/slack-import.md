@@ -441,13 +441,15 @@ cargo test --manifest-path backend/Cargo.toml --test channel_notes_test -- --ign
 
 書式（`*太字*` など）の変換を入れる前に取り込んだ投稿は、記号が変換されないまま保存されています。バックエンドのイメージに入っている `zoo_slack_reformat` が、保存済みの本文に同じ変換を 1 回だけ当てます。
 
+この処理は本文を扱うため、専用ロールでは実行できません。専用ワーカーの権限は変更せず、既存の管理用接続を使える隔離した保守環境で `DATABASE_URL` と `SLACK_CORE_MODE=embedded` を設定します。候補抽出には `slack_channels`、`channels`、`slack_message_map` と `messages` の対象列の参照、適用・復旧には `messages.content` の更新と既存トリガーの実行権限が必要です。専用モードの指定は接続前に拒否します。専用ワーカーの設定を切り替えて実行しないでください。
+
 ```bash
 # 何も書かずに、件数と変更前後の例を出す（既定）
-kubectl -n zoo2 exec deploy/zoo-slack-worker -- /home/nonroot/zoo_slack_reformat --samples 20
+/home/nonroot/zoo_slack_reformat --samples 20
 # 書き込む。変更前後を JSON Lines で出すので、ローカルに保存する（リポジトリに置かない）
-kubectl -n zoo2 exec deploy/zoo-slack-worker -- /home/nonroot/zoo_slack_reformat --apply > backup.jsonl
+/home/nonroot/zoo_slack_reformat --apply > backup.jsonl
 # 元に戻す（保存した backup.jsonl を標準入力から渡す）
-kubectl -n zoo2 exec -i deploy/zoo-slack-worker -- /home/nonroot/zoo_slack_reformat --restore - < backup.jsonl
+/home/nonroot/zoo_slack_reformat --restore - < backup.jsonl
 ```
 
 `--channel <Zoo のチャンネル ID>` を付けると、そのチャンネルだけを対象にします。件数や例は標準エラーと標準出力に出ます。標準出力には投稿の本文が入ります。
@@ -471,6 +473,10 @@ Slack の転送・引用投稿やメッセージパーマリンク展開は `att
 - **ID 解決と権限境界**: 参照先は `slack_message_map`、無ければ決定的な `slack::message_id(team, slack_channel_id, ts)` へ解決して `messages.forwarded_message_ids` に保存する。転送元チャンネルが未取り込みの場合でも本文はスナップショットせず、決定的 ID と `(team_id, slack_channel_id, ts)` を内部表 `slack_forward_targets` に予約して事前作成によるなりすまし（`409 Conflict`）を防止しつつ、閲覧時は解決 API が `unavailable` を返す。各クライアントは「メッセージが見つかりません」と表示する（後から転送元チャンネルで正当な `ts`・チャンネルに一致する実メッセージが取り込まれればそのまま表示される）。なお他ワークスペース転送のみの親投稿など親自体が取り込み対象外でも、スレッド内の通常返信や同一ワークスペース転送返信は `conversations.replies` で取得し、親が Zoo に存在しないため親なしの通常投稿（`parent_id IS NULL`）として取り込む。
 - **既存投稿・スレッド返信の補完**: ZIP の再取り込み（`worker::insert_message`）および差分同期・イベント反映（`hints::edit`）は、既に取り込み済みの Slack 由来メッセージ（`parent_id IS NOT NULL` のスレッド返信を含む）で `forwarded_message_ids IS NULL` の行について、`updated_at` と `revision` を変えずに `forwarded_message_ids` を補完する。
 - **過去投稿バックフィル CLI (`zoo_slack_backfill_forwards`)**:
+
+専用ワーカーと同じ `DATABASE_URL`（`zoo_slack_worker`）、`SLACK_CORE_MODE=restricted`、`SLACK_TOKEN_ENCRYPTION_KEY`、チーム制限と保存先を使います。旧ワーカーを止め、所有者が更新版の `backend/sql/slack-grants.sql` を再適用してから実行してください。組み込みでは従来の接続で `embedded` または未設定を使います。権限エラー時に別の接続へ切り替えません。
+
+まず対象チャンネルを指定して dry-run の件数を確認し、同じ条件で適用してください。適用後は再実行で変更が 0 件になることを確認します。既存投稿は Core が取り込み元と現対応を確認し、保存版と一致し、Zoo 側で編集されていない場合だけ補完します。dry-run は候補数で、保存時の版の違いや競合により適用数が減る場合があります。由来を確認できない旧投稿は補完も再作成もしません。
 
 ```bash
 # 既定は dry-run（書き込みなし・件数集計のみ）
