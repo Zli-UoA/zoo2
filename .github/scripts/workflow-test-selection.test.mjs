@@ -291,7 +291,12 @@ test('merge queue selects every workflow on fetch or diff failure only', () => {
   assert.throws(() => selectMergeQueue(base, () => { throw new Error('invalid workflow'); }, git), /invalid workflow/);
 });
 
-test('a Calls edit retains shared builds and both integration legs, with only the phone budget', () => {
+// Probe the interpreter independently: a broken selector must not skip its own test.
+const hasTomllib = childProcess.spawnSync('python3', ['-c', 'import tomllib'], {
+  timeout: 5000, stdio: 'ignore',
+}).status === 0;
+
+test('a Calls edit retains shared builds and both integration legs in PRs and the merge queue', () => {
   const path = 'backend/domains/calls/src/lib.rs';
   const changes = [{ status: 'M', path }];
   const pr = selectPrPlans(changes);
@@ -299,16 +304,12 @@ test('a Calls edit retains shared builds and both integration legs, with only th
     name => readFileSync(new URL('../workflows/' + name + '.yaml', import.meta.url), 'utf8'),
     () => 'M\0' + path + '\0');
   const graph = pr['ci-backend'].backend.graph;
-  if (!graph || Object.keys(graph).length !== 9) {
-    for (const plan of [pr, queue]) assert.deepEqual(BUDGET_WORKFLOWS.filter(key => plan[key]), BUDGET_WORKFLOWS);
-    assert.equal(pr['ci-backend'].backend.packages, undefined);
-    return;
-  }
+  const narrow = hasTomllib && graph && Object.keys(graph).length === 9;
   for (const plan of [pr, queue]) {
-    assert.deepEqual(BUDGET_WORKFLOWS.filter(key => plan[key]), ['ci-phone-query-budget']);
+    assert.deepEqual(BUDGET_WORKFLOWS.filter(key => plan[key]), narrow ? ['ci-phone-query-budget'] : BUDGET_WORKFLOWS);
   }
   for (const backend of [pr['ci-backend'].backend, selectWorkflowPlan('merge_group', 'ci-backend', changes).backend]) {
-    assert.deepEqual(backend.packages, ['backend', 'citadel-calls']);
+    assert.deepEqual(backend.packages, narrow ? ['backend', 'citadel-calls'] : undefined);
     assert.ok(backend.check && backend.full && backend.deploy && backend.run && backend.emoji);
     assert.deepEqual(backend.legs, ['slack', 'core']);
   }
@@ -316,6 +317,7 @@ test('a Calls edit retains shared builds and both integration legs, with only th
 });
 
 test('transitive consumers contribute packages and their DB budgets', async t => {
+  if (!hasTomllib) return t.skip('Requires python3 with tomllib to parse fixture manifests');
   const changes = [{ status: 'M', path: 'backend/domains/calls/src/lib.rs' }];
   const root = mkdtempSync(join(tmpdir(), 'backend-selection-'));
   t.after(() => rmSync(root, { recursive: true, force: true }));
