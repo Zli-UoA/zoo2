@@ -8,6 +8,10 @@ import {visuallyEqual} from './pr-images-png.mjs';
 
 export const MARKER = '<!-- pr-images -->';
 const BOT = 'github-actions[bot]';
+// PR 本文の末尾にある、CI の画像のコメントへのリンクの欄（.github/pull_request_template.md）。
+export const LINK_START = '<!-- pr-images-link:start -->';
+export const LINK_END = '<!-- pr-images-link:end -->';
+
 const start = key => `<!-- pr-images:${key}:start -->`;
 const end = key => `<!-- pr-images:${key}:end -->`;
 
@@ -201,7 +205,7 @@ export function composeComment(body, key, section, config, repo) {
     MARKER,
     '## CI の画像',
     '',
-    `CI が撮った画像のうち、main と違うものを貼ります（[説明](https://github.com/${repo.owner}/${repo.repo}/blob/main/docs/pr-images.md)）。新しい実行のたびに、このコメントを更新します。画像は \`${config.branch}\` ブランチに置き、PR を閉じたときと、${config.retentionDays} 日たったときに消します。`,
+    `CI が撮った画像のうち、main と違うものを貼ります（[説明](https://github.com/${repo.owner}/${repo.repo}/blob/main/docs/pr-images.md)）。新しい実行のたびに、このコメントを更新します。画像は \`${config.branch}\` ブランチに置き、PR を閉じても消さず、最後に貼ってから ${config.retentionDays} 日以上たったものを消します。`,
     '',
     section,
   ].join('\n');
@@ -210,7 +214,7 @@ export function composeComment(body, key, section, config, repo) {
 const README = `# CI の画像の置き場
 
 このブランチは \`.github/workflows/pr-images.yaml\` が管理します。PR のコメントに貼る、CI が撮った画像を置きます。
-手で変更しないでください。PR を閉じたときと、保存期間を過ぎたときに消し、履歴は1つのコミットにまとめ直します。
+手で変更しないでください。保存期間を過ぎたときに消し、履歴は1つのコミットにまとめ直します。
 `;
 
 async function readBranch(github, repo, branch) {
@@ -236,7 +240,7 @@ export async function updateBranch({github, repo, branch, message, change, squas
   for (let attempt = 1; ; attempt++) {
     const head = await readBranch(github, repo, branch);
     const next = change(new Map(head?.files ?? []));
-    next.set('README.md', head?.files.get('README.md') ?? {content: Buffer.from(README)});
+    next.set('README.md', {content: Buffer.from(README)});
     const tree = [];
     for (const [path, value] of [...next].sort(([a], [b]) => (a < b ? -1 : 1))) {
       let sha = value;
@@ -269,9 +273,43 @@ async function findComment(github, repo, number) {
   return comments.find(c => c.user?.login === BOT && c.body?.includes(MARKER)) ?? null;
 }
 
+// 本文に欄（LINK_START〜LINK_END）がある PR だけ、その中をコメントへのリンクに置き換える。欄のない本文は変えない。
+// 置き換えが不要（欄がない、すでに同じ）なら null を返す。
+export function composePrBodyLink(body, url) {
+  if (!body || !url) return null;
+  // 開始・終了の印は、単独の行にあるものだけを数える（説明文の中の例示は対象にしない）。
+  const lines = body.split('\n');
+  let offset = 0;
+  const starts = [];
+  const ends = [];
+  for (const line of lines) {
+    const text = line.replace(/\r$/, '').trim();
+    if (text === LINK_START) starts.push({from: offset, to: offset + line.length});
+    if (text === LINK_END) ends.push({from: offset, to: offset + line.length});
+    offset += line.length + 1;
+  }
+  // 欄が1組に決まらないときは、本文を壊さないよう更新しない。
+  if (starts.length !== 1 || ends.length !== 1 || ends[0].from < starts[0].to) return null;
+  const next = `${body.slice(0, starts[0].from)}${LINK_START}\n[CI の画像](${url})\n${LINK_END}${body.slice(ends[0].to)}`;
+  return next === body ? null : next;
+}
+
 async function writeComment(github, repo, number, comment, body) {
-  if (comment) await github.rest.issues.updateComment({...repo, comment_id: comment.id, body});
-  else await github.rest.issues.createComment({...repo, issue_number: number, body});
+  const {data} = comment
+    ? await github.rest.issues.updateComment({...repo, comment_id: comment.id, body})
+    : await github.rest.issues.createComment({...repo, issue_number: number, body});
+  return data?.html_url;
+}
+
+// 画像のコメントは本文を変えずに残す。リンクの更新に失敗しても、貼った画像は有効なままにする。
+async function linkFromPrBody(github, core, repo, number, url) {
+  try {
+    const {data: current} = await github.rest.pulls.get({...repo, pull_number: number});
+    const body = composePrBodyLink(current.body, url);
+    if (body !== null) await github.rest.pulls.update({...repo, pull_number: number, body});
+  } catch (error) {
+    core.warning(`pr-images: could not link the comment from the PR body (${error.message})`);
+  }
 }
 
 // workflow_run の PR のうち、同じリポジトリから出ていて、今も head がこの実行の SHA のものを返す。
@@ -397,7 +435,8 @@ export async function publish({github, context, core, config = loadConfig(), now
     };
     const artifactUrl = `${run.html_url}/artifacts/${artifact.id}`;
     const section = renderSection({source, diff, plan, urls, run, baseline: baseline && baselineRun.run, artifactUrl, skipped: [...excluded].sort(), config});
-    await writeComment(github, repo, pr.number, comment, composeComment(comment?.body, source.key, section, config, repo));
+    const commentUrl = await writeComment(github, repo, pr.number, comment, composeComment(comment?.body, source.key, section, config, repo));
+    await linkFromPrBody(github, core, repo, pr.number, commentUrl);
     await updateBranch({
       github, repo, branch: config.branch,
       message: `PR #${pr.number}: drop earlier ${source.label} images`,
@@ -411,9 +450,10 @@ export async function publish({github, context, core, config = loadConfig(), now
   });
 }
 
-// 消すディレクトリ（pr/<番号>/<source>/）を決める。closedNumber を指定したら、その PR の分だけを見る。
-// それ以外は、閉じた PR の分と、保存期間を過ぎた分を消す。日付はディレクトリ名の先頭（YYYY-MM-DD）。
-export function planCleanup(paths, {openState, closedNumber = null, retentionDays, now = new Date()}) {
+// 消すディレクトリ（pr/<番号>/<source>/）を決める。PR を閉じただけでは消さず、最後に貼ってから
+// retentionDays を過ぎたものだけを消す。日付はディレクトリ名の先頭（YYYY-MM-DD）で、貼った時刻は分からない
+// ため、その日の終わり（翌日 0 時）から数える。これで、貼ってから retentionDays 日は必ず残る。
+export function planCleanup(paths, {retentionDays, now = new Date()}) {
   const dirs = new Map();
   for (const path of paths) {
     const match = path.match(/^pr\/(\d+)\/([a-z0-9-]+)\/([^/]+)\//);
@@ -426,12 +466,9 @@ export function planCleanup(paths, {openState, closedNumber = null, retentionDay
     dirs.set(prefix, entry);
   }
   const removals = [];
-  const limit = now.getTime() - retentionDays * 24 * 60 * 60 * 1000;
+  const limit = now.getTime() - (retentionDays + 1) * 24 * 60 * 60 * 1000;
   for (const [prefix, {number, key, newest}] of dirs) {
-    if (closedNumber !== null && number !== closedNumber) continue;
-    const open = openState.get(number);
-    if (!open) removals.push({prefix, number, key, reason: 'closed'});
-    else if (closedNumber === null && newest < limit) removals.push({prefix, number, key, reason: 'expired'});
+    if (newest <= limit) removals.push({prefix, number, key, reason: 'expired'});
   }
   return removals;
 }
@@ -440,20 +477,7 @@ export async function cleanup({github, context, core, config = loadConfig(), dry
   const repo = context.repo;
   const head = await readBranch(github, repo, config.branch);
   if (!head) { core.notice(`pr-images: ${config.branch} does not exist`); return {removals: []}; }
-  const closedNumber = context.eventName === 'pull_request_target' ? context.payload.pull_request.number : null;
-  const numbers = new Set([...head.files.keys()].flatMap(p => p.match(/^pr\/(\d+)\//)?.[1] ?? []).map(Number));
-  const openState = new Map();
-  for (const number of numbers) {
-    if (closedNumber !== null && number !== closedNumber) continue;
-    try {
-      const {data: pr} = await github.rest.pulls.get({...repo, pull_number: number});
-      openState.set(number, pr.state === 'open');
-    } catch (error) {
-      if (error.status !== 404) throw error;
-      openState.set(number, false);
-    }
-  }
-  const removals = planCleanup(head.files.keys(), {openState, closedNumber, retentionDays: config.retentionDays, now});
+  const removals = planCleanup(head.files.keys(), {retentionDays: config.retentionDays, now});
   for (const r of removals) core.info(`pr-images: ${dryRun ? 'would remove' : 'removing'} ${r.prefix} (${r.reason})`);
   if (dryRun) return {removals};
   // コメントを先に書き換え、書き換えられた PR の画像だけを消す。コメントの更新が失敗した PR の画像は残し、
@@ -468,9 +492,7 @@ export async function cleanup({github, context, core, config = loadConfig(), dry
       for (const r of targets) {
         const source = config.sources.find(s => s.key === r.key) ?? {key: r.key, label: r.key};
         if (!hasSection(body, r.key)) continue;
-        const text = r.reason === 'closed'
-          ? 'PR を閉じたため、画像を消しました。'
-          : `保存期間（${config.retentionDays} 日）を過ぎたため、画像を消しました。CI を再実行すると、もう一度貼ります。`;
+        const text = `保存期間（${config.retentionDays} 日）を過ぎたため、画像を消しました。CI を再実行すると、もう一度貼ります。`;
         body = composeComment(body, r.key, noteSection(source, text), config, repo);
       }
       if (comment && body !== comment.body) await github.rest.issues.updateComment({...repo, comment_id: comment.id, body});
@@ -480,7 +502,7 @@ export async function cleanup({github, context, core, config = loadConfig(), dry
       failed.push(number);
     }
   }
-  // 閉じた PR の分を消すときと日次の掃除では、履歴を1つのコミットにまとめ直し、消した画像を履歴からも外す。
+  // 履歴を1つのコミットにまとめ直し、消した画像を履歴からも外す。
   await updateBranch({
     github, repo, branch: config.branch, squash: true,
     message: 'Prune PR images',
