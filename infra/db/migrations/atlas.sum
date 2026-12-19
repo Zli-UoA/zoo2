@@ -1,4 +1,4 @@
-h1:FRzwQo5VY+FlVtBFAR7+Dvq7wMbXTs1Re+ZERqsYDEs=
+h1:eQj2g1v/+m/Ij2nMq3tX/TdLYvcFpZ5V/ba2TxiSTlw=
 20261008000000_initial.sql h1:v3rZATh+MriHOzHYMS+oLMrabKMd7J8aLKuEYdsKNfc=
 20261015110156_snake_case_and_replica_identity.sql h1:gWKFhGTel2djLDzitJiG+ufrbKEjusudna0EhabxkZU=
 20261016171538_create_user_identities.sql h1:h8btCK61sRc0EaVuiKnON59nR594VVKdLtl8nes3KKc=
@@ -211,3 +211,4 @@ h1:FRzwQo5VY+FlVtBFAR7+Dvq7wMbXTs1Re+ZERqsYDEs=
 20261218000138_app_resource_lookup_indexes.sql h1:U7yiGY8y3LdyBquweyedNUEK3VBv3FcLhtaKOr31fW4=
 20261218075343_index_channel_webhooks_user_id.sql h1:o5Fi0ane2/VF8/eMMtMjD8r+1tPLDIdNbH22h3/FDgs=
 20261218075715_index_apub_accepted_followers.sql h1:LAqwj9QRRbl2+ACigV5kn269yw7LvwP8jWM9UckyMRE=
+20261219103221_index_federated_notification_writes.sql h1:uxjearf7bhkZgcNKgmPDeNXKZ3633P+IdAhLMNAo4Wg=

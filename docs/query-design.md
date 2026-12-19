@@ -96,6 +96,20 @@ Home検証の条件・結果・再実行方法は [home-performance.md](home-per
 
 100万件での直接DB接続、準備を含む初回GET往復、同じ接続での再実行の p50／p95／最大は、単独でそれぞれ 3.336／3.567／7.315、0.842／1.006／1.227、0.258／0.323／0.374 ms。8同時では 10.471／17.813／18.904、1.635／2.294／3.661、0.531／1.796／3.901 ms。別トランザクションで設定行をロックすると更新側は `Lock: transactionid` で待機し、その間の読み取りは0.437 msで直前の確定値を返した。
 
+## 連合通知の activity・post 単位の書き込み
+
+`federated_notifications` の既読・リアクション更新と投稿削除は、受信者をまたいで対象行に反映する。
+正本 `notification_events` の総通知数を N、同じ activity の行数を A、同じ post の行数を P とする。
+連合通知に限定した部分索引 `notification_activitypub_activity` と `notification_activitypub_post` により、
+探索は O(log N + A) または O(log N + P)。既読化で like 以外を除外する場合も A 行まで読む。
+対象行ごとの旧テーブルとの同期は両テーブルの主キーを参照し、ソートはない。
+
+`backend/tests/notify/federated_write_budget.py` は隔離DBで同じ受信者に無関係な通知を集中させ、
+関連する17行と空の結果を検査する。30万件と100万件の両方で、初回を含む1・8接続の
+各30回について、custom・generic の実行計画を測る。読み取った行数には除外行と loops を含め、
+論理ブロックには実行時の同期トリガーを含める。索引追加後は関連する17行、空なら0行で収まった。
+DB 予算の CI が探索上限を検証し、計画と計測値を保存する。
+
 ## SupabaseのPostgreSQLベストプラクティスとの照合
 
 [Supabase Postgres Best Practices](https://github.com/supabase/agent-skills/tree/main/skills/supabase-postgres-best-practices)（skill version 1.1.1）も参照する。Supabase専用の設定例をそのまま導入せず、本リポジトリの認証・接続先・移行方式へ適用できるか確認する。本リポジトリでは実行計画の走査量・探索上限を必須条件とし、100msは参考値として扱う。
