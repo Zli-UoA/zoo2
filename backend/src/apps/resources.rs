@@ -627,13 +627,7 @@ async fn emoji_catalog(s: &AppState) -> Result<(String, String), AppError> {
     let mut db = s.db.clone();
     let mut tx = db.transaction().await?;
     let body = json!(citadel_media::workspace_emoji::list_displayed(&mut tx).await?).to_string();
-    let etag = format!(
-        "\"{}\"",
-        openssl::sha::sha256(body.as_bytes())
-            .iter()
-            .map(|b| format!("{b:02x}"))
-            .collect::<String>()
-    );
+    let etag = crate::routes::response::json_etag(body.as_bytes());
     Ok((body, etag))
 }
 fn etag_matches(headers: &axum::http::HeaderMap, etag: &str) -> bool {
@@ -655,19 +649,12 @@ async fn emojis(
     use axum::{http::header, response::IntoResponse};
     a.require("emoji:read")?;
     let (body, etag) = emoji_catalog(&s).await?;
-    let cache = [
-        (header::ETAG, etag.clone()),
-        (header::CACHE_CONTROL, super::REVALIDATE.to_owned()),
-    ];
+    let cache = [(header::ETAG, etag.clone())];
+    let policy = crate::routes::response::CachePolicy::PrivateRevalidate;
     if etag_matches(&headers, &etag) {
-        return Ok((axum::http::StatusCode::NOT_MODIFIED, cache).into_response());
+        return Ok(policy.apply((axum::http::StatusCode::NOT_MODIFIED, cache).into_response()));
     }
-    Ok((
-        cache,
-        [(header::CONTENT_TYPE, "application/json".to_owned())],
-        body,
-    )
-        .into_response())
+    Ok(policy.apply((cache, [(header::CONTENT_TYPE, "application/json")], body).into_response()))
 }
 /// 共有カタログを今すぐ再検証する。既存の60秒ゲートが最短間隔になり、現在のETagを返す。
 async fn sync_emojis(State(s): State<AppState>, a: Actor) -> Result<Json<Value>, AppError> {
