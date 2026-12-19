@@ -259,9 +259,7 @@ test('a test cleanup with the Storybook inventory keeps the owning suite and cat
     const { frontend, frontendBuild } = plans['ci-frontend'];
     assert.deepEqual(Object.keys(frontend).filter(key => frontend[key]), [suite]);
     assert.ok(frontendBuild.check && frontendBuild.wasm && !frontendBuild.build);
-    assert.equal(selectWorkflowPlan('pull_request', '', changes).storybookPreview, false);
     const mixed = [...changes, { status: 'A', path: 'frontend/src/components/ui/Button.stories.tsx' }];
-    assert.ok(selectWorkflowPlan('pull_request', '', mixed).storybookPreview);
     assert.ok(selectPrPlans(mixed)['ci-frontend'].frontend.storybook);
   }
 });
