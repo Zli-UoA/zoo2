@@ -305,10 +305,15 @@ async function download(github, repo, artifact) {
 // PR の実行のあとに main で変わった画像を、PR の変更として出さないためである。
 async function findBaseline(github, repo, run, source, defaultBranch) {
   const created = run.created_at ? {created: `<=${run.created_at}`} : {};
-  const {data} = await github.rest.actions.listWorkflowRuns({...repo, workflow_id: source.baselineWorkflow ?? run.workflow_id, branch: defaultBranch, event: 'push', status: 'success', per_page: 10, ...created});
-  for (const candidate of data.workflow_runs) {
-    const artifact = await findArtifact(github, repo, candidate.id, source.artifact);
-    if (artifact) return {run: candidate, artifact};
+  const pages = github.paginate.iterator(github.rest.actions.listWorkflowRuns, {
+    ...repo, workflow_id: source.baselineWorkflow ?? run.workflow_id,
+    branch: defaultBranch, event: 'push', status: 'success', per_page: 10, ...created,
+  });
+  for await (const {data: candidates} of pages) {
+    for (const candidate of candidates) {
+      const artifact = await findArtifact(github, repo, candidate.id, source.artifact);
+      if (artifact) return {run: candidate, artifact};
+    }
   }
   return null;
 }

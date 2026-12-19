@@ -136,7 +136,9 @@ function fakeGitHub({pr = {}, comments = [], branch = null, artifacts = {}, zips
       actions: {
         listWorkflowRunArtifacts: async ({run_id, name}) => ({data: {artifacts: (artifacts[run_id] ?? []).filter(a => a.name === name)}}),
         downloadArtifact: async ({artifact_id}) => ({data: zips[artifact_id]}),
-        listWorkflowRuns: async () => ({data: {workflow_runs: baselineRuns}}),
+        listWorkflowRuns: async ({page = 1, per_page}) => ({
+          data: {workflow_runs: baselineRuns.slice((page - 1) * per_page, page * per_page)},
+        }),
       },
       issues: {
         listComments: async () => ({data: state.comments}),
@@ -162,6 +164,13 @@ function fakeGitHub({pr = {}, comments = [], branch = null, artifacts = {}, zips
         },
       },
     },
+  };
+  github.paginate.iterator = async function* (fn, params) {
+    for (let page = 1; ; page++) {
+      const {data} = await fn({...params, page});
+      yield {data: data.workflow_runs};
+      if (data.workflow_runs.length < params.per_page) break;
+    }
   };
   return {github, state};
 }
@@ -265,6 +274,20 @@ test('without a baseline, images are shown as added up to the limit', async () =
   assert.equal([...state.branch.files.keys()].filter(p => p.endsWith('.png')).length, config.maxImages);
   assert.match(state.comments[0].body, /比較元の成果物が見つからない/);
   assert.match(state.comments[0].body, /省きました/);
+});
+
+test('the baseline comes from the latest successful main run with captures across pages', async () => {
+  const baselineRuns = Array.from({length: 13}, (_, i) => ({
+    id: 900 - i, run_number: 90 - i, html_url: `https://github.com/x/actions/runs/${900 - i}`,
+  }));
+  const {github, state} = fakeGitHub({
+    baselineRuns,
+    artifacts: {100: [artifact(1)], 890: [{...artifact(2), expired: true}], 889: [artifact(3)], 888: [artifact(4)]},
+    zips: {1: androidZip({'home.png': 'new'}), 3: androidZip({'home.png': 'old'}), 4: androidZip({'home.png': 'older'})},
+  });
+  await publish({github, context: context(runPayload()), core: core(), config});
+  assert.match(state.comments[0].body, /\/actions\/runs\/889/);
+  assert.match(state.comments[0].body, /変更 1・追加 0/);
 });
 
 test('branch updates retry fast-forward conflicts', async () => {
