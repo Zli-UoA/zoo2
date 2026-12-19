@@ -177,7 +177,7 @@ npx wrangler r2 bucket lifecycle list zoo-attachments-stg
 
 - **一致しない場合はマージしないでください。** 実環境に合わせて `r2.tf` や `variables.tf` の既定値を直す PR を先に出します。CORS が合わないと、ブラウザからの Direct PUT がプリフライトで拒否され、添付をアップロードできなくなります。
 - CORS の許可オリジンは `variables.tf` の既定値（本番 `https://zli.chat`、Preview `https://zoo2-pr-*.zli.chat`）で管理しています。CI の plan は `terraform.tfvars` を使わないため、tfvars で上書きすると CI と手元の plan が食い違います。
-- 許可ヘッダーの `If-None-Match` は、backend が上書き禁止の条件として署名するため必要です（`backend/src/apps/files.rs`、`docs/apps.md`）。
+- 許可ヘッダーの `If-None-Match` は、backend が上書き禁止の条件として署名するため必要です（`backend/domains/apps/src/files.rs`、`docs/apps.md`）。
 
 マージ後、Actions の Apply ジョブが成功したことを確認します。次に `infra/terraform/` を変更する PR の plan コメント（または手元の `tofu plan`）が No changes になれば移行は完了です。
 

@@ -1206,7 +1206,7 @@ fn selected_command_lines(
     lines
 }
 
-/// メッセージのショートカットで App に渡すもの（`backend/src/apps/ui.rs` の `invoke` の `shortcut` と、
+/// メッセージのショートカットで App に渡すもの（`backend/domains/apps/src/ui.rs` の `invoke` の `shortcut` と、
 /// docs/apps.md の「対話イベントの共通の値」）。
 const SHORTCUT_SHARES: &str = "App に本文は渡しません。渡すのは、メッセージの ID・チャンネル・投稿者の ID・投稿日時・リンクと、あなたの ID・管理者か・タイムゾーン・言語です";
 

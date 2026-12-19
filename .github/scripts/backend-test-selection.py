@@ -48,6 +48,9 @@ def workspace_graph():
                 if members[target]["package"]["name"] != dependency:
                     raise ValueError(f"incorrect dependency name for {target}")
                 edges.add(dependency)
+            elif (name == "citadel-apps" and dependency == "zoo-components"
+                  and target == ROOT.parent / "crates/zoo-components"):
+                continue
             elif directory != ROOT or target.is_relative_to(ROOT) or dependency.startswith("citadel-"):
                 raise ValueError(f"unknown local dependency {target}")
         graph[name] = sorted(edges)

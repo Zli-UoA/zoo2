@@ -43,6 +43,8 @@ export function e2eLegs({ full, domainChecks, targets, source }) {
 // These routes have dedicated integration coverage. Shared routes, support code,
 // migrations and unclassified paths keep all partitions.
 export const routeTestTargets = {
+  'backend/src/apps/dispatcher_api.rs': ['dispatcher_api_test', 'apps_test', 'app_event_sources_test'],
+  'backend/src/apps/ui.rs': ['apps_test', 'message_components_test', 'components_query_budget_test'],
   'backend/src/routes/apns.rs': ['apns_test', 'apns_kind_test'],
   'backend/src/routes/attachments.rs': ['attachments_test', 'attachment_scope_budget_test', 'e2ee_attachments_test'],
   'backend/src/routes/bubble_chat.rs': ['bubble_chat_test'],

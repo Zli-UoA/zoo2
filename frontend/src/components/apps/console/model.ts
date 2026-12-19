@@ -318,7 +318,7 @@ export function eventsNeedingScope(
 
 /**
  * Scopes that settings other than event subscriptions require, with the settings that need
- * each one. Mirrors `Manifest::validate()` in backend/src/apps/mod.rs.
+ * each one. Mirrors `Manifest::validate()` in backend/domains/apps/src/platform.rs.
  */
 export function settingScopes(manifest: AppManifest): Record<string, string[]> {
   const needs: Record<string, string[]> = {};

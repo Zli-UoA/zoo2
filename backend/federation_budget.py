@@ -14,14 +14,14 @@ import time
 import uuid
 
 ROOT = Path(__file__).resolve().parents[1]
-APPS = ROOT / 'backend/src/apps'
+APPS = ROOT / 'backend/domains/apps/src'
 ZAP = ROOT / 'backend/domains/zap/src/lib.rs'
 FIXTURE = ROOT / 'backend/sql/federation-budget-fixture.sql'
 
 
 def queries(release, consent, approval):
     # Extract the actual statements. Fail if the Rust templates change shape.
-    mod, delivery = [(APPS / f'{name}.rs').read_text() for name in ('mod', 'delivery')]
+    mod, delivery = [(APPS / f'{name}.rs').read_text() for name in ('platform', 'delivery')]
     zap = ZAP.read_text()
 
     def find(src, pattern):
@@ -140,7 +140,7 @@ def nested_delivery(db, prepare, execute, path, delegated=False):
 
 def old_scope(db, size, out):
     # Reference predicate from 6d3bb79f. Keep the same live credential checks.
-    mod = (APPS / 'mod.rs').read_text()
+    mod = (APPS / 'platform.rs').read_text()
     live, = re.findall(r'const LIVE_CREDENTIAL: &str = "([^"]+)"', mod)
     text = sql(db, f"""
         SET plan_cache_mode=force_generic_plan;
