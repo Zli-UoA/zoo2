@@ -4,11 +4,37 @@ version = "0.1.0"
 edition = "2024"
 publish = false
 
+[features]
+test-support = []
+
 [dependencies]
 serde_json = "1"
 toasty = { version = "0.11", features = ["postgresql"] }
 base64 = "0.22"
 openssl = "0.10"
+
+anyhow = "1"
+async-trait = "0.1"
+emojis = "0.6"
+futures-util = "0.3"
+html-escape = "0.2"
+http = "1"
+http-signature-normalization = "0.7.1"
+jiff = "0.2"
+httpdate = "1"
+percent-encoding = "2.3.2"
+regex = "1"
+reqwest = { version = "0.12", default-features = false, features = ["rustls-tls", "stream", "json", "http2"] }
+serde = { version = "1", features = ["derive"] }
+sha2 = "0.11"
+thiserror = "2"
+tokio = { version = "1", features = ["full"] }
+tracing = "0.1"
+uuid = { version = "1", features = ["v4"] }
+
+[dev-dependencies]
+tokio = { version = "1", features = ["test-util"] }
+wiremock = "0.6"
 
 [package.metadata.citadel]
 tables = [
@@ -16,6 +42,7 @@ tables = [
     "apub_actor_updates",
     "apub_actors",
     "apub_deliveries",
+    "apub_delivery_due_counts",
     "apub_delivery_heads",
     "apub_delivery_head_changes",
     "apub_emoji_catalog",
@@ -24,9 +51,12 @@ tables = [
     "apub_inbox_receipts",
     "apub_keys",
     "apub_media_blurhash_queue",
+    "apub_media_due_counts",
     "apub_notifications",
     "apub_post_reaction_emojis",
     "apub_profiles",
+    "apub_queue_radix",
+    "apub_queue_radix_changes",
     "apub_public_reply_counts",
     "apub_quote_grants",
     "apub_quote_originals",

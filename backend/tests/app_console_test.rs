@@ -1,3 +1,5 @@
+#[path = "support/test_db.rs"]
+mod test_db;
 use axum::{
     Router,
     body::{Body, to_bytes},
@@ -355,7 +357,7 @@ async fn app_metrics_summarize_one_apps_deliveries_for_its_developer_and_admins(
     let db = init_db(&config.database_url).await?;
     let mut db = db.clone();
     let mut tx = db.transaction().await?;
-    let installation = backend::apps::one(
+    let installation = crate::test_db::one(
         &mut tx,
         "SELECT json_build_object('id',id)::text FROM app_installations WHERE app_id=$1",
         &[id],

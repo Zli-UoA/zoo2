@@ -234,15 +234,13 @@ pub fn text(value: &str, max: usize) -> Result<(), AppError> {
 pub async fn maintain(db: &toasty::Db) -> Result<(), AppError> {
     let mut db = db.clone();
     let mut tx = db.transaction().await?;
-    for sql in [
-        "UPDATE user_event_settings SET presence='away' WHERE presence='active' AND active_until<=now()",
-        "UPDATE user_event_settings SET dnd_until=NULL WHERE dnd_until<=now()",
-        "UPDATE users SET status_text='',status_emoji='',status_expires_at=NULL WHERE status_expires_at<=now()",
-        "UPDATE user_reminders SET fired_at=now() WHERE id IN(SELECT id FROM user_reminders WHERE due_at<=now() AND fired_at IS NULL AND completed_at IS NULL LIMIT 1000 FOR UPDATE SKIP LOCKED)",
+    citadel_core::user_profiles::expire_presence_and_status(&mut tx).await?;
+    citadel_core::reminders::fire_due(&mut tx).await?;
+    toasty::sql::statement(
         "DELETE FROM app_event_limits WHERE window_start<now()-interval '2 days'",
-    ] {
-        toasty::sql::statement(sql).exec(&mut tx).await?;
-    }
+    )
+    .exec(&mut tx)
+    .await?;
     tx.commit().await?;
     Ok(())
 }

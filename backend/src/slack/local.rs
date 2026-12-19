@@ -75,7 +75,7 @@ async fn dispatch(s: WorkerState, cmd: Command) -> Result<Json<Value>, AppError>
             Err(AppError::Conflict("Slack ZIP storage mismatch".into()))
         }
         Command::Verify(id, size, _) => {
-            crate::storage::verify_uploaded_object(
+            citadel_media::storage::verify_uploaded_object(
                 &s.s3_client,
                 &s.config.s3.bucket,
                 &zip(&id)?,
@@ -86,8 +86,12 @@ async fn dispatch(s: WorkerState, cmd: Command) -> Result<Json<Value>, AppError>
             Ok(Json(Value::Null))
         }
         Command::Delete(id, _) => {
-            crate::storage::delete_storage_object(&s.s3_client, &s.config.s3.bucket, &zip(&id)?)
-                .await?;
+            citadel_media::storage::delete_storage_object(
+                &s.s3_client,
+                &s.config.s3.bucket,
+                &zip(&id)?,
+            )
+            .await?;
             Ok(Json(Value::Null))
         }
         Command::Notice(team, body, _) => {

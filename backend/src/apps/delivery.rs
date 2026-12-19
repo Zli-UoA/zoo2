@@ -1,4 +1,5 @@
 use super::*;
+use crate::outbound_http::public_ip;
 use axum::{
     Json, Router,
     extract::{
@@ -452,33 +453,6 @@ async fn send_terminal_events(
     }
 }
 
-pub(crate) fn public_ip(ip: IpAddr) -> bool {
-    match ip {
-        IpAddr::V4(v) => {
-            let o = v.octets();
-            !v.is_private()
-                && !v.is_loopback()
-                && !v.is_link_local()
-                && !v.is_multicast()
-                && !v.is_unspecified()
-                && !v.is_broadcast()
-                && o[0] != 0
-                && o[0] < 224
-                && !(o[0] == 100 && (64..128).contains(&o[1]))
-                && !(o[0] == 192 && o[1] == 0)
-                && !(o[0] == 198 && (o[1] == 18 || o[1] == 19))
-                && !v.is_documentation()
-        }
-        IpAddr::V6(v) => {
-            if let Some(v4) = v.to_ipv4_mapped() {
-                return public_ip(IpAddr::V4(v4));
-            }
-            let seg = v.segments();
-            (seg[0] & 0xe000) == 0x2000
-                && !(seg[0] == 0x2001 && (seg[1] <= 0x01ff || seg[1] == 0x0db8))
-        }
-    }
-}
 const MSG_LOOKUP: &str = "Event host lookup failed";
 const MSG_NOT_PUBLIC: &str = "Event endpoint must resolve to public addresses";
 const MSG_SEND: &str = "Event delivery failed";
@@ -670,59 +644,6 @@ fn valid_challenge_response(bytes: &[u8], challenge: &str) -> bool {
         .is_some_and(|v| v["challenge"] == challenge)
         || bytes == challenge.as_bytes()
 }
-/// `APP_HTTP_DELIVERY_WORKER` が `false`/`0`/`off`/`disabled`/`no` のとき、この
-/// プロセスでは HTTP 配信と配信履歴（30 日保持）の削除を行わない（`zoo-dispatcher` に任せる）。
-/// API 側の期限切れ行の削除と `events::maintain` は、この設定にかかわらず動く。
-/// 未設定・空・その他の値は有効（従来どおり）。
-pub fn http_delivery_enabled_from(raw: Option<&str>) -> bool {
-    !matches!(
-        raw.map(|v| v.trim().to_ascii_lowercase()).as_deref(),
-        Some("false" | "0" | "off" | "disabled" | "no")
-    )
-}
-
-pub fn http_delivery_enabled() -> bool {
-    let raw = std::env::var("APP_HTTP_DELIVERY_WORKER").ok();
-    let enabled = http_delivery_enabled_from(raw.as_deref());
-    // 書き間違い（`flase` など）は有効扱いになる。外向き通信を塞いだ環境で気づけるよう警告する。
-    if let Some(value) = raw.as_deref().map(str::trim)
-        && enabled
-        && !value.is_empty()
-        && !matches!(
-            value.to_ascii_lowercase().as_str(),
-            "true" | "1" | "on" | "enabled" | "yes"
-        )
-    {
-        tracing::warn!(
-            value,
-            "Unrecognized APP_HTTP_DELIVERY_WORKER; HTTP delivery stays enabled"
-        );
-    }
-    enabled
-}
-
-pub async fn worker(s: AppState) {
-    worker_with(s, http_delivery_enabled()).await
-}
-
-/// `http` が false でも `events::maintain`（在席・ステータス期限・リマインダー）は動かす。
-/// これは配信ではなく API 側の機能で、dispatcher が 0 台でも止めないため。
-pub async fn worker_with(s: AppState, http: bool) {
-    if !http {
-        tracing::info!("HTTP app delivery is disabled in this process (APP_HTTP_DELIVERY_WORKER)");
-    }
-    let maintenance = maintenance_loop(s.db.clone());
-    let dispatch = async {
-        if !http {
-            return std::future::pending::<()>().await;
-        }
-        // 停止信号を送る側がいないので、このループは終了しない。
-        let (_keep_alive, shutdown) = tokio::sync::watch::channel(false);
-        http_loop(s.db.clone(), shutdown).await
-    };
-    tokio::join!(maintenance, dispatch);
-}
-
 /// 在席・ステータス期限・リマインダー、API 側の期限切れ行の削除。配信と無関係なので、
 /// HTTP 配信を止めていても（dispatcher が 0 台でも）動かし続ける。
 pub async fn maintenance_loop(db: toasty::Db) {
@@ -1356,15 +1277,6 @@ mod tests {
             "blocked"
         );
         assert_eq!(status_class(&bad("something else")), "other");
-    }
-    #[test]
-    fn http_delivery_switch_defaults_to_enabled() {
-        assert!(http_delivery_enabled_from(None));
-        assert!(http_delivery_enabled_from(Some("")));
-        assert!(http_delivery_enabled_from(Some("true")));
-        for off in ["false", "0", "OFF", " disabled ", "no"] {
-            assert!(!http_delivery_enabled_from(Some(off)), "{off}");
-        }
     }
     #[test]
     fn verifies_exact_challenge_responses() {

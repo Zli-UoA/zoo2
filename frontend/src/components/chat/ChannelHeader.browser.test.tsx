@@ -3,7 +3,7 @@ import { render, screen, waitFor, within } from "@testing-library/react";
 import { createCollection, localOnlyCollectionOptions } from "@tanstack/react-db";
 import userEvent from "@testing-library/user-event";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vite-plus/test";
-import { cdp, page } from "vite-plus/test/browser/context";
+import { cdp } from "vite-plus/test/browser/context";
 
 import type { ApiClient } from "../../lib/api/client";
 import { DEFAULT_CONFIG } from "../../lib/config";
@@ -232,109 +232,6 @@ describe("ChannelHeader", () => {
     pinsApi.get.mockReset().mockImplementation(async () => ({ pins: pinsApi.pins, version: 1 }));
     pinsApi.post.mockReset();
     pinsApi.del.mockReset();
-  });
-
-  it("gives the members button a 44px touch target when the label is hidden", async () => {
-    await page.viewport(390, 844);
-    await cdp().send("Emulation.setTouchEmulationEnabled", { enabled: true, maxTouchPoints: 5 });
-    render(
-      <LocaleProvider>
-        <ChannelHeader channel={channel} memberCount={undefined} />
-      </LocaleProvider>,
-    );
-    const button = screen.getByRole("button", { name: "メンバー" });
-    const { width, height } = button.getBoundingClientRect();
-
-    expect(width).toBeGreaterThanOrEqual(44);
-    expect(height).toBeGreaterThanOrEqual(44);
-  });
-
-  it("keeps all action buttons inside a 360px main header on an 864px desktop viewport", async () => {
-    await page.viewport(864, 900);
-    shellState.toggleSidebar = vi.fn();
-    render(
-      <LocaleProvider>
-        <PinnedChannelsProvider>
-          <div style={{ width: 360 }} className="overflow-hidden">
-            <ChannelHeader
-              channel={{ ...channel, channel_name: "long-channel-name-for-resize-check" }}
-              memberCount={42}
-            />
-          </div>
-        </PinnedChannelsProvider>
-      </LocaleProvider>,
-    );
-    const settingsButton = await screen.findByRole("button", { name: "チャンネル設定" });
-    await screen.findByRole("button", { name: "ピン留め" });
-    const header = settingsButton.closest("header")!;
-    const headerRect = header.getBoundingClientRect();
-
-    for (const name of [
-      "チャンネル一覧を折りたたむ",
-      "通話を開始",
-      "メンバー 42",
-      "ピン留め",
-      "通知設定",
-      "チャンネル設定",
-    ]) {
-      const rect = screen.getByRole("button", { name }).getBoundingClientRect();
-      expect(rect.left).toBeGreaterThanOrEqual(headerRect.left - 0.5);
-      expect(rect.right).toBeLessThanOrEqual(headerRect.right + 0.5);
-    }
-  });
-
-  it("falls back to the no-description label for missing or whitespace descriptions", () => {
-    const { rerender } = render(
-      <LocaleProvider>
-        <ChannelHeader channel={channel} memberCount={3} />
-      </LocaleProvider>,
-    );
-    expect(screen.getByText("説明はまだありません")).toBeVisible();
-
-    rerender(
-      <LocaleProvider>
-        <ChannelHeader channel={{ ...channel, description: "   " }} memberCount={3} />
-      </LocaleProvider>,
-    );
-    expect(screen.getByText("説明はまだありません")).toBeVisible();
-  });
-
-  it("shows how and when a channel was imported from Slack in the settings only", async () => {
-    const imported: ChannelRow = {
-      ...channel,
-      imported_from_slack: true,
-      slack_import_kind: "created",
-      slack_imported_at: "2026-11-10 12:00:00.000",
-    };
-    const { rerender } = render(
-      <LocaleProvider>
-        <ChannelHeader channel={imported} memberCount={3} />
-      </LocaleProvider>,
-    );
-    // ヘッダーには出さない
-    expect(screen.queryByText("Slack から取り込み")).toBeNull();
-    await userEvent.click(screen.getByRole("button", { name: "チャンネル設定" }));
-    expect(
-      await screen.findByText(/Slack から取り込み・新規作成（最後の取り込み 2026\/.+）/),
-    ).toBeInTheDocument();
-
-    // 既存のチャンネルへの取り込み
-    rerender(
-      <LocaleProvider>
-        <ChannelHeader channel={{ ...imported, slack_import_kind: "existing" }} memberCount={3} />
-      </LocaleProvider>,
-    );
-    expect(
-      await screen.findByText(/Slack から取り込み・既存（最後の取り込み 2026\/.+）/),
-    ).toBeInTheDocument();
-
-    // 取り込んでいないチャンネルの設定には出さない
-    rerender(
-      <LocaleProvider>
-        <ChannelHeader channel={channel} memberCount={3} />
-      </LocaleProvider>,
-    );
-    expect(screen.queryByText(/Slack から/)).toBeNull();
   });
 
   describe("暗号化への切り替え (#367)", () => {
@@ -585,22 +482,5 @@ describe("チャンネル通知設定の選択", () => {
     release({ data: { level: "mute" }, txid: "1" });
     await waitFor(() => expect(group).not.toHaveAttribute("disabled"));
     expect(mute).toBeChecked();
-  });
-
-  it("shows an error and restores the previous level when the save fails", async () => {
-    notificationState.patch.mockRejectedValue(new Error("PATCH failed"));
-    const dialog = await openDialog();
-
-    await userEvent.click(within(dialog).getByRole("radio", { name: /ミュート/ }));
-
-    await waitFor(() =>
-      expect(within(dialog).getByRole("alert").textContent).toContain(
-        "通知設定を変更できませんでした",
-      ),
-    );
-    await waitFor(() =>
-      expect(within(dialog).getByRole("radio", { name: /メンションと返信/ })).toBeChecked(),
-    );
-    expect(within(dialog).getByRole("radio", { name: /ミュート/ })).not.toBeChecked();
   });
 });

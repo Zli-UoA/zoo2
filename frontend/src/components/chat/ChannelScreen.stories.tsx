@@ -45,12 +45,6 @@ export const Archived: Story = {
   },
 };
 
-export const NotFound: Story = {
-  args: {
-    channelId: "channel-missing",
-  },
-};
-
 export const Mobile: Story = {
   globals: { viewport: { value: "mobile" } },
   decorators: [

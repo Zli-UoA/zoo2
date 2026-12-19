@@ -16,7 +16,7 @@ Android プレビューの添付候補は対象投稿の A 件を調べ先頭 1 
 2. zoo2-infra の Git 管理で同じイメージの /home/nonroot/zoo_notify_worker を先に起動する。専用 DATABASE_URL は LISTEN 可能な直接接続を使う。レプリカ当たり DB_MAX_POOL_SIZE と常設 1 接続を確保する。公開 API の .env、S3 や OIDC の秘密情報は渡さない。
 3. 既存の資格情報を有効な配送先ごとにワーカーに渡す。Web Push は VAPID_PUBLIC_KEY、VAPID_PRIVATE_KEY、VAPID_SUBJECT。Android は zoo2-fcm の FCM_SERVICE_ACCOUNT_JSON。APNs は zoo2-apns の APPLE_TEAM_ID と環境ごとの APNS_SANDBOX_KEY_ID、APNS_SANDBOX_PRIVATE_KEY または APNS_PRODUCTION_KEY_ID、APNS_PRODUCTION_PRIVATE_KEY。各組の未設定はその配送を無効化し、不完全な鍵は起動時に拒否する。新規の秘密鍵は不要。全方式が無効なら取得前に起動を拒否する。一部方式が無効だと対応する既存登録で準備に失敗する。稼働中の全レプリカに同じ有効方式を設定する。
 4. 内部監視用の NOTIFY_WORKER_HOST（既定 0.0.0.0）、NOTIFY_WORKER_PORT（8084）で /healthz と /metrics を確認する。ループの停止は 503、DB 再試行中は 200。zoo_notify_ready_lag_seconds は各スクレイプ時点で処理可能な最古の未処理ジョブの期限超過秒数。空なら 0、DB 取得失敗時は NaN。処理中のリースと削除待ちは除く。success_total、failure_total、invalid_tokens_total は端末への送信成功、失敗、失効応答の件数。失効と送信準備失敗は失敗にも含む。zoo_notify_prepare_failure_total は準備失敗の延べ回数。増加時は鍵と有効方式の一致を確認する。
-5. API に ZOO_NOTIFY_MODE=dedicated と有効な方式の公開設定だけを渡す。VAPID_PUBLIC_KEY、FCM_PROJECT_ID、APNS_SANDBOX_ENABLED=true、APNS_PRODUCTION_ENABLED=true をワーカーと一致させる。未設定または空の方式は登録を受け付けない。専用 API は起動時に VAPID_PUBLIC_KEY がパディングなしの base64url で表した非圧縮 P-256 曲線上の点であることと、FCM_PROJECT_ID が 100 字以内の ASCII 英数字・ハイフンだけであることを検査する。これらの検査に秘密鍵は不要。API から配信用の秘密鍵を外す。ZOO_DELIVERY_MODE とは独立で、ZOO_NOTIFY_MODE の未設定、空、embedded は従来のプロセス内配送。不正値は起動エラー。戻す場合は鍵と embedded を API に戻してから、残ったジョブを処理したワーカーを止める。
+5. API に ZOO_NOTIFY_MODE=dedicated と有効な方式の公開設定だけを渡す。VAPID_PUBLIC_KEY、FCM_PROJECT_ID、APNS_SANDBOX_ENABLED=true、APNS_PRODUCTION_ENABLED=true をワーカーと一致させる。未設定または空の方式は登録を受け付けない。専用 API は起動時に VAPID_PUBLIC_KEY がパディングなしの base64url で表した非圧縮 P-256 曲線上の点であることと、FCM_PROJECT_ID が 100 字以内の ASCII 英数字・ハイフンだけであることを検査する。これらの検査に秘密鍵は不要。API から配信用の秘密鍵を外す。ZOO_NOTIFY_MODE の未設定、空、embedded は従来のプロセス内配送。不正値は起動エラー。戻す場合は鍵と embedded を API に戻してから、残ったジョブを処理したワーカーを止める。
 
 移行中は embedded と API の鍵読み込み、切替フラグを残す。全サービスの移行完了後、旧版の稼働がなく、
 未処理ジョブを解消し、切り戻し期間も終了した時点で、移行専用の経路と設定を別変更で撤去する（item 130）。
@@ -53,7 +53,8 @@ LISTEN は取得と並行して 1 接続だけ維持する。接続と購読の�
 スキーマ適用済みの空 DB で所有者として psql から backend/sql/test-notify-grants.sql を実行する。ロール作成と権限 SQL の適用後、DATABASE_URL に隔離 DB 所有者、NOTIFY_TEST_DATABASE_URL に同じ DB の専用ロールを指定する。backend で次を実行する。
 
 ```sh
-cargo test -p backend --lib -- --include-ignored push:: apns:: --skip incoming_call_query_budget --skip enqueue_api --test-threads=1
+cargo test -p citadel-notify --lib -- --include-ignored push:: apns:: --test-threads=1
+cargo test -p backend --lib push::worker:: -- --ignored --skip enqueue_api --test-threads=1
 cargo test -p backend --bin zoo_notify_worker
 ```
 
@@ -62,7 +63,7 @@ backend/sql/test-notify-budget.sql は psql の -v total=300000 と -v total=100
 両規模とも滞留の検索は部分索引の Index Only Scan で 1 行または 0 行、各 1 loop。
 処理済み行がすべて未来のケースでは通常の ready_at 索引も選ばれる。
 期限を過ぎた通常・削除待ちを半数ずつ混ぜた 30 万／100 万件では通話専用の部分索引を使用し、
-着信、終了とも対象 1 行、空なら 0 行で各 1 loop。CI の backend e2e (core) では専用の空 DB で権限・競合・認可を検査する。
+着信、終了とも対象 1 行、空なら 0 行で各 1 loop。CI Backend の `e2e (roles)` では専用の空 DB で権限・競合・認可を検査する。
 
 ### 追加計測の上限
 

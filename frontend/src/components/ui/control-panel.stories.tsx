@@ -26,16 +26,3 @@ const meta = {
 export default meta;
 type Story = StoryObj<typeof meta>;
 export const Default: Story = {};
-export const LongDescription: Story = {
-  args: {
-    children: (
-      <SettingRow
-        label="長い表示名のメンバー"
-        description={"名前や説明が長くても操作ボタンと重ならずに読めます。".repeat(8)}
-      >
-        <Button variant="outline">変更</Button>
-      </SettingRow>
-    ),
-  },
-};
-export const Mobile: Story = { ...LongDescription, globals: { viewport: { value: "mobile" } } };

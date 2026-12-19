@@ -983,6 +983,10 @@ class AndroidSamplesTest {
         }
         // Syntax highlighting runs off the main thread. Wait for the actual keyword color
         // to appear in the screen before saving the capture.
+        // 数式フォントも別スレッドで読み込む。仮フォントのまま撮らないよう、
+        // 色が付き、再レイアウト後の描画が安定するまで待つ。
+        var previous: IntArray? = null
+        var stableSince = 0L
         ui.waitUntil(timeoutMillis = 5_000) {
             ui.runOnIdle {
                 val view = ui.activity.findViewById<View>(android.R.id.content)
@@ -991,7 +995,11 @@ class AndroidSamplesTest {
                     view.draw(Canvas(bitmap))
                     val pixels = IntArray(bitmap.width * bitmap.height)
                     bitmap.getPixels(pixels, 0, bitmap.width, 0, 0, bitmap.width, bitmap.height)
-                    pixels.any { it == 0xffa62635.toInt() }
+                    if (!pixels.contentEquals(previous)) {
+                        previous = pixels
+                        stableSince = System.nanoTime()
+                    }
+                    System.nanoTime() - stableSince >= 500_000_000L && pixels.any { it == 0xffa62635.toInt() }
                 } finally {
                     bitmap.recycle()
                 }
@@ -1400,6 +1408,31 @@ class AndroidSamplesTest {
         ui.onNodeWithText("通信状況").performClick()
         ui.onNodeWithText("通話サーバー").assertIsDisplayed()
         capture("dm-call-connection-dark", bottomDialog = true)
+    }
+
+    // WebView が描く映像は固定フレームに置き換え、実際の全画面ダイアログを撮る。
+    @Test
+    @Config(qualifiers = "ja-rJP-w760dp-h360dp-land-xhdpi")
+    fun captureFullscreenVideoCall() {
+        ui.setContent {
+            CallPage(
+                AndroidScreen.Call("雑談", incoming = false, active = true, videoFullscreen = true, video = {
+                    Column(Modifier.fillMaxSize().background(Color(0xff213753)).padding(32.dp)) {
+                        Text("週次ミーティング", color = Color.White, fontSize = 24.sp)
+                        Text("今週の進捗", color = Color.White, fontSize = 16.sp)
+                        listOf(0.8f, 0.6f, 0.9f).forEach { progress ->
+                            Spacer(Modifier.height(16.dp))
+                            Box(Modifier.fillMaxWidth(progress).height(24.dp).background(Color(0xff82c8ff)))
+                        }
+                    }
+                }),
+                AndroidColors(false), motion = false, remoteAudioLevel = { 0f }, dispatch = {},
+            )
+        }
+        val frame = ui.onNodeWithTag("call-video-fullscreen").assertIsDisplayed().getUnclippedBoundsInRoot()
+        check(frame.right - frame.left > frame.bottom - frame.top) { "全画面の映像が横向きになっていません: $frame" }
+        ui.onNodeWithText("週次ミーティング").assertIsDisplayed()
+        capture("call-video-fullscreen-landscape", withSheet = true)
     }
 
     @Test

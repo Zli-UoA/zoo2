@@ -95,7 +95,7 @@ Slack のエクスポート ZIP には、添付ファイルの実体が入って
   - 差分同期は、本文のない添付だけの投稿に、取得できるまでファイル名を本文として入れます（`slack_files.in_content`）。取得できると、取り込みと同じく、そのファイル名を本文から外します。
   - 失敗は 3 回まで取り直します。1 回ごとに、10 分 × 失敗回数だけ間を置きます。3 回失敗すると `failed` になり、ファイル名は本文に残ります。Slack が 429 を返したときは、試行に数えず、`Retry-After`（最大 5 分）だけ待ちます。取得の途中でワーカーが落ち続けて、3 回取り直した行も `failed` にします。リースは 10 分です。
   - 削除済みのチャンネルと、暗号化チャンネル（[E2EE](e2ee.md)）の行は取得しません。
-  - 行単位の取得は、`SLACK_IMPORT_BOT_TOKEN` があるか、Slack 連携（OAuth と `SLACK_TOKEN_ENCRYPTION_KEY`）が有効なワーカー（`zoo_slack_worker`、または `SLACK_IMPORT_WORKER` が有効な backend）だけが動かします。管理画面の「添付ファイルを取得」は、ジョブの添付だけを対象にします。
+  - 行単位の取得は、`SLACK_IMPORT_BOT_TOKEN` があるか、Slack 連携（OAuth と `SLACK_TOKEN_ENCRYPTION_KEY`）が有効なワーカー（`zoo_slack_worker`、または `make backend-dev` の組み込みワーカー）だけが動かします。管理画面の「添付ファイルを取得」は、ジョブの添付だけを対象にします。
   - **取得に使うトークン**: 連携したユーザーのトークン（`files:read` を持つ人）→ Bot トークンの順に、1 件ずつ試します。Bot がチャンネルに参加していないと、Slack は Bot にログイン画面（`*.slack.com` へのリダイレクト）を返し、ファイルは見えません。ユーザーのトークンは、そのチャンネルを読める人の権限で取れます。
     - ユーザーのトークンは、同じワークスペースの連携のうち、`slack_user_links.scopes` に `files:read` がある人だけです。非公開チャンネルは、そのチャンネルのメンバーだけ。前回その Slack チャンネルを読めた人、メンバー、新しい連携の順で、人数では切らずに試します。
     - ユーザーのトークンは、**差分同期の行（`job_id` なし）だけ**に使います。ファイル ID と URL が Slack API の応答に由来するためです。ZIP の取り込みの行は、ファイル ID と URL を ZIP の提供者が決めるので、ユーザーの権限では取らず、Bot トークンだけで取ります（Bot が見えないファイルは取れません。Bot をチャンネルに招待してから取り直します）。差分同期の行でも、URL が `/files-pri/<team>-<file>/` の下（その行のファイル自身）のときだけ使います。トークンは、許可した URL（`SLACK_FILES_BASE_URL`）にだけ送ります。この許可は広げません。
@@ -133,14 +133,12 @@ ZIP は添付ファイルと同じバケット（`S3_*`）の `slack-imports/` �
 
 ### 専用のワーカー（`zoo_slack_worker`）
 
-取り込み（解析・取り込み・添付の取得）と差分同期のワーカーは、既定では backend のプロセスの中で動きます。backend の更新や再起動のたびに、処理中のジョブが止まるので、長い取り込みは、専用のプロセスに分けられます。
+取り込み（解析・取り込み・添付の取得）と差分同期は、本番では専用プロセス、ローカルでは `make backend-dev` で起動する API が担当します。Preview では起動しません。
 
 - バイナリは `zoo_slack_worker`（backend と同じイメージ。Deployment の `command` に `/home/nonroot/zoo_slack_worker` を指定します）。HTTP の API は持たず、`/healthz`（`SLACK_WORKER_PORT`、既定 8082）だけを返します。設定は `DATABASE_URL`、`S3_*`、`ENVIRONMENT` と取り込み用の Slack 設定です。本番でも OIDC と OAuth クライアント設定は不要です。差分同期には `SLACK_TOKEN_ENCRYPTION_KEY` を渡します。`SLACK_IMPORT_TMP_DIR` と `emptyDir` は、専用のワーカーの Pod に付けます。
-- backend 側は、環境変数 `SLACK_IMPORT_WORKER=false`（`false`/`0`/`off`/`disabled`/`no`）で、取り込みと差分同期のワーカーを止めます。未設定・空・その他の値は、従来どおり有効です（書き間違いは警告のログが出ます）。起動時に読むので、変えたら再起動してください。
 - 管理画面からの操作（ZIP のアップロード、取り込みの開始、取り消し、添付の再取得）は、backend の API がデータベースのジョブの行を変えるだけなので、ワーカーの場所に関係なく、これまでどおり使えます。
-- 専用のワーカーと backend のワーカーが同時に動いても、1 つのジョブは `FOR UPDATE SKIP LOCKED` とリースで、1 台だけが進めます。配備の途中で両方が動く期間があっても安全です。
+- 更新中に複数のワーカーが動いても、1 つのジョブは `FOR UPDATE SKIP LOCKED` とリースで、1 台だけが進めます。
 - SIGTERM を受けると、処理中のジョブを手放します。`attempts` は消費せず、`handoffs` を 1 増やし、30 秒後から別のワーカーが取れます。取り込みは、日付ファイルごとに再開位置（`import_progress`）を保存するので、やり直しは、取り込み済みの日付ファイルを飛ばします。
-- 配備の順序: (1) このバイナリを含むイメージを配備する（backend の挙動は変わりません）、(2) 専用のワーカーの Deployment を足して、`/healthz` が通り、小さな ZIP が最後まで取り込めることを確認する、(3) backend に `SLACK_IMPORT_WORKER=false` を足して再起動する。戻すときは、この env を外して再起動します。
 
 
 ZIP はブラウザから署名付き URL に直接 PUT するので、フロントエンドの CSP の `connect-src` に、ストレージの公開オリジン（`CSP_STORAGE_SRC`。添付ファイルと同じ設定）が必要です。公開オリジンが Cloudflare のプロキシ配下だと、プランごとのリクエスト本文の上限（Free・Pro は 100 MB、Business は 200 MB）を超える ZIP はブラウザーから PUT できません。そのような大きな ZIP は、ブラウザーを使わず、管理者が手動でストレージへ直接アップロードします（「大きな ZIP を手動でアップロードする」）。プレースホルダの `avatars.slack-edge.com` のプロフィール画像は、Web と Android で `MEDIA_PROXY_URL` に設定した画像プロキシを経由して取得します。プロキシを設定する前に取り込んだ画像にも適用します。プロキシが未設定、または画像取得に失敗した場合は、既定のアイコンを表示します。その他の配信元を Web で表示する場合は、配信元に応じて `CSP_APP_IMAGE_SRC`（`img-src`）を設定します。`SLACK_IMPORT_BOT_TOKEN` で添付ファイルを取得する場合は、バックエンドから `files.slack.com`（`SLACK_FILES_BASE_URL` のホスト）へ HTTPS で接続できる必要があります。NetworkPolicy などで外向きの通信を絞っている場合は、許可してください。
@@ -474,7 +472,7 @@ Slack の転送・引用投稿やメッセージパーマリンク展開は `att
 - **既存投稿・スレッド返信の補完**: ZIP の再取り込み（`worker::insert_message`）および差分同期・イベント反映（`hints::edit`）は、既に取り込み済みの Slack 由来メッセージ（`parent_id IS NOT NULL` のスレッド返信を含む）で `forwarded_message_ids IS NULL` の行について、`updated_at` と `revision` を変えずに `forwarded_message_ids` を補完する。
 - **過去投稿バックフィル CLI (`zoo_slack_backfill_forwards`)**:
 
-専用ワーカーと同じ `DATABASE_URL`（`zoo_slack_worker`）、`SLACK_CORE_MODE=restricted`、`SLACK_TOKEN_ENCRYPTION_KEY`、チーム制限と保存先を使います。旧ワーカーを止め、所有者が更新版の `backend/sql/slack-grants.sql` を再適用してから実行してください。組み込みでは従来の接続で `embedded` または未設定を使います。権限エラー時に別の接続へ切り替えません。
+専用ワーカーと同じ `DATABASE_URL`（`zoo_slack_worker`）、`SLACK_CORE_MODE=restricted`、`SLACK_TOKEN_ENCRYPTION_KEY`、チーム制限と保存先を使います。旧ワーカーを止め、所有者が更新版の `backend/sql/slack-grants.sql` を再適用したら、新版の専用ワーカーを起動してから CLI を実行してください。従来の API 権限で CLI を使う場合は `SLACK_CORE_MODE` を `embedded` または未設定にします。権限エラー時に別の接続へ切り替えません。
 
 まず対象チャンネルを指定して dry-run の件数を確認し、同じ条件で適用してください。適用後は再実行で変更が 0 件になることを確認します。既存投稿は Core が取り込み元と現対応を確認し、保存版と一致し、Zoo 側で編集されていない場合だけ補完します。投稿時刻より新しい有効な編集時刻があればそれを照合に使います。それ以外は有効な投稿時刻を使い、投稿時刻を確認できない行は飛ばして次の行を処理します。dry-run は候補数で、保存時の版の違いや競合により適用数が減る場合があります。由来を確認できない旧投稿は補完も再作成もしません。
 

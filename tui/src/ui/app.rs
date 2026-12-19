@@ -107,8 +107,11 @@ pub enum AppEvent {
     SelfDmCreated {
         seq: u64,
         channel_id: String,
+        channel_name: String,
         requested_encryption: bool,
         encrypted: bool,
+        /// 要求開始時点の暗号化切り替え世代。古い平文応答で後続の送信保留を解除しない。
+        encrypt_dm_gen: u64,
     },
     /// 本文のリンクが指すメッセージの取得の結果と、届けた購読の番号。
     Linked(u64, LinkedEvent),
@@ -231,8 +234,11 @@ pub enum AppEvent {
         /// 作成要求の番号。あとから別の作成を選んでいたら、古い応答では開かない。
         seq: u64,
         channel_id: String,
+        channel_name: String,
         requested_encryption: bool,
         encrypted: bool,
+        /// 要求開始時点の暗号化切り替え世代。古い平文応答で後続の送信保留を解除しない。
+        encrypt_dm_gen: u64,
     },
     /// `/` の補完に出す、App のコマンドの一覧（`generation` が今の補完のものと違えば捨てる）。
     AppCommands {
@@ -1129,13 +1135,28 @@ impl App {
             AppEvent::Created {
                 seq,
                 channel_id,
+                channel_name,
                 requested_encryption,
                 encrypted,
+                encrypt_dm_gen,
             } => {
-                self.settle_encrypt_dm_success(seq, &channel_id, requested_encryption, encrypted);
+                self.settle_encrypt_dm_success(
+                    seq,
+                    &channel_id,
+                    &channel_name,
+                    requested_encryption,
+                    encrypted,
+                    encrypt_dm_gen,
+                );
                 // 最後に選んだ作成の応答だけが開く（古い応答で送り先を変えない）。
                 let open = seq == self.create_seq;
-                self.finish_created(channel_id, requested_encryption, encrypted, open);
+                self.finish_created(
+                    channel_id,
+                    &channel_name,
+                    requested_encryption,
+                    encrypted,
+                    open,
+                );
             }
             AppEvent::CreateDmFailed {
                 seq,
@@ -1399,13 +1420,28 @@ impl App {
             AppEvent::SelfDmCreated {
                 seq,
                 channel_id,
+                channel_name,
                 requested_encryption,
                 encrypted,
+                encrypt_dm_gen,
             } => {
-                self.settle_encrypt_dm_success(seq, &channel_id, requested_encryption, encrypted);
+                self.settle_encrypt_dm_success(
+                    seq,
+                    &channel_id,
+                    &channel_name,
+                    requested_encryption,
+                    encrypted,
+                    encrypt_dm_gen,
+                );
                 // 選び直し（平文→暗号化など）や、待つ間に別のチャンネルを開いたあとの古い応答では開かない。
                 let open = seq == self.create_seq && self.self_dm_pending;
-                self.finish_created(channel_id, requested_encryption, encrypted, open);
+                self.finish_created(
+                    channel_id,
+                    &channel_name,
+                    requested_encryption,
+                    encrypted,
+                    open,
+                );
             }
             AppEvent::SelfDmFailed {
                 seq,
@@ -2224,12 +2260,12 @@ impl App {
                         channel_id: confirm.plain_channel_id,
                         plain_name: confirm.plain_channel_name,
                     };
+                    self.encrypt_dm_gen += 1;
                     let seq = if confirm.self_dm {
                         self.create_self_dm(true)
                     } else {
                         self.start_create_dm(vec![confirm.target_id], true)
                     };
-                    self.encrypt_dm_gen += 1;
                     self.in_flight_encrypt_dms.insert(seq, pending);
                 }
                 KeyCode::Enter if !confirm.read => {
@@ -2433,14 +2469,22 @@ impl App {
         &mut self,
         seq: u64,
         channel_id: &str,
+        channel_name: &str,
         requested_encryption: bool,
         encrypted: bool,
+        started_encrypt_gen: u64,
     ) {
         let pending = self.in_flight_encrypt_dms.remove(&seq);
-        // 暗号化要求に対して平文応答が返った（格下げの疑い）場合は、平文送信の保留を解除しない。
-        if requested_encryption && !encrypted {
+        let downgraded = (requested_encryption && !encrypted)
+            || (channel_name.starts_with("edm:") && !encrypted);
+        // 暗号化要求への平文応答、または `edm:` 名なのに `encrypted: false` の格下げ応答では
+        // 平文送信の保留を解除しない。
+        if downgraded {
             self.uncertain_encrypt_channels
                 .insert(channel_id.to_owned());
+            if let Some(rest) = channel_name.strip_prefix("edm:") {
+                self.uncertain_encrypt_dm_names.insert(format!("dm:{rest}"));
+            }
             if let Some(pending) = pending {
                 if let Some(id) = pending.channel_id {
                     self.uncertain_encrypt_channels.insert(id);
@@ -2450,22 +2494,42 @@ impl App {
             self.refresh_forward_destinations();
             return;
         }
-        // 主 DB からの応答で暗号化状態が確定した（暗号化済み、または平文要求で平文のまま確認）。
-        self.uncertain_encrypt_channels.remove(channel_id);
-        if let Some(channel) = self.store.channel(channel_id) {
-            if let Some(rest) = channel.channel_name.strip_prefix("edm:") {
+        // 平文応答の場合、この要求を開始した後に新しい暗号化要求や結果不明化が起きていれば
+        // 古い平文応答で後続の送信保留を解除しない。
+        let has_newer_in_flight = self.in_flight_encrypt_dms.values().any(|p| {
+            p.channel_id.as_deref() == Some(channel_id)
+                || p.plain_name == channel_name
+                || channel_name
+                    .strip_prefix("edm:")
+                    .is_some_and(|rest| p.plain_name == format!("dm:{rest}"))
+        });
+        if !encrypted && (started_encrypt_gen != self.encrypt_dm_gen || has_newer_in_flight) {
+            return;
+        }
+        // 主 DB からの応答で暗号化状態が確定した（暗号化済み、または最新世代の平文応答）。
+        if encrypted || started_encrypt_gen == self.encrypt_dm_gen {
+            self.uncertain_encrypt_channels.remove(channel_id);
+            if let Some(rest) = channel_name.strip_prefix("edm:") {
                 self.uncertain_encrypt_dm_names
                     .remove(&format!("dm:{rest}"));
             } else {
-                self.uncertain_encrypt_dm_names
-                    .remove(&channel.channel_name);
+                self.uncertain_encrypt_dm_names.remove(channel_name);
             }
-        }
-        if let Some(pending) = pending {
-            if let Some(id) = pending.channel_id {
-                self.uncertain_encrypt_channels.remove(&id);
+            if let Some(channel) = self.store.channel(channel_id) {
+                if let Some(rest) = channel.channel_name.strip_prefix("edm:") {
+                    self.uncertain_encrypt_dm_names
+                        .remove(&format!("dm:{rest}"));
+                } else {
+                    self.uncertain_encrypt_dm_names
+                        .remove(&channel.channel_name);
+                }
             }
-            self.uncertain_encrypt_dm_names.remove(&pending.plain_name);
+            if let Some(pending) = pending {
+                if let Some(id) = pending.channel_id {
+                    self.uncertain_encrypt_channels.remove(&id);
+                }
+                self.uncertain_encrypt_dm_names.remove(&pending.plain_name);
+            }
         }
         self.refresh_forward_destinations();
     }
@@ -2607,13 +2671,16 @@ impl App {
         let tx = self.app_tx.clone();
         self.create_seq += 1;
         let seq = self.create_seq;
+        let encrypt_dm_gen = self.encrypt_dm_gen;
         tokio::spawn(async move {
             let _ = tx.send(match api.create_dm(&ids, encrypted).await {
                 Ok((channel, _)) => AppEvent::Created {
                     seq,
                     channel_id: channel.id,
+                    channel_name: channel.channel_name,
                     requested_encryption: encrypted,
                     encrypted: channel.encrypted,
+                    encrypt_dm_gen,
                 },
                 Err(err) => AppEvent::CreateDmFailed {
                     seq,
@@ -2641,6 +2708,7 @@ impl App {
                 let tx = self.app_tx.clone();
                 self.create_seq += 1;
                 let seq = self.create_seq;
+                let encrypt_dm_gen = self.encrypt_dm_gen;
                 let private = form.visibility != e2ee_chat::Visibility::Public;
                 tokio::spawn(async move {
                     let result = if encrypted {
@@ -2652,8 +2720,10 @@ impl App {
                         Ok((channel, _)) => AppEvent::Created {
                             seq,
                             channel_id: channel.id,
+                            channel_name: channel.channel_name,
                             requested_encryption: encrypted,
                             encrypted: channel.encrypted,
+                            encrypt_dm_gen,
                         },
                         Err(err) => AppEvent::Notice(e2ee_chat::create_error(&err)),
                     });
@@ -4218,6 +4288,7 @@ impl App {
     fn finish_created(
         &mut self,
         channel_id: String,
+        channel_name: &str,
         requested_encryption: bool,
         encrypted: bool,
         open: bool,
@@ -4227,8 +4298,9 @@ impl App {
                 self.record_encrypted(&channel_id);
                 self.unrecorded_encrypted.insert(channel_id.clone());
             }
-        } else if requested_encryption {
-            // 暗号化を求めたのに平文のチャンネルが返った。このプロセスのあいだは送らない。
+        } else if requested_encryption || channel_name.starts_with("edm:") {
+            // 暗号化を求めたのに平文が返った、または `edm:` 名なのに平文が返った（格下げ）。
+            // このプロセスのあいだは送らない。
             self.known_encrypted_channels.insert(channel_id.clone());
             self.notify(e2ee_chat::DOWNGRADED);
         }
@@ -4245,6 +4317,7 @@ impl App {
         // 要求は毎回送る（サーバーは同じ DM を返す）。最後に選んだ要求の応答だけが開く。
         self.create_seq += 1;
         let seq = self.create_seq;
+        let encrypt_dm_gen = self.encrypt_dm_gen;
         let api = self.api.clone();
         let tx = self.app_tx.clone();
         let ids = vec![self.me.id.clone()];
@@ -4253,8 +4326,10 @@ impl App {
                 Ok((channel, _)) => AppEvent::SelfDmCreated {
                     seq,
                     channel_id: channel.id,
+                    channel_name: channel.channel_name,
                     requested_encryption: encrypted,
                     encrypted: channel.encrypted,
+                    encrypt_dm_gen,
                 },
                 Err(err) => AppEvent::SelfDmFailed {
                     seq,
@@ -7091,16 +7166,20 @@ mod tests {
         app.on_app_event(AppEvent::SelfDmCreated {
             seq: first,
             channel_id: "plain".into(),
+            channel_name: "dm:u1:u1".into(),
             requested_encryption: false,
             encrypted: false,
+            encrypt_dm_gen: 0,
         });
         assert_eq!(app.current.as_deref(), Some("general"));
         assert!(app.self_dm_pending);
         app.on_app_event(AppEvent::SelfDmCreated {
             seq: second,
             channel_id: "enc".into(),
+            channel_name: "edm:u1:u1".into(),
             requested_encryption: true,
             encrypted: true,
+            encrypt_dm_gen: 0,
         });
         assert_eq!(app.current.as_deref(), Some("enc"));
         assert!(!app.self_dm_pending);
@@ -7108,8 +7187,10 @@ mod tests {
         app.on_app_event(AppEvent::Created {
             seq: first,
             channel_id: "stale".into(),
+            channel_name: "dm:u1:u2".into(),
             requested_encryption: false,
             encrypted: false,
+            encrypt_dm_gen: 0,
         });
         assert_eq!(app.current.as_deref(), Some("enc"));
         // 作成済みのチャンネルを明示的に開いたあとも、それ以前の作成の応答では変えない。
@@ -7119,8 +7200,10 @@ mod tests {
         app.on_app_event(AppEvent::Created {
             seq: before,
             channel_id: "stale2".into(),
+            channel_name: "dm:u1:u3".into(),
             requested_encryption: false,
             encrypted: false,
+            encrypt_dm_gen: 0,
         });
         assert_eq!(app.current.as_deref(), Some("memo"));
         // 待つ間に別のチャンネルを開いてから届いた応答でも、変えない。
@@ -7130,8 +7213,10 @@ mod tests {
         app.on_app_event(AppEvent::SelfDmCreated {
             seq: pending,
             channel_id: "late".into(),
+            channel_name: "dm:u1:u1".into(),
             requested_encryption: false,
             encrypted: false,
+            encrypt_dm_gen: 0,
         });
         assert_eq!(app.current.as_deref(), Some("other"));
     }
@@ -7438,9 +7523,56 @@ mod tests {
         });
         assert!(app.is_pending_encrypt_dm("d1"));
 
+        // 暗号化要求より前に開始した平文 DM 作成応答（古い世代）が届いても、後続の送信保留を解除しない。
+        app.on_app_event(AppEvent::Created {
+            seq: 0,
+            channel_id: "d1".into(),
+            channel_name: "dm:u1:u2".into(),
+            requested_encryption: false,
+            encrypted: false,
+            encrypt_dm_gen: stale_check_gen,
+        });
+        assert!(app.is_pending_encrypt_dm("d1"));
+
+        // 平文指定の DM 作成応答で `edm:` かつ `encrypted: false` の格下げ応答が返った場合も
+        // 保留を解除せず、格下げ警告を表示する（セルフ DM でも同様）。
+        let cur_encrypt_gen = app.encrypt_dm_gen;
+        app.on_app_event(AppEvent::Created {
+            seq: app.create_seq + 101,
+            channel_id: "d1".into(),
+            channel_name: "edm:u1:u2".into(),
+            requested_encryption: false,
+            encrypted: false,
+            encrypt_dm_gen: cur_encrypt_gen,
+        });
+        assert!(app.is_pending_encrypt_dm("d1"));
+        assert!(
+            app.notice
+                .as_ref()
+                .is_some_and(|(msg, _)| msg == e2ee_chat::DOWNGRADED)
+        );
+        app.known_encrypted_channels.remove("d1");
+        app.notice = None;
+        app.on_app_event(AppEvent::SelfDmCreated {
+            seq: app.create_seq + 102,
+            channel_id: "self-downgrade".into(),
+            channel_name: "edm:u1:u1".into(),
+            requested_encryption: false,
+            encrypted: false,
+            encrypt_dm_gen: cur_encrypt_gen,
+        });
+        assert!(app.known_encrypted_channels.contains("self-downgrade"));
+        assert!(
+            app.notice
+                .as_ref()
+                .is_some_and(|(msg, _)| msg == e2ee_chat::DOWNGRADED)
+        );
+        app.uncertain_encrypt_channels.remove("self-downgrade");
+        app.uncertain_encrypt_dm_names.remove("dm:u1:u1");
+        app.notice = None;
+
         // 開き直し時の主 DB 確認で `edm:` かつ `encrypted: false` の格下げ応答が返った場合は
         // 保留を解除せず、格下げの警告を通知する。
-        let cur_encrypt_gen = app.encrypt_dm_gen;
         app.on_app_event(AppEvent::DmEncryptionChecked {
             channel_id: "d1".into(),
             plain_name: "dm:u1:u2".into(),

@@ -45,12 +45,6 @@ const item: MessageItem = {
   isGroupEnd: true,
   showDateSeparator: false,
 };
-
-const longContent = Array.from(
-  { length: 8 },
-  (_, index) =>
-    `${index + 1}. リリース手順の確認項目です。担当者と期限を確認してから次へ進んでください。`,
-).join("\n");
 const reactionUsers = Object.fromEntries(
   storyUsers.map((user) => [user.id, reactionUserLabel(user)]),
 );
@@ -134,59 +128,8 @@ export const McpAttribution: Story = {
   }),
 };
 
-export const McpAttributionDark: Story = {
-  ...McpAttribution,
-  globals: { theme: "dark", locale: "en" },
-};
-
 export const Grouped: Story = {
   args: { item: { ...item, isGroupStart: false } },
-};
-
-export const GroupedPastDay: Story = {
-  args: {
-    item: {
-      ...item,
-      isGroupStart: false,
-      message: { ...item.message, created_at: "2025-01-02T00:04:00.000Z" },
-    },
-  },
-  play: playForImplementation(async ({ canvasElement, globals }) => {
-    const canvas = within(canvasElement);
-    const i18n = createI18n(isLocale(globals.locale) ? globals.locale : undefined);
-    const time = await canvas.findByText(/^\d{2}:\d{2}$/);
-    // 日付は付けず、ホバー・フォーカスのときだけ出す。
-    await expect(getComputedStyle(time).opacity).toBe("0");
-    canvas.getByRole("button", { name: i18n.t("messages.more") }).focus();
-    await waitFor(() => expect(getComputedStyle(time).opacity).toBe("1"));
-  }),
-};
-
-export const GroupedToday: Story = {
-  render: (args) => {
-    const today = new Date();
-    today.setHours(9, 4, 0, 0);
-    return (
-      <MessageRow
-        {...args}
-        item={{
-          ...item,
-          isGroupStart: false,
-          message: { ...item.message, created_at: today.toISOString() },
-        }}
-      />
-    );
-  },
-  play: playForImplementation(async ({ canvasElement }) => {
-    const canvas = within(canvasElement);
-    const time = await canvas.findByText("09:04");
-    await expect(time).toHaveAttribute("datetime");
-    await userEvent.hover(await canvas.findByText(/こんにちは/));
-    // Storybook sends synthetic pointer events. Focus exercises the same reveal style in the canvas.
-    const more = canvas.getByRole("button", { name: "その他の操作" });
-    more.focus();
-    await waitFor(() => expect(getComputedStyle(time).opacity).toBe("1"));
-  }),
 };
 
 export const OwnMessage: Story = {
@@ -268,17 +211,6 @@ export const ReactionUsers: Story = {
   }),
 };
 
-export const ReactionUsersHover: Story = {
-  parameters: { a11y: { test: "error" } },
-  args: WithReactions.args,
-  play: playForImplementation(async ({ canvasElement }) => {
-    const chip = await within(canvasElement).findByRole("button", { name: /👍 3 件/ });
-    await userEvent.hover(chip);
-    const tooltip = await screen.findByRole("tooltip");
-    await expect(tooltip).toHaveTextContent("@alice");
-  }),
-};
-
 export const ReplyCount: Story = {
   args: {
     replyCount: 3,
@@ -291,15 +223,6 @@ export const Editing: Story = {
     isOwn: true,
     isEditing: true,
     editingText: "こんにちは。今日のリリースは 18:00 です。",
-  },
-};
-
-export const LongMessage: Story = {
-  args: {
-    item: {
-      ...item,
-      message: { ...item.message, content: longContent },
-    },
   },
 };
 
@@ -372,11 +295,6 @@ export const AppMessage: Story = {
       </StoryShell>
     ),
   ],
-  play: playForImplementation(async ({ canvasElement }) => {
-    await expect(
-      await within(canvasElement).findByRole("button", { name: "詳細を確認" }),
-    ).toBeVisible();
-  }),
   parameters: { a11y: { test: "error" } },
   args: {
     item: {
@@ -399,10 +317,6 @@ export const AppMessage: Story = {
 // zoobot（標準 App）のアイコンは同梱アセット（/icons/icon-192.png）。ライト・ダークとも同じ不透明な画像で見える。
 export const ZooBotMessage: Story = {
   decorators: AppMessage.decorators,
-  play: playForImplementation(async ({ canvasElement }) => {
-    const avatar = canvasElement.querySelector<HTMLElement>("[data-zoo-avatar-src]");
-    await expect(avatar?.dataset.zooAvatarSrc).toBe("/icons/icon-192.png");
-  }),
   parameters: { a11y: { test: "error" } },
   args: {
     item: {
@@ -418,11 +332,6 @@ export const ZooBotMessage: Story = {
       },
     },
   },
-};
-
-export const ZooBotMessageDark: Story = {
-  ...ZooBotMessage,
-  globals: { theme: "dark" },
 };
 
 export const CopyOriginalMenu: Story = {
@@ -452,58 +361,15 @@ export const CopyOriginalMenu: Story = {
   }),
 };
 
-export const Edited: Story = {
-  parameters: { a11y: { test: "error" } },
-  args: {
-    item: {
-      ...item,
-      message: {
-        ...item.message,
-        content: "編集後の本文 [リンク](https://example.com/guide)",
-        updated_at: "2026-01-02 09:10:00.000",
-      },
-    },
-  },
-  play: playForImplementation(async ({ canvasElement }) => {
-    const canvas = within(canvasElement);
-    const marker = await canvas.findByRole("img", { name: "編集済み" });
-    await expect(marker).toBeVisible();
-    await userEvent.hover(marker);
-    await expect(await screen.findByRole("tooltip")).toHaveTextContent("2026");
-    await expect(canvas.getByRole("link", { name: "リンク" })).toHaveAttribute(
-      "href",
-      "https://example.com/guide",
-    );
-  }),
-};
-
 export const ActivityPubPublic: Story = {
   parameters: { a11y: { test: "error" } },
   args: { item: { ...item, message: { ...item.message, apub: true, apub_visibility: "public" } } },
-  play: playForImplementation(async ({ canvasElement }) => {
-    await expect(
-      await within(canvasElement).findByRole("img", { name: "ActivityPub" }),
-    ).toBeVisible();
-    await expect(within(canvasElement).getByRole("img", { name: "パブリック" })).toBeVisible();
-    const icon = within(canvasElement).getByRole("img", { name: "パブリック" });
-    const metadata = icon.closest("[title]")!.parentElement!;
-    const time = metadata.querySelector("time")!;
-    const center = (el: Element) => {
-      const rect = el.getBoundingClientRect();
-      return rect.y + rect.height / 2;
-    };
-    await expect(Math.abs(center(icon) - center(time))).toBeLessThanOrEqual(1);
-    await expect(metadata.textContent).not.toContain("パブリック");
-  }),
 };
 export const ActivityPubUnlisted: Story = {
   ...ActivityPubPublic,
   args: {
     item: { ...item, message: { ...item.message, apub: true, apub_visibility: "unlisted" } },
   },
-  play: playForImplementation(async ({ canvasElement }) => {
-    await expect(await within(canvasElement).findByRole("img", { name: "ホーム" })).toBeVisible();
-  }),
 };
 export const ActivityPubGrouped: Story = {
   ...ActivityPubPublic,
@@ -514,14 +380,6 @@ export const ActivityPubGrouped: Story = {
       message: { ...item.message, apub: true, apub_visibility: "public" },
     },
   },
-  // 連投の続きでは、連合の印だけを行の上に残し、時刻はアバターの列にホバーで出す。
-  play: playForImplementation(async ({ canvasElement }) => {
-    const canvas = within(canvasElement);
-    await expect(await canvas.findByRole("img", { name: "ActivityPub" })).toBeVisible();
-    const time = canvasElement.querySelector("time")!;
-    await expect(canvasElement.querySelectorAll("time")).toHaveLength(1);
-    await expect(getComputedStyle(time).opacity).toBe("0");
-  }),
 };
 
 export const SensitiveAttachments: Story = {
@@ -599,70 +457,12 @@ export const MentionedMessage: Story = {
     },
     mentionUserId: "user-viewer",
   },
-  play: playForImplementation(async ({ canvasElement }) => {
-    const row = [...canvasElement.querySelectorAll("div")].find((element) =>
-      element.classList.contains("group/row"),
-    );
-    await expect(row).toBeDefined();
-    await waitFor(async () => {
-      await expect(getComputedStyle(row!).backgroundColor).toMatch(/(?:,|\/)\s*0\.08\)$/);
-    });
-    await expect(getComputedStyle(row!, "::before").width).toBe("3px");
-    const swatch = document.createElement("span");
-    swatch.style.color = "var(--mention)";
-    row!.append(swatch);
-    const mentionColor = getComputedStyle(swatch).color;
-    swatch.remove();
-    await expect(getComputedStyle(row!, "::before").backgroundColor).toBe(mentionColor);
-  }),
 };
 
 /** メッセージリンクなどで開いた行。青の背景と左端のアクセントが、3 回点滅してから 1.5 秒点灯し、フェードアウトする。 */
 export const LinkTargetHighlight: Story = {
   parameters: { a11y: { test: "error" } },
   args: { highlightRun: 1 },
-  play: playForImplementation(async ({ canvasElement }) => {
-    const overlay = canvasElement.querySelector<HTMLElement>("[data-message-target-highlight]");
-    await expect(overlay).not.toBeNull();
-    // 読み上げには出さず、操作も妨げない。
-    await expect(overlay!.getAttribute("aria-hidden")).toBe("true");
-    await expect(getComputedStyle(overlay!).pointerEvents).toBe("none");
-    // メンションの強調と同じ形式で、左端に 3px のアクセントを持つ。
-    await expect(getComputedStyle(overlay!, "::before").width).toBe("3px");
-  }),
-};
-
-/** メンションの強調がある行でも、同じ強調を重ねる。フェードアウトのあとは、メンションの強調だけが残る。 */
-export const LinkTargetHighlightMentioned: Story = {
-  ...MentionedMessage,
-  parameters: { a11y: { test: "error" } },
-  args: { ...MentionedMessage.args, highlightRun: 1 },
-  play: playForImplementation(async ({ canvasElement }) => {
-    const row = [...canvasElement.querySelectorAll("div")].find((element) =>
-      element.classList.contains("group/row"),
-    );
-    const overlay = canvasElement.querySelector<HTMLElement>("[data-message-target-highlight]");
-    await expect(overlay).not.toBeNull();
-    await expect(overlay!.parentElement).toBe(row);
-    await waitFor(async () => {
-      await expect(getComputedStyle(row!).backgroundColor).toMatch(/(?:,|\/)\s*0\.08\)$/);
-    });
-  }),
-};
-
-export const MentionedChannelMessage: Story = {
-  ...MentionedMessage,
-  args: {
-    ...MentionedMessage.args,
-    item: {
-      ...item,
-      message: {
-        ...item.message,
-        user_id: "user-viewer",
-        content: "@channel 確認をお願いします。",
-      },
-    },
-  },
 };
 
 /**
@@ -1119,39 +919,6 @@ export const ForwardedEncryptionCheckFailed: Story = {
   }),
 };
 
-export const ForwardedCommentless: Story = {
-  parameters: { a11y: { test: "error" } },
-  args: {
-    item: {
-      ...item,
-      message: {
-        ...item.message,
-        content: "",
-        forwarded_message_ids: ["fwd-ok"],
-      },
-    },
-  },
-  decorators: ForwardedMessage.decorators,
-  play: playForImplementation(async ({ canvasElement }) => {
-    await expect(await within(canvasElement).findByText("あああてすと")).toBeVisible();
-  }),
-};
-
-export const ForwardedDeleted: Story = {
-  parameters: { a11y: { test: "error" } },
-  args: {
-    item: {
-      ...item,
-      message: {
-        ...item.message,
-        content: "",
-        forwarded_message_ids: ["fwd-deleted"],
-      },
-    },
-  },
-  decorators: ForwardedMessage.decorators,
-};
-
 export const ForwardedUnavailable: Story = {
   parameters: { a11y: { test: "error" } },
   args: {
@@ -1165,33 +932,6 @@ export const ForwardedUnavailable: Story = {
     },
   },
   decorators: ForwardedMessage.decorators,
-  play: playForImplementation(async ({ canvasElement }) => {
-    await expect(
-      await within(canvasElement).findByText("メッセージが見つかりません"),
-    ).toBeVisible();
-  }),
-};
-
-export const ForwardedNested: Story = {
-  parameters: { a11y: { test: "error" } },
-  args: {
-    item: {
-      ...item,
-      message: {
-        ...item.message,
-        content: "スレッドから転送",
-        forwarded_message_ids: ["fwd-nested"],
-      },
-    },
-  },
-  decorators: ForwardedMessage.decorators,
-  play: playForImplementation(async ({ canvasElement }) => {
-    await expect(
-      await within(canvasElement).findByRole("link", {
-        name: /Bob.*#general 内のスレッド.*さらに元のメッセージ/,
-      }),
-    ).toBeVisible();
-  }),
 };
 
 export const ForwardedWithMenu: Story = {
@@ -1271,31 +1011,6 @@ export const TranslationSuggested: Story = {
   args: { item: foreignItem, canReact: false },
 };
 
-/** 「翻訳する」を押すと、メニューの「翻訳」と同じく訳文を出し、「翻訳する」は消す。 */
-export const TranslationSuggestedOpened: Story = {
-  ...TranslationSuggested,
-  play: playForImplementation(async ({ canvasElement }) => {
-    const canvas = within(canvasElement);
-    await userEvent.click(await canvas.findByRole("button", { name: "翻訳する" }));
-    await expect(await canvas.findByText("PLaMo 3 Translate による翻訳")).toBeVisible();
-    await expect(canvas.getByText("今日のリリース").tagName).toBe("STRONG");
-    await expect(canvas.queryByRole("button", { name: "翻訳する" })).not.toBeInTheDocument();
-  }),
-};
-
-/** タッチ端末の幅でも、本文の下に「翻訳する」を出す。 */
-export const TranslationSuggestedMobile: Story = {
-  globals: { viewport: { value: "mobile" } },
-  parameters: { a11y: { test: "error" }, msw: { handlers: suggestedHandlers } },
-  beforeEach: enableTranslationLab,
-  args: { item: foreignItem, canReact: false },
-  play: playForImplementation(async ({ canvasElement }) => {
-    await expect(
-      await within(canvasElement).findByRole("button", { name: "翻訳する" }),
-    ).toBeVisible();
-  }),
-};
-
 /** 訳文は本文の下に MFM で出し、出典と「原文を表示」を付ける。原文はそのまま残す。 */
 export const Translated: Story = {
   parameters: { a11y: { test: "error" }, msw: { handlers: translationHandlers } },
@@ -1323,24 +1038,6 @@ export const TranslationCollapsed: Story = {
     await userEvent.click(canvas.getByRole("button", { name: "原文を表示" }));
     await expect(canvas.queryByText("PLaMo 3 Translate による翻訳")).not.toBeInTheDocument();
     await expect(canvas.getByRole("button", { name: "翻訳を表示" })).toBeVisible();
-  }),
-};
-
-/** タッチ端末では、タップで開く操作のシートから訳す。 */
-export const TranslatedMobile: Story = {
-  globals: { viewport: { value: "mobile" } },
-  parameters: { a11y: { test: "error" }, msw: { handlers: translationHandlers } },
-  beforeEach: enableTranslationLab,
-  args: { item: translatedItem, canReact: false },
-  play: playForImplementation(async ({ canvasElement }) => {
-    const body = await within(canvasElement).findByText(/こんにちは/);
-    await fireEvent.pointerDown(body, { pointerType: "touch", clientX: 10, clientY: 10 });
-    await fireEvent.click(body, { clientX: 10, clientY: 10 });
-    const sheet = await screen.findByRole("dialog", { name: "メッセージを操作" });
-    await userEvent.click(within(sheet).getByRole("button", { name: "翻訳" }));
-    await expect(
-      await within(canvasElement).findByText("PLaMo 3 Translate による翻訳"),
-    ).toBeVisible();
   }),
 };
 

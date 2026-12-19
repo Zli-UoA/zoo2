@@ -39,7 +39,11 @@ use crate::{
 const ATTEMPTS: usize = 3;
 
 pub fn router() -> Router<AppState> {
-    Router::new().route("/api/channels/{id}/encrypt", post(encrypt_channel))
+    Router::new()
+        .route("/api/channels/{id}/encrypt", post(encrypt_channel))
+        .layer(axum::middleware::map_response(
+            crate::routes::response::sensitive,
+        ))
 }
 
 pub(crate) async fn encrypt_channel(
@@ -253,17 +257,7 @@ pub(crate) async fn apply_channel_encryption(
     // ロックしているので、今ある行はすべて切り替えの前に平文のチャンネルとして presign したもの）。発行済みの署名付き URL への
     // PUT が切り替えのあとに終わると、平文の本体がストレージに残るため（紐付けは DB のトリガーが拒否するので、
     // メッセージには入らない）。オブジェクトはコミットのあとに消し、署名付き URL の期限が切れたあとにもう一度消す。
-    let orphans: Vec<String> = rows(
-        tx,
-        "DELETE FROM attachments
-         WHERE channel_id = $1 AND message_id IS NULL
-         RETURNING json_build_object('key', storage_key)::text",
-        &[channel_id],
-    )
-    .await?
-    .into_iter()
-    .filter_map(|row| row["key"].as_str().map(str::to_owned))
-    .collect();
+    let orphans = citadel_media::delete_unattached_channel_uploads(tx, channel_id).await?;
     Ok(orphans)
 }
 
@@ -282,7 +276,7 @@ pub(crate) fn remove_orphan_objects(state: &AppState, keys: Vec<String>) {
             }
             for key in keys
                 .iter()
-                .flat_map(|key| [super::home_images::thumbnail_key(key), key.clone()])
+                .flat_map(|key| [citadel_media::home_images::thumbnail_key(key), key.clone()])
             {
                 if let Err(e) = client
                     .delete_object()

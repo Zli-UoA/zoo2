@@ -7275,8 +7275,10 @@ mod tests {
         app.on_app_event(AppEvent::Created {
             seq: app.create_seq,
             channel_id: "c2".into(),
+            channel_name: "secret".into(),
             requested_encryption: true,
             encrypted: false,
+            encrypt_dm_gen: 0,
         });
         assert_eq!(app.current.as_deref(), Some("c2"));
         assert_eq!(

@@ -243,6 +243,49 @@ async fn test_shape_proxy_and_authorization() -> anyhow::Result<()> {
     Ok(())
 }
 
+#[tokio::test]
+async fn connect_preflight_respects_allowed_origins() -> anyhow::Result<()> {
+    let mut config = Config::from_env();
+    config.dev_auth_enabled = false;
+    config.cors_allowed_origins = vec!["https://allowed.example".into()];
+    let db = init_db(&config.database_url).await?;
+    let app = create_router(AppState::new(db, config));
+
+    for (origin, allowed) in [
+        ("https://allowed.example", true),
+        ("https://other.example", false),
+    ] {
+        let response = app.clone().oneshot(Request::builder()
+            .method("OPTIONS")
+            .uri("/api/rpc/zoo.session.v1.SessionService/GetBootstrap")
+            .header("Origin", origin)
+            .header("Access-Control-Request-Method", "POST")
+            .header("Access-Control-Request-Headers", "authorization,content-type,connect-protocol-version,connect-timeout-ms,idempotency-key")
+            .body(Body::empty())?).await?;
+        assert_eq!(response.status(), StatusCode::OK);
+        assert_eq!(
+            response
+                .headers()
+                .get("access-control-allow-origin")
+                .and_then(|v| v.to_str().ok()),
+            allowed.then_some(origin)
+        );
+        if allowed {
+            let headers = response.headers()["access-control-allow-headers"].to_str()?;
+            for required in [
+                "authorization",
+                "content-type",
+                "connect-protocol-version",
+                "connect-timeout-ms",
+                "idempotency-key",
+            ] {
+                assert!(headers.split(',').any(|header| header.trim() == required));
+            }
+        }
+    }
+    Ok(())
+}
+
 /// #46: CORS は allowlist のみ許可し、未許可オリジンには ACAO を返さない
 #[tokio::test]
 async fn test_cors_allowlist() -> anyhow::Result<()> {

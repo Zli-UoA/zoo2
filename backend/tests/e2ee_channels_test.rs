@@ -3,6 +3,8 @@
 //!
 //! クロス署名鍵の変更と鍵バックアップの版の作成での増加は、再認証の仕組みがある `e2ee_keys_test.rs` で確かめる。
 
+#[path = "support/test_db.rs"]
+mod test_db;
 use std::time::Duration;
 
 use axum::{
@@ -112,7 +114,7 @@ impl Env {
     async fn query(&self, sql: &str, params: &[&str]) -> Vec<Value> {
         let mut db = self.db.clone();
         let mut tx = db.transaction().await.unwrap();
-        let rows = backend::apps::query(&mut tx, sql, params).await.unwrap();
+        let rows = crate::test_db::query(&mut tx, sql, params).await.unwrap();
         tx.commit().await.unwrap();
         rows
     }
@@ -1787,7 +1789,7 @@ async fn guest_additions_lock_the_user_row_before_the_member_lock() {
     // 無効化と同じく、users の行を更新してから（一括の増加で）メンバー単位のロックを取ったまま止める。
     let mut db = env.db.clone();
     let mut tx = db.transaction().await.unwrap();
-    let blocker_pid = backend::apps::query(
+    let blocker_pid = crate::test_db::query(
         &mut tx,
         "SELECT json_build_object('pid', pg_backend_pid())::text",
         &[],
@@ -1836,7 +1838,7 @@ async fn member_additions_recheck_deactivation_after_waiting_for_users_lock() ->
     // 対象の users 行を未コミットのまま持つ（対象の行を書く並行処理なら何でもよい）。
     let mut blocker_db = env.db.clone();
     let mut blocker = blocker_db.transaction().await?;
-    let blocker_pid = backend::apps::query(
+    let blocker_pid = crate::test_db::query(
         &mut blocker,
         "SELECT json_build_object('pid', pg_backend_pid())::text",
         &[],
@@ -1895,7 +1897,7 @@ async fn member_additions_recheck_deactivation_after_waiting_for_users_lock() ->
 
     let mut blocker_db = env.db.clone();
     let mut blocker = blocker_db.transaction().await?;
-    let blocker_pid = backend::apps::query(
+    let blocker_pid = crate::test_db::query(
         &mut blocker,
         "SELECT json_build_object('pid', pg_backend_pid())::text",
         &[],
@@ -1971,7 +1973,7 @@ async fn direct_join_rechecks_guest_status_after_waiting_for_user_lock() -> anyh
     // before checking guest status and reject after this update commits.
     let mut blocker_db = env.db.clone();
     let mut blocker = blocker_db.transaction().await?;
-    let blocker_pid = backend::apps::query(
+    let blocker_pid = crate::test_db::query(
         &mut blocker,
         "SELECT json_build_object('pid', pg_backend_pid())::text",
         &[],
@@ -2063,7 +2065,7 @@ async fn encrypted_dm_pins_guest_status_before_waiting_for_member_lock() -> anyh
     let bob = env.user_without_default_channels().await;
     let mut blocker_db = env.db.clone();
     let mut blocker = blocker_db.transaction().await?;
-    let blocker_pid = backend::apps::query(
+    let blocker_pid = crate::test_db::query(
         &mut blocker,
         "SELECT json_build_object('pid', pg_backend_pid())::text",
         &[],

@@ -215,17 +215,17 @@ for (const [name, input, expected, hostedExpected] of cases) {
   });
 }
 
-const fixedJobs = {"pr-assign.yaml": ["assign"], "flux-status.yaml": ["report"],"cd-preview-label.yaml": ["label"], "cd-image-cleanup.yaml": ["preview", "production"], "ci-flux-status.yaml": ["test"], "cd-images.yaml": ["promote", "publish"], "cd-storybook.yaml": ["deploy"], "cd-db-erd.yaml": ["deploy"], "deployment-badges.yaml": ["test", "publish"], "terraform-r2.yaml": ["apply", "plan", "validate"]};
+const fixedJobs = {"pr-assign.yaml": ["assign"], "flux-status.yaml": ["report"],"cd-preview-label.yaml": ["label"], "cd-image-cleanup.yaml": ["preview", "production"], "ci-flux-status.yaml": ["test"], "cd-images.yaml": ["promote", "publish"], "cd-db-erd.yaml": ["deploy"], "deployment-badges.yaml": ["test", "publish"], "terraform-r2.yaml": ["apply", "plan", "validate"]};
 const dockerJobs = {"cd-db-erd.yaml": ["build"], "ci-github-bot.yaml": ["test", "publish"], "ci-mcp.yaml": ["test", "publish"], "ci-backend.yaml": ["deploy-image", "e2e", "shared-emoji-projection"], "ci-frontend.yaml": ["container", "proxy"], "ci-frontend-auth-e2e.yaml": ["oidc-e2e"], "ci-frontend-e2ee-e2e.yaml": ["e2ee-e2e"], "cd-images.yaml": ["build"], "ci-db-erd.yaml": ["check"], "ci-sfu-bridge.yaml": ["test"], "ci-zoobot.yaml": ["integration"]};
 // Kotlin builds use hosted runners for memory and the preinstalled Android SDK.
-const hostedJobs = {"cd-images.yaml": ["plan"], "automerge-gate.yaml": ["resolve", "gate"], "pr-review-relay.yaml": ["relay"], "pr-images.yaml": ["test", "publish", "cleanup"], "select-tests.yaml": ["select"], "ci-android.yaml": ["android", "publish-main"], "cd-storybook.yaml": ["build"],
+const hostedJobs = {"cd-images.yaml": ["plan"], "pr-review-relay.yaml": ["relay"], "pr-images.yaml": ["test", "publish", "cleanup"], "select-tests.yaml": ["select"], "ci-android.yaml": ["android", "publish-main"], "cd-storybook-label.yaml": ["label"], "cd-storybook.yaml": ["check", "build"],
   "ci-desktop-tauri.yaml": ["check"],
   "ci-frontend.yaml": ["browser-test"],
   // merge_group には fork の情報がなく、キューに入った PR のコードを self-hosted で動かさない。
   "merge-queue.yaml": ["changes", "all-passed"]};
 // macOS 向けのビルドがあるため、GitHub ホストの実行先だけを使うジョブ。PR では動かないワークフローに限る。
 // macOS・Windows でビルドを確かめるジョブ。GitHub ホストの実行先を使う (公開リポジトリなので無料)。
-const macJobs = {"ci-desktop-tauri.yaml": ["macos"], "ci-ios.yaml": ["check", "capture"]};
+const macJobs = {"ci-desktop-tauri.yaml": ["macos"], "ci-ios.yaml": ["check", "capture"], "ci-rpc.yaml": ["schema"]};
 const windowsJobs = {"ci-desktop-tauri.yaml": ["windows"]};
 // Keep timing comparisons on a fixed hosted OS, independent of shared runners.
 const benchmarkJobs = {"ci-home-query-budget.yaml": {"query-budget": "ubuntu-24.04"}, "ci-read-state-worker-budget.yaml": {"query-budget": "ubuntu-24.04"}, "ci-phone-query-budget.yaml": {"query-budget": "ubuntu-24.04"}, "ci-search-query-budget.yaml": {"query-budget": "ubuntu-24.04"}, "ci-components-query-budget.yaml": {"query-budget": "ubuntu-24.04"}};
@@ -334,6 +334,41 @@ function assertSelectorIndependent(block, label) {
   assert.doesNotMatch(block, /needs\.runner\./, label);
 }
 
+test('gate uses light only for trusted main workflow runs with one same-repo PR', () => {
+  const gate = readFileSync(new URL('.github/workflows/automerge-gate.yaml', root), 'utf8');
+  const [resolve, writer] = gate.split('  resolve:\n')[1].split('  gate:\n');
+  assert.match(writer, /^    runs-on: \*gate-runner$/m);
+  // These expressions only use property access, comparisons and boolean operators.
+  const expression = resolve.match(/runs-on: &gate-runner >-\s+\$\{\{([^}]+)\}\}/)[1];
+  const choose = new Function('github', 'vars', `return (${expression})`);
+  const light = 'zli-k8s-light';
+  const repository = 'Zli-UoA/zoo2';
+  const pr = {head: {repo: {id: 123}}};
+  const run = {event: 'pull_request', head_repository: {full_name: repository}, pull_requests: [pr]};
+  const github = {repository, event_name: 'workflow_run', ref: 'refs/heads/main',
+    event: {repository: {id: 123, default_branch: 'main'}, workflow_run: run}};
+  const enabled = {CI_LIGHT_RUNNER: light};
+  assert.equal(choose(github, enabled), light);
+  const review = {...github.event, workflow_run: {...run, event: 'pull_request_review'}};
+  assert.equal(choose({...github, event: review}, enabled), light);
+  for (const variable of [undefined, '', 'zli-k8s-heavy']) {
+    assert.equal(choose(github, {CI_LIGHT_RUNNER: variable}), H);
+  }
+  for (const event_name of ['pull_request', 'pull_request_target', 'workflow_dispatch', 'check_run', 'check_suite']) {
+    assert.equal(choose({...github, event_name}, enabled), H, event_name);
+  }
+  assert.equal(choose({...github, ref: 'refs/heads/topic'}, enabled), H);
+  for (const change of [{head_repository: {full_name: 'fork/zoo2'}}, {head_repository: null},
+    {pull_requests: []}, {pull_requests: [pr, pr]}, {pull_requests: [{head: {repo: {id: 456}}}]},
+    {event: 'merge_group'}]) {
+    assert.equal(choose({...github, event: {...github.event, workflow_run: {...run, ...change}}}, enabled), H);
+  }
+  for (const job of [resolve, writer]) {
+    const ref = job.match(/ref: \$\{\{([^}]+)\}\}/)[1];
+    assert.equal(new Function('github', `return (${ref})`)(github), 'refs/heads/main');
+  }
+});
+
 test('every workload uses the right output and protects fork PRs', () => {
   const dir = new URL('.github/workflows/', root);
   let checked = 0;
@@ -391,7 +426,10 @@ test('every workload uses the right output and protects fork PRs', () => {
         checked++;
         continue;
       }
-      if (hosted) {
+      const gate = file === 'automerge-gate.yaml' && ['resolve', 'gate'].includes(id);
+      if (gate) {
+        assertSelectorIndependent(block, `${file}/${id}: selector dependency`);
+      } else if (hosted) {
         assert.match(block, /^    runs-on: ubuntu-latest$/m, `${file}/${id}: hosted for all PRs`);
         assertSelectorIndependent(block, `${file}/${id}: selector dependency`);
       } else if (productionImages) {
@@ -400,6 +438,10 @@ test('every workload uses the right output and protects fork PRs', () => {
         assert.match(block, /github.event_name != 'pull_request(?:_target)?'/);
         assert.match(block, /^    environment: production-images$/m);
         assertSelectorIndependent(block, `${file}/${id}: selector dependency`);
+      } else if (file === "cd-storybook.yaml" && id === "deploy") {
+        assert.match(block, /^    runs-on: zli-kubecamp-no-docker$/m);
+        assert.match(text, /^  workflow_dispatch:$/m);
+        assertSelectorIndependent(block, "Storybook deploy: selector dependency");
       } else if (fixed) {
         assert.match(block, /runs-on:.*\|\| 'zli-kubecamp-no-docker' \}\}/, `${file}/${id}: fixed pool`);
         assertSelectorIndependent(block, `${file}/${id}: selector dependency`);
@@ -414,7 +456,7 @@ test('every workload uses the right output and protects fork PRs', () => {
         }
       }
       const line = block.split('\n').find(x => x.startsWith('    runs-on:'));
-      if (line && !hosted && !productionImages) {
+      if (line && !hosted && !productionImages && !gate && file !== "cd-storybook.yaml") {
         // merge_group には元 PR の fork 情報がないため、キューで動く workflow は常に GitHub-hosted にする。
         const fork = queued.has(file) ? "(github.event.pull_request.head.repo.fork || github.event_name == 'merge_group')" : 'github.event.pull_request.head.repo.fork';
         assert.ok(line.includes(`${fork} && '${H}' ||`), `${file}/${id}: fork guard`);

@@ -6,50 +6,91 @@ use super::{
 use axum::{
     Json, Router,
     extract::{Path, State},
+    middleware,
     routing::{delete, get, patch, post},
 };
 
+use crate::routes::response::{CachePolicy, conditional_json, json_etag, revalidate_read};
+
 pub fn router() -> Router<AppState> {
     Router::new()
-        .route("/api/users/me/profile", get(my_profile).patch(profile))
-        .route("/api/users/{id}/profile", get(user_profile))
+        .route(
+            "/api/users/me/profile",
+            get(my_profile)
+                .layer(middleware::map_response(revalidate_read))
+                .patch(profile),
+        )
+        .route(
+            "/api/users/{id}/profile",
+            get(user_profile).layer(middleware::map_response(revalidate_read)),
+        )
         .route("/api/users/{id}/guest", patch(guest_status))
         .route("/api/presence/heartbeat", post(heartbeat))
         .route(
             "/api/channels/{channel}/settings",
-            get(channel_settings).patch(settings),
+            get(channel_settings)
+                .layer(middleware::map_response(revalidate_read))
+                .patch(settings),
         )
         .route("/api/channels/{channel}/view", post(view))
-        .route("/api/conversation-views", get(views))
+        .route(
+            "/api/conversation-views",
+            get(views).layer(middleware::map_response(revalidate_read)),
+        )
         .route("/api/channels/{channel}/history", delete(clear_history))
-        .route("/api/channels/{channel}/pins", get(pins).post(add_pin))
+        .route(
+            "/api/channels/{channel}/pins",
+            get(pins)
+                .layer(middleware::map_response(revalidate_read))
+                .post(add_pin),
+        )
         .route(
             "/api/channels/{channel}/pins/{kind}/{id}",
             delete(remove_pin),
         )
         .route("/api/stars", get(stars).post(add_star))
         .route("/api/stars/{kind}/{id}", delete(remove_star))
-        .route("/api/emoji-service", get(emoji_service))
-        .route("/api/emoji-shortcodes", get(emoji_shortcodes))
-        .route("/api/emoji-accounts", get(emoji_accounts))
+        .route(
+            "/api/emoji-service",
+            get(emoji_service).layer(middleware::map_response(revalidate_read)),
+        )
+        .route(
+            "/api/emoji-shortcodes",
+            get(emoji_shortcodes).layer(middleware::map_response(revalidate_read)),
+        )
+        .route(
+            "/api/emoji-accounts",
+            get(emoji_accounts).layer(middleware::map_response(revalidate_read)),
+        )
         .route("/api/emojis", get(emojis).post(put_emoji))
         // 静的ルートでも、登録可能な名前 `sync` の取得・削除は名前指定のハンドラーへ渡す。
         .route(
             "/api/emojis/sync",
-            post(sync_emojis)
-                .get(sync_named_emoji)
+            get(sync_named_emoji)
+                .layer(middleware::map_response(revalidate_read))
+                .post(sync_emojis)
                 .delete(remove_sync_named_emoji),
         )
         .route(
             "/api/emojis/upload",
             get(upload_named_emoji)
+                .layer(middleware::map_response(revalidate_read))
                 .post(upload_emoji)
                 .delete(remove_upload_named_emoji)
                 .layer(axum::extract::DefaultBodyLimit::max(3 * 1024 * 1024)),
         )
-        .route("/api/emoji-images/{id}", get(emoji_image))
-        .route("/api/emojis/{name}", get(emoji).delete(remove_emoji))
-        .route("/api/workspace", get(workspace).patch(update_workspace))
+        .route(
+            "/api/emojis/{name}",
+            get(emoji)
+                .layer(middleware::map_response(revalidate_read))
+                .delete(remove_emoji),
+        )
+        .route(
+            "/api/workspace",
+            get(workspace)
+                .layer(middleware::map_response(revalidate_read))
+                .patch(update_workspace),
+        )
         .route("/api/usergroups", get(groups).post(create_group))
         .route("/api/usergroups/{id}", patch(update_group))
         .route(
@@ -105,7 +146,7 @@ pub fn router() -> Router<AppState> {
         )
         .route("/api/apps/v1/stars", get(stars).post(add_star))
         .route("/api/apps/v1/stars/{kind}/{id}", delete(remove_star))
-        .route("/api/apps/v1/emojis", get(emojis).post(put_emoji))
+        .route("/api/apps/v1/emojis", get(app_emojis).post(put_emoji))
         .route(
             "/api/apps/v1/emojis/upload",
             get(upload_named_emoji)
@@ -167,7 +208,20 @@ pub fn router() -> Router<AppState> {
         )
         .route("/api/apps/v1/files/{id}/public-link", post(public_file))
         .route("/api/public-files/{token}", get(public_download))
-        .layer(axum::middleware::map_response(super::no_store))
+        .layer(middleware::map_response(super::no_store))
+        .route(
+            "/api/emoji-images/{id}",
+            get(emoji_image).layer(middleware::map_response(
+                |response: axum::response::Response| async move {
+                    let policy = if response.status() == axum::http::StatusCode::OK {
+                        CachePolicy::PublicVersioned
+                    } else {
+                        CachePolicy::Sensitive
+                    };
+                    policy.apply(response)
+                },
+            )),
+        )
 }
 async fn my_profile(State(s): State<AppState>, a: Actor) -> Result<Json<Value>, AppError> {
     a.require("users:read")?;
@@ -302,12 +356,18 @@ async fn profile(
     }
     let expires = b.status_expires_at.as_ref().map(timestamp).transpose()?;
     let body = json!({"display_name":b.display_name,"status_text":b.status_text,"status_emoji":b.status_emoji,"status_expires_at":expires,"fields":b.fields});
-    let v=one(&mut tx,"UPDATE users SET display_name=COALESCE($2::jsonb->>'display_name',display_name),status_text=COALESCE($2::jsonb->>'status_text',status_text),status_emoji=COALESCE($2::jsonb->>'status_emoji',status_emoji),status_expires_at=CASE WHEN $2::jsonb->>'status_expires_at' IS NOT NULL THEN NULLIF($2::jsonb->>'status_expires_at','')::timestamptz ELSE status_expires_at END,profile_fields=CASE WHEN $2::jsonb->'fields'<>'null'::jsonb THEN ($2::jsonb->'fields')::text ELSE profile_fields END,updated_at=CURRENT_TIMESTAMP WHERE id=$1 RETURNING json_build_object('id',id,'status_text',status_text,'status_emoji',status_emoji,'fields',profile_fields::jsonb)::text",&[&a.user.id,&body.to_string()]).await?;
+    let v = citadel_core::user_profiles::update_profile(&mut tx, &a.user.id, &body.to_string())
+        .await?
+        .ok_or_else(super::resource_not_found)?;
     if b.preferences.is_some() || b.presence.is_some() || b.dnd_until.is_some() {
         let dnd = b.dnd_until.as_ref().map(timestamp).transpose()?;
         let settings = json!({"preferences":b.preferences,"presence":b.presence,"dnd_until":dnd});
-        one(&mut tx,"INSERT INTO user_event_settings(user_id) VALUES($1) ON CONFLICT(user_id) DO UPDATE SET user_id=EXCLUDED.user_id RETURNING '{}'::text",&[&a.user.id]).await?;
-        toasty::sql::statement("UPDATE user_event_settings SET preferences=CASE WHEN $2::jsonb->'preferences'<>'null'::jsonb THEN ($2::jsonb->'preferences')::text ELSE preferences END,presence_override=COALESCE($2::jsonb->>'presence',presence_override),presence=CASE WHEN $2::jsonb->>'presence'='away' THEN 'away' WHEN $2::jsonb->>'presence'='auto' THEN CASE WHEN active_until>now() THEN 'active' ELSE 'away' END ELSE presence END,dnd_until=CASE WHEN $2::jsonb->>'dnd_until' IS NOT NULL THEN NULLIF($2::jsonb->>'dnd_until','')::timestamptz ELSE dnd_until END WHERE user_id=$1").bind(a.user.id.as_str()).bind(settings.to_string()).exec(&mut tx).await?;
+        citadel_core::user_profiles::update_event_preferences(
+            &mut tx,
+            &a.user.id,
+            &settings.to_string(),
+        )
+        .await?;
     }
     tx.commit().await?;
     Ok(Json(v))
@@ -316,7 +376,9 @@ async fn heartbeat(State(s): State<AppState>, a: Actor) -> Result<Json<Value>, A
     a.require("users:write")?;
     let mut db = s.db.clone();
     let mut tx = db.transaction().await?;
-    let v=one(&mut tx,"INSERT INTO user_event_settings(user_id,presence,active_until) VALUES($1,'active',now()+interval '90 seconds') ON CONFLICT(user_id) DO UPDATE SET active_until=EXCLUDED.active_until,presence=CASE WHEN user_event_settings.presence_override='away' THEN 'away' ELSE 'active' END RETURNING json_build_object('presence',presence)::text",&[&a.user.id]).await?;
+    let v = citadel_core::user_profiles::record_activity(&mut tx, &a.user.id)
+        .await?
+        .ok_or_else(super::resource_not_found)?;
     tx.commit().await?;
     Ok(Json(v))
 }
@@ -343,7 +405,9 @@ async fn guest_status(
             "An administrator cannot restrict their own account".into(),
         ));
     }
-    let v=one(&mut tx,"UPDATE users SET guest_kind=$2 WHERE id=$1 AND NOT is_bot RETURNING json_build_object('id',id,'guest_kind',guest_kind)::text",&[&id,&b.kind]).await?;
+    let v = citadel_core::user_profiles::set_guest_kind(&mut tx, &id, &b.kind)
+        .await?
+        .ok_or_else(super::resource_not_found)?;
     tx.commit().await?;
     Ok(Json(v))
 }
@@ -388,7 +452,13 @@ async fn settings(
     let mut tx = db.transaction().await?;
     a.channel_manager(&mut tx, &s, &channel).await?;
     events::actor_context(&mut tx, &a.user.id).await?;
-    let v=one(&mut tx,"UPDATE channels SET topic=COALESCE($2::jsonb->>'topic',topic),description=COALESCE($2::jsonb->>'purpose',description),posting_policy=COALESCE($2::jsonb->>'posting_policy',posting_policy),updated_at=CURRENT_TIMESTAMP WHERE id=$1 RETURNING json_build_object('id',id,'topic',topic,'purpose',description,'posting_policy',posting_policy)::text",&[&channel,&json!({"topic":b.topic,"purpose":b.purpose,"posting_policy":b.posting_policy}).to_string()]).await?;
+    let v = citadel_core::conversation_settings::update_posting_details(
+        &mut tx,
+        &channel,
+        &json!({"topic":b.topic,"purpose":b.purpose,"posting_policy":b.posting_policy}).to_string(),
+    )
+    .await?
+    .ok_or_else(super::resource_not_found)?;
     tx.commit().await?;
     Ok(Json(v))
 }
@@ -406,7 +476,14 @@ async fn view(
     let mut db = s.db.clone();
     let mut tx = db.transaction().await?;
     a.channel(&mut tx, &channel, false).await?;
-    let v=one(&mut tx,"INSERT INTO conversation_views VALUES($1,$2,$3::boolean) ON CONFLICT(user_id,channel_id) DO UPDATE SET is_open=EXCLUDED.is_open RETURNING json_build_object('channel_id',channel_id,'open',is_open)::text",&[&a.user.id,&channel,if b.open{"true"}else{"false"}]).await?;
+    let v = citadel_core::conversation_settings::set_open(
+        &mut tx,
+        &a.user.id,
+        &channel,
+        if b.open { "true" } else { "false" },
+    )
+    .await?
+    .ok_or_else(super::resource_not_found)?;
     tx.commit().await?;
     Ok(Json(v))
 }
@@ -426,7 +503,9 @@ async fn clear_history(
     let mut tx = db.transaction().await?;
     a.channel_manager(&mut tx, &s, &channel).await?;
     events::actor_context(&mut tx, &a.user.id).await?;
-    let v=one(&mut tx,"WITH changed AS(UPDATE messages SET deleted_at=CURRENT_TIMESTAMP WHERE channel_id=$1 AND deleted_at IS NULL RETURNING id) SELECT json_build_object('deleted',count(*))::text FROM changed",&[&channel]).await?;
+    let v = citadel_core::conversation_settings::clear_history(&mut tx, &channel)
+        .await?
+        .ok_or_else(super::resource_not_found)?;
     if v["deleted"].as_u64().unwrap_or(0) > 0 {
         events::emit(
             &mut tx,
@@ -492,7 +571,14 @@ async fn add_pin(
     let mut tx = db.transaction().await?;
     a.channel(&mut tx, &channel, true).await?;
     item_channel(&mut tx, &a, &b).await?;
-    toasty::sql::statement("INSERT INTO channel_pins(channel_id,item_type,item_id,created_by) VALUES($1,$2,$3,$4) ON CONFLICT DO NOTHING").bind(channel).bind(b.item_type).bind(b.item_id).bind(a.user.id).exec(&mut tx).await?;
+    citadel_core::conversation_items::pin_item(
+        &mut tx,
+        &channel,
+        &b.item_type,
+        &b.item_id,
+        &a.user.id,
+    )
+    .await?;
     tx.commit().await?;
     Ok(Json(json!({"ok":true})))
 }
@@ -505,14 +591,7 @@ async fn remove_pin(
     let mut db = s.db.clone();
     let mut tx = db.transaction().await?;
     a.channel(&mut tx, &channel, true).await?;
-    toasty::sql::statement(
-        "DELETE FROM channel_pins WHERE channel_id=$1 AND item_type=$2 AND item_id=$3",
-    )
-    .bind(channel)
-    .bind(kind)
-    .bind(id)
-    .exec(&mut tx)
-    .await?;
+    citadel_core::conversation_items::unpin_item(&mut tx, &channel, &kind, &id).await?;
     tx.commit().await?;
     Ok(Json(json!({"ok":true})))
 }
@@ -553,7 +632,14 @@ async fn add_star(
     let mut db = s.db.clone();
     let mut tx = db.transaction().await?;
     let channel = item_channel(&mut tx, &a, &b).await?;
-    toasty::sql::statement("INSERT INTO saved_items(user_id,item_type,item_id,channel_id) VALUES($1,$2,$3,$4) ON CONFLICT DO NOTHING").bind(a.user.id).bind(b.item_type).bind(b.item_id).bind(channel).exec(&mut tx).await?;
+    citadel_core::conversation_items::save_item(
+        &mut tx,
+        &a.user.id,
+        &b.item_type,
+        &b.item_id,
+        &channel,
+    )
+    .await?;
     tx.commit().await?;
     Ok(Json(json!({"ok":true})))
 }
@@ -565,23 +651,23 @@ async fn remove_star(
     a.require("stars:write")?;
     let mut db = s.db.clone();
     let mut tx = db.transaction().await?;
-    toasty::sql::statement(
-        "DELETE FROM saved_items WHERE user_id=$1 AND item_type=$2 AND item_id=$3",
-    )
-    .bind(a.user.id)
-    .bind(kind)
-    .bind(id)
-    .exec(&mut tx)
-    .await?;
+    citadel_core::conversation_items::unsave_item(&mut tx, &a.user.id, &kind, &id).await?;
     tx.commit().await?;
     Ok(Json(json!({"ok":true})))
 }
 
 async fn emoji_shortcodes(_user: crate::auth::AuthUser) -> Result<Json<Value>, AppError> {
-    Ok(Json(crate::emoji_shortcodes::catalog().await?))
+    Ok(Json(
+        citadel_media::emoji_shortcodes::catalog(crate::emoji_service::service_url()?).await?,
+    ))
 }
 async fn emoji_accounts(_user: crate::auth::AuthUser) -> Result<Json<Value>, AppError> {
-    Ok(Json(crate::emoji_accounts::catalog().await?))
+    Ok(Json(
+        citadel_media::emoji_accounts::catalog(
+            std::env::var("EMOJI_ACCOUNT_PROFILE_URL").ok().as_deref(),
+        )
+        .await?,
+    ))
 }
 
 async fn emoji_service(_user: crate::auth::AuthUser) -> Result<Json<Value>, AppError> {
@@ -590,67 +676,40 @@ async fn emoji_service(_user: crate::auth::AuthUser) -> Result<Json<Value>, AppE
     ))
 }
 
-/// 一覧本文とそのsha256のETag。ブラウザーのHTTPキャッシュ（max-age）は使わず、再検証だけを安くする。
-async fn emoji_catalog(s: &AppState) -> Result<(String, String), AppError> {
+async fn emoji_catalog(s: &AppState) -> Result<Value, AppError> {
     let mut db = s.db.clone();
     let mut tx = db.transaction().await?;
-    let body = json!(
-        query(
-            &mut tx,
-            "SELECT row_to_json(e)::text FROM display_workspace_emojis e ORDER BY name",
-            &[]
-        )
-        .await?
-    )
-    .to_string();
-    let etag = format!(
-        "\"{}\"",
-        openssl::sha::sha256(body.as_bytes())
-            .iter()
-            .map(|b| format!("{b:02x}"))
-            .collect::<String>()
-    );
-    Ok((body, etag))
+    Ok(json!(
+        citadel_media::workspace_emoji::list_displayed(&mut tx).await?
+    ))
 }
-fn etag_matches(headers: &axum::http::HeaderMap, etag: &str) -> bool {
-    headers
-        .get_all(axum::http::header::IF_NONE_MATCH)
-        .iter()
-        .filter_map(|v| v.to_str().ok())
-        .flat_map(|v| v.split(','))
-        .any(|v| {
-            let v = v.trim();
-            v == "*" || v.strip_prefix("W/").unwrap_or(v) == etag
-        })
-}
+
 async fn emojis(
     State(s): State<AppState>,
     a: Actor,
     headers: axum::http::HeaderMap,
 ) -> Result<axum::response::Response, AppError> {
-    use axum::{http::header, response::IntoResponse};
+    use axum::response::IntoResponse;
     a.require("emoji:read")?;
-    let (body, etag) = emoji_catalog(&s).await?;
-    let cache = [
-        (header::ETAG, etag.clone()),
-        (header::CACHE_CONTROL, super::REVALIDATE.to_owned()),
-    ];
-    if etag_matches(&headers, &etag) {
-        return Ok((axum::http::StatusCode::NOT_MODIFIED, cache).into_response());
+    let catalog = emoji_catalog(&s).await?;
+    if a.principal.is_some() {
+        return Ok(Json(catalog).into_response());
     }
-    Ok((
-        cache,
-        [(header::CONTENT_TYPE, "application/json".to_owned())],
-        body,
-    )
-        .into_response())
+    Ok(conditional_json(&headers, catalog.to_string()))
 }
+
+// Scoped app credentials can lose access independently of the representation.
+async fn app_emojis(State(s): State<AppState>, a: Actor) -> Result<Json<Value>, AppError> {
+    a.require("emoji:read")?;
+    Ok(Json(emoji_catalog(&s).await?))
+}
+
 /// 共有カタログを今すぐ再検証する。既存の60秒ゲートが最短間隔になり、現在のETagを返す。
 async fn sync_emojis(State(s): State<AppState>, a: Actor) -> Result<Json<Value>, AppError> {
     a.require("emoji:read")?;
     crate::emoji_service::sync(&s).await?;
-    let (_, etag) = emoji_catalog(&s).await?;
-    Ok(Json(json!({ "etag": etag })))
+    let body = emoji_catalog(&s).await?.to_string();
+    Ok(Json(json!({ "etag": json_etag(body.as_bytes()) })))
 }
 // Static upload routes must retain GET/DELETE for the valid shortcode `upload`.
 async fn upload_named_emoji(s: State<AppState>, a: Actor) -> Result<Json<Value>, AppError> {
@@ -706,7 +765,7 @@ async fn put_emoji(
     {
         return Err(AppError::BadRequest("Invalid emoji name".into()));
     }
-    if !managed_emoji_url(&b.url) {
+    if citadel_media::workspace_emoji::images::managed_id(&b.url).is_none() {
         return Err(AppError::BadRequest(
             "Upload the emoji image to object storage first".into(),
         ));
@@ -748,13 +807,18 @@ async fn put_emoji(
         {
             return Err(AppError::BadRequest("Emoji name already exists".into()));
         }
-        toasty::sql::statement("UPDATE workspace_emojis SET name=$2 WHERE name=$1")
-            .bind(previous)
-            .bind(b.name.as_str())
-            .exec(&mut tx)
-            .await?;
+        citadel_media::workspace_emoji::rename(&mut tx, previous, &b.name).await?;
     }
-    let v=one(&mut tx,"WITH image AS (SELECT width,height,image_id FROM workspace_emojis WHERE url=$2 ORDER BY (width IS NULL),name LIMIT 1) INSERT INTO workspace_emojis(name,url,created_by,category,aliases,width,height,image_id) VALUES($1,$2,$3,$4,$5::jsonb,(SELECT width FROM image),(SELECT height FROM image),(SELECT image_id FROM image)) ON CONFLICT(name) DO UPDATE SET url=EXCLUDED.url,category=EXCLUDED.category,aliases=EXCLUDED.aliases,width=EXCLUDED.width,height=EXCLUDED.height,image_id=EXCLUDED.image_id,updated_at=now() RETURNING row_to_json(workspace_emojis)::text",&[&b.name,&b.url,&a.user.id,&b.category,&json!(b.aliases).to_string()]).await?;
+    let v = citadel_media::workspace_emoji::save_existing_image(
+        &mut tx,
+        &b.name,
+        &b.url,
+        &a.user.id,
+        &b.category,
+        &json!(b.aliases).to_string(),
+    )
+    .await?
+    .ok_or_else(super::resource_not_found)?;
     tx.commit().await?;
     Ok(Json(v))
 }
@@ -781,10 +845,7 @@ async fn remove_emoji(
     if e["created_by"] != a.user.id {
         a.admin(&mut tx, &s).await?;
     }
-    toasty::sql::statement("DELETE FROM workspace_emojis WHERE name=$1")
-        .bind(name)
-        .exec(&mut tx)
-        .await?;
+    citadel_media::workspace_emoji::remove(&mut tx, &name).await?;
     tx.commit().await?;
     Ok(Json(json!({"ok":true})))
 }
@@ -845,7 +906,9 @@ async fn update_workspace(
     let mut tx = db.transaction().await?;
     a.admin(&mut tx, &s).await?;
     let body = json!({"name":b.name,"preferences":b.preferences,"fields":b.profile_fields});
-    let v=one(&mut tx,"UPDATE workspace_settings SET name=COALESCE($1::jsonb->>'name',name),preferences=CASE WHEN $1::jsonb->'preferences'<>'null'::jsonb THEN (($1::jsonb->'preferences') || jsonb_build_object('default_channel_ids',COALESCE(preferences::jsonb->'default_channel_ids','[]'::jsonb)))::text ELSE preferences END,profile_fields=CASE WHEN $1::jsonb->'fields'<>'null'::jsonb THEN ($1::jsonb->'fields')::text ELSE profile_fields END WHERE id='workspace' RETURNING json_build_object('name',name,'preferences',preferences::jsonb,'profile_fields',profile_fields::jsonb)::text",&[&body.to_string()]).await?;
+    let v = citadel_core::workspace_directory::update_workspace(&mut tx, &body.to_string())
+        .await?
+        .ok_or_else(super::resource_not_found)?;
     tx.commit().await?;
     Ok(Json(v))
 }
@@ -905,7 +968,17 @@ async fn create_group(
     let mut tx = db.transaction().await?;
     a.admin(&mut tx, &s).await?;
     let id = uuid::Uuid::new_v4().to_string();
-    let v=one(&mut tx,"INSERT INTO usergroups(id,name,handle,description,active,created_by) VALUES($1,$2,$3,$4,$5::boolean,$6) RETURNING row_to_json(usergroups)::text",&[&id,&b.name,&b.handle,&b.description,if b.active{"true"}else{"false"},&a.user.id]).await?;
+    let v = citadel_core::workspace_directory::create_group(
+        &mut tx,
+        &id,
+        &b.name,
+        &b.handle,
+        &b.description,
+        if b.active { "true" } else { "false" },
+        &a.user.id,
+    )
+    .await?
+    .ok_or_else(super::resource_not_found)?;
     tx.commit().await?;
     Ok(Json(v))
 }
@@ -920,7 +993,16 @@ async fn update_group(
     let mut db = s.db.clone();
     let mut tx = db.transaction().await?;
     a.admin(&mut tx, &s).await?;
-    let v=one(&mut tx,"UPDATE usergroups SET name=$2,handle=$3,description=$4,active=$5::boolean WHERE id=$1 RETURNING row_to_json(usergroups)::text",&[&id,&b.name,&b.handle,&b.description,if b.active{"true"}else{"false"}]).await?;
+    let v = citadel_core::workspace_directory::update_group(
+        &mut tx,
+        &id,
+        &b.name,
+        &b.handle,
+        &b.description,
+        if b.active { "true" } else { "false" },
+    )
+    .await?
+    .ok_or_else(super::resource_not_found)?;
     tx.commit().await?;
     Ok(Json(v))
 }
@@ -969,17 +1051,7 @@ async fn set_group_members(
         )
         .await?;
     }
-    let encoded = json!(users).to_string();
-    toasty::sql::statement("DELETE FROM usergroup_members WHERE group_id=$1 AND user_id NOT IN(SELECT jsonb_array_elements_text($2::jsonb))").bind(id.as_str()).bind(encoded).exec(&mut tx).await?;
-    for user in users {
-        toasty::sql::statement(
-            "INSERT INTO usergroup_members VALUES($1,$2) ON CONFLICT DO NOTHING",
-        )
-        .bind(id.as_str())
-        .bind(user)
-        .exec(&mut tx)
-        .await?;
-    }
+    citadel_core::workspace_directory::replace_group_members(&mut tx, &id, &users).await?;
     tx.commit().await?;
     Ok(Json(json!({"ok":true})))
 }
@@ -1018,7 +1090,15 @@ async fn invite(
         a.channel(&mut tx, c, true).await?;
     }
     let id = uuid::Uuid::new_v4().to_string();
-    let v=one(&mut tx,"INSERT INTO workspace_invite_requests(id,email,requested_by,channel_id) VALUES($1,$2,$3,NULLIF($4,'')) RETURNING row_to_json(workspace_invite_requests)::text",&[&id,&b.email,&a.user.id,b.channel_id.as_deref().unwrap_or("")]).await?;
+    let v = citadel_core::workspace_directory::request_invite(
+        &mut tx,
+        &id,
+        &b.email,
+        &a.user.id,
+        b.channel_id.as_deref().unwrap_or(""),
+    )
+    .await?
+    .ok_or_else(super::resource_not_found)?;
     tx.commit().await?;
     Ok(Json(v))
 }
@@ -1039,7 +1119,9 @@ async fn resolve_invite(
     let mut db = s.db.clone();
     let mut tx = db.transaction().await?;
     a.admin(&mut tx, &s).await?;
-    let v=one(&mut tx,"UPDATE workspace_invite_requests SET status=$2,resolved_by=$3 WHERE id=$1 AND status='pending' RETURNING row_to_json(workspace_invite_requests)::text",&[&id,&b.status,&a.user.id]).await?;
+    let v = citadel_core::workspace_directory::resolve_invite(&mut tx, &id, &b.status, &a.user.id)
+        .await?
+        .ok_or_else(super::resource_not_found)?;
     tx.commit().await?;
     Ok(Json(v))
 }
@@ -1073,7 +1155,16 @@ async fn create_reminder(
         a.channel(&mut tx, c, false).await?;
     }
     let id = uuid::Uuid::new_v4().to_string();
-    let v=one(&mut tx,"INSERT INTO user_reminders(id,user_id,channel_id,content,due_at) VALUES($1,$2,NULLIF($3,''),$4,$5::timestamptz) RETURNING row_to_json(user_reminders)::text",&[&id,&a.user.id,b.channel_id.as_deref().unwrap_or(""),&b.content,&due]).await?;
+    let v = citadel_core::reminders::schedule(
+        &mut tx,
+        &id,
+        &a.user.id,
+        b.channel_id.as_deref().unwrap_or(""),
+        &b.content,
+        &due,
+    )
+    .await?
+    .ok_or_else(super::resource_not_found)?;
     tx.commit().await?;
     Ok(Json(v))
 }
@@ -1085,7 +1176,9 @@ async fn complete_reminder(
     a.require("reminders:write")?;
     let mut db = s.db.clone();
     let mut tx = db.transaction().await?;
-    let v=one(&mut tx,"UPDATE user_reminders SET completed_at=now() WHERE id=$1 AND user_id=$2 RETURNING row_to_json(user_reminders)::text",&[&id,&a.user.id]).await?;
+    let v = citadel_core::reminders::complete(&mut tx, &id, &a.user.id)
+        .await?
+        .ok_or_else(super::resource_not_found)?;
     tx.commit().await?;
     Ok(Json(v))
 }
@@ -1097,11 +1190,7 @@ async fn remove_reminder(
     a.require("reminders:write")?;
     let mut db = s.db.clone();
     let mut tx = db.transaction().await?;
-    toasty::sql::statement("DELETE FROM user_reminders WHERE id=$1 AND user_id=$2")
-        .bind(id)
-        .bind(a.user.id)
-        .exec(&mut tx)
-        .await?;
+    citadel_core::reminders::remove(&mut tx, &id, &a.user.id).await?;
     tx.commit().await?;
     Ok(Json(json!({"ok":true})))
 }
@@ -1138,7 +1227,19 @@ async fn message_metadata(
             "Only the message author may change metadata".into(),
         ));
     }
-    let v=one(&mut tx,"UPDATE messages SET metadata=NULLIF($2,''),updated_at=CURRENT_TIMESTAMP WHERE id=$1 RETURNING json_build_object('id',id,'metadata',metadata::jsonb)::text",&[&id,&data.map(|v|v.to_string()).unwrap_or_default()]).await?;
+    let v = citadel_core::message_extensions::set_metadata(
+        &mut tx,
+        &id,
+        &data.map(|v| v.to_string()).unwrap_or_default(),
+    )
+    .await?
+    .ok_or_else(super::resource_not_found)?;
+    if let Some(p) = &a.principal {
+        p.recheck_channel_write(&mut tx, &m.channel_id, &["metadata:write"])
+            .await?;
+    } else {
+        a.channel(&mut tx, &m.channel_id, true).await?;
+    }
     tx.commit().await?;
     Ok(Json(v))
 }
@@ -1246,7 +1347,19 @@ async fn create_session(
         one(&mut tx,"SELECT '{}'::text FROM messages WHERE id=$1 AND channel_id=$2 AND parent_id IS NULL AND deleted_at IS NULL",&[parent,&b.channel_id]).await?;
     }
     let id = uuid::Uuid::new_v4().to_string();
-    let v=one(&mut tx,"INSERT INTO assistant_sessions(id,installation_id,user_id,actor_id,channel_id,parent_id,title,context) VALUES($1,$2,$3,$4,$5,NULLIF($6,''),$7,$8) RETURNING row_to_json(assistant_sessions)::text",&[&id,app["id"].as_str().unwrap(),&b.user_id,&a.user.id,&b.channel_id,b.parent_id.as_deref().unwrap_or(""),&b.title,&b.context.to_string()]).await?;
+    let v = citadel_core::assistant_sessions::open(
+        &mut tx,
+        &id,
+        app["id"].as_str().unwrap(),
+        &b.user_id,
+        &a.user.id,
+        &b.channel_id,
+        b.parent_id.as_deref().unwrap_or(""),
+        &b.title,
+        &b.context.to_string(),
+    )
+    .await?
+    .ok_or_else(super::resource_not_found)?;
     tx.commit().await?;
     Ok(Json(v))
 }
@@ -1321,7 +1434,9 @@ async fn update_session(
     a.channel(&mut tx, old["channel_id"].as_str().unwrap(), false)
         .await?;
     let body = json!({"title":b.title,"context":b.context,"state":b.state});
-    let v=one(&mut tx,"UPDATE assistant_sessions SET title=COALESCE($2::jsonb->>'title',title),context=CASE WHEN $2::jsonb->'context'<>'null'::jsonb THEN ($2::jsonb->'context')::text ELSE context END,state=COALESCE($2::jsonb->>'state',state),actor_id=$3 WHERE id=$1 RETURNING row_to_json(assistant_sessions)::text",&[&id,&body.to_string(),&a.user.id]).await?;
+    let v = citadel_core::assistant_sessions::update(&mut tx, &id, &body.to_string(), &a.user.id)
+        .await?
+        .ok_or_else(super::resource_not_found)?;
     tx.commit().await?;
     Ok(Json(v))
 }
@@ -1786,11 +1901,6 @@ async fn public_download(
     ))
 }
 
-// The registry keeps stable public URLs; image bytes use the same private bucket as attachments.
-fn managed_emoji_url(url: &str) -> bool {
-    url.strip_prefix("/api/emoji-images/")
-        .is_some_and(|id| uuid::Uuid::parse_str(id).is_ok())
-}
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 struct EmojiUpload {
@@ -1885,54 +1995,65 @@ async fn upload_emoji(
     {
         return Err(AppError::BadRequest("Emoji name already exists".into()));
     }
-    let dimensions = crate::storage::image_dimensions::dimensions(&bytes);
-    let id = uuid::Uuid::new_v4();
-    let key = format!("custom-emojis/{id}");
-    s.s3_client
-        .put_object()
-        .bucket(&s.config.s3.bucket)
-        .key(&key)
-        .content_type(&b.content_type)
-        .body(bytes.into())
-        .send()
-        .await
-        .map_err(|e| {
-            tracing::warn!(error=?e,"Emoji upload failed");
-            AppError::Internal(anyhow::anyhow!("Emoji upload failed"))
-        })?;
-    let url = format!("/api/emoji-images/{id}");
+    use citadel_media::workspace_emoji::images;
+    let origin = crate::activitypub::base_url().ok();
+    let image = images::upload(
+        &s.s3_client,
+        &s.config.s3.bucket,
+        &b.content_type,
+        bytes,
+        origin.as_deref(),
+    )
+    .await?;
     let result = async {
         // Recheck the
         // mutable ownership/name conditions after the S3 upload and row lock.
-        let current = query(&mut tx, "SELECT row_to_json(e)::text FROM workspace_emojis e WHERE name=$1 FOR UPDATE", &[previous]).await?;
+        let current = query(
+            &mut tx,
+            "SELECT row_to_json(e)::text FROM workspace_emojis e WHERE name=$1 FOR UPDATE",
+            &[previous],
+        )
+        .await?;
         if b.previous_name.is_some() && current.is_empty() {
             return Err(AppError::NotFound("Emoji not found".into()));
         }
-        if current.first().is_some_and(|e| e["created_by"] != a.user.id) {
+        if current
+            .first()
+            .is_some_and(|e| e["created_by"] != a.user.id)
+        {
             a.admin(&mut tx, &s).await?;
         }
-        if previous != b.name && !query(&mut tx, "SELECT '{}'::text FROM workspace_emojis WHERE name=$1", &[&b.name]).await?.is_empty() {
+        if previous != b.name
+            && !query(
+                &mut tx,
+                "SELECT '{}'::text FROM workspace_emojis WHERE name=$1",
+                &[&b.name],
+            )
+            .await?
+            .is_empty()
+        {
             return Err(AppError::BadRequest("Emoji name already exists".into()));
         }
 
         if previous != b.name {
-            toasty::sql::statement("UPDATE workspace_emojis SET name=$2 WHERE name=$1").bind(previous).bind(b.name.as_str()).exec(&mut tx).await?;
+            citadel_media::workspace_emoji::rename(&mut tx, previous, &b.name).await?;
         }
-        let width = dimensions.map(|(width,_)| width.to_string()).unwrap_or_default();
-        let height = dimensions.map(|(_,height)| height.to_string()).unwrap_or_default();
-        let image_id = crate::storage::image_dimensions::emoji_image_id(&url).unwrap_or_default();
-        let value = one(&mut tx,"INSERT INTO workspace_emojis(name,url,created_by,category,aliases,width,height,image_id) VALUES($1,$2,$3,$4,$5::jsonb,NULLIF($6,'')::integer,NULLIF($7,'')::integer,NULLIF($8,'')) ON CONFLICT(name) DO UPDATE SET url=EXCLUDED.url,category=EXCLUDED.category,aliases=EXCLUDED.aliases,width=EXCLUDED.width,height=EXCLUDED.height,image_id=EXCLUDED.image_id,updated_at=now() RETURNING row_to_json(workspace_emojis)::text", &[&b.name,&url,&a.user.id,&b.category,&json!(b.aliases).to_string(),&width,&height,&image_id]).await?;
+        let value = citadel_media::workspace_emoji::save_uploaded_image(
+            &mut tx,
+            &b.name,
+            &image,
+            &a.user.id,
+            &b.category,
+            &json!(b.aliases).to_string(),
+        )
+        .await?
+        .ok_or_else(super::resource_not_found)?;
         tx.commit().await?;
         Ok::<_, AppError>(value)
-    }.await;
+    }
+    .await;
     if result.is_err() {
-        let _ = s
-            .s3_client
-            .delete_object()
-            .bucket(&s.config.s3.bucket)
-            .key(&key)
-            .send()
-            .await;
+        images::discard_upload(&s.s3_client, &s.config.s3.bucket, image).await;
     }
     result.map(Json)
 }
@@ -1941,19 +2062,17 @@ async fn emoji_image(
     Path(id): Path<String>,
     request: axum::extract::Request,
 ) -> Result<axum::response::Response, AppError> {
-    use crate::activitypub::{client_ip, emoji_cache};
+    use crate::{activitypub::emoji_cache, outbound_http::client_ip};
+    use citadel_media::workspace_emoji::images;
     if let Some(origin) = crate::emoji_service::service_url()?
         && crate::emoji_service::uses_shared_catalog(&s, &origin).await?
     {
         let id = uuid::Uuid::parse_str(&id)
             .map_err(|_| AppError::NotFound("Emoji image not found".into()))?;
-        return Ok(axum::response::Redirect::temporary(
-            origin
-                .join(&format!("/api/emoji-images/{id}"))
-                .unwrap()
-                .as_str(),
-        )
-        .into_response());
+        let url = origin
+            .join(&images::image_path(id))
+            .map_err(|error| AppError::Internal(error.into()))?;
+        return Ok(axum::response::Redirect::temporary(url.as_str()).into_response());
     }
     use axum::response::IntoResponse;
     let id = uuid::Uuid::parse_str(&id)
@@ -1971,28 +2090,13 @@ async fn emoji_image(
         ),
     )?;
     let image = emoji_cache::get(&format!("local:{id}"), peer, || async {
-        let image = s
-            .s3_client
-            .get_object()
-            .bucket(&s.config.s3.bucket)
-            .key(format!("custom-emojis/{id}"))
-            .send()
+        let image = images::download(&s.s3_client, &s.config.s3.bucket, id)
             .await
-            .map_err(|_| AppError::NotFound("Emoji image not found".into()))?;
-        let mime = image
-            .content_type()
-            .unwrap_or("application/octet-stream")
-            .to_owned();
-        let bytes = image
-            .body
-            .collect()
-            .await
-            .map_err(|_| AppError::Internal(anyhow::anyhow!("Emoji image read failed")))?
-            .into_bytes()
-            .to_vec();
+            .map_err(AppError::from)
+            .map_err(crate::activitypub::domain_error)?;
         Ok(emoji_cache::Image {
-            mime,
-            bytes,
+            mime: image.mime,
+            bytes: image.bytes,
             blurhash: None,
         })
     })
@@ -2000,7 +2104,6 @@ async fn emoji_image(
     Ok((
         [
             ("content-type", image.mime.as_str()),
-            ("cache-control", "public, max-age=31536000, immutable"),
             ("x-content-type-options", "nosniff"),
         ],
         image.bytes,
@@ -2012,7 +2115,7 @@ pub(crate) async fn resolve_workspace_emoji(
     tx: &mut toasty::Transaction<'_>,
     name: &str,
 ) -> Result<Option<Value>, AppError> {
-    Ok(query(tx, "SELECT row_to_json(e)::text FROM display_workspace_emojis e WHERE name=$1 OR aliases ? $1 ORDER BY (name=$1) DESC,name LIMIT 1", &[name]).await?.into_iter().next())
+    Ok(citadel_media::workspace_emoji::resolve_displayed(tx, name).await?)
 }
 async fn validate_emoji_metadata(
     tx: &mut toasty::Transaction<'_>,

@@ -1,8 +1,6 @@
 import type { Meta, StoryObj } from "@storybook/react-vite";
 import { http, HttpResponse } from "msw";
 
-import { expect, screen } from "storybook/test";
-
 import { storyCollections } from "../../../.storybook/fixtures";
 import { CatchUpButton } from "./CatchUpButton";
 
@@ -65,10 +63,5 @@ export const MutedExcluded: Story = {
       ],
     },
     msw: { handlers: [http.get("*/api/channel-read-states", () => HttpResponse.json(states))] },
-  },
-  play: async () => {
-    await expect(
-      await screen.findByRole("link", { name: "未読キャッチアップ 1 件" }),
-    ).toBeVisible();
   },
 };

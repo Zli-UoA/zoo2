@@ -1,5 +1,9 @@
 {
   "integrationStatus": {
+    "slackQueueDescription": "Items whose scheduled time has arrived. Lease state and wake signals do not affect this count.",
+    "queueDue": "Due jobs",
+    "queueUnavailable": "Unavailable",
+    "queueMore": "More than {{limit}}",
     "title": "Integration status",
     "loadError": "Couldn't load integration status.",
     "empty": "No integrations are registered.",
@@ -922,6 +926,11 @@
     "cameraSwitchFailed": "Could not switch the camera",
     "cameraFellBack": "The selected camera was not found, so the default camera is being used",
     "cameraSwitchDescription": "Switch between the front and back cameras",
+    "videoFullscreen": "Show in full screen",
+    "videoExitFullscreen": "Exit full screen",
+    "videoZoomIn": "Zoom in",
+    "videoZoomOut": "Zoom out",
+    "videoZoom": "Zoom",
     "screenShareStart": "Share screen",
     "screenShareStop": "Stop sharing screen",
     "screenShareFailed": "Could not share the screen.",

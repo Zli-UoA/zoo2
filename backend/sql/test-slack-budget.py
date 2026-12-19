@@ -704,6 +704,9 @@ def measure():
     # Keep even the small lookup tables large enough for stable index plans.
     run("""
     SET session_replication_role=replica;
+    INSERT INTO users(id,user_name,display_name)
+      SELECT 'budget-user-'||i,'budget-user-'||i,'Unrelated user' FROM generate_series(1,1024) i;
+    ANALYZE users;
     INSERT INTO channels(id,channel_name,created_user_id,is_private)
       SELECT 'extra'||i,'extra'||i,'probe',true FROM generate_series(1,1024) i;
     INSERT INTO slack_channels(team_id,slack_channel_id,channel_id)

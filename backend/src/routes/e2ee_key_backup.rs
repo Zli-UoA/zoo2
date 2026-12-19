@@ -77,6 +77,9 @@ pub fn router() -> Router<AppState> {
                 .post(upload_sessions)
                 .layer(DefaultBodyLimit::max(MAX_UPLOAD_BODY_BYTES)),
         )
+        .layer(axum::middleware::map_response(
+            crate::routes::response::sensitive,
+        ))
 }
 
 fn wrong_version(current: Option<i64>) -> AppError {

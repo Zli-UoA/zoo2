@@ -1,16 +1,18 @@
 //! 取り込み済みの投稿への書式の変換 (`zoo_slack_reformat`) の修正。取り込んだ投稿だけが変わり、Zoo で書いた投稿や、
 //! 対象外の投稿が変わらないこと、dry-run が何も書かないこと、もう一度実行しても変わらないこと、元に戻せることを確かめる。
 
+#[path = "support/test_db.rs"]
+mod test_db;
 use axum::{
     Router,
     body::Body,
     http::{Request, StatusCode},
 };
 use serde_json::{Value, json};
+use test_db::query;
 use tower::ServiceExt;
 
 use backend::{
-    apps::query,
     config::Config,
     db::init_db,
     routes::create_router,

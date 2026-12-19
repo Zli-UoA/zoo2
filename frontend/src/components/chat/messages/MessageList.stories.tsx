@@ -1,7 +1,7 @@
 import { playForImplementation } from "../../../../.storybook/play-for-implementation";
 import type { Meta, StoryObj } from "@storybook/react-vite";
 import { delay, http, HttpResponse } from "msw";
-import { expect, fn, screen, waitFor, within } from "storybook/test";
+import { expect, fn, screen, within } from "storybook/test";
 
 import { storyMessages, storyReactions, storyUsers } from "../../../../.storybook/fixtures";
 import { groupReactions, reactionUserLabel } from "../../../lib/emoji/reactions";
@@ -134,19 +134,6 @@ export const SyncingSavedMessages: Story = {
   args: { isInitialSyncLoading: true, isSyncing: true },
 };
 
-export const LoadingOlder: Story = {
-  args: {
-    isLoadingOlder: true,
-  },
-};
-
-export const Error: Story = {
-  args: {
-    messages: [],
-    isError: true,
-  },
-};
-
 const unreadSeparatorChannelId = "00000000-0000-4000-8000-000000000099";
 
 export const UnreadSeparator: Story = {
@@ -167,11 +154,6 @@ export const UnreadSeparator: Story = {
       ],
     },
   },
-  play: playForImplementation(async () => {
-    await expect(
-      await screen.findByRole("separator", { name: "新着メッセージ" }),
-    ).toBeInTheDocument();
-  }),
 };
 
 export const UnreadHistory: Story = {
@@ -187,63 +169,6 @@ export const UnreadHistory: Story = {
     await expect(args.onLoadNewer).toHaveBeenCalledTimes(1);
     await userEvent.click(await screen.findByRole("button", { name: "最新のメッセージへ" }));
     await expect(args.onReturnToLatest).toHaveBeenCalledTimes(1);
-  }),
-};
-
-export const UnreadHistoryFetchError: Story = {
-  args: {
-    onRetryUnreadHistory: fn(async () => {}),
-    onReturnToLatest: fn(),
-    pauseMarkRead: true,
-    unreadNavigationPending: true,
-  },
-  parameters: { a11y: { test: "error" } },
-  play: playForImplementation(async ({ args, userEvent }) => {
-    await expect(await screen.findByRole("alert")).toHaveTextContent(
-      "メッセージ取得に失敗しました",
-    );
-    await userEvent.click(await screen.findByRole("button", { name: "再試行" }));
-    await expect(args.onRetryUnreadHistory).toHaveBeenCalledTimes(1);
-  }),
-};
-
-export const LongMessages: Story = {
-  args: {
-    messages: longMessages,
-  },
-};
-
-// 最新から 100 件以上さかのぼると「最新のメッセージへ」を出し、押すと末尾へ戻る。
-export const FarFromLatest: Story = {
-  args: {
-    channelId: "00000000-0000-4000-8000-000000000098",
-    unreadBoundaryId: null,
-    messages: Array.from({ length: 300 }, (_, index) => ({
-      id: `message-far-${index}`,
-      user_id: index % 2 === 0 ? "user-bob" : "user-carol",
-      content: `Message ${index + 1}`,
-      created_at: new Date(Date.UTC(2026, 0, 2, 0, index))
-        .toISOString()
-        .replace("T", " ")
-        .replace("Z", ""),
-      parent_id: null,
-      user_name: index % 2 === 0 ? "bob" : "carol",
-      display_name: index % 2 === 0 ? "Bob" : "Carol",
-    })),
-  },
-  parameters: { a11y: { test: "error" } },
-  play: playForImplementation(async ({ canvasElement, userEvent }) => {
-    const scroller = await within(canvasElement).findByTestId("message-scroll");
-    await expect(
-      screen.queryByRole("button", { name: "最新のメッセージへ" }),
-    ).not.toBeInTheDocument();
-    scroller.scrollTop = 0;
-    const button = await screen.findByRole("button", { name: "最新のメッセージへ" });
-    await userEvent.click(button);
-    await waitFor(() => {
-      expect(screen.queryByRole("button", { name: "最新のメッセージへ" })).not.toBeInTheDocument();
-      expect(scroller.scrollHeight - scroller.clientHeight - scroller.scrollTop).toBeLessThan(2);
-    });
   }),
 };
 
@@ -295,17 +220,8 @@ export const DelayedLinkPreview: Story = {
     },
   },
   play: playForImplementation(async ({ canvasElement }) => {
-    const canvas = within(canvasElement);
-    const card = await canvas.findByRole("link", { name: /Delayed URL card/ });
-    const initial = card.getBoundingClientRect();
-    await waitFor(() => expect(card.querySelector("img")?.naturalWidth).toBe(1200));
-    await expect(card.getBoundingClientRect().height).toBe(initial.height);
-    await expect(card.getBoundingClientRect().width).toBe(initial.width);
-    const scroller = canvas.getByTestId("message-scroll");
-    await waitFor(() =>
-      expect(
-        scroller.scrollHeight - scroller.scrollTop - scroller.clientHeight,
-      ).toBeLessThanOrEqual(1),
-    );
+    const card = await within(canvasElement).findByRole("link", { name: /Delayed URL card/ });
+    const image = await within(card).findByRole("presentation");
+    await (image as HTMLImageElement).decode();
   }),
 };

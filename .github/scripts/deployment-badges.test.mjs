@@ -441,6 +441,10 @@ test("only standalone frontend and sfu-bridge reports can succeed without a migr
   assert.equal(summarize([paired], required, "app").state, "pending");
   const migration = {context: "flux/zoo2-migrate", state: "success", description: `zoo2-migrate: success 1.0.23 ${digest}`};
   assert.equal(summarize([paired, migration], required, "app").state, "success");
+  const obsolete = [paired, migration].map(entry => ({
+    ...entry, description: entry.description.replace("1.0.23", "0.0.23"),
+  }));
+  assert.equal(summarize(obsolete, required, "app").state, "pending");
   for (const description of [migration.description.replace("23", "22"), migration.description.replace("aaa", "bbb")]) {
     assert.equal(summarize([paired, {...migration, description}], required, "app").state, "pending");
   }

@@ -333,7 +333,9 @@ pnpm build-storybook  # 静的カタログ
 
 ## Storybook の PR プレビュー
 
-PR の作成・更新時に Storybook を Cloudflare Pages へ公開します。
+レビュー可能な同一リポジトリの PR では、`storybook` ラベルを付けると Cloudflare Pages に公開できます。
+Storybook の表示やビルドに関わる変更があればラベルが自動で付き、ラベル付きの PR は push のたびに更新されます。
+Dependabot が作成した PR は公開対象外です。
 PR のデプロイ欄または Actions の実行サマリーから開けます。
 初回設定と運用は [Storybook の PR プレビュー](../docs/storybook-preview.md) を参照してください。
 

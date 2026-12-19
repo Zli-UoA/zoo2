@@ -27,6 +27,19 @@ import {
   VIDEO_SLOTS,
   type VideoSlot,
 } from "../lib/call/rtc-video";
+import {
+  ZOOM_RESET,
+  type ZoomState,
+  panBy,
+  containSize,
+  clampPan,
+  sliderToZoom,
+  zoomAt,
+  zoomIn,
+  zoomOut,
+  zoomPercent,
+  zoomToSlider,
+} from "./zoom";
 
 export type CameraFacing = "user" | "environment";
 
@@ -53,6 +66,14 @@ export interface VideoLabels {
   qualityAudioSome: string;
   /** 自分の映像の右上の、前面・背面の切り替えボタン（読み上げ用）。 */
   switchCamera: string;
+  /** タイルを横向きの全画面で開くボタン（読み上げ用）。 */
+  fullscreen: string;
+  /** 全画面を閉じるボタン（読み上げ用）。 */
+  exitFullscreen: string;
+  zoomIn: string;
+  zoomOut: string;
+  /** 拡大率のスライダー（読み上げ用）。 */
+  zoom: string;
 }
 
 export function parseVideoLabels(value: unknown): VideoLabels {
@@ -69,6 +90,11 @@ export function parseVideoLabels(value: unknown): VideoLabels {
     qualityAudioOnly: text("quality_audio_only", ""),
     qualityAudioSome: text("quality_audio_some", ""),
     switchCamera: text("switch_camera", "Switch camera"),
+    fullscreen: text("fullscreen", "Show in full screen"),
+    exitFullscreen: text("exit_fullscreen", "Exit full screen"),
+    zoomIn: text("zoom_in", "Zoom in"),
+    zoomOut: text("zoom_out", "Zoom out"),
+    zoom: text("zoom", "Zoom"),
   };
 }
 
@@ -76,16 +102,41 @@ export function parseVideoLabels(value: unknown): VideoLabels {
 const CAMERA_SWITCH_ICON =
   "M16 7h-1l-1-1h-4L9 7H8c-1.1 0-2 .9-2 2v6c0 1.1.9 2 2 2h8c1.1 0 2-.9 2-2V9c0-1.1-.9-2-2-2zm0 8H8V9h1.83l1-1h2.34l1 1H16v6zM12 14c1.1 0 2-.9 2-2s-.9-2-2-2-2 .9-2 2 .9 2 2 2zM8.57.51l4.48 4.48V2.04c4.72.47 8.48 4.23 8.95 8.95h2C23.34 3.02 15.49-1.59 8.57.51zM10.95 21.96C6.23 21.49 2.47 17.73 2 13.01H0c.66 7.97 8.51 12.58 15.43 10.48l-4.48-4.48v2.95z";
 
+/** Material Icons の fullscreen・fullscreen_exit・add・remove（Android の UiIcon と同じ集合）。 */
+const FULLSCREEN_ICON =
+  "M7 14H5v5h5v-2H7v-3zm-2-4h2V7h3V5H5v5zm12 7h-3v2h5v-5h-2v3zM14 5v2h3v3h2V5h-5z";
+const FULLSCREEN_EXIT_ICON =
+  "M5 16h3v3h2v-5H5v2zm3-8H5v2h5V5H8v3zm6 11h2v-3h3v-2h-5v5zm2-11V5h-2v5h5V8h-3z";
+const ZOOM_IN_ICON = "M19 13h-6v6h-2v-6H5v-2h6V5h2v6h6v2z";
+const ZOOM_OUT_ICON = "M19 13H5v-2h14v2z";
+
+/** 押せる範囲（Android の最小の操作領域 48dp。WebView の CSS px は dp と同じ）と、見た目の円。 */
+const TARGET_PX = 48;
+const CIRCLE_PX = 36;
+/** スライダーの刻み（0〜1 の位置をこの数で割る）。 */
+const SLIDER_STEPS = 1000;
+/** ダブルタップとみなす間隔と、タップとみなす移動の上限。 */
+const DOUBLE_TAP_MS = 300;
+const TAP_SLOP_PX = 10;
+
 /** CPU が足りないと見たら、この間は全員の送信を抑えたままにする（Web と同じ）。 */
 const CPU_HOLD_MS = 30_000;
 
 interface Tile {
+  caption: HTMLDivElement;
   root: HTMLDivElement;
   video: HTMLVideoElement;
   label: HTMLSpanElement;
   note: HTMLSpanElement;
   /** 自分の映像だけに付ける、前面・背面の切り替えボタン。 */
   switcher?: HTMLButtonElement;
+  /** 映像を包み、拡大・パンをかける層（自分のカメラの鏡像は中の video にかけたまま）。 */
+  layer: HTMLDivElement;
+  /** 全画面で開く・閉じるボタン（左上）。 */
+  expander: HTMLButtonElement;
+  expanderIcon: SVGPathElement;
+  /** 拡大の状態。保持しない（タイルを作り直す・映像が替わる・全画面を閉じると 100% に戻る）。 */
+  zoom: ZoomState;
 }
 
 export class AndroidVideo {
@@ -123,6 +174,15 @@ export class AndroidVideo {
   private stage: HTMLDivElement | null = null;
   private tiles = new Map<string, Tile>();
   private lastTiles = "";
+  /**
+   * 横向きの全画面で出しているタイル。Kotlin は `video_fullscreen` を受けて通話画面を横向きにし、映像（この WebView）だけを
+   * 大きく出す（docs/calls.md「Android」）。拡大の操作はこのタイルにだけ出す。
+   */
+  private fullscreenKey: string | null = null;
+  private zoomBar: { root: HTMLDivElement; slider: HTMLInputElement } | null = null;
+  private resizeListener: (() => void) | null = null;
+  private stageObserver: ResizeObserver | null = null;
+  private shownTiles = 0;
 
   constructor(
     private media: AudioCallMedia,
@@ -510,6 +570,10 @@ export class AndroidVideo {
       });
     }
     const stage = this.ensureStage();
+    // 全画面のタイルが消えた（相手が止めた・退出した）ら、全画面を閉じる
+    if (this.fullscreenKey && !wanted.some((w) => w.key === this.fullscreenKey))
+      this.setFullscreen(null);
+    const full = this.fullscreenKey;
     for (const [key, tile] of this.tiles) {
       if (wanted.some((w) => w.key === key)) continue;
       tile.video.srcObject = null;
@@ -518,14 +582,13 @@ export class AndroidVideo {
     }
     // 画面共有を先に、自分のカメラを最後に並べる
     wanted.sort((a, b) => Number(b.screen) - Number(a.screen) || Number(a.self) - Number(b.self));
-    const columns = wanted.length <= 1 ? 1 : wanted.length <= 4 ? 2 : 3;
-    const rows = Math.max(1, Math.ceil(wanted.length / columns));
-    stage.style.gridTemplateColumns = `repeat(${columns}, minmax(0, 1fr))`;
-    stage.style.gridTemplateRows = `repeat(${rows}, minmax(0, 1fr))`;
+    const shown = full ? 1 : wanted.length;
+    this.shownTiles = shown;
+    this.layoutStage();
     for (const w of wanted) {
       let tile = this.tiles.get(w.key);
       if (!tile) {
-        tile = makeTile();
+        tile = this.makeTile(w.key);
         this.tiles.set(w.key, tile);
       }
       stage.appendChild(tile.root);
@@ -533,7 +596,19 @@ export class AndroidVideo {
       if (current?.getVideoTracks()[0] !== w.track) {
         tile.video.srcObject = new MediaStream([w.track]);
         void tile.video.play().catch(() => {});
+        // 別の映像に替わったら、拡大を引き継がない
+        this.applyZoom(tile, ZOOM_RESET);
       }
+      const isFull = full === w.key;
+      tile.root.style.display = full && !isFull ? "none" : "block";
+      tile.root.style.borderRadius = isFull ? "0" : "12px";
+      tile.caption.style.bottom = isFull ? `${TARGET_PX + 16}px` : "8px";
+      // 拡大の操作（ピンチ・ドラッグ）は全画面のときだけ。小さいタイルでは WebView の既定のままにする
+      tile.root.style.touchAction = isFull ? "none" : "auto";
+      tile.expanderIcon.setAttribute("d", isFull ? FULLSCREEN_EXIT_ICON : FULLSCREEN_ICON);
+      const expanderLabel = isFull ? this.labels.exitFullscreen : this.labels.fullscreen;
+      tile.expander.setAttribute("aria-label", expanderLabel);
+      tile.expander.title = expanderLabel;
       tile.video.style.objectFit = w.screen ? "contain" : "cover";
       tile.video.style.transform = w.self && this.facing === "user" ? "scaleX(-1)" : "none";
       tile.video.style.visibility = w.hidden ? "hidden" : "visible";
@@ -544,6 +619,9 @@ export class AndroidVideo {
       if (w.self && this.switchable && !tile.switcher) tile.switcher = this.makeSwitcher(tile.root);
       if (tile.switcher) tile.switcher.style.display = w.self && this.switchable ? "flex" : "none";
     }
+    const fullTile = full ? this.tiles.get(full) : undefined;
+    if (fullTile) this.showZoomBar(fullTile);
+    else this.zoomBar?.root.remove();
     const summary = `${wanted.filter((w) => !w.self).length}:${this.camera ? 1 : 0}`;
     if (summary !== this.lastTiles) {
       this.lastTiles = summary;
@@ -554,52 +632,234 @@ export class AndroidVideo {
     }
   }
 
+  /**
+   * タイルの列数と行数を決める。自分のタイルは左右に 48px のボタン（全画面・カメラ切り替え）を持つので、
+   * 1 枚の幅が足りないときは列を減らす。画面の向きが変わったときにも決め直す（stage の大きさを監視する）。
+   */
+  private layoutStage() {
+    const stage = this.stage;
+    if (!stage) return;
+    const shown = this.shownTiles;
+    const full = this.fullscreenKey !== null;
+    const fit =
+      stage.clientWidth > 0
+        ? Math.max(1, Math.floor((stage.clientWidth + 8) / (2 * TARGET_PX + 4 + 8)))
+        : 3;
+    const columns = Math.min(shown <= 1 ? 1 : shown <= 4 ? 2 : 3, fit);
+    const rows = Math.max(1, Math.ceil(shown / columns));
+    stage.style.gap = full ? "0" : "8px";
+    stage.style.gridTemplateColumns = `repeat(${columns}, minmax(0, 1fr))`;
+    // 通常表示では操作ボタンの下に名前一行と上下の余白を確保する。
+    const minRow = full ? TARGET_PX : TARGET_PX + 38;
+    stage.style.gridTemplateRows = `repeat(${rows}, minmax(${minRow}px, 1fr))`;
+  }
+
   /** 押したら Kotlin に切り替えを頼む（状態の送信と向きの決定は Kotlin が持つ）。 */
   private makeSwitcher(root: HTMLDivElement): HTMLButtonElement {
-    const button = document.createElement("button");
-    button.type = "button";
-    button.setAttribute("aria-label", this.labels.switchCamera);
-    button.title = this.labels.switchCamera;
-    // 押せる範囲は 48px（Android の最小の操作領域）、見た目の円は 36px
-    Object.assign(button.style, {
-      position: "absolute",
-      top: "0",
-      right: "0",
-      width: "48px",
-      height: "48px",
-      padding: "6px",
-      border: "0",
-      background: "transparent",
-      display: "flex",
-      alignItems: "center",
-      justifyContent: "center",
-      cursor: "pointer",
-      WebkitTapHighlightColor: "transparent",
-    });
-    const circle = document.createElement("span");
-    Object.assign(circle.style, {
-      width: "36px",
-      height: "36px",
-      borderRadius: "50%",
-      background: "rgba(0,0,0,0.55)",
-      display: "flex",
-      alignItems: "center",
-      justifyContent: "center",
-    });
-    const svg = document.createElementNS("http://www.w3.org/2000/svg", "svg");
-    svg.setAttribute("viewBox", "0 0 24 24");
-    svg.setAttribute("width", "20");
-    svg.setAttribute("height", "20");
-    svg.setAttribute("aria-hidden", "true");
-    const path = document.createElementNS("http://www.w3.org/2000/svg", "path");
-    path.setAttribute("fill", "#fff");
-    path.setAttribute("d", CAMERA_SWITCH_ICON);
-    svg.append(path);
-    circle.append(svg);
-    button.append(circle);
-    button.addEventListener("click", () => this.emit("camera_switch_request", {}));
+    const button = iconButton(CAMERA_SWITCH_ICON, this.labels.switchCamera, true, () =>
+      this.emit("camera_switch_request", {}),
+    );
+    Object.assign(button.style, { position: "absolute", top: "0", right: "0" });
+    button.addEventListener("pointerdown", (e) => e.stopPropagation());
     root.append(button);
     return button;
+  }
+
+  /**
+   * タイルを横向きの全画面で開く・閉じる。Kotlin に知らせ、Kotlin が向きと通話画面を切り替える。閉じたら 100% に戻す。
+   * Kotlin の戻る操作・画面を離れたときは `video.fullscreen`（`on: false`）で閉じる。
+   */
+  setFullscreen(key: string | null) {
+    if (key === this.fullscreenKey) return;
+    const previous = this.fullscreenKey ? this.tiles.get(this.fullscreenKey) : undefined;
+    if (previous) this.applyZoom(previous, ZOOM_RESET);
+    this.fullscreenKey = key;
+    if (key && !this.resizeListener) {
+      // 横向きに回ったあとの大きさで、パンをはみ出さない範囲に収め直す
+      this.resizeListener = () => {
+        const tile = this.fullscreenKey ? this.tiles.get(this.fullscreenKey) : undefined;
+        if (tile) this.applyZoom(tile, tile.zoom);
+      };
+      window.addEventListener("resize", this.resizeListener);
+    } else if (!key && this.resizeListener) {
+      window.removeEventListener("resize", this.resizeListener);
+      this.resizeListener = null;
+    }
+    this.emit("video_fullscreen", { on: key !== null });
+    this.render();
+  }
+
+  /** タイルの大きさと、映像の表示寸法（画面共有は contain で余白が出る）。 */
+  private metrics(tile: Tile) {
+    const width = tile.root.clientWidth;
+    const height = tile.root.clientHeight;
+    const contain = tile.video.style.objectFit === "contain";
+    const content = contain
+      ? containSize(width, height, tile.video.videoWidth, tile.video.videoHeight)
+      : { width, height };
+    return { width, height, content };
+  }
+
+  /** ボタン・スライダーで倍率を変える。タイルの中心の下にある映像を動かさない。 */
+  private zoomTo(tile: Tile, zoom: number) {
+    const m = this.metrics(tile);
+    this.applyZoom(tile, zoomAt(tile.zoom, zoom, m.width, m.height, 0, 0, m.content));
+  }
+
+  /** 拡大・パンをかける。パンはタイルの今の大きさで、はみ出さない範囲に収める。 */
+  private applyZoom(tile: Tile, state: ZoomState) {
+    const m = this.metrics(tile);
+    const next = clampPan(state, m.width, m.height, m.content);
+    tile.zoom = next;
+    tile.layer.style.transform =
+      next.zoom === 1 ? "none" : `translate(${next.x}px, ${next.y}px) scale(${next.zoom})`;
+    if (this.zoomBar && this.fullscreenKey && this.tiles.get(this.fullscreenKey) === tile)
+      this.syncZoomBar(tile);
+  }
+
+  /** 全画面のタイルの下端の中央に「− ・スライダー・＋」を出す。 */
+  private showZoomBar(tile: Tile) {
+    if (!this.zoomBar) {
+      const root = document.createElement("div");
+      Object.assign(root.style, {
+        position: "absolute",
+        left: "50%",
+        bottom: "8px",
+        transform: "translateX(-50%)",
+        display: "flex",
+        alignItems: "center",
+        gap: "4px",
+        padding: "0 4px",
+        borderRadius: `${TARGET_PX / 2}px`,
+        background: "rgba(0,0,0,0.55)",
+      });
+      const current = () => (this.fullscreenKey ? this.tiles.get(this.fullscreenKey) : undefined);
+      const minus = iconButton(ZOOM_OUT_ICON, this.labels.zoomOut, false, () => {
+        const t = current();
+        if (t) this.zoomTo(t, zoomOut(t.zoom.zoom));
+      });
+      const plus = iconButton(ZOOM_IN_ICON, this.labels.zoomIn, false, () => {
+        const t = current();
+        if (t) this.zoomTo(t, zoomIn(t.zoom.zoom));
+      });
+      const slider = document.createElement("input");
+      slider.type = "range";
+      slider.min = "0";
+      slider.max = String(SLIDER_STEPS);
+      slider.step = "1";
+      slider.setAttribute("aria-label", this.labels.zoom);
+      Object.assign(slider.style, {
+        width: "min(240px, 40vw)",
+        height: `${TARGET_PX}px`,
+        margin: "0 4px",
+        accentColor: "#fff",
+      });
+      slider.addEventListener("input", () => {
+        const t = current();
+        if (t) this.zoomTo(t, sliderToZoom(Number(slider.value) / SLIDER_STEPS));
+      });
+      root.append(minus, slider, plus);
+      // ボタンの上のタップ・ドラッグを、映像のパン・ダブルタップに渡さない
+      root.addEventListener("pointerdown", (e) => e.stopPropagation());
+      this.zoomBar = { root, slider };
+    }
+    if (this.zoomBar.root.parentElement !== tile.root) tile.root.append(this.zoomBar.root);
+    this.syncZoomBar(tile);
+  }
+
+  private syncZoomBar(tile: Tile) {
+    if (!this.zoomBar) return;
+    const { slider } = this.zoomBar;
+    slider.value = String(Math.round(zoomToSlider(tile.zoom.zoom) * SLIDER_STEPS));
+    slider.setAttribute("aria-valuetext", `${zoomPercent(tile.zoom.zoom)}%`);
+  }
+
+  private makeTile(key: string): Tile {
+    const tile = makeTile();
+    tile.expander.addEventListener("click", () =>
+      this.setFullscreen(this.fullscreenKey === key ? null : key),
+    );
+    tile.expander.addEventListener("pointerdown", (e) => e.stopPropagation());
+    // 共有元のウィンドウの縦横比が変わったら、映像の表示寸法が変わるので、パンを収め直す
+    tile.video.addEventListener("resize", () => {
+      if (this.fullscreenKey === key) this.applyZoom(tile, tile.zoom);
+    });
+    this.watchGestures(tile, key);
+    return tile;
+  }
+
+  /** 全画面のタイルの、ピンチ（拡大）・ドラッグ（パン）・ダブルタップ（100% に戻す）。 */
+  private watchGestures(tile: Tile, key: string) {
+    const pointers = new Map<number, { x: number; y: number }>();
+    let tap: { at: number; x: number; y: number; moved: boolean } | null = null;
+    let lastTap: { at: number; x: number; y: number } | null = null;
+    const active = () => this.fullscreenKey === key;
+    const center = () => {
+      const r = tile.root.getBoundingClientRect();
+      return {
+        x: r.left + r.width / 2,
+        y: r.top + r.height / 2,
+        w: r.width,
+        h: r.height,
+        content: this.metrics(tile).content,
+      };
+    };
+    tile.root.addEventListener("pointerdown", (e) => {
+      if (!active()) return;
+      tile.root.setPointerCapture?.(e.pointerId);
+      pointers.set(e.pointerId, { x: e.clientX, y: e.clientY });
+      tap =
+        pointers.size === 1 ? { at: e.timeStamp, x: e.clientX, y: e.clientY, moved: false } : null;
+    });
+    tile.root.addEventListener("pointermove", (e) => {
+      const before = pointers.get(e.pointerId);
+      if (!active() || !before) return;
+      const c = center();
+      if (pointers.size >= 2) {
+        const [a, b] = [...pointers.entries()].slice(0, 2);
+        const other = a![0] === e.pointerId ? b![1] : a![1];
+        const prevDist = Math.hypot(before.x - other.x, before.y - other.y);
+        const dist = Math.hypot(e.clientX - other.x, e.clientY - other.y);
+        const prevMid = { x: (before.x + other.x) / 2, y: (before.y + other.y) / 2 };
+        const mid = { x: (e.clientX + other.x) / 2, y: (e.clientY + other.y) / 2 };
+        const next = zoomAt(
+          tile.zoom,
+          prevDist > 0 ? (tile.zoom.zoom * dist) / prevDist : tile.zoom.zoom,
+          c.w,
+          c.h,
+          prevMid.x - c.x,
+          prevMid.y - c.y,
+          c.content,
+          { x: mid.x - prevMid.x, y: mid.y - prevMid.y },
+        );
+        this.applyZoom(tile, next);
+      } else {
+        this.applyZoom(
+          tile,
+          panBy(tile.zoom, e.clientX - before.x, e.clientY - before.y, c.w, c.h, c.content),
+        );
+      }
+      pointers.set(e.pointerId, { x: e.clientX, y: e.clientY });
+      if (tap && Math.hypot(e.clientX - tap.x, e.clientY - tap.y) > TAP_SLOP_PX) tap.moved = true;
+    });
+    const end = (e: PointerEvent) => {
+      if (!pointers.delete(e.pointerId)) return;
+      if (e.type !== "pointerup" || !active() || !tap || tap.moved || pointers.size > 0) {
+        if (pointers.size > 0) tap = null;
+        return;
+      }
+      const near =
+        lastTap &&
+        e.timeStamp - lastTap.at < DOUBLE_TAP_MS &&
+        Math.hypot(e.clientX - lastTap.x, e.clientY - lastTap.y) < TAP_SLOP_PX * 3;
+      if (near) {
+        this.applyZoom(tile, ZOOM_RESET);
+        lastTap = null;
+      } else lastTap = { at: e.timeStamp, x: e.clientX, y: e.clientY };
+      tap = null;
+    };
+    tile.root.addEventListener("pointerup", end);
+    tile.root.addEventListener("pointercancel", end);
   }
 
   private ensureStage(): HTMLDivElement {
@@ -614,17 +874,28 @@ export class AndroidVideo {
       position: "fixed",
       inset: "0",
       display: "grid",
+      overflowY: "auto",
       gap: "8px",
       padding: "0",
       boxSizing: "border-box",
     });
     body.appendChild(stage);
     this.stage = stage;
+    if (typeof ResizeObserver !== "undefined") {
+      this.stageObserver = new ResizeObserver(() => this.layoutStage());
+      this.stageObserver.observe(stage);
+    }
     return stage;
   }
 
   close() {
     this.closed = true;
+    if (this.resizeListener) window.removeEventListener("resize", this.resizeListener);
+    this.resizeListener = null;
+    this.fullscreenKey = null;
+    this.zoomBar = null;
+    this.stageObserver?.disconnect();
+    this.stageObserver = null;
     this.stopCamera();
     this.stopQuality();
     for (const tile of this.tiles.values()) {
@@ -676,6 +947,10 @@ function makeTile(): Tile {
   video.muted = true;
   video.playsInline = true;
   Object.assign(video.style, { width: "100%", height: "100%", display: "block" });
+  // 拡大・パンは映像を包む層にかける（中の video の鏡像はそのまま。タイルの外は root の overflow で切る）
+  const layer = document.createElement("div");
+  Object.assign(layer.style, { width: "100%", height: "100%", transformOrigin: "50% 50%" });
+  layer.append(video);
   const caption = document.createElement("div");
   Object.assign(caption.style, {
     position: "absolute",
@@ -706,8 +981,61 @@ function makeTile(): Tile {
   note.style.whiteSpace = "normal";
   const label = chip();
   caption.append(note, label);
-  root.append(video, caption);
-  return { root, video, label, note };
+  // 押したら全画面で開く・閉じる（AndroidVideo.makeTile が付ける）。左上に置く（右上は自分の映像の切り替え）
+  const expander = iconButton(FULLSCREEN_ICON, "", true, () => {});
+  Object.assign(expander.style, { position: "absolute", top: "0", left: "0" });
+  const expanderIcon = expander.querySelector("path") as SVGPathElement;
+  root.append(layer, caption, expander);
+  return { root, caption, video, label, note, layer, expander, expanderIcon, zoom: ZOOM_RESET };
+}
+
+/**
+ * 映像の上に置くアイコンのボタン。押せる範囲は 48px（Android の最小の操作領域）。`circle` なら見た目は 36px の円、
+ * そうでなければ背景を付けない（拡大のバーのように、背景をまとめて敷くとき）。
+ */
+function iconButton(icon: string, label: string, circle: boolean, onClick: () => void) {
+  const button = document.createElement("button");
+  button.type = "button";
+  if (label) {
+    button.setAttribute("aria-label", label);
+    button.title = label;
+  }
+  Object.assign(button.style, {
+    width: `${TARGET_PX}px`,
+    height: `${TARGET_PX}px`,
+    flex: "none",
+    padding: `${(TARGET_PX - CIRCLE_PX) / 2}px`,
+    border: "0",
+    background: "transparent",
+    display: "flex",
+    alignItems: "center",
+    justifyContent: "center",
+    cursor: "pointer",
+    WebkitTapHighlightColor: "transparent",
+  });
+  const face = document.createElement("span");
+  Object.assign(face.style, {
+    width: `${CIRCLE_PX}px`,
+    height: `${CIRCLE_PX}px`,
+    borderRadius: "50%",
+    background: circle ? "rgba(0,0,0,0.55)" : "transparent",
+    display: "flex",
+    alignItems: "center",
+    justifyContent: "center",
+  });
+  const svg = document.createElementNS("http://www.w3.org/2000/svg", "svg");
+  svg.setAttribute("viewBox", "0 0 24 24");
+  svg.setAttribute("width", "20");
+  svg.setAttribute("height", "20");
+  svg.setAttribute("aria-hidden", "true");
+  const path = document.createElementNS("http://www.w3.org/2000/svg", "path");
+  path.setAttribute("fill", "#fff");
+  path.setAttribute("d", icon);
+  svg.append(path);
+  face.append(svg);
+  button.append(face);
+  button.addEventListener("click", onClick);
+  return button;
 }
 
 /** トラックが報告するカメラの向き。報告しない端末・前後以外（外付けなど）は undefined。 */

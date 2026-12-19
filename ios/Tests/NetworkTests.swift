@@ -1,3 +1,4 @@
+import Connect
 import Foundation
 import Security
 import Synchronization
@@ -231,16 +232,43 @@ struct NetworkTests {
         StubProtocol.install(handler, id: stubID)
     }
 
-    private func client(expired: Bool = false) throws -> APIClient {
+    private func client(expired: Bool = false, maximumResponseBytes: Int = 64 * 1024 * 1024) throws -> APIClient {
         let settings = ConnectionSettings(server: "https://api.test.invalid", issuer: "https://id.test.invalid",
                                           clientID: UUID().uuidString, resource: "https://api.test.invalid", scope: "openid")
         try TokenVault.save(TokenSet(access: "test-access", refresh: "test-refresh", expires: Date().addingTimeInterval(expired ? -1 : 3600)), account: settings.storageKey)
         let config = URLSessionConfiguration.ephemeral
         config.protocolClasses = [StubProtocol.self]
         config.httpAdditionalHeaders = ["X-Zoo-Test-ID": stubID]
-        let transport = HTTPTransport(session: URLSession(configuration: config))
+        let transport = HTTPTransport(session: URLSession(configuration: config),
+                                      maximumResponseBytes: maximumResponseBytes)
         let auth = Authentication(settings: settings, transport: transport)
         return APIClient(settings: settings, auth: auth, transport: transport)
+    }
+
+    @Test("Bootstrap は既存の HTTP セッションと受信上限を使う")
+    func bootstrapUsesBoundedTransport() async throws {
+        let api = try client(maximumResponseBytes: 32)
+        defer { try? api.auth.logout(); api.transport.session.invalidateAndCancel(); stub(nil) }
+
+        // GetBootstrapResponse { self: { id: "alice" } }
+        let payload = Data([0x0a, 0x07, 0x0a, 0x05] + Array("alice".utf8))
+        stub { request in
+            #expect(request.url?.path == "/api/rpc/zoo.session.v1.SessionService/GetBootstrap")
+            #expect(request.httpMethod == "POST")
+            #expect(request.value(forHTTPHeaderField: "Authorization") == "Bearer test-access")
+            return (200, ["Content-Type": "application/proto"], payload)
+        }
+        #expect(try await api.getBootstrap().id == "alice")
+
+        // Unknown length-delimited field 2 preserves a valid protobuf message.
+        stub { _ in (200, ["Content-Type": "application/proto"],
+                     payload + Data([0x12, 0x20]) + Data(repeating: 0, count: 32)) }
+        do {
+            _ = try await api.getBootstrap()
+            Issue.record("Bootstrap accepted a response larger than the shared HTTP limit")
+        } catch let error as ConnectError {
+            #expect(error.code == .resourceExhausted)
+        }
     }
 
     @Test func testPushCleanupUsesOriginalServerWithoutBearerAndRejectsSPAResponse() async throws {

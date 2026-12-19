@@ -157,7 +157,7 @@ async fn create(
         None
     };
     let parent = if let Some(id) = &body.in_reply_to {
-        Some(activitypub::interactions::target(&state, &user, id).await?)
+        Some(activitypub::target(&state, &user, id).await?)
     } else {
         None
     };
@@ -265,7 +265,7 @@ async fn create(
             "Sensitive image IDs must belong to this post".into(),
         ));
     }
-    let mut media = super::home_images::resolve(&mut tx, &user.id, &body.image_ids).await?;
+    let mut media = citadel_media::home_images::resolve(&mut tx, &user.id, &body.image_ids).await?;
     let nsfw = if let Some(channel) = &body.channel_id {
         one(
             &mut tx,
@@ -296,14 +296,22 @@ async fn create(
         .bind(id.as_str()).bind(user.id.as_str()).bind(body.content).bind(body.apub.to_string()).bind(body.visibility).bind(body.channel_id.as_deref().unwrap_or("")).bind(body.in_reply_to.as_deref().unwrap_or("")).bind(parent_uri.as_deref().unwrap_or("")).bind(reply_actor.as_deref().unwrap_or("")).bind(reply_user.unwrap_or("")).bind(media.to_string()).bind(quote_uri.as_deref().unwrap_or("")).exec(&mut tx).await?;
     if let Some(channel) = &body.channel_id {
         // The Home trigger has already created the channel message in this transaction.
-        toasty::sql::statement("INSERT INTO attachments(id,message_id,uploader_id,channel_id,file_name,file_size,content_type,storage_key,created_at,width,height,blurhash,is_sensitive) SELECT gen_random_uuid()::text,$1,$2,$3,h.name,h.file_size,h.content_type,'home-images/' || h.id,date_trunc('milliseconds',statement_timestamp()) + (selected.ordinality-1)*interval '1 millisecond',h.width,h.height,h.blurhash,($5::boolean OR selected.id IN (SELECT jsonb_array_elements_text($6::jsonb))) FROM jsonb_array_elements_text($4::jsonb) WITH ORDINALITY AS selected(id,ordinality) JOIN home_images h ON h.id=selected.id WHERE h.uploader_id=$2 ORDER BY selected.ordinality")
-            .bind(id.as_str()).bind(user.id.as_str()).bind(channel.as_str()).bind(json!(body.image_ids).to_string()).bind(sensitive.to_string()).bind(json!(body.sensitive_image_ids).to_string()).exec(&mut tx).await?;
+        citadel_media::attach_home_images(
+            &mut tx,
+            &id,
+            &user.id,
+            channel,
+            &body.image_ids,
+            sensitive,
+            &body.sensitive_image_ids,
+        )
+        .await?;
     }
     if let Some(recipient) = reply_user
         && recipient != user.id
         && body.channel_id.is_none()
     {
-        activitypub::interactions::notify(
+        crate::notifications::create_federated_notification(
             &mut tx,
             recipient,
             &format!("local:{}", user.id),
@@ -535,9 +543,9 @@ async fn list(
     .await?;
 
     rows = rows.into_iter().map(timeline_post).collect();
-    activitypub::quotes::decorate(&mut tx, &user.id, &mut rows).await?;
+    activitypub::decorate_quotes(&mut tx, &user.id, &mut rows).await?;
     super::home_images::decorate(&mut tx, &mut rows).await?;
-    activitypub::channel_reactions::decorate(&mut tx, &mut rows).await?;
+    activitypub::decorate_channel_reactions(&mut tx, &mut rows).await?;
     let parents: Vec<Value> = rows
         .iter()
         .filter_map(|row| row.get("parent").filter(|p| p.is_object()).cloned())
@@ -547,9 +555,9 @@ async fn list(
     tx.commit().await?;
     drop(_read_slot);
     if page.post_id.is_some() || (seek_page && page.author.is_some()) {
-        activitypub::outbox::schedule_visible_recheck(state.clone(), user.id, &rows);
+        activitypub::schedule_visible_recheck(&state, user.id, &rows);
     }
-    activitypub::remote_counts::decorate(&state, &mut rows).await;
+    activitypub::decorate_remote_counts(&state, &mut rows).await;
     Ok(Json(rows))
 }
 fn valid_entry_id(id: &str) -> bool {
@@ -729,7 +737,7 @@ pub fn timeline_page_query() -> String {
 fn fill_audience(sql: String) -> String {
     sql.replace(
         "/* local_audience */",
-        include_str!("home_local_audience.sql").trim(),
+        include_str!("../../domains/federation/src/activitypub/home_local_audience.sql").trim(),
     )
     .replace(
         "/* remote_original_audience */",

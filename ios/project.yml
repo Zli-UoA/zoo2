@@ -14,6 +14,12 @@ settings:
     DEVELOPMENT_TEAM: F82XB5KFX2
     ENABLE_USER_SCRIPT_SANDBOXING: YES
 packages:
+  Connect:
+    url: https://github.com/connectrpc/connect-swift.git
+    exactVersion: 1.2.3
+  SwiftProtobuf:
+    url: https://github.com/apple/swift-protobuf.git
+    exactVersion: 1.31.0
   SwiftMath:
     url: https://github.com/mgriebling/SwiftMath.git
     exactVersion: 1.7.3
@@ -28,6 +34,9 @@ targets:
     platform: iOS
     sources: [Sources, Shared, WatchShared, CallActivityShared]
     dependencies:
+      - package: Connect
+        product: Connect
+      - package: SwiftProtobuf
       - package: SwiftMath
       - package: WebRTC
       - package: ZooCrypto

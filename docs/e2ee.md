@@ -830,7 +830,7 @@ const prf = credential.getClientExtensionResults().prf?.results?.first;
 - 【決定】iOS の失効（`ios/Sources/Data/Crypto/E2eeRevocation.swift`、`RevocationView.swift`。Web の `revocationController.ts` と同じ流れ）。設定の「端末」の「失効する…」から、範囲（端末だけ／パスキー・リカバリーキーなど）と削除する端末を選び、AuthZ のセッションとトークンの取り消しを済ませたことを確かめ、パスキーかリカバリーキーで SSSS を開け直してから、端末の削除、`Revocation`（UniFFI。マスター鍵の秘密鍵と SSSS 鍵は Rust のメモリーにだけ置く）の開始、全範囲なら新しいリカバリーキーの控え、直前の再認証のうえでの保存（SSSS、クロス署名鍵、今の端末と相手のマスター鍵への署名とピン、鍵バックアップの新しい版、古い版の移行と削除、読み直しの確認）の順に行う。保存が 1 つ済むたびに進み具合を暗号ストア（`state.json` の `revocation`）に保存し、止まったら SSSS を開け直して続ける（全範囲を SSSS の保存の前に止めたら、最初からやり直す）。クロス署名鍵を保存したら、暗号ストアの自分の鍵・信頼の記録・`secrets_revision` を新しい鍵にそろえる。署名し直す候補には、共有ピンのある相手と、この端末の信頼記録（`TrustStore.recorded_users`）がある相手を含め、失効を始めてから相手がマスター鍵を作り直していたら、署名を外す。
 - 【決定】iOS の他のユーザーの絵文字 SAS 検証（`ios/Sources/Data/Crypto/E2eeVerification.swift`、`VerificationViews.swift`。Web の `sasController.ts` と同じ流れ）。設定の「暗号化」の「ユーザーの検証」から相手を選んで求め、相手から届いた要求は画面を出して受け入れを求める。状態機械と鍵は UniFFI の `SasVerification`（`request_sas_verification`、`from_request`、`receive`、`confirm` など）にあり、Swift は検証のメッセージを渡し、返ったメッセージを `CryptoStore.encryptVerification`（Olm。セッションがなければ `keys/claim`）で暗号化して to-device で送る。to-device の `m.key.verification.*` は、`CryptoStore.processToDevice` が受信時の検証（`verify_verification`）を通したものだけを `E2eeDeviceManager.onVerifications` に渡す（解錠していない端末は受けない）。検証が終わったら、再認証のうえで相手のマスター鍵に署名し、ピン（`replace: true`）と署名を保存してから、暗号ストアの登録待ちを外す。10 分で取りやめ、相手の `keys/query` を取れなかったメッセージは検証ごとに順を守って残して試し直す。QR による検証も入れた（Web と同じ。`QrCodeKit.swift`、`VerificationViews.swift`）。要求した側と受け入れた側は、自分の QR（`SasVerification` が作るバイト列を `CIQRCodeGenerator`、誤り訂正 M で描く）と、「相手の QR を読み取る」「絵文字で検証する」を選べる。読み取りはカメラ（`AVCaptureVideoDataOutput`。0.25 秒に 1 回）のフレームを `CIDetector` に渡し、QR の記述子（`CIQRCodeDescriptor`）の誤り訂正後のデータコードワードから、数字・英数字・バイトのセグメントを読んで、中身のバイト列をそのまま取り出す（`CIQRCodeFeature.messageString` は文字列なので、0x00 や 0xFF を含む中身を壊す。Vision の `VNDetectBarcodesRequest` はシミュレーターで使えない）。作成側は先頭の `MATRIX` を英数字モード、続きをバイトモードにするので、複数のモードを読む。検証の QR の形（先頭、版、長さ）を暗号の検証の前に確かめ、別の検証の QR や形の正しくないものは取りやめずに「今の検証の QR ではありません」と出して読み取りを続ける。鍵が違うときだけ取りやめる（`SasVerification.scan_qr_code`）。QR を読み取られた側は「相手の端末で QR を読み取りましたか」を聞き、「読み取っていない」なら `m.user` で取りやめる。カメラを使えないときは、その旨を出して絵文字を勧める。`NSCameraUsageDescription` を、この用途の説明に変えた。
 - 【決定】iOS の暗号化チャンネルの残りの機能（#685）。
-  - メンション：本文の `@ユーザー名`・`@channel`・`@here` を、サーバーと同じ規則（`backend/src/notifications.rs` の `extract_mentions`。ユーザー名は語のまま、なければ末尾の句読点を外して引く）で、送る側が取り出し、平文の `mentions`（通知の宛先用。編集では付けない）と、本文の暗号文の中に入れる（`E2eeMentions.swift`）。受信側は、復号した `mentions` にある `@name` だけをメンションとして表示する。
+  - メンション：本文の `@ユーザー名`・`@channel`・`@here` を、サーバーと同じ規則（`backend/domains/notify/src/notifications.rs` の `extract_mentions`。ユーザー名は語のまま、なければ末尾の句読点を外して引く）で、送る側が取り出し、平文の `mentions`（通知の宛先用。編集では付けない）と、本文の暗号文の中に入れる（`E2eeMentions.swift`）。受信側は、復号した `mentions` にある `@name` だけをメンションとして表示する。
   - 作成：非公開のチャンネルと DM に「暗号化」の選択を足し、`encrypted: true` を送る。暗号化を求めたのに平文の応答なら、格下げとして受け入れない。
   - 既読：暗号化会話でも、既読を保存する（本文は送らない）。
   - 格下げの検出：暗号化チャンネルとして見たチャンネルの ID を暗号ストア（`encrypted_channels`）に記録し、サーバーが後から `encrypted = false` と返したら、暗号化チャンネルとして扱い続けて、送信と編集を止め、警告を出す。
@@ -1960,7 +1960,7 @@ A の QR を B が読み取る場合です（B の QR を A が読み取る場�
 | 本文と MFM | `content` は空にし、`ciphertext` に Megolm の暗号文を保存する |
 | 編集 | 置き換えた本文を暗号化して送る。編集履歴は持たない。`revision` はサーバーで単調に増やし、受信側は巻き戻しを検出する |
 | 削除 | 論理削除し、`ciphertext` を消す。どの経路でも守るために、DB のトリガーで `deleted_at` が入った行の `ciphertext` を NULL にする（`DELETE /api/channels/{channel}/history` の `clear_history` など、`DELETE /api/messages` 以外の論理削除も含む）（#358） |
-| メンション通知 | 送信側が平文の `mentions` を付け、サーバーはそこから通知を作る（規則は[メッセージ](#メッセージ357358)の `mentions`）。本文の解析はしない。止める解析は、`backend/src/notifications.rs` の `extract_mentions` と、`infra/db/schema.sql` の SQL 関数 `is_mention`（`app_message_events_v2()` が App の `app.mentioned` イベントを作るときに呼ぶ）の 2 か所。受信側の表示とハイライトは、復号した `mentions` だけを使う。平文と暗号文の `mentions` が違っても、表示には平文を使わない |
+| メンション通知 | 送信側が平文の `mentions` を付け、サーバーはそこから通知を作る（規則は[メッセージ](#メッセージ357358)の `mentions`）。本文の解析はしない。止める解析は、`backend/domains/notify/src/notifications.rs` の `extract_mentions` と、`infra/db/schema.sql` の SQL 関数 `is_mention`（`app_message_events_v2()` が App の `app.mentioned` イベントを作るときに呼ぶ）の 2 か所。受信側の表示とハイライトは、復号した `mentions` だけを使う。平文と暗号文の `mentions` が違っても、表示には平文を使わない |
 | 通知一覧 | `notification_display` の本文の抜粋は空になる。クライアントは手元で復号できれば本文を出し、できなければ「暗号化されたメッセージ」と出す |
 | Web Push | 本文の代わりに「新しいメッセージ」を送る（`push.rs` の本文先頭 240 文字を使わない）。【決定】（#365）Megolm の暗号文と照合に使う列を `e2ee` に付け、受信した端末の Service Worker が手元の暗号ストアで復号できたら本文を出す（[Web Push の復号](#web-push-の復号365)） |
 | 添付 | 【決定】（#364）**クライアントで暗号化した添付だけ**を受け付ける（[暗号化した添付](#暗号化した添付)）。サーバーは `POST /api/attachments/presign` で決まったファイル名と Content-Type 以外を 400 `E2EE_PLAINTEXT_FORBIDDEN` で拒否し、MIME の検証と画像の処理（大きさ、プレビュー）を行わない。DB のトリガーでも平文の行を拒否する。App のファイル API（`/api/apps/v1/files`、`/api/apps/v1/messages/{id}/files`）は別の S3 バケットへの経路なので、今までどおり App の行の規則で拒否する。#358 から #364 までは、暗号化チャンネルへの添付をすべて禁止していた |
@@ -2119,7 +2119,7 @@ A の QR を B が読み取る場合です（B の QR を A が読み取る場�
 
 【決定】（#358）暗号化チャンネルの作成は、サーバーの設定 `E2EE_ENCRYPTED_CHANNELS_ENABLED` で切り替えます（既定は false）。#358 の拒否（API と DB のトリガー）が本番に入ってから、#361（クライアントの作成と送受信）の前に true にします。
 
-【決定】この設定は、zoo2-infra の base の `kubernetes/apps/zoo2/base/app/backend.yaml` の `env` に置き、Git で管理します（[Zli-UoA/zoo2-infra#194](https://github.com/Zli-UoA/zoo2-infra/pull/194)）。production と preview の両方で `"true"` です。機能の切り替えなので、`APP_HTTP_DELIVERY_WORKER` などと同じく `env` に置き、手動で作る ConfigMap `zoo2-oidc` には入れません。Flux が配備すると backend が入れ替わり、新しい値を読みます。
+【決定】この設定は、zoo2-infra の base の `kubernetes/apps/zoo2/base/app/backend.yaml` の `env` に置き、Git で管理します（[Zli-UoA/zoo2-infra#194](https://github.com/Zli-UoA/zoo2-infra/pull/194)）。production と preview の両方で `"true"` です。機能の切り替えなので、`env` に置き、手動で作る ConfigMap `zoo2-oidc` には入れません。Flux が配備すると backend が入れ替わり、新しい値を読みます。
 
 - 戻すときは、zoo2-infra の PR で `"false"` にする。false に戻しても、すでに作られた暗号化チャンネルは暗号化のまま残る。新しい暗号化チャンネルと DM の作成は 403 `E2EE_DISABLED` になる。`POST /api/dms` は、`encrypted: true` では既存の DM を探す前に、`encrypted: false` / 省略でも既存の暗号化 DM（`edm:`）に当たった時点でこの設定を確かめるので、既存の暗号化 DM を開く要求と退出したメンバーがこの経路で戻る要求も 403 `E2EE_DISABLED` になる。すでにメンバーの人の送受信、`POST /api/dms` 以外でのメンバーの変更、鍵の配布は続けられる。
 - 急ぎで止めるときも、`kubectl set env` などでクラスタを直接変えない。Flux の次の reconcile で Git の値に戻るため。
@@ -2305,7 +2305,7 @@ iOS は暗号化チャンネルの観測履歴を `e2ee/<ID>/encryption-history/
 
 【決定】（#365）暗号化チャンネルの Web Push は、サーバーが平文を持たないまま、受信した端末の Service Worker が復号して本文を出します。
 
-- Push の本文（RFC 8291 で暗号化する前の JSON）は、`title`、`url`、`tag`、`notificationType` が平文チャンネルと同じで、`body` は「新しいメッセージ」。暗号化チャンネルの通知だけに `e2ee` を付ける（`backend/src/push.rs`）。
+- Push の本文（RFC 8291 で暗号化する前の JSON）は、`title`、`url`、`tag`、`notificationType` が平文チャンネルと同じで、`body` は「新しいメッセージ」。暗号化チャンネルの通知だけに `e2ee` を付ける（`backend/domains/notify/src/push.rs`）。
 
   ```json
   {"title": "...", "body": "新しいメッセージ", "url": "...", "tag": "...", "notificationType": "mention",
@@ -2340,7 +2340,7 @@ iOS は暗号化チャンネルの観測履歴を `e2ee/<ID>/encryption-history/
 
 【決定】（#510）Android の暗号化チャンネルの Push も、Web と同じく、サーバーが平文を持たないまま、受け取った端末が自分の暗号ストアで復号して本文を出します。
 
-- 送り方：FCM の data（`backend/src/push/fcm.rs`）に、Web Push と同じ `e2ee`（`recipient_id` と、zoo-crypto の `EncryptedMessage` と同じ形の `message`）を、JSON の文字列で入れる（FCM の data の値は文字列だけ）。`body` は Web と同じく「新しいメッセージ」。どれもサーバーが元から持つ値で、Push のために新しくサーバーに渡る値はない。
+- 送り方：FCM の data（`backend/domains/notify/src/push/fcm.rs`）に、Web Push と同じ `e2ee`（`recipient_id` と、zoo-crypto の `EncryptedMessage` と同じ形の `message`）を、JSON の文字列で入れる（FCM の data の値は文字列だけ）。`body` は Web と同じく「新しいメッセージ」。どれもサーバーが元から持つ値で、Push のために新しくサーバーに渡る値はない。
   - FCM の data は、Web Push と違って RFC 8291 で暗号化しないので、Google には `e2ee` の中身（チャンネル、メッセージ、送信者の ID、epoch、Megolm の暗号文）が見える。本文は Megolm の暗号文のままで読めない。タイトル（送信者の名前）、チャンネル名、通知の種類は、平文チャンネルと同じく今までも data に入っている。
   - 上限：data を JSON にした長さが 4096 バイトを超えるなら、`e2ee` を外して送る（Web Push の `encrypt_fitting` と同じ考え方。`fitting_message`）。外しても超えるなら送らない（今までどおり）。
 - 受け取り方（`frontend-compose` の `androidApp` の `EncryptedPush.kt`、`ZooMessagingService`）。
@@ -2357,7 +2357,7 @@ iOS は暗号化チャンネルの観測履歴を `e2ee/<ID>/encryption-history/
 
 【決定】（#685）iPhone の通知（APNs）は、暗号化チャンネルでも、受信した端末の通知拡張（`ios/NotificationService`）が本文を復号して出す。サーバーは平文を持たないままで、本文を作れるのは受信端末だけ。
 
-- APNs の本文に、暗号化チャンネルの通知だけ `e2ee_v1`（`{"recipient_id": "<通知の宛先>", "message": {channel_id, message_id, parent_id, user_id, message_kind, epoch, revision, ciphertext}}`）を付け、`mutable-content` を 1 にする（`backend/src/apns.rs` の `authorized_payload`、`apns/preview.rs` の `attach_e2ee`）。値は Web Push の `e2ee` と同じで、どれもサーバーが元から持つ値（暗号文は Megolm のまま）。APNs の上限（4096 バイト）を超えるなら付けず、汎用の通知（「新しいメッセージ」）のまま出す。`preview_v1`（タイトルと汎用の本文）は今までどおり。
+- APNs の本文に、暗号化チャンネルの通知だけ `e2ee_v1`（`{"recipient_id": "<通知の宛先>", "message": {channel_id, message_id, parent_id, user_id, message_kind, epoch, revision, ciphertext}}`）を付け、`mutable-content` を 1 にする（`backend/domains/notify/src/apns.rs` の `authorized_payload`、`backend/domains/notify/src/apns/preview.rs` の `attach_e2ee`）。値は Web Push の `e2ee` と同じで、どれもサーバーが元から持つ値（暗号文は Megolm のまま）。APNs の上限（4096 バイト）を超えるなら付けず、汎用の通知（「新しいメッセージ」）のまま出す。`preview_v1`（タイトルと汎用の本文）は今までどおり。
 - 通知拡張（`ios/Shared/NotificationE2ee.swift`）は、`recipient_id`・`user_id`・現在のアカウント ID が一致するときだけ、App Group の `e2ee/*/state.json` のうち `user_id` が宛先のものを選び、共有の Keychain の保存鍵（項目名はディレクトリー名の暗号ストア ID）で端末アカウントと、暗号文の `sender_key`・`session_id` に当たる受信用セッションだけを開き、受信時の照合（`InboundSessionStore.decrypt`）を通して復号する。**読み取り専用**で、何も書き戻さない（`state.json` は一時ファイルから `rename` で置き換わるので、本体が動いていても、前か次の完全な状態を読む）。復号結果が `revision == latest` のときに本文を出す。ただし写しには版の記録を持たないため、以前に版 2 を通知したあと版 1 が届いても、古い版だと検出できず表示する場合がある。常に最新の本文であることは保証しない。
 - バックアップの取り込み中は、変更セッションだけを同期済みのページファイルへ保存する。`state.json` に取り込み済みの連番を保持し、再起動時はそれより新しい連続したページを再生する。通常の保存と取り込み完了時に集約し、古いページは再適用しない。通知拡張はページを読まず、集約前にしかないセッションの通知は汎用表示にする。
 - 本文は先頭 240 コードポイント。リアクションの通知は「リアクション: 」を前に付ける。送信者の確かさ（未検証の送信者、バックアップ由来）は通知には出さず、通知から開いた画面で示す。

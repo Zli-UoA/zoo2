@@ -1,5 +1,9 @@
 {
   "integrationStatus": {
+    "slackQueueDescription": "已到預定執行時間的工作。統計不考慮租約與提前喚醒訊號。",
+    "queueDue": "到期工作",
+    "queueUnavailable": "無法取得",
+    "queueMore": "超過 {{limit}} 項",
     "title": "整合狀態",
     "loadError": "無法取得整合狀態。",
     "empty": "沒有已註冊的整合。",
@@ -922,6 +926,11 @@
     "cameraSwitchFailed": "無法切換攝影機",
     "cameraFellBack": "找不到所選的攝影機，正在使用預設攝影機",
     "cameraSwitchDescription": "切換前置與後置攝影機",
+    "videoFullscreen": "全螢幕顯示",
+    "videoExitFullscreen": "退出全螢幕",
+    "videoZoomIn": "放大",
+    "videoZoomOut": "縮小",
+    "videoZoom": "縮放比例",
     "screenShareStart": "分享螢幕",
     "screenShareStop": "停止分享螢幕",
     "screenShareFailed": "無法分享螢幕。",

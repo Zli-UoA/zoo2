@@ -2,6 +2,8 @@
 //!
 //! 自分の退出だけを記録し、キックでは記録しない。再退出では上書きする。
 
+#[path = "support/test_db.rs"]
+mod test_db;
 use axum::{
     Router,
     body::{Body, to_bytes},
@@ -112,7 +114,7 @@ impl Env {
     async fn left_at_millis(&self, user: &str, channel: &str) -> Option<i64> {
         let mut db = self.db.clone();
         let mut tx = db.transaction().await.unwrap();
-        let rows = backend::apps::query(
+        let rows = crate::test_db::query(
             &mut tx,
             "SELECT (extract(epoch FROM left_at) * 1000)::bigint::text FROM channel_leave WHERE user_id = $1 AND channel_id = $2",
             &[user, channel],

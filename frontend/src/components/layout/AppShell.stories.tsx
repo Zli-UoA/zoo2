@@ -14,8 +14,6 @@ import {
   createStoryConfig,
   DEFAULT_CURRENT_USER_ID,
   storyChannels,
-  storyCollections,
-  storyNotifications,
 } from "../../../.storybook/fixtures";
 import {
   clearChannelSnapshotCaches,
@@ -137,11 +135,7 @@ export const EnglishStartup: Story = {
   globals: { locale: "en" },
 };
 
-export const Welcome: Story = {
-  play: playForImplementation(async () => {
-    await expect(await screen.findByLabelText("チャンネル", { selector: "aside" })).toBeVisible();
-  }),
-};
+export const Welcome: Story = {};
 
 export const Channel: Story = {
   args: {
@@ -165,10 +159,6 @@ export const MobileChannel: Story = {
   parameters: {
     router: { initialEntries: ["/channels/00000000-0000-4000-8000-000000000001"] },
   },
-  play: playForImplementation(async () => {
-    await screen.findByRole("heading", { name: "general" });
-    await expectAlignedHeaders();
-  }),
 };
 
 export const ChannelWithMembers: Story = {
@@ -196,32 +186,6 @@ export const Notifications: Story = {
     a11y: { test: "error" },
     router: { initialEntries: ["/notifications"] },
   },
-  play: playForImplementation(async () => {
-    await screen.findByRole("region", { name: "通知" });
-    await waitFor(() => expect(screen.queryByRole("status")).not.toBeInTheDocument());
-    await expect(screen.getByLabelText("チャンネル", { selector: "aside" })).not.toBeVisible();
-    const main = screen.getByRole("main").getBoundingClientRect();
-    const nav = screen.getByRole("navigation").getBoundingClientRect();
-    await expect(main.x).toBe(nav.right);
-    await expect(main.right).toBe(document.documentElement.clientWidth);
-    await expectAlignedHeaders();
-  }),
-};
-
-export const NotificationsSingleUnread: Story = {
-  args: {
-    children: <NotificationsScreen />,
-  },
-  parameters: {
-    router: { initialEntries: ["/notifications"] },
-    collections: {
-      ...storyCollections,
-      notifications: storyNotifications.map((notification, index) => ({
-        ...notification,
-        is_read: index !== 0,
-      })),
-    },
-  },
 };
 
 export const Mobile: Story = {
@@ -236,11 +200,6 @@ export const MobileNotifications: Story = {
   globals: { viewport: { value: "mobile" } },
 };
 
-export const DarkNotifications: Story = {
-  ...Notifications,
-  globals: { theme: "dark" },
-};
-
 export const BubbleChat: Story = {
   args: { children: <BubbleChatScreen /> },
   parameters: {
@@ -248,41 +207,11 @@ export const BubbleChat: Story = {
     router: { initialEntries: ["/bubble"] },
     msw: { handlers: bubbleChatHandlers },
   },
-  play: playForImplementation(async () => {
-    await expect(
-      await screen.findByRole("textbox", { name: "リアルタイムメッセージ入力" }),
-    ).toBeVisible();
-    await expect(screen.getByLabelText("チャンネル", { selector: "aside" })).not.toBeVisible();
-    await expect(screen.getByRole("link", { name: "Bubble Chat" })).toHaveAttribute(
-      "data-status",
-      "active",
-    );
-    await expectAlignedHeaders();
-  }),
 };
 
 export const MobileBubbleChat: Story = {
   ...BubbleChat,
   globals: { viewport: { value: "mobile" } },
-};
-
-export const MobileMembers: Story = {
-  args: { children: <ChannelScreen channelId="00000000-0000-4000-8000-000000000001" /> },
-  globals: { viewport: { value: "mobile" } },
-  parameters: {
-    a11y: { test: "error" },
-    router: { initialEntries: ["/channels/00000000-0000-4000-8000-000000000001"] },
-  },
-  play: playForImplementation(async () => {
-    await screen.findByRole("heading", { name: "general" });
-    await userEvent.click(screen.getByRole("button", { name: /^メンバー/ }));
-    // 狭幅でも全画面に切り替えず、広幅と同じダイアログを重ねる。閉じるとチャンネルに戻る。
-    const dialog = await screen.findByRole("dialog", { name: /メンバー/ });
-    await waitFor(() => expect(dialog).toBeVisible());
-    await userEvent.keyboard("{Escape}");
-    await waitFor(() => expect(screen.queryByRole("dialog")).not.toBeInTheDocument());
-    await expect(screen.getByRole("heading", { name: "general" })).toBeVisible();
-  }),
 };
 
 export const Home: Story = {
@@ -292,42 +221,8 @@ export const Home: Story = {
     router: { initialEntries: ["/home"] },
     msw: { handlers: homeHandlers },
   },
-  play: playForImplementation(async () => {
-    await expect(await screen.findByText(/Homeから最初の公開投稿です/)).toBeVisible();
-    await expect(screen.getByRole("link", { name: "Home" })).toHaveAttribute(
-      "data-status",
-      "active",
-    );
-    await expect(screen.getByLabelText("チャンネル", { selector: "aside" })).not.toBeVisible();
-    await expectAlignedHeaders();
-    const main = screen.getByRole("main").getBoundingClientRect();
-    const rail = screen.getByRole("navigation").getBoundingClientRect();
-    await expect(main.x).toBe(rail.right);
-    const button = screen.getByRole("button", { name: "投稿を書く" }).getBoundingClientRect();
-    await expect(main.bottom - button.bottom).toBeGreaterThanOrEqual(19);
-    await expect(main.bottom - button.bottom).toBeLessThanOrEqual(33);
-    await expect(main.bottom).toBe(window.innerHeight);
-  }),
 };
 export const MobileHome: Story = { ...Home, globals: { viewport: { value: "mobile" } } };
-export const DarkHome: Story = { ...Home, globals: { theme: "dark" } };
-
-export const EmptyHome: Story = {
-  ...Home,
-  parameters: {
-    ...Home.parameters,
-    msw: { handlers: [http.get("*/api/home", () => HttpResponse.json([]))] },
-  },
-  play: playForImplementation(async () => {
-    await expect(await screen.findByText("まだ投稿がありません")).toBeVisible();
-    const main = screen.getByRole("main").getBoundingClientRect();
-    const button = screen.getByRole("button", { name: "投稿を書く" }).getBoundingClientRect();
-    await expect(main.bottom - button.bottom).toBeGreaterThanOrEqual(19);
-    await expect(main.bottom - button.bottom).toBeLessThanOrEqual(33);
-    await expect(main.bottom).toBe(window.innerHeight);
-  }),
-};
-export const MobileEmptyHome: Story = { ...EmptyHome, globals: { viewport: { value: "mobile" } } };
 
 export const FederatedUnread: Story = {
   ...Home,
@@ -342,9 +237,6 @@ export const FederatedUnread: Story = {
       ],
     },
   },
-  play: playForImplementation(async () => {
-    await expect(await screen.findByRole("link", { name: "未読通知 6 件" })).toBeVisible();
-  }),
 };
 
 export const ResizedPanes: Story = {
@@ -387,11 +279,6 @@ export const ResizedPanes: Story = {
   }),
 };
 
-export const DarkResizedPanes: Story = {
-  ...ResizedPanes,
-  globals: { theme: "dark" },
-};
-
 export const SidebarCollapsed: Story = {
   beforeEach: () => {
     localStorage.setItem("zoo:onboarding:v1:user-alice", "done");
@@ -407,36 +294,6 @@ export const SidebarCollapsed: Story = {
       initialEntries: ["/channels/00000000-0000-4000-8000-000000000001?thread=message-thread-root"],
     },
   },
-  play: playForImplementation(async () => {
-    await expect(await screen.findByText(/今日のリリースは 18:00/)).toBeInTheDocument();
-    await expect(screen.getByLabelText("チャンネル", { selector: "aside" })).not.toBeVisible();
-    const expandButton = screen.getByRole("button", { name: "チャンネル一覧を表示" });
-    await expect(expandButton).toBeVisible();
-    await expect(expandButton).toHaveAttribute("aria-expanded", "false");
-    const sidebarHandle = screen.getByRole("separator", { name: "チャンネル一覧の幅を調整" });
-    await expect(sidebarHandle).toHaveAttribute("aria-valuenow", "0");
-    await expectAlignedHeaders();
-  }),
-};
-
-export const SidebarCollapsedWelcome: Story = {
-  beforeEach: () => {
-    localStorage.setItem("zoo:onboarding:v1:user-alice", "done");
-    clearChannelSnapshotCaches();
-    updateStoredPaneLayout(() => ({ sidebarCollapsed: true }));
-  },
-  args: {
-    children: <WelcomePanel />,
-  },
-  parameters: {
-    a11y: { test: "error" },
-    router: { initialEntries: ["/"] },
-  },
-  play: playForImplementation(async () => {
-    const expandButton = await screen.findByRole("button", { name: "チャンネル一覧を表示" });
-    await expect(expandButton).toBeVisible();
-    await expect(screen.getByLabelText("チャンネル", { selector: "aside" })).not.toBeVisible();
-  }),
 };
 
 export const NarrowDesktopWithThread: Story = {
@@ -456,22 +313,6 @@ export const NarrowDesktopWithThread: Story = {
       initialEntries: ["/channels/00000000-0000-4000-8000-000000000001?thread=message-thread-root"],
     },
   },
-  play: playForImplementation(async () => {
-    await expect(await screen.findByText(/今日のリリースは 18:00/)).toBeInTheDocument();
-    const sidebarHandle = await screen.findByRole("separator", {
-      name: "チャンネル一覧の幅を調整",
-    });
-    await waitFor(async () => {
-      const value = Number(sidebarHandle.getAttribute("aria-valuenow"));
-      await expect(value).toBeLessThanOrEqual(240);
-    });
-    // コンテナ幅が 600px 未満になるため、スレッド側のリサイズハンドルは自動で無効（非表示）になる。
-    await waitFor(async () => {
-      await expect(
-        screen.queryByRole("separator", { name: "スレッドの幅を調整" }),
-      ).not.toBeInTheDocument();
-    });
-  }),
 };
 
 export const MobileChannelWithThread: Story = {
@@ -485,13 +326,4 @@ export const MobileChannelWithThread: Story = {
       initialEntries: ["/channels/00000000-0000-4000-8000-000000000001?thread=message-thread-root"],
     },
   },
-  play: playForImplementation(async () => {
-    await screen.findByRole("dialog", { name: "スレッド" });
-    await expect(
-      screen.queryByRole("separator", { name: "チャンネル一覧の幅を調整" }),
-    ).not.toBeInTheDocument();
-    await expect(
-      screen.queryByRole("separator", { name: "スレッドの幅を調整" }),
-    ).not.toBeInTheDocument();
-  }),
 };

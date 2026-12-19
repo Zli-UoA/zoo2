@@ -4,27 +4,29 @@
 import { execFileSync } from 'node:child_process';
 import { appendFileSync, readFileSync } from 'node:fs';
 import { pathToFileURL } from 'node:url';
+import { backendPackages, domainBudgets } from './backend-test-selection.mjs';
 
 // Budget workflows are called from pr-ci and merge-queue. Use the full git
 // diff for both, so a migration beyond the PR event's path limit still runs.
 const budgetInputs = {
   'ci-home-query-budget': [
     'backend/src/routes/home*', 'backend/src/routes/home/**',
-    'backend/src/activitypub/mod.rs', 'backend/src/activitypub/quotes.rs',
+    'backend/src/activitypub/**', 'backend/domains/federation/src/activitypub/**',
     'backend/tests/home_scale_test.rs', 'infra/db/compare-home-plan-work.py',
     'infra/db/test-migrate-recovery.py',
   ],
   'ci-read-state-worker-budget': [
     'backend/src/routes/read_states*', 'backend/src/display_refresh*', 'backend/src/slack/**',
-    'backend/src/routes/threads*', 'backend/src/notifications.rs',
-    'backend/tests/support/spread.rs',
+    'backend/src/routes/threads*', 'backend/src/notifications.rs', 'backend/domains/notify/src/notifications.rs',
+    'backend/tests/notify/**', 'backend/tests/support/spread.rs',
     'backend/tests/thread_participants_scale_test.rs', 'infra/db/compare-thread-participants-work.py',
     'backend/tests/read_state_worker_scale_test.rs', 'backend/tests/fixtures/legacy_slack_claim.sql',
     'infra/db/compare-read-state-worker-work.py', 'infra/db/test-read-state-worker-work.py',
   ],
   'ci-phone-query-budget': [
     'backend/src/routes/phone*', 'backend/src/routes/pbx*', 'backend/src/routes/sip*',
-    'backend/src/phone_gateway*', 'backend/tests/phone_query_budget_test.rs',
+    'backend/domains/calls/src/phone*', 'backend/domains/calls/src/pbx.rs',
+    'backend/domains/calls/src/sip.rs', 'backend/tests/phone_query_budget_test.rs',
     'infra/db/compare-phone-work.py', 'infra/db/test-phone-work.py',
   ],
   'ci-search-query-budget': [
@@ -40,7 +42,10 @@ const budgetInputs = {
 export const BUDGET_WORKFLOWS = Object.keys(budgetInputs);
 const sharedBudgetInputs = [
   'infra/db/**', '!infra/db/erd.sh', '!infra/db/compare-*.py', '!infra/db/test-*.py',
-  'rust-toolchain.toml', 'backend/Cargo.*', 'backend/build.rs', 'backend/domains/**',
+  'rust-toolchain.toml', '.cargo/**', 'backend/.cargo/**', 'backend/Cargo.*', 'backend/build.rs', 'backend/domains/**',
+  'backend/check_domains.py', 'backend/test_check_domains.py', 'backend/legacy-writes.json',
+  'backend/src/media/**',
+  '.github/scripts/backend-test-selection.mjs', '.github/scripts/backend-test-selection.py',
   'backend/sql/**', 'backend/src/auth/**', 'backend/src/apps/events.rs',
   'backend/src/auth.rs', 'backend/src/config.rs', 'backend/src/db.rs', 'backend/src/lib.rs',
   'backend/src/error.rs', 'backend/src/state.rs', 'backend/src/metrics.rs',
@@ -48,7 +53,7 @@ const sharedBudgetInputs = [
   'backend/src/routes/response.rs', '.github/scripts/merge-queue-changes.mjs',
 ];
 
-export const WORKFLOWS = ['ci-backend', ...BUDGET_WORKFLOWS, 'ci-frontend', 'ci-frontend-auth-e2e', 'ci-frontend-e2ee-e2e', 'ci-tui', 'ci-desktop-tauri', 'ci-crypto', 'ci-zoo-app-sdk', 'ci-zoobot', 'ci-ios', 'ci-github-bot', 'ci-mcp', 'ci-flux-status', 'ci-db-erd', 'terraform-r2', 'ci-android'];
+export const WORKFLOWS = ['ci-rpc', 'ci-backend', ...BUDGET_WORKFLOWS, 'ci-frontend', 'ci-frontend-auth-e2e', 'ci-frontend-e2ee-e2e', 'ci-tui', 'ci-desktop-tauri', 'ci-crypto', 'ci-zoo-app-sdk', 'ci-zoobot', 'ci-sfu-bridge', 'ci-ios', 'ci-github-bot', 'ci-mcp', 'ci-flux-status', 'ci-db-erd', 'terraform-r2', 'ci-android'];
 
 // These workflows are called by PR CI and use the same paths as main.
 export const PR_WORKFLOWS = ['ci-backend', 'ci-frontend', 'ci-tui', 'ci-github-bot'];
@@ -84,7 +89,11 @@ export function testWorkflowPaths(workflow, source, eventName) {
   }
   const usePush = PR_WORKFLOWS.includes(workflow) ||
     (workflow === 'ci-frontend-e2ee-e2e' && eventName !== 'pull_request');
-  return pullRequestPaths(source, usePush ? 'push' : 'pull_request');
+  const paths = pullRequestPaths(source, usePush ? 'push' : 'pull_request');
+  // The Bot's main push also publishes its image. Cargo config only affects
+  // the SDK Wasm test, so add it to PR and queue plans without a new publish.
+  if (workflow === 'ci-github-bot' && paths.length) paths.push('.cargo/**');
+  return paths;
 }
 
 export function selectWorkflows(changed, readWorkflow) {
@@ -96,18 +105,30 @@ export function selectWorkflows(changed, readWorkflow) {
   }));
 }
 
+export function parseChanges(diff) {
+  const fields = diff.split('\0');
+  if (fields.pop() !== '' || fields.length % 2) throw new Error('Invalid git diff');
+  const changes = [];
+  for (let i = 0; i < fields.length; i += 2) changes.push({ status: fields[i], path: fields[i + 1] });
+  return changes;
+}
+
 export function selectMergeQueue(base, readWorkflow, git = execFileSync) {
-  let diff;
+  let changes;
   try {
     git('git', ['fetch', '--no-tags', '--depth=1', 'origin', base], { stdio: 'inherit' });
-    diff = git('git', ['diff', '--no-renames', '--name-only', '-z', base, 'HEAD'], { encoding: 'utf8' });
+    changes = parseChanges(git('git', ['diff', '--no-renames', '--name-status', '-z', base, 'HEAD'], { encoding: 'utf8' }));
   } catch {
     console.warn('::warning::Merge queue diff unavailable; running all workflows');
     return Object.fromEntries(WORKFLOWS.map(workflow => [workflow, true]));
   }
-  const changed = diff.split('\0').filter(Boolean);
+  if (!changes.length) return Object.fromEntries(WORKFLOWS.map(workflow => [workflow, true]));
+  const changed = changes.map(c => c.path);
   console.log(`changed:\n${changed.join('\n')}`);
-  return selectWorkflows(changed, readWorkflow);
+  const selected = selectWorkflows(changed, readWorkflow);
+  const budgets = domainBudgets(changes, backendPackages(changes));
+  if (budgets) for (const workflow of BUDGET_WORKFLOWS) selected[workflow] = budgets.has(workflow);
+  return selected;
 }
 
 if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {

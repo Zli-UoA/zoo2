@@ -10,6 +10,7 @@ use crate::http::{Credentials, TokenPersistenceReport, error_for_status};
 
 mod apps;
 mod e2ee;
+mod rpc;
 pub use apps::{
     AppClientContext, AppCommand, MessageShortcut, NotSent, Uncertain, is_web_whitespace,
     parse_app_command, trim_like_web,

@@ -22,4 +22,3 @@ const meta = {
 export default meta;
 type Story = StoryObj<typeof meta>;
 export const Overflow: Story = {};
-export const ShortContent: Story = { args: { children: <p>General</p> } };

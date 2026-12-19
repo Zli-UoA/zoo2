@@ -324,7 +324,7 @@ async fn remove_unused_membership(
     user: &str,
 ) -> Result<(), AppError> {
     toasty::sql::statement("DELETE FROM channel_user WHERE channel_id=$1 AND user_id=$2 AND NOT EXISTS(SELECT 1 FROM channel_webhooks WHERE channel_id=$1 AND user_id=$2)").bind(channel).bind(user).exec(tx).await?;
-    toasty::sql::statement("UPDATE apps SET status='disabled' WHERE bot_user_id=$1 AND manifest::jsonb->>'notification_only'='true' AND NOT EXISTS(SELECT 1 FROM channel_webhooks WHERE user_id=$1)").bind(user).exec(tx).await?;
+    citadel_apps::disable_notification_app_without_webhooks(tx, user).await?;
     Ok(())
 }
 /// Returns the bot user of an installed notification-only app the actor manages.
