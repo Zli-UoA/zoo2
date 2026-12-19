@@ -10,6 +10,7 @@ on:
       - "frontend-compose/androidApp/src/main/proto-generated/**"
       - "ios/Sources/RPC/Generated/**"
       - "scripts/rpc-*.sh"
+      - "scripts/rpc-tools.sha256"
       - ".github/workflows/ci-rpc.yaml"
   workflow_dispatch:
 permissions:

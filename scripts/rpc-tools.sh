@@ -5,6 +5,7 @@ destination=${1:?Usage: scripts/rpc-tools.sh DIRECTORY}
 mkdir -p "$destination"
 destination=$(cd "$destination" && pwd)
 mkdir -p "$destination/bin"
+checksums=$(dirname "$0")/rpc-tools.sha256
 tmp=$(mktemp -d)
 trap 'rm -rf "$tmp"' EXIT
 
@@ -17,7 +18,23 @@ case "$(uname -s)-$(uname -m)" in
 esac
 
 download() {
-  curl --fail --silent --show-error --location --retry 3 "$1" -o "$2"
+  asset=${1##*/}
+  expected=$(awk -v asset="$asset" '$2 == asset {print $1}' "$checksums")
+  if [ -z "$expected" ]; then
+    echo "No pinned SHA-256 for $asset" >&2
+    exit 1
+  fi
+  curl --fail --silent --show-error --location --retry 3 "$1" -o "$tmp/$asset"
+  if command -v sha256sum >/dev/null 2>&1; then
+    actual=$(sha256sum "$tmp/$asset")
+  else
+    actual=$(shasum -a 256 "$tmp/$asset")
+  fi
+  if [ "${actual%% *}" != "$expected" ]; then
+    echo "SHA-256 mismatch for $asset" >&2
+    exit 1
+  fi
+  mv "$tmp/$asset" "$2"
 }
 
 download "https://github.com/bufbuild/buf/releases/download/v1.76.0/buf-$buf_platform" "$destination/bin/buf"
