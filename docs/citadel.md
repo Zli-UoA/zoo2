@@ -89,6 +89,21 @@ Slack の書式補完は Core の `MessageMaintenance` を同じトランザク�
 変換後の本文と照合する。バックアップと App イベント抑止は既存のバッチ処理が担当する。
 ZIP・差分同期は [Slack の取り込みと専用ロール](slack-core.md) の Core・Media コマンドを使う。
 
+### Federation の実装境界
+
+`backend/domains/federation/src/activitypub/` は Actor と Note の組み立て、署名と受信処理、
+再試行と配送、外部投稿と画像の取得・キャッシュ、連合の読み書きを担当する。backend は
+HTTP の認証・抽出・応答、Unix ソケットのブリッジ、ワーカーの起動、Toasty のモデル登録を担当する。
+接続元 IP と公開 HTTPS 宛先の検証は backend の `outbound_http` に置き、App・ZAP でも使う。
+
+Media の画像処理、Notify の書き込み、Core のチャンネルリアクションは、backend が実装する
+操作別のトレイトを介して呼ぶ。Notify の書き込みには連合処理と同じトランザクションを渡し、
+フォロー承認やリアクションのコミットを共有する。操作は DTO と Toasty の DB または既存の
+トランザクションを受け取り、Federation のエラーは backend が `AppError` に変換する。
+
+登録済みの Federation の実装変更では連合・Home の統合テストと DB 予算検証を選ぶ。
+専用ロールと停止・再試行は backend の `activitypub::` 配下で実行する。
+
 ### Calls の実装境界
 
 `backend/domains/calls` は通話レジストリ、在室・招待・SFU の状態遷移、TURN 資格情報の更新、
