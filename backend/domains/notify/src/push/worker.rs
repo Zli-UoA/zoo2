@@ -165,7 +165,7 @@ async fn insert(tx: &mut toasty::Transaction<'_>, rows: Vec<Value>) -> anyhow::R
     Ok(())
 }
 
-pub async fn reserve(
+pub(crate) async fn reserve(
     tx: &mut toasty::Transaction<'_>,
     sub: &ApnsSubscription,
     test: &str,

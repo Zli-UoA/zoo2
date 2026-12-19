@@ -49,11 +49,6 @@ async fn test_device(
     actor: AuthUser,
     Json(request): Json<TestRequest>,
 ) -> Result<Json<Value>, AppError> {
-    if request.test_id.len() != 36 || uuid::Uuid::try_parse(&request.test_id).is_err() {
-        return Err(AppError::BadRequest(
-            "テスト通知のIDが正しくありません".into(),
-        ));
-    }
     let mut db = state.db.clone();
     let (device, key) =
         crate::apns::reserve_test(&mut db, &actor.id, &request.device, &request.test_id).await?;

@@ -141,6 +141,7 @@ pub async fn reserve_test(
     request: &Revocation,
     test: &str,
 ) -> Result<(ApnsSubscription, Option<String>), Error> {
+    validate_test_id(test)?;
     let unavailable = || Error::NotFound("この端末の通知登録を確認できません".into());
     if !crate::apns::is_hex(&request.id, 64, 64)
         || !crate::apns::is_hex(&request.revocation_secret, 64, 64)
@@ -165,6 +166,12 @@ pub async fn reserve_test(
     .exec(&mut tx)
     .await?
     .ok_or_else(unavailable)?;
+    endpoint(&device.environment, &device.device_token)?;
+    if is_voip(&device) {
+        return Err(Error::BadRequest(
+            "通話用トークンにはテスト通知を送れません".into(),
+        ));
+    }
     if crate::push::worker::dedicated() && !crate::push::worker::apns_enabled(&device.environment)?
     {
         return Err(Error::ServiceUnavailable(
@@ -360,9 +367,23 @@ mod tests {
             id,
             revocation_secret: secret,
         };
+        assert!(matches!(
+            reserve_test(&mut db, &user, &request, "invalid-test-id").await,
+            Err(Error::BadRequest(_))
+        ));
+        let untouched = toasty::sql::query(
+            "SELECT id FROM apns_subscriptions WHERE id=$1 AND last_test_at IS NULL
+             AND NOT EXISTS (SELECT 1 FROM notify_jobs WHERE job->>'id'=$2)",
+        )
+        .bind(request.id.as_str())
+        .bind("invalid-test-id")
+        .exec(&mut db)
+        .await?;
+        assert_eq!(untouched.len(), 1);
+        let test_id = uuid::Uuid::new_v4().to_string();
         if crate::push::worker::dedicated() && !crate::push::worker::apns_enabled("sandbox")? {
             assert!(matches!(
-                reserve_test(&mut db, &user, &request, "test").await,
+                reserve_test(&mut db, &user, &request, &test_id).await,
                 Err(Error::ServiceUnavailable(_))
             ));
             let rows = toasty::sql::query(
@@ -376,8 +397,8 @@ mod tests {
         }
         let mut other = db.clone();
         let (first, second) = tokio::join!(
-            reserve_test(&mut db, &user, &request, "test"),
-            reserve_test(&mut other, &user, &request, "test")
+            reserve_test(&mut db, &user, &request, &test_id),
+            reserve_test(&mut other, &user, &request, &test_id)
         );
         assert!(matches!(
             (first, second),

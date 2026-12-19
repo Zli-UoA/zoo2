@@ -381,14 +381,19 @@ async fn delete_invalid(
     Ok(())
 }
 
+fn validate_test_id(test_id: &str) -> Result<(), Error> {
+    if test_id.len() != 36 || uuid::Uuid::try_parse(test_id).is_err() {
+        return Err(Error::BadRequest("テスト通知のIDが正しくありません".into()));
+    }
+    Ok(())
+}
+
 pub async fn test_device(
     db: &mut toasty::Db,
     subscription: &ApnsSubscription,
     test_id: &str,
 ) -> Result<(), Error> {
-    if uuid::Uuid::try_parse(test_id).is_err() {
-        return Err(Error::BadRequest("テスト通知のIDが正しくありません".into()));
-    }
+    validate_test_id(test_id)?;
     endpoint(&subscription.environment, &subscription.device_token)?;
     if is_voip(subscription) {
         return Err(Error::BadRequest(
