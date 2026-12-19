@@ -95,10 +95,10 @@ async fn notification_settings_round_trip_and_authorization() -> anyhow::Result<
 
     let path = format!("/api/channels/{channel}/notification-settings");
 
-    // 既定値は mentions。読み取りの再利用には認証付きの再検証が必要。
+    // 既定値は mentions。読み取り応答の HTTP キャッシュへの保存は禁止する。
     let (status, headers, value) = send(&app, &owner, "GET", &path, json!({})).await?;
     assert_eq!(status, StatusCode::OK);
-    assert_eq!(headers["cache-control"], "private, no-cache");
+    assert_eq!(headers["cache-control"], "no-store");
     assert_eq!(value, json!({"level": "mentions"}));
 
     // 保存して再取得。書き込みは data/txid 形式で、 Shape 変更があるので txid が入る。

@@ -2,7 +2,6 @@ use axum::{
     Json, Router,
     extract::{Path, Query, State},
     middleware,
-    response::{IntoResponse, Response},
     routing::{get, post},
 };
 use serde::Deserialize;
@@ -12,7 +11,7 @@ use crate::{
     auth::AuthUser,
     db::get_current_txid,
     error::AppError,
-    routes::response::{ApiResponse, CachePolicy, legacy_no_store, revalidate_read, sensitive},
+    routes::response::{ApiResponse, legacy_no_store, sensitive},
     state::AppState,
 };
 
@@ -145,7 +144,7 @@ async fn thread_detail(
     auth: AuthUser,
     Path(id): Path<String>,
     Query(query): Query<DetailQuery>,
-) -> Result<Response, AppError> {
+) -> Result<Json<ApiResponse<Value>>, AppError> {
     thread_operation(state, auth, id, "read", query.with_participants()).await
 }
 
@@ -154,7 +153,7 @@ async fn join_thread(
     auth: AuthUser,
     Path(id): Path<String>,
     Query(query): Query<DetailQuery>,
-) -> Result<Response, AppError> {
+) -> Result<Json<ApiResponse<Value>>, AppError> {
     thread_operation(state, auth, id, "join", query.with_participants()).await
 }
 
@@ -163,7 +162,7 @@ async fn leave_thread(
     auth: AuthUser,
     Path(id): Path<String>,
     Query(query): Query<DetailQuery>,
-) -> Result<Response, AppError> {
+) -> Result<Json<ApiResponse<Value>>, AppError> {
     thread_operation(state, auth, id, "leave", query.with_participants()).await
 }
 
@@ -172,7 +171,7 @@ async fn unarchive_thread(
     auth: AuthUser,
     Path(id): Path<String>,
     Query(query): Query<DetailQuery>,
-) -> Result<Response, AppError> {
+) -> Result<Json<ApiResponse<Value>>, AppError> {
     thread_operation(state, auth, id, "unarchive", query.with_participants()).await
 }
 
@@ -227,7 +226,7 @@ async fn thread_operation(
     id: String,
     operation: &str,
     with_participants: bool,
-) -> Result<Response, AppError> {
+) -> Result<Json<ApiResponse<Value>>, AppError> {
     uuid::Uuid::parse_str(&id).map_err(|_| AppError::BadRequest("Invalid message ID".into()))?;
     let mut db = state.db.clone();
     let mut tx = db.transaction().await?;
@@ -378,13 +377,7 @@ async fn thread_operation(
         row["participant_count"] = participants["count"].clone();
         row["participants"] = participants["items"].clone();
     }
-    let response = Json(ApiResponse::new(row, txid)).into_response();
-    // The detail is membership and archive metadata, including in encrypted channels.
-    // DM membership is sensitive. Other channel metadata can be revalidated.
-    if operation == "read" && channel["is_dm"] != true {
-        return Ok(revalidate_read(response).await);
-    }
-    Ok(CachePolicy::NoStore.apply(response))
+    Ok(Json(ApiResponse::new(row, txid)))
 }
 
 pub async fn archive_idle_threads(db: &toasty::Db) -> Result<(), AppError> {

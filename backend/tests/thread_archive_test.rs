@@ -39,8 +39,6 @@ async fn response(
     if path.starts_with("/api/threads") {
         let expected = if path.split('?').next() == Some("/api/threads") {
             "private, no-store"
-        } else if method == "GET" && status.is_success() {
-            "private, no-cache"
         } else {
             "no-store"
         };

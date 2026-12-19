@@ -15,7 +15,7 @@ use axum::{
 use crate::{
     auth::AuthUser,
     error::AppError,
-    routes::response::{ApiResponse, legacy_no_store, revalidate_read},
+    routes::response::{ApiResponse, legacy_no_store},
     state::AppState,
 };
 
@@ -27,9 +27,7 @@ pub fn router() -> Router<AppState> {
     Router::new()
         .route(
             "/api/channels/{id}/notification-settings",
-            get(get_notification_settings)
-                .layer(middleware::map_response(revalidate_read))
-                .patch(update_notification_settings),
+            get(get_notification_settings).patch(update_notification_settings),
         )
         .layer(middleware::map_response(legacy_no_store))
 }

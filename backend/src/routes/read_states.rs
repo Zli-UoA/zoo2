@@ -13,7 +13,7 @@ use crate::{
     db::get_current_txid,
     error::AppError,
     models::{Channel, ChannelUser, Message},
-    routes::response::{ApiResponse, legacy_no_store, revalidate_read},
+    routes::response::{ApiResponse, legacy_no_store},
     state::AppState,
 };
 
@@ -39,15 +39,10 @@ impl DetailsQuery {
 
 pub fn router() -> Router<AppState> {
     Router::new()
-        .route(
-            "/api/channel-read-states",
-            get(list).layer(middleware::map_response(revalidate_read)),
-        )
+        .route("/api/channel-read-states", get(list))
         .route(
             "/api/channels/{channel_id}/read-state",
-            get(show)
-                .layer(middleware::map_response(revalidate_read))
-                .post(mark_read),
+            get(show).post(mark_read),
         )
         .layer(middleware::map_response(legacy_no_store))
 }
