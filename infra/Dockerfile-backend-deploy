@@ -7,6 +7,7 @@ ARG DATABASE_URL="postgresql://postgres:postgres@localhost:5432/db?schema=public
 WORKDIR /app
 
 COPY backend/ /app
+COPY crates/zoo-rpc/ /crates/zoo-rpc
 # backend は E2EE の署名の検証に crates/zoo-crypto を path で依存する（../crates/zoo-crypto）。
 COPY crates/zoo-crypto/ /crates/zoo-crypto
 # メッセージ部品のモデル（../crates/zoo-components）。

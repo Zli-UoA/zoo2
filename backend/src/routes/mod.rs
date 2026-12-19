@@ -48,6 +48,8 @@ use axum::{
 };
 use tower_http::cors::CorsLayer;
 
+mod rpc;
+
 use crate::state::AppState;
 
 pub fn create_router(state: AppState) -> Router {
@@ -91,9 +93,19 @@ pub fn create_router_with_integrations(
             HeaderName::from_static("x-zoo-backup-proof"),
             HeaderName::from_static("traceparent"),
             HeaderName::from_static("tracestate"),
+            HeaderName::from_static("connect-protocol-version"),
+            HeaderName::from_static("connect-timeout-ms"),
+            HeaderName::from_static("idempotency-key"),
+            HeaderName::from_static("x-user-agent"),
+            HeaderName::from_static("x-grpc-web"),
+            HeaderName::from_static("grpc-timeout"),
         ])
         .expose_headers([
             header::ETAG,
+            header::RETRY_AFTER,
+            HeaderName::from_static("grpc-status"),
+            HeaderName::from_static("grpc-message"),
+            HeaderName::from_static("grpc-status-details-bin"),
             HeaderName::from_static("electric-handle"),
             HeaderName::from_static("electric-offset"),
             HeaderName::from_static("electric-schema"),
@@ -124,6 +136,7 @@ pub fn create_router_with_integrations(
         .merge(channel_notes::router())
         .merge(channel_pins::router())
         .merge(users::router())
+        .nest_service("/api/rpc", rpc::service(state.clone()))
         .merge(channels::router())
         .merge(notification_settings::router())
         .merge(dms::router())
