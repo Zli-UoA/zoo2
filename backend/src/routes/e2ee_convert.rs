@@ -250,7 +250,7 @@ fn remove_orphan_objects(state: &AppState, keys: Vec<String>) {
             }
             for key in keys
                 .iter()
-                .flat_map(|key| [super::home_images::thumbnail_key(key), key.clone()])
+                .flat_map(|key| [citadel_media::home_images::thumbnail_key(key), key.clone()])
             {
                 if let Err(e) = client
                     .delete_object()

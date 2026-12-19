@@ -26,7 +26,6 @@ use crate::{
     auth::{AuthUser, rbac::is_workspace_admin},
     error::AppError,
     state::AppState,
-    storage::generate_presigned_put_url,
     validation::{MAX_CHANNEL_NAME_LENGTH, validate_channel_name},
 };
 
@@ -383,7 +382,7 @@ async fn create(
     .exec(&mut tx)
     .await?;
 
-    let upload_url = generate_presigned_put_url(
+    let upload_url = citadel_media::storage::generate_presigned_put_url(
         &s.s3_client,
         &s.config.s3.bucket,
         &key,

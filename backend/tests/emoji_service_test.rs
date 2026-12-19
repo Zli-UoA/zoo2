@@ -53,6 +53,20 @@ async fn shared_projection_updates_joined_display_and_preserves_local_registry()
     ];
     project_catalog(&state, Some(&source), &rows).await?;
     assert!(uses_shared_catalog(&state, &source).await?);
+    // The catalog exposed to consumers must follow the same committed projection.
+    let mut db = state.db.clone();
+    let mut tx = db.transaction().await?;
+    let catalog = citadel_media::workspace_emoji::list_displayed(&mut tx).await?;
+    assert_eq!(
+        catalog.iter().find(|row| row["name"] == name).unwrap()["url"],
+        image
+    );
+    assert!(
+        !catalog
+            .iter()
+            .any(|row| row["name"] == format!("{name}_legacy"))
+    );
+    tx.commit().await?;
     for _ in 0..1000 {
         if !backend::display_refresh::refresh_one(&state).await? {
             break;
@@ -94,6 +108,15 @@ async fn shared_projection_updates_joined_display_and_preserves_local_registry()
     assert_eq!(preserved, "/legacy.png");
     project_catalog(&state, None, &[]).await?;
     assert!(!uses_shared_catalog(&state, &source).await?);
+    let mut tx = db.transaction().await?;
+    let catalog = citadel_media::workspace_emoji::list_displayed(&mut tx).await?;
+    let legacy_names = catalog
+        .iter()
+        .filter_map(|row| row["name"].as_str())
+        .filter(|candidate| candidate.starts_with(&name))
+        .collect::<Vec<_>>();
+    assert_eq!(legacy_names, [name.clone(), format!("{name}_legacy")]);
+    tx.commit().await?;
     for _ in 0..1000 {
         if !backend::display_refresh::refresh_one(&state).await? {
             break;

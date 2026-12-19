@@ -10,6 +10,28 @@ use backend::{
     storage::ensure_bucket_exists,
 };
 
+#[derive(Debug, Clone)]
+struct DelayedSigningCredentials {
+    credentials: aws_sdk_s3::config::Credentials,
+    ready_at: std::sync::Arc<std::sync::OnceLock<jiff::civil::DateTime>>,
+}
+
+impl aws_credential_types::provider::ProvideCredentials for DelayedSigningCredentials {
+    fn provide_credentials<'a>(
+        &'a self,
+    ) -> aws_credential_types::provider::future::ProvideCredentials<'a>
+    where
+        Self: 'a,
+    {
+        aws_credential_types::provider::future::ProvideCredentials::new(async {
+            // Move past the precision of the persisted timestamp.
+            tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+            let _ = self.ready_at.set(backend::models::now_utc_millis());
+            Ok(self.credentials.clone())
+        })
+    }
+}
+
 #[tokio::test]
 async fn test_attachments_presign_and_validation() -> anyhow::Result<()> {
     dotenvy::dotenv().ok();
@@ -18,10 +40,28 @@ async fn test_attachments_presign_and_validation() -> anyhow::Result<()> {
     let mut config = Config::from_env();
     config.dev_auth_enabled = true;
     let db = init_db(&config.database_url).await?;
-    let state = AppState::new(db.clone(), config.clone());
-    let app = create_router(state.clone());
-
+    config.s3.presigned_put_expiry_secs = 7 * 24 * 60 * 60;
+    let mut state = AppState::new(db.clone(), config.clone());
     ensure_bucket_exists(&state.s3_client, &config.s3.bucket).await;
+    let credentials_ready_at = std::sync::Arc::new(std::sync::OnceLock::new());
+    state.s3_client = aws_sdk_s3::Client::from_conf(
+        state
+            .s3_client
+            .config()
+            .to_builder()
+            .credentials_provider(DelayedSigningCredentials {
+                credentials: aws_sdk_s3::config::Credentials::new(
+                    &config.s3.access_key_id,
+                    &config.s3.secret_access_key,
+                    None,
+                    None,
+                    "test",
+                ),
+                ready_at: credentials_ready_at.clone(),
+            })
+            .build(),
+    );
+    let app = create_router(state.clone());
 
     let alice_id = uuid::Uuid::new_v4().to_string();
     let bob_id = uuid::Uuid::new_v4().to_string();
@@ -97,6 +137,15 @@ async fn test_attachments_presign_and_validation() -> anyhow::Result<()> {
     assert_eq!(
         storage_key,
         format!("attachments/{channel_id}/{attachment_id}")
+    );
+
+    // A delayed signer must not consume the clock tolerance used by immutable downloads.
+    let attachment = Attachment::get_by_id(&mut db.clone(), attachment_id.as_str()).await?;
+    assert!(
+        attachment.created_at
+            >= *credentials_ready_at
+                .get()
+                .expect("presign fetched credentials")
     );
 
     // 4. 異常系: 危険な MIME タイプは 400 Bad Request

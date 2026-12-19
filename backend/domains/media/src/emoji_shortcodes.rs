@@ -1,5 +1,5 @@
 //! Shared standard shortcode catalog. Never mix Unicode entries into custom-image rows.
-use crate::error::AppError;
+use crate::{Error, emoji_service::catalog_endpoint};
 use serde_json::{Value, json};
 use std::{
     sync::LazyLock,
@@ -8,14 +8,14 @@ use std::{
 use tokio::sync::Mutex;
 #[derive(Default)]
 struct Cache {
-    origin: String,
+    endpoint: String,
     value: Option<Value>,
     etag: Option<String>,
     checked: Option<Instant>,
 }
 static CACHE: LazyLock<Mutex<Cache>> = LazyLock::new(|| Mutex::new(Cache::default()));
-fn validate(value: &Value) -> Result<(), AppError> {
-    let invalid = || AppError::BadGateway("Invalid shortcode catalog".into());
+fn validate(value: &Value) -> Result<(), Error> {
+    let invalid = || Error::BadGateway("Invalid shortcode catalog".into());
     let rows = value["shortcodes"].as_object().ok_or_else(invalid)?;
     for (name, unicode) in rows {
         if name.is_empty()
@@ -36,17 +36,18 @@ fn validate(value: &Value) -> Result<(), AppError> {
     }
     Ok(())
 }
-pub async fn catalog() -> Result<Value, AppError> {
-    let Some(origin) = crate::emoji_service::service_url()? else {
+pub async fn catalog(origin: Option<reqwest::Url>) -> Result<Value, Error> {
+    let Some(origin) = origin else {
         return Ok(json!({"shortcodes":{}}));
     };
+    let endpoint = catalog_endpoint(&origin, "/api/v1/shortcodes")?;
     let mut cache = CACHE.lock().await;
-    refresh(&mut cache, origin).await
+    refresh(&mut cache, endpoint).await
 }
-async fn refresh(cache: &mut Cache, origin: reqwest::Url) -> Result<Value, AppError> {
-    if cache.origin != origin.as_str() {
+async fn refresh(cache: &mut Cache, endpoint: reqwest::Url) -> Result<Value, Error> {
+    if cache.endpoint != endpoint.as_str() {
         *cache = Cache {
-            origin: origin.to_string(),
+            endpoint: endpoint.to_string(),
             ..Default::default()
         };
     }
@@ -62,27 +63,27 @@ async fn refresh(cache: &mut Cache, origin: reqwest::Url) -> Result<Value, AppEr
             .checked
             .is_some_and(|t| t.elapsed() < Duration::from_secs(60))
     {
-        return Err(AppError::BadGateway("Shortcode service unavailable".into()));
+        return Err(Error::BadGateway("Shortcode service unavailable".into()));
     }
     let result = async {
         let client = reqwest::Client::builder()
             .timeout(Duration::from_secs(10))
             .redirect(reqwest::redirect::Policy::none())
             .build()
-            .map_err(|e| AppError::Internal(e.into()))?;
-        let mut request = client.get(origin.join("/api/v1/shortcodes").unwrap());
+            .map_err(|e| Error::Internal(e.into()))?;
+        let mut request = client.get(endpoint);
         if let Some(etag) = &cache.etag {
             request = request.header("If-None-Match", etag);
         }
         let mut response = request
             .send()
             .await
-            .map_err(|_| AppError::BadGateway("Shortcode service unavailable".into()))?;
+            .map_err(|_| Error::BadGateway("Shortcode service unavailable".into()))?;
         if response.status() == reqwest::StatusCode::NOT_MODIFIED && cache.value.is_some() {
             return Ok(None);
         }
         if !response.status().is_success() {
-            return Err(AppError::BadGateway("Shortcode service unavailable".into()));
+            return Err(Error::BadGateway("Shortcode service unavailable".into()));
         }
         let etag = response
             .headers()
@@ -93,15 +94,15 @@ async fn refresh(cache: &mut Cache, origin: reqwest::Url) -> Result<Value, AppEr
         while let Some(chunk) = response
             .chunk()
             .await
-            .map_err(|_| AppError::BadGateway("Shortcode transfer failed".into()))?
+            .map_err(|_| Error::BadGateway("Shortcode transfer failed".into()))?
         {
             if bytes.len() + chunk.len() > 1024 * 1024 {
-                return Err(AppError::BadGateway("Shortcode catalog too large".into()));
+                return Err(Error::BadGateway("Shortcode catalog too large".into()));
             }
             bytes.extend_from_slice(&chunk);
         }
         let value: Value = serde_json::from_slice(&bytes)
-            .map_err(|_| AppError::BadGateway("Invalid shortcode catalog".into()))?;
+            .map_err(|_| Error::BadGateway("Invalid shortcode catalog".into()))?;
         validate(&value)?;
         Ok(Some((value, etag)))
     }
@@ -128,6 +129,36 @@ async fn refresh(cache: &mut Cache, origin: reqwest::Url) -> Result<Value, AppEr
 mod tests {
     use super::*;
     #[tokio::test]
+    async fn invalid_origin_leaves_shortcodes_available() {
+        use wiremock::{Mock, MockServer, ResponseTemplate, matchers::path};
+
+        assert_eq!(catalog(None).await.unwrap(), json!({"shortcodes":{}}));
+        let https = reqwest::Url::parse("https://emoji.test").unwrap();
+        assert_eq!(
+            catalog_endpoint(&https, "/api/v1/shortcodes")
+                .unwrap()
+                .as_str(),
+            "https://emoji.test/api/v1/shortcodes"
+        );
+        let server = MockServer::start().await;
+        let origin = reqwest::Url::parse(&server.uri()).unwrap();
+        let expected = json!({"shortcodes":{"cat":"🐈"}});
+        Mock::given(path("/api/v1/shortcodes"))
+            .respond_with(ResponseTemplate::new(200).set_body_json(&expected))
+            .expect(1)
+            .mount(&server)
+            .await;
+        assert_eq!(catalog(Some(origin.clone())).await.unwrap(), expected);
+
+        let invalid = reqwest::Url::parse("data:,test").unwrap();
+        assert!(matches!(
+            catalog(Some(invalid)).await,
+            Err(Error::BadRequest(_))
+        ));
+        assert_eq!(catalog(Some(origin)).await.unwrap(), expected);
+    }
+
+    #[tokio::test]
     async fn revalidates_and_retains_only_valid_catalogs() {
         use wiremock::{
             Mock, MockServer, ResponseTemplate,
@@ -135,6 +166,7 @@ mod tests {
         };
         let server = MockServer::start().await;
         let origin = reqwest::Url::parse(&server.uri()).unwrap();
+        let endpoint = catalog_endpoint(&origin, "/api/v1/shortcodes").unwrap();
         let expected = json!({"shortcodes":{"+1":"👍","woman_technologist":"👩‍💻"}});
         Mock::given(method("GET"))
             .and(path("/api/v1/shortcodes"))
@@ -146,14 +178,20 @@ mod tests {
             .mount(&server)
             .await;
         let mut cache = Cache::default();
-        assert_eq!(refresh(&mut cache, origin.clone()).await.unwrap(), expected);
+        assert_eq!(
+            refresh(&mut cache, endpoint.clone()).await.unwrap(),
+            expected
+        );
         server.reset().await;
         cache.checked = None;
         Mock::given(header("If-None-Match", "\"v1\""))
             .respond_with(ResponseTemplate::new(304))
             .mount(&server)
             .await;
-        assert_eq!(refresh(&mut cache, origin.clone()).await.unwrap(), expected);
+        assert_eq!(
+            refresh(&mut cache, endpoint.clone()).await.unwrap(),
+            expected
+        );
         server.reset().await;
         cache.checked = None;
         Mock::given(method("GET"))
@@ -162,15 +200,21 @@ mod tests {
             )
             .mount(&server)
             .await;
-        assert_eq!(refresh(&mut cache, origin.clone()).await.unwrap(), expected);
+        assert_eq!(
+            refresh(&mut cache, endpoint.clone()).await.unwrap(),
+            expected
+        );
         server.reset().await;
         cache.checked = None;
         Mock::given(method("GET"))
             .respond_with(ResponseTemplate::new(503))
             .mount(&server)
             .await;
-        assert_eq!(refresh(&mut cache, origin.clone()).await.unwrap(), expected);
-        assert!(refresh(&mut Cache::default(), origin).await.is_err());
+        assert_eq!(
+            refresh(&mut cache, endpoint.clone()).await.unwrap(),
+            expected
+        );
+        assert!(refresh(&mut Cache::default(), endpoint).await.is_err());
     }
     #[test]
     fn validates_unicode_and_shortcodes() {

@@ -652,7 +652,6 @@ dependencies = [
  "http-signature-normalization",
  "httpdate",
  "image",
- "imagesize",
  "jiff",
  "jsonwebtoken",
  "openssl",
@@ -1095,10 +1094,27 @@ dependencies = [
 name = "citadel-media"
 version = "0.1.0"
 dependencies = [
+ "anyhow",
+ "aws-credential-types",
+ "aws-sdk-s3",
+ "base64 0.22.1",
+ "blurhash",
+ "futures-util",
+ "image",
+ "imagesize",
+ "jiff",
+ "openssl",
  "percent-encoding",
+ "regex",
+ "reqwest 0.12.28",
+ "serde",
  "serde_json",
  "thiserror 2.0.21",
  "toasty",
+ "tokio",
+ "tracing",
+ "uuid",
+ "wiremock",
 ]
 
 [[package]]

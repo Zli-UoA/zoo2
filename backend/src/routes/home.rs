@@ -265,7 +265,7 @@ async fn create(
             "Sensitive image IDs must belong to this post".into(),
         ));
     }
-    let mut media = super::home_images::resolve(&mut tx, &user.id, &body.image_ids).await?;
+    let mut media = citadel_media::home_images::resolve(&mut tx, &user.id, &body.image_ids).await?;
     let nsfw = if let Some(channel) = &body.channel_id {
         one(
             &mut tx,

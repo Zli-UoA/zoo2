@@ -1,4 +1,4 @@
-"""Run from backend/. Check Cargo dependencies, table ownership and static writes."""
+"""Check Cargo dependencies, table ownership and static writes."""
 from collections import Counter
 import json
 import os
@@ -12,7 +12,7 @@ DOMAINS = {"core", "calls", "media", "notify", "apps", "zap", "federation", "sla
 # Keep them out of the physical table inventory.
 WRITE_THROUGH_VIEWS = {"home_image_deletions": "home_image_deletion_queue"}
 WRITE = re.compile(
-    r'\b(insert\s+into|delete\s+from|update|merge\s+into|truncate(?:\s+table)?)'
+    r'\bfor\s+(?:no\s+key\s+)?update\b|\b(insert\s+into|delete\s+from|update|merge\s+into|truncate(?:\s+table)?)'
     r'\s+(?:only\s+)?(?:"?public"?\s*\.\s*)?"?(\w+)', re.I
 )
 
@@ -41,7 +41,8 @@ def schema_tables(schema):
 
 def sql_writes(text):
     for op, relation in WRITE.findall(text.lower()):
-        yield op, WRITE_THROUGH_VIEWS.get(relation, relation)
+        if op:
+            yield op, WRITE_THROUGH_VIEWS.get(relation, relation)
 
 
 def writes(path, *, build=False):
@@ -62,7 +63,7 @@ def source_domain(path):
         "apps": r"apps/|bin/zoo_dispatcher",
         "slack": r"slack/|bin/zoo_slack|integrations/slack\b",
         "calls": r"(routes/)?(call|sip|phone|pbx)",
-        "media": r"storage/|routes/(attachment|home_image|emoji)|emoji",
+        "media": r"media/|routes/(attachment|home_image|emoji)",
         "notify": r"(routes/)?(push|notification|apns)|bin/zoo_notify",
         "federation": r"activitypub/|bin/zoo_federation|integrations/activitypub\b",
     }.items():
@@ -146,4 +147,5 @@ def check(*, build=False):
 
 
 if __name__ == "__main__":
+    os.chdir(Path(__file__).resolve().parent)
     check(build=sys.argv[1:] == ["--build"])

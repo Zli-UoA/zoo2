@@ -1102,7 +1102,7 @@ async fn submitted_file(
     let mut tx = db.transaction().await?;
     let row = one(&mut tx, "SELECT json_build_object('key',a.storage_key,'type',a.content_type,'name',a.file_name,'size',a.file_size)::text FROM app_submitted_files g JOIN attachments a ON a.id=g.attachment_id WHERE g.attachment_id=$1 AND g.installation_id=$2 AND g.expires_at>now()", &[id.as_str(), p.installation_id.as_str()]).await?;
     drop(tx);
-    let url = crate::storage::presign::generate_presigned_get_url(
+    let url = citadel_media::storage::generate_presigned_get_url(
         &s.s3_client,
         &s.config.s3.bucket,
         row["key"].as_str().unwrap_or_default(),

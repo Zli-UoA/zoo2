@@ -42,6 +42,7 @@ export function e2eLegs({ full, domainChecks, targets }) {
 // migrations and unclassified paths keep all partitions.
 export const routeTestTargets = {
   'backend/src/routes/apns.rs': ['apns_test'],
+  'backend/src/routes/attachments.rs': ['attachments_test', 'attachment_scope_budget_test', 'e2ee_attachments_test'],
   'backend/src/routes/bubble_chat.rs': ['bubble_chat_test'],
   'backend/src/routes/calls.rs': ['calls_test'],
   'backend/src/routes/channel_pins.rs': ['channel_pins_test'],
