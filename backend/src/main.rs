@@ -30,14 +30,15 @@ async fn main() -> anyhow::Result<()> {
     integrations.configure_api(&config)?;
 
     backend::emoji_service::service_url()?;
-    let call_sfu = backend::call_sfu::CallSfuConfig::from_env().map_err(|e| anyhow::anyhow!(e))?;
+    let call_sfu =
+        citadel_calls::call_sfu::CallSfuConfig::from_env().map_err(|e| anyhow::anyhow!(e))?;
     if let Some(sfu) = &call_sfu {
         tracing::info!(config = ?sfu, "Call SFU enabled");
     }
 
     // TURN は、ここで確かめた設定を AppState に渡したときだけ使う（`AppState::new` は環境変数から読まない）。
     let call_turn =
-        backend::call_turn::CallTurnConfig::from_env().map_err(|e| anyhow::anyhow!(e))?;
+        citadel_calls::call_turn::CallTurnConfig::from_env().map_err(|e| anyhow::anyhow!(e))?;
     if let Some(turn) = &call_turn {
         tracing::info!(config = ?turn, "Call TURN enabled");
     }

@@ -39,7 +39,7 @@ Zoo2 の Rust バックエンドです。REST API、ElectricSQL の認可付き 
 | `apps/`・`components/`・`cards.rs` | App・Bot 基盤、OAuth、HTTP イベント配信、MCP、Components V2 |
 | `activitypub/` | Home タイムラインと ActivityPub 連合の送受信・ワーカー |
 | `slack/` | Slack エクスポート取り込み、差分同期、Events API、書式変換 |
-| `call_sfu/`・`call_turn.rs`・`call_invites.rs`・`phone_gateway.rs` | LiveKit / Cloudflare Realtime SFU、TURN 資格情報、着信呼び出し、SIP ゲートウェイ連携 |
+| `routes/{calls,call_invites,call_sfu,phone_sessions,pbx,sip}.rs` | 通話・SIP の HTTP 認可と配線。レジストリや状態遷移、SQL は [citadel-calls](domains/calls/src) |
 | `storage/`・`push/`・`apns/`・`notifications.rs` | S3 互換ストレージ、Web Push、APNs、通知管理 |
 | `emoji_service.rs`・`emoji_accounts.rs`・`emoji_shortcodes.rs`・`display_refresh.rs`・`translate.rs` | 共通カスタム絵文字サービス同期、アカウント絵文字、ショートコード辞書、表示キャッシュ再計算、翻訳 |
 | `telemetry.rs`・`metrics.rs`・`validation.rs`・`error.rs` | OpenTelemetry・Prometheus 計装、入力検証、エラー変換 |

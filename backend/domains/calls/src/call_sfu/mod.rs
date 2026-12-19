@@ -16,7 +16,7 @@ use uuid::Uuid;
 
 pub use config::CallSfuConfig;
 
-use crate::error::AppError;
+use crate::Error;
 
 pub const SFU_LIVEKIT: &str = "livekit";
 pub const SFU_CLOUDFLARE: &str = "cloudflare";
@@ -140,7 +140,7 @@ impl CallSfu {
 pub fn capacity(sfu: Option<&CallSfu>, mode: RoomMode) -> usize {
     match (sfu, mode) {
         (Some(sfu), RoomMode::Sfu) => sfu.config.max_participants,
-        _ => crate::routes::calls::MAX_CALL_PARTICIPANTS,
+        _ => crate::calls::MAX_CALL_PARTICIPANTS,
     }
 }
 
@@ -240,7 +240,7 @@ async fn drain_departures(
     sfu: &CallSfu,
     db: &mut toasty::Db,
     sfu_id: &str,
-) -> Result<usize, AppError> {
+) -> Result<usize, Error> {
     // テスト用の一時停止。確保の文が終わるまで読み取りのロックを持つ。
     let paused = DEPARTURES_PAUSED.read().await;
     if *paused {
@@ -331,7 +331,7 @@ async fn drain_departures(
 async fn close_all(
     sfu: &CallSfu,
     departures: Vec<Departure>,
-) -> Vec<(Departure, Result<(), AppError>)> {
+) -> Vec<(Departure, Result<(), Error>)> {
     use futures_util::StreamExt;
     let sfu = sfu.clone();
     futures_util::stream::iter(departures)
@@ -354,7 +354,7 @@ fn join_ids(ids: &[i64]) -> String {
         .join(",")
 }
 
-async fn close_departed(sfu: &CallSfu, d: &Departure) -> Result<(), AppError> {
+async fn close_departed(sfu: &CallSfu, d: &Departure) -> Result<(), Error> {
     if let Some(cf) = &d.cf_session_id
         && !d.cf_still_assigned
     {
@@ -365,7 +365,7 @@ async fn close_departed(sfu: &CallSfu, d: &Departure) -> Result<(), AppError> {
     {
         // LiveKit の行は、LiveKit の設定があるときだけ確保する（`start_departure_worker`）。
         let Some(lk) = &sfu.livekit else {
-            return Err(AppError::Internal(anyhow::anyhow!(
+            return Err(Error::Internal(anyhow::anyhow!(
                 "LiveKit is not configured"
             )));
         };
@@ -413,7 +413,7 @@ mod tests {
     fn capacity_by_mode() {
         assert_eq!(
             capacity(None, RoomMode::Sfu),
-            crate::routes::calls::MAX_CALL_PARTICIPANTS
+            crate::calls::MAX_CALL_PARTICIPANTS
         );
     }
 }

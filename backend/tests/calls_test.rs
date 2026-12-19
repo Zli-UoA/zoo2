@@ -366,7 +366,7 @@ async fn test_multi_instance_call_signaling_and_broadcast() -> anyhow::Result<()
         .expect("rx_a stream closed");
 
     match received_event {
-        backend::routes::calls::CallServerEvent::Signal {
+        citadel_calls::calls::CallServerEvent::Signal {
             from_session_id,
             signal,
         } => {
@@ -397,7 +397,7 @@ async fn test_multi_instance_call_signaling_and_broadcast() -> anyhow::Result<()
         .expect("rx_a stream closed");
 
     match left_event {
-        backend::routes::calls::CallServerEvent::ParticipantLeft {
+        citadel_calls::calls::CallServerEvent::ParticipantLeft {
             session_id,
             user_id,
         } => {
@@ -489,7 +489,7 @@ async fn test_session_id_global_uniqueness_and_channel_isolation() -> anyhow::Re
         .await;
 
     // チャンネル 1 宛ての Signal イベントを発行（target_session_id は session_chan2 を指定）
-    let fake_event = backend::routes::calls::CallDistributedEvent::Signal {
+    let fake_event = citadel_calls::calls::CallDistributedEvent::Signal {
         channel_id: ch_1.clone(),
         target_session_id: session_chan2,
         from_session_id: shared_session_id,
@@ -554,13 +554,13 @@ async fn test_call_notify_payload_size_limit_and_active_calls_isolation() -> any
 
     // 1. ペイロードサイズ制限テスト ([P2]): 7500 バイト超のイベント送信が拒否されること
     let large_sdp = "a".repeat(8000);
-    let large_event = backend::routes::calls::CallDistributedEvent::Signal {
+    let large_event = citadel_calls::calls::CallDistributedEvent::Signal {
         channel_id: private_ch.clone(),
         target_session_id: uuid::Uuid::new_v4(),
         from_session_id: uuid::Uuid::new_v4(),
         signal: serde_json::json!({ "type": "offer", "sdp": large_sdp }),
     };
-    let notify_res = backend::routes::calls::CallRegistry::notify_event(&db, &large_event).await;
+    let notify_res = citadel_calls::calls::CallRegistry::notify_event(&db, &large_event).await;
     assert!(
         notify_res.is_err(),
         "Payload exceeding MAX_NOTIFY_PAYLOAD_BYTES must return error"
@@ -603,7 +603,7 @@ async fn test_call_notify_payload_size_limit_and_active_calls_isolation() -> any
 #[tokio::test]
 async fn test_local_session_overwrite_and_unauthorized_unregister_prevention() -> anyhow::Result<()>
 {
-    let registry = backend::routes::calls::CallRegistry::default();
+    let registry = citadel_calls::calls::CallRegistry::default();
     let (tx1, _rx1) = tokio::sync::mpsc::channel(16);
     let (tx2, _rx2) = tokio::sync::mpsc::channel(16);
 
@@ -898,7 +898,7 @@ async fn test_call_stream_lifecycle_and_room_closure() -> anyhow::Result<()> {
     // Bob のセッションに Alice の ParticipantLeft が届くこと
     let received = tokio::time::timeout(Duration::from_millis(500), async {
         while let Some(evt) = rx_bob.recv().await {
-            if let backend::routes::calls::CallServerEvent::ParticipantLeft { session_id, .. } = evt
+            if let citadel_calls::calls::CallServerEvent::ParticipantLeft { session_id, .. } = evt
                 && session_id == session_alice
             {
                 return true;
@@ -1100,7 +1100,7 @@ async fn invite_status(db: &mut toasty::Db, id: &str) -> anyhow::Result<String> 
 /// 定期処理も動いていて、同じ行を同時に処理中だと `SKIP LOCKED` で飛ばされることがあるため、何度か試す。
 async fn sweep_until(db: &mut toasty::Db, id: &str, status: &str) -> anyhow::Result<()> {
     for _ in 0..30 {
-        backend::call_invites::sweep(db).await?;
+        backend::routes::call_invites::sweep(db).await?;
         if invite_status(db, id).await? == status {
             return Ok(());
         }
@@ -1413,7 +1413,7 @@ async fn test_expired_call_invite_becomes_missed_call_notification() -> anyhow::
     let id = body["invites"][0]["id"].as_str().unwrap().to_string();
 
     // 期限の前は、定期処理が触らない
-    backend::call_invites::sweep(&mut w.db).await?;
+    backend::routes::call_invites::sweep(&mut w.db).await?;
     assert_eq!(invite_status(&mut w.db, &id).await?, "pending");
 
     toasty::sql::statement("UPDATE call_invites SET expires_at = statement_timestamp() - interval '1 second' WHERE id = $1::uuid")
@@ -1422,7 +1422,7 @@ async fn test_expired_call_invite_becomes_missed_call_notification() -> anyhow::
         .await?;
     // 何回走らせても、不在着信は 1 件だけ
     sweep_until(&mut w.db, &id, "missed").await?;
-    backend::call_invites::sweep(&mut w.db).await?;
+    backend::routes::call_invites::sweep(&mut w.db).await?;
 
     let rows = toasty::sql::query(
         "SELECT json_build_object('id', id, 'actor_id', actor_id, 'is_read', is_read,
@@ -1512,7 +1512,7 @@ async fn test_sweep_cancels_invites_of_room_whose_presence_expired() -> anyhow::
     let id = body["invites"][0]["id"].as_str().unwrap().to_string();
 
     // 部屋に人がいるあいだは取り消さない
-    backend::call_invites::sweep(&mut w.db).await?;
+    backend::routes::call_invites::sweep(&mut w.db).await?;
     assert_eq!(invite_status(&mut w.db, &id).await?, "pending");
 
     toasty::sql::statement(
@@ -1521,7 +1521,7 @@ async fn test_sweep_cancels_invites_of_room_whose_presence_expired() -> anyhow::
     .bind(w.public_ch.as_str())
     .exec(&mut w.db)
     .await?;
-    backend::call_invites::sweep(&mut w.db).await?;
+    backend::routes::call_invites::sweep(&mut w.db).await?;
     assert_eq!(invite_status(&mut w.db, &id).await?, "cancelled");
     Ok(())
 }
@@ -1556,7 +1556,7 @@ async fn test_expired_invite_of_empty_room_is_left_for_the_missed_call() -> anyh
     .exec(&mut w.db)
     .await?;
     // 不在着信の処理より先に取り消しが走っても（1 回の上限を超えて残った行など）、取り消さない。
-    backend::call_invites::cancel_orphaned(&mut w.db, &w.public_ch.clone()).await;
+    backend::routes::call_invites::cancel_orphaned(&mut w.db, &w.public_ch.clone()).await;
     assert_eq!(invite_status(&mut w.db, &id).await?, "pending");
 
     // ロックを外すと、`sweep` の不在着信の処理が `missed` にする。
@@ -1626,7 +1626,7 @@ async fn test_explicit_dm_accept_returns_channel_and_join_is_recorded() -> anyho
     let (alice, bob) = (w.alice.clone(), w.bob.clone());
     put_presence(&mut w.db, &channel, &alice).await?;
     let created =
-        backend::call_invites::create_dm_invites(&mut w.db, None, &channel, &alice).await?;
+        backend::routes::call_invites::create_dm_invites(&mut w.db, None, &channel, &alice).await?;
     assert_eq!(created.len(), 1);
     let id = &created[0].id;
     let path = format!("/api/call-invites/{id}/accept");
@@ -1787,7 +1787,8 @@ async fn test_group_dm_auto_invite_stops_at_the_room_capacity() -> anyhow::Resul
     }
     put_presence(&mut w.db, &group, &alice).await?;
     // alice が入室済み。残りの空きは 5 つ（定員 6）。9 人のグループ DM でも、呼ぶのは 5 人まで
-    let created = backend::call_invites::create_dm_invites(&mut w.db, None, &group, &alice).await?;
+    let created =
+        backend::routes::call_invites::create_dm_invites(&mut w.db, None, &group, &alice).await?;
     assert_eq!(created.len(), 5);
     Ok(())
 }
@@ -2038,18 +2039,20 @@ async fn test_accept_on_join_records_the_join_whether_the_invite_was_pending_or_
     assert!(!invite_joined(&mut w.db, &bob_invite).await?);
     // 応答済みの bob の入室: 終わった招待としては返さない（応答のときに、通知は閉じている）が、入室を記録する
     let ended =
-        backend::call_invites::accept_on_join(&mut w.db, &w.public_ch.clone(), &bob).await?;
+        backend::routes::call_invites::accept_on_join(&mut w.db, &w.public_ch.clone(), &bob)
+            .await?;
     assert!(ended.is_empty());
     assert!(invite_joined(&mut w.db, &bob_invite).await?);
     // 応答していない carol の入室: 終わった招待として返し、入室を記録する
     let ended =
-        backend::call_invites::accept_on_join(&mut w.db, &w.public_ch.clone(), &carol).await?;
+        backend::routes::call_invites::accept_on_join(&mut w.db, &w.public_ch.clone(), &carol)
+            .await?;
     assert_eq!(ended.len(), 1);
     assert!(invite_joined(&mut w.db, &ended[0].id).await?);
     assert_eq!(invite_status(&mut w.db, &ended[0].id).await?, "accepted");
     // 2 回目は何もしない
     assert!(
-        backend::call_invites::accept_on_join(&mut w.db, &w.public_ch.clone(), &carol)
+        backend::routes::call_invites::accept_on_join(&mut w.db, &w.public_ch.clone(), &carol)
             .await?
             .is_empty()
     );
@@ -2078,7 +2081,7 @@ async fn test_join_racing_with_accept_still_records_the_join() -> anyhow::Result
         let accept_path = format!("/api/call-invites/{id}/accept");
         let (accept, join) = tokio::join!(
             request(&w.app, &invitee, "POST", &accept_path, None),
-            backend::call_invites::accept_on_join(&mut join_db, &channel, &invitee),
+            backend::routes::call_invites::accept_on_join(&mut join_db, &channel, &invitee),
         );
         // 入室が先なら、応答は 409（すでに終わっている）。どちらでも、入室は記録される
         let status = accept?.0;
@@ -2122,7 +2125,7 @@ async fn test_sweep_records_the_join_of_an_accepted_invitee_who_is_in_the_room()
     // 入室の記録の更新が失敗した状態（入室していて、joined_at が空のまま）
     put_presence(&mut w.db, &w.public_ch.clone(), &bob).await?;
     for _ in 0..30 {
-        backend::call_invites::sweep(&mut w.db).await?;
+        backend::routes::call_invites::sweep(&mut w.db).await?;
         let rows = toasty::sql::query(
             "SELECT (joined_at IS NOT NULL)::text FROM call_invites WHERE id = $1::uuid",
         )
@@ -2162,7 +2165,7 @@ async fn test_join_waits_for_a_concurrent_accept_and_then_records_the_join() -> 
     let accept_pid = backend_pid(&mut accept_tx).await?;
     let (mut join_db, channel, invitee) = (w.state.db.clone(), w.public_ch.clone(), bob.clone());
     let join = tokio::spawn(async move {
-        backend::call_invites::accept_on_join(&mut join_db, &channel, &invitee).await
+        backend::routes::call_invites::accept_on_join(&mut join_db, &channel, &invitee).await
     });
     wait_until_blocked_by(&mut w.db, &accept_pid).await?;
     assert!(!join.is_finished(), "the join should wait for the row lock");

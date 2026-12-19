@@ -15,7 +15,7 @@ pub async fn dispatch_call_invites(
         db,
         invites,
         sfu_enabled,
-        crate::routes::calls::MAX_CALL_PARTICIPANTS - 1,
+        citadel_calls::calls::MAX_CALL_PARTICIPANTS - 1,
     )
     .await;
 }

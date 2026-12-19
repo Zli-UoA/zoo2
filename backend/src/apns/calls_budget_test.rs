@@ -5,7 +5,7 @@ mod core_budget;
 #[path = "../../domains/notify/tests/fixtures/apns_call_budget.rs"]
 mod notify_budget;
 const CALL_PAYLOAD_SQL: &str = include_str!("../../domains/notify/src/apns/call_payload.sql");
-use crate::call_invites::PENDING_INVITATION_SQL;
+use citadel_calls::call_invites::PENDING_INVITATION_SQL;
 use futures_util::{FutureExt, future::try_join_all};
 use serde_json::{Value, json};
 use std::{collections::BTreeMap, time::Instant};

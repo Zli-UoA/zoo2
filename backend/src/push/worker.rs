@@ -68,7 +68,7 @@ mod tests {
         assert!(
             tokio::time::timeout(
                 std::time::Duration::from_secs(1),
-                crate::call_invites::sweep(&mut db)
+                crate::routes::call_invites::sweep(&mut db)
             )
             .await
             .is_err()

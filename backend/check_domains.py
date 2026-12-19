@@ -81,7 +81,8 @@ def violations(owners, *, build=False):
     for path in Path("src").rglob("*.rs"):
         domain = source_domain(path)
         for op, table in writes(path, build=build):
-            if table in owners and owners[table] != domain:
+            # Calls writes belong to the migrated leaf, including writes from its HTTP adapters.
+            if table in owners and (owners[table] != domain or domain == "calls"):
                 counts[f"{path.as_posix()} {op.split()[0]} {table}"] += 1
     return counts
 

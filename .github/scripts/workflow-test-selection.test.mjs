@@ -378,7 +378,7 @@ test('Media source edits retain shared integration checks, and moves retain all 
 });
 
 test('a Calls edit retains shared builds and all special DB checks in PRs and the merge queue', () => {
-  const path = 'backend/domains/calls/src/lib.rs';
+  const path = 'backend/domains/calls/src/sfu_sessions.rs';
   const changes = [{ status: 'M', path }];
   const pr = selectPrPlans(changes);
   const queue = selectMergeQueue('a'.repeat(40),
@@ -400,10 +400,44 @@ test('a Calls edit retains shared builds and all special DB checks in PRs and th
       }
     }
     assert.deepEqual(backend.legs, narrow
-      ? ['access', 'slack-budget', 'slack-replay', 'roles']
+      ? ['access', 'collab', 'slack-budget', 'slack-replay', 'roles']
       : ['timeline', 'access', 'collab', 'slack', 'slack-budget', 'slack-replay', 'roles']);
   }
   assert.equal(selectWorkflowPlan('push', 'ci-backend', changes).backend.packages, undefined);
+});
+
+test('Calls edits union with route and Notify coverage, and unknown files or moves run all checks', t => {
+  if (!hasTomllib) return t.skip('Requires tomllib');
+  const calls = { status: 'M', path: 'backend/domains/calls/src/phone_sessions.rs' };
+  const notify = { status: 'M', path: 'backend/domains/notify/src/notifications.rs' };
+  const route = { status: 'M', path: 'backend/src/routes/typing.rs' };
+  const read = name => readFileSync(new URL('../workflows/' + name + '.yaml', import.meta.url), 'utf8');
+  const queue = changes => selectMergeQueue('a'.repeat(40), read,
+    () => changes.map(({ status, path }) => status + '\0' + path + '\0').join(''));
+  const changes = [calls, notify, route];
+  const pr = selectPrPlans(changes);
+  for (const selection of [pr['ci-backend'], selectWorkflowPlan('merge_group', 'ci-backend', changes)]) {
+    assert.equal(selection.backend.full, false);
+    for (const target of ['sip_test', 'phone_query_budget_test', 'notification_context_test', 'typing_test']) {
+      assert.ok(selection.backend.targets.includes(target), target);
+    }
+  }
+  for (const selection of [pr, queue(changes)]) {
+    assert.ok(selection['ci-phone-query-budget']);
+    assert.ok(selection['ci-read-state-worker-budget']);
+  }
+
+  for (const extra of [
+    [{ status: 'A', path: 'backend/domains/calls/src/new_operation.rs' }],
+    [{ status: 'D', path: 'backend/src/phone_gateway.rs' },
+      { status: 'A', path: 'backend/domains/calls/src/phone_gateway.rs' }],
+  ]) {
+    const mixed = [...changes, ...extra];
+    const plan = selectPrPlans(mixed);
+    assert.ok(plan['ci-backend'].backend.full);
+    assert.equal(plan['ci-backend'].backend.packages, undefined);
+    for (const selection of [plan, queue(mixed)]) assert.ok(BUDGET_WORKFLOWS.every(key => selection[key]));
+  }
 });
 
 test('transitive consumers contribute packages and their DB budgets', async t => {
