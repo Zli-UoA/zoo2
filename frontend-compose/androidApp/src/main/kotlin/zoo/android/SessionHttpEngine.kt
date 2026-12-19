@@ -56,15 +56,20 @@ internal class SessionHttpEngine(
         // Live requests can wait for headers and consume all of OkHttp's per-host
         // slots. Give them their own dispatcher while keeping one connection pool.
         val connections = ConnectionPool()
-        val client = OkHttpClient.Builder().apply(configure).connectionPool(connections).build()
-        fun engine(http: OkHttpClient) = OkHttp.create { preconfigured = http }
-        val live = client.newBuilder().dispatcher(okhttp3.Dispatcher()).build()
-        // The existing REST login is read-only and can try the next address.
-        val login = client.newBuilder()
-            .dispatcher(okhttp3.Dispatcher())
-            .retryOnConnectionFailure(true)
+        val client = OkHttpClient.Builder()
+            .followRedirects(false)
+            .followSslRedirects(false)
+            .apply(configure)
+            .connectionPool(connections)
             .build()
-        return Engines(client, engine(client), engine(live), engine(login))
+        fun engine(allowRouteFallback: Boolean = false) = OkHttp.create {
+            preconfigured = client
+            config {
+                // Ktor applies its defaults after cloning the preconfigured client.
+                retryOnConnectionFailure(allowRouteFallback || client.retryOnConnectionFailure)
+            }
+        }
+        return Engines(client, engine(), engine(), engine(allowRouteFallback = true))
     }
 
     /** Read-only RPC using the active session pool and the caller’s resolved auth headers. */
