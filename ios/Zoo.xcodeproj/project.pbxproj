@@ -306,6 +306,10 @@
 		FB34CCE0A3E3292B6AEA18E8 /* LinkPreviewStore.swift in Sources */ = {isa = PBXBuildFile; fileRef = CD36BC6B6799B345364F4C84 /* LinkPreviewStore.swift */; };
 		FD354FB696C684AA39F32F4C /* Envelope.swift in Sources */ = {isa = PBXBuildFile; fileRef = 9B322A74F9E678893991ADB5 /* Envelope.swift */; };
 		FDDE55C6277E2EA066DCE992 /* WorkspaceView.swift in Sources */ = {isa = PBXBuildFile; fileRef = F230B983DAA1A7D1DF612212 /* WorkspaceView.swift */; };
+		CC71A8C191308025EEA25AF7 /* Connect in Frameworks */ = {isa = PBXBuildFile; productRef = 2412F2066698F46D0A4AFA97 /* Connect */; };
+		8F54E9F0F4113213329C0274 /* session.pb.swift in Sources */ = {isa = PBXBuildFile; fileRef = 045326F8278BE29E8E07A39A /* session.pb.swift */; };
+		12530CF392E2FBDA2B52CB6C /* SwiftProtobuf in Frameworks */ = {isa = PBXBuildFile; productRef = FC56EAC008E61C5FE06BC7C8 /* SwiftProtobuf */; };
+		A84F67AB65A7240FD6064182 /* session.connect.swift in Sources */ = {isa = PBXBuildFile; fileRef = D6296244ED677FF87A23F9C8 /* session.connect.swift */; };
 /* End PBXBuildFile section */
 
 /* Begin PBXContainerItemProxy section */
@@ -666,6 +670,8 @@
 		FF0CFDBEA15C95A3C360562D /* ChannelReadTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ChannelReadTests.swift; sourceTree = "<group>"; };
 		FF44DD9C064D4786249C50F9 /* PrivacyInfo.xcprivacy */ = {isa = PBXFileReference; path = PrivacyInfo.xcprivacy; sourceTree = "<group>"; };
 		FFB20D19A70D52502D3CA4E0 /* NativeChatClient.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = NativeChatClient.swift; sourceTree = "<group>"; };
+		045326F8278BE29E8E07A39A /* session.pb.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = session.pb.swift; sourceTree = "<group>"; };
+		D6296244ED677FF87A23F9C8 /* session.connect.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = session.connect.swift; sourceTree = "<group>"; };
 /* End PBXFileReference section */
 
 /* Begin PBXFrameworksBuildPhase section */
@@ -673,6 +679,8 @@
 			isa = PBXFrameworksBuildPhase;
 			buildActionMask = 2147483647;
 			files = (
+				CC71A8C191308025EEA25AF7 /* Connect in Frameworks */,
+				12530CF392E2FBDA2B52CB6C /* SwiftProtobuf in Frameworks */,
 				8861B36B04FB92368D1B61E7 /* SwiftMath in Frameworks */,
 				A446A338342AD0D2D2B7A94A /* WebRTC in Frameworks */,
 				718B7CBCF4B8CF3DE95987EF /* ZooCrypto in Frameworks */,
@@ -990,6 +998,7 @@
 		80CB46EEA7222E998A1958F2 /* Sources */ = {
 			isa = PBXGroup;
 			children = (
+				50818D2D964EE908FAF4CC95 /* RPC */,
 				6A7719EDD1AC7F79FA44F275 /* Assets.xcassets */,
 				84988680574ACD3D2856EBF0 /* LaunchScreen.storyboard */,
 				8B9BB421C92B7E13ACEC4EF4 /* App */,
@@ -1277,6 +1286,47 @@
 			path = Notifications;
 			sourceTree = "<group>";
 		};
+		0C6537AE3C2DC4A1D7115521 /* v1 */ = {
+			isa = PBXGroup;
+			children = (
+				D6296244ED677FF87A23F9C8 /* session.connect.swift */,
+				045326F8278BE29E8E07A39A /* session.pb.swift */,
+			);
+			path = v1;
+			sourceTree = "<group>";
+		};
+		4F9987132F0CF61A200A9234 /* zoo */ = {
+			isa = PBXGroup;
+			children = (
+				FCF5A93325572C4455E55158 /* session */,
+			);
+			path = zoo;
+			sourceTree = "<group>";
+		};
+		50818D2D964EE908FAF4CC95 /* RPC */ = {
+			isa = PBXGroup;
+			children = (
+				E398300A7BA49ECA216086BE /* Generated */,
+			);
+			path = RPC;
+			sourceTree = "<group>";
+		};
+		E398300A7BA49ECA216086BE /* Generated */ = {
+			isa = PBXGroup;
+			children = (
+				4F9987132F0CF61A200A9234 /* zoo */,
+			);
+			path = Generated;
+			sourceTree = "<group>";
+		};
+		FCF5A93325572C4455E55158 /* session */ = {
+			isa = PBXGroup;
+			children = (
+				0C6537AE3C2DC4A1D7115521 /* v1 */,
+			);
+			path = session;
+			sourceTree = "<group>";
+		};
 /* End PBXGroup section */
 
 /* Begin PBXNativeTarget section */
@@ -1299,6 +1349,8 @@
 			);
 			name = Zoo;
 			packageProductDependencies = (
+				2412F2066698F46D0A4AFA97 /* Connect */,
+				FC56EAC008E61C5FE06BC7C8 /* SwiftProtobuf */,
 				D729B26BF386425D0CA70618 /* SwiftMath */,
 				BA4AC1C450DF77F6EBC8E959 /* WebRTC */,
 				DE7BE6CF765EFD50D00DB190 /* ZooCrypto */,
@@ -1444,6 +1496,8 @@
 			mainGroup = B474AD1F59EF196654279A6D;
 			minimizedProjectReferenceProxies = 1;
 			packageReferences = (
+				90A70696C070F958A91DF4B3 /* XCRemoteSwiftPackageReference "connect-swift" */,
+				759A4D6C24A6AF1AD2239179 /* XCRemoteSwiftPackageReference "swift-protobuf" */,
 				0FC96F7A9931063ACC8465A3 /* XCRemoteSwiftPackageReference "SwiftMath" */,
 				C7CB12059E4A30077F0E01E2 /* XCRemoteSwiftPackageReference "WebRTC" */,
 				8D79B3EC89E218F2BD0349D2 /* XCLocalSwiftPackageReference "ZooCrypto" */,
@@ -1620,6 +1674,8 @@
 			isa = PBXSourcesBuildPhase;
 			buildActionMask = 2147483647;
 			files = (
+				A84F67AB65A7240FD6064182 /* session.connect.swift in Sources */,
+				8F54E9F0F4113213329C0274 /* session.pb.swift in Sources */,
 				95B17CDAEB675D62DD822A22 /* AddChannelMemberView.swift in Sources */,
 				78B4B29AEA7BD746036AA218 /* AppDesign.swift in Sources */,
 				2E0BECBF9D6C524FE1E1B99E /* AppInvokeClient.swift in Sources */,
@@ -2286,6 +2342,22 @@
 				version = 157.0.0;
 			};
 		};
+		759A4D6C24A6AF1AD2239179 /* XCRemoteSwiftPackageReference "swift-protobuf" */ = {
+			isa = XCRemoteSwiftPackageReference;
+			repositoryURL = "https://github.com/apple/swift-protobuf.git";
+			requirement = {
+				kind = exactVersion;
+				version = 1.31.0;
+			};
+		};
+		90A70696C070F958A91DF4B3 /* XCRemoteSwiftPackageReference "connect-swift" */ = {
+			isa = XCRemoteSwiftPackageReference;
+			repositoryURL = "https://github.com/connectrpc/connect-swift.git";
+			requirement = {
+				kind = exactVersion;
+				version = 1.2.3;
+			};
+		};
 /* End XCRemoteSwiftPackageReference section */
 
 /* Begin XCSwiftPackageProductDependency section */
@@ -2306,6 +2378,16 @@
 		DE7BE6CF765EFD50D00DB190 /* ZooCrypto */ = {
 			isa = XCSwiftPackageProductDependency;
 			productName = ZooCrypto;
+		};
+		2412F2066698F46D0A4AFA97 /* Connect */ = {
+			isa = XCSwiftPackageProductDependency;
+			package = 90A70696C070F958A91DF4B3 /* XCRemoteSwiftPackageReference "connect-swift" */;
+			productName = Connect;
+		};
+		FC56EAC008E61C5FE06BC7C8 /* SwiftProtobuf */ = {
+			isa = XCSwiftPackageProductDependency;
+			package = 759A4D6C24A6AF1AD2239179 /* XCRemoteSwiftPackageReference "swift-protobuf" */;
+			productName = SwiftProtobuf;
 		};
 /* End XCSwiftPackageProductDependency section */
 	};
