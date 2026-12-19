@@ -211,13 +211,67 @@ final class HTTPTransport: Sendable {
     }
 }
 
+/// Runs Connect unary calls through the same URLSession and bounded body reader as REST.
+private struct UnaryConnectHTTPClient: HTTPClientInterface {
+    let transport: HTTPTransport
+
+    func unary(
+        request: HTTPRequest<Data?>,
+        onMetrics: @escaping @Sendable (HTTPMetrics) -> Void,
+        onResponse: @escaping @Sendable (HTTPResponse) -> Void
+    ) -> Cancelable {
+        var urlRequest = URLRequest(url: request.url)
+        urlRequest.httpMethod = request.method.rawValue
+        urlRequest.httpBody = request.message
+        for (name, values) in request.headers {
+            for value in values { urlRequest.addValue(value, forHTTPHeaderField: name) }
+        }
+
+        let task = Task { [urlRequest] in
+            defer { onMetrics(HTTPMetrics(taskMetrics: nil)) }
+            do {
+                let (data, response) = try await transport.send(urlRequest, timeout: .seconds(8))
+                let status = response.statusCode
+                let headers = response.allHeaderFields.reduce(into: Headers()) { result, item in
+                    guard let name = item.key as? String, let value = item.value as? String else { return }
+                    result[name.lowercased(), default: []].append(value)
+                }
+                onResponse(HTTPResponse(
+                    code: Code.fromHTTPStatus(status), headers: headers, message: data,
+                    trailers: [:], error: (response as? IncompleteHTTPResponse)?.bodyReadError,
+                    tracingInfo: .init(httpStatus: status)
+                ))
+            } catch {
+                let code: Code = if error is CancellationError || (error as? URLError)?.code == .cancelled {
+                    .canceled
+                } else if (error as? URLError)?.code == .timedOut {
+                    .deadlineExceeded
+                } else if (error as? URLError)?.code == .dataLengthExceedsMaximum {
+                    .resourceExhausted
+                } else {
+                    .unavailable
+                }
+                onResponse(HTTPResponse(
+                    code: code, headers: [:], message: nil, trailers: [:], error: error, tracingInfo: nil
+                ))
+            }
+        }
+        return Cancelable(cancel: { task.cancel() })
+    }
+
+    func stream(
+        request: HTTPRequest<Data?>, responseCallbacks: ResponseCallbacks
+    ) -> RequestCallbacks<Data> {
+        responseCallbacks.receiveClose(.unimplemented, [:], nil)
+        return RequestCallbacks(cancel: {}, sendData: { _ in }, sendClose: {})
+    }
+}
+
 @MainActor
 final class APIClient {
     let settings: ConnectionSettings
     let auth: Authentication
     let transport: HTTPTransport
-
-    private lazy var rpcHTTP = URLSessionHTTPClient(configuration: .ephemeral)
 
     init(settings: ConnectionSettings, auth: Authentication, transport: HTTPTransport = HTTPTransport()) {
         self.settings = settings
@@ -259,8 +313,8 @@ final class APIClient {
     func getBootstrap() async throws -> Person {
         let base = try ConnectionSettings.secureURL(settings.server).appendingPathComponent("api/rpc")
         let rpc = Zoo_Session_V1_SessionServiceClient(client: ProtocolClient(
-            httpClient: rpcHTTP,
-            config: ProtocolClientConfig(host: base.absoluteString, codec: ProtoCodec(), timeout: 8)
+            httpClient: UnaryConnectHTTPClient(transport: transport),
+            config: ProtocolClientConfig(host: base.absoluteString, codec: ProtoCodec(), timeout: 8, responseCompressionPools: [])
         ))
         let response = await rpc.getBootstrap(
             request: Zoo_Session_V1_GetBootstrapRequest(),
