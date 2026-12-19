@@ -3102,6 +3102,11 @@ async fn custom_emoji_storage_metadata_aliases_and_permissions() -> anyhow::Resu
         )
         .await?;
     assert_eq!(image.status(), StatusCode::OK);
+    assert_eq!(
+        image.headers()["cache-control"],
+        "public, max-age=31536000, immutable"
+    );
+    assert_eq!(image.headers().get_all("cache-control").iter().count(), 1);
     assert_eq!(image.headers()["content-type"], "image/png");
     assert_eq!(to_bytes(image.into_body(), usize::MAX).await?, bytes);
     // The public route must serve a hot image without another object-store read.
@@ -3138,6 +3143,7 @@ async fn custom_emoji_storage_metadata_aliases_and_permissions() -> anyhow::Resu
         )
         .await?;
     assert_eq!(missing.status(), StatusCode::NOT_FOUND);
+    assert_eq!(missing.headers()["cache-control"], "private, no-store");
 
     assert_eq!(
         request(
@@ -3310,7 +3316,8 @@ async fn emoji_catalog_supports_etag_revalidation_and_sync() -> anyhow::Result<(
         let mut r = Request::builder()
             .method("GET")
             .uri("/api/emojis")
-            .header("x-dev-user", &f.owner);
+            .header("x-dev-user", &f.owner)
+            .header("Origin", "https://example.com");
         if let Some(value) = if_none_match {
             r = r.header("if-none-match", value);
         }
@@ -3323,6 +3330,17 @@ async fn emoji_catalog_supports_etag_revalidation_and_sync() -> anyhow::Result<(
         let first = get(None).await;
         assert_eq!(first.status(), StatusCode::OK);
         assert_eq!(first.headers()["cache-control"], "private, no-cache");
+        assert_eq!(first.headers().get_all("cache-control").iter().count(), 1);
+        let vary = first.headers().get_all("vary");
+        let varies_on = |expected: &str| {
+            vary.iter()
+                .filter_map(|v| v.to_str().ok())
+                .flat_map(|v| v.split(','))
+                .any(|name| name.trim().eq_ignore_ascii_case(expected))
+        };
+        for name in ["Origin", "Authorization", "X-Dev-User"] {
+            assert!(varies_on(name), "Missing Vary on {name}");
+        }
         let etag = first.headers()["etag"].to_str()?.to_owned();
         let mut matched = true;
         // 弱いETagと複数値でも一致し、本文なしの304になる。
@@ -3332,6 +3350,8 @@ async fn emoji_catalog_supports_etag_revalidation_and_sync() -> anyhow::Result<(
                 matched = false;
                 break;
             }
+            assert_eq!(cached.headers()["cache-control"], "private, no-cache");
+            assert_eq!(cached.headers().get_all("vary"), vary);
             if cached.headers()["etag"] != etag.as_str() {
                 matched = false;
                 break;
@@ -3350,7 +3370,20 @@ async fn emoji_catalog_supports_etag_revalidation_and_sync() -> anyhow::Result<(
     // 他のテストが一覧を変えても落ちないよう、同期の直後に取り直した値と一致するまで繰り返す。
     let mut agreed = false;
     for _ in 0..20 {
-        let synced = ok(&f.app, "POST", "/api/emojis/sync", &f.owner, Value::Null).await;
+        let synced = f
+            .app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .method("POST")
+                    .uri("/api/emojis/sync")
+                    .header("x-dev-user", &f.owner)
+                    .body(Body::empty())?,
+            )
+            .await?;
+        assert_eq!(synced.status(), StatusCode::OK);
+        assert_eq!(synced.headers()["cache-control"], "private, no-store");
+        let synced: Value = serde_json::from_slice(&to_bytes(synced.into_body(), 4096).await?)?;
         let current = get(None).await;
         if current.headers()["etag"] == synced["etag"].as_str().unwrap_or_default() {
             agreed = true;

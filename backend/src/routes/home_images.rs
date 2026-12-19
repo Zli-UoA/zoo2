@@ -8,8 +8,7 @@ use crate::{
 use axum::{
     Json, Router,
     extract::{DefaultBodyLimit, Path, Query, State},
-    http::header,
-    response::{IntoResponse, Response},
+    response::Redirect,
     routing::{get, post},
 };
 use serde::Deserialize;
@@ -20,7 +19,14 @@ pub fn router() -> Router<AppState> {
             "/api/home/images",
             post(upload).layer(DefaultBodyLimit::max(12 * 1024 * 1024)),
         )
-        .route("/api/home/images/{id}", get(image).delete(discard))
+        .route(
+            "/api/home/images/{id}",
+            get(image)
+                .layer(axum::middleware::map_response(
+                    crate::routes::response::sensitive,
+                ))
+                .delete(discard),
+        )
 }
 pub use citadel_media::home_images::MAX_IMAGE_BYTES;
 use citadel_media::home_images::{self, HomeImageStorage, HomeImageUpload, UploadedHomeImage};
@@ -138,18 +144,7 @@ async fn image(
     State(state): State<AppState>,
     Path(id): Path<String>,
     Query(variant): Query<ImageVariant>,
-) -> Response {
-    match image_redirect(state, id, variant).await {
-        Ok(redirect) => redirect.into_response(),
-        Err(error) => ([(header::CACHE_CONTROL, "no-store")], error).into_response(),
-    }
-}
-
-async fn image_redirect(
-    state: AppState,
-    id: String,
-    variant: ImageVariant,
-) -> Result<impl IntoResponse, AppError> {
+) -> Result<Redirect, AppError> {
     uuid::Uuid::parse_str(&id).map_err(|_| AppError::NotFound("Image".into()))?;
     let mut db = state.db.clone();
     let mut tx = db.transaction().await?;
@@ -157,10 +152,7 @@ async fn image_redirect(
     drop(tx);
     let item = serde_json::from_value(item).map_err(|error| AppError::Internal(error.into()))?;
     let url = home_images::presign_image(&storage(&state), item, variant.thumbnail).await?;
-    Ok((
-        [(header::CACHE_CONTROL, "private, no-cache")],
-        axum::response::Redirect::temporary(&url),
-    ))
+    Ok(Redirect::temporary(&url))
 }
 async fn discard(
     State(state): State<AppState>,

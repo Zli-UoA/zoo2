@@ -31,6 +31,13 @@ async fn request(
         .oneshot(request.body(body.map_or(Body::empty(), |body| Body::from(body.to_string())))?)
         .await?;
     let status = response.status();
+    if method == "GET" && path.starts_with("/api/home/images/") {
+        assert_eq!(
+            response.headers()["cache-control"],
+            "private, no-store",
+            "{method} {path}"
+        );
+    }
     let bytes = to_bytes(response.into_body(), 1024 * 1024).await?;
     Ok((
         status,

@@ -75,6 +75,7 @@ pub fn create_router_with_integrations(
         // REST (GET/POST/PATCH/DELETE) と Shape の SSE (GET) のみ
         .allow_methods([
             Method::GET,
+            Method::HEAD,
             Method::POST,
             Method::PATCH,
             Method::DELETE,
@@ -167,6 +168,7 @@ pub fn create_router_with_integrations(
         .merge(telemetry::router())
         .merge(translate::router())
         .layer(middleware::from_fn(crate::apps::app_api_rejections))
+        .layer(middleware::from_fn(response::api_cache_default))
         .layer(middleware::from_fn(
             crate::telemetry::http_telemetry_middleware,
         ))

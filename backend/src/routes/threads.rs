@@ -1,16 +1,17 @@
 use axum::{
     Json, Router,
     extract::{Path, Query, State},
-    http::{HeaderValue, header},
     middleware,
-    response::Response,
     routing::{get, post},
 };
 use serde::Deserialize;
 use serde_json::{Value, json};
 
 use crate::{
-    auth::AuthUser, db::get_current_txid, error::AppError, routes::response::ApiResponse,
+    auth::AuthUser,
+    db::get_current_txid,
+    error::AppError,
+    routes::response::{ApiResponse, legacy_no_store, sensitive},
     state::AppState,
 };
 
@@ -25,19 +26,16 @@ pub const THREAD_PARTICIPANTS_READ_TIMEOUT_MS: u64 = 5_000;
 
 pub fn router() -> Router<AppState> {
     Router::new()
-        .route("/api/threads", get(list_threads))
+        // The list includes root excerpts, including plaintext predating encryption.
+        .route(
+            "/api/threads",
+            get(list_threads).layer(middleware::map_response(sensitive)),
+        )
         .route("/api/threads/{id}", get(thread_detail))
         .route("/api/threads/{id}/join", post(join_thread))
         .route("/api/threads/{id}/leave", post(leave_thread))
         .route("/api/threads/{id}/unarchive", post(unarchive_thread))
-        .layer(middleware::map_response(
-            |mut response: Response| async move {
-                response
-                    .headers_mut()
-                    .insert(header::CACHE_CONTROL, HeaderValue::from_static("no-store"));
-                response
-            },
-        ))
+        .layer(middleware::map_response(legacy_no_store))
 }
 
 #[derive(Default, Deserialize)]
