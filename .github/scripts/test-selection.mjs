@@ -12,6 +12,14 @@ import { BUDGET_WORKFLOWS, pathMatcher, PR_WORKFLOWS } from './merge-queue-chang
 import { selectOtherJobs } from './test-selection-jobs.mjs';
 import { workflowJobs, restrictWorkflow } from './workflow-test-selection.mjs';
 
+// Only the viewer's own entry points and smoke test can bypass the APK build.
+const standaloneViewerInputs = new Set([
+  'frontend/src/media-preview-entry.tsx',
+  'frontend/media-preview.html',
+  'frontend/vite.media-preview.config.ts',
+  'frontend/scripts/media-preview-bundle.test.mjs',
+]);
+
 // Among ci-android's Web inputs, these feed the standalone viewer only.
 // Keep the phone checks for shared build inputs and unknown paths.
 const viewerOnly = pathMatcher([
@@ -27,8 +35,7 @@ const viewerOnly = pathMatcher([
   'frontend/src/lib/offline/identity.ts', 'frontend/src/lib/offline/readPositions.ts',
   'frontend/src/lib/offline/readStatesCache.ts', 'frontend/src/lib/preview.ts',
   'frontend/src/lib/storage.ts', 'frontend/src/styles.css',
-  'frontend/src/media-preview-entry.tsx', 'frontend/media-preview.html',
-  'frontend/vite.media-preview.config.ts', 'frontend/scripts/media-preview-bundle.test.mjs',
+  ...standaloneViewerInputs,
   'frontend/.storybook/fixtures/**',
 ]);
 
@@ -240,14 +247,18 @@ export function selectWorkflowPlan(eventName, workflow, changes, base) {
     path.startsWith('.github/') || /^frontend-compose\/(?:[^/]+\.gradle\.kts|androidApp\/build\.gradle\.kts)$/.test(path) ||
     (path.startsWith('frontend/') && !/^(?:frontend\/src\/(?:android-phone|lib\/(?:sip|call))\/|frontend\/vite\.android-phone\.(?:test\.)?config\.ts$|frontend\/scripts\/android-phone-smoke\.mjs$)/.test(path)));
   if (workflow === 'ci-android') {
-    // The Gradle build and its APK/capture artifacts still run. Only
-    // standalone checks can be skipped for isolated WebView changes.
+    // Use the unfiltered diff so unknown paths and both sides of a rename
+    // keep the Gradle build, even if workflow path filters drop them.
+    const standaloneViewerChange = (usesSelectiveTests(eventName) || eventName === 'push') &&
+      changes?.length > 0 && changes.every(({ path, status }) =>
+        ['A', 'M'].includes(status) && standaloneViewerInputs.has(path));
     const webOnly = usesSelectiveTests(eventName) && relevant?.length &&
       relevant.every(c => ['A', 'M'].includes(c.status) && c.path.startsWith('frontend/'));
-    selection.androidFfi = !webOnly;
-    selection.androidPhone = !webOnly || relevant.some(({ path }) => !viewerOnly(path));
     selection.androidRelease = eventName === 'workflow_dispatch' ||
       (eventName === 'push' && Boolean(changes?.some(({ path }) => isAndroidReleaseInput(path))));
+    selection.androidBuild = selection.androidRelease || !standaloneViewerChange;
+    selection.androidFfi = selection.androidBuild && !webOnly;
+    selection.androidPhone = selection.androidBuild && (!webOnly || relevant.some(({ path }) => !viewerOnly(path)));
   }
   // The two release script tests run on Linux. Windows also invokes the
   // updater verifier. Native sources and shared crates keep all three OSes.

@@ -412,11 +412,27 @@ test('Android push runs viewer verification without publishing an unchanged APK'
   const plan = (event, changes) => selectWorkflowPlan(event, 'ci-android', changes);
 
   assert.equal(plan('push', [change('ios/Sources/Resources/zap-bridge.js')]).androidRelease, true);
+  for (const event of ['pull_request', 'merge_group', 'push']) {
+    const media = plan(event, [viewer, { path: 'frontend/media-preview.html', status: 'A' }]);
+    assert.ok(media.androidMedia && !media.androidBuild && !media.androidPhone && !media.androidFfi && !media.androidRelease);
+    for (const changes of [
+      undefined,
+      [],
+      [viewer, change('unknown/shared-input')],
+      [viewer, change('frontend/pnpm-lock.yaml')],
+      [{ ...viewer, status: 'D' }],
+      // git diff --no-renames reports a rename as a deletion plus an addition.
+      [viewer, { ...viewer, path: 'frontend/old-media-preview.html', status: 'D' }],
+    ]) {
+      assert.equal(plan(event, changes).androidBuild, true, JSON.stringify(changes));
+    }
+  }
   for (const event of ['pull_request', 'merge_group']) {
     const download = change('frontend/src/components/desktop/PreviewDownloadButton.tsx');
     for (const input of [viewer, download, change('frontend/src/hooks/useDesktopSave.ts')]) {
       const media = plan(event, [input]);
       assert.ok(media.androidMedia && !media.androidPhone && !media.androidFfi, input.path);
+      if (input !== viewer) assert.equal(media.androidBuild, true, input.path);
     }
     const both = plan(event, [download, change('frontend/src/android-phone/engine.ts')]);
     assert.ok(both.androidMedia && both.androidPhone && !both.androidFfi);
@@ -425,12 +441,14 @@ test('Android push runs viewer verification without publishing an unchanged APK'
   }
   assert.equal(plan('push', [viewer]).androidMedia, true);
   assert.equal(plan('push', [viewer]).androidRelease, false);
-  assert.equal(plan('push', [viewer, apk]).androidRelease, true);
+  const release = plan('push', [viewer, apk]);
+  assert.ok(release.androidBuild && release.androidRelease);
   assert.equal(plan('push', [change('frontend-compose/androidApp/proguard-rules.pro')]).androidRelease, true);
   assert.equal(plan('push', [change('frontend/src/lib/i18n/locales/ja.json')]).androidRelease, true);
   assert.equal(plan('push', [change('frontend-compose/androidApp/src/test/kotlin/ExampleTest.kt')]).androidRelease, false);
   assert.equal(plan('pull_request', [apk]).androidRelease, false);
-  assert.equal(plan('workflow_dispatch').androidRelease, true);
+  const manual = plan('workflow_dispatch', [viewer]);
+  assert.ok(manual.androidBuild && manual.androidRelease);
 });
 
 test('The Android call test config does not select viewer verification or APK publishing', () => {
