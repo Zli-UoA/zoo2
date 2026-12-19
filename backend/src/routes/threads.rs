@@ -12,7 +12,7 @@ use crate::{
     auth::AuthUser,
     db::get_current_txid,
     error::AppError,
-    routes::response::{ApiResponse, CachePolicy, legacy_no_store, revalidate_read},
+    routes::response::{ApiResponse, CachePolicy, legacy_no_store, revalidate_read, sensitive},
     state::AppState,
 };
 
@@ -27,9 +27,10 @@ pub const THREAD_PARTICIPANTS_READ_TIMEOUT_MS: u64 = 5_000;
 
 pub fn router() -> Router<AppState> {
     Router::new()
+        // The list includes root excerpts, including plaintext predating encryption.
         .route(
             "/api/threads",
-            get(list_threads).layer(middleware::map_response(revalidate_read)),
+            get(list_threads).layer(middleware::map_response(sensitive)),
         )
         .route("/api/threads/{id}", get(thread_detail))
         .route("/api/threads/{id}/join", post(join_thread))
