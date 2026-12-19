@@ -228,6 +228,8 @@ jobs:
           path: ~/.gradle/wrapper/dists
           key: ${{ steps.gradle-wrapper.outputs.cache-primary-key }}
       - uses: gradle/actions/setup-gradle@48b5f213c81028ace310571dc5ec0fbbca0b2947 # v4
+        with:
+          cache-read-only: ${{ github.ref != 'refs/heads/main' }}
       - name: Test update manifest generation
         run: python3 .github/scripts/android-update-manifest.test.py
       - name: Check zoo-crypto-ffi (fmt, clippy, test)
@@ -377,6 +379,8 @@ jobs:
           key: ${{ steps.gradle-wrapper.outputs.cache-primary-key }}
       - uses: gradle/actions/setup-gradle@48b5f213c81028ace310571dc5ec0fbbca0b2947 # v4
         if: steps.release-eligibility.outputs.eligible == 'true'
+        with:
+          cache-read-only: ${{ github.ref != 'refs/heads/main' }}
       - name: Build with the persistent Android signing key
         if: steps.release-eligibility.outputs.eligible == 'true'
         working-directory: frontend-compose
