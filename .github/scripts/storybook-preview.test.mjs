@@ -191,6 +191,8 @@ test('the default-branch dispatch build disables dependency caching in both setu
 test('the label handler uses trusted code and deploy consumes static artifacts without checking out the PR', () => {
   assert.match(labelWorkflow, /^  pull_request_target:$/m);
   assert.match(labelWorkflow, /^          ref: \$\{\{ github\.event\.repository\.default_branch \}\}$/m);
+  assert.match(labelWorkflow, /^ {6}pull-requests: write$/m);
+  assert.doesNotMatch(labelWorkflow, /^\s+issues: write$/m);
   assert.match(previewWorkflow, /^  workflow_dispatch:$/m);
   assert.doesNotMatch(previewWorkflow, /pull_request_target|select-tests\.yaml/);
   const [buildJob, deployJob] = previewWorkflow.split(/^  deploy:$/m);
