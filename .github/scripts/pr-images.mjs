@@ -286,21 +286,30 @@ export function composePrBodyLink(body, url) {
   const starts = [];
   const ends = [];
   for (const [i, line] of lines.entries()) {
+    if (/^( {4}| *\t)/.test(line)) continue;
     const text = line.trim();
     if (fence) {
       if (text.startsWith(fence) && [...text].every(c => c === fence[0])) fence = null;
       continue;
     }
-    fence = /^(`{3,}|~{3,})/.exec(text)?.[1];
-    if (/^( {4}| *\t)/.test(line)) continue;
+    fence = /^(`{3,}(?!`)(?=[^`]*$)|~{3,})/.exec(text)?.[1];
     if (text === LINK_START) starts.push(i);
     if (text === LINK_END) ends.push(i);
   }
   const [from] = starts;
   const [to] = ends;
   if (starts.length !== 1 || ends.length !== 1 || to <= from) return null;
+  // テンプレート末尾の欄だけを扱い、例示や利用者が書き込んだ内容は残す。
+  const template = readFileSync(new URL('../pull_request_template.md', import.meta.url), 'utf8').replaceAll('\r\n', '\n');
+  const slot = template.slice(template.lastIndexOf('## CI の画像')).trimEnd();
+  const header = slot.split(LINK_START)[0];
+  if (!lines.slice(0, from).join('\n').replaceAll('\r\n', '\n').endsWith(header.trimEnd()) ||
+      lines.slice(to + 1).join('').trim()) return null;
+  const content = lines.slice(from + 1, to).join('\n').trim();
+  if (content !== slot.split(LINK_START)[1]?.split(LINK_END)[0].trim() &&
+      !/^\[CI の画像\]\(https:\/\/github\.com\/[\w.-]+\/[\w.-]+\/pull\/\d+#issuecomment-\d+\)$/.test(content)) return null;
   const link = `[CI の画像](${url})`;
-  if (lines.slice(from + 1, to).join('\n').trim() === link) return null;
+  if (content === link) return null;
   lines.splice(from + 1, to - from - 1, link + (lines[from].endsWith('\r') ? '\r' : ''));
   return lines.join('\n');
 }
@@ -495,27 +504,20 @@ export async function publish({github, context, core, config = loadConfig(), now
   });
 }
 
-// 消すディレクトリ（pr/<番号>/<source>/）を決める。PR を閉じただけでは消さず、最後に貼ってから
-// retentionDays を過ぎたものだけを消す。日付はディレクトリ名の先頭（YYYY-MM-DD）で、貼った時刻は分からない
-// ため、その日の終わり（翌日 0 時）から数える。これで、貼ってから retentionDays 日は必ず残る。
+// 投稿前に中断した実行が別の画像の期限を延ばさないよう、実行ごとに判定する。
+// 日付しか残らないため、その日の終わりから retentionDays 日を数える。
 export function planCleanup(paths, {retentionDays, now = new Date()}) {
   const dirs = new Map();
+  const limit = now.getTime() - (retentionDays + 1) * 24 * 60 * 60 * 1000;
   for (const path of paths) {
     const match = path.match(/^pr\/(\d+)\/([a-z0-9-]+)\/([^/]+)\//);
     if (!match) continue;
-    const [, number, key, run] = match;
-    const prefix = prPrefix(number, key);
-    const date = Date.parse(run.slice(0, 10));
-    const entry = dirs.get(prefix) ?? {number: Number(number), key, newest: -Infinity};
-    entry.newest = Math.max(entry.newest, Number.isNaN(date) ? -Infinity : date);
-    dirs.set(prefix, entry);
+    const [prefix, number, key, run] = match;
+    if (Date.parse(run.slice(0, 10)) <= limit) {
+      dirs.set(prefix, {prefix, number: Number(number), key, reason: 'expired'});
+    }
   }
-  const removals = [];
-  const limit = now.getTime() - (retentionDays + 1) * 24 * 60 * 60 * 1000;
-  for (const [prefix, {number, key, newest}] of dirs) {
-    if (newest <= limit) removals.push({prefix, number, key, reason: 'expired'});
-  }
-  return removals;
+  return [...dirs.values()];
 }
 
 export async function cleanup({github, context, core, config = loadConfig(), dryRun = false, now = new Date()}) {
@@ -537,7 +539,10 @@ export async function cleanup({github, context, core, config = loadConfig(), dry
       for (const r of targets) {
         const source = config.sources.find(s => s.key === r.key) ?? {key: r.key, label: r.key};
         if (!hasSection(body, r.key)) continue;
-        const text = `保存期間（${config.retentionDays} 日）を過ぎたため、画像を消しました。CI を再実行すると、もう一度貼ります。`;
+        const section = body.slice(body.indexOf(start(r.key)), body.indexOf(end(r.key)));
+        const urlPrefix = imageUrl(repo, config.branch, r.prefix).split('?')[0];
+        if (!section.includes(`<img src="${urlPrefix}`)) continue;
+        const text = `保存期間（${config.retentionDays} 日）を過ぎたため、画像を消しました。PR が開いている場合は、最新コミットの CI を再実行すると再撮影できます。`;
         body = composeComment(body, r.key, noteSection(source, text), config, repo);
       }
       if (comment && body !== comment.body) await github.rest.issues.updateComment({...repo, comment_id: comment.id, body});

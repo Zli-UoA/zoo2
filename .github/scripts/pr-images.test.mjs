@@ -320,10 +320,15 @@ test('branch updates retry fast-forward conflicts', async () => {
   assert.match(Buffer.from(state.blobs.get(state.branch.files.get('README.md'))).toString(), /保存期間を過ぎたときに消し/, 'an old README is rewritten');
 });
 
+const slot = readFileSync(new URL('../pull_request_template.md', import.meta.url), 'utf8').split('## CI の画像').at(-1);
+const templateSlot = '## CI の画像' + slot;
+const linkedSlot = url => templateSlot.replace(/<!-- pr-images-link:start -->[^]*?<!-- pr-images-link:end -->/, `${LINK_START}\n[CI の画像](${url})\n${LINK_END}`);
+
 test('composePrBodyLink ignores marker examples inside text and skips ambiguous sections', () => {
   const url = 'https://example.test/c';
-  const example = `説明: \`${LINK_START}\` と \`${LINK_END}\` の間を置き換えます。\n\n## CI の画像\n${LINK_START}\nold\n${LINK_END}\n`;
-  assert.equal(composePrBodyLink(example, url), `説明: \`${LINK_START}\` と \`${LINK_END}\` の間を置き換えます。\n\n## CI の画像\n${LINK_START}\n[CI の画像](${url})\n${LINK_END}\n`);
+  const example = `説明: \`${LINK_START}\` と \`${LINK_END}\` の間を置き換えます。\n\n`;
+  assert.equal(composePrBodyLink(example + templateSlot, url), example + linkedSlot(url));
+  assert.equal(composePrBodyLink(`<pre>\n${templateSlot}\n</pre>`, url), null);
   const twice = `${LINK_START}\na\n${LINK_END}\n${LINK_START}\nb\n${LINK_END}\n`;
   assert.equal(composePrBodyLink(twice, url), null);
   assert.equal(composePrBodyLink(`${LINK_END}\n${LINK_START}\n`, url), null);
@@ -332,8 +337,8 @@ test('composePrBodyLink ignores marker examples inside text and skips ambiguous 
 test('cleanup plan removes only images past the retention period, whether or not the pull request is closed', () => {
   const paths = ['README.md', 'pr/1/android/2026-11-20-1-1/after/a.png', 'pr/2/android/2026-12-11-2-1/after/a.png', 'pr/3/android/2026-11-01-3-1/after/a.png', 'pr/3/android/2026-12-11-4-1/after/b.png'];
   const now = new Date('2026-12-12T00:00:00Z');
-  assert.deepEqual(planCleanup(paths, {retentionDays: 14, now}).map(r => [r.number, r.reason]), [[1, 'expired']]);
-  assert.deepEqual(planCleanup(paths, {retentionDays: 14, now: new Date('2026-12-30T00:00:00Z')}).map(r => r.number), [1, 2, 3]);
+  assert.deepEqual(planCleanup(paths, {retentionDays: 14, now}).map(r => [r.number, r.reason]), [[1, 'expired'], [3, 'expired']]);
+  assert.deepEqual(planCleanup(paths, {retentionDays: 14, now: new Date('2026-12-30T00:00:00Z')}).map(r => r.number), [1, 2, 3, 3]);
   // 貼った時刻は分からないので、その日の終わりから数える。12-01 に貼ったものは 12-16 0 時までは残る。
   const one = ['pr/9/android/2026-12-01-1-1/after/a.png'];
   assert.deepEqual(planCleanup(one, {retentionDays: 14, now: new Date('2026-12-15T18:41:00Z')}), []);
@@ -341,17 +346,17 @@ test('cleanup plan removes only images past the retention period, whether or not
 });
 
 test('cleanup squashes the branch and notes removed images in the comment', async () => {
-  const files = new Map([['README.md', 'r'], ['pr/7/android/2026-12-01-1-1/after/a.png', 'b1'], ['pr/8/android/2026-12-12-1-1/after/a.png', 'b2']]);
-  const section = noteSection(android, '<img src="x">');
+  const files = new Map([['README.md', 'r'], ['pr/7/android/2026-12-01-1-1/after/a.png', 'b1'], ['pr/7/android/2026-12-12-2-1/after/a.png', 'b2']]);
+  const section = noteSection(android, '<img src="https://github.com/Zli-UoA/zoo2/blob/ci-pr-images/pr/7/android/2026-12-01-1-1/after/a.png?raw=true">');
   const comments = [{id: 5, body: composeComment(null, 'android', section, config, repo), user: {login: 'github-actions[bot]'}}];
   const {github, state} = fakeGitHub({pr: {number: 8, state: 'closed'}, branch: {sha: 'c0', tree: 't0', parents: [{sha: 'p'}], files}, comments});
   const event = {repo, eventName: 'schedule'};
   const now = new Date('2026-12-20T00:00:00Z');
   const dry = await cleanup({github, context: event, core: core(), config, dryRun: true, now});
-  assert.deepEqual(dry.removals.map(r => r.prefix), ['pr/7/android/']);
+  assert.deepEqual(dry.removals.map(r => r.prefix), ['pr/7/android/2026-12-01-1-1/']);
   assert.equal(state.branch.sha, 'c0');
   await cleanup({github, context: event, core: core(), config, now});
-  assert.deepEqual([...state.branch.files.keys()].sort(), ['README.md', 'pr/8/android/2026-12-12-1-1/after/a.png']);
+  assert.deepEqual([...state.branch.files.keys()].sort(), ['README.md', 'pr/7/android/2026-12-12-2-1/after/a.png']);
   assert.deepEqual(state.branch.parents, []);
   assert.deepEqual(state.calls.at(-1), {force: true});
   assert.match(state.comments[0].body, /保存期間（14 日）を過ぎたため/);
@@ -390,7 +395,7 @@ test('a failed comment update keeps the images the comment still shows', async (
 
 test('cleanup keeps images whose comment could not be updated and fails for a retry', async () => {
   const files = new Map([['README.md', 'r'], ['pr/7/android/2026-12-01-1-1/after/a.png', 'b1']]);
-  const comments = [{id: 5, body: composeComment(null, 'android', noteSection(android, '<img src="x">'), config, repo), user: {login: 'github-actions[bot]'}}];
+  const comments = [{id: 5, body: composeComment(null, 'android', noteSection(android, '<img src="https://github.com/Zli-UoA/zoo2/blob/ci-pr-images/pr/7/android/2026-12-01-1-1/after/a.png?raw=true">'), config, repo), user: {login: 'github-actions[bot]'}}];
   const {github, state} = fakeGitHub({pr: {number: 8}, branch: {sha: 'c0', tree: 't0', parents: [], files}, comments});
   github.rest.issues.updateComment = async () => { throw Object.assign(new Error('Server Error'), {status: 500}); };
   const event = {repo, eventName: 'schedule'};
@@ -474,13 +479,13 @@ test('Android collects app captures alongside ui-preview samples', () => {
 
 test('PR body link section is replaced only when the template section exists', () => {
   const url = 'https://github.com/Zli-UoA/zoo2/pull/7#issuecomment-1';
-  const body = `説明\n\n${LINK_START}\nここにリンクが入ります。\n${LINK_END}\n`;
+  const body = `説明\n\n${templateSlot}`;
   const next = composePrBodyLink(body, url);
-  assert.equal(next, `説明\n\n${LINK_START}\n[CI の画像](${url})\n${LINK_END}\n`);
+  assert.equal(next, `説明\n\n${linkedSlot(url)}`);
   assert.equal(composePrBodyLink(next, url), null);
   assert.equal(composePrBodyLink(next.replaceAll('\n', '\r\n'), url), null);
   assert.equal(composePrBodyLink(`${LINK_START}\n説明\n~~~md\n${LINK_END}\n~~~`, url), null);
-  const sample = ['```', body, '```', ''].join('\n');
+  const sample = ['```', '    ```', body, '   ```', '', '    ~~~', '', ''].join('\n');
   assert.equal(composePrBodyLink(sample + body, url), sample + next);
   assert.equal(composePrBodyLink('説明だけ', url), null);
   assert.equal(composePrBodyLink(`${LINK_START}\n未完`, url), null);
@@ -490,7 +495,7 @@ test('PR body link section is replaced only when the template section exists', (
 test('publish links the comment from the PR body and leaves other bodies alone', async () => {
   const zips = {1: androidZip({'home.png': 'new'}), 2: androidZip({'home.png': 'old'})};
   const artifacts = {100: [artifact(1)], 900: [artifact(2)]};
-  const withSection = fakeGitHub({pr: {body: `説明\n${LINK_START}\nここにリンクが入ります。\n${LINK_END}`}, artifacts, zips});
+  const withSection = fakeGitHub({pr: {body: `説明\n${templateSlot}`}, artifacts, zips});
   await publish({github: withSection.github, context: context(runPayload()), core: core(), config, now: new Date('2026-12-12T00:00:00Z')});
   assert.match(withSection.state.pull.body, /\[CI の画像\]\(https:\/\/github\.com\/Zli-UoA\/zoo2\/pull\/7#issuecomment-1\)/);
   const without = fakeGitHub({pr: {body: '説明だけ'}, artifacts, zips});
@@ -501,7 +506,7 @@ test('publish links the comment from the PR body and leaves other bodies alone',
 test('a failed PR body update warns and keeps the posted comment', async () => {
   const warnings = [];
   const {github, state} = fakeGitHub({
-    pr: {body: `${LINK_START}\nx\n${LINK_END}`},
+    pr: {body: `${templateSlot}`},
     artifacts: {100: [artifact(1)], 900: [artifact(2)]},
     zips: {1: androidZip({'home.png': 'new'}), 2: androidZip({'home.png': 'old'})},
   });
@@ -515,7 +520,7 @@ test('a failed PR body update warns and keeps the posted comment', async () => {
 
 test('an edit while linking leaves the author text and posted comment intact', async () => {
   const {github, state} = fakeGitHub({
-    pr: {body: `${LINK_START}\nold\n${LINK_END}`},
+    pr: {body: `${templateSlot}`},
     artifacts: {100: [artifact(1)], 900: [artifact(2)]},
     zips: {1: androidZip({'home.png': 'new'}), 2: androidZip({'home.png': 'old'})},
   });
