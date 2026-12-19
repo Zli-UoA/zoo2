@@ -210,6 +210,18 @@
           zoo2-desktop-tauri = flake-utils.lib.mkApp { drv = zoo2-desktop-tauri; };
         };
         devShells = {
+        rpc = pkgs.mkShell {
+          name = "zoo2-rpc";
+          nativeBuildInputs = with pkgs; [
+            curl
+            git
+            gnumake
+            devTools.nodejs
+            jdk21
+            unzip
+          ] ++ pkgs.lib.optionals pkgs.stdenv.hostPlatform.isLinux [ pkgs.swift ];
+          JAVA_HOME = "${pkgs.jdk21}";
+        };
         android = pkgs.mkShell {
           name = "zoo2-android";
           nativeBuildInputs = with pkgs; [
@@ -256,12 +268,10 @@
             # 通話の AI ノイズ除去（高品質）の配信物を作る crates/zoo-deepfilter-wasm/build.sh が、
             # 固定した版の上流ファイルを取るのに使う
             curl
-            # Standalone Proto generators are versioned in scripts/rpc-tools.sh.
-            unzip
             # zoo-crypto のテストベクター（crates/zoo-crypto/tests/vectors/gen_secret_storage_v1.py）を、
             # zoo-crypto とは別の実装で計算し直すのに使う
             (python3.withPackages (p: [ p.cryptography ]))
-          ] ++ pkgs.lib.optionals pkgs.stdenv.hostPlatform.isLinux ([ zooChrome pkgs.swift ] ++ linuxDesktopLibs ++ tauriLibs ++ desktopScreenshotTools);
+          ] ++ pkgs.lib.optionals pkgs.stdenv.hostPlatform.isLinux ([ zooChrome ] ++ linuxDesktopLibs ++ tauriLibs ++ desktopScreenshotTools);
           RUST_SRC_PATH = "${pkgs.rust.packages.stable.rustPlatform.rustLibSrc}";
           JAVA_HOME = "${pkgs.jdk21}";
           # lavapipe の Vulkan ICD。desktop-bench.sh が VK_ICD_FILENAMES に使う。

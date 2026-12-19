@@ -365,7 +365,11 @@ export function createApiClient(options: ApiClientOptions = {}): ApiClient & Boo
         baseUrl: joinUrl(baseUrl, "/api/rpc"),
         useBinaryFormat: true,
         defaultTimeoutMs: 8_000,
-        fetch: (input, init) => doFetch(String(input), { ...init, redirect: "error" }),
+        fetch: (input, init) =>
+          doFetch(input instanceof Request ? input.url : input.toString(), {
+            ...init,
+            redirect: "error",
+          }),
       }),
     );
     const currentRequest = () =>

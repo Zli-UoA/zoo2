@@ -44,6 +44,43 @@ it("loads the signed-in user with binary Connect and the shared token provider",
   expect(token).toHaveBeenCalledExactlyOnceWith({ verifyViewer: true, signal: undefined });
 });
 
+it("discards a bootstrap response for an account that signed out while it was in flight", async () => {
+  let markSent!: () => void;
+  let sendReply!: (response: Response) => void;
+  const sent = new Promise<void>((resolve) => {
+    markSent = resolve;
+  });
+  const reply = new Promise<Response>((resolve) => {
+    sendReply = resolve;
+  });
+  const onAuthorized = vi.fn();
+  const api = createApiClient({
+    baseUrl: "https://zoo.example",
+    getToken: () => "test-token",
+    onAuthorized,
+    fetch: () => {
+      markSent();
+      return reply;
+    },
+  });
+
+  const request = api.getBootstrap();
+  await sent;
+  notifyAuthSessionEnded("logout");
+  const binary = toBinary(
+    GetBootstrapResponseSchema,
+    create(GetBootstrapResponseSchema, { self: { id: "old-user" } }),
+  );
+  sendReply(
+    new Response(new Uint8Array(binary), {
+      headers: { "content-type": "application/proto" },
+    }),
+  );
+
+  await expect(request).rejects.toMatchObject({ name: "AbortError" });
+  expect(onAuthorized).not.toHaveBeenCalled();
+});
+
 afterEach(() => {
   resetTokenProvider();
   setUnauthorizedHandler(null);

@@ -6,7 +6,7 @@ Step 1 はサーバーの先行配備。全クライアントの起動は引き�
 
 ## 生成
 
-Node.js 24、JDK 21、Swift 6、Git、curl、unzip が必要。開発シェルは `nix develop`。macOS では Xcode の Swift を使う。以下のコマンドをリポジトリのルートで実行する。
+Node.js 24、JDK 21、Swift 6、Git、curl、unzip が必要。開発シェルは `nix develop .#rpc`。macOS では Xcode の Swift を使う。以下のコマンドをリポジトリのルートで実行する。
 
 ```sh
 tools="$(mktemp -d)"

@@ -24,11 +24,11 @@ pub(super) fn service(state: AppState) -> ConnectRpcService {
 struct Session(AppState);
 
 impl SessionService for Session {
-    async fn get_bootstrap(
-        &self,
+    async fn get_bootstrap<'a>(
+        &'a self,
         ctx: RequestContext,
         _: ServiceRequest<'_, GetBootstrapRequest>,
-    ) -> ServiceResult<impl Encodable<GetBootstrapResponse> + Send + use<>> {
+    ) -> ServiceResult<impl Encodable<GetBootstrapResponse> + Send + use<'a>> {
         let actor = AuthUser::from_headers(ctx.headers(), &self.0)
             .await
             .map_err(ConnectError::from)?;
