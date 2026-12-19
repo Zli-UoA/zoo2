@@ -3370,7 +3370,20 @@ async fn emoji_catalog_supports_etag_revalidation_and_sync() -> anyhow::Result<(
     // 他のテストが一覧を変えても落ちないよう、同期の直後に取り直した値と一致するまで繰り返す。
     let mut agreed = false;
     for _ in 0..20 {
-        let synced = ok(&f.app, "POST", "/api/emojis/sync", &f.owner, Value::Null).await;
+        let synced = f
+            .app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .method("POST")
+                    .uri("/api/emojis/sync")
+                    .header("x-dev-user", &f.owner)
+                    .body(Body::empty())?,
+            )
+            .await?;
+        assert_eq!(synced.status(), StatusCode::OK);
+        assert_eq!(synced.headers()["cache-control"], "private, no-store");
+        let synced: Value = serde_json::from_slice(&to_bytes(synced.into_body(), 4096).await?)?;
         let current = get(None).await;
         if current.headers()["etag"] == synced["etag"].as_str().unwrap_or_default() {
             agreed = true;

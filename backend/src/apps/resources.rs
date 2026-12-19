@@ -69,7 +69,6 @@ pub fn router() -> Router<AppState> {
             get(sync_named_emoji)
                 .layer(middleware::map_response(revalidate_read))
                 .post(sync_emojis)
-                .layer(middleware::map_response(revalidate_read))
                 .delete(remove_sync_named_emoji),
         )
         .route(
