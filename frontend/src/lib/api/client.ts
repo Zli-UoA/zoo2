@@ -359,6 +359,7 @@ export function createApiClient(options: ApiClientOptions = {}): ApiClient & Boo
       signal,
     );
     assertRequestStillValid(signal, sessionGeneration, providerGeneration);
+    lastAuthHeaders = new Headers(headers);
     const bootstrapClient = createClient(
       SessionService,
       createConnectTransport({
@@ -374,7 +375,8 @@ export function createApiClient(options: ApiClientOptions = {}): ApiClient & Boo
     );
     const currentRequest = () =>
       sessionGeneration === getAuthSessionGeneration() &&
-      requestGeneration === getAuthRequestGeneration();
+      requestGeneration === getAuthRequestGeneration() &&
+      (options.getToken !== undefined || providerGeneration === getTokenProviderGeneration());
 
     try {
       const response = await bootstrapClient.getBootstrap({}, { headers, signal });
