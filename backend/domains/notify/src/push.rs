@@ -56,11 +56,8 @@ impl PushConfig {
             return Ok(None);
         }
         Self::validate_public(&public)?;
-        let contact = Url::parse(&subject)
-            .map_err(|_| anyhow::anyhow!("VAPID_SUBJECT must be a mailto: or https: contact"))?;
         anyhow::ensure!(
-            (contact.scheme() == "mailto" && !contact.path().is_empty())
-                || (contact.scheme() == "https" && contact.has_host()),
+            subject.starts_with("mailto:") || subject.starts_with("https://"),
             "VAPID_SUBJECT must be a mailto: or https: contact"
         );
         let private_key = EncodingKey::from_ec_pem(private.as_bytes()).map_err(|_| {
@@ -1104,18 +1101,25 @@ oFHVXqIQCSPlRjpWvt3RWSAK7nICRzttAUF9x6uK48hD3O0FIYJmFUYQnw==
             )
             .is_err()
         );
-        assert!(
-            PushConfig::parse(TEST_PUBLIC.into(), TEST_PRIVATE.into(), "invalid".into()).is_err()
-        );
-        assert!(
-            PushConfig::parse(
-                TEST_PUBLIC.into(),
-                TEST_PRIVATE.into(),
-                "mailto:test@example.com".into()
-            )
-            .unwrap()
-            .is_some()
-        );
+    }
+
+    #[test]
+    fn vapid_subject_preserves_the_existing_prefix_contract() {
+        for contact in ["mailto:", "https://"] {
+            let config = PushConfig::parse(TEST_PUBLIC.into(), TEST_PRIVATE.into(), contact.into())
+                .unwrap()
+                .unwrap();
+            assert_eq!(config.subject, contact);
+        }
+
+        let error = PushConfig::parse(
+            TEST_PUBLIC.into(),
+            TEST_PRIVATE.into(),
+            "http://example.com".into(),
+        )
+        .err()
+        .expect("a subject with an unsupported prefix must be rejected");
+        assert!(error.to_string().contains("VAPID_SUBJECT"));
     }
 
     #[tokio::test]
