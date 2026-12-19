@@ -4,7 +4,10 @@ pub fn key(value: Option<&str>) -> Result<[u8; 32], Error> {
         .map_err(|_| Error::ServiceUnavailable("SIP configuration is invalid".into()))?
         .ok_or_else(|| Error::ServiceUnavailable("SIP is not enabled".into()))
 }
-use crate::{Error, rows::query};
+use crate::{
+    Error,
+    rows::{one, query},
+};
 use aes_gcm::{
     Aes256Gcm, Nonce,
     aead::{Aead, KeyInit, Payload},
@@ -13,13 +16,6 @@ use base64::{Engine, engine::general_purpose::STANDARD};
 use serde::Deserialize;
 use serde_json::{Value, json};
 
-async fn one(tx: &mut toasty::Transaction<'_>, sql: &str, params: &[&str]) -> Result<Value, Error> {
-    Ok(query(tx, sql, params)
-        .await?
-        .into_iter()
-        .next()
-        .unwrap_or(Value::Null))
-}
 pub fn parse_key(value: Option<&str>) -> Result<Option<[u8; 32]>, String> {
     value
         .map(|v| {
@@ -148,11 +144,7 @@ fn manageable(row: &Value, user_id: &str, is_admin: bool) -> bool {
     row["owner_user_id"] == user_id || (row["owner_user_id"].is_null() && is_admin)
 }
 async fn locked(tx: &mut toasty::Transaction<'_>, id: &str) -> Result<Value, Error> {
-    let row=one(tx,"SELECT json_build_object('id',id,'owner_user_id',owner_user_id,'password_ciphertext',password_ciphertext)::text FROM sip_lines WHERE id=$1 FOR UPDATE",&[id]).await?;
-    if row.is_null() {
-        return Err(Error::NotFound("SIP line not found".into()));
-    }
-    Ok(row)
+    one(tx,"SELECT json_build_object('id',id,'owner_user_id',owner_user_id,'password_ciphertext',password_ciphertext)::text FROM sip_lines WHERE id=$1 FOR UPDATE",&[id]).await
 }
 
 pub async fn list(
@@ -308,9 +300,6 @@ pub async fn connection_settings(
     relay_only: bool,
 ) -> Result<ConnectionSettings, Error> {
     let row=one(&mut *tx,"SELECT json_build_object('id',id,'websocket_path',websocket_path,'sip_domain',sip_domain,'username',username,'password_ciphertext',password_ciphertext,'revision',updated_at::text)::text FROM sip_lines l WHERE id=$1 AND (owner_user_id=$2 OR (owner_user_id IS NULL AND EXISTS(SELECT 1 FROM sip_line_members WHERE line_id=l.id AND user_id=$2))) FOR SHARE OF l",&[id,user_id]).await?;
-    if row.is_null() {
-        return Err(Error::NotFound("SIP line not found".into()));
-    }
     let password = crypt(
         encryption_key,
         id,
