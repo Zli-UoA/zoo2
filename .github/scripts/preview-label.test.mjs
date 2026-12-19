@@ -16,14 +16,19 @@ function fixture({author = 'human', labeled = false, draft = false, history = []
     base: {sha: '0'.repeat(40)}, head: {sha: 'b'.repeat(40), repo: {full_name: 'Zli-UoA/zoo2'}},
     labels: labeled ? [{name: 'preview'}] : [],
   };
-  const listFiles = () => [{filename: 'frontend/pnpm-lock.yaml'}];
+  const listFiles = () => ({data: [{filename: 'frontend/pnpm-lock.yaml'}]});
   const github = {
-    paginate: async list => list(),
+    paginate: async (list, params, map = response => response.data) => map(await list(params)),
     rest: {
       pulls: {get: async () => ({data: pr}), listFiles},
-      repos: {compareCommitsWithBasehead: () => previousFiles},
+      repos: {
+        compareCommitsWithBasehead: ({basehead}) => {
+          assert.equal(basehead, `${'0'.repeat(40)}...${'a'.repeat(40)}`);
+          return {data: {files: previousFiles, commits: []}};
+        },
+      },
       issues: {
-        listEvents: () => history,
+        listEvents: () => ({data: history}),
         addLabels: async ({labels}) => {
           calls.push(['add', labels]);
           pr.labels = [{name: 'preview'}];
@@ -68,6 +73,7 @@ test('the first frontend change on synchronize adds the label and dispatches unl
 test('a delayed opened event after synchronize dispatches the newest head once', async () => {
   const f = fixture();
   await f.invoke('synchronize');
+  assert.deepEqual(f.calls, []);
   await f.invoke('opened');
   assert.deepEqual(f.calls, [['add', ['preview']], dispatch]);
 });
