@@ -1,3 +1,4 @@
+use citadel_calls::calls::CallRegistry;
 use std::{
     collections::HashMap,
     sync::{Arc, Weak},
@@ -9,7 +10,6 @@ use tokio::sync::{Mutex, OwnedMutexGuard, RwLock};
 use crate::{
     auth::{AuthUser, oidc::JwksVerifier},
     config::Config,
-    routes::calls::CallRegistry,
 };
 
 type UserCacheMap = HashMap<(String, String), (AuthUser, Instant)>;
@@ -125,16 +125,18 @@ pub struct AppState {
     pub user_cache: UserResolutionCache,
     pub call_registry: CallRegistry,
     /// 通話の SFU（docs/calls-sfu.md）。`CALL_SFUS_JSON` が未設定なら `None` で、通話は mesh だけ。
-    pub call_sfu: Option<crate::call_sfu::CallSfu>,
+    pub call_sfu: Option<citadel_calls::call_sfu::CallSfu>,
     /// 通話の TURN（docs/calls.md）。`CF_TURN_KEY_ID` と `CF_TURN_API_TOKEN` が未設定なら `None` で、STUN だけ。
-    pub call_turn: Option<crate::call_turn::CallTurn>,
+    pub call_turn: Option<citadel_calls::call_turn::CallTurn>,
     pub shape_streams: crate::routes::shape_limit::ShapeStreamLimiter,
 }
 
 impl AppState {
     pub fn new(db: toasty::Db, config: Config) -> Self {
         // 設定の誤りは起動時（main）に止めるので、ここでは読めたものだけを使う。
-        let call_sfu = crate::call_sfu::CallSfuConfig::from_env().ok().flatten();
+        let call_sfu = citadel_calls::call_sfu::CallSfuConfig::from_env()
+            .ok()
+            .flatten();
         Self::with_call_sfu_config(db, config, call_sfu)
     }
 
@@ -143,7 +145,7 @@ impl AppState {
     pub fn with_call_sfu_config(
         db: toasty::Db,
         config: Config,
-        call_sfu: Option<crate::call_sfu::CallSfuConfig>,
+        call_sfu: Option<citadel_calls::call_sfu::CallSfuConfig>,
     ) -> Self {
         // TURN は環境変数から読まない。発行は本物の Cloudflare を呼ぶので、手元の `.env` に TURN の
         // 設定があっても、テストが発行を頼まないようにする。本番は main が確かめた設定を
@@ -156,8 +158,8 @@ impl AppState {
     pub fn with_call_configs(
         db: toasty::Db,
         config: Config,
-        call_sfu: Option<crate::call_sfu::CallSfuConfig>,
-        call_turn: Option<crate::call_turn::CallTurnConfig>,
+        call_sfu: Option<citadel_calls::call_sfu::CallSfuConfig>,
+        call_turn: Option<citadel_calls::call_turn::CallTurnConfig>,
     ) -> Self {
         let http_client = Self::default_http_client();
         let electric_client = Self::default_electric_client();
@@ -165,14 +167,20 @@ impl AppState {
         let jwks_verifier = JwksVerifier::new(http_client.clone());
         let user_cache = UserResolutionCache::new();
         let call_registry = CallRegistry::new();
-        let call_sfu = call_sfu.map(crate::call_sfu::CallSfu::new);
+        let call_sfu = call_sfu.map(citadel_calls::call_sfu::CallSfu::new);
         if let Some(sfu) = &call_sfu {
             call_registry.set_sfu_wakers(sfu.departures_wake.clone(), sfu.bridge_wake.clone());
             sfu.start_departure_worker(db.clone());
         }
-        call_registry.start_listener(config.database_url.clone());
+        crate::routes::calls::start_listener(&call_registry, config.database_url.clone());
         call_registry.start_sweeper(db.clone());
-        let call_turn = call_turn.map(crate::call_turn::CallTurn::new);
+        crate::routes::call_invites::start_sweeper(db.clone());
+        let call_turn = call_turn.map(|config| {
+            citadel_calls::call_turn::CallTurn::new(config).with_metrics(
+                crate::metrics::record_call_turn_wait_timeout,
+                crate::metrics::record_call_turn_credentials,
+            )
+        });
         if let Some(turn) = &call_turn {
             turn.warm_up();
         }
@@ -184,7 +192,7 @@ impl AppState {
             config,
             http_client,
             electric_client,
-            phone_http_client: crate::phone_gateway::http_client(),
+            phone_http_client: citadel_calls::phone_gateway::http_client(),
             s3_client,
             jwks_verifier,
             user_cache,
@@ -205,7 +213,7 @@ impl AppState {
             db,
             http_client: http_client.clone(),
             electric_client: Self::default_electric_client(),
-            phone_http_client: crate::phone_gateway::http_client(),
+            phone_http_client: citadel_calls::phone_gateway::http_client(),
             s3_client: crate::storage::create_s3_client(&config.s3),
             jwks_verifier: JwksVerifier::new(http_client),
             user_cache: UserResolutionCache::new(),
@@ -250,8 +258,9 @@ impl AppState {
         let jwks_verifier = JwksVerifier::new(http_client.clone());
         let user_cache = UserResolutionCache::new();
         let call_registry = CallRegistry::new();
-        call_registry.start_listener(config.database_url.clone());
+        crate::routes::calls::start_listener(&call_registry, config.database_url.clone());
         call_registry.start_sweeper(db.clone());
+        crate::routes::call_invites::start_sweeper(db.clone());
         Self {
             remote_counts: Default::default(),
             home_live: Default::default(),
@@ -259,7 +268,7 @@ impl AppState {
             config,
             http_client,
             electric_client,
-            phone_http_client: crate::phone_gateway::http_client(),
+            phone_http_client: citadel_calls::phone_gateway::http_client(),
             s3_client,
             jwks_verifier,
             user_cache,
@@ -283,8 +292,9 @@ impl AppState {
         let s3_client = crate::storage::create_s3_client(&config.s3);
         let user_cache = UserResolutionCache::new();
         let call_registry = CallRegistry::new();
-        call_registry.start_listener(config.database_url.clone());
+        crate::routes::calls::start_listener(&call_registry, config.database_url.clone());
         call_registry.start_sweeper(db.clone());
+        crate::routes::call_invites::start_sweeper(db.clone());
         Self {
             remote_counts: Default::default(),
             home_live: Default::default(),
@@ -292,7 +302,7 @@ impl AppState {
             config,
             http_client,
             electric_client,
-            phone_http_client: crate::phone_gateway::http_client(),
+            phone_http_client: citadel_calls::phone_gateway::http_client(),
             s3_client,
             jwks_verifier,
             user_cache,
@@ -314,8 +324,9 @@ impl AppState {
         let s3_client = crate::storage::create_s3_client(&config.s3);
         let user_cache = UserResolutionCache::new();
         let call_registry = CallRegistry::new();
-        call_registry.start_listener(config.database_url.clone());
+        crate::routes::calls::start_listener(&call_registry, config.database_url.clone());
         call_registry.start_sweeper(db.clone());
+        crate::routes::call_invites::start_sweeper(db.clone());
         Self {
             remote_counts: Default::default(),
             home_live: Default::default(),
@@ -323,7 +334,7 @@ impl AppState {
             config,
             http_client,
             electric_client,
-            phone_http_client: crate::phone_gateway::http_client(),
+            phone_http_client: citadel_calls::phone_gateway::http_client(),
             s3_client,
             jwks_verifier,
             user_cache,

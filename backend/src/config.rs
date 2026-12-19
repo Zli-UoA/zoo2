@@ -400,7 +400,7 @@ pub struct Config {
     pub web_origin: Option<String>,
     pub webrtc_ice_servers_json: String,
     pub sip_encryption_key: Option<String>,
-    pub phone_gateway: crate::phone_gateway::GatewayConfig,
+    pub phone_gateway: citadel_calls::phone_gateway::GatewayConfig,
     pub s3: S3Config,
     pub slack: SlackConfig,
     /// `encrypted: true` のチャンネルと DM の作成を受け付けるか（`E2EE_ENCRYPTED_CHANNELS_ENABLED`。既定は false）。
@@ -756,7 +756,7 @@ impl Config {
             sip_encryption_key: env::var("SIP_ENCRYPTION_KEY")
                 .ok()
                 .filter(|s| !s.trim().is_empty()),
-            phone_gateway: crate::phone_gateway::GatewayConfig::from_env(),
+            phone_gateway: citadel_calls::phone_gateway::GatewayConfig::from_env(),
             s3,
             slack: SlackConfig::from_env(false),
             e2ee_encrypted_channels_enabled: parse_bool_flag(
@@ -773,7 +773,7 @@ impl Config {
 
     /// 設定値の整合性検証 (本番環境での OIDC 設定必須化および S3/R2 設定必須化など)
     pub fn validate(&self) -> Result<(), String> {
-        crate::routes::sip::parse_key(self.sip_encryption_key.as_deref())?;
+        citadel_calls::sip::parse_key(self.sip_encryption_key.as_deref())?;
         self.phone_gateway.validate()?;
         if let Some(url) = &self.translate_url {
             crate::translate::validate_url(url)?;

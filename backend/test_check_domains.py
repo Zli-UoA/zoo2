@@ -15,6 +15,8 @@ class OwnershipTests(unittest.TestCase):
             "apps/management.rs": "apps",
             "apps/zap.rs": "zap",
             "routes/pbx.rs": "calls",
+            "routes/call_invites.rs": "calls",
+            "routes/call_sfu.rs": "calls",
             "media/storage.rs": "media",
             "integrations/slack.rs": "slack",
             "integrations/activitypub.rs": "federation",
@@ -50,6 +52,20 @@ class OwnershipTests(unittest.TestCase):
                 )
                 self.assertEqual(check_domains.violations({"messages": "core", "notify_jobs": "notify"}), {
                     "src/bin/zoo_notify_worker.rs update messages": 1,
+                })
+            finally:
+                os.chdir(previous)
+
+    def test_calls_adapters_cannot_write_calls_tables(self):
+        with tempfile.TemporaryDirectory() as root:
+            previous = Path.cwd()
+            try:
+                os.chdir(root)
+                path = Path("src/routes/call_invites.rs")
+                path.parent.mkdir(parents=True)
+                path.write_text('let sql = "SELECT id FROM call_invites; UPDATE call_invites SET status=$1";')
+                self.assertEqual(check_domains.violations({"call_invites": "calls"}), {
+                    "src/routes/call_invites.rs update call_invites": 1,
                 })
             finally:
                 os.chdir(previous)

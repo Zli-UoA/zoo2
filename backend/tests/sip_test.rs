@@ -74,7 +74,7 @@ async fn sip_personal_and_shared_authorization_and_encryption() -> anyhow::Resul
         .mount(&gateway)
         .await;
     let mut config = Config::from_env();
-    config.phone_gateway = backend::phone_gateway::GatewayConfig {
+    config.phone_gateway = citadel_calls::phone_gateway::GatewayConfig {
         url: Some(format!("{}/janus", gateway.uri())),
         api_secret: Some("dummy-gateway-secret".into()),
         pbx_uri: Some("sip:pbx.example:5060".into()),

@@ -230,17 +230,17 @@ impl CallSfuConfig {
             DEFAULT_SFU_MAX_PARTICIPANTS,
             lookup,
         )?;
-        if threshold >= crate::routes::calls::MAX_CALL_PARTICIPANTS {
+        if threshold >= crate::calls::MAX_CALL_PARTICIPANTS {
             return Err(format!(
                 "CALL_SFU_THRESHOLD must be less than the mesh capacity ({})",
-                crate::routes::calls::MAX_CALL_PARTICIPANTS
+                crate::calls::MAX_CALL_PARTICIPANTS
             ));
         }
         // SFU の定員が mesh より小さいと、mesh のときに予約した呼び出しの席が、切り替えで足りなくなる。
-        if max_participants < crate::routes::calls::MAX_CALL_PARTICIPANTS {
+        if max_participants < crate::calls::MAX_CALL_PARTICIPANTS {
             return Err(format!(
                 "CALL_SFU_MAX_PARTICIPANTS must be at least the mesh capacity ({})",
-                crate::routes::calls::MAX_CALL_PARTICIPANTS
+                crate::calls::MAX_CALL_PARTICIPANTS
             ));
         }
 
