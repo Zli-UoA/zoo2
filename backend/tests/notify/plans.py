@@ -26,7 +26,7 @@ PSQL = ["psql", "-XqAt", "-v", "ON_ERROR_STOP=1"]
 
 
 def sql(file, start):
-    source = (ROOT / "src" / file).read_text()
+    source = (ROOT / "domains" / "notify" / "src" / file).read_text()
     pos = source.index(start)
     end = source.index('"',pos)
     while source[end - 1] == "\\":
@@ -43,7 +43,7 @@ def cases(i,digest):
     owner = f"'owner{i}'"
     auth = sql("push.rs", "SELECT json_build_object('expires',CASE")
     apns = sql("apns.rs", "SELECT COALESCE(NULLIF(actor.display_name")
-    voip = sql("apns/calls.rs", "WITH device AS MATERIALIZED").replace(r'\"', '"')
+    voip = (ROOT / "domains/notify/src/apns/call_payload.sql").read_text().strip()
     # Projection and registration predicates mirror the Toasty models.
     reg = " FROM push_subscriptions WHERE id=$1 AND user_id=$2 AND endpoint=$3 AND created_at=$4 AND p256dh IS NULL AND auth_secret IS NULL"
     yield "event", "SELECT * FROM channel_notifications WHERE id=$1", "'1'", 1

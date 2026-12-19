@@ -467,6 +467,28 @@ test('domain inputs union HTTP, fixture and SQL consumers without guessing new m
   assert.ok(BUDGET_WORKFLOWS.every(key => shared[key]));
 });
 
+test('Notify worker edits select the roles leg and unknown or renamed files keep all suites', t => {
+  if (!hasTomllib) return t.skip('Requires tomllib');
+  const worker = { status: 'M', path: 'backend/domains/notify/src/push/worker.rs' };
+  const selected = selectPrPlans([worker]);
+  const { backend } = selected['ci-backend'];
+  assert.deepEqual(backend.packages, ['backend', 'citadel-notify']);
+  assert.ok(backend.legs.includes('roles'));
+  assert.ok(backend.targets.includes('push_test'));
+  assert.ok(selected['ci-phone-query-budget']);
+  assert.ok(selected['ci-read-state-worker-budget']);
+
+  for (const change of [
+    { ...worker, status: 'D' },
+    { status: 'A', path: 'backend/domains/notify/src/push/unknown.rs' },
+  ]) {
+    const plan = selectPrPlans([worker, change]);
+    assert.ok(plan['ci-backend'].backend.full);
+    assert.equal(plan['ci-backend'].backend.packages, undefined);
+    assert.ok(BUDGET_WORKFLOWS.every(key => plan[key]));
+  }
+});
+
 test('shared inputs and uncertain ownership cancel domain narrowing', () => {
   const calls = { status: 'M', path: 'backend/domains/calls/src/lib.rs' };
   for (const change of [

@@ -28,25 +28,28 @@ export function testLeg(name) {
   return 'collab';
 }
 
-export function e2eLegs({ full, domainChecks, targets }) {
+export function e2eLegs({ full, domainChecks, targets, source }) {
   if (full) return [...ordinary, ...special];
   const legs = new Set(targets.map(testLeg));
   if (domainChecks) return [...legs, ...special];
   // Test-only edits can change the ignored cases or restricted-role paths.
   if (targets.some(t => /^(slack_|forwards_test$)/.test(t))) legs.add('slack-replay');
-  if (targets.includes('integrations_status_test')) legs.add('roles');
+  if (targets.includes('integrations_status_test') ||
+      (source && targets.some(t => /^(apns|push)_test$/.test(t)))) legs.add('roles');
   return [...legs].sort();
 }
 
 // These routes have dedicated integration coverage. Shared routes, support code,
 // migrations and unclassified paths keep all partitions.
 export const routeTestTargets = {
-  'backend/src/routes/apns.rs': ['apns_test'],
+  'backend/src/routes/apns.rs': ['apns_test', 'apns_kind_test'],
   'backend/src/routes/attachments.rs': ['attachments_test', 'attachment_scope_budget_test', 'e2ee_attachments_test'],
   'backend/src/routes/bubble_chat.rs': ['bubble_chat_test'],
   'backend/src/routes/calls.rs': ['calls_test'],
   'backend/src/routes/channel_pins.rs': ['channel_pins_test'],
   'backend/src/routes/channel_webhooks.rs': ['channel_webhooks_test', 'e2ee_convert_test', 'apps_migration_test'],
+  'backend/src/routes/notifications.rs': ['notifications_test', 'notification_visibility_test', 'notification_context_test', 'notification_storage_test'],
+  'backend/src/routes/notification_settings.rs': ['notification_settings_test'],
   'backend/src/routes/push.rs': ['apns_test', 'push_test'],
   'backend/src/routes/typing.rs': ['typing_test', 'app_event_sources_test'],
 };

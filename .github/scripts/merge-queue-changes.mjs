@@ -18,7 +18,7 @@ const budgetInputs = {
   'ci-read-state-worker-budget': [
     'backend/src/routes/read_states*', 'backend/src/display_refresh*', 'backend/src/slack/**',
     'backend/src/routes/threads*', 'backend/src/notifications.rs',
-    'backend/tests/support/spread.rs',
+    'backend/tests/notify/**', 'backend/tests/support/spread.rs',
     'backend/tests/thread_participants_scale_test.rs', 'infra/db/compare-thread-participants-work.py',
     'backend/tests/read_state_worker_scale_test.rs', 'backend/tests/fixtures/legacy_slack_claim.sql',
     'infra/db/compare-read-state-worker-work.py', 'infra/db/test-read-state-worker-work.py',

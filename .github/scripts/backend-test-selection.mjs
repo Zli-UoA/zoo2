@@ -21,12 +21,31 @@ const budgets = {
 const calls = ['calls_test', 'call_turn_test', 'call_sfu_test', 'sip_test', 'phone_query_budget_test'];
 const apns = ['apns_test', 'apns_kind_test', 'push_test', 'calls_test'];
 const queue = ['integrations_status_test', 'integrations_worker_modes_test', 'worker_claim_test'];
+const inbox = ['notifications_test', 'notification_visibility_test', 'notification_context_test',
+  'notification_storage_test', 'notification_settings_test', 'thread_reply_gate_test', 'push_test'];
+const notifyDelivery = [...apns, ...inbox, 'e2ee_to_device_test'];
 const integrations = new Map([
   ['calls/src/lib.rs', calls],
   ['calls/tests/fixtures/apns.rs', apns],
   ['calls/tests/fixtures/apns_call_budget.rs', apns],
   ['notify/tests/fixtures/apns_call_budget.rs', apns],
   ['notify/src/apns_registration.rs', apns],
+  ['notify/src/apns.rs', notifyDelivery],
+  ['notify/src/apns/calls.rs', notifyDelivery],
+  ['notify/src/apns/call_payload.sql', notifyDelivery],
+  ['notify/src/apns/preview.rs', notifyDelivery],
+  ['notify/src/apns/registration.rs', apns],
+  ['notify/src/channel_events.rs', inbox],
+  ['notify/src/context.rs', notifyDelivery],
+  ['notify/src/federated.rs', ['activitypub_test', ...inbox]],
+  ['notify/src/notifications.rs', inbox],
+  ['notify/src/notifications/preview.rs', ['notification_context_test']],
+  ['notify/src/push.rs', notifyDelivery],
+  ['notify/src/push/fcm.rs', notifyDelivery],
+  ['notify/src/push/subscriptions.rs', ['push_test']],
+  ['notify/src/push/worker.rs', notifyDelivery],
+  ['notify/src/settings.rs', ['notification_settings_test', ...inbox]],
+  ['notify/tests/fixtures/authorization.rs', notifyDelivery],
   ['notify/src/missed_calls.rs', [...apns, 'notifications_test', 'notification_visibility_test',
     'notification_context_test', 'notification_storage_test', 'notification_settings_test']],
   ['apps/src/component_backfill.rs', ['components_query_budget_test', 'message_components_test',
@@ -91,6 +110,7 @@ export function backendPackages(changes, graph) {
       if (!Object.hasOwn(budgets, name) || name === 'citadel-core') return;
       const file = path.slice(domainPrefix.length);
       if (domain[3] === 'sql' && !knownSql.has(file) && !integrations.has(file)) return;
+      if (name === 'citadel-notify' && !integrations.has(file)) return;
       if (name === 'citadel-media' && domain[3] === 'rs' && !mediaRust.has(file)) return;
       affected.add(name);
     } else if (status === 'M' && /^backend\/src\/(?:apps\/circuit|slack\/mod|activitypub\/transport|call_turn|apns|routes\/(?:calls|push|apns|sip|phone_sessions))\.rs$/.test(path)) {
@@ -135,7 +155,12 @@ export function domainBudgets(changes, packages) {
     if (!budgets[name]) return;
     for (const workflow of budgets[name]) selected.add(workflow);
   }
-  if (changes.some(c => c.path.endsWith('/notify/src/missed_calls.rs'))) selected.add('ci-phone-query-budget');
+  if (changes.some(({ path }) => path.startsWith('backend/domains/notify/'))) {
+    selected.add('ci-phone-query-budget');
+    if (changes.some(({ path }) => path.endsWith('/notify/src/federated.rs'))) {
+      selected.add('ci-home-query-budget');
+    }
+  }
   return selected.size ? selected : undefined;
 }
 
