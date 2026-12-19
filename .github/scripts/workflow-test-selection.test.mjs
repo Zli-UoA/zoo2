@@ -622,12 +622,14 @@ test('Federation edits keep protocol, Home and role checks with a full fallback 
       'ci-backend': selectWorkflowPlan('merge_group', 'ci-backend', changes),
     },
   ];
-  for (const plan of select([{ status: 'M', path: file }])) {
-    assert.ok(plan['ci-home-query-budget']);
-    assert.deepEqual(plan['ci-backend'].backend.packages, ['backend', 'citadel-federation']);
-    assert.ok(plan['ci-backend'].backend.legs.includes('roles'));
-    for (const target of ['activitypub_test', 'home_query_test']) {
-      assert.ok(plan['ci-backend'].backend.targets.includes(target));
+  for (const path of [file, 'backend/domains/federation/src/activitypub/home_local_audience.sql']) {
+    for (const plan of select([{ status: 'M', path }])) {
+      assert.ok(plan['ci-home-query-budget'], path);
+      assert.deepEqual(plan['ci-backend'].backend.packages, ['backend', 'citadel-federation']);
+      assert.ok(plan['ci-backend'].backend.legs.includes('roles'), path);
+      for (const target of ['activitypub_test', 'home_query_test']) {
+        assert.ok(plan['ci-backend'].backend.targets.includes(target), `${path}: ${target}`);
+      }
     }
   }
   for (const changes of [

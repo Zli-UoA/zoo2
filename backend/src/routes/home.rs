@@ -737,7 +737,7 @@ pub fn timeline_page_query() -> String {
 fn fill_audience(sql: String) -> String {
     sql.replace(
         "/* local_audience */",
-        include_str!("home_local_audience.sql").trim(),
+        include_str!("../../domains/federation/src/activitypub/home_local_audience.sql").trim(),
     )
     .replace(
         "/* remote_original_audience */",

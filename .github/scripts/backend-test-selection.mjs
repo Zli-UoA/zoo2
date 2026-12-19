@@ -65,7 +65,7 @@ const integrations = new Map([
   ['federation/src/queue_due.sql', queue],
   ...[
     'actors.rs', 'channel_reactions.rs', 'delivery_repository.rs', 'documents.rs',
-    'emoji.rs', 'emoji_cache.rs', 'inbox.rs', 'instance_colors.rs',
+    'emoji.rs', 'emoji_cache.rs', 'home_local_audience.sql', 'inbox.rs', 'instance_colors.rs',
     'kitchen.rs', 'mod.rs', 'note_identity.rs',
     'outbox.rs', 'ports.rs', 'profile.rs',
     'public_profile.rs', 'quotes.rs', 'remote_counts.rs', 'remote_quote.sql',

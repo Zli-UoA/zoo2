@@ -187,7 +187,7 @@ pub async fn decorate(
       WHERE p.id=CASE WHEN starts_with(r.quote_uri,$2 || '/api/activitypub/notes/') THEN substr(r.quote_uri,length($2 || '/api/activitypub/notes/')+1) END AND p.apub AND p.visibility IN ('public','unlisted') AND (/* local_detail_audience */)
       OFFSET 0
     ) local ON true"#.replace("/* remote_quote */", REMOTE_QUOTE)
-       .replace("/* local_detail_audience */", &include_str!("../../../../src/routes/home_local_audience.sql")
+       .replace("/* local_detail_audience */", &include_str!("home_local_audience.sql")
            .replace("$1", "$3").replace("p.id=$6", "true"));
     let guest = ports.is_guest(tx, user).await?;
     let quotes = query(
