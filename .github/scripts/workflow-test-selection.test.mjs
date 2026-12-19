@@ -567,7 +567,7 @@ test('budget jobs use the same full diff in PR CI and the merge queue', () => {
     [['backend/src/routes/typing.rs'], []],
     [['backend/src/routes/home_page.sql'], [home]],
     [['backend/src/activitypub/mod.rs'], [home]],
-    [['backend/src/activitypub/quotes.rs'], [home]],
+    [['backend/domains/federation/src/activitypub/quotes.rs'], BUDGET_WORKFLOWS],
     [['backend/src/apps/events.rs'], BUDGET_WORKFLOWS],
     [['backend/tests/support/spread.rs'], [worker]],
     [['backend/tests/support/apns_kind_budget.rs'], []],
@@ -606,6 +606,38 @@ test('backend route changes outside login and encryption skip both dedicated bro
       .map(path => ({ status: 'M', path }));
     for (const event of ['pull_request', 'merge_group']) {
       assert.deepEqual(workflowChanges(workflow, changes, event), changes.slice(-1));
+    }
+  }
+});
+
+test('Federation edits keep protocol, Home and role checks with a full fallback for uncertain paths', t => {
+  if (!hasTomllib) return t.skip('Requires tomllib');
+  const file = 'backend/domains/federation/src/activitypub/inbox.rs';
+  const read = name => readFileSync(new URL('../workflows/' + name + '.yaml', import.meta.url), 'utf8');
+  const select = changes => [
+    selectPrPlans(changes),
+    {
+      ...selectMergeQueue('a'.repeat(40), read,
+      () => changes.map(({ status, path }) => status + '\0' + path + '\0').join('')),
+      'ci-backend': selectWorkflowPlan('merge_group', 'ci-backend', changes),
+    },
+  ];
+  for (const plan of select([{ status: 'M', path: file }])) {
+    assert.ok(plan['ci-home-query-budget']);
+    assert.deepEqual(plan['ci-backend'].backend.packages, ['backend', 'citadel-federation']);
+    assert.ok(plan['ci-backend'].backend.legs.includes('roles'));
+    for (const target of ['activitypub_test', 'home_query_test']) {
+      assert.ok(plan['ci-backend'].backend.targets.includes(target));
+    }
+  }
+  for (const changes of [
+    [{ status: 'A', path: 'backend/domains/federation/src/activitypub/unclassified.rs' }],
+    [{ status: 'D', path: 'backend/src/activitypub/inbox.rs' }, { status: 'A', path: file }],
+  ]) {
+    for (const plan of select(changes)) {
+      assert.ok(plan['ci-backend'].backend.full);
+      assert.equal(plan['ci-backend'].backend.packages, undefined);
+      assert.ok(BUDGET_WORKFLOWS.every(key => plan[key]));
     }
   }
 });

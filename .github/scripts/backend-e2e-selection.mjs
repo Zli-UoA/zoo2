@@ -62,7 +62,7 @@ export const routeTestTargets = {
 export function cargoCommands(selection, leg, files, cases = {}) {
   if (leg === 'roles' && (selection.full || selection.domainChecks)) {
     return [
-      ['test', '--lib', 'activitypub::', '--', selection.check ? '--ignored' : '--include-ignored', '--test-threads=1'],
+      ['test', '--locked', '-p', 'backend', '--lib', 'activitypub::', '--', selection.check ? '--ignored' : '--include-ignored', '--test-threads=1'],
       ['test', '--lib', 'apps::zap::', '--', '--ignored', '--test-threads=1'],
     ];
   }

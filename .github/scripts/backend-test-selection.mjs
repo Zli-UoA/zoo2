@@ -21,6 +21,8 @@ const budgets = {
 const calls = ['calls_test', 'call_turn_test', 'call_sfu_test', 'sip_test', 'phone_query_budget_test'];
 const apns = ['apns_test', 'apns_kind_test', 'push_test', 'calls_test'];
 const queue = ['integrations_status_test', 'integrations_worker_modes_test', 'worker_claim_test'];
+const federation = [...queue, 'activitypub_test', 'home_test', 'home_query_test',
+  'emoji_service_test', 'reactions_test', 'notification_visibility_test', 'notifications_test'];
 const inbox = ['notifications_test', 'notification_visibility_test', 'notification_context_test',
   'notification_storage_test', 'notification_settings_test', 'thread_reply_gate_test', 'push_test',
   'e2ee_channels_test', 'e2ee_plaintext_features_test'];
@@ -60,6 +62,14 @@ const integrations = new Map([
   ['apps/src/notification_webhooks.rs', ['channel_webhooks_test', 'apps_migration_test',
     'e2ee_convert_test', 'e2ee_plaintext_features_test', 'app_console_test', 'apps_test', 'app_event_sources_test', 'notification_settings_test']],
   ['federation/src/queue_due.sql', queue],
+  ...[
+    'actors.rs', 'channel_reactions.rs', 'delivery_repository.rs', 'documents.rs',
+    'emoji.rs', 'emoji_cache.rs', 'inbox.rs', 'instance_colors.rs',
+    'interactions.rs', 'kitchen.rs', 'mod.rs', 'note_identity.rs',
+    'notification_page.sql', 'outbox.rs', 'ports.rs', 'profile.rs',
+    'public_profile.rs', 'quotes.rs', 'remote_counts.rs', 'remote_quote.sql',
+    'reposts.rs', 'rows.rs', 'transport.rs',
+  ].map(file => ['federation/src/activitypub/' + file, federation]),
   ['slack/src/queue_due.sql', queue],
   ['zap/src/lib.rs', ['apps_test', 'app_console_test', 'standard_apps_test', 'message_components_test']],
 ]);
@@ -122,10 +132,11 @@ export function backendPackages(changes, graph, routeTestTargets = {}) {
       if (!Object.hasOwn(budgets, name) || name === 'citadel-core') return;
       const file = path.slice(domainPrefix.length);
       if (domain[3] === 'sql' && !knownSql.has(file) && !integrations.has(file)) return;
-      if (['citadel-calls', 'citadel-notify'].includes(name) && !integrations.has(file)) return;
+      if (['citadel-calls', 'citadel-notify', 'citadel-federation'].includes(name) && !integrations.has(file) &&
+          !['federation/src/lib.rs', 'federation/src/repository.rs', 'federation/src/post_delivery.rs', 'federation/src/error.rs'].includes(file)) return;
       if (name === 'citadel-media' && domain[3] === 'rs' && !mediaRust.has(file)) return;
       affected.add(name);
-    } else if (Object.hasOwn(routeTestTargets, path) || (status === 'M' && /^backend\/src\/(?:apps\/circuit|slack\/mod|activitypub\/transport|apns|routes\/(?:push|apns))\.rs$/.test(path))) {
+    } else if (Object.hasOwn(routeTestTargets, path) || (status === 'M' && /^backend\/src\/(?:apps\/circuit|slack\/mod|apns|routes\/(?:push|apns))\.rs$/.test(path))) {
       // No sub-crate inference: lint and test the entire binary-owning package.
       affected.add('backend');
     } else return;
