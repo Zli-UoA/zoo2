@@ -30,9 +30,6 @@ on:
       bots:
         description: GitHub bot and SDK dependencies
         value: ${{ jobs.select.outputs.bots }}
-      storybookPreview:
-        description: Whether Storybook build inputs changed
-        value: ${{ jobs.select.outputs.storybookPreview }}
       androidMedia:
         description: Whether to run the standalone media viewer smoke test
         value: ${{ jobs.select.outputs.androidMedia }}
@@ -52,7 +49,6 @@ jobs:
       plan: ${{ steps.select.outputs.plan }}
       frontend: ${{ steps.select.outputs.frontend }}
       backend: ${{ steps.select.outputs.backend }}
-      storybookPreview: ${{ steps.select.outputs.storybookPreview }}
       bots: ${{ steps.select.outputs.bots }}
       clients: ${{ steps.select.outputs.clients }}
       frontendBuild: ${{ steps.select.outputs.frontendBuild }}
@@ -75,4 +71,4 @@ jobs:
         run: node .github/scripts/test-selection.mjs
       - name: Test Selection regression tests
         if: steps.select.outputs.verify == 'true'
-        run: node --test .github/scripts/frontend-test-selection.test.mjs .github/scripts/test-selection.test.mjs .github/scripts/select-runner.test.mjs .github/scripts/workflow-test-selection.test.mjs
+        run: node --test .github/scripts/frontend-test-selection.test.mjs .github/scripts/test-selection.test.mjs .github/scripts/select-runner.test.mjs .github/scripts/workflow-test-selection.test.mjs .github/scripts/storybook-preview.test.mjs

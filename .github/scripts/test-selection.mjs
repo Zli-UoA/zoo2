@@ -227,7 +227,7 @@ export function selectWorkflowPlan(eventName, workflow, changes, base) {
     ? relevant.filter(change => !isLightweightChange(change) && isFrontendTestInput(change.path))
     : relevant;
   const otherJobs = otherChanges?.length === 0 && relevant?.length
-    ? { clients: { tui: false }, bots: { bot: false, sdk: false, image: false }, storybookPreview: false }
+    ? { clients: { tui: false }, bots: { bot: false, sdk: false, image: false } }
     : selectOtherJobs(eventName, otherChanges);
   let selection = { ...selectSuites(eventName, relevant), ...otherJobs };
   selection.ios = selectIos(eventName, relevant);
@@ -359,7 +359,7 @@ if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) 
   appendFileSync(output, `plan=${JSON.stringify(Object.fromEntries(Object.entries(selection).filter(([key]) => key !== 'affected')))}\nverify=${verify}\n`);
   console.log(JSON.stringify(selection, null, 2));
   if (!sharedPlan) {
-    for (const key of ['frontend', 'frontendBuild', 'backend', 'clients', 'bots', 'storybookPreview', 'desktopTauri', 'androidMedia', 'ios']) {
+    for (const key of ['frontend', 'frontendBuild', 'backend', 'clients', 'bots', 'desktopTauri', 'androidMedia', 'ios']) {
       appendFileSync(output, `${key}=${JSON.stringify(selection[key])}\n`);
     }
   }
