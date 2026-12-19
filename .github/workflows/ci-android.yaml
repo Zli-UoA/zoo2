@@ -241,7 +241,14 @@ jobs:
         run: pnpm --dir frontend exec vp check vite.android-phone.test.config.ts src/android-phone
       - name: Build, test and lint Android
         working-directory: frontend-compose
-        run: ./gradlew --no-daemon -Pzoo.android=true -Pzoo.uiPreview=true testDebugUnitTest :assembleDebugAndroidTest :androidApp:testDebugUnitTest :androidApp:assembleDebug :androidApp:lintDebug :ui-preview:testDebugUnitTest
+        run: |
+          tasks=(:testDebugUnitTest :androidApp:testDebugUnitTest :androidApp:assembleDebug :androidApp:lintDebug :ui-preview:testDebugUnitTest)
+          # The shared module has a runner for future instrumented tests.
+          # Build its test APK only when a tracked instrumented source set exists.
+          if [[ -n "$(git ls-files -- ':(glob)src/androidTest*/**' ':(glob)src/androidInstrumentedTest*/**')" ]]; then
+            tasks+=(:assembleDebugAndroidTest)
+          fi
+          ./gradlew --no-daemon -Pzoo.android=true -Pzoo.uiPreview=true "${tasks[@]}"
       - name: Verify the packaged WebView phone engine
         working-directory: frontend-compose
         run: |
