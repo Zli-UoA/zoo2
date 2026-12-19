@@ -260,11 +260,11 @@ export function selectWorkflowPlan(eventName, workflow, changes, base) {
   selection.desktopTauri ??= { check: true, macos: true, windows: true };
   if (workflow === 'ci-tui' && usesSelectiveTests(eventName) && relevant?.length &&
       relevant.every(({ status, path }) => ['A', 'M'].includes(status) &&
-        /^(tui|client-core|client-types|crates\/zoo-components|crates\/zoo-crypto)\//.test(path))) {
+        /^(tui|client-core|client-types|crates\/zoo-components|crates\/zoo-crypto|crates\/zoo-rpc)\//.test(path))) {
     // Ordered by reverse dependency. zoo-crypto feeds TUI directly.
     selection.clients.components = relevant.some(c => c.path.startsWith('crates/zoo-components/'));
     selection.clients.types = selection.clients.components || relevant.some(c => c.path.startsWith('client-types/'));
-    selection.clients.core = selection.clients.types || relevant.some(c => c.path.startsWith('client-core/'));
+    selection.clients.core = selection.clients.types || relevant.some(c => /^(client-core|crates\/zoo-rpc)\//.test(c.path));
   }
   if (eventName === 'pull_request' && relevant?.length &&
       ['ci-frontend-auth-e2e', 'ci-frontend-e2ee-e2e'].includes(workflow)) {
