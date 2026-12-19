@@ -25,7 +25,7 @@ const backend = {filename: 'backend/src/main.rs'};
 const storybook = {name: 'storybook'};
 const dispatch = ['cd-storybook.yaml', 'main', {preview_pr: '42', preview_sha: head}];
 
-function fixture({files = [source], previous = [backend], history = [], labels = [], ...overrides} = {}) {
+function fixture({files = [source], previous = [backend], history = [], labels = [], beforePrRead, ...overrides} = {}) {
   const pr = {
     number: 42, state: 'open', draft: false, user: {login: 'human'}, labels,
     base: {sha: '0'.repeat(40)}, head: {sha: head, repo: {full_name: 'Zli-UoA/zoo2'}},
@@ -33,10 +33,17 @@ function fixture({files = [source], previous = [backend], history = [], labels =
   };
   const writes = [];
   const output = {};
+  let prReads = 0;
   const github = {
     paginate: async list => list(),
     rest: {
-      pulls: {get: async () => ({data: pr}), listFiles: () => files},
+      pulls: {
+        get: async () => {
+          beforePrRead?.(pr, ++prReads);
+          return {data: structuredClone(pr)};
+        },
+        listFiles: () => files,
+      },
       repos: {compareCommitsWithBasehead: async () => {
         if (previous instanceof Error) throw previous;
         return {data: {files: previous}};
@@ -137,6 +144,40 @@ test('manual opt-in dispatches without build inputs, and drafts and Dependabot l
   fork.pr.head.repo.full_name = 'fork/zoo2';
   await fork.labelEvent('labeled');
   assert.deepEqual(fork.writes, []);
+});
+
+test('the label is kept when a draft becomes ready before removal, and is not added when a PR becomes a draft', async () => {
+  const ready = fixture({
+    draft: true, labels: [storybook],
+    beforePrRead(pr, read) { if (read === 2) pr.draft = false; },
+  });
+  await ready.labelEvent('converted_to_draft');
+  assert.deepEqual(ready.writes, []);
+  const draft = fixture({
+    beforePrRead(pr, read) { if (read === 2) pr.draft = true; },
+  });
+  await draft.labelEvent('opened');
+  assert.deepEqual(draft.writes, []);
+});
+
+test('a ready event restores an automatically removed label and respects a later human removal', async () => {
+  const automaticRemoval = {event: 'unlabeled', label: storybook, actor: {login: 'github-actions[bot]'}};
+  const ready = {event: 'ready_for_review'};
+  const restored = fixture({history: [ready, automaticRemoval]});
+  await restored.labelEvent('ready_for_review', [storybook]);
+  assert.deepEqual(restored.writes, [['add', ['storybook']], dispatch]);
+  const humanRemoval = {...automaticRemoval, actor: {login: 'maintainer'}};
+  const stopped = fixture({history: [ready, humanRemoval, automaticRemoval]});
+  await stopped.labelEvent('ready_for_review', [storybook]);
+  assert.deepEqual(stopped.writes, []);
+});
+
+test('the default-branch dispatch build disables dependency caching in both setup actions', () => {
+  const buildJob = previewWorkflow.split(/^  build:$/m)[1].split(/^  deploy:$/m)[0];
+  const [pnpm, node] = buildJob.split(/uses: (?:pnpm\/action-setup|actions\/setup-node)@/).slice(1);
+  assert.match(pnpm, /^          cache: false$/m);
+  assert.match(node, /^          package-manager-cache: false$/m);
+  assert.doesNotMatch(node, /^\s+cache:/m);
 });
 
 test('the label handler uses trusted code and deploy consumes static artifacts without checking out the PR', () => {

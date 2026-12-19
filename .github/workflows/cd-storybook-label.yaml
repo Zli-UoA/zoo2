@@ -29,24 +29,33 @@ jobs:
         with:
           script: |
             const {wantsStorybookPreview, hadStorybookPreviewChanges} = await import(`${process.env.GITHUB_WORKSPACE}/.github/scripts/storybook-preview.mjs`);
+            const {action, pull_request: eventPr} = context.payload;
+            const getPr = async () => (await github.rest.pulls.get({...context.repo, pull_number: eventPr.number})).data;
+            const isOpenSameRepo = pr => pr.state === 'open' &&
+              pr.head.repo?.full_name === `${context.repo.owner}/${context.repo.repo}`;
+            const hasLabel = pr => pr.labels.some(l => l.name === 'storybook');
+            const isDependabot = pr => pr.user.login === 'dependabot[bot]';
+            const canPublish = pr => isOpenSameRepo(pr) && !pr.draft && !isDependabot(pr);
             // Read the current state: the event may be stale by the time this job runs.
-            const {data: pr} = await github.rest.pulls.get({...context.repo, pull_number: context.payload.pull_request.number});
-            if (pr.state !== 'open' || pr.head.repo?.full_name !== `${context.repo.owner}/${context.repo.repo}`) return;
-            const labeled = pr.labels.some(l => l.name === 'storybook');
-            const isDependabot = pr.user.login === 'dependabot[bot]';
-            if (pr.draft || isDependabot) {
-              if (labeled) {
+            const pr = await getPr();
+            if (!isOpenSameRepo(pr)) return;
+            if (!canPublish(pr)) {
+              if (!hasLabel(pr)) return;
+              const current = await getPr();
+              if (isOpenSameRepo(current) && !canPublish(current) && hasLabel(current)) {
                 await github.rest.issues.removeLabel({...context.repo, issue_number: pr.number, name: 'storybook'});
-                core.notice(`Removed the storybook label from ${isDependabot ? 'a Dependabot PR' : 'a draft'}`);
+                core.notice(`Removed the storybook label from ${isDependabot(current) ? 'a Dependabot PR' : 'a draft'}`);
               }
               return;
             }
-            if (!labeled) {
-              // An old event or a retry must not undo a manual removal.
-              if (context.payload.action === 'labeled' || context.payload.pull_request.labels.some(l => l.name === 'storybook')) return;
+            if (!hasLabel(pr)) {
+              if (action === 'labeled' || action === 'converted_to_draft') return;
+              // A ready/reopen event may still carry the label from before draft cleanup.
+              const reconsider = action === 'ready_for_review' || action === 'reopened';
+              if (!reconsider && hasLabel(eventPr)) return;
               const files = await github.paginate(github.rest.pulls.listFiles, {...context.repo, pull_number: pr.number, per_page: 100});
               if (!wantsStorybookPreview(files)) return;
-              if (context.payload.action === 'synchronize') {
+              if (action === 'synchronize') {
                 // GitHub reports changed files only on the first comparison page.
                 try {
                   const {data: before} = await github.rest.repos.compareCommitsWithBasehead({
@@ -60,17 +69,21 @@ jobs:
                 }
               }
               const history = await github.paginate(github.rest.issues.listEvents, {...context.repo, issue_number: pr.number, per_page: 100});
+              // Draft cleanup uses GITHUB_TOKEN and can land after ready_for_review.
               const last = history.findLast(e => e.event === 'reopened' || e.event === 'ready_for_review' ||
-                (e.event === 'unlabeled' && e.label?.name === 'storybook'));
+                (e.event === 'unlabeled' && e.label?.name === 'storybook' && e.actor?.login !== 'github-actions[bot]'));
               if (last?.event === 'unlabeled') return;
-              await github.rest.issues.addLabels({...context.repo, issue_number: pr.number, labels: ['storybook']});
+              const current = await getPr();
+              if (!canPublish(current)) return;
+              if (!hasLabel(current)) {
+                if (current.head.sha !== pr.head.sha || current.base.sha !== pr.base.sha) return;
+                await github.rest.issues.addLabels({...context.repo, issue_number: pr.number, labels: ['storybook']});
+              }
             }
             // Even a delayed opened event must publish the current head. Label
             // writes by GITHUB_TOKEN do not cause another labeled run.
-            const {data: current} = await github.rest.pulls.get({...context.repo, pull_number: pr.number});
-            if (current.state !== 'open' || current.draft || current.user.login === 'dependabot[bot]' ||
-                current.head.repo?.full_name !== `${context.repo.owner}/${context.repo.repo}` ||
-                !current.labels.some(l => l.name === 'storybook')) return;
+            const current = await getPr();
+            if (!canPublish(current) || !hasLabel(current)) return;
             await github.rest.actions.createWorkflowDispatch({
               ...context.repo, workflow_id: 'cd-storybook.yaml', ref: context.payload.repository.default_branch,
               inputs: {preview_pr: String(pr.number), preview_sha: current.head.sha},
