@@ -4,11 +4,37 @@ version = "0.1.0"
 edition = "2024"
 publish = false
 
+[features]
+test-support = []
+
 [dependencies]
 serde_json = "1"
 toasty = { version = "0.11", features = ["postgresql"] }
 base64 = "0.22"
 openssl = "0.10"
+
+anyhow = "1"
+async-trait = "0.1"
+emojis = "0.6"
+futures-util = "0.3"
+html-escape = "0.2"
+http = "1"
+http-signature-normalization = "0.7.1"
+jiff = "0.2"
+httpdate = "1"
+percent-encoding = "2.3.2"
+regex = "1"
+reqwest = { version = "0.12", default-features = false, features = ["rustls-tls", "stream", "json", "http2"] }
+serde = { version = "1", features = ["derive"] }
+sha2 = "0.11"
+thiserror = "2"
+tokio = { version = "1", features = ["full"] }
+tracing = "0.1"
+uuid = { version = "1", features = ["v4"] }
+
+[dev-dependencies]
+tokio = { version = "1", features = ["test-util"] }
+wiremock = "0.6"
 
 [package.metadata.citadel]
 tables = [

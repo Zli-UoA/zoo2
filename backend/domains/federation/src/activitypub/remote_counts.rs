@@ -1,6 +1,8 @@
 //! Public origin totals supplement activities received by this server.
-use super::{PUBLIC, emoji, inbox::object_id, same_origin, transport};
-use crate::state::AppState;
+use super::{
+    AppError, BridgeCommand, Context, Network, PUBLIC, bridge_json, emoji, inbox::object_id,
+    same_origin, transport,
+};
 use serde_json::{Value, json};
 use std::{
     collections::{BTreeMap, HashMap},
@@ -17,7 +19,7 @@ const RESPONSE_LIMIT: usize = 256 * 1024;
 static REQUESTS: Semaphore = Semaphore::const_new(12);
 
 #[derive(Clone, Debug, Default, PartialEq, serde::Serialize, serde::Deserialize)]
-pub(super) struct Counts {
+pub struct Counts {
     reposts: Option<u64>,
     likes: Option<u64>,
     reactions: BTreeMap<String, u64>,
@@ -27,7 +29,7 @@ pub(super) struct Counts {
 type ResultReceiver = watch::Receiver<Option<Arc<Counts>>>;
 
 #[derive(Clone, Default)]
-pub(crate) struct Cache(Arc<Mutex<HashMap<String, Entry>>>);
+pub struct Cache(Arc<Mutex<HashMap<String, Entry>>>);
 
 struct Entry {
     expires: Instant,
@@ -105,7 +107,7 @@ impl Cache {
 
 // An explicit picker request can hydrate a note skipped by Home's nonblocking
 // budget. Publishing still commits the descriptors before they can be selected.
-pub(super) async fn ensure_reaction_options(state: &AppState, id: &str, author: &str) {
+pub(super) async fn ensure_reaction_options(state: &Context, id: &str, author: &str) {
     if !same_origin(id, author) {
         return;
     }
@@ -113,7 +115,8 @@ pub(super) async fn ensure_reaction_options(state: &AppState, id: &str, author: 
         let mut db = state.db.clone();
         let id = id.to_owned();
         let author = author.to_owned();
-        async move { fetch_and_register(&mut db, &id, &author).await }
+        let ports = state.ports;
+        async move { fetch_and_register(ports, &mut db, &id, &author).await }
     };
     let (_, mut pending, saturated) = state.remote_counts.lookup_with_permit(id, fetch(), None);
     if saturated && let Ok(Ok(permit)) = tokio::time::timeout(WAIT_BUDGET, REQUESTS.acquire()).await
@@ -128,7 +131,7 @@ pub(super) async fn ensure_reaction_options(state: &AppState, id: &str, author: 
     }
 }
 
-pub(crate) async fn decorate(state: &AppState, rows: &mut [Value]) {
+pub async fn decorate(state: &Context, rows: &mut [Value]) {
     let mut lookups = HashMap::new();
     for row in rows.iter() {
         if row["remote"] != true || row["visibility"] != "public" {
@@ -142,8 +145,9 @@ pub(crate) async fn decorate(state: &AppState, rows: &mut [Value]) {
                 let mut db = state.db.clone();
                 let post = id.to_owned();
                 let author = author.to_owned();
+                let ports = state.ports;
                 state.remote_counts.lookup(id, async move {
-                    fetch_and_register(&mut db, &post, &author).await
+                    fetch_and_register(ports, &mut db, &post, &author).await
                 })
             });
         }
@@ -184,16 +188,24 @@ pub(crate) async fn decorate(state: &AppState, rows: &mut [Value]) {
     }
 }
 
-async fn fetch_and_register(db: &mut toasty::Db, id: &str, author: &str) -> Option<Option<Counts>> {
-    let mut counts = if super::bridge::enabled() {
-        super::bridge::json(super::bridge::Command::Counts {
-            id: id.to_owned(),
-            author: author.to_owned(),
-        })
+async fn fetch_and_register(
+    ports: &dyn Network,
+    db: &mut toasty::Db,
+    id: &str,
+    author: &str,
+) -> Option<Option<Counts>> {
+    let mut counts = if ports.bridge_enabled() {
+        bridge_json(
+            ports,
+            BridgeCommand::Counts {
+                id: id.to_owned(),
+                author: author.to_owned(),
+            },
+        )
         .await
         .ok()?
     } else {
-        fetch(id, author).await?
+        fetch(ports, id, author).await?
     };
     let images: Vec<_> = counts
         .iter()
@@ -220,7 +232,7 @@ async fn fetch_and_register(db: &mut toasty::Db, id: &str, author: &str) -> Opti
             .await?;
         }
         tx.commit().await?;
-        Ok::<_, crate::error::AppError>(())
+        Ok::<_, AppError>(())
     }
     .await;
     if saved.is_err()
@@ -232,9 +244,9 @@ async fn fetch_and_register(db: &mut toasty::Db, id: &str, author: &str) -> Opti
 }
 
 // Outer None is a failed observation. Inner None confirms the origin no longer lists the post publicly.
-pub(super) async fn fetch(id: &str, author: &str) -> Option<Option<Counts>> {
+pub async fn fetch(ports: &dyn Network, id: &str, author: &str) -> Option<Option<Counts>> {
     let url = reqwest::Url::parse(id).ok()?;
-    let client = transport::safe_client(&url).await.ok()?;
+    let client = ports.safe_client(&url).await.ok()?;
     if let Some(note_id) = misskey_note_id(&url) {
         let endpoint = url.join("/api/notes/show").ok()?;
         if let Ok(response) = client

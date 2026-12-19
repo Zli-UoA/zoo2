@@ -8,7 +8,7 @@ use std::{
     time::Instant,
 };
 #[derive(Clone)]
-pub(crate) struct Image {
+pub struct Image {
     pub mime: String,
     pub bytes: Vec<u8>,
     pub blurhash: Option<String>,
@@ -27,17 +27,20 @@ struct Entry {
     value: Result<Image, Failure>,
     until: Instant,
 }
+testable! {
 #[derive(Default)]
 struct Cache {
     images: HashMap<String, Entry>,
     clients: HashMap<Option<IpAddr>, (Instant, u32)>,
     global: Option<(Instant, u32)>,
 }
+}
 impl Cache {
     fn cached(&mut self, id: &str, now: Instant) -> Option<Result<Image, Failure>> {
         self.images.retain(|_, v| v.until > now);
         self.images.get(id).map(|v| v.value.clone())
     }
+    testable! {
     fn allow(&mut self, client: Option<IpAddr>, now: Instant) -> bool {
         self.clients
             .retain(|_, (start, _)| now.duration_since(*start) < Duration::from_secs(60));
@@ -58,6 +61,7 @@ impl Cache {
         total.1 += 1;
         bucket.1 += 1;
         true
+    }
     }
     fn insert(&mut self, id: String, value: Result<Image, Failure>, now: Instant) {
         let ttl = if value.is_ok() { 300 } else { 30 };
@@ -100,11 +104,7 @@ fn result(value: Result<Image, Failure>) -> Result<Image, AppError> {
         Failure::RateLimited => AppError::RateLimited,
     })
 }
-pub(crate) async fn get<F, Fut>(
-    id: &str,
-    client: Option<IpAddr>,
-    fetch: F,
-) -> Result<Image, AppError>
+pub async fn get<F, Fut>(id: &str, client: Option<IpAddr>, fetch: F) -> Result<Image, AppError>
 where
     F: FnOnce() -> Fut,
     Fut: Future<Output = Result<Image, AppError>>,
@@ -154,10 +154,7 @@ where
     let value = fetched.map_err(|error| match error {
         AppError::BadRequest(_) | AppError::Forbidden(_) => Failure::BadRequest,
         AppError::NotFound(_) => Failure::NotFound,
-        AppError::Coded {
-            code: "unsupported_federated_image",
-            ..
-        } => Failure::Unsupported,
+        AppError::UnsupportedImage(_) => Failure::Unsupported,
         AppError::RateLimited => Failure::RateLimited,
         _ => Failure::Upstream,
     });
@@ -292,26 +289,5 @@ mod tests {
         .await
         .unwrap();
         assert_eq!(public.bytes, [7]);
-    }
-}
-
-#[cfg(test)]
-mod tunnel_budget_tests {
-    use super::*;
-    #[test]
-    fn visitors_behind_one_tunnel_have_independent_quotas() {
-        let proxy = Some("172.18.0.2".parse().unwrap());
-        let mut headers = axum::http::HeaderMap::new();
-        headers.insert("cf-connecting-ip", "8.8.8.8".parse().unwrap());
-        let first = super::super::client_ip::resolve(proxy, &headers, true).unwrap();
-        headers.insert("cf-connecting-ip", "1.1.1.1".parse().unwrap());
-        let second = super::super::client_ip::resolve(proxy, &headers, true).unwrap();
-        let mut budget = Cache::default();
-        let now = Instant::now();
-        for _ in 0..240 {
-            assert!(budget.allow(first, now));
-        }
-        assert!(!budget.allow(first, now));
-        assert!(budget.allow(second, now));
     }
 }

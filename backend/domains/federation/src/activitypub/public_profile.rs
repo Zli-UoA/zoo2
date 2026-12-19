@@ -1,15 +1,11 @@
 //! Anonymous profile data; presentation belongs to the shared frontend components.
 use super::*;
-use axum::{
-    Json,
-    extract::{Path, Query, State},
-    http::{HeaderMap, header},
-};
+use http::{HeaderMap, header};
 use serde::Deserialize;
 
 // Only explicit HTML requests opt in. Missing Accept and */* keep the federation
 // representation; ties prefer ActivityPub when a client requests both formats.
-pub(super) fn prefers_html(headers: &HeaderMap) -> bool {
+pub fn prefers_html(headers: &HeaderMap) -> bool {
     let mut html = 0.0_f32;
     let mut json = 0.0_f32;
     for value in headers.get_all(header::ACCEPT) {
@@ -42,7 +38,7 @@ pub(super) fn prefers_html(headers: &HeaderMap) -> bool {
     html > json
 }
 
-pub(super) fn page_url(base: &str, id: &str) -> String {
+pub fn page_url(base: &str, id: &str) -> String {
     format!(
         "{base}/public/users/{}",
         percent_encoding::utf8_percent_encode(id, percent_encoding::NON_ALPHANUMERIC)
@@ -50,17 +46,13 @@ pub(super) fn page_url(base: &str, id: &str) -> String {
 }
 
 #[derive(Default, Deserialize)]
-pub(super) struct ProfileQuery {
+pub struct ProfileQuery {
     before: Option<String>,
 }
 
-pub(super) async fn read(
-    State(state): State<AppState>,
-    Path(id): Path<String>,
-    Query(page): Query<ProfileQuery>,
-) -> Result<Json<Value>, AppError> {
+pub async fn read(state: Context, id: String, page: ProfileQuery) -> Result<Value, AppError> {
     let base = base_url()?;
-    let mut account = routes::local_user(&state, &id).await?;
+    let mut account = actors::local_user(&state, &id).await?;
     account["actor_id"] = json!(actor_id(&id)?);
     account["url"] = json!(page_url(&base, &id));
     let mut db = state.db.clone();
@@ -72,16 +64,14 @@ pub(super) async fn read(
         None
     };
     posts.truncate(20);
-    routes::add_name_emojis(&mut tx, &mut account, true).await?;
-    super::decorate_workspace_posts(&mut tx, &mut posts).await?;
+    actors::add_name_emojis(&mut tx, &mut account, true).await?;
+    super::decorate_workspace_posts(state.ports, &mut tx, &mut posts).await?;
     for post in &mut posts {
         if let Some(uri) = post["quote_uri"].as_str() {
             post["content"] = json!(quotes::fallback_text(string(post, "content")?, uri));
         }
     }
-    Ok(Json(
-        json!({"account":account,"posts":posts,"next_cursor":next_cursor}),
-    ))
+    Ok(json!({"account":account,"posts":posts,"next_cursor":next_cursor}))
 }
 
 #[cfg(test)]

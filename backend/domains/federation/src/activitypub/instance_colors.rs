@@ -1,6 +1,4 @@
-use super::transport;
-use crate::auth::AuthUser;
-use axum::{Json, extract::Query};
+use super::*;
 use futures_util::{StreamExt, stream};
 use serde::Deserialize;
 use serde_json::Value;
@@ -23,14 +21,11 @@ struct CachedColor {
 }
 
 #[derive(Deserialize)]
-pub(super) struct Hosts {
+pub struct Hosts {
     hosts: String,
 }
 
-pub(super) async fn read(
-    _user: AuthUser,
-    Query(query): Query<Hosts>,
-) -> Json<HashMap<String, Option<String>>> {
+pub async fn read(state: Context, query: Hosts) -> HashMap<String, Option<String>> {
     let mut seen = HashSet::new();
     let origins: Vec<_> = query
         .hosts
@@ -41,19 +36,19 @@ pub(super) async fn read(
             seen.insert(host).then_some((host.to_owned(), origin))
         })
         .collect();
-    Json(
-        stream::iter(origins)
-            .map(|(host, origin)| async move {
-                color_for(&host, origin).await.map(|color| (host, color))
-            })
-            .buffer_unordered(4)
-            .filter_map(|result| async move { result })
-            .collect()
-            .await,
-    )
+    stream::iter(origins)
+        .map(|(host, origin)| async move {
+            color_for(state.ports, &host, origin)
+                .await
+                .map(|color| (host, color))
+        })
+        .buffer_unordered(4)
+        .filter_map(|result| async move { result })
+        .collect()
+        .await
 }
 
-pub(super) fn origin(host: &str) -> Option<reqwest::Url> {
+pub fn origin(host: &str) -> Option<reqwest::Url> {
     if host.len() > 253
         || !host.contains('.')
         || !host
@@ -66,7 +61,11 @@ pub(super) fn origin(host: &str) -> Option<reqwest::Url> {
     (url.domain() == Some(host)).then_some(url)
 }
 
-async fn color_for(host: &str, origin: reqwest::Url) -> Option<Option<String>> {
+async fn color_for(
+    ports: &dyn Network,
+    host: &str,
+    origin: reqwest::Url,
+) -> Option<Option<String>> {
     let cached = || {
         CACHE
             .lock()
@@ -80,13 +79,13 @@ async fn color_for(host: &str, origin: reqwest::Url) -> Option<Option<String>> {
     }
     let _permit = LOOKUPS.try_acquire().ok()?;
     let color = tokio::time::timeout(Duration::from_secs(5), async {
-        if super::bridge::enabled() {
-            super::bridge::json(super::bridge::Command::Color(host.to_owned()))
+        if ports.bridge_enabled() {
+            bridge_json(ports, BridgeCommand::Color(host.to_owned()))
                 .await
                 .ok()
                 .flatten()
         } else {
-            lookup(origin).await
+            lookup(ports, origin).await
         }
     })
     .await
@@ -117,8 +116,8 @@ async fn color_for(host: &str, origin: reqwest::Url) -> Option<Option<String>> {
     Some(color)
 }
 
-pub(super) async fn lookup(origin: reqwest::Url) -> Option<String> {
-    let client = transport::safe_client(&origin).await.ok()?;
+pub async fn lookup(ports: &dyn Network, origin: reqwest::Url) -> Option<String> {
+    let client = ports.safe_client(&origin).await.ok()?;
     let meta = client
         .post(origin.join("api/meta").ok()?)
         .json(&serde_json::json!({"detail": false}));

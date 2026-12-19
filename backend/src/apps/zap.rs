@@ -782,7 +782,7 @@ async fn network(
     let recheck = || authorization.recheck(&s, &actor, &app, &input.version);
     let _slot = outbound_slot(&actor.id, &app)?;
     let response = tokio::time::timeout(Duration::from_secs(10), async {
-        let client = crate::activitypub::transport::safe_client(&url).await?;
+        let client = crate::outbound_http::safe_client(&url).await?;
         let mut request = client.request(method, url);
         if let Some(body) = body {
             request = request.header("content-type", content_type).body(body);
@@ -867,7 +867,7 @@ async fn socket(
         let host = target
             .domain()
             .ok_or_else(|| invalid("A DNS hostname is required"))?;
-        let addresses = crate::activitypub::transport::resolve_public_https(host).await?;
+        let addresses = crate::outbound_http::resolve_public_https(host).await?;
         let gateway = || AppError::BadGateway("ZAP upstream socket failed".into());
         recheck().await?;
         let tcp = tokio::net::TcpStream::connect(addresses.as_slice())

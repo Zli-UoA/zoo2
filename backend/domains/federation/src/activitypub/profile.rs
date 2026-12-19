@@ -1,16 +1,9 @@
 //! Per-user federation display names; local chat names remain independent.
 use super::*;
-use crate::auth::AuthUser;
-use axum::{Json, Router, extract::State, routing::get};
 use serde::Deserialize;
 
-pub(super) fn router() -> Router<AppState> {
-    Router::new()
-        .route("/api/activitypub/profile", get(read).put(update))
-        .route("/api/activitypub/accounts", get(account))
-}
 #[derive(Deserialize)]
-struct ProfileInput {
+pub struct ProfileInput {
     display_name: String,
     #[serde(default)]
     summary: String,
@@ -25,16 +18,12 @@ fn display_name(value: &str) -> Result<&str, AppError> {
     }
     Ok(value)
 }
-async fn read(State(state): State<AppState>, user: AuthUser) -> Result<Json<Value>, AppError> {
+pub async fn read(state: Context, user: Viewer) -> Result<Value, AppError> {
     let mut db = state.db.clone();
     let mut tx = db.transaction().await?;
-    Ok(Json(one(&mut tx,"SELECT json_build_object('display_name',COALESCE(p.display_name,''),'default_display_name',u.display_name,'summary',COALESCE(p.summary,''))::text FROM users u LEFT JOIN apub_profiles p ON p.user_id=u.id WHERE u.id=$1",&[&user.id]).await?))
+    Ok(one(&mut tx,"SELECT json_build_object('display_name',COALESCE(p.display_name,''),'default_display_name',u.display_name,'summary',COALESCE(p.summary,''))::text FROM users u LEFT JOIN apub_profiles p ON p.user_id=u.id WHERE u.id=$1",&[&user.id]).await?)
 }
-async fn update(
-    State(state): State<AppState>,
-    user: AuthUser,
-    Json(input): Json<ProfileInput>,
-) -> Result<Json<Value>, AppError> {
+pub async fn update(state: Context, user: Viewer, input: ProfileInput) -> Result<Value, AppError> {
     let name = display_name(&input.display_name)?;
     if input.summary.chars().count() > 1000 || input.summary.contains('\0') {
         return Err(AppError::BadRequest(
@@ -50,16 +39,14 @@ async fn update(
         .exec(&mut tx)
         .await?;
     tx.commit().await?;
-    read(State(state), user).await
+    read(state, user).await
 }
 
-/// Expand one coalesced Actor change into the existing ordered delivery queue.
-/// Generate keys before locking the pending row, so a small DB pool can also progress.
-pub(super) async fn queue_next_update(
-    state: &impl FederationStore,
-    stop: Stop<'_>,
-) -> Result<bool, AppError> {
-    let mut db = state.store().clone();
+testable! {
+// Expand a coalesced Actor change into the existing ordered delivery queue.
+// Generate keys before locking the pending row so a small DB pool can progress.
+async fn queue_next_update(state: &Context, stop: Stop<'_>) -> Result<bool, AppError> {
+    let mut db = state.db.clone();
     let mut tx = db.transaction().await?;
     let candidates = query(&mut tx,
         "SELECT json_build_object('id',user_id)::text FROM apub_actor_updates ORDER BY queued_at,user_id LIMIT 1", &[]).await?;
@@ -91,11 +78,11 @@ pub(super) async fn queue_next_update(
     if stopping(stop) || pending.is_empty() {
         return Ok(false);
     }
-    let mut account = routes::local_user_in(&mut tx, user).await?;
-    routes::add_name_emojis(&mut tx, &mut account, false).await?;
+    let mut account = actors::local_user_in(&mut tx, user).await?;
+    actors::add_name_emojis(&mut tx, &mut account, false).await?;
     let actor = actor_id(user)?;
     let followers = query(&mut tx,"SELECT json_build_object('id',f.actor_id)::text FROM apub_follows f JOIN apub_actors a ON a.id=f.actor_id WHERE f.user_id=$1 AND f.direction='incoming' AND f.accepted AND NOT a.blocked",&[user]).await?;
-    let activity = json!({"@context":CONTEXT,"id":format!("{}/api/activitypub/activities/{}",base_url()?,uuid::Uuid::new_v4()),"type":"Update","actor":actor,"object":routes::actor_value(&account,&key,&actor),"to":[format!("{actor}/followers")]});
+    let activity = json!({"@context":CONTEXT,"id":format!("{}/api/activitypub/activities/{}",base_url()?,uuid::Uuid::new_v4()),"type":"Update","actor":actor,"object":actors::actor_value(&account,&key,&actor),"to":[format!("{actor}/followers")]});
     for follower in followers {
         if stopping(stop) {
             return Ok(false);
@@ -107,6 +94,7 @@ pub(super) async fn queue_next_update(
         .exec(&mut tx)
         .await?;
     commit_claim(tx, stop).await
+}
 }
 
 #[cfg(test)]
@@ -123,14 +111,10 @@ mod tests {
 }
 
 #[derive(Deserialize)]
-struct AccountQuery {
+pub struct AccountQuery {
     actor: String,
 }
-async fn account(
-    State(state): State<AppState>,
-    user: AuthUser,
-    axum::extract::Query(input): axum::extract::Query<AccountQuery>,
-) -> Result<Json<Value>, AppError> {
+pub async fn account(state: Context, user: Viewer, input: AccountQuery) -> Result<Value, AppError> {
     let local_prefix = base_url()
         .ok()
         .map(|base| format!("{base}/api/activitypub/users/"));
@@ -187,15 +171,15 @@ async fn account(
         let follow = query(&mut tx,"SELECT json_build_object('accepted',accepted)::text FROM apub_follows WHERE user_id=$1 AND actor_id=$2 AND direction='outgoing'",&[&user.id,id]).await?;
         tx.commit().await?;
         outbox::schedule(state, user.id, id, discovered_outbox);
-        return Ok(Json(
+        return Ok(
             json!({"id":id,"user_name":remote["user_name"],"display_name":remote["display_name"],"summary":remote["summary"],"avatar":remote["avatar"],"emojis":remote["emojis"],"remote":true,"url":id,"following":follow.first().map(|v|v["accepted"].clone())}),
-        ));
+        );
     }
     let mut db = state.db.clone();
     let mut tx = db.transaction().await?;
-    let mut local = routes::local_user_in(&mut tx, id.trim_start_matches("local:")).await?;
-    routes::add_name_emojis(&mut tx, &mut local, true).await?;
-    Ok(Json(
+    let mut local = actors::local_user_in(&mut tx, id.trim_start_matches("local:")).await?;
+    actors::add_name_emojis(&mut tx, &mut local, true).await?;
+    Ok(
         json!({"id":id.trim_start_matches("local:"),"user_name":local["user_name"],"display_name":local["display_name"],"summary":local["summary"],"avatar_url":local["avatar_url"],"remote":false,"emojis":local["emojis"],"url":actor_id(id).ok()}),
-    ))
+    )
 }

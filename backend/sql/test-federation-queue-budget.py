@@ -12,7 +12,7 @@ if sys.argv[1] == "--compose":
             "exec", "-T", "postgres", "psql", "-U", "root", "-d", sys.argv[2]]
 else:
     psql = ["psql", sys.argv[1]]
-media_source = (root / "backend/src/activitypub/emoji.rs").read_text()
+media_source = (root / "backend/domains/federation/src/activitypub/emoji.rs").read_text()
 media_claim, = re.findall(
     r'"(WITH claimed AS \(\s*UPDATE apub_media_blurhash_queue.*?JOIN apub_actors a ON a.id=p.actor_id)"',
     media_source,

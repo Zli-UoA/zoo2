@@ -12,7 +12,7 @@ use std::{
     time::{Duration, SystemTime},
 };
 
-pub use citadel_federation::digest;
+pub use crate::digest;
 fn signature_config() -> Config {
     Config::new()
         .mastodon_compat()
@@ -60,7 +60,7 @@ fn target(url: &reqwest::Url) -> String {
     }
 }
 pub fn verify_headers(
-    headers: &axum::http::HeaderMap,
+    headers: &http::HeaderMap,
     target: &str,
     body: &[u8],
     actor: &Value,
@@ -85,52 +85,8 @@ pub fn verify_headers(
     Ok(())
 }
 
-pub async fn safe_client(url: &reqwest::Url) -> Result<reqwest::Client, AppError> {
-    if url.scheme() != "https"
-        || url.host_str().is_none()
-        || !url.username().is_empty()
-        || url.password().is_some()
-        || url.fragment().is_some()
-        || url.port_or_known_default() != Some(443)
-    {
-        return Err(AppError::BadRequest(
-            "Federation requires an HTTPS URL on port 443".into(),
-        ));
-    }
-    let host = url.host_str().unwrap();
-    let addresses = resolve_public_https(host).await?;
-    reqwest::Client::builder()
-        .no_proxy()
-        .redirect(reqwest::redirect::Policy::none())
-        .resolve_to_addrs(host, &addresses)
-        .timeout(Duration::from_secs(15))
-        .connect_timeout(Duration::from_secs(5))
-        .build()
-        .map_err(internal)
-}
-
-pub(crate) async fn resolve_public_https(
-    host: &str,
-) -> Result<Vec<std::net::SocketAddr>, AppError> {
-    let addresses: Vec<_> =
-        tokio::time::timeout(Duration::from_secs(5), tokio::net::lookup_host((host, 443)))
-            .await
-            .map_err(|_| AppError::BadGateway("Federation DNS lookup timed out".into()))?
-            .map_err(|_| AppError::BadGateway("Federation DNS lookup failed".into()))?
-            .collect();
-    if addresses.is_empty()
-        || addresses
-            .iter()
-            .any(|a| !crate::apps::delivery::public_ip(a.ip()))
-    {
-        return Err(AppError::BadRequest(
-            "Federation endpoint must resolve to public addresses".into(),
-        ));
-    }
-    Ok(addresses)
-}
 pub async fn request(
-    state: &impl FederationStore,
+    state: &Context,
     user: Option<&str>,
     method: reqwest::Method,
     raw_url: &str,
@@ -138,24 +94,37 @@ pub async fn request(
 ) -> Result<reqwest::Response, AppError> {
     let url = reqwest::Url::parse(raw_url)
         .map_err(|_| AppError::BadRequest("Invalid federation URL".into()))?;
-    if bridge::enabled() {
+    if state.ports.bridge_enabled() {
         if method != reqwest::Method::GET || payload.is_some() {
             return Err(AppError::ServiceUnavailable(
                 "Delivery requires federation worker".into(),
             ));
         }
-        return bridge::call(bridge::Command::Get {
-            user: user.map(str::to_owned),
-            url: url.to_string(),
-        })
-        .await;
+        return state
+            .ports
+            .bridge_call(BridgeCommand::Get {
+                user: user.map(str::to_owned),
+                url: url.to_string(),
+            })
+            .await;
     }
-    let client = safe_client(&url).await?;
+    let client = state.ports.safe_client(&url).await?;
     request_with_client(state, user, method, &url, payload, &client).await
 }
+/// Fetch a signed document on the dedicated worker using its outbound policy.
+pub async fn bridge_document(
+    state: &Context,
+    user: Option<&str>,
+    url: &reqwest::Url,
+) -> Result<reqwest::Response, AppError> {
+    let client = state.ports.safe_client(url).await?;
+    request_with_client(state, user, reqwest::Method::GET, url, None, &client).await
+}
+
 // Keep the signed request builder shared with the loopback transport test.
-pub(super) async fn request_with_client(
-    state: &impl FederationStore,
+testable! {
+async fn request_with_client(
+    state: &Context,
     user: Option<&str>,
     method: reqwest::Method,
     url: &reqwest::Url,
@@ -168,7 +137,7 @@ pub(super) async fn request_with_client(
         .header("Accept", CONTENT_TYPE)
         .header("User-Agent", "Zoo-ActivityPub/1.0");
     if let Some(user) = user {
-        let key = local_keys(state, user).await?;
+        let key = local_keys(&state.db, user).await?;
         for (k, v) in sign_headers(
             method.as_str(),
             url,
@@ -186,17 +155,14 @@ pub(super) async fn request_with_client(
         .await
         .map_err(|_| AppError::BadGateway("Federation request failed".into()))
 }
-pub async fn fetch_json(
-    state: &impl FederationStore,
-    user: Option<&str>,
-    url: &str,
-) -> Result<Value, AppError> {
+}
+pub async fn fetch_json(state: &Context, user: Option<&str>, url: &str) -> Result<Value, AppError> {
     fetch_json_limit(state, user, url, 256 * 1024).await
 }
 // Unknown Announce originals can briefly be unavailable while their Create is being published.
 // Retry only transport failures and transient HTTP statuses; never bypass origin validation.
 pub(super) async fn fetch_json_with_retry(
-    state: &impl FederationStore,
+    state: &Context,
     user: Option<&str>,
     url: &str,
 ) -> Result<Value, AppError> {
@@ -207,7 +173,7 @@ pub(super) async fn fetch_json_with_retry(
 // shared Inbox permit no longer than a single attempt's former worst-case budget.
 const ANNOUNCE_FETCH_TIMEOUT: Duration = Duration::from_secs(20);
 
-pub(super) async fn retry_json_request<F, Fut>(mut fetch: F) -> Result<Value, AppError>
+pub async fn retry_json_request<F, Fut>(mut fetch: F) -> Result<Value, AppError>
 where
     F: FnMut() -> Fut,
     Fut: std::future::Future<Output = Result<reqwest::Response, AppError>>,
@@ -264,7 +230,7 @@ fn retry_after(value: &str) -> Option<Duration> {
 }
 
 pub(super) async fn fetch_json_limit(
-    state: &impl FederationStore,
+    state: &Context,
     user: Option<&str>,
     url: &str,
     limit: usize,
@@ -290,7 +256,7 @@ pub(super) async fn read_json(
 }
 
 pub fn validate_envelope(
-    headers: &axum::http::HeaderMap,
+    headers: &http::HeaderMap,
     target: &str,
     body: &[u8],
 ) -> Result<http_signature_normalization::verify::Unverified, AppError> {
@@ -340,12 +306,12 @@ mod tests {
         let actor = "https://zoo.example/users/alice";
         let body = br#"{"type":"Follow"}"#;
         let signed = sign_headers("POST", &url, Some(body), actor, &private)?;
-        let headers: axum::http::HeaderMap = signed
+        let headers: http::HeaderMap = signed
             .iter()
             .map(|(k, v)| {
                 Ok((
-                    axum::http::HeaderName::from_bytes(k.as_bytes())?,
-                    axum::http::HeaderValue::from_str(v)?,
+                    http::HeaderName::from_bytes(k.as_bytes())?,
+                    http::HeaderValue::from_str(v)?,
                 ))
             })
             .collect::<Result<_, anyhow::Error>>()?;
@@ -354,35 +320,15 @@ mod tests {
         assert!(verify_headers(&headers, "/other", body, &actor).is_err());
         assert!(verify_headers(&headers, "/inbox?key=value", b"tampered", &actor).is_err());
         let mut invalid = headers.clone();
-        invalid.insert(
-            "digest",
-            axum::http::HeaderValue::from_static("SHA-256=AA=="),
-        );
+        invalid.insert("digest", http::HeaderValue::from_static("SHA-256=AA=="));
         assert!(verify_headers(&invalid, "/inbox?key=value", body, &actor).is_err());
         let mut expired = headers.clone();
         expired.insert(
             "date",
-            axum::http::HeaderValue::from_static("Thu, 01 Jan 1970 00:00:00 GMT"),
+            http::HeaderValue::from_static("Thu, 01 Jan 1970 00:00:00 GMT"),
         );
         assert!(verify_headers(&expired, "/inbox?key=value", body, &actor).is_err());
         Ok(())
-    }
-    #[tokio::test]
-    async fn rejects_non_public_destinations() {
-        for url in [
-            "https://127.0.0.1/inbox",
-            "https://10.0.0.1/inbox",
-            "http://example.com/inbox",
-            "https://example.com:8443/inbox",
-            "https://user:pass@example.com/inbox",
-        ] {
-            assert!(
-                safe_client(&reqwest::Url::parse(url).unwrap())
-                    .await
-                    .is_err(),
-                "{url}"
-            );
-        }
     }
 }
 
@@ -524,7 +470,7 @@ mod announce_fetch_tests {
                 tokio::time::sleep(Duration::from_secs(60)).await;
                 Ok::<_, std::io::Error>(b"{}".as_slice())
             }));
-            std::future::ready(Ok(axum::http::Response::new(body).into()))
+            std::future::ready(Ok(http::Response::new(body).into()))
         })
         .await;
         assert!(matches!(result, Err(AppError::BadGateway(_))));
@@ -537,7 +483,7 @@ mod announce_fetch_tests {
         let mut attempts = Vec::new();
         let result = retry_json_request(|| {
             attempts.push(start.elapsed());
-            std::future::ready(Ok(axum::http::Response::builder()
+            std::future::ready(Ok(http::Response::builder()
                 .status(503)
                 .header("retry-after", "2")
                 .body("")
@@ -566,7 +512,7 @@ mod announce_fetch_tests {
             let mut calls = 0;
             let result = retry_json_request(|| {
                 calls += 1;
-                std::future::ready(Ok(axum::http::Response::builder()
+                std::future::ready(Ok(http::Response::builder()
                     .status(503)
                     .header("retry-after", &retry_after)
                     .body("")

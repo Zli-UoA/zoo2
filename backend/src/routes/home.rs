@@ -157,7 +157,7 @@ async fn create(
         None
     };
     let parent = if let Some(id) = &body.in_reply_to {
-        Some(activitypub::interactions::target(&state, &user, id).await?)
+        Some(activitypub::target(&state, &user, id).await?)
     } else {
         None
     };
@@ -311,7 +311,7 @@ async fn create(
         && recipient != user.id
         && body.channel_id.is_none()
     {
-        activitypub::interactions::notify(
+        crate::notifications::create_federated_notification(
             &mut tx,
             recipient,
             &format!("local:{}", user.id),
@@ -543,9 +543,9 @@ async fn list(
     .await?;
 
     rows = rows.into_iter().map(timeline_post).collect();
-    activitypub::quotes::decorate(&mut tx, &user.id, &mut rows).await?;
+    activitypub::decorate_quotes(&mut tx, &user.id, &mut rows).await?;
     super::home_images::decorate(&mut tx, &mut rows).await?;
-    activitypub::channel_reactions::decorate(&mut tx, &mut rows).await?;
+    activitypub::decorate_channel_reactions(&mut tx, &mut rows).await?;
     let parents: Vec<Value> = rows
         .iter()
         .filter_map(|row| row.get("parent").filter(|p| p.is_object()).cloned())
@@ -555,9 +555,9 @@ async fn list(
     tx.commit().await?;
     drop(_read_slot);
     if page.post_id.is_some() || (seek_page && page.author.is_some()) {
-        activitypub::outbox::schedule_visible_recheck(state.clone(), user.id, &rows);
+        activitypub::schedule_visible_recheck(&state, user.id, &rows);
     }
-    activitypub::remote_counts::decorate(&state, &mut rows).await;
+    activitypub::decorate_remote_counts(&state, &mut rows).await;
     Ok(Json(rows))
 }
 fn valid_entry_id(id: &str) -> bool {

@@ -1,23 +1,19 @@
 use super::*;
-use axum::{
-    body::Bytes,
-    extract::{OriginalUri, Path, State},
-    http::{HeaderMap, StatusCode},
-};
+use http::HeaderMap;
 static INBOX_CONCURRENCY: tokio::sync::Semaphore = tokio::sync::Semaphore::const_new(16);
 
 pub async fn receive(
-    State(state): State<AppState>,
-    Path(user): Path<String>,
-    OriginalUri(uri): OriginalUri,
+    state: Context,
+    user: String,
+    target: &str,
     headers: HeaderMap,
-    body: Bytes,
-) -> Result<StatusCode, AppError> {
+    body: &[u8],
+) -> Result<(), AppError> {
     let _permit = INBOX_CONCURRENCY
         .try_acquire()
         .map_err(|_| AppError::RateLimited)?;
     base_url()?;
-    let activity: Value = serde_json::from_slice(&body)
+    let activity: Value = serde_json::from_slice(body)
         .map_err(|_| AppError::BadRequest("Invalid activity".into()))?;
     let actor = string(&activity, "actor")?;
     let id = string(&activity, "id")?;
@@ -33,13 +29,9 @@ pub async fn receive(
     )
     .await?;
     drop(tx);
-    let target = uri
-        .path_and_query()
-        .map(|v| v.as_str())
-        .unwrap_or(uri.path());
-    transport::validate_envelope(&headers, target, &body)?;
+    transport::validate_envelope(&headers, target, body)?;
     let (remote, fetched) = load_remote_actor(&state, Some(&user), actor, false).await?;
-    verify_and_store_actor(&state, &headers, target, &body, &remote, fetched).await?;
+    verify_and_store_actor(&state, &headers, target, body, &remote, fetched).await?;
     if activity["type"] == "Announce" {
         reposts::resolve_announce(&state, &user, &activity).await?;
     }
@@ -48,10 +40,11 @@ pub async fn receive(
     if let Err(error) = quotes::schedule(state, user, activity).await {
         tracing::debug!(%error, "Quote preparation failed; keeping the original link");
     }
-    Ok(StatusCode::ACCEPTED)
+    Ok(())
 }
-pub(super) async fn verify_and_store_actor(
-    state: &AppState,
+testable! {
+async fn verify_and_store_actor(
+    state: &Context,
     headers: &HeaderMap,
     target: &str,
     body: &[u8],
@@ -64,14 +57,21 @@ pub(super) async fn verify_and_store_actor(
     }
     Ok(())
 }
-pub(super) fn object_id(v: &Value) -> Option<&str> {
+}
+testable! {
+fn object_id(v: &Value) -> Option<&str> {
     v.as_str().or_else(|| v["id"].as_str())
 }
-pub(super) fn note_parent<'a>(note: &'a Value, local_note_prefix: &str) -> Option<&'a str> {
+}
+testable! {
+fn note_parent<'a>(note: &'a Value, local_note_prefix: &str) -> Option<&'a str> {
     object_id(&note["inReplyTo"]).map(|uri| uri.strip_prefix(local_note_prefix).unwrap_or(uri))
 }
+}
 
-pub(super) fn audience<'a>(v: &'a Value, key: &str) -> Vec<&'a str> {
+#[doc(hidden)]
+
+pub fn audience<'a>(v: &'a Value, key: &str) -> Vec<&'a str> {
     match &v[key] {
         Value::String(s) => vec![s],
         Value::Array(a) => a.iter().filter_map(Value::as_str).collect(),
@@ -79,8 +79,9 @@ pub(super) fn audience<'a>(v: &'a Value, key: &str) -> Vec<&'a str> {
     }
 }
 
-pub(super) async fn receive_verified(
-    state: &AppState,
+testable! {
+async fn receive_verified(
+    state: &Context,
     user: &str,
     actor: &Value,
     activity: &Value,
@@ -110,7 +111,10 @@ pub(super) async fn receive_verified(
                     let accept = json!({"@context":CONTEXT,"id":format!("{}/api/activitypub/activities/{}",base_url()?,uuid::Uuid::new_v4()),"type":"Accept","actor":local,"object":activity,"to":[actor_id]});
                     queue(&mut tx, user, actor_id, &accept).await?;
                 } else {
-                    interactions::notify(&mut tx, user, actor_id, id, "follow_request", "").await?;
+                    state
+                        .ports
+                        .notify(&mut tx, user, actor_id, id, "follow_request", "")
+                        .await?;
                 }
             }
         }
@@ -127,7 +131,9 @@ pub(super) async fn receive_verified(
             if activity["type"] == "Accept" {
                 let changed=query(&mut tx,"UPDATE apub_follows SET accepted=true WHERE user_id=$1 AND actor_id=$2 AND direction='outgoing' AND activity_id=$3 AND NOT accepted RETURNING '{}'::text",&[user,actor_id,followed]).await?;
                 if !changed.is_empty() {
-                    interactions::notify(&mut tx, user, actor_id, id, "follow_accepted", "")
+                    state
+                        .ports
+                        .notify(&mut tx, user, actor_id, id, "follow_accepted", "")
                         .await?;
                 }
             } else {
@@ -156,7 +162,10 @@ pub(super) async fn receive_verified(
             .bind(undone)
             .exec(&mut tx)
             .await?;
-            citadel_notify::mark_undone_activity_read(&mut tx, user, actor_id, undone).await?;
+            state
+                .ports
+                .mark_undone_activity_read(&mut tx, user, actor_id, undone)
+                .await?;
         }
         "Like" => {
             let object = object_id(&activity["object"])
@@ -176,15 +185,14 @@ pub(super) async fn receive_verified(
                 }
                 let inserted=query(&mut tx,"INSERT INTO apub_reactions(post_id,actor_id,activity_id,activity_json,reaction,emoji) VALUES($1,$2,$3,$4,$5,$6::jsonb) ON CONFLICT(post_id,actor_id) DO UPDATE SET activity_id=EXCLUDED.activity_id,activity_json=EXCLUDED.activity_json,reaction=EXCLUDED.reaction,emoji=EXCLUDED.emoji RETURNING json_build_object('inserted',xmax=0)::text", &[post,actor_id,id,&activity.to_string(),&reaction,&json!(reaction_emoji).to_string()]).await?;
                 if inserted.first().is_some_and(|row| row["inserted"] == true) {
-                    interactions::notify(&mut tx, user, actor_id, id, "like", post).await?;
-                    citadel_notify::set_received_reaction(
-                        &mut tx,
-                        id,
-                        &reaction,
-                        &json!(reaction_emoji),
-                        user,
-                    )
-                    .await?;
+                    state
+                        .ports
+                        .notify(&mut tx, user, actor_id, id, "like", post)
+                        .await?;
+                    state
+                        .ports
+                        .set_received_reaction(&mut tx, id, &reaction, &json!(reaction_emoji), user)
+                        .await?;
                 }
             }
         }
@@ -255,12 +263,18 @@ pub(super) async fn receive_verified(
             if updated > jiff::Timestamp::now() + jiff::SignedDuration::from_secs(300) {
                 return Err(AppError::BadRequest("Future note timestamp".into()));
             }
-            let media = emoji::note_media(object);
+            let media = emoji::note_media(state.ports, object);
             emoji::remember(&mut tx, &media).await?;
             let note_emojis = emoji::tags(&object["tag"]);
             emoji::remember(&mut tx, &note_emojis).await?;
-            let origin_verified =
-                note_identity::reconcile(&mut tx, post_id, actor_id, origin_proof.as_ref()).await?;
+            let origin_verified = note_identity::reconcile(
+                state.ports,
+                &mut tx,
+                post_id,
+                actor_id,
+                origin_proof.as_ref(),
+            )
+            .await?;
             let write = if activity["type"] == "Create" || origin_proof.is_some() {
                 query(&mut tx, "INSERT INTO apub_remote_posts(id,actor_id,content,visibility,published,updated_at,parent_id,emojis,origin_verified,media,quote_uri) SELECT $1,$2,$3,$4,$5::timestamptz,$6::timestamptz,NULLIF($7,''),$8::jsonb,$9::boolean,$10::jsonb,NULLIF($11,'') WHERE NOT EXISTS(SELECT 1 FROM apub_remote_tombstones WHERE id=$1 AND actor_id=$2) ON CONFLICT(id) DO UPDATE SET origin_verified=apub_remote_posts.origin_verified OR EXCLUDED.origin_verified WHERE apub_remote_posts.actor_id=EXCLUDED.actor_id RETURNING json_build_object('saved',xmax=0)::text", &[post_id, actor_id, &content, visibility, &published.to_string(), &updated.to_string(), parent_id.unwrap_or(""), &json!(note_emojis).to_string(), &origin_verified.to_string(), &json!(media).to_string(), quote_uri.as_deref().unwrap_or("")]).await?
             } else {
@@ -339,7 +353,7 @@ pub(super) async fn receive_verified(
                 .await?;
             }
             if activity["type"] == "Create" && !parents.is_empty() && !query(&mut tx,"SELECT '{}'::text FROM apub_remote_posts WHERE id=$1 AND actor_id=$2 AND deleted_at IS NULL",&[post_id,actor_id]).await?.is_empty() {
-                interactions::notify(&mut tx, user, actor_id, id, "reply", post_id).await?;
+                state.ports.notify(&mut tx, user, actor_id, id, "reply", post_id).await?;
             }
             if write.first().is_some_and(|row| row["saved"] == true) {
                 emoji::queue_media_blurhash(&mut tx, post_id, &media).await?;
@@ -391,7 +405,10 @@ pub(super) async fn receive_verified(
                 let inserted=query(&mut tx,"INSERT INTO apub_reposts(post_id,actor_id,activity_id,activity_json,visibility) VALUES($1,$2,$3,$4,$5) ON CONFLICT DO NOTHING RETURNING '{}'::text",&[post_id,actor_id,id,&activity.to_string(),visibility]).await?;
                 toasty::sql::statement("INSERT INTO apub_repost_recipients(activity_id,user_id) VALUES($1,$2) ON CONFLICT DO NOTHING").bind(id).bind(user).exec(&mut tx).await?;
                 if !inserted.is_empty() && target["local"] == true && target["author"] == user {
-                    interactions::notify(&mut tx, user, actor_id, id, "repost", post_id).await?;
+                    state
+                        .ports
+                        .notify(&mut tx, user, actor_id, id, "repost", post_id)
+                        .await?;
                 }
             }
         }
@@ -415,4 +432,5 @@ pub(super) async fn receive_verified(
     }
     tx.commit().await?;
     Ok(())
+}
 }

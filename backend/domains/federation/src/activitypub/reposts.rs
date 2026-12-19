@@ -1,12 +1,8 @@
 use super::*;
-use crate::auth::AuthUser;
-use axum::{Json, Router, extract::State, routing::post};
 use serde::Deserialize;
-pub fn router() -> Router<AppState> {
-    Router::new().route("/api/activitypub/reposts", post(create).delete(remove))
-}
+
 #[derive(Deserialize)]
-struct Repost {
+pub struct Repost {
     post_id: String,
 }
 pub(super) async fn recipients(
@@ -17,7 +13,8 @@ pub(super) async fn recipients(
     query(tx,"SELECT json_build_object('id',a.id)::text FROM apub_actors a WHERE NOT a.blocked AND (a.id=$2 OR EXISTS(SELECT 1 FROM apub_follows f WHERE f.user_id=$1 AND f.actor_id=a.id AND f.direction='incoming' AND f.accepted))",&[user,direct.unwrap_or("")]).await
 }
 // The remote post and quote snapshot are each selected by their primary key.
-pub(super) async fn remote_repost_target(
+testable! {
+async fn remote_repost_target(
     tx: &mut toasty::Transaction<'_>,
     id: &str,
     require_verified: bool,
@@ -35,12 +32,9 @@ pub(super) async fn remote_repost_target(
     "#, &[id, if require_verified { "true" } else { "false" }]).await?;
     Ok(rows.into_iter().next())
 }
+}
 
-async fn create(
-    State(state): State<AppState>,
-    user: AuthUser,
-    Json(body): Json<Repost>,
-) -> Result<Json<Value>, AppError> {
+pub async fn create(state: Context, user: Viewer, body: Repost) -> Result<Value, AppError> {
     let target = interactions::target(&state, &user, &body.post_id).await?;
     if !matches!(
         target["visibility"].as_str(),
@@ -127,25 +121,23 @@ async fn create(
             }
         }
         if target["remote"] != true && target["author"] != user.id {
-            interactions::notify(
-                &mut tx,
-                string(&target, "author")?,
-                &format!("local:{}", user.id),
-                &id,
-                "repost",
-                &body.post_id,
-            )
-            .await?;
+            state
+                .ports
+                .notify(
+                    &mut tx,
+                    string(&target, "author")?,
+                    &format!("local:{}", user.id),
+                    &id,
+                    "repost",
+                    &body.post_id,
+                )
+                .await?;
         }
     }
     tx.commit().await?;
-    Ok(Json(json!({"ok":true})))
+    Ok(json!({"ok":true}))
 }
-async fn remove(
-    State(state): State<AppState>,
-    user: AuthUser,
-    Json(body): Json<Repost>,
-) -> Result<Json<Value>, AppError> {
+pub async fn remove(state: Context, user: Viewer, body: Repost) -> Result<Value, AppError> {
     let mut db = state.db.clone();
     let mut tx = db.transaction().await?;
     query(&mut tx,"SELECT '{}'::text FROM (SELECT pg_advisory_xact_lock(hashtextextended('repost:'||$1||':'||$2,0))) locked",&[&user.id,&body.post_id]).await?;
@@ -166,12 +158,12 @@ async fn remove(
         }
     }
     tx.commit().await?;
-    Ok(Json(json!({"ok":true})))
+    Ok(json!({"ok":true}))
 }
 
 /// An Announce cannot vouch for a third party's embedded content. Resolve public originals at their HTTPS origin.
 pub(super) async fn resolve_announce(
-    state: &AppState,
+    state: &Context,
     user: &str,
     activity: &Value,
 ) -> Result<(), AppError> {
@@ -195,7 +187,7 @@ pub(super) async fn resolve_announce(
 
 /// Fetch exactly one original from its origin; never trust third-party embedded content.
 pub(super) async fn resolve_public_note(
-    state: &AppState,
+    state: &Context,
     user: &str,
     object: &str,
 ) -> Result<(), AppError> {
@@ -203,8 +195,9 @@ pub(super) async fn resolve_public_note(
     store_public_note(state, user, object, &note).await
 }
 
-pub(super) async fn store_public_note(
-    state: &AppState,
+testable! {
+async fn store_public_note(
+    state: &Context,
     user: &str,
     object: &str,
     note: &Value,
@@ -213,9 +206,11 @@ pub(super) async fn store_public_note(
         .await
         .map(|_| ())
 }
+}
 
-pub(super) async fn store_quoted_note(
-    state: &AppState,
+testable! {
+async fn store_quoted_note(
+    state: &Context,
     user: &str,
     object: &str,
     note: &Value,
@@ -224,18 +219,21 @@ pub(super) async fn store_quoted_note(
         .await
         .map(|_| ())
 }
+}
 
-pub(super) async fn refresh_unlisted_note(
-    state: &AppState,
+testable! {
+async fn refresh_unlisted_note(
+    state: &Context,
     user: &str,
     object: &str,
     note: &Value,
 ) -> Result<bool, AppError> {
     store_original(state, user, object, note, false, true).await
 }
+}
 
 async fn store_original(
-    state: &AppState,
+    state: &Context,
     user: &str,
     object: &str,
     note: &Value,
@@ -258,7 +256,7 @@ async fn store_original(
     let mut db = state.db.clone();
     let proof = note_identity::Proof::from_note(note, object)?;
     let emojis = emoji::tags(&note["tag"]);
-    let media = emoji::note_media(note);
+    let media = emoji::note_media(state.ports, note);
     let mut tx = db.transaction().await?;
     if existing_only {
         note_identity::lock(&mut tx, object).await?;
@@ -328,7 +326,7 @@ async fn store_original(
             RETURNING '{}'::text
         "#, &[object, user, &author, &updated, &content, &emojis, &incoming_media, parent, &published]).await?;
     } else {
-        note_identity::reconcile(&mut tx, object, &author, Some(&proof)).await?;
+        note_identity::reconcile(state.ports, &mut tx, object, &author, Some(&proof)).await?;
         let previous = query(
             &mut tx,
             "SELECT json_build_object('media',media)::text FROM apub_remote_posts WHERE id=$1 AND actor_id=$2 AND updated_at=$3::timestamptz",
@@ -435,8 +433,9 @@ fn repeated_media_preserves_generated_blurhash_only_for_unchanged_attachments() 
     ));
 }
 
-#[cfg(test)]
-pub(super) fn validate_public_note(
+#[cfg(feature = "test-support")]
+#[doc(hidden)]
+pub fn validate_public_note(
     note: &Value,
     object: &str,
 ) -> Result<(String, &'static str, jiff::Timestamp, jiff::Timestamp), AppError> {

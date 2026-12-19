@@ -37,3 +37,7 @@ pub async fn update_channel_pattern(
 }
 mod post_delivery;
 pub use post_delivery::enqueue_post_update;
+
+pub mod activitypub;
+mod error;
+pub use error::Error;
