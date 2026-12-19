@@ -34,7 +34,9 @@ impl ApiClient {
     /// Fetch the signed-in user over binary Connect using the current account credentials.
     pub async fn get_bootstrap(&self) -> Result<Me> {
         let url = url::Url::parse(&format!("{}/api/rpc", self.base_url))?;
-        anyhow::ensure!(is_secure_transport(&url), "Insecure API URL");
+        if matches!(&self.credentials, Credentials::Bearer(_)) {
+            anyhow::ensure!(is_secure_transport(&url), "Insecure API URL");
+        }
         let client = SessionServiceClient::new(
             RpcTransport(self.http.clone()),
             ClientConfig::new(url.as_str().parse()?).proto(),
@@ -105,6 +107,33 @@ mod tests {
         let me = api.get_bootstrap().await?;
         assert_eq!(me.id, "alice");
         assert!(me.is_admin);
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn bootstrap_sends_dev_credentials_over_lan_http() -> Result<()> {
+        // Route the LAN URL to a local stand-in so the test needs no LAN server.
+        let proxy = MockServer::start().await;
+        Mock::given(method("POST"))
+            .and(path("/api/rpc/zoo.session.v1.SessionService/GetBootstrap"))
+            .and(header("x-dev-user", "alice"))
+            .respond_with(
+                ResponseTemplate::new(200)
+                    .set_body_raw(b"\x0a\x07\x0a\x05alice".to_vec(), "application/proto"),
+            )
+            .expect(1)
+            .mount(&proxy)
+            .await;
+        let http = reqwest::Client::builder()
+            .proxy(reqwest::Proxy::http(proxy.uri())?)
+            .build()?;
+        let api = ApiClient::new(
+            http,
+            "http://192.168.1.10:3000",
+            Credentials::Dev("alice".into()),
+        );
+
+        assert_eq!(api.get_bootstrap().await?.id, "alice");
         Ok(())
     }
 }
