@@ -1,0 +1,19 @@
+# アプリ内部の RPC
+
+公開経路は `POST /api/rpc/zoo.session.v1.SessionService/GetBootstrap`。Connect の Protobuf 形式で、`GET /api/users/me` と同じ OIDC Bearer、利用可能なアカウントの確認、プロフィールと管理者権限の読み取りを使う。開発認証の条件も REST と同じ。Empty request の本文は 0 バイト。プロフィールの時刻は既存クライアントの表現に合わせて文字列で返す。
+
+Step 1 はサーバーの先行配備。全クライアントの起動は引き続き REST を 1 回呼び、各クライアントの `getBootstrap`／`get_bootstrap` から RPC を単独で試せる。ポーリングや Shape の購読は追加しない。Tauri の WebView は Web の実装、ネイティブ側は TUI と同じ client-core を使う。
+
+## 生成
+
+Node.js 24、JDK 21、Swift 6、Git、curl、unzip が必要。開発シェルは `nix develop`。macOS では Xcode の Swift を使う。以下のコマンドをリポジトリのルートで実行する。
+
+```sh
+tools="$(mktemp -d)"
+./scripts/rpc-tools.sh "$tools"
+export PATH="$tools/bin:$PATH"
+make rpc-generate
+make rpc-check
+```
+
+スキーマと生成物を同じ変更に含める。生成物の差分は CI で再生成して照合する。初回配備後、CI は比較元に対する Buf の `FILE` 互換性も検査する。生成は通常の Cargo、Gradle、Xcode ビルドから独立している。

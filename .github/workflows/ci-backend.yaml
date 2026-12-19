@@ -9,6 +9,8 @@ on:
   push:
     branches: [main]
     paths:
+      - "crates/zoo-rpc/**"
+      - "proto/**"
       - "backend/**"
       - "client-types/src/**"
       - "client-types/Cargo.toml"
