@@ -23,7 +23,7 @@ Nは全回線・電話機・セッション数、Lは閲覧可能な回線数、
 
 ### 回線管理SQLの入力と探索上限
 
-`routes/sip.rs` のSQL文字列を読み書きとも除外せず抽出する。新しいSQLが既存の引数分類に一致しなければテストを失敗させ、全プレースホルダー番号を解析する。作成SQLの9引数とboolean型も扱う。実際のSQL・引数・計画はartifactの `query_definitions` と初回sampleへ残す。
+`backend/domains/calls/src/sip.rs` のSQL文字列を読み書きとも除外せず抽出する。新しいSQLが既存の引数分類に一致しなければテストを失敗させ、全プレースホルダー番号を解析する。作成SQLの9引数とboolean型も扱う。実際のSQL・引数・計画はartifactの `query_definitions` と初回sampleへ残す。
 
 | SQL | API内の発行回数 | 入力・探索上限 |
 | --- | ---: | --- |

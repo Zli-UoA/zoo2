@@ -5,7 +5,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::json;
 
 use super::config::CloudflareConfig;
-use crate::error::AppError;
+use crate::Error;
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 pub struct SessionDescription {
@@ -84,43 +84,43 @@ impl CloudflareRealtime {
     async fn send<T: for<'de> Deserialize<'de>>(
         &self,
         req: reqwest::RequestBuilder,
-    ) -> Result<T, AppError> {
+    ) -> Result<T, Error> {
         let res = req
             .bearer_auth(&self.config.app_secret)
             .timeout(std::time::Duration::from_secs(10))
             .send()
             .await
-            .map_err(|e| AppError::BadGateway(format!("Cloudflare Realtime: {e}")))?;
+            .map_err(|e| Error::BadGateway(format!("Cloudflare Realtime: {e}")))?;
         let status = res.status();
         let body = res
             .text()
             .await
-            .map_err(|e| AppError::BadGateway(format!("Cloudflare Realtime: {e}")))?;
+            .map_err(|e| Error::BadGateway(format!("Cloudflare Realtime: {e}")))?;
         if !status.is_success() {
             // 応答の本文に秘密は入らないが、長さは抑える。
             let snippet: String = body.chars().take(300).collect();
             tracing::warn!(%status, body = %snippet, "Cloudflare Realtime request failed");
-            return Err(AppError::BadGateway(format!(
+            return Err(Error::BadGateway(format!(
                 "Cloudflare Realtime returned {status}"
             )));
         }
         let value: serde_json::Value = serde_json::from_str(&body)
-            .map_err(|e| AppError::BadGateway(format!("Cloudflare Realtime: {e}")))?;
+            .map_err(|e| Error::BadGateway(format!("Cloudflare Realtime: {e}")))?;
         if let Some(code) = value.get("errorCode").and_then(|v| v.as_str()) {
             let desc = value
                 .get("errorDescription")
                 .and_then(|v| v.as_str())
                 .unwrap_or("");
             tracing::warn!(code, desc, "Cloudflare Realtime returned an error");
-            return Err(AppError::BadGateway(format!(
+            return Err(Error::BadGateway(format!(
                 "Cloudflare Realtime error: {code}"
             )));
         }
         serde_json::from_value(value)
-            .map_err(|e| AppError::BadGateway(format!("Cloudflare Realtime: {e}")))
+            .map_err(|e| Error::BadGateway(format!("Cloudflare Realtime: {e}")))
     }
 
-    pub async fn new_session(&self) -> Result<String, AppError> {
+    pub async fn new_session(&self) -> Result<String, Error> {
         #[derive(Deserialize)]
         #[serde(rename_all = "camelCase")]
         struct NewSession {
@@ -141,7 +141,7 @@ impl CloudflareRealtime {
         offer: &SessionDescription,
         mid: &str,
         track_name: &str,
-    ) -> Result<TracksResponse, AppError> {
+    ) -> Result<TracksResponse, Error> {
         let body = json!({
             "sessionDescription": offer,
             "tracks": [{ "location": "local", "mid": mid, "trackName": track_name }],
@@ -159,7 +159,7 @@ impl CloudflareRealtime {
         &self,
         session_id: &str,
         remotes: &[RemoteTrack],
-    ) -> Result<TracksResponse, AppError> {
+    ) -> Result<TracksResponse, Error> {
         let tracks: Vec<_> = remotes
             .iter()
             .map(|r| {
@@ -178,7 +178,7 @@ impl CloudflareRealtime {
         &self,
         session_id: &str,
         answer: &SessionDescription,
-    ) -> Result<(), AppError> {
+    ) -> Result<(), Error> {
         let _: serde_json::Value = self
             .send(
                 self.http
@@ -193,7 +193,7 @@ impl CloudflareRealtime {
     ///
     /// HTTP 200 でも、track ごとに失敗が返ることがある。すべての mid が閉じた（既に閉じていたものを含む）
     /// ときだけ成功にし、それ以外は試し直せるようにエラーを返す（`check_closed`）。
-    pub async fn close_tracks(&self, session_id: &str, mids: &[String]) -> Result<(), AppError> {
+    pub async fn close_tracks(&self, session_id: &str, mids: &[String]) -> Result<(), Error> {
         if mids.is_empty() {
             return Ok(());
         }
@@ -209,7 +209,7 @@ impl CloudflareRealtime {
     }
 
     /// セッションの track をすべて強制的に閉じる（退出・キックの後始末）。
-    pub async fn close_session(&self, session_id: &str) -> Result<(), AppError> {
+    pub async fn close_session(&self, session_id: &str) -> Result<(), Error> {
         let state: SessionState = self
             .send(self.http.get(self.url(&format!("sessions/{session_id}"))))
             .await?;
@@ -227,7 +227,7 @@ impl CloudflareRealtime {
 ///
 /// `close_track_error` は「track がない、または既に閉じている」なので成功に数える。ほかのエラーと、
 /// 結果が返らなかった mid は未完了（https://developers.cloudflare.com/realtime/sfu/observability/error-codes/）。
-pub fn check_closed(mids: &[String], res: &TracksResponse) -> Result<(), AppError> {
+pub fn check_closed(mids: &[String], res: &TracksResponse) -> Result<(), Error> {
     let mut pending = Vec::new();
     for mid in mids {
         let result = res
@@ -244,24 +244,24 @@ pub fn check_closed(mids: &[String], res: &TracksResponse) -> Result<(), AppErro
         Ok(())
     } else {
         tracing::warn!(pending = %pending.join(","), "Cloudflare Realtime did not close some tracks");
-        Err(AppError::BadGateway(
+        Err(Error::BadGateway(
             "Cloudflare Realtime did not close some tracks".into(),
         ))
     }
 }
 
 /// push した track が受け付けられたか。`mid` の結果があり、`errorCode` がないこと。
-pub fn check_pushed(res: &TracksResponse, mid: &str) -> Result<(), AppError> {
+pub fn check_pushed(res: &TracksResponse, mid: &str) -> Result<(), Error> {
     match res.tracks.iter().find(|t| t.mid.as_deref() == Some(mid)) {
         Some(t) if t.error_code.is_none() => Ok(()),
         Some(t) => {
             let code = t.error_code.as_deref().unwrap_or("");
             tracing::warn!(code, "Cloudflare Realtime rejected the pushed track");
-            Err(AppError::BadGateway(format!(
+            Err(Error::BadGateway(format!(
                 "Cloudflare Realtime error: {code}"
             )))
         }
-        None => Err(AppError::BadGateway(
+        None => Err(Error::BadGateway(
             "Cloudflare Realtime returned no result for the pushed track".into(),
         )),
     }
@@ -269,14 +269,14 @@ pub fn check_pushed(res: &TracksResponse, mid: &str) -> Result<(), AppError> {
 
 /// push する SDP の検査。音声の m-line がちょうど 1 本で、ほかのメディアがないこと。
 /// 戻り値はその m-line の mid。
-pub fn validate_audio_only_offer(desc: &SessionDescription) -> Result<String, AppError> {
+pub fn validate_audio_only_offer(desc: &SessionDescription) -> Result<String, Error> {
     if desc.kind != "offer" {
-        return Err(AppError::BadRequest(
+        return Err(Error::BadRequest(
             "sessionDescription must be an offer".into(),
         ));
     }
     if desc.sdp.len() > 16 * 1024 {
-        return Err(AppError::BadRequest("SDP is too large".into()));
+        return Err(Error::BadRequest("SDP is too large".into()));
     }
     let mut media = Vec::new();
     for line in desc.sdp.lines() {
@@ -294,21 +294,21 @@ pub fn validate_audio_only_offer(desc: &SessionDescription) -> Result<String, Ap
     }
     match media.as_slice() {
         [(kind, Some(mid))] if kind == "audio" => Ok(mid.clone()),
-        _ => Err(AppError::BadRequest(
+        _ => Err(Error::BadRequest(
             "Offer must contain exactly one audio m-line with a mid".into(),
         )),
     }
 }
 
 /// bridge の SDP の検査。音声以外の m-line がなく、`mid` の m-line があること。
-pub fn validate_audio_offer_mid(desc: &SessionDescription, mid: &str) -> Result<(), AppError> {
+pub fn validate_audio_offer_mid(desc: &SessionDescription, mid: &str) -> Result<(), Error> {
     if desc.kind != "offer" {
-        return Err(AppError::BadRequest(
+        return Err(Error::BadRequest(
             "sessionDescription must be an offer".into(),
         ));
     }
     if desc.sdp.len() > 64 * 1024 {
-        return Err(AppError::BadRequest("SDP is too large".into()));
+        return Err(Error::BadRequest("SDP is too large".into()));
     }
     let mut found = false;
     let mut current_audio = false;
@@ -317,7 +317,7 @@ pub fn validate_audio_offer_mid(desc: &SessionDescription, mid: &str) -> Result<
         if let Some(rest) = line.strip_prefix("m=") {
             current_audio = rest.starts_with("audio ");
             if !current_audio {
-                return Err(AppError::BadRequest("Offer must contain audio only".into()));
+                return Err(Error::BadRequest("Offer must contain audio only".into()));
             }
         } else if let Some(m) = line.strip_prefix("a=mid:") {
             found |= current_audio && m.trim() == mid;
@@ -326,7 +326,7 @@ pub fn validate_audio_offer_mid(desc: &SessionDescription, mid: &str) -> Result<
     if found {
         Ok(())
     } else {
-        Err(AppError::BadRequest(
+        Err(Error::BadRequest(
             "Offer has no audio m-line with that mid".into(),
         ))
     }

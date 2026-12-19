@@ -6,7 +6,7 @@ use serde_json::json;
 use uuid::Uuid;
 
 use super::config::LiveKitConfig;
-use crate::error::AppError;
+use crate::Error;
 
 /// 参加者のトークンの有効期限。`sfu/join` の応答ですぐに接続するので短くする。
 ///
@@ -99,7 +99,7 @@ impl LiveKit {
         name: Option<&str>,
         ttl: u64,
         video: VideoGrant,
-    ) -> Result<String, AppError> {
+    ) -> Result<String, Error> {
         let now = now_secs();
         let claims = Claims {
             iss: &self.config.api_key,
@@ -115,7 +115,7 @@ impl LiveKit {
             &claims,
             &jsonwebtoken::EncodingKey::from_secret(self.config.api_secret.as_bytes()),
         )
-        .map_err(|e| AppError::Internal(anyhow::anyhow!("LiveKit token: {e}")))
+        .map_err(|e| Error::Internal(anyhow::anyhow!("LiveKit token: {e}")))
     }
 
     /// 人間の参加者のトークン。マイクの publish と購読だけを許す。identity は割り当ての identity
@@ -125,7 +125,7 @@ impl LiveKit {
         room: &str,
         identity: &str,
         display_name: &str,
-    ) -> Result<String, AppError> {
+    ) -> Result<String, Error> {
         self.sign(
             Some(identity),
             Some(display_name),
@@ -144,7 +144,7 @@ impl LiveKit {
     }
 
     /// sfu-bridge のトークン。Cloudflare 側の人の声を publish するので、マイク以外の source も許さない。
-    pub fn bridge_token(&self, room: &str, bridge_epoch: i64) -> Result<String, AppError> {
+    pub fn bridge_token(&self, room: &str, bridge_epoch: i64) -> Result<String, Error> {
         let identity = format!("bridge:{bridge_epoch}");
         self.sign(
             Some(&identity),
@@ -164,7 +164,7 @@ impl LiveKit {
     }
 
     /// 退出した参加者をルームから外す。もういなければ成功として扱う。
-    pub async fn remove_participant(&self, room: &str, identity: &str) -> Result<(), AppError> {
+    pub async fn remove_participant(&self, room: &str, identity: &str) -> Result<(), Error> {
         let token = self.sign(
             None,
             None,
@@ -186,7 +186,7 @@ impl LiveKit {
             .json(&json!({ "room": room, "identity": identity }))
             .send()
             .await
-            .map_err(|e| AppError::BadGateway(format!("LiveKit: {e}")))?;
+            .map_err(|e| Error::BadGateway(format!("LiveKit: {e}")))?;
         let status = res.status();
         if status.is_success() {
             return Ok(());
@@ -195,7 +195,7 @@ impl LiveKit {
         if is_twirp_not_found(&body) {
             return Ok(());
         }
-        Err(AppError::BadGateway(format!("LiveKit returned {status}")))
+        Err(Error::BadGateway(format!("LiveKit returned {status}")))
     }
 }
 

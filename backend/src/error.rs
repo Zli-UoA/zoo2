@@ -446,3 +446,45 @@ impl From<citadel_media::Error> for AppError {
         }
     }
 }
+
+impl From<citadel_notify::Error> for AppError {
+    fn from(error: citadel_notify::Error) -> Self {
+        use citadel_notify::Error;
+        match error {
+            Error::BadRequest(message) => Self::BadRequest(message),
+            Error::NotFound(message) => Self::NotFound(message),
+            Error::Conflict(message) => Self::Conflict(message),
+            Error::BadGateway(message) => Self::BadGateway(message),
+            Error::ServiceUnavailable(message) => Self::ServiceUnavailable(message),
+            Error::RateLimited => Self::RateLimited,
+            Error::Database(error) => Self::from(error),
+            Error::Internal(error) => Self::Internal(error),
+        }
+    }
+}
+
+impl From<citadel_calls::Error> for AppError {
+    fn from(error: citadel_calls::Error) -> Self {
+        use citadel_calls::Error;
+        match error {
+            Error::Database(value) => Self::from(value),
+            Error::InsertPresence(error) if Self::is_unique_violation(&error, None) => {
+                Self::Conflict("Session ID is already in use".into())
+            }
+            Error::InsertPresence(error) => Self::from(error),
+            Error::NotFound(value) => Self::NotFound(value),
+            Error::BadRequest(value) => Self::BadRequest(value),
+            Error::Conflict(value) => Self::Conflict(value),
+            Error::Forbidden(value) => Self::Forbidden(value),
+            Error::BadGateway(value) => Self::BadGateway(value),
+            Error::ServiceUnavailable(value) => Self::ServiceUnavailable(value),
+            Error::Internal(value) => Self::Internal(value),
+            Error::SfuUnsupported => Self::Coded {
+                status: StatusCode::CONFLICT,
+                code: "CALL_SFU_UNSUPPORTED",
+                message: "This call uses an SFU. Update the app to join.".into(),
+                extra: Default::default(),
+            },
+        }
+    }
+}

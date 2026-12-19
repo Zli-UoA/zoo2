@@ -74,7 +74,7 @@ async fn sip_personal_and_shared_authorization_and_encryption() -> anyhow::Resul
         .mount(&gateway)
         .await;
     let mut config = Config::from_env();
-    config.phone_gateway = backend::phone_gateway::GatewayConfig {
+    config.phone_gateway = citadel_calls::phone_gateway::GatewayConfig {
         url: Some(format!("{}/janus", gateway.uri())),
         api_secret: Some("dummy-gateway-secret".into()),
         pbx_uri: Some("sip:pbx.example:5060".into()),
@@ -129,6 +129,27 @@ async fn sip_personal_and_shared_authorization_and_encryption() -> anyhow::Resul
             StatusCode::NOT_FOUND
         );
     }
+    let missing = uuid::Uuid::new_v4();
+    let (forbidden_status, forbidden_body) = request(
+        &app,
+        &bob,
+        "POST",
+        &format!("{path}/authorize"),
+        Value::Null,
+    )
+    .await?;
+    let (missing_status, missing_body) = request(
+        &app,
+        &alice,
+        "POST",
+        &format!("/api/sip/lines/{missing}/authorize"),
+        Value::Null,
+    )
+    .await?;
+    assert_eq!(forbidden_status, StatusCode::NOT_FOUND);
+    assert_eq!(missing_status, StatusCode::NOT_FOUND);
+    assert_eq!(forbidden_body, missing_body);
+
     let (_, catalog) = request(&app, &alice, "GET", "/api/sip/lines", Value::Null).await?;
     assert!(!catalog.to_string().contains("dummy-sip-password"));
     assert!(!catalog.to_string().contains("password_ciphertext"));

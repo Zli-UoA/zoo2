@@ -378,7 +378,7 @@ test('Media source edits retain shared integration checks, and moves retain all 
 });
 
 test('a Calls edit retains shared builds and all special DB checks in PRs and the merge queue', () => {
-  const path = 'backend/domains/calls/src/lib.rs';
+  const path = 'backend/domains/calls/src/sfu_sessions.rs';
   const changes = [{ status: 'M', path }];
   const pr = selectPrPlans(changes);
   const queue = selectMergeQueue('a'.repeat(40),
@@ -400,10 +400,44 @@ test('a Calls edit retains shared builds and all special DB checks in PRs and th
       }
     }
     assert.deepEqual(backend.legs, narrow
-      ? ['access', 'slack-budget', 'slack-replay', 'roles']
+      ? ['access', 'collab', 'slack-budget', 'slack-replay', 'roles']
       : ['timeline', 'access', 'collab', 'slack', 'slack-budget', 'slack-replay', 'roles']);
   }
   assert.equal(selectWorkflowPlan('push', 'ci-backend', changes).backend.packages, undefined);
+});
+
+test('Calls edits union with route and Notify coverage, and unknown files or moves run all checks', t => {
+  if (!hasTomllib) return t.skip('Requires tomllib');
+  const calls = { status: 'M', path: 'backend/domains/calls/src/phone_sessions.rs' };
+  const notify = { status: 'M', path: 'backend/domains/notify/src/notifications.rs' };
+  const route = { status: 'M', path: 'backend/src/routes/typing.rs' };
+  const read = name => readFileSync(new URL('../workflows/' + name + '.yaml', import.meta.url), 'utf8');
+  const queue = changes => selectMergeQueue('a'.repeat(40), read,
+    () => changes.map(({ status, path }) => status + '\0' + path + '\0').join(''));
+  const changes = [calls, notify, route];
+  const pr = selectPrPlans(changes);
+  for (const selection of [pr['ci-backend'], selectWorkflowPlan('merge_group', 'ci-backend', changes)]) {
+    assert.equal(selection.backend.full, false);
+    for (const target of ['sip_test', 'phone_query_budget_test', 'notification_context_test', 'typing_test']) {
+      assert.ok(selection.backend.targets.includes(target), target);
+    }
+  }
+  for (const selection of [pr, queue(changes)]) {
+    assert.ok(selection['ci-phone-query-budget']);
+    assert.ok(selection['ci-read-state-worker-budget']);
+  }
+
+  for (const extra of [
+    [{ status: 'A', path: 'backend/domains/calls/src/new_operation.rs' }],
+    [{ status: 'D', path: 'backend/src/phone_gateway.rs' },
+      { status: 'A', path: 'backend/domains/calls/src/phone_gateway.rs' }],
+  ]) {
+    const mixed = [...changes, ...extra];
+    const plan = selectPrPlans(mixed);
+    assert.ok(plan['ci-backend'].backend.full);
+    assert.equal(plan['ci-backend'].backend.packages, undefined);
+    for (const selection of [plan, queue(mixed)]) assert.ok(BUDGET_WORKFLOWS.every(key => selection[key]));
+  }
 });
 
 test('transitive consumers contribute packages and their DB budgets', async t => {
@@ -465,6 +499,42 @@ test('domain inputs union HTTP, fixture and SQL consumers without guessing new m
   assert.deepEqual(shared['ci-backend'].backend.packages, ['backend', 'citadel-apps', 'citadel-media', 'citadel-slack']);
   assert.ok(shared['ci-backend'].backend.full);
   assert.ok(BUDGET_WORKFLOWS.every(key => shared[key]));
+});
+
+test('Notify and a classified HTTP route retain both sets of integration tests', t => {
+  if (!hasTomllib) return t.skip('Requires tomllib');
+  const inputs = [
+    { status: 'M', path: 'backend/domains/notify/src/notifications.rs' },
+    { status: 'M', path: 'backend/src/routes/typing.rs' },
+  ];
+  const { backend } = selectPrPlans(inputs)['ci-backend'];
+  assert.equal(backend.full, false);
+  for (const target of ['e2ee_channels_test', 'e2ee_plaintext_features_test', 'typing_test', 'app_event_sources_test']) {
+    assert.ok(backend.targets.includes(target), target);
+  }
+  assert.ok(selectPrPlans([...inputs, { status: 'M', path: 'backend/src/routes/mod.rs' }])['ci-backend'].backend.full);
+});
+
+test('Notify worker edits select the roles leg and unknown or renamed files keep all suites', t => {
+  if (!hasTomllib) return t.skip('Requires tomllib');
+  const worker = { status: 'M', path: 'backend/domains/notify/src/push/worker.rs' };
+  const selected = selectPrPlans([worker]);
+  const { backend } = selected['ci-backend'];
+  assert.deepEqual(backend.packages, ['backend', 'citadel-notify']);
+  assert.ok(backend.legs.includes('roles'));
+  assert.ok(backend.targets.includes('push_test'));
+  assert.ok(selected['ci-phone-query-budget']);
+  assert.ok(selected['ci-read-state-worker-budget']);
+
+  for (const change of [
+    { ...worker, status: 'D' },
+    { status: 'A', path: 'backend/domains/notify/src/push/unknown.rs' },
+  ]) {
+    const plan = selectPrPlans([worker, change]);
+    assert.ok(plan['ci-backend'].backend.full);
+    assert.equal(plan['ci-backend'].backend.packages, undefined);
+    assert.ok(BUDGET_WORKFLOWS.every(key => plan[key]));
+  }
 });
 
 test('shared inputs and uncertain ownership cancel domain narrowing', () => {

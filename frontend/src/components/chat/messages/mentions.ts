@@ -1,6 +1,6 @@
 import type { UserRow } from "../../../lib/electric/types";
 
-// Keep boundaries and username characters aligned with backend/src/notifications.rs.
+// Keep boundaries and username characters aligned with backend/domains/notify/src/notifications.rs.
 export const MENTION_PATTERN = /(^|[\s([{<（「『"'。、])(@[a-zA-Z0-9._-]+)/g;
 
 export function mentionQuery(value: string, caret: number) {
@@ -62,7 +62,7 @@ const MENTION_PUNCTUATION = /[.,!?:;。、！？]+$/u;
 
 /**
  * 暗号化チャンネルの送信に付ける平文の `mentions`（docs/e2ee.md の「メッセージ」）。サーバーは本文を
- * 読めないので、平文チャンネルでサーバーが本文から作るのと同じ規則（`backend/src/notifications.rs` の
+ * 読めないので、平文チャンネルでサーバーが本文から作るのと同じ規則（`backend/domains/notify/src/notifications.rs` の
  * `extract_mentions`）で、送信側が作る。ユーザー名は、語のまま、なければ末尾の句読点を外して引く。
  */
 export function encryptedMentions(

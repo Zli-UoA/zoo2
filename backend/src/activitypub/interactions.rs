@@ -59,7 +59,7 @@ async fn respond(
         .exec(&mut tx)
         .await?;
     }
-    toasty::sql::statement("UPDATE federated_notifications SET is_read=true WHERE user_id=$1 AND activity_id=$2 AND kind='follow_request'").bind(user.id).bind(body.activity_id).exec(&mut tx).await?;
+    citadel_notify::mark_follow_request_read(&mut tx, &user.id, &body.activity_id).await?;
     tx.commit().await?;
     Ok(Json(json!({"ok":true})))
 }
@@ -91,12 +91,7 @@ pub(super) async fn undo_reaction(
             .ok_or_else(|| AppError::BadRequest("Missing reaction recipient".into()))?;
         queue(tx,user,author,&json!({"@context":CONTEXT,"id":activity_id()?,"type":"Undo","actor":activity["actor"],"object":activity,"to":[author]})).await?;
     }
-    toasty::sql::statement(
-        "UPDATE federated_notifications SET is_read=true WHERE activity_id=$1 AND kind='like'",
-    )
-    .bind(string(row, "activity_id")?)
-    .exec(tx)
-    .await?;
+    citadel_notify::mark_outgoing_reaction_read(tx, string(row, "activity_id")?).await?;
     Ok(())
 }
 async fn like(
@@ -247,14 +242,7 @@ async fn like(
             &body.post_id,
         )
         .await?;
-        toasty::sql::statement(
-            "UPDATE federated_notifications SET reaction=$2,emoji=$3::jsonb WHERE activity_id=$1",
-        )
-        .bind(id)
-        .bind(normalized)
-        .bind(json!(selected).to_string())
-        .exec(&mut tx)
-        .await?;
+        citadel_notify::set_outgoing_reaction(&mut tx, &id, &normalized, &json!(selected)).await?;
     }
     tx.commit().await?;
     Ok(Json(json!({"ok":true})))

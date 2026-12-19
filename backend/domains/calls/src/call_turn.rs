@@ -146,6 +146,8 @@ struct CacheState {
 /// 認証情報を作って使い回す。`Clone` しても、手持ちの認証情報と進行中の作り直しは共有する。
 #[derive(Clone)]
 pub struct CallTurn {
+    on_wait_timeout: fn(),
+    on_credentials: fn(&'static str),
     config: CallTurnConfig,
     http: reqwest::Client,
     state: Arc<RwLock<CacheState>>,
@@ -174,6 +176,12 @@ impl Drop for RefreshDone {
 }
 
 impl CallTurn {
+    pub fn with_metrics(mut self, on_wait_timeout: fn(), on_credentials: fn(&'static str)) -> Self {
+        self.on_wait_timeout = on_wait_timeout;
+        self.on_credentials = on_credentials;
+        self
+    }
+
     pub fn new(config: CallTurnConfig) -> Self {
         let http = reqwest::Client::builder()
             .redirect(reqwest::redirect::Policy::none())
@@ -182,6 +190,8 @@ impl CallTurn {
             .build()
             .expect("reqwest client");
         Self {
+            on_wait_timeout: || {},
+            on_credentials: |_| {},
             config,
             http,
             state: Arc::new(RwLock::new(CacheState::default())),
@@ -248,7 +258,7 @@ impl CallTurn {
             Ok(_) => self.usable_cached(false).await,
             Err(_) => {
                 tracing::warn!("Timed out generating TURN credentials; continuing without TURN");
-                crate::metrics::record_call_turn_wait_timeout();
+                (self.on_wait_timeout)();
                 None
             }
         }
@@ -295,7 +305,7 @@ impl CallTurn {
         let created_at = Instant::now();
         match self.generate().await {
             Ok(ice_servers) => {
-                crate::metrics::record_call_turn_credentials("ok");
+                (self.on_credentials)("ok");
                 let mut state = self.state.write().await;
                 state.current = Some(Cached {
                     ice_servers,
@@ -305,7 +315,7 @@ impl CallTurn {
             }
             Err(e) => {
                 tracing::warn!(error = %e, "Failed to generate TURN credentials; continuing without TURN");
-                crate::metrics::record_call_turn_credentials("error");
+                (self.on_credentials)("error");
                 // 手持ちがまだ配れるなら、それを使い続ける。
                 self.state.write().await.last_failure = Some(Instant::now());
             }
@@ -341,10 +351,10 @@ impl CallTurn {
     }
 }
 
-use citadel_calls::has_turn_url;
+use crate::has_turn_url;
 /// Cloudflare の応答から、ブラウザで使えない URL（ブラウザが塞ぐポート 53）を除き、形の崩れたものを捨てる。
 /// trickle ICE でも、塞がれた URL は候補の集め終わりを遅らせるだけなので、最初から渡さない。
-pub use citadel_calls::sanitize_ice_servers;
+pub use crate::sanitize_ice_servers;
 #[cfg(test)]
 mod tests {
     use super::*;

@@ -89,6 +89,22 @@ Slack の書式補完は Core の `MessageMaintenance` を同じトランザク�
 変換後の本文と照合する。バックアップと App イベント抑止は既存のバッチ処理が担当する。
 ZIP・差分同期は [Slack の取り込みと専用ロール](slack-core.md) の Core・Media コマンドを使う。
 
+### Calls の実装境界
+
+`backend/domains/calls` は通話レジストリ、在室・招待・SFU の状態遷移、TURN 資格情報の更新、
+電話セッション、SIP 回線と PBX の読み取りを担当する。公開する操作には DTO と Toasty の
+DB または既存のトランザクションを渡す。Calls のエラーは backend が `AppError` へ変換する。
+
+backend はレジストリの保持、HTTP の抽出、チャンネルの認可、接続元 IP の解決と LAN 判定、
+SSE と PostgreSQL LISTEN の配線、ワーカーの起動、Toasty のモデル登録を担当する。
+不在着信は、招待の状態更新、Notify の通知記録、配送ジョブの登録を同じトランザクションで
+実行し、コミット後に配送を起動する。Calls の所有表への書き込みは Calls crate に置く。
+所有表は 158 表・8 ドメインで、越境書き込みの例外は 0 件。
+
+登録済みの Calls ソースは Calls と backend のパッケージ、通話・電話・着信通知の統合テスト、
+電話の DB 予算検証を選ぶ。既知の変更が混在するときは既存の検証対象も合わせて実行する。
+未分類の Calls ソースや改名を含む差分では全パッケージと全統合テストを選ぶ。
+
 ### Media の実装境界
 
 添付の入力検証・署名・アップロード行作成、S3 検証、画像デコードとサムネイル、
@@ -105,6 +121,26 @@ backend は HTTP の抽出、ゲスト・投稿権・E2EE の判定、公開画�
 登録済み Media ソース単独の変更は Media と backend の Cargo パッケージを選ぶ。
 ストレージや画像処理は複数の経路から使われるため、統合・DB 予算の検証は全件を維持する。
 未分類のソースや、改名を削除と追加に分けて取得する差分では全パッケージ・全統合テストを実行する。
+
+### Notify の実装境界
+
+`backend/domains/notify` は通知 inbox、通知設定、端末登録、APNs・Web Push・FCM の配送、
+通知ジョブの取得と完了を担当する。backend は HTTP・WS の入力抽出と認可、Toasty のモデル登録、
+専用ワーカーの起動と LISTEN 接続、共通メトリクスの描画を担当する。Notify のエラーは
+backend が `AppError` へ変換する。
+
+通知生成には投稿とメンションの入力を渡す。スレッドへの個別メンションでは、Core の
+`join_mentioned_thread_members` を通知生成と同じトランザクションで呼び出す。通話招待の
+並行配送には Calls の参加者上限から求めた宛先数を渡す。
+
+`channel_notifications` と `federated_notifications` は `notification_events` の更新可能ビュー。
+ドメイン検査は両ビューへの書き込みを正本への書き込みとして扱う。ActivityPub の既読・リアクション・
+削除は Notify の固定操作を呼び出し元のトランザクションで実行する。所有表は 158 表・8 ドメインで、
+越境書き込みの例外は 0 件。
+
+登録済みの Notify ソースだけを変更した場合は、Notify と backend、該当する統合・DB 予算検証を選ぶ。
+未分類の入力や改名を含む差分では全件を実行する。専用ロールの検証では Notify の配送と backend の
+ワーカー配線を両方検証する。
 
 ### 配送先頭の投影と探索量
 
@@ -435,7 +471,7 @@ DB の権限も併用する。
 #1074 には API の `Config`・`AppState` で共有する設定の縮小、実行ロールごとの
 接続と付与権限の確認が残る。公開 Shape と認可テーブルは引き続き public に置く。
 
-- Push は [専用ワーカーの切り替え](notify-worker.md)を参照。通知 inbox と設定の正本、Electric の認可は Core に残す。
+- Push は [専用ワーカーの切り替え](notify-worker.md)を参照。通知 inbox と設定は Notify が所有し、Electric の認可は backend が担当する。
 - Slack の [取り込みと専用ロールの切り替え](slack-core.md) は既存のキューと対応表を引き継ぐ。
 - [App/ZAP の失効判定と連合の分離](federation-isolation.md)を参照。同期取得と署名鍵の分離には専用配備に加えて FEDERATION_WORKER_SOCKET と DB ロールの設定が必要。
 

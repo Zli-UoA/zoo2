@@ -2610,6 +2610,11 @@ CREATE TABLE notification_events (
           AND notification_type IN ('follow_request','follow_accepted','like','reply','repost'))),
   UNIQUE (user_id, activity_id, notification_type)
 );
+-- ActivityPub writes can fan out across recipients of the same activity or post.
+CREATE INDEX notification_activitypub_activity ON notification_events(activity_id)
+  WHERE source = 'activitypub';
+CREATE INDEX notification_activitypub_post ON notification_events(post_id)
+  WHERE source = 'activitypub' AND post_id IS NOT NULL;
 CREATE INDEX notification_events_owner ON notification_events(user_id, created_at DESC, id DESC);
 CREATE INDEX notification_events_unread ON notification_events(user_id) WHERE NOT is_read;
 CREATE INDEX notification_events_message ON notification_events(message_id) WHERE message_id IS NOT NULL;

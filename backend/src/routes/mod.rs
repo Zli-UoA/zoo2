@@ -1,6 +1,7 @@
 pub mod apns;
 pub mod attachments;
 pub mod bubble_chat;
+pub mod call_invites;
 pub mod call_sfu;
 pub mod calls;
 pub mod channel_notes;

@@ -823,7 +823,7 @@ impl AuthUser {
         let actor = Self::resolve_request(headers, state).await?;
         // `sfu/join` の計測（開発用の認証で、`X-Test-Join-Timings` があるときだけ）。そのときは同じ確認を、
         // 接続の取得と SQL を分けて測りながら行う。それ以外は、どのルートでも今までどおり。
-        if let Some(key) = crate::routes::call_sfu::JoinTimingKey::for_extractor(state, headers) {
+        if let Some(key) = crate::routes::call_sfu::join_timing_key(state, headers) {
             crate::routes::call_sfu::timed_active_user(state, &key, &actor.id).await?;
         } else {
             crate::apps::events::active_user(state, &actor.id).await?;

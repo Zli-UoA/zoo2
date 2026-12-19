@@ -930,7 +930,7 @@ pub(crate) async fn leave_channel(
     }
 
     // 通話 presence の削除と退出通知を同一トランザクション内で不可分に実行 ([P1], [P2])
-    let _ = crate::routes::calls::CallRegistry::delete_user_presence_and_notify_tx(
+    let _ = citadel_calls::calls::CallRegistry::delete_user_presence_and_notify_tx(
         &mut tx,
         &id,
         &auth_user.id,
@@ -1268,7 +1268,7 @@ async fn kick_channel_user(
     }
 
     // 通話 presence の削除と退出通知を同一トランザクション内で不可分に実行 ([P1], [P2])
-    let _ = crate::routes::calls::CallRegistry::delete_user_presence_and_notify_tx(
+    let _ = citadel_calls::calls::CallRegistry::delete_user_presence_and_notify_tx(
         &mut tx, &id, &user_id,
     )
     .await?;

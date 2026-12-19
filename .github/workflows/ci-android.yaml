@@ -164,6 +164,16 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
           persist-credentials: false
+      - name: Record that Android captures were skipped
+        if: github.event_name == 'pull_request' && !fromJSON(needs.test-selection.outputs.plan).androidBuild
+        run: echo standalone-viewer-only > "$RUNNER_TEMP/android-captures-skipped"
+      - name: Notify PR images that Android captures were skipped
+        if: github.event_name == 'pull_request' && !fromJSON(needs.test-selection.outputs.plan).androidBuild
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: zoo-android-captures-skipped-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/android-captures-skipped
+          if-no-files-found: error
       - uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6
         with:
           version: 12.23.0
@@ -175,10 +185,12 @@ jobs:
       - name: Install frontend dependencies for shared media and phone engines
         run: pnpm --dir frontend install --frozen-lockfile
       - uses: actions/setup-java@b6effb05e454b25005698d916606bdc6ffcbf961 # v5
+        if: fromJSON(needs.test-selection.outputs.plan).androidBuild
         with:
           distribution: temurin
           java-version: "21"
       - uses: android-actions/setup-android@9fc6c4e9069bf8d3d10b2204b1fb8f6ef7065407 # v3
+        if: fromJSON(needs.test-selection.outputs.plan).androidBuild
         with:
           cmdline-tools-version: 13114758
           # NDK は zoo-crypto のバインディング（crates/zoo-crypto-ffi）を cargo-ndk でビルドするのに使う。
@@ -186,12 +198,15 @@ jobs:
           packages: platform-tools platforms;android-35 platforms;android-36 build-tools;35.0.0 ndk;29.0.14206865
           log-accepted-android-sdk-licenses: false
       - name: Use the Android NDK
+        if: fromJSON(needs.test-selection.outputs.plan).androidBuild
         run: echo "ANDROID_NDK_HOME=$ANDROID_HOME/ndk/29.0.14206865" >> "$GITHUB_ENV"
       - name: Read Rust toolchain
+        if: fromJSON(needs.test-selection.outputs.plan).androidBuild
         id: rust-toolchain
         # Install only the toolchain pinned in rust-toolchain.toml, not stable as well.
         run: echo "channel=$(sed -n 's/^channel = "\(.*\)"$/\1/p' rust-toolchain.toml)" >> "$GITHUB_OUTPUT"
       - name: Setup Rust
+        if: fromJSON(needs.test-selection.outputs.plan).androidBuild
         uses: dtolnay/rust-toolchain@683b588c487a69d01f6c6ddf40f036ff682cc2c8 # master
         with:
           toolchain: ${{ steps.rust-toolchain.outputs.channel }}
@@ -199,21 +214,24 @@ jobs:
           # frontend-compose/build.gradle.kts の cryptoAbis と同じ ABI。
           targets: aarch64-linux-android, armv7-linux-androideabi, x86_64-linux-android
       - name: Restore Rust cache
+        if: fromJSON(needs.test-selection.outputs.plan).androidBuild
         uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
         with:
           # キャッシュの保存は main だけにする。PR ごとに数百 MB ずつ保存すると、容量の上限（10GB）を超えて、main のキャッシュも追い出される。
           save-if: ${{ github.ref == 'refs/heads/main' }}
           workspaces: crates/zoo-crypto-ffi
       - name: Install cargo-ndk
+        if: fromJSON(needs.test-selection.outputs.plan).androidBuild
         run: cargo install --locked cargo-ndk@4.1.2
       - name: Restore Gradle wrapper distribution
+        if: fromJSON(needs.test-selection.outputs.plan).androidBuild
         id: gradle-wrapper
         uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6
         with:
           path: ~/.gradle/wrapper/dists
           key: gradle-wrapper-${{ hashFiles('frontend-compose/gradle/wrapper/gradle-wrapper.properties') }}
       - name: Download Gradle wrapper distribution
-        if: steps.gradle-wrapper.outputs.cache-hit != 'true'
+        if: fromJSON(needs.test-selection.outputs.plan).androidBuild && steps.gradle-wrapper.outputs.cache-hit != 'true'
         working-directory: frontend-compose
         run: |
           for attempt in 1 2 3 4 5; do
@@ -224,12 +242,15 @@ jobs:
           exit 1
       # Save right after the download so later dependency failures do not discard it.
       - name: Save Gradle wrapper distribution
-        if: steps.gradle-wrapper.outputs.cache-hit != 'true'
+        if: fromJSON(needs.test-selection.outputs.plan).androidBuild && steps.gradle-wrapper.outputs.cache-hit != 'true'
         uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6
         with:
           path: ~/.gradle/wrapper/dists
           key: ${{ steps.gradle-wrapper.outputs.cache-primary-key }}
       - uses: gradle/actions/setup-gradle@48b5f213c81028ace310571dc5ec0fbbca0b2947 # v4
+        if: fromJSON(needs.test-selection.outputs.plan).androidBuild
+        with:
+          cache-read-only: ${{ github.ref != 'refs/heads/main' }}
       - name: Test update manifest generation
         run: python3 .github/scripts/android-update-manifest.test.py
       - name: Check zoo-crypto-ffi (fmt, clippy, test)
@@ -240,9 +261,18 @@ jobs:
         if: fromJSON(needs.test-selection.outputs.plan).androidPhone
         run: pnpm --dir frontend exec vp check vite.android-phone.test.config.ts src/android-phone
       - name: Build, test and lint Android
+        if: fromJSON(needs.test-selection.outputs.plan).androidBuild
         working-directory: frontend-compose
-        run: ./gradlew --no-daemon -Pzoo.android=true -Pzoo.uiPreview=true testDebugUnitTest :assembleDebugAndroidTest :androidApp:testDebugUnitTest :androidApp:assembleDebug :androidApp:lintDebug :ui-preview:testDebugUnitTest
+        run: |
+          tasks=(:testDebugUnitTest :androidApp:testDebugUnitTest :androidApp:assembleDebug :androidApp:lintDebug :ui-preview:testDebugUnitTest)
+          # The shared module has a runner for future instrumented tests.
+          # Build its test APK only when a tracked instrumented source set exists.
+          if [[ -n "$(git ls-files -- ':(glob)src/androidTest*/**' ':(glob)src/androidInstrumentedTest*/**')" ]]; then
+            tasks+=(:assembleDebugAndroidTest)
+          fi
+          ./gradlew --no-daemon -Pzoo.android=true -Pzoo.uiPreview=true "${tasks[@]}"
       - name: Verify the packaged WebView phone engine
+        if: fromJSON(needs.test-selection.outputs.plan).androidBuild
         working-directory: frontend-compose
         run: |
           unzip -Z1 androidApp/build/outputs/apk/debug/androidApp-debug.apk > "$RUNNER_TEMP/android-apk-entries"
@@ -262,11 +292,12 @@ jobs:
         if: needs.test-selection.outputs.androidMedia == 'true'
         run: pnpm --dir frontend test:media-preview-bundle
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        if: fromJSON(needs.test-selection.outputs.plan).androidBuild
         with:
           name: zoo-android-debug
           path: frontend-compose/androidApp/build/outputs/apk/debug/*.apk
       - name: Upload Android test reports and UI captures
-        if: always()
+        if: always() && fromJSON(needs.test-selection.outputs.plan).androidBuild
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:
           name: zoo-android-test-reports
@@ -379,6 +410,8 @@ jobs:
           key: ${{ steps.gradle-wrapper.outputs.cache-primary-key }}
       - uses: gradle/actions/setup-gradle@48b5f213c81028ace310571dc5ec0fbbca0b2947 # v4
         if: steps.release-eligibility.outputs.eligible == 'true'
+        with:
+          cache-read-only: ${{ github.ref != 'refs/heads/main' }}
       - name: Build with the persistent Android signing key
         if: steps.release-eligibility.outputs.eligible == 'true'
         working-directory: frontend-compose

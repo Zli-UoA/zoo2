@@ -1,5 +1,5 @@
 //! Server-only Janus SIP control. App/Web exchange WebRTC SDP/ICE, never SIP credentials.
-use crate::error::AppError;
+use crate::Error;
 use futures_util::StreamExt;
 use serde_json::{Value, json};
 use std::{fmt, time::Duration};
@@ -92,8 +92,8 @@ impl GatewayConfig {
         Ok(())
     }
 }
-fn unavailable() -> AppError {
-    AppError::ServiceUnavailable("Phone gateway unavailable".into())
+fn unavailable() -> Error {
+    Error::ServiceUnavailable("Phone gateway unavailable".into())
 }
 
 pub fn http_client() -> reqwest::Client {
@@ -113,7 +113,7 @@ pub struct Gateway {
     config: GatewayConfig,
 }
 impl Gateway {
-    pub fn new(client: reqwest::Client, config: &GatewayConfig) -> Result<Self, AppError> {
+    pub fn new(client: reqwest::Client, config: &GatewayConfig) -> Result<Self, Error> {
         if !config.enabled() {
             return Err(unavailable());
         }
@@ -129,7 +129,7 @@ impl Gateway {
             path
         )
     }
-    async fn response(response: reqwest::Response) -> Result<Value, AppError> {
+    async fn response(response: reqwest::Response) -> Result<Value, Error> {
         if !response.status().is_success() || response.content_length().is_some_and(|n| n > 262_144)
         {
             return Err(unavailable());
@@ -149,7 +149,7 @@ impl Gateway {
         }
         Ok(value)
     }
-    async fn post(&self, path: &str, mut body: Value) -> Result<Value, AppError> {
+    async fn post(&self, path: &str, mut body: Value) -> Result<Value, Error> {
         body["transaction"] = json!(uuid::Uuid::new_v4().to_string());
         body["apisecret"] = json!(self.config.api_secret.as_deref().unwrap());
         let response = self
@@ -162,14 +162,14 @@ impl Gateway {
             .map_err(|_| unavailable())?;
         Self::response(response).await
     }
-    pub async fn create(&self) -> Result<u64, AppError> {
+    pub async fn create(&self) -> Result<u64, Error> {
         let response = self.post("", json!({"janus":"create"})).await?;
         response["data"]["id"]
             .as_u64()
             .filter(|id| *id != 0)
             .ok_or_else(unavailable)
     }
-    pub async fn attach(&self, session: u64) -> Result<u64, AppError> {
+    pub async fn attach(&self, session: u64) -> Result<u64, Error> {
         let response = self
             .post(
                 &format!("/{session}"),
@@ -189,7 +189,7 @@ impl Gateway {
         username: &str,
         aor: &str,
         password: &str,
-    ) -> Result<(), AppError> {
+    ) -> Result<(), Error> {
         // Both registrar and outbound next hop are infrastructure-controlled.
         // The line's realm cannot turn the gateway into an arbitrary SIP proxy.
         self.message(session, handle, json!({"request":"register","username":format!("sip:{aor}@{domain}"),"authuser":username,"secret":password,"proxy":self.config.pbx_uri,"outbound_proxy":self.config.pbx_uri,"send_register":true,"force_tcp":self.config.pbx_uri.as_ref().unwrap().contains("transport=tcp") || self.config.pbx_uri.as_ref().unwrap().starts_with("sips:"),"sips":self.config.pbx_uri.as_ref().unwrap().starts_with("sips:")}), None).await
@@ -200,7 +200,7 @@ impl Gateway {
         handle: u64,
         body: Value,
         jsep: Option<Value>,
-    ) -> Result<(), AppError> {
+    ) -> Result<(), Error> {
         let mut request = json!({"janus":"message","body":body});
         if let Some(jsep) = jsep {
             request["jsep"] = jsep;
@@ -213,12 +213,7 @@ impl Gateway {
         }
         Ok(())
     }
-    pub async fn trickle(
-        &self,
-        session: u64,
-        handle: u64,
-        candidate: Value,
-    ) -> Result<(), AppError> {
+    pub async fn trickle(&self, session: u64, handle: u64, candidate: Value) -> Result<(), Error> {
         self.post(
             &format!("/{session}/{handle}"),
             json!({"janus":"trickle","candidate":candidate}),
@@ -226,7 +221,7 @@ impl Gateway {
         .await?;
         Ok(())
     }
-    pub async fn poll(&self, session: u64) -> Result<Value, AppError> {
+    pub async fn poll(&self, session: u64) -> Result<Value, Error> {
         let rid = std::time::SystemTime::now()
             .duration_since(std::time::UNIX_EPOCH)
             .map_err(|_| unavailable())?
@@ -246,7 +241,7 @@ impl Gateway {
             .map_err(|_| unavailable())?;
         Self::response(response).await
     }
-    pub async fn keepalive(&self, session: u64) -> Result<(), AppError> {
+    pub async fn keepalive(&self, session: u64) -> Result<(), Error> {
         self.post(&format!("/{session}"), json!({"janus":"keepalive"}))
             .await?;
         Ok(())

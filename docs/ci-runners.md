@@ -112,7 +112,7 @@ PRではフロントエンドの型検査・ビルドと、変更に対応する
 
 マージキューは候補コミットの変更パスに応じて対象のworkflowを呼び出し、いずれかが失敗すると必須チェック `automerge-gate/all-passed` を失敗にします。2026-11-28 時点で main の Ruleset に Merge Queue は設定されていません。PR の必須 CI でマージ前の検証を行います。backend・Web・TUI・GitHub Bot の対象パスは各 workflow の `push.paths` を参照し、DB 負荷検証は下記の共通一覧を、それ以外は原則として `pull_request.paths` を参照します。既存のmainへのpushと手動実行でも、対象の検証を実行します。
 
-Android専用の電話エンジン・APKメディアビューアの入口とビルド設定は、Webのテスト・Storybookプレビュー・イメージビルドの対象外です。共有のSIP・通話・メディアUIは双方の対象です。実ブラウザーを使う共有WebRTCテストはCI Frontendで実行し、APKメディアビューアのsmoke testはAndroidでGradleが生成したバンドルを使って実行します。
+Android専用の電話エンジン・単独メディアビューアの入口とビルド設定は、Webのテスト・Storybookプレビュー・イメージビルドの対象外です。共有のSIP・通話・メディアUIは双方の対象です。実ブラウザーを使う共有WebRTCテストはCI Frontendで実行し、単独メディアビューアのスモークテストはCI Androidで pnpm が生成したバンドルを使って実行します。
 
 PRゲート、マージキュー、ワークフロー内の選別は同じパス条件を使います。たとえばOIDCのspec変更は認証E2E、DB負荷測定用スクリプトの変更は対応する負荷検証を起動します。複数プラットフォームを含む差分でも、関連するファイルだけを各ワークフローのテスト選別に渡します。
 
@@ -162,7 +162,7 @@ PR とマージキューでは、次の順で検証を選びます。
 | 入力 | 検証先 |
 | --- | --- |
 | Web の独立した Storybook 設定・Playwright fixture | マージキューでも該当プロジェクトを選びます。通常のアプリ変更はキューで広く検証します。 |
-| Android のメディア・通話エンジン | ビューアだけの変更では個別の通話・FFI 検査を省きます。Gradle、APK、画面撮影は維持します。FFI の変更は Android と iOS の両方で検証します。 |
+| Android のメディア・通話エンジン | [単独ビューア専用の4ファイル](android.md#android-ci-の検証範囲)だけの追加・編集では、ビューアのスモークテストを実行し、通話・FFI 検査、Gradle ビルド、APK の組み立て、画面撮影を省きます。FFI の変更は Android と iOS の両方で検証します。 |
 | TUI・Tauri | TUI は zoo-components → client-types → client-core → tui の変更元から利用先まで検証します。Tauri は配布スクリプト単独の変更だけを OS 別に絞り、共有 crate では全 OS を維持します。client-types のソースは Backend の App メンション互換試験にも使います。 |
 | App・Bot | イベント定義は Rust SDK と Backend、共通 SDK は GitHub Bot・MCP・認証、E2EE 専用 SDK は Wasm を使うサンプル Bot で検証します。Zoobot は実際に起動する App API と DB の変更も対象です。 |
 | 共通設定と SFU | ルートの Cargo 設定は Rust と Wasm の利用先を選びます。SFU は PR とキューの両方で Go の検証を実行し、キューの必須判定にも含めます。 |

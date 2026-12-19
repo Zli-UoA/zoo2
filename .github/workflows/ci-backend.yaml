@@ -521,7 +521,15 @@ jobs:
           cd backend
           mode=--include-ignored
           if [[ "$UNIT_TESTED" == true ]]; then mode=--ignored; fi
-          cargo test --locked -p backend --lib push::worker:: -- "$mode" --skip enqueue_api --test-threads=1
+          for package in citadel-notify backend; do
+            args=(--locked -p "$package" --lib push::worker::)
+            cases=$(cargo test "${args[@]}" -- --list "$mode" --skip enqueue_api)
+            if [[ "$cases" != *": test"* ]]; then
+              echo "::error::No push worker role tests found in $package"
+              exit 1
+            fi
+            cargo test "${args[@]}" -- "$mode" --skip enqueue_api --test-threads=1
+          done
 
       - name: e2e test
         if: matrix.leg != 'slack-budget' && matrix.leg != 'slack-replay'

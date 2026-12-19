@@ -1,3 +1,11 @@
+#[cfg(test)]
+#[path = "../../../calls/tests/fixtures/notify_worker.rs"]
+mod calls_fixture;
+
+#[cfg(test)]
+#[path = "../../../core/tests/fixtures/notify_worker.rs"]
+mod core_fixture;
+
 use super::{START, TARGET, apps, insert, json};
 use crate::{
     models::{Notification, PushSubscription},
@@ -6,16 +14,16 @@ use crate::{
 #[tokio::test]
 #[ignore = "Isolated PostgreSQL with sql/notify-grants.sql"]
 async fn final_check_uses_current_core_state() -> anyhow::Result<()> {
-    let mut db = crate::db::init_db(&std::env::var("DATABASE_URL")?).await?;
+    let mut db = crate::test_db::init_db(&std::env::var("DATABASE_URL")?).await?;
     let mut tx = db.transaction().await?;
     let id = uuid::Uuid::new_v4().to_string();
     for sql in [
-        "INSERT INTO users(id,user_name,display_name) VALUES($1,$1,'test')",
-        "INSERT INTO channels(id,channel_name,created_user_id,is_private) VALUES($1,$1,$1,true)",
-        "INSERT INTO channel_user(user_id,channel_id,joined_at) VALUES($1,$1,now())",
-        "INSERT INTO messages(id,user_id,channel_id,content) VALUES($1,$1,$1,'test')",
+        core_fixture::INSERT_TEST_USER,
+        core_fixture::INSERT_PRIVATE_TEST_CHANNEL,
+        core_fixture::ADD_TEST_CHANNEL_MEMBER,
+        core_fixture::INSERT_TEST_MESSAGE,
         "INSERT INTO notification_events(id,user_id,actor_id,channel_id,message_id,notification_type) VALUES($1,$1,$1,$1,$1,'dm')",
-        "INSERT INTO call_invites(id,inviter_id,invitee_id,channel_id,expires_at) VALUES($1::text::uuid,$1,$1,$1,now()+interval '1 hour')",
+        calls_fixture::INSERT_TEST_CALL_INVITE,
         "INSERT INTO push_subscriptions(id,user_id,endpoint,created_at) VALUES($1,$1,$1,now()),('second-'||$1,$1,'second-'||$1,now())",
     ] {
         toasty::sql::statement(sql).bind(&id).exec(&mut tx).await?;
@@ -29,7 +37,10 @@ async fn final_check_uses_current_core_state() -> anyhow::Result<()> {
         invitee_id: id.clone(),
     };
     let event = json!({"kind":"event","id":id,"recipient":id});
-    toasty::sql::statement("INSERT INTO user_event_settings(user_id,dnd_until) VALUES($1,now()+interval '1 hour') ON CONFLICT(user_id) DO UPDATE SET dnd_until=EXCLUDED.dnd_until").bind(&id).exec(&mut tx).await?;
+    toasty::sql::statement(core_fixture::UPSERT_TEST_DND)
+        .bind(&id)
+        .exec(&mut tx)
+        .await?;
     insert(
         &mut tx,
         vec![
@@ -47,7 +58,7 @@ async fn final_check_uses_current_core_state() -> anyhow::Result<()> {
         .await?
         .is_empty()
     );
-    toasty::sql::statement("UPDATE user_event_settings SET dnd_until=NULL WHERE user_id=$1")
+    toasty::sql::statement(core_fixture::CLEAR_TEST_DND)
         .bind(&id)
         .exec(&mut tx)
         .await?;
@@ -62,17 +73,19 @@ async fn final_check_uses_current_core_state() -> anyhow::Result<()> {
         .as_str()
         .unwrap();
     for (suffix, blank) in [("補足", false), ("　\t", true)] {
-        toasty::sql::statement("UPDATE messages SET forwarded_message_ids='[1]',content=repeat(' ',240)||$2 WHERE id=$1").bind(&id).bind(suffix).exec(&mut tx).await?;
+        toasty::sql::statement(core_fixture::UPDATE_TEST_FORWARD)
+            .bind(&id)
+            .bind(suffix)
+            .exec(&mut tx)
+            .await?;
         let target = apps::one(&mut tx, TARGET, &[key, "test"]).await?;
         assert_eq!(target["data"]["forwarded"], blank);
         assert_eq!(target["data"]["content"], " ".repeat(240));
     }
-    toasty::sql::statement(
-        "UPDATE messages SET forwarded_message_ids=NULL,content='test' WHERE id=$1",
-    )
-    .bind(&id)
-    .exec(&mut tx)
-    .await?;
+    toasty::sql::statement(core_fixture::CLEAR_TEST_FORWARD)
+        .bind(&id)
+        .exec(&mut tx)
+        .await?;
     let data = apps::one(&mut tx, TARGET, &[key, "test"]).await?;
     let digest = data["digest"].as_str().unwrap();
     assert!(
@@ -96,7 +109,7 @@ async fn final_check_uses_current_core_state() -> anyhow::Result<()> {
     let call = apps::one(&mut tx, super::CLAIM_CALL, &["rename"]).await?;
     let call_key = call["id"].as_str().unwrap();
     let original = apps::one(&mut tx, TARGET, &[call_key, "rename"]).await?;
-    toasty::sql::statement("UPDATE users SET display_name='renamed' WHERE id=$1")
+    toasty::sql::statement(core_fixture::RENAME_TEST_USER)
         .bind(&id)
         .exec(&mut tx)
         .await?;
@@ -120,22 +133,14 @@ async fn final_check_uses_current_core_state() -> anyhow::Result<()> {
     .bind(&id)
     .exec(&mut tx)
     .await?;
-    toasty::sql::statement("UPDATE users SET display_name='test' WHERE id=$1")
+    toasty::sql::statement(core_fixture::RESTORE_TEST_USER_NAME)
         .bind(&id)
         .exec(&mut tx)
         .await?;
     for (sql, event, call) in [
         ("SELECT $1::text", true, true),
-        (
-            "UPDATE user_event_settings SET dnd_until=now()+interval '1 hour' WHERE user_id=$1",
-            false,
-            false,
-        ),
-        (
-            "UPDATE user_event_settings SET dnd_until=NULL WHERE user_id=$1",
-            true,
-            true,
-        ),
+        (core_fixture::ENABLE_TEST_DND, false, false),
+        (core_fixture::CLEAR_TEST_DND, true, true),
         (
             "UPDATE notification_events SET created_at=now()-interval '301 seconds' WHERE id=$1",
             false,
@@ -186,12 +191,8 @@ async fn final_check_uses_current_core_state() -> anyhow::Result<()> {
             true,
             true,
         ),
-        (
-            "UPDATE messages SET deleted_at=now() WHERE id=$1",
-            false,
-            true,
-        ),
-        ("DELETE FROM channel_user WHERE user_id=$1", false, false),
+        (core_fixture::SOFT_DELETE_TEST_MESSAGE, false, true),
+        (core_fixture::REMOVE_TEST_CHANNEL_MEMBER, false, false),
     ] {
         toasty::sql::query(sql).bind(&id).exec(&mut tx).await?;
         assert_eq!(
@@ -227,9 +228,9 @@ async fn final_check_uses_current_core_state() -> anyhow::Result<()> {
         toasty::sql::statement("RESET ROLE").exec(&mut tx).await?;
     }
     for sql in [
-        "INSERT INTO channel_user(user_id,channel_id,joined_at) VALUES($1,$1,now())",
+        core_fixture::ADD_TEST_CHANNEL_MEMBER,
         "UPDATE user_channel_notification_settings SET notification_level='mute' WHERE user_id=$1",
-        "UPDATE call_invites SET status='accepted' WHERE id=$1::text::uuid",
+        calls_fixture::ACCEPT_TEST_CALL_INVITE,
         "UPDATE notification_events SET notification_type='missed_call',message_id=NULL WHERE id=$1",
     ] {
         toasty::sql::statement(sql).bind(&id).exec(&mut tx).await?;
@@ -293,7 +294,7 @@ async fn final_check_uses_current_core_state() -> anyhow::Result<()> {
     .exec(&mut tx)
     .await?;
     let current = PushSubscription::get_by_id(&mut tx, id.as_str()).await?;
-    toasty::sql::statement("DELETE FROM channel_user WHERE user_id=$1")
+    toasty::sql::statement(core_fixture::REMOVE_TEST_CHANNEL_MEMBER)
         .bind(&id)
         .exec(&mut tx)
         .await?;
@@ -303,12 +304,10 @@ async fn final_check_uses_current_core_state() -> anyhow::Result<()> {
             .await?
             .is_none()
     );
-    toasty::sql::statement(
-        "UPDATE user_event_settings SET dnd_until=now()+interval '1 hour' WHERE user_id=$1",
-    )
-    .bind(&id)
-    .exec(&mut tx)
-    .await?;
+    toasty::sql::statement(core_fixture::ENABLE_TEST_DND)
+        .bind(&id)
+        .exec(&mut tx)
+        .await?;
     assert!(
         Source::Call(&i, true)
             .allowed_in(&mut tx, &current)
@@ -415,24 +414,21 @@ async fn stalled_requests_leave_two_call_slots() {
 #[ignore = "Dedicated empty PostgreSQL with sql/notify-grants.sql"]
 async fn apns_test_distinguishes_unregistered_device_from_delivery_error() -> anyhow::Result<()> {
     use crate::models::ApnsSubscription;
-    use axum::{http::StatusCode, response::IntoResponse};
 
-    let mut core = crate::db::init_db(&std::env::var("DATABASE_URL")?).await?;
-    let mut worker = crate::db::init_db(&std::env::var("NOTIFY_TEST_DATABASE_URL")?).await?;
+    let mut core = crate::test_db::init_db(&std::env::var("DATABASE_URL")?).await?;
+    let mut worker = crate::test_db::init_db(&std::env::var("NOTIFY_TEST_DATABASE_URL")?).await?;
     let (_stop, rx) = tokio::sync::watch::channel(false);
     let user = uuid::Uuid::new_v4().to_string();
-    toasty::sql::statement(
-        "INSERT INTO users(id,user_name,display_name) VALUES($1,$1,'APNs test')",
-    )
-    .bind(&user)
-    .exec(&mut core)
-    .await?;
+    toasty::sql::statement(core_fixture::INSERT_APNS_TEST_USER)
+        .bind(&user)
+        .exec(&mut core)
+        .await?;
 
-    for (race, expected) in [
-        ("missing", StatusCode::NOT_FOUND),
-        ("removed", StatusCode::NOT_FOUND),
-        ("locked", StatusCode::BAD_GATEWAY),
-        ("invalid", StatusCode::BAD_GATEWAY),
+    for (race, missing_device) in [
+        ("missing", true),
+        ("removed", true),
+        ("locked", false),
+        ("invalid", false),
     ] {
         let device = uuid::Uuid::new_v4().to_string();
         let mut tx = core.transaction().await?;
@@ -452,7 +448,7 @@ async fn apns_test_distinguishes_unregistered_device_from_delivery_error() -> an
             .await?
             .unwrap();
         assert_eq!(row["id"], key);
-        if expected == StatusCode::NOT_FOUND {
+        if missing_device {
             let mut tx = worker.transaction().await?;
             let target = apps::one(&mut tx, TARGET, &[&key, lease]).await?;
             tx.commit().await?;
@@ -551,13 +547,17 @@ async fn apns_test_distinguishes_unregistered_device_from_delivery_error() -> an
             );
         }
         let err = super::wait_test(&mut core, key.clone()).await.unwrap_err();
-        assert_eq!(err.into_response().status(), expected);
+        if missing_device {
+            assert!(matches!(err, crate::Error::NotFound(_)), "{err:?}");
+        } else {
+            assert!(matches!(err, crate::Error::BadGateway(_)), "{err:?}");
+        }
         toasty::sql::statement("DELETE FROM notify_jobs WHERE id=$1")
             .bind(&key)
             .exec(&mut core)
             .await?;
     }
-    toasty::sql::statement("DELETE FROM users WHERE id=$1")
+    toasty::sql::statement(core_fixture::DELETE_TEST_USER)
         .bind(&user)
         .exec(&mut core)
         .await?;
@@ -583,8 +583,8 @@ fn subsecond_voip_and_failed_registration_checks() {
 #[ignore = "Dedicated empty PostgreSQL with sql/notify-grants.sql"]
 async fn fast_cleanup_does_not_starve_calls() -> anyhow::Result<()> {
     let url = std::env::var("NOTIFY_TEST_DATABASE_URL")?;
-    let db = crate::db::init_db_with_pool(&url, 1).await?;
-    let mut admin = crate::db::init_db(&std::env::var("DATABASE_URL")?).await?;
+    let db = crate::test_db::init_db_with_pool(&url, 1).await?;
+    let mut admin = crate::test_db::init_db(&std::env::var("DATABASE_URL")?).await?;
     let prefix = uuid::Uuid::new_v4().to_string();
     // No real recipients. Delivery checks must skip all three live jobs.
     toasty::sql::statement("INSERT INTO notify_jobs(id,job,outcome,ready_at)
@@ -596,12 +596,17 @@ async fn fast_cleanup_does_not_starve_calls() -> anyhow::Result<()> {
     let mut seen = Vec::new();
     tokio::time::timeout(
         std::time::Duration::from_secs(10),
-        super::run_loop(db, url, rx, |active, row| {
-            seen.push((active, row.clone()));
-            if seen.len() == 12 {
-                stop.send_replace(true);
-            }
-        }),
+        super::run_loop(
+            db,
+            || crate::test_db::listen(&url),
+            rx,
+            |active, row| {
+                seen.push((active, row.clone()));
+                if seen.len() == 12 {
+                    stop.send_replace(true);
+                }
+            },
+        ),
     )
     .await?;
     assert_eq!(seen.len(), 12);
@@ -630,8 +635,8 @@ async fn fast_cleanup_does_not_starve_calls() -> anyhow::Result<()> {
 async fn stalled_oauth_counts_every_waiter_before_lease_expiry() -> anyhow::Result<()> {
     use std::time::Duration;
     use wiremock::{Mock, MockServer, ResponseTemplate, matchers::method};
-    let mut admin = crate::db::init_db(&std::env::var("DATABASE_URL")?).await?;
-    let mut worker = crate::db::init_db(&std::env::var("NOTIFY_TEST_DATABASE_URL")?).await?;
+    let mut admin = crate::test_db::init_db(&std::env::var("DATABASE_URL")?).await?;
+    let mut worker = crate::test_db::init_db(&std::env::var("NOTIFY_TEST_DATABASE_URL")?).await?;
     let server = MockServer::start().await;
     Mock::given(method("POST"))
         .respond_with(ResponseTemplate::new(503).set_delay(Duration::from_secs(90)))
@@ -642,10 +647,10 @@ async fn stalled_oauth_counts_every_waiter_before_lease_expiry() -> anyhow::Resu
     let id = uuid::Uuid::new_v4().to_string();
     let mut tx = admin.transaction().await?;
     for sql in [
-        "INSERT INTO users(id,user_name,display_name) VALUES($1,$1,'test')",
-        "INSERT INTO channels(id,channel_name,created_user_id,is_private,is_dm) VALUES($1,$1,$1,true,true)",
-        "INSERT INTO channel_user(user_id,channel_id,joined_at) VALUES($1,$1,now())",
-        "INSERT INTO call_invites(id,inviter_id,invitee_id,channel_id,status,expires_at) VALUES($1::text::uuid,$1,$1,$1,'accepted',now()+interval '1 hour')",
+        core_fixture::INSERT_TEST_USER,
+        core_fixture::INSERT_PRIVATE_TEST_DM,
+        core_fixture::ADD_TEST_CHANNEL_MEMBER,
+        calls_fixture::INSERT_ACCEPTED_TEST_CALL_INVITE,
         "INSERT INTO push_subscriptions(id,user_id,endpoint,created_at) SELECT $1||n,$1,'fcm:device'||n||':'||$1||':dm-calls',now() FROM generate_series(1,6) n",
     ] {
         toasty::sql::statement(sql).bind(&id).exec(&mut tx).await?;
@@ -770,18 +775,18 @@ async fn pool_wait_is_already_in_the_database_ttl() -> anyhow::Result<()> {
     use crate::push::{Delivery, fcm, push_to_user};
     use std::time::Duration;
     use wiremock::{Mock, MockServer, ResponseTemplate, matchers::path};
-    let mut db = crate::db::init_db_with_pool(&std::env::var("DATABASE_URL")?, 1).await?;
+    let mut db = crate::test_db::init_db_with_pool(&std::env::var("DATABASE_URL")?, 1).await?;
     let mut worker =
-        crate::db::init_db_with_pool(&std::env::var("NOTIFY_TEST_DATABASE_URL")?, 1).await?;
+        crate::test_db::init_db_with_pool(&std::env::var("NOTIFY_TEST_DATABASE_URL")?, 1).await?;
     let id = uuid::Uuid::new_v4().to_string();
     let mut tx = db.transaction().await?;
     for sql in [
-        "INSERT INTO users(id,user_name,display_name) VALUES($1,$1,'ttl')",
-        "INSERT INTO channels(id,channel_name,created_user_id,is_private) VALUES($1,$1,$1,true)",
-        "INSERT INTO channel_user(user_id,channel_id,joined_at) VALUES($1,$1,now())",
-        "INSERT INTO messages(id,user_id,channel_id,content) VALUES($1,$1,$1,'test')",
+        core_fixture::INSERT_TTL_TEST_USER,
+        core_fixture::INSERT_PRIVATE_TEST_CHANNEL,
+        core_fixture::ADD_TEST_CHANNEL_MEMBER,
+        core_fixture::INSERT_TEST_MESSAGE,
         "INSERT INTO notification_events(id,user_id,actor_id,channel_id,message_id,notification_type) VALUES($1,$1,$1,$1,$1,'dm')",
-        "INSERT INTO call_invites(id,inviter_id,invitee_id,channel_id,expires_at) VALUES($1::text::uuid,$1,$1,$1,now()+interval '1 hour')",
+        calls_fixture::INSERT_TEST_CALL_INVITE,
         "INSERT INTO push_subscriptions(id,user_id,endpoint,created_at) VALUES($1,$1,$1,now())",
     ] {
         toasty::sql::statement(sql).bind(&id).exec(&mut tx).await?;
@@ -806,7 +811,10 @@ async fn pool_wait_is_already_in_the_database_ttl() -> anyhow::Result<()> {
     let mut admin = db.transaction().await?;
     let mut blocker = worker.clone();
     let hold = blocker.transaction().await?;
-    toasty::sql::statement("UPDATE call_invites SET expires_at=clock_timestamp()+interval '5.5 seconds' WHERE id=$1::text::uuid").bind(&id).exec(&mut admin).await?;
+    toasty::sql::statement(calls_fixture::SHORTEN_TEST_CALL_INVITE)
+        .bind(&id)
+        .exec(&mut admin)
+        .await?;
     let target = apps::one(&mut admin, TARGET, &[key, "pool"]).await?;
     let digest = target["digest"].as_str().unwrap();
     let source = Source::Call(&invite, false);
@@ -873,12 +881,12 @@ async fn stalled_listen_does_not_block_claims_or_shutdown() -> anyhow::Result<()
         time::{Duration, Instant, timeout},
     };
     let url = std::env::var("NOTIFY_TEST_DATABASE_URL")?;
-    let mut db = crate::db::init_db_with_pool(&url, 2).await?;
+    let mut db = crate::test_db::init_db_with_pool(&url, 2).await?;
     // Establish the working pool before pointing only LISTEN at a silent peer.
     let mut tx = db.transaction().await?;
     apps::one(&mut tx, super::LAG, &[]).await?;
     tx.commit().await?;
-    let mut admin = crate::db::init_db(&std::env::var("DATABASE_URL")?).await?;
+    let mut admin = crate::test_db::init_db(&std::env::var("DATABASE_URL")?).await?;
     let prefix = uuid::Uuid::new_v4().to_string();
     // Missing recipients exercise the real claim/skip path without external delivery.
     toasty::sql::statement(
@@ -897,9 +905,17 @@ async fn stalled_listen_does_not_block_claims_or_shutdown() -> anyhow::Result<()
     );
     let (stop, rx) = tokio::sync::watch::channel(false);
     let (sent, mut claims) = tokio::sync::mpsc::unbounded_channel();
-    let mut worker = tokio::spawn(super::run_loop(db, silent, rx, move |_, row| {
-        sent.send(row.clone()).unwrap();
-    }));
+    let mut worker = tokio::spawn(super::run_loop(
+        db,
+        move || {
+            let silent = silent.clone();
+            async move { crate::test_db::listen(&silent).await }
+        },
+        rx,
+        move |_, row| {
+            sent.send(row.clone()).unwrap();
+        },
+    ));
     let start = Instant::now();
     let (mut conn, _) = timeout(Duration::from_secs(3), socket.accept()).await??;
     let mut seen = std::collections::HashSet::new();
@@ -945,7 +961,7 @@ async fn listen_retries_are_spaced_and_recovery_wakes_claims() -> anyhow::Result
         time::{Duration, Instant, timeout},
     };
     let url = std::env::var("NOTIFY_TEST_DATABASE_URL")?;
-    let mut admin = crate::db::init_db(&std::env::var("DATABASE_URL")?).await?;
+    let mut admin = crate::test_db::init_db(&std::env::var("DATABASE_URL")?).await?;
     let wake = Notify::new();
     let mut attempts = Vec::new();
     let watcher = super::watch_notifications(&wake, || {
@@ -956,7 +972,7 @@ async fn listen_retries_are_spaced_and_recovery_wakes_claims() -> anyhow::Result
             match count {
                 1 => anyhow::bail!("connection refused"),
                 2 => std::future::pending().await,
-                _ => super::listen(url).await,
+                _ => crate::test_db::listen(url).await,
             }
         }
     });
@@ -1025,16 +1041,16 @@ fn dedicated_public_configuration() -> anyhow::Result<()> {
 #[tokio::test]
 #[ignore = "Isolated PostgreSQL with sql/notify-grants.sql"]
 async fn dedicated_fcm_scope() -> anyhow::Result<()> {
-    let mut db = crate::db::init_db(&std::env::var("DATABASE_URL")?).await?;
+    let mut db = crate::test_db::init_db(&std::env::var("DATABASE_URL")?).await?;
     let mut tx = db.transaction().await?;
     let id = uuid::Uuid::new_v4().to_string();
     for sql in [
-        "INSERT INTO users(id,user_name,display_name) VALUES($1,$1,'fcm')",
-        "INSERT INTO channels(id,channel_name,created_user_id,is_private,is_dm) VALUES($1,$1,$1,true,true)",
-        "INSERT INTO channel_user(user_id,channel_id,joined_at) VALUES($1,$1,now())",
-        "INSERT INTO messages(id,user_id,channel_id,content) VALUES($1,$1,$1,'test')",
+        core_fixture::INSERT_FCM_TEST_USER,
+        core_fixture::INSERT_PRIVATE_TEST_DM,
+        core_fixture::ADD_TEST_CHANNEL_MEMBER,
+        core_fixture::INSERT_TEST_MESSAGE,
         "INSERT INTO notification_events(id,user_id,actor_id,channel_id,message_id,notification_type) VALUES($1,$1,$1,$1,$1,'dm')",
-        "INSERT INTO call_invites(id,inviter_id,invitee_id,channel_id,expires_at) VALUES($1::text::uuid,$1,$1,$1,now()+interval '1 hour')",
+        calls_fixture::INSERT_TEST_CALL_INVITE,
         "INSERT INTO push_subscriptions(id,user_id,endpoint,created_at) VALUES($1,$1,'fcm:device:'||$1,now()),('opt-'||$1,$1,'fcm:second:'||$1||':dm-calls',now())",
     ] {
         toasty::sql::statement(sql).bind(&id).exec(&mut tx).await?;
@@ -1048,7 +1064,7 @@ async fn dedicated_fcm_scope() -> anyhow::Result<()> {
         ("end", false, false),
         ("end", true, false),
     ] {
-        toasty::sql::statement("UPDATE channels SET is_dm=$2::text::boolean WHERE id=$1")
+        toasty::sql::statement(core_fixture::SET_TEST_CHANNEL_DM)
             .bind(&id)
             .bind(dm.to_string())
             .exec(&mut tx)
@@ -1057,12 +1073,10 @@ async fn dedicated_fcm_scope() -> anyhow::Result<()> {
             toasty::sql::statement("UPDATE notification_events SET notification_type='missed_call',message_id=NULL WHERE id=$1").bind(&id).exec(&mut tx).await?;
         }
         if kind == "end" {
-            toasty::sql::statement(
-                "UPDATE call_invites SET status='accepted' WHERE id=$1::text::uuid",
-            )
-            .bind(&id)
-            .exec(&mut tx)
-            .await?;
+            toasty::sql::statement(calls_fixture::ACCEPT_TEST_CALL_INVITE)
+                .bind(&id)
+                .exec(&mut tx)
+                .await?;
         }
         let job = json!({"kind":kind,"id":id,"recipient":id});
         insert(&mut tx, vec![job]).await?;
@@ -1141,8 +1155,8 @@ async fn dedicated_fcm_scope() -> anyhow::Result<()> {
 #[tokio::test]
 #[ignore = "Isolated PostgreSQL with sql/notify-grants.sql"]
 async fn busy_priority_tasks_do_not_starve_fifo() -> anyhow::Result<()> {
-    let mut core = crate::db::init_db(&std::env::var("DATABASE_URL")?).await?;
-    let worker = crate::db::init_db(&std::env::var("NOTIFY_TEST_DATABASE_URL")?).await?;
+    let mut core = crate::test_db::init_db(&std::env::var("DATABASE_URL")?).await?;
+    let worker = crate::test_db::init_db(&std::env::var("NOTIFY_TEST_DATABASE_URL")?).await?;
     let key = uuid::Uuid::new_v4().to_string();
     toasty::sql::statement("INSERT INTO notify_jobs(id,job,ready_at) SELECT $1||n::text,
         jsonb_build_object('kind',CASE WHEN n=0 THEN 'event' ELSE 'end' END),
@@ -1180,52 +1194,6 @@ async fn busy_priority_tasks_do_not_starve_fifo() -> anyhow::Result<()> {
 }
 
 #[tokio::test]
-#[ignore = "Dedicated empty PostgreSQL"]
-async fn sweep_repairs_join_before_blocked_outbox() -> anyhow::Result<()> {
-    if !super::dedicated() {
-        let status = std::process::Command::new(std::env::current_exe()?)
-            .args(["sweep_repairs_join_before_blocked_outbox", "--ignored"])
-            .env("ZOO_NOTIFY_MODE", "dedicated")
-            .status()?;
-        anyhow::ensure!(status.success());
-        return Ok(());
-    }
-    let mut db = crate::db::init_db(&std::env::var("DATABASE_URL")?).await?;
-    let mut peer = db.clone();
-    let key = uuid::Uuid::new_v4().to_string();
-    for sql in [
-        "INSERT INTO users(id,user_name,display_name) VALUES($1,$1,'sweep')",
-        "INSERT INTO channels(id,channel_name,created_user_id,is_private) VALUES($1,$1,$1,true)",
-        "INSERT INTO call_presence(channel_id,session_id,user_id,user_name,display_name,joined_at,expires_at) VALUES($1,gen_random_uuid(),$1,$1,$1,'now',now()+interval '1 hour')",
-        "INSERT INTO call_invites(channel_id,inviter_id,invitee_id,status,expires_at) SELECT $1,$1,$1,s,now()+interval '1 hour' FROM (VALUES('accepted'),('pending')) t(s)",
-    ] {
-        toasty::sql::statement(sql).bind(&key).exec(&mut db).await?;
-    }
-    let mut guard = peer.transaction().await?;
-    toasty::sql::statement("LOCK TABLE notify_jobs IN ACCESS EXCLUSIVE MODE")
-        .exec(&mut guard)
-        .await?;
-    assert!(
-        tokio::time::timeout(
-            std::time::Duration::from_secs(1),
-            crate::call_invites::sweep(&mut db)
-        )
-        .await
-        .is_err()
-    );
-    let repaired=apps::one(&mut guard,"SELECT to_json(joined_at IS NOT NULL)::text FROM call_invites WHERE channel_id=$1 AND status='accepted'",&[&key]).await?;
-    guard.commit().await?;
-    for sql in [
-        "DELETE FROM channels WHERE id=$1",
-        "DELETE FROM users WHERE id=$1",
-    ] {
-        toasty::sql::statement(sql).bind(&key).exec(&mut db).await?;
-    }
-    assert_eq!(repaired, true);
-    Ok(())
-}
-
-#[tokio::test]
 #[ignore = "Isolated PostgreSQL and local Web Push mock"]
 async fn embedded_deleted_channel_only_closes_keyed_web_invite() -> anyhow::Result<()> {
     use crate::push::{
@@ -1249,15 +1217,15 @@ async fn embedded_deleted_channel_only_closes_keyed_web_invite() -> anyhow::Resu
         p256dh: URL_SAFE_NO_PAD.encode(receiver.pub_as_raw().unwrap()),
         auth: URL_SAFE_NO_PAD.encode(auth),
     };
-    let mut db = crate::db::init_db(&std::env::var("DATABASE_URL")?).await?;
+    let mut db = crate::test_db::init_db(&std::env::var("DATABASE_URL")?).await?;
     let mut tx = db.transaction().await?;
     let id = uuid::Uuid::new_v4().to_string();
     for sql in [
-        "INSERT INTO users(id,user_name,display_name) VALUES($1,$1,'private caller'),('other-'||$1,'other-'||$1,'other')",
-        "INSERT INTO channels(id,channel_name,created_user_id,is_private,is_dm) VALUES($1,$1,$1,true,true)",
-        "INSERT INTO channel_user(user_id,channel_id,joined_at) VALUES($1,$1,now())",
-        "INSERT INTO call_invites(id,inviter_id,invitee_id,channel_id,expires_at) VALUES($1::text::uuid,$1,$1,$1,now()+interval '1 hour')",
-        "INSERT INTO messages(id,user_id,channel_id,content) VALUES($1,$1,$1,'private message')",
+        core_fixture::INSERT_TEST_CALLER_AND_BYSTANDER,
+        core_fixture::INSERT_PRIVATE_TEST_DM,
+        core_fixture::ADD_TEST_CHANNEL_MEMBER,
+        calls_fixture::INSERT_TEST_CALL_INVITE,
+        core_fixture::INSERT_PRIVATE_TEST_MESSAGE,
         "INSERT INTO notification_events(id,user_id,actor_id,channel_id,message_id,notification_type) VALUES($1,$1,$1,$1,$1,'mention')",
     ] {
         toasty::sql::statement(sql).bind(&id).exec(&mut tx).await?;
@@ -1286,14 +1254,14 @@ async fn embedded_deleted_channel_only_closes_keyed_web_invite() -> anyhow::Resu
     let end = Source::Call(&invite, true);
     assert!(start.allowed_in(&mut tx, &sub).await?.is_some());
     assert!(event.allowed_in(&mut tx, &sub).await?.is_some());
-    toasty::sql::statement("UPDATE channels SET deleted_at=now() WHERE id=$1")
+    toasty::sql::statement(core_fixture::DELETE_TEST_CHANNEL_SOFTLY)
         .bind(&id)
         .exec(&mut tx)
         .await?;
     assert!(start.allowed_in(&mut tx, &sub).await?.is_none());
     assert!(event.allowed_in(&mut tx, &sub).await?.is_none());
     assert!(end.allowed_in(&mut tx, &sub).await?.is_none());
-    toasty::sql::statement("UPDATE call_invites SET status='cancelled' WHERE id=$1::text::uuid")
+    toasty::sql::statement(calls_fixture::CANCEL_TEST_CALL_INVITE)
         .bind(&id)
         .exec(&mut tx)
         .await?;
@@ -1318,14 +1286,12 @@ async fn embedded_deleted_channel_only_closes_keyed_web_invite() -> anyhow::Resu
     ] {
         assert!(end.allowed_in(&mut tx, &stale).await?.is_none());
     }
-    toasty::sql::statement(
-        "UPDATE call_invites SET invitee_id='other-'||$1 WHERE id=$1::text::uuid",
-    )
-    .bind(&id)
-    .exec(&mut tx)
-    .await?;
+    toasty::sql::statement(calls_fixture::CHANGE_TEST_CALL_INVITEE)
+        .bind(&id)
+        .exec(&mut tx)
+        .await?;
     assert!(end.allowed_in(&mut tx, &sub).await?.is_none());
-    toasty::sql::statement("UPDATE call_invites SET invitee_id=$1 WHERE id=$1::text::uuid")
+    toasty::sql::statement(calls_fixture::RESTORE_TEST_CALL_INVITEE)
         .bind(&id)
         .exec(&mut tx)
         .await?;
