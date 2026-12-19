@@ -146,7 +146,9 @@ PR で既存の翻訳 JSON を編集するときは、選別ジョブで JSON �
 
 PR では変更ファイルごとに検証を選び、選んだスイートと Rust の結合テストターゲットの和集合を実行します。同じ PR に Web 実装・Playwright の spec・proxy 設定が含まれても、Vitest は Web の入力だけから関連ファイルを選びます。Storybook 設定を変更した場合は Storybook・VRT・静的カタログを選び、Service Worker の変更では PWA・オフライン CSP・コンテナを選びます。共有の DB スキーマや Rust の未分類の実装変更はバックエンドの広い検証を選び、結合テストの全件実行は該当する PR とマージキューで行います。分類できない共有入力や差分が取得できない場合は従来の広い検証に戻ります。
 
-PR では `pr-ci.yaml` が GitHub-hosted runner の選別ジョブを一度実行し、backend・Web・TUI・GitHub Bot 用の計画を各 workflow に渡します。対象が空の workflow は起動しません。候補のパスは各 workflow の main push の一覧を基に、専用 E2E の型検査や SDK の Wasm 検査の入力を補います。差分を読めない場合は全候補を残し、判定や回帰テストで失敗した場合は PR の必須 CI を失敗させます。通常の実装変更では選別スクリプト自身の回帰テストを省き、CI 設定やスクリプトを変えた場合に実行します。Storybook Preview はデプロイの成否が必須 CI に影響しないよう、独立した workflow で選別します。
+PR では `pr-ci.yaml` が GitHub-hosted runner の選別ジョブを一度実行し、backend・Web・TUI・GitHub Bot 用の計画を各 workflow に渡します。対象が空の workflow は起動しません。候補のパスは各 workflow の main push の一覧を基に、専用 E2E の型検査や SDK の Wasm 検査の入力を補います。差分を読めない場合は全候補を残し、判定や回帰テストで失敗した場合は PR の必須 CI を失敗させます。通常の実装変更では選別スクリプト自身の回帰テストを省き、CI 設定やスクリプトを変えた場合に実行します。
+
+Storybook プレビューの公開は `cd-storybook-label.yaml` が管理します。レビュー可能な同一リポジトリの PR で Storybook の表示やビルドに関わる変更があれば、`storybook` ラベルを自動で付けます。手動でラベルを付けた PR も公開対象です。プレビューの公開結果は必須 CI の判定に含めません。[Storybook の PR プレビュー](storybook-preview.md)を参照してください。
 
 DB 負荷検証の 5 本も `pr-ci.yaml` の選別結果から呼び出します。PR とマージキューは `.github/scripts/merge-queue-changes.mjs` の `sharedBudgetInputs` と `budgetInputs` を使い、Git の差分全体を調べます。スキーマ・マイグレーション・DB 接続などの共有部分を変更すると全件、個別のハンドラや計測コードを変更すると関連する検証を実行します。クエリやハンドラを移すときはこの一覧も更新してください。PR のゲートは呼び出し元の `CI` の結果を待ちます。
 
