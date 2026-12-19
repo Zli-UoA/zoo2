@@ -118,8 +118,8 @@ fn squash(s: &str) -> String {
         .collect()
 }
 
-const UI: &str = include_str!("../src/apps/ui.rs");
-const DELIVERY: &str = include_str!("../src/apps/delivery.rs");
+const UI: &str = include_str!("../domains/apps/src/ui.rs");
+const DELIVERY: &str = include_str!("../domains/apps/src/delivery.rs");
 const BACKFILL: &str = include_str!("../src/components/backfill.rs");
 const APP_BACKFILL: &str = include_str!("../domains/apps/src/component_backfill.rs");
 const MESSAGE_EXTENSIONS: &str = include_str!("../domains/core/src/message_extensions.rs");

@@ -378,10 +378,7 @@ async fn get_user_by_id(
         .map_err(|_| AppError::BadRequest(format!("user id is not a valid UUID: {id}")))?;
 
     let mut db = state.db.clone();
-    let actor = crate::apps::events::Actor {
-        user: auth_user,
-        principal: None,
-    };
+    let actor = crate::apps::events::Actor::authenticated_user(auth_user.into());
     {
         let mut tx = db.transaction().await?;
         actor.visible_user(&mut tx, &id).await?;

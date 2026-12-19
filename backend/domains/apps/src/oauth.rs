@@ -1,6 +1,8 @@
 use super::*;
+use crate::platform::AWAITING_APPROVAL;
 use axum::{Json, Router, extract::State, middleware, routing::post};
 use base64::{Engine, engine::general_purpose::URL_SAFE_NO_PAD};
+use sha2::{Digest, Sha256};
 
 pub fn router() -> Router<AppState> {
     Router::new()

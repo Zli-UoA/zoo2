@@ -372,8 +372,13 @@ async fn fixture_with_pool(events: Value, pool: usize) -> anyhow::Result<Fixture
     .await?;
     let installation = i["id"].as_str().unwrap().to_owned();
     // Seed the user's explicit consent using the same credential minting code as OAuth.
-    let credentials =
-        apps::mint(&mut tx, &installation, Some(&owner), &json!(apps::SCOPES)).await?;
+    let credentials = citadel_apps::test_support::mint(
+        &mut tx,
+        &installation,
+        Some(&owner),
+        &json!(apps::SCOPES),
+    )
+    .await?;
     let grant = credentials["access_token"].as_str().unwrap().to_owned();
     let grant_refresh = credentials["refresh_token"].as_str().unwrap().to_owned();
     tx.commit().await?;
@@ -2251,7 +2256,7 @@ async fn token_refresh_and_consent_revocation_serialize_on_the_installation() ->
         };
         let mut db = f.state.db.clone();
         let mut barrier = db.transaction().await?;
-        apps::lock_installation(&mut barrier, &f.installation).await?;
+        citadel_apps::test_support::lock_installation(&mut barrier, &f.installation).await?;
         let router = f.app.clone();
         let mut exchange = tokio::spawn(async move {
             request(&router, "POST", "/api/apps/oauth/token", "", grant_body).await
@@ -2592,7 +2597,7 @@ async fn reapproval_invalidates_private_ui_response_capabilities_and_unapproved_
     );
     let mut tx = db.transaction().await?;
     assert!(
-        apps::mint(
+        citadel_apps::test_support::mint(
             &mut tx,
             &f.installation,
             Some(&f.owner),
@@ -2798,7 +2803,7 @@ async fn reapproval_cannot_leave_a_concurrently_refreshed_overscoped_token() -> 
     let f = fixture().await?;
     let mut db = f.state.db.clone();
     let mut barrier = db.transaction().await?;
-    apps::lock_installation(&mut barrier, &f.installation).await?;
+    citadel_apps::test_support::lock_installation(&mut barrier, &f.installation).await?;
     let router = f.app.clone();
     let refresh = f.grant_refresh.clone();
     let mut exchange = tokio::spawn(async move {
@@ -2937,8 +2942,8 @@ async fn terminal_events_survive_source_and_http_dispatch_quotas() -> anyhow::Re
     for event in ["app.uninstalled", "tokens.revoked"] {
         assert!(types.iter().any(|t| t == event), "Missing {event} at quota");
     }
-    let candidates = apps::delivery::http_candidates(&f.state.db).await?;
-    assert!(candidates.iter().any(|i| i["id"] == f.installation));
+    let candidates = citadel_apps::test_support::http_candidate_ids(&f.state.db).await?;
+    assert!(candidates.iter().any(|i| i == &f.installation));
     let mut delivered = Vec::new();
     while let Some(event) = apps::delivery::claim(&f.state.db, &f.installation).await? {
         delivered.push(event["event"]["type"].as_str().unwrap().to_owned());
@@ -2994,12 +2999,11 @@ async fn http_selection_skips_inaccessible_events_and_rotates_beyond_one_page() 
     crate::test_db::one(&mut tx,"UPDATE app_deliveries SET lease_until=now()+interval '1 hour' WHERE installation_id=$1 RETURNING '{}'::text",&[&format!("{leased}1")]).await?;
     tx.commit().await?;
     for _ in 0..2 {
-        let page = apps::delivery::http_candidates(&f.state.db).await?;
+        let page = citadel_apps::test_support::http_candidate_ids(&f.state.db).await?;
         assert!(page.len() <= 100);
         assert!(
             page.iter()
-                .all(|i| !i["id"].as_str().unwrap().starts_with(&blocked)
-                    && !i["id"].as_str().unwrap().starts_with(&leased))
+                .all(|i| !i.starts_with(&blocked) && !i.starts_with(&leased))
         );
     }
     let mut tx = db.transaction().await?;
@@ -3844,11 +3848,9 @@ async fn open_circuit_defers_deliveries_without_consuming_attempts() -> anyhow::
         rows.iter().all(|r| r["wait"].as_f64().unwrap() > 60.0),
         "{rows:?}"
     );
-    let candidates = apps::delivery::http_candidates(&f.state.db).await?;
+    let candidates = citadel_apps::test_support::http_candidate_ids(&f.state.db).await?;
     assert!(
-        !candidates
-            .iter()
-            .any(|c| c["id"] == f.installation.as_str()),
+        !candidates.iter().any(|c| c == &f.installation),
         "deferred deliveries must not be candidates"
     );
     apps::circuit::global().reset(&host);

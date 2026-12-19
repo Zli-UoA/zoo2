@@ -49,12 +49,14 @@ def sql_writes(text):
             yield op, WRITE_THROUGH_VIEWS.get(relation, relation)
 
 
-def writes(path, *, build=False, include_root=None):
+def writes(path, *, build=False, include_root=None, forbidden_root=None):
     # Resolve relative to the Rust source, including shared SQL for each caller.
     source = path.read_text()
-    yield from sql_writes(source)
+    yield from sql_writes("\n".join(line for line in source.splitlines() if not line.lstrip().startswith("//")))
     for relative in INCLUDE_STR.findall(source):
-        sql = path.parent / relative
+        sql = path.parent / relative.replace("\\", "/")
+        if forbidden_root is not None and sql.resolve().is_relative_to(forbidden_root.resolve()):
+            sys.exit(f"{path}: cannot include backend sources")
         if include_root is not None and not sql.resolve().is_relative_to(include_root.resolve()):
             sys.exit(f"{path}: cannot include files outside {include_root}")
         if sql.suffix.lower() != ".sql":
@@ -81,7 +83,7 @@ def source_domain(path):
 
 
 def forbids_owned_writes(path, domain):
-    if domain == "calls" or domain == "zap":
+    if domain in {"apps", "calls", "zap"}:
         return True
     if domain == "federation":
         name = path.relative_to("src").as_posix()
@@ -111,6 +113,10 @@ def check_dependencies(domain, dependencies):
     # Cargo metadata reports the original package name in name, the alias in rename.
     for dep in dependencies:
         name = dep["name"]
+        # Apps exchanges the existing component document types with its host.
+        if (domain == "apps" and name == "zoo-components" and dep.get("path")
+                and Path(dep["path"]).resolve() == (Path.cwd().parent / "crates/zoo-components").resolve()):
+            continue
         if dep.get("path") or name == "backend" or name.startswith("citadel-"):
             sys.exit(f"{domain}: domain crates must be independent leaves (found {name})")
 
@@ -151,7 +157,8 @@ def check(*, build=False):
             owners[table] = domain
         domain_root = Path("domains", domain)
         for path in domain_root.rglob("*.rs"):
-            for _, table in writes(path, build=build, include_root=domain_root if domain == "zap" else None):
+            for _, table in writes(path, build=build, include_root=domain_root if domain == "zap" else None,
+                                   forbidden_root=Path("src")):
                 if table not in {"set", "skip", "of"}:
                     if table not in owned:
                         sys.exit(f"{path}: cannot write {table}")

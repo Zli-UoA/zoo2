@@ -79,7 +79,7 @@ fn target() -> Option<(String, String)> {
 pub async fn verify_endpoint(url: &str, signing: &str) -> Result<(), AppError> {
     match target() {
         Some((base, token)) => verify_via(&base, &token, url, signing).await,
-        None => super::delivery::verify_endpoint(url, signing).await,
+        None => Ok(super::delivery::verify_endpoint(url, signing).await?),
     }
 }
 

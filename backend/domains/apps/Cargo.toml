@@ -9,8 +9,27 @@ test-support = []
 
 [dependencies]
 toasty = { version = "0.11", features = ["postgresql"] }
-tokio = { version="1", features=["sync"] }
-reqwest = { version="0.12", default-features=false }
+tokio = { version="1", features=["sync", "time", "net", "rt", "macros"] }
+reqwest = { version="0.12", default-features=false, features=["rustls-tls", "stream", "json"] }
+axum = { version = "0.8", features = ["ws"] }
+async-trait = "0.1"
+anyhow = "1"
+base64 = "0.22"
+futures-util = "0.3"
+hmac = "0.13"
+jiff = { version = "0.2", features = ["serde"] }
+regex = "1"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+sha2 = "0.11"
+thiserror = "2"
+tracing = "0.1"
+uuid = { version = "1", features = ["v4", "serde"] }
+tokio-postgres = "0.7"
+zoo-components = { path = "../../../crates/zoo-components" }
+
+[dev-dependencies]
+tokio = { version = "1", features = ["test-util"] }
 
 [package.metadata.citadel]
 tables = [

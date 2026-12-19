@@ -202,7 +202,7 @@ async fn create(
         })
         .exec(&mut tx)
         .await?;
-        crate::apps::management::attach_webhook(&mut tx, &user, &actor.id, name).await?;
+        crate::apps::management::attach_webhook(&state, &mut tx, &user, &actor.id, name).await?;
         user
     };
     toasty::sql::statement("INSERT INTO channel_user(channel_id,user_id,joined_at) VALUES($1,$2,CURRENT_TIMESTAMP) ON CONFLICT DO NOTHING").bind(channel.as_str()).bind(user.as_str()).exec(&mut tx).await?;

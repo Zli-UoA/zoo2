@@ -1,5 +1,5 @@
 use super::{hash, human, one, query, secret};
-use crate::{auth::AuthUser, error::AppError, state::AppState};
+use crate::{AppError, AppState, AuthUser};
 use axum::{
     Form, Json, Router,
     extract::{
@@ -591,14 +591,30 @@ async fn revoke(
 }
 
 pub struct McpUser {
-    pub actor: AuthUser,
-    pub client: String,
-    pub scopes: Vec<String>,
-    pub expires_at: i64,
-    pub client_label: String,
+    actor: AuthUser,
+    client: String,
+    scopes: Vec<String>,
+    expires_at: i64,
+    client_label: String,
 }
 
 impl McpUser {
+    pub fn actor(&self) -> &AuthUser {
+        &self.actor
+    }
+
+    pub fn into_actor(self) -> AuthUser {
+        self.actor
+    }
+
+    pub fn client_label(&self) -> &str {
+        &self.client_label
+    }
+
+    pub fn credentials(&self) -> Value {
+        json!({"client_id": self.client, "scopes": self.scopes, "expires_at": self.expires_at})
+    }
+
     pub fn require(&self, scope: &str) -> Result<(), AppError> {
         if self.scopes.iter().any(|value| value == scope) {
             Ok(())
@@ -608,12 +624,13 @@ impl McpUser {
     }
 }
 
-impl FromRequestParts<AppState> for McpUser {
+impl<S: Send + Sync> FromRequestParts<S> for McpUser
+where
+    crate::ports::CredentialDb: axum::extract::FromRef<S>,
+{
     type Rejection = AppError;
-    async fn from_request_parts(
-        parts: &mut Parts,
-        state: &AppState,
-    ) -> Result<Self, Self::Rejection> {
+    async fn from_request_parts(parts: &mut Parts, state: &S) -> Result<Self, Self::Rejection> {
+        let crate::ports::CredentialDb(mut db) = axum::extract::FromRef::from_ref(state);
         let unauthorized = || AppError::Unauthorized("Invalid or expired MCP token".into());
         let bearer = parts
             .headers
@@ -623,7 +640,6 @@ impl FromRequestParts<AppState> for McpUser {
             .and_then(|v| v.strip_prefix("zoo_mcp_at_"))
             .filter(|v| v.len() == 64 && v.bytes().all(|b| b.is_ascii_hexdigit()))
             .ok_or_else(unauthorized)?;
-        let mut db = state.db.clone();
         let mut tx = db.transaction().await?;
         let value = one(&mut tx, "SELECT json_build_object('id',u.id,'client',c.id,'name',c.display_name,'scopes',g.scopes::jsonb,'expires_at',floor(extract(epoch from least(t.expires_at,g.expires_at,c.expires_at)))::bigint)::text
             FROM mcp_oauth_credentials t JOIN mcp_oauth_grants g ON g.code_hash=t.grant_hash

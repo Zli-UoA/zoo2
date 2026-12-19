@@ -90,7 +90,7 @@ impl Metrics {
         out.push_str(&format!(
             "# HELP zoo_dispatch_queue_depth Undelivered, unexpired deliveries (cluster-wide, every replica reports the same value; aggregate with max or avg, not sum).\n# TYPE zoo_dispatch_queue_depth gauge\nzoo_dispatch_queue_depth {depth}\n# HELP zoo_dispatch_oldest_pending_seconds Age of the oldest undelivered, unexpired delivery (cluster-wide; aggregate with max).\n# TYPE zoo_dispatch_oldest_pending_seconds gauge\nzoo_dispatch_oldest_pending_seconds {oldest}\n"
         ));
-        let (open_total, open_hosts) = super::circuit::global().open_hosts();
+        let (open_total, open_hosts) = crate::global().open_hosts();
         out.push_str("# HELP zoo_dispatch_circuit_open Destination hosts whose circuit is open (top hosts only).\n# TYPE zoo_dispatch_circuit_open gauge\n");
         for host in open_hosts {
             out.push_str(&format!(

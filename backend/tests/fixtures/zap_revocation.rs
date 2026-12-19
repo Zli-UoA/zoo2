@@ -9,7 +9,7 @@ async fn pending_operation_cannot_cross_reconsent_or_republication() -> anyhow::
     let id = uuid::Uuid::new_v4().to_string();
     crate::auth::test_actor(&mut db, &id).await?;
     let mut tx = db.transaction().await?;
-    super::super::test_ui_installation(&mut tx, &id).await?;
+    test_ui_installation(&mut tx, &id).await?;
     for sql in [
         "INSERT INTO zap_versions(app_id,id,label,definition,status) VALUES($1,$1,$1,'{\"manifest\":{\"api\":2,\"entry\":\"index.html\",\"bytes\":1,\"sha256\":\"\"}}','approved')",
         "INSERT INTO zap_releases(app_id,version_id,installation_revision) VALUES($1,$1,1)",
@@ -61,11 +61,35 @@ async fn pending_operation_cannot_cross_reconsent_or_republication() -> anyhow::
         Err(AppError::NotFound(_))
     ));
     let before_disable = authorize().await?;
-    super::super::test_reapprove(&mut db, &id).await?;
+    test_reapprove(&mut db, &id).await?;
     assert!(matches!(
         before_disable.recheck(&ZapTransport).await,
         Err(AppError::NotFound(_))
     ));
     authorize().await?;
+    Ok(())
+}
+
+async fn test_reapprove(db: &mut toasty::Db, id: &str) -> anyhow::Result<()> {
+    for active in [false, true] {
+        toasty::sql::statement("UPDATE app_installations SET active=$2 WHERE app_id=$1")
+            .bind(id)
+            .bind(active)
+            .exec(&mut *db)
+            .await?;
+    }
+    Ok(())
+}
+
+async fn test_ui_installation(tx: &mut toasty::Transaction<'_>, id: &str) -> anyhow::Result<()> {
+    for statement in [
+        "INSERT INTO apps(id,owner_id,bot_user_id,name,status) VALUES($1,$1,$1,$1,'installed')",
+        r#"INSERT INTO app_installations(id,app_id,scopes,revision) VALUES($1,$1,'["ui:write"]',1)"#,
+    ] {
+        toasty::sql::statement(statement)
+            .bind(id)
+            .exec(&mut *tx)
+            .await?;
+    }
     Ok(())
 }

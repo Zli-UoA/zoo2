@@ -209,10 +209,7 @@ pub async fn read_participants(
     toasty::sql::statement(format!("SET LOCAL statement_timeout={timeout_ms}"))
         .exec(&mut tx)
         .await?;
-    let actor = crate::apps::events::Actor {
-        user: viewer.clone(),
-        principal: None,
-    };
+    let actor = crate::apps::events::Actor::authenticated_user(viewer.clone().into());
     actor.channel(&mut tx, channel_id, false).await?;
     let participants =
         crate::apps::one(&mut tx, participants_sql(), &[root_id, channel_id]).await?;
@@ -262,10 +259,7 @@ async fn thread_operation(
     let root = crate::apps::one(&mut tx, root_query, &[&id]).await?;
     let root_id = root["id"].as_str().unwrap();
     let channel_id = root["channel_id"].as_str().unwrap();
-    let actor = crate::apps::events::Actor {
-        user: auth.clone(),
-        principal: None,
-    };
+    let actor = crate::apps::events::Actor::authenticated_user(auth.clone().into());
     let channel = actor
         .channel(
             &mut tx,

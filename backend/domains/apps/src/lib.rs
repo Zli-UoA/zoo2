@@ -420,3 +420,85 @@ pub use component_backfill::{
     backfill_ui_document, backfill_unfurl_components, restore_ui_document,
     restore_unfurl_components,
 };
+
+mod db;
+pub mod error;
+mod platform;
+pub mod ports;
+pub use error::AppError;
+pub use platform::*;
+pub mod delivery;
+pub mod dispatch_metrics;
+pub mod events;
+pub mod files;
+pub mod grants;
+pub mod management;
+pub mod mcp_oauth;
+pub mod oauth;
+pub mod ui;
+
+use db::rows::{one, query};
+use ports::{AppState, AuthUser};
+use serde::{Deserialize, Serialize};
+use serde_json::{Value, json};
+
+async fn no_store(
+    axum::extract::State(state): axum::extract::State<AppState>,
+    response: axum::response::Response,
+) -> axum::response::Response {
+    state.host.no_store(response)
+}
+async fn revalidate_read(
+    axum::extract::State(state): axum::extract::State<AppState>,
+    response: axum::response::Response,
+) -> axum::response::Response {
+    state.host.revalidate_read(response)
+}
+fn apps_forbidden() -> AppError {
+    AppError::Coded {
+        status: axum::http::StatusCode::FORBIDDEN,
+        code: "E2EE_APPS_FORBIDDEN",
+        message: "Apps cannot use encrypted channels".into(),
+        extra: Default::default(),
+    }
+}
+
+pub mod resources;
+
+#[cfg(feature = "test-support")]
+pub mod test_support {
+    use super::*;
+
+    pub async fn mint(
+        tx: &mut toasty::Transaction<'_>,
+        installation: &str,
+        user: Option<&str>,
+        scopes: &Value,
+    ) -> Result<Value, AppError> {
+        platform::mint(tx, installation, user, scopes).await
+    }
+
+    pub async fn lock_installation(
+        tx: &mut toasty::Transaction<'_>,
+        id: &str,
+    ) -> Result<(), AppError> {
+        platform::lock_installation(tx, id).await
+    }
+
+    pub async fn live_credential(
+        tx: &mut toasty::Transaction<'_>,
+        credential: &str,
+        installation: &str,
+        scopes: &[&str],
+    ) -> Result<(), AppError> {
+        platform::live_credential(tx, credential, installation, scopes).await
+    }
+
+    pub async fn http_candidate_ids(db: &toasty::Db) -> Result<Vec<String>, AppError> {
+        Ok(delivery::http_candidates(db)
+            .await?
+            .into_iter()
+            .map(|row| row["id"].as_str().expect("installation ID").to_owned())
+            .collect())
+    }
+}

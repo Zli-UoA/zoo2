@@ -78,7 +78,7 @@ fn bot_device(p: &Principal) -> Result<AuthUser, AppError> {
     }
     p.require(E2EE_DEVICE_SCOPE)?;
     debug_assert!(p.is_bot_device());
-    Ok(p.actor())
+    Ok(p.actor().into())
 }
 
 async fn register_device(

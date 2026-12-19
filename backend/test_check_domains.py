@@ -72,6 +72,25 @@ class OwnershipTests(unittest.TestCase):
             with self.assertRaisesRegex(SystemExit, "cannot include files outside"):
                 list(check_domains.writes(path, include_root=domain))
 
+    def test_apps_adapters_cannot_write_owned_tables_on_either_path_style(self):
+        for style in (PurePosixPath, PureWindowsPath):
+            for name in ("apps/management.rs", "bin/zoo_dispatcher.rs"):
+                path = style("src", name)
+                self.assertTrue(check_domains.forbids_owned_writes(path, check_domains.source_domain(path)))
+
+    def test_apps_cannot_include_backend_sources_with_either_separator(self):
+        with tempfile.TemporaryDirectory() as root:
+            backend = Path(root)
+            path = backend / "domains/apps/src/platform.rs"
+            path.parent.mkdir(parents=True)
+            for relative in ("../../../src/apps/mod.rs", r"..\..\..\src\apps\mod.rs"):
+                with self.subTest(relative=relative):
+                    path.write_text(f'include_str!(r"{relative}");')
+                    with self.assertRaisesRegex(SystemExit, "cannot include backend sources"):
+                        list(check_domains.writes(path, forbidden_root=backend / "src"))
+            path.write_text('// UPDATE events only after approval.\nlet sql = "UPDATE apps SET status=\'installed\'";')
+            self.assertEqual(list(check_domains.writes(path)), [("update", "apps")])
+
     def test_row_locks_are_not_writes(self):
         sql = """
             SELECT id FROM attachments FOR UPDATE NOWAIT;
@@ -119,6 +138,17 @@ class OwnershipTests(unittest.TestCase):
             with self.subTest(dep=dep), self.assertRaisesRegex(SystemExit, "independent leaves"):
                 check_domains.check_dependencies("apps", [dep])
         check_domains.check_dependencies("apps", [{"name": "serde", "rename": "backend"}])
+
+    def test_only_apps_can_depend_on_the_existing_component_contract(self):
+        dep = {
+            "name": "zoo-components",
+            "path": str(Path.cwd().parent / "crates/zoo-components"),
+        }
+        check_domains.check_dependencies("apps", [dep])
+        with self.assertRaisesRegex(SystemExit, "independent leaves"):
+            check_domains.check_dependencies("core", [dep])
+        with self.assertRaisesRegex(SystemExit, "independent leaves"):
+            check_domains.check_dependencies("apps", [{**dep, "path": "/local/helper"}])
 
     def test_missing_schema_requires_explicit_deploy_build(self):
         with tempfile.TemporaryDirectory() as root, patch.dict(os.environ):

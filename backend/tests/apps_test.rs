@@ -6937,10 +6937,18 @@ async fn live_credential_binds_the_token_to_its_installation_and_scopes() -> any
     .await?;
     let credential = row["credential"].as_str().unwrap();
     let installation = row["installation"].as_str().unwrap();
-    backend::apps::live_credential(&mut tx, credential, installation, &["messages:read"]).await?;
+    citadel_apps::test_support::live_credential(
+        &mut tx,
+        credential,
+        installation,
+        &["messages:read"],
+    )
+    .await?;
     for (requested, scope) in [("other", "messages:read"), (installation, "users:read")] {
         assert!(matches!(
-            backend::apps::live_credential(&mut tx, credential, requested, &[scope]).await,
+            citadel_apps::test_support::live_credential(&mut tx, credential, requested, &[scope])
+                .await
+                .map_err(backend::error::AppError::from),
             Err(backend::error::AppError::Unauthorized(_))
         ));
     }

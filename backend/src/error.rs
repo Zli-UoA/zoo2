@@ -504,3 +504,59 @@ impl From<citadel_zap::Error> for AppError {
         }
     }
 }
+
+impl From<citadel_apps::AppError> for AppError {
+    fn from(error: citadel_apps::AppError) -> Self {
+        match error {
+            citadel_apps::AppError::RateLimited => Self::RateLimited,
+            citadel_apps::AppError::Database(value) => Self::Database(value),
+            citadel_apps::AppError::NotFound(value) => Self::NotFound(value),
+            citadel_apps::AppError::BadRequest(value) => Self::BadRequest(value),
+            citadel_apps::AppError::Conflict(value) => Self::Conflict(value),
+            citadel_apps::AppError::Forbidden(value) => Self::Forbidden(value),
+            citadel_apps::AppError::Unauthorized(value) => Self::Unauthorized(value),
+            citadel_apps::AppError::BadGateway(value) => Self::BadGateway(value),
+            citadel_apps::AppError::ServiceUnavailable(value) => Self::ServiceUnavailable(value),
+            citadel_apps::AppError::Internal(value) => Self::Internal(value),
+            citadel_apps::AppError::Coded {
+                status,
+                code,
+                message,
+                extra,
+            } => Self::Coded {
+                status,
+                code,
+                message,
+                extra,
+            },
+        }
+    }
+}
+
+impl From<AppError> for citadel_apps::AppError {
+    fn from(error: AppError) -> Self {
+        match error {
+            AppError::RateLimited => Self::RateLimited,
+            AppError::Database(value) => Self::Database(value),
+            AppError::NotFound(value) => Self::NotFound(value),
+            AppError::BadRequest(value) => Self::BadRequest(value),
+            AppError::Conflict(value) => Self::Conflict(value),
+            AppError::Forbidden(value) => Self::Forbidden(value),
+            AppError::Unauthorized(value) => Self::Unauthorized(value),
+            AppError::BadGateway(value) => Self::BadGateway(value),
+            AppError::ServiceUnavailable(value) => Self::ServiceUnavailable(value),
+            AppError::Internal(value) => Self::Internal(value),
+            AppError::Coded {
+                status,
+                code,
+                message,
+                extra,
+            } => Self::Coded {
+                status,
+                code,
+                message,
+                extra,
+            },
+        }
+    }
+}
