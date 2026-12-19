@@ -80,6 +80,15 @@ impl Env {
             .unwrap();
         let response = self.app.clone().oneshot(request).await.unwrap();
         let status = response.status();
+        if path.starts_with("/api/attachments/")
+            || (method == "GET" && path.starts_with("/api/messages?"))
+        {
+            assert_eq!(
+                response.headers()["cache-control"],
+                "private, no-store",
+                "{method} {path}"
+            );
+        }
         let bytes = to_bytes(response.into_body(), usize::MAX).await.unwrap();
         (
             status,

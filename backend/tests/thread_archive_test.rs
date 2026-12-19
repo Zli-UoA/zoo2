@@ -37,7 +37,12 @@ async fn response(
         .await?;
     let status = response.status();
     if path.starts_with("/api/threads") {
-        assert_eq!(response.headers()["cache-control"], "no-store");
+        let expected = if method == "GET" && status.is_success() {
+            "private, no-cache"
+        } else {
+            "no-store"
+        };
+        assert_eq!(response.headers()["cache-control"], expected);
     }
     let bytes = to_bytes(response.into_body(), 1024 * 1024).await?;
     Ok((status, serde_json::from_slice(&bytes)?))

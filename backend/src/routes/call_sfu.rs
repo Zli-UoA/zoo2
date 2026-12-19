@@ -41,12 +41,22 @@ const BRIDGE_POLL_WAIT: Duration = Duration::from_secs(25);
 
 pub fn router() -> Router<AppState> {
     Router::new()
-        .route("/api/channels/{id}/call/sfu/join", post(join))
+        .route(
+            "/api/channels/{id}/call/sfu/join",
+            post(join).layer(axum::middleware::map_response(
+                crate::routes::response::sensitive,
+            )),
+        )
         .route("/api/channels/{id}/call/sfu/cf/publish", post(cf_publish))
         .route("/api/channels/{id}/call/sfu/cf/pull", post(cf_pull))
         .route("/api/channels/{id}/call/sfu/cf/answer", post(cf_answer))
         .route("/internal/sfu-bridge/register", post(bridge_register))
-        .route("/internal/sfu-bridge/rooms", get(bridge_rooms))
+        .route(
+            "/internal/sfu-bridge/rooms",
+            get(bridge_rooms).layer(axum::middleware::map_response(
+                crate::routes::response::sensitive,
+            )),
+        )
         .route("/internal/sfu-bridge/cf/session", post(bridge_cf_session))
         .route("/internal/sfu-bridge/cf/publish", post(bridge_cf_publish))
         .route("/internal/sfu-bridge/cf/pull", post(bridge_cf_pull))
