@@ -1,16 +1,18 @@
 use axum::{
     Json, Router,
     extract::{Path, Query, State},
-    http::{HeaderValue, header},
     middleware,
-    response::Response,
+    response::{IntoResponse, Response},
     routing::{get, post},
 };
 use serde::Deserialize;
 use serde_json::{Value, json};
 
 use crate::{
-    auth::AuthUser, db::get_current_txid, error::AppError, routes::response::ApiResponse,
+    auth::AuthUser,
+    db::get_current_txid,
+    error::AppError,
+    routes::response::{ApiResponse, CachePolicy, legacy_no_store, revalidate_read},
     state::AppState,
 };
 
@@ -25,19 +27,15 @@ pub const THREAD_PARTICIPANTS_READ_TIMEOUT_MS: u64 = 5_000;
 
 pub fn router() -> Router<AppState> {
     Router::new()
-        .route("/api/threads", get(list_threads))
+        .route(
+            "/api/threads",
+            get(list_threads).layer(middleware::map_response(revalidate_read)),
+        )
         .route("/api/threads/{id}", get(thread_detail))
         .route("/api/threads/{id}/join", post(join_thread))
         .route("/api/threads/{id}/leave", post(leave_thread))
         .route("/api/threads/{id}/unarchive", post(unarchive_thread))
-        .layer(middleware::map_response(
-            |mut response: Response| async move {
-                response
-                    .headers_mut()
-                    .insert(header::CACHE_CONTROL, HeaderValue::from_static("no-store"));
-                response
-            },
-        ))
+        .layer(middleware::map_response(legacy_no_store))
 }
 
 #[derive(Default, Deserialize)]
@@ -146,7 +144,7 @@ async fn thread_detail(
     auth: AuthUser,
     Path(id): Path<String>,
     Query(query): Query<DetailQuery>,
-) -> Result<Json<ApiResponse<Value>>, AppError> {
+) -> Result<Response, AppError> {
     thread_operation(state, auth, id, "read", query.with_participants()).await
 }
 
@@ -155,7 +153,7 @@ async fn join_thread(
     auth: AuthUser,
     Path(id): Path<String>,
     Query(query): Query<DetailQuery>,
-) -> Result<Json<ApiResponse<Value>>, AppError> {
+) -> Result<Response, AppError> {
     thread_operation(state, auth, id, "join", query.with_participants()).await
 }
 
@@ -164,7 +162,7 @@ async fn leave_thread(
     auth: AuthUser,
     Path(id): Path<String>,
     Query(query): Query<DetailQuery>,
-) -> Result<Json<ApiResponse<Value>>, AppError> {
+) -> Result<Response, AppError> {
     thread_operation(state, auth, id, "leave", query.with_participants()).await
 }
 
@@ -173,7 +171,7 @@ async fn unarchive_thread(
     auth: AuthUser,
     Path(id): Path<String>,
     Query(query): Query<DetailQuery>,
-) -> Result<Json<ApiResponse<Value>>, AppError> {
+) -> Result<Response, AppError> {
     thread_operation(state, auth, id, "unarchive", query.with_participants()).await
 }
 
@@ -228,7 +226,7 @@ async fn thread_operation(
     id: String,
     operation: &str,
     with_participants: bool,
-) -> Result<Json<ApiResponse<Value>>, AppError> {
+) -> Result<Response, AppError> {
     uuid::Uuid::parse_str(&id).map_err(|_| AppError::BadRequest("Invalid message ID".into()))?;
     let mut db = state.db.clone();
     let mut tx = db.transaction().await?;
@@ -379,7 +377,13 @@ async fn thread_operation(
         row["participant_count"] = participants["count"].clone();
         row["participants"] = participants["items"].clone();
     }
-    Ok(Json(ApiResponse::new(row, txid)))
+    let response = Json(ApiResponse::new(row, txid)).into_response();
+    // The detail is membership and archive metadata, including in encrypted channels.
+    // DM membership is sensitive. Other channel metadata can be revalidated.
+    if operation == "read" && channel["is_dm"] != true {
+        return Ok(revalidate_read(response).await);
+    }
+    Ok(CachePolicy::NoStore.apply(response))
 }
 
 pub async fn archive_idle_threads(db: &toasty::Db) -> Result<(), AppError> {

@@ -1,14 +1,15 @@
 use axum::{
     extract::Request,
-    http::{HeaderValue, header},
+    http::{HeaderMap, HeaderValue, StatusCode, header},
     middleware::Next,
-    response::Response,
+    response::{IntoResponse, Response},
 };
 use serde::{Deserialize, Serialize};
 
 #[derive(Clone, Copy)]
 pub(crate) enum CachePolicy {
     Sensitive,
+    NoStore,
     PrivateRevalidate,
 }
 
@@ -16,6 +17,7 @@ impl CachePolicy {
     pub(crate) fn apply(self, mut response: Response) -> Response {
         let cache_control = match self {
             Self::Sensitive => "private, no-store",
+            Self::NoStore => "no-store",
             Self::PrivateRevalidate => "private, no-cache",
         };
         response.headers_mut().insert(
@@ -45,6 +47,22 @@ pub(crate) async fn sensitive(response: Response) -> Response {
     CachePolicy::Sensitive.apply(response)
 }
 
+// On routers with an existing no-store policy, keep that value on writes and errors.
+pub(crate) async fn legacy_no_store(response: Response) -> Response {
+    if response.extensions().get::<CachePolicy>().is_some() {
+        return response;
+    }
+    CachePolicy::NoStore.apply(response)
+}
+
+// Use on the GET method before attaching write handlers. Axum also routes HEAD here.
+pub(crate) async fn revalidate_read(response: Response) -> Response {
+    if response.status().is_success() {
+        return CachePolicy::PrivateRevalidate.apply(response);
+    }
+    response
+}
+
 // Keep explicitly selected policies and existing route-specific headers, e.g. Electric.
 pub(crate) async fn api_cache_default(request: Request, next: Next) -> Response {
     let path = request.uri().path();
@@ -64,6 +82,33 @@ pub(crate) fn json_etag(body: &[u8]) -> String {
             .map(|byte| format!("{byte:02x}"))
             .collect::<String>()
     )
+}
+
+pub(crate) fn conditional_json(
+    headers: &HeaderMap,
+    body: impl Into<axum::body::Body> + AsRef<[u8]>,
+) -> Response {
+    let etag = json_etag(body.as_ref());
+    let matches = headers
+        .get_all(header::IF_NONE_MATCH)
+        .iter()
+        .filter_map(|value| value.to_str().ok())
+        .flat_map(|value| value.split(','))
+        .any(|value| {
+            let value = value.trim();
+            value == "*" || value.strip_prefix("W/").unwrap_or(value) == etag
+        });
+    let response = if matches {
+        (StatusCode::NOT_MODIFIED, [(header::ETAG, etag)]).into_response()
+    } else {
+        (
+            [(header::CONTENT_TYPE, "application/json")],
+            [(header::ETAG, etag)],
+            Response::new(body.into()),
+        )
+            .into_response()
+    };
+    CachePolicy::PrivateRevalidate.apply(response)
 }
 
 /// 書き込み系 REST API の共通レスポンスエンベロープ

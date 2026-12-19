@@ -95,14 +95,17 @@ async fn notification_settings_round_trip_and_authorization() -> anyhow::Result<
 
     let path = format!("/api/channels/{channel}/notification-settings");
 
-    // 既定値は mentions。読み取りは no-store。
+    // 既定値は mentions。読み取りの再利用には認証付きの再検証が必要。
     let (status, headers, value) = send(&app, &owner, "GET", &path, json!({})).await?;
     assert_eq!(status, StatusCode::OK);
-    assert_eq!(headers["cache-control"], "no-store");
+    assert_eq!(headers["cache-control"], "private, no-cache");
     assert_eq!(value, json!({"level": "mentions"}));
 
     // 保存して再取得。書き込みは data/txid 形式で、 Shape 変更があるので txid が入る。
-    let written = ok(&app, &owner, "PATCH", &path, json!({"level": "all"})).await?;
+    let (status, headers, written) =
+        send(&app, &owner, "PATCH", &path, json!({"level": "all"})).await?;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(headers["cache-control"], "no-store");
     assert_eq!(written["data"], json!({"level": "all"}));
     assert!(written["txid"].is_string());
     assert_eq!(
@@ -166,7 +169,9 @@ async fn notification_settings_round_trip_and_authorization() -> anyhow::Result<
         ),
     ] {
         for method in ["GET", "PATCH"] {
-            let (status, _, _) = send(&app, user, method, &path, json!({"level": "mute"})).await?;
+            let (status, headers, _) =
+                send(&app, user, method, &path, json!({"level": "mute"})).await?;
+            assert_eq!(headers["cache-control"], "no-store");
             assert_eq!(status, StatusCode::NOT_FOUND, "{method} {path}");
         }
     }

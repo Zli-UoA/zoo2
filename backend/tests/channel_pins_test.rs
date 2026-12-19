@@ -237,14 +237,48 @@ async fn pin_unpin_and_reorder_are_ordered_and_versioned() {
         .call_with_headers("GET", "/api/channel-pins", Some(&alice), Value::Null)
         .await;
     assert_eq!(status, StatusCode::OK, "{body}");
-    // 端末ごとに版と並びが変わるので、プロキシやブラウザーに残させない。
+    // アカウントを区別し、再利用前に現在の版と閲覧権限を確かめる。
     assert_eq!(
         headers
             .get("cache-control")
             .and_then(|value| value.to_str().ok()),
-        Some("no-store")
+        Some("private, no-cache")
     );
     assert_eq!(body, json!({ "pins": [], "version": 0 }));
+
+    let etag = &headers["etag"];
+    for (method, validator, status) in [
+        ("HEAD", None, StatusCode::OK),
+        ("GET", Some(etag), StatusCode::NOT_MODIFIED),
+    ] {
+        let mut request = Request::builder()
+            .method(method)
+            .uri("/api/channel-pins")
+            .header("x-dev-user", &alice);
+        if let Some(validator) = validator {
+            request = request.header("if-none-match", validator);
+        }
+        let response = env
+            .app
+            .clone()
+            .oneshot(request.body(Body::empty()).unwrap())
+            .await
+            .unwrap();
+        assert_eq!(response.status(), status);
+        for name in ["cache-control", "etag", "vary"] {
+            assert_eq!(
+                response.headers().get_all(name),
+                headers.get_all(name),
+                "{name}"
+            );
+        }
+        assert!(
+            to_bytes(response.into_body(), usize::MAX)
+                .await
+                .unwrap()
+                .is_empty()
+        );
+    }
 
     let first = env.channel(&alice, false, &[]).await;
     let second = env.channel(&alice, false, &[]).await;
@@ -253,6 +287,22 @@ async fn pin_unpin_and_reorder_are_ordered_and_versioned() {
     assert_eq!(status, StatusCode::OK, "{body}");
     assert_eq!(body["data"]["version"], 1);
     assert_eq!(pinned_ids(&body["data"]), vec![second.clone()]);
+
+    let changed = env
+        .app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .uri("/api/channel-pins")
+                .header("x-dev-user", &alice)
+                .header("if-none-match", etag)
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(changed.status(), StatusCode::OK);
+    assert_ne!(changed.headers()["etag"], *etag);
 
     let (status, body) = env.pin(&alice, &first, Some(1)).await;
     assert_eq!(status, StatusCode::OK, "{body}");

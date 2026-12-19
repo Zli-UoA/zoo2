@@ -3310,7 +3310,8 @@ async fn emoji_catalog_supports_etag_revalidation_and_sync() -> anyhow::Result<(
         let mut r = Request::builder()
             .method("GET")
             .uri("/api/emojis")
-            .header("x-dev-user", &f.owner);
+            .header("x-dev-user", &f.owner)
+            .header("Origin", "https://example.com");
         if let Some(value) = if_none_match {
             r = r.header("if-none-match", value);
         }
@@ -3323,6 +3324,17 @@ async fn emoji_catalog_supports_etag_revalidation_and_sync() -> anyhow::Result<(
         let first = get(None).await;
         assert_eq!(first.status(), StatusCode::OK);
         assert_eq!(first.headers()["cache-control"], "private, no-cache");
+        assert_eq!(first.headers().get_all("cache-control").iter().count(), 1);
+        let vary = first.headers().get_all("vary");
+        let varies_on = |expected: &str| {
+            vary.iter()
+                .filter_map(|v| v.to_str().ok())
+                .flat_map(|v| v.split(','))
+                .any(|name| name.trim().eq_ignore_ascii_case(expected))
+        };
+        for name in ["Origin", "Authorization", "X-Dev-User"] {
+            assert!(varies_on(name), "Missing Vary on {name}");
+        }
         let etag = first.headers()["etag"].to_str()?.to_owned();
         let mut matched = true;
         // 弱いETagと複数値でも一致し、本文なしの304になる。
@@ -3332,6 +3344,8 @@ async fn emoji_catalog_supports_etag_revalidation_and_sync() -> anyhow::Result<(
                 matched = false;
                 break;
             }
+            assert_eq!(cached.headers()["cache-control"], "private, no-cache");
+            assert_eq!(cached.headers().get_all("vary"), vary);
             if cached.headers()["etag"] != etag.as_str() {
                 matched = false;
                 break;

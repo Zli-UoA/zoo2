@@ -6,50 +6,93 @@ use super::{
 use axum::{
     Json, Router,
     extract::{Path, State},
+    middleware,
     routing::{delete, get, patch, post},
 };
 
+use crate::routes::response::{conditional_json, json_etag, revalidate_read};
+
 pub fn router() -> Router<AppState> {
     Router::new()
-        .route("/api/users/me/profile", get(my_profile).patch(profile))
-        .route("/api/users/{id}/profile", get(user_profile))
+        .route(
+            "/api/users/me/profile",
+            get(my_profile)
+                .layer(middleware::map_response(revalidate_read))
+                .patch(profile),
+        )
+        .route(
+            "/api/users/{id}/profile",
+            get(user_profile).layer(middleware::map_response(revalidate_read)),
+        )
         .route("/api/users/{id}/guest", patch(guest_status))
         .route("/api/presence/heartbeat", post(heartbeat))
         .route(
             "/api/channels/{channel}/settings",
-            get(channel_settings).patch(settings),
+            get(channel_settings)
+                .layer(middleware::map_response(revalidate_read))
+                .patch(settings),
         )
         .route("/api/channels/{channel}/view", post(view))
-        .route("/api/conversation-views", get(views))
+        .route(
+            "/api/conversation-views",
+            get(views).layer(middleware::map_response(revalidate_read)),
+        )
         .route("/api/channels/{channel}/history", delete(clear_history))
-        .route("/api/channels/{channel}/pins", get(pins).post(add_pin))
+        .route(
+            "/api/channels/{channel}/pins",
+            get(pins)
+                .layer(middleware::map_response(revalidate_read))
+                .post(add_pin),
+        )
         .route(
             "/api/channels/{channel}/pins/{kind}/{id}",
             delete(remove_pin),
         )
         .route("/api/stars", get(stars).post(add_star))
         .route("/api/stars/{kind}/{id}", delete(remove_star))
-        .route("/api/emoji-service", get(emoji_service))
-        .route("/api/emoji-shortcodes", get(emoji_shortcodes))
-        .route("/api/emoji-accounts", get(emoji_accounts))
+        .route(
+            "/api/emoji-service",
+            get(emoji_service).layer(middleware::map_response(revalidate_read)),
+        )
+        .route(
+            "/api/emoji-shortcodes",
+            get(emoji_shortcodes).layer(middleware::map_response(revalidate_read)),
+        )
+        .route(
+            "/api/emoji-accounts",
+            get(emoji_accounts).layer(middleware::map_response(revalidate_read)),
+        )
         .route("/api/emojis", get(emojis).post(put_emoji))
         // 静的ルートでも、登録可能な名前 `sync` の取得・削除は名前指定のハンドラーへ渡す。
         .route(
             "/api/emojis/sync",
-            post(sync_emojis)
-                .get(sync_named_emoji)
+            get(sync_named_emoji)
+                .layer(middleware::map_response(revalidate_read))
+                .post(sync_emojis)
+                .layer(middleware::map_response(revalidate_read))
                 .delete(remove_sync_named_emoji),
         )
         .route(
             "/api/emojis/upload",
             get(upload_named_emoji)
+                .layer(middleware::map_response(revalidate_read))
                 .post(upload_emoji)
                 .delete(remove_upload_named_emoji)
                 .layer(axum::extract::DefaultBodyLimit::max(3 * 1024 * 1024)),
         )
         .route("/api/emoji-images/{id}", get(emoji_image))
-        .route("/api/emojis/{name}", get(emoji).delete(remove_emoji))
-        .route("/api/workspace", get(workspace).patch(update_workspace))
+        .route(
+            "/api/emojis/{name}",
+            get(emoji)
+                .layer(middleware::map_response(revalidate_read))
+                .delete(remove_emoji),
+        )
+        .route(
+            "/api/workspace",
+            get(workspace)
+                .layer(middleware::map_response(revalidate_read))
+                .patch(update_workspace),
+        )
         .route("/api/usergroups", get(groups).post(create_group))
         .route("/api/usergroups/{id}", patch(update_group))
         .route(
@@ -105,7 +148,7 @@ pub fn router() -> Router<AppState> {
         )
         .route("/api/apps/v1/stars", get(stars).post(add_star))
         .route("/api/apps/v1/stars/{kind}/{id}", delete(remove_star))
-        .route("/api/apps/v1/emojis", get(emojis).post(put_emoji))
+        .route("/api/apps/v1/emojis", get(app_emojis).post(put_emoji))
         .route(
             "/api/apps/v1/emojis/upload",
             get(upload_named_emoji)
@@ -622,46 +665,40 @@ async fn emoji_service(_user: crate::auth::AuthUser) -> Result<Json<Value>, AppE
     ))
 }
 
-/// 一覧本文とそのsha256のETag。ブラウザーのHTTPキャッシュ（max-age）は使わず、再検証だけを安くする。
-async fn emoji_catalog(s: &AppState) -> Result<(String, String), AppError> {
+async fn emoji_catalog(s: &AppState) -> Result<Value, AppError> {
     let mut db = s.db.clone();
     let mut tx = db.transaction().await?;
-    let body = json!(citadel_media::workspace_emoji::list_displayed(&mut tx).await?).to_string();
-    let etag = crate::routes::response::json_etag(body.as_bytes());
-    Ok((body, etag))
+    Ok(json!(
+        citadel_media::workspace_emoji::list_displayed(&mut tx).await?
+    ))
 }
-fn etag_matches(headers: &axum::http::HeaderMap, etag: &str) -> bool {
-    headers
-        .get_all(axum::http::header::IF_NONE_MATCH)
-        .iter()
-        .filter_map(|v| v.to_str().ok())
-        .flat_map(|v| v.split(','))
-        .any(|v| {
-            let v = v.trim();
-            v == "*" || v.strip_prefix("W/").unwrap_or(v) == etag
-        })
-}
+
 async fn emojis(
     State(s): State<AppState>,
     a: Actor,
     headers: axum::http::HeaderMap,
 ) -> Result<axum::response::Response, AppError> {
-    use axum::{http::header, response::IntoResponse};
+    use axum::response::IntoResponse;
     a.require("emoji:read")?;
-    let (body, etag) = emoji_catalog(&s).await?;
-    let cache = [(header::ETAG, etag.clone())];
-    let policy = crate::routes::response::CachePolicy::PrivateRevalidate;
-    if etag_matches(&headers, &etag) {
-        return Ok(policy.apply((axum::http::StatusCode::NOT_MODIFIED, cache).into_response()));
+    let catalog = emoji_catalog(&s).await?;
+    if a.principal.is_some() {
+        return Ok(Json(catalog).into_response());
     }
-    Ok(policy.apply((cache, [(header::CONTENT_TYPE, "application/json")], body).into_response()))
+    Ok(conditional_json(&headers, catalog.to_string()))
 }
+
+// Scoped app credentials can lose access independently of the representation.
+async fn app_emojis(State(s): State<AppState>, a: Actor) -> Result<Json<Value>, AppError> {
+    a.require("emoji:read")?;
+    Ok(Json(emoji_catalog(&s).await?))
+}
+
 /// 共有カタログを今すぐ再検証する。既存の60秒ゲートが最短間隔になり、現在のETagを返す。
 async fn sync_emojis(State(s): State<AppState>, a: Actor) -> Result<Json<Value>, AppError> {
     a.require("emoji:read")?;
     crate::emoji_service::sync(&s).await?;
-    let (_, etag) = emoji_catalog(&s).await?;
-    Ok(Json(json!({ "etag": etag })))
+    let body = emoji_catalog(&s).await?.to_string();
+    Ok(Json(json!({ "etag": json_etag(body.as_bytes()) })))
 }
 // Static upload routes must retain GET/DELETE for the valid shortcode `upload`.
 async fn upload_named_emoji(s: State<AppState>, a: Actor) -> Result<Json<Value>, AppError> {

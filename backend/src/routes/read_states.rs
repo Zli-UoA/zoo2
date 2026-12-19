@@ -1,9 +1,7 @@
 use axum::{
     Json, Router,
     extract::{Path, Query, State},
-    http::{HeaderValue, header},
     middleware,
-    response::Response,
     routing::get,
 };
 use serde::Deserialize;
@@ -15,7 +13,7 @@ use crate::{
     db::get_current_txid,
     error::AppError,
     models::{Channel, ChannelUser, Message},
-    routes::response::ApiResponse,
+    routes::response::{ApiResponse, legacy_no_store, revalidate_read},
     state::AppState,
 };
 
@@ -41,19 +39,17 @@ impl DetailsQuery {
 
 pub fn router() -> Router<AppState> {
     Router::new()
-        .route("/api/channel-read-states", get(list))
+        .route(
+            "/api/channel-read-states",
+            get(list).layer(middleware::map_response(revalidate_read)),
+        )
         .route(
             "/api/channels/{channel_id}/read-state",
-            get(show).post(mark_read),
+            get(show)
+                .layer(middleware::map_response(revalidate_read))
+                .post(mark_read),
         )
-        .layer(middleware::map_response(
-            |mut response: Response| async move {
-                response
-                    .headers_mut()
-                    .insert(header::CACHE_CONTROL, HeaderValue::from_static("no-store"));
-                response
-            },
-        ))
+        .layer(middleware::map_response(legacy_no_store))
 }
 
 async fn authorize(

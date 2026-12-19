@@ -49,7 +49,11 @@ pub fn router() -> Router<AppState> {
         .route("/api/apps/v1/post-grants/{id}", delete(revoke_grant))
         .route(
             "/api/workspace/app-settings",
-            get(workspace_settings).patch(update_workspace_settings),
+            get(workspace_settings)
+                .layer(axum::middleware::map_response(
+                    crate::routes::response::revalidate_read,
+                ))
+                .patch(update_workspace_settings),
         )
         .layer(axum::middleware::map_response(super::no_store))
 }
