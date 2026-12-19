@@ -75,7 +75,9 @@ const integrations = new Map([
     'federation/src/activitypub/' + file, [...federation, 'notification_storage_test'],
   ]),
   ['slack/src/queue_due.sql', queue],
-  ['zap/src/lib.rs', ['apps_test', 'app_console_test', 'standard_apps_test', 'message_components_test']],
+  ...['lib.rs', 'error.rs', 'outbound.rs', 'rows.rs'].map(file => [
+    'zap/src/' + file, ['apps_test', 'app_console_test', 'standard_apps_test', 'message_components_test'],
+  ]),
 ]);
 const domainPrefix = 'backend/domains/';
 // Catalog and storage modules can serve several HTTP routes and worker processes.
@@ -136,7 +138,7 @@ export function backendPackages(changes, graph, routeTestTargets = {}) {
       if (!Object.hasOwn(budgets, name) || name === 'citadel-core') return;
       const file = path.slice(domainPrefix.length);
       if (domain[3] === 'sql' && !knownSql.has(file) && !integrations.has(file)) return;
-      if (['citadel-calls', 'citadel-notify', 'citadel-federation'].includes(name) && !integrations.has(file) &&
+      if (['citadel-calls', 'citadel-notify', 'citadel-federation', 'citadel-zap'].includes(name) && !integrations.has(file) &&
           !['federation/src/lib.rs', 'federation/src/repository.rs', 'federation/src/post_delivery.rs', 'federation/src/error.rs'].includes(file)) return;
       if (name === 'citadel-media' && domain[3] === 'rs' && !mediaRust.has(file)) return;
       affected.add(name);

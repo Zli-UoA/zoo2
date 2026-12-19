@@ -654,6 +654,43 @@ test('standalone Federation notification changes select bulk-read storage covera
   }
 });
 
+test('ZAP selects its consumers and keeps full coverage for unknown and shared inputs', t => {
+  if (!hasTomllib) return t.skip('Requires tomllib');
+  const zap = { status: 'M', path: 'backend/domains/zap/src/outbound.rs' };
+  const read = name => readFileSync(new URL('../workflows/' + name + '.yaml', import.meta.url), 'utf8');
+  const queue = changes => selectMergeQueue('a'.repeat(40), read,
+    () => changes.map(({ status, path }) => status + '\0' + path + '\0').join(''));
+  const select = changes => [selectPrPlans(changes), {
+    ...queue(changes),
+    'ci-backend': selectWorkflowPlan('merge_group', 'ci-backend', changes),
+  }];
+  for (const plan of select([zap])) {
+    const { backend } = plan['ci-backend'];
+    assert.deepEqual(backend.packages, ['backend', 'citadel-zap']);
+    assert.ok(backend.legs.includes('roles'));
+    assert.ok(backend.targets.includes('apps_test'));
+    assert.ok(backend.targets.includes('standard_apps_test'));
+    assert.ok(plan['ci-components-query-budget']);
+    assert.ok(!plan['ci-home-query-budget']);
+  }
+  for (const plan of select([zap, { status: 'M', path: 'backend/src/routes/apns.rs' }])) {
+    assert.ok(plan['ci-backend'].backend.targets.includes('apns_test'));
+    assert.ok(plan['ci-backend'].backend.targets.includes('apps_test'));
+    assert.ok(BUDGET_WORKFLOWS.every(key => plan[key]));
+  }
+  for (const changes of [
+    [zap, { status: 'A', path: 'backend/domains/zap/src/unclassified.rs' }],
+    [zap, { status: 'M', path: 'backend/src/outbound_http.rs' }],
+    [{ ...zap, status: 'A' }, { status: 'D', path: 'backend/domains/zap/src/old_outbound.rs' }],
+  ]) {
+    for (const plan of select(changes)) {
+      assert.ok(plan['ci-backend'].backend.full);
+      assert.equal(plan['ci-backend'].backend.packages, undefined);
+      assert.ok(BUDGET_WORKFLOWS.every(key => plan[key]));
+    }
+  }
+});
+
 test('both call invite paths select missed-call notification tests', t => {
   if (!hasTomllib) return t.skip('Requires tomllib');
   for (const path of ['backend/src/routes/call_invites.rs', 'backend/domains/calls/src/call_invites.rs']) {

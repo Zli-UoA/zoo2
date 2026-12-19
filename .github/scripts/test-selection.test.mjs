@@ -191,7 +191,7 @@ test('full Rust partitions cover every current test once and retain ignored Acti
   assert.deepEqual(targets.sort(), files.filter(f => f.endsWith('.rs')).map(f => f.slice(0, -3)).sort());
   assert.deepEqual(commands.filter(args => args.includes('--lib')), [
     ['test', '--locked', '-p', 'backend', '--lib', 'activitypub::', '--', '--ignored', '--test-threads=1'],
-    ['test', '--lib', 'apps::zap::', '--', '--ignored', '--test-threads=1'],
+    ['test', '--locked', '-p', 'backend', '--lib', 'apps::zap::', '--', '--ignored', '--test-threads=1'],
   ]);
   assert.ok(cargoCommands({ ...backend, check: false }, 'roles', files)[0].includes('--include-ignored'));
 });
