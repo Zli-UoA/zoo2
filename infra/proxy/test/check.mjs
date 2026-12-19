@@ -60,10 +60,10 @@ while (true) {
 assert.equal(tail, '{"last":true}]');
 const authorization = { Authorization: 'Bearer valid-token' };
 
-for (const [method, path, status] of [
+for (const [method, path, status, cache = 'private, no-store'] of [
   ['GET', '/api/apps/v1/auth', 200],
-  ['POST', '/api/apps/oauth/token', 200],
-  ['GET', '/api/mcp/oauth/consent', 200],
+  ['POST', '/api/apps/oauth/token', 200, 'no-store'],
+  ['GET', '/api/mcp/oauth/consent', 200, 'no-store'],
   ['GET', '/api/e2ee/key_backup/versions/current', 200],
   ['HEAD', '/api/attachments/example/url', 200],
   ['POST', '/api/attachments/presign', 200],
@@ -71,7 +71,7 @@ for (const [method, path, status] of [
 ]) {
   const res = await request(path, { method, headers: authorization, redirect: 'manual' });
   assert.equal(res.status, status, path);
-  assert.equal(res.headers.get('cache-control'), 'private, no-store', path);
+  assert.equal(res.headers.get('cache-control'), cache, path);
 }
 
 for (const method of ['GET', 'HEAD']) {

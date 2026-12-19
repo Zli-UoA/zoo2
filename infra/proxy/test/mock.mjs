@@ -18,7 +18,7 @@ createServer(async (req, res) => {
       'Cache-Control': 'public, max-age=31536000, immutable' });
     return res.end('image bytes');
   }
-  res.setHeader('Cache-Control', sensitive);
+  res.setHeader('Cache-Control', path.includes('/oauth/') ? 'no-store' : sensitive);
   if (req.headers.authorization !== 'Bearer valid-token') {
     res.writeHead(401);
     return res.end('unauthenticated');
