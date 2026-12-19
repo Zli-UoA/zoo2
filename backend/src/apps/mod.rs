@@ -156,11 +156,12 @@ pub(crate) fn router(state: &AppState) -> axum::Router<AppState> {
         .merge(citadel_apps::files::router(&state))
         .merge(citadel_apps::events::router())
         .merge(citadel_apps::resources::router(&state))
-        .layer(axum::middleware::map_response(record_error))
         .with_state(state)
 }
 
-async fn record_error(mut response: axum::response::Response) -> axum::response::Response {
+pub(crate) async fn record_error(
+    mut response: axum::response::Response,
+) -> axum::response::Response {
     if let Some(kind) = response
         .extensions_mut()
         .remove::<citadel_apps::error::ErrorKind>()

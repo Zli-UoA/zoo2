@@ -8,7 +8,13 @@ use zoo_components::{Context, Document};
 
 /// Database access for the credential extractors shared with the host's HTTP routes.
 #[derive(Clone)]
-pub struct CredentialDb(pub toasty::Db);
+pub struct CredentialDb(pub(crate) toasty::Db);
+
+impl CredentialDb {
+    pub fn new(db: toasty::Db) -> Self {
+        Self(db)
+    }
+}
 
 #[derive(Clone)]
 pub struct AppState {

@@ -29,7 +29,7 @@ impl FromRef<AppState> for AppsState {
 
 impl FromRef<AppState> for citadel_apps::ports::CredentialDb {
     fn from_ref(state: &AppState) -> Self {
-        Self(state.db.clone())
+        Self::new(state.db.clone())
     }
 }
 

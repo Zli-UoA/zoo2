@@ -159,6 +159,7 @@ pub fn create_router_with_integrations(
         .merge(shapes::router())
         .merge(telemetry::router())
         .merge(translate::router())
+        .layer(middleware::map_response(crate::apps::record_error))
         .layer(middleware::from_fn(crate::apps::app_api_rejections))
         .layer(middleware::from_fn(response::api_cache_default))
         .layer(middleware::from_fn(
