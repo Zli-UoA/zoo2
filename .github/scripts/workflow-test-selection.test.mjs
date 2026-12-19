@@ -565,7 +565,7 @@ test('budget jobs use the same full diff in PR CI and the merge queue', () => {
     [['backend/src/routes/typing.rs'], []],
     [['backend/src/routes/home_page.sql'], [home]],
     [['backend/src/activitypub/mod.rs'], [home]],
-    [['backend/src/activitypub/quotes.rs'], [home]],
+    [['backend/domains/federation/src/activitypub/quotes.rs'], BUDGET_WORKFLOWS],
     [['backend/src/apps/events.rs'], BUDGET_WORKFLOWS],
     [['backend/tests/support/spread.rs'], [worker]],
     [['backend/tests/support/apns_kind_budget.rs'], []],
@@ -605,5 +605,71 @@ test('backend route changes outside login and encryption skip both dedicated bro
     for (const event of ['pull_request', 'merge_group']) {
       assert.deepEqual(workflowChanges(workflow, changes, event), changes.slice(-1));
     }
+  }
+});
+
+test('Federation edits keep protocol, Home and role checks with a full fallback for uncertain paths', t => {
+  if (!hasTomllib) return t.skip('Requires tomllib');
+  const file = 'backend/domains/federation/src/activitypub/inbox.rs';
+  const read = name => readFileSync(new URL('../workflows/' + name + '.yaml', import.meta.url), 'utf8');
+  const select = changes => [
+    selectPrPlans(changes),
+    {
+      ...selectMergeQueue('a'.repeat(40), read,
+      () => changes.map(({ status, path }) => status + '\0' + path + '\0').join('')),
+      'ci-backend': selectWorkflowPlan('merge_group', 'ci-backend', changes),
+    },
+  ];
+  for (const path of [file, 'backend/domains/federation/src/activitypub/home_local_audience.sql']) {
+    for (const plan of select([{ status: 'M', path }])) {
+      assert.ok(plan['ci-home-query-budget'], path);
+      assert.deepEqual(plan['ci-backend'].backend.packages, ['backend', 'citadel-federation']);
+      assert.ok(plan['ci-backend'].backend.legs.includes('roles'), path);
+      for (const target of ['activitypub_test', 'home_query_test']) {
+        assert.ok(plan['ci-backend'].backend.targets.includes(target), `${path}: ${target}`);
+      }
+    }
+  }
+  for (const changes of [
+    [{ status: 'A', path: 'backend/domains/federation/src/activitypub/unclassified.rs' }],
+    [{ status: 'D', path: 'backend/src/activitypub/inbox.rs' }, { status: 'A', path: file }],
+  ]) {
+    for (const plan of select(changes)) {
+      assert.ok(plan['ci-backend'].backend.full);
+      assert.equal(plan['ci-backend'].backend.packages, undefined);
+      assert.ok(BUDGET_WORKFLOWS.every(key => plan[key]));
+    }
+  }
+});
+
+test('standalone Federation notification changes select bulk-read storage coverage', t => {
+  if (!hasTomllib) return t.skip('Requires tomllib');
+  for (const file of ['interactions.rs', 'notification_page.sql']) {
+    const path = `backend/domains/federation/src/activitypub/${file}`;
+    const changes = [{ status: 'M', path }];
+    for (const { backend } of [selectPrPlans(changes)['ci-backend'], selectWorkflowPlan('merge_group', 'ci-backend', changes)]) {
+      assert.equal(backend.full, false, path);
+      assert.ok(backend.targets.includes('notification_storage_test'), path);
+    }
+  }
+});
+
+test('both call invite paths select missed-call notification tests', t => {
+  if (!hasTomllib) return t.skip('Requires tomllib');
+  for (const path of ['backend/src/routes/call_invites.rs', 'backend/domains/calls/src/call_invites.rs']) {
+    const { backend } = selectPrPlans([{ status: 'M', path }])['ci-backend'];
+    assert.equal(backend.full, false);
+    assert.ok(backend.targets.includes('notifications_test'), path);
+  }
+});
+
+test('migrated Calls phone paths stay outside frontend authentication CI', () => {
+  const workflow = readFileSync(new URL('../workflows/ci-frontend-auth-e2e.yaml', import.meta.url), 'utf8');
+  for (const event of ['pull_request', 'push']) {
+    const matches = pathMatcher(pullRequestPaths(workflow, event));
+    for (const module of ['phone_sessions', 'pbx', 'sip', 'phone_gateway']) {
+      assert.equal(matches(`backend/domains/calls/src/${module}.rs`), false, event);
+    }
+    assert.ok(matches('backend/src/auth.rs'));
   }
 });

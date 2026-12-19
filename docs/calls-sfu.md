@@ -31,7 +31,7 @@
 
 `POST /api/channels/{id}/call/sfu/join`（`{ session_id, fallback?, cloudflare_only? }`）で、参加者ごとに決める。
 
-1. `CF-Connecting-IP`（`activitypub/client_ip.rs` の信頼の条件で読む）が `lan_egress_cidrs`（LAN の出口のグローバル IP。IPv4・IPv6）に入っていれば LiveKit。
+1. `CF-Connecting-IP`（[接続元 IP の信頼条件](../backend/src/outbound_http/client_ip.rs)に従って読む）が `lan_egress_cidrs`（LAN の出口のグローバル IP。IPv4・IPv6）に入っていれば LiveKit。
 2. それ以外、IP がわからないとき、`fallback`、`cloudflare_only` のときは Cloudflare。
 3. bridge が無効のときは、部屋に Cloudflare の人が 1 人でもいれば Cloudflare にする。あとから Cloudflare の人が入ったら、`sfu_reassign` で LiveKit の人に移ってもらう。LiveKit の人数は、Cloudflare のセッションを作ったあと、チャンネル行のロックを取り直して数え直す（セッションを作るあいだに LiveKit に入った人を見落とさないため）。
 

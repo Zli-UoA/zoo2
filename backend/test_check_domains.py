@@ -32,6 +32,17 @@ class OwnershipTests(unittest.TestCase):
                 with self.subTest(path=path):
                     self.assertEqual(check_domains.source_domain(path), owner)
 
+    def test_migrated_federation_adapters_cannot_write_owned_tables(self):
+        for style in (PurePosixPath, PureWindowsPath):
+            for name in ("activitypub/bridge.rs", "activitypub/routes.rs", "bin/zoo_federation_worker.rs"):
+                path = style("src", name)
+                with self.subTest(path=path):
+                    self.assertTrue(check_domains.forbids_owned_writes(path, check_domains.source_domain(path)))
+            for name in ("activitypub/tests.rs",):
+                path = style("src", name)
+                with self.subTest(path=path):
+                    self.assertFalse(check_domains.forbids_owned_writes(path, check_domains.source_domain(path)))
+
     def test_row_locks_are_not_writes(self):
         sql = """
             SELECT id FROM attachments FOR UPDATE NOWAIT;
@@ -119,6 +130,21 @@ class OwnershipTests(unittest.TestCase):
                 self.assertEqual(check_domains.violations(owners), {
                     f"src/slack/sync.rs delete {queue}": 4,
                 })
+            finally:
+                os.chdir(previous)
+
+    def test_federation_adapter_write_requires_the_leaf(self):
+        with tempfile.TemporaryDirectory() as root:
+            previous = Path.cwd()
+            try:
+                os.chdir(root)
+                path = Path("src/activitypub/bridge.rs")
+                path.parent.mkdir(parents=True)
+                path.write_text('let sql = "UPDATE apub_deliveries SET attempts=42";')
+                self.assertEqual(
+                    check_domains.violations({"apub_deliveries": "federation"}),
+                    {"src/activitypub/bridge.rs update apub_deliveries": 1},
+                )
             finally:
                 os.chdir(previous)
 

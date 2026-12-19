@@ -2062,7 +2062,7 @@ async fn emoji_image(
     Path(id): Path<String>,
     request: axum::extract::Request,
 ) -> Result<axum::response::Response, AppError> {
-    use crate::activitypub::{client_ip, emoji_cache};
+    use crate::{activitypub::emoji_cache, outbound_http::client_ip};
     use citadel_media::workspace_emoji::images;
     if let Some(origin) = crate::emoji_service::service_url()?
         && crate::emoji_service::uses_shared_catalog(&s, &origin).await?
@@ -2090,7 +2090,10 @@ async fn emoji_image(
         ),
     )?;
     let image = emoji_cache::get(&format!("local:{id}"), peer, || async {
-        let image = images::download(&s.s3_client, &s.config.s3.bucket, id).await?;
+        let image = images::download(&s.s3_client, &s.config.s3.bucket, id)
+            .await
+            .map_err(AppError::from)
+            .map_err(crate::activitypub::domain_error)?;
         Ok(emoji_cache::Image {
             mime: image.mime,
             bytes: image.bytes,

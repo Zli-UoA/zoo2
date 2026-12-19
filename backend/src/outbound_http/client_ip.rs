@@ -1,5 +1,5 @@
 //! CF-Connecting-IP is trusted only on an explicitly isolated Tunnel origin.
-use super::*;
+use super::{AppError, public_ip};
 use axum::http::HeaderMap;
 use std::net::IpAddr;
 pub(crate) fn resolve(
@@ -29,7 +29,7 @@ pub(crate) fn resolve(
         other => other,
     };
     value
-        .filter(|ip| crate::apps::delivery::public_ip(*ip))
+        .filter(|ip| public_ip(*ip))
         .map(Some)
         .ok_or_else(|| AppError::BadRequest("Client address unavailable from Tunnel".into()))
 }

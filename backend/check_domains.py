@@ -76,13 +76,22 @@ def source_domain(path):
     return "core"
 
 
+def forbids_owned_writes(path, domain):
+    if domain == "calls":
+        return True
+    if domain == "federation":
+        name = path.relative_to("src").as_posix()
+        return name != "activitypub/tests.rs"
+    return False
+
+
 def violations(owners, *, build=False):
     counts = Counter()
     for path in Path("src").rglob("*.rs"):
         domain = source_domain(path)
         for op, table in writes(path, build=build):
-            # Calls writes belong to the migrated leaf, including writes from its HTTP adapters.
-            if table in owners and (owners[table] != domain or domain == "calls"):
+            # Migrated adapters delegate writes to the owning crate.
+            if table in owners and (owners[table] != domain or forbids_owned_writes(path, domain)):
                 counts[f"{path.as_posix()} {op.split()[0]} {table}"] += 1
     return counts
 

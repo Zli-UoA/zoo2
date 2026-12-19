@@ -70,7 +70,7 @@ fn client_ip(extensions: &Extensions, headers: &HeaderMap) -> Option<std::net::I
         std::env::var("ACTIVITYPUB_CLOUDFLARE_TUNNEL").as_deref(),
         Ok("true" | "1")
     );
-    crate::activitypub::client_ip::resolve(peer, headers, tunnel)
+    crate::outbound_http::client_ip::resolve(peer, headers, tunnel)
         .ok()
         .flatten()
 }

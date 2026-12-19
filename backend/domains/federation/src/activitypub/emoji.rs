@@ -1,21 +1,8 @@
 //! Misskey's Emoji tags and received reaction options. Images never bypass the server's DNS/SSRF policy.
 use super::*;
-use crate::auth::AuthUser;
-use axum::{
-    Json, Router,
-    extract::{Path, Query, State},
-    http::header,
-    response::{IntoResponse, Response},
-    routing::get,
-};
+use http::header;
 use serde::Deserialize;
 
-pub fn router() -> Router<AppState> {
-    Router::new()
-        .route("/api/activitypub/reaction-options", get(options))
-        .route("/api/activitypub/emoji-images/{id}", get(image))
-        .route("/api/activitypub/media-images/{id}", get(media_image))
-}
 fn https(value: &str) -> bool {
     reqwest::Url::parse(value).is_ok_and(|u| {
         u.scheme() == "https"
@@ -46,8 +33,9 @@ fn first_image(value: &Value) -> Option<&Value> {
         .take(8)
         .find(|image| image["url"].as_str().is_some_and(https))
 }
-pub(super) fn note_media(note: &Value) -> Vec<Value> {
-    let mut images = media(&note["attachment"]);
+testable! {
+fn note_media(ports: &dyn Media, note: &Value) -> Vec<Value> {
+    let mut images = media(ports, &note["attachment"]);
     if note["sensitive"] == true {
         for image in &mut images {
             image["is_sensitive"] = json!(true);
@@ -55,19 +43,26 @@ pub(super) fn note_media(note: &Value) -> Vec<Value> {
     }
     images
 }
+}
 fn needs_media_blurhash(item: &Value) -> bool {
     item["image_id"].is_string() && item["blurhash"].is_null()
 }
 
+testable! {
 type ImageRetries = std::collections::BTreeMap<String, u64>;
+}
 
+testable! {
 #[derive(Clone, Copy)]
 enum ImageRetry {
     Capacity,
     Upstream,
 }
+}
 
+testable! {
 async fn fill_media_blurhashes(
+    ports: &dyn Ports,
     media: &mut [Value],
     previous: Option<&serde_json::Map<String, Value>>,
 ) -> (bool, ImageRetries, bool) {
@@ -85,7 +80,7 @@ async fn fill_media_blurhashes(
                 &format!("media:{id}"),
                 None,
                 Duration::from_secs(1),
-                || load_worker_image(url),
+                || load_worker_image(ports, url),
             )
             .await
             {
@@ -135,8 +130,10 @@ async fn fill_media_blurhashes(
         .collect();
     (changed, retry, limited)
 }
+}
 
-pub(super) async fn queue_media_blurhash(
+testable! {
+async fn queue_media_blurhash(
     tx: &mut toasty::Transaction<'_>,
     post_id: &str,
     media: &[Value],
@@ -152,12 +149,14 @@ pub(super) async fn queue_media_blurhash(
     }
     Ok(())
 }
+}
 
-pub(super) async fn complete_next_media_blurhash(
-    state: &impl FederationStore,
+testable! {
+async fn complete_next_media_blurhash(
+    state: &Context,
     stop: Stop<'_>,
 ) -> Result<bool, AppError> {
-    let mut db = state.store().clone();
+    let mut db = state.db.clone();
     let lease = uuid::Uuid::new_v4().to_string();
     let mut tx = db.transaction().await?;
     if stopping(stop) {
@@ -191,8 +190,12 @@ pub(super) async fn complete_next_media_blurhash(
         && let Some(items) = job["media"].as_array()
     {
         let mut media = items.clone();
-        let (changed, retry_images, waits_for_capacity) =
-            fill_media_blurhashes(&mut media, job["image_retry_counts"].as_object()).await;
+        let (changed, retry_images, waits_for_capacity) = fill_media_blurhashes(
+            state.ports,
+            &mut media,
+            job["image_retry_counts"].as_object(),
+        )
+        .await;
         retry = retry_images;
         limited = waits_for_capacity;
         enriched = changed.then(|| json!(media).to_string());
@@ -200,7 +203,9 @@ pub(super) async fn complete_next_media_blurhash(
     finish_media_blurhash(&mut db, job, &lease, enriched.as_deref(), &retry, limited).await?;
     Ok(true)
 }
+}
 
+testable! {
 async fn finish_media_blurhash(
     db: &mut toasty::Db,
     job: &Value,
@@ -298,8 +303,10 @@ async fn finish_media_blurhash(
     tx.commit().await?;
     Ok(())
 }
+}
 
-pub(super) async fn store_blurhashes(
+testable! {
+async fn store_blurhashes(
     db: &mut impl toasty::db::Executor,
     post_id: &str,
     actor_id: &str,
@@ -322,8 +329,10 @@ pub(super) async fn store_blurhashes(
     .await?;
     Ok(())
 }
+}
 
-pub(super) fn media(value: &Value) -> Vec<Value> {
+testable! {
+fn media(ports: &dyn Media, value: &Value) -> Vec<Value> {
     let values = value
         .as_array()
         .map(Vec::as_slice)
@@ -353,8 +362,7 @@ pub(super) fn media(value: &Value) -> Vec<Value> {
                         | "application/json"
                         | "application/xml"
                 );
-            if (!crate::storage::is_inline_allowed_mime(mime) && !document) || mime == "image/avif"
-            {
+            if (!ports.is_inline_allowed_mime(mime) && !document) || mime == "image/avif" {
                 return None;
             }
             let mut image = avatar(item)?;
@@ -391,7 +399,9 @@ pub(super) fn media(value: &Value) -> Vec<Value> {
         })
         .collect()
 }
+}
 // BlurHash uses base83 and 1..=9 components on each axis (6..=166 bytes).
+testable! {
 fn valid_blurhash(hash: &str) -> bool {
     const BASE83: &[u8] =
         b"0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz#$%*+,-.:;=?@[]^_{|}~";
@@ -401,6 +411,7 @@ fn valid_blurhash(hash: &str) -> bool {
     }
     let size = BASE83.iter().position(|b| *b == bytes[0]).unwrap();
     size <= 80 && bytes.len() == 4 + 2 * (size % 9 + 1) * (size / 9 + 1)
+}
 }
 
 fn shortcode(value: &str) -> Option<(&str, Option<&str>)> {
@@ -416,9 +427,11 @@ fn shortcode(value: &str) -> Option<(&str, Option<&str>)> {
 
 // Misskey imports reaction Emoji tags into the sender's namespace. Reserve a
 // name longer than the workspace's 64-character limit for forwarded images.
-pub(super) fn forwarded_reaction_name(value: &Value) -> Option<String> {
+testable! {
+fn forwarded_reaction_name(value: &Value) -> Option<String> {
     let image_id = value["image_id"].as_str()?;
     (value["local"] != true && valid_image_id(image_id)).then(|| format!(":zoo_remote_{image_id}:"))
+}
 }
 
 fn valid_image_id(image_id: &str) -> bool {
@@ -428,18 +441,21 @@ fn valid_image_id(image_id: &str) -> bool {
             .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
 }
 
-pub(super) fn channel_reaction_key(image_id: &str, name: &str) -> Option<String> {
+testable! {
+fn channel_reaction_key(image_id: &str, name: &str) -> Option<String> {
     (shortcode(name).is_some() && valid_image_id(image_id))
         .then(|| format!("apub:{image_id}:{name}"))
 }
+}
 
-pub(crate) fn channel_reaction_parts(value: &str) -> Option<(&str, &str)> {
+pub fn channel_reaction_parts(value: &str) -> Option<(&str, &str)> {
     let (image_id, name) = value.strip_prefix("apub:")?.split_once(':')?;
     channel_reaction_key(image_id, name)?;
     Some((image_id, name))
 }
 
-pub(super) fn tags(value: &Value) -> Vec<Value> {
+testable! {
+fn tags(value: &Value) -> Vec<Value> {
     let values: &[Value] = match value {
         Value::Array(v) => v,
         Value::Object(_) => std::slice::from_ref(value),
@@ -470,10 +486,9 @@ pub(super) fn tags(value: &Value) -> Vec<Value> {
         })
         .collect()
 }
-pub(super) async fn remember(
-    tx: &mut toasty::Transaction<'_>,
-    emojis: &[Value],
-) -> Result<(), AppError> {
+}
+testable! {
+async fn remember(tx: &mut toasty::Transaction<'_>, emojis: &[Value]) -> Result<(), AppError> {
     register_images(tx, emojis).await?;
     toasty::sql::statement(
         "DELETE FROM apub_emoji_images WHERE last_seen_at<now()-interval '30 days' AND NOT EXISTS(SELECT 1 FROM apub_reactions r WHERE r.emoji->>'image_id'=apub_emoji_images.id)",
@@ -481,6 +496,7 @@ pub(super) async fn remember(
     .exec(tx)
     .await?;
     Ok(())
+}
 }
 pub(super) async fn register_images(
     tx: &mut toasty::Transaction<'_>,
@@ -505,7 +521,8 @@ pub(super) async fn register_images(
     Ok(())
 }
 
-pub(super) fn reaction(activity: &Value) -> Result<(String, Option<Value>), AppError> {
+testable! {
+fn reaction(activity: &Value) -> Result<(String, Option<Value>), AppError> {
     let explicit = activity["_misskey_reaction"].is_string();
     let value = activity["_misskey_reaction"]
         .as_str()
@@ -539,6 +556,7 @@ pub(super) fn reaction(activity: &Value) -> Result<(String, Option<Value>), AppE
     } else {
         Err(AppError::BadRequest("Invalid emoji reaction".into()))
     }
+}
 }
 // A relay may send a qualified Like without a tag. Reuse an emoji already
 // received on this post when its ActivityPub ID identifies that same instance.
@@ -603,18 +621,16 @@ pub(super) async fn received_reaction(
     result
 }
 
-pub(super) fn as_tag(value: &Value) -> Value {
+testable! {
+fn as_tag(value: &Value) -> Value {
     json!({"id":value["id"],"type":"Emoji","name":value["name"],"icon":{"type":"Image","url":value["url"],"width":value["width"],"height":value["height"]}})
 }
+}
 #[derive(Deserialize)]
-struct Options {
+pub struct Options {
     post_id: String,
 }
-async fn options(
-    State(state): State<AppState>,
-    user: AuthUser,
-    Query(input): Query<Options>,
-) -> Result<Json<Value>, AppError> {
+pub async fn options(state: Context, user: Viewer, input: Options) -> Result<Value, AppError> {
     let target = interactions::target(&state, &user, &input.post_id).await?;
     let mut db = state.db.clone();
     let mut tx = db.transaction().await?;
@@ -637,7 +653,7 @@ async fn options(
         .await;
         tx = db.transaction().await?;
     }
-    let mut values = workspace_options(&mut tx).await?;
+    let mut values = workspace_options(state.ports, &mut tx).await?;
     let received = received_options(&mut tx, &input.post_id).await?;
     if !received.is_empty() {
         register_images(&mut tx, &received).await?;
@@ -651,7 +667,7 @@ async fn options(
             values.push(descriptor);
         }
     }
-    Ok(Json(json!({"software":"zoo","emojis":values})))
+    Ok(json!({"software":"zoo","emojis":values}))
 }
 
 // Only descriptors already received on this authorized target; never fetch a catalog.
@@ -727,10 +743,11 @@ pub(super) async fn workspace_name_emojis(
     rows.iter().map(workspace_descriptor).collect()
 }
 
-pub(crate) async fn workspace_options(
+pub async fn workspace_options(
+    ports: &dyn Media,
     tx: &mut toasty::Transaction<'_>,
 ) -> Result<Vec<Value>, AppError> {
-    let rows = citadel_media::workspace_emoji::list_displayed(tx).await?;
+    let rows = ports.workspace_emojis(tx).await?;
 
     rows.iter().map(workspace_descriptor).collect()
 }
@@ -751,38 +768,12 @@ fn workspace_descriptor(e: &Value) -> Result<Value, AppError> {
     )
 }
 
-async fn image(
-    State(state): State<AppState>,
-    Path(id): Path<String>,
-    request: axum::extract::Request,
-) -> Result<Response, AppError> {
-    serve_image(state, id, request, false).await
-}
-async fn media_image(
-    State(state): State<AppState>,
-    Path(id): Path<String>,
-    request: axum::extract::Request,
-) -> Result<Response, AppError> {
-    serve_image(state, id, request, true).await
-}
-async fn serve_image(
-    state: AppState,
+pub async fn serve_image(
+    state: Context,
     id: String,
-    request: axum::extract::Request,
+    peer: Option<std::net::IpAddr>,
     media: bool,
-) -> Result<Response, AppError> {
-    let peer = request
-        .extensions()
-        .get::<axum::extract::ConnectInfo<std::net::SocketAddr>>()
-        .map(|v| v.0.ip());
-    let peer = client_ip::resolve(
-        peer,
-        request.headers(),
-        matches!(
-            std::env::var("ACTIVITYPUB_CLOUDFLARE_TUNNEL").as_deref(),
-            Ok("true" | "1")
-        ),
-    )?;
+) -> Result<emoji_cache::Image, AppError> {
     let mut db = state.db.clone();
     let mut tx = db.transaction().await?;
     let image = one(
@@ -793,47 +784,39 @@ async fn serve_image(
     .await?;
     drop(tx);
     let url = reqwest::Url::parse(string(&image, "url")?).map_err(internal)?;
-    let cached = match emoji_cache::get(
+    emoji_cache::get(
         &format!("{}:{id}", if media { "media" } else { "emoji" }),
         peer,
-        || load_image(url, media),
+        || load_image(state.ports, url, media),
     )
     .await
-    {
-        Err(AppError::RateLimited) => {
-            return Ok((
-                axum::http::StatusCode::TOO_MANY_REQUESTS,
-                [
-                    (header::RETRY_AFTER, "60"),
-                    (header::CACHE_CONTROL, "no-store"),
-                ],
-                Json(json!({"error":"Rate limit exceeded"})),
-            )
-                .into_response());
-        }
-        result => result?,
-    };
-    Ok(([(header::CONTENT_TYPE,cached.mime.as_str()),(header::CACHE_CONTROL,"public, max-age=300"),(header::X_CONTENT_TYPE_OPTIONS,"nosniff"),(header::CONTENT_SECURITY_POLICY,"sandbox; default-src 'none'; style-src 'unsafe-inline'; img-src data:; frame-ancestors 'none'")],cached.bytes).into_response())
 }
-async fn load_image(url: reqwest::Url, media: bool) -> Result<emoji_cache::Image, AppError> {
-    let (mime, bytes) = if bridge::enabled() {
-        let response = bridge::call(bridge::Command::Image {
-            url: url.to_string(),
-            media,
-        })
-        .await?;
+async fn load_image(
+    ports: &dyn Ports,
+    url: reqwest::Url,
+    media: bool,
+) -> Result<emoji_cache::Image, AppError> {
+    let (mime, bytes) = if ports.bridge_enabled() {
+        let response = ports
+            .bridge_call(BridgeCommand::Image {
+                url: url.to_string(),
+                media,
+            })
+            .await?;
         read_image_bytes(response, media).await?
     } else {
-        download_image(url, media).await?
+        download_image(ports, url, media).await?
     };
-    decode_image(mime, bytes, media, false).await
+    decode_image(ports, mime, bytes, media, false).await
 }
 
-pub(super) async fn download_image(
+pub async fn download_image(
+    ports: &dyn Network,
     url: reqwest::Url,
     media: bool,
 ) -> Result<(String, Vec<u8>), AppError> {
-    let response = transport::safe_client(&url)
+    let response = ports
+        .safe_client(&url)
         .await?
         .get(url)
         .header(header::ACCEPT, "image/*")
@@ -844,16 +827,18 @@ pub(super) async fn download_image(
 }
 
 async fn load_worker_image(
+    ports: &dyn Ports,
     url: reqwest::Url,
 ) -> Result<emoji_cache::Image, emoji_cache::FetchError> {
     use emoji_cache::FetchError;
-    let (mime, bytes) = tokio::time::timeout(Duration::from_secs(5), download_image(url, true))
-        .await
-        .map_err(|_| {
-            FetchError::Uncached(AppError::BadGateway("Emoji image request timed out".into()))
-        })?
-        .map_err(FetchError::Cacheable)?;
-    decode_image(mime, bytes, true, true)
+    let (mime, bytes) =
+        tokio::time::timeout(Duration::from_secs(5), download_image(ports, url, true))
+            .await
+            .map_err(|_| {
+                FetchError::Uncached(AppError::BadGateway("Emoji image request timed out".into()))
+            })?
+            .map_err(FetchError::Cacheable)?;
+    decode_image(ports, mime, bytes, true, true)
         .await
         .map_err(|error| {
             if matches!(error, AppError::RateLimited) {
@@ -864,13 +849,10 @@ async fn load_worker_image(
         })
 }
 
-pub(super) fn unavailable_image(message: &str) -> AppError {
-    AppError::Coded {
-        status: axum::http::StatusCode::BAD_GATEWAY,
-        code: "unsupported_federated_image",
-        message: message.to_owned(),
-        extra: Default::default(),
-    }
+testable! {
+fn unavailable_image(message: &str) -> AppError {
+    AppError::UnsupportedImage(message.to_owned())
+}
 }
 
 async fn read_image_bytes(
@@ -917,40 +899,26 @@ async fn read_image_bytes(
     Ok((mime, data))
 }
 
-#[cfg(test)]
-async fn read_image(
+#[cfg(feature = "test-support")]
+pub async fn read_image(
+    ports: &dyn Media,
     response: reqwest::Response,
     media: bool,
 ) -> Result<emoji_cache::Image, AppError> {
     let (mime, data) = read_image_bytes(response, media).await?;
-    decode_image(mime, data, media, false).await
+    decode_image(ports, mime, data, media, false).await
 }
 
+testable! {
 async fn decode_image(
+    ports: &dyn Media,
     mime: String,
     mut data: Vec<u8>,
     media: bool,
     worker: bool,
 ) -> Result<emoji_cache::Image, AppError> {
     let blurhash = if media {
-        let kind = mime.clone();
-        let decoders = &citadel_media::home_images::DECODERS;
-        let permit = if worker {
-            decoders.try_acquire().map_err(|_| AppError::RateLimited)?
-        } else {
-            decoders
-                .acquire()
-                .await
-                .map_err(|_| AppError::RateLimited)?
-        };
-        let (returned_data, hash) = tokio::task::spawn_blocking(move || {
-            // Keep the permit in the blocking task if the HTTP request is cancelled.
-            let _permit = permit;
-            let hash = citadel_media::home_images::image_blurhash(&kind, &data);
-            (data, hash)
-        })
-        .await
-        .map_err(|e| AppError::Internal(e.into()))?;
+        let (returned_data, hash) = ports.image_blurhash(mime.clone(), data, worker).await?;
         data = returned_data;
         Some(hash.ok_or_else(|| unavailable_image("Invalid image dimensions or pixels"))?)
     } else {
@@ -961,6 +929,7 @@ async fn decode_image(
         bytes: data,
         blurhash,
     })
+}
 }
 
 // Quote labels use the parsed serialization so Unicode formatting characters cannot
@@ -983,13 +952,16 @@ fn quote_url(value: &str) -> Option<reqwest::Url> {
         .then_some(url)
 }
 
-pub(super) fn note_quote_uri(note: &Value) -> Option<reqwest::Url> {
+testable! {
+fn note_quote_uri(note: &Value) -> Option<reqwest::Url> {
     ["quoteUrl", "quoteUri", "_misskey_quote", "quote"]
         .into_iter()
         .find_map(|key| note[key].as_str().and_then(quote_url))
 }
+}
 
-pub(super) fn note_content(note: &Value) -> Result<String, AppError> {
+testable! {
+fn note_content(note: &Value) -> Result<String, AppError> {
     // Keep the URL in the content for clients that do not render quote cards.
     let quote = note_quote_uri(note);
     let html = match note["content"].as_str() {
@@ -1022,8 +994,10 @@ pub(super) fn note_content(note: &Value) -> Result<String, AppError> {
     }
     Ok(content)
 }
+}
 
-pub(super) fn plain_content(raw: &str) -> String {
+testable! {
+fn plain_content(raw: &str) -> String {
     let alt = regex::Regex::new(r#"(?is)<img\b[^>]*\balt=["']([^"']*)["'][^>]*>"#)
         .unwrap()
         .replace_all(raw, "$1");
@@ -1034,6 +1008,7 @@ pub(super) fn plain_content(raw: &str) -> String {
         .unwrap()
         .replace_all(&lines, "");
     html_escape::decode_html_entities(&plain).into_owned()
+}
 }
 
 #[cfg(test)]
@@ -1056,400 +1031,5 @@ mod avatar_tests {
             assert!(avatar(&json!({"url":url})).is_none());
         }
         assert!(avatar(&Value::Null).is_none());
-    }
-}
-
-#[cfg(test)]
-mod media_proxy_tests {
-    use super::*;
-
-    #[tokio::test]
-    async fn worker_classifies_a_busy_decoder_as_local_capacity() {
-        let slots = citadel_media::home_images::DECODERS
-            .acquire_many(2)
-            .await
-            .unwrap();
-        let result = decode_image("image/png".into(), png(0), true, true).await;
-        drop(slots);
-        assert!(matches!(result, Err(AppError::RateLimited)));
-    }
-
-    async fn payload(
-        bytes: Vec<u8>,
-        mime: &str,
-        media: bool,
-    ) -> Result<emoji_cache::Image, AppError> {
-        let upstream = wiremock::MockServer::start().await;
-        wiremock::Mock::given(wiremock::matchers::method("GET"))
-            .respond_with(
-                wiremock::ResponseTemplate::new(200)
-                    .set_body_bytes(bytes)
-                    .insert_header("content-type", mime),
-            )
-            .mount(&upstream)
-            .await;
-        // Exercise the production response reader; only this test bypasses public HTTPS DNS.
-        let response = reqwest::get(upstream.uri()).await.unwrap();
-        read_image(response, media).await
-    }
-
-    #[tokio::test]
-    async fn only_temporary_upstream_failures_are_retryable() {
-        let upstream = wiremock::MockServer::start().await;
-        for status in [404, 429, 503] {
-            wiremock::Mock::given(wiremock::matchers::path(format!("/{status}")))
-                .respond_with(wiremock::ResponseTemplate::new(status))
-                .mount(&upstream)
-                .await;
-            let url = format!("{}/{status}", upstream.uri());
-            let key = uuid::Uuid::new_v4().to_string();
-            let first = emoji_cache::get(&key, None, || async {
-                read_image(reqwest::get(&url).await.unwrap(), true).await
-            })
-            .await;
-            let cached = emoji_cache::get(&key, None, || async {
-                panic!("cached error was unexpectedly fetched again")
-            })
-            .await;
-            for result in [first, cached] {
-                assert_eq!(
-                    matches!(result, Err(AppError::BadGateway(_))),
-                    status != 404
-                );
-            }
-        }
-        assert!(matches!(
-            payload(vec![], "video/mp4", true).await,
-            Err(AppError::Coded {
-                code: "unsupported_federated_image",
-                ..
-            })
-        ));
-    }
-
-    fn png(size: usize) -> Vec<u8> {
-        let mut bytes = std::io::Cursor::new(Vec::new());
-        image::DynamicImage::new_rgb8(2, 2)
-            .write_to(&mut bytes, image::ImageFormat::Png)
-            .unwrap();
-        let mut bytes = bytes.into_inner();
-        bytes.resize(size.max(bytes.len()), 0);
-        bytes
-    }
-
-    #[tokio::test]
-    async fn received_media_uses_generated_blurhash_only_when_missing() {
-        let image = payload(png(0), "image/png", true).await.unwrap();
-        let generated = image.blurhash.clone().unwrap();
-        assert!(valid_blurhash(&generated));
-        let original = "LEHV6nWB2yk8pyo0adR*.7kCMdnj";
-        let url = "https://example.test/received-media-blurhash.png";
-        let missing = json!({"mediaType":"image/png","url":url});
-        let mut media = note_media(&json!({"attachment":[
-            missing,
-            {"mediaType":"image/png","url":url,"blurhash":original},
-            {"mediaType":"video/mp4","url":"https://example.test/movie.mp4"},
-        ]}));
-        let key = format!("media:{}", media[0]["image_id"].as_str().unwrap());
-        emoji_cache::get(&key, None, || async { Ok(image) })
-            .await
-            .unwrap();
-
-        assert_eq!(
-            fill_media_blurhashes(&mut media, None).await,
-            (true, ImageRetries::new(), false)
-        );
-
-        assert_eq!(media[0]["blurhash"], generated);
-        assert_eq!(media[1]["blurhash"], original);
-        assert!(media[2]["blurhash"].is_null());
-    }
-
-    #[tokio::test]
-    async fn blurhash_retry_keeps_only_the_temporarily_failed_image_ids() {
-        let mut media = note_media(&json!({"attachment":[
-            {"mediaType":"image/png","url":"https://example.test/permanent-blurhash.png"},
-            {"mediaType":"image/png","url":"https://example.test/temporary-blurhash.png"},
-        ]}));
-        let permanent = media[0]["image_id"].as_str().unwrap().to_owned();
-        let temporary = media[1]["image_id"].as_str().unwrap().to_owned();
-        let _ = emoji_cache::get(&format!("media:{permanent}"), None, || async {
-            Err(unavailable_image("Unsupported image"))
-        })
-        .await;
-        let _ = emoji_cache::get(&format!("media:{temporary}"), None, || async {
-            Err(AppError::BadGateway("Temporary image failure".into()))
-        })
-        .await;
-
-        assert_eq!(
-            fill_media_blurhashes(&mut media, None).await,
-            (false, ImageRetries::from([(temporary.clone(), 1)]), false)
-        );
-        assert_eq!(
-            fill_media_blurhashes(
-                &mut media,
-                Some(json!({(permanent): 0}).as_object().unwrap())
-            )
-            .await,
-            (false, ImageRetries::new(), false)
-        );
-
-        let mut rate_limited = note_media(&json!({"attachment": [
-            {"mediaType":"image/png","url":"https://example.test/limited-blurhash.png"},
-        ]}));
-        let limited_id = rate_limited[0]["image_id"].as_str().unwrap().to_owned();
-        let _ = emoji_cache::get(&format!("media:{limited_id}"), None, || async {
-            Err(AppError::RateLimited)
-        })
-        .await;
-        assert_eq!(
-            fill_media_blurhashes(&mut rate_limited, None).await,
-            (false, ImageRetries::from([(limited_id.clone(), 0)]), true)
-        );
-        media.push(rate_limited.remove(0));
-        let previous = json!({(temporary): 2, (limited_id.clone()): 0});
-        assert_eq!(
-            fill_media_blurhashes(&mut media, previous.as_object()).await,
-            (false, ImageRetries::from([(limited_id, 0)]), true)
-        );
-    }
-
-    #[tokio::test]
-    #[ignore = "requires PostgreSQL with ActivityPub tables"]
-    async fn delayed_blurhash_write_keeps_a_newer_attachment_version() -> anyhow::Result<()> {
-        let mut db = crate::db::init_db(&std::env::var("DATABASE_URL")?).await?;
-        let actor = format!("https://example.test/users/{}", uuid::Uuid::new_v4());
-        let note = format!("https://example.test/notes/{}", uuid::Uuid::new_v4());
-        let old: jiff::Timestamp = "2026-01-01T00:00:00Z".parse()?;
-        let new: jiff::Timestamp = "2026-01-02T00:00:00Z".parse()?;
-        let original = r#"[{"url":"https://example.test/photo.png"}]"#;
-        let replacement = r#"[{"url":"https://example.test/replacement.png"}]"#;
-        let enriched = r#"[{"url":"https://example.test/photo.png","blurhash":"000000"}]"#;
-        toasty::sql::statement("INSERT INTO apub_actors(id,inbox,followers_url,user_name,display_name,key_id,public_key) VALUES($1,$1,$1,'peer','Peer',$1,'test')")
-            .bind(actor.as_str()).exec(&mut db).await?;
-        toasty::sql::statement("INSERT INTO apub_remote_posts(id,actor_id,content,visibility,published,updated_at,media) VALUES($1,$2,'original','public',$3::timestamptz,$3::timestamptz,$4::jsonb)")
-            .bind(note.as_str()).bind(actor.as_str()).bind(old.to_string()).bind(original).exec(&mut db).await?;
-
-        // Exercise the two ways a newer delivery can replace the saved version.
-        toasty::sql::statement(
-            "UPDATE apub_remote_posts SET content='updated',updated_at=$2::timestamptz WHERE id=$1",
-        )
-        .bind(note.as_str())
-        .bind(new.to_string())
-        .exec(&mut db)
-        .await?;
-        store_blurhashes(&mut db, &note, &actor, old, original, enriched).await?;
-        let mut tx = db.transaction().await?;
-        let row = one(
-            &mut tx,
-            "SELECT json_build_object('media',media)::text FROM apub_remote_posts WHERE id=$1",
-            &[&note],
-        )
-        .await?;
-        assert_eq!(row["media"], serde_json::from_str::<Value>(original)?);
-        tx.commit().await?;
-
-        toasty::sql::statement("UPDATE apub_remote_posts SET media=$2::jsonb WHERE id=$1")
-            .bind(note.as_str())
-            .bind(replacement)
-            .exec(&mut db)
-            .await?;
-        store_blurhashes(&mut db, &note, &actor, new, original, enriched).await?;
-
-        let mut tx = db.transaction().await?;
-        let row = one(&mut tx, "SELECT json_build_object('content',content,'media',media)::text FROM apub_remote_posts WHERE id=$1", &[&note]).await?;
-        assert_eq!(row["content"], "updated");
-        assert_eq!(row["media"], serde_json::from_str::<Value>(replacement)?);
-        let mut job = one(
-            &mut tx,
-            "SELECT json_build_object('id',id,'actor_id',actor_id,'updated_at',updated_at,
-              'media',media,'active',true)::text FROM apub_remote_posts WHERE id=$1",
-            &[&note],
-        )
-        .await?;
-        tx.commit().await?;
-        let mut tx = db.transaction().await?;
-        job["schedule_order"] = one(
-            &mut tx,
-            "INSERT INTO apub_media_blurhash_queue(post_id,lease_id) VALUES($1,'current-lease')
-             RETURNING to_json(schedule_order::text)::text",
-            &[&note],
-        )
-        .await?;
-        tx.commit().await?;
-        let replacement_hash =
-            r#"[{"url":"https://example.test/replacement.png","blurhash":"000000"}]"#;
-        finish_media_blurhash(
-            &mut db,
-            &job,
-            "expired-lease",
-            Some(replacement_hash),
-            &ImageRetries::new(),
-            false,
-        )
-        .await?;
-        let mut tx = db.transaction().await?;
-        let unchanged = one(&mut tx,
-            "SELECT json_build_object('media',p.media,'lease',q.lease_id)::text FROM apub_remote_posts p
-             JOIN apub_media_blurhash_queue q ON q.post_id=p.id WHERE p.id=$1", &[&note]).await?;
-        assert_eq!(unchanged["media"], job["media"]);
-        assert_eq!(unchanged["lease"], "current-lease");
-        tx.commit().await?;
-        finish_media_blurhash(
-            &mut db,
-            &job,
-            "current-lease",
-            Some(replacement_hash),
-            &ImageRetries::new(),
-            false,
-        )
-        .await?;
-        let mut tx = db.transaction().await?;
-        let completed = one(&mut tx,
-            "SELECT json_build_object('media',p.media,'queued',q.post_id IS NOT NULL)::text FROM apub_remote_posts p
-             LEFT JOIN apub_media_blurhash_queue q ON q.post_id=p.id WHERE p.id=$1", &[&note]).await?;
-        assert_eq!(
-            completed["media"],
-            serde_json::from_str::<Value>(replacement_hash)?
-        );
-        assert_eq!(completed["queued"], false);
-        let mut limited_job = job.clone();
-        limited_job["media"] = completed["media"].clone();
-        tx.commit().await?;
-        let mut tx = db.transaction().await?;
-        limited_job["schedule_order"] = one(
-            &mut tx,
-            "INSERT INTO apub_media_blurhash_queue(post_id,lease_id) VALUES($1,'limited-lease')
-             RETURNING to_json(schedule_order::text)::text",
-            &[&note],
-        )
-        .await?;
-        tx.commit().await?;
-        finish_media_blurhash(
-            &mut db,
-            &limited_job,
-            "limited-lease",
-            None,
-            &ImageRetries::from([("limited-image".into(), 0)]),
-            true,
-        )
-        .await?;
-        let mut tx = db.transaction().await?;
-        let deferred = one(
-            &mut tx,
-            "SELECT json_build_object('retry',image_retry_counts,
-              'deferred',lease_id IS NULL AND available_at>now())::text
-             FROM apub_media_blurhash_queue WHERE post_id=$1",
-            &[&note],
-        )
-        .await?;
-        assert_eq!(deferred["retry"], json!({"limited-image":0}));
-        assert_eq!(deferred["deferred"], true);
-        Ok(())
-    }
-
-    #[tokio::test]
-    async fn photo_and_emoji_transfer_limits_and_raster_validation() {
-        assert!(
-            payload(png(2 * 1024 * 1024), "image/png", false)
-                .await
-                .is_ok()
-        );
-        assert!(
-            payload(png(2 * 1024 * 1024 + 1), "image/png", false)
-                .await
-                .is_err()
-        );
-        assert!(
-            payload(png(8 * 1024 * 1024), "image/png", true)
-                .await
-                .is_ok()
-        );
-        assert!(
-            payload(png(8 * 1024 * 1024 + 1), "image/png", true)
-                .await
-                .is_err()
-        );
-        assert!(
-            payload(b"not a PNG".to_vec(), "image/png", true)
-                .await
-                .is_err()
-        );
-        assert!(payload(png(0), "image/jpeg", true).await.is_err());
-        assert!(
-            payload(b"<svg/>".to_vec(), "image/svg+xml", true)
-                .await
-                .is_err()
-        );
-    }
-}
-
-#[cfg(test)]
-mod media_metadata_tests {
-    use super::*;
-
-    #[test]
-    fn preserves_passive_media_without_registering_them_as_images() {
-        for mime in [
-            "application/pdf",
-            "video/mp4",
-            "audio/mpeg",
-            "message/rfc822",
-            "text/plain",
-            "application/zip",
-            "application/x-zip-compressed",
-        ] {
-            let received = media(&json!({"url":"https://peer.example/file", "mediaType":mime}));
-            assert_eq!(received.len(), 1);
-            assert_eq!(received[0]["media_type"], mime);
-            assert!(received[0].get("image_id").is_none());
-        }
-        for mime in [
-            "image/svg+xml",
-            "application/javascript",
-            "application/x-msdownload",
-        ] {
-            assert!(
-                media(&json!({"url":"https://peer.example/file", "mediaType":mime})).is_empty()
-            );
-        }
-        assert!(
-            media(&json!({"url":"http://peer.example/file", "mediaType":"video/mp4"})).is_empty()
-        );
-    }
-
-    #[test]
-    fn preserves_federated_metadata_and_ignores_invalid_optional_values() {
-        let hash = "LEHV6nWB2yk8pyo0adR*.7kCMdnj";
-        let mut attachment = json!({"type":"Document","url":"https://peer.example/photo.png",
-            "mediaType":"image/png","width":640,"height":480,"blurhash":hash});
-        let received = media(&attachment);
-        assert_eq!(received[0]["width"], 640);
-        assert_eq!(received[0]["height"], 480);
-        assert_eq!(received[0]["blurhash"], hash);
-        for invalid in [
-            json!("bad"),
-            json!("0000000"),
-            json!("00000!"),
-            json!("~00000"),
-            json!("é00000"),
-            json!(42),
-        ] {
-            attachment["blurhash"] = invalid;
-            attachment["width"] = json!(-1);
-            attachment["height"] = json!(2147483648_u64);
-            let received = media(&attachment);
-            assert_eq!(received.len(), 1);
-            for key in ["blurhash", "width", "height"] {
-                assert!(received[0].get(key).is_none());
-            }
-        }
-        for key in ["blurhash", "width", "height"] {
-            attachment.as_object_mut().unwrap().remove(key);
-        }
-        assert_eq!(media(&attachment).len(), 1);
-        let wrapped = json!([attachment]);
-        assert_eq!(media(&wrapped).len(), 1);
     }
 }

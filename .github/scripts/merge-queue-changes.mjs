@@ -11,7 +11,7 @@ import { backendPackages, domainBudgets } from './backend-test-selection.mjs';
 const budgetInputs = {
   'ci-home-query-budget': [
     'backend/src/routes/home*', 'backend/src/routes/home/**',
-    'backend/src/activitypub/mod.rs', 'backend/src/activitypub/quotes.rs',
+    'backend/src/activitypub/**', 'backend/domains/federation/src/activitypub/**',
     'backend/tests/home_scale_test.rs', 'infra/db/compare-home-plan-work.py',
     'infra/db/test-migrate-recovery.py',
   ],

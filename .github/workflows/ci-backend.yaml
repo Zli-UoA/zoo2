@@ -531,6 +531,18 @@ jobs:
             cargo test "${args[@]}" -- "$mode" --skip enqueue_api --test-threads=1
           done
 
+      - name: Check ActivityPub role test discovery
+        if: >-
+          matrix.leg == 'roles' &&
+          (fromJSON(inputs.test-plan || needs.test-selection.outputs.plan || '{}').backend.full ||
+           fromJSON(inputs.test-plan || needs.test-selection.outputs.plan || '{}').backend.domainChecks)
+        run: |
+          cases=$(cargo test --locked -p backend --lib activitypub:: -- --list --ignored)
+          if [[ "$cases" != *": test"* ]]; then
+            echo "::error::No ignored ActivityPub tests found in backend"
+            exit 1
+          fi
+
       - name: e2e test
         if: matrix.leg != 'slack-budget' && matrix.leg != 'slack-replay'
         env:

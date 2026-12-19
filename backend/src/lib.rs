@@ -65,3 +65,5 @@ mod core_fixtures;
 #[cfg(test)]
 #[path = "../domains/media/tests/support/fixtures.rs"]
 mod media_fixtures;
+
+mod outbound_http;
