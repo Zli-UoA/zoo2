@@ -14,6 +14,7 @@ type WebSocket =
     tokio_tungstenite::WebSocketStream<tokio_tungstenite::MaybeTlsStream<tokio::net::TcpStream>>;
 
 /// Connect using the hosting application's outbound transport policy.
+/// Implementations must validate outbound destinations for SSRF and connect only to public addresses.
 pub trait Transport<E> {
     fn safe_client(
         &self,
