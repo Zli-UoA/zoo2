@@ -40,7 +40,7 @@ async fn shape_streams_are_limited_per_account() -> anyhow::Result<()> {
     let electric = MockServer::start().await;
     Mock::given(method("GET"))
         .and(path("/v1/shape"))
-        .respond_with(ResponseTemplate::new(200).set_body_string("[]"))
+        .respond_with(ResponseTemplate::new(200).set_body_raw("data: []\n\n", "text/event-stream"))
         .mount(&electric)
         .await;
 
@@ -52,19 +52,47 @@ async fn shape_streams_are_limited_per_account() -> anyhow::Result<()> {
     state.shape_streams = ShapeStreamLimiter::new(2);
     let app = create_router(state);
 
+    let user = uuid::Uuid::new_v4().to_string();
+    let response = app.clone().oneshot(Request::builder()
+        .method("POST")
+        .uri("/api/users")
+        .header("Content-Type", "application/json")
+        .header("X-Dev-User", &user)
+        .body(Body::from(serde_json::json!({
+            "id": user, "user_name": format!("sse_{}", uuid::Uuid::new_v4().simple()), "display_name": "SSE"
+        }).to_string()))?).await?;
+    assert_eq!(response.status(), StatusCode::OK);
+
     // 開いたままの応答（本文を読み終えていないストリーム）が枠を持つ。
-    let first = open(&app, USER).await?;
-    let second = open(&app, USER).await?;
+    let first = open(&app, &user).await?;
+    let second = open(&app, &user).await?;
     assert_eq!(first.status(), StatusCode::OK);
     assert_eq!(second.status(), StatusCode::OK);
+    assert_eq!(first.headers()["content-type"], "text/event-stream");
+
+    // A unary RPC still completes while the two live Shape responses own their slots.
+    let rpc = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method("POST")
+                .uri("/api/rpc/zoo.session.v1.SessionService/GetBootstrap")
+                .header("X-Dev-User", &user)
+                .header("Content-Type", "application/proto")
+                .header("Connect-Protocol-Version", "1")
+                .body(Body::empty())?,
+        )
+        .await?;
+    assert_eq!(rpc.status(), StatusCode::OK);
+
     assert_eq!(
-        open(&app, USER).await?.status(),
+        open(&app, &user).await?.status(),
         StatusCode::TOO_MANY_REQUESTS
     );
 
     // 閉じると枠が空く。
     drop(first);
-    assert_eq!(open(&app, USER).await?.status(), StatusCode::OK);
+    assert_eq!(open(&app, &user).await?.status(), StatusCode::OK);
     drop(second);
     Ok(())
 }

@@ -2,7 +2,7 @@ use axum::{
     Json, Router,
     extract::{Path, Query, State},
     http::HeaderMap,
-    routing::{patch, post},
+    routing::{get, patch, post},
 };
 use serde::{Deserialize, Serialize};
 use std::time::Instant;
@@ -228,7 +228,14 @@ impl From<MessageReaction> for ReactionResponse {
 
 pub fn router() -> Router<AppState> {
     Router::new()
-        .route("/api/messages", post(create_message).get(list_messages))
+        .route(
+            "/api/messages",
+            get(list_messages)
+                .layer(axum::middleware::map_response(
+                    crate::routes::response::sensitive,
+                ))
+                .post(create_message),
+        )
         .route(
             "/api/messages/{id}",
             patch(update_message).delete(delete_message),

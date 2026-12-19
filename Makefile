@@ -162,3 +162,11 @@ observability-reset:
 
 observability-logs:
 	docker compose -f infra/compose.observability.yaml logs -f
+
+# Commit generated API bindings with the schema change.
+.PHONY: rpc-generate rpc-check
+rpc-generate:
+	buf generate
+
+rpc-check:
+	./scripts/rpc-check.sh

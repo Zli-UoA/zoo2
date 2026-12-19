@@ -922,9 +922,6 @@ pub async fn bot_can_chat(db: &mut toasty::Db, user: &str) -> Result<bool, AppEr
     Ok(one(&mut tx,"SELECT json_build_object('ok',EXISTS(SELECT 1 FROM apps a JOIN app_installations i ON i.app_id=a.id WHERE a.bot_user_id=$1 AND a.status='installed' AND i.active AND COALESCE((i.manifest::jsonb->>'dm_enabled')::boolean,false) AND NOT COALESCE((i.manifest::jsonb->>'notification_only')::boolean,false)))::text",&[user]).await?["ok"]==true)
 }
 
-/// ETagで再検証させるハンドラー（絵文字一覧）が付ける値。`no_store` はこの値だけを上書きしない。
-pub const REVALIDATE: &str = "private, no-cache";
-
 /// App API（`/api/apps/v1/*`）で、axum の抽出（`Json`・`Query`・`Path`）がハンドラーの前に返す既定の拒否
 /// （必須項目の欠落・未知の項目・型の不一致の 422、Content-Type の誤りの 415、壊れた JSON などの text/plain の
 /// 400）を、OpenAPI どおりの 400 と JSON の `Error`（`{"error": …}`）にそろえる。入力の検査（必須・未知の項目、
@@ -974,19 +971,15 @@ pub async fn app_api_rejections(
     }
     no_store(converted).await
 }
-pub async fn no_store(mut response: axum::response::Response) -> axum::response::Response {
-    if response
-        .headers()
-        .get("cache-control")
-        .is_some_and(|value| value == REVALIDATE)
-    {
+pub async fn no_store(response: axum::response::Response) -> axum::response::Response {
+    use crate::routes::response::{CachePolicy, sensitive};
+    if matches!(
+        response.extensions().get::<CachePolicy>(),
+        Some(CachePolicy::PrivateRevalidate)
+    ) {
         return response;
     }
-    response.headers_mut().insert(
-        "cache-control",
-        axum::http::HeaderValue::from_static("private, no-store"),
-    );
-    response
+    sensitive(response).await
 }
 
 #[cfg(test)]

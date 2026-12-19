@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import { classifyTranslationChanges, translationOnlyChange, validateTranslationDictionaries } from './test-selection-diff.mjs';
 import { test } from 'node:test';
 import { readdirSync } from 'node:fs';
-import { selectWorkflowPlan, selectSuites, shouldVerifySelector } from './test-selection.mjs';
+import { selectPrPlans, selectWorkflowPlan, selectSuites, shouldVerifySelector } from './test-selection.mjs';
 import { cargoCommands, routeTestTargets, rustCaseFilters, slackTests } from './backend-e2e-selection.mjs';
 import { selectOtherJobs } from './test-selection-jobs.mjs';
 import { selectIos } from './ios-test-selection.mjs';
@@ -151,6 +151,14 @@ test('Rust clients follow package path dependencies and Bot changes do not trigg
   assert.deepEqual(selectOtherJobs('pull_request', [change('sdk/src/index.ts')]).bots, { bot: true, sdk: true, image: true });
   assert.deepEqual(selectOtherJobs('pull_request', [change('apps/github-bot/test/cards.test.ts')]).bots, { bot: true, sdk: false, image: false });
   assert.equal(selectOtherJobs('pull_request', [change('backend/src/main.rs')]).storybookPreview, false);
+});
+
+test('Rust RPC bindings alone verify TUI and client-core', () => {
+  const changes = [change('crates/zoo-rpc/src/generated/messages/zoo.session.v1.session.rs')];
+  assert.deepEqual(selectPrPlans(changes)['ci-tui'].clients, {
+    tui: true, core: true, types: false, components: false,
+  });
+  assert.equal(selectWorkflowPlan('merge_group', 'ci-tui', changes).clients.core, true);
 });
 
 test('shared component schema versions verify TUI', () => {

@@ -4,6 +4,7 @@ on:
   workflow_call:
   pull_request:
     paths:
+      - "proto/**"
       - "frontend-compose/**"
       - "ios/Sources/Resources/zap-bridge.js"
       - "frontend/src/android-phone/**"
@@ -76,6 +77,7 @@ on:
     # Android に関係しない変更 (TUI、backend など) では、検証も main の公開もやり直さない。
     # 単独ビューアの検証も起動する。APK 公開は test-selection が別に判定する。
     paths:
+      - "proto/**"
       - "frontend-compose/**"
       - "ios/Sources/Resources/zap-bridge.js"
       - "frontend/src/android-phone/**"

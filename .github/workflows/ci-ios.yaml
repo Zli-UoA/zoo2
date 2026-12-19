@@ -5,6 +5,7 @@ on:
   workflow_dispatch:
   pull_request:
     paths:
+      - "proto/**"
       - "flake.nix"
       - "flake.lock"
       - "rust-toolchain.toml"
@@ -31,6 +32,7 @@ on:
   push:
     branches: [main]
     paths:
+      - "proto/**"
       - "flake.nix"
       - "flake.lock"
       - "rust-toolchain.toml"

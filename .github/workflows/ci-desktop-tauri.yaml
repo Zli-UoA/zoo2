@@ -5,6 +5,8 @@ on:
   workflow_dispatch:
   pull_request:
     paths:
+      - "crates/zoo-rpc/**"
+      - "proto/**"
       - "client-core/**"
       - "client-types/**"
       - "crates/zoo-components/**"
@@ -17,6 +19,8 @@ on:
   push:
     branches: [main]
     paths:
+      - "crates/zoo-rpc/**"
+      - "proto/**"
       - "client-core/**"
       - "client-types/**"
       - "crates/zoo-components/**"

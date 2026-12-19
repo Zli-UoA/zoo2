@@ -21,6 +21,7 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 5
     outputs:
+      ci-rpc: ${{ steps.match.outputs.ci-rpc }}
       ci-backend: ${{ steps.match.outputs.ci-backend }}
       ci-home-query-budget: ${{ steps.match.outputs.ci-home-query-budget }}
       ci-read-state-worker-budget: ${{ steps.match.outputs.ci-read-state-worker-budget }}
@@ -51,6 +52,11 @@ jobs:
         env:
           BASE_SHA: ${{ github.event.merge_group.base_sha }}
         run: node .github/scripts/merge-queue-changes.mjs
+
+  ci-rpc:
+    needs: changes
+    if: needs.changes.outputs.ci-rpc == 'true'
+    uses: ./.github/workflows/ci-rpc.yaml
 
   ci-backend:
     needs: changes
@@ -191,6 +197,7 @@ jobs:
   all-passed:
     needs:
       - changes
+      - ci-rpc
       - ci-backend
       - ci-home-query-budget
       - ci-read-state-worker-budget

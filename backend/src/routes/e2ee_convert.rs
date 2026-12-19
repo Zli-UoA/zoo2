@@ -39,7 +39,11 @@ use crate::{
 const ATTEMPTS: usize = 3;
 
 pub fn router() -> Router<AppState> {
-    Router::new().route("/api/channels/{id}/encrypt", post(encrypt_channel))
+    Router::new()
+        .route("/api/channels/{id}/encrypt", post(encrypt_channel))
+        .layer(axum::middleware::map_response(
+            crate::routes::response::sensitive,
+        ))
 }
 
 pub(crate) async fn encrypt_channel(

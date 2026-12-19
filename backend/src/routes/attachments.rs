@@ -54,6 +54,9 @@ pub fn router() -> Router<AppState> {
     Router::new()
         .route("/api/attachments/presign", post(presign_attachment))
         .route("/api/attachments/{id}/url", get(get_attachment_url))
+        .layer(axum::middleware::map_response(
+            crate::routes::response::sensitive,
+        ))
 }
 
 async fn presign_attachment(

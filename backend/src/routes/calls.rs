@@ -158,7 +158,12 @@ impl Drop for SessionGuard {
 pub fn router() -> Router<AppState> {
     Router::new()
         .route("/api/channels/{id}/call", get(get_call_status))
-        .route("/api/channels/{id}/call/stream", get(call_stream))
+        .route(
+            "/api/channels/{id}/call/stream",
+            get(call_stream).layer(axum::middleware::map_response(
+                crate::routes::response::sensitive,
+            )),
+        )
         .route("/api/channels/{id}/call/signal", post(send_signal))
         .route("/api/channels/{id}/call/state", post(update_state))
         .route("/api/channels/{id}/call/heartbeat", post(heartbeat))
