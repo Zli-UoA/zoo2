@@ -20,3 +20,9 @@ pub fn is_hex(value: &str, minimum: usize, maximum: usize) -> bool {
 
 mod missed_calls;
 pub use missed_calls::{MissedCall, record_missed_calls};
+
+mod federated;
+pub use federated::*;
+
+mod channel_events;
+pub use channel_events::insert_channel_notifications;

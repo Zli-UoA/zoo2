@@ -493,15 +493,7 @@ pub async fn create_message_notifications(
             }));
         }
         let began = Instant::now();
-        let inserted = toasty::sql::statement(
-            "INSERT INTO channel_notifications(id,user_id,actor_id,channel_id,message_id,notification_type,is_read,created_at) \
-             SELECT e->>'id', e->>'user_id', e->>'actor_id', e->>'channel_id', e->>'message_id', \
-                    e->>'notification_type', (e->>'is_read')::boolean, (e->>'created_at')::timestamp \
-             FROM jsonb_array_elements($1::jsonb) AS e",
-        )
-        .bind(serde_json::json!(rows).to_string())
-        .exec(tx)
-        .await?;
+        let inserted = citadel_notify::insert_channel_notifications(tx, &rows).await?;
         emit_timing("notif_insert", &message.id, began);
         if inserted != created_notifications.len() as u64 {
             return Err(AppError::Internal(anyhow::anyhow!(
