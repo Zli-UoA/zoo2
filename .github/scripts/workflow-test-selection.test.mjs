@@ -641,3 +641,23 @@ test('Federation edits keep protocol, Home and role checks with a full fallback 
     }
   }
 });
+
+test('both call invite paths select missed-call notification tests', t => {
+  if (!hasTomllib) return t.skip('Requires tomllib');
+  for (const path of ['backend/src/routes/call_invites.rs', 'backend/domains/calls/src/call_invites.rs']) {
+    const { backend } = selectPrPlans([{ status: 'M', path }])['ci-backend'];
+    assert.equal(backend.full, false);
+    assert.ok(backend.targets.includes('notifications_test'), path);
+  }
+});
+
+test('migrated Calls phone paths stay outside frontend authentication CI', () => {
+  const workflow = readFileSync(new URL('../workflows/ci-frontend-auth-e2e.yaml', import.meta.url), 'utf8');
+  for (const event of ['pull_request', 'push']) {
+    const matches = pathMatcher(pullRequestPaths(workflow, event));
+    for (const module of ['phone_sessions', 'pbx', 'sip', 'phone_gateway']) {
+      assert.equal(matches(`backend/domains/calls/src/${module}.rs`), false, event);
+    }
+    assert.ok(matches('backend/src/auth.rs'));
+  }
+});

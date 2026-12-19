@@ -44,6 +44,10 @@ on:
       - "!backend/src/routes/phone_sessions.rs"
       - "!backend/src/routes/pbx.rs"
       - "!backend/src/routes/sip.rs"
+      - "!backend/domains/calls/src/phone_sessions.rs"
+      - "!backend/domains/calls/src/pbx.rs"
+      - "!backend/domains/calls/src/sip.rs"
+      - "!backend/domains/calls/src/phone_gateway.rs"
       # frontend が link: 依存で読む E2EE の wasm（@zoo/crypto-wasm）。
       - "crates/zoo-crypto/**"
       - "crates/zoo-components/**"
@@ -101,6 +105,10 @@ on:
       - "!backend/src/routes/phone_sessions.rs"
       - "!backend/src/routes/pbx.rs"
       - "!backend/src/routes/sip.rs"
+      - "!backend/domains/calls/src/phone_sessions.rs"
+      - "!backend/domains/calls/src/pbx.rs"
+      - "!backend/domains/calls/src/sip.rs"
+      - "!backend/domains/calls/src/phone_gateway.rs"
       # frontend が link: 依存で読む E2EE の wasm（@zoo/crypto-wasm）。
       - "crates/zoo-crypto/**"
       - "crates/zoo-components/**"

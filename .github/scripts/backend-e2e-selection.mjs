@@ -46,7 +46,7 @@ export const routeTestTargets = {
   'backend/src/routes/attachments.rs': ['attachments_test', 'attachment_scope_budget_test', 'e2ee_attachments_test'],
   'backend/src/routes/bubble_chat.rs': ['bubble_chat_test'],
   'backend/src/routes/calls.rs': ['calls_test', 'call_sfu_test', 'call_turn_test'],
-  'backend/src/routes/call_invites.rs': ['calls_test', 'apns_test', 'push_test'],
+  'backend/src/routes/call_invites.rs': ['calls_test', 'apns_test', 'push_test', 'notifications_test'],
   'backend/src/routes/call_sfu.rs': ['calls_test', 'call_sfu_test'],
   'backend/src/routes/pbx.rs': ['sip_test', 'phone_query_budget_test'],
   'backend/src/routes/phone_sessions.rs': ['sip_test', 'phone_query_budget_test'],

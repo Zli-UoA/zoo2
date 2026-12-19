@@ -29,11 +29,12 @@ const inbox = ['notifications_test', 'notification_visibility_test', 'notificati
 const notifyDelivery = [...apns, ...inbox, 'e2ee_to_device_test'];
 const integrations = new Map([
   ...[
-    'call_invites.rs', 'call_sfu/cloudflare.rs', 'call_sfu/config.rs',
+    'call_sfu/cloudflare.rs', 'call_sfu/config.rs',
     'call_sfu/livekit.rs', 'call_sfu/mod.rs', 'call_turn.rs', 'calls.rs', 'error.rs',
     'lib.rs', 'pbx.rs', 'phone_gateway.rs', 'phone_sessions.rs', 'rows.rs',
     'sfu_sessions.rs', 'sip.rs',
   ].map(file => ['calls/src/' + file, [...calls, ...apns]]),
+  ['calls/src/call_invites.rs', [...calls, ...apns, 'notifications_test']],
   ['calls/tests/fixtures/apns.rs', apns],
   ['calls/tests/fixtures/apns_call_budget.rs', apns],
   ['calls/tests/fixtures/notify_worker.rs', ['calls_test', 'push_test']],
