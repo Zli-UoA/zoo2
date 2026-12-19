@@ -110,6 +110,13 @@ Home検証の条件・結果・再実行方法は [home-performance.md](home-per
 論理ブロックには実行時の同期トリガーを含める。索引追加後は関連する17行、空なら0行で収まった。
 DB 予算の CI が探索上限を検証し、計画と計測値を保存する。
 
+同じ行への書き込み競合は、無関係な100万行と8キー各17行を用意した索引適用済みの隔離DBで、
+計画の検証後に別途2接続で確認した。1接続目で `BEGIN` し、`federated_notifications` の
+`activity_id = 'budget-0' AND kind = 'like'` の16行を既読化したままコミットを待つ。
+2接続目で `post_id = 'budget-0'` の17行を削除し、`pg_stat_activity.wait_event_type` が
+`Lock` になることを確認してから、1接続目をコミットする。削除はロック解放後に完了し、
+`notification_events` と `apub_notifications` の両方で対象 post の残存行は0件だった。
+
 ## SupabaseのPostgreSQLベストプラクティスとの照合
 
 [Supabase Postgres Best Practices](https://github.com/supabase/agent-skills/tree/main/skills/supabase-postgres-best-practices)（skill version 1.1.1）も参照する。Supabase専用の設定例をそのまま導入せず、本リポジトリの認証・接続先・移行方式へ適用できるか確認する。本リポジトリでは実行計画の走査量・探索上限を必須条件とし、100msは参考値として扱う。
