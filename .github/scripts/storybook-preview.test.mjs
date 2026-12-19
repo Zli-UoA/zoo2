@@ -73,7 +73,7 @@ test('only Storybook build inputs qualify, including deletions and renames away 
     backend.filename, 'crates/zoo-crypto-wasm/src/lib.rs', 'frontend/README.md', 'frontend/.storybook/coverage.json',
     'frontend/src/media-preview-entry.tsx', 'frontend/src/android-phone/App.tsx', 'frontend/e2e/helpers.ts',
     'frontend/src/test/setup.ts', 'frontend/src/Widget.test.tsx', 'frontend/src/network.spec.ts',
-    'frontend/playwright.oidc.config.ts', 'frontend/scripts/storybook-audit.mjs',
+    'frontend/playwright.oidc.config.ts', 'frontend/scripts/storybook-audit.mjs', 'frontend/.storybook/vitest.setup.ts',
   ];
   assert.equal(wantsStorybookPreview(excluded.map(filename => ({filename, status: 'removed'}))), false);
   for (const filename of [

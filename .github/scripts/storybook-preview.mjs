@@ -10,6 +10,7 @@ const buildInputs = new Set([
 
 function isStorybookInput(path) {
   if (isAndroidFrontendOnly(path) || path === 'frontend/.storybook/coverage.json' ||
+      path === 'frontend/.storybook/vitest.setup.ts' ||
       path.startsWith('frontend/src/test/') || /\.(test|spec)\.tsx?$/.test(path)) return false;
   return /^frontend\/(?:\.storybook|build|public|src)\//.test(path) || buildInputs.has(path);
 }
