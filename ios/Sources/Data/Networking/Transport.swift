@@ -1,3 +1,4 @@
+import Connect
 import Foundation
 import Synchronization
 
@@ -216,6 +217,8 @@ final class APIClient {
     let auth: Authentication
     let transport: HTTPTransport
 
+    private lazy var rpcHTTP = URLSessionHTTPClient(configuration: .ephemeral)
+
     init(settings: ConnectionSettings, auth: Authentication, transport: HTTPTransport = HTTPTransport()) {
         self.settings = settings
         self.auth = auth
@@ -251,6 +254,25 @@ final class APIClient {
         let (data, response) = try await transport.send(request)
         try HTTPTransport.check(data, response)
         return data
+    }
+
+    func getBootstrap() async throws -> Person {
+        let base = try ConnectionSettings.secureURL(settings.server).appendingPathComponent("api/rpc")
+        let rpc = Zoo_Session_V1_SessionServiceClient(client: ProtocolClient(
+            httpClient: rpcHTTP,
+            config: ProtocolClientConfig(host: base.absoluteString, codec: ProtoCodec(), timeout: 8)
+        ))
+        let response = await rpc.getBootstrap(
+            request: Zoo_Session_V1_GetBootstrapRequest(),
+            headers: ["authorization": ["Bearer \(try await auth.accessToken())"]]
+        )
+        try Task.checkCancellation()
+        if response.code == .unauthenticated { throw ZooError.expiredSession }
+        let result = try response.result.get()
+        let user = result.self_p
+        guard result.hasSelf_p && !user.id.isEmpty else { throw ZooError.invalidResponse }
+        return Person(id: user.id, user_name: user.userName, display_name: user.displayName,
+                      is_bot: user.isBot, is_admin: user.isAdmin)
     }
 
     func get<T: Decodable & Sendable>(_ path: String) async throws -> T {

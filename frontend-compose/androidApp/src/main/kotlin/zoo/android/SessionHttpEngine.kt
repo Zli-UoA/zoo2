@@ -4,7 +4,6 @@ import io.ktor.client.engine.HttpClientEngine
 import io.ktor.client.engine.HttpClientEngineBase
 import io.ktor.client.engine.callContext
 import io.ktor.client.engine.okhttp.OkHttp
-import io.ktor.client.engine.okhttp.OkHttpConfig
 import io.ktor.client.request.HttpRequestData
 import io.ktor.client.request.HttpResponseData
 import io.ktor.http.HttpMethod
@@ -14,14 +13,27 @@ import io.ktor.utils.io.InternalAPI
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.ensureActive
 import okhttp3.ConnectionPool
+import okhttp3.OkHttpClient
+import com.connectrpc.ProtocolClientConfig
+import com.connectrpc.ResponseMessage
+import com.connectrpc.extensions.GoogleJavaLiteProtobufStrategy
+import com.connectrpc.impl.ProtocolClient
+import com.connectrpc.okhttp.ConnectOkHttpClient
+import jp.zli.zoo.rpc.session.v1.GetBootstrapRequest
+import jp.zli.zoo.rpc.session.v1.GetBootstrapResponse
+import jp.zli.zoo.rpc.session.v1.SessionServiceClient
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withTimeout
+import zoo.endpoint
 
 internal val ZooLoginRouteFallback = AttributeKey<Unit>("ZooLoginRouteFallback")
 
 /** Selects a fresh connection pool for new calls after returning to the foreground. */
 internal class SessionHttpEngine(
-    private val configure: OkHttpConfig.() -> Unit,
+    private val configure: OkHttpClient.Builder.() -> Unit,
 ) : HttpClientEngineBase("zoo-session") {
     private class Engines(
+        val rpcClient: OkHttpClient,
         val ordinary: HttpClientEngine,
         val liveShapes: HttpClientEngine,
         val zooLogin: HttpClientEngine,
@@ -44,15 +56,37 @@ internal class SessionHttpEngine(
         // Live requests can wait for headers and consume all of OkHttp's per-host
         // slots. Give them their own dispatcher while keeping one connection pool.
         val connections = ConnectionPool()
-        fun engine(allowRouteFallback: Boolean = false) = OkHttp.create {
-            configure()
-            config {
-                connectionPool(connections)
-                // The login user lookup is read-only. Token exchanges use the ordinary engine.
-                if (allowRouteFallback) retryOnConnectionFailure(true)
-            }
+        val client = OkHttpClient.Builder().apply(configure).connectionPool(connections).build()
+        fun engine(http: OkHttpClient) = OkHttp.create { preconfigured = http }
+        val live = client.newBuilder().dispatcher(okhttp3.Dispatcher()).build()
+        // The existing REST login is read-only and can try the next address.
+        val login = client.newBuilder()
+            .dispatcher(okhttp3.Dispatcher())
+            .retryOnConnectionFailure(true)
+            .build()
+        return Engines(client, engine(client), engine(live), engine(login))
+    }
+
+    /** Read-only RPC using the active session pool and the caller’s resolved auth headers. */
+    suspend fun getBootstrap(base: String, authHeaders: Map<String, String>): ResponseMessage<GetBootstrapResponse> {
+        val client = synchronized(lock) {
+            check(!closed) { "Session HTTP engine is closed" }
+            current.rpcClient
         }
-        return Engines(engine(), engine(), engine(allowRouteFallback = true))
+        val protocol = ProtocolClient(
+            httpClient = ConnectOkHttpClient(client),
+            config = ProtocolClientConfig(
+                host = endpoint(base, "/api/rpc"),
+                serializationStrategy = GoogleJavaLiteProtobufStrategy(),
+                ioCoroutineContext = Dispatchers.IO,
+            ),
+        )
+        return withTimeout(8_000) {
+            SessionServiceClient(protocol).getBootstrap(
+                GetBootstrapRequest.getDefaultInstance(),
+                authHeaders.mapValues { listOf(it.value) },
+            )
+        }
     }
 
     fun reconnect() {

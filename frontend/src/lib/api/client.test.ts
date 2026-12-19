@@ -1,3 +1,5 @@
+import { create, toBinary } from "@bufbuild/protobuf";
+import { GetBootstrapResponseSchema } from "./generated/zoo/session/v1/session_pb";
 import { afterEach, describe, expect, it, vi } from "vite-plus/test";
 
 import {
@@ -19,6 +21,28 @@ import {
 } from "../auth";
 import { resolveConfig } from "../config";
 import { OidcClient } from "../oidc/client";
+
+it("loads the signed-in user with binary Connect and the shared token provider", async () => {
+  const token = vi.fn(async () => "test-token");
+  const binary = toBinary(
+    GetBootstrapResponseSchema,
+    create(GetBootstrapResponseSchema, { self: { id: "alice", isAdmin: true } }),
+  );
+  const fetch: FetchLike = async (url, request) => {
+    expect(url).toBe("https://zoo.example/api/rpc/zoo.session.v1.SessionService/GetBootstrap");
+    expect(request?.method).toBe("POST");
+    const headers = new Headers(request?.headers);
+    expect(headers.get("authorization")).toBe("Bearer test-token");
+    expect(headers.get("content-type")).toBe("application/proto");
+    return new Response(new Uint8Array(binary), {
+      headers: { "content-type": "application/proto" },
+    });
+  };
+  const api = createApiClient({ baseUrl: "https://zoo.example", getToken: token, fetch });
+
+  await expect(api.getBootstrap()).resolves.toMatchObject({ id: "alice", isAdmin: true });
+  expect(token).toHaveBeenCalledExactlyOnceWith({ verifyViewer: true, signal: undefined });
+});
 
 afterEach(() => {
   resetTokenProvider();
