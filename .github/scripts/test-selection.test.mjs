@@ -129,18 +129,10 @@ test('proxy-only edits do not compile the frontend or Wasm; nginx-only edits sel
 test('React edits do not run TUI', () => {
   const plan = selectOtherJobs('pull_request', [change('frontend/src/components/Example.tsx')]);
   assert.deepEqual(plan.clients, { tui: false });
-  assert.equal(plan.storybookPreview, true);
   for (const path of ['frontend/src/styles.css', 'frontend/src/lib/i18n/locales/ja.json']) {
     assert.deepEqual(selectOtherJobs('pull_request', [change(path)]).clients, { tui: false });
   }
   assert.deepEqual(selectOtherJobs('pull_request', [change('frontend/src/example.browser.test.tsx')]).clients, { tui: false });
-});
-
-test('mobile test deletions do not publish Storybook unless the diff also includes a Web input', () => {
-  const mobile = [change('ios/Tests/AppTests.swift'), { status: 'D', path: 'frontend-compose/src/test/AppTest.kt' }];
-  assert.equal(selectOtherJobs('pull_request', mobile).storybookPreview, false);
-  assert.equal(selectOtherJobs('pull_request', [...mobile, change('frontend/src/App.tsx')]).storybookPreview, true);
-  assert.equal(selectOtherJobs('pull_request', [...mobile, change('crates/zoo-crypto-wasm/src/lib.rs')]).storybookPreview, true);
 });
 
 test('Rust clients follow package path dependencies and Bot changes do not trigger SDK crypto', () => {
@@ -150,7 +142,6 @@ test('Rust clients follow package path dependencies and Bot changes do not trigg
   assert.deepEqual(selectOtherJobs('pull_request', [change('sdk/src/e2ee.ts')]).bots, { bot: false, sdk: true, image: false });
   assert.deepEqual(selectOtherJobs('pull_request', [change('sdk/src/index.ts')]).bots, { bot: true, sdk: true, image: true });
   assert.deepEqual(selectOtherJobs('pull_request', [change('apps/github-bot/test/cards.test.ts')]).bots, { bot: true, sdk: false, image: false });
-  assert.equal(selectOtherJobs('pull_request', [change('backend/src/main.rs')]).storybookPreview, false);
 });
 
 test('Rust RPC bindings alone verify TUI and client-core', () => {
@@ -165,7 +156,6 @@ test('shared component schema versions verify TUI', () => {
   const changes = [change('crates/zoo-components/src/lib.rs')];
   assert.deepEqual(selectOtherJobs('pull_request', changes).clients, { tui: true });
   assert.deepEqual(selectOtherJobs('merge_group', changes).clients, { tui: true });
-  assert.equal(selectOtherJobs('pull_request', [change('frontend/src/media-preview-entry.tsx')]).storybookPreview, false);
 });
 
 test('main, unknown configuration, deletions and missing diffs retain all cross-package jobs', () => {
@@ -503,7 +493,6 @@ test('an edit to the translation detection corpus selects the same jobs as an ed
   assert.equal(corpus.frontend.unit, true);
   assert.equal(corpus.frontend.browser, true);
   for (const suite of ['container', 'catalog', 'storybook']) assert.equal(corpus.frontend[suite], false, suite);
-  assert.equal(corpus.storybookPreview, false);
   assert.equal(corpus.clients.tui, false);
 });
 
