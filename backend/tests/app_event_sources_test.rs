@@ -3102,6 +3102,11 @@ async fn custom_emoji_storage_metadata_aliases_and_permissions() -> anyhow::Resu
         )
         .await?;
     assert_eq!(image.status(), StatusCode::OK);
+    assert_eq!(
+        image.headers()["cache-control"],
+        "public, max-age=31536000, immutable"
+    );
+    assert_eq!(image.headers().get_all("cache-control").iter().count(), 1);
     assert_eq!(image.headers()["content-type"], "image/png");
     assert_eq!(to_bytes(image.into_body(), usize::MAX).await?, bytes);
     // The public route must serve a hot image without another object-store read.
@@ -3138,6 +3143,7 @@ async fn custom_emoji_storage_metadata_aliases_and_permissions() -> anyhow::Resu
         )
         .await?;
     assert_eq!(missing.status(), StatusCode::NOT_FOUND);
+    assert_eq!(missing.headers()["cache-control"], "private, no-store");
 
     assert_eq!(
         request(

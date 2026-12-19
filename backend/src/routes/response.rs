@@ -11,6 +11,7 @@ pub(crate) enum CachePolicy {
     Sensitive,
     NoStore,
     PrivateRevalidate,
+    PublicVersioned,
 }
 
 impl CachePolicy {
@@ -19,6 +20,7 @@ impl CachePolicy {
             Self::Sensitive => "private, no-store",
             Self::NoStore => "no-store",
             Self::PrivateRevalidate => "private, no-cache",
+            Self::PublicVersioned => "public, max-age=31536000, immutable",
         };
         response.headers_mut().insert(
             header::CACHE_CONTROL,

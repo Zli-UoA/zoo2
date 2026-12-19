@@ -10,7 +10,7 @@ use axum::{
     routing::{delete, get, patch, post},
 };
 
-use crate::routes::response::{conditional_json, json_etag, revalidate_read};
+use crate::routes::response::{CachePolicy, conditional_json, json_etag, revalidate_read};
 
 pub fn router() -> Router<AppState> {
     Router::new()
@@ -80,7 +80,6 @@ pub fn router() -> Router<AppState> {
                 .delete(remove_upload_named_emoji)
                 .layer(axum::extract::DefaultBodyLimit::max(3 * 1024 * 1024)),
         )
-        .route("/api/emoji-images/{id}", get(emoji_image))
         .route(
             "/api/emojis/{name}",
             get(emoji)
@@ -210,7 +209,20 @@ pub fn router() -> Router<AppState> {
         )
         .route("/api/apps/v1/files/{id}/public-link", post(public_file))
         .route("/api/public-files/{token}", get(public_download))
-        .layer(axum::middleware::map_response(super::no_store))
+        .layer(middleware::map_response(super::no_store))
+        .route(
+            "/api/emoji-images/{id}",
+            get(emoji_image).layer(middleware::map_response(
+                |response: axum::response::Response| async move {
+                    let policy = if response.status() == axum::http::StatusCode::OK {
+                        CachePolicy::PublicVersioned
+                    } else {
+                        CachePolicy::Sensitive
+                    };
+                    policy.apply(response)
+                },
+            )),
+        )
 }
 async fn my_profile(State(s): State<AppState>, a: Actor) -> Result<Json<Value>, AppError> {
     a.require("users:read")?;
@@ -2090,7 +2102,6 @@ async fn emoji_image(
     Ok((
         [
             ("content-type", image.mime.as_str()),
-            ("cache-control", "public, max-age=31536000, immutable"),
             ("x-content-type-options", "nosniff"),
         ],
         image.bytes,
