@@ -1,3 +1,5 @@
+import { create, toBinary } from "@bufbuild/protobuf";
+import { GetBootstrapResponseSchema } from "./generated/zoo/session/v1/session_pb";
 import { afterEach, describe, expect, it, vi } from "vite-plus/test";
 
 import {
@@ -19,6 +21,65 @@ import {
 } from "../auth";
 import { resolveConfig } from "../config";
 import { OidcClient } from "../oidc/client";
+
+it("loads the signed-in user with binary Connect and the shared token provider", async () => {
+  const token = vi.fn(async () => "test-token");
+  const binary = toBinary(
+    GetBootstrapResponseSchema,
+    create(GetBootstrapResponseSchema, { self: { id: "alice", isAdmin: true } }),
+  );
+  const fetch: FetchLike = async (url, request) => {
+    expect(url).toBe("https://zoo.example/api/rpc/zoo.session.v1.SessionService/GetBootstrap");
+    expect(request?.method).toBe("POST");
+    const headers = new Headers(request?.headers);
+    expect(headers.get("authorization")).toBe("Bearer test-token");
+    expect(headers.get("content-type")).toBe("application/proto");
+    return new Response(new Uint8Array(binary), {
+      headers: { "content-type": "application/proto" },
+    });
+  };
+  const api = createApiClient({ baseUrl: "https://zoo.example", getToken: token, fetch });
+
+  await expect(api.getBootstrap()).resolves.toMatchObject({ id: "alice", isAdmin: true });
+  expect(token).toHaveBeenCalledExactlyOnceWith({ verifyViewer: true, signal: undefined });
+});
+
+it("discards a bootstrap response for an account that signed out while it was in flight", async () => {
+  let markSent!: () => void;
+  let sendReply!: (response: Response) => void;
+  const sent = new Promise<void>((resolve) => {
+    markSent = resolve;
+  });
+  const reply = new Promise<Response>((resolve) => {
+    sendReply = resolve;
+  });
+  const onAuthorized = vi.fn();
+  const api = createApiClient({
+    baseUrl: "https://zoo.example",
+    getToken: () => "test-token",
+    onAuthorized,
+    fetch: () => {
+      markSent();
+      return reply;
+    },
+  });
+
+  const request = api.getBootstrap();
+  await sent;
+  notifyAuthSessionEnded("logout");
+  const binary = toBinary(
+    GetBootstrapResponseSchema,
+    create(GetBootstrapResponseSchema, { self: { id: "old-user" } }),
+  );
+  sendReply(
+    new Response(new Uint8Array(binary), {
+      headers: { "content-type": "application/proto" },
+    }),
+  );
+
+  await expect(request).rejects.toMatchObject({ name: "AbortError" });
+  expect(onAuthorized).not.toHaveBeenCalled();
+});
 
 afterEach(() => {
   resetTokenProvider();

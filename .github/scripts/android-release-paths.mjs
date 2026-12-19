@@ -2,6 +2,7 @@ import { pathMatcher } from './merge-queue-changes.mjs';
 
 // Keep APK publication independent of the standalone media viewer smoke test.
 export const isAndroidReleaseInput = pathMatcher([
+  'proto/**',
   'frontend-compose/*.gradle.kts',
   'frontend-compose/gradle.properties',
   'frontend-compose/gradlew',

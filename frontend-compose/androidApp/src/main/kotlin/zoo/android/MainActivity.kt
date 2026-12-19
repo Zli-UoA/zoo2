@@ -880,12 +880,10 @@ class MainActivity : ComponentActivity() {
         val oidcRoutes = OidcNetworkRoutes()
         val transport = SessionHttpEngine {
             // Refresh tokens are single-use: never replay a request inside OkHttp.
-            config {
-                retryOnConnectionFailure(false)
-                dns(oidcRoutes)
-                followRedirects(false)
-                followSslRedirects(false)
-            }
+            retryOnConnectionFailure(false)
+            dns(oidcRoutes)
+            followRedirects(false)
+            followSslRedirects(false)
         }
         val http = HttpClient(transport) {
             followRedirects = false
