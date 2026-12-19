@@ -8,6 +8,7 @@ import {visuallyEqual} from './pr-images-png.mjs';
 
 export const MARKER = '<!-- pr-images -->';
 const BOT = 'github-actions[bot]';
+const BASELINE_PAGE_LIMIT = 5;
 const start = key => `<!-- pr-images:${key}:start -->`;
 const end = key => `<!-- pr-images:${key}:end -->`;
 
@@ -309,11 +310,13 @@ async function findBaseline(github, repo, run, source, defaultBranch) {
     ...repo, workflow_id: source.baselineWorkflow ?? run.workflow_id,
     branch: defaultBranch, event: 'push', status: 'success', per_page: 10, ...created,
   });
+  let pagesChecked = 0;
   for await (const {data: candidates} of pages) {
     for (const candidate of candidates) {
       const artifact = await findArtifact(github, repo, candidate.id, source.artifact);
       if (artifact) return {run: candidate, artifact};
     }
+    if (++pagesChecked === BASELINE_PAGE_LIMIT) break;
   }
   return null;
 }

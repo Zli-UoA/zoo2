@@ -290,6 +290,25 @@ test('the baseline comes from the latest successful main run with captures acros
   assert.match(state.comments[0].body, /変更 1・追加 0/);
 });
 
+test('baseline lookup stops after five pages and reports images as added', async () => {
+  const baselineRuns = Array.from({length: 51}, (_, i) => ({id: 900 - i}));
+  const {github, state} = fakeGitHub({
+    baselineRuns,
+    artifacts: {100: [artifact(1)], 850: [artifact(2)]},
+    zips: {1: androidZip({'home.png': 'new'}), 2: androidZip({'home.png': 'old'})},
+  });
+  const listRuns = github.rest.actions.listWorkflowRuns;
+  const pages = [];
+  github.rest.actions.listWorkflowRuns = params => {
+    pages.push(params.page);
+    return listRuns(params);
+  };
+  await publish({github, context: context(runPayload()), core: core(), config});
+  assert.deepEqual(pages, [1, 2, 3, 4, 5]);
+  assert.match(state.comments[0].body, /比較元の成果物が見つからない/);
+  assert.match(state.comments[0].body, /変更 0・追加 1/);
+});
+
 test('branch updates retry fast-forward conflicts', async () => {
   const {github, state} = fakeGitHub({branch: {sha: 'c0', tree: 't0', parents: [], files: new Map([['README.md', 'r']])}, failUpdate: 1});
   const sha = await updateBranch({github, repo, branch: 'ci-pr-images', message: 'm', change: files => files.set('x.png', {content: png('x')})});
