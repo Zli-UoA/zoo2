@@ -488,3 +488,19 @@ impl From<citadel_calls::Error> for AppError {
         }
     }
 }
+
+impl From<citadel_zap::Error> for AppError {
+    fn from(error: citadel_zap::Error) -> Self {
+        use citadel_zap::Error;
+        match error {
+            Error::Database(value) => Self::from(value),
+            Error::RateLimited => Self::RateLimited,
+            Error::BadRequest(value) => Self::BadRequest(value),
+            Error::Forbidden(value) => Self::Forbidden(value),
+            Error::NotFound(value) => Self::NotFound(value),
+            Error::Conflict(value) => Self::Conflict(value),
+            Error::BadGateway(value) => Self::BadGateway(value),
+            Error::Internal(value) => Self::Internal(value),
+        }
+    }
+}

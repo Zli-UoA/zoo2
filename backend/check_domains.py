@@ -21,8 +21,8 @@ WRITE = re.compile(
 )
 
 
-INCLUDE_SQL = re.compile(
-    r'\binclude_str\s*!\s*[(\[{]\s*(?:r#*)?"([^"]+\.sql)"', re.I
+INCLUDE_STR = re.compile(
+    r'\binclude_str\s*!\s*[(\[{]\s*(?:r#*)?"([^"]+)"', re.I
 )
 TABLE_DDL = re.compile(
     r'^(CREATE|DROP|ALTER)\s+(?:UNLOGGED\s+)?TABLE\s+(?:IF (?:NOT )?EXISTS\s+)?(?:public\.)?(\w+)'
@@ -49,12 +49,16 @@ def sql_writes(text):
             yield op, WRITE_THROUGH_VIEWS.get(relation, relation)
 
 
-def writes(path, *, build=False):
+def writes(path, *, build=False, include_root=None):
     # Resolve relative to the Rust source, including shared SQL for each caller.
     source = path.read_text()
     yield from sql_writes(source)
-    for relative in INCLUDE_SQL.findall(source):
+    for relative in INCLUDE_STR.findall(source):
         sql = path.parent / relative
+        if include_root is not None and not sql.resolve().is_relative_to(include_root.resolve()):
+            sys.exit(f"{path}: cannot include files outside {include_root}")
+        if sql.suffix.lower() != ".sql":
+            continue
         if build and Path(os.path.relpath(sql)).parts[0] not in {"src", "domains"}:
             print(f"cargo::rerun-if-changed={sql}")
         yield from sql_writes(sql.read_text())
@@ -77,7 +81,7 @@ def source_domain(path):
 
 
 def forbids_owned_writes(path, domain):
-    if domain == "calls":
+    if domain == "calls" or domain == "zap":
         return True
     if domain == "federation":
         name = path.relative_to("src").as_posix()
@@ -145,8 +149,9 @@ def check(*, build=False):
             if table in owners:
                 sys.exit(f"{table}: multiple owners")
             owners[table] = domain
-        for path in Path("domains", domain).rglob("*.rs"):
-            for _, table in writes(path, build=build):
+        domain_root = Path("domains", domain)
+        for path in domain_root.rglob("*.rs"):
+            for _, table in writes(path, build=build, include_root=domain_root if domain == "zap" else None):
                 if table not in {"set", "skip", "of"}:
                     if table not in owned:
                         sys.exit(f"{path}: cannot write {table}")

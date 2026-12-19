@@ -43,6 +43,35 @@ class OwnershipTests(unittest.TestCase):
                 with self.subTest(path=path):
                     self.assertFalse(check_domains.forbids_owned_writes(path, check_domains.source_domain(path)))
 
+    def test_zap_adapter_cannot_write_owned_tables_on_either_path_style(self):
+        for style in (PurePosixPath, PureWindowsPath):
+            path = style("src", "apps/zap.rs")
+            with self.subTest(path=path):
+                self.assertTrue(check_domains.forbids_owned_writes(path, check_domains.source_domain(path)))
+        with tempfile.TemporaryDirectory() as root:
+            previous = Path.cwd()
+            try:
+                os.chdir(root)
+                path = Path("src/apps/zap.rs")
+                path.parent.mkdir(parents=True)
+                path.write_text('let sql = "DELETE FROM zap_consents";')
+                self.assertEqual(
+                    check_domains.violations({"zap_consents": "zap"}),
+                    {"src/apps/zap.rs delete zap_consents": 1},
+                )
+            finally:
+                os.chdir(previous)
+
+    def test_zap_cannot_include_backend_sources(self):
+        with tempfile.TemporaryDirectory() as root:
+            backend = Path(root)
+            domain = backend / "domains/zap"
+            path = domain / "src/lib.rs"
+            path.parent.mkdir(parents=True)
+            path.write_text('include_str!("../../../src/apps/zap.rs");')
+            with self.assertRaisesRegex(SystemExit, "cannot include files outside"):
+                list(check_domains.writes(path, include_root=domain))
+
     def test_row_locks_are_not_writes(self):
         sql = """
             SELECT id FROM attachments FOR UPDATE NOWAIT;
