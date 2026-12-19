@@ -45,6 +45,7 @@ const sharedBudgetInputs = [
   'rust-toolchain.toml', '.cargo/**', 'backend/.cargo/**', 'backend/Cargo.*', 'backend/build.rs', 'backend/domains/**',
   'backend/check_domains.py', 'backend/test_check_domains.py', 'backend/legacy-writes.json',
   'backend/src/media/**',
+  'backend/src/outbound_http.rs', 'backend/src/outbound_http/**', 'backend/federation_budget.py',
   '.github/scripts/backend-test-selection.mjs', '.github/scripts/backend-test-selection.py',
   'backend/sql/**', 'backend/src/auth/**', 'backend/src/apps/events.rs',
   'backend/src/auth.rs', 'backend/src/config.rs', 'backend/src/db.rs', 'backend/src/lib.rs',

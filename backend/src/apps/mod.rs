@@ -416,10 +416,14 @@ pub async fn audit_target(
 /// 操作する利用者が人間で、停止されていないか（Bot は 403、停止は受け付けの [`events::active_user_tx`] と同じ 403）。
 /// 管理の要求では受け付けの後にも呼び、設定の変更などはコミットの前にもう一度呼ぶ（ロックを待つ間の停止を拒否する）。
 pub async fn human(tx: &mut toasty::Transaction<'_>, actor: &AuthUser) -> Result<(), AppError> {
+    human_by_id(tx, &actor.id).await
+}
+
+async fn human_by_id(tx: &mut toasty::Transaction<'_>, user: &str) -> Result<(), AppError> {
     let u = one(
         tx,
         "SELECT json_build_object('bot',is_bot,'disabled',is_deactivated)::text FROM users WHERE id=$1",
-        &[&actor.id],
+        &[user],
     )
     .await?;
     if u["bot"] == true {

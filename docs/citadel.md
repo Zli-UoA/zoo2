@@ -76,7 +76,8 @@ CI では空の DB に [権限テスト](../backend/sql/test-federation-grants.s
 backend/domains の各 Cargo.toml の package.metadata.citadel.tables が所有表の一覧。
 core は投稿、会話、参加者、既読、E2EE と Shape 認可を担当する。
 calls は通話・SIP、media は添付・画像・絵文字、notify は通知、apps は App・MCP、
-federation は連合、slack は取り込み・同期を担当する。zap は #1053 の 3 表を予約する。
+federation は連合、slack は取り込み・同期を担当する。zap は `zap_versions`、`zap_releases`、
+`zap_consents` を所有する。
 
 各 crate は他のドメインや backend に依存できない。既存 API から純粋な処理を順次移し、
 DB 操作は所有側の非公開モジュールに集める。ActivityPub の配送取得と結果記録は
@@ -103,6 +104,18 @@ Media の画像処理、Notify の書き込み、Core のチャンネルリア�
 
 登録済みの Federation の実装変更では連合・Home の統合テストと DB 予算検証を選ぶ。
 専用ロールと停止・再試行は backend の `activitypub::` 配下で実行する。
+
+### ZAP の実装境界
+
+`backend/domains/zap` はパッケージの検証、版の審査・公開、実行、同意、通信中の失効再確認を
+担当する。backend は HTTP の抽出、Zoo App の認可と監査、外向き HTTPS・WebSocket の接続を
+担当する。ZAP の操作には既存の Toasty トランザクションを渡し、版の書き込みと App の監査を
+同時にコミットする。接続には連合と共用する `outbound_http` の公開宛先検証を使い、ZAP の
+エラーは backend が `AppError` に変換する。
+
+登録済みの ZAP の実装変更では Apps の統合テストとコンポーネントの DB 予算検証を選ぶ。
+再同意・再公開による失効は backend の `apps::zap::` 配下の PostgreSQL テストで確認する。
+SQL の探索上限は [ZAP のクエリ設計](zap-query-design.md) を参照。
 
 ### Calls の実装境界
 

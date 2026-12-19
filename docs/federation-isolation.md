@@ -66,7 +66,7 @@ cat "$out/300000.csv" "$out/1000000.csv" "$out/latency.csv"
 
 [計測スクリプト](../backend/federation_budget.py)は毎回ネットワークなしの新しいコンテナを作り、終了時にボリュームごと削除する。接続先の環境変数は使用しない。schema.sql 適用後、[固定データ](../backend/sql/federation-budget-fixture.sql)の一括挿入時だけトリガーを止め、計測前に戻して ANALYZE を実行する。ライフサイクルイベントの大量生成を避けるためで、投入処理の性能は評価しない。
 
-- 対象は apps/mod.rs、delivery.rs、zap.rs の SQL 文字列と共通述語から組み立てた 12 文。配送は同じ SQL に通常と集中の 2 組の引数を渡す。クエリ名は下表と CSV で共通。変更した認可 SQL に加え、再確認直前の rate も測る。App の認証では token、rate、session が各 1 回。scope は書き込み側で呼び出すたび、upgrade は接続時、presence は在席照会時、delivery は送信前に各 1 回。session は継続中の Shape と WebSocket でも使う。ZAP は同意時に consent、起動時に bundle、権限確認時に manifest を各 1 回、通信中は前述の各時点で recheck を実行する。
+- 対象は `backend/src/apps/mod.rs`、`backend/src/apps/delivery.rs`、`backend/domains/zap/src/lib.rs` の SQL 文字列と共通述語から組み立てた 12 文。配送は同じ SQL に通常と集中の 2 組の引数を渡す。クエリ名は下表と CSV で共通。変更した認可 SQL に加え、再確認直前の rate も測る。App の認証では token、rate、session が各 1 回。scope は書き込み側で呼び出すたび、upgrade は接続時、presence は在席照会時、delivery は送信前に各 1 回。session は継続中の Shape と WebSocket でも使う。ZAP は同意時に consent、起動時に bundle、権限確認時に manifest を各 1 回、通信中は前述の各時点で recheck を実行する。
 - 対象 12 表を各 30 万行から 100 万行まで増やす。channel_user は以下の委任先の所属 1 万行を加える。1 人に同意の約 10% を集中させ、1 つの installation には有効な資格情報を 10,001 件置く。集中先にも配送を置き、委任利用者 10,000 人を全員参加させる。別の installation には通常投稿の配送 1 件と ACK 済みの履歴 N−3 件を置く。履歴追加後も同じ ID を確認する。
 - 結果の JSON は各クエリの EXPLAIN (ANALYZE, BUFFERS, FORMAT JSON) の初回と再実行。generic と custom を強制し、該当なし、別の installation、scope 不足、古い revision、同意・承認の世代違い、削除済み投稿、旧形式の manifest も適用先で検査する。`*-reference.json` は修正前の scope、`*-nested.json` は通常投稿の送信前に実行した関数内部の auto_explain。計画の比較では初回を除外していない。キャッシュは明示的に破棄していない。
 - 走査数は各実表の出力とフィルター除外の合計に loops を掛けた値。中間行は実表以外の各ノードの出力に loops を掛けた総和。上限超過、逐次走査、scope の主キー未使用、期待件数の不一致で停止する。rate の場合は INSERT または UPDATE する行を数え、競合とトリガーを JSON で別途確認する。
