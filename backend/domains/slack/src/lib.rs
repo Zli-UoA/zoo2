@@ -1,5 +1,8 @@
 use sha2::{Digest, Sha256};
 
+/// A sample of the due ZIP and channel sync queues, capped at 101.
+pub const QUEUE_DUE_SQL: &str = include_str!("queue_due.sql");
+
 /// Slack 側の識別子から決定的な UUID を作る。再取り込み・差分同期でも同じ行を指すため冪等になる。
 pub fn stable_id(namespace: &str, parts: &[&str]) -> String {
     let digest = Sha256::digest(format!("slack-{namespace}:{}", parts.join(":")));

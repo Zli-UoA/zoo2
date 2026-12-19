@@ -7,6 +7,7 @@ import { join } from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { BUDGET_WORKFLOWS, pathMatcher, pullRequestPaths, PR_WORKFLOWS, selectMergeQueue, selectWorkflows, WORKFLOWS } from './merge-queue-changes.mjs';
 import { aggregateChecks, expectedWorkflows } from './automerge-gate.mjs';
+import { cargoCommands } from './backend-e2e-selection.mjs';
 import { selectPrPlans, selectWorkflowPlan } from './test-selection.mjs';
 import { workflowChanges } from './test-selection-diff.mjs';
 import { changedSections, jobClosure, workflowJobs, restrictWorkflow } from './workflow-test-selection.mjs';
@@ -95,6 +96,7 @@ test('expensive checks run on PRs and remain wired into the merge queue gate', (
     'ci-frontend-auth-e2e': ['crypto-wasm'],
     'ci-frontend-e2ee-e2e': ['crypto-wasm'],
     'ci-android': ['android'],
+    'ci-sfu-bridge': ['test'],
     'ci-desktop-tauri': ['check', 'macos', 'windows'],
     'ci-ios': ['check', 'capture'],
     'ci-home-query-budget': ['query-budget'],
@@ -138,6 +140,8 @@ test('PR gate and merge queue agree on platform and test ownership', () => {
     ['ios/Sources/App/ZooApp.swift', ['ci-ios']],
     ['ios/README.md', []],
     ['frontend/src/media-preview-entry.tsx', ['ci-android']],
+    ['frontend/src/lib/call/sfu/sfu.test.ts', ['ci-android', 'ci-frontend']],
+    ['frontend/src/components/desktop/PreviewDownloadButton.tsx', ['ci-android', 'ci-frontend', 'ci-frontend-auth-e2e']],
     ['frontend/src/android-phone/video.browser.test.ts', ['ci-android']],
     ['frontend/src/components/ui/Button.stories.tsx', ['ci-frontend']],
     ['frontend/src/components/ui/Button.browser.test.tsx', ['ci-frontend']],
@@ -151,7 +155,11 @@ test('PR gate and merge queue agree on platform and test ownership', () => {
     ['infra/db/erd.sh', ['ci-db-erd']],
     ['infra/db/compare-phone-work.py', ['ci-phone-query-budget']],
     ['infra/db/compare-search-work.py', ['ci-search-query-budget']],
-    ['sdk/src/e2ee.ts', ['ci-github-bot', 'ci-mcp']],
+    ['sdk/src/e2ee.ts', ['ci-github-bot']],
+    ['sdk/src/index.ts', ['ci-frontend-auth-e2e', 'ci-github-bot', 'ci-mcp']],
+    ['sfu-bridge/go.mod', ['ci-sfu-bridge']],
+    ['docs/app-events.schema.json', ['ci-backend', 'ci-zoo-app-sdk']],
+    ['client-types/src/mfm.rs', ['ci-backend', 'ci-desktop-tauri', 'ci-tui']],
     ['apps/mcp/src/http.ts', ['ci-frontend-auth-e2e', 'ci-mcp']],
   ];
   for (const [path, expected] of scenarios) {
@@ -160,15 +168,44 @@ test('PR gate and merge queue agree on platform and test ownership', () => {
     assert.deepEqual(expectedWorkflows([path], definitions).sort(),
       [...expected.filter(name => ![...PR_WORKFLOWS, ...BUDGET_WORKFLOWS].includes(name)).map(name => `${name}.yaml`), 'pr-ci.yaml'].sort(), path);
   }
+  const cargo = selectWorkflows(['.cargo/config.toml'], readWorkflow);
+  for (const key of ['ci-android', 'ci-ios', 'ci-tui', 'ci-desktop-tauri', 'ci-crypto', 'ci-frontend',
+    'ci-frontend-auth-e2e', 'ci-frontend-e2ee-e2e', 'ci-backend', 'ci-zoobot', 'ci-zoo-app-sdk', 'ci-github-bot']) {
+    assert.ok(cargo[key], key);
+  }
+  for (const status of ['A', 'M']) {
+    const changes = [{ status, path: '.cargo/config.toml' }];
+    const pr = selectPrPlans(changes);
+    assert.deepEqual(pr['ci-github-bot'].bots, { bot: false, image: false, sdk: true });
+    assert.equal(pr['ci-tui']?.clients.tui, true);
+    assert.equal(selectWorkflowPlan('merge_group', 'ci-tui', changes).clients.tui, true);
+  }
+  const schema = selectPrPlans([{ status: 'M', path: 'docs/app-events.schema.json' }]);
+  assert.deepEqual(schema['ci-backend'].backend.targets, ['app_event_sources_test']);
   const selected = selectWorkflows(['frontend/src/lib/sip/controller.ts', 'frontend/src/lib/call/audio-media.browser.test.ts'], readWorkflow);
   assert.equal(selected['ci-frontend'], true);
   assert.equal(selected['ci-android'], false);
   assert.equal(selectWorkflows(['infra/db/schema.sql'], readWorkflow)['ci-components-query-budget'], true);
 });
 
+test('Zoobot exercises the live backend readiness, setup and message routes on PR, queue and main', () => {
+  const read = name => readFileSync(new URL('../workflows/' + name + '.yaml', import.meta.url), 'utf8');
+  const source = read('ci-zoobot');
+  for (const route of ['users', 'channels', 'messages', 'health']) {
+    const path = `backend/src/routes/${route}.rs`;
+    for (const event of ['pull_request', 'push']) {
+      assert.ok(pathMatcher(pullRequestPaths(source, event))(path), `${event}: ${path}`);
+    }
+    assert.ok(selectWorkflows([path], read)['ci-zoobot'], path);
+  }
+});
+
 test('MCP validation is required in the merge queue when MCP or its SDK changes', () => {
   const workflow = readFileSync(new URL('../workflows/ci-mcp.yaml', import.meta.url), 'utf8');
   const queue = readFileSync(new URL('../workflows/merge-queue.yaml', import.meta.url), 'utf8');
+  const runner = '.github/workflows/select-runner.yaml';
+  assert.ok(pathMatcher(pullRequestPaths(workflow, 'pull_request'))(runner));
+  assert.equal(pathMatcher(pullRequestPaths(workflow, 'push'))(runner), false);
   assert.match(workflow, /^  workflow_call:$/m);
   assert.match(queue, /ci-mcp: \$\{\{ steps\.match\.outputs\.ci-mcp \}\}/);
   const call = queue.split('  ci-mcp:\n')[1].split(/^  [\w-]+:\s*$/m)[0];
@@ -269,17 +306,40 @@ test('visible translation changes reach dedicated E2E jobs before merge', () => 
   assert.equal(selectWorkflows([change.path], readWorkflow)['ci-frontend-e2ee-e2e'], false);
 });
 
-test('the layout fixture is not an input to dedicated auth E2E', () => {
-  const plan = selectWorkflowPlan('pull_request', 'ci-frontend-auth-e2e', [
-    { status: 'M', path: 'frontend/e2e/fixtures/layout.tsx' },
-  ]);
-  assert.equal(plan.frontend.auth, false);
+test('isolated Web harnesses skip OIDC and keep their owning projects in the queue', () => {
+  for (const [path, projects] of [
+    ['frontend/e2e/fixtures/layout.tsx', ['layout']],
+    ['frontend/.storybook/main.ts', ['vrt', 'storybook', 'catalog']],
+  ]) {
+    const changes = [{ status: 'M', path }];
+    for (const event of ['pull_request', 'merge_group']) {
+      assert.deepEqual(workflowChanges('ci-frontend-auth-e2e', changes, event), []);
+      const { frontend } = selectWorkflowPlan(event, 'ci-frontend', changes);
+      assert.deepEqual(Object.keys(frontend).filter(key => frontend[key]), projects);
+    }
+  }
 });
 
-test('merge queue selects every workflow on fetch or diff failure only', () => {
+test('client checks follow native and script consumers across both plan entry points', () => {
+  const shared = selectPrPlans([{ status: 'M', path: 'client-types/src/mfm.rs' }]);
+  assert.deepEqual(shared['ci-backend'].backend.targets, ['apps_test']);
+  assert.ok(shared['ci-tui'].clients.types && shared['ci-tui'].clients.core);
+  const core = [{ status: 'M', path: 'client-core/src/lib.rs' }];
+  const script = [{ status: 'M', path: 'desktop-tauri/scripts/build-macos.test.mjs' }];
+  for (const clients of [selectPrPlans(core)['ci-tui'].clients, selectWorkflowPlan('merge_group', 'ci-tui', core).clients]) {
+    assert.deepEqual(clients, { tui: true, components: false, types: false, core: true });
+  }
+  for (const event of ['pull_request', 'merge_group']) {
+    const desktop = changes => selectWorkflowPlan(event, 'ci-desktop-tauri', changes).desktopTauri;
+    assert.deepEqual(desktop(script), { check: true, macos: false, windows: false });
+    assert.deepEqual(desktop([...core, ...script]), { check: true, macos: true, windows: true });
+  }
+});
+
+test('merge queue keeps every workflow on a failed or empty diff', () => {
   const read = name => readFileSync(new URL(`../workflows/${name}.yaml`, import.meta.url), 'utf8');
   const base = 'a'.repeat(40);
-  for (const failure of ['fetch', 'diff']) {
+  for (const failure of ['fetch', 'diff', 'empty']) {
     const git = (_, [command]) => {
       if (command === failure) throw new Error(command);
       return '';
@@ -296,8 +356,29 @@ const hasTomllib = childProcess.spawnSync('python3', ['-c', 'import tomllib'], {
   timeout: 5000, stdio: 'ignore',
 }).status === 0;
 
-test('a Calls edit retains shared builds and both integration legs in PRs and the merge queue', () => {
-  const path = 'backend/domains/calls/src/lib.rs';
+test('Media source edits retain shared integration checks, and moves retain all packages', () => {
+  const media = { status: 'M', path: 'backend/domains/media/src/storage/format.rs' };
+  const read = name => readFileSync(new URL('../workflows/' + name + '.yaml', import.meta.url), 'utf8');
+  for (const changes of [
+    [media],
+    [{ status: 'M', path: 'backend/domains/media/src/new_operation.rs' }],
+    [{ status: 'D', path: 'backend/src/storage/format.rs' }, { ...media, status: 'A' }],
+  ]) {
+    const pr = selectPrPlans(changes);
+    const queue = selectMergeQueue('a'.repeat(40), read,
+      () => changes.map(c => c.status + '\0' + c.path + '\0').join(''));
+    assert.ok(queue['ci-backend']);
+    for (const plan of [pr, queue]) assert.ok(BUDGET_WORKFLOWS.every(name => plan[name]));
+    for (const backend of [pr['ci-backend'].backend, selectWorkflowPlan('merge_group', 'ci-backend', changes).backend]) {
+      assert.ok(backend.full && backend.run && backend.emoji);
+      if (changes[0] !== media) assert.equal(backend.packages, undefined);
+      else if (backend.graph) assert.deepEqual(backend.packages, ['backend', 'citadel-media']);
+    }
+  }
+});
+
+test('a Calls edit retains shared builds and all special DB checks in PRs and the merge queue', () => {
+  const path = 'backend/domains/calls/src/sfu_sessions.rs';
   const changes = [{ status: 'M', path }];
   const pr = selectPrPlans(changes);
   const queue = selectMergeQueue('a'.repeat(40),
@@ -310,10 +391,53 @@ test('a Calls edit retains shared builds and both integration legs in PRs and th
   }
   for (const backend of [pr['ci-backend'].backend, selectWorkflowPlan('merge_group', 'ci-backend', changes).backend]) {
     assert.deepEqual(backend.packages, narrow ? ['backend', 'citadel-calls'] : undefined);
-    assert.ok(backend.check && backend.full && backend.deploy && backend.run && backend.emoji);
-    assert.deepEqual(backend.legs, ['slack', 'core']);
+    assert.ok(backend.check && backend.deploy && backend.run && backend.emoji);
+    assert.equal(backend.full, !narrow);
+    if (narrow) {
+      const commands = backend.legs.flatMap(leg => cargoCommands(backend, leg, [])).flat();
+      for (const target of ['calls_test', 'call_turn_test', 'call_sfu_test', 'activitypub::', 'apps::zap::']) {
+        assert.ok(commands.includes(target), target);
+      }
+    }
+    assert.deepEqual(backend.legs, narrow
+      ? ['access', 'collab', 'slack-budget', 'slack-replay', 'roles']
+      : ['timeline', 'access', 'collab', 'slack', 'slack-budget', 'slack-replay', 'roles']);
   }
   assert.equal(selectWorkflowPlan('push', 'ci-backend', changes).backend.packages, undefined);
+});
+
+test('Calls edits union with route and Notify coverage, and unknown files or moves run all checks', t => {
+  if (!hasTomllib) return t.skip('Requires tomllib');
+  const calls = { status: 'M', path: 'backend/domains/calls/src/phone_sessions.rs' };
+  const notify = { status: 'M', path: 'backend/domains/notify/src/notifications.rs' };
+  const route = { status: 'M', path: 'backend/src/routes/typing.rs' };
+  const read = name => readFileSync(new URL('../workflows/' + name + '.yaml', import.meta.url), 'utf8');
+  const queue = changes => selectMergeQueue('a'.repeat(40), read,
+    () => changes.map(({ status, path }) => status + '\0' + path + '\0').join(''));
+  const changes = [calls, notify, route];
+  const pr = selectPrPlans(changes);
+  for (const selection of [pr['ci-backend'], selectWorkflowPlan('merge_group', 'ci-backend', changes)]) {
+    assert.equal(selection.backend.full, false);
+    for (const target of ['sip_test', 'phone_query_budget_test', 'notification_context_test', 'typing_test']) {
+      assert.ok(selection.backend.targets.includes(target), target);
+    }
+  }
+  for (const selection of [pr, queue(changes)]) {
+    assert.ok(selection['ci-phone-query-budget']);
+    assert.ok(selection['ci-read-state-worker-budget']);
+  }
+
+  for (const extra of [
+    [{ status: 'A', path: 'backend/domains/calls/src/new_operation.rs' }],
+    [{ status: 'D', path: 'backend/src/phone_gateway.rs' },
+      { status: 'A', path: 'backend/domains/calls/src/phone_gateway.rs' }],
+  ]) {
+    const mixed = [...changes, ...extra];
+    const plan = selectPrPlans(mixed);
+    assert.ok(plan['ci-backend'].backend.full);
+    assert.equal(plan['ci-backend'].backend.packages, undefined);
+    for (const selection of [plan, queue(mixed)]) assert.ok(BUDGET_WORKFLOWS.every(key => selection[key]));
+  }
 });
 
 test('transitive consumers contribute packages and their DB budgets', async t => {
@@ -362,11 +486,62 @@ test('unavailable metadata keeps every domain budget and workspace package', t =
   assert.equal(check.status, 0, check.stderr.toString());
 });
 
+test('domain inputs union HTTP, fixture and SQL consumers without guessing new module coverage', t => {
+  if (!hasTomllib) return t.skip('Requires tomllib');
+  const plan = (...paths) => selectPrPlans(paths.map(path => ({ status: 'A', path: 'backend/domains/' + path })));
+  const mixed = plan('notify/src/missed_calls.rs', 'calls/tests/fixtures/apns.rs', 'federation/src/queue_due.sql');
+  assert.deepEqual(mixed['ci-backend'].backend.packages, ['backend', 'citadel-calls', 'citadel-federation', 'citadel-notify']);
+  for (const name of ['calls_test', 'apns_test', 'integrations_status_test', 'worker_claim_test']) {
+    assert.ok(mixed['ci-backend'].backend.targets.includes(name), name);
+  }
+  assert.deepEqual(BUDGET_WORKFLOWS.filter(key => mixed[key]), BUDGET_WORKFLOWS.slice(0, 3));
+  const shared = plan('media/src/import.sql', 'slack/src/import.sql', 'apps/src/new/handler.rs');
+  assert.deepEqual(shared['ci-backend'].backend.packages, ['backend', 'citadel-apps', 'citadel-media', 'citadel-slack']);
+  assert.ok(shared['ci-backend'].backend.full);
+  assert.ok(BUDGET_WORKFLOWS.every(key => shared[key]));
+});
+
+test('Notify and a classified HTTP route retain both sets of integration tests', t => {
+  if (!hasTomllib) return t.skip('Requires tomllib');
+  const inputs = [
+    { status: 'M', path: 'backend/domains/notify/src/notifications.rs' },
+    { status: 'M', path: 'backend/src/routes/typing.rs' },
+  ];
+  const { backend } = selectPrPlans(inputs)['ci-backend'];
+  assert.equal(backend.full, false);
+  for (const target of ['e2ee_channels_test', 'e2ee_plaintext_features_test', 'typing_test', 'app_event_sources_test']) {
+    assert.ok(backend.targets.includes(target), target);
+  }
+  assert.ok(selectPrPlans([...inputs, { status: 'M', path: 'backend/src/routes/mod.rs' }])['ci-backend'].backend.full);
+});
+
+test('Notify worker edits select the roles leg and unknown or renamed files keep all suites', t => {
+  if (!hasTomllib) return t.skip('Requires tomllib');
+  const worker = { status: 'M', path: 'backend/domains/notify/src/push/worker.rs' };
+  const selected = selectPrPlans([worker]);
+  const { backend } = selected['ci-backend'];
+  assert.deepEqual(backend.packages, ['backend', 'citadel-notify']);
+  assert.ok(backend.legs.includes('roles'));
+  assert.ok(backend.targets.includes('push_test'));
+  assert.ok(selected['ci-phone-query-budget']);
+  assert.ok(selected['ci-read-state-worker-budget']);
+
+  for (const change of [
+    { ...worker, status: 'D' },
+    { status: 'A', path: 'backend/domains/notify/src/push/unknown.rs' },
+  ]) {
+    const plan = selectPrPlans([worker, change]);
+    assert.ok(plan['ci-backend'].backend.full);
+    assert.equal(plan['ci-backend'].backend.packages, undefined);
+    assert.ok(BUDGET_WORKFLOWS.every(key => plan[key]));
+  }
+});
+
 test('shared inputs and uncertain ownership cancel domain narrowing', () => {
   const calls = { status: 'M', path: 'backend/domains/calls/src/lib.rs' };
   for (const change of [
     { ...calls, status: 'D' },
-    ...['backend/domains/core/src/lib.rs', 'backend/domains/new/src/lib.rs', 'backend/domains/slack/src/import.sql',
+    ...['backend/domains/core/src/lib.rs', 'backend/domains/new/src/lib.rs', 'backend/domains/slack/src/unknown.sql',
       'backend/Cargo.toml', 'backend/Cargo.lock', 'backend/build.rs', 'infra/db/schema.sql', 'backend/src/lib.rs',
     ].map(path => ({ status: 'M', path })),
   ]) {
@@ -403,6 +578,8 @@ test('budget jobs use the same full diff in PR CI and the merge queue', () => {
     [['backend/src/apps/ui.rs'], [components]],
     [['backend/src/slack/link.rs'], [worker, components]],
     [['backend/src/db.rs'], BUDGET_WORKFLOWS],
+    [['backend/check_domains.py'], BUDGET_WORKFLOWS],
+    [['backend/src/media/emoji_service.rs'], BUDGET_WORKFLOWS],
     [['infra/db/schema.sql'], BUDGET_WORKFLOWS],
     [[...Array.from({ length: 301 }, (_, i) => `docs/${i}.md`), 'infra/db/migrations/new.sql'], BUDGET_WORKFLOWS],
   ]) {

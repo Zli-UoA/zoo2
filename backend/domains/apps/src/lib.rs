@@ -92,7 +92,7 @@ impl Breakers {
         self.check_at(host, Instant::now())
     }
 
-    pub fn check_at(&self, host: &str, now: Instant) -> Decision {
+    fn check_at(&self, host: &str, now: Instant) -> Decision {
         let mut hosts = self.hosts.lock().unwrap();
         Self::prune(&mut hosts, now);
         let Some(state) = hosts.get_mut(host) else {
@@ -118,7 +118,7 @@ impl Breakers {
         self.record_at(host, outcome, Instant::now())
     }
 
-    pub fn record_at(&self, host: &str, outcome: Outcome, now: Instant) {
+    fn record_at(&self, host: &str, outcome: Outcome, now: Instant) {
         if outcome == Outcome::Ignore {
             return;
         }
@@ -218,6 +218,7 @@ impl Breakers {
     }
 
     /// テスト用: ホストを指定期間だけ開く。
+    #[cfg(any(test, feature = "test-support"))]
     pub fn force_open(&self, host: &str, duration: Duration) {
         let mut hosts = self.hosts.lock().unwrap();
         let state = hosts.entry(host.to_owned()).or_default();
@@ -229,6 +230,7 @@ impl Breakers {
     }
 
     /// テスト用: 状態を消す。
+    #[cfg(feature = "test-support")]
     pub fn reset(&self, host: &str) {
         self.hosts.lock().unwrap().remove(host);
     }
@@ -409,3 +411,12 @@ mod tests {
         assert!("::1".parse::<std::net::IpAddr>().is_ok());
     }
 }
+
+mod notification_webhooks;
+pub use notification_webhooks::disable_notification_app_without_webhooks;
+
+mod component_backfill;
+pub use component_backfill::{
+    backfill_ui_document, backfill_unfurl_components, restore_ui_document,
+    restore_unfurl_components,
+};

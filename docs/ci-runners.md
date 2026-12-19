@@ -112,7 +112,7 @@ PRではフロントエンドの型検査・ビルドと、変更に対応する
 
 マージキューは候補コミットの変更パスに応じて対象のworkflowを呼び出し、いずれかが失敗すると必須チェック `automerge-gate/all-passed` を失敗にします。2026-11-28 時点で main の Ruleset に Merge Queue は設定されていません。PR の必須 CI でマージ前の検証を行います。backend・Web・TUI・GitHub Bot の対象パスは各 workflow の `push.paths` を参照し、DB 負荷検証は下記の共通一覧を、それ以外は原則として `pull_request.paths` を参照します。既存のmainへのpushと手動実行でも、対象の検証を実行します。
 
-Android専用の電話エンジン・APKメディアビューアの入口とビルド設定は、Webのテスト・Storybookプレビュー・イメージビルドの対象外です。共有のSIP・通話・メディアUIは双方の対象です。実ブラウザーを使う共有WebRTCテストはCI Frontendで実行し、APKメディアビューアのsmoke testはAndroidでGradleが生成したバンドルを使って実行します。
+Android専用の電話エンジン・単独メディアビューアの入口とビルド設定は、Webのテスト・Storybookプレビュー・イメージビルドの対象外です。共有のSIP・通話・メディアUIは双方の対象です。実ブラウザーを使う共有WebRTCテストはCI Frontendで実行し、単独メディアビューアのスモークテストはCI Androidで pnpm が生成したバンドルを使って実行します。
 
 PRゲート、マージキュー、ワークフロー内の選別は同じパス条件を使います。たとえばOIDCのspec変更は認証E2E、DB負荷測定用スクリプトの変更は対応する負荷検証を起動します。複数プラットフォームを含む差分でも、関連するファイルだけを各ワークフローのテスト選別に渡します。
 
@@ -124,7 +124,21 @@ CI Frontendの単体テスト・Vitestのbrowser・VRTプロジェクトは、PR
 
 スイートの選択は共有workflow `select-tests.yaml` が行います。PRまたはマージキューの変更が独立したテストファイルだけなら、単体・browser・VRT、Playwrightのi18n・レイアウト・frontend選択・CSP・OIDC・E2EE、PWA・avatar-cache・offline-CSPの該当スイートの和集合だけを選びます。無関係なコンテナ・proxy検証、Storybookのテストとカタログ生成、認証・E2EEのWasm生成も省きます。i18nを単独選択した場合は、先行するoffline-CSP検証のビルドを使えないため、専用のビルドを行います。通常のフロントエンドモジュールと、その範囲内のテストだけを変更したPRでは、importの依存関係で選べるVitestの単体・ブラウザー・VRT・Storybookに絞ります。Playwright、オフライン検証、静的Storybook生成も、それぞれの入力が変わった PR で実行します。共通設定や実行時資源の変更は、その入力を使うスイートだけを追加します。
 
-バックエンドは `backend/tests/*_test.rs` だけの追加・編集なら、その結合テストを `cargo test --test <名前>` で選び、必要なslack/core区分のジョブだけを起動します。他の結合テストのリンクと実行、未変更の本体のClippy・単体テスト・デプロイイメージ検証を省きます。フォーマット検査は維持し、emoji_service_testの変更では専用のignoredテストも選びます。ソース・共有support・SQL fixture・マイグレーション・Cargo設定・未登録の変更があれば全件へ戻します。全件実行ではActivityPubのignored単体テストも維持します。PRで `backend-e2e-selection.mjs` に登録したルートと独立した結合テストだけを変更した場合は、ルートの結合テストと変更したテストの和集合を実行します。ルート変更時はlintと単体テストも実行します。マージキューではルートの変更に対して結合テストを全件実行します。
+ci-backend の `e2e` は最大 7 枠です。`backend-e2e-selection.mjs` が選別時と実行時に同じ規則で通常の結合テストを振り分けます。
+
+| 枠 | 検証内容 |
+| --- | --- |
+| timeline | 投稿、チャンネル、ホーム、既読、スレッドなど |
+| access | 認証、通話、添付ファイル、E2EE など |
+| collab | Apps、通知、Slack 取り込みなど。ほかの通常枠に属さないバイナリもここで実行 |
+| slack | 全イベントを購読する App をチャンネル削除から隔離するための既存の 10 本 |
+| slack-budget | PostgreSQL だけを起動し、専用 DB で Slack の SQL 負荷を検証 |
+| slack-replay | Slack の権限と取り込みの再生。通常接続と制限ロールの差、再試行、越境防止を検証 |
+| roles | Integration・Federation のキュー、Notify の権限とリース、全件・ドメイン選別時の ActivityPub・ZAP とドメイン独自の結合試験 |
+
+枠ごとに Compose のプロジェクト名と公開ポートを分け、同じ DB を使うバイナリは直列で実行します。通常の単体テストを `check` で実行する場合、ActivityPub と Notify は `--ignored` だけを実行します。`check` が単体テストを実行しない場合は `--include-ignored` を使います。1 枠が失敗しても残りを打ち切らず、失敗は親 CI に伝えます。
+
+バックエンドは `backend/tests/*_test.rs` だけの追加・編集なら、その結合テストを `cargo test --test <名前>` で選び、そのバイナリを担当する枠を起動します。Slack 系と forwards のテストには制限ロールでの再生、integrations_status_test にはキューのロック検査を含む roles も加えます。他の結合テストのリンクと実行、未変更の本体のClippy・単体テスト・デプロイイメージ検証を省きます。フォーマット検査は維持し、emoji_service_testの変更では専用のignoredテストも選びます。下記の選別対象を除き、ソース・共有support・SQL fixture・マイグレーション・Cargo設定・未登録の変更があれば全件へ戻します。全件実行ではActivityPubのignored単体テストも維持します。PRで `backend-e2e-selection.mjs` に登録したルートと独立した結合テストだけを変更した場合は、ルートの結合テストと変更したテストの和集合を実行します。ルート変更時はlintと単体テストも実行します。マージキューではルートの変更に対して結合テストを全件実行します。
 
 回帰テストを実行する場合は、その成功後に選別結果が後続ジョブで使われます。判定ジョブの失敗はworkflowを失敗にし、差分だけが取得できない場合は全件を選びます。import以外の依存を持つ資源は、全件へ戻す対象として `.github/scripts/frontend-test-selection.mjs` に追加します。`node --test .github/scripts/frontend-test-selection.test.mjs .github/scripts/test-selection.test.mjs` で選別と全件への切り替えを検証します。
 
@@ -132,9 +146,26 @@ PR で既存の翻訳 JSON を編集するときは、選別ジョブで JSON �
 
 PR では変更ファイルごとに検証を選び、選んだスイートと Rust の結合テストターゲットの和集合を実行します。同じ PR に Web 実装・Playwright の spec・proxy 設定が含まれても、Vitest は Web の入力だけから関連ファイルを選びます。Storybook 設定を変更した場合は Storybook・VRT・静的カタログを選び、Service Worker の変更では PWA・オフライン CSP・コンテナを選びます。共有の DB スキーマや Rust の未分類の実装変更はバックエンドの広い検証を選び、結合テストの全件実行は該当する PR とマージキューで行います。分類できない共有入力や差分が取得できない場合は従来の広い検証に戻ります。
 
-PR では `pr-ci.yaml` が GitHub-hosted runner の選別ジョブを一度実行し、backend・Web・TUI・GitHub Bot 用の計画を各 workflow に渡します。対象が空の workflow は起動しません。候補のパスは各 workflow の main push と同じ一覧を使います。差分を読めない場合は全候補を残し、判定や回帰テストで失敗した場合は PR の必須 CI を失敗させます。通常の実装変更では選別スクリプト自身の回帰テストを省き、CI 設定やスクリプトを変えた場合に実行します。Storybook Preview はデプロイの成否が必須 CI に影響しないよう、独立した workflow で選別します。
+PR では `pr-ci.yaml` が GitHub-hosted runner の選別ジョブを一度実行し、backend・Web・TUI・GitHub Bot 用の計画を各 workflow に渡します。対象が空の workflow は起動しません。候補のパスは各 workflow の main push の一覧を基に、専用 E2E の型検査や SDK の Wasm 検査の入力を補います。差分を読めない場合は全候補を残し、判定や回帰テストで失敗した場合は PR の必須 CI を失敗させます。通常の実装変更では選別スクリプト自身の回帰テストを省き、CI 設定やスクリプトを変えた場合に実行します。Storybook Preview はデプロイの成否が必須 CI に影響しないよう、独立した workflow で選別します。
 
 DB 負荷検証の 5 本も `pr-ci.yaml` の選別結果から呼び出します。PR とマージキューは `.github/scripts/merge-queue-changes.mjs` の `sharedBudgetInputs` と `budgetInputs` を使い、Git の差分全体を調べます。スキーマ・マイグレーション・DB 接続などの共有部分を変更すると全件、個別のハンドラや計測コードを変更すると関連する検証を実行します。クエリやハンドラを移すときはこの一覧も更新してください。PR のゲートは呼び出し元の `CI` の結果を待ちます。
+
+### Citadel とクライアントの選別
+
+PR とマージキューでは、次の順で検証を選びます。
+
+1. `backend/domains/<領域>/{src,tests}/` の Rust ファイルの追加・編集と、登録済みの SQL 変更から所有 crate を求めます。複数領域では和集合を取り、Cargo の逆依存を推移的にたどります。`backend` を必ず含め、ビルド時の所有権検査と `#[path]` で取り込む fixture のコンパイルを維持します。実行側では固定版の Cargo metadata と照合します。
+2. `backend-test-selection.mjs` の `integrations` に、HTTP、直接の関数呼び出し、SQL、`include_str!` を通じて影響する結合試験を登録します。たとえば Notify の不在着信は Calls の試験でも検証します。逆依存先が変更領域の外に広がる場合や、未登録の Rust モジュールでは結合試験を全件実行します。Cargo が検出したドメインの独立した結合試験は roles で実行します。
+3. ドメインを絞っても、選んだ通常枠に slack-budget・slack-replay・roles の 3 枠を加え、絵文字の専用試験も残します。DB 負荷検証は変更ファイルと逆依存先の両方から選びます。Media・Slack の取り込み SQL や用途未確認のモジュールは 5 本を維持します。
+4. Core、未登録の SQL、削除・改名、共有設定、依存関係を取得できない場合はドメインの絞り込みをやめます。実行側の Cargo と選別時のグラフが異なる場合は検査を失敗させます。ルートや SQL を移動するときは結合試験と DB 負荷検証の両方の対応表を更新してください。
+
+| 入力 | 検証先 |
+| --- | --- |
+| Web の独立した Storybook 設定・Playwright fixture | マージキューでも該当プロジェクトを選びます。通常のアプリ変更はキューで広く検証します。 |
+| Android のメディア・通話エンジン | [単独ビューア専用の4ファイル](android.md#android-ci-の検証範囲)だけの追加・編集では、ビューアのスモークテストを実行し、通話・FFI 検査、Gradle ビルド、APK の組み立て、画面撮影を省きます。FFI の変更は Android と iOS の両方で検証します。 |
+| TUI・Tauri | TUI は zoo-components → client-types → client-core → tui の変更元から利用先まで検証します。Tauri は配布スクリプト単独の変更だけを OS 別に絞り、共有 crate では全 OS を維持します。client-types のソースは Backend の App メンション互換試験にも使います。 |
+| App・Bot | イベント定義は Rust SDK と Backend、共通 SDK は GitHub Bot・MCP・認証、E2EE 専用 SDK は Wasm を使うサンプル Bot で検証します。Zoobot は実際に起動する App API と DB の変更も対象です。 |
+| 共通設定と SFU | ルートの Cargo 設定は Rust と Wasm の利用先を選びます。SFU は PR とキューの両方で Go の検証を実行し、キューの必須判定にも含めます。 |
 
 ## Wasm パッケージの再利用
 

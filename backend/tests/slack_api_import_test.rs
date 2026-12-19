@@ -1,6 +1,8 @@
 //! 連携した Slack アカウントで、自分が作った非公開チャンネルを API で取り込む。モックの Slack API に対して、
 //! 一覧・開始・全履歴の同期・拒否する条件を確かめる。
 
+#[path = "support/test_db.rs"]
+mod test_db;
 use axum::{
     Router,
     body::{Body, to_bytes},
@@ -8,15 +10,14 @@ use axum::{
 };
 use base64::Engine;
 use serde_json::{Value, json};
+use test_db::query;
 use tower::ServiceExt;
 use wiremock::{
     Mock, MockServer, ResponseTemplate,
     matchers::{body_string_contains, header, method, path, query_param},
 };
 
-use backend::{
-    apps::query, config::Config, db::init_db, routes::create_router, slack::sync, state::AppState,
-};
+use backend::{config::Config, db::init_db, routes::create_router, slack::sync, state::AppState};
 
 async fn request(
     app: &Router,

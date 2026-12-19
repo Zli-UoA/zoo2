@@ -350,44 +350,13 @@ pub fn hash(value: &str) -> String {
         .collect()
 }
 
-/// Return one JSON text column, keeping all SQL parameters bound.
-pub async fn query(
-    tx: &mut toasty::Transaction<'_>,
-    sql: &str,
-    params: &[&str],
-) -> Result<Vec<Value>, AppError> {
-    let mut q = toasty::sql::query(sql);
-    for value in params {
-        q = q.bind(*value);
-    }
-    let rows = q.exec(tx).await?;
-    rows.into_iter()
-        .map(|row| {
-            if let toasty::stmt::Value::Record(r) = row
-                && let Some(toasty::stmt::Value::String(s)) = r.fields.into_iter().next()
-            {
-                return serde_json::from_str(&s).map_err(|e| AppError::Internal(e.into()));
-            }
-            Err(AppError::Internal(anyhow::anyhow!(
-                "Invalid platform query result"
-            )))
-        })
-        .collect()
-}
+mod rows;
+pub(crate) use rows::{one, query};
+
 /// How long a refresh token stays usable after its credential row is created. The OAuth refresh
 /// check and the console's credential records both read it so their answers cannot drift apart.
 pub const REFRESH_TOKEN_TTL: &str = "30 days";
-pub async fn one(
-    tx: &mut toasty::Transaction<'_>,
-    sql: &str,
-    params: &[&str],
-) -> Result<Value, AppError> {
-    query(tx, sql, params)
-        .await?
-        .into_iter()
-        .next()
-        .ok_or_else(|| AppError::NotFound("App resource not found".into()))
-}
+
 /// App API で、無いメッセージと見られないメッセージに返す 404（応答の違いから存在を探らせない）。
 pub fn message_not_found() -> AppError {
     AppError::NotFound("Message not found".into())
@@ -525,6 +494,20 @@ pub(crate) fn pending_approval() -> AppError {
     }
 }
 
+const SCOPED_CREDENTIAL_FILTER: &str = "AND t.id=$1
+    AND t.scopes::jsonb ?& string_to_array($3,',')
+    AND i.scopes::jsonb ?& string_to_array($3,',')";
+
+fn scoped_credential_lookup() -> String {
+    // 主キーで候補を確定してから installation_id を比較する。generic plan で同じ
+    // インストールの資格情報をまとめて走査しないよう CTE をインライン化しない。
+    format!(
+        "WITH authorized AS MATERIALIZED (
+            SELECT t.installation_id {LIVE_CREDENTIAL} {SCOPED_CREDENTIAL_FILTER}
+        )"
+    )
+}
+
 /// 資格情報 `credential`（インストール `installation` のもの）が今も [`LIVE_CREDENTIAL`] を満たし、トークンとインストールの
 /// 両方が `scopes` をすべて持つか（違えば受け付けのときと同じ 401）。書き込みの最後の文の後・コミットの前に呼び、
 /// ロック・トリガー・外部キーの検査を待つ間に、失効・再承認・App の無効化・利用者の停止がコミットしていれば書き込まない。
@@ -536,17 +519,10 @@ pub async fn live_credential(
     scopes: &[&str],
 ) -> Result<(), AppError> {
     let scopes = scopes.join(",");
+    let lookup = scoped_credential_lookup();
     let live = query(
         tx,
-        // installation_id も同時に絞ると、generic plan が app_credentials_live で
-        // 同じ installation の全トークンを調べる。主キーで候補を確定してから比較する。
-        &format!(
-            "WITH authorized AS MATERIALIZED (
-            SELECT t.installation_id {LIVE_CREDENTIAL} AND t.id=$1
-            AND t.scopes::jsonb ?& string_to_array($3,',')
-            AND i.scopes::jsonb ?& string_to_array($3,',')
-        ) SELECT '{{}}'::text FROM authorized WHERE installation_id=$2"
-        ),
+        &format!("{lookup} SELECT '{{}}'::text FROM authorized WHERE installation_id=$2"),
         &[credential, installation, &scopes],
     )
     .await?;
@@ -707,6 +683,16 @@ pub struct Principal {
     pub manifest: Manifest,
     pub delegated: bool,
 }
+// 共通のメンバー確認。投稿後の再認可は同じ述語を資格情報確認と一緒に評価する。
+const CHANNEL_ACCESS_FIELDS: &str = "
+    'allowed', EXISTS(
+        SELECT 1 FROM channels c JOIN channel_user cu ON cu.channel_id=c.id
+        WHERE c.id=requested.id AND c.deleted_at IS NULL
+          AND (NOT requested.for_write OR c.archive_at IS NULL)
+          AND cu.user_id=requested.user_id
+    ),
+    'encrypted', EXISTS(SELECT 1 FROM channels WHERE id=requested.id AND encrypted)";
+
 impl Principal {
     pub fn require(&self, scope: &str) -> Result<(), AppError> {
         if self.scopes.iter().any(|s| s == scope) {
@@ -769,6 +755,50 @@ impl Principal {
             && self.user_id == self.bot_user_id
             && self.scopes.iter().any(|s| s == E2EE_DEVICE_SCOPE)
     }
+    /// Recheck a write after waiting for locks or triggers.
+    async fn recheck_channel_write(
+        &self,
+        tx: &mut toasty::Transaction<'_>,
+        channel: &str,
+        scopes: &[&str],
+    ) -> Result<(), AppError> {
+        let lookup = scoped_credential_lookup();
+        let value = one(
+            tx,
+            &format!(
+                "{lookup},
+                 awaiting_approval AS MATERIALIZED (
+                     SELECT t.installation_id {AWAITING_APPROVAL} {SCOPED_CREDENTIAL_FILTER}
+                     AND t.expires_at>clock_timestamp()
+                 )
+                 SELECT json_build_object(
+                     'credential', CASE
+                         WHEN EXISTS(SELECT 1 FROM authorized WHERE installation_id=$2) THEN 'live'
+                         WHEN EXISTS(SELECT 1 FROM awaiting_approval WHERE installation_id=$2) THEN 'pending'
+                         ELSE 'invalid'
+                     END,
+                     {CHANNEL_ACCESS_FIELDS}
+                 )::text
+                 FROM (VALUES ($4::text,$5::text,true)) AS requested(id,user_id,for_write)"
+            ),
+            &[
+                &self.credential_id,
+                &self.installation_id,
+                &scopes.join(","),
+                channel,
+                &self.user_id,
+            ],
+        )
+        .await?;
+        match value["credential"].as_str() {
+            Some("live") => self.require_channel_access(&value, false),
+            Some("pending") => Err(pending_approval()),
+            _ => Err(AppError::Unauthorized(
+                "Invalid or expired app token".into(),
+            )),
+        }
+    }
+
     async fn channel_with(
         &self,
         tx: &mut toasty::Transaction<'_>,
@@ -776,7 +806,26 @@ impl Principal {
         write: bool,
         allow_bot_device: bool,
     ) -> Result<(), AppError> {
-        let value=one(tx,"SELECT json_build_object('allowed',EXISTS(SELECT 1 FROM channels c JOIN channel_user cu ON cu.channel_id=c.id WHERE c.id=$1 AND c.deleted_at IS NULL AND (NOT $3::boolean OR c.archive_at IS NULL) AND cu.user_id=$2),'encrypted',EXISTS(SELECT 1 FROM channels WHERE id=$1 AND encrypted),'granted',EXISTS(SELECT 1 FROM e2ee_bot_grants WHERE channel_id=$1 AND bot_user_id=$2))::text",&[id,&self.user_id,if write {"true"} else {"false"}]).await?;
+        let value = one(
+            tx,
+            &format!(
+                "SELECT json_build_object(
+                    {CHANNEL_ACCESS_FIELDS},
+                    'granted', EXISTS(SELECT 1 FROM e2ee_bot_grants WHERE channel_id=requested.id AND bot_user_id=requested.user_id)
+                )::text
+                FROM (VALUES ($1::text,$2::text,$3::boolean)) AS requested(id,user_id,for_write)"
+            ),
+            &[id, &self.user_id, if write { "true" } else { "false" }],
+        )
+        .await?;
+        self.require_channel_access(&value, allow_bot_device)
+    }
+
+    fn require_channel_access(
+        &self,
+        value: &Value,
+        allow_bot_device: bool,
+    ) -> Result<(), AppError> {
         if value["allowed"] != true {
             return Err(AppError::NotFound("Channel not found".into()));
         }
@@ -873,9 +922,6 @@ pub async fn bot_can_chat(db: &mut toasty::Db, user: &str) -> Result<bool, AppEr
     Ok(one(&mut tx,"SELECT json_build_object('ok',EXISTS(SELECT 1 FROM apps a JOIN app_installations i ON i.app_id=a.id WHERE a.bot_user_id=$1 AND a.status='installed' AND i.active AND COALESCE((i.manifest::jsonb->>'dm_enabled')::boolean,false) AND NOT COALESCE((i.manifest::jsonb->>'notification_only')::boolean,false)))::text",&[user]).await?["ok"]==true)
 }
 
-/// ETagで再検証させるハンドラー（絵文字一覧）が付ける値。`no_store` はこの値だけを上書きしない。
-pub const REVALIDATE: &str = "private, no-cache";
-
 /// App API（`/api/apps/v1/*`）で、axum の抽出（`Json`・`Query`・`Path`）がハンドラーの前に返す既定の拒否
 /// （必須項目の欠落・未知の項目・型の不一致の 422、Content-Type の誤りの 415、壊れた JSON などの text/plain の
 /// 400）を、OpenAPI どおりの 400 と JSON の `Error`（`{"error": …}`）にそろえる。入力の検査（必須・未知の項目、
@@ -925,19 +971,15 @@ pub async fn app_api_rejections(
     }
     no_store(converted).await
 }
-pub async fn no_store(mut response: axum::response::Response) -> axum::response::Response {
-    if response
-        .headers()
-        .get("cache-control")
-        .is_some_and(|value| value == REVALIDATE)
-    {
+pub async fn no_store(response: axum::response::Response) -> axum::response::Response {
+    use crate::routes::response::{CachePolicy, sensitive};
+    if matches!(
+        response.extensions().get::<CachePolicy>(),
+        Some(CachePolicy::PrivateRevalidate)
+    ) {
         return response;
     }
-    response.headers_mut().insert(
-        "cache-control",
-        axum::http::HeaderValue::from_static("private, no-store"),
-    );
-    response
+    sensitive(response).await
 }
 
 #[cfg(test)]
@@ -980,5 +1022,27 @@ mod tests {
             serde_json::from_value(json!({"scopes":["messages:write","messages:write.unjoined"]}))
                 .unwrap();
         assert!(m.validate().is_ok());
+    }
+}
+
+fn resource_not_found() -> AppError {
+    AppError::NotFound("App resource not found".into())
+}
+
+impl From<citadel_core::ResourceError> for AppError {
+    fn from(error: citadel_core::ResourceError) -> Self {
+        match error {
+            citadel_core::ResourceError::Database(error) => error.into(),
+            error => Self::Internal(error.into()),
+        }
+    }
+}
+
+impl From<citadel_media::ResourceError> for AppError {
+    fn from(error: citadel_media::ResourceError) -> Self {
+        match error {
+            citadel_media::ResourceError::Database(error) => error.into(),
+            error => Self::Internal(error.into()),
+        }
     }
 }

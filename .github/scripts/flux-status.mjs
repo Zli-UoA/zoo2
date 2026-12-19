@@ -3,7 +3,7 @@ import { readFile, rename, writeFile } from "node:fs/promises";
 import { pathToFileURL } from "node:url";
 
 const repository = "Zli-UoA/zoo2";
-const releaseTagPattern = /^[01]\.0\.[1-9][0-9]{0,14}$/;
+const releaseTagPattern = /^1\.0\.[1-9][0-9]{0,14}$/;
 const releaseComponents = ["migrate", "frontend", "sfu-bridge"];
 const environment = "production";
 
@@ -37,10 +37,8 @@ export function parseEvent(event) {
     return null;
   const releaseTag = payload.metadata?.["release-tag"];
   const digest = payload.metadata?.digest;
-  const component = payload.metadata?.["release-component"] ?? "migrate";
-  if (!releaseComponents.includes(component) || (object.name === "zoo2-migrate" && component !== "migrate")) {
-    throw new Error("Invalid release component");
-  }
+  const component = payload.metadata?.["release-component"] ??
+    (object.name === "zoo2-migrate" ? "migrate" : undefined);
   const validTimestamp =
     /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d+)?Z$/.test(
       payload.timestamp ?? "",
@@ -58,6 +56,9 @@ export function parseEvent(event) {
   if (!/^sha256:[a-f0-9]{64}$/.test(digest ?? ""))
     throw new Error("Invalid image digest");
   if (!validTimestamp) throw new Error("Invalid event timestamp");
+  if (!releaseComponents.includes(component) || (object.name === "zoo2-migrate" && component !== "migrate")) {
+    throw new Error("Invalid release component");
+  }
   return {
     name: object.name,
     releaseTag,
@@ -170,9 +171,10 @@ export function parseState(text) {
     if (
       !["zoo2", "zoo2-migrate"].includes(name) ||
       !Number.isFinite(Date.parse(value?.timestamp)) ||
-      // Snapshots saved before outcomes were recorded have no state.
-      ![undefined, "success", "failure", "pending"].includes(value.state) ||
-      (value.state === "pending" && (name !== "zoo2" || !value.releaseTag || !value.digest)) ||
+      !["success", "failure", "pending"].includes(value.state) ||
+      (value.state === "pending" && name !== "zoo2") ||
+      !/^sha256:[a-f0-9]{64}$/.test(value.digest ?? "") ||
+      !releaseTagPattern.test(value.releaseTag ?? "") ||
       (value.successSince !== undefined &&
         (name !== "zoo2-migrate" || value.state !== "success" ||
          !Number.isFinite(Date.parse(value.successSince)) ||
@@ -188,13 +190,7 @@ export function parseState(text) {
       (value.verifiedSha !== undefined && !/^[a-f0-9]{40}$/.test(value.verifiedSha)) ||
       (value.waitingForMigration !== undefined &&
         (name !== "zoo2" || value.state !== "pending" ||
-         !/^1\.0\.[1-9][0-9]*$/.test(value.releaseTag) || !value.digest ||
-         !/^[a-f0-9]{40}$/.test(value.waitingForMigration))) ||
-      // The previous release is recorded to tell a rollback from a rerun.
-      (value.digest !== undefined &&
-        !/^sha256:[a-f0-9]{64}$/.test(value.digest)) ||
-      (value.releaseTag !== undefined &&
-        !releaseTagPattern.test(value.releaseTag))
+         !/^[a-f0-9]{40}$/.test(value.waitingForMigration)))
     )
       throw new Error("Invalid Flux watermark");
   }
@@ -383,7 +379,7 @@ export async function recordCheckRun(
   // earlier rollout of this release, which is now being rolled back to. A
   // completion never starts a new run for an unfinished one: it ends it.
   const differs =
-    previous?.digest !== undefined &&
+    previous !== undefined &&
     (previous.digest !== result.digest ||
       previous.releaseTag !== result.releaseTag);
   const before =
@@ -455,8 +451,7 @@ export async function closeStaleCheckRun(
   api,
   { sha, result, runUrl, messages, metadata },
 ) {
-  const verifyPlan = result.name === "zoo2" && result.state === "success" &&
-    result.releaseTag.startsWith("1.");
+  const verifyPlan = result.name === "zoo2" && result.state === "success";
   const image = verifyPlan
     ? await resolveImage(api, result.digest, result.releaseTag, result.component)
     : undefined;
@@ -621,7 +616,7 @@ export async function report(
       state: result.state,
       releaseTag: result.releaseTag,
       digest: result.digest,
-      ...(sha && result.name === "zoo2-migrate" && result.releaseTag.startsWith("1.")
+      ...(sha && result.name === "zoo2-migrate"
         ? { verifiedSha: sha } : {}),
       ...(successSince ? { successSince, confirmations: recent } : {}),
       ...(lastFailure ? { lastFailure } : {}),
@@ -641,7 +636,7 @@ export async function report(
   const commit = await api(`/repos/${repository}/commits/${sha}`);
   if (commit.sha !== sha)
     throw new Error("Image SHA does not match an zoo2 commit");
-  const pairedMigration = result.name === "zoo2-migrate" && result.releaseTag.startsWith("1.");
+  const pairedMigration = result.name === "zoo2-migrate";
   if (pairedMigration && result.state === "success") {
     const continuous = previous?.state === "success" && previous.verifiedSha === sha &&
       previous.releaseTag === result.releaseTag && previous.digest === result.digest;
@@ -653,7 +648,7 @@ export async function report(
       lastFailure = previous.timestamp;
   }
   let scope = result.component ? ` ${result.component}` : "";
-  if (result.releaseTag.startsWith("1.") && result.name === "zoo2" && result.state === "success") {
+  if (result.name === "zoo2" && result.state === "success") {
     const plan = await appScope(api, result, image, event.client_payload.metadata);
     const migration = state.workloads["zoo2-migrate"];
     if (!plan) {
@@ -670,7 +665,6 @@ export async function report(
   }
   const options = { api, runUrl, messages, sha, metadata: event.client_payload.metadata };
   const reported = await publishResult(options, result, previous, scope);
-  if (reported.skipped === "older-event") return reported;
   remember();
 
   // Dispatch can deliver the complete app snapshot before the migration
@@ -692,8 +686,7 @@ async function publishResult({ api, runUrl, messages, sha, metadata }, result, p
   // limit on interval reconciliations or repeated failures. The artifact stores
   // the latest observed time independently, including no-op reconciliations.
   const description = `${result.name}: ${result.state} ${result.releaseTag} ${result.digest}${scope}`;
-  const invalidateApp = result.name === "zoo2-migrate" && result.state === "failure" &&
-    result.releaseTag.startsWith("1.");
+  const invalidateApp = result.name === "zoo2-migrate" && result.state === "failure";
   let latest, latestApp;
   for await (const status of pages(
     api,
@@ -703,12 +696,6 @@ async function publishResult({ api, runUrl, messages, sha, metadata }, result, p
     if (status.context === "flux/zoo2") latestApp ??= status;
     if (latest && (!invalidateApp || latestApp)) break;
   }
-  const latestTime = Date.parse(latest?.description?.split(" ")[0]); // legacy format
-  if (latestTime > Date.parse(result.timestamp))
-    return {
-      skipped: "older-event",
-      ...(await closeStaleCheckRun(api, { sha, result, runUrl, messages, metadata })),
-    };
   // Invalidate the matching app status even if the artifact has expired.
   // Recovery alone must never turn the badge green.
   if (invalidateApp && latestApp?.state === "success" &&

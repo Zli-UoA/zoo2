@@ -1,6 +1,7 @@
-"""Run from backend/. Freeze existing cross-domain DML while repositories move."""
+"""Check Cargo dependencies, table ownership and static writes."""
 from collections import Counter
 import json
+import os
 from pathlib import Path
 import re
 import subprocess
@@ -9,9 +10,13 @@ import sys
 DOMAINS = {"core", "calls", "media", "notify", "apps", "zap", "federation", "slack"}
 # Updatable compatibility views share their base table's owner and DML budget.
 # Keep them out of the physical table inventory.
-WRITE_THROUGH_VIEWS = {"home_image_deletions": "home_image_deletion_queue"}
+WRITE_THROUGH_VIEWS = {
+    "home_image_deletions": "home_image_deletion_queue",
+    "channel_notifications": "notification_events",
+    "federated_notifications": "notification_events",
+}
 WRITE = re.compile(
-    r'\b(insert\s+into|delete\s+from|update|merge\s+into|truncate(?:\s+table)?)'
+    r'\bfor\s+(?:no\s+key\s+)?update\b|\b(insert\s+into|delete\s+from|update|merge\s+into|truncate(?:\s+table)?)'
     r'\s+(?:only\s+)?(?:"?public"?\s*\.\s*)?"?(\w+)', re.I
 )
 
@@ -40,41 +45,45 @@ def schema_tables(schema):
 
 def sql_writes(text):
     for op, relation in WRITE.findall(text.lower()):
-        yield op, WRITE_THROUGH_VIEWS.get(relation, relation)
+        if op:
+            yield op, WRITE_THROUGH_VIEWS.get(relation, relation)
 
 
-def writes(path):
+def writes(path, *, build=False):
     # Resolve relative to the Rust source, including shared SQL for each caller.
     source = path.read_text()
     yield from sql_writes(source)
     for relative in INCLUDE_SQL.findall(source):
         sql = path.parent / relative
+        if build and Path(os.path.relpath(sql)).parts[0] not in {"src", "domains"}:
+            print(f"cargo::rerun-if-changed={sql}")
         yield from sql_writes(sql.read_text())
 
 
 def source_domain(path):
-    name = str(path.relative_to("src"))
+    name = path.relative_to("src").as_posix()
     for domain, pattern in {
         "zap": r"apps/zap\b",
         "apps": r"apps/|bin/zoo_dispatcher",
-        "slack": r"slack/|bin/zoo_slack",
-        "calls": r"(routes/)?(call|sip|phone)",
-        "media": r"storage/|routes/(attachment|home_image|emoji)|emoji",
-        "notify": r"(routes/)?(push|notification|apns)",
-        "federation": r"activitypub/|bin/zoo_federation",
+        "slack": r"slack/|bin/zoo_slack|integrations/slack\b",
+        "calls": r"(routes/)?(call|sip|phone|pbx)",
+        "media": r"media/|routes/(attachment|home_image|emoji)",
+        "notify": r"(routes/)?(push|notification|apns)|bin/zoo_notify",
+        "federation": r"activitypub/|bin/zoo_federation|integrations/activitypub\b",
     }.items():
         if re.match(pattern, name):
             return domain
     return "core"
 
 
-def violations(owners):
+def violations(owners, *, build=False):
     counts = Counter()
     for path in Path("src").rglob("*.rs"):
         domain = source_domain(path)
-        for op, table in writes(path):
-            if table in owners and owners[table] != domain:
-                counts[f"{path} {op.split()[0]} {table}"] += 1
+        for op, table in writes(path, build=build):
+            # Calls writes belong to the migrated leaf, including writes from its HTTP adapters.
+            if table in owners and (owners[table] != domain or domain == "calls"):
+                counts[f"{path.as_posix()} {op.split()[0]} {table}"] += 1
     return counts
 
 
@@ -85,40 +94,63 @@ def check_budget(actual, allowed):
         sys.exit(f"new cross-domain writes: {dict(extra)}; unused legacy allowances: {dict(stale)}")
 
 
-def check():
-    metadata = json.loads(subprocess.check_output(
-        ["cargo", "metadata", "--locked", "--no-deps", "--format-version=1"]
-    ))
-    packages = {p["name"]: p for p in metadata["packages"]}
-    schema = Path("../infra/db/schema.sql").read_text()
-    tables = schema_tables(schema)
+def check_dependencies(domain, dependencies):
+    # Cargo metadata reports the original package name in name, the alias in rename.
+    for dep in dependencies:
+        name = dep["name"]
+        if dep.get("path") or name == "backend" or name.startswith("citadel-"):
+            sys.exit(f"{domain}: domain crates must be independent leaves (found {name})")
+
+
+def checked_tables(schema, *, build):
+    # Only the deploy image omits the schema. Cargo tracks the opt-in in build.rs.
+    if build and os.environ.get("ZOO_DEPLOY_WITHOUT_SCHEMA") == "1":
+        return None
+    if build:
+        print(f"cargo::rerun-if-changed={schema}")
+    if not schema.is_file():
+        sys.exit(f"missing database schema: {schema}")
+    tables = schema_tables(schema.read_text())
     for view, target in WRITE_THROUGH_VIEWS.items():
         if view in tables or target not in tables:
             sys.exit(f"invalid compatibility view mapping: {view} -> {target}")
+    return tables
+
+
+def check(*, build=False):
+    metadata = json.loads(subprocess.check_output(
+        [os.environ.get("CARGO", "cargo"), "metadata", "--locked", "--no-deps", "--format-version=1"]
+    ))
+    packages = {p["name"]: p for p in metadata["packages"]}
+    if set(packages) != {"backend"} | {"citadel-" + d for d in DOMAINS}:
+        sys.exit(f"unexpected workspace packages: {sorted(packages)}")
+    tables = checked_tables(Path("../infra/db/schema.sql"), build=build)
     owners = {}
     for domain in sorted(DOMAINS):
         package = packages["citadel-" + domain]
-        if any(d.get("path") or d["name"].startswith("citadel-")
-               for d in package["dependencies"]):
-            sys.exit(f"{domain}: domain crates must be independent leaves")
+        check_dependencies(domain, package["dependencies"])
         contract = package["metadata"]["citadel"]
-        owned = set(contract["tables"]) | (tables & set(contract.get("optional_tables", [])))
+        optional = set(contract.get("optional_tables", []))
+        owned = set(contract["tables"]) | (optional if tables is None else tables & optional)
         for table in owned:
             if table in owners:
                 sys.exit(f"{table}: multiple owners")
             owners[table] = domain
         for path in Path("domains", domain).rglob("*.rs"):
-            for _, table in writes(path):
+            for _, table in writes(path, build=build):
                 if table not in {"set", "skip", "of"}:
                     if table not in owned:
                         sys.exit(f"{path}: cannot write {table}")
-    if tables != owners.keys():
+    if tables is not None and tables != owners.keys():
         sys.exit(f"table ownership mismatch: {tables ^ owners.keys()}")
-    actual = violations(owners)
+    actual = violations(owners, build=build)
     allowed = Counter(json.loads(Path("legacy-writes.json").read_text()))
+    if allowed:
+        sys.exit("legacy-writes.json must remain empty")
     check_budget(actual, allowed)
     print(f"{len(owners)} tables, {len(DOMAINS)} domains")
 
 
 if __name__ == "__main__":
-    check()
+    os.chdir(Path(__file__).resolve().parent)
+    check(build=sys.argv[1:] == ["--build"])

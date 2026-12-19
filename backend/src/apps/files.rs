@@ -295,13 +295,10 @@ async fn attach(
     for file in files {
         metadata.push(one(&mut tx,"SELECT json_build_object('id',id,'name',name,'size_bytes',size_bytes)::text FROM app_files WHERE id=$1 AND installation_id=$2 AND completed AND deleted_at IS NULL AND EXISTS(SELECT 1 FROM app_file_shares sh WHERE sh.file_id=app_files.id AND sh.channel_id=$3)",&[&file,&p.installation_id,&m.channel_id]).await?);
     }
-    toasty::sql::statement(
-        "UPDATE messages SET app_attachments=$2,updated_at=CURRENT_TIMESTAMP WHERE id=$1",
-    )
-    .bind(id.as_str())
-    .bind(json!(metadata).to_string())
-    .exec(&mut tx)
-    .await?;
+    citadel_core::message_extensions::set_attachments(&mut tx, &id, &json!(metadata).to_string())
+        .await?;
+    p.recheck_channel_write(&mut tx, &m.channel_id, &["files:write", "messages:write"])
+        .await?;
     tx.commit().await?;
     Ok(Json(json!({"id":id})))
 }

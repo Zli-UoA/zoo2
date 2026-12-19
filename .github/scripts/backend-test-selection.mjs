@@ -16,6 +16,91 @@ const budgets = {
   'citadel-core': null,
 };
 
+// Rust modules belong to their crate even when their HTTP/SQL consumers
+// are unknown. Only audited inputs may reduce the integration/budget suites.
+const calls = ['calls_test', 'call_turn_test', 'call_sfu_test', 'sip_test', 'phone_query_budget_test'];
+const apns = ['apns_test', 'apns_kind_test', 'push_test', 'calls_test'];
+const queue = ['integrations_status_test', 'integrations_worker_modes_test', 'worker_claim_test'];
+const inbox = ['notifications_test', 'notification_visibility_test', 'notification_context_test',
+  'notification_storage_test', 'notification_settings_test', 'thread_reply_gate_test', 'push_test',
+  'e2ee_channels_test', 'e2ee_plaintext_features_test'];
+const notifyDelivery = [...apns, ...inbox, 'e2ee_to_device_test'];
+const integrations = new Map([
+  ...[
+    'call_invites.rs', 'call_sfu/cloudflare.rs', 'call_sfu/config.rs',
+    'call_sfu/livekit.rs', 'call_sfu/mod.rs', 'call_turn.rs', 'calls.rs', 'error.rs',
+    'lib.rs', 'pbx.rs', 'phone_gateway.rs', 'phone_sessions.rs', 'rows.rs',
+    'sfu_sessions.rs', 'sip.rs',
+  ].map(file => ['calls/src/' + file, [...calls, ...apns]]),
+  ['calls/tests/fixtures/apns.rs', apns],
+  ['calls/tests/fixtures/apns_call_budget.rs', apns],
+  ['calls/tests/fixtures/notify_worker.rs', ['calls_test', 'push_test']],
+  ['notify/tests/fixtures/apns_call_budget.rs', apns],
+  ['notify/src/apns_registration.rs', apns],
+  ['notify/src/apns.rs', notifyDelivery],
+  ['notify/src/apns/calls.rs', notifyDelivery],
+  ['notify/src/apns/call_payload.sql', notifyDelivery],
+  ['notify/src/apns/preview.rs', notifyDelivery],
+  ['notify/src/apns/registration.rs', apns],
+  ['notify/src/channel_events.rs', inbox],
+  ['notify/src/context.rs', notifyDelivery],
+  ['notify/src/federated.rs', ['activitypub_test', ...inbox]],
+  ['notify/src/notifications.rs', inbox],
+  ['notify/src/notifications/preview.rs', ['notification_context_test']],
+  ['notify/src/push.rs', notifyDelivery],
+  ['notify/src/push/fcm.rs', notifyDelivery],
+  ['notify/src/push/subscriptions.rs', ['push_test']],
+  ['notify/src/push/worker.rs', notifyDelivery],
+  ['notify/src/settings.rs', ['notification_settings_test', ...inbox]],
+  ['notify/tests/fixtures/authorization.rs', notifyDelivery],
+  ['notify/src/missed_calls.rs', [...apns, 'notifications_test', 'notification_visibility_test',
+    'notification_context_test', 'notification_storage_test', 'notification_settings_test']],
+  ['apps/src/component_backfill.rs', ['components_query_budget_test', 'message_components_test',
+    'apps_test', 'app_event_sources_test', 'slack_link_test']],
+  ['apps/src/notification_webhooks.rs', ['channel_webhooks_test', 'apps_migration_test',
+    'e2ee_convert_test', 'e2ee_plaintext_features_test', 'app_console_test', 'apps_test', 'app_event_sources_test', 'notification_settings_test']],
+  ['federation/src/queue_due.sql', queue],
+  ['slack/src/queue_due.sql', queue],
+  ['zap/src/lib.rs', ['apps_test', 'app_console_test', 'standard_apps_test', 'message_components_test']],
+]);
+const domainPrefix = 'backend/domains/';
+// Catalog and storage modules can serve several HTTP routes and worker processes.
+const mediaRust = new Set([
+  'media/src/attachment_upload.rs', 'media/src/attachments.rs', 'media/src/emoji_accounts.rs',
+  'media/src/emoji_service.rs', 'media/src/emoji_shortcodes.rs', 'media/src/error.rs',
+  'media/src/home_images.rs', 'media/src/import.rs', 'media/src/lib.rs',
+  'media/src/resource_rows.rs', 'media/src/workspace_emoji.rs', 'media/src/workspace_emoji/images.rs',
+  'media/src/storage/client.rs', 'media/src/storage/delete.rs', 'media/src/storage/format.rs',
+  'media/src/storage/image_dimensions.rs', 'media/src/storage/mod.rs',
+  'media/src/storage/presign.rs', 'media/src/storage/verify.rs',
+  'media/tests/support/fixtures.rs',
+]);
+const knownSql = new Set([
+  'media/src/import.sql', 'slack/src/import.sql',
+  'media/src/delete_unattached_channel_uploads.sql', 'media/src/mark_channel_attachments_sensitive.sql',
+]);
+
+export function domainTargets(changes, packages, routeTestTargets = {}) {
+  // A further reverse dependency can expose additional routes through backend.
+  const owners = new Set(['backend']);
+  // Special DB checks are selected independently of integration binaries.
+  const targets = new Set();
+  for (const { status, path } of changes) {
+    if (!['A', 'M'].includes(status)) return;
+    if (Object.hasOwn(routeTestTargets, path)) {
+      for (const name of routeTestTargets[path]) targets.add(name);
+      continue;
+    }
+    if (!path.startsWith(domainPrefix)) return;
+    const file = path.slice(domainPrefix.length);
+    if (!integrations.has(file)) return;
+    owners.add('citadel-' + file.split('/')[0]);
+    for (const name of integrations.get(file)) targets.add(name);
+  }
+  if (owners.size === 1 || packages.some(name => !owners.has(name))) return;
+  return [...targets].sort();
+}
+
 export function workspaceGraph() {
   const script = fileURLToPath(new URL('./backend-test-selection.py', import.meta.url));
   try {
@@ -26,17 +111,21 @@ export function workspaceGraph() {
   }
 }
 
-export function backendPackages(changes, graph) {
+export function backendPackages(changes, graph, routeTestTargets = {}) {
   if (!changes?.length) return;
   const affected = new Set();
   for (const { status, path } of changes) {
-    if (status !== 'M') return;
-    const domain = /^backend\/domains\/([a-z]+)\/src\/lib\.rs$/.exec(path);
+    if (!['A', 'M'].includes(status)) return;
+    const domain = /^backend\/domains\/([a-z]+)\/(src|tests)\/(?:[\w-]+\/)*[\w-]+\.(rs|sql)$/.exec(path);
     if (domain) {
       const name = 'citadel-' + domain[1];
       if (!Object.hasOwn(budgets, name) || name === 'citadel-core') return;
+      const file = path.slice(domainPrefix.length);
+      if (domain[3] === 'sql' && !knownSql.has(file) && !integrations.has(file)) return;
+      if (['citadel-calls', 'citadel-notify'].includes(name) && !integrations.has(file)) return;
+      if (name === 'citadel-media' && domain[3] === 'rs' && !mediaRust.has(file)) return;
       affected.add(name);
-    } else if (/^backend\/src\/(?:apps\/circuit|slack\/mod|activitypub\/transport|storage\/format|call_turn|apns|routes\/(?:calls|push|apns|sip|phone_sessions))\.rs$/.test(path)) {
+    } else if (Object.hasOwn(routeTestTargets, path) || (status === 'M' && /^backend\/src\/(?:apps\/circuit|slack\/mod|activitypub\/transport|apns|routes\/(?:push|apns))\.rs$/.test(path))) {
       // No sub-crate inference: lint and test the entire binary-owning package.
       affected.add('backend');
     } else return;
@@ -65,11 +154,24 @@ export function backendPackages(changes, graph) {
 // Mixed diffs keep the original path rules, including any shared inputs.
 export function domainBudgets(changes, packages) {
   if (!packages || changes.some(c => !c.path.startsWith('backend/domains/'))) return;
+  // Newly split modules may implement shared queries. The package name
+  // alone is insufficient evidence to drop a budget for an unknown path.
+  for (const { path } of changes) {
+    const file = path.slice(domainPrefix.length);
+    if (!integrations.has(file) && !/^[a-z]+\/src\/lib\.rs$/.test(file) &&
+        !['federation/src/repository.rs', 'federation/src/post_delivery.rs'].includes(file)) return;
+  }
   const selected = new Set();
   for (const name of packages) {
     if (name === 'backend') continue;
     if (!budgets[name]) return;
     for (const workflow of budgets[name]) selected.add(workflow);
+  }
+  if (changes.some(({ path }) => path.startsWith('backend/domains/notify/'))) {
+    selected.add('ci-phone-query-budget');
+    if (changes.some(({ path }) => path.endsWith('/notify/src/federated.rs'))) {
+      selected.add('ci-home-query-budget');
+    }
   }
   return selected.size ? selected : undefined;
 }

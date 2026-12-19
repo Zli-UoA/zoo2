@@ -7,7 +7,6 @@ use tokio::{
     task::{AbortHandle, JoinHandle},
 };
 
-use super::{Descriptor, Mode, configured_mode};
 use crate::telemetry;
 
 struct Task {
@@ -112,7 +111,6 @@ fn probes(tasks: Vec<AbortHandle>) -> Router {
 }
 
 pub(super) async fn run<B>(
-    entry: &Descriptor,
     service: &'static str,
     initialize: impl Future<Output = anyhow::Result<(TcpListener, Workers, B)>>,
 ) -> anyhow::Result<()>
@@ -121,16 +119,7 @@ where
 {
     let telemetry = telemetry::init(service, "backend=info,info");
     let result = async {
-        // The dedicated executable is itself the legacy opt-in. An explicit
-        // mode must agree before the listener or DB is opened.
         crate::config::load_dotenv();
-        if let Some(mode) = configured_mode(entry.mode_env)? {
-            anyhow::ensure!(
-                mode == Mode::Dedicated,
-                "{} must be dedicated to start {service}",
-                entry.mode_env
-            );
-        }
         let (listener, workers, bridge) = initialize.await?;
         let app = probes(
             workers

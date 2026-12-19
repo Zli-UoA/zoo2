@@ -16,10 +16,7 @@ async fn durable_signed_delivery_retries_and_preserves_order() -> anyhow::Result
     let state = AppState::new(db.clone(), config);
     let user = uuid::Uuid::new_v4().to_string();
     let remote = format!("https://remote.example/users/{}", uuid::Uuid::new_v4());
-    toasty::sql::statement("INSERT INTO users(id,user_name,display_name) VALUES($1,$1,$1)")
-        .bind(user.as_str())
-        .exec(&mut db)
-        .await?;
+    crate::core_fixtures::user(&mut db, &user, &user).await?;
     let key = keys(&state, &user).await?;
     let local = actor_id(&user)?;
     toasty::sql::statement("INSERT INTO apub_actors(id,inbox,followers_url,user_name,display_name,key_id,public_key) VALUES($1,$1,$1,'remote','Remote',$1,$2)").bind(remote.as_str()).bind(string(&key,"public_key")?).exec(&mut db).await?;
@@ -175,10 +172,7 @@ async fn durable_signed_delivery_retries_and_preserves_order() -> anyhow::Result
     assert_eq!(other["actor_id"], other_remote);
     assert!(claim_delivery(&state, None).await?.is_none());
 
-    toasty::sql::statement("DELETE FROM users WHERE id=$1")
-        .bind(user)
-        .exec(&mut db)
-        .await?;
+    crate::core_fixtures::remove_user(&mut db, &user).await?;
     toasty::sql::statement("DELETE FROM apub_actors WHERE id IN ($1,$2)")
         .bind(remote)
         .bind(other_remote)
@@ -265,10 +259,7 @@ async fn protocol_signed_interaction_wire_roundtrip() -> anyhow::Result<()> {
     let mut db = crate::db::init_db(&config.database_url).await?;
     let state = AppState::new(db.clone(), config);
     let user = uuid::Uuid::new_v4().to_string();
-    toasty::sql::statement("INSERT INTO users(id,user_name,display_name) VALUES($1,$1,$1)")
-        .bind(user.as_str())
-        .exec(&mut db)
-        .await?;
+    crate::core_fixtures::user(&mut db, &user, &user).await?;
     let key = keys(&state, &user).await?;
     let local = actor_id(&user)?;
     let remote = "https://peer.example/users/remote";
@@ -332,10 +323,7 @@ async fn protocol_signed_interaction_wire_roundtrip() -> anyhow::Result<()> {
         .await?;
         assert_eq!(response.status(), 202);
     }
-    toasty::sql::statement("DELETE FROM users WHERE id=$1")
-        .bind(user)
-        .exec(&mut db)
-        .await?;
+    crate::core_fixtures::remove_user(&mut db, &user).await?;
     Ok(())
 }
 
@@ -451,10 +439,7 @@ async fn actor_and_emoji_registration_requires_a_valid_inbox_signature() -> anyh
     let mut db = crate::db::init_db(&config.database_url).await?;
     let state = AppState::new(db.clone(), config);
     let user = uuid::Uuid::new_v4().to_string();
-    toasty::sql::statement("INSERT INTO users(id,user_name,display_name) VALUES($1,$1,$1)")
-        .bind(user.as_str())
-        .exec(&mut db)
-        .await?;
+    crate::core_fixtures::user(&mut db, &user, &user).await?;
     let key = local_keys(&state, &user).await?;
     let remote = format!("https://remote.example/users/{}", uuid::Uuid::new_v4());
     let emojis = emoji::tags(
@@ -552,10 +537,7 @@ async fn actor_and_emoji_registration_requires_a_valid_inbox_signature() -> anyh
         .is_empty()
     );
     tx.commit().await?;
-    toasty::sql::statement("DELETE FROM users WHERE id=$1")
-        .bind(user)
-        .exec(&mut db)
-        .await?;
+    crate::core_fixtures::remove_user(&mut db, &user).await?;
     Ok(())
 }
 
@@ -759,6 +741,10 @@ async fn federation_role_is_limited_to_delivery() -> anyhow::Result<()> {
             .unwrap();
         tx.batch_execute(
             &body
+                .replace(
+                    r"\ir ../domains/core/tests/support/federation_role_user.sql",
+                    crate::core_fixtures::FEDERATION_ROLE_USER,
+                )
                 .replace("zoo_federation_worker", &role)
                 .replace("zoo_public_api", &format!("{role}_api")),
         )
@@ -810,13 +796,11 @@ async fn channel_delivery_prepares_media_as_federation_role() -> anyhow::Result<
         "INSERT INTO apub_remote_posts(id,actor_id,content,visibility,published,updated_at,media) VALUES('fed-post','fed-actor','text','public',now(),'2026-01-01T00:00:00Z','[]')",
         "INSERT INTO apub_media_blurhash_queue(post_id) VALUES('fed-post')",
         "INSERT INTO apub_emoji_images(id,url,last_seen_at) VALUES('fed-old','https://example.org/old.png',now()-interval '31 days')",
-        "INSERT INTO users(id,user_name,display_name) VALUES('fed-test','fed-test','Test')",
-        "INSERT INTO channels(id,channel_name,created_user_id,is_private,is_nsfw) VALUES('fed-test','fed-test','fed-test',false,true)",
-        "INSERT INTO home_posts(id,user_id,content,channel_id,visibility,apub) VALUES('plain','fed-test','test','fed-test','public',true),('image','fed-test','test','fed-test','public',true)",
-        "INSERT INTO attachments(id,message_id,uploader_id,channel_id,file_name,file_size,content_type,storage_key) VALUES('photo','image','fed-test','fed-test','photo.png',1,'image/png','unused')",
     ] {
         toasty::sql::statement(sql).exec(&mut tx).await?;
     }
+    crate::core_fixtures::federation_render_posts(&mut tx).await?;
+    crate::media_fixtures::federation_render_attachment(&mut tx).await?;
     toasty::sql::statement(format!("SET LOCAL ROLE {role}"))
         .exec(&mut tx)
         .await?;

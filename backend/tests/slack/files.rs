@@ -1,3 +1,4 @@
+use crate::test_db::query;
 use axum::{
     Router,
     body::{Body, to_bytes},
@@ -11,8 +12,8 @@ use wiremock::{
 };
 
 use backend::{
-    apps::query, config::Config, db::init_db, routes::create_router, slack::worker,
-    state::AppState, storage::ensure_bucket_exists,
+    config::Config, db::init_db, routes::create_router, slack::worker, state::AppState,
+    storage::ensure_bucket_exists,
 };
 
 pub(super) async fn request(

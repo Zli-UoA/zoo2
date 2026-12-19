@@ -17,15 +17,16 @@ const budgetInputs = {
   ],
   'ci-read-state-worker-budget': [
     'backend/src/routes/read_states*', 'backend/src/display_refresh*', 'backend/src/slack/**',
-    'backend/src/routes/threads*', 'backend/src/notifications.rs',
-    'backend/tests/support/spread.rs',
+    'backend/src/routes/threads*', 'backend/src/notifications.rs', 'backend/domains/notify/src/notifications.rs',
+    'backend/tests/notify/**', 'backend/tests/support/spread.rs',
     'backend/tests/thread_participants_scale_test.rs', 'infra/db/compare-thread-participants-work.py',
     'backend/tests/read_state_worker_scale_test.rs', 'backend/tests/fixtures/legacy_slack_claim.sql',
     'infra/db/compare-read-state-worker-work.py', 'infra/db/test-read-state-worker-work.py',
   ],
   'ci-phone-query-budget': [
     'backend/src/routes/phone*', 'backend/src/routes/pbx*', 'backend/src/routes/sip*',
-    'backend/src/phone_gateway*', 'backend/tests/phone_query_budget_test.rs',
+    'backend/domains/calls/src/phone*', 'backend/domains/calls/src/pbx.rs',
+    'backend/domains/calls/src/sip.rs', 'backend/tests/phone_query_budget_test.rs',
     'infra/db/compare-phone-work.py', 'infra/db/test-phone-work.py',
   ],
   'ci-search-query-budget': [
@@ -42,6 +43,8 @@ export const BUDGET_WORKFLOWS = Object.keys(budgetInputs);
 const sharedBudgetInputs = [
   'infra/db/**', '!infra/db/erd.sh', '!infra/db/compare-*.py', '!infra/db/test-*.py',
   'rust-toolchain.toml', '.cargo/**', 'backend/.cargo/**', 'backend/Cargo.*', 'backend/build.rs', 'backend/domains/**',
+  'backend/check_domains.py', 'backend/test_check_domains.py', 'backend/legacy-writes.json',
+  'backend/src/media/**',
   '.github/scripts/backend-test-selection.mjs', '.github/scripts/backend-test-selection.py',
   'backend/sql/**', 'backend/src/auth/**', 'backend/src/apps/events.rs',
   'backend/src/auth.rs', 'backend/src/config.rs', 'backend/src/db.rs', 'backend/src/lib.rs',
@@ -50,7 +53,7 @@ const sharedBudgetInputs = [
   'backend/src/routes/response.rs', '.github/scripts/merge-queue-changes.mjs',
 ];
 
-export const WORKFLOWS = ['ci-backend', ...BUDGET_WORKFLOWS, 'ci-frontend', 'ci-frontend-auth-e2e', 'ci-frontend-e2ee-e2e', 'ci-tui', 'ci-desktop-tauri', 'ci-crypto', 'ci-zoo-app-sdk', 'ci-zoobot', 'ci-ios', 'ci-github-bot', 'ci-mcp', 'ci-flux-status', 'ci-db-erd', 'terraform-r2', 'ci-android'];
+export const WORKFLOWS = ['ci-rpc', 'ci-backend', ...BUDGET_WORKFLOWS, 'ci-frontend', 'ci-frontend-auth-e2e', 'ci-frontend-e2ee-e2e', 'ci-tui', 'ci-desktop-tauri', 'ci-crypto', 'ci-zoo-app-sdk', 'ci-zoobot', 'ci-sfu-bridge', 'ci-ios', 'ci-github-bot', 'ci-mcp', 'ci-flux-status', 'ci-db-erd', 'terraform-r2', 'ci-android'];
 
 // These workflows are called by PR CI and use the same paths as main.
 export const PR_WORKFLOWS = ['ci-backend', 'ci-frontend', 'ci-tui', 'ci-github-bot'];
@@ -86,7 +89,11 @@ export function testWorkflowPaths(workflow, source, eventName) {
   }
   const usePush = PR_WORKFLOWS.includes(workflow) ||
     (workflow === 'ci-frontend-e2ee-e2e' && eventName !== 'pull_request');
-  return pullRequestPaths(source, usePush ? 'push' : 'pull_request');
+  const paths = pullRequestPaths(source, usePush ? 'push' : 'pull_request');
+  // The Bot's main push also publishes its image. Cargo config only affects
+  // the SDK Wasm test, so add it to PR and queue plans without a new publish.
+  if (workflow === 'ci-github-bot' && paths.length) paths.push('.cargo/**');
+  return paths;
 }
 
 export function selectWorkflows(changed, readWorkflow) {
@@ -115,6 +122,7 @@ export function selectMergeQueue(base, readWorkflow, git = execFileSync) {
     console.warn('::warning::Merge queue diff unavailable; running all workflows');
     return Object.fromEntries(WORKFLOWS.map(workflow => [workflow, true]));
   }
+  if (!changes.length) return Object.fromEntries(WORKFLOWS.map(workflow => [workflow, true]));
   const changed = changes.map(c => c.path);
   console.log(`changed:\n${changed.join('\n')}`);
   const selected = selectWorkflows(changed, readWorkflow);

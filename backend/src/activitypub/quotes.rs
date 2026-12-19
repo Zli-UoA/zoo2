@@ -281,10 +281,7 @@ mod tests {
         let id = format!("{author}/notes/original");
         let followers = format!("{author}/followers");
         for recipient in [&user, &other] {
-            toasty::sql::statement("INSERT INTO users(id,user_name,display_name) VALUES($1,$1,$1)")
-                .bind(recipient.as_str())
-                .exec(&mut db)
-                .await?;
+            crate::core_fixtures::user(&mut db, &recipient, &recipient).await?;
         }
         toasty::sql::statement("INSERT INTO apub_actors(id,inbox,followers_url,user_name,display_name,key_id,public_key) VALUES($1,$1,$2,'author','Author',$1,'cached')")
             .bind(author.as_str()).bind(followers.as_str()).exec(&mut db).await?;
@@ -462,8 +459,7 @@ mod tests {
 
         // A newer Inbox version has a narrower audience and must hide old grants.
         let local_parent = uuid::Uuid::new_v4().to_string();
-        toasty::sql::statement("INSERT INTO home_posts(id,user_id,content,apub,visibility) VALUES($1,$2,'Parent',true,'public')")
-            .bind(local_parent.as_str()).bind(other.as_str()).exec(&mut db).await?;
+        crate::core_fixtures::public_quote_parent(&mut db, &local_parent, &other).await?;
         let mut direct_update = note.clone();
         direct_update["content"] = json!("Direct reply");
         direct_update["to"] = json!([actor_id(&other)?]);
@@ -716,8 +712,15 @@ mod tests {
                 &delivered_id,
             ),
             ("DELETE FROM apub_remote_posts WHERE id=$1", &delivered_id),
-            ("DELETE FROM users WHERE id=$1", &user),
-            ("DELETE FROM users WHERE id=$1", &other),
+        ] {
+            toasty::sql::statement(sql)
+                .bind(key.as_str())
+                .exec(&mut db)
+                .await?;
+        }
+        crate::core_fixtures::remove_user(&mut db, &user).await?;
+        crate::core_fixtures::remove_user(&mut db, &other).await?;
+        for (sql, key) in [
             ("DELETE FROM apub_remote_posts WHERE id=$1", &quote_id),
             ("DELETE FROM apub_remote_posts WHERE id=$1", &stale_id),
             ("DELETE FROM apub_remote_posts WHERE id=$1", &id),

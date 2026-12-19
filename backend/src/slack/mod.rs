@@ -21,7 +21,12 @@ pub mod worker;
 #[path = "../../domains/core/tests/fixtures/slack.rs"]
 mod core_fixture;
 
-pub use citadel_slack::*;
+pub use citadel_slack::{attachment_id, channel_id, is_valid_ts, message_id, user_id};
+use citadel_slack::{
+    cancel_stale, enqueue_file, exhaust_jobs, fail_job, finish_analysis, finish_files,
+    finish_import, move_queued_files, reaction_id, record_map, refresh_names, register_zip,
+    reserve_upload, retire_export, stable_id, zip_removed,
+};
 /// 直近の返信の境から引く余裕 (秒)。期間の端の返信は、再Openしても、活動時刻 (Slack の投稿時刻) がすぐ期間を
 /// 外れ、アーカイブの処理 (60 秒ごと、1 回に最大 1,000 件) に閉じ直される。再参加だけが残り、スレッドが一瞬
 /// ツリーに出て消えるので、処理の周期と少しの遅れの分だけ、境を内側へ寄せる。
@@ -113,51 +118,6 @@ mod tests {
         assert!(!is_valid_ts("1700000000."));
         assert!(!is_valid_ts("17e9"));
         assert!(!is_valid_ts("1;DROP"));
-    }
-}
-
-/// `SLACK_IMPORT_WORKER` が `false`/`0`/`off`/`disabled`/`no` のとき、この backend プロセスでは Slack の取り込みと
-/// 差分同期のワーカーを動かさない (専用の `zoo_slack_worker` に任せる)。未設定・空・その他の値は有効 (従来どおり)
-pub fn worker_enabled_from(raw: Option<&str>) -> bool {
-    !matches!(
-        raw.map(|v| v.trim().to_ascii_lowercase()).as_deref(),
-        Some("false" | "0" | "off" | "disabled" | "no")
-    )
-}
-
-pub fn worker_enabled() -> bool {
-    let raw = std::env::var("SLACK_IMPORT_WORKER").ok();
-    let enabled = worker_enabled_from(raw.as_deref());
-    // 書き間違い (`flase` など) は有効扱いになる。専用ワーカーに任せたつもりで二重に動かないよう警告する
-    if let Some(value) = raw.as_deref().map(str::trim)
-        && enabled
-        && !value.is_empty()
-        && !matches!(
-            value.to_ascii_lowercase().as_str(),
-            "true" | "1" | "on" | "enabled" | "yes"
-        )
-    {
-        tracing::warn!(
-            value,
-            "Unrecognized SLACK_IMPORT_WORKER; the Slack workers stay enabled"
-        );
-    }
-    enabled
-}
-
-#[cfg(test)]
-mod worker_switch_tests {
-    use super::worker_enabled_from;
-
-    #[test]
-    fn only_explicit_off_values_disable_the_workers() {
-        for off in ["false", "0", "off", "disabled", "no", " FALSE ", "No"] {
-            assert!(!worker_enabled_from(Some(off)), "{off}");
-        }
-        for on in ["true", "1", "", "flase", "yes"] {
-            assert!(worker_enabled_from(Some(on)), "{on}");
-        }
-        assert!(worker_enabled_from(None));
     }
 }
 

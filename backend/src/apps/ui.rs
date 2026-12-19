@@ -990,29 +990,38 @@ async fn blocks(
     } else if current["live"] != true {
         return Err(AppError::Forbidden("Only the author may set blocks".into()));
     }
+    if unjoined.is_none() {
+        p.recheck_channel_write(&mut tx, &m.channel_id, &["messages:write"])
+            .await?;
+    }
     let previous = current["components"]
         .as_str()
         .and_then(crate::components::stored)
         .map(|d| d.fallback_text(crate::validation::MAX_MESSAGE_CONTENT_LENGTH));
     let content = current["content"].as_str().unwrap_or_default();
     let regenerate = content.is_empty() || previous.as_deref() == Some(content);
-    toasty::sql::statement(
-        // 旧形式の入力では app_blocks にも同じ一覧を残し、移行前のクライアントでも表示・操作できるようにする
-        "UPDATE messages SET components=$2,app_blocks=NULLIF($6,''),app_origin_id=$3,content=CASE WHEN $5='1' THEN $4 ELSE content END,updated_at=CURRENT_TIMESTAMP WHERE id=$1",
+    // 旧形式の入力では移行前のクライアント向けに app_blocks も保存する。
+    let legacy = legacy_input(&b, format)
+        .map(|v| v.to_string())
+        .unwrap_or_default();
+    citadel_core::message_extensions::set_components(
+        &mut tx,
+        &id,
+        &doc.to_json(),
+        &p.app_id,
+        &fallback,
+        if regenerate { "1" } else { "" },
+        &legacy,
     )
-    .bind(id.as_str())
-    .bind(doc.to_json())
-    .bind(p.app_id.as_str())
-    .bind(fallback)
-    .bind(if regenerate { "1" } else { "" })
-    .bind(legacy_input(&b, format).map(|v| v.to_string()).unwrap_or_default())
-    .exec(&mut tx)
     .await?;
     // 最後の文（投稿の UPDATE。トリガーがスレッドの親の行をロックするので、同じスレッドの別の返信を待ちうる）の後、
     // コミットの前に、トークンと文脈の期限を確かめ直す。失効は 401、期限切れは 403 で、部品・使用回数・監査を
     // まとめてロールバックする。
     if let Some(unjoined) = &unjoined {
         super::grants::recheck(&mut tx, unjoined, &m.channel_id, s.config.dev_auth_enabled).await?;
+    } else {
+        p.recheck_channel_write(&mut tx, &m.channel_id, &["messages:write"])
+            .await?;
     }
     tx.commit().await?;
     Ok((deprecation(format), Json(json!({"id":id,"components":doc}))))
@@ -1093,7 +1102,7 @@ async fn submitted_file(
     let mut tx = db.transaction().await?;
     let row = one(&mut tx, "SELECT json_build_object('key',a.storage_key,'type',a.content_type,'name',a.file_name,'size',a.file_size)::text FROM app_submitted_files g JOIN attachments a ON a.id=g.attachment_id WHERE g.attachment_id=$1 AND g.installation_id=$2 AND g.expires_at>now()", &[id.as_str(), p.installation_id.as_str()]).await?;
     drop(tx);
-    let url = crate::storage::presign::generate_presigned_get_url(
+    let url = citadel_media::storage::generate_presigned_get_url(
         &s.s3_client,
         &s.config.s3.bucket,
         row["key"].as_str().unwrap_or_default(),
@@ -1328,16 +1337,79 @@ async fn unfurl(
     let mut tx = db.transaction().await?;
     let message = crate::models::Message::get_by_id(&mut tx, id.as_str()).await?;
     p.channel(&mut tx, &message.channel_id, true).await?;
-    if message.deleted_at.is_some() || !message.content.split_whitespace().any(|word| word == b.url)
+    // 同じ展開キーを先に直列化し、UPSERT が同じ行で繰り返し待つのを防ぐ。
+    // 行ロックは旧版・変換処理と同じく、展開行から投稿行へ進む。
+    one(
+        &mut tx,
+        "SELECT '{}'::text FROM pg_advisory_xact_lock(
+            hashtextextended('app-link-unfurl:' || json_build_array($1::text,$2::text,$3::text)::text,0)
+         )",
+        &[&id, &p.installation_id, &b.url],
+    )
+    .await?;
+    toasty::sql::statement(
+        "INSERT INTO app_link_unfurls(message_id,installation_id,url,components,card)
+         VALUES($1,$2,$3,$4,NULLIF($5,''))
+         ON CONFLICT(message_id,installation_id,url) DO UPDATE
+         SET components=EXCLUDED.components,card=EXCLUDED.card",
+    )
+    .bind(id.as_str())
+    .bind(p.installation_id.as_str())
+    .bind(b.url.as_str())
+    .bind(doc.to_json())
+    .bind(b.card.as_ref().map(Value::to_string).unwrap_or_default())
+    .exec(&mut tx)
+    .await
+    .map_err(unfurl_upsert_error)?;
+    let source = citadel_core::message_extensions::lock_live_link_source(&mut tx, &id).await?;
+    p.recheck_channel_write(&mut tx, &message.channel_id, &["links:write"])
+        .await?;
+    if !source
+        .as_deref()
+        .is_some_and(|content| content.split_whitespace().any(|word| word == b.url))
     {
         return Err(AppError::BadRequest(
             "Link is not present in this message".into(),
         ));
     }
-    toasty::sql::statement("INSERT INTO app_link_unfurls(message_id,installation_id,url,components,card) VALUES($1,$2,$3,$4,NULLIF($5,'')) ON CONFLICT(message_id,installation_id,url) DO UPDATE SET components=EXCLUDED.components,card=EXCLUDED.card").bind(id.as_str()).bind(p.installation_id).bind(b.url).bind(doc.to_json()).bind(b.card.as_ref().map(|c| c.to_string()).unwrap_or_default()).exec(&mut tx).await?;
-    toasty::sql::statement("UPDATE messages SET app_unfurls=(SELECT COALESCE(jsonb_agg(jsonb_strip_nulls(jsonb_build_object('app_id',i.app_id,'name',a.name,'url',u.url,'card',u.card::jsonb,'components',u.components::jsonb))),'[]'::jsonb)::text FROM app_link_unfurls u JOIN app_installations i ON i.id=u.installation_id JOIN apps a ON a.id=i.app_id WHERE u.message_id=$1),updated_at=CURRENT_TIMESTAMP WHERE id=$1").bind(id.as_str()).exec(&mut tx).await?;
+    let projection = one(
+        &mut tx,
+        "SELECT COALESCE(jsonb_agg(jsonb_strip_nulls(jsonb_build_object('app_id',i.app_id,'name',a.name,'url',u.url,'card',u.card::jsonb,'components',u.components::jsonb))),'[]'::jsonb)::text FROM app_link_unfurls u JOIN app_installations i ON i.id=u.installation_id JOIN apps a ON a.id=i.app_id WHERE u.message_id=$1",
+        &[&id],
+    ).await?;
+    citadel_core::message_extensions::set_unfurls(&mut tx, &id, &projection.to_string()).await?;
+    p.recheck_channel_write(&mut tx, &message.channel_id, &["links:write"])
+        .await?;
     tx.commit().await?;
     Ok(Json(json!({"id":id})))
+}
+
+fn unfurl_upsert_error(err: toasty::Error) -> AppError {
+    let mut source: Option<&(dyn std::error::Error + 'static)> = Some(&err);
+    while let Some(cause) = source {
+        if let Some(pg) = cause
+            .downcast_ref::<tokio_postgres::Error>()
+            .and_then(|cause| cause.as_db_error())
+            && *pg.code() == tokio_postgres::error::SqlState::PROGRAM_LIMIT_EXCEEDED
+        {
+            let btree_page_limit = pg.routine() == Some("_bt_check_third_page")
+                && pg.table() == Some("app_link_unfurls")
+                && pg.constraint() == Some("app_link_unfurls_pkey");
+            // The tuple size check reports no relation. This UPSERT writes one index, and
+            // PostgreSQL includes a SQL context when the error comes from a nested statement.
+            let index_tuple_limit = pg.file() == Some("indextuple.c")
+                && matches!(
+                    pg.routine(),
+                    Some("index_form_tuple" | "index_form_tuple_context")
+                )
+                && pg.where_().is_none();
+            if btree_page_limit || index_tuple_limit {
+                return bad("Link is too long for a preview");
+            }
+        }
+        source = cause.source();
+    }
+    err.into()
 }
 
 pub async fn private_surfaces(

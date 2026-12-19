@@ -190,34 +190,9 @@ impl From<toasty::Error> for AppError {
     }
 }
 
-impl IntoResponse for AppError {
-    fn into_response(self) -> Response {
-        let service = crate::telemetry::service_name();
-        if let AppError::Coded {
-            status,
-            code,
-            message,
-            extra,
-        } = self
-        {
-            crate::metrics::record_app_error(service, "coded");
-            let retry_after = extra.get("retry_after").and_then(serde_json::Value::as_u64);
-            let mut body = extra;
-            body.insert("error".into(), message.into());
-            body.insert("code".into(), code.into());
-            let mut response = (status, Json(serde_json::Value::Object(body))).into_response();
-            // retry_after は必要な経路だけが明示する。429 は既存どおり既定60秒。
-            let retry_after =
-                retry_after.or_else(|| (status == StatusCode::TOO_MANY_REQUESTS).then_some(60));
-            if let Some(value) = retry_after {
-                let value = value.to_string();
-                if let Ok(value) = axum::http::HeaderValue::from_str(&value) {
-                    response.headers_mut().insert("retry-after", value);
-                }
-            }
-            return response;
-        }
-        let (status, message, kind) = match &self {
+impl AppError {
+    fn public_error(&self) -> (StatusCode, String, &'static str) {
+        match self {
             AppError::RateLimited => (
                 StatusCode::TOO_MANY_REQUESTS,
                 "Rate limit exceeded".to_string(),
@@ -247,8 +222,101 @@ impl IntoResponse for AppError {
                     "internal",
                 )
             }
-            AppError::Coded { .. } => unreachable!("handled above"),
+            AppError::Coded {
+                status, message, ..
+            } => (*status, message.clone(), "coded"),
+        }
+    }
+}
+
+impl From<AppError> for connectrpc::ConnectError {
+    fn from(error: AppError) -> Self {
+        use axum::http::{HeaderMap, HeaderValue, header};
+        use connectrpc::{ErrorCode, ErrorDetail};
+        use connectrpc_types::google::rpc::{ErrorInfo, RetryInfo};
+
+        let (status, message, kind) = error.public_error();
+        crate::metrics::record_app_error(crate::telemetry::service_name(), kind);
+        let code = match status {
+            StatusCode::UNAUTHORIZED => ErrorCode::Unauthenticated,
+            StatusCode::FORBIDDEN => ErrorCode::PermissionDenied,
+            StatusCode::NOT_FOUND => ErrorCode::NotFound,
+            StatusCode::BAD_REQUEST | StatusCode::UNPROCESSABLE_ENTITY => {
+                ErrorCode::InvalidArgument
+            }
+            StatusCode::CONFLICT => ErrorCode::FailedPrecondition,
+            StatusCode::TOO_MANY_REQUESTS => ErrorCode::ResourceExhausted,
+            StatusCode::BAD_GATEWAY | StatusCode::SERVICE_UNAVAILABLE => ErrorCode::Unavailable,
+            _ => ErrorCode::Internal,
         };
+        let mut result = Self::new(code, message);
+        let mut retry_after = (status == StatusCode::TOO_MANY_REQUESTS).then_some(60);
+        if let AppError::Coded { code, extra, .. } = error {
+            result = result.with_detail(ErrorDetail::from_message(
+                "google.rpc.ErrorInfo",
+                &ErrorInfo {
+                    reason: code.into(),
+                    domain: "zoo".into(),
+                    ..Default::default()
+                },
+            ));
+            retry_after = extra
+                .get("retry_after")
+                .and_then(serde_json::Value::as_u64)
+                .or(retry_after);
+        }
+        if let Some(seconds) = retry_after {
+            let mut headers = HeaderMap::new();
+            if let Ok(value) = HeaderValue::from_str(&seconds.to_string()) {
+                headers.insert(header::RETRY_AFTER, value);
+            }
+            result = result.with_headers(headers);
+            if let Ok(seconds) = i64::try_from(seconds) {
+                result = result.with_detail(ErrorDetail::from_message(
+                    "google.rpc.RetryInfo",
+                    &RetryInfo {
+                        retry_delay: Some(buffa_types::google::protobuf::Duration {
+                            seconds,
+                            ..Default::default()
+                        })
+                        .into(),
+                        ..Default::default()
+                    },
+                ));
+            }
+        }
+        result
+    }
+}
+
+impl IntoResponse for AppError {
+    fn into_response(self) -> Response {
+        let service = crate::telemetry::service_name();
+        if let AppError::Coded {
+            status,
+            code,
+            message,
+            extra,
+        } = self
+        {
+            crate::metrics::record_app_error(service, "coded");
+            let retry_after = extra.get("retry_after").and_then(serde_json::Value::as_u64);
+            let mut body = extra;
+            body.insert("error".into(), message.into());
+            body.insert("code".into(), code.into());
+            let mut response = (status, Json(serde_json::Value::Object(body))).into_response();
+            // retry_after は必要な経路だけが明示する。429 は既存どおり既定60秒。
+            let retry_after =
+                retry_after.or_else(|| (status == StatusCode::TOO_MANY_REQUESTS).then_some(60));
+            if let Some(value) = retry_after {
+                let value = value.to_string();
+                if let Ok(value) = axum::http::HeaderValue::from_str(&value) {
+                    response.headers_mut().insert("retry-after", value);
+                }
+            }
+            return response;
+        }
+        let (status, message, kind) = self.public_error();
 
         crate::metrics::record_app_error(service, kind);
 
@@ -291,6 +359,54 @@ mod tests {
         assert_eq!(forbidden.status(), StatusCode::FORBIDDEN);
     }
 
+    #[test]
+    fn connect_rate_limits_keep_retry_after_and_typed_details() {
+        use base64::{Engine as _, engine::general_purpose::STANDARD_NO_PAD};
+        use buffa::Message;
+        use connectrpc_types::google::rpc::{ErrorInfo, RetryInfo};
+
+        let error = connectrpc::ConnectError::from(AppError::Coded {
+            status: StatusCode::TOO_MANY_REQUESTS,
+            code: "E2EE_RATE_LIMITED",
+            message: "slow down".into(),
+            extra: serde_json::Map::from_iter([("retry_after".into(), 42.into())]),
+        });
+
+        assert_eq!(error.code, connectrpc::ErrorCode::ResourceExhausted);
+        assert_eq!(error.response_headers()["retry-after"], "42");
+        let retry = error
+            .details
+            .iter()
+            .find(|detail| detail.type_url == "google.rpc.RetryInfo")
+            .unwrap();
+        assert_eq!(
+            RetryInfo::decode_from_slice(
+                &STANDARD_NO_PAD
+                    .decode(retry.value.as_ref().unwrap())
+                    .unwrap()
+            )
+            .unwrap()
+            .retry_delay
+            .seconds,
+            42
+        );
+        let reason = error
+            .details
+            .iter()
+            .find(|detail| detail.type_url == "google.rpc.ErrorInfo")
+            .unwrap();
+        assert_eq!(
+            ErrorInfo::decode_from_slice(
+                &STANDARD_NO_PAD
+                    .decode(reason.value.as_ref().unwrap())
+                    .unwrap()
+            )
+            .unwrap()
+            .reason,
+            "E2EE_RATE_LIMITED"
+        );
+    }
+
     #[tokio::test]
     async fn coded_errors_carry_code_extra_fields_and_retry_after() {
         let mut extra = serde_json::Map::new();
@@ -312,5 +428,63 @@ mod tests {
             body,
             json!({"error": "slow down", "code": "E2EE_RATE_LIMITED", "retry_after": 42})
         );
+    }
+}
+
+impl From<citadel_media::Error> for AppError {
+    fn from(error: citadel_media::Error) -> Self {
+        use citadel_media::Error;
+        match error {
+            Error::RateLimited => Self::RateLimited,
+            Error::Database(value) => Self::from(value),
+            Error::NotFound(value) => Self::NotFound(value),
+            Error::BadRequest(value) => Self::BadRequest(value),
+            Error::Forbidden(value) => Self::Forbidden(value),
+            Error::BadGateway(value) => Self::BadGateway(value),
+            Error::ServiceUnavailable(value) => Self::ServiceUnavailable(value),
+            Error::Internal(value) => Self::Internal(value),
+        }
+    }
+}
+
+impl From<citadel_notify::Error> for AppError {
+    fn from(error: citadel_notify::Error) -> Self {
+        use citadel_notify::Error;
+        match error {
+            Error::BadRequest(message) => Self::BadRequest(message),
+            Error::NotFound(message) => Self::NotFound(message),
+            Error::Conflict(message) => Self::Conflict(message),
+            Error::BadGateway(message) => Self::BadGateway(message),
+            Error::ServiceUnavailable(message) => Self::ServiceUnavailable(message),
+            Error::RateLimited => Self::RateLimited,
+            Error::Database(error) => Self::from(error),
+            Error::Internal(error) => Self::Internal(error),
+        }
+    }
+}
+
+impl From<citadel_calls::Error> for AppError {
+    fn from(error: citadel_calls::Error) -> Self {
+        use citadel_calls::Error;
+        match error {
+            Error::Database(value) => Self::from(value),
+            Error::InsertPresence(error) if Self::is_unique_violation(&error, None) => {
+                Self::Conflict("Session ID is already in use".into())
+            }
+            Error::InsertPresence(error) => Self::from(error),
+            Error::NotFound(value) => Self::NotFound(value),
+            Error::BadRequest(value) => Self::BadRequest(value),
+            Error::Conflict(value) => Self::Conflict(value),
+            Error::Forbidden(value) => Self::Forbidden(value),
+            Error::BadGateway(value) => Self::BadGateway(value),
+            Error::ServiceUnavailable(value) => Self::ServiceUnavailable(value),
+            Error::Internal(value) => Self::Internal(value),
+            Error::SfuUnsupported => Self::Coded {
+                status: StatusCode::CONFLICT,
+                code: "CALL_SFU_UNSUPPORTED",
+                message: "This call uses an SFU. Update the app to join.".into(),
+                extra: Default::default(),
+            },
+        }
     }
 }

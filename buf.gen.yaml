@@ -1,0 +1,22 @@
+version: v2
+clean: true
+plugins:
+  - local: protoc-gen-buffa
+    out: crates/zoo-rpc/src/generated/messages
+  - local: protoc-gen-connect-rust
+    out: crates/zoo-rpc/src/generated/services
+    opt: extern_path=.=crate::proto
+  - local: protoc-gen-es
+    out: frontend/src/lib/api/generated
+    opt: target=ts
+  - protoc_builtin: java
+    protoc_path: protoc
+    out: frontend-compose/androidApp/src/main/proto-generated
+    opt: lite
+  - local: protoc-gen-connect-kotlin
+    out: frontend-compose/androidApp/src/main/proto-generated
+    opt: generateServer=false
+  - local: protoc-gen-swift
+    out: ios/Sources/RPC/Generated
+  - local: protoc-gen-connect-swift
+    out: ios/Sources/RPC/Generated

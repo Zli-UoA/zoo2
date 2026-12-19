@@ -1,3 +1,17 @@
+pub mod call_invites;
+pub mod call_sfu;
+pub mod call_turn;
+pub mod calls;
+mod error;
+pub mod pbx;
+pub mod phone_gateway;
+pub mod phone_sessions;
+mod rows;
+pub mod sfu_sessions;
+pub mod sip;
+
+pub use error::Error;
+
 use serde_json::Value;
 pub fn sanitize_ice_servers(servers: Vec<Value>) -> Vec<Value> {
     servers
@@ -56,7 +70,7 @@ pub fn has_turn_url(server: &Value) -> bool {
 /// `stun:host[:port]`・`turn:host[:port][?transport=udp|tcp]` の形か（RFC 7064・7065）。
 /// ホストが空のものなど、形の崩れた URL を 1 つでもブラウザに渡すと、`RTCPeerConnection` の生成そのものが
 /// 失敗し、直接つながる相手とも話せなくなるので、ここで捨てる。
-pub fn is_ice_url(url: &str) -> bool {
+fn is_ice_url(url: &str) -> bool {
     let Some((scheme, rest)) = url.split_once(':') else {
         return false;
     };
@@ -126,4 +140,40 @@ fn uses_port_53(url: &str) -> bool {
     without_query
         .rsplit_once(':')
         .is_some_and(|(_, port)| port == "53")
+}
+
+#[test]
+fn ice_url_requires_host_and_valid_port() {
+    for ok in [
+        "stun:stun.cloudflare.com:3478",
+        "stun:stun.cloudflare.com",
+        "turn:turn.cloudflare.com:3478?transport=udp",
+        "TURNS:turn.cloudflare.com:443?transport=tcp",
+        "turn:[2606:4700::1]:3478",
+        "turn:192.0.2.1:80?transport=tcp",
+        "turn:turn.cloudflare.com.:3478?transport=udp",
+        "stun:stun.cloudflare.com.",
+    ] {
+        assert!(is_ice_url(ok), "{ok}");
+    }
+    for bad in [
+        "turn:",
+        "turns:?transport=tcp",
+        "turn::3478",
+        "turn:host:",
+        "turn:host:0",
+        "turn:host:65536",
+        "turn:bad host:3478",
+        "turn:-bad.example",
+        "turn:a..b",
+        "turn:.",
+        "turn:host..:3478",
+        "turn:.host:3478",
+        "turn:[not-ipv6]:3478",
+        "turn:host:3478?transport=sctp",
+        "stun:host:3478?transport=udp",
+        "https://not-ice.example",
+    ] {
+        assert!(!is_ice_url(bad), "{bad}");
+    }
 }

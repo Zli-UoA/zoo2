@@ -730,12 +730,7 @@ pub(super) async fn workspace_name_emojis(
 pub(crate) async fn workspace_options(
     tx: &mut toasty::Transaction<'_>,
 ) -> Result<Vec<Value>, AppError> {
-    let rows = query(
-        tx,
-        "SELECT row_to_json(e)::text FROM display_workspace_emojis e ORDER BY name",
-        &[],
-    )
-    .await?;
+    let rows = citadel_media::workspace_emoji::list_displayed(tx).await?;
 
     rows.iter().map(workspace_descriptor).collect()
 }
@@ -939,7 +934,7 @@ async fn decode_image(
 ) -> Result<emoji_cache::Image, AppError> {
     let blurhash = if media {
         let kind = mime.clone();
-        let decoders = &crate::routes::home_images::DECODERS;
+        let decoders = &citadel_media::home_images::DECODERS;
         let permit = if worker {
             decoders.try_acquire().map_err(|_| AppError::RateLimited)?
         } else {
@@ -951,7 +946,7 @@ async fn decode_image(
         let (returned_data, hash) = tokio::task::spawn_blocking(move || {
             // Keep the permit in the blocking task if the HTTP request is cancelled.
             let _permit = permit;
-            let hash = crate::routes::home_images::image_blurhash(&kind, &data);
+            let hash = citadel_media::home_images::image_blurhash(&kind, &data);
             (data, hash)
         })
         .await
@@ -1070,7 +1065,7 @@ mod media_proxy_tests {
 
     #[tokio::test]
     async fn worker_classifies_a_busy_decoder_as_local_capacity() {
-        let slots = crate::routes::home_images::DECODERS
+        let slots = citadel_media::home_images::DECODERS
             .acquire_many(2)
             .await
             .unwrap();

@@ -1,14 +1,96 @@
 """Regression cases for the ownership checks run by cargo test --lib."""
 from collections import Counter
-from pathlib import Path
+from pathlib import Path, PurePosixPath, PureWindowsPath
 import os
 import tempfile
 import unittest
+from unittest.mock import patch
 
 import check_domains
 
 
 class OwnershipTests(unittest.TestCase):
+    def test_source_ownership_on_both_path_styles(self):
+        paths = {
+            "apps/management.rs": "apps",
+            "apps/zap.rs": "zap",
+            "routes/pbx.rs": "calls",
+            "routes/call_invites.rs": "calls",
+            "routes/call_sfu.rs": "calls",
+            "media/storage.rs": "media",
+            "integrations/slack.rs": "slack",
+            "integrations/activitypub.rs": "federation",
+            "bin/zoo_dispatcher.rs": "apps",
+            "bin/zoo_federation_worker.rs": "federation",
+            "bin/zoo_notify_worker.rs": "notify",
+            "bin/zoo_slack_worker.rs": "slack",
+            "bin/zoo_components_backfill.rs": "core",
+        }
+        for style in (PurePosixPath, PureWindowsPath):
+            for name, owner in paths.items():
+                path = style("src", name)
+                with self.subTest(path=path):
+                    self.assertEqual(check_domains.source_domain(path), owner)
+
+    def test_row_locks_are_not_writes(self):
+        sql = """
+            SELECT id FROM attachments FOR UPDATE NOWAIT;
+            SELECT id FROM workspace_emojis FOR NO KEY UPDATE SKIP LOCKED;
+            SELECT id FROM home_images FOR UPDATE OF home_images;
+            UPDATE public.attachments SET width=1;
+        """
+        self.assertEqual(list(check_domains.sql_writes(sql)), [("update", "attachments")])
+
+    def test_notify_worker_cannot_update_messages(self):
+        with tempfile.TemporaryDirectory() as root:
+            previous = Path.cwd()
+            try:
+                os.chdir(root)
+                Path("src/bin").mkdir(parents=True)
+                Path("src/bin/zoo_notify_worker.rs").write_text(
+                    'let sql = "UPDATE messages SET content=$1; DELETE FROM notify_jobs";'
+                )
+                self.assertEqual(check_domains.violations({"messages": "core", "notify_jobs": "notify"}), {
+                    "src/bin/zoo_notify_worker.rs update messages": 1,
+                })
+            finally:
+                os.chdir(previous)
+
+    def test_calls_adapters_cannot_write_calls_tables(self):
+        with tempfile.TemporaryDirectory() as root:
+            previous = Path.cwd()
+            try:
+                os.chdir(root)
+                path = Path("src/routes/call_invites.rs")
+                path.parent.mkdir(parents=True)
+                path.write_text('let sql = "SELECT id FROM call_invites; UPDATE call_invites SET status=$1";')
+                self.assertEqual(check_domains.violations({"call_invites": "calls"}), {
+                    "src/routes/call_invites.rs update call_invites": 1,
+                })
+            finally:
+                os.chdir(previous)
+
+    def test_domain_dependencies_use_package_identity_even_without_a_path(self):
+        for dep in [
+            {"name": "backend", "rename": "api", "source": "git+https://example.invalid/zoo2"},
+            {"name": "citadel-core", "rename": "shared", "kind": "build", "target": "cfg(windows)"},
+            {"name": "helper", "path": "/local/helper", "kind": "dev"},
+        ]:
+            with self.subTest(dep=dep), self.assertRaisesRegex(SystemExit, "independent leaves"):
+                check_domains.check_dependencies("apps", [dep])
+        check_domains.check_dependencies("apps", [{"name": "serde", "rename": "backend"}])
+
+    def test_missing_schema_requires_explicit_deploy_build(self):
+        with tempfile.TemporaryDirectory() as root, patch.dict(os.environ):
+            schema = Path(root, "db", "schema.sql")
+            os.environ.pop("ZOO_DEPLOY_WITHOUT_SCHEMA", None)
+            with self.assertRaisesRegex(SystemExit, "missing database schema"):
+                check_domains.checked_tables(schema, build=True)
+            os.environ["ZOO_DEPLOY_WITHOUT_SCHEMA"] = "1"
+            self.assertIsNone(check_domains.checked_tables(schema, build=True))
+            with self.assertRaisesRegex(SystemExit, "missing database schema"):
+                check_domains.checked_tables(schema, build=False)
+
     def test_legacy_counts_must_match_in_both_directions(self):
         key = "src/slack/reformat.rs update messages"
         allowed = Counter({key: 2})
@@ -16,9 +98,6 @@ class OwnershipTests(unittest.TestCase):
         for count in (0, 1, 3):
             with self.subTest(count=count), self.assertRaisesRegex(SystemExit, key):
                 check_domains.check_budget(Counter({key: count}), allowed)
-
-    def test_repository(self):
-        check_domains.check()
 
     def test_compatibility_view_shares_the_queue_write_budget(self):
         queue = "home_image_deletion_queue"
@@ -31,7 +110,7 @@ class OwnershipTests(unittest.TestCase):
             previous = Path.cwd()
             try:
                 os.chdir(root)
-                for path in [Path("src/storage/cleanup.rs"), Path("src/slack/sync.rs")]:
+                for path in [Path("src/media/storage.rs"), Path("src/slack/sync.rs")]:
                     path.parent.mkdir(parents=True)
                     sql = f"DELETE FROM {view} WHERE id=$1; DELETE FROM {queue} WHERE id=$1;"
                     path.with_suffix(".sql").write_text(sql)
@@ -40,6 +119,31 @@ class OwnershipTests(unittest.TestCase):
                 self.assertEqual(check_domains.violations(owners), {
                     f"src/slack/sync.rs delete {queue}": 4,
                 })
+            finally:
+                os.chdir(previous)
+
+    def test_notification_views_are_owned_by_notify(self):
+        tables = check_domains.schema_tables(Path("../infra/db/schema.sql").read_text())
+        self.assertIn("notification_events", tables)
+        with tempfile.TemporaryDirectory() as root:
+            previous = Path.cwd()
+            try:
+                os.chdir(root)
+                for view, sql, verb in [
+                    ("channel_notifications", "INSERT INTO public.channel_notifications(id) VALUES ($1)", "insert"),
+                    ("federated_notifications", "UPDATE federated_notifications SET is_read=true", "update"),
+                    ("federated_notifications", "DELETE FROM federated_notifications WHERE post_id=$1", "delete"),
+                ]:
+                    with self.subTest(sql=sql):
+                        self.assertNotIn(view, tables)
+                        for directory in ("src/activitypub", "src/routes"):
+                            path = Path(directory, "notifications.rs")
+                            path.parent.mkdir(parents=True, exist_ok=True)
+                            path.write_text(f'let statement = "{sql}";')
+                        self.assertEqual(
+                            check_domains.violations({"notification_events": "notify"}),
+                            {f"src/activitypub/notifications.rs {verb} notification_events": 1},
+                        )
             finally:
                 os.chdir(previous)
 
@@ -55,9 +159,9 @@ CREATE VIEW old_queue AS SELECT * FROM home_image_deletion_queue;
             try:
                 os.chdir(root)
                 Path("src/slack").mkdir(parents=True)
-                Path("src/storage").mkdir()
+                Path("src/media").mkdir()
                 Path("src/shared.sql").write_text("UPDATE home_image_deletion_queue SET id='x'")
-                Path("src/storage/mod.rs").write_text('include_str!("../shared.sql")')
+                Path("src/media/mod.rs").write_text('include_str!("../shared.sql")')
                 self.assertFalse(check_domains.violations(owners))
                 Path("src/slack/sync.rs").write_text(
                     'include_str!(\n r#"../shared.sql"#\n); include_str!("claim.sql")'
@@ -72,4 +176,5 @@ CREATE VIEW old_queue AS SELECT * FROM home_image_deletion_queue;
 
 
 if __name__ == "__main__":
+    os.chdir(Path(__file__).resolve().parent)
     unittest.main()

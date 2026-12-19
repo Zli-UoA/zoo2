@@ -104,9 +104,12 @@ async fn phone_queries_have_bounded_work() -> anyhow::Result<()> {
         .get::<_, String>(0);
     let mut queries = Vec::<(String, String)>::new();
     for (name, source) in [
-        ("sessions", include_str!("../src/routes/phone_sessions.rs")),
-        ("pbx", include_str!("../src/routes/pbx.rs")),
-        ("directory", include_str!("../src/routes/sip.rs")),
+        (
+            "sessions",
+            include_str!("../domains/calls/src/phone_sessions.rs"),
+        ),
+        ("pbx", include_str!("../domains/calls/src/pbx.rs")),
+        ("directory", include_str!("../domains/calls/src/sip.rs")),
     ] {
         for sql in source.split('"').filter(|s| {
             matches!(
@@ -346,7 +349,7 @@ async fn phone_queries_have_bounded_work() -> anyhow::Result<()> {
     config.database_url = url.clone();
     config.dev_auth_enabled = true;
     config.sip_encryption_key = Some(STANDARD.encode([3; 32]));
-    config.phone_gateway = backend::phone_gateway::GatewayConfig {
+    config.phone_gateway = citadel_calls::phone_gateway::GatewayConfig {
         url: Some(format!("{}/janus", gateway.uri())),
         api_secret: Some("dummy-api".into()),
         pbx_uri: Some("sip:127.0.0.1:5060;transport=tcp".into()),

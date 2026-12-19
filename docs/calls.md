@@ -1,6 +1,6 @@
 # 音声通話と呼び出し
 
-チャンネルの通話は、少人数のあいだは WebRTC対応クライアント同士の P2P（WebRTC のメッシュ、最大 6 人）です。SFU が有効（`CALL_SFUS_JSON` を設定）で、在室の人数が `CALL_SFU_THRESHOLD`（既定 4）を超え、在室の全員が SFU に対応していると申告している（`GET /call/stream?sfu=1`）ときだけ、SFU（LiveKit と Cloudflare Realtime）に切り替わり、定員も `CALL_SFU_MAX_PARTICIPANTS`（既定 50）に増えます（[通話の SFU](calls-sfu.md)）。SFU が無効なとき、または対応していないクライアント（iOS など）が在室しているときは、人数が増えても定員 6 人の mesh のままです。SFU の部屋には iOS は入れないので、SFU の部屋への呼び出しでは、iOS に APNs の VoIP 通知（着信）を送りません。ただし、フォアグラウンドの iOS は呼び出しを Electric の shape から読んで着信を出すので、SFU の部屋への呼び出しでも着信が出ます。応答すると、入室のときに `409 CALL_SFU_UNSUPPORTED` になります（既知の制約。[通話の SFU](calls-sfu.md)）。シグナリングは SSE（`GET /api/channels/{id}/call/stream`）で、参加者は `call_presence` に置きます。このページは、通話の中で相手を呼び出す「招待」と、呼ばれた側の着信通知をまとめます。実装は `backend/src/routes/calls.rs` と `backend/src/call_invites.rs` です。
+チャンネルの通話は、少人数のあいだは WebRTC対応クライアント同士の P2P（WebRTC のメッシュ、最大 6 人）です。SFU が有効（`CALL_SFUS_JSON` を設定）で、在室の人数が `CALL_SFU_THRESHOLD`（既定 4）を超え、在室の全員が SFU に対応していると申告している（`GET /call/stream?sfu=1`）ときだけ、SFU（LiveKit と Cloudflare Realtime）に切り替わり、定員も `CALL_SFU_MAX_PARTICIPANTS`（既定 50）に増えます（[通話の SFU](calls-sfu.md)）。SFU が無効なとき、または対応していないクライアント（iOS など）が在室しているときは、人数が増えても定員 6 人の mesh のままです。SFU の部屋には iOS は入れないので、SFU の部屋への呼び出しでは、iOS に APNs の VoIP 通知（着信）を送りません。ただし、フォアグラウンドの iOS は呼び出しを Electric の shape から読んで着信を出すので、SFU の部屋への呼び出しでも着信が出ます。応答すると、入室のときに `409 CALL_SFU_UNSUPPORTED` になります（既知の制約。[通話の SFU](calls-sfu.md)）。シグナリングは SSE（`GET /api/channels/{id}/call/stream`）で、参加者は `call_presence` に置きます。このページは、通話の中で相手を呼び出す「招待」と、呼ばれた側の着信通知をまとめます。在室と招待の実装は `backend/domains/calls/src/{calls,call_invites}.rs`、HTTP と通知の配線は `backend/src/routes/{calls,call_invites}.rs` にあります。
 
 ## 呼び出しの流れ
 
@@ -29,7 +29,7 @@
 
 同じ人を同じチャンネルで同時に呼べるのは 1 件だけ（`(channel_id, invitee_id) WHERE status = 'pending'` の部分一意インデックス）。
 
-定期処理（`call_invites::sweep`。3 秒ごと。複数のレプリカが走っても `FOR UPDATE SKIP LOCKED` で二重に処理しない）が、期限を過ぎた `pending` を `missed` にして、同じ文で不在着信の通知を作る（通知を作ったものにだけ push も送る）。呼び出しと入室が同時に起きて、入室済みの人に `pending` が残ったときも、ここで `accepted` にする。空の部屋の `pending` の取り消しも、ここで拾う（通話を抜けたとき、`leave` や SSE の切断でも即時に行う）。
+定期処理（`call_invites::sweep`。3 秒ごと。複数のレプリカが走っても `FOR UPDATE SKIP LOCKED` で二重に処理しない）が、期限を過ぎた `pending` を `missed` にして、同じトランザクション内で、期限確定とは別のSQLで不在着信の通知を一括作成する。通知を記録するSQLでチャンネルの論理削除を再確認し、新規通知ができた場合だけ不在着信の push も送る。呼び出しと入室が同時に起きて、入室済みの人に `pending` が残ったときも、ここで `accepted` にする。空の部屋の `pending` の取り消しも、ここで拾う（通話を抜けたとき、`leave` や SSE の切断でも即時に行う）。
 
 ## 不在着信
 

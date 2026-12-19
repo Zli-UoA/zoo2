@@ -2,7 +2,7 @@ use axum::{
     Json, Router,
     extract::{Path, Query, State},
     http::HeaderMap,
-    routing::{patch, post},
+    routing::{get, patch, post},
 };
 use serde::{Deserialize, Serialize};
 use std::time::Instant;
@@ -228,7 +228,14 @@ impl From<MessageReaction> for ReactionResponse {
 
 pub fn router() -> Router<AppState> {
     Router::new()
-        .route("/api/messages", post(create_message).get(list_messages))
+        .route(
+            "/api/messages",
+            get(list_messages)
+                .layer(axum::middleware::map_response(
+                    crate::routes::response::sensitive,
+                ))
+                .post(create_message),
+        )
         .route(
             "/api/messages/{id}",
             patch(update_message).delete(delete_message),
@@ -902,7 +909,7 @@ pub(crate) async fn create_message_impl(
             }
 
             // HeadObject による実体検証
-            crate::storage::verify_uploaded_object(
+            citadel_media::storage::verify_uploaded_object(
                 &state.s3_client,
                 &state.config.s3.bucket,
                 &att.storage_key,
@@ -915,7 +922,7 @@ pub(crate) async fn create_message_impl(
             let metadata = if sender.is_some() {
                 None
             } else {
-                crate::storage::verify::uploaded_image_metadata(
+                citadel_media::storage::verify::uploaded_image_metadata(
                     &state.s3_client,
                     &state.config.s3.bucket,
                     &att.storage_key,
@@ -1362,25 +1369,17 @@ pub(crate) async fn create_message_impl(
 
     // 添付ファイルの紐付け (条件付き原子的 UPDATE)
     for (att_id, metadata) in &verified_attachments {
-        let rows = toasty::sql::query(
-            "UPDATE attachments SET message_id = $1, width = NULLIF($5,'')::integer, height = NULLIF($6,'')::integer, blurhash = NULLIF($7,''), is_sensitive = is_sensitive OR $8::boolean OR (SELECT is_nsfw FROM channels WHERE id=$4)
-             WHERE id = $2 AND uploader_id = $3 AND channel_id = $4
-               AND message_id IS NULL
-               AND created_at > (now() AT TIME ZONE 'UTC') - INTERVAL '23 hours'
-             RETURNING id",
-        )
-        .bind(&id)
-        .bind(att_id)
-        .bind(&auth_user.id)
-        .bind(&payload.channel_id)
-        .bind(metadata.as_ref().map(|m| m.width.to_string()).unwrap_or_default())
-        .bind(metadata.as_ref().map(|m| m.height.to_string()).unwrap_or_default())
-        .bind(metadata.as_ref().map(|m| m.blurhash.as_str()).unwrap_or_default())
-        .bind((payload.sensitive || payload.sensitive_attachment_ids.contains(att_id)).to_string())
-        .exec(&mut tx)
-        .await?;
-
-        if rows.len() != 1 {
+        let attachment = citadel_media::MessageAttachment {
+            id: att_id,
+            message_id: &id,
+            uploader_id: &auth_user.id,
+            channel_id: &payload.channel_id,
+            width: metadata.as_ref().map(|m| m.width),
+            height: metadata.as_ref().map(|m| m.height),
+            blurhash: metadata.as_ref().map(|m| m.blurhash.as_str()),
+            sensitive: payload.sensitive || payload.sensitive_attachment_ids.contains(att_id),
+        };
+        if !citadel_media::attach_verified_upload(&mut tx, attachment).await? {
             let _ = tx.rollback().await;
             return Err(AppError::BadRequest(format!(
                 "Failed to attach file {att_id}: conflict, already attached, or expired"

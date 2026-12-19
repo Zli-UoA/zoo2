@@ -3,6 +3,8 @@
 //! to-device の送信との競合（削除・無効化と to-device の送信）は #355（`e2ee_to_device_test.rs`）で、
 //! `membership_epoch` の増加は #357 で確かめる。
 
+#[path = "support/test_db.rs"]
+mod test_db;
 use std::time::Duration;
 
 use axum::{
@@ -75,7 +77,7 @@ impl Env {
     async fn query(&self, sql: &str, params: &[&str]) -> Vec<Value> {
         let mut db = self.db.clone();
         let mut tx = db.transaction().await.unwrap();
-        let rows = backend::apps::query(&mut tx, sql, params).await.unwrap();
+        let rows = crate::test_db::query(&mut tx, sql, params).await.unwrap();
         tx.commit().await.unwrap();
         rows
     }
@@ -1026,7 +1028,7 @@ async fn registration_retry_racing_a_delete_never_reinserts_keys() {
         "WITH d AS (UPDATE e2ee_devices SET deleted_at = now() WHERE user_id = $1 AND device_id = $2
            RETURNING 1) SELECT '{}'::text FROM d",
     ] {
-        backend::apps::query(&mut tx, sql, &[&alice, &device])
+        crate::test_db::query(&mut tx, sql, &[&alice, &device])
             .await
             .unwrap();
     }
@@ -1170,7 +1172,7 @@ async fn resend_racing_an_uncommitted_claim_never_resurrects_the_key() {
            WHERE user_id = $1 AND device_id = $2 AND algorithm = 'signed_curve25519' AND key_id = $3
            RETURNING 1) SELECT '{}'::text FROM c",
     ] {
-        let rows = backend::apps::query(&mut tx, sql, &[&alice, &device, &key_id])
+        let rows = crate::test_db::query(&mut tx, sql, &[&alice, &device, &key_id])
             .await
             .unwrap();
         assert_eq!(rows.len(), 1);
@@ -1416,7 +1418,7 @@ async fn deactivation_waits_for_an_in_flight_registration() {
     let alice = env.user().await;
     let mut db = env.db.clone();
     let mut tx = db.transaction().await.unwrap();
-    backend::apps::query(
+    crate::test_db::query(
         &mut tx,
         "SELECT '{}'::text FROM users WHERE id = $1 AND NOT is_deactivated FOR SHARE",
         &[&alice],
@@ -1555,7 +1557,9 @@ async fn device_delete_and_cross_signing_change_do_not_deadlock() {
                     "SELECT '{}'::text FROM users WHERE id = $1 AND NOT is_deactivated FOR SHARE",
                     "SELECT '{}'::text FROM pg_advisory_xact_lock(1, hashtext($1))",
                 ] {
-                    backend::apps::query(&mut tx, sql, &[&alice]).await.unwrap();
+                    crate::test_db::query(&mut tx, sql, &[&alice])
+                        .await
+                        .unwrap();
                 }
                 toasty::sql::statement(
                     "INSERT INTO e2ee_cross_signing_keys (user_id, usage, public_key, key_json)

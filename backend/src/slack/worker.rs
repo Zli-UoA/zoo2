@@ -27,7 +27,6 @@ use crate::{
     auth::{sanitize_for_display_name, sanitize_for_user_name},
     error::AppError,
     slack::WorkerState,
-    storage::delete_storage_object,
     validation::{MAX_CHANNEL_DESCRIPTION_LENGTH, validate_channel_name},
 };
 
@@ -470,7 +469,9 @@ async fn discard_zip(s: &WorkerState, row: &serde_json::Value) -> bool {
     if row["key"].as_str() != Some(&key) || key != format!("slack-imports/{id}/export.zip") {
         return false;
     }
-    if let Err(e) = delete_storage_object(&s.s3_client, &s.config.s3.bucket, &key).await {
+    if let Err(e) =
+        citadel_media::storage::delete_storage_object(&s.s3_client, &s.config.s3.bucket, &key).await
+    {
         tracing::warn!(key, error = %e, "Failed to delete a Slack export");
         return false;
     }
@@ -886,7 +887,7 @@ impl FilePolicy {
                 &self.base_url,
             )
             && file.size.unwrap_or(0).max(0) as u64 <= self.max_size
-            && crate::routes::attachments::validate_upload_mime(mimetype).is_ok()
+            && citadel_media::attachment_upload::validate_upload_mime(mimetype).is_ok()
     }
 }
 
@@ -4402,7 +4403,7 @@ async fn fetch_one(
     if file.size as u64 > max {
         return Ok(FileOutcome::Skipped(format!("File exceeds {max} bytes")));
     }
-    if crate::routes::attachments::validate_upload_mime(&file.mimetype).is_err() {
+    if citadel_media::attachment_upload::validate_upload_mime(&file.mimetype).is_err() {
         return Ok(FileOutcome::Skipped("Unsupported content type".into()));
     }
     let mut transient = None;

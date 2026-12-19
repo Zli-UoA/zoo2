@@ -31,6 +31,7 @@
             fileset = pkgs.lib.fileset.unions [
               ./client-core
               ./client-types
+              ./crates/zoo-rpc
               ./tui
             ];
           };
@@ -97,6 +98,7 @@
           fileset = pkgs.lib.fileset.unions [
             ./client-core
             ./client-types
+            ./crates/zoo-rpc
             (pkgs.lib.fileset.difference ./desktop-tauri (pkgs.lib.fileset.unions [
               (pkgs.lib.fileset.maybeMissing ./desktop-tauri/src-tauri/target)
               (pkgs.lib.fileset.maybeMissing ./desktop-tauri/src-tauri/gen)
@@ -208,6 +210,18 @@
           zoo2-desktop-tauri = flake-utils.lib.mkApp { drv = zoo2-desktop-tauri; };
         };
         devShells = {
+        rpc = pkgs.mkShell {
+          name = "zoo2-rpc";
+          nativeBuildInputs = with pkgs; [
+            curl
+            git
+            gnumake
+            devTools.nodejs
+            jdk21
+            unzip
+          ] ++ pkgs.lib.optionals pkgs.stdenv.hostPlatform.isLinux [ pkgs.swift ];
+          JAVA_HOME = "${pkgs.jdk21}";
+        };
         android = pkgs.mkShell {
           name = "zoo2-android";
           nativeBuildInputs = with pkgs; [

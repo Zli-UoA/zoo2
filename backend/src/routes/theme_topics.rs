@@ -1,10 +1,12 @@
 use std::collections::HashSet;
 
-use axum::{Json, Router, extract::State, http::header, response::IntoResponse, routing::get};
+use axum::{Json, Router, extract::State, http::HeaderMap, response::Response, routing::get};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
-use crate::{apps::one, auth::AuthUser, error::AppError, state::AppState};
+use crate::{
+    apps::one, auth::AuthUser, error::AppError, routes::response::conditional_json, state::AppState,
+};
 
 const MAX_TOPICS: usize = 100;
 const MAX_DISPLAY_NAME: usize = 80;
@@ -62,13 +64,12 @@ impl Registry {
 async fn list(
     State(state): State<AppState>,
     _user: AuthUser,
-) -> Result<impl IntoResponse, AppError> {
+    headers: HeaderMap,
+) -> Result<Response, AppError> {
     let mut db = state.db.clone();
     let mut tx = db.transaction().await?;
-    Ok((
-        [(header::CACHE_CONTROL, "no-store")],
-        Json(one(&mut tx, READ, &[]).await?),
-    ))
+    let body = one(&mut tx, READ, &[]).await?.to_string();
+    Ok(conditional_json(&headers, body))
 }
 
 async fn update(

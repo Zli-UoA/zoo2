@@ -20,32 +20,12 @@ enum Mode {
     Off,
 }
 
-fn parse_mode(name: &str, value: &str) -> anyhow::Result<Mode> {
-    match value {
-        "embedded" => Ok(Mode::Embedded),
-        "dedicated" => Ok(Mode::Dedicated),
-        "off" => Ok(Mode::Off),
-        _ => {
-            tracing::warn!(variable = name, "Invalid integration worker mode");
-            anyhow::bail!("{name} must be embedded, dedicated, or off")
-        }
-    }
-}
-
-fn configured_mode(name: &str) -> anyhow::Result<Option<Mode>> {
-    match std::env::var(name) {
-        Ok(value) if value.is_empty() => Ok(None),
-        Ok(value) => parse_mode(name, &value).map(Some),
-        Err(std::env::VarError::NotPresent) => Ok(None),
-        Err(std::env::VarError::NotUnicode(_)) => anyhow::bail!("{name} must be valid Unicode"),
-    }
-}
-
 struct Descriptor {
     id: &'static str,
     name: &'static str,
-    mode_env: &'static str,
-    legacy_mode: fn(bool) -> Mode,
+    queue_due_sql: &'static str,
+    production: Mode,
+    socket_configured: fn() -> bool,
     configure_api: fn(Mode, &Config) -> anyhow::Result<()>,
     routes: fn() -> Router<AppState>,
     start_embedded: fn(&AppState, &mut Workers),
@@ -67,13 +47,14 @@ impl Default for Modes {
 }
 
 impl Modes {
-    pub fn from_env(dedicated_delivery: bool) -> anyhow::Result<Self> {
-        let mut modes = Self::default();
-        for (entry, mode) in REGISTRY.iter().zip(&mut modes.0) {
-            *mode = configured_mode(entry.mode_env)?
-                .unwrap_or_else(|| (entry.legacy_mode)(dedicated_delivery));
-        }
-        Ok(modes)
+    pub fn for_api(role: crate::roles::ApiRole) -> Self {
+        use crate::roles::ApiRole;
+        Self(REGISTRY.each_ref().map(|entry| match role {
+            ApiRole::Preview => Mode::Off,
+            _ if (entry.socket_configured)() => Mode::Dedicated,
+            ApiRole::Production => entry.production,
+            ApiRole::Local => Mode::Embedded,
+        }))
     }
 
     fn entries(self) -> impl Iterator<Item = (&'static Descriptor, Mode)> {
@@ -114,6 +95,43 @@ struct Status {
     enabled: bool,
     configured: bool,
     worker_mode: Mode,
+    queue: Option<Queue>,
+}
+
+#[derive(Serialize)]
+struct Queue {
+    due: u64,
+    capped: bool,
+}
+
+async fn queue_status(mut db: toasty::Db, entry: &Descriptor) -> Result<Option<Queue>, AppError> {
+    use std::time::Duration;
+
+    let deadline = || AppError::Internal(anyhow::anyhow!("Integration queue status timed out"));
+    let mut tx = tokio::time::timeout(Duration::from_millis(150), db.transaction())
+        .await
+        .map_err(|_| deadline())??;
+    tokio::time::timeout(Duration::from_millis(300), async {
+        // Limit server work even if the HTTP task or its connection is dropped.
+        toasty::sql::statement("SET LOCAL statement_timeout = '100ms'")
+            .exec(&mut tx)
+            .await?;
+        let value = crate::apps::one(&mut tx, entry.queue_due_sql, &[]).await;
+        tx.rollback().await?;
+        let value = value?;
+        if value.is_null() {
+            return Ok(None);
+        }
+        let count = value.as_u64().ok_or_else(|| {
+            AppError::Internal(anyhow::anyhow!("Invalid integration queue count"))
+        })?;
+        Ok(Some(Queue {
+            due: count.min(100),
+            capped: count > 100,
+        }))
+    })
+    .await
+    .map_err(|_| deadline())?
 }
 
 async fn status(
@@ -130,16 +148,28 @@ async fn status(
     }
     drop(tx);
 
-    let statuses = modes
-        .entries()
-        .map(|(entry, mode)| Status {
-            id: entry.id,
-            name: entry.name,
-            enabled: (entry.enabled)(&state.config),
-            configured: (entry.configured)(&state.config),
-            worker_mode: mode,
-        })
-        .collect::<Vec<_>>();
+    let statuses = futures_util::future::join_all(modes.entries().map(|(entry, mode)| {
+        let db = state.db.clone();
+        let config = &state.config;
+        async move {
+            let queue = queue_status(db, entry).await.unwrap_or_else(|_| {
+                tracing::warn!(
+                    integration = entry.id,
+                    "Integration queue status unavailable"
+                );
+                None
+            });
+            Status {
+                id: entry.id,
+                name: entry.name,
+                enabled: (entry.enabled)(config),
+                configured: (entry.configured)(config),
+                worker_mode: mode,
+                queue,
+            }
+        }
+    }))
+    .await;
     Ok(([(header::CACHE_CONTROL, "no-store")], Json(statuses)))
 }
 
@@ -154,14 +184,42 @@ pub async fn run_slack_worker() -> anyhow::Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::roles::ApiRole;
 
     #[test]
-    fn explicit_worker_modes_reject_typos_without_echoing_values() {
-        assert!(parse_mode("MODE", "off").unwrap() == Mode::Off);
-        assert!(parse_mode("MODE", "dedicated").unwrap() == Mode::Dedicated);
-        assert_eq!(
-            parse_mode("MODE", "invalid").unwrap_err().to_string(),
-            "MODE must be embedded, dedicated, or off"
+    fn api_workers_follow_the_launch_role() {
+        // The default roles assume no worker sockets. Other tests may use them concurrently.
+        const CHILD: &str = "ZOO_TEST_API_ROLES_CHILD";
+        if std::env::var_os(CHILD).is_none() {
+            let status = std::process::Command::new(std::env::current_exe().unwrap())
+                .args([
+                    "--exact",
+                    "integrations::tests::api_workers_follow_the_launch_role",
+                ])
+                .env_clear()
+                .env(CHILD, "1")
+                .status()
+                .unwrap();
+            assert!(status.success());
+            return;
+        }
+
+        let modes = |environment, args: &[String]| {
+            Modes::for_api(ApiRole::resolve(environment, args).unwrap())
+                .entries()
+                .map(|(entry, mode)| (entry.id, mode))
+                .collect::<std::collections::HashMap<_, _>>()
+        };
+        let prod = modes("production", &[]);
+        assert_eq!(prod["activitypub"], Mode::Embedded);
+        assert_eq!(prod["slack"], Mode::Dedicated);
+        assert!(modes("development", &[]).values().all(|m| *m == Mode::Off));
+        let local = ["--local".to_owned()];
+        assert!(
+            modes("development", &local)
+                .values()
+                .all(|m| *m == Mode::Embedded)
         );
+        assert!(ApiRole::resolve("production", &local).is_err());
     }
 }

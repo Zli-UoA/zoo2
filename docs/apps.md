@@ -8,7 +8,7 @@ Zoo の画面から操作するミニアプリの試作と設計は [ZAP](mini-a
 
 ## 最初のBotを動かす
 
-1. マイグレーションを適用してバックエンドとフロントを更新します。`make migrate` が新しいテーブル・トリガーを作成します。バックエンド本体がHTTPイベント配信ワーカーも起動します。環境変数 `APP_HTTP_DELIVERY_WORKER=false` を設定したプロセスはHTTP配信と配信履歴（30日保持）の削除を行いません（`zoo-dispatcher` への移行用）。配信はキューに溜まるだけで、配信ワーカーを持つプロセスが動けば再開します（配信の有効期限は作成から24時間で、過ぎた配信は自動では送られません）。在席・ステータス期限・リマインダーのメンテナンスと、WebSocket・OAuth・UI・レート制限などAPI側の期限切れ行の削除は、この設定にかかわらず動きます。値の書き間違いは有効扱いになり、警告をログに出します。
+1. マイグレーションを適用してバックエンド、Dispatcher、フロントを更新します。`make migrate` が新しいテーブル・トリガーを作成します。HTTP イベント配信と配信履歴の削除（30日保持）は Dispatcher、在席・ステータス期限・リマインダーと API 側の期限切れ行の削除は backend が担当します。
 2. 左レールの「App・連携」からAppを作成します。メンバーが開発者となり、設定をJSONで登録します。
 3. 「承認を申請」します。管理者は表示される権限と接続先を確認し、「承認してインストール」を選びます。承認は特定の設定リビジョンに対して行われます。
 4. Appを使うチャンネルでApp詳細を開き、「このチャンネルに追加」します。非公開チャンネルには、そのチャンネルへのアクセスと管理権限が必要です。
@@ -322,31 +322,21 @@ External Select（1001、Slack の `external_select`）は、利用者の入力�
 
 ## 配信プロセス（zoo-dispatcher）
 
-HTTP App へのイベント送信は、backend から独立した `zoo-dispatcher`（`zoo_dispatcher` バイナリ。backend と同じイメージに入っています）に分けて動かせます。外向きの HTTP 送信を 1 か所に集め、API と配信の障害・スケールを切り離すためです。
+HTTP App へのイベント送信は、backend から独立した `zoo-dispatcher`（`zoo_dispatcher` バイナリ。backend と同じイメージに入っています）で動かします。外向きの HTTP 送信を 1 か所に集め、API と配信の障害・スケールを切り離すためです。
 
 | 環境変数 | 対象 | 内容 |
 |---|---|---|
 | `DATABASE_URL` / `POSTGRES_*` | dispatcher | 接続先。LISTEN を使うため、トランザクションプールのプーラーを経由しない直接接続にする（経由しても配信は 3 秒ポーリングで動く） |
-| `DB_MAX_POOL_SIZE` | dispatcher・backend | DB 接続プールの上限（未設定なら 10）。以前はドライバの既定（論理 CPU 数 × 2）で、CPU の limit が無い Pod ではノードの CPU 数で決まっていた。不正な値は警告を出して既定値になる。`http_pass` は最大 8 インストール × 16 件の claim を同時に出すので、Postgres の `max_connections` が小さい環境では絞る。LISTEN 用の接続はこのプールの外で、dispatcher は 1 本（`app_delivery`）、backend は最大 2 本（`zoo_call_events` と `home_timeline`。`home_timeline` はホーム通知が一度でも購読されると開き、購読者がいなくなってもプロセスが終了するまで維持する。backend ごとに共有され、購読者の数では増えない）。backend の HTTP 配信（`APP_HTTP_DELIVERY_WORKER`）はポーリングで、`app_delivery` を LISTEN しない。プールの上限は DB の総接続数ではない |
+| `DB_MAX_POOL_SIZE` | dispatcher・backend | DB 接続プールの上限（未設定なら 10）。以前はドライバの既定（論理 CPU 数 × 2）で、CPU の limit が無い Pod ではノードの CPU 数で決まっていた。不正な値は警告を出して既定値になる。`http_pass` は最大 8 インストール × 16 件の claim を同時に出すので、Postgres の `max_connections` が小さい環境では絞る。LISTEN 用の接続はこのプールの外で、dispatcher は 1 本（`app_delivery`）、backend は最大 2 本（`zoo_call_events` と `home_timeline`。`home_timeline` はホーム通知が一度でも購読されると開き、購読者がいなくなってもプロセスが終了するまで維持する。backend ごとに共有され、購読者の数では増えない）。プールの上限は DB の総接続数ではない |
 | `DISPATCHER_PORT` / `DISPATCHER_HOST` | dispatcher | `/healthz`・`/metrics` の待ち受け（既定 8081 / 0.0.0.0）。配信ループが終わると `/healthz` は 503 を返す。不正な値・`0`・解決できないホスト・使用中のポートは、配信を始める前に起動エラーになる。Kubernetes で Service 名を `dispatcher` にすると `DISPATCHER_PORT=tcp://…` が注入されて起動エラーになるので、Deployment に `enableServiceLinks: false` を付ける |
 | `DISPATCHER_TOKEN` | dispatcher・backend | 内部 API の共有トークン。dispatcher 側が未設定なら内部 API は無効 |
 | `DISPATCHER_URL` | backend | challenge 検証を委譲する dispatcher の URL。未設定なら backend が自分で送る |
-| `APP_HTTP_DELIVERY_WORKER` | backend | `false` で backend の HTTP 配信と配信履歴の削除を止める（API 側の期限切れ削除は止まらない） |
 
-**ローカルで動かす**: `make db-up && make migrate` のあと、別々のターミナルで `APP_HTTP_DELIVERY_WORKER=false make backend-dev` と `make dispatcher-dev` を実行します。challenge 検証も dispatcher 経由にするには、**両方に同じトークン**を渡します（dispatcher 側が未設定だと内部 API が無効のままで、検証は 503 になります）。例: `DISPATCHER_TOKEN=dev-token make dispatcher-dev` と、`DISPATCHER_URL=http://127.0.0.1:8081 DISPATCHER_TOKEN=dev-token APP_HTTP_DELIVERY_WORKER=false make backend-dev`。分離しない場合は従来どおり `make backend-dev` だけで配信まで動きます。
+ローカルでは `make db-up && make migrate` のあと、別々のターミナルで `make backend-dev` と `make dispatcher-dev` を実行します。challenge 検証を委譲する場合は両方に同じ `DISPATCHER_TOKEN` を渡し、backend に `DISPATCHER_URL=http://127.0.0.1:8081` を設定します。
 
-**本番の移行順**:
+Dispatcher が停止すると、配信はキューに溜まり、復旧後に再開します。API は配信を引き取りません。
 
-1. インフラ側で DB ロール `zoo_dispatcher`（`LOGIN`、パスワード付き）を先に作る（アプリ用ロールにはロールを作る権限がないため。下の「DB ロール」の節を参照）。
-2. マイグレーションを適用する（NOTIFY トリガーと配信用ロールの権限。どちらも追加のみで、旧 backend のまま動く）。
-3. dispatcher を起動して確認する。(a) `/healthz` が 200 を返す。(b) テスト用の App に、複数件（たとえば 10 件以上）のイベントを続けて流し、dispatcher の `zoo_dispatch_attempts_total` が増える、または dispatcher のログに `App event claimed` が出る（この間は backend のワーカーも配信しているので、1 件だけだと backend が先に配信して dispatcher の値が増えないことがある。配信が無い時間帯も増えない）。`zoo_dispatch_queue_depth` は、backend のワーカーも配信している間は滞留がもともと少ないので、確認には向かない。この間、backend のワーカーと dispatcher が同時に動くが、`FOR UPDATE SKIP LOCKED` とインストール単位の advisory lock により同じ配信を二重に取らない。
-4. backend に `APP_HTTP_DELIVERY_WORKER=false` を設定して再起動する。
-5. （任意）`DISPATCHER_URL` と `DISPATCHER_TOKEN` を設定し、challenge 検証を dispatcher に移す（トークンを持つ dispatcher を先に出し、そのあとに backend へ設定する。逆だとその間 challenge 検証が 503 になる）。
-6. （任意）インフラ側で backend の外向き通信を絞る。**5 を済ませ、dispatcher 経由で検証できることを確かめてから行う**（5 が無いと challenge 検証は backend が自分で送ろうとして失敗する。`DISPATCHER_URL` と `DISPATCHER_TOKEN` は片方だけだと設定なし扱いで backend が送る）。ただし backend は App の配信先以外にも外へ出る（ActivityPub の配送・取得、Web Push、S3、OIDC）ので、「dispatcher だけが外へ出る」状態にはできません。NetworkPolicy は宛先の用途（App の配信先か、ActivityPub か）を区別できないので、塞ぐなら、backend に必要な宛先（ActivityPub の連合先、Web Push のサービス、S3、OIDC）を許可リスト（FQDN ポリシーが使える CNI なら FQDN、そうでなければ egress プロキシ）で持つ形になります。連合先は事前に決まらないため、実質的には App の配信先だけを選んで塞ぐことはできず、この手順は連合を使わない構成向けです。
-
-**戻し方と障害時**: backend の `APP_HTTP_DELIVERY_WORKER` は起動時に読むので、外して**再起動**すれば backend が配信を再開します。手順 5 まで進めた環境では `DISPATCHER_URL`（と `DISPATCHER_TOKEN`）も外してください（そうしないと challenge 検証は dispatcher に委譲されたままで、dispatcher が 0 台の間は 503 になります）。手順 6 まで進めた環境では、さらに外向きの許可も元に戻してください（そうしないと backend の配信は外へ出られず失敗し、`attempts` と `available_at` を消費します）。dispatcher が 0 台でも API は動き、配信はキューに溜まり、dispatcher が戻れば送られます。例外が 2 つあります。
-
-- 手順 5 のあとに dispatcher が 0 台だと、`actions/verify-endpoint` は 503 を返します（backend 自身には切り替えません）。
+- challenge 検証を委譲している場合、Dispatcher の停止中は `actions/verify-endpoint` が 503 を返します。
 - 配信には有効期限（作成から 24 時間）があり、それを過ぎた配信は取り直されず、`zoo_dispatch_queue_depth` にも数えられません。24 時間を超えて dispatcher を止めないでください（配信履歴の削除も止まります。API 側の期限切れ行の削除は backend が続けます）。期限切れの配信は、App の開発者・管理者が `POST /api/apps/{id}/deliveries/{delivery}/retry`（期限を 24 時間延ばして送り直す）で再送でき、`/api/apps/metrics` では `failed` に数えられます。
 - API は未 ACK の配信を期限順に 256 件ずつ確認し、期限切れの配信と削除済み投稿の配信を取得対象から外します。履歴は残ります。投稿が残っている場合、自然に期限が切れた配信は手動再送で取得対象に戻ります。投稿が削除されている場合、手動再送で期限を更新しても元の投稿は配信されません。再送時にも現在の公開状態と権限を確認します。削除通知に本文は含めません。メタデータだけを削除した場合、投稿が残っていて `metadata:read` が有効な間は `message.metadata_deleted` に `previous_metadata` を含めます。暗号化投稿の削除通知は [E2EE の契約](e2ee.md) に従い、暗号文を null にします。
 

@@ -10,16 +10,18 @@ async fn main() -> anyhow::Result<()> {
 
     // 設定読み込み
     let config = Config::from_env();
-    let dedicated =
-        backend::roles::dedicated_delivery(std::env::var("ZOO_DELIVERY_MODE").ok().as_deref())?;
-    let integrations = backend::integrations::Modes::from_env(dedicated)?;
+    let role = backend::roles::ApiRole::resolve(
+        &config.environment,
+        &std::env::args().skip(1).collect::<Vec<_>>(),
+    )?;
+    let integrations = backend::integrations::Modes::for_api(role);
     if let Err(err) = config.validate() {
         tracing::error!("Configuration validation error: {err}");
         anyhow::bail!("Configuration error: {err}");
     }
 
     tracing::info!(
-        host = %config.host,
+        ?role, host = %config.host,
         port = %config.port,
         "Starting backend service"
     );
@@ -28,14 +30,15 @@ async fn main() -> anyhow::Result<()> {
     integrations.configure_api(&config)?;
 
     backend::emoji_service::service_url()?;
-    let call_sfu = backend::call_sfu::CallSfuConfig::from_env().map_err(|e| anyhow::anyhow!(e))?;
+    let call_sfu =
+        citadel_calls::call_sfu::CallSfuConfig::from_env().map_err(|e| anyhow::anyhow!(e))?;
     if let Some(sfu) = &call_sfu {
         tracing::info!(config = ?sfu, "Call SFU enabled");
     }
 
     // TURN は、ここで確かめた設定を AppState に渡したときだけ使う（`AppState::new` は環境変数から読まない）。
     let call_turn =
-        backend::call_turn::CallTurnConfig::from_env().map_err(|e| anyhow::anyhow!(e))?;
+        citadel_calls::call_turn::CallTurnConfig::from_env().map_err(|e| anyhow::anyhow!(e))?;
     if let Some(turn) = &call_turn {
         tracing::info!(config = ?turn, "Call TURN enabled");
     }
@@ -65,10 +68,7 @@ async fn main() -> anyhow::Result<()> {
 
     // ルーター構築
     let display_worker = tokio::spawn(backend::display_refresh::worker(state.clone()));
-    let delivery_worker = tokio::spawn(backend::apps::delivery::worker_with(
-        state.clone(),
-        !dedicated && backend::apps::delivery::http_delivery_enabled(),
-    ));
+    let delivery_worker = tokio::spawn(backend::apps::delivery::maintenance_loop(state.db.clone()));
     let integration_workers = integrations.start_embedded(&state);
     let integration_stop = integration_workers.stop_signal();
     let home_image_worker = tokio::spawn(backend::routes::home_images::worker(state.clone()));

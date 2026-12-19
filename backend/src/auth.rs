@@ -682,17 +682,14 @@ pub struct AuthUser {
 
 impl AuthUser {
     async fn resolve_request_with_mode(
-        parts: &mut Parts,
+        headers: &axum::http::HeaderMap,
         state: &AppState,
     ) -> (&'static str, Result<Self, AppError>) {
         let is_dev_enabled = state.config.dev_auth_enabled;
 
-        let auth_header = parts
-            .headers
-            .get("Authorization")
-            .and_then(|v| v.to_str().ok());
+        let auth_header = headers.get("Authorization").and_then(|v| v.to_str().ok());
 
-        let x_dev_user = match parts.headers.get("X-Dev-User") {
+        let x_dev_user = match headers.get("X-Dev-User") {
             Some(v) => match v.to_str() {
                 Ok(s) => Some(s),
                 Err(_) => {
@@ -801,8 +798,11 @@ impl AuthUser {
         ("oidc", res)
     }
 
-    async fn resolve_request(parts: &mut Parts, state: &AppState) -> Result<Self, AppError> {
-        let (mode, res) = Self::resolve_request_with_mode(parts, state).await;
+    async fn resolve_request(
+        headers: &axum::http::HeaderMap,
+        state: &AppState,
+    ) -> Result<Self, AppError> {
+        let (mode, res) = Self::resolve_request_with_mode(headers, state).await;
         crate::metrics::record_auth_verification(mode, if res.is_ok() { "ok" } else { "err" });
         res
     }
@@ -811,12 +811,19 @@ impl AuthUser {
 impl FromRequestParts<AppState> for AuthUser {
     type Rejection = AppError;
     async fn from_request_parts(parts: &mut Parts, state: &AppState) -> Result<Self, AppError> {
-        let actor = Self::resolve_request(parts, state).await?;
+        Self::from_headers(&parts.headers, state).await
+    }
+}
+
+impl AuthUser {
+    pub(crate) async fn from_headers(
+        headers: &axum::http::HeaderMap,
+        state: &AppState,
+    ) -> Result<Self, AppError> {
+        let actor = Self::resolve_request(headers, state).await?;
         // `sfu/join` の計測（開発用の認証で、`X-Test-Join-Timings` があるときだけ）。そのときは同じ確認を、
         // 接続の取得と SQL を分けて測りながら行う。それ以外は、どのルートでも今までどおり。
-        if let Some(key) =
-            crate::routes::call_sfu::JoinTimingKey::for_extractor(state, &parts.headers)
-        {
+        if let Some(key) = crate::routes::call_sfu::join_timing_key(state, headers) {
             crate::routes::call_sfu::timed_active_user(state, &key, &actor.id).await?;
         } else {
             crate::apps::events::active_user(state, &actor.id).await?;

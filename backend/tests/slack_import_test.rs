@@ -1,4 +1,7 @@
+#[path = "support/test_db.rs"]
+mod test_db;
 use std::io::{Cursor, Write};
+use test_db::query;
 
 use axum::{
     Router,
@@ -14,7 +17,6 @@ use wiremock::{
 };
 
 use backend::{
-    apps::query,
     config::Config,
     db::{init_db, init_db_with_pool},
     models::UserRole,
@@ -2534,14 +2536,6 @@ async fn private_zip_save_guard_rejects_changed_targets_without_a_transient_data
     )?)
     .await?;
     Ok(())
-}
-
-#[tokio::test]
-async fn start_returns_request_construction_errors() {
-    let error = start(&Router::new(), "admin", "bad\nexport", json!([]))
-        .await
-        .expect_err("an invalid request URI must be returned to the caller");
-    assert!(error.to_string().contains("invalid uri"), "{error:#}");
 }
 
 #[ignore = "requires an explicitly configured disposable SLACK_IMPORT_TEST_DATABASE_URL and RustFS"]

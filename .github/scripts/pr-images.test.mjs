@@ -131,14 +131,16 @@ function fakeGitHub({pr = {}, comments = [], branch = null, artifacts = {}, zips
     paginate: async (fn, params) => (await fn(params)).data,
     rest: {
       pulls: {
-        get: async ({pull_number}) => ({data: {...pull, number: pull_number, state: pull_number === pull.number ? pull.state : 'closed'}}),
+        get: async ({pull_number}) => ({headers: {etag: '"v1"'}, data: {...pull, number: pull_number, state: pull_number === pull.number ? pull.state : 'closed'}}),
         list: async () => ({data: [pull]}),
         update: async ({body}) => { if (forbid) throw Object.assign(new Error('Resource not accessible'), {status: 403}); pull.body = body; },
       },
       actions: {
         listWorkflowRunArtifacts: async ({run_id, name}) => ({data: {artifacts: (artifacts[run_id] ?? []).filter(a => a.name === name)}}),
         downloadArtifact: async ({artifact_id}) => ({data: zips[artifact_id]}),
-        listWorkflowRuns: async () => ({data: {workflow_runs: baselineRuns}}),
+        listWorkflowRuns: async ({page = 1, per_page}) => ({
+          data: {workflow_runs: baselineRuns.slice((page - 1) * per_page, page * per_page)},
+        }),
       },
       issues: {
         listComments: async () => ({data: state.comments}),
@@ -165,6 +167,13 @@ function fakeGitHub({pr = {}, comments = [], branch = null, artifacts = {}, zips
       },
     },
   };
+  github.paginate.iterator = async function* (fn, params) {
+    for (let page = 1; ; page++) {
+      const {data} = await fn({...params, page});
+      yield {data: data.workflow_runs};
+      if (data.workflow_runs.length < params.per_page) break;
+    }
+  };
   return {github, state};
 }
 
@@ -183,7 +192,7 @@ test('publish uploads changed images to the branch and posts one comment', async
     artifacts: {100: [artifact(1)], 900: [artifact(2)]},
     zips: {1: androidZip({'home.png': 'new', 'same.png': 's', 'added.png': 'x'}), 2: androidZip({'home.png': 'old', 'same.png': 's', 'gone.png': 'g'})},
   });
-  const result = await publish({github, context: context(runPayload()), core: core(), config, now: new Date('2026-12-12T00:00:00Z')});
+  const result = await publish({github, context: context(runPayload()), core: core(), config, now: new Date('2026-12-11T23:59:00Z')});
   assert.equal(result.posted, 7);
   const files = [...state.branch.files.keys()].sort();
   assert.deepEqual(files, [
@@ -211,6 +220,26 @@ test('a later run replaces the earlier images and updates the same comment', asy
   assert.deepEqual([...state.branch.files.keys()], ['README.md']);
 });
 
+test('a viewer-only run replaces the previous Android images and keeps the iOS section', async () => {
+  const ios = {key: 'ios', label: 'iOS'};
+  const head = runPayload().head_sha;
+  const pr = {head: {sha: head, repo: {full_name: 'Zli-UoA/zoo2'}}};
+  const {github, state} = fakeGitHub({
+    pr,
+    artifacts: {100: [artifact(1)], 101: [artifact(3, 'zoo-android-captures-skipped-2')], 900: [artifact(2)]},
+    zips: {1: androidZip({'home.png': 'new'}), 2: androidZip({'home.png': 'old'})},
+  });
+  await publish({github, context: context(runPayload()), core: core(), config});
+  state.comments[0].body = composeComment(state.comments[0].body, ios.key, noteSection(ios, 'iOS images'), config, repo);
+  pr.head.sha = 'b'.repeat(40);
+  await publish({github, context: context(runPayload({id: 101, run_attempt: 2, head_sha: pr.head.sha})), core: core(), config});
+  assert.equal(state.comments.length, 1);
+  assert.match(state.comments[0].body, /撮影を省略しました/);
+  assert.match(state.comments[0].body, /iOS images/);
+  assert.doesNotMatch(state.comments[0].body, /home\.png/);
+  assert.deepEqual([...state.branch.files.keys()], ['README.md']);
+});
+
 test('publish does nothing for forks, stale heads, missing artifacts or no differences', async () => {
   for (const [run, options, reason] of [
     [runPayload({head_repository: {full_name: 'someone/zoo2'}}), {}, /fork/],
@@ -220,6 +249,7 @@ test('publish does nothing for forks, stale heads, missing artifacts or no diffe
     [runPayload(), {pr: {head: {sha: 'b'.repeat(40), repo: {full_name: 'Zli-UoA/zoo2'}}}}, /no open pull request/],
     [runPayload(), {pr: {state: 'closed'}}, /no open pull request/],
     [runPayload(), {artifacts: {}}, /no zoo-android-test-reports artifact/],
+    [runPayload(), {artifacts: {100: [artifact(3, 'zoo-android-captures-skipped-1')]}}, /no earlier Android images/],
     [runPayload(), {artifacts: {100: [artifact(1)], 900: [artifact(2)]}, zips: {1: androidZip({'a.png': '1'}), 2: androidZip({'a.png': '1'})}}, /no image differences/],
   ]) {
     const {github, state} = fakeGitHub(options);
@@ -246,6 +276,39 @@ test('without a baseline, images are shown as added up to the limit', async () =
   assert.equal([...state.branch.files.keys()].filter(p => p.endsWith('.png')).length, config.maxImages);
   assert.match(state.comments[0].body, /比較元の成果物が見つからない/);
   assert.match(state.comments[0].body, /省きました/);
+});
+
+test('the baseline comes from the latest successful main run with captures across pages', async () => {
+  const baselineRuns = Array.from({length: 13}, (_, i) => ({
+    id: 900 - i, run_number: 90 - i, html_url: `https://github.com/x/actions/runs/${900 - i}`,
+  }));
+  const {github, state} = fakeGitHub({
+    baselineRuns,
+    artifacts: {100: [artifact(1)], 890: [{...artifact(2), expired: true}], 889: [artifact(3)], 888: [artifact(4)]},
+    zips: {1: androidZip({'home.png': 'new'}), 3: androidZip({'home.png': 'old'}), 4: androidZip({'home.png': 'older'})},
+  });
+  await publish({github, context: context(runPayload()), core: core(), config});
+  assert.match(state.comments[0].body, /\/actions\/runs\/889/);
+  assert.match(state.comments[0].body, /変更 1・追加 0/);
+});
+
+test('baseline lookup stops after five pages and reports images as added', async () => {
+  const baselineRuns = Array.from({length: 51}, (_, i) => ({id: 900 - i}));
+  const {github, state} = fakeGitHub({
+    baselineRuns,
+    artifacts: {100: [artifact(1)], 850: [artifact(2)]},
+    zips: {1: androidZip({'home.png': 'new'}), 2: androidZip({'home.png': 'old'})},
+  });
+  const listRuns = github.rest.actions.listWorkflowRuns;
+  const pages = [];
+  github.rest.actions.listWorkflowRuns = params => {
+    pages.push(params.page);
+    return listRuns(params);
+  };
+  await publish({github, context: context(runPayload()), core: core(), config});
+  assert.deepEqual(pages, [1, 2, 3, 4, 5]);
+  assert.match(state.comments[0].body, /比較元の成果物が見つからない/);
+  assert.match(state.comments[0].body, /変更 0・追加 1/);
 });
 
 test('branch updates retry fast-forward conflicts', async () => {
@@ -415,6 +478,10 @@ test('PR body link section is replaced only when the template section exists', (
   const next = composePrBodyLink(body, url);
   assert.equal(next, `説明\n\n${LINK_START}\n[CI の画像](${url})\n${LINK_END}\n`);
   assert.equal(composePrBodyLink(next, url), null);
+  assert.equal(composePrBodyLink(next.replaceAll('\n', '\r\n'), url), null);
+  assert.equal(composePrBodyLink(`${LINK_START}\n説明\n~~~md\n${LINK_END}\n~~~`, url), null);
+  const sample = ['```', body, '```', ''].join('\n');
+  assert.equal(composePrBodyLink(sample + body, url), sample + next);
   assert.equal(composePrBodyLink('説明だけ', url), null);
   assert.equal(composePrBodyLink(`${LINK_START}\n未完`, url), null);
   assert.equal(composePrBodyLink(body, undefined), null);
@@ -444,4 +511,21 @@ test('a failed PR body update warns and keeps the posted comment', async () => {
   assert.equal(result.posted, 7);
   assert.equal(state.comments.length, 1);
   assert.ok(warnings.some(m => /could not link the comment/.test(m)));
+});
+
+test('an edit while linking leaves the author text and posted comment intact', async () => {
+  const {github, state} = fakeGitHub({
+    pr: {body: `${LINK_START}\nold\n${LINK_END}`},
+    artifacts: {100: [artifact(1)], 900: [artifact(2)]},
+    zips: {1: androidZip({'home.png': 'new'}), 2: androidZip({'home.png': 'old'})},
+  });
+  const get = github.rest.pulls.get;
+  github.rest.pulls.get = async params => {
+    const result = await get(params);
+    if (state.comments.length) state.pull.body = '著者の編集';
+    return result;
+  };
+  await publish({github, context: context(runPayload()), core: core(), config});
+  assert.equal(state.pull.body, '著者の編集');
+  assert.equal(state.comments.length, 1);
 });

@@ -7,6 +7,7 @@ ARG DATABASE_URL="postgresql://postgres:postgres@localhost:5432/db?schema=public
 WORKDIR /app
 
 COPY backend/ /app
+COPY crates/zoo-rpc/ /crates/zoo-rpc
 # backend は E2EE の署名の検証に crates/zoo-crypto を path で依存する（../crates/zoo-crypto）。
 COPY crates/zoo-crypto/ /crates/zoo-crypto
 # メッセージ部品のモデル（../crates/zoo-components）。
@@ -25,7 +26,7 @@ RUN --mount=type=cache,target=/usr/local/cargo/registry \
     --mount=type=cache,target=/usr/local/cargo/git \
     --mount=type=cache,target=/app/target \
     cargo clean --locked --release --package backend && \
-    cargo build --locked --release --bin zoo_backend --bin zoo_federation_worker --bin zoo_notify_worker --bin zoo_dispatcher --bin zoo_slack_worker --bin zoo_slack_reformat --bin zoo_components_backfill --bin zoo_slack_backfill_forwards && \
+    ZOO_DEPLOY_WITHOUT_SCHEMA=1 cargo build --locked --release --bin zoo_backend --bin zoo_federation_worker --bin zoo_notify_worker --bin zoo_dispatcher --bin zoo_slack_worker --bin zoo_slack_reformat --bin zoo_components_backfill --bin zoo_slack_backfill_forwards && \
     cp /app/target/release/zoo_backend /zoo_backend && \
     cp /app/target/release/zoo_notify_worker /zoo_notify_worker && \
     cp /app/target/release/zoo_federation_worker /zoo_federation_worker && \
