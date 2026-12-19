@@ -9,7 +9,7 @@ const AsyncFunction = Object.getPrototypeOf(async function () {}).constructor;
 const run = new AsyncFunction('github', 'context', 'core', 'process', source);
 const processEnv = {env: {GITHUB_WORKSPACE: fileURLToPath(new URL('../../', import.meta.url))}};
 
-function fixture({author = 'human', labeled = false, draft = false, history = []} = {}) {
+function fixture({author = 'human', labeled = false, draft = false, history = [], previousFiles = [{filename: 'frontend/pnpm-lock.yaml'}]} = {}) {
   const calls = [];
   const pr = {
     number: 42, state: 'open', draft, user: {login: author},
@@ -21,7 +21,7 @@ function fixture({author = 'human', labeled = false, draft = false, history = []
     paginate: async list => list(),
     rest: {
       pulls: {get: async () => ({data: pr}), listFiles},
-      repos: {compareCommitsWithBasehead: listFiles},
+      repos: {compareCommitsWithBasehead: () => previousFiles},
       issues: {
         listEvents: () => history,
         addLabels: async ({labels}) => {
@@ -47,8 +47,22 @@ const dispatch = ['cd-images.yaml', 'main', {preview_pr: '42', preview_sha: 'b'.
 test('only the default-branch target workflow has label write access', () => {
   assert.match(workflow, /^  pull_request_target:/m);
   assert.doesNotMatch(workflow, /^  workflow_call:/m);
+  assert.match(workflow, /ref: \$\{\{ github\.event\.repository\.default_branch \}\}/);
+  assert.match(workflow, /^ {6}pull-requests: write$/m);
+  assert.doesNotMatch(workflow, /^\s+issues: write$/m);
   const images = readFileSync(new URL('../workflows/cd-images.yaml', import.meta.url), 'utf8');
   assert.doesNotMatch(images, /issues: write|pull-requests: write|cd-preview-label.yaml/);
+});
+
+test('the first frontend change on synchronize adds the label and dispatches unless it was manually removed', async () => {
+  const previousFiles = [{filename: 'docs/example.md'}];
+  const fresh = fixture({previousFiles});
+  await fresh.invoke('synchronize');
+  assert.deepEqual(fresh.calls, [['add', ['preview']], dispatch]);
+
+  const removed = fixture({previousFiles, history: [{event: 'unlabeled', label: {name: 'preview'}}]});
+  await removed.invoke('synchronize', 3);
+  assert.deepEqual(removed.calls, []);
 });
 
 test('a delayed opened event after synchronize dispatches the newest head once', async () => {
