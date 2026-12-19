@@ -95,7 +95,15 @@ pub(crate) fn conditional_json(
         .get_all(header::IF_NONE_MATCH)
         .iter()
         .filter_map(|value| value.to_str().ok())
-        .flat_map(|value| value.split(','))
+        .flat_map(|value| {
+            let mut quoted = false;
+            value.split(move |character| {
+                if character == '"' {
+                    quoted = !quoted;
+                }
+                character == ',' && !quoted
+            })
+        })
         .any(|value| {
             let value = value.trim();
             value == "*" || value.strip_prefix("W/").unwrap_or(value) == etag

@@ -129,6 +129,21 @@ async fn send(
         .await
         .unwrap();
     let status = response.status();
+    if [
+        "/api/e2ee/cross_signing/",
+        "/api/e2ee/tofu_pins",
+        "/api/e2ee/secret_storage",
+        "/api/e2ee/key_backup/",
+    ]
+    .iter()
+    .any(|prefix| path.starts_with(prefix))
+    {
+        assert_eq!(
+            response.headers()["cache-control"],
+            "private, no-store",
+            "{method} {path}"
+        );
+    }
     let bytes = to_bytes(response.into_body(), usize::MAX).await.unwrap();
     (
         status,

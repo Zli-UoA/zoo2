@@ -842,6 +842,7 @@ async fn test_call_stream_lifecycle_and_room_closure() -> anyhow::Result<()> {
         .body(Body::empty())?;
     let res_503 = app.clone().oneshot(req_503).await?;
     assert_eq!(res_503.status(), StatusCode::SERVICE_UNAVAILABLE);
+    assert_eq!(res_503.headers()["cache-control"], "private, no-store");
 
     // 2. リスナー復帰と参加登録の結合検証
     state.call_registry.set_listening(true);
@@ -854,6 +855,7 @@ async fn test_call_stream_lifecycle_and_room_closure() -> anyhow::Result<()> {
         .body(Body::empty())?;
     let _res_200 = app.clone().oneshot(req_200).await?;
     assert_eq!(_res_200.status(), StatusCode::OK);
+    assert_eq!(_res_200.headers()["cache-control"], "private, no-store");
 
     // 3. Bob を別セッションとして登録
     let session_bob = uuid::Uuid::new_v4();
