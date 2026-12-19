@@ -157,6 +157,18 @@ test('synchronize respects manual removal and incomplete comparisons, while reop
   }
 });
 
+test('a manual label removal during the latest PR read prevents auto-labeling', async () => {
+  const history = [];
+  const f = fixture({
+    history,
+    beforePrRead(_pr, read) {
+      if (read === 2) history.push({event: 'labeled', label: storybook}, {event: 'unlabeled', label: storybook});
+    },
+  });
+  await f.labelEvent('synchronize');
+  assert.deepEqual(f.writes, []);
+});
+
 test('manual opt-in dispatches without build inputs, and drafts and Dependabot lose the label', async () => {
   const manual = fixture({files: [backend], labels: [storybook]});
   for (const action of ['labeled', 'synchronize']) await manual.labelEvent(action);

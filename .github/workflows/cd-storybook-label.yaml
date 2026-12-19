@@ -73,17 +73,18 @@ jobs:
                   return;
                 }
               }
-              const history = await github.paginate(github.rest.issues.listEvents, {...context.repo, issue_number: pr.number, per_page: 100});
-              // Draft cleanup uses GITHUB_TOKEN and can land after ready_for_review.
-              const last = history.findLast(e => e.event === 'reopened' || e.event === 'ready_for_review' ||
-                (e.event === 'unlabeled' && e.label?.name === 'storybook' && e.actor?.login !== 'github-actions[bot]'));
-              if (last?.event === 'unlabeled') return;
               const current = await getPr();
               if (!canPublish(current)) return;
               if (!hasLabel(current)) {
                 // This run can be the only one that detected the first qualifying push.
                 const diffChanged = current.head.sha !== pr.head.sha || current.base.sha !== pr.base.sha;
                 if (diffChanged && !(await hasPreviewChanges())) return;
+                // Read history after reloading the PR to catch intervening manual removals.
+                const history = await github.paginate(github.rest.issues.listEvents, {...context.repo, issue_number: pr.number, per_page: 100});
+                // Draft cleanup uses GITHUB_TOKEN and can land after ready_for_review.
+                const last = history.findLast(e => e.event === 'reopened' || e.event === 'ready_for_review' ||
+                  (e.event === 'unlabeled' && e.label?.name === 'storybook' && e.actor?.login !== 'github-actions[bot]'));
+                if (last?.event === 'unlabeled') return;
                 await github.rest.issues.addLabels({...context.repo, issue_number: pr.number, labels: ['storybook']});
               }
             }
