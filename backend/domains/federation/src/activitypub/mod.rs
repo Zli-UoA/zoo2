@@ -1,4 +1,31 @@
 //! Zoo federation: durable delivery, signed inboxes, local channel-linked posts.
+#![cfg_attr(
+    not(feature = "test-support"),
+    doc = r#"
+Production callers use the public-key and worker operations. Key rows and
+delivery claims are internal to the domain.
+
+```compile_fail
+use citadel_federation::activitypub::generate_key;
+```
+
+```compile_fail
+use citadel_federation::activitypub::local_keys;
+```
+
+```compile_fail
+use citadel_federation::activitypub::delivery_repository;
+```
+
+```compile_fail
+use citadel_federation::claim_delivery;
+```
+
+```compile_fail
+use citadel_federation::complete_delivery;
+```
+"#
+)]
 
 // Cross-crate fixtures can exercise existing internal operations without
 // making those operations entry points in the deployed API.
@@ -118,9 +145,8 @@ async fn local_keys(db: &toasty::Db, user: &str) -> Result<Value, AppError> {
 }
 }
 
-#[doc(hidden)]
-
-pub async fn generate_key(tx: &mut toasty::Transaction<'_>, user: &str) -> Result<Value, AppError> {
+testable! {
+async fn generate_key(tx: &mut toasty::Transaction<'_>, user: &str) -> Result<Value, AppError> {
     let (private, public) = tokio::task::spawn_blocking(|| -> Result<_, AppError> {
         let rsa = openssl::rsa::Rsa::generate(2048).map_err(internal)?;
         let key = openssl::pkey::PKey::from_rsa(rsa).map_err(internal)?;
@@ -139,6 +165,7 @@ pub async fn generate_key(tx: &mut toasty::Transaction<'_>, user: &str) -> Resul
         &[user],
     )
     .await
+}
 }
 pub fn note_value(ports: &dyn Core, post: &Value) -> Result<Value, AppError> {
     let id = string(post, "id")?;
@@ -444,9 +471,8 @@ pub async fn worker_until(state: Context, stop: tokio::sync::watch::Receiver<boo
     tokio::join!(delivery, blurhash_workers);
 }
 
-#[doc(hidden)]
-
-pub async fn run_queue<F: Future<Output = Result<bool, AppError>>>(
+testable! {
+async fn run_queue<F: Future<Output = Result<bool, AppError>>>(
     queue: &str,
     mut stop: tokio::sync::watch::Receiver<bool>,
     mut step: impl FnMut() -> F,
@@ -466,6 +492,7 @@ pub async fn run_queue<F: Future<Output = Result<bool, AppError>>>(
             _ = stop.changed() => break,
         }
     }
+}
 }
 /// Materialize a pending profile change in the local database.
 pub async fn queue_next_actor_update(state: &Context) -> Result<bool, AppError> {
@@ -537,5 +564,8 @@ async fn deliver_unless_stopping(state: &Context, stop: Stop<'_>) -> Result<bool
     Ok(true)
 }
 }
+#[cfg(feature = "test-support")]
 pub mod delivery_repository;
+#[cfg(not(feature = "test-support"))]
+mod delivery_repository;
 use delivery_repository::{claim_delivery, complete_delivery};

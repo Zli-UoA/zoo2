@@ -48,9 +48,9 @@ fn needs_media_blurhash(item: &Value) -> bool {
     item["image_id"].is_string() && item["blurhash"].is_null()
 }
 
-#[doc(hidden)]
-
-pub type ImageRetries = std::collections::BTreeMap<String, u64>;
+testable! {
+type ImageRetries = std::collections::BTreeMap<String, u64>;
+}
 
 testable! {
 #[derive(Clone, Copy)]
@@ -205,9 +205,8 @@ async fn complete_next_media_blurhash(
 }
 }
 
-#[doc(hidden)]
-
-pub async fn finish_media_blurhash(
+testable! {
+async fn finish_media_blurhash(
     db: &mut toasty::Db,
     job: &Value,
     lease: &str,
@@ -303,6 +302,7 @@ pub async fn finish_media_blurhash(
     }
     tx.commit().await?;
     Ok(())
+}
 }
 
 testable! {
@@ -441,11 +441,11 @@ fn valid_image_id(image_id: &str) -> bool {
             .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
 }
 
-#[doc(hidden)]
-
-pub fn channel_reaction_key(image_id: &str, name: &str) -> Option<String> {
+testable! {
+fn channel_reaction_key(image_id: &str, name: &str) -> Option<String> {
     (shortcode(name).is_some() && valid_image_id(image_id))
         .then(|| format!("apub:{image_id}:{name}"))
+}
 }
 
 pub fn channel_reaction_parts(value: &str) -> Option<(&str, &str)> {
@@ -621,10 +621,10 @@ pub(super) async fn received_reaction(
     result
 }
 
-#[doc(hidden)]
-
-pub fn as_tag(value: &Value) -> Value {
+testable! {
+fn as_tag(value: &Value) -> Value {
     json!({"id":value["id"],"type":"Emoji","name":value["name"],"icon":{"type":"Image","url":value["url"],"width":value["width"],"height":value["height"]}})
+}
 }
 #[derive(Deserialize)]
 pub struct Options {
@@ -849,10 +849,10 @@ async fn load_worker_image(
         })
 }
 
-#[doc(hidden)]
-
-pub fn unavailable_image(message: &str) -> AppError {
+testable! {
+fn unavailable_image(message: &str) -> AppError {
     AppError::UnsupportedImage(message.to_owned())
+}
 }
 
 async fn read_image_bytes(
@@ -996,9 +996,8 @@ fn note_content(note: &Value) -> Result<String, AppError> {
 }
 }
 
-#[doc(hidden)]
-
-pub fn plain_content(raw: &str) -> String {
+testable! {
+fn plain_content(raw: &str) -> String {
     let alt = regex::Regex::new(r#"(?is)<img\b[^>]*\balt=["']([^"']*)["'][^>]*>"#)
         .unwrap()
         .replace_all(raw, "$1");
@@ -1009,6 +1008,7 @@ pub fn plain_content(raw: &str) -> String {
         .unwrap()
         .replace_all(&lines, "");
     html_escape::decode_html_entities(&plain).into_owned()
+}
 }
 
 #[cfg(test)]

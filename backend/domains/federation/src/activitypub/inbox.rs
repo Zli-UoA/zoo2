@@ -69,14 +69,14 @@ fn note_parent<'a>(note: &'a Value, local_note_prefix: &str) -> Option<&'a str> 
 }
 }
 
-#[doc(hidden)]
-
-pub fn audience<'a>(v: &'a Value, key: &str) -> Vec<&'a str> {
+testable! {
+fn audience<'a>(v: &'a Value, key: &str) -> Vec<&'a str> {
     match &v[key] {
         Value::String(s) => vec![s],
         Value::Array(a) => a.iter().filter_map(Value::as_str).collect(),
         _ => vec![],
     }
+}
 }
 
 testable! {

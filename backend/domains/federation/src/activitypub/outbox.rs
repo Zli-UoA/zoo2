@@ -99,9 +99,8 @@ pub fn schedule_visible_recheck(state: Context, user: String, rows: &[Value]) {
     });
 }
 
-#[doc(hidden)]
-
-pub async fn cached_visible_notes(state: &Context, ids: &str) -> Result<Vec<Value>, AppError> {
+testable! {
+async fn cached_visible_notes(state: &Context, ids: &str) -> Result<Vec<Value>, AppError> {
     let mut db = state.db.clone();
     let mut tx = db.transaction().await?;
     let posts = query(&mut tx, "
@@ -114,6 +113,7 @@ pub async fn cached_visible_notes(state: &Context, ids: &str) -> Result<Vec<Valu
         JOIN apub_actors a ON a.id=p.actor_id AND NOT a.blocked ORDER BY ids.position", &[ids]).await?;
     tx.commit().await?;
     Ok(posts)
+}
 }
 
 async fn backfill(
@@ -269,9 +269,8 @@ fn link_url(value: &Value) -> Option<&str> {
         .or_else(|| value["id"].as_str())
 }
 
-#[doc(hidden)]
-
-pub fn note_id<'a>(entry: &'a Value, actor: &str) -> Option<&'a str> {
+testable! {
+fn note_id<'a>(entry: &'a Value, actor: &str) -> Option<&'a str> {
     let note = match entry["type"].as_str() {
         Some("Create") if entry["actor"] == actor => &entry["object"],
         Some("Note") | None => entry,
@@ -280,6 +279,7 @@ pub fn note_id<'a>(entry: &'a Value, actor: &str) -> Option<&'a str> {
     note.as_str()
         .or_else(|| note["id"].as_str())
         .filter(|url| url.len() <= 2048 && same_origin(url, actor))
+}
 }
 
 async fn import_note(
@@ -336,18 +336,17 @@ async fn recheck_note(
     observe_note(state, user, actor, id, &note).await
 }
 
-#[doc(hidden)]
-
-pub fn referenced_note<'a>(activity: &'a Value, actor: &str, id: &str) -> Option<&'a str> {
+testable! {
+fn referenced_note<'a>(activity: &'a Value, actor: &str, id: &str) -> Option<&'a str> {
     (activity["type"] == "Create" && activity["id"] == id)
         .then(|| note_id(activity, actor))
         .flatten()
         .filter(|object| *object != id)
 }
+}
 
-#[doc(hidden)]
-
-pub async fn observe_note(
+testable! {
+async fn observe_note(
     state: &Context,
     user: &str,
     actor: &str,
@@ -404,6 +403,7 @@ pub async fn observe_note(
         RETURNING '{}'::text", &[id,actor,&updated.to_string(), if unlisted {"true"} else {"false"}]).await?;
     tx.commit().await?;
     result
+}
 }
 
 testable! {
@@ -504,9 +504,8 @@ async fn recheck_cached(state: &Context, user: &str, posts: &[Value], concurrenc
 }
 }
 
-#[doc(hidden)]
-
-pub async fn retire_cached(
+testable! {
+async fn retire_cached(
     state: &Context,
     actor: &str,
     id: &str,
@@ -532,4 +531,5 @@ pub async fn retire_cached(
     .await?;
     tx.commit().await?;
     Ok(())
+}
 }

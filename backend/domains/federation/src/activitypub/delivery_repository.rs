@@ -1,18 +1,18 @@
 use super::*;
 
-#[doc(hidden)]
-
-pub async fn claim_delivery(state: &Context, stop: Stop<'_>) -> Result<Option<Value>, AppError> {
+testable! {
+async fn claim_delivery(state: &Context, stop: Stop<'_>) -> Result<Option<Value>, AppError> {
     let mut db = state.db.clone();
     let mut tx = db.transaction().await?;
     if stopping(stop) {
         return Ok(None);
     }
-    let delivery = crate::claim_delivery(&mut tx).await?;
+    let delivery = crate::repository::claim_delivery(&mut tx).await?;
     if !commit_claim(tx, stop).await? {
         return Ok(None);
     }
     Ok(delivery)
+}
 }
 testable! {
 async fn complete_delivery(
@@ -29,7 +29,7 @@ async fn complete_delivery(
     let attempts = delivery["attempts"].as_i64().unwrap_or(1);
     let mut db = state.db.clone();
     let mut tx = db.transaction().await?;
-    crate::complete_delivery(&mut tx, id, attempts, status, permanent_error).await?;
+    crate::repository::complete_delivery(&mut tx, id, attempts, status, permanent_error).await?;
     tx.commit().await?;
     Ok(())
 }

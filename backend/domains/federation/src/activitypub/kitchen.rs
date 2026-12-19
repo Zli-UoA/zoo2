@@ -86,9 +86,8 @@ pub fn emoji(ports: &dyn Core, value: &str) -> Option<Value> {
     )
 }
 
-#[doc(hidden)]
-
-pub fn content_emojis(ports: &dyn Core, content: &str) -> Vec<Value> {
+testable! {
+fn content_emojis(ports: &dyn Core, content: &str) -> Vec<Value> {
     static SHORTCODE: LazyLock<regex::Regex> =
         LazyLock::new(|| regex::Regex::new(r":kitchen_[a-f0-9-]+_[a-f0-9-]+:").unwrap());
     let mut seen = std::collections::HashSet::new();
@@ -102,4 +101,5 @@ pub fn content_emojis(ports: &dyn Core, content: &str) -> Vec<Value> {
             }
         })
         .collect()
+}
 }
