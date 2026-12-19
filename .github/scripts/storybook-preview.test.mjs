@@ -35,7 +35,15 @@ function fixture({files = [source], previous = [backend], history = [], labels =
   const output = {};
   let prReads = 0;
   const github = {
-    paginate: async list => list(),
+    paginate: async (list, options, map) => {
+      const response = await list(options);
+      if (!map) return response;
+      let finished = false;
+      const done = () => { finished = true; };
+      const result = [].concat(map(response, done));
+      // GitHub omits files from later pages of commits.
+      return finished ? result : result.concat(map({data: {}}, done));
+    },
     rest: {
       pulls: {
         get: async () => {
@@ -113,7 +121,7 @@ test('only matching changes auto-label, including the first qualifying push', as
 test('synchronize respects manual removal and incomplete comparisons, while reopen and ready can opt back in', async () => {
   const removed = {event: 'unlabeled', label: storybook};
   for (const options of [
-    {previous: [source]}, {previous: Array(300).fill(backend)},
+    {previous: [backend, source]}, {previous: Array(300).fill(backend)}, {previous: null},
     {previous: Object.assign(new Error('Previous head missing'), {status: 404})},
     {history: [removed]},
   ]) {
