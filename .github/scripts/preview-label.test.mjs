@@ -38,12 +38,12 @@ function fixture({author = 'human', labeled = false, draft = false, history = []
       actions: {createWorkflowDispatch: async ({workflow_id, ref, inputs}) => calls.push([workflow_id, ref, inputs])},
     },
   };
-  const invoke = (action, attempt = 1) => run(github, {
+  const invoke = action => run(github, {
     repo: {owner: 'Zli-UoA', repo: 'zoo2'},
     payload: {action, repository: {default_branch: 'main'}, before: 'a'.repeat(40),
       pull_request: {number: pr.number, labels: labeled ? [{name: 'preview'}] : [],
         head: {sha: action === 'opened' ? 'a'.repeat(40) : pr.head.sha}}},
-  }, {notice() {}}, {env: {...processEnv.env, GITHUB_RUN_ATTEMPT: String(attempt)}});
+  }, {notice() {}}, processEnv);
   return {calls, github, invoke, pr};
 }
 
@@ -66,7 +66,7 @@ test('the first frontend change on synchronize adds the label and dispatches unl
   assert.deepEqual(fresh.calls, [['add', ['preview']], dispatch]);
 
   const removed = fixture({previousFiles, history: [{event: 'unlabeled', label: {name: 'preview'}}]});
-  await removed.invoke('synchronize', 3);
+  await removed.invoke('synchronize');
   assert.deepEqual(removed.calls, []);
 });
 
@@ -84,10 +84,10 @@ test('retry recovers failed auto-labeling but respects an intervening removal', 
   f.github.rest.issues.addLabels = async () => { throw new Error('503'); };
   await assert.rejects(f.invoke('opened'), /503/);
   f.github.rest.issues.addLabels = add;
-  await f.invoke('opened', 2);
+  await f.invoke('opened');
   assert.deepEqual(f.calls, [['add', ['preview']], dispatch]);
   const removed = fixture({history: [{event: 'unlabeled', label: {name: 'preview'}}]});
-  await removed.invoke('opened', 2);
+  await removed.invoke('opened');
   assert.deepEqual(removed.calls, []);
 });
 
