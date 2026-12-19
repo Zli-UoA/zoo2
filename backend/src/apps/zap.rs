@@ -1,5 +1,5 @@
 //! HTTP and Zoo App authorization for ZAP.
-use super::{audit, can_manage, can_view, human};
+use super::{audit, can_manage, can_view, human, human_by_id};
 use crate::{auth::AuthUser, error::AppError, outbound_http::ZapTransport, state::AppState};
 use axum::{
     Json, Router,
@@ -8,8 +8,8 @@ use axum::{
     routing::{get, post},
 };
 use citadel_zap::{
-    self as zap, Authorization, Cursor, MAX_REGISTRATION_BYTES, Network, Registration, Run, Socket,
-    Stop, Version,
+    self as zap, Cursor, HumanAccounts, MAX_REGISTRATION_BYTES, Network, OutboundAuthorization,
+    Registration, Run, Socket, Stop, Version,
 };
 use serde_json::{Value, json};
 
@@ -227,31 +227,14 @@ async fn run(
     ))
 }
 
-async fn live_manifest(
-    s: &AppState,
-    actor: &AuthUser,
-    app: &str,
-    version: &str,
-) -> Result<(zap::Manifest, Authorization), AppError> {
-    let mut db = s.db.clone();
-    let mut tx = db.transaction().await?;
-    human(&mut tx, actor).await?;
-    Ok(zap::live_manifest(&mut tx, app, &actor.id, version).await?)
-}
-
-async fn recheck(
-    s: &AppState,
-    actor: &AuthUser,
-    app: &str,
-    version: &str,
-    authorization: &Authorization,
-) -> Result<(), AppError> {
-    let mut db = s.db.clone();
-    let mut tx = db.transaction().await?;
-    human(&mut tx, actor).await?;
-    Ok(authorization
-        .recheck(&mut tx, app, &actor.id, version)
-        .await?)
+impl HumanAccounts<AppError> for ZapTransport {
+    async fn require_human(
+        &self,
+        tx: &mut toasty::Transaction<'_>,
+        user: &str,
+    ) -> Result<(), AppError> {
+        human_by_id(tx, user).await
+    }
 }
 
 async fn network(
@@ -260,12 +243,9 @@ async fn network(
     Path(app): Path<String>,
     Json(input): Json<Network>,
 ) -> Result<Json<Value>, AppError> {
-    let (manifest, authorization) = live_manifest(&s, &actor, &app, &input.version).await?;
-    let version = input.version.clone();
-    let result = zap::network(&ZapTransport, &actor.id, &app, manifest, input, || {
-        recheck(&s, &actor, &app, &version, &authorization)
-    })
-    .await?;
+    let authorization =
+        OutboundAuthorization::load(&s.db, &ZapTransport, &app, &actor.id, &input.version).await?;
+    let result = zap::network(&ZapTransport, authorization, input).await?;
     Ok(Json(result))
 }
 
@@ -275,12 +255,9 @@ async fn socket(
     Path(app): Path<String>,
     Json(input): Json<Socket>,
 ) -> Result<Json<Value>, AppError> {
-    let (manifest, authorization) = live_manifest(&s, &actor, &app, &input.version).await?;
-    let version = input.version.clone();
-    let result = zap::socket(&ZapTransport, &actor.id, &app, manifest, input, || {
-        recheck(&s, &actor, &app, &version, &authorization)
-    })
-    .await?;
+    let authorization =
+        OutboundAuthorization::load(&s.db, &ZapTransport, &app, &actor.id, &input.version).await?;
+    let result = zap::socket(&ZapTransport, authorization, input).await?;
     Ok(Json(result))
 }
 

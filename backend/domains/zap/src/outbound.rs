@@ -1,4 +1,4 @@
-use super::{Error, Manifest, https_url, invalid};
+use super::{Error, HumanAccounts, OutboundAuthorization, https_url, invalid};
 use futures_util::{SinkExt, Stream, StreamExt};
 use serde::Deserialize;
 use serde_json::{Value, json};
@@ -94,19 +94,16 @@ pub struct Network {
     content_type: Option<String>,
 }
 
-pub async fn network<E: From<Error>, Recheck: Future<Output = Result<(), E>>>(
-    transport: &impl Transport<E>,
-    user: &str,
-    app: &str,
-    manifest: Manifest,
+pub async fn network<E: From<Error>>(
+    transport: &(impl Transport<E> + HumanAccounts<E>),
+    authorization: OutboundAuthorization,
     input: Network,
-    recheck: impl Fn() -> Recheck,
 ) -> Result<Value, E> {
     use base64::{Engine, engine::general_purpose::STANDARD};
     use std::time::Duration;
 
     const MAX_BYTES: usize = 256 * 1024;
-    manifest.require_scope("network")?;
+    let manifest = authorization.network_manifest(&input.version)?;
     let url = https_url(&input.url)
         .filter(|_| input.url.len() <= 2048)
         .ok_or_else(|| invalid("An HTTPS URL on port 443 is required"))?;
@@ -149,7 +146,7 @@ pub async fn network<E: From<Error>, Recheck: Future<Output = Result<(), E>>>(
     if method == reqwest::Method::GET && body.is_some() {
         return Err(invalid("GET does not accept a body").into());
     }
-    let _slot = outbound_slot(user, app)?;
+    let _slot = outbound_slot(&authorization.user, &authorization.app)?;
     let response = tokio::time::timeout(Duration::from_secs(10), async {
         let client = transport.safe_client(&url).await?;
         let mut request = client.request(method, url);
@@ -157,7 +154,7 @@ pub async fn network<E: From<Error>, Recheck: Future<Output = Result<(), E>>>(
             request = request.header("content-type", content_type).body(body);
         }
         let upstream = || Error::BadGateway("ZAP upstream request failed".into());
-        recheck().await?;
+        authorization.recheck(transport).await?;
         let mut reply = request.send().await.map_err(|_| upstream())?;
         if reply.status().is_redirection() {
             return Err(Error::BadGateway("ZAP redirects are disabled".into()).into());
@@ -172,7 +169,7 @@ pub async fn network<E: From<Error>, Recheck: Future<Output = Result<(), E>>>(
             }
             bytes.extend_from_slice(&chunk);
         }
-        recheck().await?;
+        authorization.recheck(transport).await?;
         Ok::<_, E>(json!({ "status": status, "contentType": content_type, "body": STANDARD.encode(bytes) }))
     }).await.map_err(|_| Error::BadGateway("ZAP upstream request timed out".into()))??;
     Ok(response)
@@ -203,20 +200,17 @@ fn socket_url(value: &str, origins: &[String]) -> Result<reqwest::Url, Error> {
     Ok(target)
 }
 
-pub async fn socket<E: From<Error>, Recheck: Future<Output = Result<(), E>>>(
-    transport: &impl Transport<E>,
-    user: &str,
-    app: &str,
-    manifest: Manifest,
+pub async fn socket<E: From<Error>>(
+    transport: &(impl Transport<E> + HumanAccounts<E>),
+    authorization: OutboundAuthorization,
     input: Socket,
-    recheck: impl Fn() -> Recheck,
 ) -> Result<Value, E> {
     use std::time::Duration;
 
     const FRAME_BYTES: usize = 32 * 1024;
     // Leave room for the URL and RPC envelope within the mobile bridge's 400,000 bytes.
     const MESSAGE_LIST_BYTES: usize = 384_000;
-    manifest.require_scope("network")?;
+    let manifest = authorization.network_manifest(&input.version)?;
     let target = socket_url(&input.url, &manifest.origins)?;
     if !(1..=8).contains(&input.receive)
         || input.messages.len() > 8
@@ -228,22 +222,22 @@ pub async fn socket<E: From<Error>, Recheck: Future<Output = Result<(), E>>>(
     {
         return Err(invalid("ZAP socket message limit exceeded").into());
     }
-    let _slot = outbound_slot(user, app)?;
+    let _slot = outbound_slot(&authorization.user, &authorization.app)?;
     let result = tokio::time::timeout(Duration::from_secs(10), async {
         let host = target
             .domain()
             .ok_or_else(|| invalid("A DNS hostname is required"))?;
         let addresses = transport.resolve(host).await?;
         let gateway = || Error::BadGateway("ZAP upstream socket failed".into());
-        recheck().await?;
+        authorization.recheck(transport).await?;
         let tcp = transport.connect(&addresses).await?;
         let config = WebSocketConfig::default()
             .max_message_size(Some(FRAME_BYTES))
             .max_frame_size(Some(FRAME_BYTES));
-        recheck().await?;
+        authorization.recheck(transport).await?;
         let mut socket = transport.open_socket(&target, tcp, config).await?;
         for text in input.messages {
-            recheck().await?;
+            authorization.recheck(transport).await?;
             socket
                 .send(Message::Text(text.into()))
                 .await
@@ -253,7 +247,7 @@ pub async fn socket<E: From<Error>, Recheck: Future<Output = Result<(), E>>>(
             .await
             .map_err(|_| gateway())?;
         let _ = socket.close(None).await;
-        recheck().await?;
+        authorization.recheck(transport).await?;
         Ok::<_, E>(json!({ "messages": messages }))
     })
     .await

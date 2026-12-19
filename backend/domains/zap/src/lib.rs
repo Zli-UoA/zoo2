@@ -11,7 +11,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 use std::collections::{BTreeMap, HashSet};
-use toasty::Transaction;
+use toasty::{Db, Transaction};
 
 pub const MAX_REGISTRATION_BYTES: usize = 6 * 1024 * 1024;
 const MAX_VERSIONS_PER_APP: i64 = 64;
@@ -37,7 +37,7 @@ struct Package {
 
 #[derive(Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
-pub struct Manifest {
+struct Manifest {
     api: u8,
     entry: String,
     #[serde(default)]
@@ -453,12 +453,12 @@ pub async fn run(
     Ok(json!({ "package": package, "web_origin": web_origin }))
 }
 
-pub async fn live_manifest(
+async fn live_manifest(
     tx: &mut Transaction<'_>,
     app: &str,
     user: &str,
     version: &str,
-) -> Result<(Manifest, Authorization), Error> {
+) -> Result<(Manifest, AuthorizationSnapshot), Error> {
     live_version(tx, app, user, version, VersionField::Manifest).await
 }
 
@@ -473,7 +473,7 @@ async fn live_version<T: serde::de::DeserializeOwned>(
     user: &str,
     version: &str,
     field: VersionField,
-) -> Result<(T, Authorization), Error> {
+) -> Result<(T, AuthorizationSnapshot), Error> {
     let projection = match field {
         VersionField::Bundle => "v.definition",
         VersionField::Manifest => "COALESCE(v.manifest, v.definition::jsonb -> 'manifest')::text",
@@ -485,7 +485,7 @@ async fn live_version<T: serde::de::DeserializeOwned>(
     ).await?;
     Ok((
         decode(&row)?,
-        Authorization(serde_json::from_value(row).map_err(|e| Error::Internal(e.into()))?),
+        serde_json::from_value(row).map_err(|e| Error::Internal(e.into()))?,
     ))
 }
 
@@ -498,7 +498,24 @@ struct AuthorizationSnapshot {
     approval: String,
 }
 
-pub struct Authorization(AuthorizationSnapshot);
+/// The host's account check, called in the same transaction as the ZAP lookup.
+pub trait HumanAccounts<E> {
+    fn require_human(
+        &self,
+        tx: &mut Transaction<'_>,
+        user: &str,
+    ) -> impl Future<Output = Result<(), E>> + Send;
+}
+
+/// A live release and consent for one user, with the manifest from that release.
+pub struct OutboundAuthorization {
+    db: Db,
+    app: String,
+    user: String,
+    version: String,
+    manifest: Manifest,
+    snapshot: AuthorizationSnapshot,
+}
 
 fn authorized() -> String {
     format!(
@@ -506,21 +523,47 @@ fn authorized() -> String {
     )
 }
 
-impl Authorization {
-    pub async fn recheck(
-        &self,
-        tx: &mut Transaction<'_>,
+impl OutboundAuthorization {
+    pub async fn load<E: From<Error>>(
+        db: &Db,
+        accounts: &impl HumanAccounts<E>,
         app: &str,
         user: &str,
         version: &str,
-    ) -> Result<(), Error> {
+    ) -> Result<Self, E> {
+        let mut connection = db.clone();
+        let mut tx = connection.transaction().await.map_err(Error::from)?;
+        accounts.require_human(&mut tx, user).await?;
+        let (manifest, snapshot) = live_manifest(&mut tx, app, user, version).await?;
+        Ok(Self {
+            db: db.clone(),
+            app: app.to_owned(),
+            user: user.to_owned(),
+            version: version.to_owned(),
+            manifest,
+            snapshot,
+        })
+    }
+
+    fn network_manifest(&self, version: &str) -> Result<&Manifest, Error> {
+        if self.version != version {
+            return Err(Error::NotFound("App resource not found".into()));
+        }
+        self.manifest.require_scope("network")?;
+        Ok(&self.manifest)
+    }
+
+    pub async fn recheck<E: From<Error>>(&self, accounts: &impl HumanAccounts<E>) -> Result<(), E> {
+        let mut db = self.db.clone();
+        let mut tx = db.transaction().await.map_err(Error::from)?;
+        accounts.require_human(&mut tx, &self.user).await?;
         one(
-            tx,
+            &mut tx,
             &format!(
                 "SELECT '{{}}'::text {} AND r.release_id::text=$4 AND c.xmin::text=$5 AND extract(epoch from i.authorized_at)::text=$6",
                 authorized()
             ),
-            &[app, version, user, &self.0.release, &self.0.consent,&self.0.approval],
+            &[&self.app, &self.version, &self.user, &self.snapshot.release, &self.snapshot.consent, &self.snapshot.approval],
         )
         .await?;
         Ok(())
