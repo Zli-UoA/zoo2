@@ -7,6 +7,10 @@
 
 - 機能実装やバグ修正でテストの要否を判断するときや、テストを新規作成・修正・レビュー・整理するときは、[test-discipline](.agents/skills/test-discipline/SKILL.md) に従う。
 
+# PR の作成
+
+- PR を作るときは `.github/pull_request_template.md` を使い、見出しと欄の順に本文を書く。欄は消さず、該当しない欄には「該当なし」と書く。
+
 # PR の画面撮影
 
 - 画面を追加する PR は、同じ PR で固定データの撮影用の入り口も追加する。Web は Pages の Story、Android は ui-preview または androidApp の撮影テスト、iOS は DEBUG の初期遷移と ScreenCaptureUITests の一覧に追加する。詳細は docs/pr-images.md を参照し、CI の画像を確認する。
