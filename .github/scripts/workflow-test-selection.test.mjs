@@ -642,6 +642,18 @@ test('Federation edits keep protocol, Home and role checks with a full fallback 
   }
 });
 
+test('standalone Federation notification changes select bulk-read storage coverage', t => {
+  if (!hasTomllib) return t.skip('Requires tomllib');
+  for (const file of ['interactions.rs', 'notification_page.sql']) {
+    const path = `backend/domains/federation/src/activitypub/${file}`;
+    const changes = [{ status: 'M', path }];
+    for (const { backend } of [selectPrPlans(changes)['ci-backend'], selectWorkflowPlan('merge_group', 'ci-backend', changes)]) {
+      assert.equal(backend.full, false, path);
+      assert.ok(backend.targets.includes('notification_storage_test'), path);
+    }
+  }
+});
+
 test('both call invite paths select missed-call notification tests', t => {
   if (!hasTomllib) return t.skip('Requires tomllib');
   for (const path of ['backend/src/routes/call_invites.rs', 'backend/domains/calls/src/call_invites.rs']) {

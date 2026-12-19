@@ -66,11 +66,14 @@ const integrations = new Map([
   ...[
     'actors.rs', 'channel_reactions.rs', 'delivery_repository.rs', 'documents.rs',
     'emoji.rs', 'emoji_cache.rs', 'inbox.rs', 'instance_colors.rs',
-    'interactions.rs', 'kitchen.rs', 'mod.rs', 'note_identity.rs',
-    'notification_page.sql', 'outbox.rs', 'ports.rs', 'profile.rs',
+    'kitchen.rs', 'mod.rs', 'note_identity.rs',
+    'outbox.rs', 'ports.rs', 'profile.rs',
     'public_profile.rs', 'quotes.rs', 'remote_counts.rs', 'remote_quote.sql',
     'reposts.rs', 'rows.rs', 'transport.rs',
   ].map(file => ['federation/src/activitypub/' + file, federation]),
+  ...['interactions.rs', 'notification_page.sql'].map(file => [
+    'federation/src/activitypub/' + file, [...federation, 'notification_storage_test'],
+  ]),
   ['slack/src/queue_due.sql', queue],
   ['zap/src/lib.rs', ['apps_test', 'app_console_test', 'standard_apps_test', 'message_components_test']],
 ]);
