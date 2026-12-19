@@ -204,7 +204,7 @@ pub fn fire_content(r: &Reminder, fire_at: Timestamp, now: Timestamp) -> String 
     text
 }
 
-/// `@` の直前がメンションの始まりとして読まれる文字か。Zoo の `backend/src/notifications.rs` の
+/// `@` の直前がメンションの始まりとして読まれる文字か。Zoo の `backend/domains/notify/src/notifications.rs` の
 /// `is_mention_boundary` と同じ規則（空白・開き括弧・引用符・`。`・`、`）。行頭も始まりとして読む。英数字・`/`・
 /// `.` などの直後（メールアドレスや URL の途中）は、Zoo はメンションとして読まない。
 fn is_mention_boundary(prev: char) -> bool {
@@ -568,15 +568,11 @@ mod tests {
         }
     }
 
-    /// 区切りの規則を Zoo（`backend/src/notifications.rs` の `is_mention_boundary`）と突き合わせる。Zoo の
+    /// 区切りの規則を Zoo（`backend/domains/notify/src/notifications.rs` の `is_mention_boundary`）と突き合わせる。Zoo の
     /// 規則が変わったら、このテストが落ちる（同じ規則に直す）。
     #[test]
     fn mention_boundaries_match_zoo() {
-        let path = concat!(
-            env!("CARGO_MANIFEST_DIR"),
-            "/../../backend/src/notifications.rs"
-        );
-        let source = std::fs::read_to_string(path).expect("backend/src/notifications.rs");
+        let source = include_str!("../../../../backend/domains/notify/src/notifications.rs");
         let start = source
             .find("pub fn is_mention_boundary(prev: char) -> bool {")
             .expect("is_mention_boundary");

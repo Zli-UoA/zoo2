@@ -31,7 +31,7 @@ on:
       - "infra/Dockerfile-backend-deploy*"
       - "infra/Dockerfile-migrate-deploy*"
       # 一斉通知を止める位置を、Zoo のメンションの規則と突き合わせるテストがある（render.rs）。
-      - "backend/src/notifications.rs"
+      - "backend/domains/notify/src/notifications.rs"
       - "infra/Dockerfile-zoobot-deploy*"
       - "rust-toolchain.toml"
       - ".cargo/**"
@@ -64,7 +64,7 @@ on:
       - "infra/db/migrations/**"
       - "infra/Dockerfile-backend-deploy*"
       - "infra/Dockerfile-migrate-deploy*"
-      - "backend/src/notifications.rs"
+      - "backend/domains/notify/src/notifications.rs"
       - "infra/Dockerfile-zoobot-deploy*"
       - "rust-toolchain.toml"
       - ".cargo/**"
