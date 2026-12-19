@@ -22,7 +22,8 @@ const calls = ['calls_test', 'call_turn_test', 'call_sfu_test', 'sip_test', 'pho
 const apns = ['apns_test', 'apns_kind_test', 'push_test', 'calls_test'];
 const queue = ['integrations_status_test', 'integrations_worker_modes_test', 'worker_claim_test'];
 const inbox = ['notifications_test', 'notification_visibility_test', 'notification_context_test',
-  'notification_storage_test', 'notification_settings_test', 'thread_reply_gate_test', 'push_test'];
+  'notification_storage_test', 'notification_settings_test', 'thread_reply_gate_test', 'push_test',
+  'e2ee_channels_test', 'e2ee_plaintext_features_test'];
 const notifyDelivery = [...apns, ...inbox, 'e2ee_to_device_test'];
 const integrations = new Map([
   ['calls/src/lib.rs', calls],
@@ -73,19 +74,24 @@ const knownSql = new Set([
   'media/src/delete_unattached_channel_uploads.sql', 'media/src/mark_channel_attachments_sensitive.sql',
 ]);
 
-export function domainTargets(changes, packages) {
+export function domainTargets(changes, packages, routeTestTargets = {}) {
   // A further reverse dependency can expose additional routes through backend.
   const owners = new Set(['backend']);
   // Special DB checks are selected independently of integration binaries.
   const targets = new Set();
-  for (const { path } of changes) {
+  for (const { status, path } of changes) {
+    if (!['A', 'M'].includes(status)) return;
+    if (Object.hasOwn(routeTestTargets, path)) {
+      for (const name of routeTestTargets[path]) targets.add(name);
+      continue;
+    }
     if (!path.startsWith(domainPrefix)) return;
     const file = path.slice(domainPrefix.length);
     if (!integrations.has(file)) return;
     owners.add('citadel-' + file.split('/')[0]);
     for (const name of integrations.get(file)) targets.add(name);
   }
-  if (packages.some(name => !owners.has(name))) return;
+  if (owners.size === 1 || packages.some(name => !owners.has(name))) return;
   return [...targets].sort();
 }
 
@@ -99,7 +105,7 @@ export function workspaceGraph() {
   }
 }
 
-export function backendPackages(changes, graph) {
+export function backendPackages(changes, graph, routeTestTargets = {}) {
   if (!changes?.length) return;
   const affected = new Set();
   for (const { status, path } of changes) {
@@ -113,7 +119,7 @@ export function backendPackages(changes, graph) {
       if (name === 'citadel-notify' && !integrations.has(file)) return;
       if (name === 'citadel-media' && domain[3] === 'rs' && !mediaRust.has(file)) return;
       affected.add(name);
-    } else if (status === 'M' && /^backend\/src\/(?:apps\/circuit|slack\/mod|activitypub\/transport|call_turn|apns|routes\/(?:calls|push|apns|sip|phone_sessions))\.rs$/.test(path)) {
+    } else if (Object.hasOwn(routeTestTargets, path) || (status === 'M' && /^backend\/src\/(?:apps\/circuit|slack\/mod|activitypub\/transport|call_turn|apns|routes\/(?:calls|push|apns|sip|phone_sessions))\.rs$/.test(path))) {
       // No sub-crate inference: lint and test the entire binary-owning package.
       affected.add('backend');
     } else return;

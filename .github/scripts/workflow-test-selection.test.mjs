@@ -467,6 +467,20 @@ test('domain inputs union HTTP, fixture and SQL consumers without guessing new m
   assert.ok(BUDGET_WORKFLOWS.every(key => shared[key]));
 });
 
+test('Notify and a classified HTTP route retain both sets of integration tests', t => {
+  if (!hasTomllib) return t.skip('Requires tomllib');
+  const inputs = [
+    { status: 'M', path: 'backend/domains/notify/src/notifications.rs' },
+    { status: 'M', path: 'backend/src/routes/typing.rs' },
+  ];
+  const { backend } = selectPrPlans(inputs)['ci-backend'];
+  assert.equal(backend.full, false);
+  for (const target of ['e2ee_channels_test', 'e2ee_plaintext_features_test', 'typing_test', 'app_event_sources_test']) {
+    assert.ok(backend.targets.includes(target), target);
+  }
+  assert.ok(selectPrPlans([...inputs, { status: 'M', path: 'backend/src/routes/mod.rs' }])['ci-backend'].backend.full);
+});
+
 test('Notify worker edits select the roles leg and unknown or renamed files keep all suites', t => {
   if (!hasTomllib) return t.skip('Requires tomllib');
   const worker = { status: 'M', path: 'backend/domains/notify/src/push/worker.rs' };
