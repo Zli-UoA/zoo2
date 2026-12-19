@@ -316,6 +316,24 @@ async function findBaseline(github, repo, run, source, defaultBranch) {
 const day = date => date.toISOString().slice(0, 10);
 const prPrefix = (number, key) => `pr/${number}/${key}/`;
 
+async function updateImageSection({github, repo, pr, run, source, comment, section, config, dir}) {
+  const {data: latest} = await github.rest.pulls.get({...repo, pull_number: pr.number});
+  if (latest.head.sha !== run.head_sha || latest.state !== 'open') return false;
+  await writeComment(github, repo, pr.number, comment, composeComment(comment?.body, source.key, section, config, repo));
+  const prefix = prPrefix(pr.number, source.key);
+  await updateBranch({
+    github, repo, branch: config.branch,
+    message: `PR #${pr.number}: drop earlier ${source.label} images`,
+    change: existing => {
+      for (const path of existing.keys()) {
+        if (path.startsWith(prefix) && (!dir || !path.startsWith(dir))) existing.delete(path);
+      }
+      return existing;
+    },
+  });
+  return true;
+}
+
 // 書き込みのできないトークン（Dependabot の実行など）の 403 だけを、権限不足とみなす。
 // レート制限の 403 は、再実行が必要な失敗として投げる。
 export function isPermissionError(error) {
@@ -349,6 +367,16 @@ export async function publish({github, context, core, config = loadConfig(), now
   return withPermission(core, async () => {
     const pr = await findPullRequest(github, repo, run);
     if (!pr) return skip('no open pull request at this head');
+    // Check only this attempt's marker. The marker is data from the PR
+    // workflow, so its contents are never downloaded or interpreted.
+    if (source.key === 'android' &&
+        await findArtifact(github, repo, run.id, `zoo-android-captures-skipped-${run.run_attempt ?? 1}`)) {
+      const comment = await findComment(github, repo, pr.number);
+      if (!hasSection(comment?.body, source.key)) return skip('no earlier Android images');
+      const section = noteSection(source, `[${run.name} #${run.run_number}](${run.html_url})（${run.head_sha.slice(0, 7)}）は、単独ビューアのみの変更のため撮影を省略しました。`);
+      if (!await updateImageSection({github, repo, pr, run, source, comment, section, config})) return skip('pull request moved on');
+      return {posted: pr.number};
+    }
     const artifact = await findArtifact(github, repo, run.id, source.artifact);
     if (!artifact) return skip(`no ${source.artifact} artifact`);
     if (artifact.size_in_bytes > config.maxArtifactBytes) return skip(`${source.artifact} is too large`);
@@ -388,24 +416,13 @@ export async function publish({github, context, core, config = loadConfig(), now
         },
       });
     }
-    // 画像を置いている間に新しい push があれば、その実行に任せる。
-    const {data: latest} = await github.rest.pulls.get({...repo, pull_number: pr.number});
-    if (latest.head.sha !== run.head_sha || latest.state !== 'open') return skip('pull request moved on');
     const urls = {
       before: name => imageUrl(repo, config.branch, `${dir}before/${name}`),
       after: name => imageUrl(repo, config.branch, `${dir}after/${name}`),
     };
     const artifactUrl = `${run.html_url}/artifacts/${artifact.id}`;
     const section = renderSection({source, diff, plan, urls, run, baseline: baseline && baselineRun.run, artifactUrl, skipped: [...excluded].sort(), config});
-    await writeComment(github, repo, pr.number, comment, composeComment(comment?.body, source.key, section, config, repo));
-    await updateBranch({
-      github, repo, branch: config.branch,
-      message: `PR #${pr.number}: drop earlier ${source.label} images`,
-      change: existing => {
-        for (const path of existing.keys()) if (path.startsWith(prefix) && !path.startsWith(dir)) existing.delete(path);
-        return existing;
-      },
-    });
+    if (!await updateImageSection({github, repo, pr, run, source, comment, section, config, dir})) return skip('pull request moved on');
     core.notice(`pr-images: posted ${plan.changed.length + plan.added.length} images to #${pr.number}`);
     return {posted: pr.number, diff, plan};
   });

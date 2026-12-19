@@ -209,6 +209,26 @@ test('a later run replaces the earlier images and updates the same comment', asy
   assert.deepEqual([...state.branch.files.keys()], ['README.md']);
 });
 
+test('a viewer-only run replaces the previous Android images and keeps the iOS section', async () => {
+  const ios = {key: 'ios', label: 'iOS'};
+  const head = runPayload().head_sha;
+  const pr = {head: {sha: head, repo: {full_name: 'Zli-UoA/zoo2'}}};
+  const {github, state} = fakeGitHub({
+    pr,
+    artifacts: {100: [artifact(1)], 101: [artifact(3, 'zoo-android-captures-skipped-2')], 900: [artifact(2)]},
+    zips: {1: androidZip({'home.png': 'new'}), 2: androidZip({'home.png': 'old'})},
+  });
+  await publish({github, context: context(runPayload()), core: core(), config});
+  state.comments[0].body = composeComment(state.comments[0].body, ios.key, noteSection(ios, 'iOS images'), config, repo);
+  pr.head.sha = 'b'.repeat(40);
+  await publish({github, context: context(runPayload({id: 101, run_attempt: 2, head_sha: pr.head.sha})), core: core(), config});
+  assert.equal(state.comments.length, 1);
+  assert.match(state.comments[0].body, /撮影を省略しました/);
+  assert.match(state.comments[0].body, /iOS images/);
+  assert.doesNotMatch(state.comments[0].body, /home\.png/);
+  assert.deepEqual([...state.branch.files.keys()], ['README.md']);
+});
+
 test('publish does nothing for forks, stale heads, missing artifacts or no differences', async () => {
   for (const [run, options, reason] of [
     [runPayload({head_repository: {full_name: 'someone/zoo2'}}), {}, /fork/],
@@ -218,6 +238,7 @@ test('publish does nothing for forks, stale heads, missing artifacts or no diffe
     [runPayload(), {pr: {head: {sha: 'b'.repeat(40), repo: {full_name: 'Zli-UoA/zoo2'}}}}, /no open pull request/],
     [runPayload(), {pr: {state: 'closed'}}, /no open pull request/],
     [runPayload(), {artifacts: {}}, /no zoo-android-test-reports artifact/],
+    [runPayload(), {artifacts: {100: [artifact(3, 'zoo-android-captures-skipped-1')]}}, /no earlier Android images/],
     [runPayload(), {artifacts: {100: [artifact(1)], 900: [artifact(2)]}, zips: {1: androidZip({'a.png': '1'}), 2: androidZip({'a.png': '1'})}}, /no image differences/],
   ]) {
     const {github, state} = fakeGitHub(options);

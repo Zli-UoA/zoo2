@@ -162,6 +162,16 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
           persist-credentials: false
+      - name: Record that Android captures were skipped
+        if: github.event_name == 'pull_request' && !fromJSON(needs.test-selection.outputs.plan).androidBuild
+        run: echo standalone-viewer-only > "$RUNNER_TEMP/android-captures-skipped"
+      - name: Notify PR images that Android captures were skipped
+        if: github.event_name == 'pull_request' && !fromJSON(needs.test-selection.outputs.plan).androidBuild
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: zoo-android-captures-skipped-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/android-captures-skipped
+          if-no-files-found: error
       - uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6
         with:
           version: 12.23.0

@@ -23,6 +23,8 @@ Web の PR の実行は `pr-ci.yaml`（`name: CI`）が `ci-frontend.yaml` を�
 
 差分も比較対象外の画像もなく、まだコメントがない PR には、何もしません。前に貼った PR で差分がなくなったら、その部分を「差分はありません」に更新します。
 
+単独ビューアだけの変更で Android の撮影を省いた場合、既存の Android 欄に撮影を省いたことを表示し、前の実行の Android 画像を取り除きます。
+
 `ci-pr-images` ブランチは、main と共通の履歴を持たない（orphan）ブランチです。画像は `https://github.com/<owner>/<repo>/blob/ci-pr-images/<path>?raw=true` で直接参照します。パスは実行ごとに変わるので、古い画像のキャッシュは表示されません。
 
 ## 掃除
