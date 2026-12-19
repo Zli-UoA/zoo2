@@ -21,8 +21,8 @@ jobs:
     runs-on: ${{ github.event.pull_request.head.repo.fork && 'ubuntu-latest' || 'zli-kubecamp-no-docker' }}
     permissions:
       contents: read
-      pull-requests: read
-      issues: write
+      # The label endpoints use the target PR's permissions even though their paths use /issues/.
+      pull-requests: write
       actions: write
     steps:
       # Never check out the PR head in this privileged workflow.

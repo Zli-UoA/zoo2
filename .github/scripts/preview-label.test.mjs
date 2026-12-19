@@ -9,21 +9,26 @@ const AsyncFunction = Object.getPrototypeOf(async function () {}).constructor;
 const run = new AsyncFunction('github', 'context', 'core', 'process', source);
 const processEnv = {env: {GITHUB_WORKSPACE: fileURLToPath(new URL('../../', import.meta.url))}};
 
-function fixture({author = 'human', labeled = false, draft = false, history = []} = {}) {
+function fixture({author = 'human', labeled = false, draft = false, history = [], previousFiles = [{filename: 'frontend/pnpm-lock.yaml'}]} = {}) {
   const calls = [];
   const pr = {
     number: 42, state: 'open', draft, user: {login: author},
     base: {sha: '0'.repeat(40)}, head: {sha: 'b'.repeat(40), repo: {full_name: 'Zli-UoA/zoo2'}},
     labels: labeled ? [{name: 'preview'}] : [],
   };
-  const listFiles = () => [{filename: 'frontend/pnpm-lock.yaml'}];
+  const listFiles = () => ({data: [{filename: 'frontend/pnpm-lock.yaml'}]});
   const github = {
-    paginate: async list => list(),
+    paginate: async (list, params, map = response => response.data) => map(await list(params)),
     rest: {
       pulls: {get: async () => ({data: pr}), listFiles},
-      repos: {compareCommitsWithBasehead: listFiles},
+      repos: {
+        compareCommitsWithBasehead: ({basehead}) => {
+          assert.equal(basehead, `${'0'.repeat(40)}...${'a'.repeat(40)}`);
+          return {data: {files: previousFiles, commits: []}};
+        },
+      },
       issues: {
-        listEvents: () => history,
+        listEvents: () => ({data: history}),
         addLabels: async ({labels}) => {
           calls.push(['add', labels]);
           pr.labels = [{name: 'preview'}];
@@ -33,12 +38,12 @@ function fixture({author = 'human', labeled = false, draft = false, history = []
       actions: {createWorkflowDispatch: async ({workflow_id, ref, inputs}) => calls.push([workflow_id, ref, inputs])},
     },
   };
-  const invoke = (action, attempt = 1) => run(github, {
+  const invoke = action => run(github, {
     repo: {owner: 'Zli-UoA', repo: 'zoo2'},
     payload: {action, repository: {default_branch: 'main'}, before: 'a'.repeat(40),
       pull_request: {number: pr.number, labels: labeled ? [{name: 'preview'}] : [],
         head: {sha: action === 'opened' ? 'a'.repeat(40) : pr.head.sha}}},
-  }, {notice() {}}, {env: {...processEnv.env, GITHUB_RUN_ATTEMPT: String(attempt)}});
+  }, {notice() {}}, processEnv);
   return {calls, github, invoke, pr};
 }
 
@@ -47,13 +52,28 @@ const dispatch = ['cd-images.yaml', 'main', {preview_pr: '42', preview_sha: 'b'.
 test('only the default-branch target workflow has label write access', () => {
   assert.match(workflow, /^  pull_request_target:/m);
   assert.doesNotMatch(workflow, /^  workflow_call:/m);
+  assert.match(workflow, /ref: \$\{\{ github\.event\.repository\.default_branch \}\}/);
+  assert.match(workflow, /^ {6}pull-requests: write$/m);
+  assert.doesNotMatch(workflow, /^\s+issues: write$/m);
   const images = readFileSync(new URL('../workflows/cd-images.yaml', import.meta.url), 'utf8');
   assert.doesNotMatch(images, /issues: write|pull-requests: write|cd-preview-label.yaml/);
+});
+
+test('the first frontend change on synchronize adds the label and dispatches unless it was manually removed', async () => {
+  const previousFiles = [{filename: 'docs/example.md'}];
+  const fresh = fixture({previousFiles});
+  await fresh.invoke('synchronize');
+  assert.deepEqual(fresh.calls, [['add', ['preview']], dispatch]);
+
+  const removed = fixture({previousFiles, history: [{event: 'unlabeled', label: {name: 'preview'}}]});
+  await removed.invoke('synchronize');
+  assert.deepEqual(removed.calls, []);
 });
 
 test('a delayed opened event after synchronize dispatches the newest head once', async () => {
   const f = fixture();
   await f.invoke('synchronize');
+  assert.deepEqual(f.calls, []);
   await f.invoke('opened');
   assert.deepEqual(f.calls, [['add', ['preview']], dispatch]);
 });
@@ -64,10 +84,10 @@ test('retry recovers failed auto-labeling but respects an intervening removal', 
   f.github.rest.issues.addLabels = async () => { throw new Error('503'); };
   await assert.rejects(f.invoke('opened'), /503/);
   f.github.rest.issues.addLabels = add;
-  await f.invoke('opened', 2);
+  await f.invoke('opened');
   assert.deepEqual(f.calls, [['add', ['preview']], dispatch]);
   const removed = fixture({history: [{event: 'unlabeled', label: {name: 'preview'}}]});
-  await removed.invoke('opened', 2);
+  await removed.invoke('opened');
   assert.deepEqual(removed.calls, []);
 });
 
