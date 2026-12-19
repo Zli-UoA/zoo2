@@ -25,7 +25,8 @@ const budgetInputs = {
   ],
   'ci-phone-query-budget': [
     'backend/src/routes/phone*', 'backend/src/routes/pbx*', 'backend/src/routes/sip*',
-    'backend/src/phone_gateway*', 'backend/tests/phone_query_budget_test.rs',
+    'backend/domains/calls/src/phone*', 'backend/domains/calls/src/pbx.rs',
+    'backend/domains/calls/src/sip.rs', 'backend/tests/phone_query_budget_test.rs',
     'infra/db/compare-phone-work.py', 'infra/db/test-phone-work.py',
   ],
   'ci-search-query-budget': [

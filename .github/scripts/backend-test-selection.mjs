@@ -26,9 +26,15 @@ const inbox = ['notifications_test', 'notification_visibility_test', 'notificati
   'e2ee_channels_test', 'e2ee_plaintext_features_test'];
 const notifyDelivery = [...apns, ...inbox, 'e2ee_to_device_test'];
 const integrations = new Map([
-  ['calls/src/lib.rs', calls],
+  ...[
+    'call_invites.rs', 'call_sfu/cloudflare.rs', 'call_sfu/config.rs',
+    'call_sfu/livekit.rs', 'call_sfu/mod.rs', 'call_turn.rs', 'calls.rs', 'error.rs',
+    'lib.rs', 'pbx.rs', 'phone_gateway.rs', 'phone_sessions.rs', 'rows.rs',
+    'sfu_sessions.rs', 'sip.rs',
+  ].map(file => ['calls/src/' + file, [...calls, ...apns]]),
   ['calls/tests/fixtures/apns.rs', apns],
   ['calls/tests/fixtures/apns_call_budget.rs', apns],
+  ['calls/tests/fixtures/notify_worker.rs', ['calls_test', 'push_test']],
   ['notify/tests/fixtures/apns_call_budget.rs', apns],
   ['notify/src/apns_registration.rs', apns],
   ['notify/src/apns.rs', notifyDelivery],
@@ -116,10 +122,10 @@ export function backendPackages(changes, graph, routeTestTargets = {}) {
       if (!Object.hasOwn(budgets, name) || name === 'citadel-core') return;
       const file = path.slice(domainPrefix.length);
       if (domain[3] === 'sql' && !knownSql.has(file) && !integrations.has(file)) return;
-      if (name === 'citadel-notify' && !integrations.has(file)) return;
+      if (['citadel-calls', 'citadel-notify'].includes(name) && !integrations.has(file)) return;
       if (name === 'citadel-media' && domain[3] === 'rs' && !mediaRust.has(file)) return;
       affected.add(name);
-    } else if (Object.hasOwn(routeTestTargets, path) || (status === 'M' && /^backend\/src\/(?:apps\/circuit|slack\/mod|activitypub\/transport|call_turn|apns|routes\/(?:calls|push|apns|sip|phone_sessions))\.rs$/.test(path))) {
+    } else if (Object.hasOwn(routeTestTargets, path) || (status === 'M' && /^backend\/src\/(?:apps\/circuit|slack\/mod|activitypub\/transport|apns|routes\/(?:push|apns))\.rs$/.test(path))) {
       // No sub-crate inference: lint and test the entire binary-owning package.
       affected.add('backend');
     } else return;
