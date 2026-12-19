@@ -309,6 +309,7 @@ async fn bootstrap_requires_bearer_and_matches_rest_profile() -> anyhow::Result<
         .await;
     let (_, mut state, oidc) = setup_test_app(&issuer, true).await;
     state.config.dev_auth_enabled = false;
+    let mut db = state.db.clone();
     let app = create_router(state);
     let subject = format!("rpc-{}", uuid::Uuid::new_v4().simple());
     let token = |expiry| {
@@ -354,6 +355,16 @@ async fn bootstrap_requires_bearer_and_matches_rest_profile() -> anyhow::Result<
             "updated_at": user.updated_at,
         })
     );
+    let mut tx = db.transaction().await?;
+    toasty::sql::statement("UPDATE users SET is_deactivated = true WHERE id = $1")
+        .bind(user.id.as_str())
+        .exec(&mut tx)
+        .await?;
+    tx.commit().await?;
+    let response = bootstrap(&app, Some(&valid)).await?;
+    assert_eq!(response.status(), StatusCode::FORBIDDEN);
+    let body: Value = serde_json::from_slice(&to_bytes(response.into_body(), 4096).await?)?;
+    assert_eq!(body["code"], "permission_denied");
     Ok(())
 }
 
