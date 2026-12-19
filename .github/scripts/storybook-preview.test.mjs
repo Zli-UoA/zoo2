@@ -118,6 +118,24 @@ test('only matching changes auto-label, including the first qualifying push', as
   assert.deepEqual(unrelated.writes, []);
 });
 
+test('the first qualifying push rechecks the PR diff when another push arrives', async () => {
+  const newerHead = 'c'.repeat(40);
+  for (const keepsStory of [true, false]) {
+    const files = [source];
+    const f = fixture({
+      files,
+      beforePrRead(pr, read) {
+        if (read !== 2) return;
+        pr.head.sha = newerHead;
+        if (!keepsStory) files.splice(0, files.length, backend);
+      },
+    });
+    await f.labelEvent('synchronize');
+    const newerDispatch = [dispatch[0], dispatch[1], {...dispatch[2], preview_sha: newerHead}];
+    assert.deepEqual(f.writes, keepsStory ? [['add', ['storybook']], newerDispatch] : []);
+  }
+});
+
 test('synchronize respects manual removal and incomplete comparisons, while reopen and ready can opt back in', async () => {
   const removed = {event: 'unlabeled', label: storybook};
   for (const options of [

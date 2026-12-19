@@ -30,6 +30,9 @@ jobs:
             const {wantsStorybookPreview, hadStorybookPreviewChanges} = await import(`${process.env.GITHUB_WORKSPACE}/.github/scripts/storybook-preview.mjs`);
             const {action, pull_request: eventPr} = context.payload;
             const getPr = async () => (await github.rest.pulls.get({...context.repo, pull_number: eventPr.number})).data;
+            const hasPreviewChanges = async () => wantsStorybookPreview(await github.paginate(
+              github.rest.pulls.listFiles, {...context.repo, pull_number: eventPr.number, per_page: 100},
+            ));
             const isOpenSameRepo = pr => pr.state === 'open' &&
               pr.head.repo?.full_name === `${context.repo.owner}/${context.repo.repo}`;
             const hasLabel = pr => pr.labels.some(l => l.name === 'storybook');
@@ -52,8 +55,7 @@ jobs:
               // A ready/reopen event may still carry the label from before draft cleanup.
               const reconsider = action === 'ready_for_review' || action === 'reopened';
               if (!reconsider && hasLabel(eventPr)) return;
-              const files = await github.paginate(github.rest.pulls.listFiles, {...context.repo, pull_number: pr.number, per_page: 100});
-              if (!wantsStorybookPreview(files)) return;
+              if (!(await hasPreviewChanges())) return;
               if (action === 'synchronize') {
                 // GitHub reports changed files only on the first comparison page.
                 try {
@@ -79,7 +81,9 @@ jobs:
               const current = await getPr();
               if (!canPublish(current)) return;
               if (!hasLabel(current)) {
-                if (current.head.sha !== pr.head.sha || current.base.sha !== pr.base.sha) return;
+                // This run can be the only one that detected the first qualifying push.
+                const diffChanged = current.head.sha !== pr.head.sha || current.base.sha !== pr.base.sha;
+                if (diffChanged && !(await hasPreviewChanges())) return;
                 await github.rest.issues.addLabels({...context.repo, issue_number: pr.number, labels: ['storybook']});
               }
             }
