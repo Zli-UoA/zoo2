@@ -1,3 +1,4 @@
+import type { SessionUser } from "./generated/zoo/session/v1/session_pb";
 import {
   getToken as defaultGetToken,
   getAuthRequestGeneration,
@@ -179,7 +180,11 @@ function parseBody(text: string): unknown {
   }
 }
 
-export function createApiClient(options: ApiClientOptions = {}): ApiClient {
+interface BootstrapApi {
+  getBootstrap(signal?: AbortSignal): Promise<SessionUser>;
+}
+
+export function createApiClient(options: ApiClientOptions = {}): ApiClient & BootstrapApi {
   const baseUrl = options.baseUrl ?? "";
   const devUserId = options.devUserId ?? null;
   const tokenProvider = options.getToken ?? defaultGetToken;
@@ -331,6 +336,66 @@ export function createApiClient(options: ApiClientOptions = {}): ApiClient {
     return body as T;
   }
 
+  async function getBootstrap(signal?: AbortSignal): Promise<SessionUser> {
+    const sessionGeneration = getAuthSessionGeneration();
+    const requestGeneration = getAuthRequestGeneration();
+    const providerGeneration = getTokenProviderGeneration();
+    assertRequestStillValid(signal, sessionGeneration, providerGeneration);
+    const [
+      headers,
+      { createClient, Code, ConnectError },
+      { createConnectTransport },
+      { SessionService },
+    ] = await abortable(
+      Promise.all([
+        buildAuthHeaders({
+          getToken: () => tokenProvider({ signal, verifyViewer: true }),
+          devUserId,
+        }),
+        import("@connectrpc/connect"),
+        import("@connectrpc/connect-web"),
+        import("./generated/zoo/session/v1/session_pb"),
+      ]),
+      signal,
+    );
+    assertRequestStillValid(signal, sessionGeneration, providerGeneration);
+    lastAuthHeaders = new Headers(headers);
+    const bootstrapClient = createClient(
+      SessionService,
+      createConnectTransport({
+        baseUrl: joinUrl(baseUrl, "/api/rpc"),
+        useBinaryFormat: true,
+        defaultTimeoutMs: 8_000,
+        fetch: (input, init) =>
+          doFetch(input instanceof Request ? input.url : input.toString(), {
+            ...init,
+            redirect: "error",
+          }),
+      }),
+    );
+    const currentRequest = () =>
+      sessionGeneration === getAuthSessionGeneration() &&
+      requestGeneration === getAuthRequestGeneration() &&
+      (options.getToken !== undefined || providerGeneration === getTokenProviderGeneration());
+
+    try {
+      const response = await bootstrapClient.getBootstrap({}, { headers, signal });
+      assertRequestStillValid(signal, sessionGeneration, providerGeneration);
+      if (!response.self?.id) throw new Error("Bootstrap response has no user");
+      if (currentRequest()) onAuthorized();
+      return response.self;
+    } catch (error) {
+      if (
+        error instanceof ConnectError &&
+        error.code === Code.Unauthenticated &&
+        currentRequest()
+      ) {
+        onUnauthorized();
+      }
+      throw error;
+    }
+  }
+
   async function requestWithTx<T>(
     path: string,
     requestOptions: RequestOptions = {},
@@ -344,6 +409,7 @@ export function createApiClient(options: ApiClientOptions = {}): ApiClient {
         ? sendKeepaliveRequest(joinUrl(baseUrl, path), body, lastAuthHeaders, doFetch)
         : Promise.reject(new Error("No resolved authentication for keepalive request")),
     getAuthGenerations: currentAuthGenerations,
+    getBootstrap,
     request,
     requestWithTx,
     get: (path, requestOptions) => request(path, { ...requestOptions, method: "GET" }),
@@ -358,7 +424,7 @@ export function createApiClient(options: ApiClientOptions = {}): ApiClient {
 export function createConfiguredApiClient(
   config: AppConfig,
   options: Omit<ApiClientOptions, "baseUrl" | "devUserId"> = {},
-): ApiClient {
+): ApiClient & BootstrapApi {
   return createApiClient({
     baseUrl: config.apiBaseUrl,
     devUserId: config.devUserId,

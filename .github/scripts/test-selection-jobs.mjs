@@ -22,7 +22,7 @@ export function selectOtherJobs(eventName, changes) {
   const result = { clients: { tui: false }, bots: { bot: false, sdk: false }, storybookPreview };
   for (const { path } of changes) {
     if (path.startsWith('.github/') || path === 'rust-toolchain.toml' || path === 'flake.nix') return full();
-    if (/^(client-core|client-types|crates\/zoo-components)\//.test(path) || path.startsWith('tui/')) result.clients.tui = true;
+    if (/^(client-core|client-types|crates\/zoo-(?:components|rpc))\//.test(path) || path.startsWith('tui/')) result.clients.tui = true;
     else if (path.startsWith('crates/zoo-crypto/') || path.startsWith('.cargo/')) {
       result.clients.tui = true;
       result.bots.sdk = true;

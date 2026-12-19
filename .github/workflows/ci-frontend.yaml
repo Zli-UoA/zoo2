@@ -9,6 +9,7 @@ on:
   push:
     branches: [main]
     paths:
+      - "proto/**"
       - "frontend/**"
       - "!frontend/src/android-phone/**"
       - "!frontend/vite.android-phone.config.ts"

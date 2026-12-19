@@ -10,6 +10,8 @@ on:
   push:
     branches: [main]
     paths:
+      - "crates/zoo-rpc/**"
+      - "proto/**"
       - "client-core/**"
       - "client-types/**"
       - "crates/zoo-components/**"
