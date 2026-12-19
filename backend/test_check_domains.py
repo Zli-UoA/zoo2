@@ -106,6 +106,31 @@ class OwnershipTests(unittest.TestCase):
             finally:
                 os.chdir(previous)
 
+    def test_notification_views_are_owned_by_notify(self):
+        tables = check_domains.schema_tables(Path("../infra/db/schema.sql").read_text())
+        self.assertIn("notification_events", tables)
+        with tempfile.TemporaryDirectory() as root:
+            previous = Path.cwd()
+            try:
+                os.chdir(root)
+                for view, sql, verb in [
+                    ("channel_notifications", "INSERT INTO public.channel_notifications(id) VALUES ($1)", "insert"),
+                    ("federated_notifications", "UPDATE federated_notifications SET is_read=true", "update"),
+                    ("federated_notifications", "DELETE FROM federated_notifications WHERE post_id=$1", "delete"),
+                ]:
+                    with self.subTest(sql=sql):
+                        self.assertNotIn(view, tables)
+                        for directory in ("src/activitypub", "src/routes"):
+                            path = Path(directory, "notifications.rs")
+                            path.parent.mkdir(parents=True, exist_ok=True)
+                            path.write_text(f'let statement = "{sql}";')
+                        self.assertEqual(
+                            check_domains.violations({"notification_events": "notify"}),
+                            {f"src/activitypub/notifications.rs {verb} notification_events": 1},
+                        )
+            finally:
+                os.chdir(previous)
+
     def test_renamed_table_and_shared_includes(self):
         schema = """CREATE UNLOGGED TABLE old_queue (id text);
 ALTER TABLE old_queue RENAME TO home_image_deletion_queue;

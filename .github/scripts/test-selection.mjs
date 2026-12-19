@@ -289,10 +289,10 @@ export function selectWorkflowPlan(eventName, workflow, changes, base) {
   selection.backend.deploy ??= selection.backend.full;
   if (workflow === 'ci-backend' && selection.backend.check) {
     selection.backend.graph = workspaceGraph();
-    const packages = usesSelectiveTests(eventName) && backendPackages(changes, selection.backend.graph);
+    const packages = usesSelectiveTests(eventName) && backendPackages(changes, selection.backend.graph, routeTestTargets);
     if (packages) {
       selection.backend.packages = packages;
-      const targets = domainTargets(changes, packages);
+      const targets = domainTargets(changes, packages, routeTestTargets);
       if (targets) {
         Object.assign(selection.backend, { full: false, source: true, targets, domainChecks: true });
         selection.backend.legs = e2eLegs(selection.backend);

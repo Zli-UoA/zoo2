@@ -53,7 +53,8 @@ LISTEN は取得と並行して 1 接続だけ維持する。接続と購読の�
 スキーマ適用済みの空 DB で所有者として psql から backend/sql/test-notify-grants.sql を実行する。ロール作成と権限 SQL の適用後、DATABASE_URL に隔離 DB 所有者、NOTIFY_TEST_DATABASE_URL に同じ DB の専用ロールを指定する。backend で次を実行する。
 
 ```sh
-cargo test -p backend --lib -- --include-ignored push:: apns:: --skip incoming_call_query_budget --skip enqueue_api --test-threads=1
+cargo test -p citadel-notify --lib -- --include-ignored push:: apns:: --test-threads=1
+cargo test -p backend --lib push::worker:: -- --ignored --skip enqueue_api --test-threads=1
 cargo test -p backend --bin zoo_notify_worker
 ```
 

@@ -225,8 +225,8 @@ test('classified backend routes select dedicated targets and independently edite
   const { backend } = selectSuites('pull_request', changes);
   assert.equal(backend.source, true);
   assert.equal(backend.full, false);
-  assert.deepEqual(backend.legs, ['access', 'slack', 'timeline']);
-  assert.deepEqual(backend.targets, ['apns_test', 'app_event_sources_test', 'channel_pins_test', 'typing_test']);
+  assert.deepEqual(backend.legs, ['access', 'roles', 'slack', 'timeline']);
+  assert.deepEqual(backend.targets, ['apns_kind_test', 'apns_test', 'app_event_sources_test', 'channel_pins_test', 'typing_test']);
   assert.equal(selectSuites('merge_group', changes).backend.full, true);
   const shared = selectSuites('pull_request', [...changes, change('backend/src/routes/mod.rs')]);
   assert.equal(shared.backend.full, true);

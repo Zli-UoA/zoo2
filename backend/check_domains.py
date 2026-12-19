@@ -10,7 +10,11 @@ import sys
 DOMAINS = {"core", "calls", "media", "notify", "apps", "zap", "federation", "slack"}
 # Updatable compatibility views share their base table's owner and DML budget.
 # Keep them out of the physical table inventory.
-WRITE_THROUGH_VIEWS = {"home_image_deletions": "home_image_deletion_queue"}
+WRITE_THROUGH_VIEWS = {
+    "home_image_deletions": "home_image_deletion_queue",
+    "channel_notifications": "notification_events",
+    "federated_notifications": "notification_events",
+}
 WRITE = re.compile(
     r'\bfor\s+(?:no\s+key\s+)?update\b|\b(insert\s+into|delete\s+from|update|merge\s+into|truncate(?:\s+table)?)'
     r'\s+(?:only\s+)?(?:"?public"?\s*\.\s*)?"?(\w+)', re.I
