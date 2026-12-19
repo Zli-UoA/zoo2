@@ -1,23 +1,20 @@
 use super::{handle_web_push_response, send_current_web_push};
 use crate::{
-    config::Config,
-    db::init_db,
-    models::{PushSubscription, User, now_utc_millis},
+    models::{PushSubscription, now_utc_millis},
+    test_db::init_db,
 };
+
+#[allow(dead_code)]
+#[path = "../../../core/tests/fixtures/apns.rs"]
+mod core_fixture;
+
 use uuid::Uuid;
 use wiremock::{Mock, MockServer, ResponseTemplate, matchers::method};
 
 async fn create_users(db: &mut dyn toasty::db::Executor) -> anyhow::Result<[String; 2]> {
     let users = [Uuid::new_v4().to_string(), Uuid::new_v4().to_string()];
     for id in &users {
-        User::create()
-            .id(id.as_str())
-            .user_name(id.as_str())
-            .display_name("通知テスト")
-            .is_bot(false)
-            .created_at(now_utc_millis())
-            .exec(db)
-            .await?;
+        core_fixture::insert_user(db, id, "通知テスト").await?;
     }
     Ok(users)
 }
@@ -43,7 +40,7 @@ async fn register(
 #[tokio::test]
 #[ignore = "マイグレーションを適用したPostgreSQLを使用"]
 async fn web_push_only_sends_to_the_current_owner_and_keys() -> anyhow::Result<()> {
-    let mut db = init_db(&Config::from_env().database_url).await?;
+    let mut db = init_db(&std::env::var("DATABASE_URL")?).await?;
     let mut tx = db.transaction().await?;
     let [owner, next_owner] = create_users(&mut tx).await?;
 
@@ -116,7 +113,7 @@ async fn web_push_only_sends_to_the_current_owner_and_keys() -> anyhow::Result<(
 #[tokio::test]
 #[ignore = "マイグレーションを適用したPostgreSQLを使用"]
 async fn gone_response_only_removes_the_registration_that_was_sent() -> anyhow::Result<()> {
-    let mut db = init_db(&Config::from_env().database_url).await?;
+    let mut db = init_db(&std::env::var("DATABASE_URL")?).await?;
     let mut tx = db.transaction().await?;
     let [owner, next_owner] = create_users(&mut tx).await?;
     let server = MockServer::start().await;

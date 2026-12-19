@@ -25,4 +25,17 @@ mod federated;
 pub use federated::*;
 
 mod channel_events;
-pub use channel_events::insert_channel_notifications;
+pub(crate) use channel_events::insert_channel_notifications;
+
+pub mod apns;
+mod context;
+mod error;
+pub mod models;
+pub mod notifications;
+pub mod push;
+mod rows;
+pub use error::Error;
+#[cfg(test)]
+mod test_db;
+
+pub mod settings;

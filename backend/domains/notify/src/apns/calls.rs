@@ -3,33 +3,12 @@ use crate::push::CallInvitePush;
 use futures_util::{StreamExt, stream};
 
 #[cfg(test)]
-#[path = "calls_budget_test.rs"]
-mod budget_tests;
-
-#[cfg(test)]
-#[path = "../../domains/calls/tests/fixtures/apns.rs"]
+#[path = "../../../calls/tests/fixtures/apns.rs"]
 mod calls_fixture;
 
 // 招待、端末、利用者、チャンネルは各主キー1行、会員資格・DNDも一意キー各1行に限定する。
-const CALL_PAYLOAD_SQL: &str = "WITH device AS MATERIALIZED (
- SELECT user_id, revocation_hash FROM apns_subscriptions WHERE id=$2
-) SELECT json_build_object(
-    'type', 'call_invite', 'invite_id', i.id::text, 'channel_id', i.channel_id,
-    'user_id', i.invitee_id, 'inviter_id', i.inviter_id,
-    'caller_name', left(COALESCE(NULLIF(actor.display_name,''),actor.user_name),120),
-    'expires_at', to_char(i.expires_at AT TIME ZONE 'UTC','YYYY-MM-DD\"T\"HH24:MI:SS.MS\"Z\"'),
-    'aps', json_build_object('content-available',1))::text
- FROM call_invites i
- JOIN device s ON s.user_id=i.invitee_id AND s.revocation_hash=$3
- JOIN users u ON u.id=i.invitee_id AND NOT u.is_deactivated
- JOIN users actor ON actor.id=i.inviter_id AND NOT actor.is_deactivated
- JOIN channels c ON c.id=i.channel_id AND c.deleted_at IS NULL AND c.archive_at IS NULL
- WHERE i.id=$1::uuid AND i.status='pending' AND i.expires_at>clock_timestamp()
-   AND (NOT c.is_private AND NOT c.is_dm AND NOT u.is_guest OR EXISTS(
-       SELECT 1 FROM channel_user WHERE user_id=u.id AND channel_id=c.id))
-   AND NOT EXISTS(SELECT 1 FROM user_event_settings WHERE user_id=u.id AND dnd_until>now())
-   AND (NOT $4::bool OR NOT EXISTS(
-       SELECT 1 FROM call_rooms r WHERE r.channel_id=c.id AND r.mode='sfu'))";
+
+const CALL_PAYLOAD_SQL: &str = include_str!("call_payload.sql");
 
 async fn call_payload(
     db: &mut dyn toasty::db::Executor,
@@ -66,13 +45,15 @@ pub(crate) fn dispatch_call_invites(
     db: toasty::Db,
     invites: Vec<CallInvitePush>,
     sfu_enabled: bool,
+    max_invitees: usize,
 ) {
-    tokio::spawn(deliver_invites(db, invites, sfu_enabled));
+    tokio::spawn(deliver_invites(db, invites, sfu_enabled, max_invitees));
 }
 pub(crate) async fn deliver_invites(
     db: toasty::Db,
     invites: Vec<CallInvitePush>,
     sfu_enabled: bool,
+    max_invitees: usize,
 ) {
     let result: anyhow::Result<()> = async {
         let configs = delivery_configs()?;
@@ -80,7 +61,7 @@ pub(crate) async fn deliver_invites(
             return Ok(());
         }
         let client = client()?;
-        deliver_calls(db, invites, |db, sub, invite| {
+        deliver_calls(db, invites, max_invitees, |db, sub, invite| {
             deliver_device(&client, &configs, db, sub, invite, sfu_enabled)
         })
         .await;
@@ -92,14 +73,18 @@ pub(crate) async fn deliver_invites(
     }
 }
 
-async fn deliver_calls<F, Fut>(db: toasty::Db, invites: Vec<CallInvitePush>, send: F)
-where
+async fn deliver_calls<F, Fut>(
+    db: toasty::Db,
+    invites: Vec<CallInvitePush>,
+    max_invitees: usize,
+    send: F,
+) where
     F: Fn(toasty::Db, ApnsSubscription, String) -> Fut + Clone,
     Fut: Future<Output = ()>,
 {
     // 1回の招待は最大5人・各20登録。遅い端末が他の宛先の30秒期限を消費しないようにする。
     stream::iter(invites)
-        .for_each_concurrent(crate::routes::calls::MAX_CALL_PARTICIPANTS - 1, |invite| {
+        .for_each_concurrent(max_invitees.max(1), |invite| {
             let mut db = db.clone();
             let send = send.clone();
             async move {
@@ -133,7 +118,7 @@ async fn deliver_device(
     let Some((_, config)) = configs.iter().find(|(name, _)| *name == sub.environment) else {
         return;
     };
-    let result: Result<DeliveryOutcome, AppError> = async {
+    let result: Result<DeliveryOutcome, Error> = async {
         let request = call_request(
             client,
             &sub.environment,
@@ -215,7 +200,7 @@ mod tests {
     #[tokio::test]
     #[ignore = "検証用PostgreSQLで遅い端末が他の着信を止めないことを確認"]
     async fn slow_devices_do_not_block_other_invitees() -> anyhow::Result<()> {
-        let mut db = crate::db::init_db(&crate::config::Config::from_env().database_url).await?;
+        let mut db = crate::test_db::init_db(&std::env::var("DATABASE_URL")?).await?;
         let users = [
             uuid::Uuid::new_v4().to_string(),
             uuid::Uuid::new_v4().to_string(),
@@ -248,7 +233,7 @@ mod tests {
             .collect();
         let (started, mut received) = tokio::sync::mpsc::channel(4);
         let release = std::sync::Arc::new(tokio::sync::Semaphore::new(0));
-        let delivery = deliver_calls(db.clone(), invites, |_, sub, _| {
+        let delivery = deliver_calls(db.clone(), invites, 5, |_, sub, _| {
             let started = started.clone();
             let release = release.clone();
             async move {
@@ -298,7 +283,7 @@ mod tests {
     #[tokio::test]
     #[ignore = "検証用PostgreSQLで着信の認可・取消・期限を確認"]
     async fn call_delivery_rechecks_invitation_and_device() -> anyhow::Result<()> {
-        let mut db = crate::db::init_db(&crate::config::Config::from_env().database_url).await?;
+        let mut db = crate::test_db::init_db(&std::env::var("DATABASE_URL")?).await?;
         let mut tx = db.transaction().await?;
         let user = uuid::Uuid::new_v4().to_string();
         let actor = uuid::Uuid::new_v4().to_string();

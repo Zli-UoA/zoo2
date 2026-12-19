@@ -330,3 +330,19 @@ impl From<citadel_media::Error> for AppError {
         }
     }
 }
+
+impl From<citadel_notify::Error> for AppError {
+    fn from(error: citadel_notify::Error) -> Self {
+        use citadel_notify::Error;
+        match error {
+            Error::BadRequest(message) => Self::BadRequest(message),
+            Error::NotFound(message) => Self::NotFound(message),
+            Error::Conflict(message) => Self::Conflict(message),
+            Error::BadGateway(message) => Self::BadGateway(message),
+            Error::ServiceUnavailable(message) => Self::ServiceUnavailable(message),
+            Error::RateLimited => Self::RateLimited,
+            Error::Database(error) => Self::from(error),
+            Error::Internal(error) => Self::Internal(error),
+        }
+    }
+}
