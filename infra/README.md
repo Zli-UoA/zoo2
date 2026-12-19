@@ -505,7 +505,7 @@ POSTGRES_PASSWORD=staging-test-password \
 
 ### プロキシの自動検証
 
-実際の Traefik とモックのフロント・Rust を使い、`Authorization` ヘッダの透過転送、`X-Dev-User` の除去、本文転送、Shape のストリーミングを確認します。
+実際の Traefik とモックのフロント・Rust を使い、`Authorization` ヘッダの透過転送、`X-Dev-User` の除去、本文転送、オリジンのキャッシュ制御の透過、Shape のストリーミングを確認します。
 
 ```bash
 export POSTGRES_PASSWORD=proxy-test PROXY_PORT=18080
