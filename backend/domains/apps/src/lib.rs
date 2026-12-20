@@ -431,7 +431,7 @@ pub use platform::*;
 mod dispatch;
 pub mod delivery {
     pub use super::dispatch::{
-        http_loop_with, listen_for_deliveries, maintenance_loop, public_ip,
+        VerificationRequest, http_loop_with, listen_for_deliveries, maintenance_loop, public_ip,
         refresh_queue_metrics, router, verify_endpoint,
     };
 }
@@ -482,6 +482,10 @@ pub mod test_support {
             cleanup_expired, defer_install, http_loop, http_pass, http_pass_until,
             prune_delivery_queue,
         };
+    }
+
+    pub fn signed_verification(url: &str, signing: &str) -> crate::delivery::VerificationRequest {
+        dispatch::VerificationRequest::new(url, signing)
     }
 
     pub async fn mint(

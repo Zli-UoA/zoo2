@@ -206,8 +206,11 @@ impl Host for AppState {
         .map_err(crate::error::AppError::from)?)
     }
 
-    async fn verify_endpoint(&self, url: &str, signing: &str) -> Result<(), AppError> {
-        Ok(super::dispatcher_api::verify_endpoint(url, signing).await?)
+    async fn verify_endpoint(
+        &self,
+        request: citadel_apps::delivery::VerificationRequest,
+    ) -> Result<(), AppError> {
+        Ok(super::dispatcher_api::verify_endpoint(request).await?)
     }
 
     async fn message(&self, tx: &mut Transaction<'_>, id: &str) -> Result<Message, toasty::Error> {

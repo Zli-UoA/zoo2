@@ -166,7 +166,10 @@ pub trait Host: Rbac {
         content_type: &str,
         name: &str,
     ) -> Result<String, AppError>;
-    async fn verify_endpoint(&self, url: &str, signing: &str) -> Result<(), AppError>;
+    async fn verify_endpoint(
+        &self,
+        request: crate::delivery::VerificationRequest,
+    ) -> Result<(), AppError>;
     async fn message(&self, tx: &mut Transaction<'_>, id: &str) -> Result<Message, toasty::Error>;
     async fn channel(&self, tx: &mut Transaction<'_>, id: &str) -> Result<Channel, toasty::Error>;
     async fn channel_member(

@@ -511,28 +511,46 @@ async fn pinned_client(url: &str) -> Result<reqwest::Client, AppError> {
     Ok(client)
 }
 
+#[derive(Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct SignedBody {
+    timestamp: String,
+    signature: String,
+    body: String,
+}
+
+impl SignedBody {
+    fn new(signing: &str, event: &Value) -> Self {
+        let timestamp = jiff::Timestamp::now().as_second().to_string();
+        let body = event.to_string();
+        let mut mac = Hmac::<Sha256>::new_from_slice(signing.as_bytes())
+            .expect("HMAC accepts any key length");
+        mac.update(format!("v1:{timestamp}:{body}").as_bytes());
+        let signature = mac
+            .finalize()
+            .into_bytes()
+            .iter()
+            .map(|b| format!("{b:02x}"))
+            .collect::<String>();
+        Self {
+            timestamp,
+            signature: format!("v1={signature}"),
+            body,
+        }
+    }
+}
+
 async fn signed_post(
     client: reqwest::Client,
     url: &str,
-    signing: &str,
-    event: &Value,
+    signed: SignedBody,
 ) -> Result<reqwest::Response, AppError> {
-    let timestamp = jiff::Timestamp::now().as_second().to_string();
-    let body = event.to_string();
-    let mut mac = Hmac::<Sha256>::new_from_slice(signing.as_bytes()).unwrap();
-    mac.update(format!("v1:{timestamp}:{body}").as_bytes());
-    let signature = mac
-        .finalize()
-        .into_bytes()
-        .iter()
-        .map(|b| format!("{b:02x}"))
-        .collect::<String>();
     let response = client
         .post(url)
         .header("content-type", "application/json")
-        .header("x-zoo-timestamp", timestamp)
-        .header("x-zoo-signature", format!("v1={signature}"))
-        .body(body)
+        .header("x-zoo-timestamp", signed.timestamp)
+        .header("x-zoo-signature", signed.signature)
+        .body(signed.body)
         .send()
         .await
         .map_err(|e| {
@@ -572,7 +590,7 @@ async fn deliver(
     authorize_and_send(
         deadline,
         can_send_before(db, event, DeliveryTarget::Http(url, signing), deadline),
-        signed_post(client, url, signing, event),
+        async { signed_post(client, url, SignedBody::new(signing, event)).await },
     )
     .await
 }
@@ -609,15 +627,49 @@ async fn authorize_and_send<T>(
     Ok(true)
 }
 
-pub async fn verify_endpoint(url: &str, signing: &str) -> Result<(), AppError> {
-    let challenge = secret("zoo_challenge_");
-    let response = signed_post(
-        pinned_client(url).await?,
-        url,
-        signing,
-        &json!({"type":"url_verification","challenge":challenge}),
-    )
-    .await?;
+/// A challenge signed inside the Apps domain, ready to forward over the dispatcher API.
+#[derive(Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct VerificationRequest {
+    url: String,
+    signed: SignedBody,
+}
+
+impl VerificationRequest {
+    pub(crate) fn new(url: &str, signing: &str) -> Self {
+        Self {
+            url: url.to_owned(),
+            signed: SignedBody::new(
+                signing,
+                &json!({"type":"url_verification","challenge":secret("zoo_challenge_")}),
+            ),
+        }
+    }
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Challenge {
+    #[serde(rename = "type")]
+    kind: String,
+    challenge: String,
+}
+
+pub async fn verify_endpoint(request: VerificationRequest) -> Result<(), AppError> {
+    let VerificationRequest { url, signed } = request;
+    let invalid = || AppError::BadRequest("Invalid signed challenge".into());
+    let Challenge { kind, challenge } =
+        serde_json::from_str(&signed.body).map_err(|_| invalid())?;
+    if kind != "url_verification"
+        || challenge.is_empty()
+        || signed.timestamp.parse::<i64>().is_err()
+        || !signed.signature.strip_prefix("v1=").is_some_and(|value| {
+            value.len() == 64 && value.bytes().all(|byte| byte.is_ascii_hexdigit())
+        })
+    {
+        return Err(invalid());
+    }
+    let response = signed_post(pinned_client(&url).await?, &url, signed).await?;
     if response.content_length().is_some_and(|n| n > 4096) {
         return Err(AppError::BadGateway(
             "Challenge response is too large".into(),
