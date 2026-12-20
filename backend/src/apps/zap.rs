@@ -1,12 +1,13 @@
 //! HTTP and Zoo App authorization for ZAP.
-use super::{audit, can_manage, can_view, human, human_by_id};
-use crate::{auth::AuthUser, error::AppError, outbound_http::ZapTransport, state::AppState};
+use super::{audit, can_manage, can_view, human_by_id};
+use crate::{error::AppError, outbound_http::ZapTransport, state::AppState};
 use axum::{
     Json, Router,
     extract::{DefaultBodyLimit, Path, Query, State},
     middleware,
     routing::{get, post},
 };
+use citadel_apps::{human, ports::AuthUser};
 use citadel_zap::{
     self as zap, Cursor, HumanAccounts, MAX_REGISTRATION_BYTES, Network, OutboundAuthorization,
     Registration, Run, Socket, Stop, Version,

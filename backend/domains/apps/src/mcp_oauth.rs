@@ -1,5 +1,5 @@
 use super::{hash, human, one, query, secret};
-use crate::{AppError, AppState, AuthUser};
+use crate::{AppError, AppState, AuthUser, ports::Identity};
 use axum::{
     Form, Json, Router,
     extract::{
@@ -591,7 +591,7 @@ async fn revoke(
 }
 
 pub struct McpUser {
-    actor: AuthUser,
+    actor: Identity,
     client: String,
     scopes: Vec<String>,
     expires_at: i64,
@@ -599,11 +599,11 @@ pub struct McpUser {
 }
 
 impl McpUser {
-    pub fn actor(&self) -> &AuthUser {
+    pub fn actor(&self) -> &Identity {
         &self.actor
     }
 
-    pub fn into_actor(self) -> AuthUser {
+    pub fn into_actor(self) -> Identity {
         self.actor
     }
 
@@ -648,7 +648,7 @@ where
             AND g.expires_at>now() AND g.resource=$2 AND c.expires_at>now() AND NOT u.is_deactivated AND NOT u.is_bot",
             &[&hash(&format!("zoo_mcp_at_{bearer}")), RESOURCE]).await.map_err(|e| if matches!(e, AppError::NotFound(_)) { unauthorized() } else { e })?;
         Ok(Self {
-            actor: AuthUser {
+            actor: Identity {
                 id: value["id"].as_str().ok_or_else(unauthorized)?.to_owned(),
                 user_name: String::new(),
                 display_name: String::new(),

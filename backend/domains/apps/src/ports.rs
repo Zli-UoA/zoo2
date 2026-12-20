@@ -39,35 +39,57 @@ impl axum::extract::FromRef<AppState> for CredentialDb {
     }
 }
 
+/// Identity data returned by the host authenticator. It carries no management authority.
 #[derive(Clone)]
-pub struct AuthUser {
-    pub(crate) id: String,
-    pub(crate) user_name: String,
-    pub(crate) display_name: String,
+pub struct Identity {
+    pub id: String,
+    pub user_name: String,
+    pub display_name: String,
 }
 
-impl AuthUser {
-    /// Identity supplied by the host after authenticating a request.
-    pub fn authenticated(id: String, user_name: String, display_name: String) -> Self {
-        Self {
-            id,
-            user_name,
-            display_name,
-        }
-    }
-
+impl Identity {
     pub fn id(&self) -> &str {
         &self.id
     }
-    pub fn into_parts(self) -> (String, String, String) {
-        (self.id, self.user_name, self.display_name)
+}
+
+/// A request identity obtained through the configured host authenticator.
+///
+/// ```compile_fail
+/// use citadel_apps::ports::{AuthUser, Identity};
+/// let identity = Identity {
+///     id: "owner-id".into(),
+///     user_name: String::new(),
+///     display_name: String::new(),
+/// };
+/// let actor = AuthUser(identity);
+/// ```
+#[derive(Clone)]
+pub struct AuthUser(Identity);
+
+impl AuthUser {
+    pub(crate) fn into_identity(self) -> Identity {
+        self.0
     }
 }
 
-impl FromRequestParts<AppState> for AuthUser {
+impl std::ops::Deref for AuthUser {
+    type Target = Identity;
+
+    fn deref(&self) -> &Self::Target {
+        &self.0
+    }
+}
+
+impl<S: Send + Sync> FromRequestParts<S> for AuthUser
+where
+    AppState: axum::extract::FromRef<S>,
+{
     type Rejection = AppError;
-    async fn from_request_parts(parts: &mut Parts, state: &AppState) -> Result<Self, AppError> {
-        state.host.authenticate(parts).await
+
+    async fn from_request_parts(parts: &mut Parts, state: &S) -> Result<Self, AppError> {
+        let state: AppState = axum::extract::FromRef::from_ref(state);
+        state.host.authenticate(parts).await.map(Self)
     }
 }
 
@@ -121,7 +143,8 @@ pub trait DeliveryNotifications: Send + Sync + 'static {
 /// Implemented by the host that supplies trusted identities, persistence operations and validation.
 #[async_trait::async_trait]
 pub trait Host: Rbac {
-    async fn authenticate(&self, parts: &mut Parts) -> Result<AuthUser, AppError>;
+    /// Validate the human request credentials before returning identity data.
+    async fn authenticate(&self, parts: &mut Parts) -> Result<Identity, AppError>;
     fn socket_connection(&self) -> Box<dyn Send>;
     fn no_store(&self, response: axum::response::Response) -> axum::response::Response;
     fn revalidate_read(&self, response: axum::response::Response) -> axum::response::Response;

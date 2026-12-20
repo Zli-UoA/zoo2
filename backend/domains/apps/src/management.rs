@@ -49,11 +49,11 @@ pub async fn attach_webhook(
     host: &dyn crate::ports::Host,
     tx: &mut toasty::Transaction<'_>,
     user: &str,
-    owner: &str,
+    owner: &AuthUser,
     name: &str,
 ) -> Result<(), AppError> {
     toasty::sql::statement("INSERT INTO apps(id,owner_id,bot_user_id,name,status,manifest) VALUES($1,$2,$1,$3,'installed','{\"notification_only\":true,\"scopes\":[],\"events\":[]}')")
- .bind(user).bind(owner).bind(name).exec(tx).await?;
+ .bind(user).bind(owner.id()).bind(name).exec(tx).await?;
     host.link_webhook_account(tx, user).await?;
     toasty::sql::statement("INSERT INTO app_installations(id,app_id,revision,manifest) SELECT id,id,revision,manifest FROM apps WHERE id=$1").bind(user).exec(tx).await?;
     Ok(())

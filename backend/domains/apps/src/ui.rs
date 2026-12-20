@@ -1439,7 +1439,7 @@ async fn dismiss(
         "DELETE FROM app_ui WHERE id=$1 AND user_id=$2 AND kind IN('modal','ephemeral')",
     )
     .bind(id)
-    .bind(actor.id)
+    .bind(actor.id())
     .exec(&mut tx)
     .await?;
     tx.commit().await?;

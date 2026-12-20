@@ -88,7 +88,7 @@ pub fn router() -> Router<AppState> {
 async fn authorize(
     tx: &mut toasty::Transaction<'_>,
     state: &AppState,
-    actor: &AuthUser,
+    actor_id: &str,
     id: &str,
 ) -> Result<Channel, AppError> {
     Uuid::parse_str(id).map_err(|_| AppError::BadRequest("Invalid channel ID".into()))?;
@@ -98,13 +98,13 @@ async fn authorize(
         .await?
         .filter(|c| c.deleted_at.is_none() && !c.is_dm)
         .ok_or_else(|| AppError::NotFound("Channel not found".into()))?;
-    let admin = is_workspace_admin(tx, &actor.id, state.config.dev_auth_enabled).await?;
-    if channel.is_private && !admin && channel.created_user_id != actor.id {
+    let admin = is_workspace_admin(tx, actor_id, state.config.dev_auth_enabled).await?;
+    if channel.is_private && !admin && channel.created_user_id != actor_id {
         let member = ChannelUser::filter(
             ChannelUser::fields()
                 .channel_id()
                 .eq(id)
-                .and(ChannelUser::fields().user_id().eq(actor.id.as_str())),
+                .and(ChannelUser::fields().user_id().eq(actor_id)),
         )
         .first()
         .exec(&mut *tx)
@@ -113,7 +113,7 @@ async fn authorize(
             return Err(AppError::NotFound("Channel not found".into()));
         }
     }
-    if !can_manage_channel(&channel.created_user_id, &actor.id, admin, channel.is_dm) {
+    if !can_manage_channel(&channel.created_user_id, actor_id, admin, channel.is_dm) {
         return Err(AppError::Forbidden(
             "Only channel managers can manage webhooks".into(),
         ));
@@ -150,7 +150,7 @@ async fn list(
 ) -> Result<Json<ApiResponse<Vec<WebhookResponse>>>, AppError> {
     let mut db = state.db.clone();
     let mut tx = db.transaction().await?;
-    authorize(&mut tx, &state, &actor, &channel).await?;
+    authorize(&mut tx, &state, &actor.id, &channel).await?;
     let hooks = ChannelWebhook::filter(ChannelWebhook::fields().channel_id().eq(channel.as_str()))
         .exec(&mut tx)
         .await?;
@@ -162,7 +162,7 @@ async fn list(
 
 async fn create(
     State(state): State<AppState>,
-    actor: AuthUser,
+    actor: citadel_apps::ports::AuthUser,
     Path(channel): Path<String>,
     Json(payload): Json<CreateWebhook>,
 ) -> Result<Json<ApiResponse<WebhookResponse>>, AppError> {
@@ -174,7 +174,7 @@ async fn create(
     }
     let mut db = state.db.clone();
     let mut tx = db.transaction().await?;
-    let target = authorize(&mut tx, &state, &actor, &channel).await?;
+    let target = authorize(&mut tx, &state, &actor.id, &channel).await?;
     // 暗号化チャンネルには平文の Webhook を作れない（#358）。
     if target.encrypted {
         return Err(crate::routes::e2ee_channels::webhooks_forbidden());
@@ -202,7 +202,7 @@ async fn create(
         })
         .exec(&mut tx)
         .await?;
-        crate::apps::management::attach_webhook(&state, &mut tx, &user, &actor.id, name).await?;
+        crate::apps::management::attach_webhook(&state, &mut tx, &user, &actor, name).await?;
         user
     };
     toasty::sql::statement("INSERT INTO channel_user(channel_id,user_id,joined_at) VALUES($1,$2,CURRENT_TIMESTAMP) ON CONFLICT DO NOTHING").bind(channel.as_str()).bind(user.as_str()).exec(&mut tx).await?;
@@ -228,7 +228,7 @@ async fn remove(
 ) -> Result<Json<ApiResponse<String>>, AppError> {
     let mut db = state.db.clone();
     let mut tx = db.transaction().await?;
-    authorize(&mut tx, &state, &actor, &channel).await?;
+    authorize(&mut tx, &state, &actor.id, &channel).await?;
     let hook = find(&mut tx, &channel, &id).await?;
     ChannelWebhook::filter(ChannelWebhook::fields().id().eq(id.as_str()))
         .delete()
@@ -247,7 +247,7 @@ async fn rotate(
 ) -> Result<Json<ApiResponse<WebhookResponse>>, AppError> {
     let mut db = state.db.clone();
     let mut tx = db.transaction().await?;
-    authorize(&mut tx, &state, &actor, &channel).await?;
+    authorize(&mut tx, &state, &actor.id, &channel).await?;
     find(&mut tx, &channel, &id).await?;
     let secret = new_secret();
     ChannelWebhook::update_by_id(id.as_str())
@@ -331,7 +331,7 @@ async fn remove_unused_membership(
 async fn notification_app(
     tx: &mut toasty::Transaction<'_>,
     state: &AppState,
-    actor: &AuthUser,
+    actor: &citadel_apps::ports::AuthUser,
     app_id: &str,
 ) -> Result<String, AppError> {
     let app = crate::apps::can_manage(tx, state, actor, app_id).await?;
@@ -348,7 +348,7 @@ async fn notification_app(
 /// Webhooks posting as an app, limited to channels the actor manages; others are only counted.
 async fn list_for_app(
     State(state): State<AppState>,
-    actor: AuthUser,
+    actor: citadel_apps::ports::AuthUser,
     Path(app_id): Path<String>,
 ) -> Result<Json<serde_json::Value>, AppError> {
     let mut db = state.db.clone();
@@ -387,13 +387,13 @@ async fn list_for_app(
 
 async fn associate_app(
     State(state): State<AppState>,
-    actor: AuthUser,
+    actor: citadel_apps::ports::AuthUser,
     Path((channel, id)): Path<(String, String)>,
     Json(body): Json<AssociateApp>,
 ) -> Result<Json<ApiResponse<WebhookResponse>>, AppError> {
     let mut db = state.db.clone();
     let mut tx = db.transaction().await?;
-    authorize(&mut tx, &state, &actor, &channel).await?;
+    authorize(&mut tx, &state, actor.id(), &channel).await?;
     let bot = notification_app(&mut tx, &state, &actor, &body.app_id).await?;
     let bot = bot.as_str();
     let old = find(&mut tx, &channel, &id).await?;

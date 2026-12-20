@@ -15,6 +15,7 @@
 //! 暗号ストアにだけ置く）。
 
 use super::*;
+use crate::auth::AuthUser;
 use crate::routes::{
     e2ee as keys, e2ee::to_device, e2ee_channels, e2ee_cross_signing as cross_signing,
     response::ApiResponse,

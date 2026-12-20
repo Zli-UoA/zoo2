@@ -1,6 +1,6 @@
 //! External applications. Private platform tables never enter Electric shapes.
 use crate::db::rows::{one, query};
-use crate::ports::{AppState, AuthUser};
+use crate::ports::{AppState, AuthUser, Identity};
 use crate::*;
 use axum::{extract::FromRequestParts, http::request::Parts};
 use serde::{Deserialize, Serialize};
@@ -528,7 +528,7 @@ impl AppRole {
 }
 /// [`AppRole`] を一覧の SQL で求める式（`apps` の別名 `a`、`$1`=利用者、`$2`=管理者か）。NULL は役割なし。
 pub const ROLE_SQL: &str = "CASE WHEN a.owner_id=$1 THEN 'owner' WHEN $2::boolean THEN 'admin' WHEN EXISTS(SELECT 1 FROM app_collaborators c WHERE c.app_id=a.id AND c.user_id=$1) THEN 'collaborator' END";
-pub async fn app_role(
+pub(crate) async fn app_role(
     tx: &mut toasty::Transaction<'_>,
     state: &AppState,
     actor: &AuthUser,
@@ -554,7 +554,7 @@ pub async fn app_role(
     Ok((!found.is_empty()).then_some(AppRole::Collaborator))
 }
 /// App を管理できるか（開発者・管理者・コラボレーター）。
-pub async fn is_manager(
+pub(crate) async fn is_manager(
     tx: &mut toasty::Transaction<'_>,
     state: &AppState,
     actor: &AuthUser,
@@ -689,8 +689,8 @@ impl Principal {
     pub async fn session_active(&self, tx: &mut toasty::Transaction<'_>) -> Result<bool, AppError> {
         session_active(tx, &self.credential_id, &self.revision).await
     }
-    pub fn actor(&self) -> AuthUser {
-        AuthUser {
+    pub fn actor(&self) -> Identity {
+        Identity {
             id: self.user_id.clone(),
             user_name: String::new(),
             display_name: String::new(),

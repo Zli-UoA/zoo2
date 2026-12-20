@@ -127,7 +127,7 @@ pub async fn posting(
 }
 #[derive(Clone)]
 pub struct Actor {
-    pub(crate) user: AuthUser,
+    pub(crate) user: crate::ports::Identity,
     pub(crate) principal: Option<Principal>,
 }
 impl FromRequestParts<AppState> for Actor {
@@ -147,26 +147,28 @@ impl FromRequestParts<AppState> for Actor {
             })
         } else {
             Ok(Self {
-                user: AuthUser::from_request_parts(parts, state).await?,
+                user: <AuthUser as FromRequestParts<AppState>>::from_request_parts(parts, state)
+                    .await?
+                    .into_identity(),
                 principal: None,
             })
         }
     }
 }
 impl Actor {
-    pub fn authenticated_user(user: AuthUser) -> Self {
+    pub fn for_user(user: crate::ports::Identity) -> Self {
         Self {
             user,
             principal: None,
         }
     }
-    pub fn require(&self, scope: &str) -> Result<(), AppError> {
+    pub(crate) fn require(&self, scope: &str) -> Result<(), AppError> {
         if let Some(p) = &self.principal {
             p.require(scope)?;
         }
         Ok(())
     }
-    pub async fn admin(
+    pub(crate) async fn admin(
         &self,
         tx: &mut toasty::Transaction<'_>,
         state: &AppState,
@@ -194,7 +196,7 @@ impl Actor {
         let v=one(tx,"SELECT json_build_object('id',c.id,'creator',c.created_user_id,'is_dm',c.is_dm,'is_private',c.is_private,'member',EXISTS(SELECT 1 FROM channel_user cu WHERE cu.channel_id=c.id AND cu.user_id=$2))::text FROM channels c WHERE c.id=$1 AND c.deleted_at IS NULL AND (NOT $3::boolean OR c.archive_at IS NULL) AND (EXISTS(SELECT 1 FROM channel_user cu WHERE cu.channel_id=c.id AND cu.user_id=$2) OR NOT $3::boolean AND NOT c.is_private AND NOT c.is_dm AND NOT EXISTS(SELECT 1 FROM users WHERE id=$2 AND is_guest))",&[channel,&self.user.id,if write{"true"}else{"false"}]).await?;
         Ok(v)
     }
-    pub async fn channel_manager(
+    pub(crate) async fn channel_manager(
         &self,
         tx: &mut toasty::Transaction<'_>,
         state: &AppState,

@@ -13,7 +13,8 @@ pub mod ui;
 pub mod zap;
 
 pub(crate) use crate::db::{one, query};
-use crate::{auth::AuthUser, error::AppError, state::AppState};
+use crate::{error::AppError, state::AppState};
+use citadel_apps::ports::AuthUser;
 pub use citadel_apps::{
     ADDRESSED_SCOPE, DEFAULT_RATE_LIMIT_PER_MINUTE, E2EE_DEVICE_SCOPE, EVENTS, Manifest, Principal,
     SCOPES, UNJOINED_SCOPE, audit, bot_can_chat, hash, secret, validate_https,
@@ -119,7 +120,10 @@ impl From<citadel_media::ResourceError> for AppError {
     }
 }
 
-pub async fn human(tx: &mut toasty::Transaction<'_>, actor: &AuthUser) -> Result<(), AppError> {
+pub(crate) async fn human(
+    tx: &mut toasty::Transaction<'_>,
+    actor: &crate::auth::AuthUser,
+) -> Result<(), AppError> {
     human_by_id(tx, &actor.id).await
 }
 pub async fn human_by_id(tx: &mut toasty::Transaction<'_>, user: &str) -> Result<(), AppError> {
@@ -132,7 +136,7 @@ pub async fn can_manage(
     id: &str,
 ) -> Result<Value, AppError> {
     let state = axum::extract::FromRef::from_ref(state);
-    Ok(citadel_apps::can_manage(tx, &state, &actor.clone().into(), id).await?)
+    Ok(citadel_apps::can_manage(tx, &state, actor, id).await?)
 }
 pub async fn can_view(
     tx: &mut toasty::Transaction<'_>,
@@ -141,7 +145,7 @@ pub async fn can_view(
     id: &str,
 ) -> Result<Value, AppError> {
     let state = axum::extract::FromRef::from_ref(state);
-    Ok(citadel_apps::can_view(tx, &state, &actor.clone().into(), id).await?)
+    Ok(citadel_apps::can_view(tx, &state, actor, id).await?)
 }
 
 pub(crate) fn router(state: &AppState) -> axum::Router<AppState> {

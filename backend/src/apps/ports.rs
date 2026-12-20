@@ -6,8 +6,8 @@ use axum::{
 use citadel_apps::{
     AppError,
     ports::{
-        AppState as AppsState, AuthUser, Channel, DeliveryListener, DeliveryNotifications, Format,
-        Host, Maintenance, Message, Rbac, UploadedEmoji,
+        AppState as AppsState, Channel, DeliveryListener, DeliveryNotifications, Format, Host,
+        Identity, Maintenance, Message, Rbac, UploadedEmoji,
     },
 };
 use serde_json::Value;
@@ -33,19 +33,22 @@ impl FromRef<AppState> for citadel_apps::ports::CredentialDb {
     }
 }
 
-impl From<crate::auth::AuthUser> for AuthUser {
+impl From<crate::auth::AuthUser> for Identity {
     fn from(actor: crate::auth::AuthUser) -> Self {
-        Self::authenticated(actor.id, actor.user_name, actor.display_name)
+        Self {
+            id: actor.id,
+            user_name: actor.user_name,
+            display_name: actor.display_name,
+        }
     }
 }
 
-impl From<AuthUser> for crate::auth::AuthUser {
-    fn from(actor: AuthUser) -> Self {
-        let (id, user_name, display_name) = actor.into_parts();
+impl From<Identity> for crate::auth::AuthUser {
+    fn from(actor: Identity) -> Self {
         Self {
-            id,
-            user_name,
-            display_name,
+            id: actor.id,
+            user_name: actor.user_name,
+            display_name: actor.display_name,
         }
     }
 }
@@ -106,7 +109,7 @@ impl DeliveryNotifications for BackendPorts {
 
 #[async_trait::async_trait]
 impl Host for AppState {
-    async fn authenticate(&self, parts: &mut Parts) -> Result<AuthUser, AppError> {
+    async fn authenticate(&self, parts: &mut Parts) -> Result<Identity, AppError> {
         Ok(crate::auth::AuthUser::from_request_parts(parts, self)
             .await?
             .into())
