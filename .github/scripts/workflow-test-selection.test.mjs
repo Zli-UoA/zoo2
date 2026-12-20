@@ -494,7 +494,7 @@ test('domain inputs union HTTP, fixture and SQL consumers without guessing new m
   }
   assert.deepEqual(BUDGET_WORKFLOWS.filter(key => mixed[key]), BUDGET_WORKFLOWS.slice(0, 3));
   const shared = plan('media/src/import.sql', 'slack/src/import.sql', 'apps/src/new/handler.rs');
-  assert.deepEqual(shared['ci-backend'].backend.packages, ['backend', 'citadel-apps', 'citadel-media', 'citadel-slack']);
+  assert.equal(shared['ci-backend'].backend.packages, undefined);
   assert.ok(shared['ci-backend'].backend.full);
   assert.ok(BUDGET_WORKFLOWS.every(key => shared[key]));
 });
@@ -708,5 +708,37 @@ test('migrated Calls phone paths stay outside frontend authentication CI', () =>
       assert.equal(matches(`backend/domains/calls/src/${module}.rs`), false, event);
     }
     assert.ok(matches('backend/src/auth.rs'));
+  }
+});
+
+test('moved Apps modules select their consumers and preserve conservative fallbacks', t => {
+  if (!hasTomllib) return t.skip('Requires tomllib');
+  const apps = { status: 'M', path: 'backend/domains/apps/src/delivery.rs' };
+  const calls = { status: 'M', path: 'backend/domains/calls/src/lib.rs' };
+  const read = name => readFileSync(new URL('../workflows/' + name + '.yaml', import.meta.url), 'utf8');
+  const queue = changes => selectMergeQueue('a'.repeat(40), read,
+    () => changes.map(({ status, path }) => status + '\0' + path + '\0').join(''));
+  for (const plan of [selectPrPlans([apps, calls]), queue([apps, calls])]) {
+    assert.ok(plan['ci-components-query-budget']);
+    assert.ok(plan['ci-phone-query-budget']);
+    assert.ok(plan['ci-home-query-budget']);
+  }
+  const { backend } = selectPrPlans([apps, calls])['ci-backend'];
+  assert.deepEqual(backend.packages, ['backend', 'citadel-apps', 'citadel-calls']);
+  const isolated = selectPrPlans([apps])['ci-backend'].backend;
+  assert.ok(isolated.legs.includes('roles'));
+  for (const target of ['activitypub_test', 'standard_apps_test', 'app_event_sources_test', 'dispatcher_api_test']) {
+    assert.ok(isolated.targets.includes(target), target);
+    assert.ok(backend.targets.includes(target), target);
+  }
+  assert.ok(backend.targets.includes('calls_test'));
+  for (const change of [
+    { status: 'A', path: 'backend/domains/apps/src/unclassified.rs' },
+    { status: 'D', path: 'backend/src/apps/delivery.rs' },
+  ]) {
+    const plan = selectPrPlans([apps, change]);
+    assert.ok(plan['ci-backend'].backend.full);
+    assert.equal(plan['ci-backend'].backend.packages, undefined);
+    assert.ok(BUDGET_WORKFLOWS.every(name => plan[name] && queue([apps, change])[name]));
   }
 });

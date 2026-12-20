@@ -89,7 +89,7 @@ impl AppClientContext {
         Self::new(timezone.as_deref(), locale)
     }
 
-    /// サーバーが 400 にする形（長さと使える文字。`backend/src/apps/ui.rs` の `client_context`）の値は
+    /// サーバーが 400 にする形（長さと使える文字。`backend/domains/apps/src/ui.rs` の `client_context`）の値は
     /// 送らない。送らなければ、App は既定のタイムゾーン・言語を使う。
     pub fn new(timezone: Option<&str>, locale: &str) -> Self {
         Self {

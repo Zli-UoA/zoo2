@@ -26,6 +26,11 @@ const federation = [...queue, 'activitypub_test', 'home_test', 'home_query_test'
 const inbox = ['notifications_test', 'notification_visibility_test', 'notification_context_test',
   'notification_storage_test', 'notification_settings_test', 'thread_reply_gate_test', 'push_test',
   'e2ee_channels_test', 'e2ee_plaintext_features_test'];
+const appPlatform = ['apps_test', 'app_event_sources_test', 'app_console_test', 'apps_migration_test',
+  'standard_apps_test', 'dispatcher_api_test', 'channel_webhooks_test', 'components_query_budget_test',
+  'message_components_test', 'e2ee_bot_devices_test', 'e2ee_channels_test', 'e2ee_convert_test',
+  'e2ee_plaintext_features_test', 'e2ee_to_device_test', 'slack_link_test'];
+const zap = ['apps_test', 'app_console_test', 'standard_apps_test', 'message_components_test'];
 const notifyDelivery = [...apns, ...inbox, 'e2ee_to_device_test'];
 const integrations = new Map([
   ...[
@@ -58,6 +63,9 @@ const integrations = new Map([
   ['notify/tests/fixtures/authorization.rs', notifyDelivery],
   ['notify/src/missed_calls.rs', [...apns, 'notifications_test', 'notification_visibility_test',
     'notification_context_test', 'notification_storage_test', 'notification_settings_test']],
+  ['apps/src/delivery.rs', [...appPlatform, ...federation, ...zap]],
+  ...['dispatch_metrics.rs', 'files.rs', 'grants.rs', 'management.rs', 'mcp_oauth.rs',
+    'oauth.rs', 'ui.rs'].map(file => ['apps/src/' + file, appPlatform]),
   ['apps/src/component_backfill.rs', ['components_query_budget_test', 'message_components_test',
     'apps_test', 'app_event_sources_test', 'slack_link_test']],
   ['apps/src/notification_webhooks.rs', ['channel_webhooks_test', 'apps_migration_test',
@@ -76,7 +84,7 @@ const integrations = new Map([
   ]),
   ['slack/src/queue_due.sql', queue],
   ...['lib.rs', 'error.rs', 'outbound.rs', 'rows.rs'].map(file => [
-    'zap/src/' + file, ['apps_test', 'app_console_test', 'standard_apps_test', 'message_components_test'],
+    'zap/src/' + file, zap,
   ]),
 ]);
 const domainPrefix = 'backend/domains/';
@@ -138,7 +146,7 @@ export function backendPackages(changes, graph, routeTestTargets = {}) {
       if (!Object.hasOwn(budgets, name) || name === 'citadel-core') return;
       const file = path.slice(domainPrefix.length);
       if (domain[3] === 'sql' && !knownSql.has(file) && !integrations.has(file)) return;
-      if (['citadel-calls', 'citadel-notify', 'citadel-federation', 'citadel-zap'].includes(name) && !integrations.has(file) &&
+      if (['citadel-apps', 'citadel-calls', 'citadel-notify', 'citadel-federation', 'citadel-zap'].includes(name) && !integrations.has(file) &&
           !['federation/src/lib.rs', 'federation/src/repository.rs', 'federation/src/post_delivery.rs', 'federation/src/error.rs'].includes(file)) return;
       if (name === 'citadel-media' && domain[3] === 'rs' && !mediaRust.has(file)) return;
       affected.add(name);
@@ -189,6 +197,9 @@ export function domainBudgets(changes, packages) {
     if (changes.some(({ path }) => path.endsWith('/notify/src/federated.rs'))) {
       selected.add('ci-home-query-budget');
     }
+  }
+  if (changes.some(({ path }) => path === 'backend/domains/apps/src/delivery.rs')) {
+    selected.add('ci-home-query-budget');
   }
   return selected.size ? selected : undefined;
 }

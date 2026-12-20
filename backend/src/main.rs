@@ -78,7 +78,9 @@ async fn main() -> anyhow::Result<()> {
     let emoji_worker = tokio::spawn(backend::emoji_service::worker(state.clone()));
     let thread_archive_worker = tokio::spawn(backend::routes::threads::worker(state.clone()));
     let e2ee_worker = tokio::spawn(backend::routes::e2ee::worker(state.clone()));
-    let mcp_cleanup = tokio::spawn(backend::apps::mcp_oauth::cleanup(state.clone()));
+    let mcp_cleanup = tokio::spawn(backend::apps::mcp_oauth::cleanup(
+        axum::extract::FromRef::from_ref(&state),
+    ));
     let app = create_router_with_integrations(state.clone(), integrations);
     let (mcp_stop, mut mcp_stopped) = tokio::sync::watch::channel(false);
     let mcp_server = if let Some(port) = std::env::var("MCP_INTERNAL_PORT")

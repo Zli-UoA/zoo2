@@ -1553,8 +1553,8 @@ pub(crate) async fn update_message(
         // 進めた revision との競合（409）より先に返す。コミットの前の確かめ直しも残す。
         crate::apps::grants::after_row_lock(
             &mut tx,
-            &unjoined.credential_id,
-            &unjoined.installation_id,
+            unjoined.credential_id(),
+            unjoined.installation_id(),
             !live.is_empty(),
             AppError::NotFound(format!("Message not found: {id}")),
             Some((unjoined, &message.channel_id, state.config.dev_auth_enabled)),

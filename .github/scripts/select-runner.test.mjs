@@ -288,7 +288,7 @@ test('search query budgets are mandatory in the merge queue', () => {
 test('message component query budgets are mandatory in the merge queue', () => {
   const readWorkflow = name => readFileSync(new URL(`.github/workflows/${name}.yaml`, root), 'utf8');
   const key = 'ci-components-query-budget';
-  for (const path of ['backend/src/apps/ui.rs', 'backend/src/apps/delivery.rs', 'backend/src/components/backfill.rs', 'backend/tests/components_query_budget_test.rs', 'infra/db/schema.sql', 'infra/db/compare-components-work.py', `.github/workflows/${key}.yaml`]) {
+  for (const path of ['backend/src/apps/ui.rs', 'backend/domains/apps/src/delivery.rs', 'backend/src/components/backfill.rs', 'backend/tests/components_query_budget_test.rs', 'infra/db/schema.sql', 'infra/db/compare-components-work.py', `.github/workflows/${key}.yaml`]) {
     assert.equal(selectWorkflows([path], readWorkflow)[key], true, path);
   }
   assert.equal(selectWorkflows(['docs/example.md'], readWorkflow)[key], false);

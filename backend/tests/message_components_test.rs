@@ -135,8 +135,13 @@ async fn fixture_with_events(events: Value) -> anyhow::Result<Fixture> {
     .await?;
     let installation = i["id"].as_str().unwrap().to_owned();
     // Seed the user's explicit consent using the same credential minting code as OAuth.
-    let credentials =
-        apps::mint(&mut tx, &installation, Some(&owner), &json!(apps::SCOPES)).await?;
+    let credentials = citadel_apps::test_support::mint(
+        &mut tx,
+        &installation,
+        Some(&owner),
+        &json!(apps::SCOPES),
+    )
+    .await?;
     let grant = credentials["access_token"].as_str().unwrap().to_owned();
     let grant_refresh = credentials["refresh_token"].as_str().unwrap().to_owned();
     tx.commit().await?;

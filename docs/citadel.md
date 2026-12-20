@@ -95,7 +95,9 @@ ZIP・差分同期は [Slack の取り込みと専用ロール](slack-core.md) �
 `backend/domains/federation/src/activitypub/` は Actor と Note の組み立て、署名と受信処理、
 再試行と配送、外部投稿と画像の取得・キャッシュ、連合の読み書きを担当する。backend は
 HTTP の認証・抽出・応答、Unix ソケットのブリッジ、ワーカーの起動、Toasty のモデル登録を担当する。
-接続元 IP と公開 HTTPS 宛先の検証は backend の `outbound_http` に置き、App・ZAP でも使う。
+接続元 IP と連合・ZAP の公開 HTTPS 宛先は backend の `outbound_http` で検証する。
+公開 IP の判定には Apps 配信と共通の `backend/domains/apps/src/delivery.rs` の `public_ip` を使う。
+このファイルの変更では Apps・連合・ZAP の検証と、コンポーネント・Home のクエリ予算を選ぶ。
 
 Media の画像処理、Notify の書き込み、Core のチャンネルリアクションは、backend が実装する
 操作別のトレイトを介して呼ぶ。Notify の書き込みには連合処理と同じトランザクションを渡し、
@@ -104,6 +106,20 @@ Media の画像処理、Notify の書き込み、Core のチャンネルリア�
 
 登録済みの Federation の実装変更では連合・Home の統合テストと DB 予算検証を選ぶ。
 専用ロールと停止・再試行は backend の `activitypub::` 配下で実行する。
+
+### Apps の実装境界
+
+`backend/domains/apps` は、App の認可と OAuth／MCP、管理、イベント、ファイル、投稿許可、UI、
+配信の ACK・再試行を担当する。所有テーブルの読み書きとユースケースを同じ crate に置くことで、
+App の認可からトランザクションの確定までを同じ変更単位で検証できる。
+`backend/src/apps` は HTTP／WebSocket のルート合成と、Core・Media・E2EE・RBAC・カード変換・
+PostgreSQL LISTEN のアダプターを提供する。Core と Media の操作は所有元に委譲し、
+呼び出し元の Toasty トランザクションをそのまま渡す。
+
+既存の `zoo-components` の部品型をポートの入出力に使い、カードの解釈と入力形式の変換は
+backend が担当する。App の DB 行取得は `backend/domains/apps/src/db/rows.rs` 内に閉じる。
+配信先の署名鍵は配信処理と承認済みの管理 API に限り、配信バッチの候補確認テストには
+`test-support` でインストール ID のみを返す。
 
 ### ZAP の実装境界
 
@@ -470,15 +486,16 @@ Home への同期、平文検査は同条件で各 0.172〜1.321 ms。単発の�
 
 各ドメインは操作名と、呼び出しに必要な入力・結果・エラーだけを公開する。
 Core と Media の行取得、Federation の配送リポジトリなどは非公開モジュールに置く。
-backend の任意 SQL を受ける `apps::query` と `apps::one` は crate 内に限る。
-統合テストは `tests/support/test_db.rs` から同じ行取得処理を読み込む。
+Apps、backend の `db::query` と `db::one`、および統合テストの行取得処理は
+`backend/domains/apps/src/db/rows.rs` をそれぞれ非公開モジュールとして読み込む。
+backend の DB エラー分類には Apps の分類を使い、HTTP や RPC 用のエラー型へ変換する。
 Slack の取り込みでは Core・Media・Slack の固定コマンドを呼び出し、
 呼び出し元がトランザクションを管理する。配送監視用のキュー照会も固定 SQL を使う。
 
 backend パッケージを含む `cargo check`・`cargo build`・`cargo test` は、
 `build.rs` から Python 3 で `check_domains.py` を実行する。
-8 crate の直接依存（開発用・ビルド用・対象環境別も含む）、表の所有、静的 SQL の
-越境書き込みを一括で検査する。`legacy-writes.json` は空のままにする。
+8 ドメイン間の直接依存（開発用・ビルド用・対象環境別も含む）、表の所有、静的 SQL の
+越境書き込みを一括で検査する。Apps の既存部品型への依存も検査対象に含める。`legacy-writes.json` は空のままにする。
 Cargo はマニフェスト・ロックファイル、検査スクリプト・例外一覧、`src/`・`domains/`、
 そこから参照する外部 SQL、スキーマの更新を追跡する。変更がなければ再実行しない。
 ドメイン単体のビルドでは全体検査は走らない。手動実行は backend で `python3 check_domains.py`。

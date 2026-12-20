@@ -1,3 +1,4 @@
+use crate::error::AppError;
 use crate::models::{
     Attachment, Channel, ChannelNote, ChannelUser, ChannelWebhook, Message, MessageReaction,
     Notification, Role, User, UserIdentity, UserRole,
@@ -331,3 +332,7 @@ mod tests {
         );
     }
 }
+
+#[path = "../domains/apps/src/db/rows.rs"]
+mod rows;
+pub(crate) use rows::{one, query};

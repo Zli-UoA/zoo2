@@ -1,5 +1,5 @@
 use crate::error::AppError;
-use std::{net::IpAddr, time::Duration};
+use std::time::Duration;
 
 pub(crate) mod client_ip;
 mod zap;
@@ -47,33 +47,7 @@ pub(crate) async fn resolve_public_https(
     }
     Ok(addresses)
 }
-pub(crate) fn public_ip(ip: IpAddr) -> bool {
-    match ip {
-        IpAddr::V4(v) => {
-            let o = v.octets();
-            !v.is_private()
-                && !v.is_loopback()
-                && !v.is_link_local()
-                && !v.is_multicast()
-                && !v.is_unspecified()
-                && !v.is_broadcast()
-                && o[0] != 0
-                && o[0] < 224
-                && !(o[0] == 100 && (64..128).contains(&o[1]))
-                && !(o[0] == 192 && o[1] == 0)
-                && !(o[0] == 198 && (o[1] == 18 || o[1] == 19))
-                && !v.is_documentation()
-        }
-        IpAddr::V6(v) => {
-            if let Some(v4) = v.to_ipv4_mapped() {
-                return public_ip(IpAddr::V4(v4));
-            }
-            let seg = v.segments();
-            (seg[0] & 0xe000) == 0x2000
-                && !(seg[0] == 0x2001 && (seg[1] <= 0x01ff || seg[1] == 0x0db8))
-        }
-    }
-}
+pub(crate) use citadel_apps::delivery::public_ip;
 
 #[cfg(test)]
 mod tests {

@@ -264,9 +264,10 @@ impl Env {
             "messages:write",
             "files:write"
         ]);
-        let token = backend::apps::mint(&mut tx, &app.installation, Some(user), &scopes)
-            .await
-            .unwrap();
+        let token =
+            citadel_apps::test_support::mint(&mut tx, &app.installation, Some(user), &scopes)
+                .await
+                .unwrap();
         tx.commit().await.unwrap();
         token["access_token"].as_str().unwrap().to_string()
     }
