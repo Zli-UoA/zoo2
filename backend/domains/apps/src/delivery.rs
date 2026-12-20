@@ -156,7 +156,6 @@ async fn claim_filtered(
 #[derive(Clone, Copy)]
 pub enum DeliveryTarget<'a> {
     Http(&'a str, &'a str),
-    WebSocket(&'a str),
     Session(&'a str, &'a str),
     Terminal,
 }
@@ -183,6 +182,17 @@ async fn can_send_before(
     target: DeliveryTarget<'_>,
     deadline: tokio::time::Instant,
 ) -> Result<bool, AppError> {
+    let field = |key: &str| {
+        event[key]
+            .as_str()
+            .filter(|value| !value.is_empty())
+            .ok_or_else(|| AppError::BadRequest(format!("Missing or invalid {key}")))
+    };
+    let mut params = vec![field("delivery_id")?, field("ack_token")?];
+    let payload = event
+        .get("event")
+        .filter(|value| value.is_object())
+        .ok_or_else(|| AppError::BadRequest("Missing or invalid event".into()))?;
     let mut db = db.clone();
     let mut tx = db.transaction().await?;
     // Future の破棄だけでは PostgreSQL のロック待ちは止まらない。
@@ -199,10 +209,6 @@ async fn can_send_before(
         &[&format!("{millis}ms")],
     )
     .await?;
-    let mut params = vec![
-        event["delivery_id"].as_str().unwrap(),
-        event["ack_token"].as_str().unwrap(),
-    ];
     // HTTP ワーカーには app_credentials.id の参照権限を与えない。
     // SQL に埋め込むのは固定の条件だけで、接続ごとの値はすべてバインドする。
     let destination = match target {
@@ -210,12 +216,7 @@ async fn can_send_before(
             params.extend([url, signing]);
             "i.manifest::jsonb->>'transport'='http' AND i.manifest::jsonb->>'event_url'=$3 AND i.signing_secret=$4"
         }
-        DeliveryTarget::WebSocket(credential) | DeliveryTarget::Session(credential, _) => {
-            let revision = if let DeliveryTarget::Session(_, revision) = target {
-                revision
-            } else {
-                ""
-            };
+        DeliveryTarget::Session(credential, revision) => {
             params.extend([credential, revision]);
             r#"i.manifest::jsonb->>'transport'='websocket' AND i.active AND EXISTS (
                 WITH connected AS MATERIALIZED (
@@ -248,7 +249,7 @@ async fn can_send_before(
  AND app_delivery_allowed(delivery)"#
     );
     let rows = query(&mut tx, &sql, &params).await?;
-    Ok(rows.first() == Some(&event["event"]))
+    Ok(rows.first() == Some(payload))
 }
 
 /// ACK を記録し、成功時はイベント作成から ACK までの秒数を返す。
@@ -731,6 +732,7 @@ SELECT json_build_object('expiry',max(expires_at),'id',max(id))::text FROM page
 
 /// HTTP 配信と配信履歴（30 日保持）の削除のループ。`shutdown` が true になると新しい配信（リース）を取らず、
 /// 実行中の 1 回分を終えてから戻る。
+#[cfg(feature = "test-support")]
 pub async fn http_loop(db: toasty::Db, shutdown: tokio::sync::watch::Receiver<bool>) {
     http_loop_with(
         db,
@@ -848,6 +850,7 @@ pub(crate) async fn http_candidates(db: &toasty::Db) -> Result<Vec<Value>, AppEr
 }
 
 /// Run one bounded dispatch batch, also used by the periodic worker.
+#[cfg(feature = "test-support")]
 pub async fn http_pass(db: &toasty::Db) -> Result<(), AppError> {
     let (_keep, never_stops) = tokio::sync::watch::channel(false);
     http_pass_until(db, &never_stops).await.map(|_| ())
@@ -1096,6 +1099,7 @@ async fn http_install(
 }
 
 /// API 側の期限切れ行の削除と、配信履歴の 30 日保持の両方。
+#[cfg(feature = "test-support")]
 pub async fn cleanup(db: &toasty::Db) -> Result<(), AppError> {
     cleanup_expired(db).await?;
     cleanup_deliveries(db).await

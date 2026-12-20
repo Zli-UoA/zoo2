@@ -6,6 +6,7 @@ use axum::{
     http::{Request, StatusCode},
 };
 use backend::{config::Config, db::init_db, routes::create_router, state::AppState};
+use citadel_apps::test_support::delivery as delivery_test;
 use serde_json::{Value, json};
 use tower::ServiceExt;
 use uuid::Uuid;
@@ -167,9 +168,7 @@ async fn app_approval_auth_channel_events_and_revocation() -> anyhow::Result<()>
     .await?;
     let installation = installs[0]["id"].as_str().unwrap();
     drop(tx);
-    let event = backend::apps::delivery::claim(&db, installation)
-        .await?
-        .unwrap();
+    let event = delivery_test::claim(&db, installation).await?.unwrap();
     assert_eq!(event["event"]["type"], "message.created");
     assert_eq!(event["event"]["actor_id"], owner);
     let (status, users) = req(&app, "GET", "/api/users", &owner, Value::Null).await;
@@ -1398,7 +1397,7 @@ async fn reapproval_invalidates_old_codes_tokens_and_queued_events() -> anyhow::
     .await?;
     drop(tx);
     assert!(
-        backend::apps::delivery::claim(&state.db, row["id"].as_str().unwrap())
+        delivery_test::claim(&state.db, row["id"].as_str().unwrap())
             .await?
             .is_none()
     );
@@ -1778,7 +1777,7 @@ async fn workspace_commands_and_mentions_reach_apps_outside_their_channels() -> 
     .unwrap();
     assert_eq!(data["channel_name"], named[0]["name"]);
     // The bot is not a member, yet the queued event is claimable.
-    let claimed = backend::apps::delivery::claim(&state.db, &installation)
+    let claimed = delivery_test::claim(&state.db, &installation)
         .await?
         .expect("the addressed command is delivered");
     assert_eq!(claimed["event"]["id"], event_id.as_str());
@@ -2161,7 +2160,7 @@ async fn unjoined_posts_follow_the_event_context_and_post_grants() -> anyhow::Re
     assert_eq!(status, StatusCode::FORBIDDEN, "{v}");
     assert_eq!(code(&v), "APP_CONTEXT_EXPIRED");
     // The socket claim records the first delivery.
-    let claimed = backend::apps::delivery::claim(&state.db, &installation)
+    let claimed = delivery_test::claim(&state.db, &installation)
         .await?
         .expect("the command is delivered");
     assert_eq!(claimed["event"]["id"], event.as_str());
@@ -3193,7 +3192,7 @@ async fn post_grants_are_capped_and_expire() -> anyhow::Result<()> {
         );
     }
     // Maintenance revokes the expired grant, which frees one slot.
-    backend::apps::delivery::cleanup_expired(&state.db).await?;
+    delivery_test::cleanup_expired(&state.db).await?;
     let results = futures_util::future::join_all(events.iter().cloned().map(create)).await;
     let ok = results
         .iter()
@@ -3217,7 +3216,7 @@ async fn post_grants_are_capped_and_expire() -> anyhow::Result<()> {
     // Revoked grants are deleted 30 days after revocation, post audits after 90 days; admin audits stay.
     sql(&state,"UPDATE app_post_grants SET revoked_at=now()-interval '31 days' WHERE id=$1 RETURNING '{}'::text",&[grant["id"].as_str().unwrap()]).await?;
     sql(&state,"UPDATE app_audit_log SET created_at=now()-interval '91 days' WHERE app_id=$1 RETURNING '{}'::text",&[&app_id]).await?;
-    backend::apps::delivery::cleanup_expired(&state.db).await?;
+    delivery_test::cleanup_expired(&state.db).await?;
     let left = sql(&state,"SELECT json_build_object('grant',(SELECT count(*) FROM app_post_grants WHERE id=$1),'posts',(SELECT count(*) FROM app_audit_log WHERE app_id=$2 AND action LIKE 'unjoined.%'),'admin',(SELECT count(*) FROM app_audit_log WHERE app_id=$2 AND action NOT LIKE 'unjoined.%'))::text",&[grant["id"].as_str().unwrap(),&app_id]).await?;
     assert_eq!(left[0]["grant"], 0, "{left:?}");
     assert_eq!(left[0]["posts"], 0, "{left:?}");
@@ -5863,7 +5862,7 @@ async fn the_first_delivery_time_is_taken_after_the_dispatch_lock() -> anyhow::R
     let claim = tokio::spawn({
         let db = state.db.clone();
         let installation = installation.clone();
-        async move { backend::apps::delivery::claim(&db, &installation).await }
+        async move { delivery_test::claim(&db, &installation).await }
     });
     wait_for_waiter(&state, &holder, "the claim").await?;
     tokio::time::sleep(std::time::Duration::from_millis(1500)).await;

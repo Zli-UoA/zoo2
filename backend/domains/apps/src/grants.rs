@@ -744,7 +744,7 @@ async fn revoke_grant(
     Ok(Json(row))
 }
 
-/// 保守処理（[`super::delivery::cleanup_expired`]、毎分）: 期限切れのグラントを失効させ、失効から
+/// 保守処理（[`super::dispatch::cleanup_expired`]、毎分）: 期限切れのグラントを失効させ、失効から
 /// [`REVOKED_GRANT_RETENTION`] を過ぎたグラントと、[`POST_AUDIT_RETENTION`] を過ぎた投稿の監査を消す。
 /// それぞれ部分索引を古い順に最大 [`MAINTENANCE_BATCH`] 件だけ読み、残りは次の回に回す。
 /// 期限切れの失効は監査に書かない（グラントの行に revoked_at と expires_at が残る）。

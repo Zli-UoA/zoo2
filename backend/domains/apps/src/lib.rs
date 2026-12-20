@@ -427,7 +427,14 @@ mod platform;
 pub mod ports;
 pub use error::AppError;
 pub use platform::*;
-pub mod delivery;
+#[path = "delivery.rs"]
+mod dispatch;
+pub mod delivery {
+    pub use super::dispatch::{
+        http_loop_with, listen_for_deliveries, maintenance_loop, public_ip,
+        refresh_queue_metrics, router, verify_endpoint,
+    };
+}
 pub mod dispatch_metrics;
 pub mod events;
 pub mod files;
@@ -469,6 +476,14 @@ pub mod resources;
 pub mod test_support {
     use super::*;
 
+    pub mod delivery {
+        pub use crate::dispatch::{
+            DeliveryTarget, ack, can_send, claim, claim_http, cleanup, cleanup_deliveries,
+            cleanup_expired, defer_install, http_loop, http_pass, http_pass_until,
+            prune_delivery_queue,
+        };
+    }
+
     pub async fn mint(
         tx: &mut toasty::Transaction<'_>,
         installation: &str,
@@ -495,7 +510,7 @@ pub mod test_support {
     }
 
     pub async fn http_candidate_ids(db: &toasty::Db) -> Result<Vec<String>, AppError> {
-        Ok(delivery::http_candidates(db)
+        Ok(dispatch::http_candidates(db)
             .await?
             .into_iter()
             .map(|row| row["id"].as_str().expect("installation ID").to_owned())
