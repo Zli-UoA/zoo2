@@ -721,13 +721,17 @@ test('moved Apps modules select their consumers and preserve conservative fallba
   for (const plan of [selectPrPlans([apps, calls]), queue([apps, calls])]) {
     assert.ok(plan['ci-components-query-budget']);
     assert.ok(plan['ci-phone-query-budget']);
-    assert.ok(!plan['ci-home-query-budget']);
+    assert.ok(plan['ci-home-query-budget']);
   }
   const { backend } = selectPrPlans([apps, calls])['ci-backend'];
   assert.deepEqual(backend.packages, ['backend', 'citadel-apps', 'citadel-calls']);
-  for (const target of ['app_event_sources_test', 'dispatcher_api_test', 'calls_test']) {
+  const isolated = selectPrPlans([apps])['ci-backend'].backend;
+  assert.ok(isolated.legs.includes('roles'));
+  for (const target of ['activitypub_test', 'standard_apps_test', 'app_event_sources_test', 'dispatcher_api_test']) {
+    assert.ok(isolated.targets.includes(target), target);
     assert.ok(backend.targets.includes(target), target);
   }
+  assert.ok(backend.targets.includes('calls_test'));
   for (const change of [
     { status: 'A', path: 'backend/domains/apps/src/unclassified.rs' },
     { status: 'D', path: 'backend/src/apps/delivery.rs' },

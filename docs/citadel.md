@@ -95,7 +95,9 @@ ZIP・差分同期は [Slack の取り込みと専用ロール](slack-core.md) �
 `backend/domains/federation/src/activitypub/` は Actor と Note の組み立て、署名と受信処理、
 再試行と配送、外部投稿と画像の取得・キャッシュ、連合の読み書きを担当する。backend は
 HTTP の認証・抽出・応答、Unix ソケットのブリッジ、ワーカーの起動、Toasty のモデル登録を担当する。
-接続元 IP と公開 HTTPS 宛先の検証は backend の `outbound_http` に置き、App・ZAP でも使う。
+接続元 IP と連合・ZAP の公開 HTTPS 宛先は backend の `outbound_http` で検証する。
+公開 IP の判定には Apps 配信と共通の `backend/domains/apps/src/delivery.rs` の `public_ip` を使う。
+このファイルの変更では Apps・連合・ZAP の検証と、コンポーネント・Home のクエリ予算を選ぶ。
 
 Media の画像処理、Notify の書き込み、Core のチャンネルリアクションは、backend が実装する
 操作別のトレイトを介して呼ぶ。Notify の書き込みには連合処理と同じトランザクションを渡し、
