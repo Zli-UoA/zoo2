@@ -91,6 +91,22 @@ class OwnershipTests(unittest.TestCase):
             path.write_text('// UPDATE events only after approval.\nlet sql = "UPDATE apps SET status=\'installed\'";')
             self.assertEqual(list(check_domains.writes(path)), [("update", "apps")])
 
+    def test_documented_include_example_is_ignored(self):
+        with tempfile.TemporaryDirectory() as root:
+            backend = Path(root)
+            path = backend / "domains/apps/src/platform.rs"
+            path.parent.mkdir(parents=True)
+            path.write_text(
+                '  /// include_str!("../../../src/apps/mod.rs");\n'
+                'let url = r#"https://example.test/*literal*/"#; '
+                '// include_str!("../../../src/apps/mod.rs");\n'
+                '/* example /* nested */ include_str!("../../../src/apps/mod.rs"); */'
+            )
+            self.assertEqual(list(check_domains.writes(path, forbidden_root=backend / "src")), [])
+            path.write_text('include_str! /* real reference */ ("../../../src/apps/mod.rs");')
+            with self.assertRaisesRegex(SystemExit, "cannot include backend sources"):
+                list(check_domains.writes(path, forbidden_root=backend / "src"))
+
     def test_row_locks_are_not_writes(self):
         sql = """
             SELECT id FROM attachments FOR UPDATE NOWAIT;
