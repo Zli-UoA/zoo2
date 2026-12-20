@@ -486,8 +486,9 @@ Home への同期、平文検査は同条件で各 0.172〜1.321 ms。単発の�
 
 各ドメインは操作名と、呼び出しに必要な入力・結果・エラーだけを公開する。
 Core と Media の行取得、Federation の配送リポジトリなどは非公開モジュールに置く。
-backend の固定 SQL の呼び出しに使う `db::query` と `db::one` は crate 内に限る。
-統合テストは `tests/support/test_db.rs` から同じ行取得処理を読み込む。
+Apps、backend の `db::query` と `db::one`、および統合テストの行取得処理は
+`backend/domains/apps/src/db/rows.rs` をそれぞれ非公開モジュールとして読み込む。
+backend の DB エラー分類には Apps の分類を使い、HTTP や RPC 用のエラー型へ変換する。
 Slack の取り込みでは Core・Media・Slack の固定コマンドを呼び出し、
 呼び出し元がトランザクションを管理する。配送監視用のキュー照会も固定 SQL を使う。
 

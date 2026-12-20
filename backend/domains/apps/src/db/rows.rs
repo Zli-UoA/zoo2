@@ -1,4 +1,4 @@
-use crate::error::AppError;
+use super::AppError;
 use serde_json::Value;
 
 /// Return one JSON text column, keeping all SQL parameters bound.

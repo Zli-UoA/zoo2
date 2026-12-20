@@ -333,5 +333,6 @@ mod tests {
     }
 }
 
+#[path = "../domains/apps/src/db/rows.rs"]
 mod rows;
 pub(crate) use rows::{one, query};

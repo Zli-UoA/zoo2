@@ -52,51 +52,7 @@ pub enum AppError {
 impl AppError {
     /// `toasty::Error` からドメイン/HTTP レイヤーのエラーへ適切に分類する
     pub fn from_db_error(err: toasty::Error) -> Self {
-        // 1. PostgreSQL の SQLSTATE による判定
-        let mut curr: Option<&(dyn std::error::Error + 'static)> = Some(&err);
-        while let Some(e) = curr {
-            if let Some(code) = e
-                .downcast_ref::<tokio_postgres::Error>()
-                .and_then(|pg_err| pg_err.code())
-            {
-                if *code == tokio_postgres::error::SqlState::UNIQUE_VIOLATION {
-                    tracing::warn!("Database unique constraint violated (SQLSTATE 23505)");
-                    return AppError::Conflict(
-                        "Resource already exists or unique constraint was violated".to_string(),
-                    );
-                }
-                if *code == tokio_postgres::error::SqlState::CHECK_VIOLATION {
-                    return AppError::BadRequest("Operation violates a resource constraint".into());
-                }
-                if *code == tokio_postgres::error::SqlState::FOREIGN_KEY_VIOLATION {
-                    tracing::warn!("Database foreign key constraint violated (SQLSTATE 23503)");
-                    return AppError::BadRequest("Invalid foreign key reference".to_string());
-                }
-            }
-            curr = e.source();
-        }
-
-        // 2. ドライバ抽象化層やエラー文字列によるフォールバック判定
-        let err_str = err.to_string();
-        if err_str.contains("23505")
-            || err_str.contains("unique constraint")
-            || err_str.contains("UNIQUE constraint")
-        {
-            tracing::warn!("Database unique constraint violated (fallback match)");
-            return AppError::Conflict(
-                "Resource already exists or unique constraint was violated".to_string(),
-            );
-        }
-        if err_str.contains("23503")
-            || err_str.contains("foreign key constraint")
-            || err_str.contains("FOREIGN KEY constraint")
-        {
-            tracing::warn!("Database foreign key constraint violated (fallback match)");
-            return AppError::BadRequest("Invalid foreign key reference".to_string());
-        }
-
-        tracing::error!("Database internal error: {:?}", err);
-        AppError::Database(err)
+        citadel_apps::AppError::from(err).into()
     }
 
     /// `toasty::Error` が PostgreSQL の deadlock_detected (40P01) かどうか
