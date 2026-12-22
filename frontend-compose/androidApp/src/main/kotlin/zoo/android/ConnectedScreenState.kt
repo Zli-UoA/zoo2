@@ -345,6 +345,10 @@ internal class ConnectedScreenState(
     fun confirmEncryptDm() {
         val targets = confirmingEncryptDm ?: return
         if (saving) return
+        if (!platform.env.online) {
+            app.toast = app.t("common.errors.network")
+            return
+        }
         confirmingEncryptDm = null
         request {
             saving = true
