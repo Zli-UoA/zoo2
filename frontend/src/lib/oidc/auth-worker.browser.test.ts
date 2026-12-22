@@ -49,13 +49,19 @@ it("shares refresh state across ports and restores it in a new worker", async ()
   }
 });
 
-it.each(["missing script", "unsupported browser"])(
+it.each(["worker load error", "unsupported browser"])(
   "refreshes once through shared storage when the worker is unavailable (%s)",
   async (failure) => {
-    const Worker = SharedWorker;
-    if (failure === "missing script") {
+    if (failure === "worker load error") {
       vi.stubGlobal("SharedWorker", function () {
-        return new Worker("/assets/missing-auth-worker.js", { type: "module" });
+        const channel = new MessageChannel();
+        const worker = Object.assign(new EventTarget(), { port: channel.port1 });
+        // Trigger the asynchronous load error after the client has attached its listeners.
+        queueMicrotask(() => {
+          worker.dispatchEvent(new Event("error", { cancelable: true }));
+          channel.port2.close();
+        });
+        return worker;
       });
     } else {
       vi.stubGlobal("SharedWorker", undefined);

@@ -15,6 +15,7 @@
 //! 暗号ストアにだけ置く）。
 
 use super::*;
+use crate::auth::AuthUser;
 use crate::routes::{
     e2ee as keys, e2ee::to_device, e2ee_channels, e2ee_cross_signing as cross_signing,
     response::ApiResponse,
@@ -78,7 +79,7 @@ fn bot_device(p: &Principal) -> Result<AuthUser, AppError> {
     }
     p.require(E2EE_DEVICE_SCOPE)?;
     debug_assert!(p.is_bot_device());
-    Ok(p.actor())
+    Ok(p.actor().into())
 }
 
 async fn register_device(

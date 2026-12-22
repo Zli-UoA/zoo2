@@ -2,6 +2,38 @@ name: zoo2-stack
 
 # DB 定義は `extends` や `!reset` を使わず、このファイルに展開している。
 # ローカル用の infra/db/compose.yml と内容を合わせること (ホスト側ポート公開は行わない)。
+x-database-url: &database-url postgresql://${POSTGRES_USER:-zoo}:${POSTGRES_PASSWORD:?POSTGRES_PASSWORD is required}@postgres:5432/${POSTGRES_DB:-zoo}?sslmode=disable
+x-backend-image: &backend-image ${BACKEND_IMAGE:-zoo-backend:stg}
+
+# API と Slack ワーカーで同じ添付保存先、チーム制限、暗号鍵を使う。
+x-slack-environment: &slack-environment
+  S3_ENDPOINT:
+  S3_BUCKET:
+  S3_REGION:
+  S3_ACCESS_KEY_ID:
+  S3_SECRET_ACCESS_KEY:
+  S3_FORCE_PATH_STYLE:
+  S3_PUBLIC_ENDPOINT:
+  SLACK_IMPORT_MAX_ZIP_SIZE:
+  SLACK_IMPORT_BOT_TOKEN:
+  SLACK_TEAM_ID:
+  SLACK_TOKEN_ENCRYPTION_KEY:
+
+# backend がビルドするイメージを使い、ワーカーの監視ポートは公開しない。
+x-worker: &worker
+  image: *backend-image
+  pull_policy: never
+  restart: unless-stopped
+  stop_grace_period: 30s
+  networks:
+    - backend
+    - backend-egress
+  depends_on:
+    postgres:
+      condition: service_healthy
+    migrate:
+      condition: service_completed_successfully
+
 services:
   proxy:
     image: ${PROXY_IMAGE:-zoo-proxy:stg}
@@ -72,13 +104,14 @@ services:
       - frontend
 
   backend:
-    image: ${BACKEND_IMAGE:-zoo-backend:stg}
+    image: *backend-image
     build:
       context: .
       dockerfile: infra/Dockerfile-backend-deploy
     restart: unless-stopped
     environment:
-      DATABASE_URL: postgresql://${POSTGRES_USER:-zoo}:${POSTGRES_PASSWORD:?POSTGRES_PASSWORD is required}@postgres:5432/${POSTGRES_DB:-zoo}?sslmode=disable
+      <<: *slack-environment
+      DATABASE_URL: *database-url
       EMOJI_SERVICE_URL: ${EMOJI_SERVICE_URL:-}
       EMOJI_CACHE_FILE: ${EMOJI_CACHE_FILE:-}
       EMOJI_WRITES_PAUSED: ${EMOJI_WRITES_PAUSED:-}
@@ -111,24 +144,12 @@ services:
       OIDC_AUDIENCE:
       OIDC_CLIENT_ID:
       OIDC_JWKS_URL:
-      # S3 / Cloudflare R2 storage settings for attachments
-      S3_ENDPOINT:
-      S3_BUCKET:
-      S3_REGION:
-      S3_ACCESS_KEY_ID:
-      S3_SECRET_ACCESS_KEY:
-      S3_FORCE_PATH_STYLE:
-      S3_PUBLIC_ENDPOINT:
       HOME_IMAGE_LEGACY_WRITES_DRAINED:
       # Slack エクスポートの取り込み (docs/slack-import.md)
-      SLACK_IMPORT_MAX_ZIP_SIZE:
-      SLACK_IMPORT_BOT_TOKEN:
       SLACK_CLIENT_ID:
       SLACK_CLIENT_SECRET:
-      SLACK_TEAM_ID:
       SLACK_OAUTH_REDIRECT_URL:
       SLACK_FRONTEND_URL:
-      SLACK_TOKEN_ENCRYPTION_KEY:
       # Observability (OpenTelemetry / Prometheus / Structured Logging)
       LOG_FORMAT:
       METRICS_HOST:
@@ -151,6 +172,23 @@ services:
       electric:
         condition: service_healthy
 
+  dispatcher:
+    <<: *worker
+    command: ["/home/nonroot/zoo_dispatcher"]
+    environment:
+      DATABASE_URL: *database-url
+      LOG_FORMAT:
+
+  slack-worker:
+    <<: *worker
+    command: ["/home/nonroot/zoo_slack_worker"]
+    environment:
+      <<: *slack-environment
+      DATABASE_URL: *database-url
+      ENVIRONMENT: production
+      DEV_AUTH_ENABLED: "false"
+      LOG_FORMAT:
+
   migrate:
     image: ${MIGRATE_IMAGE:-zoo-migrate:stg}
     build:
@@ -160,7 +198,7 @@ services:
     networks:
       - backend
     environment:
-      DATABASE_URL: postgresql://${POSTGRES_USER:-zoo}:${POSTGRES_PASSWORD:?POSTGRES_PASSWORD is required}@postgres:5432/${POSTGRES_DB:-zoo}?sslmode=disable
+      DATABASE_URL: *database-url
     command:
       - migrate
       - apply
@@ -204,7 +242,7 @@ services:
     networks:
       - backend
     environment:
-      DATABASE_URL: postgresql://${POSTGRES_USER:-zoo}:${POSTGRES_PASSWORD:?POSTGRES_PASSWORD is required}@postgres:5432/${POSTGRES_DB:-zoo}?sslmode=disable
+      DATABASE_URL: *database-url
       ELECTRIC_INSECURE: "true"
       ELECTRIC_FEATURE_FLAGS: "allow_subqueries"
     depends_on:
@@ -225,5 +263,5 @@ networks:
   frontend:
   backend:
     internal: true
-  # Rust needs outbound HTTPS for Kanidm Discovery/JWKS.
+  # API と専用ワーカーが IdP、配信先、Slack、ストレージへ接続する。
   backend-egress:

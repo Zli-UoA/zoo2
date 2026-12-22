@@ -12,18 +12,14 @@ use axum::{
     http::{HeaderMap, StatusCode, header},
     routing::post,
 };
-use serde::Deserialize;
+use citadel_apps::delivery::VerificationRequest;
 use serde_json::{Value, json};
 use std::time::Duration;
 
 /// dispatcher の外向き送信は最大 3 秒（DNS 含む）。backend 側はそれより長く待つ。
 const CLIENT_TIMEOUT: Duration = Duration::from_secs(10);
 
-#[derive(Deserialize)]
-struct VerifyRequest {
-    url: String,
-    signing: String,
-}
+const VERIFY_PATH: &str = "/internal/verify-endpoint/signed";
 
 /// dispatcher 側。`token` が空なら内部 API は公開しない（route を作らない）。
 pub fn router(token: &str) -> Router {
@@ -31,8 +27,8 @@ pub fn router(token: &str) -> Router {
         return Router::new();
     }
     Router::new()
-        .route("/internal/verify-endpoint", post(verify))
-        // URL と署名鍵だけの小さな本文。認証前に大きな本文を読ませない。
+        .route(VERIFY_PATH, post(verify))
+        // URL と署名済み challenge の小さな本文。認証前に大きな本文を読ませない。
         .layer(DefaultBodyLimit::max(16 * 1024))
         .with_state(token.to_owned())
 }
@@ -61,9 +57,9 @@ async fn verify(
     if !token_matches(&headers, &token) {
         return Err(AppError::Unauthorized("Invalid dispatcher token".into()));
     }
-    let req: VerifyRequest = serde_json::from_slice(&body)
+    let req: VerificationRequest = serde_json::from_slice(&body)
         .map_err(|_| AppError::BadRequest("Invalid request body".into()))?;
-    super::delivery::verify_endpoint(&req.url, &req.signing).await?;
+    super::delivery::verify_endpoint(req).await?;
     Ok(Json(json!({"verified": true})))
 }
 
@@ -76,15 +72,19 @@ fn target() -> Option<(String, String)> {
 }
 
 /// challenge 検証。dispatcher が設定されていればそこで、無ければここで送る。
-pub async fn verify_endpoint(url: &str, signing: &str) -> Result<(), AppError> {
+pub(crate) async fn verify_endpoint(request: VerificationRequest) -> Result<(), AppError> {
     match target() {
-        Some((base, token)) => verify_via(&base, &token, url, signing).await,
-        None => super::delivery::verify_endpoint(url, signing).await,
+        Some((base, token)) => verify_via(&base, &token, request).await,
+        None => Ok(super::delivery::verify_endpoint(request).await?),
     }
 }
 
-pub async fn verify_via(base: &str, token: &str, url: &str, signing: &str) -> Result<(), AppError> {
-    // トークンと署名鍵を運ぶので、環境のプロキシにも、リダイレクト先にも送らない
+pub async fn verify_via(
+    base: &str,
+    token: &str,
+    request: VerificationRequest,
+) -> Result<(), AppError> {
+    // トークンと署名済み challenge を運ぶので、環境のプロキシにも、リダイレクト先にも送らない
     // （`delivery::signed_post` と同じ設定）。
     let client = reqwest::Client::builder()
         .no_proxy()
@@ -93,9 +93,9 @@ pub async fn verify_via(base: &str, token: &str, url: &str, signing: &str) -> Re
         .build()
         .map_err(|e| AppError::Internal(e.into()))?;
     let response = client
-        .post(format!("{base}/internal/verify-endpoint"))
+        .post(format!("{base}{VERIFY_PATH}"))
         .bearer_auth(token)
-        .json(&json!({"url":url,"signing":signing}))
+        .json(&request)
         .send()
         .await
         .map_err(|e| {

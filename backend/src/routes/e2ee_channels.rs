@@ -263,13 +263,11 @@ pub async fn lock_encryption(
     tx: &mut toasty::Transaction<'_>,
     channel_id: &str,
 ) -> Result<bool, AppError> {
-    Ok(first(
-        tx,
-        "SELECT json_build_object('encrypted', encrypted)::text FROM channels WHERE id = $1 FOR KEY SHARE",
-        &[channel_id],
+    Ok(
+        first(tx, crate::core_import::pin_encryption(), &[channel_id])
+            .await?
+            .is_some_and(|row| row["encrypted"] == true),
     )
-    .await?
-    .is_some_and(|row| row["encrypted"] == true))
 }
 
 /// ロックなしで平文と判定したあとの、メンバーの変更の経路で呼ぶ。そのあいだに暗号化へ切り替わっていたら 409
@@ -411,14 +409,7 @@ pub async fn lock_members_batch(
         return Ok(());
     }
     let ids = serde_json::to_string(user_ids).map_err(|e| AppError::Internal(e.into()))?;
-    first(
-        tx,
-        "SELECT json_build_object('locked',count(*))::text FROM (SELECT id FROM users \
-         WHERE id = ANY(ARRAY(SELECT jsonb_array_elements_text($1::jsonb))) \
-         ORDER BY id COLLATE \"C\" FOR NO KEY UPDATE) u",
-        &[&ids],
-    )
-    .await?;
+    first(tx, crate::core_import::pin_users(), &[&ids]).await?;
     first(
         tx,
         "SELECT json_build_object('locked',count(*))::text FROM (SELECT pg_advisory_xact_lock(3, hashtext(id)) \
@@ -440,12 +431,7 @@ pub async fn lock_membership_users(
     ids.sort_unstable();
     ids.dedup();
     for id in ids {
-        first(
-            tx,
-            "SELECT '{}'::text FROM users WHERE id = $1 FOR NO KEY UPDATE",
-            &[id],
-        )
-        .await?;
+        first(tx, crate::core_import::pin_user(), &[id]).await?;
     }
     Ok(())
 }

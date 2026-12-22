@@ -2,29 +2,41 @@ name: Publish images
 on:
   push:
     branches: [main]
-  pull_request:
-    # labeled publishes the tags a PR opened before the preview existed may lack.
-    types: [opened, synchronize, reopened, labeled]
   workflow_dispatch:
+    inputs:
+      preview_pr:
+        description: "Preview PR number (leave both inputs empty for production)"
+        type: string
+      preview_sha:
+        description: "Expected Preview head SHA"
+        type: string
 permissions:
   contents: read
 # Serialize runs per branch or PR only. Cleanup defers untagged deletion while any run is active.
 concurrency:
-  group: ghcr-images-${{ github.event.pull_request.number && format('pr-{0}', github.event.pull_request.number) || github.ref }}
+  group: ghcr-images-${{ inputs.preview_pr && format('pr-{0}', inputs.preview_pr) || github.ref }}
+  cancel-in-progress: false
+  # Event arrival is unordered. Never let an older push evict a newer one.
   queue: max
+# Resolve the public build inputs once for the fingerprint and the Docker build.
+env:
+  VITE_OIDC_ISSUER: ${{ !inputs.preview_pr && vars.VITE_OIDC_ISSUER || '' }}
+  VITE_OIDC_CLIENT_ID: ${{ !inputs.preview_pr && vars.VITE_OIDC_CLIENT_ID || '' }}
+  VITE_OIDC_REDIRECT_URI: ${{ !inputs.preview_pr && vars.VITE_OIDC_REDIRECT_URI || '' }}
+  VITE_OIDC_SCOPE: ${{ !inputs.preview_pr && vars.VITE_OIDC_SCOPE || '' }}
+  VITE_OIDC_RESOURCE: ${{ !inputs.preview_pr && vars.VITE_OIDC_RESOURCE || '' }}
+  VITE_OIDC_POST_LOGOUT_REDIRECT_URI: ${{ !inputs.preview_pr && vars.VITE_OIDC_POST_LOGOUT_REDIRECT_URI || '' }}
 # runner ジョブがDocker不要用とDocker必須用の実行先を選びます。
 jobs:
   runner:
     needs: plan
-    if: needs.plan.outputs.enabled == 'true' && needs.plan.outputs.has_images == 'true'
+    if: "!cancelled() && needs.plan.result == 'success' && needs.plan.outputs.enabled == 'true' && needs.plan.outputs.has_images == 'true'"
     uses: ./.github/workflows/select-runner.yaml
     secrets:
       runner-status-token: ${{ secrets.RUNNER_STATUS_TOKEN }}
 
   plan:
-    if: >-
-      (github.event_name != 'workflow_dispatch' || github.ref == 'refs/heads/main') &&
-      (github.event.action != 'labeled' || github.event.label.name == 'preview')
+    if: github.ref == 'refs/heads/main'
     runs-on: ubuntu-latest
     permissions:
       contents: read
@@ -33,6 +45,9 @@ jobs:
       packages: read
     outputs:
       matrix: ${{ steps.plan.outputs.matrix }}
+      selected: ${{ steps.plan.outputs.selected }}
+      reuse: ${{ steps.plan.outputs.reuse }}
+      config: ${{ steps.plan.outputs.config }}
       sha: ${{ steps.plan.outputs.sha }}
       tags: ${{ steps.plan.outputs.tags }}
       aliases: ${{ steps.plan.outputs.aliases }}
@@ -41,19 +56,34 @@ jobs:
       enabled: ${{ steps.plan.outputs.enabled }}
       release: ${{ steps.plan.outputs.release }}
     steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+      - id: current
+        uses: actions/github-script@3a2844b7e9c422d3c10d287c895573f7108da1b3 # v9
+        with:
+          script: |
+            const {preview_pr, preview_sha} = context.payload.inputs ?? {};
+            if (preview_pr || preview_sha) {
+              if (!/^[1-9][0-9]*$/.test(preview_pr) || !/^[a-f0-9]{40}$/.test(preview_sha)) throw new Error("Invalid Preview request");
+              return true;
+            }
+            const {data} = await github.rest.repos.getBranch({...context.repo, branch: "main"});
+            return data.commit.sha === context.sha;
+      - if: steps.current.outputs.result == 'true'
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
           persist-credentials: false
-          fetch-depth: ${{ github.event_name == 'pull_request' && 1 || 0 }}
-      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
+          fetch-depth: ${{ inputs.preview_pr && 1 || 0 }}
+      - if: steps.current.outputs.result == 'true'
+        uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
         with:
           node-version: 22
       - name: Test image planning, retention, and preview labeling
+        if: steps.current.outputs.result == 'true'
         run: node --test .github/scripts/images.test.mjs .github/scripts/preview-label.test.mjs
       - name: Test runner selection
+        if: steps.current.outputs.result == 'true'
         run: node .github/scripts/select-runner.test.mjs
       - id: plan
-        if: github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository
+        if: steps.current.outputs.result == 'true'
         uses: actions/github-script@3a2844b7e9c422d3c10d287c895573f7108da1b3 # v9
         with:
           script: |
@@ -61,9 +91,11 @@ jobs:
             await plan({github, context, core});
   build:
     needs: [runner, plan]
-    if: needs.plan.outputs.enabled == 'true' && needs.plan.outputs.has_images == 'true'
+    if: >-
+      !cancelled() && needs.runner.result == 'success' && needs.plan.result == 'success' &&
+      needs.plan.outputs.enabled == 'true' && needs.plan.outputs.has_images == 'true'
     runs-on: ${{ github.event.pull_request.head.repo.fork && 'ubuntu-latest' || fromJSON(needs.runner.outputs.docker-runs-on || '"ubuntu-latest"') }}
-    environment: ${{ github.event_name == 'pull_request' && 'preview-images' || 'production-images' }}
+    environment: ${{ inputs.preview_pr && 'preview-images' || 'production-images' }}
     permissions:
       contents: read
       packages: write
@@ -75,29 +107,20 @@ jobs:
         with:
           persist-credentials: false
           ref: ${{ needs.plan.outputs.sha }}
+          # Keep PR files out of the runner workspace root and cache mounts.
+          path: ${{ inputs.preview_pr && 'preview-source' || '.' }}
       - uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4
-      - name: Validate production registry credentials
-        if: github.event_name != 'pull_request'
-        env:
-          PRODUCTION_USER: ${{ vars.GHCR_PRODUCTION_USER }}
-          PRODUCTION_TOKEN: ${{ secrets.GHCR_PRODUCTION_TOKEN }}
-        run: |
-          if { [ -n "$PRODUCTION_USER" ] && [ -z "$PRODUCTION_TOKEN" ]; } ||
-             { [ -z "$PRODUCTION_USER" ] && [ -n "$PRODUCTION_TOKEN" ]; }; then
-            echo "::error::Set GHCR_PRODUCTION_USER and GHCR_PRODUCTION_TOKEN together"
-            exit 1
-          fi
       - uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550 # v4
         with:
           registry: ghcr.io
-          username: ${{ github.event_name == 'pull_request' && github.actor || vars.GHCR_PRODUCTION_USER || github.actor }}
-          password: ${{ github.event_name == 'pull_request' && secrets.GITHUB_TOKEN || secrets.GHCR_PRODUCTION_TOKEN || secrets.GITHUB_TOKEN }}
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
       # Immutable tags are never rewritten; a rerun for the same commit reuses what was already published.
       - name: Check existing immutable tags
         id: existing
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-          IMAGE: ghcr.io/zli-uoa/zoo2-${{ github.event_name == 'pull_request' && 'preview-' || '' }}${{ matrix.component }}
+          IMAGE: ghcr.io/zli-uoa/zoo2-${{ inputs.preview_pr && 'preview-' || '' }}${{ matrix.component }}
           TAG: ${{ fromJSON(needs.plan.outputs.tags)[matrix.component] }}
         run: |
           # A missing tag reports "not found"; a package that does not exist yet may be refused instead.
@@ -113,18 +136,22 @@ jobs:
           [ "$image" = false ] || echo "::notice::$IMAGE:$TAG already exists; not rebuilding"
           echo "image=$image" >> "$GITHUB_OUTPUT"
       - name: Validate production OIDC configuration
-        if: matrix.component == 'frontend' && github.event_name != 'pull_request' && steps.existing.outputs.image == 'false'
+        if: matrix.component == 'frontend' && !inputs.preview_pr
+        uses: actions/github-script@3a2844b7e9c422d3c10d287c895573f7108da1b3 # v9
         env:
-          ISSUER: ${{ vars.VITE_OIDC_ISSUER }}
-          CLIENT_ID: ${{ vars.VITE_OIDC_CLIENT_ID }}
-        run: |
-          test -n "${ISSUER//[[:space:]]/}" || { echo 'Set VITE_OIDC_ISSUER repository variable'; exit 1; }
-          test -n "${CLIENT_ID//[[:space:]]/}" || { echo 'Set VITE_OIDC_CLIENT_ID repository variable'; exit 1; }
+          CONFIG: ${{ needs.plan.outputs.config }}
+          EXISTING: ${{ steps.existing.outputs.image }}
+        with:
+          script: |
+            const {oidcConfig, verifiedFrontend} = await import(`${process.env.GITHUB_WORKSPACE}/.github/scripts/image-plan.mjs`);
+            if (!process.env.VITE_OIDC_ISSUER?.trim() || !process.env.VITE_OIDC_CLIENT_ID?.trim()) throw new Error("Set VITE_OIDC_ISSUER and VITE_OIDC_CLIENT_ID");
+            if (oidcConfig() !== process.env.CONFIG) throw new Error("OIDC settings changed since planning. Publish a new commit.");
+            if (process.env.EXISTING === "true") await verifiedFrontend(github, context.repo.owner, context.sha, process.env.CONFIG);
       # Save once per dependency set; a per-commit key would evict the buildx layer caches.
       # 保存するのは main だけにする（PR で保存すると、キャッシュの容量の上限を超えて、main のキャッシュも追い出される）。
       - name: Restore Rust cache mounts
         id: rust-cache-main
-        if: (matrix.component == 'backend' && steps.existing.outputs.image == 'false') && github.ref == 'refs/heads/main'
+        if: (matrix.component == 'backend' && steps.existing.outputs.image == 'false') && !inputs.preview_pr
         uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6
         with:
           path: .buildkit-cache
@@ -135,21 +162,21 @@ jobs:
             rust-image-${{ runner.os }}-${{ hashFiles('infra/Dockerfile-backend-deploy') }}-
       - name: Restore Rust cache mounts
         id: rust-cache-pr
-        if: (matrix.component == 'backend' && steps.existing.outputs.image == 'false') && github.ref != 'refs/heads/main'
+        if: (matrix.component == 'backend' && steps.existing.outputs.image == 'false') && inputs.preview_pr
         uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6
         with:
           path: .buildkit-cache
-          key: rust-image-${{ runner.os }}-${{ hashFiles('infra/Dockerfile-backend-deploy') }}-${{ hashFiles('backend/Cargo.lock') }}
+          key: rust-image-${{ runner.os }}-${{ hashFiles('preview-source/infra/Dockerfile-backend-deploy') }}-${{ hashFiles('preview-source/backend/Cargo.lock') }}
           # Reuse dependency builds only within the same compiler/base image. Native artifacts
           # (for example vendored OpenSSL) may require a newer glibc than the next build image.
           restore-keys: |
-            rust-image-${{ runner.os }}-${{ hashFiles('infra/Dockerfile-backend-deploy') }}-
+            rust-image-${{ runner.os }}-${{ hashFiles('preview-source/infra/Dockerfile-backend-deploy') }}-
       - name: Inject Rust cache mounts
         if: matrix.component == 'backend' && steps.existing.outputs.image == 'false'
         uses: reproducible-containers/buildkit-cache-dance@5422eac04292c961a382e0f584ea0f03ad9da723 # v3
         with:
           # main 以外はキャッシュを保存しないので、ビルド後の取り出し（ホストへのコピー）も省く。
-          skip-extraction: ${{ github.ref != 'refs/heads/main' || steps.rust-cache-main.outputs.cache-hit == 'true' }}
+          skip-extraction: ${{ inputs.preview_pr != '' || steps.rust-cache-main.outputs.cache-hit == 'true' }}
           cache-map: |
             {
               ".buildkit-cache/registry": "/usr/local/cargo/registry",
@@ -163,29 +190,32 @@ jobs:
         if: steps.existing.outputs.image == 'false'
         uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7
         with:
-          context: .
-          file: infra/Dockerfile-${{ matrix.component }}-deploy
-          push: ${{ github.event_name != 'pull_request' }}
-          outputs: ${{ github.event_name == 'pull_request' && format('type=image,name=ghcr.io/zli-uoa/zoo2-preview-{0},push-by-digest=true,name-canonical=true,push=true', matrix.component) || '' }}
+          context: ${{ inputs.preview_pr && 'preview-source' || '.' }}
+          file: ${{ inputs.preview_pr && 'preview-source/' || '' }}infra/Dockerfile-${{ matrix.component }}-deploy
+          github-token: ''
+          push: ${{ !inputs.preview_pr }}
+          outputs: ${{ inputs.preview_pr && format('type=image,name=ghcr.io/zli-uoa/zoo2-preview-{0},push-by-digest=true,name-canonical=true,push=true', matrix.component) || '' }}
           platforms: linux/amd64
-          tags: ${{ github.event_name != 'pull_request' && format('ghcr.io/zli-uoa/zoo2-{0}:{1}', matrix.component, fromJSON(needs.plan.outputs.tags)[matrix.component]) || '' }}
+          tags: |
+            ${{ !inputs.preview_pr && format('ghcr.io/zli-uoa/zoo2-{0}:{1}', matrix.component, fromJSON(needs.plan.outputs.tags)[matrix.component]) || '' }}
+            ${{ !inputs.preview_pr && matrix.component == 'frontend' && format('ghcr.io/zli-uoa/zoo2-frontend:oidc-{0}-{1}', needs.plan.outputs.sha, needs.plan.outputs.config) || '' }}
           labels: |
             org.opencontainers.image.source=https://github.com/Zli-UoA/zoo2
             org.opencontainers.image.revision=${{ needs.plan.outputs.sha }}
           cache-from: type=gha,scope=${{ matrix.component }}
-          cache-to: type=gha,mode=max,scope=${{ matrix.component }}
+          cache-to: ${{ !inputs.preview_pr && format('type=gha,mode=max,scope={0}', matrix.component) || '' }}
           build-args: |
             VITE_API_BASE_URL=
             ZOO_BUILD_SHA=${{ needs.plan.outputs.sha }}
-            VITE_PREVIEW_AUTH=${{ github.event_name == 'pull_request' && 'true' || 'false' }}
-            VITE_OIDC_ISSUER=${{ github.event_name != 'pull_request' && vars.VITE_OIDC_ISSUER || '' }}
-            VITE_OIDC_CLIENT_ID=${{ github.event_name != 'pull_request' && vars.VITE_OIDC_CLIENT_ID || '' }}
-            VITE_OIDC_REDIRECT_URI=${{ github.event_name != 'pull_request' && vars.VITE_OIDC_REDIRECT_URI || '' }}
-            VITE_OIDC_SCOPE=${{ github.event_name != 'pull_request' && vars.VITE_OIDC_SCOPE || '' }}
-            VITE_OIDC_RESOURCE=${{ github.event_name != 'pull_request' && vars.VITE_OIDC_RESOURCE || '' }}
-            VITE_OIDC_POST_LOGOUT_REDIRECT_URI=${{ github.event_name != 'pull_request' && vars.VITE_OIDC_POST_LOGOUT_REDIRECT_URI || '' }}
+            VITE_PREVIEW_AUTH=${{ inputs.preview_pr && 'true' || 'false' }}
+            VITE_OIDC_ISSUER=${{ env.VITE_OIDC_ISSUER }}
+            VITE_OIDC_CLIENT_ID=${{ env.VITE_OIDC_CLIENT_ID }}
+            VITE_OIDC_REDIRECT_URI=${{ env.VITE_OIDC_REDIRECT_URI }}
+            VITE_OIDC_SCOPE=${{ env.VITE_OIDC_SCOPE }}
+            VITE_OIDC_RESOURCE=${{ env.VITE_OIDC_RESOURCE }}
+            VITE_OIDC_POST_LOGOUT_REDIRECT_URI=${{ env.VITE_OIDC_POST_LOGOUT_REDIRECT_URI }}
       - name: Record PR image digest
-        if: github.event_name == 'pull_request' && steps.image.outcome == 'success'
+        if: inputs.preview_pr && steps.image.outcome == 'success'
         env:
           DIGEST: ${{ steps.image.outputs.digest }}
           COMPONENT: ${{ matrix.component }}
@@ -194,7 +224,7 @@ jobs:
           mkdir -p "$RUNNER_TEMP/digests"
           printf '%s' "$DIGEST" > "$RUNNER_TEMP/digests/$COMPONENT"
       - name: Upload PR image digest
-        if: github.event_name == 'pull_request' && steps.image.outcome == 'success'
+        if: inputs.preview_pr && steps.image.outcome == 'success'
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
         with:
           name: digest-${{ matrix.component }}
@@ -202,13 +232,13 @@ jobs:
           retention-days: 1
           if-no-files-found: error
       - uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550 # v4
-        if: github.event_name != 'pull_request'
+        if: inputs.preview_pr == ''
         with:
           registry: ghcr.io
           username: ${{ github.actor }}
           password: ${{ secrets.GITHUB_TOKEN }}
       - name: Check Preview baseline
-        if: matrix.component == 'frontend' && github.event_name != 'pull_request'
+        if: matrix.component == 'frontend' && !inputs.preview_pr
         id: preview-existing
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
@@ -224,7 +254,7 @@ jobs:
             exit 1
           fi
       - name: Copy Preview baseline
-        if: matrix.component != 'frontend' && github.event_name != 'pull_request'
+        if: matrix.component != 'frontend' && !inputs.preview_pr
         env:
           COMPONENT: ${{ matrix.component }}
           SHA: ${{ needs.plan.outputs.sha }}
@@ -234,7 +264,7 @@ jobs:
             docker buildx imagetools create --prefer-index=false -t "$target" "ghcr.io/zli-uoa/zoo2-$COMPONENT:$SHA"
           fi
       - name: Build and publish shared preview frontend
-        if: steps.preview-existing.outputs.exists == 'false' && matrix.component == 'frontend' && github.event_name != 'pull_request'
+        if: steps.preview-existing.outputs.exists == 'false' && matrix.component == 'frontend' && !inputs.preview_pr
         id: preview
         uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7
         with:
@@ -262,7 +292,11 @@ jobs:
   # migrate release tags before applying the migration and then the application.
   promote:
     needs: [plan, build]
-    if: github.event_name != 'pull_request' && github.ref == 'refs/heads/main'
+    if: >-
+      github.event_name != 'pull_request' && !inputs.preview_pr && !inputs.preview_sha &&
+      github.ref == 'refs/heads/main' && !cancelled() &&
+      needs.plan.result == 'success' && needs.plan.outputs.enabled == 'true' &&
+      (needs.build.result == 'success' || (needs.plan.outputs.has_images == 'false' && needs.build.result == 'skipped'))
     runs-on: zli-kubecamp-no-docker
     environment: production-images
     permissions:
@@ -273,30 +307,21 @@ jobs:
         with:
           persist-credentials: false
           sparse-checkout: .github/scripts
-      - name: Validate production registry credentials
-        if: github.event_name != 'pull_request'
-        env:
-          PRODUCTION_USER: ${{ vars.GHCR_PRODUCTION_USER }}
-          PRODUCTION_TOKEN: ${{ secrets.GHCR_PRODUCTION_TOKEN }}
-        run: |
-          if { [ -n "$PRODUCTION_USER" ] && [ -z "$PRODUCTION_TOKEN" ]; } ||
-             { [ -z "$PRODUCTION_USER" ] && [ -n "$PRODUCTION_TOKEN" ]; }; then
-            echo "::error::Set GHCR_PRODUCTION_USER and GHCR_PRODUCTION_TOKEN together"
-            exit 1
-          fi
       - uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550 # v4
         with:
           registry: ghcr.io
-          username: ${{ vars.GHCR_PRODUCTION_USER || github.actor }}
-          password: ${{ secrets.GHCR_PRODUCTION_TOKEN || secrets.GITHUB_TOKEN }}
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
       - name: Promote current main images
         uses: actions/github-script@3a2844b7e9c422d3c10d287c895573f7108da1b3 # v9
         env:
           IMAGE_SHA: ${{ needs.plan.outputs.sha }}
-          MATRIX: ${{ needs.plan.outputs.matrix }}
+          CONFIG: ${{ needs.plan.outputs.config }}
+          SELECTED: ${{ needs.plan.outputs.selected }}
+          REUSE: ${{ needs.plan.outputs.reuse }}
         with:
           script: |
-            const {promotionAliases, releaseTag} = await import(`${process.env.GITHUB_WORKSPACE}/.github/scripts/image-plan.mjs`);
+            const {promotionAliases, releaseTag, mainReleases, hasNewerRelease, verifiedFrontend} = await import(`${process.env.GITHUB_WORKSPACE}/.github/scripts/image-plan.mjs`);
             const sha = process.env.IMAGE_SHA;
             if (context.ref !== 'refs/heads/main' || sha !== context.sha) throw new Error(`Refusing to promote ${sha} from ${context.ref}`);
             const {data} = await github.rest.repos.getBranch({...context.repo, branch: "main"});
@@ -304,9 +329,20 @@ jobs:
               core.notice("Newer main exists; keeping immutable tags without promoting aliases");
               return;
             }
-            const selected = JSON.parse(process.env.MATRIX).include.map(({component}) => component);
-            for (const [image, alias, source] of promotionAliases(selected, sha, releaseTag(context.runNumber))) {
-              await exec.exec("docker", ["buildx", "imagetools", "create", "--prefer-index=false", "-t", `${image}:${alias}`, `${image}:${source}`]);
+            // Re-running failed jobs can reuse a successful, now outdated plan.
+            if (Number(process.env.GITHUB_RUN_ATTEMPT) > 1 &&
+                hasNewerRelease(await mainReleases(github, context.repo.owner), context.runNumber)) {
+              core.notice("A later release exists; not moving latest backwards");
+              return;
+            }
+            const selected = JSON.parse(process.env.SELECTED);
+            const reuse = JSON.parse(process.env.REUSE);
+            if (selected.includes("frontend")) {
+              reuse.frontend = await verifiedFrontend(github, context.repo.owner, sha, process.env.CONFIG, reuse.frontend);
+            }
+            for (const [image, alias, source] of promotionAliases(selected, sha, releaseTag(context.runNumber), reuse)) {
+              const ref = source === sha ? `${image}:${sha}` : `${image}@${source}`;
+              await exec.exec("docker", ["buildx", "imagetools", "create", "--prefer-index=false", "-t", `${image}:${alias}`, ref]);
             }
   # Give every PR component the same pr-<number>-<SHA> tag, which the site1 preview ResourceSet pulls.
   # Tags appear only after every build succeeded, and migrate last: the ResourceSet runs the migration as
@@ -315,7 +351,7 @@ jobs:
   publish:
     needs: [plan, build]
     if: >-
-      always() && github.event_name == 'pull_request' && needs.plan.result == 'success' &&
+      always() && inputs.preview_pr && needs.plan.result == 'success' &&
       needs.plan.outputs.enabled == 'true' &&
       (needs.build.result == 'success' || needs.build.result == 'skipped')
     runs-on: ${{ github.event.pull_request.head.repo.fork && 'ubuntu-latest' || 'zli-kubecamp-no-docker' }}
@@ -346,16 +382,18 @@ jobs:
         with:
           script: |
             const {existsSync, readFileSync} = await import('node:fs');
-            // The tag is built here from the event's PR number and head SHA, never taken from the plan output.
+            // Bind tags to the dispatch inputs, independently of the plan output.
             // Only pr-<number>-<SHA> can be written; a release tag cannot come out of a pull request run.
-            const event = context.payload.pull_request;
-            if (!event || process.env.PR_NUMBER !== String(event.number) || process.env.IMAGE_SHA !== event.head.sha) throw new Error('Plan output does not match the pull request event');
-            if (!/^[a-f0-9]{40}$/.test(event.head.sha)) throw new Error(`Unexpected commit SHA: ${event.head.sha}`);
-            const tag = `pr-${event.number}-${event.head.sha}`;
+            const {preview_pr: number, preview_sha: sha} = context.payload.inputs;
+            if (!/^[1-9][0-9]*$/.test(number) || process.env.PR_NUMBER !== String(number) || process.env.IMAGE_SHA !== sha) throw new Error('Plan output does not match the Preview request');
+            if (!/^[a-f0-9]{40}$/.test(sha)) throw new Error(`Unexpected commit SHA: ${sha}`);
+            const tag = `pr-${number}-${sha}`;
             // A closed or updated PR is no longer deployed; its newer run publishes the current head.
-            const {data: pr} = await github.rest.pulls.get({...context.repo, pull_number: event.number});
-            if (pr.state !== 'open' || pr.head.sha !== event.head.sha) {
-              core.notice('PR closed or changed; not tagging');
+            const {data: pr} = await github.rest.pulls.get({...context.repo, pull_number: number});
+            if (pr.state !== 'open' || pr.head.sha !== sha || pr.draft ||
+                pr.head.repo?.full_name !== `${context.repo.owner}/${context.repo.repo}` ||
+                pr.user.login === 'dependabot[bot]' || !pr.labels.some(l => l.name === 'preview')) {
+              core.notice('PR no longer eligible for Preview; not tagging');
               return;
             }
             const aliases = Object.fromEntries(JSON.parse(process.env.ALIASES).map(({component, source}) => [component, source]));

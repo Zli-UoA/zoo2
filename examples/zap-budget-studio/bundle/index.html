@@ -1,0 +1,37 @@
+<!doctype html>
+<html lang="ja">
+<head>
+  <meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>会議予算スタジオ</title>
+  <link rel="stylesheet" href="studio.css"><script src="studio.js" defer></script>
+</head>
+<body>
+  <main>
+    <header><span>MEETING STUDIO</span><button id="profile">担当者を表示</button></header>
+    <h1>会議予算<br>スタジオ</h1>
+    <p id="owner" role="status">参加人数とプランから会議費を見積もる</p>
+    <section class="total" aria-label="見積もり">
+      <img src="ribbon.svg" alt="">
+      <p>見積総額</p><output id="total"></output>
+      <div class="breakdown">
+        <svg viewBox="0 0 84 84" aria-hidden="true">
+          <circle cx="42" cy="42" r="32" fill="none" stroke="#bcebbc" stroke-width="12"/>
+          <circle id="ring" cx="42" cy="42" r="32" fill="none" stroke="#f9c76c" stroke-width="12" pathLength="100" transform="rotate(-90 42 42)"/>
+        </svg>
+        <dl><div><dt>会場</dt><dd id="room"></dd></div><div><dt>飲食</dt><dd id="food"></dd></div></dl>
+      </div>
+    </section>
+    <section class="planner" aria-label="見積条件">
+      <label for="guests">参加人数 <output id="headcount" for="guests"></output></label>
+      <input type="range" id="guests" min="4" max="100" step="1" value="24">
+      <nav aria-label="会場プラン">
+        <button data-plan="compact" aria-pressed="false">小会議</button>
+        <button data-plan="workshop" aria-pressed="true">勉強会</button>
+        <button data-plan="conference" aria-pressed="false">発表会</button>
+      </nav>
+    </section>
+    <footer><button id="publish">Zoo に共有</button><button id="pay">Lilac 決済の案内</button></footer>
+    <p id="status" role="status"></p>
+  </main>
+</body>
+</html>

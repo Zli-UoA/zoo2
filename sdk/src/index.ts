@@ -1,3 +1,4 @@
+export type * from "./zap.ts";
 export { EVENT_TYPES, type EventType } from "./events.ts";
 export * from "./components.ts";
 import type { ComponentDocument, SelectOption } from "./components.ts";

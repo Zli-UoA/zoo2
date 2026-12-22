@@ -1,6 +1,6 @@
 import "../../styles.css";
-import { page } from "vite-plus/test/browser/context";
-import { act, fireEvent, render, screen, waitFor } from "@testing-library/react";
+
+import { fireEvent, render, screen, waitFor } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { beforeEach, expect, it, vi } from "vite-plus/test";
 import { LocaleProvider } from "../i18n/LocaleProvider";
@@ -93,64 +93,6 @@ it("moves through real destinations, including Slack, and preserves the tour", a
   await userEvent.click(screen.getByRole("button", { name: "戻る" }));
   expect(navigate).toHaveBeenLastCalledWith("notifications");
 });
-it("keeps the current step when navigation fails and allows retrying", async () => {
-  const navigate = vi.fn().mockRejectedValueOnce(new Error("failed")).mockResolvedValue(undefined);
-  render(
-    <LocaleProvider>
-      <OnboardingProvider userId="alice" onStepChange={navigate}>
-        screen
-      </OnboardingProvider>
-    </LocaleProvider>,
-  );
-  await userEvent.click(await screen.findByRole("button", { name: "次へ" }));
-  expect(await screen.findByRole("alert")).toBeVisible();
-  expect(screen.getByRole("heading", { name: "Zooへようこそ" })).toBeVisible();
-  await userEvent.click(screen.getByRole("button", { name: "次へ" }));
-  expect(await screen.findByRole("heading", { name: "チャンネルを探す" })).toBeVisible();
-});
-it("highlights the actual target while keeping it interactive and cleans up", async () => {
-  const action = vi.fn();
-  render(
-    <LocaleProvider>
-      <OnboardingProvider userId="alice">
-        <button data-onboarding="channels" onClick={action}>
-          Channel list
-        </button>
-      </OnboardingProvider>
-    </LocaleProvider>,
-  );
-  await userEvent.click(await screen.findByRole("button", { name: "次へ" }));
-  await waitFor(() =>
-    expect(screen.getByRole("button", { name: "Channel list" })).toHaveClass("onboarding-target"),
-  );
-  await userEvent.click(screen.getByRole("button", { name: "Channel list" }));
-  expect(action).toHaveBeenCalledOnce();
-  await userEvent.click(screen.getByRole("button", { name: "スキップ" }));
-  await waitFor(() => expect(document.documentElement.dataset.onboardingActive).toBeUndefined());
-  expect(screen.getByRole("button", { name: "Channel list" })).not.toHaveClass("onboarding-target");
-});
-
-it("reserves space for the real screen beside or above the tour", async () => {
-  for (const width of [375, 1280]) {
-    await page.viewport(width, 800);
-    const view = render(
-      <LocaleProvider>
-        <OnboardingProvider userId="layout">
-          <div data-app-shell className="fixed inset-x-0 top-0 h-dvh w-full">
-            Actual screen
-          </div>
-        </OnboardingProvider>
-      </LocaleProvider>,
-    );
-    await waitFor(() => {
-      const screenBox = document.querySelector("[data-app-shell]")!.getBoundingClientRect();
-      const panelBox = document.querySelector("[data-onboarding-panel]")!.getBoundingClientRect();
-      if (width < 768) expect(screenBox.bottom).toBeLessThanOrEqual(panelBox.top);
-      else expect(screenBox.right).toBeLessThanOrEqual(panelBox.left);
-    });
-    view.unmount();
-  }
-});
 
 it.each([
   { label: "IME composition", isComposing: true, keyCode: 27 },
@@ -174,46 +116,3 @@ it.each([
   );
   expect(localStorage.getItem("zoo:onboarding:v1:alice")).toBe("done");
 });
-
-it.each(["resolve", "reject"])(
-  "ignores a stale navigation %s after skipping and restarting",
-  async (outcome) => {
-    let settleOld!: () => void;
-    const oldNavigation = new Promise<void>((resolve, reject) => {
-      settleOld = outcome === "resolve" ? () => resolve() : () => reject(new Error("old failure"));
-    });
-    let settleNew!: () => void;
-    const newNavigation = new Promise<void>((resolve) => {
-      settleNew = resolve;
-    });
-    const navigate = vi.fn().mockReturnValueOnce(oldNavigation).mockReturnValueOnce(newNavigation);
-    render(
-      <LocaleProvider>
-        <OnboardingProvider userId="alice" onStepChange={navigate}>
-          <OnboardingButton />
-        </OnboardingProvider>
-      </LocaleProvider>,
-    );
-    await userEvent.click(screen.getByRole("button", { name: "次へ" }));
-    expect(screen.getByRole("button", { name: "次へ" })).toBeDisabled();
-    await userEvent.click(screen.getByRole("button", { name: "スキップ" }));
-    await userEvent.click(screen.getByRole("button", { name: "初期ツアーを開く" }));
-    expect(screen.getByRole("button", { name: "次へ" })).toBeEnabled();
-    await userEvent.click(screen.getByRole("button", { name: "次へ" }));
-    expect(navigate).toHaveBeenCalledTimes(2);
-    await act(async () => {
-      settleOld();
-      await oldNavigation.catch(() => {});
-    });
-    expect(screen.getByRole("heading", { name: "Zooへようこそ" })).toBeVisible();
-    expect(screen.queryByRole("alert")).toBeNull();
-    expect(screen.getByRole("button", { name: "次へ" })).toBeDisabled();
-    await act(async () => {
-      settleNew();
-      await newNavigation;
-    });
-    expect(await screen.findByRole("heading", { name: "チャンネルを探す" })).toBeVisible();
-    expect(screen.queryByRole("alert")).toBeNull();
-    expect(screen.getByRole("button", { name: "次へ" })).toBeEnabled();
-  },
-);

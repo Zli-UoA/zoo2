@@ -265,7 +265,7 @@ impl SlackConfig {
         Ok(())
     }
 
-    fn from_env() -> Self {
+    fn from_env(worker: bool) -> Self {
         let import_max_zip_size = env::var("SLACK_IMPORT_MAX_ZIP_SIZE")
             .ok()
             .and_then(|v| v.parse().ok())
@@ -287,10 +287,12 @@ impl SlackConfig {
             import_max_zip_size,
             import_bot_token,
             files_base_url,
-            client_id: optional("SLACK_CLIENT_ID"),
-            client_secret: optional("SLACK_CLIENT_SECRET"),
+            client_id: (!worker).then(|| optional("SLACK_CLIENT_ID")).flatten(),
+            client_secret: (!worker).then(|| optional("SLACK_CLIENT_SECRET")).flatten(),
             team_id: optional("SLACK_TEAM_ID"),
-            oauth_redirect_url: optional("SLACK_OAUTH_REDIRECT_URL"),
+            oauth_redirect_url: (!worker)
+                .then(|| optional("SLACK_OAUTH_REDIRECT_URL"))
+                .flatten(),
             frontend_url: optional("SLACK_FRONTEND_URL")
                 .map(|v| v.trim_end_matches('/').to_string())
                 .unwrap_or_default(),
@@ -299,7 +301,10 @@ impl SlackConfig {
                 .map(|v| v.trim_end_matches('/').to_string())
                 .unwrap_or_else(|| DEFAULT_SLACK_API_BASE_URL.to_string()),
             import_tmp_dir,
-            signing_secret: optional("SLACK_SIGNING_SECRET").map(|v| v.trim().to_string()),
+            signing_secret: (!worker)
+                .then(|| optional("SLACK_SIGNING_SECRET"))
+                .flatten()
+                .map(|v| v.trim().to_string()),
             app_id: optional("SLACK_APP_ID").map(|v| v.trim().to_string()),
         }
     }
@@ -307,6 +312,79 @@ impl SlackConfig {
 
 /// `WEBRTC_ICE_SERVERS_JSON` が未設定のときの STUN（Cloudflare。無料で、近くの拠点が答える）。
 pub const DEFAULT_STUN_URL: &str = "stun:stun.cloudflare.com:3478";
+
+const INVALID_WEB_ORIGIN: &str =
+    "ZOO_WEB_BASE_URL must be an HTTPS origin without credentials, a path, a query, or a fragment";
+
+fn parse_web_origin(raw: Option<&str>) -> Result<Option<String>, &'static str> {
+    let Some(raw) = raw.map(str::trim).filter(|value| !value.is_empty()) else {
+        return Ok(None);
+    };
+    let (scheme, authority) = raw.split_once("://").ok_or(INVALID_WEB_ORIGIN)?;
+    if !scheme.eq_ignore_ascii_case("https")
+        || authority.trim_end_matches('/').contains('/')
+        || authority.contains('\\')
+    {
+        return Err(INVALID_WEB_ORIGIN);
+    }
+    let url = reqwest::Url::parse(raw).map_err(|_| INVALID_WEB_ORIGIN)?;
+    (url.scheme() == "https"
+        && url.has_host()
+        && url.username().is_empty()
+        && url.password().is_none()
+        && url.path() == "/"
+        && url.query().is_none()
+        && url.fragment().is_none())
+    .then(|| Some(url.origin().ascii_serialization()))
+    .ok_or(INVALID_WEB_ORIGIN)
+}
+
+fn configured_web_origin() -> Option<String> {
+    let result = match env::var("ZOO_WEB_BASE_URL") {
+        Ok(value) => parse_web_origin(Some(&value)),
+        Err(env::VarError::NotPresent) => Ok(None),
+        Err(env::VarError::NotUnicode(_)) => Err(INVALID_WEB_ORIGIN),
+    };
+    match result {
+        Ok(origin) => origin,
+        Err(error) => {
+            tracing::warn!("{error}; using the API origin for ZAP sharing");
+            None
+        }
+    }
+}
+
+#[test]
+fn zap_web_origin_requires_a_public_https_origin() {
+    assert_eq!(
+        parse_web_origin(Some("https://web.example.org:8443/"))
+            .unwrap()
+            .as_deref(),
+        Some("https://web.example.org:8443")
+    );
+    for url in [
+        "http://web.example.org",
+        "https://user@web.example.org",
+        "https://web.example.org/zap",
+        "https://web.example.org/zap/..",
+        "https://web.example.org\\zap\\..",
+        "https://web.example.org/?next=other",
+        "not a URL",
+    ] {
+        assert_eq!(
+            parse_web_origin(Some(url)),
+            Err(INVALID_WEB_ORIGIN),
+            "{url}"
+        );
+    }
+}
+
+#[test]
+fn zap_web_origin_may_be_unset_or_blank() {
+    for raw in [None, Some(""), Some(" \t ")] {
+        assert_eq!(parse_web_origin(raw), Ok(None));
+    }
+}
 
 #[derive(Clone)]
 pub struct Config {
@@ -319,9 +397,10 @@ pub struct Config {
     pub dev_auth_enabled: bool,
     pub environment: String,
     pub cors_allowed_origins: Vec<String>,
+    pub web_origin: Option<String>,
     pub webrtc_ice_servers_json: String,
     pub sip_encryption_key: Option<String>,
-    pub phone_gateway: crate::phone_gateway::GatewayConfig,
+    pub phone_gateway: citadel_calls::phone_gateway::GatewayConfig,
     pub s3: S3Config,
     pub slack: SlackConfig,
     /// `encrypted: true` のチャンネルと DM の作成を受け付けるか（`E2EE_ENCRYPTED_CHANNELS_ENABLED`。既定は false）。
@@ -404,10 +483,14 @@ pub(crate) fn parse_reauth_audiences(value: Option<&str>) -> Vec<String> {
         .collect()
 }
 
-/// `DATABASE_URL`、なければ `POSTGRES_*` から接続 URL を組み立てる（dispatcher と共有）。
-pub fn database_url_from_env() -> String {
+pub(crate) fn load_dotenv() {
     dotenvy::dotenv().ok();
     dotenvy::from_filename("../.env").ok();
+}
+
+/// `DATABASE_URL`、なければ `POSTGRES_*` から接続 URL を組み立てる（dispatcher と共有）。
+pub fn database_url_from_env() -> String {
+    load_dotenv();
     env::var("DATABASE_URL").unwrap_or_else(|_| {
         let user = env::var("POSTGRES_USER").unwrap_or_else(|_| "root".to_string());
         let password = env::var("POSTGRES_PASSWORD").unwrap_or_else(|_| "password".to_string());
@@ -426,12 +509,180 @@ pub fn parse_bool_flag(value: Option<&str>) -> bool {
     })
 }
 
+impl S3Config {
+    fn from_env() -> Self {
+        let s3_endpoint =
+            env::var("S3_ENDPOINT").unwrap_or_else(|_| "http://localhost:9000".to_string());
+        let s3_bucket = env::var("S3_BUCKET").unwrap_or_else(|_| "zoo-attachments-dev".to_string());
+        let s3_region = env::var("S3_REGION").unwrap_or_else(|_| "auto".to_string());
+        let s3_access_key_id =
+            env::var("S3_ACCESS_KEY_ID").unwrap_or_else(|_| "rustfsadmin".to_string());
+        let s3_secret_access_key =
+            env::var("S3_SECRET_ACCESS_KEY").unwrap_or_else(|_| "rustfsadmin".to_string());
+        let s3_force_path_style = env::var("S3_FORCE_PATH_STYLE")
+            .map(|v| v.to_lowercase() == "true" || v == "1")
+            .unwrap_or(true);
+        let presigned_put_expiry_secs = env::var("ATTACHMENT_PRESIGNED_PUT_EXPIRY_SECS")
+            .ok()
+            .and_then(|v| v.parse().ok())
+            .unwrap_or(900);
+        let presigned_get_expiry_secs = env::var("ATTACHMENT_PRESIGNED_GET_EXPIRY_SECS")
+            .ok()
+            .and_then(|v| v.parse().ok())
+            .unwrap_or(300);
+        let max_file_size = attachment_size_limit();
+        let public_endpoint = parse_public_endpoint(env::var("S3_PUBLIC_ENDPOINT").ok().as_deref());
+
+        Self {
+            endpoint: s3_endpoint,
+            bucket: s3_bucket,
+            region: s3_region,
+            access_key_id: s3_access_key_id,
+            secret_access_key: s3_secret_access_key,
+            force_path_style: s3_force_path_style,
+            home_image_legacy_writes_drained: parse_bool_flag(
+                env::var("HOME_IMAGE_LEGACY_WRITES_DRAINED").ok().as_deref(),
+            ),
+            presigned_put_expiry_secs,
+            presigned_get_expiry_secs,
+            max_file_size,
+            public_endpoint,
+        }
+    }
+    fn validate(&self, environment: &str) -> Result<(), String> {
+        const MAX_PRESIGNED_EXPIRY_SECS: u64 = 604_800; // AWS SigV4 上限 (7 日)
+        if !(1..=MAX_PRESIGNED_EXPIRY_SECS).contains(&self.presigned_put_expiry_secs) {
+            return Err(format!(
+                "ATTACHMENT_PRESIGNED_PUT_EXPIRY_SECS must be between 1 and {MAX_PRESIGNED_EXPIRY_SECS} seconds, got {}",
+                self.presigned_put_expiry_secs
+            ));
+        }
+        if !(1..=MAX_PRESIGNED_EXPIRY_SECS).contains(&self.presigned_get_expiry_secs) {
+            return Err(format!(
+                "ATTACHMENT_PRESIGNED_GET_EXPIRY_SECS must be between 1 and {MAX_PRESIGNED_EXPIRY_SECS} seconds, got {}",
+                self.presigned_get_expiry_secs
+            ));
+        }
+
+        if let Some(ref public_endpoint) = self.public_endpoint {
+            let parsed = reqwest::Url::parse(public_endpoint)
+                .map_err(|e| format!("S3_PUBLIC_ENDPOINT is not a valid URL: {e}"))?;
+            if parsed.scheme() != "http" && parsed.scheme() != "https" {
+                return Err("S3_PUBLIC_ENDPOINT scheme must be http or https".to_string());
+            }
+            if environment == "production" && parsed.scheme() != "https" {
+                return Err("S3_PUBLIC_ENDPOINT must use https in production".to_string());
+            }
+            if parsed.host_str().is_none() {
+                return Err("S3_PUBLIC_ENDPOINT must have a host".to_string());
+            }
+            if !parsed.username().is_empty() || parsed.password().is_some() {
+                return Err("S3_PUBLIC_ENDPOINT must not contain userinfo".to_string());
+            }
+            if parsed.query().is_some() {
+                return Err("S3_PUBLIC_ENDPOINT must not contain query parameters".to_string());
+            }
+            if parsed.fragment().is_some() {
+                return Err("S3_PUBLIC_ENDPOINT must not contain a fragment".to_string());
+            }
+            if !self.force_path_style {
+                return Err(
+                    "S3_PUBLIC_ENDPOINT requires S3_FORCE_PATH_STYLE=true (path-style URLs)"
+                        .to_string(),
+                );
+            }
+        }
+
+        if environment == "production" {
+            // 本番環境における S3 / Cloudflare R2 設定の検証
+            if self.endpoint.is_empty()
+                || self.endpoint == "http://localhost:9000"
+                || self.endpoint == "http://127.0.0.1:9000"
+            {
+                return Err(
+                    "S3_ENDPOINT must be explicitly set to a production storage endpoint (e.g. Cloudflare R2) when ENVIRONMENT is 'production'"
+                        .to_string(),
+                );
+            }
+            if self.bucket.is_empty() || self.bucket == "zoo-attachments-dev" {
+                return Err(
+                    "S3_BUCKET must be explicitly set to a production bucket name when ENVIRONMENT is 'production'"
+                        .to_string(),
+                );
+            }
+            if self.access_key_id.is_empty() || self.access_key_id == "rustfsadmin" {
+                return Err(
+                    "S3_ACCESS_KEY_ID must be set and cannot use the development default 'rustfsadmin' when ENVIRONMENT is 'production'"
+                        .to_string(),
+                );
+            }
+            if self.secret_access_key.is_empty() || self.secret_access_key == "rustfsadmin" {
+                return Err(
+                    "S3_SECRET_ACCESS_KEY must be set and cannot use the development default 'rustfsadmin' when ENVIRONMENT is 'production'"
+                        .to_string(),
+                );
+            }
+        }
+        Ok(())
+    }
+}
+
+pub struct SlackWorkerConfig {
+    pub database_url: String,
+    pub s3: S3Config,
+    pub slack: SlackConfig,
+    pub dev_auth_enabled: bool,
+}
+
+pub struct SlackBackfillConfig {
+    pub storage_scope: String,
+    pub slack: SlackConfig,
+    pub max_file_size: u64,
+    pub environment: String,
+}
+impl SlackBackfillConfig {
+    pub fn from_env() -> Self {
+        Self {
+            storage_scope: crate::slack::local::storage_scope(&S3Config::from_env()),
+            slack: SlackConfig::from_env(true),
+            max_file_size: attachment_size_limit(),
+            environment: env::var("ENVIRONMENT").unwrap_or_else(|_| "development".into()),
+        }
+    }
+}
+fn attachment_size_limit() -> u64 {
+    env::var("ATTACHMENT_MAX_FILE_SIZE")
+        .ok()
+        .and_then(|v| v.parse().ok())
+        .unwrap_or(52428800)
+}
+impl SlackWorkerConfig {
+    pub fn from_env() -> Result<Self, String> {
+        let database_url = database_url_from_env();
+        let environment = env::var("ENVIRONMENT").unwrap_or_else(|_| "development".into());
+        let s3 = S3Config::from_env();
+        s3.validate(&environment)?;
+        let slack = SlackConfig::from_env(true);
+        slack.validate_api_base_url(&environment)?;
+        if slack.token_encryption_key.is_some() && slack.encryption_key().is_none() {
+            return Err("SLACK_TOKEN_ENCRYPTION_KEY must be a base64 32-byte key".into());
+        }
+        let dev_auth_enabled = crate::auth::is_dev_auth_enabled_pure(
+            env::var("DEV_AUTH_ENABLED").ok().as_deref(),
+            Some(&environment),
+            cfg!(test),
+        );
+        Ok(Self {
+            database_url,
+            s3,
+            slack,
+            dev_auth_enabled,
+        })
+    }
+}
+
 impl Config {
     pub fn from_env() -> Self {
-        // .env または親ディレクトリの .env を読み込む
-        dotenvy::dotenv().ok();
-        dotenvy::from_filename("../.env").ok();
-
         let database_url = database_url_from_env();
 
         let host = env::var("HOST").unwrap_or_else(|_| "0.0.0.0".to_string());
@@ -489,47 +740,7 @@ impl Config {
             .filter(|s| !s.trim().is_empty())
             .unwrap_or_else(|| format!(r#"[{{"urls":["{DEFAULT_STUN_URL}"]}}]"#));
 
-        let s3_endpoint =
-            env::var("S3_ENDPOINT").unwrap_or_else(|_| "http://localhost:9000".to_string());
-        let s3_bucket = env::var("S3_BUCKET").unwrap_or_else(|_| "zoo-attachments-dev".to_string());
-        let s3_region = env::var("S3_REGION").unwrap_or_else(|_| "auto".to_string());
-        let s3_access_key_id =
-            env::var("S3_ACCESS_KEY_ID").unwrap_or_else(|_| "rustfsadmin".to_string());
-        let s3_secret_access_key =
-            env::var("S3_SECRET_ACCESS_KEY").unwrap_or_else(|_| "rustfsadmin".to_string());
-        let s3_force_path_style = env::var("S3_FORCE_PATH_STYLE")
-            .map(|v| v.to_lowercase() == "true" || v == "1")
-            .unwrap_or(true);
-        let presigned_put_expiry_secs = env::var("ATTACHMENT_PRESIGNED_PUT_EXPIRY_SECS")
-            .ok()
-            .and_then(|v| v.parse().ok())
-            .unwrap_or(900);
-        let presigned_get_expiry_secs = env::var("ATTACHMENT_PRESIGNED_GET_EXPIRY_SECS")
-            .ok()
-            .and_then(|v| v.parse().ok())
-            .unwrap_or(300);
-        let max_file_size = env::var("ATTACHMENT_MAX_FILE_SIZE")
-            .ok()
-            .and_then(|v| v.parse().ok())
-            .unwrap_or(52428800);
-        let public_endpoint = parse_public_endpoint(env::var("S3_PUBLIC_ENDPOINT").ok().as_deref());
-
-        let s3 = S3Config {
-            endpoint: s3_endpoint,
-            bucket: s3_bucket,
-            region: s3_region,
-            access_key_id: s3_access_key_id,
-            secret_access_key: s3_secret_access_key,
-            force_path_style: s3_force_path_style,
-            home_image_legacy_writes_drained: parse_bool_flag(
-                env::var("HOME_IMAGE_LEGACY_WRITES_DRAINED").ok().as_deref(),
-            ),
-            presigned_put_expiry_secs,
-            presigned_get_expiry_secs,
-            max_file_size,
-            public_endpoint,
-        };
-
+        let s3 = S3Config::from_env();
         Self {
             database_url,
             host,
@@ -540,13 +751,14 @@ impl Config {
             dev_auth_enabled,
             environment,
             cors_allowed_origins,
+            web_origin: configured_web_origin(),
             webrtc_ice_servers_json,
             sip_encryption_key: env::var("SIP_ENCRYPTION_KEY")
                 .ok()
                 .filter(|s| !s.trim().is_empty()),
-            phone_gateway: crate::phone_gateway::GatewayConfig::from_env(),
+            phone_gateway: citadel_calls::phone_gateway::GatewayConfig::from_env(),
             s3,
-            slack: SlackConfig::from_env(),
+            slack: SlackConfig::from_env(false),
             e2ee_encrypted_channels_enabled: parse_bool_flag(
                 env::var("E2EE_ENCRYPTED_CHANNELS_ENABLED").ok().as_deref(),
             ),
@@ -561,7 +773,7 @@ impl Config {
 
     /// 設定値の整合性検証 (本番環境での OIDC 設定必須化および S3/R2 設定必須化など)
     pub fn validate(&self) -> Result<(), String> {
-        crate::routes::sip::parse_key(self.sip_encryption_key.as_deref())?;
+        citadel_calls::sip::parse_key(self.sip_encryption_key.as_deref())?;
         self.phone_gateway.validate()?;
         if let Some(url) = &self.translate_url {
             crate::translate::validate_url(url)?;
@@ -569,49 +781,13 @@ impl Config {
         if self.phone_gateway.enabled() && self.sip_encryption_key.is_none() {
             return Err("SIP_ENCRYPTION_KEY is required with SIP_GATEWAY_URL".into());
         }
-        const MAX_PRESIGNED_EXPIRY_SECS: u64 = 604_800; // AWS SigV4 上限 (7 日)
-        if !(1..=MAX_PRESIGNED_EXPIRY_SECS).contains(&self.s3.presigned_put_expiry_secs) {
-            return Err(format!(
-                "ATTACHMENT_PRESIGNED_PUT_EXPIRY_SECS must be between 1 and {MAX_PRESIGNED_EXPIRY_SECS} seconds, got {}",
-                self.s3.presigned_put_expiry_secs
-            ));
-        }
-        if !(1..=MAX_PRESIGNED_EXPIRY_SECS).contains(&self.s3.presigned_get_expiry_secs) {
-            return Err(format!(
-                "ATTACHMENT_PRESIGNED_GET_EXPIRY_SECS must be between 1 and {MAX_PRESIGNED_EXPIRY_SECS} seconds, got {}",
-                self.s3.presigned_get_expiry_secs
-            ));
+        if self.environment == "production" && self.oidc.is_none() {
+            return Err(
+                "OIDC configuration (OIDC_ISSUER and OIDC_AUDIENCE) is required when ENVIRONMENT is 'production'".into(),
+            );
         }
 
-        if let Some(ref public_endpoint) = self.s3.public_endpoint {
-            let parsed = reqwest::Url::parse(public_endpoint)
-                .map_err(|e| format!("S3_PUBLIC_ENDPOINT is not a valid URL: {e}"))?;
-            if parsed.scheme() != "http" && parsed.scheme() != "https" {
-                return Err("S3_PUBLIC_ENDPOINT scheme must be http or https".to_string());
-            }
-            if self.environment == "production" && parsed.scheme() != "https" {
-                return Err("S3_PUBLIC_ENDPOINT must use https in production".to_string());
-            }
-            if parsed.host_str().is_none() {
-                return Err("S3_PUBLIC_ENDPOINT must have a host".to_string());
-            }
-            if !parsed.username().is_empty() || parsed.password().is_some() {
-                return Err("S3_PUBLIC_ENDPOINT must not contain userinfo".to_string());
-            }
-            if parsed.query().is_some() {
-                return Err("S3_PUBLIC_ENDPOINT must not contain query parameters".to_string());
-            }
-            if parsed.fragment().is_some() {
-                return Err("S3_PUBLIC_ENDPOINT must not contain a fragment".to_string());
-            }
-            if !self.s3.force_path_style {
-                return Err(
-                    "S3_PUBLIC_ENDPOINT requires S3_FORCE_PATH_STYLE=true (path-style URLs)"
-                        .to_string(),
-                );
-            }
-        }
-
+        self.s3.validate(&self.environment)?;
         if self.slack.import_max_zip_size == 0
             || self.slack.import_max_zip_size > DEFAULT_SLACK_IMPORT_MAX_ZIP_SIZE
         {
@@ -620,44 +796,6 @@ impl Config {
             ));
         }
         self.slack.validate(&self.environment)?;
-
-        if self.environment == "production" {
-            if self.oidc.is_none() {
-                return Err(
-                    "OIDC configuration (OIDC_ISSUER and OIDC_AUDIENCE) is required when ENVIRONMENT is 'production'"
-                        .to_string(),
-                );
-            }
-
-            // 本番環境における S3 / Cloudflare R2 設定の検証
-            if self.s3.endpoint.is_empty()
-                || self.s3.endpoint == "http://localhost:9000"
-                || self.s3.endpoint == "http://127.0.0.1:9000"
-            {
-                return Err(
-                    "S3_ENDPOINT must be explicitly set to a production storage endpoint (e.g. Cloudflare R2) when ENVIRONMENT is 'production'"
-                        .to_string(),
-                );
-            }
-            if self.s3.bucket.is_empty() || self.s3.bucket == "zoo-attachments-dev" {
-                return Err(
-                    "S3_BUCKET must be explicitly set to a production bucket name when ENVIRONMENT is 'production'"
-                        .to_string(),
-                );
-            }
-            if self.s3.access_key_id.is_empty() || self.s3.access_key_id == "rustfsadmin" {
-                return Err(
-                    "S3_ACCESS_KEY_ID must be set and cannot use the development default 'rustfsadmin' when ENVIRONMENT is 'production'"
-                        .to_string(),
-                );
-            }
-            if self.s3.secret_access_key.is_empty() || self.s3.secret_access_key == "rustfsadmin" {
-                return Err(
-                    "S3_SECRET_ACCESS_KEY must be set and cannot use the development default 'rustfsadmin' when ENVIRONMENT is 'production'"
-                        .to_string(),
-                );
-            }
-        }
 
         // WebRTC ICE サーバー設定の JSON 検証
         let parsed: serde_json::Value = serde_json::from_str(&self.webrtc_ice_servers_json)
@@ -807,6 +945,7 @@ mod tests {
             dev_auth_enabled: false,
             environment: "production".to_string(),
             cors_allowed_origins: vec!["https://zoo.example.com".to_string()],
+            web_origin: None,
             webrtc_ice_servers_json: r#"[{"urls":["stun:stun.l.google.com:19302"]}]"#.to_string(),
             sip_encryption_key: None,
             phone_gateway: Default::default(),
@@ -830,51 +969,6 @@ mod tests {
     }
 
     #[test]
-    fn test_config_validate_ice_servers() {
-        let base_config = Config {
-            database_url: "test".to_string(),
-            host: "127.0.0.1".to_string(),
-            port: 8080,
-            electric_url: "test".to_string(),
-            electric_secret: None,
-            oidc: None,
-            dev_auth_enabled: false,
-            environment: "development".to_string(),
-            cors_allowed_origins: vec![],
-            webrtc_ice_servers_json: r#"[{"urls":["stun:stun.l.google.com:19302"]}]"#.to_string(),
-            sip_encryption_key: None,
-            phone_gateway: Default::default(),
-            s3: dummy_s3_config(),
-            slack: SlackConfig::default(),
-            e2ee_encrypted_channels_enabled: false,
-            translate_url: None,
-            thread_participants_read_timeout_ms:
-                crate::routes::threads::THREAD_PARTICIPANTS_READ_TIMEOUT_MS,
-        };
-
-        // 有効な JSON 配列
-        assert!(base_config.validate().is_ok());
-
-        // 不正な JSON
-        let invalid_json = Config {
-            webrtc_ice_servers_json: "not valid json".to_string(),
-            sip_encryption_key: None,
-            phone_gateway: Default::default(),
-            ..base_config.clone()
-        };
-        assert!(invalid_json.validate().is_err());
-
-        // 配列でない JSON
-        let not_array = Config {
-            webrtc_ice_servers_json: r#"{"urls":["stun:stun.l.google.com:19302"]}"#.to_string(),
-            sip_encryption_key: None,
-            phone_gateway: Default::default(),
-            ..base_config
-        };
-        assert!(not_array.validate().is_err());
-    }
-
-    #[test]
     fn test_config_validate_in_production() {
         // 本番環境で OIDC 設定なしはエラー
         let prod_no_oidc = Config {
@@ -887,6 +981,7 @@ mod tests {
             dev_auth_enabled: false,
             environment: "production".to_string(),
             cors_allowed_origins: vec![],
+            web_origin: None,
             webrtc_ice_servers_json: r#"[{"urls":["stun:stun.l.google.com:19302"]}]"#.to_string(),
             sip_encryption_key: None,
             phone_gateway: Default::default(),
@@ -897,7 +992,14 @@ mod tests {
             thread_participants_read_timeout_ms:
                 crate::routes::threads::THREAD_PARTICIPANTS_READ_TIMEOUT_MS,
         };
-        assert!(prod_no_oidc.validate().is_err());
+        let mut missing = prod_no_oidc.clone();
+        missing.s3.endpoint = "http://localhost:9000".into();
+        assert!(
+            missing
+                .validate()
+                .unwrap_err()
+                .contains("OIDC configuration")
+        );
 
         // 開発環境なら OIDC 設定なしでも OK
         let dev_no_oidc = Config {
@@ -974,7 +1076,7 @@ mod tests {
     #[test]
     fn test_production_validate_rejects_empty_oidc_values() {
         // compose が空文字を渡しても from_env と同じ組み立て結果になり、本番では起動できない。
-        let config = Config {
+        let mut config = Config {
             database_url: "test".to_string(),
             host: "127.0.0.1".to_string(),
             port: 8080,
@@ -984,6 +1086,7 @@ mod tests {
             dev_auth_enabled: false,
             environment: "production".to_string(),
             cors_allowed_origins: vec![],
+            web_origin: None,
             webrtc_ice_servers_json: r#"[{"urls":["stun:stun.l.google.com:19302"]}]"#.to_string(),
             sip_encryption_key: None,
             phone_gateway: Default::default(),
@@ -994,7 +1097,13 @@ mod tests {
             thread_participants_read_timeout_ms:
                 crate::routes::threads::THREAD_PARTICIPANTS_READ_TIMEOUT_MS,
         };
-        assert!(config.validate().is_err());
+        config.s3.endpoint.clear();
+        assert!(
+            config
+                .validate()
+                .unwrap_err()
+                .contains("OIDC configuration")
+        );
     }
 
     #[test]
@@ -1017,6 +1126,7 @@ mod tests {
             dev_auth_enabled: false,
             environment: "production".to_string(),
             cors_allowed_origins: vec![],
+            web_origin: None,
             webrtc_ice_servers_json: "[]".to_string(),
             sip_encryption_key: None,
             phone_gateway: Default::default(),
@@ -1060,6 +1170,7 @@ mod tests {
             dev_auth_enabled: true,
             environment: "development".to_string(),
             cors_allowed_origins: vec![],
+            web_origin: None,
             webrtc_ice_servers_json: "[]".to_string(),
             sip_encryption_key: None,
             phone_gateway: Default::default(),
@@ -1119,6 +1230,7 @@ mod tests {
             dev_auth_enabled: true,
             environment: "development".to_string(),
             cors_allowed_origins: vec![],
+            web_origin: None,
             webrtc_ice_servers_json: json.to_string(),
             sip_encryption_key: None,
             phone_gateway: Default::default(),
@@ -1144,6 +1256,7 @@ mod tests {
             .is_ok()
         );
 
+        assert!(create_config("not valid json").validate().is_err());
         // 異常系: 配列でない
         assert!(
             create_config(r#"{"urls":"stun:example.com"}"#)
@@ -1226,6 +1339,7 @@ mod tests {
             dev_auth_enabled: false,
             environment: "development".to_string(),
             cors_allowed_origins: vec![],
+            web_origin: None,
             webrtc_ice_servers_json: r#"[{"urls":["stun:stun.l.google.com:19302"]}]"#.to_string(),
             sip_encryption_key: None,
             phone_gateway: Default::default(),
@@ -1281,6 +1395,7 @@ mod tests {
             dev_auth_enabled: false,
             environment: "development".to_string(),
             cors_allowed_origins: vec![],
+            web_origin: None,
             webrtc_ice_servers_json: r#"[{"urls":["stun:stun.l.google.com:19302"]}]"#.to_string(),
             sip_encryption_key: None,
             phone_gateway: Default::default(),
@@ -1361,6 +1476,7 @@ mod tests {
             dev_auth_enabled: false,
             environment: "development".to_string(),
             cors_allowed_origins: vec![],
+            web_origin: None,
             webrtc_ice_servers_json: r#"[{"urls":["stun:stun.l.google.com:19302"]}]"#.to_string(),
             sip_encryption_key: None,
             phone_gateway: Default::default(),

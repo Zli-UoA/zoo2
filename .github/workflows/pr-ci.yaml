@@ -51,3 +51,28 @@ jobs:
     permissions:
       contents: read
       packages: write
+
+  ci-components-query-budget:
+    needs: plan
+    if: needs.plan.outputs.plan != '' && fromJSON(needs.plan.outputs.plan)['ci-components-query-budget'] == true
+    uses: ./.github/workflows/ci-components-query-budget.yaml
+
+  ci-home-query-budget:
+    needs: plan
+    if: needs.plan.outputs.plan != '' && fromJSON(needs.plan.outputs.plan)['ci-home-query-budget'] == true
+    uses: ./.github/workflows/ci-home-query-budget.yaml
+
+  ci-phone-query-budget:
+    needs: plan
+    if: needs.plan.outputs.plan != '' && fromJSON(needs.plan.outputs.plan)['ci-phone-query-budget'] == true
+    uses: ./.github/workflows/ci-phone-query-budget.yaml
+
+  ci-read-state-worker-budget:
+    needs: plan
+    if: needs.plan.outputs.plan != '' && fromJSON(needs.plan.outputs.plan)['ci-read-state-worker-budget'] == true
+    uses: ./.github/workflows/ci-read-state-worker-budget.yaml
+
+  ci-search-query-budget:
+    needs: plan
+    if: needs.plan.outputs.plan != '' && fromJSON(needs.plan.outputs.plan)['ci-search-query-budget'] == true
+    uses: ./.github/workflows/ci-search-query-budget.yaml

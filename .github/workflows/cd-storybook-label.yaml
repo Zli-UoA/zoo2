@@ -1,0 +1,98 @@
+name: Storybook label
+on:
+  pull_request_target:
+    types: [opened, reopened, ready_for_review, converted_to_draft, synchronize, labeled]
+permissions:
+  contents: read
+concurrency:
+  group: storybook-label-${{ github.event.pull_request.number }}
+  cancel-in-progress: false
+  queue: max
+jobs:
+  label:
+    if: >-
+      github.event.pull_request.head.repo.full_name == github.repository &&
+      (github.event.action != 'labeled' || github.event.label.name == 'storybook')
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      pull-requests: write
+      actions: write
+    steps:
+      # Never check out the PR head in this privileged workflow.
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
+          ref: ${{ github.event.repository.default_branch }}
+      - uses: actions/github-script@3a2844b7e9c422d3c10d287c895573f7108da1b3 # v9
+        with:
+          script: |
+            const {wantsStorybookPreview, hadStorybookPreviewChanges} = await import(`${process.env.GITHUB_WORKSPACE}/.github/scripts/storybook-preview.mjs`);
+            const {action, pull_request: eventPr} = context.payload;
+            const getPr = async () => (await github.rest.pulls.get({...context.repo, pull_number: eventPr.number})).data;
+            const hasPreviewChanges = async () => wantsStorybookPreview(await github.paginate(
+              github.rest.pulls.listFiles, {...context.repo, pull_number: eventPr.number, per_page: 100},
+            ));
+            const isOpenSameRepo = pr => pr.state === 'open' &&
+              pr.head.repo?.full_name === `${context.repo.owner}/${context.repo.repo}`;
+            const hasLabel = pr => pr.labels.some(l => l.name === 'storybook');
+            const isDependabot = pr => pr.user.login === 'dependabot[bot]';
+            const canPublish = pr => isOpenSameRepo(pr) && !pr.draft && !isDependabot(pr);
+            // Read the current state: the event may be stale by the time this job runs.
+            const pr = await getPr();
+            if (!isOpenSameRepo(pr)) return;
+            if (!canPublish(pr)) {
+              if (!hasLabel(pr)) return;
+              const current = await getPr();
+              if (isOpenSameRepo(current) && !canPublish(current) && hasLabel(current)) {
+                await github.rest.issues.removeLabel({...context.repo, issue_number: pr.number, name: 'storybook'});
+                core.notice(`Removed the storybook label from ${isDependabot(current) ? 'a Dependabot PR' : 'a draft'}`);
+              }
+              return;
+            }
+            if (!hasLabel(pr)) {
+              if (action === 'labeled' || action === 'converted_to_draft') return;
+              // A ready/reopen event may still carry the label from before draft cleanup.
+              const reconsider = action === 'ready_for_review' || action === 'reopened';
+              if (!reconsider && hasLabel(eventPr)) return;
+              if (!(await hasPreviewChanges())) return;
+              if (action === 'synchronize') {
+                // GitHub reports changed files only on the first comparison page.
+                try {
+                  const [before] = await github.paginate(github.rest.repos.compareCommitsWithBasehead, {
+                    ...context.repo, basehead: `${pr.base.sha}...${context.payload.before}`, per_page: 100,
+                  }, (response, done) => {
+                    done();
+                    // Keep a missing files field distinct from an empty diff.
+                    return [response.data.files];
+                  });
+                  if (hadStorybookPreviewChanges(before)) return;
+                } catch (error) {
+                  if (error.status !== 404) throw error;
+                  core.notice("Previous head unavailable; add the storybook label manually");
+                  return;
+                }
+              }
+              const current = await getPr();
+              if (!canPublish(current)) return;
+              if (!hasLabel(current)) {
+                // This run can be the only one that detected the first qualifying push.
+                const diffChanged = current.head.sha !== pr.head.sha || current.base.sha !== pr.base.sha;
+                if (diffChanged && !(await hasPreviewChanges())) return;
+                // Read history after reloading the PR to catch intervening manual removals.
+                const history = await github.paginate(github.rest.issues.listEvents, {...context.repo, issue_number: pr.number, per_page: 100});
+                // Draft cleanup uses GITHUB_TOKEN and can land after ready_for_review.
+                const last = history.findLast(e => e.event === 'reopened' || e.event === 'ready_for_review' ||
+                  (e.event === 'unlabeled' && e.label?.name === 'storybook' && e.actor?.login !== 'github-actions[bot]'));
+                if (last?.event === 'unlabeled') return;
+                await github.rest.issues.addLabels({...context.repo, issue_number: pr.number, labels: ['storybook']});
+              }
+            }
+            // Even a delayed opened event must publish the current head. Label
+            // writes by GITHUB_TOKEN do not cause another labeled run.
+            const current = await getPr();
+            if (!canPublish(current) || !hasLabel(current)) return;
+            await github.rest.actions.createWorkflowDispatch({
+              ...context.repo, workflow_id: 'cd-storybook.yaml', ref: context.payload.repository.default_branch,
+              inputs: {preview_pr: String(pr.number), preview_sha: current.head.sha},
+            });

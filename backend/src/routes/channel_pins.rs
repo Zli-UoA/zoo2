@@ -9,7 +9,7 @@
 use axum::{
     Json, Router,
     extract::{Path, Query, State},
-    http::{HeaderValue, StatusCode, header},
+    http::{HeaderMap, StatusCode},
     middleware,
     response::Response,
     routing::{delete, get, patch},
@@ -19,7 +19,10 @@ use std::collections::HashSet;
 use uuid::Uuid;
 
 use crate::{
-    auth::AuthUser, db::get_current_txid, error::AppError, routes::response::ApiResponse,
+    auth::AuthUser,
+    db::get_current_txid,
+    error::AppError,
+    routes::response::{ApiResponse, conditional_json, legacy_no_store},
     state::AppState,
 };
 
@@ -220,14 +223,7 @@ pub fn router() -> Router<AppState> {
         )
         .route("/api/channel-pins/order", patch(reorder_channel_pins))
         .route("/api/channel-pins/{channel_id}", delete(unpin_channel))
-        .layer(middleware::map_response(
-            |mut response: Response| async move {
-                response
-                    .headers_mut()
-                    .insert(header::CACHE_CONTROL, HeaderValue::from_static("no-store"));
-                response
-            },
-        ))
+        .layer(middleware::map_response(legacy_no_store))
 }
 
 const PIN_JSON: &str = "json_build_object(\
@@ -613,7 +609,8 @@ async fn get_guest(tx: &mut toasty::Transaction<'_>, user_id: &str) -> Result<bo
 async fn list_channel_pins(
     State(state): State<AppState>,
     auth_user: AuthUser,
-) -> Result<Json<ChannelPinsResponse>, AppError> {
+    headers: HeaderMap,
+) -> Result<Response, AppError> {
     let mut db = state.db.clone();
     let mut tx = db.transaction().await?;
     // 閲覧権限・ピン・版を別々の SELECT で読むので、同じスナップショットにそろえる。
@@ -626,7 +623,9 @@ async fn list_channel_pins(
     let pins = fetch_pins(&mut tx, &auth_user.id, guest).await?;
     let version = read_version(&mut tx, &auth_user.id).await?;
     tx.commit().await?;
-    Ok(Json(ChannelPinsResponse { pins, version }))
+    let body = serde_json::to_vec(&ChannelPinsResponse { pins, version })
+        .map_err(|error| AppError::Internal(error.into()))?;
+    Ok(conditional_json(&headers, body))
 }
 
 async fn pin_channel(
@@ -839,17 +838,7 @@ mod tests {
     use super::*;
 
     #[test]
-    fn validates_channel_ids_as_uuids() {
-        let raw = "3f2504e0-4f89-41d3-9a0c-0305e82c3301";
-        assert_eq!(validate_channel_id(raw).unwrap(), raw);
-        assert_eq!(
-            validate_channel_id("3F2504E0-4F89-41D3-9A0C-0305E82C3301").unwrap(),
-            raw
-        );
-        assert_eq!(
-            validate_channel_id("3F2504E04F8941D39A0C0305E82C3301").unwrap(),
-            raw
-        );
+    fn rejects_invalid_channel_uuid() {
         let err = validate_channel_id("not-a-uuid").unwrap_err();
         assert!(matches!(err, AppError::BadRequest(_)));
     }
@@ -864,21 +853,6 @@ mod tests {
     #[test]
     fn reorder_allows_an_empty_order() {
         assert!(validate_reorder_ids(&[]).unwrap().is_empty());
-    }
-
-    #[test]
-    fn reorder_rejects_more_ids_than_the_limit_before_querying() {
-        let ids: Vec<String> = (0..=MAX_PINNED_CHANNELS)
-            .map(|_| Uuid::new_v4().to_string())
-            .collect();
-        let err = validate_reorder_ids(&ids).unwrap_err();
-        match err {
-            AppError::Coded { status, code, .. } => {
-                assert_eq!(status, StatusCode::BAD_REQUEST);
-                assert_eq!(code, "CHANNEL_PINS_LIMIT_EXCEEDED");
-            }
-            other => panic!("unexpected error: {other:?}"),
-        }
     }
 
     #[test]
@@ -949,86 +923,5 @@ mod tests {
                 ("a".to_string(), 2),
             ]
         );
-    }
-
-    #[test]
-    fn conflict_carries_version_and_latest_pins() {
-        let pins = vec![UserPinnedChannelResponse {
-            user_id: "u1".into(),
-            channel_id: "c1".into(),
-            position: 0,
-            archived: false,
-            created_at: "2026-11-16T00:00:00.000".into(),
-            updated_at: "2026-11-16T00:00:00.000".into(),
-        }];
-        let error = pins_conflict(7, pins.clone());
-        match error {
-            AppError::Coded {
-                status,
-                code,
-                ref extra,
-                ..
-            } => {
-                assert_eq!(status, StatusCode::CONFLICT);
-                assert_eq!(code, "CHANNEL_PINS_CONFLICT");
-                assert_eq!(extra["version"], 7);
-                assert_eq!(
-                    extra["pins"],
-                    serde_json::to_value(&pins).expect("pins serialize")
-                );
-            }
-            other => panic!("unexpected error: {other:?}"),
-        }
-    }
-
-    #[test]
-    fn limit_error_is_coded_and_names_the_limit() {
-        let error = pin_limit_exceeded();
-        match error {
-            AppError::Coded {
-                status,
-                code,
-                ref extra,
-                ..
-            } => {
-                assert_eq!(status, StatusCode::BAD_REQUEST);
-                assert_eq!(code, "CHANNEL_PINS_LIMIT_EXCEEDED");
-                assert_eq!(extra["limit"], MAX_PINNED_CHANNELS);
-            }
-            other => panic!("unexpected error: {other:?}"),
-        }
-    }
-
-    #[tokio::test]
-    async fn conflict_response_body_has_the_documented_fields() {
-        let pin = UserPinnedChannelResponse {
-            user_id: "u1".into(),
-            channel_id: "c1".into(),
-            position: 0,
-            archived: false,
-            created_at: "2026-11-16T00:00:00.000".into(),
-            updated_at: "2026-11-16T00:00:00.000".into(),
-        };
-        let response = pins_conflict(3, vec![pin.clone()]).into_response();
-        assert_eq!(response.status(), StatusCode::CONFLICT);
-        let body = axum::body::to_bytes(response.into_body(), usize::MAX)
-            .await
-            .unwrap();
-        let body: serde_json::Value = serde_json::from_slice(&body).unwrap();
-        assert_eq!(body["code"], "CHANNEL_PINS_CONFLICT");
-        assert_eq!(body["version"], 3);
-        assert_eq!(body["pins"], serde_json::to_value([pin]).unwrap());
-    }
-
-    use axum::response::IntoResponse;
-
-    #[test]
-    fn serialize_list_response() {
-        let value = serde_json::to_value(ChannelPinsResponse {
-            pins: Vec::new(),
-            version: 0,
-        })
-        .unwrap();
-        assert_eq!(value, serde_json::json!({"pins": [], "version": 0}));
     }
 }

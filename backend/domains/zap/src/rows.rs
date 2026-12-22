@@ -1,0 +1,39 @@
+use super::Error;
+use serde_json::Value;
+
+/// Return one JSON text column, keeping all SQL parameters bound.
+pub(super) async fn query(
+    tx: &mut toasty::Transaction<'_>,
+    sql: &str,
+    params: &[&str],
+) -> Result<Vec<Value>, Error> {
+    let mut q = toasty::sql::query(sql);
+    for value in params {
+        q = q.bind(*value);
+    }
+    let rows = q.exec(tx).await?;
+    rows.into_iter()
+        .map(|row| {
+            if let toasty::stmt::Value::Record(r) = row
+                && let Some(toasty::stmt::Value::String(s)) = r.fields.into_iter().next()
+            {
+                return serde_json::from_str(&s).map_err(|e| Error::Internal(e.into()));
+            }
+            Err(Error::Internal(anyhow::anyhow!(
+                "Invalid platform query result"
+            )))
+        })
+        .collect()
+}
+
+pub(super) async fn one(
+    tx: &mut toasty::Transaction<'_>,
+    sql: &str,
+    params: &[&str],
+) -> Result<Value, Error> {
+    query(tx, sql, params)
+        .await?
+        .into_iter()
+        .next()
+        .ok_or_else(|| Error::NotFound("App resource not found".into()))
+}

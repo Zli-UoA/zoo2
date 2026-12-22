@@ -86,7 +86,11 @@ if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) 
         const event = JSON.parse(readFileSync(process.env.GITHUB_EVENT_PATH, 'utf8'));
         const bot = ['bot', 'sdk'].includes(group);
         const changes = workflowChanges(bot ? 'ci-github-bot' : 'ci-frontend', readChanges(testBaseSha(eventName, event)));
-        selected = selectNodeTests(entries, changes, { frontendAliases: !bot, requireFrom: bot ? requireBot : undefined });
+        // CI programs are not imported by the tested modules. A selector
+        // change must exercise the suite even if its import graph is disjoint.
+        if (!changes.some(c => c.path.startsWith('.github/'))) {
+          selected = selectNodeTests(entries, changes, { frontendAliases: !bot, requireFrom: bot ? requireBot : undefined });
+        }
       } catch { console.log('Node Test Selection: analysis unavailable; running all tests'); }
     }
   } finally {

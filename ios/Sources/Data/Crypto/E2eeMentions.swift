@@ -1,7 +1,7 @@
 import Foundation
 
 /// 暗号化チャンネルの送信に付ける、メンション（docs/e2ee.md の「メッセージ」の `mentions`）。サーバーは本文を読めないので、
-/// 平文チャンネルでサーバーが本文から作るのと同じ規則（`backend/src/notifications.rs` の `extract_mentions`）で、送信側が作る。
+/// 平文チャンネルでサーバーが本文から作るのと同じ規則（`backend/domains/notify/src/notifications.rs` の `extract_mentions`）で、送信側が作る。
 struct EncryptedMentions: Equatable, Sendable {
     var userIDs: [String] = []
     var channel = false
