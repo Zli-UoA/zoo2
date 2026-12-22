@@ -1520,24 +1520,44 @@ pub fn record_encrypted_channels(root: &Path, user_id: &str, ids: &[String]) -> 
     write_private(&path, &bytes)
 }
 
-#[derive(Default, Deserialize)]
+/// 結果未確定の暗号化 DM 切り替え要求 1 件分の記録。
+/// 同じユーザーの複数 TUI プロセスが並行しても互いの記録を消さないよう、要求ごとの `token` で管理する。
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PendingEncryptDmRecord {
+    pub token: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub channel_id: Option<String>,
+    pub dm_name: String,
+}
+
+/// 起動時に読み込んだ結果未確定の暗号化 DM 切り替え記録。
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct PendingEncryptDmSnapshot {
+    pub entries: Vec<PendingEncryptDmRecord>,
+    pub legacy_channel_ids: Vec<String>,
+    pub legacy_dm_names: Vec<String>,
+}
+
+#[derive(Default, Serialize, Deserialize)]
 struct PendingEncryptDmRecords {
     #[serde(default)]
     user_id: String,
-    #[serde(default)]
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    entries: Vec<PendingEncryptDmRecord>,
+    #[serde(default, skip_serializing_if = "BTreeSet::is_empty")]
     channel_ids: BTreeSet<String>,
-    #[serde(default)]
+    #[serde(default, skip_serializing_if = "BTreeSet::is_empty")]
     dm_names: BTreeSet<String>,
 }
 
-/// 結果未確定の暗号化 DM 切り替え記録を読む。ファイルがなければ空。
-pub fn read_pending_encrypt_dms(root: &Path, user_id: &str) -> Result<(Vec<String>, Vec<String>)> {
-    let dir = user_dir(root, user_id)?;
-    let path = dir.join(PENDING_ENCRYPT_DMS_FILE);
-    let bytes = match fs::read(&path) {
+fn read_pending_encrypt_dms_file(path: &Path, user_id: &str) -> Result<PendingEncryptDmRecords> {
+    let bytes = match fs::read(path) {
         Ok(bytes) => bytes,
         Err(err) if err.kind() == std::io::ErrorKind::NotFound => {
-            return Ok((Vec::new(), Vec::new()));
+            return Ok(PendingEncryptDmRecords {
+                user_id: user_id.to_owned(),
+                ..Default::default()
+            });
         }
         Err(err) => return Err(err).with_context(|| format!("{} を読めません", path.display())),
     };
@@ -1551,32 +1571,23 @@ pub fn read_pending_encrypt_dms(root: &Path, user_id: &str) -> Result<(Vec<Strin
             records.user_id
         );
     }
-    Ok((
-        records.channel_ids.into_iter().collect(),
-        records.dm_names.into_iter().collect(),
-    ))
+    Ok(records)
 }
 
-/// 結果未確定の暗号化 DM 切り替え記録を書き換える（空になったらファイルを消す）。
-pub fn write_pending_encrypt_dms(
+fn update_pending_encrypt_dms(
     root: &Path,
     user_id: &str,
-    channel_ids: &BTreeSet<String>,
-    dm_names: &BTreeSet<String>,
+    update: impl FnOnce(&mut PendingEncryptDmRecords),
 ) -> Result<()> {
-    #[derive(Serialize)]
-    struct Records<'a> {
-        user_id: &'a str,
-        channel_ids: &'a BTreeSet<String>,
-        dm_names: &'a BTreeSet<String>,
-    }
     let dir = user_dir(root, user_id)?;
     let path = dir.join(PENDING_ENCRYPT_DMS_FILE);
     create_private_dir(root)?;
     let lock = open_lock_file(&root.join(format!("{user_id}.records.lock")))?;
     lock.lock()
         .context("暗号化 DM 保留記録のロックを取れません")?;
-    if channel_ids.is_empty() && dm_names.is_empty() {
+    let mut records = read_pending_encrypt_dms_file(&path, user_id)?;
+    update(&mut records);
+    if records.entries.is_empty() && records.channel_ids.is_empty() && records.dm_names.is_empty() {
         match fs::remove_file(&path) {
             Ok(()) => return Ok(()),
             Err(err) if err.kind() == std::io::ErrorKind::NotFound => return Ok(()),
@@ -1586,12 +1597,100 @@ pub fn write_pending_encrypt_dms(
         }
     }
     create_private_dir(&dir)?;
-    let bytes = serde_json::to_vec(&Records {
-        user_id,
-        channel_ids,
-        dm_names,
-    })?;
+    let bytes = serde_json::to_vec(&records)?;
     write_private(&path, &bytes)
+}
+
+/// 結果未確定の暗号化 DM 切り替え記録を読む。ファイルがなければ空。
+pub fn read_pending_encrypt_dms(root: &Path, user_id: &str) -> Result<PendingEncryptDmSnapshot> {
+    let dir = user_dir(root, user_id)?;
+    let path = dir.join(PENDING_ENCRYPT_DMS_FILE);
+    let records = read_pending_encrypt_dms_file(&path, user_id)?;
+    Ok(PendingEncryptDmSnapshot {
+        entries: records.entries,
+        legacy_channel_ids: records.channel_ids.into_iter().collect(),
+        legacy_dm_names: records.dm_names.into_iter().collect(),
+    })
+}
+
+/// 結果未確定の暗号化 DM 切り替え要求 1 件を追加・更新する（他の要求の記録は残す）。
+pub fn add_pending_encrypt_dm(
+    root: &Path,
+    user_id: &str,
+    record: &PendingEncryptDmRecord,
+) -> Result<()> {
+    update_pending_encrypt_dms(root, user_id, |records| {
+        if let Some(existing) = records
+            .entries
+            .iter_mut()
+            .find(|entry| entry.token == record.token)
+        {
+            *existing = record.clone();
+        } else {
+            records.entries.push(record.clone());
+        }
+    })
+}
+
+/// 明確に拒否された要求 1 件だけを `token` 一致で取り除く（他の要求・他プロセスの記録は残す）。
+pub fn remove_pending_encrypt_dm_by_token(root: &Path, user_id: &str, token: &str) -> Result<()> {
+    update_pending_encrypt_dms(root, user_id, |records| {
+        records.entries.retain(|entry| entry.token != token);
+    })
+}
+
+/// 暗号化済みとして永続化できた DM の保留記録だけを取り除く（他 DM の記録は残す）。
+pub fn clear_encrypted_pending_encrypt_dms(
+    root: &Path,
+    user_id: &str,
+    token: Option<&str>,
+    channel_ids: &[&str],
+    dm_names: &[&str],
+) -> Result<()> {
+    update_pending_encrypt_dms(root, user_id, |records| {
+        records.entries.retain(|entry| {
+            let token_match = token.is_some_and(|t| entry.token == t);
+            let id_match = entry
+                .channel_id
+                .as_deref()
+                .is_some_and(|id| channel_ids.contains(&id));
+            let name_match = dm_names.contains(&entry.dm_name.as_str());
+            !(token_match || id_match || name_match)
+        });
+        for id in channel_ids {
+            records.channel_ids.remove(*id);
+        }
+        for name in dm_names {
+            records.dm_names.remove(*name);
+        }
+    })
+}
+
+/// 主 DB で平文のまま確認できた自プロセス既知の保留記録（`tokens` と旧形式の ID/名前）だけを取り除く。
+/// 別プロセスが並行して追加した別 `token` の保留記録は残す。
+pub fn clear_plaintext_pending_encrypt_dms(
+    root: &Path,
+    user_id: &str,
+    tokens: &[String],
+    legacy_channel_ids: &[&str],
+    legacy_dm_names: &[&str],
+) -> Result<()> {
+    if tokens.is_empty() && legacy_channel_ids.is_empty() && legacy_dm_names.is_empty() {
+        return Ok(());
+    }
+    update_pending_encrypt_dms(root, user_id, |records| {
+        if !tokens.is_empty() {
+            records
+                .entries
+                .retain(|entry| !tokens.iter().any(|t| t == &entry.token));
+        }
+        for id in legacy_channel_ids {
+            records.channel_ids.remove(*id);
+        }
+        for name in legacy_dm_names {
+            records.dm_names.remove(*name);
+        }
+    })
 }
 
 /// `root` にある暗号ストアのユーザー ID（ログアウトで消すものを探す）。

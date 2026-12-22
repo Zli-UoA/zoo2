@@ -1127,7 +1127,7 @@ const prf = credential.getClientExtensionResults().prf?.results?.first;
   - 【決定】1 対 1 の暗号化 DM の `channel_name` は `edm:{user_a}:{user_b}`（`user_a < user_b`）。同じ 2 人の会話が平文と暗号化で分かれないよう、`POST /api/dms` は `edm:{user_a}:{user_b}` と `dm:{user_a}:{user_b}` の両方を探す。ユーザーが作るチャンネル名には `:` を使えない（`validation.rs`）ので、衝突しない。
   - 【決定】自分自身との暗号化 DM は `edm:{自分}:{自分}`（`target_user_ids` が自分だけ。[docs/self-dm.md](self-dm.md)）。1 対 1 の DM と同じ規則で統一され、平文と暗号化に分かれない。メンバーは自分だけなので、配布先は自分の端末だけ。端末の追加・削除と epoch の増加は、ほかの暗号化チャンネルと同じ。
   - 【決定】`POST /api/dms`（1 対 1 DM・自分自身との DM）の解決順は次のとおり：
-    1. `edm:{user_a}:{user_b}` がすでにあれば、`encrypted` の指定（true / false / 省略）にかかわらずその暗号化 DM を返す（新しい平文の DM は作らない）。ただし `E2EE_ENCRYPTED_CHANNELS_ENABLED` が false の間は、通常ユーザーの要求も再参加前に 403 `E2EE_DISABLED` にする（運用時の扱いは[暗号化チャンネルの無効化](#暗号化チャンネルの無効化)を参照）。`edm:` の行が `encrypted = false` なら 409 `E2EE_ENCRYPTED_MISMATCH`。App の API（`/api/apps/v1/dms`、委任トークンを含む）は 403 `E2EE_APPS_FORBIDDEN`。
+    1. `edm:{user_a}:{user_b}` がすでにあれば、`encrypted` の指定（true / false / 省略）にかかわらずその暗号化 DM を返す（新しい平文の DM は作らない）。ただし `E2EE_ENCRYPTED_CHANNELS_ENABLED` が false の間は、通常ユーザーの要求も再参加前に 403 `E2EE_DISABLED` にする（運用時の扱いは[有効化と運用](#有効化と運用)を参照）。`edm:` の行が `encrypted = false` なら 409 `E2EE_ENCRYPTED_MISMATCH`。App の API（`/api/apps/v1/dms`、委任トークンを含む）は 403 `E2EE_APPS_FORBIDDEN`。
     2. `edm:` がなく `dm:{user_a}:{user_b}` がある場合、`encrypted: true` なら新しい行を作らず、その平文 DM をそのまま暗号化に切り替えて返す（名前を `edm:{user_a}:{user_b}` に変え、`encrypted = true`、`membership_epoch + 1`、未紐付け平文添付の削除、ブロッカー検査は `POST /api/channels/{id}/encrypt` と同じ。未参加メンバーがいれば復帰させる）。`encrypted: false` ならそのまま平文 DM を返す。
     3. どちらもなければ、`encrypted` に応じて `edm:` または `dm:` を新規作成する。
   - 【決定】移行前から同じ 2 人に `dm:` と `edm:` の両方がある既存データは、本 PR では DB 上で統合しない（両方あるペアに `POST /api/dms`（`encrypted: false` を含む）が来たら、`E2EE_ENCRYPTED_CHANNELS_ENABLED` が true の場合は `edm:` を優先して返し、false の場合は 403 `E2EE_DISABLED` にする）。古い `dm:` を `POST /api/channels/{id}/encrypt` で切り替えようとしたときは、今までどおり 409 `E2EE_CONVERSION_BLOCKED`（`encrypted_dm`）。
@@ -2045,7 +2045,7 @@ A の QR を B が読み取る場合です（B の QR を A が読み取る場�
 - 【決定】Web は、API の応答で `encrypted = true` を確かめたら、Shape の反映を待たずに、そのチャンネルを「暗号化を見たチャンネル」として覚える（[暗号化の格下げを防ぐ](#暗号化の格下げを防ぐ)）。Shape の反映が遅れたり、待ちが失敗したりしても、表示中の `MessagePane` が描き直して平文の送信を止める（Shape に `encrypted = true` が届くまでは、格下げの警告と同じ表示になる）。サーバーは平文を拒否するが、拒否の前に本文が届いてしまうため。
 - 【決定】確認の画面は、開いたときのチャンネルに固定する。開いたまま表示するチャンネルが変わったら閉じる（`ChannelScreen` は `ChannelHeader` をチャンネルごとに作り直す）。確認の画面にはチャンネル名を出さないので、移動先を確かめずに戻せない形で切り替えないため。
 - 【決定】Web（React）は、非公開チャンネルの「チャンネル設定」と、DM のメニューから切り替える。確認の画面で、これからのメッセージだけを暗号化すること、これまでのメッセージは平文のまま残り編集できなくなること、Home と ActivityPub に出した投稿は取り消されないこと、Slack の取り込みと同期が止まり、App と Webhook は先に外すこと（チャンネルだけ）、元に戻せないことを示す。切り替えのあと、端末の暗号化の準備ができていなければ、送信の欄は今までどおり止まる（作成した暗号化チャンネルと同じ）。
-- 【決定】Compose Android と TUI は、既存チャンネル画面からの直接切り替え操作（`POST /api/channels/{id}/encrypt`）はまだ持たない（[未決と未検証の一覧](#未決と未検証の一覧)）。一方、新規 DM 画面から 1 対 1 暗号化 DM を開始する操作（`POST /api/dms`、`encrypted: true`）では、Web・Android・iOS・TUI のいずれも確認ダイアログを挟んで既存の平文 1 対 1 DM を暗号化へ切り替えられる。切り替え前の行の表示は全クライアント共通の区切りと警告を使う（[暗号化チャンネルと DM の送受信の実装](#暗号化チャンネルと-dm-の送受信の実装361)）。
+- 【決定】Compose Android と TUI は、既存チャンネル画面からの直接切り替え操作（`POST /api/channels/{id}/encrypt`）はまだ持たない（[未決と未検証の一覧](#未決と未検証の一覧)）。一方、新規 DM 画面から 1 対 1 暗号化 DM を開始する操作（`POST /api/dms`、`encrypted: true`）では、Web・Android・iOS・TUI のいずれも確認ダイアログを挟んで既存の平文 1 対 1 DM を暗号化へ切り替える仕様とする（Web と TUI は実装済み。Android は #1082、iOS は #1083 で追従予定）。切り替え前の行の表示は全クライアント共通の区切りと警告を使う（[暗号化チャンネルと DM の送受信の実装](#暗号化チャンネルと-dm-の送受信の実装361)）。
 
 ### メッセージ転送（引用）
 
