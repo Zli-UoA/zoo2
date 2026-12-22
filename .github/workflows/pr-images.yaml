@@ -1,6 +1,7 @@
 name: PR images
-# CI が撮った画像の成果物を、PR のコメントに貼る（docs/pr-images.md）。
-# 特権のあるトリガー（workflow_run・pull_request_target）では、既定ブランチの .github だけを checkout して実行する。
+# CI が撮った画像の成果物を、PR のコメントに貼り、PR 本文の「CI の画像」の欄（pr-images-link）にそのコメントへのリンクを入れる（docs/pr-images.md）。
+# 本文の更新は publish の pull-requests: write で足りる。欄のない本文は変えない。
+# 特権のあるトリガー（workflow_run）では、既定ブランチの .github だけを checkout して実行する。
 # PR のコードは checkout も実行もしない。成果物は PR のコードが作ったデータとして、zip を読んで PNG を取り出すだけにする。
 on:
   workflow_run:
@@ -11,8 +12,6 @@ on:
       # Web は pr-ci.yaml（name: CI）が ci-frontend.yaml を呼ぶ。main の比較元は ci-frontend.yaml の push（baselineWorkflow）。
       - "CI"
     types: [completed]
-  pull_request_target:
-    types: [closed]
   pull_request:
     paths:
       - ios/Sources/Features/**
@@ -82,7 +81,7 @@ jobs:
             await publish({github, context, core});
 
   cleanup:
-    if: github.event_name == 'pull_request_target' || github.event_name == 'schedule' || github.event_name == 'workflow_dispatch'
+    if: github.event_name == 'schedule' || github.event_name == 'workflow_dispatch'
     runs-on: ubuntu-latest
     timeout-minutes: 10
     concurrency:
