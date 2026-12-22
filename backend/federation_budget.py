@@ -14,13 +14,15 @@ import time
 import uuid
 
 ROOT = Path(__file__).resolve().parents[1]
-APPS = ROOT / 'backend/src/apps'
+APPS = ROOT / 'backend/domains/apps/src'
+ZAP = ROOT / 'backend/domains/zap/src/lib.rs'
 FIXTURE = ROOT / 'backend/sql/federation-budget-fixture.sql'
 
 
 def queries(release, consent, approval):
     # Extract the actual statements. Fail if the Rust templates change shape.
-    mod, delivery, zap = [(APPS / f'{name}.rs').read_text() for name in ('mod', 'delivery', 'zap')]
+    mod, delivery = [(APPS / f'{name}.rs').read_text() for name in ('platform', 'delivery')]
+    zap = ZAP.read_text()
 
     def find(src, pattern):
         match, = re.findall(pattern, src)
@@ -38,9 +40,14 @@ def queries(release, consent, approval):
     columns = statement(zap, '{projection}')
     destination = find(delivery, r'r#"(i.manifest[^"]*WITH connected[^"]*)"#')
     leased = find(delivery, r'r#"(WITH leased AS MATERIALIZED[^"]*)"#')
+    scoped_filter = find(mod, r'const SCOPED_CREDENTIAL_FILTER: &str = "([^"]+)"')
+    scoped_lookup = statement(mod, '{SCOPED_CREDENTIAL_FILTER}').format(
+        LIVE_CREDENTIAL=cred, SCOPED_CREDENTIAL_FILTER=scoped_filter,
+    )
+    scope = find(mod, r'"(\{lookup\} SELECT [^"]*FROM authorized WHERE installation_id=\$2)"')
+    yield 'token', statement(mod, '{LIVE_CREDENTIAL} AND t.token_hash').format(LIVE_CREDENTIAL=cred), ['1']
+    yield 'scope', scope.format(lookup=scoped_lookup), ['3', '3', 'users:read']
     for name, src, part, params in [
-        ('token', mod, '{LIVE_CREDENTIAL} AND t.token_hash', ['1']),
-        ('scope', mod, 'FROM authorized WHERE installation_id=$2', ['3', '3', 'users:read']),
         ('session', mod, 'EXISTS(SELECT 1 {LIVE_CREDENTIAL}', ['1', '1']),
         ('upgrade', delivery, '{LIVE_CREDENTIAL} AND t.id=$1 AND t.user_id', ['1']),
         ('presence', delivery, '{LIVE_CREDENTIAL} AND t.id=$1 AND i.revision', ['1', '1']),
@@ -133,7 +140,7 @@ def nested_delivery(db, prepare, execute, path, delegated=False):
 
 def old_scope(db, size, out):
     # Reference predicate from 6d3bb79f. Keep the same live credential checks.
-    mod = (APPS / 'mod.rs').read_text()
+    mod = (APPS / 'platform.rs').read_text()
     live, = re.findall(r'const LIVE_CREDENTIAL: &str = "([^"]+)"', mod)
     text = sql(db, f"""
         SET plan_cache_mode=force_generic_plan;

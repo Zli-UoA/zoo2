@@ -58,7 +58,7 @@ pub(crate) async fn legacy_no_store(response: Response) -> Response {
 }
 
 // Use on the GET method before attaching write handlers. Axum also routes HEAD here.
-pub(crate) async fn revalidate_read(response: Response) -> Response {
+pub(crate) fn revalidate_read(response: Response) -> Response {
     if response.status().is_success() {
         return CachePolicy::PrivateRevalidate.apply(response);
     }

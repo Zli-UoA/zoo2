@@ -52,6 +52,9 @@ const REPLACED_STATE_FILE: &str = "state.replaced.json";
 /// `zoo.e2ee.encryptedChannel:<id>` と同じ役割）。暗号ストアの `encrypted_channels` への保存は、ストアが
 /// 開いてロックを取れるまで待つので、そのあいだに終了しても記録が残るようにする。
 const ENCRYPTED_CHANNELS_FILE: &str = "encrypted-channels.json";
+/// 暗号化 DM への切り替え要求を送ったあと結果が未確定（通信失敗や送出直後の終了を含む）の
+/// チャンネル ID と `dm:` 名の記録。再起動後も平文送信を止めるために使う。
+const PENDING_ENCRYPT_DMS_FILE: &str = "pending-encrypt-dms.json";
 
 /// `state.json` のうち、作り直しで引き継ぐ記録（秘密ではない ID だけ）。
 #[derive(Default, Deserialize)]
@@ -1513,6 +1516,80 @@ pub fn record_encrypted_channels(root: &Path, user_id: &str, ids: &[String]) -> 
     let bytes = serde_json::to_vec(&Records {
         user_id,
         encrypted_channels: &all,
+    })?;
+    write_private(&path, &bytes)
+}
+
+#[derive(Default, Deserialize)]
+struct PendingEncryptDmRecords {
+    #[serde(default)]
+    user_id: String,
+    #[serde(default)]
+    channel_ids: BTreeSet<String>,
+    #[serde(default)]
+    dm_names: BTreeSet<String>,
+}
+
+/// 結果未確定の暗号化 DM 切り替え記録を読む。ファイルがなければ空。
+pub fn read_pending_encrypt_dms(root: &Path, user_id: &str) -> Result<(Vec<String>, Vec<String>)> {
+    let dir = user_dir(root, user_id)?;
+    let path = dir.join(PENDING_ENCRYPT_DMS_FILE);
+    let bytes = match fs::read(&path) {
+        Ok(bytes) => bytes,
+        Err(err) if err.kind() == std::io::ErrorKind::NotFound => {
+            return Ok((Vec::new(), Vec::new()));
+        }
+        Err(err) => return Err(err).with_context(|| format!("{} を読めません", path.display())),
+    };
+    let records: PendingEncryptDmRecords = serde_json::from_slice(&bytes)
+        .with_context(|| format!("{} を読めません", path.display()))?;
+    if records.user_id != user_id {
+        bail!(
+            "{} は別のユーザーの記録です（{} ではなく {}）",
+            path.display(),
+            user_id,
+            records.user_id
+        );
+    }
+    Ok((
+        records.channel_ids.into_iter().collect(),
+        records.dm_names.into_iter().collect(),
+    ))
+}
+
+/// 結果未確定の暗号化 DM 切り替え記録を書き換える（空になったらファイルを消す）。
+pub fn write_pending_encrypt_dms(
+    root: &Path,
+    user_id: &str,
+    channel_ids: &BTreeSet<String>,
+    dm_names: &BTreeSet<String>,
+) -> Result<()> {
+    #[derive(Serialize)]
+    struct Records<'a> {
+        user_id: &'a str,
+        channel_ids: &'a BTreeSet<String>,
+        dm_names: &'a BTreeSet<String>,
+    }
+    let dir = user_dir(root, user_id)?;
+    let path = dir.join(PENDING_ENCRYPT_DMS_FILE);
+    create_private_dir(root)?;
+    let lock = open_lock_file(&root.join(format!("{user_id}.records.lock")))?;
+    lock.lock()
+        .context("暗号化 DM 保留記録のロックを取れません")?;
+    if channel_ids.is_empty() && dm_names.is_empty() {
+        match fs::remove_file(&path) {
+            Ok(()) => return Ok(()),
+            Err(err) if err.kind() == std::io::ErrorKind::NotFound => return Ok(()),
+            Err(err) => {
+                return Err(err).with_context(|| format!("{} を消せません", path.display()));
+            }
+        }
+    }
+    create_private_dir(&dir)?;
+    let bytes = serde_json::to_vec(&Records {
+        user_id,
+        channel_ids,
+        dm_names,
     })?;
     write_private(&path, &bytes)
 }

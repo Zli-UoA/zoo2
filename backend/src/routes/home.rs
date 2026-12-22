@@ -243,10 +243,7 @@ async fn create(
         ));
     }
     if let Some(channel) = &body.channel_id {
-        let actor = crate::apps::events::Actor {
-            user: user.clone(),
-            principal: None,
-        };
+        let actor = crate::apps::events::Actor::for_user(user.clone().into());
         let c = actor.channel(&mut tx, channel, true).await?;
         if c["is_private"] == true || c["is_dm"] == true {
             return Err(AppError::BadRequest(
@@ -351,10 +348,7 @@ async fn mutable_post(
 ) -> Result<Value, AppError> {
     let p=one(tx,"SELECT row_to_json(p)::text FROM home_posts p WHERE id=$1 AND user_id=$2 AND deleted_at IS NULL FOR UPDATE",&[id,&user.id]).await?;
     if let Some(channel) = p["channel_id"].as_str() {
-        let actor = crate::apps::events::Actor {
-            user: user.clone(),
-            principal: None,
-        };
+        let actor = crate::apps::events::Actor::for_user(user.clone().into());
         actor.channel(tx, channel, true).await?;
         crate::apps::events::posting(tx, &user.id, channel, state.config.dev_auth_enabled).await?;
     }

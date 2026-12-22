@@ -1097,9 +1097,25 @@ dependencies = [
 name = "citadel-apps"
 version = "0.1.0"
 dependencies = [
+ "anyhow",
+ "async-trait",
+ "axum",
+ "base64 0.22.1",
+ "futures-util",
+ "hmac 0.13.0",
+ "jiff",
+ "regex",
  "reqwest 0.12.28",
+ "serde",
+ "serde_json",
+ "sha2 0.11.0",
+ "thiserror 2.0.21",
  "toasty",
  "tokio",
+ "tokio-postgres",
+ "tracing",
+ "uuid",
+ "zoo-components",
 ]
 
 [[package]]
@@ -1227,6 +1243,20 @@ dependencies = [
 [[package]]
 name = "citadel-zap"
 version = "0.1.0"
+dependencies = [
+ "anyhow",
+ "base64 0.22.1",
+ "futures-util",
+ "reqwest 0.12.28",
+ "serde",
+ "serde_json",
+ "sha2 0.11.0",
+ "thiserror 2.0.21",
+ "toasty",
+ "tokio",
+ "tokio-tungstenite",
+ "uuid",
+]
 
 [[package]]
 name = "clang-sys"

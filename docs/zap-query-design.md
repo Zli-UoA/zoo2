@@ -217,7 +217,7 @@ SET jit = off;
 SET plan_cache_mode = force_generic_plan;
 ```
 
-100万件の計測には別の専用 DB を使い、`total=1000000` にする。前節の `PREPARE cap` に続けて対象 App と空の App を `EXPLAIN (ANALYZE, BUFFERS, FORMAT JSON) EXECUTE cap(..., '64')` で測る。SQL 往復は同じ psql セッションで `\timing on` にして記録する。入れ子の計画は、版 INSERT・監査 INSERT・停止 DELETE を `backend/src/apps/zap.rs` と `backend/src/apps/mod.rs` から取り、下記を設定したセッションで実行する。変更は測定ごとにロールバックする。
+100万件の計測には別の専用 DB を使い、`total=1000000` にする。前節の `PREPARE cap` に続けて対象 App と空の App を `EXPLAIN (ANALYZE, BUFFERS, FORMAT JSON) EXECUTE cap(..., '64')` で測る。SQL 往復は同じ psql セッションで `\timing on` にして記録する。入れ子の計画は、版 INSERT・監査 INSERT・停止 DELETE を `backend/domains/zap/src/lib.rs` と `backend/domains/apps/src/platform.rs` から取り、下記を設定したセッションで実行する。変更は測定ごとにロールバックする。
 
 ```sql
 LOAD 'auto_explain';

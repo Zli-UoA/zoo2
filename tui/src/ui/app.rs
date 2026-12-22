@@ -443,8 +443,9 @@ pub struct App {
     /// 平文送信を止めているチャンネル ID と `dm:` 名。
     uncertain_encrypt_channels: HashSet<String>,
     uncertain_encrypt_dm_names: HashSet<String>,
-    /// 新しい暗号化要求の開始・結果不明化ごとに増やす世代。古い状態確認の平文応答を無視する。
-    encrypt_dm_gen: u64,
+    /// 1 対 1 DM（`dm:{a}:{b}`）ごとの暗号化要求・結果不明化世代。
+    /// 別の DM の操作で他の DM の状態確認を無効化せず、同一 DM の古い平文応答だけを無視する。
+    encrypt_dm_gens: HashMap<String, u64>,
     /// 主 DB への暗号化状態再確認が進行中のチャンネル ID とその確認世代。
     checking_encrypt_dms: HashMap<String, u64>,
     channels_resyncing: bool,
@@ -626,7 +627,7 @@ impl App {
             in_flight_encrypt_dms: HashMap::new(),
             uncertain_encrypt_channels: HashSet::new(),
             uncertain_encrypt_dm_names: HashSet::new(),
-            encrypt_dm_gen: 0,
+            encrypt_dm_gens: HashMap::new(),
             checking_encrypt_dms: HashMap::new(),
             channels_resyncing: false,
             channels_sync_gen: 0,
@@ -889,18 +890,27 @@ impl App {
                     if batch_reset {
                         self.channels_resyncing = true;
                     }
+                    let mut cleared_pending = false;
                     for channel in self.store.channels() {
                         if channel.encrypted {
                             if self.known_encrypted_channels.insert(channel.id.clone()) {
                                 self.record_encrypted(&channel.id);
                                 self.unrecorded_encrypted.insert(channel.id.clone());
                             }
-                            self.uncertain_encrypt_channels.remove(&channel.id);
-                            if let Some(rest) = channel.channel_name.strip_prefix("edm:") {
-                                self.uncertain_encrypt_dm_names
-                                    .remove(&format!("dm:{rest}"));
+                            if self.uncertain_encrypt_channels.remove(&channel.id) {
+                                cleared_pending = true;
+                            }
+                            if let Some(rest) = channel.channel_name.strip_prefix("edm:")
+                                && self
+                                    .uncertain_encrypt_dm_names
+                                    .remove(&format!("dm:{rest}"))
+                            {
+                                cleared_pending = true;
                             }
                         }
+                    }
+                    if cleared_pending {
+                        self.persist_pending_encrypt_dms();
                     }
                     if batch_up_to_date && self.channels_resyncing {
                         // Electric は主 DB より遅れて古い平文行を返し得るため、平文行だけでは
@@ -1178,6 +1188,7 @@ impl App {
                     pending.channel_id.as_deref() == Some(channel_id.as_str())
                         || pending.plain_name == plain_name
                 });
+                let current_gen = self.dm_encrypt_gen(&plain_name);
                 match result {
                     Ok((returned_id, returned_name, encrypted)) => {
                         if encrypted {
@@ -1185,20 +1196,22 @@ impl App {
                                 self.record_encrypted(&returned_id);
                                 self.unrecorded_encrypted.insert(returned_id.clone());
                             }
-                            if check_gen == self.encrypt_dm_gen && !has_newer_in_flight {
+                            if check_gen == current_gen && !has_newer_in_flight {
                                 self.uncertain_encrypt_channels.remove(&channel_id);
                                 self.uncertain_encrypt_channels.remove(&returned_id);
                                 self.uncertain_encrypt_dm_names.remove(&plain_name);
+                                self.persist_pending_encrypt_dms();
                             }
                             self.refresh_forward_destinations();
                         } else if returned_name.starts_with("edm:") {
                             // `edm:` 名なのに `encrypted: false` の格下げ応答では保留を解除せず警告する。
                             self.notify(e2ee_chat::DOWNGRADED);
-                        } else if check_gen == self.encrypt_dm_gen && !has_newer_in_flight {
-                            // 最新の暗号化切り替え世代に対して主 DB が平文のまま確認できたときだけ解除する。
+                        } else if check_gen == current_gen && !has_newer_in_flight {
+                            // 対象 DM の最新世代に対して主 DB が平文のまま確認できたときだけ解除する。
                             self.uncertain_encrypt_channels.remove(&channel_id);
                             self.uncertain_encrypt_channels.remove(&returned_id);
                             self.uncertain_encrypt_dm_names.remove(&plain_name);
+                            self.persist_pending_encrypt_dms();
                             self.refresh_forward_destinations();
                         }
                     }
@@ -1555,6 +1568,13 @@ impl App {
         if let Some(root) = &context.crypto_root {
             match crate::e2ee::store::read_encrypted_channels(root, &self.me.id) {
                 Ok(ids) => self.known_encrypted_channels.extend(ids),
+                Err(_) => self.known_encrypted_unreadable = true,
+            }
+            match crate::e2ee::store::read_pending_encrypt_dms(root, &self.me.id) {
+                Ok((ids, names)) => {
+                    self.uncertain_encrypt_channels.extend(ids);
+                    self.uncertain_encrypt_dm_names.extend(names);
+                }
                 Err(_) => self.known_encrypted_unreadable = true,
             }
         }
@@ -2260,7 +2280,10 @@ impl App {
                         channel_id: confirm.plain_channel_id,
                         plain_name: confirm.plain_channel_name,
                     };
-                    self.encrypt_dm_gen += 1;
+                    self.bump_dm_encrypt_gen(&pending.plain_name);
+                    // 送出直後に終了・クラッシュしても再起動後に平文送信を止められるよう、
+                    // POST /api/dms を送る前に対象を端末へ永続化する。
+                    self.persist_pending_encrypt_dms_with(Some(&pending));
                     let seq = if confirm.self_dm {
                         self.create_self_dm(true)
                     } else {
@@ -2465,6 +2488,47 @@ impl App {
         })
     }
 
+    fn dm_encrypt_gen(&self, plain_name: &str) -> u64 {
+        self.encrypt_dm_gens.get(plain_name).copied().unwrap_or(0)
+    }
+
+    fn bump_dm_encrypt_gen(&mut self, plain_name: &str) -> u64 {
+        let next = self.dm_encrypt_gen(plain_name) + 1;
+        self.encrypt_dm_gens.insert(plain_name.to_owned(), next);
+        next
+    }
+
+    fn plain_dm_name_for(&self, channel_name: &str) -> Option<String> {
+        if channel_name.starts_with("dm:") {
+            Some(channel_name.to_owned())
+        } else {
+            channel_name
+                .strip_prefix("edm:")
+                .map(|rest| format!("dm:{rest}"))
+        }
+    }
+
+    fn persist_pending_encrypt_dms(&self) {
+        self.persist_pending_encrypt_dms_with(None);
+    }
+
+    fn persist_pending_encrypt_dms_with(&self, extra: Option<&PendingEncryptDm>) {
+        let Some(root) = &self.crypto_root else {
+            return;
+        };
+        let mut ids: std::collections::BTreeSet<String> =
+            self.uncertain_encrypt_channels.iter().cloned().collect();
+        let mut names: std::collections::BTreeSet<String> =
+            self.uncertain_encrypt_dm_names.iter().cloned().collect();
+        for pending in self.in_flight_encrypt_dms.values().chain(extra) {
+            if let Some(id) = &pending.channel_id {
+                ids.insert(id.clone());
+            }
+            names.insert(pending.plain_name.clone());
+        }
+        let _ = crate::e2ee::store::write_pending_encrypt_dms(root, &self.me.id, &ids, &names);
+    }
+
     fn settle_encrypt_dm_success(
         &mut self,
         seq: u64,
@@ -2491,38 +2555,35 @@ impl App {
                 }
                 self.uncertain_encrypt_dm_names.insert(pending.plain_name);
             }
+            self.persist_pending_encrypt_dms();
             self.refresh_forward_destinations();
             return;
         }
-        // 平文応答の場合、この要求を開始した後に新しい暗号化要求や結果不明化が起きていれば
+        let plain_key = self
+            .plain_dm_name_for(channel_name)
+            .or_else(|| pending.as_ref().map(|p| p.plain_name.clone()))
+            .or_else(|| {
+                self.store
+                    .channel(channel_id)
+                    .and_then(|c| self.plain_dm_name_for(&c.channel_name))
+            });
+        let current_gen = plain_key
+            .as_deref()
+            .map_or(0, |name| self.dm_encrypt_gen(name));
+        // 平文応答の場合、この要求を開始した後に同一 DM で新しい暗号化要求や結果不明化が起きていれば
         // 古い平文応答で後続の送信保留を解除しない。
         let has_newer_in_flight = self.in_flight_encrypt_dms.values().any(|p| {
             p.channel_id.as_deref() == Some(channel_id)
-                || p.plain_name == channel_name
-                || channel_name
-                    .strip_prefix("edm:")
-                    .is_some_and(|rest| p.plain_name == format!("dm:{rest}"))
+                || plain_key.as_deref() == Some(p.plain_name.as_str())
         });
-        if !encrypted && (started_encrypt_gen != self.encrypt_dm_gen || has_newer_in_flight) {
+        if !encrypted && (started_encrypt_gen != current_gen || has_newer_in_flight) {
             return;
         }
-        // 主 DB からの応答で暗号化状態が確定した（暗号化済み、または最新世代の平文応答）。
-        if encrypted || started_encrypt_gen == self.encrypt_dm_gen {
+        // 主 DB からの応答で暗号化状態が確定した（暗号化済み、または対象 DM 最新世代の平文応答）。
+        if encrypted || started_encrypt_gen == current_gen {
             self.uncertain_encrypt_channels.remove(channel_id);
-            if let Some(rest) = channel_name.strip_prefix("edm:") {
-                self.uncertain_encrypt_dm_names
-                    .remove(&format!("dm:{rest}"));
-            } else {
-                self.uncertain_encrypt_dm_names.remove(channel_name);
-            }
-            if let Some(channel) = self.store.channel(channel_id) {
-                if let Some(rest) = channel.channel_name.strip_prefix("edm:") {
-                    self.uncertain_encrypt_dm_names
-                        .remove(&format!("dm:{rest}"));
-                } else {
-                    self.uncertain_encrypt_dm_names
-                        .remove(&channel.channel_name);
-                }
+            if let Some(key) = &plain_key {
+                self.uncertain_encrypt_dm_names.remove(key);
             }
             if let Some(pending) = pending {
                 if let Some(id) = pending.channel_id {
@@ -2531,6 +2592,7 @@ impl App {
                 self.uncertain_encrypt_dm_names.remove(&pending.plain_name);
             }
         }
+        self.persist_pending_encrypt_dms();
         self.refresh_forward_destinations();
     }
 
@@ -2603,16 +2665,10 @@ impl App {
     }
 
     /// 通信失敗で暗号化の切り替え結果が不明になったとき、Channels の購読を新しい世代で最初から
-    /// やり直して最新のスナップショットで暗号化状態を確認する（古い世代のバッチは捨てる）。
+    /// やり直す（古い世代のバッチは捨てる）。新しいスナップショットが届く前に既存のチャンネル一覧を
+    /// 消さないことで、再購読が 403 等で失敗しても対象外のチャンネルが利用不能にならないようにする。
     fn resync_channels(&mut self) {
         self.channels_resyncing = true;
-        self.store.apply(
-            &ShapeId::Channels,
-            Batch {
-                reset: true,
-                ..Default::default()
-            },
-        );
         self.spawn_channels_subscription();
     }
 
@@ -2622,13 +2678,15 @@ impl App {
                 // 明確な拒否を受けた要求の in_flight だけを解除する。
                 // 先行する別要求が結果不明のままなら、その uncertain_encrypt_* は
                 // 暗号化済みの行または主 DB 確認で解決されるまで維持する。
+                self.persist_pending_encrypt_dms();
                 self.notify(message);
             } else {
-                self.encrypt_dm_gen += 1;
+                self.bump_dm_encrypt_gen(&pending.plain_name);
                 if let Some(id) = pending.channel_id {
                     self.uncertain_encrypt_channels.insert(id);
                 }
                 self.uncertain_encrypt_dm_names.insert(pending.plain_name);
+                self.persist_pending_encrypt_dms();
                 self.resync_channels();
                 self.notify(format!(
                     "{message}（暗号化の切り替え結果を確認できなかったため、主 DB の応答または暗号化完了を確認するまで平文送信を止めています。もう一度 DM を開き直してください）"
@@ -2671,7 +2729,12 @@ impl App {
         let tx = self.app_tx.clone();
         self.create_seq += 1;
         let seq = self.create_seq;
-        let encrypt_dm_gen = self.encrypt_dm_gen;
+        let encrypt_dm_gen = if ids.len() == 1 {
+            let (plain_name, _) = self.one_to_one_dm_names(&ids[0]);
+            self.dm_encrypt_gen(&plain_name)
+        } else {
+            0
+        };
         tokio::spawn(async move {
             let _ = tx.send(match api.create_dm(&ids, encrypted).await {
                 Ok((channel, _)) => AppEvent::Created {
@@ -2708,7 +2771,7 @@ impl App {
                 let tx = self.app_tx.clone();
                 self.create_seq += 1;
                 let seq = self.create_seq;
-                let encrypt_dm_gen = self.encrypt_dm_gen;
+                let encrypt_dm_gen = 0;
                 let private = form.visibility != e2ee_chat::Visibility::Public;
                 tokio::spawn(async move {
                     let result = if encrypted {
@@ -4317,7 +4380,8 @@ impl App {
         // 要求は毎回送る（サーバーは同じ DM を返す）。最後に選んだ要求の応答だけが開く。
         self.create_seq += 1;
         let seq = self.create_seq;
-        let encrypt_dm_gen = self.encrypt_dm_gen;
+        let (self_plain_name, _) = self.one_to_one_dm_names(&self.me.id);
+        let encrypt_dm_gen = self.dm_encrypt_gen(&self_plain_name);
         let api = self.api.clone();
         let tx = self.app_tx.clone();
         let ids = vec![self.me.id.clone()];
@@ -4407,22 +4471,19 @@ impl App {
             || channel_name
                 .as_deref()
                 .is_some_and(|name| self.uncertain_encrypt_dm_names.contains(name));
-        let check_gen = self.encrypt_dm_gen;
+        let Some(plain_name) = channel_name.filter(|name| name.starts_with("dm:")) else {
+            return;
+        };
+        let check_gen = self.dm_encrypt_gen(&plain_name);
         if !is_uncertain || self.checking_encrypt_dms.get(channel_id) == Some(&check_gen) {
             return;
         }
         let has_in_flight = self.in_flight_encrypt_dms.values().any(|pending| {
-            pending.channel_id.as_deref() == Some(channel_id)
-                || channel_name
-                    .as_deref()
-                    .is_some_and(|name| pending.plain_name == name)
+            pending.channel_id.as_deref() == Some(channel_id) || pending.plain_name == plain_name
         });
         if has_in_flight {
             return;
         }
-        let Some(plain_name) = channel_name.filter(|name| name.starts_with("dm:")) else {
-            return;
-        };
         self.checking_encrypt_dms
             .insert(channel_id.to_owned(), check_gen);
         let api = self.api.clone();
@@ -7450,15 +7511,17 @@ mod tests {
         app.submit();
         assert_eq!(app.composer.lines().join("\n"), "secret draft");
 
-        // 古い世代の Channels バッチ（平文行 + up_to_date を含んでいても）は破棄され、保留を解除しない。
+        // resync_channels() は新しいスナップショット取得前に既存チャンネル一覧を消さない。
+        // 古い世代の Channels バッチは破棄され、保留も解除しない。
+        assert!(app.store.channel("d1").is_some());
         app.on_channels_shape(
             stale_gen,
             ShapeEvent::Batch(
                 ShapeId::Channels,
                 Batch {
                     changes: vec![electric::Change::Upsert {
-                        key: "d1".into(),
-                        row: serde_json::json!({"id":"d1","channel_name":"dm:u1:u2","is_private":"t","is_dm":"t","encrypted":"f"})
+                        key: "stale-only".into(),
+                        row: serde_json::json!({"id":"stale-only","channel_name":"stale","is_private":"f","is_dm":"f","encrypted":"f"})
                             .as_object()
                             .unwrap()
                             .clone(),
@@ -7469,7 +7532,8 @@ mod tests {
             ),
         );
         assert!(app.is_pending_encrypt_dm("d1"));
-        assert!(app.store.channel("d1").is_none());
+        assert!(app.store.channel("stale-only").is_none());
+        assert!(app.store.channel("d1").is_some());
 
         // 現在の世代の新しいスナップショットでも、Electric が主 DB より遅れている可能性があるため
         // 平文行の存在だけでは保留を解除せず、平文送信・転送を止め続ける。
@@ -7514,7 +7578,7 @@ mod tests {
         assert!(app.is_pending_encrypt_dm("d1"));
 
         // 古い世代の確認応答（平文）では、新しい切り替えの保留を解除しない。
-        let stale_check_gen = app.encrypt_dm_gen.saturating_sub(1);
+        let stale_check_gen = app.dm_encrypt_gen("dm:u1:u2").saturating_sub(1);
         app.on_app_event(AppEvent::DmEncryptionChecked {
             channel_id: "d1".into(),
             plain_name: "dm:u1:u2".into(),
@@ -7536,7 +7600,7 @@ mod tests {
 
         // 平文指定の DM 作成応答で `edm:` かつ `encrypted: false` の格下げ応答が返った場合も
         // 保留を解除せず、格下げ警告を表示する（セルフ DM でも同様）。
-        let cur_encrypt_gen = app.encrypt_dm_gen;
+        let cur_encrypt_gen = app.dm_encrypt_gen("dm:u1:u2");
         app.on_app_event(AppEvent::Created {
             seq: app.create_seq + 101,
             channel_id: "d1".into(),
@@ -7616,6 +7680,8 @@ mod tests {
             .mount(&server)
             .await;
         app.open_channel("d1".into());
+        // 別の DM（dm:u1:u3）の暗号化を進めても、d1（dm:u1:u2）の進行中確認は無効にならない。
+        app.bump_dm_encrypt_gen("dm:u1:u3");
         let checked_event = tokio::time::timeout(Duration::from_secs(2), async {
             loop {
                 match app_rx.recv().await {
@@ -7632,6 +7698,24 @@ mod tests {
         app.on_app_event(checked_event);
         assert!(!app.is_pending_encrypt_dm("d1"));
         assert!(app.can_forward_to(app.store.channel("d1").unwrap()));
+
+        // 結果不明の送信保留は端末へ永続化され、再起動後（read_pending_encrypt_dms）にも復元される。
+        let dir = tempfile::tempdir().unwrap();
+        app.crypto_root = Some(dir.path().to_path_buf());
+        app.uncertain_encrypt_channels.insert("d1".into());
+        app.uncertain_encrypt_dm_names.insert("dm:u1:u2".into());
+        app.persist_pending_encrypt_dms();
+        let (restored_ids, restored_names) =
+            crate::e2ee::store::read_pending_encrypt_dms(dir.path(), &app.me.id).unwrap();
+        assert_eq!(restored_ids, vec!["d1".to_owned()]);
+        assert_eq!(restored_names, vec!["dm:u1:u2".to_owned()]);
+        app.uncertain_encrypt_channels.clear();
+        app.uncertain_encrypt_dm_names.clear();
+        app.persist_pending_encrypt_dms();
+        let (cleared_ids, cleared_names) =
+            crate::e2ee::store::read_pending_encrypt_dms(dir.path(), &app.me.id).unwrap();
+        assert!(cleared_ids.is_empty());
+        assert!(cleared_names.is_empty());
 
         // ローカル一覧にない（退出済み・初回同期前の可能性がある）セルフ DM でも確認画面に入る。
         let mut self_form = CreateForm::dm();

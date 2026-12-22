@@ -474,7 +474,7 @@ async fn apps_cannot_create_encrypted_channels_or_dms() {
                 .to_owned();
             let mut db = env.db.clone();
             let mut tx = db.transaction().await.unwrap();
-            let delegated_token = backend::apps::mint(
+            let delegated_token = citadel_apps::test_support::mint(
                 &mut tx,
                 &installation,
                 Some(&owner),

@@ -7,6 +7,7 @@ import { readChanges, testBaseSha, usesSelectiveTests, workflowChanges } from '.
 const root = fileURLToPath(new URL('../../', import.meta.url));
 const analyzer = fileURLToPath(new URL('./rust-test-selection/Cargo.toml', import.meta.url));
 const testFilePattern = /^backend\/tests\/([a-zA-Z0-9_]+_test)\.rs$/;
+const zapRoleFilter = 'apps::zap::';
 
 // Keep the partition in one place for both planning and execution.
 export const slackTests = [
@@ -42,6 +43,8 @@ export function e2eLegs({ full, domainChecks, targets, source }) {
 // These routes have dedicated integration coverage. Shared routes, support code,
 // migrations and unclassified paths keep all partitions.
 export const routeTestTargets = {
+  'backend/src/apps/dispatcher_api.rs': ['dispatcher_api_test', 'apps_test', 'app_event_sources_test'],
+  'backend/src/apps/ui.rs': ['apps_test', 'message_components_test', 'components_query_budget_test'],
   'backend/src/routes/apns.rs': ['apns_test', 'apns_kind_test'],
   'backend/src/routes/attachments.rs': ['attachments_test', 'attachment_scope_budget_test', 'e2ee_attachments_test'],
   'backend/src/routes/bubble_chat.rs': ['bubble_chat_test'],
@@ -63,7 +66,7 @@ export function cargoCommands(selection, leg, files, cases = {}) {
   if (leg === 'roles' && (selection.full || selection.domainChecks)) {
     return [
       ['test', '--locked', '-p', 'backend', '--lib', 'activitypub::', '--', selection.check ? '--ignored' : '--include-ignored', '--test-threads=1'],
-      ['test', '--lib', 'apps::zap::', '--', '--ignored', '--test-threads=1'],
+      ['test', '--locked', '-p', 'backend', '--lib', zapRoleFilter, '--', '--ignored', '--test-threads=1'],
     ];
   }
   if (special.includes(leg)) return [];
@@ -141,6 +144,14 @@ if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) 
   console.log(`Rust Test Cases: ${JSON.stringify(cases)}`);
   console.log(`Backend Test Selection: ${JSON.stringify(selection)}; leg=${process.env.LEG}`);
   for (const args of commands) {
+    if (args.includes(zapRoleFilter)) {
+      const discovery = spawnSync('cargo', [...args, '--list'], { encoding: 'utf8', stdio: ['ignore', 'pipe', 'inherit'] });
+      if (discovery.status !== 0 || !/^apps::zap::.*: test$/m.test(discovery.stdout ?? '')) {
+        console.error('No ignored ZAP tests found in backend');
+        process.exitCode = discovery.status || 1;
+        break;
+      }
+    }
     const { status } = spawnSync('cargo', args, { stdio: 'inherit' });
     if (status !== 0) { process.exitCode = status ?? 1; break; }
   }

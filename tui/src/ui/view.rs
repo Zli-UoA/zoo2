@@ -941,7 +941,10 @@ fn draw_messages(frame: &mut Frame, app: &mut App, area: Rect) {
     // タイムラインを読んだことにしない（既読を進めない）。
     if app.mode != Mode::GlobalSearch
         && app.mode != Mode::Devices
-        && !matches!(app.mode, Mode::Links { .. } | Mode::Forward(_))
+        && !matches!(
+            app.mode,
+            Mode::Links { .. } | Mode::Forward(_) | Mode::ConfirmEncryptDm(_)
+        )
         && !app.devices.has_open_verification()
     {
         app.newest_shown = last_shown
@@ -1211,7 +1214,7 @@ fn selected_command_lines(
     lines
 }
 
-/// メッセージのショートカットで App に渡すもの（`backend/src/apps/ui.rs` の `invoke` の `shortcut` と、
+/// メッセージのショートカットで App に渡すもの（`backend/domains/apps/src/ui.rs` の `invoke` の `shortcut` と、
 /// docs/apps.md の「対話イベントの共通の値」）。
 const SHORTCUT_SHARES: &str = "App に本文は渡しません。渡すのは、メッセージの ID・チャンネル・投稿者の ID・投稿日時・リンクと、あなたの ID・管理者か・タイムゾーン・言語です";
 
@@ -1445,7 +1448,8 @@ fn draw_confirm_encrypt_dm(frame: &mut Frame, confirm: &mut super::app::EncryptD
         usize::from(frame.area().height),
     );
     confirm.scroll = scroll;
-    confirm.read = at_end;
+    // 本文を描けない幅（枠の内幅が 0）では、末尾まで読んだことにしない。
+    confirm.read = at_end && width > 2;
     draw_popup(frame, "この DM を暗号化しますか？", lines);
 }
 

@@ -190,9 +190,10 @@ impl Env {
     async fn token(&self, app: &TestApp, user: Option<&str>, scopes: &[&str]) -> String {
         let mut db = self.db.clone();
         let mut tx = db.transaction().await.unwrap();
-        let token = backend::apps::mint(&mut tx, &app.installation, user, &json!(scopes))
-            .await
-            .unwrap();
+        let token =
+            citadel_apps::test_support::mint(&mut tx, &app.installation, user, &json!(scopes))
+                .await
+                .unwrap();
         tx.commit().await.unwrap();
         token["access_token"].as_str().unwrap().to_string()
     }

@@ -6,15 +6,19 @@ use axum::{
     routing::{get, post},
 };
 use hmac::{Hmac, KeyInit, Mac};
+use sha2::Sha256;
 
-pub fn router() -> Router<AppState> {
+pub fn router(state: &AppState) -> Router<AppState> {
     Router::new()
         .route("/api/apps/v1/files", post(prepare))
         .route("/api/apps/v1/files/{id}/complete", post(complete))
         .route("/api/apps/v1/files/{id}/download", get(download))
         .route("/api/app-files/{id}/download", get(human_download))
         .route("/api/apps/v1/messages/{id}/files", post(attach))
-        .layer(axum::middleware::map_response(super::no_store))
+        .layer(axum::middleware::map_response_with_state(
+            state.clone(),
+            super::no_store,
+        ))
 }
 struct Store {
     endpoint: String,
@@ -173,7 +177,7 @@ async fn prepare(
         Some((&b.content_type, b.size_bytes)),
         jiff::Timestamp::now(),
     )?;
-    toasty::sql::statement("INSERT INTO app_files(id,installation_id,user_id,channel_id,object_key,name,content_type,size_bytes) VALUES($1,$2,$3,$4,$5,$6,$7,$8::bigint)").bind(id.as_str()).bind(p.installation_id).bind(p.user_id).bind(b.channel_id).bind(key).bind(b.name).bind(b.content_type.as_str()).bind(b.size_bytes.to_string()).exec(&mut tx).await?;
+    toasty::sql::statement("INSERT INTO app_files(id,installation_id,user_id,channel_id,object_key,name,content_type,size_bytes) VALUES($1,$2,$3,$4,$5,$6,$7,$8::bigint)").bind(id.as_str()).bind(p.installation_id.as_str()).bind(p.user_id.as_str()).bind(b.channel_id).bind(key).bind(b.name).bind(b.content_type.as_str()).bind(b.size_bytes.to_string()).exec(&mut tx).await?;
     tx.commit().await?;
     Ok(Json(
         json!({"id":id,"upload_url":url,"expires_in":300,"headers":{"content-type":b.content_type,"if-none-match":"*"}}),
@@ -197,9 +201,8 @@ async fn complete(
         jiff::Timestamp::now(),
     )?;
     let response = s
-        .http_client
-        .head(url)
-        .send()
+        .host
+        .head_app_file(url)
         .await
         .map_err(|_| AppError::BadGateway("Object storage verification failed".into()))?;
     if !response.status().is_success()
@@ -284,9 +287,9 @@ async fn attach(
     }
     let mut db = s.db.clone();
     let mut tx = db.transaction().await?;
-    let m = crate::models::Message::get_by_id(&mut tx, id.as_str()).await?;
+    let m = s.host.message(&mut tx, id.as_str()).await?;
     p.channel(&mut tx, &m.channel_id, true).await?;
-    if m.user_id != p.user_id || m.deleted_at.is_some() {
+    if m.user_id != p.user_id || m.deleted {
         return Err(AppError::Forbidden(
             "Only the author may attach files".into(),
         ));
@@ -295,7 +298,8 @@ async fn attach(
     for file in files {
         metadata.push(one(&mut tx,"SELECT json_build_object('id',id,'name',name,'size_bytes',size_bytes)::text FROM app_files WHERE id=$1 AND installation_id=$2 AND completed AND deleted_at IS NULL AND EXISTS(SELECT 1 FROM app_file_shares sh WHERE sh.file_id=app_files.id AND sh.channel_id=$3)",&[&file,&p.installation_id,&m.channel_id]).await?);
     }
-    citadel_core::message_extensions::set_attachments(&mut tx, &id, &json!(metadata).to_string())
+    s.host
+        .set_attachments(&mut tx, &id, &json!(metadata).to_string())
         .await?;
     p.recheck_channel_write(&mut tx, &m.channel_id, &["files:write", "messages:write"])
         .await?;

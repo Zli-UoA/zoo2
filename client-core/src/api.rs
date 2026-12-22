@@ -897,11 +897,17 @@ impl ApiClient {
 
     /// 主 DB からチャンネル情報を読み取り専用で取得する（`GET /api/channels/{id}`）。
     /// 暗号化の切り替え結果が不明な DM を開き直したときに、退出済みの相手を再参加させずに
-    /// 現在の暗号化状態を確認するために使う。
+    /// 現在の暗号化状態を確認するために使う。応答が止まっても確認中フラグが永久に残らないよう
+    /// 通常の GET と同じく 10 秒の期限を付ける。
     pub async fn channel(&self, channel_id: &str) -> Result<CreatedChannel> {
         let path = format!("/api/channels/{}", segment(channel_id));
         Ok(self
-            .send_coded(Method::GET, &path, None)
+            .send_coded_with_timeout(
+                Method::GET,
+                &path,
+                None,
+                Some(std::time::Duration::from_secs(10)),
+            )
             .await?
             .json()
             .await?)
@@ -914,10 +920,23 @@ impl ApiClient {
         path: &str,
         body: Option<Value>,
     ) -> Result<reqwest::Response> {
+        self.send_coded_with_timeout(method, path, body, None).await
+    }
+
+    async fn send_coded_with_timeout(
+        &self,
+        method: Method,
+        path: &str,
+        body: Option<Value>,
+        timeout: Option<std::time::Duration>,
+    ) -> Result<reqwest::Response> {
         let mut request = self
             .http
             .request(method, format!("{}{path}", self.base_url))
             .header(reqwest::header::ACCEPT, "application/json");
+        if let Some(timeout) = timeout {
+            request = request.timeout(timeout);
+        }
         if let Some(body) = body {
             request = request.json(&body);
         }

@@ -6,12 +6,33 @@ use axum::{
     body::{Body, to_bytes},
     http::{Request, StatusCode},
 };
-use backend::apps::delivery::DeliveryTarget;
 use backend::{apps, config::Config, db::init_db, routes::create_router, state::AppState};
+use citadel_apps::test_support::delivery as delivery_test;
+use delivery_test::DeliveryTarget;
 use serde_json::{Value, json};
 use tower::ServiceExt;
 use uuid::Uuid;
 static HTTP_WORKER_TEST_LOCK: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
+
+#[tokio::test]
+async fn malformed_delivery_is_rejected_without_waiting_for_a_connection() -> anyhow::Result<()> {
+    let db = backend::db::init_db_with_pool(&Config::from_env().database_url, 1).await?;
+    let mut held = db.clone();
+    let _transaction = held.transaction().await?;
+    for event in [
+        json!({"ack_token":"lease","event":{}}),
+        json!({"delivery_id":"delivery","ack_token":17,"event":{}}),
+        json!({"delivery_id":"delivery","ack_token":"lease","event":null}),
+    ] {
+        let result = tokio::time::timeout(
+            std::time::Duration::from_secs(1),
+            delivery_test::can_send(&db, &event, DeliveryTarget::Terminal),
+        )
+        .await?;
+        assert!(matches!(result, Err(citadel_apps::AppError::BadRequest(_))));
+    }
+    Ok(())
+}
 
 #[tokio::test]
 async fn display_cache_updates_do_not_emit_message_updates() -> anyhow::Result<()> {
@@ -372,8 +393,13 @@ async fn fixture_with_pool(events: Value, pool: usize) -> anyhow::Result<Fixture
     .await?;
     let installation = i["id"].as_str().unwrap().to_owned();
     // Seed the user's explicit consent using the same credential minting code as OAuth.
-    let credentials =
-        apps::mint(&mut tx, &installation, Some(&owner), &json!(apps::SCOPES)).await?;
+    let credentials = citadel_apps::test_support::mint(
+        &mut tx,
+        &installation,
+        Some(&owner),
+        &json!(apps::SCOPES),
+    )
+    .await?;
     let grant = credentials["access_token"].as_str().unwrap().to_owned();
     let grant_refresh = credentials["refresh_token"].as_str().unwrap().to_owned();
     tx.commit().await?;
@@ -1958,12 +1984,12 @@ async fn dispatcher_enforces_quota_without_charging_retries() -> anyhow::Result<
     let mut tx = db.transaction().await?;
     toasty::sql::statement("INSERT INTO app_deliveries(id,event_id,installation_id,event_type,payload,first_delivered_at,acked_at) SELECT gen_random_uuid()::text,gen_random_uuid()::text,$1,'message.created','{}',now()+interval '1 hour',now() FROM generate_series(1,30000)").bind(f.installation.as_str()).exec(&mut tx).await?;
     tx.commit().await?;
-    let warning = apps::delivery::claim(&f.state.db, &f.installation)
+    let warning = delivery_test::claim(&f.state.db, &f.installation)
         .await?
         .unwrap();
     assert_eq!(warning["event"]["type"], "app.rate_limited");
     assert!(
-        apps::delivery::claim(&f.state.db, &f.installation)
+        delivery_test::claim(&f.state.db, &f.installation)
             .await?
             .is_none()
     );
@@ -1972,7 +1998,7 @@ async fn dispatcher_enforces_quota_without_charging_retries() -> anyhow::Result<
     tx.commit().await?;
     let mut found = false;
     for _ in 0..1000 {
-        let Some(delivery) = apps::delivery::claim(&f.state.db, &f.installation).await? else {
+        let Some(delivery) = delivery_test::claim(&f.state.db, &f.installation).await? else {
             break;
         };
         if delivery["event"]["data"]["content"] == "queued before the boundary" {
@@ -2159,7 +2185,7 @@ async fn link_callbacks_and_message_streams_obey_their_distinct_read_scopes() ->
     assert_eq!(link["data"]["links"], json!(["https://example.com/item"]));
     assert!(link["data"]["content"].is_null());
     assert!(!link.to_string().contains("secret surrounding"));
-    let claimed = apps::delivery::claim(&f.state.db, &f.installation)
+    let claimed = delivery_test::claim(&f.state.db, &f.installation)
         .await?
         .unwrap();
     assert_eq!(claimed["event"]["data"]["links"], link["data"]["links"]);
@@ -2169,7 +2195,7 @@ async fn link_callbacks_and_message_streams_obey_their_distinct_read_scopes() ->
     crate::test_db::query(&mut tx,"UPDATE app_installations SET manifest=(manifest::jsonb-'link_domains')::text WHERE id=$1 RETURNING '{}'::text",&[&f.installation]).await?;
     tx.commit().await?;
     assert!(
-        !apps::delivery::can_send(&db, &claimed, DeliveryTarget::WebSocket(&credential)).await?
+        !delivery_test::can_send(&db, &claimed, DeliveryTarget::Session(&credential, "")).await?
     );
     assert_eq!(
         request(
@@ -2251,7 +2277,7 @@ async fn token_refresh_and_consent_revocation_serialize_on_the_installation() ->
         };
         let mut db = f.state.db.clone();
         let mut barrier = db.transaction().await?;
-        apps::lock_installation(&mut barrier, &f.installation).await?;
+        citadel_apps::test_support::lock_installation(&mut barrier, &f.installation).await?;
         let router = f.app.clone();
         let mut exchange = tokio::spawn(async move {
             request(&router, "POST", "/api/apps/oauth/token", "", grant_body).await
@@ -2592,7 +2618,7 @@ async fn reapproval_invalidates_private_ui_response_capabilities_and_unapproved_
     );
     let mut tx = db.transaction().await?;
     assert!(
-        apps::mint(
+        citadel_apps::test_support::mint(
             &mut tx,
             &f.installation,
             Some(&f.owner),
@@ -2659,7 +2685,7 @@ async fn retention_uses_bounded_batches_and_keeps_fresh_deliveries() -> anyhow::
     toasty::sql::statement("INSERT INTO app_deliveries(id,event_id,installation_id,event_type,payload,created_at) SELECT gen_random_uuid()::text,gen_random_uuid()::text,$1,'message.created','{}',now()-interval '31 days' FROM generate_series(1,2100)").bind(f.installation.as_str()).exec(&mut tx).await?;
     tx.commit().await?;
     let before = event_types(&f).await?.len();
-    apps::delivery::cleanup(&f.state.db).await?;
+    delivery_test::cleanup(&f.state.db).await?;
     let mut tx = db.transaction().await?;
     let count=crate::test_db::one(&mut tx,"SELECT json_build_object('old',count(*) FILTER(WHERE created_at<now()-interval '30 days'),'fresh',count(*) FILTER(WHERE created_at>=now()-interval '30 days'))::text FROM app_deliveries WHERE installation_id=$1",&[&f.installation]).await?;
     assert_eq!(count["old"], 0);
@@ -2689,7 +2715,7 @@ async fn http_dispatch_batches_messages_and_keeps_revocation_only_apps_eligible(
     // detects a one-event-per-tick regression without relying on CI finishing in 2s.
     tokio::time::timeout(
         std::time::Duration::from_secs(15),
-        apps::delivery::http_pass(&f.state.db),
+        delivery_test::http_pass(&f.state.db),
     )
     .await??;
     let mut db = f.state.db.clone();
@@ -2707,7 +2733,7 @@ async fn http_dispatch_batches_messages_and_keeps_revocation_only_apps_eligible(
     .await;
     tokio::time::timeout(
         std::time::Duration::from_secs(15),
-        apps::delivery::http_pass(&f.state.db),
+        delivery_test::http_pass(&f.state.db),
     )
     .await??;
     let mut tx = db.transaction().await?;
@@ -2798,7 +2824,7 @@ async fn reapproval_cannot_leave_a_concurrently_refreshed_overscoped_token() -> 
     let f = fixture().await?;
     let mut db = f.state.db.clone();
     let mut barrier = db.transaction().await?;
-    apps::lock_installation(&mut barrier, &f.installation).await?;
+    citadel_apps::test_support::lock_installation(&mut barrier, &f.installation).await?;
     let router = f.app.clone();
     let refresh = f.grant_refresh.clone();
     let mut exchange = tokio::spawn(async move {
@@ -2937,10 +2963,10 @@ async fn terminal_events_survive_source_and_http_dispatch_quotas() -> anyhow::Re
     for event in ["app.uninstalled", "tokens.revoked"] {
         assert!(types.iter().any(|t| t == event), "Missing {event} at quota");
     }
-    let candidates = apps::delivery::http_candidates(&f.state.db).await?;
-    assert!(candidates.iter().any(|i| i["id"] == f.installation));
+    let candidates = citadel_apps::test_support::http_candidate_ids(&f.state.db).await?;
+    assert!(candidates.iter().any(|i| i == &f.installation));
     let mut delivered = Vec::new();
-    while let Some(event) = apps::delivery::claim(&f.state.db, &f.installation).await? {
+    while let Some(event) = delivery_test::claim(&f.state.db, &f.installation).await? {
         delivered.push(event["event"]["type"].as_str().unwrap().to_owned());
     }
     for event in ["app.uninstalled", "tokens.revoked"] {
@@ -2950,7 +2976,7 @@ async fn terminal_events_survive_source_and_http_dispatch_quotas() -> anyhow::Re
         );
     }
     assert!(!delivered.iter().any(|t| t == "message.created"));
-    let deletion = apps::delivery::claim(&observer.state.db, &observer.installation)
+    let deletion = delivery_test::claim(&observer.state.db, &observer.installation)
         .await?
         .expect("Workspace deletion event must survive the observer quota");
     assert_eq!(deletion["event"]["type"], "app.deleted");
@@ -2994,12 +3020,11 @@ async fn http_selection_skips_inaccessible_events_and_rotates_beyond_one_page() 
     crate::test_db::one(&mut tx,"UPDATE app_deliveries SET lease_until=now()+interval '1 hour' WHERE installation_id=$1 RETURNING '{}'::text",&[&format!("{leased}1")]).await?;
     tx.commit().await?;
     for _ in 0..2 {
-        let page = apps::delivery::http_candidates(&f.state.db).await?;
+        let page = citadel_apps::test_support::http_candidate_ids(&f.state.db).await?;
         assert!(page.len() <= 100);
         assert!(
             page.iter()
-                .all(|i| !i["id"].as_str().unwrap().starts_with(&blocked)
-                    && !i["id"].as_str().unwrap().starts_with(&leased))
+                .all(|i| !i.starts_with(&blocked) && !i.starts_with(&leased))
         );
     }
     let mut tx = db.transaction().await?;
@@ -3572,7 +3597,7 @@ async fn api_maintenance_leaves_deliveries_queued_until_dispatcher_runs() -> any
     // 別のワーカー（dispatcher 相当）が動けば、溜まっていた配信が失われず再開する。
     tokio::time::timeout(
         std::time::Duration::from_secs(15),
-        apps::delivery::http_pass(&f.state.db),
+        delivery_test::http_pass(&f.state.db),
     )
     .await??;
     let row = count(&f).await?;
@@ -3617,7 +3642,7 @@ async fn concurrent_workers_never_claim_or_send_a_delivery_twice() -> anyhow::Re
             let installation = f.installation.clone();
             tokio::spawn(async move {
                 let mut ids = Vec::new();
-                while let Some(event) = apps::delivery::claim(&db, &installation).await? {
+                while let Some(event) = delivery_test::claim(&db, &installation).await? {
                     ids.push(event["delivery_id"].as_str().unwrap().to_string());
                 }
                 anyhow::Ok(ids)
@@ -3639,7 +3664,7 @@ async fn concurrent_workers_never_claim_or_send_a_delivery_twice() -> anyhow::Re
     let passes: Vec<_> = (0..6)
         .map(|_| {
             let db = f.state.db.clone();
-            tokio::spawn(async move { apps::delivery::http_pass(&db).await })
+            tokio::spawn(async move { delivery_test::http_pass(&db).await })
         })
         .collect();
     for pass in passes {
@@ -3667,7 +3692,7 @@ async fn http_loop_resumes_queued_deliveries_and_stops_on_shutdown() -> anyhow::
     post_messages(&f, 5).await;
     assert!(message_delivery_attempts(&f).await?.iter().all(|a| *a == 0));
     let (stop, shutdown) = tokio::sync::watch::channel(false);
-    let dispatcher = tokio::spawn(apps::delivery::http_loop(f.state.db.clone(), shutdown));
+    let dispatcher = tokio::spawn(delivery_test::http_loop(f.state.db.clone(), shutdown));
     let deadline = tokio::time::Instant::now() + std::time::Duration::from_secs(60);
     loop {
         if message_delivery_attempts(&f).await?.iter().all(|a| *a >= 1) {
@@ -3705,7 +3730,7 @@ async fn lease_is_measured_from_the_claim_not_from_the_start_of_a_blocked_transa
     let (_keep, never_stops) = tokio::sync::watch::channel(false);
     let claim =
         tokio::spawn(
-            async move { apps::delivery::claim_http(&db, &installation, &never_stops).await },
+            async move { delivery_test::claim_http(&db, &installation, &never_stops).await },
         );
     tokio::time::sleep(std::time::Duration::from_millis(2500)).await;
     holder.commit().await?;
@@ -3832,7 +3857,7 @@ async fn open_circuit_defers_deliveries_without_consuming_attempts() -> anyhow::
             .render()
             .contains(&format!("zoo_dispatch_circuit_open{{host=\"{host}\"}} 1"))
     );
-    apps::delivery::http_pass(&f.state.db).await?;
+    delivery_test::http_pass(&f.state.db).await?;
     // 取っていない（attempts は 0 のまま）。配信は開放時刻まで先送りされ、候補から外れる。
     assert!(message_delivery_attempts(&f).await?.iter().all(|a| *a == 0));
     let mut db = f.state.db.clone();
@@ -3844,11 +3869,9 @@ async fn open_circuit_defers_deliveries_without_consuming_attempts() -> anyhow::
         rows.iter().all(|r| r["wait"].as_f64().unwrap() > 60.0),
         "{rows:?}"
     );
-    let candidates = apps::delivery::http_candidates(&f.state.db).await?;
+    let candidates = citadel_apps::test_support::http_candidate_ids(&f.state.db).await?;
     assert!(
-        !candidates
-            .iter()
-            .any(|c| c["id"] == f.installation.as_str()),
+        !candidates.iter().any(|c| c == &f.installation),
         "deferred deliveries must not be candidates"
     );
     apps::circuit::global().reset(&host);
@@ -3863,7 +3886,7 @@ async fn a_pass_started_after_the_stop_signal_takes_no_new_leases() -> anyhow::R
     post_messages(&f, 3).await;
     let (stop, stopped) = tokio::sync::watch::channel(false);
     stop.send(true)?;
-    apps::delivery::http_pass_until(&f.state.db, &stopped).await?;
+    delivery_test::http_pass_until(&f.state.db, &stopped).await?;
     assert!(message_delivery_attempts(&f).await?.iter().all(|a| *a == 0));
     Ok(())
 }
@@ -3876,11 +3899,11 @@ async fn a_backlog_is_drained_without_waiting_for_the_next_poll() -> anyhow::Res
     post_messages(&f, 3).await;
     let (_stop, stopped) = tokio::sync::watch::channel(false);
     // 取れた分があれば true（続けて pass を回す合図）。取れなければ false。
-    assert!(apps::delivery::http_pass_until(&f.state.db, &stopped).await?);
+    assert!(delivery_test::http_pass_until(&f.state.db, &stopped).await?);
     // 取った配信はバックオフ中なので、すぐ次の pass では取るものがない。
     let mut more = true;
     for _ in 0..20 {
-        more = apps::delivery::http_pass_until(&f.state.db, &stopped).await?;
+        more = delivery_test::http_pass_until(&f.state.db, &stopped).await?;
         if !more {
             break;
         }
@@ -3953,7 +3976,7 @@ async fn deferring_a_large_backlog_is_batched_and_keeps_attempts() -> anyhow::Re
     let mut tx = db.transaction().await?;
     toasty::sql::statement("INSERT INTO app_deliveries(id,event_id,installation_id,event_type,payload,available_at) SELECT gen_random_uuid()::text,gen_random_uuid()::text,$1,'message.created','{}',now()-interval '1 minute' FROM generate_series(1,2500)").bind(f.installation.as_str()).exec(&mut tx).await?;
     tx.commit().await?;
-    apps::delivery::defer_install(
+    delivery_test::defer_install(
         &f.state.db,
         &f.installation,
         std::time::Duration::from_secs(120),
@@ -3981,7 +4004,7 @@ async fn a_claim_waiting_for_the_lock_takes_no_lease_after_the_stop_signal() -> 
     let db = f.state.db.clone();
     let installation = f.installation.clone();
     let claim =
-        tokio::spawn(async move { apps::delivery::claim_http(&db, &installation, &stopped).await });
+        tokio::spawn(async move { delivery_test::claim_http(&db, &installation, &stopped).await });
     // 待っている間に停止通知。そのあとロックが空く。
     tokio::time::sleep(std::time::Duration::from_millis(800)).await;
     stop.send(true)?;
@@ -4052,7 +4075,7 @@ async fn delivery_role_checks(f: &Fixture, login: &str) -> anyhow::Result<()> {
     // 共有 DB には同じホスト（127.0.0.1）宛ての他のテストの滞留があり、1 回の pass の予算（1 ホスト 32 件）
     // を使い切ることがある。見送られたインストールは次の pass で先に回るので、数回回して確かめる。
     for _ in 0..30 {
-        apps::delivery::http_pass(&db).await?;
+        delivery_test::http_pass(&db).await?;
         if message_delivery_attempts(f).await?.iter().all(|a| *a >= 1) {
             break;
         }
@@ -4062,7 +4085,7 @@ async fn delivery_role_checks(f: &Fixture, login: &str) -> anyhow::Result<()> {
         attempts_now.iter().all(|a| *a >= 1),
         "attempts: {attempts_now:?}"
     );
-    apps::delivery::cleanup_deliveries(&db).await?;
+    delivery_test::cleanup_deliveries(&db).await?;
     // 権限の確認が目的。滞留が多い DB では 3 秒の時間制限に当たりうるので、それは許す。
     if let Err(e) = apps::delivery::refresh_queue_metrics(&db).await {
         assert!(
@@ -4072,7 +4095,7 @@ async fn delivery_role_checks(f: &Fixture, login: &str) -> anyhow::Result<()> {
     }
     // ACK（新しい配信を取って確定する）。
     post_messages(f, 1).await;
-    let event = apps::delivery::claim(&db, &f.installation)
+    let event = delivery_test::claim(&db, &f.installation)
         .await?
         .expect("a fresh delivery is claimable");
     // ループバック宛ては DNS 検査で止まるので、再認可も配送ロールで直接実行する。
@@ -4086,9 +4109,9 @@ async fn delivery_role_checks(f: &Fixture, login: &str) -> anyhow::Result<()> {
     .await?;
     tx.commit().await?;
     let target = DeliveryTarget::Http("https://127.0.0.1:1/events", key.as_str().unwrap());
-    assert!(apps::delivery::can_send(&db, &event, target).await?);
+    assert!(delivery_test::can_send(&db, &event, target).await?);
     assert!(
-        apps::delivery::ack(
+        delivery_test::ack(
             &db,
             &f.installation,
             event["delivery_id"].as_str().unwrap(),
@@ -4217,8 +4240,8 @@ async fn deleted_message_delivery_is_suppressed_after_rejoin() -> anyhow::Result
     .await;
     let id = message["data"]["id"].as_str().unwrap();
     let path = format!("/api/messages/{id}");
-    let first = apps::delivery::claim(&db, &f.installation).await?.unwrap();
-    assert!(apps::delivery::can_send(&db, &first, DeliveryTarget::WebSocket(&credential)).await?);
+    let first = delivery_test::claim(&db, &f.installation).await?.unwrap();
+    assert!(delivery_test::can_send(&db, &first, DeliveryTarget::Session(&credential, "")).await?);
     assert_eq!(first["event"]["data"]["content"], "original fixture");
     ok(
         &f.app,
@@ -4229,7 +4252,7 @@ async fn deleted_message_delivery_is_suppressed_after_rejoin() -> anyhow::Result
     )
     .await;
     ok(&f.app, "DELETE", &path, &f.owner, Value::Null).await;
-    assert!(!apps::delivery::can_send(&db, &first, DeliveryTarget::WebSocket(&credential)).await?);
+    assert!(!delivery_test::can_send(&db, &first, DeliveryTarget::Session(&credential, "")).await?);
     let mut tx = db.transaction().await?;
     crate::test_db::query(&mut tx,"UPDATE app_deliveries SET lease_until=NULL,available_at=now() WHERE installation_id=$1 RETURNING '{}'::text",&[&f.installation]).await?;
     crate::test_db::query(
@@ -4239,7 +4262,7 @@ async fn deleted_message_delivery_is_suppressed_after_rejoin() -> anyhow::Result
     )
     .await?;
     tx.commit().await?;
-    assert!(apps::delivery::claim(&db, &f.installation).await?.is_none());
+    assert!(delivery_test::claim(&db, &f.installation).await?.is_none());
     ok(
         &f.app,
         "POST",
@@ -4248,16 +4271,16 @@ async fn deleted_message_delivery_is_suppressed_after_rejoin() -> anyhow::Result
         Value::Null,
     )
     .await;
-    let deletion = apps::delivery::claim(&db, &f.installation).await?.unwrap();
+    let deletion = delivery_test::claim(&db, &f.installation).await?.unwrap();
     assert!(
-        apps::delivery::can_send(&db, &deletion, DeliveryTarget::WebSocket(&credential)).await?
+        delivery_test::can_send(&db, &deletion, DeliveryTarget::Session(&credential, "")).await?
     );
     assert_eq!(deletion["event"]["type"], "message.deleted");
     assert_eq!(deletion["event"]["data"]["id"], id);
     assert!(!deletion.to_string().contains("fixture"));
     let mut cursor = None;
     loop {
-        cursor = apps::delivery::prune_delivery_queue(&db, cursor).await?;
+        cursor = delivery_test::prune_delivery_queue(&db, cursor).await?;
         if cursor.is_none() {
             break;
         }
@@ -4266,22 +4289,22 @@ async fn deleted_message_delivery_is_suppressed_after_rejoin() -> anyhow::Result
     let expired=crate::test_db::one(&mut tx,"SELECT to_json(count(*))::text FROM app_deliveries WHERE installation_id=$1 AND expires_at<=now() AND available_at='infinity' AND acked_at IS NULL",&[&f.installation]).await?;
     assert_eq!(expired, 2);
     tx.commit().await?;
-    assert!(apps::delivery::claim(&db, &f.installation).await?.is_none());
+    assert!(delivery_test::claim(&db, &f.installation).await?.is_none());
     // 回収は再取得だけを止める。送出済みの試行への 2xx / ACK は一度だけ受理する。
     let delivery = first["delivery_id"].as_str().unwrap();
     let lease = first["ack_token"].as_str().unwrap();
     assert!(
-        apps::delivery::ack(&db, &f.installation, delivery, "wrong")
+        delivery_test::ack(&db, &f.installation, delivery, "wrong")
             .await?
             .is_none()
     );
     assert!(
-        apps::delivery::ack(&db, &f.installation, delivery, lease)
+        delivery_test::ack(&db, &f.installation, delivery, lease)
             .await?
             .is_some()
     );
     assert!(
-        apps::delivery::ack(&db, &f.installation, delivery, lease)
+        delivery_test::ack(&db, &f.installation, delivery, lease)
             .await?
             .is_none()
     );
@@ -4306,19 +4329,19 @@ async fn http_delivery_rechecks_access_on_each_attempt() -> anyhow::Result<()> {
     tx.commit().await?;
     let target = DeliveryTarget::Http(url, key.as_str().unwrap());
     let (_, stop) = tokio::sync::watch::channel(false);
-    let first = apps::delivery::claim_http(&db, &f.installation, &stop)
+    let first = delivery_test::claim_http(&db, &f.installation, &stop)
         .await?
         .unwrap();
-    assert!(apps::delivery::can_send(&db, &first, target).await?);
+    assert!(delivery_test::can_send(&db, &first, target).await?);
     let mut tx = db.transaction().await?;
     crate::test_db::query(&mut tx,"UPDATE app_deliveries SET lease_until=NULL,available_at=now() WHERE id=$1 RETURNING '{}'::text",&[first["delivery_id"].as_str().unwrap()]).await?;
     tx.commit().await?;
-    let retry = apps::delivery::claim_http(&db, &f.installation, &stop)
+    let retry = delivery_test::claim_http(&db, &f.installation, &stop)
         .await?
         .unwrap();
     assert_eq!(retry["attempt"], 2);
-    assert!(!apps::delivery::can_send(&db, &first, target).await?);
-    assert!(apps::delivery::can_send(&db, &retry, target).await?);
+    assert!(!delivery_test::can_send(&db, &first, target).await?);
+    assert!(delivery_test::can_send(&db, &retry, target).await?);
     let mut tx = db.transaction().await?;
     crate::test_db::query(
         &mut tx,
@@ -4327,7 +4350,7 @@ async fn http_delivery_rechecks_access_on_each_attempt() -> anyhow::Result<()> {
     )
     .await?;
     tx.commit().await?;
-    assert!(!apps::delivery::can_send(&db, &retry, target).await?);
+    assert!(!delivery_test::can_send(&db, &retry, target).await?);
     Ok(())
 }
 
@@ -4337,7 +4360,7 @@ async fn encrypted_delivery_requires_current_channel_mode_scope_and_grant() -> a
     post_messages(&f, 1).await;
     let credential = socket_credential(&f).await?;
     let mut db = f.state.db.clone();
-    let first = apps::delivery::claim(&db, &f.installation).await?.unwrap();
+    let first = delivery_test::claim(&db, &f.installation).await?.unwrap();
     let mut tx = db.transaction().await?;
     crate::test_db::query(
         &mut tx,
@@ -4357,17 +4380,17 @@ async fn encrypted_delivery_requires_current_channel_mode_scope_and_grant() -> a
     raw["previous"] = json!({"content":"omit"});
     crate::test_db::query(&mut tx,"INSERT INTO app_deliveries(id,event_id,installation_id,channel_id,event_type,payload) VALUES($1,$1,$2,$3,'message.deleted',$4) RETURNING '{}'::text",&[&Uuid::new_v4().to_string(),&f.installation,&f.channel,&json!({"type":"message.deleted","data":raw}).to_string()]).await?;
     tx.commit().await?;
-    assert!(!apps::delivery::can_send(&db, &first, DeliveryTarget::WebSocket(&credential)).await?);
-    let deletion = apps::delivery::claim(&db, &f.installation).await?.unwrap();
+    assert!(!delivery_test::can_send(&db, &first, DeliveryTarget::Session(&credential, "")).await?);
+    let deletion = delivery_test::claim(&db, &f.installation).await?.unwrap();
     assert_eq!(deletion["event"]["data"], data);
     assert!(
-        apps::delivery::can_send(&db, &deletion, DeliveryTarget::WebSocket(&credential)).await?
+        delivery_test::can_send(&db, &deletion, DeliveryTarget::Session(&credential, "")).await?
     );
     let mut tx = db.transaction().await?;
     crate::test_db::query(&mut tx,"UPDATE app_installations SET scopes=(scopes::jsonb-'e2ee:device')::text WHERE id=$1 RETURNING '{}'::text",&[&f.installation]).await?;
     tx.commit().await?;
     assert!(
-        !apps::delivery::can_send(&db, &deletion, DeliveryTarget::WebSocket(&credential)).await?
+        !delivery_test::can_send(&db, &deletion, DeliveryTarget::Session(&credential, "")).await?
     );
     let mut tx = db.transaction().await?;
     crate::test_db::query(
@@ -4384,7 +4407,7 @@ async fn encrypted_delivery_requires_current_channel_mode_scope_and_grant() -> a
     .await?;
     tx.commit().await?;
     assert!(
-        !apps::delivery::can_send(&db, &deletion, DeliveryTarget::WebSocket(&credential)).await?
+        !delivery_test::can_send(&db, &deletion, DeliveryTarget::Session(&credential, "")).await?
     );
     Ok(())
 }
@@ -4413,12 +4436,12 @@ async fn metadata_deletion_only_carries_old_values_while_authorized_and_live() -
         Value::Null,
     )
     .await;
-    let event = apps::delivery::claim(&db, &f.installation).await?.unwrap();
+    let event = delivery_test::claim(&db, &f.installation).await?.unwrap();
     assert_eq!(
         event["event"]["data"],
         json!({"id":id,"previous_metadata":metadata})
     );
-    assert!(apps::delivery::can_send(&db, &event, DeliveryTarget::WebSocket(&credential)).await?);
+    assert!(delivery_test::can_send(&db, &event, DeliveryTarget::Session(&credential, "")).await?);
     let delivery = event["delivery_id"].as_str().unwrap();
     let inspect = "SELECT json_build_object('allowed',app_delivery_allowed(d),'data',app_delivery_payload(d)->'data')::text FROM app_deliveries d WHERE id=$1";
     let mut tx = db.transaction().await?;
@@ -4426,7 +4449,7 @@ async fn metadata_deletion_only_carries_old_values_while_authorized_and_live() -
     let revoked = crate::test_db::one(&mut tx, inspect, &[delivery]).await?;
     assert_eq!(revoked, json!({"allowed":false,"data":{"id":id}}));
     tx.commit().await?;
-    assert!(!apps::delivery::can_send(&db, &event, DeliveryTarget::WebSocket(&credential)).await?);
+    assert!(!delivery_test::can_send(&db, &event, DeliveryTarget::Session(&credential, "")).await?);
     let mut tx = db.transaction().await?;
     crate::test_db::query(
         &mut tx,
@@ -4435,7 +4458,7 @@ async fn metadata_deletion_only_carries_old_values_while_authorized_and_live() -
     )
     .await?;
     tx.commit().await?;
-    assert!(apps::delivery::can_send(&db, &event, DeliveryTarget::WebSocket(&credential)).await?);
+    assert!(delivery_test::can_send(&db, &event, DeliveryTarget::Session(&credential, "")).await?);
     ok(
         &f.app,
         "DELETE",
@@ -4444,7 +4467,7 @@ async fn metadata_deletion_only_carries_old_values_while_authorized_and_live() -
         Value::Null,
     )
     .await;
-    assert!(!apps::delivery::can_send(&db, &event, DeliveryTarget::WebSocket(&credential)).await?);
+    assert!(!delivery_test::can_send(&db, &event, DeliveryTarget::Session(&credential, "")).await?);
     let mut tx = db.transaction().await?;
     let deleted = crate::test_db::one(&mut tx, inspect, &[delivery]).await?;
     assert_eq!(deleted, json!({"allowed":true,"data":{"id":id}}));
@@ -4477,9 +4500,9 @@ async fn claim_preserves_priority_and_order_beyond_inaccessible_rows() -> anyhow
         format!("{}-301", f.installation),
         format!("{}-302", f.installation),
     ] {
-        let event = apps::delivery::claim(&db, &f.installation).await?.unwrap();
+        let event = delivery_test::claim(&db, &f.installation).await?.unwrap();
         assert_eq!(event["delivery_id"], expected);
-        apps::delivery::ack(
+        delivery_test::ack(
             &db,
             &f.installation,
             &expected,
@@ -4487,9 +4510,9 @@ async fn claim_preserves_priority_and_order_beyond_inaccessible_rows() -> anyhow
         )
         .await?;
     }
-    let original = apps::delivery::claim(&db, &f.installation).await?.unwrap();
+    let original = delivery_test::claim(&db, &f.installation).await?.unwrap();
     assert_eq!(original["attempt"], 1);
-    assert!(apps::delivery::claim(&db, &f.installation).await?.is_none());
+    assert!(delivery_test::claim(&db, &f.installation).await?.is_none());
     Ok(())
 }
 
@@ -4499,14 +4522,14 @@ async fn expired_delivery_leaves_the_queue_until_manual_retry() -> anyhow::Resul
     post_messages(&f, 1).await;
     let credential = socket_credential(&f).await?;
     let mut db = f.state.db.clone();
-    let first = apps::delivery::claim(&db, &f.installation).await?.unwrap();
+    let first = delivery_test::claim(&db, &f.installation).await?.unwrap();
     let id = first["delivery_id"].as_str().unwrap();
     let mut tx = db.transaction().await?;
     let before=crate::test_db::one(&mut tx,"UPDATE app_deliveries SET expires_at=now()-interval '1 hour',available_at=now()-interval '2 hours',last_error='fixture' WHERE id=$1 RETURNING to_json(expires_at)::text",&[id]).await?;
     tx.commit().await?;
     let mut cursor = None;
     loop {
-        cursor = apps::delivery::prune_delivery_queue(&db, cursor).await?;
+        cursor = delivery_test::prune_delivery_queue(&db, cursor).await?;
         if cursor.is_none() {
             break;
         }
@@ -4518,8 +4541,8 @@ async fn expired_delivery_leaves_the_queue_until_manual_retry() -> anyhow::Resul
         json!({"expiry":before,"removed":true,"error":"fixture","attempts":1,"ack":null,"token":first["ack_token"]})
     );
     tx.commit().await?;
-    assert!(!apps::delivery::can_send(&db, &first, DeliveryTarget::WebSocket(&credential)).await?);
-    assert!(apps::delivery::claim(&db, &f.installation).await?.is_none());
+    assert!(!delivery_test::can_send(&db, &first, DeliveryTarget::Session(&credential, "")).await?);
+    assert!(delivery_test::claim(&db, &f.installation).await?.is_none());
     ok(
         &f.app,
         "POST",
@@ -4528,11 +4551,11 @@ async fn expired_delivery_leaves_the_queue_until_manual_retry() -> anyhow::Resul
         Value::Null,
     )
     .await;
-    let retry = apps::delivery::claim(&db, &f.installation).await?.unwrap();
+    let retry = delivery_test::claim(&db, &f.installation).await?.unwrap();
     assert_eq!(retry["delivery_id"], id);
     assert_eq!(retry["attempt"], 2);
     assert_ne!(retry["ack_token"], first["ack_token"]);
-    assert!(apps::delivery::can_send(&db, &retry, DeliveryTarget::WebSocket(&credential)).await?);
+    assert!(delivery_test::can_send(&db, &retry, DeliveryTarget::Session(&credential, "")).await?);
     Ok(())
 }
 
@@ -4551,15 +4574,13 @@ async fn websocket_delivery_rechecks_the_connected_credential_on_every_attempt()
     let other = socket_credential(&fixture_with_events(json!(["message.created"])).await?).await?;
     post_messages(&f, 1).await;
     let mut db = f.state.db.clone();
-    let first = apps::delivery::claim(&db, &f.installation).await?.unwrap();
-    assert!(apps::delivery::can_send(&db, &first, DeliveryTarget::WebSocket(&credential)).await?);
-    assert!(!apps::delivery::can_send(&db, &first, DeliveryTarget::Terminal).await?);
-    assert!(!apps::delivery::can_send(&db, &first, DeliveryTarget::WebSocket(&other)).await?);
+    let first = delivery_test::claim(&db, &f.installation).await?.unwrap();
+    assert!(delivery_test::can_send(&db, &first, DeliveryTarget::Session(&credential, "")).await?);
+    assert!(!delivery_test::can_send(&db, &first, DeliveryTarget::Terminal).await?);
+    assert!(!delivery_test::can_send(&db, &first, DeliveryTarget::Session(&other, "")).await?);
+    assert!(delivery_test::can_send(&db, &first, DeliveryTarget::Session(&credential, "1")).await?);
     assert!(
-        apps::delivery::can_send(&db, &first, DeliveryTarget::Session(&credential, "1")).await?
-    );
-    assert!(
-        !apps::delivery::can_send(&db, &first, DeliveryTarget::Session(&credential, "0")).await?
+        !delivery_test::can_send(&db, &first, DeliveryTarget::Session(&credential, "0")).await?
     );
     let mut tx = db.transaction().await?;
     crate::test_db::one(
@@ -4569,14 +4590,14 @@ async fn websocket_delivery_rechecks_the_connected_credential_on_every_attempt()
     )
     .await?;
     tx.commit().await?;
-    assert!(!apps::delivery::can_send(&db, &first, DeliveryTarget::WebSocket(&credential)).await?);
+    assert!(!delivery_test::can_send(&db, &first, DeliveryTarget::Session(&credential, "")).await?);
     let mut tx = db.transaction().await?;
     crate::test_db::one(&mut tx,"UPDATE app_credentials SET expires_at=now()+interval '1 hour' WHERE id=$1 RETURNING '{}'::text",&[&credential]).await?;
     crate::test_db::one(&mut tx,"UPDATE app_deliveries SET lease_until=NULL,available_at=now() WHERE id=$1 RETURNING '{}'::text",&[first["delivery_id"].as_str().unwrap()]).await?;
     tx.commit().await?;
-    let retry = apps::delivery::claim(&db, &f.installation).await?.unwrap();
+    let retry = delivery_test::claim(&db, &f.installation).await?.unwrap();
     assert_eq!(retry["attempt"], 2);
-    assert!(apps::delivery::can_send(&db, &retry, DeliveryTarget::WebSocket(&credential)).await?);
+    assert!(delivery_test::can_send(&db, &retry, DeliveryTarget::Session(&credential, "")).await?);
     let mut tx = db.transaction().await?;
     crate::test_db::one(
         &mut tx,
@@ -4585,6 +4606,6 @@ async fn websocket_delivery_rechecks_the_connected_credential_on_every_attempt()
     )
     .await?;
     tx.commit().await?;
-    assert!(!apps::delivery::can_send(&db, &retry, DeliveryTarget::WebSocket(&credential)).await?);
+    assert!(!delivery_test::can_send(&db, &retry, DeliveryTarget::Session(&credential, "")).await?);
     Ok(())
 }
