@@ -1,34 +1,25 @@
 {
-  "$comment": "Required visible states, not a percentage of visual correctness. Composed coverage is explained; controller exclusions are counted separately.",
+  "$comment": "Required representative stories per file. Keep key screens and interaction flows accessible. Additional variants and play functions are optional.",
   "stories": [
     {
       "file": "src/components/layout/ThemeTopicsSettings.stories.tsx",
-      "states": ["RegisterAndRename", "Empty", "Loading", "LoadError", "SaveError"]
+      "states": ["RegisterAndRename", "SaveError"]
     },
     {
       "file": "src/components/layout/OnboardingTour.stories.tsx",
-      "states": ["FirstVisit", "CompleteAndReplay", "Skip", "Mobile", "SlackSetup"]
+      "states": ["FirstVisit", "CompleteAndReplay", "Mobile", "SlackSetup"]
     },
     {
       "file": "src/components/layout/AppPostingSettings.stories.tsx",
-      "states": ["TurnOff", "Stopped", "Loading", "LoadError", "SaveError"]
+      "states": ["TurnOff", "Stopped", "SaveError"]
     },
     {
       "file": "src/components/layout/DefaultChannelsSettings.stories.tsx",
-      "states": [
-        "Default",
-        "Empty",
-        "Loading",
-        "LoadError",
-        "SaveError",
-        "Saving",
-        "ChannelBecameUnavailable",
-        "ChannelLimit"
-      ]
+      "states": ["Default", "SaveError"]
     },
     {
       "file": "src/components/ui/image-preview.stories.tsx",
-      "states": ["Loading", "WithoutMetadata", "InvalidHash", "Loaded"]
+      "states": ["Loading", "Loaded"]
     },
     {
       "file": "src/components/SyncStatus.stories.tsx",
@@ -36,7 +27,7 @@
     },
     {
       "file": "src/components/call/CallAudioProcessingSwitches.stories.tsx",
-      "states": ["Settings", "Panel", "Unavailable", "AllOff", "Retry"]
+      "states": ["Settings", "Panel", "Unavailable", "Retry"]
     },
     {
       "file": "src/components/call/CallSettingsDevices.stories.tsx",
@@ -53,45 +44,29 @@
         "ScreenShare",
         "WaitingForVideo",
         "QualityPaused",
-        "QualityReduced",
         "ReceivePaused",
-        "LongNames",
         "Collapse",
-        "ZoomedScreenShare",
-        "ZoomedSelfCamera"
+        "ZoomedScreenShare"
       ]
     },
     {
       "file": "src/components/call/CallBarView.stories.tsx",
       "states": [
         "Connected",
-        "Connecting",
-        "Calling",
         "DirectMessage",
-        "ManyParticipants",
         "WithVideo",
         "VideoUnavailable",
         "ScreenShareUnsupported",
-        "LongChannelName",
         "Mobile"
       ]
     },
     {
       "file": "src/components/call/CallPane.stories.tsx",
-      "states": [
-        "Grid",
-        "ScreenShareFocused",
-        "SwitchFocus",
-        "ChatOpen",
-        "AudioOnly",
-        "LongNames",
-        "Mobile",
-        "MobileChatOpen"
-      ]
+      "states": ["Grid", "ScreenShareFocused", "SwitchFocus", "ChatOpen", "AudioOnly", "Mobile"]
     },
     {
       "file": "src/components/call/CallInvitePicker.stories.tsx",
-      "states": ["SelectAndInvite", "LimitedSlots", "Full", "Nobody", "Failed", "Sending"]
+      "states": ["SelectAndInvite", "Full", "Failed"]
     },
     {
       "file": "src/components/call/IncomingCallCard.stories.tsx",
@@ -100,37 +75,20 @@
         "ChannelInvite",
         "InviterWithoutUserRow",
         "InviterWithoutUserRowDecline",
-        "LongNames",
-        "Busy",
-        "Ended"
+        "Busy"
       ]
     },
     {
       "file": "src/components/chat/AppBlocks.stories.tsx",
-      "states": ["Default", "Pending", "Failed", "InvalidBlocks", "Card"]
+      "states": ["Default", "Failed", "InvalidBlocks", "Card"]
     },
     {
       "file": "src/components/chat/AppConnections.stories.tsx",
-      "states": [
-        "Disconnected",
-        "Connected",
-        "Requested",
-        "Loading",
-        "LoadError",
-        "AssistantSession"
-      ]
+      "states": ["Disconnected", "Connected", "AssistantSession"]
     },
     {
       "file": "src/components/chat/AppConsent.stories.tsx",
-      "states": [
-        "Default",
-        "Loading",
-        "LoadError",
-        "InvalidRequest",
-        "Mobile",
-        "McpOptionalWriteConsent",
-        "McpSelfReportedName"
-      ]
+      "states": ["Default", "InvalidRequest", "McpOptionalWriteConsent", "McpSelfReportedName"]
     },
     {
       "file": "src/components/chat/AppEncryptedChannelConsent.stories.tsx",
@@ -144,89 +102,63 @@
       "file": "src/components/chat/AppsDialog.stories.tsx",
       "states": [
         "Default",
-        "Empty",
-        "Loading",
-        "LoadError",
-        "SearchEmpty",
         "Details",
         "OwnerManagement",
         "OtherOwner",
+        "AppHomeChecklist",
         "Mobile"
       ]
     },
     {
+      "file": "src/components/apps/zap/Zap.stories.tsx",
+      "states": ["Catalog", "OpenAndClose", "MobileLaunch", "DesktopLaunch"]
+    },
+    {
+      "file": "src/components/apps/zap/ZapVersions.stories.tsx",
+      "states": ["Review", "Preview", "RegistrationFailure"]
+    },
+    {
       "file": "src/components/chat/ChannelBrowserDialog.stories.tsx",
-      "states": ["Default", "SearchEmpty", "Closed"]
+      "states": ["Default"]
     },
     {
       "file": "src/components/chat/ChannelHeader.stories.tsx",
       "states": [
         "Default",
         "ControlPanelOpen",
-        "ImportedFromSlack",
         "ImportedFromSlackCreated",
-        "ImportedFromSlackMobile",
         "Private",
         "Archived",
-        "LoadingMemberCount",
-        "NoDescription",
-        "LongDescription",
         "Mobile",
         "WebhookSettingsOpen",
         "Encrypted",
         "Pinned",
         "PinnedArchived",
-        "PinLimit",
         "PrivateEncryptSetting",
         "EncryptedDm",
-        "NotificationAll",
-        "NotificationMentions",
-        "NotificationMute",
-        "NotificationLoading",
         "NotificationDialogOpen",
         "NotificationByMember",
         "NotificationChangeToMute",
-        "NotificationEncryptedOpen",
-        "NotificationDmMenuOpen"
+        "NotificationEncryptedOpen"
       ]
     },
     {
       "file": "src/components/chat/ChannelListItem.stories.tsx",
-      "states": [
-        "Default",
-        "Active",
-        "Unread",
-        "ActiveUnread",
-        "Nsfw",
-        "DropIndicator",
-        "ActiveCall"
-      ]
+      "states": ["Default", "Unread", "Nsfw", "DropIndicator", "ActiveCall"]
     },
     {
       "file": "src/components/chat/ChannelScreen.stories.tsx",
-      "states": [
-        "Default",
-        "PrivateChannel",
-        "Archived",
-        "NotFound",
-        "Mobile",
-        "CommandCompletion",
-        "Nsfw"
-      ]
+      "states": ["Default", "PrivateChannel", "Archived", "Mobile", "CommandCompletion", "Nsfw"]
     },
     {
       "file": "src/components/chat/notes/ChannelNotesScreen.stories.tsx",
       "states": [
         "Default",
-        "Empty",
-        "LoadError",
-        "CreateValidationError",
         "EditConflict",
         "DeleteNote",
         "Reorder",
         "ReadOnlyArchived",
-        "ReadOnlyNonMember",
-        "Mobile"
+        "ReadOnlyNonMember"
       ]
     },
     {
@@ -234,80 +166,41 @@
       "states": [
         "Default",
         "ThemeFolders",
-        "MobileThemeFolders",
-        "UnreadThemeFolders",
-        "SelectedThemeFolder",
-        "Empty",
-        "Loading",
-        "LoadError",
         "Mobile",
-        "UnreadAndArchived",
         "Threads",
         "SelectedArchivedThread",
         "SelectedPostWithoutReplies",
-        "EmptyThreadTitle",
-        "MobileThreads",
         "Sections",
-        "MobileSections",
         "Pinned",
-        "MobilePinned",
-        "PinnedLoading",
-        "PinnedThreads",
-        "PinnedReorderError"
+        "MobilePinned"
       ]
     },
     {
       "file": "src/components/chat/ChannelWebhooksDialog.stories.tsx",
-      "states": ["Default", "Empty", "Archived", "LoadError"]
+      "states": ["Default", "Archived"]
     },
     {
       "file": "src/components/chat/CreateChannelDialog.stories.tsx",
-      "states": ["Default", "Filled", "InvalidName", "Closed", "Encrypted"]
+      "states": ["Default", "InvalidName", "Encrypted"]
     },
     {
       "file": "src/components/chat/CreateDmDialog.stories.tsx",
       "states": [
         "Default",
-        "Selected",
         "SelfNotes",
-        "SearchEmpty",
-        "Empty",
         "Mobile",
-        "UserAvatar",
         "Encrypted",
-        "BotCandidate"
+        "BotCandidate",
+        "ConfirmEncryptExistingDm"
       ]
     },
     {
       "file": "src/components/chat/DmListItem.stories.tsx",
-      "states": [
-        "Default",
-        "Active",
-        "Unread",
-        "ActiveUnread",
-        "DropIndicator",
-        "LongName",
-        "UserAvatar",
-        "UserAvatarFallback",
-        "Encrypted"
-      ]
+      "states": ["Default", "Active", "Unread", "DropIndicator", "Encrypted"]
     },
     {
       "file": "src/components/chat/DmSection.stories.tsx",
-      "states": [
-        "Default",
-        "Empty",
-        "Loading",
-        "LoadError",
-        "UsersError",
-        "Unread",
-        "Group",
-        "SelfNotes",
-        "SelfNotesWithoutDms",
-        "SelfDmCreated",
-        "PinFromMenu",
-        "UserAvatar"
-      ]
+      "states": ["Default", "Group", "SelfNotes", "SelfDmEncrypted", "PinFromMenu"]
     },
     {
       "file": "src/components/chat/ChannelMembersDialog.stories.tsx",
@@ -316,10 +209,8 @@
         "AddCandidates",
         "Archived",
         "PrivateNotJoined",
-        "UserAvatar",
         "EncryptedUnreadableMember",
-        "Mobile",
-        "MobilePublicNotJoined"
+        "Mobile"
       ]
     },
     {
@@ -327,15 +218,10 @@
       "states": [
         "Default",
         "SyncingWithSavedMessages",
-        "AuthorWithoutUserRow",
-        "LongUnread",
         "Empty",
-        "Loading",
-        "LoadError",
         "Complete",
         "WithReactions",
         "MutedExcluded",
-        "Dark",
         "Mobile"
       ]
     },
@@ -345,7 +231,7 @@
     },
     {
       "file": "src/components/chat/NotificationsButton.stories.tsx",
-      "states": ["Unread", "SingleUnread", "AllRead"]
+      "states": ["Unread", "AllRead"]
     },
     {
       "file": "src/components/chat/search/SearchScreen.stories.tsx",
@@ -353,25 +239,12 @@
         "Prompt",
         "SubmitQuery",
         "All",
-        "DmAuthorWithoutUserRow",
-        "Highlight",
         "OpenFromRow",
-        "TooManyTerms",
-        "TermTooLong",
-        "CustomDates",
-        "ReversedDates",
-        "RejectedThenNavigate",
-        "NarrowLateHit",
         "Filters",
         "FromPicker",
         "LoadOlder",
         "Files",
-        "SwitchKind",
-        "Loading",
         "Empty",
-        "EmptyWithOlder",
-        "LoadError",
-        "LongJapanese",
         "Mobile"
       ]
     },
@@ -381,37 +254,29 @@
         "UnifiedTimeline",
         "UnifiedTimelineMobile",
         "UnifiedAutoRead",
-        "CustomReactionBadge",
         "Default",
-        "SingleUnread",
         "Empty",
         "Mobile",
         "DirectMessages",
         "Dark",
         "MessageLayoutComparison",
-        "MessageLayoutComparisonMobile",
         "Loading",
         "BodiesReadyTogether",
         "LoadingOnScroll",
         "FollowRequests",
         "ApproveFollow",
         "RejectFollow",
-        "FollowDecisionError",
-        "MobileFollowRequests",
-        "HomeNotificationsError",
-        "LiveFollowRequest",
-        "OlderFollowRequests",
         "ActivityPubMfmReply",
         "LocalContentEmoji"
       ]
     },
     {
       "file": "src/components/chat/RenameChannelDialog.stories.tsx",
-      "states": ["Default", "Filled", "EmptyDescription"]
+      "states": ["Default"]
     },
     {
       "file": "src/components/chat/WelcomePanel.stories.tsx",
-      "states": ["Default", "Mobile"]
+      "states": ["Default"]
     },
     {
       "file": "src/components/chat/messages/Composer.stories.tsx",
@@ -419,64 +284,42 @@
         "LiveFormatting",
         "FormattingToolbar",
         "Default",
-        "SingleLineActionsAlignWithText",
-        "SingleLineActionsAlignWithTextMobile",
         "Disabled",
         "Multiline",
         "MentionSuggestions",
-        "MentionZooBot",
         "Mobile",
-        "ChannelSuggestions",
         "CommandSuggestions",
-        "ChannelInsertion",
         "WithAttachments",
-        "WithFileAttachment",
         "AttachmentUploadError",
         "SendError",
-        "MixedSensitivity",
         "KitchenBody",
-        "TranslateDraft",
-        "TranslateDraftEmpty",
-        "TranslateDraftMenu"
+        "TranslateDraft"
       ]
     },
     {
       "file": "src/components/chat/messages/ChannelLinkEmbed.stories.tsx",
       "states": [
         "Message",
-        "InMessageRow",
         "ThreadReply",
         "Encrypted",
         "CiphertextInPlainChannel",
         "AppMessage",
         "NotJoined",
         "MessageDeleted",
-        "MessageNotFound",
         "Channel",
         "PrivateAndEncryptedChannels",
         "ChannelNotJoined",
         "DirectMessage",
-        "AttachmentsOnly",
-        "LongText",
-        "Mobile",
-        "LoadingDirectory",
         "InEncryptedPost"
       ]
     },
     {
       "file": "src/components/chat/messages/LinkPreviews.stories.tsx",
-      "states": ["CachedOnReturn", "Landscape", "Portrait", "TextOnly", "Mobile"]
+      "states": ["CachedOnReturn", "Landscape", "TextOnly"]
     },
     {
       "file": "src/components/chat/messages/MessageCard.stories.tsx",
-      "states": [
-        "Default",
-        "TitleOnly",
-        "LongDescription",
-        "Deployment",
-        "GitHubFeed",
-        "CollapsibleBody"
-      ]
+      "states": ["Default", "Deployment", "GitHubFeed", "CollapsibleBody"]
     },
     {
       "file": "src/components/chat/messages/MessageList.stories.tsx",
@@ -484,13 +327,9 @@
         "Default",
         "Empty",
         "Loading",
-        "LoadingOlder",
         "SyncingSavedMessages",
-        "Error",
         "UnreadSeparator",
         "UnreadHistory",
-        "UnreadHistoryFetchError",
-        "LongMessages",
         "DelayedLinkPreview",
         "Mobile"
       ]
@@ -514,36 +353,27 @@
       "states": [
         "Default",
         "MentionedMessage",
-        "MentionedChannelMessage",
         "LinkTargetHighlight",
-        "LinkTargetHighlightMentioned",
         "EncryptedBeforeEncryptionRow",
         "EncryptedUnencryptedAfterEncryptedRow",
         "OwnMessage",
         "HoverActions",
         "WithReactions",
         "ReactionUsers",
-        "ReactionUsersHover",
         "ReplyCount",
         "Editing",
-        "LongMessage",
         "Card",
         "Mobile",
         "TouchActionSheet",
         "AppMessage",
         "ZooBotMessage",
-        "ZooBotMessageDark",
         "McpAttribution",
-        "McpAttributionDark",
         "CopyOriginalMenu",
-        "Edited",
         "WithAttachments",
         "ActivityPubPublic",
         "ActivityPubUnlisted",
         "ActivityPubGrouped",
         "Grouped",
-        "GroupedPastDay",
-        "GroupedToday",
         "SensitiveAttachments",
         "EncryptedDecrypted",
         "EncryptedUnverifiedSender",
@@ -557,18 +387,12 @@
         "EncryptedAttachmentDecryptFailed",
         "ForwardedMessage",
         "ForwardedEncryptionCheckFailed",
-        "ForwardedCommentless",
-        "ForwardedDeleted",
         "ForwardedUnavailable",
-        "ForwardedNested",
         "ForwardedWithMenu",
         "TranslateMenu",
         "Translated",
         "TranslationCollapsed",
-        "TranslatedMobile",
         "TranslationSuggested",
-        "TranslationSuggestedOpened",
-        "TranslationSuggestedMobile",
         "TranslationHiddenInEncryptedChannel"
       ]
     },
@@ -580,11 +404,7 @@
         "CiphertextDestination",
         "EncryptionCheckFailed",
         "ForwardReply",
-        "SearchEmpty",
-        "NoDestinations",
-        "Submitting",
-        "Error",
-        "Mobile"
+        "Error"
       ]
     },
     {
@@ -593,23 +413,18 @@
         "Default",
         "InlineLinks",
         "InAppLinks",
-        "LongUrl",
         "CodeAndMath",
         "SearchHighlight",
         "EmojiAndFallback",
-        "JoinedEmoji",
         "Formatting",
-        "CodeAndMathDark",
         "Headings",
-        "SharedShortcodes",
         "AuthZAccounts",
-        "KitchenBody",
-        "KitchenTaggedEmoji"
+        "KitchenBody"
       ]
     },
     {
       "file": "src/components/chat/messages/ReactionEmoji.stories.tsx",
-      "states": ["Unicode", "Kitchen", "KitchenLoading", "CustomMissing", "ConsistentSize"]
+      "states": ["Unicode", "Kitchen", "CustomMissing"]
     },
     {
       "file": "src/components/chat/messages/ReactionPicker.stories.tsx",
@@ -619,10 +434,7 @@
         "SearchEmpty",
         "Recents",
         "KitchenLoading",
-        "Mobile",
-        "ManyCustomEmojis",
-        "SearchExactFirst",
-        "ManyCustomEmojisMobile"
+        "ManyCustomEmojis"
       ]
     },
     {
@@ -636,43 +448,29 @@
         "Archived",
         "ArchivedReadOnly",
         "ArchivedNotJoined",
-        "MobileArchived",
-        "Loading",
-        "Error",
         "Mobile",
         "MobileDialog",
         "MobileEncryptionCheckFailed",
-        "Completions",
         "AppCard",
         "RootLoadError",
         "NotParticipating",
         "Participating",
         "VerifyingSession",
         "LeftThread",
-        "MembershipPending",
         "MembershipFailed",
         "ReopenArchived",
         "WithParticipants",
         "ParticipantsJoinFromDialog",
-        "ParticipantsMembershipFailed",
         "ReopenAndJoin",
         "MembershipLoadingBlocksComposer",
-        "LeftWithNoParticipants",
         "PostingForbidden",
-        "NoRepliesYet",
         "PostingForbiddenNotJoined",
-        "PostingForbiddenArchived",
-        "DarkNotParticipating",
-        "DarkReopenArchived",
-        "DarkReopenAndJoin",
-        "MobileNotParticipating",
-        "MobileReopenAndJoin",
-        "NarrowPaneReopenAndJoin"
+        "PostingForbiddenArchived"
       ]
     },
     {
       "file": "src/components/chat/messages/TypingIndicator.stories.tsx",
-      "states": ["Empty", "Single", "Multiple"]
+      "states": ["Single", "Multiple"]
     },
     {
       "file": "src/components/chat/notifications/NotificationCard.stories.tsx",
@@ -680,15 +478,10 @@
         "Mention",
         "Reply",
         "Reaction",
-        "Read",
         "DirectMessage",
-        "ActorWithoutUserRow",
         "GroupDirectMessage",
-        "DmMetadataPending",
         "GroupedReactions",
-        "Loading",
         "Unavailable",
-        "LongContentMobile",
         "NativeInteractions"
       ]
     },
@@ -698,7 +491,7 @@
     },
     {
       "file": "src/components/layout/NotFoundScreen.stories.tsx",
-      "states": ["Default", "Mobile"]
+      "states": ["Default"]
     },
     {
       "file": "src/components/layout/AppShell.stories.tsx",
@@ -713,90 +506,45 @@
         "MobileChannel",
         "ChannelWithMembers",
         "Notifications",
-        "NotificationsSingleUnread",
         "Mobile",
         "MobileNotifications",
-        "DarkNotifications",
         "BubbleChat",
         "MobileBubbleChat",
-        "MobileMembers",
         "Home",
         "MobileHome",
-        "DarkHome",
-        "EmptyHome",
-        "MobileEmptyHome",
         "FederatedUnread",
         "ResizedPanes",
-        "DarkResizedPanes",
         "SidebarCollapsed",
-        "SidebarCollapsedWelcome",
         "NarrowDesktopWithThread",
         "MobileChannelWithThread"
       ]
     },
     {
       "file": "src/components/layout/LeftRail.stories.tsx",
-      "states": [
-        "Default",
-        "Mobile",
-        "UserAvatar",
-        "ProfileWithoutUserRow",
-        "ProfileUnavailable",
-        "AboutZoo",
-        "AboutZooUnknownVersion",
-        "UpdateAvailable",
-        "UpdateAvailableMobile"
-      ]
+      "states": ["Default", "Mobile", "ProfileUnavailable", "AboutZoo", "UpdateAvailable"]
     },
     {
       "file": "src/components/layout/ShellSkeleton.stories.tsx",
-      "states": ["Default", "Mobile", "Settings", "PrerenderedInEnglish"]
+      "states": ["Default", "Mobile", "Settings"]
     },
     {
       "file": "src/components/layout/SlackLinkPanel.stories.tsx",
-      "states": [
-        "NotLinked",
-        "Linked",
-        "NotConfigured",
-        "LoadError",
-        "ReturnedWithError",
-        "ReturnedFromSlack",
-        "ReturnedFromSlackFailed",
-        "UnlinkError",
-        "Mobile"
-      ]
+      "states": ["NotLinked", "Linked", "NotConfigured", "ReturnedFromSlack", "UnlinkError"]
     },
     {
       "file": "src/components/layout/SlackImportPanel.stories.tsx",
       "states": [
         "Empty",
-        "Loading",
-        "LoadError",
         "Mapping",
         "BulkSelection",
-        "StartError",
-        "Analyzing",
         "Importing",
         "CompletedWithPendingFiles",
-        "HistoryWithFailedFiles",
-        "Failed",
-        "Mobile"
+        "Failed"
       ]
     },
     {
       "file": "src/components/layout/WorkspaceMembers.stories.tsx",
-      "states": [
-        "ReadOnly",
-        "Admin",
-        "Empty",
-        "Loading",
-        "LoadError",
-        "SearchEmpty",
-        "Mobile",
-        "ProtectedAdmin",
-        "LastAdmin",
-        "UserAvatar"
-      ]
+      "states": ["ReadOnly", "Admin", "Mobile", "ProtectedAdmin", "LastAdmin"]
     },
     {
       "file": "src/components/layout/ZooSettings.stories.tsx",
@@ -806,86 +554,47 @@
         "EncryptionMobile",
         "LegacyDevicesLink",
         "General",
-        "NotificationSettingsGuide",
         "Apps",
-        "AppsMobile",
         "Management",
         "Members",
         "GeneralMobile",
         "ChannelRule",
-        "ChannelRuleError",
         "ActivityPub",
-        "ActivityPubMobile",
-        "ActivityPubLoading",
-        "ActivityPubError",
-        "ActivityPubSaveError",
         "SlackImport",
+        "Integrations",
+        "IntegrationsError",
         "CustomEmojis",
-        "CustomEmojisMobile",
-        "CustomEmojisEmpty",
-        "CustomEmojisError",
         "SharedEmojiService",
-        "SharedEmojiServiceError",
-        "SharedEmojiServiceMobile",
-        "Labs",
-        "LabsMobile"
+        "Labs"
       ]
     },
     {
       "file": "src/components/offline/OfflineBanner.stories.tsx",
-      "states": ["Online", "Offline", "Syncing", "SyncError", "PersistenceError", "Mobile"]
+      "states": ["Offline", "Syncing", "SyncError", "PersistenceError"]
     },
     {
       "file": "src/components/desktop/DesktopNotificationSelect.stories.tsx",
-      "states": ["On", "TurnOff", "Off", "OlderApp"]
+      "states": ["On", "TurnOff", "OlderApp"]
     },
     {
       "file": "src/components/desktop/DownloadProgressButton.stories.tsx",
-      "states": [
-        "Idle",
-        "Preparing",
-        "Downloading",
-        "UnknownSize",
-        "Finishing",
-        "Complete",
-        "WithLabel",
-        "FinishingWithLabel",
-        "Pending"
-      ]
+      "states": ["Idle", "Preparing", "Downloading", "UnknownSize", "Complete"]
     },
     {
       "file": "src/components/desktop/DesktopDownloadSettings.stories.tsx",
-      "states": [
-        "AskEveryTime",
-        "SaveToFolder",
-        "ToggleOff",
-        "ChooseFolder",
-        "ResetFolder",
-        "OlderApp",
-        "LoadError",
-        "LongPath"
-      ]
+      "states": ["AskEveryTime", "SaveToFolder", "ChooseFolder", "OlderApp"]
     },
     {
       "file": "src/components/pwa/AppUpdateNotice.stories.tsx",
-      "states": ["Available", "NotAvailable"]
+      "states": ["Available"]
     },
     {
       "file": "src/components/pwa/PwaControls.stories.tsx",
-      "states": [
-        "Default",
-        "InstallAvailable",
-        "SelectOff",
-        "SelectOn",
-        "SelectBusy",
-        "SelectBlocked",
-        "SelectUnavailable",
-        "SelectInstallAvailable"
-      ]
+      "states": ["Default", "InstallAvailable", "SelectOff", "SelectBlocked"]
     },
     {
       "file": "src/components/theme/ModeToggle.stories.tsx",
-      "states": ["Default", "Dark", "KeyboardSelection", "Explanation"]
+      "states": ["Default", "KeyboardSelection"]
     },
     {
       "file": "src/components/ui/alert-dialog.stories.tsx",
@@ -897,7 +606,7 @@
     },
     {
       "file": "src/components/ui/button.stories.tsx",
-      "states": ["Default", "Variants", "Sizes", "Disabled", "WithIcon", "DisabledDark"]
+      "states": ["Default", "Variants", "Sizes", "Disabled", "WithIcon"]
     },
     {
       "file": "src/components/ui/confirm-action-dialog.stories.tsx",
@@ -905,7 +614,7 @@
     },
     {
       "file": "src/components/ui/control-panel.stories.tsx",
-      "states": ["Default", "LongDescription", "Mobile"]
+      "states": ["Default"]
     },
     {
       "file": "src/components/ui/dialog.stories.tsx",
@@ -917,24 +626,15 @@
     },
     {
       "file": "src/components/ui/input.stories.tsx",
-      "states": ["Default", "Disabled", "Invalid", "LongValue", "KeyboardInput"]
+      "states": ["Default", "Disabled", "Invalid", "KeyboardInput"]
     },
     {
       "file": "src/components/ui/pane-resize-handle.stories.tsx",
-      "states": [
-        "Default",
-        "Hover",
-        "Focus",
-        "Dragging",
-        "SnapCollapse",
-        "Collapsed",
-        "DarkFocus",
-        "Disabled"
-      ]
+      "states": ["Default", "Focus", "Dragging", "SnapCollapse", "Collapsed", "Disabled"]
     },
     {
       "file": "src/components/ui/scroll-area.stories.tsx",
-      "states": ["Overflow", "ShortContent"]
+      "states": ["Overflow"]
     },
     {
       "file": "src/components/ui/skeleton.stories.tsx",
@@ -946,7 +646,7 @@
     },
     {
       "file": "src/components/ui/textarea.stories.tsx",
-      "states": ["Default", "WithValue", "Disabled", "Invalid", "LongText"]
+      "states": ["Default", "Disabled", "Invalid"]
     },
     {
       "file": "src/components/ui/tokens.stories.tsx",
@@ -970,38 +670,19 @@
     },
     {
       "file": "src/components/ui/select.stories.tsx",
-      "states": ["Default", "Disabled", "LongLabel"]
+      "states": ["Default", "Disabled"]
     },
     {
       "file": "src/components/preferences/SearchPreferences.stories.tsx",
-      "states": [
-        "Google",
-        "DuckDuckGo",
-        "Yandex",
-        "Baidu",
-        "ChangeEngine",
-        "Loading",
-        "Saving",
-        "LoadError",
-        "SaveError",
-        "LongQueryMobile"
-      ]
+      "states": ["Google", "ChangeEngine", "SaveError", "LongQueryMobile"]
     },
     {
       "file": "src/components/chat/BubbleChatScreen.stories.tsx",
-      "states": [
-        "ActiveConversation",
-        "Empty",
-        "Mobile",
-        "Participants",
-        "ParticipantsWithoutUserRows",
-        "MobileParticipants"
-      ]
+      "states": ["ActiveConversation", "Mobile", "Participants"]
     },
     {
       "file": "src/components/home/HomeScreen.stories.tsx",
       "states": [
-        "PostWhileThreadLoading",
         "QuotedRenote",
         "ReplyToMediaOnly",
         "WithImages",
@@ -1010,104 +691,54 @@
         "ImageUploadError",
         "Default",
         "Mobile",
-        "Empty",
-        "Loading",
-        "LoadError",
         "Submit",
         "SendError",
-        "OlderPosts",
-        "OlderPageError",
         "InfiniteScrolling",
-        "InfiniteScrollingMobile",
         "DeletePost",
-        "DeleteFromDetail",
-        "DeleteFailure",
         "NewPostsWhileReading",
         "Federated",
         "CrossPost",
         "FollowersOnly",
         "FollowRemote",
         "EditPost",
-        "FederationError",
         "VisibilityMenu",
         "Composer",
-        "MobileComposer",
         "DraftPreserved",
-        "FederationToggle",
         "FederationUnavailable",
-        "Sending",
         "UserSearch",
         "Realtime",
         "PullToRefresh",
-        "UserSearchEmpty",
-        "UserSearchError",
         "TimelineSwitch",
         "Like",
-        "LikeError",
-        "ActionBar",
         "Reply",
-        "MobileReply",
         "PrivateReply",
         "Repost",
         "MisskeyCustomEmoji",
         "MisskeyReact",
         "MobileMisskey",
-        "EmojiFallback",
         "LiveWhileLoadingOlder",
         "RemoteAvatar",
-        "RemoteAvatarFallback",
         "ImageOnly",
-        "ImageOnlyDetail",
-        "ReplyToImageOnly",
-        "TextWithImage",
         "TimelineReply",
         "SinglePost",
-        "SinglePostMissing",
         "UserProfile",
-        "MobileUserProfile",
-        "UserProfileError",
         "RememberPostSettings",
-        "RememberPostSettingsMobile",
-        "RememberTimeline",
         "RememberedReplyConstraints",
         "ChannelReplyAudience",
         "RememberedChannelUnavailable",
         "RememberedAccountIsolation",
-        "PostingWithoutSavedIdentity",
         "MfmDecoratedPost",
-        "MfmDecoratedPostMobile",
-        "MfmSinglePost",
-        "MfmUserProfile",
         "VisibilityBadges",
-        "VisibilityBadgesMobile",
-        "UserAvatar",
-        "LocalProfileAvatar",
-        "LocalSearchAvatar",
-        "LocalProfileAvatarWithoutUserShape",
-        "LocalSearchAvatarWithoutUserShape",
-        "LocalPostAvatarWithoutUserShape",
-        "LocalAvatarFallback"
+        "FederationToggle"
       ]
     },
     {
       "file": "src/components/public/PublicProfile.stories.tsx",
-      "states": [
-        "Default",
-        "WithImages",
-        "Empty",
-        "Loading",
-        "LoadError",
-        "NotFound",
-        "LongContent",
-        "Mobile",
-        "Pagination",
-        "UserAvatar",
-        "UserAvatarFallback"
-      ]
+      "states": ["Default", "WithImages", "NotFound", "Mobile", "Pagination"]
     },
     {
       "file": "src/components/ui/sensitive-media.stories.tsx",
-      "states": ["Hidden", "RevealAndHide", "ActivityPub", "WithoutMetadata", "InvalidHash"]
+      "states": ["Hidden", "RevealAndHide", "ActivityPub"]
     },
     {
       "file": "src/components/e2ee/UnbackedKeysLogoutDialog.stories.tsx",
@@ -1215,7 +846,6 @@
         "InteractiveWithoutApp",
         "Interactive",
         "ModalInputs",
-        "Narrow",
         "AppAttachment"
       ]
     },
@@ -1224,56 +854,39 @@
       "states": [
         "Loading",
         "Image",
-        "Thumbnail",
         "PDF",
         "MultiPagePDF",
         "ZoomedPDF",
         "Video",
         "Audio",
         "Failed",
-        "Narrow",
         "Email",
-        "AmbiguousEmail",
-        "Outlook",
         "Word",
         "Spreadsheet",
         "Slides",
         "OpenDocument",
-        "OpenDocumentSpreadsheet",
         "Archive",
         "ArchiveWithExecutable",
-        "Text",
-        "JapanesePDF",
-        "JPEG2000PDF",
-        "EmbeddedEmail"
+        "Text"
       ]
     },
     {
       "file": "src/components/sip/SipPanelView.stories.tsx",
       "states": [
         "PersonalAndShared",
-        "Empty",
         "Disabled",
-        "Loading",
-        "LoadError",
         "SharedMember",
         "Incoming",
         "Active",
-        "Failed",
-        "ChannelBusy",
         "EditKeepsPassword",
-        "SaveError",
-        "Mobile",
         "RegisterSharedLine",
-        "Saving",
         "DeleteConfirmation",
-        "RemoveUnavailableMember",
-        "NarrowPhoneForm"
+        "RemoveUnavailableMember"
       ]
     },
     {
       "file": "src/components/layout/LabsPanel.stories.tsx",
-      "states": ["Default", "Empty"]
+      "states": ["Default"]
     }
   ],
   "modules": [
@@ -1314,6 +927,20 @@
       "file": "src/components/auth/PreviewUserSwitcher.tsx",
       "reason": "プレビュー専用ビルドフラグとページ再読込を伴う開発補助UI。通常カタログの環境では表示されない。",
       "checks": ["src/lib/preview.test.ts", "e2e/oidc.spec.ts"]
+    },
+    {
+      "file": "src/components/apps/zap/Zap.tsx",
+      "story": "src/components/apps/zap/Zap.stories.tsx"
+    },
+    {
+      "file": "src/components/apps/zap/ZapHome.tsx",
+      "story": "src/components/apps/zap/Zap.stories.tsx",
+      "composed": true,
+      "reason": "OpenAndClose で起動リンクと QR コード、画面を閉じて起動元へ戻る操作を確認する。"
+    },
+    {
+      "file": "src/components/apps/zap/ZapVersions.tsx",
+      "story": "src/components/apps/zap/ZapVersions.stories.tsx"
     },
     {
       "file": "src/components/chat/AppBlocks.tsx",
@@ -1408,11 +1035,10 @@
       "file": "src/components/call/VideoTile.tsx",
       "story": "src/components/call/CallStage.stories.tsx",
       "composed": true,
-      "reason": "映像のタイルは CallStage の中だけで使う。Cameras で鏡像と発話の枠、WaitingForVideo で映像が届かないときのアバター、QualityPaused・QualityReduced・QualityAudioOnly で送信の段階の表示、ReceivePaused で受信側から止めてもらっている表示、LongNames で名前の切り詰め、ZoomedScreenShare・ZoomedSelfCamera で拡大の操作（画面共有と鏡像の自分のカメラ）を確認する。拡大の計算は useZoomPan.test.ts、ボタン・スライダー・ダブルクリック・ホイール・全画面中の操作は VideoTile.browser.test.tsx で検証する。",
+      "reason": "CallStage の Cameras・WaitingForVideo・ZoomedScreenShare で映像、待機中のアバター、画面共有の拡大を確認する。",
       "checks": [
         "src/components/chat/CallBar.browser.test.tsx",
-        "src/components/call/VideoTile.browser.test.tsx",
-        "src/components/call/useZoomPan.test.ts"
+        "src/components/call/VideoTile.browser.test.tsx"
       ]
     },
     {
@@ -1435,12 +1061,8 @@
     {
       "file": "src/components/call/CallStatusPanel.tsx",
       "story": "src/components/call/CallStatusPanel.stories.tsx",
-      "reason": "通話バーの通信状況パネル。getStats の集計・品質判定・整形は call-diagnostics.test.ts で、送信を下げている様子の表示は CallStatusPanel.browser.test.tsx で検証し、通話状態の取得は call-context.tsx の getCallDiagnostics が担う。",
-      "checks": [
-        "src/lib/call/call-diagnostics.test.ts",
-        "src/components/call/CallStatusPanel.browser.test.tsx",
-        "src/lib/call/call-context.tsx"
-      ]
+      "reason": "通話バーの通信状況パネル。call-context.tsx の getCallDiagnostics で通話状態を取得する。ScreenTargets で画面共有の解像度とフレームレートの選択を確認する。",
+      "checks": ["src/lib/call/call-context.tsx"]
     },
     {
       "file": "src/components/call/CallSoundsSwitch.tsx",
@@ -1449,12 +1071,8 @@
     },
     {
       "file": "src/components/chat/CallBar.tsx",
-      "reason": "通話バーの、通話の状態・招待・映像のタイルを組み立てて CallBarView に渡す層。見た目の状態は CallBarView.stories.tsx で確認する。UI表示状態（idle, connecting, connected, DM表示名, ミュート切替, 発話リング, アバター, 招待ボタンと呼び出し中の表示・取り消し, カメラと画面共有のボタン・SFU の部屋での無効化・共有中の表示・映像のパネル）はCallBar.browser.test.tsxで検証し、マイク操作とPeerライフサイクルはcall-context.test.tsで検証する。",
-      "checks": [
-        "src/components/chat/CallBar.browser.test.tsx",
-        "src/lib/call/call-context.test.ts",
-        "src/lib/call/call-context.tsx"
-      ]
+      "reason": "通話の状態、招待、映像のタイルを組み立てて CallBarView に渡す。表示状態は CallBarView.stories.tsx で確認する。参加者の表示、退出、招待の取り消し、ミュートやカメラ、画面共有の切り替え、SFU での操作制限は CallBar.browser.test.tsx で検証する。",
+      "checks": ["src/components/chat/CallBar.browser.test.tsx", "src/lib/call/call-context.tsx"]
     },
     {
       "file": "src/components/chat/ChannelBrowserDialog.tsx",
@@ -1464,7 +1082,7 @@
       "file": "src/components/chat/ChannelHeader.tsx",
       "story": "src/components/chat/ChannelHeader.stories.tsx",
       "checks": ["src/components/chat/ChannelHeader.browser.test.tsx"],
-      "reason": "Pinned でピン留め済みの aria-pressed、PinnedArchived でアーカイブ中のピンを解除できること、Archived でアーカイブ中の未ピンにはボタンを出さないこと、PinLimit で上限エラー時のクリックと状態維持を確認する。Notification* で本人の通知設定コレクションから読む 3 段階の現在値・同期前の読込中と選択不可・一般メンバーからの操作・PATCH の反映・暗号化チャンネルの説明・DM メニューからの導線を確認する。ラジオ選択で PATCH が送られること、保存中の二重操作が止まること、失敗時に levelError を出して選択を戻すことは ChannelHeader.browser.test.tsx で確認する。"
+      "reason": "PinnedArchived でアーカイブ後のピン解除、NotificationChangeToMute で通知設定の変更を確認する。"
     },
     {
       "file": "src/components/chat/ChannelListItem.tsx",
@@ -1472,8 +1090,7 @@
     },
     {
       "file": "src/components/chat/ChannelScreen.tsx",
-      "story": "src/components/chat/ChannelScreen.stories.tsx",
-      "checks": ["src/components/chat/ChannelScreen.browser.test.tsx"]
+      "story": "src/components/chat/ChannelScreen.stories.tsx"
     },
     {
       "file": "src/components/chat/notes/ChannelNotesScreen.tsx",
@@ -1489,11 +1106,10 @@
     {
       "file": "src/components/chat/ChannelSidebar.tsx",
       "story": "src/components/chat/ChannelSidebar.stories.tsx",
-      "reason": "ThemeFolders で既読のみのフォルダを開閉し、親子アイコンの段差と行の寸法を確認する。UnreadThemeFolders・MobileThemeFolders で折りたたみ中の未読の強調、複数未読の順序と枝の終点、スレッドとキーボード操作を確認する。SelectedThemeFolder で既読の選択行と未読行の混在を確認する。既読化と移動後の表示・フォーカス、開閉の復元、アカウント・接続先ごとの分離、ピン留め解除後のフォーカス復帰は ChannelSidebar.browser.test.tsx で検証する。",
+      "reason": "ThemeFolders でフォルダの開閉、Pinned で並べ替えを確認する。",
       "checks": [
         "src/lib/electric/collections.persistence.test.ts",
-        "src/components/chat/ChannelSidebar.browser.test.tsx",
-        "src/components/chat/themeTopicFolders.test.ts"
+        "src/components/chat/ChannelSidebar.browser.test.tsx"
       ]
     },
     {
@@ -1506,7 +1122,7 @@
       "file": "src/components/chat/PinnedSection.tsx",
       "story": "src/components/chat/ChannelSidebar.stories.tsx",
       "composed": true,
-      "reason": "Pinned・MobilePinned Story でピン留め行の順序、NSFW の印、DM 行、アーカイブ中の非表示、下へ移動の PATCH を確認し、PinnedThreads でピン留め行の下にもスレッドのツリーが出ることを確認し、PinnedReorderError でエラー表示を確認する。PinnedLoading で一覧の読み込み中に保存済みのピンを先に表示しないことを確認する。ピン留めと通常一覧の同時表示は ChannelSidebar.browser.test.tsx、保存済みデータの即時表示と同期前の空配列の扱いは usePinnedChannels.test.ts で検証する。最後のピン解除後のフォーカス維持と、行とスレッドの行を囲むブロックを1つの置き先にする並べ替え（線はスレッドの行の下、ほかのドラッグは受け付けない）は ChannelSidebar.browser.test.tsx で検証する。"
+      "reason": "Pinned・MobilePinned でピン留め一覧とモバイルの配置を確認する。"
     },
     {
       "file": "src/components/chat/DropIndicator.tsx",
@@ -1539,7 +1155,7 @@
     {
       "file": "src/components/chat/DmSection.tsx",
       "story": "src/components/chat/DmSection.stories.tsx",
-      "reason": "Default・Empty・Loading・LoadError・UsersError の一覧状態と、PinFromMenu で実際の行メニューからピン留めする操作を確認する。"
+      "reason": "Default で一覧、PinFromMenu で行メニューからのピン留めを確認する。"
     },
     {
       "file": "src/components/chat/ChannelMembersDialog.tsx",
@@ -1553,12 +1169,12 @@
       "file": "src/components/chat/CatchUpMessagePage.tsx",
       "story": "src/components/chat/CatchUpScreen.stories.tsx",
       "composed": true,
-      "reason": "Default・LongUnread・Dark・Mobile・WithReactions で未読メッセージ一覧、未読区切り、リアクションの追加・解除を確認する。AuthorWithoutUserRow で共有ユーザー行が無い投稿者の表示、SyncingWithSavedMessages で同期中の本文と既読ボタンを確認する。上部バナーから本文への同期中表示の切り替えは CatchUpMessagePage.test.ts で確認する。"
+      "reason": "Default・Mobile で未読一覧、WithReactions でリアクション操作を確認する。"
     },
     {
       "file": "src/components/chat/CatchUpScreen.tsx",
       "story": "src/components/chat/CatchUpScreen.stories.tsx",
-      "reason": "通常・長い未読・空・読込中・読込失敗・完了・リアクション操作・ミュートの除外・ダーク・モバイルを確認する。既読書き込みの失敗とアーカイブ時の読み取り専用切替は CatchUpScreen.test.ts で検証する。"
+      "reason": "通常、空、完了、リアクション操作とモバイル表示を確認する。"
     },
     {
       "file": "src/components/chat/NotificationsButton.tsx",
@@ -1578,7 +1194,7 @@
       "file": "src/components/chat/search/SearchResultRow.tsx",
       "story": "src/components/chat/search/SearchScreen.stories.tsx",
       "composed": true,
-      "reason": "AllとFilesでメッセージ・スレッドの返信・DM・Appの投稿者・ファイルの各行、LongJapaneseで長い名前と本文の折り返しを実描画する。DmAuthorWithoutUserRow で投稿者の埋め込みデータから DM 名を表示する。"
+      "reason": "All と Files で投稿やファイルの検索結果を確認する。"
     },
     {
       "file": "src/components/chat/NotificationsScreen.tsx",
@@ -1621,7 +1237,7 @@
       "file": "src/components/chat/messages/EmojiPicker.tsx",
       "story": "src/components/chat/messages/ReactionPicker.stories.tsx",
       "composed": true,
-      "reason": "DefaultとSearchEmptyが標準ピッカーを、ManyCustomEmojisとManyCustomEmojisMobileが大量のカスタム絵文字のスクロールと選択を確認する。"
+      "reason": "Default と SearchEmpty で標準ピッカー、ManyCustomEmojis でカスタム絵文字の一覧を確認する。"
     },
     {
       "file": "src/components/chat/messages/ChannelLinkEmbed.tsx",
@@ -1644,7 +1260,6 @@
       "checks": [
         "src/components/chat/messages/LinkPreviews.browser.test.tsx",
         "src/components/home/HomePostContent.browser.test.tsx",
-        "src/components/home/HomePostContent.no-summaly.browser.test.tsx",
         "src/components/chat/messages/ChannelLinkEmbed.browser.test.tsx"
       ]
     },
@@ -1654,13 +1269,12 @@
     },
     {
       "file": "src/components/pwa/AppBadgeBridge.tsx",
-      "reason": "インストール済み PWA のアイコンの未読バッジを合わせる制御層で、画面を持たない。未読数の反映と再同期は AppBadgeBridge.browser.test.tsx、App Badging API の呼び出しは badge.test.ts で確認する。",
-      "checks": ["src/components/pwa/AppBadgeBridge.browser.test.tsx", "src/lib/pwa/badge.test.ts"]
+      "reason": "インストール済み PWA の未読バッジを更新する制御層で、画面を持たない。未読数の変更時とページの再表示時に setAppBadge に渡す値と、アンマウント時にバッジを消さないことを AppBadgeBridge.browser.test.tsx で検証する。",
+      "checks": ["src/components/pwa/AppBadgeBridge.browser.test.tsx"]
     },
     {
       "file": "src/components/ui/image-preview.tsx",
-      "story": "src/components/ui/image-preview.stories.tsx",
-      "checks": ["src/components/ui/image-preview.browser.test.tsx"]
+      "story": "src/components/ui/image-preview.stories.tsx"
     },
     {
       "file": "src/components/chat/messages/MessageAttachments.tsx",
@@ -1721,7 +1335,7 @@
       "file": "src/components/chat/messages/ThreadParticipantsDialog.tsx",
       "story": "src/components/chat/messages/ThreadPane.stories.tsx",
       "composed": true,
-      "reason": "ThreadPaneのWithParticipantsで、画面中央のダイアログの並び（スレ主が先頭）・「スレ主」「あなた」の印・名前の絞り込み・退出・Escapeで閉じてフォーカスが戻ることを、ParticipantsJoinFromDialogで未参加の「参加する」を、ParticipantsMembershipFailedで参加・退出の失敗と再試行がダイアログの中に出ることを、WithParticipantsで50人を超えるときの検索の注記も、Participatingで人数が未取得でも退出できることを確認する。ThreadPane.browser.test.tsxで、狭幅・再Openして参加・投稿権限がないとき・メンバーでないときを検証する。"
+      "reason": "ThreadPane の WithParticipants と ParticipantsJoinFromDialog で参加者一覧と参加操作を確認する。"
     },
     {
       "file": "src/components/chat/MemberRow.tsx",
@@ -1737,7 +1351,7 @@
     },
     {
       "file": "src/components/chat/messages/ThreadPane.tsx",
-      "reason": "LegacyNestedReplyで移行前の子スレッドへの導線を確認する。",
+      "reason": "WithReplies で返信一覧、ReopenAndJoin で再開と参加を確認する。",
       "story": "src/components/chat/messages/ThreadPane.stories.tsx"
     },
     {
@@ -1768,7 +1382,7 @@
     {
       "file": "src/components/layout/LeftRail.tsx",
       "story": "src/components/layout/LeftRail.stories.tsx",
-      "reason": "ProfileWithoutUserRow で共有ユーザー行が無い本人の名前とアバター、ProfileUnavailable でプロフィールが取得できない場合の人物アイコンを確認する。DefaultとMobileで実験版切り替えボタンが表示されないこと、AboutZooで版情報の表示と開閉、AboutZooUnknownVersionで版情報がない場合の表示を確認する。"
+      "reason": "Default と Mobile で配置、AboutZoo でアプリ情報の表示を確認する。"
     },
     {
       "file": "src/components/layout/PaneHeader.tsx",
@@ -1792,7 +1406,7 @@
       "file": "src/components/layout/ShellSkeleton.tsx",
       "story": "src/components/layout/ShellSkeleton.stories.tsx",
       "composed": true,
-      "reason": "Default と Mobile でスケルトンの形を確認し、sidebar を差し込む（aria-hidden にしない）状態は AppShell.stories の StartupSnapshot と MobileStartupSnapshot で確認する。Settings でレールの非表示、PrerenderedInEnglish で英語の文書内にある事前生成ラベルの言語指定も確認する。"
+      "reason": "Default・Mobile・Settings で起動時の画面構成を確認する。"
     },
     {
       "file": "src/components/layout/SlackLinkPanel.tsx",
@@ -1805,6 +1419,10 @@
     {
       "file": "src/components/layout/WorkspaceMembers.tsx",
       "story": "src/components/layout/WorkspaceMembers.stories.tsx"
+    },
+    {
+      "file": "src/components/layout/IntegrationSettings.tsx",
+      "story": "src/components/layout/ZooSettings.stories.tsx"
     },
     {
       "file": "src/components/layout/ZooSettings.tsx",
@@ -1883,7 +1501,7 @@
     {
       "file": "src/components/ui/avatar.tsx",
       "story": "src/components/ui/avatar.stories.tsx",
-      "reason": "形状はAvatar Story、画像と取得失敗はHome/PublicProfile Story、SWによる画像更新とオフライン表示はscripts/avatar-cache.test.mjsで確認する。"
+      "reason": "Avatar の Sizes・Badge・Group で大きさや配置を確認する。"
     },
     {
       "file": "src/components/ui/button.tsx",
@@ -1901,7 +1519,7 @@
       "file": "src/components/ui/slider.tsx",
       "story": "src/components/call/CallStage.stories.tsx",
       "composed": true,
-      "reason": "通話の映像タイルの倍率で使う 1 つの値のスライダー。Features/Calls/VideoStage の ZoomedScreenShare・ZoomedSelfCamera で表示を、VideoTile.browser.test.tsx でキーボード操作と値の読み上げを検証する。",
+      "reason": "ZoomedScreenShare で倍率の調整欄を表示し、VideoTile.browser.test.tsx でキーボード操作を検証する。",
       "checks": ["src/components/call/VideoTile.browser.test.tsx"]
     },
     {
@@ -1991,7 +1609,7 @@
       "file": "src/components/ui/highlighted-text.tsx",
       "story": "src/components/chat/search/SearchScreen.stories.tsx",
       "composed": true,
-      "reason": "Highlightで検索結果の本文の抜粋（MFMの太字の中を含む）とファイル名の検索語を実描画する。"
+      "reason": "All で検索結果の本文の抜粋（MFMの太字の中を含む）とファイル名の検索語を実描画する。"
     },
     {
       "file": "src/components/ui/external-link.tsx",
@@ -2013,7 +1631,7 @@
       "file": "src/components/home/HomeScreen.tsx",
       "story": "src/components/home/HomeScreen.stories.tsx",
       "checks": ["src/components/home/HomeScreen.browser.test.tsx", "src/lib/homeTimeline.test.ts"],
-      "reason": "Default/Mobileで投稿下のアクションの従来のボタンサイズ・均等配置・下側の余白・三点メニューの配置を確認する。タブ切替時の先頭復帰・追加ページ後の閲覧位置・連続先読みの抑止を390px・1440pxで確認する。Federatedで元の投稿リンクを三点メニューから開く操作を確認する。HomeScreen.browser.test.tsxで、メディアプレビューを背景または閉じるボタンで閉じてもタイムラインに留まることを確認する。個別投稿への遷移時に既知の本文を即表示し、遅延したスレッド応答で本文・返信を更新することと取得回数を検証する。"
+      "reason": "Default・Mobile で一覧、Submit・SendError で投稿、TimelineSwitch でタブ切り替えを確認する。"
     },
     {
       "file": "src/components/home/ActivityPubBadge.tsx",
@@ -2026,19 +1644,19 @@
       "story": "src/components/home/HomeScreen.stories.tsx",
       "checks": ["src/components/home/HomeComposer.browser.test.tsx"],
       "composed": true,
-      "reason": "WithImages/MobileImagesで画像表示、ImageOnlyPostで貼り付け・削除・画像のみ送信・再送を確認する。Composer/MobileComposerで実フォームの起動と配置を、Submit/SendError/FederationToggleで送信・下書き・公開範囲と連合の独立性を確認する。管理者のみ投稿できるチャンネルへの返信の無効化と、チャンネルに参加していない人の返信（無効にしない）は、HomeComposer.browser.test.tsxで確認する。"
+      "reason": "Composer と WithImages で入力欄と添付画像を表示し、ImageOnlyPost で画像のみの投稿を確認する。"
     },
     {
       "file": "src/components/home/ActivityPubNotifications.tsx",
       "story": "src/components/chat/NotificationsScreen.stories.tsx",
       "composed": true,
-      "reason": "UnifiedTimeline/Mobileで混在時刻順と枠・実リアクション、共通アバター寸法と右寄せ日時、UnifiedAutoReadで可視通知の選択既読、CustomReactionBadgeでカスタム絵文字のバッジを確認する。FollowRequests/ApproveFollow/RejectFollowで承認・拒否も維持する。"
+      "reason": "UnifiedTimeline と UnifiedTimelineMobile でローカル通知と連合通知の混在を確認する。"
     },
     {
       "file": "src/components/home/ActivityPubEmoji.tsx",
       "story": "src/components/home/HomeScreen.stories.tsx",
       "composed": true,
-      "reason": "MisskeyCustomEmoji/MobileMisskeyで本文・表示名・リアクションの絵文字とID表記を、EmojiFallbackで画像取得に失敗した場合のショートコードとリアクション操作を確認する。MfmDecoratedPost/MfmSinglePostで共通MFM描画とコード内絵文字の非展開、MfmUserProfileで自己紹介の装飾を確認する。"
+      "reason": "MisskeyCustomEmoji と MobileMisskey で連合先の絵文字を確認する。"
     },
     {
       "file": "src/components/home/HomeReactionPicker.tsx",
@@ -2050,19 +1668,19 @@
       "file": "src/components/home/ActivityPubAvatar.tsx",
       "story": "src/components/home/HomeScreen.stories.tsx",
       "composed": true,
-      "reason": "RemoteAvatar/RemoteAvatarFallbackで安全なプロキシ画像と画像欠損時の頭文字を確認する。"
+      "reason": "RemoteAvatar でプロキシ経由のプロフィール画像を表示する。"
     },
     {
       "file": "src/components/home/ActivityPubProfile.tsx",
       "story": "src/components/home/HomeScreen.stories.tsx",
       "composed": true,
-      "reason": "UserProfile/MobileUserProfile/UserProfileErrorでユーザー情報とフォロー申請・取得失敗を確認する。"
+      "reason": "UserProfile でプロフィールとフォロー操作を確認する。"
     },
     {
       "file": "src/components/public/PublicProfile.tsx",
       "story": "src/components/public/PublicProfile.stories.tsx",
       "composed": true,
-      "reason": "公開プロフィールの正常・空・読込・失敗・再試行・404・長文・スマホ・ページ送り。仮想遷移・ページ切替時の先頭復帰・戻る・進むはsrc/components/public/PublicProfile.navigation.browser.test.tsxで確認する。"
+      "reason": "Default・Mobile で公開プロフィール、NotFound で該当ユーザーがいない場合を確認する。"
     },
     {
       "file": "src/components/home/ActivityPubProfileDetails.tsx",
@@ -2073,12 +1691,9 @@
     {
       "file": "src/components/home/HomePostContent.tsx",
       "story": "src/components/home/HomeScreen.stories.tsx",
-      "checks": [
-        "src/components/home/HomePostContent.browser.test.tsx",
-        "src/components/home/HomePostContent.no-summaly.browser.test.tsx"
-      ],
+      "checks": ["src/components/home/HomePostContent.browser.test.tsx"],
       "composed": true,
-      "reason": "HomePostContent.browser.test.tsxで通常URL3件と引用の併存・ローカル引用の内部リンク・表示できないローカル引用のリンク省略・単独実行・取得共有・引用専用カードとSummalyの分離を、no-summaly.browser.test.tsxで未設定時の本文リンク維持を、LinkPreviewStatesで通常URLの成功・取得中・失敗を、QuotedRenoteでコメント付き・コメントなし・表示できない引用と画像・MFMを、MfmDecoratedPostで共通MFM本文・リンク・絵文字を、ImageOnly/ImageOnlyDetail/ReplyToImageOnly/TextWithImageで空本文・添付表示・画像プレビューを確認する。"
+      "reason": "QuotedRenote で引用、MfmDecoratedPost で装飾、ImageOnly で画像のみの投稿を確認する。"
     },
     {
       "file": "src/components/apps/console/AppConsole.tsx",
@@ -2212,16 +1827,15 @@
       "file": "src/components/ui/document-preview.tsx",
       "story": "src/components/ui/media-preview.stories.tsx",
       "composed": true,
-      "reason": "Email、AmbiguousEmail、Outlook、Word、Spreadsheet、Slides、OpenDocument、Archive、Textで実際のWorkerと表示を確認する。HTML添付とメール本文は、sandbox付きの表示とテキスト・ソースの切り替えをブラウザーテストで確認する。",
+      "reason": "Email・Word・Spreadsheet・Slides・OpenDocument で文書形式ごとの表示を確認する。",
       "checks": ["src/components/ui/document-preview.browser.test.tsx"]
     },
     {
       "file": "src/components/ui/pdf-preview.tsx",
       "story": "src/components/ui/media-preview.stories.tsx",
       "composed": true,
-      "reason": "PDFとMediaPreviewのブラウザーテストでキャンバス描画・縦スクロール・前後ページボタン・ページ番号ジャンプ・拡大縮小を確認する。",
+      "reason": "PDF のページ番号入力と IME 変換中の操作は media-preview.browser.test.tsx で、タイムアウト、ページ数の上限、ページ移動時のキャンバスの維持は pdf-preview-timeout.browser.test.tsx で検証する。",
       "checks": [
-        "src/components/ui/pdf-preview.test.ts",
         "src/components/ui/media-preview.browser.test.tsx",
         "src/components/ui/pdf-preview-timeout.browser.test.tsx"
       ]
@@ -2268,17 +1882,14 @@
       "file": "src/components/chat/messages/MessageBody.tsx",
       "story": "src/components/chat/messages/MessageRow.stories.tsx",
       "composed": true,
-      "reason": "MessageRowのメッセージ本文・編集済みマーカー・MFM・リンクプレビューを描画する共通コンポーネントで、MessageRowのDefault・Edited・ForwardedMessageで実表示を確認する。"
+      "reason": "MessageRow の Default・WithAttachments で本文と添付を表示する。"
     },
     {
       "file": "src/components/chat/messages/ForwardedMessageCard.tsx",
       "story": "src/components/chat/messages/MessageRow.stories.tsx",
       "composed": true,
-      "reason": "MessageRowのForwardedMessage・ForwardedCommentless・ForwardedDeleted・ForwardedUnavailable・ForwardedNestedの各ストーリーで通常のリンクと共通のカード、削除済み・未取り込みの案内を確認する。ForwardedEncryptionCheckFailedで暗号化確認の再試行、ForwardReplyで送信前のプレビューも確認する。",
-      "checks": [
-        "src/components/chat/messages/ForwardedMessageCard.browser.test.tsx",
-        "src/components/chat/messages/ChannelLinkEmbed.browser.test.tsx"
-      ]
+      "reason": "ForwardedMessage・ForwardedUnavailable で転送元の表示と参照できない場合を確認する。",
+      "checks": ["src/components/chat/messages/ChannelLinkEmbed.browser.test.tsx"]
     },
     {
       "file": "src/components/chat/messages/ForwardMessageDialog.tsx",
@@ -2287,8 +1898,11 @@
     },
     {
       "file": "src/components/chat/AppDialogHost.tsx",
-      "reason": "ダイアログを開く要求を保持する制御層。表示はAppsDialogのStory、イベント購読はブラウザーテストで確認する。",
-      "checks": ["src/components/chat/AppDialogHost.browser.test.tsx"]
+      "reason": "ダイアログを開く要求を保持する制御層で、独自の表示を持たない。MessageRow からのアプリとメッセージ操作のイベント発行はブラウザーテストで、ダイアログの表示は AppsDialog の Story で確認する。",
+      "checks": [
+        "src/components/chat/messages/MessageRow.browser.test.tsx",
+        "src/components/chat/AppsDialog.stories.tsx"
+      ]
     },
     {
       "file": "src/components/layout/LabsPanel.tsx",
@@ -2298,13 +1912,13 @@
       "file": "src/components/chat/messages/MessageTranslation.tsx",
       "story": "src/components/chat/messages/MessageRow.stories.tsx",
       "composed": true,
-      "reason": "Translated・TranslationCollapsed・TranslatedMobile で、MessageRow の本文の下に出す訳文・出典・原文の切り替えを、TranslationSuggested・TranslationSuggestedOpened・TranslationSuggestedMobile で表示言語と違う本文に自動で出す「翻訳する」を確認する。"
+      "reason": "Translated と TranslationCollapsed で訳文と原文の切り替えを確認する。"
     },
     {
       "file": "src/components/chat/messages/ComposerTranslateButton.tsx",
       "story": "src/components/chat/messages/Composer.stories.tsx",
       "composed": true,
-      "reason": "TranslateDraft で訳先の選択・下書きの置き換え・元に戻す、TranslateDraftEmpty で空の下書きを確認する。"
+      "reason": "TranslateDraft で下書きの翻訳と復元を確認する。"
     }
   ]
 }

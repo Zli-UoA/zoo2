@@ -1,13 +1,6 @@
 name: DB ER diagram
 
 on:
-  pull_request:
-    paths:
-      - infra/db/schema.sql
-      - docs/erd/**
-      - .github/scripts/erd-publish.test.mjs
-      - .github/workflows/cd-db-erd.yaml
-      - .github/workflows/select-runner.yaml
   push:
     branches: [main]
     paths:

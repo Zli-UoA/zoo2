@@ -6,6 +6,7 @@ export function startAssetCaching(): () => void {
   const known = new Set<string>();
   const sent = new Set<string>();
   let timer: ReturnType<typeof setTimeout> | undefined;
+  let idleId: number | undefined;
   const collect = (entries: readonly PerformanceEntry[]) => {
     const size = known.size;
     for (const entry of entries) {
@@ -33,25 +34,40 @@ export function startAssetCaching(): () => void {
       urls.forEach((url) => sent.add(url));
     }
   };
+  // 起動中に全アセットの再取得を始めないよう、送信はアイドル時に寄せる。
+  const scheduleSend = () => {
+    if (timer !== undefined || idleId !== undefined) return;
+    const run = () => {
+      timer = undefined;
+      idleId = undefined;
+      send();
+    };
+    if (typeof requestIdleCallback === "function") {
+      idleId = requestIdleCallback(run, { timeout: 4_000 });
+    } else {
+      timer = setTimeout(run, 300);
+    }
+  };
   const observer =
     typeof PerformanceObserver === "undefined"
       ? null
       : new PerformanceObserver((entries) => {
           if (!collect(entries.getEntries())) return;
-          clearTimeout(timer);
-          timer = setTimeout(send, 300);
+          scheduleSend();
         });
   observer?.observe({ type: "resource", buffered: true });
-  const timers = [setTimeout(send, 1_000), setTimeout(send, 4_000)];
-  navigator.serviceWorker.addEventListener("controllerchange", send);
-  window.addEventListener("load", send);
-  void navigator.serviceWorker.ready.then(send).catch(() => {});
+  const timers = [setTimeout(scheduleSend, 1_000), setTimeout(scheduleSend, 4_000)];
+  navigator.serviceWorker.addEventListener("controllerchange", scheduleSend);
+  window.addEventListener("load", scheduleSend);
+  void navigator.serviceWorker.ready.then(scheduleSend).catch(() => {});
   return () => {
     stopped = true;
     observer?.disconnect();
     clearTimeout(timer);
+    if (idleId !== undefined && typeof cancelIdleCallback === "function")
+      cancelIdleCallback(idleId);
     timers.forEach(clearTimeout);
-    navigator.serviceWorker.removeEventListener("controllerchange", send);
-    window.removeEventListener("load", send);
+    navigator.serviceWorker.removeEventListener("controllerchange", scheduleSend);
+    window.removeEventListener("load", scheduleSend);
   };
 }

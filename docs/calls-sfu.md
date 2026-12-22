@@ -21,7 +21,7 @@
 - 切り替えは、入室と同じトランザクションで `mode_changed` を通知する。切り替えたあと、人数が減っても `mesh` には戻さない（空になるまで）。
 - SFU に対応しているかは、クライアントが `GET /call/stream?sfu=1` で申告する。対応していないクライアント（iOS、古い Android や Web）がいる間は `mesh` のままで、定員も 6 人のまま。
 - `sfu` の部屋に対応していないクライアントが入ろうとしたら、409 `CALL_SFU_UNSUPPORTED` を返す。
-- iOS は SFU の部屋に入れない。そのため、`sfu` の部屋への呼び出しでは、iOS の着信（VoIP）を送らない（`apns/calls.rs`。送る時点の mode で判定する）。Web・Android への通知は送る。呼び出しのあとで部屋が `sfu` に切り替わった場合は、iOS には着信が届いていて、応答して入ろうとすると 409 になる。
+- iOS は SFU の部屋に入れない。そのため、`sfu` の部屋への呼び出しでは、iOS の着信（VoIP）を送らない（`backend/domains/notify/src/apns/calls.rs`。送る時点の mode で判定する）。Web・Android への通知は送る。呼び出しのあとで部屋が `sfu` に切り替わった場合は、iOS には着信が届いていて、応答して入ろうとすると 409 になる。
 - iOS は Electric の shape に届いた保留中の着信ごとに、一度だけ `GET /api/channels/{id}/call` で通話方式を確認する。`sfu` なら CallKit の着信を出さず、Web・Android からの参加を案内する。確認は 2 秒で打ち切る。権限がない場合や会話が消えた場合は着信を出さず、タイムアウトなど一時的な失敗時は通常の着信を残す。
 - 入室で切り替わるときは、その入室を SFU の定員で判定する（mesh の部屋が 6 人のときの 7 人目も入れる）。見込みに反して切り替わらなかったときは、同じトランザクションで mesh の定員で数え直し、超えていれば入室を取り消す（見込みと切り替えは同じ基準時刻・同じロックの下で判定するので、通常は食い違わない。食い違っても mesh の定員を超えないための備え）。在室の期限を延ばす処理（heartbeat・シグナルの送信・状態の更新）は、先にチャンネル行を `FOR KEY SHARE` でロックし、入室（チャンネル行を `FOR UPDATE` でロックしてから数える）と直列にする。入室の判定のあとで、期限切れと数えた人が延長のコミットで在室に戻ることはない。
 - 定員は `capacity(mode)`。`mesh` は 6、`sfu` は `CALL_SFU_MAX_PARTICIPANTS`（既定 50、6 以上）。呼び出しの空きの計算も同じ定員を使う。SFU の定員を mesh 以上にするのは、mesh のときに予約した呼び出しの席が、切り替えで足りなくならないようにするため。
@@ -31,7 +31,7 @@
 
 `POST /api/channels/{id}/call/sfu/join`（`{ session_id, fallback?, cloudflare_only? }`）で、参加者ごとに決める。
 
-1. `CF-Connecting-IP`（`activitypub/client_ip.rs` の信頼の条件で読む）が `lan_egress_cidrs`（LAN の出口のグローバル IP。IPv4・IPv6）に入っていれば LiveKit。
+1. `CF-Connecting-IP`（[接続元 IP の信頼条件](../backend/src/outbound_http/client_ip.rs)に従って読む）が `lan_egress_cidrs`（LAN の出口のグローバル IP。IPv4・IPv6）に入っていれば LiveKit。
 2. それ以外、IP がわからないとき、`fallback`、`cloudflare_only` のときは Cloudflare。
 3. bridge が無効のときは、部屋に Cloudflare の人が 1 人でもいれば Cloudflare にする。あとから Cloudflare の人が入ったら、`sfu_reassign` で LiveKit の人に移ってもらう。LiveKit の人数は、Cloudflare のセッションを作ったあと、チャンネル行のロックを取り直して数え直す（セッションを作るあいだに LiveKit に入った人を見落とさないため）。
 

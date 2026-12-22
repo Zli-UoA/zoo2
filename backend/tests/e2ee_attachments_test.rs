@@ -2,6 +2,8 @@
 //!
 //! 完了条件の「S3 に平文の添付が残らない」を、実際の S3（開発用の RustFS）へのアップロードと取得で確かめる。
 
+#[path = "support/test_db.rs"]
+mod test_db;
 use axum::{
     Router,
     body::{Body, to_bytes},
@@ -78,6 +80,15 @@ impl Env {
             .unwrap();
         let response = self.app.clone().oneshot(request).await.unwrap();
         let status = response.status();
+        if path.starts_with("/api/attachments/")
+            || (method == "GET" && path.starts_with("/api/messages?"))
+        {
+            assert_eq!(
+                response.headers()["cache-control"],
+                "private, no-store",
+                "{method} {path}"
+            );
+        }
         let bytes = to_bytes(response.into_body(), usize::MAX).await.unwrap();
         (
             status,
@@ -88,7 +99,7 @@ impl Env {
     async fn query(&self, sql: &str, params: &[&str]) -> Vec<Value> {
         let mut db = self.db.clone();
         let mut tx = db.transaction().await.unwrap();
-        let rows = backend::apps::query(&mut tx, sql, params).await.unwrap();
+        let rows = crate::test_db::query(&mut tx, sql, params).await.unwrap();
         tx.commit().await.unwrap();
         rows
     }

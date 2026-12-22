@@ -1,0 +1,5 @@
+{
+  "entry": "index.html",
+  "scopes": ["share", "profile"],
+  "origins": []
+}

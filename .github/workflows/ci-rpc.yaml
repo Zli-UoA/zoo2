@@ -1,0 +1,40 @@
+name: RPC schema and bindings
+on:
+  workflow_call:
+  pull_request:
+    paths:
+      - "proto/**"
+      - "buf.*"
+      - "crates/zoo-rpc/src/generated/**"
+      - "frontend/src/lib/api/generated/**"
+      - "frontend-compose/androidApp/src/main/proto-generated/**"
+      - "ios/Sources/RPC/Generated/**"
+      - "scripts/rpc-*.sh"
+      - "scripts/rpc-tools.sha256"
+      - ".github/workflows/ci-rpc.yaml"
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  schema:
+    runs-on: macos-15
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          fetch-depth: 0
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7
+        with:
+          node-version: 24
+      - name: Install pinned generators
+        run: |
+          export JAVA_HOME="$(/usr/libexec/java_home -v 21)"
+          export PATH="$JAVA_HOME/bin:$PATH"
+          ./scripts/rpc-tools.sh "$RUNNER_TEMP/zoo-rpc"
+          echo "$RUNNER_TEMP/zoo-rpc/bin" >> "$GITHUB_PATH"
+          echo "$JAVA_HOME/bin" >> "$GITHUB_PATH"
+          echo "JAVA_HOME=$JAVA_HOME" >> "$GITHUB_ENV"
+      - name: Check format, compatibility and generated bindings
+        env:
+          BASE_SHA: ${{ github.event.merge_group.base_sha || github.event.pull_request.base.sha }}
+        run: ./scripts/rpc-check.sh "$BASE_SHA"

@@ -1,10 +1,24 @@
 # Storybook の PR プレビュー
 
-PR の作成・更新（push）・再オープン時に、`Storybook Preview` ワークフローが
-Storybook をビルドして Cloudflare Pages へデプロイします。draft PR や、
-フロントエンド以外だけを変更した PR も対象です。同じリポジトリ内の PR のみ
-公開し、Actions の Secrets を使えない fork からの PR と Dependabot PR
-（作成者または実行者が `dependabot[bot]` の PR）はスキップします。
+同じリポジトリ内のレビュー可能な PR に `storybook` ラベルが付くと、
+`Storybook Preview` ワークフローが Storybook をビルドして Cloudflare Pages に公開します。
+ラベルが付いている間は、push するたびにプレビューを更新します。
+fork からの PR、draft PR、Dependabot PR は公開対象外です。
+同じリポジトリ内の PR が draft になった場合や Dependabot PR にラベルが付いた場合は、
+ワークフローがラベルを外します。
+
+Storybook の表示やビルドに関わる変更があれば、PR の作成時、再オープン時、
+レビュー可能にしたとき、または対象の変更を初めて push したときに、ラベルが自動で付きます。
+対象は `frontend/` 内の Story、Storybook 設定、アプリのソース、静的ファイル、
+ビルド用ファイル、依存関係の設定などです。Android 専用のファイル、テスト、Playwright の設定、
+`frontend/README.md`、`frontend/.storybook/coverage.json` は対象外です。
+PR の変更ファイルが3,000件以上の場合は、GitHub API の一覧に含まれない変更の見落としを防ぐため、
+対象として扱います。
+
+対象ファイルの変更がない PR でも、公開できる状態であれば手動でラベルを付けて公開できます。
+手動でラベルを外した後は、push しても自動で付き直しません。PR を再オープンするか
+レビュー可能に戻すと、変更内容を再判定します。push 前の差分が300件以上ある場合や
+差分を取得できない場合に公開したいときは、手動でラベルを付けてください。
 
 PR のデプロイ欄に表示される `storybook-pr-<PR番号>` のリンク、または
 Actions の実行サマリーの `PR preview` から開けます。
@@ -13,11 +27,12 @@ Actions の実行サマリーの `PR preview` から開けます。
 その実行で公開した内容の固定 URL です。ビルド・デプロイに失敗した場合は、
 前回成功時のプレビューが残るため、Actions の結果も確認してください。
 
-ビルドはイベントに記録された PR の head SHA を checkout し、同じ SHA を
+ビルドはラベル管理のワークフローが指定した PR の head SHA を checkout し、同じ SHA を
 Cloudflare のデプロイ情報に記録します。base と合成した merge commit は使いません。
 PR ごとのデプロイは同時に1件だけ実行し、実行中・待機中のデプロイを新しい実行で
 キャンセルしません（最大100件まで待機）。公開直前に GitHub API で PR の最新 head と
-ビルド対象 SHA を照合し、一致しない実行や閉じた PR は公開をスキップします。
+ビルド対象 SHA を照合します。SHA が一致しない場合や、PR が閉じた、draft になった、
+ラベルが外れた場合は公開をスキップします。
 照合後に新しい push が来た場合は、進行中の公開が終わってから後続の実行が
 照合・公開します。古い実行を後から再実行しても、公開済みの新しい内容を巻き戻しません。
 
@@ -41,16 +56,19 @@ PR ごとのデプロイは同時に1件だけ実行し、実行中・待機中�
 
 これらは PR ごとの GitHub Environment ではなく、リポジトリに登録します。
 未設定ならデプロイジョブが設定名を表示して失敗します。
-ワークフローをデフォルトブランチへ反映した後、同じリポジトリの PR を
-作成するか既存 PR に push し、公開 URL で Storybook を確認してください。
+ワークフローをデフォルトブランチへ反映した後、同じリポジトリで対象ファイルを変更する
+レビュー可能な PR を作成するか、既存のレビュー可能な PR に `storybook` ラベルを付け、
+公開 URL で Storybook を確認してください。
 
 ## 配信と運用
 
 - `pnpm build-storybook` の生成物だけを配信します。Storybook のモック API を
   使用するため、バックエンドや本番ログインの設定は不要です。
-- Storybook のビルドは GitHub-hosted Ubuntu に固定します。デプロイは毎回新しい GitHub-hosted
-  runner で行い、Cloudflare の認証情報を持つジョブでは PR のコードを checkout
-  したり、PR の依存関係・ビルドスクリプトを実行したりしません。
+- ラベル管理のワークフローは `pull_request_target` で動き、デフォルトブランチのコードだけを
+  checkout します。ラベルの付与・解除には `pull-requests: write` を使います。
+  対象の PR を確認した後、デフォルトブランチの公開ワークフローを起動します。
+- Storybook は GitHub-hosted Ubuntu でビルドし、別の使い捨てランナーでデプロイします。
+  Cloudflare の認証情報を持つジョブが PR から受け取るのはビルド済みの静的ファイルだけです。
 - ダウンロードした生成物の直下から `_worker.js`（ディレクトリの場合も含む）、
   `_headers`、`_redirects`、`_routes.json` を除去し、PR が指定した Pages Functions
   やヘッダー・ルーティング設定を有効にしません。
@@ -58,18 +76,13 @@ PR ごとのデプロイは同時に1件だけ実行し、実行中・待機中�
   Secrets・環境変数や KV / R2 / D1 などのバインディングを設定しないでください。
   公開するブラウザ用 JavaScript は PR の作成者が制御できるため、本番アプリと
   Cookie を共有するドメインも使わないでください。
-- 同じリポジトリに書き込める人を、Cloudflare の Secrets を扱える人として
-  信頼する構成です。`pull_request` は PR 側のワークフロー定義で実行されるため、
-  ジョブの分離や生成物の処理では、ワークフロー自体の変更による Secrets 参照を
-  防げません。この前提を変える場合は、信頼するブランチのワークフローでの
-  デプロイと、保護した Environment での承認などを別途設計してください。
 - Storybook プレビューは `automerge-gate` の集約対象から除外しています。
   プレビューの失敗や待機は自動マージを止めません。既存のフロントエンド CI にある
   Storybook のテスト・ビルドは引き続き集約対象です。
 - このワークフローでは `main` の production デプロイは作成しません。
   Pages の production branch を `pr-<PR番号>` に設定しないでください。
 - プレビューは公開 URL です。Story や fixture には公開可能なデータを使ってください。
-- PR を閉じても Pages のデプロイと GitHub Environment は残ります。
+- ラベルを外した場合や PR を閉じた場合も、既存の Pages デプロイと GitHub Environment は残ります。
   不要になったプレビューの削除手順は後述します。
 
 ## 再実行時に生成物が見つからない場合

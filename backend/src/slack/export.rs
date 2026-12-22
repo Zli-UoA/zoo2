@@ -19,7 +19,7 @@ use crate::error::AppError;
 /// 読み込んだバイト列と解析後の構造を同時に持つので、backend の memory limit (512Mi) より十分小さくする。
 const MAX_JSON_ENTRY_SIZE: u64 = 64 * 1024 * 1024;
 
-#[derive(Debug, Clone, Deserialize)]
+#[derive(Debug, Clone, Deserialize, Serialize)]
 pub struct SlackUser {
     pub id: String,
     #[serde(default)]
@@ -34,7 +34,7 @@ pub struct SlackUser {
     pub profile: SlackProfile,
 }
 
-#[derive(Debug, Clone, Default, Deserialize)]
+#[derive(Debug, Clone, Default, Deserialize, Serialize)]
 pub struct SlackProfile {
     #[serde(default)]
     pub real_name: String,
@@ -58,13 +58,13 @@ impl SlackUser {
     }
 }
 
-#[derive(Debug, Clone, Default, Deserialize)]
+#[derive(Debug, Clone, Default, Deserialize, Serialize)]
 pub struct SlackText {
     #[serde(default)]
     pub value: String,
 }
 
-#[derive(Debug, Clone, Deserialize)]
+#[derive(Debug, Clone, Deserialize, Serialize)]
 pub struct SlackChannel {
     pub id: String,
     pub name: String,
@@ -86,7 +86,7 @@ pub struct SlackChannel {
 
 #[derive(Debug, Clone, Deserialize)]
 pub struct SlackMessage {
-    #[serde(default)]
+    #[serde(default, deserialize_with = "deserialize_timestamp")]
     pub ts: String,
     #[serde(default)]
     pub thread_ts: Option<String>,
@@ -141,8 +141,16 @@ pub struct SlackReplyRef {
 
 #[derive(Debug, Clone, Deserialize)]
 pub struct SlackEdited {
-    #[serde(default)]
+    #[serde(default, deserialize_with = "deserialize_timestamp")]
     pub ts: String,
+}
+
+// 型が違う時刻も欠落と同じ扱いにし、ZIP の日付ファイル全体を失敗させない。
+fn deserialize_timestamp<'de, D: serde::Deserializer<'de>>(value: D) -> Result<String, D::Error> {
+    Ok(match serde_json::Value::deserialize(value)? {
+        serde_json::Value::String(ts) => ts,
+        _ => String::new(),
+    })
 }
 
 #[derive(Debug, Clone, Deserialize)]
@@ -186,10 +194,14 @@ impl SlackFile {
         self.url_private_download
             .as_deref()
             .is_some_and(|u| !u.is_empty())
-            && !matches!(
-                self.mode.as_deref(),
-                Some("tombstone" | "hidden_by_limit" | "external")
-            )
+            && self.is_visible_file()
+    }
+
+    pub(super) fn is_visible_file(&self) -> bool {
+        !matches!(
+            self.mode.as_deref(),
+            Some("tombstone" | "hidden_by_limit" | "external")
+        )
     }
 
     /// 表示に使う名前 (`name`、なければ `title`)
@@ -336,25 +348,45 @@ impl SlackMessage {
 
     /// スレッドの親として `conversations.replies` を辿る候補にできるか（親投稿自身の取り込み可否とは独立）。
     pub fn is_thread_root_candidate(&self) -> bool {
-        crate::slack::is_valid_ts(&self.ts)
-            && self.author().is_some()
-            && !self
-                .subtype
-                .as_deref()
-                .is_some_and(|s| SKIPPED_SUBTYPES.contains(&s))
+        self.has_importable_identity()
             && self
                 .subtype
                 .as_deref()
                 .is_none_or(|t| !(t.starts_with("channel_") || t.starts_with("group_")))
     }
 
-    pub fn is_importable_for_team(&self, team: Option<&str>) -> bool {
-        crate::slack::is_valid_ts(&self.ts)
+    pub(super) fn posted_ts(&self) -> Option<&str> {
+        crate::slack::is_valid_ts(&self.ts).then_some(self.ts.as_str())
+    }
+
+    pub(super) fn edited_ts(&self) -> Option<&str> {
+        let posted = self.posted_ts()?;
+        let edited = self.edited.as_ref()?.ts.as_str();
+        (crate::slack::is_valid_ts(edited) && compare_ts(edited, posted).is_gt()).then_some(edited)
+    }
+
+    fn has_importable_identity(&self) -> bool {
+        self.posted_ts().is_some()
             && self.author().is_some()
             && !self
                 .subtype
                 .as_deref()
                 .is_some_and(|s| SKIPPED_SUBTYPES.contains(&s))
+    }
+
+    // ZIP では取得済み添付の ID だけが残る編集も数える。保存時に実添付を照合する。
+    pub(super) fn is_zip_candidate(&self, team: &str) -> bool {
+        self.is_importable_for_team(Some(team))
+            || (self.has_importable_identity()
+                && self.edited_ts().is_some()
+                && self
+                    .files
+                    .iter()
+                    .any(|f| f.is_visible_file() && !f.id.trim().is_empty()))
+    }
+
+    pub fn is_importable_for_team(&self, team: Option<&str>) -> bool {
+        self.has_importable_identity()
             && (!self.text.trim().is_empty()
                 || self.files.iter().any(SlackFile::is_importable)
                 || !self.files_text(|_| true).is_empty()
@@ -416,6 +448,16 @@ impl SlackMessage {
     /// 参照を取り出せない古い・不完全な添付だけ従来の本文／カード転記へフォールバックする。
     fn is_resolvable_forwarded_attachment(a: &serde_json::Value) -> bool {
         Self::extract_forwarded_ref(a, None).is_some()
+    }
+
+    // 後続のカード本文は取り込まず、転送元だけを元の順序で補う。
+    pub(super) fn merge_forwards(&mut self, rest: &[&Self]) {
+        let mut seen: std::collections::HashSet<_> = self.attachments.iter().cloned().collect();
+        for item in rest.iter().flat_map(|next| &next.attachments) {
+            if Self::is_resolvable_forwarded_attachment(item) && seen.insert(item.clone()) {
+                self.attachments.push(item.clone());
+            }
+        }
     }
 
     /// Slack 添付配列からメッセージ転送・引用（`is_share` / `is_msg_unfurl`）の対象を取り出す。
@@ -694,7 +736,7 @@ impl<R: Read + Seek> ExportArchive<R> {
                 count += self
                     .messages(&entry)?
                     .iter()
-                    .filter(|m| m.is_importable_for_team(Some(&team_id)))
+                    .filter(|m| m.is_zip_candidate(&team_id))
                     .count() as u64;
             }
             summaries.push(ChannelSummary {
@@ -822,6 +864,65 @@ pub(crate) mod tests {
     fn compares_ts_numerically() {
         assert!(compare_ts("9.1", "10.0").is_lt());
         assert!(compare_ts("10.000002", "10.00001").is_lt());
+    }
+
+    #[test]
+    fn reads_zip_messages_with_malformed_posted_and_edited_timestamps() {
+        let zip = build_zip(
+            "",
+            &[
+                (
+                    "channels.json",
+                    serde_json::json!([{"id": "C", "name": "general"}]),
+                ),
+                (
+                    "general/2024-01-01.json",
+                    serde_json::json!([
+                        {"ts": null, "edited": {"ts": "20"}, "user": "U", "text": "bad post"},
+                        {"ts": "10", "edited": {"ts": 11}, "user": "U", "text": "bad edit"},
+                        {"ts": "11", "edited": {"ts": "11.0"}, "user": "U", "text": "same time"},
+                        {"ts": "12", "edited": {"ts": "11.999999999"}, "user": "U", "text": "older edit"},
+                        {"ts": "13", "edited": {"ts": "13.000000001"}, "user": "U", "text": "valid edit"}
+                    ]),
+                ),
+            ],
+        );
+        let mut archive = ExportArchive::new(Cursor::new(zip)).unwrap();
+        let messages = archive.messages("general/2024-01-01.json").unwrap();
+        assert_eq!(messages.len(), 5);
+        assert!(!messages[0].is_importable());
+        assert!(messages[1..].iter().all(SlackMessage::is_importable));
+        assert_eq!(
+            messages
+                .iter()
+                .map(SlackMessage::edited_ts)
+                .collect::<Vec<_>>(),
+            [None, None, None, None, Some("13.000000001")]
+        );
+    }
+
+    #[test]
+    fn id_only_edits_are_zip_candidates_only() {
+        let mut input = serde_json::json!({"ts":"10.000001","user":"U1","files":[{"id":"F"}]});
+        let parse = |value: &serde_json::Value| {
+            serde_json::from_value::<SlackMessage>(value.clone()).unwrap()
+        };
+        assert!(!parse(&input).is_zip_candidate("T"));
+        for ts in ["bad", "9", "10.000001", "10.000002"] {
+            input["edited"] = serde_json::json!({"ts":ts});
+            let message = parse(&input);
+            assert_eq!(message.is_zip_candidate("T"), ts == "10.000002");
+            assert!(!message.is_importable_for_team(Some("T")));
+        }
+        for file in [
+            serde_json::json!({"id":" "}),
+            serde_json::json!({"id":"F","mode":"tombstone"}),
+            serde_json::json!({"id":"F","mode":"external"}),
+            serde_json::json!({"id":"F","mode":"hidden_by_limit"}),
+        ] {
+            input["files"][0] = file;
+            assert!(!parse(&input).is_zip_candidate("T"));
+        }
     }
 
     #[test]

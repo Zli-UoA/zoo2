@@ -19,7 +19,8 @@ final class ScreenCaptureUITests: XCTestCase {
             ("06-notifications", { $0.buttons["inbox-open-22222222-2222-4222-8222-222222222222"] }),
             ("07-profile", { $0.buttons["profile-edit"] }),
             ("08-settings", { $0.buttons["マイクをテスト"] }),
-            ("09-encrypt-dm-confirm", { $0.buttons["dm-recipient-44444444-4444-4444-8444-444444444444"] }),
+            ("09-zap-catalog", { $0.descendants(matching: .any).matching(NSPredicate(format: "label CONTAINS %@", "予定ボード")).firstMatch }),
+            ("10-encrypt-dm-confirm", { $0.buttons["dm-recipient-44444444-4444-4444-8444-444444444444"] }),
         ]
         XCTAssertEqual(Set(screens.map(\.name)).count, screens.count)
         for (name, ready) in screens {
@@ -27,7 +28,7 @@ final class ScreenCaptureUITests: XCTestCase {
             app.launchArguments = ["--uitesting-workspace", "--capture-screen=\(name)",
                                    "-AppleLanguages", "(ja)", "-AppleLocale", "ja_JP",
                                    "-zoo.appearance", name.hasSuffix("-dark") ? "dark" : "light"]
-            if name == "09-encrypt-dm-confirm" {
+            if name == "10-encrypt-dm-confirm" {
                 app.launchArguments.append("--uitesting-e2ee")
             }
             app.launch()
@@ -35,7 +36,7 @@ final class ScreenCaptureUITests: XCTestCase {
             if name == "02-conversation" || name == "03-conversation-dark" {
                 XCTAssertTrue(app.staticTexts["こんにちは！ Zoo の iOS 版へようこそ。"].waitForExistence(timeout: 5))
             }
-            if name == "09-encrypt-dm-confirm" {
+            if name == "10-encrypt-dm-confirm" {
                 app.buttons["dm-recipient-44444444-4444-4444-8444-444444444444"].tap()
                 let encryption = app.switches["dm-encrypted"]
                 XCTAssertTrue(encryption.waitForExistence(timeout: 5))

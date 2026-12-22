@@ -304,7 +304,7 @@ private struct ExternalSelectSheet: View {
         _selection = State(initialValue: chosen)
     }
 
-    /// サーバーが受け付ける検索語の長さ（`backend/src/apps/ui.rs`）。
+    /// サーバーが受け付ける検索語の長さ（`backend/domains/apps/src/ui.rs`）。
     static let maximumQueryLength = 100
 
     var body: some View {

@@ -172,11 +172,15 @@ POSTGRES_PASSWORD=staging-test-password \
 
 公開入口は Traefik の `proxy` サービスで、コンテナ内の `8080` をホストの `127.0.0.1:18080` にマッピングします。ホスト側は `PROXY_PORT` で変更できます。フロント・Rust・DB・Electric のホストポートは公開しません。`PORT` は Rust のコンテナ内の待受ポートです（既定 `8000`）。既存の `compose.stack.local.yaml` を重ねた起動コマンドも、同じマッピングで引き続き利用できます。
 
-起動時は `postgres` が healthy になったあと、`migrate` コンテナ（`arigaio/atlas`、単一インスタンス前提）が `infra/db/migrations` を自動適用（`atlas migrate apply`）して終了し、その完了を待ってから `electric` と `backend` が起動します（このコンテナには Docker ソケットを持たせないため、`dev` DB を使う `migrate diff` / `validate` はローカルまたは CI で実行します）。
+起動時は `postgres` が healthy になったあと、`migrate` コンテナ（`arigaio/atlas`、単一インスタンス前提）が `infra/db/migrations` を自動適用（`atlas migrate apply`）して終了し、その完了を待ってから `electric`、`backend`、`dispatcher`、`slack-worker` が起動します（このコンテナには Docker ソケットを持たせないため、`dev` DB を使う `migrate diff` / `validate` はローカルまたは CI で実行します）。
+
+`dispatcher` が App HTTP 配信と履歴削除、`slack-worker` が Slack の取り込みと差分同期を担当します。どちらも `backend` がビルドしたイメージで起動し、同じ PostgreSQL に直接接続します。個別に更新する場合も 3 サービスを同じ版にそろえてください。API だけを再起動しても停止した配送や取り込みは再開しません。
+
+添付保存先の `S3_ENDPOINT`、`S3_BUCKET`、`S3_ACCESS_KEY_ID`、`S3_SECRET_ACCESS_KEY` は API と Slack ワーカーの両方で必要です。Slack のチーム制限とトークン暗号鍵も両者で共有します。OAuth クライアント設定と OIDC は API だけに渡します。Slack の設定と復旧手順は [Slack 取り込み](../docs/slack-import.md) と [専用ワーカーの復旧](../docs/slack-core.md#復旧) を参照してください。
 
 - **初期状態の DB**: `atlas_schema_revisions` が無い空の DB に対しては、初回の `migrate` 起動で全マイグレーションが順番に適用されます。
 - **Atlas を介さず手動作成された既存 DB（baseline）**: もし `atlas_schema_revisions` が無いまま手動でテーブルだけ作成されている場合は、そのままでは初回マイグレーションが既存テーブルと衝突して停止します。一度だけ `--baseline <適用済みバージョン>`（例: `20261015110156`）を付けて `atlas migrate apply` を実行するか、ステージングで不要なデータであればボリュームを初期化してから再起動してください。
-- **失敗時の確認・復旧**: マイグレーションが失敗すると、後続の `electric` / `backend` は起動しません（fail-closed）。まず次のコマンドで Atlas の適用状態と PostgreSQL のエラーを確認します。`migrate` は `restart: "no"` なので、原因解消後はサービスを作り直して明示的に再実行します。
+- **失敗時の確認・復旧**: マイグレーションが失敗すると、後続の `electric` / `backend` / `dispatcher` / `slack-worker` は起動しません（fail-closed）。まず次のコマンドで Atlas の適用状態と PostgreSQL のエラーを確認します。`migrate` は `restart: "no"` なので、原因解消後はサービスを作り直して明示的に再実行します。
 
   ```bash
   docker compose --project-directory . -f infra/compose.stack.yaml \
@@ -391,7 +395,7 @@ follow-up ファイルは、適用済み DB の履歴を壊さないために次
 
 ブラウザ（SPA）は Kanidm から取得した JWT を `Authorization: Bearer <token>` ヘッダに付与して API を呼び出します。Compose のフロントビルドでは `VITE_API_BASE_URL` を空文字に固定し、`/api/*`（Shape を含む）をプロキシから Rust へ直接転送します。それ以外のパスはフロントの静的配信コンテナへ転送します。
 
-`/api/*` の転送ではクライアントの `Authorization` ヘッダをそのまま Rust へ通し、開発用の `X-Dev-User` ヘッダはプロキシで除去します。API の応答には `Cache-Control: private, no-cache` を付与します。Shape の `electric-*`・`Vary` ヘッダは維持し、レスポンスを即時フラッシュします。プロキシと Rust 間の応答待ち時間（応答ヘッダが返るまで）は 120 秒です。Electric の long-poll 設定を延長する場合は、この設定と外側のプロキシも合わせて見直してください。応答を書き終えるまでの期限（entrypoint の `writeTimeout`）は設けていないので、SSE など長く続くストリームも切れません。
+`/api/*` の転送ではクライアントの `Authorization` ヘッダをそのまま Rust へ通し、開発用の `X-Dev-User` ヘッダはプロキシで除去します。API の応答は、バックエンドが設定した `Cache-Control` をそのまま転送します。Shape の `electric-*`・`Vary` ヘッダは維持し、レスポンスを即時フラッシュします。プロキシと Rust 間の応答待ち時間（応答ヘッダが返るまで）は 120 秒です。Electric の long-poll 設定を延長する場合は、この設定と外側のプロキシも合わせて見直してください。応答を書き終えるまでの期限（entrypoint の `writeTimeout`）は設けていないので、SSE など長く続くストリームも切れません。
 
 Rust は `ENVIRONMENT=production`・`DEV_AUTH_ENABLED=false` で起動し、受け取った Bearer トークンを JWKS で検証します。また、Shape の初回同期では複数リクエストが重なるため、Traefik にパス一律の `rateLimit` は設けていません。レート制限は前段の Cloudflare 等で扱います。
 
@@ -501,7 +505,7 @@ POSTGRES_PASSWORD=staging-test-password \
 
 ### プロキシの自動検証
 
-実際の Traefik とモックのフロント・Rust を使い、`Authorization` ヘッダの透過転送、`X-Dev-User` の除去、本文転送、Shape のストリーミングを確認します。
+実際の Traefik とモックのフロント・Rust を使い、`Authorization` ヘッダの透過転送、`X-Dev-User` の除去、本文転送、オリジンのキャッシュ制御の透過、Shape のストリーミングを確認します。
 
 ```bash
 export POSTGRES_PASSWORD=proxy-test PROXY_PORT=18080

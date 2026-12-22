@@ -8,7 +8,7 @@
 //! zoo_slack_backfill_forwards [--apply] [--channel <zoo_channel_id|slack_channel_id>] [--oldest <slack_ts>] [--max-pages <N>] [--cursor <slack_cursor>] [--thread-roots <ts1,ts2,...>] [--thread-cursor <slack_cursor>]
 //! ```
 
-use backend::slack::backfill_forwards::{Options, run};
+use backend::slack::backfill_forwards::{Options, run_with_settings};
 
 #[tokio::main]
 async fn main() -> anyhow::Result<()> {
@@ -105,9 +105,10 @@ async fn main() -> anyhow::Result<()> {
         "zoo-slack-backfill-forwards",
         "backend=info,zoo_slack_backfill_forwards=info,info",
     );
-    let config = backend::config::Config::from_env();
-    let db = backend::db::init_db(&config.database_url).await?;
-    let report = run(&db, &config, &opts).await?;
+    let database_url = backend::config::database_url_from_env();
+    let config = backend::config::SlackBackfillConfig::from_env();
+    let db = backend::slack::worker_database(&database_url).await?;
+    let report = run_with_settings(&db, &config, &opts).await?;
     println!("{}", serde_json::to_string_pretty(&report)?);
     Ok(())
 }

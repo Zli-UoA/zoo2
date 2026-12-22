@@ -1,0 +1,44 @@
+[package]
+name = "citadel-notify"
+version = "0.1.0"
+edition = "2024"
+publish = false
+
+[dependencies]
+jiff = { version = "0.2", features = ["serde"] }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+toasty = { version = "0.11", features = ["postgresql", "jiff", "serde"] }
+sha2 = "0.11"
+
+tokio = { version = "1", features = ["full"] }
+tracing = "0.1"
+anyhow = "1"
+thiserror = "2"
+uuid = { version = "1", features = ["v4", "serde"] }
+tokio-postgres = "0.7"
+reqwest = { version = "0.12", default-features = false, features = ["rustls-tls", "stream", "json", "http2"] }
+futures-util = "0.3"
+jsonwebtoken = { version = "10", features = ["rust_crypto"] }
+hmac = "0.13"
+base64 = "0.22"
+ece = "2.4"
+aes-gcm = "0.10"
+openssl = { version = "0.10", features = ["vendored"] }
+
+[dev-dependencies]
+http = "1"
+wiremock = "0.6"
+tokio = { version = "1", features = ["test-util"] }
+
+[package.metadata.citadel]
+tables = [
+    "notify_jobs",
+    "apns_revocation_capacity",
+    "apns_revocations",
+    "apns_subscriptions",
+    "notification_events",
+    "notifications",
+    "push_subscriptions",
+    "user_channel_notification_settings",
+]

@@ -15,9 +15,12 @@ Zoo2 の Rust バックエンドです。REST API、ElectricSQL の認可付き 
 
 ## 同梱バイナリ
 
+[Citadel の配備モード、資格情報とテーブル所有権](../docs/citadel.md)
+
 | バイナリ | エントリポイント | 役割 |
 | --- | --- | --- |
 | `zoo_backend`（既定） | `src/main.rs` | REST API・Shape プロキシ・WebSocket・定期ワーカーを担う本体サーバー |
+| `zoo_federation_worker` | `src/bin/zoo_federation_worker.rs` | ActivityPub の配送とリモート画像の BlurHash 生成 |
 | `zoo_dispatcher` | `src/bin/zoo_dispatcher.rs` | App の HTTP イベント配信を分離実行する独立プロセス |
 | `zoo_slack_worker` | `src/bin/zoo_slack_worker.rs` | Slack の ZIP 取り込み・添付取得・差分同期を分離実行する独立プロセス |
 | `zoo_slack_reformat` | `src/bin/zoo_slack_reformat.rs` | 取り込み済み Slack 投稿の書式変換を行う保守用コマンド（既定 dry-run） |
@@ -36,7 +39,7 @@ Zoo2 の Rust バックエンドです。REST API、ElectricSQL の認可付き 
 | `apps/`・`components/`・`cards.rs` | App・Bot 基盤、OAuth、HTTP イベント配信、MCP、Components V2 |
 | `activitypub/` | Home タイムラインと ActivityPub 連合の送受信・ワーカー |
 | `slack/` | Slack エクスポート取り込み、差分同期、Events API、書式変換 |
-| `call_sfu/`・`call_turn.rs`・`call_invites.rs`・`phone_gateway.rs` | LiveKit / Cloudflare Realtime SFU、TURN 資格情報、着信呼び出し、SIP ゲートウェイ連携 |
+| `routes/{calls,call_invites,call_sfu,phone_sessions,pbx,sip}.rs` | 通話・SIP の HTTP 認可と配線。レジストリや状態遷移、SQL は [citadel-calls](domains/calls/src) |
 | `storage/`・`push/`・`apns/`・`notifications.rs` | S3 互換ストレージ、Web Push、APNs、通知管理 |
 | `emoji_service.rs`・`emoji_accounts.rs`・`emoji_shortcodes.rs`・`display_refresh.rs`・`translate.rs` | 共通カスタム絵文字サービス同期、アカウント絵文字、ショートコード辞書、表示キャッシュ再計算、翻訳 |
 | `telemetry.rs`・`metrics.rs`・`validation.rs`・`error.rs` | OpenTelemetry・Prometheus 計装、入力検証、エラー変換 |

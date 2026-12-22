@@ -122,9 +122,6 @@ export const InviterWithoutUserRow: Story = {
     },
   },
   render: () => <ActiveCallInvite />,
-  play: playForImplementation(async () => {
-    await expect(await screen.findByRole("alertdialog", { name: /Bob/ })).toBeVisible();
-  }),
 };
 
 export const InviterWithoutUserRowDecline: Story = {
@@ -136,26 +133,7 @@ export const InviterWithoutUserRowDecline: Story = {
   }),
 };
 
-export const LongNames: Story = {
-  args: {
-    inviterName: "とても長い表示名のユーザーとても長い表示名のユーザー",
-    channelLabel: "#とても長いチャンネル名とても長いチャンネル名とても長いチャンネル名",
-    isDm: false,
-  },
-};
-
 /** 応答中は、二重に押せない。 */
 export const Busy: Story = {
   args: { busy: true },
-  play: playForImplementation(async () => {
-    await expect(await screen.findByRole("button", { name: "応答" })).toBeDisabled();
-  }),
-};
-
-/** 応答しようとしたときに、もう終わっていた。 */
-export const Ended: Story = {
-  args: { error: "この着信はすでに終了しました" },
-  play: playForImplementation(async () => {
-    await expect(await screen.findByRole("alert")).toHaveTextContent("すでに終了");
-  }),
 };

@@ -8,6 +8,7 @@ on:
       - "crates/zoo-crypto/**"
       - "crates/zoo-crypto-wasm/**"
       - "rust-toolchain.toml"
+      - ".cargo/**"
       - ".github/workflows/ci-crypto.yaml"
       - ".github/workflows/select-runner.yaml"
   push:
@@ -16,6 +17,7 @@ on:
       - "crates/zoo-crypto/**"
       - "crates/zoo-crypto-wasm/**"
       - "rust-toolchain.toml"
+      - ".cargo/**"
       - ".github/workflows/ci-crypto.yaml"
       - ".github/workflows/select-runner.yaml"
 permissions:

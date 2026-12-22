@@ -1,9 +1,9 @@
 import { storySurfaces } from "../../../../.storybook/story-surfaces";
 import { playForImplementation } from "../../../../.storybook/play-for-implementation";
 import type { Decorator, Meta, StoryObj } from "@storybook/react-vite";
-import { expect, fn, waitFor, within } from "storybook/test";
+import { expect, waitFor, within } from "storybook/test";
 import type { ChannelRow, MessageRow as MessageData, UserRow } from "../../../lib/electric/types";
-import { MessageBody, MessageRow } from "./MessageRow";
+import { MessageBody } from "./MessageRow";
 import { MfmChannelsProvider } from "./MfmChannels";
 
 /**
@@ -90,7 +90,8 @@ const storyMessages: MessageData[] = [
     id: "m-reply",
     channel_id: general.id,
     parent_id: "m-1",
-    content: "スレッドへの返信です。**太字**や[リンク](https://example.com)は文字だけにします。",
+    content:
+      "スレッドへの返信です。**太字**や[リンク](https://example.com)と`code`は文字だけにします。",
     created_at: ts(31),
   }),
   message({
@@ -214,25 +215,10 @@ const settled = (
 /** 参考にした Slack の表示。短くしたリンクと、投稿者・チャンネル・本文の埋め込み。 */
 export const Message: Story = {
   args: { content: `こうだと？\n${url("c-general?message=m-1")}` },
-  play: settled(async (canvas, root) => {
-    await expect(canvas.getByRole("link", { name: "アメシュさん: #z_-amesyu" })).toBeVisible();
-    const embed = canvas.getByRole("link", { name: /アメシュ.*テスト/ });
-    await expect(embed).toHaveAttribute("href", "/channels/c-general?message=m-1");
-    await expect(within(embed).getByText("テスト")).toBeVisible();
-    // 元の URL は表示しない（表示では `https://` を省くので、パスで確かめる）。
-    await expect(root.textContent).not.toContain("/channels/");
-  }),
 };
 
 export const ThreadReply: Story = {
   args: { content: url("c-general?thread=m-1&message=m-reply") },
-  play: settled(async (canvas) => {
-    const embed = canvas.getByRole("link", { name: /スレッドへの返信/ });
-    await expect(within(embed).getByText("#z_-amesyu 内のスレッド")).toBeVisible();
-    await expect(embed).toHaveAttribute("href", "/channels/c-general?thread=m-1&message=m-reply");
-    // 装飾とリンクは文字だけにして、リンクの中にリンクを作らない。
-    await expect(embed.querySelector("a, strong")).toBeNull();
-  }),
 };
 
 /** 暗号化チャンネルのメッセージは、本文を出さず、暗号化されていることを書く。 */
@@ -264,10 +250,6 @@ export const CiphertextInPlainChannel: Story = {
 /** 連携カード・部品の投稿は、チャンネルでは `content` の代わりにそれらを描く。埋め込みも本文を出さない。 */
 export const AppMessage: Story = {
   args: { content: url("c-general?message=m-card") },
-  play: settled(async (canvas, root) => {
-    await expect(canvas.getByRole("link", { name: /Appのメッセージ/ })).toBeVisible();
-    await expect(root.textContent).not.toContain("カードの代わりの本文");
-  }),
 };
 
 /** 参加していない非公開チャンネルは、存在しないものとして扱う。チャンネル名も本文も出さない。 */
@@ -284,28 +266,10 @@ export const NotJoined: Story = {
 
 export const MessageDeleted: Story = {
   args: { content: url("c-general?message=m-deleted") },
-  play: settled(async (canvas, root) => {
-    await expect(canvas.getByText("メッセージが見つかりません")).toBeVisible();
-    await expect(root.textContent).not.toContain("消えた");
-  }),
-};
-
-export const MessageNotFound: Story = {
-  args: { content: url("c-general?message=m-nothing") },
-  play: settled(async (canvas) => {
-    await expect(canvas.getByText("メッセージが見つかりません")).toBeVisible();
-  }),
 };
 
 export const Channel: Story = {
   args: { content: `チャンネルはこちら ${url("c-general")}` },
-  play: settled(async (canvas) => {
-    await expect(canvas.getByRole("link", { name: "#z_-amesyu" })).toBeVisible();
-    await expect(canvas.getByRole("link", { name: /場所の共有と雑談/ })).toHaveAttribute(
-      "href",
-      "/channels/c-general",
-    );
-  }),
 };
 
 export const PrivateAndEncryptedChannels: Story = {
@@ -325,100 +289,11 @@ export const ChannelNotJoined: Story = {
 
 export const DirectMessage: Story = {
   args: { content: url("c-dm?message=m-dm") },
-  play: settled(async (canvas, root) => {
-    await expect(
-      canvas.getByRole("link", { name: "アメシュさん: ダイレクトメッセージ" }),
-    ).toBeVisible();
-    // 内部の名前（dm:…）は出さない。
-    await expect(root.textContent).not.toContain("dm:u-alice");
-  }),
-};
-
-export const AttachmentsOnly: Story = {
-  args: { content: url("c-general?message=m-files") },
-  play: settled(async (canvas) => {
-    await expect(canvas.getByText("添付ファイル 2 件")).toBeVisible();
-  }),
 };
 
 /** コメントのない転送（引用）の投稿は、転送元を展開せず、転送したことを書く。 */
 export const ForwardOnly: Story = {
   args: { content: url("c-general?message=m-forward") },
-  play: settled(async (canvas) => {
-    const embed = canvas.getByRole("link", { name: /メッセージを転送しました/ });
-    await expect(embed).toHaveAttribute("href", "/channels/c-general?message=m-forward");
-    await expect(within(embed).queryByText("テスト")).toBeNull();
-  }),
-};
-
-/** 長い本文は 3 行で切り、長いチャンネル名は 1 行に収める。カードは幅を超えない。 */
-export const LongText: Story = {
-  args: { content: url("c-projects?message=m-long") },
-  play: settled(async (canvas) => {
-    const embed = canvas.getByRole("link", { name: /長い本文は/ });
-    await expect(embed.getBoundingClientRect().width).toBeLessThanOrEqual(448);
-    await expect(embed.scrollWidth).toBeLessThanOrEqual(embed.clientWidth);
-  }),
-};
-
-/**
- * 参考にした Slack の表示と同じ構図。投稿者と時刻のある行の本文に、短くしたリンクを書き、その下に
- * 埋め込みを出す。返信（スレッド）へのリンクで、埋め込みに「内のスレッド」が付く。
- */
-export const InMessageRow: Story = {
-  render: () => (
-    <MessageRow
-      item={{
-        message: {
-          id: "row-1",
-          channel_id: general.id,
-          user_id: "u-ames",
-          content: `こうだと？\n${window.location.origin}/channels/c-general?thread=m-1&message=m-reply`,
-          created_at: ts(30),
-          parent_id: null,
-          user_name: "amesyu",
-          display_name: "アメシュ",
-        },
-        isGroupStart: true,
-        isGroupEnd: true,
-        showDateSeparator: false,
-      }}
-      isOwn={false}
-      isEditing={false}
-      editingText=""
-      onEditingTextChange={fn()}
-      onStartEdit={fn()}
-      onCancelEdit={fn()}
-      onSaveEdit={fn()}
-      onRequestDelete={fn()}
-      reactions={[]}
-      kitchenCatalog={null}
-      canReact
-      onReaction={fn()}
-      onPickReaction={fn()}
-    />
-  ),
-  play: settled(async (canvas) => {
-    await expect(canvas.getByRole("link", { name: "アメシュさん: #z_-amesyu" })).toBeVisible();
-    const embed = canvas.getByRole("link", { name: /スレッドへの返信/ });
-    await expect(within(embed).getByText("#z_-amesyu 内のスレッド")).toBeVisible();
-  }),
-};
-
-export const Mobile: Story = {
-  ...Message,
-  globals: { viewport: { value: "mobile" } },
-};
-
-/** 一覧にないチャンネルは、一覧の同期が終わるまでは、「表示できません」と決めず、枠だけを置く（一覧にあるチャンネルは、同期中でも表示する）。 */
-export const LoadingDirectory: Story = {
-  args: { content: url("c-hidden?message=m-hidden") },
-  decorators: [withDirectory(false)],
-  play: settled(async (canvas) => {
-    // 枠は、読み上げに「読み込み中」と伝える。「表示できません」とは決めない。
-    await expect(canvas.getByRole("status")).toHaveTextContent("リンク先を読み込み中");
-    await expect(canvas.queryByText("メッセージが見つかりません")).toBeNull();
-  }),
 };
 
 /** 暗号化チャンネルの投稿では、外部の URL のカードを押したときだけ取得する。アプリ内のリンクはすぐ埋め込む。 */

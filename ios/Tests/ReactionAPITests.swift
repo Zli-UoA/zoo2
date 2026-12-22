@@ -20,7 +20,8 @@ struct ReactionAPITests {
             return (200, [:], Data(body.utf8))
         }
         let reaction = try await harness.client.addReaction(messageID: messageID, emoji: ":hana:")
-        #expect(reaction == MessageReaction(id: "r1", message_id: messageID, user_id: "u", emoji: ":sakura:"))
+        #expect(reaction == MessageReaction(id: "r1", message_id: messageID, user_id: "u", emoji: ":sakura:",
+                                            created_at: "2026-11-18T09:00:00Z"))
     }
 
     @Test("取り消しは元の Unicode やプラス記号を含む表記をクエリに保持する", arguments: ["👩🏽‍💻", "apub:" + String(repeating: "a", count: 64) + "::+1:"])

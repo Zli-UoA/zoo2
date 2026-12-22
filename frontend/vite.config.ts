@@ -61,8 +61,9 @@ const config = defineConfig({
       "@journeyapps/wa-sqlite/src/examples/OPFSCoopSyncVFS.js",
     ],
   },
-  fmt: {},
+  fmt: { ignorePatterns: ["src/lib/api/generated/**"] },
   lint: {
+    ignorePatterns: ["src/lib/api/generated/**"],
     jsPlugins: [{ name: "vite-plus", specifier: "vite-plus/oxlint-plugin" }, "@shadcn/lint"],
     settings: {
       shadcn: {

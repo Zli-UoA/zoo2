@@ -17,6 +17,10 @@ import zoo.obj
 class SystemSurfaceSampleActivity : ComponentActivity() {
     override fun onCreate(state: Bundle?) {
         super.onCreate(state)
+        if (intent.action == "zoo.sample.ZAP") {
+            showZapSample(intent.getBooleanExtra("dark", false))
+            return
+        }
         if (intent.action == "zoo.sample.MFM") {
             val dark = intent.getBooleanExtra("dark", false)
             val body = """

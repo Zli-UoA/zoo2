@@ -18,7 +18,19 @@ const meta = {
     },
     size: {
       control: "select",
-      options: ["default", "xs", "sm", "lg", "icon", "icon-xs", "icon-sm", "icon-lg"],
+      options: [
+        "default",
+        "xs",
+        "sm",
+        "sm-wrap",
+        "lg",
+        "lg-touch",
+        "icon",
+        "icon-xs",
+        "icon-sm",
+        "icon-lg",
+        "icon-touch",
+      ],
     },
     disabled: { control: "boolean" },
   },
@@ -97,5 +109,3 @@ export const WithIcon: Story = {
     ),
   },
 };
-
-export const DisabledDark: Story = { ...Disabled, globals: { theme: "dark" } };

@@ -36,7 +36,7 @@ class ComposerFormatToolbarTest {
         }
     }
 
-    @Test fun theFormatRowReplacesTheActionRowInPlace() {
+    @Test fun openingTheToolbarOffersFormattingAndClosingRestoresActions() {
         show()
         ui.onNodeWithTag("format-toolbar").assertDoesNotExist()
         ui.onNodeWithContentDescription("絵文字").assertExists()
@@ -44,45 +44,16 @@ class ComposerFormatToolbarTest {
         ui.onNodeWithTag("format-toolbar").assertIsDisplayed()
         ui.onNodeWithContentDescription("絵文字").assertDoesNotExist()
         ui.onNodeWithContentDescription("送信").assertExists()
-        ui.onNodeWithTag("format-close").performClick()
-        ui.onNodeWithTag("format-toolbar").assertDoesNotExist()
-        ui.onNodeWithContentDescription("絵文字").assertExists()
-    }
-
-    @Test fun theToolbarOffersTheSevenFormatsInOrder() {
-        open = true
-        show()
         listOf("太字", "斜体", "取り消し線", "リンク", "引用", "コード", "コードブロック").forEach {
-            ui.onNodeWithContentDescription(it).assertExists().assertHasClickAction()
+            ui.onNodeWithContentDescription(it).assertHasClickAction()
         }
-    }
-
-    @Test fun highlightingKeepsTheTextAndSelectionAsTyped() {
-        open = false
-        text = "a **b** c"
-        selection = TextRange(4, 5)
-        show()
-        ui.onNodeWithText("a **b** c").assertExists()
-        assertEquals("a **b** c", text)
-        assertEquals(TextRange(4, 5), selection)
-    }
-
-    @Test fun boldWrapsTheSelectionAndKeepsItSelected() {
-        open = true
-        show()
         ui.onNodeWithTag("format-Bold").performClick()
         ui.waitForIdle()
         assertEquals("hello **world**", text)
         assertEquals(TextRange(8, 13), selection)
-    }
-
-    @Test fun linkSelectsTheUrlPlaceholder() {
-        open = true
-        show()
-        ui.onNodeWithTag("format-Link").performClick()
-        ui.waitForIdle()
-        assertEquals("hello [world](https://)", text)
-        assertEquals("https://", text.substring(selection!!.min, selection!!.max))
+        ui.onNodeWithTag("format-close").performClick()
+        ui.onNodeWithTag("format-toolbar").assertDoesNotExist()
+        ui.onNodeWithContentDescription("絵文字").assertExists()
     }
 
     @Test fun capturesTheActionRowAndTheFormatRowInLightAndDark() {

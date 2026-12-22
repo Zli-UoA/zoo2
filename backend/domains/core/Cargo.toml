@@ -1,0 +1,71 @@
+[package]
+name = "citadel-core"
+version = "0.1.0"
+edition = "2024"
+publish = false
+
+[dependencies]
+serde_json = "1"
+thiserror = "2"
+toasty = { version = "0.11", features = ["postgresql", "jiff", "serde"] }
+uuid = { version = "1", features = ["v4"] }
+
+[package.metadata.citadel]
+tables = [
+    "integration_queue_changes",
+    "assistant_sessions",
+    "bubble_chat_presence",
+    "channel_leave",
+    "channel_message_authors",
+    "channel_notes",
+    "channel_notes_cleanup_cursor",
+    "channel_pins",
+    "channel_read_states",
+    "channel_user",
+    "channel_webhooks",
+    "channels",
+    "conversation_views",
+    "display_refresh_queue",
+    "e2ee_bot_grants",
+    "e2ee_cross_signing_key_changes",
+    "e2ee_cross_signing_keys",
+    "e2ee_deleted_device_ids",
+    "e2ee_devices",
+    "e2ee_fallback_keys",
+    "e2ee_key_backup_sessions",
+    "e2ee_key_backup_versions",
+    "e2ee_key_signatures",
+    "e2ee_one_time_key_claim_counts",
+    "e2ee_one_time_keys",
+    "e2ee_secret_storage_key_slots",
+    "e2ee_secret_storage_keys",
+    "e2ee_secrets",
+    "e2ee_to_device_messages",
+    "e2ee_to_device_txns",
+    "e2ee_tofu_pins",
+    "home_posts",
+    "home_private_repost_totals",
+    "home_reaction_totals",
+    "home_repost_totals",
+    "message_reactions",
+    "messages",
+    "role",
+    "saved_items",
+    "thread_migration_completed",
+    "thread_participants",
+    "thread_rollout",
+    "typing_presence",
+    "user_channel_pin_states",
+    "user_event_settings",
+    "user_identities",
+    "user_oidc_names",
+    "user_pinned_channels",
+    "user_reminders",
+    "user_role",
+    "usergroup_members",
+    "usergroups",
+    "users",
+    "workspace_audit_log",
+    "workspace_invite_requests",
+    "workspace_settings",
+]

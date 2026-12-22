@@ -12,6 +12,7 @@
 //!   `updated_at` と `revision` は変えず、App へのイベントは止める。
 //! - **冪等**: 変換した本文は `reformat_stored` が飛ばすので、もう一度実行しても何も変わらない。
 
+use citadel_core::MessageMaintenance;
 use serde_json::Value;
 
 use super::{convert::reformat_stored, worker::suppress_app_events};
@@ -142,18 +143,13 @@ pub async fn run(
                 on_change(change).map_err(|e| {
                     AppError::Internal(anyhow::anyhow!("could not write the backup: {e}"))
                 })?;
-                let updated = query(
-                    &mut tx,
-                    "UPDATE messages SET content=$2 \
-                     WHERE id=$1 AND content=$3 AND revision=0 AND card IS NULL AND components IS NULL AND deleted_at IS NULL \
-                     RETURNING json_build_object('ok',true)::text",
-                    &[&change.id, &change.new, &change.old],
-                )
-                .await?;
-                if updated.is_empty() {
-                    report.raced += 1;
-                } else {
+                if tx
+                    .reformat_message(&change.id, &change.old, &change.new)
+                    .await?
+                {
                     report.applied += 1;
+                } else {
+                    report.raced += 1;
                 }
             }
             tx.commit().await?;
@@ -170,14 +166,12 @@ pub async fn restore(db: &toasty::Db, changes: &[Change]) -> Result<usize, AppEr
         let mut tx = db.transaction().await?;
         suppress_app_events(&mut tx).await?;
         for change in batch {
-            restored += query(
-                &mut tx,
-                "UPDATE messages SET content=$2 WHERE id=$1 AND content=$3 \
-                 RETURNING json_build_object('ok',true)::text",
-                &[&change.id, &change.old, &change.new],
-            )
-            .await?
-            .len();
+            if tx
+                .restore_message(&change.id, &change.new, &change.old)
+                .await?
+            {
+                restored += 1;
+            }
         }
         tx.commit().await?;
     }

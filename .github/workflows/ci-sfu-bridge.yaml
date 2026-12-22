@@ -2,6 +2,7 @@ name: CI sfu-bridge
 # 通話の sfu-bridge（docs/calls-sfu.md）の vet・テスト・ビルド。Go の版は flake.nix と
 # infra/Dockerfile-sfu-bridge-deploy にそろえる。
 on:
+  workflow_call:
   workflow_dispatch:
   pull_request:
     paths:
@@ -30,7 +31,7 @@ jobs:
   test:
     needs: runner
     # golang のコンテナで動かすので、Docker のある実行先を使う。
-    runs-on: ${{ github.event.pull_request.head.repo.fork && 'ubuntu-latest' || fromJSON(needs.runner.outputs.docker-runs-on || '"ubuntu-latest"') }}
+    runs-on: ${{ (github.event.pull_request.head.repo.fork || github.event_name == 'merge_group') && 'ubuntu-latest' || fromJSON(needs.runner.outputs.docker-runs-on || '"ubuntu-latest"') }}
     timeout-minutes: 15
     container: golang:1.26.8-bookworm
     defaults:

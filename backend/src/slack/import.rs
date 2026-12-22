@@ -12,6 +12,7 @@ use std::{
     time::Duration,
 };
 
+use super::local::{Command, call};
 use axum::{
     Json, Router,
     extract::{Path, State},
@@ -25,7 +26,6 @@ use crate::{
     auth::{AuthUser, rbac::is_workspace_admin},
     error::AppError,
     state::AppState,
-    storage::{delete_storage_object, generate_presigned_put_url, verify_uploaded_object},
     validation::{MAX_CHANNEL_NAME_LENGTH, validate_channel_name},
 };
 
@@ -47,6 +47,8 @@ pub fn router() -> Router<AppState> {
 /// チャンネルごとの取り込み先
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct Mapping {
+    #[serde(default, skip_serializing)]
+    pub(super) count_version: Option<u8>,
     pub slack_channel_id: String,
     #[serde(flatten)]
     pub action: MappingAction,
@@ -369,17 +371,18 @@ async fn create(
     let id = uuid::Uuid::new_v4().to_string();
     let key = format!("slack-imports/{id}/export.zip");
     toasty::sql::statement(
-        "INSERT INTO slack_import_jobs(id,created_by,file_name,file_size,storage_key) VALUES($1,$2,$3,$4::bigint,$5)",
+        "INSERT INTO slack_import_jobs(id,created_by,file_name,file_size,storage_key,storage_scope) VALUES($1,$2,$3,$4::bigint,$5,$6)",
     )
     .bind(id.as_str())
     .bind(user.id.as_str())
     .bind(file_name)
     .bind(body.file_size.to_string())
     .bind(key.as_str())
+    .bind(super::local::storage_scope(&s.config.s3))
     .exec(&mut tx)
     .await?;
 
-    let upload_url = generate_presigned_put_url(
+    let upload_url = citadel_media::storage::generate_presigned_put_url(
         &s.s3_client,
         &s.config.s3.bucket,
         &key,
@@ -398,6 +401,36 @@ async fn create(
     })))
 }
 
+async fn check_storage(
+    tx: &mut toasty::Transaction<'_>,
+    id: &str,
+    scope: &str,
+) -> Result<(), AppError> {
+    if !query(tx, include_str!("check_storage.sql"), &[id, scope])
+        .await?
+        .is_empty()
+    {
+        return Err(AppError::Conflict("Slack ZIP storage mismatch".into()));
+    }
+    Ok(())
+}
+
+pub(super) async fn check_file_storage(
+    tx: &mut toasty::Transaction<'_>,
+    id: &str,
+    scope: &str,
+) -> Result<(), AppError> {
+    if !query(tx, include_str!("check_file_storage.sql"), &[id, scope])
+        .await?
+        .is_empty()
+    {
+        return Err(AppError::Conflict(
+            "Slack attachment storage mismatch".into(),
+        ));
+    }
+    Ok(())
+}
+
 async fn uploaded(
     State(s): State<AppState>,
     user: AuthUser,
@@ -406,25 +439,30 @@ async fn uploaded(
     let mut db = s.db.clone();
     let mut tx = db.transaction().await?;
     require_admin(&mut tx, &s, &user).await?;
+    let scope = super::local::storage_scope(&s.config.s3);
+    check_storage(&mut tx, &id, &scope).await?;
     let job = load_job(&mut tx, &id).await?;
     if job["status"] != "uploading" {
         return Err(AppError::Conflict(
             "The export has already been uploaded".into(),
         ));
     }
-    let key = format!("slack-imports/{id}/export.zip");
-    verify_uploaded_object(
-        &s.s3_client,
-        &s.config.s3.bucket,
-        &key,
-        job["file_size"].as_i64().unwrap_or(-1),
-        ZIP_CONTENT_TYPE,
+    tx.commit().await?;
+    let _ = call(
+        &s,
+        Command::Verify(
+            id.clone(),
+            job["file_size"].as_i64().unwrap_or(-1),
+            scope.clone(),
+        ),
     )
     .await?;
+    let mut tx = db.transaction().await?;
+    require_admin(&mut tx, &s, &user).await?;
     transition(
         &mut tx,
-        "UPDATE slack_import_jobs SET status='analyzing',available_at=now(),attempts=0,error=NULL,updated_at=now() WHERE id=$1 AND status='uploading'",
-        &[&id],
+        "UPDATE slack_import_jobs SET status='analyzing',storage_scope=$2,available_at=now(),attempts=0,error=NULL,updated_at=now() WHERE id=$1 AND status='uploading'",
+        &[&id,&scope],
     )
     .await?;
     let job = load_job(&mut tx, &id).await?;
@@ -447,9 +485,12 @@ async fn start(
     let mut db = s.db.clone();
     let mut tx = db.transaction().await?;
     require_admin(&mut tx, &s, &user).await?;
+    let scope = super::local::storage_scope(&s.config.s3);
     let export = lock_export(&mut tx, &id).await?;
-    let total = validate_mappings(&mut tx, &export, &body.mappings).await?;
-    let run = create_run(&mut tx, &export, &user.id, &body.mappings, total).await?;
+    check_storage(&mut tx, &id, &scope).await?;
+    // 原本の読み出しとサイズの照合は、新旧ともにリースを持つ取り込みジョブが行う。
+    let (total, approved) = validate_mappings(&mut tx, &export, &body.mappings).await?;
+    let run = create_run(&mut tx, &export, &user.id, approved, total, &scope).await?;
     tx.commit().await?;
     Ok(Json(run))
 }
@@ -479,10 +520,10 @@ pub(crate) async fn validate_mappings(
     tx: &mut toasty::Transaction<'_>,
     export: &Value,
     mappings: &[Mapping],
-) -> Result<i64, AppError> {
+) -> Result<(i64, Value), AppError> {
     let team = export["team_id"].as_str().unwrap_or_default().to_string();
-    // Slack チャンネル ID → (非公開か, 件数)
-    let known: HashMap<&str, (bool, i64)> = export["analysis"]["channels"]
+    // Slack チャンネル ID → (非公開か, 件数, アーカイブ済みか)
+    let known: HashMap<&str, (bool, i64, bool)> = export["analysis"]["channels"]
         .as_array()
         .map(|c| {
             c.iter()
@@ -492,18 +533,21 @@ pub(crate) async fn validate_mappings(
                         (
                             c["is_private"].as_bool().unwrap_or(false),
                             c["message_count"].as_i64().unwrap_or(0),
+                            c["is_archived"].as_bool().unwrap_or(false),
                         ),
                     ))
                 })
                 .collect()
         })
         .unwrap_or_default();
+    let mut approved = serde_json::to_value(mappings).map_err(|e| AppError::Internal(e.into()))?;
     let mut total_messages = 0i64;
     let mut seen_channels = HashSet::new();
     let mut new_names = HashSet::new();
     let mut targets = HashSet::new();
-    for mapping in mappings {
-        let Some(&(slack_private, count)) = known.get(mapping.slack_channel_id.as_str()) else {
+    for (entry, mapping) in approved.as_array_mut().into_iter().flatten().zip(mappings) {
+        let Some(&(slack_private, count, archived)) = known.get(mapping.slack_channel_id.as_str())
+        else {
             return Err(AppError::BadRequest(format!(
                 "Unknown Slack channel {}",
                 mapping.slack_channel_id
@@ -521,7 +565,9 @@ pub(crate) async fn validate_mappings(
         ensure_same_target(tx, &team, mapping).await?;
         match &mapping.action {
             MappingAction::Create {
-                name, is_private, ..
+                name,
+                is_private,
+                archive,
             } => {
                 // 非公開チャンネルの履歴を、メンバー以外も読める公開チャンネルに出さない
                 if slack_private && *is_private == Some(false) {
@@ -557,9 +603,12 @@ pub(crate) async fn validate_mappings(
                     &[&own],
                 )
                 .await?;
+                entry["archive"] = json!(reused.is_empty() && (archived || *archive));
                 if reused.first().is_some_and(|c| c["encrypted"] == true) {
                     return Err(crate::routes::e2ee_channels::plaintext_forbidden());
                 }
+                entry["is_private"] =
+                    json!(private || reused.first().is_some_and(|c| c["is_private"] == true));
                 if private && reused.first().is_some_and(|c| c["is_private"] != true) {
                     return Err(AppError::BadRequest(format!(
                         "Slack channel {} was imported into a public channel; it cannot be imported as private",
@@ -589,6 +638,7 @@ pub(crate) async fn validate_mappings(
                         mapping.slack_channel_id
                     )));
                 }
+                entry["is_private"] = found["is_private"].clone();
                 if !targets.insert(channel_id.as_str()) {
                     return Err(AppError::BadRequest(format!(
                         "Channel {channel_id} is a target of two Slack channels"
@@ -604,7 +654,7 @@ pub(crate) async fn validate_mappings(
     {
         return Err(AppError::BadRequest("Select at least one channel".into()));
     }
-    Ok(total_messages)
+    Ok((total_messages, approved))
 }
 
 /// エクスポートの ZIP を使って取り込むジョブを作る。`created_by` が新しく作るチャンネルの作成者になる。
@@ -612,22 +662,45 @@ pub(crate) async fn create_run(
     tx: &mut toasty::Transaction<'_>,
     export: &Value,
     created_by: &str,
-    mappings: &[Mapping],
+    mut approved: Value,
     total_messages: i64,
+    scope: &str,
 ) -> Result<Value, AppError> {
     let id = uuid::Uuid::new_v4().to_string();
-    let mappings = serde_json::to_string(mappings).map_err(|e| AppError::Internal(e.into()))?;
+    // 作成者はクライアント入力から受け取らず、開始時の解析結果をジョブに固定する。
+    let creators: std::collections::HashMap<_, _> = export["analysis"]["channels"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(|c| Some((c["slack_channel_id"].as_str()?, c["creator"].as_str()?)))
+        .collect();
+    for entry in approved.as_array_mut().into_iter().flatten() {
+        entry["count_version"] = export["analysis"]["count_version"].clone();
+        if let Some(creator) = entry["slack_channel_id"]
+            .as_str()
+            .and_then(|id| creators.get(id))
+        {
+            entry["creator"] = json!(creator);
+        }
+    }
+    let mappings = approved.to_string();
     toasty::sql::statement(
-        "INSERT INTO slack_import_jobs(id,created_by,status,file_name,file_size,storage_key,team_id,\
-         mappings,total_messages,source_id) \
-         SELECT $1,$2,'importing',file_name,file_size,storage_key,team_id,$3,$4::bigint,id \
-         FROM slack_import_jobs WHERE id=$5",
+        "WITH job AS (INSERT INTO slack_import_jobs(id,created_by,status,file_name,file_size,storage_key,team_id,\
+         mappings,total_messages,source_id,storage_scope) \
+         SELECT $1,$2,'importing',file_name,file_size,storage_key,team_id,$3,$4::bigint,id,$6 \
+         FROM slack_import_jobs WHERE id=$5 RETURNING id,mappings) \
+         INSERT INTO slack_import_approvals(job_id,slack_channel_id,action,channel_id,creator,is_private,archive) \
+         SELECT j.id,a.slack_channel_id,a.action,a.channel_id,a.creator,a.is_private,COALESCE(a.archive,false) FROM job j \
+         CROSS JOIN LATERAL jsonb_to_recordset(j.mappings::jsonb) \
+         AS a(slack_channel_id text,action text,channel_id text,creator text,is_private boolean,archive boolean) \
+         WHERE a.action IN ('existing','create')",
     )
     .bind(id.as_str())
     .bind(created_by)
     .bind(mappings.as_str())
     .bind(total_messages.to_string())
     .bind(export["id"].as_str().unwrap_or_default())
+    .bind(scope)
     .exec(tx)
     .await?;
     load_job(tx, &id).await
@@ -643,12 +716,18 @@ async fn fetch_files(
     let mut tx = db.transaction().await?;
     // トークンが設定されているかを、管理者でない人に推測させないよう、管理者の確認を先にする
     require_admin(&mut tx, &s, &user).await?;
-    if s.config.slack.import_bot_token.is_none() {
+    tx.commit().await?;
+    if call(&s, Command::HasBot).await?.0 != true {
         return Err(AppError::BadRequest(
             "SLACK_IMPORT_BOT_TOKEN is not configured".into(),
         ));
     }
+    let mut tx = db.transaction().await?;
+    require_admin(&mut tx, &s, &user).await?;
+    let scope = super::local::storage_scope(&s.config.s3);
+    check_storage(&mut tx, &id, &scope).await?;
     let job = load_job(&mut tx, &id).await?;
+    check_file_storage(&mut tx, &id, &scope).await?;
     let retryable = job["pending_files"].as_i64().unwrap_or(0)
         + job["failed_files"].as_i64().unwrap_or(0)
         + job["skipped_files"].as_i64().unwrap_or(0);
@@ -659,19 +738,11 @@ async fn fetch_files(
     }
     // トークンの権限を直した後などに備え、失敗した添付も試行回数を戻して再取得する。サイズの上限や取得を許可する
     // URL の設定を直した後に備え、それらが理由でスキップした添付も戻す (形式の非対応など、設定で変わらないものは戻さない)
-    toasty::sql::statement(
-        "UPDATE slack_files SET status='pending',attempts=0,error=NULL,lease_until=NULL,lease_token=NULL,updated_at=now() WHERE job_id=$1 AND (status='failed' \
-         OR (status='skipped' AND (error LIKE 'File exceeds%' OR error='Unsupported file URL')))",
-    )
-    .bind(id.as_str())
-    .exec(&mut tx)
-    .await?;
-    transition(
-        &mut tx,
-        "UPDATE slack_import_jobs SET status='fetching_files',processed_files=(SELECT count(*) FROM slack_files WHERE job_id=$1 AND status<>'pending'),available_at=now(),attempts=0,error=NULL,finished_at=NULL,updated_at=now() WHERE id=$1 AND status='completed'",
-        &[&id],
-    )
-    .await?;
+    toasty::sql::statement(include_str!("reset_files.sql"))
+        .bind(id.as_str())
+        .exec(&mut tx)
+        .await?;
+    transition(&mut tx, include_str!("restart_files.sql"), &[&id, &scope]).await?;
     let job = load_job(&mut tx, &id).await?;
     tx.commit().await?;
     Ok(Json(job))
@@ -686,6 +757,7 @@ async fn cancel(
     let mut db = s.db.clone();
     let mut tx = db.transaction().await?;
     require_admin(&mut tx, &s, &user).await?;
+    let scope = super::local::storage_scope(&s.config.s3);
     // 取り込みの開始 (lock_export) と入れ違わないよう、先に行をロックする
     query(
         &mut tx,
@@ -693,9 +765,30 @@ async fn cancel(
         &[&id],
     )
     .await?;
+    check_storage(&mut tx, &id, &scope).await?;
     let job = load_job(&mut tx, &id).await?;
     let status = job["status"].as_str().unwrap_or_default();
     let export = job["source_id"].is_null();
+    if export
+        && !query(
+            &mut tx,
+            "SELECT '{}'::text FROM slack_import_jobs WHERE id=$1 AND storage_scope IS NULL",
+            &[&id],
+        )
+        .await?
+        .is_empty()
+    {
+        return Err(AppError::Conflict("Unknown Slack ZIP storage".into()));
+    }
+    if export && status == "cancelled" {
+        tx.commit().await?;
+        let _ = call(&s, Command::Delete(id.clone(), scope)).await?;
+        let mut tx = db.transaction().await?;
+        query(&mut tx,"UPDATE slack_import_jobs SET error=NULL WHERE id=$1 AND source_id IS NULL AND status='cancelled' AND error='ZIP deletion pending' RETURNING '{}'::text",&[&id]).await?;
+        let current = load_job(&mut tx, &id).await?;
+        tx.commit().await?;
+        return Ok(Json(current));
+    }
     let allowed = if export {
         matches!(status, "uploading" | "ready" | "failed")
     } else {
@@ -729,9 +822,18 @@ async fn cancel(
     let job = load_job(&mut tx, &id).await?;
     tx.commit().await?;
     if export {
-        let key = format!("slack-imports/{id}/export.zip");
-        if let Err(e) = delete_storage_object(&s.s3_client, &s.config.s3.bucket, &key).await {
+        if let Err(e) = call(&s, Command::Delete(id.clone(), scope)).await {
             tracing::warn!(error = %e, import_id = %id, "Failed to delete cancelled Slack export");
+            let mut tx = db.transaction().await?;
+            query(&mut tx, "UPDATE slack_import_jobs SET error='ZIP deletion pending',available_at=now()
+               WHERE id=$1 AND status='cancelled' AND source_id IS NULL AND storage_key='slack-imports/'||id||'/export.zip'
+               RETURNING '{}'::text", &[&id]).await?;
+            let current = load_job(&mut tx, &id).await?;
+            tx.commit().await?;
+            if matches!(e, AppError::Conflict(_)) {
+                return Err(e);
+            }
+            return Ok(Json(current));
         }
     }
     Ok(Json(job))
