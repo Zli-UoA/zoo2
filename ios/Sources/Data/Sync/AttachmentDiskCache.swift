@@ -3,13 +3,20 @@ import CryptoKit
 import Foundation
 import ImageIO
 
+/// 添付の保存する版。タイムラインの画像は縮小版（`thumbnail`）、拡大表示・保存・PDF は原本（`original`）。
+enum AttachmentVariant: String, Sendable, Hashable {
+    case original
+    case thumbnail
+}
+
 // SyncCacheのactor内だけで操作し、失効確認とファイル保存の間に別の処理を挟まない。
 struct AttachmentDiskCache: Sendable {
     let directory: URL
     var maximumBytes = 256 * 1024 * 1024
 
-    func load(_ attachment: MessageAttachment, account: String, channelID: String, namespace: String = "default") throws -> Data? {
-        let url = file(attachment.id, account: account, channelID: channelID, namespace: namespace)
+    func load(_ attachment: MessageAttachment, account: String, channelID: String, namespace: String = "default",
+              variant: AttachmentVariant = .original) throws -> Data? {
+        let url = file(attachment.id, account: account, channelID: channelID, namespace: namespace, variant: variant)
         guard FileManager.default.fileExists(atPath: url.path) else { return nil }
         let data = try Data(contentsOf: url)
         guard Self.valid(data, attachment: attachment) else {
@@ -20,9 +27,10 @@ struct AttachmentDiskCache: Sendable {
         return data
     }
 
-    func store(_ data: Data, attachment: MessageAttachment, account: String, channelID: String, namespace: String = "default") throws {
+    func store(_ data: Data, attachment: MessageAttachment, account: String, channelID: String, namespace: String = "default",
+               variant: AttachmentVariant = .original) throws {
         guard data.count <= maximumBytes, Self.valid(data, attachment: attachment) else { return }
-        let url = file(attachment.id, account: account, channelID: channelID, namespace: namespace)
+        let url = file(attachment.id, account: account, channelID: channelID, namespace: namespace, variant: variant)
         try FileManager.default.createDirectory(at: url.deletingLastPathComponent(), withIntermediateDirectories: true)
         try data.write(to: url, options: [.atomic, .completeFileProtectionUntilFirstUserAuthentication])
         do {
@@ -37,8 +45,14 @@ struct AttachmentDiskCache: Sendable {
         var url = accountDirectory(account)
         if let channelID { url.appendPathComponent(Self.digest(channelID)) }
         if let namespace { url.appendPathComponent(Self.digest(namespace)) }
-        if let attachmentID { url.appendPathComponent(Self.digest(attachmentID.lowercased())) }
-        try removeIfPresent(url)
+        guard let attachmentID else { return try removeIfPresent(url) }
+        // 1 つの添付の原本と縮小版を、どちらも消す。
+        var failure: (any Error)?
+        for variant in [AttachmentVariant.original, .thumbnail] {
+            do { try removeIfPresent(url.appendingPathComponent(Self.digest(Self.fileKey(attachmentID, variant: variant)))) }
+            catch { if failure == nil { failure = error } }
+        }
+        if let failure { throw failure }
     }
 
     func removeOrphans(keeping namespaces: Set<String>) {
@@ -68,9 +82,17 @@ struct AttachmentDiskCache: Sendable {
 
     private func accountDirectory(_ account: String) -> URL { directory.appendingPathComponent(Self.digest(account)) }
 
-    private func file(_ id: String, account: String, channelID: String, namespace: String) -> URL {
+    private func file(_ id: String, account: String, channelID: String, namespace: String, variant: AttachmentVariant) -> URL {
         accountDirectory(account).appendingPathComponent(Self.digest(channelID)).appendingPathComponent(Self.digest(namespace))
-            .appendingPathComponent(Self.digest(id.lowercased()))
+            .appendingPathComponent(Self.digest(Self.fileKey(id, variant: variant)))
+    }
+
+    /// 原本は従来どおり添付 ID だけ（保存済みのファイルをそのまま使う）。縮小版は別の名前にする。
+    private static func fileKey(_ id: String, variant: AttachmentVariant) -> String {
+        switch variant {
+        case .original: id.lowercased()
+        case .thumbnail: id.lowercased() + ":thumbnail"
+        }
     }
 
     private static func digest(_ value: String) -> String {
