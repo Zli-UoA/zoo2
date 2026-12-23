@@ -12,14 +12,7 @@ struct Messages;
 
 impl MessageMaintenance for Messages {
     async fn suppress_app_events(&self, tx: &mut toasty::Transaction<'_>) -> Result<(), Error> {
-        super::worker::suppress_app_events(tx)
-            .await
-            .map_err(|error| match error {
-                AppError::Database(error) => Error::Database(error),
-                AppError::NotFound(error) => Error::NotFound(error),
-                AppError::Internal(error) => Error::Internal(error),
-                error => Error::Internal(error.into()),
-            })
+        Ok(super::worker::suppress_app_events(tx).await?)
     }
 
     async fn reformat_message(

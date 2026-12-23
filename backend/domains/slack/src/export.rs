@@ -13,7 +13,7 @@ use std::{
 use serde::{Deserialize, Serialize};
 use zip::ZipArchive;
 
-use crate::error::AppError;
+use crate::Error;
 
 /// JSON 1 ファイルあたりの上限。壊れた / 悪意ある ZIP でメモリを使い切らないようにする。
 /// 読み込んだバイト列と解析後の構造を同時に持つので、backend の memory limit (512Mi) より十分小さくする。
@@ -197,7 +197,7 @@ impl SlackFile {
             && self.is_visible_file()
     }
 
-    pub(super) fn is_visible_file(&self) -> bool {
+    pub fn is_visible_file(&self) -> bool {
         !matches!(
             self.mode.as_deref(),
             Some("tombstone" | "hidden_by_limit" | "external")
@@ -215,7 +215,7 @@ impl SlackFile {
 }
 
 /// チャンネル参加・トピック変更などのシステムメッセージは取り込まない
-use citadel_slack::SKIPPED_SUBTYPES;
+use crate::SKIPPED_SUBTYPES;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct SlackForwardRef {
@@ -243,7 +243,7 @@ pub fn parse_slack_archive_url(url: &str) -> Option<SlackForwardRef> {
     }
     let split = digits.len() - 6;
     let ts = format!("{}.{}", &digits[..split], &digits[split..]);
-    if !crate::slack::is_valid_ts(&ts) {
+    if !crate::is_valid_ts(&ts) {
         return None;
     }
     Some(SlackForwardRef {
@@ -260,7 +260,7 @@ fn is_valid_slack_channel_id(value: &str) -> bool {
 /// すでに 6 桁以上の場合はそのまま保つ。
 pub fn canonical_slack_ts(ts: &str) -> Option<String> {
     let trimmed = ts.trim();
-    if !crate::slack::is_valid_ts(trimmed) {
+    if !crate::is_valid_ts(trimmed) {
         return None;
     }
     let (secs, frac) = trimmed.split_once('.').unwrap_or((trimmed, ""));
@@ -291,7 +291,7 @@ impl SlackMessage {
             .and_then(|o| o.get("ts"))
             .and_then(|ts| ts.as_str())
             .or(self.original_ts.as_deref())
-            .filter(|ts| crate::slack::is_valid_ts(ts))
+            .filter(|ts| crate::is_valid_ts(ts))
     }
 
     /// 削除の記録 (`message_deleted`) が指す、削除された元の投稿の `ts`。
@@ -324,14 +324,14 @@ impl SlackMessage {
                 .is_none_or(|t| !(t.starts_with("channel_") || t.starts_with("group_")))
     }
 
-    pub(super) fn posted_ts(&self) -> Option<&str> {
-        crate::slack::is_valid_ts(&self.ts).then_some(self.ts.as_str())
+    pub fn posted_ts(&self) -> Option<&str> {
+        crate::is_valid_ts(&self.ts).then_some(self.ts.as_str())
     }
 
-    pub(super) fn edited_ts(&self) -> Option<&str> {
+    pub fn edited_ts(&self) -> Option<&str> {
         let posted = self.posted_ts()?;
         let edited = self.edited.as_ref()?.ts.as_str();
-        (crate::slack::is_valid_ts(edited) && compare_ts(edited, posted).is_gt()).then_some(edited)
+        (crate::is_valid_ts(edited) && compare_ts(edited, posted).is_gt()).then_some(edited)
     }
 
     fn has_importable_identity(&self) -> bool {
@@ -344,7 +344,7 @@ impl SlackMessage {
     }
 
     // ZIP では取得済み添付の ID だけが残る編集も数える。保存時に実添付を照合する。
-    pub(super) fn is_zip_candidate(&self, team: &str) -> bool {
+    pub fn is_zip_candidate(&self, team: &str) -> bool {
         self.is_importable_for_team(Some(team))
             || (self.has_importable_identity()
                 && self.edited_ts().is_some()
@@ -420,7 +420,7 @@ impl SlackMessage {
     }
 
     // 後続のカード本文は取り込まず、転送元だけを元の順序で補う。
-    pub(super) fn merge_forwards(&mut self, rest: &[&Self]) {
+    pub fn merge_forwards(&mut self, rest: &[&Self]) {
         let mut seen: std::collections::HashSet<_> = self.attachments.iter().cloned().collect();
         for item in rest.iter().flat_map(|next| &next.attachments) {
             if Self::is_resolvable_forwarded_attachment(item) && seen.insert(item.clone()) {
@@ -440,7 +440,7 @@ impl SlackMessage {
             };
             if seen.insert((found.slack_channel_id.clone(), found.ts.clone())) {
                 refs.push(found);
-                if refs.len() >= crate::routes::forwards::MAX_FORWARDED_MESSAGES_PER_MESSAGE {
+                if refs.len() >= crate::MAX_FORWARDED_MESSAGES_PER_MESSAGE {
                     break;
                 }
             }
@@ -497,13 +497,9 @@ impl SlackMessage {
             .join("\n")
     }
 
-    /// blocks と attachments を部品の木にする。リンクの展開 (unfurl) は zoo 側で表示するので除く。
-    /// blocks が本文と同じ rich_text だけなら、blocks は使わない (本文をそのまま表示する)。
-    /// 部品にするものがなければ None。操作部品は押せない状態になる。
-    pub fn components(
-        &self,
-        resolver: &impl super::convert::Resolver,
-    ) -> Option<crate::components::Document> {
+    /// Component input with forwarded attachments removed. Rich-text-only
+    /// blocks repeat the body and are omitted.
+    pub fn component_payload(&self) -> Option<serde_json::Value> {
         let blocks: Vec<&serde_json::Value> = if self
             .blocks
             .iter()
@@ -522,18 +518,18 @@ impl SlackMessage {
         if blocks.is_empty() && attachments.is_empty() {
             return None;
         }
-        let body =
-            serde_json::json!({ "text": self.text, "blocks": blocks, "attachments": attachments });
-        crate::components::slack_message(&body, resolver, "slack_import")
-            .ok()
-            .and_then(|i| i.doc)
+        Some(serde_json::json!({
+            "text": self.text,
+            "blocks": blocks,
+            "attachments": attachments,
+        }))
     }
 
     /// スレッドの返信なら親の ts
     pub fn parent_ts(&self) -> Option<&str> {
         self.thread_ts
             .as_deref()
-            .filter(|t| *t != self.ts && crate::slack::is_valid_ts(t))
+            .filter(|t| *t != self.ts && crate::is_valid_ts(t))
     }
 }
 
@@ -557,21 +553,21 @@ pub struct ExportArchive<R> {
 }
 
 impl ExportArchive<File> {
-    pub fn open(path: &Path) -> Result<Self, AppError> {
-        let file = File::open(path).map_err(|e| AppError::Internal(e.into()))?;
+    pub fn open(path: &Path) -> Result<Self, Error> {
+        let file = File::open(path).map_err(|e| Error::Internal(e.into()))?;
         Self::new(file)
     }
 }
 
 impl<R: Read + Seek> ExportArchive<R> {
-    pub fn new(reader: R) -> Result<Self, AppError> {
+    pub fn new(reader: R) -> Result<Self, Error> {
         let zip = ZipArchive::new(reader)
-            .map_err(|e| AppError::BadRequest(format!("Not a valid ZIP archive: {e}")))?;
+            .map_err(|e| Error::BadRequest(format!("Not a valid ZIP archive: {e}")))?;
         let names: Vec<String> = zip
             .file_names()
             .map(|name| name.map(|name| name.into_owned()))
             .collect::<Result<_, _>>()
-            .map_err(|e| AppError::BadRequest(format!("Invalid ZIP entry name: {e}")))?;
+            .map_err(|e| Error::BadRequest(format!("Invalid ZIP entry name: {e}")))?;
         let channels_entry = names
             .iter()
             .filter(|n| {
@@ -579,9 +575,7 @@ impl<R: Read + Seek> ExportArchive<R> {
                 base == "channels.json" && n.matches('/').count() <= 1
             })
             .min_by_key(|n| n.len())
-            .ok_or_else(|| {
-                AppError::BadRequest("channels.json was not found in the export".into())
-            })?;
+            .ok_or_else(|| Error::BadRequest("channels.json was not found in the export".into()))?;
         let prefix = channels_entry
             .strip_suffix("channels.json")
             .unwrap_or("")
@@ -615,40 +609,35 @@ impl<R: Read + Seek> ExportArchive<R> {
         })
     }
 
-    fn read_json<T: for<'de> Deserialize<'de>>(
-        &mut self,
-        name: &str,
-    ) -> Result<Option<T>, AppError> {
+    fn read_json<T: for<'de> Deserialize<'de>>(&mut self, name: &str) -> Result<Option<T>, Error> {
         let mut entry = match self.zip.by_name(name) {
             Ok(entry) => entry,
             Err(zip::result::ZipError::FileNotFound) => return Ok(None),
             Err(e) => {
-                return Err(AppError::BadRequest(format!(
-                    "Broken ZIP entry {name}: {e}"
-                )));
+                return Err(Error::BadRequest(format!("Broken ZIP entry {name}: {e}")));
             }
         };
         if entry.size() > MAX_JSON_ENTRY_SIZE {
-            return Err(AppError::BadRequest(format!("{name} is too large")));
+            return Err(Error::BadRequest(format!("{name} is too large")));
         }
         let mut buf = Vec::with_capacity(entry.size() as usize);
         (&mut entry)
             .take(MAX_JSON_ENTRY_SIZE + 1)
             .read_to_end(&mut buf)
-            .map_err(|e| AppError::BadRequest(format!("Broken ZIP entry {name}: {e}")))?;
+            .map_err(|e| Error::BadRequest(format!("Broken ZIP entry {name}: {e}")))?;
         serde_json::from_slice(&buf)
             .map(Some)
-            .map_err(|e| AppError::BadRequest(format!("Invalid JSON in {name}: {e}")))
+            .map_err(|e| Error::BadRequest(format!("Invalid JSON in {name}: {e}")))
     }
 
-    pub fn users(&mut self) -> Result<Vec<SlackUser>, AppError> {
+    pub fn users(&mut self) -> Result<Vec<SlackUser>, Error> {
         let name = format!("{}users.json", self.prefix);
         Ok(self.read_json(&name)?.unwrap_or_default())
     }
 
     /// 公開チャンネル (`channels.json`) と非公開チャンネル (`groups.json`)。
     /// DM / グループ DM はユーザー連携後の差分同期 (#292) で扱う。
-    pub fn channels(&mut self) -> Result<Vec<SlackChannel>, AppError> {
+    pub fn channels(&mut self) -> Result<Vec<SlackChannel>, Error> {
         let public: Vec<SlackChannel> = self
             .read_json(&format!("{}channels.json", self.prefix))?
             .unwrap_or_default();
@@ -669,7 +658,7 @@ impl<R: Read + Seek> ExportArchive<R> {
             .unwrap_or_default()
     }
 
-    pub fn messages(&mut self, entry: &str) -> Result<Vec<SlackMessage>, AppError> {
+    pub fn messages(&mut self, entry: &str) -> Result<Vec<SlackMessage>, Error> {
         let mut messages: Vec<SlackMessage> = self.read_json(entry)?.unwrap_or_default();
         // スレッドの親を返信より先に入れるため ts 順にそろえる
         messages.sort_by(|a, b| compare_ts(&a.ts, &b.ts));
@@ -677,7 +666,7 @@ impl<R: Read + Seek> ExportArchive<R> {
     }
 
     /// チャンネル一覧と取り込み対象のメッセージ数を数える
-    pub fn summarize(&mut self) -> Result<(String, Vec<ChannelSummary>, usize), AppError> {
+    pub fn summarize(&mut self) -> Result<(String, Vec<ChannelSummary>, usize), Error> {
         let users = self.users()?;
         // 共有チャンネルなどで別のワークスペースのユーザーが混ざることがあるので、最も多い team_id を使う。
         // 取れない ZIP は連携 (#291) で付け替えられないので受け付けない。
@@ -692,7 +681,7 @@ impl<R: Read + Seek> ExportArchive<R> {
             .max_by(|a, b| a.1.cmp(&b.1).then(b.0.cmp(a.0)))
             .map(|(team, _)| team.to_string())
             .ok_or_else(|| {
-                AppError::BadRequest(
+                Error::BadRequest(
                     "users.json does not contain a team_id; export the workspace from Slack again"
                         .into(),
                 )
@@ -735,24 +724,9 @@ pub fn compare_ts(a: &str, b: &str) -> std::cmp::Ordering {
 }
 
 #[cfg(test)]
-pub(crate) mod tests {
-    use super::*;
-    use std::io::{Cursor, Write};
-
-    /// テスト用のエクスポート ZIP を作る
-    pub fn build_zip(prefix: &str, files: &[(&str, serde_json::Value)]) -> Vec<u8> {
-        let mut buf = Cursor::new(Vec::new());
-        {
-            let mut zip = zip::ZipWriter::new(&mut buf);
-            let options = zip::write::SimpleFileOptions::default();
-            for (name, value) in files {
-                zip.start_file(format!("{prefix}{name}"), options).unwrap();
-                zip.write_all(value.to_string().as_bytes()).unwrap();
-            }
-            zip.finish().unwrap();
-        }
-        buf.into_inner()
-    }
+mod tests {
+    use super::{test_support::build_zip, *};
+    use std::io::Cursor;
 
     fn sample(prefix: &str) -> Vec<u8> {
         build_zip(
@@ -1042,15 +1016,6 @@ pub(crate) mod tests {
         }));
         assert_eq!(many.forwarded_refs(None).len(), 5);
 
-        struct NoopResolver;
-        impl crate::slack::convert::Resolver for NoopResolver {
-            fn user_name(&self, _: &str) -> Option<String> {
-                None
-            }
-            fn channel_name(&self, _: &str) -> Option<String> {
-                None
-            }
-        }
         // `from_url` の無い転送・引用添付でも本文 (`attachments_text`) やカード (`components`) へ転記しない
         let commentless_no_from_url = message(serde_json::json!({
             "ts": "1704070005.000100",
@@ -1068,7 +1033,7 @@ pub(crate) mod tests {
         // 他ワークスペースの転送のみの投稿は取り込み時に空投稿にしない
         assert!(!commentless_no_from_url.is_importable_for_team(Some("TOTHER")));
         assert_eq!(commentless_no_from_url.attachments_text(), "");
-        assert!(commentless_no_from_url.components(&NoopResolver).is_none());
+        assert!(commentless_no_from_url.component_payload().is_none());
         assert_eq!(
             commentless_no_from_url.forwarded_refs(Some("TMAIN")),
             vec![SlackForwardRef {
@@ -1092,7 +1057,7 @@ pub(crate) mod tests {
             unresolvable_share.attachments_text(),
             "legacy fallback quote"
         );
-        assert!(unresolvable_share.components(&NoopResolver).is_some());
+        assert!(unresolvable_share.component_payload().is_some());
 
         // Slack の短い ts（小数部 1 桁）とパーマリンク表記（6 桁）は同一の正規化 ts に揃い重複排除される
         let short_ts_and_permalink = message(serde_json::json!({
@@ -1124,5 +1089,25 @@ pub(crate) mod tests {
         // 親が他ワークスペース転送のみで取り込み対象外でも、スレッド探索対象には含める
         assert!(!commentless_no_from_url.is_importable_for_team(Some("TOTHER")));
         assert!(commentless_no_from_url.is_thread_root_candidate());
+    }
+}
+
+#[cfg(any(test, feature = "test-support"))]
+pub mod test_support {
+    use std::io::{Cursor, Write};
+
+    /// テスト用のエクスポート ZIP を作る
+    pub fn build_zip(prefix: &str, files: &[(&str, serde_json::Value)]) -> Vec<u8> {
+        let mut buf = Cursor::new(Vec::new());
+        {
+            let mut zip = zip::ZipWriter::new(&mut buf);
+            let options = zip::write::SimpleFileOptions::default();
+            for (name, value) in files {
+                zip.start_file(format!("{prefix}{name}"), options).unwrap();
+                zip.write_all(value.to_string().as_bytes()).unwrap();
+            }
+            zip.finish().unwrap();
+        }
+        buf.into_inner()
     }
 }

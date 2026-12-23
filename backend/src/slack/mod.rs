@@ -4,7 +4,7 @@ pub mod backfill_forwards;
 pub mod convert;
 pub mod crypto;
 pub mod events;
-pub mod export;
+pub use citadel_slack::export;
 pub mod hints;
 pub mod import;
 pub mod legacy_card;

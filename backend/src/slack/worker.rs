@@ -2441,7 +2441,11 @@ pub(super) async fn render_message(
         ctx.user(tx, &mentioned, None).await?;
     }
     let content = mrkdwn_to_mfm(&message.text, &*ctx);
-    let doc = message.components(&*ctx);
+    let doc = message.component_payload().and_then(|payload| {
+        crate::components::slack_message(&payload, &*ctx, "slack_import")
+            .ok()
+            .and_then(|ingested| ingested.doc)
+    });
     let components = doc.as_ref().map(|d| d.to_json()).unwrap_or_default();
     // 本文が部品にしかない bot 投稿は、部品の文字を本文にも入れる (通知・一覧・旧クライアント用)。
     // 部品にできなかったときも、fallback などの文字列を残して投稿が欠けないようにする。
@@ -5089,7 +5093,7 @@ mod tests {
         let zoo_channel_name = format!("mention_link_{}", uuid::Uuid::new_v4().simple());
         let linked_user = uuid::Uuid::new_v4().to_string();
         let linked_name = format!("linked_{}", uuid::Uuid::new_v4().simple());
-        let zip = super::super::export::tests::build_zip(
+        let zip = super::super::export::test_support::build_zip(
             "",
             &[
                 (
@@ -5303,7 +5307,7 @@ mod tests {
         let channel_name = format!("zip_reimport_{}", uuid::Uuid::new_v4().simple());
         let placeholder = super::super::user_id(&team, &slack_user);
         let test_result: anyhow::Result<()> = async {
-            let first_zip = super::super::export::tests::build_zip(
+            let first_zip = super::super::export::test_support::build_zip(
             "",
             &[
                 (
@@ -5322,7 +5326,7 @@ mod tests {
                 ),
             ],
         );
-        let second_zip = super::super::export::tests::build_zip(
+        let second_zip = super::super::export::test_support::build_zip(
             "",
             &[
                 (
@@ -5569,7 +5573,7 @@ mod tests {
         let channel_id = uuid::Uuid::new_v4().to_string();
         let real_user = uuid::Uuid::new_v4().to_string();
         let test_result: anyhow::Result<()> = async {
-        let zip = super::super::export::tests::build_zip(
+        let zip = super::super::export::test_support::build_zip(
             "",
             &[
                 (
@@ -6755,7 +6759,7 @@ mod tests {
 
     #[test]
     fn archive_fallback_names_come_only_from_public_channels() -> anyhow::Result<()> {
-        let zip = super::super::export::tests::build_zip(
+        let zip = super::super::export::test_support::build_zip(
             "",
             &[
                 (
@@ -7220,7 +7224,7 @@ mod tests {
         let upub = super::super::user_id(&team, "UPUB");
         let useed = super::super::user_id(&team, "U-SEED");
         let test_result: anyhow::Result<()> = async {
-            let zip = super::super::export::tests::build_zip(
+            let zip = super::super::export::test_support::build_zip(
                 "",
                 &[
                     (

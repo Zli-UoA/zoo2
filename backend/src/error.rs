@@ -517,15 +517,30 @@ impl From<AppError> for citadel_apps::AppError {
     }
 }
 
-use citadel_slack::Error;
-
-impl From<Error> for AppError {
-    fn from(error: Error) -> Self {
+impl From<citadel_slack::Error> for AppError {
+    fn from(error: citadel_slack::Error) -> Self {
+        use citadel_slack::Error;
         match error {
-            Error::Unauthorized(error) => AppError::Unauthorized(error),
+            Error::Unauthorized(error) => Self::Unauthorized(error),
+            Error::BadRequest(error) => Self::BadRequest(error),
+            Error::Conflict(error) => Self::Conflict(error),
             Error::Database(error) => AppError::from(error),
             Error::NotFound(error) => AppError::NotFound(error),
             Error::Internal(error) => AppError::Internal(error),
+        }
+    }
+}
+
+impl From<AppError> for citadel_slack::Error {
+    fn from(error: AppError) -> Self {
+        match error {
+            AppError::Database(error) => Self::Database(error),
+            AppError::NotFound(error) => Self::NotFound(error),
+            AppError::Internal(error) => Self::Internal(error),
+            AppError::BadRequest(error) => Self::BadRequest(error),
+            AppError::Conflict(error) => Self::Conflict(error),
+            AppError::Unauthorized(error) => Self::Unauthorized(error),
+            error => Self::Internal(error.into()),
         }
     }
 }

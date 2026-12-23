@@ -25,3 +25,15 @@ pub(crate) async fn query(
         })
         .collect()
 }
+
+pub(crate) async fn one(
+    tx: &mut toasty::Transaction<'_>,
+    sql: &str,
+    params: &[&str],
+) -> Result<Value, Error> {
+    query(tx, sql, params)
+        .await?
+        .into_iter()
+        .next()
+        .ok_or_else(|| Error::NotFound("App resource not found".into()))
+}
