@@ -401,7 +401,7 @@ Rust は `ENVIRONMENT=production`・`DEV_AUTH_ENABLED=false` で起動し、受�
 
 #### フロントの OIDC PKCE ログイン
 
-SPA は `VITE_OIDC_ISSUER`・`VITE_OIDC_CLIENT_ID`・`VITE_OIDC_REDIRECT_URI`（既定 `${origin}/auth/callback`）・`VITE_OIDC_SCOPE`（既定 `openid profile`）・`VITE_OIDC_RESOURCE`（任意）・`VITE_OIDC_POST_LOGOUT_REDIRECT_URI` をビルド時に埋め込み、Authorization Code + PKCE (S256) でログインします。未設定（空）なら従来どおり dev の `X-Dev-User` で動きます。値は `infra/compose.stack.yaml` の frontend の build args に渡します。AuthZ では `VITE_OIDC_RESOURCE` を resource identifier に設定しないと opaque token が発行されるため、バックエンドの JWT 検証が通りません。`state` / `nonce` / `code_verifier` は `sessionStorage` に一時保存し、コールバックで使い切りにします。access tokenとid tokenは同じタブの `sessionStorage` に保持し、再読み込み時に復元します。認証設定が変わった場合やログアウト時には破棄します。
+SPA は `VITE_OIDC_ISSUER`・`VITE_OIDC_CLIENT_ID`・`VITE_OIDC_REDIRECT_URI`（既定 `${origin}/auth/callback`）・`VITE_OIDC_SCOPE`（既定 `openid profile`）・`VITE_OIDC_RESOURCE`（任意）・`VITE_OIDC_POST_LOGOUT_REDIRECT_URI` をビルド時に埋め込み、Authorization Code + PKCE (S256) でログインします。未設定（空）なら従来どおり dev の `X-Dev-User` で動きます。値は `infra/compose.stack.yaml` の frontend の build args に渡します。AuthZ では `VITE_OIDC_RESOURCE` を resource identifier に設定しないと opaque token が発行されるため、バックエンドの JWT 検証が通りません。`state` / `nonce` / `code_verifier` は `sessionStorage` に一時保存し、コールバックで使い切りにします。資格情報は IndexedDB に保持し、認証設定が一致すれば新しいタブや PWA でも復元します。
 
 `VITE_OIDC_*` は **ビルド時に静的ファイルへ埋め込まれる**ため、変更したら `frontend` イメージを再ビルドしてください（コンテナの再起動だけでは反映されません）。
 
@@ -423,9 +423,9 @@ SPA は `VITE_OIDC_ISSUER`・`VITE_OIDC_CLIENT_ID`・`VITE_OIDC_REDIRECT_URI`（
 
 バックエンドは初回ログイン (JIT プロビジョニング) 時に Discovery の `userinfo_endpoint` をアクセストークン付きで呼び出し、`preferred_username` / `name` からユーザー名と表示名を設定します。UserInfo の取得に失敗した場合は `user` にフォールバックしてログインを継続します。既存ユーザーは、表示名が旧フォールバック値 `user` のままで本人が未編集の場合に限り、再ログイン時に一度だけ UserInfo から補正します。
 
-リロード後はsessionStorageからトークンと更新セッションの識別子を復元し、再認可が必要になるまではauthorizeへの往復を省きます。AuthZのclientで`offline_access`を許可し、SPAが同scopeを要求して本人が同意すると、更新トークンで自動更新します。更新はSharedWorkerへ集約し、複製タブにも最新の結果を共有します。最新の更新状態はIndexedDBに保存し、Worker終了後も復元します。対応APIが使えない環境では更新トークンを保存しません。
+AuthZ の client で `offline_access` を許可し、SPA が同 scope を要求して本人が同意すると、更新トークンで自動更新します。更新は SharedWorker またはページ側で同じ Web Lock を使って直列化し、結果を IndexedDB で共有します。端末内の未使用期限は30日です。
 
-ログアウト・セッション破棄ではメモリとsessionStorageを消し、Workerの資格情報も終了させます。タブを閉じただけではIndexedDBの状態は残ります。24時間以上使われていない資格情報は次回Worker利用時の掃除で消します。終了記録は古い複製タブからの再利用を防ぐため残します。通信結果が不明な更新は再送せず再認可し、APIの401も認証復旧へ進みます。AuthZ側の更新トークンをrevokeする処理は含みません。KanidmはRP-initiated logout（`end_session_endpoint`）を公開していないため、Kanidmのセッション自体を終えるにはKanidm側でログアウトしてください。保存期間と信頼境界は[認証ワーカーの設計](../docs/oidc-refresh.md)を参照してください。
+ログアウトでは全タブでセッションを終了します。API の401では共有認証層で更新を試み、送信済みで結果が不明な更新トークンの再送を防ぎます。保存期間、対応ブラウザー、信頼境界は[認証ワーカーの設計](../docs/oidc-refresh.md)を参照してください。Kanidm のセッションを終了するには Kanidm 側でログアウトしてください。
 
 SPA は IdP の Discovery / token エンドポイントをブラウザから直接叩くため、IdP 側で SPA のオリジンに CORS を許可する必要があります（Kanidm は OAuth2 クライアントに設定した redirect origin に応じて CORS を返します）。CSP の `connect-src` には `CSP_CONNECT_SRC` で IdP のオリジンを追加します。
 
