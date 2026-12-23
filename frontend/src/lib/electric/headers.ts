@@ -4,6 +4,8 @@ import {
   getToken as defaultGetToken,
   notifyAuthorized,
   notifyUnauthorized,
+  recoverRejectedToken,
+  isTokenStillRejected,
   type AuthorizedHandler,
   type TokenProvider,
   type UnauthorizedHandler,
@@ -126,7 +128,13 @@ export function createShapeFetch(source: ShapeFetchSource = {}): typeof fetch {
   const apiBaseUrl = source.apiBaseUrl ?? "";
   const telemetry = source.telemetry ?? true;
 
-  return async (input, init) => {
+  const fetchShape: typeof fetch = (input, init) => send(input, init);
+
+  async function send(
+    input: Parameters<typeof fetch>[0],
+    init?: RequestInit,
+    retryToken?: string,
+  ): Promise<Response> {
     const authSessionGeneration = getAuthSessionGeneration();
     if (
       source.authSessionGeneration !== undefined &&
@@ -140,7 +148,7 @@ export function createShapeFetch(source: ShapeFetchSource = {}): typeof fetch {
       if (devUserId) {
         headers.set("X-Dev-User", devUserId);
       }
-      const token = await getToken({ signal: init?.signal ?? undefined });
+      const token = retryToken ?? (await getToken({ signal: init?.signal ?? undefined }));
       if (token) {
         headers.set("Authorization", `Bearer ${token}`);
       }
@@ -207,7 +215,28 @@ export function createShapeFetch(source: ShapeFetchSource = {}): typeof fetch {
         authSessionGeneration === getAuthSessionGeneration() &&
         authRequestGeneration === getAuthRequestGeneration()
       ) {
-        onUnauthorized();
+        const recovered =
+          !retryToken && source.getToken === undefined && source.onUnauthorized === undefined
+            ? await recoverRejectedToken(headers)
+            : null;
+        const stillRejected = !retryToken || (await isTokenStillRejected(headers));
+        if (
+          !init?.signal?.aborted &&
+          authSessionGeneration === getAuthSessionGeneration() &&
+          authRequestGeneration === getAuthRequestGeneration()
+        ) {
+          if (
+            recovered &&
+            (init?.method === undefined || init.method === "GET") &&
+            (typeof Request === "undefined" ||
+              !(input instanceof Request) ||
+              input.method === "GET")
+          ) {
+            void response.body?.cancel().catch(() => {});
+            return send(input, init, recovered);
+          }
+          if (!recovered && stillRejected) onUnauthorized();
+        }
       } else if (
         response.ok &&
         authSessionGeneration === getAuthSessionGeneration() &&
@@ -217,5 +246,6 @@ export function createShapeFetch(source: ShapeFetchSource = {}): typeof fetch {
       }
     }
     return response;
-  };
+  }
+  return fetchShape;
 }

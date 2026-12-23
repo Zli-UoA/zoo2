@@ -7,6 +7,8 @@ import {
   currentAuthGenerations,
   notifyAuthorized,
   notifyUnauthorized,
+  recoverRejectedToken,
+  isTokenStillRejected,
   type AuthGenerations,
   type AuthorizedHandler,
   type TokenProvider,
@@ -230,7 +232,11 @@ export function createApiClient(options: ApiClientOptions = {}): ApiClient & Boo
     }
   }
 
-  async function request<T>(path: string, requestOptions: RequestOptions = {}): Promise<T> {
+  async function request<T>(
+    path: string,
+    requestOptions: RequestOptions = {},
+    retryToken?: string,
+  ): Promise<T> {
     const authSessionGeneration = getAuthSessionGeneration();
     const authRequestGeneration = getAuthRequestGeneration();
     const tokenProviderGeneration = getTokenProviderGeneration();
@@ -257,6 +263,10 @@ export function createApiClient(options: ApiClientOptions = {}): ApiClient & Boo
       requestOptions.signal,
     );
     assertRequestStillValid(requestOptions.signal, authSessionGeneration, tokenProviderGeneration);
+    if (retryToken) {
+      headers.set("Authorization", `Bearer ${retryToken}`);
+      authHeaders.set("Authorization", `Bearer ${retryToken}`);
+    }
     lastAuthHeaders = new Headers(authHeaders);
     const url = joinUrl(baseUrl, path);
     const startedAt = Date.now();
@@ -317,7 +327,23 @@ export function createApiClient(options: ApiClientOptions = {}): ApiClient & Boo
         authSessionGeneration === getAuthSessionGeneration() &&
         authRequestGeneration === getAuthRequestGeneration()
       ) {
-        onUnauthorized();
+        const recovered =
+          !retryToken && options.getToken === undefined && options.onUnauthorized === undefined
+            ? await abortable(recoverRejectedToken(headers), requestOptions.signal)
+            : null;
+        const stillRejected =
+          !retryToken || (await abortable(isTokenStillRejected(headers), requestOptions.signal));
+        assertRequestStillValid(
+          requestOptions.signal,
+          authSessionGeneration,
+          tokenProviderGeneration,
+        );
+        if (authRequestGeneration === getAuthRequestGeneration()) {
+          if (recovered && !hasBody && (method === "GET" || method === "HEAD")) {
+            return request<T>(path, requestOptions, recovered);
+          }
+          if (!recovered && stillRejected) onUnauthorized();
+        }
       }
       throw new ApiError(
         response.status,
@@ -336,7 +362,7 @@ export function createApiClient(options: ApiClientOptions = {}): ApiClient & Boo
     return body as T;
   }
 
-  async function getBootstrap(signal?: AbortSignal): Promise<SessionUser> {
+  async function getBootstrap(signal?: AbortSignal, retryToken?: string): Promise<SessionUser> {
     const sessionGeneration = getAuthSessionGeneration();
     const requestGeneration = getAuthRequestGeneration();
     const providerGeneration = getTokenProviderGeneration();
@@ -359,6 +385,7 @@ export function createApiClient(options: ApiClientOptions = {}): ApiClient & Boo
       signal,
     );
     assertRequestStillValid(signal, sessionGeneration, providerGeneration);
+    if (retryToken) headers.set("Authorization", `Bearer ${retryToken}`);
     lastAuthHeaders = new Headers(headers);
     const bootstrapClient = createClient(
       SessionService,
@@ -390,7 +417,16 @@ export function createApiClient(options: ApiClientOptions = {}): ApiClient & Boo
         error.code === Code.Unauthenticated &&
         currentRequest()
       ) {
-        onUnauthorized();
+        const recovered =
+          !retryToken && options.getToken === undefined && options.onUnauthorized === undefined
+            ? await abortable(recoverRejectedToken(headers), signal)
+            : null;
+        const stillRejected =
+          !retryToken || (await abortable(isTokenStillRejected(headers), signal));
+        if (currentRequest() && !signal?.aborted) {
+          if (recovered) return getBootstrap(signal, recovered);
+          if (stillRejected) onUnauthorized();
+        }
       }
       throw error;
     }

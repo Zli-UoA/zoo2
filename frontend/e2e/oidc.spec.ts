@@ -128,6 +128,23 @@ test("OIDC PKCE ログイン後に API と Shape が Bearer で通る", async ({
   await expect(page.getByText(message)).toBeVisible({ timeout: 30_000 });
   expect(page.url()).toBe(currentUrl);
   expect(authorizationRequests).toEqual([]);
+  const newTab = await page.context().newPage();
+  try {
+    newTab.on("request", (request) => {
+      if (new URL(request.url()).pathname.endsWith("/authorize")) {
+        authorizationRequests.push(new URL(request.url()).pathname);
+      }
+    });
+    const verified = newTab.waitForResponse(
+      (response) => new URL(response.url()).pathname === "/api/users/me" && response.ok(),
+    );
+    await newTab.goto(currentUrl);
+    expect((await verified).request().headers()["authorization"]).toMatch(/^Bearer /);
+    await expect(newTab.getByRole("navigation", { name: "メインナビゲーション" })).toBeVisible();
+    expect(authorizationRequests).toEqual([]);
+  } finally {
+    await newTab.close();
+  }
   await page.addStyleTag({
     content: 'button[aria-label="Open TanStack Devtools"]{display:none !important}',
   });
@@ -221,7 +238,13 @@ test("OIDC PKCE ログイン後に API と Shape が Bearer で通る", async ({
       });
     }
   }, offlineAttempt);
-  await page.evaluate(() => sessionStorage.removeItem("zoo.oidc.session"));
+  await page.evaluate(async () => {
+    await new Promise<void>((resolve, reject) => {
+      const request = indexedDB.deleteDatabase("zoo-oidc-auth");
+      request.onsuccess = () => resolve();
+      request.onerror = () => reject(request.error);
+    });
+  });
   await page.route(blockBackend, async (route) => {
     // A request from the previous, still authenticated document can arrive
     // while we navigate away. Count only requests from the offline document.
