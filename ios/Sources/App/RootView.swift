@@ -3,6 +3,7 @@ import SwiftUI
 struct RootView: View {
     @Bindable var session: AppSession
     @Environment(\.scenePhase) private var scenePhase
+    @State private var pendingZapURL: URL?
 
     private var iconBadgeCount: Int? {
         guard let inbox = session.workspace?.inbox else { return nil }
@@ -16,11 +17,11 @@ struct RootView: View {
                 if workspace.pendingCapture == "14-call-video-zoom" {
                     CallVideoZoomPreview(store: workspace.calls)
                 } else {
-                    WorkspaceView(workspace: workspace, session: session)
+                    WorkspaceView(workspace: workspace, session: session, pendingZapURL: $pendingZapURL)
                         .environment(\.remoteImages, workspace.images)
                 }
                 #else
-                WorkspaceView(workspace: workspace, session: session)
+                WorkspaceView(workspace: workspace, session: session, pendingZapURL: $pendingZapURL)
                     .environment(\.remoteImages, workspace.images)
                 #endif
             } else if session.isStarting || session.restoring {
@@ -83,6 +84,9 @@ struct RootView: View {
             }
         }
         #endif
+        .onOpenURL { url in
+            if ZapLink.destination(url) != nil { pendingZapURL = url }
+        }
         .onChange(of: iconBadgeCount, initial: true) { _, count in
             if let count { session.notifications.setIconBadge(count) }
         }

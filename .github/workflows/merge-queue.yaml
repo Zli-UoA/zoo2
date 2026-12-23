@@ -21,6 +21,7 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 5
     outputs:
+      ci-rpc: ${{ steps.match.outputs.ci-rpc }}
       ci-backend: ${{ steps.match.outputs.ci-backend }}
       ci-home-query-budget: ${{ steps.match.outputs.ci-home-query-budget }}
       ci-read-state-worker-budget: ${{ steps.match.outputs.ci-read-state-worker-budget }}
@@ -35,6 +36,7 @@ jobs:
       ci-crypto: ${{ steps.match.outputs.ci-crypto }}
       ci-zoo-app-sdk: ${{ steps.match.outputs.ci-zoo-app-sdk }}
       ci-zoobot: ${{ steps.match.outputs.ci-zoobot }}
+      ci-sfu-bridge: ${{ steps.match.outputs.ci-sfu-bridge }}
       ci-ios: ${{ steps.match.outputs.ci-ios }}
       ci-github-bot: ${{ steps.match.outputs.ci-github-bot }}
       ci-mcp: ${{ steps.match.outputs.ci-mcp }}
@@ -50,6 +52,11 @@ jobs:
         env:
           BASE_SHA: ${{ github.event.merge_group.base_sha }}
         run: node .github/scripts/merge-queue-changes.mjs
+
+  ci-rpc:
+    needs: changes
+    if: needs.changes.outputs.ci-rpc == 'true'
+    uses: ./.github/workflows/ci-rpc.yaml
 
   ci-backend:
     needs: changes
@@ -123,6 +130,12 @@ jobs:
     uses: ./.github/workflows/ci-zoo-app-sdk.yaml
     secrets: inherit
 
+  ci-sfu-bridge:
+    needs: changes
+    if: needs.changes.outputs.ci-sfu-bridge == 'true'
+    uses: ./.github/workflows/ci-sfu-bridge.yaml
+    secrets: inherit
+
   ci-zoobot:
     needs: changes
     if: needs.changes.outputs.ci-zoobot == 'true'
@@ -184,6 +197,7 @@ jobs:
   all-passed:
     needs:
       - changes
+      - ci-rpc
       - ci-backend
       - ci-home-query-budget
       - ci-read-state-worker-budget
@@ -198,6 +212,7 @@ jobs:
       - ci-crypto
       - ci-zoo-app-sdk
       - ci-zoobot
+      - ci-sfu-bridge
       - ci-ios
       - ci-github-bot
       - ci-mcp

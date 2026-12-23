@@ -65,6 +65,9 @@ pub fn router() -> Router<AppState> {
             "/api/e2ee/secret_storage/slots/{slot_id}/used",
             post(mark_slot_used),
         )
+        .layer(axum::middleware::map_response(
+            crate::routes::response::sensitive,
+        ))
 }
 
 // ---------------------------------------------------------------------------

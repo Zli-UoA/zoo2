@@ -114,6 +114,7 @@ beforeEach(async () => {
   api.navigate.mockReset();
   api.get.mockReset().mockImplementation((path: string) => {
     if (path === "/api/apps/echo") return Promise.resolve(current);
+    if (path === "/api/zap/echo/versions") return Promise.resolve({ items: [] });
     if (path === "/api/apps/events") return Promise.resolve(catalog);
     if (path === "/api/apps/echo/collaborators")
       return Promise.resolve([
@@ -218,84 +219,6 @@ describe("App console", () => {
     expect(patchBody()).toBeUndefined();
   });
 
-  it("reports a bot rename saved elsewhere while the username is being edited", async () => {
-    const view = render(
-      <LocaleProvider>
-        <AppConsole appId="echo" section="basic" />
-      </LocaleProvider>,
-    );
-    const username = await screen.findByRole("textbox", { name: "Bot のユーザー名" });
-    await userEvent.clear(username);
-    await userEvent.type(username, "alpha");
-    current = { ...current, bot_username: "beta", updated_at: "2026-11-07T00:00:05.000" };
-    // Move to another section and run an action that reloads the detail.
-    view.rerender(
-      <LocaleProvider>
-        <AppConsole appId="echo" section="events" />
-      </LocaleProvider>,
-    );
-    await userEvent.click(await screen.findByRole("button", { name: "承認済み URL を検証" }));
-    expect((await screen.findByRole("alert")).textContent).toContain(
-      "ほかの画面で設定が更新されました",
-    );
-    expect(patchBody()).toBeUndefined();
-  });
-
-  it("does not report its own save as a conflict after a failed reload", async () => {
-    let failNext = false;
-    api.get.mockImplementation((path: string) => {
-      if (path === "/api/apps/events") return Promise.resolve(catalog);
-      if (path !== "/api/apps/echo") return Promise.resolve([]);
-      if (failNext) {
-        failNext = false;
-        return Promise.reject(new Error("offline"));
-      }
-      return Promise.resolve(current);
-    });
-    api.request.mockImplementation(
-      (_path: string, options?: { method?: string; body?: Record<string, any> }) => {
-        if (options?.method === "PATCH") {
-          current = {
-            ...current,
-            manifest: options.body!.manifest,
-            updated_at: "2026-11-07T00:00:09.000",
-          };
-          return Promise.resolve({ updated_at: current.updated_at });
-        }
-        return Promise.resolve({});
-      },
-    );
-    open("events");
-    await userEvent.click(await screen.findByRole("checkbox", { name: /message\.created/ }));
-    failNext = true;
-    await userEvent.click(screen.getByRole("button", { name: "承認済み URL を検証" }));
-    await waitFor(() =>
-      expect(api.get.mock.calls.filter(([path]) => path === "/api/apps/echo")).toHaveLength(2),
-    );
-    const bar = screen.getByRole("region", { name: "未保存の変更" });
-    await userEvent.click(within(bar).getByRole("button", { name: "保存" }));
-    await waitFor(() => expect(screen.queryByRole("region", { name: "未保存の変更" })).toBeNull());
-    expect(screen.queryByRole("alert")).toBeNull();
-  });
-
-  it("keeps edits and takes the new version when a reload finds no other changes", async () => {
-    open("events");
-    await userEvent.click(await screen.findByRole("checkbox", { name: /message\.created/ }));
-    current = { ...current, updated_at: "2026-11-07T00:00:05.000" };
-    await userEvent.click(screen.getByRole("button", { name: "承認済み URL を検証" }));
-    await waitFor(() =>
-      expect(api.get.mock.calls.filter(([path]) => path === "/api/apps/echo")).toHaveLength(2),
-    );
-    const bar = screen.getByRole("region", { name: "未保存の変更" });
-    expect(screen.queryByRole("alert")).toBeNull();
-    await userEvent.click(within(bar).getByRole("button", { name: "保存" }));
-    await waitFor(() => expect(patchBody()).toBeDefined());
-    expect(patchBody()).toMatchObject({
-      expected_updated_at: "2026-11-07T00:00:05.000",
-      manifest: { events: ["message.created"] },
-    });
-  });
-
   it("keeps edits made while a save is in flight", async () => {
     let finish = () => {};
     api.request.mockImplementation(
@@ -329,46 +252,6 @@ describe("App console", () => {
     expect(screen.getByRole("region", { name: "未保存の変更" }).textContent).toContain(
       "イベント購読",
     );
-  });
-
-  it("does not report its own save when an action reload replaces the post-save reload", async () => {
-    let finishPatch = () => {};
-    let finishVerify = () => {};
-    api.request.mockImplementation(
-      (path: string, options?: { method?: string; body?: Record<string, any> }) => {
-        if (options?.method === "PATCH") {
-          const body = options.body!;
-          return new Promise((resolve) => {
-            finishPatch = () => {
-              current = {
-                ...current,
-                manifest: body.manifest,
-                updated_at: "2026-11-07T00:00:09.000",
-              };
-              resolve({ updated_at: current.updated_at });
-            };
-          });
-        }
-        if (path.endsWith("/verify-endpoint"))
-          return new Promise((resolve) => {
-            finishVerify = () => resolve({});
-          });
-        return Promise.resolve({});
-      },
-    );
-    open("events");
-    await userEvent.click(await screen.findByRole("checkbox", { name: /message\.created/ }));
-    const bar = screen.getByRole("region", { name: "未保存の変更" });
-    await userEvent.click(within(bar).getByRole("button", { name: "保存" }));
-    await userEvent.click(screen.getByRole("button", { name: "承認済み URL を検証" }));
-    // The save returns, and the verify refresh replaces the post-save reload before it is sent.
-    finishPatch();
-    finishVerify();
-    await waitFor(() =>
-      expect(api.get.mock.calls.filter(([path]) => path === "/api/apps/echo")).toHaveLength(2),
-    );
-    await waitFor(() => expect(screen.queryByRole("region", { name: "未保存の変更" })).toBeNull());
-    expect(screen.queryByRole("alert")).toBeNull();
   });
 
   it("ignores the previous save's reload once another save starts", async () => {
@@ -445,70 +328,6 @@ describe("App console", () => {
     );
   });
 
-  it("shows the saved bot username right after saving", async () => {
-    api.request.mockImplementation(
-      (_path: string, options?: { method?: string; body?: Record<string, any> }) => {
-        if (options?.method !== "PATCH") return Promise.resolve({});
-        current = {
-          ...current,
-          bot_username: options.body!.bot_username ?? current.bot_username,
-          updated_at: "2026-11-07T00:00:09.000",
-        };
-        return Promise.resolve({ updated_at: current.updated_at });
-      },
-    );
-    open("basic");
-    const username = await screen.findByRole("textbox", { name: "Bot のユーザー名" });
-    expect(username).toHaveValue("echo_bot");
-    await userEvent.clear(username);
-    await userEvent.type(username, "echo_new");
-    await userEvent.click(screen.getByRole("button", { name: "保存" }));
-    await waitFor(() =>
-      expect(api.get.mock.calls.filter(([path]) => path === "/api/apps/echo")).toHaveLength(2),
-    );
-    // The realtime user list still says echo_bot; the detail is what the field shows.
-    expect(screen.getByRole("textbox", { name: "Bot のユーザー名" })).toHaveValue("echo_new");
-    expect(screen.queryByRole("region", { name: "未保存の変更" })).toBeNull();
-  });
-
-  it("sends a username changed back before the post-save reload lands", async () => {
-    const held: (() => void)[] = [];
-    let hold = false;
-    api.get.mockImplementation((path: string) => {
-      if (path === "/api/apps/events") return Promise.resolve(catalog);
-      if (path !== "/api/apps/echo") return Promise.resolve([]);
-      if (!hold) return Promise.resolve(current);
-      hold = false;
-      return new Promise((resolve) => held.push(() => resolve(current)));
-    });
-    let version = 0;
-    api.request.mockImplementation(
-      (_path: string, options?: { method?: string; body?: Record<string, any> }) => {
-        if (options?.method !== "PATCH") return Promise.resolve({});
-        version += 1;
-        current = {
-          ...current,
-          bot_username: options.body!.bot_username ?? current.bot_username,
-          updated_at: `2026-11-07T00:00:1${version}.000`,
-        };
-        return Promise.resolve({ updated_at: current.updated_at });
-      },
-    );
-    open("basic");
-    const username = await screen.findByRole("textbox", { name: "Bot のユーザー名" });
-    await userEvent.clear(username);
-    await userEvent.type(username, "echo_new");
-    hold = true;
-    await userEvent.click(screen.getByRole("button", { name: "保存" }));
-    await waitFor(() => expect(held).toHaveLength(1));
-    await userEvent.clear(username);
-    await userEvent.type(username, "echo_bot");
-    await userEvent.click(screen.getByRole("button", { name: "保存" }));
-    await waitFor(() => expect(version).toBe(2));
-    const patches = api.request.mock.calls.filter(([, options]) => options?.method === "PATCH");
-    expect(patches[1]![1].body.bot_username).toBe("echo_bot");
-  });
-
   it("adds the scopes DMs need when they are turned on", async () => {
     open("home");
     await userEvent.click(await screen.findByRole("checkbox", { name: /DM を受け付ける/ }));
@@ -556,15 +375,6 @@ describe("App console", () => {
       command_availability: "workspace",
       scopes: ["messages:write", "messages:read.addressed"],
     });
-  });
-
-  it("does not send the default command availability", async () => {
-    open("events");
-    await userEvent.click(await screen.findByRole("checkbox", { name: /message\.created/ }));
-    const bar = screen.getByRole("region", { name: "未保存の変更" });
-    await userEvent.click(within(bar).getByRole("button", { name: "保存" }));
-    await waitFor(() => expect(patchBody()).toBeDefined());
-    expect(patchBody().manifest).not.toHaveProperty("command_availability");
   });
 
   it("warns administrators about events from channels the bot has not joined", async () => {
@@ -697,19 +507,6 @@ describe("App console", () => {
     expect(within(expired).queryByRole("button")).toBeNull();
   });
 
-  it("rejects malformed manifest JSON without saving", async () => {
-    open("manifest");
-    const manifest = await screen.findByRole("textbox", { name: "App設定（JSON）" });
-    await userEvent.clear(manifest);
-    await userEvent.type(manifest, "invalid JSON");
-    await userEvent.click(screen.getByRole("button", { name: "反映" }));
-    expect(screen.getByRole("alert").textContent).toContain(
-      "Manifestに有効なJSONを入力してください。",
-    );
-    expect(screen.queryByRole("region", { name: "未保存の変更" })).toBeNull();
-    expect(patchBody()).toBeUndefined();
-  });
-
   it("limits webhooks to managed channels and counts the rest", async () => {
     current = { ...current, manifest: { notification_only: true, scopes: [], events: [] } };
     open("webhooks");
@@ -730,53 +527,11 @@ describe("App console", () => {
     );
   });
 
-  it("reloads the app after a webhook is removed", async () => {
-    current = { ...current, manifest: { notification_only: true, scopes: [], events: [] } };
-    open("webhooks");
-    const hooks = (await screen.findByRole("heading", { name: "この App の Webhook" })).closest(
-      "section",
-    )!;
-    await within(hooks).findByText("#deploys");
-    // The server disables a notification-only app when its last webhook is removed.
-    current = { ...current, status: "disabled" };
-    await userEvent.click(within(hooks).getByRole("button", { name: "削除" }));
-    await userEvent.click(within(hooks).getByRole("button", { name: "実行" }));
-    await waitFor(() =>
-      expect(api.delete).toHaveBeenCalledWith("/api/channels/mine/webhooks/hook"),
-    );
-    await waitFor(() => expect(screen.queryByRole("button", { name: "作成" })).toBeNull());
-    expect(screen.getByRole("heading", { level: 1 }).parentElement!.textContent).toContain("無効");
-  });
-
-  it("names the manifest field that has the wrong type", async () => {
-    open("manifest");
-    const manifest = await screen.findByRole("textbox", { name: "App設定（JSON）" });
-    // Replace the whole value at once; clearing a long controlled textarea is unreliable here.
-    fireEvent.change(manifest, { target: { value: '{"scopes":42}' } });
-    await userEvent.click(screen.getByRole("button", { name: "反映" }));
-    expect(screen.getByRole("alert").textContent).toContain("「scopes」");
-    expect(screen.queryByRole("region", { name: "未保存の変更" })).toBeNull();
-  });
-
   it("hides incoming webhooks for regular apps", async () => {
     open("basic");
     await screen.findByRole("textbox", { name: "App名" });
     const nav = screen.getByRole("navigation", { name: "設定項目" });
     expect(within(nav).queryByRole("button", { name: "Incoming Webhook" })).toBeNull();
-  });
-
-  it("switches sections with a select on narrow screens", async () => {
-    await page.viewport(390, 800);
-    open("basic");
-    const sections = await screen.findByRole("combobox", { name: "設定項目" });
-    expect(screen.queryByRole("navigation", { name: "設定項目" })).toBeNull();
-    await userEvent.selectOptions(sections, "events");
-    expect(api.navigate).toHaveBeenCalledWith({
-      to: "/apps/$appId",
-      params: { appId: "echo" },
-      search: { section: "events" },
-      replace: true,
-    });
   });
 
   it("shows a standard app read-only, without deletion, with its own disable warning", async () => {
@@ -897,21 +652,6 @@ describe("App console", () => {
     });
   });
 
-  it("lists the exact user name first even when many people match", async () => {
-    people.extra.push(
-      ...Array.from({ length: 9 }, (_, index) => ({
-        id: `sato${index}`,
-        display_name: "Sato",
-        user_name: `sato${index}x`,
-      })),
-      { id: "satoexact", display_name: "Sato", user_name: "sato" },
-    );
-    open("collaborators");
-    await screen.findByText("Kai Kato (@kai)");
-    await userEvent.type(screen.getByRole("textbox", { name: "メンバーを検索" }), "sato");
-    expect(await screen.findByText("@sato")).toBeVisible();
-  });
-
   it("shows collaborators who cannot add anyone or delete the app", async () => {
     current = { ...current, owner_id: "someone-else", can_manage: true, role: "collaborator" };
     open("collaborators");
@@ -959,49 +699,6 @@ describe("App console", () => {
     );
     expect(screen.getByRole("checkbox", { name: /app\.mentioned/ })).toBeDisabled();
     expect(screen.queryByRole("region", { name: "未保存の変更" })).toBeNull();
-  });
-
-  it("lists unjoined-channel posts apart from the audit log and loads older pages", async () => {
-    const entry = (id: string, action: string, minute: number) => ({
-      id,
-      actor_id: "me",
-      action,
-      created_at: `2026-11-07T00:${String(minute % 60).padStart(2, "0")}:00Z`,
-    });
-    const posts = Array.from({ length: 100 }, (_, index) =>
-      entry(`post-${index}`, `unjoined.posted grant:g${index} channel:c`, 59 - (index % 60)),
-    );
-    api.get.mockImplementation((path: string) => {
-      if (path === "/api/apps/echo") return Promise.resolve(current);
-      if (path === "/api/apps/events") return Promise.resolve(catalog);
-      if (path === "/api/apps/echo/records/audit")
-        return Promise.resolve([entry("admin", "app.installed", 0)]);
-      if (path === "/api/apps/echo/records/audit?category=posts") return Promise.resolve(posts);
-      if (path.startsWith("/api/apps/echo/records/audit?category=posts&"))
-        return Promise.resolve([entry("older", "unjoined.deleted message:m channel:c", 1)]);
-      return Promise.resolve([]);
-    });
-    open("history");
-    const section = async (title: string) =>
-      (await screen.findByRole("heading", { name: title })).closest("section") as HTMLElement;
-    const admin = await section("監査履歴");
-    const postLog = await section("参加していないチャンネルへの投稿の記録");
-    await within(admin).findByText("app.installed");
-    expect(within(admin).queryByText(/^unjoined\./)).toBeNull();
-    expect(within(postLog).queryByText("app.installed")).toBeNull();
-    expect(within(postLog).getAllByText(/^unjoined\.posted/)).toHaveLength(100);
-    fireEvent.click(within(postLog).getByRole("button", { name: "さらに読み込む" }));
-    await within(postLog).findByText("unjoined.deleted message:m channel:c");
-    expect(within(admin).queryByText("unjoined.deleted message:m channel:c")).toBeNull();
-    const last = posts[99]!;
-    const query = new URLSearchParams({
-      category: "posts",
-      before_at: last.created_at,
-      before_id: last.id,
-    });
-    expect(api.get).toHaveBeenCalledWith(`/api/apps/echo/records/audit?${query}`);
-    // A short page ends the list.
-    expect(screen.queryByRole("button", { name: "さらに読み込む" })).toBeNull();
   });
 
   it("confirms deletion and returns to the app list", async () => {

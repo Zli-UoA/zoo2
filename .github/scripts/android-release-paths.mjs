@@ -2,6 +2,7 @@ import { pathMatcher } from './merge-queue-changes.mjs';
 
 // Keep APK publication independent of the standalone media viewer smoke test.
 export const isAndroidReleaseInput = pathMatcher([
+  'proto/**',
   'frontend-compose/*.gradle.kts',
   'frontend-compose/gradle.properties',
   'frontend-compose/gradlew',
@@ -13,6 +14,7 @@ export const isAndroidReleaseInput = pathMatcher([
   'frontend-compose/androidApp/firebase-public.properties',
   'frontend-compose/androidApp/proguard-rules.pro',
   'frontend-compose/androidApp/src/main/**',
+  'ios/Sources/Resources/zap-bridge.js',
   'frontend-compose/electric4k/*.gradle.kts',
   'frontend/src/android-phone/**',
   'frontend/src/lib/call/audio-media.ts',

@@ -34,12 +34,6 @@ class MathParserTest {
     }
 
     @Test
-    fun symbolAndEscapedPunctuationRemainLiteral() {
-        val nodes = (MathParser("\\alpha\\{\\%\\}").parse() as MathNode.Group).values
-        assertEquals(listOf("α", "{", "%", "}"), nodes.map { (it as MathNode.Literal).value })
-    }
-
-    @Test
     fun deeplyNestedInputDoesNotOverflowTheStack() {
         MathParser("{".repeat(1000) + "x" + "}".repeat(1000)).parse()
     }

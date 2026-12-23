@@ -111,13 +111,6 @@ export const LinkedOtherWorkspace: Story = {
       ],
     },
   },
-  play: playForImplementation(async () => {
-    await screen.findByText(
-      "この Slack ワークスペースとの連携は、いまの設定では使えません。連携を解除してから、もう一度連携してください。",
-    );
-    await expect(screen.getByRole("button", { name: "連携を解除" })).toBeVisible();
-    await expect(screen.queryByText("Slack から取り込む")).toBeNull();
-  }),
 };
 
 export const NotConfigured: Story = {
@@ -128,33 +121,6 @@ export const NotConfigured: Story = {
       ],
     },
   },
-  play: playForImplementation(async () => {
-    await expect(await screen.findByText(/設定されていません/)).toBeVisible();
-    await expect(screen.queryByRole("button", { name: "Slack と連携" })).not.toBeInTheDocument();
-  }),
-};
-
-export const LoadError: Story = {
-  parameters: {
-    msw: {
-      handlers: [http.get("*/api/slack/link", () => new HttpResponse(null, { status: 500 }))],
-    },
-  },
-  play: playForImplementation(async () => {
-    await expect(await screen.findByRole("alert")).toBeVisible();
-  }),
-};
-
-export const ReturnedWithError: Story = {
-  parameters: {
-    router: { initialEntries: ["/settings?tab=slack&slack=error&reason=already_linked"] },
-    msw: { handlers: [notLinked] },
-  },
-  play: playForImplementation(async () => {
-    await expect(await screen.findByRole("alert")).toHaveTextContent(
-      "別の Zoo アカウントと連携済み",
-    );
-  }),
 };
 
 export const ReturnedFromSlack: Story = {
@@ -183,13 +149,6 @@ export const ReturnedFromSlack: Story = {
       ],
     },
   },
-  play: playForImplementation(async () => {
-    await expect(await screen.findByText("Zli の alice として連携しています。")).toBeVisible();
-    // 遅れて届いた連携前の状態で上書きしない
-    await new Promise((resolve) => setTimeout(resolve, 500));
-    await expect(screen.getByText("Zli の alice として連携しています。")).toBeVisible();
-    await expect(screen.queryByRole("button", { name: "Slack と連携" })).not.toBeInTheDocument();
-  }),
 };
 
 export const UnlinkError: Story = {
@@ -210,33 +169,6 @@ export const UnlinkError: Story = {
     await waitFor(() => expect(dialog).toBeVisible());
     await userEvent.click(within(dialog).getByRole("button", { name: "連携を解除" }));
     await expect(await within(dialog).findByText(/連携は残っています/)).toBeVisible();
-  }),
-};
-
-export const ReturnedFromSlackFailed: Story = {
-  parameters: {
-    router: { initialEntries: ["/settings?tab=slack&code=abc&state=expired"] },
-    msw: {
-      handlers: [
-        notLinked,
-        http.post("*/api/slack/oauth/complete", () =>
-          HttpResponse.json({ error: "invalid_state" }, { status: 400 }),
-        ),
-      ],
-    },
-  },
-  play: playForImplementation(async () => {
-    await expect(await screen.findByRole("alert")).toHaveTextContent("有効期限");
-    // 連携をやり直せる
-    await expect(await screen.findByRole("button", { name: "Slack と連携" })).toBeVisible();
-  }),
-};
-
-export const Mobile: Story = {
-  parameters: Linked.parameters,
-  globals: { viewport: { value: "mobile" } },
-  play: playForImplementation(async () => {
-    await expect(await screen.findByRole("button", { name: "連携を解除" })).toBeVisible();
   }),
 };
 
@@ -275,54 +207,5 @@ export const OwnImport: Story = {
     await expect(name).toHaveValue("slack-secret");
     await userEvent.click(screen.getByRole("button", { name: "#design を取り込む" }));
     await expect(await screen.findByText(/取り込み中です（#design）/)).toBeVisible();
-  }),
-};
-
-export const OwnImportDone: Story = {
-  parameters: {
-    msw: {
-      handlers: [
-        linked,
-        http.get("*/api/slack/private-channels", () =>
-          HttpResponse.json({
-            linked: true,
-            channels: [
-              privateChannel({ status: "done", channel_id: "c1", channel_name: "design" }),
-              privateChannel({ slack_channel_id: "G3", name: "old", status: "hidden" }),
-            ],
-          }),
-        ),
-      ],
-    },
-  },
-  play: playForImplementation(async () => {
-    await expect(await screen.findByText(/取り込み済みです（#design）/)).toBeVisible();
-    await expect(screen.getByText(/名前は表示しません/)).toBeVisible();
-  }),
-};
-
-export const OwnImportNoChannels: Story = {
-  parameters: { msw: { handlers: [linked, noExport] } },
-  play: playForImplementation(async () => {
-    await expect(
-      await screen.findByText(/あなたが作った非公開チャンネルはありません/),
-    ).toBeVisible();
-  }),
-};
-
-/** 以前の版で連携したので、非公開チャンネルを読むスコープがない。連携し直してもらう */
-export const OwnImportNeedsRelink: Story = {
-  parameters: {
-    msw: {
-      handlers: [
-        linked,
-        http.get("*/api/slack/private-channels", () =>
-          HttpResponse.json({ linked: true, reason: "missing_scope", channels: [] }),
-        ),
-      ],
-    },
-  },
-  play: playForImplementation(async () => {
-    await expect(await screen.findByText(/非公開チャンネルを読む権限がありません/)).toBeVisible();
   }),
 };

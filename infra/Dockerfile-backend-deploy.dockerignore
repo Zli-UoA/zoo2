@@ -8,6 +8,9 @@ backend/.env*
 !crates/zoo-crypto/
 !crates/zoo-crypto/**
 crates/zoo-crypto/target
+!crates/zoo-rpc/
+!crates/zoo-rpc/**
+crates/zoo-rpc/target
 !crates/zoo-components/
 !crates/zoo-components/**
 crates/zoo-components/target

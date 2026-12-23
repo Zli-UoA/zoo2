@@ -10,6 +10,8 @@ on:
   push:
     branches: [main]
     paths:
+      - "crates/zoo-rpc/**"
+      - "proto/**"
       - "client-core/**"
       - "client-types/**"
       - "crates/zoo-components/**"
@@ -17,6 +19,7 @@ on:
       # TUI は E2EE の暗号コアを path で依存する（#359）。
       - "crates/zoo-crypto/**"
       - "rust-toolchain.toml"
+      - ".cargo/**"
       - ".github/workflows/select-tests.yaml"
       - ".github/scripts/*test-selection*.mjs"
       - ".github/workflows/ci-tui.yaml"
@@ -75,30 +78,39 @@ jobs:
           workspaces: tui
       # メッセージ部品のモデル。backend と client-types（Tauri・TUI）が使う。
       - name: format check (zoo-components)
+        if: toJSON(fromJSON(inputs.test-plan || needs.test-selection.outputs.plan).clients.components) != 'false'
         working-directory: ./crates/zoo-components
         run: cargo fmt --check
       - name: lint check (zoo-components)
+        if: toJSON(fromJSON(inputs.test-plan || needs.test-selection.outputs.plan).clients.components) != 'false'
         working-directory: ./crates/zoo-components
         run: cargo clippy --all-targets --locked -- -D warnings
       - name: test (zoo-components)
+        if: toJSON(fromJSON(inputs.test-plan || needs.test-selection.outputs.plan).clients.components) != 'false'
         working-directory: ./crates/zoo-components
         run: cargo test --locked
       - name: format check (client-types)
+        if: toJSON(fromJSON(inputs.test-plan || needs.test-selection.outputs.plan).clients.types) != 'false'
         working-directory: ./client-types
         run: cargo fmt --check
       - name: lint check (client-types)
+        if: toJSON(fromJSON(inputs.test-plan || needs.test-selection.outputs.plan).clients.types) != 'false'
         working-directory: ./client-types
         run: cargo clippy --all-targets --locked -- -D warnings
       - name: test (client-types)
+        if: toJSON(fromJSON(inputs.test-plan || needs.test-selection.outputs.plan).clients.types) != 'false'
         working-directory: ./client-types
         run: cargo test --locked
       - name: format check (client-core)
+        if: toJSON(fromJSON(inputs.test-plan || needs.test-selection.outputs.plan).clients.core) != 'false'
         working-directory: ./client-core
         run: cargo fmt --check
       - name: lint check (client-core)
+        if: toJSON(fromJSON(inputs.test-plan || needs.test-selection.outputs.plan).clients.core) != 'false'
         working-directory: ./client-core
         run: cargo clippy --all-targets --locked -- -D warnings
       - name: test (client-core)
+        if: toJSON(fromJSON(inputs.test-plan || needs.test-selection.outputs.plan).clients.core) != 'false'
         working-directory: ./client-core
         run: cargo test --locked
       - name: format check

@@ -9,10 +9,16 @@ on:
   push:
     branches: [main]
     paths:
+      - "crates/zoo-rpc/**"
+      - "proto/**"
       - "backend/**"
+      - "client-types/src/**"
+      - "client-types/Cargo.toml"
+      - "client-types/build.rs"
       - "crates/zoo-crypto/**"
       - "crates/zoo-components/**"
       - "docs/slack-event-coverage.json"
+      - "docs/app-events.schema.json"
       - "frontend/src/lib/emoji/emoji-kitchen.json"
       - "infra/db/**"
       - "!infra/db/erd.sh"
@@ -22,7 +28,9 @@ on:
       - "infra/Dockerfile-migrate-deploy*"
       - "infra/compose.stack*.yaml"
       - "rust-toolchain.toml"
+      - ".cargo/**"
       - ".github/scripts/*test-selection*.mjs"
+      - ".github/scripts/backend-test-selection.py"
       - ".github/scripts/backend-e2e-selection.mjs"
       - ".github/scripts/rust-test-selection/**"
       - ".github/workflows/select-tests.yaml"
@@ -90,17 +98,25 @@ jobs:
           # Not shared with oidc-e2e (backend-debug): cache keys are immutable, and
           # its build-only save would keep clippy and test artifacts out of this one.
           shared-key: backend-check
+      - name: Compare selector dependencies with pinned Cargo
+        env:
+          BACKEND_PLAN: ${{ toJSON(fromJSON(inputs.test-plan || needs.test-selection.outputs.plan || '{}').backend) }}
+        run: node ../.github/scripts/backend-test-selection.mjs
       - name: Rust test selector regression tests
         if: fromJSON(inputs.test-plan || needs.test-selection.outputs.plan || '{}').backend.verifyCaseSelector
         run: cargo test --locked --manifest-path ../.github/scripts/rust-test-selection/Cargo.toml
       - name: format check
         run: cargo fmt --check
-      - name: lint check
+      - name: Lint and unit test affected packages
         if: fromJSON(inputs.test-plan || needs.test-selection.outputs.plan || '{}').backend.full || fromJSON(inputs.test-plan || needs.test-selection.outputs.plan || '{}').backend.source
-        run: cargo clippy
-      - name: unit test
-        if: fromJSON(inputs.test-plan || needs.test-selection.outputs.plan || '{}').backend.full || fromJSON(inputs.test-plan || needs.test-selection.outputs.plan || '{}').backend.source
-        run: cargo test --lib
+        env:
+          PACKAGES: ${{ join(fromJSON(inputs.test-plan || needs.test-selection.outputs.plan || '{}').backend.packages || fromJSON('[]'), ' ') }}
+        run: |
+          read -ra names <<< "$PACKAGES"
+          args=()
+          for name in "${names[@]}"; do args+=(-p "$name"); done
+          cargo clippy "${args[@]}"
+          cargo test --lib "${args[@]}"
 
   deploy-image:
     if: >-
@@ -205,7 +221,7 @@ jobs:
           test "$rc" -ne 0
           grep -q "S3_ENDPOINT must be explicitly set" <<<"$output"
 
-      - name: Start production backend with OIDC configuration
+      - name: Start production backend and delivery workers
         env:
           OIDC_ISSUER: https://id.example
           OIDC_AUDIENCE: zoo
@@ -220,7 +236,7 @@ jobs:
           "${compose[@]}" up -d --wait postgres
           "${compose[@]}" run -T --rm migrate
           "${compose[@]}" up -d --wait electric
-          "${compose[@]}" up -d backend
+          "${compose[@]}" up -d backend dispatcher slack-worker
 
           backend_id=$("${compose[@]}" ps -q backend)
           for _ in $(seq 1 60); do
@@ -231,6 +247,9 @@ jobs:
               grep -qx "OIDC_JWKS_URL=https://id.example/jwks" <<<"$env_dump"
               docker run --rm --network "container:$backend_id" curlimages/curl:8.10.1 \
                 -fsS http://127.0.0.1:8000/health
+              docker run --rm --network "container:$backend_id" curlimages/curl:8.10.1 \
+                -fsS --fail-early --retry 5 --retry-connrefused --retry-delay 1 \
+                http://dispatcher:8081/healthz http://slack-worker:8082/healthz
               exit 0
             fi
             sleep 1
@@ -240,7 +259,7 @@ jobs:
 
       - name: Show container logs
         if: failure()
-        run: docker compose --project-directory . -f infra/compose.stack.yaml logs backend postgres migrate electric
+        run: docker compose --project-directory . -f infra/compose.stack.yaml logs backend dispatcher slack-worker postgres migrate electric
 
       - name: Stop containers
         if: always()
@@ -251,9 +270,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        # テストバイナリーは 1 つの DB を共有し、プロセス内の Mutex で共有行を守っているので、
-        # バイナリー同士は並列に動かせない。そこで、DB ごと分けた 2 つの job に振り分ける。
-        # backend-e2e-selection.mjs と同じ区分で、選ばれたテストがある側だけ実行する。
+        # バイナリー間の共有行を守るため、各枠の DB は分離し、枠内は直列で実行する。
         leg: ${{ fromJSON(inputs.test-plan || needs.test-selection.outputs.plan || '{}').backend.legs }}
     env:
       COMPOSE_PROJECT_NAME: zoo-ci-backend-${{ matrix.leg }}-${{ github.run_id }}-${{ github.run_attempt }}
@@ -262,7 +279,7 @@ jobs:
       S3_PORT: "0"
       S3_CONSOLE_PORT: "0"
       ACTIVITYPUB_BASE_URL: https://zoo.example.com
-      # 34 個のテストバイナリーをそれぞれリンクするので、デバッグ情報を行番号だけにしてリンクを軽くする。
+      # テストバイナリーをそれぞれリンクするので、デバッグ情報を行番号だけにしてリンクを軽くする。
       # panic のバックトレースの行番号は残る。
       CARGO_PROFILE_DEV_DEBUG: line-tables-only
     if: >-
@@ -280,41 +297,61 @@ jobs:
         with:
           persist-credentials: false
       - name: Setup Node
+        if: matrix.leg != 'slack-budget'
         uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7
         with:
           node-version: 24
       - name: Read Rust toolchain
+        if: matrix.leg != 'slack-budget'
         id: rust-toolchain
         working-directory: .
         # Install only the toolchain pinned in rust-toolchain.toml, not stable as well.
         run: echo "channel=$(sed -n 's/^channel = "\(.*\)"$/\1/p' rust-toolchain.toml)" >> "$GITHUB_OUTPUT"
       - name: Setup Rust
+        if: matrix.leg != 'slack-budget'
         uses: dtolnay/rust-toolchain@683b588c487a69d01f6c6ddf40f036ff682cc2c8 # master
         with:
           toolchain: ${{ steps.rust-toolchain.outputs.channel }}
 
       - name: Restore Cache
+        if: matrix.leg != 'slack-budget'
         uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
         with:
           # キャッシュの保存は main だけにする。PR ごとに数百 MB ずつ保存すると、容量の上限（10GB）を超えて、main のキャッシュも追い出される。
           save-if: ${{ github.ref == 'refs/heads/main' }}
           workspaces: backend
 
-      - name: Start PostgreSQL, Electric, and RustFS
+      - name: Start isolated test services
+        env:
+          LEG: ${{ matrix.leg }}
         working-directory: .
         run: |
-          docker compose -f infra/db/compose.yml up -d --wait
-          postgres_port=$(docker compose -f infra/db/compose.yml port postgres 5432)
-          electric_port=$(docker compose -f infra/db/compose.yml port electric 3000)
-          rustfs_port=$(docker compose -f infra/db/compose.yml port rustfs 9000)
+          compose=(docker compose -f infra/db/compose.yml)
+          case "$LEG" in
+            slack-budget|roles) services=(postgres) ;;
+            slack-replay) services=(postgres rustfs) ;;
+            *) services=(postgres electric rustfs) ;;
+          esac
+          "${compose[@]}" up -d --wait "${services[@]}"
+          postgres_port=$("${compose[@]}" port postgres 5432)
           echo "DATABASE_URL=postgres://root:password@${postgres_port}/zoo?sslmode=disable" >> "$GITHUB_ENV"
-          echo "ELECTRIC_URL=http://${electric_port}" >> "$GITHUB_ENV"
-          echo "S3_ENDPOINT=http://${rustfs_port}" >> "$GITHUB_ENV"
+          for service in "${services[@]}"; do
+            case "$service" in
+              electric)
+                port=$("${compose[@]}" port electric 3000)
+                echo "ELECTRIC_URL=http://$port" >> "$GITHUB_ENV" ;;
+              rustfs)
+                port=$("${compose[@]}" port rustfs 9000)
+                echo "S3_ENDPOINT=http://$port" >> "$GITHUB_ENV" ;;
+            esac
+          done
 
       - name: Setup Atlas
+        if: matrix.leg != 'slack-budget' && matrix.leg != 'slack-replay'
         uses: ariga/setup-atlas@28f0b75814c08b1a265b75713c120cfad46433ae # v0
 
       - name: Validate migrations and upgrade path from base branch
+        if: matrix.leg != 'slack-budget' && matrix.leg != 'slack-replay'
         working-directory: .
         env:
           BASE_REF: ${{ github.event_name == 'pull_request' && github.base_ref || github.event.merge_group.base_ref || '' }}
@@ -351,7 +388,7 @@ jobs:
               pg_dump -U root --schema-only --no-owner --no-privileges "$1" |
               grep -v -e '^$' -e '^\\restrict ' -e '^\\unrestrict ' -e 'REPLICA IDENTITY' |
               awk '
-                /^CREATE TABLE / { print; in_table = 1; next }
+                /^CREATE (UNLOGGED )?TABLE / { print; in_table = 1; next }
                 in_table && /^\);/ { close("sort"); in_table = 0 }
                 in_table { sub(/,$/, ""); print | "sort"; next }
                 { print }
@@ -376,10 +413,138 @@ jobs:
           fi
 
       - name: Apply migrations
+        if: matrix.leg != 'slack-budget' && matrix.leg != 'slack-replay'
         working-directory: ./infra
         run: atlas migrate apply --config file://db/atlas.hcl --env local
 
+      - name: Check integration queue read limits
+        if: matrix.leg == 'roles'
+        working-directory: .
+        run: |
+          db=(docker compose -f infra/db/compose.yml exec -T postgres psql -qX -U root -v ON_ERROR_STOP=1)
+          "${db[@]}" -d postgres -c "CREATE DATABASE zoo_integration_queue_budget"
+          "${db[@]}" -d zoo_integration_queue_budget -1 < infra/db/schema.sql
+          "${db[@]}" -d postgres -c "CREATE DATABASE zoo_integration_queue_api TEMPLATE zoo_integration_queue_budget"
+          INTEGRATION_QUEUE_TEST_DATABASE_URL="${DATABASE_URL/\/zoo\?/\/zoo_integration_queue_api?}" \
+            cargo test --locked --manifest-path backend/Cargo.toml -p backend --test integrations_status_test -- --ignored --exact queue_status_isolates_a_locked_queue
+          INTEGRATION_QUEUE_TEST_DATABASE_URL="${DATABASE_URL/\/zoo\?/\/zoo_integration_queue_budget?}" \
+            python3 backend/sql/test-integration-queue-budget.py
+
+      - name: Check federation queue history budget
+        if: matrix.leg == 'roles'
+        working-directory: .
+        run: |
+          compose=(docker compose -f infra/db/compose.yml)
+          db=("${compose[@]}" exec -T postgres psql -qX -U root -v ON_ERROR_STOP=1)
+          "${db[@]}" -d postgres -c "CREATE DATABASE federation_queue_budget"
+          "${db[@]}" -d federation_queue_budget -1 < infra/db/schema.sql
+          python3 backend/sql/test-federation-queue-budget.py --compose federation_queue_budget
+
+      - name: Prepare Slack worker grants and run budget or replay
+        env:
+          LEG: ${{ matrix.leg }}
+        if: matrix.leg == 'slack-budget' || matrix.leg == 'slack-replay'
+        working-directory: .
+        run: |
+          compose=(docker compose -f infra/db/compose.yml)
+          db=("${compose[@]}" exec -T postgres psql -qX -U root -v ON_ERROR_STOP=1)
+          password=$(openssl rand -hex 24)
+          printf "CREATE ROLE zoo_slack_worker LOGIN NOINHERIT PASSWORD '%s';\n" "$password" | "${db[@]}" -d postgres
+          "${compose[@]}" exec -T postgres mkdir -p /tmp/slack/sql /tmp/slack/domains/{core,media,slack}/src
+          for file in sql/{test-slack-grants,slack-grants,slack-legacy}.sql domains/{core,media,slack}/src/import.sql; do
+            "${compose[@]}" cp "backend/$file" "postgres:/tmp/slack/$file"
+          done
+          if [[ "$LEG" == slack-budget ]]; then
+            "${db[@]}" -d postgres -c "CREATE DATABASE slack_budget"
+            "${db[@]}" -d slack_budget -1 < infra/db/schema.sql
+            "${db[@]}" -d slack_budget -f /tmp/slack/sql/slack-grants.sql
+            SLACK_BUDGET_COMPOSE=1 python3 backend/sql/test-slack-budget.py
+            exit 0
+          fi
+          "${db[@]}" -d postgres -c "CREATE DATABASE slack_test"
+          "${db[@]}" -d slack_test -1 < infra/db/schema.sql
+          "${db[@]}" -d slack_test -f /tmp/slack/sql/test-slack-grants.sql
+          export DATABASE_URL="${DATABASE_URL/\/zoo\?/\/slack_test?}"
+          export SLACK_IMPORT_TEST_DATABASE_URL="$DATABASE_URL"
+          export SLACK_WORKER_TEST_DATABASE_URL="${DATABASE_URL/root:password@/zoo_slack_worker:$password@}"
+          "${db[@]}" -d slack_test -c "INSERT INTO role(id,role_name) VALUES ('role_admin','admin') ON CONFLICT DO NOTHING"
+          cd backend
+          cargo test --locked -p backend --test forwards_test -- slack_hints_and_backfill_forwards_restore_forwards_without_bumping_edited_state --exact
+          env -u SLACK_WORKER_TEST_DATABASE_URL cargo test --locked -p backend --test forwards_test -- slack_hints_and_backfill_forwards_restore_forwards_without_bumping_edited_state --exact
+          env -u SLACK_WORKER_TEST_DATABASE_URL cargo test --locked -p backend --test slack_import_test -- test_slack_import_removes_zip_uploaded_after_cancel cleanup_retries_only_the_exports_own_zip --ignored --test-threads=1
+          env -u SLACK_WORKER_TEST_DATABASE_URL cargo test --locked -p backend --test slack_files_test -- encryption_after_upload_retries_only_unreferenced_objects offline_cleanup_is_scoped_and_counts_each_file_once --ignored --test-threads=1
+          cargo test --locked -p backend --lib -- slack::local::tests::rejects_mismatched_team_before_calling_slack --ignored --exact
+          socket_dir="$(mktemp -d /tmp/zoo-slack.XXXXXX)"
+          trap 'rm -rf "$socket_dir"' EXIT
+          SLACK_WORKER_SOCKET="$socket_dir/worker.sock" cargo test --locked -p backend --test slack_api_import_test -- test_user_imports_own_private_channel_through_the_api --exact
+          cargo test --locked -p backend --test slack_sync_test -- test_slack_sync_resumes_after_429_without_duplicates --exact
+          cargo test --locked -p backend --test slack_sync_test -- test_slack_sync_files_are_fetched_later_by_the_file_worker --exact
+          cargo test --locked -p backend --test slack_recheck_test -- recheck_restores_zoo_reaction_without_editing_body --exact
+          cargo test --locked -p backend --test slack_recheck_test -- recheck_updates_verified_legacy_slack_post --exact
+          cargo test --locked -p backend --test slack_recheck_test -- recheck_does_not_duplicate_former_members_reaction --exact
+          cargo test --locked -p backend --test slack_import_test -- cleanup_retries_only_the_exports_own_zip --ignored --exact
+          cargo test --locked -p backend --test slack_files_test -- encryption_after_upload_retries_only_unreferenced_objects --ignored --exact
+          cargo test --locked -p backend --test slack_files_test -- offline_cleanup_is_scoped_and_counts_each_file_once --ignored --exact
+          cargo test --locked -p backend --test slack_files_test -- expired_final_download_is_only_failed_by_the_reaper --exact
+          cargo test --locked -p backend --test slack_recheck_test -- recheck_respects_zoo_edit_and_later_slack_microseconds --exact
+          cargo test --locked -p backend --test slack_recheck_test -- recheck_keeps_authored_single_filename_after_fetch --exact
+          cargo test --locked -p backend --test slack_recheck_test -- recheck_keeps_newest_version_when_text_returns_to_original --exact
+          cargo test --locked -p backend --test slack_import_test -- legacy_zip_counts_only_selected_channels_on_start_and_resume --exact
+          cargo test --locked -p backend --test slack_import_test -- zip_skipped_edits_are_fetched_by_the_first_sync --exact
+          cargo test --locked -p backend --test slack_import_test -- zip_edit_preserves_author_file_line_after_fetch --exact
+          cargo test --locked -p backend --test slack_recheck_test -- stale_forward_cannot_restore_a_removed_quote --exact
+          cargo test --locked -p backend --test slack_link_test -- run_moves_drains_the_queue_without_a_sync --exact
+          SLACK_IMPORT_TEST_DATABASE_URL="$DATABASE_URL" cargo test --locked -p backend --test slack_import_test -- private_zip_save_guard_rejects_changed_targets_without_a_transient_database_error --exact --ignored
+
+      - name: Check notify role, lease fencing and delivery eligibility
+        env:
+          UNIT_TESTED: >-
+            ${{ fromJSON(inputs.test-plan || needs.test-selection.outputs.plan || '{}').backend.check &&
+                (fromJSON(inputs.test-plan || needs.test-selection.outputs.plan || '{}').backend.full ||
+                 fromJSON(inputs.test-plan || needs.test-selection.outputs.plan || '{}').backend.source) }}
+        if: matrix.leg == 'roles'
+        working-directory: .
+        run: |
+          # Keep the role and fixtures in the disposable CI cluster only.
+          compose=(docker compose -f infra/db/compose.yml)
+          db=("${compose[@]}" exec -T postgres psql -qX -U root -v ON_ERROR_STOP=1)
+          "${db[@]}" -d postgres -c "CREATE DATABASE notify_test"
+          "${db[@]}" -d notify_test -1 < infra/db/schema.sql
+          "${compose[@]}" cp backend/sql/notify-grants.sql postgres:/tmp/notify-grants.sql
+          "${compose[@]}" cp backend/sql/test-notify-grants.sql postgres:/tmp/test-notify-grants.sql
+          "${db[@]}" -d notify_test -f /tmp/test-notify-grants.sql
+          password=$(openssl rand -hex 24)
+          printf "CREATE ROLE zoo_notify_worker LOGIN NOINHERIT PASSWORD '%s';\n" "$password" | "${db[@]}" -d postgres
+          "${db[@]}" -d notify_test -f /tmp/notify-grants.sql
+          export DATABASE_URL="${DATABASE_URL/\/zoo\?/\/notify_test?}"
+          export NOTIFY_TEST_DATABASE_URL="${DATABASE_URL/root:password@/zoo_notify_worker:$password@}"
+          cd backend
+          mode=--include-ignored
+          if [[ "$UNIT_TESTED" == true ]]; then mode=--ignored; fi
+          for package in citadel-notify backend; do
+            args=(--locked -p "$package" --lib push::worker::)
+            cases=$(cargo test "${args[@]}" -- --list "$mode" --skip enqueue_api)
+            if [[ "$cases" != *": test"* ]]; then
+              echo "::error::No push worker role tests found in $package"
+              exit 1
+            fi
+            cargo test "${args[@]}" -- "$mode" --skip enqueue_api --test-threads=1
+          done
+
+      - name: Check ActivityPub role test discovery
+        if: >-
+          matrix.leg == 'roles' &&
+          (fromJSON(inputs.test-plan || needs.test-selection.outputs.plan || '{}').backend.full ||
+           fromJSON(inputs.test-plan || needs.test-selection.outputs.plan || '{}').backend.domainChecks)
+        run: |
+          cases=$(cargo test --locked -p backend --lib activitypub:: -- --list --ignored)
+          if [[ "$cases" != *": test"* ]]; then
+            echo "::error::No ignored ActivityPub tests found in backend"
+            exit 1
+          fi
+
       - name: e2e test
+        if: matrix.leg != 'slack-budget' && matrix.leg != 'slack-replay'
         env:
           DEV_AUTH_ENABLED: "true"
           LEG: ${{ matrix.leg }}

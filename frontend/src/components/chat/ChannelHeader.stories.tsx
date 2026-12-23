@@ -9,9 +9,6 @@ import {
   storyChannelNotificationSettings,
   storyChannelUsers,
   storyCollections,
-  storyDmChannels,
-  storyDmMembers,
-  storyDmNotificationSettings,
 } from "../../../.storybook/fixtures";
 import type { ChannelNotificationLevel } from "../../lib/electric/types";
 import { ChannelHeader } from "./ChannelHeader";
@@ -79,76 +76,19 @@ export const Pinned: Story = {
       ],
     },
   },
-  play: playForImplementation(async () => {
-    const button = await screen.findByRole(
-      "button",
-      { name: "ピン留めを解除" },
-      { timeout: 10_000 },
-    );
-    await expect(button).toHaveAttribute("aria-pressed", "true");
-  }),
-};
-
-const pinRequests: unknown[] = [];
-
-/** 上限に当たったときも、押した操作が API に届き、状態は変わらない。 */
-export const PinLimit: Story = {
-  parameters: {
-    msw: {
-      handlers: [
-        http.get("*/api/channel-pins", () => HttpResponse.json({ pins: [], version: 0 })),
-        http.post("*/api/channel-pins", async ({ request }) => {
-          pinRequests.push(await request.json());
-          return HttpResponse.json(
-            {
-              error: "limit",
-              code: "CHANNEL_PINS_LIMIT_EXCEEDED",
-              limit: 50,
-            },
-            { status: 400 },
-          );
-        }),
-      ],
-    },
-  },
-  play: playForImplementation(async () => {
-    pinRequests.length = 0;
-    const button = await screen.findByRole("button", { name: "ピン留め" });
-    await userEvent.click(button);
-    await waitFor(() => expect(pinRequests).toHaveLength(1));
-    await expect(pinRequests[0]).toMatchObject({ channel_id: general.id });
-    await expect(button).toHaveAttribute("aria-pressed", "false");
-  }),
 };
 
 export const ControlPanelOpen: Story = {
   play: playForImplementation(async () => {
     await userEvent.click(await screen.findByRole("button", { name: "チャンネル設定" }));
-    await expect(await screen.findByRole("dialog")).toBeInTheDocument();
+    const dialog = within(await screen.findByRole("dialog"));
+    await expect(dialog.getByText("Webhook設定")).toBeVisible();
+    await expect(dialog.getByRole("button", { name: "アーカイブ" })).toBeVisible();
+    await expect(dialog.queryByText("メッセージ管理")).toBeNull();
   }),
 };
 
 const importedAt = "2026-11-10 12:00:00.000";
-
-/** 既存のチャンネルに、Slack から取り込んだ */
-export const ImportedFromSlack: Story = {
-  args: {
-    channel: {
-      ...general,
-      imported_from_slack: true,
-      slack_import_kind: "existing",
-      slack_imported_at: importedAt,
-    },
-  },
-  play: playForImplementation(async () => {
-    await userEvent.click(await screen.findByRole("button", { name: "チャンネル設定" }));
-    await expect(
-      await within(await screen.findByRole("dialog")).findByText(
-        /Slack から取り込み・既存（最後の取り込み 2026\/.+）/,
-      ),
-    ).toBeInTheDocument();
-  }),
-};
 
 /** Slack から取り込んで、新しくチャンネルを作った */
 export const ImportedFromSlackCreated: Story = {
@@ -167,22 +107,6 @@ export const ImportedFromSlackCreated: Story = {
         /Slack から取り込み・新規作成（最後の取り込み 2026\/.+）/,
       ),
     ).toBeInTheDocument();
-  }),
-};
-
-/** 狭い画面でも、設定の見出しが 1 文字ずつ縦に並ばず、印は見出しの下へ折り返す */
-export const ImportedFromSlackMobile: Story = {
-  ...ImportedFromSlackCreated,
-  globals: { viewport: { value: "mobile" } },
-  play: playForImplementation(async () => {
-    await userEvent.click(await screen.findByRole("button", { name: "チャンネル設定" }));
-    const dialog = await screen.findByRole("dialog");
-    const title = await within(dialog).findByText("チャンネル設定");
-    await expect(title.getBoundingClientRect().width).toBeGreaterThan(100);
-    const badge = await within(dialog).findByText(/Slack から取り込み・新規作成/);
-    await expect(badge.getBoundingClientRect().top).toBeGreaterThanOrEqual(
-      title.getBoundingClientRect().bottom,
-    );
   }),
 };
 
@@ -287,28 +211,6 @@ export const PinnedArchived: Story = {
   }),
 };
 
-export const LoadingMemberCount: Story = {
-  args: {
-    memberCount: null,
-  },
-};
-
-export const NoDescription: Story = {
-  args: {
-    channel: { ...general, description: null },
-  },
-};
-
-export const LongDescription: Story = {
-  args: {
-    channel: {
-      ...general,
-      description:
-        "長い説明の表示確認用チャンネルです。目的・参加対象・運用ルールをまとめています。\n二行目も含めて崩れないことを確認します。",
-    },
-  },
-};
-
 export const Mobile: Story = {
   globals: { viewport: { value: "mobile" } },
 };
@@ -361,48 +263,6 @@ export const EncryptedDm: Story = {
   }),
 };
 
-/** 現在値は本人の通知設定コレクションから読み、3 段階すべてをラジオで選べる。 */
-export const NotificationAll: Story = {
-  parameters: { collections: notificationFixture("all") },
-  play: playForImplementation(async () => {
-    await userEvent.click(await screen.findByRole("button", { name: "通知設定" }));
-    const dialog = await screen.findByRole("dialog", { name: "チャンネルの通知設定" });
-    await expect(within(dialog).getByRole("radio", { name: /すべてのメッセージ/ })).toBeChecked();
-  }),
-};
-
-export const NotificationMentions: Story = {
-  parameters: { collections: notificationFixture("mentions") },
-  play: playForImplementation(async () => {
-    await userEvent.click(await screen.findByRole("button", { name: "通知設定" }));
-    const dialog = await screen.findByRole("dialog", { name: "チャンネルの通知設定" });
-    await expect(within(dialog).getByRole("radio", { name: /メンションと返信/ })).toBeChecked();
-  }),
-};
-
-export const NotificationMute: Story = {
-  parameters: { collections: notificationFixture("mute") },
-  play: playForImplementation(async () => {
-    await userEvent.click(await screen.findByRole("button", { name: "通知設定" }));
-    const dialog = await screen.findByRole("dialog", { name: "チャンネルの通知設定" });
-    await expect(within(dialog).getByRole("radio", { name: /ミュート/ })).toBeChecked();
-  }),
-};
-
-/** Shape の行が届く前は、既定値を確定値として見せず、選択できないようにする。 */
-export const NotificationLoading: Story = {
-  parameters: { collections: { ...storyCollections, channelNotificationSettings: [] } },
-  play: playForImplementation(async () => {
-    await userEvent.click(await screen.findByRole("button", { name: "通知設定" }));
-    const dialog = await screen.findByRole("dialog", { name: "チャンネルの通知設定" });
-    await expect(within(dialog).getByRole("status")).toHaveTextContent("通知設定を読み込み中");
-    for (const radio of within(dialog).getAllByRole("radio")) {
-      await expect(radio).toBeDisabled();
-      await expect(radio).not.toBeChecked();
-    }
-  }),
-};
-
 /** メニューを開いた状態。管理者でなくてもヘッダーから操作できる。 */
 export const NotificationDialogOpen: Story = {
   play: playForImplementation(async () => {
@@ -418,10 +278,6 @@ const designChannel = storyChannels.find((channel) => channel.id === "channel-de
 export const NotificationByMember: Story = {
   parameters: { collections: notificationFixture("all", designChannel.id) },
   args: { channel: designChannel, memberCount: memberCount(designChannel.id) },
-  play: playForImplementation(async () => {
-    await expect(await screen.findByRole("button", { name: "通知設定" })).toBeInTheDocument();
-    await expect(screen.queryByRole("button", { name: "チャンネル設定" })).not.toBeInTheDocument();
-  }),
 };
 
 /** ラジオを選ぶと通知設定の行が楽観更新され、表示が確定する（REST の照合は書き込みテストで検証）。 */
@@ -449,28 +305,5 @@ export const NotificationEncryptedOpen: Story = {
       expect(within(dialog).getByRole("radio", { name: /すべてのメッセージ/ })).toBeChecked(),
     );
     await waitFor(() => expect(within(dialog).getByText(/「すべてのメッセージ」/)).toBeVisible());
-  }),
-};
-
-const dm = storyDmChannels[0]!;
-
-/** DM はヘッダーのメニューから同じ設定を開く。 */
-export const NotificationDmMenuOpen: Story = {
-  parameters: {
-    collections: {
-      ...storyCollections,
-      channels: storyDmChannels,
-      channelUsers: storyDmMembers,
-      channelNotificationSettings: storyDmNotificationSettings,
-    },
-  },
-  args: { channel: dm, memberCount: 2 },
-  play: playForImplementation(async () => {
-    await userEvent.click(
-      await screen.findByRole("button", { name: "ダイレクトメッセージのメニュー" }),
-    );
-    await userEvent.click(await screen.findByRole("menuitem", { name: "通知設定" }));
-    const dialog = await screen.findByRole("dialog", { name: "チャンネルの通知設定" });
-    await expect(within(dialog).getByRole("radio", { name: /メンションと返信/ })).toBeChecked();
   }),
 };

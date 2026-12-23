@@ -1,14 +1,38 @@
 //! Exercise mutations through the public API and inspect the resulting durable deliveries.
+#[path = "support/test_db.rs"]
+mod test_db;
 use axum::{
     Router,
     body::{Body, to_bytes},
     http::{Request, StatusCode},
 };
 use backend::{apps, config::Config, db::init_db, routes::create_router, state::AppState};
+use citadel_apps::test_support::delivery as delivery_test;
+use delivery_test::DeliveryTarget;
 use serde_json::{Value, json};
 use tower::ServiceExt;
 use uuid::Uuid;
 static HTTP_WORKER_TEST_LOCK: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
+
+#[tokio::test]
+async fn malformed_delivery_is_rejected_without_waiting_for_a_connection() -> anyhow::Result<()> {
+    let db = backend::db::init_db_with_pool(&Config::from_env().database_url, 1).await?;
+    let mut held = db.clone();
+    let _transaction = held.transaction().await?;
+    for event in [
+        json!({"ack_token":"lease","event":{}}),
+        json!({"delivery_id":"delivery","ack_token":17,"event":{}}),
+        json!({"delivery_id":"delivery","ack_token":"lease","event":null}),
+    ] {
+        let result = tokio::time::timeout(
+            std::time::Duration::from_secs(1),
+            delivery_test::can_send(&db, &event, DeliveryTarget::Terminal),
+        )
+        .await?;
+        assert!(matches!(result, Err(citadel_apps::AppError::BadRequest(_))));
+    }
+    Ok(())
+}
 
 #[tokio::test]
 async fn display_cache_updates_do_not_emit_message_updates() -> anyhow::Result<()> {
@@ -120,6 +144,32 @@ async fn app_message_shapes_exclude_display_data_with_and_without_metadata_scope
         assert!(row["value"].get("display_data").is_none());
         assert_eq!(row["value"].get("metadata").is_some(), metadata_allowed);
     }
+    // Revoke after obtaining the response but before polling its first chunk.
+    let token = reconfigure(
+        &f,
+        json!({"scopes":["messages:read"],"events":[],"transport":"websocket"}),
+    )
+    .await?;
+    let pending = f
+        .app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .uri(format!(
+                    "/api/apps/v1/shapes/messages?channel_id={}&offset=-1",
+                    f.channel
+                ))
+                .header("authorization", format!("Bearer {token}"))
+                .body(Body::empty())?,
+        )
+        .await?;
+    assert!(pending.status().is_success());
+    let mut db = f.state.db.clone();
+    toasty::sql::statement("UPDATE app_credentials SET revoked_at=now() WHERE installation_id=$1")
+        .bind(f.installation.as_str())
+        .exec(&mut db)
+        .await?;
+    assert!(to_bytes(pending.into_body(), usize::MAX).await?.is_empty());
     // The user-facing Shape still needs the joined projection to render.
     let response = f
         .app
@@ -151,7 +201,7 @@ async fn special_message_events_exclude_the_joined_display_projection() -> anyho
     let f = fixture().await?;
     let mut db = f.state.db.clone();
     let mut tx = db.transaction().await?;
-    let bot = apps::one(
+    let bot = crate::test_db::one(
         &mut tx,
         "SELECT json_build_object('name',user_name)::text FROM users WHERE id=$1",
         &[&f.bot],
@@ -167,7 +217,7 @@ async fn special_message_events_exclude_the_joined_display_projection() -> anyho
     ).await;
     let mid = message["data"]["id"].as_str().unwrap();
     let mut tx = db.transaction().await?;
-    let cached = apps::one(
+    let cached = crate::test_db::one(
         &mut tx,
         "SELECT display_data::text FROM messages WHERE id=$1",
         &[mid],
@@ -211,7 +261,7 @@ async fn special_message_events_exclude_the_joined_display_projection() -> anyho
     .bind(mid)
     .exec(&mut tx)
     .await?;
-    let events = apps::query(&mut tx,
+    let events = crate::test_db::query(&mut tx,
         "SELECT payload::text FROM app_deliveries WHERE installation_id=$1 AND event_type IN ('app.mentioned','link.shared') AND payload::jsonb->'data'->>'id'=$2",
         &[&f.installation, mid],
     ).await?;
@@ -279,9 +329,16 @@ async fn fixture() -> anyhow::Result<Fixture> {
 }
 
 async fn fixture_with_events(events: Value) -> anyhow::Result<Fixture> {
+    fixture_with_pool(events, backend::db::configured_max_pool_size()).await
+}
+
+async fn fixture_with_pool(events: Value, pool: usize) -> anyhow::Result<Fixture> {
     let mut config = Config::from_env();
     config.dev_auth_enabled = true;
-    let state = AppState::new(init_db(&config.database_url).await?, config);
+    let state = AppState::new(
+        backend::db::init_db_with_pool(&config.database_url, pool).await?,
+        config,
+    );
     let app = create_router(state.clone());
     let owner = Uuid::new_v4().to_string();
     let other = Uuid::new_v4().to_string();
@@ -328,7 +385,7 @@ async fn fixture_with_events(events: Value) -> anyhow::Result<Fixture> {
     let token = t["access_token"].as_str().unwrap().to_owned();
     let mut db = state.db.clone();
     let mut tx = db.transaction().await?;
-    let i = apps::one(
+    let i = crate::test_db::one(
         &mut tx,
         "SELECT json_build_object('id',id)::text FROM app_installations WHERE app_id=$1",
         &[&id],
@@ -336,8 +393,13 @@ async fn fixture_with_events(events: Value) -> anyhow::Result<Fixture> {
     .await?;
     let installation = i["id"].as_str().unwrap().to_owned();
     // Seed the user's explicit consent using the same credential minting code as OAuth.
-    let credentials =
-        apps::mint(&mut tx, &installation, Some(&owner), &json!(apps::SCOPES)).await?;
+    let credentials = citadel_apps::test_support::mint(
+        &mut tx,
+        &installation,
+        Some(&owner),
+        &json!(apps::SCOPES),
+    )
+    .await?;
     let grant = credentials["access_token"].as_str().unwrap().to_owned();
     let grant_refresh = credentials["refresh_token"].as_str().unwrap().to_owned();
     tx.commit().await?;
@@ -375,7 +437,7 @@ async fn fixture_with_events(events: Value) -> anyhow::Result<Fixture> {
 async fn event_types(f: &Fixture) -> anyhow::Result<std::collections::BTreeSet<String>> {
     let mut db = f.state.db.clone();
     let mut tx = db.transaction().await?;
-    Ok(apps::query(
+    Ok(crate::test_db::query(
         &mut tx,
         "SELECT to_json(event_type)::text FROM app_deliveries WHERE installation_id=$1",
         &[&f.installation],
@@ -723,7 +785,7 @@ async fn mutations_produce_authorized_events_and_private_state_requires_consent(
     // The queued personal events become undeliverable when the user withdraws consent.
     let mut db = f.state.db.clone();
     let mut tx = db.transaction().await?;
-    let private=apps::query(&mut tx,"SELECT json_build_object('type',event_type,'allowed',app_delivery_allowed(d))::text FROM app_deliveries d WHERE installation_id=$1 AND subject_user_id=$2",&[&f.installation,u]).await?;
+    let private=crate::test_db::query(&mut tx,"SELECT json_build_object('type',event_type,'allowed',app_delivery_allowed(d))::text FROM app_deliveries d WHERE installation_id=$1 AND subject_user_id=$2",&[&f.installation,u]).await?;
     assert!(!private.is_empty());
     assert!(private.iter().all(|v| v["allowed"] == true));
     drop(tx);
@@ -736,7 +798,7 @@ async fn mutations_produce_authorized_events_and_private_state_requires_consent(
     )
     .await;
     let mut tx = db.transaction().await?;
-    let private=apps::query(&mut tx,"SELECT json_build_object('allowed',app_delivery_allowed(d))::text FROM app_deliveries d WHERE installation_id=$1 AND subject_user_id=$2",&[&f.installation,u]).await?;
+    let private=crate::test_db::query(&mut tx,"SELECT json_build_object('allowed',app_delivery_allowed(d))::text FROM app_deliveries d WHERE installation_id=$1 AND subject_user_id=$2",&[&f.installation,u]).await?;
     assert!(private.iter().all(|v| v["allowed"] == false));
     Ok(())
 }
@@ -761,7 +823,7 @@ async fn channel_aliases_guest_restrictions_and_delivery_reauthorization() -> an
         ),
         ("group_joined", f.bot.as_str(), f.bot.as_str(), false),
     ] {
-        let v=apps::one(&mut tx,"SELECT json_build_object('matches',app_event_matches($1,'member.joined',$2,$3,$4))::text",&[&json!({"events":[name]}).to_string(),c,actor,identity]).await?;
+        let v=crate::test_db::one(&mut tx,"SELECT json_build_object('matches',app_event_matches($1,'member.joined',$2,$3,$4))::text",&[&json!({"events":[name]}).to_string(),c,actor,identity]).await?;
         assert_eq!(v["matches"], expected, "{name}");
     }
     drop(tx);
@@ -838,7 +900,7 @@ async fn channel_aliases_guest_restrictions_and_delivery_reauthorization() -> an
     )
     .await;
     let mut tx = db.transaction().await?;
-    let pending=apps::one(&mut tx,"SELECT json_build_object('id',id,'allowed',app_delivery_allowed(d))::text FROM app_deliveries d WHERE installation_id=$1 AND channel_id=$2 AND event_type='message.created' ORDER BY created_at DESC LIMIT 1",&[&f.installation,c]).await?;
+    let pending=crate::test_db::one(&mut tx,"SELECT json_build_object('id',id,'allowed',app_delivery_allowed(d))::text FROM app_deliveries d WHERE installation_id=$1 AND channel_id=$2 AND event_type='message.created' ORDER BY created_at DESC LIMIT 1",&[&f.installation,c]).await?;
     assert_eq!(pending["allowed"], true);
     drop(tx);
     ok(
@@ -858,7 +920,7 @@ async fn channel_aliases_guest_restrictions_and_delivery_reauthorization() -> an
     )
     .await;
     let mut tx = db.transaction().await?;
-    let v=apps::one(&mut tx,"SELECT json_build_object('allowed',app_delivery_allowed(d))::text FROM app_deliveries d WHERE id=$1",&[pending["id"].as_str().unwrap()]).await?;
+    let v=crate::test_db::one(&mut tx,"SELECT json_build_object('allowed',app_delivery_allowed(d))::text FROM app_deliveries d WHERE id=$1",&[pending["id"].as_str().unwrap()]).await?;
     assert_eq!(v["allowed"], false);
     drop(tx);
     let types = event_types(&f).await?;
@@ -915,8 +977,8 @@ async fn file_lifecycle_rate_limit_and_app_administration_have_real_sources() ->
     let mut tx = db.transaction().await?;
     let file = Uuid::new_v4().to_string();
     // Completed object storage upload state; no network or fabricated event insertion.
-    apps::one(&mut tx,"INSERT INTO app_files(id,installation_id,user_id,channel_id,object_key,name,content_type,size_bytes,completed) VALUES($1,$2,$3,$4,'private/object/'||$1,'test.txt','text/plain',5,false) RETURNING '{}'::text",&[&file,&f.installation,u,c]).await?;
-    apps::one(
+    crate::test_db::one(&mut tx,"INSERT INTO app_files(id,installation_id,user_id,channel_id,object_key,name,content_type,size_bytes,completed) VALUES($1,$2,$3,$4,'private/object/'||$1,'test.txt','text/plain',5,false) RETURNING '{}'::text",&[&file,&f.installation,u,c]).await?;
+    crate::test_db::one(
         &mut tx,
         "UPDATE app_files SET completed=true WHERE id=$1 RETURNING '{}'::text",
         &[&file],
@@ -974,7 +1036,7 @@ async fn file_lifecycle_rate_limit_and_app_administration_have_real_sources() ->
         StatusCode::NOT_FOUND
     );
     let mut tx = db.transaction().await?;
-    let payloads=apps::query(&mut tx,"SELECT payload::text FROM app_deliveries WHERE installation_id=$1 AND event_type LIKE 'file.%'",&[&f.installation]).await?;
+    let payloads=crate::test_db::query(&mut tx,"SELECT payload::text FROM app_deliveries WHERE installation_id=$1 AND event_type LIKE 'file.%'",&[&f.installation]).await?;
     for p in payloads {
         let text = p.to_string();
         for secret in ["object_key", "public_token_hash", "private/object/key"] {
@@ -982,7 +1044,7 @@ async fn file_lifecycle_rate_limit_and_app_administration_have_real_sources() ->
         }
     }
     // Cross the documented hourly limit with normal mutations, then check one warning.
-    apps::one(&mut tx,"INSERT INTO app_event_limits VALUES($1,date_trunc('hour',now()),30000) ON CONFLICT(installation_id,window_start) DO UPDATE SET events=30000 RETURNING '{}'::text",&[&f.installation]).await?;
+    crate::test_db::one(&mut tx,"INSERT INTO app_event_limits VALUES($1,date_trunc('hour',now()),30000) ON CONFLICT(installation_id,window_start) DO UPDATE SET events=30000 RETURNING '{}'::text",&[&f.installation]).await?;
     tx.commit().await?;
     for _ in 0..2 {
         ok(
@@ -995,10 +1057,10 @@ async fn file_lifecycle_rate_limit_and_app_administration_have_real_sources() ->
         .await;
     }
     let mut tx = db.transaction().await?;
-    let limits=apps::one(&mut tx,"SELECT json_build_object('warnings',count(*) FILTER(WHERE event_type='app.rate_limited'),'messages',count(*) FILTER(WHERE event_type='message.created'))::text FROM app_deliveries WHERE installation_id=$1",&[&f.installation]).await?;
+    let limits=crate::test_db::one(&mut tx,"SELECT json_build_object('warnings',count(*) FILTER(WHERE event_type='app.rate_limited'),'messages',count(*) FILTER(WHERE event_type='message.created'))::text FROM app_deliveries WHERE installation_id=$1",&[&f.installation]).await?;
     assert_eq!(limits["warnings"], 1);
     assert_eq!(limits["messages"], 0);
-    apps::one(
+    crate::test_db::one(
         &mut tx,
         "UPDATE app_event_limits SET events=0 WHERE installation_id=$1 RETURNING '{}'::text",
         &[&f.installation],
@@ -1070,6 +1132,439 @@ async fn file_lifecycle_rate_limit_and_app_administration_have_real_sources() ->
     Ok(())
 }
 
+async fn backend_pid(tx: &mut toasty::Transaction<'_>) -> anyhow::Result<i64> {
+    let pid = crate::test_db::one(tx, "SELECT to_json(pg_backend_pid())::text", &[]).await?;
+    pid.as_i64()
+        .ok_or_else(|| anyhow::anyhow!("PostgreSQL backend PID"))
+}
+
+async fn wait_for_blocked_session(state: &AppState, blocker: i64) -> anyhow::Result<i64> {
+    let mut db = state.db.clone();
+    tokio::time::timeout(std::time::Duration::from_secs(5), async {
+        loop {
+            let mut observer = db.transaction().await?;
+            let blocked = crate::test_db::one(
+                &mut observer,
+                "SELECT COALESCE(json_agg(pid),'[]'::json)::text FROM pg_stat_activity
+                 WHERE datname=current_database() AND wait_event_type='Lock'
+                   AND $1::text::int=ANY(pg_blocking_pids(pid))",
+                &[&blocker.to_string()],
+            )
+            .await?;
+            observer.rollback().await?;
+            let sessions = blocked.as_array().expect("blocked sessions");
+            anyhow::ensure!(
+                sessions.len() <= 1,
+                "multiple sessions blocked by {blocker}: {blocked}"
+            );
+            if let [session] = sessions.as_slice() {
+                return Ok(session.as_i64().expect("blocked backend PID"));
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+        }
+    })
+    .await?
+}
+
+#[tokio::test]
+async fn unfurl_rechecks_membership_and_token_after_waiting_for_an_edited_post()
+-> anyhow::Result<()> {
+    for (change, status) in [
+        ("removed", StatusCode::BAD_REQUEST),
+        ("membership", StatusCode::NOT_FOUND),
+        ("revocation", StatusCode::UNAUTHORIZED),
+        ("scope", StatusCode::UNAUTHORIZED),
+        ("draft", StatusCode::FORBIDDEN),
+        ("pending", StatusCode::FORBIDDEN),
+        ("expired_draft", StatusCode::UNAUTHORIZED),
+        ("revoked_pending", StatusCode::UNAUTHORIZED),
+        ("scope_pending", StatusCode::UNAUTHORIZED),
+    ] {
+        let f = fixture_with_pool(json!([]), 8).await?;
+        let (initial_content, edited_content) = if change == "removed" {
+            ("https://example.com/new", "After the link was removed")
+        } else {
+            ("Before the link was added", "https://example.com/new")
+        };
+        let message = ok(
+            &f.app,
+            "POST",
+            "/api/messages",
+            &f.owner,
+            json!({"channel_id":f.channel,"content":initial_content}),
+        )
+        .await;
+        let id = message["data"]["id"].as_str().unwrap();
+        let mut db = f.state.db.clone();
+        let mut holder = db.transaction().await?;
+        crate::test_db::one(
+            &mut holder,
+            "UPDATE messages SET content=$2 WHERE id=$1 RETURNING '{}'::text",
+            &[id, edited_content],
+        )
+        .await?;
+        let router = f.app.clone();
+        let path = format!("/api/apps/v1/messages/{id}/unfurls");
+        let token = f.token.clone();
+        let request = tokio::spawn(async move {
+            request(
+                &router,
+                "POST",
+                &path,
+                &token,
+                json!({"url":"https://example.com/new","card":{"title":"New"}}),
+            )
+            .await
+        });
+        wait_for_blocked_session(&f.state, backend_pid(&mut holder).await?).await?;
+        match change {
+            "membership" => {
+                crate::test_db::one(&mut holder,"DELETE FROM channel_user WHERE channel_id=$1 AND user_id=$2 RETURNING '{}'::text",&[&f.channel,&f.bot]).await?;
+            }
+            "revocation" | "revoked_pending" => {
+                crate::test_db::one(&mut holder,"UPDATE app_credentials SET revoked_at=now() WHERE installation_id=$1 AND user_id IS NULL RETURNING '{}'::text",&[&f.installation]).await?;
+            }
+            "scope" | "scope_pending" => {
+                crate::test_db::one(&mut holder,"UPDATE app_credentials SET scopes=(scopes::jsonb-'links:write')::text WHERE installation_id=$1 AND user_id IS NULL RETURNING '{}'::text",&[&f.installation]).await?;
+            }
+            "expired_draft" => {
+                crate::test_db::one(&mut holder,"UPDATE app_credentials SET expires_at=now() WHERE installation_id=$1 AND user_id IS NULL RETURNING '{}'::text",&[&f.installation]).await?;
+            }
+            "removed" | "draft" | "pending" => {}
+            _ => unreachable!(),
+        }
+        let app_status = match change {
+            "draft" | "expired_draft" => Some("draft"),
+            "pending" | "revoked_pending" | "scope_pending" => Some("pending"),
+            _ => None,
+        };
+        if let Some(app_status) = app_status {
+            crate::test_db::one(
+                &mut holder,
+                "UPDATE apps SET status=$2 WHERE id=$1 RETURNING '{}'::text",
+                &[&f.id, app_status],
+            )
+            .await?;
+        }
+        holder.commit().await?;
+        let (actual, body) = request.await?;
+        assert_eq!(actual, status, "{change}: {body}");
+        if change == "removed" {
+            assert_eq!(body["error"], "Link is not present in this message");
+        }
+        if status == StatusCode::FORBIDDEN {
+            assert_eq!(body["code"], "APP_PENDING_APPROVAL", "{change}: {body}");
+        }
+        let mut check = db.transaction().await?;
+        let unchanged = crate::test_db::one(&mut check, "SELECT to_json(app_unfurls IS NULL AND NOT EXISTS(SELECT 1 FROM app_link_unfurls WHERE message_id=$1))::text FROM messages WHERE id=$1", &[id]).await?;
+        assert_eq!(unchanged, true);
+    }
+    Ok(())
+}
+
+#[tokio::test]
+async fn oversized_unfurl_url_is_rejected_without_writing() -> anyhow::Result<()> {
+    let f = fixture().await?;
+    let compressible_url = format!("https://example.com/object?q={}", "a".repeat(32_768));
+    let message = ok(
+        &f.app,
+        "POST",
+        "/api/messages",
+        &f.owner,
+        json!({"channel_id":f.channel,"content":compressible_url}),
+    )
+    .await;
+    let id = message["data"]["id"].as_str().unwrap();
+    let path = format!("/api/apps/v1/messages/{id}/unfurls");
+    // These keys exceed the B-tree page limit and the index tuple format limit, respectively.
+    for chunks in [160, 1_024] {
+        let query: String = (0..chunks)
+            .map(|_| Uuid::new_v4().simple().to_string())
+            .collect();
+        let url = format!("https://example.com/object?q={query}");
+        let message = ok(
+            &f.app,
+            "POST",
+            "/api/messages",
+            &f.owner,
+            json!({"channel_id":f.channel,"content":url}),
+        )
+        .await;
+        let id = message["data"]["id"].as_str().unwrap();
+        let (status, body) = request(
+            &f.app,
+            "POST",
+            &format!("/api/apps/v1/messages/{id}/unfurls"),
+            &f.token,
+            json!({"url":url,"card":{"title":"Preview"}}),
+        )
+        .await;
+        assert_eq!(status, StatusCode::BAD_REQUEST, "{chunks} chunks: {body}");
+
+        assert_eq!(body["error"], "Link is too long for a preview");
+
+        let mut db = f.state.db.clone();
+        let mut tx = db.transaction().await?;
+        let unchanged = crate::test_db::one(
+            &mut tx,
+            "SELECT to_json(app_unfurls IS NULL AND NOT EXISTS(SELECT 1 FROM app_link_unfurls WHERE message_id=$1))::text FROM messages WHERE id=$1",
+            &[id],
+        )
+        .await?;
+        assert_eq!(unchanged, true);
+    }
+
+    ok(
+        &f.app,
+        "POST",
+        &path,
+        &f.token,
+        json!({"url":compressible_url,"card":{"title":"Preview"}}),
+    )
+    .await;
+    let mut db = f.state.db.clone();
+    let mut tx = db.transaction().await?;
+    let projection = crate::test_db::one(
+        &mut tx,
+        "SELECT app_unfurls FROM messages WHERE id=$1",
+        &[id],
+    )
+    .await?;
+    assert_eq!(projection[0]["url"], compressible_url);
+    Ok(())
+}
+
+#[tokio::test]
+async fn unfurl_same_key_waits_for_the_unfurl_row_before_locking_the_post() -> anyhow::Result<()> {
+    let f = fixture_with_pool(json!([]), 8).await?;
+    let message = ok(
+        &f.app,
+        "POST",
+        "/api/messages",
+        &f.owner,
+        json!({"channel_id":f.channel,"content":"https://example.com/object"}),
+    )
+    .await;
+    let id = message["data"]["id"].as_str().unwrap();
+    let path = format!("/api/apps/v1/messages/{id}/unfurls");
+    let original = json!({"url":"https://example.com/object","card":{"title":"Original"}});
+    tokio::join!(
+        ok(&f.app, "POST", &path, &f.token, original.clone()),
+        ok(&f.app, "POST", &path, &f.token, original),
+    );
+    let mut db = f.state.db.clone();
+    let mut legacy = db.transaction().await?;
+    crate::test_db::one(&mut legacy,"UPDATE app_link_unfurls SET card='{\"title\":\"Legacy\"}' WHERE message_id=$1 AND installation_id=$2 AND url='https://example.com/object' RETURNING '{}'::text", &[id,&f.installation]).await?;
+    let router = f.app.clone();
+    let token = f.token.clone();
+    let request = tokio::spawn(async move {
+        request(
+            &router,
+            "POST",
+            &path,
+            &token,
+            json!({"url":"https://example.com/object","card":{"title":"Current"}}),
+        )
+        .await
+    });
+    wait_for_blocked_session(&f.state, backend_pid(&mut legacy).await?).await?;
+    // The legacy writer can still update the message while the request waits on the same unfurl key.
+    crate::test_db::one(
+        &mut legacy,
+        "SELECT '{}'::text FROM messages WHERE id=$1 FOR NO KEY UPDATE NOWAIT",
+        &[id],
+    )
+    .await?;
+    crate::test_db::one(&mut legacy,"UPDATE messages SET app_unfurls='[{\"card\":{\"title\":\"Legacy\"}}]' WHERE id=$1 RETURNING '{}'::text",&[id]).await?;
+    legacy.commit().await?;
+    let (status, body) = request.await?;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    let mut check = db.transaction().await?;
+    let projection = crate::test_db::one(
+        &mut check,
+        "SELECT app_unfurls FROM messages WHERE id=$1",
+        &[id],
+    )
+    .await?;
+    assert_eq!(projection.as_array().unwrap().len(), 1);
+    assert_eq!(projection[0]["card"]["title"], "Current");
+    let card = crate::test_db::one(&mut check,"SELECT card FROM app_link_unfurls WHERE message_id=$1 AND installation_id=$2 AND url='https://example.com/object'",&[id,&f.installation]).await?;
+    assert_eq!(card["title"], "Current");
+    Ok(())
+}
+
+#[tokio::test]
+async fn message_extensions_discard_writes_when_authorization_changes_during_a_post_lock()
+-> anyhow::Result<()> {
+    let routes = [
+        ("files", "POST", json!([])),
+        (
+            "components",
+            "POST",
+            json!({"flags":32768,"components":[{"type":10,"content":"changed"}]}),
+        ),
+        ("metadata", "PATCH", json!({"flag":"changed"})),
+    ];
+    for (awaits_approval, (suffix, method, payload)) in
+        [false, true].into_iter().flat_map(|awaits_approval| {
+            routes
+                .iter()
+                .cloned()
+                .map(move |route| (awaits_approval, route))
+        })
+    {
+        let f = fixture_with_pool(json!([]), 8).await?;
+        let token = f.token.clone();
+        let message = ok(
+            &f.app,
+            "POST",
+            "/api/apps/v1/messages",
+            &token,
+            json!({"channel_id":f.channel,"content":"Original"}),
+        )
+        .await;
+        let id = message["data"]["id"].as_str().unwrap();
+        let mut db = f.state.db.clone();
+        let mut holder = db.transaction().await?;
+        let snapshot = "SELECT json_build_array(app_attachments,components,metadata,updated_at)::text FROM messages WHERE id=$1";
+        let before =
+            crate::test_db::one(&mut holder, &format!("{snapshot} FOR NO KEY UPDATE"), &[id])
+                .await?;
+        let router = f.app.clone();
+        let path = format!("/api/apps/v1/messages/{id}/{suffix}");
+        let pending =
+            tokio::spawn(async move { request(&router, method, &path, &token, payload).await });
+        wait_for_blocked_session(&f.state, backend_pid(&mut holder).await?).await?;
+        if awaits_approval {
+            crate::test_db::one(
+                &mut holder,
+                "UPDATE apps SET status='pending' WHERE id=$1 RETURNING '{}'::text",
+                &[&f.id],
+            )
+            .await?;
+        } else {
+            crate::test_db::one(&mut holder,"UPDATE app_credentials SET revoked_at=now() WHERE installation_id=$1 AND user_id IS NULL RETURNING '{}'::text",&[&f.installation]).await?;
+        }
+        holder.commit().await?;
+        let (status, body) = pending.await?;
+        if awaits_approval {
+            assert_eq!(status, StatusCode::FORBIDDEN, "{suffix}: {body}");
+            assert_eq!(body["code"], "APP_PENDING_APPROVAL", "{suffix}: {body}");
+        } else {
+            assert_eq!(status, StatusCode::UNAUTHORIZED, "{suffix}: {body}");
+        }
+        let mut after = db.transaction().await?;
+        assert_eq!(
+            crate::test_db::one(&mut after, snapshot, &[id]).await?,
+            before
+        );
+    }
+    Ok(())
+}
+
+#[tokio::test]
+async fn restoring_unfurls_is_atomic_across_cancellation_and_resend() -> anyhow::Result<()> {
+    use backend::components::backfill::{Change, restore};
+
+    let f = fixture_with_pool(json!([]), 8).await?;
+    let url = "https://example.com/object";
+    let message = ok(
+        &f.app,
+        "POST",
+        "/api/messages",
+        &f.owner,
+        json!({"channel_id":f.channel,"content":url}),
+    )
+    .await;
+    let id = message["data"]["id"].as_str().unwrap();
+    let path = format!("/api/apps/v1/messages/{id}/unfurls");
+    ok(
+        &f.app,
+        "POST",
+        &path,
+        &f.token,
+        json!({"url":url,"card":{"title":"Backfilled"}}),
+    )
+    .await;
+    let mut db = f.state.db.clone();
+    let mut read = db.transaction().await?;
+    let snapshot = "SELECT json_build_object('components',u.components,'projection',m.app_unfurls)::text FROM app_link_unfurls u JOIN messages m ON m.id=u.message_id WHERE u.message_id=$1 AND u.installation_id=$2 AND u.url=$3";
+    let args = [id, f.installation.as_str(), url];
+    let previous = crate::test_db::one(&mut read, snapshot, &args).await?;
+    read.rollback().await?;
+    let changes = vec![
+        Change {
+            table: "messages.app_unfurls".into(),
+            id: id.into(),
+            old: json!("[]"),
+            new: previous["projection"].as_str().unwrap().to_owned(),
+        },
+        Change {
+            table: "app_link_unfurls".into(),
+            id: json!([id, f.installation, url]).to_string(),
+            old: Value::Null,
+            new: previous["components"].as_str().unwrap().to_owned(),
+        },
+    ];
+    for cancel in [true, false] {
+        let mut holder = db.transaction().await?;
+        crate::test_db::one(
+            &mut holder,
+            "SELECT '{}'::text FROM messages WHERE id=$1 FOR NO KEY UPDATE",
+            &[id],
+        )
+        .await?;
+        let restore_db = f.state.db.clone();
+        let changes = changes.clone();
+        let pending = tokio::spawn(async move { restore(&restore_db, &changes).await });
+        let restore_pid =
+            wait_for_blocked_session(&f.state, backend_pid(&mut holder).await?).await?;
+        assert_eq!(
+            crate::test_db::one(&mut holder, snapshot, &args).await?,
+            previous
+        );
+        if cancel {
+            pending.abort();
+            assert!(pending.await.unwrap_err().is_cancelled());
+            holder.commit().await?;
+        } else {
+            let router = f.app.clone();
+            let token = f.token.clone();
+            let path = path.clone();
+            let resend = tokio::spawn(async move {
+                ok(
+                    &router,
+                    "POST",
+                    &path,
+                    &token,
+                    json!({"url":url,"card":{"title":"Backfilled"}}),
+                )
+                .await
+            });
+            wait_for_blocked_session(&f.state, restore_pid).await?;
+            holder.commit().await?;
+            assert_eq!(pending.await??, 2);
+            resend.await?;
+        }
+        let mut read = db.transaction().await?;
+        assert_eq!(
+            crate::test_db::one(&mut read, snapshot, &args).await?,
+            previous
+        );
+        read.rollback().await?;
+    }
+    // A newer projection must prevent reverting the corresponding unfurl.
+    let mut changed = changes;
+    changed[0].new = "[]".into();
+    assert_eq!(restore(&db, &changed).await?, 0);
+    let mut read = db.transaction().await?;
+    assert_eq!(
+        crate::test_db::one(&mut read, snapshot, &args).await?,
+        previous
+    );
+    Ok(())
+}
+
 #[tokio::test]
 async fn interaction_callbacks_and_remaining_lifecycle_events() -> anyhow::Result<()> {
     let f = fixture().await?;
@@ -1080,14 +1575,14 @@ async fn interaction_callbacks_and_remaining_lifecycle_events() -> anyhow::Resul
     ok(a,"POST","/api/users",&created,json!({"id":created,"user_name":format!("new_{}",Uuid::new_v4().simple()),"display_name":"New member"})).await;
     let mut db = f.state.db.clone();
     let mut tx = db.transaction().await?;
-    let bot = apps::one(
+    let bot = crate::test_db::one(
         &mut tx,
         "SELECT json_build_object('name',user_name)::text FROM users WHERE id=$1",
         &[&f.bot],
     )
     .await?;
     drop(tx);
-    let m=ok(a,"POST","/api/messages",u,json!({"channel_id":c,"content":format!("@{} https://example.com/object",bot["name"].as_str().unwrap())})).await;
+    let m=ok(a,"POST","/api/messages",u,json!({"channel_id":c,"content":format!("@{} https://example.com/object https://example.com/other",bot["name"].as_str().unwrap())})).await;
     let mid = m["data"]["id"].as_str().unwrap();
     ok(
         a,
@@ -1105,14 +1600,37 @@ async fn interaction_callbacks_and_remaining_lifecycle_events() -> anyhow::Resul
         json!({"message_id":mid}),
     )
     .await;
-    ok(
-        a,
-        "POST",
-        &format!("/api/apps/v1/messages/{mid}/unfurls"),
-        &f.token,
-        json!({"url":"https://example.com/object","card":{"title":"Object"}}),
+    let unfurls = format!("/api/apps/v1/messages/{mid}/unfurls");
+    let object = json!({"url":"https://example.com/object","card":{"title":"Object"}});
+    let other = json!({"url":"https://example.com/other","card":{"title":"Other"}});
+    tokio::join!(
+        ok(a, "POST", &unfurls, &f.token, object.clone()),
+        ok(a, "POST", &unfurls, &f.token, other),
+    );
+    let mut tx = db.transaction().await?;
+    let previews = crate::test_db::one(
+        &mut tx,
+        "SELECT app_unfurls FROM messages WHERE id=$1",
+        &[mid],
     )
-    .await;
+    .await?;
+    let previews = previews.as_array().expect("unfurls projection");
+    assert_eq!(previews.len(), 2);
+    for url in ["https://example.com/object", "https://example.com/other"] {
+        assert!(previews.iter().any(|preview| preview["url"] == url));
+    }
+    tx.rollback().await?;
+    ok(a, "POST", &unfurls, &f.token, object).await;
+    let mut tx = db.transaction().await?;
+    let after_retry = crate::test_db::one(
+        &mut tx,
+        "SELECT app_unfurls FROM messages WHERE id=$1",
+        &[mid],
+    )
+    .await?;
+    tx.rollback().await?;
+    assert_eq!(after_retry.as_array().expect("unfurls projection").len(), 2);
+
     for kind in ["details", "comments"] {
         ok(
             a,
@@ -1173,7 +1691,7 @@ async fn interaction_callbacks_and_remaining_lifecycle_events() -> anyhow::Resul
     )
     .await;
     let mut tx = db.transaction().await?;
-    let callback = apps::one(
+    let callback = crate::test_db::one(
         &mut tx,
         "SELECT payload::jsonb::text FROM app_deliveries WHERE event_id=$1",
         &[invocation["event_id"].as_str().unwrap()],
@@ -1184,7 +1702,7 @@ async fn interaction_callbacks_and_remaining_lifecycle_events() -> anyhow::Resul
     ok(a,"POST",&format!("/api/apps/{}/invoke",f.id),u,json!({"kind":"submit","surface_id":surface["id"],"channel_id":c,"values":{"answer":"yes"}})).await;
     // Approval of a changed command registry is the source of commands.changed.
     let mut tx = db.transaction().await?;
-    let original = apps::one(
+    let original = crate::test_db::one(
         &mut tx,
         "SELECT json_build_object('manifest',manifest::jsonb)::text FROM apps WHERE id=$1",
         &[&f.id],
@@ -1245,16 +1763,78 @@ async fn interaction_callbacks_and_remaining_lifecycle_events() -> anyhow::Resul
 }
 
 #[tokio::test]
+async fn presence_is_withheld_when_revoked_during_lookup() -> anyhow::Result<()> {
+    use futures_util::{SinkExt, StreamExt};
+    use tokio_tungstenite::tungstenite::Message;
+    let f = fixture_with_pool(json!(["app.uninstalled"]), 4).await?;
+    let ticket = ok(
+        &f.app,
+        "POST",
+        "/api/apps/v1/socket-ticket",
+        &f.token,
+        Value::Null,
+    )
+    .await;
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await?;
+    let address = listener.local_addr()?;
+    let app = f.app.clone();
+    let server = tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+    let url = format!(
+        "ws://{address}/api/apps/v1/socket?ticket={}",
+        ticket["ticket"].as_str().unwrap()
+    );
+    let (mut ws, _) = tokio_tungstenite::connect_async(&url).await?;
+    let hello: Value = serde_json::from_str(ws.next().await.unwrap()?.to_text()?)?;
+    assert_eq!(hello["type"], "hello");
+
+    let mut db = f.state.db.clone();
+    let mut holder = db.transaction().await?;
+    toasty::sql::statement("LOCK TABLE user_event_settings IN ACCESS EXCLUSIVE MODE")
+        .exec(&mut holder)
+        .await?;
+    ws.send(Message::Text(
+        json!({"type":"presence_query","id":"blocked","users":[f.owner]})
+            .to_string()
+            .into(),
+    ))
+    .await?;
+    tokio::time::timeout(std::time::Duration::from_secs(8),async {
+        loop {
+            let mut observer=f.state.db.clone();
+            let mut tx=observer.transaction().await?;
+            let waiting=crate::test_db::one(&mut tx,"SELECT to_json(EXISTS(SELECT 1 FROM pg_stat_activity WHERE wait_event_type='Lock' AND query LIKE '%LEFT JOIN user_event_settings e%'))::text",&[]).await?;
+            if waiting==true {break;}
+            tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+        }
+        anyhow::Ok(())
+    }).await??;
+    toasty::sql::statement("UPDATE app_credentials SET revoked_at=now() WHERE installation_id=$1")
+        .bind(f.installation.as_str())
+        .exec(&mut holder)
+        .await?;
+    holder.commit().await?;
+    let response = tokio::time::timeout(std::time::Duration::from_secs(8), ws.next())
+        .await?
+        .unwrap()?;
+    let frame: Value = serde_json::from_str(response.to_text()?)?;
+    assert_eq!(frame["request_id"], "blocked", "{frame}");
+    assert_eq!(frame["type"], "error", "{frame}");
+    assert!(frame.get("users").is_none());
+    server.abort();
+    Ok(())
+}
+
+#[tokio::test]
 async fn websocket_control_frames_and_scoped_presence_commands() -> anyhow::Result<()> {
     use anyhow::Context;
     use futures_util::{SinkExt, StreamExt};
     use tokio_tungstenite::tungstenite::Message;
     // Avoid unrelated events from other parallel fixtures occupying the socket.
-    let f = fixture_with_events(json!([
-        "app.uninstalled",
-        "tokens.revoked",
-        "app.rate_limited"
-    ]))
+    // ロック保持、claim の待機、無効化の要求が同時に接続を使う。
+    let f = fixture_with_pool(
+        json!(["app.uninstalled", "tokens.revoked", "app.rate_limited"]),
+        backend::db::configured_max_pool_size().max(3),
+    )
     .await?;
     let ticket = ok(
         &f.app,
@@ -1317,6 +1897,18 @@ async fn websocket_control_frames_and_scoped_presence_commands() -> anyhow::Resu
     .await
     .context("waiting for active presence subscription update")?;
     exhaust_event_quota(&f).await?;
+    // 通常の claim が active の確認を終え、ロック待ちになった時点で無効化する。
+    let mut db = f.state.db.clone();
+    let mut holder = db.transaction().await?;
+    crate::test_db::one(&mut holder,"SELECT json_build_object('locked',pg_advisory_xact_lock(hashtextextended($1,0)) IS NULL)::text",&[&format!("app-dispatch:{}",f.installation)]).await?;
+    tokio::time::timeout(std::time::Duration::from_secs(8),async {
+        loop {
+            let waiting=crate::test_db::one(&mut holder,"SELECT to_json(EXISTS(SELECT 1 FROM pg_locks l JOIN pg_locks w USING(locktype,database,classid,objid,objsubid) WHERE l.pid=pg_backend_pid() AND l.locktype='advisory' AND NOT w.granted))::text",&[]).await?;
+            if waiting==true {break;}
+            tokio::time::sleep(std::time::Duration::from_millis(25)).await;
+        }
+        anyhow::Ok(())
+    }).await??;
     ok(
         &f.app,
         "POST",
@@ -1325,6 +1917,7 @@ async fn websocket_control_frames_and_scoped_presence_commands() -> anyhow::Resu
         Value::Null,
     )
     .await;
+    holder.commit().await?;
     let mut terminal_types = Vec::new();
     tokio::time::timeout(std::time::Duration::from_secs(15), async {
         loop {
@@ -1391,12 +1984,12 @@ async fn dispatcher_enforces_quota_without_charging_retries() -> anyhow::Result<
     let mut tx = db.transaction().await?;
     toasty::sql::statement("INSERT INTO app_deliveries(id,event_id,installation_id,event_type,payload,first_delivered_at,acked_at) SELECT gen_random_uuid()::text,gen_random_uuid()::text,$1,'message.created','{}',now()+interval '1 hour',now() FROM generate_series(1,30000)").bind(f.installation.as_str()).exec(&mut tx).await?;
     tx.commit().await?;
-    let warning = apps::delivery::claim(&f.state.db, &f.installation)
+    let warning = delivery_test::claim(&f.state.db, &f.installation)
         .await?
         .unwrap();
     assert_eq!(warning["event"]["type"], "app.rate_limited");
     assert!(
-        apps::delivery::claim(&f.state.db, &f.installation)
+        delivery_test::claim(&f.state.db, &f.installation)
             .await?
             .is_none()
     );
@@ -1405,7 +1998,7 @@ async fn dispatcher_enforces_quota_without_charging_retries() -> anyhow::Result<
     tx.commit().await?;
     let mut found = false;
     for _ in 0..1000 {
-        let Some(delivery) = apps::delivery::claim(&f.state.db, &f.installation).await? else {
+        let Some(delivery) = delivery_test::claim(&f.state.db, &f.installation).await? else {
             break;
         };
         if delivery["event"]["data"]["content"] == "queued before the boundary" {
@@ -1425,7 +2018,7 @@ async fn deployed_registry_and_contracts_match_the_reference_snapshot() -> anyho
     let config = Config::from_env();
     let mut db = init_db(&config.database_url).await?;
     let mut tx = db.transaction().await?;
-    let mut actual=apps::query(&mut tx,"SELECT json_build_object('name',name,'scope',required_scope,'audience',audience)::text FROM app_event_types",&[]).await?;
+    let mut actual=crate::test_db::query(&mut tx,"SELECT json_build_object('name',name,'scope',required_scope,'audience',audience)::text FROM app_event_types",&[]).await?;
     let mut expected = apps::events::coverage()["native_events"]
         .as_array()
         .unwrap()
@@ -1433,7 +2026,7 @@ async fn deployed_registry_and_contracts_match_the_reference_snapshot() -> anyho
     actual.sort_by_key(Value::to_string);
     expected.sort_by_key(Value::to_string);
     assert_eq!(actual, expected);
-    let mut actual=apps::query(&mut tx,"SELECT json_build_object('alias',alias,'event',event,'conversation_kind',conversation_kind)::text FROM app_event_aliases",&[]).await?;
+    let mut actual=crate::test_db::query(&mut tx,"SELECT json_build_object('alias',alias,'event',event,'conversation_kind',conversation_kind)::text FROM app_event_aliases",&[]).await?;
     let mut expected = apps::events::coverage()["aliases"]
         .as_array()
         .unwrap()
@@ -1497,7 +2090,7 @@ async fn reconfigure(f: &Fixture, manifest: Value) -> anyhow::Result<String> {
 async fn payloads(f: &Fixture, channel: &str) -> anyhow::Result<Vec<Value>> {
     let mut db = f.state.db.clone();
     let mut tx = db.transaction().await?;
-    Ok(apps::query(&mut tx,"SELECT payload::text FROM app_deliveries WHERE installation_id=$1 AND channel_id=$2 AND acked_at IS NULL AND expires_at>now()",&[&f.installation,channel]).await?)
+    Ok(crate::test_db::query(&mut tx,"SELECT payload::text FROM app_deliveries WHERE installation_id=$1 AND channel_id=$2 AND acked_at IS NULL AND expires_at>now()",&[&f.installation,channel]).await?)
 }
 
 #[tokio::test]
@@ -1572,7 +2165,7 @@ async fn delegated_consent_never_subscribes_the_app_to_unjoined_private_conversa
     .await;
     let mut db = f.state.db.clone();
     let mut tx = db.transaction().await?;
-    let allowed=apps::one(&mut tx,"SELECT json_build_object('allowed',app_delivery_allowed(d))::text FROM app_deliveries d WHERE installation_id=$1 AND channel_id=$2 AND event_type='message.created' LIMIT 1",&[&f.installation,&private]).await?;
+    let allowed=crate::test_db::one(&mut tx,"SELECT json_build_object('allowed',app_delivery_allowed(d))::text FROM app_deliveries d WHERE installation_id=$1 AND channel_id=$2 AND event_type='message.created' LIMIT 1",&[&f.installation,&private]).await?;
     assert_eq!(
         allowed["allowed"], false,
         "Delegated consent must not replace Bot membership at dispatch"
@@ -1592,6 +2185,18 @@ async fn link_callbacks_and_message_streams_obey_their_distinct_read_scopes() ->
     assert_eq!(link["data"]["links"], json!(["https://example.com/item"]));
     assert!(link["data"]["content"].is_null());
     assert!(!link.to_string().contains("secret surrounding"));
+    let claimed = delivery_test::claim(&f.state.db, &f.installation)
+        .await?
+        .unwrap();
+    assert_eq!(claimed["event"]["data"]["links"], link["data"]["links"]);
+    let credential = socket_credential(&f).await?;
+    let mut db = f.state.db.clone();
+    let mut tx = db.transaction().await?;
+    crate::test_db::query(&mut tx,"UPDATE app_installations SET manifest=(manifest::jsonb-'link_domains')::text WHERE id=$1 RETURNING '{}'::text",&[&f.installation]).await?;
+    tx.commit().await?;
+    assert!(
+        !delivery_test::can_send(&db, &claimed, DeliveryTarget::Session(&credential, "")).await?
+    );
     assert_eq!(
         request(
             &f.app,
@@ -1664,7 +2269,7 @@ async fn token_refresh_and_consent_revocation_serialize_on_the_installation() ->
             let challenge = URL_SAFE_NO_PAD.encode(Sha256::digest(verifier.as_bytes()));
             let mut db = f.state.db.clone();
             let mut tx = db.transaction().await?;
-            apps::one(&mut tx,"INSERT INTO app_oauth_codes(code_hash,installation_id,user_id,redirect_uri,code_challenge,scopes,expires_at) SELECT $1,id,$3,'https://example.com/callback',$4,scopes,now()+interval '5 minutes' FROM app_installations WHERE id=$2 RETURNING '{}'::text",&[&apps::hash(&code),&f.installation,&f.owner,&challenge]).await?;
+            crate::test_db::one(&mut tx,"INSERT INTO app_oauth_codes(code_hash,installation_id,user_id,redirect_uri,code_challenge,scopes,expires_at) SELECT $1,id,$3,'https://example.com/callback',$4,scopes,now()+interval '5 minutes' FROM app_installations WHERE id=$2 RETURNING '{}'::text",&[&apps::hash(&code),&f.installation,&f.owner,&challenge]).await?;
             tx.commit().await?;
             json!({"grant_type":"authorization_code","code":code,"redirect_uri":"https://example.com/callback","code_verifier":verifier})
         } else {
@@ -1672,7 +2277,7 @@ async fn token_refresh_and_consent_revocation_serialize_on_the_installation() ->
         };
         let mut db = f.state.db.clone();
         let mut barrier = db.transaction().await?;
-        apps::lock_installation(&mut barrier, &f.installation).await?;
+        citadel_apps::test_support::lock_installation(&mut barrier, &f.installation).await?;
         let router = f.app.clone();
         let mut exchange = tokio::spawn(async move {
             request(&router, "POST", "/api/apps/oauth/token", "", grant_body).await
@@ -1931,7 +2536,7 @@ async fn reapproval_invalidates_private_ui_response_capabilities_and_unapproved_
     .await;
     let mut db = f.state.db.clone();
     let mut tx = db.transaction().await?;
-    let event = apps::one(
+    let event = crate::test_db::one(
         &mut tx,
         "SELECT payload::text FROM app_deliveries WHERE event_id=$1",
         &[invocation["event_id"].as_str().unwrap()],
@@ -1997,7 +2602,7 @@ async fn reapproval_invalidates_private_ui_response_capabilities_and_unapproved_
     );
     // A credential with more scopes than the approved installation is rejected, even if active.
     let mut tx = db.transaction().await?;
-    apps::one(&mut tx,"UPDATE app_credentials SET scopes='[\"messages:read\",\"messages:write\"]' WHERE installation_id=$1 AND revoked_at IS NULL RETURNING '{}'::text",&[&f.installation]).await?;
+    crate::test_db::one(&mut tx,"UPDATE app_credentials SET scopes='[\"messages:read\",\"messages:write\"]' WHERE installation_id=$1 AND revoked_at IS NULL RETURNING '{}'::text",&[&f.installation]).await?;
     tx.commit().await?;
     assert_eq!(
         request(
@@ -2013,7 +2618,7 @@ async fn reapproval_invalidates_private_ui_response_capabilities_and_unapproved_
     );
     let mut tx = db.transaction().await?;
     assert!(
-        apps::mint(
+        citadel_apps::test_support::mint(
             &mut tx,
             &f.installation,
             Some(&f.owner),
@@ -2031,8 +2636,8 @@ async fn public_file_capabilities_expire_when_the_app_is_disabled() -> anyhow::R
     let id = Uuid::new_v4().to_string();
     let mut db = f.state.db.clone();
     let mut tx = db.transaction().await?;
-    apps::one(&mut tx,"INSERT INTO app_files(id,installation_id,user_id,channel_id,object_key,name,content_type,size_bytes,completed) VALUES($1,$2,$3,$4,$1,'review.txt','text/plain',1,false) RETURNING '{}'::text",&[&id,&f.installation,&f.owner,&f.channel]).await?;
-    apps::one(
+    crate::test_db::one(&mut tx,"INSERT INTO app_files(id,installation_id,user_id,channel_id,object_key,name,content_type,size_bytes,completed) VALUES($1,$2,$3,$4,$1,'review.txt','text/plain',1,false) RETURNING '{}'::text",&[&id,&f.installation,&f.owner,&f.channel]).await?;
+    crate::test_db::one(
         &mut tx,
         "UPDATE app_files SET completed=true WHERE id=$1 RETURNING '{}'::text",
         &[&id],
@@ -2068,7 +2673,7 @@ async fn public_file_capabilities_expire_when_the_app_is_disabled() -> anyhow::R
         StatusCode::NOT_FOUND
     );
     let mut tx = db.transaction().await?;
-    assert_eq!(apps::one(&mut tx,"SELECT json_build_object('revoked',public_token_hash IS NULL)::text FROM app_files WHERE id=$1",&[&id]).await?["revoked"],true);
+    assert_eq!(crate::test_db::one(&mut tx,"SELECT json_build_object('revoked',public_token_hash IS NULL)::text FROM app_files WHERE id=$1",&[&id]).await?["revoked"],true);
     Ok(())
 }
 
@@ -2080,9 +2685,9 @@ async fn retention_uses_bounded_batches_and_keeps_fresh_deliveries() -> anyhow::
     toasty::sql::statement("INSERT INTO app_deliveries(id,event_id,installation_id,event_type,payload,created_at) SELECT gen_random_uuid()::text,gen_random_uuid()::text,$1,'message.created','{}',now()-interval '31 days' FROM generate_series(1,2100)").bind(f.installation.as_str()).exec(&mut tx).await?;
     tx.commit().await?;
     let before = event_types(&f).await?.len();
-    apps::delivery::cleanup(&f.state.db).await?;
+    delivery_test::cleanup(&f.state.db).await?;
     let mut tx = db.transaction().await?;
-    let count=apps::one(&mut tx,"SELECT json_build_object('old',count(*) FILTER(WHERE created_at<now()-interval '30 days'),'fresh',count(*) FILTER(WHERE created_at>=now()-interval '30 days'))::text FROM app_deliveries WHERE installation_id=$1",&[&f.installation]).await?;
+    let count=crate::test_db::one(&mut tx,"SELECT json_build_object('old',count(*) FILTER(WHERE created_at<now()-interval '30 days'),'fresh',count(*) FILTER(WHERE created_at>=now()-interval '30 days'))::text FROM app_deliveries WHERE installation_id=$1",&[&f.installation]).await?;
     assert_eq!(count["old"], 0);
     assert!(count["fresh"].as_u64().unwrap() > 0);
     assert!(before > 0);
@@ -2110,12 +2715,12 @@ async fn http_dispatch_batches_messages_and_keeps_revocation_only_apps_eligible(
     // detects a one-event-per-tick regression without relying on CI finishing in 2s.
     tokio::time::timeout(
         std::time::Duration::from_secs(15),
-        apps::delivery::http_pass(&f.state.db),
+        delivery_test::http_pass(&f.state.db),
     )
     .await??;
     let mut db = f.state.db.clone();
     let mut tx = db.transaction().await?;
-    let count = apps::one(&mut tx, "SELECT json_build_object('attempted',count(*))::text FROM app_deliveries WHERE installation_id=$1 AND event_type='message.created' AND attempts>0", &[&f.installation]).await?;
+    let count = crate::test_db::one(&mut tx, "SELECT json_build_object('attempted',count(*))::text FROM app_deliveries WHERE installation_id=$1 AND event_type='message.created' AND attempts>0", &[&f.installation]).await?;
     assert_eq!(count["attempted"], 12);
     drop(tx);
     ok(
@@ -2128,11 +2733,11 @@ async fn http_dispatch_batches_messages_and_keeps_revocation_only_apps_eligible(
     .await;
     tokio::time::timeout(
         std::time::Duration::from_secs(15),
-        apps::delivery::http_pass(&f.state.db),
+        delivery_test::http_pass(&f.state.db),
     )
     .await??;
     let mut tx = db.transaction().await?;
-    let count = apps::one(&mut tx, "SELECT json_build_object('attempted',count(*))::text FROM app_deliveries WHERE installation_id=$1 AND event_type='tokens.revoked' AND attempts>0", &[&f.installation]).await?;
+    let count = crate::test_db::one(&mut tx, "SELECT json_build_object('attempted',count(*))::text FROM app_deliveries WHERE installation_id=$1 AND event_type='tokens.revoked' AND attempts>0", &[&f.installation]).await?;
     assert_eq!(
         count["attempted"], 1,
         "disabled Apps must still dispatch revocation events"
@@ -2190,7 +2795,7 @@ async fn websocket_slots_and_presence_requests_have_distributed_limits() -> anyh
     );
     let mut db = f.state.db.clone();
     let mut tx = db.transaction().await?;
-    apps::one(&mut tx,"INSERT INTO app_socket_presence_limits VALUES($1,date_trunc('minute',now()),30) ON CONFLICT(installation_id,window_start) DO UPDATE SET requests=30 RETURNING '{}'::text",&[&f.installation]).await?;
+    crate::test_db::one(&mut tx,"INSERT INTO app_socket_presence_limits VALUES($1,date_trunc('minute',now()),30) ON CONFLICT(installation_id,window_start) DO UPDATE SET requests=30 RETURNING '{}'::text",&[&f.installation]).await?;
     tx.commit().await?;
     sockets[0]
         .send(Message::Text(
@@ -2219,7 +2824,7 @@ async fn reapproval_cannot_leave_a_concurrently_refreshed_overscoped_token() -> 
     let f = fixture().await?;
     let mut db = f.state.db.clone();
     let mut barrier = db.transaction().await?;
-    apps::lock_installation(&mut barrier, &f.installation).await?;
+    citadel_apps::test_support::lock_installation(&mut barrier, &f.installation).await?;
     let router = f.app.clone();
     let refresh = f.grant_refresh.clone();
     let mut exchange = tokio::spawn(async move {
@@ -2279,7 +2884,7 @@ async fn reapproval_cannot_leave_a_concurrently_refreshed_overscoped_token() -> 
         StatusCode::OK
     );
     let mut tx = db.transaction().await?;
-    assert_eq!(apps::one(&mut tx,"SELECT json_build_object('count',count(*))::text FROM app_credentials t JOIN app_installations i ON i.id=t.installation_id WHERE i.id=$1 AND t.revoked_at IS NULL AND NOT(t.scopes::jsonb <@ i.scopes::jsonb)",&[&f.installation]).await?["count"],0);
+    assert_eq!(crate::test_db::one(&mut tx,"SELECT json_build_object('count',count(*))::text FROM app_credentials t JOIN app_installations i ON i.id=t.installation_id WHERE i.id=$1 AND t.revoked_at IS NULL AND NOT(t.scopes::jsonb <@ i.scopes::jsonb)",&[&f.installation]).await?["count"],0);
     Ok(())
 }
 
@@ -2291,13 +2896,13 @@ async fn concurrent_bot_profile_changes_do_not_lock_other_event_recipients() -> 
     let mut db_b = second.state.db.clone();
     let mut a = db_a.transaction().await?;
     let mut b = db_b.transaction().await?;
-    apps::one(
+    crate::test_db::one(
         &mut a,
         "SELECT '{}'::text FROM users WHERE id=$1 FOR UPDATE",
         &[&first.bot],
     )
     .await?;
-    apps::one(
+    crate::test_db::one(
         &mut b,
         "SELECT '{}'::text FROM users WHERE id=$1 FOR UPDATE",
         &[&second.bot],
@@ -2305,8 +2910,8 @@ async fn concurrent_bot_profile_changes_do_not_lock_other_event_recipients() -> 
     .await?;
     let (left,right)=tokio::time::timeout(std::time::Duration::from_secs(5),async {
         tokio::join!(
-            async {apps::one(&mut a,"UPDATE users SET display_name='Concurrent first' WHERE id=$1 RETURNING '{}'::text",&[&first.bot]).await},
-            async {apps::one(&mut b,"UPDATE users SET display_name='Concurrent second' WHERE id=$1 RETURNING '{}'::text",&[&second.bot]).await}
+            async {crate::test_db::one(&mut a,"UPDATE users SET display_name='Concurrent first' WHERE id=$1 RETURNING '{}'::text",&[&first.bot]).await},
+            async {crate::test_db::one(&mut b,"UPDATE users SET display_name='Concurrent second' WHERE id=$1 RETURNING '{}'::text",&[&second.bot]).await}
         )
     }).await?;
     left?;
@@ -2319,7 +2924,7 @@ async fn concurrent_bot_profile_changes_do_not_lock_other_event_recipients() -> 
 async fn exhaust_event_quota(f: &Fixture) -> anyhow::Result<()> {
     let mut db = f.state.db.clone();
     let mut tx = db.transaction().await?;
-    apps::one(&mut tx,"INSERT INTO app_event_limits VALUES($1,date_trunc('hour',now()),30000) ON CONFLICT(installation_id,window_start) DO UPDATE SET events=30000 RETURNING '{}'::text",&[&f.installation]).await?;
+    crate::test_db::one(&mut tx,"INSERT INTO app_event_limits VALUES($1,date_trunc('hour',now()),30000) ON CONFLICT(installation_id,window_start) DO UPDATE SET events=30000 RETURNING '{}'::text",&[&f.installation]).await?;
     toasty::sql::statement("INSERT INTO app_deliveries(id,event_id,installation_id,event_type,payload,first_delivered_at,acked_at) SELECT gen_random_uuid()::text,gen_random_uuid()::text,$1,'message.created','{}',now(),now() FROM generate_series(1,30000)").bind(f.installation.as_str()).exec(&mut tx).await?;
     tx.commit().await?;
     Ok(())
@@ -2358,10 +2963,10 @@ async fn terminal_events_survive_source_and_http_dispatch_quotas() -> anyhow::Re
     for event in ["app.uninstalled", "tokens.revoked"] {
         assert!(types.iter().any(|t| t == event), "Missing {event} at quota");
     }
-    let candidates = apps::delivery::http_candidates(&f.state.db).await?;
-    assert!(candidates.iter().any(|i| i["id"] == f.installation));
+    let candidates = citadel_apps::test_support::http_candidate_ids(&f.state.db).await?;
+    assert!(candidates.iter().any(|i| i == &f.installation));
     let mut delivered = Vec::new();
-    while let Some(event) = apps::delivery::claim(&f.state.db, &f.installation).await? {
+    while let Some(event) = delivery_test::claim(&f.state.db, &f.installation).await? {
         delivered.push(event["event"]["type"].as_str().unwrap().to_owned());
     }
     for event in ["app.uninstalled", "tokens.revoked"] {
@@ -2371,7 +2976,7 @@ async fn terminal_events_survive_source_and_http_dispatch_quotas() -> anyhow::Re
         );
     }
     assert!(!delivered.iter().any(|t| t == "message.created"));
-    let deletion = apps::delivery::claim(&observer.state.db, &observer.installation)
+    let deletion = delivery_test::claim(&observer.state.db, &observer.installation)
         .await?
         .expect("Workspace deletion event must survive the observer quota");
     assert_eq!(deletion["event"]["type"], "app.deleted");
@@ -2379,17 +2984,25 @@ async fn terminal_events_survive_source_and_http_dispatch_quotas() -> anyhow::Re
 }
 
 async fn seed_http_candidates(f: &Fixture, count: i64, joined: bool) -> anyhow::Result<String> {
+    let message = ok(
+        &f.app,
+        "POST",
+        "/api/messages",
+        &f.owner,
+        json!({"channel_id":f.channel,"content":"candidate"}),
+    )
+    .await;
     let prefix = format!("review-http-{}-", Uuid::new_v4());
     let manifest=json!({"scopes":["messages:read"],"events":["message.created"],"transport":"http","event_url":"https://127.0.0.1:1/events"}).to_string();
     let mut db = f.state.db.clone();
     let mut tx = db.transaction().await?;
-    apps::one(&mut tx,"WITH rows AS(INSERT INTO users(id,user_name,display_name,is_bot) SELECT $1||n,$1||n,'HTTP candidate',true FROM generate_series(1,$2::integer) n RETURNING id) SELECT '{}'::text FROM rows LIMIT 1",&[&prefix,&count.to_string()]).await?;
-    apps::one(&mut tx,"WITH rows AS(INSERT INTO apps(id,bot_user_id,owner_id,name,manifest,status) SELECT $1||n,$1||n,$3,'HTTP candidate',$4,'installed' FROM generate_series(1,$2::integer) n RETURNING id) SELECT '{}'::text FROM rows LIMIT 1",&[&prefix,&count.to_string(),&f.owner,&manifest]).await?;
-    apps::one(&mut tx,"WITH rows AS(INSERT INTO app_installations(id,app_id,scopes,manifest,revision) SELECT $1||n,$1||n,'[\"messages:read\"]',$3,1 FROM generate_series(1,$2::integer) n RETURNING id) SELECT '{}'::text FROM rows LIMIT 1",&[&prefix,&count.to_string(),&manifest]).await?;
+    crate::test_db::one(&mut tx,"WITH rows AS(INSERT INTO users(id,user_name,display_name,is_bot) SELECT $1||n,$1||n,'HTTP candidate',true FROM generate_series(1,$2::integer) n RETURNING id) SELECT '{}'::text FROM rows LIMIT 1",&[&prefix,&count.to_string()]).await?;
+    crate::test_db::one(&mut tx,"WITH rows AS(INSERT INTO apps(id,bot_user_id,owner_id,name,manifest,status) SELECT $1||n,$1||n,$3,'HTTP candidate',$4,'installed' FROM generate_series(1,$2::integer) n RETURNING id) SELECT '{}'::text FROM rows LIMIT 1",&[&prefix,&count.to_string(),&f.owner,&manifest]).await?;
+    crate::test_db::one(&mut tx,"WITH rows AS(INSERT INTO app_installations(id,app_id,scopes,manifest,revision) SELECT $1||n,$1||n,'[\"messages:read\"]',$3,1 FROM generate_series(1,$2::integer) n RETURNING id) SELECT '{}'::text FROM rows LIMIT 1",&[&prefix,&count.to_string(),&manifest]).await?;
     if joined {
-        apps::one(&mut tx,"WITH rows AS(INSERT INTO channel_user(channel_id,user_id,joined_at) SELECT $3,$1||n,now() FROM generate_series(1,$2::integer) n RETURNING user_id) SELECT '{}'::text FROM rows LIMIT 1",&[&prefix,&count.to_string(),&f.channel]).await?;
+        crate::test_db::one(&mut tx,"WITH rows AS(INSERT INTO channel_user(channel_id,user_id,joined_at) SELECT $3,$1||n,now() FROM generate_series(1,$2::integer) n RETURNING user_id) SELECT '{}'::text FROM rows LIMIT 1",&[&prefix,&count.to_string(),&f.channel]).await?;
     }
-    apps::one(&mut tx,"WITH rows AS(INSERT INTO app_deliveries(id,event_id,installation_id,channel_id,event_type,payload,required_scope,access_user_id) SELECT gen_random_uuid()::text,gen_random_uuid()::text,$1||n,$3,'message.created','{}','messages:read',$1||n FROM generate_series(1,$2::integer) n RETURNING id) SELECT '{}'::text FROM rows LIMIT 1",&[&prefix,&count.to_string(),&f.channel]).await?;
+    crate::test_db::one(&mut tx,"WITH rows AS(INSERT INTO app_deliveries(id,event_id,installation_id,channel_id,event_type,payload,required_scope,access_user_id) SELECT gen_random_uuid()::text,gen_random_uuid()::text,$1||n,$3,'message.created',$4,'messages:read',$1||n FROM generate_series(1,$2::integer) n RETURNING id) SELECT '{}'::text FROM rows LIMIT 1",&[&prefix,&count.to_string(),&f.channel,&json!({"data":{"id":message["data"]["id"]}}).to_string()]).await?;
     tx.commit().await?;
     Ok(prefix)
 }
@@ -2404,19 +3017,18 @@ async fn http_selection_skips_inaccessible_events_and_rotates_beyond_one_page() 
     let leased = seed_http_candidates(&f, 1, true).await?;
     let mut db = f.state.db.clone();
     let mut tx = db.transaction().await?;
-    apps::one(&mut tx,"UPDATE app_deliveries SET lease_until=now()+interval '1 hour' WHERE installation_id=$1 RETURNING '{}'::text",&[&format!("{leased}1")]).await?;
+    crate::test_db::one(&mut tx,"UPDATE app_deliveries SET lease_until=now()+interval '1 hour' WHERE installation_id=$1 RETURNING '{}'::text",&[&format!("{leased}1")]).await?;
     tx.commit().await?;
     for _ in 0..2 {
-        let page = apps::delivery::http_candidates(&f.state.db).await?;
+        let page = citadel_apps::test_support::http_candidate_ids(&f.state.db).await?;
         assert!(page.len() <= 100);
         assert!(
             page.iter()
-                .all(|i| !i["id"].as_str().unwrap().starts_with(&blocked)
-                    && !i["id"].as_str().unwrap().starts_with(&leased))
+                .all(|i| !i.starts_with(&blocked) && !i.starts_with(&leased))
         );
     }
     let mut tx = db.transaction().await?;
-    let visited=apps::one(&mut tx,"SELECT json_build_object('count',count(*))::text FROM app_installations WHERE starts_with(id,$1) AND last_http_dispatch_at IS NOT NULL",&[&eligible]).await?;
+    let visited=crate::test_db::one(&mut tx,"SELECT json_build_object('count',count(*))::text FROM app_installations WHERE starts_with(id,$1) AND last_http_dispatch_at IS NOT NULL",&[&eligible]).await?;
     assert_eq!(
         visited["count"], 101,
         "Every eligible App must get a turn beyond LIMIT 100"
@@ -2503,12 +3115,23 @@ async fn custom_emoji_storage_metadata_aliases_and_permissions() -> anyhow::Resu
     assert_eq!(stored.content_type(), Some("image/png"));
     let bytes = stored.body.collect().await?.into_bytes();
     assert_eq!(&bytes[16..24], &[0, 0, 0, 3, 0, 0, 0, 1]); // 3:1 is preserved.
+    // A valid non-hyphenated UUID still reads the canonical storage key.
+    let simple = Uuid::parse_str(id)?.simple();
     let image = f
         .app
         .clone()
-        .oneshot(Request::builder().uri(url).body(Body::empty())?)
+        .oneshot(
+            Request::builder()
+                .uri(format!("/api/emoji-images/{simple}"))
+                .body(Body::empty())?,
+        )
         .await?;
     assert_eq!(image.status(), StatusCode::OK);
+    assert_eq!(
+        image.headers()["cache-control"],
+        "public, max-age=31536000, immutable"
+    );
+    assert_eq!(image.headers().get_all("cache-control").iter().count(), 1);
     assert_eq!(image.headers()["content-type"], "image/png");
     assert_eq!(to_bytes(image.into_body(), usize::MAX).await?, bytes);
     // The public route must serve a hot image without another object-store read.
@@ -2545,6 +3168,7 @@ async fn custom_emoji_storage_metadata_aliases_and_permissions() -> anyhow::Resu
         )
         .await?;
     assert_eq!(missing.status(), StatusCode::NOT_FOUND);
+    assert_eq!(missing.headers()["cache-control"], "private, no-store");
 
     assert_eq!(
         request(
@@ -2717,7 +3341,8 @@ async fn emoji_catalog_supports_etag_revalidation_and_sync() -> anyhow::Result<(
         let mut r = Request::builder()
             .method("GET")
             .uri("/api/emojis")
-            .header("x-dev-user", &f.owner);
+            .header("x-dev-user", &f.owner)
+            .header("Origin", "https://example.com");
         if let Some(value) = if_none_match {
             r = r.header("if-none-match", value);
         }
@@ -2730,6 +3355,17 @@ async fn emoji_catalog_supports_etag_revalidation_and_sync() -> anyhow::Result<(
         let first = get(None).await;
         assert_eq!(first.status(), StatusCode::OK);
         assert_eq!(first.headers()["cache-control"], "private, no-cache");
+        assert_eq!(first.headers().get_all("cache-control").iter().count(), 1);
+        let vary = first.headers().get_all("vary");
+        let varies_on = |expected: &str| {
+            vary.iter()
+                .filter_map(|v| v.to_str().ok())
+                .flat_map(|v| v.split(','))
+                .any(|name| name.trim().eq_ignore_ascii_case(expected))
+        };
+        for name in ["Origin", "Authorization", "X-Dev-User"] {
+            assert!(varies_on(name), "Missing Vary on {name}");
+        }
         let etag = first.headers()["etag"].to_str()?.to_owned();
         let mut matched = true;
         // 弱いETagと複数値でも一致し、本文なしの304になる。
@@ -2739,6 +3375,8 @@ async fn emoji_catalog_supports_etag_revalidation_and_sync() -> anyhow::Result<(
                 matched = false;
                 break;
             }
+            assert_eq!(cached.headers()["cache-control"], "private, no-cache");
+            assert_eq!(cached.headers().get_all("vary"), vary);
             if cached.headers()["etag"] != etag.as_str() {
                 matched = false;
                 break;
@@ -2757,7 +3395,20 @@ async fn emoji_catalog_supports_etag_revalidation_and_sync() -> anyhow::Result<(
     // 他のテストが一覧を変えても落ちないよう、同期の直後に取り直した値と一致するまで繰り返す。
     let mut agreed = false;
     for _ in 0..20 {
-        let synced = ok(&f.app, "POST", "/api/emojis/sync", &f.owner, Value::Null).await;
+        let synced = f
+            .app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .method("POST")
+                    .uri("/api/emojis/sync")
+                    .header("x-dev-user", &f.owner)
+                    .body(Body::empty())?,
+            )
+            .await?;
+        assert_eq!(synced.status(), StatusCode::OK);
+        assert_eq!(synced.headers()["cache-control"], "private, no-store");
+        let synced: Value = serde_json::from_slice(&to_bytes(synced.into_body(), 4096).await?)?;
         let current = get(None).await;
         if current.headers()["etag"] == synced["etag"].as_str().unwrap_or_default() {
             agreed = true;
@@ -2897,7 +3548,7 @@ async fn emoji_backfill_commits_successes_before_the_startup_deadline() -> anyho
     )
     .await??;
     let mut tx = db.transaction().await?;
-    let restored=apps::one(&mut tx,"SELECT json_build_object('width',width,'height',height)::text FROM workspace_emojis WHERE name=$1",&[&format!("budget_{fast}")]).await?;
+    let restored=crate::test_db::one(&mut tx,"SELECT json_build_object('width',width,'height',height)::text FROM workspace_emojis WHERE name=$1",&[&format!("budget_{fast}")]).await?;
     assert_eq!(restored, json!({"width":3,"height":1}));
     toasty::sql::statement(
         "DELETE FROM workspace_emojis WHERE created_by=$1 AND name LIKE 'budget_%'",
@@ -2910,8 +3561,7 @@ async fn emoji_backfill_commits_successes_before_the_startup_deadline() -> anyho
 }
 
 #[tokio::test]
-async fn disabled_http_worker_leaves_deliveries_queued_until_another_worker_runs()
--> anyhow::Result<()> {
+async fn api_maintenance_leaves_deliveries_queued_until_dispatcher_runs() -> anyhow::Result<()> {
     let _guard = HTTP_WORKER_TEST_LOCK.lock().await;
     let f = fixture().await?;
     reconfigure(&f,json!({"scopes":["messages:read"],"events":["message.created"],"transport":"http","event_url":"https://127.0.0.1:1/events"})).await?;
@@ -2925,15 +3575,15 @@ async fn disabled_http_worker_leaves_deliveries_queued_until_another_worker_runs
         )
         .await;
     }
-    // HTTP 配信を無効にしたプロセスのワーカーは、ポーリング間隔を十分超えて待っても送らない。
-    let worker = tokio::spawn(apps::delivery::worker_with(f.state.clone(), false));
+    // API の保守処理は、ポーリング間隔を十分超えて待っても送らない。
+    let worker = tokio::spawn(apps::delivery::maintenance_loop(f.state.db.clone()));
     tokio::time::sleep(std::time::Duration::from_millis(1800)).await;
     let count = |f: &Fixture| {
         let mut db = f.state.db.clone();
         let installation = f.installation.clone();
         async move {
             let mut tx = db.transaction().await?;
-            let row = apps::one(&mut tx, "SELECT json_build_object('queued',count(*),'attempted',count(*) FILTER(WHERE attempts>0),'acked',count(*) FILTER(WHERE acked_at IS NOT NULL))::text FROM app_deliveries WHERE installation_id=$1 AND event_type='message.created'", &[&installation]).await?;
+            let row = crate::test_db::one(&mut tx, "SELECT json_build_object('queued',count(*),'attempted',count(*) FILTER(WHERE attempts>0),'acked',count(*) FILTER(WHERE acked_at IS NOT NULL))::text FROM app_deliveries WHERE installation_id=$1 AND event_type='message.created'", &[&installation]).await?;
             anyhow::Ok(row)
         }
     };
@@ -2947,7 +3597,7 @@ async fn disabled_http_worker_leaves_deliveries_queued_until_another_worker_runs
     // 別のワーカー（dispatcher 相当）が動けば、溜まっていた配信が失われず再開する。
     tokio::time::timeout(
         std::time::Duration::from_secs(15),
-        apps::delivery::http_pass(&f.state.db),
+        delivery_test::http_pass(&f.state.db),
     )
     .await??;
     let row = count(&f).await?;
@@ -2959,7 +3609,7 @@ async fn disabled_http_worker_leaves_deliveries_queued_until_another_worker_runs
 async fn message_delivery_attempts(f: &Fixture) -> anyhow::Result<Vec<u64>> {
     let mut db = f.state.db.clone();
     let mut tx = db.transaction().await?;
-    let rows = apps::query(&mut tx, "SELECT json_build_object('attempts',attempts)::text FROM app_deliveries WHERE installation_id=$1 AND event_type='message.created' ORDER BY id", &[&f.installation]).await?;
+    let rows = crate::test_db::query(&mut tx, "SELECT json_build_object('attempts',attempts)::text FROM app_deliveries WHERE installation_id=$1 AND event_type='message.created' ORDER BY id", &[&f.installation]).await?;
     Ok(rows
         .iter()
         .map(|r| r["attempts"].as_u64().unwrap())
@@ -2985,14 +3635,14 @@ async fn concurrent_workers_never_claim_or_send_a_delivery_twice() -> anyhow::Re
     let f = fixture().await?;
     reconfigure(&f,json!({"scopes":["messages:read"],"events":["message.created"],"transport":"http","event_url":"https://127.0.0.1:1/events"})).await?;
     post_messages(&f, 24).await;
-    // 別プロセス（backend のワーカーと dispatcher）が同じ行を取り合う状況を、claim の並行実行で作る。
+    // 複数の dispatcherが同じ行を取り合う状況を、claim の並行実行で作る。
     let claimers: Vec<_> = (0..8)
         .map(|_| {
             let db = f.state.db.clone();
             let installation = f.installation.clone();
             tokio::spawn(async move {
                 let mut ids = Vec::new();
-                while let Some(event) = apps::delivery::claim(&db, &installation).await? {
+                while let Some(event) = delivery_test::claim(&db, &installation).await? {
                     ids.push(event["delivery_id"].as_str().unwrap().to_string());
                 }
                 anyhow::Ok(ids)
@@ -3014,7 +3664,7 @@ async fn concurrent_workers_never_claim_or_send_a_delivery_twice() -> anyhow::Re
     let passes: Vec<_> = (0..6)
         .map(|_| {
             let db = f.state.db.clone();
-            tokio::spawn(async move { apps::delivery::http_pass(&db).await })
+            tokio::spawn(async move { delivery_test::http_pass(&db).await })
         })
         .collect();
     for pass in passes {
@@ -3042,7 +3692,7 @@ async fn http_loop_resumes_queued_deliveries_and_stops_on_shutdown() -> anyhow::
     post_messages(&f, 5).await;
     assert!(message_delivery_attempts(&f).await?.iter().all(|a| *a == 0));
     let (stop, shutdown) = tokio::sync::watch::channel(false);
-    let dispatcher = tokio::spawn(apps::delivery::http_loop(f.state.db.clone(), shutdown));
+    let dispatcher = tokio::spawn(delivery_test::http_loop(f.state.db.clone(), shutdown));
     let deadline = tokio::time::Instant::now() + std::time::Duration::from_secs(60);
     loop {
         if message_delivery_attempts(&f).await?.iter().all(|a| *a >= 1) {
@@ -3074,13 +3724,13 @@ async fn lease_is_measured_from_the_claim_not_from_the_start_of_a_blocked_transa
     // 別の配信プロセスが advisory lock を持っている間、claim はロック待ちで止まる。
     let mut holder_db = f.state.db.clone();
     let mut holder = holder_db.transaction().await?;
-    apps::one(&mut holder,"SELECT json_build_object('locked',pg_advisory_xact_lock(hashtextextended($1,0)) IS NULL)::text",&[&format!("app-dispatch:{}",f.installation)]).await?;
+    crate::test_db::one(&mut holder,"SELECT json_build_object('locked',pg_advisory_xact_lock(hashtextextended($1,0)) IS NULL)::text",&[&format!("app-dispatch:{}",f.installation)]).await?;
     let db = f.state.db.clone();
     let installation = f.installation.clone();
     let (_keep, never_stops) = tokio::sync::watch::channel(false);
     let claim =
         tokio::spawn(
-            async move { apps::delivery::claim_http(&db, &installation, &never_stops).await },
+            async move { delivery_test::claim_http(&db, &installation, &never_stops).await },
         );
     tokio::time::sleep(std::time::Duration::from_millis(2500)).await;
     holder.commit().await?;
@@ -3088,7 +3738,7 @@ async fn lease_is_measured_from_the_claim_not_from_the_start_of_a_blocked_transa
     // now()（トランザクション開始）を起点にすると、残りは約 2.5 秒しかなくなり、送信中に再取得される。
     let mut db = f.state.db.clone();
     let mut tx = db.transaction().await?;
-    let row = apps::one(&mut tx,"SELECT json_build_object('left',extract(epoch from lease_until-clock_timestamp()))::text FROM app_deliveries WHERE id=$1",&[claimed["delivery_id"].as_str().unwrap()]).await?;
+    let row = crate::test_db::one(&mut tx,"SELECT json_build_object('left',extract(epoch from lease_until-clock_timestamp()))::text FROM app_deliveries WHERE id=$1",&[claimed["delivery_id"].as_str().unwrap()]).await?;
     let left = row["left"].as_f64().unwrap();
     assert!(
         left > 4.0,
@@ -3129,7 +3779,7 @@ async fn new_deliveries_and_manual_retries_notify_the_dispatcher() -> anyhow::Re
     // 手動再送は UPDATE なので、トリガーではなく再送ハンドラの pg_notify で起こす。
     let mut db = f.state.db.clone();
     let mut tx = db.transaction().await?;
-    let row = apps::one(&mut tx, "SELECT json_build_object('id',id)::text FROM app_deliveries WHERE installation_id=$1 AND event_type='message.created' AND acked_at IS NULL LIMIT 1", &[&f.installation]).await?;
+    let row = crate::test_db::one(&mut tx, "SELECT json_build_object('id',id)::text FROM app_deliveries WHERE installation_id=$1 AND event_type='message.created' AND acked_at IS NULL LIMIT 1", &[&f.installation]).await?;
     drop(tx);
     while next_notification(&mut listener, std::time::Duration::from_millis(300)).await {}
     ok(
@@ -3207,23 +3857,21 @@ async fn open_circuit_defers_deliveries_without_consuming_attempts() -> anyhow::
             .render()
             .contains(&format!("zoo_dispatch_circuit_open{{host=\"{host}\"}} 1"))
     );
-    apps::delivery::http_pass(&f.state.db).await?;
+    delivery_test::http_pass(&f.state.db).await?;
     // 取っていない（attempts は 0 のまま）。配信は開放時刻まで先送りされ、候補から外れる。
     assert!(message_delivery_attempts(&f).await?.iter().all(|a| *a == 0));
     let mut db = f.state.db.clone();
     let mut tx = db.transaction().await?;
-    let rows = apps::query(&mut tx, "SELECT json_build_object('wait',extract(epoch from available_at-now()))::text FROM app_deliveries WHERE installation_id=$1 AND event_type='message.created'", &[&f.installation]).await?;
+    let rows = crate::test_db::query(&mut tx, "SELECT json_build_object('wait',extract(epoch from available_at-now()))::text FROM app_deliveries WHERE installation_id=$1 AND event_type='message.created'", &[&f.installation]).await?;
     tx.commit().await?;
     assert_eq!(rows.len(), 3);
     assert!(
         rows.iter().all(|r| r["wait"].as_f64().unwrap() > 60.0),
         "{rows:?}"
     );
-    let candidates = apps::delivery::http_candidates(&f.state.db).await?;
+    let candidates = citadel_apps::test_support::http_candidate_ids(&f.state.db).await?;
     assert!(
-        !candidates
-            .iter()
-            .any(|c| c["id"] == f.installation.as_str()),
+        !candidates.iter().any(|c| c == &f.installation),
         "deferred deliveries must not be candidates"
     );
     apps::circuit::global().reset(&host);
@@ -3238,7 +3886,7 @@ async fn a_pass_started_after_the_stop_signal_takes_no_new_leases() -> anyhow::R
     post_messages(&f, 3).await;
     let (stop, stopped) = tokio::sync::watch::channel(false);
     stop.send(true)?;
-    apps::delivery::http_pass_until(&f.state.db, &stopped).await?;
+    delivery_test::http_pass_until(&f.state.db, &stopped).await?;
     assert!(message_delivery_attempts(&f).await?.iter().all(|a| *a == 0));
     Ok(())
 }
@@ -3251,11 +3899,11 @@ async fn a_backlog_is_drained_without_waiting_for_the_next_poll() -> anyhow::Res
     post_messages(&f, 3).await;
     let (_stop, stopped) = tokio::sync::watch::channel(false);
     // 取れた分があれば true（続けて pass を回す合図）。取れなければ false。
-    assert!(apps::delivery::http_pass_until(&f.state.db, &stopped).await?);
+    assert!(delivery_test::http_pass_until(&f.state.db, &stopped).await?);
     // 取った配信はバックオフ中なので、すぐ次の pass では取るものがない。
     let mut more = true;
     for _ in 0..20 {
-        more = apps::delivery::http_pass_until(&f.state.db, &stopped).await?;
+        more = delivery_test::http_pass_until(&f.state.db, &stopped).await?;
         if !more {
             break;
         }
@@ -3328,14 +3976,14 @@ async fn deferring_a_large_backlog_is_batched_and_keeps_attempts() -> anyhow::Re
     let mut tx = db.transaction().await?;
     toasty::sql::statement("INSERT INTO app_deliveries(id,event_id,installation_id,event_type,payload,available_at) SELECT gen_random_uuid()::text,gen_random_uuid()::text,$1,'message.created','{}',now()-interval '1 minute' FROM generate_series(1,2500)").bind(f.installation.as_str()).exec(&mut tx).await?;
     tx.commit().await?;
-    apps::delivery::defer_install(
+    delivery_test::defer_install(
         &f.state.db,
         &f.installation,
         std::time::Duration::from_secs(120),
     )
     .await?;
     let mut tx = db.transaction().await?;
-    let row = apps::one(&mut tx,"SELECT json_build_object('due',count(*) FILTER(WHERE available_at<=now()),'deferred',count(*) FILTER(WHERE available_at>now()+interval '60 seconds'),'attempted',count(*) FILTER(WHERE attempts>0))::text FROM app_deliveries WHERE installation_id=$1 AND event_type='message.created' AND acked_at IS NULL",&[&f.installation]).await?;
+    let row = crate::test_db::one(&mut tx,"SELECT json_build_object('due',count(*) FILTER(WHERE available_at<=now()),'deferred',count(*) FILTER(WHERE available_at>now()+interval '60 seconds'),'attempted',count(*) FILTER(WHERE attempts>0))::text FROM app_deliveries WHERE installation_id=$1 AND event_type='message.created' AND acked_at IS NULL",&[&f.installation]).await?;
     assert_eq!(row["due"], 0, "{row}");
     assert!(row["deferred"].as_u64().unwrap() >= 2500, "{row}");
     assert_eq!(row["attempted"], 0, "{row}");
@@ -3351,12 +3999,12 @@ async fn a_claim_waiting_for_the_lock_takes_no_lease_after_the_stop_signal() -> 
     // 別の配信プロセスが advisory lock を持っている間、claim はロック待ちで止まる。
     let mut holder_db = f.state.db.clone();
     let mut holder = holder_db.transaction().await?;
-    apps::one(&mut holder,"SELECT json_build_object('locked',pg_advisory_xact_lock(hashtextextended($1,0)) IS NULL)::text",&[&format!("app-dispatch:{}",f.installation)]).await?;
+    crate::test_db::one(&mut holder,"SELECT json_build_object('locked',pg_advisory_xact_lock(hashtextextended($1,0)) IS NULL)::text",&[&format!("app-dispatch:{}",f.installation)]).await?;
     let (stop, stopped) = tokio::sync::watch::channel(false);
     let db = f.state.db.clone();
     let installation = f.installation.clone();
     let claim =
-        tokio::spawn(async move { apps::delivery::claim_http(&db, &installation, &stopped).await });
+        tokio::spawn(async move { delivery_test::claim_http(&db, &installation, &stopped).await });
     // 待っている間に停止通知。そのあとロックが空く。
     tokio::time::sleep(std::time::Duration::from_millis(800)).await;
     stop.send(true)?;
@@ -3384,7 +4032,7 @@ async fn delivery_role_runs_the_dispatch_path_but_cannot_read_messages_or_creden
     let mut admin = f.state.db.clone();
     // 以前のテストが途中で落ちて残した使い捨てロール（パスワードは失効済み）を先に掃除する。
     let mut tx = admin.transaction().await?;
-    let stale = apps::query(&mut tx,"SELECT json_build_object('name',rolname)::text FROM pg_roles WHERE rolname LIKE 'zoo\\_dispatcher\\_t\\_%' AND rolvaliduntil < now()",&[]).await?;
+    let stale = crate::test_db::query(&mut tx,"SELECT json_build_object('name',rolname)::text FROM pg_roles WHERE rolname LIKE 'zoo\\_dispatcher\\_t\\_%' AND rolvaliduntil < now()",&[]).await?;
     tx.commit().await?;
     for role in stale {
         let name = role["name"].as_str().unwrap();
@@ -3427,7 +4075,7 @@ async fn delivery_role_checks(f: &Fixture, login: &str) -> anyhow::Result<()> {
     // 共有 DB には同じホスト（127.0.0.1）宛ての他のテストの滞留があり、1 回の pass の予算（1 ホスト 32 件）
     // を使い切ることがある。見送られたインストールは次の pass で先に回るので、数回回して確かめる。
     for _ in 0..30 {
-        apps::delivery::http_pass(&db).await?;
+        delivery_test::http_pass(&db).await?;
         if message_delivery_attempts(f).await?.iter().all(|a| *a >= 1) {
             break;
         }
@@ -3437,7 +4085,7 @@ async fn delivery_role_checks(f: &Fixture, login: &str) -> anyhow::Result<()> {
         attempts_now.iter().all(|a| *a >= 1),
         "attempts: {attempts_now:?}"
     );
-    apps::delivery::cleanup_deliveries(&db).await?;
+    delivery_test::cleanup_deliveries(&db).await?;
     // 権限の確認が目的。滞留が多い DB では 3 秒の時間制限に当たりうるので、それは許す。
     if let Err(e) = apps::delivery::refresh_queue_metrics(&db).await {
         assert!(
@@ -3447,11 +4095,23 @@ async fn delivery_role_checks(f: &Fixture, login: &str) -> anyhow::Result<()> {
     }
     // ACK（新しい配信を取って確定する）。
     post_messages(f, 1).await;
-    let event = apps::delivery::claim(&db, &f.installation)
+    let event = delivery_test::claim(&db, &f.installation)
         .await?
         .expect("a fresh delivery is claimable");
+    // ループバック宛ては DNS 検査で止まるので、再認可も配送ロールで直接実行する。
+    let mut role_db = db.clone();
+    let mut tx = role_db.transaction().await?;
+    let key = crate::test_db::one(
+        &mut tx,
+        "SELECT to_json(signing_secret)::text FROM app_installations WHERE id=$1",
+        &[&f.installation],
+    )
+    .await?;
+    tx.commit().await?;
+    let target = DeliveryTarget::Http("https://127.0.0.1:1/events", key.as_str().unwrap());
+    assert!(delivery_test::can_send(&db, &event, target).await?);
     assert!(
-        apps::delivery::ack(
+        delivery_test::ack(
             &db,
             &f.installation,
             event["delivery_id"].as_str().unwrap(),
@@ -3466,14 +4126,14 @@ async fn delivery_role_checks(f: &Fixture, login: &str) -> anyhow::Result<()> {
         let installation = f.installation.clone();
         async move {
             let mut tx = db.transaction().await?;
-            let row = apps::one(&mut tx,"SELECT json_build_object('n',count(*))::text FROM app_deliveries WHERE installation_id=$1 AND event_type='app.rate_limited'",&[&installation]).await?;
+            let row = crate::test_db::one(&mut tx,"SELECT json_build_object('n',count(*))::text FROM app_deliveries WHERE installation_id=$1 AND event_type='app.rate_limited'",&[&installation]).await?;
             anyhow::Ok(row["n"].as_u64().unwrap())
         }
     };
     let before = rate_limited_rows(f).await?;
     let mut role_db = db.clone();
     let mut tx = role_db.transaction().await?;
-    apps::one(&mut tx,"SELECT json_build_object('ok',app_emit('app.rate_limited','{}'::jsonb,NULL,NULL,NULL,$1) IS NULL)::text",&[&f.installation]).await?;
+    crate::test_db::one(&mut tx,"SELECT json_build_object('ok',app_emit('app.rate_limited','{}'::jsonb,NULL,NULL,NULL,$1) IS NULL)::text",&[&f.installation]).await?;
     tx.commit().await?;
     assert_eq!(
         rate_limited_rows(f).await?,
@@ -3486,12 +4146,12 @@ async fn delivery_role_checks(f: &Fixture, login: &str) -> anyhow::Result<()> {
     {
         let mut admin = f.state.db.clone();
         let mut tx = admin.transaction().await?;
-        apps::query(&mut tx,"DELETE FROM app_deliveries WHERE installation_id=$1 AND event_type='app.rate_limited' RETURNING '{}'::text",&[&f.installation]).await?;
+        crate::test_db::query(&mut tx,"DELETE FROM app_deliveries WHERE installation_id=$1 AND event_type='app.rate_limited' RETURNING '{}'::text",&[&f.installation]).await?;
         tx.commit().await?;
     }
     let mut tx = role_db.transaction().await?;
-    apps::one(&mut tx,"SELECT json_build_object('ok',set_config('plan_cache_mode','force_generic_plan',true) IS NOT NULL)::text",&[]).await?;
-    apps::one(&mut tx,"SELECT json_build_object('ok',app_emit('app.rate_limited','{}'::jsonb,NULL,NULL,NULL,$1) IS NULL)::text",&[&f.installation]).await?;
+    crate::test_db::one(&mut tx,"SELECT json_build_object('ok',set_config('plan_cache_mode','force_generic_plan',true) IS NOT NULL)::text",&[]).await?;
+    crate::test_db::one(&mut tx,"SELECT json_build_object('ok',app_emit('app.rate_limited','{}'::jsonb,NULL,NULL,NULL,$1) IS NULL)::text",&[&f.installation]).await?;
     tx.commit().await?;
     assert_eq!(
         rate_limited_rows(f).await?,
@@ -3517,14 +4177,14 @@ async fn delivery_role_checks(f: &Fixture, login: &str) -> anyhow::Result<()> {
     {
         let mut admin = f.state.db.clone();
         let mut tx = admin.transaction().await?;
-        let row = apps::one(&mut tx,"SELECT json_build_object('bot',EXISTS(SELECT 1 FROM channel_user WHERE channel_id=$1 AND user_id=$2))::text",&[&unjoined,&f.bot]).await?;
+        let row = crate::test_db::one(&mut tx,"SELECT json_build_object('bot',EXISTS(SELECT 1 FROM channel_user WHERE channel_id=$1 AND user_id=$2))::text",&[&unjoined,&f.bot]).await?;
         assert_eq!(row["bot"], false, "the bot must not be a member");
-        apps::one(&mut tx,"INSERT INTO app_deliveries(id,event_id,installation_id,channel_id,event_type,payload,actor_id,required_scope,acked_at) VALUES($1,$1,$2,$3,'command.invoked','{}',$4,'commands:read',now()) RETURNING '{}'::text",&[&addressed,&f.installation,&unjoined,&f.owner]).await?;
+        crate::test_db::one(&mut tx,"INSERT INTO app_deliveries(id,event_id,installation_id,channel_id,event_type,payload,actor_id,required_scope,acked_at) VALUES($1,$1,$2,$3,'command.invoked','{}',$4,'commands:read',now()) RETURNING '{}'::text",&[&addressed,&f.installation,&unjoined,&f.owner]).await?;
         tx.commit().await?;
     }
     let mut role_db = db.clone();
     let mut tx = role_db.transaction().await?;
-    let row = apps::one(&mut tx,"SELECT json_build_object('allowed',app_delivery_allowed(d))::text FROM app_deliveries d WHERE id=$1",&[&addressed]).await?;
+    let row = crate::test_db::one(&mut tx,"SELECT json_build_object('allowed',app_delivery_allowed(d))::text FROM app_deliveries d WHERE id=$1",&[&addressed]).await?;
     tx.commit().await?;
     assert_eq!(
         row["allowed"], true,
@@ -3557,5 +4217,395 @@ async fn delivery_role_checks(f: &Fixture, login: &str) -> anyhow::Result<()> {
             "the delivery role must be denied (not fail for another reason): {sql}: {err:?}"
         );
     }
+    Ok(())
+}
+
+#[tokio::test]
+async fn deleted_message_delivery_is_suppressed_after_rejoin() -> anyhow::Result<()> {
+    let f = fixture_with_events(json!([
+        "message.created",
+        "message.updated",
+        "message.deleted"
+    ]))
+    .await?;
+    let credential = socket_credential(&f).await?;
+    let mut db = f.state.db.clone();
+    let message = ok(
+        &f.app,
+        "POST",
+        "/api/messages",
+        &f.owner,
+        json!({"channel_id":f.channel,"content":"original fixture"}),
+    )
+    .await;
+    let id = message["data"]["id"].as_str().unwrap();
+    let path = format!("/api/messages/{id}");
+    let first = delivery_test::claim(&db, &f.installation).await?.unwrap();
+    assert!(delivery_test::can_send(&db, &first, DeliveryTarget::Session(&credential, "")).await?);
+    assert_eq!(first["event"]["data"]["content"], "original fixture");
+    ok(
+        &f.app,
+        "PATCH",
+        &path,
+        &f.owner,
+        json!({"content":"edited fixture"}),
+    )
+    .await;
+    ok(&f.app, "DELETE", &path, &f.owner, Value::Null).await;
+    assert!(!delivery_test::can_send(&db, &first, DeliveryTarget::Session(&credential, "")).await?);
+    let mut tx = db.transaction().await?;
+    crate::test_db::query(&mut tx,"UPDATE app_deliveries SET lease_until=NULL,available_at=now() WHERE installation_id=$1 RETURNING '{}'::text",&[&f.installation]).await?;
+    crate::test_db::query(
+        &mut tx,
+        "DELETE FROM channel_user WHERE channel_id=$1 AND user_id=$2 RETURNING '{}'::text",
+        &[&f.channel, &f.bot],
+    )
+    .await?;
+    tx.commit().await?;
+    assert!(delivery_test::claim(&db, &f.installation).await?.is_none());
+    ok(
+        &f.app,
+        "POST",
+        &format!("/api/apps/{}/channels/{}", f.id, f.channel),
+        &f.owner,
+        Value::Null,
+    )
+    .await;
+    let deletion = delivery_test::claim(&db, &f.installation).await?.unwrap();
+    assert!(
+        delivery_test::can_send(&db, &deletion, DeliveryTarget::Session(&credential, "")).await?
+    );
+    assert_eq!(deletion["event"]["type"], "message.deleted");
+    assert_eq!(deletion["event"]["data"]["id"], id);
+    assert!(!deletion.to_string().contains("fixture"));
+    let mut cursor = None;
+    loop {
+        cursor = delivery_test::prune_delivery_queue(&db, cursor).await?;
+        if cursor.is_none() {
+            break;
+        }
+    }
+    let mut tx = db.transaction().await?;
+    let expired=crate::test_db::one(&mut tx,"SELECT to_json(count(*))::text FROM app_deliveries WHERE installation_id=$1 AND expires_at<=now() AND available_at='infinity' AND acked_at IS NULL",&[&f.installation]).await?;
+    assert_eq!(expired, 2);
+    tx.commit().await?;
+    assert!(delivery_test::claim(&db, &f.installation).await?.is_none());
+    // 回収は再取得だけを止める。送出済みの試行への 2xx / ACK は一度だけ受理する。
+    let delivery = first["delivery_id"].as_str().unwrap();
+    let lease = first["ack_token"].as_str().unwrap();
+    assert!(
+        delivery_test::ack(&db, &f.installation, delivery, "wrong")
+            .await?
+            .is_none()
+    );
+    assert!(
+        delivery_test::ack(&db, &f.installation, delivery, lease)
+            .await?
+            .is_some()
+    );
+    assert!(
+        delivery_test::ack(&db, &f.installation, delivery, lease)
+            .await?
+            .is_none()
+    );
+    Ok(())
+}
+
+#[tokio::test]
+async fn http_delivery_rechecks_access_on_each_attempt() -> anyhow::Result<()> {
+    let _guard = HTTP_WORKER_TEST_LOCK.lock().await;
+    let f = fixture().await?;
+    let url = "https://127.0.0.1:1/events";
+    reconfigure(&f,json!({"scopes":["messages:read"],"events":["message.created"],"transport":"http","event_url":url})).await?;
+    post_messages(&f, 1).await;
+    let mut db = f.state.db.clone();
+    let mut tx = db.transaction().await?;
+    let key = crate::test_db::one(
+        &mut tx,
+        "SELECT to_json(signing_secret)::text FROM app_installations WHERE id=$1",
+        &[&f.installation],
+    )
+    .await?;
+    tx.commit().await?;
+    let target = DeliveryTarget::Http(url, key.as_str().unwrap());
+    let (_, stop) = tokio::sync::watch::channel(false);
+    let first = delivery_test::claim_http(&db, &f.installation, &stop)
+        .await?
+        .unwrap();
+    assert!(delivery_test::can_send(&db, &first, target).await?);
+    let mut tx = db.transaction().await?;
+    crate::test_db::query(&mut tx,"UPDATE app_deliveries SET lease_until=NULL,available_at=now() WHERE id=$1 RETURNING '{}'::text",&[first["delivery_id"].as_str().unwrap()]).await?;
+    tx.commit().await?;
+    let retry = delivery_test::claim_http(&db, &f.installation, &stop)
+        .await?
+        .unwrap();
+    assert_eq!(retry["attempt"], 2);
+    assert!(!delivery_test::can_send(&db, &first, target).await?);
+    assert!(delivery_test::can_send(&db, &retry, target).await?);
+    let mut tx = db.transaction().await?;
+    crate::test_db::query(
+        &mut tx,
+        "DELETE FROM channel_user WHERE channel_id=$1 AND user_id=$2 RETURNING '{}'::text",
+        &[&f.channel, &f.bot],
+    )
+    .await?;
+    tx.commit().await?;
+    assert!(!delivery_test::can_send(&db, &retry, target).await?);
+    Ok(())
+}
+
+#[tokio::test]
+async fn encrypted_delivery_requires_current_channel_mode_scope_and_grant() -> anyhow::Result<()> {
+    let f = fixture_with_events(json!(["message.created", "message.deleted"])).await?;
+    post_messages(&f, 1).await;
+    let credential = socket_credential(&f).await?;
+    let mut db = f.state.db.clone();
+    let first = delivery_test::claim(&db, &f.installation).await?.unwrap();
+    let mut tx = db.transaction().await?;
+    crate::test_db::query(
+        &mut tx,
+        "INSERT INTO e2ee_bot_grants(channel_id,bot_user_id) VALUES($1,$2) RETURNING '{}'::text",
+        &[&f.channel, &f.bot],
+    )
+    .await?;
+    crate::test_db::query(
+        &mut tx,
+        "UPDATE channels SET is_private=true,encrypted=true WHERE id=$1 RETURNING '{}'::text",
+        &[&f.channel],
+    )
+    .await?;
+    let data = json!({"id":first["event"]["data"]["id"],"channel_id":f.channel,"parent_id":null,"user_id":f.owner,"encrypted":true,"epoch":7,"revision":3,"message_kind":"message","created_at":"a","updated_at":"b","deleted_at":"c","ciphertext":null});
+    let mut raw = data.clone();
+    raw["ciphertext"] = json!("omit");
+    raw["previous"] = json!({"content":"omit"});
+    crate::test_db::query(&mut tx,"INSERT INTO app_deliveries(id,event_id,installation_id,channel_id,event_type,payload) VALUES($1,$1,$2,$3,'message.deleted',$4) RETURNING '{}'::text",&[&Uuid::new_v4().to_string(),&f.installation,&f.channel,&json!({"type":"message.deleted","data":raw}).to_string()]).await?;
+    tx.commit().await?;
+    assert!(!delivery_test::can_send(&db, &first, DeliveryTarget::Session(&credential, "")).await?);
+    let deletion = delivery_test::claim(&db, &f.installation).await?.unwrap();
+    assert_eq!(deletion["event"]["data"], data);
+    assert!(
+        delivery_test::can_send(&db, &deletion, DeliveryTarget::Session(&credential, "")).await?
+    );
+    let mut tx = db.transaction().await?;
+    crate::test_db::query(&mut tx,"UPDATE app_installations SET scopes=(scopes::jsonb-'e2ee:device')::text WHERE id=$1 RETURNING '{}'::text",&[&f.installation]).await?;
+    tx.commit().await?;
+    assert!(
+        !delivery_test::can_send(&db, &deletion, DeliveryTarget::Session(&credential, "")).await?
+    );
+    let mut tx = db.transaction().await?;
+    crate::test_db::query(
+        &mut tx,
+        "UPDATE app_installations SET scopes=$2 WHERE id=$1 RETURNING '{}'::text",
+        &[&f.installation, &json!(apps::SCOPES).to_string()],
+    )
+    .await?;
+    crate::test_db::query(
+        &mut tx,
+        "DELETE FROM e2ee_bot_grants WHERE channel_id=$1 AND bot_user_id=$2 RETURNING '{}'::text",
+        &[&f.channel, &f.bot],
+    )
+    .await?;
+    tx.commit().await?;
+    assert!(
+        !delivery_test::can_send(&db, &deletion, DeliveryTarget::Session(&credential, "")).await?
+    );
+    Ok(())
+}
+
+#[tokio::test]
+async fn metadata_deletion_only_carries_old_values_while_authorized_and_live() -> anyhow::Result<()>
+{
+    let f = fixture_with_events(json!(["message.metadata_deleted"])).await?;
+    let credential = socket_credential(&f).await?;
+    let mut db = f.state.db.clone();
+    let metadata = json!({"event_type":"issue","event_payload":{"id":42}});
+    let posted = ok(
+        &f.app,
+        "POST",
+        "/api/messages",
+        &f.owner,
+        json!({"channel_id":f.channel,"content":"fixture body","metadata":metadata}),
+    )
+    .await;
+    let id = posted["data"]["id"].as_str().unwrap();
+    ok(
+        &f.app,
+        "DELETE",
+        &format!("/api/messages/{id}/metadata"),
+        &f.owner,
+        Value::Null,
+    )
+    .await;
+    let event = delivery_test::claim(&db, &f.installation).await?.unwrap();
+    assert_eq!(
+        event["event"]["data"],
+        json!({"id":id,"previous_metadata":metadata})
+    );
+    assert!(delivery_test::can_send(&db, &event, DeliveryTarget::Session(&credential, "")).await?);
+    let delivery = event["delivery_id"].as_str().unwrap();
+    let inspect = "SELECT json_build_object('allowed',app_delivery_allowed(d),'data',app_delivery_payload(d)->'data')::text FROM app_deliveries d WHERE id=$1";
+    let mut tx = db.transaction().await?;
+    crate::test_db::query(&mut tx,"UPDATE app_installations SET scopes=(scopes::jsonb-'metadata:read')::text WHERE id=$1 RETURNING '{}'::text",&[&f.installation]).await?;
+    let revoked = crate::test_db::one(&mut tx, inspect, &[delivery]).await?;
+    assert_eq!(revoked, json!({"allowed":false,"data":{"id":id}}));
+    tx.commit().await?;
+    assert!(!delivery_test::can_send(&db, &event, DeliveryTarget::Session(&credential, "")).await?);
+    let mut tx = db.transaction().await?;
+    crate::test_db::query(
+        &mut tx,
+        "UPDATE app_installations SET scopes=$2 WHERE id=$1 RETURNING '{}'::text",
+        &[&f.installation, &json!(apps::SCOPES).to_string()],
+    )
+    .await?;
+    tx.commit().await?;
+    assert!(delivery_test::can_send(&db, &event, DeliveryTarget::Session(&credential, "")).await?);
+    ok(
+        &f.app,
+        "DELETE",
+        &format!("/api/messages/{id}"),
+        &f.owner,
+        Value::Null,
+    )
+    .await;
+    assert!(!delivery_test::can_send(&db, &event, DeliveryTarget::Session(&credential, "")).await?);
+    let mut tx = db.transaction().await?;
+    let deleted = crate::test_db::one(&mut tx, inspect, &[delivery]).await?;
+    assert_eq!(deleted, json!({"allowed":true,"data":{"id":id}}));
+    tx.commit().await?;
+    Ok(())
+}
+
+#[tokio::test]
+async fn claim_preserves_priority_and_order_beyond_inaccessible_rows() -> anyhow::Result<()> {
+    let f = fixture_with_events(json!(["message.created"])).await?;
+    post_messages(&f, 1).await;
+    let mut db = f.state.db.clone();
+    let mut tx = db.transaction().await?;
+    // 同じ投稿に対する権限のない候補を先頭に置く。日時が同じ場合の順序も固定する。
+    crate::test_db::one(
+        &mut tx,
+        r#"WITH seeded AS (INSERT INTO app_deliveries
+        (id,event_id,installation_id,event_type,channel_id,payload,subject_user_id,created_at)
+        SELECT $1||'-'||n,$1||'-'||n,$1,event_type,channel_id,payload,
+               CASE WHEN n<=300 THEN $2 END,created_at-CASE WHEN n<=300 THEN interval '2 seconds' ELSE interval '1 second' END
+        FROM app_deliveries CROSS JOIN generate_series(1,302) n
+        WHERE installation_id=$1 AND event_type='message.created' RETURNING id) SELECT to_json(count(*))::text FROM seeded"#,
+        &[&f.installation, &f.other],
+    )
+    .await?;
+    crate::test_db::one(&mut tx,"INSERT INTO app_deliveries(id,event_id,installation_id,event_type,payload) VALUES($1,$1,$1,'app.uninstalled','{}') RETURNING '{}'::text",&[&f.installation]).await?;
+    tx.commit().await?;
+    for expected in [
+        f.installation.clone(),
+        format!("{}-301", f.installation),
+        format!("{}-302", f.installation),
+    ] {
+        let event = delivery_test::claim(&db, &f.installation).await?.unwrap();
+        assert_eq!(event["delivery_id"], expected);
+        delivery_test::ack(
+            &db,
+            &f.installation,
+            &expected,
+            event["ack_token"].as_str().unwrap(),
+        )
+        .await?;
+    }
+    let original = delivery_test::claim(&db, &f.installation).await?.unwrap();
+    assert_eq!(original["attempt"], 1);
+    assert!(delivery_test::claim(&db, &f.installation).await?.is_none());
+    Ok(())
+}
+
+#[tokio::test]
+async fn expired_delivery_leaves_the_queue_until_manual_retry() -> anyhow::Result<()> {
+    let f = fixture_with_events(json!(["message.created"])).await?;
+    post_messages(&f, 1).await;
+    let credential = socket_credential(&f).await?;
+    let mut db = f.state.db.clone();
+    let first = delivery_test::claim(&db, &f.installation).await?.unwrap();
+    let id = first["delivery_id"].as_str().unwrap();
+    let mut tx = db.transaction().await?;
+    let before=crate::test_db::one(&mut tx,"UPDATE app_deliveries SET expires_at=now()-interval '1 hour',available_at=now()-interval '2 hours',last_error='fixture' WHERE id=$1 RETURNING to_json(expires_at)::text",&[id]).await?;
+    tx.commit().await?;
+    let mut cursor = None;
+    loop {
+        cursor = delivery_test::prune_delivery_queue(&db, cursor).await?;
+        if cursor.is_none() {
+            break;
+        }
+    }
+    let mut tx = db.transaction().await?;
+    let history=crate::test_db::one(&mut tx,"SELECT json_build_object('expiry',expires_at,'removed',available_at='infinity','error',last_error,'attempts',attempts,'ack',acked_at,'token',lease_token)::text FROM app_deliveries WHERE id=$1",&[id]).await?;
+    assert_eq!(
+        history,
+        json!({"expiry":before,"removed":true,"error":"fixture","attempts":1,"ack":null,"token":first["ack_token"]})
+    );
+    tx.commit().await?;
+    assert!(!delivery_test::can_send(&db, &first, DeliveryTarget::Session(&credential, "")).await?);
+    assert!(delivery_test::claim(&db, &f.installation).await?.is_none());
+    ok(
+        &f.app,
+        "POST",
+        &format!("/api/apps/{}/deliveries/{id}/retry", f.id),
+        &f.owner,
+        Value::Null,
+    )
+    .await;
+    let retry = delivery_test::claim(&db, &f.installation).await?.unwrap();
+    assert_eq!(retry["delivery_id"], id);
+    assert_eq!(retry["attempt"], 2);
+    assert_ne!(retry["ack_token"], first["ack_token"]);
+    assert!(delivery_test::can_send(&db, &retry, DeliveryTarget::Session(&credential, "")).await?);
+    Ok(())
+}
+
+async fn socket_credential(f: &Fixture) -> anyhow::Result<String> {
+    let mut db = f.state.db.clone();
+    let mut tx = db.transaction().await?;
+    let id = crate::test_db::one(&mut tx, "SELECT to_json(id)::text FROM app_credentials WHERE installation_id=$1 AND user_id IS NULL AND revoked_at IS NULL", &[&f.installation]).await?;
+    Ok(id.as_str().unwrap().to_owned())
+}
+
+#[tokio::test]
+async fn websocket_delivery_rechecks_the_connected_credential_on_every_attempt()
+-> anyhow::Result<()> {
+    let f = fixture_with_events(json!(["message.created"])).await?;
+    let credential = socket_credential(&f).await?;
+    let other = socket_credential(&fixture_with_events(json!(["message.created"])).await?).await?;
+    post_messages(&f, 1).await;
+    let mut db = f.state.db.clone();
+    let first = delivery_test::claim(&db, &f.installation).await?.unwrap();
+    assert!(delivery_test::can_send(&db, &first, DeliveryTarget::Session(&credential, "")).await?);
+    assert!(!delivery_test::can_send(&db, &first, DeliveryTarget::Terminal).await?);
+    assert!(!delivery_test::can_send(&db, &first, DeliveryTarget::Session(&other, "")).await?);
+    assert!(delivery_test::can_send(&db, &first, DeliveryTarget::Session(&credential, "1")).await?);
+    assert!(
+        !delivery_test::can_send(&db, &first, DeliveryTarget::Session(&credential, "0")).await?
+    );
+    let mut tx = db.transaction().await?;
+    crate::test_db::one(
+        &mut tx,
+        "UPDATE app_credentials SET expires_at=now() WHERE id=$1 RETURNING '{}'::text",
+        &[&credential],
+    )
+    .await?;
+    tx.commit().await?;
+    assert!(!delivery_test::can_send(&db, &first, DeliveryTarget::Session(&credential, "")).await?);
+    let mut tx = db.transaction().await?;
+    crate::test_db::one(&mut tx,"UPDATE app_credentials SET expires_at=now()+interval '1 hour' WHERE id=$1 RETURNING '{}'::text",&[&credential]).await?;
+    crate::test_db::one(&mut tx,"UPDATE app_deliveries SET lease_until=NULL,available_at=now() WHERE id=$1 RETURNING '{}'::text",&[first["delivery_id"].as_str().unwrap()]).await?;
+    tx.commit().await?;
+    let retry = delivery_test::claim(&db, &f.installation).await?.unwrap();
+    assert_eq!(retry["attempt"], 2);
+    assert!(delivery_test::can_send(&db, &retry, DeliveryTarget::Session(&credential, "")).await?);
+    let mut tx = db.transaction().await?;
+    crate::test_db::one(
+        &mut tx,
+        "UPDATE app_credentials SET revoked_at=now() WHERE id=$1 RETURNING '{}'::text",
+        &[&credential],
+    )
+    .await?;
+    tx.commit().await?;
+    assert!(!delivery_test::can_send(&db, &retry, DeliveryTarget::Session(&credential, "")).await?);
     Ok(())
 }

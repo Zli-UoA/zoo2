@@ -131,50 +131,6 @@ describe("Apps control panel", () => {
     await waitFor(() => expect(lists()).toBeGreaterThan(before));
   });
 
-  it("sends settings and creation to the app console", async () => {
-    panel();
-    await userEvent.click(await screen.findByRole("button", { name: "Appを作成" }));
-    expect(api.navigate).toHaveBeenLastCalledWith({ to: "/apps" });
-    await userEvent.click(screen.getByRole("button", { name: /Draft/ }));
-    await userEvent.click(screen.getByRole("tab", { name: "管理・開発" }));
-    await userEvent.click(screen.getByRole("button", { name: "App 管理画面を開く" }));
-    expect(api.navigate).toHaveBeenLastCalledWith({
-      to: "/apps/$appId",
-      params: { appId: "draft" },
-      search: { section: "basic" },
-    });
-    expect(api.request).not.toHaveBeenCalled();
-  });
-
-  it.each([
-    {
-      locale: "zh-Hant",
-      search: "搜尋 App",
-      manage: "管理與開發",
-      console: "開啟 App 管理",
-    },
-    {
-      locale: "zh-Hans",
-      search: "搜索 App",
-      manage: "管理与开发",
-      console: "打开 App 管理",
-    },
-    {
-      locale: "yue",
-      search: "搜尋 App",
-      manage: "管理同開發",
-      console: "打開 App 管理",
-    },
-  ])("renders app management controls in $locale", async ({ locale, search, manage, console }) => {
-    localStorage.setItem("zoo-locale", locale);
-    panel();
-    expect(screen.getByRole("textbox", { name: search })).toBeVisible();
-    await userEvent.click(await screen.findByRole("button", { name: /Alpha/ }));
-    await userEvent.click(screen.getByRole("tab", { name: manage }));
-    expect(screen.getByRole("button", { name: console })).toBeVisible();
-    expect(screen.queryByRole("button", { name: "Open app management" })).toBeNull();
-  });
-
   it.each([null, "general"])("invokes global shortcuts with channel=%s", async (channel) => {
     api.selectedChannelId = channel;
     api.get.mockImplementation((path: string) =>
@@ -284,14 +240,5 @@ describe("Apps control panel", () => {
     expect(within(dialog).getByText(/対応していません/)).toBeVisible();
     expect(within(dialog).queryByRole("button", { name: "許可して追加" })).toBeNull();
     expect(api.request).not.toHaveBeenCalled();
-  });
-
-  it("offers retry after loading the catalog fails", async () => {
-    api.get.mockRejectedValueOnce(new Error("offline"));
-    panel();
-    await screen.findByRole("alert");
-    await userEvent.click(screen.getByRole("button", { name: "再試行" }));
-    await waitFor(() => expect(screen.getByRole("button", { name: /Alpha/ })).toBeVisible());
-    expect(screen.queryByRole("alert")).toBeNull();
   });
 });

@@ -22,6 +22,10 @@ const digest2 = `sha256:${"d".repeat(64)}`;
 const base = "/repos/Zli-UoA/zoo2";
 const runUrl = "https://github.com/Zli-UoA/zoo2/actions/runs/123";
 
+function frontendMetadata(digest, tag) {
+  return {digest, "release-tag": tag, "release-component": "frontend", "frontend-digest": digest};
+}
+
 function event(name = "zoo2", changes = {}) {
   return {
     action: `Kustomization/${name}.flux-system`,
@@ -31,7 +35,7 @@ function event(name = "zoo2", changes = {}) {
       severity: "info",
       reason: "ReconciliationSucceeded",
       timestamp: "2026-10-22T10:00:00Z",
-      metadata: { digest, "release-tag": "0.0.123" },
+      metadata: name === "zoo2" ? frontendMetadata(digest, "1.0.123") : { digest, "release-tag": "1.0.123" },
       ...changes,
     },
   };
@@ -84,9 +88,9 @@ function fixture() {
       return [
         {
           name: digest,
-          metadata: { container: { tags: ["0.0.123", "0.0.125", sha] } },
+          metadata: { container: { tags: ["1.0.123", "1.0.125", "plan-1.0.123-frontend", "plan-1.0.125-frontend", sha] } },
         },
-        { name: digest2, metadata: { container: { tags: ["0.0.124", sha2] } } },
+        { name: digest2, metadata: { container: { tags: ["1.0.124", "plan-1.0.124-frontend", sha2] } } },
       ];
     if (path === `${base}/commits/${sha}`) return { sha };
     if (path === `${base}/commits/${sha2}`) return { sha: sha2 };
@@ -133,7 +137,7 @@ test("Web completion reports the image SHA and a successful production Deploymen
     body: {
       state: "success",
       context: "flux/zoo2",
-      description: `zoo2: success 0.0.123 ${digest}`,
+      description: `zoo2: success 1.0.123 ${digest} frontend app-only`,
       target_url: runUrl,
     },
   });
@@ -211,22 +215,32 @@ test("finds a digest and SHA on subsequent package API pages", async () => {
       return [
         {
           name: digest,
-          metadata: { container: { tags: ["0.0.123", "0.0.125", sha] } },
+          metadata: { container: { tags: ["1.0.123", "1.0.125", "plan-1.0.123-frontend", "plan-1.0.125-frontend", sha] } },
         },
       ];
     },
     digest,
-    "0.0.123",
+    "1.0.123",
   );
   assert.equal(result, sha);
   assert.equal(calls.length, 2);
   assert.match(calls[1], /per_page=100&page=2$/);
 });
 
+test("a reused digest reports each release against its own main commit", async () => {
+  const next = "d".repeat(40);
+  const tags = [sha, "1.0.1", "1.0.2", `commit-1.0.2-${next}`];
+  const api = async () => [{ name: digest, metadata: { container: { tags } } }];
+  assert.equal(await resolveSha(api, digest, "1.0.1"), sha);
+  assert.equal(await resolveSha(api, digest, "1.0.2"), next);
+  tags.push(`commit-1.0.2-${sha}`);
+  await assert.rejects(resolveSha(api, digest, "1.0.2"), /Invalid commit/);
+});
+
 test("missing digest or SHA tag warns and skips without writing", async () => {
   for (const versions of [
     [],
-    [{ name: digest, metadata: { container: { tags: ["0.0.123"] } } }],
+    [{ name: digest, metadata: { container: { tags: ["1.0.123"] } } }],
   ]) {
     const warnings = [];
     const result = await report(event(), {
@@ -245,11 +259,11 @@ test("ambiguous SHA tags fail rather than attributing to an arbitrary commit", a
       async () => [
         {
           name: digest,
-          metadata: { container: { tags: ["0.0.123", sha, "c".repeat(40)] } },
+          metadata: { container: { tags: ["1.0.123", sha, "c".repeat(40)] } },
         },
       ],
       digest,
-      "0.0.123",
+      "1.0.123",
     ),
     /multiple/,
   );
@@ -413,7 +427,7 @@ test("different digests share the watermark and delayed events cannot replace a 
   const f = fixture();
   await report(
     event("zoo2", {
-      metadata: { digest: digest2, "release-tag": "0.0.124" },
+      metadata: frontendMetadata(digest2, "1.0.124"),
       timestamp: "2026-10-22T12:00:00Z",
     }),
     f,
@@ -428,7 +442,7 @@ test("A to B to A records a real rollback rather than reusing historical A", asy
   await report(event(), f);
   await report(
     event("zoo2", {
-      metadata: { digest: digest2, "release-tag": "0.0.124" },
+      metadata: frontendMetadata(digest2, "1.0.124"),
       timestamp: "2026-10-22T11:00:00Z",
     }),
     f,
@@ -611,7 +625,7 @@ test("a digest without the requested release tag cannot identify a deployed comm
   const warnings = [];
   const f = fixture();
   const result = await report(
-    event("zoo2", { metadata: { digest, "release-tag": "0.0.999" } }),
+    event("zoo2", { metadata: frontendMetadata(digest, "1.0.999") }),
     {
       ...f,
       warn: (message) => warnings.push(message),
@@ -627,11 +641,11 @@ test("new release of the same SHA and digest creates a new deployment, and its r
   await report(event(), f);
   const redeploy = event("zoo2", {
     timestamp: "2026-10-22T11:00:00Z",
-    metadata: { digest, "release-tag": "0.0.125" },
+    metadata: frontendMetadata(digest, "1.0.125"),
   });
   await report(redeploy, f);
   assert.equal(f.deployments.length, 2);
-  assert.equal(f.deployments[0].payload.releaseTag, "0.0.125");
+  assert.equal(f.deployments[0].payload.releaseTag, "1.0.125");
   assert.equal(f.deployments[0].sha, sha);
   const count = f.writes.length;
   await report(redeploy, f);
@@ -639,14 +653,18 @@ test("new release of the same SHA and digest creates a new deployment, and its r
 });
 
 test("release tags are mandatory production release identifiers", () => {
+  assert.throws(() => parseEvent(event("zoo2", {
+    metadata: { digest, "release-tag": "1.0.123" },
+  })), /release component/);
   for (const tag of [
     undefined,
     "latest",
     "pr-1-abc",
-    "0.0.0",
-    "0.0.01",
+    "1.0.0",
+    "1.0.01",
+    "0.0.123",
     "2.0.123",
-    "0.0.123;echo x",
+    "1.0.123;echo x",
   ]) {
     assert.throws(
       () =>
@@ -677,7 +695,8 @@ for (const name of ["zoo2", "zoo2-migrate"]) {
     assert.deepEqual(f.state.workloads[name], {
       timestamp: "2026-10-22T10:00:00Z",
       state: "failure",
-      releaseTag: "0.0.123",
+      releaseTag: "1.0.123",
+      ...(name === "zoo2-migrate" ? { verifiedSha: sha } : {}),
       digest,
     });
     // A later reconciliation still reports the recovery.
@@ -714,19 +733,6 @@ test("rerunning the same failure or success event stays idempotent", async () =>
   }
 });
 
-test("watermarks accept legacy entries without state and reject unknown states", () => {
-  assert.doesNotThrow(() =>
-    parseState(
-      '{"version":1,"workloads":{"zoo2":{"timestamp":"2026-10-22T10:00:00Z"}}}',
-    ),
-  );
-  assert.throws(() =>
-    parseState(
-      '{"version":1,"workloads":{"zoo2":{"timestamp":"2026-10-22T10:00:00Z","state":"pending"}}}',
-    ),
-  );
-});
-
 const progress = (name = "zoo2", changes = {}) =>
   event(name, {
     reason: "Progressing",
@@ -744,7 +750,7 @@ test("a progress event opens an in_progress Check Run without touching status, D
   const run = f.checkRuns[0];
   assert.equal(run.name, "flux/zoo2");
   assert.equal(run.head_sha, sha);
-  assert.equal(run.external_id, `zoo2:0.0.123:${digest}`);
+  assert.equal(run.external_id, `zoo2:1.0.123:${digest}`);
   assert.equal(run.status, "in_progress");
   assert.equal(run.conclusion, undefined);
   assert.equal(run.details_url, runUrl);
@@ -831,7 +837,7 @@ test("a failure concludes the Check Run and a later recovery updates it", async 
 });
 
 test("progress events without a release tag or digest are ignored", async () => {
-  for (const metadata of [{}, { digest }, { "release-tag": "0.0.123" }]) {
+  for (const metadata of [{}, { digest }, { "release-tag": "1.0.123" }]) {
     const result = await report(progress("zoo2", { metadata }), {
       api: () => assert.fail("must not call GitHub"),
       runUrl,
@@ -876,7 +882,7 @@ test("the omitted marker is kept once across later updates", async () => {
   assert.ok(text.includes("2026-10-22T09:59:10Z Progressing"));
 });
 
-const rolloutB = { metadata: { digest: digest2, "release-tag": "0.0.124" } };
+const rolloutB = { metadata: frontendMetadata(digest2, "1.0.124") };
 
 test("a delayed completion for an older rollout still ends its in_progress Check Run", async () => {
   const f = fixture();
@@ -957,7 +963,7 @@ test("A to B to A gives the rollback its own Check Run and reconciliation then c
   const rollback = f.checkRuns[2];
   assert.equal(
     rollback.external_id,
-    `zoo2:0.0.123:${digest}@2026-10-22T10:10:00Z`,
+    `zoo2:1.0.123:${digest}@2026-10-22T10:10:00Z`,
   );
   assert.equal(rollback.status, "completed");
   assert.equal(rollback.conclusion, "success");
@@ -981,16 +987,10 @@ test("a rollback completed without a progress event still gets a Check Run", asy
   assert.equal(f.checkRuns.length, 3);
 });
 
-test("watermark release identity is validated and legacy entries stay valid", () => {
-  const ok = { timestamp: "2026-10-22T10:00:00Z", state: "success" };
+test("watermarks require the current release identity and outcome", () => {
+  const ok = { timestamp: "2026-10-22T10:00:00Z", state: "success", digest, releaseTag: "1.0.1" };
   parseState(JSON.stringify({ version: 1, workloads: { zoo2: ok } }));
-  parseState(
-    JSON.stringify({
-      version: 1,
-      workloads: { zoo2: { ...ok, digest, releaseTag: "0.0.1" } },
-    }),
-  );
-  for (const bad of [{ digest: "x" }, { releaseTag: "1.0.0" }])
+  for (const bad of [{ digest: "x" }, { releaseTag: "0.0.1" }, { state: undefined }, { digest: undefined }, { releaseTag: undefined }])
     assert.throws(() =>
       parseState(
         JSON.stringify({ version: 1, workloads: { zoo2: { ...ok, ...bad } } }),
@@ -1105,23 +1105,6 @@ test("Check Runs beyond the first API page are found", async () => {
   assert.equal(f.checkRuns[0].conclusion, "success");
 });
 
-test("a completion older than the legacy commit-status time still ends its Check Run", async () => {
-  const f = fixture();
-  await report(progress(), f);
-  f.statuses.unshift({
-    sha,
-    context: "flux/zoo2",
-    state: "success",
-    description: "2026-10-22T10:30:00Z legacy",
-  });
-  const writes = f.writes.length;
-  const result = await report(event(), f);
-  assert.equal(result.skipped, "older-event");
-  assert.equal(result.checkRun, "updated");
-  assert.equal(f.writes.length, writes);
-  assert.equal(f.checkRuns[0].status, "completed");
-});
-
 test("a public repository publishes no Flux message by default", async () => {
   assert.equal(publishMessages, false);
   const f = { ...fixture(), messages: undefined };
@@ -1171,7 +1154,7 @@ test("a rollback progress that arrives before the first completion starts its ow
   await report(progress("zoo2", { timestamp: "2026-10-22T10:10:00Z" }), f); // A again
   assert.equal(f.checkRuns.length, 3);
   const [a1, , a2] = f.checkRuns;
-  assert.equal(a2.external_id, `zoo2:0.0.123:${digest}@2026-10-22T10:10:00Z`);
+  assert.equal(a2.external_id, `zoo2:1.0.123:${digest}@2026-10-22T10:10:00Z`);
   assert.equal(a1.output.text.split("\n").length, 3); // only its own progress
   // The first completion (after B) now ends A1, not the rollback run.
   await report(event("zoo2", { timestamp: "2026-10-22T10:06:00Z" }), f);
@@ -1225,7 +1208,7 @@ test("rollback progress events arriving out of order share one Check Run", async
   const rollback = f.checkRuns[2];
   assert.equal(
     rollback.external_id,
-    `zoo2:0.0.123:${digest}@2026-10-22T10:10:00Z`,
+    `zoo2:1.0.123:${digest}@2026-10-22T10:10:00Z`,
   );
   assert.equal(rollback.output.text.split("\n").length, 4); // both progress lines
   await report(event("zoo2", { timestamp: "2026-10-22T10:11:00Z" }), f);

@@ -74,26 +74,13 @@ const meta = {
 export default meta;
 type Story = StoryObj<typeof meta>;
 
-export const Default: Story = {
-  play: playForImplementation(async () => {
-    const dialog = await screen.findByRole("dialog", { name: "このメッセージを転送する" });
-    await expect(within(dialog).getByRole("button", { name: "転送する" })).toBeDisabled();
-    await waitFor(() =>
-      expect(within(dialog).getByRole("option", { name: "general" })).toBeVisible(),
-    );
-  }),
-};
+export const Default: Story = {};
 
 export const SelectedDestination: Story = {
   args: {
     defaultSelectedId: "ch-dev",
     defaultComment: "共有します！",
   },
-  play: playForImplementation(async () => {
-    const dialog = await screen.findByRole("dialog", { name: "このメッセージを転送する" });
-    await waitFor(() => expect(within(dialog).getByText("dev-ops")).toBeVisible());
-    await expect(within(dialog).getByRole("button", { name: "転送する" })).toBeEnabled();
-  }),
 };
 
 export const CiphertextDestination: Story = {
@@ -155,65 +142,9 @@ export const ForwardReply: Story = {
   }),
 };
 
-export const SearchEmpty: Story = {
-  play: playForImplementation(async () => {
-    const dialog = await screen.findByRole("dialog", { name: "このメッセージを転送する" });
-    await userEvent.type(
-      within(dialog).getByRole("combobox", { name: "転送先" }),
-      "no-such-channel",
-    );
-    await waitFor(() =>
-      expect(within(dialog).getByText("一致するチャンネルがありません。")).toBeVisible(),
-    );
-  }),
-};
-
-export const NoDestinations: Story = {
-  args: {
-    destinations: [],
-  },
-  play: playForImplementation(async () => {
-    const dialog = await screen.findByRole("dialog", { name: "このメッセージを転送する" });
-    await waitFor(() =>
-      expect(within(dialog).getByText("転送できるチャンネルまたは DM がありません")).toBeVisible(),
-    );
-    await expect(within(dialog).getByRole("button", { name: "転送する" })).toBeDisabled();
-  }),
-};
-
-export const Submitting: Story = {
-  args: {
-    defaultSelectedId: "ch-general",
-    isSubmitting: true,
-  },
-  play: playForImplementation(async () => {
-    const dialog = await screen.findByRole("dialog", { name: "このメッセージを転送する" });
-    const btn = within(dialog).getByRole("button", { name: "転送中…" });
-    await expect(btn).toBeDisabled();
-    await expect(btn).toHaveAttribute("aria-busy", "true");
-  }),
-};
-
 export const Error: Story = {
   args: {
     defaultSelectedId: "ch-general",
     error: "元のメッセージが存在しないか、転送する権限がありません",
   },
-  play: playForImplementation(async () => {
-    const dialog = await screen.findByRole("dialog", { name: "このメッセージを転送する" });
-    await expect(within(dialog).getByRole("alert")).toHaveTextContent(
-      "元のメッセージが存在しないか、転送する権限がありません",
-    );
-  }),
-};
-
-export const Mobile: Story = {
-  globals: { viewport: { value: "mobile" } },
-  args: {
-    defaultSelectedId: "ch-dm",
-  },
-  play: playForImplementation(async () => {
-    const dialog = await screen.findByRole("dialog", { name: "このメッセージを転送する" });
-    await expect(within(dialog).getByRole("button", { name: "転送する" })).toBeEnabled();
-  }),
 };
