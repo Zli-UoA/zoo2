@@ -12,7 +12,7 @@
 //! - **429**: `Retry-After` の秒数だけ次の実行を遅らせる。途中経過は保存済みなので、試行回数には数えない。
 //! - **冪等**: 書き込みは `worker::insert_message` (決定的 ID と `ON CONFLICT DO NOTHING`) で、ZIP の取り込みや
 //!   ブリッジ (#293) と重なっても重複しない。
-//! - **穴埋め**: ブリッジが取りこぼしたときは `request_channel` で、そのチャンネルをすぐに同期する。
+//! - **穴埋め**: ブリッジが取りこぼした投稿は、定期同期で保存済みのカーソルから取り直す。
 //!
 //! 取り込み先は、すでに対応付けた zoo のチャンネルだけで、新しいチャンネルは作らない。非公開チャンネルの内容は
 //! その取り込み先 (参加者だけに見える) にしか入らない。Slack が非公開と答えたチャンネルが公開の zoo
@@ -166,8 +166,8 @@ pub async fn enqueue_team(tx: &mut toasty::Transaction<'_>, team: &str) -> Resul
     enqueue(tx, team, true).await
 }
 
-/// ブリッジ (#293) が取りこぼした (ダウンタイムなど) チャンネルを、すぐに同期する穴埋め。
-/// 同期カーソルより後を取り直すので、取り込み済みの投稿とは重複しない
+/// 結合テストで、保存済みのカーソルから同期を前倒しする。
+#[cfg(feature = "test-support")]
 pub async fn request_channel(
     tx: &mut toasty::Transaction<'_>,
     team: &str,
