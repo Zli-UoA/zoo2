@@ -6,7 +6,7 @@
 
 ## ローカルでの生成
 
-開発シェル（`nix develop`）のNode.js 24とnpm、およびDockerを使用します。PostgreSQL 16の一時コンテナへスキーマを適用し、`pg_dump --schema-only` の結果をLiamへ渡します。参照先の列を省略した複合外部キーも、この段階で解決します。コンテナと一時SQLは終了時に削除します。ER図のCI（`.github/workflows/cd-db-erd.yaml`）はNode.js 22を使うため、CIと同じ版でローカルの生成を再現したい場合はNode.js 22を用意してください。
+開発シェル（`nix develop`）のNode.js 24とnpm、およびDockerを使用します。PostgreSQL 16の一時コンテナへスキーマを適用し、`pg_dump --schema-only` の結果をLiamへ渡します。参照先の列を省略した複合外部キーも、この段階で解決します。コンテナと一時SQLは終了時に削除します。ER図のCI（`ci-db-erd.yaml` と `cd-db-erd.yaml`）はNode.js 22を使うため、CIと同じ版でローカルの生成を再現したい場合はNode.js 22を用意してください。
 
 ```sh
 cd docs/erd
@@ -18,7 +18,7 @@ npm run build
 
 ## 自動更新
 
-`cd-db-erd.yaml` はPRでビルドを検証し、mainのスキーマ・生成設定の更新でビルドとデプロイを実行します。`workflow_dispatch` によるmainからの再配信もできます。PRでは配信せず、生成物をActionsのartifactに保存します。ビルドとSecretを使う配信は別ジョブです。配信前に生成入力を現在のmainと比較し、入力が古いビルドは配信を省略します。対象外のコミットでmainが進んでも、生成入力が同じなら配信します。
+PRでは `ci-db-erd.yaml` の `check` で生成済みの図の整合性と静的サイトのビルドを検証します。`cd-db-erd.yaml` はmainのスキーマ・生成設定の更新でビルドとデプロイを実行します。`workflow_dispatch` によるmainからの再配信もできます。PRでは配信せず、生成物をActionsのartifactに保存します。ビルドとSecretを使う配信は別ジョブです。配信前に生成入力を現在のmainと比較し、入力が古いビルドは配信を省略します。対象外のコミットでmainが進んでも、生成入力が同じなら配信します。
 
 ## 初回の配備順序
 

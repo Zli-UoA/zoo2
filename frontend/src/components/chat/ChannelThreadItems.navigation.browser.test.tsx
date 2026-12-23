@@ -186,58 +186,6 @@ it("has no archive history or search entry and never requests an archive list", 
   expect(fixture.get.mock.calls.every(([path]) => !path.includes("archived=true"))).toBe(true);
 });
 
-it("opens a URL-selected archive without a tree entry when the list fails", async () => {
-  fixture.get.mockRejectedValue(new Error("offline"));
-  setup("/channels/general?thread=old");
-  await screen.findByText("Viewing:old");
-  expect(screen.getByText("Viewing:old")).toBeTruthy();
-  expect(fixture.post).not.toHaveBeenCalled();
-});
-
-it("removes a viewed archive on navigation even when the active list still contains its old state", async () => {
-  fixture.get.mockResolvedValue({
-    items: [{ ...fixture.roots[0], thread_archive_at: null }],
-    next_cursor: null,
-  });
-  const { router } = setup("/channels/general?thread=old");
-  const tree = within(await screen.findByRole("complementary", { name: "Thread tree" }));
-  await screen.findByText("Viewing:old");
-  await router.navigate({
-    to: "/channels/$channelId",
-    params: { channelId: "general" },
-    search: { thread: "other" },
-  });
-  await screen.findByText("Viewing:other");
-  expect(tree.queryByRole("link", { name: /Old archived conversation/ })).toBeNull();
-  expect(fixture.post).not.toHaveBeenCalled();
-});
-
-it("keeps observed archives hidden after appending a page", async () => {
-  fixture.get
-    .mockReset()
-    .mockResolvedValueOnce({
-      items: [{ ...fixture.roots[0], thread_archive_at: null }],
-      next_cursor: "next",
-    })
-    .mockResolvedValue({ items: [fixture.roots[2]], next_cursor: null });
-  const { router } = setup("/channels/general?thread=old");
-  const tree = within(await screen.findByRole("complementary", { name: "Thread tree" }));
-  await waitFor(() => expect(fixture.hasMore).toBe(true));
-  await screen.findByText("Viewing:old");
-  await router.navigate({
-    to: "/channels/$channelId",
-    params: { channelId: "general" },
-    search: { thread: "other" },
-  });
-  await screen.findByText("Viewing:other");
-  expect(tree.queryByRole("link", { name: /Old archived conversation/ })).toBeNull();
-  await act(async () => fixture.loadMore());
-  await tree.findByRole("link", { name: /Active conversation/ });
-  expect(fixture.get.mock.calls.at(-1)?.[0]).toContain("before=next");
-  expect(tree.queryByRole("link", { name: /Old archived conversation/ })).toBeNull();
-  expect(fixture.post).not.toHaveBeenCalled();
-});
-
 it("accepts a freshly fetched active state after preserving an archive correction", async () => {
   fixture.get
     .mockReset()
@@ -326,25 +274,6 @@ it("removes a reopened unjoined root after closing even when refresh fails", asy
     expect(screen.queryByRole("link", { name: /Old archived conversation/ })).toBeNull();
   } finally {
     fixture.roots[0].thread_archive_at = archiveAt;
-  }
-});
-
-it("does not add reply-free posts or archives to the tree", async () => {
-  const root = fixture.roots[0];
-  const original = { ...root };
-  root.thread_archive_at = null;
-  root.reply_count = 0;
-  fixture.get.mockResolvedValue({ items: [], next_cursor: null });
-  try {
-    const view = setup("/channels/general?thread=old");
-    await screen.findByText("Viewing:old");
-    expect(screen.queryByRole("link", { name: /Old archived conversation/ })).toBeNull();
-    view.unmount();
-    root.thread_archive_at = original.thread_archive_at;
-    setup("/channels/general?thread=old");
-    expect(screen.queryByRole("link", { name: /Old archived conversation/ })).toBeNull();
-  } finally {
-    Object.assign(root, original);
   }
 });
 

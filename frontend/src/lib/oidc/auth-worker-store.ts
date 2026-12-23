@@ -36,7 +36,7 @@ export const authWorkerStore: AuthWorkerStore = {
         if (!row) return;
         const value = row.value as AuthWorkerSession;
         if (
-          value.state === "ready" &&
+          (value.state === "ready" || value.state === "pending") &&
           (value.lastUsedAt ?? 0) <= cutoff &&
           typeof row.key === "string"
         )
@@ -52,3 +52,36 @@ export const authWorkerStore: AuthWorkerStore = {
     await withStore("readwrite", (store) => store.put(session, id));
   },
 };
+
+const ACTIVE_KEY = "active-session";
+
+export interface ActiveAuthSession {
+  revision: string;
+  id?: string;
+  binding?: string;
+  subject?: string;
+  viewer?: { apiBaseUrl: string; id: string };
+  offlineViewerRecord?: string;
+  loggedOut?: boolean;
+  reauthorizeAt?: number;
+}
+
+export function readActiveSession(): Promise<ActiveAuthSession | undefined> {
+  return withStore(
+    "readonly",
+    (store) => store.get(ACTIVE_KEY) as IDBRequest<ActiveAuthSession | undefined>,
+  );
+}
+
+// Pointer and initial credentials commit together. Callers hold the origin's session lock.
+export async function writeActiveSession(
+  pointer: ActiveAuthSession,
+  initial?: AuthWorkerSession,
+  endedId?: string,
+) {
+  await withStore("readwrite", (store) => {
+    if (pointer.id && initial) store.put(initial, pointer.id);
+    if (endedId) store.put({ binding: "", state: "ended" }, endedId);
+    return store.put(pointer, ACTIVE_KEY);
+  });
+}

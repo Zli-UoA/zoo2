@@ -29,6 +29,7 @@ erDiagram
       timestamptz swept_at
       boolean run_light
       timestamptz rechecked_at
+      boolean queue_status_tracked
     }
     slack_channel_syncs |o--o| slack_channels : slack_channel_syncs_channel_fkey
     slack_channel_wakes {
@@ -49,6 +50,7 @@ erDiagram
     }
     slack_channels }o--o| channels : slack_channels_channel_id_fkey
     slack_files {
+      text slack_channel_id
       text team_id PK
       text slack_file_id PK
       text job_id FK
@@ -61,6 +63,10 @@ erDiagram
       text url_private_download
       text status
       text attachment_id
+      text upload_key
+      boolean cleanup_started
+      boolean cleanup_counted
+      text upload_scope
       text error
       integer attempts
       boolean in_content
@@ -80,6 +86,16 @@ erDiagram
       text ts
       timestamptz created_at
     }
+    slack_import_approvals {
+      boolean archive
+      text job_id PK,FK
+      text slack_channel_id PK
+      text action
+      text channel_id
+      text creator
+      boolean is_private
+    }
+    slack_import_approvals }o--o| slack_import_jobs : slack_import_approvals_job_id_fkey
     slack_import_jobs {
       text id PK
       text created_by FK
@@ -105,6 +121,8 @@ erDiagram
       text source_id FK
       text import_progress
       integer handoffs
+      text storage_scope
+      boolean queue_status_tracked
     }
     slack_import_jobs }o--o| users : slack_import_jobs_created_by_fkey
     slack_import_jobs }o--o| slack_import_jobs : slack_import_jobs_source_id_fkey
@@ -145,6 +163,15 @@ erDiagram
     }
     slack_message_map }o--o| slack_channels : slack_message_map_channel_fkey
     slack_message_map |o--o| messages : slack_message_map_message_fkey
+    slack_sync_due_counts {
+      integer stride PK
+      bigint prefix PK
+      integer shard PK
+      bigint n0
+      bigint n1
+      bigint n2
+      bigint n3
+    }
     slack_user_links {
       text user_id PK,FK
       text team_id
@@ -169,4 +196,13 @@ erDiagram
       timestamptz updated_at
     }
     slack_users }o--o| users : slack_users_user_id_fkey
+    slack_zip_due_counts {
+      integer stride PK
+      bigint prefix PK
+      integer shard PK
+      bigint n0
+      bigint n1
+      bigint n2
+      bigint n3
+    }
 ```

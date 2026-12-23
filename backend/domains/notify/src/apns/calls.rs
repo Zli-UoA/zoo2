@@ -1,0 +1,363 @@
+use super::*;
+use crate::push::CallInvitePush;
+use futures_util::{StreamExt, stream};
+
+#[cfg(test)]
+#[path = "../../../calls/tests/fixtures/apns.rs"]
+mod calls_fixture;
+
+// 招待、端末、利用者、チャンネルは各主キー1行、会員資格・DNDも一意キー各1行に限定する。
+
+const CALL_PAYLOAD_SQL: &str = include_str!("call_payload.sql");
+
+async fn call_payload(
+    db: &mut dyn toasty::db::Executor,
+    sub: &ApnsSubscription,
+    invite: &str,
+    sfu_enabled: bool,
+) -> anyhow::Result<Option<Value>> {
+    if !is_voip(sub) {
+        return Ok(None);
+    }
+    let rows = toasty::sql::query(CALL_PAYLOAD_SQL)
+        .bind(invite)
+        .bind(sub.id.as_str())
+        .bind(sub.revocation_hash.as_str())
+        .bind(sfu_enabled)
+        .exec(db)
+        .await?;
+    let Some(row) = rows.first() else {
+        return Ok(None);
+    };
+    let toasty::stmt::Value::String(body) = &row.as_record_unwrap()[0] else {
+        anyhow::bail!("着信の内容を読み取れませんでした");
+    };
+    Ok(Some(serde_json::from_str(body)?))
+}
+
+/// iOS への着信（VoIP）を送る。`sfu_enabled` のとき、SFU モードの部屋への招待は送らない。
+///
+/// iOS は SFU に対応しておらず、SFU の部屋には入れない（409 `CALL_SFU_UNSUPPORTED`、docs/calls-sfu.md）。
+/// 着信を鳴らしても応答できないので、iOS の端末には知らせない（Web・Android の通知は今までどおり送る）。
+/// 部屋のモードは、端末ごとの送信直前の照会（`CALL_PAYLOAD_SQL` の `$4`）で見る。照会の失敗は、APNs の
+/// 失敗と分けて記録し（`deliver_device`）、その端末には送らず、ほかの宛先の配信は止めない。
+pub(crate) fn dispatch_call_invites(
+    db: toasty::Db,
+    invites: Vec<CallInvitePush>,
+    sfu_enabled: bool,
+    max_invitees: usize,
+) {
+    tokio::spawn(deliver_invites(db, invites, sfu_enabled, max_invitees));
+}
+pub(crate) async fn deliver_invites(
+    db: toasty::Db,
+    invites: Vec<CallInvitePush>,
+    sfu_enabled: bool,
+    max_invitees: usize,
+) {
+    let result: anyhow::Result<()> = async {
+        let configs = delivery_configs()?;
+        if configs.is_empty() {
+            return Ok(());
+        }
+        let client = client()?;
+        deliver_calls(db, invites, max_invitees, |db, sub, invite| {
+            deliver_device(&client, &configs, db, sub, invite, sfu_enabled)
+        })
+        .await;
+        Ok(())
+    }
+    .await;
+    if result.is_err() {
+        tracing::warn!("VoIP通知の設定を読み取れませんでした");
+    }
+}
+
+async fn deliver_calls<F, Fut>(
+    db: toasty::Db,
+    invites: Vec<CallInvitePush>,
+    max_invitees: usize,
+    send: F,
+) where
+    F: Fn(toasty::Db, ApnsSubscription, String) -> Fut + Clone,
+    Fut: Future<Output = ()>,
+{
+    // 1回の招待は最大5人・各20登録。遅い端末が他の宛先の30秒期限を消費しないようにする。
+    stream::iter(invites)
+        .for_each_concurrent(max_invitees.max(1), |invite| {
+            let mut db = db.clone();
+            let send = send.clone();
+            async move {
+                let subscriptions = ApnsSubscription::filter(
+                    ApnsSubscription::fields()
+                        .user_id()
+                        .eq(invite.invitee_id.as_str()),
+                )
+                .exec(&mut db)
+                .await;
+                let Ok(subscriptions) = subscriptions else {
+                    tracing::warn!("iPhoneの着信先を取得できませんでした");
+                    return;
+                };
+                stream::iter(subscriptions.into_iter().filter(is_voip))
+                    .for_each_concurrent(20, |sub| send(db.clone(), sub, invite.id.clone()))
+                    .await;
+            }
+        })
+        .await;
+}
+
+async fn deliver_device(
+    client: &reqwest::Client,
+    configs: &[(&str, ApnsConfig)],
+    mut db: toasty::Db,
+    sub: ApnsSubscription,
+    invite: String,
+    sfu_enabled: bool,
+) {
+    let Some((_, config)) = configs.iter().find(|(name, _)| *name == sub.environment) else {
+        return;
+    };
+    let result: Result<DeliveryOutcome, Error> = async {
+        let request = call_request(
+            client,
+            &sub.environment,
+            &sub.device_token,
+            &config.authorization().await?,
+        )?;
+        // 照会の失敗は、APNs への送信の失敗と分けて記録する。
+        let payload = async {
+            let payload = call_payload(&mut db, &sub, &invite, sfu_enabled).await;
+            if let Err(e) = &payload {
+                tracing::warn!(error = ?e, "VoIP通知の着信の内容をDBから照会できませんでした");
+            }
+            payload
+        };
+        send_if_allowed(request, payload).await
+    }
+    .await;
+    match result {
+        Ok(DeliveryOutcome::Invalid(at)) => {
+            if delete_invalid(&mut db, &sub, at).await.is_err() {
+                tracing::warn!("失効したVoIP通知登録を削除できませんでした");
+            }
+        }
+        Ok(_) => {}
+        Err(_) => tracing::warn!("端末へVoIP通知を配信できませんでした"),
+    }
+}
+
+pub(super) fn call_request(
+    client: &reqwest::Client,
+    environment: &str,
+    token: &str,
+    authorization: &str,
+) -> anyhow::Result<reqwest::RequestBuilder> {
+    Ok(client
+        .post(endpoint(environment, token)?)
+        .version(reqwest::Version::HTTP_2)
+        .bearer_auth(authorization)
+        .header("apns-topic", "works.zli.zoo.voip")
+        .header("apns-push-type", "voip")
+        .header("apns-priority", "10")
+        // オフライン中の着信を後から鳴らさない。取消通知はVoIPとして送らない。
+        .header("apns-expiration", "0"))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::time::Duration;
+
+    #[test]
+    fn voip_request_preserves_delivery_contract() -> anyhow::Result<()> {
+        let client = client()?;
+        for (environment, host) in [
+            ("sandbox", "api.sandbox.push.apple.com"),
+            ("production", "api.push.apple.com"),
+        ] {
+            let request =
+                call_request(&client, environment, "aabb", "dummy-authorization")?.build()?;
+            assert_eq!(request.method(), reqwest::Method::POST);
+            assert_eq!(request.version(), reqwest::Version::HTTP_2);
+            assert_eq!(
+                request.url().as_str(),
+                format!("https://{host}/3/device/aabb")
+            );
+            for (name, value) in [
+                ("apns-topic", "works.zli.zoo.voip"),
+                ("apns-push-type", "voip"),
+                ("apns-priority", "10"),
+                ("apns-expiration", "0"),
+                ("authorization", "Bearer dummy-authorization"),
+            ] {
+                assert_eq!(request.headers()[name], value);
+            }
+        }
+        Ok(())
+    }
+
+    #[tokio::test]
+    #[ignore = "検証用PostgreSQLで遅い端末が他の着信を止めないことを確認"]
+    async fn slow_devices_do_not_block_other_invitees() -> anyhow::Result<()> {
+        let mut db = crate::test_db::init_db(&std::env::var("DATABASE_URL")?).await?;
+        let users = [
+            uuid::Uuid::new_v4().to_string(),
+            uuid::Uuid::new_v4().to_string(),
+        ];
+        let mut tx = db.transaction().await?;
+        for user in &users {
+            core_fixture::insert_user(&mut tx, user.as_str(), "着信テスト").await?;
+            for _ in 0..2 {
+                let token = digest(&uuid::Uuid::new_v4().to_string());
+                ApnsSubscription::create()
+                    .id(PushKind::Voip.registration_id("sandbox", &token))
+                    .user_id(user.as_str())
+                    .device_token(token)
+                    .environment("sandbox")
+                    .revocation_hash(digest(user))
+                    .created_at(crate::models::now_utc_millis())
+                    .exec(&mut tx)
+                    .await?;
+            }
+        }
+        tx.commit().await?;
+        let invites = users
+            .iter()
+            .map(|user| CallInvitePush {
+                id: uuid::Uuid::new_v4().to_string(),
+                invitee_id: user.clone(),
+                channel_id: String::new(),
+                inviter_id: String::new(),
+            })
+            .collect();
+        let (started, mut received) = tokio::sync::mpsc::channel(4);
+        let release = std::sync::Arc::new(tokio::sync::Semaphore::new(0));
+        let delivery = deliver_calls(db.clone(), invites, 5, |_, sub, _| {
+            let started = started.clone();
+            let release = release.clone();
+            async move {
+                started.send(sub.user_id).await.unwrap();
+                release.acquire().await.unwrap().forget();
+            }
+        });
+        let observe = async {
+            let result = tokio::time::timeout(Duration::from_secs(5), async {
+                let mut targets = Vec::new();
+                for _ in 0..4 {
+                    targets.push(received.recv().await.unwrap());
+                }
+                for user in &users {
+                    anyhow::ensure!(targets.iter().filter(|id| *id == user).count() == 2);
+                }
+                Ok::<_, anyhow::Error>(())
+            })
+            .await;
+            // 失敗時も待機中の配信を解放し、テストの登録を回収できるようにする。
+            release.add_permits(4);
+            result?
+        };
+        let (_, result) = tokio::join!(delivery, observe);
+        for user in &users {
+            core_fixture::delete_user(&mut db, user.as_str()).await?;
+        }
+        result
+    }
+
+    #[test]
+    fn registration_kind_preserves_alert_identity() {
+        assert_eq!(
+            PushKind::Alert.registration_id("sandbox", "aabb"),
+            digest("sandbox:aabb")
+        );
+        assert_eq!(
+            PushKind::Voip.registration_id("sandbox", "aabb"),
+            digest("voip:sandbox:aabb")
+        );
+        assert_ne!(
+            PushKind::Alert.registration_id("sandbox", "aabb"),
+            PushKind::Voip.registration_id("sandbox", "aabb")
+        );
+    }
+
+    #[tokio::test]
+    #[ignore = "検証用PostgreSQLで着信の認可・取消・期限を確認"]
+    async fn call_delivery_rechecks_invitation_and_device() -> anyhow::Result<()> {
+        let mut db = crate::test_db::init_db(&std::env::var("DATABASE_URL")?).await?;
+        let mut tx = db.transaction().await?;
+        let user = uuid::Uuid::new_v4().to_string();
+        let actor = uuid::Uuid::new_v4().to_string();
+        let channel = uuid::Uuid::new_v4().to_string();
+        let invite = uuid::Uuid::new_v4().to_string();
+        for id in [&user, &actor] {
+            core_fixture::insert_user(&mut tx, id.as_str(), "発信者").await?;
+        }
+        core_fixture::insert_call_channel(&mut tx, channel.as_str(), actor.as_str()).await?;
+        calls_fixture::insert_pending_invite(
+            &mut tx,
+            invite.as_str(),
+            channel.as_str(),
+            actor.as_str(),
+            user.as_str(),
+        )
+        .await?;
+        let token = digest(&user);
+        let sub = ApnsSubscription::create()
+            .id(PushKind::Voip.registration_id("sandbox", &token))
+            .user_id(user.as_str())
+            .device_token(token)
+            .environment("sandbox")
+            .revocation_hash(digest(&actor))
+            .created_at(crate::models::now_utc_millis())
+            .exec(&mut tx)
+            .await?;
+        assert!(call_payload(&mut tx, &sub, &invite, false).await?.is_none());
+        core_fixture::join_channel(&mut tx, user.as_str(), channel.as_str()).await?;
+        let payload = call_payload(&mut tx, &sub, &invite, false).await?.unwrap();
+        assert_eq!(payload["user_id"], user);
+        assert_eq!(payload["invite_id"], invite);
+        assert_eq!(payload["caller_name"], "発信者");
+        assert_eq!(payload["type"], "call_invite");
+        assert!(payload["expires_at"].as_str().unwrap().ends_with('Z'));
+        // SFU モードの部屋への招待は、SFU が有効なときだけ iOS に送らない。
+        calls_fixture::use_sfu_room(&mut tx, channel.as_str()).await?;
+        assert!(call_payload(&mut tx, &sub, &invite, true).await?.is_none());
+        assert!(call_payload(&mut tx, &sub, &invite, false).await?.is_some());
+        calls_fixture::switch_to_mesh(&mut tx, channel.as_str()).await?;
+        assert!(call_payload(&mut tx, &sub, &invite, true).await?.is_some());
+        // チャンネルの暗号化はメッセージ本文の設定であり、通話招待を抑制しない。
+        core_fixture::encrypt_channel(&mut tx, channel.as_str()).await?;
+        assert_eq!(
+            call_payload(&mut tx, &sub, &invite, false).await?,
+            Some(payload.clone())
+        );
+        core_fixture::leave_channel(&mut tx, user.as_str(), channel.as_str()).await?;
+        assert!(call_payload(&mut tx, &sub, &invite, false).await?.is_none());
+        core_fixture::join_channel(&mut tx, user.as_str(), channel.as_str()).await?;
+        let mut wrong = sub.clone();
+        wrong.revocation_hash = digest("別の解除情報");
+        assert!(
+            call_payload(&mut tx, &wrong, &invite, false)
+                .await?
+                .is_none()
+        );
+        wrong = sub.clone();
+        wrong.id = PushKind::Alert.registration_id(&wrong.environment, &wrong.device_token);
+        assert!(
+            call_payload(&mut tx, &wrong, &invite, false)
+                .await?
+                .is_none()
+        );
+        for status in ["accepted", "declined", "cancelled", "missed"] {
+            calls_fixture::set_invite_status(&mut tx, invite.as_str(), status).await?;
+            assert!(call_payload(&mut tx, &sub, &invite, false).await?.is_none());
+        }
+        calls_fixture::expire_invite(&mut tx, invite.as_str()).await?;
+        assert!(call_payload(&mut tx, &sub, &invite, false).await?.is_none());
+        calls_fixture::extend_invite(&mut tx, invite.as_str()).await?;
+        core_fixture::enable_dnd(&mut tx, user.as_str()).await?;
+        assert!(call_payload(&mut tx, &sub, &invite, false).await?.is_none());
+        tx.rollback().await?;
+        Ok(())
+    }
+}

@@ -1,4 +1,6 @@
 //! Requires the migrated PostgreSQL test database.
+#[path = "support/test_db.rs"]
+mod test_db;
 #[path = "support/thread_db.rs"]
 mod thread_db;
 use axum::{
@@ -35,7 +37,12 @@ async fn response(
         .await?;
     let status = response.status();
     if path.starts_with("/api/threads") {
-        assert_eq!(response.headers()["cache-control"], "no-store");
+        let expected = if path.split('?').next() == Some("/api/threads") {
+            "private, no-store"
+        } else {
+            "no-store"
+        };
+        assert_eq!(response.headers()["cache-control"], expected);
     }
     let bytes = to_bytes(response.into_body(), 1024 * 1024).await?;
     Ok((status, serde_json::from_slice(&bytes)?))
@@ -190,7 +197,7 @@ async fn nested_threads_archive_and_home_replies_reopen_them() -> anyhow::Result
     // A normal reply can be timestamped before a concurrent archive and inserted after it.
     let mut pending_db = db.clone();
     let mut pending = pending_db.transaction().await?;
-    let started = backend::apps::one(
+    let started = crate::test_db::one(
         &mut pending,
         "SELECT json_build_object('at',date_trunc('milliseconds',now() AT TIME ZONE 'UTC'))::text",
         &[],
@@ -430,7 +437,7 @@ async fn thread_index_limits_membership_history_and_page_size() -> anyhow::Resul
             "POST",
             &user,
             "/api/channels",
-            json!({"id":channel,"channel_name":channel,"is_private":false}),
+            json!({"id":channel,"channel_name":channel,"is_private":true}),
         )
         .await?;
         toasty::sql::statement("WITH roots AS (INSERT INTO messages(id,user_id,channel_id,content,created_at) SELECT gen_random_uuid()::text,$1,$2,'Root '||n,(now() AT TIME ZONE 'UTC')-interval '1 hour'+n*interval '1 second' FROM generate_series(1,105) n RETURNING id,user_id,channel_id,created_at) INSERT INTO messages(id,user_id,channel_id,content,parent_id,created_at) SELECT gen_random_uuid()::text,user_id,channel_id,'Reply',id,created_at FROM roots")
@@ -447,6 +454,7 @@ async fn thread_index_limits_membership_history_and_page_size() -> anyhow::Resul
     let first = request(&app, "GET", &user, "/api/threads", Value::Null).await?;
     let items = first["items"].as_array().unwrap();
     assert_eq!(items.len(), 100);
+    assert_eq!(items[0]["content"], "Root 105");
     assert!(
         items
             .iter()

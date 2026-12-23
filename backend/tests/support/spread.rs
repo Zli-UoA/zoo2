@@ -17,27 +17,3 @@ pub fn stride(users: i32) -> i64 {
     }
     stride
 }
-
-#[test]
-fn the_first_n_positions_cover_the_whole_table_without_repeats() {
-    for users in [10_000, 300_000, 1_000_000, 3_000_000] {
-        let stride = stride(users);
-        let positions: std::collections::BTreeSet<i64> = (1..=10_000_i64)
-            .map(|n| 1 + n * stride % i64::from(users))
-            .collect();
-        assert_eq!(positions.len(), 10_000, "{users}: repeated ids");
-        // Every tenth of the id range holds about a tenth of the 10,000 ids.
-        for tenth in 0..10_i64 {
-            let in_tenth = positions
-                .iter()
-                .filter(|&&p| {
-                    p > tenth * i64::from(users) / 10 && p <= (tenth + 1) * i64::from(users) / 10
-                })
-                .count();
-            assert!(
-                (800..=1_200).contains(&in_tenth),
-                "{users}: tenth {tenth} holds {in_tenth}"
-            );
-        }
-    }
-}

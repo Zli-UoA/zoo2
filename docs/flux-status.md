@@ -10,20 +10,20 @@
 | --- | --- |
 | `involvedObject.kind`、`name`、`namespace` | 本番の両 Kustomization に限定する |
 | `reportingController` | `kustomize-controller` であることを確認する |
-| `metadata.release-tag` | 公開時のリリースタグ `1.0.<実行番号>`（移行前は `0.0.<実行番号>`） |
+| `metadata.release-tag` | 公開時のリリースタグ `1.0.<実行番号>` |
 | `metadata.digest` | 通知が指すコンポーネントの digest |
 | `metadata.<component>-digest` | アプリが通知する migrate、backend、frontend、sfu-bridge の実効 digest |
-| `metadata.release-component` | `migrate`、`frontend`、`sfu-bridge`。省略時は `migrate` |
+| `metadata.release-component` | `migrate`、`frontend`、`sfu-bridge`。`zoo2-migrate` の通知だけ省略可（`migrate`） |
 | `severity`、`reason` | 完了・失敗・途中経過を判定する |
 | `timestamp` | 古いイベントの上書きを抑制する |
 
 `info` かつ `ReconciliationSucceeded` を成功、`error` を失敗として扱います。`Progressing`、`ProgressingWithRetry` は Check Run だけに記録します（[進行中の表示](#進行中の表示check-run)）。完了以外の info は結果を投稿しません。不正な対象・リリースタグ・digest・timestamp は、完了・失敗のイベントでは workflow を失敗させます。進行中のイベントは、リリースタグ・digest・timestamp のいずれかが不正なら記録せず無視します。
 
-GHCR の対象コンポーネントのパッケージ のバージョンをページ送りし、digest とリリースタグの両方が一致するバージョンの40桁 SHA タグを探します。その SHA が zoo2 のコミットであることも確認します。該当バージョンや SHA タグがなければ warning で終了し、複数の SHA タグや API エラーでは失敗します。`latest` はコミットの特定に使いません。
+GHCR の対象コンポーネントのパッケージ のバージョンをページ送りし、digest とリリースタグの両方が一致するバージョンの40桁 SHA タグを探します。同じ digest を別のコミットで昇格した場合は、同じバージョンにある `commit-<リリースタグ>-<昇格先SHA>` からそのリリースの SHA を使います。対応が複数ある場合や形式が不正な場合は失敗します。通知先の SHA が zoo2 のコミットであることも確認します。該当バージョンや SHA タグがなければ warning で終了し、複数の SHA タグや API エラーでは失敗します。`latest` はコミットの特定に使いません。
 
 migrate と backend の更新は migrate のタグと digest で識別します。frontend または sfu-bridge の更新がより新しい場合、`zoo2` の通知はそのコンポーネントのタグと digest を使います。[イメージ公開の仕様](ghcr-images.md)
 
-新方式の `1.0.N` では、通知対象に付いた `plan-1.0.N-<対象一覧>` を読みます。全対象の実効 digest が GHCR で同じ公開計画、タグ、SHA に対応するまで、アプリのステータスは pending、部分的な反映の Check Run は neutral とします。frontend と sfu-bridge だけの配備には `app-only` を付けます。zoobot は独立して配備します。
+通知対象に付いた `plan-1.0.N-<対象一覧>` を読みます。全対象の実効 digest が GHCR で同じ公開計画、タグ、SHA に対応するまで、アプリのステータスは pending、部分的な反映の Check Run は neutral とします。frontend と sfu-bridge だけの配備には `app-only` を付けます。zoobot は独立して配備します。
 
 backend と migrate が対象なら、同じタグ・digest・SHA の migration 成功と、それ以降のアプリ成功が必要です。通知が逆順に届いた場合は、全対象を照合済みのアプリ成功を保存し、先に発生した migration 成功が届いた時点で配備を記録します。migration が失敗したら同じリリースのアプリ成功を pending に戻し、復旧以降のアプリ成功を待ちます。migration の成功が続く間は、最新通知時刻とは別に最初の成功時刻を保持します。定期的な成功通知が先に届いても、この期間内に発生したアプリ成功は有効です。
 

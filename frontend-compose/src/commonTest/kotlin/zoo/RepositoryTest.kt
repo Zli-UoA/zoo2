@@ -13,7 +13,9 @@ import io.ktor.http.*
 import kotlin.test.*
 import kotlinx.coroutines.*
 import kotlinx.coroutines.channels.Channel
+import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.test.*
 import kotlinx.serialization.json.*
 import kotlin.time.Duration.Companion.seconds
@@ -1085,7 +1087,7 @@ class RepositoryTest {
 
     @Test
     fun unreadWindowUsesBoundedSnapshotsWithoutChangingTheLatestTimeline() = runTest {
-        val snapshots = mutableListOf<Map<String, String>>()
+        val snapshots = MutableStateFlow<List<Map<String, String>>>(emptyList())
         var boundaryAvailable = true
         val secondSnapshotRequested = CompletableDeferred<Unit>()
         val changesDelivered = CompletableDeferred<Unit>()
@@ -1098,7 +1100,8 @@ class RepositoryTest {
                     else """{"last_read_at":"2026-11-01T00:01:40.123456Z","unread_boundary":null}""",
                 )
                 params["subset__where"] != null -> {
-                    snapshots += params.entries().associate { it.key to it.value.first() }
+                    val subset = params.entries().associate { it.key to it.value.first() }
+                    snapshots.update { it + subset }
                     val indices = when {
                         params["subset__where"]!!.contains("created_at >") -> {
                             secondSnapshotRequested.complete(Unit)
@@ -1140,9 +1143,13 @@ class RepositoryTest {
             assertEquals("m101", window.targetId)
             assertEquals("c100", window.rows.first().text("content"))
             assertEquals(listOf("m100", "m101", "m102"), window.rows.map { it.text("id") })
-            assertEquals(listOf("25", "25"), snapshots.drop(1).map { it["subset__limit"] })
-            assertEquals(listOf("created_at DESC, id DESC", "created_at ASC, id ASC"),
-                snapshots.drop(1).map { it["subset__order_by"] })
+            // 境界の前後は並行取得するため、到着順ではなく検索条件ごとに並び順を確認する。
+            val pages = snapshots.value.drop(1)
+            assertEquals(listOf("25", "25"), pages.map { it["subset__limit"] })
+            val older = pages.single { "created_at <" in it.getValue("subset__where") }
+            val newer = pages.single { "created_at >" in it.getValue("subset__where") }
+            assertEquals("created_at DESC, id DESC", older["subset__order_by"])
+            assertEquals("created_at ASC, id ASC", newer["subset__order_by"])
             val delayed = json.parseToJsonElement("""[
                 {"key":"m100","value":{"content":"stale"},"headers":{"operation":"update","txids":[45]}}
             ]""").jsonArray
@@ -1163,7 +1170,7 @@ class RepositoryTest {
                 UnreadWindowResult.Unavailable,
                 table.unreadWindow("2026-11-01T00:01:40.123456Z", "self"),
             )
-            assertEquals(3, snapshots.size)
+            assertEquals(3, snapshots.value.size)
         } finally {
             table.close()
             http.close()

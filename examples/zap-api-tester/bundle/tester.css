@@ -1,0 +1,79 @@
+:root {
+  color-scheme: light dark;
+  font: 100%/1.5 system-ui, sans-serif;
+}
+
+:root[data-theme="light"] { color-scheme: light; }
+:root[data-theme="dark"] { color-scheme: dark; }
+
+body {
+  margin: 0;
+  color: CanvasText;
+  background: Canvas;
+}
+
+main {
+  max-width: 48rem;
+  margin: auto;
+  padding: 1rem;
+}
+
+h1 { font-size: 1.5rem; }
+h2 { font-size: 1.125rem; }
+p { margin: 0.5rem 0; }
+nav, .actions { display: flex; flex-wrap: wrap; gap: 0.5rem; }
+
+a, button, input, select, summary {
+  color: inherit;
+  font: inherit;
+}
+
+button, input, select, summary {
+  box-sizing: border-box;
+  min-height: 44px;
+}
+
+button, input, select {
+  background: Field;
+  border: 1px solid color-mix(in srgb, CanvasText 35%, Canvas);
+  border-radius: 0.5rem;
+  padding: 0.4rem 0.65rem;
+}
+
+:focus-visible { outline: 2px solid Highlight; outline-offset: 2px; }
+
+label {
+  display: grid;
+  gap: 0.25rem;
+  margin: 0.75rem 0;
+}
+
+input, select { width: 100%; }
+button:disabled { opacity: 0.55; }
+
+details {
+  margin: 0.75rem 0;
+  padding: 0.5rem 0.75rem 0.75rem;
+  border: 1px solid color-mix(in srgb, CanvasText 25%, Canvas);
+  border-radius: 0.75rem;
+}
+
+summary {
+  display: list-item;
+  align-content: center;
+  font-weight: 650;
+}
+
+pre {
+  margin: 0.25rem 0 0.75rem;
+  padding: 0.75rem;
+  border-radius: 0.5rem;
+  background: color-mix(in srgb, CanvasText 8%, Canvas);
+  font-size: 0.8rem;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+
+#history { padding-inline-start: 1.5rem; }
+#qr { display: block; margin-block: 0.75rem; width: min(100%, 15rem); image-rendering: pixelated; }
+#qr[hidden] { display: none; }

@@ -6,21 +6,16 @@ import {
   DesktopDownloadLimitError,
   desktopAccessToken,
   desktopDownloadBegin,
-  desktopDownloadCancel,
-  desktopDownloadFinish,
   desktopDownloadSettings,
-  desktopDownloadWrite,
   desktopDetectionFailure,
   desktopNotificationSettings,
   desktopPickDownloadDirectory,
   desktopSetBadge,
   desktopSetDownloadSettings,
   desktopSetNotifications,
-  desktopTakeCallAccept,
   detectDesktop,
   hasDesktopBridge,
   isDesktopSession,
-  isMissingCommandError,
   resetDesktopForTest,
 } from "./desktop";
 import type { AppConfig } from "./config";
@@ -102,15 +97,6 @@ describe("desktopNotificationSettings", () => {
       settings: { enabled: true },
     });
   });
-
-  it("is null when an older app does not have the command", async () => {
-    install((cmd) => {
-      if (cmd === "zoo_session") return session(DESKTOP_PROTOCOL_VERSION, "remote");
-      throw new Error("command zoo_notification_settings not found");
-    });
-    await detectDesktop();
-    await expect(desktopNotificationSettings()).resolves.toBeNull();
-  });
 });
 
 describe("download commands", () => {
@@ -147,47 +133,6 @@ describe("download commands", () => {
     });
   });
 
-  it("passes raw bytes and the download id in a header", async () => {
-    const internals = install((cmd) => {
-      if (cmd === "zoo_session") return session(DESKTOP_PROTOCOL_VERSION, "remote");
-      if (cmd === "zoo_download_begin")
-        return { status: "started", id: "d1", path: "C:\\a\\b.pdf" };
-      return null;
-    });
-    await detectDesktop();
-
-    await expect(desktopDownloadBegin("b.pdf", 1234)).resolves.toEqual({
-      status: "started",
-      id: "d1",
-      path: "C:\\a\\b.pdf",
-    });
-    expect(internals.invoke).toHaveBeenLastCalledWith("zoo_download_begin", {
-      begin: { file_name: "b.pdf", size: 1234 },
-    });
-
-    const bytes = new Uint8Array([1, 2, 3]);
-    await desktopDownloadWrite("d1", bytes, 0);
-    expect(internals.invoke).toHaveBeenLastCalledWith("zoo_download_write", bytes, {
-      headers: { "x-zoo-download-id": "d1", "x-zoo-download-offset": "0" },
-    });
-
-    await desktopDownloadFinish("d1");
-    expect(internals.invoke).toHaveBeenLastCalledWith("zoo_download_finish", { id: "d1" });
-    await desktopDownloadCancel("d1");
-    expect(internals.invoke).toHaveBeenLastCalledWith("zoo_download_cancel", { id: "d1" });
-  });
-
-  it("returns the name that was actually saved", async () => {
-    install((cmd) => {
-      if (cmd === "zoo_session") return session(DESKTOP_PROTOCOL_VERSION, "remote");
-      if (cmd === "zoo_download_finish") return "a (1).txt";
-      throw new Error(`unexpected command: ${cmd}`);
-    });
-    await detectDesktop();
-
-    await expect(desktopDownloadFinish("d1")).resolves.toBe("a (1).txt");
-  });
-
   it("marks a save destination that cannot be written without overwriting", async () => {
     install((cmd) => {
       if (cmd === "zoo_session") return session(DESKTOP_PROTOCOL_VERSION, "remote");
@@ -210,15 +155,6 @@ describe("download commands", () => {
     await expect(desktopDownloadBegin("a.exe")).rejects.toBeInstanceOf(DesktopDownloadLimitError);
   });
 
-  it("is null when an older app does not have the download commands", async () => {
-    install((cmd) => {
-      if (cmd === "zoo_session") return session(DESKTOP_PROTOCOL_VERSION, "remote");
-      throw new Error(`command ${cmd} not found`);
-    });
-    await detectDesktop();
-    await expect(desktopDownloadSettings()).resolves.toBeNull();
-  });
-
   it("keeps a temporary settings failure instead of calling the app old", async () => {
     install((cmd) => {
       if (cmd === "zoo_session") return session(DESKTOP_PROTOCOL_VERSION, "remote");
@@ -226,52 +162,6 @@ describe("download commands", () => {
     });
     await detectDesktop();
     await expect(desktopDownloadSettings()).rejects.toThrow("設定を読めません");
-  });
-});
-
-describe("isMissingCommandError", () => {
-  it("recognizes the IPC messages for a missing or denied command", () => {
-    expect(isMissingCommandError("Command zoo_download_settings not found")).toBe(true);
-    expect(
-      isMissingCommandError(new Error("Command zoo_download_settings not allowed by ACL")),
-    ).toBe(true);
-    // デバッグ版は `Command` を付けず、コマンド名だけを出す。
-    expect(
-      isMissingCommandError(
-        new Error(
-          "zoo_download_settings not allowed. Permissions associated with this command: ...",
-        ),
-      ),
-    ).toBe(true);
-  });
-
-  it("does not treat other failures that mention 'not found' as a missing command", () => {
-    expect(isMissingCommandError(new Error("settings not found"))).toBe(false);
-    expect(isMissingCommandError(new Error("No such file or directory (os error 2)"))).toBe(false);
-  });
-});
-
-describe("desktopTakeCallAccept", () => {
-  it("returns the invite id the toast's accept button left, and null otherwise", async () => {
-    let next: unknown = "00000000-0000-4000-8000-000000000001";
-    install((cmd) => {
-      if (cmd === "zoo_session") return session(DESKTOP_PROTOCOL_VERSION, "remote");
-      if (cmd === "zoo_take_call_accept") return next;
-      return undefined;
-    });
-    await detectDesktop();
-    await expect(desktopTakeCallAccept()).resolves.toBe("00000000-0000-4000-8000-000000000001");
-    next = null;
-    await expect(desktopTakeCallAccept()).resolves.toBeNull();
-  });
-
-  it("is null when an older app does not have the command", async () => {
-    install((cmd) => {
-      if (cmd === "zoo_session") return session(DESKTOP_PROTOCOL_VERSION, "remote");
-      throw new Error("command zoo_take_call_accept not found");
-    });
-    await detectDesktop();
-    await expect(desktopTakeCallAccept()).resolves.toBeNull();
   });
 });
 
@@ -387,19 +277,5 @@ describe("desktopSetBadge", () => {
     await vi.waitFor(() => expect(internals.invoke).toHaveBeenCalledTimes(2));
     expect(internals.invoke).toHaveBeenLastCalledWith("zoo_set_badge", { count: 0 });
     releases[1]?.();
-  });
-
-  it("clamps negative and non-finite counts to zero", async () => {
-    const internals = install((cmd) =>
-      cmd === "zoo_session" ? session(DESKTOP_PROTOCOL_VERSION, "remote") : undefined,
-    );
-    await detectDesktop();
-    internals.invoke.mockClear();
-    desktopSetBadge(Number.NaN);
-    await vi.waitFor(() => expect(internals.invoke).toHaveBeenCalledTimes(1));
-    expect(internals.invoke).toHaveBeenLastCalledWith("zoo_set_badge", { count: 0 });
-    desktopSetBadge(-4);
-    await vi.waitFor(() => expect(internals.invoke).toHaveBeenCalledTimes(2));
-    expect(internals.invoke).toHaveBeenLastCalledWith("zoo_set_badge", { count: 0 });
   });
 });

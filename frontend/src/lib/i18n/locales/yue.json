@@ -1,4 +1,24 @@
 {
+  "integrationStatus": {
+    "slackQueueDescription": "已到預定執行時間嘅工作。統計唔計租約同提早喚醒訊號。",
+    "queueDue": "到期工作",
+    "queueUnavailable": "攞唔到",
+    "queueMore": "多過 {{limit}} 項",
+    "title": "整合狀態",
+    "loadError": "攞唔到整合狀態。",
+    "empty": "冇已登記嘅整合。",
+    "service": "服務",
+    "enabled": "已啟用",
+    "disabled": "已停用",
+    "oauth": "帳戶連結設定",
+    "configuration": "設定",
+    "configured": "已設定",
+    "unconfigured": "未設定",
+    "worker": "背景工作模式",
+    "embedded": "內置",
+    "dedicated": "專用程序",
+    "off": "關閉"
+  },
   "themeTopics": {
     "title": "主題話題",
     "description": "按頻道名嘅開頭將已加入嘅頻道放入資料夾。請輸入實際用嘅字頭，例如 z- 或 z_。撞中多過一個字頭嗰陣會用最長嗰個。",
@@ -906,6 +926,11 @@
     "cameraSwitchFailed": "轉唔到鏡頭",
     "cameraFellBack": "搵唔到揀咗嘅攝影機，而家用緊預設攝影機",
     "cameraSwitchDescription": "切換前後鏡頭",
+    "videoFullscreen": "全螢幕顯示",
+    "videoExitFullscreen": "離開全螢幕",
+    "videoZoomIn": "放大",
+    "videoZoomOut": "縮細",
+    "videoZoom": "縮放比例",
     "screenShareStart": "分享畫面",
     "screenShareStop": "停止分享畫面",
     "screenShareFailed": "分享唔到畫面。",
@@ -1749,7 +1774,7 @@
     "encryptChannelHelp": "只有成員已驗證嘅裝置先睇到訊息。加密之後唔可以取消。",
     "encryptChannelPrivateOnly": "只有私人頻道先可以加密。",
     "encryptDm": "端對端加密",
-    "encryptDmHelp": "只有參與者已驗證嘅裝置先睇到訊息。加密之後唔可以取消。唔可以加入機械人（App）。",
+    "encryptDmHelp": "只有參與者已驗證嘅裝置先睇到訊息。一對一私訊方面，如果同呢個人已經有私訊，嗰個私訊會切換做加密。加密之後唔可以取消。唔可以加入機械人（App）。",
     "undecryptable": {
       "unlockLink": "開啟加密設定",
       "keyMissing": "解密呢條訊息嘅鑰匙仲未到。",
@@ -1965,7 +1990,7 @@
       "description": "開啟加密之後：",
       "points": {
         "future": "之後嘅訊息同附件，淨係成員已驗證嘅裝置先讀到。",
-        "earlier": "之前嘅訊息唔會加密，會原封不動留喺伺服器，之後唔可以再編輯（仍然可以刪除）。",
+        "earlier": "之前嘅訊息唔會加密，會以明文留喺「由呢度開始已經加密」分隔線之前，之後唔可以再編輯（仍然可以刪除）。",
         "published": "已經發佈去 Home 或者 ActivityPub 嘅帖文唔會撤回。",
         "integrations": "Slack 匯入同同步會停止。請先移除應用程式（機械人）同 Incoming Webhook。",
         "irreversible": "加密之後唔可以關閉。"
@@ -2736,6 +2761,52 @@
       "messageIncomplete": "呢條訊息未能完整翻譯。",
       "messageTooLong": "呢條訊息太長，翻譯唔到。",
       "draftChanged": "翻譯期間草稿改咗，所以冇取代。"
+    }
+  },
+  "zap": {
+    "launchQrUnavailable": "無法為呢條啟動連結產生 QR Code。",
+    "webViewUpdate": "請將 Android System WebView 更新到 152 或以上先可以用 ZAP。",
+    "origins": "通訊目的地",
+    "none": "冇",
+    "bytes": "套件大小",
+    "openMobile": "喺 Android / iOS 應用程式開啟",
+    "launchQr": "開啟小程式嘅 QR Code",
+    "chooseChannel": "揀一個頻道",
+    "timeline": "Zoo 時間線",
+    "post": "發佈",
+    "back": "返去",
+    "launchLink": "啟動連結",
+    "linkCopied": "已複製",
+    "copyError": "複製唔到。請選取欄位再手動複製。",
+    "copyLink": "複製啟動連結",
+    "scopes": {
+      "notify": "喺 Zoo 顯示通知",
+      "login": "簽發小程式登入碼",
+      "network": "連接應用程式聲明嘅外部服務",
+      "profile": "讀取你嘅 Zoo 顯示名稱",
+      "clipboard": "存取剪貼簿",
+      "location": "取得目前位置",
+      "media": "揀相、睇相或者掃碼",
+      "share": "分享呢個小程式嘅啟動連結"
+    },
+    "uiPermission": "喺小程式入面顯示頁面（ui:write）",
+    "restart": "重新開啟",
+    "more": "顯示更多",
+    "register": "登記版本",
+    "definition": "套件（JSON）",
+    "preview": "預覽",
+    "publish": "發佈",
+    "stop": "停止發佈",
+    "published": "已發佈",
+    "rollback": "還原舊版",
+    "label": "版本標籤",
+    "approve": "批准",
+    "reject": "退回",
+    "status": {
+      "draft": "草稿",
+      "pending": "等候審核",
+      "approved": "已批准",
+      "rejected": "已退回"
     }
   }
 }

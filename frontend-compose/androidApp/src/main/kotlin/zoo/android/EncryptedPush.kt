@@ -20,7 +20,7 @@ private fun isUuid(value: String?): Boolean =
     value != null && runCatching { UUID.fromString(value).toString().equals(value, ignoreCase = true) }.getOrDefault(false)
 
 /**
- * Push の `e2ee`（`backend/src/push/fcm.rs` が JSON の文字列で入れる。docs/e2ee.md の「Android の Push の復号」）を
+ * Push の `e2ee`（`backend/domains/notify/src/push/fcm.rs` が JSON の文字列で入れる。docs/e2ee.md の「Android の Push の復号」）を
  * 読む。宛先が `user` でない、形が違う、なければ `null`（復号せずに「新しいメッセージ」のまま出す）。中身の照合
  * （チャンネル、行、送信者、epoch など）は zoo-crypto の受信時の検証が行う。Web の `parsePushE2ee` と同じ規則。
  */

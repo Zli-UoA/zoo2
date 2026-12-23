@@ -20,9 +20,11 @@ import { Route as ShellHomeRouteImport } from './routes/_shell.home'
 import { Route as ShellNotificationsRouteImport } from './routes/_shell.notifications'
 import { Route as ShellSearchRouteImport } from './routes/_shell.search'
 import { Route as ShellSettingsRouteImport } from './routes/_shell.settings'
+import { Route as ShellZapRouteImport } from './routes/_shell.zap'
 import { Route as ShellAppsIndexRouteImport } from './routes/_shell.apps.index'
 import { Route as ShellAppsAppIdRouteImport } from './routes/_shell.apps.$appId'
 import { Route as ShellChannelsChannelIdRouteImport } from './routes/_shell.channels.$channelId'
+import { Route as ShellZapAppIdRouteImport } from './routes/_shell.zap.$appId'
 import { Route as PublicUsersUserIdRouteImport } from './routes/public.users.$userId'
 import { Route as ShellHomePostsPostIdRouteImport } from './routes/_shell.home_.posts.$postId'
 import { Route as ShellHomeUsersActorIdRouteImport } from './routes/_shell.home_.users.$actorId'
@@ -81,6 +83,11 @@ const ShellSettingsRoute = ShellSettingsRouteImport.update({
   path: '/settings',
   getParentRoute: () => ShellRoute,
 } as any)
+const ShellZapRoute = ShellZapRouteImport.update({
+  id: '/zap',
+  path: '/zap',
+  getParentRoute: () => ShellRoute,
+} as any)
 const ShellAppsIndexRoute = ShellAppsIndexRouteImport.update({
   id: '/apps/',
   path: '/apps/',
@@ -95,6 +102,11 @@ const ShellChannelsChannelIdRoute = ShellChannelsChannelIdRouteImport.update({
   id: '/channels/$channelId',
   path: '/channels/$channelId',
   getParentRoute: () => ShellRoute,
+} as any)
+const ShellZapAppIdRoute = ShellZapAppIdRouteImport.update({
+  id: '/$appId',
+  path: '/$appId',
+  getParentRoute: () => ShellZapRoute,
 } as any)
 const PublicUsersUserIdRoute = PublicUsersUserIdRouteImport.update({
   id: '/public/users/$userId',
@@ -123,8 +135,10 @@ export interface FileRoutesByFullPath {
   '/notifications': typeof ShellNotificationsRoute
   '/search': typeof ShellSearchRoute
   '/settings': typeof ShellSettingsRoute
+  '/zap': typeof ShellZapRouteWithChildren
   '/apps/$appId': typeof ShellAppsAppIdRoute
   '/channels/$channelId': typeof ShellChannelsChannelIdRoute
+  '/zap/$appId': typeof ShellZapAppIdRoute
   '/public/users/$userId': typeof PublicUsersUserIdRoute
   '/apps/': typeof ShellAppsIndexRoute
   '/home/posts/$postId': typeof ShellHomePostsPostIdRoute
@@ -140,9 +154,11 @@ export interface FileRoutesByTo {
   '/notifications': typeof ShellNotificationsRoute
   '/search': typeof ShellSearchRoute
   '/settings': typeof ShellSettingsRoute
+  '/zap': typeof ShellZapRouteWithChildren
   '/': typeof ShellIndexRoute
   '/apps/$appId': typeof ShellAppsAppIdRoute
   '/channels/$channelId': typeof ShellChannelsChannelIdRoute
+  '/zap/$appId': typeof ShellZapAppIdRoute
   '/public/users/$userId': typeof PublicUsersUserIdRoute
   '/apps': typeof ShellAppsIndexRoute
   '/home/posts/$postId': typeof ShellHomePostsPostIdRoute
@@ -160,9 +176,11 @@ export interface FileRoutesById {
   '/_shell/notifications': typeof ShellNotificationsRoute
   '/_shell/search': typeof ShellSearchRoute
   '/_shell/settings': typeof ShellSettingsRoute
+  '/_shell/zap': typeof ShellZapRouteWithChildren
   '/_shell/': typeof ShellIndexRoute
   '/_shell/apps/$appId': typeof ShellAppsAppIdRoute
   '/_shell/channels/$channelId': typeof ShellChannelsChannelIdRoute
+  '/_shell/zap/$appId': typeof ShellZapAppIdRoute
   '/public/users/$userId': typeof PublicUsersUserIdRoute
   '/_shell/apps/': typeof ShellAppsIndexRoute
   '/_shell/home_/posts/$postId': typeof ShellHomePostsPostIdRoute
@@ -181,8 +199,10 @@ export interface FileRouteTypes {
     | '/notifications'
     | '/search'
     | '/settings'
+    | '/zap'
     | '/apps/$appId'
     | '/channels/$channelId'
+    | '/zap/$appId'
     | '/public/users/$userId'
     | '/apps/'
     | '/home/posts/$postId'
@@ -198,9 +218,11 @@ export interface FileRouteTypes {
     | '/notifications'
     | '/search'
     | '/settings'
+    | '/zap'
     | '/'
     | '/apps/$appId'
     | '/channels/$channelId'
+    | '/zap/$appId'
     | '/public/users/$userId'
     | '/apps'
     | '/home/posts/$postId'
@@ -217,9 +239,11 @@ export interface FileRouteTypes {
     | '/_shell/notifications'
     | '/_shell/search'
     | '/_shell/settings'
+    | '/_shell/zap'
     | '/_shell/'
     | '/_shell/apps/$appId'
     | '/_shell/channels/$channelId'
+    | '/_shell/zap/$appId'
     | '/public/users/$userId'
     | '/_shell/apps/'
     | '/_shell/home_/posts/$postId'
@@ -311,6 +335,13 @@ declare module '@tanstack/react-router' {
       preLoaderRoute: typeof ShellSettingsRouteImport
       parentRoute: typeof ShellRoute
     }
+    '/_shell/zap': {
+      id: '/_shell/zap'
+      path: '/zap'
+      fullPath: '/zap'
+      preLoaderRoute: typeof ShellZapRouteImport
+      parentRoute: typeof ShellRoute
+    }
     '/_shell/apps/': {
       id: '/_shell/apps/'
       path: '/apps'
@@ -331,6 +362,13 @@ declare module '@tanstack/react-router' {
       fullPath: '/channels/$channelId'
       preLoaderRoute: typeof ShellChannelsChannelIdRouteImport
       parentRoute: typeof ShellRoute
+    }
+    '/_shell/zap/$appId': {
+      id: '/_shell/zap/$appId'
+      path: '/$appId'
+      fullPath: '/zap/$appId'
+      preLoaderRoute: typeof ShellZapAppIdRouteImport
+      parentRoute: typeof ShellZapRoute
     }
     '/public/users/$userId': {
       id: '/public/users/$userId'
@@ -356,6 +394,18 @@ declare module '@tanstack/react-router' {
   }
 }
 
+interface ShellZapRouteChildren {
+  ShellZapAppIdRoute: typeof ShellZapAppIdRoute
+}
+
+const ShellZapRouteChildren: ShellZapRouteChildren = {
+  ShellZapAppIdRoute: ShellZapAppIdRoute,
+}
+
+const ShellZapRouteWithChildren = ShellZapRoute._addFileChildren(
+  ShellZapRouteChildren,
+)
+
 interface ShellRouteChildren {
   ShellSplatRoute: typeof ShellSplatRoute
   ShellAppsAuthorizeRoute: typeof ShellAppsAuthorizeRoute
@@ -365,6 +415,7 @@ interface ShellRouteChildren {
   ShellNotificationsRoute: typeof ShellNotificationsRoute
   ShellSearchRoute: typeof ShellSearchRoute
   ShellSettingsRoute: typeof ShellSettingsRoute
+  ShellZapRoute: typeof ShellZapRouteWithChildren
   ShellIndexRoute: typeof ShellIndexRoute
   ShellAppsAppIdRoute: typeof ShellAppsAppIdRoute
   ShellChannelsChannelIdRoute: typeof ShellChannelsChannelIdRoute
@@ -382,6 +433,7 @@ const ShellRouteChildren: ShellRouteChildren = {
   ShellNotificationsRoute: ShellNotificationsRoute,
   ShellSearchRoute: ShellSearchRoute,
   ShellSettingsRoute: ShellSettingsRoute,
+  ShellZapRoute: ShellZapRouteWithChildren,
   ShellIndexRoute: ShellIndexRoute,
   ShellAppsAppIdRoute: ShellAppsAppIdRoute,
   ShellChannelsChannelIdRoute: ShellChannelsChannelIdRoute,

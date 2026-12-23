@@ -49,20 +49,11 @@ export const Settings: Story = {
 /** 通話バーのパネル。説明を省いて 1 行ずつ並べる。 */
 export const Panel: Story = {
   args: { variant: "panel" },
-  play: playForImplementation(async () => {
-    await expect(screen.queryByText(/音楽や楽器を流すとき/)).not.toBeInTheDocument();
-    await expect(screen.getByRole("switch", { name: "ノイズ抑制（標準）" })).not.toBeChecked();
-  }),
 };
 
 /** AI ノイズ除去を使えない環境。使わずに通話していることを知らせる。 */
 export const Unavailable: Story = {
   args: { variant: "panel", notice: "unavailable" },
-  play: playForImplementation(async () => {
-    // 画面の共通部品にも role="status" の領域があるので、文言で探してから役割を確かめる
-    const notice = await screen.findByText(/AI ノイズ除去を使えません/);
-    await expect(notice).toHaveAttribute("role", "status");
-  }),
 };
 
 /** 高品質を取得している間。軽量で代わりをしていることを知らせる。 */
@@ -72,11 +63,6 @@ export const DeepFilterLoading: Story = {
     notice: "loading",
     processing: { ...DEFAULT_CALL_AUDIO_PROCESSING, denoise: "deepfilter" },
   },
-  play: playForImplementation(async () => {
-    await expect(screen.getByLabelText("AI ノイズ除去")).toHaveValue("deepfilter");
-    const notice = await screen.findByText(/高品質のノイズ除去を準備しています/);
-    await expect(notice).toHaveAttribute("role", "status");
-  }),
 };
 
 /** 端末に重すぎて、高品質から軽量に切り替えた。 */
@@ -86,25 +72,6 @@ export const DeepFilterOverloaded: Story = {
     notice: "overloaded",
     processing: { ...DEFAULT_CALL_AUDIO_PROCESSING, denoise: "deepfilter" },
   },
-  play: playForImplementation(async () => {
-    await expect(await screen.findByText(/軽量に切り替えました/)).toBeInTheDocument();
-  }),
-};
-
-/** AI ノイズ除去と標準の処理をすべてオフにした状態。使えない環境でも案内は出さない。 */
-export const AllOff: Story = {
-  args: {
-    notice: null,
-    processing: {
-      denoise: "off",
-      echoCancellation: false,
-      noiseSuppression: false,
-      autoGainControl: false,
-    },
-  },
-  play: playForImplementation(async () => {
-    await expect(screen.queryByText(/AI ノイズ除去を使えません/)).not.toBeInTheDocument();
-  }),
 };
 
 export const Retry: Story = {

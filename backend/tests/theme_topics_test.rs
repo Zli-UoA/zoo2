@@ -41,6 +41,9 @@ async fn registry_is_shared_and_only_administrators_can_write() -> anyhow::Resul
     let fixture = thread_db::ThreadDb::new().await?;
     let config = fixture.config.clone();
     let db = init_db(&config.database_url).await?;
+    let mut restricted = config.clone();
+    restricted.dev_auth_enabled = false;
+    let restricted = create_router(AppState::new(db.clone(), restricted));
     let app = create_router(AppState::new(db, config));
     let admin = DEFAULT_DEV_USER_ID;
     let member = "00000000-0000-4000-8000-000000000002";
@@ -49,6 +52,18 @@ async fn registry_is_shared_and_only_administrators_can_write() -> anyhow::Resul
         send(&app, member, "GET", PATH, Value::Null).await?,
         (StatusCode::OK, blank.clone())
     );
+
+    // A validator from an earlier authenticated response cannot bypass authentication.
+    let denied = restricted
+        .oneshot(
+            Request::builder()
+                .uri(PATH)
+                .header("if-none-match", "*")
+                .body(Body::empty())?,
+        )
+        .await?;
+    assert_eq!(denied.status(), StatusCode::UNAUTHORIZED);
+    assert_eq!(denied.headers()["cache-control"], "private, no-store");
 
     let updated = json!({"topics":[
         {"prefix":"z-","name":"ハイフン"},

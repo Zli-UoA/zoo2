@@ -15,6 +15,33 @@ export function isGroupDm(channelName: string): boolean {
   return channelName.startsWith(GROUP_DM_PREFIX);
 }
 
+/**
+ * 指定した相手（自分自身を含む）との既存の暗号化 1 対 1 DM がローカル一覧にあるか。
+ * 新規 DM 画面で暗号化を選んだとき、すでに暗号化済みと確定できる場合だけ確認を省略するために使う。
+ * 退出済みの平文 DM や初回同期前は一覧に現れないため、暗号化済みと確認できないときは確認を挟む。
+ */
+export function hasExistingEncryptedOneToOneDm(
+  channels: readonly Pick<ChannelRow, "channel_name" | "is_dm" | "encrypted" | "deleted_at">[],
+  currentUserId: string | null,
+  targetUserId: string,
+): boolean {
+  if (!currentUserId) {
+    return false;
+  }
+  const [userA, userB] =
+    currentUserId < targetUserId ? [currentUserId, targetUserId] : [targetUserId, currentUserId];
+  const encName = `edm:${userA}:${userB}`;
+  for (const channel of channels) {
+    if (!channel.is_dm || channel.deleted_at != null) {
+      continue;
+    }
+    if (channel.channel_name === encName && channel.encrypted === true) {
+      return true;
+    }
+  }
+  return false;
+}
+
 /** 自分自身との DM（メモ用）。名前は `dm:<自分>:<自分>`（暗号化は `edm:`）。docs/self-dm.md */
 export function isSelfDm(channelName: string, currentUserId: string | null): boolean {
   if (!currentUserId) {

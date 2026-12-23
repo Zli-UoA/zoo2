@@ -2,7 +2,7 @@ import { execFileSync, spawnSync } from 'node:child_process';
 import { readFileSync } from 'node:fs';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { escapePattern, readChangedCases } from './browser-test-selection.mjs';
-import { classifyTranslationChanges, isFrontendTestInput, isLightweightChange, readChanges, testBaseSha, usesSelectiveTests, workflowChanges } from './test-selection-diff.mjs';
+import { classifyTranslationChanges, eventBaseSha, isFrontendTestInput, isLightweightChange, readChanges, testBaseSha, usesSelectiveTests, workflowChanges } from './test-selection-diff.mjs';
 import { fixtureTestChanges, isStorybookVitestInput } from './frontend-test-selection-paths.mjs';
 import { selectSourceCases } from './vitest-test-selection.mjs';
 import { closeSourceParser } from './source-test-selection.mjs';
@@ -35,7 +35,7 @@ function isPrVitestInput(change, project) {
 export function selectTests(eventName, event, changes, project) {
   const full = reason => ({ mode: 'full', reason });
   if (!usesSelectiveTests(eventName)) return full('push and manual runs use the full suite');
-  if (!testBaseSha(eventName, event)) return full('missing or invalid event base');
+  if (!eventBaseSha(eventName, event)) return full('missing or invalid event base');
   if (!changes?.length) return full('diff unavailable or empty');
   if (eventName === 'pull_request') {
     changes = changes.filter(change => isPrVitestInput(change, project));
@@ -87,9 +87,10 @@ export function selectCaseTitles(project, selection, changes, base, { git = exec
 
 export function runTests({ project, eventName, event, git = execFileSync, run = spawnSync, log = console.log }) {
   let changes;
-  const base = testBaseSha(eventName, event);
+  let base;
   if (usesSelectiveTests(eventName)) {
     try {
+      base = testBaseSha(eventName, event, git);
       changes = workflowChanges('ci-frontend', readChanges(base, git));
     } catch {
       log('Test Selection: cannot read diff; running the full suite');

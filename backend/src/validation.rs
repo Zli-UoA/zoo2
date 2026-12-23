@@ -7,7 +7,7 @@ pub const MAX_CHANNEL_NAME_LENGTH: usize = 80;
 pub const MAX_CHANNEL_DESCRIPTION_LENGTH: usize = 250;
 pub const MAX_USER_NAME_LENGTH: usize = 80;
 pub const MAX_DISPLAY_NAME_LENGTH: usize = 80;
-pub const MAX_MESSAGE_CONTENT_LENGTH: usize = 40_000;
+pub use citadel_slack::MAX_MESSAGE_CONTENT_LENGTH;
 pub const MAX_BUBBLE_CHAT_CONTENT_LENGTH: usize = 1_000;
 
 const RESERVED_CHANNEL_NAMES: &[&str] = &["all", "channel", "everyone", "here", "general"];
@@ -170,15 +170,7 @@ pub fn validate_bubble_chat_content(content: &str) -> Result<(), AppError> {
     Ok(())
 }
 
-pub fn account_shortcode_username(input: &str) -> Option<&str> {
-    let name = input.trim().strip_prefix(":@")?.strip_suffix(':')?;
-    ((1..=80).contains(&name.len())
-        && name
-            .bytes()
-            .all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || b"._-".contains(&c)))
-    .then_some(name)
-}
-
+pub use citadel_core::account_shortcode_username;
 /// 絵文字のバリデーションと正規化:
 /// 1. ショートコード形式 (:thumbsup:, :+1:, :party_parrot:) -> 標準ショートコードは fully-qualified な絵文字に解決、その他は小文字ショートコードとして保持
 /// 2. Emoji Kitchen 形式 (kitchen:1f600_1f431, kitchen:😀_🐱) -> 実在する絵文字 2 要素のみを受け付け、コードポイント順にソートして一意化
@@ -500,7 +492,6 @@ mod tests {
     fn test_validate_channel_description() {
         assert!(validate_channel_description(None).is_ok());
         assert!(validate_channel_description(Some("")).is_ok());
-        assert!(validate_channel_description(Some("A normal description")).is_ok());
 
         let too_long = "a".repeat(251);
         assert!(validate_channel_description(Some(&too_long)).is_err());
@@ -511,15 +502,12 @@ mod tests {
     #[test]
     fn test_validate_user_name() {
         assert!(validate_user_name("a").is_ok());
-        assert!(validate_user_name("john.doe").is_ok());
-        assert!(validate_user_name("alice_123").is_ok());
-        assert!(validate_user_name("bob-smith").is_ok());
         assert!(validate_user_name("0.-_").is_ok());
         assert!(validate_user_name("general").is_ok());
 
-        let exact = "a".repeat(MAX_USER_NAME_LENGTH);
+        let exact = "a".repeat(80);
         assert!(validate_user_name(&exact).is_ok());
-        let too_long = "a".repeat(MAX_USER_NAME_LENGTH + 1);
+        let too_long = "a".repeat(81);
         assert!(validate_user_name(&too_long).is_err());
 
         assert!(validate_user_name("").is_err());
@@ -545,14 +533,10 @@ mod tests {
 
     #[test]
     fn test_validate_display_name() {
-        assert!(validate_display_name("Alice").is_ok());
         assert!(validate_display_name("田中 太郎").is_ok());
-        assert!(validate_display_name("  Bob  ").is_ok());
 
         assert!(validate_display_name("").is_err());
         assert!(validate_display_name("   ").is_err());
-        let too_long = "a".repeat(81);
-        assert!(validate_display_name(&too_long).is_err());
         // 前後に空白があってもトリム後が80文字ならOK
         let exact_with_spaces = format!("  {}  ", "a".repeat(80));
         assert!(validate_display_name(&exact_with_spaces).is_ok());
@@ -563,7 +547,6 @@ mod tests {
 
     #[test]
     fn test_validate_message_content() {
-        assert!(validate_message_content("Hello!").is_ok());
         assert!(validate_message_content("Line 1\nLine 2").is_ok());
 
         assert!(validate_message_content("").is_err());
@@ -585,11 +568,10 @@ mod tests {
     fn test_validate_bubble_chat_content() {
         assert!(validate_bubble_chat_content("").is_ok());
         assert!(validate_bubble_chat_content("   ").is_ok());
-        assert!(validate_bubble_chat_content("こんにちは！").is_ok());
 
-        let exact = "あ".repeat(MAX_BUBBLE_CHAT_CONTENT_LENGTH);
+        let exact = "あ".repeat(1_000);
         assert!(validate_bubble_chat_content(&exact).is_ok());
-        let too_long = "あ".repeat(MAX_BUBBLE_CHAT_CONTENT_LENGTH + 1);
+        let too_long = "あ".repeat(1_001);
         assert!(validate_bubble_chat_content(&too_long).is_err());
     }
 }

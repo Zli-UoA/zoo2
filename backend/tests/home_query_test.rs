@@ -114,7 +114,7 @@ async fn notification_previews_are_built_only_for_the_selected_page() -> anyhow:
     .await?;
     tx.execute("INSERT INTO apub_notifications(id,user_id,actor_id,activity_id,kind) SELECT $1||'-'||n,$1,'peer',$1||'-activity-'||n,'like' FROM generate_series(1,2000) n",&[&user]).await?;
     tx.batch_execute("ANALYZE notification_events").await?;
-    let sql = include_str!("../src/activitypub/notification_page.sql")
+    let sql = include_str!("../domains/federation/src/activitypub/notification_page.sql")
         .replace("$1", &format!("'{user}'"))
         .replace("$2", "''")
         .replace("$3", "'[]'");

@@ -5,22 +5,28 @@ on:
   workflow_dispatch:
   pull_request:
     paths:
+      - "crates/zoo-rpc/**"
+      - "proto/**"
       - "client-core/**"
       - "client-types/**"
       - "crates/zoo-components/**"
       - "desktop-tauri/**"
       - "rust-toolchain.toml"
+      - ".cargo/**"
       - ".github/scripts/*test-selection*.mjs"
       - ".github/workflows/select-tests.yaml"
       - ".github/workflows/ci-desktop-tauri.yaml"
   push:
     branches: [main]
     paths:
+      - "crates/zoo-rpc/**"
+      - "proto/**"
       - "client-core/**"
       - "client-types/**"
       - "crates/zoo-components/**"
       - "desktop-tauri/**"
       - "rust-toolchain.toml"
+      - ".cargo/**"
       - ".github/scripts/*test-selection*.mjs"
       - ".github/workflows/select-tests.yaml"
       - ".github/workflows/ci-desktop-tauri.yaml"

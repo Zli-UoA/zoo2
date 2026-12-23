@@ -20,7 +20,7 @@ use axum::{
 };
 use serde::Deserialize;
 
-use crate::{activitypub::client_ip, error::AppError};
+use crate::{error::AppError, outbound_http::client_ip};
 
 pub const MAX_BODY_BYTES: usize = 32 * 1024;
 pub const MAX_BATCH_EVENTS: usize = 20;

@@ -10,6 +10,9 @@ repository = "https://github.com/Zli-UoA/zoo2"
 [dependencies]
 zoo2-client-types = { path = "../client-types" }
 anyhow = "1"
+connectrpc = { version = "=0.10.0", default-features = false }
+http = "1"
+zoo-rpc = { path = "../crates/zoo-rpc" }
 thiserror = "2"
 tokio = { version = "1", features = ["macros", "rt-multi-thread", "sync", "time", "net", "io-util"] }
 reqwest = { version = "0.12", default-features = false, features = ["rustls-tls", "json"] }

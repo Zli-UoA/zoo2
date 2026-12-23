@@ -1,16 +1,18 @@
 //! 取り込み済みの投稿への書式の変換 (`zoo_slack_reformat`) の修正。取り込んだ投稿だけが変わり、Zoo で書いた投稿や、
 //! 対象外の投稿が変わらないこと、dry-run が何も書かないこと、もう一度実行しても変わらないこと、元に戻せることを確かめる。
 
+#[path = "support/test_db.rs"]
+mod test_db;
 use axum::{
     Router,
     body::Body,
     http::{Request, StatusCode},
 };
 use serde_json::{Value, json};
+use test_db::query;
 use tower::ServiceExt;
 
 use backend::{
-    apps::query,
     config::Config,
     db::init_db,
     routes::create_router,
@@ -20,6 +22,42 @@ use backend::{
     },
     state::AppState,
 };
+
+#[test]
+fn reformat_checks_the_core_mode_loaded_from_dotenv() -> anyhow::Result<()> {
+    let dir = std::env::temp_dir().join(format!("slack-reformat-{}", uuid::Uuid::new_v4()));
+    std::fs::create_dir(&dir)?;
+    let run = |setting: &str| -> anyhow::Result<std::process::Output> {
+        std::fs::write(
+            dir.join(".env"),
+            format!("DATABASE_URL=postgresql://root@127.0.0.1:1/invalid\n{setting}\n"),
+        )?;
+        Ok(
+            std::process::Command::new(env!("CARGO_BIN_EXE_zoo_slack_reformat"))
+                .current_dir(&dir)
+                .env_remove("SLACK_CORE_MODE")
+                .env_remove("DATABASE_URL")
+                .output()?,
+        )
+    };
+    let results = [
+        run("SLACK_CORE_MODE=restricted"),
+        run("SLACK_CORE_MODE=embedded"),
+        run(""),
+    ];
+    std::fs::remove_dir_all(&dir)?;
+    for (result, rejected) in results.into_iter().zip([true, false, false]) {
+        let output = result?;
+        let error = String::from_utf8_lossy(&output.stderr);
+        assert!(!output.status.success(), "{error}");
+        assert_eq!(
+            error.contains("requires the embedded maintenance connection"),
+            rejected,
+            "{error}"
+        );
+    }
+    Ok(())
+}
 
 async fn sql(state: &AppState, statement: &str, params: &[&str]) -> anyhow::Result<Vec<Value>> {
     let mut db = state.db.clone();

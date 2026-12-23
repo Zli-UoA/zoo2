@@ -447,7 +447,7 @@ test("install precaches the hashed assets referenced by the app shell", async ()
   assert.ok(shell.has(`${ORIGIN}/assets/app.js`));
 });
 
-void test("install marks the shell complete only after its lazy assets are saved", async () => {
+void test("install publishes the shell incomplete and marks it complete after lazy assets", async () => {
   const indexPath = "/assets/index-installed.js";
   const lazyPath = "/assets/Dialog-installed.js";
   const html = `<script type="module" src="${indexPath}"></script>`;
@@ -464,8 +464,19 @@ void test("install marks the shell complete only after its lazy assets are saved
     });
     await dispatch(handlers, "install");
     const cache = await cacheContext.api.open("zoo-shell-installed");
+    // install 時点ではクリティカルのみで公開し、完全にはしない。
     const installed = await cache.match("/index.html");
-    assert.equal(installed.headers.get("x-zoo-shell-complete"), lazyAvailable ? "1" : null);
+    assert.equal(installed.headers.get("x-zoo-shell-complete"), null);
+    assert.equal(!!(await cache.match(lazyPath)), false);
+    // activate では残りをprecacheしない（有効化を止めない）。
+    await dispatch(handlers, "activate");
+    const activated = await cache.match("/index.html");
+    assert.equal(activated.headers.get("x-zoo-shell-complete"), null);
+    assert.equal(!!(await cache.match(lazyPath)), false);
+    // ページからの FINISH_PRECACHE で残りをprecacheし、揃えば完全にする。
+    await dispatch(handlers, "message", { data: { type: "FINISH_PRECACHE" } });
+    const finished = await cache.match("/index.html");
+    assert.equal(finished.headers.get("x-zoo-shell-complete"), lazyAvailable ? "1" : null);
     assert.equal(!!(await cache.match(lazyPath)), lazyAvailable);
     let cached;
     await dispatch(handlers, "message", {
@@ -827,12 +838,40 @@ for (const failure of ["lazy-asset", "mismatched-build"]) {
     const background = [];
     await fetchThrough(handlers, navigation(`${ORIGIN}/`), background);
     await Promise.all(background);
-    assert.equal(
-      await cacheContext.storeFor("zoo-shell-v2").get(`${ORIGIN}/index.html`).text(),
-      "saved-shell",
-    );
+    const saved = cacheContext.storeFor("zoo-shell-v2").get(`${ORIGIN}/index.html`);
+    // 全アセットが揃うまで既存シェルは公開しないため、旧シェルが残る。
+    assert.equal(await saved.text(), "saved-shell");
+    assert.equal(saved.headers.get("x-zoo-shell-complete"), "1");
   });
 }
+
+test("offline navigation falls back to the previous complete shell over an incomplete new one", async () => {
+  const cacheContext = memoryCaches([
+    [
+      "zoo-shell-old",
+      `${ORIGIN}/index.html`,
+      basicResponse("old-complete-shell", { headers: { "x-zoo-shell-complete": "1" } }),
+    ],
+    ["zoo-shell-old", `${ORIGIN}/__zoo_shell_meta__`, basicResponse("1")],
+    [
+      "zoo-shell-new",
+      `${ORIGIN}/index.html`,
+      basicResponse('<script src="/assets/index-new.js"></script>'),
+    ],
+    ["zoo-shell-new", `${ORIGIN}/__zoo_shell_meta__`, basicResponse("2")],
+  ]);
+  const { handlers } = worker({
+    caches: cacheContext.api,
+    fetch: async () => {
+      throw new Error("offline");
+    },
+  });
+  // テスト用CacheStorageは open されるまで名前を列挙しない。
+  await cacheContext.api.open("zoo-shell-old");
+  await cacheContext.api.open("zoo-shell-new");
+  const response = await fetchThrough(handlers, navigation(`${ORIGIN}/channels/123`));
+  assert.equal(await response.text(), "old-complete-shell");
+});
 
 test("the active worker reports the entry used by its installed shell", async () => {
   const cacheContext = memoryCaches([
@@ -1504,4 +1543,58 @@ test("avatar background work extends the fetch event during dispatch", async () 
   const [response] = await Promise.all(responses);
   assert.equal(await response.text(), "first");
   await Promise.all(background);
+});
+
+function callPushWorker(cache, beforeShow = async () => {}) {
+  const { context, handlers } = worker({ caches: cache });
+  const open = new Set();
+  context.self.registration = {
+    async showNotification(_, options) {
+      if (options.requireInteraction) await beforeShow();
+      open.add(options.tag);
+    },
+    async getNotifications({ tag }) {
+      return open.has(tag) ? [{ close: () => open.delete(tag) }] : [];
+    },
+  };
+  const push = (id, end = false) =>
+    dispatch(handlers, "push", {
+      data: {
+        json: () => ({
+          notificationType: end ? "call_invite_end" : "call_invite",
+          inviteId: id,
+          tag: `zoo-call-${id}`,
+        }),
+      },
+    });
+  return { open, push };
+}
+
+test("answer or cancellation closes only that invite, even after restart and late delivery", async () => {
+  const cache = memoryCaches().api;
+  const first = callPushWorker(cache);
+  await first.push("answered");
+  await first.push("other");
+  await first.push("answered", true);
+  await first.push("cancelled", true);
+  assert.deepEqual([...first.open], ["zoo-call-other"]);
+  const next = callPushWorker(cache, () => assert.fail("late invite must not ring"));
+  await next.push("cancelled");
+  await next.push("answered");
+  assert.equal(next.open.size, 0);
+});
+
+test("end racing with showNotification cannot leave a ringing notification", async () => {
+  const started = Promise.withResolvers();
+  const resume = Promise.withResolvers();
+  const { push, open } = callPushWorker(memoryCaches().api, () => {
+    started.resolve();
+    return resume.promise;
+  });
+  const ringing = push("racing");
+  await started.promise;
+  await push("racing", true);
+  resume.resolve();
+  await ringing;
+  assert.equal(open.size, 0);
 });

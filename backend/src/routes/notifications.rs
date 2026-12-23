@@ -12,7 +12,7 @@ use crate::{
     auth::AuthUser,
     db::get_current_txid,
     error::AppError,
-    models::{Channel, ChannelUser, Message, MessageReaction, Notification},
+    models::{Channel, ChannelUser, Notification},
     routes::response::ApiResponse,
     state::AppState,
 };
@@ -77,27 +77,6 @@ pub fn router() -> Router<AppState> {
         )
 }
 
-#[derive(Serialize)]
-struct MessagePreview {
-    id: String,
-    user_id: String,
-    content: String,
-    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
-    has_forwards: bool,
-}
-
-#[derive(Serialize)]
-struct PreviewReaction {
-    user_id: String,
-    emoji: String,
-}
-
-#[derive(Serialize)]
-struct NotificationContext {
-    message: Option<MessagePreview>,
-    reactions: Vec<PreviewReaction>,
-}
-
 /// Return only the referenced message and its reactions, never a channel's history.
 async fn notification_context(
     State(state): State<AppState>,
@@ -141,65 +120,8 @@ async fn notification_context(
             return Err(unavailable());
         }
     }
-    let message = match notification.message_id.as_deref() {
-        Some(message_id) => Message::filter(
-            Message::fields()
-                .id()
-                .eq(message_id)
-                .and(Message::fields().channel_id().eq(channel.id.as_str())),
-        )
-        .first()
-        .exec(&mut tx)
-        .await?
-        .filter(|message| message.deleted_at.is_none()),
-        None => None,
-    };
-    let reactions = if message.is_some() && notification.notification_type == "reaction" {
-        let mut reactions = MessageReaction::filter(
-            MessageReaction::fields()
-                .message_id()
-                .eq(notification.message_id.as_deref().unwrap_or_default()),
-        )
-        .exec(&mut tx)
-        .await?;
-        // The avatar badge uses the latest actor's most recent remaining reaction.
-        reactions.sort_by(|a, b| {
-            b.created_at
-                .cmp(&a.created_at)
-                .then_with(|| b.id.cmp(&a.id))
-        });
-        reactions
-            .into_iter()
-            .map(|row| PreviewReaction {
-                user_id: row.user_id,
-                emoji: row.emoji,
-            })
-            .collect()
-    } else {
-        Vec::new()
-    };
-    let has_forwards = match message.as_ref() {
-        Some(msg) => {
-            crate::apps::one(
-                &mut tx,
-                "SELECT json_build_object('has', forwarded_message_ids IS NOT NULL AND jsonb_typeof(forwarded_message_ids) = 'array' AND jsonb_array_length(forwarded_message_ids) > 0)::text FROM messages WHERE id = $1",
-                &[msg.id.as_str()],
-            )
-            .await?["has"]
-                == true
-        }
-        None => false,
-    };
-    let context = NotificationContext {
-        // Include one extra character so the client can indicate that the preview was truncated.
-        message: message.map(|row| MessagePreview {
-            id: row.id,
-            user_id: row.user_id,
-            content: row.content.chars().take(281).collect(),
-            has_forwards,
-        }),
-        reactions,
-    };
+    let context =
+        citadel_notify::notifications::notification_context(&mut tx, &notification).await?;
     Ok(([(header::CACHE_CONTROL, "no-store")], Json(context)).into_response())
 }
 

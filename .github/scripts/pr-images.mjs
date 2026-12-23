@@ -8,6 +8,11 @@ import {visuallyEqual} from './pr-images-png.mjs';
 
 export const MARKER = '<!-- pr-images -->';
 const BOT = 'github-actions[bot]';
+// PR 本文の末尾にある、CI の画像のコメントへのリンクの欄（.github/pull_request_template.md）。
+export const LINK_START = '<!-- pr-images-link:start -->';
+export const LINK_END = '<!-- pr-images-link:end -->';
+
+const BASELINE_PAGE_LIMIT = 5;
 const start = key => `<!-- pr-images:${key}:start -->`;
 const end = key => `<!-- pr-images:${key}:end -->`;
 
@@ -191,6 +196,8 @@ export function hasSection(body, key) {
 
 // 既存のコメントのうち、この source の部分だけを置き換える。他の source（iOS など）の部分は残す。
 export function composeComment(body, key, section, config, repo) {
+  const retention = `PR を閉じても消さず、最後に貼ってから ${config.retentionDays} 日以上たったものを消します。`;
+  body = body?.replace(/PR を閉じたときと、\d+ 日たったときに消します。/, retention);
   if (body && hasSection(body, key)) {
     const before = body.slice(0, body.indexOf(start(key)));
     const after = body.slice(body.indexOf(end(key)) + end(key).length);
@@ -201,7 +208,7 @@ export function composeComment(body, key, section, config, repo) {
     MARKER,
     '## CI の画像',
     '',
-    `CI が撮った画像のうち、main と違うものを貼ります（[説明](https://github.com/${repo.owner}/${repo.repo}/blob/main/docs/pr-images.md)）。新しい実行のたびに、このコメントを更新します。画像は \`${config.branch}\` ブランチに置き、PR を閉じたときと、${config.retentionDays} 日たったときに消します。`,
+    `CI が撮った画像のうち、main と違うものを貼ります（[説明](https://github.com/${repo.owner}/${repo.repo}/blob/main/docs/pr-images.md)）。新しい実行のたびに、このコメントを更新します。画像は \`${config.branch}\` ブランチに置き、${retention}`,
     '',
     section,
   ].join('\n');
@@ -210,7 +217,7 @@ export function composeComment(body, key, section, config, repo) {
 const README = `# CI の画像の置き場
 
 このブランチは \`.github/workflows/pr-images.yaml\` が管理します。PR のコメントに貼る、CI が撮った画像を置きます。
-手で変更しないでください。PR を閉じたときと、保存期間を過ぎたときに消し、履歴は1つのコミットにまとめ直します。
+手で変更しないでください。保存期間を過ぎたときに消し、履歴は1つのコミットにまとめ直します。
 `;
 
 async function readBranch(github, repo, branch) {
@@ -236,7 +243,7 @@ export async function updateBranch({github, repo, branch, message, change, squas
   for (let attempt = 1; ; attempt++) {
     const head = await readBranch(github, repo, branch);
     const next = change(new Map(head?.files ?? []));
-    next.set('README.md', head?.files.get('README.md') ?? {content: Buffer.from(README)});
+    next.set('README.md', {content: Buffer.from(README)});
     const tree = [];
     for (const [path, value] of [...next].sort(([a], [b]) => (a < b ? -1 : 1))) {
       let sha = value;
@@ -269,9 +276,68 @@ async function findComment(github, repo, number) {
   return comments.find(c => c.user?.login === BOT && c.body?.includes(MARKER)) ?? null;
 }
 
+// 本文に欄（LINK_START〜LINK_END）がある PR だけ、その中をコメントへのリンクに置き換える。欄のない本文は変えない。
+// 置き換えが不要（欄がない、すでに同じ）なら null を返す。
+export function composePrBodyLink(body, url) {
+  if (!body || !url) return null;
+  // 開始・終了の印は、単独の行にあるものだけを数える（説明文の中の例示は対象にしない）。
+  const lines = body.split('\n');
+  let fence;
+  const starts = [];
+  const ends = [];
+  for (const [i, line] of lines.entries()) {
+    if (/^( {4}| *\t)/.test(line)) continue;
+    const text = line.trim();
+    if (fence) {
+      if (text.startsWith(fence) && [...text].every(c => c === fence[0])) fence = null;
+      continue;
+    }
+    fence = /^(`{3,}(?!`)(?=[^`]*$)|~{3,})/.exec(text)?.[1];
+    if (text === LINK_START) starts.push(i);
+    if (text === LINK_END) ends.push(i);
+  }
+  const [from] = starts;
+  const [to] = ends;
+  if (starts.length !== 1 || ends.length !== 1 || to <= from) return null;
+  // テンプレート末尾の欄だけを扱い、例示や利用者が書き込んだ内容は残す。
+  const template = readFileSync(new URL('../pull_request_template.md', import.meta.url), 'utf8').replaceAll('\r\n', '\n');
+  const slot = template.slice(template.lastIndexOf('## CI の画像')).trimEnd();
+  const header = slot.split(LINK_START)[0];
+  if (!lines.slice(0, from).join('\n').replaceAll('\r\n', '\n').endsWith(header.trimEnd()) ||
+      lines.slice(to + 1).join('').trim()) return null;
+  const content = lines.slice(from + 1, to).join('\n').trim();
+  if (content !== slot.split(LINK_START)[1]?.split(LINK_END)[0].trim() &&
+      !/^\[CI の画像\]\(https:\/\/github\.com\/[\w.-]+\/[\w.-]+\/pull\/\d+#issuecomment-\d+\)$/.test(content)) return null;
+  const link = `[CI の画像](${url})`;
+  if (content === link) return null;
+  lines.splice(from + 1, to - from - 1, link + (lines[from].endsWith('\r') ? '\r' : ''));
+  return lines.join('\n');
+}
+
 async function writeComment(github, repo, number, comment, body) {
-  if (comment) await github.rest.issues.updateComment({...repo, comment_id: comment.id, body});
-  else await github.rest.issues.createComment({...repo, issue_number: number, body});
+  const {data} = comment
+    ? await github.rest.issues.updateComment({...repo, comment_id: comment.id, body})
+    : await github.rest.issues.createComment({...repo, issue_number: number, body});
+  return data?.html_url;
+}
+
+// 画像のコメントは本文を変えずに残す。リンクの更新に失敗しても、貼った画像は有効なままにする。
+async function linkFromPrBody(github, core, repo, number, url) {
+  try {
+    if (!url) return;
+    const params = {...repo, pull_number: number};
+    const {data: current, headers} = await github.rest.pulls.get(params);
+    const body = composePrBodyLink(current.body, url);
+    if (body === null) return;
+    const etag = headers?.etag;
+    if (!etag?.startsWith('"') || (await github.rest.pulls.get(params)).data.body !== current.body) {
+      core.warning('pr-images: cannot safely update PR body');
+      return;
+    }
+    await github.rest.pulls.update({...params, body, headers: {'if-match': etag}});
+  } catch (error) {
+    core.warning(`pr-images: could not link the comment from the PR body (${error.message})`);
+  }
 }
 
 // workflow_run の PR のうち、同じリポジトリから出ていて、今も head がこの実行の SHA のものを返す。
@@ -305,16 +371,42 @@ async function download(github, repo, artifact) {
 // PR の実行のあとに main で変わった画像を、PR の変更として出さないためである。
 async function findBaseline(github, repo, run, source, defaultBranch) {
   const created = run.created_at ? {created: `<=${run.created_at}`} : {};
-  const {data} = await github.rest.actions.listWorkflowRuns({...repo, workflow_id: source.baselineWorkflow ?? run.workflow_id, branch: defaultBranch, event: 'push', status: 'success', per_page: 10, ...created});
-  for (const candidate of data.workflow_runs) {
-    const artifact = await findArtifact(github, repo, candidate.id, source.artifact);
-    if (artifact) return {run: candidate, artifact};
+  const pages = github.paginate.iterator(github.rest.actions.listWorkflowRuns, {
+    ...repo, workflow_id: source.baselineWorkflow ?? run.workflow_id,
+    branch: defaultBranch, event: 'push', status: 'success', per_page: 10, ...created,
+  });
+  let pagesChecked = 0;
+  for await (const {data: candidates} of pages) {
+    for (const candidate of candidates) {
+      const artifact = await findArtifact(github, repo, candidate.id, source.artifact);
+      if (artifact) return {run: candidate, artifact};
+    }
+    if (++pagesChecked === BASELINE_PAGE_LIMIT) break;
   }
   return null;
 }
 
 const day = date => date.toISOString().slice(0, 10);
 const prPrefix = (number, key) => `pr/${number}/${key}/`;
+
+async function updateImageSection({github, core, repo, pr, run, source, comment, section, config, dir}) {
+  const {data: latest} = await github.rest.pulls.get({...repo, pull_number: pr.number});
+  if (latest.head.sha !== run.head_sha || latest.state !== 'open') return false;
+  const url = await writeComment(github, repo, pr.number, comment, composeComment(comment?.body, source.key, section, config, repo));
+  await linkFromPrBody(github, core, repo, pr.number, url);
+  const prefix = prPrefix(pr.number, source.key);
+  await updateBranch({
+    github, repo, branch: config.branch,
+    message: `PR #${pr.number}: drop earlier ${source.label} images`,
+    change: existing => {
+      for (const path of existing.keys()) {
+        if (path.startsWith(prefix) && (!dir || !path.startsWith(dir))) existing.delete(path);
+      }
+      return existing;
+    },
+  });
+  return true;
+}
 
 // 書き込みのできないトークン（Dependabot の実行など）の 403 だけを、権限不足とみなす。
 // レート制限の 403 は、再実行が必要な失敗として投げる。
@@ -349,6 +441,16 @@ export async function publish({github, context, core, config = loadConfig(), now
   return withPermission(core, async () => {
     const pr = await findPullRequest(github, repo, run);
     if (!pr) return skip('no open pull request at this head');
+    // Check only this attempt's marker. The marker is data from the PR
+    // workflow, so its contents are never downloaded or interpreted.
+    if (source.key === 'android' &&
+        await findArtifact(github, repo, run.id, `zoo-android-captures-skipped-${run.run_attempt ?? 1}`)) {
+      const comment = await findComment(github, repo, pr.number);
+      if (!hasSection(comment?.body, source.key)) return skip('no earlier Android images');
+      const section = noteSection(source, `[${run.name} #${run.run_number}](${run.html_url})（${run.head_sha.slice(0, 7)}）は、単独ビューアのみの変更のため撮影を省略しました。`);
+      if (!await updateImageSection({github, core, repo, pr, run, source, comment, section, config})) return skip('pull request moved on');
+      return {posted: pr.number};
+    }
     const artifact = await findArtifact(github, repo, run.id, source.artifact);
     if (!artifact) return skip(`no ${source.artifact} artifact`);
     if (artifact.size_in_bytes > config.maxArtifactBytes) return skip(`${source.artifact} is too large`);
@@ -368,7 +470,9 @@ export async function publish({github, context, core, config = loadConfig(), now
     // 差分がなく、まだ何も貼っていなければ、コメントもブランチも作らない。
     if (!hasDiff && !hasSection(comment?.body, source.key)) return skip('no image differences');
     const prefix = prPrefix(pr.number, source.key);
-    const dir = `${prefix}${day(now)}-${run.id}-${run.run_attempt ?? 1}/`;
+    // publish の timeout-minutes (10) を足し、日をまたいでも投稿日より前にならないようにする。
+    const deadline = new Date(now.getTime() + 10 * 60_000);
+    const dir = `${prefix}${day(deadline)}-${run.id}-${run.run_attempt ?? 1}/`;
     const plan = planImages(diff, config.maxImages);
     const files = new Map();
     for (const name of plan.changed) {
@@ -388,72 +492,39 @@ export async function publish({github, context, core, config = loadConfig(), now
         },
       });
     }
-    // 画像を置いている間に新しい push があれば、その実行に任せる。
-    const {data: latest} = await github.rest.pulls.get({...repo, pull_number: pr.number});
-    if (latest.head.sha !== run.head_sha || latest.state !== 'open') return skip('pull request moved on');
     const urls = {
       before: name => imageUrl(repo, config.branch, `${dir}before/${name}`),
       after: name => imageUrl(repo, config.branch, `${dir}after/${name}`),
     };
     const artifactUrl = `${run.html_url}/artifacts/${artifact.id}`;
     const section = renderSection({source, diff, plan, urls, run, baseline: baseline && baselineRun.run, artifactUrl, skipped: [...excluded].sort(), config});
-    await writeComment(github, repo, pr.number, comment, composeComment(comment?.body, source.key, section, config, repo));
-    await updateBranch({
-      github, repo, branch: config.branch,
-      message: `PR #${pr.number}: drop earlier ${source.label} images`,
-      change: existing => {
-        for (const path of existing.keys()) if (path.startsWith(prefix) && !path.startsWith(dir)) existing.delete(path);
-        return existing;
-      },
-    });
+    if (!await updateImageSection({github, core, repo, pr, run, source, comment, section, config, dir})) return skip('pull request moved on');
     core.notice(`pr-images: posted ${plan.changed.length + plan.added.length} images to #${pr.number}`);
     return {posted: pr.number, diff, plan};
   });
 }
 
-// 消すディレクトリ（pr/<番号>/<source>/）を決める。closedNumber を指定したら、その PR の分だけを見る。
-// それ以外は、閉じた PR の分と、保存期間を過ぎた分を消す。日付はディレクトリ名の先頭（YYYY-MM-DD）。
-export function planCleanup(paths, {openState, closedNumber = null, retentionDays, now = new Date()}) {
+// 投稿前に中断した実行が別の画像の期限を延ばさないよう、実行ごとに判定する。
+// 日付しか残らないため、その日の終わりから retentionDays 日を数える。
+export function planCleanup(paths, {retentionDays, now = new Date()}) {
   const dirs = new Map();
+  const limit = now.getTime() - (retentionDays + 1) * 24 * 60 * 60 * 1000;
   for (const path of paths) {
     const match = path.match(/^pr\/(\d+)\/([a-z0-9-]+)\/([^/]+)\//);
     if (!match) continue;
-    const [, number, key, run] = match;
-    const prefix = prPrefix(number, key);
-    const date = Date.parse(run.slice(0, 10));
-    const entry = dirs.get(prefix) ?? {number: Number(number), key, newest: -Infinity};
-    entry.newest = Math.max(entry.newest, Number.isNaN(date) ? -Infinity : date);
-    dirs.set(prefix, entry);
+    const [prefix, number, key, run] = match;
+    if (Date.parse(run.slice(0, 10)) <= limit) {
+      dirs.set(prefix, {prefix, number: Number(number), key, reason: 'expired'});
+    }
   }
-  const removals = [];
-  const limit = now.getTime() - retentionDays * 24 * 60 * 60 * 1000;
-  for (const [prefix, {number, key, newest}] of dirs) {
-    if (closedNumber !== null && number !== closedNumber) continue;
-    const open = openState.get(number);
-    if (!open) removals.push({prefix, number, key, reason: 'closed'});
-    else if (closedNumber === null && newest < limit) removals.push({prefix, number, key, reason: 'expired'});
-  }
-  return removals;
+  return [...dirs.values()];
 }
 
 export async function cleanup({github, context, core, config = loadConfig(), dryRun = false, now = new Date()}) {
   const repo = context.repo;
   const head = await readBranch(github, repo, config.branch);
   if (!head) { core.notice(`pr-images: ${config.branch} does not exist`); return {removals: []}; }
-  const closedNumber = context.eventName === 'pull_request_target' ? context.payload.pull_request.number : null;
-  const numbers = new Set([...head.files.keys()].flatMap(p => p.match(/^pr\/(\d+)\//)?.[1] ?? []).map(Number));
-  const openState = new Map();
-  for (const number of numbers) {
-    if (closedNumber !== null && number !== closedNumber) continue;
-    try {
-      const {data: pr} = await github.rest.pulls.get({...repo, pull_number: number});
-      openState.set(number, pr.state === 'open');
-    } catch (error) {
-      if (error.status !== 404) throw error;
-      openState.set(number, false);
-    }
-  }
-  const removals = planCleanup(head.files.keys(), {openState, closedNumber, retentionDays: config.retentionDays, now});
+  const removals = planCleanup(head.files.keys(), {retentionDays: config.retentionDays, now});
   for (const r of removals) core.info(`pr-images: ${dryRun ? 'would remove' : 'removing'} ${r.prefix} (${r.reason})`);
   if (dryRun) return {removals};
   // コメントを先に書き換え、書き換えられた PR の画像だけを消す。コメントの更新が失敗した PR の画像は残し、
@@ -468,9 +539,10 @@ export async function cleanup({github, context, core, config = loadConfig(), dry
       for (const r of targets) {
         const source = config.sources.find(s => s.key === r.key) ?? {key: r.key, label: r.key};
         if (!hasSection(body, r.key)) continue;
-        const text = r.reason === 'closed'
-          ? 'PR を閉じたため、画像を消しました。'
-          : `保存期間（${config.retentionDays} 日）を過ぎたため、画像を消しました。CI を再実行すると、もう一度貼ります。`;
+        const section = body.slice(body.indexOf(start(r.key)), body.indexOf(end(r.key)));
+        const urlPrefix = imageUrl(repo, config.branch, r.prefix).split('?')[0];
+        if (!section.includes(`<img src="${urlPrefix}`)) continue;
+        const text = `保存期間（${config.retentionDays} 日）を過ぎたため、画像を消しました。PR が開いている場合は、最新コミットの CI を再実行すると再撮影できます。`;
         body = composeComment(body, r.key, noteSection(source, text), config, repo);
       }
       if (comment && body !== comment.body) await github.rest.issues.updateComment({...repo, comment_id: comment.id, body});
@@ -480,7 +552,7 @@ export async function cleanup({github, context, core, config = loadConfig(), dry
       failed.push(number);
     }
   }
-  // 閉じた PR の分を消すときと日次の掃除では、履歴を1つのコミットにまとめ直し、消した画像を履歴からも外す。
+  // 履歴を1つのコミットにまとめ直し、消した画像を履歴からも外す。
   await updateBranch({
     github, repo, branch: config.branch, squash: true,
     message: 'Prune PR images',

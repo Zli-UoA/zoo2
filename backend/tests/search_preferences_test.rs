@@ -1,3 +1,5 @@
+#[path = "support/test_db.rs"]
+mod test_db;
 use axum::{
     body::{Body, to_bytes},
     http::{Request, StatusCode},
@@ -91,7 +93,7 @@ async fn search_preferences_are_personal_validated_and_preserve_other_preference
         assert_eq!(response.status(), StatusCode::UNPROCESSABLE_ENTITY);
     }
     let mut tx = db.transaction().await?;
-    let settings = backend::apps::one(&mut tx,
+    let settings = crate::test_db::one(&mut tx,
         "SELECT jsonb_build_object('preferences',preferences::jsonb,'presence_override',presence_override)::text FROM user_event_settings WHERE user_id=$1", &[&alice]).await?;
     assert_eq!(
         settings["preferences"]["other_app_setting"]["enabled"],

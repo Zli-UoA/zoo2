@@ -1,4 +1,24 @@
 {
+  "integrationStatus": {
+    "slackQueueDescription": "Items whose scheduled time has arrived. Lease state and wake signals do not affect this count.",
+    "queueDue": "Due jobs",
+    "queueUnavailable": "Unavailable",
+    "queueMore": "More than {{limit}}",
+    "title": "Integration status",
+    "loadError": "Couldn't load integration status.",
+    "empty": "No integrations are registered.",
+    "service": "Service",
+    "enabled": "Enabled",
+    "disabled": "Disabled",
+    "oauth": "Account linking configuration",
+    "configuration": "Configuration",
+    "configured": "Configured",
+    "unconfigured": "Unconfigured",
+    "worker": "Worker mode",
+    "embedded": "Embedded",
+    "dedicated": "Dedicated process",
+    "off": "Off"
+  },
   "themeTopics": {
     "title": "Theme topics",
     "description": "Group joined channels by the start of their names. Enter the exact prefix, such as z- or z_. The longest match wins.",
@@ -906,6 +926,11 @@
     "cameraSwitchFailed": "Could not switch the camera",
     "cameraFellBack": "The selected camera was not found, so the default camera is being used",
     "cameraSwitchDescription": "Switch between the front and back cameras",
+    "videoFullscreen": "Show in full screen",
+    "videoExitFullscreen": "Exit full screen",
+    "videoZoomIn": "Zoom in",
+    "videoZoomOut": "Zoom out",
+    "videoZoom": "Zoom",
     "screenShareStart": "Share screen",
     "screenShareStop": "Stop sharing screen",
     "screenShareFailed": "Could not share the screen.",
@@ -1749,7 +1774,7 @@
     "encryptChannelHelp": "Only members' verified devices can read messages. Encryption can't be turned off later.",
     "encryptChannelPrivateOnly": "Only private channels can be encrypted.",
     "encryptDm": "Encrypt end-to-end",
-    "encryptDmHelp": "Only participants' verified devices can read messages. Encryption can't be turned off later. Bots (apps) can't be added.",
+    "encryptDmHelp": "Only participants' verified devices can read messages. For 1-on-1 DMs, an existing conversation with that person will be switched to encrypted. Encryption can't be turned off later. Bots (apps) can't be added.",
     "undecryptable": {
       "unlockLink": "Open encryption settings",
       "keyMissing": "Waiting for the key to decrypt this message.",
@@ -1965,7 +1990,7 @@
       "description": "After you turn on encryption:",
       "points": {
         "future": "New messages and attachments can be read only by members' verified devices.",
-        "earlier": "Earlier messages stay unencrypted on the server and can no longer be edited (you can still delete them).",
+        "earlier": "Earlier messages stay unencrypted on the server above the \"Messages below are encrypted\" divider and can no longer be edited (you can still delete them).",
         "published": "Posts already shared to Home or ActivityPub are not withdrawn.",
         "integrations": "Slack imports and sync stop. Remove apps (bots) and incoming webhooks first.",
         "irreversible": "Encryption can't be turned off later."
@@ -2736,6 +2761,52 @@
       "messageIncomplete": "Couldn't finish translating this message.",
       "messageTooLong": "This message is too long to translate.",
       "draftChanged": "The draft changed while translating, so it wasn't replaced."
+    }
+  },
+  "zap": {
+    "launchQrUnavailable": "A QR code could not be created for this launch link.",
+    "webViewUpdate": "Update Android System WebView to version 152 or later to use ZAP.",
+    "origins": "Network origins",
+    "none": "None",
+    "bytes": "Bundle size",
+    "openMobile": "Open in the Android or iOS app",
+    "launchQr": "QR code to open the mini app",
+    "chooseChannel": "Choose a channel",
+    "timeline": "Zoo timeline",
+    "post": "Post",
+    "back": "Back",
+    "launchLink": "Launch link",
+    "linkCopied": "Copied",
+    "copyError": "Could not copy. Select the field and copy it manually.",
+    "copyLink": "Copy launch link",
+    "scopes": {
+      "notify": "Show notifications in Zoo",
+      "login": "Issue a sign-in code for the mini app",
+      "network": "Connect to external services declared by the app",
+      "profile": "Read your Zoo display name",
+      "clipboard": "Access the clipboard",
+      "location": "Access your location",
+      "media": "Select and view images or scan a code",
+      "share": "Share a link to this mini app"
+    },
+    "uiPermission": "Display screens inside the mini app (ui:write)",
+    "restart": "Restart",
+    "more": "Show more",
+    "register": "Register version",
+    "definition": "Package (JSON)",
+    "preview": "Preview",
+    "publish": "Publish",
+    "stop": "Unpublish",
+    "published": "Published",
+    "rollback": "Roll back",
+    "label": "Version label",
+    "approve": "Approve",
+    "reject": "Reject",
+    "status": {
+      "draft": "Draft",
+      "pending": "In review",
+      "approved": "Approved",
+      "rejected": "Rejected"
     }
   }
 }
