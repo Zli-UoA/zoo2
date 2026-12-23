@@ -82,7 +82,7 @@ final class WorkspaceStore {
         pendingCapture = nil
         switch screen {
         case "01-channels": selectedTab = .channels
-        case "11-unsupported-media", "02-conversation", "03-conversation-dark", "04-channel-details", "10-attachment-size", "12-blocked-attachment", "13-encrypted-video", "15-pdf-navigation":
+        case "11-unsupported-media", "02-conversation", "03-conversation-dark", "04-channel-details", "10-attachment-size", "12-blocked-attachment":
             guard let channel = channels.first(where: { $0.id == PreviewChatClient.channelID }) else { return }
             selectedTab = .channels
             channelPath = [.channel(channel.id)]

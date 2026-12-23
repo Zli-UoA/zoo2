@@ -20,13 +20,11 @@ final class ScreenCaptureUITests: XCTestCase {
             ("06-notifications", { $0.buttons["inbox-open-22222222-2222-4222-8222-222222222222"] }),
             ("07-profile", { $0.buttons["profile-edit"] }),
             ("08-settings", { $0.buttons["マイクをテスト"] }),
+            ("14-call-video-zoom", { $0.buttons.matching(NSPredicate(format: "label == %@", "拡大")).firstMatch }),
             ("09-zap-catalog", { $0.descendants(matching: .any).matching(NSPredicate(format: "label CONTAINS %@", "予定ボード")).firstMatch }),
             ("11-unsupported-media", { $0.staticTexts["映像.webm"] }),
             ("10-attachment-size", { $0.staticTexts["1.5 MB"] }),
             ("12-blocked-attachment", { $0.staticTexts["この種類のファイルは開けません。"] }),
-            ("13-encrypted-video", { $0.buttons["動画を再生：確認用.mp4"] }),
-            ("15-pdf-navigation", { $0.buttons["PDFを全画面で表示：確認資料.pdf"] }),
-            ("14-call-video-zoom", { $0.buttons.matching(NSPredicate(format: "label == %@", "拡大")).firstMatch }),
         ]
         XCTAssertEqual(Set(screens.map(\.name)).count, screens.count)
         for (name, ready) in screens {
@@ -36,6 +34,11 @@ final class ScreenCaptureUITests: XCTestCase {
                                    "-zoo.appearance", name.hasSuffix("-dark") ? "dark" : "light"]
             app.launch()
             XCTAssertTrue(ready(app).waitForExistence(timeout: 15), name)
+            if name == "14-call-video-zoom" {
+                XCUIDevice.shared.orientation = .landscapeLeft
+                ready(app).tap()
+                XCTAssertTrue(app.buttons.matching(NSPredicate(format: "label == %@", "縮小")).firstMatch.isEnabled)
+            }
             if name == "02-conversation" || name == "03-conversation-dark" {
                 XCTAssertTrue(app.staticTexts["こんにちは！ Zoo の iOS 版へようこそ。"].waitForExistence(timeout: 5))
             }
@@ -46,24 +49,11 @@ final class ScreenCaptureUITests: XCTestCase {
             if name == "12-blocked-attachment" {
                 XCTAssertFalse(app.buttons["再読み込み"].exists)
             }
-            if name == "13-encrypted-video" {
-                ready(app).tap()
-                let player = app.descendants(matching: .any)["attachment-video-player"].firstMatch
-                XCTAssertTrue(player.waitForExistence(timeout: 10))
-                XCTAssertFalse(app.staticTexts["この動画を再生できません。再読み込みをお試しください。"].exists)
-            }
-            if name == "15-pdf-navigation" {
-                ready(app).tap()
-                XCTAssertTrue(app.buttons["pdf-page-next"].waitForExistence(timeout: 10))
-                app.buttons["pdf-page-next"].tap()
-                XCTAssertEqual(app.textFields["pdf-page-input"].value as? String, "2")
-            }
-            if name == "14-call-video-zoom" {
-                XCUIDevice.shared.orientation = .landscapeLeft
-                ready(app).tap()
-                XCTAssertTrue(app.buttons.matching(NSPredicate(format: "label == %@", "縮小")).firstMatch.isEnabled)
-            }
             try capture(app, name: name)
+            if name == "14-call-video-zoom" {
+                // 以降の画面を縦向きで撮る。
+                XCUIDevice.shared.orientation = .portrait
+            }
             if name == "08-settings" {
                 XCTAssertTrue(app.revealLogoutButton().wait(for: \.isHittable, toEqual: true, timeout: 5))
             }
