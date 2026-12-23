@@ -44,7 +44,7 @@ make migrate
 HOST=127.0.0.1 make backend-dev
 ```
 
-`DEV_AUTH_ENABLED=true` で起動し、`http://127.0.0.1:8000` で待ち受けます。`HOST` の既定値は `0.0.0.0` で、既定の開発ユーザーは管理者として扱われるため、開発用認証を有効にするときは `HOST=127.0.0.1` で待受先をループバックに限定してください。App の HTTP イベント配信ワーカー（`zoo_dispatcher`）を分離して動かす場合は、バックエンド側を `HOST=127.0.0.1 APP_HTTP_DELIVERY_WORKER=false make backend-dev` で起動し、別ターミナルで `DISPATCHER_HOST=127.0.0.1 make dispatcher-dev` を実行します。
+`DEV_AUTH_ENABLED=true` で起動し、`http://127.0.0.1:8000` で待ち受けます。`HOST` の既定値は `0.0.0.0` で、既定の開発ユーザーは管理者として扱われるため、開発用認証を有効にするときは `HOST=127.0.0.1` で待受先をループバックに限定してください。App の HTTP イベント配信ワーカー（`zoo_dispatcher`）を使う場合は、バックエンド側を `HOST=127.0.0.1 make backend-dev` で起動し、別ターミナルで `DISPATCHER_HOST=127.0.0.1 make dispatcher-dev` を実行します。
 
 ### 2. 開発用ユーザーを作成する（初回のみ）
 

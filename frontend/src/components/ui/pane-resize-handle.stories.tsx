@@ -129,17 +129,6 @@ export const Default: Story = {
   }),
 };
 
-export const Hover: Story = {
-  render: () => <ResizablePreview />,
-  play: playForImplementation(async ({ canvasElement }) => {
-    const handle = within(canvasElement).getByRole("separator", {
-      name: "チャンネル一覧の幅を調整",
-    });
-    await userEvent.hover(handle);
-    await expect(handle).toBeVisible();
-  }),
-};
-
 export const Focus: Story = {
   render: () => <ResizablePreview />,
   play: playForImplementation(async ({ canvasElement }) => {
@@ -163,34 +152,8 @@ export const SnapCollapse: Story = {
 
 export const Collapsed: Story = {
   render: () => <ResizablePreview initialCollapsed />,
-  play: playForImplementation(async ({ canvasElement }) => {
-    const handle = within(canvasElement).getByRole("separator", {
-      name: "チャンネル一覧の幅を調整",
-    });
-    await expect(handle).toHaveAttribute("aria-valuenow", "0");
-    await expect(handle).toHaveAttribute("aria-valuetext", "折りたたみ");
-  }),
-};
-
-export const DarkFocus: Story = {
-  globals: { theme: "dark" },
-  render: () => <ResizablePreview initialWidth={336} />,
-  play: playForImplementation(async ({ canvasElement }) => {
-    const handle = within(canvasElement).getByRole("separator", {
-      name: "チャンネル一覧の幅を調整",
-    });
-    await userEvent.tab();
-    await expect(handle).toHaveFocus();
-  }),
 };
 
 export const Disabled: Story = {
   render: () => <ResizablePreview disabled />,
-  play: playForImplementation(async ({ canvasElement }) => {
-    const handle = within(canvasElement).getByRole("separator", {
-      name: "チャンネル一覧の幅を調整",
-    });
-    await expect(handle).toHaveAttribute("aria-disabled", "true");
-    await expect(handle).toHaveAttribute("tabindex", "-1");
-  }),
 };

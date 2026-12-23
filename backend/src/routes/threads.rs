@@ -1,22 +1,23 @@
 use axum::{
     Json, Router,
     extract::{Path, Query, State},
-    http::{HeaderValue, header},
     middleware,
-    response::Response,
     routing::{get, post},
 };
 use serde::Deserialize;
 use serde_json::{Value, json};
 
 use crate::{
-    auth::AuthUser, db::get_current_txid, error::AppError, routes::response::ApiResponse,
+    auth::AuthUser,
+    db::get_current_txid,
+    error::AppError,
+    routes::response::{ApiResponse, legacy_no_store, sensitive},
     state::AppState,
 };
 
 /// 活動がこの日数ない（返信・再Openのどちらもない）スレッドを、自動でアーカイブする。
 /// Slack の取り込みが、直近の返信かどうかを決めるのにも使う（`slack::is_live_reply_ts`）。
-pub const THREAD_IDLE_DAYS: i64 = 1;
+pub use citadel_slack::THREAD_IDLE_DAYS;
 
 /// How long the participants read after a join / leave / unarchive may take (`statement_timeout`).
 /// Shorter than the 10 s the Web client waits for the POST: a read that needs longer is left out of
@@ -25,19 +26,16 @@ pub const THREAD_PARTICIPANTS_READ_TIMEOUT_MS: u64 = 5_000;
 
 pub fn router() -> Router<AppState> {
     Router::new()
-        .route("/api/threads", get(list_threads))
+        // The list includes root excerpts, including plaintext predating encryption.
+        .route(
+            "/api/threads",
+            get(list_threads).layer(middleware::map_response(sensitive)),
+        )
         .route("/api/threads/{id}", get(thread_detail))
         .route("/api/threads/{id}/join", post(join_thread))
         .route("/api/threads/{id}/leave", post(leave_thread))
         .route("/api/threads/{id}/unarchive", post(unarchive_thread))
-        .layer(middleware::map_response(
-            |mut response: Response| async move {
-                response
-                    .headers_mut()
-                    .insert(header::CACHE_CONTROL, HeaderValue::from_static("no-store"));
-                response
-            },
-        ))
+        .layer(middleware::map_response(legacy_no_store))
 }
 
 #[derive(Default, Deserialize)]
@@ -211,10 +209,7 @@ pub async fn read_participants(
     toasty::sql::statement(format!("SET LOCAL statement_timeout={timeout_ms}"))
         .exec(&mut tx)
         .await?;
-    let actor = crate::apps::events::Actor {
-        user: viewer.clone(),
-        principal: None,
-    };
+    let actor = crate::apps::events::Actor::for_user(viewer.clone().into());
     actor.channel(&mut tx, channel_id, false).await?;
     let participants =
         crate::apps::one(&mut tx, participants_sql(), &[root_id, channel_id]).await?;
@@ -264,10 +259,7 @@ async fn thread_operation(
     let root = crate::apps::one(&mut tx, root_query, &[&id]).await?;
     let root_id = root["id"].as_str().unwrap();
     let channel_id = root["channel_id"].as_str().unwrap();
-    let actor = crate::apps::events::Actor {
-        user: auth.clone(),
-        principal: None,
-    };
+    let actor = crate::apps::events::Actor::for_user(auth.clone().into());
     let channel = actor
         .channel(
             &mut tx,

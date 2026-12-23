@@ -18,7 +18,7 @@ test('second', () => {
 const after = before.replace('  expect(shared).toBe(42);', '  expect(shared + 1).toBe(43);');
 const hunks = parseHunks('@@ -4 +4 @@\n-old\n+new\n');
 const base = 'a'.repeat(40);
-const event = { pull_request: { base: { sha: base } } };
+const event = { pull_request: { base: { sha: base }, head: { sha: 'b'.repeat(40) } } };
 
 test('AST selection narrows an edited body and retains title/line identity', () => {
   const cases = selectChangedCases(before, after, hunks);
@@ -65,6 +65,7 @@ describe('two', () => {
 });
 
 const gitFor = (path, diff = '@@ -4 +4 @@') => (command, args) => {
+  if (args[1] === 'commit') return `parent ${base}\nparent ${event.pull_request.head.sha}\n`;
   if (args[0] === 'cat-file') return '';
   if (args[0] === 'show') return args[1].startsWith('HEAD:') ? after : before;
   if (args.includes('--name-status')) return `M\0${path}\0`;

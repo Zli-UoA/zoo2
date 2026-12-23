@@ -1,0 +1,66 @@
+[package]
+name = "citadel-apps"
+version = "0.1.0"
+edition = "2024"
+publish = false
+
+[features]
+test-support = []
+
+[dependencies]
+toasty = { version = "0.11", features = ["postgresql"] }
+tokio = { version="1", features=["sync", "time", "net", "rt", "macros"] }
+reqwest = { version="0.12", default-features=false, features=["rustls-tls", "stream", "json"] }
+axum = { version = "0.8", features = ["ws"] }
+async-trait = "0.1"
+anyhow = "1"
+base64 = "0.22"
+futures-util = "0.3"
+hmac = "0.13"
+jiff = { version = "0.2", features = ["serde"] }
+regex = "1"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+sha2 = "0.11"
+thiserror = "2"
+tracing = "0.1"
+uuid = { version = "1", features = ["v4", "serde"] }
+tokio-postgres = "0.7"
+zoo-components = { path = "../../../crates/zoo-components" }
+
+[dev-dependencies]
+tokio = { version = "1", features = ["test-util"] }
+
+[package.metadata.citadel]
+tables = [
+    "app_audit_log",
+    "app_collaborators",
+    "app_context_uses",
+    "app_credentials",
+    "app_deliveries",
+    "app_event_aliases",
+    "app_event_limits",
+    "app_event_types",
+    "app_file_shares",
+    "app_files",
+    "app_function_executions",
+    "app_installations",
+    "app_link_unfurls",
+    "app_oauth_codes",
+    "app_post_grants",
+    "app_rate_limits",
+    "app_responses",
+    "app_socket_presence_limits",
+    "app_socket_sessions",
+    "app_socket_tickets",
+    "app_submitted_files",
+    "app_ui",
+    "app_user_connections",
+    "app_versions",
+    "app_view_contexts",
+    "apps",
+    "mcp_oauth_clients",
+    "mcp_oauth_credentials",
+    "mcp_oauth_grants",
+    "mcp_oauth_registration_capacity",
+]

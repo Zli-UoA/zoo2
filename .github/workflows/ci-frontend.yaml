@@ -9,6 +9,7 @@ on:
   push:
     branches: [main]
     paths:
+      - "proto/**"
       - "frontend/**"
       - "!frontend/src/android-phone/**"
       - "!frontend/vite.android-phone.config.ts"
@@ -28,6 +29,7 @@ on:
       # 言語判定の例文集（frontend/src/lib/translationDetect.corpusSuite.ts が読む）。
       - "client-types/fixtures/translation-detect-corpus.json"
       - "rust-toolchain.toml"
+      - ".cargo/**"
       - "infra/Dockerfile-frontend-deploy*"
       - "infra/frontend-nginx.conf"
       - "infra/csp-hashes.mjs"

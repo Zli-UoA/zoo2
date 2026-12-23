@@ -1,0 +1,23 @@
+:root{color-scheme:light dark;--paper:#f2f3df;--ink:#17372a;--card:#e3efd6;--line:#55735b;--accent:#0d5d44}
+@media(prefers-color-scheme:dark){:root{--paper:#11251e;--ink:#edf6d7;--card:#203c30;--line:#a1c0a3;--accent:#bde88c}}
+:root[data-theme=light]{--paper:#f2f3df;--ink:#17372a;--card:#e3efd6;--line:#55735b;--accent:#0d5d44}
+:root[data-theme=dark]{--paper:#11251e;--ink:#edf6d7;--card:#203c30;--line:#a1c0a3;--accent:#bde88c}
+*{box-sizing:border-box}
+body{margin:0;background:var(--paper);color:var(--ink);font-family:system-ui,sans-serif}
+main{max-width:620px;margin:auto;padding:22px 18px}
+header,footer,nav{display:flex;justify-content:space-between;gap:8px;align-items:center}
+header span{font:700 .78rem ui-monospace,monospace;letter-spacing:.13em}
+a{color:var(--accent);line-height:2.8}
+h1{font-size:clamp(2.3rem,11vw,4rem);line-height:1.02;letter-spacing:-.06em;margin:14px 0}
+.intro{color:var(--line);font-size:.92rem}
+.map{position:relative;aspect-ratio:1.44;isolation:isolate;border-radius:22px;overflow:hidden;background:#315f49}
+.map img,.map canvas{position:absolute;inset:0;width:100%;height:100%}
+.map canvas{touch-action:pan-y}
+.map span{pointer-events:none;position:absolute;background:#17372a;color:#eaf7c5;padding:6px 9px;border-radius:8px;font:700 .75rem ui-monospace,monospace}
+.map-label{top:13px;left:13px}.map-scale{bottom:13px;right:13px}
+.stats{display:grid;grid-template-columns:1fr 1fr;gap:9px;margin:10px 0}
+.stats div{background:var(--card);border-radius:13px;padding:11px 14px}
+.stats span,.stats strong{display:block}.stats span{font-size:.75rem;color:var(--line)}.stats strong{font-size:1.45rem}
+button{min-height:44px;border:1px solid var(--line);background:transparent;color:inherit;border-radius:10px;padding:5px 12px;font:inherit;font-size:.85rem}
+button[aria-pressed=true]{background:var(--accent);color:var(--paper);border-color:transparent}
+footer{margin-top:12px;flex-wrap:wrap}#qr:not([hidden]){display:block;width:156px;image-rendering:pixelated;margin:10px auto}

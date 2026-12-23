@@ -1,3 +1,15 @@
+import {
+  authWorkerStore,
+  readActiveSession,
+  writeActiveSession,
+  type ActiveAuthSession,
+} from "./auth-worker-store";
+import {
+  notifyActiveSessionChanged,
+  withActiveSessionLock,
+  withSessionLock,
+} from "./browser-auth-state";
+import { AUTH_WORKER_IDLE_MS } from "./auth-worker-state";
 import { requestAuthWorker, supportsBrowserRefresh } from "./auth-worker-client";
 import type { AuthWorkerRequest, AuthWorkerResult } from "./auth-worker-protocol";
 import { decodeJwtPayload, audienceIncludes, issuerMatches } from "./jwt";
@@ -33,9 +45,26 @@ export const DEFAULT_OIDC_SCOPE = "openid profile";
 
 /** 期限切れ前に更新を始める余裕。ロングポーリング中の Shape もここで切れ目なく更新される。 */
 const REFRESH_SKEW_MS = 60_000;
+const SHARED_REAUTHORIZATION_WAIT_MS = 30_000;
 
 const DISCOVERY_TIMEOUT_MS = 10_000;
 const TOKEN_TIMEOUT_MS = 10_000;
+const TAB_ONLY_SESSION_KEY = "zoo.oidc.tabOnly";
+
+function persistenceUnavailable(error: unknown): boolean {
+  return (
+    error instanceof DOMException &&
+    [
+      "AbortError",
+      "InvalidStateError",
+      "NotAllowedError",
+      "QuotaExceededError",
+      "SecurityError",
+      "TimeoutError",
+      "UnknownError",
+    ].includes(error.name)
+  );
+}
 
 export class OidcError extends Error {
   readonly code: string;
@@ -77,12 +106,18 @@ export interface ReauthRequest {
   redirectUri: string;
 }
 
+interface CallbackResult {
+  returnTo: string;
+  reusedViewer?: boolean;
+}
+
 export interface OidcTokens {
   accessToken: string;
   refreshToken: string | null;
   /** タブ複製・再読み込みで共有する更新セッション。 */
   refreshSessionId?: string;
   idToken: string | null;
+  refreshOutcomeUnknown?: boolean;
   viewer?: { apiBaseUrl: string; id: string };
   offlineViewerRecord?: string;
   /** epoch ミリ秒。 */
@@ -99,6 +134,7 @@ export interface OidcEnvironment {
   now(): number;
   isOnline?(): boolean;
   supportsRefresh?(): boolean;
+  persistentSession?: boolean;
   /** ブラウザーでは更新を共有ワーカーへ委譲する。テスト環境は直接交換も可能。 */
   authWorker?(request: AuthWorkerRequest): Promise<AuthWorkerResult | null>;
 }
@@ -134,6 +170,7 @@ export function createBrowserEnvironment(): OidcEnvironment {
     isOnline: () => navigator.onLine,
     authWorker: requestAuthWorker,
     supportsRefresh: supportsBrowserRefresh,
+    persistentSession: supportsBrowserRefresh(),
   };
 }
 
@@ -204,12 +241,285 @@ export class OidcClient {
   } | null = null;
   private refreshPromise: Promise<OidcTokens> | null = null;
   private loginPreparation: object | null = null;
-  private callbackRequest: { url: string; promise: Promise<{ returnTo: string }> } | null = null;
+  private callbackRequest: { url: string; promise: Promise<CallbackResult> } | null = null;
   /** login/logout と進行中の refresh/callback の競合を検知する認証操作世代。 */
   private generation = 0;
   private reauthorizeHandler: ReauthorizeHandler | null = null;
   private reauthorizeRequested = false;
   private readonly sessionBinding: string;
+  private activeRevision: string | null = null;
+  private activeSubject: string | undefined;
+  private sharedLoginDeadline: number | null = null;
+  private tabOnly = false;
+  private persistentSessionInitialized = false;
+  private persistentSessionId: string | null = null;
+  private sharedLoggedOut = false;
+  private persistentReset: Promise<void> | null = null;
+
+  get usesPersistentSession(): boolean {
+    return this.environment.persistentSession === true;
+  }
+
+  get isPersistedLogout(): boolean {
+    return this.sharedLoggedOut;
+  }
+
+  get isPersistedLogoutPending(): boolean {
+    return this.usesPersistentSession && !this.tabOnly && isLoggedOut(this.environment.storage);
+  }
+
+  private async readPersistentTokens(pointer: ActiveAuthSession): Promise<OidcTokens | null> {
+    const sessionId = pointer.id;
+    if (pointer.binding !== this.sessionBinding || !sessionId) return null;
+    let saved = await authWorkerStore.get(sessionId);
+    if (saved?.state === "pending") {
+      saved = await withSessionLock(sessionId, () => authWorkerStore.get(sessionId));
+    }
+    const now = this.environment.now();
+    if (
+      !saved?.body ||
+      saved.state === "ended" ||
+      (saved.lastUsedAt ?? 0) <= now - AUTH_WORKER_IDLE_MS ||
+      (!saved.body.refresh_token && (saved.expiresAt ?? 0) <= now)
+    ) {
+      return null;
+    }
+    return {
+      accessToken: saved.body.access_token,
+      refreshToken: saved.state === "ready" ? saved.body.refresh_token || null : null,
+      refreshOutcomeUnknown: saved.state === "pending",
+      refreshSessionId: sessionId,
+      idToken: typeof saved.body.id_token === "string" ? saved.body.id_token : null,
+      expiresAt: saved.expiresAt!,
+      viewer: pointer.viewer,
+      offlineViewerRecord: pointer.offlineViewerRecord,
+    };
+  }
+
+  private applyActiveSession(pointer: ActiveAuthSession, tokens: OidcTokens | null): void {
+    this.activeRevision = pointer.revision;
+    this.activeSubject = pointer.subject;
+    this.persistentSessionId = pointer.id ?? null;
+    this.sharedLoggedOut = pointer.loggedOut === true;
+    this.sharedLoginDeadline = null;
+    this.reauthorizeRequested = false;
+    this.tokens = tokens;
+    clearStoredSession(this.environment.storage);
+  }
+
+  async restoreSession(): Promise<void> {
+    if (!this.environment.persistentSession) return;
+    const generation = this.generation;
+    if (this.environment.storage.getItem(TAB_ONLY_SESSION_KEY) === "1") {
+      this.tabOnly = true;
+      this.sharedLoggedOut = isLoggedOut(this.environment.storage);
+      return;
+    }
+    if (isLoggedOut(this.environment.storage)) {
+      this.persistentSessionInitialized = true;
+      this.sharedLoggedOut = true;
+      this.tokens = null;
+      // A failed logout remains authoritative in this tab across reloads.
+      try {
+        await this.endPersistentSession(undefined, true, generation);
+        if (generation === this.generation) this.clearPersistentLogoutIntent();
+      } catch {
+        // Keep the tab marker so AuthGate can retry the durable logout.
+      }
+      return;
+    }
+    let pointer: ActiveAuthSession | undefined;
+    try {
+      pointer = await readActiveSession();
+    } catch (error) {
+      if (!persistenceUnavailable(error)) throw error;
+      // A new authorization may proceed in this tab, but never restore legacy credentials
+      // when we cannot read the shared logout and account state.
+      if (generation === this.generation) this.tokens = null;
+      return;
+    }
+    if (generation !== this.generation) return;
+    this.persistentSessionInitialized = true;
+    if (!pointer) {
+      if (this.tokens) {
+        // A pre-upgrade tab may already have rotated its token. Preserve its existing row.
+        await this.installPersistentSession(this.tokens, null, true);
+        if ((await readActiveSession())?.id) await this.restoreSession();
+      }
+      return;
+    }
+    const tokens = await this.readPersistentTokens(pointer);
+    const current = await readActiveSession();
+    if (generation !== this.generation) return;
+    if (current?.revision !== pointer.revision) return this.restoreSession();
+    this.applyActiveSession(pointer, tokens);
+    if (!tokens && pointer.id && pointer.binding === this.sessionBinding) {
+      await this.endPersistentSession(pointer.revision, false);
+      if (generation === this.generation && (await readActiveSession())?.id) {
+        await this.restoreSession();
+      }
+    }
+  }
+
+  async checkActiveSession(): Promise<void> {
+    if (this.tabOnly || !this.persistentSessionInitialized || isLoggedOut(this.environment.storage))
+      return;
+    const revision = this.activeRevision;
+    const pointer = await readActiveSession();
+    if (revision !== this.activeRevision || (pointer?.revision ?? null) === revision) return;
+    const sameSubject =
+      this.activeSubject !== undefined &&
+      this.activeSubject === pointer?.subject &&
+      this.sessionBinding === pointer.binding;
+    if (pointer && sameSubject && !pointer.loggedOut) {
+      const tokens = await this.readPersistentTokens(pointer);
+      const current = await readActiveSession();
+      if (revision !== this.activeRevision || current?.revision !== pointer.revision) return;
+      // Preserve the viewer and unsaved UI while another tab reauthorizes.
+      this.generation += 1;
+      this.refreshPromise = null;
+      if (tokens) {
+        this.applyActiveSession(pointer, tokens);
+      } else {
+        this.activeRevision = pointer.revision;
+        this.sharedLoginDeadline =
+          (pointer.reauthorizeAt ?? this.environment.now()) + SHARED_REAUTHORIZATION_WAIT_MS;
+      }
+      return;
+    }
+    this.activeRevision = pointer?.revision ?? null;
+    this.activeSubject = undefined;
+    this.persistentSessionId = null;
+    this.sharedLoginDeadline = null;
+    this.sharedLoggedOut = pointer?.loggedOut === true;
+    this.clearSession(this.sharedLoggedOut ? "logout" : "reset");
+    if (!this.sharedLoggedOut) this.environment.assign(this.currentReturnTo());
+  }
+
+  private async installPersistentSession(
+    tokens: OidcTokens,
+    expected: string | null,
+    migrate = false,
+  ) {
+    const id = tokens.refreshSessionId ?? createState();
+    const generation = this.generation;
+    const subject = tokens.idToken ? decodeJwtPayload(tokens.idToken)?.sub : undefined;
+    const tokenEndpoint = migrate ? "" : (await this.discover()).tokenEndpoint;
+    const installed = await withActiveSessionLock(async () => {
+      const previous = await readActiveSession();
+      if ((previous?.revision ?? null) !== expected) {
+        this.sharedLoggedOut = previous?.loggedOut === true;
+        return false;
+      }
+      const replacedId = previous?.id;
+      const sameSubject =
+        typeof subject === "string" &&
+        previous?.subject === subject &&
+        previous.binding === this.sessionBinding;
+      if (sameSubject) {
+        tokens.viewer ??= previous.viewer;
+        tokens.offlineViewerRecord ??= previous.offlineViewerRecord;
+      }
+      await withSessionLock(replacedId ?? id, async () => {
+        const prior = migrate ? await authWorkerStore.get(id) : undefined;
+        this.assertSessionGeneration(generation);
+        await writeActiveSession(
+          {
+            revision: id,
+            id,
+            binding: this.sessionBinding,
+            subject: typeof subject === "string" ? subject : undefined,
+            viewer: tokens.viewer,
+            offlineViewerRecord: tokens.offlineViewerRecord,
+          },
+          prior
+            ? undefined
+            : {
+                binding: migrate
+                  ? ""
+                  : JSON.stringify([this.issuer, tokenEndpoint, this.clientId, this.resource]),
+                state: "ready",
+                body: {
+                  access_token: tokens.accessToken,
+                  refresh_token: tokens.refreshToken ?? "",
+                  expires_in: Math.max(0, (tokens.expiresAt - this.environment.now()) / 1000),
+                  id_token: tokens.idToken,
+                },
+                expiresAt: tokens.expiresAt,
+                lastUsedAt: this.environment.now(),
+              },
+          replacedId,
+        );
+        this.activeRevision = id;
+        this.activeSubject = typeof subject === "string" ? subject : undefined;
+        this.sharedLoginDeadline = null;
+        this.persistentSessionInitialized = true;
+        this.persistentSessionId = id;
+        this.sharedLoggedOut = false;
+      });
+      return true;
+    });
+    if (installed) {
+      notifyActiveSessionChanged();
+      clearStoredSession(this.environment.storage);
+      this.environment.storage.removeItem(TAB_ONLY_SESSION_KEY);
+      this.tabOnly = false;
+      tokens.refreshSessionId = id;
+    }
+    return installed;
+  }
+
+  private async endPersistentSession(
+    expected: string | null | undefined,
+    loggedOut: boolean,
+    generation?: number,
+  ): Promise<void> {
+    await withActiveSessionLock(async () => {
+      const current = await readActiveSession();
+      if (expected !== undefined && (current?.revision ?? null) !== expected) return;
+      const revision = createState();
+      const id = current?.id;
+      const commit = () => {
+        if (generation !== undefined) this.assertSessionGeneration(generation);
+        return writeActiveSession(
+          loggedOut
+            ? { revision, loggedOut }
+            : { ...current, revision, id: undefined, reauthorizeAt: this.environment.now() },
+          undefined,
+          id,
+        );
+      };
+      if (id) await withSessionLock(id, commit);
+      else await commit();
+      this.activeRevision = revision;
+      this.persistentSessionId = null;
+      this.sharedLoginDeadline = null;
+      this.sharedLoggedOut = loggedOut;
+      if (loggedOut) this.activeSubject = undefined;
+      notifyActiveSessionChanged();
+    });
+  }
+
+  private clearPersistentLogoutIntent(): void {
+    this.environment.storage.removeItem(TAB_ONLY_SESSION_KEY);
+    this.tabOnly = false;
+    clearLoggedOut(this.environment.storage);
+  }
+
+  private async savePersistentViewer(): Promise<void> {
+    const tokens = this.tokens;
+    if (!tokens || !this.persistentSessionId) return;
+    const id = this.persistentSessionId;
+    await withActiveSessionLock(async () => {
+      const pointer = await readActiveSession();
+      if (pointer?.id !== id) return;
+      await writeActiveSession({
+        ...pointer,
+        viewer: tokens.viewer,
+        offlineViewerRecord: tokens.offlineViewerRecord,
+      });
+    });
+  }
 
   constructor(options: OidcClientOptions) {
     this.environment = options.environment ?? createBrowserEnvironment();
@@ -262,7 +572,9 @@ export class OidcClient {
   saveViewer(apiBaseUrl: string, id: string): void {
     if (!this.tokens) return;
     this.tokens.viewer = { apiBaseUrl, id };
-    writeStoredSession(this.environment.storage, this.sessionBinding, this.tokens);
+    if (this.environment.persistentSession && !this.tabOnly)
+      void this.savePersistentViewer().catch(() => {});
+    else writeStoredSession(this.environment.storage, this.sessionBinding, this.tokens);
   }
 
   get offlineViewerRecord(): string | undefined {
@@ -271,10 +583,12 @@ export class OidcClient {
       : undefined;
   }
 
-  saveOfflineViewerRecord(record: string): void {
+  async saveOfflineViewerRecord(record: string): Promise<void> {
     if (!this.tokens) return;
     this.tokens.offlineViewerRecord = record;
-    writeStoredSession(this.environment.storage, this.sessionBinding, this.tokens);
+    if (this.environment.persistentSession && !this.tabOnly)
+      await this.savePersistentViewer().catch(() => {});
+    else writeStoredSession(this.environment.storage, this.sessionBinding, this.tokens);
   }
 
   /**
@@ -399,6 +713,34 @@ export class OidcClient {
     }
     this.refreshPromise = null;
     this.callbackRequest = null;
+    const reset = this.persistentReset;
+    if (reset) {
+      try {
+        await reset;
+      } finally {
+        if (this.persistentReset === reset) this.persistentReset = null;
+      }
+    }
+    this.assertSessionGeneration(generation);
+    let activeRevision: string | null | undefined;
+    let tabOnly = false;
+    if (this.environment.persistentSession) {
+      try {
+        activeRevision = (await readActiveSession())?.revision ?? null;
+      } catch (error) {
+        if (!persistenceUnavailable(error) || this.isPersistedLogoutPending) throw error;
+        tabOnly = true;
+      }
+    }
+    const pending = {
+      state: createState(),
+      nonce: createNonce(),
+      verifier: createVerifier(),
+      returnTo: sanitizeReturnTo(returnTo, new URL(this.redirectUri).pathname),
+      createdAt: this.environment.now(),
+      activeRevision,
+      ...(tabOnly ? { tabOnly } : {}),
+    };
     let endpoints: OidcEndpoints;
     try {
       endpoints = await this.discover();
@@ -409,13 +751,6 @@ export class OidcClient {
       throw cause;
     }
     this.assertSessionGeneration(generation);
-    const pending = {
-      state: createState(),
-      nonce: createNonce(),
-      verifier: createVerifier(),
-      returnTo: sanitizeReturnTo(returnTo, new URL(this.redirectUri).pathname),
-      createdAt: this.environment.now(),
-    };
     let challenge: string;
     try {
       challenge = await createChallenge(pending.verifier);
@@ -526,7 +861,7 @@ export class OidcClient {
    * 共有する（React StrictMode の effect 二重実行や再マウントで state を
    * 二重消費しないため）。
    */
-  handleCallback(url: string = this.environment.href): Promise<{ returnTo: string }> {
+  handleCallback(url: string = this.environment.href): Promise<CallbackResult> {
     if (this.pendingLogoutOperation) {
       return Promise.reject(new OidcError("session_reset", "ログアウトの完了処理中です"));
     }
@@ -538,7 +873,7 @@ export class OidcClient {
     return promise;
   }
 
-  private async performCallback(url: string): Promise<{ returnTo: string }> {
+  private async performCallback(url: string): Promise<CallbackResult> {
     const generation = this.generation;
     let loggedOut: boolean;
     try {
@@ -621,12 +956,35 @@ export class OidcClient {
     if (this.generation !== generation) {
       throw new OidcError("session_reset", "セッションが破棄されました");
     }
+    const returnTo = sanitizeReturnTo(pending.returnTo, new URL(this.redirectUri).pathname);
+    let tabOnly = pending.tabOnly === true;
+    if (this.environment.persistentSession && !tabOnly) {
+      try {
+        if (!(await this.installPersistentSession(tokens, pending.activeRevision ?? null))) {
+          await this.restoreSession();
+          this.assertSessionGeneration(generation);
+          if (!this.tokens) throw new OidcError("session_reset", "セッションが破棄されました");
+          return { returnTo, reusedViewer: true };
+        }
+      } catch (error) {
+        if (!persistenceUnavailable(error) || pending.activeRevision != null) throw error;
+        tabOnly = true;
+      }
+      this.assertSessionGeneration(generation);
+    }
+    if (!this.environment.persistentSession || tabOnly) {
+      if (tabOnly) {
+        tokens.refreshToken = null;
+        this.environment.storage.setItem(TAB_ONLY_SESSION_KEY, "1");
+        this.tabOnly = true;
+      }
+      writeStoredSession(this.environment.storage, this.sessionBinding, tokens);
+    }
     this.tokens = tokens;
-    writeStoredSession(this.environment.storage, this.sessionBinding, this.tokens);
     this.generation += 1;
 
     this.reauthorizeRequested = false;
-    return { returnTo: sanitizeReturnTo(pending.returnTo, new URL(this.redirectUri).pathname) };
+    return { returnTo, ...(tokens.offlineViewerRecord ? { reusedViewer: true } : {}) };
   }
 
   /**
@@ -636,7 +994,46 @@ export class OidcClient {
    * 再認可を始めた時点でまだ期限内なら、遷移が始まるまでのリクエストに
    * 使えるようトークンを返す。期限を過ぎていればキャッシュを捨てて null を返す。
    */
-  async getAccessToken(): Promise<string | null> {
+  async isRejectedTokenCurrent(token: string | null): Promise<boolean> {
+    if (this.environment.persistentSession) await this.checkActiveSession();
+    if (this.sharedLoginDeadline !== null) return false;
+    const tokens = this.tokens;
+    if (!tokens || token !== tokens.accessToken) return false;
+    if (!this.persistentSessionId) return true;
+    const sessionId = this.persistentSessionId;
+    const row = await withSessionLock(sessionId, () => authWorkerStore.get(sessionId));
+    return tokens === this.tokens && (!row?.body || row.body.access_token === token);
+  }
+
+  async recoverUnauthorized(rejected: string | null): Promise<string | null> {
+    if (this.environment.persistentSession) await this.checkActiveSession();
+    this.assertSharedLoginReady();
+    if (!this.tokens) return null;
+    if (this.environment.isOnline?.() === false) {
+      throw new OidcError("token_request_failed", "ネットワークに接続できません");
+    }
+    if (!rejected) return null;
+    if (this.tokens.accessToken !== rejected && this.tokens.expiresAt > this.environment.now()) {
+      return this.tokens.accessToken;
+    }
+    if (!this.tokens.refreshToken) return null;
+    return this.getAccessToken(rejected);
+  }
+
+  private assertSharedLoginReady(): void {
+    if (this.sharedLoginDeadline === null) return;
+    if (
+      this.environment.now() >= this.sharedLoginDeadline &&
+      this.environment.isOnline?.() !== false
+    ) {
+      this.requestReauthorization();
+    }
+    throw new OidcError("session_reset", "別のタブでログインを更新しています");
+  }
+
+  async getAccessToken(rejected?: string): Promise<string | null> {
+    if (this.environment.persistentSession) await this.checkActiveSession();
+    this.assertSharedLoginReady();
     const tokens = this.tokens;
     if (!tokens) {
       return null;
@@ -644,7 +1041,7 @@ export class OidcClient {
     const generation = this.generation;
     const remaining = tokens.expiresAt - this.environment.now();
     if (this.loginPreparation) return remaining > 0 ? tokens.accessToken : null;
-    if (remaining > REFRESH_SKEW_MS) {
+    if (remaining > REFRESH_SKEW_MS && tokens.accessToken !== rejected) {
       return tokens.accessToken;
     }
     // 保存済み履歴を読んでいる間は認可・更新の通信を始めない。
@@ -654,7 +1051,7 @@ export class OidcClient {
     }
     if (!tokens.refreshToken) {
       if (remaining > 0) {
-        this.requestReauthorization();
+        if (!tokens.refreshOutcomeUnknown) this.requestReauthorization();
         return tokens.accessToken;
       }
       if (this.generation === generation && this.tokens === tokens) {
@@ -667,23 +1064,46 @@ export class OidcClient {
     // Discovery can be retried without risking reuse of a rotating refresh token.
     const { tokenEndpoint } = await this.discover();
     if (this.generation !== generation) return null;
-    if (this.tokens !== tokens) return this.getAccessToken();
+    if (this.tokens !== tokens) return this.getAccessToken(rejected);
     try {
-      const refreshed = await this.refreshTokens(tokenEndpoint);
+      const refreshed = await this.refreshTokens(tokenEndpoint, rejected);
       return refreshed.expiresAt > this.environment.now() ? refreshed.accessToken : null;
-    } catch {
-      if (this.generation === generation && this.tokens === tokens) {
+    } catch (error) {
+      if (this.generation !== generation) return null;
+      if (this.tokens !== tokens) return this.getAccessToken(rejected);
+      const code =
+        error instanceof OidcError ? error.code : error instanceof Error ? error.message : null;
+      const expired = tokens.expiresAt <= this.environment.now();
+      const ended =
+        code === "invalid_grant" || code === "session_ended" || code === "session_mismatch";
+      const uncertain = code === "refresh_outcome_unknown";
+      if (ended || (uncertain && (expired || rejected !== undefined))) {
         this.resetSession("expired");
         this.requestReauthorization();
+        return null;
       }
-
-      return null;
+      if (!expired && rejected === undefined) {
+        if (uncertain) {
+          this.tokens = { ...tokens, refreshToken: null, refreshOutcomeUnknown: true };
+        }
+        return tokens.accessToken;
+      }
+      throw error;
     }
   }
 
   resetSession(reason: "reset" | "expired" = "reset"): void {
+    if (this.environment.persistentSession && this.persistentSessionId) {
+      // Removing the row invalidates the pointer. A concurrent login uses a different row.
+      this.persistentReset = this.endPersistentSession(this.activeRevision, false);
+      void this.persistentReset.catch(() => {});
+    }
+    this.clearSession(reason);
+  }
+
+  private clearSession(reason: "logout" | "reset" | "expired"): void {
     const refreshSessionId = this.tokens?.refreshSessionId;
-    if (refreshSessionId && this.environment.authWorker) {
+    if (refreshSessionId && this.environment.authWorker && !this.environment.persistentSession) {
       // ローカル状態の破棄は同期で行い、保存先の資格情報も終了する。
       void this.environment
         .authWorker({ kind: "logout", sessionId: refreshSessionId })
@@ -707,9 +1127,9 @@ export class OidcClient {
    * refresh_token でアクセストークンを更新する。同時呼び出しは 1 回のリクエストに
    * 集約する（IdP によっては refresh token の再利用を検知するとセッションを失効させるため）。
    */
-  private refreshTokens(tokenEndpoint: string): Promise<OidcTokens> {
+  private refreshTokens(tokenEndpoint: string, rejectedAccessToken?: string): Promise<OidcTokens> {
     if (!this.refreshPromise) {
-      const refresh = this.performRefresh(tokenEndpoint);
+      const refresh = this.performRefresh(tokenEndpoint, rejectedAccessToken);
       const shared = refresh.finally(() => {
         if (this.refreshPromise === shared) this.refreshPromise = null;
       });
@@ -718,7 +1138,10 @@ export class OidcClient {
     return this.refreshPromise;
   }
 
-  private async performRefresh(tokenEndpoint: string): Promise<OidcTokens> {
+  private async performRefresh(
+    tokenEndpoint: string,
+    rejectedAccessToken?: string,
+  ): Promise<OidcTokens> {
     const current = this.tokens;
     const refreshToken = current?.refreshToken;
     if (!refreshToken) {
@@ -743,8 +1166,12 @@ export class OidcClient {
           clientId: this.clientId,
           resource: this.resource,
           refreshToken,
+          rejectedAccessToken,
         })
-      : await this.requestToken(body, tokenEndpoint);
+      : await this.requestToken(body, tokenEndpoint).catch((error: unknown) => {
+          if (error instanceof OidcError && error.code === "invalid_grant") throw error;
+          throw new OidcError("refresh_outcome_unknown", "更新結果を確認できません");
+        });
     if (!responseBody) throw new OidcError("invalid_token_response", "更新結果がありません");
     // refresh 応答に id_token が無い IdP でも、logout の id_token_hint 用に
     // 前回の値を引き継ぐ。
@@ -771,7 +1198,9 @@ export class OidcClient {
     const offlineViewerRecord = this.offlineViewerRecord;
     if (offlineViewerRecord) tokens.offlineViewerRecord = offlineViewerRecord;
     this.tokens = tokens;
-    writeStoredSession(this.environment.storage, this.sessionBinding, tokens);
+    if (!this.environment.persistentSession) {
+      writeStoredSession(this.environment.storage, this.sessionBinding, tokens);
+    }
     return tokens;
   }
 
@@ -815,7 +1244,16 @@ export class OidcClient {
     }
     const listenersInvalidated = notifyAuthSessionEnded("logout");
     let workerCleared = true;
-    if (logoutOperation.refreshSessionId && this.environment.authWorker) {
+    if (this.environment.persistentSession && !this.tabOnly) {
+      try {
+        await this.persistentReset?.catch(() => {});
+        this.persistentReset = null;
+        await this.endPersistentSession(undefined, true, generation);
+        if (this.generation === generation) this.clearPersistentLogoutIntent();
+      } catch {
+        workerCleared = false;
+      }
+    } else if (!this.tabOnly && logoutOperation.refreshSessionId && this.environment.authWorker) {
       try {
         await this.environment.authWorker({
           kind: "logout",

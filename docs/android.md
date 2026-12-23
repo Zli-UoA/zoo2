@@ -42,7 +42,18 @@ Session のある所では `t("キー")`、通知や更新の処理など Contex
 設定の言語一覧の先頭の「端末の言語に従う」（`language.system`）は、言語を選んでいないときに選択中になり、端末の言語から決めた言語を添えます。選ぶと保存した言語を消し、端末の言語から決め直します。
 Android だけの文言は `android.*` に置き、7 言語すべてに入れます。
 `TranslationKeysTest` が、コードで使うキーが 7 言語の辞書にそろっているかを確かめます。
-CI Android はビルド・テスト・lint を実行し、debug APK を artifact に保存します。
+CI Android はビルド・テスト・lint を実行し、debug APK を artifact に保存します。単独ビューア専用ファイルだけの追加・編集ではビルド、APK の組み立て、画面撮影を省きます。
+
+### Android CI の検証範囲
+
+PR・マージキュー・main への push で、差分が次の4ファイルの追加・編集だけなら、単独ビューアのスモークテストを実行します。
+
+- `frontend/src/media-preview-entry.tsx`
+- `frontend/media-preview.html`
+- `frontend/vite.media-preview.config.ts`
+- `frontend/scripts/media-preview-bundle.test.mjs`
+
+削除・改名や共有設定など、他の差分を含む CI Android の実行では、Gradle ビルド、APK の組み立て、画面撮影を行います。
 
 ## SIP・DM通話とAndroid Telecom
 
@@ -315,7 +326,8 @@ production の `backend.yaml` の `env` にあり、Android の client ID（`129
 - main への push で CI Android が起動する条件は、ワークフローの `push.paths` に定義します。
   署名済み release APK を GitHub Releases へ配布するのは、その差分が
   [APK の公開対象パス](../.github/scripts/android-release-paths.mjs) に一致し、テストと lint が通った場合です。
-  単独ビューアや通話テストだけの変更では CI を実行し、APK の配布はスキップします。
+  [単独ビューア専用の4ファイル](#android-ci-の検証範囲)だけの追加・編集では、スモークテストを実行し、Gradle ビルド、APK の組み立てと配布、画面撮影を省きます。
+  通話テストだけの変更では Android の検証を実行し、APK の配布を省きます。
   main の CI Android を `workflow_dispatch` で手動実行して配布することもできます。
 - GitHub Releases にはビルドごとに `android-main-v0000000524` のようなタグで公開します。
   APK 名も `zoo-android-main-v0000000524.apk` と `zoo-android-main-v0000000524-arm64-v8a.apk` のように

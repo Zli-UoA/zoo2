@@ -2,6 +2,8 @@
 //! (デバウンス・最短間隔・待ち `not_before` を前倒ししないこと) を、モックの Slack API で確かめる。
 //! 時間のかかる待ちは、DB の日時を書き換えて進める (sleep しない)。
 
+#[path = "support/test_db.rs"]
+mod test_db;
 use axum::{
     Router,
     body::{Body, to_bytes},
@@ -11,15 +13,14 @@ use base64::Engine;
 use hmac::{Hmac, KeyInit, Mac};
 use serde_json::{Value, json};
 use sha2::Sha256;
+use test_db::query;
 use tower::ServiceExt;
 use wiremock::{
     Mock, MockServer, ResponseTemplate,
     matchers::{method, path, query_param},
 };
 
-use backend::{
-    apps::query, config::Config, db::init_db, routes::create_router, slack::sync, state::AppState,
-};
+use backend::{config::Config, db::init_db, routes::create_router, state::AppState};
 
 const SECRET: &str = "test-signing-secret";
 
@@ -1107,3 +1108,8 @@ async fn test_a_running_channel_with_a_ripe_wake_is_not_put_first() -> anyhow::R
     );
     Ok(())
 }
+
+use slack_domain::sync;
+
+#[path = "support/slack_domain.rs"]
+mod slack_domain;

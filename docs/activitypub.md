@@ -101,7 +101,8 @@ export DATABASE_URL=postgres://...
 cargo test --test activitypub_test --test home_test -- --test-threads=1
 
 # 同じ環境変数で、模擬配送先への署名付き送信・再送・順序維持も検証
-cargo test --lib activitypub:: -- --include-ignored --test-threads=1
+cargo test -p citadel-federation --lib
+cargo test -p backend --lib activitypub:: -- --include-ignored --test-threads=1
 ```
 
 実サービスのMastodon・Misskeyとの相互接続試験は別途必要です。現時点では独立したDM、引用リポスト、添付ファイルの連合、外部返信のチャンネル取り込み、ローカルユーザー同士のFollow、共有Inbox、NodeInfo、Actor移行・鍵ローテーションの管理UIは対象外です。外部Actorの鍵は5分キャッシュします。鍵変更時は再取得まで検証が失敗する場合があります。
@@ -134,7 +135,7 @@ Homeの投稿下のリアクションボタンから絵文字を選択できま�
 - フォロワー限定Note・受信者限定の外部Noteの閲覧とリアクション、通知のユーザー間隔離・既読権限。
 - OpenSSLで独立に組み立てた受信署名と、模擬HTTPサーバーへの署名付きAccept/Reject/Like/Undoの実バイト列・Content-Typeの照合。署名方式は既存のMastodon互換HTTP Signatureで、RFC 9421形式は未対応です。
 
-`backend/tests/activitypub_test.rs` と `backend/src/activitypub/tests.rs` が主な検証箇所です。上記のコマンドでDBを必要とする試験を明示的に実行します。実際のMastodon・Misskeyとの相互接続試験は未実施です。
+連合の実装と単体テストは `backend/domains/federation/src/activitypub/`、HTTP と DB の結合テストは `backend/tests/activitypub_test.rs` と backend の `activitypub::tests` にあります。上記のコマンドでDBを必要とする試験を明示的に実行します。実際のMastodon・Misskeyとの相互接続試験は未実施です。
 
 互換性の制限として、Actor・公開鍵・Inbox・followers・受信Activity/NoteのIDは同一オリジンの構成に限定します。これらが別オリジンとなるサーバーや、独自JSON-LD表現を含むすべての実装との互換性は保証していません。
 

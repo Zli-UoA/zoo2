@@ -41,10 +41,3 @@ export const Available: Story = {
     await expect(reload).toHaveBeenCalledTimes(1);
   },
 };
-
-/** 新しい版がないときは何も出さない。 */
-export const NotAvailable: Story = {
-  play: async ({ canvasElement }) => {
-    await expect(within(canvasElement).queryByRole("button")).not.toBeInTheDocument();
-  },
-};

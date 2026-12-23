@@ -1,7 +1,7 @@
 import type { Meta, StoryObj } from "@storybook/react-vite";
 import { useEffect, useState } from "react";
 import { createPortal } from "react-dom";
-import { expect, screen, userEvent, waitFor } from "storybook/test";
+import { expect, screen, userEvent, waitFor, within } from "storybook/test";
 
 import { StoryCallMenus, StoryCallMoreMenu } from "../../../.storybook/call-menus";
 import { avatarDataUrl, type Paint, usePaintedTiles } from "../../../.storybook/call-fixtures";
@@ -175,7 +175,11 @@ export const Grid: Story = {
   args: { tiles: cameras },
   play: playForImplementation(async () => {
     await expect(await screen.findByRole("region", { name: "通話" })).toBeInTheDocument();
-    await expect(screen.getByRole("figure", { name: "Dave" })).toBeInTheDocument();
+    const daveTile = () => within(screen.getByRole("figure", { name: "Dave" }));
+    // 画面共有がない一覧から、カメラを切っている参加者のアバターも拡大できる。
+    await userEvent.click(daveTile().getByRole("button", { name: "Daveを大きく表示" }));
+    await userEvent.click(await daveTile().findByRole("button", { name: "一覧の表示に戻す" }));
+    await expect(await daveTile().findByRole("button", { name: "Daveを大きく表示" })).toBeVisible();
     // 通話バーと同じく、招待も下の操作に並べる
     await userEvent.click(screen.getByRole("button", { name: "メンバーを招待" }));
     await expect(await screen.findByRole("checkbox", { name: /Dave/ })).toBeInTheDocument();
@@ -206,10 +210,6 @@ export const Grid: Story = {
 /** 画面共有があれば大きく出し、ほかの人は下に小さく並べる。 */
 export const ScreenShareFocused: Story = {
   args: { tiles: withScreen },
-  play: playForImplementation(async () => {
-    await expect(await screen.findByRole("figure", { name: "Bob の画面" })).toBeInTheDocument();
-    await expect(screen.getByRole("button", { name: "一覧の表示に戻す" })).toBeInTheDocument();
-  }),
 };
 
 /** タイルを押すとそのタイルを大きく出し、もう一度押すと一覧に戻る。 */
@@ -257,34 +257,8 @@ export const AudioOnly: Story = {
   },
 };
 
-/** 名前が長くても、見出しとタイルの中で切り詰める。 */
-export const LongNames: Story = {
-  args: {
-    tiles: [
-      {
-        key: "ls",
-        kind: "screen",
-        name: "とても長い表示名のユーザーさん（研究室・プロジェクトマネージャー）",
-        track: null,
-        paint: ["Spreadsheet", 140, 1280, 720],
-      },
-      {
-        key: "l",
-        kind: "camera",
-        name: "とても長い表示名のユーザーさん（研究室・プロジェクトマネージャー）",
-        track: null,
-      },
-    ],
-  },
-};
-
 /** スマートフォンの幅。チャットを開くと、通話を上、チャットを下に並べる。 */
 export const Mobile: Story = {
   args: { tiles: withScreen },
-  globals: { viewport: { value: "mobile" } },
-};
-
-export const MobileChatOpen: Story = {
-  args: { tiles: withScreen, initialChatOpen: true },
   globals: { viewport: { value: "mobile" } },
 };

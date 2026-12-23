@@ -3,6 +3,8 @@
 //! zoobot は固定の ID の 1 行なので、環境の DB（開発用の DB を兼ねる）では動かさない。`DATABASE_URL` のサーバーに
 //! 使い捨ての DB を作り、全マイグレーションを当ててから、その DB だけで zoobot を承認・無効化する（開発で承認して
 //! 使っている zoobot のトークン・投稿グラント・チャンネル参加を失効させず、承認待ちの DB に承認済みの状態も残さない）。
+#[path = "support/test_db.rs"]
+mod test_db;
 use axum::{
     Router,
     body::{Body, to_bytes},
@@ -188,7 +190,7 @@ async fn req(
 async fn sql(state: &AppState, statement: &str, params: &[&str]) -> anyhow::Result<Vec<Value>> {
     let mut db = state.db.clone();
     let mut tx = db.transaction().await?;
-    let rows = backend::apps::query(&mut tx, statement, params).await?;
+    let rows = crate::test_db::query(&mut tx, statement, params).await?;
     tx.commit().await?;
     Ok(rows)
 }
@@ -233,13 +235,13 @@ async fn approve(router: &Router, admin: &str) {
 async fn migrate(state: &AppState, statement: &str, params: &[&str]) -> anyhow::Result<Vec<Value>> {
     let mut db = state.db.clone();
     let mut tx = db.transaction().await?;
-    backend::apps::query(
+    crate::test_db::query(
         &mut tx,
         "SELECT json_build_object('on',set_config('zoo.system_app_migration','on',true))::text",
         &[],
     )
     .await?;
-    let rows = backend::apps::query(&mut tx, statement, params).await?;
+    let rows = crate::test_db::query(&mut tx, statement, params).await?;
     tx.commit().await?;
     Ok(rows)
 }
@@ -290,6 +292,58 @@ async fn zoobot_is_seeded_pending_undeletable_and_keeps_credentials_on_widening_
         run(config)
     })
     .await
+}
+
+async fn check_standard_zap(state: &AppState, router: &Router, admin: &str) -> anyhow::Result<()> {
+    use backend::apps::hash;
+    let base = format!("/api/zap/{ZOOBOT_APP}");
+    let digest = hash(&format!("index.html\n{}\n", hash("x")));
+    let definition = json!({
+        "manifest": {"api":2,"entry":"index.html","sha256":digest,"bytes":1},
+        "files": {"index.html":"eA=="}
+    });
+    let (status, body) = req(
+        router,
+        "POST",
+        &format!("{base}/versions"),
+        admin,
+        json!({"label":"1", "definition":definition}),
+    )
+    .await;
+    assert_eq!(status, StatusCode::FORBIDDEN, "{body}");
+
+    // 制限導入前の公開版を使い捨て DB にだけ再現する。
+    let version = Uuid::new_v4().to_string();
+    sql(
+        state,
+        "INSERT INTO zap_versions(app_id,id,label,definition,status)
+        VALUES($1,$2,'legacy',$3,'approved') RETURNING '{}'::text",
+        &[ZOOBOT_APP, &version, &definition.to_string()],
+    )
+    .await?;
+    let release = sql(
+        state,
+        "INSERT INTO zap_releases(app_id,version_id,installation_revision)
+        SELECT app_id,$2,revision FROM app_installations WHERE app_id=$1 AND active
+        RETURNING json_build_object('version_id', version_id, 'release_id', release_id)::text",
+        &[ZOOBOT_APP, &version],
+    )
+    .await?;
+    for operation in ["submit", "approve", "reject", "publish"] {
+        let path = format!("{base}/versions/{version}/{operation}");
+        let (status, body) = req(router, "POST", &path, admin, Value::Null).await;
+        assert_eq!(status, StatusCode::FORBIDDEN, "{operation}: {body}");
+    }
+    let (status, body) = req(
+        router,
+        "POST",
+        &format!("{base}/stop"),
+        admin,
+        release[0].clone(),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    Ok(())
 }
 
 async fn run(config: Config) -> anyhow::Result<()> {
@@ -366,6 +420,7 @@ async fn run(config: Config) -> anyhow::Result<()> {
     approve(&router, admin).await;
     let app = detail(&router, admin).await;
     assert_eq!(app["status"], "installed");
+    check_standard_zap(&state, &router, admin).await?;
     // 承認で、標準 App のレート上限（600/分）がインストールに入る。
     assert_eq!(app["installation"]["rate_limit_per_minute"], 600, "{app}");
     // 承認で、トリガーが Bot をメンションでき、新規 DM の宛先候補に出せる（bot_dm_enabled）ようにする。

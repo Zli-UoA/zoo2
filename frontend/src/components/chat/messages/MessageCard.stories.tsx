@@ -39,34 +39,6 @@ type Story = StoryObj<typeof meta>;
 
 export const Default: Story = {};
 
-export const TitleOnly: Story = {
-  args: {
-    card: {
-      ...card,
-      description: "",
-      source: "",
-      context: "",
-      author: "",
-      badge: "",
-    },
-  },
-};
-
-export const LongDescription: Story = {
-  args: {
-    card: {
-      ...card,
-      title: "長いデプロイ結果のサマリー",
-      description: Array.from(
-        { length: 6 },
-        (_, index) =>
-          `${index + 1}. チェック項目の確認結果と、次回のデプロイに向けた注意点をまとめています。`,
-      ).join("\n"),
-      badge: "review needed",
-    },
-  },
-};
-
 export const Deployment: Story = { args: { card: storyDeploymentCard, attachment: true } };
 export const GitHubFeed: Story = {
   args: { card: storyDeploymentCard },

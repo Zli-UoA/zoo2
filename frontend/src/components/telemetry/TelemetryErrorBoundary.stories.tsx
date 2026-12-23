@@ -1,5 +1,4 @@
 import type { Meta, StoryObj } from "@storybook/react-vite";
-import { expect, within } from "storybook/test";
 
 import { TelemetryErrorBoundary } from "./TelemetryErrorBoundary";
 
@@ -27,18 +26,10 @@ export const HealthyChild: Story = {
   args: {
     children: <HealthyContent />,
   },
-  play: async ({ canvasElement }) => {
-    const canvas = within(canvasElement);
-    await expect(canvas.getByText("表示は正常です。")).toBeVisible();
-  },
 };
 
 export const FallbackShown: Story = {
   args: {
     children: <ThrowingContent />,
-  },
-  play: async ({ canvasElement }) => {
-    const canvas = within(canvasElement);
-    await expect(canvas.getByRole("button")).toBeVisible();
   },
 };

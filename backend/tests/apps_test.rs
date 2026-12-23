@@ -1,9 +1,12 @@
+#[path = "support/test_db.rs"]
+mod test_db;
 use axum::{
     Router,
     body::{Body, to_bytes},
     http::{Request, StatusCode},
 };
 use backend::{config::Config, db::init_db, routes::create_router, state::AppState};
+use citadel_apps::test_support::delivery as delivery_test;
 use serde_json::{Value, json};
 use tower::ServiceExt;
 use uuid::Uuid;
@@ -157,7 +160,7 @@ async fn app_approval_auth_channel_events_and_revocation() -> anyhow::Result<()>
     );
     let mut database = db.clone();
     let mut tx = database.transaction().await?;
-    let installs = backend::apps::query(
+    let installs = crate::test_db::query(
         &mut tx,
         "SELECT json_build_object('id',id)::text FROM app_installations WHERE app_id=$1",
         &[id],
@@ -165,9 +168,7 @@ async fn app_approval_auth_channel_events_and_revocation() -> anyhow::Result<()>
     .await?;
     let installation = installs[0]["id"].as_str().unwrap();
     drop(tx);
-    let event = backend::apps::delivery::claim(&db, installation)
-        .await?
-        .unwrap();
+    let event = delivery_test::claim(&db, installation).await?.unwrap();
     assert_eq!(event["event"]["type"], "message.created");
     assert_eq!(event["event"]["actor_id"], owner);
     let (status, users) = req(&app, "GET", "/api/users", &owner, Value::Null).await;
@@ -644,7 +645,7 @@ async fn mcp_oauth_posts_as_the_user_and_enforces_audience_and_grant() -> anyhow
     assert_eq!(status, StatusCode::OK, "{result}");
     let mut db = state.db.clone();
     let mut exit = db.transaction().await?;
-    let pid = backend::apps::one(&mut exit,
+    let pid = crate::test_db::one(&mut exit,
         "DELETE FROM channel_user WHERE channel_id=$1 AND user_id=$2 RETURNING to_json(pg_backend_pid()::text)::text",
         &[&public_channel, &owner]).await?;
     let pending = req(
@@ -663,7 +664,7 @@ async fn mcp_oauth_posts_as_the_user_and_enforces_audience_and_grant() -> anyhow
         result = tokio::time::timeout(std::time::Duration::from_secs(5), async {
             loop {
                 let mut observer = observer.transaction().await?;
-                let result = backend::apps::one(&mut observer,
+                let result = crate::test_db::one(&mut observer,
                     "SELECT to_json(EXISTS(SELECT 1 FROM pg_stat_activity WHERE wait_event_type='Lock' AND $1::text::integer = ANY(pg_blocking_pids(pid))))::text",
                     &[pid.as_str().unwrap()]).await;
                 drop(observer);
@@ -824,7 +825,7 @@ async fn mcp_oauth_posts_as_the_user_and_enforces_audience_and_grant() -> anyhow
     assert_eq!(result["data"]["mcp_app_name"], "MCP");
     assert_eq!(result["data"]["user_id"], owner);
     let mut tx = db.transaction().await?;
-    let usage = backend::apps::one(
+    let usage = crate::test_db::one(
         &mut tx,
         "SELECT json_build_object('used',used)::text FROM mcp_oauth_registration_capacity WHERE singleton",
         &[],
@@ -966,7 +967,7 @@ async fn private_ui_trigger_binding_and_transactional_events() -> anyhow::Result
     assert_eq!(status, StatusCode::OK, "{invocation}");
     let mut db = state.db.clone();
     let mut tx = db.transaction().await?;
-    let row = backend::apps::one(
+    let row = crate::test_db::one(
         &mut tx,
         "SELECT payload::jsonb::text FROM app_deliveries WHERE event_id=$1",
         &[invocation["event_id"].as_str().unwrap()],
@@ -1200,22 +1201,22 @@ async fn private_ui_trigger_binding_and_transactional_events() -> anyhow::Result
     let mut db = state.db.clone();
     let mut tx = db.transaction().await?;
     let check = "SELECT json_build_object('allowed',app_delivery_allowed(d))::text FROM app_deliveries d WHERE d.event_id=$1";
-    backend::apps::one(
+    crate::test_db::one(
         &mut tx,
         "UPDATE channels SET is_private=true WHERE id=$1 RETURNING '{}'::text",
         &[&channel],
     )
     .await?;
-    let private = backend::apps::one(&mut tx, check, &[home_event]).await?;
+    let private = crate::test_db::one(&mut tx, check, &[home_event]).await?;
     // The bot stays in the channel through the conversion, which needs an E2EE grant.
-    backend::apps::one(&mut tx,"INSERT INTO e2ee_bot_grants(channel_id,bot_user_id,granted_by) SELECT $2,bot_user_id,$3 FROM apps WHERE id=$1 RETURNING '{}'::text",&[&id,&channel,&owner]).await?;
-    backend::apps::one(
+    crate::test_db::one(&mut tx,"INSERT INTO e2ee_bot_grants(channel_id,bot_user_id,granted_by) SELECT $2,bot_user_id,$3 FROM apps WHERE id=$1 RETURNING '{}'::text",&[&id,&channel,&owner]).await?;
+    crate::test_db::one(
         &mut tx,
         "UPDATE channels SET encrypted=true WHERE id=$1 RETURNING '{}'::text",
         &[&channel],
     )
     .await?;
-    let encrypted = backend::apps::one(&mut tx, check, &[home_event]).await?;
+    let encrypted = crate::test_db::one(&mut tx, check, &[home_event]).await?;
     drop(tx);
     assert_eq!(private["allowed"], true);
     assert_eq!(encrypted["allowed"], false);
@@ -1232,7 +1233,7 @@ async fn private_ui_trigger_binding_and_transactional_events() -> anyhow::Result
     .await?;
     tx.rollback().await?;
     let mut tx = db.transaction().await?;
-    let v=backend::apps::one(&mut tx,"SELECT json_build_object('count',count(*))::text FROM app_deliveries WHERE payload::jsonb->'data'->>'id'=$1",&[&rolled_back]).await?;
+    let v=crate::test_db::one(&mut tx,"SELECT json_build_object('count',count(*))::text FROM app_deliveries WHERE payload::jsonb->'data'->>'id'=$1",&[&rolled_back]).await?;
     assert_eq!(v["count"], 0);
     Ok(())
 }
@@ -1289,11 +1290,11 @@ async fn websocket_delivery_ack_and_single_use_ticket() -> anyhow::Result<()> {
     ))
     .await?;
     tokio::time::timeout(std::time::Duration::from_secs(2),async{
- loop{let mut db=state.db.clone();let mut tx=db.transaction().await.unwrap();let v=backend::apps::one(&mut tx,"SELECT json_build_object('acked',acked_at IS NOT NULL)::text FROM app_deliveries WHERE id=$1",&[event["delivery_id"].as_str().unwrap()]).await.unwrap();if v["acked"]==true{break;}tokio::time::sleep(std::time::Duration::from_millis(20)).await;}
+ loop{let mut db=state.db.clone();let mut tx=db.transaction().await.unwrap();let v=crate::test_db::one(&mut tx,"SELECT json_build_object('acked',acked_at IS NOT NULL)::text FROM app_deliveries WHERE id=$1",&[event["delivery_id"].as_str().unwrap()]).await.unwrap();if v["acked"]==true{break;}tokio::time::sleep(std::time::Duration::from_millis(20)).await;}
  }).await?;
     let mut db = state.db.clone();
     let mut tx = db.transaction().await?;
-    backend::apps::one(
+    crate::test_db::one(
         &mut tx,
         "UPDATE apps SET status='disabled' WHERE id=$1 RETURNING '{}'::text",
         &[&id],
@@ -1388,7 +1389,7 @@ async fn reapproval_invalidates_old_codes_tokens_and_queued_events() -> anyhow::
     assert_eq!(req(&app,"POST","/api/apps/oauth/token",&owner,json!({"grant_type":"authorization_code","code":code,"redirect_uri":"https://example.com/callback","code_verifier":verifier})).await.0,StatusCode::UNAUTHORIZED);
     let mut db = state.db.clone();
     let mut tx = db.transaction().await?;
-    let row = backend::apps::one(
+    let row = crate::test_db::one(
         &mut tx,
         "SELECT json_build_object('id',id)::text FROM app_installations WHERE app_id=$1",
         &[&id],
@@ -1396,7 +1397,7 @@ async fn reapproval_invalidates_old_codes_tokens_and_queued_events() -> anyhow::
     .await?;
     drop(tx);
     assert!(
-        backend::apps::delivery::claim(&state.db, row["id"].as_str().unwrap())
+        delivery_test::claim(&state.db, row["id"].as_str().unwrap())
             .await?
             .is_none()
     );
@@ -1428,7 +1429,7 @@ async fn command_suggestions_only_include_available_approved_installations() -> 
     );
     let mut db = state.db.clone();
     let mut tx = db.transaction().await?;
-    let bot = backend::apps::one(
+    let bot = crate::test_db::one(
         &mut tx,
         "SELECT json_build_object('id',bot_user_id)::text FROM apps WHERE id=$1",
         &[&id],
@@ -1486,7 +1487,7 @@ async fn command_suggestions_only_include_available_approved_installations() -> 
     ] {
         let mut db = state.db.clone();
         let mut tx = db.transaction().await?;
-        backend::apps::one(&mut tx, sql, &[&id]).await?;
+        crate::test_db::one(&mut tx, sql, &[&id]).await?;
         tx.commit().await?;
         let (status, rows) = req(&app, "GET", &path, &owner, Value::Null).await;
         assert_eq!(status, StatusCode::OK, "{rows}");
@@ -1552,14 +1553,14 @@ async fn approved_app(
 async fn sql(state: &AppState, statement: &str, params: &[&str]) -> anyhow::Result<Vec<Value>> {
     let mut db = state.db.clone();
     let mut tx = db.transaction().await?;
-    let rows = backend::apps::query(&mut tx, statement, params).await?;
+    let rows = crate::test_db::query(&mut tx, statement, params).await?;
     tx.commit().await?;
     Ok(rows)
 }
 
 /// The backend PID of a test transaction (to find the requests that wait on its locks).
 async fn backend_pid(tx: &mut toasty::Transaction<'_>) -> anyhow::Result<String> {
-    let rows = backend::apps::query(
+    let rows = crate::test_db::query(
         tx,
         "SELECT json_build_object('pid',pg_backend_pid()::text)::text",
         &[],
@@ -1776,7 +1777,7 @@ async fn workspace_commands_and_mentions_reach_apps_outside_their_channels() -> 
     .unwrap();
     assert_eq!(data["channel_name"], named[0]["name"]);
     // The bot is not a member, yet the queued event is claimable.
-    let claimed = backend::apps::delivery::claim(&state.db, &installation)
+    let claimed = delivery_test::claim(&state.db, &installation)
         .await?
         .expect("the addressed command is delivered");
     assert_eq!(claimed["event"]["id"], event_id.as_str());
@@ -2159,7 +2160,7 @@ async fn unjoined_posts_follow_the_event_context_and_post_grants() -> anyhow::Re
     assert_eq!(status, StatusCode::FORBIDDEN, "{v}");
     assert_eq!(code(&v), "APP_CONTEXT_EXPIRED");
     // The socket claim records the first delivery.
-    let claimed = backend::apps::delivery::claim(&state.db, &installation)
+    let claimed = delivery_test::claim(&state.db, &installation)
         .await?
         .expect("the command is delivered");
     assert_eq!(claimed["event"]["id"], event.as_str());
@@ -3191,7 +3192,7 @@ async fn post_grants_are_capped_and_expire() -> anyhow::Result<()> {
         );
     }
     // Maintenance revokes the expired grant, which frees one slot.
-    backend::apps::delivery::cleanup_expired(&state.db).await?;
+    delivery_test::cleanup_expired(&state.db).await?;
     let results = futures_util::future::join_all(events.iter().cloned().map(create)).await;
     let ok = results
         .iter()
@@ -3215,7 +3216,7 @@ async fn post_grants_are_capped_and_expire() -> anyhow::Result<()> {
     // Revoked grants are deleted 30 days after revocation, post audits after 90 days; admin audits stay.
     sql(&state,"UPDATE app_post_grants SET revoked_at=now()-interval '31 days' WHERE id=$1 RETURNING '{}'::text",&[grant["id"].as_str().unwrap()]).await?;
     sql(&state,"UPDATE app_audit_log SET created_at=now()-interval '91 days' WHERE app_id=$1 RETURNING '{}'::text",&[&app_id]).await?;
-    backend::apps::delivery::cleanup_expired(&state.db).await?;
+    delivery_test::cleanup_expired(&state.db).await?;
     let left = sql(&state,"SELECT json_build_object('grant',(SELECT count(*) FROM app_post_grants WHERE id=$1),'posts',(SELECT count(*) FROM app_audit_log WHERE app_id=$2 AND action LIKE 'unjoined.%'),'admin',(SELECT count(*) FROM app_audit_log WHERE app_id=$2 AND action NOT LIKE 'unjoined.%'))::text",&[grant["id"].as_str().unwrap(),&app_id]).await?;
     assert_eq!(left[0]["grant"], 0, "{left:?}");
     assert_eq!(left[0]["posts"], 0, "{left:?}");
@@ -4115,7 +4116,7 @@ async fn unjoined_paths_do_not_reveal_hidden_posts_or_channels() -> anyhow::Resu
     let retry = json!({"id":own,"channel_id":public,"content":"mine","context":context});
     let mut db = state.db.clone();
     let mut hold = db.transaction().await?;
-    backend::apps::query(
+    crate::test_db::query(
         &mut hold,
         "SELECT '{}'::text FROM messages WHERE id=$1 FOR UPDATE",
         &[&own],
@@ -4125,13 +4126,13 @@ async fn unjoined_paths_do_not_reveal_hidden_posts_or_channels() -> anyhow::Resu
     let try_encrypt = || async {
         let mut db = state.db.clone();
         let mut tx = db.transaction().await?;
-        backend::apps::query(
+        crate::test_db::query(
             &mut tx,
             "SELECT json_build_object('t',set_config('lock_timeout','300ms',true))::text",
             &[],
         )
         .await?;
-        let result = backend::apps::query(
+        let result = crate::test_db::query(
             &mut tx,
             "UPDATE channels SET is_private=true,encrypted=true WHERE id=$1 RETURNING '{}'::text",
             &[&public],
@@ -4337,7 +4338,7 @@ async fn a_retry_that_loses_the_last_event_use_returns_the_stored_post() -> anyh
     // Hold the counter so that both requests pass the stored-post check and then wait on it.
     let mut db = state.db.clone();
     let mut hold = db.transaction().await?;
-    backend::apps::query(
+    crate::test_db::query(
         &mut hold,
         "SELECT '{}'::text FROM app_context_uses WHERE delivery_id=$1 FOR UPDATE",
         &[&delivery],
@@ -4451,13 +4452,13 @@ async fn unjoined_writes_check_again_under_their_locks() -> anyhow::Result<()> {
     let target = posted[0].clone();
     let mut hold = db.transaction().await?;
     let holder = backend_pid(&mut hold).await?;
-    backend::apps::query(
+    crate::test_db::query(
         &mut hold,
         "SELECT '{}'::text FROM messages WHERE id=$1 FOR UPDATE",
         &[&target],
     )
     .await?;
-    backend::apps::query(
+    crate::test_db::query(
         &mut hold,
         "UPDATE messages SET deleted_at=now() WHERE id=$1 RETURNING '{}'::text",
         &[&target],
@@ -4498,7 +4499,7 @@ async fn unjoined_writes_check_again_under_their_locks() -> anyhow::Result<()> {
     let target = posted[1].clone();
     let mut hold = db.transaction().await?;
     let holder = backend_pid(&mut hold).await?;
-    backend::apps::query(
+    crate::test_db::query(
         &mut hold,
         "SELECT '{}'::text FROM messages WHERE id=$1 FOR UPDATE",
         &[&target],
@@ -4540,7 +4541,7 @@ async fn unjoined_writes_check_again_under_their_locks() -> anyhow::Result<()> {
     let target = posted[2].clone();
     let mut hold = db.transaction().await?;
     let holder = backend_pid(&mut hold).await?;
-    backend::apps::query(
+    crate::test_db::query(
         &mut hold,
         "UPDATE channels SET is_private=true WHERE id=$1 RETURNING '{}'::text",
         &[&public],
@@ -4700,7 +4701,7 @@ async fn unjoined_writes_stop_when_the_token_is_revoked_while_they_wait() -> any
             let token = new_token().await;
             let mut hold = db.transaction().await?;
             let holder = backend_pid(&mut hold).await?;
-            backend::apps::query(&mut hold, $lock, $params).await?;
+            crate::test_db::query(&mut hold, $lock, $params).await?;
             let pending = tokio::spawn({
                 let router = router.clone();
                 let path: String = $path;
@@ -5103,13 +5104,13 @@ async fn app_records_read_without_locking_the_app() -> anyhow::Result<()> {
     let (state, router, owner, _stranger, id, _access, _private) = fixture().await?;
     let mut db = state.db.clone();
     let mut hold = db.transaction().await?;
-    backend::apps::query(
+    crate::test_db::query(
         &mut hold,
         "SELECT '{}'::text FROM apps WHERE id=$1 FOR UPDATE",
         &[&id],
     )
     .await?;
-    backend::apps::query(
+    crate::test_db::query(
         &mut hold,
         "SELECT '{}'::text FROM app_installations WHERE app_id=$1 FOR UPDATE",
         &[&id],
@@ -5145,7 +5146,7 @@ async fn deactivated_while_waiting(
     let mut db = state.db.clone();
     let mut hold = db.transaction().await?;
     let holder = backend_pid(&mut hold).await?;
-    backend::apps::query(&mut hold, lock.0, lock.1).await?;
+    crate::test_db::query(&mut hold, lock.0, lock.1).await?;
     let (method, path, actor, body) = request;
     let pending = tokio::spawn({
         let router = router.clone();
@@ -5301,7 +5302,7 @@ async fn a_surface_saved_while_its_channel_is_deleted_is_not_kept() -> anyhow::R
     let mut db = state.db.clone();
     let mut hold = db.transaction().await?;
     let holder = backend_pid(&mut hold).await?;
-    backend::apps::query(
+    crate::test_db::query(
         &mut hold,
         "SELECT '{}'::text FROM channels WHERE id=$1 FOR UPDATE",
         &[&channel],
@@ -5327,7 +5328,7 @@ async fn a_surface_saved_while_its_channel_is_deleted_is_not_kept() -> anyhow::R
         tokio::time::sleep(std::time::Duration::from_millis(50)).await;
     }
     assert_eq!(waiting, 1, "the surface never waited on the channel");
-    backend::apps::query(
+    crate::test_db::query(
         &mut hold,
         "UPDATE channels SET deleted_at=now() WHERE id=$1 RETURNING '{}'::text",
         &[&channel],
@@ -5385,7 +5386,7 @@ async fn a_trigger_or_response_path_that_expires_while_the_surface_waits_is_not_
         let mut db = state.db.clone();
         let mut hold = db.transaction().await?;
         let holder = backend_pid(&mut hold).await?;
-        backend::apps::query(
+        crate::test_db::query(
             &mut hold,
             "SELECT '{}'::text FROM channels WHERE id=$1 FOR UPDATE",
             &[channel],
@@ -5640,7 +5641,7 @@ async fn unjoined_writes_answer_with_the_state_after_their_waits() -> anyhow::Re
     }
     let mut hold = db.transaction().await?;
     let holder = backend_pid(&mut hold).await?;
-    backend::apps::query(&mut hold,"UPDATE app_context_uses SET uses=uses+1 WHERE delivery_id=(SELECT id FROM app_deliveries WHERE installation_id=$1 AND event_id=$2) RETURNING '{}'::text",&[&installation,&event]).await?;
+    crate::test_db::query(&mut hold,"UPDATE app_context_uses SET uses=uses+1 WHERE delivery_id=(SELECT id FROM app_deliveries WHERE installation_id=$1 AND event_id=$2) RETURNING '{}'::text",&[&installation,&event]).await?;
     let pending = spawn(
         "POST",
         "/api/apps/v1/messages".into(),
@@ -5690,7 +5691,7 @@ async fn unjoined_writes_answer_with_the_state_after_their_waits() -> anyhow::Re
         .await?;
         let mut hold = db.transaction().await?;
         let holder = backend_pid(&mut hold).await?;
-        backend::apps::query(
+        crate::test_db::query(
             &mut hold,
             "UPDATE channels SET archive_at=NULL WHERE id=$1 RETURNING '{}'::text",
             &[&public],
@@ -5719,7 +5720,7 @@ async fn unjoined_writes_answer_with_the_state_after_their_waits() -> anyhow::Re
             .unwrap();
         let mut hold = db.transaction().await?;
         let holder = backend_pid(&mut hold).await?;
-        backend::apps::query(
+        crate::test_db::query(
             &mut hold,
             "UPDATE messages SET revision=revision+1 WHERE id=$1 RETURNING '{}'::text",
             &[&target],
@@ -5761,7 +5762,7 @@ async fn unjoined_writes_answer_with_the_state_after_their_waits() -> anyhow::Re
         .unwrap();
     let mut hold = db.transaction().await?;
     let holder = backend_pid(&mut hold).await?;
-    backend::apps::query(
+    crate::test_db::query(
         &mut hold,
         "UPDATE messages SET revision=revision+1 WHERE id=$1 RETURNING '{}'::text",
         &[&target],
@@ -5793,7 +5794,7 @@ async fn unjoined_writes_answer_with_the_state_after_their_waits() -> anyhow::Re
     let mut hold = db.transaction().await?;
     let holder = backend_pid(&mut hold).await?;
     // Both this minute's and the next minute's windows, so a minute boundary cannot skip the wait.
-    backend::apps::query(&mut hold,"INSERT INTO app_rate_limits(installation_id,window_start,requests) SELECT $1,w,0 FROM unnest(ARRAY[date_trunc('minute',clock_timestamp()),date_trunc('minute',clock_timestamp())+interval '1 minute']) w ON CONFLICT(installation_id,window_start) DO UPDATE SET requests=app_rate_limits.requests RETURNING '{}'::text",&[&installation]).await?;
+    crate::test_db::query(&mut hold,"INSERT INTO app_rate_limits(installation_id,window_start,requests) SELECT $1,w,0 FROM unnest(ARRAY[date_trunc('minute',clock_timestamp()),date_trunc('minute',clock_timestamp())+interval '1 minute']) w ON CONFLICT(installation_id,window_start) DO UPDATE SET requests=app_rate_limits.requests RETURNING '{}'::text",&[&installation]).await?;
     let pending = spawn(
         "DELETE",
         format!("/api/apps/v1/post-grants/{}", Uuid::new_v4()),
@@ -5857,11 +5858,11 @@ async fn the_first_delivery_time_is_taken_after_the_dispatch_lock() -> anyhow::R
     let mut db = state.db.clone();
     let mut hold = db.transaction().await?;
     let holder = backend_pid(&mut hold).await?;
-    backend::apps::query(&mut hold,"SELECT json_build_object('locked',pg_advisory_xact_lock(hashtextextended($1,0)) IS NULL)::text",&[&format!("app-dispatch:{installation}")]).await?;
+    crate::test_db::query(&mut hold,"SELECT json_build_object('locked',pg_advisory_xact_lock(hashtextextended($1,0)) IS NULL)::text",&[&format!("app-dispatch:{installation}")]).await?;
     let claim = tokio::spawn({
         let db = state.db.clone();
         let installation = installation.clone();
-        async move { backend::apps::delivery::claim(&db, &installation).await }
+        async move { delivery_test::claim(&db, &installation).await }
     });
     wait_for_waiter(&state, &holder, "the claim").await?;
     tokio::time::sleep(std::time::Duration::from_millis(1500)).await;
@@ -5896,7 +5897,7 @@ async fn expire_ui_row_while_waiting(
     let mut db = state.db.clone();
     let mut hold = db.transaction().await?;
     let holder = backend_pid(&mut hold).await?;
-    backend::apps::query(
+    crate::test_db::query(
         &mut hold,
         "SELECT '{}'::text FROM app_ui WHERE id=$1 FOR UPDATE",
         &[row],
@@ -6191,5 +6192,764 @@ async fn unreadable_app_api_requests_are_json_bad_requests() -> anyhow::Result<(
             .contains("no-store"),
         "{headers:?}"
     );
+    Ok(())
+}
+
+#[tokio::test]
+async fn zap_separates_preview_publication_and_version_consent() -> anyhow::Result<()> {
+    let mut config = Config::from_env();
+    config.dev_auth_enabled = true;
+    config.web_origin = Some("https://web.example.org:8443".into());
+    // Eight contenders, a lock holder and an observer, even with DB_MAX_POOL_SIZE=1.
+    let db = backend::db::init_db_with_pool(&config.database_url, 10).await?;
+    let state = AppState::new(db, config);
+    let app = create_router(state.clone());
+    let owner = Uuid::new_v4().to_string();
+    let reader = Uuid::new_v4().to_string();
+    let admin = backend::auth::DEFAULT_DEV_USER_ID;
+    for actor in [owner.as_str(), reader.as_str(), admin] {
+        let (status, _) = req(&app, "POST", "/api/users", actor, json!({
+            "id":actor,"user_name":format!("zap_{}",Uuid::new_v4().simple()),"display_name":"ZAP tester"
+        })).await;
+        assert!(status.is_success() || actor == admin);
+    }
+
+    let (status, created) = req(
+        &app,
+        "POST",
+        "/api/apps",
+        &owner,
+        json!({
+            "name": "ZAP checklist test",
+            "manifest": {"scopes":["ui:write"],"events":[],"transport":"websocket"}
+        }),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{created}");
+    let id = created["id"].as_str().unwrap();
+    let public = format!("/api/zap/{id}");
+    use base64::{Engine, engine::general_purpose::STANDARD};
+    use sha2::{Digest, Sha256};
+    // File content remains base64 through registration, detail lookup and launch, even with NUL.
+    let html = "<!doctype html><link rel=stylesheet href=theme.css><h1>ZAP\0</h1>";
+    let css = "h1 { color: green }";
+    let file_hash = |bytes: &[u8]| {
+        Sha256::digest(bytes)
+            .iter()
+            .map(|byte| format!("{byte:02x}"))
+            .collect::<String>()
+    };
+    let index = format!(
+        "index.html\n{}\ntheme.css\n{}\n",
+        file_hash(html.as_bytes()),
+        file_hash(css.as_bytes())
+    );
+    let definition = json!({
+        "label":"1.0.0",
+        "definition": {
+            "manifest": {"api":2,"entry":"index.html","sha256":file_hash(index.as_bytes()),"bytes":html.len()+css.len()},
+            "files": {"index.html": STANDARD.encode(html), "theme.css": STANDARD.encode(css)}
+        }
+    });
+    let mut invalid_label = definition.clone();
+    invalid_label["label"] = json!("a\0b");
+    let (status, _) = req(
+        &app,
+        "POST",
+        &format!("{public}/versions"),
+        &owner,
+        invalid_label,
+    )
+    .await;
+    assert_eq!(status, StatusCode::BAD_REQUEST);
+    let (status, first) = req(
+        &app,
+        "POST",
+        &format!("{public}/versions"),
+        &owner,
+        definition.clone(),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{first}");
+    let first = first["id"].as_str().unwrap();
+    let version = format!("{public}/versions/{first}");
+    for (path, actor, body, expected) in [
+        (
+            format!("{version}/preview"),
+            owner.as_str(),
+            Value::Null,
+            StatusCode::OK,
+        ),
+        (
+            format!("{version}/preview"),
+            reader.as_str(),
+            Value::Null,
+            StatusCode::FORBIDDEN,
+        ),
+        (
+            format!("{public}/run"),
+            reader.as_str(),
+            json!({"version":first}),
+            StatusCode::NOT_FOUND,
+        ),
+        (
+            format!("{version}/submit"),
+            owner.as_str(),
+            Value::Null,
+            StatusCode::OK,
+        ),
+        (
+            format!("{version}/approve"),
+            owner.as_str(),
+            Value::Null,
+            StatusCode::FORBIDDEN,
+        ),
+        (
+            format!("{version}/approve"),
+            admin,
+            Value::Null,
+            StatusCode::OK,
+        ),
+        (
+            format!("{version}/publish"),
+            admin,
+            Value::Null,
+            StatusCode::CONFLICT,
+        ),
+        (
+            format!("/api/apps/{id}/actions/submit"),
+            owner.as_str(),
+            Value::Null,
+            StatusCode::OK,
+        ),
+        (
+            format!("/api/apps/{id}/actions/install"),
+            admin,
+            json!({"revision":1}),
+            StatusCode::OK,
+        ),
+        (
+            format!("{version}/publish"),
+            admin,
+            Value::Null,
+            StatusCode::OK,
+        ),
+        (
+            format!("{public}/run"),
+            reader.as_str(),
+            json!({"version":first}),
+            StatusCode::NOT_FOUND,
+        ),
+        (
+            format!("{public}/consent"),
+            reader.as_str(),
+            json!({"version":first}),
+            StatusCode::OK,
+        ),
+        (
+            format!("{public}/run"),
+            owner.as_str(),
+            json!({"version":first}),
+            StatusCode::NOT_FOUND,
+        ),
+    ] {
+        let (status, result) = req(&app, "POST", &path, actor, body).await;
+        assert_eq!(status, expected, "{path}: {result}");
+    }
+
+    let (status, result) = req(
+        &app,
+        "POST",
+        &format!("{public}/run"),
+        &reader,
+        json!({"version":first}),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{result}");
+    assert_eq!(
+        result["package"]["files"]["theme.css"],
+        STANDARD.encode(css)
+    );
+    assert_eq!(result["web_origin"], "https://web.example.org:8443");
+
+    let (_, original_versions) = req(
+        &app,
+        "GET",
+        &format!("{public}/versions"),
+        admin,
+        Value::Null,
+    )
+    .await;
+    let original_release = original_versions["items"][0]["release_id"]
+        .as_str()
+        .unwrap();
+
+    let mut updated = definition.clone();
+    updated["label"] = json!("2.0.0");
+    updated["definition"]["manifest"]["scopes"] = json!(["network"]);
+    updated["definition"]["manifest"]["origins"] = json!(["https://example.org"]);
+    for (key, value) in [
+        ("sha256", json!("wrong")),
+        ("bytes", json!(0)),
+        ("entry", json!("unknown")),
+        ("origins", json!(["http://example.org"])),
+        ("origins", json!(["https://127.0.0.1"])),
+        ("scopes", json!(["undeclared"])),
+    ] {
+        let mut invalid = updated.clone();
+        invalid["definition"]["manifest"][key] = value;
+        assert_eq!(
+            req(&app, "POST", &format!("{public}/versions"), &owner, invalid)
+                .await
+                .0,
+            StatusCode::BAD_REQUEST,
+            "invalid manifest field {key}"
+        );
+    }
+    let (_, candidate) = req(&app, "POST", &format!("{public}/versions"), &owner, updated).await;
+    let candidate = candidate["id"].as_str().unwrap();
+    let (status, preview) = req(
+        &app,
+        "POST",
+        &format!("{public}/versions/{candidate}/preview"),
+        &owner,
+        Value::Null,
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{preview}");
+    assert_eq!(preview["web_origin"], "https://web.example.org:8443");
+    assert_eq!(
+        preview["package"]["files"]["index.html"],
+        STANDARD.encode(html)
+    );
+    for (operation, actor) in [
+        ("submit", owner.as_str()),
+        ("approve", admin),
+        ("publish", admin),
+    ] {
+        let path = format!("{public}/versions/{candidate}/{operation}");
+        let (status, result) = req(&app, "POST", &path, actor, Value::Null).await;
+        assert_eq!(status, StatusCode::OK, "{path}: {result}");
+    }
+    for (version, expected) in [
+        (first, StatusCode::NOT_FOUND),
+        (candidate, StatusCode::NOT_FOUND),
+    ] {
+        let (status, _) = req(
+            &app,
+            "POST",
+            &format!("{public}/run"),
+            &reader,
+            json!({"version":version}),
+        )
+        .await;
+        assert_eq!(status, expected);
+    }
+    let network = json!({"version":candidate,"url":"https://example.net/path","method":"GET"});
+    let socket =
+        json!({"version":candidate,"url":"wss://example.net/socket","messages":[],"receive":1});
+    for (method, path, body, expected) in [
+        ("POST", "request", network.clone(), StatusCode::NOT_FOUND),
+        (
+            "POST",
+            "consent",
+            json!({"version":candidate}),
+            StatusCode::OK,
+        ),
+        (
+            "POST",
+            "run",
+            json!({"version":candidate,"check":"network"}),
+            StatusCode::OK,
+        ),
+        (
+            "POST",
+            "run",
+            json!({"version":candidate,"check":"clipboard"}),
+            StatusCode::FORBIDDEN,
+        ),
+        ("POST", "request", network.clone(), StatusCode::FORBIDDEN),
+        ("POST", "socket", socket.clone(), StatusCode::FORBIDDEN),
+        (
+            "DELETE",
+            "consent",
+            json!({"version":candidate}),
+            StatusCode::OK,
+        ),
+        ("POST", "request", network, StatusCode::NOT_FOUND),
+        ("POST", "socket", socket, StatusCode::NOT_FOUND),
+    ] {
+        let (status, result) = req(&app, method, &format!("{public}/{path}"), &reader, body).await;
+        assert_eq!(status, expected, "{method} {path}: {result}");
+    }
+    // The approved origin is checked first. A malformed body then fails before
+    // dialing the origin, proving WebP passed the same media type check as PNG.
+    let (status, result) = req(
+        &app,
+        "POST",
+        &format!("{public}/consent"),
+        &reader,
+        json!({"version":candidate}),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{result}");
+    // Change each condition independently while keeping the release and consent.
+    // An unauthorized network call must stop before even validating its origin.
+    for (change, restore) in [
+        ("active=false", "active=true"),
+        ("revision=revision+1", "revision=revision-1"),
+        ("scopes='[]'", r#"scopes='["ui:write"]'"#),
+    ] {
+        let set = |assignment: &str| {
+            format!(
+                "UPDATE app_installations SET {assignment} WHERE app_id=$1 RETURNING '{{}}'::text"
+            )
+        };
+        sql(&state, &set(change), &[id]).await?;
+        for (route, body) in [
+            ("run", json!({"version":candidate,"check":"runtime"})),
+            (
+                "request",
+                json!({"version":candidate,"url":"https://example.net","method":"GET"}),
+            ),
+            (
+                "socket",
+                json!({"version":candidate,"url":"wss://example.net","receive":1}),
+            ),
+        ] {
+            assert_eq!(
+                req(&app, "POST", &format!("{public}/{route}"), &reader, body)
+                    .await
+                    .0,
+                StatusCode::NOT_FOUND,
+                "{change} {route}"
+            );
+        }
+        sql(&state, &set(restore), &[id]).await?;
+        assert_eq!(
+            req(
+                &app,
+                "POST",
+                &format!("{public}/run"),
+                &reader,
+                json!({"version":candidate,"check":"runtime"})
+            )
+            .await
+            .0,
+            StatusCode::OK
+        );
+    }
+    let (status, result) = req(
+        &app,
+        "POST",
+        &format!("{public}/socket"),
+        &reader,
+        json!({
+            "version": candidate,
+            "url": "wss://example.org/socket",
+            "messages": vec!["\u{0001}".repeat(32 * 1024); 2],
+            "receive": 1
+        }),
+    )
+    .await;
+    assert_eq!(status, StatusCode::BAD_REQUEST);
+    assert_eq!(result["error"], "ZAP socket message limit exceeded");
+    let (status, result) = req(
+        &app,
+        "POST",
+        &format!("{public}/request"),
+        &reader,
+        json!({
+            "version": candidate,
+            "url": "https://example.org/upload",
+            "method": "POST",
+            "content_type": "image/webp",
+            "body": "not base64"
+        }),
+    )
+    .await;
+    assert_eq!(status, StatusCode::BAD_REQUEST);
+    assert_eq!(result["error"], "Invalid request body or size");
+    assert_eq!(
+        req(
+            &app,
+            "POST",
+            &format!("{version}/publish"),
+            admin,
+            Value::Null
+        )
+        .await
+        .0,
+        StatusCode::OK
+    );
+    assert_eq!(
+        req(
+            &app,
+            "POST",
+            &format!("{public}/run"),
+            &reader,
+            json!({"version":first})
+        )
+        .await
+        .0,
+        StatusCode::OK
+    );
+    assert_eq!(
+        req(
+            &app,
+            "POST",
+            &format!("{public}/stop"),
+            admin,
+            json!({"version_id":candidate,"release_id":original_release})
+        )
+        .await
+        .0,
+        StatusCode::CONFLICT
+    );
+    assert_eq!(
+        req(
+            &app,
+            "POST",
+            &format!("{public}/stop"),
+            admin,
+            json!({"version_id":first,"release_id":original_release}),
+        )
+        .await
+        .0,
+        StatusCode::CONFLICT
+    );
+    let settings = format!("/api/apps/{id}");
+    let (status, result) = req(
+        &app,
+        "PATCH",
+        &settings,
+        &owner,
+        json!({
+            "name":"Updated ZAP App",
+            "manifest":{"scopes":["ui:write","users:write"],"events":[],"transport":"websocket"}
+        }),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{result}");
+    for (path, actor, body) in [
+        (
+            format!("{settings}/actions/submit"),
+            owner.as_str(),
+            Value::Null,
+        ),
+        (
+            format!("{settings}/actions/install"),
+            admin,
+            json!({"revision":2}),
+        ),
+    ] {
+        let (status, result) = req(&app, "POST", &path, actor, body).await;
+        assert_eq!(status, StatusCode::OK, "{path}: {result}");
+    }
+    let (status, versions) = req(
+        &app,
+        "GET",
+        &format!("{public}/versions"),
+        admin,
+        Value::Null,
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{versions}");
+    assert!(versions["items"].as_array().unwrap().iter().any(|row| {
+        row["id"] == first && row["status"] == "approved" && row["published"] == false
+    }));
+    assert_eq!(
+        req(&app, "GET", &public, &reader, Value::Null).await.0,
+        StatusCode::NOT_FOUND
+    );
+    assert_eq!(
+        req(
+            &app,
+            "POST",
+            &format!("{version}/publish"),
+            admin,
+            Value::Null
+        )
+        .await
+        .0,
+        StatusCode::OK
+    );
+    let (status, versions) = req(
+        &app,
+        "GET",
+        &format!("{public}/versions"),
+        admin,
+        Value::Null,
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{versions}");
+    assert!(
+        versions["items"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|row| { row["id"] == first && row["published"] == true })
+    );
+    let latest_release = versions["items"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|row| row["id"] == first)
+        .unwrap()["release_id"]
+        .as_str()
+        .unwrap();
+    assert_ne!(latest_release, original_release);
+    let (status, manifest) = req(
+        &app,
+        "GET",
+        &format!("{public}/versions/{first}/manifest"),
+        admin,
+        Value::Null,
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    assert!(manifest["sha256"].is_string());
+    assert!(!manifest.as_object().unwrap().contains_key("files"));
+    assert_eq!(
+        req(
+            &app,
+            "GET",
+            &format!("{public}/versions/{first}/manifest"),
+            &reader,
+            Value::Null
+        )
+        .await
+        .0,
+        StatusCode::FORBIDDEN
+    );
+    assert_eq!(
+        req(
+            &app,
+            "POST",
+            &format!("{public}/stop"),
+            admin,
+            json!({"version_id":first,"release_id":latest_release})
+        )
+        .await
+        .0,
+        StatusCode::OK
+    );
+    assert_eq!(
+        req(&app, "GET", &public, &reader, Value::Null).await.0,
+        StatusCode::NOT_FOUND
+    );
+    let versions_path = format!("{public}/versions");
+    // Two versions were registered above. Fill all but the final slot.
+    for _ in 2..63 {
+        let (status, response) =
+            req(&app, "POST", &versions_path, &owner, definition.clone()).await;
+        assert_eq!(status, StatusCode::OK, "{response}");
+    }
+    let mut db = state.db.clone();
+    let mut hold = db.transaction().await?;
+    crate::test_db::query(
+        &mut hold,
+        "SELECT '{}'::text FROM apps WHERE id=$1 FOR UPDATE",
+        &[id],
+    )
+    .await?;
+    let holder = backend_pid(&mut hold).await?;
+    let mut attempts = tokio::task::JoinSet::new();
+    for _ in 0..8 {
+        let (app, path, owner, body) = (
+            app.clone(),
+            versions_path.clone(),
+            owner.clone(),
+            definition.clone(),
+        );
+        attempts.spawn(async move { req(&app, "POST", &path, &owner, body).await });
+    }
+    let mut waiting = 0;
+    for _ in 0..100 {
+        waiting = lock_waiters(&state, &holder, "%FROM apps%FOR NO KEY UPDATE%").await?;
+        if waiting >= 2 {
+            break;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+    }
+    hold.commit().await?;
+    assert!(waiting >= 2, "registrations must contend on the App row");
+    let mut accepted = 0;
+    while let Some(attempt) = attempts.join_next().await {
+        let (status, response) = attempt?;
+        if status == StatusCode::OK {
+            accepted += 1;
+        } else {
+            assert_eq!(status, StatusCode::CONFLICT, "{response}");
+            assert!(
+                response.to_string().contains("at most 64 versions"),
+                "{response}"
+            );
+        }
+    }
+    assert_eq!(accepted, 1);
+    let (status, response) = req(
+        &app,
+        "POST",
+        &format!("/api/apps/{id}/actions/delete"),
+        &owner,
+        Value::Null,
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{response}");
+    for (method, path, body) in [
+        ("GET", versions_path.clone(), Value::Null),
+        ("POST", versions_path, definition),
+        ("POST", format!("{version}/preview"), Value::Null),
+    ] {
+        let (status, response) = req(&app, method, &path, &owner, body).await;
+        assert_eq!(status, StatusCode::NOT_FOUND, "{method} {path}: {response}");
+    }
+    Ok(())
+}
+
+#[tokio::test]
+#[ignore = "Isolated PostgreSQL with ZOO_NOTIFY_MODE=dedicated"]
+async fn unjoined_context_expiring_during_push_enqueue_aborts_post() -> anyhow::Result<()> {
+    assert_eq!(std::env::var("ZOO_NOTIFY_MODE")?, "dedicated");
+    let _switch = UNJOINED_SWITCH.read().await;
+    let (state, router, owner, ..) = fixture().await?;
+    let (_, installation, token, channel, command) =
+        unjoined_app(&router, &state, &owner, "Outbox bot").await?;
+    let event =
+        delivered_command(&router, &state, &installation, &owner, &command, &channel).await?;
+    sql(&state,"UPDATE user_channel_notification_settings SET notification_level='all' WHERE user_id=$1 AND channel_id=$2 RETURNING '{}'::text",&[&owner,&channel]).await?;
+    sql(&state,"INSERT INTO push_subscriptions(id,user_id,endpoint,created_at) VALUES($1,$1,'https://example.invalid/'||$1,now()) RETURNING '{}'::text",&[&owner]).await?;
+    let control =
+        delivered_command(&router, &state, &installation, &owner, &command, &channel).await?;
+    let (status, value) = req(
+        &router,
+        "POST",
+        "/api/apps/v1/messages",
+        &token,
+        json!({"channel_id":channel,"content":"in time","context":{"event_id":control}}),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{value}");
+    let jobs = "SELECT json_build_object('id',id)::text FROM notify_jobs WHERE job->>'device'=$1";
+    let before = sql(&state, jobs, &[&owner]).await?;
+    assert_eq!(before.len(), 1);
+    let mut db = state.db.clone();
+    let mut hold = db.transaction().await?;
+    let holder = backend_pid(&mut hold).await?;
+    toasty::sql::statement("LOCK notify_jobs IN SHARE MODE")
+        .exec(&mut hold)
+        .await?;
+    let id = Uuid::new_v4().to_string();
+    let body =
+        json!({"id":id,"channel_id":channel,"content":"outbox wait","context":{"event_id":event}});
+    let post =
+        tokio::spawn(
+            async move { req(&router, "POST", "/api/apps/v1/messages", &token, body).await },
+        );
+    tokio::time::timeout(std::time::Duration::from_secs(5), async {
+        while lock_waiters(&state, &holder, "%notify_jobs%").await? == 0 {
+            tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+        }
+        Ok::<_, anyhow::Error>(())
+    })
+    .await??;
+    sql(&state,"UPDATE app_deliveries SET first_delivered_at=first_delivered_at-interval '20 minutes' WHERE installation_id=$1 AND event_id=$2 RETURNING '{}'::text",&[&installation,&event]).await?;
+    hold.commit().await?;
+    let (status, value) = post.await?;
+    assert_eq!(status, StatusCode::FORBIDDEN, "{value}");
+    assert_eq!(code(&value), "APP_CONTEXT_EXPIRED");
+    assert!(
+        sql(
+            &state,
+            "SELECT '{}'::text FROM messages WHERE id=$1",
+            &[&id]
+        )
+        .await?
+        .is_empty()
+    );
+    assert_eq!(sql(&state, jobs, &[&owner]).await?, before);
+    Ok(())
+}
+
+#[tokio::test]
+async fn authorization_rechecks_after_waiting_for_the_rate_limit_row() -> anyhow::Result<()> {
+    for pending in [true, false] {
+        let (state, app, _, _, id, access, _) = fixture().await?;
+        let mut db = state.db.clone();
+        let mut tx = db.transaction().await?;
+        let holder = backend_pid(&mut tx).await?;
+        // Hold both windows so crossing a minute boundary cannot skip the wait.
+        toasty::sql::statement(
+            "INSERT INTO app_rate_limits(installation_id,window_start,requests)
+        SELECT i.id,date_trunc('minute',now())+delta,1 FROM app_installations i
+        CROSS JOIN (VALUES(interval '0 minutes'),(interval '1 minute')) AS windows(delta)
+        WHERE i.app_id=$1 ON CONFLICT(installation_id,window_start) DO UPDATE SET requests=1",
+        )
+        .bind(id.as_str())
+        .exec(&mut tx)
+        .await?;
+        let request = tokio::spawn(async move {
+            req(&app, "GET", "/api/apps/v1/auth", &access, Value::Null).await
+        });
+        tokio::time::timeout(std::time::Duration::from_secs(5), async {
+            while lock_waiters(&state, &holder, "%app_rate_limits%").await? == 0 {
+                tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+            }
+            Ok::<_, anyhow::Error>(())
+        })
+        .await??;
+        if pending {
+            sql(
+                &state,
+                "UPDATE apps SET status='pending' WHERE id=$1 RETURNING '{}'::text",
+                &[&id],
+            )
+            .await?;
+        } else {
+            sql(&state,"UPDATE app_credentials SET revoked_at=now() WHERE installation_id=(SELECT id FROM app_installations WHERE app_id=$1) RETURNING '{}'::text",&[&id]).await?;
+        }
+        tx.commit().await?;
+        let (status, body) = request.await?;
+        if pending {
+            assert_eq!(status, StatusCode::FORBIDDEN, "{body}");
+            assert_eq!(body["code"], "APP_PENDING_APPROVAL", "{body}");
+        } else {
+            assert_eq!(status, StatusCode::UNAUTHORIZED);
+        }
+    }
+    Ok(())
+}
+
+#[tokio::test]
+async fn live_credential_binds_the_token_to_its_installation_and_scopes() -> anyhow::Result<()> {
+    let (state, _, _, _, app, _, _) = fixture().await?;
+    let mut db = state.db.clone();
+    let mut tx = db.transaction().await?;
+    let row = crate::test_db::one(
+        &mut tx,
+        "SELECT json_build_object('credential',t.id,'installation',i.id)::text
+        FROM app_installations i JOIN app_credentials t ON t.installation_id=i.id
+        WHERE i.app_id=$1 AND t.user_id IS NULL AND t.revoked_at IS NULL",
+        &[&app],
+    )
+    .await?;
+    let credential = row["credential"].as_str().unwrap();
+    let installation = row["installation"].as_str().unwrap();
+    citadel_apps::test_support::live_credential(
+        &mut tx,
+        credential,
+        installation,
+        &["messages:read"],
+    )
+    .await?;
+    for (requested, scope) in [("other", "messages:read"), (installation, "users:read")] {
+        assert!(matches!(
+            citadel_apps::test_support::live_credential(&mut tx, credential, requested, &[scope])
+                .await
+                .map_err(backend::error::AppError::from),
+            Err(backend::error::AppError::Unauthorized(_))
+        ));
+    }
     Ok(())
 }

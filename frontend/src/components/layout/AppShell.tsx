@@ -107,7 +107,11 @@ function AppShellContent({ children }: { children: ReactNode }) {
     !channelsQuery.isSyncError &&
     !channelsQuery.isCrashed;
 
-  const isSettings = useRouterState({ select: (state) => state.location.pathname === "/settings" });
+  const hideRail = useRouterState({
+    select: ({ location, matches }) =>
+      location.pathname === "/settings" ||
+      matches.some((match) => match.routeId === "/_shell/zap/$appId"),
+  });
   const isHome = useRouterState({ select: (state) => state.location.pathname === "/" });
   const selectedChannelId = useRouterState({
     select: (state) => {
@@ -195,7 +199,7 @@ function AppShellContent({ children }: { children: ReactNode }) {
   const showChat = pane === "chat";
 
   const storedLayout = useStoredPaneLayout();
-  const canResizeSidebar = isDesktop && isChannelView && !isSettings;
+  const canResizeSidebar = isDesktop && isChannelView;
   const shellWidth = useContainerWidth(shellRef, canResizeSidebar);
   const rootFontSize = useRootFontSize(canResizeSidebar);
   const defaultSidebarWidth = defaultSidebarWidthPx(rootFontSize);
@@ -348,7 +352,7 @@ function AppShellContent({ children }: { children: ReactNode }) {
                 <OfflineBanner syncing={isChannelListSyncing} />
                 <AppUpdateNotice />
                 <AppSurfaceHost />
-                <div className={isSettings ? "hidden" : "contents"}>
+                <div className={hideRail ? "hidden" : "contents"}>
                   <LeftRail />
                   {/* display:contents の親はフォーカスできないので、実体のある目標を置く。
                       共通ナビゲーションを飛ばすため LeftRail の後・サイドバーの前に置く。 */}

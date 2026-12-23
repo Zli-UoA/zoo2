@@ -11,7 +11,7 @@ final class AppCardUITests: XCTestCase {
         return app
     }
 
-    @MainActor func testCardWithEmptyBodyAndAttachmentIsShown() {
+    @MainActor func testCardWithEmptyBodyAndAttachmentCanExpandDescription() {
         let app = launch()
         let titles = app.descendants(matching: .any).matching(NSPredicate(format: "identifier ENDSWITH '-0-title' AND identifier BEGINSWITH 'message-card-'"))
         XCTAssertTrue(titles.firstMatch.waitForExistence(timeout: 10))
@@ -24,10 +24,7 @@ final class AppCardUITests: XCTestCase {
         XCTAssertFalse(app.staticTexts["添付ファイルまたはアプリのメッセージ"].exists)
         // 実際の代替本文（「アプリのメッセージ」）も、カードと並べて出さない。
         XCTAssertFalse(app.descendants(matching: .any)["message-content-22222222-2222-4222-8222-222222222222"].exists)
-    }
 
-    @MainActor func testLongDescriptionCanBeExpanded() {
-        let app = launch()
         let toggle = app.descendants(matching: .any).matching(NSPredicate(format: "identifier ENDSWITH '-0-toggle'")).firstMatch
         XCTAssertTrue(toggle.waitForExistence(timeout: 10))
         XCTAssertEqual(toggle.label, "もっと見る")

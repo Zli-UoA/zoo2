@@ -229,7 +229,7 @@ async fn wait_until_pin_request_blocked(db: &mut toasty::Db, holder_pid: &str) {
 }
 
 #[tokio::test]
-async fn pins_list_is_not_cached() {
+async fn pin_unpin_and_reorder_are_ordered_and_versioned() {
     let env = env().await;
     let alice = env.user().await;
 
@@ -237,20 +237,49 @@ async fn pins_list_is_not_cached() {
         .call_with_headers("GET", "/api/channel-pins", Some(&alice), Value::Null)
         .await;
     assert_eq!(status, StatusCode::OK, "{body}");
-    // 端末ごとに版と並びが変わるので、プロキシやブラウザーに残させない。
+    // アカウントを区別し、再利用前に現在の版と閲覧権限を確かめる。
     assert_eq!(
         headers
             .get("cache-control")
             .and_then(|value| value.to_str().ok()),
-        Some("no-store")
+        Some("private, no-cache")
     );
     assert_eq!(body, json!({ "pins": [], "version": 0 }));
-}
 
-#[tokio::test]
-async fn pin_unpin_and_reorder_are_ordered_and_versioned() {
-    let env = env().await;
-    let alice = env.user().await;
+    let etag = &headers["etag"];
+    for (method, validator, status) in [
+        ("HEAD", None, StatusCode::OK),
+        ("GET", Some(etag), StatusCode::NOT_MODIFIED),
+    ] {
+        let mut request = Request::builder()
+            .method(method)
+            .uri("/api/channel-pins")
+            .header("x-dev-user", &alice);
+        if let Some(validator) = validator {
+            request = request.header("if-none-match", validator);
+        }
+        let response = env
+            .app
+            .clone()
+            .oneshot(request.body(Body::empty()).unwrap())
+            .await
+            .unwrap();
+        assert_eq!(response.status(), status);
+        for name in ["cache-control", "etag", "vary"] {
+            assert_eq!(
+                response.headers().get_all(name),
+                headers.get_all(name),
+                "{name}"
+            );
+        }
+        assert!(
+            to_bytes(response.into_body(), usize::MAX)
+                .await
+                .unwrap()
+                .is_empty()
+        );
+    }
+
     let first = env.channel(&alice, false, &[]).await;
     let second = env.channel(&alice, false, &[]).await;
 
@@ -258,6 +287,22 @@ async fn pin_unpin_and_reorder_are_ordered_and_versioned() {
     assert_eq!(status, StatusCode::OK, "{body}");
     assert_eq!(body["data"]["version"], 1);
     assert_eq!(pinned_ids(&body["data"]), vec![second.clone()]);
+
+    let changed = env
+        .app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .uri("/api/channel-pins")
+                .header("x-dev-user", &alice)
+                .header("if-none-match", etag)
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(changed.status(), StatusCode::OK);
+    assert_ne!(changed.headers()["etag"], *etag);
 
     let (status, body) = env.pin(&alice, &first, Some(1)).await;
     assert_eq!(status, StatusCode::OK, "{body}");
@@ -267,6 +312,8 @@ async fn pin_unpin_and_reorder_are_ordered_and_versioned() {
         vec![second.clone(), first.clone()]
     );
     assert_eq!(body["data"]["pins"][1]["position"], 1);
+
+    let latest_pins = body["data"]["pins"].clone();
 
     // 同じチャンネルの再送は並びを変えない（txid なし）。
     let (status, body) = env.pin(&alice, &first, None).await;
@@ -279,7 +326,7 @@ async fn pin_unpin_and_reorder_are_ordered_and_versioned() {
     assert_eq!(status, StatusCode::CONFLICT, "{body}");
     assert_eq!(body["code"], "CHANNEL_PINS_CONFLICT");
     assert_eq!(body["version"], 2);
-    assert_eq!(pinned_ids(&body), vec![second.clone(), first.clone()]);
+    assert_eq!(body["pins"], latest_pins);
 
     // 並び替え。要求した順に 0 から振り直す。
     let (status, body) = env.reorder(&alice, &[&first, &second], 2).await;
@@ -652,6 +699,15 @@ async fn concurrent_leave_and_pin_do_not_resurrect_the_pin() {
 async fn pin_limit_is_enforced() {
     let env = env().await;
     let alice = env.user().await;
+
+    // 未登録の ID でも、51 件の並び替えは件数上限で拒否する。
+    let ids: Vec<String> = (0..51).map(|_| Uuid::new_v4().to_string()).collect();
+    let refs: Vec<&str> = ids.iter().map(String::as_str).collect();
+    let (status, body) = env.reorder(&alice, &refs, 0).await;
+    assert_eq!(status, StatusCode::BAD_REQUEST, "{body}");
+    assert_eq!(body["code"], "CHANNEL_PINS_LIMIT_EXCEEDED");
+    assert_eq!(body["limit"], 50);
+
     let mut created = Vec::with_capacity(51);
 
     // 50 件まではピンできる。
@@ -724,20 +780,6 @@ async fn pin_limit_is_enforced() {
     assert_eq!(status, StatusCode::OK, "{body}");
     let expected: Vec<String> = reversed.iter().map(|id| id.to_string()).collect();
     assert_eq!(pinned_ids(&env.pins(&alice).await), expected);
-}
-
-#[tokio::test]
-async fn reorder_rejects_more_ids_than_the_limit() {
-    let env = env().await;
-    let alice = env.user().await;
-    let ids: Vec<String> = (0..=backend::routes::channel_pins::MAX_PINNED_CHANNELS)
-        .map(|_| Uuid::new_v4().to_string())
-        .collect();
-    let refs: Vec<&str> = ids.iter().map(String::as_str).collect();
-    let (status, body) = env.reorder(&alice, &refs, 0).await;
-    assert_eq!(status, StatusCode::BAD_REQUEST, "{body}");
-    assert_eq!(body["code"], "CHANNEL_PINS_LIMIT_EXCEEDED");
-    assert_eq!(body["limit"], 50);
 }
 
 #[tokio::test]

@@ -1,6 +1,8 @@
 //! 連携した Slack アカウントで、自分が作った非公開チャンネルを API で取り込む。モックの Slack API に対して、
 //! 一覧・開始・全履歴の同期・拒否する条件を確かめる。
 
+#[path = "support/test_db.rs"]
+mod test_db;
 use axum::{
     Router,
     body::{Body, to_bytes},
@@ -8,15 +10,14 @@ use axum::{
 };
 use base64::Engine;
 use serde_json::{Value, json};
+use test_db::query;
 use tower::ServiceExt;
 use wiremock::{
     Mock, MockServer, ResponseTemplate,
     matchers::{body_string_contains, header, method, path, query_param},
 };
 
-use backend::{
-    apps::query, config::Config, db::init_db, routes::create_router, slack::sync, state::AppState,
-};
+use backend::{config::Config, db::init_db, routes::create_router, state::AppState};
 
 async fn request(
     app: &Router,
@@ -150,6 +151,23 @@ async fn test_user_imports_own_private_channel_through_the_api() -> anyhow::Resu
     config.slack.api_base_url = slack.uri();
     let db = init_db(&config.database_url).await?;
     let state = AppState::new(db, config);
+    #[cfg(unix)]
+    if backend::slack::local::configured() {
+        backend::slack::local::init_client()?;
+        let database_url = std::env::var("SLACK_WORKER_TEST_DATABASE_URL")
+            .unwrap_or_else(|_| state.config.database_url.clone());
+        let db = init_db(&database_url).await?;
+        let worker = backend::slack::WorkerState::new(
+            db,
+            backend::config::SlackWorkerConfig {
+                database_url,
+                slack: state.config.slack.clone(),
+                s3: state.config.s3.clone(),
+                dev_auth_enabled: state.config.dev_auth_enabled,
+            },
+        );
+        backend::slack::local::serve(worker).await?;
+    }
     let app = create_router(state.clone());
 
     let alice = create_user(&app, "api_alice").await?;
@@ -179,6 +197,14 @@ async fn test_user_imports_own_private_channel_through_the_api() -> anyhow::Resu
     let name = format!("secret-{suffix}");
     mock_channel(&slack, "G1", &name, "UA", true).await;
     mock_channel(&slack, "G2", "bobs", "UB", true).await;
+    Mock::given(method("GET"))
+        .and(path("/conversations.info"))
+        .and(query_param("channel", "G3"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(
+            json!({"ok":true,"channel":{"id":"G1","creator":"UA","is_private":true}}),
+        ))
+        .mount(&slack)
+        .await;
     mock_channel(&slack, "C1", "public", "UA", false).await;
     Mock::given(method("GET"))
         .and(path("/users.conversations"))
@@ -191,16 +217,34 @@ async fn test_user_imports_own_private_channel_through_the_api() -> anyhow::Resu
                 {"id": "G2", "name": "bobs", "creator": "UB", "is_private": true},
                 {"id": "D1", "name": "", "creator": "UA", "is_im": true},
             ],
-            "response_metadata": {"next_cursor": ""},
+            "response_metadata": {"next_cursor": "private-second"},
         })))
+        .mount(&slack)
+        .await;
+    Mock::given(method("GET"))
+        .and(path("/users.conversations"))
+        .and(header("authorization", "Bearer xoxp-alice"))
+        .and(query_param("cursor", "private-second"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(json!({"ok": true, "channels": []})))
+        .with_priority(1)
         .mount(&slack)
         .await;
     Mock::given(method("GET"))
         .and(path("/conversations.members"))
         .and(query_param("channel", "G1"))
         .respond_with(ResponseTemplate::new(200).set_body_json(json!({
-            "ok": true, "members": ["UA", "UU"], "response_metadata": {"next_cursor": ""},
+            "ok": true, "members": ["UA"], "response_metadata": {"next_cursor": "members-second"},
         })))
+        .mount(&slack)
+        .await;
+    Mock::given(method("GET"))
+        .and(path("/conversations.members"))
+        .and(query_param("channel", "G1"))
+        .and(query_param("cursor", "members-second"))
+        .respond_with(
+            ResponseTemplate::new(200).set_body_json(json!({"ok": true, "members": ["UU"]})),
+        )
+        .with_priority(1)
         .mount(&slack)
         .await;
     Mock::given(method("GET"))
@@ -244,6 +288,32 @@ async fn test_user_imports_own_private_channel_through_the_api() -> anyhow::Resu
         .mount(&slack)
         .await;
 
+    #[cfg(unix)]
+    if backend::slack::local::configured() {
+        let mut mismatched = state.clone();
+        mismatched.config.slack.api_base_url = "https://example.invalid".into();
+        let mismatched = create_router(mismatched);
+        let (_, blocked) = request(
+            &mismatched,
+            "GET",
+            "/api/slack/private-channels",
+            &alice,
+            None,
+        )
+        .await?;
+        assert_eq!(blocked["reason"], "slack_endpoint_mismatch");
+        let (status, _) = request(
+            &mismatched,
+            "POST",
+            "/api/slack/private-channels/import",
+            &alice,
+            Some(json!({"slack_channel_id":"G1","name":name})),
+        )
+        .await?;
+        assert_eq!(status, StatusCode::FORBIDDEN);
+        assert!(slack.received_requests().await.unwrap().is_empty());
+    }
+
     // 連携していない人には、取り込めるものがない
     let (status, none) = request(&app, "GET", "/api/slack/private-channels", &carol, None).await?;
     assert_eq!(status, StatusCode::OK);
@@ -275,7 +345,11 @@ async fn test_user_imports_own_private_channel_through_the_api() -> anyhow::Resu
     assert_eq!(listed["channels"][0]["status"], "new");
 
     // 公開チャンネルと他人のチャンネルは、指定しても取り込めない
-    for (id, expect) in [("C1", StatusCode::FORBIDDEN), ("G2", StatusCode::FORBIDDEN)] {
+    for (id, expect) in [
+        ("C1", StatusCode::FORBIDDEN),
+        ("G2", StatusCode::FORBIDDEN),
+        ("G3", StatusCode::FORBIDDEN),
+    ] {
         let (status, body) = request(
             &app,
             "POST",
@@ -682,7 +756,7 @@ async fn api_import_racing_slack_link_adds_the_linked_user_to_the_channel() -> a
     let channel = imported["channel_id"].as_str().unwrap();
     // 連携の API は対応だけを保存する。プレースホルダに残った参加は、ワーカーの付け替えで本人へ移る
     let mut drain_db = state.db.clone();
-    backend::slack::link::drain_team(&mut drain_db, &team).await?;
+    slack_domain::link::drain_team(&mut drain_db, &team).await?;
     let memberships = sql(
         &state,
         "SELECT json_build_object('user_id',user_id)::text FROM channel_user WHERE channel_id=$1 AND user_id IN ($2,$3) ORDER BY user_id",
@@ -999,3 +1073,8 @@ async fn api_import_waits_for_the_zip_target_lock_before_checking_the_mapping() 
     };
     result
 }
+
+use slack_domain::sync;
+
+#[path = "support/slack_domain.rs"]
+mod slack_domain;
