@@ -1281,12 +1281,11 @@ impl App {
                             // `edm:` 名なのに `encrypted: false` の格下げ応答では保留を解除せず警告する。
                             self.notify(e2ee_chat::DOWNGRADED);
                         } else if check_gen == current_gen && !has_newer_in_flight {
-                            // 対象 DM の最新世代に対して主 DB が平文のまま確認できたときだけ解除する。
-                            self.clear_plaintext_pending_dm(
-                                &[channel_id.as_str(), returned_id.as_str()],
-                                &[plain_name.as_str()],
+                            // 元の暗号化 POST がサーバー側でまだロック待ち・処理中の可能性があるため、
+                            // 平文の GET 応答だけでは保留を解除しない（暗号化完了の確認でのみ解除する）。
+                            self.notify(
+                                "この DM はまだ暗号化を確認できていないため、平文送信を止めています。暗号化 DM をもう一度開き直してください",
                             );
-                            self.refresh_forward_destinations();
                         }
                     }
                     Err(err) => {
@@ -2605,10 +2604,10 @@ impl App {
         if self.pending_encrypt_unreadable {
             anyhow::bail!("暗号化 DM の保留記録を読めません");
         }
-        if let Some(root) = &self.crypto_root {
-            crate::e2ee::store::add_pending_encrypt_dm(root, &self.me.id, &pending.as_record())?;
-        }
-        Ok(())
+        let Some(root) = &self.crypto_root else {
+            anyhow::bail!("暗号化 DM の保留記録の保存先が設定されていません");
+        };
+        crate::e2ee::store::add_pending_encrypt_dm(root, &self.me.id, &pending.as_record())
     }
 
     fn clear_encrypted_pending_dm(
@@ -2643,44 +2642,6 @@ impl App {
         }
     }
 
-    fn clear_plaintext_pending_dm(&mut self, channel_ids: &[&str], dm_names: &[&str]) {
-        let mut removed_tokens = Vec::new();
-        self.uncertain_encrypt_entries.retain(|entry| {
-            let id_match = entry
-                .channel_id
-                .as_deref()
-                .is_some_and(|id| channel_ids.contains(&id));
-            let name_match = dm_names.contains(&entry.dm_name.as_str());
-            if id_match || name_match {
-                removed_tokens.push(entry.token.clone());
-                false
-            } else {
-                true
-            }
-        });
-        let mut removed_legacy_ids = Vec::new();
-        for id in channel_ids {
-            if self.uncertain_encrypt_channels.remove(*id) {
-                removed_legacy_ids.push(*id);
-            }
-        }
-        let mut removed_legacy_names = Vec::new();
-        for name in dm_names {
-            if self.uncertain_encrypt_dm_names.remove(*name) {
-                removed_legacy_names.push(*name);
-            }
-        }
-        if let Some(root) = &self.crypto_root {
-            let _ = crate::e2ee::store::clear_plaintext_pending_encrypt_dms(
-                root,
-                &self.me.id,
-                &removed_tokens,
-                &removed_legacy_ids,
-                &removed_legacy_names,
-            );
-        }
-    }
-
     fn settle_encrypt_dm_success(
         &mut self,
         seq: u64,
@@ -2688,7 +2649,7 @@ impl App {
         channel_name: &str,
         requested_encryption: bool,
         encrypted: bool,
-        started_encrypt_gen: u64,
+        _started_encrypt_gen: u64,
     ) {
         let pending = self.in_flight_encrypt_dms.remove(&seq);
         let downgraded = (requested_encryption && !encrypted)
@@ -2727,62 +2688,25 @@ impl App {
                     .channel(channel_id)
                     .and_then(|c| self.plain_dm_name_for(&c.channel_name))
             });
-        let current_gen = plain_key
-            .as_deref()
-            .map_or(0, |name| self.dm_encrypt_gen(name));
-        // 平文応答の場合、この要求を開始した後に同一 DM で新しい暗号化要求や結果不明化が起きていれば
-        // 古い平文応答で後続の送信保留を解除しない。
-        let has_newer_in_flight = self.in_flight_encrypt_dms.values().any(|p| {
-            p.channel_id.as_deref() == Some(channel_id)
-                || plain_key.as_deref() == Some(p.plain_name.as_str())
-        });
-        if !encrypted && (started_encrypt_gen != current_gen || has_newer_in_flight) {
+        // 未完了の暗号化要求が残っている可能性があるため、平文応答では保留を解除しない。
+        if !encrypted {
             return;
         }
-        if encrypted {
-            // 暗号化済みの記録を先に永続化し、書けたときだけ保留記録を外す。
-            // 失敗したときは保留を残し、再起動後に平文が送られるのを防ぐ。
-            let mut ids = vec![channel_id];
-            if let Some(id) = pending.as_ref().and_then(|p| p.channel_id.as_deref())
-                && id != channel_id
-            {
-                ids.push(id);
+        // 暗号化済みの記録を先に永続化し、書けたときだけ保留記録を外す。
+        // 失敗したときは保留を残し、再起動後に平文が送られるのを防ぐ。
+        let mut ids = vec![channel_id];
+        if let Some(id) = pending.as_ref().and_then(|p| p.channel_id.as_deref())
+            && id != channel_id
+        {
+            ids.push(id);
+        }
+        let persisted = ids.iter().all(|id| self.record_encrypted(id).is_ok());
+        for id in &ids {
+            if self.known_encrypted_channels.insert((*id).to_owned()) {
+                self.unrecorded_encrypted.insert((*id).to_owned());
             }
-            let persisted = ids.iter().all(|id| self.record_encrypted(id).is_ok());
-            for id in &ids {
-                if self.known_encrypted_channels.insert((*id).to_owned()) {
-                    self.unrecorded_encrypted.insert((*id).to_owned());
-                }
-            }
-            if persisted {
-                let mut names = Vec::new();
-                if let Some(key) = plain_key.as_deref() {
-                    names.push(key);
-                }
-                if let Some(pending) = &pending
-                    && !names.contains(&pending.plain_name.as_str())
-                {
-                    names.push(pending.plain_name.as_str());
-                }
-                self.clear_encrypted_pending_dm(
-                    pending.as_ref().map(|p| p.token.as_str()),
-                    &ids,
-                    &names,
-                );
-            } else {
-                if let Some(pending) = pending {
-                    self.uncertain_encrypt_entries.push(pending.as_record());
-                }
-                self.notify("暗号化の記録を保存できませんでした。送信は止めたままにします");
-            }
-        } else if started_encrypt_gen == current_gen {
-            // 主 DB からの応答で対象 DM 最新世代の平文状態が確定した。
-            let mut ids = vec![channel_id];
-            if let Some(id) = pending.as_ref().and_then(|p| p.channel_id.as_deref())
-                && id != channel_id
-            {
-                ids.push(id);
-            }
+        }
+        if persisted {
             let mut names = Vec::new();
             if let Some(key) = plain_key.as_deref() {
                 names.push(key);
@@ -2792,7 +2716,16 @@ impl App {
             {
                 names.push(pending.plain_name.as_str());
             }
-            self.clear_plaintext_pending_dm(&ids, &names);
+            self.clear_encrypted_pending_dm(
+                pending.as_ref().map(|p| p.token.as_str()),
+                &ids,
+                &names,
+            );
+        } else {
+            if let Some(pending) = pending {
+                self.uncertain_encrypt_entries.push(pending.as_record());
+            }
+            self.notify("暗号化の記録を保存できませんでした。送信は止めたままにします");
         }
         self.refresh_forward_destinations();
     }
@@ -7587,6 +7520,8 @@ mod tests {
             .await;
 
         let (mut app, mut app_rx) = api_test_app(&server.uri());
+        let app_crypto_dir = tempfile::tempdir().unwrap();
+        app.crypto_root = Some(app_crypto_dir.path().to_path_buf());
         let sync = |app: &mut App, shape: ShapeId, rows: Vec<(&str, serde_json::Value)>| {
             app.on_shape(ShapeEvent::Batch(
                 shape,
@@ -7877,7 +7812,8 @@ mod tests {
         );
 
         // サイドバー等から同じ DM を開き直すと、主 DB への読み取り専用照会（GET /api/channels/d1）で
-        // 暗号化状態を確認し、平文のまま確認できたときに初めて保留を解除する（退出済み相手を再参加させない）。
+        // 暗号化状態を確認する。平文の GET 応答だけでは元の暗号化 POST の完了を保証できないため、
+        // 保留は解除せず平文送信・転送を止め続け、暗号化完了の確認（encrypted: true）でのみ解除する。
         Mock::given(method("GET"))
             .and(path("/api/channels/d1"))
             .respond_with(ResponseTemplate::new(200).set_body_json(serde_json::json!({
@@ -7887,6 +7823,7 @@ mod tests {
                 "is_private": true,
                 "encrypted": false
             })))
+            .up_to_n_times(1)
             .expect(1)
             .mount(&server)
             .await;
@@ -7907,8 +7844,27 @@ mod tests {
             "reopening uncertain DM must query GET /api/channels/{id} and emit DmEncryptionChecked",
         );
         app.on_app_event(checked_event);
+        assert!(
+            app.is_pending_encrypt_dm("d1"),
+            "plaintext GET must not clear pending encrypt DM while original POST may still be in flight"
+        );
+        assert!(!app.can_forward_to(app.store.channel("d1").unwrap()));
+        assert!(
+            app.notice
+                .as_ref()
+                .is_some_and(|(msg, _)| msg.contains("まだ暗号化を確認できていないため"))
+        );
+
+        // 主 DB 確認で暗号化完了（encrypted: true）が確認できたときにのみ保留を解除し、
+        // 暗号化済みチャンネルとして永続化する。
+        app.on_app_event(AppEvent::DmEncryptionChecked {
+            channel_id: "d1".into(),
+            plain_name: "dm:u1:u2".into(),
+            check_gen: app.dm_encrypt_gen("dm:u1:u2"),
+            result: Ok(("d1".into(), "edm:u1:u2".into(), true)),
+        });
         assert!(!app.is_pending_encrypt_dm("d1"));
-        assert!(app.can_forward_to(app.store.channel("d1").unwrap()));
+        assert!(app.known_encrypted_channels.contains("d1"));
 
         // 結果不明の送信保留は要求ごとの token 付きで永続化され、再起動後（read_pending_encrypt_dms）にも復元される。
         // 同じユーザーの別 TUI プロセスが別 DM の保留を追加・解除しても互いの保留を上書きしない。
@@ -7931,18 +7887,6 @@ mod tests {
         let restored =
             crate::e2ee::store::read_pending_encrypt_dms(dir.path(), &app.me.id).unwrap();
         assert_eq!(restored.entries, vec![rec_a.clone()]);
-        // プロセス B が同じ DM の平文確認を完了しても、プロセス A の別 token は消さない。
-        crate::e2ee::store::clear_plaintext_pending_encrypt_dms(
-            dir.path(),
-            &app.me.id,
-            &["proc-b-other".into()],
-            &[],
-            &[],
-        )
-        .unwrap();
-        let still_present =
-            crate::e2ee::store::read_pending_encrypt_dms(dir.path(), &app.me.id).unwrap();
-        assert_eq!(still_present.entries, vec![rec_a.clone()]);
         // 暗号化済み永続化後のクリアで対象 DM の保留が消え、空になるとファイルも消える。
         crate::e2ee::store::clear_encrypted_pending_encrypt_dms(
             dir.path(),
@@ -8113,15 +8057,33 @@ mod tests {
         app.submit();
         assert_eq!(app.composer.lines().join("\n"), "blocked draft");
 
-        // 2) 保留記録を書き込めない状態では確認画面の y を中止し、POST /api/dms を送らない。
+        // 2) 保存先（crypto_root）が未設定の場合も確認画面の y を中止し、POST /api/dms を送らない。
         app.pending_encrypt_unreadable = false;
+        app.crypto_root = None;
+        let mut form = CreateForm::dm();
+        form.input = "@bob".into();
+        form.toggle();
+        app.create(form.clone());
+        if let Mode::ConfirmEncryptDm(ref mut confirm) = app.mode {
+            confirm.read = true;
+        }
+        app.on_terminal_event(Event::Key(KeyEvent::new(
+            KeyCode::Char('y'),
+            KeyModifiers::NONE,
+        )));
+        assert_eq!(app.mode, Mode::Normal);
+        assert!(app.in_flight_encrypt_dms.is_empty());
+        assert!(
+            app.notice
+                .as_ref()
+                .is_some_and(|(msg, _)| msg.contains("保存先が設定されていません"))
+        );
+
+        // 2b) 保留記録を書き込めない状態でも確認画面の y を中止し、POST /api/dms を送らない。
         let blocked_dir = tempfile::tempdir().unwrap();
         let blocked_user_dir = blocked_dir.path().join(&app.me.id);
         std::fs::create_dir_all(blocked_user_dir.join("pending-encrypt-dms.json")).unwrap();
         app.crypto_root = Some(blocked_dir.path().to_path_buf());
-        let mut form = CreateForm::dm();
-        form.input = "@bob".into();
-        form.toggle();
         app.create(form);
         if let Mode::ConfirmEncryptDm(ref mut confirm) = app.mode {
             confirm.read = true;

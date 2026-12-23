@@ -1666,33 +1666,6 @@ pub fn clear_encrypted_pending_encrypt_dms(
     })
 }
 
-/// 主 DB で平文のまま確認できた自プロセス既知の保留記録（`tokens` と旧形式の ID/名前）だけを取り除く。
-/// 別プロセスが並行して追加した別 `token` の保留記録は残す。
-pub fn clear_plaintext_pending_encrypt_dms(
-    root: &Path,
-    user_id: &str,
-    tokens: &[String],
-    legacy_channel_ids: &[&str],
-    legacy_dm_names: &[&str],
-) -> Result<()> {
-    if tokens.is_empty() && legacy_channel_ids.is_empty() && legacy_dm_names.is_empty() {
-        return Ok(());
-    }
-    update_pending_encrypt_dms(root, user_id, |records| {
-        if !tokens.is_empty() {
-            records
-                .entries
-                .retain(|entry| !tokens.iter().any(|t| t == &entry.token));
-        }
-        for id in legacy_channel_ids {
-            records.channel_ids.remove(*id);
-        }
-        for name in legacy_dm_names {
-            records.dm_names.remove(*name);
-        }
-    })
-}
-
 /// `root` にある暗号ストアのユーザー ID（ログアウトで消すものを探す）。
 pub fn stored_user_ids(root: &Path) -> Result<Vec<String>> {
     let mut users = Vec::new();
