@@ -216,7 +216,7 @@ async fn run_inner(
         let present: HashSet<&str> = messages.iter().map(|m| m.ts.as_str()).collect();
         let candidates = query(
             &mut tx,
-            crate::core_import::recheck_candidates(),
+            crate::ports::CoreCommand::RecheckCandidates,
             &[team, slack_channel, &oldest, zoo_channel],
         )
         .await?;
@@ -296,7 +296,7 @@ async fn load_chunk_state(
         .collect();
     for row in query(
         tx,
-        crate::core_import::lookup_page(),
+        crate::ports::CoreCommand::LookupPage,
         &[
             &serde_json::json!(wanted).to_string(),
             zoo_channel,

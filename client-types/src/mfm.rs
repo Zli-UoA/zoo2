@@ -1010,7 +1010,7 @@ mod tests {
         );
     }
 
-    /// Slack の取り込み (`backend/src/slack/convert.rs`) が出す書式が、TUI でも書式になる
+    /// Slack の取り込み (`backend/domains/slack/src/convert.rs`) が出す書式が、TUI でも書式になる
     #[test]
     fn styles_what_the_slack_import_produces() {
         let styled = spans("これは**太字**で~~消し~~と<i>斜め</i>");

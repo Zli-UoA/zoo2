@@ -249,7 +249,7 @@ test('SQL and migration changes require the budget gate in the merge queue', () 
 test('unread and worker plan budgets are mandatory in the merge queue', () => {
   const readWorkflow = name => readFileSync(new URL(`.github/workflows/${name}.yaml`, root), 'utf8');
   const key = 'ci-read-state-worker-budget';
-  for (const path of ['backend/src/routes/read_states.rs', 'backend/src/slack/claim.sql', 'infra/db/schema.sql', `.github/workflows/${key}.yaml`]) {
+  for (const path of ['backend/src/routes/read_states.rs', 'backend/domains/slack/src/claim.sql', 'infra/db/schema.sql', `.github/workflows/${key}.yaml`]) {
     assert.equal(selectWorkflows([path], readWorkflow)[key], true, path);
   }
   assert.equal(selectWorkflows(['docs/example.md'], readWorkflow)[key], false);

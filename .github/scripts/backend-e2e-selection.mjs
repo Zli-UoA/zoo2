@@ -12,7 +12,7 @@ const zapRoleFilter = 'apps::zap::';
 // Keep the partition in one place for both planning and execution.
 export const slackTests = [
   'app_event_sources_test', 'activitypub_test', 'slack_api_import_test',
-  'slack_link_test', 'slack_sync_test', 'e2ee_channels_test', 'e2ee_keys_test',
+  'slack_link_test', 'slack_sync_test', 'slack_events_test', 'slack_hints_test', 'slack_recheck_test', 'e2ee_channels_test', 'e2ee_keys_test',
   'e2ee_plaintext_features_test', 'e2ee_to_device_test',
   // app_event_sources_test と同じく、全イベントを購読する App を入れるので、チャンネルを消すテストと DB を分ける。
   'message_components_test',

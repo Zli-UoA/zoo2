@@ -43,6 +43,13 @@ class OwnershipTests(unittest.TestCase):
                 with self.subTest(path=path):
                     self.assertFalse(check_domains.forbids_owned_writes(path, check_domains.source_domain(path)))
 
+    def test_slack_adapters_cannot_write_owned_tables(self):
+        for style in (PurePosixPath, PureWindowsPath):
+            for name in ("slack/ports.rs", "integrations/slack.rs", "bin/zoo_slack_worker.rs"):
+                path = style("src", name)
+                with self.subTest(path=path):
+                    self.assertTrue(check_domains.forbids_owned_writes(path, check_domains.source_domain(path)))
+
     def test_zap_adapter_cannot_write_owned_tables_on_either_path_style(self):
         for style in (PurePosixPath, PureWindowsPath):
             path = style("src", "apps/zap.rs")
@@ -155,12 +162,13 @@ class OwnershipTests(unittest.TestCase):
                 check_domains.check_dependencies("apps", [dep])
         check_domains.check_dependencies("apps", [{"name": "serde", "rename": "backend"}])
 
-    def test_only_apps_can_depend_on_the_existing_component_contract(self):
+    def test_apps_and_slack_can_depend_on_the_existing_component_contract(self):
         dep = {
             "name": "zoo-components",
             "path": str(Path.cwd().parent / "crates/zoo-components"),
         }
         check_domains.check_dependencies("apps", [dep])
+        check_domains.check_dependencies("slack", [dep])
         with self.assertRaisesRegex(SystemExit, "independent leaves"):
             check_domains.check_dependencies("core", [dep])
         with self.assertRaisesRegex(SystemExit, "independent leaves"):

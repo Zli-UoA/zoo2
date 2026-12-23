@@ -163,7 +163,7 @@ async fn drive(
             return Ok(job);
         }
         anyhow::ensure!(job["status"] != "failed", "import failed: {job}");
-        if !backend::slack::worker::run_once(state).await? {
+        if !slack_domain::worker::run_once(state).await? {
             tokio::time::sleep(std::time::Duration::from_millis(100)).await;
         }
     }
@@ -190,7 +190,7 @@ async fn drive_checked(
             return Ok(job);
         }
         anyhow::ensure!(job["status"] != "failed", "import failed: {job}");
-        if !backend::slack::worker::run_once(state).await? {
+        if !slack_domain::worker::run_once(state).await? {
             tokio::time::sleep(std::time::Duration::from_millis(100)).await;
         }
     }
@@ -1284,7 +1284,7 @@ async fn run_private_zip_visibility_race(
             citadel_core::import::use_restricted_role();
         }
         worker_handle = Some(tokio::spawn(async move {
-            backend::slack::worker::run_once(&worker_state).await
+            slack_domain::worker::run_once(&worker_state).await
         }));
 
         let mut waiting = false;
@@ -1485,7 +1485,7 @@ async fn run_private_zip_visibility_race(
         retry_tx.commit().await?;
         let eligible = sql(&state, "SELECT json_build_object('eligible',status='importing' AND available_at<=now() AND lease_token IS NULL)::text FROM slack_import_jobs WHERE id=$1", &[&run]).await?;
         anyhow::ensure!(eligible[0]["eligible"] == true, "transient job was not made eligible before run_once: {eligible:?}");
-        anyhow::ensure!(backend::slack::worker::run_once(&state).await?, "eligible transiently failed job was not reacquired");
+        anyhow::ensure!(slack_domain::worker::run_once(&state).await?, "eligible transiently failed job was not reacquired");
         let retried = sql(
             &state,
             "SELECT json_build_object('status',status,'attempts',attempts,'error',error,'finished_at',finished_at,'progress',import_progress)::text FROM slack_import_jobs WHERE id=$1",
@@ -1553,7 +1553,7 @@ async fn run_private_zip_visibility_race(
                 before[0]["status"] == "failed" && before[0]["lease_token"].is_null(),
                 "the job must already be a permanently failed, lease-free row: {before:?}"
             );
-            let claimed_again = backend::slack::worker::run_once(&state).await?;
+            let claimed_again = slack_domain::worker::run_once(&state).await?;
             anyhow::ensure!(
                 !claimed_again,
                 "permanently failed public/deleted job was claimed again"
@@ -3019,7 +3019,7 @@ async fn zip_worker_does_not_overwrite_a_mapping_committed_by_a_racing_api_impor
                 failed = Some(rows[0].clone());
                 break;
             }
-            if !backend::slack::worker::run_once(&state).await? {
+            if !slack_domain::worker::run_once(&state).await? {
                 tokio::time::sleep(std::time::Duration::from_millis(100)).await;
             }
         }
@@ -3662,7 +3662,7 @@ async fn test_slack_import_rejects_invalid_archives_and_can_be_cancelled() -> an
     .await?;
     let mut job = Value::Null;
     for _ in 0..100 {
-        backend::slack::worker::run_once(&state).await?;
+        slack_domain::worker::run_once(&state).await?;
         job = request(
             &app,
             "GET",
@@ -3815,7 +3815,7 @@ async fn test_slack_reimport_relinks_replies_and_serializes_targets() -> anyhow:
     drive(&state, &app, &admin, &first_id, "completed").await?;
     let mut failed = Value::Null;
     for _ in 0..100 {
-        backend::slack::worker::run_once(&state).await?;
+        slack_domain::worker::run_once(&state).await?;
         failed = request(
             &app,
             "GET",
@@ -4048,7 +4048,7 @@ async fn test_slack_import_guards_private_channels_and_restores_threads() -> any
     .await?;
     let mut job = Value::Null;
     for _ in 0..100 {
-        backend::slack::worker::run_once(&state).await?;
+        slack_domain::worker::run_once(&state).await?;
         job = request(
             &app,
             "GET",
@@ -4307,7 +4307,7 @@ async fn test_slack_import_guards_private_channels_and_restores_threads() -> any
     .await?;
     let mut job = Value::Null;
     for _ in 0..100 {
-        backend::slack::worker::run_once(&state).await?;
+        slack_domain::worker::run_once(&state).await?;
         job = request(
             &app,
             "GET",
@@ -4562,7 +4562,7 @@ async fn test_slack_import_removes_zip_uploaded_after_cancel() -> anyhow::Result
     assert_s3_object_exists(&state.s3_client, &config.s3.bucket, &key, true).await?;
 
     // 署名付き URL の期限内は、まだ PUT が続いているかもしれないので消さない
-    backend::slack::worker::cleanup(&state).await?;
+    slack_domain::worker::cleanup(&state).await?;
     assert_s3_object_exists(&state.s3_client, &config.s3.bucket, &key, true).await?;
     // 期限と猶予を過ぎたら、もう一度だけ消す
     sql(
@@ -4571,7 +4571,7 @@ async fn test_slack_import_removes_zip_uploaded_after_cancel() -> anyhow::Result
         &[&id],
     )
     .await?;
-    backend::slack::worker::cleanup(&state).await?;
+    slack_domain::worker::cleanup(&state).await?;
     assert_s3_object_exists(&state.s3_client, &config.s3.bucket, &key, false).await?;
     let job = sql(
         &state,
@@ -5172,7 +5172,7 @@ async fn test_slack_import_does_not_commit_archive_owners_after_losing_the_lease
         let stop = stop.clone();
         tokio::spawn(async move {
             for _ in 0..600 {
-                let ran = backend::slack::worker::run_once(&state).await;
+                let ran = slack_domain::worker::run_once(&state).await;
                 if stop.load(std::sync::atomic::Ordering::SeqCst) {
                     return ran.map(|_| ()).map_err(anyhow::Error::from);
                 }
@@ -6111,7 +6111,7 @@ async fn test_import_does_not_reuse_a_foreign_channel_with_the_deterministic_id(
     let run = run["id"].as_str().unwrap().to_string();
     let mut job = Value::Null;
     for _ in 0..100 {
-        backend::slack::worker::run_once(&state).await?;
+        slack_domain::worker::run_once(&state).await?;
         job = request(
             &app,
             "GET",
@@ -6449,8 +6449,8 @@ async fn test_slack_import_releases_the_job_on_shutdown() -> anyhow::Result<()> 
     // すでに合図が来ているワーカーは、ジョブを取らない
     let (stop_tx, mut stop) = tokio::sync::watch::channel(true);
     assert!(matches!(
-        backend::slack::worker::run_once_until(&state, &mut stop).await?,
-        backend::slack::worker::Step::Stopped
+        slack_domain::worker::run_once_until(&state, &mut stop).await?,
+        slack_domain::worker::Step::Stopped
     ));
     assert_eq!(job(&state).await["attempts"], 0);
     drop(stop_tx);
@@ -6465,10 +6465,10 @@ async fn test_slack_import_releases_the_job_on_shutdown() -> anyhow::Result<()> 
     .await?;
     let token = claimed[0]["token"].as_str().unwrap();
     // 別のトークン (リースを奪われた) では、何もしない
-    assert!(!backend::slack::worker::release_job(&state, &id, "other").await?);
+    assert!(!slack_domain::worker::release_job(&state, &id, "other").await?);
     assert_eq!(job(&state).await["attempts"], 3);
 
-    assert!(backend::slack::worker::release_job(&state, &id, token).await?);
+    assert!(slack_domain::worker::release_job(&state, &id, token).await?);
     let released = job(&state).await;
     assert_eq!(
         released["attempts"], 2,
@@ -6478,7 +6478,7 @@ async fn test_slack_import_releases_the_job_on_shutdown() -> anyhow::Result<()> 
     assert!(released["token"].is_null(), "{released}");
     assert_eq!(released["waiting"], true, "not taken again right away");
     // 2 回目の手放しは、トークンが消えているので何もしない (attempts を二重に戻さない)
-    assert!(!backend::slack::worker::release_job(&state, &id, token).await?);
+    assert!(!slack_domain::worker::release_job(&state, &id, token).await?);
     assert_eq!(job(&state).await["attempts"], 2);
 
     // 待ち時間が過ぎれば、別のワーカーが取って完了する
@@ -6875,7 +6875,7 @@ async fn test_import_job_of_a_non_admin_fails_instead_of_running() -> anyhow::Re
     .await?;
     let mut job = Value::Null;
     for _ in 0..100 {
-        backend::slack::worker::run_once(&state).await?;
+        slack_domain::worker::run_once(&state).await?;
         job = request(
             &app,
             "GET",
@@ -6968,13 +6968,13 @@ async fn cleanup_retries_only_the_exports_own_zip() -> anyhow::Result<()> {
     // ソケット障害後はすぐに再試行する。初回の失敗は次回へ残し、成功後も遅着 PUT を回収する。
     sql(&state,"UPDATE slack_import_jobs SET error='ZIP deletion pending',storage_scope=$2,updated_at=now() WHERE id=$1 RETURNING '{}'::text",&[&export,&backend::slack::local::storage_scope(&config.s3)]).await?;
     for pending in [true, false] {
-        backend::slack::worker::cleanup(&worker).await?;
+        slack_domain::worker::cleanup(&worker).await?;
         let row=sql(&state,"UPDATE slack_import_jobs SET available_at=now() WHERE id=$1 RETURNING json_build_object('pending',error IS NOT NULL,'key',storage_key)::text",&[&export]).await?;
         assert_eq!(row[0], json!({"pending":pending,"key":key}));
     }
     sql(&state,"UPDATE slack_import_jobs SET error='ZIP deletion pending',available_at=now()+interval '1 day',updated_at=now()-interval '30 days' WHERE id=$1 RETURNING '{}'::text",&[&export]).await?;
     for expected in ["", ""] {
-        backend::slack::worker::cleanup(&worker).await?;
+        slack_domain::worker::cleanup(&worker).await?;
         let rows = sql(
             &state,
             "SELECT json_build_object('key',storage_key)::text FROM slack_import_jobs WHERE id=$1 AND error IS NULL",
@@ -7284,7 +7284,7 @@ async fn zip_edit_preserves_author_file_line_after_fetch() -> anyhow::Result<()>
         assert_eq!(saved[0]["text"], expected);
         if fetch {
             for _ in 0..4 {
-                if !backend::slack::worker::orphan_files_once(&worker, &team).await? {
+                if !slack_domain::worker::orphan_files_once(&worker, &team).await? {
                     break;
                 }
             }
@@ -7369,7 +7369,7 @@ async fn zip_edit_preserves_author_file_line_after_fetch() -> anyhow::Result<()>
             let mut enabled = config.clone();
             enabled.slack.import_bot_token = Some("xoxb-test".into());
             let early = AppState::new(worker_db.clone(), enabled);
-            assert!(backend::slack::worker::orphan_files_once(&early, &team).await?);
+            assert!(slack_domain::worker::orphan_files_once(&early, &team).await?);
             let skipped = sql(
                 &api,
                 "SELECT json_build_object('status',f.status,'error',f.error,'job',j.status)::text
@@ -7686,7 +7686,7 @@ async fn legacy_zip_counts_only_selected_channels_on_start_and_resume() -> anyho
         start(&create_router(unavailable), &admin, id, mappings.clone()).await?;
     assert_eq!(status, StatusCode::OK, "{invalid}");
     let invalid_id = invalid["id"].as_str().unwrap();
-    assert!(backend::slack::worker::run_job_once(&worker, invalid_id).await?);
+    assert!(slack_domain::worker::run_job_once(&worker, invalid_id).await?);
     let failed = sql(&api,
         "SELECT json_build_object('status',status,'error',error)::text FROM slack_import_jobs WHERE id=$1",
         &[invalid_id],
@@ -7716,7 +7716,7 @@ async fn legacy_zip_counts_only_selected_channels_on_start_and_resume() -> anyho
     assert!(sql(&worker,&format!("UPDATE {jobs} SET attempts=attempts+1,lease_token=gen_random_uuid()::text,lease_until=now()+interval '1 minute' WHERE id=$1 RETURNING '{{}}'::text"),&[run_id]).await?.is_empty());
     let mut wrong_worker = worker.clone();
     wrong_worker.config.s3.bucket.push_str("-other");
-    assert!(!backend::slack::worker::run_job_once(&wrong_worker, run_id).await?);
+    assert!(!slack_domain::worker::run_job_once(&wrong_worker, run_id).await?);
     assert_eq!(sql(&api,"SELECT '{}'::text FROM slack_import_jobs WHERE id=$1 AND attempts=0 AND lease_token IS NULL AND storage_scope IS NOT NULL",&[run_id]).await?.len(),1);
     // 故障を注入するトリガーは明示した使い捨て DB だけに置く。
     if std::env::var("SLACK_IMPORT_TEST_DATABASE_URL").as_deref()
@@ -7733,7 +7733,7 @@ async fn legacy_zip_counts_only_selected_channels_on_start_and_resume() -> anyho
         CREATE TRIGGER {gate} BEFORE UPDATE OF import_progress ON slack_import_jobs
         FOR EACH ROW WHEN (NEW.id='{run_id}') EXECUTE FUNCTION {gate}()")).await?;
         for _ in 0..2 {
-            assert!(backend::slack::worker::run_job_once(&worker, run_id).await?);
+            assert!(slack_domain::worker::run_job_once(&worker, run_id).await?);
             let retry=sql(&api,"UPDATE slack_import_jobs SET available_at=now() WHERE id=$1 AND status='importing' AND lease_token IS NULL RETURNING json_build_object('count',processed_messages,'error',error)::text",&[run_id]).await?;
             assert_eq!(retry[0]["count"], 9, "{retry:?}");
             assert!(
@@ -7829,8 +7829,8 @@ async fn legacy_zip_counts_only_selected_channels_on_start_and_resume() -> anyho
 
 #[tokio::test]
 async fn zip_skipped_edits_are_fetched_by_the_first_sync() -> anyhow::Result<()> {
-    use backend::slack::{sync, worker};
     use base64::Engine;
+    use slack_domain::{sync, worker};
     use wiremock::matchers::query_param;
     let _serial = SERIAL.lock().await;
     if files::isolated("zip_skipped_edits_are_fetched_by_the_first_sync", false)? {
@@ -7960,3 +7960,6 @@ async fn zip_skipped_edits_are_fetched_by_the_first_sync() -> anyhow::Result<()>
     }
     Ok(())
 }
+
+#[path = "support/slack_domain.rs"]
+mod slack_domain;

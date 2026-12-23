@@ -19,7 +19,7 @@ use wiremock::{
     matchers::{method, path, query_param},
 };
 
-use backend::{config::Config, db::init_db, routes::create_router, slack::sync, state::AppState};
+use backend::{config::Config, db::init_db, routes::create_router, state::AppState};
 
 const SECRET: &str = "test-signing-secret";
 
@@ -2040,7 +2040,7 @@ async fn recheck_keeps_authored_single_filename_after_fetch() -> anyhow::Result<
         worker.db = init_db(&url).await?;
     }
     backend::storage::ensure_bucket_exists(&worker.s3_client, &worker.config.s3.bucket).await;
-    assert!(backend::slack::worker::orphan_files_once(&worker, &f.team).await?);
+    assert!(slack_domain::worker::orphan_files_once(&worker, &f.team).await?);
     assert_eq!(
         sql(&f.state, check, &[&f.team, &id]).await?[0]["status"],
         "done"
@@ -2048,3 +2048,8 @@ async fn recheck_keeps_authored_single_filename_after_fetch() -> anyhow::Result<
     assert_eq!(row(&f, &id).await["content"], "report.pdf");
     Ok(())
 }
+
+use slack_domain::sync;
+
+#[path = "support/slack_domain.rs"]
+mod slack_domain;
