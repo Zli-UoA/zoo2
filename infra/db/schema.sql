@@ -2621,6 +2621,8 @@ CREATE INDEX notification_events_unread ON notification_events(user_id) WHERE NO
 CREATE INDEX notification_events_message ON notification_events(message_id) WHERE message_id IS NOT NULL;
 -- 全文検索の「自分が参加中」: 閲覧者へのメンションだけを、ほかの通知（DM・リアクションなど）を読まずに引く。
 CREATE INDEX notification_events_user_mention ON notification_events(user_id, message_id) WHERE notification_type = 'mention';
+-- 既存分割 DM (dm:/edm:) の統合移行で channel_id 単位・keyset バッチ更新を O(log N + K) で行う。
+CREATE INDEX idx_notification_events_channel_id ON notification_events(channel_id, id) WHERE channel_id IS NOT NULL;
 ALTER TABLE notification_events REPLICA IDENTITY FULL;
 -- Match the existing ElectricSQL identities established by earlier migrations.
 ALTER TABLE attachments REPLICA IDENTITY FULL;
@@ -4180,9 +4182,36 @@ END $$;
 CREATE OR REPLACE FUNCTION e2ee_reject_plaintext_attachments() RETURNS trigger LANGUAGE plpgsql AS $$
 DECLARE
   enc boolean;
+  chan_is_dm boolean;
+  chan_deleted_at timestamp(3);
 BEGIN
-  SELECT encrypted INTO enc FROM channels WHERE id = NEW.channel_id FOR KEY SHARE;
+  SELECT encrypted, is_dm, deleted_at INTO enc, chan_is_dm, chan_deleted_at
+  FROM channels WHERE id = NEW.channel_id FOR KEY SHARE;
+  IF TG_OP = 'INSERT' AND COALESCE(chan_is_dm, false) AND chan_deleted_at IS NOT NULL THEN
+    RAISE EXCEPTION 'cannot write to a deleted DM channel' USING ERRCODE = '23514';
+  END IF;
   IF NOT COALESCE(enc, false) THEN
+    RETURN NEW;
+  END IF;
+  -- 既存の分割 1 対 1 DM（dm:{a}:{b} と edm:{a}:{b}）の統合移行に限り、
+  -- 紐付け済みかつ移行先チャンネルに親メッセージが移った添付を、channel_id 以外の全列を変えずに移す更新だけを認める。
+  IF TG_OP = 'UPDATE'
+     AND current_setting('zoo.dm_merge_migration', true) = 'on'
+     AND OLD.channel_id IS DISTINCT FROM NEW.channel_id
+     AND OLD.message_id IS NOT NULL
+     AND (to_jsonb(NEW) - 'channel_id') IS NOT DISTINCT FROM (to_jsonb(OLD) - 'channel_id')
+     AND EXISTS (
+       SELECT 1 FROM channels d
+       JOIN channels e ON e.channel_name = 'e' || d.channel_name
+       WHERE d.id = OLD.channel_id AND e.id = NEW.channel_id
+         AND d.is_dm AND NOT d.encrypted AND d.deleted_at IS NULL
+         AND d.channel_name LIKE 'dm:%' AND d.channel_name NOT LIKE 'dm:group:%'
+         AND e.is_dm AND e.encrypted AND e.deleted_at IS NULL
+     )
+     AND EXISTS (
+       SELECT 1 FROM messages m
+       WHERE m.id = OLD.message_id AND m.channel_id = NEW.channel_id
+     ) THEN
     RETURN NEW;
   END IF;
   IF TG_OP = 'UPDATE'
@@ -5069,10 +5098,33 @@ CREATE TRIGGER messages_clear_deleted_content BEFORE INSERT OR UPDATE ON message
 CREATE OR REPLACE FUNCTION e2ee_reject_plaintext_messages() RETURNS trigger LANGUAGE plpgsql AS $$
 DECLARE
   enc boolean;
+  chan_is_dm boolean;
+  chan_deleted_at timestamp(3);
 BEGIN
   -- encrypted の条件を WHERE に入れると、切り替える前の版で条件に合わない行はロックされず、切り替えを待たない。
-  SELECT encrypted INTO enc FROM channels WHERE id = NEW.channel_id FOR KEY SHARE;
+  SELECT encrypted, is_dm, deleted_at INTO enc, chan_is_dm, chan_deleted_at
+  FROM channels WHERE id = NEW.channel_id FOR KEY SHARE;
+  IF TG_OP = 'INSERT' AND COALESCE(chan_is_dm, false) AND chan_deleted_at IS NOT NULL THEN
+    RAISE EXCEPTION 'cannot write to a deleted DM channel' USING ERRCODE = '23514';
+  END IF;
   IF NOT COALESCE(enc, false) THEN
+    RETURN NEW;
+  END IF;
+  -- 既存の分割 1 対 1 DM（dm:{a}:{b} と edm:{a}:{b}）の統合移行に限り、
+  -- 同一ペアの有効な平文 DM から対応する暗号化 DM へ、channel_id 以外の全列を変えずに移す更新だけを認める。
+  IF TG_OP = 'UPDATE'
+     AND current_setting('zoo.dm_merge_migration', true) = 'on'
+     AND OLD.channel_id IS DISTINCT FROM NEW.channel_id
+     AND OLD.epoch IS NULL AND OLD.ciphertext IS NULL
+     AND (to_jsonb(NEW) - 'channel_id') IS NOT DISTINCT FROM (to_jsonb(OLD) - 'channel_id')
+     AND EXISTS (
+       SELECT 1 FROM channels d
+       JOIN channels e ON e.channel_name = 'e' || d.channel_name
+       WHERE d.id = OLD.channel_id AND e.id = NEW.channel_id
+         AND d.is_dm AND NOT d.encrypted AND d.deleted_at IS NULL
+         AND d.channel_name LIKE 'dm:%' AND d.channel_name NOT LIKE 'dm:group:%'
+         AND e.is_dm AND e.encrypted AND e.deleted_at IS NULL
+     ) THEN
     RETURN NEW;
   END IF;
   -- 別のチャンネルから移した行は、切り替える前からこのチャンネルにあった行ではないので、例外にしない。

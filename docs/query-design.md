@@ -432,3 +432,21 @@ SQL
 検証では PostgreSQL 16.15 の30万件と100万件で、同一時刻への集中、返信・削除・別チャンネルの混在、深いカーソル、空結果を試した。強制汎用計画では、初回の追加索引走査は片方向2〜26行（計28〜52行）、続きは0〜51行、Shape 相当の ID 照合は主キーで50行だった。初回ページのバッファアクセスは両規模で13〜14ブロック、続きは3〜4ブロックだった。これらはページ取得部分の上限であり、初回は既存の未読境界選択も実行する。
 
 100万件の合成データで各32回測った p50／p95／最大は、既読 API の HTTP 往復で初回が単独1.633／2.724／6.927 ms、8同時2.805／19.139／21.815 ms。続きは単独1.469／2.179／13.175 ms、8同時1.572／16.414／16.452 ms。ローカルの Axum Router と PostgreSQL に対する数値で、ブラウザーの Shape 取得や本番ネットワークは含まない。SQL の pgbench 往復は初回が単独0.394／0.553／1.930 ms、8同時0.516／2.025／2.025 ms。続きは単独0.184／0.247／1.262 ms、8同時0.259／1.494／1.497 ms。
+
+## 既存分割 DM（dm:/edm:）の統合マイグレーション
+
+すでに平文 `dm:{a}:{b}` と暗号化 `edm:{a}:{b}` に分かれた 1 対 1 DM（自分自身との DM を含む）を `edm:` へ統合するデータマイグレーション（`infra/db/migrations/20261224000001`〜`20261224000003`）。総メッセージ数・総添付数・総通知数を `N`、全チャンネル数を `C`、対象ペアの件数を `M`（メッセージ）・`A`（添付）・`E`（通知）、バッチサイズを `B = 256` とする。
+
+- 探索と計算量:
+  - ペア検出: `channels` の `is_dm` と `channels_channel_name_key` で `O(C)`（1 ペア取得ごと）。
+  - Phase 0（既読・未読の事前統合）: 参加者最大 2 名に対し `channel_read_states` の PK、`channel_message_authors_latest`、`messages_channel_author_latest` の逆走査 `LIMIT 1` で `O(log N)`。
+  - Phase 1A（生存メッセージの移動）: 既存の `idx_messages_channel_history (channel_id, created_at DESC, id DESC) WHERE deleted_at IS NULL` を逆走査し、keyset `(created_at, id) > (cursor_ts, cursor_id)` で `LIMIT 256` ずつ `COMMIT`。1 バッチ `O(log N + B)`、ソート入力 0、除外行 0。
+  - Phase 1C（紐付け済み添付の移動）: `idx_attachments_channel_id` で `LIMIT 256` ずつ `COMMIT`。
+  - Phase 1D（通知 `notification_events` の移動）: 新設の部分索引 `idx_notification_events_channel_id (channel_id, id) WHERE channel_id IS NOT NULL`（`CREATE INDEX CONCURRENTLY`）により keyset `id > cursor_id` で `LIMIT 256` ずつ `COMMIT`。1 バッチ `O(log N + B)`、ソート入力 0、除外行 0。
+  - Phase 2（ペア単位の原子的完了）: 既存と同じロック順（`users` + advisory → `user_channel_pin_states` → `channels`）を取り、端数ドレイン・メンバー／ピン／保存／会話表示の統合・平文 `dm:` のメンバー削除と論理削除を 1 短時間トランザクションで完了する。`ALTER TABLE ... DISABLE TRIGGER` による `ACCESS EXCLUSIVE` ロックは使わず、各バッチに `SET LOCAL lock_timeout = '2s'` を設定する。
+- 実測（PostgreSQL 16.15、Linux Docker、`shared_buffers=512MB`、`work_mem=4MB`、`jit=on`、`VACUUM ANALYZE` 済、無関係履歴 300,000 件と 1,000,000 件、対象ペア `M=1,000`・`A=300`・`E=300`＋空ペア、各 SQL 30 回単独／32 回 8 同時）:
+  - Phase 1A ページ選択（`B=256`）: 30万件 走査 256 行・除外 0・ソート 0・111 blocks（単独 p50/p95/最大 `1.212 / 1.616 / 2.079 ms`）、100万件 走査 256 行・除外 0・ソート 0・132 blocks（`1.181 / 1.531 / 2.284 ms`）。空ペアは両規模とも走査 0 行・3 blocks。
+  - Phase 1A バッチ更新（256 行＋E2EE・著者最新時刻トリガー込み）: 30万件 走査 512 行・23,538 blocks（単独 p50 `115.306 ms`）、100万件 走査 512 行・23,050 blocks（単独 p50 `114.872 ms`）。
+  - Phase 1D 通知ページ選択（`B=250`）: 30万件 走査 250 行・除外 0・ソート 0（単独 p50 `0.818 ms`）、100万件 走査 250 行・除外 0・ソート 0（単独 p50 `1.026 ms`）。バッチ更新（256 行＋同期・表示更新トリガー込み）は 30万件 5,948 blocks（p50 `188.212 ms`）、100万件 6,721 blocks（p50 `188.727 ms`）。
+  - 8 並行読み書き下のフルマイグレーション実測: 30万件 全体 `1,541.53 ms`（並行読み取り 331 回 p50 `19.786 ms`、並行書き込み 61 回 p50 `105.252 ms`、エラー 0）、100万件 全体 `1,609.21 ms`（並行読み取り 344 回 p50 `19.816 ms`、並行書き込み 62 回 p50 `107.991 ms`、エラー 0、ロックタイムアウト・デッドロック 0）。無関係履歴 3.33 倍に対して走査量・実行時間とも比例増加しないことを確認した。
+  - 途中中断再開・`lock_timeout`（`55P03`）・並行書き込みドレイン・E2EE トリガー不変条件・冪等再実行は `infra/db/tests/dm_merge_migration.py`（CI `roles` leg）で自動検証する。

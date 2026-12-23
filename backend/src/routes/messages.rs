@@ -1090,10 +1090,20 @@ pub(crate) async fn create_message_impl(
         .await?;
         e2ee_channels::check_epoch(payload.epoch.unwrap_or(0), current.membership_epoch)?;
         e2ee_channels::check_sender_device(&mut tx, &auth_user.id, sender).await?;
-    } else if e2ee_channels::lock_encryption(&mut tx, &payload.channel_id).await? {
-        // ロックなしで平文と読んだあとに暗号化へ切り替わっていたら（#367）、平文を書かない。チャンネルの行を
-        // FOR KEY SHARE で読むので、切り替え（FOR UPDATE）の前か後のどちらかに並ぶ。
-        return Err(e2ee_channels::plaintext_forbidden());
+    } else {
+        let current = e2ee_channels::lock_plaintext_channel(&mut tx, &payload.channel_id).await?;
+        if current.deleted {
+            // ロックなしで未削除と読んだあとにチャンネル削除・DM 統合が完了していたら、削除済みへ書かない。
+            return Err(AppError::NotFound(format!(
+                "Channel not found: {}",
+                payload.channel_id
+            )));
+        }
+        if current.encrypted {
+            // ロックなしで平文と読んだあとに暗号化へ切り替わっていたら（#367）、平文を書かない。チャンネルの行を
+            // FOR KEY SHARE で読むので、切り替え（FOR UPDATE）の前か後のどちらかに並ぶ。
+            return Err(e2ee_channels::plaintext_forbidden());
+        }
     }
     if payload.mcp_app_name.is_some()
         && crate::apps::query(
