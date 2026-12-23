@@ -125,7 +125,7 @@ pub mod tests {
                     } else {
                         forward.clone()
                     };
-                    tasks.spawn(async move {
+                    tasks.spawn(crate::ports::with_host(crate::ports::host()?, async move {
                         let mut tx = task_db.transaction().await?;
                         toasty::sql::statement("SET LOCAL deadlock_timeout='100ms'")
                             .exec(&mut tx)
@@ -152,7 +152,7 @@ pub mod tests {
                         ids.sort_unstable();
                         tx.commit().await?;
                         Ok::<_, anyhow::Error>(ids)
-                    });
+                    }));
                 }
                 let mut results = Vec::new();
                 for _ in 0..2 {
@@ -267,7 +267,7 @@ pub mod tests {
             let baseline_slack = slack_id.clone();
             let baseline_creator = creator_id.clone();
             let (member_locked_tx, member_locked_rx) = tokio::sync::oneshot::channel();
-            baseline_tasks.spawn(async move {
+            baseline_tasks.spawn(crate::ports::with_host(crate::ports::host()?, async move {
                 let mut db = baseline_db;
                 let mut tx = db.transaction().await?;
                 toasty::sql::statement("SET LOCAL deadlock_timeout='100ms'").exec(&mut tx).await?;
@@ -282,7 +282,7 @@ pub mod tests {
                 crate::ports::host()?.lock_membership_users(&mut tx, &ids).await?;
                 tx.commit().await?;
                 Ok::<_, anyhow::Error>(())
-            });
+            }));
             tokio::time::timeout(Duration::from_secs(5), member_locked_rx).await??;
             let e2ee_result = e2ee_tx.query_one("SELECT id FROM users WHERE id=$1 FOR NO KEY UPDATE", &[&member_id]).await;
             let reproduced = e2ee_result.as_ref().err().and_then(tokio_postgres::Error::code)
@@ -309,7 +309,7 @@ pub mod tests {
             let fixed_slack = slack_id.clone();
             let fixed_creator = creator_id.clone();
             let (pid_tx, pid_rx) = tokio::sync::oneshot::channel();
-            fixed_tasks.spawn(async move {
+            fixed_tasks.spawn(crate::ports::with_host(crate::ports::host()?, async move {
                 let mut db = fixed_db;
                 let mut tx = db.transaction().await?;
                 toasty::sql::statement("SET LOCAL deadlock_timeout='100ms'").exec(&mut tx).await?;
@@ -323,7 +323,7 @@ pub mod tests {
                 let resolved = super::resolve_members(&mut ctx, &mut tx, &[fixed_slack], &fixed_creator).await?;
                 tx.commit().await?;
                 Ok::<Vec<String>, anyhow::Error>(resolved.into_iter().map(|user| user.id).collect())
-            });
+            }));
             let api_pid = pid_rx.await?;
             tokio::time::timeout(Duration::from_secs(5), async {
                 loop {
@@ -414,7 +414,7 @@ pub mod tests {
             let resolve_slack = slack_id.clone();
             let resolve_creator = creator_id.clone();
             let (pid_tx, pid_rx) = tokio::sync::oneshot::channel::<i32>();
-            tasks.spawn(async move {
+            tasks.spawn(crate::ports::with_host(crate::ports::host()?, async move {
                 let mut db = resolve_db;
                 let mut tx = db.transaction().await?;
                 let pid: i32 = query(
@@ -450,7 +450,7 @@ pub mod tests {
                 Ok::<Vec<String>, anyhow::Error>(
                     resolved.into_iter().map(|user| user.id).collect(),
                 )
-            });
+            }));
             let resolve_pid = pid_rx.await?;
             tokio::time::timeout(Duration::from_secs(5), async {
                 loop {
