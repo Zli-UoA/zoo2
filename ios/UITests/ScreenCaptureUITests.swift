@@ -16,6 +16,7 @@ final class ScreenCaptureUITests: XCTestCase {
             ("03-conversation-dark", { self.composer($0) }),
             ("04-channel-details", { $0.navigationBars["チャンネル詳細"] }),
             ("05-direct-messages", { $0.buttons["new-dm"] }),
+            ("15-pdf-navigation", { $0.buttons["PDFを全画面で表示：確認資料.pdf"] }),
             ("06-notifications", { $0.buttons["inbox-open-22222222-2222-4222-8222-222222222222"] }),
             ("07-profile", { $0.buttons["profile-edit"] }),
             ("08-settings", { $0.buttons["マイクをテスト"] }),
@@ -35,6 +36,12 @@ final class ScreenCaptureUITests: XCTestCase {
             XCTAssertTrue(ready(app).waitForExistence(timeout: 15), name)
             if name == "02-conversation" || name == "03-conversation-dark" {
                 XCTAssertTrue(app.staticTexts["こんにちは！ Zoo の iOS 版へようこそ。"].waitForExistence(timeout: 5))
+            }
+            if name == "15-pdf-navigation" {
+                ready(app).tap()
+                XCTAssertTrue(app.buttons["pdf-page-next"].waitForExistence(timeout: 10))
+                app.buttons["pdf-page-next"].tap()
+                XCTAssertEqual(app.textFields["pdf-page-input"].value as? String, "2")
             }
             if name == "11-unsupported-media" {
                 XCTAssertTrue(app.staticTexts["図面.svg"].waitForExistence(timeout: 5))
