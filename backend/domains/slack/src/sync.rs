@@ -166,8 +166,8 @@ pub async fn enqueue_team(tx: &mut toasty::Transaction<'_>, team: &str) -> Resul
     enqueue(tx, team, true).await
 }
 
-/// 結合テストで、保存済みのカーソルから同期を前倒しする。
-#[cfg(feature = "test-support")]
+/// API 取り込みで作ったチャンネルを、対応付けと同じトランザクションで同期キューに入れる。
+/// すでにキューにあり実行中でなければ、次の同期を前倒しする。
 pub async fn request_channel(
     tx: &mut toasty::Transaction<'_>,
     team: &str,
