@@ -10,6 +10,8 @@ import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Text
 import androidx.compose.runtime.*
@@ -1564,6 +1566,22 @@ internal fun ConnectedScreens(
             dismissButton = { DialogAction(session.t("common.cancel"), UiIcon.Close) { state.leaveTarget = null } },
         )
     }
+    if (state.confirmingEncryptDm != null) {
+        EncryptDmConfirmDialog(
+            title = session.t("e2ee.convert.titleDm"),
+            description = session.t("e2ee.convert.description"),
+            points = listOf(
+                session.t("e2ee.convert.points.future"),
+                session.t("e2ee.convert.points.earlier"),
+                session.t("e2ee.convert.points.irreversible"),
+            ),
+            confirmLabel = session.t("e2ee.convert.confirm"),
+            cancelLabel = session.t("common.cancelShort"),
+            busy = state.saving,
+            onDismiss = { if (!state.saving) state.confirmingEncryptDm = null },
+            onConfirm = state::confirmEncryptDm,
+        )
+    }
     val archive = state.overlay?.takeIf { it == "archive" || it == "unarchive" }
     if (archive != null && channel != null) {
         val label = if (archive == "archive") session.t("moderation.archive") else session.t("android.channel.unarchive")
@@ -1575,6 +1593,30 @@ internal fun ConnectedScreens(
             dismissButton = { DialogAction(session.t("common.cancel"), UiIcon.Close) { state.overlay = "channel-settings" } },
         )
     }
+}
+
+@Composable
+internal fun EncryptDmConfirmDialog(
+    title: String,
+    description: String,
+    points: List<String>,
+    confirmLabel: String,
+    cancelLabel: String,
+    busy: Boolean = false,
+    onDismiss: () -> Unit,
+    onConfirm: () -> Unit,
+) {
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = { Text(title) },
+        text = {
+            Column(modifier = Modifier.verticalScroll(rememberScrollState())) {
+                Text("$description\n\n${points.joinToString("\n") { "• $it" }}")
+            }
+        },
+        confirmButton = { DialogAction(confirmLabel, UiIcon.Lock, enabled = !busy, click = onConfirm) },
+        dismissButton = { DialogAction(cancelLabel, UiIcon.Close, enabled = !busy, click = onDismiss) },
+    )
 }
 
 

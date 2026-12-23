@@ -10,21 +10,24 @@ final class ScreenCaptureUITests: XCTestCase {
     @MainActor
     func testCaptureScreens() throws {
         continueAfterFailure = false
+        defer { XCUIDevice.shared.orientation = .portrait }
         let screens: [(name: String, ready: (XCUIApplication) -> XCUIElement)] = [
             ("01-channels", { $0.buttons["channel-11111111-1111-4111-8111-111111111111"] }),
             ("02-conversation", { self.composer($0) }),
             ("03-conversation-dark", { self.composer($0) }),
             ("04-channel-details", { $0.navigationBars["チャンネル詳細"] }),
             ("05-direct-messages", { $0.buttons["new-dm"] }),
+            ("15-pdf-navigation", { $0.buttons["PDFを全画面で表示：確認資料.pdf"] }),
             ("06-notifications", { $0.buttons["inbox-open-22222222-2222-4222-8222-222222222222"] }),
             ("07-profile", { $0.buttons["profile-edit"] }),
             ("08-settings", { $0.buttons["マイクをテスト"] }),
+            ("14-call-video-zoom", { $0.buttons.matching(NSPredicate(format: "label == %@", "拡大")).firstMatch }),
             ("09-zap-catalog", { $0.descendants(matching: .any).matching(NSPredicate(format: "label CONTAINS %@", "予定ボード")).firstMatch }),
             ("11-unsupported-media", { $0.staticTexts["映像.webm"] }),
             ("10-attachment-size", { $0.staticTexts["1.5 MB"] }),
             ("12-blocked-attachment", { $0.staticTexts["この種類のファイルは開けません。"] }),
             ("13-encrypted-video", { $0.buttons["動画を再生：確認用.mp4"] }),
-            ("14-encrypt-dm-confirm", { $0.buttons["dm-recipient-44444444-4444-4444-8444-444444444444"] }),
+            ("16-encrypt-dm-confirm", { $0.buttons["dm-recipient-44444444-4444-4444-8444-444444444444"] }),
         ]
         XCTAssertEqual(Set(screens.map(\.name)).count, screens.count)
         for (name, ready) in screens {
@@ -32,13 +35,24 @@ final class ScreenCaptureUITests: XCTestCase {
             app.launchArguments = ["--uitesting-workspace", "--capture-screen=\(name)",
                                    "-AppleLanguages", "(ja)", "-AppleLocale", "ja_JP",
                                    "-zoo.appearance", name.hasSuffix("-dark") ? "dark" : "light"]
-            if name == "14-encrypt-dm-confirm" {
+            if name == "16-encrypt-dm-confirm" {
                 app.launchArguments.append("--uitesting-e2ee")
             }
             app.launch()
             XCTAssertTrue(ready(app).waitForExistence(timeout: 15), name)
+            if name == "14-call-video-zoom" {
+                XCUIDevice.shared.orientation = .landscapeLeft
+                ready(app).tap()
+                XCTAssertTrue(app.buttons.matching(NSPredicate(format: "label == %@", "縮小")).firstMatch.isEnabled)
+            }
             if name == "02-conversation" || name == "03-conversation-dark" {
                 XCTAssertTrue(app.staticTexts["こんにちは！ Zoo の iOS 版へようこそ。"].waitForExistence(timeout: 5))
+            }
+            if name == "15-pdf-navigation" {
+                ready(app).tap()
+                XCTAssertTrue(app.buttons["pdf-page-next"].waitForExistence(timeout: 10))
+                app.buttons["pdf-page-next"].tap()
+                XCTAssertEqual(app.textFields["pdf-page-input"].value as? String, "2")
             }
             if name == "11-unsupported-media" {
                 XCTAssertTrue(app.staticTexts["図面.svg"].waitForExistence(timeout: 5))
@@ -59,7 +73,7 @@ final class ScreenCaptureUITests: XCTestCase {
                 XCTAssertFalse(failure.waitForExistence(timeout: 3))
                 XCTAssertFalse(app.buttons["再読み込み"].exists)
             }
-            if name == "14-encrypt-dm-confirm" {
+            if name == "16-encrypt-dm-confirm" {
                 app.buttons["dm-recipient-44444444-4444-4444-8444-444444444444"].tap()
                 let encryption = app.switches["dm-encrypted"]
                 XCTAssertTrue(encryption.waitForExistence(timeout: 5))
@@ -69,6 +83,10 @@ final class ScreenCaptureUITests: XCTestCase {
                 XCTAssertTrue(app.alerts["このDMを暗号化しますか？"].waitForExistence(timeout: 5))
             }
             try capture(app, name: name)
+            if name == "14-call-video-zoom" {
+                // 以降の画面を縦向きで撮る。
+                XCUIDevice.shared.orientation = .portrait
+            }
             if name == "08-settings" {
                 XCTAssertTrue(app.revealLogoutButton().wait(for: \.isHittable, toEqual: true, timeout: 5))
             }

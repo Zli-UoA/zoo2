@@ -96,7 +96,11 @@ final class WorkspaceStore {
         case "08-settings":
             selectedTab = .profile
             profilePath = [.settings]
-        case "14-encrypt-dm-confirm":
+        case "15-pdf-navigation":
+            // 会話と同じ画面を開く。PDF の全画面表示はテストが開く。
+            pendingCapture = "02-conversation"
+            openCaptureScreen()
+        case "16-encrypt-dm-confirm":
             selectedTab = .directMessages
             presentedSheet = .createDirectMessage
         default: preconditionFailure("Unknown capture screen: \(screen)")

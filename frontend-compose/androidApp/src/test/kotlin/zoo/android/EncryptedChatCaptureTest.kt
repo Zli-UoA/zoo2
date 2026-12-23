@@ -69,4 +69,65 @@ class EncryptedChatCaptureTest {
 
     @Test fun light() = capture(dark = false)
     @Test fun dark() = capture(dark = true)
+
+    @Test fun encryptDmConfirmDialog() {
+        val controller = Robolectric.buildActivity(ComponentActivity::class.java)
+        controller.get().setTheme(android.R.style.Theme_Material_Light_NoActionBar)
+        val activity = controller.setup().get()
+        val dictionary = readAndroidDictionary(activity, "ja")
+        fun t(key: String) = translateDictionary(dictionary, "ja", key, emptyMap())
+        val dmScreen = AndroidScreen.Directory(
+            t("dms.createTitle"),
+            "",
+            listOf(zoo.android.ui.SelectionItem("bob", "Bob", "bob", isUserName = true, selected = true)),
+            t("dms.create"),
+            true,
+            true,
+        )
+        activity.setContent {
+            AndroidScreens(dmScreen, dark = false, foreground = true, dispatch = {}, photo = { _, _ -> })
+            EncryptDmConfirmDialog(
+                title = t("e2ee.convert.titleDm"),
+                description = t("e2ee.convert.description"),
+                points = listOf(
+                    t("e2ee.convert.points.future"),
+                    t("e2ee.convert.points.earlier"),
+                    t("e2ee.convert.points.irreversible"),
+                ),
+                confirmLabel = t("e2ee.convert.confirm"),
+                cancelLabel = t("common.cancelShort"),
+                onDismiss = {},
+                onConfirm = {},
+            )
+        }
+        shadowOf(Looper.getMainLooper()).idle()
+        val width = activity.resources.displayMetrics.widthPixels
+        val height = activity.resources.displayMetrics.heightPixels
+        val bitmap = Bitmap.createBitmap(width, height, Bitmap.Config.ARGB_8888)
+        val canvas = Canvas(bitmap)
+        val roots = android.view.inspector.WindowInspector.getGlobalWindowViews()
+        roots.forEachIndexed { index, root ->
+            if (index == 0) {
+                root.measure(View.MeasureSpec.makeMeasureSpec(width, View.MeasureSpec.EXACTLY),
+                    View.MeasureSpec.makeMeasureSpec(height, View.MeasureSpec.EXACTLY))
+                root.layout(0, 0, width, height)
+                shadowOf(Looper.getMainLooper()).idle()
+                root.draw(canvas)
+            } else {
+                canvas.drawColor(android.graphics.Color.argb(110, 0, 0, 0))
+                root.measure(View.MeasureSpec.makeMeasureSpec(width, View.MeasureSpec.AT_MOST),
+                    View.MeasureSpec.makeMeasureSpec(height, View.MeasureSpec.AT_MOST))
+                root.layout(0, 0, root.measuredWidth, root.measuredHeight)
+                shadowOf(Looper.getMainLooper()).idle()
+                canvas.save()
+                canvas.translate((width - root.measuredWidth) / 2f, (height - root.measuredHeight) / 2f)
+                root.draw(canvas)
+                canvas.restore()
+            }
+        }
+        val directory = File(System.getProperty("zoo.uiScreenshotDir") ?: "build/reports/ui").apply { mkdirs() }
+        val file = File(directory, "encrypt-dm-confirm-light.png")
+        file.outputStream().use { bitmap.compress(Bitmap.CompressFormat.PNG, 100, it) }
+        assertTrue(file.length() > 0)
+    }
 }

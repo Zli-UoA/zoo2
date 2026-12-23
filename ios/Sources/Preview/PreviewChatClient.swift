@@ -229,7 +229,7 @@ final class PreviewChatClient: ChatClient {
             allMessages[0].display_data?.attachments = [MessageAttachment(id: "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaa02", file_name: "確認用.mp4", content_type: "video/mp4",
                 is_sensitive: ProcessInfo.processInfo.arguments.contains("--uitesting-sensitive-video"))]
         }
-        if ProcessInfo.processInfo.arguments.contains("--uitesting-pdf") {
+        if ProcessInfo.processInfo.arguments.contains("--uitesting-pdf") || ProcessInfo.processInfo.arguments.contains("--capture-screen=15-pdf-navigation") {
             allMessages[0].display_data?.attachments = [MessageAttachment(id: "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaa03",
                 file_name: "確認資料.pdf", content_type: "application/pdf",
                 is_sensitive: ProcessInfo.processInfo.arguments.contains("--uitesting-sensitive-pdf"))]

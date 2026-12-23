@@ -136,10 +136,10 @@ internal fun channelSections(
     }
     val activeById = active.associateBy { it.text("id") }
     val unpinned = active.filterNot { it.text("id") in pins }
-    val hasPlainSelfDm = active.any {
-        it.flag("is_dm") && !it.flag("encrypted") && it.text("channel_name") == "dm:$userId:$userId"
+    val hasSelfDm = active.any {
+        it.flag("is_dm") && (it.text("channel_name") == "dm:$userId:$userId" || it.text("channel_name") == "edm:$userId:$userId")
     }
-    val selfDmRow = if (includeSelfDmRow && !hasPlainSelfDm) {
+    val selfDmRow = if (includeSelfDmRow && !hasSelfDm) {
         val me = users[userId]
         val name = me?.let(::author)?.takeIf { it.isNotBlank() }
         listOf(ChannelItem(SelfDmPendingId, name?.let { translate("dms.selfName").replace("{{name}}", it) } ?: translate("dms.selfNotes"),
@@ -156,6 +156,19 @@ internal fun channelSections(
 internal fun shareChannelAvailable(channel: Row, members: List<Row>, userId: String): Boolean =
     !channel.present("deleted_at") && !channel.present("archive_at") &&
         members.any { it.text("channel_id") == channel.text("id") && it.text("user_id") == userId }
+
+/**
+ * 指定した相手（自分自身を含む）との既存の暗号化 1 対 1 DM がローカル一覧にあるか。
+ * 退出済みの平文 DM や初回同期前は一覧に現れないため、暗号化済みと確認できる場合だけ確認を省略する。
+ */
+internal fun hasExistingEncryptedOneToOneDm(channels: List<Row>, userId: String, targetId: String): Boolean {
+    val (a, b) = if (userId < targetId) userId to targetId else targetId to userId
+    val encName = "edm:$a:$b"
+    return channels.any { channel ->
+        channel.flag("is_dm") && !channel.present("deleted_at") &&
+            channel.flag("encrypted") && channel.text("channel_name") == encName
+    }
+}
 
 @Composable
 internal fun IncomingShareSheet(
