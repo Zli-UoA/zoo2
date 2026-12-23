@@ -22,7 +22,11 @@ import { resolveConfig, type AppConfig } from "../../lib/config";
 import { bindBrowserCurrentUser, type CurrentUserStore } from "../../lib/currentUser";
 import { forgetPushRecipient } from "../../lib/e2ee/push/recipient";
 import { OidcClient, OidcError } from "../../lib/oidc/client";
-import { beginOfflineViewerLogin } from "../../lib/offline/identity";
+import {
+  beginOfflineViewerLogin,
+  offlineViewerId,
+  readOfflineViewerRecord,
+} from "../../lib/offline/identity";
 import {
   MAX_REDIRECT_ATTEMPTS,
   clearAuthorizeRedirectPending,
@@ -424,7 +428,16 @@ function WebAuthGate({ children }: { children: ReactNode }) {
               if (cancelled || callbackAuthSessionGeneration !== getAuthSessionGeneration()) {
                 return;
               }
-              const loginRecord = reusedViewer ? undefined : await beginOfflineViewerLogin(config);
+              const offlineRecord = reusedViewer ? readOfflineViewerRecord(config) : null;
+              const savedViewer = activeClient.getSavedViewer(config.apiBaseUrl);
+              const recordMatches =
+                reusedViewer &&
+                offlineRecord !== null &&
+                (offlineRecord === activeClient.offlineViewerRecord ||
+                  (savedViewer !== null && offlineViewerId(offlineRecord) === savedViewer));
+              const loginRecord = recordMatches
+                ? undefined
+                : await beginOfflineViewerLogin(config, reusedViewer ? offlineRecord : undefined);
               if (cancelled || callbackAuthSessionGeneration !== getAuthSessionGeneration()) return;
               if (loginRecord) await activeClient.saveOfflineViewerRecord(loginRecord);
               if (cancelled || callbackAuthSessionGeneration !== getAuthSessionGeneration()) return;
