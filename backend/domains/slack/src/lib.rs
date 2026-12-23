@@ -1,11 +1,20 @@
+mod apps;
+mod auth;
+mod config;
 pub mod convert;
 pub mod crypto;
 mod error;
 pub mod events;
 pub mod export;
-pub mod owner;
+mod owner;
+pub mod ports;
 pub mod reformat;
 mod rows;
+mod runtime;
+mod state;
+mod validation;
+pub use config::{S3Config, SlackBackfillConfig, SlackConfig};
+pub use runtime::*;
 
 pub use error::Error;
 
@@ -60,7 +69,7 @@ pub fn is_valid_ts(ts: &str) -> bool {
 }
 
 /// 専用ロールでは同じ登録処理を権限を限定した DB 関数で行う。
-pub fn register_zip(restricted: bool) -> &'static str {
+fn register_zip(restricted: bool) -> &'static str {
     if restricted {
         return "SELECT * FROM slack_private.register_zip($1,$2,$3,$4,$5)";
     }
@@ -73,7 +82,7 @@ pub fn register_zip(restricted: bool) -> &'static str {
         .expect("register_zip body")
 }
 
-pub fn zip_removed(restricted: bool) -> &'static str {
+fn zip_removed(restricted: bool) -> &'static str {
     if restricted {
         return "SELECT slack_private.zip_removed($1,$2)";
     }
@@ -86,7 +95,7 @@ pub fn zip_removed(restricted: bool) -> &'static str {
         .expect("zip_removed body")
 }
 
-pub fn record_map(restricted: bool) -> &'static str {
+fn record_map(restricted: bool) -> &'static str {
     if restricted {
         return "SELECT slack_private.record_map($1,$2,$3,$4)";
     }
@@ -102,7 +111,7 @@ pub fn record_map(restricted: bool) -> &'static str {
 // 状態遷移を固定したコマンドだけを公開する。専用ロールは status を直接更新できない。
 macro_rules! job_commands {
     ($($name:ident ($params:literal)),* $(,)?) => {
-        $(pub fn $name(restricted: bool) -> &'static str {
+        $(fn $name(restricted: bool) -> &'static str {
             if restricted {
                 return concat!("SELECT * FROM slack_private.",stringify!($name),"(",$params,")");
             }
@@ -159,3 +168,27 @@ pub const SKIPPED_SUBTYPES: &[&str] = &[
     "message_changed",
     "message_deleted",
 ];
+
+mod api_import;
+pub mod backfill_forwards;
+mod batch;
+mod cards;
+mod hints;
+mod import;
+mod legacy_card;
+mod link;
+pub mod local;
+mod metrics;
+mod migration_notice;
+mod recheck;
+mod sync;
+mod worker;
+
+pub use auth::Authenticate;
+pub use state::{WorkerState, router};
+
+#[cfg(feature = "test-support")]
+#[path = "../../core/tests/fixtures/slack.rs"]
+mod core_fixture;
+#[cfg(feature = "test-support")]
+pub mod test_support;

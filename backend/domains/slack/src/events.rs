@@ -196,21 +196,21 @@ fn now_secs() -> i64 {
 }
 
 /// 設定した Slack アプリ宛ての署名済みイベントだけをキューに入れる。
-pub struct Receiver<'a> {
+struct Receiver<'a> {
     signing_secret: Option<&'a str>,
     app_id: Option<&'a str>,
     team_id: Option<&'a str>,
     enabled: bool,
 }
 
-pub enum Outcome {
+enum Outcome {
     Ignored,
     Challenge(String),
     Accepted(serde_json::Value),
 }
 
 impl<'a> Receiver<'a> {
-    pub fn new(
+    fn new(
         signing_secret: Option<&'a str>,
         app_id: Option<&'a str>,
         team_id: Option<&'a str>,
@@ -224,7 +224,7 @@ impl<'a> Receiver<'a> {
         }
     }
 
-    pub async fn receive(
+    async fn receive(
         &self,
         db: &toasty::Db,
         timestamp: Option<&str>,
@@ -527,4 +527,60 @@ mod tests {
         missing["event"].as_object_mut().unwrap().remove("channel");
         assert_eq!(signal_of(&missing), None);
     }
+}
+
+use crate::state::AppState;
+use axum::{
+    Router,
+    body::Bytes,
+    extract::{DefaultBodyLimit, State},
+    http::{HeaderMap, StatusCode, header},
+    response::{IntoResponse, Response},
+    routing::post,
+};
+pub(crate) fn router() -> Router<AppState> {
+    Router::new().route(
+        "/api/slack/events",
+        post(receive).layer(DefaultBodyLimit::max(MAX_BODY)),
+    )
+}
+
+async fn receive(
+    State(s): State<AppState>,
+    headers: HeaderMap,
+    body: Bytes,
+) -> Result<Response, Error> {
+    let slack = &s.config.slack;
+    let receiver = Receiver::new(
+        slack.signing_secret.as_deref(),
+        slack.app_id.as_deref(),
+        slack.team_id.as_deref(),
+        slack.events_enabled(),
+    );
+    let get = |name: &str| headers.get(name).and_then(|v| v.to_str().ok());
+    let outcome = receiver
+        .receive(
+            &s.db,
+            get("x-slack-request-timestamp"),
+            get("x-slack-signature"),
+            &body,
+        )
+        .await?;
+    Ok(match outcome {
+        Outcome::Ignored => StatusCode::OK.into_response(),
+        Outcome::Challenge(challenge) => (
+            StatusCode::OK,
+            [(header::CONTENT_TYPE, "text/plain; charset=utf-8")],
+            challenge,
+        )
+            .into_response(),
+        Outcome::Accepted(payload) => {
+            super::migration_notice::dispatch(
+                &s,
+                &payload,
+                headers.contains_key("x-slack-retry-num"),
+            );
+            StatusCode::OK.into_response()
+        }
+    })
 }

@@ -22,7 +22,6 @@ use backend::{
     config::Config,
     db::{init_db, init_db_with_pool},
     routes::create_router,
-    slack::sync,
     state::AppState,
 };
 
@@ -1054,9 +1053,9 @@ async fn test_slack_sync_files_are_fetched_later_by_the_file_worker() -> anyhow:
         assert_eq!(row["zip"], i >= 5);
     }
     for _ in 0..5 {
-        assert!(backend::slack::worker::orphan_files_once(&worker, &team).await?);
+        assert!(slack_domain::worker::orphan_files_once(&worker, &team).await?);
     }
-    assert!(!backend::slack::worker::orphan_files_once(&worker, &team).await?);
+    assert!(!slack_domain::worker::orphan_files_once(&worker, &team).await?);
     for (n, expected) in [
         (0, "report.pdf"),
         (1, "report.pdf"),
@@ -1833,7 +1832,7 @@ async fn test_slack_sync_sets_the_imported_channel_owner_to_the_slack_creator() 
     {
         let mut db = state.db.clone();
         let mut tx = db.transaction().await?;
-        backend::slack::owner::apply(&mut tx, &team, "").await?;
+        slack_domain::owner::apply(&mut tx, &team, "").await?;
         tx.commit().await?;
     }
     assert_eq!(owner(existing.clone()).await, importer);
@@ -1843,7 +1842,7 @@ async fn test_slack_sync_sets_the_imported_channel_owner_to_the_slack_creator() 
         let mut db = state.db.clone();
         link(&state, &[1; 32], &carol, &team, "UC", "dummy").await?;
         let mut tx = db.transaction().await?;
-        backend::slack::link::reassign(&mut tx, &team, "UC", "carol", &carol).await?;
+        slack_domain::link::reassign(&mut tx, &team, "UC", "carol", &carol).await?;
         tx.commit().await?;
     }
     assert_eq!(owner(created.clone()).await, carol);
@@ -1865,7 +1864,7 @@ async fn test_slack_sync_sets_the_imported_channel_owner_to_the_slack_creator() 
     {
         let mut db = state.db.clone();
         let mut tx = db.transaction().await?;
-        let changed = backend::slack::owner::apply(&mut tx, &team, "").await?;
+        let changed = slack_domain::owner::apply(&mut tx, &team, "").await?;
         tx.commit().await?;
         assert_eq!(changed, 0);
     }
@@ -2001,7 +2000,7 @@ async fn test_slack_sync_owner_skips_non_members_and_shared_targets() -> anyhow:
     {
         let mut db = state.db.clone();
         let mut tx = db.transaction().await?;
-        backend::slack::owner::apply(&mut tx, &team, "").await?;
+        slack_domain::owner::apply(&mut tx, &team, "").await?;
         tx.commit().await?;
     }
     assert_eq!(owner(shared.clone()).await, importer);
@@ -2023,7 +2022,7 @@ async fn test_slack_sync_owner_skips_non_members_and_shared_targets() -> anyhow:
         let mut db = state.db.clone();
         link(&state, &[1; 32], &carol, &team, "UC", "dummy").await?;
         let mut tx = db.transaction().await?;
-        backend::slack::link::reassign(&mut tx, &team, "UC", "carol", &carol).await?;
+        slack_domain::link::reassign(&mut tx, &team, "UC", "carol", &carol).await?;
         tx.commit().await?;
     }
     assert_eq!(owner(private.clone()).await, carol);
@@ -2130,7 +2129,7 @@ async fn test_slack_owner_joins_the_creator_to_archived_public_channels() -> any
     let changed = {
         let mut db = state.db.clone();
         let mut tx = db.transaction().await?;
-        let changed = backend::slack::owner::apply(&mut tx, &team, "").await?;
+        let changed = slack_domain::owner::apply(&mut tx, &team, "").await?;
         tx.commit().await?;
         changed
     };
@@ -2154,7 +2153,7 @@ async fn test_slack_owner_joins_the_creator_to_archived_public_channels() -> any
     {
         let mut db = state.db.clone();
         let mut tx = db.transaction().await?;
-        assert_eq!(backend::slack::owner::apply(&mut tx, &team, "").await?, 0);
+        assert_eq!(slack_domain::owner::apply(&mut tx, &team, "").await?, 0);
         tx.commit().await?;
     }
 
@@ -2163,7 +2162,7 @@ async fn test_slack_owner_joins_the_creator_to_archived_public_channels() -> any
         let mut db = state.db.clone();
         link(&state, &[1; 32], &carol, &team, "UC", "dummy").await?;
         let mut tx = db.transaction().await?;
-        backend::slack::link::reassign(&mut tx, &team, "UC", "carol", &carol).await?;
+        slack_domain::link::reassign(&mut tx, &team, "UC", "carol", &carol).await?;
         tx.commit().await?;
     }
     assert_eq!(
@@ -2305,7 +2304,7 @@ async fn test_slack_owner_does_not_go_to_a_creator_leaving_at_the_same_time() ->
         tokio::spawn(async move {
             let mut db = state.db.clone();
             let mut tx = db.transaction().await?;
-            let changed = backend::slack::owner::apply(&mut tx, &team, "C1").await?;
+            let changed = slack_domain::owner::apply(&mut tx, &team, "C1").await?;
             tx.commit().await?;
             anyhow::Ok(changed)
         })
@@ -2389,7 +2388,7 @@ async fn test_slack_owner_updates_only_the_channels_it_locked() -> anyhow::Resul
         tokio::spawn(async move {
             let mut db = state.db.clone();
             let mut tx = db.transaction().await?;
-            let changed = backend::slack::owner::apply(&mut tx, &team, "").await?;
+            let changed = slack_domain::owner::apply(&mut tx, &team, "").await?;
             tx.commit().await?;
             anyhow::Ok(changed)
         })
@@ -2456,3 +2455,8 @@ async fn test_slack_owner_updates_only_the_channels_it_locked() -> anyhow::Resul
     );
     Ok(())
 }
+
+use slack_domain::sync;
+
+#[path = "support/slack_domain.rs"]
+mod slack_domain;

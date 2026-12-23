@@ -12,7 +12,11 @@ use axum::{
     body::Body,
     http::{Request, StatusCode},
 };
-use backend::{config::Config, routes::create_router, slack::worker};
+use backend::{config::Config, routes::create_router};
+use slack_domain::worker;
+
+#[path = "support/slack_domain.rs"]
+mod slack_domain;
 use files::{Fixture, Row, fixture, request, serve, sql};
 use serde_json::json;
 use tower::ServiceExt;

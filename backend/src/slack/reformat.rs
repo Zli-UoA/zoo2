@@ -12,7 +12,13 @@ struct Messages;
 
 impl MessageMaintenance for Messages {
     async fn suppress_app_events(&self, tx: &mut toasty::Transaction<'_>) -> Result<(), Error> {
-        Ok(super::worker::suppress_app_events(tx).await?)
+        crate::apps::one(
+            tx,
+            "SELECT json_build_object('ok',set_config('zoo.suppress_app_events','on',true))::text",
+            &[],
+        )
+        .await?;
+        Ok(())
     }
 
     async fn reformat_message(

@@ -913,3 +913,23 @@ mod tests {
         );
     }
 }
+
+pub(crate) fn reaction_emoji(name: &str) -> Option<String> {
+    let base = name.split("::").next().unwrap_or(name).to_ascii_lowercase();
+    crate::ports::host()
+        .ok()?
+        .normalize_emoji(&format!(":{base}:"))
+        .ok()
+}
+
+#[cfg(feature = "test-support")]
+pub(crate) struct NoResolver;
+#[cfg(feature = "test-support")]
+impl Resolver for NoResolver {
+    fn user_name(&self, _: &str) -> Option<String> {
+        None
+    }
+    fn channel_name(&self, _: &str) -> Option<String> {
+        None
+    }
+}

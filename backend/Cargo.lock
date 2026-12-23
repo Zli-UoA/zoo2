@@ -1238,15 +1238,28 @@ version = "0.1.0"
 dependencies = [
  "aes-gcm 0.10.3",
  "anyhow",
+ "async-trait",
+ "aws-sdk-s3",
+ "axum",
  "base64 0.22.1",
+ "dotenvy",
+ "futures-util",
  "hmac 0.13.0",
+ "jiff",
+ "percent-encoding",
+ "reqwest 0.12.28",
  "serde",
  "serde_json",
  "sha2 0.11.0",
  "thiserror 2.0.21",
  "toasty",
+ "tokio",
+ "tokio-postgres",
+ "tracing",
  "uuid",
+ "wiremock",
  "zip",
+ "zoo-components",
 ]
 
 [[package]]

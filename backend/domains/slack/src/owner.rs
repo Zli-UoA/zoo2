@@ -20,58 +20,13 @@
 //!   アーカイブ済みなので未読にも数えない (`routes::read_states`)。アーカイブされていないチャンネルでは加えない
 //!   (Slack で作った人が抜けたものを、Zoo で勝手に戻さない)。非公開のチャンネルにも加えない (履歴を見せる相手を増やさない)。
 
-use std::{collections::BTreeMap, future::Future};
+use crate::ports::CoreCommand;
+use std::collections::BTreeMap;
 
 use crate::{
     Error,
     rows::{one, query},
 };
-
-/// Slack supplies the targets and holds the transaction. Core owns the row locks,
-/// memberships and channel writes.
-pub trait ChannelOwnership: Sync {
-    fn lock_links(
-        &self,
-        tx: &mut toasty::Transaction<'_>,
-    ) -> impl Future<Output = Result<(), Error>> + Send;
-    fn suppress_app_events(
-        &self,
-        tx: &mut toasty::Transaction<'_>,
-    ) -> impl Future<Output = Result<(), Error>> + Send;
-    fn lock_members(
-        &self,
-        tx: &mut toasty::Transaction<'_>,
-        joiners: &[&str],
-    ) -> impl Future<Output = Result<(), Error>> + Send;
-    fn pin_owners(
-        &self,
-        tx: &mut toasty::Transaction<'_>,
-        candidates: &str,
-    ) -> impl Future<Output = Result<Vec<String>, Error>> + Send;
-    fn join_archived(
-        &self,
-        tx: &mut toasty::Transaction<'_>,
-        team: &str,
-        slack_channel: &str,
-        locked: &str,
-        joiners: &str,
-    ) -> impl Future<Output = Result<(), Error>> + Send;
-    fn set_owner(
-        &self,
-        tx: &mut toasty::Transaction<'_>,
-        team: &str,
-        slack_channel: &str,
-        locked: &str,
-    ) -> impl Future<Output = Result<i64, Error>> + Send;
-    fn archive_channels(
-        &self,
-        tx: &mut toasty::Transaction<'_>,
-        pairs: &str,
-        team: &str,
-        job: &str,
-        token: &str,
-    ) -> impl Future<Output = Result<usize, Error>> + Send;
-}
 
 /// 作った人の Slack ID を記録する (分かっていれば上書きしない)。`creator` が空なら何もしない
 pub async fn record_creator(
@@ -79,9 +34,8 @@ pub async fn record_creator(
     team: &str,
     slack_channel: &str,
     creator: &str,
-    restricted: bool,
 ) -> Result<(), Error> {
-    if creator.is_empty() || restricted {
+    if creator.is_empty() || crate::ports::restricted() {
         return Ok(());
     }
     let mut statement = toasty::sql::statement(
@@ -140,13 +94,12 @@ const MEMBER: &str = "EXISTS(SELECT 1 FROM channel_user m WHERE m.user_id=su.use
 /// ほかの対応を `idx_slack_channels_channel_id` で 1 行ずつ引く (O(C log N))。
 /// 投稿の履歴は読まない。全体の付け替えのロック (`link::lock_links`) を先に取り、連携による所有者の移動
 /// (`link::move_content`) と直列にする (古い対応を読んでプレースホルダへ戻さない)。
-pub async fn apply(
+pub(crate) async fn apply(
     tx: &mut toasty::Transaction<'_>,
-    core: &impl ChannelOwnership,
     team: &str,
     slack_channel: &str,
 ) -> Result<i64, Error> {
-    apply_with(tx, core, team, slack_channel, &[], "", "").await
+    apply_with(tx, team, slack_channel, &[], "", "").await
 }
 
 /// ZIP の取り込みの完了時に、`archive` のチャンネル (取り込みで作ったもの) をアーカイブし、同じトランザクションで
@@ -155,18 +108,16 @@ pub async fn apply(
 /// 抜けることはない (差分同期が無効な環境でも)
 pub async fn archive_and_apply(
     tx: &mut toasty::Transaction<'_>,
-    core: &impl ChannelOwnership,
     team: &str,
     archive: &[(&str, &str)],
     job: &str,
     token: &str,
 ) -> Result<i64, Error> {
-    apply_with(tx, core, team, "", archive, job, token).await
+    apply_with(tx, team, "", archive, job, token).await
 }
 
 async fn apply_with(
     tx: &mut toasty::Transaction<'_>,
-    core: &impl ChannelOwnership,
     team: &str,
     slack_channel: &str,
     archive: &[(&str, &str)],
@@ -195,11 +146,11 @@ async fn apply_with(
     )
     .await?;
     if needed["needed"] != true {
-        archive_approved(tx, core, &pairs, team, job, token).await?;
+        archive_approved(tx, &pairs, team, job, token).await?;
         return Ok(0);
     }
-    core.lock_links(tx).await?;
-    core.suppress_app_events(tx).await?;
+    crate::link::lock_links(tx).await?;
+    crate::worker::suppress_app_events(tx).await?;
     // メンバーに加える人は、チャンネルの行より先に、参加と同じロック (`users` の行とメンバー単位のロック) を取る
     // (ロックの順: 全体の付け替え → users → メンバー単位 → チャンネルの行。`link::lock_moves` と同じ)。
     // 人数によらず 2 回の往復で取る
@@ -216,7 +167,9 @@ async fn apply_with(
     .filter_map(|row| row["id"].as_str().map(str::to_string))
     .collect();
     let joiner_refs: Vec<&str> = joiners.iter().map(String::as_str).collect();
-    core.lock_members(tx, &joiner_refs).await?;
+    crate::ports::host()?
+        .lock_members_batch(tx, &joiner_refs)
+        .await?;
     // 退出 (`routes::channels` の退出。チャンネルの行を `FOR UPDATE` で取ってから所有者を確かめる) と直列にするため、
     // 先にチャンネルの行を取り、メンバーかどうかは取った後の別の文 (新しいスナップショット) で読み直す。1 つの
     // UPDATE の中では、行のロックを待った後も、副問い合わせは待つ前の (退出前の) 参加の行を見るため。
@@ -239,21 +192,29 @@ async fn apply_with(
     .filter_map(|row| row["id"].as_str().map(str::to_string))
     .collect();
     let candidates = serde_json::to_string(&candidates).map_err(|e| Error::Internal(e.into()))?;
-    let locked = core.pin_owners(tx, &candidates).await?;
-    archive_approved(tx, core, &pairs, team, job, token).await?;
+    let locked: Vec<String> = query(tx, CoreCommand::PinOwners, &[&candidates])
+        .await?
+        .into_iter()
+        .filter_map(|row| row["id"].as_str().map(str::to_owned))
+        .collect();
+    archive_approved(tx, &pairs, team, job, token).await?;
     if locked.is_empty() {
         return Ok(0);
     }
     let locked = serde_json::to_string(&locked).map_err(|e| Error::Internal(e.into()))?;
     let joiners = serde_json::to_string(&joiners).map_err(|e| Error::Internal(e.into()))?;
-    core.join_archived(tx, team, slack_channel, &locked, &joiners)
-        .await?;
-    core.set_owner(tx, team, slack_channel, &locked).await
+    one(
+        tx,
+        CoreCommand::JoinArchived,
+        &[team, slack_channel, &locked, &joiners],
+    )
+    .await?;
+    let changed = one(tx, CoreCommand::SetOwner, &[team, slack_channel, &locked]).await?;
+    Ok(changed["changed"].as_i64().unwrap_or_default())
 }
 
 async fn archive_approved(
     tx: &mut toasty::Transaction<'_>,
-    core: &impl ChannelOwnership,
     pairs: &BTreeMap<&str, &str>,
     team: &str,
     job: &str,
@@ -263,8 +224,8 @@ async fn archive_approved(
         return Ok(());
     }
     let json = serde_json::to_string(pairs).map_err(|e| Error::Internal(e.into()))?;
-    let saved = core.archive_channels(tx, &json, team, job, token).await?;
-    if saved != pairs.len() {
+    let saved = query(tx, CoreCommand::ArchiveChannels, &[&json, team, job, token]).await?;
+    if saved.len() != pairs.len() {
         return Err(Error::Conflict(
             "Slack archive approval or lease changed".into(),
         ));

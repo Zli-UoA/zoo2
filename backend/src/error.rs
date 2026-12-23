@@ -521,6 +521,21 @@ impl From<citadel_slack::Error> for AppError {
     fn from(error: citadel_slack::Error) -> Self {
         use citadel_slack::Error;
         match error {
+            Error::RateLimited => Self::RateLimited,
+            Error::Forbidden(error) => Self::Forbidden(error),
+            Error::BadGateway(error) => Self::BadGateway(error),
+            Error::ServiceUnavailable(error) => Self::ServiceUnavailable(error),
+            Error::Coded {
+                status,
+                code,
+                message,
+                extra,
+            } => Self::Coded {
+                status,
+                code,
+                message,
+                extra,
+            },
             Error::Unauthorized(error) => Self::Unauthorized(error),
             Error::BadRequest(error) => Self::BadRequest(error),
             Error::Conflict(error) => Self::Conflict(error),
@@ -540,7 +555,21 @@ impl From<AppError> for citadel_slack::Error {
             AppError::BadRequest(error) => Self::BadRequest(error),
             AppError::Conflict(error) => Self::Conflict(error),
             AppError::Unauthorized(error) => Self::Unauthorized(error),
-            error => Self::Internal(error.into()),
+            AppError::RateLimited => Self::RateLimited,
+            AppError::Forbidden(error) => Self::Forbidden(error),
+            AppError::BadGateway(error) => Self::BadGateway(error),
+            AppError::ServiceUnavailable(error) => Self::ServiceUnavailable(error),
+            AppError::Coded {
+                status,
+                code,
+                message,
+                extra,
+            } => Self::Coded {
+                status,
+                code,
+                message,
+                extra,
+            },
         }
     }
 }
