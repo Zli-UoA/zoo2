@@ -89,12 +89,40 @@ it("restores after worker restart and uses the latest refresh token for stale ta
   );
 });
 
+it("forces one shared refresh for parallel rejections of the same access token", async () => {
+  const h = harness();
+  const first = await h.state.run(h.request);
+  h.fetch.mockResolvedValueOnce(
+    Response.json({
+      access_token: "accepted",
+      refresh_token: "rotated",
+      expires_in: 300,
+    }),
+  );
+  const rejected = { ...h.request, rejectedAccessToken: first!.access_token };
+  const restarted = new AuthWorkerState(h.environment);
+  const results = await Promise.all([h.state.run(rejected), restarted.run(rejected)]);
+  expect(results.map((result) => result?.access_token)).toEqual(["accepted", "accepted"]);
+  expect(h.fetch).toHaveBeenCalledTimes(2);
+});
+
+it("can refresh after recovering from an offline failure before sending", async () => {
+  const h = harness();
+  let online = false;
+  const state = new AuthWorkerState({ ...h.environment, isOnline: () => online });
+  await expect(state.run(h.request)).rejects.toThrow("refresh_offline");
+  expect(h.fetch).not.toHaveBeenCalled();
+  online = true;
+  await expect(state.run(h.request)).resolves.toMatchObject({ access_token: expect.any(String) });
+  expect(h.fetch).toHaveBeenCalledTimes(1);
+});
+
 it("does not replay a refresh after its response is lost", async () => {
   const h = harness();
   h.fetch.mockRejectedValueOnce(new TypeError("network lost"));
   await expect(h.state.run(h.request)).rejects.toThrow();
   const restarted = new AuthWorkerState(h.environment);
-  await expect(restarted.run(h.request)).rejects.toThrow("session_ended");
+  await expect(restarted.run(h.request)).rejects.toThrow("refresh_outcome_unknown");
   expect(h.fetch).toHaveBeenCalledTimes(1);
 });
 
@@ -134,8 +162,11 @@ it.each([400, 429, 503])("does not replay a rejected refresh (%s)", async (statu
   h.fetch.mockResolvedValueOnce(
     new Response(JSON.stringify({ error: "invalid_grant" }), { status }),
   );
-  await expect(h.state.run(h.request)).rejects.toThrow("invalid_grant");
-  await expect(h.state.run(h.request)).rejects.toThrow("session_ended");
+  const code = status === 400 ? "invalid_grant" : "refresh_outcome_unknown";
+  await expect(h.state.run(h.request)).rejects.toThrow(code);
+  await expect(h.state.run(h.request)).rejects.toThrow(
+    status === 400 ? "session_ended" : "refresh_outcome_unknown",
+  );
   expect(h.fetch).toHaveBeenCalledTimes(1);
 });
 
@@ -151,8 +182,10 @@ it("rejects an invalid ID token before exposing a shared cached result", async (
       }),
     ),
   );
-  await expect(h.state.run(h.request)).rejects.toThrow("invalid_id_token");
-  await expect(new AuthWorkerState(h.environment).run(h.request)).rejects.toThrow("session_ended");
+  await expect(h.state.run(h.request)).rejects.toThrow("refresh_outcome_unknown");
+  await expect(new AuthWorkerState(h.environment).run(h.request)).rejects.toThrow(
+    "refresh_outcome_unknown",
+  );
   expect(h.fetch).toHaveBeenCalledTimes(1);
 });
 
@@ -181,7 +214,7 @@ it.each([0, -1, null, "300"])("rejects invalid expires_in: %s", async (expires_i
   h.fetch.mockResolvedValueOnce(
     new Response(JSON.stringify({ access_token: "access", expires_in })),
   );
-  await expect(h.state.run(h.request)).rejects.toThrow("invalid_token_response");
+  await expect(h.state.run(h.request)).rejects.toThrow("refresh_outcome_unknown");
 });
 
 it("resumes a session after two days idle", async () => {
