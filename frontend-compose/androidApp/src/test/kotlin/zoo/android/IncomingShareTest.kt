@@ -131,12 +131,26 @@ class IncomingShareTest {
         val items = dms(listOf(self), true)
         assertEquals(listOf("self"), items.map { it.id })
         assertEquals("はる（自分）", items.single().title)
-        // 暗号化のセルフ DM だけでは、平文の作成用の行は消えない。
+        // 暗号化のセルフ DM があるときも、未作成用の行は出さない（平文と暗号化で分かれない）。
         val encrypted = obj("id" to "enc", "channel_name" to "edm:me:me", "is_dm" to true, "encrypted" to true)
-        assertEquals(listOf(SelfDmPendingId, "enc"), dms(listOf(encrypted), true).map { it.id })
+        assertEquals(listOf("enc"), dms(listOf(encrypted), true).map { it.id })
         // 暗号化の印は名前に混ぜず、一覧と見出しが別のアイコンで出す。
-        assertEquals("はる（自分）", dms(listOf(encrypted), true).last().title)
-        assertEquals(true, dms(listOf(encrypted), true).last().encrypted)
+        assertEquals("はる（自分）", dms(listOf(encrypted), true).single().title)
+        assertEquals(true, dms(listOf(encrypted), true).single().encrypted)
+    }
+
+    @Test fun detectsExistingEncryptedOneToOneAndSelfDmLocally() {
+        val plainBob = obj("id" to "d1", "channel_name" to "dm:bob:me", "is_dm" to true, "encrypted" to false)
+        val encBob = obj("id" to "d2", "channel_name" to "edm:bob:me", "is_dm" to true, "encrypted" to true)
+        val encSelf = obj("id" to "d3", "channel_name" to "edm:me:me", "is_dm" to true, "encrypted" to true)
+        val deletedEnc = obj("id" to "d4", "channel_name" to "edm:carol:me", "is_dm" to true, "encrypted" to true, "deleted_at" to "2026-12-01")
+        assertFalse(hasExistingEncryptedOneToOneDm(emptyList(), "me", "bob"))
+        assertFalse(hasExistingEncryptedOneToOneDm(listOf(plainBob), "me", "bob"))
+        assertTrue(hasExistingEncryptedOneToOneDm(listOf(encBob), "me", "bob"))
+        assertTrue(hasExistingEncryptedOneToOneDm(listOf(encBob), "bob", "me"))
+        assertTrue(hasExistingEncryptedOneToOneDm(listOf(plainBob, encBob), "me", "bob"))
+        assertTrue(hasExistingEncryptedOneToOneDm(listOf(encSelf), "me", "me"))
+        assertFalse(hasExistingEncryptedOneToOneDm(listOf(deletedEnc), "me", "carol"))
     }
 
     @Config(sdk = [26])

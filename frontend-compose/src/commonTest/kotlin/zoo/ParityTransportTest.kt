@@ -118,6 +118,21 @@ class ParityTransportTest {
     }
 
     @Test
+    fun plainDmRequestReturningEncryptedChannelRecordsEncryptionImmediately() = runTest {
+        val platform = Browser()
+        val client = HttpClient(MockEngine { request ->
+            assertEquals("/api/dms", request.url.encodedPath)
+            respond(obj("data" to obj("id" to "unified-dm", "channel_name" to "edm:alice:bob", "encrypted" to true)).toString())
+        })
+        val connection = Config("https://zoo.test", "/shapes", "alice", false, txidMode = "none")
+        val session = Session(Repository(connection, platform, client, backgroundScope, synchronize = false), backgroundScope, Environment())
+        val dm = session.createDm(setOf("bob"), false)
+        assertEquals("unified-dm", dm.text("id"))
+        assertTrue(session.isEncryptedChannel("unified-dm"))
+        session.close()
+    }
+
+    @Test
     fun encryptedChannelUsesOnlyEncryptionAndNeverFallsBackToCommandsOrPlaintext() = runTest {
         val platform = Browser().apply { channelCache = """[{"id":"secret","encrypted":"t"}]""" }
         var sent = ""
