@@ -164,6 +164,90 @@ struct AttachmentCacheTests {
         #expect(image ? restoredState.image != nil : restoredState.pdfThumbnail != nil)
     }
 
+    @Test("一覧は縮小版を取り、拡大・保存だけ原本を取る。デコード済みの縮小画像はメモリで再利用し、失効で捨てる")
+    func timelineUsesThumbnail() async throws {
+        let folder = try directory()
+        defer { withExtendedLifetime(folder) {} }
+        let harness = try ChatHarness()
+        defer { harness.close() }
+        let attachment = MessageAttachment(id: "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaa05", file_name: "大きい画像.png", content_type: "image/png")
+        let data = try #require(PreviewImage.data(for: "/tall.png"))
+        let paths = Mutex<[String]>([])
+        harness.stub { request in
+            let url = try #require(request.url)
+            paths.withLock { $0.append(url.host == "api.test.invalid" ? "url" : url.path) }
+            if url.host == "api.test.invalid" {
+                return (200, [:], Data(#"{"data":{"download_url":"https://storage.test.invalid/original","thumbnail_url":"https://storage.test.invalid/thumbnail"}}"#.utf8))
+            }
+            #expect(request.value(forHTTPHeaderField: "Authorization") == nil)
+            return (200, [:], data)
+        }
+        let cache = try await SyncCache.open(inMemory: true, attachmentDirectory: folder.url)
+        let sync = try await session(cache, harness: harness)
+        let client = NativeChatClient(api: harness.api, sync: sync)
+        let workspace = WorkspaceStore(client: client, user: user, recentEmojiDefaults: nil)
+
+        let state = AttachmentRenderState(attachment: attachment)
+        await state.load(workspace: workspace, channelID: channelID)
+        #expect(state.error == nil && state.image != nil)
+        #expect(paths.withLock { $0 } == ["url", "/thumbnail"])
+
+        // 会話を開き直しても、デコード済みの縮小画像を使い、取得もデコードもし直さない。
+        let reopened = AttachmentRenderState(attachment: attachment)
+        await reopened.load(workspace: workspace, channelID: channelID)
+        #expect(reopened.image === state.image)
+        #expect(paths.withLock { $0 } == ["url", "/thumbnail"])
+
+        // 拡大表示・保存は原本を取り、原本として保存する（縮小版と別のファイル）。
+        #expect(try await client.attachmentData(attachment, channelID: channelID) == data)
+        #expect(paths.withLock { $0 } == ["url", "/thumbnail", "url", "/original"])
+        #expect(files(folder.url).count == 2)
+
+        // 失効したら、メモリの縮小画像もディスクの原本・縮小版も使わない。
+        let version = sync.channelVersion(channelID)
+        #expect(sync.previewImage(attachmentID: attachment.id, channelID: channelID, version: version) != nil)
+        try await sync.revokeChannel(channelID)
+        #expect(sync.previewImage(attachmentID: attachment.id, channelID: channelID, version: version) == nil)
+        #expect(files(folder.url).isEmpty)
+    }
+
+    @Test("暗号化添付の平文はメモリだけで再利用し、毎回閲覧権限を確かめ、拒否されたら捨てる")
+    func reusesDecryptedAttachmentInMemory() async throws {
+        let harness = try ChatHarness()
+        defer { harness.close() }
+        let folder = try directory()
+        defer { withExtendedLifetime(folder) {} }
+        let cache = try await SyncCache.open(inMemory: true, attachmentDirectory: folder.url)
+        let sync = try await session(cache, harness: harness)
+        let client = NativeChatClient(api: harness.api, sync: sync)
+        let encrypted = ZooCrypto.encryptAttachment(plaintext: PreviewPDF.data)
+        let attachment = MessageAttachment(decrypted: AttachmentInfo(attachmentId: UUID().uuidString,
+            name: "資料.pdf", mimetype: "application/pdf", size: UInt64(PreviewPDF.data.count), width: nil, height: nil,
+            sensitive: false, file: encrypted.file))
+        let counts = Mutex<[String: Int]>([:])
+        let denied = Mutex(false)
+        harness.stub { request in
+            let host = try #require(request.url?.host)
+            counts.withLock { $0[host, default: 0] += 1 }
+            if host == "api.test.invalid" {
+                if denied.withLock({ $0 }) { return (404, [:], Data(#"{"error":"not found"}"#.utf8)) }
+                return (200, [:], Data(#"{"data":{"download_url":"https://storage.test.invalid/file"}}"#.utf8))
+            }
+            return (200, [:], encrypted.ciphertext)
+        }
+        #expect(try await client.attachmentData(attachment, channelID: channelID) == PreviewPDF.data)
+        #expect(try await client.attachmentData(attachment, channelID: channelID) == PreviewPDF.data)
+        // 2 回目も閲覧権限は確かめるが、暗号文の取得と復号はしない。平文はディスクに書かない。
+        #expect(counts.withLock { $0 } == ["api.test.invalid": 2, "storage.test.invalid": 1])
+        #expect(files(folder.url).isEmpty)
+
+        denied.withLock { $0 = true }
+        await #expect(throws: (any Error).self) { _ = try await client.attachmentData(attachment, channelID: channelID) }
+        let fileID = try #require(attachment.encryptedFileID)
+        #expect(sync.decryptedAttachment(attachmentID: attachment.id, fileID: fileID, channelID: channelID,
+                                         version: sync.channelVersion(channelID)) == nil)
+    }
+
     @Test("暗号化に切り替えた会話の過去の画像とPDFは保存せず毎回取得する", arguments: [false, true])
     func oldAttachmentsInEncryptedChannel(image: Bool) async throws {
         let folder = try directory()
