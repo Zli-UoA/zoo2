@@ -1,4 +1,11 @@
 pub mod convert;
+pub mod crypto;
+mod error;
+pub mod events;
+pub mod reformat;
+mod rows;
+
+pub use error::Error;
 
 pub const MAX_MESSAGE_CONTENT_LENGTH: usize = 40_000;
 
@@ -115,3 +122,36 @@ job_commands! {
     finish_import("$1,$2,$3,$4,$5"),
     finish_files("$1,$2"),
 }
+
+pub const SKIPPED_SUBTYPES: &[&str] = &[
+    "channel_join",
+    "channel_leave",
+    "channel_topic",
+    "channel_purpose",
+    "channel_name",
+    "channel_archive",
+    "channel_unarchive",
+    "channel_convert_to_private",
+    "channel_convert_to_public",
+    "group_join",
+    "group_leave",
+    "group_topic",
+    "group_purpose",
+    "group_name",
+    "group_archive",
+    "group_unarchive",
+    "pinned_item",
+    "unpinned_item",
+    "bot_add",
+    "bot_remove",
+    "bot_enable",
+    "bot_disable",
+    "tombstone",
+    "joiner_notification",
+    "reminder_add",
+    // 編集・削除の履歴を含むエクスポートの記録。`ts` は編集・削除した日時で、投稿そのものではない
+    // (`message_changed` は編集後の本文と投稿者を持つので、取り込むと別の投稿として重複して入る。
+    // 編集してから削除した投稿は、元の記録がなくなっても、この記録が残る)
+    "message_changed",
+    "message_deleted",
+];

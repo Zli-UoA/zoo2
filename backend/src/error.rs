@@ -516,3 +516,16 @@ impl From<AppError> for citadel_apps::AppError {
         }
     }
 }
+
+use citadel_slack::Error;
+
+impl From<Error> for AppError {
+    fn from(error: Error) -> Self {
+        match error {
+            Error::Unauthorized(error) => AppError::Unauthorized(error),
+            Error::Database(error) => AppError::from(error),
+            Error::NotFound(error) => AppError::NotFound(error),
+            Error::Internal(error) => AppError::Internal(error),
+        }
+    }
+}
