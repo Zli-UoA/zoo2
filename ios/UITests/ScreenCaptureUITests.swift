@@ -23,6 +23,7 @@ final class ScreenCaptureUITests: XCTestCase {
             ("11-unsupported-media", { $0.staticTexts["映像.webm"] }),
             ("10-attachment-size", { $0.staticTexts["1.5 MB"] }),
             ("12-blocked-attachment", { $0.staticTexts["この種類のファイルは開けません。"] }),
+            ("13-encrypted-video", { $0.buttons["動画を再生：確認用.mp4"] }),
         ]
         XCTAssertEqual(Set(screens.map(\.name)).count, screens.count)
         for (name, ready) in screens {
@@ -40,6 +41,18 @@ final class ScreenCaptureUITests: XCTestCase {
                 XCTAssertEqual(app.buttons.matching(NSPredicate(format: "label == %@", "添付を開く")).count, 2)
             }
             if name == "12-blocked-attachment" {
+                XCTAssertFalse(app.buttons["再読み込み"].exists)
+            }
+            if name == "13-encrypted-video" {
+                ready(app).tap()
+                let player = app.descendants(matching: .any)["attachment-video-player"].firstMatch
+                XCTAssertTrue(player.waitForExistence(timeout: 10))
+                // 識別子は取得の前から付くので、読み込みの表示が消えるまで待ち、そのあとも失敗の表示が出ないことを確かめる。
+                let loading = app.descendants(matching: .any).matching(NSPredicate(format: "label == %@", "動画を読み込み中…")).firstMatch
+                let loaded = XCTNSPredicateExpectation(predicate: NSPredicate(format: "exists == false"), object: loading)
+                XCTAssertEqual(XCTWaiter().wait(for: [loaded], timeout: 15), .completed)
+                let failure = app.staticTexts["この動画を再生できません。再読み込みをお試しください。"]
+                XCTAssertFalse(failure.waitForExistence(timeout: 3))
                 XCTAssertFalse(app.buttons["再読み込み"].exists)
             }
             try capture(app, name: name)
