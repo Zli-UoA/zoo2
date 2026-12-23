@@ -150,7 +150,7 @@ private struct AttachmentView: View {
         .accessibilityIdentifier(attachment.isVideo && isVisible && workspace.videoPlayback.session?.attachmentID == attachment.id
                                  ? "attachment-video-player" : "attachment-\(attachment.id)")
         .modifier(AttachmentSaveModifier(attachment: attachment, workspace: workspace, state: state.saveState,
-                                         channelID: channelID, isAvailable: !hidden))
+                                         channelID: channelID, isAvailable: !hidden && !attachment.encryptedBlocked))
         .task(id: "\(state.id)-\(hidden)-\(state.retry)") {
             await state.load(workspace: workspace, channelID: channelID)
         }

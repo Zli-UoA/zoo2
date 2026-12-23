@@ -404,6 +404,9 @@ struct MessageEncryptionTests {
         }
         #expect(shown(name: "setup.EXE", type: "text/plain").encryptedBlocked)
         #expect(shown(name: "run", type: "application/x-sh").encryptedBlocked)
+        // ドットのない名前は、Web と同じく名前全体を拡張子として調べる。
+        #expect(shown(name: "EXE", type: "application/octet-stream").encryptedBlocked)
+        #expect(!shown(name: "readme", type: "application/octet-stream").encryptedBlocked)
         #expect(shown(name: "run.sh", type: "text/plain").content_type == "application/octet-stream")
         #expect(!shown(name: "メモ.txt", type: "text/plain").encryptedBlocked)
         // U+202E で「exe.txt」に見せかけた「txt.exe」を表示しない。

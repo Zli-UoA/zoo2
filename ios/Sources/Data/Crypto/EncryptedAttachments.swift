@@ -72,7 +72,9 @@ enum ReceivedAttachmentName {
 
     static func isBlocked(name: String, mimetype: String) -> Bool {
         let type = mimetype.components(separatedBy: ";")[0].trimmingCharacters(in: .whitespaces).lowercased()
-        return blockedExtensions.contains((name as NSString).pathExtension.lowercased()) || blockedTypes.contains(type)
+        // Web の `fileExtension` と同じく、最後の `.` の後ろ（`.` がなければ名前全体）を拡張子として調べる。
+        let ext = name.split(separator: ".", omittingEmptySubsequences: false).last.map { $0.lowercased() } ?? ""
+        return blockedExtensions.contains(ext) || blockedTypes.contains(type)
     }
 }
 
