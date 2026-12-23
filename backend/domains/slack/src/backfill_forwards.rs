@@ -68,11 +68,11 @@ struct TargetChannel {
     token_user_id: Option<String>,
 }
 
-pub async fn run_with_settings(
-    db: &toasty::Db,
-    config: &crate::config::SlackBackfillConfig,
+/// Validate maintenance input before opening a database connection.
+pub fn validate_options(
+    config: &crate::SlackBackfillConfig,
     options: &Options,
-) -> anyhow::Result<Report> {
+) -> anyhow::Result<()> {
     config
         .slack
         .validate_api_base_url(&config.environment)
@@ -112,6 +112,26 @@ pub async fn run_with_settings(
     if options.thread_cursor.is_some() && options.thread_roots.is_empty() {
         anyhow::bail!("--thread-cursor requires --thread-roots");
     }
+    if let Some(ts) = &options.oldest
+        && !super::is_valid_ts(ts)
+    {
+        anyhow::bail!("--oldest is not a valid Slack timestamp: {ts}");
+    }
+    if options.max_pages == Some(0) {
+        anyhow::bail!("--max-pages must be at least 1");
+    }
+    config.slack.encryption_key().ok_or_else(|| {
+        anyhow::anyhow!("SLACK_TOKEN_ENCRYPTION_KEY is not configured or invalid")
+    })?;
+    Ok(())
+}
+
+pub async fn run_with_settings(
+    db: &toasty::Db,
+    config: &crate::config::SlackBackfillConfig,
+    options: &Options,
+) -> anyhow::Result<Report> {
+    validate_options(config, options)?;
     let key = config.slack.encryption_key().ok_or_else(|| {
         anyhow::anyhow!("SLACK_TOKEN_ENCRYPTION_KEY is not configured or invalid")
     })?;

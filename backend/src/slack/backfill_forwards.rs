@@ -22,12 +22,7 @@ pub async fn run_with_settings(
     config: &SlackBackfillConfig,
     options: &Options,
 ) -> anyhow::Result<Report> {
-    let settings = citadel_slack::SlackBackfillConfig {
-        storage_scope: config.storage_scope.clone(),
-        slack: config.slack.clone(),
-        max_file_size: config.max_file_size,
-        environment: config.environment.clone(),
-    };
+    let settings = domain_settings(config);
     Box::pin(with_host(
         citadel_slack::backfill_forwards::run_with_settings(db, &settings, options),
     ))
@@ -54,5 +49,18 @@ mod tests {
     #[tokio::test]
     async fn slack_get_with_retry_retries_short_retry_after_up_to_limit() {
         crate::slack::test_support::run(async { citadel_slack::test_support::backfill_forwards_tests::slack_get_with_retry_retries_short_retry_after_up_to_limit().await }).await
+    }
+}
+
+pub fn validate_options(config: &SlackBackfillConfig, options: &Options) -> anyhow::Result<()> {
+    citadel_slack::backfill_forwards::validate_options(&domain_settings(config), options)
+}
+
+fn domain_settings(config: &SlackBackfillConfig) -> citadel_slack::SlackBackfillConfig {
+    citadel_slack::SlackBackfillConfig {
+        storage_scope: config.storage_scope.clone(),
+        slack: config.slack.clone(),
+        max_file_size: config.max_file_size,
+        environment: config.environment.clone(),
     }
 }
