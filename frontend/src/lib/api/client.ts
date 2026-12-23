@@ -202,10 +202,11 @@ export function createApiClient(options: ApiClientOptions = {}): ApiClient & Boo
     explicit: Record<string, string> | undefined,
     hasBody: boolean,
     authentication: Parameters<TokenProvider>[0],
+    retryToken?: string,
   ): Promise<{ headers: Headers; authHeaders: Headers }> {
     const headers = new Headers(explicit);
     const authHeaders = await buildAuthHeaders({
-      getToken: () => tokenProvider(authentication),
+      getToken: () => retryToken ?? tokenProvider(authentication),
       devUserId,
     });
     authHeaders.forEach((value, key) => headers.set(key, value));
@@ -260,14 +261,11 @@ export function createApiClient(options: ApiClientOptions = {}): ApiClient & Boo
             method !== "HEAD" &&
             !(method === "POST" && path === "/api/messages/forwards/resolve"),
         },
+        retryToken,
       ),
       requestOptions.signal,
     );
     assertRequestStillValid(requestOptions.signal, authSessionGeneration, tokenProviderGeneration);
-    if (retryToken) {
-      headers.set("Authorization", `Bearer ${retryToken}`);
-      authHeaders.set("Authorization", `Bearer ${retryToken}`);
-    }
     lastAuthHeaders = new Headers(authHeaders);
     const url = joinUrl(baseUrl, path);
     const startedAt = Date.now();
@@ -377,7 +375,7 @@ export function createApiClient(options: ApiClientOptions = {}): ApiClient & Boo
     ] = await abortable(
       Promise.all([
         buildAuthHeaders({
-          getToken: () => tokenProvider({ signal, verifyViewer: true }),
+          getToken: () => retryToken ?? tokenProvider({ signal, verifyViewer: true }),
           devUserId,
         }),
         import("@connectrpc/connect"),
@@ -387,7 +385,6 @@ export function createApiClient(options: ApiClientOptions = {}): ApiClient & Boo
       signal,
     );
     assertRequestStillValid(signal, sessionGeneration, providerGeneration);
-    if (retryToken) headers.set("Authorization", `Bearer ${retryToken}`);
     lastAuthHeaders = new Headers(headers);
     const bootstrapClient = createClient(
       SessionService,

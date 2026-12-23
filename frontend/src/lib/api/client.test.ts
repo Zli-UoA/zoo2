@@ -149,7 +149,8 @@ afterEach(() => {
 });
 
 it("retries a rejected read with the replacement bearer without replaying a rejected write", async () => {
-  setTokenProvider(() => "previous");
+  const tokenProvider = vi.fn(() => "previous");
+  setTokenProvider(tokenProvider);
   setTokenRecovery({
     recover: async (rejected) => (rejected === "previous" ? "replacement" : null),
     stillRejected: async () => true,
@@ -173,6 +174,7 @@ it("retries a rejected read with the replacement bearer without replaying a reje
     status: 401,
   });
   expect(calls).toEqual(["GET Bearer previous", "GET Bearer replacement", "POST Bearer previous"]);
+  expect(tokenProvider).toHaveBeenCalledTimes(2);
   expect(logout).not.toHaveBeenCalled();
 });
 
