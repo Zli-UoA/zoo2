@@ -23,6 +23,9 @@ final class ScreenCaptureUITests: XCTestCase {
             ("09-zap-catalog", { $0.descendants(matching: .any).matching(NSPredicate(format: "label CONTAINS %@", "予定ボード")).firstMatch }),
             ("11-unsupported-media", { $0.staticTexts["映像.webm"] }),
             ("10-attachment-size", { $0.staticTexts["1.5 MB"] }),
+            ("12-blocked-attachment", { $0.staticTexts["この種類のファイルは開けません。"] }),
+            ("13-encrypted-video", { $0.buttons["動画を再生：確認用.mp4"] }),
+            ("15-pdf-navigation", { $0.buttons["PDFを全画面で表示：確認資料.pdf"] }),
             ("14-call-video-zoom", { $0.buttons.matching(NSPredicate(format: "label == %@", "拡大")).firstMatch }),
         ]
         XCTAssertEqual(Set(screens.map(\.name)).count, screens.count)
@@ -39,6 +42,21 @@ final class ScreenCaptureUITests: XCTestCase {
             if name == "11-unsupported-media" {
                 XCTAssertTrue(app.staticTexts["図面.svg"].waitForExistence(timeout: 5))
                 XCTAssertEqual(app.buttons.matching(NSPredicate(format: "label == %@", "添付を開く")).count, 2)
+            }
+            if name == "12-blocked-attachment" {
+                XCTAssertFalse(app.buttons["再読み込み"].exists)
+            }
+            if name == "13-encrypted-video" {
+                ready(app).tap()
+                let player = app.descendants(matching: .any)["attachment-video-player"].firstMatch
+                XCTAssertTrue(player.waitForExistence(timeout: 10))
+                XCTAssertFalse(app.staticTexts["この動画を再生できません。再読み込みをお試しください。"].exists)
+            }
+            if name == "15-pdf-navigation" {
+                ready(app).tap()
+                XCTAssertTrue(app.buttons["pdf-page-next"].waitForExistence(timeout: 10))
+                app.buttons["pdf-page-next"].tap()
+                XCTAssertEqual(app.textFields["pdf-page-input"].value as? String, "2")
             }
             if name == "14-call-video-zoom" {
                 XCUIDevice.shared.orientation = .landscapeLeft

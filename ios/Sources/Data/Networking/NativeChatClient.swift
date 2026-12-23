@@ -267,6 +267,7 @@ struct NativeChatClient: ChatClient {
 
     func attachmentData(_ attachment: MessageAttachment, channelID: String? = nil, reload: Bool = false) async throws -> Data {
         if let fileID = attachment.encryptedFileID {
+            guard !attachment.encryptedBlocked else { throw ZooError.rejected(422, "この種類のファイルは開けません。") }
             // 暗号化した添付：暗号文を取り、ハッシュを確かめて復号する。平文はディスクに書かない。
             let version = channelID.flatMap { sync?.channelVersion($0) }
             try sync?.check()
@@ -384,7 +385,9 @@ struct NativeChatClient: ChatClient {
         if let channelID { try sync?.check(channelID: channelID, channelVersion: version) }
         let file: AttachmentFile
         if attachment.encryptedFileID != nil {
-            file = try await AttachmentFile.write(attachmentData(attachment, channelID: channelID))
+            // 動画は、拡張子のないファイルでは `AVPlayer` が形式を判断できず再生できない。
+            file = try await AttachmentFile.write(attachmentData(attachment, channelID: channelID),
+                                                  pathExtension: attachment.temporaryPathExtension)
         } else if attachment.isImage || attachment.isPDF {
             file = try await AttachmentFile.write(attachmentData(attachment, channelID: channelID))
         } else {

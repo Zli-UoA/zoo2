@@ -1,4 +1,5 @@
 import Foundation
+import UniformTypeIdentifiers
 
 struct MessageScrollState: Equatable {
     let followingLatest: Bool
@@ -51,6 +52,8 @@ struct MessageAttachment: Codable, Identifiable, Hashable, Sendable {
     var blurhash: String? = nil
     // 復号情報はメモリーだけで参照し、APIやキャッシュへ書き出さない。
     var encryptedFileID: String? = nil
+    /// 暗号化チャンネルの添付で、平文の添付なら拒否される種類（実行ファイルなど）。取得も保存もしない。
+    var encryptedBlocked = false
 
     private enum CodingKeys: String, CodingKey {
         case id, file_name, content_type, message_id, width, height, is_sensitive, blurhash, file_size
@@ -60,6 +63,14 @@ struct MessageAttachment: Codable, Identifiable, Hashable, Sendable {
     var formattedSize: String? {
         guard let file_size, file_size >= 0 else { return nil }
         return ByteCountFormatter.string(fromByteCount: file_size, countStyle: .file)
+    }
+
+    /// 一時ファイルに付ける拡張子。名前の拡張子（英数字だけ）を使い、なければ MIME から求める。
+    var temporaryPathExtension: String? {
+        let named = (file_name as NSString).pathExtension.lowercased()
+        if !named.isEmpty, named.count <= 8, named.allSatisfy({ $0.isASCII && ($0.isLetter || $0.isNumber) }) { return named }
+        let type = content_type.components(separatedBy: ";")[0].trimmingCharacters(in: .whitespaces).lowercased()
+        return UTType(mimeType: type)?.preferredFilenameExtension
     }
 
     private var baseContentType: String {

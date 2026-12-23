@@ -120,11 +120,7 @@ private struct AttachmentPreviewPage: View {
                     .frame(maxWidth: .infinity, maxHeight: .infinity)
                 }
             } else if let pdf {
-                VStack(spacing: 0) {
-                    PDFPreviewView(document: pdf, onDismiss: onDismiss)
-                    Text("\(pdf.pageCount)ページ").font(.caption).foregroundStyle(.secondary)
-                        .padding(8).accessibilityIdentifier("pdf-page-count")
-                }
+                PDFPreviewContent(document: pdf, onDismiss: onDismiss)
             } else if let image {
                 ImagePreviewView(image: image, onDismiss: onDismiss, onZoomChanged: onZoomChanged)
             } else { ProgressView("読み込み中…") }
