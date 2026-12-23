@@ -350,7 +350,12 @@ async fn measure(
     // Budget the parent and the display UPDATE separately. The latter already
     // includes its descendants, so adding child or trigger-wrapper buffers double-counts work.
     let blocks = shared_blocks(root);
-    let (scanned, indexed) = attachment_scan(root, "idx_attachments_channel_id");
+    let expected_index = if mark {
+        "idx_attachments_channel_id"
+    } else {
+        "idx_attachments_channel_unattached"
+    };
+    let (scanned, indexed) = attachment_scan(root, expected_index);
     Ok(Sample {
         plan,
         scanned,
@@ -382,7 +387,13 @@ fn attachment_scan(node: &Value, index: &str) -> (u64, bool) {
             + number(node, "Rows Removed by Filter")
             + number(node, "Rows Removed by Index Recheck"))
             * number(node, "Actual Loops");
-        indexed = node["Index Name"] == index;
+        indexed = node["Index Name"] == index
+            || (node["Node Type"] == "Bitmap Heap Scan"
+                && node["Plans"]
+                    .as_array()
+                    .into_iter()
+                    .flatten()
+                    .any(|child| child["Index Name"] == index));
     }
     for child in node["Plans"].as_array().into_iter().flatten() {
         let (child_rows, child_indexed) = attachment_scan(child, index);

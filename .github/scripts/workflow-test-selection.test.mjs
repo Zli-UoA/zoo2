@@ -570,11 +570,11 @@ test('budget jobs use the same full diff in PR CI and the merge queue', () => {
     [['backend/tests/support/spread.rs'], [worker]],
     [['backend/tests/support/apns_kind_budget.rs'], []],
     [['backend/src/routes/threads.rs'], [worker]],
-    [['backend/src/slack/claim.sql'], [worker]],
+    [['backend/domains/slack/src/claim.sql'], BUDGET_WORKFLOWS],
     [['infra/db/compare-thread-participants-work.py'], [worker]],
     [['backend/src/routes/pbx.rs', 'backend/src/routes/search.rs'], [phone, search]],
     [['backend/src/apps/ui.rs'], [components]],
-    [['backend/src/slack/link.rs'], [worker, components]],
+    [['backend/domains/slack/src/link.rs'], BUDGET_WORKFLOWS],
     [['backend/src/db.rs'], BUDGET_WORKFLOWS],
     [['backend/check_domains.py'], BUDGET_WORKFLOWS],
     [['backend/src/media/emoji_service.rs'], BUDGET_WORKFLOWS],
@@ -740,5 +740,38 @@ test('moved Apps modules select their consumers and preserve conservative fallba
     assert.ok(plan['ci-backend'].backend.full);
     assert.equal(plan['ci-backend'].backend.packages, undefined);
     assert.ok(BUDGET_WORKFLOWS.every(name => plan[name] && queue([apps, change])[name]));
+  }
+});
+
+test('Slack format conversion selects the channel webhook integration test', t => {
+  if (!hasTomllib) return t.skip('Requires tomllib');
+  const { backend } = selectPrPlans([
+    { status: 'M', path: 'backend/domains/slack/src/convert.rs' },
+  ])['ci-backend'];
+  assert.equal(backend.full, false);
+  assert.ok(backend.targets.includes('channel_webhooks_test'));
+});
+
+test("Slack claim SQL and mixed domains select replay and the union of consumers", t => {
+  if (!hasTomllib) return t.skip("Requires tomllib");
+  const claim = { status: "M", path: "backend/domains/slack/src/claim.sql" };
+  const calls = { status: "M", path: "backend/domains/calls/src/phone_sessions.rs" };
+  const backend = selectPrPlans([claim, calls])["ci-backend"].backend;
+  assert.deepEqual(backend.packages, ["backend", "citadel-calls", "citadel-slack"]);
+  assert.equal(backend.full, false);
+  for (const name of ["worker_claim_test", "slack_sync_test"]) {
+    assert.ok(backend.targets.includes(name), name);
+  }
+  assert.ok(backend.targets.includes("calls_test"));
+  assert.ok(backend.legs.includes("slack-budget"));
+  assert.ok(backend.legs.includes("slack-replay"));
+  for (const change of [
+    { status: "A", path: "backend/domains/slack/src/unclassified.rs" },
+    { status: "R100", path: claim.path, oldPath: "backend/src/slack/claim.sql" },
+  ]) {
+    const plan = selectPrPlans([claim, change]);
+    assert.ok(plan["ci-backend"].backend.full);
+    assert.equal(plan["ci-backend"].backend.packages, undefined);
+    assert.ok(BUDGET_WORKFLOWS.every(name => plan[name]));
   }
 });

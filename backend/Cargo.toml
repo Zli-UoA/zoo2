@@ -86,6 +86,7 @@ zoo-crypto = { path = "../crates/zoo-crypto" }
 zoo-components = { path = "../crates/zoo-components" }
 
 [dev-dependencies]
+citadel-slack = { path = "domains/slack", features = ["test-support"] }
 citadel-federation = { path = "domains/federation", features = ["test-support"] }
 buffa = "=0.9.2"
 blurhash = "0.2"

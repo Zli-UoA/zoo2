@@ -1,7 +1,5 @@
 use std::{future, time::Duration};
 
-use axum::Router;
-
 use super::{Descriptor, Mode, Workers, worker};
 use crate::{
     config::{Config, SlackWorkerConfig},
@@ -16,19 +14,9 @@ pub(super) const DESCRIPTOR: Descriptor = Descriptor {
     production: Mode::Dedicated,
     socket_configured: slack::local::configured,
     configure_api,
-    routes: || {
-        Router::new()
-            .merge(slack::import::router())
-            .merge(slack::link::router())
-            .merge(slack::events::router())
-            .merge(slack::api_import::router())
-    },
+    routes: slack::router,
     start_embedded: |state: &AppState, workers| {
-        start(
-            state.worker_state().into_owned(),
-            workers,
-            Duration::from_secs(10),
-        );
+        start(state.worker_state(), workers, Duration::from_secs(10));
     },
     configured: |config| config.slack.oauth_enabled(),
     enabled: |_| true,

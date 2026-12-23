@@ -44,10 +44,14 @@ async function updateOfflineViewer(
     .catch(() => undefined);
 }
 
-export function beginOfflineViewerLogin(config: AppConfig): Promise<string | undefined> {
-  return updateOfflineViewer(config, () =>
-    JSON.stringify({ generation: crypto.randomUUID(), userId: null }),
-  );
+export function beginOfflineViewerLogin(
+  config: AppConfig,
+  expected?: string | null,
+): Promise<string | undefined> {
+  return updateOfflineViewer(config, (current) => {
+    if (expected !== undefined && current !== expected) return;
+    return JSON.stringify({ generation: crypto.randomUUID(), userId: null });
+  });
 }
 
 export function rememberOfflineViewer(

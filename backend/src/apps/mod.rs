@@ -120,12 +120,6 @@ impl From<citadel_media::ResourceError> for AppError {
     }
 }
 
-pub(crate) async fn human(
-    tx: &mut toasty::Transaction<'_>,
-    actor: &crate::auth::AuthUser,
-) -> Result<(), AppError> {
-    human_by_id(tx, &actor.id).await
-}
 pub async fn human_by_id(tx: &mut toasty::Transaction<'_>, user: &str) -> Result<(), AppError> {
     Ok(citadel_apps::human_by_id(tx, user).await?)
 }

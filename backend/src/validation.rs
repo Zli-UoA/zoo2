@@ -7,7 +7,7 @@ pub const MAX_CHANNEL_NAME_LENGTH: usize = 80;
 pub const MAX_CHANNEL_DESCRIPTION_LENGTH: usize = 250;
 pub const MAX_USER_NAME_LENGTH: usize = 80;
 pub const MAX_DISPLAY_NAME_LENGTH: usize = 80;
-pub const MAX_MESSAGE_CONTENT_LENGTH: usize = 40_000;
+pub use citadel_slack::MAX_MESSAGE_CONTENT_LENGTH;
 pub const MAX_BUBBLE_CHAT_CONTENT_LENGTH: usize = 1_000;
 
 const RESERVED_CHANNEL_NAMES: &[&str] = &["all", "channel", "everyone", "here", "general"];

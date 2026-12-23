@@ -1,5 +1,6 @@
 #if DEBUG
 import Foundation
+import ZooCrypto
 import Observation
 
 @Observable @MainActor
@@ -230,6 +231,37 @@ final class PreviewChatClient: ChatClient {
             allMessages[0].display_data?.attachments = [MessageAttachment(id: "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaa03",
                 file_name: "確認資料.pdf", content_type: "application/pdf",
                 is_sensitive: ProcessInfo.processInfo.arguments.contains("--uitesting-sensitive-pdf"))]
+        }
+        if ProcessInfo.processInfo.arguments.contains("--capture-screen=11-unsupported-media") {
+            allMessages[0].display_data?.attachments = [
+                MessageAttachment(id: "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaa08", file_name: "図面.svg",
+                                  content_type: "image/svg+xml"),
+                MessageAttachment(id: "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaa09", file_name: "映像.webm",
+                                  content_type: "video/webm")
+            ]
+        }
+        if ProcessInfo.processInfo.arguments.contains("--capture-screen=10-attachment-size") {
+            allMessages[0].display_data?.attachments = [
+                MessageAttachment(id: "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaa07", file_name: "確認用.csv",
+                                  content_type: "text/csv", file_size: 1_500_000)
+            ]
+        }
+        if ProcessInfo.processInfo.arguments.contains("--capture-screen=12-blocked-attachment") {
+            allMessages[0].display_data?.attachments = [
+                MessageAttachment(id: "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaa08", file_name: "確認用.exe",
+                                  content_type: "application/octet-stream", encryptedFileID: "preview-blocked", encryptedBlocked: true)
+            ]
+        }
+        if ProcessInfo.processInfo.arguments.contains("--capture-screen=13-encrypted-video"),
+           let url = Bundle.main.url(forResource: "PreviewVideo", withExtension: "mp4"),
+           let data = try? Data(contentsOf: url) {
+            let id = "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaa02"
+            let encrypted = encryptAttachment(plaintext: data)
+            encryptedUploads[id] = encrypted.ciphertext
+            let token = EncryptedAttachmentFiles.shared.register(id, file: encrypted.file, size: data.count)
+            allMessages[0].display_data?.attachments = [
+                MessageAttachment(id: id, file_name: "確認用.mp4", content_type: "video/mp4", encryptedFileID: token)
+            ]
         }
         if ProcessInfo.processInfo.arguments.contains("--uitesting-document") {
             allMessages[0].display_data?.attachments = [MessageAttachment(id: "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaa07",

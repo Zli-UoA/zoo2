@@ -121,7 +121,7 @@ pub fn create_router_with_integrations(
         .merge(default_channels::router())
         .merge(theme_topics::router())
         .merge(home::router())
-        .merge(crate::integrations::router(modes))
+        .merge(crate::integrations::router(modes, &state))
         .merge(crate::apps::router(&state))
         .merge(crate::apps::zap::router())
         .merge(crate::apps::api::router())

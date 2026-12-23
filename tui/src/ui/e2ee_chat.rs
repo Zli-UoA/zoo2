@@ -370,6 +370,10 @@ pub fn create_error(error: &anyhow::Error) -> String {
         "このサーバーでは、暗号化チャンネルをまだ使えません。".to_owned()
     } else if ApiError::has_code(error, "E2EE_PUBLIC_FORBIDDEN") {
         "暗号化できるのは非公開チャンネルだけです。".to_owned()
+    } else if ApiError::has_code(error, "E2EE_APPS_FORBIDDEN") {
+        "Bot（App）は暗号化 DM の宛先にできません。".to_owned()
+    } else if ApiError::has_code(error, "E2EE_CONVERSION_BLOCKED") {
+        "この DM は現在暗号化に切り替えられません。".to_owned()
     } else if ApiError::has_code(error, "E2EE_LIMIT_EXCEEDED") {
         "暗号化チャンネルのメンバーは 200 人までです。".to_owned()
     } else {

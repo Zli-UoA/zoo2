@@ -20,9 +20,12 @@
 //!   アーカイブ済みなので未読にも数えない (`routes::read_states`)。アーカイブされていないチャンネルでは加えない
 //!   (Slack で作った人が抜けたものを、Zoo で勝手に戻さない)。非公開のチャンネルにも加えない (履歴を見せる相手を増やさない)。
 
+use crate::ports::CoreCommand;
+use std::collections::BTreeMap;
+
 use crate::{
-    apps::{one, query},
-    error::AppError,
+    Error,
+    rows::{one, query},
 };
 
 /// 作った人の Slack ID を記録する (分かっていれば上書きしない)。`creator` が空なら何もしない
@@ -31,8 +34,8 @@ pub async fn record_creator(
     team: &str,
     slack_channel: &str,
     creator: &str,
-) -> Result<(), AppError> {
-    if creator.is_empty() || crate::core_import::restricted() {
+) -> Result<(), Error> {
+    if creator.is_empty() || crate::ports::restricted() {
         return Ok(());
     }
     let mut statement = toasty::sql::statement(
@@ -91,11 +94,11 @@ const MEMBER: &str = "EXISTS(SELECT 1 FROM channel_user m WHERE m.user_id=su.use
 /// ほかの対応を `idx_slack_channels_channel_id` で 1 行ずつ引く (O(C log N))。
 /// 投稿の履歴は読まない。全体の付け替えのロック (`link::lock_links`) を先に取り、連携による所有者の移動
 /// (`link::move_content`) と直列にする (古い対応を読んでプレースホルダへ戻さない)。
-pub async fn apply(
+pub(crate) async fn apply(
     tx: &mut toasty::Transaction<'_>,
     team: &str,
     slack_channel: &str,
-) -> Result<i64, AppError> {
+) -> Result<i64, Error> {
     apply_with(tx, team, slack_channel, &[], "", "").await
 }
 
@@ -109,7 +112,7 @@ pub async fn archive_and_apply(
     archive: &[(&str, &str)],
     job: &str,
     token: &str,
-) -> Result<i64, AppError> {
+) -> Result<i64, Error> {
     apply_with(tx, team, "", archive, job, token).await
 }
 
@@ -120,14 +123,14 @@ async fn apply_with(
     archive: &[(&str, &str)],
     job: &str,
     token: &str,
-) -> Result<i64, AppError> {
+) -> Result<i64, Error> {
     let mut params = vec![team];
     if !slack_channel.is_empty() {
         params.push(slack_channel);
     }
-    let pairs: std::collections::BTreeMap<_, _> = archive.iter().copied().collect();
+    let pairs: BTreeMap<_, _> = archive.iter().copied().collect();
     let archive = serde_json::to_string(&pairs.values().collect::<Vec<_>>())
-        .map_err(|e| AppError::Internal(e.into()))?;
+        .map_err(|e| Error::Internal(e.into()))?;
     let archiving = (archive != "[]").then(|| {
         params.push(&archive);
         params.len()
@@ -146,8 +149,8 @@ async fn apply_with(
         archive_approved(tx, &pairs, team, job, token).await?;
         return Ok(0);
     }
-    super::link::lock_links(tx).await?;
-    super::worker::suppress_app_events(tx).await?;
+    crate::link::lock_links(tx).await?;
+    crate::worker::suppress_app_events(tx).await?;
     // メンバーに加える人は、チャンネルの行より先に、参加と同じロック (`users` の行とメンバー単位のロック) を取る
     // (ロックの順: 全体の付け替え → users → メンバー単位 → チャンネルの行。`link::lock_moves` と同じ)。
     // 人数によらず 2 回の往復で取る
@@ -164,7 +167,9 @@ async fn apply_with(
     .filter_map(|row| row["id"].as_str().map(str::to_string))
     .collect();
     let joiner_refs: Vec<&str> = joiners.iter().map(String::as_str).collect();
-    crate::routes::e2ee_channels::lock_members_batch(tx, &joiner_refs).await?;
+    crate::ports::host()?
+        .lock_members_batch(tx, &joiner_refs)
+        .await?;
     // 退出 (`routes::channels` の退出。チャンネルの行を `FOR UPDATE` で取ってから所有者を確かめる) と直列にするため、
     // 先にチャンネルの行を取り、メンバーかどうかは取った後の別の文 (新しいスナップショット) で読み直す。1 つの
     // UPDATE の中では、行のロックを待った後も、副問い合わせは待つ前の (退出前の) 参加の行を見るため。
@@ -186,9 +191,8 @@ async fn apply_with(
     .into_iter()
     .filter_map(|row| row["id"].as_str().map(str::to_string))
     .collect();
-    let candidates =
-        serde_json::to_string(&candidates).map_err(|e| AppError::Internal(e.into()))?;
-    let locked: Vec<String> = query(tx, crate::core_import::pin_owners(), &[&candidates])
+    let candidates = serde_json::to_string(&candidates).map_err(|e| Error::Internal(e.into()))?;
+    let locked: Vec<String> = query(tx, CoreCommand::PinOwners, &[&candidates])
         .await?
         .into_iter()
         .filter_map(|row| row["id"].as_str().map(str::to_owned))
@@ -197,42 +201,32 @@ async fn apply_with(
     if locked.is_empty() {
         return Ok(0);
     }
-    let locked = serde_json::to_string(&locked).map_err(|e| AppError::Internal(e.into()))?;
-    let joiners = serde_json::to_string(&joiners).map_err(|e| AppError::Internal(e.into()))?;
+    let locked = serde_json::to_string(&locked).map_err(|e| Error::Internal(e.into()))?;
+    let joiners = serde_json::to_string(&joiners).map_err(|e| Error::Internal(e.into()))?;
     one(
         tx,
-        crate::core_import::join_archived(),
+        CoreCommand::JoinArchived,
         &[team, slack_channel, &locked, &joiners],
     )
     .await?;
-    let changed = one(
-        tx,
-        crate::core_import::set_owner(),
-        &[team, slack_channel, &locked],
-    )
-    .await?;
+    let changed = one(tx, CoreCommand::SetOwner, &[team, slack_channel, &locked]).await?;
     Ok(changed["changed"].as_i64().unwrap_or_default())
 }
 
 async fn archive_approved(
     tx: &mut toasty::Transaction<'_>,
-    pairs: &std::collections::BTreeMap<&str, &str>,
+    pairs: &BTreeMap<&str, &str>,
     team: &str,
     job: &str,
     token: &str,
-) -> Result<(), AppError> {
+) -> Result<(), Error> {
     if pairs.is_empty() {
         return Ok(());
     }
-    let json = serde_json::to_string(pairs).map_err(|e| AppError::Internal(e.into()))?;
-    let saved = query(
-        tx,
-        crate::core_import::archive_channels(),
-        &[&json, team, job, token],
-    )
-    .await?;
+    let json = serde_json::to_string(pairs).map_err(|e| Error::Internal(e.into()))?;
+    let saved = query(tx, CoreCommand::ArchiveChannels, &[&json, team, job, token]).await?;
     if saved.len() != pairs.len() {
-        return Err(AppError::Conflict(
+        return Err(Error::Conflict(
             "Slack archive approval or lease changed".into(),
         ));
     }

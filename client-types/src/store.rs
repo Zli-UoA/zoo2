@@ -162,6 +162,18 @@ impl Store {
         }
     }
 
+    /// 指定したシェイプのキー以外のチャンネル行を削る（再同期スナップショットの照合用）。
+    /// 1 件以上削ったら `true` を返す。
+    pub fn retain_channel_keys(&mut self, keep: &HashSet<String>) -> bool {
+        let before = self.channels.len();
+        self.channels.retain(|key, _| keep.contains(key));
+        if self.channels.len() == before {
+            return false;
+        }
+        self.channel_keys = index(&self.channels, |c| &c.id);
+        true
+    }
+
     /// 初回同期が終わったか。終わるまでは「読み込み中」と表示する。
     pub fn is_synced(&self, id: &ShapeId) -> bool {
         self.synced.contains(id)
