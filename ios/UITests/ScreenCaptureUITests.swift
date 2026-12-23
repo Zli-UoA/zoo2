@@ -10,6 +10,7 @@ final class ScreenCaptureUITests: XCTestCase {
     @MainActor
     func testCaptureScreens() throws {
         continueAfterFailure = false
+        defer { XCUIDevice.shared.orientation = .portrait }
         let screens: [(name: String, ready: (XCUIApplication) -> XCUIElement)] = [
             ("01-channels", { $0.buttons["channel-11111111-1111-4111-8111-111111111111"] }),
             ("02-conversation", { self.composer($0) }),
@@ -20,6 +21,7 @@ final class ScreenCaptureUITests: XCTestCase {
             ("06-notifications", { $0.buttons["inbox-open-22222222-2222-4222-8222-222222222222"] }),
             ("07-profile", { $0.buttons["profile-edit"] }),
             ("08-settings", { $0.buttons["マイクをテスト"] }),
+            ("14-call-video-zoom", { $0.buttons.matching(NSPredicate(format: "label == %@", "拡大")).firstMatch }),
             ("09-zap-catalog", { $0.descendants(matching: .any).matching(NSPredicate(format: "label CONTAINS %@", "予定ボード")).firstMatch }),
             ("11-unsupported-media", { $0.staticTexts["映像.webm"] }),
             ("10-attachment-size", { $0.staticTexts["1.5 MB"] }),
@@ -34,6 +36,11 @@ final class ScreenCaptureUITests: XCTestCase {
                                    "-zoo.appearance", name.hasSuffix("-dark") ? "dark" : "light"]
             app.launch()
             XCTAssertTrue(ready(app).waitForExistence(timeout: 15), name)
+            if name == "14-call-video-zoom" {
+                XCUIDevice.shared.orientation = .landscapeLeft
+                ready(app).tap()
+                XCTAssertTrue(app.buttons.matching(NSPredicate(format: "label == %@", "縮小")).firstMatch.isEnabled)
+            }
             if name == "02-conversation" || name == "03-conversation-dark" {
                 XCTAssertTrue(app.staticTexts["こんにちは！ Zoo の iOS 版へようこそ。"].waitForExistence(timeout: 5))
             }
@@ -63,6 +70,10 @@ final class ScreenCaptureUITests: XCTestCase {
                 XCTAssertFalse(app.buttons["再読み込み"].exists)
             }
             try capture(app, name: name)
+            if name == "14-call-video-zoom" {
+                // 以降の画面を縦向きで撮る。
+                XCUIDevice.shared.orientation = .portrait
+            }
             if name == "08-settings" {
                 XCTAssertTrue(app.revealLogoutButton().wait(for: \.isHittable, toEqual: true, timeout: 5))
             }
