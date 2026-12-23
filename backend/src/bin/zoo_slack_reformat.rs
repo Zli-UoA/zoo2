@@ -68,6 +68,13 @@ async fn main() -> anyhow::Result<()> {
             other => anyhow::bail!("unknown argument: {other}"),
         }
     }
+    let options = Options {
+        apply,
+        samples,
+        channel,
+    };
+    options.validate()?;
+
     let database_url = backend::config::database_url_from_env();
     match std::env::var("SLACK_CORE_MODE").as_deref() {
         Err(std::env::VarError::NotPresent) | Ok("embedded") => (),
@@ -93,11 +100,7 @@ async fn main() -> anyhow::Result<()> {
     let db = backend::db::init_db(&database_url).await?;
     let report = reformat::run(
         &db,
-        &Options {
-            apply,
-            samples,
-            channel,
-        },
+        &options,
         |change| {
             if apply { print(change) } else { Ok(()) }
         },

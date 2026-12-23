@@ -54,6 +54,38 @@ pub struct Options {
     pub channel: Option<String>,
 }
 
+impl Options {
+    pub fn validate(&self) -> Result<(), Error> {
+        if self
+            .channel
+            .as_deref()
+            .is_some_and(|id| id.trim().is_empty())
+        {
+            return Err(Error::BadRequest("--channel must not be empty".into()));
+        }
+        Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn rejects_blank_channel_and_allows_an_omitted_channel() {
+        let mut options = Options {
+            apply: true,
+            samples: 0,
+            channel: None,
+        };
+        assert!(options.validate().is_ok());
+        for channel in ["", " \t\n"] {
+            options.channel = Some(channel.into());
+            assert!(matches!(options.validate(), Err(Error::BadRequest(_))));
+        }
+    }
+}
+
 #[derive(Debug, Default)]
 pub struct Report {
     pub channels: usize,
@@ -104,6 +136,7 @@ pub async fn run(
     options: &Options,
     mut on_change: impl FnMut(&Change) -> std::io::Result<()>,
 ) -> Result<Report, Error> {
+    options.validate()?;
     let mut report = Report::default();
     let channels = {
         let mut db = db.clone();
