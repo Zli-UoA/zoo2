@@ -18,6 +18,7 @@ import {
   resetTokenProvider,
   setAuthorizedHandler,
   setTokenProvider,
+  setTokenRecovery,
   setUnauthorizedHandler,
 } from "../auth";
 import { resolveConfig } from "../config";
@@ -142,8 +143,59 @@ it("discards a bootstrap response for an account that signed out while it was in
 
 afterEach(() => {
   resetTokenProvider();
+  setTokenRecovery(null);
   setUnauthorizedHandler(null);
   setAuthorizedHandler(null);
+});
+
+it("retries a rejected read with the replacement bearer without replaying a rejected write", async () => {
+  const tokenProvider = vi.fn(() => "previous");
+  setTokenProvider(tokenProvider);
+  setTokenRecovery({
+    recover: async (rejected) => (rejected === "previous" ? "replacement" : null),
+    stillRejected: async () => true,
+  });
+  const logout = vi.fn();
+  setUnauthorizedHandler(logout);
+  const calls: string[] = [];
+  const api = createApiClient({
+    baseUrl: "https://zoo.example",
+    fetch: async (_url, request) => {
+      const token = new Headers(request?.headers).get("Authorization");
+      calls.push(`${request?.method} ${token}`);
+      return token === "Bearer replacement"
+        ? jsonResponse({ id: "alice" })
+        : jsonResponse({}, { status: 401 });
+    },
+  });
+
+  await expect(api.get("/api/users/me")).resolves.toEqual({ id: "alice" });
+  await expect(api.post("/api/messages", { content: "one" })).rejects.toMatchObject({
+    status: 401,
+  });
+  expect(calls).toEqual(["GET Bearer previous", "GET Bearer replacement", "POST Bearer previous"]);
+  expect(tokenProvider).toHaveBeenCalledTimes(2);
+  expect(logout).not.toHaveBeenCalled();
+});
+
+it("treats a late rejection of a replaced retry token as a transient verification failure", async () => {
+  setTokenProvider(() => "previous");
+  const logout = vi.fn();
+  setUnauthorizedHandler(logout);
+  setTokenRecovery({
+    recover: async () => "replacement",
+    stillRejected: async () => false,
+  });
+  const api = createApiClient({
+    baseUrl: "https://zoo.example",
+    fetch: async () => jsonResponse({}, { status: 401 }),
+  });
+
+  await expect(api.get("/api/users/me")).rejects.toMatchObject({
+    name: "SessionVerificationError",
+    verificationFailed: false,
+  });
+  expect(logout).not.toHaveBeenCalled();
 });
 
 function jsonResponse(body: unknown, init: ResponseInit = {}): Response {

@@ -16,7 +16,7 @@ const budgetInputs = {
     'infra/db/test-migrate-recovery.py',
   ],
   'ci-read-state-worker-budget': [
-    'backend/src/routes/read_states*', 'backend/src/display_refresh*', 'backend/src/slack/**',
+    'backend/src/routes/read_states*', 'backend/src/display_refresh*', 'backend/src/slack/**', 'backend/src/integrations/slack.rs',
     'backend/src/routes/threads*', 'backend/src/notifications.rs', 'backend/domains/notify/src/notifications.rs',
     'backend/tests/notify/**', 'backend/tests/support/spread.rs',
     'backend/tests/thread_participants_scale_test.rs', 'infra/db/compare-thread-participants-work.py',
@@ -34,7 +34,7 @@ const budgetInputs = {
     'infra/db/compare-search-work.py', 'infra/db/test-search-work.py',
   ],
   'ci-components-query-budget': [
-    'backend/src/apps/**', 'backend/domains/apps/src/ui.rs', 'backend/src/components/**', 'backend/src/slack/link.rs',
+    'backend/src/apps/**', 'backend/domains/apps/src/ui.rs', 'backend/src/components/**',
     'crates/zoo-components/**', 'backend/tests/components_query_budget_test.rs',
     'infra/db/compare-components-work.py', 'infra/db/test-components-work.py',
   ],

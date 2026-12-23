@@ -86,7 +86,7 @@ it.each(["worker load error", "unsupported browser"])(
 
       // A different worker may have sent the current token and lost its response.
       await authWorkerStore.put(request.sessionId, { binding: "", state: "pending" });
-      await expect(requestAuthWorker(request)).rejects.toThrow("session_ended");
+      await expect(requestAuthWorker(request)).rejects.toThrow("refresh_outcome_unknown");
       expect(fetchToken).toHaveBeenCalledTimes(1);
       await requestAuthWorker({ kind: "logout", sessionId: request.sessionId });
       await expect(requestAuthWorker(request)).rejects.toThrow("session_ended");

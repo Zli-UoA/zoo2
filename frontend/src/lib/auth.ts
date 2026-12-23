@@ -24,6 +24,30 @@ export type AuthSessionLifecycleEvent = AuthSessionEndReason | "reauthorize" | "
 export type AuthSessionEndListener = (reason: AuthSessionLifecycleEvent) => boolean | void;
 
 let tokenProvider: TokenProvider = () => null;
+interface TokenRecovery {
+  recover(token: string | null): Promise<string | null>;
+  stillRejected(token: string | null): Promise<boolean>;
+}
+
+let tokenRecovery: TokenRecovery | null = null;
+
+export function setTokenRecovery(recovery: TokenRecovery | null): void {
+  tokenRecovery = recovery;
+}
+
+function bearerFrom(headers: Headers): string | null {
+  const authorization = headers.get("Authorization");
+  return authorization?.startsWith("Bearer ") ? authorization.slice(7) : null;
+}
+
+export function recoverRejectedToken(headers: Headers): Promise<string | null> {
+  return tokenRecovery?.recover(bearerFrom(headers)) ?? Promise.resolve(null);
+}
+
+export function isTokenStillRejected(headers: Headers): Promise<boolean> {
+  return tokenRecovery?.stillRejected(bearerFrom(headers)) ?? Promise.resolve(true);
+}
+
 let unauthorizedHandler: UnauthorizedHandler | null = null;
 let authorizedHandler: AuthorizedHandler | null = null;
 let authSessionGeneration = 0;

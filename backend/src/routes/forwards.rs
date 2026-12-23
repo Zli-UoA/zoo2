@@ -14,7 +14,7 @@ use uuid::Uuid;
 use crate::{auth::AuthUser, error::AppError, routes::response::ApiResponse, state::AppState};
 
 /// 1 メッセージが保持できる転送先 ID の上限（Slack の複数メッセージ展開を含む）。
-pub const MAX_FORWARDED_MESSAGES_PER_MESSAGE: usize = 5;
+pub use citadel_slack::MAX_FORWARDED_MESSAGES_PER_MESSAGE;
 /// ユーザーのメッセージ送信 API（`POST /api/messages`）で一度に指定できる転送元の上限。
 pub const MAX_FORWARDED_MESSAGES_USER_POST: usize = 1;
 /// 一括解決 API（`POST /api/messages/forwards/resolve`）で一度に受け付ける ID の上限。

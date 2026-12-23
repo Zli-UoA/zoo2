@@ -691,7 +691,7 @@ async fn test_slack_account_link_reassigns_placeholder() -> anyhow::Result<()> {
     let reconciled = tokio::time::timeout(Duration::from_secs(10), async {
         let mut db = state.db.clone();
         let mut tx = db.transaction().await?;
-        backend::slack::link::reconcile_team(&mut tx, &team).await?;
+        slack_domain::link::reconcile_team(&mut tx, &team).await?;
         tx.commit().await?;
         anyhow::Ok(())
     })
@@ -859,7 +859,7 @@ async fn test_slack_link_does_not_add_guests_to_channels() -> anyhow::Result<()>
             let mut db = state.db.clone();
             let mut tx = db.transaction().await?;
             linked_identity(&state, &team, slack_user, &guest).await?;
-            backend::slack::link::reassign(&mut tx, &team, slack_user, "guest", &guest).await?;
+            slack_domain::link::reassign(&mut tx, &team, slack_user, "guest", &guest).await?;
             tx.commit().await?;
         }
 
@@ -984,7 +984,7 @@ async fn slack_reassignment_rechecks_guest_kind_after_waiting_for_user_lock() ->
         toasty::sql::statement("SET LOCAL statement_timeout = '10s'")
             .exec(&mut tx)
             .await?;
-        backend::slack::link::reassign(&mut tx, &reassign_team, "UG-RACE", "Guest", &reassign_user)
+        slack_domain::link::reassign(&mut tx, &reassign_team, "UG-RACE", "Guest", &reassign_user)
             .await?;
         tx.commit().await?;
         Ok::<(), anyhow::Error>(())
@@ -1531,7 +1531,7 @@ async fn reconcile_team_user_row_locks_in_sorted_order_do_not_deadlock_with_lock
         let mut reconcile = tokio::spawn(async move {
             let mut db = reconcile_db;
             let mut tx = db.transaction().await?;
-            backend::slack::link::reconcile_team(&mut tx, &reconcile_team_id).await?;
+            slack_domain::link::reconcile_team(&mut tx, &reconcile_team_id).await?;
             tx.commit().await?;
             Ok::<(), anyhow::Error>(())
         });
@@ -2150,12 +2150,12 @@ async fn test_slack_link_serializes_across_workspaces_sharing_a_channel() -> any
     linked_identity(&state, &messages[1].0, "U1", &bob).await?;
     let mut db1 = state.db.clone();
     let mut tx1 = db1.transaction().await?;
-    backend::slack::link::reassign(&mut tx1, &messages[0].0, "U1", "a", &alice).await?;
+    slack_domain::link::reassign(&mut tx1, &messages[0].0, "U1", "a", &alice).await?;
     let mut handle = tokio::spawn({
         let (mut db, team, bob) = (state.db.clone(), messages[1].0.clone(), bob.clone());
         async move {
             let mut tx = db.transaction().await?;
-            backend::slack::link::reassign(&mut tx, &team, "U1", "b", &bob).await?;
+            slack_domain::link::reassign(&mut tx, &team, "U1", "b", &bob).await?;
             tx.commit().await?;
             anyhow::Ok(())
         }
@@ -2510,11 +2510,11 @@ async fn drain_team_moves_more_posts_than_one_batch() -> anyhow::Result<()> {
         }
     };
     let mut db = state.db.clone();
-    backend::slack::link::drain_team(&mut db, &team).await?;
+    slack_domain::link::drain_team(&mut db, &team).await?;
     assert_eq!(count(placeholder.clone()).await, 0);
     assert_eq!(count(alice.clone()).await, 2345);
     // もう一度呼んでも何も変わらない
-    backend::slack::link::drain_team(&mut db, &team).await?;
+    slack_domain::link::drain_team(&mut db, &team).await?;
     assert_eq!(count(alice.clone()).await, 2345);
     Ok(())
 }
@@ -2532,7 +2532,7 @@ async fn run_moves_for(state: &AppState, team: &str, slack_user: &str) -> anyhow
     // 付け替えが失敗し続けても `run_moves` は `last_error` に残して正常に戻るので、期限を設けて原因を出す
     let deadline = tokio::time::Instant::now() + Duration::from_secs(30);
     loop {
-        backend::slack::link::run_moves(&mut db).await?;
+        slack_domain::link::run_moves(&mut db).await?;
         let left = sql(
             state,
             "SELECT json_build_object('n',1)::text FROM slack_link_moves WHERE team_id=$1 \
@@ -2705,3 +2705,6 @@ async fn run_moves_drains_the_queue_without_a_sync() -> anyhow::Result<()> {
     );
     Ok(())
 }
+
+#[path = "support/slack_domain.rs"]
+mod slack_domain;

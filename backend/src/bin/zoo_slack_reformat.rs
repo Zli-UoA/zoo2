@@ -68,13 +68,18 @@ async fn main() -> anyhow::Result<()> {
             other => anyhow::bail!("unknown argument: {other}"),
         }
     }
+    let options = Options {
+        apply,
+        samples,
+        channel,
+    };
+    options.validate()?;
+
     let database_url = backend::config::database_url_from_env();
     match std::env::var("SLACK_CORE_MODE").as_deref() {
         Err(std::env::VarError::NotPresent) | Ok("embedded") => (),
         _ => anyhow::bail!("zoo_slack_reformat requires the embedded maintenance connection"),
     }
-    let db = backend::db::init_db(&database_url).await?;
-
     if let Some(path) = restore {
         let text = if path == "-" {
             std::io::read_to_string(std::io::stdin())?
@@ -86,18 +91,16 @@ async fn main() -> anyhow::Result<()> {
             .filter(|l| !l.trim().is_empty())
             .map(parse)
             .collect::<anyhow::Result<Vec<_>>>()?;
+        let db = backend::db::init_db(&database_url).await?;
         let restored = reformat::restore(&db, &changes).await?;
         eprintln!("restored {restored} of {} messages", changes.len());
         return Ok(());
     }
 
+    let db = backend::db::init_db(&database_url).await?;
     let report = reformat::run(
         &db,
-        &Options {
-            apply,
-            samples,
-            channel,
-        },
+        &options,
         |change| {
             if apply { print(change) } else { Ok(()) }
         },

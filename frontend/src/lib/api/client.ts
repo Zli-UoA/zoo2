@@ -7,6 +7,9 @@ import {
   currentAuthGenerations,
   notifyAuthorized,
   notifyUnauthorized,
+  recoverRejectedToken,
+  isTokenStillRejected,
+  SessionVerificationError,
   type AuthGenerations,
   type AuthorizedHandler,
   type TokenProvider,
@@ -199,10 +202,11 @@ export function createApiClient(options: ApiClientOptions = {}): ApiClient & Boo
     explicit: Record<string, string> | undefined,
     hasBody: boolean,
     authentication: Parameters<TokenProvider>[0],
+    retryToken?: string,
   ): Promise<{ headers: Headers; authHeaders: Headers }> {
     const headers = new Headers(explicit);
     const authHeaders = await buildAuthHeaders({
-      getToken: () => tokenProvider(authentication),
+      getToken: () => retryToken ?? tokenProvider(authentication),
       devUserId,
     });
     authHeaders.forEach((value, key) => headers.set(key, value));
@@ -230,7 +234,11 @@ export function createApiClient(options: ApiClientOptions = {}): ApiClient & Boo
     }
   }
 
-  async function request<T>(path: string, requestOptions: RequestOptions = {}): Promise<T> {
+  async function request<T>(
+    path: string,
+    requestOptions: RequestOptions = {},
+    retryToken?: string,
+  ): Promise<T> {
     const authSessionGeneration = getAuthSessionGeneration();
     const authRequestGeneration = getAuthRequestGeneration();
     const tokenProviderGeneration = getTokenProviderGeneration();
@@ -253,6 +261,7 @@ export function createApiClient(options: ApiClientOptions = {}): ApiClient & Boo
             method !== "HEAD" &&
             !(method === "POST" && path === "/api/messages/forwards/resolve"),
         },
+        retryToken,
       ),
       requestOptions.signal,
     );
@@ -317,7 +326,24 @@ export function createApiClient(options: ApiClientOptions = {}): ApiClient & Boo
         authSessionGeneration === getAuthSessionGeneration() &&
         authRequestGeneration === getAuthRequestGeneration()
       ) {
-        onUnauthorized();
+        const recovered =
+          !retryToken && options.getToken === undefined && options.onUnauthorized === undefined
+            ? await abortable(recoverRejectedToken(headers), requestOptions.signal)
+            : null;
+        const stillRejected =
+          !retryToken || (await abortable(isTokenStillRejected(headers), requestOptions.signal));
+        assertRequestStillValid(
+          requestOptions.signal,
+          authSessionGeneration,
+          tokenProviderGeneration,
+        );
+        if (authRequestGeneration === getAuthRequestGeneration()) {
+          if (recovered && !hasBody && (method === "GET" || method === "HEAD")) {
+            return request<T>(path, requestOptions, recovered);
+          }
+          if (!recovered && stillRejected) onUnauthorized();
+          if (!stillRejected) throw new SessionVerificationError(false);
+        }
       }
       throw new ApiError(
         response.status,
@@ -336,7 +362,7 @@ export function createApiClient(options: ApiClientOptions = {}): ApiClient & Boo
     return body as T;
   }
 
-  async function getBootstrap(signal?: AbortSignal): Promise<SessionUser> {
+  async function getBootstrap(signal?: AbortSignal, retryToken?: string): Promise<SessionUser> {
     const sessionGeneration = getAuthSessionGeneration();
     const requestGeneration = getAuthRequestGeneration();
     const providerGeneration = getTokenProviderGeneration();
@@ -349,7 +375,7 @@ export function createApiClient(options: ApiClientOptions = {}): ApiClient & Boo
     ] = await abortable(
       Promise.all([
         buildAuthHeaders({
-          getToken: () => tokenProvider({ signal, verifyViewer: true }),
+          getToken: () => retryToken ?? tokenProvider({ signal, verifyViewer: true }),
           devUserId,
         }),
         import("@connectrpc/connect"),
@@ -390,7 +416,17 @@ export function createApiClient(options: ApiClientOptions = {}): ApiClient & Boo
         error.code === Code.Unauthenticated &&
         currentRequest()
       ) {
-        onUnauthorized();
+        const recovered =
+          !retryToken && options.getToken === undefined && options.onUnauthorized === undefined
+            ? await abortable(recoverRejectedToken(headers), signal)
+            : null;
+        const stillRejected =
+          !retryToken || (await abortable(isTokenStillRejected(headers), signal));
+        if (currentRequest() && !signal?.aborted) {
+          if (recovered) return getBootstrap(signal, recovered);
+          if (stillRejected) onUnauthorized();
+          else throw new SessionVerificationError(false);
+        }
       }
       throw error;
     }

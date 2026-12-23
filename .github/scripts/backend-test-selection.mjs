@@ -32,6 +32,12 @@ const appPlatform = ['apps_test', 'app_event_sources_test', 'app_console_test', 
   'e2ee_plaintext_features_test', 'e2ee_to_device_test', 'slack_link_test'];
 const zap = ['apps_test', 'app_console_test', 'standard_apps_test', 'message_components_test'];
 const notifyDelivery = [...apns, ...inbox, 'e2ee_to_device_test'];
+// These are the full set of Slack integration consumers, including the host
+// contracts exercised by forwarding, E2EE, worker policy, and event delivery.
+const slack = [...queue, "slack_api_import_test", "slack_events_test", "slack_files_test",
+  "slack_hints_test", "slack_import_test", "slack_link_test", "slack_loop_test",
+  "slack_recheck_test", "slack_reformat_test", "slack_sync_test", "forwards_test",
+  "e2ee_convert_test", "e2ee_channels_test", "message_components_test", "app_event_sources_test"];
 const integrations = new Map([
   ...[
     'call_sfu/cloudflare.rs', 'call_sfu/config.rs',
@@ -83,6 +89,18 @@ const integrations = new Map([
     'federation/src/activitypub/' + file, [...federation, 'notification_storage_test'],
   ]),
   ['slack/src/queue_due.sql', queue],
+  ['slack/src/convert.rs', [...slack, 'channel_webhooks_test']],
+  ...[
+    "api_import.rs", "backfill_forwards.rs", "batch.rs", "cards.rs",
+    "crypto.rs", "events.rs", "export.rs", "hints.rs", "import.rs", "legacy_card.rs",
+    "link.rs", "local.rs", "migration_notice.rs", "owner.rs", "recheck.rs",
+    "reformat.rs", "sync.rs", "worker.rs", "claim.sql", "claim_job.sql",
+    "claim_cleanup.sql", "claim_file.sql", "check_file_storage.sql", "check_storage.sql",
+    "check_zip_lease.sql", "file_batch.sql", "increment_files.sql", "late_put.sql",
+    "late_zip.sql", "reap_files.sql", "recover_upload.sql", "reset_files.sql",
+    "restart_files.sql", "retired_uploads.sql", "retry_zip.sql",
+  ].map(file => ["slack/src/" + file, slack]),
+
   ...['lib.rs', 'error.rs', 'outbound.rs', 'rows.rs'].map(file => [
     'zap/src/' + file, zap,
   ]),
@@ -146,8 +164,8 @@ export function backendPackages(changes, graph, routeTestTargets = {}) {
       if (!Object.hasOwn(budgets, name) || name === 'citadel-core') return;
       const file = path.slice(domainPrefix.length);
       if (domain[3] === 'sql' && !knownSql.has(file) && !integrations.has(file)) return;
-      if (['citadel-apps', 'citadel-calls', 'citadel-notify', 'citadel-federation', 'citadel-zap'].includes(name) && !integrations.has(file) &&
-          !['federation/src/lib.rs', 'federation/src/repository.rs', 'federation/src/post_delivery.rs', 'federation/src/error.rs'].includes(file)) return;
+      if (['citadel-apps', 'citadel-calls', 'citadel-notify', 'citadel-federation', 'citadel-zap', 'citadel-slack'].includes(name) && !integrations.has(file) &&
+          !['slack/src/lib.rs', 'federation/src/lib.rs', 'federation/src/repository.rs', 'federation/src/post_delivery.rs', 'federation/src/error.rs'].includes(file)) return;
       if (name === 'citadel-media' && domain[3] === 'rs' && !mediaRust.has(file)) return;
       affected.add(name);
     } else if (Object.hasOwn(routeTestTargets, path) || (status === 'M' && /^backend\/src\/(?:apps\/circuit|slack\/mod|apns|routes\/(?:push|apns))\.rs$/.test(path))) {

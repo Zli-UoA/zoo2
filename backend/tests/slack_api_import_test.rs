@@ -17,7 +17,7 @@ use wiremock::{
     matchers::{body_string_contains, header, method, path, query_param},
 };
 
-use backend::{config::Config, db::init_db, routes::create_router, slack::sync, state::AppState};
+use backend::{config::Config, db::init_db, routes::create_router, state::AppState};
 
 async fn request(
     app: &Router,
@@ -756,7 +756,7 @@ async fn api_import_racing_slack_link_adds_the_linked_user_to_the_channel() -> a
     let channel = imported["channel_id"].as_str().unwrap();
     // 連携の API は対応だけを保存する。プレースホルダに残った参加は、ワーカーの付け替えで本人へ移る
     let mut drain_db = state.db.clone();
-    backend::slack::link::drain_team(&mut drain_db, &team).await?;
+    slack_domain::link::drain_team(&mut drain_db, &team).await?;
     let memberships = sql(
         &state,
         "SELECT json_build_object('user_id',user_id)::text FROM channel_user WHERE channel_id=$1 AND user_id IN ($2,$3) ORDER BY user_id",
@@ -1073,3 +1073,8 @@ async fn api_import_waits_for_the_zip_target_lock_before_checking_the_mapping() 
     };
     result
 }
+
+use slack_domain::sync;
+
+#[path = "support/slack_domain.rs"]
+mod slack_domain;

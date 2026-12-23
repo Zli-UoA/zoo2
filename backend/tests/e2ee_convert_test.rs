@@ -774,7 +774,7 @@ async fn moving_a_slack_placeholder_into_an_encrypted_channel_bumps_the_epoch() 
     // Slack の連携で、プレースホルダの参加チャンネルを本人へ移す。
     let mut db = env.db.clone();
     let mut tx = db.transaction().await.unwrap();
-    backend::slack::link::move_content(&mut tx, &placeholder, &person)
+    slack_domain::link::move_content(&mut tx, &placeholder, &person)
         .await
         .unwrap();
     // 同じ連携の再試行が待っている間に先行処理を取り消す。移行と世代更新は各1回だけ残る。
@@ -788,7 +788,7 @@ async fn moving_a_slack_placeholder_into_an_encrypted_channel_bumps_the_epoch() 
         let to = person.clone();
         tokio::spawn(async move {
             let mut tx = db.transaction().await.unwrap();
-            backend::slack::link::move_content(&mut tx, &from, &to)
+            slack_domain::link::move_content(&mut tx, &from, &to)
                 .await
                 .unwrap();
             tx.commit().await.unwrap();
@@ -952,3 +952,6 @@ async fn creating_encrypted_dm_converts_existing_plain_dm_cleans_orphans_and_rej
         .await;
     assert_eq!(orphan_count[0]["n"], 0);
 }
+
+#[path = "support/slack_domain.rs"]
+mod slack_domain;

@@ -12,7 +12,7 @@ use wiremock::{
 };
 
 use backend::{
-    config::Config, db::init_db, routes::create_router, slack::worker, state::AppState,
+    config::Config, db::init_db, routes::create_router, state::AppState,
     storage::ensure_bucket_exists,
 };
 
@@ -1064,3 +1064,5 @@ pub(super) fn isolated(name: &str, ignored: bool) -> anyhow::Result<bool> {
     anyhow::ensure!(cmd.status()?.success(), "restricted test failed: {name}");
     Ok(true)
 }
+
+use crate::slack_domain::worker;

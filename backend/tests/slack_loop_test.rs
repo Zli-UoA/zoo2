@@ -19,7 +19,7 @@ use wiremock::{
     matchers::{method, path, query_param},
 };
 
-use backend::{config::Config, db::init_db, routes::create_router, slack::sync, state::AppState};
+use backend::{config::Config, db::init_db, routes::create_router, state::AppState};
 
 const SECRET: &str = "test-signing-secret";
 
@@ -541,3 +541,8 @@ async fn test_events_for_another_app_are_ignored() -> anyhow::Result<()> {
     assert_eq!(wakes(&f.state, &f.team, "C1").await, 1);
     Ok(())
 }
+
+use slack_domain::sync;
+
+#[path = "support/slack_domain.rs"]
+mod slack_domain;

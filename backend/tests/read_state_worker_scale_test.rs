@@ -5,7 +5,6 @@ use backend::{
     routes::read_states::{
         FIRST_UNREAD_AUTHOR_LIMIT, UNREAD_AUTHOR_LIMIT, UNREAD_PER_AUTHOR_SCAN, states_sql,
     },
-    slack::sync::claim_sql,
 };
 use serde_json::{Value, json};
 use std::sync::{Arc, Mutex};
@@ -788,3 +787,8 @@ async fn measure_api(user: &str, channel: &str, details: bool) -> anyhow::Result
     }
     Ok(())
 }
+
+use slack_domain::sync::claim_sql;
+
+#[path = "support/slack_domain.rs"]
+mod slack_domain;

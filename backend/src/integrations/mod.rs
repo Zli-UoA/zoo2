@@ -27,7 +27,7 @@ struct Descriptor {
     production: Mode,
     socket_configured: fn() -> bool,
     configure_api: fn(Mode, &Config) -> anyhow::Result<()>,
-    routes: fn() -> Router<AppState>,
+    routes: fn(&AppState) -> Router<AppState>,
     start_embedded: fn(&AppState, &mut Workers),
     // Whether the integration's protocol configuration is complete.
     configured: fn(&Config) -> bool,
@@ -79,12 +79,12 @@ impl Modes {
     }
 }
 
-pub(crate) fn router(modes: Modes) -> Router<AppState> {
+pub(crate) fn router(modes: Modes, state: &AppState) -> Router<AppState> {
     REGISTRY.iter().fold(
         Router::new()
             .route("/api/integrations/status", get(status))
             .layer(Extension(modes)),
-        |router, entry| router.merge((entry.routes)()),
+        |router, entry| router.merge((entry.routes)(state)),
     )
 }
 
