@@ -5,9 +5,15 @@
 CREATE OR REPLACE FUNCTION e2ee_reject_plaintext_messages() RETURNS trigger LANGUAGE plpgsql AS $$
 DECLARE
   enc boolean;
+  chan_is_dm boolean;
+  chan_deleted_at timestamp(3);
 BEGIN
   -- encrypted の条件を WHERE に入れると、切り替える前の版で条件に合わない行はロックされず、切り替えを待たない。
-  SELECT encrypted INTO enc FROM channels WHERE id = NEW.channel_id FOR KEY SHARE;
+  SELECT encrypted, is_dm, deleted_at INTO enc, chan_is_dm, chan_deleted_at
+  FROM channels WHERE id = NEW.channel_id FOR KEY SHARE;
+  IF TG_OP = 'INSERT' AND COALESCE(chan_is_dm, false) AND chan_deleted_at IS NOT NULL THEN
+    RAISE EXCEPTION 'cannot write to a deleted DM channel' USING ERRCODE = '23514';
+  END IF;
   IF NOT COALESCE(enc, false) THEN
     RETURN NEW;
   END IF;
@@ -67,8 +73,14 @@ END $$;
 CREATE OR REPLACE FUNCTION e2ee_reject_plaintext_attachments() RETURNS trigger LANGUAGE plpgsql AS $$
 DECLARE
   enc boolean;
+  chan_is_dm boolean;
+  chan_deleted_at timestamp(3);
 BEGIN
-  SELECT encrypted INTO enc FROM channels WHERE id = NEW.channel_id FOR KEY SHARE;
+  SELECT encrypted, is_dm, deleted_at INTO enc, chan_is_dm, chan_deleted_at
+  FROM channels WHERE id = NEW.channel_id FOR KEY SHARE;
+  IF TG_OP = 'INSERT' AND COALESCE(chan_is_dm, false) AND chan_deleted_at IS NOT NULL THEN
+    RAISE EXCEPTION 'cannot write to a deleted DM channel' USING ERRCODE = '23514';
+  END IF;
   IF NOT COALESCE(enc, false) THEN
     RETURN NEW;
   END IF;

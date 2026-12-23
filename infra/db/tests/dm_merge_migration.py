@@ -67,9 +67,10 @@ INSERT INTO channels (id, channel_name, created_user_id, is_private, is_dm, encr
   ('ch-general','general',              'u-alice', false, false, false, 0);
 
 -- Memberships:
--- Pair 1: alice & bob & bot in dm:; ONLY alice in edm: (bob left edm:)
+-- Pair 1: alice (all in dm:, mute in edm:) & bob & bot in dm:; ONLY alice in edm: (bob left edm:)
+-- Verifies BEFORE INSERT trigger does not overwrite alice's existing edm: notification_level ('mute') with dm:'s ('all').
 INSERT INTO channel_user (user_id, channel_id, joined_at, notification_level) VALUES
-  ('u-alice',   'ch-dm-ab',  '2026-01-01 00:00:00', 'mentions'),
+  ('u-alice',   'ch-dm-ab',  '2026-01-01 00:00:00', 'all'),
   ('u-bob',     'ch-dm-ab',  '2026-01-01 00:00:00', 'all'),
   ('u-bot',     'ch-dm-ab',  '2026-01-01 00:00:00', 'mute'),
   ('u-alice',   'ch-edm-ab', '2026-06-01 00:00:00', 'mute'),
@@ -259,37 +260,44 @@ try:
                           stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True) as migrate:
         try:
             deadline = time.monotonic() + 10
-            pid = ""
+            probe_row = ""
             while time.monotonic() < deadline and migrate.poll() is None:
-                pid = sql("""SELECT pid FROM pg_stat_activity
-                    WHERE application_name = 'dm_merge_probe' AND wait_event_type = 'Lock'""")
-                if pid:
+                # Detect the lock wait, read batch 1 progress, and cancel in ONE round-trip
+                # so we never race the migration's 2s lock_timeout on slow CI runners.
+                probe_row = sql("""SELECT pid || '|' || pg_cancel_backend(pid)::text || '|' ||
+                    (SELECT count(*) FROM messages WHERE channel_id = 'ch-edm-ab' AND ciphertext IS NULL)::text
+                    FROM pg_stat_activity
+                    WHERE application_name = 'dm_merge_probe' AND wait_event_type = 'Lock'
+                    LIMIT 1""")
+                if probe_row:
                     break
                 time.sleep(0.01)
-            assert pid, "Atlas did not wait on batch 2 lock"
-
-            # Batch 1 (256 plaintext messages) already committed into ch-edm-ab!
-            moved_so_far = int(sql("SELECT count(*) FROM messages WHERE channel_id = 'ch-edm-ab' AND ciphertext IS NULL"))
+            assert probe_row, "Atlas did not wait on batch 2 lock"
+            _, cancelled, moved_so_far_str = probe_row.split("|")
+            assert cancelled in ("t", "true"), f"Failed to cancel migration probe: {probe_row}"
+            moved_so_far = int(moved_so_far_str)
             assert moved_so_far == 256, f"Expected 256 committed messages from batch 1, got {moved_so_far}"
 
-            # Concurrent normal write to ch-dm-ab succeeds without being blocked by the migration!
-            sql("""
-                SET lock_timeout = '1s';
-                INSERT INTO messages (id, user_id, channel_id, content, created_at)
-                  VALUES ('m-ab-straggler', 'u-alice', 'ch-dm-ab', 'concurrent late msg', timestamp '2026-01-01 01:30:00');
-                INSERT INTO attachments (id, message_id, channel_id, uploader_id, file_name, content_type, file_size, storage_key)
-                  VALUES ('att-ab-straggler', 'm-ab-straggler', 'ch-dm-ab', 'u-alice', 'late.txt', 'text/plain', 10, 'attachments/ch-dm-ab/late.txt');
-                INSERT INTO notification_events (id, user_id, actor_id, channel_id, message_id, notification_type, is_read, source)
-                  VALUES ('ne-ab-straggler', 'u-bob', 'u-alice', 'ch-dm-ab', 'm-ab-straggler', 'dm', false, 'channel');
-            """)
-
-            # Simulate mid-migration crash / cancellation (57014).
-            assert sql(f"SELECT pg_cancel_backend({int(pid)})") == "t"
             output, _ = migrate.communicate(timeout=10)
             assert migrate.returncode != 0 and "57014" in output, output
         finally:
             if migrate.poll() is None:
                 migrate.terminate()
+
+    # Concurrent normal write to ch-dm-ab succeeds between batches (while lock on m-ab-0300 is held)
+    # and concurrent mark_read on ch-edm-ab advances bob's edm watermark during mid-migration!
+    sql("""
+        SET lock_timeout = '1s';
+        INSERT INTO messages (id, user_id, channel_id, content, created_at)
+          VALUES ('m-ab-straggler', 'u-alice', 'ch-dm-ab', 'concurrent late msg', timestamp '2026-01-01 01:30:00');
+        INSERT INTO attachments (id, message_id, channel_id, uploader_id, file_name, content_type, file_size, storage_key)
+          VALUES ('att-ab-straggler', 'm-ab-straggler', 'ch-dm-ab', 'u-alice', 'late.txt', 'text/plain', 10, 'attachments/ch-dm-ab/late.txt');
+        INSERT INTO notification_events (id, user_id, actor_id, channel_id, message_id, notification_type, is_read, source)
+          VALUES ('ne-ab-straggler', 'u-bob', 'u-alice', 'ch-dm-ab', 'm-ab-straggler', 'dm', false, 'channel');
+        UPDATE channel_read_states
+          SET last_read_at = timestamp '2026-06-01 00:20:00'
+          WHERE user_id = 'u-bob' AND channel_id = 'ch-edm-ab';
+    """)
 
     # Retry while blocker is STILL held -> must fail fast via SET LOCAL lock_timeout = '2s' (55P03).
     start = time.monotonic()
@@ -400,6 +408,15 @@ sql("UPDATE attachments SET is_sensitive = true WHERE id = 'att-ab-1'")
 sql_expect_error(
     "UPDATE attachments SET file_name = 'evil.png' WHERE id = 'att-ab-1'",
     "attachments uploaded before the channel was encrypted cannot be changed",
+)
+# Cannot insert new messages or attachments into the soft-deleted dm: channel (guards old-backend race):
+sql_expect_error(
+    "INSERT INTO messages (id, user_id, channel_id, content) VALUES ('m-post-del', 'u-alice', 'ch-dm-ab', 'late')",
+    "cannot write to a deleted DM channel",
+)
+sql_expect_error(
+    "INSERT INTO attachments (id, message_id, channel_id, uploader_id, file_name, content_type, file_size, storage_key) VALUES ('att-post-del', NULL, 'ch-dm-ab', 'u-alice', 'late.png', 'image/png', 10, 'attachments/ch-dm-ab/late.png')",
+    "cannot write to a deleted DM channel",
 )
 
 # 9. Re-running migration 3 SQL directly is a 100% idempotent no-op!

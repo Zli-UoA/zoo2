@@ -255,6 +255,36 @@ pub fn legacy_immutable() -> AppError {
     )
 }
 
+pub struct PlaintextChannelLock {
+    pub encrypted: bool,
+    pub deleted: bool,
+}
+
+/// 平文の投稿経路で、チャンネルの行を `FOR KEY SHARE` で読み、`encrypted` と `deleted_at IS NOT NULL` を返す。
+/// 暗号化への切り替え（#367）や既存分割 DM の統合完了（`FOR UPDATE`）と直列にする。
+pub async fn lock_plaintext_channel(
+    tx: &mut toasty::Transaction<'_>,
+    channel_id: &str,
+) -> Result<PlaintextChannelLock, AppError> {
+    let row = first(
+        tx,
+        "SELECT json_build_object('encrypted', encrypted, 'deleted', deleted_at IS NOT NULL)::text
+         FROM channels WHERE id = $1 FOR KEY SHARE",
+        &[channel_id],
+    )
+    .await?;
+    Ok(match row {
+        Some(row) => PlaintextChannelLock {
+            encrypted: row["encrypted"] == true,
+            deleted: row["deleted"] == true,
+        },
+        None => PlaintextChannelLock {
+            encrypted: false,
+            deleted: true,
+        },
+    })
+}
+
 /// 平文の経路（メンバーの変更、平文の送信など）で、チャンネルの行を `FOR KEY SHARE` で読み、`encrypted` を返す
 /// （ないチャンネルは false）。暗号化への切り替え（#367）は行を `FOR UPDATE` でロックするので、これと直列になる。
 /// `FOR KEY SHARE` は `FOR UPDATE` とだけ衝突し、外部キーの検査と同じ強さなので、ほかの書き込みを待たせない。

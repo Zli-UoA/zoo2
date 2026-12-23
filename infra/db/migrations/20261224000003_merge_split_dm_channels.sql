@@ -34,6 +34,8 @@ DECLARE
   added_members integer;
   still_active boolean;
   now_utc timestamp(3);
+  phase0_unread jsonb;
+  saved_dm_r timestamp(3);
 BEGIN
   LOOP
     SET LOCAL lock_timeout = '2s';
@@ -63,6 +65,7 @@ BEGIN
     pair_cursor_id := dm_id;
 
     -- Phase 0: メッセージ移動前に既読・未読を edm へ事前統合する（途中中断後の再実行でも冪等）。
+    phase0_unread := '{}'::jsonb;
     SELECT COALESCE(array_agg(DISTINCT raw_uid ORDER BY raw_uid), ARRAY[]::text[])
     INTO participants
     FROM (
@@ -113,6 +116,8 @@ BEGIN
       END IF;
 
       IF dm_has_unread THEN
+        -- Phase 1 中の並行 mark_read で dm 由来の未読が消えないよう、未読のあった参加者の境界を記録する。
+        phase0_unread := phase0_unread || jsonb_build_object(uid, to_jsonb(dm_r));
         IF dm_r IS NULL THEN
           DELETE FROM public.channel_read_states
           WHERE user_id = uid AND channel_id = edm_id;
@@ -349,6 +354,24 @@ BEGIN
       CONTINUE;
     END IF;
 
+    -- Phase 0 で未読があった参加者の境界を再適用し、Phase 1 中の並行 mark_read で
+    -- 移動した未読メッセージが黙って既読化されるのを防ぐ（未読保持を優先）。
+    IF phase0_unread <> '{}'::jsonb THEN
+      FOREACH uid IN ARRAY participants LOOP
+        IF phase0_unread ? uid THEN
+          IF phase0_unread->uid = 'null'::jsonb THEN
+            DELETE FROM public.channel_read_states
+            WHERE user_id = uid AND channel_id = edm_id;
+          ELSE
+            saved_dm_r := (phase0_unread->>uid)::timestamp(3);
+            UPDATE public.channel_read_states
+            SET last_read_at = LEAST(last_read_at, saved_dm_r)
+            WHERE user_id = uid AND channel_id = edm_id AND last_read_at > saved_dm_r;
+          END IF;
+        END IF;
+      END LOOP;
+    END IF;
+
     -- Phase 1 の間に並行書き込みされた端数があれば、既読状態を反映してからドレインする。
     IF EXISTS (SELECT 1 FROM public.messages WHERE channel_id = dm_id LIMIT 1) THEN
       FOREACH uid IN ARRAY participants LOOP
@@ -477,6 +500,10 @@ BEGIN
       LEFT JOIN public.user_channel_notification_settings ns
         ON ns.user_id = cu.user_id AND ns.channel_id = cu.channel_id
       WHERE cu.channel_id = dm_id AND NOT u.is_bot
+        AND NOT EXISTS (
+          SELECT 1 FROM public.channel_user existing
+          WHERE existing.user_id = cu.user_id AND existing.channel_id = edm_id
+        )
       ON CONFLICT (user_id, channel_id) DO NOTHING
       RETURNING user_id
     )
