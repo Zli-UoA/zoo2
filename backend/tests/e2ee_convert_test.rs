@@ -497,19 +497,37 @@ async fn one_to_one_dms_take_the_encrypted_dm_name() {
             .unwrap()
             .starts_with("edm:")
     );
-    // 暗号化 DM を求めると切り替えた DM が返り、平文の DM を求めると新しい DM ができる。
+    // 暗号化 DM を求めても、平文の DM を求めても、切り替え済みの同じ DM が返り、新しい平文 DM は作らない。
     let (status, body) = env.call("POST", "/api/dms", &alice, dm(true)).await;
     assert_eq!(status, StatusCode::OK, "{body}");
     assert_eq!(body["data"]["id"], plain.as_str());
     let (status, body) = env.call("POST", "/api/dms", &alice, dm(false)).await;
     assert_eq!(status, StatusCode::OK, "{body}");
-    let new_plain = body["data"]["id"].as_str().unwrap().to_owned();
-    assert_ne!(new_plain, plain);
-    assert_eq!(body["data"]["encrypted"], false);
+    assert_eq!(body["data"]["id"], plain.as_str());
+    assert_eq!(body["data"]["encrypted"], true);
     assert_eq!(env.message_row(&before).await["content"], "hello");
 
-    // 同じ 2 人の暗号化 DM がすでにあれば、もう 1 つの平文の DM は切り替えられない。
-    let (status, body) = env.encrypt(&new_plain, &alice).await;
+    // 移行前から dm: と edm: の両方がある既存データでは、残っている平文の DM は切り替えられない。
+    let (user_a, user_b) = if alice < bob {
+        (&alice, &bob)
+    } else {
+        (&bob, &alice)
+    };
+    let legacy_plain = Uuid::new_v4().to_string();
+    env.exec(
+        "INSERT INTO channels (id, channel_name, created_user_id, is_private, is_dm, encrypted)
+         VALUES ($1, $2, $3, true, true, false)",
+        &[&legacy_plain, &format!("dm:{user_a}:{user_b}"), &alice],
+    )
+    .await
+    .unwrap();
+    env.exec(
+        "INSERT INTO channel_user (channel_id, user_id, joined_at) VALUES ($1, $2, CURRENT_TIMESTAMP), ($1, $3, CURRENT_TIMESTAMP)",
+        &[&legacy_plain, &alice, &bob],
+    )
+    .await
+    .unwrap();
+    let (status, body) = env.encrypt(&legacy_plain, &alice).await;
     assert_eq!(
         (status, code(&body)),
         (StatusCode::CONFLICT, "E2EE_CONVERSION_BLOCKED"),
@@ -849,6 +867,90 @@ async fn deleting_a_home_linked_message_after_encrypting_succeeds_and_cannot_be_
         .await
         .is_err()
     );
+}
+
+#[tokio::test]
+async fn creating_encrypted_dm_converts_existing_plain_dm_cleans_orphans_and_rejoins_left_member() {
+    let env = env().await;
+    let alice = env.user().await;
+    let bob = env.user().await;
+    let (status, plain) = env
+        .call(
+            "POST",
+            "/api/dms",
+            &alice,
+            json!({"target_user_ids": [bob]}),
+        )
+        .await;
+    assert_eq!(status, StatusCode::OK, "{plain}");
+    let channel_id = plain["data"]["id"].as_str().unwrap().to_owned();
+    let msg_id = env.post(&channel_id, &alice, "old plaintext").await;
+
+    // 紐付け済みの添付と未紐付けの添付を作る。
+    let attached = Uuid::new_v4().to_string();
+    let orphan = Uuid::new_v4().to_string();
+    for (id, mid) in [(&attached, msg_id.as_str()), (&orphan, "")] {
+        env.exec(
+            "INSERT INTO attachments(id, message_id, uploader_id, channel_id, file_name, file_size, content_type, storage_key)
+             VALUES ($1, NULLIF($2, ''), $3, $4, 'photo.png', 1, 'image/png', 'attachments/' || $4 || '/' || $1)",
+            &[id, &mid, &alice, &channel_id],
+        )
+        .await
+        .unwrap();
+    }
+
+    // Bob が退出した状態で Alice が暗号化 DM を開始すると、同じチャンネルが暗号化され、Bob も復帰する。
+    let (status, body) = env
+        .call(
+            "POST",
+            &format!("/api/channels/{channel_id}/leave"),
+            &bob,
+            Value::Null,
+        )
+        .await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+
+    let (status, enc) = env
+        .call(
+            "POST",
+            "/api/dms",
+            &alice,
+            json!({"target_user_ids": [bob], "encrypted": true}),
+        )
+        .await;
+    assert_eq!(status, StatusCode::OK, "{enc}");
+    assert_eq!(enc["data"]["id"], channel_id);
+    assert_eq!(enc["data"]["encrypted"], true);
+    assert!(
+        enc["data"]["channel_name"]
+            .as_str()
+            .unwrap()
+            .starts_with("edm:")
+    );
+    assert_eq!(enc["data"]["membership_epoch"], 1);
+    assert_eq!(env.message_row(&msg_id).await["content"], "old plaintext");
+
+    let members = env
+        .query(
+            "SELECT json_build_object('n', count(*))::text FROM channel_user WHERE channel_id = $1",
+            &[&channel_id],
+        )
+        .await;
+    assert_eq!(members[0]["n"], 2);
+    let attached_count = env
+        .query(
+            "SELECT json_build_object('n', count(*))::text FROM attachments WHERE id = $1",
+            &[&attached],
+        )
+        .await;
+    assert_eq!(attached_count[0]["n"], 1);
+    let orphan_count = env
+        .query(
+            "SELECT json_build_object('n', count(*))::text FROM attachments WHERE id = $1",
+            &[&orphan],
+        )
+        .await;
+    assert_eq!(orphan_count[0]["n"], 0);
 }
 
 #[path = "support/slack_domain.rs"]
