@@ -1,32 +1,25 @@
-import { expect, it } from "vite-plus/test";
+import { expect, it, vi } from "vite-plus/test";
 import { OidcClient, createBrowserEnvironment } from "./client";
 
-it("restores an OAuth login without the original tab's storage and observes its logout", async () => {
-  const issuer = "https://auth.example";
-  const clientId = "zoo";
-  const base = createBrowserEnvironment();
-  const callback = new URL("/auth/callback", window.location.origin);
-  const newTab = () => {
-    const store = new Map<string, string>();
-    return {
-      getItem: (key: string) => store.get(key) ?? null,
-      setItem: (key: string, value: string) => void store.set(key, value),
-      removeItem: (key: string) => void store.delete(key),
-    };
+const issuer = "https://auth.example";
+const clientId = "zoo";
+const callbackUrl = new URL("/auth/callback", window.location.origin);
+const base = createBrowserEnvironment();
+
+function tab(client = clientId) {
+  const store = new Map<string, string>();
+  const storage = {
+    getItem: (key: string) => store.get(key) ?? null,
+    setItem: (key: string, value: string) => void store.set(key, value),
+    removeItem: (key: string) => void store.delete(key),
   };
-  let nextUrl = "";
-  let requestedNonce: string | null = null;
-  const originalStorage = newTab();
+  const assign = vi.fn<(url: string) => void>();
   const environment = {
     ...base,
-    storage: originalStorage,
-    href: callback.href,
-    assign: (url: string) => {
-      nextUrl = url;
-      requestedNonce =
-        new URL(url, window.location.origin).searchParams.get("nonce") ?? requestedNonce;
-    },
-    fetch: async (url: string) => {
+    storage,
+    href: callbackUrl.href,
+    assign,
+    fetch: async (url: string, init?: RequestInit) => {
       if (url.endsWith("openid-configuration")) {
         return Response.json({
           issuer,
@@ -34,55 +27,123 @@ it("restores an OAuth login without the original tab's storage and observes its 
           token_endpoint: `${issuer}/token`,
         });
       }
+      const nonce = new URLSearchParams(typeof init?.body === "string" ? init.body : "").get(
+        "code",
+      );
       const claims = btoa(
         JSON.stringify({
           iss: issuer,
           aud: clientId,
           sub: "alice",
-          nonce: requestedNonce,
+          nonce,
           exp: Math.floor(Date.now() / 1000) + 300,
         }),
       );
       return Response.json({
-        access_token: "access",
+        access_token: `access-${nonce}`,
         refresh_token: "refresh",
         id_token: `e30.${claims.replace(/=+$/, "")}.test`,
         expires_in: 300,
       });
     },
   };
-  const login = new OidcClient({ issuer, clientId, environment });
-  await login.login("/");
-  callback.searchParams.set("code", "code");
-  callback.searchParams.set("state", new URL(nextUrl).searchParams.get("state")!);
-  await login.handleCallback(callback.href);
+  return {
+    client: new OidcClient({ issuer, clientId: client, environment }),
+    reopen: () => new OidcClient({ issuer, clientId: client, environment }),
+    storage,
+    assign,
+  };
+}
 
-  const reopened = new OidcClient({
-    issuer,
-    clientId,
-    environment: { ...environment, storage: newTab() },
-  });
-  const wrongClient = new OidcClient({
-    issuer,
-    clientId: "other",
-    environment: { ...environment, storage: newTab() },
+async function beginLogin(client: OidcClient) {
+  const authorize = new URL(await client.login("/"));
+  const callback = new URL(callbackUrl);
+  const nonce = authorize.searchParams.get("nonce")!;
+  callback.searchParams.set("code", nonce);
+  callback.searchParams.set("state", authorize.searchParams.get("state")!);
+  return { callback: callback.href, access: `access-${nonce}` };
+}
+
+it("adopts the winning tab's login without navigating another tab for the same viewer", async () => {
+  const original = tab();
+  const first = await beginLogin(original.client);
+  await original.client.handleCallback(first.callback);
+  const observer = tab();
+  const contender = tab();
+  const stale = tab();
+  const wrongClient = tab("other");
+  try {
+    expect(original.storage.getItem("zoo.oidc.session")).toBeNull();
+    await observer.client.restoreSession();
+    await expect(observer.client.getAccessToken()).resolves.toBe(first.access);
+    await wrongClient.client.restoreSession();
+    expect(wrongClient.client.hasSession).toBe(false);
+
+    await stale.client.restoreSession();
+    original.client.resetSession("expired");
+    const winner = await beginLogin(original.client);
+    await observer.client.checkActiveSession();
+    expect(observer.assign).not.toHaveBeenCalled();
+    const later = await beginLogin(contender.client);
+    await original.client.handleCallback(winner.callback);
+    await expect(contender.client.handleCallback(later.callback)).resolves.toMatchObject({
+      reusedViewer: true,
+    });
+    await expect(contender.client.getAccessToken()).resolves.toBe(winner.access);
+    await expect(observer.client.getAccessToken()).resolves.toBe(winner.access);
+    expect(observer.assign).not.toHaveBeenCalled();
+    await stale.client.logout();
+    await expect(observer.client.getAccessToken()).resolves.toBeNull();
+    expect(observer.client.isPersistedLogout).toBe(true);
+  } finally {
+    await original.client.logout();
+  }
+});
+
+it("retains a failed logout across reload and invalidates a login started before logout", async () => {
+  const original = tab();
+  const first = await beginLogin(original.client);
+  await original.client.handleCallback(first.callback);
+  const other = tab();
+  const later = await beginLogin(other.client);
+
+  const storageFailure = vi.spyOn(indexedDB, "open").mockImplementation(() => {
+    throw new DOMException("Storage unavailable", "InvalidStateError");
   });
   try {
-    expect(originalStorage.getItem("zoo.oidc.session")).toBeNull();
+    await original.client.logout();
+    const reopened = original.reopen();
     await reopened.restoreSession();
-    await expect(reopened.getAccessToken()).resolves.toBe("access");
-    await wrongClient.restoreSession();
-    expect(wrongClient.hasSession).toBe(false);
-    await reopened.login("/");
-    callback.searchParams.set("state", new URL(nextUrl).searchParams.get("state")!);
-    await login.logout();
-    await expect(reopened.handleCallback(callback.href)).rejects.toMatchObject({
-      code: "session_reset",
-    });
-    await reopened.checkActiveSession();
-    expect(reopened.isPersistedLogout).toBe(true);
-    await expect(reopened.getAccessToken()).resolves.toBeNull();
+    expect(reopened.isPersistedLogoutPending).toBe(true);
+    expect(reopened.hasSession).toBe(false);
   } finally {
-    await login.logout();
+    storageFailure.mockRestore();
+  }
+
+  const reopened = original.reopen();
+  await reopened.restoreSession();
+  expect(reopened.isPersistedLogout).toBe(true);
+  await expect(other.client.handleCallback(later.callback)).rejects.toMatchObject({
+    code: "session_reset",
+  });
+});
+
+it("completes a fresh tab-only login when IndexedDB cannot open", async () => {
+  const current = tab();
+  const storageFailure = vi.spyOn(indexedDB, "open").mockImplementation(() => {
+    throw new DOMException("Storage unavailable", "InvalidStateError");
+  });
+  try {
+    await current.client.restoreSession();
+    expect(current.client.hasSession).toBe(false);
+    const login = await beginLogin(current.client);
+    await current.client.handleCallback(login.callback);
+    const reopened = current.reopen();
+    await reopened.restoreSession();
+    await expect(reopened.getAccessToken()).resolves.toBe(login.access);
+    expect(JSON.parse(current.storage.getItem("zoo.oidc.session")!).tokens.refreshToken).toBeNull();
+  } finally {
+    storageFailure.mockRestore();
+    await current.client.logout();
   }
 });

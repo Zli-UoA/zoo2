@@ -420,13 +420,14 @@ function WebAuthGate({ children }: { children: ReactNode }) {
           const callbackAuthSessionGeneration = getAuthSessionGeneration();
           activeClient
             .handleCallback()
-            .then(async ({ returnTo }) => {
+            .then(async ({ returnTo, reusedViewer }) => {
               if (cancelled || callbackAuthSessionGeneration !== getAuthSessionGeneration()) {
                 return;
               }
-              const loginRecord = await beginOfflineViewerLogin(config);
+              const loginRecord = reusedViewer ? undefined : await beginOfflineViewerLogin(config);
               if (cancelled || callbackAuthSessionGeneration !== getAuthSessionGeneration()) return;
               if (loginRecord) await activeClient.saveOfflineViewerRecord(loginRecord);
+              if (cancelled || callbackAuthSessionGeneration !== getAuthSessionGeneration()) return;
               userStore = bindBrowserCurrentUser(config, activeClient, {
                 newSession: true,
                 retryOfflineLogin: () => startLogin(activeClient, currentReturnTo()),
@@ -467,6 +468,9 @@ function WebAuthGate({ children }: { children: ReactNode }) {
               setError(describeAuthError(cause));
               setPhase("error");
             });
+        } else if (activeClient.isPersistedLogoutPending) {
+          logoutBlocked.current = true;
+          setPhase("logoutPending");
         } else if (activeClient.hasSession) {
           setPhase("ready");
         } else if (loggedOut) {
@@ -479,6 +483,7 @@ function WebAuthGate({ children }: { children: ReactNode }) {
           startLogin(activeClient, currentReturnTo());
         }
       } catch (cause) {
+        if (cancelled) return;
         if (client) {
           clientRef.current = null;
           client.setReauthorizeHandler(null);

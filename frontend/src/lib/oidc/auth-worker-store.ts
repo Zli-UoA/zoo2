@@ -59,6 +59,7 @@ export interface ActiveAuthSession {
   revision: string;
   id?: string;
   binding?: string;
+  subject?: string;
   viewer?: { apiBaseUrl: string; id: string };
   offlineViewerRecord?: string;
   loggedOut?: boolean;
