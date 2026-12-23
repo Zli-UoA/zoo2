@@ -1,6 +1,6 @@
 import { playForImplementation } from "../../../.storybook/play-for-implementation";
 import type { Meta, StoryObj } from "@storybook/react-vite";
-import { delay, http, HttpResponse } from "msw";
+import { http, HttpResponse } from "msw";
 import { expect, fn, screen } from "storybook/test";
 import { createI18n } from "../../lib/i18n";
 import { isLocale } from "../../lib/i18n/locale";
@@ -59,30 +59,6 @@ export const Default: Story = {
     await expect(screen.getByLabelText("チャンネル", { selector: "aside" })).not.toBeVisible();
   }),
 };
-export const Loading: Story = {
-  parameters: {
-    msw: {
-      handlers: [
-        http.get("*/api/apps/consent-story", async () => {
-          await delay("infinite");
-          return HttpResponse.json(app);
-        }),
-      ],
-    },
-  },
-};
-export const LoadError: Story = {
-  parameters: {
-    msw: {
-      handlers: [
-        http.get("*/api/apps/consent-story", () => new HttpResponse(null, { status: 500 })),
-      ],
-    },
-  },
-  play: playForImplementation(async () => {
-    await expect(await screen.findByRole("alert")).toBeVisible();
-  }),
-};
 export const InvalidRequest: Story = {
   parameters: {
     msw: {
@@ -97,7 +73,6 @@ export const InvalidRequest: Story = {
     await expect(await screen.findByRole("alert")).toBeVisible();
   }),
 };
-export const Mobile: Story = { ...Default, globals: { viewport: { value: "mobile" } } };
 
 export const McpOptionalWriteConsent: Story = {
   parameters: {

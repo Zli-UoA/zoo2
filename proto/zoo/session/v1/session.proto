@@ -1,0 +1,28 @@
+syntax = "proto3";
+
+package zoo.session.v1;
+
+option java_multiple_files = true;
+option java_package = "jp.zli.zoo.rpc.session.v1";
+
+service SessionService {
+  // Returns the active user identified by the request credentials.
+  rpc GetBootstrap(GetBootstrapRequest) returns (GetBootstrapResponse);
+}
+
+message GetBootstrapRequest {}
+
+message GetBootstrapResponse {
+  SessionUser self = 1;
+}
+
+message SessionUser {
+  string id = 1;
+  string user_name = 2;
+  string display_name = 3;
+  bool is_bot = 4;
+  // Timestamps retain the REST profile representation during migration.
+  string created_at = 5;
+  optional string updated_at = 6;
+  bool is_admin = 7;
+}

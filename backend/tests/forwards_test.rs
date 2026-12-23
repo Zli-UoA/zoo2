@@ -22,16 +22,18 @@ use wiremock::{
 use zip::write::SimpleFileOptions;
 
 #[cfg(unix)]
-use backend::slack::worker;
+use slack_domain::worker;
+#[path = "support/test_db.rs"]
+mod test_db;
 use backend::{
-    apps::{one, query},
     config::Config,
     db::init_db,
     routes::create_router,
     routes::forwards::{MAX_FORWARDED_MESSAGES_USER_POST, MAX_RESOLVE_FORWARD_IDS},
-    slack::{self, backfill_forwards, sync},
+    slack::{self, backfill_forwards},
     state::AppState,
 };
+use test_db::{one, query};
 
 /// `sync::run_once` / `worker::run_once` は DB 全体からジョブを拾うため、Slack テスト群は直列実行する。
 static SERIAL: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
@@ -909,6 +911,35 @@ async fn slack_hints_and_backfill_forwards_restore_forwards_without_bumping_edit
     )
     .await?;
 
+    // この正例は、由来を確認して保存した Slack 投稿を使う。
+    sql_exec(&state, "UPDATE messages m SET import_team_id=z.team_id,import_channel_id=z.slack_channel_id,import_version=z.ts::numeric
+        FROM slack_message_map z WHERE m.id=z.message_id AND z.team_id=$1 AND z.slack_channel_id=$2 AND z.origin='slack'
+        RETURNING '{}'::text", &[&team,&slack_ch]).await?;
+
+    let ts_normal = format!("{}.000150", now_secs - 450);
+    let ts_bad_edit = format!("{}.000310", now_secs - 290);
+    let ts_stale = format!("{}.000320", now_secs - 280);
+    let ts_edited = format!("{}.000330", now_secs - 270);
+    let newer_version = format!("{}.000001", now_secs - 100);
+    let versions = [
+        (&ts_normal, &ts_normal),
+        (&ts_bad_edit, &ts_bad_edit),
+        (&ts_stale, &newer_version),
+        (&ts_edited, &newer_version),
+    ];
+    let ids = versions.map(|(ts, _)| slack::message_id(&team, &slack_ch, ts));
+    let [id_normal, id_bad_edit, id_stale, id_edited] = &ids;
+    for ((ts, version), id) in versions.into_iter().zip(&ids) {
+        sql_exec(
+            &state,
+            "INSERT INTO messages(id,user_id,channel_id,content,created_at,revision,import_team_id,import_channel_id,import_version)
+             VALUES($1,$2,$3,'saved',to_timestamp($4::numeric) AT TIME ZONE 'UTC',1,$5,$6,$7::numeric)
+             RETURNING '{}'::text",
+            &[id, &alice, &zoo_ch, ts, &team, &slack_ch, version],
+        )
+        .await?;
+    }
+
     let forward_attachment = json!([{
         "is_share": true,
         "channel_id": slack_ch,
@@ -946,6 +977,7 @@ async fn slack_hints_and_backfill_forwards_restore_forwards_without_bumping_edit
                     "type": "message",
                     "ts": ts_commentless,
                     "user": "UA",
+                    "edited": {},
                     "text": "",
                     "attachments": forward_attachment,
                 },
@@ -956,8 +988,14 @@ async fn slack_hints_and_backfill_forwards_restore_forwards_without_bumping_edit
                     "text": "existing root forward",
                     "thread_ts": ts_root,
                     "reply_count": 1,
+                    "edited": {"user": "UA"},
                     "attachments": forward_attachment,
                 },
+                {"ts": ts_normal, "user": "UA", "attachments": forward_attachment},
+                {"ts": ts_bad_edit, "user": "UA", "edited": {"ts": "17e9"}, "attachments": forward_attachment},
+                {"ts": ts_stale, "user": "UA", "edited": {"ts": "bad"}, "attachments": forward_attachment},
+                {"ts": "not-a-post-time", "user": "UA", "edited": {"ts": newer_version}, "attachments": forward_attachment},
+                {"ts": null, "user": "UA", "attachments": forward_attachment},
                 {
                     "type": "message",
                     "ts": ts_src,
@@ -965,9 +1003,25 @@ async fn slack_hints_and_backfill_forwards_restore_forwards_without_bumping_edit
                     "text": "slack original",
                 },
             ],
-            "has_more": false,
+            "has_more": true,
+            "response_metadata": {"next_cursor": "second-history-page"},
         })))
         .with_priority(5)
+        .mount(&slack)
+        .await;
+
+    Mock::given(method("GET"))
+        .and(path("/conversations.history"))
+        .and(query_param("channel", &slack_ch))
+        .and(query_param("cursor", "second-history-page"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(json!({
+            "ok": true,
+            "messages": [
+                {"ts": ts_edited, "user": "UA", "edited": {"ts": newer_version}, "attachments": forward_attachment},
+            ],
+            "has_more": false,
+        })))
+        .with_priority(4)
         .mount(&slack)
         .await;
 
@@ -992,6 +1046,7 @@ async fn slack_hints_and_backfill_forwards_restore_forwards_without_bumping_edit
                     "user": "UA",
                     "text": "existing reply forward",
                     "thread_ts": ts_root,
+                    "edited": {"ts": ""},
                     "attachments": forward_attachment,
                 },
             ],
@@ -1000,46 +1055,67 @@ async fn slack_hints_and_backfill_forwards_restore_forwards_without_bumping_edit
         .mount(&slack)
         .await;
 
-    // dry-run: 件数のみ集計し DB は更新しない
-    let dry = backfill_forwards::run(
-        &state.db,
-        &config,
-        &backfill_forwards::Options {
-            apply: false,
-            channel: Some(slack_ch.clone()),
-            oldest: None,
-            max_pages: None,
-            cursor: None,
-            thread_roots: Vec::new(),
-            thread_cursor: None,
-        },
+    // 実際の CLI を別プロセスで実行し、API 用の接続・Core モードと分離する。
+    let backfill = |apply: bool| {
+        let mut cmd = std::process::Command::new(env!("CARGO_BIN_EXE_zoo_slack_backfill_forwards"));
+        let restricted = std::env::var("SLACK_WORKER_TEST_DATABASE_URL").ok();
+        cmd.env(
+            "DATABASE_URL",
+            restricted.as_ref().unwrap_or(&config.database_url),
+        )
+        .env(
+            "SLACK_CORE_MODE",
+            if restricted.is_some() {
+                "restricted"
+            } else {
+                "embedded"
+            },
+        )
+        .env("ENVIRONMENT", "development")
+        .env("SLACK_TEAM_ID", &team)
+        .env(
+            "SLACK_TOKEN_ENCRYPTION_KEY",
+            config.slack.token_encryption_key.as_ref().unwrap(),
+        )
+        .env("SLACK_API_BASE_URL", slack.uri())
+        .args(["--channel", &slack_ch]);
+        if apply {
+            cmd.arg("--apply");
+        }
+        async move {
+            let output = tokio::task::spawn_blocking(move || cmd.output()).await??;
+            anyhow::ensure!(
+                output.status.success(),
+                "{}",
+                String::from_utf8_lossy(&output.stderr)
+            );
+            let stdout = String::from_utf8(output.stdout)?;
+            Ok::<_, anyhow::Error>(serde_json::from_str::<serde_json::Value>(
+                &stdout[stdout.rfind("{\n").unwrap()..],
+            )?)
+        }
+    };
+    let dry = backfill(false).await?;
+    assert_eq!(dry["channels"], 1);
+    assert_eq!(dry["matched_backfills"], 6);
+    assert_eq!(dry["matched_inserts"], 1);
+    assert_eq!(dry["applied_backfills"], 0);
+    assert_eq!(dry["applied_inserts"], 0);
+    let before = sql_one(
+        &state,
+        "SELECT json_build_object('inserts',count(*) FILTER (WHERE id=$1),'fills',count(forwarded_message_ids))::text
+         FROM messages WHERE id IN ($1,$2,$3,$4,$5,$6,$7)",
+        &[&id_commentless, &id_root, &id_reply, id_normal, id_bad_edit, id_stale, id_edited],
     )
     .await?;
-    assert_eq!(dry.channels, 1);
-    assert_eq!(dry.matched_backfills, 2, "{dry:?}"); // root + reply
-    assert_eq!(dry.matched_inserts, 1, "{dry:?}");
-    assert_eq!(dry.applied_backfills, 0);
-    assert_eq!(dry.applied_inserts, 0);
-
-    // apply=true: root と reply の forwarded_message_ids を補完（updated_at/revision 不変）、コメントなし転送を新規 INSERT
-    let applied = backfill_forwards::run(
-        &state.db,
-        &config,
-        &backfill_forwards::Options {
-            apply: true,
-            channel: Some(slack_ch.clone()),
-            oldest: None,
-            max_pages: None,
-            cursor: None,
-            thread_roots: Vec::new(),
-            thread_cursor: None,
-        },
-    )
-    .await?;
-    assert_eq!(applied.applied_backfills, 2, "{applied:?}");
-    assert_eq!(applied.applied_inserts, 1, "{applied:?}");
-
-    for id in [&id_root, &id_reply] {
+    assert_eq!(before, json!({"inserts": 0, "fills": 0}));
+    let applied = backfill(true).await?;
+    assert_eq!(applied["matched_backfills"], dry["matched_backfills"]);
+    assert_eq!(applied["matched_inserts"], dry["matched_inserts"]);
+    assert_eq!(applied["scanned_messages"], dry["scanned_messages"]);
+    assert_eq!(applied["applied_backfills"], 5);
+    assert_eq!(applied["applied_inserts"], 1);
+    for id in [&id_root, &id_reply, id_normal, id_bad_edit, id_edited] {
         let row = sql_one(
             &state,
             "SELECT json_build_object(\
@@ -1058,6 +1134,14 @@ async fn slack_hints_and_backfill_forwards_restore_forwards_without_bumping_edit
         );
         assert_eq!(row["rev"], json!(1), "revision bumped on {id}");
     }
+    let stale = sql_one(
+        &state,
+        "SELECT json_build_object('fwd',forwarded_message_ids,'version',import_version::text)::text FROM messages WHERE id=$1",
+        &[id_stale],
+    )
+    .await?;
+    assert!(stale["fwd"].is_null());
+    assert_eq!(stale["version"], newer_version);
     let inserted = sql_one(
         &state,
         "SELECT json_build_object('content', content, 'fwd', forwarded_message_ids)::text \
@@ -1068,23 +1152,20 @@ async fn slack_hints_and_backfill_forwards_restore_forwards_without_bumping_edit
     assert_eq!(inserted["content"], "");
     assert_eq!(inserted["fwd"], json!([id_src]));
 
-    // 2 回目 apply=true は冪等（applied_* == 0）
-    let second = backfill_forwards::run(
-        &state.db,
-        &config,
-        &backfill_forwards::Options {
-            apply: true,
-            channel: Some(slack_ch.clone()),
-            oldest: None,
-            max_pages: None,
-            cursor: None,
-            thread_roots: Vec::new(),
-            thread_cursor: None,
-        },
-    )
-    .await?;
-    assert_eq!(second.applied_backfills, 0, "{second:?}");
-    assert_eq!(second.applied_inserts, 0, "{second:?}");
+    let second = backfill(true).await?;
+    assert_eq!(second["matched_backfills"], 1);
+    assert_eq!(second["applied_backfills"], 0);
+    assert_eq!(second["applied_inserts"], 0);
+
+    // 対応が残っていても別会話の投稿と由来不明の投稿は補完も再作成もしない。
+    sql_exec(&state,"UPDATE messages SET forwarded_message_ids=NULL, import_channel_id=CASE WHEN id=$1 THEN 'OTHER' END WHERE id IN ($1,$2) RETURNING '{}'::text", &[&id_root,&id_reply]).await?;
+    for apply in [false, true] {
+        let skipped = backfill(apply).await?;
+        assert_eq!(skipped["matched_backfills"], 1);
+        assert_eq!(skipped["matched_inserts"], 0);
+    }
+    let untouched=sql_one(&state,"SELECT json_build_object('n',count(*))::text FROM messages WHERE id IN ($1,$2) AND forwarded_message_ids IS NULL",&[&id_root,&id_reply]).await?;
+    assert_eq!(untouched["n"], 2);
 
     // 2. hints::edit 経路: forwarded_message_ids が欠落している既存投稿への message_changed で
     // updated_at / revision を変えずに forwarded_message_ids のみ補完する
@@ -1731,6 +1812,10 @@ async fn slack_sync_exercises_worker_insert_message_backfill_and_commentless_for
     )
     .await?;
 
+    sql_exec(&state, "UPDATE messages m SET import_team_id=z.team_id,import_channel_id=z.slack_channel_id,import_version=z.ts::numeric,
+        created_at=(to_timestamp(z.ts::numeric) AT TIME ZONE 'UTC')::timestamp(3)
+        FROM slack_message_map z WHERE m.id=z.message_id AND z.team_id=$1 AND z.slack_channel_id=$2 AND z.origin='slack'
+        RETURNING '{}'::text", &[&team,&slack_ch]).await?;
     let fwd_att = json!([{
         "is_share": true,
         "channel_id": slack_ch,
@@ -1938,14 +2023,14 @@ async fn slack_zip_reimport_backfills_forwarded_ids_via_mock_s3() -> anyhow::Res
     // 作成日時は Slack の ts と一致させ worker::insert_message の derived 判定を通す）
     sql_exec(
         &state,
-        "INSERT INTO messages(id, user_id, channel_id, parent_id, content, created_at, revision) \
+        "INSERT INTO messages(id, user_id, channel_id, parent_id, content, created_at, revision,import_team_id,import_channel_id,import_version) \
          VALUES\
-         ($1, $2, $3, NULL, 'existing src', (to_timestamp($6::numeric) AT TIME ZONE 'UTC')::timestamp(3), 1), \
-         ($4, $2, $3, NULL, 'with fwd', (to_timestamp($7::numeric) AT TIME ZONE 'UTC')::timestamp(3), 1), \
-         ($5, $2, $3, $4, 'reply fwd', (to_timestamp($8::numeric) AT TIME ZONE 'UTC')::timestamp(3), 1) \
+         ($1, $2, $3, NULL, 'existing src', (to_timestamp($6::numeric) AT TIME ZONE 'UTC')::timestamp(3), 1,$9,'CZ1',$6::numeric), \
+         ($4, $2, $3, NULL, 'with fwd', (to_timestamp($7::numeric) AT TIME ZONE 'UTC')::timestamp(3), 1,$9,'CZ1',$7::numeric), \
+         ($5, $2, $3, $4, 'reply fwd', (to_timestamp($8::numeric) AT TIME ZONE 'UTC')::timestamp(3), 1,$9,'CZ1',$8::numeric) \
          RETURNING json_build_object('ok', true)::text",
         &[
-            &id_src, &alice, &zoo_ch, &id_fwd, &id_reply, ts_src, ts_fwd, ts_reply,
+            &id_src, &alice, &zoo_ch, &id_fwd, &id_reply, ts_src, ts_fwd, ts_reply,&team,
         ],
     )
     .await?;
@@ -2010,6 +2095,7 @@ async fn slack_zip_reimport_backfills_forwarded_ids_via_mock_s3() -> anyhow::Res
         ),
     ])?;
 
+    let zip_size = zip_bytes.len().to_string();
     let storage_key = format!("slack-imports/{}.zip", Uuid::new_v4());
     Mock::given(method("GET"))
         .and(path(format!("/test-bucket/{storage_key}")))
@@ -2033,17 +2119,26 @@ async fn slack_zip_reimport_backfills_forwarded_ids_via_mock_s3() -> anyhow::Res
     sql_exec(
         &state,
         "INSERT INTO slack_import_jobs(id, created_by, status, file_name, file_size, storage_key, team_id) \
-         VALUES($1, $2, 'ready', 'reimport.zip', 100, $3, $4) \
+         VALUES($1, $2, 'ready', 'reimport.zip', $5::bigint, $3, $4) \
          RETURNING json_build_object('ok', true)::text",
-        &[&src_job, &alice, &storage_key, &team],
+        &[&src_job, &alice, &storage_key, &team, &zip_size],
     )
     .await?;
     sql_exec(
         &state,
-        "INSERT INTO slack_import_jobs(id, created_by, status, file_name, file_size, storage_key, team_id, source_id, mappings) \
-         VALUES($1, $2, 'importing', 'reimport.zip', 100, $3, $4, $5, $6) \
+        "INSERT INTO slack_import_jobs(id, created_by, status, file_name, file_size, storage_key, team_id, source_id, mappings, total_messages) \
+         VALUES($1, $2, 'importing', 'reimport.zip', $7::bigint, $3, $4, $5, $6, 4) \
          RETURNING json_build_object('ok', true)::text",
-        &[&run_job, &alice, &storage_key, &team, &src_job, &mappings],
+        &[&run_job, &alice, &storage_key, &team, &src_job, &mappings, &zip_size],
+    )
+    .await?;
+
+    sql_exec(
+        &state,
+        "INSERT INTO slack_import_approvals(job_id,slack_channel_id,action,channel_id,is_private) \
+         SELECT $1,'CZ1','existing',id,is_private FROM channels WHERE id=$2 \
+         RETURNING json_build_object('ok',true)::text",
+        &[&run_job, &zoo_ch],
     )
     .await?;
 
@@ -2086,6 +2181,17 @@ async fn slack_zip_reimport_backfills_forwarded_ids_via_mock_s3() -> anyhow::Res
     .await?;
     assert_eq!(commentless_row["content"], "");
     assert_eq!(commentless_row["fwd"], json!([id_src]));
+
+    // 引用を外した新版の後で、同じ旧 ZIP を 2 回再送する。
+    sql_exec(&state,"UPDATE messages SET forwarded_message_ids=NULL,import_version=1704067400.000001,revision=2 WHERE id=$1 RETURNING '{}'::text",&[&id_fwd]).await?;
+    for _ in 0..2 {
+        sql_exec(&state,"UPDATE slack_import_jobs SET status='importing',import_progress=NULL,lease_token=NULL,lease_until=NULL,available_at=now(),attempts=0 WHERE id=$1 RETURNING '{}'::text",&[&run_job]).await?;
+        assert!(worker::run_once(&state).await?);
+        let r=sql_one(&state,"SELECT json_build_object('refs',forwarded_message_ids,'rev',revision,'status',(SELECT status FROM slack_import_jobs WHERE id=$2))::text FROM messages WHERE id=$1",&[&id_fwd,&run_job]).await?;
+        assert_eq!(r["status"], "completed", "{r}");
+        assert!(r["refs"].is_null());
+        assert_eq!(r["rev"], 2);
+    }
 
     Ok(())
 }
@@ -3869,3 +3975,8 @@ async fn slack_cross_workspace_parent_replies_imported_by_sync_and_backfill() ->
 
     Ok(())
 }
+
+use slack_domain::sync;
+
+#[path = "support/slack_domain.rs"]
+mod slack_domain;

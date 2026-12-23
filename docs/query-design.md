@@ -96,6 +96,27 @@ Home検証の条件・結果・再実行方法は [home-performance.md](home-per
 
 100万件での直接DB接続、準備を含む初回GET往復、同じ接続での再実行の p50／p95／最大は、単独でそれぞれ 3.336／3.567／7.315、0.842／1.006／1.227、0.258／0.323／0.374 ms。8同時では 10.471／17.813／18.904、1.635／2.294／3.661、0.531／1.796／3.901 ms。別トランザクションで設定行をロックすると更新側は `Lock: transactionid` で待機し、その間の読み取りは0.437 msで直前の確定値を返した。
 
+## 連合通知の activity・post 単位の書き込み
+
+`federated_notifications` の既読・リアクション更新と投稿削除は、受信者をまたいで対象行に反映する。
+正本 `notification_events` の総通知数を N、同じ activity の行数を A、同じ post の行数を P とする。
+連合通知に限定した部分索引 `notification_activitypub_activity` と `notification_activitypub_post` により、
+探索は O(log N + A) または O(log N + P)。既読化で like 以外を除外する場合も A 行まで読む。
+対象行ごとの旧テーブルとの同期は両テーブルの主キーを参照し、ソートはない。
+
+`backend/tests/notify/federated_write_budget.py` は隔離DBで同じ受信者に無関係な通知を集中させ、
+関連する17行と空の結果を検査する。30万件と100万件の両方で、初回を含む1・8接続の
+各30回について、custom・generic の実行計画を測る。読み取った行数には除外行と loops を含め、
+論理ブロックには実行時の同期トリガーを含める。索引追加後は関連する17行、空なら0行で収まった。
+DB 予算の CI が探索上限を検証し、計画と計測値を保存する。
+
+同じ行への書き込み競合は、無関係な100万行と8キー各17行を用意した索引適用済みの隔離DBで、
+計画の検証後に別途2接続で確認した。1接続目で `BEGIN` し、`federated_notifications` の
+`activity_id = 'budget-0' AND kind = 'like'` の16行を既読化したままコミットを待つ。
+2接続目で `post_id = 'budget-0'` の17行を削除し、`pg_stat_activity.wait_event_type` が
+`Lock` になることを確認してから、1接続目をコミットする。削除はロック解放後に完了し、
+`notification_events` と `apub_notifications` の両方で対象 post の残存行は0件だった。
+
 ## SupabaseのPostgreSQLベストプラクティスとの照合
 
 [Supabase Postgres Best Practices](https://github.com/supabase/agent-skills/tree/main/skills/supabase-postgres-best-practices)（skill version 1.1.1）も参照する。Supabase専用の設定例をそのまま導入せず、本リポジトリの認証・接続先・移行方式へ適用できるか確認する。本リポジトリでは実行計画の走査量・探索上限を必須条件とし、100msは参考値として扱う。
@@ -116,12 +137,12 @@ Home検証の条件・結果・再実行方法は [home-performance.md](home-per
 
 | SQL / 呼び出し元 | 回数 | 索引と計算量 | 最悪の探索上限 |
 | --- | --- | --- | --- |
-| `ChannelUser::filter(channel_id)`（`backend/src/notifications.rs` の `create_message_notifications`） | 投稿1件につき1回 | `idx_channel_user_channel_id (channel_id, user_id)` の範囲走査で所属 `M` 行を読む。レベルはここでは読まない | 走査 `<= M`、追加のユーザー問い合わせなし、ソート0、loops=1 |
+| `channel_member_ids`（`backend/domains/notify/src/notifications.rs` の `create_message_notifications`） | 投稿1件につき1回 | `idx_channel_user_channel_id (channel_id, user_id)` の範囲走査で所属 `M` 行を読む。レベルはここでは読まない | 走査 `<= M`、追加のユーザー問い合わせなし、ソート0、loops=1 |
 | `channel_notification_levels()`（同ファイル） | 投稿1件につき1回 | `idx_user_channel_notification_settings_channel_id (channel_id, user_id)` の範囲走査で対象チャンネルの設定 `S` 行を読み、Rust の `HashMap` に1回で集める | 走査 `<= S <= M`、追加のユーザー問い合わせなし、ソート0、loops=1 |
 | `notification_participants_sql()`（同ファイル。スレッド返信のときだけ） | 返信1件につき1回 | `thread_participants` の主キー `(thread_id, user_id)` を範囲走査し、退出済みの行も `left_at` と一緒に返す（親投稿者の退出判定に再利用）。設定は `user_channel_notification_settings` を `idx_user_channel_notification_settings_channel_id` で返却行すべてについて参照し、行が無ければ `mentions` とする。`users` は読まない。マージ結合を選ぶ場合は `user_id` で並べ替える | `thread_participants` 走査 `<= P + 64`（並列 worker の端数）、設定テーブル参照 `<= P`（fixture では `L` 件だけが対象チャンネルに設定を持ち、残りは無関係な参加者）、`users` 0行、ソート入力 `<= P`（外部ソートなし）、設定テーブル側の Actual Loops `<= P + 1`、hit+read `<= 2P + 10P + 1024`（索引の段数の余裕）|
 | bot・無効化・特権のないゲストの一括除外（同ファイル） | 候補が空でなければ1回 | `users` を `id IN (...)` で引く。ユーザーごとの問い合わせはしない（N+1なし）。`is_bot` / `is_deactivated` / `is_guest` を同じ行で取得し、bot・無効化は常に、ゲストは現在の `channel_user` に居ない場合だけ除く | `users` 参照 `<= T`、`loops=1` |
 | リアクションのメンバー・レベル判定（`create_reaction_notification`） | リアクション1件につき1回 | `channel_user` の主キー1回で所属を確認し、設定テーブルを主キー `LEFT JOIN` で1行読む | 走査1行、`loops=1` |
-| `current_level()`（`backend/src/routes/notification_settings.rs`） | GET/PATCH 1回につき1回 | `channel_user` の主キーと `channels` の主キーを JOIN して参加・削除状態を判定し、設定テーブルの主キーを `LEFT JOIN` で読む | 各1行、`loops=1`、ソート0 |
+| `current_level()`（`backend/domains/notify/src/settings.rs`） | GET/PATCH 1回につき1回 | `channel_user` の主キーと `channels` の主キーを JOIN して参加・削除状態を判定し、設定テーブルの主キーを `LEFT JOIN` で読む | 各1行、`loops=1`、ソート0 |
 | PATCH の UPSERT（同ファイル） | 値が変わるときは1回、同時更新の競合時は最大3回 | `user_channel_notification_settings` の主キー1行。`ON CONFLICT ... WHERE notification_level <> $3` で同値の二重更新を避け、0件なら現在値を読み直す | 更新1行（競合時は0行＋読み直し最大3回）、`txid` は変更時のみ |
 
 通知行の INSERT は `T` 行まで（1ユーザー1件。`mention > reply > dm > channel_message` の順に `entry().or_insert()` して集約）。ID は Rust で生成し、`jsonb_array_elements` を使う1回の `INSERT ... SELECT` でまとめて書く（SQL 往復は1回）。双方向トリガーと `display_data` 投影は `FOR EACH ROW` なので行ごとに動く。`missed_call` と未読カウントの処理は変更しない。`all` の判定に本文の解析は使わず、暗号化チャンネルでは既存の暗号化プレースホルダをそのまま送る。
@@ -143,7 +164,7 @@ Home検証の条件・結果・再実行方法は [home-performance.md](home-per
 
 | SQL / 呼び出し元 | 記載済みの探索上限 | M規模の実測 |
 | --- | --- | --- |
-| `ChannelUser::filter(channel_id)`（`create_message_notifications`） | 対象チャンネルが全行なら Seq Scan（`<= M` 行、loops=1、ソート0、ユーザーへの追加問い合わせなし）。複数チャンネルでは `idx_channel_user_channel_id` の範囲走査 | 実測: M=30万 22.7ms / 30万行、M=100万 75.4ms / 100万行。走査は `M` に比例し `<= M` |
+| `channel_member_ids`（`create_message_notifications`） | 対象チャンネルが全行なら Seq Scan（`<= M` 行、loops=1、ソート0、ユーザーへの追加問い合わせなし）。複数チャンネルでは `idx_channel_user_channel_id` の範囲走査 | 実測: M=30万 22.7ms / 30万行、M=100万 75.4ms / 100万行。走査は `M` に比例し `<= M` |
 | bot・無効化・ゲストの一括除外（ID 配列を駆動側にして `users` を主キーで引く） | `users` の主キー参照 `<= T`、loops=1（宛先ごとの再問い合わせなし、`U` に比例する Seq Scan なし） | 実測: T=15万で M=30万 1,518ms、M=100万 1,393ms。`User_pkey` の Index Scan で走査は `T` のみ、`U` の3.3倍でも増えない |
 | 通知行の一括 INSERT（`INSERT ... SELECT ... FROM jsonb_array_elements($1)`） | SQL 往復1回、挿入 `<= T` 行、行ごとの双方向トリガー・`display_data` 投影あり | 実測: T=15万で 42.2s（30万）/ 42.5s（100万）。トリガーを含む書込費用は `T` に比例し、`M` には比例しない。大量の `all` 設定者がいるチャンネルでは返信 API のロック保持時間が増えるため、`all` は利用者が明示的に選ぶ設定として運用する |
 
@@ -261,7 +282,7 @@ SQL
 
 - 動機: 上の表の 79.0 秒は `BEGIN` → ルート行ロック → 通知 INSERT → `COMMIT` までの SQL 処理全体で、「ロック待ちだけ」と「SQL 処理全体」を分けていない。実 API の「リクエスト開始 → レスポンス受信」を測り、両者と区別して残す。
 - 環境・再現: `backend/tests/reply_concurrency_api_latency_test.rs`（`#[ignore]`）を、SQL レイヤと同じローカル Docker の `zoo2-postgres-1`（PostgreSQL 16.15、32 vCPU、JIT は既定の on）で実行する。`DATABASE_URL=postgres://…/zoo ACTIVITYPUB_BASE_URL=https://zoo.test REPLY_LATENCY_ROUNDS=30 cargo test --manifest-path backend/Cargo.toml --test reply_concurrency_api_latency_test -- --ignored --nocapture`。SQL レイヤは使い捨て DB `zoo_verify_743`、API 全体はこのテストが作る専用スキーマで、同じコンテナの別 DB・別実行である。fixture は `all` 設定の受取ユーザー 10,000 人（9,999 人を一括投入し、親投稿者を `all` に変更）、公開チャンネル、ルート投稿、スレッドへ参加済みの返信者 8 人。返信者は全員スレッド参加者なので、全員を `mute` に設定して `reply` 候補から除外する（除外しないと各返信の通知先は 10,007 人になる）。fixture の投入は `session_replication_role=replica` で行い、計測対象の通知 INSERT は本番と同じトリガーを有効にしたまま実行する。8 クライアントをバリアで各ラウンド同時に開始し、全員の応答後に SQL で `channel_notifications` を返信 ID ごとに数え、1返信あたり 10,000 行（親投稿者への `reply` 1 件 + `all` 設定者への `channel_message` 9,999 件）を確認してから通知関連テーブルを TRUNCATE する。30 ラウンド（8×30=240 サンプル）繰り返す。タイムアウト導入前と `lock_timeout` 使用時は 240 件すべてが成功したが、`statement_timeout` 変更後は成功 87 件 / 503 153 件だった（503 も応答時間を計測し、投稿・通知が残らないことを SQL で確認する）。初回を捨てず、p50 / p95 は nearest-rank。
-- 計測範囲: 実ルーターへの in-process の `POST /api/messages`。dev 認証、接続プール待ち、メンバー・設定・参加者の読み取り、ルート行ロック待ち、通知 INSERT、COMMIT、JSON レスポンス本文の受信までを含む。HTTP ネットワークは含まない（in-process ルーター経由）。初回準備（fixture 作成と `ANALYZE`）はタイムアウト導入前の実行で別に 1,095 ms、`lock_timeout` 使用時では 1,250 ms、`statement_timeout` 変更後では 1,847 ms で、計測には含めない。接続取得待ちはルーター自身の `db.transaction().await` を計測し、同プールの別プローブも従来どおり参考値として残す。プローブはバリア通過直後に接続を取得して即座に返却するため、返信側が接続を要求する前に完了し得る。ルーター内部の取得そのものではない。SQL の内訳は `backend/src/routes/messages.rs` と `backend/src/notifications.rs` の `notify_timing` イベント（`tracing::debug!`、`target = "notify_timing"`）を、テスト側の `tracing_subscriber::Layer` で当該ターゲットの debug を有効にして収集し、メッセージ ID ごとに算出する。既定のフィルターでは debug は出力されないため、本番のログ量は増えない。各 SQL の値は「ドライバ呼び出しの往復を含む実行時間」で、Postgres の `Planning Time` だけは toasty に計測点が無いため分離しない（完全な `EXPLAIN` なら可能）。
+- 計測範囲: 実ルーターへの in-process の `POST /api/messages`。dev 認証、接続プール待ち、メンバー・設定・参加者の読み取り、ルート行ロック待ち、通知 INSERT、COMMIT、JSON レスポンス本文の受信までを含む。HTTP ネットワークは含まない（in-process ルーター経由）。初回準備（fixture 作成と `ANALYZE`）はタイムアウト導入前の実行で別に 1,095 ms、`lock_timeout` 使用時では 1,250 ms、`statement_timeout` 変更後では 1,847 ms で、計測には含めない。接続取得待ちはルーター自身の `db.transaction().await` を計測し、同プールの別プローブも従来どおり参考値として残す。プローブはバリア通過直後に接続を取得して即座に返却するため、返信側が接続を要求する前に完了し得る。ルーター内部の取得そのものではない。SQL の内訳は `backend/src/routes/messages.rs` と `backend/domains/notify/src/notifications.rs` の `notify_timing` イベント（`tracing::debug!`、`target = "notify_timing"`）を、テスト側の `tracing_subscriber::Layer` で当該ターゲットの debug を有効にして収集し、メッセージ ID ごとに算出する。既定のフィルターでは debug は出力されないため、本番のログ量は増えない。各 SQL の値は「ドライバ呼び出しの往復を含む実行時間」で、Postgres の `Planning Time` だけは toasty に計測点が無いため分離しない（完全な `EXPLAIN` なら可能）。
 
 | 条件 | サンプル | p50 (ms) | p95 (ms) | 最大 (ms) |
 | --- | --- | --- | --- | --- |
@@ -293,7 +314,7 @@ SQL
 
 ###### API 内訳（8 同時・T=10,000、30 回、#743 [P2]）
 
-- 動機: 上の API 全体の値だけでは、接続取得待ち・ルート行ロック待ち・通知 SQL・COMMIT のどこが支配的か分からない。`backend/src/routes/messages.rs` と `backend/src/notifications.rs` が `notify_timing` イベント（`tracing::debug!`、`stage` / `message_id` / `elapsed_us`）を出し、テスト側の `tracing_subscriber::Layer` が当該ターゲットの debug を有効にしてそれを返信 ID ごとに集める。イベントは (返信 ID, ステージ) をキーに一意化し、二重登録があれば失敗させる。タイムアウト導入前と `lock_timeout` 使用時は 8 並列の 240 返信すべてに 9 ステージが 1 件ずつ揃うことを検証してから集計し、1 件でも欠けていれば計測を失敗させる。`statement_timeout` 変更後はコミットした 87 返信すべてに 9 ステージが揃うことを検証し、503 の 153 件にはステージを出さず `api_total_service_unavailable` として応答時間だけを集計する。本番コードの変更は `Instant` による計測と event 発行だけで、警告ログ・`txid` ・制御フローは変えない。
+- 動機: 上の API 全体の値だけでは、接続取得待ち・ルート行ロック待ち・通知 SQL・COMMIT のどこが支配的か分からない。`backend/src/routes/messages.rs` と `backend/domains/notify/src/notifications.rs` が `notify_timing` イベント（`tracing::debug!`、`stage` / `message_id` / `elapsed_us`）を出し、テスト側の `tracing_subscriber::Layer` が当該ターゲットの debug を有効にしてそれを返信 ID ごとに集める。イベントは (返信 ID, ステージ) をキーに一意化し、二重登録があれば失敗させる。タイムアウト導入前と `lock_timeout` 使用時は 8 並列の 240 返信すべてに 9 ステージが 1 件ずつ揃うことを検証してから集計し、1 件でも欠けていれば計測を失敗させる。`statement_timeout` 変更後はコミットした 87 返信すべてに 9 ステージが揃うことを検証し、503 の 153 件にはステージを出さず `api_total_service_unavailable` として応答時間だけを集計する。本番コードの変更は `Instant` による計測と event 発行だけで、警告ログ・`txid` ・制御フローは変えない。
 - ステージの意味: `conn_acquire` はルーター自身の `db.transaction().await`（プールから接続を取得してトランザクションを始めるまで）。`root_lock` は `FOR NO KEY UPDATE` 2回とゲート判定を含み、同じルート行への並列返信の待ちが乗る。`notif_channel` / `notif_members` / `notif_levels` / `notif_participants` / `notif_excluded` / `notif_insert` は `create_message_notifications` の各 SQL 呼び出しで、いずれも**往復を含む実行時間**。`commit` は `tx.commit().await`。Postgres の `Planning Time` だけはドライバから取得できないため分離していない。
 - 再現: 下の最初の表は、上の「API 全体の応答時間」のタイムアウト導入前の実行。`REPLY_LATENCY_JSON` の `api_stage_ms` が下の値（ms、nearest-rank、240 サンプル）で、`api_total` と同じ返信から取っている。`lock_timeout` 使用時の再計測でも 240 件すべてに 9 ステージが揃い、値は別表「`lock_timeout` 使用時の API 内訳」に、`statement_timeout` 変更後の値はその次の表に載せる。後者は成功 87 件だけがステージを持ち、503 153 件は `api_total_service_unavailable` に分ける。
 

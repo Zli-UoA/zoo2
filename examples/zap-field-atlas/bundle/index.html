@@ -1,0 +1,38 @@
+<!doctype html>
+<html lang="ja">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>野外観測アトラス</title>
+  <link rel="stylesheet" href="atlas.css">
+  <script src="atlas.js" defer></script>
+</head>
+<body>
+  <main>
+    <header><span>FIELD ATLAS</span><a href="guide.html" aria-label="観測ガイド">観測ガイド ↗</a></header>
+    <h1>野外観測<br>アトラス</h1>
+    <p class="intro">尾根から沢へ。地図をタップして観測地点を記録。</p>
+    <section class="map" aria-label="観測マップ">
+      <img src="contours.svg" alt="">
+      <canvas tabindex="0" role="button" aria-label="観測地図。矢印キーで移動し、Enter またはスペースで地点を追加"></canvas>
+      <span class="map-label">▲ 北尾根 · 812 m</span>
+      <span class="map-scale">━━━━ 200 m</span>
+    </section>
+    <section class="stats" aria-label="観測記録">
+      <div><span>観測地点</span><strong id="count">0</strong></div>
+      <div><span>調査区</span><strong id="zone">北尾根</strong></div>
+    </section>
+    <nav aria-label="調査区">
+      <button data-zone="北尾根" aria-pressed="true">北尾根</button>
+      <button data-zone="湿地" aria-pressed="false">湿地</button>
+      <button data-zone="沢沿い" aria-pressed="false">沢沿い</button>
+    </nav>
+    <footer>
+      <button id="undo">最後の記録を取り消す</button>
+      <button id="share">起動 QR を表示</button>
+    </footer>
+    <canvas id="qr" hidden aria-label="起動 QR コード"></canvas>
+    <p id="status" role="status"></p>
+  </main>
+</body>
+</html>

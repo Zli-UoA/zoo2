@@ -33,6 +33,33 @@ import zoo.text
 
 class SessionHttpEngineTest {
     @Test
+    fun bootstrapUsesBinaryConnectWithSessionCredentials() = runBlocking {
+        MockWebServer().use { server ->
+            val user = jp.zli.zoo.rpc.session.v1.SessionUser.newBuilder().setId("alice")
+            val bytes = jp.zli.zoo.rpc.session.v1.GetBootstrapResponse.newBuilder().setSelf(user)
+                .build().toByteArray()
+            server.enqueue(MockResponse()
+                .addHeader("Content-Type", "application/proto")
+                .setBody(okio.Buffer().write(bytes)))
+            val engine = SessionHttpEngine {}
+            try {
+                val response = engine.getBootstrap(
+                    server.url("/").toString(),
+                    mapOf("Authorization" to "Bearer test-token"),
+                )
+                assertEquals("alice", response.success { it.message.self.id })
+                val request = assertNotNull(server.takeRequest(5, TimeUnit.SECONDS))
+                assertEquals("POST", request.method)
+                assertEquals("/api/rpc/zoo.session.v1.SessionService/GetBootstrap", request.path)
+                assertEquals("Bearer test-token", request.getHeader("Authorization"))
+                assertEquals("application/proto", request.getHeader("Content-Type"))
+            } finally {
+                engine.close()
+            }
+        }
+    }
+
+    @Test
     fun loginUserLookupFallsBackToAnotherAddressWhileTokenPostDoesNot() = runBlocking {
         val unavailableAddress = InetAddress.getByAddress(byteArrayOf(127, 0, 0, 2))
         val workingAddress = InetAddress.getByAddress(byteArrayOf(127, 0, 0, 1))
@@ -41,13 +68,11 @@ class SessionHttpEngineTest {
             server.enqueue(MockResponse().setBody("""{"id":"zoo-user"}"""))
             val base = "http://zoo.example:${server.port}"
             val engine = SessionHttpEngine {
-                config {
-                    proxy(Proxy.NO_PROXY)
-                    dns(object : okhttp3.Dns {
-                        override fun lookup(hostname: String) = listOf(unavailableAddress, workingAddress)
-                    })
-                    retryOnConnectionFailure(false)
-                }
+                proxy(Proxy.NO_PROXY)
+                dns(object : okhttp3.Dns {
+                    override fun lookup(hostname: String) = listOf(unavailableAddress, workingAddress)
+                })
+                retryOnConnectionFailure(false)
             }
             val http = HttpClient(engine)
             try {
@@ -127,7 +152,7 @@ class SessionHttpEngineTest {
                 }
             }
             val engine = SessionHttpEngine {
-                config { sslSocketFactory(clientSocketFactory, clientTls.trustManager) }
+                sslSocketFactory(clientSocketFactory, clientTls.trustManager)
             }
             val http = HttpClient(engine)
             try {

@@ -172,11 +172,15 @@ POSTGRES_PASSWORD=staging-test-password \
 
 公開入口は Traefik の `proxy` サービスで、コンテナ内の `8080` をホストの `127.0.0.1:18080` にマッピングします。ホスト側は `PROXY_PORT` で変更できます。フロント・Rust・DB・Electric のホストポートは公開しません。`PORT` は Rust のコンテナ内の待受ポートです（既定 `8000`）。既存の `compose.stack.local.yaml` を重ねた起動コマンドも、同じマッピングで引き続き利用できます。
 
-起動時は `postgres` が healthy になったあと、`migrate` コンテナ（`arigaio/atlas`、単一インスタンス前提）が `infra/db/migrations` を自動適用（`atlas migrate apply`）して終了し、その完了を待ってから `electric` と `backend` が起動します（このコンテナには Docker ソケットを持たせないため、`dev` DB を使う `migrate diff` / `validate` はローカルまたは CI で実行します）。
+起動時は `postgres` が healthy になったあと、`migrate` コンテナ（`arigaio/atlas`、単一インスタンス前提）が `infra/db/migrations` を自動適用（`atlas migrate apply`）して終了し、その完了を待ってから `electric`、`backend`、`dispatcher`、`slack-worker` が起動します（このコンテナには Docker ソケットを持たせないため、`dev` DB を使う `migrate diff` / `validate` はローカルまたは CI で実行します）。
+
+`dispatcher` が App HTTP 配信と履歴削除、`slack-worker` が Slack の取り込みと差分同期を担当します。どちらも `backend` がビルドしたイメージで起動し、同じ PostgreSQL に直接接続します。個別に更新する場合も 3 サービスを同じ版にそろえてください。API だけを再起動しても停止した配送や取り込みは再開しません。
+
+添付保存先の `S3_ENDPOINT`、`S3_BUCKET`、`S3_ACCESS_KEY_ID`、`S3_SECRET_ACCESS_KEY` は API と Slack ワーカーの両方で必要です。Slack のチーム制限とトークン暗号鍵も両者で共有します。OAuth クライアント設定と OIDC は API だけに渡します。Slack の設定と復旧手順は [Slack 取り込み](../docs/slack-import.md) と [専用ワーカーの復旧](../docs/slack-core.md#復旧) を参照してください。
 
 - **初期状態の DB**: `atlas_schema_revisions` が無い空の DB に対しては、初回の `migrate` 起動で全マイグレーションが順番に適用されます。
 - **Atlas を介さず手動作成された既存 DB（baseline）**: もし `atlas_schema_revisions` が無いまま手動でテーブルだけ作成されている場合は、そのままでは初回マイグレーションが既存テーブルと衝突して停止します。一度だけ `--baseline <適用済みバージョン>`（例: `20261015110156`）を付けて `atlas migrate apply` を実行するか、ステージングで不要なデータであればボリュームを初期化してから再起動してください。
-- **失敗時の確認・復旧**: マイグレーションが失敗すると、後続の `electric` / `backend` は起動しません（fail-closed）。まず次のコマンドで Atlas の適用状態と PostgreSQL のエラーを確認します。`migrate` は `restart: "no"` なので、原因解消後はサービスを作り直して明示的に再実行します。
+- **失敗時の確認・復旧**: マイグレーションが失敗すると、後続の `electric` / `backend` / `dispatcher` / `slack-worker` は起動しません（fail-closed）。まず次のコマンドで Atlas の適用状態と PostgreSQL のエラーを確認します。`migrate` は `restart: "no"` なので、原因解消後はサービスを作り直して明示的に再実行します。
 
   ```bash
   docker compose --project-directory . -f infra/compose.stack.yaml \
@@ -391,13 +395,13 @@ follow-up ファイルは、適用済み DB の履歴を壊さないために次
 
 ブラウザ（SPA）は Kanidm から取得した JWT を `Authorization: Bearer <token>` ヘッダに付与して API を呼び出します。Compose のフロントビルドでは `VITE_API_BASE_URL` を空文字に固定し、`/api/*`（Shape を含む）をプロキシから Rust へ直接転送します。それ以外のパスはフロントの静的配信コンテナへ転送します。
 
-`/api/*` の転送ではクライアントの `Authorization` ヘッダをそのまま Rust へ通し、開発用の `X-Dev-User` ヘッダはプロキシで除去します。API の応答には `Cache-Control: private, no-cache` を付与します。Shape の `electric-*`・`Vary` ヘッダは維持し、レスポンスを即時フラッシュします。プロキシと Rust 間の応答待ち時間（応答ヘッダが返るまで）は 120 秒です。Electric の long-poll 設定を延長する場合は、この設定と外側のプロキシも合わせて見直してください。応答を書き終えるまでの期限（entrypoint の `writeTimeout`）は設けていないので、SSE など長く続くストリームも切れません。
+`/api/*` の転送ではクライアントの `Authorization` ヘッダをそのまま Rust へ通し、開発用の `X-Dev-User` ヘッダはプロキシで除去します。API の応答は、バックエンドが設定した `Cache-Control` をそのまま転送します。Shape の `electric-*`・`Vary` ヘッダは維持し、レスポンスを即時フラッシュします。プロキシと Rust 間の応答待ち時間（応答ヘッダが返るまで）は 120 秒です。Electric の long-poll 設定を延長する場合は、この設定と外側のプロキシも合わせて見直してください。応答を書き終えるまでの期限（entrypoint の `writeTimeout`）は設けていないので、SSE など長く続くストリームも切れません。
 
 Rust は `ENVIRONMENT=production`・`DEV_AUTH_ENABLED=false` で起動し、受け取った Bearer トークンを JWKS で検証します。また、Shape の初回同期では複数リクエストが重なるため、Traefik にパス一律の `rateLimit` は設けていません。レート制限は前段の Cloudflare 等で扱います。
 
 #### フロントの OIDC PKCE ログイン
 
-SPA は `VITE_OIDC_ISSUER`・`VITE_OIDC_CLIENT_ID`・`VITE_OIDC_REDIRECT_URI`（既定 `${origin}/auth/callback`）・`VITE_OIDC_SCOPE`（既定 `openid profile`）・`VITE_OIDC_RESOURCE`（任意）・`VITE_OIDC_POST_LOGOUT_REDIRECT_URI` をビルド時に埋め込み、Authorization Code + PKCE (S256) でログインします。未設定（空）なら従来どおり dev の `X-Dev-User` で動きます。値は `infra/compose.stack.yaml` の frontend の build args に渡します。AuthZ では `VITE_OIDC_RESOURCE` を resource identifier に設定しないと opaque token が発行されるため、バックエンドの JWT 検証が通りません。`state` / `nonce` / `code_verifier` は `sessionStorage` に一時保存し、コールバックで使い切りにします。access tokenとid tokenは同じタブの `sessionStorage` に保持し、再読み込み時に復元します。認証設定が変わった場合やログアウト時には破棄します。
+SPA は `VITE_OIDC_ISSUER`・`VITE_OIDC_CLIENT_ID`・`VITE_OIDC_REDIRECT_URI`（既定 `${origin}/auth/callback`）・`VITE_OIDC_SCOPE`（既定 `openid profile`）・`VITE_OIDC_RESOURCE`（任意）・`VITE_OIDC_POST_LOGOUT_REDIRECT_URI` をビルド時に埋め込み、Authorization Code + PKCE (S256) でログインします。未設定（空）なら従来どおり dev の `X-Dev-User` で動きます。値は `infra/compose.stack.yaml` の frontend の build args に渡します。AuthZ では `VITE_OIDC_RESOURCE` を resource identifier に設定しないと opaque token が発行されるため、バックエンドの JWT 検証が通りません。`state` / `nonce` / `code_verifier` は `sessionStorage` に一時保存し、コールバックで使い切りにします。資格情報は IndexedDB に保持し、認証設定が一致すれば新しいタブや PWA でも復元します。
 
 `VITE_OIDC_*` は **ビルド時に静的ファイルへ埋め込まれる**ため、変更したら `frontend` イメージを再ビルドしてください（コンテナの再起動だけでは反映されません）。
 
@@ -419,9 +423,9 @@ SPA は `VITE_OIDC_ISSUER`・`VITE_OIDC_CLIENT_ID`・`VITE_OIDC_REDIRECT_URI`（
 
 バックエンドは初回ログイン (JIT プロビジョニング) 時に Discovery の `userinfo_endpoint` をアクセストークン付きで呼び出し、`preferred_username` / `name` からユーザー名と表示名を設定します。UserInfo の取得に失敗した場合は `user` にフォールバックしてログインを継続します。既存ユーザーは、表示名が旧フォールバック値 `user` のままで本人が未編集の場合に限り、再ログイン時に一度だけ UserInfo から補正します。
 
-リロード後はsessionStorageからトークンと更新セッションの識別子を復元し、再認可が必要になるまではauthorizeへの往復を省きます。AuthZのclientで`offline_access`を許可し、SPAが同scopeを要求して本人が同意すると、更新トークンで自動更新します。更新はSharedWorkerへ集約し、複製タブにも最新の結果を共有します。最新の更新状態はIndexedDBに保存し、Worker終了後も復元します。対応APIが使えない環境では更新トークンを保存しません。
+AuthZ の client で `offline_access` を許可し、SPA が同 scope を要求して本人が同意すると、更新トークンで自動更新します。更新は SharedWorker またはページ側で同じ Web Lock を使って直列化し、結果を IndexedDB で共有します。端末内の未使用期限は30日です。
 
-ログアウト・セッション破棄ではメモリとsessionStorageを消し、Workerの資格情報も終了させます。タブを閉じただけではIndexedDBの状態は残ります。24時間以上使われていない資格情報は次回Worker利用時の掃除で消します。終了記録は古い複製タブからの再利用を防ぐため残します。通信結果が不明な更新は再送せず再認可し、APIの401も認証復旧へ進みます。AuthZ側の更新トークンをrevokeする処理は含みません。KanidmはRP-initiated logout（`end_session_endpoint`）を公開していないため、Kanidmのセッション自体を終えるにはKanidm側でログアウトしてください。保存期間と信頼境界は[認証ワーカーの設計](../docs/oidc-refresh.md)を参照してください。
+ログアウトでは全タブでセッションを終了します。API の401では共有認証層で更新を試み、送信済みで結果が不明な更新トークンの再送を防ぎます。保存期間、対応ブラウザー、信頼境界は[認証ワーカーの設計](../docs/oidc-refresh.md)を参照してください。Kanidm のセッションを終了するには Kanidm 側でログアウトしてください。
 
 SPA は IdP の Discovery / token エンドポイントをブラウザから直接叩くため、IdP 側で SPA のオリジンに CORS を許可する必要があります（Kanidm は OAuth2 クライアントに設定した redirect origin に応じて CORS を返します）。CSP の `connect-src` には `CSP_CONNECT_SRC` で IdP のオリジンを追加します。
 
@@ -501,7 +505,7 @@ POSTGRES_PASSWORD=staging-test-password \
 
 ### プロキシの自動検証
 
-実際の Traefik とモックのフロント・Rust を使い、`Authorization` ヘッダの透過転送、`X-Dev-User` の除去、本文転送、Shape のストリーミングを確認します。
+実際の Traefik とモックのフロント・Rust を使い、`Authorization` ヘッダの透過転送、`X-Dev-User` の除去、本文転送、オリジンのキャッシュ制御の透過、Shape のストリーミングを確認します。
 
 ```bash
 export POSTGRES_PASSWORD=proxy-test PROXY_PORT=18080

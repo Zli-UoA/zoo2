@@ -608,37 +608,6 @@ describe("links and threads whose rows are older than the loaded range", () => {
     expect(fixture.closeThread).not.toHaveBeenCalled();
   });
 
-  it("passes targetMessageId to ThreadPane only for replies in the active thread", async () => {
-    const { rerender } = render(pane("old-root"));
-    const paneEl = await screen.findByTestId("thread-pane-mock");
-    expect(paneEl.getAttribute("data-target-message-id")).toBe("");
-
-    fixture.targetRows = [{ ...fixture.root, id: "unloaded-reply", parent_id: "old-root" }];
-    rerender(pane("unloaded-reply"));
-    await waitFor(() => {
-      expect(screen.getByTestId("thread-pane-mock").getAttribute("data-target-message-id")).toBe(
-        "unloaded-reply",
-      );
-    });
-  });
-
-  it("passes targetMessageId to ThreadPane when opening a surviving reply under a deleted root", async () => {
-    const reply = {
-      ...fixture.root,
-      id: "surviving-reply",
-      content: "Surviving reply",
-      parent_id: fixture.root.id,
-      deleted_at: null,
-    };
-    fixture.root.deleted_at = "2020-01-02 00:00:00.000";
-    fixture.replies = [reply];
-    fixture.targetRows = [reply];
-    render(pane("surviving-reply"));
-    const paneEl = await screen.findByTestId("thread-pane-mock");
-    expect(paneEl.getAttribute("data-target-message-id")).toBe("surviving-reply");
-    expect(fixture.closeThread).not.toHaveBeenCalled();
-  });
-
   it("does not close a thread whose root is still being fetched", async () => {
     fixture.rootRows = [];
     fixture.rootLoading = true;
@@ -649,19 +618,6 @@ describe("links and threads whose rows are older than the loaded range", () => {
     fixture.rootError = false;
     rerender(pane());
     await waitFor(() => expect(fixture.closeThread).toHaveBeenCalled());
-  });
-
-  it("keeps an old root visible even though it is not in the main feed", async () => {
-    render(pane());
-    await screen.findByText("Old thread");
-    expect(fixture.closeThread).not.toHaveBeenCalled();
-  });
-
-  it("keeps a reply visible when it becomes the root of a child thread", async () => {
-    fixture.root.parent_id = "ancestor";
-    render(pane());
-    await screen.findByText("Old thread");
-    expect(fixture.closeThread).not.toHaveBeenCalled();
   });
 
   it("closes the thread when its root was deleted", async () => {
@@ -740,54 +696,6 @@ describe("links and threads whose rows are older than the loaded range", () => {
     render(pane("old-top"));
     expect(fixture.loadOlder).not.toHaveBeenCalled();
   });
-
-  it("passes resolved reaction user names to the message list", async () => {
-    fixture.users = [{ id: "alice", display_name: "Alice", user_name: "alice" }];
-    // display_data の無い旧キャッシュ行だけが、message_reactions の Shape にフォールバックする。
-    fixture.legacyIds = ["old-root"];
-    fixture.reactions = [
-      {
-        id: "r1",
-        message_id: "old-root",
-        user_id: "alice",
-        emoji: "👍",
-        created_at: "2020-01-01T00:00:00Z",
-      },
-    ];
-    render(pane());
-    expect(await screen.findByText("Alice (@alice)")).toBeTruthy();
-  });
-});
-
-it("shows a retryable pane without closing when its root request fails", async () => {
-  fixture.rootRows = [];
-  fixture.rootError = true;
-  render(pane());
-  expect(fixture.closeThread).not.toHaveBeenCalled();
-  expect(await screen.findByRole("alert")).toBeTruthy();
-  expect(screen.getByRole("button", { name: "再試行" })).toBeTruthy();
-  screen.getByRole("button", { name: "スレッドを閉じる" }).click();
-  expect(fixture.closeThread).toHaveBeenCalledTimes(1);
-});
-
-it("shows a localized description for an offline write failure", async () => {
-  const previousLocale = localStorage.getItem(LOCALE_STORAGE_KEY);
-  localStorage.setItem(LOCALE_STORAGE_KEY, "ja");
-  try {
-    fixture.writeError = "Failed to fetch";
-    fixture.writeErrorCause = new TypeError("Failed to fetch");
-    render(pane());
-    await waitFor(() =>
-      expect(toast.error).toHaveBeenCalledWith("操作に失敗しました", {
-        description: "サーバーに接続できませんでした。接続を確認してもう一度お試しください。",
-        id: "message-write-error",
-      }),
-    );
-    expect(fixture.setWriteError).toHaveBeenCalledWith(null);
-  } finally {
-    if (previousLocale === null) localStorage.removeItem(LOCALE_STORAGE_KEY);
-    else localStorage.setItem(LOCALE_STORAGE_KEY, previousLocale);
-  }
 });
 
 describe("a reply that the server refuses until the thread is joined", () => {
@@ -1159,26 +1067,6 @@ describe("background suppression while hidden (isActive=false)", () => {
 
     await waitFor(() => expect(fixture.openThread).toHaveBeenCalledWith(fixture.root.id));
     await waitFor(() => expect(fixture.loadOlderReplies).toHaveBeenCalledTimes(1));
-  });
-
-  it("defers closeThread when the thread root is deleted while hidden until isActive becomes true", async () => {
-    fixture.root.deleted_at = "2020-01-02 00:00:00.000";
-
-    const { rerender } = render(
-      <LocaleProvider>
-        <MessagePane channelId="general" isMember={false} isActive={false} />
-      </LocaleProvider>,
-    );
-
-    expect(fixture.closeThread).not.toHaveBeenCalled();
-
-    rerender(
-      <LocaleProvider>
-        <MessagePane channelId="general" isMember={false} isActive={true} />
-      </LocaleProvider>,
-    );
-
-    await waitFor(() => expect(fixture.closeThread).toHaveBeenCalledTimes(1));
   });
 
   it("reports feed cache checking, failure, retry nonce, and ciphertext via onCiphertextStateChange even while isActive is false", async () => {

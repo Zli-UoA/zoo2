@@ -56,7 +56,7 @@ it("wakes backed-off home polling after invoke and watches for asynchronous publ
           description: "",
           owner_id: "other",
           status: "installed",
-          manifest: {},
+          manifest: { scopes: ["ui:write"], events: ["home.opened"] },
           revision: 1,
         },
       ]);
@@ -86,6 +86,7 @@ it("wakes backed-off home polling after invoke and watches for asynchronous publ
     }),
   );
   expect(surfaceCalls).toBe(5);
+  expect(api.get.mock.calls.filter(([path]) => path === "/api/apps")).toHaveLength(1);
   published = true;
   await act(async () => vi.advanceTimersByTimeAsync(2_000));
   expect(surfaceCalls).toBe(6);

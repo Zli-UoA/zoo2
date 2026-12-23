@@ -7,31 +7,70 @@ import { readChanges, testBaseSha, usesSelectiveTests, workflowChanges } from '.
 const root = fileURLToPath(new URL('../../', import.meta.url));
 const analyzer = fileURLToPath(new URL('./rust-test-selection/Cargo.toml', import.meta.url));
 const testFilePattern = /^backend\/tests\/([a-zA-Z0-9_]+_test)\.rs$/;
+const zapRoleFilter = 'apps::zap::';
 
 // Keep the partition in one place for both planning and execution.
 export const slackTests = [
   'app_event_sources_test', 'activitypub_test', 'slack_api_import_test',
-  'slack_link_test', 'slack_sync_test', 'e2ee_channels_test', 'e2ee_keys_test',
+  'slack_link_test', 'slack_sync_test', 'slack_events_test', 'slack_hints_test', 'slack_recheck_test', 'e2ee_channels_test', 'e2ee_keys_test',
   'e2ee_plaintext_features_test', 'e2ee_to_device_test',
   // app_event_sources_test と同じく、全イベントを購読する App を入れるので、チャンネルを消すテストと DB を分ける。
   'message_components_test',
 ];
-export const testLeg = name => slackTests.includes(name) ? 'slack' : 'core';
+const ordinary = ['timeline', 'access', 'collab', 'slack'];
+const special = ['slack-budget', 'slack-replay', 'roles'];
+
+export function testLeg(name) {
+  // Preserve the isolated event subscribers. Split the old core binaries by
+  // measured runtime, keeping the attachment budget away from Slack imports.
+  if (slackTests.includes(name)) return 'slack';
+  if (/^(account_|api_|channel_|deleted_|display_|dm|emoji_|forward|home_|reaction|read_|reply_|search|theme_|thread|translate|typing)/.test(name)) return 'timeline';
+  if (/^(admin_|apns|attachment|call|e2ee_|oidc_|phone_|rbac|shape_|sip_|validation)/.test(name)) return 'access';
+  return 'collab';
+}
+
+export function e2eLegs({ full, domainChecks, targets, source }) {
+  if (full) return [...ordinary, ...special];
+  const legs = new Set(targets.map(testLeg));
+  if (domainChecks) return [...legs, ...special];
+  // Test-only edits can change the ignored cases or restricted-role paths.
+  if (targets.some(t => /^(slack_|forwards_test$)/.test(t))) legs.add('slack-replay');
+  if (targets.includes('integrations_status_test') ||
+      (source && targets.some(t => /^(apns|push)_test$/.test(t)))) legs.add('roles');
+  return [...legs].sort();
+}
 
 // These routes have dedicated integration coverage. Shared routes, support code,
-// migrations and unclassified paths keep both partitions.
+// migrations and unclassified paths keep all partitions.
 export const routeTestTargets = {
-  'backend/src/routes/apns.rs': ['apns_test'],
+  'backend/src/apps/dispatcher_api.rs': ['dispatcher_api_test', 'apps_test', 'app_event_sources_test'],
+  'backend/src/apps/ui.rs': ['apps_test', 'message_components_test', 'components_query_budget_test'],
+  'backend/src/routes/apns.rs': ['apns_test', 'apns_kind_test'],
+  'backend/src/routes/attachments.rs': ['attachments_test', 'attachment_scope_budget_test', 'e2ee_attachments_test'],
   'backend/src/routes/bubble_chat.rs': ['bubble_chat_test'],
-  'backend/src/routes/calls.rs': ['calls_test'],
+  'backend/src/routes/calls.rs': ['calls_test', 'call_sfu_test', 'call_turn_test'],
+  'backend/src/routes/call_invites.rs': ['calls_test', 'apns_test', 'push_test', 'notifications_test'],
+  'backend/src/routes/call_sfu.rs': ['calls_test', 'call_sfu_test'],
+  'backend/src/routes/pbx.rs': ['sip_test', 'phone_query_budget_test'],
+  'backend/src/routes/phone_sessions.rs': ['sip_test', 'phone_query_budget_test'],
+  'backend/src/routes/sip.rs': ['sip_test', 'phone_query_budget_test'],
   'backend/src/routes/channel_pins.rs': ['channel_pins_test'],
   'backend/src/routes/channel_webhooks.rs': ['channel_webhooks_test', 'e2ee_convert_test', 'apps_migration_test'],
+  'backend/src/routes/notifications.rs': ['notifications_test', 'notification_visibility_test', 'notification_context_test', 'notification_storage_test'],
+  'backend/src/routes/notification_settings.rs': ['notification_settings_test'],
   'backend/src/routes/push.rs': ['apns_test', 'push_test'],
   'backend/src/routes/typing.rs': ['typing_test', 'app_event_sources_test'],
 };
 
 export function cargoCommands(selection, leg, files, cases = {}) {
-  if (!['slack', 'core'].includes(leg)) throw new Error('Invalid E2E leg');
+  if (leg === 'roles' && (selection.full || selection.domainChecks)) {
+    return [
+      ['test', '--locked', '-p', 'backend', '--lib', 'activitypub::', '--', selection.check ? '--ignored' : '--include-ignored', '--test-threads=1'],
+      ['test', '--locked', '-p', 'backend', '--lib', zapRoleFilter, '--', '--ignored', '--test-threads=1'],
+    ];
+  }
+  if (special.includes(leg)) return [];
+  if (!ordinary.includes(leg)) throw new Error('Invalid E2E leg');
   const targets = selection.full ? files.filter(f => f.endsWith('.rs')).map(f => f.slice(0, -3)) : selection.targets;
   if (!Array.isArray(targets) || targets.some(t => !/^[a-zA-Z0-9_]+$/.test(t))) throw new Error('Invalid test targets');
   const selected = targets.filter(t => testLeg(t) === leg).sort();
@@ -44,7 +83,6 @@ export function cargoCommands(selection, leg, files, cases = {}) {
   for (const target of selected.filter(target => Object.hasOwn(cases, target))) {
     commands.push(['test', '--test', target, '--', '--exact', ...cases[target]]);
   }
-  if (selection.full && leg === 'slack') commands.push(['test', '--lib', 'activitypub::', '--', '--include-ignored', '--test-threads=1']);
   return commands;
 }
 
@@ -91,9 +129,29 @@ if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) 
     }
   }
   const commands = cargoCommands(selection, leg, readdirSync('tests'), cases);
+  // Cargo auto-discovers domains/*/tests/*.rs and tests/*/main.rs, but
+  // fixtures included by backend are not standalone test binaries.
+  if (leg === 'roles' && (selection.full || selection.domainChecks)) {
+    const metadata = JSON.parse(execFileSync('cargo', [
+      'metadata', '--no-deps', '--locked', '--offline', '--format-version=1',
+    ], { encoding: 'utf8' }));
+    for (const pkg of metadata.packages) {
+      if (pkg.name === 'backend' || (selection.packages && !selection.packages.includes(pkg.name))) continue;
+      const tests = pkg.targets.filter(target => target.kind.includes('test'));
+      if (tests.length) commands.push(['test', '--locked', '-p', pkg.name, ...tests.flatMap(t => ['--test', t.name])]);
+    }
+  }
   console.log(`Rust Test Cases: ${JSON.stringify(cases)}`);
   console.log(`Backend Test Selection: ${JSON.stringify(selection)}; leg=${process.env.LEG}`);
   for (const args of commands) {
+    if (args.includes(zapRoleFilter)) {
+      const discovery = spawnSync('cargo', [...args, '--list'], { encoding: 'utf8', stdio: ['ignore', 'pipe', 'inherit'] });
+      if (discovery.status !== 0 || !/^apps::zap::.*: test$/m.test(discovery.stdout ?? '')) {
+        console.error('No ignored ZAP tests found in backend');
+        process.exitCode = discovery.status || 1;
+        break;
+      }
+    }
     const { status } = spawnSync('cargo', args, { stdio: 'inherit' });
     if (status !== 0) { process.exitCode = status ?? 1; break; }
   }

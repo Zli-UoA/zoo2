@@ -11,6 +11,7 @@ on:
       - "sdk/src/events.ts"
       - "scripts/sync-app-contracts.py"
       - "rust-toolchain.toml"
+      - ".cargo/**"
       - ".github/workflows/ci-zoo-app-sdk.yaml"
       - ".github/workflows/select-runner.yaml"
   push:
@@ -22,6 +23,7 @@ on:
       - "sdk/src/events.ts"
       - "scripts/sync-app-contracts.py"
       - "rust-toolchain.toml"
+      - ".cargo/**"
       - ".github/workflows/ci-zoo-app-sdk.yaml"
       - ".github/workflows/select-runner.yaml"
 permissions:

@@ -911,6 +911,7 @@ private struct ReactionWrite {
     let row: MessageReaction
     let isRemoval: Bool
     let token = UUID()
+    let receivedAt = Date()
     var sawRemoteRow = false
 }
 
@@ -943,13 +944,31 @@ extension ConversationStore {
         Set(visibleReactions(for: messageID).filter { canonicalEmoji($0.emoji) == canonicalEmoji(emoji) }.map(\.user_id)).sorted()
     }
 
+    private func orderedReactions(for messageID: String) -> [MessageReaction] {
+        let rows = visibleReactions(for: messageID)
+        let writes = reactionWrites[messageID]
+        let embedded = messagesByID[messageID]?.display_data?.reactions != nil
+        // 同梱の配列は追加順。旧形式の購読や同期前の操作は辞書を経由するため、時刻から順序を復元する。
+        guard rows.count > 1, !embedded || writes != nil else { return rows }
+        return rows.map { row in
+            let date = row.created_at.flatMap(ZooDate.parse) ?? writes?[row.id]?.receivedAt
+            let tieBreaker = embedded && date == nil ? "" : row.id
+            return (row: row, key: (date ?? .distantPast, tieBreaker))
+        }.sorted { $0.key < $1.key }.map(\.row)
+    }
+
     func reactions(for messageID: String) -> [ReactionGroup] {
-        Dictionary(grouping: visibleReactions(for: messageID)) { canonicalEmoji($0.emoji) }
-            .map { emoji, rows in
-                let users = Set(rows.map(\.user_id))
-                return ReactionGroup(emoji: emoji, count: users.count, isMine: users.contains(userID))
-            }
-            .sorted { $0.emoji < $1.emoji }
+        var order: [String] = []
+        var usersByEmoji: [String: Set<String>] = [:]
+        for row in orderedReactions(for: messageID) {
+            let emoji = canonicalEmoji(row.emoji)
+            if usersByEmoji[emoji] == nil { order.append(emoji) }
+            usersByEmoji[emoji, default: []].insert(row.user_id)
+        }
+        return order.map { emoji in
+            let users = usersByEmoji[emoji, default: []]
+            return ReactionGroup(emoji: emoji, count: users.count, isMine: users.contains(userID))
+        }
     }
 
     func isReactionPending(messageID: String, emoji: String) -> Bool {

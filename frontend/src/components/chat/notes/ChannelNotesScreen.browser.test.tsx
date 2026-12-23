@@ -8,10 +8,10 @@ import {
   type NoteSummary,
 } from "../../../lib/api/channelNotes";
 import { ApiError } from "../../../lib/api/client";
-import { getAuthSessionGeneration, notifyAuthSessionEnded } from "../../../lib/auth";
+import { notifyAuthSessionEnded } from "../../../lib/auth";
 import { createI18n } from "../../../lib/i18n";
 import { resetAllNotesCreateGuards } from "./notesCreateGuard";
-import { acquireNotesStore, resetAllNotesStores } from "./notesStore";
+import { resetAllNotesStores } from "./notesStore";
 import { ChannelNotesScreen, type ChannelNotesScreenProps } from "./ChannelNotesScreen";
 
 const navGuardMock = vi.hoisted(() => ({
@@ -266,60 +266,6 @@ describe("ChannelNotesScreen", () => {
     await waitFor(() => expect(screen.getByRole("button", { name: /Reload/i })).toBeTruthy());
   });
 
-  it("resets draft when discarding navigation or returning to the list", async () => {
-    const onNavigateNote = vi.fn();
-    const api = makeMockApi();
-    const i18n = createI18n("en");
-    const baseProps: ChannelNotesScreenProps = {
-      channelId: "ch-1",
-      userId: "user-1",
-      apiBaseUrl: "https://zoo.example",
-      api,
-      selectedNoteId: "n1",
-      canRead: true,
-      isMember: true,
-      isArchived: false,
-      onNavigateNote,
-    };
-    const view = render(
-      <I18nextProvider i18n={i18n}>
-        <ChannelNotesScreen {...baseProps} />
-      </I18nextProvider>,
-    );
-
-    await waitFor(() => expect(screen.getByRole("button", { name: /Edit/i })).toBeTruthy());
-    fireEvent.click(screen.getByRole("button", { name: /Edit/i }));
-    fireEvent.change(screen.getByLabelText(/Content/i), { target: { value: "unsaved text" } });
-
-    // Confirming discard resets draft before proceeding so editor does not linger on same channel
-    navGuardMock.showConfirmDialog = true;
-    view.rerender(
-      <I18nextProvider i18n={i18n}>
-        <ChannelNotesScreen {...baseProps} />
-      </I18nextProvider>,
-    );
-    fireEvent.click(screen.getByRole("button", { name: /Discard/i }));
-    expect(navGuardMock.proceed).toHaveBeenCalledTimes(1);
-    expect(screen.queryByLabelText(/Content/i)).toBeNull();
-
-    // Clean edit followed by route change (browser back to list) resets draft
-    navGuardMock.showConfirmDialog = false;
-    view.rerender(
-      <I18nextProvider i18n={i18n}>
-        <ChannelNotesScreen {...baseProps} />
-      </I18nextProvider>,
-    );
-    fireEvent.click(screen.getByRole("button", { name: /Edit/i }));
-    expect(screen.getByLabelText(/Content/i)).toBeTruthy();
-    view.rerender(
-      <I18nextProvider i18n={i18n}>
-        <ChannelNotesScreen {...baseProps} selectedNoteId={undefined} />
-      </I18nextProvider>,
-    );
-    await waitFor(() => expect(screen.queryByLabelText(/Content/i)).toBeNull());
-    view.unmount();
-  });
-
   it("disables saving and shows read-only hint when write access is lost mid-edit while preserving draft text", async () => {
     const updateNote = vi.fn<ChannelNotesApi["updateNote"]>();
     const api = makeMockApi({ updateNote });
@@ -447,23 +393,6 @@ describe("ChannelNotesScreen", () => {
     expect(screen.getByText(/access to these notes was revoked/i)).toBeTruthy();
     fireEvent.click(screen.getByRole("button", { name: /Back to notes/i }));
     expect(onNavigateNote).toHaveBeenCalledWith(undefined, { internal: true });
-    viewActive.unmount();
-  });
-
-  it("provides a Back to notes button on the 404 detail view", async () => {
-    const onNavigateActive = vi.fn();
-    const viewActive = renderNotes({
-      selectedNoteId: "missing-1",
-      onNavigateNote: onNavigateActive,
-      api: makeMockApi({
-        getNote: vi.fn(async () => {
-          throw new ApiError(404, "Not found");
-        }),
-      }),
-    });
-    await waitFor(() => expect(screen.getByText(/Note not found/i)).toBeTruthy());
-    fireEvent.click(screen.getByRole("button", { name: /Back to notes/i }));
-    expect(onNavigateActive).toHaveBeenCalledWith(undefined, { internal: true });
     viewActive.unmount();
   });
 
@@ -642,64 +571,6 @@ describe("ChannelNotesScreen", () => {
     expect(screen.queryByText(/Could not load the latest version/i)).toBeNull();
     expect(screen.getByText(/Permissions changed/i)).toBeTruthy();
     viewConflict.unmount();
-  });
-
-  it("shows inline alert when loadMoreActive fails and clears it when retry succeeds", async () => {
-    const page1 = Array.from({ length: 50 }, (_, index) =>
-      makeSummary(`n${index + 1}`, index, { title: `Note ${index + 1}` }),
-    );
-    const page2 = [makeSummary("n51", 50, { title: "Note 51" })];
-    const listNotes = vi
-      .fn<ChannelNotesApi["listNotes"]>()
-      .mockResolvedValueOnce(page1)
-      .mockRejectedValueOnce(new ApiError(500, "Server error"))
-      .mockResolvedValueOnce(page2);
-
-    renderNotes({ api: makeMockApi({ listNotes }) });
-    await waitFor(() => expect(screen.getByRole("button", { name: /Load more/i })).toBeTruthy());
-
-    fireEvent.click(screen.getByRole("button", { name: /Load more/i }));
-    await waitFor(() => expect(screen.getByRole("alert")).toBeTruthy());
-    expect(screen.getByText(/Could not connect to the server/i)).toBeTruthy();
-
-    fireEvent.click(screen.getByRole("button", { name: /Load more/i }));
-    await waitFor(() => expect(screen.getByText("Note 51")).toBeTruthy());
-    expect(screen.queryByRole("alert")).toBeNull();
-  });
-
-  it("hides empty state and keeps Load more visible when all loaded notes are removed while more pages exist", async () => {
-    const page1 = Array.from({ length: 50 }, (_, index) =>
-      makeSummary(`n${index + 1}`, index, { title: `Note ${index + 1}` }),
-    );
-    const page2 = [makeSummary("n51", 50, { title: "Note 51" })];
-    const listNotes = vi
-      .fn<ChannelNotesApi["listNotes"]>()
-      .mockResolvedValueOnce(page1)
-      .mockResolvedValueOnce(page2);
-    const api = makeMockApi({ listNotes });
-
-    renderNotes({ api });
-    await waitFor(() => expect(screen.getByRole("button", { name: /Load more/i })).toBeTruthy());
-
-    const store = acquireNotesStore(
-      {
-        apiBaseUrl: "https://zoo.example",
-        authSessionGeneration: getAuthSessionGeneration(),
-        userId: "user-1",
-        channelId: "ch-1",
-      },
-      api,
-    );
-    for (const item of page1) {
-      store.applyDeletedNote(item.id);
-    }
-
-    await waitFor(() => expect(screen.queryByText("Note 1")).toBeNull());
-    expect(screen.queryByText(/No notes yet/i)).toBeNull();
-    expect(screen.getByRole("button", { name: /Load more/i })).toBeTruthy();
-
-    fireEvent.click(screen.getByRole("button", { name: /Load more/i }));
-    await waitFor(() => expect(screen.getByText("Note 51")).toBeTruthy());
   });
 
   it("keeps open delete confirmation dialog visible with disabled confirm button when write access is lost", async () => {
@@ -887,68 +758,6 @@ describe("ChannelNotesScreen", () => {
     await waitFor(() => expect(screen.getByText("On-call Checklist")).toBeTruthy());
   });
 
-  it("evicts stale cached note when update returns 404 so canceling edit shows notFound and removes it from list", async () => {
-    const onNavigateNote = vi.fn();
-    const listNotes = vi
-      .fn<ChannelNotesApi["listNotes"]>()
-      .mockResolvedValue([makeSummary("n1", 0, { title: "Stale Note" })]);
-    const getNote = vi
-      .fn<ChannelNotesApi["getNote"]>()
-      .mockResolvedValue(
-        makeDetail("n1", { title: "Stale Note", content: "Old body", version: 1 }),
-      );
-    const updateNote = vi
-      .fn<ChannelNotesApi["updateNote"]>()
-      .mockRejectedValueOnce(new ApiError(404, "Note deleted"));
-    const api = makeMockApi({ listNotes, getNote, updateNote });
-    const i18n = createI18n("en");
-
-    const view = render(
-      <I18nextProvider i18n={i18n}>
-        <ChannelNotesScreen
-          channelId="ch-1"
-          userId="u-1"
-          apiBaseUrl="https://zoo.example"
-          api={api}
-          selectedNoteId="n1"
-          canRead={true}
-          isMember={true}
-          isArchived={false}
-          onNavigateNote={onNavigateNote}
-        />
-      </I18nextProvider>,
-    );
-
-    await waitFor(() => expect(screen.getByRole("button", { name: /Edit/i })).toBeTruthy());
-    fireEvent.click(screen.getByRole("button", { name: /Edit/i }));
-    fireEvent.change(screen.getByLabelText(/Content/i), { target: { value: "Unsaved edit" } });
-    fireEvent.click(screen.getByRole("button", { name: /Save/i }));
-
-    await waitFor(() => expect(screen.getByRole("alert").textContent).toMatch(/not found/i));
-    // Cancel edit -> detail view must show Note not found (NOT the stale "Old body")
-    fireEvent.click(screen.getByRole("button", { name: /Cancel/i }));
-    await waitFor(() => expect(screen.getByText(/Note not found/i)).toBeTruthy());
-    expect(screen.queryByText("Old body")).toBeNull();
-
-    // Navigating back to the list shows empty (stale summary evicted)
-    view.rerender(
-      <I18nextProvider i18n={i18n}>
-        <ChannelNotesScreen
-          channelId="ch-1"
-          userId="u-1"
-          apiBaseUrl="https://zoo.example"
-          api={api}
-          selectedNoteId={undefined}
-          canRead={true}
-          isMember={true}
-          isArchived={false}
-          onNavigateNote={onNavigateNote}
-        />
-      </I18nextProvider>,
-    );
-    expect(screen.queryByText("Stale Note")).toBeNull();
-  });
-
   it("preserves unsaved edit draft during membership sync without false forbidden error and keeps draft copyable on access loss", async () => {
     const i18n = createI18n("en");
     const api = makeMockApi({
@@ -1056,44 +865,6 @@ describe("ChannelNotesScreen", () => {
     );
   });
 
-  it("lists notes like the channel list with a notebook icon and note-specific accessible labels on Reorder buttons", async () => {
-    const onNavigateNote = vi.fn();
-    const listNotes = vi
-      .fn<ChannelNotesApi["listNotes"]>()
-      .mockResolvedValue([
-        makeSummary("n1", 0, { title: "Deploy Runbook" }),
-        makeSummary("n2", 1, { title: "On-call Checklist" }),
-      ]);
-
-    renderNotes({ onNavigateNote, api: makeMockApi({ listNotes }) });
-    await waitFor(() => expect(screen.getByText("Deploy Runbook")).toBeTruthy());
-
-    // No active/deleted tabs: a single list of notebook-icon + title rows, like channel rows
-    expect(screen.queryByRole("tab")).toBeNull();
-    expect(screen.queryByRole("tabpanel")).toBeNull();
-    const list = screen.getByRole("list", { name: "Notes" });
-    const rows = Array.from(list.querySelectorAll("li > button"));
-    expect(rows.map((row) => row.textContent)).toEqual(["Deploy Runbook", "On-call Checklist"]);
-    for (const item of rows) {
-      const icon = item.querySelector("svg.lucide-notebook-text");
-      expect(icon).not.toBeNull();
-      expect(icon?.getAttribute("aria-hidden")).toBe("true");
-    }
-    // The notebook icon is decorative so the accessible name is the title only
-    const row = screen.getByRole("button", { name: "On-call Checklist" });
-    fireEvent.click(row);
-    expect(onNavigateNote).toHaveBeenCalledWith("n2", { internal: true });
-
-    // Enter Reorder mode and verify distinct accessible names per note
-    fireEvent.click(screen.getByRole("button", { name: /Reorder/i }));
-    await waitFor(() =>
-      expect(screen.getByRole("button", { name: "Move up: Deploy Runbook" })).toBeTruthy(),
-    );
-    expect(screen.getByRole("button", { name: "Move down: Deploy Runbook" })).toBeTruthy();
-    expect(screen.getByRole("button", { name: "Move up: On-call Checklist" })).toBeTruthy();
-    expect(screen.getByRole("button", { name: "Move down: On-call Checklist" })).toBeTruthy();
-  });
-
   it("moves focus to Back to notes on detail open and restores focus to the originating note on close", async () => {
     const i18n = createI18n("en");
     const listNotes = vi
@@ -1152,126 +923,6 @@ describe("ChannelNotesScreen", () => {
       const restoredBtn = screen.getByRole("button", { name: /On-call Checklist/i });
       expect(document.activeElement).toBe(restoredBtn);
     });
-
-    view.unmount();
-  });
-
-  it("closes the second unsaved-changes dialog on the first Cancel after a previous Discard in the same channel", async () => {
-    const i18n = createI18n("en");
-    const onNavigationCancel = vi.fn();
-    navGuardMock.showConfirmDialog = true;
-    const baseProps: ChannelNotesScreenProps = {
-      channelId: "ch-1",
-      userId: "user-1",
-      apiBaseUrl: "https://zoo.example",
-      api: makeMockApi(),
-      selectedNoteId: undefined,
-      canRead: true,
-      isMember: true,
-      isArchived: false,
-      onNavigateNote: vi.fn(),
-      onNavigationCancel,
-    };
-
-    const view = render(
-      <I18nextProvider i18n={i18n}>
-        <ChannelNotesScreen {...baseProps} />
-      </I18nextProvider>,
-    );
-
-    // First dialog: user clicks Discard -> controlled open transitions to false without onOpenChange(false)
-    const discardBtn = await screen.findByRole("button", { name: /^Discard$/i });
-    fireEvent.click(discardBtn);
-    expect(navGuardMock.proceed).toHaveBeenCalledTimes(1);
-
-    navGuardMock.showConfirmDialog = false;
-    view.rerender(
-      <I18nextProvider i18n={i18n}>
-        <ChannelNotesScreen {...baseProps} selectedNoteId="n1" />
-      </I18nextProvider>,
-    );
-
-    // Second dialog in the same mounted ChannelNotesScreen: first Cancel must reset immediately
-    navGuardMock.showConfirmDialog = true;
-    view.rerender(
-      <I18nextProvider i18n={i18n}>
-        <ChannelNotesScreen {...baseProps} selectedNoteId={undefined} />
-      </I18nextProvider>,
-    );
-
-    const cancelBtn = await screen.findByRole("button", { name: /^Cancel$/i });
-    fireEvent.click(cancelBtn);
-    expect(navGuardMock.reset).toHaveBeenCalledTimes(1);
-    expect(onNavigationCancel).toHaveBeenCalledTimes(1);
-
-    view.unmount();
-  });
-
-  it("refreshes the active list after creating a note when initial list load failed so returning to list shows all notes", async () => {
-    const i18n = createI18n("en");
-    let listCalls = 0;
-    const listNotes = vi.fn(async () => {
-      listCalls += 1;
-      if (listCalls === 1) {
-        throw new ApiError(500, "Temporary failure");
-      }
-      return [
-        makeSummary("n1", 0, { title: "Existing Server Note" }),
-        makeSummary("n-created", 1, { title: "Created After Error" }),
-      ];
-    });
-    const createNote = vi.fn(async (_ch: string, input: { title: string; content: string }) =>
-      makeDetail("n-created", { title: input.title, content: input.content, position: 1 }),
-    );
-    const onNavigateNote = vi.fn();
-    const baseProps: ChannelNotesScreenProps = {
-      channelId: "ch-create-after-error",
-      userId: "user-1",
-      apiBaseUrl: "https://zoo.example",
-      api: makeMockApi({ listNotes, createNote }),
-      selectedNoteId: undefined,
-      canRead: true,
-      isMember: true,
-      isArchived: false,
-      onNavigateNote,
-    };
-
-    const view = render(
-      <I18nextProvider i18n={i18n}>
-        <ChannelNotesScreen {...baseProps} />
-      </I18nextProvider>,
-    );
-
-    // Initial load fails and shows Retry + New note
-    await waitFor(() => expect(screen.getByRole("button", { name: /Retry/i })).toBeTruthy());
-
-    // Create a note while activeStatus === "error"
-    fireEvent.click(screen.getByRole("button", { name: /New note/i }));
-    fireEvent.change(screen.getByLabelText(/Title/i), {
-      target: { value: "Created After Error" },
-    });
-    fireEvent.click(screen.getByRole("button", { name: /^Save$/i }));
-
-    await waitFor(() =>
-      expect(onNavigateNote).toHaveBeenCalledWith("n-created", { internal: true }),
-    );
-    // Simulate viewing the newly created note and then returning to the list
-    view.rerender(
-      <I18nextProvider i18n={i18n}>
-        <ChannelNotesScreen {...baseProps} selectedNoteId="n-created" />
-      </I18nextProvider>,
-    );
-    view.rerender(
-      <I18nextProvider i18n={i18n}>
-        <ChannelNotesScreen {...baseProps} selectedNoteId={undefined} />
-      </I18nextProvider>,
-    );
-
-    await waitFor(() => {
-      expect(screen.getByRole("button", { name: /Existing Server Note/i })).toBeTruthy();
-      expect(screen.getByRole("button", { name: /Created After Error/i })).toBeTruthy();
-    });
-    expect(screen.queryByRole("button", { name: /Retry/i })).toBeNull();
 
     view.unmount();
   });

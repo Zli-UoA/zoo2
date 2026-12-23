@@ -6,7 +6,7 @@ root=Path(__file__).resolve().parent.parent
 catalog=json.loads((root/'docs/slack-event-coverage.json').read_text())
 native=[e['name'] for e in catalog['native_events']]
 aliases=sorted({e['alias'] for e in catalog['aliases']})
-mod=(root/'backend/src/apps/mod.rs').read_text()
+mod=(root/'backend/domains/apps/src/platform.rs').read_text()
 scopes=re.findall(r'"([\w:.]+)"',mod.split('pub const SCOPES:')[1].split('];',1)[0])
 def write_json(path,value): (root/path).write_text(json.dumps(value,ensure_ascii=False,indent=2)+'\n')
 schema=json.loads((root/'docs/app-events.schema.json').read_text())
@@ -20,7 +20,8 @@ message=api['components']['schemas']['MessageInput']['properties'];message.updat
 # Route handlers remain the source of paths and methods; retain handwritten request schemas.
 PENDING='. APP_PENDING_APPROVAL (code): the app token is valid but the app awaits re-approval; keep the credentials and retry after approval'
 for module in ['events','resources','e2ee']:
- text=(root/f'backend/src/apps/{module}.rs').read_text()
+ directory = 'backend/src/apps' if module == 'e2ee' else 'backend/domains/apps/src'
+ text=(root/f'{directory}/{module}.rs').read_text()
  for match in re.finditer(r'\.route\(\s*"([^"]+)"\s*,',text):
   route=match.group(1);start=match.end();depth=1;end=start
   while depth:

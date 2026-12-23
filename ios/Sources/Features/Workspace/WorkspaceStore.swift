@@ -75,6 +75,7 @@ final class WorkspaceStore {
     let recentEmojis: RecentEmojiStore
     #if DEBUG
     var pendingCapture: String?
+    var captureZapCatalog = false
 
     private func openCaptureScreen() {
         guard let screen = pendingCapture else { return }
@@ -89,6 +90,9 @@ final class WorkspaceStore {
         case "05-direct-messages": selectedTab = .directMessages
         case "06-notifications": selectedTab = .notifications
         case "07-profile": selectedTab = .profile
+        case "09-zap-catalog":
+            selectedTab = .profile
+            captureZapCatalog = true
         case "08-settings":
             selectedTab = .profile
             profilePath = [.settings]

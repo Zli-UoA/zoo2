@@ -139,7 +139,7 @@ App の準備（Zoo の管理画面で行う）:
 
 アラートの例（zoo2-infra の PrometheusRule に置く）:
 
-- 停止: `zoobot_socket_connected == 0 and on() zoobot_state{state="disabled"} == 0` が 10 分続く、または `up{job="zoobot"} == 0`（接続の設定が無い `disabled` は、意図して接続していないので除く）。コマンドは zoobot が止まっていても Zoo が即 200 を返す（`backend/src/apps/ui.rs`）ので、利用者からは止まっていることが見えません。
+- 停止: `zoobot_socket_connected == 0 and on() zoobot_state{state="disabled"} == 0` が 10 分続く、または `up{job="zoobot"} == 0`（接続の設定が無い `disabled` は、意図して接続していないので除く）。コマンドは zoobot が止まっていても Zoo が即 200 を返す（`backend/domains/apps/src/ui.rs`）ので、利用者からは止まっていることが見えません。
 - 資格情報・保存先: `zoobot_credentials_valid == 0 and on() zoobot_state{state="disabled"} == 0`、`zoobot_state{state=~"no_credentials|credentials_invalid|awaiting_approval|app_disabled|storage_error"} == 1`、または `zoobot_credentials_unsaved == 1` が 10 分続く。
 - 更新トークンの残り: `(zoobot_credential_refresh_expires_timestamp_seconds > 0) - time() < 7 * 86400`（定期確認で入れ替わるので、通常は 30 日近くに保たれる）。資格情報が無いとき（`disabled`・`no_credentials`）は値が 0 なので、`> 0` で判定から外す（資格情報が無いことは上の「資格情報・保存先」で検知する）。
 - ACK の遅れ: `histogram_quantile(0.95, rate(zoobot_event_ack_delay_seconds_bucket[10m])) > 60`、または `rate(zoobot_events_total{result="not_acked"}[10m]) > 0`。Zoo 側の滞留は `zoo_dispatch_oldest_pending_seconds`（全 App の合計）と、管理画面の App ごとのメトリクスで見られます。

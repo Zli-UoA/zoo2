@@ -160,29 +160,6 @@ fn encode_token(
     encode(&header, &claims, encoding_key).unwrap()
 }
 
-#[test]
-fn generated_token_without_nbf_passes_strict_validation() {
-    let token = generate_token(
-        TEST_KEY1_PEM,
-        "test-key-1",
-        "https://issuer.example",
-        "zoo-client-test",
-        "test-user",
-        None,
-        None,
-        None,
-        3600,
-    );
-    let jwk = serde_json::from_value(key1_jwk()).unwrap();
-    let key = jsonwebtoken::DecodingKey::from_jwk(&jwk).unwrap();
-    let mut validation = jsonwebtoken::Validation::new(Algorithm::RS256);
-    validation.set_issuer(&["https://issuer.example"]);
-    validation.set_audience(&["zoo-client-test"]);
-    validation.validate_nbf = true;
-    let decoded = jsonwebtoken::decode::<Value>(&token, &key, &validation).unwrap();
-    assert!(decoded.claims.get("nbf").is_none());
-}
-
 #[allow(clippy::too_many_arguments)]
 fn generate_token_with_typ(
     pem: &str,
@@ -302,6 +279,95 @@ async fn setup_test_app(
     (app, state, oidc_config)
 }
 
+const BOOTSTRAP: &str = "/api/rpc/zoo.session.v1.SessionService/GetBootstrap";
+
+async fn bootstrap(
+    app: &axum::Router,
+    token: Option<&str>,
+) -> anyhow::Result<axum::response::Response> {
+    let mut request = Request::builder()
+        .method("POST")
+        .uri(BOOTSTRAP)
+        .header("Content-Type", "application/proto")
+        .header("Connect-Protocol-Version", "1");
+    if let Some(token) = token {
+        request = request.header("Authorization", format!("Bearer {token}"));
+    }
+    Ok(app.clone().oneshot(request.body(Body::empty())?).await?)
+}
+
+#[tokio::test]
+async fn bootstrap_requires_bearer_and_matches_rest_profile() -> anyhow::Result<()> {
+    use buffa::Message;
+    use zoo_rpc::proto::zoo::session::v1::GetBootstrapResponse;
+
+    let issuer = MockServer::start().await;
+    Mock::given(method("GET"))
+        .and(path("/.well-known/jwks.json"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(json!({"keys": [key1_jwk()]})))
+        .mount(&issuer)
+        .await;
+    let (_, mut state, oidc) = setup_test_app(&issuer, true).await;
+    state.config.dev_auth_enabled = false;
+    let mut db = state.db.clone();
+    let app = create_router(state);
+    let subject = format!("rpc-{}", uuid::Uuid::new_v4().simple());
+    let token = |expiry| {
+        generate_token(
+            TEST_KEY1_PEM,
+            "test-key-1",
+            &oidc.issuer,
+            &oidc.audience,
+            &subject,
+            Some("rpc_user"),
+            Some("RPC 利用者"),
+            None,
+            expiry,
+        )
+    };
+
+    let expired = token(-100);
+    for credentials in [None, Some(expired.as_str())] {
+        let response = bootstrap(&app, credentials).await?;
+        assert_eq!(response.status(), StatusCode::UNAUTHORIZED);
+        let body: Value = serde_json::from_slice(&to_bytes(response.into_body(), 4096).await?)?;
+        assert_eq!(body["code"], "unauthenticated");
+    }
+
+    let valid = token(3600);
+    let response = bootstrap(&app, Some(&valid)).await?;
+    assert_eq!(response.status(), StatusCode::OK);
+    assert_eq!(response.headers()["content-type"], "application/proto");
+    assert_eq!(response.headers()["cache-control"], "private, no-store");
+    let body = to_bytes(response.into_body(), 4096).await?;
+    let user = GetBootstrapResponse::decode_from_slice(&body)?
+        .self_
+        .into_option()
+        .unwrap();
+    assert_eq!(user.display_name, "RPC 利用者");
+
+    let rest = fetch_current_user(&app, &valid).await?;
+    assert_eq!(
+        rest,
+        json!({
+            "id": user.id, "user_name": user.user_name, "display_name": user.display_name,
+            "is_bot": user.is_bot, "is_admin": user.is_admin, "created_at": user.created_at,
+            "updated_at": user.updated_at,
+        })
+    );
+    let mut tx = db.transaction().await?;
+    toasty::sql::statement("UPDATE users SET is_deactivated = true WHERE id = $1")
+        .bind(user.id.as_str())
+        .exec(&mut tx)
+        .await?;
+    tx.commit().await?;
+    let response = bootstrap(&app, Some(&valid)).await?;
+    assert_eq!(response.status(), StatusCode::FORBIDDEN);
+    let body: Value = serde_json::from_slice(&to_bytes(response.into_body(), 4096).await?)?;
+    assert_eq!(body["code"], "permission_denied");
+    Ok(())
+}
+
 async fn fetch_current_user(app: &axum::Router, token: &str) -> anyhow::Result<Value> {
     let req = Request::builder()
         .uri("/api/users/me")
@@ -328,9 +394,11 @@ async fn test_oidc_jit_provisioning_and_user_profile_flow() -> anyhow::Result<()
 
     let sub_1 = format!("kanidm-sub-{}", uuid::Uuid::new_v4().simple());
     let username = format!("alice_{}", &uuid::Uuid::new_v4().simple().to_string()[..6]);
-    let token = generate_token(
+    // nbf を省略したトークンでも初回ログインできることを API で確認する (#288)。
+    let token = generate_token_with_typ(
         TEST_KEY1_PEM,
         "test-key-1",
+        Some("at+jwt"),
         &oidc_cfg.issuer,
         &oidc_cfg.audience,
         &sub_1,
@@ -338,6 +406,7 @@ async fn test_oidc_jit_provisioning_and_user_profile_flow() -> anyhow::Result<()
         Some("Alice In Wonderland"),
         Some("openid profile"),
         3600,
+        None, // nbf
     );
 
     // 1. 初回ログイン (JIT プロビジョニング)

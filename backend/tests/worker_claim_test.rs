@@ -1,4 +1,4 @@
-use backend::{config::Config, slack::sync::claim_sql};
+use backend::config::Config;
 use serde_json::Value;
 use tokio_postgres::{NoTls, Transaction};
 
@@ -163,3 +163,8 @@ async fn team_scoped_claims_do_not_take_another_workspaces_due_row() -> anyhow::
     tx.rollback().await?;
     Ok(())
 }
+
+use slack_domain::sync::claim_sql;
+
+#[path = "support/slack_domain.rs"]
+mod slack_domain;

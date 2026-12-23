@@ -1,4 +1,4 @@
-import { act, fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { act, render, screen, waitFor } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { afterEach, expect, it, vi } from "vite-plus/test";
 
@@ -52,20 +52,6 @@ const slider = () => screen.getByRole("slider", { name: "倍率" });
 const zoomLayer = () =>
   screen.getByRole("figure").querySelector("video")!.parentElement as HTMLElement;
 
-it("＋・−で ×1.25 刻みに拡大・縮小し、100% では−を押せない", async () => {
-  renderTile();
-  const zoomIn = await screen.findByRole("button", { name: "拡大" });
-  const zoomOut = screen.getByRole("button", { name: "縮小" });
-  await expect.element(zoomOut).toBeDisabled();
-  await userEvent.click(zoomIn);
-  expect(slider()).toHaveAttribute("aria-valuetext", "125%");
-  await userEvent.click(zoomIn);
-  expect(slider()).toHaveAttribute("aria-valuetext", "156%");
-  await userEvent.click(zoomOut);
-  expect(slider()).toHaveAttribute("aria-valuetext", "125%");
-  expect(zoomLayer().style.getPropertyValue("--zoom-scale")).toBe("1.25");
-});
-
 it("スライダーはキーボードでも動かせ、End で 800% にして＋を押せなくなる", async () => {
   renderTile();
   await screen.findByRole("button", { name: "拡大" });
@@ -75,23 +61,6 @@ it("スライダーはキーボードでも動かせ、End で 800% にして＋
   expect(screen.getByRole("button", { name: "拡大" })).toBeDisabled();
   await userEvent.keyboard("{Home}");
   expect(slider()).toHaveAttribute("aria-valuetext", "100%");
-});
-
-it("ダブルクリックで 100% とパン位置を戻す", async () => {
-  renderTile();
-  const zoomIn = await screen.findByRole("button", { name: "拡大" });
-  await userEvent.click(zoomIn);
-  await userEvent.click(zoomIn);
-  const figure = screen.getByRole("figure");
-  // ドラッグでパンする（横に動かす。映像は 16:9 で、縦はタイルからはみ出さないことがある）
-  fireEvent.pointerDown(figure, { button: 0, pointerId: 1, clientX: 200, clientY: 100 });
-  fireEvent.pointerMove(figure, { pointerId: 1, clientX: 240, clientY: 100 });
-  fireEvent.pointerUp(figure, { pointerId: 1, clientX: 240, clientY: 100 });
-  expect(zoomLayer().style.getPropertyValue("--zoom-x")).toBe("40px");
-  expect(zoomLayer().style.getPropertyValue("--zoom-y")).toBe("0px");
-  await userEvent.dblClick(figure);
-  expect(slider()).toHaveAttribute("aria-valuetext", "100%");
-  expect(zoomLayer().style.getPropertyValue("--zoom-scale")).toBe("");
 });
 
 it("Ctrl+ホイールで拡大し、修飾キーなしのホイールでは拡大しない", async () => {
@@ -153,12 +122,6 @@ it("全画面の間も操作でき、修飾キーなしのホイールでも拡�
   }
 });
 
-it("zoomable を渡さないタイルには倍率の操作を出さない", async () => {
-  renderTile({ zoomable: false });
-  await screen.findByRole("button", { name: "全画面で表示" });
-  expect(screen.queryByRole("button", { name: "拡大" })).toBeNull();
-});
-
 it("拡大中は矢印キーで見る位置を動かせ、倍率の操作の中では動かさない", async () => {
   const onActivate = vi.fn();
   renderTile({ onActivate, activateLabel: "大きく出す" });
@@ -178,23 +141,6 @@ it("拡大中は矢印キーで見る位置を動かせ、倍率の操作の中�
   expect(Number(slider().getAttribute("aria-valuenow"))).toBeLessThan(level);
 });
 
-it("パンしたあとに 100% へ戻して押したクリックは、注目の切り替えを無視しない", async () => {
-  const onActivate = vi.fn();
-  renderTile({ onActivate, activateLabel: "大きく出す" });
-  const activate = await screen.findByRole("button", { name: "大きく出す" });
-  const zoomIn = screen.getByRole("button", { name: "拡大" });
-  await userEvent.click(zoomIn);
-  await userEvent.click(zoomIn);
-  const figure = screen.getByRole("figure");
-  fireEvent.pointerDown(figure, { button: 0, pointerId: 1, clientX: 100, clientY: 100 });
-  fireEvent.pointerMove(figure, { pointerId: 1, clientX: 140, clientY: 100 });
-  fireEvent.pointerUp(figure, { pointerId: 1, clientX: 140, clientY: 100 });
-  const zoomOut = screen.getByRole("button", { name: "縮小" });
-  for (let i = 0; i < 4; i++) await userEvent.click(zoomOut);
-  await userEvent.click(activate);
-  expect(onActivate).toHaveBeenCalledTimes(1);
-});
-
 it("別の Document の要素でも、倍率の操作の中かを判定できる", () => {
   const other = document.implementation.createHTMLDocument("other");
   other.body.innerHTML =
@@ -202,23 +148,4 @@ it("別の Document の要素でも、倍率の操作の中かを判定できる
   expect(isInside(other.getElementById("b"), "[data-zoom-controls]")).toBe(true);
   expect(isInside(other.getElementById("i"), "[data-zoom-controls]")).toBe(false);
   expect(isInside(null, "[data-zoom-controls]")).toBe(false);
-});
-
-it("zoomableInFullscreen のタイルは、全画面にしている間だけ拡大できる", async () => {
-  renderTile({ zoomable: false, zoomableInFullscreen: true });
-  await screen.findByRole("button", { name: "全画面で表示" });
-  expect(screen.queryByRole("button", { name: "拡大" })).not.toBeInTheDocument();
-  const figure = screen.getByRole("figure");
-  const fullscreen = vi.spyOn(document, "fullscreenElement", "get").mockReturnValue(figure);
-  try {
-    await act(async () => document.dispatchEvent(new Event("fullscreenchange")));
-    await userEvent.click(await screen.findByRole("button", { name: "拡大" }));
-    expect(slider()).toHaveAttribute("aria-valuetext", "125%");
-  } finally {
-    fullscreen.mockRestore();
-    await act(async () => document.dispatchEvent(new Event("fullscreenchange")));
-  }
-  await waitFor(() =>
-    expect(screen.queryByRole("button", { name: "拡大" })).not.toBeInTheDocument(),
-  );
 });

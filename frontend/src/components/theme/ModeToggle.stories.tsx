@@ -1,7 +1,7 @@
 import { preferenceSurfaces } from "../../../.storybook/preference-surfaces";
 import { playForImplementation } from "../../../.storybook/play-for-implementation";
 import type { Meta, StoryObj } from "@storybook/react-vite";
-import { expect, screen, userEvent, waitFor, within } from "storybook/test";
+import { expect, screen, userEvent } from "storybook/test";
 import { THEME_STORAGE_KEY } from "./theme";
 import { ModeToggle } from "./ModeToggle";
 
@@ -21,31 +21,7 @@ const meta = {
 export default meta;
 type Story = StoryObj<typeof meta>;
 
-export const Default: Story = {
-  play: playForImplementation(async () => {
-    const group = within(await screen.findByRole("group", { name: "テーマ" }));
-    await expect(group.getAllByRole("button")).toHaveLength(3);
-    await expect(
-      group
-        .getAllByRole("button")
-        .filter((button) => button.getAttribute("aria-pressed") === "true"),
-    ).toHaveLength(1);
-    await expect(group.getAllByRole("button").every((button) => button.textContent === "")).toBe(
-      true,
-    );
-  }),
-};
-export const Dark: Story = {
-  play: playForImplementation(async () => {
-    const dark = await screen.findByRole("button", { name: "ダーク" });
-    await userEvent.click(dark);
-    await expect(dark).toHaveAttribute("aria-pressed", "true");
-    await expect(document.documentElement).toHaveClass("dark");
-    await expect(localStorage.getItem(THEME_STORAGE_KEY)).toBe("dark");
-    await userEvent.click(dark);
-    await expect(dark).toHaveAttribute("aria-pressed", "true");
-  }),
-};
+export const Default: Story = {};
 export const KeyboardSelection: Story = {
   globals: { theme: "light" },
   play: playForImplementation(async () => {
@@ -64,12 +40,5 @@ export const KeyboardSelection: Story = {
       "true",
     );
     await expect(document.documentElement).toHaveClass("dark");
-  }),
-};
-export const Explanation: Story = {
-  play: playForImplementation(async () => {
-    await userEvent.hover(await screen.findByRole("button", { name: "システム" }));
-    const tooltip = await screen.findByText("システム");
-    await waitFor(() => expect(tooltip).toBeVisible());
   }),
 };

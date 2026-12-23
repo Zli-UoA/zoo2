@@ -1,3 +1,6 @@
+import { create, toBinary } from "@bufbuild/protobuf";
+import { Code } from "@connectrpc/connect";
+import { GetBootstrapResponseSchema } from "./generated/zoo/session/v1/session_pb";
 import { afterEach, describe, expect, it, vi } from "vite-plus/test";
 
 import {
@@ -15,15 +18,184 @@ import {
   resetTokenProvider,
   setAuthorizedHandler,
   setTokenProvider,
+  setTokenRecovery,
   setUnauthorizedHandler,
 } from "../auth";
 import { resolveConfig } from "../config";
 import { OidcClient } from "../oidc/client";
 
+it("loads the signed-in user with binary Connect and the shared token provider", async () => {
+  const token = vi.fn(async () => "test-token");
+  const binary = toBinary(
+    GetBootstrapResponseSchema,
+    create(GetBootstrapResponseSchema, { self: { id: "alice", isAdmin: true } }),
+  );
+  const fetch: FetchLike = async (url, request) => {
+    expect(url).toBe("https://zoo.example/api/rpc/zoo.session.v1.SessionService/GetBootstrap");
+    expect(request?.method).toBe("POST");
+    const headers = new Headers(request?.headers);
+    expect(headers.get("authorization")).toBe("Bearer test-token");
+    expect(headers.get("content-type")).toBe("application/proto");
+    return new Response(new Uint8Array(binary), {
+      headers: { "content-type": "application/proto" },
+    });
+  };
+  const api = createApiClient({ baseUrl: "https://zoo.example", getToken: token, fetch });
+
+  await expect(api.getBootstrap()).resolves.toMatchObject({ id: "alice", isAdmin: true });
+  expect(token).toHaveBeenCalledExactlyOnceWith({ verifyViewer: true, signal: undefined });
+});
+
+it("reuses bootstrap authentication for a keepalive write", async () => {
+  const getToken = vi.fn(async () => "bootstrap-token");
+  const binary = toBinary(
+    GetBootstrapResponseSchema,
+    create(GetBootstrapResponseSchema, { self: { id: "alice" } }),
+  );
+  const fetch = vi.fn<FetchLike>(async (_url, request) =>
+    request?.keepalive
+      ? new Response(null, { status: 204 })
+      : new Response(new Uint8Array(binary), { headers: { "content-type": "application/proto" } }),
+  );
+  const api = createApiClient({ baseUrl: "https://zoo.example", getToken, fetch });
+
+  await api.getBootstrap();
+  await api.keepalive!("/api/bubble", { session_id: "current", content: "", seq: 2 });
+
+  const [url, request] = fetch.mock.lastCall!;
+  expect(url).toBe("https://zoo.example/api/bubble");
+  expect(request?.keepalive).toBe(true);
+  expect(new Headers(request?.headers).get("Authorization")).toBe("Bearer bootstrap-token");
+  expect(getToken).toHaveBeenCalledTimes(1);
+});
+
+it.each([
+  ["replaced", () => setTokenProvider(() => "new-token")],
+  ["reset", resetTokenProvider],
+] as const)(
+  "ignores an unauthenticated bootstrap response after the token provider is %s",
+  async (_label, changeProvider) => {
+    setTokenProvider(() => "old-token");
+    let markSent!: () => void;
+    let sendReply!: (response: Response) => void;
+    const sent = new Promise<void>((resolve) => {
+      markSent = resolve;
+    });
+    const reply = new Promise<Response>((resolve) => {
+      sendReply = resolve;
+    });
+    const onUnauthorized = vi.fn();
+    const api = createApiClient({
+      baseUrl: "https://zoo.example",
+      onUnauthorized,
+      fetch: () => {
+        markSent();
+        return reply;
+      },
+    });
+
+    const request = api.getBootstrap();
+    await sent;
+    changeProvider();
+    sendReply(jsonResponse({ code: "unauthenticated" }, { status: 401 }));
+
+    await expect(request).rejects.toMatchObject({ code: Code.Unauthenticated });
+    expect(onUnauthorized).not.toHaveBeenCalled();
+  },
+);
+
+it("discards a bootstrap response for an account that signed out while it was in flight", async () => {
+  let markSent!: () => void;
+  let sendReply!: (response: Response) => void;
+  const sent = new Promise<void>((resolve) => {
+    markSent = resolve;
+  });
+  const reply = new Promise<Response>((resolve) => {
+    sendReply = resolve;
+  });
+  const onAuthorized = vi.fn();
+  const api = createApiClient({
+    baseUrl: "https://zoo.example",
+    getToken: () => "test-token",
+    onAuthorized,
+    fetch: () => {
+      markSent();
+      return reply;
+    },
+  });
+
+  const request = api.getBootstrap();
+  await sent;
+  notifyAuthSessionEnded("logout");
+  const binary = toBinary(
+    GetBootstrapResponseSchema,
+    create(GetBootstrapResponseSchema, { self: { id: "old-user" } }),
+  );
+  sendReply(
+    new Response(new Uint8Array(binary), {
+      headers: { "content-type": "application/proto" },
+    }),
+  );
+
+  await expect(request).rejects.toMatchObject({ name: "AbortError" });
+  expect(onAuthorized).not.toHaveBeenCalled();
+});
+
 afterEach(() => {
   resetTokenProvider();
+  setTokenRecovery(null);
   setUnauthorizedHandler(null);
   setAuthorizedHandler(null);
+});
+
+it("retries a rejected read with the replacement bearer without replaying a rejected write", async () => {
+  const tokenProvider = vi.fn(() => "previous");
+  setTokenProvider(tokenProvider);
+  setTokenRecovery({
+    recover: async (rejected) => (rejected === "previous" ? "replacement" : null),
+    stillRejected: async () => true,
+  });
+  const logout = vi.fn();
+  setUnauthorizedHandler(logout);
+  const calls: string[] = [];
+  const api = createApiClient({
+    baseUrl: "https://zoo.example",
+    fetch: async (_url, request) => {
+      const token = new Headers(request?.headers).get("Authorization");
+      calls.push(`${request?.method} ${token}`);
+      return token === "Bearer replacement"
+        ? jsonResponse({ id: "alice" })
+        : jsonResponse({}, { status: 401 });
+    },
+  });
+
+  await expect(api.get("/api/users/me")).resolves.toEqual({ id: "alice" });
+  await expect(api.post("/api/messages", { content: "one" })).rejects.toMatchObject({
+    status: 401,
+  });
+  expect(calls).toEqual(["GET Bearer previous", "GET Bearer replacement", "POST Bearer previous"]);
+  expect(tokenProvider).toHaveBeenCalledTimes(2);
+  expect(logout).not.toHaveBeenCalled();
+});
+
+it("treats a late rejection of a replaced retry token as a transient verification failure", async () => {
+  setTokenProvider(() => "previous");
+  const logout = vi.fn();
+  setUnauthorizedHandler(logout);
+  setTokenRecovery({
+    recover: async () => "replacement",
+    stillRejected: async () => false,
+  });
+  const api = createApiClient({
+    baseUrl: "https://zoo.example",
+    fetch: async () => jsonResponse({}, { status: 401 }),
+  });
+
+  await expect(api.get("/api/users/me")).rejects.toMatchObject({
+    name: "SessionVerificationError",
+    verificationFailed: false,
+  });
+  expect(logout).not.toHaveBeenCalled();
 });
 
 function jsonResponse(body: unknown, init: ResponseInit = {}): Response {
