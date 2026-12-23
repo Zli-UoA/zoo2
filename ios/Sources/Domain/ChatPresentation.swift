@@ -62,8 +62,16 @@ struct MessageAttachment: Codable, Identifiable, Hashable, Sendable {
         return ByteCountFormatter.string(fromByteCount: file_size, countStyle: .file)
     }
 
-    var isImage: Bool { content_type.lowercased().hasPrefix("image/") }
-    var isVideo: Bool { content_type.lowercased().hasPrefix("video/") }
+    private var baseContentType: String {
+        content_type.components(separatedBy: ";")[0].trimmingCharacters(in: .whitespaces).lowercased()
+    }
+    /// 端末がデコードできない形式（SVG）は、インラインの画像にせず、一般の添付として開く・保存する導線に回す。
+    var isImage: Bool { baseContentType.hasPrefix("image/") && baseContentType != "image/svg+xml" }
+    /// `AVPlayer` が再生できない形式（WebM・Matroska・AVI など）は、インラインの動画にせず、一般の添付として扱う。
+    var isVideo: Bool { baseContentType.hasPrefix("video/") && !Self.unplayableVideoTypes.contains(baseContentType) }
+    private static let unplayableVideoTypes: Set<String> = [
+        "video/webm", "video/x-matroska", "video/x-msvideo", "video/avi", "video/ogg", "video/x-flv", "video/x-ms-wmv"
+    ]
     var isPDF: Bool {
         let type = content_type.components(separatedBy: ";")[0].trimmingCharacters(in: .whitespaces).lowercased()
         return type == "application/pdf" ||
@@ -103,7 +111,10 @@ extension MessageAttachment {
 
 struct AttachmentDownload: Decodable, Sendable {
     let download_url: String
+    /// 長辺の大きい画像の、サーバーが作った WebP の縮小版（ないこともある）。タイムラインの表示に使う。
+    var thumbnail_url: String? = nil
     var url: URL? { DisplayEmoji.assetURL(download_url) }
+    var thumbnailURL: URL? { thumbnail_url.flatMap { DisplayEmoji.assetURL($0) } }
 }
 
 enum MessageTimeline {
