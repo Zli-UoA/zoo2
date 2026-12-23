@@ -743,6 +743,15 @@ test('moved Apps modules select their consumers and preserve conservative fallba
   }
 });
 
+test('Slack format conversion selects the channel webhook integration test', t => {
+  if (!hasTomllib) return t.skip('Requires tomllib');
+  const { backend } = selectPrPlans([
+    { status: 'M', path: 'backend/domains/slack/src/convert.rs' },
+  ])['ci-backend'];
+  assert.equal(backend.full, false);
+  assert.ok(backend.targets.includes('channel_webhooks_test'));
+});
+
 test("Slack claim SQL and mixed domains select replay and the union of consumers", t => {
   if (!hasTomllib) return t.skip("Requires tomllib");
   const claim = { status: "M", path: "backend/domains/slack/src/claim.sql" };

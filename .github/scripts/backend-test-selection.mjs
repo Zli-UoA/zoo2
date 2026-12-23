@@ -89,8 +89,9 @@ const integrations = new Map([
     'federation/src/activitypub/' + file, [...federation, 'notification_storage_test'],
   ]),
   ['slack/src/queue_due.sql', queue],
+  ['slack/src/convert.rs', [...slack, 'channel_webhooks_test']],
   ...[
-    "api_import.rs", "backfill_forwards.rs", "batch.rs", "cards.rs", "convert.rs",
+    "api_import.rs", "backfill_forwards.rs", "batch.rs", "cards.rs",
     "crypto.rs", "events.rs", "export.rs", "hints.rs", "import.rs", "legacy_card.rs",
     "link.rs", "local.rs", "migration_notice.rs", "owner.rs", "recheck.rs",
     "reformat.rs", "sync.rs", "worker.rs", "claim.sql", "claim_job.sql",
