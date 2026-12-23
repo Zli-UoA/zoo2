@@ -451,7 +451,7 @@ async fn sfu_mode_switch_assignment_and_cleanup() -> anyhow::Result<()> {
     // AppState が、このテストの設定で退出の worker を起動しないように）。閾値と定員も、.env の値に
     // 左右されないよう固定する。
     let sfus = sfus.to_string();
-    let sfu_config = backend::call_sfu::CallSfuConfig::from_lookup(&|name| match name {
+    let sfu_config = citadel_calls::call_sfu::CallSfuConfig::from_lookup(&|name| match name {
         "CALL_SFUS_JSON" => Some(sfus.clone()),
         "CF_REALTIME_APP_ID" => Some("app".into()),
         "CF_REALTIME_APP_SECRET" => Some("secret".into()),
@@ -594,7 +594,7 @@ async fn sfu_mode_switch_assignment_and_cleanup() -> anyhow::Result<()> {
     // worker は入り直した人の行を、RemoveParticipant を呼ばずに消すので、worker が動いていると、誤って
     // 記録した行も見えなくなる。worker の確保を止めてから join し、行が作られないことを確かめる。
     // 戻ったときには、確保の文を実行中の worker はいない（実行中の確保が終わるまで待つ）。
-    backend::call_sfu::pause_departure_worker_for_test(true).await;
+    citadel_calls::call_sfu::pause_departure_worker_for_test(true).await;
     let (status, joined) = request(
         &app,
         &users[0],
@@ -618,7 +618,7 @@ async fn sfu_mode_switch_assignment_and_cleanup() -> anyhow::Result<()> {
         0,
         "re-joining the same LiveKit room recorded a departure"
     );
-    backend::call_sfu::pause_departure_worker_for_test(false).await;
+    citadel_calls::call_sfu::pause_departure_worker_for_test(false).await;
     // worker を戻して起こし、このルームと identity への RemoveParticipant が届いていないことも確かめる。
     let sfu = state.call_sfu.clone().expect("sfu");
     let lk_room = format!("call-{channel}-{epoch_mesh}");
@@ -1944,7 +1944,7 @@ async fn sfu_mode_switch_assignment_and_cleanup() -> anyhow::Result<()> {
         }
     })
     .to_string();
-    let no_bridge_cfg = backend::call_sfu::CallSfuConfig::from_lookup(&|name| match name {
+    let no_bridge_cfg = citadel_calls::call_sfu::CallSfuConfig::from_lookup(&|name| match name {
         "CALL_SFUS_JSON" => Some(no_bridge.clone()),
         "CF_REALTIME_APP_ID" => Some("app".into()),
         "CF_REALTIME_APP_SECRET" => Some("secret".into()),
@@ -1955,7 +1955,7 @@ async fn sfu_mode_switch_assignment_and_cleanup() -> anyhow::Result<()> {
     .map_err(anyhow::Error::msg)?
     .expect("sfu config");
     let mut state2 = state.clone();
-    state2.call_sfu = Some(backend::call_sfu::CallSfu::new(no_bridge_cfg));
+    state2.call_sfu = Some(citadel_calls::call_sfu::CallSfu::new(no_bridge_cfg));
     assert!(!state2.call_sfu.as_ref().unwrap().bridge_enabled());
     let app2 = create_router(state2);
     let channel2 = uuid::Uuid::new_v4().to_string();
@@ -2063,7 +2063,7 @@ async fn join_round(
     n: usize,
     mode: JoinMode,
     timings_key: &str,
-) -> anyhow::Result<Vec<(Duration, backend::routes::call_sfu::JoinTimings)>> {
+) -> anyhow::Result<Vec<(Duration, citadel_calls::sfu_sessions::JoinTimings)>> {
     let rooms = match mode {
         JoinMode::SeparateRoomsConcurrent => n,
         _ => 1,
@@ -2123,7 +2123,7 @@ async fn join_round(
         let key = format!("{timings_key}-{}", uuid::Uuid::new_v4());
         async move {
             // 記録先を先に登録する。join が失敗して途中で返っても、落とせば消える。
-            let collector = backend::routes::call_sfu::register_join_timings_for_test(&key);
+            let collector = citadel_calls::sfu_sessions::register_join_timings_for_test(&key);
             let uri = format!("/api/channels/{channel}/call/sfu/join");
             // 送った時刻。backend は handler の始まりとの差（AuthUser の取り出しなど）を残す。
             let sent_at = std::time::SystemTime::now()
@@ -2203,7 +2203,7 @@ struct JoinSummary {
 }
 
 fn merge_join_timings(
-    rows: Vec<(Duration, backend::routes::call_sfu::JoinTimings)>,
+    rows: Vec<(Duration, citadel_calls::sfu_sessions::JoinTimings)>,
 ) -> JoinSummary {
     let mut sum = JoinSummary::default();
     for (elapsed, t) in rows {
@@ -2439,7 +2439,7 @@ async fn join_latency() -> anyhow::Result<()> {
             "bridge": true
         })
         .to_string();
-        let cfg = backend::call_sfu::CallSfuConfig::from_lookup(&|name| match name {
+        let cfg = citadel_calls::call_sfu::CallSfuConfig::from_lookup(&|name| match name {
             "CALL_SFUS_JSON" => Some(json.clone()),
             "CF_REALTIME_APP_ID" => Some(app_id.clone()),
             "CF_REALTIME_APP_SECRET" => Some(app_secret.clone()),
@@ -2450,9 +2450,9 @@ async fn join_latency() -> anyhow::Result<()> {
         })
         .map_err(anyhow::Error::msg)?
         .expect("sfu config");
-        let sfu = backend::call_sfu::CallSfu::new(cfg);
+        let sfu = citadel_calls::call_sfu::CallSfu::new(cfg);
         let line =
-            |label: String, rows: Vec<(Duration, backend::routes::call_sfu::JoinTimings)>| {
+            |label: String, rows: Vec<(Duration, citadel_calls::sfu_sessions::JoinTimings)>| {
                 let mut m = merge_join_timings(rows);
                 let new_count = m.new_acquires.len();
                 let total_count = new_count + m.not_new_est_acquires.len();
@@ -2533,7 +2533,7 @@ async fn join_latency() -> anyhow::Result<()> {
 async fn sfu_switch_waits_while_video_is_on() -> anyhow::Result<()> {
     let cf = MockServer::start().await;
     let sfus = json!({"cloudflare": {"api_base": cf.uri()}}).to_string();
-    let sfu_config = backend::call_sfu::CallSfuConfig::from_lookup(&|name| match name {
+    let sfu_config = citadel_calls::call_sfu::CallSfuConfig::from_lookup(&|name| match name {
         "CALL_SFUS_JSON" => Some(sfus.clone()),
         "CF_REALTIME_APP_ID" => Some("app".into()),
         "CF_REALTIME_APP_SECRET" => Some("secret".into()),
@@ -2810,7 +2810,7 @@ async fn wait_blocked(
 async fn join_waits_for_heartbeats_in_flight() -> anyhow::Result<()> {
     let cf = MockServer::start().await;
     let sfus = json!({"cloudflare": {"api_base": cf.uri()}}).to_string();
-    let sfu_config = backend::call_sfu::CallSfuConfig::from_lookup(&|name| match name {
+    let sfu_config = citadel_calls::call_sfu::CallSfuConfig::from_lookup(&|name| match name {
         "CALL_SFUS_JSON" => Some(sfus.clone()),
         "CF_REALTIME_APP_ID" => Some("app".into()),
         "CF_REALTIME_APP_SECRET" => Some("secret".into()),

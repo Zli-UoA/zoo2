@@ -12,10 +12,12 @@ struct CallVideoTile: Identifiable {
     let name: String
     let kind: Kind
     var note: String?
+    var hidesPreview = false
 }
 
 @Observable @MainActor
 final class CallStore {
+    let microphoneTest = CallMicrophoneTest()
     private let client: any CallClient
     private let userID: String
     private let makeMedia: @MainActor () -> any CallMedia
@@ -53,6 +55,13 @@ final class CallStore {
     private(set) var speakerEnabled = false
     private(set) var changingMute = false
     private(set) var invitations: [CallInvitation] = []
+    private(set) var unsupportedInvitations: [CallInvitation] = []
+    @ObservationIgnored private var invitationRun = UUID()
+    @ObservationIgnored private var checks: [String: Task<Void, Never>] = [:]
+    private enum IncomingMode: Sendable { case supported, unsupported, unavailable }
+    @ObservationIgnored private var checkedModes: [String: IncomingMode] = [:]
+    @ObservationIgnored private var pendingIncoming: [CallInvitation] = []
+
     private(set) var outgoingInvitations: [CallInvitation] = []
     private var submittedInvitations: [CallInvitation] = []
     private var invitationsSeenWhileSending: Set<String> = []
@@ -161,11 +170,10 @@ final class CallStore {
             $0.channel_id == id && $0.status == "pending" && (ZooDate.parse($0.expires_at) ?? .distantPast) > .now
         }
         withheldInvitations.removeAll { $0.channel_id == id }
-        invitations.append(contentsOf: restored.filter { $0.invitee_id == userID })
+        updateIncoming(pendingIncoming + restored.filter { $0.invitee_id == userID })
         outgoingInvitations.append(contentsOf: restored.filter {
             $0.inviter_id == userID && cancelledInvitationExpirations[$0.id] == nil
         })
-        onInvitationsChanged?(invitations)
     }
 
     func revokeChannel(_ id: String) {
@@ -173,7 +181,7 @@ final class CallStore {
         activeCallsGeneration = UUID()
         activeCallParticipantCounts[id] = nil
         if retryChannel?.id == id { retryChannel = nil }
-        invitations.removeAll { $0.channel_id == id }
+        updateIncoming(pendingIncoming.filter { $0.channel_id != id })
         outgoingInvitations.removeAll { $0.channel_id == id }
         submittedInvitations.removeAll { $0.channel_id == id }
         withheldInvitations.removeAll { $0.channel_id == id }
@@ -181,7 +189,6 @@ final class CallStore {
             finish()
             error = "この会話にアクセスできなくなったため、通話を終了しました。"
         }
-        onInvitationsChanged?(invitations)
     }
 
     func refreshActiveCalls() async {
@@ -223,6 +230,7 @@ final class CallStore {
                requiresLiveActivity: Bool = false) -> Task<Void, Never>? {
         guard active, self.channel == nil, channel.canCall, !revokedChannelIDs.contains(channel.id),
               canStart?(systemAudio) != false else { return nil }
+        microphoneTest.stop()
         onWillStart?()
         let callID = UUID()
         let session = callID.uuidString.lowercased()
@@ -381,6 +389,9 @@ final class CallStore {
 
     // MARK: - 映像（docs/calls.md「ビデオと画面共有」）
 
+    var qualityLimit: CallQualityLevel = .high {
+        didSet { media?.setQualityLimit(qualityLimit) }
+    }
     /// カメラのボタンを使えるか。mesh の部屋で、映像に対応した通話だけ。
     var videoAvailable: Bool { ready && roomMode != "sfu" && media?.videoAvailable == true }
 
@@ -402,7 +413,7 @@ final class CallStore {
         }
         if cameraOn, let track = media.localCamera {
             tiles.append(CallVideoTile(id: "own", track: track, name: "自分", kind: .own,
-                                       note: media.cameraTileQuality?.cameraNote))
+                                       note: media.cameraTileQuality?.cameraNote, hidesPreview: media.cameraTileQuality?.hidesPreview == true))
         }
         // 画面共有を先に、自分のカメラを最後に並べる。
         return tiles.filter { $0.kind == .screen } + tiles.filter { $0.kind == .camera } + tiles.filter { $0.kind == .own }
@@ -652,6 +663,7 @@ final class CallStore {
         peerStates = [:]; diagnostics = []; iceServerKinds = []; heartbeatRetrying = false; retryChannel = nil
         lastHeartbeatAt = nil; heartbeatFailures = 0; microphoneState = nil
         cameraTask?.cancel(); cameraTask = nil
+        qualityLimit = .high
         roomMode = "mesh"; cameraOn = false; cameraFront = true; cameraSwitchFailed = false; changingCamera = false; cameraError = nil
         pendingVideoState = nil; sendingVideoState = false
         retryMuted = false; retrySpeaker = false
@@ -750,14 +762,90 @@ final class CallStore {
         if case ZooError.expiredSession = error { onExpiredSession?() }
     }
 
+    /// 通話方式を確認している間も、VoIP 通知の着信を Shape で確認済みと扱う。
+    func checkingIncoming(_ id: UUID) -> Bool {
+        pendingIncoming.contains { UUID(uuidString: $0.id) == id && checkedModes[$0.id] == nil }
+    }
+
+    private func publishIncoming() {
+        invitations = pendingIncoming.filter { checkedModes[$0.id] == .supported }
+        unsupportedInvitations = pendingIncoming.filter { checkedModes[$0.id] == .unsupported }
+        if !invitations.isEmpty { microphoneTest.stop() }
+        if active { onInvitationsChanged?(invitations) }
+    }
+
+    /// 認証更新を待つ時間も含める。共有の更新タスクは止めず、期限後の結果は捨てる。
+    private static func incomingMode(_ checker: any CallInvitationModeChecking, channelID: String) async throws -> IncomingMode {
+        let (results, continuation) = AsyncThrowingStream<IncomingMode, Error>.makeStream()
+        let lookup = Task {
+            do {
+                let unsupported = try await checker.isSFURoom(channelID: channelID)
+                continuation.yield(unsupported ? .unsupported : .supported)
+            } catch ZooError.expiredSession {
+                continuation.finish(throwing: ZooError.expiredSession)
+            } catch ZooError.rejected(let status, _) where status == 403 || status == 404 {
+                continuation.yield(.unavailable)
+            } catch {
+                continuation.yield(.supported)
+            }
+        }
+        let deadline = Task {
+            try await Task.sleep(for: .seconds(2))
+            continuation.yield(.supported)
+        }
+        defer { lookup.cancel(); deadline.cancel(); continuation.finish() }
+        for try await result in results { return result }
+        throw CancellationError()
+    }
+
+    private func updateIncoming(_ rows: [CallInvitation]) {
+        pendingIncoming = rows
+        let ids = Set(rows.map(\.id))
+        checkedModes = checkedModes.filter { ids.contains($0.key) }
+        for id in Array(checks.keys) where !ids.contains(id) {
+            checks.removeValue(forKey: id)?.cancel()
+        }
+        for row in rows where checks[row.id] == nil && checkedModes[row.id] == nil {
+            guard let checker = client as? any CallInvitationModeChecking else {
+                checkedModes[row.id] = .supported
+                continue
+            }
+            guard (ZooDate.parse(row.expires_at) ?? .distantPast) > .now else { continue }
+            checks[row.id] = Task { [weak self] in
+                let mode: IncomingMode
+                do {
+                    mode = try await Self.incomingMode(checker, channelID: row.channel_id)
+                } catch {
+                    guard let self, active, !Task.isCancelled else { return }
+                    checks[row.id] = nil
+                    checkedModes[row.id] = .unavailable
+                    if case ZooError.expiredSession = error { onExpiredSession?() }
+                    return
+                }
+                guard let self, active, !Task.isCancelled else { return }
+                checks[row.id] = nil
+                checkedModes[row.id] = mode
+                publishIncoming()
+            }
+        }
+        publishIncoming()
+    }
+
     func runInvitations() async {
-        while active, !Task.isCancelled {
+        let run = UUID()
+        invitationRun = run
+        defer {
+            if invitationRun == run {
+                for check in checks.values { check.cancel() }
+                checks.removeAll()
+            }
+        }
+        while active, invitationRun == run, !Task.isCancelled {
             do {
                 try await client.observeCallInvitations { [weak self] values in
-                    guard let self, active, !Task.isCancelled else { return }
+                    guard let self, active, invitationRun == run, !Task.isCancelled else { return }
                     withheldInvitations = values.filter { revokedChannelIDs.contains($0.channel_id) }
-                    invitations = values.filter { $0.invitee_id == userID && $0.status == "pending" && !revokedChannelIDs.contains($0.channel_id) }
-                    onInvitationsChanged?(invitations)
+                    updateIncoming(values.filter { $0.invitee_id == userID && $0.status == "pending" && !revokedChannelIDs.contains($0.channel_id) })
                     cancelledInvitationExpirations = cancelledInvitationExpirations.filter { $0.value > .now }
                     outgoingInvitations = values.filter {
                         $0.inviter_id == userID && $0.status == "pending" && cancelledInvitationExpirations[$0.id] == nil
@@ -768,11 +856,12 @@ final class CallStore {
                     submittedInvitations.removeAll { receivedIDs.contains($0.id) || (ZooDate.parse($0.expires_at) ?? .distantPast) <= .now }
                 }
             } catch {
-                guard active, !Task.isCancelled else { return }
-                invitations = []
-                withheldInvitations = []
-                outgoingInvitations.removeAll { (ZooDate.parse($0.expires_at) ?? .distantPast) <= .now }
+                guard active, invitationRun == run, !Task.isCancelled else { return }
                 if case ZooError.expiredSession = error { onExpiredSession?(); return }
+                // 購読エラーは取消を意味しない。再同期まで期限内の着信と判定結果を残す。
+                updateIncoming(pendingIncoming.filter { (ZooDate.parse($0.expires_at) ?? .distantPast) > .now })
+                withheldInvitations.removeAll { (ZooDate.parse($0.expires_at) ?? .distantPast) <= .now }
+                outgoingInvitations.removeAll { (ZooDate.parse($0.expires_at) ?? .distantPast) <= .now }
             }
             do { try await Task.sleep(for: .seconds(3)) } catch { return }
         }
@@ -785,7 +874,7 @@ final class CallStore {
             do {
                 try await client.answerCallInvitation(id: invitation.id, accept: false)
                 guard active, !Task.isCancelled else { return }
-                invitations.removeAll { $0.id == invitation.id }
+                updateIncoming(pendingIncoming.filter { $0.id != invitation.id })
                 withheldInvitations.removeAll { $0.id == invitation.id }
                 return
             } catch {
@@ -879,10 +968,72 @@ final class CallStore {
     }
 
     func shutdown() {
+        microphoneTest.stop()
         recovery?.cancel()
-        active = false; finish(); invitations = []; outgoingInvitations = []; cancelledInvitationExpirations = [:]
+        active = false; finish(); updateIncoming([]); outgoingInvitations = []; cancelledInvitationExpirations = [:]
         withheldInvitations = []
         activeCallParticipantCounts = [:]
         error = nil; showingCall = false
+    }
+}
+
+/// 通話・着信が音声セッションを設定する前に、テスト用の入力と設定を同期的に解放する。
+@Observable @MainActor
+final class CallMicrophoneTest {
+    private(set) var running = false
+    private(set) var level: Float = 0
+    private(set) var failure: String?
+    @ObservationIgnored private var task: Task<Void, Never>?
+    @ObservationIgnored private var releaseAudio: (() -> Void)?
+
+    func stop() {
+        task?.cancel()
+        task = nil
+        releaseAudio?()
+        releaseAudio = nil
+        running = false
+        level = 0
+    }
+
+    func start() {
+        guard !running else { return }
+        running = true
+        failure = nil
+        task = Task {
+            let allowed = await AVAudioApplication.requestRecordPermission()
+            guard !Task.isCancelled else { return }
+            defer { if !Task.isCancelled { stop() } }
+            guard allowed else {
+                failure = "設定でマイクの使用を許可してください。"
+                return
+            }
+            let session = AVAudioSession.sharedInstance()
+            let category = session.category, mode = session.mode, options = session.categoryOptions
+            let (values, levels) = AsyncStream<Float>.makeStream(bufferingPolicy: .bufferingNewest(1))
+            let audio = NativeCallWaitingAudio(onLevel: { _ = levels.yield($0) })
+            releaseAudio = {
+                audio.stop()
+                levels.finish()
+                try? session.setActive(false, options: .notifyOthersOnDeactivation)
+                try? session.setCategory(category, mode: mode, options: options)
+            }
+            do {
+                try session.setCategory(.playAndRecord, mode: .voiceChat)
+                try session.setActive(true)
+                try audio.start { levels.finish() }
+                let timeout = Task {
+                    try await Task.sleep(for: .seconds(30))
+                    if !Task.isCancelled { self.stop() }
+                }
+                defer { timeout.cancel() }
+                for await value in values {
+                    try Task.checkCancellation()
+                    level = value
+                    try await Task.sleep(for: .milliseconds(100))
+                }
+            } catch {
+                if !Task.isCancelled { failure = "マイクを使用できませんでした。端末の設定を確認してください。" }
+            }
+        }
     }
 }

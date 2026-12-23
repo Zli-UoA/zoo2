@@ -41,6 +41,7 @@ data class CallPeerStats(
     val jitterMs: Double?,
     val inboundKbps: Double?,
     val outboundKbps: Double?,
+    val outboundLossRatio: Double? = null,
 )
 data class SipRegistration(val lineId: String? = null, val status: String = "offline")
 interface PhoneMedia {
@@ -87,6 +88,7 @@ class PhoneController(
     private val prepareCamera: suspend () -> Unit = {},
     /** 映像タイルの文言（WebView には翻訳がない）。キーは `video.ts` の `parseVideoLabels`。 */
     private val videoLabels: () -> Row = { obj() },
+    private val requestMicrophone: suspend () -> Unit = prepare,
 ) {
     private val lifetime = SupervisorJob(parent.coroutineContext[Job])
     private val scope = CoroutineScope(parent.coroutineContext + lifetime)
@@ -106,6 +108,30 @@ class PhoneController(
     var roomConnected by mutableStateOf(false); private set
     var participants by mutableStateOf<List<Row>>(emptyList()); private set
     var peerStates by mutableStateOf<Map<String, String>>(emptyMap()); private set
+    suspend fun prepareMicTest() {
+        check(lifetime.isActive && call == null)
+        requestMicrophone()
+        check(lifetime.isActive && call == null)
+    }
+    private val qualityLock = Mutex()
+    fun changeVideoQuality(mode: String) {
+        if (mode !in setOf("auto", "save", "voice") || !videoAvailable || sfuRoom) return
+        val engine = dm ?: return
+        val epoch = callEpoch
+        // 映像設定だけを直列化する。WebView の応答待ちでもミュートを妨げない。
+        scope.launch {
+            qualityLock.withLock {
+                if (epoch != callEpoch || dm !== engine || !videoAvailable || sfuRoom || mode == videoQuality) return@withLock
+                try {
+                    engine.command("video.quality", obj("mode" to mode))
+                    if (epoch == callEpoch && dm === engine && !sfuRoom) videoQuality = mode
+                } catch (failure: Exception) {
+                    if (failure is CancellationException && failure !is TimeoutCancellationException) throw failure
+                    if (epoch == callEpoch && dm === engine && !sfuRoom) error = true
+                }
+            }
+        }
+    }
     /** 通信状況のシートを開いている間だけ届く（[watchDiagnostics]）。キーは session ID、SFU は `sfu-0` など。 */
     var peerStats by mutableStateOf<Map<String, CallPeerStats>>(emptyMap()); private set
     var micTrackState by mutableStateOf<String?>(null); private set
@@ -122,6 +148,7 @@ class PhoneController(
     var inviteError by mutableStateOf(false); private set
     var roomFull by mutableStateOf(false); private set
     /** この通話で映像を送受信できる（エンジンの検査が通った）。 */
+    var videoQuality by mutableStateOf("auto"); private set
     var videoAvailable by mutableStateOf(false); private set
     /** SFU の部屋（映像を送れない。docs/calls-sfu.md）。 */
     var sfuRoom by mutableStateOf(false); private set
@@ -139,6 +166,11 @@ class PhoneController(
     var remoteVideoTiles by mutableStateOf(0); private set
     /** 映像の面（エンジンの WebView）を通話画面に出すか。 */
     val videoVisible: Boolean get() = remoteVideoTiles > 0 || cameraOn
+    /**
+     * 映像タイルを横向きの全画面で出している（エンジンの WebView のタイルのボタンで開き、`video_fullscreen` で届く）。
+     * 通話画面はこの間だけ横向きにして映像だけを出す。閉じるのは WebView のボタン・[exitVideoFullscreen]・通話の終了。
+     */
+    var videoFullscreen by mutableStateOf(false); private set
     private val cameraLock = Mutex()
     private var cameraPending = 0
     /** 利用者がカメラを止めるたびに進める。取り消した開始・切り替えの応答で、状態をオンに戻さない。 */
@@ -190,6 +222,7 @@ class PhoneController(
     private var answeringInvite: String? = null
     private var setupExpiry: Job? = null
     private var inviteExpiry: Job? = null
+    private var inviteDeadline: TimeMark? = null
     private val seenInvites = linkedSetOf<String>()
     private val connectClock = heartbeatClock.markNow()
     /** 入室から最初の相手とつながるまでの計測。1 入室につき 1 回だけ送る（Web の `connect-timing.ts` と同じ決まり）。 */
@@ -345,7 +378,12 @@ class PhoneController(
         }
         if (call?.id != next.id) return
         val epoch = callEpoch
-        inviteExpiry = scope.launch { delay(((timestampMillis(pending.text("expires_at")) ?: now) - now).coerceIn(0, 30_000)); if (epoch == callEpoch && call?.status == "incoming" && answeringInvite == null) finishCall() }
+        val remaining = ((timestampMillis(pending.text("expires_at")) ?: now) - now).coerceIn(0, 30_000)
+        inviteDeadline = heartbeatClock.markNow() + remaining.milliseconds
+        inviteExpiry = scope.launch {
+            delay(remaining)
+            if (epoch == callEpoch && call?.status == "incoming" && answeringInvite == null) finishCall()
+        }
     }
     fun callDm(channelId: String, label: String, peerUserId: String? = null) =
         startRoom(channelId, label, "dm", peerUserId)
@@ -366,24 +404,34 @@ class PhoneController(
     fun answer() {
         val next = call?.takeIf { it.status == "incoming" } ?: return
         if (busy) return
-        if (next.kind != "sip") { answeringInvite = invite?.text("id"); connectTimer.start() }
+        val pendingId = invite?.text("id")
+        if (next.kind != "sip") connectTimer.start()
         val epoch = callEpoch
+        fun stillRinging(): Boolean {
+            if (epoch != callEpoch || call?.id != next.id || call?.status != "incoming") return false
+            if (next.kind == "sip") return true
+            if (pendingId != null && pendingId == invite?.text("id") && inviteDeadline?.hasPassedNow() == false) return true
+            finishCall()
+            return false
+        }
         operation(epoch) {
             prepare()
-            if (epoch != callEpoch) return@operation
+            if (!stillRinging()) return@operation
             if (next.kind == "sip") authorizeSip()
-            if (epoch != callEpoch) return@operation
+            if (!stillRinging()) return@operation
             telecom.startAudio(next.id)
-            if (epoch != callEpoch) return@operation
+            if (!stillRinging()) return@operation
             if (next.kind == "sip") {
                 call = call?.copy(status = "connecting")
                 sip?.command("phone.answer")
             } else {
                 val pending = invite ?: error("Invite ended")
+                // 自分の応答によって Shape から招待が消えるのは accept を送った後だけ。
+                answeringInvite = pendingId
                 val accepted = api("/api/call-invites/${pending.text("id").encodeURLPathPart()}/accept", "POST").jsonObject
                 if (!accepted.flag("ok") || accepted.text("channel_id") != next.target) error("Invalid invitation")
                 if (epoch == callEpoch) {
-                    inviteExpiry?.cancel(); invite = null; answeringInvite = null
+                    inviteExpiry?.cancel(); inviteDeadline = null; invite = null; answeringInvite = null
                     val room = next.copy(
                         status = "connecting",
                         label = next.channelLabel.ifBlank { next.label },
@@ -442,6 +490,7 @@ class PhoneController(
                                 }
                                 "peer_stats" -> updatePeerStats(payload)
                                 "video_available" -> videoAvailable = payload.flag("available")
+                                "video_fullscreen" -> videoFullscreen = payload.flag("on")
                                 "video_tiles" -> remoteVideoTiles = (payload["remote"] as? JsonPrimitive)?.intOrNull?.coerceAtLeast(0) ?: 0
                                 // 権限の取り消し・SFU への切り替えなどで、エンジンがカメラを止めた
                                 "camera_ended" -> cameraStopped(next.target, session, epoch)
@@ -793,6 +842,17 @@ class PhoneController(
     }
     /** アプリがバックグラウンドに移った。Android がカメラを止めるのを待たず、こちらから止める。 */
     fun stopCameraInBackground() { if (cameraOn || cameraBusy) stopCamera() }
+    /** 全画面の映像を閉じる（戻る操作・通話画面を離れたとき）。拡大はエンジンが 100% に戻す。 */
+    fun exitVideoFullscreen() {
+        if (!videoFullscreen) return
+        videoFullscreen = false
+        val engine = dm ?: return
+        scope.launch {
+            try { engine.command("video.fullscreen", obj("on" to false)) }
+            catch (cancel: CancellationException) { throw cancel }
+            catch (_: Exception) { }
+        }
+    }
     fun switchCamera() { if (cameraOn) setCamera(true, if (cameraFacing == "user") "environment" else "user") }
     fun clearCameraError() { cameraError = false }
     private fun cameraStopped(channel: String, session: String, epoch: Int) {
@@ -874,7 +934,7 @@ class PhoneController(
             id to CallPeerStats(
                 peer.text("connection_state"), peer.text("ice_state"), peer.textOrNull("candidate_type"),
                 peer.number("rtt_ms"), peer.number("loss_ratio"), peer.number("jitter_ms"),
-                peer.number("inbound_kbps"), peer.number("outbound_kbps"),
+                peer.number("inbound_kbps"), peer.number("outbound_kbps"), peer.number("outbound_loss_ratio"),
             )
         }.toMap()
         micTrackState = payload.textOrNull("mic_track_state")
@@ -908,14 +968,16 @@ class PhoneController(
         connectTimer.abandon()?.let(::sendCallConnect)
         peerCandidates.clear()
         remoteAudioLevel = 0f
-        ++callEpoch; inviteExpiry?.cancel(); inviteExpiry = null; invite = null; answeringInvite = null; setupExpiry?.cancel(); setupExpiry = null
+        ++callEpoch; inviteExpiry?.cancel(); inviteExpiry = null; inviteDeadline = null; invite = null; answeringInvite = null; setupExpiry?.cancel(); setupExpiry = null
         callJob?.cancel(); callJob = null; heartbeat?.cancel(); heartbeat = null
         roomConnected = false; participants = emptyList(); peerStates = emptyMap()
         peerStats = emptyMap(); micTrackState = null; iceServerKinds = emptyList(); heartbeatOkAt = null; heartbeatFailures = 0; heartbeatAgeSeconds = null
         outgoingExpiry?.cancel(); outgoingExpiry = null; outgoingDeadlines.clear()
         outgoingInvites = emptyList(); roomCapacity = 0; inviteBusy = false; inviteError = false
         callStateJob?.cancel(); callStateJob = null; callStateSending = false; cameraStopJob?.cancel(); cameraStopJob = null; cameraOnUnsent = false; cameraPending = 0
+        videoQuality = "auto"
         videoAvailable = false; sfuRoom = false; cameraOn = false; cameraFacing = "user"; cameraSwitchable = true; cameraBusy = false; cameraError = false; remoteVideoTiles = 0
+        videoFullscreen = false
         dm?.close(); dm = null; sessionId = null; call = null; busy = false; audioProcessingFailed = false; audioProcessingUnconfirmed = false
         if (previous != null) telecom.ended(previous.id)
     }

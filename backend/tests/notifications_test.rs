@@ -1,6 +1,8 @@
 #[path = "support/thread_db.rs"]
 mod thread_db;
 
+#[path = "support/test_db.rs"]
+mod test_db;
 use axum::{
     Router,
     body::{Body, to_bytes},
@@ -1227,7 +1229,7 @@ async fn test_bulk_notification_insert_projects_display_data_for_every_recipient
     send_message(&app, &author, &channel, &message, "一括通知", None).await?;
     let mut check_db = db.clone();
     let mut tx = check_db.transaction().await?;
-    let rows = backend::apps::query(
+    let rows = crate::test_db::query(
         &mut tx,
         "SELECT json_build_object('user_id', n.user_id, 'type', n.notification_type, \
                 'message_id', n.display_data->'message'->>'id', \

@@ -7,87 +7,41 @@ import XCTest
 /// `xcodebuild` からは `TEST_RUNNER_ZOO_IOS_CAPTURE_DIR` で渡す（接頭辞を外してテストに渡る）。
 /// 指定しない場合も、結果バンドル（`.xcresult`）に添付として残す。
 final class ScreenCaptureUITests: XCTestCase {
-    private static let channelID = "11111111-1111-4111-8111-111111111111"
-
-    override func setUp() {
-        super.setUp()
+    @MainActor
+    func testCaptureScreens() throws {
         continueAfterFailure = false
-    }
-
-    @MainActor
-    func testCaptureChannels() throws {
-        let app = launch()
-        XCTAssertTrue(app.buttons["new-conversation"].waitForExistence(timeout: 5))
-        try capture(app, name: "01-channels")
-    }
-
-    @MainActor
-    func testCaptureConversation() throws {
-        let app = launch()
-        app.buttons["channel-\(Self.channelID)"].tap()
-        XCTAssertTrue(app.staticTexts["こんにちは！ Zoo の iOS 版へようこそ。"].waitForExistence(timeout: 5))
-        XCTAssertTrue(composer(app).waitForExistence(timeout: 5))
-        try capture(app, name: "02-conversation")
-    }
-
-    @MainActor
-    func testCaptureConversationInDarkMode() throws {
-        let app = launch(dark: true)
-        app.buttons["channel-\(Self.channelID)"].tap()
-        XCTAssertTrue(app.staticTexts["こんにちは！ Zoo の iOS 版へようこそ。"].waitForExistence(timeout: 5))
-        XCTAssertTrue(composer(app).waitForExistence(timeout: 5))
-        try capture(app, name: "03-conversation-dark")
-    }
-
-    @MainActor
-    func testCaptureChannelDetails() throws {
-        let app = launch()
-        app.buttons["channel-\(Self.channelID)"].tap()
-        let header = app.buttons["channel-details"]
-        XCTAssertTrue(header.waitForExistence(timeout: 5))
-        header.tap()
-        XCTAssertTrue(app.navigationBars["チャンネル詳細"].waitForExistence(timeout: 5))
-        try capture(app, name: "04-channel-details")
-    }
-
-    @MainActor
-    func testCaptureDirectMessages() throws {
-        let app = launch()
-        selectTab("DM", in: app)
-        XCTAssertTrue(app.buttons["new-dm"].waitForExistence(timeout: 5))
-        try capture(app, name: "05-direct-messages")
-    }
-
-    @MainActor
-    func testCaptureNotifications() throws {
-        let app = launch()
-        selectTab("通知", in: app)
-        XCTAssertTrue(app.buttons["inbox-open-22222222-2222-4222-8222-222222222222"].waitForExistence(timeout: 5))
-        try capture(app, name: "06-notifications")
-    }
-
-    @MainActor
-    func testCaptureProfileAndSettings() throws {
-        let app = launch()
-        selectTab("プロフィール", in: app)
-        XCTAssertTrue(app.buttons["profile-edit"].waitForExistence(timeout: 5))
-        try capture(app, name: "07-profile")
-        app.buttons["workspace-settings"].tap()
-        XCTAssertTrue(app.navigationBars["設定"].waitForExistence(timeout: 5))
-        XCTAssertTrue(app.buttons["logout"].waitForExistence(timeout: 5))
-        try capture(app, name: "08-settings")
-    }
-
-    @MainActor
-    private func launch(dark: Bool = false) -> XCUIApplication {
-        let app = XCUIApplication()
-        // 端末の言語に依存せず、README のスクリーンショットと同じ日本語で表示する。
-        app.launchArguments = ["--uitesting-workspace", "-AppleLanguages", "(ja)", "-AppleLocale", "ja_JP"]
-        // 既定は端末の設定に従うので、ライトの画像もダーク設定の端末でダークにならないように明示する。
-        app.launchArguments += ["-zoo.appearance", dark ? "dark" : "light"]
-        app.launch()
-        XCTAssertTrue(app.buttons["channel-\(Self.channelID)"].waitForExistence(timeout: 10))
-        return app
+        let screens: [(name: String, ready: (XCUIApplication) -> XCUIElement)] = [
+            ("01-channels", { $0.buttons["channel-11111111-1111-4111-8111-111111111111"] }),
+            ("02-conversation", { self.composer($0) }),
+            ("03-conversation-dark", { self.composer($0) }),
+            ("04-channel-details", { $0.navigationBars["チャンネル詳細"] }),
+            ("05-direct-messages", { $0.buttons["new-dm"] }),
+            ("06-notifications", { $0.buttons["inbox-open-22222222-2222-4222-8222-222222222222"] }),
+            ("07-profile", { $0.buttons["profile-edit"] }),
+            ("08-settings", { $0.buttons["マイクをテスト"] }),
+            ("09-zap-catalog", { $0.descendants(matching: .any).matching(NSPredicate(format: "label CONTAINS %@", "予定ボード")).firstMatch }),
+        ]
+        XCTAssertEqual(Set(screens.map(\.name)).count, screens.count)
+        for (name, ready) in screens {
+            let app = XCUIApplication()
+            app.launchArguments = ["--uitesting-workspace", "--capture-screen=\(name)",
+                                   "-AppleLanguages", "(ja)", "-AppleLocale", "ja_JP",
+                                   "-zoo.appearance", name.hasSuffix("-dark") ? "dark" : "light"]
+            app.launch()
+            XCTAssertTrue(ready(app).waitForExistence(timeout: 15), name)
+            if name == "02-conversation" || name == "03-conversation-dark" {
+                XCTAssertTrue(app.staticTexts["こんにちは！ Zoo の iOS 版へようこそ。"].waitForExistence(timeout: 5))
+            }
+            try capture(app, name: name)
+            if name == "08-settings" {
+                XCTAssertTrue(app.revealLogoutButton().wait(for: \.isHittable, toEqual: true, timeout: 5))
+            }
+            app.terminate()
+        }
+        if let path = ProcessInfo.processInfo.environment["ZOO_IOS_CAPTURE_DIR"], !path.isEmpty {
+            let list = URL(fileURLWithPath: path).appendingPathComponent("screens.txt")
+            try (screens.map(\.name).joined(separator: "\n") + "\n").write(to: list, atomically: true, encoding: .utf8)
+        }
     }
 
     @MainActor
@@ -100,19 +54,8 @@ final class ScreenCaptureUITests: XCTestCase {
     }
 
     @MainActor
-    private func selectTab(_ title: String, in app: XCUIApplication) {
-        // iPadの上部タブはTabBarとして公開されないため、ボタンから取得する。
-        let tab = UIDevice.current.userInterfaceIdiom == .pad
-            ? app.buttons.matching(NSPredicate(format: "label == %@ AND identifier != 'BackButton'", title)).firstMatch
-            : app.tabBars.buttons[title]
-        XCTAssertTrue(tab.wait(for: \.isHittable, toEqual: true, timeout: 5))
-        tab.tap()
-        XCTAssertTrue(tab.wait(for: \.isSelected, toEqual: true, timeout: 5))
-    }
-
-    @MainActor
     private func capture(_ app: XCUIApplication, name: String) throws {
-        // 画面遷移のアニメーションが終わるまで待つ。
+        // 画像やフォントの描画が落ち着くまで待つ。
         _ = XCTWaiter.wait(for: [XCTestExpectation(description: "画面の表示を待つ")], timeout: 1)
         let screenshot = XCUIScreen.main.screenshot()
         let attachment = XCTAttachment(screenshot: screenshot)

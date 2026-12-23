@@ -4,9 +4,11 @@ ZooはAppの認証、操作API、イベント、対話画面を提供します�
 
 API定義は [apps.openapi.json](apps.openapi.json)、イベント形式は [app-events.schema.json](app-events.schema.json) を参照してください。
 
+Zoo の画面から操作するミニアプリの試作と設計は [ZAP](mini-apps.md) を参照してください。
+
 ## 最初のBotを動かす
 
-1. マイグレーションを適用してバックエンドとフロントを更新します。`make migrate` が新しいテーブル・トリガーを作成します。バックエンド本体がHTTPイベント配信ワーカーも起動します。環境変数 `APP_HTTP_DELIVERY_WORKER=false` を設定したプロセスはHTTP配信と配信履歴（30日保持）の削除を行いません（`zoo-dispatcher` への移行用）。配信はキューに溜まるだけで、配信ワーカーを持つプロセスが動けば再開します（配信の有効期限は作成から24時間で、過ぎた配信は自動では送られません）。在席・ステータス期限・リマインダーのメンテナンスと、WebSocket・OAuth・UI・レート制限などAPI側の期限切れ行の削除は、この設定にかかわらず動きます。値の書き間違いは有効扱いになり、警告をログに出します。
+1. マイグレーションを適用してバックエンド、Dispatcher、フロントを更新します。`make migrate` が新しいテーブル・トリガーを作成します。HTTP イベント配信と配信履歴の削除（30日保持）は Dispatcher、在席・ステータス期限・リマインダーと API 側の期限切れ行の削除は backend が担当します。
 2. 左レールの「App・連携」からAppを作成します。メンバーが開発者となり、設定をJSONで登録します。
 3. 「承認を申請」します。管理者は表示される権限と接続先を確認し、「承認してインストール」を選びます。承認は特定の設定リビジョンに対して行われます。
 4. Appを使うチャンネルでApp詳細を開き、「このチャンネルに追加」します。非公開チャンネルには、そのチャンネルへのアクセスと管理権限が必要です。
@@ -36,17 +38,35 @@ App設定の `scopes` は [OpenAPI の Manifest 定義](apps.openapi.json) に�
 
 設定の変更は新しいリビジョンを作り、再承認までAppを停止します。名前・説明・アイコンだけの変更では再承認しません。再承認時は古いトークンを失効させます（例外は[標準 App](#標準-app) の、scope を狭めない再承認）。「無効化」はトークンを失効させ、Botをチャンネルから外します。投稿履歴とプロフィールは保持します。API・継続中のShape・WebSocketも停止します。チャンネル退出時にも配信とShapeのアクセスを再確認します。
 
-開発者・管理者は `/api/apps/{id}/records/credentials` で認証情報のID・scope・状態を確認し（`expires_at` はアクセストークン、`refresh_expires_at` は refresh token の期限で、後者までは失効しない限り新しいトークンを発行できます）、`DELETE /api/apps/{id}/credentials/{credential}` で個別失効できます。秘密値は一覧へ返しません。設定履歴は `records/versions`、監査履歴は `records/audit` です。
+開発者・管理者・コラボレーターは `/api/apps/{id}/records/credentials` で認証情報のID・scope・状態を確認し（`expires_at` はアクセストークン、`refresh_expires_at` は refresh token の期限で、後者までは失効しない限り新しいトークンを発行できます）、`DELETE /api/apps/{id}/credentials/{credential}` で個別失効できます。秘密値は一覧へ返しません。設定履歴は `records/versions`、監査履歴は `records/audit` です。
 
 設定の保存（`PATCH /api/apps/{id}`）は名前・説明・アイコン・`bot_username`・manifest の全体を置き換えます。一部の項目だけを送ると、残りは既定値になります。管理画面などで同時編集を防ぐには、`GET /api/apps/{id}` の `updated_at` を `expected_updated_at` として送ります。その後に別の保存があると 409 を返し、上書きしません。応答の `updated_at` を次の保存に使えます。
 
-`GET /api/apps/{id}` は開発者・管理者に `installation` も返します。承認済みインストールの `revision`・`active`・`transport`・`event_url`・`endpoint_verified_at`・`rate_limit_per_minute` で、編集中の `manifest` とは再承認まで異なる場合があります。配信と受信 URL の検証は `installation` 側の設定を使います。未承認の App では `null` です。詳細には Bot ユーザーの現在の `bot_username` も含まれます。
+`GET /api/apps/{id}` は、呼び出した利用者が開発者・管理者・コラボレーターのどれかかを `can_manage` で返します（一覧 `GET /api/apps` の各行と同じ判定です）。Web の管理画面は、起動時に取った管理者フラグではなくこの値で、設定を開けるか閲覧専用かを決めます。開発者・管理者・コラボレーターには `installation` も返します。承認済みインストールの `revision`・`active`・`transport`・`event_url`・`endpoint_verified_at`・`rate_limit_per_minute` で、編集中の `manifest` とは再承認まで異なる場合があります。配信と受信 URL の検証は `installation` 側の設定を使います。未承認の App では `null` です。詳細には Bot ユーザーの現在の `bot_username` も含まれます。
+
+### コラボレーター
+
+App は、開発者（作成者）と管理者に加えて、**コラボレーター**にも管理を任せられます。
+
+| 役割 | 判定 | できること |
+| --- | --- | --- |
+| 開発者 | `apps.owner_id` | 承認以外のすべて（App の削除、コラボレーターの追加・削除を含む） |
+| 管理者 | ワークスペース管理者 | すべて（承認は管理者だけ） |
+| コラボレーター | `app_collaborators` の行 | 設定の編集、承認の申請（承認するのは管理者だけ）、無効化、トークン発行・失効、配信の確認・再送、メトリクス、設定・監査の履歴、Webhook の関連付け |
+
+- コラボレーターにできないのは、**App の削除、コラボレーターの追加・削除（自分を外すことだけはできます）、承認（`install`）**です。所有権の移譲はありません。
+- 追加できるのは、停止されていない人間のメンバーです（Bot と開発者自身は不可）。標準 App には付けられません。1 つの App に最大 20 人で、追加は冪等です。
+- API: `GET /api/apps/{id}/collaborators`（開発者・管理者・コラボレーター）、`PUT /api/apps/{id}/collaborators/{user}`（追加。開発者・管理者）、`DELETE /api/apps/{id}/collaborators/{user}`（開発者・管理者。コラボレーター本人は自分だけ）。
+- 監査履歴（`records/audit`）には `collaborator.added` と `collaborator.removed` が、操作した人（`actor_id`）と対象（`target_user_id`）つきで残ります。すでにいる人の追加と、いない人の削除は記録しません。
+- `GET /api/apps` の各行と `GET /api/apps/{id}` は、呼び出した利用者の `can_manage` と `role`（`owner`・`admin`・`collaborator`。管理できなければ `null`）を返します。権限の判定は、バックエンドは `apps::app_role`（一覧の SQL は `ROLE_SQL`）、Web は `appAccess` に集約しています。
+- 管理画面の「コラボレーター」から追加・削除します。App の管理画面は Web 専用なので、ほかのクライアントに変更はありません。
 
 ### 標準 App
 
 Zoo に同梱する App です。`apps.system_key` に固定の名前が入り（一般の App は `null`）、`GET /api/apps` と `GET /api/apps/{id}` の `system_key` で区別できます。今は `zoobot`（Zoo Bot。リマインダー `/remind`。本体は外部 App として別プロセスで動きます）だけです。ヘルプのコマンドは、zoobot が実装してから manifest に足します（後続の PR。実装していないコマンドを候補に出さないため）。
 
 - **登録**: マイグレーション `20261213020000_zoobot_standard_app` が、Bot ユーザー（ユーザー名 `zoobot`、表示名 `Zoo Bot`）と App を**承認待ち（`pending`）**で作ります。強い scope（`messages:read.addressed`・`messages:write.unjoined` など）をマイグレーションが勝手に承認済みにしないため、管理者が App 管理画面で承認してインストールします。ユーザー名 `zoobot` は予約語で、利用者も一般の App の Bot も使えません。**既に `zoobot` という名前の利用者がいると、マイグレーションは明確なエラーで止まります**（黙って名前を奪いません）。その利用者の名前を変えてから適用し直してください。Bot は承認されるまでメンションできません（承認でトリガー `sync_app_profile` が `bot_mentionable` を立てます）。
+- **アイコン**: zoobot のアイコンは Zoo 本体と同じ `frontend/public/icons/icon-192.png`（PWA のアイコン）で、マイグレーション `20261216020000_zoobot_icon` が `apps.icon_url` に相対パス `/icons/icon-192.png` を入れます（Bot ユーザーの `avatar_url` はトリガー `sync_app_profile` が同じ値にします）。外部 URL は使いません。名前・説明・アイコンだけの変更なので、再承認は要らず `revision` と `status` も変えません。`icon_url` が NULL の行だけを更新するので、すでに値があれば上書きしません（標準 App は API から変えられないため、通常は NULL です）。画像は不透明な PNG で、ライト・ダークとも同じ見た目です。クライアントは `/icons/` 配下の相対パスを同じオリジンから読み（Web の `AppAvatar`）、iOS は接続先のサーバーを補います（`Person.resolved(relativeTo:)`）。Android は既存の `timelineImageUrl` が相対パスに接続先を補って表示します（変更なし）。TUI はアバター画像を表示しません。
 - **設定**: 名前・説明・アイコン・manifest は Zoo のマイグレーションが管理し、`PATCH /api/apps/{id}` は 403 です。DB のトリガー `apps_keep_system` も、`system_key` のある行の名前・説明・アイコン・manifest・`revision`・`system_key`・所有者・Bot の変更を拒否し（旧 backend の `PATCH` も止まります）、`users_keep_system_bot` が Bot のユーザー名の変更を拒否します。状態（`status`。承認・無効化）は変えられます。manifest を変えるマイグレーションは、同じトランザクションの先頭で `SET LOCAL zoo.system_app_migration = 'on';` としてから、`manifest` を書き換え、`revision` を 1 つ上げ、`status` を `pending` にします（管理者の再承認までは止まります。Atlas はマイグレーションのファイルを 1 トランザクションで流すので、`SET LOCAL` はそのファイルの中だけで効きます）。
 - **削除と無効化**: 削除（`actions/delete`）は 403 です（DB のトリガー `apps_keep_system` も、`deleted_at` を入れる更新を、`zoo.system_app_migration` の指定があっても拒否します）。無効化はできます。無効化すると、一般の App と同じく、トークンが失効し、Bot はすべてのチャンネルと DM から外れ、投稿グラントも失効します。再び使うには、`submit` → 承認 → トークンの発行（`actions/token`）が要ります。
 - **再承認で資格情報を保つ**: 有効なインストールの scope を**狭めない**（承認済みの scope をすべて含む）manifest を再承認したときは、発行済みの資格情報（と OAuth の code）を失効させません（監査履歴に `install.credentials_kept`）。外部プロセスの Secret を差し替えずに manifest を更新するためです。承認待ちの間は、トークンは使えません。App のトークンで呼ぶ App API（`/api/apps/v1`。OpenAPI の `appBearer`）に期限内のアクセストークンを送ったときと、更新トークンの交換（`POST /api/apps/oauth/token` の `grant_type=refresh_token`）に使用済みでない更新トークンを送ったときだけ、恒久的な拒否（401）と分けて **403 `APP_PENDING_APPROVAL`** を返します（更新トークンは使用済みにしません）。利用者・管理者のトークンで呼ぶ API（App の管理・承認など）の 403 は権限不足で、承認を待っても変わりません。App は資格情報を捨てずに待ち、承認の後に同じ資格情報で使い直せます（期限の切れたアクセストークンは 401 なので、SDK は更新を試み、更新が 403 `APP_PENDING_APPROVAL` になります）。失効・無効化・期限切れの資格情報は、承認待ちでも 401 です。再承認のあと、Bot の資格情報を更新（`grant_type=refresh_token`）すると、足された scope を含む承認済みの scope のトークンになります（一般の App と利用者の委任の資格情報は、元の scope のままです）。scope を狭める再承認では、一般の App と同じく失効させます。投稿グラントは、どの App でも、無効化と `messages:write.unjoined` を外す再承認でだけ失効します。再承認の前に配信したイベントは、これまでどおり未 ACK のものを期限切れにし、イベント文脈にも使えません。
@@ -163,6 +183,7 @@ scope `messages:write.unjoined`（`messages:write` も必要。無いと manifes
 | `{"event_id":"…"}` | 同じチャンネルで配信された `command.invoked`・`shortcut.invoked`・`action.invoked`・`view.submitted`・`app.mentioned` | 最初の配信（claim）から 15 分、1 イベントにつき投稿・編集・部品の差し替えの合計 3 回 | イベントを起こした利用者 |
 | `{"grant_id":"…"}` | `POST /api/apps/v1/post-grants` で作った投稿許可 | 400 日。回数の上限なし | 許可を作った利用者 |
 
+- **イベントの期限**: 最初に配信キューから取得した時点で 15 分の計測が始まります。送信直前の再確認で配信が見送られても、自動・手動の再送で期限は延びません。期限を過ぎた場合は利用者が操作をやり直してください。
 - **投稿許可**: `POST /api/apps/v1/post-grants` に `{"event_id":"…"}` を送ると、そのイベントのチャンネルだけを対象にした許可を作ります。根拠になれるのは、初めて配信してから 15 分以内の `command.invoked`・`shortcut.invoked`・`action.invoked`・`view.submitted` だけです（`app.mentioned` は 403 `APP_CONTEXT_INVALID`）。同じイベントからは同じ許可を返します。`GET /api/apps/v1/post-grants?after=&limit=`（id 順、既定 100 件・最大 200 件、`next_after` で続き）で一覧、`DELETE /api/apps/v1/post-grants/{id}` で取り消します。作成・一覧・取り消しは Bot のトークンだけで、ユーザー代理トークンは 403 です（許可はインストール単位なので、代理トークンに他の利用者の許可を見せない）。作成は App の承認・無効化と直列にし、作成の時点で App が有効で scope があることを確かめ直します。
 - **「15 分・3 回」が効く範囲**: 利用者の操作（`command.invoked`・`shortcut.invoked`・`action.invoked`・`view.submitted`）は、1 回で投稿許可を作れます。許可は 400 日、回数の上限なく使えるので、操作を根拠にした投稿では、15 分・3 回の制限は実質的に App の自主的な選択です。この制限が必ず効くのは、投稿許可を作れない `app.mentioned` だけです。投稿許可は利用者の 1 回の操作で成立する設計で、承認画面の警告にもこの点を書いています。
 - **件数の上限**: 取り消していない投稿許可は、1 インストールにつき 1,000 件までです（期限切れで、まだ失効の処理をしていないものを含む）。超えると 409 `APP_GRANT_LIMIT`（`limit` に上限）で、要らなくなった許可を `DELETE` で取り消すと作れます。同じイベントからの要求は、上限に達していても既存の許可を返します。上限は、App を無効にしたときや scope を外したときに一括で取り消す行数の上限にもなります。
@@ -301,36 +322,27 @@ External Select（1001、Slack の `external_select`）は、利用者の入力�
 
 ## 配信プロセス（zoo-dispatcher）
 
-HTTP App へのイベント送信は、backend から独立した `zoo-dispatcher`（`zoo_dispatcher` バイナリ。backend と同じイメージに入っています）に分けて動かせます。外向きの HTTP 送信を 1 か所に集め、API と配信の障害・スケールを切り離すためです。
+HTTP App へのイベント送信は、backend から独立した `zoo-dispatcher`（`zoo_dispatcher` バイナリ。backend と同じイメージに入っています）で動かします。外向きの HTTP 送信を 1 か所に集め、API と配信の障害・スケールを切り離すためです。
 
 | 環境変数 | 対象 | 内容 |
 |---|---|---|
 | `DATABASE_URL` / `POSTGRES_*` | dispatcher | 接続先。LISTEN を使うため、トランザクションプールのプーラーを経由しない直接接続にする（経由しても配信は 3 秒ポーリングで動く） |
-| `DB_MAX_POOL_SIZE` | dispatcher・backend | DB 接続プールの上限（未設定なら 10）。以前はドライバの既定（論理 CPU 数 × 2）で、CPU の limit が無い Pod ではノードの CPU 数で決まっていた。不正な値は警告を出して既定値になる。`http_pass` は最大 8 インストール × 16 件の claim を同時に出すので、Postgres の `max_connections` が小さい環境では絞る。LISTEN 用の接続はこのプールの外で、dispatcher は 1 本（`app_delivery`）、backend は最大 2 本（`zoo_call_events` と `home_timeline`。`home_timeline` はホーム通知が一度でも購読されると開き、購読者がいなくなってもプロセスが終了するまで維持する。backend ごとに共有され、購読者の数では増えない）。backend の HTTP 配信（`APP_HTTP_DELIVERY_WORKER`）はポーリングで、`app_delivery` を LISTEN しない。プールの上限は DB の総接続数ではない |
+| `DB_MAX_POOL_SIZE` | dispatcher・backend | DB 接続プールの上限（未設定なら 10）。以前はドライバの既定（論理 CPU 数 × 2）で、CPU の limit が無い Pod ではノードの CPU 数で決まっていた。不正な値は警告を出して既定値になる。`http_pass` は最大 8 インストール × 16 件の claim を同時に出すので、Postgres の `max_connections` が小さい環境では絞る。LISTEN 用の接続はこのプールの外で、dispatcher は 1 本（`app_delivery`）、backend は最大 2 本（`zoo_call_events` と `home_timeline`。`home_timeline` はホーム通知が一度でも購読されると開き、購読者がいなくなってもプロセスが終了するまで維持する。backend ごとに共有され、購読者の数では増えない）。プールの上限は DB の総接続数ではない |
 | `DISPATCHER_PORT` / `DISPATCHER_HOST` | dispatcher | `/healthz`・`/metrics` の待ち受け（既定 8081 / 0.0.0.0）。配信ループが終わると `/healthz` は 503 を返す。不正な値・`0`・解決できないホスト・使用中のポートは、配信を始める前に起動エラーになる。Kubernetes で Service 名を `dispatcher` にすると `DISPATCHER_PORT=tcp://…` が注入されて起動エラーになるので、Deployment に `enableServiceLinks: false` を付ける |
 | `DISPATCHER_TOKEN` | dispatcher・backend | 内部 API の共有トークン。dispatcher 側が未設定なら内部 API は無効 |
 | `DISPATCHER_URL` | backend | challenge 検証を委譲する dispatcher の URL。未設定なら backend が自分で送る |
-| `APP_HTTP_DELIVERY_WORKER` | backend | `false` で backend の HTTP 配信と配信履歴の削除を止める（API 側の期限切れ削除は止まらない） |
 
-**ローカルで動かす**: `make db-up && make migrate` のあと、別々のターミナルで `APP_HTTP_DELIVERY_WORKER=false make backend-dev` と `make dispatcher-dev` を実行します。challenge 検証も dispatcher 経由にするには、**両方に同じトークン**を渡します（dispatcher 側が未設定だと内部 API が無効のままで、検証は 503 になります）。例: `DISPATCHER_TOKEN=dev-token make dispatcher-dev` と、`DISPATCHER_URL=http://127.0.0.1:8081 DISPATCHER_TOKEN=dev-token APP_HTTP_DELIVERY_WORKER=false make backend-dev`。分離しない場合は従来どおり `make backend-dev` だけで配信まで動きます。
+ローカルでは `make db-up && make migrate` のあと、別々のターミナルで `make backend-dev` と `make dispatcher-dev` を実行します。challenge 検証を委譲する場合は両方に同じ `DISPATCHER_TOKEN` を渡し、backend に `DISPATCHER_URL=http://127.0.0.1:8081` を設定します。
 
-**本番の移行順**:
+Dispatcher が停止すると、配信はキューに溜まり、復旧後に再開します。API は配信を引き取りません。
 
-1. インフラ側で DB ロール `zoo_dispatcher`（`LOGIN`、パスワード付き）を先に作る（アプリ用ロールにはロールを作る権限がないため。下の「DB ロール」の節を参照）。
-2. マイグレーションを適用する（NOTIFY トリガーと配信用ロールの権限。どちらも追加のみで、旧 backend のまま動く）。
-3. dispatcher を起動して確認する。(a) `/healthz` が 200 を返す。(b) テスト用の App に、複数件（たとえば 10 件以上）のイベントを続けて流し、dispatcher の `zoo_dispatch_attempts_total` が増える、または dispatcher のログに `App event claimed` が出る（この間は backend のワーカーも配信しているので、1 件だけだと backend が先に配信して dispatcher の値が増えないことがある。配信が無い時間帯も増えない）。`zoo_dispatch_queue_depth` は、backend のワーカーも配信している間は滞留がもともと少ないので、確認には向かない。この間、backend のワーカーと dispatcher が同時に動くが、`FOR UPDATE SKIP LOCKED` とインストール単位の advisory lock により同じ配信を二重に取らない。
-4. backend に `APP_HTTP_DELIVERY_WORKER=false` を設定して再起動する。
-5. （任意）`DISPATCHER_URL` と `DISPATCHER_TOKEN` を設定し、challenge 検証を dispatcher に移す（トークンを持つ dispatcher を先に出し、そのあとに backend へ設定する。逆だとその間 challenge 検証が 503 になる）。
-6. （任意）インフラ側で backend の外向き通信を絞る。**5 を済ませ、dispatcher 経由で検証できることを確かめてから行う**（5 が無いと challenge 検証は backend が自分で送ろうとして失敗する。`DISPATCHER_URL` と `DISPATCHER_TOKEN` は片方だけだと設定なし扱いで backend が送る）。ただし backend は App の配信先以外にも外へ出る（ActivityPub の配送・取得、Web Push、S3、OIDC）ので、「dispatcher だけが外へ出る」状態にはできません。NetworkPolicy は宛先の用途（App の配信先か、ActivityPub か）を区別できないので、塞ぐなら、backend に必要な宛先（ActivityPub の連合先、Web Push のサービス、S3、OIDC）を許可リスト（FQDN ポリシーが使える CNI なら FQDN、そうでなければ egress プロキシ）で持つ形になります。連合先は事前に決まらないため、実質的には App の配信先だけを選んで塞ぐことはできず、この手順は連合を使わない構成向けです。
-
-**戻し方と障害時**: backend の `APP_HTTP_DELIVERY_WORKER` は起動時に読むので、外して**再起動**すれば backend が配信を再開します。手順 5 まで進めた環境では `DISPATCHER_URL`（と `DISPATCHER_TOKEN`）も外してください（そうしないと challenge 検証は dispatcher に委譲されたままで、dispatcher が 0 台の間は 503 になります）。手順 6 まで進めた環境では、さらに外向きの許可も元に戻してください（そうしないと backend の配信は外へ出られず失敗し、`attempts` と `available_at` を消費します）。dispatcher が 0 台でも API は動き、配信はキューに溜まり、dispatcher が戻れば送られます。例外が 2 つあります。
-
-- 手順 5 のあとに dispatcher が 0 台だと、`actions/verify-endpoint` は 503 を返します（backend 自身には切り替えません）。
+- challenge 検証を委譲している場合、Dispatcher の停止中は `actions/verify-endpoint` が 503 を返します。
 - 配信には有効期限（作成から 24 時間）があり、それを過ぎた配信は取り直されず、`zoo_dispatch_queue_depth` にも数えられません。24 時間を超えて dispatcher を止めないでください（配信履歴の削除も止まります。API 側の期限切れ行の削除は backend が続けます）。期限切れの配信は、App の開発者・管理者が `POST /api/apps/{id}/deliveries/{delivery}/retry`（期限を 24 時間延ばして送り直す）で再送でき、`/api/apps/metrics` では `failed` に数えられます。
+- API は未 ACK の配信を期限順に 256 件ずつ確認し、期限切れの配信と削除済み投稿の配信を取得対象から外します。履歴は残ります。投稿が残っている場合、自然に期限が切れた配信は手動再送で取得対象に戻ります。投稿が削除されている場合、手動再送で期限を更新しても元の投稿は配信されません。再送時にも現在の公開状態と権限を確認します。削除通知に本文は含めません。メタデータだけを削除した場合、投稿が残っていて `metadata:read` が有効な間は `message.metadata_deleted` に `previous_metadata` を含めます。暗号化投稿の削除通知は [E2EE の契約](e2ee.md) に従い、暗号文を null にします。
 
 配信は at-least-once で順序保証なし、署名は従来どおり `v1:<timestamp>:<raw body>` の HMAC-SHA256 です。dispatcher は SIGTERM を受けると、新しいリースを取らなくなり（実行中のバッチも、送信枠の待ちの後も claim の前に打ち切ります）、取得済みの送信を最大 8 秒待ちます（Pod の `terminationGracePeriodSeconds` はこれより長くしてください）。待ちきれなかった配信は HTTP のリース（5 秒。送信の 3 秒タイムアウトに ACK の余裕を足したもの）が切れますが、再送は失敗時のバックオフ（試行回数に応じて 2 秒から最大 1 時間）が明けてからです。
 
-**監視**: `/metrics` に `zoo_dispatch_attempts_total{result,status_class}`、`zoo_dispatch_latency_seconds`（作成から ACK まで）、`zoo_dispatch_queue_depth`、`zoo_dispatch_oldest_pending_seconds`、`zoo_dispatch_circuit_open{host}`（開放中の上位 20 件）、`zoo_dispatch_circuit_open_hosts`（開放中のホスト数）があります。ブレーカーの状態はプロセスごとなので、`zoo_dispatch_circuit_open` と `zoo_dispatch_circuit_open_hosts` を複数レプリカで集計するときは `sum` にせず `max` にしてください（同じホストを複数のレプリカが数えて過大になります）。`zoo_dispatch_queue_depth` と `zoo_dispatch_oldest_pending_seconds` は DB 全体の値で、各レプリカが同じクエリで 15 秒ごとに計測するので、複数台の集計は `sum` にせず、`zoo_dispatch_queue_depth` は `max`（または `avg`）、`zoo_dispatch_oldest_pending_seconds` は `max` にしてください（計測に失敗したレプリカは警告 `Queue metrics refresh failed` を出して前回の値のままです）。`zoo_dispatch_latency_seconds` のバケットは配信の有効期限（24 時間）に合わせて 24 時間まであります。手動で再送した配信は作成時刻から数えるので、24 時間を超えて `+Inf` にだけ入ることがあります（`zoo_dispatch_oldest_pending_seconds` も同様）。8081 番は `/metrics` と内部 API（`/internal/verify-endpoint`）を兼ねるので、NetworkPolicy では Prometheus と backend だけに届くようにしてください（内部 API はトークンで守られます）。
+**監視**: `/metrics` に `zoo_dispatch_attempts_total{result,status_class}`、`zoo_dispatch_latency_seconds`（作成から ACK まで）、`zoo_dispatch_queue_depth`、`zoo_dispatch_oldest_pending_seconds`、`zoo_dispatch_circuit_open{host}`（開放中の上位 20 件）、`zoo_dispatch_circuit_open_hosts`（開放中のホスト数）があります。ブレーカーの状態はプロセスごとなので、`zoo_dispatch_circuit_open` と `zoo_dispatch_circuit_open_hosts` を複数レプリカで集計するときは `sum` にせず `max` にしてください（同じホストを複数のレプリカが数えて過大になります）。`zoo_dispatch_queue_depth` と `zoo_dispatch_oldest_pending_seconds` は DB 全体の値で、各レプリカが同じクエリで 15 秒ごとに計測するので、複数台の集計は `sum` にせず、`zoo_dispatch_queue_depth` は `max`（または `avg`）、`zoo_dispatch_oldest_pending_seconds` は `max` にしてください（計測に失敗したレプリカは警告 `Queue metrics refresh failed` を出して前回の値のままです）。`zoo_dispatch_latency_seconds` のバケットは配信の有効期限（24 時間）に合わせて 24 時間まであります。手動で再送した配信は作成時刻から数えるので、24 時間を超えて `+Inf` にだけ入ることがあります（`zoo_dispatch_oldest_pending_seconds` も同様）。8081 番は `/metrics` と内部 API（`/internal/verify-endpoint/signed`）を兼ねるので、NetworkPolicy では Prometheus と backend だけに届くようにしてください（内部 API はトークンで守られます）。
 
 ## 運用・検証
 
@@ -379,7 +391,7 @@ APIの失敗はHTTPステータスと `error` を返します。Appルートは 
 | ファイルの情報・編集・削除 | `GET/PATCH/DELETE /api/apps/v1/files/{id}` | `name`, `description`。削除後はダウンロード・公開リンクとも使用不可 |
 | ファイルの共有先追加・削除 | `POST /api/apps/v1/files/{id}/shares`, `DELETE .../shares/{channel}` | `channel_id`。共有先へのアクセスが必要 |
 | ファイルの公開リンク | `POST /api/apps/v1/files/{id}/public-link` | `public: boolean`。作成時だけ無作為な URL を返し、DB はハッシュだけ保存 |
-| App の削除 | `POST /api/apps/{id}/actions/delete` | 開発者・管理者のみ。失効・チャンネル退出と論理削除。過去の投稿は保持 |
+| App の削除 | `POST /api/apps/{id}/actions/delete` | 開発者・管理者のみ（コラボレーターは不可）。失効・チャンネル退出と論理削除。過去の投稿は保持 |
 
 招待申請の承認は Zoo の管理記録です。外部 IdP でのアカウント発行は IdP 側で行います。カスタム絵文字の配信元は既存の App 画像と同様に CSP 設定が必要です。DND はプッシュ送信を抑止し、通知一覧には記録を残します。期限切れ状態とリマインダーはバックエンドのワーカーで処理します。ゲストは未参加の公開チャンネルも閲覧できず、single ゲストは通常チャンネル1件に制限されます。利用停止はキャッシュ済みの認証情報でも拒否します。
 
@@ -393,15 +405,15 @@ WebSocket は接続時に `{"type":"hello","version":1,"installation_id":"..."}`
 
 HTTP App は `POST /api/apps/{id}/actions/verify-endpoint` で署名付き `{"type":"url_verification","challenge":"..."}` を受けます。同じ challenge を JSON オブジェクトまたはプレーンテキストで返すと検証時刻を記録します。応答上限は4KiB、リダイレクトは禁止、送信先は公開 IP に固定して検証します。manifest または署名鍵の変更で検証記録を解除します。検証の実行は任意です。サンプル HTTP Bot は challenge にも対応します。
 
-`DISPATCHER_URL` と `DISPATCHER_TOKEN` を backend に設定すると、この検証は `zoo-dispatcher` の内部 API（`POST /internal/verify-endpoint`、`Authorization: Bearer`）に委譲され、backend は外向き HTTP を行いません。dispatcher 側にも同じ `DISPATCHER_TOKEN` を設定します（未設定なら内部 API は無効）。どちらかが未設定なら backend が自分で送ります（移行中・ローカル開発用）。dispatcher に届かないときは 503 を返し、backend には切り替えません。内部 API は署名鍵とトークンを平文の JSON で運ぶので、`DISPATCHER_URL` は信頼できるネットワーク内（クラスタ内通信、または TLS で終端する経路）の宛先にし、dispatcher のポートは backend と監視からだけ届くよう NetworkPolicy などで絞ってください。
+`DISPATCHER_URL` と `DISPATCHER_TOKEN` を backend に設定すると、この検証は `zoo-dispatcher` の内部 API（`POST /internal/verify-endpoint/signed`、`Authorization: Bearer`）に委譲され、backend は外向き HTTP を行いません。dispatcher 側にも同じ `DISPATCHER_TOKEN` を設定します（未設定なら内部 API は無効）。どちらかが未設定なら backend が自分で送ります（移行中・ローカル開発用）。dispatcher に届かないときは 503 を返し、backend には切り替えません。backend は署名済みの challenge を JSON で送り、委譲の認証には Authorization ヘッダーを使います。内部 API の更新時は backend と dispatcher を同じ版にそろえてください。版が混在して署名済みの経路が使えない間、委譲した検証は 503 を返します。`DISPATCHER_URL` は信頼できるネットワーク内（クラスタ内通信、または TLS で終端する経路）の宛先にし、dispatcher のポートは backend と監視からだけ届くよう NetworkPolicy などで絞ってください。
 
-配信ワーカーは宛先ホストごとにサーキットブレーカーを持ちます（プロセス内の状態）。タイムアウト・接続失敗・名前解決失敗・5xx が連続 5 回で開き、開いている間は配信を取らず（`attempts` を消費せず）そのホストの配信を開放時刻まで先送りします。30 秒で 1 件だけ試し（試し送りが戻るまで、同じホストの他のインストールの配信は最大 10 秒先送りされます）、成功で閉じ、失敗なら期間を倍（最大 5 分）にして開き直します。4xx など応答があれば生きているとみなします。同じホストへの同時送信は 16 件までで、ポートは区別せず、同じホストの別ポートは同じ枠・ブレーカーを共有します。1 つのインストールが 1 回の巡回（`http_pass`）で同時に出すのは 16 件までで、1 回の巡回で 1 ホストに claim して送るのは 32 件までです（遅いが成功するホストで巡回が長引かないように、また同じホストの別のインストールにも順番が回るように。残りは次の巡回が続けます。予算が尽きて見送ったインストールは、次の巡回で先に回ります）。先送りは 1000 行ずつに分けて行います。ホストが共有されている場合、一方の App の URL が 5xx を返すと、そのホスト全体の回路が開き、同じホストの別の App の配信も 30 秒から 5 分遅れます（開いている間の成功では閉じません）。ブレーカーの状態はプロセスごとです。先送りは DB に書くので 1 つのプロセスが開ければ全プロセスの配信が遅れますが、まだ開いていない別のプロセスは、開放時刻の後に最初の数件を試すため、その分の `attempts` を消費します。`/metrics` の `zoo_dispatch_circuit_open{host}` は開放中のホスト（上位 20 件）、`zoo_dispatch_circuit_open_hosts` は総数です。
+配信ワーカーは宛先ホストごとにサーキットブレーカーを持ちます（プロセス内の状態）。DB の再認可に 100 ms を超えた場合、送信全体の 3 秒の期限切れは宛先の障害に数えません。宛先のタイムアウト・接続失敗・名前解決失敗・5xx が連続 5 回で開き、開いている間は配信を取らず（`attempts` を消費せず）そのホストの配信を開放時刻まで先送りします。30 秒で 1 件だけ試し（試し送りが戻るまで、同じホストの他のインストールの配信は最大 10 秒先送りされます）、成功で閉じ、失敗なら期間を倍（最大 5 分）にして開き直します。4xx など応答があれば生きているとみなします。同じホストへの同時送信は 16 件までで、ポートは区別せず、同じホストの別ポートは同じ枠・ブレーカーを共有します。1 つのインストールが 1 回の巡回（`http_pass`）で同時に出すのは 16 件までで、1 回の巡回で 1 ホストに claim して送るのは 32 件までです（遅いが成功するホストで巡回が長引かないように、また同じホストの別のインストールにも順番が回るように。残りは次の巡回が続けます。予算が尽きて見送ったインストールは、次の巡回で先に回ります）。先送りは 1000 行ずつに分けて行います。ホストが共有されている場合、一方の App の URL が 5xx を返すと、そのホスト全体の回路が開き、同じホストの別の App の配信も 30 秒から 5 分遅れます（開いている間の成功では閉じません）。ブレーカーの状態はプロセスごとです。先送りは DB に書くので 1 つのプロセスが開ければ全プロセスの配信が遅れますが、まだ開いていない別のプロセスは、開放時刻の後に最初の数件を試すため、その分の `attempts` を消費します。`/metrics` の `zoo_dispatch_circuit_open{host}` は開放中のホスト（上位 20 件）、`zoo_dispatch_circuit_open_hosts` は総数です。
 
 ### DB ロール
 
-`zoo-dispatcher` は専用の DB ロール `zoo_dispatcher` で接続できます（マイグレーション `20261109010000_app_delivery_role`）。本番のアプリ用ロールにはロールを作る権限がないので、`zoo_dispatcher`（`LOGIN`、パスワード付き）はインフラ側（CNPG の managed role など）で**マイグレーションより先に**作ってください。マイグレーションは、ロールがあれば権限を付け、無くて作る権限があれば（ローカル・CI）`NOLOGIN` で作り、作れなければ `NOTICE` を出して権限の付与だけ飛ばします（失敗はしません）。飛ばしたときは、ロールを作ったあとにそのマイグレーションのファイルを DB のオーナーで `psql -f` してください（何度流しても同じです）。持つ権限は、配信キュー（`app_deliveries` の SELECT/INSERT/DELETE と進行用の列の UPDATE）、`app_installations`（SELECT と `last_http_dispatch_at` の UPDATE）、配信可否の判定に要る表の必要な列の SELECT だけです（`channels` の `encrypted`・`archive_at` は、自分宛てのイベントの判定のため `20261212000001_app_addressed_dispatcher_grant` で足しました。ロールを後から作った環境では、このファイルも `psql -f` してください。権限の付与だけのファイルなので、何度流しても同じです）。API 側の期限切れ行の削除は backend が行うので、その表の権限はありません。`messages`（本文の表）、ユーザー名・チャンネル名、トークンのハッシュは読めず、`last_http_dispatch_at` 以外の `app_installations` の列も書けません。一方、送信に必要なので、配信キューの `payload`（イベントの中身。メッセージ本文を含みうる）と全アプリの署名鍵は読めます。このロールの接続情報が漏れると、キュー内のイベントと署名鍵が漏れ、署名付き配信を偽造されうるため、アプリの署名鍵と同等に扱ってください。配信関数が `SECURITY DEFINER` でないため、関数が触る表の権限もこのロールが持つ必要があります（`tests/app_event_sources_test.rs` の `delivery_role_*` が、このロールで `http_pass`・`cleanup_deliveries`・ACK・`app_emit` を実行して確認します）。配信に使う表や関数を変えたら、このテストが落ちるので権限を足してください。
+`zoo-dispatcher` は専用の DB ロール `zoo_dispatcher` で接続できます（マイグレーション `20261109010000_app_delivery_role`）。本番のアプリ用ロールにはロールを作る権限がないので、`zoo_dispatcher`（`LOGIN`、パスワード付き）はインフラ側（CNPG の managed role など）で**マイグレーションより先に**作ってください。マイグレーションは、ロールがあれば権限を付け、無くて作る権限があれば（ローカル・CI）`NOLOGIN` で作り、作れなければ `NOTICE` を出して権限の付与だけ飛ばします（失敗はしません）。飛ばしたときは、ロールを作ったあとにそのマイグレーションのファイルを DB のオーナーで `psql -f` してください（何度流しても同じです）。持つ権限は、配信キュー（`app_deliveries` の SELECT/INSERT/DELETE と進行用の列の UPDATE）、`app_installations`（SELECT と `last_http_dispatch_at` の UPDATE）、配信可否の判定に要る表の必要な列の SELECT だけです（`channels` の `encrypted`・`archive_at` は、自分宛てのイベントの判定のため `20261212000001_app_addressed_dispatcher_grant` で足しました。ロールを後から作った環境では、このファイルも `psql -f` してください。権限の付与だけのファイルなので、何度流しても同じです）。API 側の期限切れ行の削除は backend が行うので、その表の権限はありません。投稿の配送判定用に `20261218000001_app_message_delivery_grant` で `messages` の `id, channel_id, deleted_at` と `e2ee_bot_grants` の `channel_id, bot_user_id` を追加しました。ロールを後から作った場合はこのファイルも適用してください。投稿の本文・暗号文、ユーザー名・チャンネル名、トークンのハッシュは読めず、`last_http_dispatch_at` 以外の `app_installations` の列も書けません。一方、送信に必要なので、配信キューの `payload`（イベントの中身。メッセージ本文を含みうる）と全アプリの署名鍵は読めます。このロールの接続情報が漏れると、キュー内のイベントと署名鍵が漏れ、署名付き配信を偽造されうるため、アプリの署名鍵と同等に扱ってください。配信関数が `SECURITY DEFINER` でないため、関数が触る表の権限もこのロールが持つ必要があります（`tests/app_event_sources_test.rs` の `delivery_role_*` が、このロールで `http_pass`・`cleanup_deliveries`・ACK・`app_emit` を実行して確認します）。配信に使う表や関数を変えたら、このテストが落ちるので権限を足してください。
 
-**dispatcher をやめるとき**: `zoo_dispatcher` は配信キューの `payload` と全アプリの署名鍵を読めるので、dispatcher を使わなくなったあとも接続情報を有効なままにしないでください。次の操作のうち、ロールの接続の切断（`pg_terminate_backend`）と `DROP OWNED BY` / `DROP ROLE` は、アプリ用ロール（`zoo2`。superuser ではない）では実行できないので、`kubectl cnpg psql <クラスタ名>`（`postgres` として接続）など、必要な権限を持つ接続で実行してください。まず dispatcher を 0 台にして、既存の接続を `SELECT pg_terminate_backend(pid) FROM pg_stat_activity WHERE usename = 'zoo_dispatcher'` で切ります（`ALTER ROLE zoo_dispatcher NOLOGIN` は新しいログインを止めるだけで、パスワードは残り、既存の接続も切れません）。ロールを CNPG の `spec.managed.roles` で作っている場合、spec に残したままでは operator がロールを作り直すので、次のどちらかの順にします。一時的に止めるだけなら、spec の `login: false` にするかパスワードの Secret を差し替える（再開は spec を戻す）。恒久的にやめるなら、権限を付けた**各 DB で** `DROP OWNED BY zoo_dispatcher`（付与済みの権限を剥がす。所有物は無い。現在の DB の分だけなので、同じクラスタの複数の DB にこのマイグレーションを適用していれば、それぞれで実行する）を行い、spec の該当ロールを `ensure: absent` にして operator に消させる（operator を使わない環境では `DROP ROLE zoo_dispatcher`）。再開するときは、spec にロールを戻し、そのマイグレーションのファイルを `psql -f` で流せば権限が戻ります。
+**dispatcher をやめるとき**: `zoo_dispatcher` は配信キューの `payload` と全アプリの署名鍵を読めるので、dispatcher を使わなくなったあとも接続情報を有効なままにしないでください。次の操作のうち、ロールの接続の切断（`pg_terminate_backend`）と `DROP OWNED BY` / `DROP ROLE` は、アプリ用ロール（`zoo2`。superuser ではない）では実行できないので、`kubectl cnpg psql <クラスタ名>`（`postgres` として接続）など、必要な権限を持つ接続で実行してください。まず dispatcher を 0 台にして、既存の接続を `SELECT pg_terminate_backend(pid) FROM pg_stat_activity WHERE usename = 'zoo_dispatcher'` で切ります（`ALTER ROLE zoo_dispatcher NOLOGIN` は新しいログインを止めるだけで、パスワードは残り、既存の接続も切れません）。ロールを CNPG の `spec.managed.roles` で作っている場合、spec に残したままでは operator がロールを作り直すので、次のどちらかの順にします。一時的に止めるだけなら、spec の `login: false` にするかパスワードの Secret を差し替える（再開は spec を戻す）。恒久的にやめるなら、権限を付けた**各 DB で** `DROP OWNED BY zoo_dispatcher`（付与済みの権限を剥がす。所有物は無い。現在の DB の分だけなので、同じクラスタの複数の DB にこのマイグレーションを適用していれば、それぞれで実行する）を行い、spec の該当ロールを `ensure: absent` にして operator に消させる（operator を使わない環境では `DROP ROLE zoo_dispatcher`）。再開するときは、spec にロールを戻し、権限を付けていた各 DB で、DB のオーナーが `infra/db/migrations/` の `20261109010000_app_delivery_role.sql`、`20261212000001_app_addressed_dispatcher_grant.sql`、`20261218000001_app_message_delivery_grant.sql` をこの順に `psql -f` で実行して権限を戻してください。
 
 通常イベントの配信はインストールごと毎時30,000件までとし、再送は同じイベントとして扱います。`app.uninstalled`・`tokens.revoked`・`app.deleted` と上限通知は、記録・初回配信の両方でこの上限の対象外です。超過すると `app.rate_limited` を1時間に1件配信します。発火側でも不要なキューの増大を抑止し、並行トランザクションの境界で作られた余剰分は配信側で上限を適用します。イベント ID はトランザクションと内容から決定し、同一操作による重複通知を避けます。
 

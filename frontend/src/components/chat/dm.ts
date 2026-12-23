@@ -15,6 +15,67 @@ export function isGroupDm(channelName: string): boolean {
   return channelName.startsWith(GROUP_DM_PREFIX);
 }
 
+/**
+ * 指定した相手（自分自身を含む）との既存の暗号化 1 対 1 DM がローカル一覧にあるか。
+ * 新規 DM 画面で暗号化を選んだとき、すでに暗号化済みと確定できる場合だけ確認を省略するために使う。
+ * 退出済みの平文 DM や初回同期前は一覧に現れないため、暗号化済みと確認できないときは確認を挟む。
+ */
+export function hasExistingEncryptedOneToOneDm(
+  channels: readonly Pick<ChannelRow, "channel_name" | "is_dm" | "encrypted" | "deleted_at">[],
+  currentUserId: string | null,
+  targetUserId: string,
+): boolean {
+  if (!currentUserId) {
+    return false;
+  }
+  const [userA, userB] =
+    currentUserId < targetUserId ? [currentUserId, targetUserId] : [targetUserId, currentUserId];
+  const encName = `edm:${userA}:${userB}`;
+  for (const channel of channels) {
+    if (!channel.is_dm || channel.deleted_at != null) {
+      continue;
+    }
+    if (channel.channel_name === encName && channel.encrypted === true) {
+      return true;
+    }
+  }
+  return false;
+}
+
+/** 自分自身との DM（メモ用）。名前は `dm:<自分>:<自分>`（暗号化は `edm:`）。docs/self-dm.md */
+export function isSelfDm(channelName: string, currentUserId: string | null): boolean {
+  if (!currentUserId) {
+    return false;
+  }
+  const ids = parseOneToOneDmIds(channelName);
+  return ids !== null && ids[0] === currentUserId && ids[1] === currentUserId;
+}
+
+export type DmUser = Pick<UserRow, "id" | "display_name" | "user_name" | "avatar_url">;
+
+/**
+ * 共有ユーザーの Shape に本人がいないとき（所属が 0 件の利用者など）は、`/api/users/me` のプロフィールで補う。
+ * セルフ DM の名前とアバターが、本人の情報を引けるようにするため。
+ */
+export function withCurrentUser<T extends DmUser>(
+  users: readonly T[],
+  me: DmUser | null,
+): readonly DmUser[] {
+  return me && !users.some((user) => user.id === me.id) ? [...users, me] : users;
+}
+
+/** DM の行のアバターに使うユーザー。1 対 1 は相手、セルフ DM は本人。グループは持たない。 */
+export function dmAvatarPeerId(
+  channelName: string,
+  currentUserId: string | null,
+): string | undefined {
+  const ids = parseOneToOneDmIds(channelName);
+  if (!currentUserId || !ids?.includes(currentUserId)) {
+    return undefined;
+  }
+  return ids.find((id) => id !== currentUserId) ?? currentUserId;
+}
+
 export function parseOneToOneDmIds(channelName: string): [string, string] | null {
   if (isGroupDm(channelName)) {
     return null;
@@ -40,6 +101,8 @@ export interface DmDisplayNameInput {
 export interface DmDisplayName {
   names: string[];
   remaining: number;
+  /** 自分自身との DM。`names` は自分の名前 1 つ（または空）で、表示では「（自分）」を付ける。 */
+  self?: boolean;
 }
 
 export function resolveDmDisplayName({
@@ -54,6 +117,10 @@ export function resolveDmDisplayName({
   const labels = new Map(users.map((user) => [user.id, userLabel(user)]));
   for (const user of embeddedUsers) {
     labels.set(user.id, userLabel(user));
+  }
+  if (isSelfDm(channelName, currentUserId)) {
+    const label = currentUserId ? labels.get(currentUserId) : undefined;
+    return { names: label ? [label] : [], remaining: 0, self: true };
   }
   const oneToOneIds = parseOneToOneDmIds(channelName);
   const participantIds = oneToOneIds ?? members.map((member) => member.user_id);
@@ -74,6 +141,9 @@ export function resolveDmDisplayName({
 
 /** Shared label for the sidebar, conversation header and notifications. */
 export function formatDmDisplayName(resolved: DmDisplayName, t: TFunction): string {
+  if (resolved.self) {
+    return resolved.names[0] ? t("dms.selfName", { name: resolved.names[0] }) : t("dms.selfNotes");
+  }
   const names = resolved.names.join(", ") || t("dms.untitled");
   return resolved.remaining > 0
     ? `${names} ${t("dms.moreNames", { count: resolved.remaining })}`
@@ -116,10 +186,14 @@ export function filterDmCandidates<T extends DmCandidateUser>({
   encrypted = false,
 }: DmCandidateFilter<T>): T[] {
   const selected = new Set(selectedIds);
+  // 自分自身（メモ用の DM）は、ほかの人と組み合わせられない。自分を選んだら、ほかの候補は出さない。
+  if (currentUserId !== null && selected.has(currentUserId)) {
+    return [];
+  }
   const needle = query.trim().toLowerCase();
   return users
     .filter((user) => canStartDmWith(user, encrypted))
-    .filter((user) => user.id !== currentUserId && !selected.has(user.id))
+    .filter((user) => !selected.has(user.id) && (user.id !== currentUserId || selected.size === 0))
     .filter((user) => {
       if (!needle) {
         return true;

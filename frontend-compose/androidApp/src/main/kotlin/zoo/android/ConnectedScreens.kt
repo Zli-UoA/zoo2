@@ -78,6 +78,8 @@ internal fun ConnectedScreens(
     openPictureInPicture: ((String) -> Unit)? = null,
     /** 通話エンジンの WebView（映像タイルを描く）。映像の面に埋め込む。読むと再構成される状態にすること。 */
     callVideoView: () -> android.view.View? = { null },
+    zapLaunch: ZapLaunchLink? = null,
+    consumeZapLaunch: () -> Unit = {},
 ) {
     val activityContext = androidx.compose.ui.platform.LocalContext.current
     val manager = remember(activityContext) { activityContext.getSystemService(android.app.NotificationManager::class.java) }
@@ -343,11 +345,9 @@ internal fun ConnectedScreens(
     var threadLoadFailed by remember(channelId, currentThread) { mutableStateOf(false) }
     var threadRetry by remember(channelId, currentThread) { mutableIntStateOf(0) }
     val threadDetail = state.threadDetails.takeIf { it.text("id") == currentThread } ?: obj()
-    val recipientLines = encryptionLines + listOfNotNull(when {
-        channel?.present("archive_at") == true -> session.t("android.channel.archivedNotice")
-        currentThread != null && threadDetail.present("thread_archive_at") -> session.t("android.thread.archivedNotice")
-        else -> null
-    })
+    val threadArchived = currentThread != null &&
+        if (threadDetail.text("id") == currentThread) threadDetail.present("thread_archive_at")
+        else rowsById[currentThread]?.present("thread_archive_at") == true
     val mainOldest = pageStates[PageScope.Main]?.oldest
     val conversationEntries = displayedRows.filter { row ->
         row.text("parent_id").isEmpty() && (viewingHistory != null || mainOldest == null ||
@@ -370,6 +370,21 @@ internal fun ConnectedScreens(
     var visibleReadThrough by remember(session, channelId) { mutableStateOf<String?>(null) }
     val onReadThrough = remember(session, channelId) { { id: String? -> visibleReadThrough = id } }
     val threadRoot = messages.find { it.id == currentThread }
+    // 参加済み・未参加・未取得を区別する（未取得の間は再Openだけを出さず、送信で参加する可能性も案内する）。
+    val threadMembership = threadDetail.text("membership")
+    val threadNotJoined = threadMembership in setOf("none", "left")
+    val threadMembershipKnown = threadMembership.isNotEmpty()
+    // 再Open・再Openを伴う送信には投稿権限が要る（管理者のみ投稿のチャンネルは、作成者と管理者だけ）。
+    val canPostByPolicy = canPost && channel != null &&
+        (channel.text("posting_policy") != "managers" || canManage(channel, session.config.userId, session.config.isAdmin))
+    val threadCanReopen = canPostByPolicy && threadRoot != null
+    val recipientLines = encryptionLines + listOfNotNull(when {
+        channel?.present("archive_at") == true -> session.t("android.channel.archivedNotice")
+        threadArchived && threadCanReopen && member ->
+            session.t(if (threadMembershipKnown && !threadNotJoined) "threads.reopenOnSend" else "threads.reopenAndJoinOnSend")
+        threadArchived -> session.t("android.thread.archivedNotice")
+        else -> null
+    })
     val repliesOldest = currentThread?.let { pageStates[PageScope.Replies(it)]?.oldest }
     val threadReplies = displayedRows.filter { row ->
         row.text("parent_id") == currentThread && (viewingHistory != null || repliesOldest == null ||
@@ -594,6 +609,7 @@ internal fun ConnectedScreens(
             heartbeatAgeSeconds = phone.heartbeatAgeSeconds,
             heartbeatFailures = phone.heartbeatFailures,
             iceServerKinds = phone.iceServerKinds,
+            videoQuality = phone.videoQuality.takeIf { phone.videoAvailable && phone.cameraSupported && !phone.sfuRoom },
         )
         val invites = if (call.kind == "channel" && call.status == "active") {
             val present = phone.participants.map { it.text("user_id") }.toSet() + session.config.userId
@@ -627,6 +643,7 @@ internal fun ConnectedScreens(
             video = callVideoView().takeIf { phone.videoVisible && call.kind != "sip" && call.status == "active" }?.let { view ->
                 { CallVideoSurface(view) }
             },
+            videoFullscreen = phone.videoFullscreen,
         )
     }
     val showFullCall = callScreen != null && (!minimized || callScreen.incoming || phone.error)
@@ -766,6 +783,27 @@ internal fun ConnectedScreens(
         }
     }
     BackHandler { back() }
+    var showZap by remember(session) { mutableStateOf(false) }
+    val zapCovering = showZap || zapLaunch != null
+    if (zapCovering) SessionTranslation(session) {
+        key(zapLaunch?.requestId) {
+            val displayName = usersById[session.config.userId]?.let(::author).orEmpty()
+            val shareChannels = remember(channels, memberships, session) {
+                val joined = memberships.filter { it.text("user_id") == session.config.userId }
+                    .mapTo(mutableSetOf()) { it.text("channel_id") }
+                channels.filter {
+                    it.text("id") in joined && !it.flag("is_dm") && !it.flag("encrypted") &&
+                        it.text("archive_at").isBlank() && it.text("deleted_at").isBlank() &&
+                        (it.text("posting_policy") != "managers" || session.config.isAdmin ||
+                            it.text("created_user_id") == session.config.userId)
+                }.map { it.text("id") to it.text("channel_name") }.sortedBy { it.second }
+            }
+            ZapDialog(session.api, env.dark, env.locale, displayName, zapLaunch, shareChannels) {
+                showZap = false
+                consumeZapLaunch()
+            }
+        }
+    }
     // 他のユーザーの検証（届いた要求と、自分から始めた検証）は、どの画面にいても前面に出す。設定の「暗号化」から
     // 始めた検証も出せるよう、画面を切り替える早期の return より前に置く。
     VerificationHost(session, platform)
@@ -801,13 +839,25 @@ internal fun ConnectedScreens(
             }.value
         }
     } else null
-    // スレッドに返信できるか（アーカイブ済み・親が削除済み・参加が必要で未参加なら返信できない）。入力欄と入力中の通知で共有する。
-    val canReplyInThread = canPost && threadRoot != null && !threadDetail.present("thread_archive_at") &&
-        (!threadDetail.flag("tracked") || threadDetail.text("membership") == "joined")
+    // スレッドは既定で通常入力欄を出し、返信送信で自動参加・アーカイブ自動再Openを行う（親が削除済み・投稿権限なし/管理者のみ投稿の非管理者は不可）。
+    val canReplyInThread = threadCanReopen
     // チャンネル一覧は、チャンネル・メンバー・未読・ピン・スレッドが変わったときだけ作り直す（下書きの入力では作り直さない）。
     val channelSections by remember(state, channels, usersById, memberships) {
-        derivedStateOf { state.channelSections(channels, usersById, memberships) }
+        derivedStateOf { state.channelSections(channels, usersById, memberships, includeSelfDmRow = true) }
     }
+    // DM の見出しは内部の名前（dm:…）ではなく、一覧と同じ表示名（相手の名前、セルフ DM は「<名前>（自分）」）にする。
+    // 作成直後で一覧にまだ届いていないセルフ DM も、一覧と同じ表示名にする。
+    fun selfDmFallbackTitle(name: String): String? {
+        val me = session.config.userId
+        if (name != "dm:$me:$me" && name != "edm:$me:$me") return null
+        val myName = usersById[me]?.let(::author)?.takeIf { it.isNotBlank() }
+        return myName?.let { session.t("dms.selfName", "name" to it) } ?: session.t("dms.selfNotes")
+    }
+    val conversationTitle = channel?.text("channel_name")?.let { name ->
+        if (channel.flag("is_dm")) channelSections.firstNotNullOfOrNull { section ->
+            section.channels.firstOrNull { it.id == channelId }?.title
+        } ?: selfDmFallbackTitle(name) ?: name else name
+    }.orEmpty()
     val screen = when {
         showFullCall -> checkNotNull(callScreen)
         state.overlay == "people" -> AndroidScreen.Directory(session.t("home.userSearch"), state.query, parent = TopPage.Home, results =
@@ -836,11 +886,19 @@ internal fun ConnectedScreens(
                 .filter { it.text("channel_name").contains(state.query, ignoreCase = true) }
                 .map { SelectionItem(it.text("id"), it.text("channel_name"), it.text("description")) })
         state.overlay == "dm" -> AndroidScreen.Directory(session.t("android.dm.createTitle"), state.query,
-            users.filter { it.text("id") != session.config.userId && author(it).contains(state.query, ignoreCase = true) }
-                .map { SelectionItem(it.text("id"), author(it), it.text("user_name"), isUserName = true, selected = it.text("id") in state.dmTargets) },
+            users.filter {
+                // 自分自身（メモ用の DM）は、単独でだけ選べる。ほかの人を選んでいる間は候補にしない。
+                (it.text("id") != session.config.userId || state.dmTargets.all { id -> id == session.config.userId }) &&
+                    author(it).contains(state.query, ignoreCase = true)
+            }.map {
+                val self = it.text("id") == session.config.userId
+                SelectionItem(it.text("id"),
+                    if (self) session.t("dms.selfName", "name" to author(it)) else author(it),
+                    it.text("user_name"), isUserName = true, selected = it.text("id") in state.dmTargets)
+            },
             session.t("android.dm.start"), env.online && !state.saving && state.dmTargets.isNotEmpty(), state.encryptedDm)
         state.overlay == "thread-settings" && currentThread != null ->
-            AndroidScreen.SettingsDetail(session.t("android.thread.settingsTitle"), state.threadSettings(currentThread, canPost, member), parent = TopPage.Channels)
+            AndroidScreen.SettingsDetail(session.t("android.thread.settingsTitle"), state.threadSettings(currentThread, threadCanReopen, member), parent = TopPage.Channels)
         state.overlay == "thread-members" -> AndroidScreen.Directory(session.t("android.thread.participantsTitle"), state.query,
             state.threadDetails.array("participants").rows().filter { author(it).contains(state.query, true) }
                 .map { SelectionItem(it.text("id"), author(it), it.text("user_name"), isUserName = true) }, scopeId = currentThread)
@@ -932,7 +990,7 @@ internal fun ConnectedScreens(
         searching -> state.searchScreen(usersById, channels, memberships)
         route == "/home" -> AndroidScreen.Home(state.withOutgoing("/home", posts, newestFirst = true), state.home.timeline, state.home.canLoadOlder,
             newNoteCount = state.home.newNoteCount, loadingNewNotes = state.home.loadingNewNotes,
-            newNotesError = state.home.newNotesError, loadFailed = state.home.error || state.home.olderError, online = env.online)
+            newNotesError = state.home.newNotesError, loadFailed = state.home.error || state.home.olderError, online = env.online, openZap = { showZap = true })
         route == "/notifications" -> state.inbox.screen(state.followResponses)
         route == "/bubble" -> AndroidScreen.Bubble(bubbles.map { state.entry(it, usersById) }, InputState(bubbleDraft, live = true, characterLimit = 1000), bubbleParticipants.map { it.title })
         route == "/settings" -> AndroidScreen.Settings(state.settings(env, fullScreenAllowed))
@@ -946,8 +1004,29 @@ internal fun ConnectedScreens(
                   },
               rowsById, encrypted, session::t)
           val threadFocus = focusMessage.takeIf { it == currentThread || focusParent == currentThread }
+          val threadHeaderAction = when {
+            !member || threadRoot == null || channel.present("archive_at") -> null
+            // 参加状態が未取得の間は、再Openだけを実行しないよう、静的なアーカイブ表記にする。
+            threadArchived && !threadMembershipKnown -> null
+            threadArchived && threadCanReopen && threadNotJoined -> ThreadHeaderAction(
+                "thread-reopen-and-join",
+                session.t("threads.reopenAndJoinHeader"),
+                enabled = env.online && !state.saving,
+            )
+            threadArchived && threadCanReopen -> ThreadHeaderAction(
+                "thread-unarchive",
+                session.t("threads.reopen"),
+                enabled = env.online && !state.saving,
+            )
+            !threadArchived && threadNotJoined -> ThreadHeaderAction(
+                "thread-join",
+                session.t("threads.join"),
+                enabled = env.online && !state.saving,
+            )
+            else -> null
+          }
           AndroidScreen.Thread(
-            channel.text("channel_name"),
+            conversationTitle,
             thread.first(),
             state.withOutgoing("$channelId:$currentThread", thread.drop(1)),
             state.input("$channelId:$currentThread", canReplyInThread,
@@ -955,18 +1034,22 @@ internal fun ConnectedScreens(
                 sensitiveChannel = channel.flag("is_nsfw")).copy(notices = recipientLines, typing = typingLine), threadFocus,
             focusRequest = focusRequest.takeIf { threadFocus != null },
             historicalWindow = viewingHistory != null,
+            lockedTitle = channel.flag("is_dm") && encrypted,
             loadEarlierHistory = loadEarlierHistory,
             loadLaterHistory = loadLaterHistory,
+            headerAction = threadHeaderAction,
+            archivedBadge = threadArchived && threadHeaderAction == null,
             loadOlder = viewingHistory == null && pageStates[PageScope.Replies(currentThread.orEmpty())]?.let { it.hasOlder && !it.loading } == true,
             historyReady = !env.online || pageStates[PageScope.Replies(currentThread.orEmpty())]?.loaded == true,
           )
         }
         channel != null && currentThread != null -> AndroidScreen.OpeningConversation(
             "thread:$currentThread", session.t("threads.title"), env.online, threadLoadFailed) { threadRetry++ }
-        channel != null -> AndroidScreen.Conversation(channelId.orEmpty(), channel.text("channel_name"), channel.text("description"),
+        channel != null -> AndroidScreen.Conversation(channelId.orEmpty(), conversationTitle, channel.text("description"),
             conversationMessages, if (viewingUnreadWindow) InputState() else state.input(channelId.orEmpty(), canPost,
                 users.filter { user -> channelMembers.any { it.text("user_id") == user.text("id") } },
                 sensitiveChannel = channel.flag("is_nsfw")).copy(notices = recipientLines, typing = typingLine),
+            lockedTitle = channel.flag("is_dm") && encrypted,
             canCall = !channel.present("archive_at") && env.online && call == null && !encrypted &&
                 (!channel.flag("is_dm") || member),
             focusMessage = if (viewingUnreadWindow) unreadWindow?.targetId else focusMessage,
@@ -1095,7 +1178,7 @@ internal fun ConnectedScreens(
     }
     // 全画面の PDF が会話を覆っている間は、見ていない新着を既読にしない（閉じたら、その時点の表示位置から報告し直す）。
     val readEnabled = screen is AndroidScreen.Conversation && !viewingUnreadWindow && member && env.online &&
-        env.visible && env.focused && !documentCovering && readPositionsVerified && currentReadPosition != null && mainPageReady &&
+        env.visible && env.focused && !documentCovering && !zapCovering && readPositionsVerified && currentReadPosition != null && mainPageReady &&
         (historyReadContinuous || viewingHistory == null && unreadPositioned &&
             !unreadPositionPending && !unreadHistoryOutsideWindow)
     LaunchedEffect(session, channelId, messageTable, readEnabled) {
@@ -1285,7 +1368,7 @@ internal fun ConnectedScreens(
                         }
                     }
                     // PDF が覆っている間は前面として扱わない（既読位置の報告・通知の閲覧済みを止める）。
-                    AndroidScreens(screen, env.dark, env.visible && env.focused && !documentCovering, channelListState = channelListState,
+                    AndroidScreens(screen, env.dark, env.visible && env.focused && !documentCovering && !zapCovering, channelListState = channelListState,
                         dispatch = dispatch,
                         language = env.locale, interaction = state.interaction.snapshot(), pageState = pageState, sidebar = sidebar,
                         themeTopicFolderState = themeTopicFolderState,

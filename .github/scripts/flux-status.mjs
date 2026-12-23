@@ -1,8 +1,10 @@
+import { releaseCommit } from "./image-release.mjs";
 import { readFile, rename, writeFile } from "node:fs/promises";
 import { pathToFileURL } from "node:url";
 
 const repository = "Zli-UoA/zoo2";
-const packagePath = "/orgs/Zli-UoA/packages/container/zoo2-migrate/versions";
+const releaseTagPattern = /^1\.0\.[1-9][0-9]{0,14}$/;
+const releaseComponents = ["migrate", "frontend", "sfu-bridge"];
 const environment = "production";
 
 export function parseEvent(event) {
@@ -35,6 +37,8 @@ export function parseEvent(event) {
     return null;
   const releaseTag = payload.metadata?.["release-tag"];
   const digest = payload.metadata?.digest;
+  const component = payload.metadata?.["release-component"] ??
+    (object.name === "zoo2-migrate" ? "migrate" : undefined);
   const validTimestamp =
     /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d+)?Z$/.test(
       payload.timestamp ?? "",
@@ -42,19 +46,23 @@ export function parseEvent(event) {
   // A progress event whose release is not identifiable yet is just noise.
   if (
     progressing &&
-    (!/^0\.0\.[1-9][0-9]{0,14}$/.test(releaseTag ?? "") ||
+    (!releaseTagPattern.test(releaseTag ?? "") ||
       !/^sha256:[a-f0-9]{64}$/.test(digest ?? "") ||
       !validTimestamp)
   )
     return null;
-  if (!/^0\.0\.[1-9][0-9]{0,14}$/.test(releaseTag ?? ""))
+  if (!releaseTagPattern.test(releaseTag ?? ""))
     throw new Error("Invalid release tag");
   if (!/^sha256:[a-f0-9]{64}$/.test(digest ?? ""))
     throw new Error("Invalid image digest");
   if (!validTimestamp) throw new Error("Invalid event timestamp");
+  if (!releaseComponents.includes(component) || (object.name === "zoo2-migrate" && component !== "migrate")) {
+    throw new Error("Invalid release component");
+  }
   return {
     name: object.name,
     releaseTag,
+    ...(component === "migrate" ? {} : { component }),
     digest,
     timestamp: payload.timestamp,
     state: progressing
@@ -99,17 +107,55 @@ async function* pages(api, path) {
   }
 }
 
-export async function resolveSha(api, digest, releaseTag) {
+export async function resolveSha(api, digest, releaseTag, component) {
+  return (await resolveImage(api, digest, releaseTag, component))?.sha ?? null;
+}
+
+async function resolveImage(api, digest, releaseTag, component = "migrate") {
+  const packagePath = `/orgs/Zli-UoA/packages/container/zoo2-${component}/versions`;
   for await (const version of pages(api, packagePath)) {
     if (version.name !== digest) continue;
     const tags = version.metadata?.container?.tags ?? [];
     if (!tags.includes(releaseTag)) return null;
-    const shas = [...new Set(tags.filter((tag) => /^[a-f0-9]{40}$/.test(tag)))];
-    if (shas.length > 1)
-      throw new Error("Image digest has multiple commit SHA tags");
-    return shas[0] ?? null;
+    const commit = releaseCommit(tags, releaseTag);
+    return commit ? { sha: commit.sha, tags } : null;
   }
   return null;
+}
+
+// A single observed component cannot tell us whether other tags are still
+// being published. Verify the plan on the exact GHCR versions Flux applied.
+async function appScope(api, result, image, metadata) {
+  const prefix = `plan-${result.releaseTag}-`;
+  const plans = image.tags.filter(tag => tag.startsWith(prefix));
+  if (plans.length !== 1) return null;
+  const targets = plans[0].slice(prefix.length).split("_");
+  const primary = result.component ?? "migrate";
+  if (!targets.includes(primary) ||
+      targets.includes("backend") !== targets.includes("migrate") ||
+      targets.includes("migrate") !== (primary === "migrate") ||
+      new Set(targets).size !== targets.length) return null;
+  for (const component of targets) {
+    if (![...releaseComponents, "backend"].includes(component)) return null;
+    const digest = metadata[`${component}-digest`];
+    if (!/^sha256:[a-f0-9]{64}$/.test(digest ?? "")) return null;
+    if (component === primary) {
+      if (digest !== result.digest) return null;
+      continue;
+    }
+    const other = await resolveImage(api, digest, result.releaseTag, component);
+    if (other?.sha !== image.sha || !other.tags.includes(plans[0])) return null;
+  }
+  return primary === "migrate" ? "paired" : "app-only";
+}
+
+// Match the workflow's maximum queue depth. For older gaps, use the
+// earliest retained success after the failure, never a pre-failure success.
+const maxConfirmations = 100;
+function confirmations(previous, timestamp) {
+  const times = new Set([...(previous?.confirmations ?? []), previous?.timestamp, timestamp]);
+  times.delete(undefined);
+  return [...times].sort((a, b) => Date.parse(a) - Date.parse(b)).slice(-maxConfirmations);
 }
 
 export function parseState(text) {
@@ -125,13 +171,26 @@ export function parseState(text) {
     if (
       !["zoo2", "zoo2-migrate"].includes(name) ||
       !Number.isFinite(Date.parse(value?.timestamp)) ||
-      // Snapshots saved before outcomes were recorded have no state.
-      ![undefined, "success", "failure"].includes(value.state) ||
-      // The previous release is recorded to tell a rollback from a rerun.
-      (value.digest !== undefined &&
-        !/^sha256:[a-f0-9]{64}$/.test(value.digest)) ||
-      (value.releaseTag !== undefined &&
-        !/^0\.0\.[1-9][0-9]{0,14}$/.test(value.releaseTag))
+      !["success", "failure", "pending"].includes(value.state) ||
+      (value.state === "pending" && name !== "zoo2") ||
+      !/^sha256:[a-f0-9]{64}$/.test(value.digest ?? "") ||
+      !releaseTagPattern.test(value.releaseTag ?? "") ||
+      (value.successSince !== undefined &&
+        (name !== "zoo2-migrate" || value.state !== "success" ||
+         !Number.isFinite(Date.parse(value.successSince)) ||
+         Date.parse(value.successSince) > Date.parse(value.timestamp))) ||
+      (value.lastFailure !== undefined &&
+        (!value.successSince || !Number.isFinite(Date.parse(value.lastFailure)) ||
+         Date.parse(value.lastFailure) >= Date.parse(value.successSince))) ||
+      (value.confirmations !== undefined &&
+        (!value.successSince || !Array.isArray(value.confirmations) ||
+         value.confirmations.length > maxConfirmations ||
+         value.confirmations.some(t => !Number.isFinite(Date.parse(t)) ||
+           Date.parse(t) < Date.parse(value.successSince) || Date.parse(t) > Date.parse(value.timestamp)))) ||
+      (value.verifiedSha !== undefined && !/^[a-f0-9]{40}$/.test(value.verifiedSha)) ||
+      (value.waitingForMigration !== undefined &&
+        (name !== "zoo2" || value.state !== "pending" ||
+         !/^[a-f0-9]{40}$/.test(value.waitingForMigration)))
     )
       throw new Error("Invalid Flux watermark");
   }
@@ -205,6 +264,7 @@ const maxCheckText = 65535;
 const omittedMarker = "(older events omitted)";
 const fence = "```";
 const checkTitles = {
+  neutral: (tag) => `Waiting for all images of ${tag}`,
   pending: (tag) => `Rolling out ${tag}`,
   success: (tag) => `Rolled out ${tag}`,
   failure: (tag) => `Rollout of ${tag} failed`,
@@ -319,7 +379,7 @@ export async function recordCheckRun(
   // earlier rollout of this release, which is now being rolled back to. A
   // completion never starts a new run for an unfinished one: it ends it.
   const differs =
-    previous?.digest !== undefined &&
+    previous !== undefined &&
     (previous.digest !== result.digest ||
       previous.releaseTag !== result.releaseTag);
   const before =
@@ -389,19 +449,28 @@ export async function recordCheckRun(
 // reopens one, and it leaves a run that started after the event alone.
 export async function closeStaleCheckRun(
   api,
-  { sha, result, runUrl, messages },
+  { sha, result, runUrl, messages, metadata },
 ) {
-  sha ??= await verifiedSha(api, result);
+  const verifyPlan = result.name === "zoo2" && result.state === "success";
+  const image = verifyPlan
+    ? await resolveImage(api, result.digest, result.releaseTag, result.component)
+    : undefined;
+  sha ??= await verifiedSha(api, result, image);
   if (!sha) return { checkRun: "unchanged" };
   const base = `${result.name}:${result.releaseTag}:${result.digest}`;
   const runs = await findCheckRuns(api, sha, result.context, base);
   if (runFor(runs, result.timestamp)?.status !== "in_progress")
     return { checkRun: "unchanged" };
+  if (result.partial) result = { ...result, state: "neutral" };
+  if (verifyPlan && (image?.sha !== sha || !(await appScope(api, result, image, metadata ?? {}))))
+    result = { ...result, state: "neutral" };
   return recordCheckRun(api, { sha, result, runUrl, messages });
 }
 
-async function verifiedSha(api, result) {
-  const sha = await resolveSha(api, result.digest, result.releaseTag);
+async function verifiedSha(api, result, image) {
+  const sha = image === undefined
+    ? await resolveSha(api, result.digest, result.releaseTag, result.component)
+    : image?.sha;
   if (!sha) return null;
   // A SHA tag is not necessarily a commit in this repository.
   const commit = await api(`/repos/${repository}/commits/${sha}`);
@@ -416,6 +485,57 @@ export function logLine(result) {
   return JSON.stringify(result, (key, value) =>
     key === "message" ? undefined : value,
   );
+}
+
+async function resumeApp(options, app, migration) {
+  const { sha } = options;
+  if (app?.waitingForMigration === sha && app.releaseTag === migration.releaseTag &&
+      app.digest === migration.digest && Date.parse(app.timestamp) >= Date.parse(migration.successSince)) {
+    const completed = {
+      name: "zoo2", context: "flux/zoo2", state: "success",
+      timestamp: app.timestamp, digest: app.digest, releaseTag: app.releaseTag,
+      reason: "ReconciliationSucceeded",
+    };
+    const resumed = await publishResult(options, completed, app, "");
+    if (!resumed.skipped) {
+      app.state = "success";
+      delete app.waitingForMigration;
+    }
+  }
+}
+
+async function markAppPending(api, sha, result, runUrl) {
+  await api(`/repos/${repository}/statuses/${sha}`, {
+    state: "pending", context: "flux/zoo2",
+    description: `zoo2: pending ${result.releaseTag} ${result.digest}`,
+    target_url: runUrl,
+  });
+}
+
+// An older failure cannot replace the latest successful migration, but it
+// disproves uninterrupted health between two observed successes.
+async function reconcileLateMigration(options, previous, result, app) {
+  const { api, sha, runUrl } = options;
+  if (result.state === "success") {
+    previous.confirmations = confirmations(previous, result.timestamp);
+    if (Date.parse(result.timestamp) < Date.parse(previous.successSince)) {
+      previous.successSince = result.timestamp;
+      await resumeApp(options, app, previous);
+    }
+    return;
+  }
+  previous.lastFailure = result.timestamp;
+  if (Date.parse(result.timestamp) < Date.parse(previous.successSince)) return;
+  const after = confirmations(previous, previous.timestamp)
+    .filter(t => Date.parse(t) > Date.parse(result.timestamp));
+  previous.confirmations = after;
+  previous.successSince = after[0];
+  if (app?.state === "success" && app.releaseTag === result.releaseTag &&
+      app.digest === result.digest && Date.parse(app.timestamp) < Date.parse(previous.successSince)) {
+    await markAppPending(api, sha, result, runUrl);
+    app.state = "pending";
+    app.waitingForMigration = sha;
+  }
 }
 
 export async function report(
@@ -435,9 +555,21 @@ export async function report(
   const resultTime = Date.parse(result.timestamp);
   if (previousTime > resultTime) {
     if (result.state === "pending") return { skipped: "older-event" };
+    let sha;
+    // The first success can arrive after a periodic confirmation. Only a
+    // known failure bounds how far back this healthy interval can extend.
+    // Record earlier failures too, so a still older success cannot cross one.
+    if (result.name === "zoo2-migrate" && previous.state === "success" &&
+        previous.verifiedSha && previous.releaseTag === result.releaseTag &&
+        previous.digest === result.digest &&
+        (previous.lastFailure === undefined || resultTime > Date.parse(previous.lastFailure))) {
+      sha = await verifiedSha(api, result);
+      if (sha === previous.verifiedSha)
+        await reconcileLateMigration({ api, sha, runUrl, messages }, previous, result, state.workloads.zoo2);
+    }
     return {
       skipped: "older-event",
-      ...(await closeStaleCheckRun(api, { result, runUrl, messages })),
+      ...(await closeStaleCheckRun(api, { sha, result, runUrl, messages, metadata: event.client_payload.metadata })),
     };
   }
   if (result.state === "pending") {
@@ -474,15 +606,25 @@ export async function report(
     );
     return { skipped: "ambiguous-same-time" };
   }
+  // A periodic success advances ordering, but only recovery or a release
+  // change establishes a new lower bound for the app health check.
+  let successSince, recent, lastFailure;
+  let waitingForMigration;
   const remember = () => {
     state.workloads[result.name] = {
       timestamp: result.timestamp,
       state: result.state,
       releaseTag: result.releaseTag,
       digest: result.digest,
+      ...(sha && result.name === "zoo2-migrate"
+        ? { verifiedSha: sha } : {}),
+      ...(successSince ? { successSince, confirmations: recent } : {}),
+      ...(lastFailure ? { lastFailure } : {}),
+      ...(waitingForMigration ? { waitingForMigration } : {}),
     };
   };
-  const sha = await resolveSha(api, result.digest, result.releaseTag);
+  const image = await resolveImage(api, result.digest, result.releaseTag, result.component);
+  const sha = image?.sha;
   if (!sha) {
     remember();
     warn(
@@ -494,26 +636,72 @@ export async function report(
   const commit = await api(`/repos/${repository}/commits/${sha}`);
   if (commit.sha !== sha)
     throw new Error("Image SHA does not match an zoo2 commit");
+  const pairedMigration = result.name === "zoo2-migrate";
+  if (pairedMigration && result.state === "success") {
+    const continuous = previous?.state === "success" && previous.verifiedSha === sha &&
+      previous.releaseTag === result.releaseTag && previous.digest === result.digest;
+    successSince = continuous ? previous.successSince ?? previous.timestamp : result.timestamp;
+    recent = confirmations(continuous ? previous : undefined, result.timestamp);
+    if (continuous) lastFailure = previous.lastFailure;
+    else if (previous?.state === "failure" && previous.releaseTag === result.releaseTag &&
+             previous.digest === result.digest && previous.verifiedSha === sha)
+      lastFailure = previous.timestamp;
+  }
+  let scope = result.component ? ` ${result.component}` : "";
+  if (result.name === "zoo2" && result.state === "success") {
+    const plan = await appScope(api, result, image, event.client_payload.metadata);
+    const migration = state.workloads["zoo2-migrate"];
+    if (!plan) {
+      result.state = "pending";
+      result.partial = true;
+    } else if (plan === "app-only") {
+      scope += " app-only";
+    } else if (migration?.state !== "success" || migration.releaseTag !== result.releaseTag ||
+               migration.digest !== result.digest || migration.verifiedSha !== sha ||
+               Date.parse(migration.successSince ?? migration.timestamp) > resultTime) {
+      result.state = "pending";
+      waitingForMigration = sha;
+    }
+  }
+  const options = { api, runUrl, messages, sha, metadata: event.client_payload.metadata };
+  const reported = await publishResult(options, result, previous, scope);
+  remember();
+
+  // Dispatch can deliver the complete app snapshot before the migration
+  // which preceded it. Never reuse a partial snapshot or one from before a
+  // recovery. A new app reconciliation is required in either case.
+  const app = state.workloads.zoo2;
+  if (pairedMigration && result.state === "failure" && app?.state === "success" &&
+      app.releaseTag === result.releaseTag && app.digest === result.digest) {
+    app.state = "pending";
+    app.waitingForMigration = sha;
+  }
+  if (pairedMigration && result.state === "success")
+    await resumeApp(options, app, state.workloads[result.name]);
+  return reported;
+}
+
+async function publishResult({ api, runUrl, messages, sha, metadata }, result, previous, scope) {
   // Stable descriptions avoid consuming the 1,000 statuses per SHA/context
   // limit on interval reconciliations or repeated failures. The artifact stores
   // the latest observed time independently, including no-op reconciliations.
-  const description = `${result.name}: ${result.state} ${result.releaseTag} ${result.digest}`;
-  let latest;
+  const description = `${result.name}: ${result.state} ${result.releaseTag} ${result.digest}${scope}`;
+  const invalidateApp = result.name === "zoo2-migrate" && result.state === "failure";
+  let latest, latestApp;
   for await (const status of pages(
     api,
     `/repos/${repository}/commits/${sha}/statuses`,
   )) {
-    if (status.context === result.context) {
-      latest = status;
-      break;
-    }
+    if (status.context === result.context) latest ??= status;
+    if (status.context === "flux/zoo2") latestApp ??= status;
+    if (latest && (!invalidateApp || latestApp)) break;
   }
-  const latestTime = Date.parse(latest?.description?.split(" ")[0]); // legacy format
-  if (latestTime > Date.parse(result.timestamp))
-    return {
-      skipped: "older-event",
-      ...(await closeStaleCheckRun(api, { sha, result, runUrl, messages })),
-    };
+  // Invalidate the matching app status even if the artifact has expired.
+  // Recovery alone must never turn the badge green.
+  if (invalidateApp && latestApp?.state === "success" &&
+      latestApp.description === `zoo2: success ${result.releaseTag} ${result.digest}`) {
+    await markAppPending(api, sha, result, runUrl);
+  }
   if (latest?.description !== description || latest?.state !== result.state) {
     await api(`/repos/${repository}/statuses/${sha}`, {
       state: result.state,
@@ -524,13 +712,13 @@ export async function report(
   }
   const check = await recordCheckRun(api, {
     sha,
-    result,
+    // The next complete snapshot may identify a different primary image.
+    result: result.partial ? { ...result, state: "neutral" } : result,
     runUrl,
     previous,
     messages,
   });
   if (result.name !== "zoo2" || result.state !== "success") {
-    remember();
     return { sha, ...result, ...check };
   }
 
@@ -542,7 +730,6 @@ export async function report(
   )) {
     if (existing.payload?.source !== "flux/zoo2") continue;
     if (Date.parse(existing.payload.timestamp) > Date.parse(result.timestamp)) {
-      remember();
       return { sha, ...result, ...check, skipped: "older-deployment" };
     }
     // Compare only the latest Flux production rollout. A -> B -> A is a real
@@ -584,7 +771,6 @@ export async function report(
       auto_inactive: true,
     });
   }
-  remember();
   return { sha, ...result, ...check };
 }
 

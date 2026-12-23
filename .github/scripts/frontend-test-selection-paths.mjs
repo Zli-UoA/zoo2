@@ -20,7 +20,7 @@ export function isStorybookVitestInput(path, project) {
 export const isDedicatedPlaywrightTypecheckInput = path =>
   /^frontend\/(?:e2e\/(?:oidc|e2ee)\.spec\.ts|playwright\.(?:oidc|e2ee)\.config\.ts)$/.test(path);
 
-// Data files outside frontend/ that tests import. Test selection only follows modules under frontend/,
+// Data files outside the consuming project are invisible to its module graph,
 // so an edit to one is treated as an edit to the tests that read it, for both job and test selection.
 // The translation detection corpus runs in both the unit (Node) and browser projects.
 const fixtureTests = new Map([

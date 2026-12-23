@@ -6,6 +6,91 @@ import Testing
 @MainActor
 @Suite("一覧から前の会話へ戻る")
 struct WorkspaceNavigationTests {
+    @Test("正準等価な ZAP キーを保存後も区別し、以前の辞書も読める")
+    func zapStorageKeys() throws {
+        let first = ZapStorageKey("\u{e9}")
+        let second = ZapStorageKey("e\u{301}")
+        var entries = try ZapStorageKey.restore(JSONEncoder().encode([first.value: JSONValue.bool(true)]))
+        entries[second] = .bool(false)
+        let saved = try ZapStorageKey.restore(JSONEncoder().encode(entries))
+        #expect(saved[first] == .bool(true))
+        #expect(saved[second] == .bool(false))
+    }
+
+    @Test("登録済みのクエリより後に発行された OAuth 応答を照合する")
+    func zapLoginResponse() {
+        let url = "https://example.org/?code=old&state=old&code=new&state=nonce"
+        #expect(ZapLink.loginCode(url, state: "nonce") == "new")
+        #expect(ZapLink.loginCode(url, state: "old") == nil)
+        #expect(ZapLink.loginCode(url + "&code=", state: "nonce") == nil)
+    }
+
+    @Test("復元前に受け取った ZAP リンクは復元した API 接続先に照合する")
+    func matchesPendingZapLinkToRestoredWorkspace() throws {
+        let app = try #require(UUID(uuidString: "96f706ae-daa2-41b9-b35d-14eaf3c8c340"))
+        let target = try #require(URL(string: "https://api.zoo.test:8443/zap/\(app)?page=probe.html"))
+        var launch = URLComponents()
+        launch.scheme = "zoo2-zap"
+        launch.host = "open"
+        launch.queryItems = [URLQueryItem(name: "url", value: target.absoluteString)]
+        let incoming = try #require(launch.url)
+        #expect(ZapLink.destination(incoming) == target)
+        let otherWorkspace = try #require(URL(string: "https://web.zoo.test:8443"))
+        #expect(ZapLink(incoming, server: otherWorkspace) == nil)
+        let restoredWorkspace = try #require(URL(string: "https://api.zoo.test:8443"))
+        let link = try #require(ZapLink(incoming, server: restoredWorkspace))
+        #expect(link.appID == app)
+        #expect(link.page == "probe.html")
+    }
+
+    @Test("ZAP 共有・起動時に同梱パスだけを正規化する")
+    func normalizesBundledZapPages() throws {
+        let files = ["probe.html": Data(), "style.css": Data()]
+        let origin = try #require(URL(string: "zap-app://session"))
+        let suffix = "?via=share&next=./a%20b#C + D%2B"
+        for path in ["./probe.html", "/probe.html", "././probe.html", "probe.html"] {
+            let page = try #require(ZapLink.canonicalPage(path + suffix, files: files))
+            #expect(page == "probe.html" + suffix)
+            let url = try #require(ZapLink.launchURL(path + suffix, origin: origin, files: files))
+            #expect(url.absoluteString == "zap-app://session/probe.html?via=share&next=./a%20b#C%20+%20D%2B")
+        }
+        for path in ["//probe.html", "https://example.org/probe.html", "../probe.html",
+                     "%2e/probe.html", "missing.html", "style.css", "probe.html/."] {
+            #expect(ZapLink.canonicalPage(path, files: files) == nil)
+        }
+    }
+
+    @Test("ZAP 共有リンクのプラス、空白、エンコード済み文字を区別する")
+    func preservesZapPageThroughFormQueryDecoding() throws {
+        let server = try #require(URL(string: "https://web.zoo.test"))
+        let appID = UUID()
+        for page in ["index.html#C++", "index.html#C + %2B", "index.html?q=a+b&literal=%20#C++"] {
+            let url = try #require(ZapLink.shareURL(server: server, appID: appID, page: page))
+            let query = try #require(url.query(percentEncoded: true))
+            #expect(!query.contains("+"))
+            let link = try #require(ZapLink(url, server: server))
+            #expect(link.appID == appID)
+            #expect(link.page == page)
+        }
+        let entry = try #require(ZapLink.shareURL(server: server, appID: appID, page: ""))
+        #expect(entry.query() == nil)
+    }
+
+    @Test("同じ App の別の起動リンクは新しい表示要求として扱う")
+    func differentiatesZapLaunchesForTheSameApp() throws {
+        let server = try #require(URL(string: "https://api.zoo.test"))
+        let path = "zap/96f706ae-daa2-41b9-b35d-14eaf3c8c340"
+        let firstURL = try #require(URL(string: "\(server)/\(path)?page=index.html"))
+        let preview = UUID()
+        let nextURL = try #require(URL(string: "\(server)/\(path)?preview=\(preview)&page=probe.html"))
+        let first = try #require(ZapLink(firstURL, server: server))
+        let next = try #require(ZapLink(nextURL, server: server))
+        #expect(first.id != next.id)
+        #expect(first.appID == next.appID)
+        #expect(next.preview == preview)
+        #expect(next.page == "probe.html")
+    }
+
     @Test("親投稿が未取得でもスレッドリンクで返信画面を開く", arguments: [false, true])
     func opensLinkedThread(withReply: Bool) async throws {
         let harness = try ChatHarness()

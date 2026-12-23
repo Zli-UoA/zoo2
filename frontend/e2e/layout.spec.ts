@@ -293,3 +293,57 @@ test("copies the original text from the upper-right message menu", async ({ page
   await page.getByRole("menuitem", { name: "Copy original text", exact: true }).click();
   await expect.poll(() => page.evaluate(() => navigator.clipboard.readText())).toBe(rawCopyMessage);
 });
+
+test("resizing and collapsing the sidebar preserves virtualized message row layout and persists width", async ({
+  page,
+  isMobile,
+}) => {
+  await page.goto("/e2e/fixtures/layout.html?resizable");
+  await expect(page.locator('[data-index="37"]')).toBeVisible();
+  await expectNoOverlap(page);
+
+  const handle = page.getByRole("separator", { name: "Resize channel list" });
+  if (isMobile) {
+    await expect(handle).toHaveCount(0);
+    return;
+  }
+
+  const sidebar = page.getByTestId("layout-sidebar");
+  await expect(handle).toHaveAttribute("aria-valuenow", "288");
+  const box = (await handle.boundingBox())!;
+  await page.mouse.move(box.x + box.width / 2, box.y + box.height / 2);
+  await page.mouse.down();
+  await page.mouse.move(box.x + box.width / 2 + 92, box.y + box.height / 2, { steps: 6 });
+  await page.mouse.up();
+
+  await expect(handle).toHaveAttribute("aria-valuenow", "380");
+  await expect.poll(async () => Math.round((await sidebar.boundingBox())!.width)).toBe(380);
+  await expectNoOverlap(page);
+
+  // Saved width survives reload.
+  await page.reload();
+  await expect(page.getByRole("separator", { name: "Resize channel list" })).toHaveAttribute(
+    "aria-valuenow",
+    "380",
+  );
+  await expectNoOverlap(page);
+
+  // Dragging past the snap threshold collapses the sidebar; restore button re-expands it.
+  const wideBox = (await handle.boundingBox())!;
+  await page.mouse.move(wideBox.x + wideBox.width / 2, wideBox.y + wideBox.height / 2);
+  await page.mouse.down();
+  await page.mouse.move(80, wideBox.y + wideBox.height / 2, { steps: 6 });
+  await page.mouse.up();
+  await expect(handle).toHaveAttribute("aria-valuenow", "0");
+  await expect(sidebar).toBeHidden();
+  await expectNoOverlap(page);
+
+  await page.getByRole("button", { name: "Show channel list" }).click();
+  await expect(sidebar).toBeVisible();
+  await expect(handle).toHaveAttribute("aria-valuenow", "380");
+
+  // Double-clicking resets to default width (288px).
+  await handle.dblclick();
+  await expect(handle).toHaveAttribute("aria-valuenow", "288");
+  await expectNoOverlap(page);
+});

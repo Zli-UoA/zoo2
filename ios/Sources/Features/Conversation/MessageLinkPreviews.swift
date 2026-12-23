@@ -222,7 +222,7 @@ struct MessageEmbedContent: View {
 
     var body: some View {
         HStack(alignment: .top, spacing: 10) {
-            AvatarView(name: linked.display_data?.author?.name ?? workspace.people[linked.user_id]?.name ?? "?", url: linked.display_data?.author?.avatarURL ?? workspace.people[linked.user_id]?.avatarURL, dimension: 28)
+            AvatarView(name: linked.display_data?.author?.name ?? workspace.people[linked.user_id]?.name ?? "?", url: workspace.resolvedAuthor(linked.display_data?.author)?.avatarURL ?? workspace.people[linked.user_id]?.avatarURL, dimension: 28)
             VStack(alignment: .leading, spacing: 4) {
                 HStack(alignment: .firstTextBaseline) {
                     Text(linked.display_data?.author?.name ?? workspace.people[linked.user_id]?.name ?? "不明なユーザー").font(.subheadline.bold()).lineLimit(1)

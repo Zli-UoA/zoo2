@@ -1,6 +1,6 @@
 import type { UserRow } from "../../../lib/electric/types";
 
-// Keep boundaries and username characters aligned with backend/src/notifications.rs.
+// Keep boundaries and username characters aligned with backend/domains/notify/src/notifications.rs.
 export const MENTION_PATTERN = /(^|[\s([{<（「『"'。、])(@[a-zA-Z0-9._-]+)/g;
 
 export function mentionQuery(value: string, caret: number) {
@@ -13,6 +13,9 @@ export function mentionQuery(value: string, caret: number) {
 export interface MentionOption {
   name: string;
   label: string;
+  /** ユーザーの候補だけ持つ。zoobot のような標準 App の Bot は同梱アイコンの相対パスが入る。 */
+  avatar_url?: string | null;
+  is_bot?: boolean;
 }
 export function mentionOptions(
   users: UserRow[],
@@ -32,7 +35,12 @@ export function mentionOptions(
           /^[a-zA-Z0-9._-]+$/.test(user.user_name) &&
           !["channel", "here"].includes(user.user_name.toLowerCase()),
       )
-      .map((user) => ({ name: user.user_name, label: user.display_name || user.user_name })),
+      .map((user) => ({
+        name: user.user_name,
+        label: user.display_name || user.user_name,
+        avatar_url: user.avatar_url,
+        is_bot: !!user.is_bot,
+      })),
   ]
     .filter(
       (option) =>
@@ -54,7 +62,7 @@ const MENTION_PUNCTUATION = /[.,!?:;。、！？]+$/u;
 
 /**
  * 暗号化チャンネルの送信に付ける平文の `mentions`（docs/e2ee.md の「メッセージ」）。サーバーは本文を
- * 読めないので、平文チャンネルでサーバーが本文から作るのと同じ規則（`backend/src/notifications.rs` の
+ * 読めないので、平文チャンネルでサーバーが本文から作るのと同じ規則（`backend/domains/notify/src/notifications.rs` の
  * `extract_mentions`）で、送信側が作る。ユーザー名は、語のまま、なければ末尾の句読点を外して引く。
  */
 export function encryptedMentions(

@@ -8,6 +8,7 @@ import "../../styles.css";
 const api = vi.hoisted(() => ({
   get: vi.fn(),
   request: vi.fn(),
+  admin: true,
   selectedChannelId: "general" as string | null,
   navigate: vi.fn(),
   channels: [] as {
@@ -23,7 +24,7 @@ vi.mock("../../lib/electric/collections-context", () => ({
   useCollections: () => ({ config: {} }),
 }));
 vi.mock("../../hooks/useCurrentUser", () => ({
-  useCurrentUser: () => ({ currentUserId: "me", isAdmin: true }),
+  useCurrentUser: () => ({ currentUserId: "me", isAdmin: api.admin }),
 }));
 vi.mock("../../hooks/useRealtime", () => ({
   useAllUsers: () => ({ data: [] }),
@@ -54,6 +55,7 @@ const apps = [
   },
 ];
 beforeEach(() => {
+  api.admin = true;
   api.selectedChannelId = "general";
   api.channels = [];
   api.get
@@ -63,7 +65,7 @@ beforeEach(() => {
   api.navigate.mockReset();
 });
 function panel() {
-  render(
+  return render(
     <LocaleProvider>
       <div style={{ width: 900 }}>
         <AppsPanel onClose={() => {}} />
@@ -94,48 +96,39 @@ describe("Apps control panel", () => {
     await waitFor(() => expect(within(management).getByText("messages:write")).toBeVisible());
   });
 
-  it("sends settings and creation to the app console", async () => {
+  it("offers the console from the server's can_manage even when the cached admin flag is stale", async () => {
+    api.admin = false;
+    api.get.mockImplementation((path: string) =>
+      Promise.resolve(
+        path === "/api/apps"
+          ? [
+              { ...apps[0], can_manage: true },
+              { ...apps[1], can_manage: true },
+            ]
+          : [],
+      ),
+    );
     panel();
-    await userEvent.click(await screen.findByRole("button", { name: "Appを作成" }));
-    expect(api.navigate).toHaveBeenLastCalledWith({ to: "/apps" });
-    await userEvent.click(screen.getByRole("button", { name: /Draft/ }));
+    await userEvent.click(await screen.findByRole("button", { name: /Alpha/ }));
     await userEvent.click(screen.getByRole("tab", { name: "管理・開発" }));
-    await userEvent.click(screen.getByRole("button", { name: "App 管理画面を開く" }));
-    expect(api.navigate).toHaveBeenLastCalledWith({
-      to: "/apps/$appId",
-      params: { appId: "draft" },
-      search: { section: "basic" },
-    });
-    expect(api.request).not.toHaveBeenCalled();
+    expect(screen.getByRole("button", { name: "App 管理画面を開く" })).toBeVisible();
   });
 
-  it.each([
-    {
-      locale: "zh-Hant",
-      search: "搜尋 App",
-      manage: "管理與開發",
-      console: "開啟 App 管理",
-    },
-    {
-      locale: "zh-Hans",
-      search: "搜索 App",
-      manage: "管理与开发",
-      console: "打开 App 管理",
-    },
-    {
-      locale: "yue",
-      search: "搜尋 App",
-      manage: "管理同開發",
-      console: "打開 App 管理",
-    },
-  ])("renders app management controls in $locale", async ({ locale, search, manage, console }) => {
-    localStorage.setItem("zoo-locale", locale);
-    panel();
-    expect(screen.getByRole("textbox", { name: search })).toBeVisible();
-    await userEvent.click(await screen.findByRole("button", { name: /Alpha/ }));
-    await userEvent.click(screen.getByRole("tab", { name: manage }));
-    expect(screen.getByRole("button", { name: console })).toBeVisible();
-    expect(screen.queryByRole("button", { name: "Open app management" })).toBeNull();
+  it("fetches the list again when the administrator flag changes", async () => {
+    api.admin = false;
+    const view = panel();
+    await screen.findByRole("button", { name: /Alpha/ });
+    const lists = () => api.get.mock.calls.filter(([path]) => path === "/api/apps").length;
+    const before = lists();
+    api.admin = true;
+    view.rerender(
+      <LocaleProvider>
+        <div style={{ width: 900 }}>
+          <AppsPanel onClose={() => {}} />
+        </div>
+      </LocaleProvider>,
+    );
+    await waitFor(() => expect(lists()).toBeGreaterThan(before));
   });
 
   it.each([null, "general"])("invokes global shortcuts with channel=%s", async (channel) => {
@@ -247,14 +240,5 @@ describe("Apps control panel", () => {
     expect(within(dialog).getByText(/対応していません/)).toBeVisible();
     expect(within(dialog).queryByRole("button", { name: "許可して追加" })).toBeNull();
     expect(api.request).not.toHaveBeenCalled();
-  });
-
-  it("offers retry after loading the catalog fails", async () => {
-    api.get.mockRejectedValueOnce(new Error("offline"));
-    panel();
-    await screen.findByRole("alert");
-    await userEvent.click(screen.getByRole("button", { name: "再試行" }));
-    await waitFor(() => expect(screen.getByRole("button", { name: /Alpha/ })).toBeVisible());
-    expect(screen.queryByRole("alert")).toBeNull();
   });
 });

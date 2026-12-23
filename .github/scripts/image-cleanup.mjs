@@ -1,12 +1,19 @@
+import {components, isReleaseTag, mainReleases} from "./image-plan.mjs";
+
 // GHCR の古いイメージを回収する。cd-image-cleanup.yaml から、PR の close 時と日次で呼ぶ。
 // DRY_RUN=false のときだけ実際に削除し、それ以外は削除対象をサマリーに出すだけにする。
 
 // 回収対象にするタグの形式。main は `<SHA>`、Preview 用 frontend は `preview-<SHA>`、PR は `pr-<番号>-<SHA>`。
-// main の昇格で `<SHA>` と同じバージョンに付くリリースタグ `0.0.<実行番号>` は、その `<SHA>` の世代と一緒に回収する。
+// 本番ではリリースタグ付きの digest と、その OCI index の参照先を残す。
 // latest・preview などそれ以外のタグが付いたバージョンは削除しない。
+// Keep the unpublished backend from zoo2-infra #262/#263 until rollback is retired.
+const productionPins = {
+  backend: ["sha256:eec5515db6e70cadf667ea283fc61269bd9a1fe414eab21eef03ced4ee3bacdb"],
+};
+
 const SHA = '[a-f0-9]{40}';
+const oidcTag = new RegExp(`^oidc-${SHA}-[a-f0-9]{64}$`);
 const mainTag = new RegExp(`^${SHA}$`);
-const releaseTag = /^0\.0\.[1-9][0-9]*$/;
 const previewTag = new RegExp(`^preview-${SHA}$`);
 const prTag = new RegExp(`^pr-([1-9][0-9]*)-(${SHA})$`);
 export const tagsOf = v => v.metadata?.container?.tags ?? [];
@@ -17,13 +24,15 @@ export const tagsOf = v => v.metadata?.container?.tags ?? [];
 // - open な PR: PR ごとに新しい順に2世代を残す
 // - タグなし: 作成から24時間を過ぎたものを候補にする
 // - closedPR を指定した場合（PR close 時）: その PR のタグだけが付いたバージョンを候補にする。再 open 済みなら残す
-export function candidates(versions, openPRs, {closedPR = null, mainHead = null, now = Date.now()} = {}) {
+export function candidates(versions, openPRs, {closedPR = null, mainHead = null, baseline = null, production = false, now = Date.now()} = {}) {
   // 新しい順に並べ、同じ作成時刻なら ID の大きい方を新しいとみなす。
   const sorted = [...versions].sort((a, b) => Date.parse(b.created_at) - Date.parse(a.created_at) || b.id - a.id);
   const keep = new Set();
   const counts = new Map();
   for (const v of sorted) {
-    const groups = new Set(tagsOf(v).flatMap(t => {
+    const tags = tagsOf(v);
+    if (production && tags.some(isReleaseTag)) continue;
+    const groups = new Set(tags.flatMap(t => {
       if (mainHead && (t === mainHead || t === `preview-${mainHead}`)) keep.add(v.id);
       if (mainTag.test(t)) return ['main'];
       if (previewTag.test(t)) return ['preview'];
@@ -39,9 +48,12 @@ export function candidates(versions, openPRs, {closedPR = null, mainHead = null,
   }
   return sorted.filter(v => {
     const tags = tagsOf(v);
+    // Flux や切り戻しで参照する配備済み digest は保護する。
+    if (production && tags.some(isReleaseTag)) return false;
+    if (baseline && (tags.includes(baseline) || tags.includes(`preview-${baseline}`))) return false;
     if (!tags.length) return now - Date.parse(v.created_at) >= 24 * 60 * 60 * 1000;
     if (closedPR !== null) return !openPRs.has(closedPR) && tags.every(t => Number(t.match(prTag)?.[1]) === closedPR);
-    return !keep.has(v.id) && tags.every(t => mainTag.test(t) || releaseTag.test(t) || previewTag.test(t) || prTag.test(t));
+    return !keep.has(v.id) && tags.every(t => mainTag.test(t) || (production && oidcTag.test(t)) || isReleaseTag(t) || previewTag.test(t) || prTag.test(t));
   });
 }
 
@@ -71,8 +83,45 @@ export async function referencedDigests(roots, readManifest, {protectedDigests =
   return protectedDigests;
 }
 
-// 回収の本体。パッケージ（frontend・backend・migrate）ごとに削除候補を選び、削除の直前に状態を確認し直してから削除する。
-export default async function cleanup({github, context, core}) {
+// Production uses a separate PAT for package operations. The workflow token
+// continues to handle repository, workflow and PR reads.
+export function productionRegistry(token, request = fetch) {
+  const path = ({org, package_name: name}) =>
+    `/orgs/${encodeURIComponent(org)}/packages/container/${encodeURIComponent(name)}/versions`;
+  const call = async (endpoint, method = "GET") => {
+    const response = await request(`https://api.github.com${endpoint}`, {
+      method,
+      headers: {
+        Authorization: `Bearer ${token}`,
+        Accept: "application/vnd.github+json",
+        "X-GitHub-Api-Version": "2022-11-28",
+      },
+      redirect: "error",
+      signal: AbortSignal.timeout(30_000),
+    });
+    if (!response.ok) throw Object.assign(new Error(`GitHub Packages request failed: ${response.status}`), {status: response.status});
+    return {data: response.status === 204 ? null : await response.json()};
+  };
+  return {
+    rest: {packages: {
+      getAllPackageVersionsForPackageOwnedByOrg: (params, page) =>
+        call(`${path(params)}?per_page=${params.per_page}&page=${page}`),
+      getPackageVersionForOrganization: params => call(`${path(params)}/${params.package_version_id}`),
+      deletePackageVersionForOrg: params => call(`${path(params)}/${params.package_version_id}`, "DELETE"),
+    }},
+    async paginate(method, params) {
+      const versions = [];
+      for (let page = 1; ; page++) {
+        const {data} = await method(params, page);
+        versions.push(...data);
+        if (data.length < params.per_page) return versions;
+      }
+    },
+  };
+}
+
+// パッケージごとに削除候補を選び、削除の直前に状態を確認し直す。
+export default async function cleanup({github, context, core, production = false, registry = github}) {
   const owner = context.repo.owner;
   const closedPR = context.eventName === 'pull_request_target' ? context.payload.pull_request.number : null;
   const dryRun = process.env.DRY_RUN !== 'false';
@@ -98,17 +147,18 @@ export default async function cleanup({github, context, core}) {
     // open な PR と main の head は最初に一度だけ取得する。各バージョンは削除の直前に確認し直す。
     open = await listOpen();
     const mainHead = await getMainHead();
-    for (const component of ['frontend', 'backend', 'migrate', 'sfu-bridge', 'zoobot']) {
-      const package_name = `zoo2-${component}`;
+    const baselines = production || closedPR ? {} : await mainReleases(github, owner);
+    for (const component of components) {
+      const package_name = `zoo2-${production ? "" : "preview-"}${component}`;
       const params = {org: owner, package_type: 'container', package_name};
-      const versions = await ignoreMissing(() => github.paginate(github.rest.packages.getAllPackageVersionsForPackageOwnedByOrg, {...params, per_page: 100}));
+      const versions = await ignoreMissing(() => registry.paginate(registry.rest.packages.getAllPackageVersionsForPackageOwnedByOrg, {...params, per_page: 100}));
       if (versions === null) { core.notice(`${package_name}: not found`); continue; }
-      const selected = candidates(versions, open, {closedPR, mainHead});
+      const selected = candidates(versions, open, {closedPR, mainHead, baseline: baselines[component]?.build, production});
       if (!selected.length) continue;
       const selectedIDs = new Set(selected.map(v => v.id));
       // マニフェストの参照関係を読むため、GHCR の Registry API を pull 権限のトークンで呼ぶ。
       const repository = `${owner.toLowerCase()}/${package_name}`;
-      const auth = Buffer.from(`${process.env.GITHUB_ACTOR}:${process.env.GH_TOKEN}`).toString('base64');
+      const auth = Buffer.from(`${production ? process.env.GHCR_PRODUCTION_USER : process.env.GITHUB_ACTOR}:${process.env.GH_TOKEN}`).toString('base64');
       const fetchToken = async () => {
         const response = await fetch(`https://ghcr.io/token?service=ghcr.io&scope=${encodeURIComponent(`repository:${repository}:pull`)}`, {headers: {Authorization: `Basic ${auth}`}});
         if (!response.ok) throw new Error(`GHCR token request: ${response.status}`);
@@ -119,7 +169,7 @@ export default async function cleanup({github, context, core}) {
         Authorization: `Bearer ${token}`,
         Accept: 'application/vnd.oci.image.index.v1+json, application/vnd.docker.distribution.manifest.list.v2+json, application/vnd.oci.image.manifest.v1+json, application/vnd.docker.distribution.manifest.v2+json',
       }});
-      const readManifest = async digest => {
+      const readManifest = async (digest, required = false) => {
         let response = await requestManifest(digest);
         // 削除のループが長いと、途中で Registry のトークンが失効することがある。その場合は一度だけ取り直す。
         if (response.status === 401) {
@@ -127,25 +177,30 @@ export default async function cleanup({github, context, core}) {
           response = await requestManifest(digest);
         }
         // 存在しないマニフェストは何も参照していないものとして扱う。
-        if (response.status === 404) return {};
+        if (!required && response.status === 404) return {};
         if (!response.ok) throw new Error(`Cannot inspect protected manifest ${digest}: ${response.status}`);
         return response.json();
       };
       // 削除候補にならなかったバージョンと、それらが参照する digest は削除しない。
-      const protectedDigests = await referencedDigests(versions.filter(v => !selectedIDs.has(v.id)).map(v => v.name), readManifest);
+      // Read explicit pins even if pagination missed the parent. A missing
+      // index or child makes it unsafe to delete anything in this package.
+      const pins = production ? productionPins[component] ?? [] : [];
+      const protectedDigests = await referencedDigests(pins, digest => readManifest(digest, true));
+      await referencedDigests(versions.filter(v => !selectedIDs.has(v.id)).map(v => v.name), readManifest, {protectedDigests});
       // 候補に選んだ後に残すと決めたバージョンは、参照先も一緒に残す。実行全体は中断せず、そのバージョンだけを飛ばす。
       const skip = async (version, message) => {
         core.notice(`${package_name}/${version.id}: ${message}; keeping it and its referenced manifests`);
         await referencedDigests([version.name], readManifest, {protectedDigests});
       };
-      let writersActive = null;
+
       // 親の index（タグ付き）を先に削除する。失敗したらそこで中断し、参照先のマニフェストは残したままにする。
       selected.sort((a, b) => Number(tagsOf(b).length > 0) - Number(tagsOf(a).length > 0));
       for (const version of selected) {
         if (protectedDigests.has(version.name)) continue;
         // 一覧の取得後に削除済み、またはタグが変わったバージョンは削除しない。
-        const current = await ignoreMissing(() => github.rest.packages.getPackageVersionForOrganization({...params, package_version_id: version.id}));
+        const current = await ignoreMissing(() => registry.rest.packages.getPackageVersionForOrganization({...params, package_version_id: version.id}));
         if (!current) continue;
+        if (protectedDigests.has(current.data.name)) continue;
         if (JSON.stringify([...tagsOf(current.data)].sort()) !== JSON.stringify([...tagsOf(version)].sort())) {
           await skip(version, 'tags changed during cleanup');
           continue;
@@ -164,14 +219,14 @@ export default async function cleanup({github, context, core}) {
           await skip(version, 'main moved to this commit during cleanup');
           continue;
         }
-        // タグなしのバージョンは最後に並んでいる。イメージのビルド中なら、ここから先は次回の実行に回す。
-        if (!tagsOf(version).length && (writersActive ??= await publishing())) {
-          core.notice(`${package_name}: image publication is running; deferring untagged versions to the next run`);
+        // 定期実行では、進行中の公開が参照するベースラインと OCI index の削除を次回に回す。
+        if ((!closedPR || !tagsOf(version).length) && await publishing()) {
+          core.notice(`${package_name}: image publication is running; deferring remaining versions to the next run`);
           break;
         }
         const reason = tagsOf(version).length ? (closedPR ? `closed PR ${closedPR}` : 'outside retained generations / closed PR') : 'untagged, older than 24 hours';
         core.info(`${dryRun ? 'Would delete' : 'Deleting'} ${package_name}/${version.id}: ${reason}`);
-        if (!dryRun) await ignoreMissing(() => github.rest.packages.deletePackageVersionForOrg({...params, package_version_id: version.id}));
+        if (!dryRun) await ignoreMissing(() => registry.rest.packages.deletePackageVersionForOrg({...params, package_version_id: version.id}));
         rows.push([package_name, String(version.id), tagsOf(version).join(', ') || version.name, reason]);
       }
     }

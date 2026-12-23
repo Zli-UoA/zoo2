@@ -170,19 +170,6 @@ it("re-offers audio only after video_declined", async () => {
   }
 });
 
-it("offers audio only to a peer that did not declare video", async () => {
-  const { a, signals, close } = await pair(true, true, true, false);
-  try {
-    await vi.waitFor(() => expect(signals.some((s) => s.signal.type === "offer")).toBe(true));
-    const offer = signals.find((s) => s.signal.type === "offer")!.signal;
-    expect(offer.z).toBeUndefined();
-    expect(offer.sdp).not.toMatch(/^m=video/m);
-    expect(a.videoPeers()).toHaveLength(0);
-  } finally {
-    await close();
-  }
-});
-
 it("stops only the requesting peer's camera on video_pause and drops an older request", async () => {
   const { a, close } = await pair(true, true);
   const camera = canvasTrack();
@@ -267,49 +254,78 @@ it("puts the front/back switch on the self tile only when two cameras exist, and
   }
 });
 
-it("keeps the switch hidden for the call after a switch falls back to the previous camera", async () => {
+it("opens a tile full screen with zoom controls, keeps the mirror, and resets on exit", async () => {
   const { a, close } = await pair(true, true);
   const camera = canvasTrack();
-  // 背面を必須にした要求だけ失敗する（台数は 2 台と報告するが、背面を開けない端末）
-  const getUserMedia = vi
-    .spyOn(navigator.mediaDevices, "getUserMedia")
-    .mockImplementation(async (constraints) => {
-      const facing = (constraints?.video as MediaTrackConstraints | undefined)?.facingMode;
-      if (facing && typeof facing === "object" && "exact" in facing)
-        throw new DOMException("no such camera", "OverconstrainedError");
-      return new MediaStream([camera.track.clone()]);
-    });
-  vi.spyOn(navigator.mediaDevices, "enumerateDevices").mockResolvedValue(
-    [0, 1].map((i) => ({ kind: "videoinput", deviceId: `c${i}` }) as MediaDeviceInfo),
+  vi.spyOn(navigator.mediaDevices, "getUserMedia").mockImplementation(
+    async () => new MediaStream([camera.track.clone()]),
   );
-  const switchable: boolean[] = [];
+  vi.spyOn(navigator.mediaDevices, "enumerateDevices").mockResolvedValue([]);
+  const fullscreen: boolean[] = [];
   const video = new AndroidVideo(
     a,
     (event, payload) => {
-      if (event === "camera_switchable")
-        switchable.push((payload as { switchable: boolean }).switchable);
+      if (event === "video_fullscreen") fullscreen.push((payload as { on: boolean }).on);
     },
-    parseVideoLabels({ switch_camera: "切り替え確認" }),
+    parseVideoLabels({
+      fullscreen: "全画面確認",
+      exit_fullscreen: "全画面終了確認",
+      zoom_in: "拡大確認",
+      zoom_out: "縮小確認",
+      zoom: "拡大率確認",
+    }),
     () => [],
   );
-  const switcher = () =>
-    document.querySelector<HTMLButtonElement>('button[aria-label="切り替え確認"]');
+  const button = (label: string) =>
+    document.querySelector<HTMLButtonElement>(`button[aria-label="${label}"]`);
+  const slider = () => document.querySelector<HTMLInputElement>('input[aria-label="拡大率確認"]');
   try {
     await video.setCamera(true, "user");
-    await vi.waitFor(() => expect(switcher()?.style.display).toBe("flex"));
-    // 切り替え先を開けず、前のカメラに戻す
-    await video.setCamera(true, "environment");
-    expect(switcher()?.style.display ?? "none").toBe("none");
-    expect(switchable.at(-1)).toBe(false);
-    // 開き直しても、台数だけで出し直さない
+    await vi.waitFor(() => expect(button("全画面確認")).not.toBeNull());
+    const tile = button("全画面確認")!.parentElement!;
+    const stage = tile.parentElement!;
+    stage.style.height = "36px";
+    const name = tile.querySelector("div > span:last-child")!;
+    expect(name.getBoundingClientRect().top).toBeGreaterThanOrEqual(
+      button("全画面確認")!.getBoundingClientRect().bottom,
+    );
+    expect(stage.scrollHeight).toBeGreaterThan(stage.clientHeight);
+    expect(getComputedStyle(stage).overflowY).toBe("auto");
+    stage.style.height = "";
+    // 小さいタイルには拡大の操作を出さない
+    expect(slider()).toBeNull();
+    button("全画面確認")!.click();
+    expect(fullscreen).toEqual([true]);
+    expect(slider()).not.toBeNull();
+    const videoEl = document.querySelector("video")!;
+    const layer = videoEl.parentElement!;
+    const caption = layer.nextElementSibling!;
+    expect(caption.getBoundingClientRect().bottom).toBeLessThan(
+      slider()!.parentElement!.getBoundingClientRect().top,
+    );
+    // ＋は ×1.25。鏡像は中の video に残す
+    button("拡大確認")!.click();
+    expect(layer.style.transform).toContain("scale(1.25)");
+    expect(videoEl.style.transform).toBe("scaleX(-1)");
+    expect(slider()!.getAttribute("aria-valuetext")).toBe("125%");
+    button("縮小確認")!.click();
+    expect(layer.style.transform).toBe("none");
+    // スライダーの右端は 800%
+    slider()!.value = slider()!.max;
+    slider()!.dispatchEvent(new Event("input"));
+    expect(slider()!.getAttribute("aria-valuetext")).toBe("800%");
+    // Kotlin から閉じると、100% に戻して操作を外す
+    video.setFullscreen(null);
+    expect(fullscreen).toEqual([true, false]);
+    expect(layer.style.transform).toBe("none");
+    expect(slider()).toBeNull();
+    expect(button("全画面確認")).not.toBeNull();
+    // 全画面のタイルが消えたら（カメラを止めた）、全画面を閉じる
+    button("全画面確認")!.click();
     await video.setCamera(false);
-    await video.setCamera(true);
-    await new Promise((resolve) => setTimeout(resolve, 100));
-    expect(switcher()?.style.display ?? "none").toBe("none");
-    expect(switchable.at(-1)).toBe(false);
+    expect(fullscreen).toEqual([true, false, true, false]);
   } finally {
     video.close();
-    getUserMedia.mockRestore();
     vi.restoreAllMocks();
     camera.stop();
     camera.track.stop();

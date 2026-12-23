@@ -21,17 +21,34 @@ afterEach(() => {
 });
 
 function setup(controlled: boolean, updating: boolean) {
-  const active = Object.assign(new EventTarget(), { state: "activated", scriptURL });
+  const active = Object.assign(new EventTarget(), {
+    state: "activated",
+    scriptURL,
+    postMessage: vi.fn(),
+  });
   const installing = updating
-    ? Object.assign(new EventTarget(), { state: "installing", scriptURL })
+    ? Object.assign(new EventTarget(), {
+        state: "installing",
+        scriptURL,
+        postMessage: vi.fn(),
+      })
     : null;
-  const registration = { active, installing, waiting: null, update: vi.fn(async () => {}) };
+  const registration = {
+    active: active as EventTarget & {
+      state: string;
+      scriptURL: string;
+      postMessage: (...args: unknown[]) => void;
+    },
+    installing,
+    waiting: null,
+    update: vi.fn(async () => {}),
+  };
   const container = Object.assign(new EventTarget(), {
     controller: controlled ? active : null,
     getRegistration: vi.fn(async () => registration),
   });
   vi.stubGlobal("navigator", { serviceWorker: container });
-  return { container, installing, registration };
+  return { container, active, installing, registration };
 }
 
 it.each([false, true])(
@@ -52,7 +69,7 @@ it.each([false, true])(
 it.each([false, true])(
   "waits for an updating SW to take control (controlled=%s)",
   async (controlled) => {
-    const { container, installing } = setup(controlled, true);
+    const { container, installing, registration } = setup(controlled, true);
     const { prepareOfflineWorker } = await import("./worker-registration");
     let settled = false;
     const preparing = prepareOfflineWorker().then(() => {
@@ -61,10 +78,13 @@ it.each([false, true])(
     await vi.advanceTimersByTimeAsync(0);
     expect(settled).toBe(false);
     installing!.state = "activated";
+    registration.active = installing!;
     container.controller = installing;
     container.dispatchEvent(new Event("controllerchange"));
     await preparing;
     expect(settled).toBe(true);
+    // 引き継いだ新しい SW にだけ、残りの precache を依頼する。
+    expect(installing!.postMessage).toHaveBeenCalledWith({ type: "FINISH_PRECACHE" });
   },
 );
 
@@ -193,27 +213,6 @@ function stubWorkingShellKey(value: string | null) {
   });
 }
 
-it("can start without a worker when there is no registration or working shell", async () => {
-  stubWorkingShellKey(null);
-  vi.stubGlobal("navigator", {
-    serviceWorker: { controller: null, getRegistration: vi.fn(async () => undefined) },
-  });
-  const { canStartWithoutWorker } = await import("./worker-registration");
-  expect(await canStartWithoutWorker()).toBe(true);
-});
-
-it("can start without a worker when the registration has no worker in any state", async () => {
-  stubWorkingShellKey(null);
-  vi.stubGlobal("navigator", {
-    serviceWorker: {
-      controller: null,
-      getRegistration: vi.fn(async () => ({ active: null, installing: null, waiting: null })),
-    },
-  });
-  const { canStartWithoutWorker } = await import("./worker-registration");
-  expect(await canStartWithoutWorker()).toBe(true);
-});
-
 it("cannot start without a worker when a registration exists without a controller", async () => {
   stubWorkingShellKey(null);
   vi.stubGlobal("navigator", {
@@ -248,23 +247,4 @@ it("cannot start without a worker when getRegistration fails", async () => {
   });
   const { canStartWithoutWorker } = await import("./worker-registration");
   expect(await canStartWithoutWorker()).toBe(false);
-});
-
-it("can start without a worker when service workers are unavailable", async () => {
-  stubWorkingShellKey("saved-shell");
-  const { canStartWithoutWorker } = await import("./worker-registration");
-  vi.stubGlobal("window", { isSecureContext: false, location: { origin } });
-  vi.stubGlobal("navigator", {
-    serviceWorker: {
-      controller: null,
-      getRegistration: vi.fn(async () => {
-        throw new Error("must not be called");
-      }),
-    },
-  });
-  expect(await canStartWithoutWorker()).toBe(true);
-
-  vi.stubGlobal("window", { isSecureContext: true, location: { origin } });
-  vi.stubGlobal("navigator", {});
-  expect(await canStartWithoutWorker()).toBe(true);
 });

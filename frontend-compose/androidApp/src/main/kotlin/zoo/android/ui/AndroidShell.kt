@@ -27,8 +27,11 @@ import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.luminance
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.semantics.stateDescription
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.intl.Locale
@@ -328,6 +331,14 @@ private fun NavigationLabel(text: String, active: Boolean, colors: AndroidColors
     )
 }
 
+internal class PageHeaderPalette(val background: Color) {
+    val foreground: Color
+        get() {
+            val luminance = background.luminance() + 0.05
+            return if (luminance / 0.05 >= 1.05 / luminance) Color.Black else Color.White
+        }
+}
+
 @Composable
 internal fun PageHeader(
     title: String,
@@ -337,17 +348,26 @@ internal fun PageHeader(
     onOpen: (() -> Unit)? = null,
     titleWeight: FontWeight = AndroidWeights.emphasis,
     paintBackground: Boolean = true,
+    locked: Boolean = false,
+    palette: PageHeaderPalette? = null,
     actions: @Composable RowScope.() -> Unit = {},
 ) {
+    val foreground = palette?.foreground ?: colors.foreground
+    val secondary = palette?.foreground ?: colors.secondary
+    val background = when {
+        !paintBackground -> Modifier
+        palette != null -> Modifier.background(palette.background)
+        else -> Modifier.background(Brush.verticalGradient(listOf(colors.headerLight, colors.background)))
+    }
     Row(
         Modifier.fillMaxWidth()
-            .then(if (paintBackground) Modifier.background(Brush.verticalGradient(listOf(colors.headerLight, colors.background))) else Modifier)
+            .then(background)
             .heightIn(min = 56.dp).padding(horizontal = 16.dp),
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(10.dp),
     ) {
         if (onBack != null) {
-            UiIconButton(UiIcon.Back, androidLabel("home.back", "戻る"), colors.foreground, onBack)
+            UiIconButton(UiIcon.Back, androidLabel("home.back", "戻る"), foreground, onBack)
         } else ZooBadge(colors, Modifier.size(26.dp))
         val openSettingsLabel = androidLabel("android.channel.openSettings", "チャンネル設定を開く")
         val titleAction = if (onOpen == null) Modifier else Modifier
@@ -358,15 +378,17 @@ internal fun PageHeader(
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(8.dp),
         ) {
-            Column(Modifier.weight(1f)) {
-                Text(title, color = colors.foreground, fontSize = if (onOpen == null) 20.sp else 16.sp,
+            if (locked) UiGlyph(UiIcon.ChannelLockKeyhole, secondary, iconSize = AndroidControlSize.inlineIcon)
+            val encryptedLabel = androidLabel("e2ee.badge", "暗号化")
+            Column(Modifier.weight(1f).semantics { if (locked) stateDescription = encryptedLabel }) {
+                Text(title, color = foreground, fontSize = if (onOpen == null) 20.sp else 16.sp,
                     fontWeight = titleWeight, maxLines = 1, overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis)
                 if (!description.isNullOrEmpty()) {
-                    Text(description, color = colors.secondary, fontSize = 13.sp, maxLines = 1,
+                    Text(description, color = secondary, fontSize = 13.sp, maxLines = 1,
                         overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis)
                 }
             }
-            if (onOpen != null) UiGlyph(UiIcon.Next, colors.secondary, iconSize = AndroidControlSize.inlineIcon)
+            if (onOpen != null) UiGlyph(UiIcon.Next, secondary, iconSize = AndroidControlSize.inlineIcon)
         }
         actions()
     }

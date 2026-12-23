@@ -3,14 +3,18 @@ import {
   THREAD_REPLY_REDIRECTED,
   type ThreadReplyRedirect,
 } from "../../../lib/electric/threads";
-import { isThreadJoinRequired, useThreadMembership } from "../../../hooks/useThreadMembership";
+import {
+  isChannelJoinRequired,
+  isThreadJoinRequired,
+  useThreadMembership,
+} from "../../../hooks/useThreadMembership";
 import { refreshAppSurfaces } from "../../../lib/appSurfaceEvents";
 import { appClientContext } from "../../../lib/appClientContext";
 import { ApiError, createConfiguredApiClient } from "../../../lib/api/client";
 import { forgetForwardIds } from "../../../lib/api/forwards";
 import { DEFAULT_CONFIG } from "../../../lib/config";
 import { useTranslation } from "react-i18next";
-import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { useCallback, useEffect, useId, useMemo, useRef, useState } from "react";
 import { toast } from "sonner";
 
 import { useChannelCommands } from "../../../hooks/useChannelCommands";
@@ -56,7 +60,23 @@ import { useOfflineStatus } from "../../../lib/offline/offline-context";
 import { nowIso } from "../../../lib/time";
 import { useLocale } from "../../i18n/LocaleProvider";
 import { useShell } from "../../layout/shell-context";
+import {
+  BREAKPOINT_SM_QUERY,
+  BREAKPOINT_XL_QUERY,
+  clampPaneWidth,
+  defaultThreadWidthPx,
+  resolveThreadBounds,
+  updateStoredPaneLayout,
+} from "../../layout/paneResize";
+import { useMediaQuery } from "../../layout/useMediaQuery";
+import {
+  useContainerWidth,
+  usePaneResize,
+  useRootFontSize,
+  useStoredPaneLayout,
+} from "../../layout/usePaneLayout";
 import { ConfirmActionDialog } from "../../ui/confirm-action-dialog";
+import { PaneResizeHandle } from "../../ui/pane-resize-handle";
 import { useTyping } from "../../../hooks/useTyping";
 import { TypingIndicator } from "./TypingIndicator";
 import { Composer } from "./Composer";
@@ -428,6 +448,10 @@ export function MessagePane({
   // 入力欄は隠れるだけなので、下書きは残る。対象のエラーなら true を返す。
   const noticeJoinRequired = useCallback(
     (cause: unknown): boolean => {
+      if (isChannelJoinRequired(cause)) {
+        toast.info(t("threads.joinChannelToReply"), { id: "channel-join-required" });
+        return true;
+      }
       if (!isThreadJoinRequired(cause)) return false;
       void retryMembership?.();
       toast.info(t("threads.joinToReply"), { id: "thread-join-required" });
@@ -1280,6 +1304,51 @@ export function MessagePane({
       ? resolvedTargetId
       : undefined;
 
+  const sectionRef = useRef<HTMLElement>(null);
+  const threadPaneId = useId();
+  const isWideThread = useMediaQuery(BREAKPOINT_SM_QUERY);
+  const isXlViewport = useMediaQuery(BREAKPOINT_XL_QUERY);
+  const showThreadStatus = Boolean(
+    !threadPaneRoot &&
+    threadRootId &&
+    (threadRootQuery.isLoading || threadRootQuery.isLoadingError || threadRootQuery.isCrashed),
+  );
+  const threadVisible = Boolean(threadPaneRoot || showThreadStatus);
+  const storedLayout = useStoredPaneLayout();
+  const messagePaneWidth = useContainerWidth(sectionRef, isWideThread && threadVisible);
+  const rootFontSize = useRootFontSize(isWideThread && threadVisible);
+  const threadBounds = useMemo(
+    () => resolveThreadBounds(messagePaneWidth, rootFontSize),
+    [messagePaneWidth, rootFontSize],
+  );
+  const canResizeThread = isWideThread && threadVisible && threadBounds.canResize;
+  const defaultThreadWidth = defaultThreadWidthPx(isXlViewport, rootFontSize);
+  const hasStoredThreadWidth = storedLayout.threadWidth !== undefined;
+  const effectiveThreadWidth = clampPaneWidth(
+    storedLayout.threadWidth ?? defaultThreadWidth,
+    threadBounds.min,
+    threadBounds.max,
+  );
+  const commitThreadWidth = useCallback((width: number) => {
+    updateStoredPaneLayout((prev) => ({ ...prev, threadWidth: width }));
+  }, []);
+  const resetThreadWidth = useCallback(() => {
+    updateStoredPaneLayout((prev) => ({ ...prev, threadWidth: undefined }));
+  }, []);
+  const threadResize = usePaneResize({
+    side: "right",
+    enabled: canResizeThread,
+    width: effectiveThreadWidth,
+    min: threadBounds.min,
+    max: threadBounds.max,
+    onCommitWidth: commitThreadWidth,
+    onReset: resetThreadWidth,
+  });
+  const threadWidthPx =
+    hasStoredThreadWidth || threadResize.isDragging || effectiveThreadWidth !== defaultThreadWidth
+      ? threadResize.liveWidth
+      : undefined;
+
   return (
     <MessageDecryptionsProvider
       decryptions={decryptions}
@@ -1291,7 +1360,7 @@ export function MessagePane({
         {isActive && !messagesQuery.isInitialSyncLoading ? (
           <UnreadChannelPrefetch activeChannelId={channelId} />
         ) : null}
-        <section className="relative flex h-full min-h-0">
+        <section ref={sectionRef} className="relative flex h-full min-h-0">
           <div className="flex min-w-0 flex-1 flex-col">
             {!threadPaneRoot && retryFailedChecks ? (
               <EncryptionCheckAlert onRetry={retryFailedChecks} />
@@ -1457,15 +1526,35 @@ export function MessagePane({
             )}
           </div>
 
+          {canResizeThread ? (
+            <PaneResizeHandle
+              label={t("layout.resizeThread")}
+              title={t("layout.resizeThreadHint")}
+              controls={threadPaneId}
+              value={threadResize.liveWidth}
+              min={threadBounds.min}
+              max={threadBounds.max}
+              valueText={t("layout.paneWidthPx", { width: threadResize.liveWidth })}
+              dragging={threadResize.isDragging}
+              {...threadResize.handleProps}
+            />
+          ) : null}
+
           {threadPaneRoot ? (
             <ThreadPane
+              id={threadPaneId}
+              widthPx={threadWidthPx}
               commands={commandSuggestions.commands}
               onRequestCommands={commandSuggestions.load}
               targetMessageId={threadTargetMessageId}
               isActive={isActive}
               mentionUsers={mentionUsers}
               mentionMemberIds={mentionMemberIds}
-              key={threadPaneRoot.id}
+              key={
+                legacyThreadTarget?.root === threadPaneRoot.id
+                  ? legacyThreadTarget.target
+                  : threadPaneRoot.id
+              }
               readOnly={readOnly || !threadRoot}
               rootDeleted={!threadRoot}
               isArchived={threadIsArchived}
@@ -1477,8 +1566,9 @@ export function MessagePane({
               replies={threadReplies}
               membership={threadMembership.data?.membership}
               membershipPending={threadMembership.pending}
-              membershipError={threadMembership.error}
+              // 取得に失敗しても、再試行で返信先（旧リンクの正規化）が確定するまで止める。
               membershipLoading={!threadMembership.data}
+              membershipError={threadMembership.error}
               participantCount={threadMembership.data?.participant_count}
               participants={threadMembership.data?.participants}
               onMembershipRetry={() => void threadMembership.retry?.()}
@@ -1528,11 +1618,10 @@ export function MessagePane({
               onRetry={() => window.location.reload()}
               onClose={closeThread}
             />
-          ) : threadRootId &&
-            (threadRootQuery.isLoading ||
-              threadRootQuery.isLoadingError ||
-              threadRootQuery.isCrashed) ? (
+          ) : showThreadStatus ? (
             <ThreadPaneStatus
+              id={threadPaneId}
+              widthPx={threadWidthPx}
               isError={!!(threadRootQuery.isLoadingError || threadRootQuery.isCrashed)}
               onRetry={() => window.location.reload()}
               onClose={closeThread}

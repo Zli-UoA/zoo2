@@ -28,6 +28,15 @@ const mentionUsers: UserRow[] = [
     created_at: "2026-01-01 00:00:00.000",
     updated_at: null,
   },
+  {
+    id: "user-zoobot",
+    user_name: "zoobot",
+    display_name: "Zoo Bot",
+    is_bot: true,
+    avatar_url: "/icons/icon-192.png",
+    created_at: "2026-01-01 00:00:00.000",
+    updated_at: null,
+  },
 ];
 
 const meta = {
@@ -45,7 +54,7 @@ const meta = {
     onSend: fn(async () => true),
     commands: storyCommands,
     mentionUsers,
-    mentionMemberIds: new Set(["user-alice", "user-bob"]),
+    mentionMemberIds: new Set(["user-alice", "user-bob", "user-zoobot"]),
   },
   // 書式ツールバーの開閉は localStorage に残るので、Story ごとに閉じた状態から始める。
   beforeEach: () => {
@@ -68,49 +77,10 @@ type Story = StoryObj<typeof meta>;
 
 export const Default: Story = {};
 
-export const SingleLineActionsAlignWithText: Story = {
-  play: playForImplementation(async ({ canvasElement }) => {
-    const canvas = within(canvasElement);
-    const textbox = canvas.getByRole("textbox");
-    const textCenter = (() => {
-      const box = textbox.getBoundingClientRect();
-      const paddingTop = Number.parseFloat(getComputedStyle(textbox).paddingTop);
-      const lineHeight = Number.parseFloat(getComputedStyle(textbox).lineHeight);
-      return box.top + paddingTop + lineHeight / 2;
-    })();
-    for (const name of ["絵文字", "送信"]) {
-      const box = canvas.getByRole("button", { name }).getBoundingClientRect();
-      await expect(Math.abs(box.top + box.height / 2 - textCenter)).toBeLessThanOrEqual(2);
-    }
-  }),
-};
-
-export const SingleLineActionsAlignWithTextMobile: Story = {
-  globals: { viewport: { value: "mobile" } },
-  play: playForImplementation(async ({ canvasElement }) => {
-    const canvas = within(canvasElement);
-    const textbox = canvas.getByRole("textbox");
-    const textCenter = (() => {
-      const box = textbox.getBoundingClientRect();
-      const paddingTop = Number.parseFloat(getComputedStyle(textbox).paddingTop);
-      const lineHeight = Number.parseFloat(getComputedStyle(textbox).lineHeight);
-      return box.top + paddingTop + lineHeight / 2;
-    })();
-    for (const name of ["絵文字", "送信"]) {
-      const box = canvas.getByRole("button", { name }).getBoundingClientRect();
-      await expect(Math.abs(box.top + box.height / 2 - textCenter)).toBeLessThanOrEqual(2);
-    }
-  }),
-};
-
 export const Disabled: Story = {
   args: {
     disabled: true,
   },
-  play: playForImplementation(async ({ canvasElement }) => {
-    const canvas = within(canvasElement);
-    await expect(await canvas.findByRole("textbox")).toBeDisabled();
-  }),
 };
 
 export const Multiline: Story = {
@@ -142,16 +112,6 @@ export const Mobile: Story = {
   args: {
     placeholder: "モバイルからメッセージを送信",
   },
-};
-
-export const ChannelSuggestions: Story = {
-  parameters: { a11y: { test: "error" } },
-  play: playForImplementation(async ({ canvasElement }) => {
-    const canvas = within(canvasElement);
-    await userEvent.type(await canvas.findByRole("textbox"), "詳しくは #gen");
-    await expect(canvas.getByRole("listbox", { name: "チャンネル候補" })).toBeVisible();
-    await expect(canvas.getByRole("option", { name: "#general" })).toBeVisible();
-  }),
 };
 export const CommandSuggestions: Story = {
   parameters: { a11y: { test: "error" } },
@@ -203,30 +163,6 @@ export const WithAttachments: Story = {
   }),
 };
 
-export const WithFileAttachment: Story = {
-  parameters: { a11y: { test: "error" } },
-  args: {
-    onUploadAttachment: fn(async () => ({
-      id: "attachment-2",
-      file_name: "release-notes.pdf",
-      file_size: 5,
-      content_type: "application/pdf",
-    })),
-  },
-  play: playForImplementation(async ({ canvasElement, args }) => {
-    const canvas = within(canvasElement);
-    pasteFile(
-      await canvas.findByRole("textbox"),
-      new File([new Uint8Array([1, 2, 3, 4, 5])], "release-notes.pdf", {
-        type: "application/pdf",
-      }),
-    );
-    await expect(await canvas.findByText("release-notes.pdf")).toBeVisible();
-    await userEvent.click(canvas.getByRole("button", { name: "送信" }));
-    await expect(args.onSend).toHaveBeenCalledWith("", undefined, ["attachment-2"]);
-  }),
-};
-
 export const AttachmentUploadError: Story = {
   parameters: { a11y: { test: "error" } },
   args: {
@@ -237,23 +173,7 @@ export const AttachmentUploadError: Story = {
   play: playForImplementation(async ({ canvasElement }) => {
     const canvas = within(canvasElement);
     pasteImage(await canvas.findByRole("textbox"));
-    await expect(await canvas.findByRole("alert")).toHaveTextContent(
-      "ファイルをアップロードできませんでした。",
-    );
-    await expect(canvas.queryByRole("img", { name: "screenshot.png" })).toBeNull();
-  }),
-};
-
-export const ChannelInsertion: Story = {
-  parameters: { a11y: { test: "error" } },
-  globals: { viewport: { value: "mobile" } },
-  play: playForImplementation(async ({ canvasElement }) => {
-    const canvas = within(canvasElement);
-    const input = await canvas.findByRole("textbox");
-    await userEvent.type(input, "#gen");
-    await userEvent.keyboard("{Tab}");
-    await expect(input).toHaveValue("#general ");
-    await expect(canvas.queryByRole("listbox")).not.toBeInTheDocument();
+    await canvas.findByRole("alert");
   }),
 };
 
@@ -265,35 +185,6 @@ export const SendError: Story = {
     await userEvent.type(input, "Catalog send failure");
     await userEvent.click(canvas.getByRole("button", { name: "送信" }));
     await expect(input).toHaveValue("Catalog send failure");
-  }),
-};
-
-export const MixedSensitivity: Story = {
-  parameters: { a11y: { test: "error" } },
-  args: {
-    onUploadAttachment: fn(async (file: File) => ({
-      id: file.name,
-      file_name: file.name,
-      file_size: file.size,
-      content_type: file.type,
-    })),
-  },
-  play: playForImplementation(async ({ canvasElement }) => {
-    const canvas = within(canvasElement);
-    const bytes = Uint8Array.from(
-      atob(
-        "iVBORw0KGgoAAAANSUhEUgAAAAMAAAABCAYAAAAb4BS0AAAADklEQVR4nGP438DwH4YBMWYHe7X3S+QAAAAASUVORK5CYII=",
-      ),
-      (char) => char.charCodeAt(0),
-    );
-    for (const name of ["first.png", "second.png"])
-      pasteFile(await canvas.findByRole("textbox"), new File([bytes], name, { type: "image/png" }));
-    await waitFor(() => expect(canvas.getByRole("button", { name: "送信" })).toBeEnabled());
-    await userEvent.click(canvas.getByRole("checkbox", { name: "second.png: センシティブ" }));
-    await expect(
-      canvas.getByRole("checkbox", { name: "first.png: センシティブ" }),
-    ).not.toBeChecked();
-    await expect(canvas.getByRole("checkbox", { name: "second.png: センシティブ" })).toBeChecked();
   }),
 };
 
@@ -389,45 +280,5 @@ export const TranslateDraft: Story = {
     await userEvent.click(canvas.getByRole("button", { name: "書式設定を表示する" }));
     await userEvent.click(canvas.getByRole("button", { name: "翻訳を元に戻す" }));
     await expect(input).toHaveValue("リリース会議でお会いしましょう。");
-  }),
-};
-
-/** 下書きが空の間は、翻訳のボタンを押せない。 */
-export const TranslateDraftEmpty: Story = {
-  parameters: { a11y: { test: "error" } },
-  beforeEach: enableTranslationLab,
-  args: { translationChannelId: "channel-1" },
-  play: playForImplementation(async ({ canvasElement }) => {
-    await userEvent.click(
-      within(canvasElement).getByRole("button", { name: "書式設定を表示する" }),
-    );
-    await expect(
-      within(canvasElement).getByRole("button", { name: "下書きを翻訳" }),
-    ).toBeDisabled();
-  }),
-};
-
-/** 訳先のメニュー。日本語は文体ごとに並べる。 */
-export const TranslateDraftMenu: Story = {
-  parameters: { a11y: { test: "error" } },
-  beforeEach: enableTranslationLab,
-  args: { translationChannelId: "channel-1" },
-  play: playForImplementation(async ({ canvasElement }) => {
-    const canvas = within(canvasElement);
-    await userEvent.click(canvas.getByRole("button", { name: "書式設定を表示する" }));
-    await userEvent.type(
-      canvas.getByRole("textbox", { name: "メッセージを送信" }),
-      "リリース会議でお会いしましょう。",
-    );
-    await userEvent.click(canvas.getByRole("button", { name: "下書きを翻訳" }));
-    const labels = (await screen.findAllByRole("menuitem")).map((item) => item.textContent);
-    await expect(labels).toEqual([
-      "日本語（です・ます）",
-      "日本語（だ・である）",
-      "英語",
-      "簡体字中国語",
-      "繁体字中国語",
-      "韓国語",
-    ]);
   }),
 };

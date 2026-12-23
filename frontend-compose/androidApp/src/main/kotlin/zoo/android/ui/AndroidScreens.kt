@@ -35,6 +35,7 @@ import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.LazyListLayoutInfo
 import androidx.compose.foundation.lazy.LazyListState
 import androidx.compose.foundation.lazy.LazyListScope
 import androidx.compose.foundation.lazy.rememberLazyListState
@@ -181,6 +182,9 @@ internal data class TimelineItem(
 internal enum class EntryDelivery { Sending, AwaitingSync, Failed }
 internal enum class EntryOperationStatus { Sending, Offline, Denied, Failed }
 
+/** まだ作っていない自分自身との DM（メモ用）の、一覧での行の ID。開くと作る（docs/self-dm.md）。 */
+internal const val SelfDmPendingId = "self-dm:pending"
+
 internal data class ChannelItem(
     val id: String,
     val title: String,
@@ -209,11 +213,14 @@ internal enum class FollowState(val key: String, val fallback: String) {
     CancelRequest("android.profile.cancelFollowRequest", "申請を取り消す"),
 }
 
+internal data class ThreadHeaderAction(val id: String, val label: String, val enabled: Boolean = true)
+
 internal sealed interface AndroidScreen {
     data class Home(
         val posts: List<TimelineItem>, val timeline: String? = null, val loadOlder: Boolean = false,
         val loadFailed: Boolean = false, val online: Boolean = true, val newNoteCount: Int = 0,
         val loadingNewNotes: Boolean = false, val newNotesError: Boolean = false,
+        val openZap: (() -> Unit)? = null,
     ) : AndroidScreen
     data class Channels(
         val sections: List<ChannelSection>, val moreThreads: Boolean = false,
@@ -233,6 +240,8 @@ internal sealed interface AndroidScreen {
     data class Conversation(
         val id: String, val name: String, val description: String,
         val entries: List<TimelineItem>, val input: InputState, val canCall: Boolean = false,
+        /** 暗号化 DM。名前は省略されうるので、印は名前とは別に出す。 */
+        val lockedTitle: Boolean = false,
         val focusMessage: String? = null,
         /** Changes on each request to show [focusMessage] (a search result opened again), unlike the id. */
         val focusRequest: String? = focusMessage,
@@ -264,6 +273,9 @@ internal sealed interface AndroidScreen {
         val historicalWindow: Boolean = false,
         val loadEarlierHistory: (() -> Unit)? = null,
         val loadLaterHistory: (() -> Unit)? = null,
+        val headerAction: ThreadHeaderAction? = null,
+        val archivedBadge: Boolean = false,
+        val lockedTitle: Boolean = false,
     ) : AndroidScreen
     data class OpeningConversation(
         val key: String, val title: String, val online: Boolean, val failed: Boolean = false,
@@ -280,7 +292,8 @@ internal sealed interface AndroidScreen {
     ) : AndroidScreen
     data class ChannelSettings(val channel: String, val groups: List<SettingsGroup>, val id: String = channel) : AndroidScreen
     /** [parent] はレールで選択中にするタブ（スレッド設定はチャンネルから開く）。 */
-    data class SettingsDetail(val title: String, val groups: List<SettingsGroup>, val parent: TopPage = TopPage.Settings) : AndroidScreen
+    data class SettingsDetail(val title: String, val groups: List<SettingsGroup>, val parent: TopPage = TopPage.Settings,
+        val prepareMicTest: (suspend () -> Unit)? = null) : AndroidScreen
     data class EditChannel(
         val title: String,
         val name: String,
@@ -345,7 +358,9 @@ internal sealed interface AndroidScreen {
         /** カメラの操作。null なら出さない（映像に非対応の端末・通話・着信中）。 */
         val camera: CallCamera? = null,
         /** 映像の面（通話エンジンが描く映像タイル）。映像がないときは null。 */
-        val video: (@Composable () -> Unit)? = null) : AndroidScreen
+        val video: (@Composable () -> Unit)? = null,
+        /** 映像タイルを横向きの全画面で出している（エンジンの WebView のタイルのボタンで開く）。[video] があるときだけ効く。 */
+        val videoFullscreen: Boolean = false) : AndroidScreen
 }
 
 internal sealed interface AndroidUiAction {
@@ -428,8 +443,11 @@ internal sealed interface AndroidUiAction {
     data object SpeakerCall : AndroidUiAction
     data object ToggleCamera : AndroidUiAction
     data object SwitchCamera : AndroidUiAction
+    /** 全画面の映像を閉じる（戻る操作・通話画面を離れたとき）。 */
+    data object ExitVideoFullscreen : AndroidUiAction
     data object DismissCameraError : AndroidUiAction
     /** 通信状況のシートを開いた（true）・閉じた（false）。開いている間だけ統計を集める。 */
+    data class SetCallQuality(val mode: String) : AndroidUiAction
     data class WatchCallDiagnostics(val on: Boolean) : AndroidUiAction
     data object Back : AndroidUiAction
 }
@@ -621,10 +639,32 @@ private fun RenderAndroidScreen(
                 screen, colors, dispatch, back, interaction, foreground, showLoadingDetail,
             )
             is AndroidScreen.Thread -> {
-                PageHeader(androidLabel("threads.title", "スレッド"), colors, onBack = back,
-                    onOpen = { dispatch(AndroidUiAction.OpenSetting("thread-settings")) })
-                Text("# ${screen.channelName}", Modifier.padding(horizontal = 16.dp, vertical = 8.dp),
-                    color = colors.secondary, fontSize = 13.sp)
+                PageHeader(
+                    androidLabel("threads.title", "スレッド"), colors, onBack = back,
+                    onOpen = { dispatch(AndroidUiAction.OpenSetting("thread-settings")) },
+                ) {
+                    when {
+                        screen.headerAction != null -> TextAction(
+                            screen.headerAction.label, colors, enabled = screen.headerAction.enabled,
+                            style = TextActionStyle.Neutral,
+                            modifier = Modifier.testTag("thread-header-action"),
+                        ) { dispatch(AndroidUiAction.OpenSetting(screen.headerAction.id)) }
+                        screen.archivedBadge -> Text(
+                            androidLabel("moderation.archived", "アーカイブ済み"),
+                            Modifier.testTag("thread-archived-badge"),
+                            color = colors.secondary, fontSize = 13.sp, maxLines = 1,
+                        )
+                    }
+                }
+                val encryptedLabel = androidLabel("e2ee.badge", "暗号化")
+                Row(Modifier.padding(horizontal = 16.dp, vertical = 8.dp)
+                    .semantics { if (screen.lockedTitle) stateDescription = encryptedLabel },
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                    if (screen.lockedTitle) UiGlyph(UiIcon.ChannelLockKeyhole, colors.secondary, iconSize = AndroidControlSize.inlineIcon)
+                    Text("# ${screen.channelName}", Modifier.weight(1f, fill = false),
+                        color = colors.secondary, fontSize = 13.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                }
                 TimelineWithInput(listOf(screen.root) + screen.replies, screen.input, colors, dispatch,
                     focusMessage = screen.focusMessage, focusRequest = screen.focusRequest, hideIdleHandle = true, historyReady = screen.historyReady, reducedMotion = interaction.reducedMotion,
                     historicalWindow = screen.historicalWindow,
@@ -668,7 +708,9 @@ private fun RenderAndroidScreen(
                     { dispatch(AndroidUiAction.UseInputTool(it)) }, Modifier.weight(1f),
                     onSelection = { dispatch(AndroidUiAction.SelectInput(it)) }, canResize = false)
             }
-            is AndroidScreen.SettingsDetail -> SettingsPage(screen.groups, colors, openSetting, toggle, screen.title, back)
+            is AndroidScreen.SettingsDetail -> SettingsPage(screen.groups, colors, openSetting, toggle, screen.title, back) {
+                screen.prepareMicTest?.let { prepare -> MicrophoneTest(colors, prepare) }
+            }
             is AndroidScreen.ChannelSettings -> SettingsPage(screen.groups, colors, openSetting, toggle, screen.channel, back)
             is AndroidScreen.EditChannel -> ChannelEditorPage(screen, colors, dispatch)
             is AndroidScreen.Directory -> DirectoryPage(
@@ -827,6 +869,7 @@ internal fun HomePage(
     CollapsingHeader(forceVisible = screen.posts.isEmpty(), sharedState = headerState, header = {
         Column(Modifier.background(colors.background)) {
             PageHeader(androidLabel("home.title", "ホーム"), colors) {
+                screen.openZap?.let { UiIconButton(UiIcon.Zap, "ZAP", colors.foreground, it) }
                 UiIconButton(UiIcon.Search, androidLabel("home.userSearch", "ユーザーを検索"), colors.foreground,
                     { dispatch(AndroidUiAction.OpenSetting("people")) })
             }
@@ -963,7 +1006,7 @@ internal fun ColumnScope.ConversationPage(
     showLoadingDetail: Boolean = false,
 ) {
     CollapsingHeader(header = {
-        PageHeader(screen.name, colors, screen.description, onBack = back,
+        PageHeader(screen.name, colors, screen.description, onBack = back, locked = screen.lockedTitle,
             onOpen = { dispatch(AndroidUiAction.OpenChannelSettings(screen.id)) }) {
             if (screen.canCall) UiIconButton(UiIcon.Phone, androidLabel("call.start", "通話を開始"), colors.foreground,
                 { dispatch(AndroidUiAction.StartCall) })
@@ -1012,7 +1055,8 @@ internal fun ColumnScope.ChannelPage(
     var collapsedSections by collapsedState
     val themeTopicFolderState = LocalThemeTopicFolderState.current
     val scroll = LocalChannelListState.current ?: rememberLazyListState()
-    val visibleScroll = if (screen.sections.any { it.channels.isNotEmpty() }) scroll else rememberLazyListState()
+    // 作成用の行（セルフ DM）だけでは、実際のチャンネルが復元されたとみなさない。
+    val visibleScroll = if (screen.sections.any { section -> section.channels.any { it.id != SelfDmPendingId } }) scroll else rememberLazyListState()
     val canShowThreads = screen.sections.any { it.kind.name !in collapsedSections && it.channels.isNotEmpty() }
     fun LazyListScope.channelRows(channel: ChannelItem, connector: ChannelFolderConnector? = null) {
         val indent = if (connector == null) Modifier else Modifier.padding(start = AndroidControlSize.icon)
@@ -1170,7 +1214,7 @@ private fun ChannelListRow(channel: ChannelItem, colors: AndroidColors, selected
     val status = buildList {
         if (channel.unread) add(androidLabel("notifications.unreadStatus", "未読"))
         if (!channel.direct && channel.isPrivate) add(androidLabel("channelLink.privateChannel", "非公開チャンネル"))
-        if (!channel.direct && channel.encrypted) add(androidLabel("e2ee.badge", "暗号化"))
+        if (channel.encrypted) add(androidLabel("e2ee.badge", "暗号化"))
     }.joinToString(", ")
     Row(
         modifier.fillMaxWidth().heightIn(min = AndroidControlSize.target)
@@ -1199,7 +1243,11 @@ private fun ChannelListRow(channel: ChannelItem, colors: AndroidColors, selected
                 }
             }
         }
-        ChannelRowTitle(channel.title, colors, channel.unread, Modifier.weight(1f))
+        ChannelRowTitle(channel.title, colors, channel.unread, Modifier.weight(1f, fill = false))
+        // 暗号化 DM の印は、名前が省略されても見えるように、名前とは別のアイコンで出す。
+        if (channel.direct && channel.encrypted) {
+            UiGlyph(UiIcon.ChannelLockKeyhole, colors.secondary, iconSize = AndroidControlSize.inlineIcon)
+        }
     }
 }
 
@@ -1246,6 +1294,29 @@ private fun ChannelThreadRow(
 }
 
 private const val ConversationEndKey = "conversation:end"
+
+/**
+ * 末尾の目印 (高さ 0) だけが表示範囲の下に残っているか。目印の直前の行が下端に揃うと、目印は表示範囲に
+ * 入らず `canScrollForward` が真のまま残る。そこで末尾へのスクロールを要求すると同じ位置に戻り、
+ * 再描画が止まらなくなるため、この状態は末尾にいるとみなす。
+ */
+private fun onlyEndAnchorBelow(layout: LazyListLayoutInfo, hasEndAnchor: Boolean): Boolean {
+    if (!hasEndAnchor) return false
+    val last = layout.visibleItemsInfo.lastOrNull() ?: return false
+    return last.index == layout.totalItemsCount - 2 &&
+        last.offset + last.size <= layout.viewportEndOffset - layout.afterContentPadding
+}
+
+/** 末尾まで表示しているか。末尾の目印だけが下に残っている状態も末尾とみなす。 */
+private fun LazyListState.reachedEnd(hasEndAnchor: Boolean): Boolean =
+    !canScrollForward || onlyEndAnchorBelow(layoutInfo, hasEndAnchor)
+
+/** 「最新のメッセージへ」を出す、画面の下に隠れたメッセージの件数。Web・TUI と同じ値。 */
+internal const val ReturnToLatestThreshold = 100
+
+/** 画面の下端にある行の位置から、最新までに隠れている件数がしきい値以上かを返す。 */
+internal fun isFarFromLatest(lastVisibleIndex: Int, count: Int, threshold: Int = ReturnToLatestThreshold): Boolean =
+    lastVisibleIndex >= 0 && count > 0 && count - 1 - lastVisibleIndex >= threshold
 
 @Composable
 private fun ConversationJumpButton(
@@ -1348,7 +1419,7 @@ internal fun ColumnScope.TimelineWithInput(
     val atTop by remember(historicalWindow) {
         derivedStateOf { if (historicalWindow) !scroll.canScrollBackward else scroll.firstVisibleItemIndex == 0 }
     }
-    val atEnd by remember { derivedStateOf { !scroll.canScrollForward } }
+    val atEnd by remember(allowThreads) { derivedStateOf { scroll.reachedEnd(allowThreads) } }
     TimelinePageTrigger(atTop, readyToPage, drags, entries.firstOrNull()?.entryKey, loadEarlier,
         requireGesture = !allowThreads && !historicalWindow)
     TimelinePageTrigger(atEnd, readyToPage, drags, entries.lastOrNull()?.entryKey, loadLater)
@@ -1381,6 +1452,16 @@ internal fun ColumnScope.TimelineWithInput(
     val restoredIndex = if (restorePending && !followEnd) entries.indexOfFirst { it.entryKey == restoredAnchor } else -1
     val unreadIndex = entries.indexOfFirst { it.unreadDivider != null }
     val unreadKey = entries.getOrNull(unreadIndex)?.entryKey
+    // 下端の行から最新までの件数は、描画中の行の位置と項目数だけで求める（一覧を走査しない）。
+    // 項目は [見出し] + メッセージ + [末尾の目印 (allowThreads)] の順で、見出しは下の件数に関係しない。
+    val farFromLatest by remember(scroll, allowThreads) {
+        derivedStateOf {
+            val layout = scroll.layoutInfo
+            val lastVisible = layout.visibleItemsInfo.lastOrNull { it.key != ConversationEndKey }
+            val latestItemIndex = layout.totalItemsCount - 1 - (if (allowThreads) 1 else 0)
+            isFarFromLatest(lastVisible?.index ?: -1, latestItemIndex + 1)
+        }
+    }
     var viewport by remember { mutableStateOf<Pair<Float, Float>?>(null) }
     var unreadBounds by remember(unreadKey) { mutableStateOf<Pair<Float, Float>?>(null) }
     val visibleUnreadRow = scroll.layoutInfo.visibleItemsInfo.any { it.key == unreadKey }
@@ -1461,7 +1542,7 @@ internal fun ColumnScope.TimelineWithInput(
                 restorePending = false
                 followEnd = false
                 scroll.scrollToItem(unreadIndex, -with(density) { headerOverlayHeight.roundToPx() })
-                followEnd = !scroll.canScrollForward
+                followEnd = scroll.reachedEnd(allowThreads)
                 positioned = true
                 onUnreadPositioned?.invoke()
             }
@@ -1506,7 +1587,7 @@ internal fun ColumnScope.TimelineWithInput(
                     latestItem.offset >= layout.viewportStartOffset + currentHeaderHeight &&
                     latestItem.offset + latestItem.size <= layout.viewportEndOffset
                 entry?.id?.takeIf { positioned && !restorePending && latestItem != null &&
-                    (!scroll.canScrollForward || unreadFitsInViewport) && !scroll.isScrollInProgress &&
+                    (scroll.reachedEnd(allowThreads) || unreadFitsInViewport) && !scroll.isScrollInProgress &&
                     (focusRequest == null || openedTarget == focusRequest) }
             }.collect { report(it) }
         } finally {
@@ -1532,11 +1613,11 @@ internal fun ColumnScope.TimelineWithInput(
                     if (waitingWithCachedHistory) positioned = true
                 } else {
                     if (wasScrolling) {
-                        followEnd = !showingHistoricalWindow && !scroll.canScrollForward
+                        followEnd = !showingHistoricalWindow && scroll.reachedEnd(allowThreads)
                         wasScrolling = false
                     }
                     if (layout.viewportSize.height > 0 && layout.totalItemsCount > 0) {
-                        if (followEnd && canFollowEnd && scroll.canScrollForward) {
+                        if (followEnd && canFollowEnd && !scroll.reachedEnd(allowThreads)) {
                             val lastIndex = layout.totalItemsCount - 1
                             val offset = layout.visibleItemsInfo.lastOrNull()?.takeIf { it.index == lastIndex }?.size ?: 0
                             scroll.requestScrollToItem(lastIndex, offset)
@@ -1588,6 +1669,17 @@ internal fun ColumnScope.TimelineWithInput(
                             else scrollScope.launch {
                                 followEnd = false
                                 scroll.scrollToItem(unreadIndex, -with(density) { headerOverlayHeight.roundToPx() })
+                            }
+                        }
+                    }
+                }
+                // 履歴の窓では読み込んだ末尾が最新ではないため出さない。
+                if (!historicalWindow && !overlayInput && farFromLatest) {
+                    Box(Modifier.align(Alignment.BottomCenter).padding(bottom = AndroidControlSize.postActionInset)) {
+                        ConversationJumpButton(androidLabel("messages.returnToLatest", "最新のメッセージへ"), colors) {
+                            scrollScope.launch {
+                                followEnd = true
+                                scroll.scrollToItem(endIndex)
                             }
                         }
                     }

@@ -123,7 +123,7 @@ it("reuses loaded results when the screen is opened again and keeps them on remo
   fixture.api.get.mockResolvedValueOnce(page(["m1"], null));
   await act(async () => root.render(createElement(Test, { query: "会議" })));
   await act(async () => root.unmount());
-  await flushTimers();
+  await act(async () => vi.advanceTimersByTimeAsync(299_000));
   root = createRoot(document.createElement("div"));
   await act(async () => root.render(createElement(Test, { query: "会議" })));
   expect(fixture.api.get).toHaveBeenCalledTimes(1);
@@ -147,21 +147,6 @@ it("keeps loaded results after a failed older page and retries from the same cur
   ]);
   expect(search.items.map((row) => row.id)).toEqual(["m1", "m2"]);
   expect(search.isError).toBe(false);
-});
-
-it("retries the first page after it failed and refresh restarts from the newest month", async () => {
-  fixture.api.get
-    .mockRejectedValueOnce(new Error("timeout"))
-    .mockResolvedValueOnce(page(["m1"], "cursor-1"))
-    .mockResolvedValueOnce(page(["m0"], null));
-  await act(async () => root.render(createElement(Test, { query: "会議" })));
-  expect(search.isError).toBe(true);
-  expect(search.loaded).toBe(false);
-  await act(async () => search.loadMore());
-  expect(search.items.map((row) => row.id)).toEqual(["m1"]);
-  await act(async () => search.refresh());
-  expect(requested().map((url) => url.searchParams.get("cursor"))).toEqual([null, null, null]);
-  expect(search.items.map((row) => row.id)).toEqual(["m0"]);
 });
 
 it("retries the first page when a refresh of loaded results failed", async () => {

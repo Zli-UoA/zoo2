@@ -18,6 +18,7 @@ enum ProfileDestination: Hashable { case settings }
 struct ProfileView: View {
     let workspace: WorkspaceStore
     let session: AppSession
+    @State private var showZap = false
 
     private var profile: PublicProfile? { workspace.publicProfile }
     private var loadError: String? { workspace.profileLoadError }
@@ -59,6 +60,12 @@ struct ProfileView: View {
                 }
             }
             Section {
+                if workspace.client is NativeChatClient {
+                    Button { showZap = true } label: {
+                        Label("ZAP", systemImage: "square.grid.2x2")
+                    }
+                    .accessibilityIdentifier("workspace-zap")
+                }
                 NavigationLink(value: ProfileDestination.settings) {
                     Label("設定", systemImage: "gearshape")
                 }
@@ -70,6 +77,9 @@ struct ProfileView: View {
         .navigationDestination(for: ProfileDestination.self) { _ in
             ProfileSettingsView(session: session, webSettings: server?.appending(path: "settings"))
                 .safeAreaInset(edge: .top, spacing: 0) { CallBanner(workspace: workspace) }
+        }
+        .fullScreenCover(isPresented: $showZap) {
+            if let client = workspace.client as? NativeChatClient { ZapCatalogView(api: client.api, user: user, workspace: workspace) }
         }
         .task { await load() }
         .refreshable { await load() }
@@ -154,6 +164,7 @@ struct ProfileEditor: View {
 
 private struct ProfileSettingsView: View {
     let session: AppSession
+    @State private var showZap = false
     let webSettings: URL?
     @State private var confirmingLogout = false
     @State private var enabling = false
@@ -167,6 +178,10 @@ private struct ProfileSettingsView: View {
                     Text("ライト").tag(AppearancePreference.light)
                     Text("ダーク").tag(AppearancePreference.dark)
                 }
+            }
+            if let workspace = session.workspace, workspace.calls.channel == nil,
+               workspace.calls.invitations.isEmpty, workspace.systemCalls?.isManagingCall != true {
+                MicrophoneTestSection(workspace: workspace).id(workspace.user.id)
             }
             Section("プッシュ通知") {
                 Text(session.notifications.status)
@@ -235,5 +250,29 @@ private struct ProfileSettingsView: View {
         .task(id: enabling) {
             if enabling { await session.notifications.enable(); enabling = false }
         }
+    }
+}
+
+/// マイク入力のピークだけを表示し、録音や送信はしない。
+private struct MicrophoneTestSection: View {
+    let workspace: WorkspaceStore
+    @Environment(\.scenePhase) private var scenePhase
+    private var test: CallMicrophoneTest { workspace.calls.microphoneTest }
+
+    var body: some View {
+        Section("通話") {
+            Button(test.running ? "テストを終了" : "マイクをテスト") {
+                if test.running {
+                    test.stop()
+                } else if scenePhase == .active, workspace.calls.channel == nil,
+                          workspace.calls.invitations.isEmpty, workspace.systemCalls?.isManagingCall != true {
+                    test.start()
+                }
+            }
+            if test.running { ProgressView("マイクの入力レベル", value: test.level, total: 1) }
+            if let failure = test.failure { Text(failure).foregroundStyle(.secondary) }
+        }
+        .onDisappear { test.stop() }
+        .onChange(of: scenePhase) { _, phase in if phase == .background { test.stop() } }
     }
 }

@@ -1,3 +1,5 @@
+import { resolveConfig } from "../../lib/config";
+import { offlineViewerKey, readOfflineViewerRecord } from "../../lib/offline/identity";
 import {
   RouterProvider,
   createMemoryHistory,
@@ -26,7 +28,9 @@ const mocks = vi.hoisted(() => ({
     hasSession: true,
     getSavedViewer: () => null,
     isCallbackUrl: vi.fn(() => false),
-    handleCallback: vi.fn<() => Promise<never>>(),
+    handleCallback: vi.fn<() => Promise<{ returnTo: string; reusedViewer?: boolean }>>(),
+    offlineViewerRecord: undefined as string | undefined,
+    saveOfflineViewerRecord: vi.fn<(value: string) => Promise<void>>(),
     getAccessToken: vi.fn<() => Promise<string | null>>(),
     setReauthorizeHandler: vi.fn(),
     resetSession: vi.fn(),
@@ -75,6 +79,26 @@ it("shows the rail without navigation while checking authentication", async () =
   expect(notifications).not.toHaveAttribute("href");
   expect(notifications.querySelector("svg")).toBeInTheDocument();
   expect(screen.queryByRole("button", { name: "Cached history" })).toBeNull();
+});
+
+it("starts a fresh offline viewer record when reauthorization inherits an obsolete one", async () => {
+  const config = resolveConfig();
+  const key = offlineViewerKey(config);
+  const invalidated = JSON.stringify({ generation: "invalidated", userId: null });
+  localStorage.setItem(key, invalidated);
+  mocks.client.offlineViewerRecord = JSON.stringify({ generation: "old", userId: "alice" });
+  mocks.client.isCallbackUrl.mockReturnValueOnce(true);
+  mocks.client.handleCallback.mockResolvedValueOnce({ returnTo: "/", reusedViewer: true });
+  try {
+    await renderAuthGate(<button>Cached history</button>);
+    await screen.findByRole("button", { name: "Cached history" });
+    const record = readOfflineViewerRecord(config);
+    expect(record).not.toBe(invalidated);
+    expect(mocks.client.saveOfflineViewerRecord).toHaveBeenCalledWith(record);
+  } finally {
+    localStorage.removeItem(key);
+    mocks.client.offlineViewerRecord = undefined;
+  }
 });
 
 it("does not restart login when an in-flight request returns 401 after logout", async () => {

@@ -2,6 +2,8 @@
 //!
 //! 送信の検証は端末鍵の署名を見ないので、端末の行は SQL で直接作る（登録の回数制限と台数の上限を避けるため）。
 
+#[path = "support/test_db.rs"]
+mod test_db;
 use std::time::Duration;
 
 use axum::{
@@ -116,7 +118,7 @@ impl Env {
     async fn query(&self, sql: &str, params: &[&str]) -> Vec<Value> {
         let mut db = self.db.clone();
         let mut tx = db.transaction().await.unwrap();
-        let rows = backend::apps::query(&mut tx, sql, params).await.unwrap();
+        let rows = crate::test_db::query(&mut tx, sql, params).await.unwrap();
         tx.commit().await.unwrap();
         rows
     }

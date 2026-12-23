@@ -384,6 +384,11 @@ window.ZooPhone = {
       } else if (method === "audio.processing") {
         audioProcessing = parseCallAudioProcessing(value);
         await reacquireMicrophone();
+      } else if (method === "video.quality") {
+        const mode = value.mode;
+        if (!video || sfuMode || (mode !== "auto" && mode !== "save" && mode !== "voice"))
+          throw new Error("Invalid video mode");
+        await video.setQuality(mode);
       } else if (method === "video.camera") {
         const on = value.on === true;
         if (on && (sfuMode || !media)) throw new Error("Video unavailable");
@@ -393,6 +398,9 @@ window.ZooPhone = {
           const facing: CameraFacing = value.facing === "environment" ? "environment" : "user";
           await video.setCamera(on, facing);
         }
+      } else if (method === "video.fullscreen") {
+        // Kotlin の戻る操作・画面を離れたときに、全画面を閉じる（開くのはタイルのボタンだけ）
+        if (value.on !== true) video?.setFullscreen(null);
       } else if (method === "diag.watch") {
         watchDiagnostics(value.on === true);
       } else if (method === "close") {

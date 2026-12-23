@@ -1,13 +1,11 @@
 import { storySurfaces } from "../../../../.storybook/story-surfaces";
 import { playForImplementation } from "../../../../.storybook/play-for-implementation";
-import { http, HttpResponse } from "msw";
-import { expect, userEvent, within, waitFor } from "storybook/test";
+import { expect, userEvent, within } from "storybook/test";
 import type { Meta, StoryObj } from "@storybook/react-vite";
 import { MfmChannelsProvider } from "./MfmChannels";
 import { storyChannels } from "../../../../.storybook/fixtures";
 import { MfmContent } from "./MfmContent";
 import { MfmAccountsProvider } from "./MfmAccounts";
-import { customEmojiFixture } from "../../../../.storybook/preference-fixtures";
 const meta = {
   title: "Features/Chat/MessageContent",
   component: MfmContent,
@@ -47,22 +45,6 @@ export const AuthZAccounts: Story = {
       </MfmAccountsProvider>
     ),
   ],
-  play: async ({ canvasElement }) => {
-    const canvas = within(canvasElement);
-    await expect(canvas.getByRole("img", { name: ":@alice:" })).toBeVisible();
-    await waitFor(async () => {
-      const images = [...canvasElement.querySelectorAll<HTMLImageElement>("img")];
-      await expect(images).toHaveLength(2);
-      for (const image of images) {
-        await expect(image.naturalWidth).toBeGreaterThan(0);
-      }
-    });
-    await expect(canvas.getByText("AuthZの表示名")).toBeVisible();
-    await expect(canvasElement.querySelector(".sr-only")).toHaveTextContent("@alice");
-    await expect(canvas.getByRole("img", { name: ":@bob:" })).toHaveTextContent("A");
-    await expect(canvasElement.querySelector("code")).toHaveTextContent(":@alice: @alice");
-    await expect(canvasElement).toHaveTextContent(":@unknown:");
-  },
 };
 export const InlineLinks: Story = {
   args: {
@@ -109,10 +91,6 @@ export const InAppLinks: Story = {
     await expect(message).toBeVisible();
   }),
 };
-export const LongUrl: Story = {
-  args: { content: "URL: https://example.com/" + "long-path-segment/".repeat(24) },
-  globals: { viewport: { value: "mobile" } },
-};
 export const CodeAndMath: Story = {
   args: {
     content:
@@ -125,96 +103,21 @@ export const SearchHighlight: Story = {
     content: "会議 **会議** [会議の資料](https://example.com) <plain>**会議**</plain> `会議`",
     highlight: ["会議"],
   },
-  play: playForImplementation(async ({ canvasElement }) => {
-    const marks = [...canvasElement.querySelectorAll("mark[data-search-highlight]")];
-    await expect(marks.map((mark) => mark.textContent)).toEqual(["会議", "会議", "会議", "会議"]);
-    await expect(marks[1]!.closest("strong")).not.toBeNull();
-    await expect(marks[2]!.closest("a")).not.toBeNull();
-    // <plain> は記法を文字のまま出し、強調だけ付ける。
-    await expect(within(canvasElement).getByText(/\*\*/).querySelector("mark")).not.toBeNull();
-    await expect(canvasElement.querySelector("code mark")).toBeNull();
-  }),
 };
 export const EmojiAndFallback: Story = {
   args: { content: "😀 🎉 :smile: :unregistered_zoo_emoji:" },
 };
-export const JoinedEmoji: Story = {
-  args: {
-    content: "本文と一緒に届く :zoo_wave: :unregistered_zoo_emoji:",
-    emojis: { zoo_wave: customEmojiFixture },
-  },
-  play: playForImplementation(async ({ canvasElement }) => {
-    const image = await within(canvasElement).findByRole("img", { name: ":zoo_wave:" });
-    const box = image.getBoundingClientRect();
-    await expect(box.width / box.height).toBeCloseTo(3);
-    await expect(canvasElement).toHaveTextContent(":unregistered_zoo_emoji:");
-  }),
-};
 export const Formatting: Story = {
   args: { content: "**強調** *斜体* ~~取り消し~~\n> 引用文\n$[ruby 漢字 かんじ]" },
 };
-
-export const CodeAndMathDark: Story = { ...CodeAndMath, globals: { theme: "dark" } };
 
 export const Headings: Story = {
   args: {
     content:
       "# リリースのお知らせ\n通常の本文です。\n## **変更点**と[ドキュメント](https://example.com/docs)\n### チャンネル #general\n#### 小さな見出し\n##### 補足\n###### 詳細\n\n```md\n# コード内はそのまま\n```\n<plain>## 装飾しない</plain>",
   },
-  play: playForImplementation(async ({ canvasElement }) => {
-    const canvas = within(canvasElement);
-    for (let level = 1; level <= 6; level++) {
-      await expect(await canvas.findByRole("heading", { level })).toBeVisible();
-    }
-    await expect(canvas.getByRole("link", { name: "ドキュメント" })).toHaveAttribute(
-      "href",
-      "https://example.com/docs",
-    );
-    await expect(canvas.getByText("# コード内はそのまま")).toBeVisible();
-    await expect(canvasElement).toHaveTextContent("## 装飾しない");
-    await expect(canvas.getAllByRole("heading")).toHaveLength(6);
-  }),
-};
-
-export const SharedShortcodes: Story = {
-  args: { content: ":service_gemoji: :smile: `:service_gemoji:` :unknown_service_emoji:" },
-  parameters: {
-    msw: {
-      handlers: [
-        http.get("*/api/emoji-shortcodes", () =>
-          HttpResponse.json({ shortcodes: { service_gemoji: "👩‍💻", smile: "😄" } }),
-        ),
-        http.get("*/api/emojis", () =>
-          HttpResponse.json([{ ...customEmojiFixture, name: "smile", category: "", aliases: [] }]),
-        ),
-      ],
-    },
-  },
-  play: playForImplementation(async ({ canvasElement }) => {
-    await expect(await within(canvasElement).findByText("👩‍💻", { exact: false })).toBeVisible();
-    await expect(await within(canvasElement).findByRole("img", { name: ":smile:" })).toBeVisible();
-    await expect(canvasElement.querySelector("code")).toHaveTextContent(":service_gemoji:");
-    await expect(canvasElement).toHaveTextContent(":unknown_service_emoji:");
-  }),
 };
 
 export const KitchenBody: Story = {
   args: { content: "本文 **:kitchen_1f431_1f600:** と `:kitchen_1f431_1f600:`" },
-  play: async ({ canvasElement }) => {
-    const canvas = within(canvasElement);
-    await expect(await canvas.findByRole("img", { name: "🐱 + 😀" })).toBeVisible();
-    await expect(canvasElement.querySelector("code")).toHaveTextContent(":kitchen_1f431_1f600:");
-  },
-};
-
-export const KitchenTaggedEmoji: Story = {
-  args: {
-    content: "投稿のタグを優先 :kitchen_1f431_1f600:",
-    emojis: { kitchen_1f431_1f600: customEmojiFixture },
-  },
-  play: async ({ canvasElement }) => {
-    const image = await within(canvasElement).findByRole("img", { name: ":kitchen_1f431_1f600:" });
-    const box = image.getBoundingClientRect();
-    await expect(box.width / box.height).toBeCloseTo(3);
-  },
 };

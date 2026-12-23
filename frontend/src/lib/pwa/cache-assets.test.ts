@@ -43,7 +43,8 @@ function setup() {
 }
 it("sends new static assets only, ignoring repeated entries and API/Shape polling", async () => {
   const { postMessage, observe, stop } = setup();
-  await vi.advanceTimersByTimeAsync(1_000);
+  // 1秒後の送信予約がアイドル代替の300msタイマーを経て届く。
+  await vi.advanceTimersByTimeAsync(1_300);
   expect(postMessage).toHaveBeenCalledExactlyOnceWith({
     type: "CACHE_ASSETS",
     urls: ["/assets/app.js"],
@@ -69,6 +70,8 @@ it("resends known assets to a replacement controller", async () => {
   const next = vi.fn();
   serviceWorker.controller = { postMessage: next };
   serviceWorker.dispatchEvent(new Event("controllerchange"));
+  // 切り替え直後は即時送信せず、アイドル代替のタイマーで送る。
+  await vi.advanceTimersByTimeAsync(300);
   expect(next).toHaveBeenCalledExactlyOnceWith({ type: "CACHE_ASSETS", urls: ["/assets/app.js"] });
   expect(postMessage).toHaveBeenCalledTimes(1);
   stop();

@@ -28,6 +28,9 @@ async fn request(
         )
         .await
         .unwrap();
+    if path == "/api/channel-read-states" || path.contains("/read-state") {
+        assert_eq!(response.headers()["cache-control"], "no-store");
+    }
     let status = response.status();
     let bytes = to_bytes(response.into_body(), usize::MAX).await.unwrap();
     (

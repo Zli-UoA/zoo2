@@ -1067,6 +1067,7 @@ fun String.decodeURLPart(): String = decodeURLQueryComponent()
  * 暗号化の送信が投げる `e2ee.` で始まる理由は、暗号化チャンネルのときだけ、そのまま使う。
  */
 internal fun sendFailureKey(parent: String?, failure: Exception, encrypted: Boolean): String {
+    if (parent != null && failure is ApiException && failure.requiresChannelJoin) return "threads.joinChannelToReply"
     if (parent != null && failure is ApiException && failure.requiresThreadJoin) return "threads.joinToReply"
     if (encrypted) return failure.message?.takeIf { it.startsWith("e2ee.") } ?: "common.writeError"
     return "common.writeError"

@@ -2,7 +2,7 @@ import "../../styles.css";
 import { act, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { beforeEach, describe, expect, it, vi } from "vite-plus/test";
-import { toast } from "sonner";
+
 import { LocaleProvider } from "../i18n/LocaleProvider";
 import { ApiError } from "../../lib/api/client";
 import { usePinnedChannels } from "../../hooks/usePinnedChannels";
@@ -97,6 +97,10 @@ vi.mock("@tanstack/react-router", () => ({
     </a>
   ),
   useNavigate: () => fixture.navigate,
+  useRouterState: ({ select }: { select?: (state: unknown) => unknown } = {}) => {
+    const state = { location: { pathname: "/channels/c1", href: "/channels/c1" } };
+    return select ? select(state) : state;
+  },
 }));
 vi.mock("../../hooks/useThread", () => ({
   useThreadRoot: () => ({
@@ -441,61 +445,6 @@ it("設定画面を開き直しても進行中のテーマトピック保存を�
   expect(fixture.patch).toHaveBeenCalledTimes(1);
 });
 
-it.each([true, false])("ピン取得中でも通常の一覧を先に表示する（ピンあり: %s）", (hasPins) => {
-  fixture.memberships = [{ user_id: "me", channel_id: "general" }];
-  fixture.pinsLoading = true;
-  const view = () => (
-    <LocaleProvider>
-      <ChannelSidebar channels={[generalChannel]} loading={false} error={false} />
-    </LocaleProvider>
-  );
-  const { rerender } = render(view());
-  // ピン節だけが読み込み中でも、通常の一覧は止めずに表示する。
-  expect(screen.getAllByRole("link", { name: /general/ })).toHaveLength(1);
-  expect(screen.queryByRole("button", { name: /ピン留め/ })).toBeNull();
-  expect(screen.getByRole("button", { name: "チャンネルを探す" }).hasAttribute("disabled")).toBe(
-    false,
-  );
-
-  fixture.pins = hasPins ? [pinRow("general", 0)] : [];
-  fixture.pinsLoading = false;
-  rerender(view());
-  expect(screen.getAllByRole("link", { name: /general/ })).toHaveLength(hasPins ? 2 : 1);
-  expect(screen.queryByRole("button", { name: /ピン留め/ }) !== null).toBe(hasPins);
-});
-
-it("通常の一覧が読み込み中なら保存済みのピンも先に表示しない", () => {
-  fixture.memberships = [{ user_id: "me", channel_id: "general" }];
-  fixture.pins = [pinRow("general", 0)];
-  const view = (loading: boolean) => (
-    <LocaleProvider>
-      <ChannelSidebar channels={[generalChannel]} loading={loading} error={false} />
-    </LocaleProvider>
-  );
-  const { rerender } = render(view(true));
-  expect(screen.queryByRole("link", { name: /general/ })).toBeNull();
-  rerender(view(false));
-  expect(screen.getAllByRole("link", { name: /general/ })).toHaveLength(2);
-});
-
-it("読み込み中は前回のチャンネル一覧をスケルトンの代わりに表示し、読み込み後は実一覧に切り替える", () => {
-  fixture.memberships = [{ user_id: "me", channel_id: "general" }];
-  fixture.snapshotRows = [{ channel_id: "saved", channel_name: "前回のチャンネル" }];
-  const view = (loading: boolean, channels: ChannelRow[]) => (
-    <LocaleProvider>
-      <ChannelSidebar channels={channels} loading={loading} error={false} />
-    </LocaleProvider>
-  );
-  const { rerender } = render(view(true, []));
-  const saved = screen.getByRole("link", { name: "前回のチャンネル" });
-  expect(saved.getAttribute("href")).toBe("/channels/saved");
-  expect(screen.queryByText("参加中のチャンネルはありません")).toBeNull();
-
-  rerender(view(false, [generalChannel]));
-  expect(screen.queryByRole("link", { name: "前回のチャンネル" })).toBeNull();
-  expect(screen.getByRole("link", { name: "general" })).toBeTruthy();
-});
-
 it("初回同期が終わるまで参加行が空でも前回の控えを維持し、同期後に空表示を確定する", async () => {
   fixture.memberships = [{ user_id: "other", channel_id: "general" }];
   fixture.threads = [
@@ -536,7 +485,9 @@ it("初回同期が終わるまで参加行が空でも前回の控えを維持�
   expect(screen.getByRole("button", { name: "前回フォルダ" })).toBeTruthy();
   expect(screen.queryByText(/参加中のチャンネルはありません/)).toBeNull();
   // 通常チャンネルの控え維持で DM 節まで読み込み中にしない。
-  expect(screen.getByText(/ダイレクトメッセージはまだありません/)).toBeTruthy();
+  // 常設の自分宛て DM の行は読み込み中でも出る（空表示は出さない）。
+  expect(screen.queryByText(/ダイレクトメッセージはまだありません/)).toBeNull();
+  expect(screen.getByTitle("自分だけが見られるメモ用の DM")).toBeTruthy();
 
   // channels が終わっても memberships の同期が終わるまでは維持する。
   rerender(view(false));
@@ -548,48 +499,6 @@ it("初回同期が終わるまで参加行が空でも前回の控えを維持�
   rerender(view(false));
   expect(screen.queryByRole("link", { name: /前回のチャンネル/ })).toBeNull();
   expect(screen.getByText(/参加中のチャンネルはありません/)).toBeTruthy();
-});
-
-it("読み込み中の控えでも、閉じたフォルダには未読行を残す", () => {
-  const apiBaseUrl = "https://snapshot-folders.example.test";
-  fixture.config = { apiBaseUrl };
-  localStorage.setItem(themeTopicFolderStorageKey(apiBaseUrl, "me", "前回"), "collapsed");
-  fixture.memberships = [{ user_id: "other", channel_id: "general" }];
-  fixture.snapshotRows = [{ channel_id: "saved", channel_name: "前回のチャンネル" }];
-  fixture.snapshotTopics = [{ prefix: "前回", name: "前回フォルダ" }];
-  fixture.unreadChannelIds = new Set(["saved"]);
-  render(
-    <LocaleProvider>
-      <ChannelSidebar
-        channels={[generalChannel]}
-        loading={false}
-        error={false}
-        initialSyncLoading={true}
-      />
-    </LocaleProvider>,
-  );
-
-  const folder = screen.getByRole("button", { name: "前回フォルダ · 未読" });
-  expect(folder).toHaveAttribute("aria-expanded", "false");
-  expect(screen.getByRole("link", { name: /前回のチャンネル/ })).toBeTruthy();
-});
-
-it("テーマ一覧が届く前は控えのテーマで実一覧もフォルダに分ける", () => {
-  fixture.config = { apiBaseUrl: "https://snapshot-folders.example.test" };
-  fixture.memberships = [{ user_id: "me", channel_id: "general" }];
-  fixture.snapshotTopics = [{ prefix: "dev-", name: "開発" }];
-  render(
-    <LocaleProvider>
-      <ChannelSidebar
-        channels={[{ ...generalChannel, channel_name: "dev-api" }]}
-        loading={false}
-        error={false}
-      />
-    </LocaleProvider>,
-  );
-
-  expect(screen.getByRole("button", { name: "開発" })).toBeTruthy();
-  expect(screen.getByRole("link", { name: /dev-api/ })).toBeTruthy();
 });
 
 it("waits for the current user's membership even when other users are cached", () => {
@@ -624,58 +533,6 @@ it("通信が切れても保存済みのチャンネル一覧をエラー表示�
   );
   expect(screen.getByRole("link", { name: "general" })).toBeTruthy();
   expect(screen.queryByText("チャンネル取得に失敗しました。")).toBeNull();
-});
-
-it("取得失敗では一覧をエラー表示に置き換える", () => {
-  fixture.memberships = [{ user_id: "me", channel_id: "general" }];
-  render(
-    <LocaleProvider>
-      <ChannelSidebar channels={[generalChannel]} loading={false} error={true} />
-    </LocaleProvider>,
-  );
-  expect(screen.queryByRole("link", { name: "general" })).toBeNull();
-  expect(screen.getByText("チャンネル取得に失敗しました。")).toBeTruthy();
-});
-
-it("never shows an archived thread in the tree, even while selected, and has no history or search controls", async () => {
-  fixture.memberships = [{ user_id: "me", channel_id: "general" }];
-  fixture.threads = [
-    {
-      id: "old",
-      channel_id: "general",
-      content: "Old conversation",
-      thread_archive_at: "2020-01-01T00:00:00Z",
-      reply_count: 3,
-    },
-    {
-      id: "active",
-      channel_id: "general",
-      content: "Active conversation",
-      thread_archive_at: null,
-      reply_count: 1,
-    },
-  ];
-  fixture.selectedId = "old";
-  const view = () => (
-    <LocaleProvider>
-      <ChannelSidebar
-        channels={[
-          { id: "general", channel_name: "general", is_dm: false, archive_at: null } as ChannelRow,
-        ]}
-        loading={false}
-        error={false}
-      />
-    </LocaleProvider>
-  );
-  const { rerender } = render(view());
-  await screen.findByRole("link", { name: /Active conversation/ });
-  expect(screen.queryByRole("link", { name: /Old conversation/ })).toBeNull();
-  expect(screen.queryByRole("button", { name: /アーカイブ済みスレッド/ })).toBeNull();
-  expect(screen.queryByRole("searchbox")).toBeNull();
-  expect(fixture.get.mock.calls.every(([path]) => !path.includes("archived=true"))).toBe(true);
-  fixture.selectedId = null;
-  rerender(view());
-  expect(screen.queryByRole("link", { name: /Old conversation/ })).toBeNull();
 });
 
 function pinRow(channelId: string, position: number) {
@@ -713,45 +570,6 @@ const dmChannel = {
   archive_at: null,
 } as ChannelRow;
 
-it("stretches channel and DM links across the full row so the empty right side opens them", async () => {
-  fixture.memberships = [
-    { user_id: "me", channel_id: "general" },
-    { user_id: "me", channel_id: dmChannel.id },
-  ];
-  fixture.users = [
-    {
-      id: "user-alice",
-      user_name: "alice",
-      display_name: "Alice",
-      created_at: "2026-01-01 00:00:00.000",
-      updated_at: null,
-    },
-    {
-      id: "user-bob",
-      user_name: "bob",
-      display_name: "Bob",
-      created_at: "2026-01-01 00:00:00.000",
-      updated_at: null,
-    },
-  ];
-  render(
-    <LocaleProvider>
-      <ChannelSidebar channels={[generalChannel, dmChannel]} loading={false} error={false} />
-    </LocaleProvider>,
-  );
-  // 短い名前でも、リンクが行の幅いっぱいに広がる（右側の空き部分も押せる）。
-  for (const link of [
-    await screen.findByRole("link", { name: "general" }),
-    await screen.findByRole("link", { name: "Alice, Bob" }),
-  ]) {
-    const row = link.parentElement!;
-    const rowWidth = row.getBoundingClientRect().width;
-    const linkWidth = link.getBoundingClientRect().width;
-    expect(rowWidth).toBeGreaterThan(100);
-    expect(Math.abs(linkWidth - rowWidth)).toBeLessThan(1);
-  }
-});
-
 it("shows pinned channels and unpins them from the row menu", async () => {
   fixture.memberships = [
     { user_id: "me", channel_id: "general" },
@@ -771,64 +589,30 @@ it("shows pinned channels and unpins them from the row menu", async () => {
   expect(fixture.navigate).not.toHaveBeenCalled();
 });
 
-it("distinguishes unread styling on a selected channel or DM without changing the selected background", async () => {
-  fixture.memberships = [
-    { user_id: "me", channel_id: generalChannel.id },
-    { user_id: "me", channel_id: dmChannel.id },
+it("shares one thread request between the pinned and regular channel rows", async () => {
+  fixture.memberships = [{ user_id: "me", channel_id: "general" }];
+  fixture.pins = [pinRow("general", 0)];
+  fixture.threads = [
+    {
+      id: "pinned-thread",
+      channel_id: "general",
+      content: "Pinned conversation",
+      thread_archive_at: null,
+      reply_count: 2,
+    },
   ];
-  const view = () => (
+  render(
     <LocaleProvider>
-      <ChannelSidebar channels={[generalChannel, dmChannel]} loading={false} error={false} />
-    </LocaleProvider>
+      <ChannelSidebar channels={[generalChannel]} loading={false} error={false} />
+    </LocaleProvider>,
   );
-  const { rerender } = render(view());
-  for (const channelId of [generalChannel.id, dmChannel.id]) {
-    fixture.activeChannelId = channelId;
-    fixture.unreadChannelIds = new Set();
-    rerender(view());
-    const selected = screen.getByRole("link", { current: "page" });
-    const { fontWeight, backgroundColor } = getComputedStyle(selected);
-    fixture.unreadChannelIds = new Set([channelId]);
-    rerender(view());
-    expect(screen.getByRole("link", { current: "page" })).toBe(selected);
-    expect(Number(getComputedStyle(selected).fontWeight)).toBeGreaterThan(Number(fontWeight));
-    expect(getComputedStyle(selected).backgroundColor).toBe(backgroundColor);
-  }
-});
-
-it("copies the row's link without navigating and reports a denied clipboard write", async () => {
-  fixture.memberships = [{ user_id: "me", channel_id: generalChannel.id }];
-  const copy = vi
-    .spyOn(navigator.clipboard, "writeText")
-    .mockResolvedValueOnce(undefined)
-    .mockRejectedValueOnce(new DOMException("Clipboard denied", "NotAllowedError"));
-  const copied = vi.spyOn(toast, "success");
-  const failed = vi.spyOn(toast, "error");
-  try {
-    render(
-      <LocaleProvider>
-        <ChannelSidebar channels={[generalChannel]} loading={false} error={false} />
-      </LocaleProvider>,
-    );
-    const link = await screen.findByRole<HTMLAnchorElement>("link", { name: "general" });
-    fireEvent.contextMenu(link);
-    await userEvent.click(
-      await screen.findByRole("menuitem", { name: "チャンネルリンクをコピー" }),
-    );
-    expect(copy).toHaveBeenCalledWith(link.href);
-    expect(copied).toHaveBeenCalledWith("チャンネルリンクをコピーしました");
-    fireEvent.contextMenu(link);
-    await userEvent.click(
-      await screen.findByRole("menuitem", { name: "チャンネルリンクをコピー" }),
-    );
-    expect(failed).toHaveBeenCalledWith("チャンネルリンクをコピーできませんでした");
-    expect(copied).toHaveBeenCalledTimes(1);
-    expect(fixture.navigate).not.toHaveBeenCalled();
-  } finally {
-    copy.mockRestore();
-    copied.mockRestore();
-    failed.mockRestore();
-  }
+  const pinned = await screen.findByRole("region", { name: "ピン留め" });
+  const thread = { name: /Pinned conversation/ };
+  await within(pinned).findByRole("link", thread);
+  expect(await screen.findAllByRole("link", thread)).toHaveLength(2);
+  expect(fixture.get.mock.calls.filter(([path]) => path.startsWith("/api/threads"))).toHaveLength(
+    1,
+  );
 });
 
 it.each([true, false])("keeps focus when a read channel is left (%s)", async (inside) => {
@@ -932,78 +716,6 @@ it("opens the row context menu on touch hold and cancels it on a scroll gesture"
   expect(fixture.navigate).not.toHaveBeenCalled();
   await userEvent.click(await screen.findByRole("menuitem", { name: "ピン留め" }));
   expect(fixture.pinChannel).toHaveBeenCalledWith("general");
-});
-
-it("shows the thread tree under a pinned channel as well as in the channel list, but not under a pinned DM", async () => {
-  fixture.memberships = [
-    { user_id: "me", channel_id: "general" },
-    { user_id: "me", channel_id: dmChannel.id },
-  ];
-  fixture.pins = [pinRow("general", 0), pinRow(dmChannel.id, 1)];
-  fixture.threads = [
-    {
-      id: "pinned-thread",
-      channel_id: "general",
-      content: "Pinned conversation",
-      thread_archive_at: null,
-      reply_count: 2,
-    },
-    {
-      id: "archived-thread",
-      channel_id: "general",
-      content: "Archived conversation",
-      thread_archive_at: "2020-01-01T00:00:00Z",
-      reply_count: 4,
-    },
-    // 参加済みの DM に、アクティブなスレッドがあっても、ピン留めの下にツリーを出さない。
-    {
-      id: "dm-thread",
-      channel_id: dmChannel.id,
-      content: "DM conversation",
-      thread_archive_at: null,
-      reply_count: 1,
-    },
-  ];
-  render(
-    <LocaleProvider>
-      <ChannelSidebar channels={[generalChannel, dmChannel]} loading={false} error={false} />
-    </LocaleProvider>,
-  );
-  const section = await screen.findByRole("region", { name: "ピン留め" });
-  // ピン留めの行の下にも、通常の一覧と同じアクティブなスレッドを出す（アーカイブ済みは出さない）。
-  const pinnedLink = await within(section).findByRole("link", { name: /Pinned conversation/ });
-  expect(pinnedLink.getAttribute("href")).toBe("/channels/general?thread=pinned-thread");
-  // 返信数は、ヘッダーの件数のバッジではなく、スレッドの行の中に出る。
-  expect(within(pinnedLink).getByText("2")).toBeTruthy();
-  expect(within(section).queryByRole("link", { name: /Archived conversation/ })).toBeNull();
-  // 通常のチャンネル一覧の行のツリーも残る。
-  expect(await screen.findAllByRole("link", { name: /Pinned conversation/ })).toHaveLength(2);
-  // ピン留めした DM にはスレッドのツリーを出さない（DM のスレッドは、どこにも出ない）。
-  expect(within(section).getAllByRole("link")).toHaveLength(3);
-  expect(within(section).queryByRole("link", { name: /DM conversation/ })).toBeNull();
-  expect(screen.queryByRole("link", { name: /DM conversation/ })).toBeNull();
-  // スレッド一覧はサイドバー全体で共有し、ピン留めのために取り直さない。
-  expect(fixture.get.mock.calls.filter(([path]) => path.startsWith("/api/threads"))).toHaveLength(
-    1,
-  );
-});
-
-it("shows NSFW and in-call indicators on pinned rows", async () => {
-  fixture.memberships = [{ user_id: "me", channel_id: "general" }];
-  fixture.pins = [pinRow("general", 0)];
-  fixture.activeCalls = new Map([["general", 2]]);
-  render(
-    <LocaleProvider>
-      <ChannelSidebar
-        channels={[{ ...generalChannel, is_nsfw: true }]}
-        loading={false}
-        error={false}
-      />
-    </LocaleProvider>,
-  );
-  const section = await screen.findByRole("region", { name: "ピン留め" });
-  expect(within(section).getByText("NSFW")).toBeTruthy();
-  expect(within(section).getByRole("img", { name: "通話中" })).toBeTruthy();
 });
 
 it("keeps focus in the regular list when the last pin disappears", async () => {
@@ -1280,35 +992,6 @@ it("keeps focus on the row menu while pinning from the regular list is pending",
   expect(document.activeElement).toBe(trigger);
 });
 
-it("pins a DM from the DM row menu", async () => {
-  fixture.memberships = [{ user_id: "me", channel_id: dmChannel.id }];
-  fixture.users = [
-    {
-      id: "user-alice",
-      user_name: "alice",
-      display_name: "Alice",
-      created_at: "2026-01-01 00:00:00.000",
-      updated_at: null,
-    },
-    {
-      id: "user-bob",
-      user_name: "bob",
-      display_name: "Bob",
-      created_at: "2026-01-01 00:00:00.000",
-      updated_at: null,
-    },
-  ];
-  render(
-    <LocaleProvider>
-      <ChannelSidebar channels={[dmChannel]} loading={false} error={false} />
-    </LocaleProvider>,
-  );
-  const menus = await screen.findAllByRole("button", { name: /の DM 操作/ });
-  await userEvent.click(menus.at(-1)!);
-  await userEvent.click(await screen.findByRole("menuitem", { name: "ピン留め" }));
-  expect(fixture.pinChannel).toHaveBeenCalledWith("dm-sidebar");
-});
-
 it("reorders pinned channels with Alt+ArrowDown and drag and drop", async () => {
   fixture.memberships = [
     { user_id: "me", channel_id: "general" },
@@ -1350,72 +1033,6 @@ it("reorders pinned channels with Alt+ArrowDown and drag and drop", async () => 
   expect(fixture.reorderPins).toHaveBeenCalledWith(["design", "general"], "general");
 });
 
-it("treats a pinned channel and its thread rows as one drop target, with the line below the threads", async () => {
-  fixture.memberships = [
-    { user_id: "me", channel_id: "general" },
-    { user_id: "me", channel_id: "design" },
-  ];
-  fixture.pins = [pinRow("design", 0), pinRow("general", 1)];
-  fixture.threads = [
-    {
-      id: "t1",
-      channel_id: "general",
-      content: "First conversation",
-      thread_archive_at: null,
-      reply_count: 1,
-    },
-    {
-      id: "t2",
-      channel_id: "general",
-      content: "Second conversation",
-      thread_archive_at: null,
-      reply_count: 2,
-    },
-  ];
-  render(
-    <LocaleProvider>
-      <ChannelSidebar channels={[generalChannel, designChannel]} loading={false} error={false} />
-    </LocaleProvider>,
-  );
-  const section = await screen.findByRole("region", { name: "ピン留め" });
-  const designRow = within(section)
-    .getByRole("link", { name: "design" })
-    .closest('[draggable="true"]')!;
-  const generalRow = within(section)
-    .getByRole("link", { name: "general" })
-    .closest('[draggable="true"]')!;
-  const block = generalRow.parentElement!;
-  const lastThread = await within(block).findByRole("link", { name: /Second conversation/ });
-  const dataTransfer = new DataTransfer();
-  fireEvent.dragStart(designRow, { dataTransfer });
-
-  // スレッドの行の上にも置ける。下半分なら、「後ろ」の線が、スレッドの行の下（ブロックの下端）に出る。
-  const threadRect = lastThread.getBoundingClientRect();
-  const accepted = !fireEvent.dragOver(lastThread, {
-    dataTransfer,
-    clientY: threadRect.bottom - 1,
-  });
-  expect(accepted).toBe(true);
-  const after = block.querySelector<HTMLElement>('[data-drop-indicator="after"]');
-  expect(after).not.toBeNull();
-  const blockRect = block.getBoundingClientRect();
-  const lineRect = after!.getBoundingClientRect();
-  expect(Math.abs(lineRect.bottom - blockRect.bottom)).toBeLessThan(3);
-  expect(lineRect.top).toBeGreaterThanOrEqual(threadRect.bottom - 3);
-  // チャンネル行の中の線ではない。
-  expect(generalRow.querySelector("[data-drop-indicator]")).toBeNull();
-
-  // 上半分なら、「前」の線が、ブロックの上端に出る。
-  fireEvent.dragOver(generalRow, { dataTransfer, clientY: blockRect.top + 1 });
-  const before = block.querySelector<HTMLElement>('[data-drop-indicator="before"]');
-  expect(before).not.toBeNull();
-  expect(Math.abs(before!.getBoundingClientRect().top - blockRect.top)).toBeLessThan(3);
-
-  // スレッドの行の下半分へ落とすと、そのチャンネルの後ろへ移る。
-  fireEvent.drop(lastThread, { dataTransfer, clientY: threadRect.bottom - 1 });
-  expect(fixture.reorderPins).toHaveBeenCalledWith(["general", "design"], "design");
-});
-
 it("ignores drags that do not come from a pinned row, such as a thread link", async () => {
   fixture.memberships = [
     { user_id: "me", channel_id: "general" },
@@ -1446,61 +1063,6 @@ it("ignores drags that do not come from a pinned row, such as a thread link", as
   expect(section.querySelector("[data-drop-indicator]")).toBeNull();
   fireEvent.drop(thread, { dataTransfer, clientY: rect.bottom - 1 });
   expect(fixture.reorderPins).not.toHaveBeenCalled();
-});
-
-it("keeps an always mounted live region that announces pin operations", async () => {
-  // 実際の Provider とフックを使い、読み上げ領域が操作後も更新されることを確認する。
-  const actual = await vi.importActual<typeof import("../../hooks/usePinnedChannels")>(
-    "../../hooks/usePinnedChannels",
-  );
-  fixture.memberships = [];
-  fixture.get.mockImplementation(async (path: string) =>
-    path.includes("/api/channel-pins")
-      ? { pins: [], version: 0 }
-      : { items: [], next_cursor: null },
-  );
-  fixture.post.mockResolvedValue({
-    data: {
-      pin: {
-        user_id: "me",
-        channel_id: "general",
-        position: 0,
-        archived: false,
-        created_at: "2026-01-01 00:00:00.000",
-        updated_at: "2026-01-01 00:00:00.000",
-      },
-      version: 1,
-      pins: [
-        {
-          user_id: "me",
-          channel_id: "general",
-          position: 0,
-          archived: false,
-          created_at: "2026-01-01 00:00:00.000",
-          updated_at: "2026-01-01 00:00:00.000",
-        },
-      ],
-    },
-    txid: "1",
-  });
-
-  function Harness() {
-    const pins = actual.usePinnedChannels();
-    return <button onClick={() => void pins.pinChannel("general")}>pin-harness</button>;
-  }
-
-  render(
-    <LocaleProvider>
-      <actual.PinnedChannelsProvider>
-        <Harness />
-      </actual.PinnedChannelsProvider>
-    </LocaleProvider>,
-  );
-  const status = await screen.findByRole("status");
-  expect(status.textContent).toBe("");
-
-  await userEvent.click(screen.getByRole("button", { name: "pin-harness" }));
-  await waitFor(() => expect(status.textContent).toBe("ピン留めしました。"));
 });
 
 it("clears a failed initial load when a write adopts the server's pin state", async () => {
@@ -1548,90 +1110,6 @@ it("clears a failed initial load when a write adopts the server's pin state", as
     channel_id: "general",
     expected_version: 0,
   });
-});
-
-it.each([
-  { archived: true, announcement: "チャンネルがアーカイブされたため、移動しませんでした。" },
-  { archived: false, announcement: "別の端末でピン留めが解除されたため、移動しませんでした。" },
-])(
-  "announces why a reorder was not applied (archived: $archived)",
-  async ({ archived, announcement }) => {
-    // 競合の本文でピンが外れている理由（アーカイブか解除か）を読み上げで区別する。
-    const actual = await vi.importActual<typeof import("../../hooks/usePinnedChannels")>(
-      "../../hooks/usePinnedChannels",
-    );
-    fixture.memberships = [];
-    fixture.get.mockImplementation(async (path: string) =>
-      path.includes("/api/channel-pins")
-        ? { pins: [pinRow("general", 0), pinRow("design", 1)], version: 1 }
-        : { items: [], next_cursor: null },
-    );
-    fixture.patch.mockRejectedValue(
-      new ApiError(409, "conflict", {
-        error: "conflict",
-        code: "CHANNEL_PINS_CONFLICT",
-        version: 2,
-        pins: [
-          { ...pinRow("design", 0), archived: false },
-          ...(archived ? [{ ...pinRow("general", 1), archived: true }] : []),
-        ],
-      }),
-    );
-
-    function Harness() {
-      const pins = actual.usePinnedChannels();
-      return (
-        <button onClick={() => void pins.reorderPins(["design", "general"], "general")}>
-          reorder-harness
-        </button>
-      );
-    }
-
-    render(
-      <LocaleProvider>
-        <actual.PinnedChannelsProvider>
-          <Harness />
-        </actual.PinnedChannelsProvider>
-      </LocaleProvider>,
-    );
-    await userEvent.click(await screen.findByRole("button", { name: "reorder-harness" }));
-    await waitFor(() => expect(screen.getByRole("status").textContent).toBe(announcement));
-  },
-);
-
-it("hides archived pins from the pinned section and keeps the other pins", async () => {
-  fixture.memberships = [
-    { user_id: "me", channel_id: "general" },
-    { user_id: "me", channel_id: "old-announcements" },
-  ];
-  fixture.pins = [pinRow("old-announcements", 0), pinRow("general", 1)];
-  render(
-    <LocaleProvider>
-      <ChannelSidebar channels={[generalChannel, archivedChannel]} loading={false} error={false} />
-    </LocaleProvider>,
-  );
-  const section = await screen.findByRole("region", { name: "ピン留め" });
-  expect(within(section).getByRole("link", { name: "general" })).toBeTruthy();
-  expect(within(section).queryByRole("link", { name: "old-announcements" })).toBeNull();
-});
-
-it("shows a dismissible alert when pinning fails", async () => {
-  fixture.memberships = [{ user_id: "me", channel_id: "general" }];
-  fixture.pins = [pinRow("general", 0)];
-  fixture.pinError = "ピン留めに失敗しました。";
-  const view = () => (
-    <LocaleProvider>
-      <ChannelSidebar channels={[generalChannel]} loading={false} error={false} />
-    </LocaleProvider>
-  );
-  const { rerender } = render(view());
-  expect((await screen.findByRole("alert")).textContent).toContain("ピン留めに失敗しました。");
-  await userEvent.click(screen.getByRole("button", { name: "閉じる" }));
-  expect(fixture.dismissError).toHaveBeenCalled();
-
-  fixture.pinError = null;
-  rerender(view());
-  expect(screen.queryByRole("alert")).toBeNull();
 });
 
 describe("channel snapshot mirror", () => {

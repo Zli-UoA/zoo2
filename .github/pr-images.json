@@ -12,7 +12,22 @@
       "label": "Android",
       "workflow": "CI Android",
       "artifact": "zoo-android-test-reports",
-      "paths": ["ui-preview/build/reports/android-ui/"]
+      "paths": ["ui-preview/build/reports/android-ui/", "androidApp/build/reports/ui/"]
+    },
+    {
+      "key": "ios",
+      "label": "iOS",
+      "workflow": "iOSビルド環境の検証",
+      "artifact": "zoo-ios-screenshots",
+      "paths": [""]
+    },
+    {
+      "key": "web",
+      "label": "Web",
+      "workflow": "CI",
+      "baselineWorkflow": "ci-frontend.yaml",
+      "artifact": "zoo-web-screenshots",
+      "paths": [""]
     }
   ]
 }

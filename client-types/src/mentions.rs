@@ -1,7 +1,7 @@
 //! 暗号化チャンネルの送信に付ける平文の `mentions`（docs/e2ee.md の「メッセージ」）。
 //!
 //! サーバーは暗号化した本文を読めないので、平文チャンネルでサーバーが本文から作るのと同じ規則
-//! （`backend/src/notifications.rs` の `extract_mentions`）で、送信側が作る。React の
+//! （`backend/domains/notify/src/notifications.rs` の `extract_mentions`）で、送信側が作る。React の
 //! `components/chat/messages/mentions.ts` の `encryptedMentions` と同じ。
 
 use std::collections::{BTreeSet, HashMap};
@@ -17,10 +17,10 @@ pub struct Mentions {
     pub here: bool,
 }
 
-/// ユーザー名の末尾から外す句読点（`backend/src/notifications.rs` の `PUNCTUATION` と同じ）。
+/// ユーザー名の末尾から外す句読点（`backend/domains/notify/src/notifications.rs` の `PUNCTUATION` と同じ）。
 const PUNCTUATION: &[char] = &['.', ',', '!', '?', ':', ';', '。', '、', '！', '？'];
 
-/// `@` の直前に来てよい文字（行頭のほか）。`backend/src/notifications.rs` の `is_mention_boundary` と同じ。
+/// `@` の直前に来てよい文字（行頭のほか）。`backend/domains/notify/src/notifications.rs` の `is_mention_boundary` と同じ。
 fn is_boundary(prev: char) -> bool {
     prev.is_whitespace()
         || matches!(

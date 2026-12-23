@@ -105,19 +105,24 @@ struct NativeChatClient: ChatClient {
         // REST のユーザー応答には avatar_url がないため、Web と同じ shape を使う。
         // 通常は同じチャンネルに参加している人だけを同期する。全件は DM 作成などで allPeople() が取得する。
         let result = try await shapes.snapshotResult("api/shapes/users", query: ["scope": "shared"], as: Person.self)
-        try await sync?.storeRecovery(result.values, key: "workspace:people")
-        return (result.values, result.fresh)
+        let people = result.values.map { $0.resolved(relativeTo: serverURL) }
+        try await sync?.storeRecovery(people, key: "workspace:people")
+        return (people, result.fresh)
     }
     func allPeople() async throws -> [Person] { try await directorySnapshot().people }
     func directorySnapshot() async throws -> (people: [Person], fresh: Bool) {
         let result = try await shapes.snapshotResult("api/shapes/users", as: Person.self)
-        if result.fresh { try await sync?.storeRecovery(result.values, key: "workspace:directory") }
-        return (result.values, result.fresh)
+        let people = result.values.map { $0.resolved(relativeTo: serverURL) }
+        if result.fresh { try await sync?.storeRecovery(people, key: "workspace:directory") }
+        return (people, result.fresh)
     }
     func cachedDirectory() async throws -> [Person]? {
         try await sync?.load("workspace:directory", as: [Person].self)
     }
-    func person(id: String) async throws -> Person { try await api.get("api/users/\(try segment(id))") }
+    func person(id: String) async throws -> Person {
+        let person: Person = try await api.get("api/users/\(try segment(id))")
+        return person.resolved(relativeTo: serverURL)
+    }
     func readStates(allowCached: Bool) async throws -> [ChannelReadState] {
         try await cachedGet("api/channel-read-states", allowCached: allowCached)
     }
@@ -621,8 +626,9 @@ struct NativeChatClient: ChatClient {
         _ = try await api.data("api/channels/\(try segment(id))/users/\(try segment(userID))", method: "DELETE")
     }
 
-    func threadDetails(id: String) async throws -> ThreadDetails {
-        let response: Envelope<ThreadDetails> = try await api.get("api/threads/\(try segment(id))")
+    func threadDetails(id: String, participants: Bool) async throws -> ThreadDetails {
+        let bytes = try await api.data("api/threads/\(try segment(id))", query: participants ? [:] : ["participants": "none"])
+        let response = try JSONDecoder().decode(Envelope<ThreadDetails>.self, from: bytes)
         return response.data
     }
 

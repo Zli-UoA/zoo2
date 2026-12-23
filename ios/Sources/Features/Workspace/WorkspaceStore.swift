@@ -73,6 +73,34 @@ final class WorkspaceStore {
     let linkedMessages: LinkedMessages
     let forwardedMessages: ForwardedMessages
     let recentEmojis: RecentEmojiStore
+    #if DEBUG
+    var pendingCapture: String?
+    var captureZapCatalog = false
+
+    private func openCaptureScreen() {
+        guard let screen = pendingCapture else { return }
+        pendingCapture = nil
+        switch screen {
+        case "01-channels": selectedTab = .channels
+        case "02-conversation", "03-conversation-dark", "04-channel-details":
+            guard let channel = channels.first(where: { $0.id == PreviewChatClient.channelID }) else { return }
+            selectedTab = .channels
+            channelPath = [.channel(channel.id)]
+            if screen == "04-channel-details" { presentedSheet = .channelDetails(channel) }
+        case "05-direct-messages": selectedTab = .directMessages
+        case "06-notifications": selectedTab = .notifications
+        case "07-profile": selectedTab = .profile
+        case "09-zap-catalog":
+            selectedTab = .profile
+            captureZapCatalog = true
+        case "08-settings":
+            selectedTab = .profile
+            profilePath = [.settings]
+        default: preconditionFailure("Unknown capture screen: \(screen)")
+        }
+    }
+    #endif
+
     private(set) var channels: [Channel] = []
     private(set) var people: [String: Person] = [:]
     /// 全ユーザー。DM 作成など全員が必要な画面が `loadDirectory()` で遅延取得する。
@@ -222,8 +250,35 @@ final class WorkspaceStore {
         appSurfaces.onExpiredSession = { [weak self] in self?.onExpiredSession?() }
     }
 
+    /// 本人の情報。`/api/users/me` は `avatar_url` を返さないので、同期済みの共有ユーザーを優先する（プロフィール画面と同じ）。
+    var selfPerson: Person { people[user.id] ?? user }
+
+    /// 自分自身との DM（メモ用）を作って（あれば返る）開く。待っている間に別の画面へ移っていたら、移動しない。
+    func openSelfDirectMessage() async {
+        guard active else { return }
+        let epoch = UUID()
+        destinationGeneration = epoch
+        let visit = tabVisit
+        // NavigationLink は destinationGeneration を変えずに path を更新するので、経路も比べる。
+        let startedDMPath = dmPath
+        let startedChannelPath = channelPath
+        func unchanged() -> Bool {
+            destinationGeneration == epoch && visit == tabVisit
+                && dmPath == startedDMPath && channelPath == startedChannelPath
+        }
+        do {
+            let channel = try await client.directMessage(userIDs: [user.id])
+            try Task.checkCancellation()
+            guard active, unchanged() else { return }
+            addAndOpen(channel, members: [user.id])
+        } catch {
+            if unchanged() { report(error) }
+        }
+    }
+
     func name(for channel: Channel) -> String {
         guard channel.is_dm else { return channel.channel_name }
+        if channel.isSelfDM(userID: user.id) { return "\(selfPerson.name)（自分）" }
         if channel.isGroupDM {
             let names = (groupMembers[channel.id] ?? []).filter { $0 != user.id }.compactMap { people[$0]?.name }
                 .sorted { $0.localizedStandardCompare($1) == .orderedAscending }
@@ -255,6 +310,8 @@ final class WorkspaceStore {
 
     func directMessagePeer(for channel: Channel) -> Person? {
         guard channel.is_dm, !channel.isGroupDM else { return nil }
+        // 自分自身との DM の「相手」は自分。
+        if channel.isSelfDM(userID: user.id) { return selfPerson }
         let ids = channel.channel_name.split(separator: ":").dropFirst().map(String.init).filter { $0 != user.id }
         guard ids.count == 1 else { return nil }
         return people[ids[0]]
@@ -305,6 +362,9 @@ final class WorkspaceStore {
             unread = Set(states.filter(\.has_unread).map(\.channel_id))
             readStateRevision = UUID()
             applyListedMemberships(states)
+            #if DEBUG
+            openCaptureScreen()
+            #endif
             let visibleIDs = Set(self.channels.map(\.id))
             for id in visibleIDs { calls.authorizeChannel(id) }
             channelWrites = channelWrites.filter { visibleIDs.contains($0.key) }
@@ -1116,6 +1176,11 @@ final class WorkspaceStore {
         store.prepareForThread(parentID)
         channelPath = [.channel(channel.id), .thread(channelID: channel.id, parentID: parentID, focusComposer: false)]
     }
+
+    /// 投稿・検索結果に埋め込まれた作者の avatar_url は、標準 App（zoobot）の同梱アイコンだと相対パスなので、
+    /// 接続先のサーバーを補う（共有ユーザー一覧は NativeChatClient が補う）。
+    func resolvedAuthor(_ person: Person?) -> Person? { person?.resolved(relativeTo: client.serverURL) }
+    func avatarURL(_ raw: String?) -> URL? { DisplayEmoji.assetURL(raw, relativeTo: client.serverURL) }
 
     func resolveAuthors(in messages: [Message]) async {
         // 一覧 API に含まれない bot も、個別 API の閲覧権限を確認して補完する。

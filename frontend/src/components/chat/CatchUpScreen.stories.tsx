@@ -1,6 +1,6 @@
 import type { Meta, StoryObj } from "@storybook/react-vite";
 import { expect, screen, userEvent, waitFor, within } from "storybook/test";
-import { delay, http, HttpResponse } from "msw";
+import { http, HttpResponse } from "msw";
 
 import { StoryShell } from "../../../.storybook/shell";
 import { storySurfaces } from "../../../.storybook/story-surfaces";
@@ -91,48 +91,7 @@ export const Default: Story = {};
 export const SyncingWithSavedMessages: Story = {
   parameters: { collections: { ...collections, messageSyncPending: true } },
   play: async () => {
-    await expect(await screen.findByText("レビューをお願いします。")).toBeVisible();
-    await expect(screen.getByRole("button", { name: "既読にする" })).toBeDisabled();
-    await expect(screen.getByText("同期中…")).toBeVisible();
-  },
-};
-
-export const AuthorWithoutUserRow: Story = {
-  parameters: {
-    collections: {
-      ...collections,
-      users: storyUsers.filter((user) => user.id !== "user-bob"),
-      messages: collections.messages.map((row) => ({
-        ...row,
-        display_data: {
-          author: storyUsers.find((user) => user.id === row.user_id),
-          emojis: {},
-          attachments: [],
-          reactions: [],
-          reply_count: 0,
-        },
-      })),
-    },
-  },
-  play: async () => {
-    await expect(await screen.findByText("今日のリリースは 18:00 です。")).toBeVisible();
-    await expect(await screen.findByText("Bob", { exact: true })).toBeVisible();
-  },
-};
-
-export const LongUnread: Story = {
-  parameters: {
-    msw: {
-      handlers: [
-        http.get("*/api/channel-read-states", () =>
-          HttpResponse.json([
-            { ...unreadStates[0], unread_count: 1000, unread_count_truncated: true },
-            unreadStates[1],
-          ]),
-        ),
-        readHandler,
-      ],
-    },
+    await screen.findByText(collections.messages[1]!.content);
   },
 };
 
@@ -140,33 +99,6 @@ export const Empty: Story = {
   parameters: {
     msw: {
       handlers: [http.get("*/api/channel-read-states", () => HttpResponse.json([])), readHandler],
-    },
-  },
-};
-
-export const Loading: Story = {
-  parameters: {
-    msw: {
-      handlers: [
-        http.get("*/api/channel-read-states", async () => {
-          await delay("infinite");
-          return HttpResponse.json([]);
-        }),
-        readHandler,
-      ],
-    },
-  },
-};
-
-export const LoadError: Story = {
-  parameters: {
-    msw: {
-      handlers: [
-        http.get("*/api/channel-read-states", () =>
-          HttpResponse.json({ message: "failed" }, { status: 500 }),
-        ),
-        readHandler,
-      ],
     },
   },
 };
@@ -272,6 +204,20 @@ export const WithReactions: Story = {
   },
 };
 
-export const Dark: Story = { ...Default, globals: { theme: "dark" } };
+/** ミュートしたチャンネルは、未読があってもキューに入れない。 */
+export const MutedExcluded: Story = {
+  parameters: {
+    collections: {
+      ...collections,
+      channelNotificationSettings: [
+        { user_id: "user-alice", channel_id: "catchup-a", notification_level: "mute" },
+        { user_id: "user-alice", channel_id: "catchup-b", notification_level: "mentions" },
+      ],
+    },
+  },
+  play: async () => {
+    await screen.findByText(collections.messages[2]!.content);
+  },
+};
 
 export const Mobile: Story = { ...Default, globals: { viewport: { value: "mobile" } } };

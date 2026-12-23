@@ -4,15 +4,14 @@ import { I18nextProvider } from "react-i18next";
 
 import {
   type ChannelNotesApi,
-  type DeletedNoteSummary,
   type NoteDetail,
   type NoteSummary,
 } from "../../../lib/api/channelNotes";
 import { ApiError } from "../../../lib/api/client";
-import { getAuthSessionGeneration, notifyAuthSessionEnded } from "../../../lib/auth";
+import { notifyAuthSessionEnded } from "../../../lib/auth";
 import { createI18n } from "../../../lib/i18n";
 import { resetAllNotesCreateGuards } from "./notesCreateGuard";
-import { acquireNotesStore, resetAllNotesStores } from "./notesStore";
+import { resetAllNotesStores } from "./notesStore";
 import { ChannelNotesScreen, type ChannelNotesScreenProps } from "./ChannelNotesScreen";
 
 const navGuardMock = vi.hoisted(() => ({
@@ -45,25 +44,6 @@ function makeSummary(
   };
 }
 
-function makeDeletedSummary(
-  id: string,
-  position: number,
-  overrides: Partial<DeletedNoteSummary> = {},
-): DeletedNoteSummary {
-  return {
-    id,
-    channel_id: "ch-1",
-    title: `Deleted ${id}`,
-    position,
-    version: 2,
-    created_user_id: "user-1",
-    created_at: "2026-12-06T10:00:00",
-    updated_at: "2026-12-06T10:00:00",
-    deleted_at: "2026-12-06T12:00:00.000",
-    ...overrides,
-  };
-}
-
 function makeDetail(id: string, overrides: Partial<NoteDetail> = {}): NoteDetail {
   return {
     id,
@@ -85,18 +65,10 @@ function makeMockApi(overrides: Partial<ChannelNotesApi> = {}): ChannelNotesApi 
       makeSummary("n1", 0, { title: "Deploy Runbook" }),
       makeSummary("n2", 1, { title: "On-call Checklist" }),
     ]),
-    listDeletedNotes: vi.fn(async () => [makeDeletedSummary("d1", 0, { title: "Old Runbook" })]),
     getNote: vi.fn(async (_ch, id) =>
       makeDetail(id, {
         title: id === "n1" ? "Deploy Runbook" : `Note ${id}`,
         content: "Step 1: $[clickable.ev=danger Click]",
-      }),
-    ),
-    getDeletedNote: vi.fn(async (_ch, id) =>
-      makeDetail(id, {
-        title: "Old Runbook",
-        content: "Deleted body",
-        deleted_at: "2026-12-06T12:00:00.000",
       }),
     ),
     createNote: vi.fn(async (_ch, input) =>
@@ -110,9 +82,6 @@ function makeMockApi(overrides: Partial<ChannelNotesApi> = {}): ChannelNotesApi 
       }),
     ),
     deleteNote: vi.fn(async () => ({ deleted: true as const })),
-    restoreNote: vi.fn(async (_ch, id) =>
-      makeDetail(id, { title: "Old Runbook", content: "Deleted body", version: 3 }),
-    ),
     reorderNotes: vi.fn(async () => ({ updated: true as const })),
     ...overrides,
   };
@@ -120,24 +89,23 @@ function makeMockApi(overrides: Partial<ChannelNotesApi> = {}): ChannelNotesApi 
 
 function renderNotes(overrides: Partial<ChannelNotesScreenProps> = {}) {
   const api = overrides.api ?? makeMockApi();
-  const onNavigateTab = overrides.onNavigateTab ?? vi.fn();
+  const onNavigateNote = overrides.onNavigateNote ?? vi.fn();
   const props: ChannelNotesScreenProps = {
     channelId: "ch-1",
     userId: "user-1",
     apiBaseUrl: "https://zoo.example",
     api,
-    tab: "active",
     selectedNoteId: undefined,
     canRead: true,
     isMember: true,
     isArchived: false,
-    onNavigateTab,
+    onNavigateNote,
     ...overrides,
   };
   const i18n = createI18n("en");
   return {
     api,
-    onNavigateTab,
+    onNavigateNote,
     ...render(
       <I18nextProvider i18n={i18n}>
         <ChannelNotesScreen {...props} />
@@ -165,11 +133,13 @@ describe("ChannelNotesScreen", () => {
 
     // $[clickable] inside notes must be non-interactive (no button)
     expect(screen.queryByRole("button", { name: "Click" })).toBeNull();
-    // Non-member cannot create, reorder, edit, delete, or view deleted tab
+    // Non-member cannot create, reorder, edit, or delete
     expect(screen.queryByRole("button", { name: /New note/i })).toBeNull();
     expect(screen.queryByRole("button", { name: /Reorder/i })).toBeNull();
     expect(screen.queryByRole("button", { name: /Edit/i })).toBeNull();
-    expect(screen.queryByRole("tab", { name: /Deleted/i })).toBeNull();
+    expect(screen.queryByRole("button", { name: /Delete/i })).toBeNull();
+    // Notes have no active/deleted tabs anymore
+    expect(screen.queryByRole("tab")).toBeNull();
 
     view.unmount();
   });
@@ -178,8 +148,8 @@ describe("ChannelNotesScreen", () => {
     const createNote = vi.fn<ChannelNotesApi["createNote"]>(async (_ch, input) =>
       makeDetail("n3", { title: input.title.trim(), content: input.content, position: 2 }),
     );
-    const onNavigateTab = vi.fn();
-    renderNotes({ api: makeMockApi({ createNote }), onNavigateTab });
+    const onNavigateNote = vi.fn();
+    renderNotes({ api: makeMockApi({ createNote }), onNavigateNote });
 
     await waitFor(() => expect(screen.getByText("Deploy Runbook")).toBeTruthy());
 
@@ -204,9 +174,7 @@ describe("ChannelNotesScreen", () => {
         expect.anything(),
       ),
     );
-    await waitFor(() =>
-      expect(onNavigateTab).toHaveBeenCalledWith("active", "n3", { internal: true }),
-    );
+    await waitFor(() => expect(onNavigateNote).toHaveBeenCalledWith("n3", { internal: true }));
   });
 
   it("handles 409 edit conflict by fetching latest version and allowing overwrite with latest version", async () => {
@@ -248,20 +216,17 @@ describe("ChannelNotesScreen", () => {
     );
   });
 
-  it("pins version in delete confirmation dialog and supports restoring from deleted tab", async () => {
+  it("pins version in delete confirmation dialog and returns to the list after deleting", async () => {
     const deleteNote = vi.fn<ChannelNotesApi["deleteNote"]>(async () => ({
       deleted: true as const,
     }));
-    const restoreNote = vi.fn<ChannelNotesApi["restoreNote"]>(async (_ch, id) =>
-      makeDetail(id, { title: "Old Runbook", content: "Deleted body", version: 3 }),
-    );
     const api = makeMockApi({
       getNote: vi.fn(async () => makeDetail("n1", { version: 4 })),
       deleteNote,
-      restoreNote,
     });
 
-    const view = renderNotes({ selectedNoteId: "n1", api });
+    const onNavigateNote = vi.fn();
+    const view = renderNotes({ selectedNoteId: "n1", api, onNavigateNote });
     await waitFor(() => expect(screen.getByRole("button", { name: /Delete/i })).toBeTruthy());
 
     fireEvent.click(screen.getByRole("button", { name: /Delete/i }));
@@ -272,13 +237,8 @@ describe("ChannelNotesScreen", () => {
     await waitFor(() =>
       expect(deleteNote).toHaveBeenCalledWith("ch-1", "n1", { version: 4 }, expect.anything()),
     );
+    await waitFor(() => expect(onNavigateNote).toHaveBeenCalledWith(undefined, { internal: true }));
     view.unmount();
-
-    // Deleted tab restore flow
-    renderNotes({ tab: "deleted", selectedNoteId: "d1", api });
-    await waitFor(() => expect(screen.getByText("Deleted body")).toBeTruthy());
-    fireEvent.click(screen.getByRole("button", { name: /Restore/i }));
-    await waitFor(() => expect(restoreNote).toHaveBeenCalledWith("ch-1", "d1", expect.anything()));
   });
 
   it("reorders notes with keyboard/buttons and handles 409 conflict without auto-reapplying", async () => {
@@ -306,67 +266,6 @@ describe("ChannelNotesScreen", () => {
     await waitFor(() => expect(screen.getByRole("button", { name: /Reload/i })).toBeTruthy());
   });
 
-  it("resets draft when discarding navigation or switching tabs, and guards dirty tab switches", async () => {
-    const onNavigateTab = vi.fn();
-    const api = makeMockApi();
-    const i18n = createI18n("en");
-    const baseProps: ChannelNotesScreenProps = {
-      channelId: "ch-1",
-      userId: "user-1",
-      apiBaseUrl: "https://zoo.example",
-      api,
-      tab: "active",
-      selectedNoteId: "n1",
-      canRead: true,
-      isMember: true,
-      isArchived: false,
-      onNavigateTab,
-    };
-    const view = render(
-      <I18nextProvider i18n={i18n}>
-        <ChannelNotesScreen {...baseProps} />
-      </I18nextProvider>,
-    );
-
-    await waitFor(() => expect(screen.getByRole("button", { name: /Edit/i })).toBeTruthy());
-    fireEvent.click(screen.getByRole("button", { name: /Edit/i }));
-    fireEvent.change(screen.getByLabelText(/Content/i), { target: { value: "unsaved text" } });
-
-    // Switching to Deleted tab while dirty must NOT bypass guard via runInternalNavigation
-    navGuardMock.runInternalNavigation.mockClear();
-    fireEvent.click(screen.getByRole("tab", { name: /Deleted/i }));
-    expect(navGuardMock.runInternalNavigation).not.toHaveBeenCalled();
-    expect(onNavigateTab).toHaveBeenCalledWith("deleted", undefined);
-
-    // Confirming discard resets draft before proceeding so editor does not linger on same channel
-    navGuardMock.showConfirmDialog = true;
-    view.rerender(
-      <I18nextProvider i18n={i18n}>
-        <ChannelNotesScreen {...baseProps} />
-      </I18nextProvider>,
-    );
-    fireEvent.click(screen.getByRole("button", { name: /Discard/i }));
-    expect(navGuardMock.proceed).toHaveBeenCalledTimes(1);
-    expect(screen.queryByLabelText(/Content/i)).toBeNull();
-
-    // Clean edit followed by route change (browser back to list) resets draft
-    navGuardMock.showConfirmDialog = false;
-    view.rerender(
-      <I18nextProvider i18n={i18n}>
-        <ChannelNotesScreen {...baseProps} />
-      </I18nextProvider>,
-    );
-    fireEvent.click(screen.getByRole("button", { name: /Edit/i }));
-    expect(screen.getByLabelText(/Content/i)).toBeTruthy();
-    view.rerender(
-      <I18nextProvider i18n={i18n}>
-        <ChannelNotesScreen {...baseProps} selectedNoteId={undefined} />
-      </I18nextProvider>,
-    );
-    await waitFor(() => expect(screen.queryByLabelText(/Content/i)).toBeNull());
-    view.unmount();
-  });
-
   it("disables saving and shows read-only hint when write access is lost mid-edit while preserving draft text", async () => {
     const updateNote = vi.fn<ChannelNotesApi["updateNote"]>();
     const api = makeMockApi({ updateNote });
@@ -376,12 +275,11 @@ describe("ChannelNotesScreen", () => {
       userId: "user-1",
       apiBaseUrl: "https://zoo.example",
       api,
-      tab: "active",
       selectedNoteId: "n1",
       canRead: true,
       isMember: true,
       isArchived: false,
-      onNavigateTab: vi.fn(),
+      onNavigateNote: vi.fn(),
     };
     const view = render(
       <I18nextProvider i18n={i18n}>
@@ -412,7 +310,7 @@ describe("ChannelNotesScreen", () => {
     view.unmount();
   });
 
-  it("handles delete 409 by disabling stale retry and reloading latest version, delete 404 by removing locally, and restore 404 by marking not found", async () => {
+  it("handles delete 409 by disabling stale retry and reloading latest version, and delete 404 by removing locally", async () => {
     // 1) Delete 409 reloads latest detail so re-opening delete uses new version
     const getNote409 = vi
       .fn<ChannelNotesApi["getNote"]>()
@@ -459,10 +357,10 @@ describe("ChannelNotesScreen", () => {
     resetAllNotesStores();
 
     // 2) Delete 404 removes note locally and navigates back to list
-    const onNavigateTab404 = vi.fn();
+    const onNavigateNote404 = vi.fn();
     const view404 = renderNotes({
       selectedNoteId: "n1",
-      onNavigateTab: onNavigateTab404,
+      onNavigateNote: onNavigateNote404,
       api: makeMockApi({
         deleteNote: vi.fn(async () => {
           throw new ApiError(404, "Not found");
@@ -474,37 +372,16 @@ describe("ChannelNotesScreen", () => {
     const delBtns404 = screen.getAllByRole("button", { name: /Delete/i });
     fireEvent.click(delBtns404[delBtns404.length - 1]!);
     await waitFor(() =>
-      expect(onNavigateTab404).toHaveBeenCalledWith("active", undefined, { internal: true }),
+      expect(onNavigateNote404).toHaveBeenCalledWith(undefined, { internal: true }),
     );
     view404.unmount();
-
-    resetAllNotesStores();
-
-    // 3) Restore 404 when note is permanently purged (getNote also 404) displays notFound state
-    const viewRestore404 = renderNotes({
-      tab: "deleted",
-      selectedNoteId: "d1",
-      api: makeMockApi({
-        restoreNote: vi.fn(async () => {
-          throw new ApiError(404, "Purged");
-        }),
-        getNote: vi.fn(async () => {
-          throw new ApiError(404, "Not found");
-        }),
-      }),
-    });
-    await waitFor(() => expect(screen.getByRole("button", { name: /Restore/i })).toBeTruthy());
-    fireEvent.click(screen.getByRole("button", { name: /Restore/i }));
-    await waitFor(() => expect(screen.getByText(/not found/i)).toBeTruthy());
-    viewRestore404.unmount();
   });
 
-  it("shows access revoked message with back-to-list button on active/deleted detail 403 instead of infinite skeleton", async () => {
-    const onNavigateTab = vi.fn();
+  it("shows access revoked message with back-to-list button on detail 403 instead of infinite skeleton", async () => {
+    const onNavigateNote = vi.fn();
     const viewActive = renderNotes({
-      tab: "active",
       selectedNoteId: "n1",
-      onNavigateTab,
+      onNavigateNote,
       api: makeMockApi({
         getNote: vi.fn(async () => {
           throw new ApiError(403, "Forbidden");
@@ -515,64 +392,8 @@ describe("ChannelNotesScreen", () => {
     await waitFor(() => expect(screen.getByRole("alert")).toBeTruthy());
     expect(screen.getByText(/access to these notes was revoked/i)).toBeTruthy();
     fireEvent.click(screen.getByRole("button", { name: /Back to notes/i }));
-    expect(onNavigateTab).toHaveBeenCalledWith("active", undefined, { internal: true });
+    expect(onNavigateNote).toHaveBeenCalledWith(undefined, { internal: true });
     viewActive.unmount();
-
-    resetAllNotesStores();
-
-    const onNavigateTabDeleted = vi.fn();
-    const viewDeleted = renderNotes({
-      tab: "deleted",
-      selectedNoteId: "d1",
-      onNavigateTab: onNavigateTabDeleted,
-      api: makeMockApi({
-        getDeletedNote: vi.fn(async () => {
-          throw new ApiError(403, "Forbidden");
-        }),
-      }),
-    });
-
-    await waitFor(() => expect(screen.getByRole("alert")).toBeTruthy());
-    expect(screen.getByText(/access to deleted notes was revoked/i)).toBeTruthy();
-    fireEvent.click(screen.getByRole("button", { name: /Back to notes/i }));
-    expect(onNavigateTabDeleted).toHaveBeenCalledWith("deleted", undefined, { internal: true });
-    viewDeleted.unmount();
-  });
-
-  it("provides a Back to notes button on active and deleted 404 detail views", async () => {
-    const onNavigateActive = vi.fn();
-    const viewActive = renderNotes({
-      tab: "active",
-      selectedNoteId: "missing-1",
-      onNavigateTab: onNavigateActive,
-      api: makeMockApi({
-        getNote: vi.fn(async () => {
-          throw new ApiError(404, "Not found");
-        }),
-      }),
-    });
-    await waitFor(() => expect(screen.getByText(/Note not found/i)).toBeTruthy());
-    fireEvent.click(screen.getByRole("button", { name: /Back to notes/i }));
-    expect(onNavigateActive).toHaveBeenCalledWith("active", undefined, { internal: true });
-    viewActive.unmount();
-
-    resetAllNotesStores();
-
-    const onNavigateDeleted = vi.fn();
-    const viewDeleted = renderNotes({
-      tab: "deleted",
-      selectedNoteId: "missing-d1",
-      onNavigateTab: onNavigateDeleted,
-      api: makeMockApi({
-        getDeletedNote: vi.fn(async () => {
-          throw new ApiError(404, "Not found");
-        }),
-      }),
-    });
-    await waitFor(() => expect(screen.getByText(/Note not found/i)).toBeTruthy());
-    fireEvent.click(screen.getByRole("button", { name: /Back to notes/i }));
-    expect(onNavigateDeleted).toHaveBeenCalledWith("deleted", undefined, { internal: true });
-    viewDeleted.unmount();
   });
 
   it("blocks re-opening delete with stale version while 409 reload is pending or failed, and allows retrying reload", async () => {
@@ -631,12 +452,11 @@ describe("ChannelNotesScreen", () => {
       userId: "user-1",
       apiBaseUrl: "https://zoo.example",
       api,
-      tab: "active",
       selectedNoteId: "n1",
       canRead: true,
       isMember: true,
       isArchived: false,
-      onNavigateTab: vi.fn(),
+      onNavigateNote: vi.fn(),
     };
     const view = render(
       <I18nextProvider i18n={i18n}>
@@ -678,12 +498,11 @@ describe("ChannelNotesScreen", () => {
       userId: "user-1",
       apiBaseUrl: "https://zoo.example",
       api,
-      tab: "active",
       selectedNoteId: undefined,
       canRead: true,
       isMember: true,
       isArchived: false,
-      onNavigateTab: vi.fn(),
+      onNavigateNote: vi.fn(),
     };
     const view = render(
       <I18nextProvider i18n={i18n}>
@@ -754,137 +573,6 @@ describe("ChannelNotesScreen", () => {
     viewConflict.unmount();
   });
 
-  it("defers deleted-tab redirect and suppresses read-only hint while membership is syncing", async () => {
-    const i18n = createI18n("en");
-    const onNavigateTab = vi.fn();
-    const getDeletedNote = vi.fn<ChannelNotesApi["getDeletedNote"]>().mockResolvedValue(
-      makeDetail("d1", {
-        title: "Old Runbook",
-        content: "Old body",
-        deleted_at: "2026-04-10T00:00:00Z",
-      }),
-    );
-    const api = makeMockApi({ getDeletedNote });
-    const baseProps: ChannelNotesScreenProps = {
-      channelId: "ch-1",
-      userId: "user-1",
-      apiBaseUrl: "https://zoo.example",
-      api,
-      tab: "deleted",
-      selectedNoteId: "d1",
-      canRead: true,
-      isMember: false,
-      isMembershipSyncing: true,
-      isArchived: false,
-      onNavigateTab,
-    };
-    const view = render(
-      <I18nextProvider i18n={i18n}>
-        <ChannelNotesScreen {...baseProps} />
-      </I18nextProvider>,
-    );
-
-    // While membership is syncing: do not redirect away from deleted deep link, do not call deleted API, and do not flash members-only hint
-    expect(onNavigateTab).not.toHaveBeenCalled();
-    expect(getDeletedNote).not.toHaveBeenCalled();
-    expect(screen.queryByText(/Only channel members can edit notes/i)).toBeNull();
-
-    // Once membership resolves as member -> loads deleted detail without redirecting
-    view.rerender(
-      <I18nextProvider i18n={i18n}>
-        <ChannelNotesScreen {...baseProps} isMember={true} isMembershipSyncing={false} />
-      </I18nextProvider>,
-    );
-    await waitFor(() => expect(screen.getByText("Old Runbook")).toBeTruthy());
-    expect(onNavigateTab).not.toHaveBeenCalled();
-    view.unmount();
-
-    resetAllNotesStores();
-
-    // If membership resolves as non-member -> redirects to active tab with replace: true so Back does not loop
-    const onNavigateNonMember = vi.fn();
-    const nonMemberProps: ChannelNotesScreenProps = {
-      ...baseProps,
-      onNavigateTab: onNavigateNonMember,
-    };
-    const view2 = render(
-      <I18nextProvider i18n={i18n}>
-        <ChannelNotesScreen {...nonMemberProps} />
-      </I18nextProvider>,
-    );
-    expect(onNavigateNonMember).not.toHaveBeenCalled();
-    view2.rerender(
-      <I18nextProvider i18n={i18n}>
-        <ChannelNotesScreen {...nonMemberProps} isMember={false} isMembershipSyncing={false} />
-      </I18nextProvider>,
-    );
-    await waitFor(() =>
-      expect(onNavigateNonMember).toHaveBeenCalledWith("active", undefined, {
-        internal: true,
-        replace: true,
-      }),
-    );
-    view2.unmount();
-  });
-
-  it("shows inline alert when loadMoreActive fails and clears it when retry succeeds", async () => {
-    const page1 = Array.from({ length: 50 }, (_, index) =>
-      makeSummary(`n${index + 1}`, index, { title: `Note ${index + 1}` }),
-    );
-    const page2 = [makeSummary("n51", 50, { title: "Note 51" })];
-    const listNotes = vi
-      .fn<ChannelNotesApi["listNotes"]>()
-      .mockResolvedValueOnce(page1)
-      .mockRejectedValueOnce(new ApiError(500, "Server error"))
-      .mockResolvedValueOnce(page2);
-
-    renderNotes({ api: makeMockApi({ listNotes }) });
-    await waitFor(() => expect(screen.getByRole("button", { name: /Load more/i })).toBeTruthy());
-
-    fireEvent.click(screen.getByRole("button", { name: /Load more/i }));
-    await waitFor(() => expect(screen.getByRole("alert")).toBeTruthy());
-    expect(screen.getByText(/Could not connect to the server/i)).toBeTruthy();
-
-    fireEvent.click(screen.getByRole("button", { name: /Load more/i }));
-    await waitFor(() => expect(screen.getByText("Note 51")).toBeTruthy());
-    expect(screen.queryByRole("alert")).toBeNull();
-  });
-
-  it("hides empty state and keeps Load more visible when all loaded notes are removed while more pages exist", async () => {
-    const page1 = Array.from({ length: 50 }, (_, index) =>
-      makeSummary(`n${index + 1}`, index, { title: `Note ${index + 1}` }),
-    );
-    const page2 = [makeSummary("n51", 50, { title: "Note 51" })];
-    const listNotes = vi
-      .fn<ChannelNotesApi["listNotes"]>()
-      .mockResolvedValueOnce(page1)
-      .mockResolvedValueOnce(page2);
-    const api = makeMockApi({ listNotes });
-
-    renderNotes({ api });
-    await waitFor(() => expect(screen.getByRole("button", { name: /Load more/i })).toBeTruthy());
-
-    const store = acquireNotesStore(
-      {
-        apiBaseUrl: "https://zoo.example",
-        authSessionGeneration: getAuthSessionGeneration(),
-        userId: "user-1",
-        channelId: "ch-1",
-      },
-      api,
-    );
-    for (const item of page1) {
-      store.applyDeletedNote(item.id);
-    }
-
-    await waitFor(() => expect(screen.queryByText("Note 1")).toBeNull());
-    expect(screen.queryByText(/No notes yet/i)).toBeNull();
-    expect(screen.getByRole("button", { name: /Load more/i })).toBeTruthy();
-
-    fireEvent.click(screen.getByRole("button", { name: /Load more/i }));
-    await waitFor(() => expect(screen.getByText("Note 51")).toBeTruthy());
-  });
-
   it("keeps open delete confirmation dialog visible with disabled confirm button when write access is lost", async () => {
     const i18n = createI18n("en");
     const api = makeMockApi();
@@ -893,12 +581,11 @@ describe("ChannelNotesScreen", () => {
       userId: "user-1",
       apiBaseUrl: "https://zoo.example",
       api,
-      tab: "active",
       selectedNoteId: "n1",
       canRead: true,
       isMember: true,
       isArchived: false,
-      onNavigateTab: vi.fn(),
+      onNavigateNote: vi.fn(),
     };
     const view = render(
       <I18nextProvider i18n={i18n}>
@@ -937,12 +624,11 @@ describe("ChannelNotesScreen", () => {
       userId: "user-1",
       apiBaseUrl: "https://zoo.example",
       api,
-      tab: "active",
       selectedNoteId: undefined,
       canRead: true,
       isMember: true,
       isArchived: false,
-      onNavigateTab: vi.fn(),
+      onNavigateNote: vi.fn(),
     };
     const view = render(
       <I18nextProvider i18n={i18n}>
@@ -971,36 +657,9 @@ describe("ChannelNotesScreen", () => {
     view.unmount();
   });
 
-  it("recovers cleanly when restore returns 404 because another member already restored the note", async () => {
-    const onNavigateTab = vi.fn();
-    const restoreNote = vi
-      .fn<ChannelNotesApi["restoreNote"]>()
-      .mockRejectedValueOnce(new ApiError(404, "Not in deleted list"));
-    const getNote = vi
-      .fn<ChannelNotesApi["getNote"]>()
-      .mockResolvedValueOnce(
-        makeDetail("d1", { title: "Already Restored", content: "Back in active", version: 4 }),
-      );
-
-    renderNotes({
-      tab: "deleted",
-      selectedNoteId: "d1",
-      onNavigateTab,
-      api: makeMockApi({ restoreNote, getNote }),
-    });
-
-    await waitFor(() => expect(screen.getByRole("button", { name: /Restore/i })).toBeTruthy());
-    fireEvent.click(screen.getByRole("button", { name: /Restore/i }));
-
-    await waitFor(() =>
-      expect(onNavigateTab).toHaveBeenCalledWith("active", "d1", { internal: true }),
-    );
-    expect(getNote).toHaveBeenCalledWith("ch-1", "d1", {});
-  });
-
   it("reports matching or missing note after Confirm list scan on create unknown outcome", async () => {
     // Case A: matching title exists in the full list -> offers Open existing note
-    const onNavigateTab = vi.fn();
+    const onNavigateNote = vi.fn();
     const listNotesMatch = vi
       .fn<ChannelNotesApi["listNotes"]>()
       .mockResolvedValueOnce([makeSummary("n1", 0, { title: "Deploy Runbook" })])
@@ -1013,7 +672,7 @@ describe("ChannelNotesScreen", () => {
       .mockRejectedValueOnce(new ApiError(500, "Gateway timeout"));
 
     const viewMatch = renderNotes({
-      onNavigateTab,
+      onNavigateNote,
       api: makeMockApi({ listNotes: listNotesMatch, createNote: createNoteFail }),
     });
     await waitFor(() => expect(screen.getByRole("button", { name: /New note/i })).toBeTruthy());
@@ -1028,7 +687,7 @@ describe("ChannelNotesScreen", () => {
     );
     fireEvent.click(screen.getByRole("button", { name: /Open existing note/i }));
     await waitFor(() =>
-      expect(onNavigateTab).toHaveBeenCalledWith("active", "n-created", { internal: true }),
+      expect(onNavigateNote).toHaveBeenCalledWith("n-created", { internal: true }),
     );
     viewMatch.unmount();
 
@@ -1099,70 +758,6 @@ describe("ChannelNotesScreen", () => {
     await waitFor(() => expect(screen.getByText("On-call Checklist")).toBeTruthy());
   });
 
-  it("evicts stale cached note when update returns 404 so canceling edit shows notFound and removes it from list", async () => {
-    const onNavigateTab = vi.fn();
-    const listNotes = vi
-      .fn<ChannelNotesApi["listNotes"]>()
-      .mockResolvedValue([makeSummary("n1", 0, { title: "Stale Note" })]);
-    const getNote = vi
-      .fn<ChannelNotesApi["getNote"]>()
-      .mockResolvedValue(
-        makeDetail("n1", { title: "Stale Note", content: "Old body", version: 1 }),
-      );
-    const updateNote = vi
-      .fn<ChannelNotesApi["updateNote"]>()
-      .mockRejectedValueOnce(new ApiError(404, "Note deleted"));
-    const api = makeMockApi({ listNotes, getNote, updateNote });
-    const i18n = createI18n("en");
-
-    const view = render(
-      <I18nextProvider i18n={i18n}>
-        <ChannelNotesScreen
-          channelId="ch-1"
-          userId="u-1"
-          apiBaseUrl="https://zoo.example"
-          api={api}
-          tab="active"
-          selectedNoteId="n1"
-          canRead={true}
-          isMember={true}
-          isArchived={false}
-          onNavigateTab={onNavigateTab}
-        />
-      </I18nextProvider>,
-    );
-
-    await waitFor(() => expect(screen.getByRole("button", { name: /Edit/i })).toBeTruthy());
-    fireEvent.click(screen.getByRole("button", { name: /Edit/i }));
-    fireEvent.change(screen.getByLabelText(/Content/i), { target: { value: "Unsaved edit" } });
-    fireEvent.click(screen.getByRole("button", { name: /Save/i }));
-
-    await waitFor(() => expect(screen.getByRole("alert").textContent).toMatch(/not found/i));
-    // Cancel edit -> detail view must show Note not found (NOT the stale "Old body")
-    fireEvent.click(screen.getByRole("button", { name: /Cancel/i }));
-    await waitFor(() => expect(screen.getByText(/Note not found/i)).toBeTruthy());
-    expect(screen.queryByText("Old body")).toBeNull();
-
-    // Navigating back to the list shows empty (stale summary evicted)
-    view.rerender(
-      <I18nextProvider i18n={i18n}>
-        <ChannelNotesScreen
-          channelId="ch-1"
-          userId="u-1"
-          apiBaseUrl="https://zoo.example"
-          api={api}
-          tab="active"
-          selectedNoteId={undefined}
-          canRead={true}
-          isMember={true}
-          isArchived={false}
-          onNavigateTab={onNavigateTab}
-        />
-      </I18nextProvider>,
-    );
-    expect(screen.queryByText("Stale Note")).toBeNull();
-  });
-
   it("preserves unsaved edit draft during membership sync without false forbidden error and keeps draft copyable on access loss", async () => {
     const i18n = createI18n("en");
     const api = makeMockApi({
@@ -1175,13 +770,12 @@ describe("ChannelNotesScreen", () => {
       userId: "u-1",
       apiBaseUrl: "https://zoo.example",
       api,
-      tab: "active" as const,
       selectedNoteId: "n1",
       canRead: true,
       isMember: true,
       isMembershipSyncing: false,
       isArchived: false,
-      onNavigateTab: vi.fn(),
+      onNavigateNote: vi.fn(),
     };
     const view = render(
       <I18nextProvider i18n={i18n}>
@@ -1233,38 +827,6 @@ describe("ChannelNotesScreen", () => {
     );
   });
 
-  it("disables Back to notes and blocks closeDetail while restore is in flight", async () => {
-    let resolveRestore!: (detail: NoteDetail) => void;
-    const restorePromise = new Promise<NoteDetail>((resolve) => {
-      resolveRestore = resolve;
-    });
-    const onNavigateTab = vi.fn();
-    const restoreNote = vi.fn<ChannelNotesApi["restoreNote"]>().mockReturnValueOnce(restorePromise);
-
-    renderNotes({
-      tab: "deleted",
-      selectedNoteId: "d1",
-      onNavigateTab,
-      api: makeMockApi({ restoreNote }),
-    });
-
-    await waitFor(() => expect(screen.getByRole("button", { name: /Restore/i })).toBeTruthy());
-    fireEvent.click(screen.getByRole("button", { name: /Restore/i }));
-
-    await waitFor(() =>
-      expect(
-        (screen.getByRole("button", { name: /Back to notes/i }) as HTMLButtonElement).disabled,
-      ).toBe(true),
-    );
-    fireEvent.click(screen.getByRole("button", { name: /Back to notes/i }));
-    expect(onNavigateTab).not.toHaveBeenCalled();
-
-    resolveRestore(makeDetail("d1", { title: "Restored Note", version: 3 }));
-    await waitFor(() =>
-      expect(onNavigateTab).toHaveBeenCalledWith("active", "d1", { internal: true }),
-    );
-  });
-
   it("serializes Confirm list clicks and does not unlock guard when the scan is aborted", async () => {
     let resolveScan!: (notes: NoteSummary[]) => void;
     const scanPromise = new Promise<NoteSummary[]>((resolve) => {
@@ -1303,43 +865,7 @@ describe("ChannelNotesScreen", () => {
     );
   });
 
-  it("exposes WAI-ARIA tabpanel/keyboard nav for Active & Deleted tabs and note-specific accessible labels on Reorder buttons", async () => {
-    const onNavigateTab = vi.fn();
-    const listNotes = vi
-      .fn<ChannelNotesApi["listNotes"]>()
-      .mockResolvedValue([
-        makeSummary("n1", 0, { title: "Deploy Runbook" }),
-        makeSummary("n2", 1, { title: "On-call Checklist" }),
-      ]);
-
-    renderNotes({ onNavigateTab, api: makeMockApi({ listNotes }) });
-    await waitFor(() => expect(screen.getByText("Deploy Runbook")).toBeTruthy());
-
-    const activeTab = screen.getByRole("tab", { name: /^Active$/i });
-    const deletedTab = screen.getByRole("tab", { name: /^Deleted$/i });
-    const panel = screen.getByRole("tabpanel");
-    expect(activeTab.getAttribute("tabindex")).toBe("0");
-    expect(deletedTab.getAttribute("tabindex")).toBe("-1");
-    expect(activeTab.getAttribute("aria-controls")).toBe(panel.id);
-    expect(deletedTab.getAttribute("aria-controls")).toBe(panel.id);
-    expect(panel.getAttribute("aria-labelledby")).toBe(activeTab.id);
-
-    activeTab.focus();
-    fireEvent.keyDown(activeTab, { key: "ArrowRight" });
-    expect(document.activeElement).toBe(deletedTab);
-    expect(onNavigateTab).toHaveBeenCalledWith("deleted", undefined, { internal: true });
-
-    // Enter Reorder mode and verify distinct accessible names per note
-    fireEvent.click(screen.getByRole("button", { name: /Reorder/i }));
-    await waitFor(() =>
-      expect(screen.getByRole("button", { name: "Move up: Deploy Runbook" })).toBeTruthy(),
-    );
-    expect(screen.getByRole("button", { name: "Move down: Deploy Runbook" })).toBeTruthy();
-    expect(screen.getByRole("button", { name: "Move up: On-call Checklist" })).toBeTruthy();
-    expect(screen.getByRole("button", { name: "Move down: On-call Checklist" })).toBeTruthy();
-  });
-
-  it("moves focus to Back to notes on detail open and restores focus to the originating note on same-tab close", async () => {
+  it("moves focus to Back to notes on detail open and restores focus to the originating note on close", async () => {
     const i18n = createI18n("en");
     const listNotes = vi
       .fn<ChannelNotesApi["listNotes"]>()
@@ -1359,12 +885,11 @@ describe("ChannelNotesScreen", () => {
       userId: "user-1",
       apiBaseUrl: "https://zoo.example",
       api,
-      tab: "active",
       selectedNoteId: undefined,
       canRead: true,
       isMember: true,
       isArchived: false,
-      onNavigateTab: vi.fn(),
+      onNavigateNote: vi.fn(),
     };
 
     const view = render(
@@ -1388,7 +913,7 @@ describe("ChannelNotesScreen", () => {
       expect(document.activeElement).toBe(backBtn);
     });
 
-    // Return to list on the same tab -> focus returns to the originating note item button
+    // Return to list -> focus returns to the originating note item button
     view.rerender(
       <I18nextProvider i18n={i18n}>
         <ChannelNotesScreen {...baseProps} selectedNoteId={undefined} />
@@ -1398,196 +923,6 @@ describe("ChannelNotesScreen", () => {
       const restoredBtn = screen.getByRole("button", { name: /On-call Checklist/i });
       expect(document.activeElement).toBe(restoredBtn);
     });
-
-    // Switching directly from detail to another tab must NOT yank focus away from the newly focused tab
-    view.rerender(
-      <I18nextProvider i18n={i18n}>
-        <ChannelNotesScreen {...baseProps} selectedNoteId="n2" />
-      </I18nextProvider>,
-    );
-    await waitFor(() =>
-      expect(document.activeElement).toBe(screen.getByRole("button", { name: /Back to notes/i })),
-    );
-    const deletedTab = screen.getByRole("tab", { name: /^Deleted$/i });
-    deletedTab.focus();
-    view.rerender(
-      <I18nextProvider i18n={i18n}>
-        <ChannelNotesScreen {...baseProps} tab="deleted" selectedNoteId={undefined} />
-      </I18nextProvider>,
-    );
-    expect(document.activeElement).toBe(deletedTab);
-
-    view.unmount();
-  });
-
-  it("keeps focus on the selected tab when dirty ArrowRight triggers navigation guard and moves focus once tab switches", async () => {
-    const i18n = createI18n("en");
-    const onNavigateTab = vi.fn();
-    const onDirtyChange = vi.fn();
-    const baseProps: ChannelNotesScreenProps = {
-      channelId: "ch-1",
-      userId: "user-1",
-      apiBaseUrl: "https://zoo.example",
-      api: makeMockApi(),
-      tab: "active",
-      selectedNoteId: undefined,
-      canRead: true,
-      isMember: true,
-      isArchived: false,
-      onNavigateTab,
-      onDirtyChange,
-    };
-
-    const view = render(
-      <I18nextProvider i18n={i18n}>
-        <ChannelNotesScreen {...baseProps} />
-      </I18nextProvider>,
-    );
-
-    await waitFor(() => expect(screen.getByRole("button", { name: /New note/i })).toBeTruthy());
-    fireEvent.click(screen.getByRole("button", { name: /New note/i }));
-    fireEvent.change(screen.getByLabelText(/Title/i), { target: { value: "Unsaved Draft" } });
-    await waitFor(() => expect(onDirtyChange).toHaveBeenLastCalledWith(true));
-
-    const activeTab = screen.getByRole("tab", { name: /^Active$/i });
-    const deletedTab = screen.getByRole("tab", { name: /^Deleted$/i });
-    activeTab.focus();
-    fireEvent.keyDown(activeTab, { key: "ArrowRight" });
-
-    // Guarded navigation was requested without internal:true, and focus must remain on Active tab
-    expect(onNavigateTab).toHaveBeenCalledWith("deleted", undefined);
-    expect(document.activeElement).toBe(activeTab);
-    expect(activeTab.getAttribute("tabindex")).toBe("0");
-
-    // If user confirms discard and tab transitions to deleted, focus moves to Deleted tab
-    view.rerender(
-      <I18nextProvider i18n={i18n}>
-        <ChannelNotesScreen {...baseProps} tab="deleted" />
-      </I18nextProvider>,
-    );
-    await waitFor(() => expect(document.activeElement).toBe(deletedTab));
-
-    view.unmount();
-  });
-
-  it("closes the second unsaved-changes dialog on the first Cancel after a previous Discard in the same channel", async () => {
-    const i18n = createI18n("en");
-    const onNavigationCancel = vi.fn();
-    navGuardMock.showConfirmDialog = true;
-    const baseProps: ChannelNotesScreenProps = {
-      channelId: "ch-1",
-      userId: "user-1",
-      apiBaseUrl: "https://zoo.example",
-      api: makeMockApi(),
-      tab: "active",
-      selectedNoteId: undefined,
-      canRead: true,
-      isMember: true,
-      isArchived: false,
-      onNavigateTab: vi.fn(),
-      onNavigationCancel,
-    };
-
-    const view = render(
-      <I18nextProvider i18n={i18n}>
-        <ChannelNotesScreen {...baseProps} />
-      </I18nextProvider>,
-    );
-
-    // First dialog: user clicks Discard -> controlled open transitions to false without onOpenChange(false)
-    const discardBtn = await screen.findByRole("button", { name: /^Discard$/i });
-    fireEvent.click(discardBtn);
-    expect(navGuardMock.proceed).toHaveBeenCalledTimes(1);
-
-    navGuardMock.showConfirmDialog = false;
-    view.rerender(
-      <I18nextProvider i18n={i18n}>
-        <ChannelNotesScreen {...baseProps} tab="deleted" />
-      </I18nextProvider>,
-    );
-
-    // Second dialog in the same mounted ChannelNotesScreen: first Cancel must reset immediately
-    navGuardMock.showConfirmDialog = true;
-    view.rerender(
-      <I18nextProvider i18n={i18n}>
-        <ChannelNotesScreen {...baseProps} tab="active" />
-      </I18nextProvider>,
-    );
-
-    const cancelBtn = await screen.findByRole("button", { name: /^Cancel$/i });
-    fireEvent.click(cancelBtn);
-    expect(navGuardMock.reset).toHaveBeenCalledTimes(1);
-    expect(onNavigationCancel).toHaveBeenCalledTimes(1);
-
-    view.unmount();
-  });
-
-  it("refreshes the active list after creating a note when initial list load failed so returning to list shows all notes", async () => {
-    const i18n = createI18n("en");
-    let listCalls = 0;
-    const listNotes = vi.fn(async () => {
-      listCalls += 1;
-      if (listCalls === 1) {
-        throw new ApiError(500, "Temporary failure");
-      }
-      return [
-        makeSummary("n1", 0, { title: "Existing Server Note" }),
-        makeSummary("n-created", 1, { title: "Created After Error" }),
-      ];
-    });
-    const createNote = vi.fn(async (_ch: string, input: { title: string; content: string }) =>
-      makeDetail("n-created", { title: input.title, content: input.content, position: 1 }),
-    );
-    const onNavigateTab = vi.fn();
-    const baseProps: ChannelNotesScreenProps = {
-      channelId: "ch-create-after-error",
-      userId: "user-1",
-      apiBaseUrl: "https://zoo.example",
-      api: makeMockApi({ listNotes, createNote }),
-      tab: "active",
-      selectedNoteId: undefined,
-      canRead: true,
-      isMember: true,
-      isArchived: false,
-      onNavigateTab,
-    };
-
-    const view = render(
-      <I18nextProvider i18n={i18n}>
-        <ChannelNotesScreen {...baseProps} />
-      </I18nextProvider>,
-    );
-
-    // Initial load fails and shows Retry + New note
-    await waitFor(() => expect(screen.getByRole("button", { name: /Retry/i })).toBeTruthy());
-
-    // Create a note while activeStatus === "error"
-    fireEvent.click(screen.getByRole("button", { name: /New note/i }));
-    fireEvent.change(screen.getByLabelText(/Title/i), {
-      target: { value: "Created After Error" },
-    });
-    fireEvent.click(screen.getByRole("button", { name: /^Save$/i }));
-
-    await waitFor(() =>
-      expect(onNavigateTab).toHaveBeenCalledWith("active", "n-created", { internal: true }),
-    );
-    // Simulate viewing the newly created note and then returning to the list
-    view.rerender(
-      <I18nextProvider i18n={i18n}>
-        <ChannelNotesScreen {...baseProps} selectedNoteId="n-created" />
-      </I18nextProvider>,
-    );
-    view.rerender(
-      <I18nextProvider i18n={i18n}>
-        <ChannelNotesScreen {...baseProps} selectedNoteId={undefined} />
-      </I18nextProvider>,
-    );
-
-    await waitFor(() => {
-      expect(screen.getByRole("button", { name: /Existing Server Note/i })).toBeTruthy();
-      expect(screen.getByRole("button", { name: /Created After Error/i })).toBeTruthy();
-    });
-    expect(screen.queryByRole("button", { name: /Retry/i })).toBeNull();
 
     view.unmount();
   });
@@ -1618,12 +953,11 @@ describe("ChannelNotesScreen", () => {
           userId="user-1"
           apiBaseUrl="https://zoo.example"
           api={makeMockApi({ listNotes })}
-          tab="active"
           selectedNoteId={undefined}
           canRead={true}
           isMember={true}
           isArchived={false}
-          onNavigateTab={vi.fn()}
+          onNavigateNote={vi.fn()}
         />
       </I18nextProvider>,
     );
@@ -1667,7 +1001,7 @@ describe("ChannelNotesScreen", () => {
       throw new Error("network timeout");
     });
 
-    const onNavigateTab = vi.fn();
+    const onNavigateNote = vi.fn();
     const view = render(
       <I18nextProvider i18n={i18n}>
         <ChannelNotesScreen
@@ -1675,12 +1009,11 @@ describe("ChannelNotesScreen", () => {
           userId="user-1"
           apiBaseUrl="https://zoo.example"
           api={makeMockApi({ listNotes, createNote })}
-          tab="active"
           selectedNoteId={undefined}
           canRead={true}
           isMember={true}
           isArchived={false}
-          onNavigateTab={onNavigateTab}
+          onNavigateNote={onNavigateNote}
         />
       </I18nextProvider>,
     );
@@ -1710,7 +1043,7 @@ describe("ChannelNotesScreen", () => {
       expect(screen.getByRole("button", { name: /Open existing note/i })).toBeTruthy(),
     );
     fireEvent.click(screen.getByRole("button", { name: /Open existing note/i }));
-    expect(onNavigateTab).toHaveBeenCalledWith("active", "note-incident", { internal: true });
+    expect(onNavigateNote).toHaveBeenCalledWith("note-incident", { internal: true });
     view.unmount();
   });
 
@@ -1724,12 +1057,11 @@ describe("ChannelNotesScreen", () => {
           userId="user-1"
           apiBaseUrl="https://zoo.example"
           api={api}
-          tab="active"
           selectedNoteId={undefined}
           canRead={true}
           isMember={true}
           isArchived={false}
-          onNavigateTab={vi.fn()}
+          onNavigateNote={vi.fn()}
         />
       </I18nextProvider>,
     );
@@ -1745,13 +1077,12 @@ describe("ChannelNotesScreen", () => {
           userId="user-1"
           apiBaseUrl="https://zoo.example"
           api={api}
-          tab="active"
           selectedNoteId={undefined}
           canRead={false}
           isMember={false}
           isMembershipSyncing={false}
           isArchived={false}
-          onNavigateTab={vi.fn()}
+          onNavigateNote={vi.fn()}
         />
       </I18nextProvider>,
     );
@@ -1788,12 +1119,11 @@ describe("ChannelNotesScreen", () => {
           userId="user-1"
           apiBaseUrl="https://zoo.example"
           api={api}
-          tab="active"
           selectedNoteId={detailA.id}
           canRead={true}
           isMember={true}
           isArchived={false}
-          onNavigateTab={vi.fn()}
+          onNavigateNote={vi.fn()}
         />
       </I18nextProvider>,
     );
@@ -1812,13 +1142,12 @@ describe("ChannelNotesScreen", () => {
           userId="user-1"
           apiBaseUrl="https://zoo.example"
           api={api}
-          tab="active"
           selectedNoteId={detailA.id}
           canRead={false}
           isMember={false}
           isMembershipSyncing={false}
           isArchived={false}
-          onNavigateTab={vi.fn()}
+          onNavigateNote={vi.fn()}
         />
       </I18nextProvider>,
     );
@@ -1852,12 +1181,11 @@ describe("ChannelNotesScreen", () => {
           userId="user-1"
           apiBaseUrl="https://zoo.example"
           api={api}
-          tab="active"
           selectedNoteId={undefined}
           canRead={true}
           isMember={true}
           isArchived={false}
-          onNavigateTab={vi.fn()}
+          onNavigateNote={vi.fn()}
         />
       </I18nextProvider>,
     );
@@ -1886,7 +1214,7 @@ describe("ChannelNotesScreen", () => {
   });
 
   it("checks list API on delete 404 and revokes cached channel notes when channel access was lost", async () => {
-    const onNavigateTab = vi.fn();
+    const onNavigateNote = vi.fn();
     let listCalls = 0;
     const listNotes = vi.fn<ChannelNotesApi["listNotes"]>(async () => {
       listCalls += 1;
@@ -1914,12 +1242,11 @@ describe("ChannelNotesScreen", () => {
           userId="user-1"
           apiBaseUrl="https://zoo.example"
           api={api}
-          tab="active"
           selectedNoteId="n1"
           canRead={true}
           isMember={true}
           isArchived={false}
-          onNavigateTab={onNavigateTab}
+          onNavigateNote={onNavigateNote}
         />
       </I18nextProvider>,
     );
@@ -1930,7 +1257,7 @@ describe("ChannelNotesScreen", () => {
     fireEvent.click(confirmBtns[confirmBtns.length - 1]!);
 
     await waitFor(() => expect(screen.getByRole("alert")).toBeTruthy());
-    expect(onNavigateTab).not.toHaveBeenCalled();
+    expect(onNavigateNote).not.toHaveBeenCalled();
 
     // Even when returning to the active list, cached sibling titles must be wiped
     view.rerender(
@@ -1940,12 +1267,11 @@ describe("ChannelNotesScreen", () => {
           userId="user-1"
           apiBaseUrl="https://zoo.example"
           api={api}
-          tab="active"
           selectedNoteId={undefined}
           canRead={true}
           isMember={true}
           isArchived={false}
-          onNavigateTab={onNavigateTab}
+          onNavigateNote={onNavigateNote}
         />
       </I18nextProvider>,
     );
@@ -2024,12 +1350,11 @@ describe("ChannelNotesScreen", () => {
       userId: "user-1",
       apiBaseUrl: "https://zoo.example",
       api,
-      tab: "active" as const,
       selectedNoteId: "n1",
       canRead: true,
       isMember: true,
       isArchived: false,
-      onNavigateTab: vi.fn(),
+      onNavigateNote: vi.fn(),
     };
 
     const view = render(

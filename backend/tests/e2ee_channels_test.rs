@@ -3,6 +3,8 @@
 //!
 //! クロス署名鍵の変更と鍵バックアップの版の作成での増加は、再認証の仕組みがある `e2ee_keys_test.rs` で確かめる。
 
+#[path = "support/test_db.rs"]
+mod test_db;
 use std::time::Duration;
 
 use axum::{
@@ -112,7 +114,7 @@ impl Env {
     async fn query(&self, sql: &str, params: &[&str]) -> Vec<Value> {
         let mut db = self.db.clone();
         let mut tx = db.transaction().await.unwrap();
-        let rows = backend::apps::query(&mut tx, sql, params).await.unwrap();
+        let rows = crate::test_db::query(&mut tx, sql, params).await.unwrap();
         tx.commit().await.unwrap();
         rows
     }
@@ -678,6 +680,42 @@ async fn encrypted_dms_are_separate_rows_and_rejoin_bumps_the_epoch() {
     );
 }
 
+/// 自分自身との暗号化 DM（メンバーは自分だけ）。配布先は自分の端末だけで、端末の削除では epoch が増える。
+#[tokio::test]
+async fn self_encrypted_dm_distributes_to_own_devices_and_bumps_on_revocation() {
+    let env = env().await;
+    let alice = env.user().await;
+    let device = env.device(&alice).await;
+    let (status, body) = env
+        .call(
+            "POST",
+            "/api/dms",
+            &alice,
+            json!({"target_user_ids": [alice], "encrypted": true}),
+        )
+        .await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert_eq!(body["data"]["encrypted"], true);
+    let channel = body["data"]["id"].as_str().unwrap().to_string();
+
+    let (status, body) = env
+        .call(
+            "GET",
+            &format!("/api/e2ee/channels/{channel}/recipients"),
+            &alice,
+            Value::Null,
+        )
+        .await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert_eq!(body["user_ids"], json!([alice]), "{body}");
+
+    let before = env.epoch(&channel).await;
+    let path = format!("/api/e2ee/devices/{}", device.device_id());
+    let (status, body) = env.call("DELETE", &path, &alice, Value::Null).await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert_eq!(env.epoch(&channel).await, before + 1);
+}
+
 #[tokio::test]
 async fn deactivation_and_device_deletion_bump_every_encrypted_channel() {
     let env = env().await;
@@ -877,14 +915,15 @@ async fn encrypted_messages_require_ciphertext_and_the_current_epoch() {
     assert_eq!(seen[0]["recent"], true);
 }
 
-/// 暗号化チャンネルでも、参加行があるスレッドへの返信は、スレッドへの参加が要る
-/// （`THREAD_JOIN_REQUIRED`）。参加すれば同じ返信が通る。
+/// 暗号化チャンネルでも、退出済みメンバーからの返信で自動再参加し、
+/// `mentions.user_ids` で個別メンションされたメンバーも自動参加する。
 #[tokio::test]
-async fn replies_to_a_tracked_thread_need_a_join_in_encrypted_channels_too() {
+async fn replies_and_explicit_mentions_auto_join_in_encrypted_channels() {
     let env = env().await;
     let alice = env.user().await;
     let bob = env.user().await;
-    let channel = env.encrypted_channel(&alice, &[&bob]).await;
+    let carol = env.user().await;
+    let channel = env.encrypted_channel(&alice, &[&bob, &carol]).await;
     let epoch = env.epoch(&channel).await;
     let alice_device = env.device(&alice).await;
     let bob_device = env.device(&bob).await;
@@ -903,7 +942,7 @@ async fn replies_to_a_tracked_thread_need_a_join_in_encrypted_channels_too() {
         body["parent_id"] = json!(root);
         body
     };
-    // The first reply creates the thread; Bob is then a participant.
+    // The first reply creates the thread; Bob is then a participant, Carol is not.
     let (status, body) = env
         .call("POST", "/api/messages", &bob, reply(&bob_device, "first"))
         .await;
@@ -917,26 +956,21 @@ async fn replies_to_a_tracked_thread_need_a_join_in_encrypted_channels_too() {
         )
         .await;
     assert_eq!(status, StatusCode::OK, "{body}");
-    // The retry after the join is the same request: the client keeps the payload (and its post ID)
-    // of the refused reply, as `reply` makes a new ID on every call.
-    let again = reply(&bob_device, "again");
-    let (status, body) = env.call("POST", "/api/messages", &bob, again.clone()).await;
-    assert_eq!(
-        (status, code(&body)),
-        (StatusCode::FORBIDDEN, "THREAD_JOIN_REQUIRED"),
-        "{body}"
-    );
-    let (status, body) = env
-        .call(
-            "POST",
-            &format!("/api/threads/{root}/join"),
-            &bob,
-            json!({}),
-        )
-        .await;
-    assert_eq!(status, StatusCode::OK, "{body}");
+    // Replying after leaving auto-rejoins Bob and explicit mention auto-joins Carol.
+    let mut again = reply(&bob_device, "again");
+    again["mentions"] = json!({"user_ids": [carol]});
     let (status, body) = env.call("POST", "/api/messages", &bob, again).await;
     assert_eq!(status, StatusCode::OK, "{body}");
+    let (status, bob_thread) = env
+        .call("GET", &format!("/api/threads/{root}"), &bob, json!({}))
+        .await;
+    assert_eq!(status, StatusCode::OK, "{bob_thread}");
+    assert_eq!(bob_thread["data"]["membership"], "joined");
+    let (status, carol_thread) = env
+        .call("GET", &format!("/api/threads/{root}"), &carol, json!({}))
+        .await;
+    assert_eq!(status, StatusCode::OK, "{carol_thread}");
+    assert_eq!(carol_thread["data"]["membership"], "joined");
 }
 
 #[tokio::test]
@@ -1611,7 +1645,7 @@ async fn guest_additions_lock_the_user_row_before_the_member_lock() {
     // 無効化と同じく、users の行を更新してから（一括の増加で）メンバー単位のロックを取ったまま止める。
     let mut db = env.db.clone();
     let mut tx = db.transaction().await.unwrap();
-    let blocker_pid = backend::apps::query(
+    let blocker_pid = crate::test_db::query(
         &mut tx,
         "SELECT json_build_object('pid', pg_backend_pid())::text",
         &[],
@@ -1660,7 +1694,7 @@ async fn member_additions_recheck_deactivation_after_waiting_for_users_lock() ->
     // 対象の users 行を未コミットのまま持つ（対象の行を書く並行処理なら何でもよい）。
     let mut blocker_db = env.db.clone();
     let mut blocker = blocker_db.transaction().await?;
-    let blocker_pid = backend::apps::query(
+    let blocker_pid = crate::test_db::query(
         &mut blocker,
         "SELECT json_build_object('pid', pg_backend_pid())::text",
         &[],
@@ -1719,7 +1753,7 @@ async fn member_additions_recheck_deactivation_after_waiting_for_users_lock() ->
 
     let mut blocker_db = env.db.clone();
     let mut blocker = blocker_db.transaction().await?;
-    let blocker_pid = backend::apps::query(
+    let blocker_pid = crate::test_db::query(
         &mut blocker,
         "SELECT json_build_object('pid', pg_backend_pid())::text",
         &[],
@@ -1795,7 +1829,7 @@ async fn direct_join_rechecks_guest_status_after_waiting_for_user_lock() -> anyh
     // before checking guest status and reject after this update commits.
     let mut blocker_db = env.db.clone();
     let mut blocker = blocker_db.transaction().await?;
-    let blocker_pid = backend::apps::query(
+    let blocker_pid = crate::test_db::query(
         &mut blocker,
         "SELECT json_build_object('pid', pg_backend_pid())::text",
         &[],
@@ -1887,7 +1921,7 @@ async fn encrypted_dm_pins_guest_status_before_waiting_for_member_lock() -> anyh
     let bob = env.user_without_default_channels().await;
     let mut blocker_db = env.db.clone();
     let mut blocker = blocker_db.transaction().await?;
-    let blocker_pid = backend::apps::query(
+    let blocker_pid = crate::test_db::query(
         &mut blocker,
         "SELECT json_build_object('pid', pg_backend_pid())::text",
         &[],

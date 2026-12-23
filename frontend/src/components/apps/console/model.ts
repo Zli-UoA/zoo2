@@ -26,6 +26,25 @@ export const ADDRESSED_SCOPE = "messages:read.addressed";
 /** Lets an app post in public channels its bot has not joined, in reply to people's actions (docs/apps.md). */
 export const UNJOINED_SCOPE = "messages:write.unjoined";
 
+export type AppRole = "owner" | "admin" | "collaborator";
+
+/**
+ * What the caller may do with an app. The server's answer (`can_manage`, `role`) is the authority; the
+ * owner/admin comparison is only for servers that do not send it yet. Every screen uses this function,
+ * so that no component compares `owner_id` by itself.
+ * `canAdminister` covers deleting the app and changing its collaborators, which collaborators cannot do.
+ */
+export function appAccess(
+  app: { owner_id: string; can_manage?: boolean; role?: AppRole | null },
+  currentUserId: string | null,
+  isAdmin: boolean,
+): { canManage: boolean; canAdminister: boolean } {
+  const fallback = app.owner_id === currentUserId || isAdmin;
+  const canManage = app.can_manage ?? fallback;
+  const canAdminister = app.role ? app.role !== "collaborator" : fallback;
+  return { canManage, canAdminister: canManage && canAdminister };
+}
+
 export type AppStatus = "draft" | "pending" | "installed" | "disabled";
 
 /** The approved configuration that deliveries and endpoint checks use until the next approval. */
@@ -46,6 +65,10 @@ export type AppDetail = {
   icon_url: string | null;
   bot_user_id: string;
   owner_id: string;
+  /** Decided by the server (developer, administrator or collaborator); older servers omit it. */
+  can_manage?: boolean;
+  /** The caller's role for this app (`null` when they cannot manage it). */
+  role?: AppRole | null;
   status: AppStatus;
   revision: number;
   updated_at: string;
@@ -126,6 +149,7 @@ export const CONSOLE_SECTIONS = [
   "interactivity",
   "home",
   "install",
+  "collaborators",
   "deliveries",
   "history",
   "manifest",
@@ -294,7 +318,7 @@ export function eventsNeedingScope(
 
 /**
  * Scopes that settings other than event subscriptions require, with the settings that need
- * each one. Mirrors `Manifest::validate()` in backend/src/apps/mod.rs.
+ * each one. Mirrors `Manifest::validate()` in backend/domains/apps/src/platform.rs.
  */
 export function settingScopes(manifest: AppManifest): Record<string, string[]> {
   const needs: Record<string, string[]> = {};

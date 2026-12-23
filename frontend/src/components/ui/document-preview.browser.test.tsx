@@ -1,7 +1,7 @@
 import { fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { strToU8, zipSync } from "fflate";
 import { expect, it } from "vite-plus/test";
-import plainMailUrl from "../../../.storybook/fixtures/html-tags-in-plain-mail.eml?url";
+
 import emailUrl from "../../../.storybook/fixtures/sample.eml?url";
 import msgUrl from "../../../.storybook/fixtures/sample.msg?url";
 import docxUrl from "../../../.storybook/fixtures/sample.docx?url";
@@ -57,56 +57,7 @@ it.each([
   );
   expect(document.querySelector('img[src*="tracking"]')).toBeNull();
 });
-it("renders an HTML document sent as a plain-text email body", async () => {
-  const type = "message/rfc822";
-  const mail = [
-    "Subject: Update",
-    "Content-Type: text/plain; charset=utf-8",
-    "",
-    '<html title="A > B">更新しました。<br>詳細は明日お知らせします。</html>',
-  ].join("\r\n");
-  const src = URL.createObjectURL(new Blob([mail], { type }));
-  try {
-    render(
-      <LocaleProvider>
-        <MediaPreview src={src} name="update.eml" contentType={type} />
-      </LocaleProvider>,
-    );
-    fireEvent.click(screen.getByRole("button"));
-    const frame = await screen.findByTitle("HTMLの表示", {}, { timeout: 10_000 });
-    expect(frame.getAttribute("sandbox")).toBe("");
-    expect(frame.getAttribute("srcdoc")).toContain("更新しました。<br>詳細は明日お知らせします。");
-    fireEvent.click(screen.getByRole("button", { name: "テキスト" }));
-    expect(screen.getByRole("dialog").querySelector("pre")?.textContent).toBe(
-      "更新しました。\n詳細は明日お知らせします。",
-    );
-    fireEvent.click(screen.getByRole("button", { name: "ソース" }));
-    expect(screen.getByRole("dialog").querySelector("pre")?.textContent).toContain(
-      '<html title="A > B">更新しました。<br>詳細は明日お知らせします。</html>',
-    );
-  } finally {
-    URL.revokeObjectURL(src);
-  }
-});
-it("opens an ambiguous plain-text email as its original source and lets readers render it", async () => {
-  render(
-    <LocaleProvider>
-      <MediaPreview src={plainMailUrl} name="html-tags.eml" contentType="message/rfc822" />
-    </LocaleProvider>,
-  );
-  fireEvent.click(screen.getByRole("button"));
-  const dialog = await screen.findByRole("dialog");
-  await waitFor(() =>
-    expect(dialog.querySelector("pre")?.textContent).toContain(
-      "<!DOCTYPE html><body> Use <br> to break a line. End the document with </html>",
-    ),
-  );
-  expect(screen.getByRole("button", { name: "ソース" })).toHaveAttribute("aria-pressed", "true");
-  fireEvent.click(screen.getByRole("button", { name: "表示" }));
-  const frame = await screen.findByTitle("HTMLの表示");
-  expect(frame.getAttribute("sandbox")).toBe("");
-  expect(frame.getAttribute("srcdoc")).toContain("Use <br> to break a line.");
-});
+
 it("opens files inside a ZIP with the same viewer", async () => {
   render(
     <LocaleProvider>

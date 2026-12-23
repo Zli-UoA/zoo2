@@ -1,3 +1,4 @@
+import type { SessionUser } from "./generated/zoo/session/v1/session_pb";
 import {
   getToken as defaultGetToken,
   getAuthRequestGeneration,
@@ -6,6 +7,9 @@ import {
   currentAuthGenerations,
   notifyAuthorized,
   notifyUnauthorized,
+  recoverRejectedToken,
+  isTokenStillRejected,
+  SessionVerificationError,
   type AuthGenerations,
   type AuthorizedHandler,
   type TokenProvider,
@@ -179,7 +183,11 @@ function parseBody(text: string): unknown {
   }
 }
 
-export function createApiClient(options: ApiClientOptions = {}): ApiClient {
+interface BootstrapApi {
+  getBootstrap(signal?: AbortSignal): Promise<SessionUser>;
+}
+
+export function createApiClient(options: ApiClientOptions = {}): ApiClient & BootstrapApi {
   const baseUrl = options.baseUrl ?? "";
   const devUserId = options.devUserId ?? null;
   const tokenProvider = options.getToken ?? defaultGetToken;
@@ -194,10 +202,11 @@ export function createApiClient(options: ApiClientOptions = {}): ApiClient {
     explicit: Record<string, string> | undefined,
     hasBody: boolean,
     authentication: Parameters<TokenProvider>[0],
+    retryToken?: string,
   ): Promise<{ headers: Headers; authHeaders: Headers }> {
     const headers = new Headers(explicit);
     const authHeaders = await buildAuthHeaders({
-      getToken: () => tokenProvider(authentication),
+      getToken: () => retryToken ?? tokenProvider(authentication),
       devUserId,
     });
     authHeaders.forEach((value, key) => headers.set(key, value));
@@ -225,7 +234,11 @@ export function createApiClient(options: ApiClientOptions = {}): ApiClient {
     }
   }
 
-  async function request<T>(path: string, requestOptions: RequestOptions = {}): Promise<T> {
+  async function request<T>(
+    path: string,
+    requestOptions: RequestOptions = {},
+    retryToken?: string,
+  ): Promise<T> {
     const authSessionGeneration = getAuthSessionGeneration();
     const authRequestGeneration = getAuthRequestGeneration();
     const tokenProviderGeneration = getTokenProviderGeneration();
@@ -248,6 +261,7 @@ export function createApiClient(options: ApiClientOptions = {}): ApiClient {
             method !== "HEAD" &&
             !(method === "POST" && path === "/api/messages/forwards/resolve"),
         },
+        retryToken,
       ),
       requestOptions.signal,
     );
@@ -312,7 +326,24 @@ export function createApiClient(options: ApiClientOptions = {}): ApiClient {
         authSessionGeneration === getAuthSessionGeneration() &&
         authRequestGeneration === getAuthRequestGeneration()
       ) {
-        onUnauthorized();
+        const recovered =
+          !retryToken && options.getToken === undefined && options.onUnauthorized === undefined
+            ? await abortable(recoverRejectedToken(headers), requestOptions.signal)
+            : null;
+        const stillRejected =
+          !retryToken || (await abortable(isTokenStillRejected(headers), requestOptions.signal));
+        assertRequestStillValid(
+          requestOptions.signal,
+          authSessionGeneration,
+          tokenProviderGeneration,
+        );
+        if (authRequestGeneration === getAuthRequestGeneration()) {
+          if (recovered && !hasBody && (method === "GET" || method === "HEAD")) {
+            return request<T>(path, requestOptions, recovered);
+          }
+          if (!recovered && stillRejected) onUnauthorized();
+          if (!stillRejected) throw new SessionVerificationError(false);
+        }
       }
       throw new ApiError(
         response.status,
@@ -331,6 +362,76 @@ export function createApiClient(options: ApiClientOptions = {}): ApiClient {
     return body as T;
   }
 
+  async function getBootstrap(signal?: AbortSignal, retryToken?: string): Promise<SessionUser> {
+    const sessionGeneration = getAuthSessionGeneration();
+    const requestGeneration = getAuthRequestGeneration();
+    const providerGeneration = getTokenProviderGeneration();
+    assertRequestStillValid(signal, sessionGeneration, providerGeneration);
+    const [
+      headers,
+      { createClient, Code, ConnectError },
+      { createConnectTransport },
+      { SessionService },
+    ] = await abortable(
+      Promise.all([
+        buildAuthHeaders({
+          getToken: () => retryToken ?? tokenProvider({ signal, verifyViewer: true }),
+          devUserId,
+        }),
+        import("@connectrpc/connect"),
+        import("@connectrpc/connect-web"),
+        import("./generated/zoo/session/v1/session_pb"),
+      ]),
+      signal,
+    );
+    assertRequestStillValid(signal, sessionGeneration, providerGeneration);
+    lastAuthHeaders = new Headers(headers);
+    const bootstrapClient = createClient(
+      SessionService,
+      createConnectTransport({
+        baseUrl: joinUrl(baseUrl, "/api/rpc"),
+        useBinaryFormat: true,
+        defaultTimeoutMs: 8_000,
+        fetch: (input, init) =>
+          doFetch(input instanceof Request ? input.url : input.toString(), {
+            ...init,
+            redirect: "error",
+          }),
+      }),
+    );
+    const currentRequest = () =>
+      sessionGeneration === getAuthSessionGeneration() &&
+      requestGeneration === getAuthRequestGeneration() &&
+      (options.getToken !== undefined || providerGeneration === getTokenProviderGeneration());
+
+    try {
+      const response = await bootstrapClient.getBootstrap({}, { headers, signal });
+      assertRequestStillValid(signal, sessionGeneration, providerGeneration);
+      if (!response.self?.id) throw new Error("Bootstrap response has no user");
+      if (currentRequest()) onAuthorized();
+      return response.self;
+    } catch (error) {
+      if (
+        error instanceof ConnectError &&
+        error.code === Code.Unauthenticated &&
+        currentRequest()
+      ) {
+        const recovered =
+          !retryToken && options.getToken === undefined && options.onUnauthorized === undefined
+            ? await abortable(recoverRejectedToken(headers), signal)
+            : null;
+        const stillRejected =
+          !retryToken || (await abortable(isTokenStillRejected(headers), signal));
+        if (currentRequest() && !signal?.aborted) {
+          if (recovered) return getBootstrap(signal, recovered);
+          if (stillRejected) onUnauthorized();
+          else throw new SessionVerificationError(false);
+        }
+      }
+      throw error;
+    }
+  }
+
   async function requestWithTx<T>(
     path: string,
     requestOptions: RequestOptions = {},
@@ -344,6 +445,7 @@ export function createApiClient(options: ApiClientOptions = {}): ApiClient {
         ? sendKeepaliveRequest(joinUrl(baseUrl, path), body, lastAuthHeaders, doFetch)
         : Promise.reject(new Error("No resolved authentication for keepalive request")),
     getAuthGenerations: currentAuthGenerations,
+    getBootstrap,
     request,
     requestWithTx,
     get: (path, requestOptions) => request(path, { ...requestOptions, method: "GET" }),
@@ -358,7 +460,7 @@ export function createApiClient(options: ApiClientOptions = {}): ApiClient {
 export function createConfiguredApiClient(
   config: AppConfig,
   options: Omit<ApiClientOptions, "baseUrl" | "devUserId"> = {},
-): ApiClient {
+): ApiClient & BootstrapApi {
   return createApiClient({
     baseUrl: config.apiBaseUrl,
     devUserId: config.devUserId,

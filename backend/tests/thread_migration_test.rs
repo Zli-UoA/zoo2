@@ -1,23 +1,15 @@
 //! Staged migration against the real schema, isolated from other integration tests.
-use backend::config::Config;
+#[path = "support/thread_db.rs"]
+mod thread_db;
 
 #[tokio::test]
 async fn staged_backfill_preserves_leaves_links_and_archive_state() -> anyhow::Result<()> {
     dotenvy::dotenv().ok();
-    let config = Config::from_env();
+    let fixture = thread_db::ThreadDb::new().await?;
     let (mut client, connection) =
-        tokio_postgres::connect(&config.database_url, tokio_postgres::NoTls).await?;
+        tokio_postgres::connect(&fixture.config.database_url, tokio_postgres::NoTls).await?;
     let driver = tokio::spawn(connection);
     let tx = client.transaction().await?;
-    tx.batch_execute("SELECT pg_advisory_xact_lock(56220261128)")
-        .await?;
-    let schema = format!("thread_rollout_{}", uuid::Uuid::new_v4().simple());
-    tx.batch_execute(&format!(
-        "CREATE SCHEMA {schema}; SET LOCAL search_path TO {schema};"
-    ))
-    .await?;
-    tx.batch_execute(include_str!("../../infra/db/schema.sql"))
-        .await?;
     tx.batch_execute("CREATE TABLE app_events(name text);
         CREATE OR REPLACE FUNCTION app_emit(event_name text,event_data jsonb,actor text,channel text DEFAULT NULL,subject text DEFAULT NULL,target_installation text DEFAULT NULL,departed text DEFAULT NULL) RETURNS void LANGUAGE plpgsql AS $$ BEGIN INSERT INTO app_events VALUES(event_name); END $$;
         INSERT INTO users(id,user_name,display_name) VALUES ('a','a','A'),('b','b','B'),('c','c','C');
@@ -162,27 +154,18 @@ async fn staged_backfill_preserves_leaves_links_and_archive_state() -> anyhow::R
     tx.rollback().await?;
     drop(client);
     driver.await??;
-    Ok(())
+    fixture.cleanup().await
 }
 
 #[tokio::test]
 async fn home_first_preserves_original_parent_and_encrypted_parents_never_change()
 -> anyhow::Result<()> {
     dotenvy::dotenv().ok();
-    let config = Config::from_env();
+    let fixture = thread_db::ThreadDb::new().await?;
     let (mut client, connection) =
-        tokio_postgres::connect(&config.database_url, tokio_postgres::NoTls).await?;
+        tokio_postgres::connect(&fixture.config.database_url, tokio_postgres::NoTls).await?;
     let driver = tokio::spawn(connection);
     let tx = client.transaction().await?;
-    tx.batch_execute("SELECT pg_advisory_xact_lock(56220261128)")
-        .await?;
-    let schema = format!("thread_guards_{}", uuid::Uuid::new_v4().simple());
-    tx.batch_execute(&format!(
-        "CREATE SCHEMA {schema}; SET LOCAL search_path TO {schema};"
-    ))
-    .await?;
-    tx.batch_execute(include_str!("../../infra/db/schema.sql"))
-        .await?;
     tx.batch_execute("INSERT INTO users(id,user_name,display_name) VALUES('a','a','A');
         INSERT INTO channels(id,channel_name,created_user_id,is_private) VALUES('plain','plain','a',false),('encrypted','encrypted','a',true);
         UPDATE channels SET encrypted=true WHERE id='encrypted';
@@ -223,5 +206,5 @@ async fn home_first_preserves_original_parent_and_encrypted_parents_never_change
     tx.rollback().await?;
     drop(client);
     driver.await??;
-    Ok(())
+    fixture.cleanup().await
 }

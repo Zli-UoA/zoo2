@@ -12,6 +12,8 @@ import {
   type SendDiagnostics,
   type SentVideoDiagnostics,
 } from "../../lib/call/call-diagnostics";
+import { Select } from "../ui/select";
+import { screenHeights, screenRates, type VideoSettings } from "../../lib/call/video-settings";
 import { useCall } from "../../lib/call/call-context";
 import type { SendReason } from "../../lib/call/media-quality";
 
@@ -62,7 +64,9 @@ function SendRows({ sending }: { sending: SendDiagnostics }) {
         ? t("call.diagReasonCrowd")
         : r === "cpu"
           ? t("call.diagReasonCpu")
-          : t("call.diagReasonBudget");
+          : r === "preference"
+            ? t("call.diagReasonPreference")
+            : t("call.diagReasonBudget");
   const limitationLabel = (l: NonNullable<SentVideoDiagnostics["limitation"]>) =>
     l === "bandwidth"
       ? t("call.diagReasonBandwidth")
@@ -122,18 +126,113 @@ function SendRows({ sending }: { sending: SendDiagnostics }) {
   );
 }
 
+export function VideoSettingsFields({
+  settings,
+  change,
+  pending,
+  screen,
+}: {
+  settings: VideoSettings;
+  change: (patch: Partial<VideoSettings>) => void;
+  pending?: boolean;
+  screen: boolean;
+}) {
+  const { t } = useTranslation();
+  return (
+    <fieldset disabled={pending} className="space-y-2 text-xs">
+      <label className="block space-y-1">
+        <span className="font-semibold">{t("call.videoMode")}</span>
+        <Select
+          className="w-full"
+          value={settings.mode}
+          onChange={(e) => change({ mode: e.target.value as VideoSettings["mode"] })}
+        >
+          <option value="auto">{t("call.qualityAuto")}</option>
+          <option value="save">{t("call.qualitySave")}</option>
+          <option value="voice">{t("call.qualityVoice")}</option>
+        </Select>
+      </label>
+      {screen ? (
+        <>
+          <div className="grid grid-cols-2 gap-2">
+            <label className="min-w-0 space-y-1">
+              <span>{t("call.screenResolution")}</span>
+              <Select
+                className="w-full"
+                value={settings.height}
+                onChange={(e) => change({ height: Number(e.target.value) })}
+              >
+                <option value={0}>{t("call.qualityAuto")}</option>
+                {screenHeights.map((h) => (
+                  <option key={h} value={h}>
+                    {h}p
+                  </option>
+                ))}
+              </Select>
+            </label>
+            <label className="min-w-0 space-y-1">
+              <span>{t("call.screenRate")}</span>
+              <Select
+                className="w-full"
+                value={settings.fps}
+                onChange={(e) => change({ fps: Number(e.target.value) })}
+              >
+                <option value={0}>{t("call.qualityAuto")}</option>
+                {screenRates.map((rate) => (
+                  <option key={rate} value={rate}>
+                    {rate} fps
+                  </option>
+                ))}
+              </Select>
+            </label>
+          </div>
+          <label className="block space-y-1">
+            <span>{t("call.screenPriority")}</span>
+            <Select
+              className="w-full"
+              value={settings.priority}
+              onChange={(e) => change({ priority: e.target.value as VideoSettings["priority"] })}
+            >
+              <option value="auto">{t("call.qualityAuto")}</option>
+              <option value="detail">{t("call.screenDetail")}</option>
+              <option value="motion">{t("call.screenMotion")}</option>
+            </Select>
+          </label>
+          <p className="text-muted-foreground">{t("call.screenHint")}</p>
+        </>
+      ) : null}
+    </fieldset>
+  );
+}
+
 /** 開いている間だけ 2 秒ごとに診断情報を取得する。 */
 export function CallStatusPanel() {
   const { t } = useTranslation();
-  const { getCallDiagnostics, participants } = useCall();
+  const {
+    getCallDiagnostics,
+    participants,
+    videoSettings,
+    changeVideoSettings,
+    videoSettingsPending,
+    videoSupported,
+    roomMode,
+    screenShareSupported,
+  } = useCall();
   const [diag, setDiag] = useState<CallDiagnostics | null>(null);
 
   useEffect(() => {
     let active = true;
+    let reading = false;
     const tick = () => {
-      void getCallDiagnostics().then((d) => {
-        if (active) setDiag(d);
-      });
+      if (reading) return;
+      reading = true;
+      void getCallDiagnostics()
+        .then((d) => {
+          if (active) setDiag(d);
+        })
+        .finally(() => {
+          reading = false;
+        });
     };
     tick();
     const id = window.setInterval(tick, 2000);
@@ -143,7 +242,16 @@ export function CallStatusPanel() {
     };
   }, [getCallDiagnostics]);
 
-  if (!diag) return null;
+  const fields =
+    videoSupported && roomMode === "mesh" && videoSettings && changeVideoSettings ? (
+      <VideoSettingsFields
+        settings={videoSettings}
+        change={changeVideoSettings}
+        pending={videoSettingsPending}
+        screen={screenShareSupported}
+      />
+    ) : null;
+  if (!diag) return fields;
   const nameOf = (userId: string) =>
     participants.find((p) => p.user_id === userId)?.display_name ?? userId;
   const yn = (v: boolean) => (v ? t("call.diagYes") : t("call.diagNo"));
@@ -153,6 +261,7 @@ export function CallStatusPanel() {
 
   return (
     <div className="space-y-4">
+      {fields}
       <section className="space-y-1.5">
         <h3 className="text-xs font-semibold">{t("call.diagMe")}</h3>
         <dl className="space-y-1">
@@ -211,7 +320,11 @@ export function CallStatusPanel() {
                   />
                   <Row label={t("call.diagRoute")} value={p.candidateType ?? "-"} />
                   <Row label={t("call.diagRtt")} value={formatMs(p.rttMs)} />
-                  <Row label={t("call.diagLoss")} value={formatPercent(p.lossRatio)} />
+                  <Row label={t("call.lossIn")} value={formatPercent(p.lossRatio)} />
+                  <Row
+                    label={t("call.lossOut")}
+                    value={formatPercent(p.outboundLossRatio ?? null)}
+                  />
                   <Row label={t("call.diagJitter")} value={formatMs(p.jitterMs)} />
                   <Row label={t("call.diagInbound")} value={formatKbps(p.inboundKbps)} />
                   <Row label={t("call.diagOutbound")} value={formatKbps(p.outboundKbps)} />

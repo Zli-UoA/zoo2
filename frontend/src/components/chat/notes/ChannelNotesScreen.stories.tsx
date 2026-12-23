@@ -5,13 +5,11 @@ import { useCallback, useState } from "react";
 
 import {
   type ChannelNotesApi,
-  type DeletedNoteSummary,
   type NoteDetail,
   type NoteSummary,
   type ReorderNotesInput,
 } from "../../../lib/api/channelNotes";
 import { ApiError } from "../../../lib/api/client";
-import type { ChannelNotesTab } from "./channelSearch";
 import { resetAllNotesCreateGuards } from "./notesCreateGuard";
 import { resetAllNotesStores } from "./notesStore";
 import { ChannelNotesScreen, type ChannelNotesScreenProps } from "./ChannelNotesScreen";
@@ -23,12 +21,10 @@ const API_BASE_URL = "https://zoo.example";
 const DEPLOY_ID = "note-deploy";
 const ONCALL_ID = "note-oncall";
 const RELEASE_ID = "note-release";
-const DELETED_ID = "note-old-deploy";
 
 const DEPLOY_TITLE = "デプロイ手順";
 const ONCALL_TITLE = "当番チェックリスト";
 const RELEASE_TITLE = "リリースノート 2026.12";
-const DELETED_TITLE = "旧デプロイ手順（2025年版）";
 
 const DEPLOY_CONTENT = [
   "本番環境への反映手順です。",
@@ -60,12 +56,6 @@ const RELEASE_CONTENT = [
   "既存のノートはそのまま利用できます。",
 ].join("\n");
 
-const DELETED_CONTENT = [
-  "2025年版のデプロイ手順です。現在は利用していません。",
-  "",
-  "履歴の確認用に残しています。",
-].join("\n");
-
 function summary(
   id: string,
   position: number,
@@ -82,26 +72,6 @@ function summary(
     created_at: "2026-11-20T02:15:00.000",
     updated_at: "2026-11-28T08:40:00.000",
     order_token: `order-${position}`,
-    ...overrides,
-  };
-}
-
-function deletedSummary(
-  id: string,
-  position: number,
-  title: string,
-  overrides: Partial<DeletedNoteSummary> = {},
-): DeletedNoteSummary {
-  return {
-    id,
-    channel_id: CHANNEL_ID,
-    title,
-    position,
-    version: 2,
-    created_user_id: USER_ID,
-    created_at: "2026-11-02T04:30:00.000",
-    updated_at: "2026-11-02T04:30:00.000",
-    deleted_at: "2026-12-05T18:30:00.000",
     ...overrides,
   };
 }
@@ -127,8 +97,6 @@ const ACTIVE_SUMMARIES: NoteSummary[] = [
   summary(RELEASE_ID, 2, RELEASE_TITLE),
 ];
 
-const DELETED_SUMMARIES: DeletedNoteSummary[] = [deletedSummary(DELETED_ID, 0, DELETED_TITLE)];
-
 const ACTIVE_NOTES: Record<string, NoteDetail> = {
   [DEPLOY_ID]: detail(DEPLOY_ID, {
     title: DEPLOY_TITLE,
@@ -147,26 +115,11 @@ const ACTIVE_NOTES: Record<string, NoteDetail> = {
   }),
 };
 
-const DELETED_NOTES: Record<string, NoteDetail> = {
-  [DELETED_ID]: detail(DELETED_ID, {
-    title: DELETED_TITLE,
-    content: DELETED_CONTENT,
-    version: 2,
-    deleted_at: "2026-12-05T18:30:00.000",
-  }),
-};
-
 function createMockApi(overrides: Partial<ChannelNotesApi> = {}): ChannelNotesApi {
   return {
     listNotes: async () => ACTIVE_SUMMARIES.map((note) => ({ ...note })),
-    listDeletedNotes: async () => DELETED_SUMMARIES.map((note) => ({ ...note })),
     getNote: async (_channelId, noteId) => {
-      const note = ACTIVE_NOTES[noteId] ?? DELETED_NOTES[noteId];
-      if (!note) throw new ApiError(404, "Note not found");
-      return { ...note };
-    },
-    getDeletedNote: async (_channelId, noteId) => {
-      const note = DELETED_NOTES[noteId];
+      const note = ACTIVE_NOTES[noteId];
       if (!note) throw new ApiError(404, "Note not found");
       return { ...note };
     },
@@ -187,33 +140,17 @@ function createMockApi(overrides: Partial<ChannelNotesApi> = {}): ChannelNotesAp
       };
     },
     deleteNote: async () => ({ deleted: true }),
-    restoreNote: async (_channelId, noteId) => {
-      const note = DELETED_NOTES[noteId];
-      if (!note) throw new ApiError(404, "Note not found");
-      const { deleted_at: _deletedAt, ...restored } = note;
-      return {
-        ...restored,
-        version: note.version + 1,
-        updated_at: "2026-12-06T09:00:00.000",
-      };
-    },
     reorderNotes: async () => ({ updated: true }),
     ...overrides,
   };
 }
 
 const defaultApi = createMockApi();
-const emptyApi = createMockApi({ listNotes: async () => [] });
-const loadErrorApi = createMockApi({
-  listNotes: async () => {
-    throw new ApiError(500, "Server error");
-  },
-});
 
 let conflictLatestAvailable = false;
 const conflictApi = createMockApi({
   getNote: async (_channelId, noteId) => {
-    const note = ACTIVE_NOTES[noteId] ?? DELETED_NOTES[noteId] ?? detail(noteId);
+    const note = ACTIVE_NOTES[noteId] ?? detail(noteId);
     if (noteId !== DEPLOY_ID || !conflictLatestAvailable) return { ...note };
     return {
       ...note,
@@ -250,20 +187,15 @@ const reorderApi = createMockApi({
   reorderNotes,
 });
 
-const restoreNote = fn(async (_channelId: string, noteId: string) => {
-  const note = DELETED_NOTES[noteId];
-  if (!note) throw new ApiError(404, "Note not found");
-  const { deleted_at: _deletedAt, ...restored } = note;
-  return { ...restored, version: note.version + 1 };
-});
-const deletedApi = createMockApi({ restoreNote });
+const deleteNote = fn(async () => ({ deleted: true as const }));
+const deleteApi = createMockApi({ deleteNote });
 
 type NotesStoryArgs = Pick<
   ChannelNotesScreenProps,
   "channelId" | "userId" | "apiBaseUrl" | "api" | "canRead" | "isMember" | "isArchived"
 >;
 
-/** 実画面のタブ・選択ノートをローカル状態でつなぎ、一覧から詳細までの操作を再現する。 */
+/** 実画面の選択ノートをローカル状態でつなぎ、一覧から詳細までの操作を再現する。 */
 function NotesStoryHarness({
   channelId,
   userId,
@@ -273,11 +205,9 @@ function NotesStoryHarness({
   isMember,
   isArchived,
 }: NotesStoryArgs) {
-  const [tab, setTab] = useState<ChannelNotesTab>("active");
   const [selectedNoteId, setSelectedNoteId] = useState<string | undefined>(undefined);
 
-  const handleNavigateTab = useCallback((nextTab: ChannelNotesTab, noteId?: string) => {
-    setTab(nextTab);
+  const handleNavigateNote = useCallback((noteId?: string) => {
     setSelectedNoteId(noteId);
   }, []);
 
@@ -288,12 +218,11 @@ function NotesStoryHarness({
         userId={userId}
         apiBaseUrl={apiBaseUrl}
         api={api}
-        tab={tab}
         selectedNoteId={selectedNoteId}
         canRead={canRead}
         isMember={isMember}
         isArchived={isArchived}
-        onNavigateTab={handleNavigateTab}
+        onNavigateNote={handleNavigateNote}
       />
     </div>
   );
@@ -309,11 +238,10 @@ const meta = {
     userId: USER_ID,
     apiBaseUrl: API_BASE_URL,
     api: defaultApi,
-    tab: "active",
     canRead: true,
     isMember: true,
     isArchived: false,
-    onNavigateTab: () => {},
+    onNavigateNote: () => {},
   },
   beforeEach: () => {
     resetAllNotesStores();
@@ -338,40 +266,15 @@ type Story = StoryObj<typeof meta>;
 export const Default: Story = {
   play: playForImplementation(async ({ canvasElement }) => {
     const canvas = within(canvasElement);
+    // チャンネル一覧と同じ行の形で、ノートのアイコンとタイトルを並べ、有効・削除済みのタブは出さない。
+    const list = await canvas.findByRole("list", { name: "ノートの一覧" });
+    const firstRow = within(list).getAllByRole("listitem")[0]!;
+    await expect(firstRow).toHaveTextContent(DEPLOY_TITLE);
+    await expect(firstRow.querySelector("svg.lucide-notebook-text")).not.toBeNull();
+    await expect(canvas.queryByRole("tab")).not.toBeInTheDocument();
     await userEvent.click(await canvas.findByRole("button", { name: DEPLOY_TITLE }));
     await expect(canvas.getByRole("heading", { level: 2, name: DEPLOY_TITLE })).toBeVisible();
     await expect(canvas.getByText(/ステージングで動作を確認する/)).toBeVisible();
-  }),
-};
-
-export const Empty: Story = {
-  args: { api: emptyApi },
-  play: playForImplementation(async ({ canvasElement }) => {
-    const canvas = within(canvasElement);
-    await expect(await canvas.findByText("ノートはまだありません。")).toBeVisible();
-  }),
-};
-
-export const LoadError: Story = {
-  args: { api: loadErrorApi },
-  play: playForImplementation(async ({ canvasElement }) => {
-    const canvas = within(canvasElement);
-    const alert = await canvas.findByRole("alert");
-    await expect(alert).toHaveTextContent(
-      "サーバーに接続できませんでした。接続を確認してもう一度お試しください。",
-    );
-    await expect(canvas.getByRole("button", { name: "再試行" })).toBeVisible();
-  }),
-};
-
-export const CreateValidationError: Story = {
-  play: playForImplementation(async ({ canvasElement }) => {
-    const canvas = within(canvasElement);
-    await userEvent.click(await canvas.findByRole("button", { name: "新規ノート" }));
-    await userEvent.click(await canvas.findByRole("button", { name: "保存" }));
-    await expect(await canvas.findByRole("alert")).toHaveTextContent(
-      "タイトルを入力してください。",
-    );
   }),
 };
 
@@ -397,27 +300,21 @@ export const EditConflict: Story = {
   }),
 };
 
-export const DeletedAndRestore: Story = {
-  args: { api: deletedApi },
+export const DeleteNote: Story = {
+  args: { api: deleteApi },
   beforeEach: () => {
-    restoreNote.mockClear();
+    deleteNote.mockClear();
   },
   play: playForImplementation(async ({ canvasElement }) => {
     const canvas = within(canvasElement);
-    await userEvent.click(await canvas.findByRole("tab", { name: "削除済み" }));
-    await userEvent.click(await canvas.findByRole("button", { name: DELETED_TITLE }));
-    await expect(canvas.getByRole("heading", { level: 2, name: DELETED_TITLE })).toBeVisible();
-    await expect(canvas.getByText(/まで復元できます。/)).toBeVisible();
-    await userEvent.click(canvas.getByRole("button", { name: "復元" }));
-    await expect(canvas.getByRole("tab", { name: "有効" })).toHaveAttribute(
-      "aria-selected",
-      "true",
-    );
-    await expect(
-      await canvas.findByRole("heading", { level: 2, name: DELETED_TITLE }),
-    ).toBeVisible();
-    await expect(canvas.getByText(/履歴の確認用に残しています。/)).toBeVisible();
-    await expect(restoreNote).toHaveBeenCalledWith(CHANNEL_ID, DELETED_ID, {});
+    await userEvent.click(await canvas.findByRole("button", { name: DEPLOY_TITLE }));
+    await userEvent.click(await canvas.findByRole("button", { name: "削除" }));
+    const dialog = await within(canvasElement.ownerDocument.body).findByRole("alertdialog");
+    await expect(dialog).toHaveTextContent("削除したノートは元に戻せません。");
+    await userEvent.click(within(dialog).getByRole("button", { name: "削除" }));
+    await expect(deleteNote).toHaveBeenCalledWith(CHANNEL_ID, DEPLOY_ID, { version: 1 }, {});
+    await expect(await canvas.findByRole("list", { name: "ノートの一覧" })).toBeVisible();
+    await expect(canvas.queryByRole("button", { name: DEPLOY_TITLE })).not.toBeInTheDocument();
   }),
 };
 
@@ -486,27 +383,11 @@ export const ReadOnlyNonMember: Story = {
     await canvas.findByRole("button", { name: DEPLOY_TITLE });
     await expect(canvas.queryByRole("button", { name: "新規ノート" })).not.toBeInTheDocument();
     await expect(canvas.queryByRole("button", { name: "並べ替え" })).not.toBeInTheDocument();
-    await expect(canvas.queryByRole("tab", { name: "削除済み" })).not.toBeInTheDocument();
     await userEvent.click(canvas.getByRole("button", { name: DEPLOY_TITLE }));
     await expect(
       canvas.getByText("ノートを編集できるのはチャンネルのメンバーだけです。"),
     ).toBeVisible();
     await expect(canvas.queryByRole("button", { name: "編集" })).not.toBeInTheDocument();
     await expect(canvas.queryByRole("button", { name: "削除" })).not.toBeInTheDocument();
-  }),
-};
-
-export const Mobile: Story = {
-  globals: { viewport: { value: "mobile" } },
-  play: playForImplementation(async ({ canvasElement }) => {
-    const canvas = within(canvasElement);
-    await expect(window.innerWidth).toBeLessThan(500);
-    await canvas.findByRole("button", { name: DEPLOY_TITLE });
-    await expect(canvas.getByRole("tab", { name: "有効" })).toBeVisible();
-    await userEvent.click(canvas.getByRole("button", { name: DEPLOY_TITLE }));
-    await expect(canvas.getByRole("heading", { level: 2, name: DEPLOY_TITLE })).toBeVisible();
-    const body = canvas.getByText(/ステージングで動作を確認する/);
-    await expect(body.getBoundingClientRect().right).toBeLessThanOrEqual(window.innerWidth);
-    await expect(canvas.getByRole("button", { name: "ノート一覧に戻る" })).toBeVisible();
   }),
 };

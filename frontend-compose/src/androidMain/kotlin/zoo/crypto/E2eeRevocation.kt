@@ -815,15 +815,9 @@ class E2eeRevocation(
     /** `GET /api/e2ee/key_backup/keys?version=` を `next` が `null` になるまで読む。消した版は `null`。 */
     private suspend fun listBackupSessions(version: String): List<JsonElement>? {
         val rows = mutableListOf<JsonElement>()
-        var after: String? = null
         try {
-            do {
-                val page = api.backupKeys(version, after)
-                // 形の正しくないページを空の版として扱うと、行を移さずに古い版を消してしまう。止めて古い版を残す。
-                val sessions = page["sessions"] as? JsonArray ?: error("版 $version の行の一覧が配列ではありません")
-                rows.addAll(sessions)
-                after = page.text("next")
-            } while (after != null)
+            // 形の正しいページだけ集める。不正な型・循環・上限超えは例外にして、行を移さずに古い版を消すのを防ぐ。
+            readBackupPages(version, { after -> api.backupKeys(version, after) }) { rows.addAll(it) }
         } catch (failure: ApiException) {
             if (failure.status == 404) return null
             throw failure

@@ -1,3 +1,4 @@
+import { screenConstraints, defaultVideoSettings } from "./video-settings";
 /**
  * Camera and screen video for mesh calls (docs/calls.md「映像と画面共有」).
  *
@@ -30,14 +31,12 @@ export function isVideoMids(value: unknown): value is VideoMids {
 
 /** Capture size of the camera. The quality steps scale down from it (media-quality.ts). */
 export const CAMERA_CAPTURE = { width: 640, height: 360, frameRate: 15 } as const;
-/** Upper bound of the screen capture. */
-export const SCREEN_CAPTURE = { width: 1920, height: 1080, frameRate: 15 } as const;
 
 function vp8Codecs(): RTCRtpCodec[] | null {
   if (typeof RTCRtpSender === "undefined" || !RTCRtpSender.getCapabilities) return null;
   const codecs = RTCRtpSender.getCapabilities("video")?.codecs ?? [];
   // VP8 and its retransmission only. Every browser decodes VP8 and the offer stays small enough for the
-  // signal limit (MAX_SIGNAL_PAYLOAD_SIZE in backend/src/routes/calls.rs).
+  // signal limit (MAX_SIGNAL_PAYLOAD_SIZE in backend/domains/calls/src/calls.rs).
   const picked = codecs.filter((c) => {
     const mime = c.mimeType.toLowerCase();
     return mime === "video/vp8" || mime === "video/rtx";
@@ -265,13 +264,10 @@ export async function acquireCamera(
  */
 export async function acquireScreen(
   devices: MediaDevices = navigator.mediaDevices,
+  settings = defaultVideoSettings,
 ): Promise<MediaStreamTrack> {
   const stream = await devices.getDisplayMedia({
-    video: {
-      width: { max: SCREEN_CAPTURE.width },
-      height: { max: SCREEN_CAPTURE.height },
-      frameRate: { ideal: SCREEN_CAPTURE.frameRate, max: SCREEN_CAPTURE.frameRate },
-    },
+    video: screenConstraints(settings),
     // System audio would need its own transceiver; screens are shared without sound.
     audio: false,
     // Keep the call's own tab out of the picker (Chrome); others ignore it.

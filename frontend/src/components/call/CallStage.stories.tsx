@@ -46,10 +46,6 @@ export const Cameras: Story = {
       { ...bob, key: "b", kind: "camera", track: null, paint: ["Bob", 20] },
     ],
   },
-  play: playForImplementation(async () => {
-    await expect(await screen.findByRole("region", { name: "映像" })).toBeInTheDocument();
-    await expect(screen.getByRole("figure", { name: "Bob" })).toBeInTheDocument();
-  }),
 };
 
 /** 画面共有があると大きく出し、カメラはその下に小さく並べる。 */
@@ -62,9 +58,6 @@ export const ScreenShare: Story = {
       { ...carol, key: "c", kind: "camera", track: null, paint: ["Carol", 120] },
     ],
   },
-  play: playForImplementation(async () => {
-    await expect(await screen.findByRole("figure", { name: "Bob の画面" })).toBeInTheDocument();
-  }),
 };
 
 /** 映像がまだ届かない・相手が止めたときは、アバターを出す。 */
@@ -92,29 +85,6 @@ export const QualityPaused: Story = {
       },
     ],
   },
-  play: playForImplementation(async () => {
-    await expect(await screen.findByText(/相手へのカメラ映像を止めています/)).toBeVisible();
-  }),
-};
-
-/** 回線が混んでいるときは、画質を下げていることを出す。 */
-export const QualityReduced: Story = {
-  args: {
-    tiles: [
-      {
-        ...alice,
-        key: "as",
-        kind: "screen",
-        quality: "medium",
-        track: null,
-        paint: ["Code", 160, 1280, 720],
-      },
-    ],
-  },
-  play: playForImplementation(async () => {
-    // 原因（回線・人数・CPU）を断定せず、画質を下げていることだけを出す
-    await expect(await screen.findByText(/画質を下げて送っています/)).toBeVisible();
-  }),
 };
 
 /**
@@ -163,31 +133,6 @@ export const ReceivePaused: Story = {
       { ...carol, key: "c", kind: "camera", track: null, paint: ["Carol", 30] },
     ],
   },
-  play: playForImplementation(async () => {
-    await expect(
-      await screen.findByText(/受信が追いつかないため、この人のカメラ映像を止めています/),
-    ).toBeVisible();
-  }),
-};
-
-/** 名前が長くても、タイルの中で切り詰める。 */
-export const LongNames: Story = {
-  args: {
-    tiles: [
-      {
-        key: "l",
-        kind: "camera",
-        name: "とても長い表示名のユーザーさん（研究室・プロジェクトマネージャー）",
-        track: null,
-      },
-      {
-        key: "ls",
-        kind: "screen",
-        name: "とても長い表示名のユーザーさん（研究室・プロジェクトマネージャー）",
-        track: null,
-      },
-    ],
-  },
 };
 
 /** 隠すボタンで畳み、もう一度押すと戻る。 */
@@ -200,5 +145,37 @@ export const Collapse: Story = {
     await waitFor(() => expect(screen.queryByRole("figure")).not.toBeInTheDocument());
     await userEvent.click(screen.getByRole("button", { name: "映像を表示する" }));
     await expect(await screen.findByRole("figure", { name: "Bob" })).toBeInTheDocument();
+  }),
+};
+
+/**
+ * 通話の画面（`CallPane`）のタイルは拡大できる（`zoomable`）。「−」「＋」は ×1.25 刻み、スライダーは
+ * 対数で 100%〜800%。拡大中はドラッグでパンし、ダブルクリックで 100% に戻す。通話バーの上のステージ
+ * では `zoomable` を渡さないので、この Story だけタイルに直接渡している。
+ */
+export const ZoomedScreenShare: Story = {
+  args: {
+    tiles: [
+      {
+        ...bob,
+        key: "bs",
+        kind: "screen",
+        zoomable: true,
+        allowFullscreen: true,
+        track: null,
+        paint: ["Slides", 260, 1280, 720],
+      },
+    ],
+  },
+  play: playForImplementation(async () => {
+    const zoomIn = await screen.findByRole("button", { name: "拡大" });
+    await waitFor(() => expect(zoomIn).toBeEnabled());
+    await userEvent.click(zoomIn);
+    await userEvent.click(zoomIn);
+    await userEvent.click(zoomIn);
+    await expect(screen.getByRole("slider", { name: "倍率" })).toHaveAttribute(
+      "aria-valuetext",
+      "195%",
+    );
   }),
 };

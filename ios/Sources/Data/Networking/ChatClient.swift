@@ -68,7 +68,8 @@ protocol ChatClient: InboxClient, CallClient, TypingClient, GlobalSearchClient, 
     func leaveChannel(id: String) async throws
     func addChannelMember(id: String, userID: String) async throws
     func removeChannelMember(id: String, userID: String) async throws
-    func threadDetails(id: String) async throws -> ThreadDetails
+    /// `participants` が false のとき、参加者一覧を付けない（参加状態だけを読む。ヘッダーの操作の判定用）。
+    func threadDetails(id: String, participants: Bool) async throws -> ThreadDetails
     func changeThread(id: String, action: ThreadAction) async throws -> ThreadDetails
     func directMessage(userIDs: [String], encrypted: Bool) async throws -> Channel
     func dmMemberships() async throws -> [ChannelMembership]

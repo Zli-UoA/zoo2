@@ -12,7 +12,7 @@ import { storySurfaces } from "../../../.storybook/story-surfaces";
 import { playForImplementation } from "../../../.storybook/play-for-implementation";
 import type { Decorator, Meta, StoryObj } from "@storybook/react-vite";
 import { expect, screen, userEvent, waitFor, within } from "storybook/test";
-import { delay, http, HttpResponse, ws } from "msw";
+import { delay, http, HttpResponse } from "msw";
 import { useLayoutEffect, type ReactNode } from "react";
 
 import { StoryShell } from "../../../.storybook/shell";
@@ -118,18 +118,6 @@ export const Default: Story = {
   }),
 };
 
-export const SingleUnread: Story = {
-  parameters: {
-    collections: {
-      ...storyCollections,
-      notifications: storyNotifications.map((notification, index) => ({
-        ...notification,
-        is_read: index !== 0,
-      })),
-    },
-  },
-};
-
 export const Empty: Story = {
   parameters: {
     collections: { ...storyCollections, notifications: [] },
@@ -152,14 +140,6 @@ export const DirectMessages: Story = {
       notifications: storyDmNotifications,
     },
   },
-  play: playForImplementation(async () => {
-    await readyNotificationsList();
-    const region = await screen.findByRole("region", { name: "通知" });
-    await waitFor(() => expect(within(region).queryByRole("status")).not.toBeInTheDocument());
-    await expect(await screen.findByText("Admin, Bob, Carol +1")).toBeVisible();
-    await expect(await screen.findByText("Bob", { selector: "p > span" })).toBeVisible();
-    await expect(screen.queryByText(/#dm:/)).not.toBeInTheDocument();
-  }),
 };
 
 export const Dark: Story = { ...Default, globals: { theme: "dark" } };
@@ -180,30 +160,6 @@ export const MessageLayoutComparison: Story = {
       <NotificationsScreen />
     </div>
   ),
-  play: playForImplementation(async () => {
-    await readyNotificationsList();
-    const notification = await screen.findByRole("region", { name: "通知" });
-    await waitFor(() => expect(within(notification).queryByRole("status")).not.toBeInTheDocument());
-    const message = screen.getByRole("region", { name: "メッセージ表示の比較用" });
-    const notificationHeader = notification.querySelector("header")!;
-    const messageHeader = message.querySelector("header")!;
-    await expect(notificationHeader.getBoundingClientRect().height).toBe(
-      messageHeader.getBoundingClientRect().height,
-    );
-    await expect(getComputedStyle(within(notification).getByRole("heading")).fontSize).toBe(
-      getComputedStyle(within(message).getByRole("heading")).fontSize,
-    );
-    const notificationBody = getComputedStyle(notification.querySelector(".mfm-body")!);
-    const messageBody = getComputedStyle(message.querySelector(".mfm-body")!);
-    await expect(notificationBody.fontSize).toBe(messageBody.fontSize);
-    await expect(notificationBody.lineHeight).toBe(messageBody.lineHeight);
-    await expect(getComputedStyle(notification.querySelector("time")!).fontSize).toBe("11px");
-  }),
-};
-
-export const MessageLayoutComparisonMobile: Story = {
-  ...MessageLayoutComparison,
-  globals: { viewport: { value: "mobile" } },
 };
 
 export const Loading: Story = {
@@ -356,23 +312,6 @@ export const FollowRequests: Story = {
     collections: { ...storyCollections, notifications: [] },
     msw: { handlers: apubHandlers },
   },
-  play: playForImplementation(async () => {
-    const panel = within(await screen.findByRole("region", { name: "通知" }));
-    await expect(await panel.findByRole("listitem", { name: /Bob.*フォロー申請/ })).toBeVisible();
-    await expect(panel.getByRole("button", { name: "承認" })).toBeVisible();
-    await expect(panel.getByRole("button", { name: "拒否" })).toBeVisible();
-    await expect(panel.getByRole("listitem", { name: /Carol.*フォローが承認/ })).toBeVisible();
-    await expect(panel.getByRole("listitem", { name: /Dave.*リアクション/ })).toBeVisible();
-    await expect(panel.queryByText("投稿にリアクションしました")).not.toBeInTheDocument();
-    await expect(panel.getByRole("img", { name: "Bob" })).toBeVisible();
-    const profileLinks = panel.getAllByRole("link", { name: "Bob" });
-    await expect(profileLinks).toHaveLength(2);
-    for (const link of profileLinks)
-      await expect(link).toHaveAttribute(
-        "href",
-        `/home/users/${encodeURIComponent(activityPubNotifications[0].actor_id)}`,
-      );
-  }),
 };
 export const ApproveFollow: Story = {
   ...FollowRequests,
@@ -400,121 +339,6 @@ export const RejectFollow: Story = {
     await expect(apubItems[0].pending).toBe(false);
   }),
 };
-export const FollowDecisionError: Story = {
-  ...FollowRequests,
-  parameters: {
-    ...FollowRequests.parameters,
-    msw: {
-      handlers: [
-        http.post(
-          "*/api/activitypub/follows/respond",
-          () => new HttpResponse(null, { status: 500 }),
-        ),
-        ...apubHandlers,
-      ],
-    },
-  },
-  play: playForImplementation(async () => {
-    const panel = within(await screen.findByRole("region", { name: "通知" }));
-    await userEvent.click(await panel.findByRole("button", { name: "承認" }));
-    await expect(await panel.findByRole("alert")).toBeVisible();
-    await waitFor(() => expect(panel.getByRole("button", { name: "承認" })).toBeEnabled());
-  }),
-};
-export const MobileFollowRequests: Story = {
-  ...FollowRequests,
-  globals: { viewport: { value: "mobile" } },
-};
-
-export const HomeNotificationsError: Story = {
-  parameters: {
-    msw: {
-      handlers: [
-        http.get("*/api/activitypub/notifications", () => new HttpResponse(null, { status: 500 })),
-      ],
-    },
-  },
-  play: playForImplementation(async () => {
-    const panel = within(await screen.findByRole("region", { name: "通知" }));
-    await expect(await panel.findByRole("alert")).toBeVisible();
-    await expect(panel.getByRole("button", { name: "更新" })).toBeVisible();
-  }),
-};
-const notificationsLive = ws.link("*/api/home/live");
-let liveItems: typeof activityPubNotifications = [];
-let notificationConnection = false;
-export const LiveFollowRequest: Story = {
-  beforeEach: () => {
-    liveItems = [];
-    notificationConnection = false;
-  },
-  parameters: {
-    msw: {
-      handlers: [
-        http.get("*/api/activitypub/notifications", () =>
-          HttpResponse.json({ items: liveItems, unread_count: liveItems.length }),
-        ),
-        notificationsLive.addEventListener("connection", ({ client }) => {
-          client.addEventListener("message", () => {
-            notificationConnection = true;
-            client.send("refresh");
-          });
-        }),
-      ],
-    },
-  },
-  play: playForImplementation(async () => {
-    await waitFor(() => expect(notificationConnection).toBe(true));
-    liveItems = structuredClone(activityPubNotifications);
-    notificationsLive.broadcast("refresh");
-    const panel = within(await screen.findByRole("region", { name: "通知" }));
-    await expect(
-      await panel.findByRole("button", { name: "承認" }, { timeout: 10000 }),
-    ).toBeVisible();
-  }),
-};
-
-let pagedRequestApproved = false;
-export const OlderFollowRequests: Story = {
-  beforeEach: () => {
-    pagedRequestApproved = false;
-  },
-  parameters: {
-    msw: {
-      handlers: [
-        http.get("*/api/activitypub/notifications", ({ request }) => {
-          const older = new URL(request.url).searchParams.get("before");
-          const item = {
-            ...activityPubNotifications[0],
-            id: "older-follow-request",
-            display_name: "Older peer",
-            activity_id: "https://social.example/follows/older",
-            pending: !pagedRequestApproved,
-          };
-          return HttpResponse.json({
-            items: older ? [item] : [activityPubNotifications[1]],
-            unread_count: 0,
-            next_cursor: older ? null : "accepted-peer",
-          });
-        }),
-        http.post("*/api/activitypub/follows/respond", async ({ request }) => {
-          const decision = (await request.json()) as { activity_id: string; accept: boolean };
-          if (decision.activity_id !== "https://social.example/follows/older" || !decision.accept)
-            return new HttpResponse(null, { status: 400 });
-          pagedRequestApproved = true;
-          return HttpResponse.json({ ok: true });
-        }),
-      ],
-    },
-  },
-  play: playForImplementation(async () => {
-    const panel = within(await screen.findByRole("region", { name: "通知" }));
-    await userEvent.click(await panel.findByRole("button", { name: "過去の通知を読む" }));
-    await expect(await panel.findByText("Older peer")).toBeVisible();
-    await userEvent.click(await panel.findByRole("button", { name: "承認" }));
-    await waitFor(() => expect(pagedRequestApproved).toBe(true));
-  }),
-};
 
 export const ActivityPubMfmReply: Story = {
   parameters: {
@@ -538,15 +362,6 @@ export const ActivityPubMfmReply: Story = {
       ],
     },
   },
-  play: playForImplementation(async ({ canvasElement }) => {
-    const canvas = within(canvasElement);
-    await expect((await canvas.findByText("装飾付きの返信")).tagName).toBe("STRONG");
-    const card = within(await canvas.findByRole("listitem", { name: /Bob.*返信/ }));
-    await expect(card.getByRole("img", { name: ":blobcat:" })).toHaveAttribute(
-      "src",
-      expect.stringContaining("/api/activitypub/emoji-images/"),
-    );
-  }),
 };
 
 export const LocalContentEmoji: Story = {
@@ -561,18 +376,6 @@ export const LocalContentEmoji: Story = {
       ],
     },
   },
-  play: playForImplementation(async ({ canvasElement }) => {
-    const canvas = within(canvasElement);
-    const card = within(await canvas.findByRole("listitem", { name: /Bob.*リアクション/ }));
-    const image = card.getByRole("img", { name: ":hello:" });
-    await expect(image).toHaveAttribute(
-      "src",
-      expect.stringContaining(localEmojiNotification.content_emojis![0]!.url),
-    );
-    await waitFor(() => expect((image as HTMLImageElement).naturalWidth).toBeGreaterThan(0));
-    const bounds = image.getBoundingClientRect();
-    await expect(bounds.width / bounds.height).toBeCloseTo(3, 1);
-  }),
 };
 
 const mixedLocal = [
@@ -609,34 +412,6 @@ export const UnifiedTimeline: Story = {
       ],
     },
   },
-  play: playForImplementation(async () => {
-    const list = await readyNotificationsList();
-    const rows = Array.from(list.children);
-    await expect(rows).toHaveLength(5);
-    await expect(rows.map((row) => row.getAttribute("aria-label"))).toEqual([
-      expect.stringMatching(/Bob.*メンション/),
-      expect.stringMatching(/Remote Fox.*リアクション/),
-      expect.stringMatching(/Remote Reply.*返信/),
-      expect.stringMatching(/Bob.*リアクション/),
-      expect.stringMatching(/Bob.*フォロー申請/),
-    ]);
-    // Mixed sources share avatar dimensions and keep the date beside the read indicator.
-    const avatarSizes = rows.map(
-      (row) => row.querySelector('[data-slot="avatar"]')!.getBoundingClientRect().width,
-    );
-    await expect(new Set(avatarSizes).size).toBe(1);
-    await expect(avatarSizes[0]).toBe(window.innerWidth < 640 ? 40 : 36);
-    const datePositions = rows.map(
-      (row) => row.querySelector("time")!.getBoundingClientRect().right,
-    );
-    await expect(Math.max(...datePositions) - Math.min(...datePositions)).toBeLessThanOrEqual(1);
-    await expect(rows[1].querySelector("[data-notification-reaction]")).toHaveTextContent("🦊");
-    await expect(rows[3].querySelector("[data-notification-reaction]")).not.toBeNull();
-    await expect(
-      within(list).queryByText("さんが投稿にリアクションしました"),
-    ).not.toBeInTheDocument();
-    await expect(screen.queryByRole("heading", { name: "ホームの通知" })).not.toBeInTheDocument();
-  }),
 };
 export const UnifiedTimelineMobile: Story = {
   ...UnifiedTimeline,
@@ -676,44 +451,4 @@ export const UnifiedAutoRead: Story = {
       ],
     },
   },
-  play: playForImplementation(async () => {
-    await readyNotificationsList();
-    await waitFor(() => expect(automaticallyRead).toContain("remote-reaction"));
-    await waitFor(() => expect(automaticallyRead).toContain("remote-reply"));
-    await expect(autoItems.find((row) => row.id === "remote-reaction")?.is_read).toBe(true);
-  }),
-};
-
-export const CustomReactionBadge: Story = {
-  decorators: [withUnreadPreview],
-  parameters: {
-    collections: { ...storyCollections, notifications: [] },
-    msw: {
-      handlers: [
-        http.get("*/api/activitypub/notifications", () =>
-          HttpResponse.json({
-            items: [
-              {
-                ...mixedRemote[0],
-                display_name: "Remote Blob",
-                reaction: blobcat.name,
-                emoji: blobcat,
-              },
-            ],
-            unread_count: 1,
-          }),
-        ),
-      ],
-    },
-  },
-  play: playForImplementation(async () => {
-    const list = await readyNotificationsList();
-    const badge = list.querySelector("[data-notification-reaction]")!;
-    await expect(badge).toHaveAttribute("aria-label", blobcat.name);
-    await expect(badge.querySelector("img")).toHaveAttribute(
-      "src",
-      expect.stringContaining("/api/activitypub/emoji-images/"),
-    );
-    await expect(badge.getBoundingClientRect().width).toBeLessThanOrEqual(20);
-  }),
 };

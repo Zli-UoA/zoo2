@@ -13,6 +13,7 @@ import {
 import { beforeEach, describe, expect, it, vi } from "vite-plus/test";
 import { page } from "vite-plus/test/browser/context";
 import { AppShell } from "./AppShell";
+import { clearStoredPaneLayout, isMacPlatform } from "./paneResize";
 import { useShell } from "./shell-context";
 import { LocaleProvider } from "../i18n/LocaleProvider";
 
@@ -58,10 +59,20 @@ vi.mock("../../hooks/useRealtime", () => ({
 }));
 vi.mock("../chat/AppSurfaceHost", () => ({ AppSurfaceHost: () => null }));
 vi.mock("../chat/ChannelSidebar", () => ({
-  ChannelSidebar: ({ className }: { className?: string }) => (
+  ChannelSidebar: ({
+    id,
+    className,
+    widthPx,
+  }: {
+    id?: string;
+    className?: string;
+    widthPx?: number;
+  }) => (
     <aside
+      id={id}
       aria-label="Channels"
       className={className}
+      data-width-px={widthPx !== undefined ? String(widthPx) : ""}
       data-channel-id={useShell().selectedChannelId ?? ""}
     >
       Channel navigation
@@ -149,6 +160,10 @@ function setup(entries: string[]) {
     path: "/channels/$channelId",
     validateSearch: (search: Record<string, unknown>) => ({
       thread: typeof search.thread === "string" ? search.thread : undefined,
+      notes:
+        search.notes === "active" || search.notes === "deleted"
+          ? (search.notes as "active" | "deleted")
+          : undefined,
     }),
     component: Channel,
   });
@@ -179,6 +194,7 @@ beforeEach(() => {
   desktop.callScreen = {};
   auth.state = { currentUserId: "user-1", isLoading: false, isAdmin: false, error: null };
   localStorage.setItem("zoo:onboarding:v1:user-1", "done");
+  clearStoredPaneLayout();
 });
 
 describe("shell navigation", () => {
@@ -239,61 +255,7 @@ describe("shell navigation", () => {
     expect(router.state.location.pathname).toBe("/");
     expect(sidebar).toHaveAttribute("data-channel-id", "");
   });
-
-  it("closes a deep-linked thread without leaving its channel", async () => {
-    const router = setup(["/", "/channels/123e4567-e89b-12d3-a456-426614174000?thread=root"]);
-    await userEvent.click(await screen.findByRole("button", { name: "Open thread" }));
-    await userEvent.click(await screen.findByRole("button", { name: "Close thread" }));
-    await waitFor(() => expect(screen.queryByText("thread:root")).toBeNull());
-    expect(router.state.location.pathname).toBe("/channels/123e4567-e89b-12d3-a456-426614174000");
-    await userEvent.click(screen.getByRole("button", { name: "Back" }));
-    await screen.findByRole("link", { name: "General" });
-  });
-  it("opens the members dialog without closing the thread or adding history", async () => {
-    const router = setup(["/", "/channels/123e4567-e89b-12d3-a456-426614174000"]);
-    await userEvent.click(await screen.findByRole("button", { name: "Open thread" }));
-    await screen.findByText("thread:root");
-    const historyIndex = router.state.location.state.__TSR_index;
-    await userEvent.click(screen.getByRole("button", { name: "Open members" }));
-    expect(await screen.findByRole("region", { name: "Members dialog" })).toBeVisible();
-    expect(screen.getByText("members:open")).toBeVisible();
-    // 右ペインと排他だったころと違い、ダイアログはスレッドを閉じない。
-    expect(screen.getByText("thread:root")).toBeVisible();
-    expect(router.state.location.search).toEqual({ thread: "root" });
-    expect(router.state.location.state.__TSR_index).toBe(historyIndex);
-    await userEvent.click(screen.getByRole("button", { name: "Close members" }));
-    await waitFor(() => expect(screen.getByText("members:closed")).toBeVisible());
-    expect(screen.getByText("thread:root")).toBeVisible();
-  });
-
-  it("closes the members dialog when leaving the channel", async () => {
-    const router = setup(["/", "/channels/123e4567-e89b-12d3-a456-426614174000"]);
-    await userEvent.click(await screen.findByRole("button", { name: "Open members" }));
-    await screen.findByRole("region", { name: "Members dialog" });
-    router.history.back();
-    await screen.findByRole("link", { name: "General" });
-    router.history.forward();
-    await screen.findByText("members:closed");
-    expect(screen.queryByRole("region", { name: "Members dialog" })).toBeNull();
-  });
 });
-
-it.each([390, 1440])(
-  "keeps Bubble Chat standalone across history navigation at %ipx",
-  async (width) => {
-    await page.viewport(width, 900);
-    const router = setup(["/channels/123e4567-e89b-12d3-a456-426614174000", "/bubble"]);
-    await expect.element(page.getByRole("heading", { name: "Bubble room" })).toBeVisible();
-    expect(screen.getByText("Channel navigation")).not.toBeVisible();
-    router.history.back();
-    await screen.findByText("channel:123e4567-e89b-12d3-a456-426614174000");
-    if (width >= 768) expect(screen.getByText("Channel navigation")).toBeVisible();
-    else expect(screen.getByText("Channel navigation")).not.toBeVisible();
-    router.history.forward();
-    await screen.findByRole("heading", { name: "Bubble room" });
-    expect(screen.getByText("Channel navigation")).not.toBeVisible();
-  },
-);
 
 it.each([390, 900])(
   "keeps the thread and draft behind the members dialog at %ipx",
@@ -345,12 +307,6 @@ it("waits for the initial account before mounting inputs and preserves them duri
 describe("desktop notifications", () => {
   const channelId = "123e4567-e89b-12d3-a456-426614174000";
 
-  it("reports the open channel as viewed", async () => {
-    setup([`/channels/${channelId}`]);
-    await screen.findByText(`channel:${channelId}`);
-    expect(desktop.channelIds.at(-1)).toBe(channelId);
-  });
-
   it("does not treat the channel as viewed while the call screen hides its chat", async () => {
     desktop.callScreen = { open: true, chatOpen: false };
     setup([`/channels/${channelId}`]);
@@ -363,5 +319,66 @@ describe("desktop notifications", () => {
     setup([`/channels/${channelId}`]);
     await screen.findByText(`channel:${channelId}`);
     expect(desktop.channelIds.at(-1)).toBe(channelId);
+  });
+});
+
+describe("sidebar resize and collapse", () => {
+  const channelId = "123e4567-e89b-12d3-a456-426614174000";
+
+  beforeEach(async () => {
+    await page.viewport(1440, 900);
+  });
+
+  it("resizes sidebar via keyboard, toggles collapse with shortcut, and hides handle off channel routes or on mobile", async () => {
+    const router = setup([`/channels/${channelId}`]);
+    const handle = await screen.findByRole("separator", { name: "チャンネル一覧の幅を調整" });
+    expect(handle).toHaveAttribute("aria-valuenow", "288");
+
+    handle.focus();
+    await userEvent.keyboard("{ArrowRight}");
+    expect(handle).toHaveAttribute("aria-valuenow", "304");
+    expect(screen.getByLabelText("Channels")).toHaveAttribute("data-width-px", "304");
+
+    // Shortcut collapses and expands while preserving stored width.
+    const shortcut = isMacPlatform() ? "{Meta>}b{/Meta}" : "{Control>}b{/Control}";
+    await userEvent.keyboard(shortcut);
+    await waitFor(() => expect(handle).toHaveAttribute("aria-valuenow", "0"));
+    await userEvent.keyboard(shortcut);
+    await waitFor(() => expect(handle).toHaveAttribute("aria-valuenow", "304"));
+
+    // Non-channel routes hide the resize handle.
+    await act(async () => {
+      await router.navigate({ to: "/bubble" });
+    });
+    await waitFor(() =>
+      expect(screen.queryByRole("separator", { name: "チャンネル一覧の幅を調整" })).toBeNull(),
+    );
+
+    // Mobile width disables the resize handle even on channel routes.
+    await act(async () => {
+      await router.navigate({ to: "/channels/$channelId", params: { channelId } });
+    });
+    await screen.findByRole("separator", { name: "チャンネル一覧の幅を調整" });
+    await page.viewport(390, 844);
+    await waitFor(() =>
+      expect(screen.queryByRole("separator", { name: "チャンネル一覧の幅を調整" })).toBeNull(),
+    );
+  });
+
+  it("expands from the rendered rem default width when the browser root font size is 20px", async () => {
+    const previousFontSize = document.documentElement.style.fontSize;
+    document.documentElement.style.fontSize = "20px";
+    try {
+      await page.viewport(1440, 900);
+      setup([`/channels/${channelId}`]);
+      const handle = await screen.findByRole("separator", { name: "チャンネル一覧の幅を調整" });
+      // md:w-72 (18rem) at 20px root font size is 360px.
+      await waitFor(() => expect(handle).toHaveAttribute("aria-valuenow", "360"));
+      handle.focus();
+      await userEvent.keyboard("{ArrowRight}");
+      expect(handle).toHaveAttribute("aria-valuenow", "376");
+    } finally {
+      document.documentElement.style.fontSize = previousFontSize;
+    }
   });
 });

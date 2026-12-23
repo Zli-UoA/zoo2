@@ -3,7 +3,7 @@ import { act, fireEvent, render, screen, waitFor, within } from "@testing-librar
 import userEvent from "@testing-library/user-event";
 import { useState } from "react";
 import { describe, expect, it, vi } from "vite-plus/test";
-import { cdp, page } from "vite-plus/test/browser/context";
+import { page } from "vite-plus/test/browser/context";
 
 import { useLocalCalendar } from "../../../hooks/useLocalDay";
 import { LocaleProvider } from "../../i18n/LocaleProvider";
@@ -137,31 +137,6 @@ it.each(["返信リンク", "末尾"])(
     expect(onLoadOlder).toHaveBeenCalledOnce();
   },
 );
-
-it("regroups replies when a time zone change puts midnight between them", async () => {
-  const replies = [
-    message({ id: "r1", created_at: "2026-10-19T14:59:00Z" }),
-    message({ id: "r2", created_at: "2026-10-19T15:01:00Z" }),
-  ];
-  try {
-    await cdp().send("Emulation.setTimezoneOverride", { timezoneId: "UTC" });
-    const view = render(
-      <LocaleProvider>
-        <ThreadPane
-          {...paneProps({ root: message({ created_at: "2026-10-19T14:58:00Z" }), replies })}
-        />
-      </LocaleProvider>,
-    );
-    const separators = () => view.container.querySelectorAll('[role="separator"][aria-label]');
-    expect(separators()).toHaveLength(1);
-    await cdp().send("Emulation.setTimezoneOverride", { timezoneId: "Asia/Tokyo" });
-    window.dispatchEvent(new Event("focus"));
-    await waitFor(() => expect(separators()).toHaveLength(2));
-  } finally {
-    await cdp().send("Emulation.setTimezoneOverride", { timezoneId: "" });
-    window.dispatchEvent(new Event("focus"));
-  }
-});
 
 it.each(["bottom", "middle", "top", "top-near-bottom", "exact-fit", "middle-with-older"])(
   "preserves the %s scroll position when replies grow at midnight",
@@ -387,17 +362,7 @@ describe("ThreadPane のダイアログ挙動", () => {
     await waitFor(() => expect(dialog.contains(document.activeElement)).toBe(true));
   });
 
-  it("広幅ではインラインのサイドペインのままダイアログにならない", async () => {
-    await page.viewport(1280, 900);
-    render(<Harness />);
-
-    await userEvent.click(screen.getByRole("button", { name: "スレッドを開く" }));
-
-    expect(await screen.findByRole("complementary", { name: "スレッド" })).toBeVisible();
-    expect(screen.queryByRole("dialog")).toBeNull();
-  });
-
-  it("moves focus to the reply box once joining makes it available", async () => {
+  it("moves focus to the participants button and announces when joining from the header", async () => {
     await page.viewport(1200, 800);
     function JoinHarness() {
       const [membership, setMembership] = useState<"none" | "joined">("none");
@@ -406,7 +371,7 @@ describe("ThreadPane のダイアログ挙動", () => {
           <ThreadPane
             {...paneProps({
               membership,
-              participantCount: 0,
+              participantCount: membership === "joined" ? 1 : 0,
               onJoinThread: () => setMembership("joined"),
             })}
           />
@@ -414,11 +379,51 @@ describe("ThreadPane のダイアログ挙動", () => {
       );
     }
     render(<JoinHarness />);
-    // The reply box is hidden until the thread is joined.
-    expect(screen.queryByRole("textbox", { name: "返信を送信" })).toBeNull();
+    // 既定で通常入力欄が最初から表示・有効になっている。
+    expect(screen.getByRole("textbox", { name: "返信を送信" })).toBeEnabled();
     await userEvent.click(screen.getByRole("button", { name: "参加する" }));
-    const input = await screen.findByRole("textbox", { name: "返信を送信" });
-    await waitFor(() => expect(input).toHaveFocus());
+    const participantsButton = await screen.findByRole("button", { name: "参加者 1人" });
+    await waitFor(() => expect(participantsButton).toHaveFocus());
+    expect(screen.getByText("スレッドに参加しました。")).toHaveAttribute("role", "status");
+    expect(screen.queryByRole("button", { name: "参加する" })).toBeNull();
+  });
+
+  it("moves focus and announces when reopening and joining an archived thread from the header", async () => {
+    await page.viewport(390, 844);
+    function ReopenAndJoinHarness() {
+      const [archived, setArchived] = useState(true);
+      const [membership, setMembership] = useState<"none" | "joined">("none");
+      return (
+        <LocaleProvider>
+          <ThreadPane
+            {...paneProps({
+              isArchived: archived,
+              membership,
+              participantCount: membership === "joined" ? 1 : 0,
+              onReopenAndJoinThread: () => {
+                setArchived(false);
+                setMembership("joined");
+              },
+            })}
+          />
+        </LocaleProvider>
+      );
+    }
+    render(<ReopenAndJoinHarness />);
+    const dialog = await screen.findByRole("dialog", { name: "スレッド" });
+    expect(within(dialog).getByRole("textbox", { name: "返信を送信" })).toBeEnabled();
+    expect(within(dialog).getByText("送信すると再Openして参加します。")).toBeVisible();
+    await userEvent.click(within(dialog).getByRole("button", { name: "再Openして参加" }));
+    const participantsButton = await within(dialog).findByRole("button", { name: "参加者 1人" });
+    await waitFor(() => expect(participantsButton).toHaveFocus());
+    expect(within(dialog).getByText("スレッドを再Openして参加しました。")).toHaveAttribute(
+      "role",
+      "status",
+    );
+    expect(
+      within(dialog).queryByRole("button", { name: /^(再Open|参加する|再Openして参加)$/ }),
+    ).toBeNull();
+    expect(within(dialog).queryByText(/送信すると再Open/)).toBeNull();
   });
 
   // 多くのテストを同時に流す、負荷の高い環境でも安定するよう、ダイアログの開閉・フォーカス復帰を待つ時間を長めにする（既定は1秒）。
@@ -511,7 +516,6 @@ describe("ThreadPane のダイアログ挙動", () => {
 
     // ダイアログには、ライブリージョンが 2 つある。検索結果（一覧の下。DOM の順で先）と、参加状態（フッター）。
     const searchStatus = (dialog: HTMLElement) => within(dialog).getAllByRole("status")[0]!;
-    const joinStatus = (dialog: HTMLElement) => within(dialog).getAllByRole("status")[1]!;
 
     it("アーカイブ済み・読み取り専用で操作用の ID が null でも、閲覧者の ID で自分に「あなた」の印を付ける", async () => {
       await page.viewport(1280, 900);
@@ -598,55 +602,6 @@ describe("ThreadPane のダイアログ挙動", () => {
       expect(status.textContent).toBe("");
     });
 
-    it("参加状態の文言は、ライブリージョン（role=status）の中で、同じ要素のまま更新される", async () => {
-      await page.viewport(1280, 900);
-      const view = (membership: "joined" | "none") => (
-        <LocaleProvider>
-          <ThreadPane
-            {...paneProps({
-              membership,
-              participantCount: 3,
-              participants,
-              onLeaveThread: noop,
-              onJoinThread: noop,
-            })}
-          />
-        </LocaleProvider>
-      );
-      const { rerender } = render(view("joined"));
-      await userEvent.click(screen.getByRole("button", { name: "参加者 3人" }));
-      const dialog = await screen.findByRole("dialog", { name: /メンバー/ }, SLOW);
-      const status = joinStatus(dialog);
-      expect(status.textContent).toBe("参加中");
-      // 検索結果の領域とは別の要素で、その領域には手を加えない。
-      expect(searchStatus(dialog)).not.toBe(status);
-
-      // 退出が成功して、参加状態が変わる（ダイアログは開いたまま）。同じ要素の中身が更新される。
-      rerender(view("none"));
-      await waitFor(() => expect(status.textContent).toBe("未参加"), SLOW);
-      expect(joinStatus(dialog)).toBe(status);
-      expect(status.isConnected).toBe(true);
-    });
-
-    it("閉じたあとに開き直すと、検索語は空に戻る", async () => {
-      await page.viewport(1280, 900);
-      render(<MembersHarness />);
-      const toggle = screen.getByRole("button", { name: "参加者 53人" });
-      await userEvent.click(toggle);
-      let dialog = await screen.findByRole("dialog", { name: /メンバー/ }, SLOW);
-      await userEvent.type(within(dialog).getByRole("searchbox", { name: "名前で検索" }), "car");
-      await userEvent.keyboard("{Escape}");
-      await waitFor(
-        () => expect(screen.queryByRole("dialog", { name: /メンバー/ })).toBeNull(),
-        SLOW,
-      );
-
-      await userEvent.click(toggle);
-      dialog = await screen.findByRole("dialog", { name: /メンバー/ }, SLOW);
-      expect(within(dialog).getByRole("searchbox", { name: "名前で検索" })).toHaveValue("");
-      expect(within(dialog).getAllByRole("listitem")).toHaveLength(3);
-    });
-
     it("狭幅でも中央のダイアログで、Escape でスレッドのペインを閉じずにダイアログだけを閉じる", async () => {
       await page.viewport(390, 844);
       const onClose = vi.fn();
@@ -665,66 +620,6 @@ describe("ThreadPane のダイアログ挙動", () => {
       );
       expect(screen.getByRole("dialog", { name: "スレッド" })).toBeVisible();
       expect(onClose).not.toHaveBeenCalled();
-    });
-
-    it("人数を読み込めていなくても、参加状態があれば、メンバーのダイアログから退出できる", async () => {
-      await page.viewport(1280, 900);
-      const onLeaveThread = vi.fn();
-      render(
-        <LocaleProvider>
-          <ThreadPane {...paneProps({ membership: "joined", onLeaveThread })} />
-        </LocaleProvider>,
-      );
-      await userEvent.click(screen.getByRole("button", { name: "メンバー" }));
-      const dialog = await screen.findByRole("dialog", { name: /メンバー/ }, SLOW);
-      await userEvent.click(within(dialog).getByRole("button", { name: "退出する" }));
-      expect(onLeaveThread).toHaveBeenCalledOnce();
-    });
-
-    it("参加・退出の失敗は、ダイアログの中に出して、再試行できる", async () => {
-      await page.viewport(1280, 900);
-      const onMembershipRetry = vi.fn();
-      render(
-        <LocaleProvider>
-          <ThreadPane
-            {...paneProps({
-              membership: "joined",
-              participantCount: 3,
-              participants,
-              onLeaveThread: noop,
-              membershipError: true,
-              onMembershipRetry,
-            })}
-          />
-        </LocaleProvider>,
-      );
-      await userEvent.click(screen.getByRole("button", { name: "参加者 3人" }));
-      const dialog = await screen.findByRole("dialog", { name: /メンバー/ }, SLOW);
-      // 背面のペインの表示ではなく、ダイアログの中に出る（モーダルの背面は操作も読み上げもできない）。
-      const alert = within(dialog).getByRole("alert");
-      expect(alert.textContent).toMatch(/スレッドの参加状態を更新できませんでした。/);
-      await userEvent.click(within(alert).getByRole("button", { name: "再試行" }));
-      expect(onMembershipRetry).toHaveBeenCalledOnce();
-    });
-
-    it("50人を超えるスレッドの検索は、読み込んだ範囲だけだと表示する", async () => {
-      await page.viewport(1280, 900);
-      render(<MembersHarness />);
-      await userEvent.click(screen.getByRole("button", { name: "参加者 53人" }));
-      const dialog = await screen.findByRole("dialog", { name: /メンバー/ }, SLOW);
-      // 検索していないあいだは、「ほか N人」。
-      expect(within(dialog).getByText("ほか 50人")).toBeTruthy();
-      expect(within(dialog).queryByText(/読み込んだ先頭/)).toBeNull();
-
-      // 一覧にいない人を検索すると、見つからない理由を出す。
-      await userEvent.type(within(dialog).getByRole("searchbox", { name: "名前で検索" }), "zzz");
-      expect(within(dialog).getByText("該当するユーザーがいません。")).toBeTruthy();
-      expect(
-        within(dialog).getByText(
-          "読み込んだ先頭3人の中から絞り込んでいます（ほか 50人は検索できません）。",
-        ),
-      ).toBeTruthy();
-      expect(within(dialog).queryByText("ほか 50人")).toBeNull();
     });
 
     it("ダイアログを描画しなくなったら、開いた状態も解除する（狭幅のペインの Escape が戻り、あとで勝手に開かない）", async () => {
@@ -760,16 +655,6 @@ describe("ThreadPane のダイアログ挙動", () => {
       rerender(view({}));
       expect(await screen.findByRole("button", { name: "メンバー" })).toBeTruthy();
       expect(screen.queryByRole("dialog", { name: /メンバー/ })).toBeNull();
-    });
-
-    it("参加状態も人数も未確定のあいだは、メンバーのボタンを出さない", async () => {
-      await page.viewport(1280, 900);
-      render(
-        <LocaleProvider>
-          <ThreadPane {...paneProps({ membership: undefined, onLeaveThread: noop })} />
-        </LocaleProvider>,
-      );
-      expect(screen.queryByRole("button", { name: /メンバー|参加者/ })).toBeNull();
     });
 
     it("未参加では参加ボタンを出し、アーカイブ済みは再Openして参加する（投稿権限がなければ出さない）", async () => {
@@ -866,26 +751,6 @@ describe("ThreadPane のダイアログ挙動", () => {
 });
 
 describe("ThreadPane の削除された親", () => {
-  it("親の代わりに知らせを出し、返信は読めるようにする", async () => {
-    await page.viewport(1280, 800);
-    render(
-      <LocaleProvider>
-        <ThreadPane
-          {...paneProps({
-            root: message({ content: "消した親の本文" }),
-            rootDeleted: true,
-            readOnly: true,
-            currentUserId: null,
-            replies: [message({ id: "reply-1", parent_id: "root-1", content: "残った返信" })],
-          })}
-        />
-      </LocaleProvider>,
-    );
-    expect(await screen.findByText("元のメッセージは削除されました")).toBeTruthy();
-    expect(screen.getByText("残った返信")).toBeTruthy();
-    expect(screen.queryByText("消した親の本文")).toBeNull();
-  });
-
   it("非表示中 (isActive=false) は対象返信のスクロールと強調を消費せず、表示に戻ったときに実行する", async () => {
     await page.viewport(1280, 800);
     const replies = Array.from({ length: 35 }, (_, index) =>

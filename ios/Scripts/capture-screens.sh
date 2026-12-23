@@ -35,10 +35,7 @@ if [[ -d "$result" && ! -L "$result" ]]; then
     dir="$(dirname "$dir")"
   done
 fi
-# ScreenCaptureUITests が書き出す画像。
-names=(01-channels 02-conversation 03-conversation-dark 04-channel-details 05-direct-messages
-  06-notifications 07-profile 08-settings)
-
+names=()
 # Nix のシェルが入れる DEVELOPER_DIR・SDKROOT は macOS 用の SDK なので外し、`xcode-select` の Xcode を使う。
 unset DEVELOPER_DIR SDKROOT
 
@@ -96,7 +93,7 @@ trap 'exit 130' INT
 trap 'exit 143' TERM
 trap 'exit 129' HUP
 if ! prepare_simulator; then
-  echo "シミュレーターの起動準備に失敗しました。もう一度起動します（$udid）。" >&2
+  echo "シミュレーターの起動準備に失敗しました。もう一度起動します（${udid}）。" >&2
   prepare_simulator
 fi
 status_bar_set=1
@@ -122,6 +119,12 @@ if [[ "$status" -ne 0 ]]; then
   echo "画面の撮影に失敗しました（xcodebuild の終了コード ${status}）。結果: $result" >&2
   exit "$status"
 fi
+# テストが全画面の撮影を終えたときだけ一覧を書き出す。
+while IFS= read -r name; do
+  [[ "$name" =~ ^[a-z0-9][a-z0-9-]{0,119}$ ]] || exit 1
+  names+=("$name")
+done < "$stage/screens.txt"
+[[ ${#names[@]} -gt 0 ]] || exit 1
 missing=()
 for name in "${names[@]}"; do
   [[ -s "$stage/$name.png" ]] || missing+=("$name.png")
@@ -139,7 +142,7 @@ for name in "${names[@]}"; do
     exit 1
   fi
 done
-# 置き換えは 2 段階で行う。まず 8 枚すべてを出力先の一時ディレクトリーへコピーし、権限を整える。
+# 置き換えは 2 段階で行う。まず全画像を出力先の一時ディレクトリーへコピーし、権限を整える。
 # ここで失敗・中断しても、出力先の画像は変わらない。
 # 次に、既存の画像（リンクならリンクそのもの）を退避ディレクトリーへ移してから新しい画像を置く。
 # 途中で失敗・中断したら（変更禁止のフラグ、Ctrl-C など）、終了時に restore_output で失敗前の一式に戻す。

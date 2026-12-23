@@ -100,6 +100,8 @@ export function StoryRouter({
         searchRoute,
         catchUpRoute,
         appRoute,
+        createRoute({ getParentRoute: () => rootRoute, path: "zap" }),
+        createRoute({ getParentRoute: () => rootRoute, path: "zap/$appId" }),
         consentRoute,
       ]),
       history: createMemoryHistory({ initialEntries: entriesKey.split("\n") }),

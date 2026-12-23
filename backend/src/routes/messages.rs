@@ -2,7 +2,7 @@ use axum::{
     Json, Router,
     extract::{Path, Query, State},
     http::HeaderMap,
-    routing::{patch, post},
+    routing::{get, patch, post},
 };
 use serde::{Deserialize, Serialize};
 use std::time::Instant;
@@ -53,7 +53,7 @@ pub struct CreateMessageRequest {
     /// 作成では 0 だけ（省略できる）。
     #[serde(default)]
     pub revision: Option<i64>,
-    /// 暗号化チャンネルのメンション（平文。通知と Web Push の宛先だけに使う）。
+    /// 暗号化チャンネルのメンション（平文。通知・Web Push の宛先と、スレッド返信での自動参加に使う）。
     /// 平文チャンネルでは使わず、今までどおり本文から作る（docs/e2ee.md の「機能ごとの扱い」）。
     #[serde(default)]
     pub mentions: Option<e2ee_channels::Mentions>,
@@ -228,7 +228,14 @@ impl From<MessageReaction> for ReactionResponse {
 
 pub fn router() -> Router<AppState> {
     Router::new()
-        .route("/api/messages", post(create_message).get(list_messages))
+        .route(
+            "/api/messages",
+            get(list_messages)
+                .layer(axum::middleware::map_response(
+                    crate::routes::response::sensitive,
+                ))
+                .post(create_message),
+        )
         .route(
             "/api/messages/{id}",
             patch(update_message).delete(delete_message),
@@ -551,9 +558,8 @@ pub(crate) async fn idempotent_existing_message_in_snapshot(
     Err(AppError::Conflict("Idempotency key already used".into()))
 }
 
-/// `code` of the 403 for a reply to a thread that tracks participants, from someone who has not
-/// joined it. Joining (after reopening an archived thread) lets the same reply go through.
-pub const THREAD_JOIN_REQUIRED_CODE: &str = "THREAD_JOIN_REQUIRED";
+/// `code` of the 403 for a reply to a thread from a user who is not a member of the (public) channel. Joining the channel lets the same reply go through.
+pub const CHANNEL_JOIN_REQUIRED_CODE: &str = "CHANNEL_JOIN_REQUIRED";
 
 fn same_forwarded_message_ids(a: &[String], b: &[String]) -> bool {
     a.len() == b.len()
@@ -563,20 +569,6 @@ fn same_forwarded_message_ids(a: &[String], b: &[String]) -> bool {
                 _ => lhs == rhs,
             }
         })
-}
-
-/// Reply gate lookup (`$1` = thread root, `$2` = author): whether the thread has participant
-/// rows and whether the author is joined. Shared with the scale test so it measures exactly the
-/// SQL the write path runs.
-///
-/// Both terms are bounded independent of other threads' rows. `joined` is one primary-key probe
-/// on (thread_id,user_id). `tracked` only asks whether any row exists, as a scalar subquery with
-/// a real `ORDER BY user_id LIMIT 1`: inside `EXISTS` the planner drops the `ORDER BY`, and for a
-/// thread that holds a few percent of the table it then chose a sequential scan that skipped
-/// every other thread's rows. With the `LIMIT` kept, it reads the first index entry of this
-/// thread instead.
-pub fn reply_participation_sql() -> &'static str {
-    "SELECT json_build_object('tracked',(SELECT true FROM thread_participants WHERE thread_id=$1 ORDER BY user_id LIMIT 1) IS NOT NULL,'joined',EXISTS(SELECT 1 FROM thread_participants WHERE thread_id=$1 AND user_id=$2 AND left_at IS NULL))::text"
 }
 
 /// 返信のルート行ロック待ちがタイムアウトしたときは、接続を握ったまま待ち続けず 503 で返す。
@@ -917,7 +909,7 @@ pub(crate) async fn create_message_impl(
             }
 
             // HeadObject による実体検証
-            crate::storage::verify_uploaded_object(
+            citadel_media::storage::verify_uploaded_object(
                 &state.s3_client,
                 &state.config.s3.bucket,
                 &att.storage_key,
@@ -930,7 +922,7 @@ pub(crate) async fn create_message_impl(
             let metadata = if sender.is_some() {
                 None
             } else {
-                crate::storage::verify::uploaded_image_metadata(
+                citadel_media::storage::verify::uploaded_image_metadata(
                     &state.s3_client,
                     &state.config.s3.bucket,
                     &att.storage_key,
@@ -945,6 +937,15 @@ pub(crate) async fn create_message_impl(
     }
 
     let conn_began = Instant::now();
+    #[cfg(test)]
+    let pool_timer = Instant::now();
+    #[cfg(test)]
+    let mut bench_connection = db.connection().await?;
+    #[cfg(test)]
+    let pool_ms = pool_timer.elapsed().as_secs_f64() * 1000.;
+    #[cfg(test)]
+    let mut tx = bench_connection.transaction().await?;
+    #[cfg(not(test))]
     let mut tx = db.transaction().await?;
     crate::notifications::emit_timing("conn_acquire", &id, conn_began);
     crate::apps::events::actor_context(&mut tx, &auth_user.id).await?;
@@ -1015,6 +1016,8 @@ pub(crate) async fn create_message_impl(
                                 && crate::apps::grants::is_context_limit(&err) =>
                         {
                             let _ = tx.rollback().await;
+                            #[cfg(test)]
+                            drop(bench_connection);
                             let mut retry_db = state.db.clone();
                             if let Some(msg_res) = stored_retry(
                                 &mut retry_db,
@@ -1108,7 +1111,6 @@ pub(crate) async fn create_message_impl(
     }
     // スレッド親メッセージ検証
     let mut parent_author_id: Option<String> = None;
-    let mut thread_root_id: Option<String> = None;
     if let Some(ref parent_id) = payload.parent_id {
         Uuid::parse_str(parent_id).map_err(|_| {
             AppError::BadRequest(format!("parent_id is not a valid UUID: {parent_id}"))
@@ -1147,11 +1149,8 @@ pub(crate) async fn create_message_impl(
             }
         }
 
-        // Like a channel, replying needs membership: join the thread first. The first reply
-        // creates the thread, so only threads that already track participants are gated.
-        // The target is the one join/leave act on (the requested ID until a staged migration has
-        // moved the thread), and the row is locked as a leave does, so a leave and a reply serialize.
-        // Lock order matches thread_operation: the canonical root first, then the join target.
+        // Lock order matches thread_operation: the canonical root first, then the resolved thread
+        // root (which equals `parent_id` until a staged migration has moved the thread).
         // 同じルートへの同時返信が増えると、ロック待ちの間も DB 接続を占有し続ける。
         // lock_timeout は待ちを「1回のロック取得」単位でしか計時しないため、連鎖する
         // 同時返信では待ち全体が 5 秒を超えても打ち切られない。statement_timeout で
@@ -1167,14 +1166,17 @@ pub(crate) async fn create_message_impl(
         )
         .await
         .map_err(reply_lock_error)?;
-        let gate = crate::apps::one(&mut tx,
+        let target_root = crate::apps::one(&mut tx,
             "SELECT json_build_object('id',CASE WHEN (SELECT phase FROM thread_rollout WHERE id)='collecting' OR ((SELECT phase FROM thread_rollout WHERE id)='normalizing' AND NOT EXISTS(SELECT 1 FROM thread_migration_completed done WHERE done.thread_id=thread_root($1))) THEN $1 ELSE thread_root($1) END)::text",
             &[parent_id.as_str()]).await?;
-        let gate_root = gate["id"].as_str().unwrap_or(parent_id.as_str()).to_owned();
+        let target_root_id = target_root["id"]
+            .as_str()
+            .unwrap_or(parent_id.as_str())
+            .to_owned();
         crate::apps::query(
             &mut tx,
             "SELECT '{}'::text FROM messages WHERE id=$1 FOR NO KEY UPDATE",
-            &[gate_root.as_str()],
+            &[target_root_id.as_str()],
         )
         .await
         .map_err(reply_lock_error)?;
@@ -1184,66 +1186,28 @@ pub(crate) async fn create_message_impl(
             .exec(&mut tx)
             .await?;
         crate::notifications::emit_timing("root_lock", &id, root_lock_began);
-        let participation = crate::apps::one(
-            &mut tx,
-            reply_participation_sql(),
-            &[gate_root.as_str(), auth_user.id.as_str()],
-        )
-        .await?;
-        // Bots (Apps API) have no way to join a thread, so they are not gated.
-        if participation["tracked"] == true && participation["joined"] != true && !bot_actor {
-            // A concurrent request with the same ID may have committed (and its author then left)
-            // while this one waited for the root lock. That is a retry of a stored post, not a
-            // new reply, so return it instead of refusing.
-            let _ = tx.rollback().await;
-            if supplied_id.is_some() {
-                let mut retry_db = state.db.clone();
-                match stored_retry(
-                    &mut retry_db,
-                    payload.app_unjoined.as_ref(),
-                    state.config.dev_auth_enabled,
-                    &id,
-                    &auth_user.id,
-                    &payload.channel_id,
-                    &payload.content,
-                    payload.parent_id.as_deref(),
-                    &payload.kind,
-                    payload.broadcast,
-                    payload.metadata.as_ref(),
-                    &attachment_ids,
-                    &forwarded_ids,
-                    payload.mcp_app_name.is_some(),
-                )
-                .await
-                {
-                    Ok(Some(msg_res)) => {
-                        let mut headers = HeaderMap::new();
-                        // Lets a test tell this branch from the ordinary path of the same answer.
-                        if state.config.dev_auth_enabled {
-                            headers.insert("X-Test-Fallback", "thread-join-retry".parse().unwrap());
-                        }
-                        return Ok((headers, Json(ApiResponse::new(msg_res, None))));
-                    }
-                    // Not a retry of this author's stored post. A reused ID that belongs to
-                    // someone else (409) or to another channel (404) must not reveal that the
-                    // ID exists to a non-participant, so it falls through to the 403 below.
-                    Ok(None) | Err(AppError::Conflict(_) | AppError::NotFound(_)) => {}
-                    Err(error) => return Err(error),
-                }
+
+        // 公開チャンネルの非メンバーは、明示的な参加・再Openができない（`thread_operation`）。
+        // 返信の自動参加でこの制約を回避させないため、スレッドへの返信はチャンネルのメンバーに限る
+        // （トップレベルの投稿と App Bot は従来どおり）。確認は channel_user の主キー 1 回。
+        if !bot_actor {
+            let member = crate::apps::one(
+                &mut tx,
+                "SELECT json_build_object('member',EXISTS(SELECT 1 FROM channel_user WHERE channel_id=$1 AND user_id=$2))::text",
+                &[payload.channel_id.as_str(), auth_user.id.as_str()],
+            )
+            .await?;
+            if member["member"] != true {
+                return Err(AppError::Coded {
+                    status: axum::http::StatusCode::FORBIDDEN,
+                    code: CHANNEL_JOIN_REQUIRED_CODE,
+                    message: "Join the channel before replying to this thread".into(),
+                    extra: serde_json::Map::new(),
+                });
             }
-            // Clients decide on `code` (a changed or translated message cannot break them). The message
-            // text stays as it was: clients released before the code existed match it instead.
-            return Err(AppError::Coded {
-                status: axum::http::StatusCode::FORBIDDEN,
-                code: THREAD_JOIN_REQUIRED_CODE,
-                message: "Join the thread before replying".into(),
-                extra: serde_json::Map::new(),
-            });
         }
 
         parent_author_id = Some(parent.user_id);
-        // thread_participants のキーは正規化済みのルート (#447)。ゲートの対象と同じ ID を使う。
-        thread_root_id = Some(gate_root);
     }
 
     let forwarded_ids = forwards::verify_forward_sources(
@@ -1263,13 +1227,7 @@ pub(crate) async fn create_message_impl(
             .unwrap_or_else(|_| id.clone());
         crate::slack::lock_message_id_reservation(&mut tx, std::slice::from_ref(&canonical_id))
             .await?;
-        let reserved = crate::apps::query(
-            &mut tx,
-            "SELECT json_build_object('ok', true)::text FROM slack_forward_targets WHERE message_id = $1",
-            &[canonical_id.as_str()],
-        )
-        .await?;
-        if !reserved.is_empty() {
+        if crate::slack::reserved(&mut tx, &canonical_id).await? {
             return Err(AppError::Conflict("Message ID is reserved".into()));
         }
     }
@@ -1349,6 +1307,8 @@ pub(crate) async fn create_message_impl(
         Ok(_) => Message::get_by_id(&mut tx, id.as_str()).await?,
         Err(err) if supplied_id.is_some() && AppError::is_unique_violation(&err, None) => {
             let _ = tx.rollback().await;
+            #[cfg(test)]
+            drop(bench_connection);
             let mut retry_db = state.db.clone();
             for _ in 0..10 {
                 tokio::time::sleep(tokio::time::Duration::from_millis(20)).await;
@@ -1378,27 +1338,48 @@ pub(crate) async fn create_message_impl(
         Err(err) => return Err(AppError::from(err)),
     };
 
-    // 添付ファイルの紐付け (条件付き原子的 UPDATE)
-    for (att_id, metadata) in &verified_attachments {
-        let rows = toasty::sql::query(
-            "UPDATE attachments SET message_id = $1, width = NULLIF($5,'')::integer, height = NULLIF($6,'')::integer, blurhash = NULLIF($7,''), is_sensitive = is_sensitive OR $8::boolean OR (SELECT is_nsfw FROM channels WHERE id=$4)
-             WHERE id = $2 AND uploader_id = $3 AND channel_id = $4
-               AND message_id IS NULL
-               AND created_at > (now() AT TIME ZONE 'UTC') - INTERVAL '23 hours'
-             RETURNING id",
+    // 返信の INSERT が確定した直後に、投稿者の参加（退出済みなら再参加）とアーカイブ解除を同一トランザクションで保証する。
+    // DB トリガー `update_thread_activity` は `created_at >= transaction_timestamp()` でライブ判定するため、
+    // アプリサーバーと DB サーバーの時計がずれていても再参加・再Open が落ちないようここで補正する
+    // （トリガーがすでに反映済みなら WHERE 条件で 0 行更新の no-op）。
+    // 同じ投稿 ID の再送はトランザクション開始前の `stored_retry` か、一意制約競合の rollback で返るためここには来ない。
+    if let Some(ref root_id) = message.parent_id {
+        toasty::sql::statement(
+            "INSERT INTO thread_participants(thread_id, user_id) VALUES ($1, $2) \
+             ON CONFLICT (thread_id, user_id) DO UPDATE \
+               SET left_at = NULL, \
+                   joined_at = now() AT TIME ZONE 'UTC', \
+                   updated_at = now() AT TIME ZONE 'UTC' \
+               WHERE thread_participants.left_at IS NOT NULL",
         )
-        .bind(&id)
-        .bind(att_id)
-        .bind(&auth_user.id)
-        .bind(&payload.channel_id)
-        .bind(metadata.as_ref().map(|m| m.width.to_string()).unwrap_or_default())
-        .bind(metadata.as_ref().map(|m| m.height.to_string()).unwrap_or_default())
-        .bind(metadata.as_ref().map(|m| m.blurhash.as_str()).unwrap_or_default())
-        .bind((payload.sensitive || payload.sensitive_attachment_ids.contains(att_id)).to_string())
+        .bind(root_id.as_str())
+        .bind(auth_user.id.as_str())
         .exec(&mut tx)
         .await?;
+        toasty::sql::statement(
+            "UPDATE messages \
+                SET thread_archive_at = NULL, \
+                    thread_activity_at = GREATEST(thread_activity_at, created_at, now() AT TIME ZONE 'UTC') \
+              WHERE id = $1 AND thread_archive_at IS NOT NULL",
+        )
+        .bind(root_id.as_str())
+        .exec(&mut tx)
+        .await?;
+    }
 
-        if rows.len() != 1 {
+    // 添付ファイルの紐付け (条件付き原子的 UPDATE)
+    for (att_id, metadata) in &verified_attachments {
+        let attachment = citadel_media::MessageAttachment {
+            id: att_id,
+            message_id: &id,
+            uploader_id: &auth_user.id,
+            channel_id: &payload.channel_id,
+            width: metadata.as_ref().map(|m| m.width),
+            height: metadata.as_ref().map(|m| m.height),
+            blurhash: metadata.as_ref().map(|m| m.blurhash.as_str()),
+            sensitive: payload.sensitive || payload.sensitive_attachment_ids.contains(att_id),
+        };
+        if !citadel_media::attach_verified_upload(&mut tx, attachment).await? {
             let _ = tx.rollback().await;
             return Err(AppError::BadRequest(format!(
                 "Failed to attach file {att_id}: conflict, already attached, or expired"
@@ -1407,12 +1388,14 @@ pub(crate) async fn create_message_impl(
     }
 
     let notifications = if notify {
+        // thread_participants と返信通知のキーは INSERT 後の正規化済み `message.parent_id` にそろえる
+        // （collecting では直接の親、normalizing / ready では最上位ルート）。
         crate::notifications::create_message_notifications(
             &mut tx,
             &message,
             auth_user.id.as_str(),
             parent_author_id.as_deref(),
-            thread_root_id.as_deref(),
+            message.parent_id.as_deref(),
             payload.mentions.as_ref(),
         )
         .await?
@@ -1420,7 +1403,11 @@ pub(crate) async fn create_message_impl(
         Vec::new()
     };
 
-    // 参加していないチャンネルへの投稿は、最後に待つロック（スレッドの親・投稿 ID の予約・添付の行）の後、
+    let txid = get_current_txid(&mut tx).await?;
+    #[cfg(test)]
+    let enqueue_timer = Instant::now();
+    crate::push::worker::events(&mut tx, &notifications).await?;
+    // 参加していないチャンネルへの投稿は、最後に待つロック（スレッドの親・投稿 ID の予約・添付の行・通知投入）の後、
     // コミットの前に、トークンと文脈の期限を確かめ直す。失効・期限切れなら、投稿・監査・使用回数をまとめて
     // ロールバックする（401・403）。
     if unjoined_checked && let Some(unjoined) = &payload.app_unjoined {
@@ -1432,9 +1419,13 @@ pub(crate) async fn create_message_impl(
         )
         .await?;
     }
-    let txid = get_current_txid(&mut tx).await?;
     let commit_began = Instant::now();
     let commit_result = tx.commit().await;
+    #[cfg(test)]
+    {
+        drop(bench_connection);
+        crate::push::worker::budget::record(pool_ms, enqueue_timer.elapsed().as_secs_f64() * 1000.);
+    }
     crate::notifications::emit_timing("commit", &id, commit_began);
     if let Err(err) = commit_result {
         if supplied_id.is_some() && AppError::is_unique_violation(&err, None) {
@@ -1474,7 +1465,7 @@ pub(crate) async fn create_message_impl(
         let gate = get_or_create_test_gate(&gate_key);
         gate.notify_waiters();
     }
-    crate::push::dispatch(state.clone(), notifications);
+    crate::push::dispatch(state.clone(), notifications).await;
 
     let mut response = MessageResponse::from(message);
     if sender.is_some() {
@@ -1562,8 +1553,8 @@ pub(crate) async fn update_message(
         // 進めた revision との競合（409）より先に返す。コミットの前の確かめ直しも残す。
         crate::apps::grants::after_row_lock(
             &mut tx,
-            &unjoined.credential_id,
-            &unjoined.installation_id,
+            unjoined.credential_id(),
+            unjoined.installation_id(),
             !live.is_empty(),
             AppError::NotFound(format!("Message not found: {id}")),
             Some((unjoined, &message.channel_id, state.config.dev_auth_enabled)),
@@ -1646,9 +1637,8 @@ pub(crate) async fn update_message(
     if current.encrypted && row["legacy"] == true {
         return Err(e2ee_channels::legacy_immutable());
     }
-    let now = crate::models::now_utc_millis();
-
     if current.encrypted {
+        let now = crate::models::now_utc_millis();
         if !payload.content.is_empty() {
             return Err(e2ee_channels::plaintext_forbidden());
         }
@@ -1709,8 +1699,13 @@ pub(crate) async fn update_message(
             };
             validate_message_content_with_options(&payload.content, has_extras)?;
         }
+        // 表示用の updated_at はミリ秒。Slack 取り込み済みの投稿だけ、遅着判定に同じ時計の元の時刻を残す。
+        let now = jiff::Timestamp::now()
+            .to_zoned(jiff::tz::TimeZone::UTC)
+            .datetime();
         toasty::sql::statement(
-            "UPDATE messages SET content = $2, updated_at = $3::timestamp, revision = revision + 1
+            "UPDATE messages SET content = $2, updated_at = $3::timestamp, revision = revision + 1,
+               import_local_edited_at = CASE WHEN import_version IS NOT NULL THEN $3::timestamp END
              WHERE id = $1",
         )
         .bind(id.as_str())
@@ -1720,12 +1715,7 @@ pub(crate) async fn update_message(
         .await?;
         // 本文を書き換えたので、Slack の同期が補ったファイル名の行も投稿者の文字として扱い、
         // 添付を取得できたときに本文から外さない
-        toasty::sql::statement(
-            "UPDATE slack_files SET in_content = false WHERE message_id = $1 AND in_content",
-        )
-        .bind(id.as_str())
-        .exec(&mut tx)
-        .await?;
+        crate::slack::retain_file_names(&mut tx, &id).await?;
     }
 
     // 最後のロック（投稿・添付の行）を待った後、コミットの前に、トークンと文脈の期限を確かめ直す。
@@ -2202,9 +2192,10 @@ pub(crate) async fn add_reaction_with_validated_remote_emoji(
     };
 
     let txid = get_current_txid(&mut tx).await?;
+    crate::push::worker::events(&mut tx, &notifications).await?;
     tx.commit().await?;
 
-    crate::push::dispatch(state.clone(), notifications);
+    crate::push::dispatch(state.clone(), notifications).await;
     Ok(Json(ApiResponse::new(
         ReactionResponse::from(reaction),
         txid,

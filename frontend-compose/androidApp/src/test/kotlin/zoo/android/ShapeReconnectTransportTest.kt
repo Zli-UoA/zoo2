@@ -116,7 +116,7 @@ class ShapeReconnectTransportTest {
                 }
             }
             val engine = SessionHttpEngine {
-                config { sslSocketFactory(clientTls.sslSocketFactory(), clientTls.trustManager) }
+                sslSocketFactory(clientTls.sslSocketFactory(), clientTls.trustManager)
             }
             val http = HttpClient(engine) { install(HttpTimeout) }
             val platform = object : Platform {

@@ -288,6 +288,31 @@ internal class ConnectedScreenState(
     private data class DmSelection(val members: Set<String>, val encrypted: Boolean)
     private val pendingDms = mutableStateMapOf<DmSelection, Row>()
 
+    /** DM を作る（あれば返る）か開く。一覧に届くまでの間も、同じ宛先なら同じ DM を使う。 */
+    private suspend fun openDm(selection: DmSelection) {
+        // 作成を待つ間に別の画面へ移っていたら、DM の登録だけして移動しない（あとから選んだ画面を優先する）。
+        val startedAt = app.env.path
+        val startedOverlay = overlay
+        clearSyncedDms(app.repo.channels.rows.value, app.repo.members.rows.value)
+        val channel = pendingDms[selection] ?: app.createDm(selection.members, selection.encrypted).also {
+            // 一覧に届く前に開いた DM でも、下書きを端末に保存しない（開く前に登録する）。
+            it.text("id").takeIf(String::isNotBlank)?.let(memoryOnlyDraftChannels::add)
+            pendingDms[selection] = it
+        }
+        if (app.env.path != startedAt || overlay != startedOverlay) return
+        overlay = null
+        platform.navigate("/channels/${channel.text("id").encodeURLParameter()}")
+    }
+
+    /** サイドバーの「自分（メモ）」から、自分自身との DM を作って開く。 */
+    private fun openSelfDm() {
+        if (saving) return
+        request {
+            saving = true
+            try { openDm(DmSelection(setOf(app.config.userId), false)) } finally { saving = false }
+        }
+    }
+
     fun pendingDm(id: String?): Row? = pendingDms.values.firstOrNull { it.text("id") == id }
 
     fun clearSyncedDms(channels: List<Row>, memberships: List<Row>) {
@@ -1309,12 +1334,13 @@ internal class ConnectedScreenState(
         }
     }
 
-    suspend fun loadThread(id: String, operation: String? = null) {
+    /** `refreshList` が false のときは、参加中スレッドの一覧を読み直さない（続く操作のあとに 1 回だけ読み直す）。 */
+    suspend fun loadThread(id: String, operation: String? = null, refreshList: Boolean = true) {
         val path = "/api/threads/${id.encodeURLParameter()}"
         val result = if (operation == null) app.api.request(path)
             else app.api.request("$path/$operation", "POST")
         if (app.thread == id) threadDetails = result.jsonObject.nested("data")
-        if (operation != null) joinedThreads.refresh()
+        if (operation != null && refreshList) joinedThreads.refresh()
     }
 
     fun threadSettings(threadId: String, canManage: Boolean, member: Boolean): List<SettingsGroup> {
@@ -1322,17 +1348,24 @@ internal class ConnectedScreenState(
         val joined = detail.text("membership") == "joined"
         val archived = detail.present("thread_archive_at")
         return listOf(SettingsGroup(app.t("threads.title"), buildList {
-            if (archived && canManage) add(SettingsEntry.Destination("thread-unarchive", app.t("android.thread.reopen")))
-            else if (!archived && member)
+            if (archived && canManage) {
+                if (!joined) add(SettingsEntry.Destination("thread-reopen-and-join", app.t("threads.reopenAndJoin")))
+                add(SettingsEntry.Destination("thread-unarchive", app.t("threads.reopen")))
+            } else if (!archived && member) {
                 add(SettingsEntry.Destination(if (joined) "thread-leave" else "thread-join", if (joined) app.t("members.leave") else app.t("members.join")))
+            }
             add(SettingsEntry.Destination("thread-members", app.t("bubbleChat.participants"), detail.text("participant_count").ifBlank { null }))
         }))
     }
 
-    fun channelSections(channels: List<Row>, users: Map<String, Row>, members: List<Row>): List<ChannelSection> {
+    /** [includeSelfDmRow] は、サイドバーの一覧だけで true にする（共有先では、作る前のセルフ DM を選べない）。 */
+    fun channelSections(
+        channels: List<Row>, users: Map<String, Row>, members: List<Row>, includeSelfDmRow: Boolean = false,
+    ): List<ChannelSection> {
         val threads = joinedThreads.byChannel()
         return channelSections(channels, users, members, app.config.userId, app.env.locale, app.config.apiBaseUrl, pins,
             hasUnread = { app.channelReadPositions[it]?.hasUnread == true },
+            includeSelfDmRow = includeSelfDmRow,
             threads = { id ->
                 threads[id].orEmpty().map {
                     ChannelThreadItem(it.id, it.content.lineSequence().firstOrNull { line -> line.isNotBlank() }?.trim()
@@ -1692,7 +1725,10 @@ internal class ConnectedScreenState(
         }
 
     fun settingsDetail(env: Environment, notificationOptions: List<SettingsEntry>): AndroidScreen {
-        if (overlay == "call-audio") return AndroidScreen.SettingsDetail(app.t("call.audioProcessingTitle"), callAudioGroups())
+        if (overlay == "call-audio") return AndroidScreen.SettingsDetail(
+            app.t("call.audioProcessingTitle"), callAudioGroups(),
+            prepareMicTest = if (phone.call == null) phone::prepareMicTest else null,
+        )
         val (title, entries) = when (overlay) {
             "theme" -> app.t("theme.title") to themeChoices()
                 .map { SettingsEntry.Destination("theme:${it.first}", it.second, if (env.theme == it.first) app.t("dms.selected") else null) }
@@ -1744,7 +1780,7 @@ internal class ConnectedScreenState(
                 screen is AndroidScreen.Home || screen is AndroidScreen.Post || screen is AndroidScreen.Profile,
                 channelId.isNotBlank() && app.isEncryptedChannel(channelId))
             is AndroidUiAction.Navigate -> navigateTab(action.page)
-            is AndroidUiAction.OpenChannel -> {
+            is AndroidUiAction.OpenChannel -> if (action.id == SelfDmPendingId) openSelfDm() else {
                 overlay = null
                 platform.navigate("/channels/${action.id.encodeURLParameter()}")
                 // 分割表示で開いているスレッドの親を選んだときは、パスが変わらないのでスレッドを明示的に閉じる。
@@ -1881,8 +1917,10 @@ internal class ConnectedScreenState(
                 "add-member" -> if (channel != null) addMember(channel, action.id)
                 "browse" -> { overlay = null; platform.navigate("/channels/${action.id.encodeURLParameter()}") }
                 "dm" -> {
+                    // 自分自身との DM（メモ用）は、ほかの人と組み合わせず、単独でだけ選べる。
                     if (action.id in dmTargets) dmTargets -= action.id
-                    else if (dmTargets.size < 9) dmTargets += action.id
+                    else if (action.id == app.config.userId) dmTargets = setOf(action.id)
+                    else if (dmTargets.size < 9) dmTargets = dmTargets - app.config.userId + action.id
                 }
                 else -> Unit
             }
@@ -1896,15 +1934,7 @@ internal class ConnectedScreenState(
                 action.id == "submit-dm" && dmTargets.isNotEmpty() && !saving -> request {
                     saving = true
                     try {
-                        clearSyncedDms(app.repo.channels.rows.value, app.repo.members.rows.value)
-                        val selection = DmSelection(dmTargets, encryptedDm)
-                        val channel = pendingDms[selection] ?: app.createDm(selection.members, selection.encrypted).also {
-                            // 一覧に届く前に開いた DM でも、下書きを端末に保存しない（開く前に登録する）。
-                            it.text("id").takeIf(String::isNotBlank)?.let(memoryOnlyDraftChannels::add)
-                            pendingDms[selection] = it
-                        }
-                        overlay = null
-                        platform.navigate("/channels/${channel.text("id").encodeURLParameter()}")
+                        openDm(DmSelection(dmTargets, encryptedDm))
                     } finally { saving = false }
                 }
                 action.id == "channel-private" -> {
@@ -1920,6 +1950,18 @@ internal class ConnectedScreenState(
                 }
                 action.id == "leave" && channel != null -> leaveTarget = channelId to null
                 action.id == "thread-leave" && channel != null && app.thread != null -> leaveTarget = channelId to app.thread
+                action.id == "thread-reopen-and-join" -> app.thread?.let { id ->
+                    request {
+                        // 再Openと参加を続けて行い、一覧の読み直しは 1 回にまとめる。再Openだけ成功して参加が失敗しても、
+                        // 再Openの結果（threadDetails）は反映済みで、一覧も読み直す。
+                        try {
+                            loadThread(id, "unarchive", refreshList = false)
+                            loadThread(id, "join", refreshList = false)
+                        } finally {
+                            joinedThreads.refresh()
+                        }
+                    }
+                }
                 action.id in setOf("thread-join", "thread-unarchive") ->
                     app.thread?.let { id -> request { loadThread(id, action.id.removePrefix("thread-")) } }
                 action.id in setOf("pin", "unpin") && channel != null -> request {
@@ -2081,7 +2123,9 @@ internal class ConnectedScreenState(
             AndroidUiAction.SpeakerCall -> phone.speaker()
             AndroidUiAction.ToggleCamera -> phone.toggleCamera()
             AndroidUiAction.SwitchCamera -> phone.switchCamera()
+            AndroidUiAction.ExitVideoFullscreen -> phone.exitVideoFullscreen()
             AndroidUiAction.DismissCameraError -> phone.clearCameraError()
+            is AndroidUiAction.SetCallQuality -> phone.changeVideoQuality(action.mode)
             is AndroidUiAction.WatchCallDiagnostics -> phone.watchDiagnostics(action.on)
             is AndroidUiAction.InviteToCall -> phone.inviteToChannelCall(action.userId)
             is AndroidUiAction.CancelCallInvite -> phone.cancelChannelInvite(action.id)
@@ -2539,6 +2583,15 @@ internal class ConnectedScreenState(
                 val index = outgoing.indexOf(pending)
                 if (serverAccepted && index >= 0) outgoing[index] = pending.copy(entry = entry.copy(delivery = EntryDelivery.AwaitingSync))
                 else outgoing.remove(pending)
+                // 返信送信でサーバー側が自動参加・自動再Openするため、開いているスレッド詳細と一覧を同期する。
+                if (!homePost && parent != null) {
+                    app.scope.launch {
+                        try { loadThread(parent) }
+                        catch (cancelled: CancellationException) { throw cancelled }
+                        catch (_: Exception) { }
+                        joinedThreads.refresh()
+                    }
+                }
             } catch (cancelled: CancellationException) { throw cancelled }
             catch (_: Exception) {
                 val index = outgoing.indexOf(pending)

@@ -1,3 +1,5 @@
+#[path = "support/test_db.rs"]
+mod test_db;
 use axum::{
     body::{Body, to_bytes},
     http::{Request, StatusCode},
@@ -904,14 +906,14 @@ async fn test_dm_validation_errors() -> anyhow::Result<()> {
     let resp = app.clone().oneshot(req).await?;
     assert_eq!(resp.status(), StatusCode::BAD_REQUEST);
 
-    // 2. target_user_ids に自身が含まれている
+    // 2. グループの target_user_ids に自身が含まれている（自分だけの指定はメモ用の DM として許す）
     let req = Request::builder()
         .method("POST")
         .uri("/api/dms")
         .header("content-type", "application/json")
         .header("X-Dev-User", &alice_id)
         .body(Body::from(serde_json::to_vec(&json!({
-            "target_user_ids": [&alice_id]
+            "target_user_ids": [&alice_id, &bob_id]
         }))?))?;
     let resp = app.clone().oneshot(req).await?;
     assert_eq!(resp.status(), StatusCode::BAD_REQUEST);
@@ -1325,7 +1327,7 @@ async fn test_concurrent_guest_transition_rejects_dm_creation() -> anyhow::Resul
 
         let mut blocker_db = state.db.clone();
         let mut blocker = blocker_db.transaction().await?;
-        let pid_rows = backend::apps::query(
+        let pid_rows = crate::test_db::query(
             &mut blocker,
             "SELECT json_build_object('pid', pg_backend_pid())::text",
             &[],
@@ -1365,7 +1367,7 @@ async fn test_concurrent_guest_transition_rejects_dm_creation() -> anyhow::Resul
         let blocker_str = blocker_pid.to_string();
         for _ in 0..100 {
             let mut wait_tx = db.transaction().await?;
-            let rows = backend::apps::query(
+            let rows = crate::test_db::query(
                 &mut wait_tx,
                 "SELECT json_build_object('pid', a.pid)::text
                  FROM pg_stat_activity a
@@ -1409,7 +1411,7 @@ async fn test_concurrent_guest_transition_rejects_dm_creation() -> anyhow::Resul
         );
 
         let mut check_tx = db.transaction().await?;
-        let created = backend::apps::query(
+        let created = crate::test_db::query(
             &mut check_tx,
             "SELECT json_build_object('id', id)::text FROM channels WHERE id = $1",
             &[dm_id.as_str()],
@@ -1451,7 +1453,7 @@ async fn test_concurrent_deactivation_rejects_dm_creation() -> anyhow::Result<()
         // この時点では通るため、users ロックの待ち後に再確認しないと作成が通ってしまう。
         let mut blocker_db = state.db.clone();
         let mut blocker = blocker_db.transaction().await?;
-        let pid_rows = backend::apps::query(
+        let pid_rows = crate::test_db::query(
             &mut blocker,
             "SELECT json_build_object('pid', pg_backend_pid())::text",
             &[],
@@ -1496,7 +1498,7 @@ async fn test_concurrent_deactivation_rejects_dm_creation() -> anyhow::Result<()
                 );
             }
             let mut wait_tx = db.transaction().await?;
-            let rows = backend::apps::query(
+            let rows = crate::test_db::query(
                 &mut wait_tx,
                 "SELECT json_build_object('pid', a.pid)::text
                  FROM pg_stat_activity a
@@ -1538,7 +1540,7 @@ async fn test_concurrent_deactivation_rejects_dm_creation() -> anyhow::Result<()
         );
 
         let mut check_tx = db.transaction().await?;
-        let created = backend::apps::query(
+        let created = crate::test_db::query(
             &mut check_tx,
             "SELECT json_build_object('id', id)::text FROM channels WHERE id = $1",
             &[dm_id.as_str()],
@@ -1795,5 +1797,107 @@ async fn encrypted_dm_reentry_serializes_with_concurrent_member_leave() -> anyho
         members, 2,
         "the serialized leave and reopen alone must restore both DM members"
     );
+    Ok(())
+}
+
+async fn post_dm(
+    app: &axum::Router,
+    user: &str,
+    payload: Value,
+) -> anyhow::Result<(StatusCode, Value)> {
+    let req = Request::builder()
+        .method("POST")
+        .uri("/api/dms")
+        .header("content-type", "application/json")
+        .header("X-Dev-User", user)
+        .body(Body::from(payload.to_string()))?;
+    let resp = app.clone().oneshot(req).await?;
+    let status = resp.status();
+    let body = to_bytes(resp.into_body(), usize::MAX).await?;
+    Ok((status, serde_json::from_slice(&body)?))
+}
+
+/// 自分自身との DM（メモ用）は 1 人 1 つで、メンバーは自分だけ。退出しても同じチャンネルに戻れる。
+#[tokio::test]
+async fn test_self_dm_is_unique_and_reopens() -> anyhow::Result<()> {
+    let (app, state) = setup_app().await?;
+    let alice = uuid::Uuid::new_v4().to_string();
+    let bob = uuid::Uuid::new_v4().to_string();
+    create_test_user(&state, &alice, "alice_self").await?;
+    create_test_user(&state, &bob, "bob_self").await?;
+
+    let payload = json!({"target_user_ids": [&alice]});
+    let (status, first) = post_dm(&app, &alice, payload.clone()).await?;
+    assert_eq!(status, StatusCode::OK, "{first}");
+    assert_eq!(first["data"]["is_dm"], true);
+    assert_eq!(first["data"]["channel_name"], format!("dm:{alice}:{alice}"));
+    let channel_id = first["data"]["id"].as_str().unwrap().to_string();
+
+    // 2 回目は同じチャンネル（重複しない）。
+    let (status, second) = post_dm(&app, &alice, payload.clone()).await?;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(second["data"]["id"], channel_id);
+    assert!(second["txid"].is_null());
+
+    // 他のユーザーのセルフ DM は別のチャンネル。
+    let (status, other) = post_dm(&app, &bob, json!({"target_user_ids": [&bob]})).await?;
+    assert_eq!(status, StatusCode::OK);
+    assert_ne!(other["data"]["id"], channel_id);
+
+    // メンバーは自分 1 人だけ。
+    let mut db = state.db.clone();
+    let rows = toasty::sql::query("SELECT user_id FROM channel_user WHERE channel_id = $1")
+        .bind(channel_id.clone())
+        .exec(&mut db)
+        .await?;
+    assert_eq!(rows.len(), 1);
+
+    // 退出しても、作り直さず同じチャンネルへ戻る。
+    let leave = Request::builder()
+        .method("POST")
+        .uri(format!("/api/channels/{channel_id}/leave"))
+        .header("X-Dev-User", &alice)
+        .body(Body::empty())?;
+    assert_eq!(app.clone().oneshot(leave).await?.status(), StatusCode::OK);
+    let (status, reopened) = post_dm(&app, &alice, payload).await?;
+    assert_eq!(status, StatusCode::OK, "{reopened}");
+    assert_eq!(reopened["data"]["id"], channel_id);
+    let rows = toasty::sql::query("SELECT user_id FROM channel_user WHERE channel_id = $1")
+        .bind(channel_id)
+        .exec(&mut db)
+        .await?;
+    assert_eq!(rows.len(), 1);
+
+    // 自分を含むグループは、従来どおり作れない。
+    let (status, _) = post_dm(&app, &alice, json!({"target_user_ids": [&alice, &bob]})).await?;
+    assert_eq!(status, StatusCode::BAD_REQUEST);
+    Ok(())
+}
+
+/// 暗号化したセルフ DM は edm: の名前で、平文のセルフ DM とは別に 1 つだけ作られる。
+#[tokio::test]
+async fn test_self_dm_encrypted_is_separate_and_unique() -> anyhow::Result<()> {
+    dotenvy::dotenv().ok();
+    dotenvy::from_filename("../.env").ok();
+    let mut config = Config::from_env();
+    config.dev_auth_enabled = true;
+    config.e2ee_encrypted_channels_enabled = true;
+    let db = backend::db::init_db_with_pool(&config.database_url, 4).await?;
+    let state = AppState::new(db.clone(), config);
+    let app = create_router(state.clone());
+    let alice = uuid::Uuid::new_v4().to_string();
+    create_test_user(&state, &alice, "alice_self_e2ee").await?;
+
+    let (status, plain) = post_dm(&app, &alice, json!({"target_user_ids": [&alice]})).await?;
+    assert_eq!(status, StatusCode::OK, "{plain}");
+    let payload = json!({"target_user_ids": [&alice], "encrypted": true});
+    let (status, enc) = post_dm(&app, &alice, payload.clone()).await?;
+    assert_eq!(status, StatusCode::OK, "{enc}");
+    assert_eq!(enc["data"]["encrypted"], true);
+    assert_eq!(enc["data"]["channel_name"], format!("edm:{alice}:{alice}"));
+    assert_ne!(enc["data"]["id"], plain["data"]["id"]);
+    let (status, again) = post_dm(&app, &alice, payload).await?;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(again["data"]["id"], enc["data"]["id"]);
     Ok(())
 }

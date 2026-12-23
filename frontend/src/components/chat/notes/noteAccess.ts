@@ -9,7 +9,6 @@ export interface NotesChannelPermissionInput {
 export interface NotesCapabilities {
   readonly supported: boolean;
   readonly canViewActive: boolean;
-  readonly canViewDeleted: boolean;
   readonly canWrite: boolean;
 }
 
@@ -40,7 +39,6 @@ export function deriveSupportedChannelNotesCapabilities(
 ): Omit<NotesCapabilities, "supported"> {
   return {
     canViewActive: input.canRead,
-    canViewDeleted: input.canRead && input.isMember,
     canWrite: input.canRead && input.isMember && !input.isArchived,
   };
 }
@@ -51,7 +49,6 @@ export function deriveNotesCapabilities(input: NotesCapabilityInput): NotesCapab
     return {
       supported: false,
       canViewActive: false,
-      canViewDeleted: false,
       canWrite: false,
     };
   }

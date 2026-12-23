@@ -1,4 +1,6 @@
 //! 論理削除したメッセージは、本文と付随データを DB に残さない（墓石の行だけが残る）。
+#[path = "support/test_db.rs"]
+mod test_db;
 use axum::{
     Router,
     body::{Body, to_bytes},
@@ -17,7 +19,7 @@ use uuid::Uuid;
 
 async fn sql(db: &mut toasty::Db, query: &str, params: &[&str]) -> anyhow::Result<Vec<Value>> {
     let mut tx = db.transaction().await?;
-    let rows = backend::apps::query(&mut tx, query, params).await?;
+    let rows = crate::test_db::query(&mut tx, query, params).await?;
     tx.commit().await?;
     Ok(rows)
 }
