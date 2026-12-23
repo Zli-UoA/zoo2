@@ -21,6 +21,7 @@ final class ScreenCaptureUITests: XCTestCase {
             ("08-settings", { $0.buttons["マイクをテスト"] }),
             ("09-zap-catalog", { $0.descendants(matching: .any).matching(NSPredicate(format: "label CONTAINS %@", "予定ボード")).firstMatch }),
             ("11-unsupported-media", { $0.staticTexts["映像.webm"] }),
+            ("10-attachment-size", { $0.staticTexts["1.5 MB"] }),
             ("12-blocked-attachment", { $0.staticTexts["この種類のファイルは開けません。"] }),
         ]
         XCTAssertEqual(Set(screens.map(\.name)).count, screens.count)

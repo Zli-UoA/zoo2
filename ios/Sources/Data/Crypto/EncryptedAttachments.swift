@@ -86,6 +86,7 @@ extension MessageAttachment {
                   content_type: blocked ? "application/octet-stream" : info.mimetype,
                   width: info.width.map(Int.init), height: info.height.map(Int.init),
                   is_sensitive: (info.sensitive || serverSensitive) ? true : nil,
+                  file_size: Int64(exactly: info.size),
                   encryptedFileID: EncryptedAttachmentFiles.shared.register(info.attachmentId, file: info.file, size: Int(clamping: info.size)))
         encryptedBlocked = blocked
     }
