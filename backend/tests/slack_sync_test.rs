@@ -1474,8 +1474,7 @@ async fn test_slack_sync_does_not_touch_a_message_in_another_channels_target() -
     )
     .await?;
     assert_eq!(reactions.len(), 1, "{reactions:?}");
-    let eyes = backend::slack::convert::reaction_emoji("eyes").unwrap();
-    assert_eq!(reactions[0]["emoji"], eyes.as_str());
+    assert_eq!(reactions[0]["emoji"], "👀");
     Ok(())
 }
 

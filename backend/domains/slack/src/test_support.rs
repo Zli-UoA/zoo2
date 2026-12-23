@@ -31,6 +31,10 @@ pub async fn with_runtime<F: Future>(runtime: crate::ports::Runtime, work: F) ->
     crate::ports::with_host(runtime.0, work).await
 }
 
+pub fn reaction_emoji(name: &str) -> Option<String> {
+    crate::convert::reaction_emoji(name)
+}
+
 pub mod worker {
     pub async fn release_job(
         s: &crate::WorkerState,

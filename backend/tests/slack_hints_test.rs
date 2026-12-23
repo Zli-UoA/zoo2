@@ -1468,7 +1468,7 @@ async fn test_a_truncated_list_of_another_emoji_does_not_block_a_removal() -> an
     let f = imported(true).await?;
     let ts = f.ts_new.clone();
     let id = backend::slack::message_id(&f.team, "C1", &ts);
-    let heart = backend::slack::convert::reaction_emoji("heart").unwrap();
+    let heart = "❤️";
     let user = sql(
         &f.state,
         "SELECT json_build_object('id',user_id)::text FROM slack_users WHERE team_id=$1 AND slack_user_id='UA'",
@@ -1481,7 +1481,7 @@ async fn test_a_truncated_list_of_another_emoji_does_not_block_a_removal() -> an
     sql(
         &f.state,
         "INSERT INTO message_reactions(id,message_id,user_id,emoji) VALUES($1,$2,$3,$4) RETURNING json_build_object('ok',true)::text",
-        &[&uuid::Uuid::new_v4().to_string(), &id, &user, &heart],
+        &[&uuid::Uuid::new_v4().to_string(), &id, &user, heart],
     )
     .await?;
     // 無関係な thumbsup の users が一部 (count のほうが多い) でも、heart の削除は止めない (reactions.get は呼ばない)
@@ -1500,7 +1500,7 @@ async fn test_a_truncated_list_of_another_emoji_does_not_block_a_removal() -> an
     let hearts = sql(
         &f.state,
         "SELECT json_build_object('n',count(*))::text FROM message_reactions WHERE message_id=$1 AND emoji=$2",
-        &[&id, &heart],
+        &[&id, heart],
     )
     .await?;
     assert_eq!(hearts[0]["n"], 0, "the heart was removed");
@@ -2415,7 +2415,7 @@ async fn test_hints_remove_a_reaction_left_on_the_placeholder_after_linking() ->
     .await?;
     // 連携の前に付いたリアクション (プレースホルダのもの)
     let id = backend::slack::message_id(&f.team, "C1", &ts);
-    let thumbsup = backend::slack::convert::reaction_emoji("thumbsup").unwrap();
+    let thumbsup = "👍";
     sql(
         &f.state,
         "INSERT INTO message_reactions(id,message_id,user_id,emoji) VALUES($1,$2,$3,$4) \
@@ -2424,7 +2424,7 @@ async fn test_hints_remove_a_reaction_left_on_the_placeholder_after_linking() ->
             &uuid::Uuid::new_v4().to_string(),
             &id,
             &placeholder,
-            &thumbsup,
+            thumbsup,
         ],
     )
     .await?;
