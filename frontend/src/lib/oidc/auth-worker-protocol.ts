@@ -6,6 +6,7 @@ export interface RefreshRequest {
   clientId: string;
   resource: string | null;
   refreshToken: string;
+  rejectedAccessToken?: string;
 }
 
 export type AuthWorkerRequest = RefreshRequest | { kind: "logout"; sessionId: string };

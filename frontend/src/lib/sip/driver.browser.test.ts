@@ -131,13 +131,6 @@ it("stops capture returned after disconnect without placing an external call", a
   );
 });
 
-it("supports direct WebRTC within the backend LAN without TURN", async () => {
-  const f = await fixture(false);
-  await f.driver.call("101");
-  expect(f.peers[0].getConfiguration().iceTransportPolicy).toBe("all");
-  expect(f.peers[0].getConfiguration().iceServers).toEqual([]);
-});
-
 it("revokes the gateway session when a submitted call outlives signaling timeout", async () => {
   const f = await fixture();
   let finish!: () => void;

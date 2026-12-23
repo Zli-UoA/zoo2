@@ -1,6 +1,7 @@
 pub mod apns;
 pub mod attachments;
 pub mod bubble_chat;
+pub mod call_invites;
 pub mod call_sfu;
 pub mod calls;
 pub mod channel_notes;
@@ -48,9 +49,18 @@ use axum::{
 };
 use tower_http::cors::CorsLayer;
 
+mod rpc;
+
 use crate::state::AppState;
 
 pub fn create_router(state: AppState) -> Router {
+    create_router_with_integrations(state, crate::integrations::Modes::default())
+}
+
+pub fn create_router_with_integrations(
+    state: AppState,
+    modes: crate::integrations::Modes,
+) -> Router {
     // 環境変数 `CORS_ALLOWED_ORIGINS` 由来の許可リストのみ受け付ける。
     // 不正な値は無視し、許可リストが空ならクロスオリジンは一切許可しない。
     let allowed_origins: Vec<HeaderValue> = state
@@ -65,6 +75,7 @@ pub fn create_router(state: AppState) -> Router {
         // REST (GET/POST/PATCH/DELETE) と Shape の SSE (GET) のみ
         .allow_methods([
             Method::GET,
+            Method::HEAD,
             Method::POST,
             Method::PATCH,
             Method::DELETE,
@@ -84,9 +95,19 @@ pub fn create_router(state: AppState) -> Router {
             HeaderName::from_static("x-zoo-backup-proof"),
             HeaderName::from_static("traceparent"),
             HeaderName::from_static("tracestate"),
+            HeaderName::from_static("connect-protocol-version"),
+            HeaderName::from_static("connect-timeout-ms"),
+            HeaderName::from_static("idempotency-key"),
+            HeaderName::from_static("x-user-agent"),
+            HeaderName::from_static("x-grpc-web"),
+            HeaderName::from_static("grpc-timeout"),
         ])
         .expose_headers([
             header::ETAG,
+            header::RETRY_AFTER,
+            HeaderName::from_static("grpc-status"),
+            HeaderName::from_static("grpc-message"),
+            HeaderName::from_static("grpc-status-details-bin"),
             HeaderName::from_static("electric-handle"),
             HeaderName::from_static("electric-offset"),
             HeaderName::from_static("electric-schema"),
@@ -100,22 +121,16 @@ pub fn create_router(state: AppState) -> Router {
         .merge(default_channels::router())
         .merge(theme_topics::router())
         .merge(home::router())
-        .merge(crate::activitypub::router())
-        .merge(crate::apps::management::router())
+        .merge(crate::integrations::router(modes, &state))
+        .merge(crate::apps::router(&state))
+        .merge(crate::apps::zap::router())
         .merge(crate::apps::api::router())
         .merge(crate::apps::e2ee::router())
-        .merge(crate::apps::oauth::router())
-        .merge(crate::apps::mcp_oauth::consent_routes())
-        .merge(crate::apps::delivery::router())
-        .merge(crate::apps::ui::router())
-        .merge(crate::apps::grants::router())
-        .merge(crate::apps::files::router())
-        .merge(crate::apps::events::router())
-        .merge(crate::apps::resources::router())
         .merge(channel_webhooks::router())
         .merge(channel_notes::router())
         .merge(channel_pins::router())
         .merge(users::router())
+        .nest_service("/api/rpc", rpc::service(state.clone()))
         .merge(channels::router())
         .merge(notification_settings::router())
         .merge(dms::router())
@@ -130,10 +145,6 @@ pub fn create_router(state: AppState) -> Router {
         .merge(threads::router())
         .merge(search::router())
         .merge(attachments::router())
-        .merge(crate::slack::import::router())
-        .merge(crate::slack::link::router())
-        .merge(crate::slack::events::router())
-        .merge(crate::slack::api_import::router())
         .merge(typing::router())
         .merge(bubble_chat::router())
         .merge(calls::router())
@@ -148,7 +159,9 @@ pub fn create_router(state: AppState) -> Router {
         .merge(shapes::router())
         .merge(telemetry::router())
         .merge(translate::router())
+        .layer(middleware::map_response(crate::apps::record_error))
         .layer(middleware::from_fn(crate::apps::app_api_rejections))
+        .layer(middleware::from_fn(response::api_cache_default))
         .layer(middleware::from_fn(
             crate::telemetry::http_telemetry_middleware,
         ))

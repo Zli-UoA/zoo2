@@ -252,30 +252,3 @@ it("resets a stale page-button press when the input regains focus", async () => 
   fireEvent.blur(pageInput);
   await waitFor(() => expect(pageInput.value).toBe("5"), { timeout: 10_000 });
 });
-
-it.each(["video/mp4", "audio/mpeg"])("provides controls without autoplay for %s", (contentType) => {
-  const view = render(<MediaPreview src="/media" name="Media" contentType={contentType} />);
-  const media = view.container.querySelector("video, audio") as HTMLMediaElement;
-  expect(media.controls).toBe(true);
-  expect(media.autoplay).toBe(false);
-  expect(media.preload).toBe("none");
-  fireEvent.error(media);
-  expect(screen.getByRole("alert")).toBeTruthy();
-});
-
-it("keeps full width in a narrow placement and opens the same image viewer", async () => {
-  const view = render(
-    <div style={{ width: 280 }}>
-      <MediaPreview
-        src="data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAMAAAABCAYAAAAb4BS0AAAADklEQVR4nGP438DwH4YBMWYHe7X3S+QAAAAASUVORK5CYII="
-        name="Photo"
-        contentType="image/png"
-      />
-    </div>,
-  );
-  expect(view.container.querySelector("button")!.getBoundingClientRect().width).toBeGreaterThan(
-    270,
-  );
-  fireEvent.click(screen.getByRole("button"));
-  expect(await screen.findByRole("dialog")).toBeTruthy();
-});

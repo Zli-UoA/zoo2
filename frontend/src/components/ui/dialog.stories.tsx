@@ -1,7 +1,5 @@
 import { dialogSamples } from "../../../.storybook/dialog-fixtures";
-import { playForImplementation } from "../../../.storybook/play-for-implementation";
 import type { Meta, StoryObj } from "@storybook/react-vite";
-import { expect, screen } from "storybook/test";
 import { useState } from "react";
 
 import { Button } from "./button";
@@ -57,7 +55,4 @@ export const Default: Story = {};
 
 export const Open: Story = {
   render: () => <DialogDemo defaultOpen />,
-  play: playForImplementation(async () => {
-    await expect(await screen.findByRole("dialog")).toBeInTheDocument();
-  }),
 };

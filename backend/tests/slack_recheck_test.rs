@@ -1,6 +1,8 @@
 //! 直近 24 時間の履歴の再確認 (#293)。取りこぼした編集・削除を、30 分に 1 回の突き合わせで反映すること。Zoo で作った
 //! 投稿や ZIP で取り込んだ投稿 (対応表にない) は、消えたと見なさないこと。履歴が不完全なときに大量に消さないこと。
 
+#[path = "support/test_db.rs"]
+mod test_db;
 use axum::{
     Router,
     body::{Body, to_bytes},
@@ -10,15 +12,14 @@ use base64::Engine;
 use hmac::{Hmac, KeyInit, Mac};
 use serde_json::{Value, json};
 use sha2::Sha256;
+use test_db::query;
 use tower::ServiceExt;
 use wiremock::{
     Mock, MockServer, ResponseTemplate,
     matchers::{method, path, query_param},
 };
 
-use backend::{
-    apps::query, config::Config, db::init_db, routes::create_router, slack::sync, state::AppState,
-};
+use backend::{config::Config, db::init_db, routes::create_router, state::AppState};
 
 const SECRET: &str = "test-signing-secret";
 
@@ -395,7 +396,12 @@ async fn sync_now(f: &Fixture) -> anyhow::Result<()> {
     .await?;
     age_wake(&f.state, &f.team, "10 seconds").await?;
     set_sync_state(&f.state, &f.team, "1 hour", "1 hour").await?;
-    drain(&f.state).await;
+    let mut worker = f.state.clone();
+    if let Ok(url) = std::env::var("SLACK_WORKER_TEST_DATABASE_URL") {
+        worker.db = init_db(&url).await?;
+        citadel_core::import::use_restricted_role();
+    }
+    drain(&worker).await;
     Ok(())
 }
 
@@ -518,6 +524,173 @@ async fn trigger(f: &Fixture, due: bool) -> anyhow::Result<()> {
 
 fn ts_at(offset: u64) -> String {
     format!("{}.000{:03}", now_secs() - 3000 + offset, offset % 1000)
+}
+
+#[tokio::test]
+async fn recheck_updates_verified_legacy_slack_post() -> anyhow::Result<()> {
+    let _serial = SERIAL.lock().await;
+    let f = fixture(Some(SECRET), None).await?;
+    let ts = ts_at(10);
+    let id = backend::slack::message_id(&f.team, "C1", &ts);
+    let db = observe_connect(&f.state).await?;
+    let user: String = db
+        .query_one(
+            "SELECT user_id FROM slack_user_links WHERE team_id=$1 AND slack_user_id='UA'",
+            &[&f.team],
+        )
+        .await?
+        .get(0);
+    db.execute(
+        "INSERT INTO messages(id,user_id,channel_id,content,created_at)
+         VALUES($1,$2,$3,'legacy',(to_timestamp($4::text::numeric) AT TIME ZONE 'UTC')::timestamp(3))",
+        &[&id, &user, &f.channel, &ts],
+    ).await?;
+    db.execute(
+        "INSERT INTO slack_message_map(team_id,slack_channel_id,ts,message_id,origin)
+         VALUES($1,'C1',$2,$3,'slack')",
+        &[&f.team, &ts, &id],
+    )
+    .await?;
+    db.batch_execute(include_str!("../sql/slack-legacy.sql"))
+        .await?;
+    // The digest is made from the known historical fixture, not the row being migrated.
+    let digest: String = db.query_one(
+        "SELECT encode(sha256(convert_to(jsonb_build_array('legacy',NULL,NULL,NULL)::text,'UTF8')),'hex')",
+        &[],
+    ).await?.get(0);
+    let receipts = json!([{
+        "team_id":f.team, "slack_channel_id":"C1", "ts":ts, "edited_ts":"",
+        "slack_user_id":"UA", "channel_id":f.channel, "message_id":id, "user_id":user,
+        "revision":0, "payload_sha256":digest,
+    }])
+    .to_string();
+    let restore = "SELECT * FROM pg_temp.restore_slack_versions($1::text::jsonb)";
+    assert_eq!(db.query(restore, &[&receipts]).await?.len(), 1);
+    assert!(db.query(restore, &[&receipts]).await?.is_empty());
+
+    let sec = now_secs() - 15;
+    for (text, sub) in [("new", 3), ("late", 2), ("new", 3)] {
+        history(
+            &f,
+            json!([{"type":"message","ts":ts,"user":"UA","text":text,
+            "edited":{"user":"UA","ts":format!("{sec}.00000{sub}")},
+            "reactions":[{"name":"thumbsup","users":["UA"],"count":1}]}]),
+        )
+        .await;
+        trigger(&f, true).await?;
+        let saved = row(&f, &id).await;
+        assert_eq!(saved["content"], "new");
+        assert_eq!(saved["revision"], 1);
+    }
+    assert!(db.query(restore, &[&receipts]).await?.is_empty());
+    let reactions: i64 = db
+        .query_one(
+            "SELECT count(*) FROM message_reactions WHERE message_id=$1",
+            &[&id],
+        )
+        .await?
+        .get(0);
+    assert_eq!(reactions, 1);
+    // 旧版が作れた不一致の対応では、編集も履歴からの削除も認めない。
+    let other = format!("B{}", uuid::Uuid::new_v4().simple());
+    db.execute("INSERT INTO slack_channels(team_id,slack_channel_id,channel_id) VALUES($1,'C1',$3),($2,'C2',$3)",&[&other,&f.team,&f.channel]).await?;
+    for (team, channel) in [(other.as_str(), "C1"), (f.team.as_str(), "C2"), ("", "")] {
+        db.execute("UPDATE messages SET import_team_id=NULLIF($2,''),import_channel_id=NULLIF($3,'') WHERE id=$1",&[&id,&team,&channel]).await?;
+        history(
+            &f,
+            json!([{"type":"message","ts":ts,"user":"UA","text":"wrong",
+            "files":[{"id":"F-CROSS","name":"wrong.txt","size":5,"url_private_download":"https://files.slack.com/wrong"}],
+            "edited":{"user":"UA","ts":format!("{sec}.000004")}}]),
+        )
+        .await;
+        trigger(&f, true).await?;
+        assert_eq!(row(&f, &id).await["content"], "new");
+        assert!(
+            db.query("SELECT FROM slack_files WHERE message_id=$1", &[&id])
+                .await?
+                .is_empty()
+        );
+        history(&f, json!([])).await;
+        trigger(&f, true).await?;
+        assert_eq!(row(&f, &id).await["deleted"], false);
+    }
+    db.execute(
+        "UPDATE messages SET import_team_id=$2,import_channel_id='C1' WHERE id=$1",
+        &[&id, &f.team],
+    )
+    .await?;
+    history(&f, json!([])).await;
+    trigger(&f, true).await?;
+    assert_eq!(row(&f, &id).await["deleted"], true);
+    Ok(())
+}
+
+#[tokio::test]
+async fn recheck_keeps_newest_version_when_text_returns_to_original() -> anyhow::Result<()> {
+    let _serial = SERIAL.lock().await;
+    let f = fixture(Some(SECRET), None).await?;
+    let ts = ts_at(10);
+    let id = backend::slack::message_id(&f.team, "C1", &ts);
+    history(&f, json!([m(&ts, "A")])).await;
+    deliver(&f, &message_event(&f.team, "C1", &ts, None)).await?;
+    let initial = row(&f, &id).await;
+    assert_eq!(initial["content"], "A");
+    let sec = now_secs() - 30;
+    for (text, sub) in [("A", 3), ("B", 2), ("A", 3)] {
+        history(&f,json!([{"type":"message","ts":ts,"user":"UA","text":text,"edited":{"user":"UA","ts":format!("{sec}.00000{sub}")}}])).await;
+        trigger(&f, true).await?;
+        assert_eq!(row(&f, &id).await, initial);
+        let version = sql(
+            &f.state,
+            "SELECT json_build_object('v',import_version::text)::text FROM messages WHERE id=$1",
+            &[&id],
+        )
+        .await?;
+        assert_eq!(version[0]["v"], format!("{sec}.000003"));
+    }
+    let edit = |text: &str, sub| json!({"type":"message","ts":ts,"user":"UA","text":text,"edited":{"user":"UA","ts":format!("{sec}.00000{sub}")}});
+    for (batch, latest) in [
+        (json!([edit("B", 4), edit("A", 5)]), 5),
+        (json!([edit("A", 5), edit("B", 4)]), 5),
+        (json!([edit("B", 4), edit("A", 5)]), 5),
+        (json!([edit("A", 7), edit("B", 6)]), 7),
+    ] {
+        history(&f, batch).await;
+        trigger(&f, true).await?;
+        let current = row(&f, &id).await;
+        assert_eq!(current["content"], "A");
+        assert_eq!(
+            current["revision"],
+            initial["revision"].as_i64().unwrap() + 2
+        );
+        let version = sql(
+            &f.state,
+            "SELECT json_build_object('v',import_version::text)::text FROM messages WHERE id=$1",
+            &[&id],
+        )
+        .await?;
+        assert_eq!(version[0]["v"], format!("{sec}.00000{latest}"));
+    }
+    Ok(())
+}
+
+#[tokio::test]
+async fn recheck_restores_zoo_reaction_without_editing_body() -> anyhow::Result<()> {
+    let _serial = SERIAL.lock().await;
+    let f = fixture(Some(SECRET), None).await?;
+    let ts = ts_at(11);
+    let id = zoo_post(&f, &ts).await?;
+    history(&f,json!([{"type":"message","ts":ts,"user":"UA","text":"not the Zoo body","reactions":[{"name":"thumbsup","users":["UA"],"count":1}]}])).await;
+    trigger(&f, true).await?;
+    assert_eq!(row(&f, &id).await["content"], "from zoo");
+    let counts = sql(
+        &f.state,
+        "SELECT json_build_object('n',count(*))::text FROM message_reactions WHERE message_id=$1",
+        &[&id],
+    )
+    .await?;
+    assert_eq!(counts[0]["n"], 1);
+    Ok(())
 }
 
 #[tokio::test]
@@ -709,6 +882,16 @@ async fn test_recheck_does_not_delete_when_the_history_is_incomplete() -> anyhow
     .await;
     trigger(&f, true).await?;
     assert_eq!(count_messages(&f.state, &f.channel).await, 3);
+    // 投稿時刻を読めない行が混ざっていても、有効な編集は反映し、欠落による削除は保留する。
+    let mut changed = m(&t1, "edited");
+    changed["edited"] = json!({"ts": ts_at(40)});
+    history(&f, json!([changed, m("bad", "unknown post")])).await;
+    trigger(&f, true).await?;
+    assert_eq!(count_messages(&f.state, &f.channel).await, 3);
+    assert_eq!(
+        row(&f, &backend::slack::message_id(&f.team, "C1", &t1)).await["content"],
+        "edited"
+    );
     Ok(())
 }
 
@@ -1622,3 +1805,251 @@ async fn test_recheck_fails_closed_when_conversations_info_omits_is_private() ->
     );
     Ok(())
 }
+#[tokio::test]
+async fn recheck_does_not_duplicate_former_members_reaction() -> anyhow::Result<()> {
+    let _serial = SERIAL.lock().await;
+    let f = fixture(Some(SECRET), None).await?;
+    let former = create_user(&f.app, "former_member").await?;
+    let db = observe_connect(&f.state).await?;
+    db.execute(
+        "INSERT INTO slack_users(team_id,slack_user_id,user_id,linked) VALUES($1,'UB',$2,true)",
+        &[&f.team, &former],
+    )
+    .await?;
+    db.execute("INSERT INTO slack_user_links(team_id,slack_user_id,user_id,access_token_enc) VALUES($1,'UB',$2,'dummy')", &[&f.team,&former]).await?;
+    let ts = ts_at(10);
+    let id = backend::slack::message_id(&f.team, "C1", &ts);
+    let post = json!({"type":"message","ts":ts,"user":"UA","text":"first","reactions":[{"name":"eyes","users":["UB"],"count":1}]});
+    history(&f, json!([post])).await;
+    deliver(&f, &message_event(&f.team, "C1", &ts, None)).await?;
+    let reactors = "SELECT user_id FROM message_reactions WHERE message_id=$1";
+    assert_eq!(
+        db.query_one(reactors, &[&id]).await?.get::<_, String>(0),
+        former
+    );
+    db.execute("DELETE FROM slack_user_links WHERE user_id=$1", &[&former])
+        .await?;
+    let next = json!({"type":"message","ts":f.ts_new,"user":"UB","text":"after","reactions":[{"name":"eyes","users":["UB"],"count":1}]});
+    for _ in 0..2 {
+        history(&f, json!([next, post])).await;
+        trigger(&f, true).await?;
+        assert_eq!(
+            db.query_one(reactors, &[&id]).await?.get::<_, String>(0),
+            former
+        );
+        let new_id = backend::slack::message_id(&f.team, "C1", &f.ts_new);
+        let placeholder = backend::slack::user_id(&f.team, "UB");
+        assert_eq!(
+            db.query_one("SELECT user_id FROM messages WHERE id=$1", &[&new_id])
+                .await?
+                .get::<_, String>(0),
+            placeholder
+        );
+        assert_eq!(
+            db.query_one(reactors, &[&new_id])
+                .await?
+                .get::<_, String>(0),
+            placeholder
+        );
+    }
+    Ok(())
+}
+
+#[tokio::test]
+async fn stale_forward_cannot_restore_a_removed_quote() -> anyhow::Result<()> {
+    let _serial = SERIAL.lock().await;
+    let f = fixture(Some(SECRET), None).await?;
+    let src = ts_at(8);
+    let ts = ts_at(11);
+    let id = backend::slack::message_id(&f.team, "C1", &ts);
+    let source = backend::slack::message_id(&f.team, "C1", &src);
+    let quote = json!([{"is_share":true,"channel_id":"C1","ts":src,"text":"source"}]);
+    let latest = now_secs() - 1;
+    for (edit, quoted, expected) in [
+        (None, false, false),
+        (None, true, true),
+        (Some(latest), false, false),
+        (None, true, false),
+        (Some(latest - 1), true, false),
+        (Some(latest), false, false),
+    ] {
+        let mut msg = m(&ts, "body");
+        if quoted {
+            msg["attachments"] = quote.clone();
+        }
+        if let Some(version) = edit {
+            msg["edited"] = json!({"ts":format!("{version}.000123"),"user":"UA"});
+        }
+        history(&f, json!([msg, m(&src, "source")])).await;
+        if sql(
+            &f.state,
+            "SELECT '{}'::text FROM messages WHERE id=$1",
+            &[&id],
+        )
+        .await?
+        .is_empty()
+        {
+            deliver(&f, &message_event(&f.team, "C1", &ts, None)).await?;
+        } else {
+            trigger(&f, true).await?;
+        }
+        let rows=sql(&f.state,"SELECT json_build_object('refs',forwarded_message_ids)::text FROM messages WHERE id=$1",&[&id]).await?;
+        assert_eq!(
+            rows[0]["refs"],
+            if expected {
+                json!([source])
+            } else {
+                Value::Null
+            },
+            "{edit:?} {quoted}"
+        );
+    }
+    Ok(())
+}
+
+#[tokio::test]
+async fn recheck_respects_zoo_edit_and_later_slack_microseconds() -> anyhow::Result<()> {
+    let _serial = SERIAL.lock().await;
+    let f = fixture(Some(SECRET), None).await?;
+    sql(
+        &f.state,
+        "INSERT INTO slack_users(team_id,slack_user_id,user_id,linked)
+         SELECT team_id,slack_user_id,user_id,true FROM slack_user_links
+         WHERE team_id=$1 AND slack_user_id='UA' RETURNING '{}'::text",
+        &[&f.team],
+    )
+    .await?;
+    let ts = ts_at(14);
+    let id = backend::slack::message_id(&f.team, "C1", &ts);
+    history(&f, json!([m(&ts, "original")])).await;
+    deliver(&f, &message_event(&f.team, "C1", &ts, None)).await?;
+    let sec = now_secs() - 20;
+    sql(&f.state,"UPDATE messages SET content='Zoo',revision=revision+1,updated_at=to_timestamp($2::numeric) AT TIME ZONE 'UTC' WHERE id=$1 RETURNING '{}'::text",&[&id,&sec.to_string()]).await?;
+    for (version, text, expected, revision) in [
+        (format!("{}.999999", sec - 1), "late", "Zoo", 1),
+        (format!("{sec}.000000"), "equal", "Zoo", 1),
+        (format!("{sec}.000701"), "first", "first", 2),
+        (format!("{sec}.000702"), "latest", "latest", 3),
+        (format!("{sec}.000701"), "first", "latest", 3),
+        (format!("{sec}.000702"), "latest", "latest", 3),
+    ] {
+        history(&f,json!([{"type":"message","ts":ts,"user":"UA","text":text,"edited":{"ts":version,"user":"UA"}}])).await;
+        trigger(&f, true).await?;
+        let current = row(&f, &id).await;
+        assert_eq!(current["content"], expected, "{version}");
+        assert_eq!(current["revision"], revision);
+    }
+    // 実際の本人編集が Slack 版を残し、表示時刻と同じ時計から原時刻を保存する。
+    let db = observe_connect(&f.state).await?;
+    let author: String = db
+        .query_one("SELECT user_id FROM messages WHERE id=$1", &[&id])
+        .await?
+        .get(0);
+    let response = f
+        .app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method("PATCH")
+                .uri(format!("/api/messages/{id}"))
+                .header("X-Dev-User", author)
+                .header("content-type", "application/json")
+                .body(Body::from(r#"{"content":"Zoo again"}"#))?,
+        )
+        .await?;
+    assert_eq!(response.status(), StatusCode::OK);
+    let tracked:bool=db.query_one("SELECT import_local_edited_at IS NOT NULL AND import_local_edited_at::timestamp(3)=updated_at AND import_version=$2::text::numeric FROM messages WHERE id=$1",&[&id,&format!("{sec}.000702")]).await?.get(0);
+    assert!(tracked);
+    // 時刻だけを固定。直前の Slack 版と Zoo 編集の両方が表示上 .001 になる。
+    db.execute("UPDATE messages SET updated_at=t, import_local_edited_at=t FROM (SELECT to_timestamp($2::text::numeric) AT TIME ZONE 'UTC' AS t) clock WHERE id=$1",&[&id,&format!("{sec}.000900")]).await?;
+    for (sub, text, expected, revision) in [
+        (800, "Zoo again", "Zoo again", 4),
+        (801, "late", "Zoo again", 4),
+        (900, "equal", "Zoo again", 4),
+        (901, "new", "new", 5),
+        (902, "last", "last", 6),
+        (901, "new", "last", 6),
+        (902, "last", "last", 6),
+    ] {
+        let version = format!("{sec}.000{sub}");
+        history(&f,json!([{"type":"message","ts":ts,"user":"UA","text":text,"edited":{"ts":version,"user":"UA"}}])).await;
+        trigger(&f, true).await?;
+        let current = row(&f, &id).await;
+        assert_eq!(current["content"], expected, "{version}");
+        assert_eq!(current["revision"], revision);
+        let saved=db.query_one("SELECT import_version::text,import_local_edited_at IS NOT NULL FROM messages WHERE id=$1",&[&id]).await?;
+        assert_eq!(
+            saved.get::<_, String>(0),
+            format!(
+                "{sec}.000{}",
+                match revision {
+                    4 => 702,
+                    5 => 901,
+                    _ => 902,
+                }
+            )
+        );
+        assert_eq!(saved.get::<_, bool>(1), revision == 4);
+    }
+    Ok(())
+}
+
+#[tokio::test]
+async fn recheck_keeps_authored_single_filename_after_fetch() -> anyhow::Result<()> {
+    let _serial = SERIAL.lock().await;
+    let mut f = fixture(Some(SECRET), None).await?;
+    let files = MockServer::start().await;
+    Mock::given(method("GET"))
+        .and(path("/files/report.pdf"))
+        .respond_with(
+            ResponseTemplate::new(200)
+                .insert_header("content-type", "text/plain")
+                .set_body_bytes(b"data"),
+        )
+        .expect(1)
+        .mount(&files)
+        .await;
+    f.state.config.slack.files_base_url = format!("{}/files/", files.uri());
+    f.state.config.slack.import_bot_token = None;
+    let ts = ts_at(15);
+    let id = backend::slack::message_id(&f.team, "C1", &ts);
+    let mut msg = m(&ts, "");
+    msg["files"] = json!([{"id":"F1","name":"report.pdf","mimetype":"text/plain","url_private_download":format!("{}/files/report.pdf",files.uri())}]);
+    history(&f, json!([msg])).await;
+    deliver(&f, &message_event(&f.team, "C1", &ts, None)).await?;
+    let check = "SELECT json_build_object('marked',in_content,'status',status)::text FROM slack_files WHERE team_id=$1 AND message_id=$2";
+    assert_eq!(
+        sql(&f.state, check, &[&f.team, &id]).await?[0]["marked"],
+        true
+    );
+    let sec = now_secs() - 30;
+    for (sub, text) in [(2, "report.pdf"), (1, ""), (2, "")] {
+        msg["text"] = json!(text);
+        msg["edited"] = json!({"user":"UA","ts":format!("{sec}.00000{sub}")});
+        history(&f, json!([msg])).await;
+        trigger(&f, true).await?;
+        assert_eq!(
+            sql(&f.state, check, &[&f.team, &id]).await?[0]["marked"],
+            false
+        );
+        assert_eq!(row(&f, &id).await["revision"], 0);
+    }
+    let mut worker = f.state.clone();
+    worker.config.slack.import_bot_token = Some("xoxb-test".into());
+    if let Ok(url) = std::env::var("SLACK_WORKER_TEST_DATABASE_URL") {
+        worker.db = init_db(&url).await?;
+    }
+    backend::storage::ensure_bucket_exists(&worker.s3_client, &worker.config.s3.bucket).await;
+    assert!(slack_domain::worker::orphan_files_once(&worker, &f.team).await?);
+    assert_eq!(
+        sql(&f.state, check, &[&f.team, &id]).await?[0]["status"],
+        "done"
+    );
+    assert_eq!(row(&f, &id).await["content"], "report.pdf");
+    Ok(())
+}
+
+use slack_domain::sync;
+
+#[path = "support/slack_domain.rs"]
+mod slack_domain;

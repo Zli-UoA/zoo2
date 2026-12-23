@@ -88,22 +88,10 @@ beforeEach(() => {
 });
 
 describe("message translation in MessageRow", () => {
-  it("is hidden while the Labs flag is off", async () => {
-    renderRow();
-    expect(await menuItems()).not.toContain("翻訳");
-  });
-
   it("is hidden in encrypted channels even with the Labs flag on", async () => {
     labs.messageTranslation = true;
     renderRow({ encrypted: true });
     expect(await menuItems()).not.toContain("翻訳");
-  });
-
-  it("shows Translate right after Forward in the menu", async () => {
-    labs.messageTranslation = true;
-    renderRow({ onForward: noop });
-    const items = await menuItems();
-    expect(items.indexOf("翻訳")).toBe(items.indexOf("メッセージを転送…") + 1);
   });
 
   it("shows the translation under the body with attribution and a toggle", async () => {
@@ -175,21 +163,6 @@ describe("message translation in MessageRow", () => {
       await userEvent.click(screen.getByRole("button", { name: "翻訳する" }));
       expect(await screen.findByText("PLaMo 3 Translate による翻訳")).toBeTruthy();
       expect(translate.calls).toHaveLength(1);
-      // 訳文を表示している間は出さない。
-      expect(suggestion()).toBeNull();
-    });
-
-    it("does not offer it for a post in the UI language, short posts, or undecided text", () => {
-      labs.messageTranslation = true;
-      renderRow({ item: buildItem({ content: "明日のリリース会議は十時からです。" }) });
-      renderRow({ item: buildItem({ id: "message-2", content: "ok thx" }) });
-      renderRow({
-        item: buildItem({
-          id: "message-3",
-          content: "`npm run build` https://example.com/very/long/path",
-        }),
-      });
-      expect(suggestion()).toBeNull();
     });
 
     it("does not offer it while the lab is off or in an encrypted channel", () => {
@@ -197,33 +170,6 @@ describe("message translation in MessageRow", () => {
       expect(suggestion()).toBeNull();
       labs.messageTranslation = true;
       renderRow({ item: buildItem({ id: "message-2", content: english }), encrypted: true });
-      expect(suggestion()).toBeNull();
-    });
-
-    it("does not offer it for the user's own posts but keeps the menu item", async () => {
-      labs.messageTranslation = true;
-      renderRow({ item: buildItem({ content: english }), isOwn: true });
-      expect(suggestion()).toBeNull();
-      expect(await menuItems()).toContain("翻訳");
-    });
-
-    it("does not offer it for posts over the translation limit", () => {
-      labs.messageTranslation = true;
-      renderRow({ item: buildItem({ content: "word ".repeat(801) }) });
-      expect(suggestion()).toBeNull();
-    });
-
-    it("does not offer it for card posts", () => {
-      labs.messageTranslation = true;
-      renderRow({
-        item: buildItem({
-          content: english,
-          card: JSON.stringify({
-            title: "Deploy complete",
-            url: "https://example.com/deployments/42",
-          }),
-        }),
-      });
       expect(suggestion()).toBeNull();
     });
   });

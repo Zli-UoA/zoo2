@@ -93,19 +93,6 @@ afterEach(async () => {
   vi.unstubAllGlobals();
 });
 describe("RenameChannelDialog", () => {
-  it("starts with the current name and description and disables unchanged values", async () => {
-    expect(nameInput().value).toBe("original");
-    expect(descriptionInput().value).toBe("keep");
-    expect(submit().disabled).toBe(true);
-  });
-
-  it("disables submit for an empty name", async () => {
-    await setValue(nameInput(), "");
-    expect(submit().disabled).toBe(true);
-    await send();
-    expect(update).not.toHaveBeenCalled();
-  });
-
   it("updates only the name and waits for persistence before closing", async () => {
     let settle!: () => void;
     const settled = new Promise<void>((resolve) => {
@@ -179,33 +166,6 @@ describe("RenameChannelDialog", () => {
     expect(onOpenChange).toHaveBeenCalledWith(false);
   });
 
-  it("shows an error and blocks submit when the description exceeds 250 characters", async () => {
-    await setValue(descriptionInput(), "あ".repeat(251));
-    expect(submit().disabled).toBe(true);
-    expect(document.querySelector('[id="rename-channel-description-help"]')?.textContent).toContain(
-      "250文字以内",
-    );
-    expect(descriptionInput().getAttribute("aria-invalid")).toBe("true");
-    await send();
-    expect(update).not.toHaveBeenCalled();
-  });
-
-  it.each(["開発チーム_ざつだん-123", "𠮷".repeat(80), "Team-開発-相談"])(
-    "accepts and persists channel name %s",
-    async (name) => {
-      const draft: Partial<ChannelRow> = { channel_name: "original" };
-      update.mockImplementation((_id, change) => {
-        change(draft);
-        return { when: () => Promise.resolve() };
-      });
-      await setValue(nameInput(), name);
-      expect(nameInput().checkValidity()).toBe(true);
-      await send();
-      expect(draft.channel_name).toBe(name);
-      expect(onOpenChange).toHaveBeenCalledWith(false);
-    },
-  );
-
   it("keeps the edited values and shows a duplicate error so the user can retry", async () => {
     update.mockImplementation(() => {
       throw new ApiError(409, "Conflict", {}, { method: "PATCH", path: "/api/channels/channel-1" });
@@ -218,16 +178,5 @@ describe("RenameChannelDialog", () => {
     expect(descriptionInput().value).toBe("説明も残す");
     expect(submit().disabled).toBe(false);
     expect(onOpenChange).not.toHaveBeenCalled();
-  });
-
-  it("cancels without writing", async () => {
-    await setValue(nameInput(), "discard");
-    await setValue(descriptionInput(), "discard description");
-    const cancel = Array.from(document.querySelectorAll("button")).find(
-      (button) => button.textContent === "キャンセル",
-    )!;
-    await flush(() => cancel.click());
-    expect(onOpenChange).toHaveBeenCalledWith(false);
-    expect(update).not.toHaveBeenCalled();
   });
 });

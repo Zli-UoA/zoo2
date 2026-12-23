@@ -33,8 +33,8 @@ async fn main() -> anyhow::Result<()> {
             other => anyhow::bail!("unknown argument: {other}"),
         }
     }
-    let config = backend::config::Config::from_env();
-    let db = backend::db::init_db(&config.database_url).await?;
+    let database_url = backend::config::database_url_from_env();
+    let db = backend::db::init_db(&database_url).await?;
     if let Some(path) = restore {
         let text = if path == "-" {
             std::io::read_to_string(std::io::stdin())?

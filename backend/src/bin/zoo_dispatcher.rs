@@ -1,7 +1,7 @@
 //! zoo-dispatcher: App の HTTP イベント配信だけを行う独立プロセス。
 //!
 //! API・認証・S3 の設定は要らない（`DATABASE_URL` だけで動く）。配信ロジックは
-//! `backend::apps::delivery` を backend と共有する。複数台・backend のワーカーとの
+//! `backend::apps::delivery` を backend と共有する。複数台の Dispatcher の
 //! 同時稼働は `FOR UPDATE SKIP LOCKED` とインストール単位の advisory lock で安全。
 //!
 //! 環境変数: `DATABASE_URL`（または `POSTGRES_*`）、`DISPATCHER_PORT`（既定 8081）、
@@ -53,7 +53,7 @@ async fn main() -> anyhow::Result<()> {
         .await
         .map_err(|e| anyhow::anyhow!("could not listen on {addr}: {e}"))?;
 
-    let db = backend::db::init_db(&database_url).await?;
+    let db = backend::db::init_worker_db(&database_url, "zoo-dispatcher").await?;
     let (stop, shutdown) = tokio::sync::watch::channel(false);
     // LISTEN で即時に起き、通知の取りこぼしやバックオフ明けは POLL ごとのポーリングで拾う。
     let wake = std::sync::Arc::new(tokio::sync::Notify::new());

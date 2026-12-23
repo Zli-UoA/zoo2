@@ -105,7 +105,7 @@ extension Component {
 }
 
 /// 操作部品の状態と送信の規則。Web の `ComponentTree.tsx`（`initialValues`・`hasLabel`・`invoke`）と、
-/// サーバーの `check_submission`・`check_value`（`backend/src/apps/ui.rs`）に合わせる。
+/// サーバーの `check_submission`・`check_value`（`backend/domains/apps/src/ui.rs`）に合わせる。
 enum ComponentInteractionModel {
     /// 木を深さ優先でたどった、すべての部品。
     static func walk(_ components: [Component]) -> [Component] {

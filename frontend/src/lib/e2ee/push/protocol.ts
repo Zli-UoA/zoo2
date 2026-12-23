@@ -4,7 +4,7 @@ import type { EncryptedMessage, JsonObject, RevisionStatus } from "@zoo/crypto-w
  * 暗号化チャンネルの Web Push を Service Worker で復号する（docs/e2ee.md の「Web Push の復号」、#365）。
  *
  * サーバーは本文を「新しいメッセージ」にし、メッセージの行（Megolm の暗号文と、受信時の検証に使う列）
- * を `e2ee` に付けて送る（`backend/src/push.rs`）。Service Worker は次のどちらかで復号する。
+ * を `e2ee` に付けて送る（`backend/domains/notify/src/push.rs`）。Service Worker は次のどちらかで復号する。
  *
  * - 暗号ストアを開いているタブがない（Web Locks を取れた）：ロックを持ったまま、OPFS の暗号ストアの
  *   ファイルの写しを読み、受信用セッションで復号する。写しは書き戻さない。

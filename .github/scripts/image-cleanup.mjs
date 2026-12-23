@@ -1,4 +1,4 @@
-import {components, mainReleases} from "./image-plan.mjs";
+import {components, isReleaseTag, mainReleases} from "./image-plan.mjs";
 
 // GHCR の古いイメージを回収する。cd-image-cleanup.yaml から、PR の close 時と日次で呼ぶ。
 // DRY_RUN=false のときだけ実際に削除し、それ以外は削除対象をサマリーに出すだけにする。
@@ -6,9 +6,14 @@ import {components, mainReleases} from "./image-plan.mjs";
 // 回収対象にするタグの形式。main は `<SHA>`、Preview 用 frontend は `preview-<SHA>`、PR は `pr-<番号>-<SHA>`。
 // 本番ではリリースタグ付きの digest と、その OCI index の参照先を残す。
 // latest・preview などそれ以外のタグが付いたバージョンは削除しない。
+// Keep the unpublished backend from zoo2-infra #262/#263 until rollback is retired.
+const productionPins = {
+  backend: ["sha256:eec5515db6e70cadf667ea283fc61269bd9a1fe414eab21eef03ced4ee3bacdb"],
+};
+
 const SHA = '[a-f0-9]{40}';
+const oidcTag = new RegExp(`^oidc-${SHA}-[a-f0-9]{64}$`);
 const mainTag = new RegExp(`^${SHA}$`);
-const releaseTag = /^[01]\.0\.[1-9][0-9]*$/;
 const previewTag = new RegExp(`^preview-${SHA}$`);
 const prTag = new RegExp(`^pr-([1-9][0-9]*)-(${SHA})$`);
 export const tagsOf = v => v.metadata?.container?.tags ?? [];
@@ -26,7 +31,7 @@ export function candidates(versions, openPRs, {closedPR = null, mainHead = null,
   const counts = new Map();
   for (const v of sorted) {
     const tags = tagsOf(v);
-    if (production && tags.some(t => releaseTag.test(t))) continue;
+    if (production && tags.some(isReleaseTag)) continue;
     const groups = new Set(tags.flatMap(t => {
       if (mainHead && (t === mainHead || t === `preview-${mainHead}`)) keep.add(v.id);
       if (mainTag.test(t)) return ['main'];
@@ -44,11 +49,11 @@ export function candidates(versions, openPRs, {closedPR = null, mainHead = null,
   return sorted.filter(v => {
     const tags = tagsOf(v);
     // Flux や切り戻しで参照する配備済み digest は保護する。
-    if (production && tags.some(t => releaseTag.test(t))) return false;
+    if (production && tags.some(isReleaseTag)) return false;
     if (baseline && (tags.includes(baseline) || tags.includes(`preview-${baseline}`))) return false;
     if (!tags.length) return now - Date.parse(v.created_at) >= 24 * 60 * 60 * 1000;
     if (closedPR !== null) return !openPRs.has(closedPR) && tags.every(t => Number(t.match(prTag)?.[1]) === closedPR);
-    return !keep.has(v.id) && tags.every(t => mainTag.test(t) || releaseTag.test(t) || previewTag.test(t) || prTag.test(t));
+    return !keep.has(v.id) && tags.every(t => mainTag.test(t) || (production && oidcTag.test(t)) || isReleaseTag(t) || previewTag.test(t) || prTag.test(t));
   });
 }
 
@@ -148,7 +153,7 @@ export default async function cleanup({github, context, core, production = false
       const params = {org: owner, package_type: 'container', package_name};
       const versions = await ignoreMissing(() => registry.paginate(registry.rest.packages.getAllPackageVersionsForPackageOwnedByOrg, {...params, per_page: 100}));
       if (versions === null) { core.notice(`${package_name}: not found`); continue; }
-      const selected = candidates(versions, open, {closedPR, mainHead, baseline: baselines[component]?.sha, production});
+      const selected = candidates(versions, open, {closedPR, mainHead, baseline: baselines[component]?.build, production});
       if (!selected.length) continue;
       const selectedIDs = new Set(selected.map(v => v.id));
       // マニフェストの参照関係を読むため、GHCR の Registry API を pull 権限のトークンで呼ぶ。
@@ -164,7 +169,7 @@ export default async function cleanup({github, context, core, production = false
         Authorization: `Bearer ${token}`,
         Accept: 'application/vnd.oci.image.index.v1+json, application/vnd.docker.distribution.manifest.list.v2+json, application/vnd.oci.image.manifest.v1+json, application/vnd.docker.distribution.manifest.v2+json',
       }});
-      const readManifest = async digest => {
+      const readManifest = async (digest, required = false) => {
         let response = await requestManifest(digest);
         // 削除のループが長いと、途中で Registry のトークンが失効することがある。その場合は一度だけ取り直す。
         if (response.status === 401) {
@@ -172,12 +177,16 @@ export default async function cleanup({github, context, core, production = false
           response = await requestManifest(digest);
         }
         // 存在しないマニフェストは何も参照していないものとして扱う。
-        if (response.status === 404) return {};
+        if (!required && response.status === 404) return {};
         if (!response.ok) throw new Error(`Cannot inspect protected manifest ${digest}: ${response.status}`);
         return response.json();
       };
       // 削除候補にならなかったバージョンと、それらが参照する digest は削除しない。
-      const protectedDigests = await referencedDigests(versions.filter(v => !selectedIDs.has(v.id)).map(v => v.name), readManifest);
+      // Read explicit pins even if pagination missed the parent. A missing
+      // index or child makes it unsafe to delete anything in this package.
+      const pins = production ? productionPins[component] ?? [] : [];
+      const protectedDigests = await referencedDigests(pins, digest => readManifest(digest, true));
+      await referencedDigests(versions.filter(v => !selectedIDs.has(v.id)).map(v => v.name), readManifest, {protectedDigests});
       // 候補に選んだ後に残すと決めたバージョンは、参照先も一緒に残す。実行全体は中断せず、そのバージョンだけを飛ばす。
       const skip = async (version, message) => {
         core.notice(`${package_name}/${version.id}: ${message}; keeping it and its referenced manifests`);
@@ -191,6 +200,7 @@ export default async function cleanup({github, context, core, production = false
         // 一覧の取得後に削除済み、またはタグが変わったバージョンは削除しない。
         const current = await ignoreMissing(() => registry.rest.packages.getPackageVersionForOrganization({...params, package_version_id: version.id}));
         if (!current) continue;
+        if (protectedDigests.has(current.data.name)) continue;
         if (JSON.stringify([...tagsOf(current.data)].sort()) !== JSON.stringify([...tagsOf(version)].sort())) {
           await skip(version, 'tags changed during cleanup');
           continue;
