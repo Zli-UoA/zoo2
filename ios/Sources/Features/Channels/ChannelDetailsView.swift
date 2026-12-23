@@ -4,18 +4,18 @@ extension Channel {
     func leaveConfirmation(peer: Person?, selfUserID: String? = nil) -> String {
         // 自分自身との DM（メモ用）。再開に共有チャンネルの条件はない（ゲストも作れる）。
         if let selfUserID, isSelfDM(userID: selfUserID) {
-            let reopen = encrypted == true
-                ? "新しいDMで自分を選び、「暗号化」をオンにすると、元のメモを再開できます。"
-                : "新しいDMで自分を選ぶか、DM一覧の「自分」から、元のメモを再開できます。"
-            return "退出すると、このメモを開けなくなります。" + reopen
+            if encrypted != true {
+                return "退出すると、このメモを開けなくなります。新しいDMで自分を選ぶか、DM一覧の「自分」から元のメモを再開できます（同じ宛先の暗号化メモがある場合はそちらが開き、この平文の履歴は再開できません）。"
+            }
+            return "退出すると、このメモを開けなくなります。新しいDMで自分を選ぶか、DM一覧の「自分」から、元のメモを再開できます。"
         }
         if isGroupDM { return "退出すると、このグループDMの履歴を開けなくなります。同じメンバーを選び直すと、新しい会話が始まります。" }
         if is_dm {
             guard let peer, !peer.is_bot, !peer.is_deactivated else {
                 return "この相手は現在、iOSの宛先一覧で選べません。退出すると、iOSからこの会話を再開できない場合があります。"
             }
-            let reopen = encrypted == true
-                ? "同じ相手を選び、「暗号化」をオンにすると、元の会話を再開できます。"
+            let reopen = encrypted != true
+                ? "同じ相手を選ぶと、元の会話を再開できます（同じ相手との暗号化されたDMがある場合はそちらが開き、この平文の履歴は再開できません）。"
                 : "同じ相手を選ぶと、元の会話を再開できます。"
             return reopen + "ゲストの場合は、退出後も相手と別の会話を共有している必要があります。"
         }

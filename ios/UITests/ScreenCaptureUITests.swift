@@ -27,6 +27,7 @@ final class ScreenCaptureUITests: XCTestCase {
             ("10-attachment-size", { $0.staticTexts["1.5 MB"] }),
             ("12-blocked-attachment", { $0.staticTexts["この種類のファイルは開けません。"] }),
             ("13-encrypted-video", { $0.buttons["動画を再生：確認用.mp4"] }),
+            ("16-encrypt-dm-confirm", { $0.buttons["dm-recipient-44444444-4444-4444-8444-444444444444"] }),
         ]
         XCTAssertEqual(Set(screens.map(\.name)).count, screens.count)
         for (name, ready) in screens {
@@ -34,6 +35,9 @@ final class ScreenCaptureUITests: XCTestCase {
             app.launchArguments = ["--uitesting-workspace", "--capture-screen=\(name)",
                                    "-AppleLanguages", "(ja)", "-AppleLocale", "ja_JP",
                                    "-zoo.appearance", name.hasSuffix("-dark") ? "dark" : "light"]
+            if name == "16-encrypt-dm-confirm" {
+                app.launchArguments.append("--uitesting-e2ee")
+            }
             app.launch()
             XCTAssertTrue(ready(app).waitForExistence(timeout: 15), name)
             if name == "14-call-video-zoom" {
@@ -68,6 +72,15 @@ final class ScreenCaptureUITests: XCTestCase {
                 let failure = app.staticTexts["この動画を再生できません。再読み込みをお試しください。"]
                 XCTAssertFalse(failure.waitForExistence(timeout: 3))
                 XCTAssertFalse(app.buttons["再読み込み"].exists)
+            }
+            if name == "16-encrypt-dm-confirm" {
+                app.buttons["dm-recipient-44444444-4444-4444-8444-444444444444"].tap()
+                let encryption = app.switches["dm-encrypted"]
+                XCTAssertTrue(encryption.waitForExistence(timeout: 5))
+                encryption.switches.firstMatch.tap()
+                XCTAssertEqual(encryption.value as? String, "1")
+                app.buttons["start-dm"].tap()
+                XCTAssertTrue(app.alerts["このDMを暗号化しますか？"].waitForExistence(timeout: 5))
             }
             try capture(app, name: name)
             if name == "14-call-video-zoom" {
