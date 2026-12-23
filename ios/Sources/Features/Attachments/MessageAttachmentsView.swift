@@ -141,6 +141,9 @@ private struct AttachmentView: View {
                 }
                 if !isInGallery {
                     Text(attachment.file_name).font(.caption).foregroundStyle(.secondary).lineLimit(2)
+                    if let size = attachment.formattedSize {
+                        Text(size).font(.caption2).foregroundStyle(.secondary).accessibilityIdentifier("attachment-size-\(attachment.id)")
+                    }
                 }
             } else { ProgressView("添付を読み込み中…").font(.caption) }
         }
