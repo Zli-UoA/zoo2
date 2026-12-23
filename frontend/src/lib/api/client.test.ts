@@ -176,6 +176,26 @@ it("retries a rejected read with the replacement bearer without replaying a reje
   expect(logout).not.toHaveBeenCalled();
 });
 
+it("treats a late rejection of a replaced retry token as a transient verification failure", async () => {
+  setTokenProvider(() => "previous");
+  const logout = vi.fn();
+  setUnauthorizedHandler(logout);
+  setTokenRecovery({
+    recover: async () => "replacement",
+    stillRejected: async () => false,
+  });
+  const api = createApiClient({
+    baseUrl: "https://zoo.example",
+    fetch: async () => jsonResponse({}, { status: 401 }),
+  });
+
+  await expect(api.get("/api/users/me")).rejects.toMatchObject({
+    name: "SessionVerificationError",
+    verificationFailed: false,
+  });
+  expect(logout).not.toHaveBeenCalled();
+});
+
 function jsonResponse(body: unknown, init: ResponseInit = {}): Response {
   return new Response(JSON.stringify(body), {
     status: 200,

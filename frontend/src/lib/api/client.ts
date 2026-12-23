@@ -9,6 +9,7 @@ import {
   notifyUnauthorized,
   recoverRejectedToken,
   isTokenStillRejected,
+  SessionVerificationError,
   type AuthGenerations,
   type AuthorizedHandler,
   type TokenProvider,
@@ -343,6 +344,7 @@ export function createApiClient(options: ApiClientOptions = {}): ApiClient & Boo
             return request<T>(path, requestOptions, recovered);
           }
           if (!recovered && stillRejected) onUnauthorized();
+          if (!stillRejected) throw new SessionVerificationError(false);
         }
       }
       throw new ApiError(
@@ -426,6 +428,7 @@ export function createApiClient(options: ApiClientOptions = {}): ApiClient & Boo
         if (currentRequest() && !signal?.aborted) {
           if (recovered) return getBootstrap(signal, recovered);
           if (stillRejected) onUnauthorized();
+          else throw new SessionVerificationError(false);
         }
       }
       throw error;

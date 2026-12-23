@@ -1,3 +1,4 @@
+import { abortable } from "../abortable";
 import {
   getAuthRequestGeneration,
   getAuthSessionGeneration,
@@ -215,11 +216,13 @@ export function createShapeFetch(source: ShapeFetchSource = {}): typeof fetch {
         authSessionGeneration === getAuthSessionGeneration() &&
         authRequestGeneration === getAuthRequestGeneration()
       ) {
+        const signal = init?.signal ?? (input instanceof Request ? input.signal : undefined);
         const recovered =
           !retryToken && source.getToken === undefined && source.onUnauthorized === undefined
-            ? await recoverRejectedToken(headers)
+            ? await abortable(recoverRejectedToken(headers), signal)
             : null;
-        const stillRejected = !retryToken || (await isTokenStillRejected(headers));
+        const stillRejected =
+          !retryToken || (await abortable(isTokenStillRejected(headers), signal));
         if (
           !init?.signal?.aborted &&
           authSessionGeneration === getAuthSessionGeneration() &&
