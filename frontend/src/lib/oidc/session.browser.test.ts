@@ -128,7 +128,40 @@ it("retains a failed logout across reload and invalidates a login started before
   });
 });
 
-it("completes a fresh tab-only login when IndexedDB cannot open", async () => {
+it("can reauthorize after the tab handling recovery stops making progress", async () => {
+  const original = tab();
+  const first = await beginLogin(original.client);
+  await original.client.handleCallback(first.callback);
+  const remaining = tab();
+  try {
+    await remaining.client.restoreSession();
+    original.client.resetSession("expired");
+    await beginLogin(original.client);
+    const reauthorize = vi.fn();
+    remaining.client.setReauthorizeHandler(reauthorize);
+    await expect(remaining.client.getAccessToken()).rejects.toMatchObject({
+      code: "session_reset",
+    });
+    expect(reauthorize).not.toHaveBeenCalled();
+    const later = Date.now() + 31_000;
+    const clock = vi.spyOn(Date, "now").mockReturnValue(later);
+    try {
+      await expect(remaining.client.getAccessToken()).rejects.toMatchObject({
+        code: "session_reset",
+      });
+      expect(reauthorize).toHaveBeenCalledTimes(1);
+    } finally {
+      clock.mockRestore();
+    }
+  } finally {
+    await original.client.logout();
+  }
+});
+
+it("logs out a tab-only login without using IndexedDB or ending a different shared session", async () => {
+  const shared = tab();
+  const sharedLogin = await beginLogin(shared.client);
+  await shared.client.handleCallback(sharedLogin.callback);
   const current = tab();
   const storageFailure = vi.spyOn(indexedDB, "open").mockImplementation(() => {
     throw new DOMException("Storage unavailable", "InvalidStateError");
@@ -142,11 +175,19 @@ it("completes a fresh tab-only login when IndexedDB cannot open", async () => {
     await reopened.restoreSession();
     await expect(reopened.getAccessToken()).resolves.toBe(login.access);
     expect(JSON.parse(current.storage.getItem("zoo.oidc.session")!).tokens.refreshToken).toBeNull();
+    storageFailure.mockClear();
+    await current.client.logout();
+    expect(storageFailure).not.toHaveBeenCalled();
+    expect(current.assign).toHaveBeenLastCalledWith(new URL("/", window.location.origin).href);
   } finally {
     storageFailure.mockRestore();
-    await current.client.logout();
   }
-  const signedOut = current.reopen();
-  await signedOut.restoreSession();
-  expect(signedOut.isPersistedLogout).toBe(true);
+  try {
+    const signedOut = current.reopen();
+    await signedOut.restoreSession();
+    expect(signedOut.isPersistedLogout).toBe(true);
+    await expect(shared.client.getAccessToken()).resolves.toBe(sharedLogin.access);
+  } finally {
+    await shared.client.logout();
+  }
 });

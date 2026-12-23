@@ -63,6 +63,7 @@ export interface ActiveAuthSession {
   viewer?: { apiBaseUrl: string; id: string };
   offlineViewerRecord?: string;
   loggedOut?: boolean;
+  reauthorizeAt?: number;
 }
 
 export function readActiveSession(): Promise<ActiveAuthSession | undefined> {

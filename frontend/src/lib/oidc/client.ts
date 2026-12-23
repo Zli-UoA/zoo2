@@ -45,6 +45,7 @@ export const DEFAULT_OIDC_SCOPE = "openid profile";
 
 /** 期限切れ前に更新を始める余裕。ロングポーリング中の Shape もここで切れ目なく更新される。 */
 const REFRESH_SKEW_MS = 60_000;
+const SHARED_REAUTHORIZATION_WAIT_MS = 30_000;
 
 const DISCOVERY_TIMEOUT_MS = 10_000;
 const TOKEN_TIMEOUT_MS = 10_000;
@@ -248,7 +249,7 @@ export class OidcClient {
   private readonly sessionBinding: string;
   private activeRevision: string | null = null;
   private activeSubject: string | undefined;
-  private waitingForSharedLogin = false;
+  private sharedLoginDeadline: number | null = null;
   private tabOnly = false;
   private persistentSessionInitialized = false;
   private persistentSessionId: string | null = null;
@@ -264,7 +265,7 @@ export class OidcClient {
   }
 
   get isPersistedLogoutPending(): boolean {
-    return this.usesPersistentSession && isLoggedOut(this.environment.storage);
+    return this.usesPersistentSession && !this.tabOnly && isLoggedOut(this.environment.storage);
   }
 
   private async readPersistentTokens(pointer: ActiveAuthSession): Promise<OidcTokens | null> {
@@ -300,7 +301,8 @@ export class OidcClient {
     this.activeSubject = pointer.subject;
     this.persistentSessionId = pointer.id ?? null;
     this.sharedLoggedOut = pointer.loggedOut === true;
-    this.waitingForSharedLogin = false;
+    this.sharedLoginDeadline = null;
+    this.reauthorizeRequested = false;
     this.tokens = tokens;
     clearStoredSession(this.environment.storage);
   }
@@ -308,6 +310,11 @@ export class OidcClient {
   async restoreSession(): Promise<void> {
     if (!this.environment.persistentSession) return;
     const generation = this.generation;
+    if (this.environment.storage.getItem(TAB_ONLY_SESSION_KEY) === "1") {
+      this.tabOnly = true;
+      this.sharedLoggedOut = isLoggedOut(this.environment.storage);
+      return;
+    }
     if (isLoggedOut(this.environment.storage)) {
       this.persistentSessionInitialized = true;
       this.sharedLoggedOut = true;
@@ -319,10 +326,6 @@ export class OidcClient {
       } catch {
         // Keep the tab marker so AuthGate can retry the durable logout.
       }
-      return;
-    }
-    if (this.environment.storage.getItem(TAB_ONLY_SESSION_KEY) === "1") {
-      this.tabOnly = true;
       return;
     }
     let pointer: ActiveAuthSession | undefined;
@@ -379,14 +382,15 @@ export class OidcClient {
         this.applyActiveSession(pointer, tokens);
       } else {
         this.activeRevision = pointer.revision;
-        this.waitingForSharedLogin = true;
+        this.sharedLoginDeadline =
+          (pointer.reauthorizeAt ?? this.environment.now()) + SHARED_REAUTHORIZATION_WAIT_MS;
       }
       return;
     }
     this.activeRevision = pointer?.revision ?? null;
     this.activeSubject = undefined;
     this.persistentSessionId = null;
-    this.waitingForSharedLogin = false;
+    this.sharedLoginDeadline = null;
     this.sharedLoggedOut = pointer?.loggedOut === true;
     this.clearSession(this.sharedLoggedOut ? "logout" : "reset");
     if (!this.sharedLoggedOut) this.environment.assign(this.currentReturnTo());
@@ -448,7 +452,7 @@ export class OidcClient {
         );
         this.activeRevision = id;
         this.activeSubject = typeof subject === "string" ? subject : undefined;
-        this.waitingForSharedLogin = false;
+        this.sharedLoginDeadline = null;
         this.persistentSessionInitialized = true;
         this.persistentSessionId = id;
         this.sharedLoggedOut = false;
@@ -478,7 +482,9 @@ export class OidcClient {
       const commit = () => {
         if (generation !== undefined) this.assertSessionGeneration(generation);
         return writeActiveSession(
-          loggedOut ? { revision, loggedOut } : { ...current, revision, id: undefined },
+          loggedOut
+            ? { revision, loggedOut }
+            : { ...current, revision, id: undefined, reauthorizeAt: this.environment.now() },
           undefined,
           id,
         );
@@ -487,7 +493,7 @@ export class OidcClient {
       else await commit();
       this.activeRevision = revision;
       this.persistentSessionId = null;
-      this.waitingForSharedLogin = false;
+      this.sharedLoginDeadline = null;
       this.sharedLoggedOut = loggedOut;
       if (loggedOut) this.activeSubject = undefined;
       notifyActiveSessionChanged();
@@ -990,7 +996,7 @@ export class OidcClient {
    */
   async isRejectedTokenCurrent(token: string | null): Promise<boolean> {
     if (this.environment.persistentSession) await this.checkActiveSession();
-    if (this.waitingForSharedLogin) return false;
+    if (this.sharedLoginDeadline !== null) return false;
     const tokens = this.tokens;
     if (!tokens || token !== tokens.accessToken) return false;
     if (!this.persistentSessionId) return true;
@@ -1015,9 +1021,14 @@ export class OidcClient {
   }
 
   private assertSharedLoginReady(): void {
-    if (this.waitingForSharedLogin) {
-      throw new OidcError("session_reset", "別のタブでログインを更新しています");
+    if (this.sharedLoginDeadline === null) return;
+    if (
+      this.environment.now() >= this.sharedLoginDeadline &&
+      this.environment.isOnline?.() !== false
+    ) {
+      this.requestReauthorization();
     }
+    throw new OidcError("session_reset", "別のタブでログインを更新しています");
   }
 
   async getAccessToken(rejected?: string): Promise<string | null> {
@@ -1233,7 +1244,7 @@ export class OidcClient {
     }
     const listenersInvalidated = notifyAuthSessionEnded("logout");
     let workerCleared = true;
-    if (this.environment.persistentSession) {
+    if (this.environment.persistentSession && !this.tabOnly) {
       try {
         await this.persistentReset?.catch(() => {});
         this.persistentReset = null;
@@ -1242,7 +1253,7 @@ export class OidcClient {
       } catch {
         workerCleared = false;
       }
-    } else if (logoutOperation.refreshSessionId && this.environment.authWorker) {
+    } else if (!this.tabOnly && logoutOperation.refreshSessionId && this.environment.authWorker) {
       try {
         await this.environment.authWorker({
           kind: "logout",
