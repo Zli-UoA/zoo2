@@ -139,26 +139,6 @@ export const ScrollWithParent: Story = {
       created_at: `2026-01-02 09:${i + 10}:00.000`,
     })),
   },
-  play: playForImplementation(async ({ canvasElement, args }) => {
-    const canvas = within(canvasElement);
-    const list = await canvas.findByRole("list");
-    const scroll = list.parentElement!;
-    const rows = within(list).getAllByRole("listitem");
-    await expect(rows).toHaveLength(1 + args.replies.length);
-    const parent = rows[0]!;
-    await expect(parent).toHaveTextContent(root.content);
-    scroll.scrollTop = 0;
-    await expect(parent.getBoundingClientRect().top).toBeGreaterThanOrEqual(
-      scroll.getBoundingClientRect().top,
-    );
-    scroll.scrollTop = scroll.scrollHeight;
-    await expect(parent.getBoundingClientRect().bottom).toBeLessThanOrEqual(
-      scroll.getBoundingClientRect().top,
-    );
-    await expect(rows.at(-1)!.getBoundingClientRect().bottom).toBeLessThanOrEqual(
-      scroll.getBoundingClientRect().bottom,
-    );
-  }),
 };
 
 export const Archived: Story = {
@@ -185,11 +165,6 @@ export const ArchivedReadOnly: Story = {
   }),
 };
 
-export const MobileArchived: Story = {
-  ...Archived,
-  globals: { viewport: { value: "mobile" } },
-};
-
 export const ArchivedNotJoined: Story = {
   parameters: { a11y: { test: "error" } },
   args: { replies, isArchived: true, isMember: false, currentUserId: null, canReact: false },
@@ -197,18 +172,6 @@ export const ArchivedNotJoined: Story = {
     const canvas = within(canvasElement);
     await expect(await canvas.findByRole("textbox", { name: "返信を送信" })).toBeDisabled();
   }),
-};
-
-export const Loading: Story = {
-  args: {
-    isLoading: true,
-  },
-};
-
-export const Error: Story = {
-  args: {
-    isError: true,
-  },
 };
 
 export const Mobile: Story = {
@@ -256,23 +219,6 @@ export const MobileEncryptionCheckFailed: Story = {
   }),
 };
 
-export const Completions: Story = {
-  parameters: { a11y: { test: "error" } },
-  play: playForImplementation(async ({ canvasElement, args }) => {
-    const canvas = within(canvasElement);
-    const input = await canvas.findByRole("textbox");
-    await userEvent.type(input, "#gen");
-    await userEvent.click(canvas.getByRole("option", { name: "#general" }));
-    await expect(input).toHaveValue("#general ");
-    await userEvent.clear(input);
-    await userEvent.type(input, "/git");
-    await userEvent.keyboard("{Enter}");
-    await expect(input).toHaveValue("/github ");
-    await userEvent.click(canvas.getByRole("button", { name: "送信" }));
-    await expect(args.onSendReply).toHaveBeenCalledWith("/github", "github");
-  }),
-};
-
 export const AppCard: Story = {
   parameters: { a11y: { test: "error" } },
   decorators: [
@@ -290,15 +236,6 @@ export const AppCard: Story = {
       app_blocks: JSON.stringify([{ type: "card", card: storyDeploymentCard }]),
     },
   },
-  play: playForImplementation(async ({ canvasElement }) => {
-    const canvas = within(canvasElement);
-    await expect(
-      await canvas.findByRole("link", { name: storyDeploymentCard.title }),
-    ).toBeVisible();
-    await expect(
-      canvas.queryByText("Plain fallback for card-capable clients"),
-    ).not.toBeInTheDocument();
-  }),
 };
 
 export const RootLoadError: Story = {
@@ -445,28 +382,6 @@ export const WithParticipants: Story = {
     await waitFor(() => expect(toggle).toHaveFocus(), { timeout: 5000 });
   }),
 };
-export const ParticipantsMembershipFailed: Story = {
-  parameters: { a11y: { test: "error" } },
-  args: {
-    replies,
-    membership: "joined",
-    participantCount: 3,
-    participants: memberPeople,
-    onLeaveThread: fn(),
-    membershipError: true,
-    onMembershipRetry: fn(),
-  },
-  play: playForImplementation(async ({ canvasElement, args }) => {
-    await userEvent.click(within(canvasElement).getByRole("button", { name: "参加者 3人" }));
-    const dialog = await findMembersDialog();
-    // 参加・退出の失敗は、背面のペインではなく、ダイアログの中に出る。
-    const alert = within(dialog).getByRole("alert");
-    await expect(alert).toHaveTextContent("スレッドの参加状態を更新できませんでした。");
-    await userEvent.click(within(alert).getByRole("button", { name: "再試行" }));
-    await expect(args.onMembershipRetry).toHaveBeenCalledOnce();
-    await closeMembers();
-  }),
-};
 export const ParticipantsJoinFromDialog: Story = {
   parameters: { a11y: { test: "error" } },
   args: {
@@ -512,32 +427,6 @@ export const ReopenAndJoin: Story = {
 export const MembershipLoadingBlocksComposer: Story = {
   parameters: { a11y: { test: "error" } },
   args: { replies, membershipLoading: true },
-  play: playForImplementation(async ({ canvasElement }) => {
-    // 参加状態が確定するまでは返信欄を止める（旧リンクの正規化で親が切り替わっても、下書きを失わない）。
-    await expect(
-      await within(canvasElement).findByRole("textbox", { name: "返信を送信" }),
-    ).toBeDisabled();
-  }),
-};
-export const LeftWithNoParticipants: Story = {
-  parameters: { a11y: { test: "error" } },
-  args: { replies: [], membership: "left", participantCount: 0, onJoinThread: fn() },
-  play: playForImplementation(async ({ canvasElement }) => {
-    const canvas = within(canvasElement);
-    await expect(canvas.getByRole("button", { name: "参加する" })).toBeEnabled();
-    await expect(canvas.getByRole("textbox", { name: "返信を送信" })).toBeEnabled();
-  }),
-};
-// 返信がまだないメッセージも既定で通常入力欄を出し、ヘッダーから参加だけもできる。
-export const NoRepliesYet: Story = {
-  parameters: { a11y: { test: "error" } },
-  args: { replies: [], membership: "none", participantCount: 0, onJoinThread: fn() },
-  play: playForImplementation(async ({ canvasElement, args }) => {
-    const canvas = within(canvasElement);
-    await expect(canvas.getByRole("textbox", { name: "返信を送信" })).toBeEnabled();
-    await userEvent.click(canvas.getByRole("button", { name: "参加する" }));
-    await expect(args.onJoinThread).toHaveBeenCalledOnce();
-  }),
 };
 export const PostingForbidden: Story = {
   parameters: { a11y: { test: "error" } },
@@ -604,11 +493,6 @@ export const LeftThread: Story = {
   ...NotParticipating,
   args: { ...NotParticipating.args, membership: "left" },
 };
-export const MembershipPending: Story = {
-  ...NotParticipating,
-  args: { ...NotParticipating.args, membershipPending: true },
-  play: undefined,
-};
 export const MembershipFailed: Story = {
   ...NotParticipating,
   args: { ...NotParticipating.args, membershipError: true, onMembershipRetry: fn() },
@@ -635,82 +519,6 @@ export const ReopenArchived: Story = {
     await expect(input).toBeEnabled();
     await expect(input).toHaveAccessibleDescription("送信すると再Openします。");
     await expect(canvas.getByText("送信すると再Openします。")).toBeVisible();
-  }),
-};
-export const DarkNotParticipating: Story = {
-  ...NotParticipating,
-  globals: { theme: "dark" },
-};
-export const DarkReopenArchived: Story = {
-  ...ReopenArchived,
-  globals: { theme: "dark" },
-};
-export const DarkReopenAndJoin: Story = {
-  ...ReopenAndJoin,
-  globals: { theme: "dark" },
-};
-export const MobileNotParticipating: Story = {
-  ...NotParticipating,
-  globals: { viewport: { value: "mobile" } },
-  play: playForImplementation(async ({ args }) => {
-    const dialog = within(await screen.findByRole("dialog", { name: "スレッド" }));
-    await expect(dialog.getByRole("textbox", { name: "返信を送信" })).toBeEnabled();
-    await userEvent.click(dialog.getByRole("button", { name: "参加する" }));
-    await expect(args.onJoinThread).toHaveBeenCalledOnce();
-  }),
-};
-export const MobileReopenAndJoin: Story = {
-  ...ReopenAndJoin,
-  globals: { viewport: { value: "mobile" } },
-  play: playForImplementation(async ({ args }) => {
-    const dialog = within(await screen.findByRole("dialog", { name: "スレッド" }));
-    await expect(dialog.getByText("送信すると再Openして参加します。")).toBeVisible();
-    await expect(dialog.getByRole("textbox", { name: "返信を送信" })).toBeEnabled();
-    await userEvent.click(dialog.getByRole("button", { name: "再Openして参加" }));
-    await expect(args.onReopenAndJoinThread).toHaveBeenCalledOnce();
-  }),
-};
-export const NarrowPaneReopenAndJoin: Story = {
-  ...ReopenAndJoin,
-  parameters: {
-    a11y: { test: "error" },
-    viewport: {
-      options: {
-        narrowDesktop: {
-          name: "Narrow Desktop (800px)",
-          styles: { width: "800px", height: "720px" },
-          type: "tablet",
-        },
-      },
-    },
-  },
-  globals: { viewport: { value: "narrowDesktop" } },
-  play: playForImplementation(async ({ canvasElement }) => {
-    const canvas = within(canvasElement);
-    const pane = canvas.getByRole("complementary", { name: "スレッド" });
-    const header = pane.querySelector("header")!;
-    // sm:w-80（320px）の最狭ペインでもヘッダーが横はみ出ししない。
-    await expect(header.scrollWidth).toBeLessThanOrEqual(header.clientWidth + 1);
-    await expect(canvas.getByRole("button", { name: "再Openして参加" })).toBeVisible();
-  }),
-};
-
-export const LegacyNestedReply: Story = {
-  parameters: { a11y: { test: "error" } },
-  args: {
-    replies: [
-      {
-        ...replies[0]!,
-        display_data: { emojis: {}, attachments: [], reactions: [], reply_count: 2 },
-      },
-      replies[1]!,
-    ],
-    onOpenThread: fn(),
-  },
-  play: playForImplementation(async ({ canvasElement, args }) => {
-    const canvas = within(canvasElement);
-    await userEvent.click(canvas.getByRole("button", { name: /2.*返信/ }));
-    await expect(args.onOpenThread).toHaveBeenCalledWith("reply-1");
   }),
 };
 

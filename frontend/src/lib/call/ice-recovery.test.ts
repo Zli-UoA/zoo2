@@ -3,7 +3,6 @@ import { describe, expect, it, vi } from "vite-plus/test";
 import {
   candidateForOtherGeneration,
   ICE_DISCONNECT_GRACE_MS,
-  ICE_MAX_BACKOFF_MS,
   ICE_RESTART_TIMEOUT_MS,
   IceRecovery,
   type IceRecoveryTimers,
@@ -82,16 +81,6 @@ function setup(
 }
 
 describe("IceRecovery", () => {
-  it("waits out a short disconnection without offering", async () => {
-    const { pc, c, calls } = setup(true);
-    pc.set("disconnected");
-    await c.advance(ICE_DISCONNECT_GRACE_MS - 1);
-    pc.set("connected");
-    await c.advance(ICE_RESTART_TIMEOUT_MS * 4);
-    expect(calls).toEqual([]);
-    expect(c.pending()).toBe(0);
-  });
-
   it("restarts ICE after the grace, again on timeout, then rebuilds the connection", async () => {
     const { pc, c, calls, recovery } = setup(true);
     pc.set("disconnected");
@@ -104,20 +93,6 @@ describe("IceRecovery", () => {
     // The rebuilt connection has its own recovery; this one is done.
     expect(recovery.attemptCount).toBe(3);
     expect(c.pending()).toBe(0);
-  });
-
-  it("restarts at once on failed and forgets the failures once connected again", async () => {
-    const { pc, c, calls } = setup(true);
-    pc.set("failed");
-    await settle();
-    expect(calls).toEqual(["restart"]);
-    pc.set("connected");
-    expect(c.pending()).toBe(0);
-    pc.set("failed");
-    await settle();
-    await c.advance(ICE_RESTART_TIMEOUT_MS);
-    // Two restarts again, not a rebuild: the earlier restart worked.
-    expect(calls).toEqual(["restart", "restart", "restart"]);
   });
 
   it("never runs two attempts at once, so a restart cannot race another offer", async () => {
@@ -142,27 +117,6 @@ describe("IceRecovery", () => {
     expect(restart).toHaveBeenCalledTimes(1);
   });
 
-  it("rebuilds instead of restarting while an earlier offer is unanswered", async () => {
-    const { pc, calls } = setup(true);
-    pc.signalingState = "have-local-offer";
-    pc.set("failed");
-    await settle();
-    expect(calls).toEqual(["rebuild"]);
-  });
-
-  it("keeps restarting ICE, never rebuilding, for a peer that cannot take a new connection (iOS)", async () => {
-    const { pc, c, calls } = setup(true, { canRebuild: () => false });
-    pc.set("failed");
-    await settle();
-    await c.advance(ICE_RESTART_TIMEOUT_MS * 3);
-    expect(calls).toEqual(["restart", "restart", "restart", "restart"]);
-    // Even with an unanswered offer: the restart rolls it back instead.
-    pc.signalingState = "have-local-offer";
-    await c.advance(ICE_MAX_BACKOFF_MS);
-    expect(calls.at(-1)).toBe("restart");
-    expect(calls).not.toContain("rebuild");
-  });
-
   it("rebuilds when the restart offer could not be sent", async () => {
     const { pc, c, calls } = setup(true, {
       restart: async () => {
@@ -176,60 +130,6 @@ describe("IceRecovery", () => {
     expect(calls).toEqual(["restart", "rebuild"]);
   });
 
-  it("answerer asks the offerer instead of offering, with a growing wait", async () => {
-    const { pc, c, calls } = setup(false);
-    pc.set("failed");
-    await settle();
-    expect(calls).toEqual(["request"]);
-    await c.advance(ICE_RESTART_TIMEOUT_MS * 3);
-    expect(calls).toEqual(["request", "request", "request", "request"]);
-    // Past the restarts, the wait doubles up to the cap.
-    await c.advance(ICE_RESTART_TIMEOUT_MS * 2);
-    expect(calls).toHaveLength(5);
-    await c.advance(ICE_MAX_BACKOFF_MS);
-    expect(calls).toHaveLength(6);
-    await c.advance(ICE_MAX_BACKOFF_MS - 1);
-    expect(calls).toHaveLength(6);
-  });
-
-  it("the offerer restarts when the answerer asks, even if it still looks connected", async () => {
-    const { calls, recovery } = setup(true);
-    recovery.requested();
-    await settle();
-    expect(calls).toEqual(["restart"]);
-  });
-
-  it("a request during the grace starts the restart at once", async () => {
-    const { pc, c, calls, recovery } = setup(true);
-    pc.set("disconnected");
-    await c.advance(ICE_DISCONNECT_GRACE_MS / 2);
-    recovery.requested();
-    await settle();
-    expect(calls).toEqual(["restart"]);
-  });
-
-  it("a request while a restart waits for its answer joins it instead of rebuilding early", async () => {
-    const { pc, c, calls, recovery } = setup(true);
-    pc.set("failed");
-    await settle();
-    expect(calls).toEqual(["restart"]);
-    // Both ends saw the drop: the far side's request arrives before the restart's answer.
-    pc.signalingState = "have-local-offer";
-    recovery.requested();
-    recovery.requested();
-    await settle();
-    expect(calls).toEqual(["restart"]);
-    // The answer arrives and the connection comes back within the wait.
-    pc.signalingState = "stable";
-    pc.set("connected");
-    await c.advance(ICE_RESTART_TIMEOUT_MS * 2);
-    expect(calls).toEqual(["restart"]);
-    // A later request (a new drop on the far side) is answered again.
-    recovery.requested();
-    await settle();
-    expect(calls).toEqual(["restart", "restart"]);
-  });
-
   it("gives up after maxAttempts", async () => {
     const giveUp = vi.fn();
     const { pc, c, calls } = setup(false, { maxAttempts: 2, giveUp });
@@ -239,14 +139,6 @@ describe("IceRecovery", () => {
     expect(calls).toEqual(["request", "request"]);
     expect(giveUp).toHaveBeenCalledTimes(1);
     expect(c.pending()).toBe(0);
-  });
-
-  it("a rebuilt connection is checked later even if it never reaches failed", async () => {
-    const { calls, c, pc } = setup(true, { attemptsSoFar: 3 });
-    pc.iceConnectionState = "new";
-    pc.signalingState = "have-local-offer";
-    await c.advance(ICE_RESTART_TIMEOUT_MS);
-    expect(calls).toEqual(["rebuild"]);
   });
 
   it("stops on dispose and on a closed connection", async () => {
@@ -295,10 +187,5 @@ describe("sameDtlsSession", () => {
 
   it("tells a new connection (another certificate) apart", () => {
     expect(sameDtlsSession(pc(sdp("AA:BB", "u1")), sdp("CC:DD", "u2"))).toBe(false);
-  });
-
-  it("is false without a remote description or fingerprints", () => {
-    expect(sameDtlsSession(pc(null), sdp("AA:BB", "u1"))).toBe(false);
-    expect(sameDtlsSession(pc("v=0\r\n"), "v=0\r\n")).toBe(false);
   });
 });

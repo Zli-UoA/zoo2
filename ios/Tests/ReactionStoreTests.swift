@@ -44,6 +44,43 @@ struct ReactionStoreTests {
         #expect(store.reactions(for: messageID) == [ReactionGroup(emoji: ":sakura:", count: 1, isMine: false)])
     }
 
+    @Test("スタンプは最初に付いた順に並び、同じ種類の追加では位置が変わらない")
+    func reactionOrder() async throws {
+        let harness = try ChatHarness()
+        defer { harness.close() }
+        let first = MessageReaction(id: "r2", message_id: messageID, user_id: "peer", emoji: "👍")
+        let second = MessageReaction(id: "r1", message_id: messageID, user_id: "peer", emoji: "🎉")
+        let mine = MessageReaction(id: "r3", message_id: messageID, user_id: userID, emoji: "👍")
+        let store = try await seed(harness, rows: [first, second, mine])
+        #expect(store.reactions(for: messageID) == [
+            ReactionGroup(emoji: "👍", count: 2, isMine: true),
+            ReactionGroup(emoji: "🎉", count: 1, isMine: false)
+        ])
+
+        let added = MessageReaction(id: "r4", message_id: messageID, user_id: userID, emoji: ":sakura:")
+        let data = try JSONEncoder().encode(["data": added])
+        harness.stub { _ in (200, [:], data) }
+        await store.toggleReaction(messageID: messageID, emoji: added.emoji)
+        #expect(store.reactions(for: messageID).map(\.emoji) == ["👍", "🎉", ":sakura:"])
+    }
+
+    @Test("同期前に複数のスタンプを付けてもサーバーでの追加順に並ぶ")
+    func unsyncedReactionOrder() async throws {
+        let harness = try ChatHarness()
+        defer { harness.close() }
+        let store = try await seed(harness, rows: [])
+        let earlier = MessageReaction(id: "r2", message_id: messageID, user_id: userID, emoji: "👍",
+                                      created_at: "2026-11-18T09:00:01")
+        let later = MessageReaction(id: "r1", message_id: messageID, user_id: userID, emoji: "🎉",
+                                    created_at: "2026-11-18T09:00:02")
+        for row in [later, earlier] {
+            let data = try JSONEncoder().encode(["data": row])
+            harness.stub { _ in (200, [:], data) }
+            await store.toggleReaction(messageID: messageID, emoji: row.emoji)
+        }
+        #expect(store.reactions(for: messageID).map(\.emoji) == ["👍", "🎉"])
+    }
+
     @Test("変更失敗時の表示を保ち、同じスタンプの連打をまとめ、ログアウト後の応答を破棄する")
     func failedAndLateMutations() async throws {
         let harness = try ChatHarness()
@@ -94,9 +131,11 @@ struct ReactionStoreTests {
         let store = try await seed(harness, rows: nil)
         #expect(store.needsReactionStream)
         #expect(!store.canReact(to: messageID))
-        let row = MessageReaction(id: "mine", message_id: messageID, user_id: userID, emoji: "👏")
-        let raw = String(decoding: try JSONEncoder().encode(row), as: UTF8.self)
-        let events = #"[{"key":"mine","headers":{"operation":"insert"},"value":\#(raw)},{"headers":{"control":"up-to-date"}}]"#
+        let events = #"""
+        [{"key":"mine","headers":{"operation":"insert"},"value":{"id":"mine","message_id":"\#(messageID)","user_id":"\#(userID)","emoji":"👏","created_at":"2026-11-18 09:00:02"}},
+         {"key":"peer","headers":{"operation":"insert"},"value":{"id":"peer","message_id":"\#(messageID)","user_id":"peer","emoji":"🔥","created_at":"2026-11-18 09:00:01"}},
+         {"headers":{"control":"up-to-date"}}]
+        """#
         let polling = AsyncStream<Void>.makeStream()
         harness.stub { request in
             if request.url?.query?.contains("live=true") == true {
@@ -114,7 +153,10 @@ struct ReactionStoreTests {
         archived.archive_at = "2026-11-18"
         store.update(archived)
         #expect(!store.canReact(to: messageID))
-        #expect(store.reactions(for: messageID) == [ReactionGroup(emoji: "👏", count: 1, isMine: true)])
+        #expect(store.reactions(for: messageID) == [
+            ReactionGroup(emoji: "🔥", count: 1, isMine: false),
+            ReactionGroup(emoji: "👏", count: 1, isMine: true)
+        ])
         stream.cancel()
         await stream.value
     }

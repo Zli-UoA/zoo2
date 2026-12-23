@@ -40,10 +40,13 @@ pub fn router() -> Router<AppState> {
 /// Only the MCP workloads can reach this listener. Browser consent uses AuthUser on the Zoo API.
 pub fn mcp_router(state: AppState) -> Router {
     Router::new()
-        .merge(super::mcp_oauth::public_routes())
+        .merge(
+            super::mcp_oauth::public_routes().with_state(axum::extract::FromRef::from_ref(&state)),
+        )
         .route("/api/apps/v1/auth", get(mcp_auth))
         .route("/api/apps/v1/shapes/{shape}", get(mcp_shape))
         .route("/api/apps/v1/messages", post(create_mcp_message))
+        .layer(axum::middleware::map_response(super::record_error))
         .layer(axum::middleware::from_fn(super::app_api_rejections))
         .layer(axum::middleware::map_response(super::no_store))
         .with_state(state)
@@ -52,7 +55,7 @@ pub fn mcp_router(state: AppState) -> Router {
 use super::mcp_oauth::McpUser;
 
 async fn mcp_auth(user: McpUser) -> Json<Value> {
-    Json(json!({"client_id": user.client, "scopes": user.scopes, "expires_at": user.expires_at}))
+    Json(user.credentials())
 }
 
 async fn mcp_shape(
@@ -64,13 +67,13 @@ async fn mcp_shape(
     use crate::routes::shapes;
     params
         .retain(|name, _| !matches!(name.as_str(), "live" | "live_sse" | "experimental_live_sse"));
-    let limit_key = format!("mcp:{}", user.actor.id);
+    let limit_key = format!("mcp:{}", user.actor().id());
     crate::routes::shape_limit::SHAPE_LIMIT_KEY
         .scope(limit_key, async {
             match name.as_str() {
                 "channels" => {
                     user.require("channels:read")?;
-                    shapes::member_channels_shape(state, &user.actor.id, params).await
+                    shapes::member_channels_shape(state, user.actor().id(), params).await
                 }
                 "messages" => {
                     user.require("messages:read")?;
@@ -80,12 +83,15 @@ async fn mcp_shape(
                         .clone();
                     uuid::Uuid::parse_str(&id)
                         .map_err(|_| AppError::BadRequest("Invalid channel ID".into()))?;
-                    let actor_id = user.actor.id.clone();
+                    let actor_id = user.actor().id().to_owned();
                     require_mcp_message_channel(&state, &id, &actor_id).await?;
                     params.insert("_app_metadata_allowed".into(), "false".into());
-                    let response =
-                        shapes::messages_shape(State(state.clone()), user.actor, Query(params))
-                            .await?;
+                    let response = shapes::messages_shape(
+                        State(state.clone()),
+                        user.into_actor().into(),
+                        Query(params),
+                    )
+                    .await?;
                     let (parts, body) = response.into_parts();
                     use futures_util::StreamExt;
                     let mut body = body.into_data_stream();
@@ -154,7 +160,7 @@ async fn create_mcp_message(
     user.require("messages:write")?;
     let payload = m::CreateMessageRequest {
         app_unjoined: None,
-        mcp_app_name: Some(user.client_label),
+        mcp_app_name: Some(user.client_label().to_owned()),
         id: Some(body.id),
         channel_id: body.channel_id,
         parent_id: body.parent_id,
@@ -171,8 +177,17 @@ async fn create_mcp_message(
         mentions: None,
         forwarded_message_ids: None,
     };
-    let (_, response) =
-        m::create_message_impl(state, user.actor, payload, true, None, None, None, None).await?;
+    let (_, response) = m::create_message_impl(
+        state,
+        user.into_actor().into(),
+        payload,
+        true,
+        None,
+        None,
+        None,
+        None,
+    )
+    .await?;
     Ok(response)
 }
 async fn auth(p: Principal) -> Json<Value> {
@@ -190,7 +205,7 @@ async fn check(
     p.require(scope)?;
     let mut db = state.db.clone();
     let mut tx = db.transaction().await?;
-    p.channel(&mut tx, channel, write).await
+    Ok(p.channel(&mut tx, channel, write).await?)
 }
 /// [`check`] と同じだが、メンバーが許可した Bot の端末には暗号化チャンネルも通す（#366。
 /// 暗号文だけを扱う経路だけが使う。[`Principal::e2ee_channel`]）。
@@ -204,7 +219,7 @@ async fn check_e2ee(
     p.require(scope)?;
     let mut db = state.db.clone();
     let mut tx = db.transaction().await?;
-    p.e2ee_channel(&mut tx, channel, write).await
+    Ok(p.e2ee_channel(&mut tx, channel, write).await?)
 }
 /// メッセージのチャンネルを確かめる。メンバーが許可した Bot の端末には暗号化チャンネルも通す
 /// （作成、編集、削除、リアクションは、暗号化チャンネルでもサーバーが平文を受け取らない。#366）。
@@ -219,7 +234,11 @@ async fn message_check(
     let mut db = state.db.clone();
     let mut tx = db.transaction().await?;
     let message = super::message_or_not_found(&mut tx, id).await?;
-    match p.e2ee_channel(&mut tx, &message.channel_id, true).await {
+    match p
+        .e2ee_channel(&mut tx, &message.channel_id, true)
+        .await
+        .map_err(AppError::from)
+    {
         Err(AppError::NotFound(_)) => Err(super::message_not_found()),
         other => other,
     }
@@ -325,8 +344,17 @@ async fn create_message(
             )));
         }
     }
-    let (_, res) =
-        m::create_message_impl(state, p.actor(), body, !silent, None, None, None, None).await?;
+    let (_, res) = m::create_message_impl(
+        state,
+        p.actor().into(),
+        body,
+        !silent,
+        None,
+        None,
+        None,
+        None,
+    )
+    .await?;
     Ok(res)
 }
 async fn update_message(
@@ -357,7 +385,7 @@ async fn update_message(
         }
         Err(err) => return Err(err),
     }
-    m::update_message(State(s), p.actor(), Path(id), Json(b)).await
+    m::update_message(State(s), p.actor().into(), Path(id), Json(b)).await
 }
 async fn delete_message(
     State(s): State<AppState>,
@@ -379,7 +407,7 @@ async fn delete_message(
         credential_id: p.credential_id.as_str(),
         installation_id: p.installation_id.as_str(),
     });
-    m::delete_message_audited(s.clone(), p.actor(), id.clone(), app_audit).await
+    m::delete_message_audited(s.clone(), p.actor().into(), id.clone(), app_audit).await
 }
 /// このトークンの利用者自身の、削除されていない投稿か。違えば（無い投稿を含めて）[`super::message_not_found`]。
 /// メッセージの主キーで 1 行を引く。
@@ -429,7 +457,7 @@ async fn add_reaction(
     Json(b): Json<m::AddReactionRequest>,
 ) -> Result<Json<crate::routes::response::ApiResponse<m::ReactionResponse>>, AppError> {
     message_check(&s, &p, &id, "reactions:write").await?;
-    m::add_reaction(State(s), p.actor(), Path(id), Json(b)).await
+    m::add_reaction(State(s), p.actor().into(), Path(id), Json(b)).await
 }
 async fn delete_reaction(
     State(s): State<AppState>,
@@ -438,7 +466,7 @@ async fn delete_reaction(
     Query(b): Query<m::DeleteReactionQuery>,
 ) -> Result<Json<crate::routes::response::ApiResponse<m::ReactionResponse>>, AppError> {
     message_check(&s, &p, &id, "reactions:write").await?;
-    m::delete_reaction(State(s), p.actor(), Path(id), Query(b)).await
+    m::delete_reaction(State(s), p.actor().into(), Path(id), Query(b)).await
 }
 async fn create_channel(
     State(s): State<AppState>,
@@ -450,7 +478,7 @@ async fn create_channel(
         // 委任トークンを含め、App からは暗号化チャンネルを作れない（設定より先に判定する）。
         return Err(crate::routes::e2ee_channels::apps_forbidden());
     }
-    c::create_channel(State(s), p.actor(), Json(b)).await
+    c::create_channel(State(s), p.actor().into(), Json(b)).await
 }
 async fn update_channel(
     State(s): State<AppState>,
@@ -459,7 +487,7 @@ async fn update_channel(
     Json(b): Json<c::UpdateChannelRequest>,
 ) -> Result<Json<crate::routes::response::ApiResponse<c::ChannelResponse>>, AppError> {
     check(&s, &p, &id, "channels:manage", true).await?;
-    c::update_channel(State(s), p.actor(), Path(id), Json(b)).await
+    c::update_channel(State(s), p.actor().into(), Path(id), Json(b)).await
 }
 async fn delete_channel(
     State(s): State<AppState>,
@@ -467,7 +495,7 @@ async fn delete_channel(
     Path(id): Path<String>,
 ) -> Result<Json<crate::routes::response::ApiResponse<c::ChannelResponse>>, AppError> {
     check(&s, &p, &id, "channels:manage", true).await?;
-    c::delete_channel(State(s), p.actor(), Path(id)).await
+    c::delete_channel(State(s), p.actor().into(), Path(id)).await
 }
 async fn join_channel(
     State(s): State<AppState>,
@@ -475,7 +503,7 @@ async fn join_channel(
     Path(id): Path<String>,
 ) -> Result<Json<crate::routes::response::ApiResponse<c::ChannelUserResponse>>, AppError> {
     p.require("channels:manage")?;
-    c::join_channel(State(s), p.actor(), Path(id)).await
+    c::join_channel(State(s), p.actor().into(), Path(id)).await
 }
 async fn leave_channel(
     State(s): State<AppState>,
@@ -483,7 +511,7 @@ async fn leave_channel(
     Path(id): Path<String>,
 ) -> Result<Json<crate::routes::response::ApiResponse<c::LeaveChannelResponse>>, AppError> {
     check_e2ee(&s, &p, &id, "channels:manage", false).await?;
-    c::leave_channel(State(s), p.actor(), Path(id)).await
+    c::leave_channel(State(s), p.actor().into(), Path(id)).await
 }
 async fn archive_channel(
     State(s): State<AppState>,
@@ -491,7 +519,7 @@ async fn archive_channel(
     Path(id): Path<String>,
 ) -> Result<Json<crate::routes::response::ApiResponse<c::ChannelResponse>>, AppError> {
     check(&s, &p, &id, "channels:manage", true).await?;
-    c::archive_channel(State(s), p.actor(), Path(id)).await
+    c::archive_channel(State(s), p.actor().into(), Path(id)).await
 }
 async fn unarchive_channel(
     State(s): State<AppState>,
@@ -499,7 +527,7 @@ async fn unarchive_channel(
     Path(id): Path<String>,
 ) -> Result<Json<crate::routes::response::ApiResponse<c::ChannelResponse>>, AppError> {
     check(&s, &p, &id, "channels:manage", false).await?;
-    c::unarchive_channel(State(s), p.actor(), Path(id)).await
+    c::unarchive_channel(State(s), p.actor().into(), Path(id)).await
 }
 async fn dm(
     State(s): State<AppState>,
@@ -514,7 +542,7 @@ async fn dm(
     if !p.manifest.dm_enabled {
         return Err(AppError::Forbidden("App DMs are disabled".into()));
     }
-    dms::create_or_get_dm(State(s), p.actor(), Json(b)).await
+    dms::create_or_get_dm(State(s), p.actor().into(), Json(b)).await
 }
 async fn shape(
     State(s): State<AppState>,
@@ -541,9 +569,10 @@ async fn shape(
                             "_app_metadata_allowed".into(),
                             p.scopes.iter().any(|s| s == "metadata:read").to_string(),
                         );
-                        shapes::messages_shape(State(s), p.actor(), Query(params)).await
+                        shapes::messages_shape(State(s), p.actor().into(), Query(params)).await
                     } else {
-                        shapes::message_reactions_shape(State(s), p.actor(), Query(params)).await
+                        shapes::message_reactions_shape(State(s), p.actor().into(), Query(params))
+                            .await
                     }
                 }
                 "channels" => {
@@ -552,14 +581,14 @@ async fn shape(
                 }
                 "users" => {
                     p.require("users:read")?;
-                    shapes::users_shape(State(s), p.actor(), Query(params)).await
+                    shapes::users_shape(State(s), p.actor().into(), Query(params)).await
                 }
                 "channel_users" => {
                     let channel = params
                         .get("channel_id")
                         .ok_or_else(|| AppError::BadRequest("channel_id is required".into()))?;
                     check(&s, &p, channel, "channels:read", false).await?;
-                    shapes::channel_users_shape(State(s), p.actor(), Query(params)).await
+                    shapes::channel_users_shape(State(s), p.actor().into(), Query(params)).await
                 }
                 _ => Err(AppError::NotFound("Unknown app shape".into())),
             }
@@ -570,24 +599,32 @@ async fn shape(
         "cache-control",
         axum::http::HeaderValue::from_static("private, no-store"),
     );
-    // 資格情報とチャンネルの権限の再確認は、1 本ごとに毎秒ではなく 30 秒おきにする（接続プールを使い切らないため）。
-    let interval = tokio::time::interval(std::time::Duration::from_secs(30));
+    // Check after waiting for data, including the initial snapshot. During
+    // silence retain the existing 30 s cleanup budget without holding a DB connection.
     let stream = futures_util::stream::unfold(
         (
             body.into_data_stream(),
-            interval,
             guard_state,
             guard_principal,
             guard_channel,
         ),
-        |(mut source, mut ticks, state, p, channel)| async move {
+        |(mut source, state, p, channel)| async move {
             loop {
-                tokio::select! {
-                 _=ticks.tick()=>{
-                  if !super::delivery::active(&state,&p.credential_id).await.unwrap_or(false){return None;}
-                  if let Some(id)=&channel {let mut db=state.db.clone();let Ok(mut tx)=db.transaction().await else{return None;};if p.channel(&mut tx,id,false).await.is_err(){return None;}}
-                 },
-                 data=source.next()=>return data.map(|d|(d,(source,ticks,state,p,channel)))
+                let next =
+                    tokio::time::timeout(std::time::Duration::from_secs(30), source.next()).await;
+                if matches!(next, Ok(None)) {
+                    return None;
+                }
+                let mut db = state.db.clone();
+                let mut tx = db.transaction().await.ok()?;
+                if !p.session_active(&mut tx).await.ok()? {
+                    return None;
+                }
+                if let Some(id) = &channel {
+                    p.channel(&mut tx, id, false).await.ok()?;
+                }
+                if let Ok(Some(chunk)) = next {
+                    return Some((chunk, (source, state, p, channel)));
                 }
             }
         },

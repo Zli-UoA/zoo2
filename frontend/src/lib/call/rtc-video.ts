@@ -36,7 +36,7 @@ function vp8Codecs(): RTCRtpCodec[] | null {
   if (typeof RTCRtpSender === "undefined" || !RTCRtpSender.getCapabilities) return null;
   const codecs = RTCRtpSender.getCapabilities("video")?.codecs ?? [];
   // VP8 and its retransmission only. Every browser decodes VP8 and the offer stays small enough for the
-  // signal limit (MAX_SIGNAL_PAYLOAD_SIZE in backend/src/routes/calls.rs).
+  // signal limit (MAX_SIGNAL_PAYLOAD_SIZE in backend/domains/calls/src/calls.rs).
   const picked = codecs.filter((c) => {
     const mime = c.mimeType.toLowerCase();
     return mime === "video/vp8" || mime === "video/rtx";

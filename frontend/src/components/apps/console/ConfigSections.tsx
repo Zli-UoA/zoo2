@@ -1,3 +1,4 @@
+import { ZapVersions } from "../zap/ZapVersions";
 import { useEffect, useId, useMemo, useState } from "react";
 import { useTranslation } from "react-i18next";
 import { Input } from "../../ui/input";
@@ -450,18 +451,23 @@ export function HomeSection(props: SectionProps) {
   const { manifest } = props.draft;
   const blocked = manifest.notification_only && !manifest.dm_enabled;
   return (
-    <SettingsSection title={t("appConsole.home.title")} description={t("appConsole.home.help")}>
-      <Checkbox
-        label={t("appConsole.home.dm")}
-        description={
-          // The server rejects DMs for notification-only apps; turning them off stays possible.
-          blocked ? t("appConsole.home.dmNotificationOnly") : t("appConsole.home.dmHelp")
-        }
-        checked={manifest.dm_enabled}
-        disabled={blocked}
-        onChange={(dm_enabled) => updateManifest(props, (current) => ({ ...current, dm_enabled }))}
-      />
-    </SettingsSection>
+    <>
+      <SettingsSection title={t("appConsole.home.title")} description={t("appConsole.home.help")}>
+        <Checkbox
+          label={t("appConsole.home.dm")}
+          description={
+            // The server rejects DMs for notification-only apps; turning them off stays possible.
+            blocked ? t("appConsole.home.dmNotificationOnly") : t("appConsole.home.dmHelp")
+          }
+          checked={manifest.dm_enabled}
+          disabled={blocked}
+          onChange={(dm_enabled) =>
+            updateManifest(props, (current) => ({ ...current, dm_enabled }))
+          }
+        />
+      </SettingsSection>
+      <ZapVersions {...props} />
+    </>
   );
 }
 

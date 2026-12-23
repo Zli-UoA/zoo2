@@ -52,6 +52,9 @@ pub fn router() -> Router<AppState> {
             post(upload_signatures),
         )
         .route("/api/e2ee/tofu_pins", get(list_pins).post(upload_pins))
+        .layer(axum::middleware::map_response(
+            crate::routes::response::sensitive,
+        ))
 }
 
 /// 省略（`None`）と `null`（`Some(Value::Null)`）を区別して読む。`#[serde(default)]` と一緒に使う。

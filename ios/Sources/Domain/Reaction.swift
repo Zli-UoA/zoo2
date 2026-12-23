@@ -5,6 +5,7 @@ struct MessageReaction: Codable, Identifiable, Hashable, Sendable {
     let message_id: String
     let user_id: String
     let emoji: String
+    var created_at: String?
 }
 
 struct DisplayEmoji: Codable, Hashable, Sendable {

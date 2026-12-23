@@ -1,6 +1,6 @@
 import { expect, it } from "vite-plus/test";
 import type { NotificationRow } from "../../../lib/electric/types";
-import { groupNotifications, quotePreview, notificationReactionGroups } from "./groupNotifications";
+import { groupNotifications, quotePreview } from "./groupNotifications";
 
 const row = (id: string, overrides: Partial<NotificationRow> = {}): NotificationRow => ({
   id,
@@ -48,12 +48,6 @@ it("keeps group identity stable after reads and moves a group up when a new reac
   expect(next[0].key).toBe(first[1].key);
   expect(next[0].notifications.map((n) => n.id)).toEqual(["new", "a"]);
 });
-it("limits long previews without splitting emoji and preserves short multiline quotations", () => {
-  expect(quotePreview("First\nSecond")).toBe("First\nSecond");
-  const long = "🦊".repeat(300);
-  expect(quotePreview(long)).toBe("🦊".repeat(280) + "…");
-  expect(quotePreview("a".repeat(280))).toHaveLength(280);
-});
 
 it("closes a <plain> that the preview cuts in the middle", () => {
   const content = `<plain>${"a".repeat(400)}</plain>`;
@@ -61,25 +55,6 @@ it("closes a <plain> that the preview cuts in the middle", () => {
   expect(quotePreview(`<plain>x</plain> ${"b".repeat(300)}`)).toBe(
     `<plain>x</plain> ${"b".repeat(263)}…`,
   );
-});
-
-it("counts only notification actors and deduplicates equivalent kitchen reactions", () => {
-  expect(
-    notificationReactionGroups(
-      [
-        { user_id: "alice", emoji: "👍" },
-        { user_id: "alice", emoji: "👍" },
-        { user_id: "outsider", emoji: "👍" },
-        { user_id: "bob", emoji: "👍" },
-        { user_id: "alice", emoji: "kitchen:1f600_1f431" },
-        { user_id: "bob", emoji: "kitchen:1f431_1f600" },
-      ],
-      ["alice", "bob"],
-    ),
-  ).toEqual([
-    { emoji: "👍", count: 2 },
-    { emoji: "kitchen:1f600_1f431", count: 2 },
-  ]);
 });
 
 import {

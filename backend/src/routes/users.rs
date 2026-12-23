@@ -201,6 +201,13 @@ async fn get_me(
     State(state): State<AppState>,
     auth_user: AuthUser,
 ) -> Result<Json<MeResponse>, AppError> {
+    bootstrap_user(&state, &auth_user).await.map(Json)
+}
+
+pub(super) async fn bootstrap_user(
+    state: &AppState,
+    auth_user: &AuthUser,
+) -> Result<MeResponse, AppError> {
     let mut db = state.db.clone();
     let mut tx = db.transaction().await?;
     let user = match User::get_by_id(&mut tx, auth_user.id.as_str()).await {
@@ -217,10 +224,10 @@ async fn get_me(
         is_workspace_admin(&mut tx, &auth_user.id, state.config.dev_auth_enabled).await?;
     tx.commit().await?;
 
-    Ok(Json(MeResponse {
+    Ok(MeResponse {
         user: UserResponse::from(user),
         is_admin,
-    }))
+    })
 }
 
 /// The first-party preference endpoint only exposes supported personal settings.
@@ -371,10 +378,7 @@ async fn get_user_by_id(
         .map_err(|_| AppError::BadRequest(format!("user id is not a valid UUID: {id}")))?;
 
     let mut db = state.db.clone();
-    let actor = crate::apps::events::Actor {
-        user: auth_user,
-        principal: None,
-    };
+    let actor = crate::apps::events::Actor::for_user(auth_user.into());
     {
         let mut tx = db.transaction().await?;
         actor.visible_user(&mut tx, &id).await?;

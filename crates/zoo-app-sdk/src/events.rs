@@ -32,7 +32,7 @@ const CONNECT_TIMEOUT: Duration = Duration::from_secs(10);
 const STABLE_CONNECTION: Duration = Duration::from_secs(30);
 /// どの [`FRAME_WINDOW`] をとっても、送るフレーム（ACK と ping の合計）をこの数までにする。上限までは
 /// 間を空けずに送り、超える分だけ待たせる。Zoo は 1 秒に 20 を超えるフレームを受けると接続を閉じる
-/// （`backend/src/apps/delivery.rs` の `FrameBudget`）ので、1 フレームの余裕を残す。
+/// （`backend/domains/apps/src/delivery.rs` の `FrameBudget`）ので、1 フレームの余裕を残す。
 const FRAME_LIMIT: usize = 19;
 /// フレームを数える窓。Zoo の窓（1 秒）より 100 ミリ秒長くし、届くまでの揺れで受信の時刻が詰まっても
 /// Zoo の 1 秒に [`FRAME_LIMIT`] を超えて入らないようにする。1 秒あたり約 17.3 フレームを送れるので、

@@ -1,3 +1,5 @@
+#[path = "support/test_db.rs"]
+mod test_db;
 use axum::{
     Router,
     body::{Body, to_bytes},
@@ -5,6 +7,7 @@ use axum::{
 };
 use base64::Engine;
 use serde_json::{Value, json};
+use test_db::query;
 use tower::ServiceExt;
 use wiremock::{
     Mock, MockServer, ResponseTemplate,
@@ -12,8 +15,7 @@ use wiremock::{
 };
 
 use backend::{
-    apps::query, config::Config, db::init_db, models::UserRole, routes::create_router,
-    state::AppState,
+    config::Config, db::init_db, models::UserRole, routes::create_router, state::AppState,
 };
 use std::time::Duration;
 
@@ -269,6 +271,9 @@ async fn test_slack_account_link_reassigns_placeholder() -> anyhow::Result<()> {
         &[&team, &channel],
     )
     .await?;
+    exec(&state, "UPDATE channel_user SET import_team_id=$1,import_channel_id='C1' WHERE channel_id=$2 AND user_id=$3",&[&team,&channel,&placeholder]).await?;
+    exec(&state, "INSERT INTO messages(id,user_id,channel_id,content,created_at,import_team_id,import_channel_id,import_version)
+         VALUES(gen_random_uuid()::text,$1,$2,'history','2024-01-01 00:00:02',$3,'C1',1704067202)",&[&bob,&channel,&team]).await?;
     let p = &placeholder_name;
     let mentions = format!("@{p} hi (@{p}), @{p}. @{p}x @{p}.more mail@{p}");
     let (mentioned, unrelated) = (
@@ -322,6 +327,7 @@ async fn test_slack_account_link_reassigns_placeholder() -> anyhow::Result<()> {
         &[&long_card, &bob, &channel, &format!("@{p} short"), &long_card_json],
     )
     .await?;
+    exec(&state, "UPDATE messages SET import_team_id=$1,import_channel_id='C1',import_version=extract(epoch FROM created_at) WHERE channel_id=$2",&[&team,&channel]).await?;
     // 書き換えると上限 (40,000 文字) を超える本文は、切り詰めずにそのまま残す
     let long = uuid::Uuid::new_v4().to_string();
     let long_content = format!("@{p} {}", "x".repeat(40_000 - p.chars().count() - 2));
@@ -492,7 +498,7 @@ async fn test_slack_account_link_reassigns_placeholder() -> anyhow::Result<()> {
     .await?;
     assert_eq!(moves.len(), 1);
     assert_eq!(moves[0]["user_id"], alice.as_str());
-    // プレースホルダが参加しているチャンネルの、連携の時点の同期カーソルを保存する
+    // プレースホルダが参加しているチャンネルの、連携時点で保存していた最後の取り込み投稿の時刻を保存する
     assert_eq!(
         moves[0]["cursors"],
         json!({ channel.as_str(): "1704067202.000000" })
@@ -546,7 +552,7 @@ async fn test_slack_account_link_reassigns_placeholder() -> anyhow::Result<()> {
     .await?;
     assert!(members.iter().any(|m| m["user_id"] == alice.as_str()));
     assert!(!members.iter().any(|m| m["user_id"] == placeholder.as_str()));
-    // 新しく参加したチャンネルの既読位置は、チャンネル全体の最新ではなく同期カーソルまで
+    // 新しく参加したチャンネルの既読位置は、参加元から取り込んだ最後の投稿まで
     let read = sql(
         &state,
         "SELECT json_build_object('at',last_read_at)::text FROM channel_read_states WHERE user_id=$1 AND channel_id=$2",
@@ -685,7 +691,7 @@ async fn test_slack_account_link_reassigns_placeholder() -> anyhow::Result<()> {
     let reconciled = tokio::time::timeout(Duration::from_secs(10), async {
         let mut db = state.db.clone();
         let mut tx = db.transaction().await?;
-        backend::slack::link::reconcile_team(&mut tx, &team).await?;
+        slack_domain::link::reconcile_team(&mut tx, &team).await?;
         tx.commit().await?;
         anyhow::Ok(())
     })
@@ -775,6 +781,16 @@ async fn test_slack_account_link_reassigns_placeholder() -> anyhow::Result<()> {
 
 /// ゲストの参加チャンネルは管理者が決めるため、連携しても投稿だけを移し、参加チャンネルは移さない。
 /// 1 チャンネルだけのゲストも、2 つ目のチャンネルに入れようとして連携が失敗することはない。
+async fn linked_identity(
+    state: &AppState,
+    team: &str,
+    slack: &str,
+    user: &str,
+) -> anyhow::Result<()> {
+    exec_quiet(state,"INSERT INTO slack_user_links(user_id,team_id,slack_user_id,access_token_enc) VALUES($1,$2,$3,'dummy')",&[user,team,slack]).await?;
+    Ok(())
+}
+
 #[tokio::test]
 async fn test_slack_link_does_not_add_guests_to_channels() -> anyhow::Result<()> {
     dotenvy::dotenv().ok();
@@ -842,7 +858,8 @@ async fn test_slack_link_does_not_add_guests_to_channels() -> anyhow::Result<()>
         {
             let mut db = state.db.clone();
             let mut tx = db.transaction().await?;
-            backend::slack::link::reassign(&mut tx, &team, slack_user, "guest", &guest).await?;
+            linked_identity(&state, &team, slack_user, &guest).await?;
+            slack_domain::link::reassign(&mut tx, &team, slack_user, "guest", &guest).await?;
             tx.commit().await?;
         }
 
@@ -935,6 +952,7 @@ async fn slack_reassignment_rechecks_guest_kind_after_waiting_for_user_lock() ->
     )
     .await?;
 
+    linked_identity(&state,&team,"UG-RACE",&user).await?;
     let (mut transition_connection, transition_driver) =
         tokio_postgres::connect(&config.database_url, tokio_postgres::NoTls).await?;
     tokio::spawn(transition_driver);
@@ -966,7 +984,7 @@ async fn slack_reassignment_rechecks_guest_kind_after_waiting_for_user_lock() ->
         toasty::sql::statement("SET LOCAL statement_timeout = '10s'")
             .exec(&mut tx)
             .await?;
-        backend::slack::link::reassign(&mut tx, &reassign_team, "UG-RACE", "Guest", &reassign_user)
+        slack_domain::link::reassign(&mut tx, &reassign_team, "UG-RACE", "Guest", &reassign_user)
             .await?;
         tx.commit().await?;
         Ok::<(), anyhow::Error>(())
@@ -1232,6 +1250,8 @@ async fn reconcile_team_user_row_locks_in_sorted_order_do_not_deadlock_with_lock
             &[&team, second_slack, &low],
         )
         .await?;
+    linked_identity(&state,&team,first_slack,&high).await?;
+    linked_identity(&state,&team,second_slack,&low).await?;
         let arranged = sql(
             &state,
             "SELECT json_build_object('slack_user_id',slack_user_id,'user_id',user_id)::text FROM slack_users WHERE team_id=$1 AND linked",
@@ -1511,7 +1531,7 @@ async fn reconcile_team_user_row_locks_in_sorted_order_do_not_deadlock_with_lock
         let mut reconcile = tokio::spawn(async move {
             let mut db = reconcile_db;
             let mut tx = db.transaction().await?;
-            backend::slack::link::reconcile_team(&mut tx, &reconcile_team_id).await?;
+            slack_domain::link::reconcile_team(&mut tx, &reconcile_team_id).await?;
             tx.commit().await?;
             Ok::<(), anyhow::Error>(())
         });
@@ -2126,14 +2146,16 @@ async fn test_slack_link_serializes_across_workspaces_sharing_a_channel() -> any
         messages.push((team, message));
     }
 
+    linked_identity(&state, &messages[0].0, "U1", &alice).await?;
+    linked_identity(&state, &messages[1].0, "U1", &bob).await?;
     let mut db1 = state.db.clone();
     let mut tx1 = db1.transaction().await?;
-    backend::slack::link::reassign(&mut tx1, &messages[0].0, "U1", "a", &alice).await?;
+    slack_domain::link::reassign(&mut tx1, &messages[0].0, "U1", "a", &alice).await?;
     let mut handle = tokio::spawn({
         let (mut db, team, bob) = (state.db.clone(), messages[1].0.clone(), bob.clone());
         async move {
             let mut tx = db.transaction().await?;
-            backend::slack::link::reassign(&mut tx, &team, "U1", "b", &bob).await?;
+            slack_domain::link::reassign(&mut tx, &team, "U1", "b", &bob).await?;
             tx.commit().await?;
             anyhow::Ok(())
         }
@@ -2461,6 +2483,7 @@ async fn drain_team_moves_more_posts_than_one_batch() -> anyhow::Result<()> {
         &[&team, &channel],
     )
     .await?;
+    linked_identity(&state, &team, "U1", &alice).await?;
     // 1 回に移す件数 (1,000) の 2 倍を超える件数
     exec(
         &state,
@@ -2487,11 +2510,11 @@ async fn drain_team_moves_more_posts_than_one_batch() -> anyhow::Result<()> {
         }
     };
     let mut db = state.db.clone();
-    backend::slack::link::drain_team(&mut db, &team).await?;
+    slack_domain::link::drain_team(&mut db, &team).await?;
     assert_eq!(count(placeholder.clone()).await, 0);
     assert_eq!(count(alice.clone()).await, 2345);
     // もう一度呼んでも何も変わらない
-    backend::slack::link::drain_team(&mut db, &team).await?;
+    slack_domain::link::drain_team(&mut db, &team).await?;
     assert_eq!(count(alice.clone()).await, 2345);
     Ok(())
 }
@@ -2500,11 +2523,16 @@ async fn drain_team_moves_more_posts_than_one_batch() -> anyhow::Result<()> {
 /// `run_moves` を回す。並行するテストの `run_moves` が行を貸し出し中のこともあるので、行が消えるまで待つ。
 /// ほかのテストの行も処理するが、何度移しても同じ結果になる
 async fn run_moves_for(state: &AppState, team: &str, slack_user: &str) -> anyhow::Result<()> {
-    let mut db = state.db.clone();
+    let mut db = if let Ok(url) = std::env::var("SLACK_WORKER_TEST_DATABASE_URL") {
+        citadel_core::import::use_restricted_role();
+        init_db(&url).await?
+    } else {
+        state.db.clone()
+    };
     // 付け替えが失敗し続けても `run_moves` は `last_error` に残して正常に戻るので、期限を設けて原因を出す
     let deadline = tokio::time::Instant::now() + Duration::from_secs(30);
     loop {
-        backend::slack::link::run_moves(&mut db).await?;
+        slack_domain::link::run_moves(&mut db).await?;
         let left = sql(
             state,
             "SELECT json_build_object('n',1)::text FROM slack_link_moves WHERE team_id=$1 \
@@ -2561,6 +2589,7 @@ async fn run_moves_drains_the_queue_without_a_sync() -> anyhow::Result<()> {
             &[&team, slack_user, user],
         )
         .await?;
+        linked_identity(&state, &team, slack_user, user).await?;
         placeholders.push(placeholder);
     }
     // 対応付けたチャンネル (同期の項目はない)。アリスは参加していない
@@ -2598,6 +2627,8 @@ async fn run_moves_drains_the_queue_without_a_sync() -> anyhow::Result<()> {
         )
         .await?;
     }
+    exec(&state,"UPDATE channel_user SET import_team_id=$1,import_channel_id='C1' WHERE channel_id=$2 AND user_id<>$3",&[&team,&channel,&owner]).await?;
+    exec(&state,"UPDATE messages SET import_team_id=$1,import_channel_id='C1',import_version=extract(epoch FROM created_at) WHERE channel_id=$2",&[&team,&channel]).await?;
     // U1: 前のワーカーが途中で落ちた行 (貸し出しが切れている。連携の時点のカーソルを持たない古い行)。
     // U2: ほかのワーカーが貸し出し中。連携した時点の同期カーソルは 00:00:03 で、その後に同期が 00:00:05 まで進んだ
     exec(
@@ -2674,3 +2705,6 @@ async fn run_moves_drains_the_queue_without_a_sync() -> anyhow::Result<()> {
     );
     Ok(())
 }
+
+#[path = "support/slack_domain.rs"]
+mod slack_domain;

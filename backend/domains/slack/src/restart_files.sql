@@ -1,0 +1,1 @@
+UPDATE slack_import_jobs SET storage_scope=coalesce(storage_scope,$2),status='fetching_files',processed_files=(SELECT count(*) FROM slack_files WHERE job_id=$1 AND (status<>'pending' OR cleanup_counted)),available_at=now(),attempts=0,error=NULL,finished_at=NULL,updated_at=now() WHERE id=$1 AND status='completed' AND (storage_scope IS NULL OR storage_scope=$2)

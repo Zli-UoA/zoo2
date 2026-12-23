@@ -18,6 +18,8 @@ export interface PendingAuthorization {
   verifier: string;
   returnTo: string;
   createdAt: number;
+  activeRevision?: string | null;
+  tabOnly?: boolean;
 }
 
 const PENDING_KEY = "zoo.oidc.pending";

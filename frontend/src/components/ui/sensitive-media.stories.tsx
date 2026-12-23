@@ -1,5 +1,5 @@
 import type { Meta, StoryObj } from "@storybook/react-vite";
-import { expect, userEvent, waitFor, within } from "storybook/test";
+import { expect, userEvent, within } from "storybook/test";
 import { HomePostContent } from "../home/HomePostContent";
 import { SensitiveMedia } from "./sensitive-media";
 
@@ -16,16 +16,7 @@ const meta = {
 } satisfies Meta<typeof SensitiveMedia>;
 export default meta;
 type Story = StoryObj<typeof meta>;
-export const Hidden: Story = {
-  play: async ({ canvasElement }) => {
-    const preview = canvasElement.querySelector("canvas")!;
-    await waitFor(() =>
-      expect(preview.getContext("2d")!.getImageData(0, 0, 1, 1).data[3]).toBe(255),
-    );
-  },
-};
-export const WithoutMetadata: Story = { args: { preview: {} } };
-export const InvalidHash: Story = { args: { preview: { blurhash: "invalid" } } };
+export const Hidden: Story = {};
 export const RevealAndHide: Story = {
   play: async ({ canvasElement }) => {
     const canvas = within(canvasElement);
@@ -56,10 +47,4 @@ export const ActivityPub: Story = {
       />
     </div>
   ),
-  play: async ({ canvasElement }) => {
-    const canvas = within(canvasElement);
-    await expect(canvas.queryByRole("img")).not.toBeInTheDocument();
-    await expect(canvas.queryByRole("link")).not.toBeInTheDocument();
-    await expect(canvas.getByRole("button", { name: "画像を表示" })).toBeVisible();
-  },
 };

@@ -4,6 +4,8 @@
 #[path = "support/thread_db.rs"]
 mod thread_db;
 
+#[path = "support/test_db.rs"]
+mod test_db;
 use axum::{
     Router,
     body::{Body, to_bytes},
@@ -93,14 +95,17 @@ async fn notification_settings_round_trip_and_authorization() -> anyhow::Result<
 
     let path = format!("/api/channels/{channel}/notification-settings");
 
-    // 既定値は mentions。読み取りは no-store。
+    // 既定値は mentions。読み取り応答の HTTP キャッシュへの保存は禁止する。
     let (status, headers, value) = send(&app, &owner, "GET", &path, json!({})).await?;
     assert_eq!(status, StatusCode::OK);
     assert_eq!(headers["cache-control"], "no-store");
     assert_eq!(value, json!({"level": "mentions"}));
 
     // 保存して再取得。書き込みは data/txid 形式で、 Shape 変更があるので txid が入る。
-    let written = ok(&app, &owner, "PATCH", &path, json!({"level": "all"})).await?;
+    let (status, headers, written) =
+        send(&app, &owner, "PATCH", &path, json!({"level": "all"})).await?;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(headers["cache-control"], "no-store");
     assert_eq!(written["data"], json!({"level": "all"}));
     assert!(written["txid"].is_string());
     assert_eq!(
@@ -108,7 +113,7 @@ async fn notification_settings_round_trip_and_authorization() -> anyhow::Result<
         json!({"level": "all"})
     );
     let mut check = db.transaction().await?;
-    let rows = backend::apps::query(
+    let rows = crate::test_db::query(
         &mut check,
         "SELECT json_build_object('level', s.notification_level, 'legacy', cu.notification_level)::text \
          FROM user_channel_notification_settings s \
@@ -164,7 +169,9 @@ async fn notification_settings_round_trip_and_authorization() -> anyhow::Result<
         ),
     ] {
         for method in ["GET", "PATCH"] {
-            let (status, _, _) = send(&app, user, method, &path, json!({"level": "mute"})).await?;
+            let (status, headers, _) =
+                send(&app, user, method, &path, json!({"level": "mute"})).await?;
+            assert_eq!(headers["cache-control"], "no-store");
             assert_eq!(status, StatusCode::NOT_FOUND, "{method} {path}");
         }
     }
@@ -379,7 +386,7 @@ async fn legacy_notification_level_write_is_mirrored_and_redacted() -> anyhow::R
         json!({"level": "mute"})
     );
     let mut check = db.transaction().await?;
-    let rows = backend::apps::query(
+    let rows = crate::test_db::query(
         &mut check,
         "SELECT json_build_object('level', s.notification_level, 'legacy', cu.notification_level)::text \
          FROM user_channel_notification_settings s \
@@ -413,7 +420,7 @@ async fn legacy_notification_level_write_is_mirrored_and_redacted() -> anyhow::R
         .exec(&mut db)
         .await?;
     let mut check = db.transaction().await?;
-    let rows = backend::apps::query(
+    let rows = crate::test_db::query(
         &mut check,
         "SELECT json_build_object('n', count(*)::text)::text FROM user_channel_notification_settings \
          WHERE user_id=$1 AND channel_id=$2",
@@ -438,7 +445,7 @@ async fn legacy_notification_level_write_is_mirrored_and_redacted() -> anyhow::R
         json!({"level": "all"})
     );
     let mut check = db.transaction().await?;
-    let rows = backend::apps::query(
+    let rows = crate::test_db::query(
         &mut check,
         "SELECT json_build_object('level', s.notification_level, 'legacy', cu.notification_level)::text \
          FROM user_channel_notification_settings s \
@@ -674,7 +681,7 @@ async fn patch_before_exit_does_not_restore_deleted_settings() -> anyhow::Result
 
     // 退出が後で確定したので、参加行も設定行も残らない (設定行が復活していない)。
     let mut check = db.transaction().await?;
-    let rows = backend::apps::query(
+    let rows = crate::test_db::query(
         &mut check,
         "SELECT json_build_object( \
            'members', (SELECT count(*) FROM channel_user WHERE user_id=$1 AND channel_id=$2), \

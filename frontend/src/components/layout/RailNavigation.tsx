@@ -6,6 +6,7 @@ import {
   CompassIcon,
   HashIcon,
   HomeIcon,
+  LayoutGridIcon,
   MessageCircleMoreIcon,
   SearchIcon,
   SettingsIcon,
@@ -36,7 +37,8 @@ function RailLink({
     | "/catch-up"
     | "/bubble"
     | "/realtime"
-    | "/settings";
+    | "/settings"
+    | "/zap";
   icon: LucideIcon;
   label: string;
   title?: string;
@@ -178,6 +180,7 @@ export function RailNavigation({
         disabled={disabled}
         exact
       />
+      <RailLink to="/zap" icon={LayoutGridIcon} label="ZAP" disabled={disabled} />
       {/* 同期の状態（/realtime）は開発時の確認用。本番ビルドでは出さない。 */}
       {import.meta.env.DEV ? (
         <RailLink

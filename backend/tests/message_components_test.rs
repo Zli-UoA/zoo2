@@ -1,4 +1,6 @@
 //! メッセージ部品（Discord Components V2 形式）の App API・操作・選択肢の問い合わせ。
+#[path = "support/test_db.rs"]
+mod test_db;
 use axum::{
     Router,
     body::{Body, to_bytes},
@@ -8,6 +10,9 @@ use backend::{apps, config::Config, db::init_db, routes::create_router, state::A
 use serde_json::{Value, json};
 use tower::ServiceExt;
 use uuid::Uuid;
+
+// Both backfill tests can rewrite the other test's fixture in the shared database.
+static BACKFILL_TEST_LOCK: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
 
 async fn request_with_headers(
     app: &Router,
@@ -122,7 +127,7 @@ async fn fixture_with_events(events: Value) -> anyhow::Result<Fixture> {
     let token = t["access_token"].as_str().unwrap().to_owned();
     let mut db = state.db.clone();
     let mut tx = db.transaction().await?;
-    let i = apps::one(
+    let i = crate::test_db::one(
         &mut tx,
         "SELECT json_build_object('id',id)::text FROM app_installations WHERE app_id=$1",
         &[&id],
@@ -130,8 +135,13 @@ async fn fixture_with_events(events: Value) -> anyhow::Result<Fixture> {
     .await?;
     let installation = i["id"].as_str().unwrap().to_owned();
     // Seed the user's explicit consent using the same credential minting code as OAuth.
-    let credentials =
-        apps::mint(&mut tx, &installation, Some(&owner), &json!(apps::SCOPES)).await?;
+    let credentials = citadel_apps::test_support::mint(
+        &mut tx,
+        &installation,
+        Some(&owner),
+        &json!(apps::SCOPES),
+    )
+    .await?;
     let grant = credentials["access_token"].as_str().unwrap().to_owned();
     let grant_refresh = credentials["refresh_token"].as_str().unwrap().to_owned();
     tx.commit().await?;
@@ -170,7 +180,7 @@ async fn fixture_with_events(events: Value) -> anyhow::Result<Fixture> {
 async fn delivery(f: &Fixture, event_id: &str) -> anyhow::Result<Value> {
     let mut db = f.state.db.clone();
     let mut tx = db.transaction().await?;
-    Ok(apps::one(
+    Ok(crate::test_db::one(
         &mut tx,
         "SELECT payload::jsonb::text FROM app_deliveries WHERE event_id=$1",
         &[event_id],
@@ -226,7 +236,7 @@ async fn app_messages_accept_discord_slack_and_legacy_components() -> anyhow::Re
     // 旧形式の入力は、移行前のクライアントのために app_blocks にも残す
     let mut db = f.state.db.clone();
     let mut tx = db.transaction().await?;
-    let row = apps::one(&mut tx, "SELECT json_build_object('blocks',app_blocks,'components',components)::text FROM messages WHERE id=$1", &[mid.as_str()]).await?;
+    let row = crate::test_db::one(&mut tx, "SELECT json_build_object('blocks',app_blocks,'components',components)::text FROM messages WHERE id=$1", &[mid.as_str()]).await?;
     drop(tx);
     assert!(row["blocks"].as_str().unwrap().contains("\"old\""));
     assert!(row["components"].as_str().unwrap().contains("\"old\""));
@@ -493,7 +503,120 @@ async fn external_selects_ask_the_app_for_options() -> anyhow::Result<()> {
 }
 
 #[tokio::test]
+async fn restores_unfurls_after_the_projection_batch_is_interrupted() -> anyhow::Result<()> {
+    use backend::components::backfill::{from_line, restore, run, to_line};
+
+    let _guard = BACKFILL_TEST_LOCK.lock().await;
+    let f = fixture().await?;
+    let first = app_message(&f).await;
+    let second = app_message(&f).await;
+    let mut db = f.state.db.clone();
+    let legacy = r#"[{"url":"https://example.com/x","card":{"title":"X"}}]"#;
+    let mut tx = db.transaction().await?;
+    for mid in [&first, &second] {
+        crate::test_db::one(&mut tx, "INSERT INTO app_link_unfurls(message_id,installation_id,url,card) VALUES($1,$2,'https://example.com/x','{\"title\":\"X\"}') RETURNING '{}'::text", &[mid, &f.installation]).await?;
+        crate::test_db::one(
+            &mut tx,
+            "UPDATE messages SET app_unfurls=$2 WHERE id=$1 RETURNING '{}'::text",
+            &[mid, legacy],
+        )
+        .await?;
+    }
+    tx.commit().await?;
+
+    let belongs_to_fixture =
+        |change: &backend::components::backfill::Change| match change.table.as_str() {
+            "messages.app_unfurls" => change.id == first || change.id == second,
+            "app_link_unfurls" => {
+                let key: [String; 3] = serde_json::from_str(&change.id).unwrap();
+                key[0] == first || key[0] == second
+            }
+            _ => false,
+        };
+    let mut lines = Vec::new();
+    let mut projections = 0;
+    let interrupted = run(&db, true, |change| {
+        if !belongs_to_fixture(change) {
+            return Ok(());
+        }
+        lines.push(to_line(change));
+        if change.table == "messages.app_unfurls" {
+            projections += 1;
+            if projections == 2 {
+                return Err(std::io::Error::other(
+                    "stop after the second projection backup",
+                ));
+            }
+        }
+        Ok(())
+    })
+    .await;
+    assert!(interrupted.is_err());
+    assert_eq!(projections, 2);
+    let changes: Vec<_> = lines
+        .iter()
+        .map(|line| from_line(line))
+        .collect::<Result<_, _>>()?;
+    let snapshot = "SELECT json_build_array(m.app_unfurls,u.components IS NULL)::text
+                    FROM messages m JOIN app_link_unfurls u ON u.message_id=m.id WHERE m.id=$1";
+    let mut tx = db.transaction().await?;
+    for mid in [&first, &second] {
+        assert_eq!(
+            crate::test_db::one(&mut tx, snapshot, &[mid]).await?,
+            json!([legacy, false])
+        );
+    }
+    tx.rollback().await?;
+
+    assert_eq!(restore(&db, &changes).await?, 2);
+    assert_eq!(restore(&db, &changes).await?, 0);
+    let mut tx = db.transaction().await?;
+    for mid in [&first, &second] {
+        assert_eq!(
+            crate::test_db::one(&mut tx, snapshot, &[mid]).await?,
+            json!([legacy, true])
+        );
+    }
+    tx.rollback().await?;
+
+    let mut applied = Vec::new();
+    run(&db, true, |change| {
+        if belongs_to_fixture(change) {
+            applied.push(change.clone());
+        }
+        Ok(())
+    })
+    .await?;
+    let mut tx = db.transaction().await?;
+    crate::test_db::one(
+        &mut tx,
+        "UPDATE messages SET app_unfurls='[]' WHERE id=$1 RETURNING '{}'::text",
+        &[&first],
+    )
+    .await?;
+    tx.commit().await?;
+    let second_projection = applied
+        .iter_mut()
+        .find(|c| c.table == "messages.app_unfurls" && c.id == second)
+        .unwrap();
+    second_projection.old = Value::Null;
+    assert_eq!(restore(&db, &applied).await?, 2);
+    let mut tx = db.transaction().await?;
+    assert_eq!(
+        crate::test_db::one(&mut tx, snapshot, &[&first]).await?,
+        json!(["[]", false])
+    );
+    assert_eq!(
+        crate::test_db::one(&mut tx, snapshot, &[&second]).await?,
+        json!([null, true])
+    );
+    tx.rollback().await?;
+    Ok(())
+}
+
+#[tokio::test]
 async fn backfill_moves_legacy_cards_and_blocks_and_can_be_restored() -> anyhow::Result<()> {
+    let _guard = BACKFILL_TEST_LOCK.lock().await;
     let f = fixture().await?;
     let mid = app_message(&f).await;
     let mut db = f.state.db.clone();
@@ -534,7 +657,7 @@ async fn backfill_moves_legacy_cards_and_blocks_and_can_be_restored() -> anyhow:
         let mid = mid.clone();
         async move {
             let mut tx = db.transaction().await.unwrap();
-            apps::one(&mut tx, "SELECT json_build_object('c',components::jsonb,'card',card)::text FROM messages WHERE id=$1", &[mid.as_str()]).await.unwrap()
+            crate::test_db::one(&mut tx, "SELECT json_build_object('c',components::jsonb,'card',card)::text FROM messages WHERE id=$1", &[mid.as_str()]).await.unwrap()
         }
     };
     let row = read(&mut db).await;
@@ -585,7 +708,7 @@ async fn backfill_moves_legacy_cards_and_blocks_and_can_be_restored() -> anyhow:
     assert_eq!(restored, all.len(), "every recorded change is restored");
     assert!(read(&mut db).await["c"].is_null());
     let mut tx = db.transaction().await?;
-    let unfurl = apps::one(&mut tx, "SELECT json_build_object('c',u.components,'list',m.app_unfurls::jsonb)::text FROM app_link_unfurls u JOIN messages m ON m.id=u.message_id WHERE u.message_id=$1", &[mid.as_str()]).await?;
+    let unfurl = crate::test_db::one(&mut tx, "SELECT json_build_object('c',u.components,'list',m.app_unfurls::jsonb)::text FROM app_link_unfurls u JOIN messages m ON m.id=u.message_id WHERE u.message_id=$1", &[mid.as_str()]).await?;
     drop(tx);
     assert!(unfurl["c"].is_null());
     // 展開の一覧は、JSON の文字列ではなく元の配列に戻る

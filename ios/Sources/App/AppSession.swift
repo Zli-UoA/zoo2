@@ -45,6 +45,10 @@ final class AppSession {
                                                previewKeys: previewKeys, voipStore: voipStore)
     }
 
+    #if DEBUG
+    var captureAPI: APIClient { api }
+    #endif
+
     static func configured() -> AppSession {
         #if DEBUG
         if ProcessInfo.processInfo.arguments.contains("--uitesting-workspace") {

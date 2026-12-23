@@ -1,6 +1,8 @@
 //! Slack の差分同期 (#292)。モックの Slack API に対して、カーソル・429 からの再開・重複しないこと・
 //! トークンの切り替え・非公開チャンネルの扱いを確かめる。
 
+#[path = "support/test_db.rs"]
+mod test_db;
 use axum::{
     Router,
     body::{Body, to_bytes},
@@ -9,6 +11,7 @@ use axum::{
 use base64::Engine;
 use futures_util::FutureExt;
 use serde_json::{Value, json};
+use test_db::query;
 use tower::ServiceExt;
 use wiremock::{
     Mock, MockServer, ResponseTemplate,
@@ -16,11 +19,9 @@ use wiremock::{
 };
 
 use backend::{
-    apps::query,
     config::Config,
     db::{init_db, init_db_with_pool},
     routes::create_router,
-    slack::sync,
     state::AppState,
 };
 
@@ -547,6 +548,13 @@ async fn test_slack_sync_resumes_after_429_without_duplicates() -> anyhow::Resul
     config.slack.api_base_url = slack.uri();
     let db = init_db(&config.database_url).await?;
     let state = AppState::new(db, config);
+    // 専用ロールの検証はこのテストだけを別プロセスで実行する。準備と結果確認は所有者、
+    // キューを読む処理と保存は専用ロールで行う。
+    let mut worker = state.clone();
+    if let Ok(url) = std::env::var("SLACK_WORKER_TEST_DATABASE_URL") {
+        worker.db = init_db(&url).await?;
+        citadel_core::import::use_restricted_role();
+    }
     let app = create_router(state.clone());
 
     // 返信の取り直しは最近のスレッドだけが対象なので、時刻は現在から相対にする
@@ -562,6 +570,8 @@ async fn test_slack_sync_resumes_after_429_without_duplicates() -> anyhow::Resul
     link(&state, &key, &alice, &team, "UA", "xoxp-alice").await?;
     link(&state, &key, &bob, &team, "UB", "xoxp-bob").await?;
 
+    let former = create_user(&app, "sync_former").await?;
+    sql(&state, "INSERT INTO slack_users(team_id,slack_user_id,user_id,linked) VALUES($1,'UD',$2,true) RETURNING json_build_object('ok',true)::text", &[&team, &former]).await?;
     // C1: 公開チャンネル。同期カーソルは 1704067200.000000 (エクスポートの最後)
     let c1 = create_channel(&app, &alice, false).await?;
     sql(
@@ -631,7 +641,7 @@ async fn test_slack_sync_resumes_after_429_without_duplicates() -> anyhow::Resul
         .and(query_param("cursor", "page2"))
         .respond_with(ResponseTemplate::new(200).set_body_json(json!({
             "ok": true,
-            "messages": [message(&ts(210), "UB", "first")],
+            "messages": [message(&ts(210), "UD", "first")],
             "has_more": false,
         })))
         .with_priority(4)
@@ -672,7 +682,7 @@ async fn test_slack_sync_resumes_after_429_without_duplicates() -> anyhow::Resul
         sync::enqueue_team(&mut tx, &team).await?;
         tx.commit().await?;
     }
-    drain(&state).await;
+    drain(&worker).await;
     // 429: 何も取り込まず、カーソルも動かさず、試行回数にも数えない。次の実行は Retry-After の後
     assert_eq!(count_messages(&state, &c1).await, 0);
     let row = &sql(
@@ -689,8 +699,16 @@ async fn test_slack_sync_resumes_after_429_without_duplicates() -> anyhow::Resul
 
     // 待ち時間が過ぎたら、最後まで同期する (2 ページ + スレッドの返信)
     due_now(&state, &team).await;
-    drain(&state).await;
+    drain(&worker).await;
     assert_eq!(count_messages(&state, &c1).await, 4);
+    let unlinked = backend::slack::message_id(&team, "C1", &ts(210));
+    let authors = sql(
+        &state,
+        "SELECT json_build_object('author',user_id)::text FROM messages WHERE id=$1",
+        &[&unlinked],
+    )
+    .await?;
+    assert_eq!(authors[0]["author"], backend::slack::user_id(&team, "UD"));
     let reply = backend::slack::message_id(&team, "C1", &ts(310));
     let parent = backend::slack::message_id(&team, "C1", &ts(300));
     let rows = sql(
@@ -736,7 +754,7 @@ async fn test_slack_sync_resumes_after_429_without_duplicates() -> anyhow::Resul
         .mount(&slack)
         .await;
     due_now(&state, &team).await;
-    drain(&state).await;
+    drain(&worker).await;
     assert_eq!(count_messages(&state, &c1).await, 4);
 
     // C3: 1 人目のトークンでは読めないチャンネルは、別の連携済みメンバーのトークンで取る
@@ -800,7 +818,7 @@ async fn test_slack_sync_resumes_after_429_without_duplicates() -> anyhow::Resul
         sync::request_channel(&mut tx, &team, slack_channel).await?;
         tx.commit().await?;
     }
-    drain(&state).await;
+    drain(&worker).await;
     assert_eq!(count_messages(&state, &c3).await, 1);
     assert_eq!(count_messages(&state, &c2).await, 0);
     let row = &sql(
@@ -841,7 +859,7 @@ async fn test_slack_sync_files_are_fetched_later_by_the_file_worker() -> anyhow:
     config.slack.token_encryption_key = Some(base64::engine::general_purpose::STANDARD.encode(key));
     config.slack.api_base_url = slack.uri();
     config.slack.import_bot_token = Some("xoxb-test".into());
-    config.slack.files_base_url = format!("{}/files/", files.uri());
+    config.slack.files_base_url = files.uri();
     let db = init_db(&config.database_url).await?;
     let state = AppState::new(db, config);
     backend::storage::ensure_bucket_exists(&state.s3_client, &state.config.s3.bucket).await;
@@ -862,6 +880,74 @@ async fn test_slack_sync_files_are_fetched_later_by_the_file_worker() -> anyhow:
         &[&team, &c1, &format!("{t0}.000000")],
     )
     .await?;
+    let mut worker = state.clone();
+    if let Ok(url) = std::env::var("SLACK_WORKER_TEST_DATABASE_URL") {
+        worker.db = init_db(&url).await?;
+        citadel_core::import::use_restricted_role();
+    }
+    // 直近の ZIP に名前しかなかった投稿。本人が同名の行を書いた投稿も含める。
+    sql(
+        &state,
+        "UPDATE slack_user_links SET scopes='files:read' WHERE team_id=$1 RETURNING '{}'::text",
+        &[&team],
+    )
+    .await?;
+    sql(&state,"INSERT INTO slack_import_jobs(id,created_by,status,file_name,file_size,storage_key,team_id)
+        VALUES($1,$2,'completed','a.zip',1,'zip',$1) RETURNING '{}'::text",&[&team,&alice]).await?;
+    let mut history = vec![];
+    for n in 0..=9 {
+        let stamp = format!("{t0}.00010{n}");
+        let id = backend::slack::message_id(&team, "C1", &stamp);
+        let file = match n {
+            0 => "F00".into(),
+            1 => "F0".into(),
+            _ => format!("F{n}"),
+        };
+        let path = format!("/files-pri/{team}-{file}/report.pdf");
+        let url = if n == 4 {
+            "https://example.invalid/report.pdf".to_string()
+        } else {
+            format!("{}{path}", files.uri())
+        };
+        sql(&state,"INSERT INTO messages(id,user_id,channel_id,content,created_at,import_team_id,import_channel_id,import_version)
+            VALUES($1,$2,$3,'report.pdf',to_timestamp($4::text::numeric) AT TIME ZONE 'UTC',$5,'C1',$4::text::numeric) RETURNING '{}'::text",
+            &[&id,&alice,&c1,&stamp,&team]).await?;
+        sql(
+            &state,
+            "INSERT INTO slack_message_map(team_id,slack_channel_id,ts,message_id,origin)
+            VALUES($1,'C1',$2,$3,'slack') RETURNING '{}'::text",
+            &[&team, &stamp, &id],
+        )
+        .await?;
+        sql(&state,"INSERT INTO slack_files(team_id,slack_file_id,job_id,message_id,channel_id,uploader_id,name,mimetype,status,error,in_content,slack_channel_id,lease_until,cleanup_started,url_private_download)
+            VALUES($1,$2,$1,$3,$4,$5,'report.pdf','application/octet-stream','skipped',
+            CASE WHEN $2='F5' THEN 'Unverified message' ELSE 'Missing URL' END,$2<>'F3',
+            CASE $2 WHEN 'F6' THEN NULL WHEN 'F7' THEN 'C2' ELSE 'C1' END,
+            CASE WHEN $2='F8' THEN now()+interval '1 hour' END,$2='F9','') RETURNING '{}'::text",
+            &[&team,&file,&id,&c1,&alice]).await?;
+        if n <= 1 {
+            // 旧同期の取得待ち行と会話がなく拒否された行。再送した URL だけを使い、同名の本文は維持する。
+            sql(&state,"UPDATE slack_files SET job_id=NULL,slack_channel_id=NULL,
+                status=CASE WHEN $2='F0' THEN 'skipped' ELSE 'pending' END,
+                error=CASE WHEN $2='F0' THEN 'Unverified message' END,url_private_download='https://files.slack.com/old'
+                WHERE team_id=$1 AND slack_file_id=$2 RETURNING '{}'::text",&[&team,&file]).await?;
+        }
+        history.push(json!({"type":"message","ts":stamp,"user":"UA","text":if n<=3 && n!=2 {"report.pdf"} else {""},
+            "files":[{"id":file,"name":"renamed.pdf","mimetype":"text/plain","size":5,"url_private_download":url}]}));
+        if n <= 3 {
+            Mock::given(method("GET"))
+                .and(wiremock::matchers::path(path))
+                .and(header("authorization", "Bearer xoxp-alice"))
+                .respond_with(
+                    ResponseTemplate::new(200)
+                        .insert_header("content-type", "text/plain")
+                        .set_body_string("hello"),
+                )
+                .expect(1)
+                .mount(&files)
+                .await;
+        }
+    }
     Mock::given(method("GET"))
         .and(path("/conversations.info"))
         .respond_with(
@@ -870,15 +956,30 @@ async fn test_slack_sync_files_are_fetched_later_by_the_file_worker() -> anyhow:
         )
         .mount(&slack)
         .await;
+    history.insert(
+        0,
+        json!({"type": "message", "ts": &ts, "user": "UA", "text": "", "files": [{
+            "id": "F1", "name": "a.txt", "mimetype": "text/plain", "size": 5,
+            "url_private_download": format!("{}/files/F1/a.txt", files.uri()),
+        }]}),
+    );
+    // 初回も同期で、空本文にファイル名だけ補った場合。次の同期で同じ版に URL が届く。
+    Mock::given(method("GET"))
+        .and(path("/conversations.history"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(json!({
+            "ok": true, "messages":[{"type":"message","ts":&ts,"user":"UA","text":"",
+                "files":[{"id":"F1","name":"a.txt"}]}],"has_more":false
+        })))
+        .up_to_n_times(1)
+        .expect(1)
+        .mount(&slack)
+        .await;
     Mock::given(method("GET"))
         .and(path("/conversations.history"))
         .respond_with(ResponseTemplate::new(200).set_body_json(json!({
             "ok": true,
             // 本文がなく、ファイルだけの投稿
-            "messages": [{"type": "message", "ts": &ts, "user": "UA", "text": "", "files": [{
-                "id": "F1", "name": "a.txt", "mimetype": "text/plain", "size": 5,
-                "url_private_download": format!("{}/files/F1/a.txt", files.uri()),
-            }]}],
+            "messages": history,
             "has_more": false,
         })))
         .mount(&slack)
@@ -898,8 +999,22 @@ async fn test_slack_sync_files_are_fetched_later_by_the_file_worker() -> anyhow:
         sync::enqueue_team(&mut tx, &team).await?;
         tx.commit().await?;
     }
-    drain(&state).await;
+    drain(&worker).await;
 
+    let missing = sql(&state,"SELECT json_build_object('mark',in_content,'status',status,'error',error,'job',job_id)::text
+        FROM slack_files WHERE team_id=$1 AND slack_file_id='F1'",&[&team]).await?;
+    assert_eq!(
+        missing,
+        vec![json!({"mark":true,"status":"skipped","error":"Missing URL","job":null})]
+    );
+    sql(
+        &state,
+        "UPDATE slack_channels SET last_ts=$2 WHERE team_id=$1 RETURNING '{}'::text",
+        &[&team, &format!("{t0}.000000")],
+    )
+    .await?;
+    due_now(&state, &team).await;
+    drain(&worker).await;
     let message = backend::slack::message_id(&team, "C1", &ts);
     let content = |state: AppState, message: String| async move {
         sql(
@@ -927,7 +1042,38 @@ async fn test_slack_sync_files_are_fetched_later_by_the_file_worker() -> anyhow:
     assert_eq!(row["in_content"], true);
 
     // 行単位の取得が添付にして、補った名前を本文から外す
-    assert!(backend::slack::worker::orphan_files_once(&state, &team).await?);
+    let rows=sql(&state,"SELECT json_build_object('file',slack_file_id,'status',status,'zip',job_id IS NOT NULL)::text FROM slack_files WHERE team_id=$1 ORDER BY slack_file_id",&[&team]).await?;
+    assert_eq!(rows.len(), 11);
+    for (i, row) in rows.iter().enumerate() {
+        assert_eq!(
+            row["status"],
+            if i < 5 { "pending" } else { "skipped" },
+            "{row}"
+        );
+        assert_eq!(row["zip"], i >= 5);
+    }
+    for _ in 0..5 {
+        assert!(slack_domain::worker::orphan_files_once(&worker, &team).await?);
+    }
+    assert!(!slack_domain::worker::orphan_files_once(&worker, &team).await?);
+    for (n, expected) in [
+        (0, "report.pdf"),
+        (1, "report.pdf"),
+        (2, ""),
+        (3, "report.pdf"),
+    ] {
+        let id = backend::slack::message_id(&team, "C1", &format!("{t0}.00010{n}"));
+        assert_eq!(content(state.clone(), id.clone()).await, expected);
+        assert_eq!(
+            sql(
+                &state,
+                "SELECT json_build_object('n',count(*))::text FROM attachments WHERE message_id=$1",
+                &[&id]
+            )
+            .await?[0]["n"],
+            1
+        );
+    }
     assert_eq!(content(state.clone(), message.clone()).await, "");
     let attached = sql(
         &state,
@@ -1203,10 +1349,10 @@ async fn test_slack_sync_does_not_touch_a_message_in_another_channels_target() -
     .await?;
     sql(
         &state,
-        "INSERT INTO messages(id,user_id,channel_id,content,created_at,updated_at) \
+        "INSERT INTO messages(id,user_id,channel_id,content,created_at,updated_at,import_version,import_team_id,import_channel_id) \
          VALUES($1,$2,$3,'original',(to_timestamp($4::numeric) AT TIME ZONE 'UTC')::timestamp(3),\
-         (to_timestamp($4::numeric) AT TIME ZONE 'UTC')::timestamp(3)) RETURNING json_build_object('ok',true)::text",
-        &[&message_id, &alice, &public, &ts],
+         (to_timestamp($4::numeric) AT TIME ZONE 'UTC')::timestamp(3),$4::numeric,$5,'C1') RETURNING json_build_object('ok',true)::text",
+        &[&message_id, &alice, &public, &ts, &team],
     )
     .await?;
     sql(
@@ -1328,8 +1474,7 @@ async fn test_slack_sync_does_not_touch_a_message_in_another_channels_target() -
     )
     .await?;
     assert_eq!(reactions.len(), 1, "{reactions:?}");
-    let eyes = backend::slack::convert::reaction_emoji("eyes").unwrap();
-    assert_eq!(reactions[0]["emoji"], eyes.as_str());
+    assert_eq!(reactions[0]["emoji"], "👀");
     Ok(())
 }
 
@@ -1686,7 +1831,7 @@ async fn test_slack_sync_sets_the_imported_channel_owner_to_the_slack_creator() 
     {
         let mut db = state.db.clone();
         let mut tx = db.transaction().await?;
-        backend::slack::owner::apply(&mut tx, &team, "").await?;
+        slack_domain::owner::apply(&mut tx, &team, "").await?;
         tx.commit().await?;
     }
     assert_eq!(owner(existing.clone()).await, importer);
@@ -1694,8 +1839,9 @@ async fn test_slack_sync_sets_the_imported_channel_owner_to_the_slack_creator() 
     // 作った人が連携すると、所有者も本人へ移る
     {
         let mut db = state.db.clone();
+        link(&state, &[1; 32], &carol, &team, "UC", "dummy").await?;
         let mut tx = db.transaction().await?;
-        backend::slack::link::reassign(&mut tx, &team, "UC", "carol", &carol).await?;
+        slack_domain::link::reassign(&mut tx, &team, "UC", "carol", &carol).await?;
         tx.commit().await?;
     }
     assert_eq!(owner(created.clone()).await, carol);
@@ -1717,7 +1863,7 @@ async fn test_slack_sync_sets_the_imported_channel_owner_to_the_slack_creator() 
     {
         let mut db = state.db.clone();
         let mut tx = db.transaction().await?;
-        let changed = backend::slack::owner::apply(&mut tx, &team, "").await?;
+        let changed = slack_domain::owner::apply(&mut tx, &team, "").await?;
         tx.commit().await?;
         assert_eq!(changed, 0);
     }
@@ -1853,7 +1999,7 @@ async fn test_slack_sync_owner_skips_non_members_and_shared_targets() -> anyhow:
     {
         let mut db = state.db.clone();
         let mut tx = db.transaction().await?;
-        backend::slack::owner::apply(&mut tx, &team, "").await?;
+        slack_domain::owner::apply(&mut tx, &team, "").await?;
         tx.commit().await?;
     }
     assert_eq!(owner(shared.clone()).await, importer);
@@ -1873,8 +2019,9 @@ async fn test_slack_sync_owner_skips_non_members_and_shared_targets() -> anyhow:
     .await?;
     {
         let mut db = state.db.clone();
+        link(&state, &[1; 32], &carol, &team, "UC", "dummy").await?;
         let mut tx = db.transaction().await?;
-        backend::slack::link::reassign(&mut tx, &team, "UC", "carol", &carol).await?;
+        slack_domain::link::reassign(&mut tx, &team, "UC", "carol", &carol).await?;
         tx.commit().await?;
     }
     assert_eq!(owner(private.clone()).await, carol);
@@ -1981,7 +2128,7 @@ async fn test_slack_owner_joins_the_creator_to_archived_public_channels() -> any
     let changed = {
         let mut db = state.db.clone();
         let mut tx = db.transaction().await?;
-        let changed = backend::slack::owner::apply(&mut tx, &team, "").await?;
+        let changed = slack_domain::owner::apply(&mut tx, &team, "").await?;
         tx.commit().await?;
         changed
     };
@@ -2005,15 +2152,16 @@ async fn test_slack_owner_joins_the_creator_to_archived_public_channels() -> any
     {
         let mut db = state.db.clone();
         let mut tx = db.transaction().await?;
-        assert_eq!(backend::slack::owner::apply(&mut tx, &team, "").await?, 0);
+        assert_eq!(slack_domain::owner::apply(&mut tx, &team, "").await?, 0);
         tx.commit().await?;
     }
 
     // 連携すると、加えた参加と所有者が本人へ移る
     {
         let mut db = state.db.clone();
+        link(&state, &[1; 32], &carol, &team, "UC", "dummy").await?;
         let mut tx = db.transaction().await?;
-        backend::slack::link::reassign(&mut tx, &team, "UC", "carol", &carol).await?;
+        slack_domain::link::reassign(&mut tx, &team, "UC", "carol", &carol).await?;
         tx.commit().await?;
     }
     assert_eq!(
@@ -2155,7 +2303,7 @@ async fn test_slack_owner_does_not_go_to_a_creator_leaving_at_the_same_time() ->
         tokio::spawn(async move {
             let mut db = state.db.clone();
             let mut tx = db.transaction().await?;
-            let changed = backend::slack::owner::apply(&mut tx, &team, "C1").await?;
+            let changed = slack_domain::owner::apply(&mut tx, &team, "C1").await?;
             tx.commit().await?;
             anyhow::Ok(changed)
         })
@@ -2190,6 +2338,7 @@ async fn test_slack_owner_updates_only_the_channels_it_locked() -> anyhow::Resul
 
     let importer = create_user(&app, "owner_locked_admin").await?;
     let carol = create_user(&app, "owner_locked_carol").await?;
+    link(&state, &[1; 32], &carol, &team, "UC", "dummy").await?;
     sql(
         &state,
         "INSERT INTO slack_users(team_id,slack_user_id,user_id,name,linked) VALUES($1,'UC',$2,'carol',true) \
@@ -2238,7 +2387,7 @@ async fn test_slack_owner_updates_only_the_channels_it_locked() -> anyhow::Resul
         tokio::spawn(async move {
             let mut db = state.db.clone();
             let mut tx = db.transaction().await?;
-            let changed = backend::slack::owner::apply(&mut tx, &team, "").await?;
+            let changed = slack_domain::owner::apply(&mut tx, &team, "").await?;
             tx.commit().await?;
             anyhow::Ok(changed)
         })
@@ -2305,3 +2454,8 @@ async fn test_slack_owner_updates_only_the_channels_it_locked() -> anyhow::Resul
     );
     Ok(())
 }
+
+use slack_domain::sync;
+
+#[path = "support/slack_domain.rs"]
+mod slack_domain;

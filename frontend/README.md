@@ -219,7 +219,7 @@ cd frontend && pnpm test:e2e      # 起動 → 送信 → 反映
 
 ### OIDC ログイン E2E（#50）
 
-ログイン済みのセッションは同じタブの `sessionStorage` に保持し、再読み込み時に復元します。再認可が必要になるまでは、IdP への画面遷移を省きます。更新トークンと更新セッションの識別子も保存し、再読み込み後やアクセストークン期限切れ後も自動更新します。更新は同一オリジンのSharedWorkerへ集約し、複製タブにも最新の更新結果を共有します。SharedWorkerを起動・利用できないときは、ページが同じWeb LocksとIndexedDBを使って更新します。Worker終了後はIndexedDBから最新状態を復元します。更新結果が不明な場合は古いトークンを再送せず再認可します。詳しくは[認証ワーカーの設計](../docs/oidc-refresh.md)を参照してください。認証設定の変更・ログアウト・セッション失効時は保存情報を破棄し、再ログインします。タブを閉じるとそのタブのsessionStorageは消えますが、IndexedDBの更新状態は残ります。ログアウト・セッション破棄時に資格情報を消し、24時間以上使われていない行も次回Worker利用時の掃除で終了状態にします。Web LocksまたはIndexedDBが利用できない環境では更新トークンを保存しません。
+ログイン済みのセッションは IndexedDB に保存し、新しいタブや PWA で開き直しても復元します。更新は SharedWorker またはページ側で同じ Web Lock を使って直列化します。端末内の未使用期限は30日です。ログアウトでは同じオリジンのタブのセッションを終了します。Web Locks または IndexedDB の API が利用できない環境では、タブ内のセッションに戻り、更新トークンを保存しません。更新失敗や401からの復旧は[認証ワーカーの設計](../docs/oidc-refresh.md)を参照してください。
 
 `e2e/oidc.spec.ts` は、外部依存なしのモック IdP（`e2e/mock-idp-server.ts`）と本番同等の認証設定を使い、**未ログイン → authorize → ログイン → Bearer で REST/Shape → チャンネル作成 → メッセージ送信 → Shape 反映**を通しで確認します。自分のメッセージにだけ編集/削除が出ること、ログアウト → 別ユーザーでの再ログイン、参加/退出も含みます。
 
@@ -333,7 +333,9 @@ pnpm build-storybook  # 静的カタログ
 
 ## Storybook の PR プレビュー
 
-PR の作成・更新時に Storybook を Cloudflare Pages へ公開します。
+レビュー可能な同一リポジトリの PR では、`storybook` ラベルを付けると Cloudflare Pages に公開できます。
+Storybook の表示やビルドに関わる変更があればラベルが自動で付き、ラベル付きの PR は push のたびに更新されます。
+Dependabot が作成した PR は公開対象外です。
 PR のデプロイ欄または Actions の実行サマリーから開けます。
 初回設定と運用は [Storybook の PR プレビュー](../docs/storybook-preview.md) を参照してください。
 

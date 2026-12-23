@@ -87,6 +87,7 @@ function subsetRows(params: URLSearchParams) {
 }
 
 interface Recorded {
+  paths: string[];
   /** `messages` Shape への要求。 */
   messages: URLSearchParams[];
   /** そのうち、メッセージの行を取りにいく要求（subset snapshot）。 */
@@ -94,7 +95,7 @@ interface Recorded {
 }
 
 function stubFetch(options: { snapshotStatus?: number; messagesStatus?: number } = {}): Recorded {
-  const recorded: Recorded = { messages: [], snapshots: [] };
+  const recorded: Recorded = { paths: [], messages: [], snapshots: [] };
   vi.stubGlobal(
     "fetch",
     vi.fn<typeof fetch>((input, init) => {
@@ -102,6 +103,7 @@ function stubFetch(options: { snapshotStatus?: number; messagesStatus?: number }
         typeof input === "string" ? input : input instanceof URL ? input.href : input.url,
         window.location.href,
       );
+      recorded.paths.push(url.pathname);
       const hang = () =>
         new Promise<Response>((_resolve, reject) => {
           init?.signal?.addEventListener("abort", () => reject(init.signal?.reason), {
@@ -233,6 +235,8 @@ async function snapshotCount(contents: string[], visible: ChannelRow[], expected
   }
   // 遅れて出る要求も数える。
   await new Promise((resolve) => setTimeout(resolve, 300));
+  // リンク先の本文だけを購読し、添付やリアクションの Shape を開かない。
+  expect(recorded.paths.some((path) => /message_reactions|attachments/.test(path))).toBe(false);
   await cleanupFixtures();
   vi.unstubAllGlobals();
   return Object.assign(recorded.snapshots, {
@@ -241,7 +245,7 @@ async function snapshotCount(contents: string[], visible: ChannelRow[], expected
   });
 }
 
-it("同じメッセージへのリンクが何か所にあっても、メッセージの取得は 1 リンクのときと同じ", async () => {
+it("リンク先のメッセージごとに本文を取得し、チャンネルの変更はまとめて購読する", async () => {
   const visible = [channel(channelId)];
   const single = await snapshotCount([link(channelId, "m-1")], visible, ["本文 m-1"]);
   expect(single.length).toBeGreaterThan(0);
@@ -255,11 +259,7 @@ it("同じメッセージへのリンクが何か所にあっても、メッセ�
   // 同じチャンネルの変更の購読も、リンクの数によらず同じ（チャンネルごとに 1 組）。
   expect(single.streams.length).toBeGreaterThan(0);
   expect(many.streams).toHaveLength(single.streams.length);
-});
 
-it("別のメッセージへのリンクは、メッセージごとに取得し、チャンネルの全件は取得しない", async () => {
-  const visible = [channel(channelId)];
-  const single = await snapshotCount([link(channelId, "m-1")], visible, ["本文 m-1"]);
   const three = await snapshotCount(
     [link(channelId, "m-1"), link(channelId, "m-2"), link(channelId, "m-3")],
     visible,
@@ -291,25 +291,6 @@ it("チャンネルのリンク（メッセージを指さない）は、その�
   expect(await screen.findAllByRole("link", { name: /#general/ })).toHaveLength(2);
   await new Promise((resolve) => setTimeout(resolve, 300));
   expect(recorded.messages).toHaveLength(0);
-});
-
-it("リアクションや添付の Shape は、リンク先のチャンネルについて購読しない", async () => {
-  stubFetch();
-  const fetchMock = vi.mocked(fetch);
-  renderBodies([link(channelId, "m-1")], [channel(channelId)]);
-  await waitFor(() => expect(screen.getByText("本文 m-1")).toBeInTheDocument(), {
-    timeout: 5_000,
-  });
-  await new Promise((resolve) => setTimeout(resolve, 300));
-  const paths = fetchMock.mock.calls.map(
-    ([input]) =>
-      new URL(
-        typeof input === "string" ? input : input instanceof URL ? input.href : input.url,
-        window.location.href,
-      ).pathname,
-  );
-  expect(paths.some((path) => path.endsWith("/messages"))).toBe(true);
-  expect(paths.some((path) => /message_reactions|attachments/.test(path))).toBe(false);
 });
 
 it("サーバーが取得に失敗し続けても、枠を出し続けず、読み込めなかったと書く", async () => {
@@ -369,11 +350,15 @@ it.each([401, 403, 400])(
 it("同期に失敗したチャンネルは、リンクを出し直しても取り直さず、`messages` が片付いたあとに取り直す", async () => {
   const logged = vi.spyOn(console, "error").mockImplementation(() => {});
   const failing = "c-recover";
-  stubFetch({ messagesStatus: 403 });
+  // 別のテストの 500 応答に対する遅延再試行と、このチャンネルの要求を区別する。
+  const requests = (recorded: Recorded) =>
+    recorded.messages.filter((params) => params.get("channel_id") === failing);
+  const failed = stubFetch({ messagesStatus: 403 });
   const view = renderBodies([link(failing, "m-1")], [channel(failing)]);
   await screen.findByText("リンク先を読み込めませんでした");
   const source = view.bundle.messages(failing);
   await waitFor(() => expect(source.status).toBe("error"));
+  expect(requests(failed).length).toBeGreaterThan(0);
 
   // 先の購読が片付いてからサーバーを回復させ、残ったコレクションで再表示を試す。
   await view.show(false);
@@ -382,15 +367,17 @@ it("同期に失敗したチャンネルは、リンクを出し直しても取�
   await view.show(true);
   expect(await screen.findByText("リンク先を読み込めませんでした")).toBeInTheDocument();
   await new Promise((resolve) => setTimeout(resolve, 500));
-  expect(recovered.messages.map((params) => params.toString())).toHaveLength(0);
+  expect(requests(recovered)).toHaveLength(0);
   expect(source.status).toBe("error");
 
   // 使う表示がなくなって 5 分（TanStack DB の既定の `gcTime`）たつと、ライブラリが `messages` を片付ける。
   // 待たずに、同じ片付けを呼ぶ。
   await view.show(false);
   await waitFor(() => expect(source.subscriberCount).toBe(0), { timeout: 10_000 });
+  expect(requests(recovered)).toHaveLength(0);
   await source.cleanup();
   await view.show(true);
   expect(await screen.findByText("本文 m-1", undefined, { timeout: 5_000 })).toBeInTheDocument();
+  expect(requests(recovered).length).toBeGreaterThan(0);
   logged.mockRestore();
 }, 40_000);

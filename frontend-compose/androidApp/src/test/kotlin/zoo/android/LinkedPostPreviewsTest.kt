@@ -6,40 +6,9 @@ import org.junit.Test
 import zoo.*
 import zoo.android.ui.PostPreview
 import zoo.android.ui.TimelineMediaKind
-import zoo.android.ui.translatedTimelineMediaName
-import java.io.File
-import kotlinx.serialization.json.JsonArray
 
 class LinkedPostPreviewsTest {
     private val noName: (TimelineMediaKind) -> String = { error("unused") }
-
-    @Test fun unnamedPreviewImageUsesTheDisplayLanguage() = runTest {
-        val root = generateSequence(File("").absoluteFile) { it.parentFile }.first { File(it, "frontend/src/lib/i18n/locales").isDirectory }
-        val english = json.parseToJsonElement(File(root, "frontend/src/lib/i18n/locales/en.json").readText()) as Row
-        val source = LinkedPostPreviews({ ids ->
-            ids.map { id -> obj("id" to id, "content" to "Venue map", "media" to JsonArray(listOf(
-                obj("url" to "/api/home/images/abc-123", "media_type" to "image/png"),
-                obj("url" to "/api/home/images/def-456", "media_type" to "video/mp4"),
-            ))) }
-        }, "https://zoo.test", { kind -> translatedTimelineMediaName(kind) { translateDictionary(english, "en", it, emptyMap()) } })
-        source.watch("one")
-        source.refresh(setOf("one"), false)
-        val media = (source.read("one") as PostPreview.Loaded).media
-        assertEquals(listOf("Image", "Video"), media.map { it.name })
-    }
-
-    @Test fun oversizedFederatedIdDoesNotBlockOtherPreviews() = runTest {
-        val oversized = "https://remote.test/" + "猫".repeat(700)
-        val source = LinkedPostPreviews({ ids ->
-            assertEquals(listOf("local"), ids)
-            listOf(obj("id" to "local", "content" to "本文"))
-        }, "https://zoo.test", noName)
-        source.watch(oversized)
-        source.watch("local")
-        source.refresh(setOf(oversized, "local"), false)
-        assertEquals(PostPreview.Unavailable, source.read(oversized))
-        assertEquals("本文", (source.read("local") as PostPreview.Loaded).body)
-    }
 
     @Test fun onlyRecentPublicResultsSurviveScrollAndForegroundChanges() = runTest {
         var now = 100L

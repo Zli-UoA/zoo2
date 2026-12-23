@@ -3,6 +3,8 @@
 //!
 //! Slack 取り込みの拒否は、取り込みのテストの仕組みがある `slack_import_test.rs` で確かめる。
 
+#[path = "support/test_db.rs"]
+mod test_db;
 use axum::{
     Router,
     body::{Body, to_bytes},
@@ -86,7 +88,7 @@ impl Env {
     async fn query(&self, sql: &str, params: &[&str]) -> Vec<Value> {
         let mut db = self.db.clone();
         let mut tx = db.transaction().await.unwrap();
-        let rows = backend::apps::query(&mut tx, sql, params).await.unwrap();
+        let rows = crate::test_db::query(&mut tx, sql, params).await.unwrap();
         tx.commit().await.unwrap();
         rows
     }
@@ -262,9 +264,10 @@ impl Env {
             "messages:write",
             "files:write"
         ]);
-        let token = backend::apps::mint(&mut tx, &app.installation, Some(user), &scopes)
-            .await
-            .unwrap();
+        let token =
+            citadel_apps::test_support::mint(&mut tx, &app.installation, Some(user), &scopes)
+                .await
+                .unwrap();
         tx.commit().await.unwrap();
         token["access_token"].as_str().unwrap().to_string()
     }

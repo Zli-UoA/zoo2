@@ -6,8 +6,10 @@ import UniformTypeIdentifiers
 struct WorkspaceView: View {
     @Bindable var workspace: WorkspaceStore
     let session: AppSession
+    @Binding var pendingZapURL: URL?
     @Environment(\.scenePhase) private var scenePhase
     @Environment(\.horizontalSizeClass) private var horizontalSizeClass
+    @State private var zapLink: ZapLink?
     @State private var selectedPhotos: [PhotosPickerItem] = []
     @State private var messageActionSheet: MessageActionSheet?
     /// 開いているアプリのモーダル。閉じる操作（スワイプなど）のときだけ、サーバーの画面も消す。
@@ -31,6 +33,24 @@ struct WorkspaceView: View {
                 TabletWorkspaceView(workspace: workspace, session: session)
             } else {
                 compactTabs
+            }
+        }
+        .onChange(of: pendingZapURL, initial: true) { _, incoming in
+            guard let url = incoming else { return }
+            pendingZapURL = nil
+            guard let server = try? ConnectionSettings.secureURL(workspace.client.serverURL),
+                  let link = ZapLink(url, server: server) else { return }
+            zapLink = link
+        }
+        #if DEBUG
+        .fullScreenCover(isPresented: $workspace.captureZapCatalog) {
+            ZapCatalogView.capture(api: session.captureAPI, workspace: workspace)
+                .allowsHitTesting(false)
+        }
+        #endif
+        .fullScreenCover(item: $zapLink) { link in
+            if let client = workspace.client as? NativeChatClient {
+                ZapCatalogView(api: client.api, user: workspace.user, link: link, workspace: workspace)
             }
         }
         // 相手から検証の要求が届いたら、ほかのシートを開いていなければ、検証の画面を出す。

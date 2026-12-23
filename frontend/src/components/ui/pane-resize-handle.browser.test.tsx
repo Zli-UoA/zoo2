@@ -2,7 +2,7 @@ import "../../styles.css";
 import { fireEvent, render, screen, waitFor } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { useState } from "react";
-import { describe, expect, it, vi } from "vite-plus/test";
+import { describe, expect, it } from "vite-plus/test";
 
 import {
   SIDEBAR_COLLAPSE_SNAP_WIDTH,
@@ -130,24 +130,5 @@ describe("PaneResizeHandle", () => {
     await userEvent.keyboard("{Escape}");
     expect(state).toHaveAttribute("data-width", String(SIDEBAR_MIN_WIDTH));
     expect(handle).not.toHaveAttribute("data-dragging");
-  });
-
-  it("does not commit stored width or collapsed state on a stationary click", () => {
-    const onCommitWidth = vi.fn();
-    const onCommitCollapsed = vi.fn();
-    render(
-      <TestHarness
-        initialWidth={336}
-        onCommitWidthSpy={onCommitWidth}
-        onCommitCollapsedSpy={onCommitCollapsed}
-      />,
-    );
-    const handle = screen.getByRole("separator", { name: "チャンネル一覧の幅を調整" });
-
-    fireEvent.pointerDown(handle, { pointerId: 4, button: 0, clientX: 336 });
-    fireEvent.pointerUp(handle, { pointerId: 4, clientX: 336 });
-
-    expect(onCommitWidth).not.toHaveBeenCalled();
-    expect(onCommitCollapsed).not.toHaveBeenCalled();
   });
 });

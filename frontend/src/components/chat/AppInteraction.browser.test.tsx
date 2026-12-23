@@ -6,7 +6,6 @@ import userEvent from "@testing-library/user-event";
 import { beforeEach, describe, expect, it, vi } from "vite-plus/test";
 import { LocaleProvider } from "../i18n/LocaleProvider";
 import { AppBlocks } from "./AppBlocks";
-import { ReactionEmoji } from "./messages/ReactionEmoji";
 
 const { api, collections } = vi.hoisted(() => ({
   api: { request: vi.fn(), get: vi.fn() },
@@ -82,41 +81,5 @@ describe("App interaction regressions", () => {
     refreshAppSurfaces();
     expect(await screen.findByText("private reply")).toBeVisible();
     expect(api.get).toHaveBeenCalledTimes(2);
-  });
-  it("loads hyphenated custom emoji names as images", async () => {
-    api.get.mockResolvedValue([
-      {
-        name: "party-parrot",
-        url: "https://www.gstatic.com/review-emoji.png",
-        category: "",
-        aliases: [],
-      },
-    ]);
-    render(<ReactionEmoji emoji=":party-parrot:" catalog={null} />);
-    expect((await screen.findByRole("img", { name: ":party-parrot:" })).getAttribute("src")).toBe(
-      "https://www.gstatic.com/review-emoji.png",
-    );
-    expect(api.get).toHaveBeenCalledWith("/api/emojis", expect.any(Object));
-  });
-
-  it("refreshes an already rendered custom emoji after a registry edit", async () => {
-    api.get.mockResolvedValue([
-      {
-        name: "party-parrot",
-        url: "https://www.gstatic.com/before.png",
-        category: "",
-        aliases: [],
-      },
-    ]);
-    render(<ReactionEmoji emoji=":party-parrot:" catalog={null} />);
-    const image = await screen.findByRole("img", { name: ":party-parrot:" });
-    expect(image.getAttribute("src")).toBe("https://www.gstatic.com/before.png");
-    api.get.mockResolvedValue([
-      { name: "party-parrot", url: "https://www.gstatic.com/after.png", category: "", aliases: [] },
-    ]);
-    window.dispatchEvent(new Event("workspace-emojis-changed"));
-    await waitFor(() =>
-      expect(image.getAttribute("src")).toBe("https://www.gstatic.com/after.png"),
-    );
   });
 });

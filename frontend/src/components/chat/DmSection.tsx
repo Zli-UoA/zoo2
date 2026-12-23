@@ -70,16 +70,14 @@ export function DmSection({
   );
 
   const me = users.find((user) => user.id === currentUserId);
-  // 自分自身との平文の DM を持っていなければ、作成用の行を常に出す（開くか最初の投稿で作る）。
+  // 自分自身との DM（平文・暗号化を問わず）を持っていなければ、作成用の行を常に出す（開くか最初の投稿で作る）。
   const showSelfRow =
     onOpenSelf !== undefined &&
     !loading &&
     !error &&
     !usersError &&
     currentUserId !== null &&
-    !channels.some(
-      (channel) => !channel.encrypted && isSelfDm(channel.channel_name, currentUserId),
-    );
+    !channels.some((channel) => isSelfDm(channel.channel_name, currentUserId));
 
   return (
     <CollapsibleSection
