@@ -231,6 +231,14 @@ final class PreviewChatClient: ChatClient {
                 file_name: "確認資料.pdf", content_type: "application/pdf",
                 is_sensitive: ProcessInfo.processInfo.arguments.contains("--uitesting-sensitive-pdf"))]
         }
+        if ProcessInfo.processInfo.arguments.contains("--capture-screen=11-unsupported-media") {
+            allMessages[0].display_data?.attachments = [
+                MessageAttachment(id: "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaa08", file_name: "図面.svg",
+                                  content_type: "image/svg+xml"),
+                MessageAttachment(id: "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaa09", file_name: "映像.webm",
+                                  content_type: "video/webm")
+            ]
+        }
         if ProcessInfo.processInfo.arguments.contains("--capture-screen=12-blocked-attachment") {
             allMessages[0].display_data?.attachments = [
                 MessageAttachment(id: "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaa08", file_name: "確認用.exe",

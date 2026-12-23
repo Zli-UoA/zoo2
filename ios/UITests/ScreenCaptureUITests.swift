@@ -20,6 +20,7 @@ final class ScreenCaptureUITests: XCTestCase {
             ("07-profile", { $0.buttons["profile-edit"] }),
             ("08-settings", { $0.buttons["マイクをテスト"] }),
             ("09-zap-catalog", { $0.descendants(matching: .any).matching(NSPredicate(format: "label CONTAINS %@", "予定ボード")).firstMatch }),
+            ("11-unsupported-media", { $0.staticTexts["映像.webm"] }),
             ("12-blocked-attachment", { $0.staticTexts["この種類のファイルは開けません。"] }),
         ]
         XCTAssertEqual(Set(screens.map(\.name)).count, screens.count)
@@ -32,6 +33,10 @@ final class ScreenCaptureUITests: XCTestCase {
             XCTAssertTrue(ready(app).waitForExistence(timeout: 15), name)
             if name == "02-conversation" || name == "03-conversation-dark" {
                 XCTAssertTrue(app.staticTexts["こんにちは！ Zoo の iOS 版へようこそ。"].waitForExistence(timeout: 5))
+            }
+            if name == "11-unsupported-media" {
+                XCTAssertTrue(app.staticTexts["図面.svg"].waitForExistence(timeout: 5))
+                XCTAssertEqual(app.buttons.matching(NSPredicate(format: "label == %@", "添付を開く")).count, 2)
             }
             if name == "12-blocked-attachment" {
                 XCTAssertFalse(app.buttons["再読み込み"].exists)
