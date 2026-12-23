@@ -498,7 +498,8 @@ Slack の取り込みでは Core・Media・Slack の固定コマンドを呼び�
 backend パッケージを含む `cargo check`・`cargo build`・`cargo test` は、
 `build.rs` から Python 3 で `check_domains.py` を実行する。
 8 ドメイン間の直接依存（開発用・ビルド用・対象環境別も含む）、表の所有、静的 SQL の
-越境書き込みを一括で検査する。Apps の既存部品型への依存も検査対象に含める。`legacy-writes.json` は空のままにする。
+越境書き込みを一括で検査する。Apps と Slack は、バックエンドとのポートで使う既存の部品型を
+`crates/zoo-components` から参照できる。この依存も検査対象に含める。`legacy-writes.json` は空のままにする。
 Cargo はマニフェスト・ロックファイル、検査スクリプト・例外一覧、`src/`・`domains/`、
 そこから参照する外部 SQL、スキーマの更新を追跡する。変更がなければ再実行しない。
 ドメイン単体のビルドでは全体検査は走らない。手動実行は backend で `python3 check_domains.py`。
