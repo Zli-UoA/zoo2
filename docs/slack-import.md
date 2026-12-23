@@ -186,11 +186,7 @@ Preview で使うときは、名前空間・Secret 名・`S3_ENDPOINT` の値が
 
 Slack の配布アプリ（Marketplace の審査を通っていないもの）は `conversations.history` などのレート制限が厳しいため、ワークスペースごとに社内アプリ（internal app）を作ります（`conversations.history` / `conversations.replies` は、差分同期（Zli-UoA/zoo2#292）で使います）。
 
-1. 管理者のアクセストークンで `GET /api/admin/slack/manifest` を呼び、レスポンスの `manifest` をコピーします（設定画面には、manifest の欄はありません）。アクセストークンは、管理者でログインしているブラウザーのタブの開発者ツールのコンソールで、次を実行すると取り出せます（OIDC を使う構成の場合。トークンは `sessionStorage` の `zoo.oidc.session` に入っています。有効期限が短いので、取り出したらすぐ使い、どこにも貼らないでください）。
-
-   ```js
-   JSON.parse(sessionStorage.getItem("zoo.oidc.session")).tokens.accessToken
-   ```
+1. 管理者のアクセストークンで `GET /api/admin/slack/manifest` を呼び、レスポンスの `manifest` をコピーします（設定画面には、manifest の欄はありません）。アクセストークンを取得するには、管理者でログインした Zoo を開き、開発者ツールの Network を表示してページを再読み込みします。`GET /api/users/me` の要求ヘッダー `Authorization` で、`Bearer ` の後ろの値を確認します。トークンには有効期限があるため、取得したらすぐに使い、記録や共有資料に残さないでください。
 
    取り出したトークンで、次のように呼びます。トークンを端末の履歴に残さないよう、`read -rs` で入力します。
 
