@@ -1,5 +1,4 @@
 //! Core fixtures shared with Slack's embedded integration tests.
-#![cfg(test)]
 
 #[path = "slack_accounts.rs"]
 mod slack_accounts;

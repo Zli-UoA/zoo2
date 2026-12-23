@@ -20,7 +20,7 @@ use wiremock::{
     matchers::{method, path, query_param},
 };
 
-use backend::{config::Config, db::init_db, routes::create_router, slack::sync, state::AppState};
+use backend::{config::Config, db::init_db, routes::create_router, state::AppState};
 
 const SECRET: &str = "test-signing-secret";
 
@@ -1108,3 +1108,8 @@ async fn test_a_running_channel_with_a_ripe_wake_is_not_put_first() -> anyhow::R
     );
     Ok(())
 }
+
+use slack_domain::sync;
+
+#[path = "support/slack_domain.rs"]
+mod slack_domain;

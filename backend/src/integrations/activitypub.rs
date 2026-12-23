@@ -14,7 +14,7 @@ pub(super) const DESCRIPTOR: Descriptor = Descriptor {
     production: Mode::Embedded,
     socket_configured: || std::env::var_os("FEDERATION_WORKER_SOCKET").is_some(),
     configure_api,
-    routes: activitypub::router,
+    routes: |_| activitypub::router(),
     start_embedded: |state, workers| {
         workers.spawn("federation", None, activitypub::worker(state.db.clone()));
     },

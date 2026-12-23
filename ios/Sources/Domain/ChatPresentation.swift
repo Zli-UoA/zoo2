@@ -1,4 +1,5 @@
 import Foundation
+import UniformTypeIdentifiers
 
 struct MessageScrollState: Equatable {
     let followingLatest: Bool
@@ -45,17 +46,43 @@ struct MessageAttachment: Codable, Identifiable, Hashable, Sendable {
     var width: Int? = nil
     var height: Int? = nil
     var is_sensitive: Bool? = nil
+    /// バイト数。サーバーの添付の行と、暗号化した添付の本文にある。
+    var file_size: Int64? = nil
     // 暗号化チャンネルの添付には無い。
     var blurhash: String? = nil
     // 復号情報はメモリーだけで参照し、APIやキャッシュへ書き出さない。
     var encryptedFileID: String? = nil
+    /// 暗号化チャンネルの添付で、平文の添付なら拒否される種類（実行ファイルなど）。取得も保存もしない。
+    var encryptedBlocked = false
 
     private enum CodingKeys: String, CodingKey {
-        case id, file_name, content_type, message_id, width, height, is_sensitive, blurhash
+        case id, file_name, content_type, message_id, width, height, is_sensitive, blurhash, file_size
     }
 
-    var isImage: Bool { content_type.lowercased().hasPrefix("image/") }
-    var isVideo: Bool { content_type.lowercased().hasPrefix("video/") }
+    /// 「1.5 MB」のような大きさ。分からないときは `nil`。
+    var formattedSize: String? {
+        guard let file_size, file_size >= 0 else { return nil }
+        return ByteCountFormatter.string(fromByteCount: file_size, countStyle: .file)
+    }
+
+    /// 一時ファイルに付ける拡張子。名前の拡張子（英数字だけ）を使い、なければ MIME から求める。
+    var temporaryPathExtension: String? {
+        let named = (file_name as NSString).pathExtension.lowercased()
+        if !named.isEmpty, named.count <= 8, named.allSatisfy({ $0.isASCII && ($0.isLetter || $0.isNumber) }) { return named }
+        let type = content_type.components(separatedBy: ";")[0].trimmingCharacters(in: .whitespaces).lowercased()
+        return UTType(mimeType: type)?.preferredFilenameExtension
+    }
+
+    private var baseContentType: String {
+        content_type.components(separatedBy: ";")[0].trimmingCharacters(in: .whitespaces).lowercased()
+    }
+    /// 端末がデコードできない形式（SVG）は、インラインの画像にせず、一般の添付として開く・保存する導線に回す。
+    var isImage: Bool { baseContentType.hasPrefix("image/") && baseContentType != "image/svg+xml" }
+    /// `AVPlayer` が再生できない形式（WebM・Matroska・AVI など）は、インラインの動画にせず、一般の添付として扱う。
+    var isVideo: Bool { baseContentType.hasPrefix("video/") && !Self.unplayableVideoTypes.contains(baseContentType) }
+    private static let unplayableVideoTypes: Set<String> = [
+        "video/webm", "video/x-matroska", "video/x-msvideo", "video/avi", "video/ogg", "video/x-flv", "video/x-ms-wmv"
+    ]
     var isPDF: Bool {
         let type = content_type.components(separatedBy: ";")[0].trimmingCharacters(in: .whitespaces).lowercased()
         return type == "application/pdf" ||
@@ -80,6 +107,7 @@ extension MessageAttachment {
             }
         }
         width = try dimension(.width); height = try dimension(.height)
+        file_size = try dimension(.file_size).map(Int64.init)
         blurhash = try? values.decodeIfPresent(String.self, forKey: .blurhash)
         if let raw = try values.decodeIfPresent(JSONValue.self, forKey: .is_sensitive) {
             switch raw {
@@ -94,7 +122,10 @@ extension MessageAttachment {
 
 struct AttachmentDownload: Decodable, Sendable {
     let download_url: String
+    /// 長辺の大きい画像の、サーバーが作った WebP の縮小版（ないこともある）。タイムラインの表示に使う。
+    var thumbnail_url: String? = nil
     var url: URL? { DisplayEmoji.assetURL(download_url) }
+    var thumbnailURL: URL? { thumbnail_url.flatMap { DisplayEmoji.assetURL($0) } }
 }
 
 enum MessageTimeline {

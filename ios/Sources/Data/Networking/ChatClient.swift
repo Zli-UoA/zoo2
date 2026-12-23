@@ -1,4 +1,5 @@
 import Foundation
+import UIKit
 
 @MainActor
 protocol ChatClient: InboxClient, CallClient, TypingClient, GlobalSearchClient, AppInvokeClient {
@@ -33,6 +34,9 @@ protocol ChatClient: InboxClient, CallClient, TypingClient, GlobalSearchClient, 
     func appFileURL(id: String) async throws -> URL
     func attachmentData(from url: URL) async throws -> Data
     func attachmentData(_ attachment: MessageAttachment, channelID: String?, reload: Bool) async throws -> Data
+    /// タイムラインに出す画像。サーバーの縮小版（`thumbnail_url`）があればそれを取り、デコードした縮小画像を返す。
+    /// 拡大表示・保存は `attachmentData`（原本）を使う。
+    func attachmentPreviewImage(_ attachment: MessageAttachment, channelID: String?, reload: Bool) async throws -> UIImage
     func attachmentFile(_ attachment: MessageAttachment, channelID: String?) async throws -> AttachmentFile
     func readStates(allowCached: Bool) async throws -> [ChannelReadState]
     func observeMessages(channelID: String, receive: @MainActor ([Message]?) -> Void) async throws
@@ -107,6 +111,9 @@ extension ChatClient {
         }
         return plaintext
     }
+    func attachmentPreviewImage(_ attachment: MessageAttachment, channelID: String?, reload: Bool) async throws -> UIImage {
+        try await AttachmentThumbnail.image(attachmentData(attachment, channelID: channelID, reload: reload))
+    }
     func peopleSnapshot() async throws -> (people: [Person], fresh: Bool) { (try await people(), true) }
     func allPeople() async throws -> [Person] { try await people() }
     func directorySnapshot() async throws -> (people: [Person], fresh: Bool) { (try await allPeople(), true) }
@@ -114,7 +121,8 @@ extension ChatClient {
     func cachedWorkspace() async throws -> CachedWorkspace? { nil }
     func cachedPeople() async throws -> [Person]? { nil }
     func attachmentFile(_ attachment: MessageAttachment, channelID: String?) async throws -> AttachmentFile {
-        try await AttachmentFile.write(attachmentData(attachment, channelID: channelID, reload: false))
+        try await AttachmentFile.write(attachmentData(attachment, channelID: channelID, reload: false),
+                                       pathExtension: attachment.temporaryPathExtension)
     }
     func observeMessageFeed(channelID: String, request: MessageFeedRequest, receive: @MainActor (MessageFeedSnapshot) -> Void) async throws {
         try await observeMessages(channelID: channelID) { receive(MessageFeedSnapshot(messages: $0)) }

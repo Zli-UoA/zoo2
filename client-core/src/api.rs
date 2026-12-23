@@ -875,8 +875,9 @@ impl ApiClient {
         Ok((channel, envelope.txid))
     }
 
-    /// DM を作るか、あれば返す（`POST /api/dms`）。`encrypted` なら暗号化 DM（1 対 1 は `edm:` の名前で、
-    /// 平文の DM とは別の行になる）。エラーは [`crate::http::ApiError`]。
+    /// DM を作るか、あれば返す（`POST /api/dms`）。1 対 1 DM（自分自身との DM を含む）は同じ 2 人で
+    /// 1 つに統一され、既存の平文 DM があれば `encrypted: true` で暗号化へ切り替え、既存の暗号化 DM
+    /// があれば `encrypted: false` でもそれを返す。エラーは [`crate::http::ApiError`]。
     pub async fn create_dm(
         &self,
         target_user_ids: &[String],
@@ -894,6 +895,24 @@ impl ApiClient {
         Ok((channel, envelope.txid))
     }
 
+    /// 主 DB からチャンネル情報を読み取り専用で取得する（`GET /api/channels/{id}`）。
+    /// 暗号化の切り替え結果が不明な DM を開き直したときに、退出済みの相手を再参加させずに
+    /// 現在の暗号化状態を確認するために使う。応答が止まっても確認中フラグが永久に残らないよう
+    /// 通常の GET と同じく 10 秒の期限を付ける。
+    pub async fn channel(&self, channel_id: &str) -> Result<CreatedChannel> {
+        let path = format!("/api/channels/{}", segment(channel_id));
+        Ok(self
+            .send_coded_with_timeout(
+                Method::GET,
+                &path,
+                None,
+                Some(std::time::Duration::from_secs(10)),
+            )
+            .await?
+            .json()
+            .await?)
+    }
+
     /// [`Self::send`] と同じだが、エラーを [`crate::http::ApiError`] にする。
     async fn send_coded(
         &self,
@@ -901,10 +920,23 @@ impl ApiClient {
         path: &str,
         body: Option<Value>,
     ) -> Result<reqwest::Response> {
+        self.send_coded_with_timeout(method, path, body, None).await
+    }
+
+    async fn send_coded_with_timeout(
+        &self,
+        method: Method,
+        path: &str,
+        body: Option<Value>,
+        timeout: Option<std::time::Duration>,
+    ) -> Result<reqwest::Response> {
         let mut request = self
             .http
             .request(method, format!("{}{path}", self.base_url))
             .header(reqwest::header::ACCEPT, "application/json");
+        if let Some(timeout) = timeout {
+            request = request.timeout(timeout);
+        }
         if let Some(body) = body {
             request = request.json(&body);
         }

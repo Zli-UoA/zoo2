@@ -110,7 +110,7 @@ private struct AttachmentView: View {
             } else if let error = state.error {
                 if attachment.isImage, attachment.is_sensitive == true { hideButton }
                 Label(error, systemImage: "exclamationmark.triangle").font(.caption)
-                Button("再読み込み") { state.retryLoading() }
+                if !attachment.encryptedBlocked { Button("再読み込み") { state.retryLoading() } }
             } else if attachment.isImage {
                 if attachment.is_sensitive == true { hideButton }
                 loadingPlaceholder
@@ -141,13 +141,16 @@ private struct AttachmentView: View {
                 }
                 if !isInGallery {
                     Text(attachment.file_name).font(.caption).foregroundStyle(.secondary).lineLimit(2)
+                    if let size = attachment.formattedSize {
+                        Text(size).font(.caption2).foregroundStyle(.secondary).accessibilityIdentifier("attachment-size-\(attachment.id)")
+                    }
                 }
             } else { ProgressView("添付を読み込み中…").font(.caption) }
         }
         .accessibilityIdentifier(attachment.isVideo && isVisible && workspace.videoPlayback.session?.attachmentID == attachment.id
                                  ? "attachment-video-player" : "attachment-\(attachment.id)")
         .modifier(AttachmentSaveModifier(attachment: attachment, workspace: workspace, state: state.saveState,
-                                         channelID: channelID, isAvailable: !hidden))
+                                         channelID: channelID, isAvailable: !hidden && !attachment.encryptedBlocked))
         .task(id: "\(state.id)-\(hidden)-\(state.retry)") {
             await state.load(workspace: workspace, channelID: channelID)
         }

@@ -22,7 +22,7 @@ use wiremock::{
 use zip::write::SimpleFileOptions;
 
 #[cfg(unix)]
-use backend::slack::worker;
+use slack_domain::worker;
 #[path = "support/test_db.rs"]
 mod test_db;
 use backend::{
@@ -30,7 +30,7 @@ use backend::{
     db::init_db,
     routes::create_router,
     routes::forwards::{MAX_FORWARDED_MESSAGES_USER_POST, MAX_RESOLVE_FORWARD_IDS},
-    slack::{self, backfill_forwards, sync},
+    slack::{self, backfill_forwards},
     state::AppState,
 };
 use test_db::{one, query};
@@ -3975,3 +3975,8 @@ async fn slack_cross_workspace_parent_replies_imported_by_sync_and_backfill() ->
 
     Ok(())
 }
+
+use slack_domain::sync;
+
+#[path = "support/slack_domain.rs"]
+mod slack_domain;

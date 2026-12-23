@@ -115,7 +115,7 @@ def source_domain(path):
 
 
 def forbids_owned_writes(path, domain):
-    if domain in {"apps", "calls", "zap"}:
+    if domain in {"apps", "calls", "slack", "zap"}:
         return True
     if domain == "federation":
         name = path.relative_to("src").as_posix()
@@ -145,8 +145,8 @@ def check_dependencies(domain, dependencies):
     # Cargo metadata reports the original package name in name, the alias in rename.
     for dep in dependencies:
         name = dep["name"]
-        # Apps exchanges the existing component document types with its host.
-        if (domain == "apps" and name == "zoo-components" and dep.get("path")
+        # Apps and Slack exchange component documents with the backend.
+        if (domain in {"apps", "slack"} and name == "zoo-components" and dep.get("path")
                 and Path(dep["path"]).resolve() == (Path.cwd().parent / "crates/zoo-components").resolve()):
             continue
         if dep.get("path") or name == "backend" or name.startswith("citadel-"):
@@ -189,7 +189,7 @@ def check(*, build=False):
             owners[table] = domain
         domain_root = Path("domains", domain)
         for path in domain_root.rglob("*.rs"):
-            for _, table in writes(path, build=build, include_root=domain_root if domain == "zap" else None,
+            for _, table in writes(path, build=build, include_root=domain_root if domain in {"slack", "zap"} else None,
                                    forbidden_root=Path("src")):
                 if table not in {"set", "skip", "of"}:
                     if table not in owned:

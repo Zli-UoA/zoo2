@@ -316,6 +316,7 @@ Matrix では `sender_key` と `device_id` を非推奨にしていますが、z
 - 受信の手順：復号した平文の `attachments` を表示する。サーバーの `attachments` の行（Attachments Shape）の `file_name`、`content_type`、`width`、`height`、`blurhash` は使わない（`encrypted.bin` と `application/octet-stream` で、画像の情報はない）。取得は `GET /api/attachments/{attachment_id}/url` の URL から暗号文を読み、ハッシュを確かめてから復号する。復号した長さが `size` と違えば、復号できなかったものとして扱う。
 - 【決定】（#364）サーバーの行の `is_sensitive` だけは読む。NSFW のチャンネルでは、presign とチャンネルを NSFW にしたときにサーバーが付けるので、本文の `sensitive` がなくてもぼかす。
 - 【決定】（#364）サーバーは名前と MIME を見られないので、平文の添付でサーバーが拒否する種類（実行ファイルなど。`DISALLOWED_UPLOAD_EXTENSIONS` と `DISALLOWED_UPLOAD_TYPES`）は、受信側で取得も保存もさせない。名前の双方向の制御文字（U+202E など）は `_` に置き換えて表示し、保存する。
+- 【決定】iOS も Web と同じく、復号した長さが `size` と違う添付は復号できなかったものとして扱い、拒否する種類は取得も保存もさせず（「この種類のファイルは開けません。」）、名前の双方向の制御文字と制御文字は `_` に置き換える。サーバーの行の `is_sensitive` も読む。
 - 【決定】（#364）Web は、復号に失敗した添付（ハッシュや大きさが合わない）を覚え、再試行を押すまで取り直さない（行が再マウントされるたびに全量を取得しない）。
 - 【決定】復号に使う値は暗号化した本文にしかないので、添付の取得と復号はメッセージの復号のあとに行う。復号できないメッセージの添付は、表示も取得もしない。
 - 【決定】サーバーの添付の行は、暗号化チャンネルでは決まったファイル名と Content-Type だけを持つ（[DB](#db) のトリガー）。ファイルの大きさ（暗号文の大きさ）と数、アップロードの時刻はサーバーに見える（[脅威モデル](#守らないもの)）。
@@ -1124,14 +1125,19 @@ const prf = credential.getClientExtensionResults().prf?.results?.first;
 
 - `POST /api/channels`：【決定】`encrypted: true` は、サーバーの設定 `E2EE_ENCRYPTED_CHANNELS_ENABLED` が true のときだけ受け付ける（false なら 403 `E2EE_DISABLED`。`POST /api/dms` も同じ）。【決定】値は `true` か `1`（大文字と小文字は区別しない）で有効、未設定や空、それ以外の値は無効（#357）。#358 の拒否（API と DB トリガー）が入ってから true にする。`encrypted`（省略時 `false`）を足す。`encrypted: true` は `is_private: true` のときだけ（違えば 400 `E2EE_PUBLIC_FORBIDDEN`）。
 - `POST /api/dms`：`encrypted`（省略時 `false`。`encrypted: true` は上と同じく `E2EE_ENCRYPTED_CHANNELS_ENABLED` が true のときだけ）を足す。
-  - 【決定】1 対 1 の暗号化 DM の `channel_name` は `edm:{user_a}:{user_b}`（`user_a < user_b`）。平文の DM（`dm:{user_a}:{user_b}`）とは別の行になり、同じ 2 人に平文の DM と暗号化 DM が 1 つずつある状態を認める。ユーザーが作るチャンネル名には `:` を使えない（`validation.rs`）ので、衝突しない。
-  - 【決定】自分自身との暗号化 DM は `edm:{自分}:{自分}`（`target_user_ids` が自分だけ。[docs/self-dm.md](self-dm.md)）。メンバーは自分だけなので、配布先は自分の端末だけ。端末の追加・削除と epoch の増加は、ほかの暗号化チャンネルと同じ。
-  - 【決定】`encrypted: true` のときは `edm:` の名前で get-or-create し、`encrypted = true` の行だけを返す。平文の DM を返すことはない。`edm:` の行が `encrypted = false` なら 409 `E2EE_ENCRYPTED_MISMATCH`。`encrypted` を省くと今までどおり `dm:` の名前で探す。
+  - 【決定】1 対 1 の暗号化 DM の `channel_name` は `edm:{user_a}:{user_b}`（`user_a < user_b`）。同じ 2 人の会話が平文と暗号化で分かれないよう、`POST /api/dms` は `edm:{user_a}:{user_b}` と `dm:{user_a}:{user_b}` の両方を探す。ユーザーが作るチャンネル名には `:` を使えない（`validation.rs`）ので、衝突しない。
+  - 【決定】自分自身との暗号化 DM は `edm:{自分}:{自分}`（`target_user_ids` が自分だけ。[docs/self-dm.md](self-dm.md)）。1 対 1 の DM と同じ規則で統一され、平文と暗号化に分かれない。メンバーは自分だけなので、配布先は自分の端末だけ。端末の追加・削除と epoch の増加は、ほかの暗号化チャンネルと同じ。
+  - 【決定】`POST /api/dms`（1 対 1 DM・自分自身との DM）の解決順は次のとおり：
+    1. `edm:{user_a}:{user_b}` がすでにあれば、`encrypted` の指定（true / false / 省略）にかかわらずその暗号化 DM を返す（新しい平文の DM は作らない）。ただし `E2EE_ENCRYPTED_CHANNELS_ENABLED` が false の間は、通常ユーザーの要求も再参加前に 403 `E2EE_DISABLED` にする（運用時の扱いは[有効化と運用](#有効化と運用)を参照）。`edm:` の行が `encrypted = false` なら 409 `E2EE_ENCRYPTED_MISMATCH`。App の API（`/api/apps/v1/dms`、委任トークンを含む）は 403 `E2EE_APPS_FORBIDDEN`。
+    2. `edm:` がなく `dm:{user_a}:{user_b}` がある場合、`encrypted: true` なら新しい行を作らず、その平文 DM をそのまま暗号化に切り替えて返す（名前を `edm:{user_a}:{user_b}` に変え、`encrypted = true`、`membership_epoch + 1`、未紐付け平文添付の削除、ブロッカー検査は `POST /api/channels/{id}/encrypt` と同じ。未参加メンバーがいれば復帰させる）。`encrypted: false` ならそのまま平文 DM を返す。
+    3. どちらもなければ、`encrypted` に応じて `edm:` または `dm:` を新規作成する。
+  - 【決定】移行前から同じ 2 人に `dm:` と `edm:` の両方がある既存データは、本 PR では DB 上で統合しない（両方あるペアに `POST /api/dms`（`encrypted: false` を含む）が来たら、`E2EE_ENCRYPTED_CHANNELS_ENABLED` が true の場合は `edm:` を優先して返し、false の場合は 403 `E2EE_DISABLED` にする）。古い `dm:` を `POST /api/channels/{id}/encrypt` で切り替えようとしたときは、今までどおり 409 `E2EE_CONVERSION_BLOCKED`（`encrypted_dm`）。
+  - 【決定】暗号化を設定していない一般ユーザー相手でも、サーバーは作成・切り替えを拒否せず（拒否するのは Bot / App のみ 403 `E2EE_APPS_FORBIDDEN`）、送信画面で未設定を表示して鍵配布を省く従来の扱いを維持する。
   - 【決定】グループ DM（`dm:group:{UUID}`）は名前で get-or-create しない（`dms.rs` で確認済み）ので、作成時の `encrypted` をそのまま保存する。
   - 【決定】クライアントは、応答の `encrypted` が true であることを確かめてから送信する。サーバーが平文の DM を返しても、平文で送らない。
   - React の `frontend/src/components/chat/dm.ts`（`parseOneToOneDmIds`）と Compose の `Channels.kt` は `dm:` の名前を解析しているので、`edm:` も 1 対 1 の DM として扱うよう直す（#357 か #361）。TUI はメンバーから名前を作るので影響しない。
 - 【決定】`channels.membership_epoch` と `messages.epoch` は `bigint` のままにするが、Electric は `int8` を文字列で配る（`frontend/src/lib/electric/schema.ts` の `int8` は数値型に入らない）ので、クライアントは、比較の前に正準な整数（`BigInt` など）に変えてから比べる。`ChannelRow` と `MessageRow` の型に、この列を文字列として足す。
-- `PATCH /api/channels/{id}`：`encrypted` を変えようとしたとき（平文チャンネルを true にする場合も、暗号化チャンネルを false にする場合も。同じ値なら何もしない）と、暗号化チャンネルで `is_private: false` にしようとしたときは 409 `E2EE_ENCRYPTED_IMMUTABLE`。平文の非公開チャンネルを公開にすることは、今までどおりできる。【決定】（#367）平文の非公開チャンネルと DM を暗号化に切り替えるのは、`POST /api/channels/{id}/encrypt` だけ（[既存のチャンネルの暗号化](#既存のチャンネルの暗号化)）。`PATCH` で切り替えないのは、DM の `PATCH` は今も 403 で、DM の名前の付け替えとメンバーの検査を 1 か所にまとめるため。
+- `PATCH /api/channels/{id}`：`encrypted` を変えようとしたとき（平文チャンネルを true にする場合も、暗号化チャンネルを false にする場合も。同じ値なら何もしない）と、暗号化チャンネルで `is_private: false` にしようとしたときは 409 `E2EE_ENCRYPTED_IMMUTABLE`。平文の非公開チャンネルを公開にすることは、今までどおりできる。【決定】（#367）既存チャンネルから直接暗号化に切り替える API は `POST /api/channels/{id}/encrypt` のみであり、`PATCH` は引き続き利用できない（[既存のチャンネルの暗号化](#既存のチャンネルの暗号化)）。加えて 1 対 1 DM については、新規 DM 開始（`POST /api/dms` に `encrypted: true`）でも既存の平文 DM を同じ規則で切り替える。`PATCH` で切り替えないのは、DM の `PATCH` は今も 403 で、DM の名前の付け替えとメンバーの検査を変換処理にまとめるため。
 - チャンネルの応答（`ChannelResponse`）に `encrypted` と `membership_epoch` を足す。
 - 【決定】暗号化チャンネルでは、メンバーの追加（`POST /api/channels/{id}/users`）ができるのを、現在のメンバーだけにする。既存の規則では、ワークスペースの管理者がメンバーでなくても非公開チャンネルにメンバーを足せる（`backend/src/routes/channels.rs` の `add_channel_user` と `can_add_member`）ので、管理者が自分自身を足して、それ以降のセッションを受け取れてしまう。暗号化チャンネルでは、作成者も `channel_user` の実際の行で判定し（既存の `is_creator` を `is_actor_member = true` とみなす扱いと、`can_add_member` の作成者の無条件の許可は使わない）、メンバーでない管理者と、退出した作成者の追加は 403 `E2EE_ADD_FORBIDDEN` にする（キックは今までどおり）。
 - `POST /api/channels/{id}/join`、`/leave`、`/users`、`DELETE /api/channels/{id}/users/{user_id}` と DM の再参加は、暗号化チャンネルなら同じトランザクションで `membership_epoch` を増やす。ただし、増やすのは `channel_user` の行が実際に変わったとき（入った、または消えた行が 1 以上）だけで、すでにメンバーの `join` や `/users`、何もしない `leave` は増やさない（[membership_epoch と送信の順序](#membership_epoch-と送信の順序)）。端末の削除などほかの処理での増加は、その節の表のとおり。
@@ -1968,7 +1974,7 @@ A の QR を B が読み取る場合です（B の QR を A が読み取る場�
 | Home/LTL への同期 | 止める（`sync_channel_home_post` の対象外。DB のトリガーで `home_post_id` を NULL に保つ） |
 | ActivityPub の連合 | 止める（DB のトリガーで `apub` を false に保つ。Home の投稿は公開チャンネルにしか置けないので、暗号化チャンネルからは連合しない） |
 | App（Bot） | 参加を禁止し（403 `E2EE_APPS_FORBIDDEN`。強制する場所は、`backend/domains/apps/src/management.rs` の `add_channel`、`POST /api/dms` の対象（`is_bot`）、DB の `channel_user` の挿入前のトリガー（ボットの参加を、暗号化チャンネルでは拒否する。`app_guest_membership_rules` と同じ形）、読み書きの入口の `Principal::channel` と `Actor::channel`（委任トークンとボットのトークンを 403 にする。`/api/apps/v1/shapes/*` と Actor 経由のピン、履歴、メタデータも対象）の 4 か所）、App からの `encrypted: true` のチャンネルと DM の作成も、委任トークンを含めて 403 `E2EE_APPS_FORBIDDEN` にする。理由は 2 つある。`backend/src/apps/api.rs` の `create_channel` は `c::create_channel` を呼ぶので、App が暗号化チャンネルを作って作成者として参加できてしまう。`/api/apps/v1/dms` は `dms::create_or_get_dm` を呼び、`create_channel` を通らずにチャンネルと参加者を直接作る。拒否は、`create_channel` 側と、`apps/api.rs` の `dm`（`Principal` を見て判定する。`dms::create_or_get_dm` は人間の `POST /api/dms` と共用で `Principal` を受け取らない）で行う。`app_message_events_v2` のイベントと App の履歴 API の対象から外す。`/api/apps/v1/*` は、委任トークン（ユーザーとして動くもの）を含めて、暗号化チャンネルへの読み書きと添付（`files`、`messages/{id}/files`、`blocks`、`unfurls`）を拒否する。DB のトリガーで、暗号化チャンネルの行の `app_attachments`、`app_blocks`、`app_unfurls`、`metadata` を空に保つ（[DB](#db)）。担当は #358。ただし、App からの暗号化チャンネルと DM の作成の拒否は #357 の作業（作成 API の入口）。【決定】（#366）メンバーが明示的に許可した、`e2ee:device` を持つ Bot だけは、端末として参加できる。サーバーが平文を受け取る経路は開かない（[Bot の端末](#bot-の端末)） |
-| Slack 取り込み | 暗号化チャンネルへの取り込みを禁止する。取り込みの開始（`POST /api/admin/slack-imports/{id}/start`）のマッピングで、既存のチャンネル（`MappingAction::Existing`）として暗号化チャンネルを指定したら 400 `E2EE_PLAINTEXT_FORBIDDEN`（`backend/src/slack/import.rs` の `MappingAction::Existing` と worker は平文の `content` を `messages` に入れるため。添付も取り込めない）（#358） Slack 取り込みのコードは #300 で入った。設定 `E2EE_ENCRYPTED_CHANNELS_ENABLED` が false のあいだは暗号化チャンネルを作れないので、#357 より前の拒否は設定で足りる（Slack 取り込みの拒否は #358 で入れ、#358 のあとに設定を true にする）。`docs/slack-import.md` にも書いた。worker も、ジョブの実行時に暗号化チャンネルへの書き込みを検査する（#367 で既存のチャンネルを暗号化できるようになると、開始のあとにチャンネルが暗号化されうるため。#367 の条件にも書く）。【決定】（#367）検査は worker 側で行い、切り替えでは取り込みを止めない（[既存のチャンネルの暗号化](#既存のチャンネルの暗号化)の「Slack」）。 |
+| Slack 取り込み | 暗号化チャンネルへの取り込みを禁止する。取り込みの開始（`POST /api/admin/slack-imports/{id}/start`）のマッピングで、既存のチャンネル（`MappingAction::Existing`）として暗号化チャンネルを指定したら 400 `E2EE_PLAINTEXT_FORBIDDEN`（`backend/domains/slack/src/import.rs` の `MappingAction::Existing` と worker は平文の `content` を `messages` に入れるため。添付も取り込めない）（#358） Slack 取り込みのコードは #300 で入った。設定 `E2EE_ENCRYPTED_CHANNELS_ENABLED` が false のあいだは暗号化チャンネルを作れないので、#357 より前の拒否は設定で足りる（Slack 取り込みの拒否は #358 で入れ、#358 のあとに設定を true にする）。`docs/slack-import.md` にも書いた。worker も、ジョブの実行時に暗号化チャンネルへの書き込みを検査する（#367 で既存のチャンネルを暗号化できるようになると、開始のあとにチャンネルが暗号化されうるため。#367 の条件にも書く）。【決定】（#367）検査は worker 側で行い、切り替えでは取り込みを止めない（[既存のチャンネルの暗号化](#既存のチャンネルの暗号化)の「Slack」）。 |
 | Incoming Webhook | 作成を禁止する（403 `E2EE_WEBHOOKS_FORBIDDEN`）。Webhook のユーザーは Bot なので、DB のトリガーでも参加できない。既存の Webhook は、暗号化チャンネルを後から作れない（[既存チャンネルの暗号化](#機能ごとの扱い)は初期版ではできない）ので存在しない（#358）。【決定】（#367）既存のチャンネルを暗号化に切り替えるときは、Incoming Webhook が残っていれば 409 `E2EE_CONVERSION_BLOCKED`（`webhooks`）で止める。DB のトリガー `channel_webhooks_e2ee_reject` も、暗号化チャンネルへの作成を拒否する |
 | 通話 | 本書の対象外。通話のシグナリングとメディアは今の仕組みのまま |
 | 既存チャンネルの暗号化 | 【決定】（[#367](https://github.com/Zli-UoA/zoo2/issues/367)）非公開チャンネルと DM を切り替えられる（[既存のチャンネルの暗号化](#既存のチャンネルの暗号化)）。#367 より前はできなかった |
@@ -1990,7 +1996,7 @@ A の QR を B が読み取る場合です（B の QR を A が読み取る場�
 - 【決定】ロックの前に読んだメンバーと、行をロックしたあとに読み直したメンバーが違えば（そのあいだに平文の経路で参加、退出した人がいる）、ロールバックして最初からやり直す（3 回まで。超えたら `code` のない 409）。
 - 【決定】`FOR UPDATE` は、平文の経路が取る `FOR KEY SHARE`（外部キーの検査、DB のトリガー、`e2ee_channels::lock_encryption`）と衝突する。平文の書き込みは、切り替えの前か後のどちらかに並ぶ。
   - 平文の送信（`POST /api/messages`）は、行を `FOR KEY SHARE` で読み直し、切り替わっていれば 400 `E2EE_PLAINTEXT_FORBIDDEN`。編集は今までどおり `FOR SHARE` で読む。
-  - メンバーの変更は、平文と読んだ経路だけ、行を `FOR KEY SHARE` で読み直す。`join` と App の `add_channel` は、切り替わっていれば `code` のない 409（やり直せば暗号化チャンネルの経路を通り、epoch が増える）。`POST /api/channels/{id}/users` は、行を `FOR NO KEY UPDATE` で読んだあとの `encrypted` が、ロックなしで読んだ値と違えば 409。`leave` とキックは、もともと最初に行を `FOR UPDATE` で読む。1 対 1 の DM の再参加は、切り替わっていれば最初からやり直す（`dm:` の名前では見つからず、新しい平文の DM を作る）。
+  - メンバーの変更は、平文と読んだ経路だけ、行を `FOR KEY SHARE` で読み直す。`join` と App の `add_channel` は、切り替わっていれば `code` のない 409（やり直せば暗号化チャンネルの経路を通り、epoch が増える）。`POST /api/channels/{id}/users` は、行を `FOR NO KEY UPDATE` で読んだあとの `encrypted` が、ロックなしで読んだ値と違えば 409。`leave` とキックは、もともと最初に行を `FOR UPDATE` で読む。1 対 1 の DM の再参加は、切り替わっていれば最初からやり直し、切り替え済みの `edm:` を返す（新しい平文の DM は作らない）。
   - `encrypted` は true から false に戻らないので、ロックなしで true と読んだ経路は、今までどおりそのまま暗号化チャンネルとして扱える。
 
 ### 切り替える前のメッセージ
@@ -2004,7 +2010,7 @@ A の QR を B が読み取る場合です（B の QR を A が読み取る場�
 ### 紐付けていない添付
 
 - 【決定】切り替えでは、同じトランザクションで、そのチャンネルのまだメッセージに紐付けていない添付の行（`message_id IS NULL`）を消す。チャンネルの行を `FOR UPDATE` でロックしているので、消すのは平文のチャンネルとして presign した行だけ。発行済みの署名付き URL への PUT が切り替えのあとに終わると、平文の本体がストレージに残るため（行が残っていても、紐付けは DB のトリガーが拒否するのでメッセージには入らない）。
-- 【決定】オブジェクトはコミットのあとにすぐ消し、署名付き URL の期限（`ATTACHMENT_PRESIGNED_PUT_EXPIRY_SECS`）と 60 秒を待ってから、もう一度消す。期限が切れた URL では PUT できないので、2 回目のあとに残ることはない。その前に backend が止まると、進行中だった PUT の本体が残ることがある（DB の行がないので、API からは読めない）。
+- 【決定】オブジェクトはコミットのあとにすぐ消し、署名付き URL の期限（`ATTACHMENT_PRESIGNED_PUT_EXPIRY_SECS`）と 60 秒を待ってから、もう一度消す。期限が切れた URL では PUT できないので、2 回目の削除が成功すれば残ることはない。その前に backend が止まった場合や、2 回目のストレージ削除自体が失敗した場合（`remove_orphan_objects` は失敗を警告ログに残して再試行しない）は、進行中だった PUT の本体が残ることがある（DB の行がないので、API からは読めない）。
 
 ### Home と ActivityPub
 
@@ -2016,9 +2022,9 @@ A の QR を B が読み取る場合です（B の QR を A が読み取る場�
 ### Slack
 
 - 【決定】Slack の取り込みが暗号化したチャンネルに平文を書かないことは、worker 側の検査で守る。切り替えでは、進行中の取り込みを止めない（取り込みのジョブはワークスペース単位で、チャンネルごとに止める仕組みがなく、チャンネルの管理者がほかのチャンネルの取り込みを止められるようにしないため）。
-  - 取り込みのジョブ（`backend/src/slack/worker.rs`）は、メンバーを足すトランザクションと、日付ファイルごとに投稿を入れるトランザクションの最初に、取り込み先の行を `FOR KEY SHARE` で読み、暗号化されていれば 400 `E2EE_PLAINTEXT_FORBIDDEN` でジョブを止める（ジョブは失敗になる）。
+  - 取り込みのジョブ（`backend/domains/slack/src/worker.rs`）は、メンバーを足すトランザクションと、日付ファイルごとに投稿を入れるトランザクションの最初に、取り込み先の行を `FOR KEY SHARE` で読み、暗号化されていれば 400 `E2EE_PLAINTEXT_FORBIDDEN` でジョブを止める（ジョブは失敗になる）。
   - 添付の取得は、取り込み先が暗号化されていれば `skipped`（`Encrypted channel`）にする。取得の途中で切り替わったら、添付の INSERT を DB のトリガーが拒否し、次の試行で `skipped` になる。行単位の取得は、取る行を選ぶときにも暗号化チャンネルを外している（#364）。取得の結果で、取り込み済みの投稿の本文（補ったファイル名）は変えない。
-  - 同期（`backend/src/slack/sync.rs`）は、暗号化チャンネルを取らない（取る行を選ぶ条件で外す。#293）。取ったあとに暗号化されていれば、そのチャンネルの同期を 1 日休ませる（`encrypted_channel`）。1 ページを保存するトランザクションと、イベントで知らせた編集・削除・リアクション・返信を反映するトランザクション（`backend/src/slack/hints.rs`）と、取り込み済みの投稿を取り直すトランザクション（`backend/src/slack/recheck.rs`）でも、行を `FOR KEY SHARE` で読み、切り替わっていれば書かない。
+  - 同期（`backend/domains/slack/src/sync.rs`）は、暗号化チャンネルを取らない（取る行を選ぶ条件で外す。#293）。取ったあとに暗号化されていれば、そのチャンネルの同期を 1 日休ませる（`encrypted_channel`）。1 ページを保存するトランザクションと、イベントで知らせた編集・削除・リアクション・返信を反映するトランザクション（`backend/domains/slack/src/hints.rs`）と、取り込み済みの投稿を取り直すトランザクション（`backend/domains/slack/src/recheck.rs`）でも、行を `FOR KEY SHARE` で読み、切り替わっていれば書かない。
   - 取り込みの開始で、暗号化チャンネルを取り込み先にすると 400（#358 のまま）。
   - 添付は、登録と取得結果を確定するトランザクションでチャンネルを `FOR SHARE`、取得行を `FOR UPDATE` でロックする。暗号化に切り替わっていれば、今回の PUT が未確定で添付から参照されていない場合だけ削除を予約する。予約をコミットしてから S3 のオブジェクトを消し、リースを再確認して結果を確定する。削除を予約したキーは、遅れて届く DELETE に備えて再登録を拒否する。削除失敗時は `pending` を維持し、削除後に `skipped` にする。登録済みの添付は残す。取り込み済みの投稿を取り直す処理（`recheck.rs`）は、Slack にない投稿を消す最後のトランザクションでも確かめる。
   - Slack のアカウントの連携で、プレースホルダの参加チャンネルを本人へ移す処理（`link.rs` の `move_content`）は、暗号化チャンネルの `membership_epoch` を増やす（人の追加と退出と同じ）。ロックは、プレースホルダと本人のメンバー単位のロック、プレースホルダの参加チャンネルの行（`FOR NO KEY UPDATE`）の順で、投稿の付け替えより前に取る（`lock_moves`）。何人分も続けて付け替える `reconcile_team` は、全員分を最初に 1 回で取る。差分同期の終わり（`sync.rs` の `finish`）は、既読の行を書いたトランザクションとは別のトランザクションで付け替える（既読の行の外部キーがチャンネルの行を読むので、同じトランザクションだと順が逆になる）。
@@ -2031,7 +2037,8 @@ A の QR を B が読み取る場合です（B の QR を A が読み取る場�
 
 ### DM
 
-- 【決定】1 対 1 の平文の DM（`dm:{user_a}:{user_b}`）を切り替えると、名前を暗号化 DM の `edm:{user_a}:{user_b}` に変える。`POST /api/dms` は、平文を求めると `dm:` の名前で探すので、切り替えた DM を返さず、新しい平文の DM を作る。暗号化を求めると、切り替えた DM を返す（同じ 2 人に平文の DM と暗号化 DM が 1 つずつある状態を認める、[暗号化チャンネル](#暗号化チャンネル357)の規則と同じ）。同じ 2 人の暗号化 DM がすでにあれば、409 `E2EE_CONVERSION_BLOCKED`（`encrypted_dm`）。名前の `edm:` は、クライアントの格下げの検出にも使う（[暗号化の格下げを防ぐ](#暗号化の格下げを防ぐ)）。
+- 【決定】1 対 1 の平文の DM（`dm:{user_a}:{user_b}`）を切り替えると、名前を暗号化 DM の `edm:{user_a}:{user_b}` に変える。切り替え後の `POST /api/dms` は、平文（`encrypted: false`）を求めても切り替え済みの `edm:` を返し、新しい平文の DM は作らない。また、平文の DM がある状態で `POST /api/dms` に `encrypted: true` を渡すと、新規作成せず既存の平文 DM をそのまま暗号化に切り替えて返す（[暗号化チャンネル](#暗号化チャンネル357)）。既存データで同じ 2 人の暗号化 DM がすでにある場合、`POST /api/dms` はその `edm:` を返す。古い `dm:` を `POST /api/channels/{id}/encrypt` で切り替えようとしたときは、409 `E2EE_CONVERSION_BLOCKED`（`encrypted_dm`）。名前の `edm:` は、クライアントの格下げの検出にも使う（[暗号化の格下げを防ぐ](#暗号化の格下げを防ぐ)）。
+- 【決定】新規 DM 画面を持つクライアント（Web・Android・iOS・TUI）は、1 対 1 の暗号化 DM（自分自身との DM を含む）を始めようとしたとき、すでに暗号化済みの `edm:` がローカルで確認できる場合を除き（退出済みの平文 DM や初回同期前を含む）、元に戻せないことと、過去の平文メッセージが「ここから暗号化されています」の区切りより前に残ること（編集できなくなること）を確認ダイアログで示してから `POST /api/dms` を呼ぶ。
 - 【決定】グループ DM（`dm:group:{UUID}`）は名前を変えない。
 
 ### クライアント
@@ -2039,7 +2046,7 @@ A の QR を B が読み取る場合です（B の QR を A が読み取る場�
 - 【決定】Web は、API の応答で `encrypted = true` を確かめたら、Shape の反映を待たずに、そのチャンネルを「暗号化を見たチャンネル」として覚える（[暗号化の格下げを防ぐ](#暗号化の格下げを防ぐ)）。Shape の反映が遅れたり、待ちが失敗したりしても、表示中の `MessagePane` が描き直して平文の送信を止める（Shape に `encrypted = true` が届くまでは、格下げの警告と同じ表示になる）。サーバーは平文を拒否するが、拒否の前に本文が届いてしまうため。
 - 【決定】確認の画面は、開いたときのチャンネルに固定する。開いたまま表示するチャンネルが変わったら閉じる（`ChannelScreen` は `ChannelHeader` をチャンネルごとに作り直す）。確認の画面にはチャンネル名を出さないので、移動先を確かめずに戻せない形で切り替えないため。
 - 【決定】Web（React）は、非公開チャンネルの「チャンネル設定」と、DM のメニューから切り替える。確認の画面で、これからのメッセージだけを暗号化すること、これまでのメッセージは平文のまま残り編集できなくなること、Home と ActivityPub に出した投稿は取り消されないこと、Slack の取り込みと同期が止まり、App と Webhook は先に外すこと（チャンネルだけ）、元に戻せないことを示す。切り替えのあと、端末の暗号化の準備ができていなければ、送信の欄は今までどおり止まる（作成した暗号化チャンネルと同じ）。
-- 【決定】Compose Android と TUI は、暗号化チャンネルの本文の送受信に対応したが、切り替えの操作はまだ持たない（[未決と未検証の一覧](#未決と未検証の一覧)）。【決定】（#361）TUI は送受信を持ったあとも、切り替えの操作は入れず、切り替える前の行を Web と同じ区切りと警告で表示するだけにする（[暗号化チャンネルと DM の送受信の実装](#暗号化チャンネルと-dm-の送受信の実装361)）。
+- 【決定】Compose Android と TUI は、既存チャンネル画面からの直接切り替え操作（`POST /api/channels/{id}/encrypt`）はまだ持たない（[未決と未検証の一覧](#未決と未検証の一覧)）。一方、新規 DM 画面から 1 対 1 暗号化 DM を開始する操作（`POST /api/dms`、`encrypted: true`）では、Web・Android・iOS・TUI のいずれも確認ダイアログを挟んで既存の平文 1 対 1 DM を暗号化へ切り替える仕様とする（Web と TUI は実装済み。Android は #1082、iOS は #1083 で追従予定）。切り替え前の行の表示は全クライアント共通の区切りと警告を使う（[暗号化チャンネルと DM の送受信の実装](#暗号化チャンネルと-dm-の送受信の実装361)）。
 
 ### メッセージ転送（引用）
 
@@ -2115,7 +2122,7 @@ A の QR を B が読み取る場合です（B の QR を A が読み取る場�
 
 【決定】この設定は、zoo2-infra の base の `kubernetes/apps/zoo2/base/app/backend.yaml` の `env` に置き、Git で管理します（[Zli-UoA/zoo2-infra#194](https://github.com/Zli-UoA/zoo2-infra/pull/194)）。production と preview の両方で `"true"` です。機能の切り替えなので、`env` に置き、手動で作る ConfigMap `zoo2-oidc` には入れません。Flux が配備すると backend が入れ替わり、新しい値を読みます。
 
-- 戻すときは、zoo2-infra の PR で `"false"` にする。false に戻しても、すでに作られた暗号化チャンネルは暗号化のまま残る。新しい暗号化チャンネルと DM の作成は 403 `E2EE_DISABLED` になる。`POST /api/dms`（`encrypted: true`）は、既存の DM を探す前にこの設定を確かめるので、既存の暗号化 DM を開く要求と、退出したメンバーがこの経路で DM に戻る要求も 403 `E2EE_DISABLED` になる。すでにメンバーの人の送受信、`POST /api/dms` 以外でのメンバーの変更、鍵の配布は続けられる。
+- 戻すときは、zoo2-infra の PR で `"false"` にする。false に戻しても、すでに作られた暗号化チャンネルは暗号化のまま残る。新しい暗号化チャンネルと DM の作成は 403 `E2EE_DISABLED` になる。`POST /api/dms` は、`encrypted: true` では既存の DM を探す前に、`encrypted: false` / 省略でも既存の暗号化 DM（`edm:`）に当たった時点でこの設定を確かめるので、既存の暗号化 DM を開く要求と退出したメンバーがこの経路で戻る要求も 403 `E2EE_DISABLED` になる。すでにメンバーの人の送受信、`POST /api/dms` 以外でのメンバーの変更、鍵の配布は続けられる。
 - 急ぎで止めるときも、`kubectl set env` などでクラスタを直接変えない。Flux の次の reconcile で Git の値に戻るため。
 - `ciphertext` を扱えない旧イメージ（#357 より前）にはロールバックしない。旧 backend は暗号化チャンネルへの送信を DB のトリガーに拒否され、受信は `content` が空のまま表示される。データは失われないが、使えなくなる。設定を false に戻すのは、#358 以降のイメージのあいだで行う。
 - 止め方と注意は、zoo2-infra の `docs/zoo2-app.md` の「E2EE の暗号化チャンネル」にも書いた。
