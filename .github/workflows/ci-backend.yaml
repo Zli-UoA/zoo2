@@ -440,6 +440,16 @@ jobs:
           "${db[@]}" -d federation_queue_budget -1 < infra/db/schema.sql
           python3 backend/sql/test-federation-queue-budget.py --compose federation_queue_budget
 
+      - name: Verify split-DM unification migration
+        if: matrix.leg == 'roles'
+        working-directory: .
+        run: |
+          db=(docker compose -f infra/db/compose.yml exec -T postgres psql -qX -U root -v ON_ERROR_STOP=1)
+          "${db[@]}" -d postgres -c "DROP DATABASE IF EXISTS zoo_dm_merge_migration" -c "CREATE DATABASE zoo_dm_merge_migration"
+          DM_MERGE_MIGRATION_TEST_DATABASE_URL="${DATABASE_URL/\/zoo\?/\/zoo_dm_merge_migration?}" \
+            python3 infra/db/tests/dm_merge_migration.py
+          "${db[@]}" -d postgres -c "DROP DATABASE IF EXISTS zoo_dm_merge_migration"
+
       - name: Prepare Slack worker grants and run budget or replay
         env:
           LEG: ${{ matrix.leg }}

@@ -1,4 +1,4 @@
-h1:DzAhnix/mIhD5uEROpLuJSbLu3GiI/oPyZSCdPoD4Zc=
+h1:PdL4FJfk1QuNX8rd1kQamVMT73LKys7hi2TQKf98tmo=
 20261008000000_initial.sql h1:v3rZATh+MriHOzHYMS+oLMrabKMd7J8aLKuEYdsKNfc=
 20261015110156_snake_case_and_replica_identity.sql h1:gWKFhGTel2djLDzitJiG+ufrbKEjusudna0EhabxkZU=
 20261016171538_create_user_identities.sql h1:h8btCK61sRc0EaVuiKnON59nR594VVKdLtl8nes3KKc=
@@ -213,3 +213,6 @@ h1:DzAhnix/mIhD5uEROpLuJSbLu3GiI/oPyZSCdPoD4Zc=
 20261218075715_index_apub_accepted_followers.sql h1:LAqwj9QRRbl2+ACigV5kn269yw7LvwP8jWM9UckyMRE=
 20261219103221_index_federated_notification_writes.sql h1:uxjearf7bhkZgcNKgmPDeNXKZ3633P+IdAhLMNAo4Wg=
 20261219150000_attachments_channel_unattached_index.sql h1:ov0RBCWmKrvtfNm2IxUfxKbe6g3NmO2FDhxeGaN0Wc0=
+20261224000001_notification_events_channel_index.sql h1:JRNzQR3KaMf4wsGQihTjw/YnX72e2H88fX+d4+CR4XM=
+20261224000002_e2ee_dm_merge_trigger_support.sql h1:lyTeVSl6/M/HGs8ZOlzgt2Q6SsgCz2O+1Fa8rfDEx1c=
+20261224000003_merge_split_dm_channels.sql h1:+FlD8yZ3+ix3d0dAAUN07e+0wdXUfn9n77wPcJ+JJhw=
