@@ -535,7 +535,7 @@ def cleanup_budget(start, total, samples):
     ANALYZE slack_files;
     ANALYZE slack_import_jobs;
     """)
-    directory = Path(__file__).parents[1] / "src/slack"
+    directory = Path(__file__).parents[1] / "domains/slack/src"
     job_budget(directory, total, samples)
     file_budget(directory, total, samples)
     # 16 candidates + 16 locks + 16 updates + 16 RETURNING rows. For HEAD recovery
@@ -749,7 +749,7 @@ def measure():
     # Add the skewed expired rows after the regular claim scenarios. Otherwise
     # expiry-only data from the smaller scale changes the claim fixture for the
     # larger scale and the two claim plans no longer measure the same workload.
-    directory = Path(__file__).parents[1] / "src/slack"
+    directory = Path(__file__).parents[1] / "domains/slack/src"
     for start, total in [(1, 300000), (300001, 1000000)]:
         deadline_budget(directory, start, total, samples)
 

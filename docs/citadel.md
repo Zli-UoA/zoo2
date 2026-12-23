@@ -71,7 +71,7 @@ SIGTERM または Ctrl+C で新規取得を停止する。配送と BlurHash の
 Atlas からは独立させた。GRANT は再適用できるが、既存の過剰な権限は取り消さない。
 CI では空の DB に [権限テスト](../backend/sql/test-federation-grants.sql) を実行する。
 
-## 所有権と後続作業
+## ドメインの所有権
 
 backend/domains の各 Cargo.toml の package.metadata.citadel.tables が所有表の一覧。
 core は投稿、会話、参加者、既読、E2EE と Shape 認可を担当する。
@@ -79,11 +79,14 @@ calls は通話・SIP、media は添付・画像・絵文字、notify は通知�
 federation は連合、slack は取り込み・同期を担当する。zap は `zap_versions`、`zap_releases`、
 `zap_consents` を所有する。
 
-各 crate は他のドメインや backend に依存できない。既存 API から純粋な処理を順次移し、
-DB 操作は所有側の非公開モジュールに集める。ActivityPub の配送取得と結果記録は
+各 crate は他のドメインや backend に依存できない。DB の書き込みは表を所有するドメインが担当する。ActivityPub の配送取得と結果記録は
 federation 内で実行する。ワーカーが取得のコミットと停止を調整し、送信後に元の試行番号を
 渡して結果を記録する。Home のチャンネル正規表現も、管理者の認可と入力検証を済ませた
 トランザクションで federation に保存を依頼する。
+
+Slack の ZIP・API 取り込み、差分同期、リンク、イベント受信、保守処理と SQL は
+`backend/domains/slack/src/` に置く。バックエンドは認証、ワーカーの起動、S3 クライアントの構築、
+Core と Media の固定操作を配線する。ドメインは受け取ったトランザクションの中で固定操作を呼ぶ。
 
 Slack の書式補完は Core の `MessageMaintenance` を同じトランザクションで使う。
 補完時は取得後に本文や編集状態が変わった投稿を飛ばし、復元時はバックアップに記録した
