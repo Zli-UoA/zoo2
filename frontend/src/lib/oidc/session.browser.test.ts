@@ -146,4 +146,7 @@ it("completes a fresh tab-only login when IndexedDB cannot open", async () => {
     storageFailure.mockRestore();
     await current.client.logout();
   }
+  const signedOut = current.reopen();
+  await signedOut.restoreSession();
+  expect(signedOut.isPersistedLogout).toBe(true);
 });

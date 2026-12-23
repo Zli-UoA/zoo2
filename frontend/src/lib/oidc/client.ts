@@ -315,7 +315,7 @@ export class OidcClient {
       // A failed logout remains authoritative in this tab across reloads.
       try {
         await this.endPersistentSession(undefined, true, generation);
-        if (generation === this.generation) clearLoggedOut(this.environment.storage);
+        if (generation === this.generation) this.clearPersistentLogoutIntent();
       } catch {
         // Keep the tab marker so AuthGate can retry the durable logout.
       }
@@ -492,6 +492,12 @@ export class OidcClient {
       if (loggedOut) this.activeSubject = undefined;
       notifyActiveSessionChanged();
     });
+  }
+
+  private clearPersistentLogoutIntent(): void {
+    this.environment.storage.removeItem(TAB_ONLY_SESSION_KEY);
+    this.tabOnly = false;
+    clearLoggedOut(this.environment.storage);
   }
 
   private async savePersistentViewer(): Promise<void> {
@@ -1232,7 +1238,7 @@ export class OidcClient {
         await this.persistentReset?.catch(() => {});
         this.persistentReset = null;
         await this.endPersistentSession(undefined, true, generation);
-        if (this.generation === generation) clearLoggedOut(this.environment.storage);
+        if (this.generation === generation) this.clearPersistentLogoutIntent();
       } catch {
         workerCleared = false;
       }
