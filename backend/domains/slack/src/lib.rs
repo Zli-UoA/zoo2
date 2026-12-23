@@ -1,3 +1,7 @@
+pub mod convert;
+
+pub const MAX_MESSAGE_CONTENT_LENGTH: usize = 40_000;
+
 use sha2::{Digest, Sha256};
 
 /// A sample of the due ZIP and channel sync queues, capped at 101.
