@@ -454,7 +454,7 @@ function WebAuthGate({ children }: { children: ReactNode }) {
               void router.load().catch(() => {});
               let loggedOutNow = false;
               try {
-                loggedOutNow = isLoggedOut(storage);
+                loggedOutNow = activeClient.isPersistedLogout || isLoggedOut(storage);
               } catch {
                 loggedOutNow = true;
               }

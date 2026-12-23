@@ -23,7 +23,8 @@ it("restores an OAuth login without the original tab's storage and observes its 
     href: callback.href,
     assign: (url: string) => {
       nextUrl = url;
-      requestedNonce = new URL(url, window.location.origin).searchParams.get("nonce");
+      requestedNonce =
+        new URL(url, window.location.origin).searchParams.get("nonce") ?? requestedNonce;
     },
     fetch: async (url: string) => {
       if (url.endsWith("openid-configuration")) {
@@ -72,7 +73,12 @@ it("restores an OAuth login without the original tab's storage and observes its 
     await expect(reopened.getAccessToken()).resolves.toBe("access");
     await wrongClient.restoreSession();
     expect(wrongClient.hasSession).toBe(false);
+    await reopened.login("/");
+    callback.searchParams.set("state", new URL(nextUrl).searchParams.get("state")!);
     await login.logout();
+    await expect(reopened.handleCallback(callback.href)).rejects.toMatchObject({
+      code: "session_reset",
+    });
     await reopened.checkActiveSession();
     expect(reopened.isPersistedLogout).toBe(true);
     await expect(reopened.getAccessToken()).resolves.toBeNull();

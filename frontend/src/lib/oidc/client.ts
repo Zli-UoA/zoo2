@@ -319,7 +319,10 @@ export class OidcClient {
     const tokenEndpoint = migrate ? "" : (await this.discover()).tokenEndpoint;
     const installed = await withActiveSessionLock(async () => {
       const previous = await readActiveSession();
-      if ((previous?.revision ?? null) !== expected) return false;
+      if ((previous?.revision ?? null) !== expected) {
+        this.sharedLoggedOut = previous?.loggedOut === true;
+        return false;
+      }
       const replacedId = previous?.id;
       await withSessionLock(replacedId ?? id, async () => {
         const prior = migrate ? await authWorkerStore.get(id) : undefined;
