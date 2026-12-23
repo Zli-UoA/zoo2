@@ -238,6 +238,10 @@ test("OIDC PKCE ログイン後に API と Shape が Bearer で通る", async ({
       });
     }
   }, offlineAttempt);
+  // Stop the signed-in app before simulating the browser losing its credentials.
+  const setupUrl = new URL("/__oidc_offline_setup", currentUrl).href;
+  await page.route(setupUrl, (route) => route.fulfill({ body: "<!doctype html>" }), { times: 1 });
+  await page.goto(setupUrl);
   await page.evaluate(async () => {
     await new Promise<void>((resolve, reject) => {
       const request = indexedDB.deleteDatabase("zoo-oidc-auth");
@@ -257,7 +261,7 @@ test("OIDC PKCE ログイン後に API と Shape が Bearer で通る", async ({
   try {
     // With no tab session, an online start must wait for login even if the
     // browser has cached data and the IdP cannot be reached.
-    await page.reload({ waitUntil: "domcontentloaded" });
+    await page.goto(currentUrl, { waitUntil: "domcontentloaded" });
     await expect(page.getByRole("button", { name: "再ログイン" })).toBeVisible();
     await expect(page.getByText(message, { exact: true })).toHaveCount(0);
     await expect(pinnedChannel).toHaveCount(0);
