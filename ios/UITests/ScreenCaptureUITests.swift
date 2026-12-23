@@ -21,7 +21,7 @@ final class ScreenCaptureUITests: XCTestCase {
             ("08-settings", { $0.buttons["マイクをテスト"] }),
             ("09-zap-catalog", { $0.descendants(matching: .any).matching(NSPredicate(format: "label CONTAINS %@", "予定ボード")).firstMatch }),
             ("11-unsupported-media", { $0.staticTexts["映像.webm"] }),
-            ("09-pdf-navigation", { $0.buttons["PDFを全画面で表示：確認資料.pdf"] }),
+            ("15-pdf-navigation", { $0.buttons["PDFを全画面で表示：確認資料.pdf"] }),
         ]
         XCTAssertEqual(Set(screens.map(\.name)).count, screens.count)
         for (name, ready) in screens {
@@ -38,7 +38,7 @@ final class ScreenCaptureUITests: XCTestCase {
                 XCTAssertTrue(app.staticTexts["図面.svg"].waitForExistence(timeout: 5))
                 XCTAssertEqual(app.buttons.matching(NSPredicate(format: "label == %@", "添付を開く")).count, 2)
             }
-            if name == "09-pdf-navigation" {
+            if name == "15-pdf-navigation" {
                 ready(app).tap()
                 XCTAssertTrue(app.buttons["pdf-page-next"].waitForExistence(timeout: 10))
                 app.buttons["pdf-page-next"].tap()
