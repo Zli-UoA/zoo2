@@ -34,6 +34,10 @@ ZAP は公開中の承認済み版、App と installation の状態、ui:write�
 同じワーカープロセスと DB プールを使い、ZAP は既存の設定済みマニフェストと利用者の同意をワーカーでも確認します。
 API が受け付けたときと同じ公開版・同意・インストールの承認である場合だけ処理し、通信の途中でも従来どおり失効を確認します。
 
+`api-egress` の有効化前に、zoo2-infra のワーカー設定に `WORKER_EXPECTED_WORK_MEM_KB=2048` を指定します。
+新しい Pod が配送用 DB プールの実効値をログに `work_mem=2MB` と記録し、起動したことを確認します。
+値が一致しない場合はワーカーが起動に失敗します。手順の詳細は [Citadel の配備手順](citadel.md) を参照してください。
+
 | 設定 | 設定先 | 値 |
 |---|---|---|
 | `FEDERATION_WORKER_URL` | API | ワーカー Service の HTTPS origin。証明書の DNS 名と一致させる |

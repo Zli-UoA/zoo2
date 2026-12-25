@@ -4,7 +4,7 @@ use super::{Descriptor, Mode, Workers, worker};
 use crate::{
     activitypub,
     config::{Config, database_url_from_env},
-    db::init_db,
+    db::init_worker_db,
 };
 
 pub(super) const DESCRIPTOR: Descriptor = Descriptor {
@@ -48,7 +48,7 @@ pub(super) async fn run_dedicated() -> anyhow::Result<()> {
             socket.is_none() || tls.is_none(),
             "configure one federation bridge transport"
         );
-        let db = init_db(&url).await?;
+        let db = init_worker_db(&url, "zoo-federation-worker").await?;
         let mut workers = Workers::new();
         // Actor lookup and POST each have a 5s DNS and 15s HTTP budget.
         workers.spawn(
