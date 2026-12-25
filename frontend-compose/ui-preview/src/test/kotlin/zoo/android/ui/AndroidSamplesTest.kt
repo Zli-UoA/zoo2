@@ -3,7 +3,9 @@ package zoo.android.ui
 import android.graphics.Bitmap
 import android.graphics.Canvas
 import android.graphics.Paint
+import android.view.MotionEvent
 import android.view.View
+import androidx.activity.ComponentDialog
 import androidx.activity.ComponentActivity
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Box
@@ -17,6 +19,8 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.graphics.toArgb
 import androidx.compose.ui.graphics.asImageBitmap
+import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.unit.Density
 import androidx.compose.ui.semantics.SemanticsProperties
 import androidx.compose.ui.semantics.SemanticsActions
 import androidx.compose.ui.text.TextLayoutResult
@@ -805,7 +809,7 @@ class AndroidSamplesTest {
         ui.onNodeWithTag("search-filter-type").performClick()
         ui.onNode(hasText("すべて") and isSelected()).assertExists()
         captureMenu("search-type-menu")
-        ui.onNodeWithText("メッセージ").performClick()
+        ui.onNodeWithText("メッセージ").assertIsNotSelected().assertHeightIsAtLeast(48.dp).performClick()
         ui.onNodeWithText("メッセージ").assertDoesNotExist()
         ui.onNodeWithText("みずき", useUnmergedTree = true).performClick()
         ui.onNodeWithTag("global-search-results").performScrollToNode(hasText("さらに古い結果を検索"))
@@ -1028,6 +1032,77 @@ class AndroidSamplesTest {
         } finally {
             bitmap.recycle()
         }
+    }
+
+    @Test
+    @Config(qualifiers = "ja-rJP-w320dp-h640dp-xhdpi")
+    fun deleteRequiresConfirmationAndCannotRepeatWhileSending() {
+        var dark by mutableStateOf(false)
+        var sending by mutableStateOf(false)
+        val actions = mutableListOf<String>()
+        ui.setContent {
+            val colors = AndroidColors(dark)
+            val body = "展示の案内を共有します。"
+            AndroidScreens(AndroidScreen.Home(listOf(TimelineItem("exhibit", "はる", body, "12:05"))),
+                dark, foreground = true, dispatch = {}, language = "ja") { _, _ -> }
+            DeleteEntryDialog(colors, body, if (sending) EntryOperationStatus.Sending else null,
+                cancel = { actions += "cancel" },
+                delete = { actions += "delete"; sending = true })
+        }
+        for (night in listOf(false, true)) {
+            ui.runOnIdle { dark = night }
+            ui.onNodeWithText("削除").assertIsDisplayed().assertHeightIsAtLeast(48.dp)
+            capture("delete-confirm-${if (night) "dark" else "light"}", centeredDialog = true)
+        }
+        ui.onNodeWithText("キャンセル").performClick()
+        ui.runOnIdle { assertEquals(listOf("cancel"), actions) }
+        ui.onNodeWithText("削除").performClick()
+        ui.onNodeWithText("削除").assertIsNotEnabled()
+        ui.onNodeWithText("キャンセル").assertIsNotEnabled()
+        ui.runOnIdle { assertEquals(listOf("cancel", "delete"), actions) }
+    }
+
+    @Test
+    fun backAndOutsideTapCancelDeletionExceptWhileSending() {
+        var status by mutableStateOf<EntryOperationStatus?>(null)
+        val actions = mutableListOf<String>()
+        ui.setContent {
+            DeleteEntryDialog(AndroidColors(false), "展示の案内", status,
+                cancel = { actions += "cancel" }, delete = { actions += "delete" })
+        }
+        fun dismissBothWays() = ui.runOnIdle {
+            val dialog = ShadowDialog.getLatestDialog() as ComponentDialog
+            dialog.onBackPressedDispatcher.onBackPressed()
+            val outside = MotionEvent.obtain(0, 0, MotionEvent.ACTION_OUTSIDE, -100f, -100f, 0)
+            try { dialog.dispatchTouchEvent(outside) } finally { outside.recycle() }
+        }
+        dismissBothWays()
+        ui.runOnIdle {
+            assertEquals(listOf("cancel", "cancel"), actions)
+            status = EntryOperationStatus.Sending
+        }
+        dismissBothWays()
+        ui.runOnIdle { assertEquals(listOf("cancel", "cancel"), actions) }
+    }
+
+    @Test
+    @Config(qualifiers = "ja-rJP-w600dp-h320dp-xhdpi")
+    fun largeTextInShortWindowKeepsInputAndSaveReachable() {
+        var name by mutableStateOf("")
+        var saved: String? = null
+        ui.setContent {
+            val colors = AndroidColors(true)
+            CompositionLocalProvider(LocalDensity provides Density(LocalDensity.current.density, fontScale = 1.8f)) {
+                ZooDialog(colors, onDismissRequest = {}, title = { Text("端末名を変更") },
+                    text = { LabeledField("端末名", name, colors) { name = it } },
+                    dismissButton = { DialogAction("キャンセル", UiIcon.Close) {} },
+                    confirmButton = { DialogAction("保存", UiIcon.Save, enabled = name.isNotBlank()) { saved = name } })
+            }
+        }
+        ui.onNodeWithText("保存").assertIsNotEnabled()
+        ui.onNode(hasSetTextAction()).performScrollTo().performTextInput("図書館")
+        ui.onNodeWithText("保存").performScrollTo().assertIsDisplayed().performClick()
+        ui.runOnIdle { assertEquals("図書館", saved) }
     }
 
     @Test

@@ -1537,32 +1537,11 @@ internal fun ConnectedScreens(
         }
     }
     state.confirmingEntry?.takeIf { it.operation == EntryOperation.Delete }?.let { action ->
-        val status = state.operationStatus(action)
-        val sending = status == EntryOperationStatus.Sending
-        ZooDialog(
-            AndroidColors(env.dark),
-            destructive = true,
-            onDismissRequest = { if (!sending) state.confirmingEntry = null },
-            title = { Text(session.t("android.entry.deleteConfirmTitle")) },
-            text = {
-                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                    Text(action.item.body, maxLines = 3)
-                    when (status) {
-                        EntryOperationStatus.Sending -> Text(session.t("moderation.deleting"))
-                        EntryOperationStatus.Offline -> Text(session.t("android.entry.deleteOffline"))
-                        EntryOperationStatus.Denied -> Text(session.t("android.entry.deleteDenied"))
-                        EntryOperationStatus.Failed -> Text(session.t("android.entry.deleteFailed"))
-                        null -> Unit
-                    }
-                }
-            },
-            confirmButton = {
-                DialogAction(session.t("messages.delete"), UiIcon.Delete, enabled = !sending) {
-                    state.confirmDelete(screen is AndroidScreen.Home || screen is AndroidScreen.Post || screen is AndroidScreen.Profile)
-                }
-            },
-            dismissButton = { DialogAction(session.t("common.cancel"), UiIcon.Close, enabled = !sending) { state.confirmingEntry = null } },
-        )
+        CompositionLocalProvider(LocalAndroidTranslation provides { key, args -> session.t(key, *args) }) {
+            DeleteEntryDialog(AndroidColors(env.dark), action.item.body, state.operationStatus(action),
+                cancel = { state.confirmingEntry = null },
+                delete = { state.confirmDelete(screen is AndroidScreen.Home || screen is AndroidScreen.Post || screen is AndroidScreen.Profile) })
+        }
     }
     state.attachmentAction?.let { action ->
         val file = action.item.attachments.firstOrNull { it.first == action.value }
