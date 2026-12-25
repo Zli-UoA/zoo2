@@ -372,15 +372,21 @@ class SyncedTable(
     val synchronizedRows: StateFlow<List<Row>?> = successfulSnapshot.asStateFlow()
     private val optimistic = MutableStateFlow<Map<String, Row?>>(emptyMap())
     val optimisticChanges = optimistic.asStateFlow()
-    val rows =
-        combine(serverRows, optimistic) { rows, pending ->
+    private fun withOptimisticChanges(source: StateFlow<List<Row>>) =
+        combine(source, optimistic) { rows, pending ->
                 val merged = rows.associateBy(::rowKey).toMutableMap()
                 pending.forEach { (key, row) ->
                     if (row == null) merged.remove(key) else merged[key] = row
                 }
                 merged.values.toList()
             }
-            .stateIn(tableScope, SharingStarted.Eagerly, initialRows)
+            .stateIn(tableScope, SharingStarted.Eagerly, source.value)
+    val rows = withOptimisticChanges(serverRows)
+    // 409 で同期用の行を消しても、一覧だけは取り直しが終わるまで直前の行を使う。
+    private val listSnapshot = if (!onDemand && (name == "channels" || name == "channel_users"))
+        MutableStateFlow(initialRows) else null
+    /** チャンネル一覧の表示専用。参加確認には connectionRows を使う。 */
+    val channelListRows = listSnapshot?.let(::withOptimisticChanges) ?: rows
     val loading = MutableStateFlow(onDemand || initialRows.isEmpty())
     val error = MutableStateFlow<Throwable?>(null)
     private val initialSyncCompleted = MutableStateFlow(false)
@@ -736,6 +742,7 @@ class SyncedTable(
                         cachedPage.value = cache.page
                     } else {
                         serverRows.value = value.jsonArray.map { it.jsonObject }
+                        listSnapshot?.value = serverRows.value
                     }
                     loading.value = false
                 }
@@ -831,6 +838,7 @@ class SyncedTable(
             fun acceptSnapshot(rows: List<Row>) {
                 if (onDemand) cachedPage.value = null
                 serverRows.value = rows
+                listSnapshot?.value = rows
                 error.value = null
                 loading.value = false
                 if (onDemand) {
