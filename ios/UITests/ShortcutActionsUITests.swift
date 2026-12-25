@@ -6,7 +6,7 @@ final class ShortcutActionsUITests: XCTestCase {
         let app = XCUIApplication()
         app.launchArguments = ["--uitesting-workspace"]
         app.launch()
-        let profile = app.tabBars.buttons["プロフィール"]
+        let profile = app.buttons["workspace-profile"]
         XCTAssertTrue(profile.waitForExistence(timeout: 10))
         profile.tap()
         app.buttons["workspace-settings"].tap()

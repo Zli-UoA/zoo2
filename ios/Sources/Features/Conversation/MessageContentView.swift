@@ -129,7 +129,8 @@ struct MessageContentView: View {
             return .handled
         })
         .task(id: message.content) {
-            guard message.content.contains(":kitchen_") else { return }
+            // ホームの投稿は投稿に付いた絵文字だけを使うので、Emoji Kitchen の画像は取らない。
+            guard message.content.contains(":kitchen_"), !message.id.hasPrefix("home-") else { return }
             await workspace.loadKitchenEmojis(renderState.links(content: message.content).emojiCodes)
         }
         // 同じ本文でも、ワークスペースを復元したら新しいストアで絵文字の解決と画像の監視を始める。

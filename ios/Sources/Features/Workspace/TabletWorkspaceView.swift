@@ -4,6 +4,7 @@ struct TabletWorkspaceView: View {
     @Bindable var workspace: WorkspaceStore
     let session: AppSession
     @Environment(\.scenePhase) private var scenePhase
+    @AppStorage(HomeVisibilityPreference.key) private var homeVisible = true
 
     var body: some View {
         HStack(spacing: 0) {
@@ -12,6 +13,11 @@ struct TabletWorkspaceView: View {
                 .zIndex(1)
             Divider()
             switch workspace.selectedTab {
+            case .home:
+                NavigationStack {
+                    HomeView(store: workspace.home, workspace: workspace, isActive: scenePhase == .active)
+                        .safeAreaInset(edge: .top, spacing: 0) { CallBanner(workspace: workspace) }
+                }
             case .channels:
                 TabletConversations(workspace: workspace, directMessages: false)
             case .directMessages:
@@ -25,7 +31,7 @@ struct TabletWorkspaceView: View {
                         .safeAreaInset(edge: .top, spacing: 0) { CallBanner(workspace: workspace) }
                 }
             case .profile:
-                NavigationStack(path: $workspace.profilePath) {
+                NavigationStack {
                     ProfileView(workspace: workspace, session: session)
                         .safeAreaInset(edge: .top, spacing: 0) { CallBanner(workspace: workspace) }
                 }
@@ -37,6 +43,7 @@ struct TabletWorkspaceView: View {
         VStack(spacing: 12) {
             Image(systemName: "pawprint.fill").font(.title2).foregroundStyle(.tint)
                 .frame(height: 44).accessibilityHidden(true)
+            if homeVisible { destination("ホーム", symbol: "house.fill", tab: .home) }
             destination("チャンネル", symbol: "number", tab: .channels)
             destination("DM", symbol: "bubble.left.and.bubble.right.fill", tab: .directMessages)
             destination("通知", symbol: "bell.fill", tab: .notifications)

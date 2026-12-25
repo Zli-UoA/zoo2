@@ -81,18 +81,65 @@ final class InboxStore {
     @ObservationIgnored private var runID = UUID()
     @ObservationIgnored private var channelRevision = 0
 
-    init(client: any InboxClient, userID: String) {
+    /// 共有する `/api/home/live` の接続（ホームのタイムラインと 1 本を使う）。`nil` なら、この画面だけで接続する。
+    private let homeUpdates: HomeLiveHub?
+    @ObservationIgnored private var federationNotified = false
+    /// 「ホームを表示」（ActivityPub の表示）がオフなら、連合の通知を取らず、表示もしない。
+    @ObservationIgnored private(set) var federationEnabled = true
+    @ObservationIgnored private var federationTask: Task<Void, Never>?
+    @ObservationIgnored private var running = false
+
+    init(client: any InboxClient, userID: String, homeUpdates: HomeLiveHub? = nil) {
         self.client = client
         self.userID = userID
+        self.homeUpdates = homeUpdates
     }
 
     func run() async {
         guard active, !Task.isCancelled else { return }
         let id = UUID()
         runID = id
-        async let channels: Void = observeChannel(id)
-        async let federation: Void = observeFederation(id)
-        _ = await (channels, federation)
+        running = true
+        startFederation(id)
+        await observeChannel(id)
+        // 画面が閉じた（取り消された）ら、連合の通知の購読も止める。
+        if runID == id {
+            running = false
+            federationTask?.cancel()
+            federationTask = nil
+        }
+    }
+
+    private func startFederation(_ id: UUID) {
+        federationTask?.cancel()
+        federationTask = nil
+        guard federationEnabled, running else { return }
+        federationTask = Task { [weak self] in await self?.observeFederation(id) }
+    }
+
+    /// ActivityPub の表示を切り替える。オフにすると購読と取得を止め、連合の通知を一覧と件数から外す。
+    func setFederationEnabled(_ enabled: Bool) {
+        guard enabled != federationEnabled else { return }
+        federationEnabled = enabled
+        if enabled {
+            waitingForFederation = true
+            hasFederationCount = false
+            startFederation(runID)
+        } else {
+            federationTask?.cancel()
+            federationTask = nil
+            // 進行中の取得の応答で、消した連合の通知が戻らないようにする（応答は federationEnabled で捨てる）。
+            pendingMore?.cancel()
+            pendingMore = nil
+            moreRequested = false
+            refreshRequested = false
+            readReconciliationRequested = false
+            clearFederation()
+            hasFederationCount = true
+            waitingForFederation = false
+            federationError = nil
+        }
+        render()
     }
 
     private func observeChannel(_ id: UUID) async {
@@ -121,14 +168,23 @@ final class InboxStore {
         while active, runID == id, !Task.isCancelled {
             await refreshFederation()
             do {
-                try await client.observeHomeUpdates {
-                    guard self.runID == id, self.active, !Task.isCancelled else { return }
-                    delay = 2
-                    await self.refreshFederation()
+                if let homeUpdates {
+                    try await homeUpdates.observe { [weak self] in
+                        guard let self, self.runID == id, self.active, !Task.isCancelled else { return }
+                        self.federationNotified = true
+                        await self.refreshFederation()
+                    }
+                } else {
+                    try await client.observeHomeUpdates {
+                        guard self.runID == id, self.active, !Task.isCancelled else { return }
+                        delay = 2
+                        await self.refreshFederation()
+                    }
                 }
             } catch {
                 guard active, runID == id, !Task.isCancelled, !handleExpiry(error) else { return }
             }
+            if federationNotified { delay = 2; federationNotified = false }
             do { try await Task.sleep(for: .seconds(delay)) } catch { return }
             delay = min(30, delay * 2)
         }
@@ -172,7 +228,7 @@ final class InboxStore {
     }
 
     private func refreshFederation(reconcileReads: Bool = true) async {
-        guard active, !Task.isCancelled else { return }
+        guard active, federationEnabled, !Task.isCancelled else { return }
         readReconciliationRequested = readReconciliationRequested || reconcileReads
         if fetching {
             refreshRequested = true
@@ -193,7 +249,7 @@ final class InboxStore {
                 var checkError: (any Error)?
                 do { checked = ids.isEmpty ? [] : try await client.federatedNotices(ids: ids) }
                 catch { checkError = error }
-                guard active, !Task.isCancelled else { break }
+                guard active, federationEnabled, !Task.isCancelled else { break }
                 if revision != readRevision {
                     refreshRequested = true
                     continue
@@ -204,7 +260,7 @@ final class InboxStore {
                 if let checkError { throw checkError }
                 federationError = nil
             } catch {
-                guard active, !Task.isCancelled, !handleExpiry(error) else { break }
+                guard active, federationEnabled, !Task.isCancelled, !handleExpiry(error) else { break }
                 if denied(error) { clearFederation(); render() }
                 federationError = "連合通知を取得できません。再読み込みしてください。"
             }
@@ -213,7 +269,7 @@ final class InboxStore {
                 await reconcilePendingReadIDs()
             }
             waitingForFederation = false
-        } while refreshRequested && active && !Task.isCancelled
+        } while refreshRequested && active && federationEnabled && !Task.isCancelled
         finishFetch()
     }
 
@@ -226,10 +282,10 @@ final class InboxStore {
     }
 
     private func scheduleMore() {
-        if moreRequested, active, !fetching, nextCursor != nil, pendingMore == nil {
+        if moreRequested, active, federationEnabled, !fetching, nextCursor != nil, pendingMore == nil {
             pendingMore = Task {
                 defer { pendingMore = nil; scheduleMore() }
-                guard active, !Task.isCancelled else { return }
+                guard active, federationEnabled, !Task.isCancelled else { return }
                 moreRequested = false
                 await loadMore()
             }
@@ -237,14 +293,14 @@ final class InboxStore {
     }
 
     func loadMore() async {
-        guard active, !Task.isCancelled, let cursor = nextCursor, !loadingMore else { return }
+        guard active, federationEnabled, !Task.isCancelled, let cursor = nextCursor, !loadingMore else { return }
         guard !fetching else { moreRequested = true; return }
         fetching = true
         loadingMore = true
         do {
             let revision = readRevision
             let result = try await olderPage(after: cursor)
-            if active, !Task.isCancelled {
+            if active, federationEnabled, !Task.isCancelled {
                 if readRevision == revision {
                     let page = result.page
                     if result.restarted {
@@ -270,7 +326,7 @@ final class InboxStore {
                 }
             }
         } catch {
-            if active, !Task.isCancelled, !handleExpiry(error) {
+            if active, federationEnabled, !Task.isCancelled, !handleExpiry(error) {
                 if denied(error) { clearFederation(); render() }
                 federationError = "以前の通知を取得できませんでした。"
             }
@@ -288,15 +344,16 @@ final class InboxStore {
     private func olderPage(after cursor: String) async throws -> (page: FederatedNoticePage, restarted: Bool) {
         var before: String? = cursor
         while let id = before {
-            try Task.checkCancellation()
+            guard active, federationEnabled, !Task.isCancelled else { throw CancellationError() }
             let page = try await client.federatedNotices(before: id)
+            guard active, federationEnabled, !Task.isCancelled else { throw CancellationError() }
             guard page.items.isEmpty else { return (page, false) }
             // サーバーは削除済みの境界にも空ページを返す。実際の終端かを確認してから履歴を閉じる。
             let boundary = federationRows.first { $0.id == id }.map(order)
             let newer = federationRows.map(order).filter { key in boundary.map { key > $0 } ?? false }.sorted(by: <)
             let candidates = [id] + newer.prefix(99).map { $0.1 }
             let found = Set(try await client.federatedNotices(ids: candidates).map(\.id))
-            guard active, !Task.isCancelled else { throw CancellationError() }
+            guard active, federationEnabled, !Task.isCancelled else { throw CancellationError() }
             if found.contains(id) { return (page, false) }
             before = candidates.first { found.contains($0) }
             // 再試行でも代替境界から続けられるよう、削除前に保存する。
@@ -353,7 +410,7 @@ final class InboxStore {
     }
 
     func setVisible(_ entry: InboxEntry, visible: Bool) {
-        guard active, entry.channelID == nil else { return }
+        guard active, federationEnabled, entry.channelID == nil else { return }
         if !visible {
             visibleFederatedIDs.remove(entry.noticeID)
             return
@@ -483,18 +540,18 @@ final class InboxStore {
     }
 
     private func reconcilePendingReadIDs() async {
-        guard active, !Task.isCancelled else { return }
+        guard active, federationEnabled, !Task.isCancelled else { return }
         guard !reconcilingReadIDs else { readReconciliationRequested = true; return }
         reconcilingReadIDs = true
         defer { reconcilingReadIDs = false }
         repeat {
             readReconciliationRequested = false
-            while !pendingReadIDs.isEmpty, active, !Task.isCancelled {
+            while !pendingReadIDs.isEmpty, active, federationEnabled, !Task.isCancelled {
                 let batch = Set(pendingReadIDs.sorted().prefix(100))
                 let revision = readRevision
                 do {
                     let checked = try await client.federatedNotices(ids: batch.sorted())
-                    guard active, !Task.isCancelled else { return }
+                    guard active, federationEnabled, !Task.isCancelled else { return }
                     guard revision == readRevision else { continue }
                     let fresh = Dictionary(checked.map { ($0.id, $0) }, uniquingKeysWith: { _, new in new })
                     federationRows = federationRows.compactMap { row in batch.contains(row.id) ? fresh[row.id] : row }
@@ -502,13 +559,13 @@ final class InboxStore {
                     readRevision += 1
                     render()
                 } catch {
-                    if active, !Task.isCancelled, !handleExpiry(error) {
+                    if active, federationEnabled, !Task.isCancelled, !handleExpiry(error) {
                         readReconciliationError = "全既読は完了しましたが、以前の通知の表示を更新できませんでした。再読み込みしてください。"
                     }
                     break
                 }
             }
-        } while readReconciliationRequested && active && !Task.isCancelled
+        } while readReconciliationRequested && active && federationEnabled && !Task.isCancelled
         if pendingReadIDs.isEmpty { readReconciliationError = nil }
     }
 
@@ -598,6 +655,9 @@ final class InboxStore {
 
     func shutdown() {
         active = false
+        running = false
+        federationTask?.cancel()
+        federationTask = nil
         pendingMore?.cancel()
         pendingMore = nil
         moreRequested = false

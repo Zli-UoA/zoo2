@@ -2,7 +2,7 @@ import Foundation
 import Observation
 
 enum WorkspaceTab: Hashable {
-    case channels, directMessages, notifications, search, profile
+    case home, channels, directMessages, notifications, search, profile
 }
 
 enum WorkspaceSheet: Identifiable {
@@ -60,6 +60,9 @@ final class WorkspaceStore {
     private(set) var user: Person
     let client: any ChatClient
     let inbox: InboxStore
+    /// ホーム（ActivityPub）のタイムライン。`/api/home/live` の接続は通知と共有する（`homeLive`）。
+    let home: HomeStore
+    let homeLive: HomeLiveHub
     let channelNotifications: ChannelNotifications
     let threads: ChannelThreads
     let search: GlobalSearchStore
@@ -82,6 +85,11 @@ final class WorkspaceStore {
         pendingCapture = nil
         switch screen {
         case "01-channels", "17-channels-theme-topics": selectedTab = .channels
+        case "18-home": selectedTab = .home
+        case "19-home-hidden": selectedTab = .channels
+        case "20-home-setting":
+            selectedTab = .profile
+            profileSettingsShown = true
         case "11-unsupported-media", "02-conversation", "03-conversation-dark", "04-channel-details", "10-attachment-size", "12-blocked-attachment", "13-encrypted-video":
             guard let channel = channels.first(where: { $0.id == PreviewChatClient.channelID }) else { return }
             selectedTab = .channels
@@ -95,7 +103,7 @@ final class WorkspaceStore {
             captureZapCatalog = true
         case "08-settings":
             selectedTab = .profile
-            profilePath = [.settings]
+            profileSettingsShown = true
         case "15-pdf-navigation":
             // 会話と同じ画面を開く。PDF の全画面表示はテストが開く。
             pendingCapture = "02-conversation"
@@ -180,11 +188,61 @@ final class WorkspaceStore {
     private var channelWrites: [String: Channel] = [:]
     var error: String?
     var selectedTab: WorkspaceTab = .channels {
-        didSet { if oldValue != selectedTab { tabVisit = UUID() } }
+        didSet {
+            // iPhone には DM とプロフィールのタブがない。DM はチャンネルの一覧で、プロフィールは開いていたタブの上で開く。
+            if compactNavigation, selectedTab == .profile {
+                selectedTab = [.profile, .directMessages].contains(oldValue) ? .channels : oldValue
+                profileTab = selectedTab
+            } else if compactNavigation, selectedTab == .directMessages {
+                selectedTab = .channels
+            }
+            if oldValue != selectedTab { tabVisit = UUID() }
+        }
     }
+    /// iPhone（タブバー）の並び。タブは 5 つまでなので、Android と同じく DM をチャンネルの一覧にまとめ、
+    /// プロフィールはタブから外して右上のアイコンから開く。iPad のサイドバーは従来どおり。
+    var compactNavigation = false {
+        didSet {
+            guard compactNavigation != oldValue else { return }
+            let settings = profileSettingsShown
+            if compactNavigation {
+                // iPad の幅から iPhone の幅へ: DM とプロフィールのタブの表示を、チャンネルのタブへ移す。
+                if selectedTab == .profile {
+                    channelPath = []
+                    selectedTab = .channels
+                    profileTab = .channels
+                    profileSettingsShown = settings
+                } else if selectedTab == .directMessages {
+                    if !dmPath.isEmpty { channelPath = dmPath }
+                    selectedTab = .channels
+                }
+                dmPath = []
+            } else if let tab = profileTab {
+                // iPhone の幅から iPad の幅へ: 表示中のタブに重ねていたプロフィールだけを、プロフィールの項目で開き直す。
+                // 別のタブに残していたものは閉じる（幅を広げただけで見ていたタブから移らない）。
+                profileTab = nil
+                if tab == selectedTab {
+                    selectedTab = .profile
+                    profileSettingsShown = settings
+                }
+            }
+        }
+    }
+    /// iPhone でプロフィールを開いているタブ（そのタブの画面の上に重ねる）。
+    var profileTab: WorkspaceTab? {
+        // 別のタブで開き直したら、プロフィールから始める（前の設定の表示を引き継がない）。
+        didSet { if profileTab != oldValue { profileSettingsShown = false } }
+    }
+    /// プロフィールから開いた設定。
+    var profileSettingsShown = false
+
+    /// DM を DM のタブで開くか（iPad）、チャンネルのタブで開くか（iPhone）。
+    private func opensInDirectMessages(_ channel: Channel) -> Bool { channel.is_dm && !compactNavigation }
     @ObservationIgnored private var tabVisit = UUID()
     var channelPath: [ChatRoute] = [] {
         didSet {
+            // 通知・検索などから会話を開いたら、チャンネルのタブに重ねていたプロフィールを閉じる。
+            if channelPath != oldValue, profileTab == .channels { profileTab = nil }
             if let channelID = channelPath.first?.channelID { lastChannelID = channelID }
             releaseClosedConversations(oldValue)
         }
@@ -192,7 +250,6 @@ final class WorkspaceStore {
     var dmPath: [ChatRoute] = [] {
         didSet { releaseClosedConversations(oldValue) }
     }
-    var profilePath: [ProfileDestination] = []
     var publicProfile: PublicProfile?
     var profileLoadRequest: UUID?
     var profileLoadError: String?
@@ -218,7 +275,7 @@ final class WorkspaceStore {
         switch selectedTab {
         case .channels: channelPath
         case .directMessages: dmPath
-        case .search, .notifications, .profile: []
+        case .home, .search, .notifications, .profile: []
         }
     }
     @ObservationIgnored var onExpiredSession: (() -> Void)?
@@ -256,7 +313,14 @@ final class WorkspaceStore {
         // 端末に保存するのは本番（標準の UserDefaults）だけ。テストの注入先では保存しない。
         emojiCatalogStore = recentEmojiDefaults === UserDefaults.standard
             ? EmojiCatalogStore(server: client.serverURL, userID: user.id) : nil
-        inbox = InboxStore(client: client, userID: user.id)
+        let homeLive = HomeLiveHub { refresh in try await client.observeHomeUpdates(refresh: refresh) }
+        self.homeLive = homeLive
+        let inbox = InboxStore(client: client, userID: user.id, homeUpdates: homeLive)
+        // 「ホームを表示」がオフなら、連合の通知も最初から取らない。
+        inbox.setFederationEnabled(HomeVisibilityPreference.isVisible(in: recentEmojiDefaults))
+        self.inbox = inbox
+        home = HomeStore(client: client, userID: user.id, server: client.serverURL, live: homeLive,
+                         defaults: recentEmojiDefaults)
         channelNotifications = ChannelNotifications(client: client, userID: user.id)
         threads = ChannelThreads(client: client)
         search = GlobalSearchStore(client: client)
@@ -264,6 +328,7 @@ final class WorkspaceStore {
         self.calls.onWillStart = { [weak self] in self?.videoPlayback.stop() }
         self.calls.onExpiredSession = { [weak self] in self?.onExpiredSession?() }
         inbox.onExpiredSession = { [weak self] in self?.onExpiredSession?() }
+        home.onExpiredSession = { [weak self] in self?.onExpiredSession?() }
         channelNotifications.onExpiredSession = { [weak self] in self?.onExpiredSession?() }
         threads.onExpiredSession = { [weak self] in self?.onExpiredSession?() }
         search.onExpiredSession = { [weak self] in self?.onExpiredSession?() }
@@ -1064,7 +1129,10 @@ final class WorkspaceStore {
     }
 
     func knownEmojiCodes(in message: Message) -> Set<String> {
-        Set(MessageContent.emojiCandidates(in: message.content).filter { code in
+        if Self.isHomeMessage(message) {
+            return Set(MessageContent.emojiCandidates(in: message.content).filter { emojiImageURL(for: $0, message: message) != nil })
+        }
+        return Set(MessageContent.emojiCandidates(in: message.content).filter { code in
             guard ReactionEmoji.kitchenReaction(from: code) == nil else { return false }
             if emoji(for: code) != nil || emojiImageURL(for: code, message: message) != nil { return true }
             guard code.hasPrefix(":@"), code.hasSuffix(":") else { return false }
@@ -1075,6 +1143,12 @@ final class WorkspaceStore {
     private func emojiPresentation(for key: String, message: Message?) -> (url: URL, label: String)? {
         guard key.hasPrefix(":"), key.hasSuffix(":"), key.count > 2 else { return nil }
         let name = String(key.dropFirst().dropLast())
+        // ホームの投稿は Web の `ActivityPubContent` と同じく、投稿に付いた絵文字（`emojis`）だけを画像にする。
+        // ワークスペースの絵文字・アカウントスタンプ・Emoji Kitchen へは置き換えない。
+        if let message, Self.isHomeMessage(message) {
+            guard let url = message.display_data?.emojis[name]?.imageURL(relativeTo: client.serverURL) else { return nil }
+            return (url, key)
+        }
         if name.hasPrefix("@") {
             guard let url = emojiAccount(named: String(name.dropFirst()))?.avatarURL else { return nil }
             return (url, key)
@@ -1089,6 +1163,9 @@ final class WorkspaceStore {
         guard let url = kitchenImages[key] else { return nil }
         return (url, MessageContent.emojiLabel(key))
     }
+
+    /// `HomePost.message` が作るホームの投稿の本文。
+    private static func isHomeMessage(_ message: Message) -> Bool { message.id.hasPrefix("home-") }
 
     func emojiAccount(named username: String) -> EmojiAccount? { accountsByName[username] }
 
@@ -1139,8 +1216,8 @@ final class WorkspaceStore {
         conversations[channel.id]?.update(channel)
         if joined { joinedChannelIDs.insert(channel.id) }
         if let members { groupMembers[channel.id] = members }
-        selectedTab = channel.is_dm ? .directMessages : .channels
-        if channel.is_dm { dmPath = [.channel(channel.id)] }
+        selectedTab = opensInDirectMessages(channel) ? .directMessages : .channels
+        if opensInDirectMessages(channel) { dmPath = [.channel(channel.id)] }
         else { channelPath = [.channel(channel.id)] }
     }
 
@@ -1265,7 +1342,7 @@ final class WorkspaceStore {
               store.message(id: parentID) != nil else { return }
         destinationGeneration = UUID()
         let route = ChatRoute.thread(channelID: store.channel.id, parentID: parentID, focusComposer: focusComposer)
-        if store.channel.is_dm { dmPath.append(route) }
+        if opensInDirectMessages(store.channel) { dmPath.append(route) }
         else { channelPath.append(route) }
     }
 
@@ -1382,7 +1459,7 @@ final class WorkspaceStore {
         store.prepareForThread(parentID)
         store.focusedMessageID = messageID
         let route = ChatRoute.thread(channelID: store.channel.id, parentID: parentID, focusComposer: false)
-        if store.channel.is_dm { dmPath = [.channel(store.channel.id), route] }
+        if opensInDirectMessages(store.channel) { dmPath = [.channel(store.channel.id), route] }
         else { channelPath = [.channel(store.channel.id), route] }
     }
 
@@ -1471,6 +1548,8 @@ final class WorkspaceStore {
         forwardedMessages.close()
         calls.shutdown()
         inbox.shutdown()
+        home.shutdown()
+        homeLive.close()
         channelNotifications.shutdown()
         threads.shutdown()
         search.shutdown()
@@ -1505,7 +1584,8 @@ final class WorkspaceStore {
         joinedChannelIDs = []
         channelPath = []
         dmPath = []
-        profilePath = []
+        profileTab = nil
+        profileSettingsShown = false
         publicProfile = nil
         profileLoadRequest = nil
         profileLoadError = nil
