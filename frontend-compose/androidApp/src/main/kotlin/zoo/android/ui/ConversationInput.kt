@@ -71,7 +71,6 @@ import androidx.compose.ui.text.input.TextFieldValue
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.delay
 import kotlinx.coroutines.withContext
 import zoo.ComposerFormat
 import zoo.applyComposerFormat
@@ -109,15 +108,17 @@ internal fun InputState.mentionRange(): zoo.CompletionRange? {
     return zoo.completionAt(text, selection?.end ?: text.length)?.takeIf { it.kind == "mention" }
 }
 
+// 入力が変わっても実行中の同期処理はすぐに止まらないため、候補の走査は一度に一つに限る。
+private val mentionSearchDispatcher = Dispatchers.Default.limitedParallelism(1)
+
 @Composable
 private fun mentionOptions(state: InputState): List<zoo.CompletionOption> {
     val candidates = state.mentionCandidates ?: return emptyList()
     if (state.selection?.collapsed == false || '@' !in state.text) return emptyList()
-    // 入力が変わった時点で古い候補を外し、連続入力が落ち着いてから最新の候補だけを表示する。
+    // 入力が変わった時点で古い候補を外し、待機中の古い検索もキャンセルする。
     return key(candidates, state.text, state.selection) {
         val options by produceState(emptyList<zoo.CompletionOption>()) {
-            delay(60)
-            value = withContext(Dispatchers.Default) {
+            value = withContext(mentionSearchDispatcher) {
                 zoo.completionOptions(state.mentionRange(), candidates.users, candidates.memberIds)
             }
         }
