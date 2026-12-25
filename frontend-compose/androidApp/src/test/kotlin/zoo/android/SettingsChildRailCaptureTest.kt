@@ -83,8 +83,7 @@ class SettingsChildRailCaptureTest {
         val scope = CoroutineScope(SupervisorJob())
         val activity = Robolectric.buildActivity(Activity::class.java).setup().get()
         val config = zoo.Config("https://zoo.test", "/api/shapes", "me", false)
-        val platform = AndroidPlatform(activity, http, DeviceAuth(http), config.apiBaseUrl, "me",
-            {}, { emptyList() }, RecentPhotos(activity), {}, { true }, { _, _, _ -> })
+        val platform = testAndroidPlatform(activity, http, config)
         platform.online(false)
         val transport = object : Platform by platform {
             override suspend fun headers() = emptyMap<String, String>()
@@ -113,8 +112,7 @@ class SettingsChildRailCaptureTest {
         val activity = Robolectric.buildActivity(Activity::class.java).setup().get()
         activity.getSharedPreferences("preferences", Activity.MODE_PRIVATE).edit().putString("locale", "en").commit()
         val config = zoo.Config("https://zoo.test", "/api/shapes", "me", false)
-        val platform = AndroidPlatform(activity, http, DeviceAuth(http), config.apiBaseUrl, "me",
-            {}, { emptyList() }, RecentPhotos(activity), {}, { true }, { _, _, _ -> })
+        val platform = testAndroidPlatform(activity, http, config)
         platform.online(false)
         assertEquals("en", platform.env.locale)
         val transport = object : Platform by platform {
@@ -158,8 +156,7 @@ class SettingsChildRailCaptureTest {
         val activity = Robolectric.buildActivity(Activity::class.java).setup().get()
         activity.getSharedPreferences("preferences", Activity.MODE_PRIVATE).edit().putString("locale", "en").commit()
         val config = zoo.Config("https://zoo.test", "/api/shapes", "me", false)
-        val platform = AndroidPlatform(activity, http, DeviceAuth(http), config.apiBaseUrl, "me",
-            {}, { emptyList() }, RecentPhotos(activity), {}, { true }, { _, _, _ -> })
+        val platform = testAndroidPlatform(activity, http, config)
         platform.online(false)
         platform.issuer = "https://account.zoo.test/api/auth"
         val transport = object : Platform by platform {
@@ -214,8 +211,7 @@ class SettingsChildRailCaptureTest {
         val prefs = activity.getSharedPreferences("preferences", Activity.MODE_PRIVATE)
         prefs.edit().remove("locale").commit()
         val config = zoo.Config("https://zoo.test", "/api/shapes", "me", false)
-        val platform = AndroidPlatform(activity, http, DeviceAuth(http), config.apiBaseUrl, "me",
-            {}, { emptyList() }, RecentPhotos(activity), {}, { true }, { _, _, _ -> })
+        val platform = testAndroidPlatform(activity, http, config)
         platform.online(false)
         val transport = object : Platform by platform {
             override suspend fun headers() = emptyMap<String, String>()
@@ -285,8 +281,7 @@ class SettingsChildRailCaptureTest {
         val activity = Robolectric.buildActivity(Activity::class.java).setup().get()
         activity.getSharedPreferences("preferences", Activity.MODE_PRIVATE).edit().putString("locale", locale).remove("theme").commit()
         val config = zoo.Config("https://zoo.test", "/api/shapes", "me", false)
-        val platform = AndroidPlatform(activity, http, DeviceAuth(http), config.apiBaseUrl, "me",
-            {}, { emptyList() }, RecentPhotos(activity), {}, { true }, { _, _, _ -> })
+        val platform = testAndroidPlatform(activity, http, config)
         platform.online(false)
         val transport = object : Platform by platform {
             override suspend fun headers() = emptyMap<String, String>()

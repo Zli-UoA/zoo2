@@ -47,8 +47,9 @@ internal fun EncryptionRoute(
     var remove by remember { mutableStateOf<Row?>(null) }
     var job by remember { mutableStateOf<Job?>(null) }
     val scope = rememberCoroutineScope()
-    val reauthenticate = platform.reauthenticate
-    val passkey = platform.passkey
+    val screen = LocalActivityActions.current
+    val reauthenticate = screen?.reauth?.let { it::reauthenticate }
+    val passkey = screen?.passkey
     suspend fun reload() {
         val loadedStatus = setup?.loadStatus()
         val loaded = session.api.request("/api/e2ee/devices").rows()
@@ -81,7 +82,7 @@ internal fun EncryptionRoute(
     }
     val sensitive = start != null || status is E2eeStatus.Locked
     DisposableEffect(sensitive) {
-        val release = if (sensitive) platform.protectScreen() else ({})
+        val release = if (sensitive) screen?.protectScreen() ?: {} else ({})
         onDispose { release() }
     }
     DisposableEffect(Unit) {

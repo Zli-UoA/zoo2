@@ -220,8 +220,9 @@ class MainActivity : ComponentActivity() {
     }
 
     /** 今のログインの E2EE の再認証（#360）。App Links で戻ったリダイレクトを渡す。 */
-    @Volatile
-    private var reauth: AndroidReauth? = null
+    private val screen by lazy {
+        ActivityActions(this, ::chooseFiles, ::requestRecentPhotos, ::confirmUnbackedKeys, ::saveFile, ::preparePhone, ::prepareCamera)
+    }
 
     private var authTabResult: ((AuthTabIntent.AuthResult) -> Unit)? = null
     private val authTab = AuthTabIntent.registerActivityResultLauncher(this) { result ->
@@ -304,7 +305,7 @@ class MainActivity : ComponentActivity() {
         setIntent(intent)
         // 初回ログインと再認証で同じ App Link を使い、待機中の state と合うものだけを受け取る。
         if (intent.action == ReauthCallbackActivity.ACTION_REAUTH_CALLBACK) {
-            intent.dataString?.let { reauth?.deliver(it) }
+            intent.dataString?.let { screen.reauth?.deliver(it) }
         } else receiveLaunchIntent(intent)
     }
 
@@ -747,7 +748,7 @@ class MainActivity : ComponentActivity() {
                     connect(connection, null, stage)
                 },
             )
-        } else CompositionLocalProvider(LocalAndroidTranslation provides { key, args -> current.session.t(key, *args) }) {
+        } else CompositionLocalProvider(LocalActivityActions provides screen, LocalAndroidTranslation provides { key, args -> current.session.t(key, *args) }) {
             val platform = current.platform
             LaunchedEffect(platform.env, systemDark) {
                 platform.systemDark(systemDark)
@@ -916,7 +917,7 @@ class MainActivity : ComponentActivity() {
             readDiscovery = oidcRoutes::discover,
         )
         val reauthenticator = AndroidReauth(this, http, connection, ::launchAuthTab, oidcRoutes::discover)
-        reauth = reauthenticator
+        screen.reauth = reauthenticator
         try {
             if (saved == null) {
                 auth.acceptBrowserLogin(connection, reauthenticator.signIn(stage))
@@ -941,7 +942,7 @@ class MainActivity : ComponentActivity() {
             stage(LoginStage.Session)
             val lifetime = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
             val platform = AndroidPlatform(
-                this, http, auth, connection.base, me.text("id"), logout, ::chooseFiles, recentPhotos, ::requestRecentPhotos, ::confirmUnbackedKeys, ::saveFile, navigation,
+                applicationContext, http, auth, connection.base, me.text("id"), logout, SessionScreens<ActivityActions>().apply { attach(screen, calls = true) }, navigation,
             )
             platform.systemDark(systemDark)
             platform.visible(lifecycle.currentState.isAtLeast(Lifecycle.State.STARTED))
@@ -978,11 +979,10 @@ class MainActivity : ComponentActivity() {
                 sasApi = e2eeApi,
             )
             platform.e2ee = e2ee
-            platform.reauthenticate = reauthenticator::reauthenticate
             platform.issuer = connection.issuer
             runCatching { io.ktor.http.Url(connection.issuer) }.getOrNull()
                 ?.takeIf { it.protocol == io.ktor.http.URLProtocol.HTTPS && it.host.isNotBlank() }
-                ?.let { platform.passkey = zoo.crypto.UnlockMethod.Passkey(AndroidPasskeys(this), it.host) }
+                ?.let { screen.passkey = zoo.crypto.UnlockMethod.Passkey(AndroidPasskeys(this), it.host) }
             platform.messageEncryption = zoo.crypto.AndroidMessageEncryption(e2ee, session.api, lifetime)
             val logoutApi = ZooApi(config, object : Platform by platform {
                 override suspend fun headers() = auth.headersWithoutRefresh()
@@ -1001,7 +1001,7 @@ class MainActivity : ComponentActivity() {
                 }
             }
         } catch (failure: Throwable) {
-            if (reauth === reauthenticator) reauth = null
+            if (screen.reauth === reauthenticator) screen.reauth = null
             auth.close()
             http.close()
             transport.close()
