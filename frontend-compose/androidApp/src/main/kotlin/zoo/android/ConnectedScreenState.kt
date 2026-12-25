@@ -292,6 +292,13 @@ internal class ConnectedScreenState(
     private var pinCacheRead = false
     /** 応答待ちのピン留め・解除。応答を待たずに一覧へ反映する。 */
     private var pendingPins by mutableStateOf<List<PendingPin>>(emptyList())
+    private var pinOperationSeq = 0L
+    /** ピンの書き込みを 1 件ずつ順に送る。応答もサーバーの処理順に届き、重ねた操作と食い違わない。 */
+    private val pinWriteLock = Mutex()
+    /** 控えの保存を直列にする。古い版の保存が、新しい版の保存を追い越して上書きしないようにする。 */
+    private val pinCacheLock = Mutex()
+    /** 端末の控えに保存できた最後の状態。保存に失敗した状態は入れない（次の採用で保存し直す）。 */
+    private var persistedPins: ChannelPinState? = null
     private val pins: List<String> get() = pinsWithPending(confirmedPins.ids, pendingPins)
     private data class DmSelection(val members: Set<String>, val encrypted: Boolean)
     private val pendingDms = mutableStateMapOf<DmSelection, Row>()
@@ -1357,7 +1364,10 @@ internal class ConnectedScreenState(
             catch (cancelled: CancellationException) { throw cancelled }
             catch (_: Exception) { null }
         val state = cached?.let(::decodeChannelPinCache) ?: return
-        if (!pinsFromServer) confirmedPins = state
+        if (!pinsFromServer) {
+            confirmedPins = state
+            persistedPins = state
+        }
     }
 
     suspend fun refreshPins() {
@@ -1368,11 +1378,19 @@ internal class ConnectedScreenState(
     private suspend fun adoptPins(state: ChannelPinState) {
         if (pinsFromServer && state.version < confirmedPins.version) return
         pinsFromServer = true
-        if (state == confirmedPins) return
         confirmedPins = state
-        try { platform.writeCache(pinCacheKey, encodeChannelPinCache(state)) }
-        catch (cancelled: CancellationException) { throw cancelled }
-        catch (_: Exception) { }
+        pinCacheLock.withLock {
+            // 待っている間に新しい版を採用していたら、その版を保存する（古い版で上書きしない）。
+            val latest = confirmedPins
+            if (latest == persistedPins) return@withLock
+            try {
+                platform.writeCache(pinCacheKey, encodeChannelPinCache(latest))
+                persistedPins = latest
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (_: Exception) {
+            }
+        }
     }
 
     /** 応答を待たずに一覧へ反映してから送る。失敗したら重ねた操作を外して元の並びに戻す。 */
@@ -1381,20 +1399,22 @@ internal class ConnectedScreenState(
             app.toast = app.t("common.errors.network")
             return
         }
-        val operation = PendingPin(channelId, pinned)
+        val operation = PendingPin(++pinOperationSeq, channelId, pinned)
         pendingPins = pendingPins + operation
         app.scope.launch {
             try {
-                val response = if (pinned) app.api.request("/api/channel-pins", "POST", obj("channel_id" to channelId))
-                    else app.api.request("/api/channel-pins/${channelId.encodeURLParameter()}", "DELETE")
-                val state = channelPinState(response)
-                if (state != null) adoptPins(state) else refreshPins()
+                pinWriteLock.withLock {
+                    val response = if (pinned) app.api.request("/api/channel-pins", "POST", obj("channel_id" to channelId))
+                        else app.api.request("/api/channel-pins/${channelId.encodeURLParameter()}", "DELETE")
+                    val state = channelPinState(response)
+                    if (state != null) adoptPins(state) else refreshPins()
+                }
             } catch (cancelled: CancellationException) {
                 throw cancelled
             } catch (_: Exception) {
                 app.toast = app.t("common.errors.network")
             } finally {
-                pendingPins = pendingPins - operation
+                pendingPins = pendingPins.filterNot { it.id == operation.id }
             }
         }
     }

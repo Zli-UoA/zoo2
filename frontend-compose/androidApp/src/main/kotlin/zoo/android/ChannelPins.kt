@@ -16,8 +16,8 @@ import zoo.text
 /** サーバーで確定したピン留め（アーカイブ中を除いた位置順のチャンネル ID）と、その版。 */
 internal data class ChannelPinState(val ids: List<String>, val version: Long)
 
-/** 応答待ちのピン留め・解除。応答が届くまで、確定した一覧の上に重ねて表示する。 */
-internal data class PendingPin(val channelId: String, val pinned: Boolean)
+/** 応答待ちのピン留め・解除。応答が届くまで、確定した一覧の上に重ねて表示する。`id` は操作ごとに一意。 */
+internal data class PendingPin(val id: Long, val channelId: String, val pinned: Boolean)
 
 /**
  * `GET /api/channel-pins` と書き込みの応答（`data`）から、表示する並びと版を取り出す。
@@ -52,16 +52,17 @@ internal fun decodeChannelPinCache(raw: String): ChannelPinState? = try {
 }
 
 /**
- * 確定した並びに、応答待ちの操作を重ねる。ピン留めはサーバーと同じく末尾に足し、解除はすぐ外す。
- * 同じチャンネルへの操作は、あとの操作を優先する。
+ * 確定した並びに、応答待ちの操作を送った順に重ねる。書き込みは 1 件ずつ順に送るので、サーバーと同じ順になる。
+ * ピン留めはサーバーと同じく末尾に足し（ピン済みなら位置を保つ）、解除はすぐ外す。
  */
 internal fun pinsWithPending(confirmed: List<String>, pending: List<PendingPin>): List<String> {
     if (pending.isEmpty()) return confirmed
-    val latest = LinkedHashMap<String, Boolean>()
-    pending.forEach { latest.remove(it.channelId); latest[it.channelId] = it.pinned }
-    val removed = latest.filterValues { !it }.keys
-    val kept = confirmed.filterNot { it in removed }
-    return kept + latest.filterValues { it }.keys.filterNot { it in kept }
+    val ids = confirmed.toMutableList()
+    for (operation in pending) {
+        if (!operation.pinned) ids.remove(operation.channelId)
+        else if (operation.channelId !in ids) ids += operation.channelId
+    }
+    return ids
 }
 
 /** 端末内の控えのキー。サーバーとアカウントごとに分ける（ログアウト時はキャッシュごと消える）。 */
