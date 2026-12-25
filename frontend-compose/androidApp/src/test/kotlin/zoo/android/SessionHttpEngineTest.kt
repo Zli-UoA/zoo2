@@ -4,18 +4,19 @@ import io.ktor.client.HttpClient
 import io.ktor.client.plugins.HttpTimeout
 import io.ktor.client.plugins.timeout
 import io.ktor.client.request.get
-import io.ktor.client.request.forms.submitForm
 import io.ktor.client.statement.bodyAsText
 import io.ktor.http.HttpProtocolVersion
 import io.ktor.http.parameters
-import java.net.InetSocketAddress
+import java.io.IOException
 import java.net.InetAddress
+import java.net.InetSocketAddress
 import java.net.Proxy
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.TimeUnit
 import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertFailsWith
+import kotlin.test.assertNull
 import kotlin.test.assertNotNull
 import kotlin.test.assertFalse
 import kotlinx.coroutines.Dispatchers
@@ -115,7 +116,7 @@ class SessionHttpEngineTest {
             try {
                 HttpClient(engine).use { http ->
                     val response = withTimeout(5_000) {
-                        http.submitForm("http://id.example:${server.port}/token", parameters {
+                        http.submitTokenForm("http://id.example:${server.port}/token", parameters {
                             append("grant_type", "authorization_code")
                         })
                     }
@@ -126,6 +127,53 @@ class SessionHttpEngineTest {
                 }
             } finally {
                 release.countDown()
+                engine.close()
+            }
+        }
+    }
+
+    @Test
+    fun authorizationCodeIsNotReplayedWhenServerRequestsImmediateRetry() = runBlocking {
+        MockWebServer().use { server ->
+            server.enqueue(MockResponse().setResponseCode(503).addHeader("Retry-After", "0"))
+            server.enqueue(MockResponse().setBody("unexpected replay"))
+            val engine = SessionHttpEngine()
+            try {
+                HttpClient(engine).use { http ->
+                    val response = http.submitTokenForm(server.url("/custom/token").toString(), parameters {
+                        append("grant_type", "authorization_code")
+                        append("code", "once")
+                    })
+                    assertEquals(1, server.requestCount)
+                    assertEquals(503, response.status.value)
+                    val request = server.takeRequest()
+                    assertEquals("grant_type=authorization_code&code=once", request.body.readUtf8())
+                    assertNull(request.getHeader("X-Zoo-Token-Form"))
+                }
+            } finally {
+                engine.close()
+            }
+        }
+    }
+
+    @Test
+    fun refreshIsNotReplayedAfterDisconnectFollowingRequest() = runBlocking {
+        MockWebServer().use { server ->
+            server.enqueue(MockResponse().setSocketPolicy(SocketPolicy.DISCONNECT_AFTER_REQUEST))
+            server.enqueue(MockResponse().setBody("unexpected replay"))
+            val engine = SessionHttpEngine()
+            try {
+                HttpClient(engine).use { http ->
+                    assertFailsWith<IOException> {
+                        http.submitTokenForm(server.url("/token").toString(), parameters {
+                            append("grant_type", "refresh_token")
+                            append("refresh_token", "once")
+                        })
+                    }
+                    assertEquals(1, server.requestCount)
+                    assertEquals("grant_type=refresh_token&refresh_token=once", server.takeRequest().body.readUtf8())
+                }
+            } finally {
                 engine.close()
             }
         }

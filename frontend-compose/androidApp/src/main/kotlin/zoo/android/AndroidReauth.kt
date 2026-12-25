@@ -10,7 +10,6 @@ import androidx.browser.customtabs.CustomTabsClient
 import androidx.browser.customtabs.CustomTabsIntent
 import io.ktor.client.HttpClient
 import io.ktor.client.plugins.timeout
-import io.ktor.client.request.forms.submitForm
 import io.ktor.client.request.get
 import io.ktor.client.statement.bodyAsText
 import io.ktor.http.URLProtocol
@@ -138,7 +137,7 @@ internal class AndroidReauth(
             throw ReauthException(ReauthException.Reason.DENIED, "トークンエンドポイントがありません")
         }
         val response =
-            http.submitForm(
+            http.submitTokenForm(
                 endpoint,
                 parameters {
                     append("grant_type", "authorization_code")

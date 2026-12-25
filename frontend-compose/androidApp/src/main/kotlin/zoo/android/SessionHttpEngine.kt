@@ -64,7 +64,10 @@ internal class SessionHttpEngine(
         fun engine() = OkHttp.create {
             preconfigured = client
             // Ktor applies its defaults after cloning the preconfigured client.
-            config { sessionPolicy() }
+            config {
+                sessionPolicy()
+                addInterceptor(OneShotTokenRequest)
+            }
         }
         return Engines(client, engine(), engine())
     }

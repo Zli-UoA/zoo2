@@ -2,8 +2,6 @@ package zoo.android
 
 import io.ktor.client.*
 import io.ktor.client.network.sockets.ConnectTimeoutException
-import io.ktor.client.request.*
-import io.ktor.client.request.forms.*
 import io.ktor.client.statement.*
 import io.ktor.http.*
 import kotlinx.coroutines.NonCancellable
@@ -138,7 +136,7 @@ internal class DeviceAuth(
 
     private suspend fun exchange(fields: Map<String, String>): Row {
         val response =
-            http.submitForm(
+            http.submitTokenForm(
                 endpoint,
                 parameters {
                     append("client_id", clientId)
