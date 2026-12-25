@@ -629,7 +629,7 @@ internal fun ConnectedScreens(
             }, phone.inviteSlots, phone.inviteBusy, phone.inviteError)
         } else null
         AndroidScreen.Call(
-            caller?.let(::author).orEmpty().ifBlank { call.label },
+            caller?.dmUserName() ?: call.label,
             call.status == "incoming", call.status == "active", call.muted, call.speaker,
             avatar = callAvatar, hasUser = callUserId != null, minimize = !phone.error,
             pictureInPicture = call.status == "active" && openPictureInPicture != null,
@@ -816,7 +816,7 @@ internal fun ConnectedScreens(
                 val joined = memberships.filter { it.text("user_id") == session.config.userId }
                     .mapTo(mutableSetOf()) { it.text("channel_id") }
                 channels.filter {
-                    it.text("id") in joined && !it.flag("is_dm") && !it.flag("encrypted") &&
+                    it.text("id") in joined && !it.isDmChannel() && !it.flag("encrypted") &&
                         it.text("archive_at").isBlank() && it.text("deleted_at").isBlank() &&
                         (it.text("posting_policy") != "managers" || session.config.isAdmin ||
                             it.text("created_user_id") == session.config.userId)
@@ -869,19 +869,13 @@ internal fun ConnectedScreens(
     val channelSections by remember(state, channels, usersById, memberships) {
         derivedStateOf { state.channelSections(channels, usersById, memberships, includeSelfDmRow = true) }
     }
-    // DM の見出しは内部の名前（dm:…）ではなく、一覧と同じ表示名（相手の名前、セルフ DM は「<名前>（自分）」）にする。
-    // 作成直後で一覧にまだ届いていないセルフ DM も、一覧と同じ表示名にする。
-    fun selfDmFallbackTitle(name: String): String? {
-        val me = session.config.userId
-        if (name != "dm:$me:$me" && name != "edm:$me:$me") return null
-        val myName = usersById[me]?.let(::author)?.takeIf { it.isNotBlank() }
-        return myName?.let { session.t("dms.selfName", "name" to it) } ?: session.t("dms.selfNotes")
+    val conversationTitle = remember(state, channel, pendingDm, usersById, memberships, env.locale) {
+        when {
+            channel == null -> ""
+            pendingDm != null || channel.isDmChannel() -> state.dmTitle(channel, usersById, memberships)
+            else -> channel.text("channel_name")
+        }
     }
-    val conversationTitle = channel?.text("channel_name")?.let { name ->
-        if (channel.flag("is_dm")) channelSections.firstNotNullOfOrNull { section ->
-            section.channels.firstOrNull { it.id == channelId }?.title
-        } ?: selfDmFallbackTitle(name) ?: name else name
-    }.orEmpty()
     val screen = when {
         showFullCall -> checkNotNull(callScreen)
         state.overlay == "people" -> AndroidScreen.Directory(session.t("home.userSearch"), state.query, parent = TopPage.Home, results =
@@ -906,18 +900,19 @@ internal fun ConnectedScreens(
         state.overlay == "bubble-participants" -> AndroidScreen.Directory(session.t("bubbleChat.participants"), state.query,
             bubbleParticipants.filter { it.title.contains(state.query, true) }, parent = TopPage.Bubble)
         state.overlay == "browse" -> AndroidScreen.Directory(session.t("channels.browseTitle"), state.query,
-            visibleChannels(channels).filterNot { it.flag("is_dm") }
+            visibleChannels(channels).filterNot { it.isDmChannel() }
                 .filter { it.text("channel_name").contains(state.query, ignoreCase = true) }
                 .map { SelectionItem(it.text("id"), it.text("channel_name"), it.text("description")) })
         state.overlay == "dm" -> AndroidScreen.Directory(session.t("android.dm.createTitle"), state.query,
             users.filter {
                 // 自分自身（メモ用の DM）は、単独でだけ選べる。ほかの人を選んでいる間は候補にしない。
                 (it.text("id") != session.config.userId || state.dmTargets.all { id -> id == session.config.userId }) &&
-                    author(it).contains(state.query, ignoreCase = true)
+                    it.dmUserName()?.contains(state.query, ignoreCase = true) == true
             }.map {
                 val self = it.text("id") == session.config.userId
+                val name = it.dmUserName().orEmpty()
                 SelectionItem(it.text("id"),
-                    if (self) session.t("dms.selfName", "name" to author(it)) else author(it),
+                    if (self) session.t("dms.selfName", "name" to name) else name,
                     it.text("user_name"), isUserName = true, selected = it.text("id") in state.dmTargets)
             },
             session.t("android.dm.start"), env.online && !state.saving && state.dmTargets.isNotEmpty(), state.encryptedDm)
@@ -972,7 +967,7 @@ internal fun ConnectedScreens(
             encrypted = state.channelEncrypted.takeIf { state.overlay == "create" && state.channelPrivate },
         )
         state.overlay in setOf("channel-settings", "archive", "unarchive") && channel != null -> AndroidScreen.ChannelSettings(
-            channel.text("channel_name"),
+            conversationTitle,
             state.channelSettings(channel, member, encrypted,
                 channelNotificationLevel(notificationSettings, channel.text("id"))),
             channel.text("id"))
@@ -1312,7 +1307,7 @@ internal fun ConnectedScreens(
                 state.canEditMembers(channel) && action.id != session.config.userId -> {
                 usersById[action.id]?.let { state.memberToRemove = SelectionItem(action.id, author(it)) }
             }
-            else -> state.dispatch(action, screen, channel, displayedRows, dmPeer, usersById[dmPeer]?.let(::author), enableNotifications)
+            else -> state.dispatch(action, screen, channel, displayedRows, dmPeer, conversationTitle, enableNotifications)
         }
     }
     val currentDispatch by rememberUpdatedState(dispatch)
@@ -1585,7 +1580,7 @@ internal fun ConnectedScreens(
         AlertDialog(
             onDismissRequest = { state.leaveTarget = null },
             title = { Text(if (target.second == null) session.t("android.leave.channelTitle") else session.t("android.leave.threadTitle")) },
-            text = { Text(if (target.second == null) session.t("android.leave.channelDescription", "name" to channel?.text("channel_name").orEmpty())
+            text = { Text(if (target.second == null) session.t("android.leave.channelDescription", "name" to conversationTitle)
                 else session.t("android.leave.threadDescription")) },
             confirmButton = { DialogAction(session.t("android.leave.confirm"), UiIcon.Back) { state.leave(channelId, currentThread) } },
             dismissButton = { DialogAction(session.t("common.cancel"), UiIcon.Close) { state.leaveTarget = null } },
@@ -1613,7 +1608,7 @@ internal fun ConnectedScreens(
         AlertDialog(
             onDismissRequest = { state.overlay = "channel-settings" },
             title = { Text(label) },
-            text = { Text(channel.text("channel_name")) },
+            text = { Text(conversationTitle) },
             confirmButton = { DialogAction(label, if (archive == "archive") UiIcon.Archive else UiIcon.Refresh) { state.archiveChannel(channel, archive) } },
             dismissButton = { DialogAction(session.t("common.cancel"), UiIcon.Close) { state.overlay = "channel-settings" } },
         )

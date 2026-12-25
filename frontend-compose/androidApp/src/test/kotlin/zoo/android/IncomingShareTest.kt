@@ -15,6 +15,7 @@ import kotlin.test.*
 import kotlinx.serialization.json.JsonArray
 import zoo.android.ui.ChannelSectionKind
 import zoo.android.ui.SelfDmPendingId
+import zoo.dmDisplay
 import zoo.obj
 import zoo.shapeCacheKey
 import zoo.text
@@ -54,14 +55,13 @@ class IncomingShareTest {
         val account = ShareAccount("https://zoo.example", "me")
         val config = zoo.Config(account.server, "/api/shapes", account.userId, false)
         val cache = AccountCache(accountCacheDirectory(app, account.server, account.userId))
-        fun channel(id: String, name: String, dm: Boolean = false) =
-            obj("id" to id, "channel_name" to name, "is_dm" to dm)
+        fun channel(id: String, name: String) = obj("id" to id, "channel_name" to name)
         fun member(channelId: String, userId: String = account.userId) =
             obj("channel_id" to channelId, "user_id" to userId)
         fun save(name: String, vararg rows: zoo.Row) =
             cache.write(shapeCacheKey(config, name), JsonArray(rows.toList()).toString())
 
-        save("channels", channel("dev", "開発"), channel("dm", "dm:me:peer", dm = true), channel("unjoined", "未参加"),
+        save("channels", channel("dev", "開発"), channel("dm", "dm:me:peer"), channel("unjoined", "未参加"),
             obj("id" to "private", "channel_name" to "運営", "is_private" to true),
             obj("id" to "encrypted", "channel_name" to "暗号化", "is_private" to true, "encrypted" to true),
             obj("id" to "archived", "channel_name" to "アーカイブ済み", "archive_at" to "2026-11-01"))
@@ -77,6 +77,7 @@ class IncomingShareTest {
         assertFalse(byId.getValue("private").encrypted)
         assertTrue(byId.getValue("encrypted").isPrivate)
         assertTrue(byId.getValue("encrypted").encrypted)
+        assertEquals("はる", byId.getValue("dm").title)
         assertEquals("@haru", destinations.last().handle)
         assertEquals("https://zoo.example/avatars/haru.png", destinations.last().avatar)
         assertTrue(destinations.last().direct)
@@ -84,6 +85,12 @@ class IncomingShareTest {
         assertTrue(app.cachedShareDestinations(account.copy(server = "https://other.example"), "ja").all { it.channels.isEmpty() })
         cache.clear()
         assertTrue(app.cachedShareDestinations(account, "ja").all { it.channels.isEmpty() })
+    }
+
+    @Test fun groupBeforeSyncUsesSelectedRecipientsAndSkipsMissingNames() {
+        val users = mapOf("a" to obj("display_name" to "Alice"), "b" to obj("user_name" to "Bob"))
+        val dm = dmDisplay("dm:group:uuid", "me", users, "en", { it }) { listOf("b", "a", "missing") }
+        assertEquals("Alice, Bob", dm.title)
     }
 
     @Test fun dmTypeAndPeerStayTheSameAfterParticipantsLeave() {

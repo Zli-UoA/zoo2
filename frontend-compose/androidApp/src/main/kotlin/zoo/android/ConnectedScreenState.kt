@@ -1540,6 +1540,7 @@ internal class ConnectedScreenState(
                     canViewSearchChannel(it, channelId in memberChannels, guest)
                 } ?: return@mapNotNull null
                 val file = isGlobalSearchFile(row, search.type)
+                val dm = channel.isDmChannel() || row.isDmChannel()
                 val searchAuthor = row.nested("author")
                 val user = users[row.text("user_id")] ?: searchAuthor
                 val link = if (file || row.text("kind") == "note") null else {
@@ -1558,8 +1559,8 @@ internal class ConnectedScreenState(
                     author = author(user).ifBlank { row.text("user_id") },
                     body = body,
                     time = listOf(day, platform.time(createdAt)).filter { it.isNotBlank() }.joinToString(" "),
-                    destination = searchDestination(row, channel, users, members),
-                    dm = isDm(row, channel),
+                    destination = if (dm) dmTitle(channel, users, members) else row.text("channel_name"),
+                    dm = dm,
                     inThread = row.text("parent_id").isNotEmpty(),
                     file = file,
                     fileSize = if (file) attachmentSize(row.text("file_size")) else null,
@@ -1650,7 +1651,7 @@ internal class ConnectedScreenState(
                 )
             }
         val reachable = visibleChannels(channels)
-            .filter { !it.flag("is_dm") && !it.flag("encrypted") }
+            .filter { !it.isDmChannel() && !it.flag("encrypted") }
             .map {
                 SearchFilterOption(it.text("id"), it.text("channel_name"),
                     mark = if (it.flag("is_private")) SearchFilterMark.PrivateChannel else SearchFilterMark.Channel)
@@ -1660,15 +1661,13 @@ internal class ConnectedScreenState(
             searchPeriodOf(filters, today), filters.after, filters.before?.let { shiftSearchDay(it, -1) }, today)
     }
 
-    private fun isDm(row: Row, channel: Row?) = row.flag("is_dm") || channel?.flag("is_dm") == true
-
-    /** The channel name (the row shows `#` as an icon); for DMs the other members, as in the channel list. */
-    private fun searchDestination(row: Row, channel: Row?, users: Map<String, Row>, members: List<Row>): String {
-        if (!isDm(row, channel)) return row.text("channel_name")
-        val id = row.text("channel_id")
-        val peers = members.filter { it.text("channel_id") == id && it.text("user_id") != app.config.userId }
-            .mapNotNull { users[it.text("user_id")]?.let(::author)?.ifBlank { null } }
-        return peers.joinToString(", ").ifBlank { channel?.text("channel_name") ?: row.text("channel_name") }
+    fun dmTitle(channel: Row, users: Map<String, Row>, members: List<Row>): String {
+        val name = channel.text("channel_name")
+        val id = channel.text("id")
+        return dmDisplay(name, app.config.userId, users, app.env.locale, { app.t(it) }) {
+            pendingDms.entries.firstOrNull { it.value.text("id") == id }?.key?.members
+                ?: members.filter { it.text("channel_id") == id }.map { it.text("user_id") }
+        }.title
     }
 
     fun canEditMembers(channel: Row): Boolean = !channel.flag("is_dm") &&
@@ -2188,7 +2187,7 @@ internal class ConnectedScreenState(
                 action.id.startsWith("call-denoise:") -> action.id.substringAfter(':')
                     .takeIf { it in CallAudioProcessing.DENOISE_MODES }
                     ?.let { phone.updateAudioProcessing(phone.audioProcessing.copy(denoise = it)) }
-                action.id == "rename" && channel != null -> {
+                action.id == "rename" && channel != null && !channel.isDmChannel() -> {
                     channelSaveError = null
                     channelName = channel.text("channel_name")
                     channelDescription = channel.text("description")
@@ -2298,7 +2297,7 @@ internal class ConnectedScreenState(
             is AndroidUiAction.CancelCallInvite -> phone.cancelChannelInvite(action.id)
             AndroidUiAction.StartCall -> if (channel != null && !channel.present("archive_at") && app.env.online) {
                 val name = channel.text("channel_name")
-                if (channel.flag("is_dm")) phone.callDm(channelId, callPeerName.orEmpty().ifBlank { name }, callPeerId)
+                if (channel.isDmChannel()) phone.callDm(channelId, callPeerName.orEmpty().ifBlank { app.t("dms.untitled") }, callPeerId)
                 else phone.callChannel(channelId, name)
             }
             AndroidUiAction.SignIn, AndroidUiAction.Back -> Unit
@@ -3082,7 +3081,7 @@ internal fun homePostChannels(
     val joined = memberships.filter { it.text("user_id") == userId }.mapTo(mutableSetOf()) { it.text("channel_id") }
     return channels.asSequence()
         .filter {
-            it.text("id") in joined && !it.flag("is_private") && !it.flag("is_dm") &&
+            it.text("id") in joined && !it.flag("is_private") && !it.isDmChannel() &&
                 !it.present("archive_at") && !it.present("deleted_at") &&
                 (it.text("posting_policy") != "managers" || canManage(it, userId, isAdmin))
         }

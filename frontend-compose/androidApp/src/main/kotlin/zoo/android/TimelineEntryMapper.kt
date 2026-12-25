@@ -117,7 +117,7 @@ internal class TimelineEntryMapper(
         val postHeader = if (isPost) {
             val username = data.text("user_name").ifBlank { users[data.text("user_id")]?.text("user_name").orEmpty() }
             val handle = username.trimStart('@').substringBefore('@').takeIf { it.isNotBlank() }?.let { "@$it" }
-            val channelName = data.text("channel_name").trimStart('#').ifBlank { null }
+            val channelName = data.text("channel_name").trimStart('#').takeUnless { it.isBlank() || it.isDmName() }
             val remote = data.flag("remote")
             val server = if (remote) {
                 publicUrl(data.text("user_id"))?.host ?: publicUrl(data.text("url"))?.host
