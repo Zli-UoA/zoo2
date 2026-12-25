@@ -176,6 +176,17 @@ class AndroidNotificationsTest {
         } finally { push.forget(); f.close() }
     }
 
+    @Test fun dmMentionsUseTheActorForBothConversationAndSummary() = runTest {
+        val f = Fixture(backgroundScope)
+        try {
+            f.notifications.update(listOf(row("1", "DM:me:alice"), row("2", "DM:me:alice")))
+            assertEquals("Alice", f.summary().notification.extras.getCharSequence(Notification.EXTRA_TITLE))
+            val child = f.rows().first { it.notification.flags and Notification.FLAG_GROUP_SUMMARY == 0 }.notification
+            val title = child.extras.getCharSequence(Notification.EXTRA_CONVERSATION_TITLE)
+            assertEquals(if (Build.VERSION.SDK_INT >= 28) "Alice" else null, title)
+        } finally { f.close() }
+    }
+
     @Test fun summariesAppearForTwoNotificationsAndDisappearWhenOneIsRead() = runTest {
         val f = Fixture(backgroundScope)
         try {

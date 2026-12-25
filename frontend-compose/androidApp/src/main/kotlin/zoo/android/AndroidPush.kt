@@ -462,7 +462,7 @@ internal fun showPushNotification(context: Context, data: Map<String, String>, d
         val tag = notificationTag(user, id)
         val manager = context.getSystemService(NotificationManager::class.java)
         val existing = manager.activeNotifications.firstOrNull { it.tag == tag && it.id == 0 }
-        val title = data["title"].orEmpty().take(200)
+        val title = data["title"].orEmpty().take(200).takeUnless { it.substringAfter(" · #").isDmName() }.orEmpty()
         val conversation = data["channelName"].orEmpty().take(120)
         val actor = data["actor"].orEmpty().take(120).ifBlank { title.ifBlank { "Zoo" } }
         // The synchronized session notification may already have reply actions or a richer preview.
@@ -508,7 +508,7 @@ internal fun showPushNotification(context: Context, data: Map<String, String>, d
         val posted = PostedPush(binding, user, tag, render, avatarUrl, imageUrl) { avatar, picture ->
             Notification.Builder(context, "zoo.$channel")
                 .setSmallIcon(works.zli.zoo.R.drawable.ic_notification)
-                .setContentTitle(title).setContentText(body).setWhen(timestamp)
+                .setContentTitle(title.ifBlank { actor }).setContentText(body).setWhen(timestamp)
                 .setStyle(if (picture != null) Notification.BigPictureStyle().bigPicture(picture).setSummaryText(body)
                     else notificationStyle(row, body, "Zoo", avatar))
                 .setLargeIcon(avatar)

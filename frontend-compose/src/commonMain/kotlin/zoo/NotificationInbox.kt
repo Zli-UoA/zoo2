@@ -144,6 +144,13 @@ fun cachedNotificationDisplays(
     people, translate, time,
 )
 
+// DM は送信者名をすでに表示する。返信・リアクションでも内部名を #チャンネル名として付けない。
+fun Row.isDmNotification(): Boolean =
+    text("notification_type") == "dm" || nested("display_data").nested("channel").isDmChannel()
+
+fun Row.notificationChannelName(): String =
+    if (isDmNotification()) "" else nested("display_data").nested("channel").text("channel_name")
+
 private fun notificationDisplays(
     groups: Map<String, UnifiedNotificationEntry>,
     people: List<Row>,
@@ -182,7 +189,7 @@ private fun notificationDisplays(
             item.text("actor_id").takeIf { noticeKind(item) == "follow_request" && item.flag("pending") && it.isNotBlank() },
             item.text("activity_id").takeIf { noticeKind(item) == "follow_request" && item.flag("pending") && it.isNotBlank() },
             kind, unreadIds,
-            item.nested("display_data").nested("channel").text("channel_name").takeIf { it.isNotBlank() }
+            item.notificationChannelName().takeIf { it.isNotBlank() }
                 ?.let { "#${it.trimStart('#')}" } ?: publicUrl(item.text("post_id"))?.host,
             reactions = listOfNotNull(latest.item?.takeIf { noticeKind(it) == "like" }?.let(::federatedReaction)),
             reactionContext = channelReactions.firstOrNull()?.text("id")?.takeIf { it.isNotBlank() }?.let { id ->
@@ -203,7 +210,7 @@ private fun notificationActor(item: Row, users: Map<String, Row>): NotificationA
     val id = item.text("actor_id").removePrefix("local:")
     val user = users[id]
     val name = item.text("display_name").ifBlank { actor.text("display_name") }.ifBlank {
-        user?.let(::author).orEmpty().ifBlank { actor.text("user_name").ifBlank { id } }
+        user?.dmUserName() ?: actor.text("user_name").ifBlank { if (item.isDmNotification()) "" else id }
     }.ifBlank { "Zoo" }
     val avatar = item.nested("avatar").text("image_id").takeIf { it.matches(Regex("[a-f0-9]{64}")) }
         ?.let { "/api/activitypub/emoji-images/$it" }

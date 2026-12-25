@@ -147,9 +147,8 @@ internal class AndroidNotifications(
         if (!allowed()) return
         val id = row.text("id")
         if (id !in shown) return
-        val data = row.nested("display_data")
         val actor = notificationActor(row)
-        val channel = data.nested("channel").text("channel_name")
+        val channel = row.notificationChannelName()
         val kind = row.text("notification_type")
         val channelId = notificationChannel(row)
         // Push で端末が復号した本文が同じ通知に出ていれば、それを残す（サーバーは暗号化チャンネルの本文を持たない。#510）。
@@ -310,7 +309,7 @@ internal class AndroidNotifications(
             val ordered = rows.sortedWith(compareBy<Row> { timestampMillis(it.text("created_at")) ?: 0L }
                 .thenBy { it.text("id") })
             val latest = ordered.last()
-            val title = latest.nested("display_data").nested("channel").text("channel_name")
+            val title = latest.notificationChannelName()
                 .ifEmpty { notificationActor(latest) }
             val style = Notification.InboxStyle().setBigContentTitle(title)
             ordered.takeLast(5).forEach { item ->

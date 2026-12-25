@@ -53,7 +53,7 @@ internal fun notificationGroup(row: Row): String =
     "${notificationChannel(row)}:${row.text("channel_id")}"
 
 internal fun notificationActor(row: Row): String =
-    author(row.nested("display_data").nested("actor")).ifEmpty { "Zoo" }
+    row.nested("display_data").nested("actor").dmUserName() ?: "Zoo"
 
 internal fun notificationAvatar(row: Row): String =
     row.nested("display_data").nested("actor").text("avatar_url")
@@ -88,13 +88,11 @@ private fun notificationKindText(kind: String, actor: String, translate: (String
 /** Native styles let Android handle expansion, accessibility and conversation layout. */
 internal fun notificationStyle(row: Row, body: String, self: String, avatar: Bitmap?): Notification.Style {
     if (row.text("notification_type") == "reaction") return Notification.BigTextStyle().bigText(body)
-    val data = row.nested("display_data")
-    val channel = data.nested("channel")
-    val dm = channel.flag("is_dm") || row.text("notification_type") == "dm"
+    val dm = row.isDmNotification()
     val style = Notification.MessagingStyle(self)
     // API 26/27 infer a group conversation from the presence of a title.
     if (!dm || Build.VERSION.SDK_INT >= 28)
-        style.setConversationTitle(channel.text("channel_name").ifEmpty { notificationActor(row) })
+        style.setConversationTitle(row.notificationChannelName().ifEmpty { notificationActor(row) })
     val time = timestampMillis(row.text("created_at")) ?: 0L
     if (Build.VERSION.SDK_INT >= 28) {
         style.setGroupConversation(!dm)
