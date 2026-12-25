@@ -151,69 +151,126 @@ if (androidEnabled) dependencies {
 // - 単体テスト（JVM）は、同じホストの .so を JNA で読む。
 // cargo と cargo-ndk、ANDROID_NDK_HOME が要る（`nix develop .#android`、CI Android と同じ）。
 if (androidEnabled) {
-    val cryptoCrate = rootDir.resolve("../crates/zoo-crypto-ffi")
-    val cryptoSources = files(
-        rootDir.resolve("../crates/zoo-crypto/src"),
-        rootDir.resolve("../crates/zoo-crypto/Cargo.toml"),
-        cryptoCrate.resolve("src"),
-        cryptoCrate.resolve("Cargo.toml"),
-        cryptoCrate.resolve("Cargo.lock"),
-        cryptoCrate.resolve("uniffi.toml"),
-        rootDir.resolve("../rust-toolchain.toml"),
-    )
-    // cargo の出力先は crates/zoo-crypto-ffi/target（cargo の既定）。ホストの .so はそのまま JNA に読ませる。
-    val hostLibraryDir = cryptoCrate.resolve("target/debug")
-    val hostLibrary = hostLibraryDir.resolve(
-        System.mapLibraryName("zoo_crypto_ffi"),
-    )
-    val buildCryptoHost by tasks.registering(Exec::class) {
-        group = "zoo crypto"
-        description = "Build zoo-crypto-ffi for the host (bindgen and JVM unit tests)."
-        inputs.files(cryptoSources)
-        outputs.file(hostLibrary)
+    val cryptoCrate = rootDir.resolve("../crates/zoo-crypto-ffi").canonicalFile
+    val hostLibraryDir = layout.buildDirectory.dir("generated/uniffi/host").get().asFile
+    val hostLibrary = hostLibraryDir.resolve(System.mapLibraryName("zoo_crypto_ffi"))
+    val cargoHome = providers.environmentVariable("CARGO_HOME").orElse(System.getProperty("user.home") + "/.cargo").get()
+    fun version(vararg args: String) = providers.exec {
         workingDir(cryptoCrate)
-        commandLine("cargo", "build", "--locked", "--lib")
-    }
-    val cryptoBindingsDir = layout.buildDirectory.dir("generated/uniffi/kotlin")
-    val generateCryptoBindings by tasks.registering(Exec::class) {
+        commandLine(*args)
+    }.standardOutput.asText
+
+    val isMac = System.getProperty("os.name") == "Mac OS X"
+    val cargoVersion = version("cargo", "--version")
+    val rustVersion = version("rustc", "-vV")
+    val ccVersion = version("cc", "--version").map { it.lineSequence().first() }
+    val linkerVersion = if (isMac) version("xcrun", "ld", "-version_details") else version("ld", "--version")
+
+    fun Exec.cryptoCommand(arguments: List<String>) {
         group = "zoo crypto"
+        workingDir(cryptoCrate)
+        // Keep crate names in relative paths (both crates have src/lib.rs and Cargo.toml).
+        inputs.files(fileTree(rootDir.parentFile) {
+            include("rust-toolchain.toml")
+            for (crate in listOf("zoo-crypto", "zoo-crypto-ffi")) {
+                include("crates/$crate/src/**", "crates/$crate/Cargo.*", "crates/$crate/build.rs", "crates/$crate/uniffi.toml")
+            }
+        }).withPathSensitivity(PathSensitivity.RELATIVE)
+        // Keep Cargo configuration scopes distinct even when their filenames match.
+        val configDirs = listOf(File(cargoHome), rootDir.parentFile.resolve(".cargo"),
+            cryptoCrate.parentFile.resolve(".cargo"), cryptoCrate.resolve(".cargo"))
+        configDirs.forEachIndexed { index, dir ->
+            inputs.files(dir.resolve("config"), dir.resolve("config.toml"))
+                .withPropertyName("cargoConfig$index").withPathSensitivity(PathSensitivity.RELATIVE)
+        }
+        inputs.property("cargo", cargoVersion)
+        inputs.property("rustc", rustVersion)
+        inputs.property("cc", ccVersion)
+        inputs.property("linker", linkerVersion)
+        inputs.property("os", System.getProperty("os.name"))
+        inputs.property("osVersion", System.getProperty("os.version"))
+        inputs.property("arch", System.getProperty("os.arch"))
+        if (isMac) {
+            inputs.property("sdk", version("xcrun", "--show-sdk-version"))
+        }
+        // Do not inherit signing secrets, compiler wrappers or user-supplied flags.
+        setEnvironment(listOf("PATH", "HOME", "CARGO_HOME", "RUSTUP_HOME", "SDKROOT", "DEVELOPER_DIR").mapNotNull { key ->
+            providers.environmentVariable(key).orNull?.let { key to it }
+        }.toMap())
+        environment("CARGO_TARGET_DIR", cryptoCrate.resolve("target"))
+        environment("CARGO_PROFILE_DEV_DEBUG", "0")
+        environment("CARGO_ENCODED_RUSTFLAGS", listOf(
+            "--remap-path-prefix=${rootDir.parentFile}=/zoo",
+            "--remap-path-prefix=$cargoHome=/cargo",
+        ).joinToString("\u001f"))
+        inputs.property("arguments", arguments)
+        commandLine(listOf("cargo") + arguments)
+        outputs.cacheIf { true }
+    }
+
+    val buildCryptoHost by tasks.registering(Exec::class) {
+        description = "Build zoo-crypto-ffi for the host (bindgen and JVM unit tests)."
+        // Mach-O otherwise records Cargo's absolute target path as the library ID.
+        val linkerArgs = if (isMac) {
+            listOf("--", "-C", "link-arg=-Wl,-install_name,@rpath/${hostLibrary.name}")
+        } else emptyList()
+        cryptoCommand(listOf("rustc", "--locked", "--lib", "--crate-type", "cdylib") + linkerArgs)
+        outputs.file(hostLibrary)
+        doLast {
+            cryptoCrate.resolve("target/debug/${hostLibrary.name}").copyTo(hostLibrary, overwrite = true)
+        }
+    }
+    val cryptoBindingsDir = layout.buildDirectory.dir("generated/uniffi/kotlin").get().asFile
+    val generateCryptoBindings by tasks.registering(Exec::class) {
         description = "Generate the Kotlin bindings of zoo-crypto-ffi with uniffi-bindgen."
         dependsOn(buildCryptoHost)
-        inputs.files(cryptoSources)
-        inputs.file(hostLibrary)
+        inputs.file(hostLibrary).withPathSensitivity(PathSensitivity.RELATIVE)
         outputs.dir(cryptoBindingsDir)
-        workingDir(cryptoCrate)
-        doFirst { cryptoBindingsDir.get().asFile.deleteRecursively() }
-        commandLine(
-            "cargo", "run", "--locked", "--quiet", "--features", "cli", "--bin", "uniffi-bindgen", "--",
-            "generate", hostLibrary.absolutePath, "--language", "kotlin", "--no-format",
-            "--out-dir", cryptoBindingsDir.get().asFile.absolutePath,
-        )
+        doFirst { cryptoBindingsDir.deleteRecursively() }
+        cryptoCommand(listOf(
+            "run", "--locked", "--quiet", "--features", "cli", "--bin", "uniffi-bindgen", "--",
+            "generate", hostLibrary.relativeTo(cryptoCrate).path, "--language", "kotlin", "--no-format",
+            "--out-dir", cryptoBindingsDir.relativeTo(cryptoCrate).path,
+        ))
     }
     kotlin.sourceSets.named("androidMain") { kotlin.srcDir(generateCryptoBindings) }
 
     // docs/e2ee.md の「共有の暗号コア」の【決定】と同じ ABI。flake.nix の androidRustTargets と合わせる。
-    val cryptoAbis = listOf("arm64-v8a", "armeabi-v7a", "x86_64")
-    val cryptoJniLibsDir = layout.buildDirectory.dir("generated/uniffi/jniLibs")
+    val cryptoAbis = mapOf(
+        "arm64-v8a" to "aarch64-linux-android",
+        "armeabi-v7a" to "armv7-linux-androideabi",
+        "x86_64" to "x86_64-linux-android",
+    )
+    val cryptoJniLibsDir = layout.buildDirectory.dir("generated/uniffi/jniLibs").get().asFile
     val buildCryptoAndroid by tasks.registering(Exec::class) {
-        group = "zoo crypto"
         description = "Build zoo-crypto-ffi for the Android ABIs with cargo-ndk."
-        inputs.files(cryptoSources)
+        val ndk = providers.environmentVariable("ANDROID_NDK_HOME")
+        inputs.file(ndk.map { File(it, "source.properties") }).withPathSensitivity(PathSensitivity.RELATIVE)
+        inputs.property("cargoNdk", version("cargo", "ndk", "--version"))
         outputs.dir(cryptoJniLibsDir)
-        workingDir(cryptoCrate)
-        doFirst { cryptoJniLibsDir.get().asFile.deleteRecursively() }
-        commandLine(
-            listOf("cargo", "ndk") + cryptoAbis.flatMap { listOf("-t", it) } +
-                listOf("-P", "26", "-o", cryptoJniLibsDir.get().asFile.absolutePath, "build", "--locked", "--release", "--lib"),
-        )
+        cryptoCommand(listOf("ndk") + cryptoAbis.keys.flatMap { listOf("-t", it) } +
+            listOf("-P", "26", "build", "--locked", "--release", "--lib"))
+        environment("ANDROID_NDK_HOME", ndk.get())
+        // cargo-ndk -o copies every .so in target. Only publish the requested library.
+        doLast {
+            cryptoJniLibsDir.deleteRecursively()
+            for ((abi, triple) in cryptoAbis) {
+                val library = cryptoCrate.resolve("target/$triple/release/libzoo_crypto_ffi.so")
+                library.copyTo(cryptoJniLibsDir.resolve("$abi/${library.name}"))
+            }
+        }
     }
     extensions.configure<com.android.build.gradle.LibraryExtension> {
         sourceSets.getByName("main").jniLibs.srcDir(cryptoJniLibsDir)
     }
-    tasks.named("preBuild") { dependsOn(buildCryptoAndroid) }
+    // AGP 8.13 resolves jniLibs to plain directories, losing the producer dependency.
+    // Both APK and AAR consume the library's merged JNI folders. JVM tests do not.
+    tasks.matching { it.name.startsWith("merge") && it.name.endsWith("JniLibFolders") }.configureEach {
+        dependsOn(buildCryptoAndroid)
+    }
     tasks.withType<Test>().configureEach {
         dependsOn(buildCryptoHost)
-        inputs.file(hostLibrary)
+        inputs.file(hostLibrary).withPathSensitivity(PathSensitivity.RELATIVE)
         systemProperty("jna.library.path", hostLibraryDir.absolutePath)
         systemProperty("zoo.uiScreenshotDir", layout.buildDirectory.dir("reports/ui").get().asFile.absolutePath)
     }
