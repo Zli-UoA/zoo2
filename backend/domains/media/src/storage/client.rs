@@ -18,7 +18,11 @@ pub fn configure_https_proxy() -> anyhow::Result<()> {
         Err(std::env::VarError::NotPresent) => return Ok(()),
         Err(error) => return Err(error.into()),
     };
-    let parsed = reqwest::Url::parse(&url).map_err(|_| anyhow::anyhow!("invalid HTTPS_PROXY"))?;
+    let Some(url) = normalize_proxy_url(&url) else {
+        return Ok(());
+    };
+    let parsed =
+        reqwest::Url::parse(url.as_ref()).map_err(|_| anyhow::anyhow!("invalid HTTPS_PROXY"))?;
     anyhow::ensure!(
         matches!(parsed.scheme(), "http" | "https")
             && parsed.host_str().is_some()
@@ -27,13 +31,25 @@ pub fn configure_https_proxy() -> anyhow::Result<()> {
             && parsed.fragment().is_none(),
         "HTTPS_PROXY requires an HTTP(S) proxy origin"
     );
-    let mut config = ProxyConfig::https(url).map_err(|_| anyhow::anyhow!("invalid HTTPS_PROXY"))?;
+    let mut config =
+        ProxyConfig::https(url.into_owned()).map_err(|_| anyhow::anyhow!("invalid HTTPS_PROXY"))?;
     if let Ok(bypass) = std::env::var("NO_PROXY").or_else(|_| std::env::var("no_proxy")) {
         config = config.no_proxy(bypass);
     }
     HTTPS_PROXY
         .set(config)
         .map_err(|_| anyhow::anyhow!("S3 HTTPS proxy already configured"))
+}
+
+fn normalize_proxy_url(value: &str) -> Option<std::borrow::Cow<'_, str>> {
+    let value = value.trim();
+    if value.is_empty() {
+        None
+    } else if value.contains("://") {
+        Some(value.into())
+    } else {
+        Some(format!("http://{value}").into())
+    }
 }
 
 pub struct ClientConfig<'a> {
@@ -94,6 +110,19 @@ mod tests {
         net::TcpListener,
         time::Duration,
     };
+
+    #[test]
+    fn https_proxy_accepts_empty_and_schemeless_configuration() {
+        assert_eq!(normalize_proxy_url(" "), None);
+        assert_eq!(
+            normalize_proxy_url("proxy:8080").as_deref(),
+            Some("http://proxy:8080")
+        );
+        assert_eq!(
+            normalize_proxy_url("https://proxy:8443").as_deref(),
+            Some("https://proxy:8443")
+        );
+    }
 
     #[tokio::test]
     async fn s3_uses_connect_without_replacing_the_storage_origin() -> anyhow::Result<()> {

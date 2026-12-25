@@ -242,10 +242,11 @@ impl AppState {
     /// 全体完了タイムアウト (timeout) は設定せず、接続タイムアウトと TCP keepalive のみを設定する。
     pub fn default_electric_client() -> reqwest::Client {
         reqwest::Client::builder()
+            .no_proxy()
             .connect_timeout(Duration::from_secs(5))
             .tcp_keepalive(Some(Duration::from_secs(30)))
             .build()
-            .unwrap_or_else(|_| reqwest::Client::new())
+            .expect("valid Electric HTTP client configuration")
     }
 
     /// テストなどで HTTP クライアントを差し替えるためのコンストラクタ。
@@ -354,6 +355,46 @@ mod tests {
     fn test_default_clients_construction() {
         let _http_client = AppState::default_http_client();
         let _electric_client = AppState::default_electric_client();
+    }
+
+    #[test]
+    fn electric_bypasses_configured_proxy() {
+        const CHILD: &str = "ZOO_TEST_ELECTRIC_PROXY_CHILD";
+        if std::env::var_os(CHILD).is_none() {
+            let status = std::process::Command::new(std::env::current_exe().unwrap())
+                .args([
+                    "--exact",
+                    "state::tests::electric_bypasses_configured_proxy",
+                ])
+                .env_clear()
+                .env(CHILD, "1")
+                .env("HTTP_PROXY", "http://127.0.0.1:1")
+                .env("HTTPS_PROXY", "http://127.0.0.1:1")
+                .status()
+                .unwrap();
+            assert!(status.success());
+            return;
+        }
+        tokio::runtime::Runtime::new().unwrap().block_on(async {
+            let tcp = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+            let url = format!("http://{}/v1/shape", tcp.local_addr().unwrap());
+            let router =
+                axum::Router::new().route("/v1/shape", axum::routing::get(|| async { "electric" }));
+            let server = tokio::spawn(async move { axum::serve(tcp, router).await });
+            assert!(reqwest::Client::new().get(&url).send().await.is_err());
+            assert_eq!(
+                AppState::default_electric_client()
+                    .get(&url)
+                    .send()
+                    .await
+                    .unwrap()
+                    .text()
+                    .await
+                    .unwrap(),
+                "electric"
+            );
+            server.abort();
+        });
     }
 
     #[tokio::test]
