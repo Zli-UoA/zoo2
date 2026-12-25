@@ -87,6 +87,7 @@ final class InboxStore {
     /// 「ホームを表示」（ActivityPub の表示）がオフなら、連合の通知を取らず、表示もしない。
     @ObservationIgnored private(set) var federationEnabled = true
     @ObservationIgnored private var federationTask: Task<Void, Never>?
+    @ObservationIgnored private var federationFetch: Task<Void, Never>?
     @ObservationIgnored private var running = false
 
     init(client: any InboxClient, userID: String, homeUpdates: HomeLiveHub? = nil) {
@@ -128,6 +129,8 @@ final class InboxStore {
         } else {
             federationTask?.cancel()
             federationTask = nil
+            federationFetch?.cancel()
+            federationFetch = nil
             // 進行中の取得の応答で、消した連合の通知が戻らないようにする（応答は federationEnabled で捨てる）。
             pendingMore?.cancel()
             pendingMore = nil
@@ -238,39 +241,50 @@ final class InboxStore {
             return
         }
         fetching = true
-        repeat {
-            refreshRequested = false
-            let revision = readRevision
-            do {
-                let page = try await client.federatedNotices(before: nil)
-                let head = Set(page.items.map(\.id))
-                let ids = page.next_cursor == nil ? [] : Array(visibleFederatedIDs.subtracting(head).sorted().prefix(100))
-                var checked: [FederatedNotice] = []
-                var checkError: (any Error)?
-                do { checked = ids.isEmpty ? [] : try await client.federatedNotices(ids: ids) }
-                catch { checkError = error }
-                guard active, federationEnabled, !Task.isCancelled else { break }
-                if revision != readRevision {
-                    refreshRequested = true
-                    continue
+        await runFederationFetch { [self] in
+            repeat {
+                refreshRequested = false
+                let revision = readRevision
+                do {
+                    let page = try await client.federatedNotices(before: nil)
+                    let head = Set(page.items.map(\.id))
+                    let ids = page.next_cursor == nil ? [] : Array(visibleFederatedIDs.subtracting(head).sorted().prefix(100))
+                    var checked: [FederatedNotice] = []
+                    var checkError: (any Error)?
+                    do { checked = ids.isEmpty ? [] : try await client.federatedNotices(ids: ids) }
+                    catch { checkError = error }
+                    guard active, federationEnabled, !Task.isCancelled else { break }
+                    if revision != readRevision {
+                        refreshRequested = true
+                        continue
+                    }
+                    // 履歴照合の失敗時も、先頭行と件数は同じ応答から一緒に更新する。
+                    mergeHead(page, head: head, checkedIDs: checkError == nil ? Set(ids) : [], checked: checked)
+                    render()
+                    if let checkError { throw checkError }
+                    federationError = nil
+                } catch {
+                    guard active, federationEnabled, !Task.isCancelled, !handleExpiry(error) else { break }
+                    if denied(error) { clearFederation(); render() }
+                    federationError = "連合通知を取得できません。再読み込みしてください。"
                 }
-                // 履歴照合の失敗時も、先頭行と件数は同じ応答から一緒に更新する。
-                mergeHead(page, head: head, checkedIDs: checkError == nil ? Set(ids) : [], checked: checked)
-                render()
-                if let checkError { throw checkError }
-                federationError = nil
-            } catch {
-                guard active, federationEnabled, !Task.isCancelled, !handleExpiry(error) else { break }
-                if denied(error) { clearFederation(); render() }
-                federationError = "連合通知を取得できません。再読み込みしてください。"
-            }
-            if readReconciliationRequested {
-                readReconciliationRequested = false
-                await reconcilePendingReadIDs()
-            }
-            waitingForFederation = false
-        } while refreshRequested && active && federationEnabled && !Task.isCancelled
+                if readReconciliationRequested {
+                    readReconciliationRequested = false
+                    await reconcilePendingReadIDs()
+                }
+                waitingForFederation = false
+            } while refreshRequested && active && federationEnabled && !Task.isCancelled
+        }
         finishFetch()
+    }
+
+    /// 連合の通知の取得（先頭・追加のページ）。「ホームを表示」をオフにしたら、手動の更新や
+    /// 「さらに通知を表示」から始めたものも含めて取り消す（応答を捨てるだけでなく、要求も止める）。
+    private func runFederationFetch(_ body: @escaping @MainActor @Sendable () async -> Void) async {
+        let fetch = Task { await body() }
+        federationFetch = fetch
+        await withTaskCancellationHandler { await fetch.value } onCancel: { fetch.cancel() }
+        if federationFetch == fetch { federationFetch = nil }
     }
 
     private func finishFetch() {
@@ -297,38 +311,40 @@ final class InboxStore {
         guard !fetching else { moreRequested = true; return }
         fetching = true
         loadingMore = true
-        do {
-            let revision = readRevision
-            let result = try await olderPage(after: cursor)
-            if active, federationEnabled, !Task.isCancelled {
-                if readRevision == revision {
-                    let page = result.page
-                    if result.restarted {
-                        loadedOlder = false
-                        gap = nil
-                        mergeHead(page, head: Set(page.items.map(\.id)), checkedIDs: [], checked: [])
-                    } else {
-                        loadedOlder = true
-                        federationRows = distinct(page.items + federationRows)
-                        if let gap, page.items.contains(where: { gap.anchors.contains($0.id) }) {
-                            nextCursor = gap.resume
-                            self.gap = nil
+        await runFederationFetch { [self] in
+            do {
+                let revision = readRevision
+                let result = try await olderPage(after: cursor)
+                if active, federationEnabled, !Task.isCancelled {
+                    if readRevision == revision {
+                        let page = result.page
+                        if result.restarted {
+                            loadedOlder = false
+                            gap = nil
+                            mergeHead(page, head: Set(page.items.map(\.id)), checkedIDs: [], checked: [])
                         } else {
-                            nextCursor = page.next_cursor
-                            if nextCursor == nil { gap = nil }
+                            loadedOlder = true
+                            federationRows = distinct(page.items + federationRows)
+                            if let gap, page.items.contains(where: { gap.anchors.contains($0.id) }) {
+                                nextCursor = gap.resume
+                                self.gap = nil
+                            } else {
+                                nextCursor = page.next_cursor
+                                if nextCursor == nil { gap = nil }
+                            }
                         }
+                        federationError = nil
+                        render()
+                    } else {
+                        moreRequested = true
+                        refreshRequested = true
                     }
-                    federationError = nil
-                    render()
-                } else {
-                    moreRequested = true
-                    refreshRequested = true
                 }
-            }
-        } catch {
-            if active, federationEnabled, !Task.isCancelled, !handleExpiry(error) {
-                if denied(error) { clearFederation(); render() }
-                federationError = "以前の通知を取得できませんでした。"
+            } catch {
+                if active, federationEnabled, !Task.isCancelled, !handleExpiry(error) {
+                    if denied(error) { clearFederation(); render() }
+                    federationError = "以前の通知を取得できませんでした。"
+                }
             }
         }
         loadingMore = false

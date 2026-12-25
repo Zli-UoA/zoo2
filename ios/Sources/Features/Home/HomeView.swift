@@ -182,7 +182,8 @@ struct HomePostRow: View {
     }
 
     @ViewBuilder private var headerParts: some View {
-        Text(post.name).font(.subheadline.weight(.semibold)).lineLimit(1)
+        HomeDisplayName(name: post.name, emojis: post.actor_emojis, server: server)
+            .font(.subheadline.weight(.semibold))
         Text(post.account).font(.caption).foregroundStyle(.secondary).lineLimit(1)
         HStack(spacing: 6) {
             if let date = post.date {
@@ -234,6 +235,8 @@ struct HomePostBody: View {
     let renderState: MessageRenderState
     let isVisible: Bool
     var compact = false
+    /// 添付の画像の最大幅を、本文の列に合わせるための外側の余白。
+    var galleryOutsets = HomePostRow.galleryOutsets
 
     var body: some View {
         let text = HomePost.body(content, quote: quote)
@@ -246,10 +249,10 @@ struct HomePostBody: View {
                     .font(compact ? .subheadline : .body)
             }
             if let quote { HomeQuoteCard(quote: quote, workspace: workspace, isVisible: isVisible) }
-            if !attachments.isEmpty, let channelID, !compact {
+            if !attachments.isEmpty, let channelID {
                 MessageAttachmentsView(attachments: attachments, workspace: workspace, renderState: renderState,
                                        channelID: channelID, messageID: messageID ?? id, isVisible: isVisible,
-                                       galleryOutsets: HomePostRow.galleryOutsets, showMessageActions: {}, messagePressingChanged: { _ in })
+                                       galleryOutsets: galleryOutsets, showMessageActions: {}, messagePressingChanged: { _ in })
             } else if let media, !media.isEmpty {
                 HomeMediaGallery(media: media, server: workspace.client.serverURL)
             }
@@ -270,9 +273,13 @@ private struct HomeReplyContext: View {
             Label("\(name.isEmpty ? "投稿" : name)さんに返信", systemImage: "arrowshape.turn.up.left")
                 .font(.caption)
             if let parent {
-                HomePostBody(id: "parent-\(parent.id)", content: parent.content, emojis: parent.emojis, media: parent.media,
-                             attachments: parent.attachments ?? [], quote: parent.quote, channelID: nil,
-                             createdAt: "", workspace: workspace, renderState: renderState, isVisible: isVisible, compact: true)
+                // チャンネルへの投稿への返信では、返信先の添付も出す（添付だけの投稿でも中身がわかるように）。
+                HomePostBody(id: "parent-\(parent.id)", messageID: parent.id, content: parent.content, emojis: parent.emojis,
+                             media: parent.media, attachments: parent.attachments ?? [], quote: parent.quote,
+                             channelID: parent.channel_id, createdAt: "", workspace: workspace, renderState: renderState,
+                             isVisible: isVisible, compact: true,
+                             galleryOutsets: EdgeInsets(top: 0, leading: AppDesign.horizontalInset + 10, bottom: 0,
+                                                        trailing: AppDesign.horizontalInset))
                     .lineLimit(4)
             }
         }
@@ -296,7 +303,8 @@ private struct HomeQuoteCard: View {
                 HStack(spacing: 8) {
                     AvatarView(name: name, url: avatarURL(post), dimension: 24)
                     VStack(alignment: .leading, spacing: 0) {
-                        Text(name).font(.caption.weight(.semibold)).lineLimit(1)
+                        HomeDisplayName(name: name, emojis: post.actor_emojis, server: workspace.client.serverURL)
+                            .font(.caption.weight(.semibold))
                         Text("@\(post.user_name)").font(.caption2).foregroundStyle(.secondary).lineLimit(1)
                     }
                 }
@@ -438,5 +446,68 @@ private struct HomeVisibilityBadge: View {
         .foregroundStyle(.secondary)
         .accessibilityElement(children: .ignore)
         .accessibilityLabel(federated ? "ActivityPub・\(audience.label)" : audience.label)
+    }
+}
+
+/// 投稿者の表示名。`actor_emojis` にある `:名前:` を画像にする（Web の `ActivityPubText` と同じ）。
+struct HomeDisplayName: View {
+    let name: String
+    let emojis: [HomeEmoji]?
+    let server: String
+    @ScaledMetric(relativeTo: .subheadline) private var emojiSize: CGFloat = 18
+
+    private enum Part: Hashable {
+        case text(String)
+        case emoji(String, URL)
+    }
+
+    private var parts: [Part] {
+        var urls: [String: URL] = [:]
+        for emoji in emojis ?? [] {
+            let code = emoji.name.hasPrefix(":") && emoji.name.hasSuffix(":") && emoji.name.count > 2
+                ? String(emoji.name.dropFirst().dropLast()) : emoji.name
+            if let url = DisplayEmoji.assetURL(emoji.path, relativeTo: server) { urls[code] = url }
+        }
+        guard !urls.isEmpty else { return [.text(name)] }
+        var result: [Part] = []
+        var rest = Substring(name)
+        while let start = rest.firstIndex(of: ":") {
+            let after = rest.index(after: start)
+            guard let end = rest[after...].firstIndex(of: ":") else { break }
+            let code = String(rest[after..<end])
+            if let url = urls[code] {
+                if start > rest.startIndex { result.append(.text(String(rest[..<start]))) }
+                result.append(.emoji(code, url))
+                rest = rest[rest.index(after: end)...]
+            } else {
+                result.append(.text(String(rest[...start])))
+                rest = rest[after...]
+            }
+        }
+        if !rest.isEmpty { result.append(.text(String(rest))) }
+        return result
+    }
+
+    var body: some View {
+        let parts = parts
+        if parts.count == 1, case .text(let text) = parts[0] {
+            Text(text).lineLimit(1)
+        } else {
+            HStack(spacing: 0) {
+                ForEach(Array(parts.enumerated()), id: \.offset) { _, part in
+                    switch part {
+                    case .text(let text): Text(text).lineLimit(1)
+                    case .emoji(let code, let url):
+                        CachedRemoteImage(url: url) { image in
+                            if let image { image.resizable().scaledToFit() } else { Text(":\(code):").lineLimit(1) }
+                        }
+                        .frame(height: emojiSize)
+                    }
+                }
+            }
+            .lineLimit(1)
+            .accessibilityElement(children: .ignore)
+            .accessibilityLabel(name)
+        }
     }
 }

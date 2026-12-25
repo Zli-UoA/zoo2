@@ -12,14 +12,16 @@ final class ScreenCaptureUITests: XCTestCase {
     @MainActor
     func testCaptureScreens() throws {
         continueAfterFailure = false
+        // 撮影の既定は iPhone（タブバー）。iPad（サイドバー）ではタブの並びを確かめない。
+        let compact = UIDevice.current.userInterfaceIdiom == .phone
         defer { XCUIDevice.shared.orientation = .portrait }
         let screens: [(name: String, ready: (XCUIApplication) -> XCUIElement)] = [
             ("01-channels", { $0.buttons["channel-11111111-1111-4111-8111-111111111111"] }),
             ("02-conversation", { self.composer($0) }),
             ("03-conversation-dark", { self.composer($0) }),
             ("04-channel-details", { $0.navigationBars["チャンネル詳細"] }),
-            // iPhone では DM のタブがなく、チャンネルの一覧の「DM」の欄に出る。
-            ("05-direct-messages", { $0.buttons["channel-section-direct-messages"] }),
+            // iPhone では DM のタブがなく、チャンネルの一覧の「DM」の欄に出る。iPad は DM の一覧（撮影の既定は iPhone）。
+            ("05-direct-messages", { compact ? $0.buttons["channel-section-direct-messages"] : $0.buttons["new-dm"] }),
             ("15-pdf-navigation", { $0.buttons["PDFを全画面で表示：確認資料.pdf"] }),
             ("06-notifications", { $0.buttons["inbox-open-22222222-2222-4222-8222-222222222222"] }),
             ("07-profile", { $0.buttons["profile-edit"] }),
@@ -106,13 +108,13 @@ final class ScreenCaptureUITests: XCTestCase {
                 let hidden = XCTNSPredicateExpectation(predicate: NSPredicate(format: "exists == false"), object: readChannel)
                 XCTAssertEqual(XCTWaiter().wait(for: [hidden], timeout: 5), .completed)
             }
-            if name == "18-home" {
+            if name == "18-home", compact {
                 // Android と同じ並び（ホーム・チャンネル・検索・通知）。DM はチャンネルに、プロフィールは右上のアイコンに。
                 for tab in ["ホーム", "チャンネル", "検索", "通知"] { XCTAssertTrue(app.tabBars.buttons[tab].exists, tab) }
                 for tab in ["DM", "プロフィール", "その他"] { XCTAssertFalse(app.tabBars.buttons[tab].exists, tab) }
                 XCTAssertTrue(app.buttons["workspace-profile"].exists)
             }
-            if name == "19-home-hidden" || name == "20-home-setting" {
+            if name == "19-home-hidden" || name == "20-home-setting", compact {
                 XCTAssertFalse(app.tabBars.buttons["ホーム"].exists)
             }
             if name == "20-home-setting" {

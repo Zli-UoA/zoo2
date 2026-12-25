@@ -121,6 +121,7 @@ struct HomeParentPost: Codable, Hashable, Sendable {
     var media: [HomeMedia]? = nil
     var attachments: [MessageAttachment]? = nil
     var quote: HomeQuote? = nil
+    var channel_id: String? = nil
 }
 
 /// `/api/home`・`/api/home/entries` の 1 行。通常の投稿とリポストは `entry_id` で区別する。
@@ -347,5 +348,6 @@ extension HomeParentPost {
         media = try? c.decodeIfPresent([HomeMedia].self, forKey: .media)
         attachments = try? c.decodeIfPresent([MessageAttachment].self, forKey: .attachments)
         quote = try? c.decodeIfPresent(HomeQuote.self, forKey: .quote)
+        channel_id = try? c.decodeIfPresent(String.self, forKey: .channel_id)
     }
 }

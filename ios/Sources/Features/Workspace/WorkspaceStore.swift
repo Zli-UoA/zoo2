@@ -217,13 +217,23 @@ final class WorkspaceStore {
                     selectedTab = .channels
                 }
                 dmPath = []
-            } else if let tab = profileTab {
-                // iPhone の幅から iPad の幅へ: 表示中のタブに重ねていたプロフィールだけを、プロフィールの項目で開き直す。
-                // 別のタブに残していたものは閉じる（幅を広げただけで見ていたタブから移らない）。
-                profileTab = nil
-                if tab == selectedTab {
-                    selectedTab = .profile
-                    profileSettingsShown = settings
+            } else {
+                // iPhone の幅から iPad の幅へ: チャンネルのタブで開いていた DM は、DM の項目へ移す
+                // （iPad では DM をチャンネルの項目で開かないため、そのままでは返信などの遷移が DM の項目に積まれる）。
+                if profileTab != .channels, let first = channelPath.first,
+                   channels.first(where: { $0.id == first.channelID })?.is_dm == true {
+                    dmPath = channelPath
+                    channelPath = []
+                    if selectedTab == .channels { selectedTab = .directMessages }
+                }
+                if let tab = profileTab {
+                    // 表示中のタブに重ねていたプロフィールだけを、プロフィールの項目で開き直す。
+                    // 別のタブに残していたものは閉じる（幅を広げただけで見ていたタブから移らない）。
+                    profileTab = nil
+                    if tab == selectedTab {
+                        selectedTab = .profile
+                        profileSettingsShown = settings
+                    }
                 }
             }
         }
@@ -231,7 +241,12 @@ final class WorkspaceStore {
     /// iPhone でプロフィールを開いているタブ（そのタブの画面の上に重ねる）。
     var profileTab: WorkspaceTab? {
         // 別のタブで開き直したら、プロフィールから始める（前の設定の表示を引き継がない）。
-        didSet { if profileTab != oldValue { profileSettingsShown = false } }
+        didSet {
+            guard profileTab != oldValue else { return }
+            profileSettingsShown = false
+            // プロフィールを開いたら、待っている会話の取得が遅れて届いてもチャンネルの画面へ切り替えない（タブを移るときと同じ）。
+            if profileTab != nil { tabVisit = UUID() }
+        }
     }
     /// プロフィールから開いた設定。
     var profileSettingsShown = false
