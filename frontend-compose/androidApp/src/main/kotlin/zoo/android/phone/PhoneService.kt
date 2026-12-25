@@ -1,7 +1,5 @@
 package zoo.android.phone
 
-import zoo.android.zooNotification
-
 import android.app.*
 import android.content.BroadcastReceiver
 import android.content.Context
@@ -13,6 +11,7 @@ import android.os.Build
 import androidx.annotation.RequiresApi
 import zoo.android.MainActivity
 import zoo.android.PushBinding
+import zoo.android.zooNotification
 import zoo.phone.PhoneCall
 
 internal const val INCOMING_NOTIFICATION = 604

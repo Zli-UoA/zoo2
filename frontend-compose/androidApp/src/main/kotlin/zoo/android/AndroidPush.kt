@@ -377,7 +377,7 @@ class ZooMessagingService : FirebaseMessagingService() {
 
     override fun onMessageReceived(message: RemoteMessage) {
         // 暗号化チャンネルの通知は、端末の暗号ストアで復号できたら本文を置き換える（#510）。
-        val posted = showPushNotification(this, message.data, decryptPushBody(this, message.data)) ?: return
+        val posted = showPushNotification(this, message.data, decryptPushBody(this, message.data), message.sentTime) ?: return
         if (posted.avatarUrl == null && posted.imageUrl == null) return
         val base = PushBinding(this).base(posted.binding) ?: return
         runBlocking {
@@ -443,7 +443,12 @@ internal data class PostedPush(
     val build: (Bitmap?, Bitmap?) -> Notification,
 )
 
-internal fun showPushNotification(context: Context, data: Map<String, String>, decryptedBody: String? = null): PostedPush? =
+internal fun showPushNotification(
+    context: Context,
+    data: Map<String, String>,
+    decryptedBody: String? = null,
+    sentTime: Long = 0L,
+): PostedPush? =
     synchronized(PushBinding.lock) {
         val binding = data["binding"] ?: return@synchronized null
         val user = data["userId"] ?: return@synchronized null
@@ -465,22 +470,28 @@ internal fun showPushNotification(context: Context, data: Map<String, String>, d
         val title = data["title"].orEmpty().take(200)
         val conversation = data["channelName"].orEmpty().take(120)
         val actor = data["actor"].orEmpty().take(120).ifBlank { title.ifBlank { "Zoo" } }
+        val timestamp = existing?.notification?.`when` ?: sentTime.takeIf { it > 0 } ?: System.currentTimeMillis()
+        val encrypted = "e2ee" in data || decryptedBody != null
+        val row = obj(
+            "notification_type" to kind,
+            "actor_id" to actor,
+            "channel_id" to path.substringAfter("/channels/").substringBefore('?'),
+            "created_at" to java.time.Instant.ofEpochMilli(timestamp).toString(),
+            "reaction" to data["reaction"]?.takeUnless { encrypted }?.take(512),
+            "display_data" to obj("actor" to obj("display_name" to actor),
+                "channel" to obj("channel_name" to conversation, "is_dm" to (kind == "dm")),
+                "message" to obj("content" to data["body"].orEmpty().take(2000))),
+        )
         // The synchronized session notification may already have reply actions or a richer preview.
         if (existing != null) {
             // 同期した通知が先に出ていても、端末で復号できた本文はそこに反映する（操作はそのまま残す。#510）。
             // スタイルは通知と同じ規則（リアクション以外は会話形式の MessagingStyle）で作り直す。
             if (decryptedBody != null) try {
                 val previous = existing.notification
-                val row = obj(
-                    "notification_type" to kind, "actor_id" to actor,
-                    "created_at" to java.time.Instant.ofEpochMilli(previous.`when`).toString(),
-                    "display_data" to obj("actor" to obj("display_name" to actor),
-                        "channel" to obj("channel_name" to conversation, "is_dm" to (kind == "dm"))),
-                )
                 val avatar = previous.getLargeIcon()?.loadDrawable(context)?.let { (it as? android.graphics.drawable.BitmapDrawable)?.bitmap }
                 val updated = Notification.Builder.recoverBuilder(context, previous)
                     .setContentText(decryptedBody)
-                    .setStyle(notificationStyle(row, decryptedBody, "Zoo", avatar))
+                    .setStyle(notificationStyle(context, row, decryptedBody, "Zoo", avatar))
                     .addExtras(Bundle().apply { putString(PUSH_DECRYPTED_BODY, decryptedBody) })
                     .build()
                 manager.notify(tag, 0, updated)
@@ -491,35 +502,25 @@ internal fun showPushNotification(context: Context, data: Map<String, String>, d
         val channel = delivery.id
         delivery.register(context, manager)
         val intent = store.openIntent(user, id, path) ?: return@synchronized null
-        val body = decryptedBody ?: data["body"].orEmpty().take(2000)
-        val timestamp = System.currentTimeMillis()
-        val row = obj(
-            "notification_type" to kind,
-            "actor_id" to actor,
-            "created_at" to java.time.Instant.ofEpochMilli(timestamp).toString(),
-            "display_data" to obj("actor" to obj("display_name" to actor),
-                "channel" to obj("channel_name" to conversation, "is_dm" to (kind == "dm"))),
-        )
+        val body = decryptedBody ?: notificationBody(row) { key, name -> context.appText(key, "actor" to name) }
         val render = UUID.randomUUID().toString()
-        val group = "$channel:${path.substringAfter("/channels/").substringBefore('?')}"
-        val avatarUrl = pushAvatarUrl(base, data["avatarUrl"])
-        val imageUrl = data["imageId"]?.takeIf { kind != "reaction" && kind != "dm" && isCanonicalUuid(it) }
+        val group = notificationGroup(row)
+        val avatarUrl = if (encrypted) null else pushAvatarUrl(base, data["avatarUrl"])
+        val imageUrl = data["imageId"]?.takeIf { !encrypted && kind != "reaction" && kind != "dm" && isCanonicalUuid(it) }
             ?.let { endpoint(base, "/api/home/images/$it") }
         val posted = PostedPush(binding, user, tag, render, avatarUrl, imageUrl) { avatar, picture ->
-            zooNotification(context, "zoo.$channel")
-                .setContentTitle(title).setContentText(body).setWhen(timestamp)
+            messageNotification(context, "zoo.$channel", row)
+                .setContentText(body)
                 .setStyle(if (picture != null) Notification.BigPictureStyle().bigPicture(picture).setSummaryText(body)
-                    else notificationStyle(row, body, "Zoo", avatar))
+                    else notificationStyle(context, row, body, "Zoo", avatar))
                 .setLargeIcon(avatar)
                 .setGroup("zoo:$user:$group")
-                .setGroupAlertBehavior(Notification.GROUP_ALERT_CHILDREN)
                 .setExtras(Bundle().apply {
                     putString(PUSH_RENDER, render)
                     decryptedBody?.let { putString(PUSH_DECRYPTED_BODY, it) }
                 })
                 .setContentIntent(PendingIntent.getActivity(context, 0, intent, PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE))
-                .setAutoCancel(true).setOnlyAlertOnce(true).setVisibility(Notification.VISIBILITY_PRIVATE)
-                .setCategory(if (kind == "reaction") Notification.CATEGORY_SOCIAL else Notification.CATEGORY_MESSAGE).build()
+                .setAutoCancel(true).build()
         }
         try {
             manager.notify(tag, 0, posted.build(null, null))

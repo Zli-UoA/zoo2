@@ -1,7 +1,5 @@
 package zoo.android.phone
 
-import zoo.android.zooNotification
-
 import android.app.Notification
 import android.app.NotificationManager
 import android.app.Person
@@ -14,6 +12,7 @@ import android.os.Build
 import java.util.UUID
 import zoo.android.MainActivity
 import zoo.android.PushBinding
+import zoo.android.zooNotification
 import zoo.android.notificationsAllowed
 
 internal const val DM_PUSH_OPEN_ACTION = "zoo.phone.PUSH_OPEN"
