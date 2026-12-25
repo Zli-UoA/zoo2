@@ -91,4 +91,51 @@ class ThemeTopicRegistryTest {
             http.close()
         }
     }
+
+    @Test fun lastSuccessfulRegistryIsShownFromTheDeviceCacheBeforeTheNextResponse() = runTest {
+        var requests = 0
+        val http = HttpClient(MockEngine(MockEngineConfig().apply {
+            dispatcher = StandardTestDispatcher(testScheduler)
+            addHandler { request ->
+                if (request.url.encodedPath != "/api/workspace/theme-topics") {
+                    return@addHandler respond("", HttpStatusCode.NotFound)
+                }
+                if (++requests > 1) awaitCancellation()
+                respond("""{"topics":[{"prefix":"dev_","name":"開発部"}]}""",
+                    headers = headersOf(HttpHeaders.ContentType, "application/json"))
+            }
+        }))
+        val activity = Robolectric.buildActivity(Activity::class.java).setup().get()
+        val config = zoo.Config("https://zoo.test", "/api/shapes", "me", false)
+        val platform = AndroidPlatform(activity, http, DeviceAuth(http), config.apiBaseUrl, "me",
+            {}, { emptyList() }, RecentPhotos(activity), {}, { true }, { _, _, _ -> })
+        val transport = object : Platform by platform {
+            override suspend fun headers() = emptyMap<String, String>()
+        }
+        val session = Session(Repository(config, transport, http, backgroundScope, synchronize = false), backgroundScope, platform.env)
+        val phone = AndroidPhoneHost(activity, session, http) {}
+        val first = ConnectedScreenState(session, platform, phone.controller)
+        val next = ConnectedScreenState(session, platform, phone.controller)
+        val refresh = backgroundScope.launch { first.observeThemeTopics(MutableStateFlow(0L)) }
+        try {
+            runCurrent()
+            assertEquals(listOf(ThemeTopic("dev_", "開発部")), first.themeTopics)
+            // 次の起動の取得は応答しない。控えの書き込みは IO で進むため、実時間で待って読む。
+            val nextRefresh = backgroundScope.launch { next.observeThemeTopics(MutableStateFlow(0L)) }
+            runCurrent()
+            var attempts = 0
+            while (next.themeTopics.isEmpty() && attempts++ < 250) {
+                next.loadCachedThemeTopics()
+                if (next.themeTopics.isEmpty()) Thread.sleep(20)
+            }
+            assertEquals(listOf(ThemeTopic("dev_", "開発部")), next.themeTopics)
+            assertEquals(2, requests)
+            nextRefresh.cancelAndJoin()
+        } finally {
+            refresh.cancelAndJoin()
+            first.close()
+            next.close()
+            http.close()
+        }
+    }
 }

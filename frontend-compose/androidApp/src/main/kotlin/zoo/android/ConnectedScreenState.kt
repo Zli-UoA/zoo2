@@ -1348,21 +1348,52 @@ internal class ConnectedScreenState(
     var themeTopics by mutableStateOf(emptyList<ThemeTopic>())
         private set
 
+    /** サーバーの応答を採用したか。採用後は、遅れて読み終えた控えで上書きしない。 */
+    private var themeTopicsFromServer = false
+    private var themeTopicCacheWrite: Job? = null
+    private val themeTopicCacheKey get() = "zoo-compose:theme-topics:v1:${app.config.apiBaseUrl}:${app.config.userId}"
+
+    /** 前回取得したテーマトピックを、取得を待たずに出す（Web の控えと同じ）。オフラインの起動でもフォルダに分ける。 */
+    suspend fun loadCachedThemeTopics() {
+        val cached = try {
+            platform.readCache(themeTopicCacheKey)
+        } catch (cancelled: CancellationException) {
+            throw cancelled
+        } catch (_: Exception) {
+            null
+        } ?: return
+        val topics = try { themeTopicsFrom(json.parseToJsonElement(cached)) } catch (_: Exception) { null } ?: return
+        if (!themeTopicsFromServer) themeTopics = topics
+    }
+
     suspend fun observeThemeTopics(reconnects: StateFlow<Long>) {
         reconnects.collectLatest { refreshThemeTopics() }
     }
 
     private suspend fun refreshThemeTopics() {
-        try {
-            themeTopics = app.api.request("/api/workspace/theme-topics").jsonObject.array("topics").rows().mapNotNull { row ->
-                val prefix = row.text("prefix")
-                val name = row.text("name")
-                if (prefix.isNotEmpty() && name.isNotEmpty()) ThemeTopic(prefix, name) else null
-            }
+        val topics = try {
+            themeTopicsFrom(app.api.request("/api/workspace/theme-topics")) ?: return
         } catch (cancelled: CancellationException) {
             throw cancelled
         } catch (_: Exception) {
             // A failed registry refresh must not hide joined channels or their last known folders.
+            return
+        }
+        val changed = !themeTopicsFromServer || topics != themeTopics
+        themeTopicsFromServer = true
+        themeTopics = topics
+        if (!changed) return
+        // 控えの書き込みは取得と切り離し、再接続による次の取得を待たせない。書き込みは届いた順に行う。
+        val previous = themeTopicCacheWrite
+        themeTopicCacheWrite = app.scope.launch {
+            previous?.join()
+            try {
+                platform.writeCache(themeTopicCacheKey, encodeThemeTopics(topics))
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (_: Exception) {
+                // Keep the registry for this session if the disk cache is unavailable.
+            }
         }
     }
 
