@@ -928,13 +928,15 @@ it("keeps focus on the pinned row menu while a failed unpin is pending", async (
   await userEvent.keyboard("{Enter}");
 
   await waitFor(() => expect(fixture.del).toHaveBeenCalled());
-  // 待っている間も、メニューを閉じた時点でフォーカスは行のメニューへ戻る。
-  await waitFor(() => expect(document.activeElement).toBe(trigger));
-  expect(document.activeElement).not.toBe(document.body);
+  // 応答を待たずにピンの行は消え、フォーカスは通常の一覧にある同じチャンネルへ移る。
+  await waitFor(() => expect(within(section).queryByRole("link", { name: "general" })).toBeNull());
+  const regular = screen.getByRole("link", { name: "general" });
+  await waitFor(() => expect(document.activeElement).toBe(regular));
 
-  // 解除に失敗して行が残ったあとも、フォーカスは同じメニューボタンにある。
+  // 解除に失敗するとピンの行が戻る。フォーカスは移した先に残り、body へ落ちない。
   await screen.findByRole("alert");
-  expect(document.activeElement).toBe(trigger);
+  expect(within(section).getByRole("link", { name: "general" })).toBeTruthy();
+  expect(document.activeElement).toBe(regular);
 });
 
 it("keeps focus on the row menu while pinning from the regular list is pending", async () => {
