@@ -19,9 +19,11 @@ internal data class CachedChannelList(
     val channels: List<Row>,
     val users: Map<String, Row>,
     val memberships: List<Row>,
+    /** 前回サーバーで確定したピン留め（`ConnectedScreenState` が保存した控え）。 */
+    val pins: List<String> = emptyList(),
 ) {
     fun sections(account: ShareAccount, locale: String, translate: (String) -> String): List<ChannelSection> =
-        channelSections(channels, users, memberships, account.userId, locale, account.server, translate = translate)
+        channelSections(channels, users, memberships, account.userId, locale, account.server, pins = pins, translate = translate)
 }
 
 /** Reads the account's normal Shape snapshots without opening subscriptions. */
@@ -37,7 +39,12 @@ internal class AndroidChannelCache(private val context: Context, private val acc
     }.getOrDefault(emptyList())
 
     fun channels(): CachedChannelList =
-        CachedChannelList(rows("channels"), rows("users").associateBy { it.text("id") }, rows("channel_users"))
+        CachedChannelList(rows("channels"), rows("users").associateBy { it.text("id") }, rows("channel_users"), pins())
+
+    /** オフライン起動やセッションの復元中の一覧にも、接続後と同じピンの節を出す。 */
+    private fun pins(): List<String> = runCatching {
+        cache.read(channelPinCacheKey(account.server, account.userId))?.let(::decodeChannelPinCache)?.ids
+    }.getOrNull().orEmpty()
 
     fun notifications(
         locale: String,

@@ -36,7 +36,10 @@ internal fun channelPinState(response: JsonElement): ChannelPinState? {
     return ChannelPinState(pins, version)
 }
 
-/** 起動直後に使う控え。版も保存し、遅れて届いた古い応答で巻き戻さない。 */
+/**
+ * 起動直後（オフライン起動・セッションの復元中を含む）に使う控え。版も保存するが、表示の比較には使わず、
+ * 最初のサーバー応答は版によらず採用する。保存済みと同じ状態を保存し直さない判定に使う。
+ */
 internal fun encodeChannelPinCache(state: ChannelPinState): String = buildJsonObject {
     put("version", state.version)
     put("pins", JsonArray(state.ids.map(::JsonPrimitive)))
