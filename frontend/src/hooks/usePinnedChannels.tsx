@@ -238,6 +238,40 @@ export function reorderPinsLocally(
   return ordered.map((pin, position) => ({ ...pin, position }));
 }
 
+/** 応答待ちのピン留め（`pinned: true`）・解除（`pinned: false`）。 */
+export interface OptimisticPin {
+  channelId: string;
+  pinned: boolean;
+}
+
+/**
+ * 確定した並びに、応答待ちの操作を重ねる。応答を待たずに一覧へ反映するためで、
+ * ピン留めはサーバーと同じく末尾に足し、解除はすぐ外す。同じチャンネルへの操作は、
+ * あとの操作を優先する。確定した並びは書き込みの応答や取得で置き換わる。
+ */
+export function withOptimisticPins(
+  pins: readonly UserPinnedChannelResponse[],
+  operations: readonly OptimisticPin[],
+  userId: string,
+): UserPinnedChannelResponse[] {
+  const sorted = sortPins(pins);
+  if (operations.length === 0) return sorted;
+  const latest = new Map<string, boolean>();
+  for (const operation of operations) {
+    latest.delete(operation.channelId);
+    latest.set(operation.channelId, operation.pinned);
+  }
+  const kept = sorted.filter((pin) => latest.get(pin.channel_id) !== false);
+  const keptIds = new Set(kept.map((pin) => pin.channel_id));
+  let position = sorted.reduce((max, pin) => Math.max(max, pin.position), -1);
+  for (const [channelId, pinned] of latest) {
+    if (!pinned || keptIds.has(channelId)) continue;
+    position += 1;
+    kept.push({ user_id: userId, channel_id: channelId, position, created_at: "", updated_at: "" });
+  }
+  return kept;
+}
+
 /**
  * 競合したあとに送り直す並び。他端末が追加したピンは最新のサーバ順で残し、
  * `intendedOrder` で `movedChannelId` の直後に置いた既存要素の前（末尾へ動かした
@@ -306,6 +340,7 @@ function usePinnedChannelsState(): {
   const [version, setVersion] = useState(0);
   const [loading, setLoading] = useState(Boolean(currentUserId));
   const [pending, setPending] = useState<ReadonlySet<string>>(() => new Set());
+  const [optimistic, setOptimistic] = useState<readonly OptimisticPin[]>([]);
   const [loadError, setLoadError] = useState<string | null>(null);
   const [writeError, setWriteError] = useState<string | null>(null);
   const [announcement, setAnnouncement] = useState("");
@@ -430,6 +465,7 @@ function usePinnedChannelsState(): {
     adoptCount.current = 0;
     pendingRef.current = new Set();
     setPending(new Set());
+    setOptimistic([]);
     setPins([]);
     setVersion(0);
     setLoadError(null);
@@ -515,6 +551,9 @@ function usePinnedChannelsState(): {
       if (!currentUserId || !collection) return;
       const requestUserId = currentUserId;
       beginPending(channelId);
+      // 応答を待たずに一覧へ反映する。応答（成功・失敗とも）が届いたら外し、確定した並びに任せる。
+      const optimisticPin: OptimisticPin = { channelId, pinned: true };
+      setOptimistic((current) => [...current, optimisticPin]);
       setWriteError(null);
       const requestGeneration = generation.current;
       const stale = () =>
@@ -554,6 +593,7 @@ function usePinnedChannelsState(): {
         fail(cause);
         if (channelPinsConflict(cause)) await fetchAuthoritative();
       } finally {
+        setOptimistic((current) => current.filter((operation) => operation !== optimisticPin));
         if (!stale()) endPending(channelId);
       }
     },
@@ -576,6 +616,8 @@ function usePinnedChannelsState(): {
       if (!currentUserId || !collection) return;
       const requestUserId = currentUserId;
       beginPending(channelId);
+      const optimisticPin: OptimisticPin = { channelId, pinned: false };
+      setOptimistic((current) => [...current, optimisticPin]);
       setWriteError(null);
       const requestGeneration = generation.current;
       const stale = () =>
@@ -615,6 +657,7 @@ function usePinnedChannelsState(): {
         fail(cause);
         if (channelPinsConflict(cause)) await fetchAuthoritative();
       } finally {
+        setOptimistic((current) => current.filter((operation) => operation !== optimisticPin));
         if (!stale()) endPending(channelId);
       }
     },
@@ -729,12 +772,16 @@ function usePinnedChannelsState(): {
     setWriteError(null);
   }, []);
 
-  const pinnedIds = useMemo(() => new Set(pins.map((pin) => pin.channel_id)), [pins]);
+  const shownPins = useMemo(
+    () => withOptimisticPins(pins, optimistic, currentUserId ?? ""),
+    [currentUserId, optimistic, pins],
+  );
+  const pinnedIds = useMemo(() => new Set(shownPins.map((pin) => pin.channel_id)), [shownPins]);
 
   const value = useMemo<PinnedChannelsValue>(
     () => ({
       available: Boolean(collection),
-      pins,
+      pins: shownPins,
       version,
       loading,
       pending,
@@ -756,9 +803,9 @@ function usePinnedChannelsState(): {
       pending,
       pinChannel,
       pinnedIds,
-      pins,
       refresh,
       reorderPins,
+      shownPins,
       unpinChannel,
       version,
       writeError,

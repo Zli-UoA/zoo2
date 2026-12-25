@@ -229,6 +229,12 @@ pub enum AppEvent {
     },
     /// ピン留めの並びの版（`GET /api/channel-pins` または書き込みの応答）。
     PinsVersion(i64),
+    /// ピン留め・解除の書き込みが終わった。`op` が最新の操作のときだけ、重ねた表示を片づける。
+    PinFinished {
+        channel_id: String,
+        op: u64,
+        succeeded: bool,
+    },
     /// チャンネルか DM を作った（#361）。開く。`encrypted` は応答の値。
     Created {
         /// 作成要求の番号。あとから別の作成を選んでいたら、古い応答では開かない。
@@ -266,6 +272,14 @@ pub enum Focus {
     Sidebar,
     Messages,
     Thread,
+}
+
+/// 応答待ちのピン留め・解除。`settled` は書き込みが成功し、Shape への反映を待っている状態。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct PendingPin {
+    pinned: bool,
+    op: u64,
+    settled: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -542,6 +556,9 @@ pub struct App {
     pub unread: HashSet<String>,
     /// ピン留めの並びの版。書き込みのたびに更新し、409 のときは取り直す。
     pub pin_version: i64,
+    /// 応答待ち（または Shape への反映待ち）のピン留め・解除。Store の並びに重ねて、操作の直後から表示する。
+    pin_pending: HashMap<String, PendingPin>,
+    pin_op_seq: u64,
     /// チャンネルごとに送信中の通知レベル。別チャンネルの操作では消さない。
     notification_level_pending: HashMap<String, NotificationLevel>,
     /// チャンネルごとの未完了の PATCH の数。0 になってはじめて Shape を正本に戻せる。
@@ -697,6 +714,8 @@ impl App {
             should_quit: false,
             unread: HashSet::new(),
             pin_version: 0,
+            pin_pending: HashMap::new(),
+            pin_op_seq: 0,
             notification_level_pending: HashMap::new(),
             notification_level_in_flight: HashMap::new(),
             notification_level_selected: HashMap::new(),
@@ -979,6 +998,13 @@ impl App {
                     }
                 } else {
                     self.store.apply(&id, batch);
+                }
+                if id == ShapeId::UserPinnedChannels && !self.pin_pending.is_empty() {
+                    // 書き込みが成功した操作は、Shape に反映されたら Store の並びに任せる。
+                    let store = &self.store;
+                    self.pin_pending.retain(|channel_id, pending| {
+                        !pending.settled || store.is_pinned(channel_id) != pending.pinned
+                    });
                 }
                 if is_notification_settings {
                     // 未完了の PATCH がある間は Store が一致しても選択値を消さない。
@@ -1601,6 +1627,23 @@ impl App {
                 );
             }
             AppEvent::PinsVersion(version) => self.pin_version = version,
+            AppEvent::PinFinished {
+                channel_id,
+                op,
+                succeeded,
+            } => {
+                if let Some(pending) = self.pin_pending.get_mut(&channel_id)
+                    && pending.op == op
+                {
+                    // 失敗したら重ねた表示を外して元に戻す。成功しても Shape が届くまでは重ねたままにし、
+                    // 応答と Shape の間で行が一瞬消えないようにする。
+                    if !succeeded || self.store.is_pinned(&channel_id) == pending.pinned {
+                        self.pin_pending.remove(&channel_id);
+                    } else {
+                        pending.settled = true;
+                    }
+                }
+            }
             AppEvent::TypingPollFinished => self.typing_poll.finish(
                 Instant::now(),
                 self.typing.values().any(|users| !users.is_empty()) || self.typing_sent.is_some(),
@@ -1987,18 +2030,18 @@ impl App {
         let mut items = Vec::new();
         // ピン留めは先頭に出す。アーカイブ中は通常の一覧だけに残す（アンアーカイブで戻る）。
         // 通常のチャンネルには、通常の一覧と同じスレッドを下に出す（DM には出さない）。
-        for pin in self.store.pinned_channels() {
-            let visible = self.store.channel(&pin.channel_id).is_some_and(|channel| {
+        for pin in self.shown_pinned_ids() {
+            let visible = self.store.channel(&pin).is_some_and(|channel| {
                 channel.deleted_at.is_none() && channel.archive_at.is_none()
             });
             if visible {
-                items.push(SidebarItem::Pinned(pin.channel_id.clone()));
+                items.push(SidebarItem::Pinned(pin.clone()));
                 let is_dm = self
                     .store
-                    .channel(&pin.channel_id)
+                    .channel(&pin)
                     .is_some_and(|channel| channel.is_dm);
                 if !is_dm {
-                    items.extend(self.thread_rows(&pin.channel_id, true));
+                    items.extend(self.thread_rows(&pin, true));
                 }
             }
         }
@@ -4167,13 +4210,42 @@ impl App {
         });
     }
 
+    /// 表示するピン留めの並び。Store の並びに、応答待ちの操作を重ねる。ピン留めはサーバーと同じく
+    /// 末尾に足し、解除はすぐ外す。
+    fn shown_pinned_ids(&self) -> Vec<String> {
+        let mut ids: Vec<String> = self
+            .store
+            .pinned_channels()
+            .into_iter()
+            .map(|pin| pin.channel_id.clone())
+            .filter(|id| {
+                self.pin_pending
+                    .get(id)
+                    .is_none_or(|pending| pending.pinned)
+            })
+            .collect();
+        let mut added: Vec<(&String, u64)> = self
+            .pin_pending
+            .iter()
+            .filter(|(id, pending)| pending.pinned && !ids.contains(id))
+            .map(|(id, pending)| (id, pending.op))
+            .collect();
+        added.sort_by_key(|(_, op)| *op);
+        ids.extend(added.into_iter().map(|(id, _)| id.clone()));
+        ids
+    }
+
     /// 選択中のチャンネルのピン留めを切り替える。409 のときは最新の版で 1 回やり直す。
+    /// 応答を待たずにサイドバーへ反映し、失敗したら元に戻す。
     fn toggle_pin(&mut self) {
         let Some(channel_id) = self.selected_sidebar_channel() else {
             self.notify("チャンネルを選んでください");
             return;
         };
-        let pinned = self.store.is_pinned(&channel_id);
+        let pinned = match self.pin_pending.get(&channel_id) {
+            Some(pending) => pending.pinned,
+            None => self.store.is_pinned(&channel_id),
+        };
         if !pinned && let Some(channel) = self.store.channel(&channel_id) {
             // アーカイブ中・削除済みは新しくピン留めできない。サーバーと同じ条件を
             // 先に確かめ、押しただけで API を送らない。ピン済みなら解除できる。
@@ -4202,6 +4274,16 @@ impl App {
                 return;
             }
         }
+        self.pin_op_seq += 1;
+        let op = self.pin_op_seq;
+        self.pin_pending.insert(
+            channel_id.clone(),
+            PendingPin {
+                pinned: !pinned,
+                op,
+                settled: false,
+            },
+        );
         let api = self.api.clone();
         let tx = self.app_tx.clone();
         let version = self.pin_version;
@@ -4212,30 +4294,47 @@ impl App {
                 "ピン留め"
             },
             async move {
-                let result = if pinned {
-                    api.unpin_channel(&channel_id, version).await
-                } else {
-                    api.pin_channel(&channel_id, version).await
-                };
-                match result {
-                    Ok(version) => {
-                        let _ = tx.send(AppEvent::PinsVersion(version));
-                        Ok(())
-                    }
-                    Err(err) if ApiError::has_code(&err, "CHANNEL_PINS_CONFLICT") => {
-                        let latest = api.channel_pins().await?;
-                        let version = if pinned {
-                            api.unpin_channel(&channel_id, latest.version).await?
-                        } else {
-                            api.pin_channel(&channel_id, latest.version).await?
-                        };
-                        let _ = tx.send(AppEvent::PinsVersion(version));
-                        Ok(())
-                    }
-                    Err(err) => Err(err),
-                }
+                let outcome = Self::pin_write(&api, &tx, &channel_id, pinned, version).await;
+                let _ = tx.send(AppEvent::PinFinished {
+                    channel_id,
+                    op,
+                    succeeded: outcome.is_ok(),
+                });
+                outcome
             },
         );
+    }
+
+    /// ピン留め・解除を送る。409 のときは最新の版で 1 回やり直す。
+    async fn pin_write(
+        api: &ApiClient,
+        tx: &mpsc::UnboundedSender<AppEvent>,
+        channel_id: &str,
+        pinned: bool,
+        version: i64,
+    ) -> anyhow::Result<()> {
+        let result = if pinned {
+            api.unpin_channel(channel_id, version).await
+        } else {
+            api.pin_channel(channel_id, version).await
+        };
+        match result {
+            Ok(version) => {
+                let _ = tx.send(AppEvent::PinsVersion(version));
+                Ok(())
+            }
+            Err(err) if ApiError::has_code(&err, "CHANNEL_PINS_CONFLICT") => {
+                let latest = api.channel_pins().await?;
+                let version = if pinned {
+                    api.unpin_channel(channel_id, latest.version).await?
+                } else {
+                    api.pin_channel(channel_id, latest.version).await?
+                };
+                let _ = tx.send(AppEvent::PinsVersion(version));
+                Ok(())
+            }
+            Err(err) => Err(err),
+        }
     }
 
     /// 選択中のピン留めを `delta` だけ動かす。409 のときは最新の版で 1 回やり直し、
@@ -7134,6 +7233,48 @@ mod tests {
         app.focus = Focus::Sidebar;
         app.sidebar_index = 0;
         (app, rx)
+    }
+
+    #[tokio::test]
+    async fn unpinning_hides_the_pin_before_the_response_and_restores_it_on_failure() {
+        use wiremock::{
+            Mock, MockServer, ResponseTemplate,
+            matchers::{method, path},
+        };
+        let server = MockServer::start().await;
+        Mock::given(method("DELETE"))
+            .and(path("/api/channel-pins/c1"))
+            .respond_with(ResponseTemplate::new(500))
+            .mount(&server)
+            .await;
+        let (mut app, mut rx) = pinned_test_app(&server);
+        assert_eq!(app.sidebar_items()[0], SidebarItem::Pinned("c1".into()));
+
+        app.on_terminal_event(Event::Key(KeyEvent::new(
+            KeyCode::Char('p'),
+            KeyModifiers::NONE,
+        )));
+        // 応答を待たずに、ピンの行から外す。
+        assert!(
+            !app.sidebar_items()
+                .contains(&SidebarItem::Pinned("c1".into()))
+        );
+
+        let mut finished = false;
+        for _ in 0..100 {
+            match tokio::time::timeout(Duration::from_millis(50), rx.recv()).await {
+                Ok(Some(event @ AppEvent::PinFinished { .. })) => {
+                    app.on_app_event(event);
+                    finished = true;
+                    break;
+                }
+                Ok(Some(_)) => {}
+                _ => break,
+            }
+        }
+        assert!(finished);
+        // 失敗したので、元の位置に戻る。
+        assert_eq!(app.sidebar_items()[0], SidebarItem::Pinned("c1".into()));
     }
 
     #[tokio::test]
