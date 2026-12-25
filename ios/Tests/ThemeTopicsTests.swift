@@ -120,8 +120,10 @@ struct ThemeTopicsTests {
         _ = try await sync.storeRecovery(ThemeTopicRegistry(topics: [ThemeTopic(prefix: "dev_", name: "控え")]),
                                          key: "rest:api/workspace/theme-topics")
         let client = NativeChatClient(api: harness.api, sync: sync)
+        let empty = Mutex(false)
         harness.stub { request in
             #expect(request.url?.path == "/api/workspace/theme-topics")
+            if empty.withLock({ $0 }) { return (200, [:], Data(#"{"topics":[]}"#.utf8)) }
             return (200, [:], Data(#"{"topics":[{"prefix":"dev_","name":"最新"}]}"#.utf8))
         }
         // 共有ユーザーの控えがないため、一覧全体の復元（`cachedWorkspace()`）はできない。
@@ -139,5 +141,14 @@ struct ThemeTopicsTests {
                                      key: "rest:api/workspace/theme-topics")
         await workspace.restoreCachedThemeTopics()
         #expect(workspace.themeTopics == [ThemeTopic(prefix: "dev_", name: "最新")])
+
+        // サーバーで全件削除された（空の一覧）後も、控えでフォルダを戻さない。
+        empty.withLock { $0 = true }
+        await workspace.loadThemeTopics()
+        #expect(workspace.themeTopics.isEmpty)
+        try await sync.storeRecovery(ThemeTopicRegistry(topics: [ThemeTopic(prefix: "dev_", name: "古い")]),
+                                     key: "rest:api/workspace/theme-topics")
+        await workspace.restoreCachedThemeTopics()
+        #expect(workspace.themeTopics.isEmpty)
     }
 }

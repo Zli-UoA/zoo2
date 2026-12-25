@@ -542,6 +542,8 @@ final class WorkspaceStore {
 
     func run() async {
         if !hasLoaded {
+            // 一覧全体の控えを読めたときは、テーマトピックの控えも読み済み（同じキーを読み直さない）。
+            var restoredWorkspace = false
             do {
                 let epoch = channelGeneration
                 if let cached = try await client.cachedWorkspace(), active, !hasLoaded, !Task.isCancelled,
@@ -554,6 +556,7 @@ final class WorkspaceStore {
                     readStateRevision = UUID()
                     applyListedMemberships(cached.readStates)
                     hasLoaded = true
+                    restoredWorkspace = true
                     onPeopleChanged?()
                 } else if let cachedPeople = try await client.cachedPeople(), active, !hasLoaded, !Task.isCancelled,
                           channelGeneration == epoch {
@@ -561,7 +564,7 @@ final class WorkspaceStore {
                     onPeopleChanged?()
                 }
             } catch { report(error) }
-            await restoreCachedThemeTopics()
+            if !restoredWorkspace { await restoreCachedThemeTopics() }
         }
         while active, !Task.isCancelled {
             await refresh()
@@ -638,19 +641,19 @@ final class WorkspaceStore {
         }
     }
 
-    /// テーマトピックを読み直す。前面に戻ったときと、一覧を引っ張って更新したときに呼ぶ（Web の表示切替・Android の再接続と同じ契機）。
-    /// 変更は管理者の操作に限られるため、定期的には取り直さない。
     /// 保存済みのテーマトピックで、取得を待たずにフォルダへ分ける。
     /// 共有ユーザーなど他の控えがなく一覧を復元できなかったときも、テーマトピックだけは使う。
     /// 取得済みの結果は、古い控えで上書きしない。
     func restoreCachedThemeTopics() async {
-        guard active, !hasFetchedThemeTopics, themeTopics.isEmpty else { return }
+        guard active, !hasFetchedThemeTopics, themeTopics.isEmpty, !Task.isCancelled else { return }
         let token = sessionToken
         guard let cached = try? await client.cachedThemeTopics(), active, sessionToken == token,
-              !hasFetchedThemeTopics, themeTopics.isEmpty else { return }
+              !Task.isCancelled, !hasFetchedThemeTopics, themeTopics.isEmpty else { return }
         themeTopics = cached.validTopics
     }
 
+    /// テーマトピックを読み直す。前面に戻ったときと、一覧を引っ張って更新したときに呼ぶ（Web の表示切替・Android の再接続と同じ契機）。
+    /// 変更は管理者の操作に限られるため、定期的には取り直さない。
     func loadThemeTopics() async {
         guard active else { return }
         if let running = themeTopicsTask {
