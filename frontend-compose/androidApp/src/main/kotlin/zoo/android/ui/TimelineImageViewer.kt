@@ -4,7 +4,19 @@ import androidx.compose.animation.core.animate
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.gestures.awaitEachGesture
+import androidx.compose.foundation.gestures.awaitFirstDown
+import androidx.compose.foundation.gestures.calculateCentroid
+import androidx.compose.foundation.gestures.calculatePan
+import androidx.compose.foundation.gestures.calculateZoom
+import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.gestures.Orientation
+import androidx.compose.ui.draw.clipToBounds
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.input.pointer.PointerEventPass
+import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.unit.IntSize
 import androidx.compose.foundation.gestures.draggable
 import androidx.compose.foundation.gestures.rememberDraggableState
 import androidx.compose.foundation.layout.*
@@ -65,17 +77,18 @@ internal fun TimelineImagePages(
     val pager = rememberPagerState(initialPage = selection.initialPage) { selection.items.size }
     val revealed = remember(selection) { mutableStateMapOf(selection.initialPage to true) }
     var offset by remember(selection) { mutableFloatStateOf(0f) }
+    val zoom = remember(selection, pager.currentPage) { ImageZoom() }
     val closeLabel = androidLabel("common.close", "閉じる")
     BoxWithConstraints(Modifier.fillMaxSize().testTag("timeline-image-viewer")) {
         val height = with(LocalDensity.current) { maxHeight.toPx().coerceAtLeast(1f) }
         val drag = rememberDraggableState { delta -> offset = (offset + delta).coerceIn(-height, height) }
         Box(Modifier.matchParentSize().background(Color.Black.copy(alpha = 1f - (abs(offset) / height).coerceIn(0f, 1f))))
         HorizontalPager(
-            state = pager, beyondViewportPageCount = 1, pageSpacing = 12.dp,
+            state = pager, userScrollEnabled = zoom.scale == 1f, beyondViewportPageCount = 1, pageSpacing = 12.dp,
             modifier = Modifier.matchParentSize()
                 .offset { IntOffset(0, offset.roundToInt()) }
-                .draggable(drag, Orientation.Vertical, onDragStopped = {
-                    val exits = abs(offset) >= height * 0.22f
+                .draggable(drag, Orientation.Vertical, enabled = zoom.scale == 1f, onDragStopped = {
+                    val exits = zoom.scale == 1f && abs(offset) >= height * 0.22f
                     if (exits) {
                         animate(offset, sign(offset) * height) { value, _ -> offset = value }
                         dismiss()
@@ -127,7 +140,11 @@ internal fun TimelineImagePages(
             val blur = rememberMediaBlurHash(image.blurhash.takeIf { bitmap == null && !denied })
             Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
                 if (bitmap != null) {
-                    Image(bitmap, image.name, Modifier.fillMaxSize().testTag("viewer-image-$index"), contentScale = ContentScale.Fit)
+                    val current = index == pager.currentPage
+                    DisposableEffect(current, zoom) { onDispose { if (current) zoom.reset() } }
+                    Image(bitmap, image.description ?: image.name, Modifier.fillMaxSize().testTag("viewer-image-$index")
+                        .then(if (current) Modifier.zoomableImage(zoom, bitmap) else Modifier),
+                        contentScale = ContentScale.Fit)
                 } else {
                     blur?.let {
                         BoxWithConstraints(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
@@ -177,3 +194,59 @@ private data class ViewerImage(
     val preview: ImageBitmap? = null,
     val failed: Boolean = false,
 )
+
+private class ImageZoom {
+    var scale by mutableFloatStateOf(1f)
+        private set
+    var translation by mutableStateOf(Offset.Zero)
+        private set
+
+    fun reset() {
+        scale = 1f
+        translation = Offset.Zero
+    }
+
+    fun transform(view: IntSize, image: ImageBitmap, focus: Offset, factor: Float, pan: Offset) {
+        val next = (scale * factor).coerceIn(1f, 4f)
+        val center = Offset(view.width / 2f, view.height / 2f)
+        val moved = translation + pan + (focus - center - translation) * (1f - next / scale)
+        val fit = minOf(view.width.toFloat() / image.width, view.height.toFloat() / image.height)
+        val x = (image.width * fit * next / 2 - center.x).coerceAtLeast(0f)
+        val y = (image.height * fit * next / 2 - center.y).coerceAtLeast(0f)
+        translation = Offset(moved.x.coerceIn(-x, x), moved.y.coerceIn(-y, y))
+        scale = next
+    }
+}
+
+private fun Modifier.zoomableImage(zoom: ImageZoom, bitmap: ImageBitmap) = clipToBounds()
+    .pointerInput(zoom, bitmap) {
+        detectTapGestures(onDoubleTap = { point ->
+            if (zoom.scale > 1f) zoom.reset() else zoom.transform(size, bitmap, point, 2f, Offset.Zero)
+        })
+    }
+    .pointerInput(zoom, bitmap) {
+        awaitEachGesture {
+            awaitFirstDown(requireUnconsumed = false, pass = PointerEventPass.Initial)
+            // 等倍に戻ったあとも、最後の指が離れるまでページ送りや閉じる操作に渡さない。
+            var pinching = false
+            do {
+                val event = awaitPointerEvent(PointerEventPass.Initial)
+                if (event.changes.count { it.pressed } >= 2) pinching = true
+                if (pinching || zoom.scale > 1f) {
+                    val focus = event.calculateCentroid(useCurrent = false)
+                    if (focus != Offset.Unspecified && event.changes.any { it.pressed }) {
+                        zoom.transform(size, bitmap, focus, event.calculateZoom(), event.calculatePan())
+                    }
+                    if (pinching || event.changes.any { it.position != it.previousPosition }) {
+                        event.changes.forEach { it.consume() }
+                    }
+                }
+            } while (event.changes.any { it.pressed })
+        }
+    }
+    .graphicsLayer {
+        scaleX = zoom.scale
+        scaleY = zoom.scale
+        translationX = zoom.translation.x
+        translationY = zoom.translation.y
+    }

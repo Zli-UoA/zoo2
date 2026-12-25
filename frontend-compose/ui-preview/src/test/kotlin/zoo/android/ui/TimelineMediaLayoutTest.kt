@@ -45,4 +45,25 @@ class TimelineMediaLayoutTest {
             assertEquals(image, opened)
         }
     }
+
+    @Test
+    fun zoomKeepsDragsOnTheImageUntilReset() {
+        val bitmap = Bitmap.createBitmap(100, 100, Bitmap.Config.ARGB_8888).asImageBitmap()
+        var closed = false
+        ui.setContent {
+            CompositionLocalProvider(LocalTimelineImage provides { bitmap }) {
+                TimelineImagePages(TimelineMediaSelection(images.take(2), 0)) { closed = true }
+            }
+        }
+        val first = ui.onNodeWithTag("viewer-image-0")
+        first.performTouchInput { doubleClick() }
+        first.performTouchInput { swipeLeft() }
+        first.performTouchInput { swipeDown() }
+        first.assertIsDisplayed()
+        ui.runOnIdle { assertEquals(false, closed) }
+        first.performTouchInput { doubleClick() }
+        first.performTouchInput { swipeLeft() }
+        ui.onNodeWithTag("viewer-image-1").assertIsDisplayed().performTouchInput { swipeDown() }
+        ui.runOnIdle { assertEquals(true, closed) }
+    }
 }
