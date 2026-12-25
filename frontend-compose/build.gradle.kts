@@ -176,12 +176,19 @@ if (androidEnabled) {
                 include("crates/$crate/src/**", "crates/$crate/Cargo.*", "crates/$crate/build.rs", "crates/$crate/uniffi.toml")
             }
         }).withPathSensitivity(PathSensitivity.RELATIVE)
-        // Keep Cargo configuration scopes distinct even when their filenames match.
-        val configDirs = listOf(File(cargoHome), rootDir.parentFile.resolve(".cargo"),
-            cryptoCrate.parentFile.resolve(".cargo"), cryptoCrate.resolve(".cargo"))
-        configDirs.forEachIndexed { index, dir ->
-            inputs.files(dir.resolve("config"), dir.resolve("config.toml"))
-                .withPropertyName("cargoConfig$index").withPathSensitivity(PathSensitivity.RELATIVE)
+        // The closest ancestor takes precedence. Keep its distance in the key, but
+        // ignore empty scopes so relocating the checkout alone does not invalidate it.
+        fun trackConfig(scope: String, dir: File) {
+            val files = listOf(dir.resolve("config"), dir.resolve("config.toml"))
+            if (files.any { it.isFile }) {
+                inputs.files(files).withPropertyName(scope).withPathSensitivity(PathSensitivity.RELATIVE)
+            }
+        }
+        val home = File(cargoHome).canonicalFile
+        trackConfig("cargoHomeConfig", home)
+        generateSequence(cryptoCrate) { it.parentFile }.forEachIndexed { depth, ancestor ->
+            val dir = ancestor.resolve(".cargo")
+            if (dir != home) trackConfig("cargoConfigDepth$depth", dir)
         }
         inputs.property("cargo", cargoVersion)
         inputs.property("rustc", rustVersion)
