@@ -225,8 +225,6 @@ export const Home: Story = {
 };
 export const MobileHome: Story = { ...Home, globals: { viewport: { value: "mobile" } } };
 
-let apubNotificationRequests = 0;
-
 export const FederatedUnread: Story = {
   ...Home,
   parameters: {
@@ -243,34 +241,22 @@ export const FederatedUnread: Story = {
 };
 
 /**
- * 設定で「ホームを表示」をオフにすると、左のレールからホームを外す。ActivityPub の通知の取得と
- * 件数も止める（未読のフォローリクエストがあってもレールの件数に入れない）。
+ * 設定で「ホームを表示」をオフにすると、左のレールからホームを外す（ActivityPub の通知の取得を止めることは
+ * useUnifiedNotifications.integration.test.ts で確かめる）。
  */
 export const HomeHidden: Story = {
   tags: ["capture"],
   beforeEach: () => {
     localStorage.setItem("zoo:onboarding:v1:user-alice", "done");
     localStorage.setItem(HOME_VISIBLE_STORAGE_KEY, "false");
-    apubNotificationRequests = 0;
     clearChannelSnapshotCaches();
     clearStoredPaneLayout();
   },
-  parameters: {
-    msw: {
-      handlers: [
-        http.get("*/api/activitypub/notifications", () => {
-          apubNotificationRequests++;
-          return HttpResponse.json({ items: activityPubNotifications, unread_count: 3 });
-        }),
-      ],
-    },
-  },
+  parameters: { a11y: { test: "error" } },
   play: playForImplementation(async () => {
     const nav = (await screen.findByRole("link", { name: "検索" })).closest("nav")!;
     await expect(within(nav).getByRole("link", { name: "チャンネル" })).toBeVisible();
     await expect(nav.querySelector('a[href="/home"]')).not.toBeInTheDocument();
-    await new Promise((resolve) => setTimeout(resolve, 300));
-    await expect(apubNotificationRequests).toBe(0);
   }),
 };
 

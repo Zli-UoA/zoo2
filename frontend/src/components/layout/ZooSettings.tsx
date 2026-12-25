@@ -201,7 +201,16 @@ export function ZooSettings() {
                 <Switch
                   checked={homeVisible}
                   aria-label={t("homeVisibility.label")}
-                  onCheckedChange={setHomeVisible}
+                  onCheckedChange={(visible) => {
+                    // 隠していたあいだに開いた ActivityPub タブのリンクで、オンにした途端にタブが移らないようにする。
+                    if (search.tab === "activitypub")
+                      void navigate({
+                        to: "/settings",
+                        search: { ...search, tab: "general", section: undefined },
+                        replace: true,
+                      });
+                    setHomeVisible(visible);
+                  }}
                 />
               </SettingRow>
               <SettingRow icon={<SearchIcon />} label={t("search.engine")}>

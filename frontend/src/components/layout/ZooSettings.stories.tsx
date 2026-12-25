@@ -87,6 +87,13 @@ export const HomeHiddenActivityPubLink: Story = {
       "aria-selected",
       "true",
     );
+    // オンに戻しても、操作中の一般タブのままにする。
+    await userEvent.click(screen.getByRole("switch", { name: "ホームを表示" }));
+    await expect(await screen.findByRole("tab", { name: "ActivityPub" })).toBeVisible();
+    await expect(screen.getByRole("tab", { name: "一般" })).toHaveAttribute(
+      "aria-selected",
+      "true",
+    );
   }),
 };
 /** OIDC ログイン中は、一般タブにログアウトが出る（左レールにはない）。 */

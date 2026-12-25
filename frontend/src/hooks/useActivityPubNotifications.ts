@@ -35,7 +35,7 @@ export function useActivityPubNotifications(enabled = true) {
   const [data, setData] = useState<NotificationPage>(emptyPage);
   const snapshot = useRef(data);
   snapshot.current = data;
-  const [loading, setLoading] = useState(enabled);
+  const [loading, setLoading] = useState(true);
   const [loadingMore, setLoadingMore] = useState(false);
   const [error, setError] = useState(false);
   const request = useRef<AbortController | null>(null);
@@ -48,7 +48,7 @@ export function useActivityPubNotifications(enabled = true) {
   const gap = useRef<{ anchors: Set<string>; resume: string | null | undefined } | null>(null);
   const readRevision = useRef(0);
   const refresh = useCallback((): Promise<void> => {
-    if (lifetime.current?.signal.aborted) return Promise.resolve();
+    if (!enabled || !lifetime.current || lifetime.current.signal.aborted) return Promise.resolve();
     if (olderRequest.current) {
       deferred.current = true;
       return Promise.resolve();
@@ -155,10 +155,20 @@ export function useActivityPubNotifications(enabled = true) {
     });
     refreshTask.current = task;
     return task;
-  }, [client]);
+  }, [client, enabled]);
   const schedule = useRef<() => void>(() => {});
   useEffect(() => {
-    if (!enabled) return;
+    if (!enabled) {
+      // 隠したら、前に取得した通知・件数・続きの位置を捨てる。オンに戻すと最初から取り直す。
+      snapshot.current = emptyPage;
+      visibleIds.current.clear();
+      pendingReads.current.clear();
+      setData(emptyPage);
+      setError(false);
+      setLoading(true);
+      setLoadingMore(false);
+      return;
+    }
     lifetime.current = new AbortController();
     const scheduler = coalescedRefresh(() =>
       document.visibilityState === "hidden" ? undefined : refresh(),
@@ -279,6 +289,7 @@ export function useActivityPubNotifications(enabled = true) {
     [client, refresh, enabled],
   );
   const act = async (path: string, body: unknown) => {
+    if (!enabled) return;
     await client.request(path, { method: "POST", body });
     await refresh();
   };
