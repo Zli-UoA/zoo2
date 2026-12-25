@@ -1,4 +1,4 @@
-use std::{future, time::Duration};
+use std::time::Duration;
 
 use super::{Descriptor, Mode, Workers, worker};
 use crate::{
@@ -56,7 +56,8 @@ pub(super) async fn run_dedicated() -> anyhow::Result<()> {
             Some(Duration::from_secs(45)),
             activitypub::worker_until(db.clone(), workers.subscribe()),
         );
-        Ok((listener, workers, serve_bridge(db, socket, tls)))
+        let bridge = serve_bridge(db, socket, tls, workers.subscribe());
+        Ok((listener, workers, bridge))
     })
     .await
 }
@@ -65,17 +66,20 @@ async fn serve_bridge(
     _db: toasty::Db,
     socket: Option<std::path::PathBuf>,
     tls: Option<activitypub::bridge::tls::Listener>,
+    stop: tokio::sync::watch::Receiver<bool>,
 ) -> anyhow::Result<()> {
     if let Some(listener) = tls {
         axum::serve(
             listener,
             activitypub::bridge::router(_db.clone()).merge(crate::outbound_http::zap_router(_db)),
         )
+        .with_graceful_shutdown(worker::wait_for_stop(stop))
         .await?;
         return Ok(());
     }
     let Some(path) = socket else {
-        return future::pending().await;
+        worker::wait_for_stop(stop).await;
+        return Ok(());
     };
     #[cfg(unix)]
     {
@@ -90,7 +94,9 @@ async fn serve_bridge(
             }
         }
         let listener = tokio::net::UnixListener::bind(path)?;
-        axum::serve(listener, activitypub::bridge::router(_db)).await?;
+        axum::serve(listener, activitypub::bridge::router(_db))
+            .with_graceful_shutdown(worker::wait_for_stop(stop))
+            .await?;
         Ok(())
     }
     #[cfg(not(unix))]

@@ -34,7 +34,7 @@ fn files(mode: &str, other_mode: &str) -> anyhow::Result<Option<[Vec<u8>; 3]>> {
 }
 
 pub fn client_from_env() -> anyhow::Result<Option<(reqwest::Client, reqwest::Url)>> {
-    let Some([ca, mut cert, key]) = files(URL, BIND)? else {
+    let Some([ca, cert, key]) = files(URL, BIND)? else {
         return Ok(None);
     };
     let origin =
@@ -49,30 +49,42 @@ pub fn client_from_env() -> anyhow::Result<Option<(reqwest::Client, reqwest::Url
             && origin.query().is_none(),
         "{URL} requires an HTTPS origin with a DNS hostname"
     );
-    cert.push(b'\n');
-    cert.extend_from_slice(&key);
-    let mut builder = reqwest::Client::builder()
+    Ok(Some((client_builder(&ca, &cert, &key)?.build()?, origin)))
+}
+
+fn peer_ca(pem: &[u8]) -> anyhow::Result<rustls::pki_types::CertificateDer<'static>> {
+    let mut pem = pem;
+    let mut roots = rustls_pemfile::certs(&mut pem);
+    let root = roots
+        .next()
+        .transpose()?
+        .context("missing federation peer CA")?;
+    ensure!(
+        roots.next().is_none(),
+        "{CA} requires exactly one generation-specific CA certificate"
+    );
+    Ok(root)
+}
+
+fn client_builder(ca: &[u8], cert: &[u8], key: &[u8]) -> anyhow::Result<reqwest::ClientBuilder> {
+    let mut identity = cert.to_vec();
+    identity.push(b'\n');
+    identity.extend_from_slice(key);
+    Ok(reqwest::Client::builder()
         .no_proxy()
         .tls_built_in_root_certs(false)
-        .identity(reqwest::Identity::from_pem(&cert)?)
+        .add_root_certificate(reqwest::Certificate::from_der(peer_ca(ca)?.as_ref())?)
+        .identity(reqwest::Identity::from_pem(&identity)?)
         .redirect(reqwest::redirect::Policy::none())
         .retry(reqwest::retry::never())
         .pool_max_idle_per_host(8)
         .connect_timeout(Duration::from_secs(3))
-        .timeout(Duration::from_secs(22));
-    let roots = reqwest::Certificate::from_pem_bundle(&ca)?;
-    ensure!(!roots.is_empty(), "{CA} requires a CA certificate");
-    for root in roots {
-        builder = builder.add_root_certificate(root);
-    }
-    Ok(Some((builder.build()?, origin)))
+        .timeout(Duration::from_secs(22)))
 }
 
 fn acceptor(ca: &[u8], cert: &[u8], key: &[u8]) -> anyhow::Result<TlsAcceptor> {
     let mut roots = rustls::RootCertStore::empty();
-    for certificate in rustls_pemfile::certs(&mut &*ca) {
-        roots.add(certificate?)?;
-    }
+    roots.add(peer_ca(ca)?)?;
     let provider = Arc::new(rustls::crypto::ring::default_provider());
     let verifier = rustls::server::WebPkiClientVerifier::builder_with_provider(
         Arc::new(roots),
@@ -215,7 +227,7 @@ mod tests {
         let (other_ca, other_key) = issue(None, false);
         let (untrusted, untrusted_key) = issue(Some((&other_ca, &other_key)), false);
         let ca_pem = ca.to_pem()?;
-        let acceptor = acceptor(
+        let initial = acceptor(
             &ca_pem,
             &server.to_pem()?,
             &server_key.private_key_to_pem_pkcs8()?,
@@ -224,7 +236,7 @@ mod tests {
         let url = format!("https://localhost:{}/federation", tcp.local_addr()?.port());
         let listener = Listener {
             tcp,
-            acceptor,
+            acceptor: initial,
             pending: FuturesUnordered::new(),
         };
         let router =
@@ -252,6 +264,38 @@ mod tests {
         assert!(unknown.post(&url).send().await.is_err());
         let trusted = builder()?.identity(identity(client, client_key)?).build()?;
         assert_eq!(trusted.post(&url).send().await?.text().await?, "accepted");
+        let (replacement_client, replacement_key) = issue(Some((&ca, &ca_key)), false);
+        let new_server_trust = client_builder(
+            &other_ca.to_pem()?,
+            &replacement_client.to_pem()?,
+            &replacement_key.private_key_to_pem_pkcs8()?,
+        )?
+        .build()?;
+        assert!(new_server_trust.post(&url).send().await.is_err());
+        server.abort();
+        // Restart the listener with a fresh client CA, while keeping the old leaf valid.
+        let new_ca = other_ca.to_pem()?;
+        let mut mixed = ca_pem.clone();
+        mixed.extend_from_slice(&new_ca);
+        assert!(peer_ca(&mixed).is_err());
+        let (server_cert, server_key) = issue(Some((&ca, &ca_key)), true);
+        let tls = acceptor(
+            &new_ca,
+            &server_cert.to_pem()?,
+            &server_key.private_key_to_pem_pkcs8()?,
+        )?;
+        let tcp = TcpListener::bind("127.0.0.1:0").await?;
+        let url = format!("https://localhost:{}/federation", tcp.local_addr()?.port());
+        let listener = Listener {
+            tcp,
+            acceptor: tls,
+            pending: FuturesUnordered::new(),
+        };
+        let router =
+            axum::Router::new().route("/federation", axum::routing::post(|| async { "rotated" }));
+        let server = tokio::spawn(async move { axum::serve(listener, router).await });
+        assert!(trusted.post(&url).send().await.is_err());
+        assert_eq!(unknown.post(&url).send().await?.text().await?, "rotated");
         server.abort();
         Ok(())
     }

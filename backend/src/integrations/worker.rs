@@ -129,17 +129,37 @@ where
                 .collect(),
         );
         tracing::info!(addr = %listener.local_addr()?, service, "Integration worker listening");
-        let result = tokio::select! {
-            result = axum::serve(listener, app) => result.map_err(anyhow::Error::from),
-            result = bridge => result,
-            () = shutdown_signal() => Ok(()),
-        };
-        let drained = workers.finish().await;
-        result.and(drained)
+        tokio::pin!(bridge);
+        tokio::select! {
+            result = axum::serve(listener, app) => result.map_err(anyhow::Error::from).and(workers.finish().await),
+            result = &mut bridge => result.and(workers.finish().await),
+            () = shutdown_signal() => drain_rpc_and_workers(bridge, workers).await,
+        }
     }
     .await;
     telemetry.shutdown().await;
     result
+}
+
+const RPC_DRAIN: Duration = Duration::from_secs(22);
+
+pub(super) async fn wait_for_stop(mut stop: watch::Receiver<bool>) {
+    let _ = stop.wait_for(|stopping| *stopping).await;
+}
+
+async fn drain_rpc_and_workers(
+    bridge: impl Future<Output = anyhow::Result<()>>,
+    workers: Workers,
+) -> anyhow::Result<()> {
+    workers.stop.send_replace(true);
+    let (rpc, drained) = tokio::join!(tokio::time::timeout(RPC_DRAIN, bridge), workers.finish());
+    match rpc {
+        Ok(result) => result.and(drained),
+        Err(_) => {
+            tracing::warn!("Integration RPC drain timed out");
+            drained
+        }
+    }
 }
 
 pub async fn shutdown_signal() {
@@ -165,6 +185,53 @@ pub async fn shutdown_signal() {
 mod tests {
     use super::*;
     use tower::ServiceExt;
+
+    #[tokio::test]
+    async fn shutdown_allows_an_accepted_rpc_to_finish() -> anyhow::Result<()> {
+        let workers = Workers::new();
+        let stop = workers.subscribe();
+        let (started, mut accepted) = tokio::sync::mpsc::channel(1);
+        let router = Router::new().route(
+            "/rpc",
+            get(move || {
+                let started = started.clone();
+                let stop = stop.clone();
+                async move {
+                    started.send(()).await.unwrap();
+                    wait_for_stop(stop).await;
+                    "completed"
+                }
+            }),
+        );
+        let tcp = TcpListener::bind("127.0.0.1:0").await?;
+        let url = format!("http://{}/rpc", tcp.local_addr()?);
+        let bridge =
+            axum::serve(tcp, router).with_graceful_shutdown(wait_for_stop(workers.subscribe()));
+        let request = async {
+            let response = reqwest::Client::builder()
+                .no_proxy()
+                .build()?
+                .get(url)
+                .send()
+                .await?;
+            assert_eq!(response.text().await?, "completed");
+            Ok::<(), anyhow::Error>(())
+        };
+        let service = async {
+            let mut bridge = std::pin::pin!(std::future::IntoFuture::into_future(bridge));
+            tokio::select! {
+                result = &mut bridge => anyhow::bail!("RPC stopped before accepting request: {result:?}"),
+                _ = accepted.recv() => {}
+            }
+            drain_rpc_and_workers(async { Ok(bridge.await?) }, workers).await
+        };
+        let (sent, drained) = tokio::time::timeout(Duration::from_secs(3), async {
+            tokio::join!(request, service)
+        })
+        .await?;
+        sent?;
+        drained
+    }
 
     #[tokio::test]
     async fn probe_tracks_all_loop_lifetimes() {
