@@ -23,7 +23,6 @@ internal class DeviceAuth(
     private val http: HttpClient,
     private val persistRefresh: (String?) -> Unit = {},
     private val consumeRefresh: () -> Unit = { persistRefresh(null) },
-    private val readDiscovery: (suspend (String) -> Row)? = null,
     private val onExpired: (DeviceAuth) -> Unit = {},
 ) {
     private var token = ""
@@ -42,16 +41,7 @@ internal class DeviceAuth(
         }
         clientId = client
         resource = audience
-        val discovery = readDiscovery?.invoke(issuer) ?: run {
-            val response = http.get("${issuer.trimEnd('/')}/.well-known/openid-configuration")
-            if (response.status.value !in 200..299) {
-                val status = response.status.value
-                throw LoginFailure("認証先の設定を取得できません (HTTP $status)") {
-                    it.t("android.login.discoveryFailed", "status" to "$status")
-                }
-            }
-            response.loginJson(LoginStep.Discovery)
-        }
+        val discovery = readOidcDiscovery(http, issuer)
         if (discovery.text("issuer").trimEnd('/') != issuer.trimEnd('/')) {
             throw LoginSettingsInvalid("issuer が一致しません") { it.t("android.login.issuerMismatch") }
         }

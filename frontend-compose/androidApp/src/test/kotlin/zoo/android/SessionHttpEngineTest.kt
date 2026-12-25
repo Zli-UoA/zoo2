@@ -4,10 +4,11 @@ import io.ktor.client.HttpClient
 import io.ktor.client.plugins.HttpTimeout
 import io.ktor.client.plugins.timeout
 import io.ktor.client.request.get
-import io.ktor.client.request.post
+import io.ktor.client.request.forms.submitForm
 import io.ktor.client.statement.bodyAsText
 import io.ktor.http.HttpProtocolVersion
-import java.net.ConnectException
+import io.ktor.http.parameters
+import java.net.InetSocketAddress
 import java.net.InetAddress
 import java.net.Proxy
 import java.util.concurrent.CountDownLatch
@@ -22,6 +23,8 @@ import kotlinx.coroutines.async
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withTimeout
 import kotlinx.coroutines.withContext
+import okhttp3.Call
+import okhttp3.EventListener
 import okhttp3.mockwebserver.Dispatcher
 import okhttp3.mockwebserver.MockResponse
 import okhttp3.mockwebserver.MockWebServer
@@ -60,31 +63,69 @@ class SessionHttpEngineTest {
     }
 
     @Test
-    fun loginUserLookupFallsBackToAnotherAddressWhileTokenPostDoesNot() = runBlocking {
-        val unavailableAddress = InetAddress.getByAddress(byteArrayOf(127, 0, 0, 2))
-        val workingAddress = InetAddress.getByAddress(byteArrayOf(127, 0, 0, 1))
+    fun loginUserLookupFallsBackToAnotherAddress() = runBlocking {
+        val ipv4 = InetAddress.getByName("127.0.0.1")
         MockWebServer().use { server ->
-            server.start(workingAddress, 0)
+            server.start(ipv4, 0)
             server.enqueue(MockResponse().setBody("""{"id":"zoo-user"}"""))
-            val base = "http://zoo.example:${server.port}"
             val engine = SessionHttpEngine {
                 proxy(Proxy.NO_PROXY)
                 dns(object : okhttp3.Dns {
-                    override fun lookup(hostname: String) = listOf(unavailableAddress, workingAddress)
+                    override fun lookup(hostname: String) = listOf(InetAddress.getByName("::1"), ipv4)
                 })
-                retryOnConnectionFailure(false)
             }
-            val http = HttpClient(engine)
             try {
-                assertFailsWith<ConnectException> { http.post("$base/token") }
-                assertEquals(0, server.requestCount)
-
-                val user = fetchZooLoginUser(http, base, emptyMap()) { error("unexpected logout") }
-                assertEquals("zoo-user", user.text("id"))
-                assertEquals("/api/users/me", server.takeRequest(1, TimeUnit.SECONDS)?.path)
-                assertEquals(1, server.requestCount)
+                HttpClient(engine).use { http ->
+                    val user = fetchZooLoginUser(http, "http://zoo.example:${server.port}", emptyMap()) {
+                        error("unexpected logout")
+                    }
+                    assertEquals("zoo-user", user.text("id"))
+                    assertEquals(1, server.requestCount)
+                    assertEquals("/api/users/me", server.takeRequest().path)
+                }
             } finally {
-                http.close()
+                engine.close()
+            }
+        }
+    }
+
+    @Test
+    fun tokenPostUsesIpv4WhileIpv6IsStillConnecting() = runBlocking {
+        val ipv6 = InetAddress.getByName("::1")
+        val ipv4 = InetAddress.getByName("127.0.0.1")
+        val ipv6Started = CountDownLatch(1)
+        val release = CountDownLatch(1)
+        MockWebServer().use { server ->
+            server.start(ipv4, 0)
+            server.enqueue(MockResponse().setBody("ok"))
+            val engine = SessionHttpEngine {
+                proxy(Proxy.NO_PROXY)
+                dns(object : okhttp3.Dns {
+                    override fun lookup(hostname: String) = listOf(ipv6, ipv4)
+                })
+                eventListener(object : EventListener() {
+                    override fun connectStart(call: Call, inetSocketAddress: InetSocketAddress, proxy: Proxy) {
+                        if (inetSocketAddress.address == ipv6) {
+                            ipv6Started.countDown()
+                            release.await(10, TimeUnit.SECONDS)
+                        }
+                    }
+                })
+            }
+            try {
+                HttpClient(engine).use { http ->
+                    val response = withTimeout(5_000) {
+                        http.submitForm("http://id.example:${server.port}/token", parameters {
+                            append("grant_type", "authorization_code")
+                        })
+                    }
+                    assertEquals("ok", response.bodyAsText())
+                    assertEquals(0L, ipv6Started.count)
+                    assertEquals(1, server.requestCount)
+                    assertEquals("POST", server.takeRequest().method)
+                }
+            } finally {
+                release.countDown()
                 engine.close()
             }
         }

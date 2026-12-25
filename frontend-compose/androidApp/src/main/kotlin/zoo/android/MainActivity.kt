@@ -887,14 +887,7 @@ class MainActivity : ComponentActivity() {
     ): RunningSession {
         connection.validate()
         val owner = withContext(Dispatchers.IO) { loginStore.beginSession(saved) }
-        val oidcRoutes = OidcNetworkRoutes()
-        val transport = SessionHttpEngine {
-            // Refresh tokens are single-use: never replay a request inside OkHttp.
-            retryOnConnectionFailure(false)
-            dns(oidcRoutes)
-            followRedirects(false)
-            followSslRedirects(false)
-        }
+        val transport = SessionHttpEngine()
         val http = HttpClient(transport) {
             followRedirects = false
             install(HttpTimeout) {
@@ -913,9 +906,8 @@ class MainActivity : ComponentActivity() {
             },
             consumeRefresh = { loginStore.consume(owner) },
             onExpired = onExpired,
-            readDiscovery = oidcRoutes::discover,
         )
-        val reauthenticator = AndroidReauth(this, http, connection, ::launchAuthTab, oidcRoutes::discover)
+        val reauthenticator = AndroidReauth(this, http, connection, ::launchAuthTab)
         reauth = reauthenticator
         try {
             if (saved == null) {
