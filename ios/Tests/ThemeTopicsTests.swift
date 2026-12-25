@@ -61,6 +61,7 @@ struct ThemeTopicsTests {
         }
         let me = Person(id: "33333333-3333-4333-8333-333333333333", user_name: "you", display_name: "あなた")
         let workspace = WorkspaceStore(client: harness.client, user: me, recentEmojiDefaults: nil)
+        defer { workspace.shutdown() }
         var requested = arrived.stream.makeAsyncIterator()
         var joined = entered.stream.makeAsyncIterator()
 
@@ -94,9 +95,16 @@ struct ThemeTopicsTests {
         // サインアウト・アカウント切替（`shutdown()`）のあとに届いた応答は使わず、取り直さない。
         let stopped = Task { await workspace.loadThemeTopics() }
         #expect(await requested.next() == 4)
+        let waiting = Task {
+            entered.continuation.yield(())
+            await workspace.loadThemeTopics()
+        }
+        _ = await joined.next()
         workspace.shutdown()
         release.continuation.yield(())
         await stopped.value
+        await waiting.value
+        await workspace.loadThemeTopics()
         #expect(workspace.themeTopics.isEmpty)
         #expect(requests.withLock { $0 } == 4)
     }
