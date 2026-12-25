@@ -65,7 +65,7 @@ internal fun VerificationHost(session: Session, platform: AndroidPlatform) {
         ZooDialogSurface(
             colors,
             onDismissRequest = {},
-            properties = DialogProperties(dismissOnBackPress = false, dismissOnClickOutside = false),
+            properties = DialogProperties(dismissOnBackPress = false, dismissOnClickOutside = false, usePlatformDefaultWidth = false),
         ) {
             VerificationContent(entry, name, colors, session::t, controller, scope, platform)
         }

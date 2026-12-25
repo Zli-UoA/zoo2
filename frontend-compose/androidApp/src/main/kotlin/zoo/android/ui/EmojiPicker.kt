@@ -212,7 +212,13 @@ internal fun EmojiPicker(
                         items(section, key = { "emoji:$index:${it.value}" }) { choice ->
                             TooltipBox(
                                 positionProvider = TooltipDefaults.rememberPlainTooltipPositionProvider(),
-                                tooltip = { PlainTooltip { Text(choice.name) } },
+                                tooltip = {
+                                    PlainTooltip(
+                                        modifier = Modifier.border(PopupDesign.border(colors), PopupDesign.menuShape),
+                                        shape = PopupDesign.menuShape, containerColor = colors.background,
+                                        contentColor = colors.foreground,
+                                    ) { Text(choice.name, fontWeight = AndroidWeights.label) }
+                                },
                                 state = rememberTooltipState(),
                             ) {
                                 Box(Modifier.fillMaxWidth().height(AndroidControlSize.target).clickable(role = Role.Button) {

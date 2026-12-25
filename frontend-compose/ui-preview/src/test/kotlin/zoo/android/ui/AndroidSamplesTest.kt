@@ -1073,8 +1073,10 @@ class AndroidSamplesTest {
         fun dismissBothWays() = ui.runOnIdle {
             val dialog = ShadowDialog.getLatestDialog() as ComponentDialog
             dialog.onBackPressedDispatcher.onBackPressed()
-            val outside = MotionEvent.obtain(0, 0, MotionEvent.ACTION_OUTSIDE, -100f, -100f, 0)
-            try { dialog.dispatchTouchEvent(outside) } finally { outside.recycle() }
+            for (action in listOf(MotionEvent.ACTION_DOWN, MotionEvent.ACTION_UP)) {
+                val outside = MotionEvent.obtain(0, 0, action, -100f, -100f, 0)
+                try { dialog.dispatchTouchEvent(outside) } finally { outside.recycle() }
+            }
         }
         dismissBothWays()
         ui.runOnIdle {
@@ -1092,7 +1094,8 @@ class AndroidSamplesTest {
         var saved: String? = null
         ui.setContent {
             val colors = AndroidColors(true)
-            CompositionLocalProvider(LocalDensity provides Density(LocalDensity.current.density, fontScale = 1.8f)) {
+            val density = LocalDensity.current.density
+            CompositionLocalProvider(LocalDensity provides remember(density) { Density(density, fontScale = 1.8f) }) {
                 ZooDialog(colors, onDismissRequest = {}, title = { Text("端末名を変更") },
                     text = { LabeledField("端末名", name, colors) { name = it } },
                     dismissButton = { DialogAction("キャンセル", UiIcon.Close) {} },

@@ -16,6 +16,7 @@ internal object PopupDesign {
     val actionGap = 8.dp
     val titleSize = 18.sp
     val maxWidth = 480.dp
+    const val widthFraction = 0.9f
     fun border(colors: AndroidColors) = BorderStroke(1.dp, colors.inputBoundary)
     fun scrim(colors: AndroidColors) = Color.Black.copy(alpha = if (colors.dark) 0.64f else 0.40f)
 }

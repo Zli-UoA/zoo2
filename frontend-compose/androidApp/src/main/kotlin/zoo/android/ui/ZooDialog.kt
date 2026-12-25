@@ -27,20 +27,21 @@ internal class DialogActions(private val colors: AndroidColors, private val styl
 @Composable
 internal fun DialogScrim(colors: AndroidColors) {
     val window = (LocalView.current.parent as? DialogWindowProvider)?.window
-    SideEffect { window?.setDimAmount(PopupDesign.scrim(colors).alpha) }
+    val dim = PopupDesign.scrim(colors).alpha
+    SideEffect { if (window != null && window.attributes.dimAmount != dim) window.setDimAmount(dim) }
 }
 
 @Composable
 internal fun ZooDialogSurface(
     colors: AndroidColors,
     onDismissRequest: () -> Unit,
-    properties: DialogProperties = DialogProperties(),
+    properties: DialogProperties = DialogProperties(usePlatformDefaultWidth = false),
     content: @Composable () -> Unit,
 ) {
     Dialog(onDismissRequest, properties) {
         DialogScrim(colors)
         Surface(
-            modifier = Modifier.widthIn(max = PopupDesign.maxWidth).fillMaxWidth(),
+            modifier = Modifier.widthIn(max = PopupDesign.maxWidth).fillMaxWidth(PopupDesign.widthFraction),
             shape = PopupDesign.shape, border = PopupDesign.border(colors),
             color = colors.background, contentColor = colors.foreground, content = content,
         )
