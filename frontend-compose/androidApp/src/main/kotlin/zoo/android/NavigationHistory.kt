@@ -11,11 +11,15 @@ internal class NavigationHistory(initialPath: String = "/home") {
     data class Entry(val path: String, val state: Row)
 
     companion object {
-        val Saver = listSaver<NavigationHistory, String>(
+        val Saver = saver(homeVisible = true)
+
+        /** [homeVisible] が false（設定でホームを隠している）なら、復元した履歴のホームをチャンネル一覧にする。 */
+        fun saver(homeVisible: Boolean) = listSaver<NavigationHistory, String>(
             save = { history -> history.entries.map { it.path.substringBefore('?') }
                 .filter { it in setOf("/", "/home", "/search", "/notifications", "/bubble", "/settings") } },
-            restore = { paths -> NavigationHistory(paths.firstOrNull() ?: "/home").apply {
+            restore = { paths -> NavigationHistory(paths.firstOrNull() ?: if (homeVisible) "/home" else "/").apply {
                 paths.drop(1).forEach { navigate(it) }
+                if (!homeVisible) withoutHome()
             } },
         )
     }
@@ -44,6 +48,23 @@ internal class NavigationHistory(initialPath: String = "/home") {
         entries[0] = entry(path, JsonObject(emptyMap()), 0)
         entries.removeRange(1, entries.size)
         revision++
+    }
+
+    /**
+     * 設定でホームを隠したとき、履歴のホームをチャンネル一覧に置き換え、続けて同じ画面が並ばないようにする。
+     * 戻る操作で隠したホームに戻らないようにするため。履歴を書き換えたら true。
+     */
+    fun withoutHome(): Boolean {
+        if (entries.none { it.path.substringBefore('?') == "/home" }) return false
+        val paths = entries.map { if (it.path.substringBefore('?') == "/home") "/" to JsonObject(emptyMap()) else it.path to it.state }
+            .fold(mutableListOf<Pair<String, Row>>()) { kept, entry ->
+                if (kept.lastOrNull()?.first != entry.first) kept += entry
+                kept
+            }
+        entries.clear()
+        paths.forEachIndexed { index, (path, state) -> entries += entry(path, state, index) }
+        revision++
+        return true
     }
 
     fun back(): Entry? {

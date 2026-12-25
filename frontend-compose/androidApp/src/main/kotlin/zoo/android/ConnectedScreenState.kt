@@ -1913,7 +1913,23 @@ internal class ConnectedScreenState(
         platform.navigate(page.path(app.globalSearch))
     }
 
+    /** 設定で「ホームを表示」をオフにしたとき、開いていたホーム・ActivityPub の画面を閉じる。 */
+    fun closeHomeScreens() {
+        if (overlay in setOf("post", "profile", "people", "new-post", "public-profile") || (overlay == "edit-entry" && editingPost)) {
+            overlay = null
+        }
+        feedBackStack.clear()
+    }
+
     fun dispatch(action: AndroidUiAction, screen: AndroidScreen, channel: Row?, rows: List<Row>, callPeerId: String?, callPeerName: String?, enableNotifications: () -> Unit) {
+        // ホームを隠しているあいだは、ホームの投稿・プロフィール・投稿作成・公開プロフィールを開かない（残った入口からも開かない）。
+        if (!platform.env.homeVisible && when (action) {
+                is AndroidUiAction.OpenPost, is AndroidUiAction.OpenProfile, is AndroidUiAction.ReplyToPost,
+                AndroidUiAction.ComposePost, is AndroidUiAction.RespondFollow -> true
+                is AndroidUiAction.OpenNotification -> action.path.startsWith("post:")
+                is AndroidUiAction.OpenSetting -> action.id == "public-profile" || action.id == "public-page"
+                else -> false
+            }) return
         val channelId = channel?.text("id").orEmpty()
         val draftKey = channelId + (app.thread?.let { ":$it" } ?: "")
         when (action) {

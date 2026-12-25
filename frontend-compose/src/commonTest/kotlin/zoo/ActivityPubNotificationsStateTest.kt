@@ -330,4 +330,48 @@ class ActivityPubNotificationsStateTest {
             assertEquals(1, active)
         } finally { state.close(); app.close() }
     }
+
+    @Test
+    fun showingHomeAgainStartsOverWithoutMixingTheOldPages() = runTest {
+        var page = 0
+        val writes = mutableListOf<String>()
+        val gate = CompletableDeferred<Unit>()
+        val app = app { request ->
+            if (!request.url.encodedPath.startsWith("/api/activitypub/")) awaitCancellation()
+            if (request.method == HttpMethod.Post) { writes += request.url.encodedPath; respond("{}") }
+            else {
+                page++
+                if (page == 2) gate.await()
+                val id = if (page == 1) "old" else "fresh"
+                respond("{\"items\":[{\"id\":\"$id\",\"is_read\":false}],\"unread_count\":1,\"next_cursor\":\"$id\"}")
+            }
+        }
+        val state = ActivityPubNotificationsState(app, subscribe = { {} })
+        try {
+            state.ensureLoaded()
+            runCurrent()
+            assertEquals(listOf("old"), state.items.map { it.text("id") })
+            app.env = app.env.copy(homeVisible = false)
+            state.homeVisibilityChanged()
+            state.act("/api/activitypub/follows/respond", obj())
+            state.loadMore()
+            state.invalidate()
+            runCurrent()
+            assertEquals(emptyList(), writes)
+            assertEquals(1, page)
+
+            // 戻すと読み込み中から取り直し、続きの位置があっても前の一覧を混ぜない。
+            app.env = app.env.copy(homeVisible = true)
+            state.homeVisibilityChanged()
+            runCurrent()
+            assertTrue(state.loading)
+            assertEquals(emptyList(), state.items)
+            assertEquals(0, state.unreadCount)
+            gate.complete(Unit)
+            runCurrent()
+            assertEquals(listOf("fresh"), state.items.map { it.text("id") })
+            assertEquals("fresh", state.nextCursor)
+            assertFalse(state.loading)
+        } finally { state.close(); app.close() }
+    }
 }

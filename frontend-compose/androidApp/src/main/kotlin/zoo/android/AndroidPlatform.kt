@@ -610,7 +610,11 @@ internal class AndroidPlatform(
                 updateInteraction("operation-haptics", !env.operationHaptics)
                 if (env.operationHaptics) activity.window.decorView.performHapticFeedback(android.view.HapticFeedbackConstants.CLOCK_TICK)
             }
-            name == "toggleHomeVisible" -> updateInteraction(HOME_VISIBLE_PREFERENCE, !env.homeVisible)
+            name == "toggleHomeVisible" -> {
+                updateInteraction(HOME_VISIBLE_PREFERENCE, !env.homeVisible)
+                // 隠したら、戻る操作でホームに戻らないよう履歴からも外す。
+                if (!env.homeVisible && history.withoutHome()) applyNavigation(history.current)
+            }
             name.startsWith("open:") -> open(name.removePrefix("open:"))
             name.startsWith("theme:") -> {
                 val theme = name.removePrefix("theme:")

@@ -38,9 +38,10 @@ class ActivityPubNotificationsState(
     private data class Gap(val anchors: Set<String>, val resume: String?)
     private var gap: Gap? = null
     private var readRevision = 0
+    private var visibilityEpoch = 0
     fun viewport(ids: List<String>) {
         val next = ids.take(100)
-        if (next != visibleIds && next.any { id -> loadedItems.indexOfFirst { it.text("id") == id } >= 100 }) updates.request()
+        if (enabled && next != visibleIds && next.any { id -> loadedItems.indexOfFirst { it.text("id") == id } >= 100 }) updates.request()
         visibleIds = next
     }
     private var generation = 0
@@ -51,7 +52,7 @@ class ActivityPubNotificationsState(
     private var unsubscribe: (() -> Unit)? = null
     private var closed = false
     private var queuedMore: Job? = null
-    private val updates = CoalescedRefresh(app.scope, allowed = { !closed && app.env.visible && app.env.online }) { refresh().join() }
+    private val updates = CoalescedRefresh(app.scope, allowed = { !closed && enabled && app.env.visible && app.env.online }) { refresh().join() }
 
     fun ensureLoaded() {
         if (!started && enabled) refresh()
@@ -68,7 +69,7 @@ class ActivityPubNotificationsState(
             do {
                 deferred = false
                 fetch(append = false, ticket = ticket)
-            } while (deferred && !closed && app.env.visible && app.env.online)
+            } while (deferred && !closed && enabled && app.env.visible && app.env.online)
         }.also { request = it; it.start() }
     }
 
@@ -158,18 +159,23 @@ class ActivityPubNotificationsState(
         pendingReads.addAll(selected)
         loadedItems = loadedItems.map { if (it.text("id") in selected) JsonObject(it + ("is_read" to JsonPrimitive(true))) else it }
         val previousCount = loadedUnreadCount
+        val epoch = visibilityEpoch
         loadedUnreadCount = if (ids == null) 0 else (loadedUnreadCount - changed.size).coerceAtLeast(0)
         try {
             app.api.request("/api/activitypub/notifications/read", "POST", if (ids == null) obj() else obj("ids" to JsonArray(selected.map(::JsonPrimitive))))
         } catch (e: Exception) {
-            readRevision++
-            loadedItems = loadedItems.map { if (it.text("id") in changed) JsonObject(it + ("is_read" to JsonPrimitive(false))) else it }
-            loadedUnreadCount = previousCount
+            // 書き込み中に隠して一覧を捨てたときは、古い件数を書き戻さない。
+            if (epoch == visibilityEpoch) {
+                readRevision++
+                loadedItems = loadedItems.map { if (it.text("id") in changed) JsonObject(it + ("is_read" to JsonPrimitive(false))) else it }
+                loadedUnreadCount = previousCount
+            }
             throw e
         } finally { pendingReads.removeAll(selected) }
     }
 
     suspend fun act(path: String, body: Row) {
+        if (!enabled) return
         app.api.request(path, "POST", body)
         refresh().join()
     }
@@ -184,18 +190,31 @@ class ActivityPubNotificationsState(
             return
         }
         generation++
+        readRevision++
+        visibilityEpoch++
         request?.cancel()
         request = null
         queuedMore?.cancel()
         queuedMore = null
         deferred = false
-        loadingMore = false
         unsubscribe?.invoke()
         unsubscribe = null
+        // 取得済みの通知・件数・続きの位置を捨てる。オンに戻したときは読み込み中から取り直し、古い一覧を混ぜない。
+        loadedItems = emptyList()
+        loadedUnreadCount = 0
+        loadedNextCursor = null
+        loadError = false
+        loadedAppendError = false
+        loadingHead = true
+        loadingMore = false
+        visibleIds = emptyList()
+        gap = null
+        pendingReads.clear()
+        started = false
     }
 
     fun invalidate() {
-        if (started && !closed) updates.request()
+        if (started && !closed && enabled) updates.request()
     }
 
     fun close() {

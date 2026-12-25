@@ -311,7 +311,11 @@ class MainActivity : ComponentActivity() {
     @Composable
     private fun AndroidApp() {
         var active by remember { mutableStateOf<RunningSession?>(null) }
-        val navigation = rememberSaveable(saver = NavigationHistory.Saver) { NavigationHistory() }
+        // 「ホームを表示」がオフなら、チャンネル一覧から始め、復元した履歴にもホームを残さない。
+        val launchHomeVisible = remember { homeVisible(this@MainActivity) }
+        val navigation = rememberSaveable(saver = remember { NavigationHistory.saver(launchHomeVisible) }) {
+            NavigationHistory(if (launchHomeVisible) "/home" else "/")
+        }
         BackHandler(active == null && navigation.canGoBack) { navigation.back() }
         var loggingOut by remember { mutableStateOf(false) }
         val systemDark = isSystemInDarkTheme()
@@ -633,10 +637,6 @@ class MainActivity : ComponentActivity() {
         // 「ホームを表示」。接続後は設定の切り替えに合わせ、起動画面（復元中・ログイン前）は端末の保存値を使う。
         val startupHomeVisible = remember(current) { homeVisible(this@MainActivity) }
         val homeVisibleNow = current?.platform?.env?.homeVisible ?: startupHomeVisible
-        // ホームを隠しているのに前回のホームを復元したときは、チャンネル一覧から始める。
-        LaunchedEffect(homeVisibleNow, current == null && startupPage == TopPage.Home) {
-            if (!homeVisibleNow && current == null && startupPage == TopPage.Home) navigation.replace("/")
-        }
         CompositionLocalProvider(LocalHomeVisible provides homeVisibleNow) {
         if (current == null) {
             if (restoring && incoming != null) {
