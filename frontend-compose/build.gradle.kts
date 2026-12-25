@@ -64,11 +64,18 @@ allprojects { configurations.configureEach { resolutionStrategy.force(
 
 // Fonts are downloaded into build/, never checked in. Both archives and extracted
 // font bytes are pinned; a checksum mismatch fails the build before resource generation.
-val fontOutput = layout.buildDirectory.dir("downloadedFonts")
-val downloadComposeFonts by tasks.registering {
-    inputs.file("fonts.lock")
-    outputs.dir(fontOutput)
-    doLast {
+@CacheableTask
+abstract class DownloadComposeFonts : DefaultTask() {
+    @get:Inject abstract val archives: ArchiveOperations
+
+    @get:InputFile
+    @get:PathSensitive(PathSensitivity.RELATIVE)
+    abstract val lockFile: RegularFileProperty
+
+    @get:OutputDirectory abstract val destination: DirectoryProperty
+
+    @TaskAction
+    fun download() {
         fun sha(file: File): String {
             val digest = MessageDigest.getInstance("SHA-256")
             file.inputStream().use { stream ->
@@ -81,12 +88,11 @@ val downloadComposeFonts by tasks.registering {
             }
             return digest.digest().joinToString("") { "%02x".format(it) }
         }
-        val downloads = layout.buildDirectory.dir("fontDownloads").get().asFile.apply { mkdirs() }
-        val output = fontOutput.get().asFile.apply { mkdirs() }
-        file("fonts.lock").readLines().filter { it.isNotBlank() && !it.startsWith("#") }.forEach { line ->
+        val downloads = temporaryDir.apply { mkdirs() }
+        val output = destination.get().asFile.apply { deleteRecursively(); mkdirs() }
+        lockFile.get().asFile.readLines().filter { it.isNotBlank() && !it.startsWith("#") }.forEach { line ->
             val (name, checksum, url, member, fontChecksum) = line.split('|')
             val target = output.resolve(name)
-            if (target.isFile && sha(target) == fontChecksum) return@forEach
             val source = downloads.resolve(checksum)
             if (!source.isFile || sha(source) != checksum) {
                 val pending = downloads.resolve("$checksum.part")
@@ -108,19 +114,19 @@ val downloadComposeFonts by tasks.registering {
                 pending.delete()
             }
             val font = if (member == "-") source else
-                tarTree(resources.gzip(source)).matching { include(member) }.singleFile
+                archives.tarTree(archives.gzip(source)).matching { include(member) }.singleFile
             check(sha(font) == fontChecksum) { "Font checksum mismatch: $name" }
             font.copyTo(target, overwrite = true)
         }
     }
 }
+val downloadComposeFonts by tasks.registering(DownloadComposeFonts::class) {
+    lockFile.set(layout.projectDirectory.file("fonts.lock"))
+    destination.set(layout.buildDirectory.dir("downloadedFonts"))
+}
 val catalogResources by tasks.registering(Sync::class) {
-    dependsOn(downloadComposeFonts)
     from("src/commonMain/composeResources")
-    from(fontOutput) {
-        include(file("fonts.lock").readLines().filter { it.isNotBlank() && !it.startsWith("#") }.map { it.substringBefore('|') })
-        into("font")
-    }
+    from(downloadComposeFonts) { into("font") }
     into(layout.buildDirectory.dir("generated/composeResources"))
 }
 compose.resources {
