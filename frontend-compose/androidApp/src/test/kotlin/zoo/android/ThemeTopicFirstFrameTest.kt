@@ -1,0 +1,122 @@
+package zoo.android
+
+import androidx.activity.ComponentActivity
+import androidx.activity.compose.setContent
+import androidx.compose.runtime.*
+import androidx.compose.ui.test.assertIsDisplayed
+import androidx.compose.ui.test.junit4.createEmptyComposeRule
+import androidx.compose.ui.test.onNodeWithText
+import androidx.compose.ui.test.performClick
+import io.ktor.client.HttpClient
+import io.ktor.client.engine.mock.MockEngine
+import io.ktor.http.encodedPath
+import java.util.concurrent.atomic.AtomicInteger
+import kotlin.test.Test
+import kotlin.test.assertEquals
+import kotlin.test.assertFalse
+import kotlinx.coroutines.*
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.test.StandardTestDispatcher
+import org.junit.Rule
+import org.junit.runner.RunWith
+import org.robolectric.Robolectric
+import org.robolectric.RobolectricTestRunner
+import org.robolectric.annotation.Config
+import org.robolectric.annotation.GraphicsMode
+import zoo.*
+import zoo.android.phone.AndroidPhoneHost
+import zoo.android.ui.*
+
+@RunWith(RobolectricTestRunner::class)
+@Config(sdk = [35], qualifiers = "ja-rJP-w411dp-h891dp-xhdpi")
+@GraphicsMode(GraphicsMode.Mode.NATIVE)
+class ThemeTopicFirstFrameTest {
+    @get:Rule val ui = createEmptyComposeRule()
+
+    @Test fun offlineRestoreHandoffAndResumeKeepTheFolderBeforeAnyResponse() {
+        val controller = Robolectric.buildActivity(ComponentActivity::class.java)
+        controller.get().setTheme(android.R.style.Theme_Material_Light_NoActionBar)
+        val activity = controller.setup().get()
+        val account = ShareAccount("https://folders.test", "me")
+        val config = zoo.Config(account.server, "/api/shapes", account.userId, false)
+        val cache = AccountCache(accountCacheDirectory(activity, account.server, account.userId))
+        cache.write(shapeCacheKey(config, "channels"), """[{"id":"c","channel_name":"dev_api"}]""")
+        cache.write(shapeCacheKey(config, "channel_users"), """[{"id":"m","channel_id":"c","user_id":"me"}]""")
+        // 更新前のアプリで閉じたフォルダを引き継ぐ。
+        cache.write("zoo-compose:theme-topics:v1:https://folders.test:me", """{"topics":[{"prefix":"dev_","name":"開発部"}]}""")
+        activity.getSharedPreferences("preferences", 0).edit()
+            .putStringSet(themeTopicFolderPreferenceKey(account.server, account.userId), setOf("dev_")).commit()
+        val startup = StartupChannels(activity, account)
+        val requests = AtomicInteger()
+        val cancelled = AtomicInteger()
+        val http = HttpClient(MockEngine {
+            if (it.url.encodedPath != "/api/workspace/theme-topics") awaitCancellation()
+            requests.incrementAndGet()
+            try { awaitCancellation() } finally { cancelled.incrementAndGet() }
+        })
+        val platform = AndroidPlatform(activity, http, DeviceAuth(http), account.server, account.userId,
+            {}, { emptyList() }, RecentPhotos(activity), {}, { true }, { _, _, _ -> },
+            NavigationHistory("/"), folders = startup.folders, startupPins = startup.saved.pins)
+        val transport = object : Platform by platform {
+            override suspend fun headers() = emptyMap<String, String>()
+        }
+        // Shape の非同期復元もネットワーク応答も進めず、最初の表示だけを観測する。
+        val scope = CoroutineScope(SupervisorJob() + StandardTestDispatcher())
+        val session = Session(startup.repository(config, transport, http, scope), scope, platform.env)
+        val phone = AndroidPhoneHost(activity, session, http) {}
+        val homeScroll = HomeScrollState()
+        val reconnects = MutableStateFlow(0L)
+        val shareList = ShareDestinationListState()
+        var restoring by mutableStateOf(true)
+        var connected by mutableStateOf(false)
+        var renderedConnected = false
+        fun frame(open: Boolean) {
+            ui.mainClock.advanceTimeByFrame()
+            ui.onNodeWithText("開発部").assertIsDisplayed()
+            assertEquals(connected, renderedConnected)
+            if (open) ui.onNodeWithText("dev_api").assertIsDisplayed()
+            else ui.onNodeWithText("dev_api").assertDoesNotExist()
+        }
+        try {
+            ui.mainClock.autoAdvance = false
+            activity.setContent {
+                SessionTranslation(session) {
+                    if (connected) {
+                        SideEffect { renderedConnected = true }
+                        ConnectedScreens(session, platform, phone.controller, reconnects, {}, {},
+                            homeScroll = homeScroll, shareList = shareList)
+                    } else {
+                        SignInRoute(false, "ja", restoring, null, TopPage.Channels, {}, null, {},
+                            InputState(), emptyList(), "", GlobalSearchType.entries.first(), emptyMap(), {},
+                            "", homeScroll, startup, null, {}, "", { _, _ -> })
+                    }
+                }
+            }
+            frame(false)
+            ui.runOnIdle { restoring = false }
+            frame(false)
+            assertEquals(0, requests.get())
+            ui.onNodeWithText("開発部").performClick()
+            frame(true)
+            ui.runOnIdle {
+                connected = true
+                androidx.compose.runtime.snapshots.Snapshot.sendApplyNotifications()
+            }
+            frame(true)
+            ui.waitUntil(5000) { ui.mainClock.advanceTimeByFrame(); requests.get() == 1 }
+            ui.onNodeWithText("開発部").performClick()
+            frame(false)
+            ui.runOnIdle { platform.visible(false) }
+            ui.waitUntil(5000) { ui.mainClock.advanceTimeByFrame(); cancelled.get() == 1 }
+            ui.runOnIdle { platform.visible(true) }
+            frame(false)
+            ui.waitUntil(5000) { ui.mainClock.advanceTimeByFrame(); requests.get() == 2 }
+            assertFalse(AccountFolders(activity, account).expansion.isOpen("dev_"))
+        } finally {
+            controller.pause().stop().destroy()
+            phone.close()
+            scope.cancel()
+            http.close()
+        }
+    }
+}
