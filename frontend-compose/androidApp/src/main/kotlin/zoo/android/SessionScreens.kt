@@ -28,7 +28,7 @@ internal class ActivityActions(
 internal val LocalActivityActions = staticCompositionLocalOf<ActivityActions?> { null }
 
 /** Main thread only. Keep the most recently resumed window last. */
-internal class SessionScreens<S : Any> {
+internal class SessionScreens<S : Any>(private val onLastDetach: () -> Unit = {}) {
     private class Window(val calls: Boolean, var visible: Boolean = false)
     private val windows = linkedMapOf<S, Window>()
 
@@ -36,6 +36,7 @@ internal class SessionScreens<S : Any> {
     val current get() = windows.entries.lastOrNull { it.value.visible }?.key ?: windows.keys.lastOrNull()
     val callScreen get() = windows.entries.lastOrNull { it.value.calls && it.value.visible }?.key
     val empty get() = windows.isEmpty()
+    fun onlyVisible(screen: S) = windows.none { (other, window) -> other !== screen && window.visible }
 
     fun attach(screen: S, calls: Boolean) {
         windows[screen] = Window(calls)
@@ -51,6 +52,6 @@ internal class SessionScreens<S : Any> {
     }
 
     fun detach(screen: S) {
-        windows.remove(screen)
+        if (windows.remove(screen) != null && windows.isEmpty()) onLastDetach()
     }
 }

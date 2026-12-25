@@ -94,6 +94,12 @@ internal class PushBinding(private val context: Context) {
         }
     }
 
+    data class Identity(val server: String?, val user: String?, val binding: String?)
+
+    fun identity() = synchronized(lock) {
+        Identity(prefs.getString("base", null), prefs.getString("user", null), prefs.getString("binding", null))
+    }
+
     fun matches(binding: String?, user: String?): Boolean = synchronized(lock) {
         !binding.isNullOrEmpty() && !user.isNullOrEmpty() &&
             prefs.getString("binding", null) == binding && prefs.getString("user", null) == user

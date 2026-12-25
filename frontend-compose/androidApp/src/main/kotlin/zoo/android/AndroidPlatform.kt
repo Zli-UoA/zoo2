@@ -687,12 +687,16 @@ internal class AndroidPlatform(
     override suspend fun invoke(name: String, payload: String): String =
         when (name) {
             "logout" -> {
+                val source = screen
                 val manager = e2ee
                 // 件数を数える前に to-device の処理を止める（数えたあとで増えた鍵を、確かめずに消さないため）。
                 val count = manager?.prepareLogout() ?: 0
                 // 終わっていない失効があれば、進み具合が消えることを先に確かめる（Web の `logout.revocation*`）。
                 val revocationPending = manager?.revocationPendingForLogout() == true
-                if (revocationPending && !screen.confirmUnbackedKeys(REVOCATION_PENDING_PROMPT) || count != 0 && !screen.confirmUnbackedKeys(count)) {
+                if (screens.current !== source ||
+                    revocationPending && !source.confirmUnbackedKeys(REVOCATION_PENDING_PROMPT) ||
+                    count != 0 && !source.confirmUnbackedKeys(count)
+                ) {
                     // 取りやめたら、to-device の処理に戻る。
                     manager?.cancelLogout()
                 } else {

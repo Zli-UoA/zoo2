@@ -1,0 +1,357 @@
+package zoo.android
+
+import android.app.Application
+import android.net.ConnectivityManager
+import androidx.compose.runtime.snapshotFlow
+import io.ktor.client.*
+import io.ktor.client.plugins.*
+import kotlinx.coroutines.*
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.update
+import zoo.*
+import zoo.android.phone.AndroidPhoneHost
+
+class ZooApplication : Application() {
+    // A process started solely for Firebase messages must never restore the login.
+    internal val sessions by lazy { AndroidSessions(this) }
+}
+
+internal class AndroidSessions(private val app: Application) {
+    private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
+    private val loginStore = AndroidLoginStore(app)
+    private val binding = PushBinding(app)
+    private val connectivity = app.getSystemService(ConnectivityManager::class.java)
+    private val screens = SessionScreens<ActivityActions>(::release)
+    private val sessions = SharedSession<RunningSession>(scope, binding::identity) {
+        it.close()
+    }
+    private var cacheAccount: ShareAccount? = null
+    private var images: DecodedImageCache? = null
+    private var logoutJob: Job? = null
+    private val retryListeners = mutableSetOf<(android.net.Network?) -> Unit>()
+    private val networkCallback = DefaultNetworkCallback { unblocked ->
+        scope.launch {
+            sessions.current?.updateNetworkStatus(unblockedNetwork = unblocked)
+            retryListeners.toList().forEach { it(unblocked) }
+        }
+    }
+
+    val canRestore get() = sessions.current != null || loginStore.hasSession
+
+    fun watchRetry(listener: (android.net.Network?) -> Unit): () -> Unit {
+        retryListeners.add(listener)
+        return { retryListeners.remove(listener) }
+    }
+
+    fun attach(screen: ActivityActions, calls: Boolean) {
+        if (screens.empty) connectivity.registerDefaultNetworkCallback(networkCallback)
+        screens.attach(screen, calls)
+    }
+
+    fun update(screen: ActivityActions, visible: Boolean, returning: Boolean, resumed: Boolean) {
+        val hadCallScreen = screens.callScreen != null
+        screens.update(screen, visible, resumed)
+        sessions.current?.let {
+            it.platform.visible(screens.visible)
+            if (hadCallScreen && screens.callScreen == null) it.phone.controller.stopCameraInBackground()
+            it.updateNetworkStatus(returning && screens.onlyVisible(screen))
+            if (resumed) it.push.refresh()
+        }
+    }
+
+    fun detach(screen: ActivityActions) {
+        update(screen, visible = false, returning = false, resumed = false)
+        screens.detach(screen)
+        screen.reauth = null
+        screen.passkey = null
+    }
+
+    private fun release() {
+        connectivity.unregisterNetworkCallback(networkCallback)
+        if (logoutJob == null) sessions.clear()
+        imagesFor(null)
+    }
+
+    fun imagesFor(account: ShareAccount?): DecodedImageCache? {
+        if (account != cacheAccount) {
+            images?.close()
+            images = account?.let { DecodedImageCache(scope) }
+            cacheAccount = account
+        }
+        return images
+    }
+
+    suspend fun restore(navigation: NavigationHistory): Pair<RestoreProgress, Deferred<RunningSession?>> {
+        logoutJob?.join()
+        return sessions.acquire { attempt ->
+            val saved = withContext(Dispatchers.IO) { loginStore.load() }
+            val account = saved?.userId?.takeIf { it.isNotBlank() }?.let { ShareAccount(saved.connection.base, it) }
+            val bitmaps = imagesFor(account)
+            attempt.account.complete(account)
+            when {
+                saved == null -> { binding.forgetAll(); null }
+                connectivity.activeInternetNetwork() == null -> { attempt.offline = true; null }
+                else -> openSession(attempt, saved.connection, saved, navigation, { attempt.stages.add(it) }, bitmaps)
+            }
+        }
+    }
+
+    suspend fun login(
+        connection: LoginConnection,
+        navigation: NavigationHistory,
+        stage: (LoginStage) -> Unit,
+        authorize: suspend (HttpClient, OidcNetworkRoutes) -> BrowserAuthorization,
+    ): RunningSession {
+        logoutJob?.join()
+        sessions.clear()
+        loginStore.clear()
+        binding.forgetAll()
+        imagesFor(null)
+        val (_, result) = sessions.acquire { attempt ->
+            openSession(attempt, connection, null, navigation, stage, null, authorize).also {
+                attempt.account.complete(ShareAccount(connection.base, it.session.config.userId))
+            }
+        }
+        try {
+            return checkNotNull(result.await())
+        } finally {
+            // Browser authorization belongs to the initiating Activity.
+            if (!result.isCompleted) result.cancel()
+        }
+    }
+
+    private fun expired(auth: DeviceAuth) {
+        scope.launch {
+            val running = sessions.current
+            if (running == null && !loginStore.hasSession) binding.forgetAll()
+            if (running == null || running.auth !== auth || logoutJob != null) return@launch
+            running.notifications.close()
+            running.push.forget()
+            running.ended.complete(SessionEnd(expired = true))
+            sessions.clear()
+            imagesFor(null)
+        }
+    }
+
+    private fun logout(auth: DeviceAuth) {
+        val running = sessions.current ?: return
+        if (running.auth !== auth || logoutJob != null) return
+        logoutJob = scope.launch(start = CoroutineStart.LAZY) {
+            var error: LoginFailure? = null
+            try {
+                running.logout()
+            } catch (failure: LoginFailure) {
+                error = failure
+            } finally {
+                running.ended.complete(SessionEnd(failure = error))
+                sessions.clear()
+                imagesFor(null)
+                logoutJob = null
+            }
+        }
+        logoutJob?.start()
+    }
+
+    private suspend fun openSession(
+        attempt: RestoreProgress,
+        connection: LoginConnection,
+        saved: SavedLogin?,
+        navigation: NavigationHistory,
+        stage: (LoginStage) -> Unit,
+        restoredImages: DecodedImageCache?,
+        authorize: (suspend (HttpClient, OidcNetworkRoutes) -> BrowserAuthorization)? = null,
+    ): RunningSession {
+        connection.validate()
+        val owner = withContext(Dispatchers.IO) { loginStore.beginSession(saved) }
+        val oidcRoutes = OidcNetworkRoutes()
+        val transport = SessionHttpEngine {
+            // Refresh tokens are single-use: never replay a request inside OkHttp.
+            retryOnConnectionFailure(false)
+            dns(oidcRoutes)
+            followRedirects(false)
+            followSslRedirects(false)
+        }
+        val http = HttpClient(transport) {
+            followRedirects = false
+            install(HttpTimeout) {
+                requestTimeoutMillis = 120_000
+                socketTimeoutMillis = 90_000
+            }
+        }
+        // Bind future rotations to the account confirmed by Zoo. During restoration
+        // the previous binding is checked again before handing off a share.
+        var userId = saved?.userId.orEmpty()
+        val auth = DeviceAuth(
+            http,
+            persistRefresh = { refresh ->
+                if (refresh == null) loginStore.clear(owner)
+                else loginStore.save(SavedLogin(connection, refresh, userId), owner)
+            },
+            consumeRefresh = { loginStore.consume(owner) },
+            onExpired = ::expired,
+            readDiscovery = oidcRoutes::discover,
+        )
+        try {
+            if (saved == null) {
+                auth.acceptBrowserLogin(connection, requireNotNull(authorize)(http, oidcRoutes))
+            } else {
+                auth.restore(connection.issuer, connection.client, connection.resource, saved.refreshToken, stage)
+            }
+            stage(LoginStage.ZooApi)
+            val authHeaders = auth.headers()
+            val me = fetchZooLoginUser(http, connection.base, authHeaders, auth::forget)
+            val actualUserId = me.text("id")
+            if (userId.isNotBlank() && userId != actualUserId) {
+                withContext(Dispatchers.IO) { auth.forget() }
+                throw LoginFailure("保存したアカウントと一致しません。ログインし直してください。", requiresLogin = true) {
+                    it.t("android.login.accountMismatch")
+                }
+            }
+            if (userId.isBlank()) {
+                userId = actualUserId
+                withContext(Dispatchers.IO) { loginStore.bindAccount(userId, owner) }
+            }
+            currentCoroutineContext().ensureActive()
+            if (binding.identity() != attempt.identity) throw CancellationException("Login binding changed")
+            stage(LoginStage.Session)
+            val lifetime = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
+            val platform = AndroidPlatform(
+                app, http, auth, connection.base, userId, { logout(auth) }, screens, navigation,
+            )
+            platform.visible(screens.visible)
+            val config = Config(
+                connection.base, "/api/shapes", me.text("id"), me.flag("is_admin"),
+                assetsBaseUrl = connection.base,
+            )
+            val session = Session(Repository(config, platform, http, lifetime), lifetime, platform.env,
+                restoredImages)
+            session.setNavigationCacheLimit(platform.navigationCacheLimit)
+            lifetime.launch {
+                if (!platform.enforceAttachmentCacheSize()) session.toast = session.t("offline.deleteFailed")
+            }
+            platform.onNavigation = { session.update(it) }
+            // ログインしたら、E2EE の端末を登録する（#359）。失敗は表示せず、裏で試し直す。
+            val shapeReconnects = MutableStateFlow(0L)
+            val e2eeApi = zoo.crypto.ZooE2eeApi(ZooApi(config, platform, http))
+            val e2ee = zoo.crypto.E2eeDeviceManager(
+                api = e2eeApi,
+                server = connection.base,
+                userId = me.text("id"),
+                displayName = e2eeDisplayName(),
+                files = zoo.crypto.CryptoStoreFiles.android(app, connection.base, me.text("id")),
+                pending = zoo.crypto.PendingDeviceDeletions.android(app),
+                toDevice = { deviceId -> zoo.crypto.toDeviceShape(config, platform, http, deviceId, shapeReconnects) },
+                scope = lifetime,
+                onError = { failure ->
+                    android.util.Log.w("ZooE2ee", "E2EE の端末の処理に失敗しました: ${failure::class.simpleName}: ${failure.message}")
+                },
+                // 初回設定と解錠（#360）。解錠済みの端末は、起動時の確認と鍵バックアップへの送信も行う。
+                setupApi = e2eeApi,
+                // 他のユーザーの検証（#368）。to-device で届いた検証のメッセージを受け取る。
+                sasApi = e2eeApi,
+            )
+            platform.e2ee = e2ee
+            platform.issuer = connection.issuer
+            platform.messageEncryption = zoo.crypto.AndroidMessageEncryption(e2ee, session.api, lifetime)
+            val logoutApi = ZooApi(config, object : Platform by platform {
+                override suspend fun headers() = auth.headersWithoutRefresh()
+            }, http)
+            val phone = AndroidPhoneHost(app, session, http) { checkNotNull(screens.callScreen).preparePhone() }
+            phone.prepareCamera = { checkNotNull(screens.callScreen).prepareCamera() }
+            val push = AndroidPushRegistration(app, session, logoutApi, phone.telecomAvailable)
+            // Registration creates a binding on first login. Only this operation may adopt a new one.
+            attempt.identity = binding.identity()
+            return RunningSession(
+                session, platform, lifetime, http, transport, connectivity, connection, oidcRoutes,
+                shapeReconnects, auth, e2ee, AndroidNotifications(app, session), push, phone,
+            ).also {
+                try {
+                    session.start()
+                    e2ee.start()
+                    currentCoroutineContext().ensureActive()
+                } catch (failure: Throwable) {
+                    it.close()
+                    throw failure
+                }
+            }
+        } catch (failure: Throwable) {
+            auth.close()
+            http.close()
+            transport.close()
+            throw failure
+        }
+    }
+
+}
+
+internal data class SessionEnd(val expired: Boolean = false, val failure: LoginFailure? = null)
+
+internal class RunningSession(
+    val session: Session,
+    val platform: AndroidPlatform,
+    private val scope: CoroutineScope,
+    val http: HttpClient,
+    private val transport: SessionHttpEngine,
+    private val connectivity: ConnectivityManager,
+    val connection: LoginConnection,
+    val routes: OidcNetworkRoutes,
+    val shapeReconnects: MutableStateFlow<Long>,
+    val auth: DeviceAuth,
+    private val e2ee: zoo.crypto.E2eeDeviceManager,
+    val notifications: AndroidNotifications,
+    val push: AndroidPushRegistration,
+    val phone: AndroidPhoneHost,
+) {
+    val ended = CompletableDeferred<SessionEnd>()
+    private var network = connectivity.activeInternetNetwork()
+
+    init {
+        scope.launch {
+            recheckDefaultNetworkWhileOffline(snapshotFlow { platform.env.visible && !platform.env.online }) {
+                updateNetworkStatus()
+            }
+        }
+        updateNetworkStatus()
+    }
+
+    fun updateNetworkStatus(returning: Boolean = false, unblockedNetwork: android.net.Network? = null) {
+        val nextNetwork = connectivity.activeInternetNetwork()
+        val networkChanged = nextNetwork != null && network != nextNetwork
+        val reconnect = returning || networkChanged || (unblockedNetwork != null && unblockedNetwork == nextNetwork)
+        val wasOnline = platform.env.online
+        network = nextNetwork
+        if (reconnect) transport.reconnect()
+        platform.online(nextNetwork != null)
+        session.update(platform.env, reconnect = reconnect)
+        if (nextNetwork != null && (reconnect || !wasOnline)) {
+            shapeReconnects.update { it + 1 }
+            phone.refreshInvites()
+        }
+    }
+
+    suspend fun logout() {
+        notifications.close()
+        try { push.logout() } finally {
+            try { platform.clearImageCache() } finally { auth.forget() }
+        }
+    }
+
+    fun close() {
+        val preserveNotifications = !ended.isCompleted
+        ended.complete(SessionEnd())
+        phone.close()
+        e2ee.stop()
+        push.close()
+        notifications.close(preserveNotifications = preserveNotifications)
+        auth.close()
+        session.close()
+        scope.cancel()
+        platform.close()
+        http.close()
+        transport.close()
+    }
+}
+
+/** 端末名（`display_name`）。本人の端末一覧（#362）にだけ出る。例：`Zoo Android（Pixel 8）`。 */
+private fun e2eeDisplayName(): String =
+    "Zoo Android（${android.os.Build.MODEL.orEmpty().ifBlank { "Android" }.take(100)}）"

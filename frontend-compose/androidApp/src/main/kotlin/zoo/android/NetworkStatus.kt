@@ -47,14 +47,14 @@ internal class NetworkLifecycleObserver : LifecycleEventObserver {
     private var stopped = false
     private var visible = false
     private var resumed = false
-    private var listener: ((Boolean, Boolean, Boolean) -> Unit)? = null
+    private val listeners = mutableSetOf<(Boolean, Boolean, Boolean) -> Unit>()
     var reconnectRevision = 0L
         private set
 
     fun bind(since: Long, update: (visible: Boolean, returning: Boolean, resumed: Boolean) -> Unit): () -> Unit {
-        listener = update
+        listeners.add(update)
         update(visible, reconnectRevision != since, resumed)
-        return { if (listener === update) listener = null }
+        return { listeners.remove(update) }
     }
 
     override fun onStateChanged(source: LifecycleOwner, event: Lifecycle.Event) {
@@ -75,7 +75,7 @@ internal class NetworkLifecycleObserver : LifecycleEventObserver {
         visible = source.lifecycle.currentState.isAtLeast(Lifecycle.State.STARTED)
         val resumeEvent = event == Lifecycle.Event.ON_RESUME
         resumed = source.lifecycle.currentState.isAtLeast(Lifecycle.State.RESUMED)
-        listener?.invoke(visible, returning, resumeEvent)
+        listeners.toList().forEach { it(visible, returning, resumeEvent) }
     }
 }
 
