@@ -1,7 +1,9 @@
 package zoo.android
 
 import android.content.Context
+import androidx.compose.runtime.MutableState
 import androidx.compose.runtime.State
+import androidx.compose.runtime.snapshots.Snapshot
 import androidx.compose.runtime.mutableStateOf
 import java.io.File
 import kotlinx.coroutines.*
@@ -42,17 +44,18 @@ internal data class ReadResult<D : ReadProjection>(val display: D, val reusable:
 internal class AccountReadStore private constructor(
     val account: ShareAccount,
     private val root: File,
+    private val io: CoroutineDispatcher,
 ) {
     companion object {
         val process = Registry()
     }
 
-    class Registry {
+    class Registry(private val io: CoroutineDispatcher = Dispatchers.IO) {
         private val stores = mutableMapOf<File, AccountReadStore>()
 
         @Synchronized fun open(context: Context, account: ShareAccount): AccountReadStore {
             val root = accountCacheDirectory(context, account.server, account.userId)
-            return stores.getOrPut(root) { AccountReadStore(account, root) }
+            return stores.getOrPut(root) { AccountReadStore(account, root, io) }
         }
 
         @Synchronized fun logout(owner: AccountReadStore) {
@@ -100,7 +103,7 @@ internal class AccountReadStore private constructor(
         private val state = mutableStateOf(restore())
         override val value get() = state.value
         private var flight: Deferred<ReadResult<D>?>? = null
-        private var observers = 0
+        private val observers = mutableListOf<MutableState<D?>?>()
         @Volatile private var revision = 0L
         private val writeLock = Any()
 
@@ -148,11 +151,11 @@ internal class AccountReadStore private constructor(
         }
 
         /** 最後の利用者が離れたときだけ通信を中断する。 */
-        suspend fun refresh(api: ZooApi): ReadResult<D>? {
+        suspend fun refresh(api: ZooApi, transient: MutableState<D?>? = null): ReadResult<D>? {
             require(api.config.apiBaseUrl == account.server && api.config.userId == account.userId)
             val context = currentCoroutineContext()
-            val request = synchronized(this) {
-                observers++
+            val request = synchronized(this@AccountReadStore) {
+                observers.add(transient)
                 flight ?: CoroutineScope(context + lifetime).async(start = CoroutineStart.LAZY) {
                     fetch(api)
                 }.also { flight = it }
@@ -160,8 +163,9 @@ internal class AccountReadStore private constructor(
             return try {
                 request.await()
             } finally {
-                synchronized(this) {
-                    if (--observers == 0) {
+                synchronized(this@AccountReadStore) {
+                    observers.remove(transient)
+                    if (observers.isEmpty()) {
                         flight = null
                         request.cancel()
                     }
@@ -182,11 +186,15 @@ internal class AccountReadStore private constructor(
             val accepted = synchronized(this@AccountReadStore) {
                 job.ensureActive()
                 lifetime.ensureActive()
-                state.value = display.takeIf { reusable }
+                // no-store でも画面の値が途切れないよう、呼び出し元への引き渡しと共有値の失効を同時に公開する。
+                Snapshot.withMutableSnapshot {
+                    observers.forEach { it?.value = display.takeUnless { reusable } }
+                    state.value = display.takeIf { reusable }
+                }
                 ++revision
             }
             // 採用済みの結果は画面を閉じても保存する。失効・新しい応答と書き込みの順序をそろえる。
-            withContext(NonCancellable + Dispatchers.IO) {
+            withContext(NonCancellable + io) {
                 synchronized(writeLock) {
                     if (lifetime.isActive && revision == accepted) {
                         try {

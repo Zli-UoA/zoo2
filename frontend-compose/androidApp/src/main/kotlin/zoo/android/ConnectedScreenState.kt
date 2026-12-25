@@ -1419,14 +1419,11 @@ internal class ConnectedScreenState(
         }
     }
 
-    private var transientTopics by mutableStateOf<TopicRegistry?>(null)
-    val themeTopics get() = platform.folders.registry.value?.topics ?: transientTopics?.topics.orEmpty()
+    private val transientTopics = mutableStateOf<TopicRegistry?>(null)
+    val themeTopics get() = platform.folders.registry.value?.topics ?: transientTopics.value?.topics.orEmpty()
 
     suspend fun observeThemeTopics(reconnects: StateFlow<Long>) {
-        reconnects.collectLatest {
-            val result = platform.folders.registry.refresh(app.api) ?: return@collectLatest
-            transientTopics = result.display.takeUnless { result.reusable }
-        }
+        reconnects.collectLatest { platform.folders.registry.refresh(app.api, transientTopics) }
     }
 
     /** `refreshList` が false のときは、参加中スレッドの一覧を読み直さない（続く操作のあとに 1 回だけ読み直す）。 */

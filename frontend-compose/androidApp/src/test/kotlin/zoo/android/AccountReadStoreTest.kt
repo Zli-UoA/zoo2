@@ -1,6 +1,8 @@
 package zoo.android
 
 import android.app.Activity
+import androidx.compose.runtime.mutableStateOf
+import kotlin.coroutines.CoroutineContext
 import io.ktor.client.HttpClient
 import io.ktor.client.engine.mock.*
 import io.ktor.http.*
@@ -85,6 +87,36 @@ class AccountReadStoreTest {
                 assertNull(restart().entry(resource, Unit).value)
             }
             assertTrue(root.resolve("reads").listFiles().isNullOrEmpty())
+        }
+    }
+
+    @Test fun noStoreReplacesTheVisibleFolderBeforeDeletionEvenIfTheCallerLeaves() = runTest {
+        AccountCache(root).write(ThemeTopics.legacyKey(account), response)
+        val deletion = CompletableDeferred<Runnable>()
+        val io = object : CoroutineDispatcher() {
+            override fun dispatch(context: CoroutineContext, block: Runnable) {
+                deletion.complete(block)
+            }
+        }
+        val entry = AccountReadStore.Registry(io).open(activity, account).entry(ThemeTopics, Unit)
+        val transient = mutableStateOf<TopicRegistry?>(null)
+        fun displayed() = entry.value ?: transient.value
+        assertEquals(expected, displayed())
+        HttpClient(MockEngine {
+            respond(response.replace("開発", "技術"), headers = headersOf(HttpHeaders.CacheControl, "no-store"))
+        }).use { http ->
+            val api = api(http)
+            val request = launch { entry.refresh(api, transient) }
+            val pending = deletion.await()
+            try {
+                assertNull(entry.value)
+                assertEquals("技術", displayed()?.topics?.single()?.name)
+                request.cancelAndJoin()
+                assertEquals("技術", displayed()?.topics?.single()?.name)
+            } finally {
+                pending.run()
+            }
+            assertNull(restart().entry(ThemeTopics, Unit).value)
         }
     }
 
