@@ -749,6 +749,10 @@ class Session(
             }
         }
         activityPubNotifications.ensureLoaded()
+        scope.launch {
+            // 設定で「ホームを表示」を切り替えたら、ActivityPub の通知の取得と購読を止める・取り直す。
+            snapshotFlow { env.homeVisible }.drop(1).collect { activityPubNotifications.homeVisibilityChanged() }
+        }
         searchPreferences.ensureLoaded()
         pane =
             if (

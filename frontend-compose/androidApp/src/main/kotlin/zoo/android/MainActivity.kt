@@ -36,6 +36,7 @@ import zoo.android.ui.ChannelSection
 import zoo.android.ui.ShareDestinationListState
 import zoo.android.ui.DialogAction
 import zoo.android.ui.LocalAndroidTranslation
+import zoo.android.ui.LocalHomeVisible
 import zoo.android.ui.ComposerFormatToolbarState
 import zoo.android.ui.LocalComposerFormatToolbar
 import zoo.android.ui.UiIcon
@@ -629,6 +630,14 @@ class MainActivity : ComponentActivity() {
                 }
             }
         }
+        // 「ホームを表示」。接続後は設定の切り替えに合わせ、起動画面（復元中・ログイン前）は端末の保存値を使う。
+        val startupHomeVisible = remember(current) { homeVisible(this@MainActivity) }
+        val homeVisibleNow = current?.platform?.env?.homeVisible ?: startupHomeVisible
+        // ホームを隠しているのに前回のホームを復元したときは、チャンネル一覧から始める。
+        LaunchedEffect(homeVisibleNow, current == null && startupPage == TopPage.Home) {
+            if (!homeVisibleNow && current == null && startupPage == TopPage.Home) navigation.replace("/")
+        }
+        CompositionLocalProvider(LocalHomeVisible provides homeVisibleNow) {
         if (current == null) {
             if (restoring && incoming != null) {
                 key(incoming) {
@@ -861,6 +870,7 @@ class MainActivity : ComponentActivity() {
                     },
                 )
             }
+        }
         }
     }
 

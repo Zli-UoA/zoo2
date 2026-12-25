@@ -705,6 +705,10 @@ internal fun ConnectedScreens(
     LaunchedEffect(route, env.visible, env.online) {
         if (route == "/notifications" && env.online && env.visible) session.activityPubNotifications.ensureLoaded()
     }
+    // 設定でホームを隠したら、開いていたホームからチャンネル一覧へ移る。
+    LaunchedEffect(route, env.homeVisible) {
+        if (!env.homeVisible && route == "/home") platform.replace("/")
+    }
     LaunchedEffect(route, state.overlay == null, env.visible, env.online) {
         if (route == "/home" && state.overlay == null && env.visible) {
             state.home.restoreSelection()

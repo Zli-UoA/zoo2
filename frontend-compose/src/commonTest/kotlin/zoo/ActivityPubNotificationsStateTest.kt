@@ -288,4 +288,46 @@ class ActivityPubNotificationsStateTest {
         } finally { state.close();app.close() }
         }
     }
+
+    @Test
+    fun hiddenHomeStopsFetchingReadingAndListeningUntilShownAgain() = runTest {
+        val requests = mutableListOf<String>()
+        val app = app { request ->
+            if (!request.url.encodedPath.startsWith("/api/activitypub/")) awaitCancellation()
+            requests += "${request.method.value} ${request.url.encodedPath}"
+            respond("{\"items\":[{\"id\":\"one\",\"is_read\":false}],\"unread_count\":1}")
+        }
+        var subscriptions = 0
+        var active = 0
+        val state = ActivityPubNotificationsState(app, subscribe = { subscriptions++; active++; { active-- } })
+        try {
+            state.ensureLoaded()
+            runCurrent()
+            assertEquals(1, state.unreadCount)
+            assertEquals(1, active)
+
+            // 隠すと、取得済みの通知と件数を出さず、購読も止める。既読の書き込みもしない。
+            app.env = app.env.copy(homeVisible = false)
+            state.homeVisibilityChanged()
+            assertEquals(0, state.unreadCount)
+            assertEquals(emptyList(), state.items)
+            assertNull(state.nextCursor)
+            assertFalse(state.loading)
+            assertEquals(0, active)
+            state.markRead()
+            state.refresh()
+            state.ensureLoaded()
+            runCurrent()
+            assertEquals(listOf("GET /api/activitypub/notifications"), requests)
+
+            // 戻すと取り直し、購読を再開する。
+            app.env = app.env.copy(homeVisible = true)
+            state.homeVisibilityChanged()
+            runCurrent()
+            assertEquals(1, state.unreadCount)
+            assertEquals(2, requests.size)
+            assertEquals(2, subscriptions)
+            assertEquals(1, active)
+        } finally { state.close(); app.close() }
+    }
 }

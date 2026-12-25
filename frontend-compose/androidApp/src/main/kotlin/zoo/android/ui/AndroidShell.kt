@@ -59,6 +59,17 @@ internal enum class TopPage(val title: String, val icon: UiIcon, val translation
     Settings("設定", UiIcon.Settings, "settings.navTitle"),
 }
 
+/**
+ * 設定の「ホームを表示」。false ならナビゲーションからホームを外す（ホームと ActivityPub の UI をまとめて隠す）。
+ * 起動画面は端末の保存値、接続後は `Environment.homeVisible` から渡す。
+ */
+internal val LocalHomeVisible = staticCompositionLocalOf { true }
+
+/** ナビゲーションに出すタブ。「ホームを表示」がオフならホームを外す。 */
+@Composable
+internal fun navigationPages(): List<TopPage> =
+    if (LocalHomeVisible.current) TopPage.entries else TopPage.entries.filterNot { it == TopPage.Home }
+
 internal class AndroidColors(internal val dark: Boolean) {
     val background = if (dark) Color.Black else Color.White
     val foreground = if (dark) Color(0xfffaf9f7) else Color(0xff191816)
@@ -200,9 +211,10 @@ internal fun AndroidShell(
                 if (selected != null && !rail) {
                     BoxWithConstraints(Modifier.fillMaxWidth()) {
                     // タブは同じ幅に分ける。文字の大きさは、すべてのタブの名前が入る大きさにそろえる。
-                    val labelFit = rememberNavigationLabelFit(maxWidth / TopPage.entries.size)
+                    val pages = navigationPages()
+                    val labelFit = rememberNavigationLabelFit(maxWidth / pages.size)
                     Row(Modifier.fillMaxWidth().background(colors.quietSurface).selectableGroup()) {
-                        for (page in TopPage.entries) {
+                        for (page in pages) {
                             val active = page == selected
                             Column(
                                 Modifier.weight(1f).heightIn(min = AndroidControlSize.navigationHeight)
@@ -253,7 +265,7 @@ private fun NavigationRailColumn(section: TopPage?, colors: AndroidColors, onSel
     ) {
         ZooBadge(colors, Modifier.padding(bottom = 12.dp).size(32.dp))
         val labelFit = rememberNavigationLabelFit(AndroidLayout.railWidth)
-        for (page in TopPage.entries) {
+        for (page in navigationPages()) {
             val active = page == section
             Column(
                 Modifier.fillMaxWidth().heightIn(min = AndroidControlSize.navigationHeight)
@@ -302,7 +314,7 @@ private fun navigationLabelStyle() = LocalTextStyle.current.copy(
  */
 @Composable
 private fun rememberNavigationLabelFit(tabWidth: androidx.compose.ui.unit.Dp): NavigationLabelFit {
-    val labels = TopPage.entries.map { androidLabel(it.translationKey, it.title) }
+    val labels = navigationPages().map { androidLabel(it.translationKey, it.title) }
     val style = navigationLabelStyle().copy(fontWeight = AndroidWeights.label)
     val measurer = androidx.compose.ui.text.rememberTextMeasurer()
     val density = androidx.compose.ui.platform.LocalDensity.current
