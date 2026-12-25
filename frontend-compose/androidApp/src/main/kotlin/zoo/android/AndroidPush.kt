@@ -506,8 +506,7 @@ internal fun showPushNotification(context: Context, data: Map<String, String>, d
         val imageUrl = data["imageId"]?.takeIf { kind != "reaction" && kind != "dm" && isCanonicalUuid(it) }
             ?.let { endpoint(base, "/api/home/images/$it") }
         val posted = PostedPush(binding, user, tag, render, avatarUrl, imageUrl) { avatar, picture ->
-            Notification.Builder(context, "zoo.$channel")
-                .setSmallIcon(works.zli.zoo.R.drawable.ic_notification)
+            zooNotification(context, "zoo.$channel")
                 .setContentTitle(title).setContentText(body).setWhen(timestamp)
                 .setStyle(if (picture != null) Notification.BigPictureStyle().bigPicture(picture).setSummaryText(body)
                     else notificationStyle(row, body, "Zoo", avatar))

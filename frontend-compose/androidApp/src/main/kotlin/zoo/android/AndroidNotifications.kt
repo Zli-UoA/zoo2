@@ -171,8 +171,7 @@ internal class AndroidNotifications(
             .setData(Uri.parse("zoo-notification://$token/$id/open"))
             .putExtra("session", token).putExtra("notification", id)
             .addFlags(Intent.FLAG_ACTIVITY_SINGLE_TOP or Intent.FLAG_ACTIVITY_CLEAR_TOP)
-        val builder = Notification.Builder(activity, "zoo.$channelId")
-            .setSmallIcon(works.zli.zoo.R.drawable.ic_notification)
+        val builder = zooNotification(activity, "zoo.$channelId")
             .setContentTitle(if (channel.isEmpty()) actor else "$actor · $channel")
             .setContentText(error ?: body)
             .setStyle(when {
@@ -322,8 +321,7 @@ internal class AndroidNotifications(
                 .setData(Uri.parse("zoo-notification://$token/${latest.text("id")}/open"))
                 .putExtra("session", token).putExtra("notification", latest.text("id"))
                 .addFlags(Intent.FLAG_ACTIVITY_SINGLE_TOP or Intent.FLAG_ACTIVITY_CLEAR_TOP)
-            val summary = Notification.Builder(activity, "zoo.${notificationChannel(latest)}")
-                .setSmallIcon(works.zli.zoo.R.drawable.ic_notification)
+            val summary = zooNotification(activity, "zoo.${notificationChannel(latest)}")
                 .setContentTitle(title).setNumber(rows.size).setStyle(style)
                 .setContentIntent(PendingIntent.getActivity(activity, 0, open,
                     PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE))
@@ -422,8 +420,7 @@ internal class AndroidNotifications(
     private fun notificationWithoutPicture(notification: Notification): Notification.Builder {
         val extras = notification.extras
         val body = extras.getCharSequence(Notification.EXTRA_TEXT)
-        return Notification.Builder(activity, notification.channelId)
-            .setSmallIcon(notification.smallIcon)
+        return zooNotification(activity, notification.channelId)
             .setLargeIcon(notification.getLargeIcon())
             .setContentTitle(extras.getCharSequence(Notification.EXTRA_TITLE))
             .setContentText(body)

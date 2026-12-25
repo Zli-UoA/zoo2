@@ -7,6 +7,11 @@ import android.graphics.drawable.Icon
 import android.os.Build
 import zoo.*
 
+internal fun zooNotification(context: android.content.Context, channel: String) =
+    Notification.Builder(context, channel)
+        .setSmallIcon(works.zli.zoo.R.drawable.ic_notification)
+        .setColor(context.getColor(works.zli.zoo.shared.R.color.zoo_brand_yellow))
+
 internal enum class DeliveryChannel(val id: String, val label: Int) {
     Mentions("mentions", works.zli.zoo.R.string.channel_mentions),
     Replies("replies", works.zli.zoo.R.string.channel_replies),
