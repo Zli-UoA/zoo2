@@ -250,7 +250,9 @@ if (androidEnabled) {
         outputs.dir(cryptoJniLibsDir)
         cryptoCommand(listOf("ndk") + cryptoAbis.keys.flatMap { listOf("-t", it) } +
             listOf("-P", "26", "build", "--locked", "--release", "--lib"))
-        environment("ANDROID_NDK_HOME", ndk.get())
+        doFirst {
+            (this as Exec).environment("ANDROID_NDK_HOME", ndk.get())
+        }
         // cargo-ndk -o copies every .so in target. Only publish the requested library.
         doLast {
             cryptoJniLibsDir.deleteRecursively()
