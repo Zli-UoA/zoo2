@@ -339,9 +339,15 @@ private fun ColumnScope.CachedChannels(
     val sections = remember(saved, account, language) {
         if (account == null) emptyList() else saved?.sections(account, language) { translate(it, emptyArray()) }.orEmpty()
     }
+    // 接続後と同じく、前回のテーマトピックでフォルダに分け、開閉も同じ保存先を使う。
+    val context = LocalContext.current
+    val folderState = remember(context, account) {
+        account?.let { ThemeTopicFolderState(context.getSharedPreferences("preferences", 0), themeTopicFolderPreferenceKey(it.server, it.userId)) }
+    }
     if (channelId == null) {
-        CompositionLocalProvider(LocalTimelineImage provides loadImage, LocalCachedTimelineImage provides cachedImage) {
-            ChannelPage(AndroidScreen.Channels(sections), colors, dispatch, sessionActions = sessionActions)
+        CompositionLocalProvider(LocalTimelineImage provides loadImage, LocalCachedTimelineImage provides cachedImage,
+            LocalThemeTopicFolderState provides folderState) {
+            ChannelPage(AndroidScreen.Channels(sections, themeTopics = saved?.themeTopics.orEmpty()), colors, dispatch, sessionActions = sessionActions)
         }
     } else {
         val selectedChannel = sections.asSequence().flatMap { it.channels.asSequence() }.firstOrNull { it.id == channelId }

@@ -100,6 +100,7 @@ internal fun ConnectedScreens(
     }
     val state = remember(session) {
         ConnectedScreenState(session, platform, phone, savedHomeDisplay?.home, savedHomeDisplay?.instanceColors.orEmpty(),
+            savedHomeDisplay?.themeTopics.orEmpty(),
             startupChannelDrafts, startupActions.orEmpty().filterIsInstance<StartupAction.Send>(),
             startupRecoveredSends = startupRecoveredSends)
     }
@@ -119,6 +120,8 @@ internal fun ConnectedScreens(
     val linkLists = rememberChannelLinkLists(session, state::workspaceEmojiIndex, state::setLinkEmojiDemand)
     val channelLinks = rememberChannelLinks(session, linkLists, openChannelLink)
     val env = platform.env
+    // 前回のテーマトピックを端末の控えから先に出し、取得を待たずにフォルダに分ける。
+    LaunchedEffect(state) { state.loadCachedThemeTopics() }
     LaunchedEffect(state, reconnects, env.online, env.visible) {
         if (env.online && env.visible) state.observeThemeTopics(reconnects)
     }
