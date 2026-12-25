@@ -48,6 +48,11 @@ import zoo.android.phone.rememberCallImage
 /** 投稿やスレッドの親をIDで取得するときの試行回数。 */
 private const val MAX_FOCUS_FAILURES = 3
 
+// 購読先が替わると collectAsState は次の通知まで以前の値を返す。
+// 新しいチャンネルの初回描画から、そのチャンネルの現在値を使う。
+@Composable
+internal fun <T> StateFlow<T>.collectChannelState(): State<T> = key(this) { collectAsState() }
+
 @Composable
 internal fun ConnectedScreens(
     session: Session,
@@ -151,20 +156,20 @@ internal fun ConnectedScreens(
             dmSyncDelayed = true
         }
     }
-    val messageTable = if (channelId == null) null else remember(channelId) { session.repo.messages(channelId) }
-    val initialMessageSyncReady = messageTable?.initialSyncReady?.collectAsState()?.value == true
-    val messageSyncFailed = messageTable?.error?.collectAsState()?.value != null
-    val initialMessagePageFailed = messageTable?.initialPageFailed?.collectAsState()?.value == true
+    val messageTable = if (channelId == null) null else remember(session, channelId) { session.repo.messages(channelId) }
+    val initialMessageSyncReady = messageTable?.initialSyncReady?.collectChannelState()?.value == true
+    val messageSyncFailed = messageTable?.error?.collectChannelState()?.value != null
+    val initialMessagePageFailed = messageTable?.initialPageFailed?.collectChannelState()?.value == true
     LaunchedEffect(messageTable) {
         messageTable?.replicatedRows?.collect(state::reconcileOutgoing)
     }
-    if (channelId != null) DisposableEffect(channelId) { onDispose { session.repo.releaseChannel(channelId) } }
+    if (channelId != null) DisposableEffect(session, channelId) { onDispose { session.repo.releaseChannel(channelId) } }
     val rows = if (messageTable == null) emptyList() else {
-        val messages by messageTable.rows.collectAsState()
+        val messages by messageTable.rows.collectChannelState()
         messages
     }
     val pageStates = if (messageTable == null) emptyMap() else {
-        val states by messageTable.pageStates.collectAsState()
+        val states by messageTable.pageStates.collectChannelState()
         states
     }
     val context = androidx.compose.ui.platform.LocalContext.current.applicationContext
@@ -229,7 +234,7 @@ internal fun ConnectedScreens(
     val focusRequest = focusMessage?.let { env.path.substringAfter('?') }
     val mainPage = pageStates[PageScope.Main]
     val cachedMainPage = if (messageTable == null) null else {
-        val cached by messageTable.cachedMainPage.collectAsState()
+        val cached by messageTable.cachedMainPage.collectChannelState()
         cached
     }
     val visiblePage = mainPage?.takeIf { it.loaded } ?: cachedMainPage
@@ -242,7 +247,7 @@ internal fun ConnectedScreens(
         val scope = if (parent.isEmpty()) PageScope.Main else PageScope.Replies(parent)
         pageCovers(pageStates[scope]?.oldest, row.text("created_at"), focusMessage)
     }
-    val history = messageTable?.messageHistory?.collectAsState()?.value
+    val history = messageTable?.messageHistory?.collectChannelState()?.value
     val unreadWindow = history?.takeIf { it.isUnread }
     var unreadWindowVisit by remember(messageTable, env.path) { mutableStateOf<String?>(null) }
     fun openUnreadWindow() {
@@ -397,7 +402,7 @@ internal fun ConnectedScreens(
     }.map { it.text("id") }.toSet()
     val route = env.path.substringBefore('?')
     val emptyGeneration = remember { MutableStateFlow(0) }
-    val generation by (messageTable?.pageGeneration ?: emptyGeneration).collectAsState()
+    val generation by (messageTable?.pageGeneration ?: emptyGeneration).collectChannelState()
     val firstUnreadInWindow = remember(ordered, mainOldest, readBoundary, session.config.userId) {
         if (readBoundary == null) null else ordered.firstOrNull {
             it.text("parent_id").isEmpty() && it.text("user_id") != session.config.userId &&
