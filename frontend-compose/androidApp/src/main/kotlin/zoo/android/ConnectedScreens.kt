@@ -1463,7 +1463,13 @@ internal fun ConnectedScreens(
                     LocalCachedTimelineImage provides remember(session) { { image -> cachedTimelineImage(session, image) } },
                     LocalAndroidTranslation provides { key, args -> session.t(key, *args) },
                 ) {
-                    TimelineImageViewer(selection, dismiss, openOriginal)
+                    TimelineImageViewer(selection, dismiss, openOriginal) { item, action ->
+                        session.run {
+                            exportTimelineImage(session, platform, item, action) {
+                                state.canKeepMediaPreview(selection)
+                            }
+                        }
+                    }
                 }
             } else {
                 TimelineVideoPreview(session, media, AndroidColors(env.dark), dismiss) {

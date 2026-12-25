@@ -37,6 +37,8 @@ class TimelineMediaLayoutTest {
             }
         }
         ui.onNodeWithText("画像を読み込めませんでした").assertIsDisplayed()
+        ui.onNodeWithContentDescription("保存").assertDoesNotExist()
+        ui.onNodeWithContentDescription("共有").assertDoesNotExist()
         ui.onNodeWithContentDescription("再試行").performClick()
         ui.onNodeWithContentDescription(image.name).assertIsDisplayed()
         ui.onNodeWithContentDescription("元のファイル").performClick()
@@ -61,6 +63,18 @@ class TimelineMediaLayoutTest {
         first.performTouchInput { swipeDown() }
         first.assertIsDisplayed()
         ui.runOnIdle { assertEquals(false, closed) }
+        first.performTouchInput { doubleClick() }
+        first.performTouchInput {
+            down(0, center.copy(x = center.x * 0.8f))
+            down(1, center.copy(x = center.x * 1.2f))
+            updatePointerTo(0, center.copy(x = center.x * 0.3f))
+            updatePointerTo(1, center.copy(x = center.x * 1.7f))
+            move()
+            up(0)
+            up(1)
+        }
+        first.performTouchInput { swipeLeft() }
+        first.assertIsDisplayed()
         first.performTouchInput { doubleClick() }
         first.performTouchInput { swipeLeft() }
         ui.onNodeWithTag("viewer-image-1").assertIsDisplayed().performTouchInput { swipeDown() }

@@ -53,7 +53,10 @@ import kotlin.math.sign
 internal val LocalTimelineImageRetry = staticCompositionLocalOf<suspend (TimelineMedia) -> ImageBitmap?> { { null } }
 
 @Composable
-internal fun TimelineImageViewer(selection: TimelineMediaSelection, dismiss: () -> Unit, openOriginal: (TimelineMedia) -> Unit) {
+internal fun TimelineImageViewer(
+    selection: TimelineMediaSelection, dismiss: () -> Unit, openOriginal: (TimelineMedia) -> Unit,
+    export: (TimelineMedia, ImageExport) -> Unit,
+) {
     Dialog(onDismissRequest = dismiss, properties = DialogProperties(
         usePlatformDefaultWidth = false, decorFitsSystemWindows = false,
     )) {
@@ -66,13 +69,14 @@ internal fun TimelineImageViewer(selection: TimelineMediaSelection, dismiss: () 
                 }
             }
         }
-        Box(Modifier.fillMaxSize().safeDrawingPadding()) { TimelineImagePages(selection, openOriginal, dismiss) }
+        Box(Modifier.fillMaxSize().safeDrawingPadding()) { TimelineImagePages(selection, openOriginal, export, dismiss) }
     }
 }
 
 @Composable
 internal fun TimelineImagePages(
-    selection: TimelineMediaSelection, openOriginal: (TimelineMedia) -> Unit = {}, dismiss: () -> Unit,
+    selection: TimelineMediaSelection, openOriginal: (TimelineMedia) -> Unit = {},
+    export: (TimelineMedia, ImageExport) -> Unit = { _, _ -> }, dismiss: () -> Unit,
 ) {
     val pager = rememberPagerState(initialPage = selection.initialPage) { selection.items.size }
     val revealed = remember(selection) { mutableStateMapOf(selection.initialPage to true) }
@@ -176,18 +180,28 @@ internal fun TimelineImagePages(
                         contentAlignment = Alignment.Center) {
                         if (blur == null) Text(label, color = Color.White)
                     }
-                } else if (index == pager.currentPage && (image.attachmentId != null || image.url != null)) {
-                    UiIconButton(
-                        if (image.attachmentId != null) UiIcon.Download else UiIcon.External,
-                        androidLabel("attachments.openOriginal", "元のファイル"), Color.White,
-                        { openOriginal(item) }, fill = Color.Black.copy(alpha = 0.65f),
-                        modifier = Modifier.align(Alignment.TopEnd).safeDrawingPadding().padding(8.dp),
-                    )
+                } else if (index == pager.currentPage && !denied) {
+                    val fill = Color.Black.copy(alpha = 0.65f)
+                    Row(Modifier.align(Alignment.TopEnd).padding(AndroidControlSize.postActionInset),
+                        horizontalArrangement = Arrangement.spacedBy(AndroidControlSize.postActionInset)) {
+                        if (result.original != null) {
+                            UiIconButton(UiIcon.Download, androidLabel("common.save", "保存"), Color.White,
+                                { export(item, ImageExport.Save) }, fill = fill)
+                            UiIconButton(UiIcon.Share, androidLabel("attachments.share", "共有"), Color.White,
+                                { export(item, ImageExport.Share) }, fill = fill)
+                        }
+                        if (image.attachmentId != null || image.url != null) {
+                            UiIconButton(UiIcon.External, androidLabel("attachments.openOriginal", "元のファイル"),
+                                Color.White, { openOriginal(item) }, fill = fill)
+                        }
+                    }
                 }
             }
         }
     }
 }
+
+internal enum class ImageExport { Save, Share }
 
 private data class ViewerImage(
     val original: ImageBitmap? = null,

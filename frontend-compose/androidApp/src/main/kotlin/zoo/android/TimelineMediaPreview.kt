@@ -1,5 +1,6 @@
 package zoo.android
 
+import android.graphics.BitmapFactory
 import android.widget.MediaController
 import android.widget.VideoView
 import androidx.compose.foundation.layout.*
@@ -201,6 +202,39 @@ internal suspend fun timelineImage(
                 ?.takeUnless { access.isDenied(id) }?.let(onCached)
         }
         original
+    }
+}
+
+// 表示と同じキャッシュキーで画像本体を取り出す。署名付き URL を共有先に渡さない。
+internal suspend fun exportTimelineImage(
+    session: Session, platform: AndroidPlatform, item: TimelineMedia, action: ImageExport, allowed: () -> Boolean,
+) {
+    try {
+        val id = item.attachmentId
+        fun canExport() = allowed() && id?.let(session.attachmentLinks::isDenied) != true
+        check(canExport())
+        val url = item.previewUrl ?: item.url
+        val bytes = if (url != null) session.image(url) else {
+            val link = session.attachmentLinks.get(requireNotNull(id), force = true)
+            session.image(link, signedAttachment = true, cacheKey = "$id:original")
+        }
+        val type = withContext(Dispatchers.IO) {
+            val options = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+            BitmapFactory.decodeByteArray(bytes, 0, bytes.size, options)
+            require(options.outWidth > 0 && options.outHeight > 0)
+            requireNotNull(options.outMimeType).also { require(it.startsWith("image/")) }
+        }
+        val extension = android.webkit.MimeTypeMap.getSingleton().getExtensionFromMimeType(type)
+        val name = item.name.substringBeforeLast('.').ifBlank { "image" } + (extension?.let { ".$it" } ?: "")
+        check(canExport())
+        when (action) {
+            ImageExport.Save -> platform.saveToDownloads(bytes, name, type)
+            ImageExport.Share -> platform.shareFile(bytes, name, type)
+        }
+    } catch (cancelled: CancellationException) {
+        throw cancelled
+    } catch (_: Exception) {
+        session.toast = session.t("attachments.downloadError")
     }
 }
 
