@@ -1,6 +1,5 @@
 package zoo.android.ui
 
-import androidx.compose.foundation.border
 import androidx.compose.foundation.layout.ColumnScope
 import androidx.compose.material3.BottomSheetDefaults
 import androidx.compose.material3.ExperimentalMaterial3Api
@@ -15,7 +14,7 @@ import androidx.compose.ui.unit.Dp
 internal fun ActionSheet(colors: AndroidColors, dismiss: () -> Unit, modifier: Modifier = Modifier,
     skipPartial: Boolean = false, maxWidth: Dp = BottomSheetDefaults.SheetMaxWidth,
     handleModifier: Modifier = Modifier, content: @Composable ColumnScope.() -> Unit) {
-    ModalBottomSheet(onDismissRequest = dismiss, modifier = modifier.border(PopupDesign.border(colors), PopupDesign.sheetShape),
+    ModalBottomSheet(onDismissRequest = dismiss, modifier = modifier,
         shape = PopupDesign.sheetShape, scrimColor = PopupDesign.scrim(colors),
         sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = skipPartial), sheetMaxWidth = maxWidth,
         containerColor = colors.background, contentColor = colors.foreground,
