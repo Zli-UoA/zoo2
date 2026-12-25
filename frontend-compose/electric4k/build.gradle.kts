@@ -61,7 +61,11 @@ kotlin {
         }
         if (androidEnabled) named("androidMain") {
             kotlin.srcDir(unpackUpstream.map { it.destinationDir.resolve("src/androidMain/kotlin") })
-            dependencies { implementation("io.ktor:ktor-client-okhttp:3.1.3") }
+            dependencies {
+                implementation("io.ktor:ktor-client-okhttp:3.1.3")
+                implementation("com.squareup.okhttp3:okhttp:5.3.2")
+                implementation("com.squareup.okhttp3:okhttp-sse:5.3.2")
+            }
         }
     }
 }
