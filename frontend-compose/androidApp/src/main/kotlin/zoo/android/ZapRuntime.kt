@@ -28,9 +28,6 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
-import androidx.compose.foundation.rememberScrollState
-import androidx.compose.foundation.verticalScroll
-import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
@@ -50,7 +47,8 @@ import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.viewinterop.AndroidView
-import androidx.compose.ui.window.Dialog
+import zoo.android.ui.ZooDialog
+import zoo.android.ui.UiIcon
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.compose.currentStateAsState
@@ -671,12 +669,12 @@ internal fun ZapRuntime(
     }
 
     prompt?.let { request ->
-        AlertDialog(
+        ZooDialog(
+            colors,
             onDismissRequest = { request.complete(-1) },
             title = { Text(request.title) },
             text = {
                 Column(
-                    Modifier.verticalScroll(rememberScrollState()),
                     verticalArrangement = Arrangement.spacedBy(AndroidControlSize.textVerticalInset),
                 ) {
                     if (request.description.isNotEmpty()) Text(request.description)
@@ -693,12 +691,11 @@ internal fun ZapRuntime(
         )
     }
     image?.let { bitmap ->
-        Dialog(onDismissRequest = { image = null }) {
-            Column(Modifier.fillMaxWidth().padding(AndroidControlSize.textInset)) {
-                Image(bitmap.asImageBitmap(), translations.getValue("media"))
-                TextAction(androidLabel("apps.close", "閉じる"), colors) { image = null }
-            }
-        }
+        ZooDialog(
+            colors, onDismissRequest = { image = null },
+            text = { Image(bitmap.asImageBitmap(), translations.getValue("media")) },
+            confirmButton = { DialogAction(androidLabel("apps.close", "閉じる"), UiIcon.Close) { image = null } },
+        )
     }
 }
 

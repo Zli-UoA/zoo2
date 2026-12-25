@@ -18,7 +18,6 @@ import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
-import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
@@ -63,9 +62,10 @@ internal fun VerificationHost(session: Session, platform: AndroidPlatform) {
     val name = users.firstOrNull { it.text("id") == entry.view.theirUserId }?.let(::author)?.ifBlank { null }
         ?: entry.view.theirUserId
     AndroidShellColors(platform) { colors ->
-        Dialog(
+        ZooDialogSurface(
+            colors,
             onDismissRequest = {},
-            properties = DialogProperties(dismissOnBackPress = false, dismissOnClickOutside = false, usePlatformDefaultWidth = false),
+            properties = DialogProperties(dismissOnBackPress = false, dismissOnClickOutside = false),
         ) {
             VerificationContent(entry, name, colors, session::t, controller, scope, platform)
         }
@@ -107,7 +107,7 @@ internal fun VerificationContent(
     var otherCode by remember(txn) { mutableStateOf(false) }
     val enabled = !entry.busy
     Column(
-        Modifier.fillMaxWidth().padding(16.dp).background(colors.background).padding(20.dp)
+        Modifier.fillMaxWidth().padding(PopupDesign.inset)
             .verticalScroll(rememberScrollState()).testTag("verification-$txn"),
         verticalArrangement = Arrangement.spacedBy(12.dp),
     ) {

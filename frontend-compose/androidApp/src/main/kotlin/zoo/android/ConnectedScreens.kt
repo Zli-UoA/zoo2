@@ -10,9 +10,6 @@ import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.items
-import androidx.compose.foundation.rememberScrollState
-import androidx.compose.foundation.verticalScroll
-import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Text
 import androidx.compose.runtime.*
 import androidx.compose.runtime.saveable.rememberSaveableStateHolder
@@ -1484,7 +1481,8 @@ internal fun ConnectedScreens(
         }
     }
     if (phone.error) {
-        AlertDialog(
+        ZooDialog(
+            AndroidColors(env.dark),
             onDismissRequest = phone::clearError,
             title = { Text(session.t(if (phone.roomFull) "call.full" else "androidPhone.callError")) },
             confirmButton = { DialogAction(session.t("common.close"), UiIcon.Close, click = phone::clearError) },
@@ -1541,7 +1539,9 @@ internal fun ConnectedScreens(
     state.confirmingEntry?.takeIf { it.operation == EntryOperation.Delete }?.let { action ->
         val status = state.operationStatus(action)
         val sending = status == EntryOperationStatus.Sending
-        AlertDialog(
+        ZooDialog(
+            AndroidColors(env.dark),
+            destructive = true,
             onDismissRequest = { if (!sending) state.confirmingEntry = null },
             title = { Text(session.t("android.entry.deleteConfirmTitle")) },
             text = {
@@ -1573,7 +1573,9 @@ internal fun ConnectedScreens(
         }
     }
     state.memberToRemove?.let { user ->
-        AlertDialog(
+        ZooDialog(
+            AndroidColors(env.dark),
+            destructive = true,
             onDismissRequest = { state.memberToRemove = null },
             title = { Text(session.t("android.members.removeTitle")) },
             text = { Text(user.title) },
@@ -1582,7 +1584,9 @@ internal fun ConnectedScreens(
         )
     }
     state.leaveTarget?.let { target ->
-        AlertDialog(
+        ZooDialog(
+            AndroidColors(env.dark),
+            destructive = true,
             onDismissRequest = { state.leaveTarget = null },
             title = { Text(if (target.second == null) session.t("android.leave.channelTitle") else session.t("android.leave.threadTitle")) },
             text = { Text(if (target.second == null) session.t("android.leave.channelDescription", "name" to channel?.text("channel_name").orEmpty())
@@ -1593,6 +1597,7 @@ internal fun ConnectedScreens(
     }
     if (state.confirmingEncryptDm != null) {
         EncryptDmConfirmDialog(
+            colors = AndroidColors(env.dark),
             title = session.t("e2ee.convert.titleDm"),
             description = session.t("e2ee.convert.description"),
             points = listOf(
@@ -1610,7 +1615,9 @@ internal fun ConnectedScreens(
     val archive = state.overlay?.takeIf { it == "archive" || it == "unarchive" }
     if (archive != null && channel != null) {
         val label = if (archive == "archive") session.t("moderation.archive") else session.t("android.channel.unarchive")
-        AlertDialog(
+        ZooDialog(
+            AndroidColors(env.dark),
+            destructive = archive == "archive",
             onDismissRequest = { state.overlay = "channel-settings" },
             title = { Text(label) },
             text = { Text(channel.text("channel_name")) },
@@ -1622,6 +1629,7 @@ internal fun ConnectedScreens(
 
 @Composable
 internal fun EncryptDmConfirmDialog(
+    colors: AndroidColors,
     title: String,
     description: String,
     points: List<String>,
@@ -1631,11 +1639,12 @@ internal fun EncryptDmConfirmDialog(
     onDismiss: () -> Unit,
     onConfirm: () -> Unit,
 ) {
-    AlertDialog(
+    ZooDialog(
+        colors,
         onDismissRequest = onDismiss,
         title = { Text(title) },
         text = {
-            Column(modifier = Modifier.verticalScroll(rememberScrollState())) {
+            Column {
                 Text("$description\n\n${points.joinToString("\n") { "• $it" }}")
             }
         },

@@ -409,12 +409,8 @@ private fun FederationButton(enabled: Boolean, colors: AndroidColors, onToggle: 
 internal fun AttachmentDownloadDialog(
     name: String, size: String?, colors: AndroidColors, cancel: () -> Unit, download: () -> Unit,
 ) {
-    androidx.compose.material3.AlertDialog(
-        onDismissRequest = cancel,
-        shape = RoundedCornerShape(12.dp),
-        containerColor = colors.background,
-        titleContentColor = colors.foreground,
-        textContentColor = colors.secondary,
+    ZooDialog(
+        colors, onDismissRequest = cancel,
         title = {
             Text(androidLabel("attachments.downloadShort", "ダウンロード"), fontWeight = AndroidWeights.emphasis)
         },
