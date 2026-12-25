@@ -24,6 +24,26 @@ import org.robolectric.shadows.ShadowNetwork
 @Config(sdk = [26, 35], manifest = Config.NONE)
 class NetworkStatusTest {
     @Test
+    @Config(sdk = [35], manifest = Config.NONE)
+    fun onlyAttachedWindowsOwnOneDefaultNetworkCallback() {
+        val app = RuntimeEnvironment.getApplication()
+        val manager = shadowOf(app.getSystemService(ConnectivityManager::class.java))
+        val before = manager.networkCallbacks.size
+        val sessions = AndroidSessions(app)
+        fun window() = testActivityActions(android.app.Activity())
+        val main = window()
+        val conversation = window()
+        assertEquals(before, manager.networkCallbacks.size)
+        sessions.attach(main, calls = true)
+        sessions.attach(conversation, calls = false)
+        assertEquals(before + 1, manager.networkCallbacks.size)
+        sessions.detach(main)
+        assertEquals(before + 1, manager.networkCallbacks.size)
+        sessions.detach(conversation)
+        assertEquals(before, manager.networkCallbacks.size)
+    }
+
+    @Test
     fun switchingAppsReconnectsOnTheFirstResumeEvenIfTheActivityNeverStopped() {
         val activity = object : LifecycleOwner {
             override val lifecycle = LifecycleRegistry.createUnsafe(this)
