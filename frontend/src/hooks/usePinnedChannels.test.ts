@@ -15,6 +15,7 @@ import {
   reorderPinsLocally,
   sortPins,
   usePinnedChannels,
+  withOptimisticPins,
 } from "./usePinnedChannels";
 import type { UserPinnedChannelResponse } from "../lib/api/types";
 
@@ -164,6 +165,23 @@ describe("pure pin helpers", () => {
     ]);
   });
 
+  it("shows a pending pin at the end and hides a pending unpin; the later operation wins", () => {
+    const shown = withOptimisticPins(
+      [pin("b", 1), pin("a", 0)],
+      [
+        { channelId: "c", pinned: true },
+        { channelId: "a", pinned: false },
+        { channelId: "c", pinned: false },
+        { channelId: "c", pinned: true },
+      ],
+      "user-alice",
+    );
+    expect(shown.map((item) => [item.channel_id, item.position])).toEqual([
+      ["b", 1],
+      ["c", 2],
+    ]);
+  });
+
   it("recognizes only the documented conflict and limit bodies", () => {
     const cause = conflict(3, [pin("a", 0)]);
     expect(channelPinsConflict(cause)).toEqual({ version: 3, pins: [pin("a", 0)] });
@@ -277,6 +295,32 @@ describe("usePinnedChannels", () => {
     expect(result.current.version).toBe(3);
     expect(result.current.isPinned("b")).toBe(true);
     expect(result.current.announcement).toBe("channelPins.announce.pinned");
+  });
+
+  it("ピン留めは応答を待たずに一覧へ出し、失敗したら元に戻す", async () => {
+    fixture.api.getChannelPins.mockResolvedValue({ pins: [pin("a", 0)], version: 2 });
+    let rejectPin: (cause: unknown) => void = () => {};
+    fixture.api.pinChannel.mockReturnValue(
+      new Promise((_, reject) => {
+        rejectPin = reject;
+      }),
+    );
+
+    const { result } = renderHook(() => usePinnedChannels(), { wrapper });
+    await waitFor(() => expect(result.current.version).toBe(2));
+
+    let write: Promise<void> = Promise.resolve();
+    act(() => {
+      write = result.current.pinChannel("b");
+    });
+    expect(result.current.pins.map((item) => item.channel_id)).toEqual(["a", "b"]);
+
+    await act(async () => {
+      rejectPin(new ApiError(500, "failed", null));
+      await write;
+    });
+    expect(result.current.pins.map((item) => item.channel_id)).toEqual(["a"]);
+    expect(result.current.error).not.toBeNull();
   });
 
   it("retries a pin on top of the latest pins after a 409 conflict", async () => {
@@ -573,7 +617,8 @@ describe("usePinnedChannels", () => {
 
     expect(fixture.api.getChannelPins).toHaveBeenCalledTimes(1);
     expect(result.current.version).toBe(2);
-    expect(result.current.pins.map((item) => item.channel_id)).toEqual(["a"]);
+    // 応答待ちのピンは、言語を変えても重ねたまま表示する。
+    expect(result.current.pins.map((item) => item.channel_id)).toEqual(["a", "b"]);
     expect(result.current.pending.has("b")).toBe(true);
 
     await act(async () => {
