@@ -6,6 +6,7 @@ import androidx.compose.runtime.*
 import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.junit4.createEmptyComposeRule
 import androidx.compose.ui.test.onNodeWithText
+import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.performClick
 import io.ktor.client.HttpClient
 import io.ktor.client.engine.mock.MockEngine
@@ -67,6 +68,7 @@ class ThemeTopicFirstFrameTest {
         val homeScroll = HomeScrollState()
         val reconnects = MutableStateFlow(0L)
         val shareList = ShareDestinationListState()
+        var loaded by mutableStateOf<StartupChannels?>(null)
         var restoring by mutableStateOf(true)
         var connected by mutableStateOf(false)
         var renderedConnected = false
@@ -88,9 +90,16 @@ class ThemeTopicFirstFrameTest {
                     } else {
                         SignInRoute(false, "ja", restoring, null, TopPage.Channels, {}, null, {},
                             InputState(), emptyList(), "", GlobalSearchType.entries.first(), emptyMap(), {},
-                            "", homeScroll, startup, null, {}, "", { _, _ -> })
+                            "", homeScroll, loaded, null, {}, "", { _, _ -> })
                     }
                 }
+            }
+            // 端末からの復元が遅い間に空の ChannelPage を先に描かない。
+            ui.mainClock.advanceTimeBy(100)
+            ui.onNodeWithTag("channel-unread-only").assertDoesNotExist()
+            ui.runOnIdle {
+                loaded = startup
+                androidx.compose.runtime.snapshots.Snapshot.sendApplyNotifications()
             }
             frame(false)
             ui.runOnIdle { restoring = false }

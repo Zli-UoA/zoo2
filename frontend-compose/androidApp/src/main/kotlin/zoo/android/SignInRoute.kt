@@ -232,6 +232,8 @@ internal fun SignInRoute(
             LoginRequiredPage(colors) { sessionActions?.invoke() }
         } else {
             if (selectedPage == TopPage.Channels) {
+                // 保存済みアカウントの判定と読み込み中は、空の一覧を挟まずナビゲーションだけを出す。
+                if (restoring && startupChannels == null && channelId == null) return@StartupNavigation
                 key(startupAccount) {
                     CachedChannels(
                         startupChannels, channelId, dispatch, draft, startupSends,
