@@ -3,7 +3,7 @@ use std::time::Duration;
 
 pub(crate) mod client_ip;
 mod zap;
-pub(crate) use zap::ZapTransport;
+pub(crate) use zap::{ZapOperation, ZapTransport, delegate_zap, zap_router};
 
 pub async fn safe_client(url: &reqwest::Url) -> Result<reqwest::Client, AppError> {
     if url.scheme() != "https"

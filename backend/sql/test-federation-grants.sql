@@ -12,6 +12,19 @@ SET CONSTRAINTS apub_delivery_heads_sync IMMEDIATE;
 SET CONSTRAINTS apub_delivery_heads_sync DEFERRED;
 SELECT user_id FROM apub_actor_updates WHERE user_id='role-test' FOR UPDATE SKIP LOCKED;
 DELETE FROM apub_actor_updates WHERE user_id='role-test';
+-- Parse and check the worker's column privileges for the same joins as ZAP.
+SELECT u.is_deactivated FROM users u WHERE u.id='role-test';
+SELECT r.release_id, c.xmin, extract(epoch from i.authorized_at),
+       COALESCE(v.manifest, v.definition::jsonb -> 'manifest')
+FROM apps a
+JOIN app_installations i ON i.app_id=a.id
+JOIN zap_releases r ON r.app_id=a.id
+JOIN zap_versions v ON v.app_id=r.app_id AND v.id=r.version_id
+JOIN zap_consents c ON c.app_id=r.app_id AND c.version_id=r.version_id
+WHERE a.id='missing' AND r.version_id='missing' AND c.user_id='role-test'
+  AND v.status='approved' AND a.status='installed' AND i.active
+  AND i.scopes::jsonb ? 'ui:write'
+  AND r.installation_revision=i.revision AND i.revision=a.revision;
 DO $$
 BEGIN
  IF NOT EXISTS(SELECT 1 FROM apub_delivery_heads WHERE delivery_id='delivery' AND ready_at=now())
@@ -27,6 +40,10 @@ BEGIN
  IF has_table_privilege(current_user,'messages','INSERT')
  OR has_any_column_privilege(current_user,'messages','UPDATE')
  OR has_any_column_privilege(current_user,'app_credentials','SELECT')
+ OR has_any_column_privilege(current_user,'zap_consents','INSERT, UPDATE')
+ OR has_table_privilege(current_user,'zap_consents','DELETE, TRUNCATE')
+ OR has_any_column_privilege(current_user,'zap_releases','INSERT, UPDATE')
+ OR has_table_privilege(current_user,'zap_releases','DELETE, TRUNCATE')
  OR has_column_privilege(current_user,'apub_actors','blocked','UPDATE')
  OR has_column_privilege(current_user,'channels','channel_name','SELECT')
  OR has_column_privilege(current_user,'home_posts','content','SELECT')

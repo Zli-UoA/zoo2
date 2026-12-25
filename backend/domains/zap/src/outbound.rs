@@ -1,6 +1,6 @@
 use super::{Error, HumanAccounts, OutboundAuthorization, https_url, invalid};
 use futures_util::{SinkExt, Stream, StreamExt};
-use serde::Deserialize;
+use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use std::{
     collections::HashMap,
@@ -85,7 +85,7 @@ impl Drop for OutboundSlot<'_> {
     }
 }
 
-#[derive(Deserialize)]
+#[derive(Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
 pub struct Network {
     pub version: String,
@@ -176,7 +176,7 @@ pub async fn network<E: From<Error>>(
     Ok(response)
 }
 
-#[derive(Deserialize)]
+#[derive(Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
 pub struct Socket {
     pub version: String,

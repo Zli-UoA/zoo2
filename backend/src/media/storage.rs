@@ -2,7 +2,8 @@
 use crate::config::S3Config;
 
 pub use citadel_media::storage::{
-    ensure_bucket_exists, format_content_disposition, is_inline_allowed_mime,
+    client::configure_https_proxy, ensure_bucket_exists, format_content_disposition,
+    is_inline_allowed_mime,
 };
 
 pub fn create_s3_client(config: &S3Config) -> aws_sdk_s3::Client {

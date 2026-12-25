@@ -491,8 +491,8 @@ async fn live_version<T: serde::de::DeserializeOwned>(
 
 // xmin is compared only within one bounded (10 s) request, never persisted or
 // accepted from a client. Re-consenting must not revive a pending operation.
-#[derive(Deserialize)]
-struct AuthorizationSnapshot {
+#[derive(Clone, Deserialize, serde::Serialize, PartialEq, Eq)]
+pub struct AuthorizationSnapshot {
     release: String,
     consent: String,
     approval: String,
@@ -523,6 +523,13 @@ fn authorized() -> String {
     )
 }
 
+async fn authorization_connection(db: &Db) -> Result<toasty::db::Connection, Error> {
+    let start = std::time::Instant::now();
+    let connection = db.connection().await?;
+    tracing::debug!(target: "zap_timing", pool_acquire_us = start.elapsed().as_micros() as u64);
+    Ok(connection)
+}
+
 impl OutboundAuthorization {
     pub async fn load<E: From<Error>>(
         db: &Db,
@@ -531,7 +538,7 @@ impl OutboundAuthorization {
         user: &str,
         version: &str,
     ) -> Result<Self, E> {
-        let mut connection = db.clone();
+        let mut connection = authorization_connection(db).await?;
         let mut tx = connection.transaction().await.map_err(Error::from)?;
         accounts.require_human(&mut tx, user).await?;
         let (manifest, snapshot) = live_manifest(&mut tx, app, user, version).await?;
@@ -545,6 +552,18 @@ impl OutboundAuthorization {
         })
     }
 
+    pub fn snapshot(&self) -> AuthorizationSnapshot {
+        self.snapshot.clone()
+    }
+
+    pub fn require_snapshot(&self, snapshot: &AuthorizationSnapshot) -> Result<(), Error> {
+        if &self.snapshot == snapshot {
+            Ok(())
+        } else {
+            Err(Error::NotFound("App resource not found".into()))
+        }
+    }
+
     fn network_manifest(&self, version: &str) -> Result<&Manifest, Error> {
         if self.version != version {
             return Err(Error::NotFound("App resource not found".into()));
@@ -554,8 +573,8 @@ impl OutboundAuthorization {
     }
 
     pub async fn recheck<E: From<Error>>(&self, accounts: &impl HumanAccounts<E>) -> Result<(), E> {
-        let mut db = self.db.clone();
-        let mut tx = db.transaction().await.map_err(Error::from)?;
+        let mut connection = authorization_connection(&self.db).await?;
+        let mut tx = connection.transaction().await.map_err(Error::from)?;
         accounts.require_human(&mut tx, &self.user).await?;
         one(
             &mut tx,

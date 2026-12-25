@@ -1,4 +1,4 @@
-use std::{future, time::Duration};
+use std::time::Duration;
 
 use super::{Descriptor, Mode, Workers, worker};
 use crate::{
@@ -12,7 +12,10 @@ pub(super) const DESCRIPTOR: Descriptor = Descriptor {
     name: "ActivityPub",
     queue_due_sql: citadel_federation::QUEUE_DUE_SQL,
     production: Mode::Embedded,
-    socket_configured: || std::env::var_os("FEDERATION_WORKER_SOCKET").is_some(),
+    socket_configured: || {
+        std::env::var_os("FEDERATION_WORKER_SOCKET").is_some()
+            || std::env::var_os("FEDERATION_WORKER_URL").is_some()
+    },
     configure_api,
     routes: |_| activitypub::router(),
     start_embedded: |state, workers| {
@@ -39,6 +42,12 @@ pub(super) async fn run_dedicated() -> anyhow::Result<()> {
             .unwrap_or_else(|_| "8083".into())
             .parse::<std::num::NonZeroU16>()?;
         let listener = tokio::net::TcpListener::bind((host.as_str(), port.get())).await?;
+        let socket = activitypub::bridge::socket_path()?;
+        let tls = activitypub::bridge::tls::listener_from_env().await?;
+        anyhow::ensure!(
+            socket.is_none() || tls.is_none(),
+            "configure one federation bridge transport"
+        );
         let db = init_db(&url).await?;
         let mut workers = Workers::new();
         // Actor lookup and POST each have a 5s DNS and 15s HTTP budget.
@@ -47,14 +56,30 @@ pub(super) async fn run_dedicated() -> anyhow::Result<()> {
             Some(Duration::from_secs(45)),
             activitypub::worker_until(db.clone(), workers.subscribe()),
         );
-        Ok((listener, workers, serve_bridge(db)))
+        let bridge = serve_bridge(db, socket, tls, workers.subscribe());
+        Ok((listener, workers, bridge))
     })
     .await
 }
 
-async fn serve_bridge(_db: toasty::Db) -> anyhow::Result<()> {
-    let Some(path) = activitypub::bridge::socket_path()? else {
-        return future::pending().await;
+async fn serve_bridge(
+    _db: toasty::Db,
+    socket: Option<std::path::PathBuf>,
+    tls: Option<activitypub::bridge::tls::Listener>,
+    stop: tokio::sync::watch::Receiver<bool>,
+) -> anyhow::Result<()> {
+    if let Some(listener) = tls {
+        axum::serve(
+            listener,
+            activitypub::bridge::router(_db.clone()).merge(crate::outbound_http::zap_router(_db)),
+        )
+        .with_graceful_shutdown(worker::wait_for_stop(stop))
+        .await?;
+        return Ok(());
+    }
+    let Some(path) = socket else {
+        worker::wait_for_stop(stop).await;
+        return Ok(());
     };
     #[cfg(unix)]
     {
@@ -69,7 +94,9 @@ async fn serve_bridge(_db: toasty::Db) -> anyhow::Result<()> {
             }
         }
         let listener = tokio::net::UnixListener::bind(path)?;
-        axum::serve(listener, activitypub::bridge::router(_db)).await?;
+        axum::serve(listener, activitypub::bridge::router(_db))
+            .with_graceful_shutdown(worker::wait_for_stop(stop))
+            .await?;
         Ok(())
     }
     #[cfg(not(unix))]

@@ -670,6 +670,7 @@ dependencies = [
  "regex",
  "reqwest 0.12.28",
  "rustls",
+ "rustls-pemfile",
  "serde",
  "serde_json",
  "sha2 0.11.0",
@@ -680,6 +681,7 @@ dependencies = [
  "tokio",
  "tokio-postgres",
  "tokio-postgres-rustls",
+ "tokio-rustls",
  "tokio-tungstenite",
  "tower",
  "tower-http",
@@ -1185,6 +1187,7 @@ dependencies = [
  "anyhow",
  "aws-credential-types",
  "aws-sdk-s3",
+ "aws-smithy-http-client",
  "base64 0.22.1",
  "blurhash",
  "futures-util",
@@ -1277,6 +1280,7 @@ dependencies = [
  "toasty",
  "tokio",
  "tokio-tungstenite",
+ "tracing",
  "uuid",
 ]
 

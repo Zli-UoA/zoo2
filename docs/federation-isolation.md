@@ -17,7 +17,7 @@ App は認証後のレート制限行の待機、WebSocket の接続と受信、
 
 ZAP は公開中の承認済み版、App と installation の状態、ui:write、revision、版ごとの同意を照合する。同じ版の再公開では既存の同意を引き継ぐ。進行中の HTTPS と WSS は、その操作の開始時に読んだ release_id、installation の authorized_at と同意行の xmin も照合する。xmin は同じ DB で最大 10 秒の操作内に限って使い、保存やクライアントへの返却はしない。同じ revision での停止後の再承認や撤回後の再同意でも古い操作を再開しない。送信済みのデータや、最終確認を通過して既に開始した送信は取り消せない。受信待ちの WSS は次の送信・結果返却時に拒否するか、10 秒の期限で終了する。
 
-## 連合の切り替え
+## Unix ソケットを使う連合の切り替え
 
 1. zoo2-infra で、表の所有者から分離したログインロール zoo_public_api と zoo_federation_worker を用意する。どちらにも管理権限や他の実行ロールへの切り替え権限を与えない。API の既存業務権限は別途必要。所有者が [ワーカー権限](../backend/sql/federation-grants.sql) を適用する。
 2. API と同じ ACTIVITYPUB_BASE_URL と ENVIRONMENT で zoo_federation_worker を起動する。両プロセスだけがアクセスできる、同じ UID の専用ディレクトリを共有する。FEDERATION_WORKER_SOCKET に同じ絶対パスを指定する。例は `/run/zoo-federation/worker.sock`。この Unix ソケットの利用者には署名付き GET を依頼する権限があるため、外部公開や他サービスとの共有は禁止する。ヘルスチェック用 TCP ポートには RPC を登録しない。
@@ -26,7 +26,117 @@ ZAP は公開中の承認済み版、App と installation の状態、ui:write�
 
 両方とも既存の DATABASE_URL を使う。専用接続先は zoo2-infra の zoo-public-api-db と zoo-federation-worker-db の各 DATABASE_URL キーを sops で管理する。新しいアプリ用 Secret 変数は不要。
 
-署名・未署名 GET、画像、リアクション集計、インスタンス色と公開鍵だけを RPC の対象とする。配送 POST と再試行には既存のキューを使う。ワーカー側でも DNS と宛先を検証し、リダイレクトを追わない。外部取得は 24 枠、公開 Actor と検索の鍵取得は 4 枠、投稿・リアクションなどの操作の鍵取得は 4 枠を別々に確保する。各枠が埋まると待機せず RPC で 503 を返す。新しい ActorKey コマンドを受け取れるよう、ワーカーを先に更新する。要求 64 KiB、取得文書 512 KiB、絵文字 2 MiB、写真 8 MiB まで。ワーカー処理は 21 秒、API 側は 22 秒以下で各用途の短い期限も維持する。宛先拒否は専用ヘッダー付きの 400 を API 側で 400 に戻す。外部応答からは Retry-After だけを引き継ぐ。外部 HTTP 400 は API 側で 502、文書のサイズ超過は内部 413 で再試行せず API 側で 502 とする。ZAP や他サービスの通信はこの設定の対象外。
+署名・未署名 GET、画像、リアクション集計、インスタンス色と公開鍵だけを RPC の対象とする。配送 POST と再試行には既存のキューを使う。ワーカー側でも DNS と宛先を検証し、リダイレクトを追わない。外部取得は 24 枠、公開 Actor と検索の鍵取得は 4 枠、投稿・リアクションなどの操作の鍵取得は 4 枠を別々に確保する。各枠が埋まると待機せず RPC で 503 を返す。新しい ActorKey コマンドを受け取れるよう、ワーカーを先に更新する。要求 64 KiB、取得文書 512 KiB、絵文字 2 MiB、写真 8 MiB まで。ワーカー処理は 21 秒、API 側は 22 秒以下で各用途の短い期限も維持する。宛先拒否は専用ヘッダー付きの 400 を API 側で 400 に戻す。外部応答からは Retry-After だけを引き継ぐ。外部 HTTP 400 は API 側で 502、文書のサイズ超過は内部 413 で再試行せず API 側で 502 とする。この Unix ソケットの構成では、ZAP や他サービスの通信は対象外。HTTPS で委譲する構成では ZAP も同じ RPC の対象にする（[別 Pod で連合と ZAP を動かす](#別-pod-で連合と-zap-を動かす)）。
+
+## 別 Pod で連合と ZAP を動かす
+
+専用ワーカーは、既存キューの配送と、API から同期で依頼された連合・ZAP の処理を担当します。
+同じワーカープロセスと DB プールを使い、ZAP は既存の設定済みマニフェストと利用者の同意をワーカーでも確認します。
+API が受け付けたときと同じ公開版・同意・インストールの承認である場合だけ処理し、通信の途中でも従来どおり失効を確認します。
+
+| 設定 | 設定先 | 値 |
+|---|---|---|
+| `FEDERATION_WORKER_URL` | API | ワーカー Service の HTTPS origin。証明書の DNS 名と一致させる |
+| `FEDERATION_RPC_BIND` | ワーカー | RPC 専用のアドレスとポート。例は `0.0.0.0:8443` |
+| `FEDERATION_RPC_PEER_CA` | 両方 | 接続相手専用の発行 CA の PEM ファイル |
+| `FEDERATION_RPC_CERT` | 両方 | 自身の証明書チェーンの PEM ファイル |
+| `FEDERATION_RPC_KEY` | 両方 | 自身の秘密鍵の PEM ファイル |
+
+最初の 2 変数のいずれかを指定したプロセスでは、対応する 3 ファイルの絶対パスが必須です。
+何も設定しなければ、組み込み処理と従来の Unix ソケット設定を使えます。
+Unix ソケットと HTTPS の併用、不完全な TLS 設定、Preview での委譲指定は起動エラーになります。
+委譲後にワーカーが利用できなくなった場合、API はエラーを返し、連合・ZAP の外部直接通信に切り替えません。
+ヘルスチェックとメトリクスは従来のポートを使い、RPC ポートは公開 Ingress に登録しません。
+
+zoo2-infra では cert-manager の証明書 Secret `zoo2-federation-rpc-api` と
+`zoo2-federation-rpc-worker` の `tls.crt`、`tls.key` を各 Pod にマウントします。
+各 Pod に接続相手の CA ファイルも配布します。API クライアント証明書の発行元はこの API 専用とし、
+他サービスも使う CA をクライアント認証に指定しません。サーバー証明書には Service の DNS SAN が必要です。
+鍵は cert-manager に生成させ、Git 管理が必要な既存の鍵素材は zoo2-infra で SOPS 暗号化します。
+
+#### 同じ CA でのリーフ証明書の通常更新
+
+API とワーカーは、証明書・秘密鍵・信頼 CA を起動時に読み込みます。cert-manager が Secret を更新しても、
+稼働中のプロセスは旧証明書を使い続けるため、旧証明書の有効期限が切れる前に対象 Pod を再起動します。
+
+1. cert-manager の更新が完了し、対象の Secret に新しい証明書と対応する鍵が反映されたことを確認します。
+2. zoo2-infra の Git で、対象 Deployment の Pod テンプレートにある証明書世代の注釈を更新します。
+   Flux が反映すると Pod が順に入れ替わります。両方の証明書を更新した場合はワーカーを先に更新し、
+   ワーカーの新規 Pod が Ready になり、新しい RPC 接続が成功してから API を更新します。
+3. 各 Deployment の入れ替えが完了し、旧 Pod が終了したことを確認します。新しい API Pod からも
+   新規 RPC 接続を試します。旧・新のリーフ証明書がともに有効な期間内に完了させます。
+   ワーカーが 1 台で DB 接続予算上も新旧 Pod を重ねられない場合は、一時的な RPC 停止を見込んで更新します。
+
+#### 予定した CA 更新と緊急失効
+
+`FEDERATION_RPC_PEER_CA` に指定できる信頼 CA は 1 枚です。旧 CA と新 CA を同時に信頼する移行期間を設けられないため、
+予定した CA 更新でも、緊急失効と同じ停止切替を行います。有効期限前の旧証明書を拒否するには、
+旧 CA が新 CA へ信頼チェーンを作れない構成で、新しい CA 鍵と証明書を発行します。
+
+1. 新しい CA が発行したリーフ証明書、その鍵、接続相手が使う信頼 CA を別の Secret として準備します。
+   Git と Flux で旧 API とワーカーを停止する切替枠を設けます。
+2. 旧 Pod のプロセスがすべて終了し、既存の HTTP/2・keep-alive 接続が切断されたことを確認します。
+   失効を急ぐ場合は、処理の完了を待たず旧経路を止めます。
+3. Git で新しい Secret を指定し、ワーカーと API を再開します。新しい証明書で接続でき、
+   期限内の旧証明書を使った新規接続は拒否されることを確認します。切替中は API または委譲機能が停止します。
+
+ワーカーの TLS ハンドシェイクは最大 32 件、各 3 秒に制限します。ZAP は連合と別に最大 16 件を受け付け、
+通信の同時実行数は利用者と App ごとに最大 4 件です。満杯なら待機せず 429 を返します。
+ZAP の要求は最大 400,000 バイト、ワーカー処理は最大 11 秒です。
+連合の既存の要求サイズ、実行枠、期限と、ZAP の外部通信に使う 10 秒の期限を維持します。
+通常停止では新規 RPC を閉じ、受け付け済み RPC を最大 22 秒待ちます。配送キューの停止待ちとは並行して行います。
+
+### 公開 API の固定宛先
+
+zoo2-infra の公開 API Pod に `HTTPS_PROXY` と `NO_PROXY` を設定します。
+HTTP CONNECT を受け付けるクラスタ内プロキシを使い、実際に設定された OIDC issuer・JWKS、R2 と App ファイルの
+オリジン、Cloudflare Realtime・TURN、Slack API、共有絵文字などの正確なホストと必要なポートだけを許可します。
+上流 TLS のホスト名と S3 の署名は元の宛先を使います。許可リスト外、プライベート宛先、クラスタ内アドレスを
+中継側で拒否し、接続時に検査した DNS 結果を使います。API の NetworkPolicy でも外部への直接通信を遮断します。
+Electric、Dispatcher、翻訳、SIP ゲートウェイ、連合と ZAP の専用 RPC はプロキシを明示的に除外します。
+内部絵文字や LiveKit など、外部にも構成できる宛先を内部 Service で動かす場合は `NO_PROXY` に指定します。
+`HTTPS_PROXY` を省略するとメディアの S3 クライアントは従来どおり直接通信します。
+
+公開 API の外部通信を制限する前に、通知ワーカーを起動し、API に `ZOO_NOTIFY_MODE=dedicated` を設定します。
+未設定の本番 API は APNs・FCM・Web Push を直接送ります。切替後に各経路の実配信とキューの滞留がないことを確認してから、
+API の Push 送信先を許可リストから外します。 [通知ワーカーの切替](https://github.com/Zli-UoA/zoo2-infra/pull/275)
+
+1. ワーカー用 DB ロールに [権限 SQL](../backend/sql/federation-grants.sql) を適用します。固定宛先用中継、
+   Service、証明書、ワーカーを作成し、公開 API を中継・委譲設定に更新します。API とワーカーの DB 接続枠は
+   ローリング更新中の旧 Pod も含めて確認します。
+2. 連合の Actor・画像・配送再試行、ZAP の HTTPS・WSS・同意撤回、ログイン、添付、Slack の連携、通話を確認します。
+   API Pod の認証なしで RPC に通らないこと、許可外の宛先と IPv4・IPv6 の直接外向き通信を拒否できることを確認し、
+   NetworkPolicy を有効にします。
+3. API を非所有者ロールに切り替える場合は [API 権限](../backend/sql/federation-api.sql) を適用します。
+   復旧では Git で外部通信と DB 権限を復元してから API の委譲設定を外し、最後にワーカーを停止します。
+
+### 委譲時の DB 読み取り
+
+ZAP の要求を受け付けた API とワーカーは、それぞれ既存の利用者・マニフェスト照合を 1 回行います。
+その後の外部接続、送信、返却前の照合はワーカーで従来の SQL を使います。一覧取得やポーリングは増えません。
+各表の総行数を N、送信メッセージ数を F（最大 8）とすると、利用者 1 表とマニフェストまたは同意 5 表の
+照合を HTTP で最大 4 組、WSS で最大 F+5 組行います。
+1 組は各表の一意キーで 1 行まで、O(log N) です。集計、ソート、ページングはありません。
+HTTP 8 SELECT、WSS 最大 26 SELECT が上限です。外部通信の待機中は DB 接続を保持しません。
+
+### 専用ロールでの結合テストと待ち時間
+
+結合テスト `zap_public_api_uses_dedicated_worker` は、移行済みの隔離 DB と、
+200 で本文を返す検証用の公開 HTTPS URL を使います。API 側の設定と `DATABASE_URL` を設定して、
+以下の変数を追加します。公開 HTTPS URL には検証データ以外を送信しません。
+
+- `ZAP_RPC_TEST_WORKER_DATABASE_URL` に、権限 SQL 適用済みの `zoo_federation_worker` の接続先を指定します。
+- `ZAP_RPC_TEST_WORKER_CERT`、`ZAP_RPC_TEST_WORKER_KEY`、`ZAP_RPC_TEST_API_CA` にはテスト用ワーカー証明書、鍵、API の発行 CA を指定します。
+- `FEDERATION_WORKER_URL` にテスト用の `https://localhost:<空きポート>` を指定し、
+  `ZAP_RPC_TEST_PROBE_PORT` に別の空きポート、`ZAP_RPC_TEST_FIXTURE_URL` に検証用の公開 HTTPS URL を指定します。
+
+```sh
+cargo test --manifest-path backend/Cargo.toml --test apps_test -- --ignored --exact zap_public_api_uses_dedicated_worker
+```
+
+ワーカー側の接続取得は `RUST_LOG=warn,zap_timing=debug` の `pool_acquire_us` で計測できます。
+PostgreSQL のロック待ちは、隔離 DB の `log_lock_waits` と `deadlock_timeout=1ms` で分けて記録できます。
+認可照合を待たせる場合は、別の接続で `zap_consents` の排他ロックを一定時間保持してから解放します。
 
 ## 隔離環境での測定
 

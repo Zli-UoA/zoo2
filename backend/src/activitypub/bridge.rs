@@ -1,4 +1,5 @@
-//! Only the API initializes CLIENT. A configured socket never falls back to local I/O.
+//! Only the API initializes CLIENT. Configured delegation never falls back to local I/O.
+pub(crate) mod tls;
 use super::*;
 use axum::{
     Json, Router,
@@ -16,7 +17,7 @@ static FETCHES: tokio::sync::Semaphore = tokio::sync::Semaphore::const_new(24);
 static READ_KEYS: tokio::sync::Semaphore = tokio::sync::Semaphore::const_new(4);
 static WRITE_KEYS: tokio::sync::Semaphore = tokio::sync::Semaphore::const_new(4);
 const REJECTED: &str = "x-zoo-destination-rejected";
-static CLIENT: OnceLock<reqwest::Client> = OnceLock::new();
+static CLIENT: OnceLock<(reqwest::Client, reqwest::Url)> = OnceLock::new();
 
 pub fn socket_path() -> anyhow::Result<Option<std::path::PathBuf>> {
     let Some(path) = std::env::var_os("FEDERATION_WORKER_SOCKET") else {
@@ -31,19 +32,26 @@ pub fn socket_path() -> anyhow::Result<Option<std::path::PathBuf>> {
 }
 
 pub fn configure_api(dedicated: bool) -> anyhow::Result<()> {
-    if let Some(path) = socket_path()? {
-        anyhow::ensure!(
-            dedicated,
-            "FEDERATION_WORKER_SOCKET requires dedicated delivery"
-        );
-        #[cfg(not(unix))]
-        anyhow::bail!("FEDERATION_WORKER_SOCKET requires Unix");
-        #[cfg(unix)]
-        CLIENT
-            .set(client(path)?)
-            .map_err(|_| anyhow::anyhow!("duplicate federation client"))?;
-    }
-    Ok(())
+    let socket = socket_path()?;
+    let remote = tls::client_from_env()?;
+    anyhow::ensure!(
+        socket.is_none() || remote.is_none(),
+        "configure one federation bridge transport"
+    );
+    let connection = match (socket, remote) {
+        (_, Some(remote)) => remote,
+        (Some(path), None) => {
+            #[cfg(not(unix))]
+            anyhow::bail!("FEDERATION_WORKER_SOCKET requires Unix");
+            #[cfg(unix)]
+            (client(path)?, reqwest::Url::parse("http://localhost/")?)
+        }
+        (None, None) => return Ok(()),
+    };
+    anyhow::ensure!(dedicated, "federation bridge requires dedicated delivery");
+    CLIENT
+        .set(connection)
+        .map_err(|_| anyhow::anyhow!("duplicate federation client"))
 }
 
 #[cfg(unix)]
@@ -58,15 +66,25 @@ fn client(path: std::path::PathBuf) -> anyhow::Result<reqwest::Client> {
 
 pub(super) use citadel_federation::activitypub::BridgeCommand as Command;
 
+pub(crate) fn remote() -> Option<&'static (reqwest::Client, reqwest::Url)> {
+    CLIENT
+        .get()
+        .filter(|(_, origin)| origin.scheme() == "https")
+}
+
 pub(super) fn enabled() -> bool {
     CLIENT.get().is_some()
 }
 fn unavailable() -> AppError {
     AppError::BadGateway("Federation worker unavailable".into())
 }
-async fn send(client: &reqwest::Client, command: Command) -> Result<reqwest::Response, AppError> {
+async fn send(
+    client: &reqwest::Client,
+    endpoint: reqwest::Url,
+    command: Command,
+) -> Result<reqwest::Response, AppError> {
     let response = client
-        .post("http://localhost/federation")
+        .post(endpoint)
         .json(&command)
         .send()
         .await
@@ -79,7 +97,13 @@ async fn send(client: &reqwest::Client, command: Command) -> Result<reqwest::Res
     Ok(response)
 }
 pub(super) async fn call(command: Command) -> Result<reqwest::Response, AppError> {
-    send(CLIENT.get().ok_or_else(unavailable)?, command).await
+    let (client, origin) = CLIENT.get().ok_or_else(unavailable)?;
+    send(
+        client,
+        origin.join("federation").map_err(|_| unavailable())?,
+        command,
+    )
+    .await
 }
 pub fn router(db: toasty::Db) -> Router {
     Router::new()

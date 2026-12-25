@@ -6953,3 +6953,144 @@ async fn live_credential_binds_the_token_to_its_installation_and_scopes() -> any
     }
     Ok(())
 }
+
+#[tokio::test]
+#[ignore = "requires an isolated DB, an mTLS federation worker and a public HTTPS fixture"]
+async fn zap_public_api_uses_dedicated_worker() -> anyhow::Result<()> {
+    use anyhow::Context;
+    let url = std::env::var("ZAP_RPC_TEST_FIXTURE_URL")?;
+    let origin = reqwest::Url::parse(&url)?.origin().ascii_serialization();
+    let mut config = Config::from_env();
+    config.dev_auth_enabled = true;
+    let modes = backend::integrations::Modes::for_api(backend::roles::ApiRole::resolve(
+        &config.environment,
+        &["--local".to_owned()],
+    )?);
+    assert!(std::env::var("FEDERATION_WORKER_URL")?.starts_with("https://"));
+    let worker_db = std::env::var("ZAP_RPC_TEST_WORKER_DATABASE_URL")?;
+    let mut role_db = backend::db::init_db_with_pool(&worker_db, 1).await?;
+    let mut role_tx = role_db.transaction().await?;
+    assert_eq!(
+        test_db::one(
+            &mut role_tx,
+            "SELECT json_build_object('role',current_user)::text",
+            &[]
+        )
+        .await?["role"],
+        "zoo_federation_worker"
+    );
+    drop(role_tx);
+    drop(role_db);
+
+    let rpc = reqwest::Url::parse(&std::env::var("FEDERATION_WORKER_URL")?)?;
+    let port = rpc.port().expect("explicit test RPC port");
+    let probe = std::env::var("ZAP_RPC_TEST_PROBE_PORT")?;
+    let mut worker = tokio::process::Command::new(env!("CARGO_BIN_EXE_zoo_federation_worker"))
+        .env_remove("FEDERATION_WORKER_URL")
+        .env("DATABASE_URL", worker_db)
+        .env("DB_MAX_POOL_SIZE", "3")
+        .env("FEDERATION_RPC_BIND", format!("127.0.0.1:{port}"))
+        .env(
+            "FEDERATION_RPC_CERT",
+            std::env::var_os("ZAP_RPC_TEST_WORKER_CERT")
+                .context("missing worker certificate path")?,
+        )
+        .env(
+            "FEDERATION_RPC_KEY",
+            std::env::var_os("ZAP_RPC_TEST_WORKER_KEY").context("missing worker key path")?,
+        )
+        .env(
+            "FEDERATION_RPC_PEER_CA",
+            std::env::var_os("ZAP_RPC_TEST_API_CA").context("missing API CA path")?,
+        )
+        .env("FEDERATION_WORKER_HOST", "127.0.0.1")
+        .env("FEDERATION_WORKER_PORT", &probe)
+        .kill_on_drop(true)
+        .spawn()?;
+    let health = reqwest::Client::builder().no_proxy().build()?;
+    tokio::time::timeout(std::time::Duration::from_secs(5), async {
+        loop {
+            if health
+                .get(format!("http://127.0.0.1:{probe}/healthz"))
+                .send()
+                .await
+                .is_ok_and(|response| response.status().is_success())
+            {
+                return Ok::<(), anyhow::Error>(());
+            }
+            anyhow::ensure!(
+                worker.try_wait()?.is_none(),
+                "federation worker exited during startup"
+            );
+            tokio::time::sleep(std::time::Duration::from_millis(25)).await;
+        }
+    })
+    .await??;
+
+    modes.configure_api(&config)?;
+    let mut db = init_db(&config.database_url).await?;
+    let user = Uuid::new_v4().to_string();
+    let mut tx = db.transaction().await?;
+    for statement in [
+        "INSERT INTO users(id,user_name,display_name) VALUES($1,$1,$1)",
+        "INSERT INTO apps(id,owner_id,bot_user_id,name,status) VALUES($1,$1,$1,$1,'installed')",
+        r#"INSERT INTO app_installations(id,app_id,scopes,revision) VALUES($1,$1,'["ui:write"]',1)"#,
+    ] {
+        toasty::sql::statement(statement)
+            .bind(user.as_str())
+            .exec(&mut tx)
+            .await?;
+    }
+    let definition = json!({"manifest":{"api":2,"entry":"index.html","bytes":1,
+        "sha256":"","scopes":["network"],"origins":[origin]}});
+    toasty::sql::statement("INSERT INTO zap_versions(app_id,id,label,definition,status) VALUES($1,$1,$1,$2,'approved')")
+        .bind(user.as_str()).bind(definition.to_string()).exec(&mut tx).await?;
+    for statement in [
+        "INSERT INTO zap_releases(app_id,version_id,installation_revision) VALUES($1,$1,1)",
+        "INSERT INTO zap_consents(app_id,version_id,user_id) VALUES($1,$1,$1)",
+    ] {
+        toasty::sql::statement(statement)
+            .bind(user.as_str())
+            .exec(&mut tx)
+            .await?;
+    }
+    tx.commit().await?;
+    let app = backend::routes::create_router_with_integrations(AppState::new(db, config), modes);
+    let path = format!("/api/zap/{user}/request");
+    let (ok, body) = req(
+        &app,
+        "POST",
+        &path,
+        &user,
+        json!({"version":user,"method":"GET","url":url}),
+    )
+    .await;
+    assert_eq!(ok, StatusCode::OK, "{body}");
+    assert_eq!(body["status"], 200);
+    assert!(
+        body["body"]
+            .as_str()
+            .is_some_and(|encoded| !encoded.is_empty())
+    );
+    let (denied, body) = req(
+        &app,
+        "POST",
+        &path,
+        &user,
+        json!({"version":user,"method":"GET","url":"https://not-approved.invalid/"}),
+    )
+    .await;
+    assert_eq!(denied, StatusCode::FORBIDDEN, "{body}");
+    worker.kill().await?;
+    let (stopped, body) = req(
+        &app,
+        "POST",
+        &path,
+        &user,
+        json!({"version":user,"method":"GET","url":url}),
+    )
+    .await;
+    assert_eq!(stopped, StatusCode::BAD_GATEWAY, "{body}");
+
+    Ok(())
+}

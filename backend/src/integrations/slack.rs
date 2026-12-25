@@ -1,4 +1,4 @@
-use std::{future, time::Duration};
+use std::time::Duration;
 
 use super::{Descriptor, Mode, Workers, worker};
 use crate::{
@@ -71,7 +71,11 @@ pub(super) async fn run_dedicated() -> anyhow::Result<()> {
 
         let mut workers = Workers::new();
         start(state, &mut workers, Duration::from_secs(15));
-        Ok((listener, workers, future::pending()))
+        let stop = workers.subscribe();
+        Ok((listener, workers, async {
+            worker::wait_for_stop(stop).await;
+            Ok(())
+        }))
     })
     .await
 }

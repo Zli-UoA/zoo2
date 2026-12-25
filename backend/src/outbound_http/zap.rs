@@ -62,6 +62,122 @@ fn socket_gateway() -> AppError {
     AppError::BadGateway("ZAP upstream socket failed".into())
 }
 
+#[derive(serde::Serialize)]
+#[serde(rename_all = "snake_case")]
+pub(crate) enum ZapOperation<'a> {
+    Network(&'a citadel_zap::Network),
+    Socket(&'a citadel_zap::Socket),
+}
+
+#[derive(serde::Deserialize)]
+#[serde(rename_all = "snake_case")]
+enum Operation {
+    Network(citadel_zap::Network),
+    Socket(citadel_zap::Socket),
+}
+
+#[derive(serde::Serialize, serde::Deserialize)]
+struct ZapRequest<A, O> {
+    app: A,
+    user: A,
+    snapshot: citadel_zap::AuthorizationSnapshot,
+    operation: O,
+}
+
+pub(crate) async fn delegate_zap(
+    app: &str,
+    user: &str,
+    authorization: &citadel_zap::OutboundAuthorization,
+    operation: ZapOperation<'_>,
+) -> Option<Result<serde_json::Value, AppError>> {
+    let (client, origin) = crate::activitypub::bridge::remote()?;
+    Some(
+        async {
+            let unavailable = || AppError::BadGateway("ZAP worker unavailable".into());
+            let response = client
+                .post(origin.join("zap").map_err(|_| unavailable())?)
+                .timeout(std::time::Duration::from_secs(13))
+                .json(&ZapRequest {
+                    app,
+                    user,
+                    snapshot: authorization.snapshot(),
+                    operation,
+                })
+                .send()
+                .await
+                .map_err(|_| unavailable())?;
+            use axum::http::StatusCode;
+            let status = response.status();
+            if status == StatusCode::PAYLOAD_TOO_LARGE {
+                return Err(AppError::BadRequest(
+                    "Invalid ZAP request body or size".into(),
+                ));
+            }
+            if status == StatusCode::TOO_MANY_REQUESTS {
+                return Err(AppError::RateLimited);
+            }
+            if status.is_success() {
+                return response.json().await.map_err(|_| unavailable());
+            }
+            #[derive(serde::Deserialize)]
+            struct Failure {
+                error: String,
+            }
+            let message = response
+                .json::<Failure>()
+                .await
+                .map_err(|_| unavailable())?
+                .error;
+            Err(match status {
+                StatusCode::BAD_REQUEST => AppError::BadRequest(message),
+                StatusCode::FORBIDDEN => AppError::Forbidden(message),
+                StatusCode::NOT_FOUND => AppError::NotFound(message),
+                StatusCode::UNAUTHORIZED => AppError::Unauthorized(message),
+                StatusCode::BAD_GATEWAY => AppError::BadGateway(message),
+                _ => unavailable(),
+            })
+        }
+        .await,
+    )
+}
+
+pub(crate) fn zap_router(db: toasty::Db) -> axum::Router {
+    axum::Router::new()
+        .route("/zap", axum::routing::post(handle_zap))
+        .layer(axum::extract::DefaultBodyLimit::max(400_000))
+        .with_state(db)
+}
+
+async fn handle_zap(
+    axum::extract::State(db): axum::extract::State<toasty::Db>,
+    axum::Json(request): axum::Json<ZapRequest<String, Operation>>,
+) -> Result<axum::Json<serde_json::Value>, AppError> {
+    static REQUESTS: tokio::sync::Semaphore = tokio::sync::Semaphore::const_new(16);
+    let _permit = REQUESTS.try_acquire().map_err(|_| AppError::RateLimited)?;
+    let result = tokio::time::timeout(std::time::Duration::from_secs(11), async {
+        let version = match &request.operation {
+            Operation::Network(input) => &input.version,
+            Operation::Socket(input) => &input.version,
+        };
+        let auth = citadel_zap::OutboundAuthorization::load(
+            &db,
+            &ZapTransport,
+            &request.app,
+            &request.user,
+            version,
+        )
+        .await?;
+        auth.require_snapshot(&request.snapshot)?;
+        match request.operation {
+            Operation::Network(input) => citadel_zap::network(&ZapTransport, auth, input).await,
+            Operation::Socket(input) => citadel_zap::socket(&ZapTransport, auth, input).await,
+        }
+    })
+    .await
+    .map_err(|_| AppError::BadGateway("ZAP worker timed out".into()))??;
+    Ok(axum::Json(result))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
