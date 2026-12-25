@@ -2470,9 +2470,7 @@
     "channels": {
       "addMenu": "浏览或创建频道",
       "createDm": "创建私信",
-      "unreadOnly": "仅显示未读",
-      "unreadOnlyOn": "已启用",
-      "unreadOnlyOff": "已禁用"
+      "unreadOnly": "仅显示未读"
     },
     "channelEditor": {
       "name": "频道名称",

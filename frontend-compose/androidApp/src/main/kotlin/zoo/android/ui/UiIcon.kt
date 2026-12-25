@@ -5,6 +5,7 @@ import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.selection.toggleable
 import androidx.compose.foundation.layout.*
 import androidx.compose.material3.LocalTextStyle
 import androidx.compose.material3.Text
@@ -158,12 +159,15 @@ internal fun UiIconButton(
     iconSize: Dp = AndroidControlSize.icon,
     modifier: Modifier = Modifier,
     count: Long? = null,
+    /** オン・オフを切り替えるボタン（スイッチとして読み上げる）。null なら通常のボタン。 */
+    checked: Boolean? = null,
 ) {
     val buttonSize = if (count == null) Modifier.size(AndroidControlSize.target)
         else Modifier.height(AndroidControlSize.postToolbarHeight)
     Box(
         modifier.then(buttonSize).clip(CircleShape).background(fill)
-            .clickable(enabled = enabled, role = Role.Button, onClick = action)
+            .then(if (checked == null) Modifier.clickable(enabled = enabled, role = Role.Button, onClick = action)
+                else Modifier.toggleable(checked, enabled = enabled, role = Role.Switch) { action() })
             .semantics { contentDescription = if (count == null) label else "$label $count" },
         contentAlignment = Alignment.Center,
     ) {

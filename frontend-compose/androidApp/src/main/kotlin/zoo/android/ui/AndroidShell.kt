@@ -20,6 +20,7 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.staticCompositionLocalOf
+import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.TextUnit
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -350,6 +351,8 @@ internal fun PageHeader(
     paintBackground: Boolean = true,
     locked: Boolean = false,
     palette: PageHeaderPalette? = null,
+    /** 右端の余白。アイコンボタンを並べる画面は、Material のトップバーと同じく 48dp の内側の余白で端からの距離を取れる。 */
+    endPadding: Dp = 16.dp,
     actions: @Composable RowScope.() -> Unit = {},
 ) {
     val foreground = palette?.foreground ?: colors.foreground
@@ -362,7 +365,7 @@ internal fun PageHeader(
     Row(
         Modifier.fillMaxWidth()
             .then(background)
-            .heightIn(min = 56.dp).padding(horizontal = 16.dp),
+            .heightIn(min = 56.dp).padding(start = 16.dp, end = endPadding),
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(10.dp),
     ) {

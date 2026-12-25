@@ -10,7 +10,10 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.test.*
 import androidx.compose.ui.test.junit4.createAndroidComposeRule
 import java.io.File
+import androidx.compose.ui.semantics.SemanticsActions
+import androidx.compose.ui.text.TextLayoutResult
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Rule
 import org.junit.Test
 import org.junit.runner.RunWith
@@ -59,12 +62,12 @@ class ChannelUnreadOnlyTest {
             AndroidScreens(screen, dark, true, dispatch = {}, language = "ja") { _, _ -> }
         }
         val toggle = ui.onNodeWithTag("channel-unread-only")
-        toggle.assertContentDescriptionEquals("未読のみ").assertIsNotSelected()
+        toggle.assertContentDescriptionEquals("未読のみ").assertIsOff()
         ui.onNodeWithText("雑談").assertExists()
         capture("channels-unread-only-off-light")
 
         toggle.performClick()
-        toggle.assertIsSelected()
+        toggle.assertIsOn()
         ui.onNodeWithText("運営").assertExists()
         ui.onNodeWithText("開発").assertExists()
         ui.onNodeWithText("リリース手順の見直し").assertExists()
@@ -88,9 +91,65 @@ class ChannelUnreadOnlyTest {
         capture("channels-unread-only-empty-dark")
 
         toggle.performClick()
-        toggle.assertIsNotSelected()
+        toggle.assertIsOff()
         ui.onNodeWithText("雑談").assertExists()
         ui.onNodeWithTag("channels-unread-empty").assertDoesNotExist()
+    }
+
+    @Test
+    fun waitsForUnreadStateBeforeFiltering() {
+        val unreadOnly = mutableStateOf(true)
+        var screen by mutableStateOf(AndroidScreen.Channels(sections, unreadReady = false))
+        ui.setContent {
+            AndroidScreens(screen, false, true, dispatch = {}, language = "ja", unreadOnlyChannels = unreadOnly) { _, _ -> }
+        }
+        // 既読位置の取得前は未読が分からないので、絞り込まずに全件を出し、切り替えも押せない。
+        ui.onNodeWithTag("channel-unread-only").assertIsNotEnabled().assertIsOff()
+        ui.onNodeWithText("雑談").assertExists()
+        ui.onNodeWithTag("channels-unread-empty").assertDoesNotExist()
+        ui.runOnIdle { screen = screen.copy(unreadReady = true) }
+        ui.onNodeWithTag("channel-unread-only").assertIsEnabled().assertIsOn()
+        ui.onNodeWithText("雑談").assertDoesNotExist()
+    }
+
+    @Test
+    fun hidesChannelThreadFooterWhenOnlyDirectMessagesRemain() {
+        // ピン留めした DM も、チャンネルのスレッドの対象にしない。
+        val pinnedDm = ChannelItem("pinned-dm", "なぎ", unread = true, isUserName = true, direct = true)
+        val dmOnly = sections.map { section ->
+            when (section.kind) {
+                ChannelSectionKind.DirectMessages -> section
+                ChannelSectionKind.Pinned -> section.copy(channels = section.channels.map { it.copy(unread = false) } + pinnedDm)
+                else -> section.copy(channels = section.channels.map { it.copy(unread = false) })
+            }
+        }
+        ui.setContent {
+            AndroidScreens(AndroidScreen.Channels(dmOnly, moreThreads = true, threadsFailed = true), false, true,
+                dispatch = {}, language = "ja", unreadOnlyChannels = mutableStateOf(true)) { _, _ -> }
+        }
+        ui.onNodeWithText("みずき").assertExists()
+        ui.onNodeWithText("なぎ").assertExists()
+        ui.onNodeWithTag("threads-error").assertDoesNotExist()
+    }
+
+    @Test
+    @Config(qualifiers = "ja-rJP-w1024dp-h768dp-xhdpi")
+    fun tabletKeepsTheOpenConversationAndTheTitle() {
+        val messages = listOf(TimelineItem("m1", "みずき", "確認します。", "11:05", dateDivider = "今日"))
+        // 横で開いている「雑談」は既読でも残し、320dp の一覧でも題名を省略しない。
+        val list = AndroidScreen.Channels(sections, selected = "chat", openChannelId = "chat")
+        ui.setContent {
+            AndroidScreens(AndroidScreen.Conversation("chat", "雑談", "", messages, InputState()), false, true,
+                dispatch = {}, language = "ja", sidebar = list, unreadOnlyChannels = mutableStateOf(true)) { _, _ -> }
+        }
+        ui.onNodeWithTag("channel-list-pane").assertExists()
+        ui.onAllNodesWithText("雑談").assertCountEquals(2)
+        ui.onNodeWithText("デザイン").assertDoesNotExist()
+        val layouts = mutableListOf<TextLayoutResult>()
+        ui.onNode(hasText("チャンネル") and hasAnyAncestor(hasTestTag("channel-list-pane")), useUnmergedTree = true)
+            .performSemanticsAction(SemanticsActions.GetTextLayoutResult) { it(layouts) }
+        assertFalse(layouts.single().isLineEllipsized(0))
+        capture("channels-unread-only-tablet-light")
     }
 
     private fun capture(name: String) {

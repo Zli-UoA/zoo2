@@ -2470,9 +2470,7 @@
     "channels": {
       "addMenu": "통로 찾기·만들기",
       "createDm": "DM 만들기",
-      "unreadOnly": "읽지 않은 대화만",
-      "unreadOnlyOn": "켜짐",
-      "unreadOnlyOff": "꺼짐"
+      "unreadOnly": "읽지 않은 대화만"
     },
     "channelEditor": {
       "name": "통로 이름",
