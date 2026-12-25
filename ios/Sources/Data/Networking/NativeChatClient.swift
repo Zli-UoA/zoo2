@@ -135,10 +135,11 @@ struct NativeChatClient: ChatClient {
               let people = try await sync.load("workspace:people", as: [Person].self),
               let states = try await sync.load("rest:api/channel-read-states", as: [ChannelReadState].self) else { return nil }
         let pins = try await sync.load("rest:api/channel-pins", as: ChannelPins.self)
+        let themeTopics = try await sync.load("rest:api/workspace/theme-topics", as: ThemeTopicRegistry.self)
         try sync.checkRevocationVersion(version)
         try sync.checkKnownChannelsRevision(knownRevision)
         sync.rememberChannels(channels)
-        return CachedWorkspace(channels: channels, people: people, readStates: states, pins: pins)
+        return CachedWorkspace(channels: channels, people: people, readStates: states, pins: pins, themeTopics: themeTopics)
     }
 
     func cachedPeople() async throws -> [Person]? {
@@ -181,6 +182,9 @@ struct NativeChatClient: ChatClient {
 
     func channelPins(allowOfflineFallback: Bool) async throws -> ChannelPins {
         try await cachedGet("api/channel-pins", allowOfflineFallback: allowOfflineFallback)
+    }
+    func themeTopics() async throws -> ThemeTopicRegistry {
+        try await cachedGet("api/workspace/theme-topics")
     }
     func observeChannelPinChanges(receive: @MainActor () -> Void) async throws {
         var previous: [ChannelPin]?

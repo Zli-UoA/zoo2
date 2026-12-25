@@ -81,7 +81,7 @@ final class WorkspaceStore {
         guard let screen = pendingCapture else { return }
         pendingCapture = nil
         switch screen {
-        case "01-channels": selectedTab = .channels
+        case "01-channels", "17-channels-theme-topics": selectedTab = .channels
         case "11-unsupported-media", "02-conversation", "03-conversation-dark", "04-channel-details", "10-attachment-size", "12-blocked-attachment", "13-encrypted-video":
             guard let channel = channels.first(where: { $0.id == PreviewChatClient.channelID }) else { return }
             selectedTab = .channels
@@ -144,6 +144,11 @@ final class WorkspaceStore {
     private(set) var pinUpdateError: String?
     private var pinsVersion: Int64?
     private var hasLoadedPins = false
+    /// テーマトピック（チャンネルのカテゴリ）。取得に失敗しても、最後に分かった一覧を使い続ける。
+    private(set) var themeTopics: [ThemeTopic] = []
+    private var hasFetchedThemeTopics = false
+    private var themeTopicsLoading = false
+    let themeTopicFolders: ThemeTopicFolderState
     private(set) var channelMembers: [String: [Person]] = [:]
     private(set) var memberErrors: [String: String] = [:]
     private var memberRequests: [String: Task<Void, Never>] = [:]
@@ -240,6 +245,7 @@ final class WorkspaceStore {
         images = RemoteImageStore(namespace: client.serverURL + "|" + user.id, disk: imageDisk, session: imageSession)
         self.calls = calls ?? CallStore(client: client, userID: user.id)
         recentEmojis = RecentEmojiStore(server: client.serverURL, userID: user.id, defaults: recentEmojiDefaults)
+        themeTopicFolders = ThemeTopicFolderState(server: client.serverURL, userID: user.id, defaults: recentEmojiDefaults)
         // 端末に保存するのは本番（標準の UserDefaults）だけ。テストの注入先では保存しない。
         emojiCatalogStore = recentEmojiDefaults === UserDefaults.standard
             ? EmojiCatalogStore(server: client.serverURL, userID: user.id) : nil
@@ -534,6 +540,7 @@ final class WorkspaceStore {
                 if let cached = try await client.cachedWorkspace(), active, !hasLoaded, !Task.isCancelled,
                    channelGeneration == epoch {
                     if let pins = cached.pins { applyPins(pins) }
+                    if let topics = cached.themeTopics, !hasFetchedThemeTopics { themeTopics = topics.validTopics }
                     channels = cached.channels.filter { $0.deleted_at == nil }.map { applyingDowngradeCheck($0) }.sorted { $0.channel_name.localizedStandardCompare($1.channel_name) == .orderedAscending }
                     people = Dictionary(cached.people.map { ($0.id, $0) }, uniquingKeysWith: { _, new in new })
                     unread = Set(cached.readStates.filter(\.has_unread).map(\.channel_id))
@@ -620,6 +627,25 @@ final class WorkspaceStore {
             guard active, !Task.isCancelled, !(error is CancellationError) else { return }
             if case ZooError.expiredSession = error { onExpiredSession?() }
             else { readUpdateError = "「\(name(for: channel))」を既読にできませんでした。もう一度お試しください。" }
+        }
+    }
+
+    /// テーマトピックを読み直す。前面に戻ったときと、一覧を引っ張って更新したときに呼ぶ（Web の表示切替・Android の再接続と同じ契機）。
+    /// 変更は管理者の操作に限られるため、定期的には取り直さない。
+    func loadThemeTopics() async {
+        guard active, !themeTopicsLoading else { return }
+        themeTopicsLoading = true
+        defer { themeTopicsLoading = false }
+        let token = sessionToken
+        do {
+            let registry = try await client.themeTopics()
+            guard active, sessionToken == token, !Task.isCancelled else { return }
+            themeTopics = registry.validTopics
+            hasFetchedThemeTopics = true
+        } catch {
+            guard active, sessionToken == token, !Task.isCancelled else { return }
+            // 取得の失敗で参加中のチャンネルやフォルダを隠さない。セッション切れだけは伝える。
+            if case ZooError.expiredSession = error { report(error) }
         }
     }
 
@@ -1387,6 +1413,7 @@ final class WorkspaceStore {
         search.shutdown()
         pinnedChannelIDs = []; pinsError = nil; channelMembers = [:]; memberErrors = [:]
         pinsVersion = nil; pinUpdateError = nil
+        themeTopics = []; hasFetchedThemeTopics = false
         memberRevisions = [:]
         channels = []
         channelWrites = [:]

@@ -23,6 +23,8 @@ protocol ChatClient: InboxClient, CallClient, TypingClient, GlobalSearchClient, 
     func channelPins(allowOfflineFallback: Bool) async throws -> ChannelPins
     func observeChannelPinChanges(receive: @MainActor () -> Void) async throws
     func setChannelPinned(id: String, pinned: Bool, expectedVersion: Int64) async throws -> ChannelPins
+    /// テーマトピック（チャンネルのカテゴリ）。オフラインのときは保存済みの一覧を返す。
+    func themeTopics() async throws -> ThemeTopicRegistry
     func members(channelID: String) async throws -> [ChannelMembership]
     func channelNotificationSettings(id: String) async throws -> ChannelNotificationSettings
     func setChannelNotificationSettings(id: String, level: ChannelNotificationLevel) async throws -> Envelope<ChannelNotificationSettings>
@@ -81,6 +83,7 @@ struct CachedWorkspace: Sendable {
     let people: [Person]
     let readStates: [ChannelReadState]
     var pins: ChannelPins? = nil
+    var themeTopics: ThemeTopicRegistry? = nil
 }
 
 extension ChatClient {
