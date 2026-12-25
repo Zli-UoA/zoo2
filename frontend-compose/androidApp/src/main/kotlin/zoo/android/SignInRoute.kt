@@ -239,8 +239,7 @@ internal fun SignInRoute(
             if (selectedPage == TopPage.Channels) {
                 key(startupAccount) {
                     CachedChannels(
-                        startupAccount, channelCache, cachedChannels, savedHomeDisplay?.themeTopics.orEmpty(),
-                        channelId, dispatch, draft, startupSends,
+                        startupAccount, channelCache, cachedChannels, channelId, dispatch, draft, startupSends,
                         language = language, colors = colors, loadImage = loadCachedImage, cachedImage = cachedImage,
                         sessionActions = sessionActions,
                     )
@@ -326,7 +325,6 @@ private fun ColumnScope.CachedChannels(
     account: ShareAccount?,
     cache: AndroidChannelCache?,
     saved: CachedChannelList?,
-    themeTopics: List<ThemeTopic>,
     channelId: String?,
     dispatch: (AndroidUiAction) -> Unit,
     draft: InputState,
@@ -349,7 +347,7 @@ private fun ColumnScope.CachedChannels(
     if (channelId == null) {
         CompositionLocalProvider(LocalTimelineImage provides loadImage, LocalCachedTimelineImage provides cachedImage,
             LocalThemeTopicFolderState provides folderState) {
-            ChannelPage(AndroidScreen.Channels(sections, themeTopics = themeTopics), colors, dispatch, sessionActions = sessionActions)
+            ChannelPage(AndroidScreen.Channels(sections, themeTopics = saved?.themeTopics.orEmpty()), colors, dispatch, sessionActions = sessionActions)
         }
     } else {
         val selectedChannel = sections.asSequence().flatMap { it.channels.asSequence() }.firstOrNull { it.id == channelId }

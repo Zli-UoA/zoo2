@@ -134,13 +134,11 @@ class ThemeTopicRegistryTest {
             runCurrent()
             assertEquals(listOf(ThemeTopic("dev_", "開発部")), states[0].themeTopics)
 
-            // 取得前は控えを出し、すべて消えた応答を受けたあとは控えで巻き戻さない。
+            // 取得前は控えを出し、応答を受けたらその一覧（すべて消えた一覧）を使う。
             readCacheUntil(states[1], listOf(ThemeTopic("dev_", "開発部")))
             assertEquals(listOf(ThemeTopic("dev_", "開発部")), states[1].themeTopics)
             refreshes += backgroundScope.launch { states[1].observeThemeTopics(MutableStateFlow(0L)) }
             runCurrent()
-            assertEquals(emptyList(), states[1].themeTopics)
-            states[1].loadCachedThemeTopics()
             assertEquals(emptyList(), states[1].themeTopics)
 
             // 空の応答も控え、次の起動で古いフォルダを戻さない（3 回目の取得は応答しない）。
@@ -149,6 +147,9 @@ class ThemeTopicRegistryTest {
             readCacheUntil(states[2], emptyList())
             assertEquals(emptyList(), states[2].themeTopics)
             assertEquals(3, requests)
+            // 控えが別の一覧に変わったあとも、応答を採用した画面状態は控えで巻き戻さない。
+            states[0].loadCachedThemeTopics()
+            assertEquals(listOf(ThemeTopic("dev_", "開発部")), states[0].themeTopics)
         } finally {
             refreshes.forEach { it.cancelAndJoin() }
             states.forEach { it.close() }

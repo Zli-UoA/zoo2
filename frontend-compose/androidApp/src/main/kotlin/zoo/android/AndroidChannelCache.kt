@@ -19,6 +19,8 @@ internal data class CachedChannelList(
     val channels: List<Row>,
     val users: Map<String, Row>,
     val memberships: List<Row>,
+    /** 最後に取得できたテーマトピック。一覧と同じ時点で読み、最初の表示からフォルダに分ける。 */
+    val themeTopics: List<ThemeTopic> = emptyList(),
 ) {
     fun sections(account: ShareAccount, locale: String, translate: (String) -> String): List<ChannelSection> =
         channelSections(channels, users, memberships, account.userId, locale, account.server, translate = translate)
@@ -37,7 +39,11 @@ internal class AndroidChannelCache(private val context: Context, private val acc
     }.getOrDefault(emptyList())
 
     fun channels(): CachedChannelList =
-        CachedChannelList(rows("channels"), rows("users").associateBy { it.text("id") }, rows("channel_users"))
+        CachedChannelList(rows("channels"), rows("users").associateBy { it.text("id") }, rows("channel_users"), themeTopics())
+
+    private fun themeTopics(): List<ThemeTopic> = runCatching {
+        cache.read(themeTopicCacheKey(account.server, account.userId))?.let { themeTopicsFrom(json.parseToJsonElement(it)) }
+    }.getOrNull().orEmpty()
 
     fun notifications(
         locale: String,
