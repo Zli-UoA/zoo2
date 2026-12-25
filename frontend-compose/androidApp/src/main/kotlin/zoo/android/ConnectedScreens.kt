@@ -1055,7 +1055,7 @@ internal fun ConnectedScreens(
             state.withOutgoing("$channelId:$currentThread", thread.drop(1)),
             state.input("$channelId:$currentThread", canReplyInThread,
                 users.filter { user -> channelMembers.any { it.text("user_id") == user.text("id") } },
-                sensitiveChannel = channel.flag("is_nsfw")).copy(notices = recipientLines, typing = typingLine), threadFocus,
+                sensitiveChannel = channel.flag("is_nsfw"), notices = recipientLines, typing = typingLine), threadFocus,
             focusRequest = focusRequest.takeIf { threadFocus != null },
             historicalWindow = viewingHistory != null,
             lockedTitle = channel.flag("is_dm") && encrypted,
@@ -1072,7 +1072,7 @@ internal fun ConnectedScreens(
         channel != null -> AndroidScreen.Conversation(channelId.orEmpty(), conversationTitle, channel.text("description"),
             conversationMessages, if (viewingUnreadWindow) InputState() else state.input(channelId.orEmpty(), canPost,
                 users.filter { user -> channelMembers.any { it.text("user_id") == user.text("id") } },
-                sensitiveChannel = channel.flag("is_nsfw")).copy(notices = recipientLines, typing = typingLine),
+                sensitiveChannel = channel.flag("is_nsfw"), notices = recipientLines, typing = typingLine),
             lockedTitle = channel.flag("is_dm") && encrypted,
             canCall = !channel.present("archive_at") && env.online && call == null && !encrypted &&
                 (!channel.flag("is_dm") || member),

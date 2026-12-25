@@ -1327,7 +1327,17 @@ internal class ConnectedScreenState(
         }
     }
 
-    fun input(key: String, canPost: Boolean, people: List<Row> = emptyList(), sensitiveChannel: Boolean = false): InputState {
+    fun input(
+        key: String, canPost: Boolean, people: List<Row> = emptyList(), sensitiveChannel: Boolean = false,
+        notices: List<String> = emptyList(), typing: String? = null,
+    ): TimelineInput = object : TimelineInput {
+        override val expanded by derivedStateOf { draft(key).expanded }
+        override val lastSend by derivedStateOf { draft(key).lastSend }
+
+        override fun current() = composerState(key, canPost, people, sensitiveChannel).copy(notices = notices, typing = typing)
+    }
+
+    private fun composerState(key: String, canPost: Boolean, people: List<Row>, sensitiveChannel: Boolean): InputState {
         val draft = draft(key)
         val files = channelFiles[key]
         val mention = mentionRange(draft)

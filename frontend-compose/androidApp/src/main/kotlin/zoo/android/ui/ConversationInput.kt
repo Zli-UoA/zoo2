@@ -74,11 +74,18 @@ import zoo.ComposerFormat
 import zoo.applyComposerFormat
 import zoo.codePointCount
 
-internal data class InputState(val text: String = "", val expanded: Boolean = false, val canSend: Boolean = true, val hasAttachments: Boolean = false, val mentions: List<zoo.CompletionOption> = emptyList(),
+/** 一覧は全画面表示と送信だけを監視し、本文と選択範囲は入力欄で読む。 */
+internal interface TimelineInput {
+    val expanded: Boolean
+    val lastSend: String?
+    fun current(): InputState
+}
+
+internal data class InputState(val text: String = "", override val expanded: Boolean = false, val canSend: Boolean = true, val hasAttachments: Boolean = false, val mentions: List<zoo.CompletionOption> = emptyList(),
     val selection: TextRange? = null, val files: List<Pair<String, String>> = emptyList(), val live: Boolean = false, val focusRequest: Int = 0,
     /** 暗号化チャンネルの送信画面の表示（増えた配布先と、鍵を配れない相手。#565）。何もなければ空。 */
     val notices: List<String> = emptyList(),
-    val lastSend: String? = null,
+    override val lastSend: String? = null,
     /** 「○○が入力中…」。誰も入力していなければ null。 */
     val typing: String? = null,
     /** センシティブにした添付の ID。添付ごとに指定できない場面（暗号化チャンネルなど）では null。 */
@@ -88,7 +95,10 @@ internal data class InputState(val text: String = "", val expanded: Boolean = fa
     val thumbnails: Map<String, androidx.compose.ui.graphics.ImageBitmap> = emptyMap(),
     val failedFiles: Set<String> = emptySet(),
     val characterLimit: Int = 40_000,
-)
+) : TimelineInput {
+    override fun current() = this
+}
+
 internal enum class InputTool { Attach, Emoji, Send, Expand }
 
 /** 書式ツールバーの開閉。端末に保存する所有者（MainActivity）から渡す。無ければ画面内だけで持つ。 */
@@ -108,7 +118,7 @@ private fun ComposerFormat.icon() = when (this) {
 
 @Composable
 internal fun ConversationInput(
-    state: InputState,
+    input: TimelineInput,
     colors: AndroidColors,
     textChanged: (String) -> Unit,
     onTool: (InputTool) -> Unit,
@@ -122,6 +132,7 @@ internal fun ConversationInput(
     canResize: Boolean = true,
     onResizeChanged: (Boolean) -> Unit = {},
 ) {
+    val state = input.current()
     var fieldValue by remember { mutableStateOf(TextFieldValue(state.text, state.selection ?: TextRange(state.text.length))) }
     val value = if (fieldValue.text == state.text && (state.selection == null || fieldValue.selection == state.selection)) {
         fieldValue

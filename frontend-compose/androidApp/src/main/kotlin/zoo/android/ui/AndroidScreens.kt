@@ -244,7 +244,7 @@ internal sealed interface AndroidScreen {
     data class Settings(val groups: List<SettingsGroup>) : AndroidScreen
     data class Conversation(
         val id: String, val name: String, val description: String,
-        val entries: List<TimelineItem>, val input: InputState, val canCall: Boolean = false,
+        val entries: List<TimelineItem>, val input: TimelineInput, val canCall: Boolean = false,
         /** 暗号化 DM。名前は省略されうるので、印は名前とは別に出す。 */
         val lockedTitle: Boolean = false,
         val focusMessage: String? = null,
@@ -269,7 +269,7 @@ internal sealed interface AndroidScreen {
         val onReadThrough: ((String?) -> Unit)? = null,
     ) : AndroidScreen
     data class Thread(
-        val channelName: String, val root: TimelineItem, val replies: List<TimelineItem>, val input: InputState,
+        val channelName: String, val root: TimelineItem, val replies: List<TimelineItem>, val input: TimelineInput,
         val focusMessage: String? = null,
         /** Changes on each request to show [focusMessage] (a search result opened again), unlike the id. */
         val focusRequest: String? = focusMessage,
@@ -1411,7 +1411,7 @@ private fun TimelinePageTrigger(
 @Composable
 internal fun ColumnScope.TimelineWithInput(
     entries: List<TimelineItem>,
-    input: InputState,
+    input: TimelineInput,
     colors: AndroidColors,
     dispatch: (AndroidUiAction) -> Unit,
     swipeReply: Boolean = false,
