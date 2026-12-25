@@ -1428,10 +1428,13 @@ internal fun ConnectedScreens(
     val canKeepMedia = remember(mediaSelection, channels, memberships, users) {
         mediaSelection?.let(state::canKeepMediaPreview) ?: true
     }
-    LaunchedEffect(env.visible, showFullCall, canKeepMedia) {
-        if (!env.visible || showFullCall || !canKeepMedia) state.mediaPreview = null
+    val videoSelected = mediaSelection?.selected?.kind == TimelineMediaKind.Video
+    val videoDenied = videoSelected && mediaSelection?.selected?.attachmentId?.let(session.attachmentLinks::isDenied) == true
+    val keepViewer = (env.visible || videoSelected) && !showFullCall && canKeepMedia && !videoDenied
+    LaunchedEffect(mediaSelection, keepViewer) {
+        if (!keepViewer && state.mediaPreview == mediaSelection) state.mediaPreview = null
     }
-    mediaSelection?.takeIf { env.visible && !showFullCall && canKeepMedia }?.let { selection ->
+    mediaSelection?.takeIf { keepViewer }?.let { selection ->
         val target = selection.searchTarget
         if (target?.messageId != null) {
             LaunchedEffect(selection) {
@@ -1440,7 +1443,7 @@ internal fun ConnectedScreens(
                 }
             }
         }
-        key(selection) {
+        key(session, selection) {
             val media = selection.selected
             val dismiss = { state.mediaPreview = null }
             val openOriginal: (TimelineMedia) -> Unit = { original ->

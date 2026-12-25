@@ -15,6 +15,7 @@ import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.viewinterop.AndroidView
+import androidx.lifecycle.compose.LifecycleResumeEffect
 import java.io.File
 import java.io.IOException
 import java.net.InetAddress
@@ -39,9 +40,6 @@ import zoo.DecodedImageCache
 import zoo.endpoint
 import zoo.Session
 import zoo.android.ui.*
-
-internal suspend fun timelineMediaUrl(session: Session, media: TimelineMedia): String =
-    media.url ?: session.attachmentLinks.get(requireNotNull(media.attachmentId))
 
 internal fun cachedTimelineImage(session: Session, media: TimelineMedia): ImageBitmap? {
     val thumbnail = media.thumbnailUrl.takeIf { media.useThumbnail }
@@ -245,18 +243,71 @@ private fun Exception.isTemporaryImageFailure(): Boolean = when (this) {
     else -> false
 }
 
+/** ファイルは閲覧中だけ所有する。VideoView は復帰ごとに作り直す。 */
+internal class PreviewPlayback {
+    private var file: File? = null
+    private var player: VideoView? = null
+    private var position = 0
+    private var play = true
+
+    suspend fun open(resolve: suspend () -> String, download: suspend (String) -> File): File {
+        // ファイルが手元にあっても、添付の閲覧権限を確かめるまで再生に渡さない。
+        val url = try {
+            resolve()
+        } catch (failure: ApiException) {
+            if (failure.status in setOf(401, 403, 404, 410)) close()
+            throw failure
+        }
+        return file?.takeIf { it.isFile } ?: download(url).also { file = it }
+    }
+
+    fun prepared(view: VideoView) {
+        player = view
+        if (position > 0) view.seekTo(position)
+        if (play) view.start()
+    }
+
+    fun pause() {
+        val view = player ?: return
+        position = view.currentPosition
+        play = view.isPlaying
+        view.pause()
+        player = null
+    }
+
+    fun close() {
+        player?.stopPlayback()
+        player = null
+        file?.delete()
+        file = null
+    }
+}
+
 @Composable
 internal fun TimelineVideoPreview(
     session: Session, media: TimelineMedia, colors: AndroidColors, dismiss: () -> Unit, openOriginal: () -> Unit,
 ) {
-    val context = LocalContext.current
-    var video by remember(media) { mutableStateOf<File?>(null) }
-    var failed by remember(session, media) { mutableStateOf(false) }
-    val cacheDir = context.cacheDir
-    DisposableEffect(media) { onDispose { video?.delete() } }
-    LaunchedEffect(session, media) {
+    val cacheDir = LocalContext.current.cacheDir
+    val playback = remember(session, media) { PreviewPlayback() }
+    DisposableEffect(playback) { onDispose { playback.close() } }
+    var foreground by remember(playback) { mutableStateOf<Any?>(null) }
+    LifecycleResumeEffect(playback) {
+        foreground = Any()
+        onPauseOrDispose {
+            // ON_STOP の再構成を待つと、Surface が先に破棄されて再生位置を読めなくなる。
+            foreground = null
+            playback.pause()
+        }
+    }
+    val visit = foreground ?: return
+    if (!session.env.visible) return
+    var video by remember(visit) { mutableStateOf<File?>(null) }
+    var failed by remember(visit) { mutableStateOf(false) }
+    LaunchedEffect(visit) {
         try {
-            video = downloadPreviewFile(timelineMediaUrl(session, media), cacheDir, ".video", MaxVideoBytes, ::supportedVideoContainer)
+            video = playback.open(resolve = {
+                media.attachmentId?.let { session.attachmentLinks.get(it, force = true) } ?: requireNotNull(media.url)
+            }) { url -> downloadPreviewFile(url, cacheDir, ".video", MaxVideoBytes, ::supportedVideoContainer) }
         } catch (cancelled: CancellationException) {
             throw cancelled
         } catch (_: Exception) {
@@ -279,12 +330,17 @@ internal fun TimelineVideoPreview(
                                 controls.setAnchorView(this)
                                 setMediaController(controls)
                                 setOnErrorListener { _, _, _ -> failed = true; true }
-                                setOnPreparedListener { start() }
+                                setOnPreparedListener {
+                                    if (foreground === visit && session.env.visible) playback.prepared(this)
+                                }
                                 setVideoPath(file.absolutePath)
                             }
                         },
                         modifier = Modifier.fillMaxWidth().height(220.dp),
-                        onRelease = { it.stopPlayback() },
+                        onRelease = {
+                            it.setOnPreparedListener(null)
+                            it.stopPlayback()
+                        },
                     )
                     else -> CircularProgressIndicator(color = colors.accent)
                 }
