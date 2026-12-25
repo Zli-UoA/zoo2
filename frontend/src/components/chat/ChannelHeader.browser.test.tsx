@@ -393,11 +393,9 @@ describe("ピン留めのフォーカス", () => {
     const pinButton = await screen.findByRole("button", { name: "ピン留めを解除" });
     pinButton.focus();
     await userEvent.keyboard("{Enter}");
-    await waitFor(() => expect(pinButton.getAttribute("aria-disabled")).toBe("true"));
-    expect(document.activeElement).toBe(pinButton);
 
-    // アーカイブ中のチャンネルは、解除するとピンボタン自体が消える。フォーカスが
-    // `document.body` へ落ちないよう、残っているヘッダーの操作へ移す。
+    // アーカイブ中のチャンネルは、解除すると（応答を待たずに）ピンボタン自体が消える。
+    // フォーカスが `document.body` へ落ちないよう、残っているヘッダーの操作へ移す。
     await waitFor(() =>
       expect(screen.queryByRole("button", { name: "ピン留めを解除" })).toBeNull(),
     );
