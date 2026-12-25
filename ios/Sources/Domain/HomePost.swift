@@ -164,6 +164,8 @@ struct HomePost: Codable, Hashable, Identifiable, Sendable {
     var reposted_by: String? = nil
     var quote: HomeQuote? = nil
     var media: [HomeMedia]? = nil
+    /// スレッドでの深さ（`/api/home/{id}/thread`）。
+    var tree_depth: Int? = nil
 
     /// タイムラインの行の ID。リポストは元の投稿と別の行になる。
     var entryID: String { entry_id.flatMap { $0.isEmpty ? nil : $0 } ?? id }
@@ -179,7 +181,7 @@ struct HomePost: Codable, Hashable, Identifiable, Sendable {
     private enum CodingKeys: String, CodingKey {
         case id, user_id, user_name, display_name, content, created_at, apub, visibility, channel_id, channel_name
         case remote, url, likes, liked, entry_id, parent_id, parent, attachments, emojis, actor_emojis, avatar
-        case avatar_url, reactions, replies, reposts, reposted, reposted_by, quote, media
+        case avatar_url, reactions, replies, reposts, reposted, reposted_by, quote, media, tree_depth
     }
 
     init(id: String, user_id: String, user_name: String, display_name: String, content: String, created_at: String) {
@@ -223,6 +225,7 @@ struct HomePost: Codable, Hashable, Identifiable, Sendable {
         reposted_by = try? values.decodeIfPresent(String.self, forKey: .reposted_by)
         quote = try? values.decodeIfPresent(HomeQuote.self, forKey: .quote)
         media = try? values.decodeIfPresent([HomeMedia].self, forKey: .media)
+        tree_depth = try? values.decodeIfPresent(Int.self, forKey: .tree_depth)
     }
 
     /// アバター。ローカルの投稿者は同期済みの利用者の画像を優先し、連合の投稿者は取り込んだ画像だけを使う（Web と同じ）。
@@ -361,4 +364,132 @@ extension HomeParentPost {
         quote = try? c.decodeIfPresent(HomeQuote.self, forKey: .quote)
         channel_id = try? c.decodeIfPresent(String.self, forKey: .channel_id)
     }
+}
+
+/// 投稿の公開範囲（Web の投稿欄と同じ 3 つ）。
+enum HomeVisibility: String, CaseIterable, Identifiable, Sendable {
+    /// `local` は選べず、ローカルの投稿への返信だけに使う（Android の `homeReplyOptions` と同じ）。
+    case `public`, unlisted, followers, local
+
+    /// 投稿欄で選べる公開範囲。
+    static let selectable: [HomeVisibility] = [.public, .unlisted, .followers]
+
+    var id: String { rawValue }
+
+    var title: String {
+        switch self {
+        case .public: "パブリック"
+        case .unlisted: "ホーム"
+        case .followers: "フォロワー限定"
+        case .local: "ローカル"
+        }
+    }
+
+    var symbol: String {
+        switch self {
+        case .public: "globe"
+        case .unlisted: "house"
+        case .followers: "lock"
+        case .local: "building.2"
+        }
+    }
+
+    /// 返信先に合わせた公開範囲。Web の `replyVisibility` と同じ規則で、返信先より広くしない。
+    static func forReply(_ current: HomeVisibility, parent: String?, channelLinked: Bool) -> HomeVisibility {
+        // ローカルの投稿への返信は、ローカルの一覧とスレッドで同じ人に見えるよう、ローカルのまま送る。
+        if parent == "local" { return .local }
+        if channelLinked, current == .followers { return parent == "unlisted" ? .unlisted : .public }
+        if parent == "followers" { return .followers }
+        return parent == "unlisted" && current == .public ? .unlisted : current
+    }
+
+    /// 返信先の公開範囲で選べない値（Web と同じ）。
+    func unavailable(replyingTo parent: HomePost?) -> Bool {
+        guard let parent else { return false }
+        return (parent.channel_id != nil && self == .followers)
+            || (parent.visibility == "followers" && self != .followers)
+            || (parent.visibility == "unlisted" && self == .public)
+    }
+}
+
+/// 送信する投稿。
+struct HomeDraft: Equatable, Sendable {
+    var content: String
+    var visibility: HomeVisibility
+    var apub: Bool
+    var inReplyTo: String?
+}
+
+/// ユーザーの検索結果とプロフィール（`/api/activitypub/search`・`/api/activitypub/accounts`）。
+struct HomeAccount: Codable, Hashable, Identifiable, Sendable {
+    let id: String
+    var user_name: String = ""
+    var display_name: String = ""
+    var summary: String? = nil
+    var remote: Bool = false
+    var url: String? = nil
+    var created_at: String? = nil
+    var avatar: HomeAvatar? = nil
+    var avatar_url: String? = nil
+    /// フォローの状態。`nil` はフォローしていない、`false` は承認待ち、`true` はフォロー中。
+    var following: Bool? = nil
+    /// 表示名のカスタム絵文字。
+    var emojis: [HomeEmoji]? = nil
+
+    var name: String { display_name.isEmpty ? user_name : display_name }
+    /// 連合先のアカウントのサーバー。自己紹介のホスト省略のメンションを解決する。
+    var remoteHost: String? { remote ? URL(string: id)?.host : nil }
+
+    private enum CodingKeys: String, CodingKey {
+        case id, user_name, display_name, summary, remote, url, created_at, avatar, avatar_url, following, emojis
+    }
+
+    init(id: String, user_name: String, display_name: String, remote: Bool) {
+        self.id = id
+        self.user_name = user_name
+        self.display_name = display_name
+        self.remote = remote
+    }
+
+    init(from decoder: any Decoder) throws {
+        let values = try decoder.container(keyedBy: CodingKeys.self)
+        id = try values.decode(String.self, forKey: .id)
+        user_name = (try? values.decode(String.self, forKey: .user_name)) ?? ""
+        display_name = (try? values.decode(String.self, forKey: .display_name)) ?? ""
+        summary = try? values.decodeIfPresent(String.self, forKey: .summary)
+        remote = (try? values.decode(Bool.self, forKey: .remote)) ?? false
+        url = try? values.decodeIfPresent(String.self, forKey: .url)
+        created_at = try? values.decodeIfPresent(String.self, forKey: .created_at)
+        avatar = try? values.decodeIfPresent(HomeAvatar.self, forKey: .avatar)
+        avatar_url = try? values.decodeIfPresent(String.self, forKey: .avatar_url)
+        following = try? values.decodeIfPresent(Bool.self, forKey: .following)
+        emojis = try? values.decodeIfPresent([HomeEmoji].self, forKey: .emojis)
+    }
+
+    func avatarURL(server: String, localAvatar: URL?) -> URL? {
+        if remote { return avatar?.proxyURL(server: server) }
+        if let localAvatar { return localAvatar }
+        return DisplayEmoji.assetURL(avatar_url, relativeTo: server)
+    }
+
+    var account: String {
+        var post = HomePost(id: id, user_id: id, user_name: user_name, display_name: display_name, content: "", created_at: "")
+        post.remote = remote
+        return post.account
+    }
+}
+
+/// ホームの中の移動先。
+enum HomeRoute: Hashable {
+    case post(String)
+    case user(String)
+}
+
+/// `homePath` に積む 1 画面。同じ投稿・投稿者を重ねて開いても、画面ごとに区別する（いちばん上の画面だけが購読・取得する）。
+struct HomeDestination: Hashable {
+    let id = UUID()
+    let route: HomeRoute
+
+    static func post(_ id: String) -> HomeDestination { HomeDestination(route: .post(id)) }
+    static func user(_ actor: String) -> HomeDestination { HomeDestination(route: .user(actor)) }
 }

@@ -16,57 +16,209 @@ struct HomeView: View {
     let store: HomeStore
     let workspace: WorkspaceStore
     let isActive: Bool
+    /// 投稿を書くシートなどの、ホームの外の画面が上に重なっているか。重なっている間は通知を既読にしない。
+    var noticesCovered = false
+    @State private var searching = false
+
+    var body: some View {
+        // スレッドや投稿者のページを重ねている間は、下のタイムラインの購読と取得を止める。
+        // ユーザー検索のシートが重なっている間も、背後の投稿の通知を既読にしない。
+        HomeFeedList(store: store, workspace: workspace, isActive: isActive && workspace.homePath.isEmpty,
+                     noticesCovered: noticesCovered || searching) {
+            Picker("タイムライン", selection: Binding(get: { store.timeline }, set: { value in
+                Task { await store.select(value) }
+            })) {
+                ForEach(HomeTimelineKind.allCases) { kind in
+                    Text(kind.title).tag(kind)
+                }
+            }
+            .pickerStyle(.segmented)
+            .padding(.horizontal, AppDesign.horizontalInset)
+            .padding(.vertical, AppDesign.spacing)
+            .background(AppDesign.background)
+            .accessibilityIdentifier("home-timeline-picker")
+        }
+        .navigationTitle("ホーム")
+        .navigationBarTitleDisplayMode(.inline)
+        .toolbar {
+            ToolbarItem(placement: .topBarTrailing) {
+                Button("ユーザーを検索", systemImage: "person.crop.circle.badge.magnifyingglass") { searching = true }
+                    .accessibilityIdentifier("home-user-search")
+            }
+        }
+        .sheet(isPresented: $searching) {
+            HomeUserSearchView(workspace: workspace) { actor in
+                searching = false
+                workspace.homePath.append(.user(actor))
+            }
+        }
+        .navigationDestination(for: HomeDestination.self) { destination in
+            // いちばん上に見えている画面だけが購読・取得する。
+            HomeFeedScreen(destination: destination, workspace: workspace,
+                           isActive: isActive && workspace.homePath.last == destination, noticesCovered: noticesCovered)
+                .safeAreaInset(edge: .top, spacing: 0) { CallBanner(workspace: workspace) }
+        }
+    }
+}
+
+/// 投稿のスレッドと投稿者のページ。
+struct HomeFeedScreen: View {
+    let route: HomeRoute
+    let destinationID: UUID
+    let workspace: WorkspaceStore
+    let isActive: Bool
     let noticesCovered: Bool
+    @State private var store: HomeStore
+    @State private var profile: HomeProfileModel
+
+    init(destination: HomeDestination, workspace: WorkspaceStore, isActive: Bool, noticesCovered: Bool = false) {
+        let route = destination.route
+        self.route = route
+        self.destinationID = destination.id
+        self.workspace = workspace
+        self.isActive = isActive
+        self.noticesCovered = noticesCovered
+        let feed: HomeFeed = switch route {
+        case .post(let id): .thread(id)
+        case .user(let actor): .author(actor)
+        }
+        var initial: HomePost?
+        // この画面に渡されたものだけを使う（同じ投稿を重ねて開いても、別の画面の分を取らない）。
+        if let handoff = workspace.homePostHandoff, handoff.destination == destination.id { initial = handoff.post }
+        let store = HomeStore(client: workspace.client, userID: workspace.user.id, server: workspace.client.serverURL,
+                              live: workspace.homeLive, defaults: nil, feed: feed, initial: initial,
+                              sharedPending: workspace.homePending)
+        store.onExpiredSession = { [weak workspace] in workspace?.onExpiredSession?() }
+        store.viewRevision = workspace.homeViewRevision
+        var actor = ""
+        if case .user(let id) = route { actor = id }
+        let profile = HomeProfileModel(actor: actor, workspace: workspace)
+        store.onLiveNotified = { [weak profile] in profile?.liveNotified() }
+        _profile = State(initialValue: profile)
+        _store = State(initialValue: store)
+    }
+
+    var body: some View {
+        HomeFeedList(store: store, workspace: workspace, isActive: isActive, refreshHeader: { [profile] in await profile.load() },
+                     noticesCovered: noticesCovered) {
+            if case .user(let actor) = route {
+                HomeProfileHeader(actor: actor, workspace: workspace, model: profile, isActive: isActive) {
+                    // 見られる投稿が変わるので、読み込んだ履歴を捨てて読み直す（Android と同じ）。
+                    // 裏のホームのタイムラインと積んだ画面は捨てるだけにし、見えたときに先頭から取り直す。
+                    let revision = workspace.homeFollowChanged()
+                    profile.ownRevision = revision
+                    store.applyViewRevision(revision, reloadIfActive: false)
+                    await store.reloadIfVisible()
+                }
+            }
+        }
+        .navigationTitle(route.title)
+        .navigationBarTitleDisplayMode(.inline)
+        // 受け取ったら捨てる。作り直した画面（タブの切り替えなど）で、編集・削除の前の古い投稿を出さない。
+        .onAppear {
+            if workspace.homePostHandoff?.destination == destinationID { workspace.homePostHandoff = nil }
+        }
+    }
+}
+
+extension HomeRoute {
+    var title: String {
+        switch self {
+        case .post: "投稿"
+        case .user: "ユーザー詳細"
+        }
+    }
+}
+
+/// タイムライン・スレッド・投稿者のページで共有する一覧。取得・先読み・ライブ更新は `HomeStore` が行う。
+struct HomeFeedList<Header: View>: View {
+    let store: HomeStore
+    let workspace: WorkspaceStore
+    let isActive: Bool
+    /// 引っ張って更新したとき、一覧とあわせて見出し（投稿者のプロフィール）も取り直す。
+    var refreshHeader: @MainActor @Sendable () async -> Void = {}
+    /// ホームの外の画面が上に重なっているか。重なっている間は通知を既読にしない。
+    var noticesCovered = false
+    @ViewBuilder let header: Header
     @State private var noticeReader = ViewedNoticeReader()
     @State private var readablePosts: [String: String] = [:]
     @State private var scrolling = false
-    @State private var profilePost: HomePost?
     @State private var overlayPresented = false
     @State private var newPostsHeight: CGFloat = 0
     @State private var hasAppeared = false
+    @State private var renderCache = MessageRenderCache()
+    @State private var position = ScrollPosition(idType: String.self)
+    @State private var composer: HomeComposerTarget?
+    @State private var reactionTarget: HomePost?
+    @State private var deleteTarget: HomePost?
+    @Environment(\.dismiss) private var dismiss
 
+    private var timeline: Bool { store.feed == .timeline }
+
+    /// 見えている投稿の未読の通知。スクロール中・読み込み中・ほかの画面やシートが重なっている間は既読にしない。
     private var visibleNoticeIDs: Set<String> {
         guard hasAppeared, isActive, !noticesCovered, !scrolling, !store.loading, !store.error, !store.viewportError,
-              profilePost == nil, !overlayPresented, workspace.presentedSheet == nil, !workspace.calls.showingCall,
+              composer == nil, reactionTarget == nil, deleteTarget == nil, !overlayPresented,
+              workspace.presentedSheet == nil, !workspace.calls.showingCall,
               !workspace.showingFiles, !workspace.showingPhotos else { return [] }
         return workspace.inbox.unreadNoticeIDs(visiblePosts: Set(readablePosts.values))
     }
 
-    @State private var renderCache = MessageRenderCache()
-    @State private var position = ScrollPosition(idType: String.self)
+    @ViewBuilder private var feedStatus: some View {
+        if store.unavailable {
+            ContentUnavailableView("投稿を表示できません", systemImage: "eye.slash")
+        } else if store.loading {
+            ProgressView("読み込み中…")
+        } else if !store.error {
+            if timeline {
+                ContentUnavailableView("まだ投稿がありません", systemImage: "house",
+                                       description: Text("最初の近況をみんなに共有しましょう。"))
+            } else {
+                ContentUnavailableView("まだ投稿がありません", systemImage: "house")
+            }
+        }
+    }
 
     var body: some View {
         ScrollView {
-            LazyVStack(alignment: .leading, spacing: 0) {
-                ForEach(store.posts, id: \.entryID) { post in
-                    VStack(spacing: 0) {
-                        HomePostRow(post: post, workspace: workspace,
-                                    renderState: renderCache.state(for: post.entryID), isVisible: isActive,
-                                    openProfile: { profilePost = post }, coveredTop: store.newPostCount > 0 ? newPostsHeight : 0) { id in
-                            readablePosts[post.entryID] = id
-                        }
-                        Divider()
-                    }
-                    .id(post.entryID)
-                    .onAppear { store.rowAppeared(post) }
+            // 見出し（投稿者のプロフィール）は遅延の一覧の外に置き、スクロールで出入りしても取り直さない。
+            // 空・読み込み中の表示も見出しに重ならないよう、その下に置く。
+            VStack(alignment: .leading, spacing: 0) {
+                if !timeline {
+                    header
+                    if store.posts.isEmpty { feedStatus.frame(maxWidth: .infinity).padding(.vertical, 32) }
                 }
-                if store.hasMore || store.olderError {
-                    VStack(spacing: 8) {
-                        if store.olderError {
-                            Text("タイムラインを取得できませんでした。").font(.subheadline).foregroundStyle(.secondary)
+                LazyVStack(alignment: .leading, spacing: 0) {
+                    ForEach(store.posts, id: \.entryID) { post in
+                        VStack(spacing: 0) {
+                            HomePostRow(post: post, store: store, workspace: workspace,
+                                        renderState: renderCache.state(for: post.entryID), isVisible: isActive,
+                                        compose: { composer = $0 }, react: { reactionTarget = $0 },
+                                        delete: { deleteTarget = $0 },
+                                        coveredTop: store.newPostCount > 0 ? newPostsHeight : 0) { id in
+                                readablePosts[post.entryID] = id
+                            }
+                            Divider()
                         }
-                        Button(store.loadingOlder ? "読み込み中…" : "過去の投稿を読む") { store.loadOlder() }
-                            .disabled(store.loadingOlder || store.refreshing)
-                            .accessibilityIdentifier("home-load-older")
+                        .id(post.entryID)
+                        .onAppear { store.rowAppeared(post) }
                     }
-                    .frame(maxWidth: .infinity, minHeight: AppDesign.minimumControlSize)
-                    .padding(.vertical, AppDesign.spacing)
+                    if store.hasMore || store.olderError {
+                        VStack(spacing: 8) {
+                            if store.olderError {
+                                Text("タイムラインを取得できませんでした。").font(.subheadline).foregroundStyle(.secondary)
+                            }
+                            Button(store.loadingOlder ? "読み込み中…" : "過去の投稿を読む") { store.loadOlder() }
+                                .disabled(store.loadingOlder || store.refreshing)
+                                .accessibilityIdentifier("home-load-older")
+                        }
+                        .frame(maxWidth: .infinity, minHeight: AppDesign.minimumControlSize)
+                        .padding(.vertical, AppDesign.spacing)
+                    }
                 }
+                .scrollTargetLayout()
+                .padding(.bottom, timeline ? 72 : 0)
             }
-            .scrollTargetLayout()
-        }
-        .sheet(item: $profilePost) { post in
-            RemoteProfileSheet(post: post, workspace: workspace).id(post.user_id)
         }
         .scrollPosition($position)
         .onScrollTargetVisibilityChange(idType: String.self, threshold: 0.01) { ids in
@@ -76,18 +228,11 @@ struct HomeView: View {
         .onScrollGeometryChange(for: Bool.self) { geometry in
             geometry.contentOffset.y + geometry.contentInsets.top < 80
         } action: { _, top in
-            store.viewport(store.posts.isEmpty ? [] : visibleIDsFallback, atTop: top)
+            store.viewport(store.visibleEntryIDs, atTop: top)
         }
         .background(AppDesign.background.ignoresSafeArea())
         .overlay {
-            if store.posts.isEmpty {
-                if store.loading {
-                    ProgressView("読み込み中…")
-                } else if !store.error {
-                    ContentUnavailableView("まだ投稿がありません", systemImage: "house",
-                                           description: Text("最初の近況をみんなに共有しましょう。"))
-                }
-            }
+            if timeline, store.posts.isEmpty { feedStatus }
         }
         .overlay(alignment: .top) {
             if store.newPostCount > 0 {
@@ -105,21 +250,24 @@ struct HomeView: View {
                 .accessibilityIdentifier("home-new-posts")
             }
         }
+        .overlay(alignment: .bottomTrailing) {
+            if timeline {
+                Button { composer = .new } label: {
+                    Image(systemName: "square.and.pencil").font(.title2.weight(.semibold))
+                        .frame(width: 56, height: 56)
+                }
+                .buttonStyle(.glassProminent)
+                .buttonBorderShape(.circle)
+                .padding(16)
+                .accessibilityLabel("投稿を書く")
+                .accessibilityIdentifier("home-compose")
+            }
+        }
         .safeAreaInset(edge: .top, spacing: 0) {
             VStack(alignment: .leading, spacing: 0) {
-                Picker("タイムライン", selection: Binding(get: { store.timeline }, set: { value in
-                    position.scrollTo(edge: .top)
-                    Task { await store.select(value) }
-                })) {
-                    ForEach(HomeTimelineKind.allCases) { kind in
-                        Text(kind.title).tag(kind)
-                    }
-                }
-                .pickerStyle(.segmented)
-                .padding(.horizontal, AppDesign.horizontalInset)
-                .padding(.vertical, AppDesign.spacing)
-                .accessibilityIdentifier("home-timeline-picker")
-                if store.error || store.viewportError {
+                if timeline { header }
+                // 見られない投稿・投稿者は一覧の中で知らせるので、取得の失敗としては出さない。
+                if store.error || store.viewportError, !store.unavailable {
                     // 一覧の先頭ではなく上端に固定し、読み進めた位置でも再試行できるようにする。
                     HStack(spacing: 8) {
                         Label("タイムラインを取得できませんでした。", systemImage: "exclamationmark.circle")
@@ -129,14 +277,19 @@ struct HomeView: View {
                     .font(.subheadline)
                     .foregroundStyle(.secondary)
                     .padding(.horizontal, AppDesign.horizontalInset)
-                    .padding(.bottom, AppDesign.spacing)
+                    .padding(.vertical, AppDesign.spacing)
                 }
             }
             .background(AppDesign.background)
         }
-        .refreshable { await store.reload() }
-        .navigationTitle("ホーム")
-        .navigationBarTitleDisplayMode(.inline)
+        .onChange(of: store.timeline) { _, _ in position.scrollTo(edge: .top) }
+        // タイムラインで投稿・返信したら、読み直した先頭へ戻る（Web と同じ）。
+        .onChange(of: store.scrollToTopRequest) { _, _ in position.scrollTo(edge: .top) }
+        .refreshable {
+            async let header: Void = refreshHeader()
+            await store.reload()
+            await header
+        }
         .task(id: isActive) {
             guard isActive else { return }
             await store.run()
@@ -151,86 +304,56 @@ struct HomeView: View {
             noticeReader.display([], in: workspace.inbox)
             renderCache.cancelLoads()
         }
-    }
-
-    /// 先頭からの移動だけを伝えるときは、直前に見えていた行をそのまま使う。
-    private var visibleIDsFallback: [String] { store.visibleEntryIDs }
-}
-
-/// シートごとに一度だけ取得する。取得は SwiftUI の task 内で待ち、閉じたときのキャンセルを通信に伝える。
-@Observable @MainActor
-final class RemoteProfileLoader {
-    private(set) var account: RemoteAccount?
-    private(set) var failed = false
-    private var loading = false
-
-    func load(_ fetch: @MainActor () async throws -> RemoteAccount) async {
-        guard !Task.isCancelled, !loading, account == nil, !failed else { return }
-        loading = true
-        defer { loading = false }
-        do {
-            let result = try await fetch()
-            if !Task.isCancelled { account = result }
-        } catch {
-            if !Task.isCancelled { failed = true }
+        // ほかの画面でのフォロー・解除と削除を、この一覧にもすぐ反映する（見えていなければ取得はしない）。
+        .onChange(of: workspace.homeViewRevision, initial: true) { _, revision in store.applyViewRevision(revision) }
+        .onChange(of: workspace.homeDeletion?.serial) { _, serial in
+            guard let postID = workspace.homeDeletion?.postID, serial != store.ownDeletionSerial else { return }
+            store.removeLocally(postID: postID)
         }
-    }
-}
-
-private struct RemoteProfileSheet: View {
-    let post: HomePost
-    let workspace: WorkspaceStore
-    @State private var profile = RemoteProfileLoader()
-    @State private var renderState = MessageRenderState()
-    @Environment(\.dismiss) private var dismiss
-
-    var body: some View {
-        NavigationStack {
-            ScrollView {
-                VStack(alignment: .leading, spacing: AppDesign.spacing) {
-                    if let account = profile.account {
-                        let name = account.display_name.isEmpty ? account.user_name : account.display_name
-                        AvatarView(name: name, url: account.avatar?.proxyURL(server: workspace.client.serverURL), dimension: 56)
-                        HomeDisplayName(name: name, emojis: account.emojis, server: workspace.client.serverURL)
-                            .font(.headline)
-                        Text("@\(account.user_name)@\(post.remoteHost ?? "")").foregroundStyle(.secondary)
-                            .accessibilityIdentifier("remote-profile-handle")
-                        if !account.summary.isEmpty {
-                            MessageContentView(message: HomePost.message(id: account.id, content: account.summary, emojis: account.emojis,
-                                                                         createdAt: "", channelID: nil),
-                                               workspace: workspace, renderState: renderState, isVisible: true,
-                                               showsLinkPreviews: false, remoteHost: post.remoteHost)
-                        }
-                    } else if profile.failed {
-                        Text("プロフィールを読み込めませんでした")
-                    } else {
-                        ProgressView()
-                    }
+        .sheet(item: $composer) { target in
+            HomeComposerView(workspace: workspace, store: store, target: target)
+        }
+        .sheet(item: $reactionTarget) { post in
+            ReactionPicker(workspace: workspace, includesAccounts: false) { value in
+                reactionTarget = nil
+                Task { await store.react(to: post, reaction: value, emojiID: nil, remove: false) }
+            }
+            .presentationDetents([.medium, .large])
+            // チャンネルを開く前でも、ワークスペースのスタンプを選べるようにする（端末の控えと 24 時間の鮮度で取り直しを抑える）。
+            .task { await workspace.loadEmojis() }
+        }
+        .confirmationDialog("投稿を削除", isPresented: Binding(get: { deleteTarget != nil }, set: { if !$0 { deleteTarget = nil } }),
+                            titleVisibility: .visible, presenting: deleteTarget) { post in
+            Button("投稿を削除", role: .destructive) {
+                Task {
+                    // 開いている投稿を消したら、前の画面へ戻る。
+                    guard await store.delete(post) else { return }
+                    // この一覧は外し終えたので、自分の通知では取得を止め直さない。
+                    store.ownDeletionSerial = workspace.homePostDeleted(post.id)
+                    if store.feed == .thread(post.id) { dismiss() }
                 }
-                .frame(maxWidth: .infinity, alignment: .leading)
-                .padding(AppDesign.horizontalInset)
             }
-            .navigationTitle("プロフィール")
-            .navigationBarTitleDisplayMode(.inline)
-            .toolbar { Button("閉じる") { dismiss() } }
-            .task(id: post.user_id) {
-                await profile.load { try await workspace.client.remoteAccount(actor: post.user_id) }
-            }
+            Button("キャンセル", role: .cancel) {}
+        } message: { _ in
+            Text("この公開投稿を削除しますか？Zooの外部に保存されたコピーは残る場合があります。")
         }
     }
 }
 
-/// タイムラインの 1 行。Web の投稿カードと同じ並び（返信先・リノートした人・投稿者・本文・引用・添付・リアクション・件数）。
+/// タイムラインの 1 行。Web の投稿カードと同じ並び（返信先・リノートした人・投稿者・本文・引用・添付・リアクション・操作）。
 struct HomePostRow: View {
     /// 本文の列の外側の余白（行の左右の余白と、アイコンとの間隔）。添付の画像の最大幅を本文の列に合わせる。
     static let avatarSpacing: CGFloat = 10
     static let galleryOutsets = EdgeInsets(top: 0, leading: AppDesign.horizontalInset + AvatarView.size + avatarSpacing,
                                            bottom: 0, trailing: AppDesign.horizontalInset)
     let post: HomePost
+    let store: HomeStore
     let workspace: WorkspaceStore
     let renderState: MessageRenderState
     let isVisible: Bool
-    let openProfile: () -> Void
+    let compose: (HomeComposerTarget) -> Void
+    let react: (HomePost) -> Void
+    let delete: (HomePost) -> Void
     let coveredTop: CGFloat
     let readablePostChanged: (String?) -> Void
     @State private var measuredPostID: String?
@@ -238,11 +361,28 @@ struct HomePostRow: View {
 
     private var server: String { workspace.client.serverURL }
     private var localAvatar: URL? { post.isRemote ? nil : workspace.people[post.user_id]?.avatarURL }
+    private var isOpenPost: Bool { store.feed == .thread(post.id) }
+    private var own: Bool { post.user_id == workspace.user.id && !post.isRemote }
+    private var pending: Bool { store.isBusy(post) }
+    /// スレッドの字下げの分も、添付の画像の外側の余白に足す。
+    private var galleryOutsets: EdgeInsets {
+        var outsets = Self.galleryOutsets
+        outsets.leading += indent
+        return outsets
+    }
+
+    private var indent: CGFloat {
+        guard case .thread = store.feed else { return 0 }
+        return CGFloat(min(post.tree_depth ?? 0, 6)) * 16
+    }
 
     var body: some View {
         VStack(alignment: .leading, spacing: 8) {
-            if let parentID = post.parent_id {
-                HomeReplyContext(parentID: parentID, parent: post.parent, workspace: workspace, isVisible: isVisible)
+            // スレッドでは返信先が一覧に並ぶので出さない（Web と同じく、タイムラインと投稿者のページで出す）。
+            if let parentID = post.parent_id, !store.feed.isThread {
+                HomeReplyContext(parentID: parentID, parent: post.parent, workspace: workspace, isVisible: isVisible) {
+                    open(.post(parentID))
+                }
             }
             if let reposter = post.reposted_by, !reposter.isEmpty {
                 Label("\(reposter)さんがリノート", systemImage: "arrow.2.squarepath")
@@ -250,27 +390,43 @@ struct HomePostRow: View {
                     .foregroundStyle(.secondary)
             }
             HStack(alignment: .top, spacing: Self.avatarSpacing) {
-                AvatarView(name: post.name, url: post.avatarURL(server: server, localAvatar: localAvatar))
+                Button { open(.user(post.user_id)) } label: {
+                    AvatarView(name: post.name, url: post.avatarURL(server: server, localAvatar: localAvatar))
+                }
+                .buttonStyle(.plain)
+                .accessibilityLabel("「\(post.name)」のプロフィールを開く")
                 VStack(alignment: .leading, spacing: 6) {
-                    if post.isRemote {
-                        Button(action: openProfile) { header }
-                            .buttonStyle(.plain)
-                            .accessibilityIdentifier("home-profile-" + post.user_id)
-                    } else {
-                        header
-                    }
+                    header
                     HomePostBody(id: post.entryID, messageID: post.id, content: post.content, emojis: post.emojis, media: post.media,
                                  attachments: post.attachments ?? [], quote: post.quote, channelID: post.channel_id,
                                  createdAt: post.created_at, workspace: workspace, renderState: renderState,
-                                 isVisible: isVisible, remoteHost: post.remoteHost)
+                                 isVisible: isVisible, remoteHost: post.remoteHost, galleryOutsets: galleryOutsets)
                     if let reactions = post.reactions, !reactions.isEmpty {
                         ReactionFlowLayout {
                             ForEach(reactions, id: \.key) { reaction in
-                                HomeReactionChip(reaction: reaction, workspace: workspace)
+                                HomeReactionChip(reaction: reaction, workspace: workspace,
+                                                 disabled: pending || (reaction.can_react == false && !reaction.selected)) {
+                                    Task {
+                                        await store.react(to: post, reaction: reaction.reaction,
+                                                          emojiID: reaction.emoji?.image_id, remove: reaction.selected)
+                                    }
+                                }
                             }
                         }
                     }
-                    counts
+                    actions
+                    if store.actionErrorPostID == post.id {
+                        Text("操作または設定の取得に失敗しました。もう一度お試しください。")
+                            .font(.caption).foregroundStyle(.red)
+                    }
+                    // 確かめる取得が失敗したときだけ出す（取り直しを待っている間は、操作を止めるだけ）。
+                    if store.isUnconfirmed(post), !store.isBusyWriting(post.id), store.error || store.viewportError {
+                        HStack(spacing: 8) {
+                            Text("操作のあとの状態を確かめられませんでした。").font(.caption).foregroundStyle(.red)
+                            Button("更新") { Task { await store.refreshAfterWrite() } }
+                                .font(.caption)
+                        }
+                    }
                 }
             }
             // 画像の多い返信先だけで画面が埋まっても、返信本体の表示時間には含めない。
@@ -291,10 +447,19 @@ struct HomePostRow: View {
                 readablePostChanged(nil)
             }
         }
-        .padding(.horizontal, AppDesign.horizontalInset)
+        .padding(.leading, AppDesign.horizontalInset + indent)
+        .padding(.trailing, AppDesign.horizontalInset)
         .padding(.vertical, 10)
         .frame(maxWidth: .infinity, alignment: .leading)
+        .background(isOpenPost ? AppDesign.accentBackground : .clear)
         .accessibilityIdentifier("home-post-\(post.entryID)")
+    }
+
+    private func open(_ route: HomeRoute) {
+        if case .author(let actor) = store.feed, route == .user(actor) { return }
+        let destination = HomeDestination(route: route)
+        workspace.homePostHandoff = route == .post(post.id) ? (destination.id, post) : nil
+        workspace.homePath.append(destination)
     }
 
     private var header: some View {
@@ -305,39 +470,90 @@ struct HomePostRow: View {
     }
 
     @ViewBuilder private var headerParts: some View {
-        HomeDisplayName(name: post.name, emojis: post.actor_emojis, server: server)
-            .font(.subheadline.weight(.semibold))
-        Text(post.account).font(.caption).foregroundStyle(.secondary).lineLimit(1)
+        // 名前とアカウントからも投稿者のページを開く（Web と同じ）。
+        Button { open(.user(post.user_id)) } label: {
+            HomeDisplayName(name: post.name, emojis: post.actor_emojis, server: server)
+                .font(.subheadline.weight(.semibold))
+        }
+        .buttonStyle(.plain)
+        .accessibilityHint("プロフィールを開きます")
+        Button { open(.user(post.user_id)) } label: {
+            Text(post.account).font(.caption).foregroundStyle(.secondary).lineLimit(1)
+        }
+        .buttonStyle(.plain)
+        .accessibilityHint("プロフィールを開きます")
         HStack(spacing: 6) {
             if let date = post.date {
-                Text(date, format: .relative(presentation: .numeric)).font(.caption).foregroundStyle(.secondary)
+                // 日時から投稿を開く（Web と同じ）。本文のリンクや MFM の操作を行全体のタップで奪わない。
+                Button { open(.post(post.id)) } label: {
+                    Text(date, format: .relative(presentation: .numeric)).font(.caption).foregroundStyle(.secondary)
+                }
+                .buttonStyle(.plain)
+                .disabled(isOpenPost)
+                .accessibilityHint("投稿を開きます")
             }
             HomeVisibilityBadge(visibility: post.visibility ?? "local", federated: post.apub ?? post.isRemote)
             if let channel = post.channel_id, !post.isRemote {
-                Text("#\(post.channel_name ?? channel)").font(.caption).foregroundStyle(AppDesign.link).lineLimit(1)
+                Button("#\(post.channel_name ?? channel)") {
+                    Task { _ = await workspace.openHomeChannelLink(channelID: channel, messageID: post.id) }
+                }
+                .font(.caption).foregroundStyle(AppDesign.link).lineLimit(1).buttonStyle(.plain)
             }
         }
     }
 
-    private var counts: some View {
-        HStack(spacing: 24) {
-            countLabel("arrowshape.turn.up.left", post.replies ?? 0, "返信")
-            countLabel("arrow.2.squarepath", post.reposts ?? 0, "リノート")
-                .foregroundStyle(post.reposted == true ? AppDesign.navigationTint : .secondary)
-            countLabel("face.smiling", post.likes ?? 0, "リアクション")
+    private var actions: some View {
+        HStack(spacing: 0) {
+            actionButton("arrowshape.turn.up.left", count: post.replies ?? 0, label: "返信") {
+                compose(.reply(post))
+            }
+            actionButton("arrow.2.squarepath", count: post.reposts ?? 0,
+                         label: post.reposted == true ? "リノートを取り消す" : "リノート",
+                         selected: post.reposted == true) {
+                Task { await store.toggleRepost(post) }
+            }
+            .disabled(pending || post.visibility == "followers")
+            actionButton("face.smiling", count: post.likes ?? 0, label: "リアクション") { react(post) }
+                .disabled(pending)
+            Menu {
+                if !isOpenPost {
+                    Button("投稿を開く", systemImage: "text.bubble") { open(.post(post.id)) }
+                }
+                if own {
+                    Button("投稿を編集", systemImage: "pencil") { compose(.edit(post)) }
+                        .disabled(pending)
+                    Button("投稿を削除", systemImage: "trash", role: .destructive) { delete(post) }
+                        .disabled(pending)
+                }
+                if post.isRemote, let url = DisplayEmoji.assetURL(post.url) {
+                    Link(destination: url) { Label("元の投稿", systemImage: "arrow.up.right.square") }
+                }
+                Button("本文をコピー", systemImage: "doc.on.doc") { UIPasteboard.general.string = post.content }
+            } label: {
+                Image(systemName: "ellipsis")
+                    .frame(maxWidth: .infinity, minHeight: AppDesign.minimumControlSize)
+                    .contentShape(Rectangle())
+            }
+            .accessibilityLabel("投稿の操作")
         }
-        .font(.caption)
+        .font(.subheadline)
         .foregroundStyle(.secondary)
-        .padding(.top, 2)
     }
 
-    private func countLabel(_ symbol: String, _ count: Int, _ title: String) -> some View {
-        HStack(spacing: 4) {
-            Image(systemName: symbol)
-            if count > 0 { Text(count, format: .number).monospacedDigit() }
+    private func actionButton(_ symbol: String, count: Int, label: String, selected: Bool = false,
+                              action: @escaping () -> Void) -> some View {
+        Button(action: action) {
+            HStack(spacing: 4) {
+                Image(systemName: symbol)
+                if count > 0 { Text(count, format: .number).monospacedDigit() }
+            }
+            .foregroundStyle(selected ? AppDesign.navigationTint : .secondary)
+            .frame(maxWidth: .infinity, minHeight: AppDesign.minimumControlSize, alignment: .leading)
+            .contentShape(Rectangle())
         }
-        .accessibilityElement(children: .ignore)
-        .accessibilityLabel("\(title) \(count)件")
+        .buttonStyle(.plain)
+        .accessibilityLabel(count > 0 ? "\(label) \(count)" : label)
+        .accessibilityAddTraits(selected ? .isSelected : [])
     }
 }
 
@@ -389,13 +605,22 @@ private struct HomeReplyContext: View {
     let parent: HomeParentPost?
     let workspace: WorkspaceStore
     let isVisible: Bool
+    /// 返信先の投稿を開く。見出しの行だけを押せるようにし、本文の画像・添付の操作と重ねない（Web と同じ）。
+    var open: (() -> Void)? = nil
     @State private var renderState = MessageRenderState()
 
     var body: some View {
         VStack(alignment: .leading, spacing: 4) {
             let name = parent.map { $0.display_name.isEmpty ? $0.user_name : $0.display_name } ?? ""
-            Label("\(name.isEmpty ? "投稿" : name)さんに返信", systemImage: "arrowshape.turn.up.left")
+            let title = Label("\(name.isEmpty ? "投稿" : name)さんに返信", systemImage: "arrowshape.turn.up.left")
                 .font(.caption)
+            if let open {
+                Button(action: open) { title }
+                    .buttonStyle(.plain)
+                    .accessibilityHint("返信先の投稿を開きます")
+            } else {
+                title
+            }
             if let parent {
                 // チャンネルへの投稿への返信では、返信先の添付も出す（添付だけの投稿でも中身がわかるように）。
                 HomePostBody(id: "parent-\(parent.id)", messageID: parent.id, content: parent.content, emojis: parent.emojis,
@@ -410,7 +635,7 @@ private struct HomeReplyContext: View {
         .foregroundStyle(.secondary)
         .padding(.leading, 10)
         .overlay(alignment: .leading) { Rectangle().fill(Color(.separator)).frame(width: 2) }
-        .accessibilityElement(children: .combine)
+        .accessibilityElement(children: .contain)
     }
 }
 
@@ -529,18 +754,27 @@ private struct HomeMediaImage: View {
 private struct HomeReactionChip: View {
     let reaction: HomeReaction
     let workspace: WorkspaceStore
+    let disabled: Bool
+    let toggle: () -> Void
 
     var body: some View {
         let glyph = ReactionGlyph(emoji: reaction.glyph, message: nil, workspace: workspace)
-        HStack(spacing: 4) {
-            glyph
-            Text(reaction.count, format: .number).font(.caption.bold().monospacedDigit())
+        Button(action: toggle) {
+            HStack(spacing: 4) {
+                glyph
+                Text(reaction.count, format: .number).font(.caption.bold().monospacedDigit())
+            }
+            .padding(.horizontal, 8).padding(.vertical, 4)
+            .foregroundStyle(reaction.selected ? AppDesign.selectionForeground : .primary)
+            .background(reaction.selected ? AppDesign.selectionBackground : AppDesign.surface, in: Capsule())
+            .overlay { Capsule().strokeBorder(reaction.selected ? AppDesign.navigationTint : Color(.separator), lineWidth: 1) }
+            .frame(minHeight: AppDesign.minimumControlSize)
+            .contentShape(Rectangle())
         }
-        .padding(.horizontal, 8).padding(.vertical, 4)
-        .foregroundStyle(reaction.selected ? AppDesign.selectionForeground : .primary)
-        .background(reaction.selected ? AppDesign.selectionBackground : AppDesign.surface, in: Capsule())
-        .overlay { Capsule().strokeBorder(reaction.selected ? AppDesign.navigationTint : Color(.separator), lineWidth: 1) }
+        .buttonStyle(.plain)
+        .disabled(disabled)
         .accessibilityElement(children: .ignore)
+        .accessibilityAddTraits(.isButton)
         .accessibilityLabel(glyph.label)
         .accessibilityValue(reaction.selected ? "\(reaction.count)件、自分も付けています" : "\(reaction.count)件")
     }

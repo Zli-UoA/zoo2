@@ -39,6 +39,8 @@ final class ScreenCaptureUITests: XCTestCase {
             ("18-home", { $0.staticTexts["あなたさんがリノート"] }),
             ("19-home-hidden", { $0.buttons["channel-11111111-1111-4111-8111-111111111111"] }),
             ("20-home-setting", { $0.switches["home-visible-toggle"] }),
+            ("22-home-thread", { $0.staticTexts["ありがとう！さっそく使っています。"] }),
+            ("23-home-composer", { $0.buttons["home-compose"] }),
         ]
         XCTAssertEqual(Set(screens.map(\.name)).count, screens.count)
         for (name, ready) in screens {
@@ -115,6 +117,9 @@ final class ScreenCaptureUITests: XCTestCase {
                 let handle = app.staticTexts["remote-profile-handle"]
                 XCTAssertTrue(handle.waitForExistence(timeout: 5))
                 XCTAssertEqual(handle.label, "@hana@example.invalid")
+                // 投稿者のページを開き、連合先のアカウントはフォローの状態を出す。
+                XCTAssertTrue(app.navigationBars["ユーザー詳細"].exists)
+                XCTAssertEqual(app.buttons["home-follow"].label, "フォロー中")
             }
             if name == "18-home", compact {
                 // Android と同じ並び（ホーム・チャンネル・検索・通知）。DM はチャンネルに、プロフィールは右上のアイコンに。
@@ -124,6 +129,16 @@ final class ScreenCaptureUITests: XCTestCase {
             }
             if name == "19-home-hidden" || name == "20-home-setting", compact {
                 XCTAssertFalse(app.tabBars.buttons["ホーム"].exists)
+            }
+            if name == "22-home-thread" {
+                XCTAssertTrue(app.navigationBars["投稿"].exists)
+            }
+            if name == "23-home-composer" {
+                app.buttons["home-compose"].tap()
+                let text = app.descendants(matching: .any).matching(identifier: "home-composer-text").firstMatch
+                XCTAssertTrue(text.waitForExistence(timeout: 5))
+                // 空の下書きは送れない。
+                XCTAssertFalse(app.buttons["home-composer-send"].isEnabled)
             }
             if name == "20-home-setting" {
                 XCTAssertEqual(app.switches["home-visible-toggle"].value as? String, "0")

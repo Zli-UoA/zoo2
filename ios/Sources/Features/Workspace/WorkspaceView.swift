@@ -196,7 +196,7 @@ struct WorkspaceView: View {
         TabView(selection: $workspace.selectedTab) {
             if homeVisible {
                 Tab("ホーム", systemImage: "house.fill", value: WorkspaceTab.home) {
-                    NavigationStack {
+                    NavigationStack(path: $workspace.homePath) {
                         HomeView(store: workspace.home, workspace: workspace,
                                  // プロフィールを重ねている間は、裏のホームの購読と取得を止める。
                                  isActive: workspace.selectedTab == .home && workspace.profileTab != .home && scenePhase == .active,
