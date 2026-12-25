@@ -152,6 +152,28 @@ class ChannelUnreadOnlyTest {
         capture("channels-unread-only-tablet-light")
     }
 
+    @Test
+    fun largeTextKeepsTheTitleBesideThreeActions() {
+        ui.setContent {
+            val density = androidx.compose.ui.platform.LocalDensity.current
+            androidx.compose.runtime.CompositionLocalProvider(
+                androidx.compose.ui.platform.LocalDensity provides androidx.compose.ui.unit.Density(density.density, 2f),
+            ) {
+                AndroidScreens(AndroidScreen.Channels(sections), true, true, dispatch = {}, language = "ja") { _, _ -> }
+            }
+        }
+        // 文字を最大（2 倍）にしても、題名は縮めて省略しない。
+        // 下のナビゲーションの「チャンネル」は折り返すだけなので、どの「チャンネル」も省略されていないことを確かめる。
+        val layouts = mutableListOf<TextLayoutResult>()
+        val titles = ui.onAllNodes(hasText("チャンネル"), useUnmergedTree = true)
+        titles.fetchSemanticsNodes().indices.forEach { index ->
+            titles[index].performSemanticsAction(SemanticsActions.GetTextLayoutResult) { it(layouts) }
+        }
+        assertEquals(2, layouts.size)
+        layouts.forEach { layout -> (0 until layout.lineCount).forEach { assertFalse(layout.isLineEllipsized(it)) } }
+        capture("channels-unread-only-large-text-dark")
+    }
+
     private fun capture(name: String) {
         ui.runOnIdle {
             val view = ui.activity.findViewById<View>(android.R.id.content)

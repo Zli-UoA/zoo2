@@ -1066,8 +1066,8 @@ internal fun ColumnScope.ChannelPage(
     var unreadOnly by unreadOnlyToggle
     // 未読が確定する前（起動直後のキャッシュ表示など）は、すべて既読に見えるので絞り込まず、切り替えも押させない。
     val filtering = unreadOnly && screen.unreadReady
-    // 操作が 3 つ並ぶので、48dp の操作領域の内側の余白で間隔と右端を取り、横の一覧（320dp）でも題名を省略しない。
-    PageHeader(androidLabel("channels.title", "チャンネル"), colors, endPadding = 4.dp) {
+    // 操作が 3 つ並ぶので、48dp の操作領域の内側の余白で間隔と右端を取り、横の一覧（320dp）や大きな文字でも題名を省略しない。
+    PageHeader(androidLabel("channels.title", "チャンネル"), colors, endPadding = 4.dp, shrinkTitle = true) {
         Row {
             UiIconButton(if (filtering) UiIcon.FilterAltFilled else UiIcon.FilterAlt,
                 androidLabel("android.channels.unreadOnly", "未読のみ"),
