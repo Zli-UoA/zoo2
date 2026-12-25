@@ -143,6 +143,10 @@ final class WorkspaceStore {
     private(set) var updatingPin = false
     private(set) var pinUpdateError: String?
     private var pinsVersion: Int64?
+    /// サーバーで確定したピンの並び。`pinnedChannelIDs` は、これに応答待ちの操作（`pendingPin`）を重ねたもの。
+    @ObservationIgnored private var confirmedPinIDs: [String] = []
+    /// 応答待ちのピン留め・解除。応答を待たずに一覧へ反映し、応答（成功・失敗とも）で外す。
+    @ObservationIgnored private var pendingPin: (id: String, pinned: Bool)?
     private var hasLoadedPins = false
     private(set) var channelMembers: [String: [Person]] = [:]
     private(set) var memberErrors: [String: String] = [:]
@@ -648,10 +652,21 @@ final class WorkspaceStore {
         guard result.version >= (pinsVersion ?? 0) else { return }
         pinsVersion = result.version
         hasLoadedPins = true
-        pinnedChannelIDs = result.pins.sorted {
+        confirmedPinIDs = result.pins.sorted {
             $0.position == $1.position ? $0.channel_id < $1.channel_id : $0.position < $1.position
         }.map(\.channel_id)
+        showPins()
         pinsError = nil
+    }
+
+    /// 確定した並びに応答待ちの操作を重ねて表示する。ピン留めはサーバーと同じく末尾に足し、解除はすぐ外す。
+    private func showPins() {
+        var ids = confirmedPinIDs
+        if let pending = pendingPin {
+            if !pending.pinned { ids.removeAll { $0 == pending.id } }
+            else if !ids.contains(pending.id) { ids.append(pending.id) }
+        }
+        pinnedChannelIDs = ids
     }
 
     func setChannelPinned(_ channel: Channel, pinned: Bool) async {
@@ -659,7 +674,16 @@ final class WorkspaceStore {
         updatingPin = true
         pinUpdateError = nil
         let epoch = revocationGeneration
-        defer { updatingPin = false }
+        // 応答を待たずに一覧へ反映する。失敗したら確定した並びに戻る。
+        pendingPin = (channel.id, pinned)
+        showPins()
+        defer {
+            updatingPin = false
+            if pendingPin?.id == channel.id {
+                pendingPin = nil
+                showPins()
+            }
+        }
         do {
             if pinsVersion == nil {
                 let latest = try await client.channelPins(allowOfflineFallback: false)
@@ -1329,6 +1353,8 @@ final class WorkspaceStore {
         readUpdateError = nil
         joinedChannelIDs.remove(id)
         pinnedChannelIDs.removeAll { $0 == id }
+        confirmedPinIDs.removeAll { $0 == id }
+        if pendingPin?.id == id { pendingPin = nil }
         pinsVersion = nil
         memberRequests[id]?.cancel()
         channelMembers[id] = nil
@@ -1386,7 +1412,7 @@ final class WorkspaceStore {
         threads.shutdown()
         search.shutdown()
         pinnedChannelIDs = []; pinsError = nil; channelMembers = [:]; memberErrors = [:]
-        pinsVersion = nil; pinUpdateError = nil
+        pinsVersion = nil; pinUpdateError = nil; confirmedPinIDs = []; pendingPin = nil
         memberRevisions = [:]
         channels = []
         channelWrites = [:]
