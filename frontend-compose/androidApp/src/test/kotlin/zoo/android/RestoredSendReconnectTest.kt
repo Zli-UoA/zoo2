@@ -356,11 +356,15 @@ class RestoredSendReconnectTest {
                 }
                 observer.observeReads("composer", changed) { assertEquals("", input.current().text) }
                 dispatch(AndroidUiAction.TextChanged("入力中"))
-                dispatch(AndroidUiAction.SelectInput(TextRange(2)))
                 assertEquals(setOf("composer"), changes)
                 assertEquals("入力中", platform.readDraft("room"))
+
+                changes.clear()
+                dispatch(AndroidUiAction.SelectInput(TextRange(2)))
+                assertEquals(setOf("composer"), changes)
                 assertEquals(TextRange(2), input.current().selection)
 
+                changes.clear()
                 dispatch(AndroidUiAction.UseInputTool(InputTool.Expand))
                 assertTrue("timeline" in changes)
                 assertTrue(input.expanded)
