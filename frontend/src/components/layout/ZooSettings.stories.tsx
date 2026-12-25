@@ -14,6 +14,7 @@ import { appHandlers } from "../../../.storybook/app-fixtures";
 import { translationLabStorageKey } from "../../../.storybook/translation-fixtures";
 import { AppShell } from "./AppShell";
 import { ZooSettings } from "./ZooSettings";
+import { HOME_VISIBLE_STORAGE_KEY } from "../../lib/homeVisibility";
 
 const readOnlyChannelSettings = http.get("*/api/home/settings", () =>
   HttpResponse.json({ can_manage: false, ltl_channel_pattern: "" }),
@@ -44,6 +45,50 @@ export default meta;
 type Story = StoryObj<typeof meta>;
 
 export const General: Story = {};
+/**
+ * 「ホームを表示」をオフにすると、設定の ActivityPub のタブを隠す（左のレールのホームは Pages/Shell の
+ * HomeHidden）。端末だけの設定で、オンに戻すとすぐに出る。
+ */
+export const HomeHidden: Story = {
+  tags: ["capture"],
+  beforeEach: () => {
+    localStorage.setItem("zoo:onboarding:v1:user-alice", "done");
+    localStorage.setItem(HOME_VISIBLE_STORAGE_KEY, "false");
+  },
+  play: playForImplementation(async () => {
+    const toggle = await screen.findByRole("switch", { name: "ホームを表示" });
+    await expect(toggle).not.toBeChecked();
+    await expect(screen.queryByRole("tab", { name: "ActivityPub" })).not.toBeInTheDocument();
+  }),
+};
+/** 「ホームを表示」を切り替えると、ActivityPub のタブがその場で出入りする。 */
+export const ToggleHomeVisibility: Story = {
+  play: playForImplementation(async () => {
+    const toggle = await screen.findByRole("switch", { name: "ホームを表示" });
+    await expect(toggle).toBeChecked();
+    await expect(screen.getByRole("tab", { name: "ActivityPub" })).toBeVisible();
+    await userEvent.click(toggle);
+    await waitFor(() =>
+      expect(screen.queryByRole("tab", { name: "ActivityPub" })).not.toBeInTheDocument(),
+    );
+    await expect(localStorage.getItem(HOME_VISIBLE_STORAGE_KEY)).toBe("false");
+    await userEvent.click(toggle);
+    await expect(await screen.findByRole("tab", { name: "ActivityPub" })).toBeVisible();
+    await expect(localStorage.getItem(HOME_VISIBLE_STORAGE_KEY)).toBe("true");
+  }),
+};
+/** ホームを隠しているときに ActivityPub のタブへのリンクを開くと、一般タブを出す。 */
+export const HomeHiddenActivityPubLink: Story = {
+  beforeEach: HomeHidden.beforeEach,
+  parameters: { router: { initialEntries: ["/settings?tab=activitypub"] } },
+  play: playForImplementation(async () => {
+    await expect(await screen.findByRole("switch", { name: "ホームを表示" })).toBeVisible();
+    await expect(screen.getByRole("tab", { name: "一般" })).toHaveAttribute(
+      "aria-selected",
+      "true",
+    );
+  }),
+};
 /** OIDC ログイン中は、一般タブにログアウトが出る（左レールにはない）。 */
 export const GeneralWithLogout: Story = {
   parameters: {

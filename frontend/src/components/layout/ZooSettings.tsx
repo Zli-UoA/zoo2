@@ -11,6 +11,7 @@ import {
   ArrowLeftIcon,
   BellIcon,
   DownloadIcon,
+  HomeIcon,
   LanguagesIcon,
   LogOutIcon,
   PaletteIcon,
@@ -30,6 +31,7 @@ import {
   subscribeMunhwaoFilterPreference,
 } from "../../lib/i18n/munhwaoFilterPreference";
 import { ModeToggle } from "../theme/ModeToggle";
+import { setHomeVisible, useHomeVisible } from "../../lib/homeVisibility";
 import { PwaControls } from "../pwa/PwaControls";
 import { isDesktopSession } from "../../lib/desktop";
 import { DesktopNotificationSelect } from "../desktop/DesktopNotificationSelect";
@@ -67,6 +69,7 @@ export function ZooSettings() {
     isMunhwaoFilterEnabled,
     () => true,
   );
+  const homeVisible = useHomeVisible();
   const shell = useShell();
   const navigate = useNavigate();
   const rawSearch = useRouterState({
@@ -76,9 +79,13 @@ export function ZooSettings() {
   const search = useMemo(() => normalizeSettingsSearch(rawSearch), [rawSearch]);
   const { config } = useCollections();
   const { isAdmin, currentUserId } = useCurrentUser();
-  // 管理者向けのタブは、権限がなければ一般タブに戻す
+  // 管理者向けのタブは、権限がなければ一般タブに戻す。ホームを隠しているときは ActivityPub のタブも出さない。
   const tab: SettingsTab =
-    search.tab && (isAdmin || !ADMIN_TABS.includes(search.tab)) ? search.tab : "general";
+    search.tab &&
+    (isAdmin || !ADMIN_TABS.includes(search.tab)) &&
+    (homeVisible || search.tab !== "activitypub")
+      ? search.tab
+      : "general";
   const clearSection = useCallback(
     () =>
       void navigate({
@@ -133,9 +140,11 @@ export function ZooSettings() {
             <Tabs.Tab value="encryption" className={panelTabClassName}>
               {t("e2ee.tab")}
             </Tabs.Tab>
-            <Tabs.Tab value="activitypub" className={panelTabClassName}>
-              ActivityPub
-            </Tabs.Tab>
+            {homeVisible ? (
+              <Tabs.Tab value="activitypub" className={panelTabClassName}>
+                ActivityPub
+              </Tabs.Tab>
+            ) : null}
             <Tabs.Tab value="emojis" className={panelTabClassName}>
               {t("home.customEmojis")}
             </Tabs.Tab>
@@ -184,6 +193,17 @@ export function ZooSettings() {
                   />
                 </SettingRow>
               ) : null}
+              <SettingRow
+                icon={<HomeIcon />}
+                label={t("homeVisibility.label")}
+                description={t("homeVisibility.description")}
+              >
+                <Switch
+                  checked={homeVisible}
+                  aria-label={t("homeVisibility.label")}
+                  onCheckedChange={setHomeVisible}
+                />
+              </SettingRow>
               <SettingRow icon={<SearchIcon />} label={t("search.engine")}>
                 <SearchEngineSelect />
               </SettingRow>
@@ -252,11 +272,13 @@ export function ZooSettings() {
               onDevicesFocused={clearSection}
             />
           </Tabs.Panel>
-          <Tabs.Panel value="activitypub" className="min-h-0">
-            <h2 className="sr-only">ActivityPub</h2>
-            <ActivityPubSettings />
-            <ChannelTimelineSettings />
-          </Tabs.Panel>
+          {homeVisible ? (
+            <Tabs.Panel value="activitypub" className="min-h-0">
+              <h2 className="sr-only">ActivityPub</h2>
+              <ActivityPubSettings />
+              <ChannelTimelineSettings />
+            </Tabs.Panel>
+          ) : null}
           <Tabs.Panel value="emojis" className="min-h-0">
             <h2 className="sr-only">{t("home.customEmojis")}</h2>
             <CustomEmojiSettings />

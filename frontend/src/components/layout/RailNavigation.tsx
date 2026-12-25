@@ -15,6 +15,7 @@ import {
 import type { ReactNode } from "react";
 import { useTranslation } from "react-i18next";
 
+import { useHomeVisible } from "../../lib/homeVisibility";
 import { Button } from "../ui/button";
 import { Separator } from "../ui/separator";
 import { PaneHeader } from "./PaneHeader";
@@ -152,6 +153,7 @@ export function RailNavigation({
   account: ReactNode;
 }) {
   const { t } = useTranslation();
+  const homeVisible = useHomeVisible();
   const logo = (
     <img src="/icons/zoo.svg" alt="" width={36} height={36} className="size-9 rounded-xl" />
   );
@@ -163,7 +165,9 @@ export function RailNavigation({
       <PaneHeader className="mb-1 w-full justify-center px-0">
         {renderLogo ? renderLogo(logo) : logo}
       </PaneHeader>
-      <RailLink to="/home" icon={HomeIcon} label={t("home.title")} disabled={disabled} exact />
+      {homeVisible ? (
+        <RailLink to="/home" icon={HomeIcon} label={t("home.title")} disabled={disabled} exact />
+      ) : null}
       <RailLink to="/" icon={HashIcon} label={t("channels.title")} disabled={disabled} exact />
       <RailLink
         to="/search"

@@ -251,6 +251,7 @@
     {
       "file": "src/components/chat/NotificationsScreen.stories.tsx",
       "states": [
+        "HomeHidden",
         "UnifiedTimeline",
         "UnifiedTimelineMobile",
         "UnifiedAutoRead",
@@ -496,6 +497,7 @@
     {
       "file": "src/components/layout/AppShell.stories.tsx",
       "states": [
+        "HomeHidden",
         "Startup",
         "MobileStartup",
         "StartupSnapshot",
@@ -549,6 +551,8 @@
     {
       "file": "src/components/layout/ZooSettings.stories.tsx",
       "states": [
+        "HomeHidden",
+        "ToggleHomeVisibility",
         "Call",
         "Encryption",
         "EncryptionMobile",

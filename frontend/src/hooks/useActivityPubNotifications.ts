@@ -28,13 +28,14 @@ type NotificationPage = {
 };
 const emptyPage: NotificationPage = { items: [], unread_count: 0 };
 
-export function useActivityPubNotifications() {
+/** `enabled` が false（設定でホームを隠している）なら、取得も既読の書き込みもしない。 */
+export function useActivityPubNotifications(enabled = true) {
   const { config } = useCollections();
   const client = useMemo(() => createConfiguredApiClient(config), [config]);
   const [data, setData] = useState<NotificationPage>(emptyPage);
   const snapshot = useRef(data);
   snapshot.current = data;
-  const [loading, setLoading] = useState(true);
+  const [loading, setLoading] = useState(enabled);
   const [loadingMore, setLoadingMore] = useState(false);
   const [error, setError] = useState(false);
   const request = useRef<AbortController | null>(null);
@@ -157,6 +158,7 @@ export function useActivityPubNotifications() {
   }, [client]);
   const schedule = useRef<() => void>(() => {});
   useEffect(() => {
+    if (!enabled) return;
     lifetime.current = new AbortController();
     const scheduler = coalescedRefresh(() =>
       document.visibilityState === "hidden" ? undefined : refresh(),
@@ -175,7 +177,7 @@ export function useActivityPubNotifications() {
       deferred.current = false;
       gap.current = null;
     };
-  }, [refresh]);
+  }, [refresh, enabled]);
   useHomeLive(() => schedule.current());
   const loadMore = async () => {
     const scope = lifetime.current;
@@ -228,6 +230,7 @@ export function useActivityPubNotifications() {
   };
   const markRead = useCallback(
     async (ids?: readonly string[]) => {
+      if (!enabled) return;
       const selected =
         ids === undefined
           ? snapshot.current.items.filter((item) => !item.is_read).map((item) => item.id)
@@ -273,7 +276,7 @@ export function useActivityPubNotifications() {
         selected.forEach((id) => pendingReads.current.delete(id));
       }
     },
-    [client, refresh],
+    [client, refresh, enabled],
   );
   const act = async (path: string, body: unknown) => {
     await client.request(path, { method: "POST", body });
@@ -286,5 +289,9 @@ export function useActivityPubNotifications() {
     if (visible && !wasVisible && snapshot.current.items.findIndex((item) => item.id === id) >= 100)
       schedule.current();
   }, []);
-  return { ...data, error, loading, loadingMore, loadMore, refresh, act, markRead, setVisible };
+  const actions = { loadMore, refresh, act, markRead, setVisible };
+  // 隠しているあいだは、前に取得した通知と件数も出さない（再びオンにすると取り直す）。
+  if (!enabled)
+    return { ...emptyPage, error: false, loading: false, loadingMore: false, ...actions };
+  return { ...data, error, loading, loadingMore, ...actions };
 }

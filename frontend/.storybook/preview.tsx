@@ -1,4 +1,5 @@
 import type { Preview } from "@storybook/react-vite";
+import { HOME_VISIBLE_STORAGE_KEY } from "../src/lib/homeVisibility";
 import { configure } from "storybook/test";
 
 import "../src/styles.css";
@@ -43,6 +44,8 @@ const preview: Preview = {
       for (const key of Object.keys(localStorage)) {
         if (key.startsWith(ENCRYPTED_CHANNEL_STORAGE_PREFIX)) localStorage.removeItem(key);
       }
+      // 「ホームを表示」をオフにした Story の選択を、ほかの Story に持ち込まない。
+      localStorage.removeItem(HOME_VISIBLE_STORAGE_KEY);
     } catch {
       // localStorage を使えない環境では、覚えてもいない。
     }

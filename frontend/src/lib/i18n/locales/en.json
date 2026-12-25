@@ -2809,5 +2809,9 @@
       "approved": "Approved",
       "rejected": "Rejected"
     }
+  },
+  "homeVisibility": {
+    "label": "Show Home",
+    "description": "When off, Home and ActivityPub (federation) features are hidden. This setting applies only to this device."
   }
 }

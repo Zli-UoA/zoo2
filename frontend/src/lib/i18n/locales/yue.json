@@ -2809,5 +2809,9 @@
       "approved": "已批准",
       "rejected": "已退回"
     }
+  },
+  "homeVisibility": {
+    "label": "顯示首頁",
+    "description": "關閉之後，會隱藏首頁同 ActivityPub（聯邦）功能。呢個設定只適用於呢部裝置。"
   }
 }

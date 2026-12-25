@@ -2809,5 +2809,9 @@
       "approved": "승인됨",
       "rejected": "거부됨"
     }
+  },
+  "homeVisibility": {
+    "label": "Home 표시",
+    "description": "끄면 Home과 ActivityPub(련합) 기능을 숨깁니다. 이 단말기에만 적용되는 설정입니다."
   }
 }
