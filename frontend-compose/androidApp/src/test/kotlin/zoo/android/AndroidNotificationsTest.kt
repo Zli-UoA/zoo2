@@ -187,6 +187,11 @@ class AndroidNotificationsTest {
             assertEquals(3, f.rows().size)
             val summary = f.summary().notification
             assertEquals(2, summary.number)
+            assertTrue(summary.extras.getCharSequence(Notification.EXTRA_TITLE).toString().endsWith(" · #general"))
+            assertEquals("Zoo", summary.publicVersion.extras.getCharSequence(Notification.EXTRA_TITLE).toString())
+            assertNull(summary.publicVersion.extras.getCharSequenceArray(Notification.EXTRA_TEXT_LINES))
+            assertTrue(f.rows().all { it.notification.group == summary.group })
+            assertEquals("2", shadowOf(summary.contentIntent).savedIntent.getStringExtra("notification"))
             assertEquals(Notification.VISIBILITY_PRIVATE, summary.visibility)
             assertEquals(Notification.GROUP_ALERT_CHILDREN, summary.groupAlertBehavior)
             assertEquals(listOf("Alice: body-1", "Alice: body-2"),

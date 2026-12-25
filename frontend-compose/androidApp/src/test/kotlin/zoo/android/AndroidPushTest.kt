@@ -68,17 +68,75 @@ class AndroidPushTest {
         assertEquals(notificationTag(user, id), notifications.single().tag)
         assertEquals("新しいメッセージ", notifications.single().notification.extras.getString(Notification.EXTRA_TEXT))
         assertEquals(Notification.VISIBILITY_PRIVATE, notifications.single().notification.visibility)
-        assertNotNull(notifications.single().notification.contentIntent)
+        val dm = notifications.single().notification
+        assertEquals("投稿者", dm.extras.getCharSequence(Notification.EXTRA_TITLE).toString())
+        assertNull(dm.extras.getCharSequence(Notification.EXTRA_CONVERSATION_TITLE))
+        assertEquals(Notification.MessagingStyle::class.java.name, dm.extras.getString(Notification.EXTRA_TEMPLATE))
+        assertEquals(works.zli.zoo.R.drawable.ic_notification, dm.smallIcon.resId)
+        assertEquals(context.getColor(works.zli.zoo.shared.R.color.zoo_brand_yellow), dm.color)
+        val open = shadowOf(dm.contentIntent).savedIntent
+        assertEquals(AndroidPushRegistration.OPEN_ACTION, open.action)
+        assertEquals("/channels/$channel?message=$message", open.getStringExtra("path"))
+        assertEquals(binding, open.getStringExtra("binding"))
     }
 
-    /** `all` の通常投稿は `channel_message` で届くので、他の投稿と同じく通知を出す。 */
-    @Test fun channelMessagePushIsShown() {
+    @Test fun channelPostsIdentifyTheSenderConversationAndReasonForDelivery() {
         val binding = PushBinding(context).bind("https://zoo.example", user)
-        showPushNotification(context, data(binding) + ("notificationType" to "channel_message"))
-        val notifications = manager.activeNotifications
-        assertEquals(1, notifications.size)
-        assertEquals(notificationTag(user, id), notifications.single().tag)
-        assertEquals("新しいメッセージ", notifications.single().notification.extras.getString(Notification.EXTRA_TEXT))
+        context.getSharedPreferences("preferences", Context.MODE_PRIVATE).edit().putString("locale", "ja").commit()
+        for ((kind, label) in listOf("channel_message" to null, "mention" to "@ メンション", "reply" to "↩ 返信")) {
+            manager.cancelAll()
+            showPushNotification(context, data(binding) + mapOf(
+                "notificationType" to kind, "actor" to "Alice", "channelName" to "開発", "body" to "10時に集合",
+            ), sentTime = 1700000000000L)
+            val notice = manager.activeNotifications.single().notification
+            assertEquals(works.zli.zoo.R.drawable.ic_notification, notice.smallIcon.resId)
+            assertEquals(Notification.CATEGORY_MESSAGE, notice.category)
+            assertEquals(1700000000000L, notice.`when`)
+            val style = Notification.Builder.recoverBuilder(context, notice).style as Notification.MessagingStyle
+            assertTrue(style.isGroupConversation)
+            assertEquals(if (label == null) "#開発" else "$label · #開発", style.conversationTitle.toString())
+            assertEquals("Alice", style.messages.single().senderPerson?.name.toString())
+            assertEquals("10時に集合", style.messages.single().text.toString())
+            assertEquals("/channels/$channel?message=$message", shadowOf(notice.contentIntent).savedIntent.getStringExtra("path"))
+        }
+    }
+
+    @Test fun reactionShowsEmojiAndActorAboveTheOriginalPostEvenWithAnOlderServer() {
+        val binding = PushBinding(context).bind("https://zoo.example", user)
+        for (emoji in listOf("👏", ":party:", "")) {
+            manager.cancelAll()
+            showPushNotification(context, data(binding) + mapOf(
+                "notificationType" to "reaction", "actor" to "Alice", "channelName" to "開発",
+                "body" to "展示の予定", "reaction" to emoji,
+            ))
+            val notice = manager.activeNotifications.single().notification
+            assertEquals(works.zli.zoo.R.drawable.ic_notification, notice.smallIcon.resId)
+            assertEquals(Notification.CATEGORY_SOCIAL, notice.category)
+            assertEquals(Notification.BigTextStyle::class.java.name, notice.extras.getString(Notification.EXTRA_TEMPLATE))
+            assertEquals("$emoji  Alice · #開発".trim(), notice.extras.getCharSequence(Notification.EXTRA_TITLE).toString())
+            assertEquals("展示の予定", notice.extras.getCharSequence(Notification.EXTRA_BIG_TEXT).toString())
+        }
+    }
+
+    @Test fun encryptedFallbackHasNoRemoteMediaOrPublicPreview() {
+        val binding = PushBinding(context).bind("https://zoo.example", user)
+        val posted = assertNotNull(showPushNotification(context, data(binding) + mapOf(
+            "notificationType" to "mention", "actor" to "Alice", "channelName" to "秘密",
+            "e2ee" to "unavailable", "avatarUrl" to "https://zoo.example/a.png", "imageId" to message,
+        )))
+        assertNull(posted.avatarUrl)
+        assertNull(posted.imageUrl)
+        val notice = manager.activeNotifications.single().notification
+        assertEquals(works.zli.zoo.R.drawable.ic_notification, notice.smallIcon.resId)
+        assertEquals(Notification.MessagingStyle::class.java.name, notice.extras.getString(Notification.EXTRA_TEMPLATE))
+        assertEquals("新しいメッセージ", notice.extras.getCharSequence(Notification.EXTRA_TEXT).toString())
+        showPushNotification(context, data(binding), decryptedBody = "秘密の本文")
+        val public = assertNotNull(manager.activeNotifications.single().notification.publicVersion)
+        assertEquals("Zoo", public.extras.getCharSequence(Notification.EXTRA_TITLE).toString())
+        assertNull(public.extras.getCharSequence(Notification.EXTRA_TEXT))
+        assertFalse(public.extras.containsKey(Notification.EXTRA_MESSAGES))
+        assertFalse(public.extras.containsKey(PUSH_DECRYPTED_BODY))
+        assertNull(public.getLargeIcon())
     }
 
     /** 古い辞書に `notifications.channel_message` が無くても、キー名を出さず既存の文言へ落とす。 */
