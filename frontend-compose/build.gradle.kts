@@ -245,19 +245,33 @@ if (androidEnabled) {
     val buildCryptoAndroid by tasks.registering(Exec::class) {
         description = "Build zoo-crypto-ffi for the Android ABIs with cargo-ndk."
         val ndk = providers.environmentVariable("ANDROID_NDK_HOME")
-        inputs.file(ndk.map { File(it, "source.properties") }).withPathSensitivity(PathSensitivity.RELATIVE)
-        inputs.property("cargoNdk", version("cargo", "ndk", "--version"))
+        val ndkProperties = ndk.map { File(it, "source.properties") }
+        val cargoNdk = version("cargo", "ndk", "--version")
+        val apiLevel = "26"
+        // Cargo may reuse a linked .so when cargo-ndk changes the underlying clang.
+        // Isolate its intermediate files using the same tool inputs Gradle tracks.
+        val targetDir = ndkProperties.zip(cargoNdk) { properties, tool ->
+            val key = MessageDigest.getInstance("SHA-256")
+                .digest("${properties.readText()}\u0000$tool".toByteArray())
+                .joinToString("") { "%02x".format(it) }
+            cryptoCrate.resolve("target/android-api$apiLevel-$key")
+        }
+        inputs.file(ndkProperties).withPathSensitivity(PathSensitivity.RELATIVE)
+        inputs.property("cargoNdk", cargoNdk)
         outputs.dir(cryptoJniLibsDir)
         cryptoCommand(listOf("ndk") + cryptoAbis.keys.flatMap { listOf("-t", it) } +
-            listOf("-P", "26", "build", "--locked", "--release", "--lib"))
+            listOf("-P", apiLevel, "build", "--locked", "--release", "--lib"))
         doFirst {
-            (this as Exec).environment("ANDROID_NDK_HOME", ndk.get())
+            (this as Exec).apply {
+                environment("ANDROID_NDK_HOME", ndk.get())
+                environment("CARGO_TARGET_DIR", targetDir.get())
+            }
         }
         // cargo-ndk -o copies every .so in target. Only publish the requested library.
         doLast {
             cryptoJniLibsDir.deleteRecursively()
             for ((abi, triple) in cryptoAbis) {
-                val library = cryptoCrate.resolve("target/$triple/release/libzoo_crypto_ffi.so")
+                val library = targetDir.get().resolve("$triple/release/libzoo_crypto_ffi.so")
                 library.copyTo(cryptoJniLibsDir.resolve("$abi/${library.name}"))
             }
         }
