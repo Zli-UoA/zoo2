@@ -13,12 +13,15 @@ enum AppearancePreference: String {
     }
 }
 
-enum ProfileDestination: Hashable { case settings }
 
 struct ProfileView: View {
     let workspace: WorkspaceStore
     let session: AppSession
+    /// このプロフィールを開いたタブ（iPhone）。iPad は `nil`。設定の表示は、今のプロフィールの持ち主だけが読み書きする。
+    var owner: WorkspaceTab? = nil
     @State private var showZap = false
+    /// 公開プロフィールは ActivityPub の機能なので、「ホームを表示」がオフなら出さない。
+    @AppStorage(HomeVisibilityPreference.key) private var homeVisible = true
 
     private var profile: PublicProfile? { workspace.publicProfile }
     private var loadError: String? { workspace.profileLoadError }
@@ -42,6 +45,7 @@ struct ProfileView: View {
                         .tint(AppDesign.externalLink)
                 }
             }
+            if homeVisible {
             Section("公開プロフィール") {
                 if let profile {
                     LabeledContent("表示名", value: profile.name)
@@ -59,6 +63,7 @@ struct ProfileView: View {
                         .tint(AppDesign.externalLink)
                 }
             }
+            }
             Section {
                 if workspace.client is NativeChatClient {
                     Button { showZap = true } label: {
@@ -66,23 +71,31 @@ struct ProfileView: View {
                     }
                     .accessibilityIdentifier("workspace-zap")
                 }
-                NavigationLink(value: ProfileDestination.settings) {
-                    Label("設定", systemImage: "gearshape")
+                // どのタブの画面の上でも開けるよう、値ではなく表示の状態で遷移する（iPhone ではプロフィールを各タブに重ねる）。
+                Button { workspace.profileSettingsShown = true } label: {
+                    HStack {
+                        Label("設定", systemImage: "gearshape").foregroundStyle(.primary)
+                        Spacer()
+                        Image(systemName: "chevron.right").font(.footnote.weight(.semibold)).foregroundStyle(.tertiary)
+                    }
+                    .contentShape(Rectangle())
                 }
                 .accessibilityIdentifier("workspace-settings")
             }
         }
         .navigationTitle("プロフィール")
         .navigationBarTitleDisplayMode(.large)
-        .navigationDestination(for: ProfileDestination.self) { _ in
+        // 画面幅やタブの切り替えで別のプロフィールへ設定の表示を引き継いだとき、閉じていく側が上書きしないようにする。
+        .navigationDestination(isPresented: Binding(get: { workspace.profileTab == owner && workspace.profileSettingsShown },
+                                                    set: { if workspace.profileTab == owner { workspace.profileSettingsShown = $0 } })) {
             ProfileSettingsView(session: session, webSettings: server?.appending(path: "settings"))
                 .safeAreaInset(edge: .top, spacing: 0) { CallBanner(workspace: workspace) }
         }
         .fullScreenCover(isPresented: $showZap) {
             if let client = workspace.client as? NativeChatClient { ZapCatalogView(api: client.api, user: user, workspace: workspace) }
         }
-        .task { await load() }
-        .refreshable { await load() }
+        .task(id: homeVisible) { if homeVisible { await load() } }
+        .refreshable { if homeVisible { await load() } }
     }
 
     private func load() async {
@@ -169,15 +182,22 @@ private struct ProfileSettingsView: View {
     @State private var confirmingLogout = false
     @State private var enabling = false
     @AppStorage(AppearancePreference.key) private var appearance = AppearancePreference.system
+    @AppStorage(HomeVisibilityPreference.key) private var homeVisible = true
 
     var body: some View {
         AppForm {
-            Section("表示") {
+            Section {
                 Picker("テーマ", selection: $appearance) {
                     Text("システムに合わせる").tag(AppearancePreference.system)
                     Text("ライト").tag(AppearancePreference.light)
                     Text("ダーク").tag(AppearancePreference.dark)
                 }
+                Toggle("ホームを表示", isOn: $homeVisible)
+                    .accessibilityIdentifier("home-visible-toggle")
+            } header: {
+                Text("表示")
+            } footer: {
+                Text("オフにすると、ホームのタブと、連合の通知・公開プロフィールなど ActivityPub の表示を隠します。この端末だけの設定です。")
             }
             if let workspace = session.workspace, workspace.calls.channel == nil,
                workspace.calls.invitations.isEmpty, workspace.systemCalls?.isManagingCall != true {

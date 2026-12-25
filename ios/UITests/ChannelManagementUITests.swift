@@ -122,9 +122,17 @@ final class ChannelManagementUITests: XCTestCase {
         let app = XCUIApplication()
         app.launchArguments = ["--uitesting-workspace", "--uitesting-e2ee"]
         app.launch()
-        let dm = app.buttons.matching(NSPredicate(format: "label == %@ AND identifier != 'BackButton'", "DM")).firstMatch
-        XCTAssertTrue(dm.waitForExistence(timeout: 10))
-        dm.tap()
+        // iPhone では DM はチャンネルのタブにまとまり、新しい DM は「チャンネルの操作」から始める。
+        if UIDevice.current.userInterfaceIdiom == .pad {
+            let dm = app.buttons.matching(NSPredicate(format: "label == %@ AND identifier != 'BackButton'", "DM")).firstMatch
+            XCTAssertTrue(dm.waitForExistence(timeout: 10))
+            dm.tap()
+        } else {
+            let channels = app.tabBars.buttons["チャンネル"]
+            XCTAssertTrue(channels.waitForExistence(timeout: 10))
+            channels.tap()
+            app.buttons["new-conversation"].tap()
+        }
         app.buttons["new-dm"].tap()
         app.buttons["dm-recipient-44444444-4444-4444-8444-444444444444"].tap()
         if group { app.buttons["dm-recipient-99999999-9999-4999-8999-999999999999"].tap() }

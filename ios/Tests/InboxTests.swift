@@ -56,6 +56,45 @@ struct InboxTests {
         #expect(writes.withLock { $0 } == (stillVisible ? [selected, selected] : [selected]))
     }
 
+    @Test("「ホームを表示」（ActivityPub）をオフにすると、連合の通知を件数から外し、取得もしない")
+    func federationOffHidesAndStopsFetching() async throws {
+        let harness = try ChatHarness()
+        defer { harness.close() }
+        let federationRequests = Mutex(0)
+        harness.stub { request in
+            switch request.url?.path {
+            case "/api/shapes/notifications":
+                let events: [[String: Any]] = [
+                    ["key": "n1", "headers": ["operation": "insert"],
+                     "value": ["id": "n1", "user_id": "u", "actor_id": "a", "channel_id": "c", "message_id": "m1",
+                               "notification_type": "mention", "created_at": "2026-11-18T10:00:00Z", "is_read": false]],
+                ]
+                return (200, ["electric-handle": "notices", "electric-offset": "1_0", "electric-up-to-date": "true"],
+                        try JSONSerialization.data(withJSONObject: events))
+            default:
+                #expect(request.url?.path == "/api/activitypub/notifications")
+                federationRequests.withLock { $0 += 1 }
+                return (200, [:], Data(#"{"items":[],"unread_count":2,"next_cursor":null}"#.utf8))
+            }
+        }
+        let inbox = InboxStore(client: harness.client, userID: "u")
+        defer { inbox.shutdown() }
+        await inbox.refresh()
+        #expect(inbox.unreadCount == 3)
+        let fetched = federationRequests.withLock { $0 }
+
+        inbox.setFederationEnabled(false)
+        #expect(inbox.unreadCount == 1)
+        #expect(!inbox.loading)
+        await inbox.refresh()
+        #expect(inbox.unreadCount == 1 && inbox.iconBadgeCount == 1)
+        #expect(federationRequests.withLock { $0 } == fetched)
+
+        inbox.setFederationEnabled(true)
+        await inbox.refresh()
+        #expect(inbox.unreadCount == 3)
+    }
+
     @Test("同じ通知は保存結果を共有し、別の通知は待たずに既読にする", arguments: [403, 503])
     func concurrentReadSharesFailure(status: Int) async throws {
         let harness = try ChatHarness()

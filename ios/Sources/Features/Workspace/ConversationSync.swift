@@ -57,7 +57,8 @@ struct ConversationSync: ViewModifier {
         // 入力中・メンバー・投稿者の取得は、前面（.active）の会話だけで動かす。
         let activeReadable = scenePhase == .active ? readable : nil
         let authors = activeReadable.map { Authors(channelID: $0.channel.id, ids: Set($0.messages.map(\.user_id))) }
-        let needsEmojiCatalog = scenePhase == .active && (store != nil || workspace.selectedTab == .notifications || workspace.selectedTab == .search)
+        let needsEmojiCatalog = scenePhase == .active && (store != nil || workspace.selectedTab == .notifications || workspace.selectedTab == .search
+                                                      || workspace.selectedTab == .home)
         let typing = typingScope
         let messageScope = readable.map { MessageScope(channelID: $0.channel.id, requestID: $0.syncRequest) }
         content

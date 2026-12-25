@@ -683,6 +683,20 @@ final class ZooUITests: XCTestCase {
             XCTAssertTrue(dismiss.wait(for: \.isHittable, toEqual: true, timeout: 5))
             dismiss.tap()
         }
+        // iPhone には DM とプロフィールのタブがない。DM はチャンネルの一覧に、プロフィールはタブの右上のアイコンにある。
+        if UIDevice.current.userInterfaceIdiom != .pad, title == "DM" || title == "プロフィール" {
+            let channels = tabButton("チャンネル", in: app)
+            XCTAssertTrue(channels.wait(for: \.isHittable, toEqual: true, timeout: 5))
+            channels.tap()
+            XCTAssertTrue(channels.wait(for: \.isSelected, toEqual: true, timeout: 5))
+            guard title == "プロフィール" else { return }
+            // 選択中のタブをもう一度押すと一覧へ戻る（会話を開いていても右上のアイコンが出る）。
+            channels.tap()
+            let profile = app.buttons["workspace-profile"]
+            XCTAssertTrue(profile.wait(for: \.isHittable, toEqual: true, timeout: 5))
+            profile.tap()
+            return
+        }
         let tab = tabButton(title, in: app)
         XCTAssertTrue(tab.wait(for: \.isHittable, toEqual: true, timeout: 5))
         tab.tap()

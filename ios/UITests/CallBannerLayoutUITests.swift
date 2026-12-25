@@ -80,7 +80,7 @@ final class CallBannerLayoutUITests: XCTestCase {
         }
         XCTAssertTrue(banner.wait(for: \.isHittable, toEqual: true, timeout: 5))
         if UIDevice.current.userInterfaceIdiom == .pad { app.buttons["ipad-tab-profile"].tap() }
-        else { app.tabBars.buttons["プロフィール"].tap() }
+        else { app.buttons["workspace-profile"].tap() }
         XCTAssertTrue(banner.wait(for: \.isHittable, toEqual: true, timeout: 5))
         banner.tap()
         app.buttons["call-end"].tap()

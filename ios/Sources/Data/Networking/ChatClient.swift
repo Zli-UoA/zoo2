@@ -2,7 +2,7 @@ import Foundation
 import UIKit
 
 @MainActor
-protocol ChatClient: InboxClient, CallClient, TypingClient, GlobalSearchClient, AppInvokeClient {
+protocol ChatClient: InboxClient, HomeClient, CallClient, TypingClient, GlobalSearchClient, AppInvokeClient {
     var accountProfileURL: URL? { get }
     func publicProfile() async throws -> PublicProfile
     func updatePublicProfile(name: String, summary: String) async throws -> PublicProfile
