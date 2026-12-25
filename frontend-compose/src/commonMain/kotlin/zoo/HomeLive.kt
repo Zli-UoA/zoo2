@@ -40,7 +40,7 @@ class HomeLive internal constructor(
             app.scope.launch {
                 delay(1000)
                 pending = null
-                if (app.env.visible && app.env.online) listeners.values.toList().forEach { it() }
+                if (app.env.visible && app.env.online && app.env.homeVisible) listeners.values.toList().forEach { it() }
             }
     }
 
@@ -49,7 +49,8 @@ class HomeLive internal constructor(
             app.scope.launch {
                 coroutineScope {
                     launch {
-                        snapshotFlow { app.env.online to app.networkRevision }
+                        // 設定で「ホームを表示」をオフにしているあいだは接続しない（オンに戻すとつなぎ直す）。
+                        snapshotFlow { (app.env.online && app.env.homeVisible) to app.networkRevision }
                             .collectLatest { (online) ->
                                 if (online) {
                                     while (isActive) {
@@ -100,7 +101,7 @@ class HomeLive internal constructor(
                     launch {
                         snapshotFlow { Triple(app.env.visible, app.env.online, app.networkRevision) }
                             .drop(1)
-                            .collect { (visible, online) -> if (visible && online) invalidate() }
+                            .collect { (visible, online) -> if (visible && online && app.env.homeVisible) invalidate() }
                     }
                 }
             }

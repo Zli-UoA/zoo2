@@ -26,7 +26,7 @@ internal sealed interface SettingsEntry {
     data class Destination(override val id: String, override val title: String, val value: String? = null) : SettingsEntry
     data class Choice(override val id: String, override val title: String, val selected: Boolean, val description: String? = null) : SettingsEntry
     data class Information(override val id: String, override val title: String) : SettingsEntry
-    data class Toggle(override val id: String, override val title: String, val enabled: Boolean) : SettingsEntry
+    data class Toggle(override val id: String, override val title: String, val enabled: Boolean, val description: String? = null) : SettingsEntry
 }
 
 @Composable
@@ -76,6 +76,7 @@ internal fun SettingsGroupColumn(
             val detail = when (entry) {
                 is SettingsEntry.Choice -> entry.description
                 is SettingsEntry.Destination -> entry.value
+                is SettingsEntry.Toggle -> entry.description
                 else -> null
             }
             LabeledRow(entry.title, detail, colors, action) {

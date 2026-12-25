@@ -190,6 +190,52 @@ class RepositoryTest {
     }
 
     @Test
+    fun hiddenHomeSkipsActivityPubRequestsUntilShownAgain() = runTest {
+        val requests = mutableListOf<String>()
+        val http = HttpClient(MockEngine) {
+            engine {
+                dispatcher = StandardTestDispatcher(testScheduler)
+                addHandler { request ->
+                    val path = request.url.encodedPath
+                    if (!path.startsWith("/api/activitypub/")) awaitCancellation()
+                    requests += path
+                    when (path) {
+                        "/api/activitypub/status" -> respond("""{"enabled":true}""")
+                        else -> respond("""{"items":[]}""")
+                    }
+                }
+            }
+        }
+        val lifetime = CoroutineScope(backgroundScope.coroutineContext + SupervisorJob(backgroundScope.coroutineContext[Job]))
+        val repo = Repository(config, FakePlatform(), http, lifetime, synchronize = false)
+        val app = Session(repo, lifetime, Environment(homeVisible = false))
+        try {
+            app.start()
+            runCurrent()
+            app.update(app.env.copy(visible = false))
+            runCurrent()
+            app.update(app.env.copy(visible = true))
+            Snapshot.sendApplyNotifications()
+            runCurrent()
+            assertEquals(emptyList(), requests)
+            assertNull(app.activityPubAvailable)
+
+            app.update(app.env.copy(homeVisible = true))
+            Snapshot.sendApplyNotifications()
+            runCurrent()
+            assertEquals(
+                setOf("/api/activitypub/status", "/api/activitypub/notifications"),
+                requests.toSet(),
+            )
+            assertEquals(1, requests.count { it == "/api/activitypub/status" })
+            assertEquals(true, app.activityPubAvailable)
+        } finally {
+            app.close()
+            lifetime.cancel()
+        }
+    }
+
+    @Test
     fun channelReadUsesTheServerUnreadFlagAndSkipsOldOrHiddenMessages() = runTest {
         val first = "2026-11-01T01:00:00Z"
         val second = "2026-11-01T02:00:00Z"
@@ -388,6 +434,42 @@ class RepositoryTest {
             assertEquals(listOf("connect", "disconnect", "connect"), events)
 
             app.update(foreground)
+            Snapshot.sendApplyNotifications()
+            runCurrent()
+            assertEquals(listOf("connect", "disconnect", "connect"), events)
+        } finally {
+            home.close()
+            app.close()
+        }
+    }
+
+    @Test
+    fun hiddenHomeKeepsTheHomeSocketClosedUntilShownAgain() = runTest {
+        val http = HttpClient(MockEngine { error("No Shape or REST request expected") })
+        val repo = Repository(config, FakePlatform(), http, backgroundScope, synchronize = false)
+        val app = Session(repo, backgroundScope, Environment(online = true, visible = true, homeVisible = false))
+        val events = mutableListOf<String>()
+        val home = HomeLive(app) { _, _, _, _ ->
+            val dispose = { events += "disconnect" }
+            events += "connect"
+            dispose
+        }
+        try {
+            home.subscribe {}
+            runCurrent()
+            assertEquals(emptyList(), events)
+
+            app.update(app.env.copy(homeVisible = true))
+            Snapshot.sendApplyNotifications()
+            runCurrent()
+            assertEquals(listOf("connect"), events)
+
+            app.update(app.env.copy(homeVisible = false))
+            Snapshot.sendApplyNotifications()
+            runCurrent()
+            assertEquals(listOf("connect", "disconnect"), events)
+
+            app.update(app.env.copy(homeVisible = true))
             Snapshot.sendApplyNotifications()
             runCurrent()
             assertEquals(listOf("connect", "disconnect", "connect"), events)

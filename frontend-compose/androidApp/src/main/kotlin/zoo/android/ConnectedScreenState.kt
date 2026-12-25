@@ -1740,15 +1740,18 @@ internal class ConnectedScreenState(
 
     fun settings(env: Environment, fullScreenAllowed: Boolean?): List<SettingsGroup> = listOf(
         // 自分のプロフィール（iOS のプロフィールタブ）。名前とアイコンは認証基盤の設定で変える。
+        // 公開プロフィール（ActivityPub の表示名・自己紹介と公開ページ）は、ホームを隠しているときは出さない。
         SettingsGroup(app.t("android.settings.profile"), buildList {
-            add(SettingsEntry.Destination("public-profile", app.t("activitypubSettings.editProfile")))
+            if (env.homeVisible) add(SettingsEntry.Destination("public-profile", app.t("activitypubSettings.editProfile")))
             if (platform.issuer != null) add(SettingsEntry.Destination("account-profile", app.t("android.settings.editNameIcon")))
-            add(SettingsEntry.Destination("public-page", app.t("android.settings.viewPublicPage")))
+            if (env.homeVisible) add(SettingsEntry.Destination("public-page", app.t("android.settings.viewPublicPage")))
         }),
         SettingsGroup(app.t("settings.appearance"), listOf(SettingsEntry.Destination("theme", app.t("theme.title"),
             themeChoices().firstOrNull { it.first == env.theme }?.second ?: env.theme),
             SettingsEntry.Destination("language", app.t("language.title"),
-                if (platform.savedLocale == null) app.t("language.system") else appLanguageNames[env.locale] ?: env.locale))),
+                if (platform.savedLocale == null) app.t("language.system") else appLanguageNames[env.locale] ?: env.locale),
+            SettingsEntry.Toggle("home-visible", app.t("homeVisibility.label"), env.homeVisible,
+                app.t("homeVisibility.description")))),
         SettingsGroup(app.t("settings.interaction"), listOf(SettingsEntry.Toggle("swipe", app.t("settings.swipeReply"), env.swipeReply),
             SettingsEntry.Toggle("haptics", app.t("settings.operationHaptics"), env.operationHaptics))),
         SettingsGroup("Zoo", listOf(SettingsEntry.Destination("search-engine", app.t("search.engine"), app.searchEngine),
@@ -1766,7 +1769,7 @@ internal class ConnectedScreenState(
                 add(SettingsEntry.Destination("incoming-screen", app.t("androidPhone.incomingScreenSettings"), if (fullScreenAllowed) app.t("android.settings.allowed") else app.t("android.settings.permissionNeeded")))
             }
         }),
-    )
+    ).filter { it.entries.isNotEmpty() }
 
     private fun denoiseLabel(mode: String) = when (mode) {
         "rnnoise" -> app.t("call.denoiseRnnoise")
@@ -1910,7 +1913,23 @@ internal class ConnectedScreenState(
         platform.navigate(page.path(app.globalSearch))
     }
 
+    /** 設定で「ホームを表示」をオフにしたとき、開いていたホーム・ActivityPub の画面を閉じる。 */
+    fun closeHomeScreens() {
+        if (overlay in setOf("post", "profile", "people", "new-post", "public-profile") || (overlay == "edit-entry" && editingPost)) {
+            overlay = null
+        }
+        feedBackStack.clear()
+    }
+
     fun dispatch(action: AndroidUiAction, screen: AndroidScreen, channel: Row?, rows: List<Row>, callPeerId: String?, callPeerName: String?, enableNotifications: () -> Unit) {
+        // ホームを隠しているあいだは、ホームの投稿・プロフィール・投稿作成・公開プロフィールを開かない（残った入口からも開かない）。
+        if (!platform.env.homeVisible && when (action) {
+                is AndroidUiAction.OpenPost, is AndroidUiAction.OpenProfile, is AndroidUiAction.ReplyToPost,
+                AndroidUiAction.ComposePost, is AndroidUiAction.RespondFollow -> true
+                is AndroidUiAction.OpenNotification -> action.path.startsWith("post:")
+                is AndroidUiAction.OpenSetting -> action.id == "public-profile" || action.id == "public-page"
+                else -> false
+            }) return
         val channelId = channel?.text("id").orEmpty()
         val draftKey = channelId + (app.thread?.let { ":$it" } ?: "")
         when (action) {

@@ -48,4 +48,29 @@ class NavigationHistoryTest {
         history.navigate("/channels/one", obj("__TSR_index" to 100))
         assertEquals("1", history.current.state.text("__TSR_index"))
     }
+
+    @Test
+    fun hidingHomeReplacesItInTheHistoryWithoutRepeatingTheChannelList() {
+        val history = NavigationHistory()
+        assertFalse(NavigationHistory("/").withoutHome())
+        history.navigate("/")
+        history.navigate("/home")
+        history.navigate("/settings", obj("source" to "settings"))
+        assertTrue(history.withoutHome())
+        assertEquals("/settings", history.current.path)
+        assertEquals("settings", history.current.state.text("source"))
+        assertEquals("1", history.current.state.text("__TSR_index"))
+        // 戻る操作で、隠したホームではなくチャンネル一覧に戻る（同じ一覧を 2 回たどらない）。
+        assertEquals("/", history.back()!!.path)
+        assertNull(history.back())
+    }
+
+    @Test
+    fun restoringWithHomeHiddenStartsFromTheChannelList() {
+        val restored = NavigationHistory.saver(homeVisible = false).restore(listOf("/home", "/settings"))!!
+        assertEquals("/settings", restored.current.path)
+        assertEquals("/", restored.back()!!.path)
+        assertNull(restored.back())
+        assertEquals("/home", NavigationHistory.Saver.restore(listOf("/home"))!!.current.path)
+    }
 }

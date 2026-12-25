@@ -177,6 +177,8 @@ data class Environment(
     val visualViewportTop: Float = 0f,
     val swipeReply: Boolean = true,
     val operationHaptics: Boolean = true,
+    /** 「ホームを表示」。false なら、ホームと ActivityPub（連合）の UI と通知を隠す（端末だけの設定）。 */
+    val homeVisible: Boolean = true,
 )
 
 fun endpoint(base: String, path: String): String = base.trimEnd('/') + "/" + path.trimStart('/')

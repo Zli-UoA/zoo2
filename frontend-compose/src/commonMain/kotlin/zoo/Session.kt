@@ -733,11 +733,12 @@ class Session(
         if (isPublicProfilePath(env.path)) return
         scope.launch {
             var initialCheck = true
-            snapshotFlow { env.online to env.visible }.first { (online, visible) ->
-                if (online && (initialCheck || visible)) {
+            // ActivityPub が使えるかはホームの投稿でだけ使う。ホームを隠しているあいだは問い合わせない。
+            snapshotFlow { Triple(env.online, env.visible, env.homeVisible) }.first { (online, visible, homeVisible) ->
+                if (homeVisible && online && (initialCheck || visible)) {
                     loadActivityPubAvailability()
                 }
-                initialCheck = false
+                if (homeVisible) initialCheck = false
                 activityPubAvailable != null
             }
         }
@@ -749,6 +750,10 @@ class Session(
             }
         }
         activityPubNotifications.ensureLoaded()
+        scope.launch {
+            // 設定で「ホームを表示」を切り替えたら、ActivityPub の通知の取得と購読を止める・取り直す。
+            snapshotFlow { env.homeVisible }.drop(1).collect { activityPubNotifications.homeVisibilityChanged() }
+        }
         searchPreferences.ensureLoaded()
         pane =
             if (

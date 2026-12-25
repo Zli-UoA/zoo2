@@ -13,6 +13,7 @@ internal class InteractionSettingsBinding(private val session: Session) {
         when (action.id) {
             "swipe" -> if (session.env.swipeReply != action.value) session.platform.action("toggleSwipeReply")
             "haptics" -> if (session.env.operationHaptics != action.value) session.platform.action("toggleOperationHaptics")
+            "home-visible" -> if (session.env.homeVisible != action.value) session.platform.action("toggleHomeVisible")
             else -> return false
         }
         return true

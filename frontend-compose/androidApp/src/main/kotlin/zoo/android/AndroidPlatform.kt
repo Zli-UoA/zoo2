@@ -90,6 +90,14 @@ private fun readSavedHomeForAccount(context: android.content.Context, account: S
 
 internal const val instanceColorsCacheKey = "activitypub-instance-colors"
 
+/**
+ * 「ホームを表示」の保存先（端末共通の `preferences`）。既定は true。キーは iOS の UserDefaults・Web の localStorage とそろえる。
+ */
+internal const val HOME_VISIBLE_PREFERENCE = "zoo.home.visible"
+
+internal fun homeVisible(context: android.content.Context): Boolean =
+    context.getSharedPreferences("preferences", android.content.Context.MODE_PRIVATE).getBoolean(HOME_VISIBLE_PREFERENCE, true)
+
 private fun readInstanceColors(context: android.content.Context, account: ShareAccount): Map<String, Int> {
     val cache = AccountCache(accountCacheDirectory(context, account.server, account.userId))
     val saved = cache.read(instanceColorsCacheKey) ?: return emptyMap()
@@ -185,6 +193,7 @@ internal class AndroidPlatform(
         reducedMotion = reducedMotion(),
         swipeReply = prefs.getBoolean("swipe-reply", true),
         operationHaptics = prefs.getBoolean("operation-haptics", true),
+        homeVisible = prefs.getBoolean(HOME_VISIBLE_PREFERENCE, true),
     ))
         private set
 
@@ -601,6 +610,11 @@ internal class AndroidPlatform(
                 updateInteraction("operation-haptics", !env.operationHaptics)
                 if (env.operationHaptics) activity.window.decorView.performHapticFeedback(android.view.HapticFeedbackConstants.CLOCK_TICK)
             }
+            name == "toggleHomeVisible" -> {
+                updateInteraction(HOME_VISIBLE_PREFERENCE, !env.homeVisible)
+                // 隠したら、戻る操作でホームに戻らないよう履歴からも外す。
+                if (!env.homeVisible && history.withoutHome()) applyNavigation(history.current)
+            }
             name.startsWith("open:") -> open(name.removePrefix("open:"))
             name.startsWith("theme:") -> {
                 val theme = name.removePrefix("theme:")
@@ -629,7 +643,11 @@ internal class AndroidPlatform(
 
     private fun updateInteraction(key: String, enabled: Boolean) {
         prefs.edit().putBoolean(key, enabled).apply()
-        env = if (key == "swipe-reply") env.copy(swipeReply = enabled) else env.copy(operationHaptics = enabled)
+        env = when (key) {
+            "swipe-reply" -> env.copy(swipeReply = enabled)
+            HOME_VISIBLE_PREFERENCE -> env.copy(homeVisible = enabled)
+            else -> env.copy(operationHaptics = enabled)
+        }
     }
 
     private fun open(url: String) {

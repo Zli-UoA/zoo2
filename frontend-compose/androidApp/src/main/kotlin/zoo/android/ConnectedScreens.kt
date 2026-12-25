@@ -705,13 +705,20 @@ internal fun ConnectedScreens(
     LaunchedEffect(route, env.visible, env.online) {
         if (route == "/notifications" && env.online && env.visible) session.activityPubNotifications.ensureLoaded()
     }
-    LaunchedEffect(route, state.overlay == null, env.visible, env.online) {
-        if (route == "/home" && state.overlay == null && env.visible) {
+    // 設定でホームを隠したら、開いていたホームからチャンネル一覧へ移る。
+    LaunchedEffect(route, env.homeVisible) {
+        if (!env.homeVisible && route == "/home") platform.replace("/")
+    }
+    LaunchedEffect(env.homeVisible) {
+        if (!env.homeVisible) state.closeHomeScreens()
+    }
+    LaunchedEffect(route, state.overlay == null, env.visible, env.online, env.homeVisible) {
+        if (route == "/home" && env.homeVisible && state.overlay == null && env.visible) {
             state.home.restoreSelection()
             if (env.online) state.resumeHome()
         }
     }
-    val homeFeedOpen = route == "/home" || state.overlay == "profile"
+    val homeFeedOpen = env.homeVisible && (route == "/home" || state.overlay == "profile")
     DisposableEffect(state, homeFeedOpen, env.visible) {
         val unsubscribe = if (env.visible && homeFeedOpen) {
             session.homeLive.subscribe(state::homeInvalidated)
@@ -1285,7 +1292,8 @@ internal fun ConnectedScreens(
     LaunchedEffect(activePreviewService, previewLinks) {
         for (url in previewLinks) session.previews.load(activePreviewService, url)
     }
-    val linkedPosts = rememberPostPreviews(session, env.visible && env.online, platform.navigationCacheLimit)
+    // ホームを隠しているあいだは、チャンネルのメッセージにあるホームの投稿のプレビューを取得しない（カードも出さない）。
+    val linkedPosts = rememberPostPreviews(session, env.visible && env.online && env.homeVisible, platform.navigationCacheLimit)
     val compactCall = callScreen?.takeIf { !showFullCall }
     val dispatch: (AndroidUiAction) -> Unit = { action ->
         when {

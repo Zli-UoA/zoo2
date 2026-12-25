@@ -288,4 +288,90 @@ class ActivityPubNotificationsStateTest {
         } finally { state.close();app.close() }
         }
     }
+
+    @Test
+    fun hiddenHomeStopsFetchingReadingAndListeningUntilShownAgain() = runTest {
+        val requests = mutableListOf<String>()
+        val app = app { request ->
+            if (!request.url.encodedPath.startsWith("/api/activitypub/")) awaitCancellation()
+            requests += "${request.method.value} ${request.url.encodedPath}"
+            respond("{\"items\":[{\"id\":\"one\",\"is_read\":false}],\"unread_count\":1}")
+        }
+        var subscriptions = 0
+        var active = 0
+        val state = ActivityPubNotificationsState(app, subscribe = { subscriptions++; active++; { active-- } })
+        try {
+            state.ensureLoaded()
+            runCurrent()
+            assertEquals(1, state.unreadCount)
+            assertEquals(1, active)
+
+            // 隠すと、取得済みの通知と件数を出さず、購読も止める。既読の書き込みもしない。
+            app.env = app.env.copy(homeVisible = false)
+            state.homeVisibilityChanged()
+            assertEquals(0, state.unreadCount)
+            assertEquals(emptyList(), state.items)
+            assertNull(state.nextCursor)
+            assertFalse(state.loading)
+            assertEquals(0, active)
+            state.markRead()
+            state.refresh()
+            state.ensureLoaded()
+            runCurrent()
+            assertEquals(listOf("GET /api/activitypub/notifications"), requests)
+
+            // 戻すと取り直し、購読を再開する。
+            app.env = app.env.copy(homeVisible = true)
+            state.homeVisibilityChanged()
+            runCurrent()
+            assertEquals(1, state.unreadCount)
+            assertEquals(2, requests.size)
+            assertEquals(2, subscriptions)
+            assertEquals(1, active)
+        } finally { state.close(); app.close() }
+    }
+
+    @Test
+    fun showingHomeAgainStartsOverWithoutMixingTheOldPages() = runTest {
+        var page = 0
+        val writes = mutableListOf<String>()
+        val gate = CompletableDeferred<Unit>()
+        val app = app { request ->
+            if (!request.url.encodedPath.startsWith("/api/activitypub/")) awaitCancellation()
+            if (request.method == HttpMethod.Post) { writes += request.url.encodedPath; respond("{}") }
+            else {
+                page++
+                if (page == 2) gate.await()
+                val id = if (page == 1) "old" else "fresh"
+                respond("{\"items\":[{\"id\":\"$id\",\"is_read\":false}],\"unread_count\":1,\"next_cursor\":\"$id\"}")
+            }
+        }
+        val state = ActivityPubNotificationsState(app, subscribe = { {} })
+        try {
+            state.ensureLoaded()
+            runCurrent()
+            assertEquals(listOf("old"), state.items.map { it.text("id") })
+            app.env = app.env.copy(homeVisible = false)
+            state.homeVisibilityChanged()
+            state.act("/api/activitypub/follows/respond", obj())
+            state.loadMore()
+            state.invalidate()
+            runCurrent()
+            assertEquals(emptyList(), writes)
+            assertEquals(1, page)
+
+            // 戻すと読み込み中から取り直し、続きの位置があっても前の一覧を混ぜない。
+            app.env = app.env.copy(homeVisible = true)
+            state.homeVisibilityChanged()
+            runCurrent()
+            assertTrue(state.loading)
+            assertEquals(emptyList(), state.items)
+            assertEquals(0, state.unreadCount)
+            gate.complete(Unit)
+            runCurrent()
+            assertEquals(listOf("fresh"), state.items.map { it.text("id") })
+            assertEquals("fresh", state.nextCursor)
+            assertFalse(state.loading)
+        } finally { state.close(); app.close() }
+    }
 }
