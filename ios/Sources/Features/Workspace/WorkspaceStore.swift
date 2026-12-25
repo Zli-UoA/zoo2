@@ -148,7 +148,7 @@ final class WorkspaceStore {
     private(set) var themeTopics: [ThemeTopic] = []
     private var hasFetchedThemeTopics = false
     /// 進行中の取得。呼び出し元（前面復帰の `.task` など）が取り消されても、取得そのものは続けて結果を反映する。
-    @ObservationIgnored private var themeTopicsTask: Task<Void, Never>?
+    @ObservationIgnored private var themeTopicsTask: (id: UUID, task: Task<Void, Never>)?
     /// 取得中に届いた要求。完了後に 1 回だけ取り直す（取得前に始まった管理者の変更を取りこぼさない）。
     @ObservationIgnored private var themeTopicsReloadPending = false
     let themeTopicFolders: ThemeTopicFolderState
@@ -639,19 +639,23 @@ final class WorkspaceStore {
         guard active else { return }
         if let running = themeTopicsTask {
             themeTopicsReloadPending = true
-            await running.value
+            await running.task.value
             return
         }
         let token = sessionToken
-        let task = Task {
+        let id = UUID()
+        // 本体の終わりで自分の登録だけを外す。ループの条件から解除までに中断点が無いため、
+        // 終了前に届いた要求は次の反復で、終了後に届いた要求は新しい取得で扱う。
+        let task = Task { [weak self] in
+            guard let self else { return }
+            defer { if themeTopicsTask?.id == id { themeTopicsTask = nil } }
             repeat {
                 themeTopicsReloadPending = false
                 await fetchThemeTopics(token: token)
             } while themeTopicsReloadPending && active && sessionToken == token && !Task.isCancelled
         }
-        themeTopicsTask = task
+        themeTopicsTask = (id, task)
         await task.value
-        if themeTopicsTask == task { themeTopicsTask = nil }
     }
 
     private func fetchThemeTopics(token: UUID) async {
@@ -1432,7 +1436,7 @@ final class WorkspaceStore {
         pinnedChannelIDs = []; pinsError = nil; channelMembers = [:]; memberErrors = [:]
         pinsVersion = nil; pinUpdateError = nil
         themeTopics = []; hasFetchedThemeTopics = false
-        themeTopicsTask?.cancel(); themeTopicsTask = nil; themeTopicsReloadPending = false
+        themeTopicsTask?.task.cancel(); themeTopicsTask = nil; themeTopicsReloadPending = false
         memberRevisions = [:]
         channels = []
         channelWrites = [:]

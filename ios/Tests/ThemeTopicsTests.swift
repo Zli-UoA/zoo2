@@ -39,13 +39,15 @@ struct ThemeTopicsTests {
         #expect(ThemeTopicFolderState(server: "https://zoo.example", userID: "user", defaults: defaults).isOpen("dev_"))
     }
 
-    @Test("呼び出し元が取り消されても取得結果を反映し、取得中の要求は完了後の 1 回の再取得にまとめる")
+    @Test("呼び出し元が取り消されても取得結果を反映し、取得中の要求は完了後の 1 回の再取得にまとめる",
+          .timeLimit(.minutes(1)))
     func coalescesReloadsWhileFetching() async throws {
         let harness = try ChatHarness()
         defer { harness.close() }
         let arrived = AsyncStream<Int>.makeStream()
         let release = AsyncStream<Void>.makeStream()
-        defer { arrived.continuation.finish(); release.continuation.finish() }
+        let entered = AsyncStream<Void>.makeStream()
+        defer { arrived.continuation.finish(); release.continuation.finish(); entered.continuation.finish() }
         let requests = Mutex(0)
         let releases = release.stream
         harness.stub { request in
@@ -59,8 +61,8 @@ struct ThemeTopicsTests {
         }
         let me = Person(id: "33333333-3333-4333-8333-333333333333", user_name: "you", display_name: "あなた")
         let workspace = WorkspaceStore(client: harness.client, user: me, recentEmojiDefaults: nil)
-        defer { workspace.shutdown() }
         var requested = arrived.stream.makeAsyncIterator()
+        var joined = entered.stream.makeAsyncIterator()
 
         // 前面復帰の処理（`.task(id: scenePhase)`）が取得中に取り消されても、届いた一覧を使う。
         let resumed = Task { await workspace.loadThemeTopics() }
@@ -71,10 +73,16 @@ struct ThemeTopicsTests {
         #expect(workspace.themeTopics == [ThemeTopic(prefix: "dev_", name: "版1")])
 
         // 取得中に重なった 2 件の要求は、完了後の 1 回の取得にまとめる。
+        // テストも取得も MainActor で動くため、`entered` を送ってから合流までに中断点は無い。
         let first = Task { await workspace.loadThemeTopics() }
         #expect(await requested.next() == 2)
-        let overlapping = [Task { await workspace.loadThemeTopics() }, Task { await workspace.loadThemeTopics() }]
-        for _ in 0..<3 { await Task.yield() }
+        let overlapping = (0..<2).map { _ in
+            Task {
+                entered.continuation.yield(())
+                await workspace.loadThemeTopics()
+            }
+        }
+        for _ in overlapping { _ = await joined.next() }
         release.continuation.yield(())
         #expect(await requested.next() == 3)
         release.continuation.yield(())
@@ -82,5 +90,14 @@ struct ThemeTopicsTests {
         for task in overlapping { await task.value }
         #expect(requests.withLock { $0 } == 3)
         #expect(workspace.themeTopics == [ThemeTopic(prefix: "dev_", name: "版3")])
+
+        // サインアウト・アカウント切替（`shutdown()`）のあとに届いた応答は使わず、取り直さない。
+        let stopped = Task { await workspace.loadThemeTopics() }
+        #expect(await requested.next() == 4)
+        workspace.shutdown()
+        release.continuation.yield(())
+        await stopped.value
+        #expect(workspace.themeTopics.isEmpty)
+        #expect(requests.withLock { $0 } == 4)
     }
 }
