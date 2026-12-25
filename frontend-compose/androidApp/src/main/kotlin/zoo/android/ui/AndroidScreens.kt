@@ -2,7 +2,6 @@ package zoo.android.ui
 
 
 import androidx.compose.animation.fadeIn
-import androidx.compose.animation.fadeOut
 import androidx.compose.animation.AnimatedContent
 import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.draw.drawWithCache
@@ -15,7 +14,6 @@ import androidx.compose.animation.EnterTransition
 import androidx.compose.animation.ExitTransition
 import androidx.compose.animation.core.tween
 import androidx.compose.animation.slideInHorizontally
-import androidx.compose.animation.slideOutHorizontally
 import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
@@ -539,10 +537,15 @@ internal fun AndroidScreens(
                 val opening = targetState.isDetailOf(initialState)
                 val closing = initialState.isDetailOf(targetState)
                 val tabs = initialState.isTopLevel() && targetState.isTopLevel() && initialState::class != targetState::class
+                // 下の画面は不透明なまま残し、上に重ねる画面だけを動かす。
+                // 両方を同時に薄くすると、途中でウィンドウの背景が透ける。
                 when {
-                    opening -> (fadeIn(tween(160)) + slideInHorizontally(tween(200)) { direction * it / 7 }) togetherWith fadeOut(tween(100))
-                    closing -> fadeIn(tween(160)) togetherWith (fadeOut(tween(140)) + slideOutHorizontally(tween(180)) { direction * it / 7 })
-                    tabs -> fadeIn(tween(110)) togetherWith fadeOut(tween(90))
+                    opening || closing -> {
+                        val sign = if (opening) direction else -direction
+                        val slide = slideInHorizontally(tween(if (opening) 200 else 180)) { sign * it / 7 }
+                        (fadeIn(tween(160)) + slide) togetherWith ExitTransition.KeepUntilTransitionsFinished
+                    }
+                    tabs -> fadeIn(tween(110)) togetherWith ExitTransition.KeepUntilTransitionsFinished
                     else -> EnterTransition.None togetherWith ExitTransition.None
                 }
             },
