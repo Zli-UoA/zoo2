@@ -1,0 +1,163 @@
+package zoo.android
+
+import android.app.Activity
+import io.ktor.client.HttpClient
+import io.ktor.client.engine.mock.*
+import io.ktor.http.*
+import java.util.concurrent.CountDownLatch
+import java.util.concurrent.TimeUnit
+import kotlin.test.*
+import kotlinx.coroutines.*
+import kotlinx.coroutines.test.runTest
+import org.junit.runner.RunWith
+import org.robolectric.Robolectric
+import org.robolectric.RobolectricTestRunner
+import org.robolectric.annotation.Config
+import zoo.Platform
+import zoo.ZooApi
+import zoo.android.ui.ThemeTopic
+
+@RunWith(RobolectricTestRunner::class)
+@Config(sdk = [35])
+class AccountReadStoreTest {
+    private val activity by lazy { Robolectric.buildActivity(Activity::class.java).setup().get() }
+    private val account = ShareAccount("https://cache.test", "me")
+    private val root get() = accountCacheDirectory(activity, account.server, account.userId)
+    private val response = """{"topics":[{"prefix":"dev_","name":"開発","private":"ignored"}],"extra":"ignored"}"""
+    private val expected = TopicRegistry(listOf(ThemeTopic("dev_", "開発")))
+
+    private fun api(http: HttpClient): ZooApi {
+        val platform = AndroidPlatform(activity, http, DeviceAuth(http), account.server, account.userId,
+            {}, { emptyList() }, RecentPhotos(activity), {}, { true }, { _, _, _ -> })
+        return ZooApi(zoo.Config(account.server, "/api/shapes", account.userId, false), object : Platform by platform {
+            override suspend fun headers() = emptyMap<String, String>()
+        }, http)
+    }
+
+    private fun restart() = AccountReadStore.Registry().open(activity, account)
+
+    @Test fun savesOnlyDisplayFieldsAndDistinguishesEmptyFromMissing() = runTest {
+        val replies = ArrayDeque(listOf(response, """{"topics":[{}]}""", """{"topics":[]}"""))
+        HttpClient(MockEngine { respond(replies.removeFirst()) }).use { http ->
+            val api = api(http)
+            val first = restart().entry(ThemeTopics, Unit)
+            assertNull(first.value)
+            first.refresh(api)
+            assertFalse(root.resolve("reads").listFiles()!!.single().readText().contains("ignored"))
+            val restored = restart().entry(ThemeTopics, Unit)
+            assertEquals(expected, restored.value)
+            restored.refresh(api)
+            assertEquals(expected, restored.value)
+            restored.refresh(api)
+            assertEquals(TopicRegistry(emptyList()), restart().entry(ThemeTopics, Unit).value)
+        }
+    }
+
+    @Test fun excludedAndNoStoreResultsAreOnlyAvailableToTheCaller() = runTest {
+        val excluded = object : ReadResource<Unit, TopicRegistry>("temporary", ThemeTopics.codec,
+            CachePolicy.Excluded("端末への保存禁止")) {
+            override fun path(params: Unit) = "/temporary"
+        }
+        HttpClient(MockEngine {
+            respond(response, headers = if (it.url.encodedPath == "/temporary") Headers.Empty
+                else headersOf(HttpHeaders.CacheControl, "private, No-Store"))
+        }).use { http ->
+            val api = api(http)
+            for (resource in listOf(excluded, ThemeTopics)) {
+                val entry = restart().entry(resource, Unit)
+                assertEquals(expected, entry.refresh(api)?.display)
+                assertNull(entry.value)
+                assertNull(restart().entry(resource, Unit).value)
+            }
+            assertTrue(root.resolve("reads").listFiles().isNullOrEmpty())
+        }
+    }
+
+    @Test fun incompatibleVersionAndCorruptEntryLeaveOtherKeysReadable() = runTest {
+        fun resource(version: Int) = object : ReadResource<String, TopicRegistry>("test",
+            object : ReadCodec<TopicRegistry> by ThemeTopics.codec { override val version = version }) {
+            override fun path(params: String) = "/topics/${params.trim()}"
+        }
+        HttpClient(MockEngine { respond(response) }).use { http ->
+            val api = api(http)
+            val v1 = resource(1)
+            val store = restart()
+            store.entry(v1, "a").refresh(api)
+            val damaged = root.resolve("reads").listFiles()!!.single()
+            store.entry(v1, "b").refresh(api)
+            damaged.writeText("invalid")
+            val next = restart()
+            assertNull(next.entry(v1, "a").value)
+            assertFalse(damaged.exists())
+            assertEquals(expected, next.entry(v1, " b ").value)
+            assertNull(restart().entry(resource(2), "b").value)
+            assertNull(restart().entry(v1, "b").value)
+        }
+    }
+
+    @Test fun logoutDuringEncodingDoesNotOverwriteTheNextLogin() = runTest {
+        val encoding = CompletableDeferred<Unit>()
+        val release = CountDownLatch(1)
+        val delayed = object : ReadCodec<TopicRegistry> by ThemeTopics.codec {
+            override fun encode(display: TopicRegistry): String {
+                encoding.complete(Unit)
+                check(release.await(10, TimeUnit.SECONDS))
+                return ThemeTopics.codec.encode(display)
+            }
+        }
+        val resource = object : ReadResource<Unit, TopicRegistry>(ThemeTopics.id, delayed) {
+            override fun path(params: Unit) = ThemeTopics.path(Unit)
+        }
+        val replies = ArrayDeque(listOf(response, """{"topics":[]}"""))
+        HttpClient(MockEngine { respond(replies.removeFirst()) }).use { http ->
+            val api = api(http)
+            val registry = AccountReadStore.Registry()
+            val owner = registry.open(activity, account)
+            val old = launch { owner.entry(resource, Unit).refresh(api) }
+            try {
+                encoding.await()
+                registry.logout(owner)
+                registry.open(activity, account).entry(ThemeTopics, Unit).refresh(api)
+            } finally {
+                release.countDown()
+            }
+            old.join()
+            assertEquals(TopicRegistry(emptyList()), restart().entry(ThemeTopics, Unit).value)
+        }
+    }
+
+    @Test fun sharedRequestSurvivesOneObserverButCannotResurrectLoggedOutAccount() = runTest {
+        val started = CompletableDeferred<Unit>()
+        val release = CompletableDeferred<Unit>()
+        var requests = 0
+        HttpClient(MockEngine {
+            if (++requests > 1) {
+                started.complete(Unit)
+                withContext(NonCancellable) { release.await() }
+            }
+            respond(response)
+        }).use { http ->
+            val api = api(http)
+            val registry = AccountReadStore.process
+            val owner = registry.open(activity, account)
+            val entry = owner.entry(ThemeTopics, Unit)
+            entry.refresh(api)
+            assertEquals(expected, entry.value)
+            val one = launch(start = CoroutineStart.UNDISPATCHED) { entry.refresh(api) }
+            started.await()
+            val two = launch(start = CoroutineStart.UNDISPATCHED) { entry.refresh(api) }
+            one.cancelAndJoin()
+            assertTrue(two.isActive)
+            assertNull(registry.open(activity, account.copy(userId = "other")).entry(ThemeTopics, Unit).value)
+            assertNull(registry.open(activity, account.copy(server = "https://other.test")).entry(ThemeTopics, Unit).value)
+            registry.logout(owner)
+            release.complete(Unit)
+            two.join()
+            assertTrue(two.isCancelled)
+            assertEquals(2, requests)
+            assertNull(entry.value)
+            assertNull(registry.open(activity, account).entry(ThemeTopics, Unit).value)
+            assertFalse(root.resolve("reads").exists())
+        }
+    }
+}
