@@ -973,7 +973,7 @@ private fun FeedLoadError(message: String, colors: AndroidColors, retry: () -> U
 
 private val LocalChannelListState = staticCompositionLocalOf<LazyListState?> { null }
 private val LocalCollapsedChannelSections = staticCompositionLocalOf<MutableState<ArrayList<String>>?> { null }
-private val LocalThemeTopicFolderState = staticCompositionLocalOf<ThemeTopicFolderState?> { null }
+internal val LocalThemeTopicFolderState = staticCompositionLocalOf<ThemeTopicFolderState?> { null }
 
 @Composable
 internal fun ColumnScope.BubblePage(

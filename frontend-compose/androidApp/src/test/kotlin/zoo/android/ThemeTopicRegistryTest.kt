@@ -13,6 +13,7 @@ import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertTrue
 import kotlinx.coroutines.ExperimentalCoroutinesApi
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.awaitCancellation
 import kotlinx.coroutines.cancelAndJoin
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -92,7 +93,7 @@ class ThemeTopicRegistryTest {
         }
     }
 
-    @Test fun lastSuccessfulRegistryIsShownFromTheDeviceCacheBeforeTheNextResponse() = runTest {
+    @Test fun lastSuccessfulRegistryIsCachedAndNeverReplacesANewerResponse() = runTest {
         var requests = 0
         val http = HttpClient(MockEngine(MockEngineConfig().apply {
             dispatcher = StandardTestDispatcher(testScheduler)
@@ -100,9 +101,12 @@ class ThemeTopicRegistryTest {
                 if (request.url.encodedPath != "/api/workspace/theme-topics") {
                     return@addHandler respond("", HttpStatusCode.NotFound)
                 }
-                if (++requests > 1) awaitCancellation()
-                respond("""{"topics":[{"prefix":"dev_","name":"開発部"}]}""",
-                    headers = headersOf(HttpHeaders.ContentType, "application/json"))
+                val json = headersOf(HttpHeaders.ContentType, "application/json")
+                when (++requests) {
+                    1 -> respond("""{"topics":[{"prefix":"dev_","name":"開発部"}]}""", headers = json)
+                    2 -> respond("""{"topics":[]}""", headers = json)
+                    else -> awaitCancellation()
+                }
             }
         }))
         val activity = Robolectric.buildActivity(Activity::class.java).setup().get()
@@ -114,27 +118,40 @@ class ThemeTopicRegistryTest {
         }
         val session = Session(Repository(config, transport, http, backgroundScope, synchronize = false), backgroundScope, platform.env)
         val phone = AndroidPhoneHost(activity, session, http) {}
-        val first = ConnectedScreenState(session, platform, phone.controller)
-        val next = ConnectedScreenState(session, platform, phone.controller)
-        val refresh = backgroundScope.launch { first.observeThemeTopics(MutableStateFlow(0L)) }
-        try {
-            runCurrent()
-            assertEquals(listOf(ThemeTopic("dev_", "開発部")), first.themeTopics)
-            // 次の起動の取得は応答しない。控えの書き込みは IO で進むため、実時間で待って読む。
-            val nextRefresh = backgroundScope.launch { next.observeThemeTopics(MutableStateFlow(0L)) }
-            runCurrent()
+        val stale = listOf(ThemeTopic("old_", "古い控え"))
+        val states = List(3) { ConnectedScreenState(session, platform, phone.controller, startupThemeTopics = stale) }
+        // 控えの書き込みは IO で進むため、実時間で待って読む。
+        suspend fun readCacheUntil(state: ConnectedScreenState, expected: List<ThemeTopic>) {
             var attempts = 0
-            while (next.themeTopics.isEmpty() && attempts++ < 250) {
-                next.loadCachedThemeTopics()
-                if (next.themeTopics.isEmpty()) Thread.sleep(20)
+            while (state.themeTopics != expected && attempts++ < 250) {
+                state.loadCachedThemeTopics()
+                if (state.themeTopics != expected) Thread.sleep(20)
             }
-            assertEquals(listOf(ThemeTopic("dev_", "開発部")), next.themeTopics)
-            assertEquals(2, requests)
-            nextRefresh.cancelAndJoin()
+        }
+        val refreshes = mutableListOf<Job>()
+        try {
+            refreshes += backgroundScope.launch { states[0].observeThemeTopics(MutableStateFlow(0L)) }
+            runCurrent()
+            assertEquals(listOf(ThemeTopic("dev_", "開発部")), states[0].themeTopics)
+
+            // 取得前は控えを出し、すべて消えた応答を受けたあとは控えで巻き戻さない。
+            readCacheUntil(states[1], listOf(ThemeTopic("dev_", "開発部")))
+            assertEquals(listOf(ThemeTopic("dev_", "開発部")), states[1].themeTopics)
+            refreshes += backgroundScope.launch { states[1].observeThemeTopics(MutableStateFlow(0L)) }
+            runCurrent()
+            assertEquals(emptyList(), states[1].themeTopics)
+            states[1].loadCachedThemeTopics()
+            assertEquals(emptyList(), states[1].themeTopics)
+
+            // 空の応答も控え、次の起動で古いフォルダを戻さない（3 回目の取得は応答しない）。
+            refreshes += backgroundScope.launch { states[2].observeThemeTopics(MutableStateFlow(0L)) }
+            runCurrent()
+            readCacheUntil(states[2], emptyList())
+            assertEquals(emptyList(), states[2].themeTopics)
+            assertEquals(3, requests)
         } finally {
-            refresh.cancelAndJoin()
-            first.close()
-            next.close()
+            refreshes.forEach { it.cancelAndJoin() }
+            states.forEach { it.close() }
             http.close()
         }
     }

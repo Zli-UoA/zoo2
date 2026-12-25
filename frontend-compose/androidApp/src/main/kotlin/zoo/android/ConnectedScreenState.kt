@@ -58,6 +58,7 @@ internal class ConnectedScreenState(
     private val phone: PhoneController,
     startupHome: SavedHome? = null,
     startupInstanceColors: Map<String, Int> = emptyMap(),
+    startupThemeTopics: List<ThemeTopic> = emptyList(),
     startupChannelDrafts: Map<String, InputState> = emptyMap(),
     startupSends: List<StartupAction.Send> = emptyList(),
     /** 起動画面で扱った、入力欄に戻した送信（null は使わない印）。 */
@@ -1345,13 +1346,13 @@ internal class ConnectedScreenState(
             .filterNot { it.flag("archived") }.map { it.text("channel_id") }
     }
 
-    var themeTopics by mutableStateOf(emptyList<ThemeTopic>())
+    var themeTopics by mutableStateOf(startupThemeTopics)
         private set
 
     /** サーバーの応答を採用したか。採用後は、遅れて読み終えた控えで上書きしない。 */
     private var themeTopicsFromServer = false
     private var themeTopicCacheWrite: Job? = null
-    private val themeTopicCacheKey get() = "zoo-compose:theme-topics:v1:${app.config.apiBaseUrl}:${app.config.userId}"
+    private val themeTopicCacheKey get() = themeTopicCacheKey(app.config.apiBaseUrl, app.config.userId)
 
     /** 前回取得したテーマトピックを、取得を待たずに出す（Web の控えと同じ）。オフラインの起動でもフォルダに分ける。 */
     suspend fun loadCachedThemeTopics() {

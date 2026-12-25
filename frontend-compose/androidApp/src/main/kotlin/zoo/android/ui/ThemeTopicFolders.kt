@@ -24,6 +24,12 @@ internal fun themeTopicsFrom(response: JsonElement): List<ThemeTopic>? =
         if (prefix.isNotEmpty() && name.isNotEmpty()) ThemeTopic(prefix, name) else null
     }
 
+/** 最後に取得できたテーマトピックの控えのキー。アカウントのキャッシュ（`accountCacheDirectory`）に置く。 */
+internal fun themeTopicCacheKey(apiBaseUrl: String, userId: String) = "zoo-compose:theme-topics:v1:$apiBaseUrl:$userId"
+
+/** フォルダの開閉を保存する `SharedPreferences`（`preferences`）のキー。 */
+internal fun themeTopicFolderPreferenceKey(apiBaseUrl: String, userId: String) = "$apiBaseUrl:$userId:theme-topic-folders:v1"
+
 /** 控えは応答と同じ形で保存し、読むときも [themeTopicsFrom] を使う。 */
 internal fun encodeThemeTopics(topics: List<ThemeTopic>): String =
     obj("topics" to JsonArray(topics.map { obj("prefix" to it.prefix, "name" to it.name) })).toString()
