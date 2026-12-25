@@ -23,6 +23,7 @@ import {
 import { ChannelScreen } from "../chat/ChannelScreen";
 import { NotificationsScreen } from "../chat/NotificationsScreen";
 import { WelcomePanel } from "../chat/WelcomePanel";
+import { HOME_VISIBLE_STORAGE_KEY } from "../../lib/homeVisibility";
 import { AppShell } from "./AppShell";
 import { StartupShell } from "./StartupShell";
 import { clearStoredPaneLayout, updateStoredPaneLayout } from "./paneResize";
@@ -237,6 +238,26 @@ export const FederatedUnread: Story = {
       ],
     },
   },
+};
+
+/**
+ * 設定で「ホームを表示」をオフにすると、左のレールからホームを外す（ActivityPub の通知の取得を止めることは
+ * useUnifiedNotifications.integration.test.ts で確かめる）。
+ */
+export const HomeHidden: Story = {
+  tags: ["capture"],
+  beforeEach: () => {
+    localStorage.setItem("zoo:onboarding:v1:user-alice", "done");
+    localStorage.setItem(HOME_VISIBLE_STORAGE_KEY, "false");
+    clearChannelSnapshotCaches();
+    clearStoredPaneLayout();
+  },
+  parameters: { a11y: { test: "error" } },
+  play: playForImplementation(async () => {
+    const nav = (await screen.findByRole("link", { name: "検索" })).closest("nav")!;
+    await expect(within(nav).getByRole("link", { name: "チャンネル" })).toBeVisible();
+    await expect(nav.querySelector('a[href="/home"]')).not.toBeInTheDocument();
+  }),
 };
 
 export const ResizedPanes: Story = {

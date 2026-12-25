@@ -1,4 +1,5 @@
 import { ActivityPubBadge } from "../../home/ActivityPubBadge";
+import { useHomeVisible } from "../../../lib/homeVisibility";
 import { type MouseEvent, type PointerEvent, useEffect, useMemo, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
 import { Link, useRouter } from "@tanstack/react-router";
@@ -388,7 +389,9 @@ export function MessageRow({
   const { dateTime, title, label, clock, today } = usePostTimestamp(message.created_at);
   // 連投の続きは日時を常時出さず、アバターの位置にホバー・フォーカスで時刻だけ出す。
   // 日付は同じまとまりの先頭と同じ日で、日付区切りが示す。連合の印だけは行の上に残す。
-  const showHeader = item.isGroupStart || !!message.apub;
+  // 設定でホームを隠しているときは、ActivityPub（連合）の印を出さない。
+  const showFederation = useHomeVisible() && !!message.apub;
+  const showHeader = item.isGroupStart || showFederation;
   const isEncryptedChannel = useEncryptedChannel();
   const decryptionFromPane = useMessageDecryption(message.id);
   // 暗号化に切り替える前の平文のメッセージ（#367）。本文はそのまま出し、編集させない。
@@ -617,7 +620,7 @@ export function MessageRow({
                   {label}
                 </time>
               ) : null}
-              {message.apub ? (
+              {showFederation ? (
                 <ActivityPubBadge visibility={message.apub_visibility ?? "public"} />
               ) : null}
             </div>

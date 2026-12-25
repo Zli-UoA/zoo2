@@ -25,6 +25,7 @@ import {
   storyDmMembers,
   storyDmNotifications,
 } from "../../../.storybook/fixtures";
+import { HOME_VISIBLE_STORAGE_KEY } from "../../lib/homeVisibility";
 import { NotificationsScreen } from "./NotificationsScreen";
 import { ChannelHeader } from "./ChannelHeader";
 import { MessageBody } from "./messages/MessageRow";
@@ -312,6 +313,25 @@ export const FollowRequests: Story = {
     collections: { ...storyCollections, notifications: [] },
     msw: { handlers: apubHandlers },
   },
+};
+/**
+ * 設定で「ホームを表示」をオフにすると、ActivityPub の通知（フォローリクエストなど）と件数を出さない。
+ */
+export const HomeHidden: Story = {
+  ...FollowRequests,
+  tags: ["capture"],
+  beforeEach: () => {
+    apubItems = structuredClone(activityPubNotifications);
+    localStorage.setItem(HOME_VISIBLE_STORAGE_KEY, "false");
+  },
+  play: playForImplementation(async () => {
+    const region = await screen.findByRole("region", { name: "通知" });
+    await expect(await within(region).findByText("通知はありません")).toBeVisible();
+    await expect(within(region).queryByRole("button", { name: "承認" })).not.toBeInTheDocument();
+    await expect(
+      within(region).queryByRole("button", { name: "すべて既読にする" }),
+    ).not.toBeInTheDocument();
+  }),
 };
 export const ApproveFollow: Story = {
   ...FollowRequests,

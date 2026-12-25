@@ -11,14 +11,17 @@ import {
 import { coalescedRefresh } from "../lib/coalescedRefresh";
 import { buildAuthHeaders } from "../lib/api/client";
 import { useCollections } from "../lib/electric/collections-context";
+import { useHomeVisible } from "../lib/homeVisibility";
 
-function useHomeLiveConnection(onRefresh: () => void) {
+function useHomeLiveConnection(onRefresh: () => void, enabled: boolean) {
   const { config } = useCollections();
   const callback = useRef(onRefresh);
   useEffect(() => {
     callback.current = onRefresh;
   }, [onRefresh]);
   useEffect(() => {
+    // ホームを隠しているあいだは、ホームと ActivityPub の通知の更新を受けない。
+    if (!enabled) return;
     let stopped = false;
     let socket: WebSocket | undefined;
     let retry: ReturnType<typeof setTimeout> | undefined;
@@ -77,7 +80,7 @@ function useHomeLiveConnection(onRefresh: () => void) {
       document.removeEventListener("visibilitychange", resume);
       window.removeEventListener("online", resume);
     };
-  }, [config.apiBaseUrl, config.devUserId]);
+  }, [config.apiBaseUrl, config.devUserId, enabled]);
 }
 
 const HomeLiveContext = createContext<Set<() => void> | null>(null);
@@ -88,7 +91,7 @@ export function HomeLiveProvider({ children }: { children: ReactNode }) {
   const refresh = useCallback(() => {
     for (const listener of listeners) listener();
   }, [listeners]);
-  useHomeLiveConnection(refresh);
+  useHomeLiveConnection(refresh, useHomeVisible());
   return createElement(HomeLiveContext.Provider, { value: listeners }, children);
 }
 

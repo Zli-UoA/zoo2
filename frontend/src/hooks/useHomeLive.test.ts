@@ -110,3 +110,27 @@ it("defers hidden-tab updates until visible and reconnects a closed connection",
   });
   expect(Socket.instances).toHaveLength(2);
 });
+it("does not open the live socket while Home is hidden and reconnects when it is shown again", async () => {
+  const storage = new Map<string, string>();
+  vi.spyOn(window.localStorage, "getItem").mockImplementation((key) => storage.get(key) ?? null);
+  vi.spyOn(window.localStorage, "setItem").mockImplementation((key, value) => {
+    storage.set(key, value);
+  });
+  const { setHomeVisible } = await import("../lib/homeVisibility");
+  await act(async () => setHomeVisible(false));
+  await act(async () => root.render(tree(vi.fn())));
+  await act(async () => {
+    await vi.advanceTimersByTimeAsync(20_000);
+  });
+  expect(Socket.instances).toHaveLength(0);
+
+  await act(async () => setHomeVisible(true));
+  expect(Socket.instances).toHaveLength(1);
+  const socket = Socket.instances[0];
+  await act(async () => setHomeVisible(false));
+  expect(socket.close).toHaveBeenCalledTimes(1);
+  await act(async () => {
+    await vi.advanceTimersByTimeAsync(20_000);
+  });
+  expect(Socket.instances).toHaveLength(1);
+});

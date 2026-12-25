@@ -10,11 +10,12 @@ import { useCurrentUser } from "./useCurrentUser";
 import { useCollections } from "../lib/electric/collections-context";
 import { useNotifications } from "./useNotifications";
 import { useActivityPubNotifications } from "./useActivityPubNotifications";
+import { useHomeVisible } from "../lib/homeVisibility";
 import { unifiedNotificationFeed } from "../components/chat/notifications/groupNotifications";
 
-function useNotificationFeed() {
+function useNotificationFeed(includeActivityPub: boolean) {
   const channel = useNotifications();
-  const activitypub = useActivityPubNotifications();
+  const activitypub = useActivityPubNotifications(includeActivityPub);
   const feed = useMemo(
     () =>
       unifiedNotificationFeed(channel.notifications, activitypub.items, !!activitypub.next_cursor),
@@ -50,8 +51,14 @@ function useNotificationFeed() {
 
 const NotificationsContext = createContext<ReturnType<typeof useNotificationFeed> | null>(null);
 
-function NotificationFeedProvider({ children }: { children: ReactNode }) {
-  const value = useNotificationFeed();
+function NotificationFeedProvider({
+  includeActivityPub,
+  children,
+}: {
+  includeActivityPub: boolean;
+  children: ReactNode;
+}) {
+  const value = useNotificationFeed(includeActivityPub);
   return createElement(NotificationsContext.Provider, { value }, children);
 }
 
@@ -59,8 +66,11 @@ function NotificationFeedProvider({ children }: { children: ReactNode }) {
 export function NotificationsProvider({ children }: { children: ReactNode }) {
   const { currentUserId } = useCurrentUser();
   const { config } = useCollections();
+  // 設定でホームを隠すと、ActivityPub の通知（件数を含む）を一覧から外す。画面は作り直さない。
+  const includeActivityPub = useHomeVisible();
   return createElement(NotificationFeedProvider, {
     key: JSON.stringify([config.apiBaseUrl, config.devUserId, currentUserId]),
+    includeActivityPub,
     children,
   });
 }

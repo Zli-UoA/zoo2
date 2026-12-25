@@ -121,3 +121,21 @@ it("clears the old account and aborts its pending request on account switch", as
   expect(results.badge.activitypub.items).toEqual([]);
   expect(results.badge.unreadCount).toBe(0);
 });
+it("leaves ActivityPub out of the feed, count and read-all while Home is hidden", async () => {
+  const { setHomeVisible } = await import("../lib/homeVisibility");
+  setHomeVisible(false);
+  try {
+    await act(async () => root.render(tree(true)));
+    expect(mocks.get).not.toHaveBeenCalled();
+    expect(results.badge.unreadCount).toBe(0);
+    expect(results.screen.entries).toEqual([]);
+    await act(async () => results.screen.markRead());
+    expect(mocks.request).not.toHaveBeenCalled();
+
+    await act(async () => setHomeVisible(true));
+    expect(mocks.get).toHaveBeenCalledTimes(1);
+    expect(results.badge.unreadCount).toBe(1);
+  } finally {
+    setHomeVisible(true);
+  }
+});

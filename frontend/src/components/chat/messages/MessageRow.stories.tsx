@@ -22,6 +22,7 @@ import {
 import { storyAttachments } from "../../../../.storybook/attachment-fixtures";
 import { EncryptedAttachmentError } from "../../../lib/e2ee/attachments";
 import { EncryptedAttachmentLoaderContext } from "./EncryptedMessageAttachments";
+import { HOME_VISIBLE_STORAGE_KEY } from "../../../lib/homeVisibility";
 import { MessageRow } from "./MessageRow";
 import {
   enableTranslationLab,
@@ -380,6 +381,20 @@ export const ActivityPubGrouped: Story = {
       message: { ...item.message, apub: true, apub_visibility: "public" },
     },
   },
+};
+
+/** 設定で「ホームを表示」をオフにすると、連合したメッセージでも ActivityPub の印（と印だけの見出し）を出さない。 */
+export const ActivityPubGroupedHomeHidden: Story = {
+  ...ActivityPubGrouped,
+  beforeEach: () => {
+    localStorage.setItem(HOME_VISIBLE_STORAGE_KEY, "false");
+  },
+  play: playForImplementation(async ({ canvasElement }) => {
+    const canvas = within(canvasElement);
+    await expect(await canvas.findByText(/今日のリリースは 18:00/)).toBeVisible();
+    await expect(canvas.queryByRole("img", { name: "ActivityPub" })).not.toBeInTheDocument();
+    await expect(canvas.queryByTitle(/^ActivityPub/)).not.toBeInTheDocument();
+  }),
 };
 
 export const SensitiveAttachments: Story = {
