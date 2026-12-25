@@ -233,6 +233,11 @@ internal sealed interface AndroidScreen {
         val themeTopics: List<ThemeTopic> = emptyList(),
         /** 会話・スレッドと一覧を並べているときの親チャンネル。 */
         val openChannelId: String? = null,
+        /**
+         * [ChannelItem.unread] が確定した。既読位置を取得できたか、取得に失敗した・オフラインのときに端末に控えた既読位置があれば true。
+         * 起動直後のキャッシュ表示や、控えのない初回取得の前は false。
+         */
+        val unreadReady: Boolean = true,
     ) : AndroidScreen
     data class Notifications(val items: List<InboxItem>, val nextCursor: String? = null, val loadFailed: Boolean = false, val appendFailed: Boolean = false) : AndroidScreen
     data class Bubble(val entries: List<TimelineItem>, val input: InputState, val participants: List<String> = emptyList()) : AndroidScreen
@@ -479,6 +484,8 @@ internal fun AndroidScreens(
     themeTopicFolderState: ThemeTopicFolderState? = null,
     /** チャンネル一覧のスクロール位置。会話ごとの保存状態の外（呼び出し側）で持つ。 */
     channelListState: LazyListState = rememberLazyListState(),
+    /** チャンネル一覧の「未読のみ」。スクロール位置と同じく、呼び出し側がアカウント単位で持つ。 */
+    unreadOnlyChannels: MutableState<Boolean> = rememberSaveable { mutableStateOf(false) },
     homeScroll: Pair<String, LazyListState>? = null,
     homeHeader: CollapsingHeaderState? = null,
     photo: @Composable (RecentPhoto, Modifier) -> Unit,
@@ -514,6 +521,7 @@ internal fun AndroidScreens(
         LocalHapticFeedback provides if (interaction.haptics) systemHaptics else SilentHaptics,
         LocalChannelListState provides channelListState,
         LocalCollapsedChannelSections provides collapsedChannelSections,
+        LocalUnreadOnlyChannels provides unreadOnlyChannels,
         LocalThemeTopicFolderState provides themeTopicFolderState,
     ) {
         val render: @Composable (AndroidScreen) -> Unit = { visibleScreen ->
@@ -974,6 +982,16 @@ private fun FeedLoadError(message: String, colors: AndroidColors, retry: () -> U
 private val LocalChannelListState = staticCompositionLocalOf<LazyListState?> { null }
 private val LocalCollapsedChannelSections = staticCompositionLocalOf<MutableState<ArrayList<String>>?> { null }
 internal val LocalThemeTopicFolderState = staticCompositionLocalOf<ThemeTopicFolderState?> { null }
+/** チャンネル一覧の「未読のみ」。一覧と横に並べた一覧で共有し、アプリを閉じるまで保つ（iOS と同じく端末には保存しない）。 */
+private val LocalUnreadOnlyChannels = staticCompositionLocalOf<MutableState<Boolean>?> { null }
+
+/**
+ * 「未読のみ」で残す行。ピン留め・参加中・DM のどれでも未読の会話だけを残し、空になった区分は出さない。
+ * 作成前のセルフ DM の行は未読にならないので消える。横に並べて開いている会話は、読んでも一覧から消えないよう残す。
+ */
+internal fun unreadOnlySections(sections: List<ChannelSection>, keep: Set<String?>): List<ChannelSection> =
+    sections.map { section -> section.copy(channels = section.channels.filter { it.unread || it.id in keep }) }
+        .filter { it.channels.isNotEmpty() }
 
 @Composable
 internal fun ColumnScope.BubblePage(
@@ -1044,11 +1062,22 @@ internal fun ColumnScope.ChannelPage(
     dispatch: (AndroidUiAction) -> Unit,
     sessionActions: (@Composable () -> Unit)? = null,
 ) {
-    PageHeader(androidLabel("channels.title", "チャンネル"), colors) {
-        UiIconButton(UiIcon.Search, androidLabel("channels.browseTitle", "チャンネルを探す"), colors.foreground,
-            { dispatch(AndroidUiAction.Browse) })
-        UiIconButton(UiIcon.Add, androidLabel("channels.createTitle", "チャンネルを作成"), colors.foreground,
-            { dispatch(AndroidUiAction.CreateChannel) })
+    val unreadOnlyToggle: MutableState<Boolean> = LocalUnreadOnlyChannels.current ?: rememberSaveable { mutableStateOf(false) }
+    var unreadOnly by unreadOnlyToggle
+    // 未読が確定する前（起動直後のキャッシュ表示など）は、すべて既読に見えるので絞り込まず、切り替えも押させない。
+    val filtering = unreadOnly && screen.unreadReady
+    // 操作が 3 つ並ぶので、48dp の操作領域の内側の余白で間隔と右端を取り、横の一覧（320dp）と 360dp 幅の最大の文字でも題名を省略しない。
+    PageHeader(androidLabel("channels.title", "チャンネル"), colors, endPadding = 4.dp, shrinkTitle = true) {
+        Row {
+            UiIconButton(if (filtering) UiIcon.FilterAltFilled else UiIcon.FilterAlt,
+                androidLabel("android.channels.unreadOnly", "未読のみ"),
+                if (screen.unreadReady) colors.foreground else colors.secondary, { unreadOnly = !unreadOnly },
+                enabled = screen.unreadReady, checked = filtering, modifier = Modifier.testTag("channel-unread-only"))
+            UiIconButton(UiIcon.Search, androidLabel("channels.browseTitle", "チャンネルを探す"), colors.foreground,
+                { dispatch(AndroidUiAction.Browse) })
+            UiIconButton(UiIcon.Add, androidLabel("channels.createTitle", "チャンネルを作成"), colors.foreground,
+                { dispatch(AndroidUiAction.CreateChannel) })
+        }
     }
     val collapsedState: MutableState<ArrayList<String>> = LocalCollapsedChannelSections.current
         ?: rememberSaveable { mutableStateOf(arrayListOf<String>()) }
@@ -1057,7 +1086,13 @@ internal fun ColumnScope.ChannelPage(
     val scroll = LocalChannelListState.current ?: rememberLazyListState()
     // 作成用の行（セルフ DM）だけでは、実際のチャンネルが復元されたとみなさない。
     val visibleScroll = if (screen.sections.any { section -> section.channels.any { it.id != SelfDmPendingId } }) scroll else rememberLazyListState()
-    val canShowThreads = screen.sections.any { it.kind.name !in collapsedSections && it.channels.isNotEmpty() }
+    val keepChannels = setOf(screen.selected, screen.openChannelId)
+    val sections = if (filtering) unreadOnlySections(screen.sections, keepChannels) else screen.sections
+    // 参加中のスレッドはチャンネルにだけ付くので、DM（ピン留めした DM を含む）だけが残った一覧には「さらに表示」などを出さない（iOS と同じ）。
+    val canShowThreads = sections.any { section ->
+        section.kind != ChannelSectionKind.DirectMessages && section.kind.name !in collapsedSections &&
+            section.channels.any { !it.direct }
+    }
     fun LazyListScope.channelRows(channel: ChannelItem, connector: ChannelFolderConnector? = null) {
         val indent = if (connector == null) Modifier else Modifier.padding(start = AndroidControlSize.icon)
         item(key = channel.id) {
@@ -1074,7 +1109,13 @@ internal fun ColumnScope.ChannelPage(
         }
     }
     LazyColumn(Modifier.weight(1f), state = visibleScroll, contentPadding = PaddingValues(vertical = 8.dp)) {
-        screen.sections.forEach { section ->
+        if (filtering && sections.isEmpty()) item(key = "channels:unread-empty") {
+            Text(androidLabel("catchUp.empty", "未読の会話はありません"),
+                Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 24.dp).testTag("channels-unread-empty")
+                    .semantics { liveRegion = LiveRegionMode.Polite },
+                color = colors.secondary, textAlign = TextAlign.Center)
+        }
+        sections.forEach { section ->
             val sectionKey = section.kind.name
             val dm = section.kind == ChannelSectionKind.DirectMessages
             val expanded = sectionKey !in collapsedSections
@@ -1094,7 +1135,7 @@ internal fun ColumnScope.ChannelPage(
                             val folderKey = "theme-topic:${entry.topic.prefix}"
                             val folderOpen = themeTopicFolderState?.isOpen(entry.topic.prefix) ?: (folderKey !in collapsedSections)
                             val visibleChannels = if (folderOpen) entry.channels else entry.channels.filter {
-                                it.unread || it.id == screen.openChannelId
+                                it.unread || it.id == screen.openChannelId || (filtering && it.id in keepChannels)
                             }
                             item(key = folderKey) {
                                 ChannelSectionHeader(entry.topic.name, colors, folderOpen, onCreateDm = null,

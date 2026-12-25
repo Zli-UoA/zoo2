@@ -20,6 +20,7 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.staticCompositionLocalOf
+import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.TextUnit
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -350,6 +351,10 @@ internal fun PageHeader(
     paintBackground: Boolean = true,
     locked: Boolean = false,
     palette: PageHeaderPalette? = null,
+    /** 右端の余白。アイコンボタンを並べる画面は、Material のトップバーと同じく 48dp の内側の余白で端からの距離を取れる。 */
+    endPadding: Dp = 16.dp,
+    /** 題名が入りきらないとき、省略する前に 16sp まで縮める（操作の多いトップの画面で、大きな文字でも題名を読めるようにする）。 */
+    shrinkTitle: Boolean = false,
     actions: @Composable RowScope.() -> Unit = {},
 ) {
     val foreground = palette?.foreground ?: colors.foreground
@@ -362,7 +367,7 @@ internal fun PageHeader(
     Row(
         Modifier.fillMaxWidth()
             .then(background)
-            .heightIn(min = 56.dp).padding(horizontal = 16.dp),
+            .heightIn(min = 56.dp).padding(start = 16.dp, end = endPadding),
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(10.dp),
     ) {
@@ -382,7 +387,10 @@ internal fun PageHeader(
             val encryptedLabel = androidLabel("e2ee.badge", "暗号化")
             Column(Modifier.weight(1f).semantics { if (locked) stateDescription = encryptedLabel }) {
                 Text(title, color = foreground, fontSize = if (onOpen == null) 20.sp else 16.sp,
-                    fontWeight = titleWeight, maxLines = 1, overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis)
+                    fontWeight = titleWeight, maxLines = 1, overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis,
+                    autoSize = if (shrinkTitle && onOpen == null) {
+                        androidx.compose.foundation.text.TextAutoSize.StepBased(minFontSize = 16.sp, maxFontSize = 20.sp)
+                    } else null)
                 if (!description.isNullOrEmpty()) {
                     Text(description, color = secondary, fontSize = 13.sp, maxLines = 1,
                         overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis)
