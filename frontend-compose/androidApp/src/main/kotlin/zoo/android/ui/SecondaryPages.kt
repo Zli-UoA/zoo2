@@ -420,12 +420,10 @@ internal fun AttachmentDownloadDialog(
             }
         },
         confirmButton = {
-            TextAction(androidLabel("attachments.downloadShort", "ダウンロード"), colors,
-                icon = UiIcon.Download, click = download)
+            DialogAction(androidLabel("attachments.downloadShort", "ダウンロード"), UiIcon.Download, click = download)
         },
         dismissButton = {
-            TextAction(androidLabel("common.cancel", "キャンセル"), colors,
-                style = TextActionStyle.Plain, click = cancel)
+            DialogAction(androidLabel("common.cancel", "キャンセル"), UiIcon.Close, click = cancel)
         },
     )
 }

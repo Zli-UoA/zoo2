@@ -41,7 +41,7 @@ internal fun TextAction(
     val compact = style == TextActionStyle.CompactWhite
     val fill = when (style) {
         TextActionStyle.Primary -> if (enabled) colors.accent else colors.inputBoundary
-        TextActionStyle.Destructive -> if (enabled) colors.unread else colors.inputBoundary
+        TextActionStyle.Destructive -> if (enabled) colors.destructive else colors.inputBoundary
         TextActionStyle.Neutral -> colors.inputSurface
         TextActionStyle.Plain -> Color.Transparent
         TextActionStyle.CompactWhite -> if (enabled) Color.White else colors.inputSurface
