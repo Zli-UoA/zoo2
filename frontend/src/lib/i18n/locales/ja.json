@@ -2469,7 +2469,10 @@
     },
     "channels": {
       "addMenu": "チャンネルを探す・作成",
-      "createDm": "DMを作成"
+      "createDm": "DMを作成",
+      "unreadOnly": "未読のみ",
+      "unreadOnlyOn": "有効",
+      "unreadOnlyOff": "無効"
     },
     "channelEditor": {
       "name": "チャンネル名",

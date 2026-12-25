@@ -2469,7 +2469,10 @@
     },
     "channels": {
       "addMenu": "瀏覽或建立頻道",
-      "createDm": "建立私訊"
+      "createDm": "建立私訊",
+      "unreadOnly": "僅顯示未讀",
+      "unreadOnlyOn": "已啟用",
+      "unreadOnlyOff": "已停用"
     },
     "channelEditor": {
       "name": "頻道名稱",

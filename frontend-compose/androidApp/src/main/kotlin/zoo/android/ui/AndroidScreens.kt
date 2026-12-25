@@ -510,10 +510,12 @@ internal fun AndroidScreens(
         }
     }
     val collapsedChannelSections = rememberSaveable { mutableStateOf(arrayListOf<String>()) }
+    val unreadOnlyChannels = rememberSaveable { mutableStateOf(false) }
     CompositionLocalProvider(
         LocalHapticFeedback provides if (interaction.haptics) systemHaptics else SilentHaptics,
         LocalChannelListState provides channelListState,
         LocalCollapsedChannelSections provides collapsedChannelSections,
+        LocalUnreadOnlyChannels provides unreadOnlyChannels,
         LocalThemeTopicFolderState provides themeTopicFolderState,
     ) {
         val render: @Composable (AndroidScreen) -> Unit = { visibleScreen ->
@@ -974,6 +976,16 @@ private fun FeedLoadError(message: String, colors: AndroidColors, retry: () -> U
 private val LocalChannelListState = staticCompositionLocalOf<LazyListState?> { null }
 private val LocalCollapsedChannelSections = staticCompositionLocalOf<MutableState<ArrayList<String>>?> { null }
 private val LocalThemeTopicFolderState = staticCompositionLocalOf<ThemeTopicFolderState?> { null }
+/** チャンネル一覧の「未読のみ」。一覧と横に並べた一覧で共有し、アプリを閉じるまで保つ（iOS と同じく端末には保存しない）。 */
+private val LocalUnreadOnlyChannels = staticCompositionLocalOf<MutableState<Boolean>?> { null }
+
+/**
+ * 「未読のみ」で残す行。ピン留め・参加中・DM のどれでも未読の会話だけを残し、空になった区分は出さない。
+ * 作成前のセルフ DM の行は未読にならないので消える。横に並べて開いている会話は、読んでも一覧から消えないよう残す。
+ */
+internal fun unreadOnlySections(sections: List<ChannelSection>, keep: Set<String?>): List<ChannelSection> =
+    sections.map { section -> section.copy(channels = section.channels.filter { it.unread || it.id in keep }) }
+        .filter { it.channels.isNotEmpty() }
 
 @Composable
 internal fun ColumnScope.BubblePage(
@@ -1044,7 +1056,17 @@ internal fun ColumnScope.ChannelPage(
     dispatch: (AndroidUiAction) -> Unit,
     sessionActions: (@Composable () -> Unit)? = null,
 ) {
+    val unreadOnlyToggle: MutableState<Boolean> = LocalUnreadOnlyChannels.current ?: rememberSaveable { mutableStateOf(false) }
+    var unreadOnly by unreadOnlyToggle
+    val unreadOnlyState = if (unreadOnly) androidLabel("android.channels.unreadOnlyOn", "有効")
+        else androidLabel("android.channels.unreadOnlyOff", "無効")
     PageHeader(androidLabel("channels.title", "チャンネル"), colors) {
+        UiIconButton(if (unreadOnly) UiIcon.FilterAltFilled else UiIcon.FilterAlt,
+            androidLabel("android.channels.unreadOnly", "未読のみ"), colors.foreground, { unreadOnly = !unreadOnly },
+            modifier = Modifier.testTag("channel-unread-only").semantics {
+                selected = unreadOnly
+                stateDescription = unreadOnlyState
+            })
         UiIconButton(UiIcon.Search, androidLabel("channels.browseTitle", "チャンネルを探す"), colors.foreground,
             { dispatch(AndroidUiAction.Browse) })
         UiIconButton(UiIcon.Add, androidLabel("channels.createTitle", "チャンネルを作成"), colors.foreground,
@@ -1057,7 +1079,9 @@ internal fun ColumnScope.ChannelPage(
     val scroll = LocalChannelListState.current ?: rememberLazyListState()
     // 作成用の行（セルフ DM）だけでは、実際のチャンネルが復元されたとみなさない。
     val visibleScroll = if (screen.sections.any { section -> section.channels.any { it.id != SelfDmPendingId } }) scroll else rememberLazyListState()
-    val canShowThreads = screen.sections.any { it.kind.name !in collapsedSections && it.channels.isNotEmpty() }
+    val sections = if (unreadOnly) unreadOnlySections(screen.sections, setOf(screen.selected, screen.openChannelId))
+        else screen.sections
+    val canShowThreads = sections.any { it.kind.name !in collapsedSections && it.channels.isNotEmpty() }
     fun LazyListScope.channelRows(channel: ChannelItem, connector: ChannelFolderConnector? = null) {
         val indent = if (connector == null) Modifier else Modifier.padding(start = AndroidControlSize.icon)
         item(key = channel.id) {
@@ -1074,7 +1098,12 @@ internal fun ColumnScope.ChannelPage(
         }
     }
     LazyColumn(Modifier.weight(1f), state = visibleScroll, contentPadding = PaddingValues(vertical = 8.dp)) {
-        screen.sections.forEach { section ->
+        if (unreadOnly && sections.isEmpty()) item(key = "channels:unread-empty") {
+            Text(androidLabel("catchUp.empty", "未読の会話はありません"),
+                Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 24.dp).testTag("channels-unread-empty"),
+                color = colors.secondary, textAlign = TextAlign.Center)
+        }
+        sections.forEach { section ->
             val sectionKey = section.kind.name
             val dm = section.kind == ChannelSectionKind.DirectMessages
             val expanded = sectionKey !in collapsedSections
