@@ -1,6 +1,10 @@
 //! HTTP and Zoo App authorization for ZAP.
 use super::{audit, can_manage, can_view, human_by_id};
-use crate::{error::AppError, outbound_http::ZapTransport, state::AppState};
+use crate::{
+    error::AppError,
+    outbound_http::{ZapOperation, ZapTransport, delegate_zap},
+    state::AppState,
+};
 use axum::{
     Json, Router,
     extract::{DefaultBodyLimit, Path, Query, State},
@@ -246,6 +250,16 @@ async fn network(
 ) -> Result<Json<Value>, AppError> {
     let authorization =
         OutboundAuthorization::load(&s.db, &ZapTransport, &app, &actor.id, &input.version).await?;
+    if let Some(result) = delegate_zap(
+        &app,
+        &actor.id,
+        &authorization,
+        ZapOperation::Network(&input),
+    )
+    .await
+    {
+        return result.map(Json);
+    }
     let result = zap::network(&ZapTransport, authorization, input).await?;
     Ok(Json(result))
 }
@@ -258,6 +272,16 @@ async fn socket(
 ) -> Result<Json<Value>, AppError> {
     let authorization =
         OutboundAuthorization::load(&s.db, &ZapTransport, &app, &actor.id, &input.version).await?;
+    if let Some(result) = delegate_zap(
+        &app,
+        &actor.id,
+        &authorization,
+        ZapOperation::Socket(&input),
+    )
+    .await
+    {
+        return result.map(Json);
+    }
     let result = zap::socket(&ZapTransport, authorization, input).await?;
     Ok(Json(result))
 }

@@ -26,4 +26,15 @@ GRANT SELECT, DELETE, UPDATE (available_at, lease_id, image_retry_counts)
     ON public.apub_media_blurhash_queue TO zoo_federation_worker;
 GRANT SELECT ON public.apub_queue_radix TO zoo_federation_worker;
 GRANT SELECT, UPDATE (media) ON public.apub_remote_posts TO zoo_federation_worker;
+-- ZAP's existing authorization and revocation checks on the mTLS listener.
+GRANT SELECT (is_deactivated) ON public.users TO zoo_federation_worker;
+GRANT SELECT (id, status, revision) ON public.apps TO zoo_federation_worker;
+GRANT SELECT (app_id, active, scopes, revision, authorized_at)
+    ON public.app_installations TO zoo_federation_worker;
+GRANT SELECT (app_id, version_id, release_id, installation_revision)
+    ON public.zap_releases TO zoo_federation_worker;
+GRANT SELECT (app_id, id, status, manifest, definition)
+    ON public.zap_versions TO zoo_federation_worker;
+GRANT SELECT (app_id, version_id, user_id, xmin)
+    ON public.zap_consents TO zoo_federation_worker;
 COMMIT;

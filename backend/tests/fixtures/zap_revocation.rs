@@ -52,6 +52,23 @@ async fn pending_operation_cannot_cross_reconsent_or_republication() -> anyhow::
         Err(AppError::NotFound(_))
     ));
     current.recheck(&ZapTransport).await?;
+    // Send the generation captured at API admission through the worker's actual entry point.
+    let worker = crate::outbound_http::zap_router(source.clone());
+    let rpc = async |authorization: &OutboundAuthorization| -> anyhow::Result<_> {
+        use tower::ServiceExt;
+        let body = json!({
+            "app": id, "user": id, "snapshot": authorization.snapshot(),
+            "operation": {"network": {"version": id, "url": "https://example.org", "method": "GET"}}
+        });
+        let request = axum::http::Request::post("/zap")
+            .header("content-type", "application/json")
+            .body(axum::body::Body::from(body.to_string()))?;
+        Ok(worker.clone().oneshot(request).await?.status())
+    };
+    assert_eq!(rpc(&old).await?, axum::http::StatusCode::NOT_FOUND);
+    // The current generation reaches the existing manifest checks, which deny network access.
+    assert_eq!(rpc(&current).await?, axum::http::StatusCode::FORBIDDEN);
+
     toasty::sql::statement("UPDATE zap_releases SET release_id=gen_random_uuid() WHERE app_id=$1")
         .bind(id.as_str())
         .exec(&mut db)

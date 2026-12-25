@@ -491,8 +491,8 @@ async fn live_version<T: serde::de::DeserializeOwned>(
 
 // xmin is compared only within one bounded (10 s) request, never persisted or
 // accepted from a client. Re-consenting must not revive a pending operation.
-#[derive(Deserialize)]
-struct AuthorizationSnapshot {
+#[derive(Clone, Deserialize, serde::Serialize, PartialEq, Eq)]
+pub struct AuthorizationSnapshot {
     release: String,
     consent: String,
     approval: String,
@@ -543,6 +543,18 @@ impl OutboundAuthorization {
             manifest,
             snapshot,
         })
+    }
+
+    pub fn snapshot(&self) -> AuthorizationSnapshot {
+        self.snapshot.clone()
+    }
+
+    pub fn require_snapshot(&self, snapshot: &AuthorizationSnapshot) -> Result<(), Error> {
+        if &self.snapshot == snapshot {
+            Ok(())
+        } else {
+            Err(Error::NotFound("App resource not found".into()))
+        }
     }
 
     fn network_manifest(&self, version: &str) -> Result<&Manifest, Error> {

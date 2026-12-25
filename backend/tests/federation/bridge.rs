@@ -85,13 +85,16 @@ async fn socket_returns_only_public_key_and_refuses_private_destinations() -> an
     crate::auth::test_actor(&mut db, &user).await?;
     let path = std::path::PathBuf::from(format!("/tmp/zoo-{user}.sock"));
     let client = client(path.clone())?;
+    let origin = reqwest::Url::parse("http://localhost/")?;
+    let endpoint = origin.join("federation")?;
+    let rpc = |client, command| send(client, endpoint.clone(), command);
     assert!(
-        send(&client, Command::PublicKey(user.clone()))
+        rpc(&client, Command::PublicKey(user.clone()))
             .await
             .is_err()
     );
     let listener = tokio::net::UnixListener::bind(&path)?;
-    CLIENT.set(client.clone()).unwrap();
+    CLIENT.set((client.clone(), origin)).unwrap();
     let mut config = crate::config::Config::from_env();
     config.dev_auth_enabled = true;
     let api = crate::routes::create_router(crate::state::AppState::new(db.clone(), config));
@@ -122,7 +125,7 @@ async fn socket_returns_only_public_key_and_refuses_private_destinations() -> an
     let occupied = FETCHES.acquire_many(24).await?;
     let worker = router(db.clone());
     let task = tokio::spawn(async move { axum::serve(listener, worker).await });
-    let key: Value = send(&client, Command::PublicKey(user.clone()))
+    let key: Value = rpc(&client, Command::PublicKey(user.clone()))
         .await?
         .json()
         .await?;
@@ -185,12 +188,12 @@ async fn socket_returns_only_public_key_and_refuses_private_destinations() -> an
         },
     ] {
         assert!(matches!(
-            send(&client, command).await,
+            rpc(&client, command).await,
             Err(AppError::BadRequest(_))
         ));
     }
     assert_eq!(
-        send(
+        rpc(
             &client,
             Command::Counts {
                 id: url.clone(),
