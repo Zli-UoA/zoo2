@@ -2469,7 +2469,8 @@
     },
     "channels": {
       "addMenu": "Browse or create channels",
-      "createDm": "Create a DM"
+      "createDm": "Create a DM",
+      "unreadOnly": "Unread only"
     },
     "channelEditor": {
       "name": "Channel name",

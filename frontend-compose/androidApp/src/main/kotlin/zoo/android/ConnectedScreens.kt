@@ -756,6 +756,16 @@ internal fun ConnectedScreens(
     val channelListState = androidx.compose.runtime.saveable.rememberSaveable(
         session.config.apiBaseUrl, session.config.userId, saver = androidx.compose.foundation.lazy.LazyListState.Saver,
     ) { androidx.compose.foundation.lazy.LazyListState() }
+    // チャンネル一覧の「未読のみ」も、スクロール位置と同じくアカウント単位で持つ（端末には保存しない）。
+    // 未読は、既読位置を取得できたか、取得に失敗した・オフラインで取得できないときに端末に控えた既読位置があれば確定とみなす。
+    // 一度確定したら同じセッションでは戻さない（オフラインから復帰した直後の取得中に、絞り込みが外れないようにする）。
+    var unreadReadyOnce by remember(session) { mutableStateOf(false) }
+    val unreadReady = unreadReadyOnce || session.hasVerifiedReadPositions ||
+        ((session.channelReadPositionsChecked || !env.online) && session.channelReadPositions.isNotEmpty())
+    SideEffect { if (unreadReady) unreadReadyOnce = true }
+    val unreadOnlyChannels = androidx.compose.runtime.saveable.rememberSaveable(session.config.apiBaseUrl, session.config.userId) {
+        mutableStateOf(false)
+    }
     // 投稿の詳細は下の画面に重ねて開くので、レールではその画面のタブを選択中にする。
     val postParent = postParentTab(route, searching, channelId != null)
     val sipRoute = route == "/settings" && env.path.substringAfter('?', "").split('&').contains("tab=sip")
@@ -1098,7 +1108,7 @@ internal fun ConnectedScreens(
             loadingDetail = session.t("threads.loadingDetails.channel"))
         else -> AndroidScreen.Channels(channelSections, state.joinedThreads.hasMore,
             threadsFailed = state.joinedThreads.error, threadsLoading = state.joinedThreads.loading,
-            themeTopics = state.themeTopics)
+            themeTopics = state.themeTopics, unreadReady = unreadReady)
     }
     val historySend = when (screen) {
         is AndroidScreen.Conversation -> screen.input.lastSend
@@ -1137,6 +1147,7 @@ internal fun ConnectedScreens(
         threadsLoading = state.joinedThreads.loading,
         themeTopics = state.themeTopics,
         openChannelId = channelId.takeIf { listBeside },
+        unreadReady = unreadReady,
     ) else null
     // 全画面の PDF が会話や一覧を覆っている間は、裏の画面のための取得（参加中のスレッド・入力中）を止め、閉じたら再開する。
     val documentCovering = state.documentPreview != null
@@ -1376,6 +1387,7 @@ internal fun ConnectedScreens(
                     }
                     // PDF が覆っている間は前面として扱わない（既読位置の報告・通知の閲覧済みを止める）。
                     AndroidScreens(screen, env.dark, env.visible && env.focused && !documentCovering && !zapCovering, channelListState = channelListState,
+                        unreadOnlyChannels = unreadOnlyChannels,
                         dispatch = dispatch,
                         language = env.locale, interaction = state.interaction.snapshot(), pageState = pageState, sidebar = sidebar,
                         themeTopicFolderState = themeTopicFolderState,

@@ -347,7 +347,9 @@ private fun ColumnScope.CachedChannels(
     if (channelId == null) {
         CompositionLocalProvider(LocalTimelineImage provides loadImage, LocalCachedTimelineImage provides cachedImage,
             LocalThemeTopicFolderState provides folderState) {
-            ChannelPage(AndroidScreen.Channels(sections, themeTopics = saved?.themeTopics.orEmpty()), colors, dispatch, sessionActions = sessionActions)
+            // 起動直後のキャッシュには未読がないので、「未読のみ」は復元後まで使わせない。
+            ChannelPage(AndroidScreen.Channels(sections, themeTopics = saved?.themeTopics.orEmpty(), unreadReady = false),
+                colors, dispatch, sessionActions = sessionActions)
         }
     } else {
         val selectedChannel = sections.asSequence().flatMap { it.channels.asSequence() }.firstOrNull { it.id == channelId }

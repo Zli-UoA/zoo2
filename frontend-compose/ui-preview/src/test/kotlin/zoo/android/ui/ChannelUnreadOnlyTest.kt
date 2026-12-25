@@ -1,0 +1,188 @@
+package zoo.android.ui
+
+import android.graphics.Bitmap
+import android.graphics.Canvas
+import android.view.View
+import androidx.activity.ComponentActivity
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.test.*
+import androidx.compose.ui.test.junit4.createAndroidComposeRule
+import java.io.File
+import androidx.compose.ui.semantics.SemanticsActions
+import androidx.compose.ui.text.TextLayoutResult
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Rule
+import org.junit.Test
+import org.junit.runner.RunWith
+import org.robolectric.RobolectricTestRunner
+import org.robolectric.annotation.Config
+import org.robolectric.annotation.GraphicsMode
+
+/** チャンネル一覧の「未読のみ」（iOS の ConversationDirectory と同じ絞り込み）。 */
+@RunWith(RobolectricTestRunner::class)
+@Config(sdk = [35], qualifiers = "ja-rJP-w360dp-h760dp-xhdpi")
+@GraphicsMode(GraphicsMode.Mode.NATIVE)
+class ChannelUnreadOnlyTest {
+    @get:Rule val ui = createAndroidComposeRule<ComponentActivity>()
+
+    private val sections = listOf(
+        ChannelSection("ピン留め", listOf(ChannelItem("ops", "運営", unread = true), ChannelItem("news", "お知らせ")),
+            ChannelSectionKind.Pinned),
+        ChannelSection("参加中", listOf(
+            ChannelItem("dev", "開発", unread = true, threads = listOf(ChannelThreadItem("t1", "リリース手順の見直し", 12))),
+            ChannelItem("chat", "雑談"),
+            ChannelItem("design", "デザイン"),
+        )),
+        ChannelSection("ダイレクトメッセージ", listOf(
+            ChannelItem(SelfDmPendingId, "はる（自分）", isUserName = true, direct = true),
+            ChannelItem("dm", "みずき", unread = true, isUserName = true, direct = true),
+            ChannelItem("read-dm", "ゆい", isUserName = true, direct = true),
+        ), ChannelSectionKind.DirectMessages),
+    )
+
+    @Test
+    fun keepsOnlyUnreadConversationsInEverySection() {
+        val filtered = unreadOnlySections(sections, emptySet())
+        assertEquals(listOf(listOf("ops"), listOf("dev"), listOf("dm")), filtered.map { section -> section.channels.map { it.id } })
+        // 未読がない区分は見出しごと出さない。
+        val readOnly = listOf(sections[0].copy(channels = listOf(ChannelItem("news", "お知らせ"))), sections[1])
+        assertEquals(listOf(ChannelSectionKind.Joined), unreadOnlySections(readOnly, emptySet()).map { it.kind })
+        // 横に並べて開いている会話は、読んだあとも残す。
+        assertEquals(listOf("dev", "chat"), unreadOnlySections(listOf(sections[1]), setOf("chat")).single().channels.map { it.id })
+    }
+
+    @Test
+    fun togglesUnreadOnlyFromTheHeader() {
+        var dark by mutableStateOf(false)
+        var screen by mutableStateOf(AndroidScreen.Channels(sections))
+        ui.setContent {
+            AndroidScreens(screen, dark, true, dispatch = {}, language = "ja") { _, _ -> }
+        }
+        val toggle = ui.onNodeWithTag("channel-unread-only")
+        toggle.assertContentDescriptionEquals("未読のみ").assertIsOff()
+        ui.onNodeWithText("雑談").assertExists()
+        capture("channels-unread-only-off-light")
+
+        toggle.performClick()
+        toggle.assertIsOn()
+        ui.onNodeWithText("運営").assertExists()
+        ui.onNodeWithText("開発").assertExists()
+        ui.onNodeWithText("リリース手順の見直し").assertExists()
+        ui.onNodeWithText("みずき").assertExists()
+        ui.onNodeWithText("雑談").assertDoesNotExist()
+        ui.onNodeWithText("お知らせ").assertDoesNotExist()
+        ui.onNodeWithText("ゆい").assertDoesNotExist()
+        ui.onNodeWithText("はる（自分）").assertDoesNotExist()
+        capture("channels-unread-only-light")
+        ui.runOnIdle { dark = true }
+        capture("channels-unread-only-dark")
+
+        // すべて読むと、空であることを伝える。
+        ui.runOnIdle {
+            screen = AndroidScreen.Channels(sections.map { section ->
+                section.copy(channels = section.channels.map { it.copy(unread = false) })
+            })
+        }
+        ui.onNodeWithTag("channels-unread-empty").assertTextEquals("未読の会話はありません")
+        ui.onNodeWithText("ピン留め").assertDoesNotExist()
+        capture("channels-unread-only-empty-dark")
+
+        toggle.performClick()
+        toggle.assertIsOff()
+        ui.onNodeWithText("雑談").assertExists()
+        ui.onNodeWithTag("channels-unread-empty").assertDoesNotExist()
+    }
+
+    @Test
+    fun waitsForUnreadStateBeforeFiltering() {
+        val unreadOnly = mutableStateOf(true)
+        var screen by mutableStateOf(AndroidScreen.Channels(sections, unreadReady = false))
+        ui.setContent {
+            AndroidScreens(screen, false, true, dispatch = {}, language = "ja", unreadOnlyChannels = unreadOnly) { _, _ -> }
+        }
+        // 既読位置の取得前は未読が分からないので、絞り込まずに全件を出し、切り替えも押せない。
+        ui.onNodeWithTag("channel-unread-only").assertIsNotEnabled().assertIsOff()
+        ui.onNodeWithText("雑談").assertExists()
+        ui.onNodeWithTag("channels-unread-empty").assertDoesNotExist()
+        ui.runOnIdle { screen = screen.copy(unreadReady = true) }
+        ui.onNodeWithTag("channel-unread-only").assertIsEnabled().assertIsOn()
+        ui.onNodeWithText("雑談").assertDoesNotExist()
+    }
+
+    @Test
+    fun hidesChannelThreadFooterWhenOnlyDirectMessagesRemain() {
+        // ピン留めした DM も、チャンネルのスレッドの対象にしない。
+        val pinnedDm = ChannelItem("pinned-dm", "なぎ", unread = true, isUserName = true, direct = true)
+        val dmOnly = sections.map { section ->
+            when (section.kind) {
+                ChannelSectionKind.DirectMessages -> section
+                ChannelSectionKind.Pinned -> section.copy(channels = section.channels.map { it.copy(unread = false) } + pinnedDm)
+                else -> section.copy(channels = section.channels.map { it.copy(unread = false) })
+            }
+        }
+        ui.setContent {
+            AndroidScreens(AndroidScreen.Channels(dmOnly, moreThreads = true, threadsFailed = true), false, true,
+                dispatch = {}, language = "ja", unreadOnlyChannels = mutableStateOf(true)) { _, _ -> }
+        }
+        ui.onNodeWithText("みずき").assertExists()
+        ui.onNodeWithText("なぎ").assertExists()
+        ui.onNodeWithTag("threads-error").assertDoesNotExist()
+    }
+
+    @Test
+    @Config(qualifiers = "ja-rJP-w1024dp-h768dp-xhdpi")
+    fun tabletKeepsTheOpenConversationAndTheTitle() {
+        val messages = listOf(TimelineItem("m1", "みずき", "確認します。", "11:05", dateDivider = "今日"))
+        // 横で開いている「雑談」は既読でも残し、320dp の一覧でも題名を省略しない。
+        val list = AndroidScreen.Channels(sections, selected = "chat", openChannelId = "chat")
+        ui.setContent {
+            AndroidScreens(AndroidScreen.Conversation("chat", "雑談", "", messages, InputState()), false, true,
+                dispatch = {}, language = "ja", sidebar = list, unreadOnlyChannels = mutableStateOf(true)) { _, _ -> }
+        }
+        ui.onNodeWithTag("channel-list-pane").assertExists()
+        ui.onAllNodesWithText("雑談").assertCountEquals(2)
+        ui.onNodeWithText("デザイン").assertDoesNotExist()
+        val layouts = mutableListOf<TextLayoutResult>()
+        ui.onNode(hasText("チャンネル") and hasAnyAncestor(hasTestTag("channel-list-pane")), useUnmergedTree = true)
+            .performSemanticsAction(SemanticsActions.GetTextLayoutResult) { it(layouts) }
+        assertFalse(layouts.single().isLineEllipsized(0))
+        capture("channels-unread-only-tablet-light")
+    }
+
+    @Test
+    fun largeTextKeepsTheTitleBesideThreeActions() {
+        ui.setContent {
+            val density = androidx.compose.ui.platform.LocalDensity.current
+            androidx.compose.runtime.CompositionLocalProvider(
+                androidx.compose.ui.platform.LocalDensity provides androidx.compose.ui.unit.Density(density.density, 2f),
+            ) {
+                AndroidScreens(AndroidScreen.Channels(sections), true, true, dispatch = {}, language = "ja") { _, _ -> }
+            }
+        }
+        // 文字を最大（2 倍）にしても、題名は縮めて省略しない。
+        // 下のナビゲーションの「チャンネル」は折り返すだけなので、どの「チャンネル」も省略されていないことを確かめる。
+        val layouts = mutableListOf<TextLayoutResult>()
+        val titles = ui.onAllNodes(hasText("チャンネル"), useUnmergedTree = true)
+        titles.fetchSemanticsNodes().indices.forEach { index ->
+            titles[index].performSemanticsAction(SemanticsActions.GetTextLayoutResult) { it(layouts) }
+        }
+        assertEquals(2, layouts.size)
+        layouts.forEach { layout -> (0 until layout.lineCount).forEach { assertFalse(layout.isLineEllipsized(it)) } }
+        capture("channels-unread-only-large-text-dark")
+    }
+
+    private fun capture(name: String) {
+        ui.runOnIdle {
+            val view = ui.activity.findViewById<View>(android.R.id.content)
+            val bitmap = Bitmap.createBitmap(view.width, view.height, Bitmap.Config.ARGB_8888)
+            try {
+                view.draw(Canvas(bitmap))
+                val out = File("build/reports/android-ui").apply { mkdirs() }
+                out.resolve("$name.png").outputStream().use { check(bitmap.compress(Bitmap.CompressFormat.PNG, 100, it)) }
+            } finally { bitmap.recycle() }
+        }
+    }
+}
