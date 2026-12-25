@@ -237,6 +237,34 @@ struct WorkspaceNavigationTests {
         #expect(!workspace.updatingPin && workspace.pinsError == nil && workspace.pinUpdateError == nil)
     }
 
+    @Test("ピン留めは保存の応答を待たずに一覧へ出し、失敗したら元に戻す")
+    func showsPinBeforeTheWriteAnswers() async throws {
+        let harness = try ChatHarness()
+        defer { harness.close() }
+        let channel = Channel(id: "22222222-2222-4222-8222-222222222222", channel_name: "ピン対象", is_private: false, is_dm: false)
+        let workspace = WorkspaceStore(client: harness.client, user: Person(id: "you", user_name: "you", display_name: "あなた"), recentEmojiDefaults: nil)
+        defer { workspace.shutdown() }
+        workspace.addAndOpen(channel)
+        harness.stub { _ in (200, [:], Data(#"{"pins":[],"version":1}"#.utf8)) }
+        await workspace.loadPins()
+        let started = AsyncStream<Void>.makeStream(), release = AsyncStream<Void>.makeStream()
+        defer { started.continuation.finish(); release.continuation.finish() }
+        harness.stub { _ in
+            started.continuation.yield(())
+            for await _ in release.stream { break }
+            return (500, [:], Data(#"{"error":"failed"}"#.utf8))
+        }
+        let pending = Task { await workspace.setChannelPinned(channel, pinned: true) }
+        defer { pending.cancel() }
+        var iterator = started.stream.makeAsyncIterator()
+        try #require(await iterator.next() != nil)
+        #expect(workspace.pinnedChannelIDs == [channel.id])
+        release.continuation.finish()
+        await pending.value
+        #expect(workspace.pinnedChannelIDs.isEmpty)
+        #expect(workspace.pinUpdateError != nil)
+    }
+
     @Test("一覧へ戻った後は最後のチャンネルを開き、下書きとStoreを維持する")
     func reopensMostRecentChannel() async throws {
         let client = PreviewChatClient()
