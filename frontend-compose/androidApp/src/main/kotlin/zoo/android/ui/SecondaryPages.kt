@@ -16,7 +16,6 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.ui.text.TextRange
 import androidx.compose.ui.text.input.TextFieldValue
 import androidx.compose.material3.CircularProgressIndicator
-import androidx.compose.material3.DropdownMenu
 import androidx.compose.foundation.selection.selectableGroup
 import androidx.compose.material3.LocalTextStyle
 import androidx.compose.material3.Text
@@ -344,7 +343,7 @@ private fun PostChannelSelector(
             modifier = Modifier.semantics { contentDescription = "$label：$value" },
             icon = UiIcon.Channels,
         ) { expanded = true }
-        DropdownMenu(expanded = expanded, onDismissRequest = { expanded = false }, containerColor = colors.background) {
+        ZooDropdownMenu(colors, expanded, onDismissRequest = { expanded = false }) {
             Column(Modifier.selectableGroup()) {
                 MenuOption(none, colors, chosen = selected == null && !screen.channelPending) {
                     expanded = false
@@ -367,7 +366,7 @@ private fun PostAudienceButton(visibility: String, colors: AndroidColors, dispat
     var expanded by remember { mutableStateOf(false) }
     Box {
         UiIconButton(audience.icon, "${androidLabel("home.audience", "公開範囲")}：${audience.localizedLabel()}", colors.foreground, { expanded = true })
-        DropdownMenu(expanded = expanded, onDismissRequest = { expanded = false }, containerColor = colors.background) {
+        ZooDropdownMenu(colors, expanded, onDismissRequest = { expanded = false }) {
             Column(Modifier.selectableGroup()) {
                 for (option in PostAudience.composerOptions) {
                     MenuOption(option.localizedLabel(), colors, option.icon, chosen = option == audience) {
