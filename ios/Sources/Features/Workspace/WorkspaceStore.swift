@@ -561,6 +561,7 @@ final class WorkspaceStore {
                     onPeopleChanged?()
                 }
             } catch { report(error) }
+            await restoreCachedThemeTopics()
         }
         while active, !Task.isCancelled {
             await refresh()
@@ -639,6 +640,17 @@ final class WorkspaceStore {
 
     /// テーマトピックを読み直す。前面に戻ったときと、一覧を引っ張って更新したときに呼ぶ（Web の表示切替・Android の再接続と同じ契機）。
     /// 変更は管理者の操作に限られるため、定期的には取り直さない。
+    /// 保存済みのテーマトピックで、取得を待たずにフォルダへ分ける。
+    /// 共有ユーザーなど他の控えがなく一覧を復元できなかったときも、テーマトピックだけは使う。
+    /// 取得済みの結果は、古い控えで上書きしない。
+    func restoreCachedThemeTopics() async {
+        guard active, !hasFetchedThemeTopics, themeTopics.isEmpty else { return }
+        let token = sessionToken
+        guard let cached = try? await client.cachedThemeTopics(), active, sessionToken == token,
+              !hasFetchedThemeTopics, themeTopics.isEmpty else { return }
+        themeTopics = cached.validTopics
+    }
+
     func loadThemeTopics() async {
         guard active else { return }
         if let running = themeTopicsTask {

@@ -47,6 +47,8 @@ protocol ChatClient: InboxClient, CallClient, TypingClient, GlobalSearchClient, 
     func observeMessageFeed(channelID: String, request: MessageFeedRequest, receive: @MainActor (MessageFeedSnapshot) -> Void) async throws
     func cachedWorkspace() async throws -> CachedWorkspace?
     func cachedPeople() async throws -> [Person]?
+    /// 保存済みのテーマトピック。チャンネル一覧など他の控えがなくても読む。
+    func cachedThemeTopics() async throws -> ThemeTopicRegistry?
     func observeAttachments(channelID: String, receive: @MainActor ([MessageAttachment]?) -> Void) async throws
     func observeReactions(channelID: String, receive: @MainActor ([MessageReaction]?) -> Void) async throws
     func addReaction(messageID: String, emoji: String) async throws -> MessageReaction
@@ -123,6 +125,7 @@ extension ChatClient {
     func cachedDirectory() async throws -> [Person]? { nil }
     func cachedWorkspace() async throws -> CachedWorkspace? { nil }
     func cachedPeople() async throws -> [Person]? { nil }
+    func cachedThemeTopics() async throws -> ThemeTopicRegistry? { nil }
     func attachmentFile(_ attachment: MessageAttachment, channelID: String?) async throws -> AttachmentFile {
         try await AttachmentFile.write(attachmentData(attachment, channelID: channelID, reload: false),
                                        pathExtension: attachment.temporaryPathExtension)

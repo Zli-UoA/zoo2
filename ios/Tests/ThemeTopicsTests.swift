@@ -108,4 +108,36 @@ struct ThemeTopicsTests {
         #expect(workspace.themeTopics.isEmpty)
         #expect(requests.withLock { $0 } == 4)
     }
+
+    @Test("ほかの控えがなくても保存済みのテーマトピックを使い、取得済みの結果は控えで上書きしない",
+          .timeLimit(.minutes(1)))
+    func restoresCachedTopicsWithoutWorkspaceCache() async throws {
+        let harness = try ChatHarness()
+        defer { harness.close() }
+        let me = Person(id: "33333333-3333-4333-8333-333333333333", user_name: "you", display_name: "あなた")
+        let cache = try await SyncCache.open(inMemory: true)
+        let sync = SyncSession(cache: cache, lease: try await cache.activate(connection: SyncCache.connectionKey(harness.api.settings), user: me))
+        _ = try await sync.storeRecovery(ThemeTopicRegistry(topics: [ThemeTopic(prefix: "dev_", name: "控え")]),
+                                         key: "rest:api/workspace/theme-topics")
+        let client = NativeChatClient(api: harness.api, sync: sync)
+        harness.stub { request in
+            #expect(request.url?.path == "/api/workspace/theme-topics")
+            return (200, [:], Data(#"{"topics":[{"prefix":"dev_","name":"最新"}]}"#.utf8))
+        }
+        // 共有ユーザーの控えがないため、一覧全体の復元（`cachedWorkspace()`）はできない。
+        let restored = try await client.cachedWorkspace()
+        #expect(restored == nil)
+
+        let workspace = WorkspaceStore(client: client, user: me, recentEmojiDefaults: nil)
+        defer { workspace.shutdown() }
+        await workspace.restoreCachedThemeTopics()
+        #expect(workspace.themeTopics == [ThemeTopic(prefix: "dev_", name: "控え")])
+
+        await workspace.loadThemeTopics()
+        #expect(workspace.themeTopics == [ThemeTopic(prefix: "dev_", name: "最新")])
+        try await sync.storeRecovery(ThemeTopicRegistry(topics: [ThemeTopic(prefix: "dev_", name: "古い")]),
+                                     key: "rest:api/workspace/theme-topics")
+        await workspace.restoreCachedThemeTopics()
+        #expect(workspace.themeTopics == [ThemeTopic(prefix: "dev_", name: "最新")])
+    }
 }

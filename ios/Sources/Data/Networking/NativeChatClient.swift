@@ -146,6 +146,10 @@ struct NativeChatClient: ChatClient {
         try await sync?.load("workspace:people", as: [Person].self)
     }
 
+    func cachedThemeTopics() async throws -> ThemeTopicRegistry? {
+        try await sync?.load("rest:api/workspace/theme-topics", as: ThemeTopicRegistry.self)
+    }
+
     func cachedGet<T: Codable & Sendable>(_ path: String, query: [String: String] = [:],
                                          channelID: String? = nil, allowCached: Bool = true,
                                          allowOfflineFallback: Bool = true) async throws -> T {
