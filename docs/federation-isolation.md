@@ -17,7 +17,7 @@ App は認証後のレート制限行の待機、WebSocket の接続と受信、
 
 ZAP は公開中の承認済み版、App と installation の状態、ui:write、revision、版ごとの同意を照合する。同じ版の再公開では既存の同意を引き継ぐ。進行中の HTTPS と WSS は、その操作の開始時に読んだ release_id、installation の authorized_at と同意行の xmin も照合する。xmin は同じ DB で最大 10 秒の操作内に限って使い、保存やクライアントへの返却はしない。同じ revision での停止後の再承認や撤回後の再同意でも古い操作を再開しない。送信済みのデータや、最終確認を通過して既に開始した送信は取り消せない。受信待ちの WSS は次の送信・結果返却時に拒否するか、10 秒の期限で終了する。
 
-## 連合の切り替え
+## Unix ソケットを使う連合の切り替え
 
 1. zoo2-infra で、表の所有者から分離したログインロール zoo_public_api と zoo_federation_worker を用意する。どちらにも管理権限や他の実行ロールへの切り替え権限を与えない。API の既存業務権限は別途必要。所有者が [ワーカー権限](../backend/sql/federation-grants.sql) を適用する。
 2. API と同じ ACTIVITYPUB_BASE_URL と ENVIRONMENT で zoo_federation_worker を起動する。両プロセスだけがアクセスできる、同じ UID の専用ディレクトリを共有する。FEDERATION_WORKER_SOCKET に同じ絶対パスを指定する。例は `/run/zoo-federation/worker.sock`。この Unix ソケットの利用者には署名付き GET を依頼する権限があるため、外部公開や他サービスとの共有は禁止する。ヘルスチェック用 TCP ポートには RPC を登録しない。
@@ -53,12 +53,23 @@ zoo2-infra では cert-manager の証明書 Secret `zoo2-federation-rpc-api` と
 各 Pod に接続相手の CA ファイルも配布します。API クライアント証明書の発行元はこの API 専用とし、
 他サービスも使う CA をクライアント認証に指定しません。サーバー証明書には Service の DNS SAN が必要です。
 鍵は cert-manager に生成させ、Git 管理が必要な既存の鍵素材は zoo2-infra で SOPS 暗号化します。
-証明書は起動時に読みます。更新時は Secret の反映後に対象 Pod を順に更新し、CA の更新時は両方の発行元を事前に信頼させます。
+
+証明書を失効させる単位は発行 CA の世代です。`FEDERATION_RPC_PEER_CA` には対応する世代の CA 証明書を
+1 枚だけ指定します。旧証明書を有効期限前に拒否する場合は、対象側に新しい CA 鍵と証明書を発行し、
+旧 CA が新 CA へ信頼チェーンを作れない構成で、相手側の信頼先も切り替えます。同じ CA での再発行だけでは旧証明書も有効です。
+
+1. 新しい証明書・信頼 CA を別の Secret として準備します。Git と Flux で旧 API とワーカーを停止する切替枠を設けます。
+2. 旧 Pod のプロセスがすべて終了したことを確認します。既存の HTTP/2・keep-alive 接続の切断はこの終了で確定します。
+   Secret の差し替えは起動時の信頼設定や確立済み接続に反映されません。失効が急がれるときは、処理の完了を待たず旧経路を止めます。
+3. Git で新しい Secret を指定し、ワーカーと API を再開します。新しい証明書で接続でき、期限内の旧証明書では
+   新しい接続が失敗することを確認します。切替中の API または委譲機能には停止時間が生じます。
+
 
 ワーカーの TLS ハンドシェイクは最大 32 件、各 3 秒に制限します。ZAP は連合と別に最大 16 件を受け付け、
 通信の同時実行数は利用者と App ごとに最大 4 件です。満杯なら待機せず 429 を返します。
 ZAP の要求は最大 400,000 バイト、ワーカー処理は最大 11 秒です。
 連合の既存の要求サイズ、実行枠、期限と、ZAP の外部通信に使う 10 秒の期限を維持します。
+通常停止では新規 RPC を閉じ、受け付け済み RPC を最大 22 秒待ちます。配送キューの停止待ちとは並行して行います。
 
 ### 公開 API の固定宛先
 
@@ -67,9 +78,13 @@ HTTP CONNECT を受け付けるクラスタ内プロキシを使い、実際に�
 オリジン、Cloudflare Realtime・TURN、Slack API、共有絵文字などの正確なホストと必要なポートだけを許可します。
 上流 TLS のホスト名と S3 の署名は元の宛先を使います。許可リスト外、プライベート宛先、クラスタ内アドレスを
 中継側で拒否し、接続時に検査した DNS 結果を使います。API の NetworkPolicy でも外部への直接通信を遮断します。
-内部 Service とクラスタ内の送信先には `NO_PROXY` を指定し、特に Dispatcher、Electric、翻訳、SIP、
-内部絵文字、メトリクス収集などを本番設定と照合します。連合と ZAP の専用 RPC は HTTP プロキシを使いません。
+Electric、Dispatcher、翻訳、SIP ゲートウェイ、連合と ZAP の専用 RPC はプロキシを明示的に除外します。
+内部絵文字や LiveKit など、外部にも構成できる宛先を内部 Service で動かす場合は `NO_PROXY` に指定します。
 `HTTPS_PROXY` を省略するとメディアの S3 クライアントは従来どおり直接通信します。
+
+公開 API の外部通信を制限する前に、通知ワーカーを起動し、API に `ZOO_NOTIFY_MODE=dedicated` を設定します。
+未設定の本番 API は APNs・FCM・Web Push を直接送ります。切替後に各経路の実配信とキューの滞留がないことを確認してから、
+API の Push 送信先を許可リストから外します。 [通知ワーカーの切替](https://github.com/Zli-UoA/zoo2-infra/pull/275)
 
 1. ワーカー用 DB ロールに [権限 SQL](../backend/sql/federation-grants.sql) を適用します。固定宛先用中継、
    Service、証明書、ワーカーを作成し、公開 API を中継・委譲設定に更新します。API とワーカーの DB 接続枠は
@@ -88,6 +103,25 @@ ZAP の要求を受け付けた API とワーカーは、それぞれ既存の�
 照合を HTTP で最大 4 組、WSS で最大 F+5 組行います。
 1 組は各表の一意キーで 1 行まで、O(log N) です。集計、ソート、ページングはありません。
 HTTP 8 SELECT、WSS 最大 26 SELECT が上限です。外部通信の待機中は DB 接続を保持しません。
+
+### 専用ロールでの結合テストと待ち時間
+
+結合テスト `zap_public_api_uses_dedicated_worker` は、移行済みの隔離 DB と、
+200 で本文を返す検証用の公開 HTTPS URL を使います。API 側の設定と `DATABASE_URL` を設定して、
+以下の変数を追加します。公開 HTTPS URL には検証データ以外を送信しません。
+
+- `ZAP_RPC_TEST_WORKER_DATABASE_URL` に、権限 SQL 適用済みの `zoo_federation_worker` の接続先を指定します。
+- `ZAP_RPC_TEST_WORKER_CERT`、`ZAP_RPC_TEST_WORKER_KEY`、`ZAP_RPC_TEST_API_CA` にはテスト用ワーカー証明書、鍵、API の発行 CA を指定します。
+- `FEDERATION_WORKER_URL` にテスト用の `https://localhost:<空きポート>` を指定し、
+  `ZAP_RPC_TEST_PROBE_PORT` に別の空きポート、`ZAP_RPC_TEST_FIXTURE_URL` に検証用の公開 HTTPS URL を指定します。
+
+```sh
+cargo test --manifest-path backend/Cargo.toml --test apps_test -- --ignored --exact zap_public_api_uses_dedicated_worker
+```
+
+ワーカー側の接続取得は `RUST_LOG=warn,zap_timing=debug` の `pool_acquire_us` で計測できます。
+PostgreSQL のロック待ちは、隔離 DB の `log_lock_waits` と `deadlock_timeout=1ms` で分けて記録できます。
+認可照合を待たせる場合は、別の接続で `zap_consents` の排他ロックを一定時間保持してから解放します。
 
 ## 隔離環境での測定
 
