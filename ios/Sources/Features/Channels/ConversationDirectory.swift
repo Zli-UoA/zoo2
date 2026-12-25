@@ -222,7 +222,8 @@ struct ConversationDirectory: View {
                     .frame(width: AvatarView.size, height: AvatarView.size)
                     .background(AppDesign.surface, in: Circle())
             }
-            let title = HStack(alignment: .firstTextBaseline, spacing: 4) {
+            // 一覧は名前だけを出す。チャンネルの説明はチャンネル詳細で見る。
+            HStack(alignment: .firstTextBaseline, spacing: 4) {
                 Text(workspace.name(for: channel))
                     .fontWeight(workspace.unread.contains(channel.id) ? .semibold : .regular)
                     .foregroundStyle(isSidebar && workspace.path.first?.channelID == channel.id
@@ -235,21 +236,6 @@ struct ConversationDirectory: View {
                         .fixedSize()
                         .accessibilityLabel("暗号化された会話")
                 }
-            }
-            let description = channel.description ?? ""
-            let labels = VStack(alignment: .leading, spacing: 2) {
-                title
-                if !directMessages || !description.isEmpty {
-                    Text(description).font(.subheadline).foregroundStyle(.secondary)
-                        .lineLimit(1, reservesSpace: true)
-                        .accessibilityHidden(description.isEmpty)
-                }
-            }
-            if !directMessages && description.isEmpty {
-                // 説明の有無で行の高さが変わらないよう、2段分の寸法を残す。
-                labels.hidden().overlay(alignment: .leading) { title }
-            } else {
-                labels
             }
             Spacer(minLength: 4)
             let participantCount = workspace.calls.participantCount(in: channel.id)
@@ -270,8 +256,7 @@ struct ConversationDirectory: View {
         ForEach(channels) { channel in
             channelLink(channel)
                 .listRowSeparator(.hidden)
-                .listRowInsets(EdgeInsets(top: directMessages ? 10 : 8, leading: 12,
-                                         bottom: directMessages ? 10 : 8, trailing: 12))
+                .listRowInsets(EdgeInsets(top: 10, leading: 12, bottom: 10, trailing: 12))
                 .accessibilityIdentifier("channel-\(channel.id)")
                 .contextMenu {
                     if !directMessages, channel.encrypted != true {
