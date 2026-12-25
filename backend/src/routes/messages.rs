@@ -2202,10 +2202,14 @@ pub(crate) async fn add_reaction_with_validated_remote_emoji(
     };
 
     let txid = get_current_txid(&mut tx).await?;
-    crate::push::worker::events(&mut tx, &notifications).await?;
+    // Use the key of this reaction, even when the same user adds another one before delivery.
+    let emoji = (!channel.encrypted && !channel.is_dm && !channel.is_nsfw)
+        .then_some(reaction.emoji.as_str());
+    crate::push::worker::events_with_reaction(&mut tx, &notifications, emoji).await?;
     tx.commit().await?;
 
-    crate::push::dispatch(state.clone(), notifications).await;
+    crate::push::dispatch_with_reaction(state.db.clone(), notifications, emoji.map(str::to_owned))
+        .await;
     Ok(Json(ApiResponse::new(
         ReactionResponse::from(reaction),
         txid,

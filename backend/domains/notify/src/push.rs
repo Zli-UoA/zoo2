@@ -178,6 +178,7 @@ pub struct NotificationPayload {
 
 #[derive(Clone)]
 struct AndroidPreview {
+    reaction: Option<String>,
     actor: String,
     channel: String,
     avatar_url: Option<String>,
@@ -398,6 +399,14 @@ pub async fn payload_json(
 
 /// Run only after commit. Delivery errors must never roll back a message or expose endpoint URLs.
 pub async fn dispatch_db(db: toasty::Db, notifications: Vec<Notification>) {
+    dispatch_with_reaction(db, notifications, None).await;
+}
+
+pub async fn dispatch_with_reaction(
+    db: toasty::Db,
+    notifications: Vec<Notification>,
+    reaction: Option<String>,
+) {
     if notifications.is_empty() {
         return;
     }
@@ -406,13 +415,17 @@ pub async fn dispatch_db(db: toasty::Db, notifications: Vec<Notification>) {
     }
     crate::apns::dispatch(db.clone(), notifications.clone());
     tokio::spawn(async move {
-        if deliver(db, notifications).await.is_err() {
+        if deliver(db, notifications, reaction).await.is_err() {
             tracing::warn!("Web Push delivery failed");
         }
     });
 }
 
-async fn deliver(mut db: toasty::Db, notifications: Vec<Notification>) -> anyhow::Result<()> {
+async fn deliver(
+    mut db: toasty::Db,
+    notifications: Vec<Notification>,
+    reaction: Option<String>,
+) -> anyhow::Result<()> {
     let config = PushConfig::from_env()?;
     let android = fcm::FcmConfig::from_env()?;
     if config.is_none() && android.is_none() {
@@ -425,7 +438,12 @@ async fn deliver(mut db: toasty::Db, notifications: Vec<Notification>) -> anyhow
         };
         if android.is_some() && notification.message_id.is_some() {
             match android_preview(&mut db, &notification).await {
-                Ok(preview) => payload.android_preview = preview,
+                Ok(mut preview) => {
+                    if let Some(p) = preview.as_mut() {
+                        p.reaction.clone_from(&reaction);
+                    }
+                    payload.android_preview = preview;
+                }
                 Err(_) => tracing::warn!("Android push preview unavailable"),
             }
         }
@@ -469,6 +487,7 @@ async fn android_preview(
         &[notice.message_id.as_deref().unwrap_or_default(), &notice.actor_id, &notice.notification_type],
     ).await?.into_iter().next();
     Ok(row.map(|row| AndroidPreview {
+        reaction: None,
         actor: row["actor"]
             .as_str()
             .unwrap_or_default()
