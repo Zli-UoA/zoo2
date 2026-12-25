@@ -3,6 +3,7 @@ package zoo
 import androidx.compose.runtime.mutableStateMapOf
 import io.ktor.http.encodeURLPathPart
 import kotlinx.coroutines.CancellationException
+import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonObject
 
 private val proxiedReaction = Regex("apub:([a-f0-9]{64}):(:[A-Za-z0-9_+-]+(?:@[A-Za-z0-9.-]+)?:)")
@@ -81,15 +82,11 @@ class NotificationInbox(private val session: Session) {
             }
         }
         return emojis.map { emoji ->
-            proxiedReaction.matchEntire(emoji)?.let { match ->
-                val (id, label) = match.destructured
-                return@map NotificationReaction(label, "/api/activitypub/emoji-images/$id")
-            }
             val name = emoji.removeSurrounding(":")
             val image = session.workspaceEmojis.firstOrNull {
                 name != emoji && (it.text("name") == name || it.array("aliases").any { alias -> alias.toString().trim('"') == name })
             }?.text("url")?.takeIf { it.isNotBlank() }
-            NotificationReaction(emoji, image)
+            reactionBadge(emoji, image)
         }
     }
 
@@ -169,7 +166,17 @@ private fun notificationDisplays(
         val checked = contextAvailable(item.text("id"), display)
         val targetUnavailable = checked?.not()
             ?: ("message" in display && display.nested("message").isEmpty())
-        val channelReactions = rows.filter { it.text("notification_type") == "reaction" }
+        val channelReaction = item.text("notification_type") == "reaction"
+        // An empty array is authoritative after the last reaction was removed.
+        val embedded = display["reactions"] as? JsonArray
+        val badge = if (channelReaction && !targetUnavailable) {
+            embedded?.rows()?.firstOrNull { it.text("user_id") == item.text("actor_id") }
+                ?.text("emoji")?.takeIf { it.isNotBlank() }?.let { emoji ->
+                    val image = display.nested("message").nested("emojis")
+                        .nested(emoji.removeSurrounding(":")).text("url").ifBlank { null }
+                    reactionBadge(emoji, image)
+                }
+        } else null
         NotificationDisplay(
             id, actors,
             summary, item.text("content").ifBlank { item.nested("display_data").nested("message").text("content") }
@@ -184,12 +191,18 @@ private fun notificationDisplays(
             kind, unreadIds,
             item.nested("display_data").nested("channel").text("channel_name").takeIf { it.isNotBlank() }
                 ?.let { "#${it.trimStart('#')}" } ?: publicUrl(item.text("post_id"))?.host,
-            reactions = listOfNotNull(latest.item?.takeIf { noticeKind(it) == "like" }?.let(::federatedReaction)),
-            reactionContext = channelReactions.firstOrNull()?.text("id")?.takeIf { it.isNotBlank() }?.let { id ->
-                NotificationReactionContext(id, setOf(channelReactions.first().text("actor_id")))
-            },
+            reactions = listOfNotNull(badge ?: latest.item?.takeIf { noticeKind(it) == "like" }?.let(::federatedReaction)),
+            reactionContext = if (channelReaction && embedded == null && item.text("id").isNotBlank()) {
+                NotificationReactionContext(item.text("id"), setOf(item.text("actor_id")))
+            } else null,
         )
     }
+}
+
+private fun reactionBadge(emoji: String, image: String?): NotificationReaction {
+    val match = proxiedReaction.matchEntire(emoji) ?: return NotificationReaction(emoji, image)
+    val (id, label) = match.destructured
+    return NotificationReaction(label, "/api/activitypub/emoji-images/$id")
 }
 
 private fun federatedReaction(row: Row): NotificationReaction {
