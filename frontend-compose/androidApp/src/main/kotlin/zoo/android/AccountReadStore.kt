@@ -106,30 +106,46 @@ internal class AccountReadStore private constructor(
 
         internal fun reset() { state.value = null }
 
-        private fun restore(): D? {
-            val old = resource.legacyKey(account)
-            return try {
-                if (resource.policy is CachePolicy.Excluded) {
-                    disk.delete(key)
-                    return null
-                }
-                val raw = disk.read(key)
-                if (raw != null) {
-                    require(raw.startsWith(version))
-                    codec.decode(Json.parseToJsonElement(raw.removePrefix(version)))
-                } else {
-                    val saved = old?.let(legacy::read) ?: return null
-                    codec.decode(Json.parseToJsonElement(saved)).also { write(it) }
-                }
-            } catch (_: Exception) {
-                disk.delete(key)
-                null
-            } finally {
-                old?.let(legacy::delete)
-            }
+        private val legacyKey get() = resource.legacyKey(account)
+
+        private fun discard() {
+            disk.delete(key)
+            legacyKey?.let(legacy::delete)
         }
 
-        private fun write(display: D) = disk.write(key, version + codec.encode(display))
+        private fun restore(): D? {
+            if (resource.policy is CachePolicy.Excluded) {
+                discard()
+                return null
+            }
+            val raw = try { disk.read(key) } catch (_: Exception) { return null }
+            if (raw != null) {
+                legacyKey?.let(legacy::delete)
+                return try {
+                    require(raw.startsWith(version))
+                    codec.decode(Json.parseToJsonElement(raw.removePrefix(version)))
+                } catch (_: Exception) {
+                    disk.delete(key)
+                    null
+                }
+            }
+            val old = legacyKey ?: return null
+            val saved = try { legacy.read(old) } catch (_: Exception) { return null } ?: return null
+            val display = try {
+                codec.decode(Json.parseToJsonElement(saved))
+            } catch (_: Exception) {
+                legacy.delete(old)
+                return null
+            }
+            // 移行できなくても今回は復元値を使い、次回起動時に旧版から再試行する。
+            try { write(display) } catch (_: Exception) { return display }
+            return display
+        }
+
+        private fun write(display: D) {
+            disk.write(key, version + codec.encode(display))
+            legacyKey?.let(legacy::delete)
+        }
 
         /** 最後の利用者が離れたときだけ通信を中断する。 */
         suspend fun refresh(api: ZooApi): ReadResult<D>? {
@@ -174,7 +190,7 @@ internal class AccountReadStore private constructor(
                 synchronized(writeLock) {
                     if (lifetime.isActive && revision == accepted) {
                         try {
-                            if (reusable) write(display) else disk.delete(key)
+                            if (reusable) write(display) else discard()
                         } catch (_: Exception) {
                             disk.delete(key)
                         }

@@ -36,6 +36,21 @@ class AccountReadStoreTest {
 
     private fun restart() = AccountReadStore.Registry().open(activity, account)
 
+    @Test fun failedMigrationStillDisplaysTheLegacyValueAndRetriesOnRestart() {
+        val legacy = AccountCache(root)
+        val key = ThemeTopics.legacyKey(account)
+        legacy.write(key, response)
+        // 保存先のディレクトリを作れない状態にする。
+        val blocked = root.resolve("reads")
+        blocked.writeText("blocked")
+        assertEquals(expected, restart().entry(ThemeTopics, Unit).value)
+        assertEquals(response, legacy.read(key))
+        assertTrue(blocked.delete())
+        assertEquals(expected, restart().entry(ThemeTopics, Unit).value)
+        assertNull(legacy.read(key))
+        assertEquals(expected, restart().entry(ThemeTopics, Unit).value)
+    }
+
     @Test fun savesOnlyDisplayFieldsAndDistinguishesEmptyFromMissing() = runTest {
         val replies = ArrayDeque(listOf(response, """{"topics":[{}]}""", """{"topics":[]}"""))
         HttpClient(MockEngine { respond(replies.removeFirst()) }).use { http ->
