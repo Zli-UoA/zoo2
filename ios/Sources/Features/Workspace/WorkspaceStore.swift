@@ -81,7 +81,7 @@ final class WorkspaceStore {
         guard let screen = pendingCapture else { return }
         pendingCapture = nil
         switch screen {
-        case "01-channels": selectedTab = .channels
+        case "01-channels", "17-channels-theme-topics": selectedTab = .channels
         case "11-unsupported-media", "02-conversation", "03-conversation-dark", "04-channel-details", "10-attachment-size", "12-blocked-attachment", "13-encrypted-video":
             guard let channel = channels.first(where: { $0.id == PreviewChatClient.channelID }) else { return }
             selectedTab = .channels
@@ -148,6 +148,14 @@ final class WorkspaceStore {
     /// 応答待ちのピン留め・解除。応答を待たずに一覧へ反映し、応答（成功・失敗とも）で外す。
     @ObservationIgnored private var pendingPin: (id: String, pinned: Bool)?
     private var hasLoadedPins = false
+    /// テーマトピック（チャンネルのカテゴリ）。取得に失敗しても、最後に分かった一覧を使い続ける。
+    private(set) var themeTopics: [ThemeTopic] = []
+    private var hasFetchedThemeTopics = false
+    /// 進行中の取得。呼び出し元（前面復帰の `.task` など）が取り消されても、取得そのものは続けて結果を反映する。
+    @ObservationIgnored private var themeTopicsTask: (id: UUID, task: Task<Void, Never>)?
+    /// 取得中に届いた要求。完了後に 1 回だけ取り直す（取得前に始まった管理者の変更を取りこぼさない）。
+    @ObservationIgnored private var themeTopicsReloadPending = false
+    let themeTopicFolders: ThemeTopicFolderState
     private(set) var channelMembers: [String: [Person]] = [:]
     private(set) var memberErrors: [String: String] = [:]
     private var memberRequests: [String: Task<Void, Never>] = [:]
@@ -244,6 +252,7 @@ final class WorkspaceStore {
         images = RemoteImageStore(namespace: client.serverURL + "|" + user.id, disk: imageDisk, session: imageSession)
         self.calls = calls ?? CallStore(client: client, userID: user.id)
         recentEmojis = RecentEmojiStore(server: client.serverURL, userID: user.id, defaults: recentEmojiDefaults)
+        themeTopicFolders = ThemeTopicFolderState(server: client.serverURL, userID: user.id, defaults: recentEmojiDefaults)
         // 端末に保存するのは本番（標準の UserDefaults）だけ。テストの注入先では保存しない。
         emojiCatalogStore = recentEmojiDefaults === UserDefaults.standard
             ? EmojiCatalogStore(server: client.serverURL, userID: user.id) : nil
@@ -533,17 +542,21 @@ final class WorkspaceStore {
 
     func run() async {
         if !hasLoaded {
+            // 一覧全体の控えを読めたときは、テーマトピックの控えも読み済み（同じキーを読み直さない）。
+            var restoredWorkspace = false
             do {
                 let epoch = channelGeneration
                 if let cached = try await client.cachedWorkspace(), active, !hasLoaded, !Task.isCancelled,
                    channelGeneration == epoch {
                     if let pins = cached.pins { applyPins(pins) }
+                    if let topics = cached.themeTopics, !hasFetchedThemeTopics { themeTopics = topics.validTopics }
                     channels = cached.channels.filter { $0.deleted_at == nil }.map { applyingDowngradeCheck($0) }.sorted { $0.channel_name.localizedStandardCompare($1.channel_name) == .orderedAscending }
                     people = Dictionary(cached.people.map { ($0.id, $0) }, uniquingKeysWith: { _, new in new })
                     unread = Set(cached.readStates.filter(\.has_unread).map(\.channel_id))
                     readStateRevision = UUID()
                     applyListedMemberships(cached.readStates)
                     hasLoaded = true
+                    restoredWorkspace = true
                     onPeopleChanged?()
                 } else if let cachedPeople = try await client.cachedPeople(), active, !hasLoaded, !Task.isCancelled,
                           channelGeneration == epoch {
@@ -551,6 +564,7 @@ final class WorkspaceStore {
                     onPeopleChanged?()
                 }
             } catch { report(error) }
+            if !restoredWorkspace { await restoreCachedThemeTopics() }
         }
         while active, !Task.isCancelled {
             await refresh()
@@ -624,6 +638,55 @@ final class WorkspaceStore {
             guard active, !Task.isCancelled, !(error is CancellationError) else { return }
             if case ZooError.expiredSession = error { onExpiredSession?() }
             else { readUpdateError = "「\(name(for: channel))」を既読にできませんでした。もう一度お試しください。" }
+        }
+    }
+
+    /// 保存済みのテーマトピックで、取得を待たずにフォルダへ分ける。
+    /// 共有ユーザーなど他の控えがなく一覧を復元できなかったときも、テーマトピックだけは使う。
+    /// 取得済みの結果は、古い控えで上書きしない。
+    func restoreCachedThemeTopics() async {
+        guard active, !hasFetchedThemeTopics, themeTopics.isEmpty, !Task.isCancelled else { return }
+        let token = sessionToken
+        guard let cached = try? await client.cachedThemeTopics(), active, sessionToken == token,
+              !Task.isCancelled, !hasFetchedThemeTopics, themeTopics.isEmpty else { return }
+        themeTopics = cached.validTopics
+    }
+
+    /// テーマトピックを読み直す。前面に戻ったときと、一覧を引っ張って更新したときに呼ぶ（Web の表示切替・Android の再接続と同じ契機）。
+    /// 変更は管理者の操作に限られるため、定期的には取り直さない。
+    func loadThemeTopics() async {
+        guard active else { return }
+        if let running = themeTopicsTask {
+            themeTopicsReloadPending = true
+            await running.task.value
+            return
+        }
+        let token = sessionToken
+        let id = UUID()
+        // 本体の終わりで自分の登録だけを外す。ループの条件から解除までに中断点が無いため、
+        // 終了前に届いた要求は次の反復で、終了後に届いた要求は新しい取得で扱う。
+        let task = Task { [weak self] in
+            guard let self else { return }
+            defer { if themeTopicsTask?.id == id { themeTopicsTask = nil } }
+            repeat {
+                themeTopicsReloadPending = false
+                await fetchThemeTopics(token: token)
+            } while themeTopicsReloadPending && active && sessionToken == token && !Task.isCancelled
+        }
+        themeTopicsTask = (id, task)
+        await task.value
+    }
+
+    private func fetchThemeTopics(token: UUID) async {
+        do {
+            let registry = try await client.themeTopics()
+            guard active, sessionToken == token, !Task.isCancelled else { return }
+            themeTopics = registry.validTopics
+            hasFetchedThemeTopics = true
+        } catch {
+            guard active, sessionToken == token, !Task.isCancelled else { return }
+            // 取得の失敗で参加中のチャンネルやフォルダを隠さない。セッション切れだけは伝える。
+            if case ZooError.expiredSession = error { report(error) }
         }
     }
 
@@ -1413,6 +1476,8 @@ final class WorkspaceStore {
         search.shutdown()
         pinnedChannelIDs = []; pinsError = nil; channelMembers = [:]; memberErrors = [:]
         pinsVersion = nil; pinUpdateError = nil; confirmedPinIDs = []; pendingPin = nil
+        themeTopics = []; hasFetchedThemeTopics = false
+        themeTopicsTask?.task.cancel(); themeTopicsTask = nil; themeTopicsReloadPending = false
         memberRevisions = [:]
         channels = []
         channelWrites = [:]

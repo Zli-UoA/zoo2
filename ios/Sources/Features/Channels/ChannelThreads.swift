@@ -113,6 +113,8 @@ final class ChannelThreads {
 struct ChannelThreadRows: View {
     let store: ChannelThreads
     let channelID: String
+    /// テーマトピックのフォルダの中では、チャンネルの行と同じだけ右へ下げる。
+    var indent: CGFloat = 0
     let openThread: (String) -> Void
 
     var body: some View {
@@ -131,7 +133,7 @@ struct ChannelThreadRows: View {
                 .frame(minHeight: 44).contentShape(Rectangle())
             }
             .buttonStyle(.plain)
-            .listRowInsets(EdgeInsets(top: 0, leading: 12, bottom: 0, trailing: 12))
+            .listRowInsets(EdgeInsets(top: 0, leading: 12 + indent, bottom: 0, trailing: 12))
             .accessibilityIdentifier("channel-thread-\(thread.id)")
         }
     }

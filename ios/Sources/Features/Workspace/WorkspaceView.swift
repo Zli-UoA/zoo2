@@ -158,6 +158,9 @@ struct WorkspaceView: View {
             if scenePhase == .active { await workspace.runPins() }
         }
         .task(id: scenePhase) {
+            if scenePhase == .active { await workspace.loadThemeTopics() }
+        }
+        .task(id: scenePhase) {
             if scenePhase == .active { await workspace.channelNotifications.run() }
         }
         .task(id: scenePhase) {

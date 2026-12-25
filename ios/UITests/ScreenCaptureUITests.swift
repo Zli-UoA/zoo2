@@ -28,6 +28,7 @@ final class ScreenCaptureUITests: XCTestCase {
             ("12-blocked-attachment", { $0.staticTexts["この種類のファイルは開けません。"] }),
             ("13-encrypted-video", { $0.buttons["動画を再生：確認用.mp4"] }),
             ("16-encrypt-dm-confirm", { $0.buttons["dm-recipient-44444444-4444-4444-8444-444444444444"] }),
+            ("17-channels-theme-topics", { $0.buttons["theme-topic-開発-"] }),
         ]
         XCTAssertEqual(Set(screens.map(\.name)).count, screens.count)
         for (name, ready) in screens {
@@ -81,6 +82,21 @@ final class ScreenCaptureUITests: XCTestCase {
                 XCTAssertEqual(encryption.value as? String, "1")
                 app.buttons["start-dm"].tap()
                 XCTAssertTrue(app.alerts["このDMを暗号化しますか？"].waitForExistence(timeout: 5))
+            }
+            if name == "17-channels-theme-topics" {
+                // 開閉は端末に保存されるため、前回の実行の状態によらず「開発部」を開き「広報」を閉じる。
+                let development = app.buttons["theme-topic-開発-"]
+                if development.value as? String == "折り畳み中" { development.tap() }
+                let publicity = app.buttons["theme-topic-広報-"]
+                XCTAssertTrue(publicity.waitForExistence(timeout: 5))
+                if publicity.value as? String == "展開中" { publicity.tap() }
+                XCTAssertEqual(publicity.value as? String, "折り畳み中")
+                XCTAssertTrue(app.buttons["channel-bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbb01"].waitForExistence(timeout: 5))
+                // 閉じたフォルダでも未読のチャンネルは出し、既読のチャンネルは隠す。
+                XCTAssertTrue(app.buttons["channel-bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbb04"].exists)
+                let readChannel = app.buttons["channel-bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbb05"]
+                let hidden = XCTNSPredicateExpectation(predicate: NSPredicate(format: "exists == false"), object: readChannel)
+                XCTAssertEqual(XCTWaiter().wait(for: [hidden], timeout: 5), .completed)
             }
             try capture(app, name: name)
             if name == "14-call-video-zoom" {

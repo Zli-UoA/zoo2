@@ -104,6 +104,9 @@ final class PreviewChatClient: ChatClient {
                 expires_at: Date.now.addingTimeInterval(30).ISO8601Format())]
         }
         allChannels.append(Channel(id: Self.discoverableID, channel_name: "雑談", is_private: false, is_dm: false))
+        if Self.showsThemeTopics {
+            allChannels += Self.themeTopicChannels.map { Channel(id: $0.id, channel_name: $0.name, is_private: false, is_dm: false) }
+        }
         if failNextPin {
             allChannels += (1...30).map { Channel(id: UUID().uuidString.lowercased(), channel_name: "開発\($0)", is_private: false, is_dm: false) }
         }
@@ -534,8 +537,28 @@ final class PreviewChatClient: ChatClient {
         return previewReadState(channelID)
     }
     private func previewReadState(_ channelID: String) -> ChannelReadState {
-        ChannelReadState(channel_id: channelID, has_unread: channelID == Self.channelID && readPositions[channelID] == nil,
-                         last_read_at: readPositions[channelID])
+        let unread = channelID == Self.channelID || (Self.showsThemeTopics && Self.themeTopicUnreadIDs.contains(channelID))
+        return ChannelReadState(channel_id: channelID, has_unread: unread && readPositions[channelID] == nil,
+                                last_read_at: readPositions[channelID])
+    }
+
+    /// テーマトピック（カテゴリ）のフォルダを確認する固定データ。
+    static var showsThemeTopics: Bool {
+        ProcessInfo.processInfo.arguments.contains("--uitesting-theme-topics")
+            || ProcessInfo.processInfo.arguments.contains("--capture-screen=17-channels-theme-topics")
+    }
+    static let themeTopicChannels: [(id: String, name: String)] = [
+        ("bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbb01", "開発-ios"),
+        ("bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbb02", "開発-android"),
+        ("bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbb03", "開発-web"),
+        ("bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbb04", "広報-告知"),
+        ("bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbb05", "広報-sns"),
+    ]
+    static let themeTopicUnreadIDs: Set<String> = ["bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbb03", "bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbb04"]
+
+    func themeTopics() async throws -> ThemeTopicRegistry {
+        ThemeTopicRegistry(topics: Self.showsThemeTopics
+            ? [ThemeTopic(prefix: "開発-", name: "開発部"), ThemeTopic(prefix: "広報-", name: "広報")] : [])
     }
     /// UI テスト用の BlurHash。実際の画像とは無関係で、枠の表示確認にだけ使う。
     static let previewBlurHash = "LEHV6nWB2yk8pyo0adR*.7kCMdnj"
