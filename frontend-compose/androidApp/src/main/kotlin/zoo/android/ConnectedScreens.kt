@@ -752,9 +752,12 @@ internal fun ConnectedScreens(
         session.config.apiBaseUrl, session.config.userId, saver = androidx.compose.foundation.lazy.LazyListState.Saver,
     ) { androidx.compose.foundation.lazy.LazyListState() }
     // チャンネル一覧の「未読のみ」も、スクロール位置と同じくアカウント単位で持つ（端末には保存しない）。
-    // 未読は、既読位置を取得できたか、取得に失敗しても端末に控えた既読位置があれば確定とみなす（オフラインでも使える）。
-    val unreadReady = session.hasVerifiedReadPositions ||
-        (session.channelReadPositionsChecked && session.channelReadPositions.isNotEmpty())
+    // 未読は、既読位置を取得できたか、取得に失敗した・オフラインで取得できないときに端末に控えた既読位置があれば確定とみなす。
+    // 一度確定したら同じセッションでは戻さない（オフラインから復帰した直後の取得中に、絞り込みが外れないようにする）。
+    var unreadReadyOnce by remember(session) { mutableStateOf(false) }
+    val unreadReady = unreadReadyOnce || session.hasVerifiedReadPositions ||
+        ((session.channelReadPositionsChecked || !env.online) && session.channelReadPositions.isNotEmpty())
+    SideEffect { if (unreadReady) unreadReadyOnce = true }
     val unreadOnlyChannels = androidx.compose.runtime.saveable.rememberSaveable(session.config.apiBaseUrl, session.config.userId) {
         mutableStateOf(false)
     }

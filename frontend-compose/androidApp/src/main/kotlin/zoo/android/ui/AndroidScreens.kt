@@ -233,7 +233,10 @@ internal sealed interface AndroidScreen {
         val themeTopics: List<ThemeTopic> = emptyList(),
         /** 会話・スレッドと一覧を並べているときの親チャンネル。 */
         val openChannelId: String? = null,
-        /** 既読位置を取得し終え、[ChannelItem.unread] が確定した（起動直後のキャッシュ表示や初回取得の前は false）。 */
+        /**
+         * [ChannelItem.unread] が確定した。既読位置を取得できたか、取得に失敗した・オフラインのときに端末に控えた既読位置があれば true。
+         * 起動直後のキャッシュ表示や、控えのない初回取得の前は false。
+         */
         val unreadReady: Boolean = true,
     ) : AndroidScreen
     data class Notifications(val items: List<InboxItem>, val nextCursor: String? = null, val loadFailed: Boolean = false, val appendFailed: Boolean = false) : AndroidScreen
