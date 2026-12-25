@@ -286,7 +286,21 @@ internal class ConnectedScreenState(
         }
     var inputMenu by mutableStateOf<InputTool?>(null)
     var memberToRemove by mutableStateOf<SelectionItem?>(null)
-    private var pins by mutableStateOf<List<String>>(emptyList())
+    /** サーバーで確定したピン留め。起動直後は端末の控えを入れ、取得・書き込みの応答で上書きする。 */
+    private var confirmedPins by mutableStateOf(ChannelPinState(emptyList(), 0))
+    /** 控えでなく、サーバーの応答を採用したか。採用前は、控えより古い版の応答でも採用する。 */
+    private var pinsFromServer = false
+    private var pinCacheRead = false
+    /** 応答待ちのピン留め・解除。応答を待たずに一覧へ反映する。 */
+    private var pendingPins by mutableStateOf<List<PendingPin>>(emptyList())
+    private var pinOperationSeq = 0L
+    /** ピンの書き込みを 1 件ずつ順に送る。応答もサーバーの処理順に届き、重ねた操作と食い違わない。 */
+    private val pinWriteLock = Mutex()
+    /** 控えの保存を直列にする。古い版の保存が、新しい版の保存を追い越して上書きしないようにする。 */
+    private val pinCacheLock = Mutex()
+    /** 端末の控えに保存できた最後の状態。保存に失敗した状態は入れない（次の採用で保存し直す）。 */
+    private var persistedPins: ChannelPinState? = null
+    private val pins: List<String> get() = pinsWithPending(confirmedPins.ids, pendingPins)
     private data class DmSelection(val members: Set<String>, val encrypted: Boolean)
     private val pendingDms = mutableStateMapOf<DmSelection, Row>()
 
@@ -1341,9 +1355,69 @@ internal class ConnectedScreenState(
         return zoo.completionAt(draft.text, selection?.end ?: draft.text.length)?.takeIf { it.kind == "mention" }
     }
 
+    private val pinCacheKey get() = channelPinCacheKey(app.config.apiBaseUrl, app.config.userId)
+
+    /** 前回サーバーで確定したピン留めを、取得を待たずに出す。サーバーの応答を採用済みなら使わない。 */
+    suspend fun loadCachedPins() {
+        if (pinCacheRead) return
+        pinCacheRead = true
+        val cached = try { platform.readCache(pinCacheKey) }
+            catch (cancelled: CancellationException) { throw cancelled }
+            catch (_: Exception) { null }
+        val state = cached?.let(::decodeChannelPinCache) ?: return
+        if (!pinsFromServer) {
+            confirmedPins = state
+            persistedPins = state
+        }
+    }
+
     suspend fun refreshPins() {
-        pins = app.api.request("/api/channel-pins").jsonObject.array("pins").rows()
-            .filterNot { it.flag("archived") }.map { it.text("channel_id") }
+        channelPinState(app.api.request("/api/channel-pins"))?.let { adoptPins(it) }
+    }
+
+    /** 応答を採用する。並行した取得や書き込みの応答が前後しても、古い版で巻き戻さない。 */
+    private suspend fun adoptPins(state: ChannelPinState) {
+        if (pinsFromServer && state.version < confirmedPins.version) return
+        pinsFromServer = true
+        confirmedPins = state
+        pinCacheLock.withLock {
+            // 待っている間に新しい版を採用していたら、その版を保存する（古い版で上書きしない）。
+            val latest = confirmedPins
+            if (latest == persistedPins) return@withLock
+            try {
+                platform.writeCache(pinCacheKey, encodeChannelPinCache(latest))
+                persistedPins = latest
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (_: Exception) {
+            }
+        }
+    }
+
+    /** 応答を待たずに一覧へ反映してから送る。失敗したら重ねた操作を外して元の並びに戻す。 */
+    private fun setChannelPinned(channelId: String, pinned: Boolean) {
+        if (!platform.env.online) {
+            app.toast = app.t("common.errors.network")
+            return
+        }
+        val operation = PendingPin(++pinOperationSeq, channelId, pinned)
+        pendingPins = pendingPins + operation
+        app.scope.launch {
+            try {
+                pinWriteLock.withLock {
+                    val response = if (pinned) app.api.request("/api/channel-pins", "POST", obj("channel_id" to channelId))
+                        else app.api.request("/api/channel-pins/${channelId.encodeURLParameter()}", "DELETE")
+                    val state = channelPinState(response)
+                    if (state != null) adoptPins(state) else refreshPins()
+                }
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (_: Exception) {
+                app.toast = app.t("common.errors.network")
+            } finally {
+                pendingPins = pendingPins.filterNot { it.id == operation.id }
+            }
+        }
     }
 
     var themeTopics by mutableStateOf(startupThemeTopics)
@@ -2036,11 +2110,7 @@ internal class ConnectedScreenState(
                 }
                 action.id in setOf("thread-join", "thread-unarchive") ->
                     app.thread?.let { id -> request { loadThread(id, action.id.removePrefix("thread-")) } }
-                action.id in setOf("pin", "unpin") && channel != null -> request {
-                    if (action.id == "pin") app.api.request("/api/channel-pins", "POST", obj("channel_id" to channelId))
-                    else app.api.request("/api/channel-pins/${channelId.encodeURLParameter()}", "DELETE")
-                    refreshPins()
-                }
+                action.id in setOf("pin", "unpin") && channel != null -> setChannelPinned(channelId, action.id == "pin")
                 action.id.startsWith("notification:") && channel != null -> {
                     val level = action.id.substringAfter(':')
                     // 設定行が届く前に現在値を確定できないので、書き込みもしない（Web と同じ）。
