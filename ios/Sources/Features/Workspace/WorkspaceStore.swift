@@ -147,7 +147,10 @@ final class WorkspaceStore {
     /// テーマトピック（チャンネルのカテゴリ）。取得に失敗しても、最後に分かった一覧を使い続ける。
     private(set) var themeTopics: [ThemeTopic] = []
     private var hasFetchedThemeTopics = false
-    private var themeTopicsLoading = false
+    /// 進行中の取得。呼び出し元（前面復帰の `.task` など）が取り消されても、取得そのものは続けて結果を反映する。
+    @ObservationIgnored private var themeTopicsTask: Task<Void, Never>?
+    /// 取得中に届いた要求。完了後に 1 回だけ取り直す（取得前に始まった管理者の変更を取りこぼさない）。
+    @ObservationIgnored private var themeTopicsReloadPending = false
     let themeTopicFolders: ThemeTopicFolderState
     private(set) var channelMembers: [String: [Person]] = [:]
     private(set) var memberErrors: [String: String] = [:]
@@ -633,10 +636,25 @@ final class WorkspaceStore {
     /// テーマトピックを読み直す。前面に戻ったときと、一覧を引っ張って更新したときに呼ぶ（Web の表示切替・Android の再接続と同じ契機）。
     /// 変更は管理者の操作に限られるため、定期的には取り直さない。
     func loadThemeTopics() async {
-        guard active, !themeTopicsLoading else { return }
-        themeTopicsLoading = true
-        defer { themeTopicsLoading = false }
+        guard active else { return }
+        if let running = themeTopicsTask {
+            themeTopicsReloadPending = true
+            await running.value
+            return
+        }
         let token = sessionToken
+        let task = Task {
+            repeat {
+                themeTopicsReloadPending = false
+                await fetchThemeTopics(token: token)
+            } while themeTopicsReloadPending && active && sessionToken == token && !Task.isCancelled
+        }
+        themeTopicsTask = task
+        await task.value
+        if themeTopicsTask == task { themeTopicsTask = nil }
+    }
+
+    private func fetchThemeTopics(token: UUID) async {
         do {
             let registry = try await client.themeTopics()
             guard active, sessionToken == token, !Task.isCancelled else { return }
@@ -1414,6 +1432,7 @@ final class WorkspaceStore {
         pinnedChannelIDs = []; pinsError = nil; channelMembers = [:]; memberErrors = [:]
         pinsVersion = nil; pinUpdateError = nil
         themeTopics = []; hasFetchedThemeTopics = false
+        themeTopicsTask?.cancel(); themeTopicsTask = nil; themeTopicsReloadPending = false
         memberRevisions = [:]
         channels = []
         channelWrites = [:]
