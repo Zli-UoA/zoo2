@@ -33,6 +33,30 @@ class ConversationScrollTest {
     private val channel = AndroidScreen.Conversation("dev", "開発", "", entries, InputState())
 
     @Test
+    fun replacingAMentionDropsOldSuggestionsAndOffersOnlyCurrentMembers() {
+        val candidates = MentionCandidates(listOf(
+            zoo.obj("id" to "1", "user_name" to "alice"),
+            zoo.obj("id" to "2", "user_name" to "bob"),
+            zoo.obj("id" to "3", "user_name" to "bobby"),
+        ), setOf("1", "2"))
+        var draft by mutableStateOf(InputState(mentionCandidates = candidates))
+        var picked: String? = null
+        ui.setContent {
+            ConversationInput(draft, AndroidColors(false), textChanged = { draft = draft.copy(text = it) },
+                onSelection = { draft = draft.copy(selection = it) }, onTool = {}, onMention = { picked = it })
+        }
+        val field = ui.onNode(hasSetTextAction())
+        field.performTextInput("@ali")
+        ui.waitUntil(5_000) { ui.onAllNodesWithText("@alice").fetchSemanticsNodes().isNotEmpty() }
+        field.performTextReplacement("@bo")
+        ui.onNodeWithText("@alice").assertDoesNotExist()
+        ui.waitUntil(5_000) { ui.onAllNodesWithText("@bob").fetchSemanticsNodes().isNotEmpty() }
+        ui.onNodeWithText("@bobby").assertDoesNotExist()
+        ui.onNodeWithText("@bob").performClick()
+        ui.runOnIdle { assertEquals("bob", picked) }
+    }
+
+    @Test
     fun firstHistoryPageWaitsForTheUnreadPositionBeforeShowingMessages() {
         val reported = mutableListOf<String>()
         var screen by mutableStateOf(channel.copy(

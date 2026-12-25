@@ -70,6 +70,9 @@ import androidx.compose.ui.text.TextRange
 import androidx.compose.ui.text.input.TextFieldValue
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.withContext
 import zoo.ComposerFormat
 import zoo.applyComposerFormat
 import zoo.codePointCount
@@ -81,7 +84,7 @@ internal interface TimelineInput {
     fun current(): InputState
 }
 
-internal data class InputState(val text: String = "", override val expanded: Boolean = false, val canSend: Boolean = true, val hasAttachments: Boolean = false, val mentions: List<zoo.CompletionOption> = emptyList(),
+internal data class InputState(val text: String = "", override val expanded: Boolean = false, val canSend: Boolean = true, val hasAttachments: Boolean = false, val mentionCandidates: MentionCandidates? = null,
     val selection: TextRange? = null, val files: List<Pair<String, String>> = emptyList(), val live: Boolean = false, val focusRequest: Int = 0,
     /** 暗号化チャンネルの送信画面の表示（増えた配布先と、鍵を配れない相手。#565）。何もなければ空。 */
     val notices: List<String> = emptyList(),
@@ -97,6 +100,29 @@ internal data class InputState(val text: String = "", override val expanded: Boo
     val characterLimit: Int = 40_000,
 ) : TimelineInput {
     override fun current() = this
+}
+
+internal class MentionCandidates(val users: List<zoo.Row>, val memberIds: Set<String>)
+
+internal fun InputState.mentionRange(): zoo.CompletionRange? {
+    if (selection?.collapsed == false || '@' !in text) return null
+    return zoo.completionAt(text, selection?.end ?: text.length)?.takeIf { it.kind == "mention" }
+}
+
+@Composable
+private fun mentionOptions(state: InputState): List<zoo.CompletionOption> {
+    val candidates = state.mentionCandidates ?: return emptyList()
+    if (state.selection?.collapsed == false || '@' !in state.text) return emptyList()
+    // 入力が変わった時点で古い候補を外し、連続入力が落ち着いてから最新の候補だけを表示する。
+    return key(candidates, state.text, state.selection) {
+        val options by produceState(emptyList<zoo.CompletionOption>()) {
+            delay(60)
+            value = withContext(Dispatchers.Default) {
+                zoo.completionOptions(state.mentionRange(), candidates.users, candidates.memberIds)
+            }
+        }
+        options
+    }
 }
 
 internal enum class InputTool { Attach, Emoji, Send, Expand }
@@ -144,7 +170,7 @@ internal fun ConversationInput(
     var focused by remember { mutableStateOf(false) }
     var dismissed by remember(state.text, state.selection) { mutableStateOf(false) }
     var selectedOption by remember(state.text, state.selection) { mutableIntStateOf(0) }
-    val options = state.mentions.takeIf { focused && !dismissed && value.composition == null }.orEmpty()
+    val options = if (focused && !dismissed && value.composition == null) mentionOptions(state) else emptyList()
     val activeOption = selectedOption.coerceAtMost(options.lastIndex.coerceAtLeast(0))
     var suggestionsVisible by remember { mutableStateOf(false) }
     val full = state.expanded
