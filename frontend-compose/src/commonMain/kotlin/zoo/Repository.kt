@@ -381,7 +381,7 @@ class SyncedTable(
                 merged.values.toList()
             }
             .stateIn(tableScope, SharingStarted.Eagerly, initialRows)
-    val loading = MutableStateFlow(true)
+    val loading = MutableStateFlow(onDemand || initialRows.isEmpty())
     val error = MutableStateFlow<Throwable?>(null)
     private val initialSyncCompleted = MutableStateFlow(false)
     val initialSyncReady: StateFlow<Boolean> = initialSyncCompleted.asStateFlow()
@@ -1155,11 +1155,14 @@ class Repository(
     private val http: HttpClient,
     private val scope: CoroutineScope,
     private val synchronize: Boolean = true,
+    initialChannels: List<Row> = emptyList(),
+    initialUsers: List<Row> = emptyList(),
+    initialMembers: List<Row> = emptyList(),
 ) {
     val api = ZooApi(config, platform, http)
-    val channels = SyncedTable("channels", config, platform, http, scope, synchronize = synchronize)
-    val users = SyncedTable("users", config, platform, http, scope, synchronize = synchronize)
-    val members = SyncedTable("channel_users", config, platform, http, scope, synchronize = synchronize)
+    val channels = SyncedTable("channels", config, platform, http, scope, synchronize = synchronize, initialRows = initialChannels)
+    val users = SyncedTable("users", config, platform, http, scope, synchronize = synchronize, initialRows = initialUsers)
+    val members = SyncedTable("channel_users", config, platform, http, scope, synchronize = synchronize, initialRows = initialMembers)
     val notificationSettings = SyncedTable("channel_notification_settings", config, platform, http, scope, synchronize = synchronize)
     val notifications = SyncedTable("notifications", config, platform, http, scope, synchronize = synchronize)
     private val dynamic = mutableMapOf<Pair<String, String>, SyncedTable>()
