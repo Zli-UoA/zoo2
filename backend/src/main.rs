@@ -29,6 +29,7 @@ async fn main() -> anyhow::Result<()> {
     backend::push::worker::validate_api()?;
     integrations.configure_api(&config)?;
 
+    backend::storage::configure_https_proxy()?;
     backend::emoji_service::service_url()?;
     let call_sfu =
         citadel_calls::call_sfu::CallSfuConfig::from_env().map_err(|e| anyhow::anyhow!(e))?;

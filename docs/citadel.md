@@ -522,6 +522,6 @@ DB の権限も併用する。
 
 - Push は [専用ワーカーの切り替え](notify-worker.md)を参照。通知 inbox と設定は Notify が所有し、Electric の認可は backend が担当する。
 - Slack の [取り込みと専用ロールの切り替え](slack-core.md) は既存のキューと対応表を引き継ぐ。
-- [App/ZAP の失効判定と連合の分離](federation-isolation.md)を参照。同期取得と署名鍵の分離には専用配備に加えて FEDERATION_WORKER_SOCKET と DB ロールの設定が必要。
+- [App/ZAP の失効判定と連合の分離](federation-isolation.md)を参照。同期取得と署名鍵の分離では、専用配備に加えて DB ロールと連合 RPC を設定する。別 Pod では専用の相互 TLS を使う。
 
 Lilac は対象外。クライアント、公開 API 契約、Shape、アプリケーション SQL の内容は変更しない。
