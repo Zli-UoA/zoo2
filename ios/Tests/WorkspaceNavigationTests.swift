@@ -237,16 +237,20 @@ struct WorkspaceNavigationTests {
         #expect(!workspace.updatingPin && workspace.pinsError == nil && workspace.pinUpdateError == nil)
     }
 
-    @Test("ピン留めは保存の応答を待たずに一覧へ出し、失敗したら元に戻す")
-    func showsPinBeforeTheWriteAnswers() async throws {
+    @Test("ピン留め・解除は保存の応答を待たずに一覧へ反映し、失敗したら元に戻す", arguments: [true, false])
+    func showsPinChangeBeforeTheWriteAnswers(pinning: Bool) async throws {
         let harness = try ChatHarness()
         defer { harness.close() }
         let channel = Channel(id: "22222222-2222-4222-8222-222222222222", channel_name: "ピン対象", is_private: false, is_dm: false)
         let workspace = WorkspaceStore(client: harness.client, user: Person(id: "you", user_name: "you", display_name: "あなた"), recentEmojiDefaults: nil)
         defer { workspace.shutdown() }
         workspace.addAndOpen(channel)
-        harness.stub { _ in (200, [:], Data(#"{"pins":[],"version":1}"#.utf8)) }
+        let initial = pinning ? #"{"pins":[],"version":1}"#
+            : #"{"pins":[{"channel_id":"22222222-2222-4222-8222-222222222222","position":0}],"version":1}"#
+        harness.stub { _ in (200, [:], Data(initial.utf8)) }
         await workspace.loadPins()
+        let before = workspace.pinnedChannelIDs
+        try #require(before == (pinning ? [] : [channel.id]))
         let started = AsyncStream<Void>.makeStream(), release = AsyncStream<Void>.makeStream()
         defer { started.continuation.finish(); release.continuation.finish() }
         harness.stub { _ in
@@ -254,14 +258,18 @@ struct WorkspaceNavigationTests {
             for await _ in release.stream { break }
             return (500, [:], Data(#"{"error":"failed"}"#.utf8))
         }
-        let pending = Task { await workspace.setChannelPinned(channel, pinned: true) }
+        let pending = Task {
+            // 通信せずに終わっても、待っている側を止めない。
+            defer { started.continuation.finish() }
+            await workspace.setChannelPinned(channel, pinned: pinning)
+        }
         defer { pending.cancel() }
         var iterator = started.stream.makeAsyncIterator()
         try #require(await iterator.next() != nil)
-        #expect(workspace.pinnedChannelIDs == [channel.id])
+        #expect(workspace.pinnedChannelIDs == (pinning ? [channel.id] : []))
         release.continuation.finish()
         await pending.value
-        #expect(workspace.pinnedChannelIDs.isEmpty)
+        #expect(workspace.pinnedChannelIDs == before)
         #expect(workspace.pinUpdateError != nil)
     }
 
