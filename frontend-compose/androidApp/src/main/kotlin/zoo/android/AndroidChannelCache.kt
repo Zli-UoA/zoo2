@@ -19,6 +19,8 @@ internal data class CachedChannelList(
     val channels: List<Row>,
     val users: Map<String, Row>,
     val memberships: List<Row>,
+    /** 最後に取得できたテーマトピック。一覧と同じ時点で読み、最初の表示からフォルダに分ける。 */
+    val themeTopics: List<ThemeTopic> = emptyList(),
     /** 前回サーバーで確定したピン留め（`ConnectedScreenState` が保存した控え）。 */
     val pins: List<String> = emptyList(),
 ) {
@@ -39,7 +41,13 @@ internal class AndroidChannelCache(private val context: Context, private val acc
     }.getOrDefault(emptyList())
 
     fun channels(): CachedChannelList =
-        CachedChannelList(rows("channels"), rows("users").associateBy { it.text("id") }, rows("channel_users"), pins())
+        CachedChannelList(
+            rows("channels"), rows("users").associateBy { it.text("id") }, rows("channel_users"), themeTopics(), pins(),
+        )
+
+    private fun themeTopics(): List<ThemeTopic> = runCatching {
+        cache.read(themeTopicCacheKey(account.server, account.userId))?.let { themeTopicsFrom(json.parseToJsonElement(it)) }
+    }.getOrNull().orEmpty()
 
     /** オフライン起動やセッションの復元中の一覧にも、接続後と同じピンの節を出す。 */
     private fun pins(): List<String> = runCatching {
