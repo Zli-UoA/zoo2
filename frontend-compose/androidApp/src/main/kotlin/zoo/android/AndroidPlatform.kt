@@ -63,7 +63,7 @@ internal fun accountImageDirectory(context: android.content.Context, base: Strin
 internal data class SavedHomeDisplay(
     val home: SavedHome?,
     val instanceColors: Map<String, Int>,
-    /** 最後に取得できたテーマトピック。起動中の一覧と、接続後の最初の表示に使う。 */
+    /** 最後に取得できたテーマトピック。接続後の最初の表示に使う（起動中の一覧は `AndroidChannelCache` が一覧と同時に読む）。 */
     val themeTopics: List<zoo.android.ui.ThemeTopic> = emptyList(),
 )
 
