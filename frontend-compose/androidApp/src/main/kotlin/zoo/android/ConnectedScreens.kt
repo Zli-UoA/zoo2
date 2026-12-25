@@ -669,6 +669,8 @@ internal fun ConnectedScreens(
         state.feedScreenRevision, state.profileReloadRequest, env.online, env.visible) {
         if (env.online && env.visible) state.refreshActiveProfile()
     }
+    // 前回のピン留めを端末の控えから先に出す。オフラインでも、同期を待たずにピンの節が出る。
+    LaunchedEffect(state) { state.loadCachedPins() }
     LaunchedEffect(route, env.online, env.visible) {
         if (env.online && env.visible) try { state.refreshPins() }
         catch (cancelled: CancellationException) { throw cancelled }
