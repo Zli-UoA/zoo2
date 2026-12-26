@@ -61,7 +61,7 @@ class ConversationBubblesTest {
                 // FCM omits privacy flags, even when the last synchronized channel was public.
                 assertEquals("Zoo", shortcut.shortLabel)
                 assertEquals(target.id, shortcut.id)
-                assertContains(shortcut.categories.orEmpty(), "works.zli.zoo.category.CONVERSATION")
+                assertFalse("works.zli.zoo.category.CONVERSATION" in shortcut.categories.orEmpty())
                 assertEquals(shortcut.id, notice.shortcutId)
                 assertEquals(shortcut.locusId, notice.locusId)
                 val bubble = assertNotNull(notice.bubbleMetadata)
@@ -86,14 +86,29 @@ class ConversationBubblesTest {
         }
         open()
         assertEquals("general", shortcuts.single().shortLabel)
+        assertContains(shortcuts.single().categories.orEmpty(), "works.zli.zoo.category.CONVERSATION")
         assertEquals(ConversationTarget(binding, channel).id, shortcuts.single().id)
         assertEquals(0, shortcuts.single().rank)
         open("is_nsfw" to true)
         assertEquals("Zoo", shortcuts.single().shortLabel)
+        assertFalse("works.zli.zoo.category.CONVERSATION" in shortcuts.single().categories.orEmpty())
         open("encrypted" to true)
         assertEquals("Zoo", shortcuts.single().shortLabel)
         open("deleted_at" to "2026-12-01")
         assertTrue(shortcuts.isEmpty())
+    }
+
+    @Test fun aGroupNotificationKeepsTheMemberNamesFromTheConversationList() {
+        val target = send("dm:group:friends")
+        val users = listOf(obj("id" to "b", "user_name" to "Bob"), obj("id" to "a", "display_name" to "Alice"))
+        val members = listOf(user, "b", "a").map { obj("channel_id" to target.channel, "user_id" to it) }
+        val title = groupShortcutTitle(target.channel, user, "en", users, members)
+        Notification.Builder(context, "zoo.channel").conversation(context, binding, obj("channel_id" to target.channel),
+            null, hidden = false, groupTitle = title)
+        assertEquals("Alice, Bob", shortcuts.single().shortLabel)
+        assertContains(shortcuts.single().categories.orEmpty(), "works.zli.zoo.category.CONVERSATION")
+        store.syncConversations(binding, mapOf(target.channel to ConversationKind.Group), emptySet())
+        assertFalse("works.zli.zoo.category.CONVERSATION" in shortcuts.single().categories.orEmpty())
     }
 
     @Test fun archivingKeepsTheUnreadBubbleButRemovesDirectShare() {

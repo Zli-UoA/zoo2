@@ -903,7 +903,8 @@ internal fun ConnectedScreens(
         if (room == channel && shareChannelAvailable(room, members.orEmpty(), session.config.userId)) {
             session.encryptionRecords().collect { records ->
                 context.recordConversation(ShareAccount(session.config.apiBaseUrl, session.config.userId), room,
-                    conversationTitle, hidden = session.hideConversation(channelId, records))
+                    if (room.text("channel_name").startsWith("dm:group:", ignoreCase = true)) session.groupShortcutTitle(channelId)
+                    else conversationTitle, hidden = session.hideConversation(channelId, records))
             }
         }
     }
