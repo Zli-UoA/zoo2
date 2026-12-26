@@ -32,11 +32,49 @@ internal object AdminResource : ReadResource<AdminRead, AdminDisplay>(
     override fun path(params: AdminRead) = params.path
 }
 
+/** AndroidPlatform と同じログインセッションで共有し、Activity や表示中の下書きは保持しない。 */
+internal class SlackUpload {
+    var running by mutableStateOf(false)
+        private set
+    var completed by mutableIntStateOf(0)
+        private set
+    var failure by mutableStateOf<String?>(null)
+        private set
+
+    fun start(app: Session, send: suspend () -> Unit) {
+        if (running || !app.canAdminister) return
+        running = true
+        failure = null
+        app.scope.launch {
+            try {
+                send()
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (error: Exception) {
+                failure = adminError(error, AdminPage.Slack)
+                if ((error as? ApiException)?.status == 403) app.refreshAdmins()
+            } finally {
+                running = false
+                completed++
+            }
+        }
+    }
+
+    fun dismissFailure() { failure = null }
+}
+
+private fun adminError(error: Exception, page: AdminPage) = when ((error as? ApiException)?.status) {
+    403 -> "common.errors.forbidden"
+    409 -> "common.errors.conflict"
+    400 -> if (page == AdminPage.Topics) "themeTopics.invalid" else "common.errors.badRequest"
+    else -> "common.writeError"
+}
+
 /** 管理画面単位の表示。読み取りはアカウントで共有し、行ごとの取得や常設接続は作らない。 */
 internal class AdminSettings(
     val page: AdminPage,
     val app: Session,
-    private val folders: AccountFolders,
+    private val platform: AndroidPlatform,
     private val registry: ThemeTopicRegistry,
     private val scope: CoroutineScope,
 ) {
@@ -64,14 +102,15 @@ internal class AdminSettings(
         private set
     var revision by mutableIntStateOf(0)
         private set
-    val enabled get() = app.canAdminister && app.env.online && app.env.visible && !loading && !writing
+    val upload = platform.slackUpload.takeIf { page == AdminPage.Slack }
+    val enabled get() = upload?.running != true && app.canAdminister && app.env.online && app.env.visible && !loading && !writing
     val busy get() = !enabled || (page == AdminPage.Topics && registry.saving.value)
     private var consumedRevision = 0
     private var refreshPending = false
 
     private suspend fun read(target: AdminRead): JsonElement {
         check(app.canAdminister)
-        val entry = withContext(Dispatchers.IO) { folders.store.entry(AdminResource, target) }
+        val entry = withContext(Dispatchers.IO) { platform.folders.store.entry(AdminResource, target) }
         val result = entry.refresh(app.api) ?: error("Read failed")
         currentCoroutineContext().ensureActive()
         check(app.canAdminister)
@@ -88,7 +127,7 @@ internal class AdminSettings(
         val requested = revision != consumedRevision
         consumedRevision = revision
         loading = true
-        failure = null
+        if (failure == "apps.actionError") failure = null
         try {
             when (page) {
                 AdminPage.Roles -> if (app.admins == null || requested) check(app.refreshAdmins())
@@ -106,11 +145,14 @@ internal class AdminSettings(
     }
 
     fun refresh() {
+        failure = null
+        upload?.dismissFailure()
         if (writing) refreshPending = true else if (!loading) revision++
     }
 
     fun execute(block: suspend () -> Unit) {
         if (busy) return
+        upload?.dismissFailure()
         writing = true
         failure = null
         scope.launch {
@@ -120,14 +162,9 @@ internal class AdminSettings(
             } catch (cancelled: CancellationException) {
                 throw cancelled
             } catch (error: Exception) {
-                val api = error as? ApiException
-                failure = when {
-                    api?.status == 403 -> "common.errors.forbidden"
-                    api?.status == 400 && page == AdminPage.Topics -> "themeTopics.invalid"
-                    api?.status == 400 -> "common.errors.badRequest"
-                    else -> "common.writeError"
-                }
-                if (api?.status == 403) app.refreshAdmins()
+                failure = adminError(error, page)
+                refreshPending = true
+                if ((error as? ApiException)?.status == 403) app.refreshAdmins()
             } finally {
                 writing = false
                 if (refreshPending) {

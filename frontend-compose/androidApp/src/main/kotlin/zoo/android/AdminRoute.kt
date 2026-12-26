@@ -21,9 +21,9 @@ internal fun AdminRoute(page: AdminPage, app: Session, visible: Boolean, platfor
     topics: TopicRegistry?, users: List<Row>, channels: List<Row>, back: () -> Unit, navigate: (TopPage) -> Unit) {
     if (!app.canAdminister || (page == AdminPage.Timeline && !app.env.homeVisible)) return
     val scope = rememberCoroutineScope()
-    val model = remember(app, page) { AdminSettings(page, app, platform.folders, registry, scope) }
+    val model = remember(app, page) { AdminSettings(page, app, platform, registry, scope) }
     val active = app.env.online && visible
-    LaunchedEffect(model, active, model.revision) { if (active) model.load() }
+    LaunchedEffect(model, active, model.revision, model.upload?.completed) { if (active) model.load() }
     AndroidShell(null, app.env.dark, navigate, app.env.locale, section = TopPage.Settings) { colors ->
         AdminContent(model, colors, topics, registry.failed.value, users, back) {
             SlackImportPanel(model, colors, platform, channels)
@@ -43,12 +43,13 @@ internal fun AdminContent(model: AdminSettings, colors: AndroidColors, topics: T
         UiIconButton(UiIcon.Refresh, app.t("attachments.retry"), colors.foreground, model::refresh, enabled = !model.busy)
     }
     Text(app.t("settings.scopeWorkspace"), Modifier.padding(horizontal = SettingsDesign.inset), color = colors.secondary)
-    val error = model.failure ?: when {
+    val error = model.failure ?: model.upload?.failure ?: when {
         page == AdminPage.Topics && topicsFailed -> "common.writeError"
         !app.env.online -> "apps.actionError"
         else -> null
     }
     if (error != null) Text(app.t(error), Modifier.padding(horizontal = SettingsDesign.inset), color = colors.destructive)
+    if (model.upload?.running == true) Text(app.t("slackImport.uploading"), Modifier.padding(horizontal = SettingsDesign.inset), color = colors.secondary)
     if (model.loading || model.writing) Text(app.t("common.loading"), Modifier.padding(horizontal = SettingsDesign.inset), color = colors.secondary)
     val data = model.data
     when (page) {

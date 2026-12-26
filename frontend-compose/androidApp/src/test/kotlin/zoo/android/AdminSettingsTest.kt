@@ -35,6 +35,9 @@ class AdminSettingsTest {
     private val requests = java.util.concurrent.CopyOnWriteArrayList<String>()
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Unconfined)
     private var blockRead: CompletableDeferred<Unit>? = null
+    private val finishUpload = CompletableDeferred<Unit>()
+    private var failPut = false
+    private var conflictOnInstall = false
     private var failAdminRead = false
     private val started = CompletableDeferred<Unit>()
     private val http = HttpClient(MockEngine { request ->
@@ -53,9 +56,18 @@ class AdminSettingsTest {
             "GET /api/workspace/app-settings" -> """{"unjoined_posts_enabled":true}"""
             "GET /api/home/settings" -> """{"can_manage":true,"ltl_channel_pattern":"^public-.*$"}"""
             "GET /api/integrations/status" -> """[{"id":"slack","name":"Slack","enabled":true,"configured":true,"worker_mode":"dedicated","queue":{"due":2,"capped":false}}]"""
+            "POST /api/admin/slack-imports" -> """{"upload_url":"https://storage.test/export","upload_headers":{"content-type":"application/zip"},"import":{"id":"archive"}}"""
+            "PUT /export" -> {
+                assertEquals("zip", request.body.toByteArray().decodeToString())
+                finishUpload.await()
+                if (failPut) return@MockEngine respondError(HttpStatusCode.BadGateway)
+                ""
+            }
+            "POST /api/admin/slack-imports/archive/uploaded" -> "{}"
             "GET /api/admin/slack-imports" -> """{"imports":[{"id":"archive","file_name":"workspace.zip","status":"ready","created_at":"2026-12-01","analysis":{"user_count":2,"channels":[{"slack_channel_id":"C1","name":"dev","suggested_name":"dev","message_count":15,"members":2}]}}]}"""
             "GET /api/apps" -> """[{"id":"calendar","name":"Calendar","status":"pending","description":"予定を通知します","can_manage":true,"revision":7,"manifest":{"transport":"http","event_url":"https://calendar.test/events","redirect_uris":["https://calendar.test/auth","https://calendar.test/mobile"],"scopes":["messages:write.unjoined"]}}]"""
             "POST /api/apps/calendar/actions/install" -> {
+                if (conflictOnInstall) return@MockEngine respondError(HttpStatusCode.Conflict)
                 assertEquals("""{"revision":7}""", request.body.toByteArray().decodeToString())
                 "{}"
             }
@@ -87,7 +99,7 @@ class AdminSettingsTest {
         http.close()
     }
 
-    private fun page(page: AdminPage) = AdminSettings(page, app, platform.folders, registry, scope)
+    private fun page(page: AdminPage) = AdminSettings(page, app, platform, registry, scope)
 
     @Test fun demotionBlocksStaleFormsAndProtectedUsersCannotBeRemoved() = runBlocking {
         val apps = page(AdminPage.Apps)
@@ -130,6 +142,66 @@ class AdminSettingsTest {
         } finally {
             phone.close()
         }
+    }
+
+    @Test fun uploadSurvivesLeavingSettingsAndRefreshesOnSuccessAndPutFailure() {
+        val file = File(activity.cacheDir, "preview-files/workspace.zip")
+        file.parentFile!!.mkdirs()
+        file.writeText("zip")
+        val uri = androidx.core.content.FileProvider.getUriForFile(activity, activity.packageName + ".preview-files", file)
+        var open by mutableStateOf(true)
+        activity.setContent {
+            if (open) SessionTranslation(app) {
+                AdminRoute(AdminPage.Slack, app, true, platform, registry, null, emptyList(), emptyList(), {}) {}
+            }
+        }
+        fun waitForRequest(key: String, count: Int = 1) {
+            ui.waitUntil(5000) {
+                ui.waitForIdle()
+                requests.count { it == key } == count
+            }
+        }
+        val history = "GET /api/admin/slack-imports"
+        waitForRequest(history)
+        ui.runOnIdle { platform.uploadSlackExport(app, uri) }
+        waitForRequest("PUT /export")
+        ui.runOnIdle { open = false }
+        ui.waitForIdle()
+        ui.runOnIdle { open = true }
+        ui.onNodeWithText(app.t("slackImport.uploading")).assertIsDisplayed()
+        ui.runOnIdle { open = false }
+        ui.waitForIdle()
+        finishUpload.complete(Unit)
+        waitForRequest("POST /api/admin/slack-imports/archive/uploaded")
+        ui.waitUntil(5000) { !platform.slackUpload.running }
+        assertEquals(1, requests.count { it == history })
+        ui.runOnIdle { open = true }
+        waitForRequest(history, 2)
+        ui.runOnIdle {
+            failPut = true
+            platform.uploadSlackExport(app, uri)
+        }
+        waitForRequest(history, 3)
+        ui.onNodeWithText(app.t("common.writeError")).assertIsDisplayed()
+        assertEquals(1, requests.count { it.endsWith("/uploaded") })
+    }
+
+    @Test fun conflictRefreshesAdminListAndRetainsError() {
+        conflictOnInstall = true
+        activity.setContent {
+            SessionTranslation(app) {
+                AdminRoute(AdminPage.Apps, app, true, platform, registry, null, emptyList(), emptyList(), {}) {}
+            }
+        }
+        ui.waitUntil(5000) { ui.onAllNodesWithText("Calendar").fetchSemanticsNodes().isNotEmpty() }
+        ui.onNodeWithText("Calendar").performClick()
+        ui.onNodeWithText(app.t("appConsole.install.approve", "revision" to "7")).performScrollTo().performClick()
+        ui.waitUntil(5000) {
+            ui.waitForIdle()
+            requests.count { it == "GET /api/apps" } == 2
+        }
+        ui.onNodeWithText(app.t("common.errors.conflict")).assertIsDisplayed()
+        assertEquals(listOf("GET /api/apps", "POST /api/apps/calendar/actions/install", "GET /api/apps"), requests.toList())
     }
 
     @Test fun manualRefreshDoesNotRepeatWhenSharedObserversResume() = runBlocking {

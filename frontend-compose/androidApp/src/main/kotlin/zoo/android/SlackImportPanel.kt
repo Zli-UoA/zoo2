@@ -26,10 +26,7 @@ internal fun SlackImportPanel(model: AdminSettings, colors: AndroidColors, platf
     LaunchedEffect(pending, model.enabled) {
         if (model.enabled) pending?.let { uri ->
             pending = null
-            model.execute {
-                platform.uploadSlackExport(app, uri)
-                model.refresh()
-            }
+            platform.uploadSlackExport(app, uri)
         }
     }
     val jobs = model.data?.jsonObject?.array("imports")?.rows().orEmpty()
