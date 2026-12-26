@@ -100,6 +100,10 @@ internal fun EmbedPolicy.fetch(
     return null
 }
 
+// Workers do not run WebView's document-start script. Only the app wrapper
+// needs to load a frame, never the relayed player document itself.
+const val EMBED_CSP = "worker-src 'none'; frame-src 'none'; child-src 'none'; connect-src https:"
+
 fun EmbedPolicy.interceptEmbedRequest(
     requests: EmbedRequests,
     request: WebResourceRequest,
@@ -117,8 +121,7 @@ fun EmbedPolicy.interceptEmbedRequest(
             val headers = response.headers.toMultimap().filterKeys {
                 !it.equals("Set-Cookie", true) && !it.equals("Set-Cookie2", true)
             }.mapValues { it.value.joinToString(", ") }.toMutableMap()
-            // Keep service workers and WebSockets out of the embedded document.
-            headers.merge("content-security-policy", "worker-src blob:; connect-src https:") { a, b -> "$a, $b" }
+            headers.merge("content-security-policy", EMBED_CSP) { a, b -> "$a, $b" }
             val type = body.contentType()
             WebResourceResponse(type?.toString()?.substringBefore(';'), type?.charset()?.name(),
                 response.code, response.message.ifBlank { "OK" }, headers, body.byteStream())
