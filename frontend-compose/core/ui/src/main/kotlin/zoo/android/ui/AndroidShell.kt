@@ -90,6 +90,9 @@ class AndroidColors(internal val dark: Boolean) {
     val inputText = if (dark) Color(0xfff5f5f5) else Color(0xff202020)
     val inputHint = if (dark) Color(0xffa6a6a6) else Color(0xff616161)
     val inputBoundary = if (dark) Color(0xff363636) else Color(0xffdedede)
+    val settingsBackground = if (dark) background else Color(0xfff3f3f3)
+    val settingsSurface = if (dark) Color(0xff202020) else background
+    val settingsIconSurface = if (dark) Color(0xff363636) else Color(0xffededed)
     val reactionUnselectedSurface = if (dark) inputSurface else background
     val reactionSelectedBoundary = if (dark) Color(0xffffd45a) else Color(0xff806100)
     val renote = if (dark) Color(0xff52d9a1) else Color(0xff007747)
@@ -178,6 +181,7 @@ fun AndroidShell(
     tintedHeader: Boolean = true,
     homeHeader: CollapsingHeaderState? = null,
     headerKey: String? = null,
+    settingsSurface: Boolean = false,
     screen: @Composable ColumnScope.(AndroidColors) -> Unit,
 ) {
     val colors = remember(dark) { AndroidColors(dark) }
@@ -214,7 +218,11 @@ fun AndroidShell(
             ) {
                 Spacer(Modifier.fillMaxWidth().windowInsetsTopHeight(WindowInsets.safeDrawing)
                     .then(if (background == null) Modifier.background(
-                        if (tintedHeader && headerVisible.value) colors.headerLight else colors.background
+                        when {
+                            settingsSurface -> colors.settingsBackground
+                            tintedHeader && headerVisible.value -> colors.headerLight
+                            else -> colors.background
+                        }
                     ) else Modifier))
                 Row(Modifier.fillMaxSize().consumeWindowInsets(WindowInsets.safeDrawing.only(WindowInsetsSides.Top)).windowInsetsPadding(WindowInsets.safeDrawing.only(
                     WindowInsetsSides.Horizontal + WindowInsetsSides.Bottom))) {

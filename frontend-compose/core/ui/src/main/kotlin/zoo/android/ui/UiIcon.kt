@@ -63,6 +63,9 @@ object AndroidControlSize {
 // Google Material Design Icons (Outlined, 24px), Apache-2.0.
 // Source and license are bundled in assets/licenses/material-design-icons.txt.
 enum class UiIcon(val pathData: String, val outlined: Boolean = false) {
+    Display("M4 4h16a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2h-5v2h3v2H6v-2h3v-2H4a2 2 0 0 1-2-2V6a2 2 0 0 1 2-2zm0 2v8h16V6H4z"),
+    Smartphone("M17 1H7c-1.1 0-2 .9-2 2v18c0 1.1.9 2 2 2h10c1.1 0 2-.9 2-2V3c0-1.1-.9-2-2-2zm0 20H7V3h10v18zm-6-3h2v2h-2z"),
+    Science("M19.8 18.4 15 12V5h1V3H8v2h1v7l-4.8 6.4C3.2 19.7 4.1 21 5.8 21h12.4c1.7 0 2.6-1.3 1.6-2.6zM11 12.7V5h2v7.7l3.2 4.3H7.8l3.2-4.3zM6.3 19l.4-.5h10.6l.4.5H6.3z"),
     Translate("M12.87 15.07l-2.54-2.51.03-.03c1.74-1.94 2.98-4.17 3.71-6.53H17V4h-7V2H8v2H1v1.99h11.17C11.5 7.92 10.44 9.75 9 11.35 8.07 10.32 7.3 9.19 6.69 8h-2c.73 1.63 1.73 3.17 2.98 4.56l-5.09 5.02L4 19l5-5 3.11 3.11.76-2.04zM18.5 10h-2L12 22h2l1.12-3h4.75L21 22h2l-4.5-12zm-2.62 7l1.62-4.33L19.12 17h-3.24z"),
     Undo("M12.5 8c-2.65 0-5.05.99-6.9 2.6L2 7v9h9l-3.62-3.62c1.39-1.16 3.16-1.88 5.12-1.88 3.54 0 6.55 2.31 7.6 5.5l2.37-.78C21.08 11.03 17.15 8 12.5 8z"),
     Folder("M20 18H4V8H20M20 6H12L10 4H4C2.89 4 2 4.89 2 6V18C2 19.1 2.9 20 4 20H20C21.1 20 22 19.1 22 18V8C22 6.89 21.1 6 20 6Z"),

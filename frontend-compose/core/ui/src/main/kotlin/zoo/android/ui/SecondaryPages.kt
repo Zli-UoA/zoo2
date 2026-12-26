@@ -292,7 +292,21 @@ internal fun ChannelEditorPage(
     colors: AndroidColors,
     dispatch: (AndroidUiAction) -> Unit,
 ) {
-    PageHeader(screen.title, colors, onBack = { dispatch(AndroidUiAction.Back) })
+    val back = { dispatch(AndroidUiAction.Back) }
+    if (screen.parent == TopPage.Settings) {
+        SettingsFrame(screen.title, colors, back) { ChannelEditorContent(screen, colors, dispatch) }
+    } else {
+        PageHeader(screen.title, colors, onBack = back)
+        ChannelEditorContent(screen, colors, dispatch)
+    }
+}
+
+@Composable
+private fun ChannelEditorContent(
+    screen: AndroidScreen.EditChannel,
+    colors: AndroidColors,
+    dispatch: (AndroidUiAction) -> Unit,
+) {
     Column(Modifier.fillMaxSize().imePadding().verticalScroll(rememberScrollState()).padding(16.dp), verticalArrangement = Arrangement.spacedBy(16.dp)) {
         screen.description2?.let { Text(it, color = colors.secondary, fontSize = 14.sp) }
         if (screen.offline) {

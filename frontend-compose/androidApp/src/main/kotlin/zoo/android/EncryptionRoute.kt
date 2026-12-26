@@ -97,155 +97,156 @@ internal fun EncryptionRoute(
         }
     }
     // 幅の広い画面では、ほかの設定の子画面と同じくレールを出し、設定を選択中にする。
-    AndroidShell(null, platform.env.dark, navigate, platform.env.locale, section = TopPage.Settings) { colors ->
-        PageHeader(session.t("e2ee.title"), colors, onBack = back)
-        Column(Modifier.fillMaxSize().imePadding().verticalScroll(rememberScrollState()).padding(16.dp),
-            verticalArrangement = Arrangement.spacedBy(12.dp)) {
-            Text(session.t("settings.scopeAccount"), color = colors.secondary)
-            val enabled = job == null && platform.env.online
-            val setupStart = start
-            val unfinished = pending
-            when {
-                setup == null || store == null -> Text(session.t("android.encryption.preparing"), color = colors.secondary)
-                setupStart != null -> {
-                    Text(session.t("android.encryption.saveRecoveryKey"), color = colors.foreground)
-                    Text(setupStart.recoveryKey, Modifier.fillMaxWidth().padding(12.dp),
-                        color = colors.foreground, fontSize = 18.sp, textAlign = TextAlign.Center)
-                    TextAction(if (confirmed) session.t("android.encryption.recoveryKeySaved") else session.t("android.encryption.recoveryKeyNoted"), colors, icon = UiIcon.Check, style = TextActionStyle.Neutral) {
-                        confirmed = !confirmed
-                    }
-                    if (passkey != null) TextAction(if (passkeyAdded) session.t("android.encryption.passkeyAdded") else session.t("e2ee.addPasskey"), colors,
-                        enabled && !passkeyAdded, icon = UiIcon.Key, style = TextActionStyle.Neutral) {
-                        perform {
-                            setup.addSetupPasskey(setupStart.session, passkey.client, passkey.rpId, null)
-                            passkeyAdded = true
+    AndroidShell(null, platform.env.dark, navigate, platform.env.locale, section = TopPage.Settings, settingsSurface = true) { colors ->
+        SettingsFrame(session.t("e2ee.title"), colors, onBack = back) {
+            Column(Modifier.fillMaxSize().imePadding().verticalScroll(rememberScrollState()).padding(16.dp),
+                verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                Text(session.t("settings.scopeAccount"), color = colors.secondary)
+                val enabled = job == null && platform.env.online
+                val setupStart = start
+                val unfinished = pending
+                when {
+                    setup == null || store == null -> Text(session.t("android.encryption.preparing"), color = colors.secondary)
+                    setupStart != null -> {
+                        Text(session.t("android.encryption.saveRecoveryKey"), color = colors.foreground)
+                        Text(setupStart.recoveryKey, Modifier.fillMaxWidth().padding(12.dp),
+                            color = colors.foreground, fontSize = 18.sp, textAlign = TextAlign.Center)
+                        TextAction(if (confirmed) session.t("android.encryption.recoveryKeySaved") else session.t("android.encryption.recoveryKeyNoted"), colors, icon = UiIcon.Check, style = TextActionStyle.Neutral) {
+                            confirmed = !confirmed
+                        }
+                        if (passkey != null) TextAction(if (passkeyAdded) session.t("android.encryption.passkeyAdded") else session.t("e2ee.addPasskey"), colors,
+                            enabled && !passkeyAdded, icon = UiIcon.Key, style = TextActionStyle.Neutral) {
+                            perform {
+                                setup.addSetupPasskey(setupStart.session, passkey.client, passkey.rpId, null)
+                                passkeyAdded = true
+                            }
+                        }
+                        if (reauthenticate != null) TextAction(session.t("common.save"), colors, confirmed && enabled, icon = UiIcon.Save) {
+                            perform {
+                                setup.completeSetup(setupStart.session, reauthenticate())
+                                setupStart.session.close()
+                                start = null
+                                reload()
+                            }
                         }
                     }
-                    if (reauthenticate != null) TextAction(session.t("common.save"), colors, confirmed && enabled, icon = UiIcon.Save) {
+                    unfinished != null && reauthenticate != null -> TextAction(session.t("android.encryption.continueSetup"), colors, enabled, icon = UiIcon.Next) {
                         perform {
-                            setup.completeSetup(setupStart.session, reauthenticate())
-                            setupStart.session.close()
-                            start = null
+                            setup.saveRemaining(unfinished.session, unfinished.secretsRevision, reauthenticate())
+                            unfinished.session.close()
+                            pending = null
                             reload()
                         }
                     }
-                }
-                unfinished != null && reauthenticate != null -> TextAction(session.t("android.encryption.continueSetup"), colors, enabled, icon = UiIcon.Next) {
-                    perform {
-                        setup.saveRemaining(unfinished.session, unfinished.secretsRevision, reauthenticate())
-                        unfinished.session.close()
-                        pending = null
-                        reload()
-                    }
-                }
-                status is E2eeStatus.NotSetUp -> TextAction(session.t("android.encryption.setUp"), colors, enabled, icon = UiIcon.Lock) {
-                    perform {
-                        confirmed = false
-                        passkeyAdded = false
-                        start = setup.begin()
-                    }
-                }
-                status is E2eeStatus.Locked -> {
-                    if (passkey != null) TextAction(session.t("e2ee.unlockWithPasskey"), colors, enabled, icon = UiIcon.Key) {
-                        unlock(UnlockMethod.Passkey(passkey.client, passkey.rpId))
-                    }
-                    RecoveryKeyField(session.t("e2ee.recoveryKeyInput"), recovery, enabled, colors) { recovery = it }
-                    TextAction(session.t("e2ee.unlockWithRecoveryKey"), colors, enabled && recovery.isNotBlank(), icon = UiIcon.Key) {
-                        unlock(UnlockMethod.Recovery(recovery))
-                    }
-                }
-                status is E2eeStatus.Unlocked -> {
-                    Text(session.t("e2ee.unlockedTitle"), color = colors.foreground)
-                    TextAction(session.t("android.encryption.uploadBackup"), colors, enabled, icon = UiIcon.Upload, style = TextActionStyle.Neutral) {
+                    status is E2eeStatus.NotSetUp -> TextAction(session.t("android.encryption.setUp"), colors, enabled, icon = UiIcon.Lock) {
                         perform {
-                            if (setup.uploadKeyBackup() is zoo.crypto.BackupUploadResult.Conflict) failure = true
+                            confirmed = false
+                            passkeyAdded = false
+                            start = setup.begin()
                         }
                     }
-                    Text(session.t("settings.scopeDevice"), color = colors.secondary)
-                    TextAction(session.t("android.encryption.restoreBackup"), colors, enabled, icon = UiIcon.Download, style = TextActionStyle.Neutral) {
-                        perform { setup.importKeyBackup() }
+                    status is E2eeStatus.Locked -> {
+                        if (passkey != null) TextAction(session.t("e2ee.unlockWithPasskey"), colors, enabled, icon = UiIcon.Key) {
+                            unlock(UnlockMethod.Passkey(passkey.client, passkey.rpId))
+                        }
+                        RecoveryKeyField(session.t("e2ee.recoveryKeyInput"), recovery, enabled, colors) { recovery = it }
+                        TextAction(session.t("e2ee.unlockWithRecoveryKey"), colors, enabled && recovery.isNotBlank(), icon = UiIcon.Key) {
+                            unlock(UnlockMethod.Recovery(recovery))
+                        }
+                    }
+                    status is E2eeStatus.Unlocked -> {
+                        Text(session.t("e2ee.unlockedTitle"), color = colors.foreground)
+                        TextAction(session.t("android.encryption.uploadBackup"), colors, enabled, icon = UiIcon.Upload, style = TextActionStyle.Neutral) {
+                            perform {
+                                if (setup.uploadKeyBackup() is zoo.crypto.BackupUploadResult.Conflict) failure = true
+                            }
+                        }
+                        Text(session.t("settings.scopeDevice"), color = colors.secondary)
+                        TextAction(session.t("android.encryption.restoreBackup"), colors, enabled, icon = UiIcon.Download, style = TextActionStyle.Neutral) {
+                            perform { setup.importKeyBackup() }
+                        }
                     }
                 }
-            }
-            if (job != null) TextAction(session.t("common.cancel"), colors, icon = UiIcon.Close, style = TextActionStyle.Neutral) { job?.cancel() }
-            if (failure) Text(session.t("android.encryption.operationFailed"), color = colors.foreground)
-            if (failure || (status == null && setup != null && store != null && job == null)) {
-                TextAction(session.t("android.encryption.reload"), colors, enabled, icon = UiIcon.Refresh, style = TextActionStyle.Neutral) { perform { reload() } }
-            }
-            if (devices.isNotEmpty()) {
-                Text(session.t("e2ee.devices.title") + " · " + session.t("settings.scopeAccount"), color = colors.foreground, fontWeight = AndroidWeights.label)
-                Text(session.t("e2ee.devices.description"), color = colors.secondary, fontSize = 14.sp)
-                devices.forEach { device ->
-                    val id = device.text("device_id")
-                    val current = id == manager.currentDeviceId
-                    Column(Modifier.fillMaxWidth()) {
+                if (job != null) TextAction(session.t("common.cancel"), colors, icon = UiIcon.Close, style = TextActionStyle.Neutral) { job?.cancel() }
+                if (failure) Text(session.t("android.encryption.operationFailed"), color = colors.foreground)
+                if (failure || (status == null && setup != null && store != null && job == null)) {
+                    TextAction(session.t("android.encryption.reload"), colors, enabled, icon = UiIcon.Refresh, style = TextActionStyle.Neutral) { perform { reload() } }
+                }
+                if (devices.isNotEmpty()) {
+                    Text(session.t("e2ee.devices.title") + " · " + session.t("settings.scopeAccount"), color = colors.foreground, fontWeight = AndroidWeights.label)
+                    Text(session.t("e2ee.devices.description"), color = colors.secondary, fontSize = 14.sp)
+                    devices.forEach { device ->
+                        val id = device.text("device_id")
+                        val current = id == manager.currentDeviceId
+                        Column(Modifier.fillMaxWidth()) {
+                            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(12.dp),
+                                verticalAlignment = androidx.compose.ui.Alignment.CenterVertically) {
+                                TextAction(device.text("display_name").ifBlank { session.t("e2ee.devices.unnamed") }, colors, enabled,
+                                    style = TextActionStyle.Plain, modifier = Modifier.weight(1f), icon = UiIcon.Format) {
+                                    deviceName = device.text("display_name")
+                                    rename = device
+                                }
+                                if (current) Text(session.t("e2ee.devices.current"), color = colors.secondary, fontSize = 14.sp)
+                                else TextAction(session.t("e2ee.devices.delete"), colors, enabled && manager.currentDeviceId != null,
+                                    icon = UiIcon.Delete, style = TextActionStyle.Neutral) { remove = device }
+                            }
+                            val details = listOfNotNull(
+                                id.takeIf { id in unsigned }?.let { session.t("e2ee.devices.unsigned") },
+                                device.text("created_at").takeIf { it.isNotBlank() }?.let {
+                                    session.t("e2ee.devices.created", "date" to "${platform.day(it)} ${platform.time(it)}")
+                                },
+                                device.text("last_seen_at").takeIf { it.isNotBlank() }?.let {
+                                    session.t("e2ee.devices.lastSeen", "date" to "${platform.day(it)} ${platform.time(it)}")
+                                },
+                                id,
+                            )
+                            Text(details.joinToString(" · "), Modifier.padding(start = 4.dp), color = colors.secondary, fontSize = 12.sp)
+                        }
+                    }
+                    Text(session.t("e2ee.devices.deleteIsNotRevocation"), color = colors.secondary, fontSize = 14.sp)
+                }
+                val revocation = manager.revocation
+                val pendingRevocation by (revocation?.summary ?: remember { kotlinx.coroutines.flow.MutableStateFlow(null) }).collectAsState()
+                LaunchedEffect(revocation, store) {
+                    try { revocation?.status() } catch (cancelled: CancellationException) { throw cancelled } catch (_: Exception) { }
+                }
+                // 終わっていない失効は、解錠していなくても続けられるようにする（SSSS を保存したあと、クロス署名鍵を保存する
+                // 前に止まると、secrets_revision が変わって解錠し直しが要る状態になるため。Web と同じ）。
+                // 一度出した失効の画面は、この設定の画面を閉じるまで残す（解錠していない状態から続けて終えたとき、記録が
+                // 消えて親の状態が読み直されるまでのあいだに、結果（未署名の端末、AuthZ の後の手順）を消さないため）。
+                var revocationShown by remember { mutableStateOf(false) }
+                if (!revocationShown && revocation != null && (status is E2eeStatus.Unlocked || pendingRevocation != null)) revocationShown = true
+                if (revocation != null && (status is E2eeStatus.Unlocked || pendingRevocation != null || revocationShown)) {
+                    RevocationSection(session, platform, revocation, manager.currentDeviceId, colors, enabled,
+                        unlocked = status is E2eeStatus.Unlocked) {
+                        scope.launch { try { reload() } catch (cancelled: CancellationException) { throw cancelled } catch (_: Exception) { } }
+                    }
+                } else if (revocation != null && status is E2eeStatus.Locked) {
+                    Text(session.t("e2ee.revocation.needsUnlock"), color = colors.secondary, fontSize = 14.sp)
+                }
+                val sas = manager.sas
+                if (status is E2eeStatus.Unlocked && sas != null) {
+                    // 他のユーザーの検証：暗号化チャンネル（削除されていないもの）を共有する相手（Web の `DevicesSettings`）。
+                    val channels by session.repo.channels.rows.collectAsState()
+                    val members by session.repo.members.rows.collectAsState()
+                    val users by session.repo.users.rows.collectAsState()
+                    val peers = remember(channels, members, users) {
+                        val encrypted = channels.filter { it.flag("encrypted") && !it.present("deleted_at") }.map { it.text("id") }.toSet()
+                        val ids = members.filter { it.text("channel_id") in encrypted }.map { it.text("user_id") }
+                            .filter { it != session.config.userId }.distinct()
+                        ids.map { id -> id to (users.firstOrNull { it.text("id") == id }?.let(::author)?.ifBlank { null } ?: id) }
+                            .sortedBy { it.second }
+                    }
+                    Text(session.t("e2ee.verification.title"), color = colors.foreground, fontWeight = AndroidWeights.label)
+                    Text(session.t("e2ee.verification.description"), color = colors.secondary, fontSize = 14.sp)
+                    if (peers.isEmpty()) Text(session.t("e2ee.verification.empty"), color = colors.secondary, fontSize = 14.sp)
+                    peers.forEach { (id, name) ->
                         Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(12.dp),
                             verticalAlignment = androidx.compose.ui.Alignment.CenterVertically) {
-                            TextAction(device.text("display_name").ifBlank { session.t("e2ee.devices.unnamed") }, colors, enabled,
-                                style = TextActionStyle.Plain, modifier = Modifier.weight(1f), icon = UiIcon.Format) {
-                                deviceName = device.text("display_name")
-                                rename = device
+                            Text(name, Modifier.weight(1f), color = colors.foreground)
+                            TextAction(session.t("e2ee.sas.start"), colors, enabled, icon = UiIcon.Check, style = TextActionStyle.Neutral) {
+                                perform { sas.request(id) }
                             }
-                            if (current) Text(session.t("e2ee.devices.current"), color = colors.secondary, fontSize = 14.sp)
-                            else TextAction(session.t("e2ee.devices.delete"), colors, enabled && manager.currentDeviceId != null,
-                                icon = UiIcon.Delete, style = TextActionStyle.Neutral) { remove = device }
-                        }
-                        val details = listOfNotNull(
-                            id.takeIf { id in unsigned }?.let { session.t("e2ee.devices.unsigned") },
-                            device.text("created_at").takeIf { it.isNotBlank() }?.let {
-                                session.t("e2ee.devices.created", "date" to "${platform.day(it)} ${platform.time(it)}")
-                            },
-                            device.text("last_seen_at").takeIf { it.isNotBlank() }?.let {
-                                session.t("e2ee.devices.lastSeen", "date" to "${platform.day(it)} ${platform.time(it)}")
-                            },
-                            id,
-                        )
-                        Text(details.joinToString(" · "), Modifier.padding(start = 4.dp), color = colors.secondary, fontSize = 12.sp)
-                    }
-                }
-                Text(session.t("e2ee.devices.deleteIsNotRevocation"), color = colors.secondary, fontSize = 14.sp)
-            }
-            val revocation = manager.revocation
-            val pendingRevocation by (revocation?.summary ?: remember { kotlinx.coroutines.flow.MutableStateFlow(null) }).collectAsState()
-            LaunchedEffect(revocation, store) {
-                try { revocation?.status() } catch (cancelled: CancellationException) { throw cancelled } catch (_: Exception) { }
-            }
-            // 終わっていない失効は、解錠していなくても続けられるようにする（SSSS を保存したあと、クロス署名鍵を保存する
-            // 前に止まると、secrets_revision が変わって解錠し直しが要る状態になるため。Web と同じ）。
-            // 一度出した失効の画面は、この設定の画面を閉じるまで残す（解錠していない状態から続けて終えたとき、記録が
-            // 消えて親の状態が読み直されるまでのあいだに、結果（未署名の端末、AuthZ の後の手順）を消さないため）。
-            var revocationShown by remember { mutableStateOf(false) }
-            if (!revocationShown && revocation != null && (status is E2eeStatus.Unlocked || pendingRevocation != null)) revocationShown = true
-            if (revocation != null && (status is E2eeStatus.Unlocked || pendingRevocation != null || revocationShown)) {
-                RevocationSection(session, platform, revocation, manager.currentDeviceId, colors, enabled,
-                    unlocked = status is E2eeStatus.Unlocked) {
-                    scope.launch { try { reload() } catch (cancelled: CancellationException) { throw cancelled } catch (_: Exception) { } }
-                }
-            } else if (revocation != null && status is E2eeStatus.Locked) {
-                Text(session.t("e2ee.revocation.needsUnlock"), color = colors.secondary, fontSize = 14.sp)
-            }
-            val sas = manager.sas
-            if (status is E2eeStatus.Unlocked && sas != null) {
-                // 他のユーザーの検証：暗号化チャンネル（削除されていないもの）を共有する相手（Web の `DevicesSettings`）。
-                val channels by session.repo.channels.rows.collectAsState()
-                val members by session.repo.members.rows.collectAsState()
-                val users by session.repo.users.rows.collectAsState()
-                val peers = remember(channels, members, users) {
-                    val encrypted = channels.filter { it.flag("encrypted") && !it.present("deleted_at") }.map { it.text("id") }.toSet()
-                    val ids = members.filter { it.text("channel_id") in encrypted }.map { it.text("user_id") }
-                        .filter { it != session.config.userId }.distinct()
-                    ids.map { id -> id to (users.firstOrNull { it.text("id") == id }?.let(::author)?.ifBlank { null } ?: id) }
-                        .sortedBy { it.second }
-                }
-                Text(session.t("e2ee.verification.title"), color = colors.foreground, fontWeight = AndroidWeights.label)
-                Text(session.t("e2ee.verification.description"), color = colors.secondary, fontSize = 14.sp)
-                if (peers.isEmpty()) Text(session.t("e2ee.verification.empty"), color = colors.secondary, fontSize = 14.sp)
-                peers.forEach { (id, name) ->
-                    Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(12.dp),
-                        verticalAlignment = androidx.compose.ui.Alignment.CenterVertically) {
-                        Text(name, Modifier.weight(1f), color = colors.foreground)
-                        TextAction(session.t("e2ee.sas.start"), colors, enabled, icon = UiIcon.Check, style = TextActionStyle.Neutral) {
-                            perform { sas.request(id) }
                         }
                     }
                 }

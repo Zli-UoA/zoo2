@@ -1009,6 +1009,8 @@ private fun RenderAndroidScreen(
     AndroidShell(top, dark, { dispatch(AndroidUiAction.Navigate(it)) }, language, section = section,
         allowRail = !LocalConversationWindow.current && screen !is AndroidScreen.Call && screen !is AndroidScreen.SignIn,
         tintedHeader = screen !is AndroidScreen.Profile && screen !is AndroidScreen.Call,
+        settingsSurface = screen is AndroidScreen.Settings || screen is AndroidScreen.SettingsDetail ||
+            screen is AndroidScreen.ChannelSettings || (screen is AndroidScreen.EditChannel && screen.parent == TopPage.Settings),
         homeHeader = homeHeader.takeIf { screen is AndroidScreen.Home }, screen = body)
 }
 

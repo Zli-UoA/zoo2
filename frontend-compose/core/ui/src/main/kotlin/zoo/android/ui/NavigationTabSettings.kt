@@ -1,6 +1,5 @@
 package zoo.android.ui
 
-import androidx.compose.foundation.layout.Column
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.key
 import androidx.compose.ui.Modifier
@@ -14,11 +13,16 @@ internal fun NavigationTabSettings(colors: AndroidColors, save: (NavigationTabs)
     val tabs = LocalNavigationTabs.current
     val home = LocalHomeVisible.current
     val pages = tabs.editable(home)
-    Column {
-        pages.forEachIndexed { index, page ->
+    SettingsSegments(pages.size + 1, colors) { index, segment ->
+        if (index == pages.size) {
+            LabeledRow(androidLabel(TopPage.Settings.translationKey, TopPage.Settings.title),
+                androidLabel("androidTabs.fixed", "常に末尾に表示"), colors,
+                segment, titleWeight = AndroidWeights.label)
+        } else {
+            val page = pages[index]
             key(page) {
                 val label = androidLabel(page.translationKey, page.title)
-                LabeledRow(label, null, colors) {
+                LabeledRow(label, null, colors, segment, titleWeight = AndroidWeights.label) {
                     UiIconButton(UiIcon.ExpandMore, androidLabel("androidTabs.up", "$label を上へ移動", "title" to label),
                         if (index > 0) colors.foreground else Color.Transparent,
                         { save(tabs.move(page, -1, home)) }, enabled = index > 0,
@@ -31,8 +35,6 @@ internal fun NavigationTabSettings(colors: AndroidColors, save: (NavigationTabs)
                 }
             }
         }
-        LabeledRow(androidLabel(TopPage.Settings.translationKey, TopPage.Settings.title),
-            androidLabel("androidTabs.fixed", "常に末尾に表示"), colors)
     }
     val visible = tabs.visible(home)
     SettingsGroupColumn(
