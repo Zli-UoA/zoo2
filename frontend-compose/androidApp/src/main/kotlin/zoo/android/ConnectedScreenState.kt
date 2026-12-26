@@ -1239,12 +1239,13 @@ internal class ConnectedScreenState(
     }
 
     private fun showPostForInteraction(id: String) {
-        if (overlay != "post" || openedPostId != id) openPost(id)
-        else app.toast = app.t(when {
-            !platform.env.online -> "offline.bannerTitle"
-            postPending && !postLoadFailed -> "common.loading"
-            else -> "common.errors.network"
-        })
+        val alreadyOpen = overlay == "post" && openedPostId == id
+        if (!alreadyOpen) openPost(id)
+        when {
+            !platform.env.online -> app.showToast(app.t("offline.bannerTitle"))
+            alreadyOpen && postPending && !postLoadFailed -> app.showToast(app.t("common.loading"))
+            alreadyOpen -> app.toast = app.t("common.errors.network")
+        }
     }
 
     private fun runEntryAction(action: AndroidUiAction.ActOnEntry, post: Boolean, encrypted: Boolean) {

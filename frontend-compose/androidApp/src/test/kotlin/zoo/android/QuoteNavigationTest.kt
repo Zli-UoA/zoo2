@@ -170,6 +170,10 @@ class QuoteNavigationTest {
             assertTrue(methods.isEmpty())
             renote()
             assertEquals(session.t("common.loading"), session.toast)
+            platform.online(false)
+            renote()
+            assertEquals(session.t("offline.bannerTitle"), session.toast)
+            platform.online(true)
             state.closePost()
             fun react() = state.dispatch(AndroidUiAction.ActOnEntry(root(), EntryOperation.React, "👍"),
                 AndroidScreen.Home(listOf(child())), null, emptyList(), null, null) {}
