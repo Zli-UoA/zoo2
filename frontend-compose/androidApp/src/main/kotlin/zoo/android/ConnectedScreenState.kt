@@ -522,6 +522,19 @@ internal class ConnectedScreenState(
         mediaPreview = null
         documentPreview = null
     }
+
+    fun closeDeniedConversation() {
+        closePreviews()
+        forwardingId = null
+        confirmingEntry = null
+        attachmentAction = null
+        memberToRemove = null
+        leaveTarget = null
+        confirmingEncryptDm = null
+        inputMenu = null
+        if (editing != null) finishEditing()
+        overlay = null
+    }
     var confirmingEntry by mutableStateOf<AndroidUiAction.ActOnEntry?>(null)
     var editingPost = false
         private set
@@ -2608,9 +2621,10 @@ internal class ConnectedScreenState(
         request {
             val thread = target.second
             if (thread == null) {
+                val joinedAt = app.repo.membershipJoinedAt(target.first)
                 app.api.request("/api/channels/${target.first.encodeURLParameter()}/leave", "POST")
                 val room = app.repo.channels.replicatedRows.value.firstOrNull { it.text("id") == target.first }
-                if (room?.readableAfterLeave() == true) app.repo.forgetChannelMemberships(setOf(target.first))
+                if (room?.readableAfterLeave() == true) app.repo.forgetChannelMembership(target.first, joinedAt)
                 else app.repo.invalidateChannel(target.first)
                 overlay = null
                 navigation.navigate("/")

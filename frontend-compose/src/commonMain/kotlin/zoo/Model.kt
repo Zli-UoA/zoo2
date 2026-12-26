@@ -111,6 +111,7 @@ interface Platform {
         if (isCurrent()) writeCache(key, value)
     }
     suspend fun forgetChannelMemberships(ids: Set<String>) {}
+    suspend fun forgetJoinedThread(id: String) {}
     suspend fun writeCache(key: String, value: String)
     suspend fun channelGeneration(id: String): Long = 0
     suspend fun saveChannel(key: String, value: String, generation: Long) = writeCache(key, value)

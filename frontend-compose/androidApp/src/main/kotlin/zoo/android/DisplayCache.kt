@@ -128,7 +128,7 @@ internal class DisplayWindow private constructor(
                 else -> references(body)
             }
             return DisplayWindow(key, name, body.toString(), targets,
-                startup = name in setOf("channels", "users", "channel_users", "pins"))
+                startup = name in setOf("channels", "users", "channel_users", "pins", "positions"))
         }
     }
 }
@@ -239,6 +239,7 @@ internal class DisplayCache(context: Context, private val account: ShareAccount)
                 }
             }
             if (saved != null) {
+                if (key == positions) protectStartup(key)
                 if (notifications) {
                     val checked = project(key, saved)
                     if (checked.json != saved) put(checked)
@@ -317,6 +318,18 @@ internal class DisplayCache(context: Context, private val account: ShareAccount)
             }.getOrNull()
             if (window == null || blockedTargets(window.targets).isNotEmpty()) delete(key)
             else if (window.json != saved || meta("m:$key") == null) put(window)
+        }
+    }
+
+    fun forgetJoinedThread(id: String) {
+        try {
+            db.transaction {
+                val saved = read(joinedThreadsCacheKey)?.let(::decodeJoinedThreads) ?: return@transaction
+                val kept = saved.filterNot { it.id == id }
+                if (kept.size != saved.size) put(project(joinedThreadsCacheKey, encodeJoinedThreads(kept)))
+            }
+        } catch (_: Exception) {
+            db.close(erase = true)
         }
     }
 

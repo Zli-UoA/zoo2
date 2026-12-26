@@ -5,6 +5,8 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
 import io.ktor.http.encodeURLParameter
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.NonCancellable
+import kotlinx.coroutines.withContext
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
@@ -46,6 +48,7 @@ fun decodeJoinedThreads(raw: String): List<JoinedThread> =
 class JoinedThreads(
     initial: List<JoinedThread> = emptyList(),
     private val save: suspend (List<JoinedThread>, () -> Boolean) -> Unit = { _, _ -> },
+    private val delete: suspend (String) -> Unit = {},
     private val excluded: (String) -> Boolean = { false },
     private val request: suspend (String) -> JsonElement,
 ) {
@@ -91,11 +94,8 @@ class JoinedThreads(
 
     suspend fun removeThread(id: String) {
         revision.value++
-        val remaining = threads.filterNot { it.id == id }
-        if (remaining.size != threads.size) {
-            threads = remaining
-            persist()
-        }
+        threads = threads.filterNot { it.id == id }
+        withContext(NonCancellable) { delete(id) }
     }
 
     private suspend fun persist() {
