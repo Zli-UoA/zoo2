@@ -5,6 +5,9 @@ import android.content.Context
 import android.content.Intent
 import android.content.IntentFilter
 import androidx.core.content.ContextCompat
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.compose.LocalLifecycleOwner
+import androidx.lifecycle.repeatOnLifecycle
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.*
@@ -99,12 +102,15 @@ private fun rememberPostNoticeReads(
 
 @Composable
 internal fun ProfileEffects(state: ConnectedScreenState, env: Environment) {
-    LaunchedEffect(state, state.overlay, state.profile.text("id"), state.feedScreenRevision, state.profileAccountRetry, env.online, env.visible) {
-        if (env.online && env.visible) state.observeProfileAccount()
+    if (state.overlay != "profile" || !env.online || !env.visible) return
+    // 停止中に再構成されず、visible の変化を観測できない場合も取得を止めて再開する。
+    val owner = LocalLifecycleOwner.current
+    val id = state.profile.text("id")
+    LaunchedEffect(owner, state, id, state.feedScreenRevision, state.profileAccountRetry) {
+        owner.repeatOnLifecycle(Lifecycle.State.STARTED) { state.observeProfileAccount() }
     }
-    LaunchedEffect(state.overlay, state.profile.text("id"), state.postRevision,
-        state.feedScreenRevision, state.profileReloadRequest, env.online, env.visible) {
-        if (env.online && env.visible) state.refreshActiveProfile()
+    LaunchedEffect(owner, state, id, state.postRevision, state.feedScreenRevision, state.profileReloadRequest) {
+        owner.repeatOnLifecycle(Lifecycle.State.STARTED) { state.refreshActiveProfile() }
     }
 }
 
