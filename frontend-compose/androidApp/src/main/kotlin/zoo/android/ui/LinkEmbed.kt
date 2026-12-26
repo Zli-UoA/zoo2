@@ -59,9 +59,35 @@ internal fun rememberEmbedPolicy(sessionPolicy: EmbedPolicy?, startupServer: Str
 
 // These transports bypass both shouldInterceptRequest and blockNetworkLoads.
 private val disableDirectTransports = """
-    for (const name of ["RTCPeerConnection", "webkitRTCPeerConnection", "mozRTCPeerConnection", "WebTransport"]) {
-      Object.defineProperty(globalThis, name, { value: undefined, writable: false, configurable: false });
-    }
+    (() => {
+      const define = Object.defineProperty;
+      function restrict(win) {
+        for (const name of ["RTCPeerConnection", "webkitRTCPeerConnection", "mozRTCPeerConnection", "WebTransport"]) {
+          define(win, name, { value: undefined, writable: false, configurable: false });
+        }
+      }
+      restrict(globalThis);
+
+      // Initial about:blank documents can skip the document-start hook. Cover
+      // same-origin children both at insertion and on synchronous DOM access.
+      const proto = HTMLIFrameElement.prototype;
+      const child = Object.getOwnPropertyDescriptor(proto, "contentWindow").get;
+      function protect(frame) {
+        const win = child.call(frame);
+        try { if (win) restrict(win); } catch { /* cross-origin document has its own hook */ }
+        return win;
+      }
+      define(proto, "contentWindow", { get() { return protect(this); } });
+      const doc = Object.getOwnPropertyDescriptor(proto, "contentDocument").get;
+      define(proto, "contentDocument", { get() { protect(this); return doc.call(this); } });
+      new MutationObserver(records => {
+        for (const record of records) for (const node of record.addedNodes) {
+          if (node.nodeType !== 1) continue;
+          if (node.localName === "iframe") protect(node);
+          node.querySelectorAll("iframe").forEach(protect);
+        }
+      }).observe(document, { childList: true, subtree: true });
+    })();
 """.trimIndent()
 
 internal val LocalEmbedScripts = compositionLocalOf<((WebView, Boolean) -> Unit)?> {
