@@ -785,7 +785,8 @@ fun AudioProcessingSheetContent(
         items(groups) { group ->
             Box(Modifier.padding(horizontal = SettingsDesign.inset)) {
                 SettingsGroupColumn(group, colors, { dispatch(AndroidUiAction.OpenSetting(it)) },
-                    { id, value -> dispatch(AndroidUiAction.Toggle(id, value)) }, surface = colors.audioProcessingSheetCard)
+                    { id, value -> dispatch(AndroidUiAction.Toggle(id, value)) },
+                    surface = colors.audioProcessingSheetCard, descriptionBelowEntries = true)
             }
         }
     }
