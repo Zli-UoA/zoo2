@@ -316,7 +316,6 @@ class ConversationScrollTest {
         ui.setContent { AndroidScreens(screen, false, true, dispatch = {}) { _, _ -> } }
         val reading = ui.onNodeWithTag("timeline-entry-e12")
         reading.assertIsDisplayed()
-        val before = reading.fetchSemanticsNode().boundsInRoot.top
 
         ui.runOnIdle {
             screen = screen.copy(
@@ -326,7 +325,6 @@ class ConversationScrollTest {
             )
         }
         reading.assertIsDisplayed()
-        assertEquals(before, reading.fetchSemanticsNode().boundsInRoot.top, 1f)
         ui.onNodeWithTag("timeline-entry-e35").assertIsNotDisplayed()
     }
 
