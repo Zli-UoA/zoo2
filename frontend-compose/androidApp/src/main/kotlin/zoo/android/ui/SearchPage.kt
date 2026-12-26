@@ -10,13 +10,10 @@ import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
-import androidx.compose.runtime.getValue
-import androidx.compose.runtime.mutableIntStateOf
-import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.remember
-import androidx.compose.runtime.setValue
-import androidx.compose.runtime.snapshotFlow
-import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.runtime.saveable.listSaver
+import androidx.compose.runtime.staticCompositionLocalOf
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.focus.FocusRequester
@@ -76,6 +73,18 @@ internal data class SearchScreenState(
     val filters: SearchFilterState = SearchFilterState(),
 )
 
+// 戻るプレビューが破棄される前に本画面が組み立てられても、同じ検索位置を引き継ぐ。
+internal class SearchPosition(var key: String = "", var scroll: LazyListState = LazyListState()) {
+    companion object {
+        val Saver = listSaver<SearchPosition, Any>(
+            save = { listOf(it.key, it.scroll.firstVisibleItemIndex, it.scroll.firstVisibleItemScrollOffset) },
+            restore = { SearchPosition(it[0] as String, LazyListState(it[1] as Int, it[2] as Int)) },
+        )
+    }
+}
+
+internal val LocalSearchPosition = staticCompositionLocalOf<SearchPosition?> { null }
+
 @Composable
 internal fun ColumnScope.SearchPage(
     screen: AndroidScreen.Search, colors: AndroidColors, dispatch: (AndroidUiAction) -> Unit,
@@ -103,17 +112,13 @@ internal fun ColumnScope.SearchPage(
         listOf(state.type.value, state.query, from.joinToString(","), inChannels.joinToString(","), "$mine", "$noBots")
             .joinToString("\n")
     }
-    var savedKey by rememberSaveable { mutableStateOf("") }
-    var savedIndex by rememberSaveable { mutableIntStateOf(0) }
-    var savedOffset by rememberSaveable { mutableIntStateOf(0) }
-    LaunchedEffect(positionKey) {
-        // Another search (even one without a list, such as no results) forgets the position; returning
-        // from an opened result keeps the same key and so keeps it.
-        if (savedKey != positionKey) {
-            savedKey = ""
-            savedIndex = 0
-            savedOffset = 0
-        }
+    val position = LocalSearchPosition.current ?: remember { SearchPosition() }
+    val scroll = remember(position, positionKey) {
+        if (position.key == positionKey) position.scroll else LazyListState()
+    }
+    SideEffect {
+        position.key = positionKey
+        position.scroll = scroll
     }
     Box(Modifier.weight(1f).fillMaxWidth()) {
         when {
@@ -133,16 +138,6 @@ internal fun ColumnScope.SearchPage(
                 SearchFooter(state, colors, dispatch)
             }
             else -> {
-                val scroll = remember(positionKey) {
-                    if (savedKey == positionKey) LazyListState(savedIndex, savedOffset) else LazyListState()
-                }
-                LaunchedEffect(scroll) {
-                    snapshotFlow { scroll.firstVisibleItemIndex to scroll.firstVisibleItemScrollOffset }.collect { (index, offset) ->
-                        savedKey = positionKey
-                        savedIndex = index
-                        savedOffset = offset
-                    }
-                }
                 val highlight = remember(state.query, colors.searchHighlight) {
                     EntryHighlight(searchTerms(state.query),
                         SpanStyle(color = colors.searchHighlightText, background = colors.searchHighlight))

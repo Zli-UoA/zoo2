@@ -75,7 +75,7 @@ internal class AndroidNotifications(
     private val manager = context.getSystemService(NotificationManager::class.java)
     private val token = java.util.UUID.randomUUID().toString()
     private val inbox = NotificationInbox()
-    private val push = PushBinding(activity)
+    private val push = PushBinding(context)
 
     private fun Row.alreadyRead(): Boolean = rootAt()?.let {
         push.alreadyRead(app.config.apiBaseUrl, app.config.userId, text("channel_id"), it)
@@ -483,7 +483,7 @@ internal class AndroidNotifications(
     // FCM callbacks run off the main thread. Keep image refreshes from posting a removed row again.
     fun dismissRead(user: String, binding: String, ids: Set<String>) {
         app.scope.launch {
-            if (closed || user != app.config.userId || !PushBinding(activity).matches(binding, user)) return@launch
+            if (closed || user != app.config.userId || !push.matches(binding, user)) return@launch
             ids.filter { it in shown }.forEach { dismiss(it, refreshSummary = false) }
             updateSummaries()
         }

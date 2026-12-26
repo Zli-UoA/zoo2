@@ -21,3 +21,9 @@ internal object PopupDesign {
     fun border(colors: AndroidColors) = BorderStroke(1.dp, colors.inputBoundary)
     fun scrim(colors: AndroidColors) = Color.Black.copy(alpha = if (colors.dark) 0.64f else 0.40f)
 }
+
+internal object BackMotion {
+    const val cancelMillis = 120
+    const val travelFraction = 0.32f
+    const val previewScrim = 0.24f
+}
