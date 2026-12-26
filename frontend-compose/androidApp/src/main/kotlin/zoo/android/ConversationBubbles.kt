@@ -81,12 +81,17 @@ internal fun updateShareCategories(context: Context, binding: String, changed: S
     if (Build.VERSION.SDK_INT < 30 || changed.isEmpty()) return
     val manager = context.getSystemService(ShortcutManager::class.java)
     val byId = changed.associateBy { ConversationTarget(binding, it).id }
-    val updates = manager.dynamicShortcuts.mapNotNull { shortcut ->
+    val flags = ShortcutManager.FLAG_MATCH_DYNAMIC or ShortcutManager.FLAG_MATCH_CACHED or ShortcutManager.FLAG_MATCH_PINNED
+    val updates = manager.getShortcuts(flags).mapNotNull { shortcut ->
         val channel = byId[shortcut.id] ?: return@mapNotNull null
         android.content.pm.ShortcutInfo.Builder(context, shortcut.id)
             .setCategories(conversationCategories(channel in writable)).build()
     }
-    if (updates.isNotEmpty()) runCatching { manager.updateShortcuts(updates) }
+    if (updates.isNotEmpty() && !runCatching { manager.updateShortcuts(updates) }.getOrDefault(false)) {
+        // If Android throttles updates, drop revoked dynamic targets while keeping long-lived bubbles.
+        val revoked = updates.map { it.id }.filter { byId[it] !in writable }
+        if (revoked.isNotEmpty()) manager.removeDynamicShortcuts(revoked)
+    }
 }
 
 @RequiresApi(30)

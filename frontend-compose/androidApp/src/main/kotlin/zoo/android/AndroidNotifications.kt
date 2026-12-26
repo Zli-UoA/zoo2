@@ -386,7 +386,7 @@ internal class AndroidNotifications(
                 }
             }
             if (conversation != null && kind != "reaction") {
-                val hidden = sensitive || app.isEncryptedChannel(row.text("channel_id")) ||
+                val hidden = sensitive || app.hideConversation(row.text("channel_id"), app.currentEncryptionRecords) ||
                     row.nested("display_data").nested("channel").flag("encrypted")
                 builder.conversation(context, binding, row, avatar, hidden)
             }
