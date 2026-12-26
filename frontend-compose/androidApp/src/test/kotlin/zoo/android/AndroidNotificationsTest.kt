@@ -88,6 +88,35 @@ class AndroidNotificationsTest {
             "channel" to obj("channel_name" to channel), "message" to obj("content" to "body-$id")),
     )
 
+    @Test fun conversationReadCancelsDecryptedPushAfterSyncRepostsIt() = runTest {
+        val f = Fixture(backgroundScope)
+        val store = PushBinding(f.activity)
+        val binding = store.bind("https://zoo.test", "me")
+        fun uuid() = java.util.UUID.randomUUID().toString()
+        val channel = uuid()
+        val message = uuid()
+        val id = uuid()
+        val account = mapOf("binding" to binding, "userId" to "me")
+        try {
+            showPushNotification(f.activity, account + mapOf(
+                "tag" to "zoo-$id", "url" to "/channels/$channel?message=$message", "notificationType" to "mention",
+            ), decryptedBody = "復号した本文")
+            f.notifications.update(listOf(obj(*row(id, channel).map { it.key to it.value }.toTypedArray(),
+                "message_id" to message)))
+            val reposted = f.rows().single().notification
+            assertFalse(reposted.actions.isNullOrEmpty())
+            assertEquals("復号した本文", reposted.extras.getString(PUSH_DECRYPTED_BODY))
+            showPushNotification(f.activity, account + mapOf(
+                "notificationType" to "notification_read", "channelId" to channel,
+                "messageId" to message, "readThrough" to (reposted.`when` - 1).toString(),
+            ))
+            assertTrue(f.rows().isEmpty())
+        } finally {
+            store.clear(binding)
+            f.close()
+        }
+    }
+
     @Test fun readCleanupLeavesTheIncomingCallRinging() = runTest {
         val f = Fixture(backgroundScope)
         try {

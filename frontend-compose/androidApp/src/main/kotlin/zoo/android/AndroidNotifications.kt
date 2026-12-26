@@ -298,7 +298,7 @@ internal class AndroidNotifications(
         synchronized(PushBinding.lock) {
             val latest = preservedDecryptedBody(manager, tag)
             // エラーを出すときも、復号した本文の印は残す（次に出し直すときに本文へ戻すため）。
-            (latest ?: decrypted)?.let { kept -> builder.setExtras(android.os.Bundle().apply { putString(PUSH_DECRYPTED_BODY, kept) }) }
+            (latest ?: decrypted)?.let { kept -> builder.addExtras(Bundle().apply { putString(PUSH_DECRYPTED_BODY, kept) }) }
             if (latest != null && latest != decrypted && error == null) {
                 builder.setContentText(latest)
                     .setStyle(if (picture != null) Notification.BigPictureStyle().bigPicture(picture).setSummaryText(latest)
