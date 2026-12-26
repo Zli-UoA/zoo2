@@ -55,21 +55,17 @@ pub async fn mark_read(
     if ids.is_some_and(|ids| ids.len() > 500) {
         return Err(Error::BadRequest("Too many notifications selected".into()));
     }
-    let ids_json = serde_json::json!(ids).to_string();
-    let rows = toasty::sql::query(
-        "UPDATE notification_events SET is_read=true
-         WHERE user_id=$1 AND NOT is_read
-           AND ($2::jsonb='null'::jsonb OR id IN (
-             SELECT jsonb_array_elements_text(CASE WHEN $2::jsonb='null'::jsonb THEN '[]'::jsonb ELSE $2::jsonb END)))
-           AND ($3='' OR source=$3) AND ($4='' OR channel_id=$4)
-         RETURNING source,id",
-    )
-    .bind(user)
-    .bind(ids_json)
-    .bind(source.unwrap_or_default())
-    .bind(channel.unwrap_or_default())
-    .exec(tx)
-    .await?;
+    let query = match ids {
+        Some(ids) => toasty::sql::query(include_str!("read_selected.sql"))
+            .bind(user)
+            .bind(serde_json::json!(ids).to_string()),
+        None => toasty::sql::query(include_str!("read_all.sql")).bind(user),
+    };
+    let rows = query
+        .bind(source.unwrap_or_default())
+        .bind(channel.unwrap_or_default())
+        .exec(tx)
+        .await?;
     let channel_ids: Vec<_> = rows
         .iter()
         .filter_map(|row| {
