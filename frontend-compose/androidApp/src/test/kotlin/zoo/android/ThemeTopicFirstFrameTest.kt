@@ -46,14 +46,14 @@ class ThemeTopicFirstFrameTest {
             """[{"channel_id":"c","user_id":"me"},{"channel_id":"read","user_id":"me"}]""")
         cache.write(channelReadPositionsCacheKey(config), """{"c":{"timestamp":1,"unread":true},"read":{"timestamp":2,"unread":false}}""")
         val display = DisplayCache(activity, account)
-        display.write(joinedThreadsCacheKey,
-            encodeJoinedThreads(listOf(JoinedThread("thread", "c", "", 17))))
-        val startup = StartupChannels(activity, account)
-        val tabs = NavigationTabs(hidden = (TopPage.entries - TopPage.Settings).toSet())
-        var page by mutableStateOf(tabs.initial(false))
-        val scroll = HomeScrollState()
-        val navigation = NavigationHistory("/")
         try {
+            display.write(joinedThreadsCacheKey,
+                encodeJoinedThreads(listOf(JoinedThread("thread", "c", "", 17))))
+            val startup = StartupChannels(activity, account)
+            val tabs = NavigationTabs(hidden = (TopPage.entries - TopPage.Settings).toSet())
+            var page by mutableStateOf(tabs.initial(false))
+            val scroll = HomeScrollState()
+            val navigation = NavigationHistory("/")
             activity.setContent {
                 CompositionLocalProvider(LocalNavigationTabs provides tabs, LocalHomeVisible provides false) {
                     SignInRoute(false, "ja", false, null, page, { page = it }, navigation.channelId,
