@@ -1,6 +1,6 @@
 import SwiftUI
 
-/// 「ホームを表示」の設定（端末ごと、既定はオン）。Web・Android も同じキーで端末に保存する。オフでホームと ActivityPub の表示を隠す。
+/// iOS の「ホームを表示」の設定（端末ごと、既定はオン）。オフにするとホームと ActivityPub の表示を隠す。
 enum HomeVisibilityPreference {
     static let key = "zoo.home.visible"
 

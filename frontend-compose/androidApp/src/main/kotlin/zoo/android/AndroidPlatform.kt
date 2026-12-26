@@ -112,9 +112,7 @@ private fun readSavedHomeForAccount(context: android.content.Context, account: S
 
 internal const val instanceColorsCacheKey = "activitypub-instance-colors"
 
-/**
- * 「ホームを表示」の保存先（端末共通の `preferences`）。既定は true。キーは iOS の UserDefaults・Web の localStorage とそろえる。
- */
+/** 旧 Android の「ホームを表示」。非表示タブへの初回移行で読み取り、消去する。 */
 private const val LEGACY_HOME_VISIBLE_PREFERENCE = "zoo.home.visible"
 
 @Synchronized
