@@ -20,11 +20,14 @@ pub(super) fn avatar(value: &Value) -> Option<Value> {
 }
 
 fn image_descriptor(url: &str) -> Value {
-    let image_id = openssl::sha::sha256(url.as_bytes())
+    json!({"url":url,"image_id":image_id(url.as_bytes())})
+}
+
+fn image_id(input: &[u8]) -> String {
+    openssl::sha::sha256(input)
         .iter()
         .map(|b| format!("{b:02x}"))
-        .collect::<String>();
-    json!({"url":url,"image_id":image_id})
+        .collect()
 }
 fn first_image(value: &Value) -> Option<(&Value, &str)> {
     let values = value
@@ -424,7 +427,7 @@ fn valid_blurhash(hash: &str) -> bool {
 }
 }
 
-fn shortcode(value: &str) -> Option<(&str, Option<&str>)> {
+pub(super) fn shortcode(value: &str) -> Option<(&str, Option<&str>)> {
     static NAME: std::sync::LazyLock<regex::Regex> = std::sync::LazyLock::new(|| {
         regex::Regex::new(r"^:([A-Za-z0-9_+\-]{1,100})(?:@([A-Za-z0-9.\-]{1,253}))?:$").unwrap()
     });
@@ -508,6 +511,15 @@ async fn remember(tx: &mut toasty::Transaction<'_>, emojis: &[Value]) -> Result<
     Ok(())
 }
 }
+// The registry has unique constraints on both ID and URL. A deferred lookup
+// and a literal HTTPS image at the same path must remain separate entries.
+const MISSKEY_REGISTRY_PREFIX: &str = "misskey-local:";
+
+pub(super) fn deferred_url(emoji: &Value) -> Option<reqwest::Url> {
+    let url = reqwest::Url::parse(emoji["url"].as_str()?).ok()?;
+    (emoji["image_id"] == misskey_image_id(&url)).then_some(url)
+}
+
 pub(super) async fn register_images(
     tx: &mut toasty::Transaction<'_>,
     emojis: &[Value],
@@ -525,6 +537,13 @@ pub(super) async fn register_images(
                             .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
                 })
                 && emoji["url"].as_str().is_some_and(https)
+        })
+        .map(|emoji| {
+            let url = match deferred_url(emoji) {
+                Some(url) => json!(format!("{MISSKEY_REGISTRY_PREFIX}{url}")),
+                None => emoji["url"].clone(),
+            };
+            json!({"image_id":emoji["image_id"],"url":url})
         })
         .collect();
     toasty::sql::statement("INSERT INTO apub_emoji_images(id,url) SELECT DISTINCT e->>'image_id',e->>'url' FROM jsonb_array_elements($1::jsonb) e ON CONFLICT(id) DO UPDATE SET last_seen_at=now() WHERE apub_emoji_images.last_seen_at<now()-interval '1 day'").bind(json!(emojis).to_string()).exec(&mut *tx).await?;
@@ -793,11 +812,18 @@ pub async fn serve_image(
     )
     .await?;
     drop(tx);
-    let url = reqwest::Url::parse(string(&image, "url")?).map_err(internal)?;
+    let registered = string(&image, "url")?;
+    let raw = registered
+        .strip_prefix(MISSKEY_REGISTRY_PREFIX)
+        .unwrap_or(registered);
+    let url = reqwest::Url::parse(raw).map_err(internal)?;
     emoji_cache::get(
         &format!("{}:{id}", if media { "media" } else { "emoji" }),
         peer,
-        || load_image(state.ports, url, media),
+        || {
+            let misskey_local = !media && id == misskey_image_id(&url);
+            load_image(state.ports, url, media, misskey_local)
+        },
     )
     .await
 }
@@ -805,26 +831,120 @@ async fn load_image(
     ports: &dyn Ports,
     url: reqwest::Url,
     media: bool,
+    misskey_local: bool,
 ) -> Result<emoji_cache::Image, AppError> {
-    let (mime, bytes) = if ports.bridge_enabled() {
+    let (mime, bytes, resolved_url) = if ports.bridge_enabled() {
         let response = ports
             .bridge_call(BridgeCommand::Image {
                 url: url.to_string(),
                 media,
+                misskey_local,
             })
             .await?;
-        read_image_bytes(response, media).await?
+        if misskey_local && response.status() == reqwest::StatusCode::NOT_FOUND {
+            return Err(AppError::NotFound("Misskey emoji unavailable".into()));
+        }
+        let resolved = response
+            .headers()
+            .get(RESOLVED_IMAGE_HEADER)
+            .and_then(|v| v.to_str().ok())
+            .filter(|url| misskey_local && https(url))
+            .map(str::to_owned);
+        let (mime, bytes) = read_image_bytes(response, media).await?;
+        (mime, bytes, resolved)
     } else {
-        download_image(ports, url, media).await?
+        download_image(ports, url, media, misskey_local).await?
     };
-    decode_image(ports, mime, bytes, media, false).await
+    let mut image = decode_image(ports, mime, bytes, media, false).await?;
+    image.resolved_url = resolved_url;
+    Ok(image)
+}
+
+// Only the private bridge exchanges this header. The public handler sends
+// just the image and its existing response headers.
+pub const RESOLVED_IMAGE_HEADER: &str = "x-zoo-resolved-emoji";
+
+pub(super) async fn forwarded_image_url(
+    ports: &dyn Ports,
+    url: reqwest::Url,
+) -> Result<String, AppError> {
+    let key = format!("emoji:{}", misskey_image_id(&url));
+    emoji_cache::get(&key, None, || load_image(ports, url, false, true))
+        .await?
+        .resolved_url
+        .ok_or_else(|| AppError::BadGateway("Missing resolved emoji URL".into()))
+}
+
+// Ordinary external images are hashed from a URL alone. The NUL separator
+// cannot occur in a serialized URL, even if an actor supplies the same path.
+fn misskey_image_id(url: &reqwest::Url) -> String {
+    image_id(format!("misskey-local\0{url}").as_bytes())
+}
+
+testable! {
+fn misskey_image(origin: &reqwest::Url, name: &str) -> Option<Value> {
+    let url = origin.join(&format!("/emoji/{name}.webp")).ok()?;
+    Some(json!({"name":format!(":{name}:"), "url":url.as_str(), "image_id":misskey_image_id(&url)}))
+}
+}
+
+fn misskey_image_url(name: &str, metadata: &Value) -> Option<reqwest::Url> {
+    let url = metadata["url"].as_str()?;
+    (metadata["name"] == name && metadata["host"].is_null() && https(url))
+        .then(|| reqwest::Url::parse(url).ok())
+        .flatten()
+}
+
+async fn resolve_misskey_image(
+    ports: &dyn Network,
+    url: &reqwest::Url,
+) -> Result<reqwest::Url, AppError> {
+    let unavailable = || AppError::BadGateway("Misskey emoji unavailable".into());
+    let name = url
+        .path()
+        .strip_prefix("/emoji/")
+        .and_then(|path| path.strip_suffix(".webp"))
+        .filter(|name| shortcode(&format!(":{name}:")).is_some_and(|(_, host)| host.is_none()))
+        .ok_or_else(unavailable)?;
+    // /emoji/*.webp redirects. Resolve via the single-emoji API instead,
+    // then validate and pin the image host independently in download_image.
+    let mut endpoint = url.join("/api/emoji").map_err(internal)?;
+    endpoint.query_pairs_mut().append_pair("name", name);
+    let response = ports
+        .safe_client(&endpoint)
+        .await?
+        .get(endpoint)
+        .send()
+        .await
+        .map_err(|_| unavailable())?;
+    let missing = || AppError::NotFound("Misskey emoji unavailable".into());
+    if response.status() == reqwest::StatusCode::BAD_REQUEST {
+        let body = transport::read_json_body(response, 16 * 1024).await?;
+        return Err(if body["error"]["code"] == "NO_SUCH_EMOJI" {
+            missing()
+        } else {
+            unavailable()
+        });
+    }
+    if matches!(response.status().as_u16(), 404 | 405 | 410 | 415 | 501) {
+        return Err(missing());
+    }
+    let metadata = transport::read_json(response, 16 * 1024).await?;
+    misskey_image_url(name, &metadata).ok_or_else(missing)
 }
 
 pub async fn download_image(
     ports: &dyn Network,
     url: reqwest::Url,
     media: bool,
-) -> Result<(String, Vec<u8>), AppError> {
+    misskey_local: bool,
+) -> Result<(String, Vec<u8>, Option<String>), AppError> {
+    let url = if !media && misskey_local {
+        resolve_misskey_image(ports, &url).await?
+    } else {
+        url
+    };
+    let resolved = (misskey_local && !media).then(|| url.to_string());
     let response = ports
         .safe_client(&url)
         .await?
@@ -833,7 +953,12 @@ pub async fn download_image(
         .send()
         .await
         .map_err(|_| AppError::BadGateway("Emoji image request failed".into()))?;
-    read_image_bytes(response, media).await
+    match read_image_bytes(response, media).await {
+        Err(AppError::UnsupportedImage(_)) if misskey_local => {
+            Err(AppError::NotFound("Misskey emoji unavailable".into()))
+        }
+        result => result.map(|(mime, bytes)| (mime, bytes, resolved)),
+    }
 }
 
 async fn load_worker_image(
@@ -841,13 +966,15 @@ async fn load_worker_image(
     url: reqwest::Url,
 ) -> Result<emoji_cache::Image, emoji_cache::FetchError> {
     use emoji_cache::FetchError;
-    let (mime, bytes) =
-        tokio::time::timeout(Duration::from_secs(5), download_image(ports, url, true))
-            .await
-            .map_err(|_| {
-                FetchError::Uncached(AppError::BadGateway("Emoji image request timed out".into()))
-            })?
-            .map_err(FetchError::Cacheable)?;
+    let (mime, bytes, _) = tokio::time::timeout(
+        Duration::from_secs(5),
+        download_image(ports, url, true, false),
+    )
+    .await
+    .map_err(|_| {
+        FetchError::Uncached(AppError::BadGateway("Emoji image request timed out".into()))
+    })?
+    .map_err(FetchError::Cacheable)?;
     decode_image(ports, mime, bytes, true, true)
         .await
         .map_err(|error| {
@@ -938,6 +1065,7 @@ async fn decode_image(
         mime,
         bytes: data,
         blurhash,
+        resolved_url: None,
     })
 }
 }
@@ -1186,7 +1314,7 @@ fn html_content(raw: &str, local_base: Option<String>) -> String {
 }
 
 #[cfg(test)]
-mod avatar_tests {
+mod image_tests {
     use super::*;
     #[test]
     fn html_mentions_keep_their_explicit_host_and_code_context() {
@@ -1241,6 +1369,143 @@ mod avatar_tests {
             emojis[0]["image_id"],
             avatar(&json!({"url":url})).unwrap()["image_id"]
         );
+    }
+
+    #[test]
+    fn external_images_cannot_opt_into_misskey_resolution() {
+        let origin = reqwest::Url::parse("https://peer.example/notes/abc").unwrap();
+        let local = misskey_image(&origin, "cat").unwrap();
+        let public = "https://peer.example/emoji/cat.webp";
+        assert_eq!(as_tag(&local)["icon"]["url"], public);
+        for raw in [public.to_owned(), format!("{public}#misskey-local")] {
+            let avatar = avatar(&json!({"url":raw})).unwrap();
+            let tag = tags(&json!({"type":"Emoji","name":":cat:","icon":{"url":raw}}))
+                .pop()
+                .unwrap();
+            let url = reqwest::Url::parse(&raw).unwrap();
+            for external in [avatar, tag] {
+                assert_ne!(external["image_id"], misskey_image_id(&url));
+            }
+        }
+    }
+
+    #[tokio::test]
+    async fn misskey_proxy_checks_the_resolved_image_host_before_downloading() {
+        use wiremock::{
+            Mock, MockServer, ResponseTemplate,
+            matchers::{method, path, query_param},
+        };
+
+        struct TestNetwork(reqwest::Url);
+        #[async_trait::async_trait]
+        impl Network for TestNetwork {
+            async fn safe_client(&self, url: &reqwest::Url) -> Result<reqwest::Client, AppError> {
+                if url.origin() == self.0.origin() {
+                    return Ok(reqwest::Client::new());
+                }
+                assert_eq!(url.as_str(), "https://127.0.0.1/private.png");
+                Err(AppError::Forbidden("Blocked image host".into()))
+            }
+            fn bridge_enabled(&self) -> bool {
+                false
+            }
+            async fn bridge_call(&self, _: BridgeCommand) -> Result<reqwest::Response, AppError> {
+                unreachable!()
+            }
+        }
+        let server = MockServer::start().await;
+        Mock::given(method("GET"))
+            .and(path("/api/emoji"))
+            .and(query_param("name", "cat+1"))
+            .respond_with(ResponseTemplate::new(200).set_body_json(json!({
+                "name":"cat+1", "host":null, "url":"https://127.0.0.1/private.png"
+            })))
+            .expect(1)
+            .mount(&server)
+            .await;
+        Mock::given(method("GET"))
+            .and(path("/api/emoji"))
+            .and(query_param("name", "missing"))
+            .respond_with(ResponseTemplate::new(410))
+            .expect(1)
+            .mount(&server)
+            .await;
+        let network = TestNetwork(reqwest::Url::parse(&server.uri()).unwrap());
+        Mock::given(path("/api/emoji"))
+            .and(query_param("name", "external"))
+            .respond_with(ResponseTemplate::new(404))
+            .expect(0)
+            .mount(&server)
+            .await;
+        Mock::given(path("/emoji/external.webp"))
+            .respond_with(
+                ResponseTemplate::new(200)
+                    .set_body_bytes([7])
+                    .insert_header("Content-Type", "image/webp"),
+            )
+            .expect(1)
+            .mount(&server)
+            .await;
+        let external = network
+            .0
+            .join("/emoji/external.webp#misskey-local")
+            .unwrap();
+        assert_eq!(
+            download_image(&network, external, false, false)
+                .await
+                .unwrap()
+                .1,
+            [7]
+        );
+        for (name, status, code, absent) in [
+            ("unknown", 400, "NO_SUCH_EMOJI", true),
+            ("not_found", 404, "", true),
+            ("other", 400, "OTHER", false),
+            ("server_error", 500, "NO_SUCH_EMOJI", false),
+        ] {
+            Mock::given(path("/api/emoji"))
+                .and(query_param("name", name))
+                .respond_with(
+                    ResponseTemplate::new(status).set_body_json(json!({"error":{"code":code}})),
+                )
+                .expect(1)
+                .mount(&server)
+                .await;
+            let url = network.0.join(&format!("/emoji/{name}.webp")).unwrap();
+            let error = resolve_misskey_image(&network, &url).await.unwrap_err();
+            if absent {
+                assert!(matches!(error, AppError::NotFound(_)));
+            } else {
+                assert!(matches!(error, AppError::BadGateway(_)));
+            }
+        }
+        let missing = network.0.join("/emoji/missing.webp").unwrap();
+        assert!(matches!(
+            download_image(&network, missing, false, true).await,
+            Err(AppError::NotFound(_))
+        ));
+        let descriptor = misskey_image(&network.0, "cat+1").unwrap();
+        let url = reqwest::Url::parse(descriptor["url"].as_str().unwrap()).unwrap();
+        assert!(matches!(
+            download_image(&network, url, false, true).await,
+            Err(AppError::Forbidden(_))
+        ));
+    }
+
+    #[test]
+    fn misskey_lookup_only_accepts_the_requested_local_emoji() {
+        let metadata = json!({"name":"cat","host":null,"url":"https://cdn.example/cat.png"});
+        assert_eq!(
+            misskey_image_url("cat", &metadata).unwrap().as_str(),
+            "https://cdn.example/cat.png"
+        );
+        assert!(misskey_image_url("dog", &metadata).is_none());
+        let mut foreign = metadata.clone();
+        foreign["host"] = json!("other.example");
+        assert!(misskey_image_url("cat", &foreign).is_none());
+        let mut insecure = metadata;
+        insecure["url"] = json!("http://cdn.example/cat.png");
+        assert!(misskey_image_url("cat", &insecure).is_none());
     }
 
     #[test]

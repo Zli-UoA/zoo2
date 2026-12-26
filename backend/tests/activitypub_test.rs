@@ -1397,6 +1397,40 @@ async fn signed_qualified_reaction_accepts_exact_emoji_tag_without_an_id() -> an
 }
 
 #[tokio::test]
+async fn misskey_registry_keeps_both_image_ids_in_either_order() -> anyhow::Result<()> {
+    use citadel_federation::activitypub::emoji;
+    let mut db = init_db(&Config::from_env().database_url).await?;
+    let mut tx = db.transaction().await?;
+    let origin = reqwest::Url::parse("https://remote.example/notes/abc")?;
+    for (name, local_first) in [("local_first", true), ("external_first", false)] {
+        let local = emoji::misskey_image(&origin, name).unwrap();
+        let external =
+            emoji::tags(&json!({"type":"Emoji","name":name,"icon":{"url":local["url"]}}))
+                .pop()
+                .unwrap();
+        let pair = if local_first {
+            [local, external]
+        } else {
+            [external, local]
+        };
+        for image in &pair {
+            emoji::remember(&mut tx, std::slice::from_ref(image)).await?;
+        }
+        let rows = test_db::query(
+            &mut tx,
+            "SELECT to_json(id)::text FROM apub_emoji_images WHERE id IN ($1,$2)",
+            &[
+                pair[0]["image_id"].as_str().unwrap(),
+                pair[1]["image_id"].as_str().unwrap(),
+            ],
+        )
+        .await?;
+        assert_eq!(rows.len(), 2);
+    }
+    Ok(())
+}
+
+#[tokio::test]
 async fn advertised_reaction_emoji_is_reusable_without_the_origin_counts_cache()
 -> anyhow::Result<()> {
     let _serial = PROTOCOL_SERIAL.lock().await;
@@ -1414,10 +1448,12 @@ async fn advertised_reaction_emoji_is_reusable_without_the_origin_counts_cache()
     assert_eq!(receive_peer(&f, &create).await?, StatusCode::ACCEPTED);
 
     // Simulate the observation already committed by a different Home worker.
-    let image_id = "a".repeat(64);
+    use citadel_federation::activitypub::{emoji, emoji_cache};
     let name = ":party@remote.example:";
-    let emojis =
-        json!([{"name":name,"url":"https://cdn.remote.example/party.png","image_id":image_id}]);
+    let mut descriptor = emoji::misskey_image(&reqwest::Url::parse(&post)?, "party").unwrap();
+    descriptor["name"] = json!(name);
+    let image_id = descriptor["image_id"].as_str().unwrap().to_owned();
+    let emojis = json!([descriptor]);
     toasty::sql::statement(
         "INSERT INTO apub_post_reaction_emojis(post_id,emojis) VALUES($1,$2::jsonb)",
     )
@@ -1447,7 +1483,21 @@ async fn advertised_reaction_emoji_is_reusable_without_the_origin_counts_cache()
         &[&image_id],
     )
     .await?;
-    assert_eq!(proxied, "https://cdn.remote.example/party.png");
+    assert_eq!(
+        proxied,
+        "misskey-local:https://remote.example/emoji/party.webp"
+    );
+    // Simulate the proxy hit when Home displayed the reaction before selection.
+    let resolved = "https://cdn.remote.example/assets/party.png";
+    emoji_cache::get(&format!("emoji:{image_id}"), None, || async {
+        Ok(emoji_cache::Image {
+            mime: "image/png".into(),
+            bytes: vec![7],
+            blurhash: None,
+            resolved_url: Some(resolved.into()),
+        })
+    })
+    .await?;
     let selection = json!({"post_id":post,"reaction":name,"emoji_id":image_id});
     assert_eq!(
         request(
@@ -1472,6 +1522,7 @@ async fn advertised_reaction_emoji_is_reusable_without_the_origin_counts_cache()
     let expected_wire_name = format!(":zoo_remote_{image_id}:");
     assert_eq!(delivered[0]["_misskey_reaction"], expected_wire_name);
     assert_eq!(delivered[0]["tag"][0]["name"], expected_wire_name);
+    assert_eq!(delivered[0]["tag"][0]["icon"]["url"], resolved);
     finish_protocol(&mut f).await
 }
 
