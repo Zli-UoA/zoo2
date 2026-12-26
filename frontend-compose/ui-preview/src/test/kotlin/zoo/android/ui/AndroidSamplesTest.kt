@@ -432,7 +432,8 @@ class AndroidSamplesTest {
         val gallery = galleryMap()
         val cases = listOf(
             "quote-renote" to AndroidScreen.NewPost(InputState("当日が楽しみです。"), emptyList(), false, "unlisted",
-                quoting = illustratedPost.copy(postHeader = illustratedPost.postHeader?.copy(audience = PostAudience.Unlisted))),
+                quoting = illustratedPost.copy(body = "@mizuki", postHeader = illustratedPost.postHeader?.copy(
+                    audience = PostAudience.Unlisted, server = "social.example", remoteServer = true))),
             "quote-sensitive" to AndroidScreen.NewPost(InputState(), emptyList(), false, "public",
                 quoting = illustratedPost.copy(body = "", media = illustratedPost.media.filter { it.sensitive })),
             "sending-home" to AndroidScreen.Home(listOf(homePosts.first().copy(
@@ -614,6 +615,7 @@ class AndroidSamplesTest {
                     ui.runOnIdle { assertEquals(AndroidUiAction.RemoveQuote, actions.last()) }
                 }
                 if (name == "quote-renote") {
+                    ui.onNodeWithText("@mizuki", useUnmergedTree = true).assertIsDisplayed()
                     val quote = ui.onNodeWithTag("composer-quote").getUnclippedBoundsInRoot()
                     val toolbar = ui.onNodeWithTag("post-actions").getUnclippedBoundsInRoot()
                     assertEquals(12.dp, toolbar.top - quote.bottom)
