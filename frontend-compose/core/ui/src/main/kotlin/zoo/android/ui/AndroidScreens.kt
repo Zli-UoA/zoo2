@@ -738,8 +738,9 @@ fun AndroidScreens(
         // 指を離した位置と向きは、履歴の更新後もこの遷移が終わるまで保つ。
         val released = remember(from.routeKey(), to.routeKey()) { backGesture?.releaseFor(to) ?: 0f }
         val settingsRelease = released.takeIf { from.isSettingsDetailOf(to) } ?: 0f
-        val settingsPreview = destination != null && pageScreen.isSettingsDetailOf(destination)
-        // 設定の子画面が退出中でも、現在のカテゴリから親をプレビューできる。
+        val settingsPreview = destination != null &&
+            (pageScreen is AndroidScreen.Settings || pageScreen.isSettingsDetailOf(destination))
+        // 設定の子画面が退出中でも、現在の設定画面から戻り先をプレビューできる。
         val preview = destination?.takeIf {
             ((settingsPreview && (settingsRelease != 0f || settled)) ||
                 (settledRoute == currentRoute && !transition.isRunning)) &&
@@ -753,6 +754,12 @@ fun AndroidScreens(
             backGesture?.previewing(if (detailColors != null && destination?.chatDepth() == -1) destination else preview)
         }
         if (backGesture != null && backGesture.releasedProgress != 0f) SideEffect { backGesture.releasedProgress = 0f }
+        // 次の戻る操作では、新しい戻り先の暗幕をその操作の確定位置から薄くする。
+        val settingsScrim = if (settingsRelease == 0f) null else key(route) {
+            transition.animateFloat(transitionSpec = { settingsExitTween() }, label = "Settings back scrim") {
+                if (it == route) 0f else BackMotion.previewScrim * (1f - kotlin.math.abs(settingsRelease))
+            }
+        }
         // 会話が移動中でもスレッドを開ける。階層ごとに進捗を持ち、手前の画面が変わっても
         // 背後で移動中の画面を終点に飛ばさない。
         val conversation = transition.animateChatLayer(1, released != 0f && from.chatDepth() == 1)
@@ -783,7 +790,7 @@ fun AndroidScreens(
                         }
                         settingsRelease != 0f -> {
                             val remaining = kotlin.math.sign(settingsRelease) - settingsRelease * BackMotion.travelFraction
-                            val slide = slideOutHorizontally(tween(BackMotion.closeMillis, easing = LinearOutSlowInEasing)) {
+                            val slide = slideOutHorizontally(settingsExitTween()) {
                                 (it * remaining).roundToInt()
                             }
                             (EnterTransition.None togetherWith slide).apply {
@@ -837,7 +844,11 @@ fun AndroidScreens(
                         }
                     }
                 }
-                Box(motion) { key(page.routeKey()) { render(page, !(returning && page is AndroidScreen.Conversation)) } }
+                val scrim = if (state != route || settingsScrim == null) Modifier else Modifier.drawWithContent {
+                    drawContent()
+                    drawRect(Color.Black, alpha = settingsScrim.value)
+                }
+                Box(motion.then(scrim)) { key(page.routeKey()) { render(page, !(returning && page is AndroidScreen.Conversation)) } }
             }
         }
       }
@@ -873,8 +884,13 @@ private fun Transition<State<AndroidScreen>>.animateChatLayer(depth: Int, releas
         if (it.value.chatDepth() >= depth) 1f else 0f
     }
 
-private fun AndroidScreen.isSettingsDetailOf(parent: AndroidScreen) =
-    this is AndroidScreen.SettingsDetail && this.parent == TopPage.Settings && isDetailOf(parent)
+private fun <T> settingsExitTween() = tween<T>(BackMotion.closeMillis, easing = LinearOutSlowInEasing)
+
+private fun AndroidScreen.isSettingsDetailOf(parent: AndroidScreen) = when (this) {
+    is AndroidScreen.SettingsDetail -> this.parent == TopPage.Settings && isDetailOf(parent)
+    is AndroidScreen.EditChannel -> this.parent == TopPage.Settings && isDetailOf(parent)
+    else -> false
+}
 
 private fun AndroidScreen.isDetailOf(parent: AndroidScreen): Boolean = when (this) {
     is AndroidScreen.ChannelSettings -> parent is AndroidScreen.Conversation ||

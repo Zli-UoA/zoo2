@@ -776,6 +776,94 @@ class PredictiveBackTest {
         }
     }
 
+    @Test fun settingsTopPreviewsHomeWhileItsDetailIsStillExiting() {
+        val navigation = NavigationHistory().apply { navigate("/settings") }
+        val top = AndroidScreen.Settings(listOf(SettingsGroup("Settings", listOf(
+            SettingsEntry.Destination("display", "Display and controls"),
+        ))))
+        val detail = AndroidScreen.SettingsDetail("Display", emptyList(), settingsId = "display")
+        val home = AndroidScreen.Home(listOf(TimelineItem("post", "Alice", "Home timeline post", "12:00")), timeline = "home")
+        var showingDetail by mutableStateOf(true)
+        activity.setContent {
+            val gesture = ScreenBackHandler(navigation, "display".takeIf { showingDetail }, false, false, false) {
+                if (showingDetail) showingDetail = false else navigation.back()
+            }
+            val screen = when {
+                showingDetail -> detail
+                navigation.current.path == "/settings" -> top
+                else -> home
+            }
+            AndroidScreens(screen, false, true, {}, backGesture = gesture,
+                backPreview = { if (showingDetail) top else home }) { _, _ -> }
+        }
+        val settingsRow = ui.onNodeWithText("Display and controls", useUnmergedTree = true)
+        val previewPost = ui.onNodeWithText("Home timeline post", useUnmergedTree = true)
+        fun left() = settingsRow.fetchSemanticsNode().positionInRoot.x
+        swipe(0.25f)
+        settingsRow.assertExists()
+        ui.mainClock.autoAdvance = false
+        try {
+            ui.runOnIdle { dispatcher.onBackPressed() }
+            ui.mainClock.advanceTimeBy(32)
+            val initial = left()
+            swipe(0.2f, BackEventCompat.EDGE_RIGHT)
+            ui.mainClock.advanceTimeByFrame()
+            previewPost.assertExists()
+            val following = left()
+            assertTrue(following < initial)
+            ui.mainClock.advanceTimeBy(240)
+            assertEquals(following, left(), 1f)
+            previewPost.assertExists()
+            ui.runOnIdle { dispatcher.dispatchOnBackCancelled() }
+        } finally {
+            ui.mainClock.autoAdvance = true
+        }
+        settingsRow.assertIsDisplayed()
+        previewPost.assertDoesNotExist()
+        assertEquals("/settings", navigation.current.path)
+    }
+
+    @Test fun publicProfileExitContinuesFromReleaseAndFadesTheParentScrim() {
+        val navigation = NavigationHistory("/settings")
+        val account = AndroidScreen.SettingsDetail("Account", emptyList(), settingsId = "account")
+        val editor = AndroidScreen.EditChannel("Public profile", "", "", "Save", false, parent = TopPage.Settings)
+        var editing by mutableStateOf(true)
+        activity.setContent {
+            val gesture = ScreenBackHandler(navigation, "public-profile".takeIf { editing }, false, false, false) {
+                editing = false
+            }
+            AndroidScreens(if (editing) editor else account, false, true, {},
+                backGesture = gesture, backPreview = { account }) { _, _ -> }
+        }
+        fun brightness() = ui.runOnIdle {
+            val frame = activity.findViewById<View>(android.R.id.content).drawToBitmap()
+            try {
+                android.graphics.Color.red(frame.getPixel(4, frame.height / 2))
+            } finally {
+                frame.recycle()
+            }
+        }
+        val title = ui.onAllNodesWithText("Public profile", useUnmergedTree = true)
+        fun left() = title.fetchSemanticsNodes().maxBy { it.positionInRoot.y }.positionInRoot.x
+        swipe(0.25f)
+        val released = left()
+        val dimmed = brightness()
+        ui.mainClock.autoAdvance = false
+        val midExit = try {
+            ui.runOnIdle { dispatcher.onBackPressed() }
+            ui.mainClock.advanceTimeByFrame()
+            assertEquals(released, left(), 1f)
+            assertTrue(kotlin.math.abs(dimmed - brightness()) <= 2)
+            ui.mainClock.advanceTimeBy(48)
+            assertTrue(left() > released)
+            brightness()
+        } finally {
+            ui.mainClock.autoAdvance = true
+        }
+        ui.onNodeWithText("Account").assertIsDisplayed()
+        assertTrue(midExit > dimmed && midExit < brightness())
+    }
+
     @Test fun verificationBlocksBackAndCustomRootReleasesItToTheSystem() {
         val navigation = NavigationHistory("/bubble").apply { navigate("/settings") }
         var verifying by mutableStateOf(false)
