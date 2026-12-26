@@ -21,6 +21,28 @@ export function eventBaseSha(eventName, event) {
   return typeof sha === 'string' && shaPattern.test(sha) ? sha : undefined;
 }
 
+// A newer main run can replace a pending run. Narrow only if this exact
+// workflow completed for the preceding tree; an older success is insufficient.
+export async function hasVerifiedPushBase(base, workflow, {
+  repository = process.env.GITHUB_REPOSITORY, ref = process.env.GITHUB_REF, request = fetch,
+} = {}) {
+  if (ref !== 'refs/heads/main' || !shaPattern.test(base ?? '') ||
+      !/^[\w.-]+\/[\w.-]+$/.test(repository ?? '') || !/^[\w-]+$/.test(workflow ?? '')) return false;
+  const url = new URL(`https://api.github.com/repos/${repository}/actions/workflows/${workflow}.yaml/runs`);
+  url.search = new URLSearchParams({ branch: 'main', event: 'push', head_sha: base, per_page: '10' });
+  try {
+    const response = await request(url, {
+      headers: { Accept: 'application/vnd.github+json' }, signal: AbortSignal.timeout(5000),
+    });
+    if (!response.ok) return false;
+    const { workflow_runs: runs } = await response.json();
+    return runs.some(run => run.head_sha === base && run.head_branch === 'main' &&
+      run.event === 'push' && run.status === 'completed' && run.conclusion === 'success');
+  } catch {
+    return false;
+  }
+}
+
 export function testBaseSha(eventName, event, git = execFileSync) {
   const base = eventBaseSha(eventName, event);
   if (eventName !== 'pull_request' || !base) return base;
@@ -52,6 +74,55 @@ export function isLightweightChange({ path }) {
 export function isPlainTranslationDiff(changes) {
   return changes?.length > 0 && changes.every(({ path, status, plainTranslation }) =>
     status === 'M' && isFrontendLocale(path) && plainTranslation === true);
+}
+
+const localePath = 'frontend/src/lib/i18n/locales';
+// These namespaces have a single UI owner. Android also passes keys through
+// Kotlin values and callbacks, so the absence of a literal call is not proof.
+const translationNamespaces = new Map([
+  ['a11y', 'web'],
+  ['androidTabs', 'android'],
+  ['androidPhone', 'android'],
+]);
+
+function containsInTree(git, revision, pattern, paths) {
+  try {
+    git('git', ['grep', '-q', '-F', '-e', pattern, revision, '--', ...paths],
+      { cwd: root, stdio: 'pipe', timeout: 30000 });
+    return true;
+  } catch (error) {
+    if (error.status === 1) return false;
+    throw error;
+  }
+}
+
+// Only a complete dictionary-only diff with one proven owner can omit the
+// other UI's tests. Package selection remains independent of this result.
+export function translationKeyOwner(base, changes, git = execFileSync) {
+  if (!changes?.length || !changes.every(({ status, path, changedKeys }) =>
+    status === 'M' && isFrontendLocale(path) && changedKeys)) return;
+  const namespaces = new Set(changes.flatMap(({ changedKeys }) => changedKeys.map(key => key.split('.')[0])));
+  const owners = new Set([...namespaces].map(namespace => translationNamespaces.get(namespace)));
+  if (owners.size !== 1 || owners.has(undefined)) return;
+  const [owner] = owners;
+  // Web i18next nesting can give a key another consumer. Check whole
+  // dictionaries, including unchanged locales and removed aliases.
+  const ownerPaths = owner === 'web' ? ['frontend/src'] : ['frontend-compose'];
+  const otherPaths = ['.', ':!.agents', ':!.github', ':!docs', ':!*.md', `:!${localePath}`,
+    owner === 'web' ? ':!frontend' : ':!frontend-compose'];
+  try {
+    for (const revision of [base, 'HEAD']) {
+      if (containsInTree(git, revision, '$t(', [localePath])) return;
+      for (const namespace of namespaces) if (containsInTree(git, revision, namespace, otherPaths)) return;
+    }
+    for (const namespace of namespaces) {
+      if (![base, 'HEAD'].some(revision =>
+        containsInTree(git, revision, `${namespace}.`, [...ownerPaths, `:!${localePath}`]))) return;
+    }
+    return owner;
+  } catch {
+    return;
+  }
 }
 
 export function isFrontendTestInput(path) {
@@ -130,12 +201,18 @@ export function classifyTranslationChanges(base, changes, { git = execFileSync, 
       const newDictionary = JSON.parse(after);
       const oldEntries = translationEntries(oldDictionary, change.path);
       const newEntries = translationEntries(newDictionary, change.path);
-      const shape = dictionary => JSON.stringify(dictionary, (_, value) => typeof value === 'string' ? null : value);
-      if (shape(oldDictionary) !== shape(newDictionary)) return change;
       // The checked-in dictionaries use canonical JSON. Require it here so
       // duplicate keys and other syntax changes hidden by JSON.parse stay broad.
       const canonical = dictionary => JSON.stringify(dictionary, null, 2) + '\n';
       if (before !== canonical(oldDictionary) || after !== canonical(newDictionary)) return change;
+      const changedKeys = [
+        ...[...oldEntries.keys()].filter(key => !newEntries.has(key)),
+        ...[...newEntries.keys()].filter(key => !oldEntries.has(key)),
+      ];
+      if (changedKeys.length && [...oldEntries].every(([key, { value }]) =>
+        !newEntries.has(key) || value === newEntries.get(key).value)) return { ...change, changedKeys };
+      const shape = dictionary => JSON.stringify(dictionary, (_, value) => typeof value === 'string' ? null : value);
+      if (shape(oldDictionary) !== shape(newDictionary)) return change;
       const copyEdits = [...oldEntries].filter(([key, { value }]) => value !== newEntries.get(key).value);
       if (!copyEdits.length) return change;
       // Leave formatted messages, markup, nesting and interpolation on the

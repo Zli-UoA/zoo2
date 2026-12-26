@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import { classifyTranslationChanges, validateTranslationDictionaries } from './test-selection-diff.mjs';
+import { classifyTranslationChanges, hasVerifiedPushBase, translationKeyOwner, validateTranslationDictionaries } from './test-selection-diff.mjs';
 import { test } from 'node:test';
 import { readdirSync } from 'node:fs';
 import { selectPrPlans, selectWorkflowPlan, selectSuites, shouldVerifySelector } from './test-selection.mjs';
@@ -350,15 +350,78 @@ test('a dictionary copy edit keeps text-sensitive checks and APK assets on PR, q
   const changes = classifyLocale(dictionary({ settings: { appAdmin: '앱 게시 설정과 승인' } }),
     dictionary({ settings: { appAdmin: 'App 게시 설정과 승인' } }));
   for (const event of ['pull_request', 'merge_group', 'push']) {
-    const plan = selectWorkflowPlan(event, 'ci-frontend', changes);
+    const plan = selectWorkflowPlan(event, 'ci-frontend', changes, undefined, { verifiedPushBase: true });
     assert.deepEqual(Object.keys(plan.frontend).filter(suite => plan.frontend[suite]),
       ['unit', 'browser', 'vrt', 'storybook', 'i18n', 'layout']);
     assert.deepEqual(plan.frontendBuild, { check: true, build: false, wasm: true });
-    const android = selectWorkflowPlan(event, 'ci-android', changes);
+    const android = selectWorkflowPlan(event, 'ci-android', changes, undefined, { verifiedPushBase: true });
     assert.ok(android.androidBuild && android.androidMedia && !android.androidPhone);
     assert.equal(android.androidRelease, event === 'push');
   }
   assert.ok(selectPrPlans(changes)['ci-frontend']);
+});
+
+test('key additions, deletions and renames retain both packages and select UI tests by owner', () => {
+  const base = 'a'.repeat(40);
+  const sourceLookup = (_git, args) => {
+    if (['androidTabs.', 'a11y.'].includes(args[4])) return;
+    throw Object.assign(new Error('no match'), { status: 1 });
+  };
+  for (const [namespace, owner] of [['androidTabs', 'android'], ['a11y', 'web']]) {
+    for (const [before, after] of [[{}, { newer: '新規' }], [{ old: '旧' }, {}], [{ old: '旧' }, { newer: '新規' }]]) {
+      const changes = classifyLocale(dictionary({ [namespace]: before }), dictionary({ [namespace]: after }));
+      const keyOwner = translationKeyOwner(base, changes, sourceLookup);
+      assert.equal(keyOwner, owner);
+      const options = { keyOwner, verifiedPushBase: true };
+      const web = selectWorkflowPlan('push', 'ci-frontend', changes, undefined, options);
+      const android = selectWorkflowPlan('push', 'ci-android', changes, undefined, options);
+      assert.ok(web.frontendBuild.check && web.frontendBuild.build && android.androidBuild && android.androidRelease);
+      assert.equal(web.frontend.i18n, owner === 'web');
+      assert.equal(android.androidTranslationAssetsOnly, owner === 'web');
+    }
+  }
+});
+
+test('shared, mixed or ambiguous key changes keep broad coverage', () => {
+  const base = 'a'.repeat(40);
+  const pure = classifyLocale(dictionary({ androidTabs: { old: '旧' } }), dictionary({ androidTabs: {} }));
+  const mixed = classifyLocale(dictionary({ androidTabs: { old: '旧' } }), dictionary({ a11y: { newer: '新規' } }));
+  for (const changes of [mixed, [...pure, change('frontend/src/App.tsx')],
+    classifyLocale(dictionary({ common: { close: '閉じる' } }), dictionary({ common: {} })),
+    classifyLocale(dictionary({ unknown: {} }), dictionary({ unknown: { new: '新規' } })),
+    [...pure, { ...locale, status: 'D' }]]) {
+    assert.equal(translationKeyOwner(base, changes, () => {}), undefined);
+  }
+  // An alias in the old tree, or a reference from the other UI in the new
+  // tree, is enough to retain that UI's tests.
+  for (const [pattern, revision] of [['$t(', base], ['androidTabs', 'HEAD']]) {
+    const git = (_command, args) => {
+      if ((args[4] === pattern && args[5] === revision) || args[4] === 'androidTabs.') return;
+      throw Object.assign(new Error('no match'), { status: 1 });
+    };
+    assert.equal(translationKeyOwner(base, pure, git), undefined);
+  }
+});
+
+test('main narrows a translation push only after a successful run for the exact preceding tree', async () => {
+  const base = 'a'.repeat(40);
+  const previous = { head_sha: base, head_branch: 'main', event: 'push', status: 'completed', conclusion: 'success' };
+  const changes = classifyLocale(dictionary({ label: '一覧' }), dictionary({ label: '全部' }));
+  for (const runs of [[previous], [{ ...previous, conclusion: 'cancelled' }], [],
+    [{ ...previous, head_sha: 'b'.repeat(40) }], null]) {
+    const verifiedPushBase = await hasVerifiedPushBase(base, 'ci-frontend', {
+      repository: 'Zli-UoA/zoo2', ref: 'refs/heads/main',
+      request: async url => {
+        assert.equal(url.searchParams.get('head_sha'), base);
+        if (!runs) throw new Error('unavailable');
+        return { ok: true, json: async () => ({ workflow_runs: runs }) };
+      },
+    });
+    assert.equal(verifiedPushBase, runs?.[0] === previous);
+    const plan = input => selectWorkflowPlan('push', 'ci-frontend', input, undefined, { verifiedPushBase });
+    assert.equal(plan(changes).frontend.proxy, !verifiedPushBase);
+    assert.equal(plan([...changes, change('infra/proxy/routes.yaml')]).frontend.proxy, true);
+  }
 });
 
 test('Slack event documentation embedded in the backend selects deploy validation', () => {
