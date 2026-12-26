@@ -90,6 +90,7 @@ android {
 
 dependencies {
     implementation(project(":"))
+    implementation("org.jsoup:jsoup:1.22.1")
     implementation("io.github.huarangmeng:latex-renderer:1.6.3")
     implementation("dev.snipme:highlights:1.2.0")
     runtimeOnly("io.github.huarangmeng:latex-fonts-katex:1.6.3")

@@ -1,0 +1,44 @@
+package zoo.android
+
+import kotlin.test.*
+import org.jsoup.Jsoup
+
+class HtmlDocumentTest {
+    @Test fun recognizesMimeOrExtensionAndUsesBrowserCharsetPrecedence() {
+        assertTrue(isHtmlAttachment("notes", "Text/HTML; charset=Shift_JIS"))
+        assertTrue(isHtmlAttachment("notes.HTM", "application/octet-stream"))
+        assertTrue(isHtmlAttachment("notes.html", "text/plain"))
+        assertFalse(isHtmlAttachment("notes.html.txt", "text/plain"))
+        val source = "<!--<meta charset=utf-8>--><meta charset=Shift_JIS><p>日本語"
+        assertEquals(source, htmlDocument(source.toByteArray(charset("Shift_JIS")), "").source)
+        assertEquals(source, htmlDocument(source.encodeToByteArray(), "text/html; charset=UTF-8").source)
+        assertEquals(source, htmlDocument(("\uFEFF" + source).encodeToByteArray(), "text/html; charset=Shift_JIS").source)
+    }
+
+    @Test fun sanitizesOnlyTheRenderedCopyEvenWithBrokenMarkup() {
+        val source = """
+            <meta http-equiv=refresh content="0;url=https://example.org"><style>p{color:red}</style>
+            <body onload="run()"><script>run()</script><iframe srcdoc="bad"></iframe>
+            <template shadowrootmode=open><a href="//example.org" ping="/log">本文</a></template>
+            <form action="/send"><input formaction="/send"><button>送信</button></form>
+            <img src="https://example.org/image"><p onclick=run()>末尾
+        """.trimIndent()
+        val page = htmlDocument(source.encodeToByteArray(), "text/html")
+        assertEquals(source, page.source)
+        assertTrue(page.rendered.startsWith("""<!doctype html><meta http-equiv="Content-Security-Policy" content="default-src 'none';"""))
+        val doc = Jsoup.parse(page.rendered)
+        assertEquals(1, doc.select("meta").size)
+        assertContains(doc.select("meta").attr("content"), "form-action 'none'")
+        assertTrue(doc.select("script, iframe, form, input, button, [href], [src], [ping], [onload], [onclick]").isEmpty())
+        assertContains(doc.text(), "本文")
+        assertContains(doc.text(), "末尾")
+        assertContains(doc.select("style").html(), "color:red")
+    }
+
+    @Test fun enforcesByteAndDecodedTextLimits() {
+        val max = "あ".repeat(500_000)
+        assertEquals(max, htmlDocument(max.encodeToByteArray(), "").source)
+        assertFailsWith<IllegalArgumentException> { htmlDocument((max + "a").encodeToByteArray(), "") }
+        assertFailsWith<IllegalArgumentException> { htmlDocument(ByteArray(MaxHtmlBytes.toInt() + 1), "") }
+    }
+}
