@@ -4,7 +4,11 @@
 
 カードはタイトル・説明・サイト名（Summalyの `sitename`、未設定時はホスト名）の順に表示します。画像はカードの左側、説明は右側に配置し、画像の読み込みや取得失敗でカードの大きさが変わらないようにします。本文のURLはリンクとして表示し、表示上の `http://`・`https://` は省略します。リンク先は元のURLを維持します。
 
-フロントは指定の [mei23/summaly](https://github.com/mei23/summaly) の `/url?url=...` からJSONを取得します。`title`・`description`・`sitename` を文字列として描画し、`thumbnail` と `icon` を画像プロクシへ渡します。faviconはサイト名の左に表示し、読み込み失敗時は省略します。HTMLやplayerは埋め込みません。SummalyへのリクエストにアプリのCookie・Authorization・Refererを送信しません。
+フロントは指定の [mei23/summaly](https://github.com/mei23/summaly) の `/url?url=...` からJSONを取得します。`title`・`description`・`sitename` を文字列として描画し、`thumbnail` と `icon` を画像プロクシへ渡します。faviconはサイト名の左に表示し、読み込み失敗時は省略します。Summalyが返すHTMLは埋め込みません。SummalyへのリクエストにアプリのCookie・Authorization・Refererを送信しません。
+
+Android のタイムラインでは、Summaly の `player.url` が外部の HTTPS（443 番ポート）を指すときに「埋め込みを開く」を表示します。ニコニコ動画の通常リンクと短縮リンク（`nico.ms`）も、Summaly が返す再生先を使います。X の投稿は投稿 ID から専用の埋め込みを開きます。タップするまで WebView は作らず、読み込みエラーやタイムアウト時にはカードを残します。ニコニコ動画は再生操作の後で動画を準備するため、「埋め込みを開く」を押した後に限り、埋め込みページ（`embed.nicovideo.jp/watch/`）に自動再生を許可します。
+
+埋め込み先には、接続中の Zoo、認証情報付きの URL、IP アドレスの直接指定、ローカル名を使えません。タップ後に DNS の応答も調べ、公開アドレス以外が含まれていれば接続を拒否します。汎用プレイヤーの最初の文書は Zoo の認証情報や Cookie を付けずに取得し、転送は追いません。WebView ではサードパーティー Cookie とファイルへのアクセスを無効にします。サイトが埋め込みを禁止している場合やログインが必要な場合は、再生できないことがあります。
 
 画像はフロントからmedia-proxy-rsへ `?url=<画像URL>` で取得します。小さいサイズに固定される `preview`・`static` は指定せず、プロクシの設定に従って縮小します。本番は最大辺1024ピクセル、Lanczos3、WebP品質90です。アニメーション画像は静止画に変換せず配信します。画像プロクシ未設定時はテキストのカードだけを表示します。元のサムネイルのホストへ直接フォールバックしません。
 
