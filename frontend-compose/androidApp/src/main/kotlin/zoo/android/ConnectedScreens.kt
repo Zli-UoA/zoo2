@@ -56,6 +56,47 @@ private const val MAX_FOCUS_FAILURES = 3
 internal fun <T> StateFlow<T>.collectChannelState(): State<T> = key(this) { collectAsState() }
 
 @Composable
+private fun RecordConversationShortcut(
+    context: Context, session: Session, channelId: String?, channel: Row?, member: Boolean,
+    conversationTitle: String, encrypted: Boolean,
+) {
+    LaunchedEffect(session, channelId, member, conversationTitle, channel?.flag("is_nsfw"), encrypted) {
+        if (channelId == null || !member || android.os.Build.VERSION.SDK_INT < 30) return@LaunchedEffect
+        val (rooms, members) = combine(session.repo.channels.connectionRows, session.repo.members.connectionRows, ::Pair)
+            .first { (rooms, members) -> rooms != null && members != null }
+        val room = rooms.orEmpty().find { it.text("id") == channelId } ?: return@LaunchedEffect
+        if (room == channel && shareChannelAvailable(room, members.orEmpty(), session.config.userId)) {
+            session.encryptionRecords().collect { records ->
+                context.recordConversation(ShareAccount(session.config.apiBaseUrl, session.config.userId), room,
+                    if (room.text("channel_name").startsWith("dm:group:", ignoreCase = true)) session.groupShortcutTitle(channelId)
+                    else conversationTitle, hidden = session.hideConversation(channelId, records))
+            }
+        }
+    }
+}
+
+@Composable
+private fun rememberMessageNoticeReads(
+    session: Session, state: ConnectedScreenState, env: Environment, channelId: String?,
+    ready: Boolean, showFullCall: Boolean,
+): MessageNoticeReads? {
+    // Activity とバブルが同じ Session を使うため、描画しているウィンドウのフォーカスも確認する。
+    val windowFocused = androidx.compose.ui.platform.LocalWindowInfo.current.isWindowFocused
+    return if (windowFocused && channelId != null && ready &&
+        env.online && env.visible && env.focused && !showFullCall && state.overlay == null &&
+        state.mediaPreview == null && state.forwardingId == null && state.confirmingEncryptDm == null) {
+        val rows by session.repo.notifications.connectionRows.collectChannelState()
+        val federated = session.activityPubNotifications.items
+        remember(session, channelId, rows, federated) {
+            rows?.let {
+                MessageNoticeReads(messageNoticeIds(it, federated, session.config.userId, channelId),
+                    session.notificationInbox::viewedIds)
+            }
+        }
+    } else null
+}
+
+@Composable
 internal fun ConnectedScreens(
     session: Session,
     platform: AndroidPlatform,
@@ -894,19 +935,7 @@ internal fun ConnectedScreens(
             else -> channel.text("channel_name")
         }
     }
-    LaunchedEffect(session, channelId, member, conversationTitle, channel?.flag("is_nsfw"), encrypted) {
-        if (channelId == null || !member || android.os.Build.VERSION.SDK_INT < 30) return@LaunchedEffect
-        val (rooms, members) = combine(session.repo.channels.connectionRows, session.repo.members.connectionRows, ::Pair)
-            .first { (rooms, members) -> rooms != null && members != null }
-        val room = rooms.orEmpty().find { it.text("id") == channelId } ?: return@LaunchedEffect
-        if (room == channel && shareChannelAvailable(room, members.orEmpty(), session.config.userId)) {
-            session.encryptionRecords().collect { records ->
-                context.recordConversation(ShareAccount(session.config.apiBaseUrl, session.config.userId), room,
-                    if (room.text("channel_name").startsWith("dm:group:", ignoreCase = true)) session.groupShortcutTitle(channelId)
-                    else conversationTitle, hidden = session.hideConversation(channelId, records))
-            }
-        }
-    }
+    RecordConversationShortcut(context, session, channelId, channel, member, conversationTitle, encrypted)
     fun homeScreen() = AndroidScreen.Home(state.withOutgoing("/home", posts, newestFirst = true), state.home.timeline, state.home.canLoadOlder,
             newNoteCount = state.home.newNoteCount, loadingNewNotes = state.home.loadingNewNotes,
             newNotesError = state.home.newNotesError, loadFailed = state.home.error || state.home.olderError, online = env.online, openZap = { zap.open() })
@@ -930,20 +959,8 @@ internal fun ConnectedScreens(
             else -> null
         }
     }
-    // Activity とバブルが同じ Session を使うため、描画しているウィンドウのフォーカスも確認する。
-    val windowFocused = androidx.compose.ui.platform.LocalWindowInfo.current.isWindowFocused
-    val noticeReads = if (windowFocused && channelId != null && member && initialMessageSyncReady && !messageSyncFailed &&
-        env.online && env.visible && env.focused && !showFullCall && state.overlay == null &&
-        state.mediaPreview == null && state.forwardingId == null && state.confirmingEncryptDm == null) {
-        val rows by session.repo.notifications.connectionRows.collectChannelState()
-        val federated = session.activityPubNotifications.items
-        remember(session, channelId, rows, federated) {
-            rows?.let {
-                MessageNoticeReads(messageNoticeIds(it, federated, session.config.userId, channelId),
-                    session.notificationInbox::viewedIds)
-            }
-        }
-    } else null
+    val noticeReads = rememberMessageNoticeReads(session, state, env, channelId,
+        ready = member && initialMessageSyncReady && !messageSyncFailed, showFullCall = showFullCall)
     val screen = when {
         showFullCall -> checkNotNull(callScreen)
         state.overlay == "people" -> AndroidScreen.Directory(session.t("home.userSearch"), state.query, parent = TopPage.Home, results =
