@@ -283,8 +283,9 @@ fun ConversationInput(
         fieldValue
     } else TextFieldValue(state.text, state.selection ?: TextRange(state.text.length))
     val focusRequester = remember { FocusRequester() }
+    val interactive = LocalPageInteractive.current
     LaunchedEffect(state.focusRequest) {
-        if (state.focusRequest != 0) focusRequester.requestFocus()
+        if (interactive && state.focusRequest != 0) focusRequester.requestFocus()
     }
     var focused by remember { mutableStateOf(false) }
     var suggestionsVisible by remember { mutableStateOf(false) }
@@ -324,7 +325,7 @@ fun ConversationInput(
         val highlightTransformation = remember(colors) { ComposerHighlightTransformation(colors) }
         val field: @Composable (Modifier) -> Unit = { placement ->
             BasicTextField(
-                enabled = LocalPageInteractive.current,
+                enabled = interactive,
                 value = value,
                 onValueChange = change,
                 modifier = placement.focusRequester(focusRequester).onFocusChanged { focused = it.isFocused }
