@@ -384,6 +384,10 @@ fn browser_payload(job: &Value, data: &Value) -> anyhow::Result<super::Notificat
         })
     };
     let android_preview = n.message_id.as_ref().map(|_| super::AndroidPreview {
+        // The delivery view returns content only for plaintext, even when ciphertext is absent.
+        sender: data["content"]
+            .is_string()
+            .then(|| (n.actor_id.clone(), n.channel_id.clone())),
         is_root: data["is_root"] == true,
         message_at: data["message_at"].as_i64(),
         reaction: job["reaction"]

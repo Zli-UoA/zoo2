@@ -180,6 +180,8 @@ pub struct NotificationPayload {
 
 #[derive(Clone)]
 struct AndroidPreview {
+    // Only for plaintext previews. The direct path rechecks media_allowed before sending.
+    sender: Option<(String, String)>,
     message_at: Option<i64>,
     is_root: bool,
     reaction: Option<String>,
@@ -493,6 +495,7 @@ async fn android_preview(
         &[notice.message_id.as_deref().unwrap_or_default(), &notice.actor_id, &notice.notification_type],
     ).await?.into_iter().next();
     Ok(row.map(|row| AndroidPreview {
+        sender: Some((notice.actor_id.clone(), notice.channel_id.clone())),
         is_root: row["is_root"] == true,
         message_at: row["message_at"].as_i64(),
         reaction: None,
@@ -632,6 +635,9 @@ impl Source<'_> {
             }
             if !row.as_ref().is_some_and(|r| r["media_allowed"] == true) {
                 data.remove("avatarUrl");
+                data.remove("senderId");
+                data.remove("channelId");
+                data.remove("canReply");
                 data.remove("imageId");
             }
         }
