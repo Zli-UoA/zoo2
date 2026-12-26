@@ -92,7 +92,8 @@ class CallAudioProcessingCaptureTest {
         controller.get().setTheme(android.R.style.Theme_Material_Light_NoActionBar)
         val activity = controller.setup().get()
         val screen = if (inCall) AndroidScreen.Call("Alice", incoming = false, active = true, hasUser = true, audioProcessing = groups)
-            else AndroidScreen.SettingsDetail("音声処理", groups, microphoneTest = { colors -> MicrophoneTest(colors) {} })
+            else AndroidScreen.SettingsDetail("音声処理", groups, microphoneTest = { colors -> MicrophoneTest(colors) {} },
+                scopeNote = "この端末")
         activity.setContent {
             AndroidScreens(screen, dark = dark, foreground = true, dispatch = {}, photo = { _, _ -> })
             if (inCall) {

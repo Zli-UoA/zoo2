@@ -55,6 +55,7 @@ fun SettingsPage(
     toggle: (String, Boolean) -> Unit,
     title: String = androidLabel("settings.navTitle", "設定"),
     onBack: (() -> Unit)? = null,
+    scopeNote: String? = null,
     sessionActions: (@Composable () -> Unit)? = null,
 ) {
     SettingsFrame(title, colors, onBack) {
@@ -63,12 +64,15 @@ fun SettingsPage(
                 .padding(SettingsDesign.inset),
             horizontalAlignment = Alignment.CenterHorizontally,
         ) {
-            Column(
-                Modifier.widthIn(max = SettingsDesign.maxWidth).fillMaxWidth(),
-                verticalArrangement = Arrangement.spacedBy(SettingsDesign.sectionGap),
-            ) {
-                for (group in groups) key(group.title) { SettingsGroupColumn(group, colors, open, toggle) }
-                sessionActions?.invoke()
+            Column(Modifier.widthIn(max = SettingsDesign.maxWidth).fillMaxWidth()) {
+                scopeNote?.let {
+                    Text(it, Modifier.padding(start = SettingsDesign.inset, end = SettingsDesign.inset, bottom = SettingsDesign.labelGap),
+                        color = colors.secondary, fontSize = 13.sp)
+                }
+                Column(verticalArrangement = Arrangement.spacedBy(SettingsDesign.sectionGap)) {
+                    for (group in groups) key(group.title) { SettingsGroupColumn(group, colors, open, toggle) }
+                    sessionActions?.invoke()
+                }
             }
         }
     }

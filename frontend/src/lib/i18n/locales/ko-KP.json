@@ -2746,6 +2746,7 @@
   "labs": {
     "tab": "Labs",
     "description": "시험중인 기능을 이 단말기와 계정에서 먼저 써볼수 있습니다. 시험중인 기능은 동작이 바뀌거나 예고없이 없어질수 있습니다.",
+    "experimentalNote": "시험중인 기능은 동작이 바뀌거나 예고없이 없어질수 있습니다.",
     "empty": "지금 써볼수 있는 기능이 없습니다.",
     "features": {
       "messageTranslation": {
@@ -2836,6 +2837,7 @@
   },
   "homeVisibility": {
     "label": "Home 표시",
-    "description": "끄면 Home과 ActivityPub(련합) 기능을 숨깁니다. 이 단말기에만 적용되는 설정입니다."
+    "description": "끄면 Home과 ActivityPub(련합) 기능을 숨깁니다. 이 단말기에만 적용되는 설정입니다.",
+    "featureDescription": "끄면 Home과 ActivityPub(련합) 기능을 숨깁니다."
   }
 }

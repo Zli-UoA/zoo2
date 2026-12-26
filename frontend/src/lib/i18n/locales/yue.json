@@ -2746,6 +2746,7 @@
   "labs": {
     "tab": "Labs",
     "description": "喺呢部裝置同帳戶度搶先試用實驗功能。實驗功能嘅運作可能會改變，亦可能冇預告咁取消。",
+    "experimentalNote": "實驗功能嘅運作可能會改變，亦可能冇預告咁取消。",
     "empty": "而家冇功能可以試用。",
     "features": {
       "messageTranslation": {
@@ -2836,6 +2837,7 @@
   },
   "homeVisibility": {
     "label": "顯示首頁",
-    "description": "關閉之後，會隱藏首頁同 ActivityPub（聯邦）功能。呢個設定只適用於呢部裝置。"
+    "description": "關閉之後，會隱藏首頁同 ActivityPub（聯邦）功能。呢個設定只適用於呢部裝置。",
+    "featureDescription": "關閉之後，會隱藏首頁同 ActivityPub（聯邦）功能。"
   }
 }

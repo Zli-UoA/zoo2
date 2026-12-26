@@ -2746,6 +2746,7 @@
   "labs": {
     "tab": "Labs",
     "description": "在此设备和账号上抢先试用实验性功能。实验性功能的行为可能会改变，也可能在不另行通知的情况下移除。",
+    "experimentalNote": "实验性功能的行为可能会改变，也可能在不另行通知的情况下移除。",
     "empty": "目前没有可以试用的功能。",
     "features": {
       "messageTranslation": {
@@ -2836,6 +2837,7 @@
   },
   "homeVisibility": {
     "label": "显示首页",
-    "description": "关闭后，将隐藏首页和 ActivityPub（联邦）功能。此设置仅适用于本设备。"
+    "description": "关闭后，将隐藏首页和 ActivityPub（联邦）功能。此设置仅适用于本设备。",
+    "featureDescription": "关闭后，将隐藏首页和 ActivityPub（联邦）功能。"
   }
 }

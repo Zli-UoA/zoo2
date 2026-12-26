@@ -471,28 +471,28 @@ class AndroidSamplesTest {
             "settings" to AndroidScreen.Settings(settings),
             "settings-admin" to adminIndex(true, ::sampleSettingLabel),
             "navigation-cache" to AndroidScreen.SettingsDetail("画面遷移キャッシュ", listOf(
-                SettingsGroup(sampleSettingLabel("settings.scopeDevice"), listOf(
+                SettingsGroup("", listOf(
                     SettingsEntry.Choice("navigation-cache:0", "オフ", false),
                     SettingsEntry.Choice("navigation-cache:4", "4 件", false),
                     SettingsEntry.Choice("navigation-cache:8", "8 件", true),
                     SettingsEntry.Choice("navigation-cache:16", "16 件", false),
                 ), description = sampleSettingLabel("androidNavigationCache.description") +
                     " " + sampleSettingLabel("android.navigationCache.reloadHint")),
-                SettingsGroup(sampleSettingLabel("android.navigationCache.clearDetail") + " · " + sampleSettingLabel("settings.scopeDevice"),
+                SettingsGroup(sampleSettingLabel("android.navigationCache.clearDetail"),
                     listOf(SettingsEntry.Action("clear-navigation-cache", sampleSettingLabel("android.navigationCache.clear"), UiIcon.Delete))),
-            )),
+            ), scopeNote = sampleSettingLabel("settings.scopeDevice")),
             "attachment-cache" to AndroidScreen.SettingsDetail(sampleSettingLabel("androidAttachmentCache.title"), listOf(
-                SettingsGroup(sampleSettingLabel("settings.scopeDevice"),
+                SettingsGroup("",
                     listOf("オフ", "128 MiB", "256 MiB", "512 MiB", "1 GiB", "2 GiB").mapIndexed { index, label ->
                         SettingsEntry.Choice("attachment-cache:$index", label, index == 3)
                     }, description = sampleSettingLabel("androidAttachmentCache.description")),
-            )),
+            ), scopeNote = sampleSettingLabel("settings.scopeDevice")),
             "settings-labs" to AndroidScreen.SettingsDetail(sampleSettingLabel("labs.tab"), listOf(
-                SettingsGroup(sampleSettingLabel("settings.scopeDevice"), listOf(
+                SettingsGroup("", listOf(
                     SettingsEntry.Toggle("messageTranslation", sampleSettingLabel("labs.features.messageTranslation.name"),
                         true, sampleSettingLabel("labs.features.messageTranslation.description")),
-                ), description = sampleSettingLabel("labs.description")),
-            )),
+                ), description = sampleSettingLabel("labs.experimentalNote")),
+            ), scopeNote = sampleSettingLabel("settings.scopeDevice")),
             "post-loading-replies" to AndroidScreen.Post(homePosts.first(), emptyList(), InputState(), loading = true),
             "conversation-idle" to conversation.copy(input = InputState()),
             "conversation" to conversation,
@@ -551,9 +551,9 @@ class AndroidSamplesTest {
                 SelectionItem("mizuki", "みずき", "@mizuki", isUserName = true),
                 SelectionItem("yui", "ゆい", "@yui", isUserName = true, unavailable = "参加済み"),
             )),
-            "settings-detail" to AndroidScreen.SettingsDetail("通知", listOf(SettingsGroup("この端末", listOf(
+            "settings-detail" to AndroidScreen.SettingsDetail("通知", listOf(SettingsGroup("", listOf(
                 SettingsEntry.Destination("os-notifications", "アプリの通知", "許可済み")),
-                description = sampleSettingLabel("notifications.settingsHint")))),
+                description = sampleSettingLabel("notifications.settingsHint"))), scopeNote = sampleSettingLabel("settings.scopeDevice")),
             "login" to AndroidScreen.SignIn(false),
             "login-restoring" to AndroidScreen.SignIn(true),
             "call" to AndroidScreen.Call("はる", true, avatar = avatar, hasUser = true),
@@ -1580,21 +1580,20 @@ class AndroidSamplesTest {
         val device = sampleSettingLabel("settings.scopeDevice")
         val account = sampleSettingLabel("settings.scopeAccount")
         val display = AndroidScreen.SettingsDetail(sampleSettingLabel("settings.display"), listOf(
-            group(sampleSettingLabel("settings.appearance") + " · " + device,
+            group(device,
                 SettingsEntry.Destination("theme", sampleSettingLabel("theme.title"), sampleSettingLabel("android.settings.themeSystem")),
                 SettingsEntry.Destination("language", sampleSettingLabel("language.title"), sampleSettingLabel("language.system")),
-                SettingsEntry.Toggle("home-visible", sampleSettingLabel("homeVisibility.label"), true, sampleSettingLabel("homeVisibility.description")),
-                SettingsEntry.Destination("navigation-tabs", sampleSettingLabel("androidTabs.title"))),
-            group(sampleSettingLabel("settings.interaction") + " · " + device,
+                SettingsEntry.Toggle("home-visible", sampleSettingLabel("homeVisibility.label"), true, sampleSettingLabel("homeVisibility.featureDescription")),
+                SettingsEntry.Destination("navigation-tabs", sampleSettingLabel("androidTabs.title")),
                 SettingsEntry.Toggle("swipe", sampleSettingLabel("settings.swipeReply"), false),
                 SettingsEntry.Toggle("haptics", sampleSettingLabel("settings.operationHaptics"), true)),
             group(account, SettingsEntry.Destination("search-engine", sampleSettingLabel("search.engine"), "Google")),
         ), settingsId = "display")
-        val theme = AndroidScreen.SettingsDetail(sampleSettingLabel("theme.title"), listOf(group(device,
+        val theme = AndroidScreen.SettingsDetail(sampleSettingLabel("theme.title"), listOf(group("",
             SettingsEntry.Choice("theme:system", sampleSettingLabel("android.settings.themeSystem"), true),
             SettingsEntry.Choice("theme:light", sampleSettingLabel("theme.light"), false),
             SettingsEntry.Choice("theme:dark", sampleSettingLabel("theme.dark"), false),
-        )), settingsId = "theme")
+        )), settingsId = "theme", scopeNote = device)
         val accountPage = AndroidScreen.SettingsDetail(sampleSettingLabel("settings.account"), listOf(
             group(account, SettingsEntry.Destination("public-profile", sampleSettingLabel("activitypubSettings.editProfile"),
                 sampleSettingLabel("settings.audience"))),

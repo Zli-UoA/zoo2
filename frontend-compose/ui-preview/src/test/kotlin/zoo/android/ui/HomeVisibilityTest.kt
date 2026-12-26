@@ -37,14 +37,14 @@ class HomeVisibilityTest {
     @get:Rule val ui = createAndroidComposeRule<ComponentActivity>()
 
     private fun display(visible: Boolean) = AndroidScreen.SettingsDetail("表示と操作", listOf(
-        SettingsGroup("外観 · この端末", listOf(
+        SettingsGroup("この端末", listOf(
             SettingsEntry.Destination("theme", "テーマ", "端末に従う"),
             SettingsEntry.Destination("language", "言語", "日本語"),
             SettingsEntry.Toggle("home-visible", "ホームを表示", visible,
-                "オフにすると、ホームと ActivityPub（連合）の機能を隠します。この端末だけの設定です。"),
+                "オフにすると、ホームと ActivityPub（連合）の機能を隠します。"),
             SettingsEntry.Destination("navigation-tabs", "下部ナビゲーション"),
+            SettingsEntry.Toggle("swipe", "スワイプで返信", true),
         )),
-        SettingsGroup("操作 · この端末", listOf(SettingsEntry.Toggle("swipe", "スワイプで返信", true))),
     ), settingsId = "display")
 
     @Test
@@ -73,7 +73,7 @@ class HomeVisibilityTest {
         ui.runOnIdle { assertEquals(listOf("home-visible" to false), toggles) }
         ui.onNodeWithText("ホームを表示").assertIsOff()
         ui.onNodeWithText("ホーム").assertDoesNotExist()
-        ui.onNodeWithText("オフにすると、ホームと ActivityPub（連合）の機能を隠します。この端末だけの設定です。").assertExists()
+        ui.onNodeWithText("オフにすると、ホームと ActivityPub（連合）の機能を隠します。").assertExists()
         capture("settings-home-hidden-light")
 
         ui.runOnIdle { detail = false }

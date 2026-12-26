@@ -2016,8 +2016,8 @@ internal class ConnectedScreenState(
     fun category(id: String?, env: Environment, fullScreenAllowed: Boolean?): AndroidScreen.SettingsDetail? {
         val device = app.t("settings.scopeDevice")
         val account = app.t("settings.scopeAccount")
-        fun page(title: String, vararg groups: SettingsGroup) =
-            AndroidScreen.SettingsDetail(app.t(title), groups.filter { it.entries.isNotEmpty() }, settingsId = id)
+        fun page(title: String, vararg groups: SettingsGroup, scopeNote: String? = null) =
+            AndroidScreen.SettingsDetail(app.t(title), groups.filter { it.entries.isNotEmpty() }, settingsId = id, scopeNote = scopeNote)
         return when (id) {
             "account" -> page("settings.account",
                 SettingsGroup(account, buildList {
@@ -2029,13 +2029,12 @@ internal class ConnectedScreenState(
                 }),
                 SettingsGroup(device, listOf(SettingsEntry.Action("logout", app.t("auth.logout"), UiIcon.Logout))))
             "display" -> page("settings.display",
-                SettingsGroup(app.t("settings.appearance") + " · " + device, listOf(
+                SettingsGroup(device, listOf(
                     SettingsEntry.Destination("theme", app.t("theme.title"), themeChoices().firstOrNull { it.first == env.theme }?.second ?: env.theme),
                     SettingsEntry.Destination("language", app.t("language.title"),
                         if (platform.savedLocale == null) app.t("language.system") else appLanguageNames[env.locale] ?: env.locale),
-                    SettingsEntry.Toggle("home-visible", app.t("homeVisibility.label"), env.homeVisible, app.t("homeVisibility.description")),
-                    SettingsEntry.Destination("navigation-tabs", app.t("androidTabs.title")))),
-                SettingsGroup(app.t("settings.interaction") + " · " + device, listOf(
+                    SettingsEntry.Toggle("home-visible", app.t("homeVisibility.label"), env.homeVisible, app.t("homeVisibility.featureDescription")),
+                    SettingsEntry.Destination("navigation-tabs", app.t("androidTabs.title")),
                     SettingsEntry.Toggle("swipe", app.t("settings.swipeReply"), env.swipeReply),
                     SettingsEntry.Toggle("haptics", app.t("settings.operationHaptics"), env.operationHaptics))),
                 SettingsGroup(account, listOf(SettingsEntry.Destination("search-engine", app.t("search.engine"), searchEngines[app.searchEngine]))))
@@ -2045,14 +2044,14 @@ internal class ConnectedScreenState(
                     if (fullScreenAllowed != null) add(SettingsEntry.Destination("incoming-screen", app.t("androidPhone.incomingScreenSettings"),
                         if (fullScreenAllowed) app.t("android.settings.allowed") else app.t("android.settings.permissionNeeded")))
                 }), SettingsGroup(account, listOf(SettingsEntry.Destination("sip", app.t("sip.title")))))
-            "device" -> page("settings.device", SettingsGroup(device, listOf(
+            "device" -> page("settings.device", SettingsGroup("", listOf(
                 SettingsEntry.Destination("navigation-cache", app.t("androidNavigationCache.title"), cacheLimitLabel(platform.navigationCacheLimit)),
                 SettingsEntry.Destination("attachment-cache", app.t("androidAttachmentCache.title"), attachmentCacheSizeLabel(platform.attachmentCacheSizeMiB)),
-                SettingsEntry.Destination("app-update", app.t("androidUpdate.title")))))
-            "labs" -> page("labs.tab", SettingsGroup(device, listOf(
+                SettingsEntry.Destination("app-update", app.t("androidUpdate.title")))), scopeNote = device)
+            "labs" -> page("labs.tab", SettingsGroup("", listOf(
                 SettingsEntry.Toggle("messageTranslation", app.t("labs.features.messageTranslation.name"),
                     platform.messageTranslationEnabled, app.t("labs.features.messageTranslation.description"))),
-                description = app.t("labs.description")))
+                description = app.t("labs.experimentalNote")), scopeNote = device)
             "admin" -> if (app.canAdminister) adminIndex(env.homeVisible) { app.t(it) } else null
             else -> null
         }
@@ -2153,10 +2152,10 @@ internal class ConnectedScreenState(
 
     fun settingsDetail(env: Environment, notificationOptions: List<SettingsEntry>): AndroidScreen {
         if (overlay == "navigation-tabs") return AndroidScreen.SettingsDetail(
-            app.t("androidTabs.title"), listOf(SettingsGroup(app.t("settings.scopeDevice"), emptyList())), editTabs = true, settingsId = overlay,
+            app.t("androidTabs.title"), emptyList(), editTabs = true, settingsId = overlay, scopeNote = app.t("settings.scopeDevice"),
         )
         if (overlay == "call-audio") return AndroidScreen.SettingsDetail(
-            app.t("call.audioProcessingTitle"), listOf(SettingsGroup(app.t("settings.scopeDevice"), emptyList())) + callAudioGroups(),
+            app.t("call.audioProcessingTitle"), callAudioGroups(), scopeNote = app.t("settings.scopeDevice"),
             settingsId = overlay, microphoneTest = if (phone.call == null) { colors -> MicrophoneTest(colors, phone::prepareMicTest) } else null,
         )
         val (title, entries) = when (overlay) {
@@ -2195,10 +2194,10 @@ internal class ConnectedScreenState(
             else -> null
         }
         return AndroidScreen.SettingsDetail(title, buildList {
-            add(SettingsGroup(groupTitle, entries, description))
-            if (overlay == "navigation-cache") add(SettingsGroup(app.t("android.navigationCache.clearDetail") + " · " + groupTitle,
+            add(SettingsGroup("", entries, description))
+            if (overlay == "navigation-cache") add(SettingsGroup(app.t("android.navigationCache.clearDetail"),
                 listOf(SettingsEntry.Action("clear-navigation-cache", app.t("android.navigationCache.clear"), UiIcon.Delete))))
-        }, settingsId = overlay)
+        }, settingsId = overlay, scopeNote = groupTitle)
     }
 
     /** 下部のナビゲーションやレールのタブへ移る（設定の子画面のレールからも使う）。 */

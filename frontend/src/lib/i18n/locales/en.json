@@ -2746,6 +2746,7 @@
   "labs": {
     "tab": "Labs",
     "description": "Try experimental features early on this device and account. Experimental features may change or disappear without notice.",
+    "experimentalNote": "Experimental features may change or disappear without notice.",
     "empty": "No features to try right now.",
     "features": {
       "messageTranslation": {
@@ -2836,6 +2837,7 @@
   },
   "homeVisibility": {
     "label": "Show Home",
-    "description": "When off, Home and ActivityPub (federation) features are hidden. This setting applies only to this device."
+    "description": "When off, Home and ActivityPub (federation) features are hidden. This setting applies only to this device.",
+    "featureDescription": "When off, Home and ActivityPub (federation) features are hidden."
   }
 }

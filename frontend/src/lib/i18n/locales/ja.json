@@ -2746,6 +2746,7 @@
   "labs": {
     "tab": "Labs",
     "description": "試験中の機能を、この端末とアカウントで先に試せます。試験中の機能は、挙動が変わったり、予告なく無くなったりすることがあります。",
+    "experimentalNote": "試験中の機能は、挙動が変わったり、予告なく無くなったりすることがあります。",
     "empty": "いま試せる機能はありません。",
     "features": {
       "messageTranslation": {
@@ -2836,6 +2837,7 @@
   },
   "homeVisibility": {
     "label": "ホームを表示",
-    "description": "オフにすると、ホームと ActivityPub（連合）の機能を隠します。この端末だけの設定です。"
+    "description": "オフにすると、ホームと ActivityPub（連合）の機能を隠します。この端末だけの設定です。",
+    "featureDescription": "オフにすると、ホームと ActivityPub（連合）の機能を隠します。"
   }
 }
