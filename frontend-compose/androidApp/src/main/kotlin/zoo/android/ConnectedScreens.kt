@@ -203,7 +203,8 @@ internal fun ConnectedScreens(
     val posts = state.home.posts.map { state.entry(it, usersById) }
     val encrypted = channel?.let { session.isEncryptedChannel(it.text("id")) } == true
     var focusFailed by remember(messageTable, env.path) { mutableStateOf(false) }
-    val unreadVisit = remember(messageTable, env.path) { UnreadVisit() }
+    val historyEntry = navigation.current
+    val unreadVisit = remember(messageTable, historyEntry) { historyEntry.unreadVisit() }
     val linkedMessage = remember(env.path) { focusMessageId(env.path) }?.takeIf {
         !focusFailed && rows.none { row -> row.text("id") == it && row.present("deleted_at") }
     }

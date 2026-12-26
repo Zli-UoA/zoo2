@@ -217,11 +217,11 @@ internal fun hasExistingEncryptedOneToOneDm(channels: List<Row>, userId: String,
     }
 }
 
-internal class UnreadVisit {
+internal class UnreadVisit(latest: MutableState<String?> = mutableStateOf(null)) {
     var id by mutableStateOf<String?>(null)
     var pending by mutableStateOf(false)
 
-    var latestRequest by mutableStateOf<String?>(null)
+    var latestRequest by latest
         private set
 
     // 「最新のメッセージへ」を押した後も URL には元の投稿 ID が残っている。
