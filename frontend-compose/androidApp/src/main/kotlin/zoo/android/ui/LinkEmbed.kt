@@ -198,7 +198,10 @@ private fun LinkEmbed(
                     settings.domStorageEnabled = source is EmbedSource.Player
                     settings.allowFileAccess = false
                     settings.allowContentAccess = false
-                    settings.blockNetworkLoads = true
+                    // Only the dedicated SDK players need WebView's original POST bodies.
+                    val direct = source is EmbedSource.Player &&
+                        (source.provider == PreviewPlayerProvider.YouTube || source.provider == PreviewPlayerProvider.Vimeo)
+                    settings.blockNetworkLoads = !direct
                     @Suppress("DEPRECATION")
                     settings.allowFileAccessFromFileURLs = false
                     @Suppress("DEPRECATION")
@@ -257,6 +260,7 @@ private fun LinkEmbed(
                                     html.byteInputStream(),
                                 ) else WebResourceResponse("text/plain", "UTF-8", 403, "Forbidden", emptyMap(), null)
                             }
+                            if (direct && policy.externalHost(request.url.toString()) != null) return null
                             val document = isPlayerDocument(request)
                             val response = policy.interceptEmbedRequest(requests, request)
                             if (document && response.statusCode >= 400) view.post { onFailure() }

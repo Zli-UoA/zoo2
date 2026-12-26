@@ -70,6 +70,37 @@ class TweetPreviewUiTest {
     }
 
     @Test
+    fun dedicatedPlayersSendTheirOwnPostsButCannotRequestZoo() {
+        val players = listOf(
+            "https://www.youtube.com/embed/jNQXAC9IVRw" to "https://www.youtube.com/youtubei/v1/player",
+            "https://player.vimeo.com/video/870933" to "https://player.vimeo.com/play",
+        )
+        val selected = androidx.compose.runtime.mutableStateOf(players.first())
+        ui.setContent {
+            val player = zoo.PreviewPlayer(selected.value.first, 640, 360)
+            CompositionLocalProvider(
+                LocalEmbedPolicy provides rememberEmbedPolicy(null, "https://zoo.example.org"),
+                LocalEmbedScripts provides null,
+            ) {
+                TimelineLinkPreview(player.url, EntryCard("Video", "", player.url, summaly = true, player = player),
+                    AndroidColors(false)) {}
+            }
+        }
+        for (pair in players) {
+            ui.runOnIdle { selected.value = pair }
+            ui.onNodeWithText("埋め込みを開く").performClick()
+            ui.runOnIdle {
+                val view = embedWebView()
+                assertFalse(view.settings.blockNetworkLoads)
+                assertNull(view.webViewClient.shouldInterceptRequest(view, request(pair.second, false, "POST")))
+                val zoo = request("https://zoo.example.org/api", false, "POST")
+                assertEquals(403, view.webViewClient.shouldInterceptRequest(view, zoo)?.statusCode)
+            }
+            ui.onNodeWithText("閉じる").performClick()
+        }
+    }
+
+    @Test
     fun keepsPreviewUntilReadyAndShowsCloseBelowTheEmbed() {
         val tweet = "https://twitter.com/ZliOfficial/status/2116553910358049058"
         val website = "https://example.org"
@@ -135,6 +166,8 @@ class TweetPreviewUiTest {
             assertFalse(view.settings.allowContentAccess)
             assertTrue(view.settings.mediaPlaybackRequiresUserGesture)
             assertTrue(view.settings.blockNetworkLoads)
+            val post = request("https://www.youtube.com/youtubei/v1/player", false, "POST")
+            assertEquals(403, client.shouldInterceptRequest(view, post)?.statusCode)
             checkNotNull(view.webChromeClient).onReceivedTitle(view, "200")
         }
         ui.onNodeWithText("Video").assertDoesNotExist()
@@ -175,12 +208,12 @@ class TweetPreviewUiTest {
         ui.onNodeWithText("ZliOfficial").assertIsDisplayed()
     }
 
-    private fun request(raw: String, main: Boolean) = object : WebResourceRequest {
+    private fun request(raw: String, main: Boolean, verb: String = "GET") = object : WebResourceRequest {
         override fun getUrl(): Uri = Uri.parse(raw)
         override fun isForMainFrame() = main
         override fun isRedirect() = false
         override fun hasGesture() = false
-        override fun getMethod() = "GET"
+        override fun getMethod() = verb
         override fun getRequestHeaders() = mutableMapOf<String, String>()
     }
 
