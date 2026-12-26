@@ -167,10 +167,10 @@ jobs:
         with:
           persist-credentials: false
       - name: Record that Android captures were skipped
-        if: github.event_name == 'pull_request' && !fromJSON(needs.test-selection.outputs.plan).androidBuild
-        run: echo standalone-viewer-only > "$RUNNER_TEMP/android-captures-skipped"
+        if: github.event_name == 'pull_request' && (!fromJSON(needs.test-selection.outputs.plan).androidBuild || fromJSON(needs.test-selection.outputs.plan).androidTranslationAssetsOnly)
+        run: echo captures-skipped > "$RUNNER_TEMP/android-captures-skipped"
       - name: Notify PR images that Android captures were skipped
-        if: github.event_name == 'pull_request' && !fromJSON(needs.test-selection.outputs.plan).androidBuild
+        if: github.event_name == 'pull_request' && (!fromJSON(needs.test-selection.outputs.plan).androidBuild || fromJSON(needs.test-selection.outputs.plan).androidTranslationAssetsOnly)
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:
           name: zoo-android-captures-skipped-${{ github.run_attempt }}
@@ -263,7 +263,7 @@ jobs:
         if: fromJSON(needs.test-selection.outputs.plan).androidPhone
         run: pnpm --dir frontend exec vp check vite.android-phone.test.config.ts src/android-phone
       - name: Build, test and lint Android
-        if: fromJSON(needs.test-selection.outputs.plan).androidBuild
+        if: fromJSON(needs.test-selection.outputs.plan).androidBuild && !fromJSON(needs.test-selection.outputs.plan).androidTranslationAssetsOnly
         working-directory: frontend-compose
         run: |
           tasks=(
@@ -277,6 +277,11 @@ jobs:
             tasks+=(:assembleDebugAndroidTest)
           fi
           ./gradlew --no-daemon -Pzoo.android=true -Pzoo.uiPreview=true "${tasks[@]}"
+      - name: Build Android APK and check the shared dictionary
+        if: fromJSON(needs.test-selection.outputs.plan).androidTranslationAssetsOnly
+        working-directory: frontend-compose
+        run: |
+          ./gradlew --no-daemon -Pzoo.android=true :androidApp:testDebugUnitTest --tests zoo.android.TranslationKeysTest :androidApp:assembleDebug
       - name: Verify packaged libraries, phone assets and UI captures
         if: fromJSON(needs.test-selection.outputs.plan).androidBuild
         working-directory: frontend-compose
@@ -285,10 +290,15 @@ jobs:
           for abi in arm64-v8a armeabi-v7a x86_64; do
             grep -Fx "lib/$abi/libzoo_crypto_ffi.so" "$RUNNER_TEMP/android-apk-entries"
           done
-          for directory in androidApp/build/reports/ui ui-preview/build/reports/android-ui; do
-            test -n "$(find "$directory" -name '*.png' -size +0c -print -quit)"
-          done
+          if [[ "${{ fromJSON(needs.test-selection.outputs.plan).androidTranslationAssetsOnly || false }}" != true ]]; then
+            for directory in androidApp/build/reports/ui ui-preview/build/reports/android-ui; do
+              test -n "$(find "$directory" -name '*.png' -size +0c -print -quit)"
+            done
+          fi
           grep -Fx 'assets/phone/engine.js' "$RUNNER_TEMP/android-apk-entries"
+          for dictionary in ../frontend/src/lib/i18n/locales/*.json; do
+            cmp "$dictionary" <(unzip -p androidApp/build/outputs/apk/debug/androidApp-debug.apk "assets/locales/${dictionary##*/}")
+          done
           if grep -q '/libjingle_peerconnection_so.so$' "$RUNNER_TEMP/android-apk-entries"; then
             echo "Unexpected native WebRTC library" >&2
             exit 1
