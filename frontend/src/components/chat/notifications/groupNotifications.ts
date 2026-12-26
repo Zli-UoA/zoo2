@@ -95,7 +95,7 @@ export function unifiedNotificationFeed(
     group,
     mirrors: [],
   }));
-  const matches = new Map<string, { entry: (typeof channels)[number]; row: NotificationRow }>();
+  const matches = new Map<string, { entry: (typeof channels)[number]; row: NotificationRow }[]>();
   for (const entry of channels)
     for (const row of entry.group.notifications) {
       const kind =
@@ -104,7 +104,11 @@ export function unifiedNotificationFeed(
           : ["mention", "reply"].includes(row.notification_type)
             ? "reply"
             : null;
-      if (kind) matches.set(`${kind}:${row.actor_id}:${row.message_id}`, { entry, row });
+      if (!kind) continue;
+      const key = `${kind}:${row.actor_id}:${row.message_id}`;
+      const matchesForActor = matches.get(key) ?? [];
+      matchesForActor.push({ entry, row });
+      matches.set(key, matchesForActor);
     }
   const entries: UnifiedNotificationEntry[] = [...channels];
   let duplicateUnreadCount = 0;
@@ -114,8 +118,10 @@ export function unifiedNotificationFeed(
         ? matches.get(`${item.kind}:${item.actor_id.slice(6)}:${item.post_id}`)
         : undefined;
     if (match) {
-      match.entry.mirrors.push({ channelId: match.row.id, item });
-      if (!item.is_read && !match.row.is_read) duplicateUnreadCount++;
+      const unread = match.filter(({ row }) => !row.is_read);
+      for (const { entry, row } of unread.length ? unread : [match[0]])
+        entry.mirrors.push({ channelId: row.id, item });
+      if (!item.is_read && unread.length) duplicateUnreadCount++;
     } else
       entries.push({
         source: "activitypub",

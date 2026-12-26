@@ -163,12 +163,17 @@ export function usePostNotificationReads(
     if (!enabled || !items) return null;
     const result = new Map<string, string[]>();
     const unread = new Set(rows?.filter((row) => !row.is_read).map((row) => row.id));
-    const local = new Map(mirrors?.map(({ item, channelId }) => [item.id, channelId]));
+    const local = new Map<string, Set<string>>();
+    for (const { item, channelId } of mirrors ?? []) {
+      if (!unread.has(channelId)) continue;
+      const ids = local.get(item.id) ?? new Set<string>();
+      ids.add(channelId);
+      local.set(item.id, ids);
+    }
     for (const item of items) {
       if (!item.post_id || !["like", "repost", "reply"].includes(item.kind)) continue;
       const ids = result.get(item.post_id) ?? [];
-      const mirror = local.get(item.id);
-      if (mirror && unread.has(mirror)) ids.push(mirror);
+      ids.push(...(local.get(item.id) ?? []));
       if (!item.is_read) ids.push(item.id);
       if (ids.length) result.set(item.post_id, ids);
     }

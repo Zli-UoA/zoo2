@@ -213,6 +213,10 @@ it("reads only exposed Home posts, restarting after hiding and timing new boosts
       created_at: like.created_at,
     },
   ];
+  mocks.rows.push(
+    { ...mocks.rows[0], id: "second" },
+    { ...mocks.rows[0], id: "old", is_read: true, created_at: "2026-10-30T10:00:00Z" },
+  );
   function Probe() {
     usePostNotificationReads(ref, true, "home");
     return null;
@@ -236,8 +240,9 @@ it("reads only exposed Home posts, restarting after hiding and timing new boosts
     expect(mocks.post).not.toHaveBeenCalled();
     await vi.advanceTimersByTimeAsync(100);
     expect(mocks.post.mock.calls).toEqual([
-      ["/api/notifications/read", { ids: ["mirror", "like"] }],
+      ["/api/notifications/read", { ids: expect.arrayContaining(["mirror", "second", "like"]) }],
     ]);
+    expect(mocks.post.mock.calls[0][1].ids).toHaveLength(3);
     await vi.advanceTimersByTimeAsync(300);
     expect(mocks.post).toHaveBeenLastCalledWith("/api/notifications/read", { ids: ["boost"] });
   } finally {
