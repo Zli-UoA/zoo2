@@ -83,7 +83,7 @@ class SlowComposerTest {
             state.dispatch(AndroidUiAction.SelectPostChannel(null), screen, null, emptyList(), null, null) {}
             val original = obj("id" to "https://social.example/notes/1", "visibility" to "unlisted",
                 "apub" to true, "remote" to true, "content" to "展示のお知らせ")
-            val entry = TimelineEntryMapper(config.apiBaseUrl, "me", { "" }, { "" }, mediaName = testMediaName)
+            val entry = TimelineEntryMapper(config.apiBaseUrl, "me", { "12:05" }, { "2026/11/21" }, mediaName = testMediaName)
                 .entry(original, emptyMap())
             state.dispatch(AndroidUiAction.SelectPostVisibility("public"), screen, null, emptyList(), null, null) {}
             state.dispatch(AndroidUiAction.ActOnEntry(entry, EntryOperation.QuoteRenote),
@@ -102,6 +102,7 @@ class SlowComposerTest {
             assertEquals(saved, readHomePreference(session, settingsKey))
             val pending = state.withOutgoing("/home", emptyList())
             assertEquals(listOf("一件目", "二件目"), pending.map { it.body })
+            assertEquals("11/21 12:05", pending.first().quote?.dateTime)
             assertTrue(pending.all {
                 it.delivery == EntryDelivery.Sending && it.authorId == "me" && it.time.isNotBlank() && it.postHeader != null
             })
