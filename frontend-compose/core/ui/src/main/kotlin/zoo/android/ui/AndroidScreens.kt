@@ -724,12 +724,9 @@ fun AndroidScreens(
         val transition = key(railNavigation) { updateTransition(route, label = "Android screen") }
         // 中断時の currentState は開きかけの画面を指すため、直近の遷移完了時の画面を覚えておく。
         var settledRoute by remember { mutableStateOf(pageScreen.routeKey()) }
-        if (!transition.isRunning && transition.currentState == transition.targetState) {
+        val settled = !transition.isRunning && transition.currentState == transition.targetState
+        if (settled) {
             SideEffect { settledRoute = pageScreen.routeKey() }
-        }
-        // プレビューは履歴や既読位置を更新しない。進捗だけの変化は描画レイヤーで扱う。
-        val preview = destination?.takeIf {
-            settledRoute == currentRoute && !transition.isRunning && (detailColors == null || it.chatDepth() >= 0)
         }
         val direction = if (layoutDirection == androidx.compose.ui.unit.LayoutDirection.Ltr) 1 else -1
         val from = transition.segment.initialState.value
@@ -740,9 +737,18 @@ fun AndroidScreens(
             (transition.isRunning || transition.currentState != transition.targetState)
         // 指を離した位置と向きは、履歴の更新後もこの遷移が終わるまで保つ。
         val released = remember(from.routeKey(), to.routeKey()) { backGesture?.releaseFor(to) ?: 0f }
-        val settingsRelease = released.takeIf {
-            from is AndroidScreen.SettingsDetail && from.parent == TopPage.Settings && from.isDetailOf(to)
-        } ?: 0f
+        val settingsRelease = released.takeIf { from.isSettingsDetailOf(to) } ?: 0f
+        val settingsPreview = destination != null && pageScreen.isSettingsDetailOf(destination)
+        // 設定の子画面が退出中でも、現在のカテゴリから親をプレビューできる。
+        val preview = destination?.takeIf {
+            ((settingsPreview && (settingsRelease != 0f || settled)) ||
+                (settledRoute == currentRoute && !transition.isRunning)) &&
+                (detailColors == null || it.chatDepth() >= 0)
+        }
+        // 進捗だけの変化は描画レイヤーで扱う。設定では現在の画面だけを動かす。
+        val previewMotion = if (preview == null || backGesture == null) Modifier else Modifier.graphicsLayer {
+            translationX = size.width * BackMotion.travelFraction * backGesture.progress.value
+        }
         if (pageScreen.routeKey() == currentRoute) SideEffect {
             backGesture?.previewing(if (detailColors != null && destination?.chatDepth() == -1) destination else preview)
         }
@@ -756,9 +762,7 @@ fun AndroidScreens(
                 previewLayer(preview, detailColors)
             }
             transition.AnimatedContent(
-                modifier = if (preview == null || backGesture == null) Modifier else Modifier.graphicsLayer {
-                    translationX = size.width * BackMotion.travelFraction * backGesture.progress.value
-                },
+                modifier = if (settingsPreview) Modifier else previewMotion,
                 // タブ同士は同じ描画枠を即座に差し替え、各画面の保存状態は routeKey で分ける。
                 contentKey = { if (it.value.isTopLevel()) "tabs" else it.value.motionRouteKey() },
                 transitionSpec = {
@@ -809,7 +813,7 @@ fun AndroidScreens(
                 val motion = if (settingsOffset != 0f) {
                     // slideOutHorizontally は、指を離した位置から残りの距離だけ動かす。
                     Modifier.graphicsLayer { translationX = size.width * BackMotion.travelFraction * settingsOffset }
-                } else if (!chat) Modifier else {
+                } else if (settingsPreview && state == route) previewMotion else if (!chat) Modifier else {
                     val position = when (layer) {
                         1 -> conversation
                         2 -> thread
@@ -868,6 +872,9 @@ private fun Transition<State<AndroidScreen>>.animateChatLayer(depth: Int, releas
     }, label = if (depth == 1) "Channel" else "Thread") {
         if (it.value.chatDepth() >= depth) 1f else 0f
     }
+
+private fun AndroidScreen.isSettingsDetailOf(parent: AndroidScreen) =
+    this is AndroidScreen.SettingsDetail && this.parent == TopPage.Settings && isDetailOf(parent)
 
 private fun AndroidScreen.isDetailOf(parent: AndroidScreen): Boolean = when (this) {
     is AndroidScreen.ChannelSettings -> parent is AndroidScreen.Conversation ||

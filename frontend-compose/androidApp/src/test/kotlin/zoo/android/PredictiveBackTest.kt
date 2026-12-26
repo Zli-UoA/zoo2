@@ -711,13 +711,59 @@ class PredictiveBackTest {
             capture("settings-light")
             ui.runOnIdle { dispatcher.dispatchOnBackCancelled() }
             assertEquals(initial, choiceLeft())
-            swipe(0.6f)
-            assertContinuesAfterRelease(session.t("theme.dark"), movingRight = true)
+            val theme = ui.onNodeWithText(session.t("theme.title"))
+            val top = ui.onNodeWithText(session.t("settings.personal"), useUnmergedTree = true)
+            fun categoryLeft() = ui.onNodeWithText(session.t("androidTabs.title"), useUnmergedTree = true)
+                .fetchSemanticsNode().positionInRoot.x
+            val exitingDetail = ui.onAllNodesWithText(session.t("theme.dark"), useUnmergedTree = true)
+            fun detailLeft() = exitingDetail.fetchSemanticsNodes().single().positionInRoot.x
+            fun consecutiveBack(cancelSecond: Boolean) {
+                swipe(0.25f)
+                val firstRelease = detailLeft()
+                ui.mainClock.autoAdvance = false
+                try {
+                    ui.runOnIdle { dispatcher.onBackPressed() }
+                    ui.mainClock.advanceTimeByFrame()
+                    assertEquals(firstRelease, detailLeft(), 1f)
+                    ui.mainClock.advanceTimeByFrame()
+                    val firstExitBeforeSecond = detailLeft()
+                    val categoryStart = categoryLeft()
+                    swipe(0.2f, BackEventCompat.EDGE_RIGHT)
+                    ui.mainClock.advanceTimeByFrame()
+                    val categoryRelease = categoryLeft()
+                    assertTrue(categoryRelease < categoryStart, "2回目の操作にカテゴリが追従する")
+                    val firstExit = detailLeft()
+                    assertTrue(firstExit > firstRelease && firstExit >= firstExitBeforeSecond,
+                        "最初の詳細は右へ退出を続ける")
+                    val topPosition = top.fetchSemanticsNode().positionInRoot
+                    ui.runOnIdle {
+                        if (cancelSecond) dispatcher.dispatchOnBackCancelled() else dispatcher.onBackPressed()
+                    }
+                    ui.mainClock.advanceTimeByFrame()
+                    assertEquals(categoryRelease, categoryLeft(), 1f)
+                    val detailAfterSecond = exitingDetail.fetchSemanticsNodes().singleOrNull()?.positionInRoot?.x
+                    assertTrue(detailAfterSecond == null || detailAfterSecond >= firstExit,
+                        "2回目を終えても最初の詳細は戻らない")
+                    ui.mainClock.advanceTimeBy(32)
+                    if (cancelSecond) {
+                        assertTrue(categoryLeft() > categoryRelease)
+                    } else {
+                        assertTrue(categoryLeft() < categoryRelease)
+                        assertEquals(topPosition, top.fetchSemanticsNode().positionInRoot)
+                    }
+                } finally {
+                    ui.mainClock.autoAdvance = true
+                }
+            }
+            consecutiveBack(cancelSecond = true)
             navigationSetting.assertIsDisplayed()
+            top.assertDoesNotExist()
             assertEquals("/settings", navigation.current.path)
-            swipe(0.45f)
-            assertContinuesAfterRelease(session.t("androidTabs.title"), movingRight = true)
-            ui.onNodeWithText(session.t("settings.personal")).assertIsDisplayed()
+            theme.performClick()
+            ui.onNodeWithText(session.t("theme.dark")).assertIsDisplayed()
+            consecutiveBack(cancelSecond = false)
+            navigationSetting.assertDoesNotExist()
+            top.assertIsDisplayed()
             ui.runOnIdle { dispatcher.onBackPressed() }
             ui.runOnIdle {
                 assertEquals("/home", navigation.current.path)
