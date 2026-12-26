@@ -12,6 +12,9 @@ import zoo.obj
 class EntryTextTest {
     @Test
     fun remoteMentionLinksUseActorHostEvenWhenLocalUsernameExists() {
+        val preview = formatEntry("@alice @bob@other.example", links = false, remoteHost = "peer.example")
+        assertEquals("@alice @bob@other.example", preview.text)
+        assertTrue(preview.getLinkAnnotations(0, preview.length).isEmpty())
         val text = formatEntry("@alice. @bob@other.example `@code`", remoteHost = "peer.example",
             mentionUsernames = setOf("alice"))
         assertEquals(listOf("https://peer.example/@alice", "https://other.example/@bob"),

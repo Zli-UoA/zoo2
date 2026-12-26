@@ -374,7 +374,7 @@ private fun AnnotatedString.Builder.appendMfm(body: String, format: EntryFormat,
                     val name = account.substringBefore('@')
                     if (name.isNotEmpty() && remoteMentionHost.matches(host)) {
                         if (format.links) append(entryLabel("@$account", "https://$host/@$name", format.linkColor))
-                        else append("@$name@$host")
+                        else append("@$account")
                         append(rawName.drop(account.length))
                     } else append(value)
                     return@forEach
