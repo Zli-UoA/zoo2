@@ -12,6 +12,7 @@
 | チャンネルの連携カード | [ライト](images/android-design/rebuild/channel-rich-light.png) | [ダーク](images/android-design/rebuild/channel-rich-dark.png) |
 | Webhook・Slack のカード | [ライト](images/android-design/rebuild/webhook-slack-cards-light.png) | [ダーク](images/android-design/rebuild/webhook-slack-cards-dark.png) |
 | チャンネル一覧 | [ライト](images/android-design/rebuild/channels-light.png) | [ダーク](images/android-design/rebuild/channels-dark.png) |
+| チャンネル一覧の未読メンション | [ライト](images/android-design/rebuild/channels-mentions-light.png) | [ダーク](images/android-design/rebuild/channels-mentions-dark.png) |
 | テーマトピック | [ライト・展開](images/android-design/rebuild/channels-theme-topics-light.png) | [ダーク・折りたたみ](images/android-design/rebuild/channels-theme-topics-collapsed-dark.png) |
 | フォルダ内に未読あり | [展開](images/android-design/rebuild/channels-folder-mixed-light.png)・[折りたたみ](images/android-design/rebuild/channels-folder-mixed-collapsed-light.png) | [展開](images/android-design/rebuild/channels-folder-mixed-dark.png)・[折りたたみ](images/android-design/rebuild/channels-folder-mixed-collapsed-dark.png) |
 | 会話と並べた一覧でフォルダを折りたたみ | [既読の選択行と未読行](images/android-design/rebuild/channels-folder-current-collapsed-light.png) | [既読の選択行と未読行](images/android-design/rebuild/channels-folder-current-collapsed-dark.png) |

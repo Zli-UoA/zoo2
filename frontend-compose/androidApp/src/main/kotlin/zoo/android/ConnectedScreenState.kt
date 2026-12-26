@@ -1546,11 +1546,12 @@ internal class ConnectedScreenState(
     /** [includeSelfDmRow] は、サイドバーの一覧だけで true にする（共有先では、作る前のセルフ DM を選べない）。 */
     fun channelSections(
         channels: List<Row>, users: Map<String, Row>, members: List<Row>, includeSelfDmRow: Boolean = false,
+        mentions: Map<String, Int> = emptyMap(),
     ): List<ChannelSection> {
         val threads = joinedThreads.byChannel()
         return channelSections(channels, users, members, app.config.userId, app.env.locale, app.config.apiBaseUrl, pins,
             hasUnread = { app.channelReadPositions[it]?.hasUnread == true },
-            includeSelfDmRow = includeSelfDmRow,
+            includeSelfDmRow = includeSelfDmRow, mentions = mentions,
             threads = { id ->
                 threads[id].orEmpty().map {
                     ChannelThreadItem(it.id, it.content.lineSequence().firstOrNull { line -> line.isNotBlank() }?.trim()
