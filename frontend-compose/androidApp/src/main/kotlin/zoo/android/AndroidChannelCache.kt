@@ -6,8 +6,12 @@ import java.time.Instant
 import java.time.ZoneId
 import java.time.format.DateTimeFormatter
 import java.util.Locale
+import java.util.concurrent.atomic.AtomicReference
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
@@ -144,15 +148,9 @@ internal class AndroidChannelCache(private val context: Context, private val acc
     /** Unreadable history must never permit a plaintext reply. */
     fun recordedEncryption(id: String): Boolean = runCatching { id in encryptionHistory() }.getOrDefault(true)
 
-    fun conversation(
-        channel: Row, title: String, users: Map<String, Row>, locale: String, translate: (String) -> String,
-    ): AndroidScreen.Conversation {
-        val id = channel.text("id")
-        val key = shapeCacheKey(config, "messages", mapOf("channel_id" to id), onDemand = true)
-        val feed = runCatching { cache.read(key)?.let(::decodeCachedMessagePage) }.getOrNull()
-        val rows = feed?.first.orEmpty().filter {
-            it.text("channel_id") == id && it.text("parent_id").isEmpty() && !it.present("deleted_at")
-        }.sortedWith(compareBy({ it.text("created_at") }, { it.text("id") }))
+    private fun conversationEntries(
+        rows: List<Row>, channel: Row, users: Map<String, Row>, locale: String, translate: (String) -> String,
+    ): List<TimelineItem> {
         val encrypted = isEncrypted(channel)
         val decrypted = decryptCachedMessages(
             CryptoStoreFiles.android(context, account.server, account.userId), account.userId,
@@ -169,7 +167,7 @@ internal class AndroidChannelCache(private val context: Context, private val acc
             val data = if (decoded == null) row else JsonObject(row + ("content" to JsonPrimitive(decoded.body.orEmpty())))
             val item = mapper.entry(data, users,
                 attachments = if (decoded == null) displayAttachments(row) else emptyList(),
-                reactions = displayReactions(row), writable = !channel.present("archive_at"), allowPreview = !encrypted,
+                reactions = displayReactions(row), writable = false, allowPreview = !encrypted,
                 unknownAuthor = unknownAuthor)
             val display = encryptedEntry(item, row, decoded, encrypted, translate)
             display.copy(
@@ -177,7 +175,38 @@ internal class AndroidChannelCache(private val context: Context, private val acc
                 allowedMentions = decoded?.mentions?.let { allowedMentionNames(it, users) },
             )
         }
-        val withBoundary = withEncryptionBoundary(entries, rows.associateBy { it.text("id") }, encrypted, translate)
+        return withEncryptionBoundary(entries, rows.associateBy { it.text("id") }, encrypted, translate)
+    }
+
+    private fun saveViewport(
+        channelId: String, saved: SavedConversation?, scope: CoroutineScope?,
+    ): ((ConversationViewport) -> Unit)? {
+        if (saved == null || scope == null) return null
+        val latest = AtomicReference(saved.viewport)
+        val writes = Mutex()
+        return { position ->
+            if (latest.getAndSet(position) != position) scope.launch(Dispatchers.IO) {
+                writes.withLock {
+                    if (latest.get() == position) {
+                        cache.writeConversation(channelId, saved.slot, saved.generation, null, position)
+                    }
+                }
+            }
+        }
+    }
+
+    fun conversation(
+        channel: Row, title: String, users: Map<String, Row>, locale: String,
+        scope: CoroutineScope? = null, translate: (String) -> String,
+    ): AndroidScreen.Conversation {
+        val id = channel.text("id")
+        val saved = cache.readBaseConversation(id, ConversationSlot.Main)
+        val feed = saved?.let { runCatching { decodeCachedMessagePage(it.raw) }.getOrNull() }
+        val rows = feed?.first.orEmpty().filter {
+            it.text("channel_id") == id && it.text("parent_id").isEmpty() && !it.present("deleted_at")
+        }.sortedWith(compareBy({ it.text("created_at") }, { it.text("id") }))
+        val date: (String) -> String = { androidFormatTimestamp(it, "yyyy/MM/dd", locale) }
+        val withBoundary = conversationEntries(rows, channel, users, locale, translate)
         val position = readPositions()?.get(id)
         val firstUnread = firstUnreadRow(rows.asSequence(), position, account.userId)
         val unreadId = firstUnread.takeUnless {
@@ -187,8 +216,52 @@ internal class AndroidChannelCache(private val context: Context, private val acc
             id, title, channel.text("description"),
             withConversationDividers(withBoundary, unreadId, date, date, translate("messages.new")),
             InputState(),
-            lockedTitle = channel.isDmChannel() && encrypted,
-            canCall = !channel.present("archive_at") && !encrypted,
+            lockedTitle = channel.isDmChannel() && isEncrypted(channel),
+            canCall = !channel.present("archive_at") && !isEncrypted(channel),
+            initialViewport = saved?.viewport,
+            onViewport = saveViewport(id, saved, scope),
         )
+    }
+
+    fun focusedConversation(
+        channel: Row, target: String, title: String, users: Map<String, Row>,
+        locale: String, viewportScope: CoroutineScope, translate: (String) -> String,
+    ): AndroidScreen? {
+        val saved = cache.readConversation(channel.text("id"), ConversationSlot.Focus(target)) ?: return null
+        val window = decodeDisplayHistory(saved.raw) ?: return null
+        val focus = target.takeIf { window.rows.any { row -> row.text("id") == target } }
+        val rememberViewport = saveViewport(channel.text("id"), saved, viewportScope)
+        return when (val scope = window.scope) {
+            PageScope.Main -> {
+                val date: (String) -> String = { androidFormatTimestamp(it, "yyyy/MM/dd", locale) }
+                val entries = conversationEntries(window.rows, channel, users, locale, translate)
+                AndroidScreen.Conversation(
+                    channel.text("id"), title, channel.text("description"),
+                    withConversationDividers(entries, null, date, date, translate("messages.new")),
+                    InputState(), lockedTitle = channel.isDmChannel() && isEncrypted(channel),
+                    historicalWindow = true, focusMessage = focus, initialViewport = saved.viewport, onViewport = rememberViewport,
+                )
+            }
+            is PageScope.Replies -> {
+                val root = thread(channel, scope.rootId, title, users, locale, translate = translate)?.root ?: return null
+                AndroidScreen.Thread(title, root, conversationEntries(window.rows, channel, users, locale, translate),
+                    InputState(), focusMessage = focus, historicalWindow = true, initialViewport = saved.viewport,
+                    onViewport = rememberViewport)
+            }
+        }
+    }
+
+    fun thread(
+        channel: Row, rootId: String, title: String, users: Map<String, Row>,
+        locale: String, scope: CoroutineScope? = null, translate: (String) -> String,
+    ): AndroidScreen.Thread? {
+        val saved = cache.readBaseConversation(channel.text("id"), ConversationSlot.Replies(rootId)) ?: return null
+        val rows = runCatching { decodeCachedMessagePage(saved.raw).first }.getOrNull() ?: return null
+        val root = rows.firstOrNull() ?: return null
+        val ordered = listOf(root) + rows.drop(1).sortedWith(compareBy({ it.text("created_at") }, { it.text("id") }))
+        val entries = conversationEntries(ordered, channel, users, locale, translate)
+        return AndroidScreen.Thread(title, entries.first(), entries.drop(1), InputState(),
+            lockedTitle = channel.isDmChannel() && isEncrypted(channel), initialViewport = saved.viewport,
+            onViewport = saveViewport(channel.text("id"), saved, scope))
     }
 }

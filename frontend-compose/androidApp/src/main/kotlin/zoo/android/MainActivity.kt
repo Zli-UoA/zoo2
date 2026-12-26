@@ -685,6 +685,7 @@ class MainActivity : ConversationHostActivity() {
                 homeScroll = homeScroll,
                 startupChannels = startupChannels,
                 channelListFilterState = channelListFilterState, collapsedThreadSections = collapsedThreadSections, threadId = navigation.thread,
+                focusedMessage = focusMessageId(navigation.current.path),
                 restoredImages = restoredImages,
                 retry = if (canRestore && !restoring) ({
                     if (!restoring) {
