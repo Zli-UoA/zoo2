@@ -322,13 +322,7 @@ class AndroidSamplesTest {
             posts[1].copy(canReact = true, postHeader = PostHeaderData("@mizuki", "11/21 11:56", PostAudience.Local, "開発", "zli.chat")),
             posts[2].copy(canReact = true, canRepost = true, postHeader = PostHeaderData("@yui", "11/21 11:42", PostAudience.Unlisted, null, "zli.chat")),
         )
-        val words = generateSequence(File("").absoluteFile) { it.parentFile }
-            .map { File(it, "frontend/src/lib/i18n/locales/ja.json") }.first { it.isFile }
-            .let { kotlinx.serialization.json.Json.parseToJsonElement(it.readText()) }
-        fun label(key: String) = key.split('.').fold(words) { value, part ->
-            (value as kotlinx.serialization.json.JsonObject).getValue(part)
-        }.let { (it as kotlinx.serialization.json.JsonPrimitive).content }
-        val settings = settingsIndex(true, true, SettingsGroup("", emptyList()), ::label)
+        val settings = sampleSettings()
         val channels = AndroidScreen.Channels(listOf(
             ChannelSection("ピン留め", listOf(ChannelItem("ops", "運営", unread = true)), ChannelSectionKind.Pinned),
             ChannelSection("参加中", listOf(ChannelItem("dev", "開発", true), ChannelItem("chat", "雑談"),
@@ -475,7 +469,7 @@ class AndroidSamplesTest {
 
             "bubble" to AndroidScreen.Bubble(posts.take(2), InputState(live = true), listOf("はる", "ゆい")),
             "settings" to AndroidScreen.Settings(settings),
-            "settings-admin" to adminIndex(true, ::label),
+            "settings-admin" to adminIndex(true, ::sampleSettingLabel),
             "navigation-cache" to AndroidScreen.SettingsDetail("画面遷移キャッシュ", listOf(
                 SettingsGroup("", listOf(
                     SettingsEntry.Information("navigation-cache-info", "Home・投稿詳細・プロフィールと、チャンネルにそれぞれ適用するメモリ上の保持件数です。"),
