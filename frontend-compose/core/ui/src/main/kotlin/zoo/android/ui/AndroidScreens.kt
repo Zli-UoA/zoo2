@@ -1053,7 +1053,7 @@ private val LocalUnreadOnlyChannels = staticCompositionLocalOf<MutableState<Bool
  * 「未読のみ」で残す行。ピン留め・参加中・DM のどれでも未読の会話だけを残し、空になった区分は出さない。
  * 作成前のセルフ DM の行は未読にならないので消える。横に並べて開いている会話は、読んでも一覧から消えないよう残す。
  */
-fun unreadOnlySections(sections: List<ChannelSection>, keep: Set<String?>): List<ChannelSection> =
+internal fun unreadOnlySections(sections: List<ChannelSection>, keep: Set<String?>): List<ChannelSection> =
     sections.map { section -> section.copy(channels = section.channels.filter { it.unread || it.id in keep }) }
         .filter { it.channels.isNotEmpty() }
 

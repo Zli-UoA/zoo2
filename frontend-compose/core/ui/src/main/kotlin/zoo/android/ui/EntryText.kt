@@ -104,10 +104,10 @@ private const val maxResolvedLinks = 20
 private val monospace = SpanStyle(fontFamily = FontFamily.Monospace)
 
 /** Search terms to mark in the text parts of an entry; code, math, emoji and mentions are left as they are. */
-class EntryHighlight(val terms: List<String>, val style: SpanStyle)
+internal class EntryHighlight(val terms: List<String>, val style: SpanStyle)
 
 /** このアプリのチャンネル・メッセージへのリンク。`label` は行き先が分かったときの短い表示。 */
-class EntryChannelLink(val label: String?, val messageIcon: Boolean, val open: () -> Unit)
+internal class EntryChannelLink(val label: String?, val messageIcon: Boolean, val open: () -> Unit)
 
 /**
  * What [formatEntry] draws besides the MFM: custom emoji, search marks, whether links can be opened, and the
@@ -131,7 +131,7 @@ private class EntryFormat(
     fun withoutLinks() = EntryFormat(emoji, mark, links = false, channelLink = null, mentionStyle = null, allowedMentions = emptySet(), mentionProfiles = emptyMap(), mentionUsernames = emptySet(), linkColor = linkColor)
 }
 
-fun formatEntry(
+internal fun formatEntry(
     body: String, emoji: Set<String> = emptySet(), highlight: EntryHighlight? = null, links: Boolean = true,
     mentionStyle: SpanStyle? = null, allowedMentions: Set<String>? = null,
     mentionProfiles: Map<String, Row> = emptyMap(),
