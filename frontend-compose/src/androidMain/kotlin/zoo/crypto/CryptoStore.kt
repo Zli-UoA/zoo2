@@ -909,11 +909,15 @@ class CryptoStore private constructor(
             }
         val previousSessions = state.inboundSessions
         val previousBackup = state.backupUpload
+        val acceptedBackup = backup.toJson()
+        if (change != VersionChange.CHANGED && acceptedBackup == previousBackup) {
+            return checkNotNull(backup.currentVersion()).version
+        }
         if (change == VersionChange.CHANGED) {
             state.inboundSessions =
                 state.inboundSessions.mapValues { (_, session) -> StoredInboundSession(session.pickle, backedUp = false) }
         }
-        state.backupUpload = backup.toJson()
+        state.backupUpload = acceptedBackup
         try {
             save()
         } catch (failure: Throwable) {
@@ -953,6 +957,7 @@ class CryptoStore private constructor(
      */
     @Synchronized
     fun importBackupRows(rows: List<JsonObject>): Int {
+        check(!closed)
         val sealed = state.ownKeys ?: return 0
         if (rows.isEmpty()) return 0
         val refs =
@@ -963,30 +968,33 @@ class CryptoStore private constructor(
                 val session = text("session_id") ?: return@mapNotNull null
                 SessionRef(channel, sender, session)
             }
-        refs.forEach { loadInbound(inboundKey(it)) }
-        val discarded =
-            OwnKeys.fromPickle(sealed, account, storageKey).use { own ->
-                own.backupKey().use { key -> key.importRows(inbound, rows.map(JsonObject::toString)).toInt() }
-            }
         val previous = state.inboundSessions
-        var changed = previous
-        for (ref in refs) {
-            val key = inboundKey(ref)
-            val pickle = inbound.pickleSession(account, ref, storageKey) ?: continue
-            val existing = changed[key]
-            if (existing?.pickle == pickle) continue
-            changed = changed + (key to StoredInboundSession(pickle, backedUp = existing?.backedUp ?: true))
-        }
-        if (changed !== previous) {
-            state.inboundSessions = changed
-            try {
-                save()
-            } catch (failure: Throwable) {
-                state.inboundSessions = previous
-                throw failure
+        // 保存が失敗しても、表示が参照するセッションとリプレイの記録に影響しないよう、このページだけ別のストアで扱う。
+        return InboundSessionStore().use { page ->
+            refs.distinct().forEach { ref ->
+                previous[inboundKey(ref)]?.let { page.restoreSession(account, it.pickle, storageKey) }
             }
+            val result = OwnKeys.fromPickle(sealed, account, storageKey).use { own ->
+                own.backupKey().use { key -> key.importRowsWithChanges(page, rows.map(JsonObject::toString)) }
+            }
+            if (result.changed.isNotEmpty()) {
+                val changed = result.changed.associate { ref ->
+                    val key = inboundKey(ref)
+                    val pickle = checkNotNull(page.pickleSession(account, ref, storageKey))
+                    key to StoredInboundSession(pickle, backedUp = previous[key]?.backedUp ?: true)
+                }
+                state.inboundSessions = previous + changed
+                try {
+                    save()
+                } catch (failure: Throwable) {
+                    state.inboundSessions = previous
+                    throw failure
+                }
+                // 次の復号で保存済みの鍵を読み直す。既存のリプレイの記録はそのまま使う。
+                loadedInbound.removeAll(changed.keys)
+            }
+            rows.size - result.discarded.toInt()
         }
-        return rows.size - discarded
     }
 
     /** `version` の鍵バックアップから最後まで取り込んだ。 */
