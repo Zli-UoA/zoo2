@@ -63,6 +63,66 @@ class SessionHttpEngineTest {
         }
     }
 
+    private fun withLoginServer(test: suspend (MockWebServer, HttpClient, String) -> Unit) = runBlocking {
+        MockWebServer().use { server ->
+            val engine = SessionHttpEngine()
+            try {
+                HttpClient(engine) { install(HttpTimeout) }.use { http ->
+                    test(server, http, server.url("/").toString().trimEnd('/'))
+                }
+            } finally {
+                engine.close()
+            }
+        }
+    }
+
+    @Test
+    fun loginReadsRetryOnceAfterRequestTimeout() = withLoginServer { server, http, base ->
+        server.enqueue(MockResponse().setResponseCode(408))
+        server.enqueue(MockResponse().setBody("""{"issuer":"$base"}"""))
+        server.enqueue(MockResponse().setResponseCode(408))
+        server.enqueue(MockResponse().setBody("""{"id":"alice"}"""))
+
+        assertEquals(base, readOidcDiscovery(http, base).text("issuer"))
+        val user = fetchZooLoginUser(http, base, mapOf("Authorization" to "Bearer test")) {
+            error("unexpected logout")
+        }
+        assertEquals("alice", user.text("id"))
+        assertEquals(4, server.requestCount)
+        repeat(2) { assertEquals("/.well-known/openid-configuration", server.takeRequest().path) }
+        repeat(2) {
+            val request = server.takeRequest()
+            assertEquals("/api/users/me", request.path)
+            assertEquals("Bearer test", request.getHeader("Authorization"))
+        }
+    }
+
+    @Test
+    fun loginReadStopsAfterSecondTimeoutAndRespectsRetryAfter() = withLoginServer { server, http, base ->
+        repeat(2) { server.enqueue(MockResponse().setResponseCode(408)) }
+        server.enqueue(MockResponse().setResponseCode(408).addHeader("Retry-After", "60"))
+        server.enqueue(MockResponse().setBody("""{"id":"unexpected retry"}"""))
+
+        for (expectedCount in listOf(2, 3)) {
+            val failure = assertFailsWith<ZooLoginApiFailure> {
+                fetchZooLoginUser(http, base, emptyMap()) { error("unexpected logout") }
+            }
+            assertEquals(408, failure.status)
+            assertEquals(expectedCount, server.requestCount)
+        }
+    }
+
+    @Test
+    fun ordinaryReadsAndTokenPostsDoNotRetryRequestTimeout() = withLoginServer { server, http, base ->
+        repeat(4) { server.enqueue(MockResponse().setResponseCode(408)) }
+        assertEquals(408, http.get("$base/api/users/me").status.value)
+        val response = http.submitTokenForm("$base/token", parameters {
+            append("grant_type", "refresh_token")
+        })
+        assertEquals(408, response.status.value)
+        assertEquals(2, server.requestCount)
+    }
+
     @Test
     fun loginUserLookupFallsBackToAnotherAddress() = runBlocking {
         val ipv4 = InetAddress.getByName("127.0.0.1")

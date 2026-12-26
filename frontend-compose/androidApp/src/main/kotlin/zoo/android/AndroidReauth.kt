@@ -10,7 +10,6 @@ import androidx.browser.customtabs.CustomTabsClient
 import androidx.browser.customtabs.CustomTabsIntent
 import io.ktor.client.HttpClient
 import io.ktor.client.plugins.timeout
-import io.ktor.client.request.get
 import io.ktor.client.statement.bodyAsText
 import io.ktor.http.URLProtocol
 import io.ktor.http.Url
@@ -163,16 +162,16 @@ internal class AndroidReauth(
     }
 }
 
-internal suspend fun readOidcDiscovery(http: HttpClient, issuer: String): JsonObject {
-    val response = http.get("${issuer.trimEnd('/')}/.well-known/openid-configuration") {
+internal suspend fun readOidcDiscovery(http: HttpClient, issuer: String): JsonObject =
+    http.loginGet("${issuer.trimEnd('/')}/.well-known/openid-configuration", {
         timeout { requestTimeoutMillis = 30_000 }
+    }) { response ->
+        if (response.status.value !in 200..299) {
+            throw ReauthException(ReauthException.Reason.DENIED,
+                "認証先の設定を取得できません (HTTP ${response.status.value})")
+        }
+        response.loginJson(LoginStep.Discovery)
     }
-    if (response.status.value !in 200..299) {
-        throw ReauthException(ReauthException.Reason.DENIED,
-            "認証先の設定を取得できません (HTTP ${response.status.value})")
-    }
-    return response.loginJson(LoginStep.Discovery)
-}
 
 internal fun authTabCallback(code: Int, uri: String?, request: ReauthRequest): ReauthCallback =
     when (code) {
