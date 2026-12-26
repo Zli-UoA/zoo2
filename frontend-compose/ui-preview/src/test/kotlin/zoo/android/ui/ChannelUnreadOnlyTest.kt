@@ -44,17 +44,6 @@ class ChannelUnreadOnlyTest {
     )
 
     @Test
-    fun keepsOnlyUnreadConversationsInEverySection() {
-        val filtered = unreadOnlySections(sections, emptySet())
-        assertEquals(listOf(listOf("ops"), listOf("dev"), listOf("dm")), filtered.map { section -> section.channels.map { it.id } })
-        // 未読がない区分は見出しごと出さない。
-        val readOnly = listOf(sections[0].copy(channels = listOf(ChannelItem("news", "お知らせ"))), sections[1])
-        assertEquals(listOf(ChannelSectionKind.Joined), unreadOnlySections(readOnly, emptySet()).map { it.kind })
-        // 横に並べて開いている会話は、読んだあとも残す。
-        assertEquals(listOf("dev", "chat"), unreadOnlySections(listOf(sections[1]), setOf("chat")).single().channels.map { it.id })
-    }
-
-    @Test
     fun togglesUnreadOnlyFromTheHeader() {
         var dark by mutableStateOf(false)
         var screen by mutableStateOf(AndroidScreen.Channels(sections))

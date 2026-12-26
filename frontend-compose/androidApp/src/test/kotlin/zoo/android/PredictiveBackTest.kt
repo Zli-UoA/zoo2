@@ -4,13 +4,14 @@ import android.graphics.Bitmap
 import android.view.View
 import androidx.activity.BackEventCompat
 import androidx.activity.ComponentActivity
+import androidx.activity.compose.setContent
 import androidx.compose.foundation.lazy.LazyListState
 import androidx.compose.material3.Text
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.test.assertIsDisplayed
-import androidx.compose.ui.test.junit4.createAndroidComposeRule
+import androidx.compose.ui.test.junit4.v2.createEmptyComposeRule
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.hasText
@@ -25,9 +26,13 @@ import kotlin.test.*
 import kotlinx.coroutines.*
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.test.StandardTestDispatcher
+import org.junit.After
+import org.junit.Before
 import org.junit.Rule
 import org.junit.runner.RunWith
+import org.robolectric.Robolectric
 import org.robolectric.RobolectricTestRunner
+import org.robolectric.android.controller.ActivityController
 import org.robolectric.annotation.Config
 import org.robolectric.annotation.GraphicsMode
 import zoo.GlobalSearchType
@@ -40,8 +45,18 @@ import zoo.android.ui.*
 @Config(sdk = [35], qualifiers = "ja-rJP-w360dp-h760dp-xhdpi")
 @GraphicsMode(GraphicsMode.Mode.NATIVE)
 class PredictiveBackTest {
-    @get:Rule val ui = createAndroidComposeRule<ComponentActivity>()
-    private val dispatcher get() = ui.activity.onBackPressedDispatcher
+    @get:Rule val ui = createEmptyComposeRule()
+    private lateinit var controller: ActivityController<ComponentActivity>
+    private val activity get() = controller.get()
+    private val dispatcher get() = activity.onBackPressedDispatcher
+
+    @Before fun launchActivity() {
+        controller = Robolectric.buildActivity(ComponentActivity::class.java).setup()
+    }
+
+    @After fun destroyActivity() {
+        controller.pause().stop().destroy()
+    }
 
     private fun swipe(progress: Float) = ui.runOnIdle {
         dispatcher.dispatchOnBackStarted(BackEventCompat(0f, 0f, 0f, BackEventCompat.EDGE_LEFT))
@@ -49,7 +64,7 @@ class PredictiveBackTest {
     }
 
     private fun capture(name: String) = ui.runOnIdle {
-        val frame = ui.activity.findViewById<View>(android.R.id.content).drawToBitmap()
+        val frame = activity.findViewById<View>(android.R.id.content).drawToBitmap()
         val directory = File(System.getProperty("zoo.uiScreenshotDir") ?: "build/reports/ui").apply { mkdirs() }
         File(directory, "predictive-back-$name.png").outputStream().use { frame.compress(Bitmap.CompressFormat.PNG, 100, it) }
         frame.recycle()
@@ -60,16 +75,16 @@ class PredictiveBackTest {
     fun android11KeepsTheRootActivityAliveInTheBackground() {
         val navigation = NavigationHistory()
         var backgrounded = false
-        ui.setContent {
+        activity.setContent {
             ScreenBackHandler(navigation, null, false, false, false) {
                 backgrounded = true
-                ui.activity.moveTaskToBack(true)
+                activity.moveTaskToBack(true)
             }
         }
         ui.runOnIdle { dispatcher.onBackPressed() }
         ui.runOnIdle {
             assertTrue(backgrounded)
-            assertFalse(ui.activity.isFinishing)
+            assertFalse(activity.isFinishing)
         }
     }
 
@@ -78,7 +93,7 @@ class PredictiveBackTest {
         val root = TimelineItem("root", "Alice", "Hello", "12:00")
         val parent = AndroidScreen.Conversation("team", "Team", "", listOf(root), InputState())
         val thread = AndroidScreen.Thread("Team", root, listOf(TimelineItem("reply", "Bob", "Hi!", "12:05")), InputState())
-        ui.setContent {
+        activity.setContent {
             val gesture = ScreenBackHandler(navigation, null, false, false, false) { navigation.thread = null }
             AndroidScreens(if (navigation.thread != null) thread else parent, dark = true, foreground = true,
                 dispatch = {}, backGesture = gesture, backPreview = { parent }) { _, _ -> }
@@ -110,7 +125,7 @@ class PredictiveBackTest {
         val entries = (1..50).map { TimelineItem("m$it", "Alice", "message $it", "12:00") }
         var conversation by mutableStateOf(AndroidScreen.Conversation("team", "Team", "", entries, InputState(), focusMessage = "m3"))
         val thread = AndroidScreen.Thread("Team", entries[29], emptyList(), InputState())
-        ui.setContent {
+        activity.setContent {
             val gesture = ScreenBackHandler(navigation, null, false, false, false) { navigation.thread = null }
             AndroidScreens(if (navigation.thread == null) conversation else thread, dark = false, foreground = true,
                 dispatch = {}, backGesture = gesture, backPreview = { conversation.copy(focusMessage = null, focusRequest = null) }) { _, _ -> }
@@ -141,7 +156,7 @@ class PredictiveBackTest {
             SettingsEntry.Destination("setting-$it", "Setting $it")
         })))
         var detail by mutableStateOf(false)
-        ui.setContent {
+        activity.setContent {
             val gesture = ScreenBackHandler(navigation, if (detail) "theme" else null, false, false, false) { detail = false }
             AndroidScreens(if (detail) AndroidScreen.SettingsDetail("Detail", emptyList()) else settings,
                 dark = false, foreground = true, dispatch = {}, backGesture = gesture, backPreview = { settings }) { _, _ -> }
@@ -164,7 +179,7 @@ class PredictiveBackTest {
         val scroll = LazyListState(20, 12)
         val sidebar = AndroidScreen.Channels(listOf(ChannelSection("Channels", listOf(ChannelItem("team", "Team")))))
         val parent = AndroidScreen.Conversation("team", "Team", "", emptyList(), InputState())
-        ui.setContent {
+        activity.setContent {
             val gesture = ScreenBackHandler(navigation, "channel-settings", false, false, false) {}
             AndroidScreens(AndroidScreen.SettingsDetail("Detail", emptyList()), dark = false, foreground = true,
                 dispatch = {}, sidebar = sidebar, channelListState = scroll, backGesture = gesture, backPreview = { parent }) { _, _ -> }
@@ -184,7 +199,7 @@ class PredictiveBackTest {
         val search = AndroidScreen.Search(SearchScreenState("report", "report", GlobalSearchType.All,
             results = (1..24).map { SearchResultItem("m$it", "Alice", "report $it", "12:00", "Team") }, loaded = true))
         val conversation = AndroidScreen.Conversation("team", "Team", "", emptyList(), InputState())
-        ui.setContent {
+        activity.setContent {
             val gesture = ScreenBackHandler(navigation, null, false, false, false) { navigation.back() }
             if (showingSettings) Text("SIP")
             else AndroidScreens(if (navigation.canGoBack) conversation else search, dark = false, foreground = true,
@@ -209,15 +224,15 @@ class PredictiveBackTest {
         val navigation = NavigationHistory().apply { navigate("/settings") }
         val http = HttpClient(MockEngine { awaitCancellation() })
         val config = zoo.Config("https://back.test", "/api/shapes", "me", false)
-        val platform = testAndroidPlatform(ui.activity, http, config)
+        val platform = testAndroidPlatform(activity, http, config)
         val scope = CoroutineScope(SupervisorJob() + StandardTestDispatcher())
         val session = Session(Repository(config, platform, http, scope, synchronize = false), scope, platform.env)
-        val phone = AndroidPhoneHost(ui.activity, session, http) {}
+        val phone = AndroidPhoneHost(activity, session, http) {}
         val registry = ThemeTopicRegistry(scope, session.api, platform.folders, MutableStateFlow(0L))
         val home = HomeScrollState()
         val share = ShareDestinationListState()
         try {
-            ui.setContent {
+            activity.setContent {
                 SessionTranslation(session) {
                     ConnectedScreens(session, platform, phone.controller, registry, {}, {},
                         navigation = navigation, homeScroll = home, shareList = share)
@@ -248,7 +263,7 @@ class PredictiveBackTest {
     @Test fun verificationBlocksBackAndCustomRootReleasesItToTheSystem() {
         val navigation = NavigationHistory("/bubble").apply { navigate("/settings") }
         var verifying by mutableStateOf(false)
-        ui.setContent {
+        activity.setContent {
             ScreenBackHandler(navigation, null, false, false, false, verifying = verifying) { navigation.back() }
             Text(navigation.current.path)
             if (verifying) VerificationDialog(AndroidColors(false)) { Text("認証中") }
