@@ -112,6 +112,9 @@ interface Platform {
 
     fun now(): String
 
+    /** 再接続時、ほかの購読より先に更新する会話。複数画面では最前面の履歴から選ぶ。 */
+    fun activeChannelId(env: Environment): String? = channelIdFromPath(env.path)
+
     fun navigate(path: String)
 
     fun navigate(path: String, state: Row) = navigate(path)

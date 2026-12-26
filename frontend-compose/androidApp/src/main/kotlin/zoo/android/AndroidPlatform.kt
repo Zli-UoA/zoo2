@@ -506,6 +506,9 @@ internal class AndroidPlatform(
 
     override fun now() = Instant.now().toString()
 
+    override fun activeChannelId(env: Environment): String? =
+        if (screens.visible) screens.current?.navigation?.channelId else null
+
     override fun navigate(path: String) { screen.navigation.navigate(path) }
 
     override fun navigate(path: String, state: Row) { screen.navigation.navigate(path, state) }

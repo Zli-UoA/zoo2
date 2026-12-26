@@ -17,6 +17,38 @@ import zoo.android.ui.TopPage
 @RunWith(RobolectricTestRunner::class)
 @Config(sdk = [35])
 class WindowNavigationTest {
+    @Test fun reconnectSelectsTheFrontWindowsChannelWithoutSharingItsPath() = runTest {
+        val http = HttpClient(MockEngine { awaitCancellation() })
+        val screens = SessionScreens<ActivityActions>()
+        fun open(id: String) = testActivityActions(Robolectric.buildActivity(Activity::class.java).setup().get()).also {
+            it.navigation.navigate("/channels/$id")
+            screens.attach(it, calls = true)
+            screens.update(it, visible = true, resumed = true)
+        }
+        val first = open("one")
+        open("two")
+        val config = zoo.Config("https://reconnect.zoo.test", "/api/shapes", "me", false)
+        val platform = AndroidPlatform(first.activity.applicationContext, http, DeviceAuth(http),
+            config.apiBaseUrl, config.userId, {}, screens)
+        val priorities = mutableListOf<String?>()
+        val transport = object : Platform by platform {
+            override fun activeChannelId(env: Environment) = platform.activeChannelId(env).also { priorities.add(it) }
+        }
+        val repo = Repository(config, transport, http, backgroundScope, synchronize = false)
+        val session = Session(repo, backgroundScope, platform.env)
+        try {
+            session.update(platform.env, reconnect = true)
+            screens.update(first, visible = true, resumed = true)
+            session.update(platform.env, reconnect = true)
+            first.navigation.navigate("/settings")
+            session.update(platform.env, reconnect = true)
+            assertEquals(listOf("two", "one", null), priorities)
+            assertEquals("/home", session.env.path)
+        } finally {
+            session.close()
+        }
+    }
+
     @Test fun twoWindowsCanNavigateAndGoBackIndependentlyOnOneSession() = runTest {
         val activity = Robolectric.buildActivity(Activity::class.java).setup().get()
         val http = HttpClient(MockEngine { awaitCancellation() })

@@ -672,7 +672,7 @@ class Session(
         if (next.online && (reconnect || !old.online || (!old.visible && next.visible))) {
             if (inboxState.isInitialized()) notificationInbox.reset()
             networkRevision++
-            repo.refresh(reconnect = true, activeChannelId = channelId)
+            repo.refresh(reconnect = true, activeChannelId = platform.activeChannelId(next))
         }
     }
 
