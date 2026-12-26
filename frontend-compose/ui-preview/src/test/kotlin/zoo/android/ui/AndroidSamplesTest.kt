@@ -1586,7 +1586,7 @@ class AndroidSamplesTest {
         val accountPage = AndroidScreen.SettingsDetail(sampleSettingLabel("settings.account"), listOf(
             group(account, SettingsEntry.Destination("public-profile", sampleSettingLabel("activitypubSettings.editProfile"),
                 sampleSettingLabel("settings.audience"))),
-            group(device, SettingsEntry.Action("logout", sampleSettingLabel("auth.logout"))),
+            group(device, SettingsEntry.Action("logout", sampleSettingLabel("auth.logout"), UiIcon.Logout)),
         ), settingsId = "account")
         val top = AndroidScreen.Settings(sampleSettings())
         var screen by mutableStateOf<AndroidScreen>(top)

@@ -35,7 +35,7 @@ sealed interface SettingsEntry {
     val id: String
     val title: String
 
-    data class Action(override val id: String, override val title: String, val icon: UiIcon = UiIcon.Close) : SettingsEntry
+    data class Action(override val id: String, override val title: String, val icon: UiIcon) : SettingsEntry
     data class Destination(
         override val id: String,
         override val title: String,

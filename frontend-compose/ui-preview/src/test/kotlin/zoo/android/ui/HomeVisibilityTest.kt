@@ -169,7 +169,7 @@ class HomeVisibilityTest {
             AndroidScreens(AndroidScreen.SettingsDetail("アカウント", listOf(
                 SettingsGroup("この端末", listOf(
                     SettingsEntry.Destination("profile", "プロフィール"),
-                    SettingsEntry.Action("logout", "ログアウト"),
+                    SettingsEntry.Action("logout", "ログアウト", UiIcon.Logout),
                 )),
             )), false, true, actions::add, language = "ja") { _, _ -> }
         }

@@ -2027,7 +2027,7 @@ internal class ConnectedScreenState(
                         add(SettingsEntry.Destination("public-page", app.t("android.settings.viewPublicPage")))
                     }
                 }),
-                SettingsGroup(device, listOf(SettingsEntry.Action("logout", app.t("auth.logout")))))
+                SettingsGroup(device, listOf(SettingsEntry.Action("logout", app.t("auth.logout"), UiIcon.Logout))))
             "display" -> page("settings.display",
                 SettingsGroup(app.t("settings.appearance") + " · " + device, listOf(
                     SettingsEntry.Destination("theme", app.t("theme.title"), themeChoices().firstOrNull { it.first == env.theme }?.second ?: env.theme),
