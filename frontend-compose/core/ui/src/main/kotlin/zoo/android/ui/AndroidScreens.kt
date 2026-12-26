@@ -144,6 +144,9 @@ data class ReplyPreview(
     val remoteHost: String? = null,
 )
 
+internal val TimelineItem.remoteHost: String?
+    get() = postHeader?.takeIf { it.remoteServer }?.server
+
 data class TimelineItem(
     val id: String, val author: String, val body: String, val time: String,
     val editable: Boolean = false, val canReact: Boolean = false, val canRepost: Boolean = false,
@@ -2221,7 +2224,7 @@ private fun Timeline(
                                 if (!entry.richContent.hidesBody && entry.body.isNotBlank()) {
                                     EntryBody(entry.body, colors.foreground, entryTextSize, entry.emoji,
                                         mentionColors = colors, allowedMentions = entry.allowedMentions,
-                                        remoteHost = entry.postHeader?.takeIf { it.remoteServer }?.server)
+                                        remoteHost = entry.remoteHost)
                                 }
                                 if (translation != null && translate != null) {
                                     TranslationBelowBody(entry, translation, translations[entry.entryKey], translate, colors)

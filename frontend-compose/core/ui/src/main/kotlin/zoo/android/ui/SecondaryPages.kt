@@ -177,7 +177,7 @@ internal fun NewPostPage(
                 }
                 if (entry.body.isNotBlank()) {
                     EntryBody(entry.body, colors.foreground, entryTextSize, entry.emoji, maxLines = 3, mentionColors = colors,
-                        remoteHost = entry.postHeader?.takeIf { it.remoteServer }?.server)
+                        remoteHost = entry.remoteHost)
                 } else entry.media.firstOrNull()?.let { media ->
                     val label = when {
                         media.sensitive -> androidLabel("android.channelEditor.sensitive", "センシティブな内容を含む")

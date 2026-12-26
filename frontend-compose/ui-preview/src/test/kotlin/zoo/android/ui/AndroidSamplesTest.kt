@@ -345,8 +345,8 @@ class AndroidSamplesTest {
             ), ChannelSectionKind.DirectMessages),
         ))
         val inbox = AndroidScreen.Notifications(listOf(
-            InboxItem("reply", listOf(InboxActor("haru", "はる", "fixture-avatar")),
-                "投稿に返信しました", "次のテストでも確認します。", "12:03", true, kind = "reply", destination = "開発"),
+            InboxItem("reply", listOf(InboxActor("https://peer.example/users/haru", "はる", "fixture-avatar")),
+                "投稿に返信しました", "@mizuki 次のテストでも確認します。", "12:03", true, kind = "reply", destination = "開発"),
             InboxItem("mention", listOf(InboxActor("yui", "ゆい")),
                 "開発であなたをメンションしました", "ライト版も読みやすいね。", "11:48", true, kind = "mention", destination = "開発"),
             InboxItem("reaction", listOf(InboxActor("mizuki", "みずき", "fixture-avatar"), InboxActor("nagi", "なぎ")),
@@ -689,6 +689,7 @@ class AndroidSamplesTest {
                     }
                 }
                 if (name == "notifications") {
+                    assertRemoteMention("@mizuki 次のテストでも確認します。")
                     ui.onNodeWithText("未読").assertDoesNotExist()
                     ui.onNodeWithText("リアクション · 2件").assertIsDisplayed()
                     ui.onNodeWithText("🎉").assertIsDisplayed()
@@ -1372,13 +1373,21 @@ class AndroidSamplesTest {
         ui.onAllNodesWithText("本文をコピー").assertCountEquals(1)
     }
 
+    private fun assertRemoteMention(body: String) {
+        val text = ui.onNodeWithText(body, useUnmergedTree = true).assertIsDisplayed()
+            .fetchSemanticsNode().config[SemanticsProperties.Text].single()
+        val link = text.getLinkAnnotations(0, text.length).single().item as androidx.compose.ui.text.LinkAnnotation.Url
+        assertEquals("https://peer.example/@mizuki", link.url)
+    }
+
     @Test
     fun capturesMessageAndDraftTranslation() {
         var dark by mutableStateOf(false)
         var draft by mutableStateOf("明日は何時に集まりますか？")
         var connected by mutableStateOf(true)
         val entry = TimelineItem("meeting", "Alex", "Let's meet at ten tomorrow.", "12:05",
-            translation = MessageTranslation("v1", "ja", { true }, { "明日は10時に集まりましょう。" }))
+            postHeader = PostHeaderData("@alex", "12:05", PostAudience.Public, null, "peer.example", remoteServer = true),
+            translation = MessageTranslation("v1", "ja", { true }, { "@mizuki 明日は10時に集まりましょう。" }))
         ui.setContent {
             val translation = DraftTranslation("dev", if (draft.startsWith("What")) 1 else 0, {
                 check(it == zoo.DraftTarget.English)
@@ -1391,13 +1400,13 @@ class AndroidSamplesTest {
         ui.onNodeWithText("翻訳する").assertIsDisplayed()
         ui.onNodeWithTag("timeline-entry-meeting").performTouchInput { longClick() }
         ui.onNodeWithText("翻訳").performClick()
-        ui.onNodeWithText("明日は10時に集まりましょう。").assertIsDisplayed()
+        assertRemoteMention("@mizuki 明日は10時に集まりましょう。")
         for (night in listOf(false, true)) {
             ui.runOnIdle { dark = night }
             capture("translation-message-${if (night) "dark" else "light"}")
         }
         ui.onNodeWithText("原文を表示").performClick()
-        ui.onNodeWithText("明日は10時に集まりましょう。").assertDoesNotExist()
+        ui.onNodeWithText("@mizuki 明日は10時に集まりましょう。").assertDoesNotExist()
         ui.onNodeWithText("翻訳を表示").performClick()
         ui.onNodeWithContentDescription("下書きを翻訳").performClick()
         ui.onNodeWithText("日本語（です・ます）").assertIsDisplayed()
