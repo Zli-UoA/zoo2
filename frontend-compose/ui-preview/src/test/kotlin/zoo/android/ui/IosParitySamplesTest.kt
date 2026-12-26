@@ -103,7 +103,14 @@ class IosParitySamplesTest {
         ui.runOnIdle { dark = true }
         capture("conversation-replies-dark")
         ui.runOnIdle { scale = 2f }
-        button.assertIsDisplayed().performTouchInput { click() }
+        val layouts = mutableListOf<TextLayoutResult>()
+        ui.onNodeWithText("3 件の返信", useUnmergedTree = true)
+            .performSemanticsAction(SemanticsActions.GetTextLayoutResult) { it(layouts) }
+        val layout = layouts.single()
+        assertEquals(1, layout.lineCount)
+        assertEquals(layout.layoutInput.text.length, layout.getLineEnd(0, visibleEnd = true))
+        assertEquals(false, layout.didOverflowHeight)
+        button.assertIsDisplayed().performTouchInput { click(percentOffset(0.95f, 0.05f)) }
         ui.runOnIdle { assertEquals(listOf(AndroidUiAction.OpenThread("m1")), actions.filterIsInstance<AndroidUiAction.OpenThread>()) }
     }
 

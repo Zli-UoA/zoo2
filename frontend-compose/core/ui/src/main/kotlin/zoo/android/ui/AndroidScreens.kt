@@ -6,6 +6,7 @@ import androidx.compose.animation.fadeOut
 import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.updateTransition
 import androidx.compose.animation.AnimatedContent
+import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.draw.drawWithCache
 import androidx.compose.ui.draw.drawWithContent
@@ -24,7 +25,10 @@ import androidx.compose.foundation.border
 import androidx.compose.foundation.focusable
 import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.foundation.LocalIndication
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.indication
+import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.focusGroup
 import androidx.compose.foundation.horizontalScroll
@@ -2277,13 +2281,9 @@ private fun Timeline(
                                     TimelineReactions(entry, colors, showAdd = showAddReaction, dispatch = dispatch)
                                 }
                                 if (allowThreads && confirmed && entry.replyCount > 0) {
-                                    val count = entry.replyCount.toString()
-                                    val label = androidLabel("threads.openWithCount", "$count 件の返信（スレッドを開く）", "count" to count)
-                                    TextAction(
-                                        androidLabel("threads.replyCount", "$count 件の返信", "count" to count),
-                                        colors, style = TextActionStyle.Neutral, icon = UiIcon.Reply,
-                                        modifier = Modifier.semantics { contentDescription = label },
-                                    ) { dispatch(AndroidUiAction.OpenThread(entry.id)) }
+                                    ReplyCountButton(entry.replyCount, colors) {
+                                        dispatch(AndroidUiAction.OpenThread(entry.id))
+                                    }
                                 }
                                 if (posts) PostActions(entry, colors, dispatch, onMore = { menuEntryKey = entry.entryKey })
                                 entry.operationStatus.forEach { (operation, status) ->
@@ -2388,6 +2388,32 @@ internal fun TimelineAttachmentRow(
             if (hidden) androidLabel("attachments.downloadShort", "ダウンロード")
             else androidLabel("attachments.download", "$name をダウンロード", "name" to name),
             colors.secondary, download, enabled = enabled && !hidden)
+    }
+}
+
+@Composable
+private fun ReplyCountButton(replyCount: Int, colors: AndroidColors, open: () -> Unit) {
+    val count = replyCount.toString()
+    val label = androidLabel("threads.openWithCount", "$count 件の返信（スレッドを開く）", "count" to count)
+    val interactions = remember { MutableInteractionSource() }
+    val shape = ReplyDesign.countShape
+    Row(
+        Modifier.fillMaxWidth()
+            .semantics { contentDescription = label }
+            .clickable(interactionSource = interactions, indication = null, role = Role.Button, onClick = open)
+            .padding(vertical = ReplyDesign.gap)
+            .heightIn(min = ReplyDesign.countMinHeight)
+            .clip(shape).background(colors.inputSurface).border(PopupDesign.border(colors), shape)
+            .indication(interactions, LocalIndication.current)
+            .padding(horizontal = AndroidControlSize.compactTextInset, vertical = AndroidControlSize.compactTextVerticalInset),
+        horizontalArrangement = Arrangement.spacedBy(ReplyDesign.gap, Alignment.CenterHorizontally),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        UiGlyph(UiIcon.Reply, colors.foreground, iconSize = AndroidControlSize.inlineIcon)
+        Text(
+            androidLabel("threads.replyCount", "$count 件の返信", "count" to count),
+            color = colors.foreground, fontSize = ReplyDesign.countTextSize, fontWeight = AndroidWeights.emphasis,
+        )
     }
 }
 
