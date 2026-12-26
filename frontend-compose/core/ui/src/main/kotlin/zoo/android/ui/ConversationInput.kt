@@ -152,7 +152,6 @@ internal fun composerCompletion(
     // 上下キーを押すまでは選択色を付けず、Enter・Tab では先頭を確定する。
     var selectedOption by remember(field.text, field.selection) { mutableStateOf<Int?>(null) }
     val activeOption = selectedOption?.coerceAtMost(options.lastIndex.coerceAtLeast(0))
-    val target = activeOption ?: 0
     val pick: (String) -> Unit = { name ->
         val (text, caret) = zoo.insertCompletion(field.text, range, name)
         change(TextFieldValue(text, TextRange(caret)))
@@ -164,12 +163,16 @@ internal fun composerCompletion(
             false
         } else when (event.key) {
             Key.DirectionUp, Key.DirectionDown -> {
-                val step = if (event.key == Key.DirectionDown) 1 else -1
-                selectedOption = (target + step + options.size) % options.size
+                val down = event.key == Key.DirectionDown
+                selectedOption = when {
+                    activeOption == null -> if (down) 0 else options.lastIndex
+                    down -> (activeOption + 1) % options.size
+                    else -> (activeOption + options.lastIndex) % options.size
+                }
                 true
             }
             Key.Enter, Key.Tab -> {
-                pick(options[target].name)
+                pick(options[activeOption ?: 0].name)
                 true
             }
             Key.Escape -> {
@@ -203,9 +206,8 @@ internal class ComposerCompletion(
             ) {
                 options.forEachIndexed { index, option ->
                     val bringIntoView = remember { BringIntoViewRequester() }
-                    val current = index == (activeOption ?: 0)
-                    LaunchedEffect(current) {
-                        if (current) bringIntoView.bringIntoView()
+                    if (index == (activeOption ?: 0)) {
+                        LaunchedEffect(activeOption) { bringIntoView.bringIntoView() }
                     }
                     Row(
                         Modifier.fillMaxWidth().heightIn(min = AndroidControlSize.target)

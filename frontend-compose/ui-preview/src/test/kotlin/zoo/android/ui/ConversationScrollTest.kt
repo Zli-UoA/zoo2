@@ -100,6 +100,31 @@ class ConversationScrollTest {
     }
 
     @Test
+    fun firstArrowSelectsTheFirstOrLastMentionFromTwoMatches() {
+        val names = setOf("alice", "alicia")
+        val people = MentionCandidates(names.map { zoo.obj("id" to it, "user_name" to it) }, names)
+        var draft by mutableStateOf(InputState(mentionCandidates = people))
+        ui.setContent {
+            ConversationInput(draft, AndroidColors(false), textChanged = { draft = draft.copy(text = it) },
+                onSelection = { draft = draft.copy(selection = it) }, onTool = {})
+        }
+        val field = ui.onNode(hasSetTextAction())
+        field.performTextInput("@al")
+        ui.waitUntil(5_000) { ui.onAllNodesWithText("@alicia").fetchSemanticsNodes().isNotEmpty() }
+        ui.onNodeWithText("@alice").assertIsNotSelected()
+        field.performKeyInput { pressKey(Key.DirectionDown) }
+        ui.onNodeWithText("@alice").assertIsSelected()
+
+        field.performTextInput("i")
+        ui.onNodeWithText("@alice").assertIsNotSelected()
+        ui.onNodeWithText("@alicia").assertIsNotSelected()
+        field.performKeyInput { pressKey(Key.DirectionUp) }
+        ui.onNodeWithText("@alicia").assertIsSelected()
+        field.performKeyInput { pressKey(Key.Enter) }
+        ui.runOnIdle { assertEquals("@alicia ", draft.text) }
+    }
+
+    @Test
     fun replacingAMentionDropsOldSuggestionsAndOffersOnlyCurrentMembers() {
         val candidates = MentionCandidates(listOf(
             zoo.obj("id" to "1", "user_name" to "alice"),
@@ -118,9 +143,6 @@ class ConversationScrollTest {
         ui.onNodeWithText("@alice").assertDoesNotExist()
         field.performTextInputSelection(androidx.compose.ui.text.TextRange(4))
         ui.waitUntil(5_000) { ui.onAllNodesWithText("@alice").fetchSemanticsNodes().isNotEmpty() }
-        ui.onNodeWithText("@alice").assertIsNotSelected()
-        field.performKeyInput { pressKey(Key.DirectionDown) }
-        ui.onNodeWithText("@alice").assertIsSelected()
         field.performKeyInput { pressKey(Key.Escape) }
         ui.onNodeWithText("@alice").assertDoesNotExist()
         field.performTextReplacement("@bo")
