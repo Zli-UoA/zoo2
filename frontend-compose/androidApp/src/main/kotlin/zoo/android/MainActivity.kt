@@ -48,9 +48,12 @@ internal class ViewIntentHistory {
 
     // Only Activity restoration can replay a consumed link. A new Intent always starts fresh.
     fun receive(intent: Intent, savedState: Bundle? = null): Boolean {
-        shareConsumed = savedState?.getBoolean("shareConsumed") == true
-        if (intent.action == Intent.ACTION_SEND || intent.action == Intent.ACTION_SEND_MULTIPLE) return !shareConsumed
+        if (savedState != null) shareConsumed = savedState.getBoolean("shareConsumed")
         consumedViewUrl = savedState?.getString("consumedViewUrl")
+        if (intent.action == Intent.ACTION_SEND || intent.action == Intent.ACTION_SEND_MULTIPLE) {
+            if (savedState == null) shareConsumed = false
+            return !shareConsumed
+        }
         return intent.action != Intent.ACTION_VIEW || consumedViewUrl == null || consumedViewUrl != intent.dataString
     }
 
