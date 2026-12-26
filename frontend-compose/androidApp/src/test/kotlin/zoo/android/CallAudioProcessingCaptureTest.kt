@@ -57,9 +57,7 @@ class CallAudioProcessingCaptureTest {
             SettingsEntry.Toggle("call-noise-suppression", "ノイズ抑制（標準）", false),
             SettingsEntry.Toggle("call-echo-cancellation", "エコー除去", true),
             SettingsEntry.Toggle("call-auto-gain-control", "自動音量調整", true),
-            SettingsEntry.Information("call-audio-hint",
-                "音楽や楽器を流すときは、AI ノイズ除去・ノイズ抑制・自動音量調整をオフにすると音が自然になります。スピーカーで話すときは、エコー除去をオンのままにしてください。"),
-        )),
+        ), description = "音楽や楽器を流すときは、AI ノイズ除去・ノイズ抑制・自動音量調整をオフにすると音が自然になります。スピーカーで話すときは、エコー除去をオンのままにしてください。"),
     )
 
     /** 通話中の変更を反映できなかったとき。失敗の案内と「もう一度反映する」を出す。 */

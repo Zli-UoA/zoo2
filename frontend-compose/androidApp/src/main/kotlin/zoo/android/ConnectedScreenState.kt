@@ -2122,8 +2122,7 @@ internal class ConnectedScreenState(
                 SettingsEntry.Toggle(CALL_NOISE_SUPPRESSION, app.t("call.noiseSuppressionLabel"), current.noiseSuppression),
                 SettingsEntry.Toggle(CALL_ECHO_CANCELLATION, app.t("call.echoCancellationLabel"), current.echoCancellation),
                 SettingsEntry.Toggle(CALL_AUTO_GAIN_CONTROL, app.t("call.autoGainControlLabel"), current.autoGainControl),
-                SettingsEntry.Information("call-audio-hint", app.t("call.audioProcessingHint")),
-            )),
+            ), description = app.t("call.audioProcessingHint")),
         )
     }
 
