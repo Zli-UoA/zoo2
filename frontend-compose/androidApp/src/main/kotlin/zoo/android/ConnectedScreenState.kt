@@ -601,6 +601,40 @@ internal class ConnectedScreenState(
     var query by mutableStateOf("")
     /** The `/search` field; the controller searches it after typing pauses. */
     var searchText by mutableStateOf(globalSearch.query)
+    var searchDirectory by mutableStateOf<SearchDirectory?>(null)
+        private set
+    private var recentSearches by mutableStateOf<List<RecentSearch>>(emptyList())
+    private var returningFromSearchCandidate = false
+
+    fun restoreSearchInput(routeQuery: String, startupInput: String?) {
+        if (searchDirectory == null && !returningFromSearchCandidate) {
+            searchText = startupInput?.takeIf { it.trim() == routeQuery.trim() } ?: routeQuery
+        }
+        returningFromSearchCandidate = false
+    }
+
+    fun followSearchRoute(route: GlobalSearchRoute, startupInput: String?) {
+        globalSearch.followRoute(route)?.let { query ->
+            searchDirectory = null
+            searchText = startupInput?.takeIf { it.trim() == query.trim() } ?: query
+        }
+    }
+
+    private fun rememberSearch() {
+        val text = searchText.trim()
+        if (text.isEmpty() || searchQueryProblem(text) != null) return
+        val recent = RecentSearch(text, globalSearch.type, searchDirectory)
+        recentSearches = (listOf(recent) + recentSearches.filterNot { it.text == text }).take(6)
+    }
+
+    private fun submitSearch(type: GlobalSearchType = globalSearch.type) {
+        if (searchDirectory == null) {
+            // Keep the existing IME action: search immediately, or refresh the same query.
+            if (searchText.trim() == globalSearch.query && type == globalSearch.type) globalSearch.refresh()
+            else globalSearch.search(searchText, type)
+        }
+        rememberSearch()
+    }
     var postSelection by mutableStateOf<TextRange?>(null)
     var quoteDraft by mutableStateOf<TimelineItem?>(null)
     var postDraft by mutableStateOf("")
@@ -1809,7 +1843,7 @@ internal class ConnectedScreenState(
         val year = platform.day(platform.now()).substringBefore('/')
         return AndroidScreen.Search(SearchScreenState(
             searchText, search.query, search.type,
-            search.items.mapNotNull { row ->
+            if (searchDirectory != null || searchText.trim() != search.query) emptyList() else search.items.mapNotNull { row ->
                 val channelId = row.text("channel_id")
                 val channel = channelsById[channelId]?.takeIf {
                     canViewSearchChannel(it, channelId in memberChannels, guest)
@@ -1849,8 +1883,63 @@ internal class ConnectedScreenState(
             loading = search.loading, loadingOlder = search.loadingOlder, error = search.error, loaded = search.loaded,
             canLoadOlder = search.nextCursor != null, searchedUntil = search.searchedUntil,
             problem = searchQueryProblem(search.query),
-            filters = searchFilters(users, channels),
+            filters = if (searchDirectory == null) searchFilters(users, channels) else SearchFilterState(),
+            directory = searchDirectory,
+            candidates = searchCandidates(users.values, channels, memberChannels, guest),
+            recent = recentSearches.filter { it.directory != SearchDirectory.Users || app.env.homeVisible },
         ))
+    }
+
+    private fun searchCandidates(
+        users: Collection<Row>, channels: List<Row>, members: Set<String>, guest: Boolean,
+    ): List<SearchCandidate> {
+        val text = searchText.trim()
+        val search = globalSearch
+        val directory = searchDirectory
+        if (text.isEmpty() || (directory == null && search.type != GlobalSearchType.All)) return emptyList()
+        val limit = if (directory == null) 3 else 20
+        return buildList {
+            val channelTerm = text.removePrefix("#")
+            if (directory != SearchDirectory.Users && !text.startsWith('@') && channelTerm.isNotBlank()) {
+                visibleChannels(channels).asSequence()
+                    .filter {
+                        !it.isDmChannel() && it.text("channel_name").contains(channelTerm, ignoreCase = true) &&
+                            canViewSearchChannel(it, it.text("id") in members, guest)
+                    }
+                    .take(limit).forEach {
+                        add(SearchCandidate(it.text("id"), SearchDirectory.Channels, it.text("channel_name"),
+                            privateChannel = it.flag("is_private")))
+                    }
+            }
+            val userTerm = text.removePrefix("@")
+            if (app.env.homeVisible && directory != SearchDirectory.Channels && !text.startsWith('#') && userTerm.isNotBlank()) {
+                users.asSequence().filter { !it.flag("is_deactivated") && it.dmUserName() != null }
+                    .filter { author(it).contains(userTerm, ignoreCase = true) || it.text("user_name").contains(userTerm, ignoreCase = true) }
+                    .sortedBy { author(it).lowercase() }.take(limit).forEach {
+                        add(SearchCandidate(it.text("id"), SearchDirectory.Users, author(it),
+                            it.text("user_name").takeIf(String::isNotBlank)?.let { name -> "@$name" }))
+                    }
+            }
+        }
+    }
+
+    private fun openSearchCandidate(action: AndroidUiAction.OpenSearchCandidate) {
+        when (action.directory) {
+            SearchDirectory.Channels -> {
+                val channel = currentSearchChannel(action.id)?.takeUnless { it.isDmChannel() } ?: return
+                rememberSearch()
+                returningFromSearchCandidate = true
+                navigation.navigate("/channels/${channel.text("id").encodeURLParameter()}")
+            }
+            SearchDirectory.Users -> {
+                if (!app.env.homeVisible) return
+                val user = app.repo.users.rows.value.firstOrNull {
+                    it.text("id") == action.id && !it.flag("is_deactivated") && it.dmUserName() != null
+                } ?: return
+                rememberSearch()
+                openProfile(user)
+            }
+        }
     }
 
     private fun searchMemberChannels(members: List<Row>): Set<String> =
@@ -2214,13 +2303,14 @@ internal class ConnectedScreenState(
     /** 下部のナビゲーションやレールのタブへ移る（設定の子画面のレールからも使う）。 */
     fun navigateTab(page: TopPage) {
         overlay = null
-        if (page == TopPage.Search) searchText = globalSearch.query
+        if (page == TopPage.Search && searchDirectory == null && !returningFromSearchCandidate) searchText = globalSearch.query
         // The search tab reopens the last words and kind; returning keeps the loaded results.
         navigation.navigate(page.path(globalSearch))
     }
 
     /** 設定で「ホームを表示」をオフにしたとき、開いていたホーム・ActivityPub の画面を閉じる。 */
     fun closeHomeScreens() {
+        if (searchDirectory == SearchDirectory.Users) searchDirectory = null
         if (overlay in setOf("post", "profile", "people", "new-post", "public-profile") || (overlay == "edit-entry" && editingPost)) {
             overlay = null
         }
@@ -2334,12 +2424,22 @@ internal class ConnectedScreenState(
             }
             is AndroidUiAction.Search -> query = action.query
             is AndroidUiAction.SearchMessages -> searchText = action.text
-            AndroidUiAction.SubmitSearch -> {
-                // The IME search key: search the typed words now, or the same words again for new messages.
-                val search = globalSearch
-                if (searchText.trim() == search.query) search.refresh() else search.search(searchText)
+            AndroidUiAction.SubmitSearch -> submitSearch()
+            is AndroidUiAction.SelectSearchType -> {
+                searchDirectory = null
+                globalSearch.search(searchText, action.type)
             }
-            is AndroidUiAction.SelectSearchType -> globalSearch.search(searchText, action.type)
+            is AndroidUiAction.SelectSearchDirectory -> if (action.directory != SearchDirectory.Users || app.env.homeVisible) {
+                searchDirectory = action.directory
+            }
+            is AndroidUiAction.RepeatSearch -> with(action.recent) {
+                if (this in recentSearches && (directory != SearchDirectory.Users || app.env.homeVisible)) {
+                    searchText = text
+                    searchDirectory = directory
+                    submitSearch(type)
+                }
+            }
+            is AndroidUiAction.OpenSearchCandidate -> openSearchCandidate(action)
             is AndroidUiAction.SelectSearchFilter -> {
                 val search = globalSearch
                 search.search(searchText, filter = when (action.field) {
@@ -2365,7 +2465,10 @@ internal class ConnectedScreenState(
                 search.items.firstOrNull { globalSearchKey(it, search.type) == action.key }
                     // `open` makes each tap a new request: the conversation keeps the last opened target and
                     // would otherwise stay where it was scrolled when the same result is opened again.
-                    ?.let { navigation.navigate(globalSearchDestination(it, search.type) + "&open=${kotlin.time.Clock.System.now().toEpochMilliseconds()}") }
+                    ?.let {
+                        rememberSearch()
+                        navigation.navigate(globalSearchDestination(it, search.type) + "&open=${kotlin.time.Clock.System.now().toEpochMilliseconds()}")
+                    }
             }
             is AndroidUiAction.OpenSearchMedia -> openSearchMedia(action)
             AndroidUiAction.LoadOlderResults -> globalSearch.loadOlder()

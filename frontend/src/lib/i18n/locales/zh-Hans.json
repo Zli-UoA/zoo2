@@ -2721,7 +2721,12 @@
       "reloadHint": "减少数量后，返回旧页面时会重新加载。"
     },
     "search": {
-      "clear": "清除搜索"
+      "clear": "清除搜索",
+      "workspaceHint": "搜索工作区",
+      "recent": "最近搜索",
+      "channels": "频道",
+      "users": "用户",
+      "contentResults": "消息和文件"
     },
     "share": {
       "imageCount_one": "{{count}} 张图片",

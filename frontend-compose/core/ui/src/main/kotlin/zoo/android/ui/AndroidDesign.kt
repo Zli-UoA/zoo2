@@ -1,6 +1,7 @@
 package zoo.android.ui
 
 import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.unit.dp
@@ -104,4 +105,21 @@ internal object SettingsSwitchDesign {
     val offRadius = 8.dp
     val onRadius = 12.dp
     const val durationMillis = 120
+}
+
+internal object SearchDesign {
+    val maxWidth = 720.dp
+    val inset = 16.dp
+    val gap = 8.dp
+    val sectionGap = 16.dp
+    val fieldHeight = 56.dp
+    val fieldShape = CircleShape
+    val scopeShape = RoundedCornerShape(12.dp)
+    val scopeHeight = 36.dp
+    val scopeInset = 8.dp
+    val scopeGap = 4.dp
+    val scopeText = 13.sp
+    val rowVerticalInset = 8.dp
+    val tileSize = 40.dp
+    val tileShape = RoundedCornerShape(14.dp)
 }

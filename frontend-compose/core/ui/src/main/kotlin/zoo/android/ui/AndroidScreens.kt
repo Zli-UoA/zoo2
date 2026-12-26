@@ -462,6 +462,9 @@ sealed interface AndroidUiAction {
     data class SearchMessages(val text: String) : AndroidUiAction
     data object SubmitSearch : AndroidUiAction
     data class SelectSearchType(val type: zoo.GlobalSearchType) : AndroidUiAction
+    data class SelectSearchDirectory(val directory: SearchDirectory) : AndroidUiAction
+    data class RepeatSearch(val recent: RecentSearch) : AndroidUiAction
+    data class OpenSearchCandidate(val directory: SearchDirectory, val id: String) : AndroidUiAction
     data class SelectSearchFilter(val field: SearchFilterField, val ids: List<String>) : AndroidUiAction
     data class ToggleSearchFilter(val flag: SearchFilterFlag) : AndroidUiAction
     data class OpenSearchResult(val key: String) : AndroidUiAction
@@ -630,7 +633,8 @@ fun AndroidScreens(
             if (backGesture != null) Box(Modifier.fillMaxSize().then(inactivePage)) {
                 // 本画面の保存キーを消費せず、取り消しても表示位置や処理済みの移動要求を書き戻さない。
                 val previewSearch = remember(searchPosition) {
-                    SearchPosition(searchPosition.key, searchPosition.scroll.previewCopy())
+                    SearchPosition(searchPosition.key, searchPosition.scroll.previewCopy(),
+                        androidx.compose.foundation.ScrollState(searchPosition.scopeScroll.value))
                 }
                 val previewHome = remember(homeScroll) { homeScroll?.let { it.first to it.second.previewCopy() } }
                 CompositionLocalProvider(

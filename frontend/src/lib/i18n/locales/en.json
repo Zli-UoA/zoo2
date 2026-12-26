@@ -2721,7 +2721,12 @@
       "reloadHint": "With fewer entries, older screens reload when you go back to them."
     },
     "search": {
-      "clear": "Clear search"
+      "clear": "Clear search",
+      "workspaceHint": "Search workspace",
+      "recent": "Recent searches",
+      "channels": "Channels",
+      "users": "Users",
+      "contentResults": "Messages and files"
     },
     "share": {
       "imageCount_one": "{{count}} image",
