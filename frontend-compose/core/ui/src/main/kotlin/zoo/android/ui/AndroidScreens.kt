@@ -258,7 +258,7 @@ sealed interface AndroidScreen {
         val historyReady: Boolean = true,
         val loadingDetail: String? = null,
         val retrySync: (() -> Unit)? = null,
-        val visitRevision: Long = 0,
+        val visitId: String = "",
         val unreadPositionPending: Boolean = false,
         val showPendingHistory: Boolean = false,
         val unreadHistoryIncomplete: Boolean = false,
@@ -1102,7 +1102,7 @@ fun ColumnScope.ConversationPage(
             FeedLoadError(androidLabel("common.errors.network", "通信エラー"), colors, retry)
         }
         TimelineWithInput(screen.entries, screen.input, colors, dispatch, swipeReply = interaction.swipeReply, allowThreads = true, focusMessage = screen.focusMessage, focusRequest = screen.focusRequest, hideIdleHandle = true, historyReady = screen.historyReady, reducedMotion = interaction.reducedMotion,
-            visitRevision = screen.visitRevision,
+            visitId = screen.visitId,
             unreadPositionPending = screen.unreadPositionPending,
             showPendingHistory = screen.showPendingHistory,
             loadingDetail = screen.loadingDetail.takeIf { showLoadingDetail },
@@ -1493,7 +1493,7 @@ fun ColumnScope.TimelineWithInput(
     headerMeasured: Boolean = true,
     topContentPadding: Dp = 0.dp,
     headerOverlayHeight: Dp = 0.dp,
-    visitRevision: Long = 0,
+    visitId: String = "",
     unreadPositionPending: Boolean = false,
     showPendingHistory: Boolean = false,
     loadingDetail: String? = null,
@@ -1598,11 +1598,11 @@ fun ColumnScope.TimelineWithInput(
     }
     // 既読位置の確定は、キャッシュで未読を表示した後や、利用者が読み始めた後にも届く。
     // その場合も確定は通知するが、表示位置は変えない。
-    var consumedVisit by rememberSaveable { mutableStateOf<Long?>(null) }
+    var consumedVisit by rememberSaveable { mutableStateOf<String?>(null) }
     val seekUnread = onUnreadPositioned != null
     val focusPending = focusRequest != null && openedTarget != focusRequest
     val shouldPositionUnread = focusRequest == null && focusMessage == null && !unreadPositionPending && unreadIndex >= 0 &&
-        consumedVisit != visitRevision && (seekUnread || (!positioned && !restorePending))
+        consumedVisit != visitId && (seekUnread || (!positioned && !restorePending))
     var firstLayoutRequested by remember { mutableStateOf(false) }
     val waitingForPosition = when {
         !headerMeasured -> true
@@ -1667,7 +1667,7 @@ fun ColumnScope.TimelineWithInput(
                 restorePending = false
                 followEnd = false
                 scroll.scrollToItem(unreadIndex, -with(density) { headerOverlayHeight.roundToPx() })
-                consumedVisit = visitRevision
+                consumedVisit = visitId
                 followEnd = scroll.reachedEnd(allowThreads)
                 positioned = true
             }
@@ -1719,7 +1719,7 @@ fun ColumnScope.TimelineWithInput(
     }
     val canFollowEnd by rememberUpdatedState(!historicalWindow && !unreadPositionPending && !seekUnread)
     val showingHistoricalWindow by rememberUpdatedState(historicalWindow)
-    val currentVisit by rememberUpdatedState(visitRevision)
+    val currentVisit by rememberUpdatedState(visitId)
     val cancelPendingJump by rememberUpdatedState(cancelUnreadJump)
     val waitingWithCachedHistory by rememberUpdatedState(unreadPositionPending && showPendingHistory)
     FollowHistoryDuringIme(scroll, entries, imeInsets, input.expanded, followEnd && canFollowEnd, focusRequest,
@@ -1794,7 +1794,7 @@ fun ColumnScope.TimelineWithInput(
                         ConversationJumpButton(label, colors, enabled = !unreadJumpOffline && cancelUnreadJump == null) {
                             if (jumpToUnread != null) jumpToUnread()
                             else scrollScope.launch {
-                                consumedVisit = visitRevision
+                                consumedVisit = visitId
                                 followEnd = false
                                 scroll.scrollToItem(unreadIndex, -with(density) { headerOverlayHeight.roundToPx() })
                             }

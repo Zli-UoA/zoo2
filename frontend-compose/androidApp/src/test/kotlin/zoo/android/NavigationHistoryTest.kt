@@ -6,6 +6,14 @@ import zoo.text
 
 class NavigationHistoryTest {
     @Test
+    fun reopeningAfterActivityRecreationDoesNotReuseThePreviousUnreadVisit() {
+        val first = NavigationHistory("/").apply { navigate("/channels/team") }
+        val restored = NavigationHistory.Saver.restore(listOf("/"))!!
+        restored.navigate("/channels/team")
+        assertNotEquals(first.visitId, restored.visitId)
+    }
+
+    @Test
     fun conversationWindowKeepsItsRootWhenFollowingLinks() {
         val history = NavigationHistory("/channels/one", conversation = "one")
         history.navigate("/channels/one?message=first")

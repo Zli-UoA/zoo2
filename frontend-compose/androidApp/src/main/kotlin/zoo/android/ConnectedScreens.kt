@@ -1118,7 +1118,7 @@ internal fun ConnectedScreens(
             focusMessage = if (viewingUnreadWindow) unreadWindow?.targetId else focusMessage,
             // 未読の先頭が削除されても、次のページで同じ移動要求をやり直さない。
             focusRequest = if (viewingUnreadWindow) "unread:${unreadVisit.id}" else focusRequest,
-            visitRevision = navigation.revision,
+            visitId = navigation.visitId,
             historicalWindow = viewingHistory != null || viewingUnreadWindow,
             hideComposer = viewingUnreadWindow,
             loadEarlierHistory = loadEarlierHistory,
