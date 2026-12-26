@@ -3241,7 +3241,10 @@ internal class ConnectedScreenState(
         }
         val known = sequenceOf(postDetail, profileTimeline?.posts.orEmpty(), home.posts).flatten()
             .map { it.nested("post").ifEmpty { it } }
-            .flatMap { sequenceOf(it, it.nested("parent"), it.nested("quote").nested("post")) }
+            .flatMap { post ->
+                val parent = post.nested("parent")
+                sequenceOf(post, parent, post.nested("quote").nested("post"), parent.nested("quote").nested("post"))
+            }
             .firstOrNull { it.text("id") == id }
         rememberFeedOrigin(source)
         setProfileTimeline(null)

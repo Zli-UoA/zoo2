@@ -216,12 +216,15 @@ class QuoteNavigationTest {
         }
         val session = Session(Repository(config, transport, http, backgroundScope, synchronize = false), backgroundScope, platform.env)
         val phone = AndroidPhoneHost(activity, session, http) {}
-        val state = ConnectedScreenState(session, platform, phone.controller)
+        val reply = obj("id" to "reply", "visibility" to "public", "parent_id" to "source", "parent" to source)
+        val state = ConnectedScreenState(session, platform, phone.controller, startupHome = zoo.SavedHome("home", listOf(reply)))
         try {
             state.restorePostSettings()
-            val entry = TimelineEntryMapper(config.apiBaseUrl, "me", { "" }, { "" }, mediaName = testMediaName).entry(source, emptyMap())
+            val child = state.entry(reply, emptyMap())
+            val entry = assertNotNull(child.replyTo?.post)
             state.dispatch(AndroidUiAction.ActOnEntry(entry, EntryOperation.Quote),
-                AndroidScreen.Home(listOf(entry)), null, emptyList(), null, null) {}
+                AndroidScreen.Home(listOf(child)), null, emptyList(), null, null) {}
+            assertEquals("Original", state.postDetailEntries(emptyMap()).single().body)
             assertEquals("post", state.overlay)
             assertEquals(originalId, state.openedPostId)
 
