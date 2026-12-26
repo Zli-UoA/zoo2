@@ -6,7 +6,6 @@ import android.content.pm.PackageManager
 import android.net.Uri
 import android.net.Network
 import android.os.Bundle
-import androidx.activity.ComponentActivity
 import androidx.activity.enableEdgeToEdge
 import androidx.activity.compose.setContent
 import androidx.activity.compose.BackHandler
@@ -69,7 +68,7 @@ internal class ZapIntentHistory {
     }
 }
 
-class MainActivity : ComponentActivity() {
+class MainActivity : ConversationHostActivity() {
     private val networkLifecycle = NetworkLifecycleObserver()
     private var unbackedKeysPrompt by mutableStateOf<UnbackedKeysPrompt?>(null)
 
@@ -151,71 +150,6 @@ class MainActivity : ComponentActivity() {
         if (checkSelfPermission(android.Manifest.permission.CAMERA) == android.content.pm.PackageManager.PERMISSION_GRANTED) return
         check(lifecycle.currentState.isAtLeast(Lifecycle.State.STARTED))
         withContext(Dispatchers.Main) { cameraPermissionRequest.await { cameraPermission.launch(android.Manifest.permission.CAMERA) } }
-    }
-
-    private val recentPhotos by lazy { RecentPhotos(this) }
-    private var photoPermissionResult: CompletableDeferred<Unit>? = null
-    private val photoPermissions = registerForActivityResult(ActivityResultContracts.RequestMultiplePermissions()) {
-        photoPermissionResult?.complete(Unit)
-        photoPermissionResult = null
-    }
-
-    private suspend fun requestRecentPhotos() {
-        if (photoPermissionResult != null || recentPhotos.permissions().isEmpty()) return
-        val result = CompletableDeferred<Unit>()
-        photoPermissionResult = result
-        try {
-            photoPermissions.launch(recentPhotos.permissions())
-            result.await()
-        } finally {
-            if (photoPermissionResult === result) photoPermissionResult = null
-        }
-    }
-
-    private var saveResult: CompletableDeferred<Uri?>? = null
-    private val savePicker = registerForActivityResult(ActivityResultContracts.StartActivityForResult()) {
-        saveResult?.complete(it.data?.data.takeIf { _ -> it.resultCode == RESULT_OK })
-        saveResult = null
-    }
-    private suspend fun saveFile(bytes: ByteArray, name: String, type: String) {
-        check(saveResult == null)
-        val answer = CompletableDeferred<Uri?>()
-        saveResult = answer
-        val destination = try {
-            savePicker.launch(Intent(Intent.ACTION_CREATE_DOCUMENT).addCategory(Intent.CATEGORY_OPENABLE)
-                .setType(type.ifBlank { "application/octet-stream" }).putExtra(Intent.EXTRA_TITLE, name))
-            answer.await()
-        } finally { if (saveResult === answer) saveResult = null }
-        if (destination != null) withContext(Dispatchers.IO) {
-            checkNotNull(contentResolver.openOutputStream(destination, "wt")).use { it.write(bytes) }
-        }
-    }
-
-    private var fileResult: CompletableDeferred<List<Uri>>? = null
-    private val picker =
-        registerForActivityResult(ActivityResultContracts.OpenMultipleDocuments()) {
-            fileResult?.complete(it)
-            fileResult = null
-        }
-
-    private val photoPicker =
-        registerForActivityResult(ActivityResultContracts.PickMultipleVisualMedia(10)) {
-            fileResult?.complete(it)
-            fileResult = null
-        }
-
-    private suspend fun chooseFiles(photos: Boolean): List<Uri> {
-        check(fileResult == null) { "ファイル選択中です" }
-        val result = CompletableDeferred<List<Uri>>()
-        fileResult = result
-        return try {
-            if (photos) photoPicker.launch(
-                androidx.activity.result.PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly),
-            ) else picker.launch(arrayOf("*/*"))
-            result.await()
-        } finally {
-            if (fileResult === result) fileResult = null
-        }
     }
 
     /** 今のログインの E2EE の再認証（#360）。App Links で戻ったリダイレクトを渡す。 */
@@ -464,9 +398,7 @@ class MainActivity : ComponentActivity() {
                 unbackedKeysPrompt?.answer?.complete(false)
                 phonePermissionRequest.complete(false)
                 cameraPermissionRequest.complete(false)
-                photoPermissionResult?.cancel()
-                saveResult?.cancel()
-                fileResult?.cancel()
+                cancelFileRequests()
                 sessions.detach(screen)
             }
         }
