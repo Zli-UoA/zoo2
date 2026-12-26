@@ -156,11 +156,11 @@ internal class AndroidSessions(private val app: Application) {
     private fun expired(auth: DeviceAuth) {
         scope.launch {
             val running = sessions.current
-            if (running == null && !loginStore.hasSession) binding.forgetAll()
+            if (running == null && !loginStore.hasSession) binding.forgetAll(expired = true)
             if (running == null || running.auth !== auth || logoutJob != null) return@launch
             startupChannels = null
             running.notifications.close()
-            running.push.forget()
+            running.push.forget(expired = true)
             logoutJob = scope.launch(start = CoroutineStart.LAZY) {
                 try {
                     withContext(Dispatchers.IO) { running.platform.folders.logout() }

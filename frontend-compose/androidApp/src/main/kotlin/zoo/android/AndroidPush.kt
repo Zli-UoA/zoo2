@@ -204,8 +204,9 @@ internal class PushBinding(private val context: Context) {
         true
     }
 
-    fun clear(binding: String): Boolean = synchronized(lock) {
+    fun clear(binding: String, expired: Boolean = false): Boolean = synchronized(lock) {
         if (prefs.getString("binding", null) != binding) return@synchronized false
+        if (expired) expiredBinding = binding
         retireCurrent()
         check(prefs.edit().clear().commit())
         true
@@ -219,13 +220,22 @@ internal class PushBinding(private val context: Context) {
             .addFlags(Intent.FLAG_ACTIVITY_SINGLE_TOP or Intent.FLAG_ACTIVITY_CLEAR_TOP)
     }
 
-    fun forgetAll() = synchronized(lock) {
+    fun forgetAll(expired: Boolean = false) = synchronized(lock) {
+        if (expired) expiredBinding = identity().binding
         retireCurrent()
-        prefs.getString("user", null)?.let { clearNotifications(context, it) }
+        prefs.getString("user", null)?.let { clearNotifications(context, it, expired) }
         check(prefs.edit().clear().commit())
     }
 
-    companion object { val lock = Any() }
+    // Only actions already accepted in this process need to distinguish expiry from logout.
+    fun expiredWhileWaiting(binding: String) = synchronized(lock) {
+        expiredBinding == binding && identity().binding == null
+    }
+
+    companion object {
+        val lock = Any()
+        private var expiredBinding: String? = null
+    }
 }
 
 /** Persist uncertain POSTs before sending. Cleanup is retried with the same user's next session. */
@@ -376,9 +386,9 @@ internal class AndroidPushRegistration(
         }
     }
 
-    fun forget() {
+    fun forget(expired: Boolean = false) {
         synchronized(PushBinding.lock) {
-            if (store.clear(binding)) clearNotifications(context, app.repo.config.userId)
+            if (store.clear(binding, expired)) clearNotifications(context, app.repo.config.userId, expired)
         }
         close()
     }
@@ -424,10 +434,19 @@ internal fun pushDestination(path: String?): String? {
     return path.takeIf { Regex("/channels/$uuid\\?message=$uuid").matches(it) }
 }
 
-internal fun clearNotifications(context: Context, user: String) {
+internal fun clearNotifications(context: Context, user: String, expired: Boolean = false) {
     val manager = context.getSystemService(NotificationManager::class.java)
-    manager.activeNotifications.filter { it.tag?.startsWith("zoo:$user:") == true }
-        .forEach { manager.cancel(it.tag, it.id) }
+    for (item in manager.activeNotifications) {
+        val tag = item.tag ?: continue
+        if (!tag.startsWith("zoo:$user:")) continue
+        if (expired && tag.startsWith("zoo:$user:unsent:")) {
+            // A timed-out action may already have returned before the shared refresh fails.
+            val draft = Notification.Builder.recoverBuilder(context, item.notification)
+                .setContentTitle(context.appText("android.login.sessionExpired"))
+                .setContentIntent(loginAfterExpiry(context)).setAutoCancel(false).setOnlyAlertOnce(true).build()
+            try { manager.notify(tag, item.id, draft) } catch (_: SecurityException) { }
+        } else manager.cancel(tag, item.id)
+    }
 }
 
 private fun pushImageDirectory(context: Context, binding: String) = context.cacheDir.resolve("push-images/$binding")

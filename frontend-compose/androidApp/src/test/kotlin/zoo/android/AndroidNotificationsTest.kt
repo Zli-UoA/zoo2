@@ -91,7 +91,7 @@ class AndroidNotificationsTest {
             "channel" to obj("channel_name" to channel), "message" to obj("content" to "body-$id")),
     )
 
-    private enum class RefreshOwner { Reply, Sync, Restore }
+    private enum class RefreshOwner { Reply, Sync, Restore, Locked }
 
     @Test fun expiredRunningSessionPreservesUnsentPushReply() = checkExpiredReply(RefreshOwner.Reply)
 
@@ -99,7 +99,13 @@ class AndroidNotificationsTest {
 
     @Test fun replyWaitingForSessionRestorePreservesDraft() = checkExpiredReply(RefreshOwner.Restore)
 
-    private fun checkExpiredReply(owner: RefreshOwner) = runTest {
+    @Test fun timedOutReplySurvivesSlowRefreshFailure() = checkExpiredReply(RefreshOwner.Sync, slow = true)
+
+    @Test fun timedOutReplySurvivesSlowRestoreFailure() = checkExpiredReply(RefreshOwner.Restore, slow = true)
+
+    @Test fun replyWaitingForActionLockSurvivesExpiry() = checkExpiredReply(RefreshOwner.Locked)
+
+    private fun checkExpiredReply(owner: RefreshOwner, slow: Boolean = false) = runTest {
         val f = Fixture(backgroundScope)
         val base = f.app.config.apiBaseUrl
         val push = PushBinding(f.activity)
@@ -117,7 +123,7 @@ class AndroidNotificationsTest {
             }
         }))
         try {
-            val auth = DeviceAuth(http, onExpired = { push.forgetAll() })
+            val auth = DeviceAuth(http, onExpired = { push.forgetAll(expired = true) })
             if (owner != RefreshOwner.Restore) {
                 auth.acceptBrowserLogin(LoginConnection(base, "https://id.test", "client", "$base/api"),
                     BrowserAuthorization("https://id.test/token",
@@ -138,7 +144,7 @@ class AndroidNotificationsTest {
                 val sessions = SharedSession<PushActionSession>(this, push::identity) {}
                 val renewal = when (owner) {
                     RefreshOwner.Reply -> null
-                    RefreshOwner.Sync -> async { auth.headers() }
+                    RefreshOwner.Sync, RefreshOwner.Locked -> async { auth.headers() }
                     RefreshOwner.Restore -> sessions.acquire {
                         auth.restore("https://id.test", "client", "$base/api", "saved")
                         running
@@ -146,14 +152,17 @@ class AndroidNotificationsTest {
                 }
                 if (renewal != null) refreshing.await()
                 // Enter headers() or existing() before the failed refresh clears the binding.
+                val lock = kotlinx.coroutines.sync.Mutex(locked = owner == RefreshOwner.Locked)
                 val reply = async(start = CoroutineStart.UNDISPATCHED) {
-                    receivePushAction(f.activity, intent, store, existing = {
+                    receivePushAction(f.activity, intent, store, lock, existing = {
                         if (owner == RefreshOwner.Restore) sessions.existing() else running
                     })
                 }
+                if (slow) advanceTimeBy(9_000)
                 release.complete(Unit)
-                reply.await()
                 if (renewal != null) assertTrue(assertFailsWith<LoginFailure> { renewal.await() }.requiresLogin)
+                if (owner == RefreshOwner.Locked) lock.unlock()
+                reply.await()
             }
 
             assertFalse(push.matches(binding, "me"))

@@ -58,6 +58,10 @@ internal val pendingPushReplies = mutableSetOf<Pair<String, String>>()
 
 internal class PushActionSession(val session: Session, val http: HttpClient, val auth: DeviceAuth)
 
+internal fun loginAfterExpiry(context: Context): PendingIntent = PendingIntent.getActivity(context, 0,
+    Intent(context, MainActivity::class.java).addFlags(Intent.FLAG_ACTIVITY_CLEAR_TOP or Intent.FLAG_ACTIVITY_SINGLE_TOP),
+    PendingIntent.FLAG_IMMUTABLE)
+
 // Resolve targets from the active notification, never from mutable RemoteInput extras.
 internal suspend fun receivePushAction(
     context: Context, intent: Intent, store: AndroidLoginStore,
@@ -177,9 +181,7 @@ internal suspend fun receivePushAction(
     fun showUnsentReply(key: String, expired: Boolean = false) {
         if (reply == null || sent) return
         // After expiry the original push intent points at a retired registration.
-        val open = if (expired) PendingIntent.getActivity(context, 0,
-            Intent(context, MainActivity::class.java).addFlags(Intent.FLAG_ACTIVITY_CLEAR_TOP or Intent.FLAG_ACTIVITY_SINGLE_TOP),
-            PendingIntent.FLAG_IMMUTABLE) else notice.contentIntent
+        val open = if (expired) loginAfterExpiry(context) else notice.contentIntent
         val failure = zooNotification(context, notice.channelId)
             .setContentTitle(context.appText(key)).setContentText(reply)
             .setStyle(Notification.BigTextStyle().bigText(reply))
@@ -190,46 +192,46 @@ internal suspend fun receivePushAction(
 
     val pending = binding to id
     if (reply != null && !pendingPushReplies.add(pending)) return
+    var requiresLogin = false
     val success = try {
         withTimeoutOrNull(8_000) {
             actionLock.withLock {
                 check(push.identity() == account && stillVisible())
-                try {
-                    val running = existing()
-                    if (running != null) {
-                        check(running.session.config.userId == user && running.session.config.apiBaseUrl == base)
-                        return@withLock perform(running.http, running.auth, running.session)
-                    }
-                } catch (failure: LoginFailure) {
-                    if (failure.requiresLogin) synchronized(PushBinding.lock) {
-                        // A failed restore or refresh can already have cleared the binding.
-                        // Never expose the draft to a replacement account.
-                        val current = push.identity()
-                        if (current.user == null || current == account) {
-                            showUnsentReply("android.login.sessionExpired", expired = true)
-                        }
-                    }
-                    throw failure
+                val running = existing()
+                if (running != null) {
+                    check(running.session.config.userId == user && running.session.config.apiBaseUrl == base)
+                    return@withLock perform(running.http, running.auth, running.session)
                 }
                 withContext(Dispatchers.IO) {
                     check(push.identity() == account && stillVisible())
                     withPushLogin(store, base, user, engine, expired = {
                         synchronized(PushBinding.lock) {
                             if (push.identity() == account) {
-                                push.forgetAll()
-                                showUnsentReply("android.login.sessionExpired", expired = true)
+                                push.forgetAll(expired = true)
                             }
                         }
                     }) { http, auth -> perform(http, auth, null) }
                 }
             }
             true
-        } == true
+        }
+    } catch (failure: LoginFailure) {
+        requiresLogin = failure.requiresLogin
+        false
     } catch (_: Exception) { false }
     finally { if (reply != null) pendingPushReplies.remove(pending) }
     synchronized(PushBinding.lock) {
+        if (push.expiredWhileWaiting(binding) || (requiresLogin && push.identity() == account)) {
+            showUnsentReply("android.login.sessionExpired", expired = true)
+            return
+        }
         if (push.identity() != account) return
-        if (success) {
+        if (success == null && reply != null && !sent) {
+            // Leave the draft with the OS even if the refresh outlives this receiver.
+            showUnsentReply(errorKey)
+            return
+        }
+        if (success == true) {
             // Remove just the accepted IDs, even if a newer post now owns the bubble.
             cancelReadNotifications(context, user, binding, mapOf("notificationIds" to readIds.joinToString(",")))
             return
