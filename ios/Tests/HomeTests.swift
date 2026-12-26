@@ -21,6 +21,19 @@ struct HomeTests {
         #expect(condition())
     }
 
+    @Test("外部投稿の別サーバーのリアクションは登録画像の ID とホスト付きの名前で表示する")
+    func remoteReactionGlyph() throws {
+        let id = String(repeating: "a", count: 64)
+        let code = ":cat@other.example:"
+        let emoji = ["name": code, "url": "https://cdn.example/cat.png", "image_id": id]
+        let row = Self.row(1, extra: [
+            "id": "https://peer.example/notes/abc", "remote": true,
+            "reactions": [["reaction": code, "emoji": emoji, "count": 2]],
+        ])
+        let posts = try JSONDecoder().decode([HomePost].self, from: Self.json([row]))
+        #expect(posts.first?.reactions?.first?.glyph == "apub:\(id)::cat@other.example:")
+    }
+
     @Test("リアクション・画像・引用・返信先の既定値を持つ項目が欠けても、その欄を捨てずに表示する")
     func decodesMissingOptionalFields() throws {
         let row: [String: Any] = [
