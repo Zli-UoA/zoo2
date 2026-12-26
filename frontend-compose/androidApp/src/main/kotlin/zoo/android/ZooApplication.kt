@@ -36,6 +36,8 @@ internal class AndroidSessions(private val app: Application) {
         }
     }
 
+    val active get() = sessions.active
+    val generation get() = sessions.generation
     val canRestore get() = sessions.current != null || loginStore.hasSession
 
     fun watchRetry(listener: (android.net.Network?) -> Unit): () -> Unit {
@@ -97,17 +99,17 @@ internal class AndroidSessions(private val app: Application) {
     }
 
     suspend fun login(
+        expectedGeneration: Long,
         connection: LoginConnection,
         navigation: NavigationHistory,
         stage: (LoginStage) -> Unit,
         authorize: suspend (HttpClient, OidcNetworkRoutes) -> BrowserAuthorization,
     ): RunningSession {
-        logoutJob?.join()
-        sessions.clear()
-        loginStore.clear()
-        binding.forgetAll()
-        imagesFor(null)
-        val (_, result) = sessions.acquire { attempt ->
+        val result = sessions.login(expectedGeneration, reset = {
+            loginStore.clear()
+            binding.forgetAll()
+            imagesFor(null)
+        }) { attempt ->
             openSession(attempt, connection, null, navigation, stage, null, authorize).also {
                 attempt.account.complete(ShareAccount(connection.base, it.session.config.userId))
             }

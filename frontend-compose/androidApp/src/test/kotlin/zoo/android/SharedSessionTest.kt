@@ -3,6 +3,8 @@ package zoo.android
 import kotlin.test.*
 import kotlinx.coroutines.*
 import kotlinx.coroutines.test.runTest
+import kotlinx.coroutines.flow.filterNotNull
+import kotlinx.coroutines.flow.first
 
 class SharedSessionTest {
     private val identity = PushBinding.Identity("https://one.example", "alice", "first")
@@ -35,6 +37,25 @@ class SharedSessionTest {
         windows.detach("conversation")
         assertEquals(listOf(running), closed)
         assertNull(sessions.current)
+    }
+
+    @Test
+    fun signedOutWindowSeesTheOtherLoginAndItsOldFormCannotClearCredentials() = runTest {
+        val sessions = SharedSession<String>(backgroundScope, { identity }) { error("Closed active session") }
+        val form = sessions.generation
+        val otherWindow = async(start = CoroutineStart.UNDISPATCHED) { sessions.active.filterNotNull().first() }
+        var saved = "old"
+        val result = sessions.login(form, { saved = "" }) {
+            saved = "new"
+            "connected"
+        }
+        fun staleLogin() = sessions.login(form, { saved = "" }) { error("Unexpected browser launch") }
+        assertFailsWith<CancellationException> { staleLogin() }
+        assertEquals("connected", result.await())
+        assertEquals("connected", otherWindow.await())
+        assertFailsWith<CancellationException> { staleLogin() }
+        assertEquals("new", saved)
+        assertEquals("connected", sessions.current)
     }
 
     @Test

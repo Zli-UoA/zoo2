@@ -502,6 +502,16 @@ class MainActivity : ComponentActivity() {
             active = running
         }
 
+        // A different window can sign in while this one is showing a login form or an offline cache.
+        val sharedSession by sessions.active.collectAsState()
+        val loginGeneration = sessions.generation
+        LaunchedEffect(sharedSession, current, restoring) {
+            if (sharedSession != null && current == null && !restoring) {
+                restoring = true
+                restoreAttempt++ // Join the published session through the usual account/cache checks.
+            }
+        }
+
         LaunchedEffect(restoreAttempt) {
             restoring = true
             restoreOnReconnect = false
@@ -697,7 +707,7 @@ class MainActivity : ComponentActivity() {
                 }) else null,
                 restoreDiagnostics = restoreDiagnostics,
                 connect = { connection, stage ->
-                    if (restoring || active != null) throw CancellationException()
+                    if (restoring || active != null || sharedSession != null) throw CancellationException()
                     restoreOnReconnect = false
                     restoreDiagnostics = ""
                     notifyUnsentStartupMessages()
@@ -708,7 +718,7 @@ class MainActivity : ComponentActivity() {
                     homeScroll.clear()
                     pendingDestination = null
                     canRestore = false
-                    connected(sessions.login(connection, navigation, stage) { http, routes ->
+                    connected(sessions.login(loginGeneration, connection, navigation, stage) { http, routes ->
                         val browser = AndroidReauth(this@MainActivity, http, connection, ::launchAuthTab, routes::discover)
                         screen.reauth = browser
                         try { browser.signIn(stage) } finally { if (screen.reauth === browser) screen.reauth = null }

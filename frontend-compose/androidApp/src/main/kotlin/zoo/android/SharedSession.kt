@@ -1,6 +1,8 @@
 package zoo.android
 
 import kotlinx.coroutines.*
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.asStateFlow
 
 internal class RestoreProgress(var identity: PushBinding.Identity) {
     val account = CompletableDeferred<ShareAccount?>()
@@ -20,12 +22,22 @@ internal class SharedSession<T : Any>(
     private inner class Entry(identity: PushBinding.Identity) {
         val progress = RestoreProgress(identity)
         lateinit var result: Deferred<T?>
-        var value: T? = null
     }
 
     private var entry: Entry? = null
     private var draining: Job? = null
-    val current get() = entry?.value
+    private val published = MutableStateFlow<T?>(null)
+    val active = published.asStateFlow()
+    val current get() = active.value
+    var generation = 0L
+        private set
+
+    /** A sign-in form may predate a login in a different window. Check before touching the store. */
+    fun login(expected: Long, reset: () -> Unit, open: suspend (RestoreProgress) -> T): Deferred<T?> {
+        if (expected != generation || entry != null) throw CancellationException("Login superseded")
+        reset()
+        return acquire(open).second
+    }
 
     fun acquire(open: suspend (RestoreProgress) -> T?): Pair<RestoreProgress, Deferred<T?>> {
         val identity = key()
@@ -45,8 +57,11 @@ internal class SharedSession<T : Any>(
                     value?.let(close)
                     throw CancellationException("Session superseded")
                 }
-                next.value = value
                 if (value == null) entry = null
+                else {
+                    generation++
+                    published.value = value
+                }
                 value
             } catch (failure: Throwable) {
                 if (entry === next) entry = null
@@ -71,6 +86,8 @@ internal class SharedSession<T : Any>(
                 old.result.join()
             }
         }
-        old.value?.let(close)
+        val running = current
+        published.value = null
+        running?.let(close)
     }
 }
