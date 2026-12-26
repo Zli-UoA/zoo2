@@ -284,6 +284,29 @@ fun CallPage(
 }
 
 @Composable
+fun MinimizedCallBar(call: AndroidScreen.Call, colors: AndroidColors, expand: () -> Unit) {
+    Row(Modifier.fillMaxWidth().background(colors.background).padding(horizontal = CallDesign.minimizedInset),
+        verticalAlignment = Alignment.CenterVertically) {
+        Column(Modifier.weight(1f).padding(end = CallDesign.identityGap)) {
+            Text(call.status.orEmpty(), color = colors.secondary)
+            muteIssue(call)?.let { message ->
+                Text(message, Modifier.semantics { liveRegion = LiveRegionMode.Polite },
+                    color = colors.destructive, fontSize = CallDesign.incomingLabelSize)
+            }
+        }
+        UiIconButton(UiIcon.Phone, androidLabel("androidPhone.expandCall", "通話を開く"), colors.foreground,
+            expand, fill = colors.quietSurface)
+    }
+}
+
+@Composable
+private fun muteIssue(call: AndroidScreen.Call): String? = when {
+    call.muteUnconfirmed -> androidLabel("call.muteUnconfirmed", "ミュートの状態を確認できません")
+    call.muteFailed -> androidLabel("call.muteFailed", "ミュートを切り替えられませんでした")
+    else -> null
+}
+
+@Composable
 private fun VoiceCallPage(
     call: AndroidScreen.Call, status: String, colors: AndroidColors, motion: Boolean,
     remoteAudioLevel: () -> Float, dispatch: (AndroidUiAction) -> Unit,
@@ -435,13 +458,10 @@ private fun CallControls(call: AndroidScreen.Call, colors: AndroidColors, dispat
                 dispatch(AndroidUiAction.MuteCall)
             }
         }
-        if (call.mutePending || call.muteUnconfirmed || call.muteFailed) {
-            CallControlNotice(when {
-                call.muteUnconfirmed -> androidLabel("call.muteUnconfirmed", "ミュートの状態を確認できません")
-                call.mutePending -> androidLabel("call.mutePending", "ミュートを切り替えています…")
-                else -> androidLabel("call.muteFailed", "ミュートを切り替えられませんでした")
-            }, colors)
-        }
+        val muteNotice = if (call.mutePending && !call.muteUnconfirmed) {
+            androidLabel("call.mutePending", "ミュートを切り替えています…")
+        } else muteIssue(call)
+        if (muteNotice != null) CallControlNotice(muteNotice, colors)
         if (call.speakerPending || call.speakerFailed) {
             CallControlNotice(if (call.speakerPending) androidLabel("call.speakerPending", "音声の出力先を切り替えています…")
                 else androidLabel("call.speakerFailed", "音声の出力先を切り替えられませんでした"), colors)

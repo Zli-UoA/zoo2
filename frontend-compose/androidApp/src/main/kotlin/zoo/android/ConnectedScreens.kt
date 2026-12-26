@@ -1526,12 +1526,8 @@ internal fun ConnectedScreens(
     }
     Column(Modifier.fillMaxSize().then(if (compactCall != null) Modifier.statusBarsPadding() else Modifier)) {
         if (compactCall != null) {
-            val colors = AndroidColors(env.dark)
-            Row(Modifier.fillMaxWidth().background(colors.background).padding(horizontal = 16.dp),
-                horizontalArrangement = Arrangement.End, verticalAlignment = Alignment.CenterVertically) {
-                Text(compactCall.status.orEmpty(), Modifier.weight(1f), color = colors.secondary)
-                UiIconButton(UiIcon.Phone, session.t("androidPhone.expandCall"), colors.foreground,
-                    { minimized = false }, fill = colors.quietSurface)
+            SessionTranslation(session) {
+                MinimizedCallBar(compactCall, AndroidColors(env.dark)) { minimized = false }
             }
         }
         Box(Modifier.weight(1f)) {

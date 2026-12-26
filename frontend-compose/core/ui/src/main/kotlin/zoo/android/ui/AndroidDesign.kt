@@ -127,6 +127,7 @@ internal object SettingsSwitchDesign {
 
 internal object CallDesign {
     val outerInset = 20.dp
+    val minimizedInset = 16.dp
     val verticalInset = 16.dp
     val contentMaxWidth = 480.dp
     val sectionGap = 12.dp

@@ -1952,6 +1952,40 @@ class AndroidSamplesTest {
     }
 
     @Test
+    fun minimizedCallShowsMuteIssuesAndCanBeReopened() {
+        val active = AndroidScreen.Call("はる", incoming = false, active = true, status = "通話中")
+        var call by mutableStateOf(active)
+        var dark by mutableStateOf(false)
+        var expanded by mutableStateOf(false)
+        ui.setContent {
+            Column {
+                if (!expanded) MinimizedCallBar(call, AndroidColors(dark)) { expanded = true }
+                AndroidScreens(AndroidScreen.Directory("ユーザーを検索", "", emptyList()),
+                    dark, foreground = true, dispatch = {}, photo = { _, _ -> })
+            }
+        }
+        val failed = "ミュートを切り替えられませんでした"
+        val unconfirmed = "ミュートの状態を確認できません"
+        for (night in listOf(false, true)) {
+            val theme = if (night) "dark" else "light"
+            ui.runOnIdle { dark = night; call = active.copy(muteFailed = true) }
+            ui.onNodeWithText("通話中").assertIsDisplayed()
+            assertCallLabelFullyVisible(failed)
+            capture("call-minimized-mute-failed-$theme")
+
+            ui.runOnIdle { call = active.copy(muteUnconfirmed = true) }
+            ui.onNodeWithText(failed).assertDoesNotExist()
+            assertCallLabelFullyVisible(unconfirmed)
+            capture("call-minimized-mute-unconfirmed-$theme")
+
+            ui.runOnIdle { call = active }
+            ui.onNodeWithText(unconfirmed).assertDoesNotExist()
+        }
+        ui.onNodeWithContentDescription("通話を開く").performClick()
+        ui.runOnIdle { check(expanded) }
+    }
+
+    @Test
     fun capturesChannelCallAndSharedConnectionSheet() {
         var channel by mutableStateOf(true)
         var selection by mutableStateOf<AndroidUiAction?>(null)

@@ -98,6 +98,8 @@
 | 横向き・高さ300dpの通話 | [ライト](images/android-design/rebuild/call-active-short-light.png) | [ダーク](images/android-design/rebuild/call-active-short-dark.png) |
 | ミュートと音声出力先の切り替え中 | [ライト](images/android-design/rebuild/call-audio-pending-light.png) | [ダーク](images/android-design/rebuild/call-audio-pending-dark.png) |
 | ミュート確認不能・音声出力先の切り替え失敗 | [ライト](images/android-design/rebuild/call-audio-unconfirmed-light.png) | [ダーク](images/android-design/rebuild/call-audio-unconfirmed-dark.png) |
+| 通話画面をしまっている間のミュート切り替え失敗 | [ライト](images/android-design/rebuild/call-minimized-mute-failed-light.png) | [ダーク](images/android-design/rebuild/call-minimized-mute-failed-dark.png) |
+| 通話画面をしまっている間のミュート状態の確認不能 | [ライト](images/android-design/rebuild/call-minimized-mute-unconfirmed-light.png) | [ダーク](images/android-design/rebuild/call-minimized-mute-unconfirmed-dark.png) |
 | スレッド設定 | [ライト](images/android-design/rebuild/thread-settings-light.png) | [ダーク](images/android-design/rebuild/thread-settings-dark.png) |
 | スレッド参加者 | [ライト](images/android-design/rebuild/thread-members-light.png) | [ダーク](images/android-design/rebuild/thread-members-dark.png) |
 | グループ DM 作成 | [ライト](images/android-design/rebuild/group-dm-light.png) | [ダーク](images/android-design/rebuild/group-dm-dark.png) |
