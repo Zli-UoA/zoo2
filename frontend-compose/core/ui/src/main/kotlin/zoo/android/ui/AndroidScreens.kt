@@ -2046,16 +2046,18 @@ private fun TimelineGroup(
 
 @Composable
 private fun NoticeTimer(entry: TimelineItem, reads: MessageNoticeReads, parent: Boolean = false) {
-    for (id in reads.byMessage[entry.id].orEmpty()) key(entry.id, id) {
+    for (id in reads.byMessage[entry.id].orEmpty()) {
         if (parent) when (reads.postKinds[id]) {
-            "like" -> if (entry.reactionCount == null && entry.reactions.isEmpty()) return@key
-            "repost" -> if (entry.repostCount == null) return@key
+            "like" -> if (entry.reactionCount == null && entry.reactions.isEmpty()) continue
+            "repost" -> if (entry.repostCount == null) continue
             "reply" -> Unit
-            else -> return@key
+            else -> continue
         }
-        LaunchedEffect(reads.viewed, id) {
-            delay(400)
-            reads.viewed(listOf(id))
+        key(entry.id, id) {
+            LaunchedEffect(reads.viewed, id) {
+                delay(400)
+                reads.viewed(listOf(id))
+            }
         }
     }
 }
