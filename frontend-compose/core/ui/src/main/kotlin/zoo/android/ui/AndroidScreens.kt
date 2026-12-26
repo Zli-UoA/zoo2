@@ -2648,15 +2648,16 @@ private fun ReplyCountButton(entry: TimelineItem, colors: AndroidColors, menu: (
         horizontalArrangement = Arrangement.spacedBy(ReplyDesign.gap),
         verticalAlignment = Alignment.CenterVertically,
     ) {
-        val cached = LocalCachedTimelineImage.current
-        val initialSize = with(LocalDensity.current) { ReplyDesign.participantInitial.toSp() }
-        Row(horizontalArrangement = Arrangement.spacedBy(ReplyDesign.participantGap)) {
-            val participants = entry.replyParticipants.ifEmpty { listOf(ReplyParticipant(entry.author, entry.avatar)) }
-            participants.take(minOf(entry.replyCount, ReplyDesign.maxParticipants)).forEach { person ->
-                // 返信件数のために画像を取得しない。キャッシュにないときは頭文字を使う。
-                val image = person.avatar?.let { cached(TimelineMedia(it, "", TimelineMediaKind.Image, url = it)) }
-                UserAvatar(person.name, image, Modifier.size(ReplyDesign.participantSize),
-                    colors.quietSurface, colors.foreground, initialSize, AndroidWeights.emphasis)
+        if (entry.replyParticipants.isNotEmpty()) {
+            val cached = LocalCachedTimelineImage.current
+            val initialSize = with(LocalDensity.current) { ReplyDesign.participantInitial.toSp() }
+            Row(horizontalArrangement = Arrangement.spacedBy(ReplyDesign.participantGap)) {
+                entry.replyParticipants.take(minOf(entry.replyCount, ReplyDesign.maxParticipants)).forEach { person ->
+                    // 返信件数のために画像を取得しない。キャッシュにないときは頭文字を使う。
+                    val image = person.avatar?.let { cached(TimelineMedia(it, "", TimelineMediaKind.Image, url = it)) }
+                    UserAvatar(person.name, image, Modifier.size(ReplyDesign.participantSize),
+                        colors.quietSurface, colors.foreground, initialSize, AndroidWeights.emphasis)
+                }
             }
         }
         Text(

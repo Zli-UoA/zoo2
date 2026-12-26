@@ -3,12 +3,12 @@ package zoo.android
 import zoo.*
 import zoo.android.ui.*
 
-/** 削除済みを除いた時系列の行から、親ごとに直近の返信者を重複なく拾う。件数は親の display_data を使う。 */
+/** 削除済みを除いた時系列の行から、親ごとに最初に返信した順で重複なく拾う。件数は親の display_data を使う。 */
 internal fun conversationEntries(
     displayed: List<Row>, synced: List<Row>, users: Map<String, Row>, base: String, entry: (Row) -> TimelineItem,
 ): List<TimelineItem> {
     val byParent = mutableMapOf<String, MutableMap<String, ReplyParticipant>>()
-    for (row in synced.asReversed()) {
+    for (row in synced) {
         val parent = row.text("parent_id")
         if (parent.isEmpty()) continue
         val id = row.text("user_id")
