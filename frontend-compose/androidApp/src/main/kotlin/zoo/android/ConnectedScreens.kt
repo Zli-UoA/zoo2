@@ -930,6 +930,15 @@ internal fun ConnectedScreens(
             else -> channel.text("channel_name")
         }
     }
+    LaunchedEffect(session, channelId, member, conversationTitle, channel?.flag("is_nsfw"), encrypted) {
+        if (channelId == null || !member || android.os.Build.VERSION.SDK_INT < 30) return@LaunchedEffect
+        val (rooms, members) = combine(session.repo.channels.synchronizedRows, session.repo.members.synchronizedRows, ::Pair)
+            .first { (rooms, members) -> rooms != null && members != null }
+        val room = rooms.orEmpty().find { it.text("id") == channelId } ?: return@LaunchedEffect
+        if (room == channel && shareChannelAvailable(room, members.orEmpty(), session.config.userId)) {
+            context.recordConversation(ShareAccount(session.config.apiBaseUrl, session.config.userId), room, conversationTitle)
+        }
+    }
     fun homeScreen() = AndroidScreen.Home(state.withOutgoing("/home", posts, newestFirst = true), state.home.timeline, state.home.canLoadOlder,
             newNoteCount = state.home.newNoteCount, loadingNewNotes = state.home.loadingNewNotes,
             newNotesError = state.home.newNotesError, loadFailed = state.home.error || state.home.olderError, online = env.online, openZap = { zap.open() })

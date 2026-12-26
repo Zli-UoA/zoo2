@@ -25,14 +25,18 @@ internal enum class ConversationKind { Direct, Group, Channel, Hidden }
 
 internal fun joinedConversations(channels: List<Row>, members: List<Row>, user: String): Map<String, ConversationKind> {
     val joined = members.filter { it.text("user_id") == user }.mapTo(hashSetOf()) { it.text("channel_id") }
-    return channels.filter { it.text("id") in joined }.associate { channel ->
-        val name = channel.text("channel_name")
-        channel.text("id") to when {
-            channel.flag("is_nsfw") || channel.flag("encrypted") || name.startsWith("edm:") -> ConversationKind.Hidden
-            name.startsWith("dm:group:", ignoreCase = true) -> ConversationKind.Group
-            channel.isDmChannel() -> ConversationKind.Direct
-            else -> ConversationKind.Channel
-        }
+    return channels.filter {
+        it.text("id") in joined && !it.present("deleted_at") && !it.present("archive_at")
+    }.associate { it.text("id") to it.conversationKind() }
+}
+
+private fun Row.conversationKind(): ConversationKind {
+    val name = text("channel_name")
+    return when {
+        flag("is_nsfw") || flag("encrypted") || name.startsWith("edm:") -> ConversationKind.Hidden
+        name.startsWith("dm:group:", ignoreCase = true) -> ConversationKind.Group
+        isDmChannel() -> ConversationKind.Direct
+        else -> ConversationKind.Channel
     }
 }
 
@@ -67,6 +71,38 @@ private fun Context.adaptiveIcon(avatar: Bitmap?): IconCompat {
     return IconCompat.createWithAdaptiveBitmap(bitmap)
 }
 
+private const val SHARE_CATEGORY = "works.zli.zoo.category.CONVERSATION"
+
+@RequiresApi(30)
+private fun Context.conversationShortcut(target: ConversationTarget, intent: Intent, label: String, icon: IconCompat) =
+    ShortcutInfoCompat.Builder(this, target.id)
+        .setShortLabel(label).setIcon(icon).setIntent(intent)
+        .setPerson(Person.Builder().setName(label).setKey(target.id).setIcon(icon).build())
+        .setCategories(setOf(SHARE_CATEGORY)).setRank(0)
+        .setLongLived(true).setLocusId(LocusIdCompat(target.id)).build()
+
+/** Include conversations opened without receiving a notification. Keep a synchronized DM avatar. */
+internal fun Context.recordConversation(account: ShareAccount, channel: Row, title: String) {
+    if (Build.VERSION.SDK_INT < 30) return
+    synchronized(PushBinding.lock) {
+        val store = PushBinding(this)
+        val binding = store.identity().takeIf { it.server == account.server && it.user == account.userId }?.binding ?: return
+        val target = ConversationTarget(binding, channel.text("id"))
+        val kind = store.conversation(target) ?: return
+        if (kind != channel.conversationKind()) return
+        val label = if (kind == ConversationKind.Hidden) "Zoo" else title.ifBlank { "Zoo" }.take(120)
+        runCatching {
+            val current = getSystemService(ShortcutManager::class.java).dynamicShortcuts.find { it.id == target.id }
+            if (current != null && current.isEnabled && current.shortLabel == label && current.categories?.contains(SHARE_CATEGORY) == true) {
+                ShortcutManagerCompat.reportShortcutUsed(this, target.id)
+            } else {
+                val shortcut = conversationShortcut(target, target.intent(this), label, adaptiveIcon(null))
+                ShortcutManagerCompat.pushDynamicShortcut(this, shortcut)
+            }
+        }
+    }
+}
+
 /** Called inside PushBinding.lock, including delayed avatar updates. */
 internal fun Notification.Builder.conversation(
     context: Context, binding: String?, row: Row, avatar: Bitmap?, hidden: Boolean, fromPush: Boolean = false,
@@ -91,10 +127,7 @@ internal fun Notification.Builder.attachConversation(
     }.take(120)
     val icon = context.adaptiveIcon(avatar.takeIf { !redact && kind == ConversationKind.Direct })
     val locus = LocusIdCompat(target.id)
-    val shortcut = ShortcutInfoCompat.Builder(context, target.id)
-        .setShortLabel(label).setIcon(icon).setIntent(intent)
-        .setPerson(Person.Builder().setName(label).setKey(target.id).setIcon(icon).build())
-        .setLongLived(true).setLocusId(locus).build()
+    val shortcut = context.conversationShortcut(target, intent, label, icon)
     // A launcher can refuse an update. Keep the ordinary notification usable in that case.
     // FCM cannot supply a trusted label. Keep the shortcut published by the last sync.
     val reuse = fromPush && !hidden && kind != ConversationKind.Hidden && runCatching {
