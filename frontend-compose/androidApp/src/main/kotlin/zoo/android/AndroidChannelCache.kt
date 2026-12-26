@@ -99,12 +99,14 @@ internal class AndroidChannelCache(private val context: Context, private val acc
             account.server, account.userId, { androidFormatTimestamp(it, "HH:mm", locale) }, date,
             mediaName = { kind -> translatedTimelineMediaName(kind, translate) },
         )
+        val unknownAuthor = translate("sync.user")
         val entries = rows.map { row ->
             val decoded = decrypted[row]
             val data = if (decoded == null) row else JsonObject(row + ("content" to JsonPrimitive(decoded.body.orEmpty())))
             val item = mapper.entry(data, users,
                 attachments = if (decoded == null) displayAttachments(row) else emptyList(),
-                reactions = displayReactions(row), writable = !channel.present("archive_at"), allowPreview = !encrypted)
+                reactions = displayReactions(row), writable = !channel.present("archive_at"), allowPreview = !encrypted,
+                unknownAuthor = unknownAuthor)
             val display = encryptedEntry(item, row, decoded, encrypted, translate)
             display.copy(
                 richContent = if (display.notice == null) display.richContent else EntryRichContent(),

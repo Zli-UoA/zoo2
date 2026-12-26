@@ -105,7 +105,7 @@ fun completionOptions(
     if (range.kind == "channel")
         return visibleChannels(channels)
             .filter {
-                !it.flag("is_dm") &&
+                !it.isDmChannel() &&
                     normalizeQuery(it.text("channel_name")).contains(range.query, true)
             }
             .take(20)

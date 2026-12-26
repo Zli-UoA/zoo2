@@ -186,6 +186,19 @@ class AndroidPushTest {
         assertNull(public.getLargeIcon())
     }
 
+    @Test fun channelReactionKeepsTheTitleWhenTheActorNameContainsADmPrefix() {
+        val binding = PushBinding(context).bind("https://zoo.example", user)
+        val actor = "Alice · #dm:friend"
+        val title = "$actor · #general"
+        val channelData = data(binding) + mapOf("notificationType" to "reaction", "channelName" to "general")
+        // actor がなく title に投稿者名だけが届く場合も、channelName を優先する。
+        for (sender in listOf(mapOf("actor" to actor, "title" to title), mapOf("title" to actor))) {
+            manager.cancelAll()
+            showPushNotification(context, channelData + sender)
+            assertEquals(title, manager.activeNotifications.single().notification.extras.getCharSequence(Notification.EXTRA_TITLE).toString())
+        }
+    }
+
     /** 古い辞書に `notifications.channel_message` が無くても、キー名を出さず既存の文言へ落とす。 */
     @Test fun channelMessageBodyFallsBackWhenTheDictionaryKeyIsMissing() {
         val row = obj(
