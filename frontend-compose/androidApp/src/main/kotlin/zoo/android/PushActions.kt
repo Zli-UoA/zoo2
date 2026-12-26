@@ -177,7 +177,7 @@ internal suspend fun receivePushAction(
             .setContentTitle(context.appText(key)).setContentText(reply)
             .setStyle(Notification.BigTextStyle().bigText(reply))
             .setVisibility(Notification.VISIBILITY_PRIVATE).setPublicVersion(notice.publicVersion)
-            .setContentIntent(open).setAutoCancel(true).build()
+            .setContentIntent(open).setAutoCancel(!expired).build()
         try { manager.notify("zoo:$user:unsent:$render", 0, failure) } catch (_: SecurityException) { }
     }
 

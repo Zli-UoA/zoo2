@@ -352,6 +352,7 @@ class AndroidPushTest {
         assertEquals("draft", failure.extras.getCharSequence(Notification.EXTRA_TEXT))
         assertEquals(Notification.VISIBILITY_PRIVATE, failure.visibility)
         assertNull(failure.publicVersion.extras.getCharSequence(Notification.EXTRA_TEXT))
+        assertEquals(0, failure.flags and Notification.FLAG_AUTO_CANCEL)
         assertNull(shadowOf(failure.contentIntent).savedIntent.getStringExtra("binding"))
     }
 
