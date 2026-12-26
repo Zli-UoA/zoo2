@@ -577,13 +577,16 @@ class MainActivity : ConversationHostActivity() {
                 val selected = pendingDestination?.takeIf { it.share === incoming }
                 LaunchedEffect(selected, cachedDestinations) {
                     val channelId = selected?.channelId ?: return@LaunchedEffect
+                    val channels = startupChannels ?: return@LaunchedEffect
+                    val channel = channels.saved.channels.firstOrNull { it.text("id") == channelId } ?: return@LaunchedEffect
+                    val append = withContext(Dispatchers.IO) { channels.cache.prepareOfflineShare(channel, incoming) }
+                    if (pendingDestination !== selected) return@LaunchedEffect
                     pendingDestination = null
-                    if (shared !== incoming || selected.account != cachedAccount ||
+                    if (shared !== incoming || selected.account != cachedAccount || channels !== startupChannels ||
                         !incoming.sameLogin(this@MainActivity, cachedAccount) ||
                         cachedDestinations.none { section -> section.channels.any { it.id == channelId } }) return@LaunchedEffect
-                    // Use the startup composer's in-memory draft until the session confirms the channel.
                     updateStartupDraft(channelId) { old ->
-                        val text = incoming.appendTo(old.text)
+                        val text = append(old.text)
                         old.copy(text = text, selection = androidx.compose.ui.text.TextRange(text.length))
                     }
                     navigation.navigate("/channels/${channelId.encodeURLParameter()}")

@@ -74,6 +74,26 @@ internal class AndroidChannelCache(private val context: Context, private val acc
         }.map { it.copy(target = null, followActor = null, followActivity = null, reactionContext = null).inboxItem() }
     }
 
+    private fun isEncrypted(channel: Row): Boolean {
+        val id = channel.text("id")
+        return channel.flag("encrypted") || runCatching {
+            val history = AccountCache(context.noBackupFilesDir.resolve("e2ee-channel-history").resolve(directory.name))
+            history.read(encryptedChannelHistoryKey(config))?.let { raw ->
+                json.parseToJsonElement(raw).jsonArray.any { it.jsonPrimitive.content == id }
+            } ?: false
+        }.getOrDefault(true)
+    }
+
+    /** 履歴の読み取りは IO で済ませ、ログインを再確認してから入力欄と保存値を一度に更新する。 */
+    fun prepareOfflineShare(channel: Row, share: IncomingShare): (String) -> String {
+        if (channel.isDmChannel() || isEncrypted(channel)) return share::appendTo
+        val input = accountInputPreferences(context, directory)
+        val id = channel.text("id")
+        return { original ->
+            share.appendTo(original).also { text -> input.edit().replaceDraft(id, text) }
+        }
+    }
+
     fun conversation(
         channel: Row, title: String, users: Map<String, Row>, locale: String, translate: (String) -> String,
     ): AndroidScreen.Conversation {
@@ -84,12 +104,7 @@ internal class AndroidChannelCache(private val context: Context, private val acc
         }.getOrDefault(emptyList()).filter {
             it.text("channel_id") == id && it.text("parent_id").isEmpty() && !it.present("deleted_at")
         }.sortedWith(compareBy({ it.text("created_at") }, { it.text("id") }))
-        val encrypted = channel.flag("encrypted") || runCatching {
-            val history = AccountCache(context.noBackupFilesDir.resolve("e2ee-channel-history").resolve(directory.name))
-            history.read(encryptedChannelHistoryKey(config))?.let { raw ->
-                json.parseToJsonElement(raw).jsonArray.any { it.jsonPrimitive.content == id }
-            } ?: false
-        }.getOrDefault(true)
+        val encrypted = isEncrypted(channel)
         val decrypted = decryptCachedMessages(
             CryptoStoreFiles.android(context, account.server, account.userId), account.userId,
             rows.filter { it.present("ciphertext") },
