@@ -41,19 +41,48 @@ internal class SlackUpload {
     var failure by mutableStateOf<String?>(null)
         private set
 
-    fun start(app: Session, send: suspend () -> Unit) {
-        if (running || !app.canAdminister) return
+    var current by mutableStateOf<Row?>(null)
+        private set
+    var cancelling by mutableStateOf(false)
+        private set
+    private var transfer: Job? = null
+
+    fun cancel(app: Session, id: String) {
+        val job = transfer ?: return
+        if (current?.text("id") != id || cancelling || !app.canAdminister) return
+        cancelling = true
+        app.scope.launch {
+            try {
+                app.api.request("$slackImports/${id.encodeURLParameter()}", "DELETE")
+                job.cancel()
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (error: Exception) {
+                failure = adminError(error, AdminPage.Slack)
+                if ((error as? ApiException)?.status == 403) app.refreshAdmins()
+                completed++
+            } finally {
+                cancelling = false
+            }
+        }
+    }
+
+    fun start(app: Session, send: suspend ((Row) -> Unit) -> Unit) {
+        if (running || cancelling || !app.canAdminister) return
         running = true
         failure = null
         app.scope.launch {
             try {
-                send()
+                transfer = coroutineContext.job
+                send { current = it }
             } catch (cancelled: CancellationException) {
                 throw cancelled
             } catch (error: Exception) {
                 failure = adminError(error, AdminPage.Slack)
                 if ((error as? ApiException)?.status == 403) app.refreshAdmins()
             } finally {
+                current = null
+                transfer = null
                 running = false
                 completed++
             }
@@ -103,8 +132,10 @@ internal class AdminSettings(
     var revision by mutableIntStateOf(0)
         private set
     val upload = platform.slackUpload.takeIf { page == AdminPage.Slack }
-    val enabled get() = upload?.running != true && app.canAdminister && app.env.online && app.env.visible && !loading && !writing
-    val busy get() = !enabled || (page == AdminPage.Topics && registry.saving.value)
+    private val readable get() = app.canAdminister && app.env.online && app.env.visible && !loading && !writing
+    val canRefresh get() = readable && !(page == AdminPage.Topics && registry.saving.value)
+    val enabled get() = canRefresh && upload?.running != true && upload?.cancelling != true
+    val busy get() = !enabled
     private var consumedRevision = 0
     private var refreshPending = false
 
@@ -122,7 +153,7 @@ internal class AdminSettings(
             refreshPending = true
             return
         }
-        if (!enabled) return
+        if (!readable) return
         // 復帰時の権限・テーマは監視側で取得する。手動更新は中断時も再実行しない。
         val requested = revision != consumedRevision
         consumedRevision = revision

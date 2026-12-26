@@ -40,7 +40,7 @@ internal fun AdminContent(model: AdminSettings, colors: AndroidColors, topics: T
     val goBack: () -> Unit = if (mapping) ({ model.selectedImport = null }) else back
     if (mapping) androidx.activity.compose.BackHandler(onBack = goBack)
     PageHeader(page.title { app.t(it) }, colors, onBack = goBack) {
-        UiIconButton(UiIcon.Refresh, app.t("attachments.retry"), colors.foreground, model::refresh, enabled = !model.busy)
+        UiIconButton(UiIcon.Refresh, app.t("attachments.retry"), colors.foreground, model::refresh, enabled = model.canRefresh)
     }
     Text(app.t("settings.scopeWorkspace"), Modifier.padding(horizontal = SettingsDesign.inset), color = colors.secondary)
     val error = model.failure ?: model.upload?.failure ?: when {

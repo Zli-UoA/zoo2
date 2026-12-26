@@ -15,7 +15,7 @@ import zoo.*
 import zoo.Row
 
 /** 署名 URL には Zoo の認証情報を付けず、数 GiB の ZIP も全体をメモリに置かない。 */
-internal suspend fun uploadExport(app: Session, resolver: ContentResolver, http: HttpClient, uri: Uri) {
+internal suspend fun uploadExport(app: Session, resolver: ContentResolver, http: HttpClient, uri: Uri, onCreated: (Row) -> Unit) {
     check(app.canAdminister)
     val (name, size) = withContext(Dispatchers.IO) {
         require(uri.scheme == ContentResolver.SCHEME_CONTENT)
@@ -26,6 +26,7 @@ internal suspend fun uploadExport(app: Session, resolver: ContentResolver, http:
     }
     require(size > 0 && name.endsWith(".zip", ignoreCase = true))
     val created = app.api.request(slackImports, "POST", obj("file_name" to name, "file_size" to size)).jsonObject
+    onCreated(created.nested("import"))
     val url = Url(created.text("upload_url"))
     require(url.protocol == URLProtocol.HTTPS)
     val type = ContentType.parse(created.nested("upload_headers").text("content-type"))

@@ -35,7 +35,7 @@ class AdminSettingsTest {
     private val requests = java.util.concurrent.CopyOnWriteArrayList<String>()
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Unconfined)
     private var blockRead: CompletableDeferred<Unit>? = null
-    private val finishUpload = CompletableDeferred<Unit>()
+    private var finishUpload = CompletableDeferred<Unit>()
     private var failPut = false
     private var conflictOnInstall = false
     private var failAdminRead = false
@@ -56,14 +56,15 @@ class AdminSettingsTest {
             "GET /api/workspace/app-settings" -> """{"unjoined_posts_enabled":true}"""
             "GET /api/home/settings" -> """{"can_manage":true,"ltl_channel_pattern":"^public-.*$"}"""
             "GET /api/integrations/status" -> """[{"id":"slack","name":"Slack","enabled":true,"configured":true,"worker_mode":"dedicated","queue":{"due":2,"capped":false}}]"""
-            "POST /api/admin/slack-imports" -> """{"upload_url":"https://storage.test/export","upload_headers":{"content-type":"application/zip"},"import":{"id":"archive"}}"""
+            "POST /api/admin/slack-imports" -> """{"upload_url":"https://storage.test/export","upload_headers":{"content-type":"application/zip"},"import":{"id":"new","file_name":"new.zip","status":"uploading","created_at":"2026-12-02"}}"""
             "PUT /export" -> {
                 assertEquals("zip", request.body.toByteArray().decodeToString())
                 finishUpload.await()
                 if (failPut) return@MockEngine respondError(HttpStatusCode.BadGateway)
                 ""
             }
-            "POST /api/admin/slack-imports/archive/uploaded" -> "{}"
+            "DELETE /api/admin/slack-imports/new" -> """{"status":"cancelled"}"""
+            "POST /api/admin/slack-imports/new/uploaded" -> "{}"
             "GET /api/admin/slack-imports" -> """{"imports":[{"id":"archive","file_name":"workspace.zip","status":"ready","created_at":"2026-12-01","analysis":{"user_count":2,"channels":[{"slack_channel_id":"C1","name":"dev","suggested_name":"dev","message_count":15,"members":2}]}}]}"""
             "GET /api/apps" -> """[{"id":"calendar","name":"Calendar","status":"pending","description":"予定を通知します","can_manage":true,"revision":7,"manifest":{"transport":"http","event_url":"https://calendar.test/events","redirect_uris":["https://calendar.test/auth","https://calendar.test/mobile"],"scopes":["messages:write.unjoined"]}}]"""
             "POST /api/apps/calendar/actions/install" -> {
@@ -147,7 +148,7 @@ class AdminSettingsTest {
         }
     }
 
-    @Test fun uploadSurvivesLeavingSettingsAndRefreshesOnSuccessAndPutFailure() {
+    @Test fun reopenedUploadShowsHistoryAndSupportsRefreshCancellationAndRetry() {
         val file = File(activity.cacheDir, "preview-files/workspace.zip")
         file.parentFile!!.mkdirs()
         file.writeText("zip")
@@ -171,20 +172,40 @@ class AdminSettingsTest {
         ui.runOnIdle { open = false }
         ui.waitForIdle()
         ui.runOnIdle { open = true }
+        waitForRequest(history, 2)
         ui.onNodeWithText(app.t("slackImport.uploading")).assertIsDisplayed()
+        ui.onNodeWithText("new.zip").assertIsDisplayed()
+        ui.onNodeWithText("workspace.zip").assertIsDisplayed()
+        ui.onNodeWithText(app.t("slackImport.chooseFile")).assertIsNotEnabled()
+        ui.onNodeWithText(app.t("slackImport.title")).assertIsNotEnabled()
+        ui.onNodeWithContentDescription(app.t("attachments.retry")).performClick()
+        waitForRequest(history, 3)
+        val label = app.t("slackImport.cancel")
+        ui.onNode(hasText(label) and isEnabled() and hasClickAction()).performClick()
+        ui.onNode(hasText(label) and hasClickAction() and hasAnyAncestor(isDialog())).performClick()
+        waitForRequest("DELETE /api/admin/slack-imports/new")
+        ui.waitUntil(5000) { !platform.slackUpload.running }
+        waitForRequest(history, 4)
+        ui.onNodeWithText("new.zip").assertDoesNotExist()
+        ui.onNodeWithText("workspace.zip").assertIsDisplayed()
+        assertFalse(requests.any { it.endsWith("/uploaded") })
+        assertNull(platform.slackUpload.failure)
+        finishUpload = CompletableDeferred<Unit>()
+        ui.runOnIdle { platform.uploadSlackExport(app, uri) }
+        waitForRequest("PUT /export", 2)
         ui.runOnIdle { open = false }
         ui.waitForIdle()
         finishUpload.complete(Unit)
-        waitForRequest("POST /api/admin/slack-imports/archive/uploaded")
+        waitForRequest("POST /api/admin/slack-imports/new/uploaded")
         ui.waitUntil(5000) { !platform.slackUpload.running }
-        assertEquals(1, requests.count { it == history })
+        assertEquals(4, requests.count { it == history })
         ui.runOnIdle { open = true }
-        waitForRequest(history, 2)
+        waitForRequest(history, 5)
         ui.runOnIdle {
             failPut = true
             platform.uploadSlackExport(app, uri)
         }
-        waitForRequest(history, 3)
+        waitForRequest(history, 6)
         ui.onNodeWithText(app.t("common.writeError")).assertIsDisplayed()
         assertEquals(1, requests.count { it.endsWith("/uploaded") })
     }

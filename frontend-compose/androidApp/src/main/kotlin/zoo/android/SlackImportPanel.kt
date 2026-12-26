@@ -29,7 +29,10 @@ internal fun SlackImportPanel(model: AdminSettings, colors: AndroidColors, platf
             platform.uploadSlackExport(app, uri)
         }
     }
-    val jobs = model.data?.jsonObject?.array("imports")?.rows().orEmpty()
+    val history = model.data?.jsonObject?.array("imports")?.rows().orEmpty()
+    val upload = platform.slackUpload
+    val current = upload.current
+    val jobs = if (current != null && history.none { it.text("id") == current.text("id") }) listOf(current) + history else history
     val export = model.mapping
     if (export != null) {
         key(model.selectedImport) { MappingEditor(model, colors, export, channels) { model.selectedImport = null } }
@@ -70,12 +73,15 @@ internal fun SlackImportPanel(model: AdminSettings, colors: AndroidColors, platf
             }
             if (status == "failed" || (source && status in setOf("uploading", "ready"))) {
                 val label = app.t(if (source) "slackImport.cancel" else "slackImport.dismiss")
-                TextAction(label, colors, !model.busy, TextActionStyle.Plain, icon = if (source) UiIcon.Delete else UiIcon.Archive) {
+                val sending = status == "uploading" && current?.text("id") == job.text("id")
+                val canCancel = sending && model.canRefresh && !upload.cancelling
+                TextAction(label, colors, !model.busy || canCancel, TextActionStyle.Plain, icon = if (source) UiIcon.Delete else UiIcon.Archive) {
                     confirm = true
                 }
                 if (confirm) AdminConfirm(app, colors, label,
                     if (source) name + "\n" + app.t("slackImport.cancelDescription") else name, source, { confirm = false }) {
-                    model.execute { app.api.request(path, "DELETE"); model.refresh() }
+                    if (sending) upload.cancel(app, job.text("id"))
+                    else model.execute { app.api.request(path, "DELETE"); model.refresh() }
                 }
             }
         }
