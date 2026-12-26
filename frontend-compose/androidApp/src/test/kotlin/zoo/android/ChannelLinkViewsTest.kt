@@ -44,7 +44,10 @@ class ChannelLinkViewsTest {
             obj("id" to "3", "channel_name" to "削除", "deleted_at" to "2026-12-01"),
             obj("id" to "4", "channel_name" to "個人", "is_private" to false, "is_dm" to true),
         )
-        assertEquals(mapOf("開発" to "1", "未参加" to "2"), hashtagChannelNames(channels, setOf("1", "3", "4", "invisible")))
+        val visible = hashtagChannelNames(channels, setOf("1", "3", "4", "invisible"))
+        assertEquals(mapOf("開発" to "1", "未参加" to "2"), visible)
+        val options = zoo.completionOptions(zoo.completionAt("#", 1), emptyList(), emptySet(), visible.keys)
+        assertEquals(visible.keys, options.map { it.name }.toSet())
     }
 
     @Test

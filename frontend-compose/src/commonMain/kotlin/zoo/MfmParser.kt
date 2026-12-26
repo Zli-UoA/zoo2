@@ -11,6 +11,10 @@ private val accountEmoji = Regex(accountEmojiPattern)
 
 fun accountEmojiName(code: String): String? = accountEmoji.matchEntire(code)?.groupValues?.get(1)
 
+internal fun hashtagBoundary(previous: Char?): Boolean =
+    previous == null || previous !in 'a'..'z' && previous !in 'A'..'Z' &&
+        previous !in '0'..'9' && previous !in "@#"
+
 private val atoms = Regex(
     "https?://[^\\s<>]+|$accountEmojiPattern|@[A-Za-z0-9._-]+(?:@[A-Za-z0-9.-]+)?|#[\\p{L}\\p{M}\\p{N}_-]+|:[a-zA-Z0-9_+-]+(?:@[A-Za-z0-9.-]+)?:"
 )
@@ -262,8 +266,7 @@ private class MfmScanner(length: Int) {
                             val boundary = when (kind) {
                                 "mention" -> previous == null || isMentionBoundary(previous)
                                 // MFM は日本語の直後でも # を認識する。名前はサーバーの許可文字まで。
-                                "hashtag" -> (previous == null || previous !in 'a'..'z' && previous !in 'A'..'Z' &&
-                                    previous !in '0'..'9' && previous !in "@#") &&
+                                "hashtag" -> hashtagBoundary(previous) &&
                                     value.drop(1).any { it !in '0'..'9' }
                                 else -> true
                             }
@@ -448,9 +451,10 @@ internal fun leadingUrl(text: String, start: Int = 0): String? {
 
 /**
  * `[文字](` の直後 [start] から始まる行き先の終わり（対応する `)` の位置）。行き先は空白を含まず、丸括弧は対にする。
- * http(s) の URL でないとき、閉じないとき、[step] が打ち切ったときは `null`（リンクではない）。
+ * http(s) の URL でないとき、[step] が打ち切ったときは `null`。閉じ括弧がなければ通常は `null` を返す。
+ * 入力補完ではカーソルまでの文字列を渡し、[allowUnclosed] を指定して閉じる前も行き先として扱う。
  */
-internal fun linkDestinationEnd(text: String, start: Int, step: () -> Boolean): Int? {
+internal fun linkDestinationEnd(text: String, start: Int, allowUnclosed: Boolean = false, step: () -> Boolean): Int? {
     if (!text.startsWith("https://", start) && !text.startsWith("http://", start)) return null
     var parentheses = 1
     for (cursor in start until text.length) {
@@ -459,7 +463,7 @@ internal fun linkDestinationEnd(text: String, start: Int, step: () -> Boolean): 
         if (ch == '(') parentheses++
         if (ch == ')' && --parentheses == 0) return cursor
     }
-    return null
+    return if (allowUnclosed) text.length else null
 }
 
 data class MfmRuby(val base: String, val reading: String)

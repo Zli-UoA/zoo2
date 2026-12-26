@@ -56,6 +56,7 @@ import androidx.compose.ui.layout.Layout
 import androidx.compose.ui.layout.Measurable
 import androidx.compose.ui.layout.Placeable
 import androidx.compose.ui.unit.Constraints
+import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.semantics.CustomAccessibilityAction
 import androidx.compose.ui.semantics.customActions
@@ -72,9 +73,12 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
+import java.text.Collator
+import java.util.Locale
 import zoo.ComposerFormat
 import zoo.applyComposerFormat
 import zoo.codePointCount
+import zoo.text
 
 /** 一覧は全画面表示と送信だけを監視し、本文と選択範囲は入力欄で読む。 */
 interface TimelineInput {
@@ -103,28 +107,132 @@ data class InputState(val text: String = "", override val expanded: Boolean = fa
     override fun current() = this
 }
 
-class MentionCandidates(val users: List<zoo.Row>, val memberIds: Set<String>)
+class MentionCandidates(
+    val users: List<zoo.Row>,
+    val memberIds: Set<String>,
+    val broadcast: Boolean = true,
+    val avatar: (zoo.Row) -> String? = { it.text("avatar_url").ifBlank { null } },
+)
 
-fun InputState.mentionRange(): zoo.CompletionRange? {
-    if (selection?.collapsed == false || '@' !in text) return null
-    return zoo.completionAt(text, selection?.end ?: text.length)?.takeIf { it.kind == "mention" }
-}
-
-// 入力が変わっても実行中の同期処理はすぐに止まらないため、候補の走査は一度に一つに限る。
-private val mentionSearchDispatcher = Dispatchers.Default.limitedParallelism(1)
+private val completionDispatcher = Dispatchers.Default.limitedParallelism(1)
 
 @Composable
-private fun mentionOptions(state: InputState): List<zoo.CompletionOption> {
-    val candidates = state.mentionCandidates ?: return emptyList()
-    val range = remember(state.text, state.selection) { state.mentionRange() } ?: return emptyList()
-    // 参加者が変わったら候補を破棄する。検索中は直前の最大 8 件から今の入力に合う候補を選べるようにする。
-    return key(candidates) {
-        val options by produceState(emptyList<zoo.CompletionOption>(), range.query) {
-            value = withContext(mentionSearchDispatcher) {
-                zoo.completionOptions(range, candidates.users, candidates.memberIds)
+internal fun composerCompletion(
+    field: TextFieldValue, focused: Boolean, candidates: MentionCandidates?, visible: Boolean,
+    change: (TextFieldValue) -> Unit,
+): ComposerCompletion {
+    var dismissed by remember(field.text, field.selection, focused) { mutableStateOf(false) }
+    var selectedOption by remember(field.text, field.selection) { mutableIntStateOf(0) }
+    val range = remember(field.text, field.selection, focused, dismissed) {
+        if (!focused || dismissed || !field.selection.collapsed || field.text.none { it == '@' || it == '#' }) null
+        else zoo.completionAt(field.text, field.selection.end)?.takeIf { it.kind == "mention" || it.kind == "channel" }
+    } ?: return ComposerCompletion()
+    val channel = range.kind == "channel"
+    val hashtags = if (channel) LocalChannelHashtags.current ?: return ComposerCompletion() else null
+    if (!channel && candidates == null) return ComposerCompletion()
+    val locale = if (channel) {
+        val locales = LocalTextStyle.current.localeList
+        if (locales == null || locales.isEmpty()) LocalConfiguration.current.locales[0]
+        else Locale.forLanguageTag(locales[0].toLanguageTag())
+    } else null
+    // 候補の種類・閲覧範囲が変わったら、前の検索結果は表示しない。
+    val options = key(candidates, hashtags, locale) {
+        val results by produceState(emptyList<zoo.CompletionOption>(), range.query) {
+            value = withContext(completionDispatcher) {
+                zoo.completionOptions(range, candidates?.users.orEmpty(), candidates?.memberIds.orEmpty(),
+                    hashtagNames = hashtags?.ids?.keys.orEmpty(),
+                    channelOrder = if (locale == null) naturalOrder<String>() else Comparator<String>(Collator.getInstance(locale)::compare),
+                    broadcast = candidates?.broadcast == true, avatar = candidates?.avatar ?: { null })
             }
         }
-        remember(options, range.query) { zoo.filterMentionOptions(options, range.query) }
+        remember(results, range.query) {
+            if (channel) results.filter { zoo.normalizeQuery(it.name).contains(range.query) }
+            else zoo.filterMentionOptions(results, range.query)
+        }
+    }
+    val activeOption = selectedOption.coerceAtMost(options.lastIndex.coerceAtLeast(0))
+    val pick: (String) -> Unit = { name ->
+        val (text, caret) = zoo.insertCompletion(field.text, range, name)
+        change(TextFieldValue(text, TextRange(caret)))
+    }
+    val keys = Modifier.onPreviewKeyEvent { event ->
+        if (event.type != KeyEventType.KeyDown || field.composition != null || options.isEmpty() || !visible ||
+            event.isCtrlPressed || event.isMetaPressed || event.isShiftPressed || event.isAltPressed
+        ) {
+            false
+        } else when (event.key) {
+            Key.DirectionUp, Key.DirectionDown -> {
+                val step = if (event.key == Key.DirectionDown) 1 else -1
+                selectedOption = (activeOption + step + options.size) % options.size
+                true
+            }
+            Key.Enter, Key.Tab -> {
+                pick(options[activeOption].name)
+                true
+            }
+            Key.Escape -> {
+                dismissed = true
+                true
+            }
+            else -> false
+        }
+    }
+    return ComposerCompletion(keys, options, activeOption, channel, pick) { dismissed = true }
+}
+
+internal class ComposerCompletion(
+    val keys: Modifier = Modifier,
+    private val options: List<zoo.CompletionOption> = emptyList(),
+    private val activeOption: Int = 0,
+    private val channel: Boolean = false,
+    private val pick: (String) -> Unit = {},
+    private val dismiss: () -> Unit = {},
+) {
+    @Composable
+    fun Panel(colors: AndroidColors, suggestionsVisible: Boolean = true) {
+        if (options.isNotEmpty()) {
+            val shape = RoundedCornerShape(8.dp)
+            Row(Modifier.fillMaxWidth().padding(horizontal = PopupDesign.actionGap)
+                .clip(shape).background(colors.quietSurface).border(PopupDesign.border(colors), shape)) {
+                Column(Modifier.weight(1f).heightIn(max = CompletionDesign.maxHeight).padding(CompletionDesign.panelPadding)
+                    .semantics { if (!suggestionsVisible) hideFromAccessibility() }
+                    .verticalScroll(rememberScrollState())) {
+                    options.forEachIndexed { index, option ->
+                        val bringIntoView = remember { BringIntoViewRequester() }
+                        LaunchedEffect(index == activeOption) {
+                            if (index == activeOption) bringIntoView.bringIntoView()
+                        }
+                        Row(
+                            Modifier.fillMaxWidth().heightIn(min = AndroidControlSize.target)
+                                .bringIntoViewRequester(bringIntoView)
+                                .clip(RoundedCornerShape(4.dp))
+                                .background(if (index == activeOption) colors.suggestionSelected else Color.Transparent)
+                                .semantics { selected = index == activeOption }
+                                .clickable(enabled = suggestionsVisible) { pick(option.name) }
+                                .padding(horizontal = 8.dp, vertical = 4.dp),
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            if (!channel) {
+                                when (option.name) {
+                                    "channel", "here" -> UiGlyph(if (option.name == "channel") UiIcon.Groups else UiIcon.Bell,
+                                        colors.secondary, CompletionDesign.avatar)
+                                    else -> TimelineAvatar(option.label, option.avatarUrl, colors, CompletionDesign.avatar)
+                                }
+                            }
+                            Text((if (channel) "#" else "@") + option.name,
+                                color = colors.foreground, fontSize = 14.sp, fontFamily = FontFamily.Monospace,
+                                maxLines = 1, overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis)
+                            if (option.label.isNotBlank() && option.label.removePrefix("@") != option.name) {
+                                Text(option.label, Modifier.weight(1f), color = colors.secondary, fontSize = 14.sp, maxLines = 1,
+                                    overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis)
+                            }
+                        }
+                    }
+                }
+                UiIconButton(UiIcon.Close, androidLabel("common.close", "閉じる"), colors.secondary, dismiss)
+            }
+        }
     }
 }
 
@@ -152,7 +260,6 @@ fun ConversationInput(
     textChanged: (String) -> Unit,
     onTool: (InputTool) -> Unit,
     modifier: Modifier = Modifier,
-    onMention: (String) -> Unit = {},
     onSelection: (TextRange) -> Unit = {},
     onRetryFile: (String) -> Unit = {},
     onRemoveFile: (String) -> Unit = {},
@@ -175,10 +282,6 @@ fun ConversationInput(
         if (state.focusRequest != 0) focusRequester.requestFocus()
     }
     var focused by remember { mutableStateOf(false) }
-    var dismissed by remember(state.text, state.selection) { mutableStateOf(false) }
-    var selectedOption by remember(state.text, state.selection) { mutableIntStateOf(0) }
-    val options = if (focused && !dismissed && value.composition == null) mentionOptions(state) else emptyList()
-    val activeOption = selectedOption.coerceAtMost(options.lastIndex.coerceAtLeast(0))
     var suggestionsVisible by remember { mutableStateOf(false) }
     val full = state.expanded
     var dragDistance by remember(full) { mutableStateOf(0.dp) }
@@ -212,34 +315,14 @@ fun ConversationInput(
             if (it.text != state.text) textChanged(it.text)
             if (state.selection != it.selection) onSelection(it.selection)
         }
+        val completion = composerCompletion(value, focused, state.mentionCandidates, suggestionsVisible, change)
         val highlightTransformation = remember(colors) { ComposerHighlightTransformation(colors) }
         val field: @Composable (Modifier) -> Unit = { placement ->
             BasicTextField(
                 value = value,
                 onValueChange = change,
                 modifier = placement.focusRequester(focusRequester).onFocusChanged { focused = it.isFocused }
-                    .onPreviewKeyEvent { event ->
-                        if (event.type != KeyEventType.KeyDown || value.composition != null || options.isEmpty() || !suggestionsVisible ||
-                            event.isCtrlPressed || event.isMetaPressed || event.isShiftPressed || event.isAltPressed
-                        ) {
-                            false
-                        } else when (event.key) {
-                            Key.DirectionUp, Key.DirectionDown -> {
-                                val step = if (event.key == Key.DirectionDown) 1 else -1
-                                selectedOption = (activeOption + step + options.size) % options.size
-                                true
-                            }
-                            Key.Enter, Key.Tab -> {
-                                onMention(options[activeOption].name)
-                                true
-                            }
-                            Key.Escape -> {
-                                dismissed = true
-                                true
-                            }
-                            else -> false
-                        }
-                    }
+                    .then(completion.keys)
                     .padding(horizontal = 12.dp, vertical = 8.dp),
                 textStyle = LocalTextStyle.current.copy(color = colors.inputText, fontSize = entryTextSize, lineHeight = entryLineHeight),
                 cursorBrush = SolidColor(colors.inputText),
@@ -281,39 +364,7 @@ fun ConversationInput(
                     }
                 },
                 {
-                    if (options.isNotEmpty()) {
-                        val shape = RoundedCornerShape(8.dp)
-                        Column(Modifier.fillMaxWidth().padding(horizontal = 8.dp)
-                            .clip(shape).background(colors.quietSurface)
-                            .border(1.dp, colors.inputBoundary, shape).padding(4.dp)
-                            .semantics { if (!suggestionsVisible) hideFromAccessibility() }
-                            .verticalScroll(rememberScrollState())) {
-                            options.forEachIndexed { index, option ->
-                                val bringIntoView = remember { BringIntoViewRequester() }
-                                LaunchedEffect(index == activeOption) {
-                                    if (index == activeOption) bringIntoView.bringIntoView()
-                                }
-                                Row(
-                                    Modifier.fillMaxWidth().heightIn(min = AndroidControlSize.target)
-                                        .bringIntoViewRequester(bringIntoView)
-                                        .clip(RoundedCornerShape(4.dp))
-                                        .background(if (index == activeOption) colors.suggestionSelected else Color.Transparent)
-                                        .semantics { selected = index == activeOption }
-                                        .clickable(enabled = suggestionsVisible && value.composition == null) { onMention(option.name) }
-                                        .padding(horizontal = 8.dp, vertical = 4.dp),
-                                    horizontalArrangement = Arrangement.spacedBy(8.dp),
-                                    verticalAlignment = Alignment.CenterVertically,
-                                ) {
-                                    Text("@${option.name}", color = colors.foreground, fontSize = 14.sp,
-                                        fontFamily = FontFamily.Monospace)
-                                    if (option.label.isNotBlank() && option.label.removePrefix("@") != option.name) {
-                                        Text(option.label, color = colors.secondary, fontSize = 14.sp, maxLines = 1,
-                                            overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis)
-                                    }
-                                }
-                            }
-                        }
-                    }
+                    completion.Panel(colors, suggestionsVisible)
                 },
                 {
                     val handleAction = if (full) androidLabel("android.composer.shrink", "入力欄を縮める")
@@ -459,9 +510,9 @@ fun ConversationInput(
                 if (remaining == Constraints.Infinity) 192.dp.roundToPx() else spaceAfter(remaining, editorMinimum)
             )
             remaining = spaceAfter(remaining, notices?.height ?: 0)
-            val minimumSuggestionHeight = AndroidControlSize.target.roundToPx() + 8.dp.roundToPx()
+            val minimumSuggestionHeight = AndroidControlSize.target.roundToPx() + 2 * CompletionDesign.panelPadding.roundToPx()
             fun measureSuggestions(height: Int) = if (height >= minimumSuggestionHeight)
-                suggestionsSlot.measureWithin(minOf(height, 192.dp.roundToPx())) else null
+                suggestionsSlot.measureWithin(minOf(height, CompletionDesign.maxHeight.roundToPx())) else null
 
             val suggestions: Placeable?
             val editor: Placeable?

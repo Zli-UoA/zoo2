@@ -2178,13 +2178,6 @@ internal class ConnectedScreenState(
             is AndroidUiAction.ToggleFileSensitive -> if (draftKey !in encryptedFileKeys) {
                 channelFiles[draftKey]?.items?.firstOrNull { it.file.text("id") == action.id }?.let { it.sensitive = !it.sensitive }
             }
-            is AndroidUiAction.Mention -> {
-                val draft = draft(draftKey)
-                draft.mentionRange()?.let { range ->
-                    val (text, caret) = zoo.insertCompletion(draft.text, range, action.name)
-                    putDraft(draftKey, draft.copy(text = text, selection = TextRange(caret)))
-                }
-            }
             AndroidUiAction.RetryNotifications -> app.activityPubNotifications.refresh()
             AndroidUiAction.LoadMoreNotifications -> app.activityPubNotifications.loadMore()
             is AndroidUiAction.ViewedNotification -> inbox.dispatch(action)
