@@ -12,8 +12,10 @@
 | --- | --- | --- |
 | ホーム | [タイムライン](images/android-design/home.png) | 枠を減らした投稿、無彩色の本文面、投稿アイコン |
 | チャンネル | [ライト](images/android-design/rebuild/channels-light.png)・[ダーク](images/android-design/rebuild/channels-dark.png) | ピン留め・参加中・DMは見出しから開閉する。右上の虫眼鏡でチャンネルを探し、＋でチャンネルを作成する。公開は #、非公開は南京錠、暗号化は鍵穴のある南京錠で示す。個人DMには相手のアバターか名前の頭文字を、グループDMには複数人のアイコンを表示する。未読のチャンネル名とDM名は太字にし、ダークでは既読名の明るさを抑える。 |
+| チャンネル一覧の未読メンション | [ライト](images/android-design/rebuild/channels-mentions-light.png)・[ダーク](images/android-design/rebuild/channels-mentions-dark.png) | 「運営」は3件、「開発」は103件で、右端に「3」と「99+」を表示する。通常の未読だけがある「雑談」は太字で示す。 |
 | チャンネル一覧のスレッド | [ライト](images/android-design/rebuild/channels-thread-selected-light.png)・[ダーク](images/android-design/rebuild/channels-thread-selected-dark.png) | フォルダーとチャンネルのツリー線を分け、選択したスレッドの背景を一段下げる。長いタイトルは末尾を省略し、返信数を右端に残す。 |
 | チャンネルフォルダ | [未読あり](images/android-design/rebuild/channels-folder-mixed-dark.png)・[すべて既読](images/android-design/rebuild/channels-folder-read-dark.png) | フォルダ名は通常のチャンネル名と同じ位置に揃える。配下に未読があれば、展開時も折りたたみ時もフォルダ名の色と太さで未読を示す。すべて既読になると、フォルダ名も既読のチャンネル名と同じ表示に戻る。 |
+| 通知バッジ | [下部ナビ](images/android-design/navigation-320-light.png)・[左レール](images/android-design/navigation-600-dark.png) | 未読3件と100件以上の表示 |
 | 通知 | [通知一覧](images/android-design/notifications.png) | 送信者、通知元、抜粋、未読表示 |
 | Bubble・設定 | [Bubble](images/android-design/bubble.png)・[設定トップ](images/android-design/settings.png) | 下部ナビから直接開けるトップ |
 | 投稿詳細・会話・スレッド | [会話](images/android-design/channel-editor-idle.png)・[スレッド](images/android-design/thread.png) | 子画面ではタブを隠し、入力操作は下に置く |

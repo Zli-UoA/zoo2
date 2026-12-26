@@ -202,6 +202,7 @@ data class ChannelItem(
     val groupDm: Boolean = false,
     val isPrivate: Boolean = false,
     val encrypted: Boolean = false,
+    val unreadMentions: Int = 0,
 )
 data class ChannelThreadItem(val id: String, val title: String, val replies: Int)
 enum class ChannelSectionKind { Pinned, Joined, DirectMessages }
@@ -1050,12 +1051,15 @@ val LocalThemeTopicFolderState = staticCompositionLocalOf<ThemeTopicFolderState?
 /** チャンネル一覧の「未読のみ」。一覧と横に並べた一覧で共有し、アプリを閉じるまで保つ（iOS と同じく端末には保存しない）。 */
 private val LocalUnreadOnlyChannels = staticCompositionLocalOf<MutableState<Boolean>?> { null }
 
+// 会話の既読位置にはスレッド返信へのメンションが反映されない。
+private val ChannelItem.hasUnreadActivity: Boolean get() = unread || unreadMentions > 0
+
 /**
  * 「未読のみ」で残す行。ピン留め・参加中・DM のどれでも未読の会話だけを残し、空になった区分は出さない。
  * 作成前のセルフ DM の行は未読にならないので消える。横に並べて開いている会話は、読んでも一覧から消えないよう残す。
  */
 internal fun unreadOnlySections(sections: List<ChannelSection>, keep: Set<String?>): List<ChannelSection> =
-    sections.map { section -> section.copy(channels = section.channels.filter { it.unread || it.id in keep }) }
+    sections.map { section -> section.copy(channels = section.channels.filter { it.hasUnreadActivity || it.id in keep }) }
         .filter { it.channels.isNotEmpty() }
 
 @Composable
@@ -1203,12 +1207,12 @@ fun ColumnScope.ChannelPage(
                             val folderKey = "theme-topic:${entry.topic.prefix}"
                             val folderOpen = themeTopicFolderState?.isOpen(entry.topic.prefix) ?: (folderKey !in collapsedSections)
                             val visibleChannels = if (folderOpen) entry.channels else entry.channels.filter {
-                                it.unread || it.id == screen.openChannelId || (filtering && it.id in keepChannels)
+                                it.hasUnreadActivity || it.id == screen.openChannelId || (filtering && it.id in keepChannels)
                             }
                             item(key = folderKey) {
                                 ChannelSectionHeader(entry.topic.name, colors, folderOpen, onCreateDm = null,
                                     modifier = if (visibleChannels.isNotEmpty()) Modifier.channelConnector(colors, ChannelConnector.Parent) else Modifier,
-                                    icon = UiIcon.Folder, unread = entry.channels.any(ChannelItem::unread),
+                                    icon = UiIcon.Folder, unread = entry.channels.any(ChannelItem::hasUnreadActivity),
                                 ) {
                                     if (themeTopicFolderState != null) {
                                         themeTopicFolderState.setOpen(entry.topic.prefix, !folderOpen)
@@ -1342,12 +1346,19 @@ private fun ChannelTreeRow(
 @Composable
 private fun ChannelListRow(channel: ChannelItem, colors: AndroidColors, selected: Boolean,
     modifier: Modifier = Modifier, onOpen: () -> Unit) {
+    val mentionDescription = if (channel.unreadMentions > 0) {
+        val label = androidLabel("notifications.mentionContext", "メンション")
+        val unread = androidLabel("notifications.unreadStatus", "未読")
+        "${channel.title}, $label, $unread ${channel.unreadMentions}"
+    } else null
     val status = buildList {
-        if (channel.unread) add(androidLabel("notifications.unreadStatus", "未読"))
+        if (channel.unread && mentionDescription == null) add(androidLabel("notifications.unreadStatus", "未読"))
         if (!channel.direct && channel.isPrivate) add(androidLabel("channelLink.privateChannel", "非公開チャンネル"))
         if (channel.encrypted) add(androidLabel("e2ee.badge", "暗号化"))
     }.joinToString(", ")
-    ChannelTreeRow(modifier, colors, selected, onOpen, status = status.ifEmpty { null }) {
+    ChannelTreeRow(
+        modifier, colors, selected, onOpen, status = status.ifEmpty { null }, label = mentionDescription,
+    ) {
         ChannelRowIconSlot {
             when {
                 channel.groupDm -> UiGlyph(UiIcon.Groups, colors.secondary)
@@ -1364,11 +1375,28 @@ private fun ChannelListRow(channel: ChannelItem, colors: AndroidColors, selected
                 }
             }
         }
-        ChannelRowTitle(channel.title, colors, channel.unread, Modifier.weight(1f, fill = false))
-        // 暗号化 DM の印は、名前が省略されても見えるように、名前とは別のアイコンで出す。
-        if (channel.direct && channel.encrypted) {
-            UiGlyph(UiIcon.ChannelLockKeyhole, colors.secondary, iconSize = AndroidControlSize.inlineIcon)
+        Row(Modifier.weight(1f), horizontalArrangement = Arrangement.spacedBy(channelListIconGap),
+            verticalAlignment = Alignment.CenterVertically) {
+            ChannelRowTitle(channel.title, colors, channel.unread, Modifier.weight(1f, fill = false))
+            // 名前が省略されても暗号化 DM の印は名前のすぐ隣に残す。
+            if (channel.direct && channel.encrypted) {
+                UiGlyph(UiIcon.ChannelLockKeyhole, colors.secondary, iconSize = AndroidControlSize.inlineIcon)
+            }
         }
+        if (channel.unreadMentions > 0) ChannelMentionBadge(channel.unreadMentions)
+    }
+}
+
+@Composable
+private fun ChannelMentionBadge(count: Int) {
+    val design = ChannelMentionBadgeDesign
+    Box(
+        Modifier.clearAndSetSemantics {}.sizeIn(minWidth = design.minimum, minHeight = design.minimum)
+            .background(design.background, CircleShape).padding(horizontal = design.horizontalPadding),
+        contentAlignment = Alignment.Center,
+    ) {
+        Text(if (count > 99) "99+" else count.toString(), color = Color.White, fontSize = design.fontSize,
+            lineHeight = design.lineHeight, fontWeight = AndroidWeights.emphasis, maxLines = 1)
     }
 }
 

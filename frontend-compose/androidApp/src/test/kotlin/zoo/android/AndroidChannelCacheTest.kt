@@ -40,6 +40,10 @@ class AndroidChannelCacheTest {
         snapshots.write(shapeCacheKey(config, "channels"), """[{"id":"one","channel_name":"一般"},{"id":"other"}]""")
         snapshots.write(shapeCacheKey(config, "channel_users"), """[{"channel_id":"one","user_id":"me"}]""")
         snapshots.write(shapeCacheKey(config, "users"), """[{"id":"me","display_name":"山田"}]""")
+        snapshots.write(shapeCacheKey(config, "notifications"), """[
+            {"id":"a","channel_id":"one","notification_type":"mention","is_read":false},
+            {"id":"b","channel_id":"one","notification_type":"mention","is_read":true}
+        ]""")
         snapshots.write(channelPinCacheKey(account.server, account.userId), """{"version":3,"pins":["one"]}""")
         snapshots.write(
             shapeCacheKey(config, "messages", mapOf("channel_id" to "one"), onDemand = true),
@@ -54,7 +58,9 @@ class AndroidChannelCacheTest {
 
         val cache = AndroidChannelCache(context, account)
         val list = cache.channels()
-        val sections = list.sections(account, "ja") { it }
+        val notifications = cache.notifications("ja") { key, _ -> key }
+        val sections = list.sections(account, "ja", notifications.mentions) { it }
+        assertEquals(1, sections.flatMap { it.channels }.single().unreadMentions)
         // 接続前の一覧にも、保存したピンの節を出す（通常の一覧からは外れる）。
         assertEquals(listOf("one"), sections.first { it.kind == zoo.android.ui.ChannelSectionKind.Pinned }.channels.map { it.id })
         assertEquals(listOf("one"), sections.flatMap { it.channels }.map { it.id })

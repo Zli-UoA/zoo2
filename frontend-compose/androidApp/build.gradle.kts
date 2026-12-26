@@ -91,6 +91,7 @@ android {
 dependencies {
     implementation(project(":"))
     implementation(project(":core:ui"))
+    implementation("org.jsoup:jsoup:1.22.1")
     implementation("dev.rikka.shizuku:api:13.1.5")
     implementation("dev.rikka.shizuku:provider:13.1.5")
     implementation("androidx.work:work-runtime-ktx:2.10.1")
