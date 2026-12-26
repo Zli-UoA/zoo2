@@ -340,6 +340,7 @@ async fn encrypted_push(
 
 /// 通知から、Web Push で送る内容を作る。メッセージが消えていれば `None`。
 async fn build_payload(
+    android: bool,
     db: &mut toasty::Db,
     notification: &Notification,
 ) -> anyhow::Result<Option<NotificationPayload>> {
@@ -387,6 +388,19 @@ async fn build_payload(
     if channel.encrypted {
         payload.e2ee = encrypted_push(db, notification, &message).await?;
     }
+    if android {
+        match android_preview(db, notification).await {
+            Ok(mut preview) => {
+                if channel.encrypted
+                    && let Some(p) = preview.as_mut()
+                {
+                    p.sender = None;
+                }
+                payload.android_preview = preview;
+            }
+            Err(_) => tracing::warn!("Android push preview unavailable"),
+        }
+    }
     Ok(Some(payload))
 }
 
@@ -396,7 +410,7 @@ pub async fn payload_json(
     db: &mut toasty::Db,
     notification: &Notification,
 ) -> anyhow::Result<Option<serde_json::Value>> {
-    build_payload(db, notification)
+    build_payload(false, db, notification)
         .await?
         .map(serde_json::to_value)
         .transpose()
@@ -439,19 +453,12 @@ async fn deliver(
     }
     let client = push_client()?;
     for notification in notifications {
-        let Some(mut payload) = build_payload(&mut db, &notification).await? else {
+        let Some(mut payload) = build_payload(android.is_some(), &mut db, &notification).await?
+        else {
             continue;
         };
-        if android.is_some() && notification.message_id.is_some() {
-            match android_preview(&mut db, &notification).await {
-                Ok(mut preview) => {
-                    if let Some(p) = preview.as_mut() {
-                        p.reaction.clone_from(&reaction);
-                    }
-                    payload.android_preview = preview;
-                }
-                Err(_) => tracing::warn!("Android push preview unavailable"),
-            }
+        if let Some(p) = payload.android_preview.as_mut() {
+            p.reaction.clone_from(&reaction);
         }
         push_to_user(
             &client,
@@ -636,8 +643,8 @@ impl Source<'_> {
             if !row.as_ref().is_some_and(|r| r["media_allowed"] == true) {
                 data.remove("avatarUrl");
                 data.remove("senderId");
-                data.remove("channelId");
-                data.remove("canReply");
+                // Sensitive plaintext allows replies, just like dedicated delivery.
+                // Eligibility was determined from the channel, independently of media.
                 data.remove("imageId");
             }
         }

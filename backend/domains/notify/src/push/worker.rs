@@ -835,9 +835,11 @@ mod tests {
         let hidden = send(&data);
         assert!(hidden.get("senderId").is_none() && hidden.get("canReply").is_none());
         data["content"] = json!("Post");
+        data["avatar_url"] = Value::Null;
         let plain = send(&data);
         assert!(plain["senderId"].is_string());
         assert_eq!(plain["canReply"], "true");
+        assert!(plain.get("avatarUrl").is_none());
     }
 
     #[test]
