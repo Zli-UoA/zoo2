@@ -12,7 +12,6 @@ import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.text.selection.SelectionContainer
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
-import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Text
 import androidx.compose.runtime.*
 import androidx.compose.runtime.saveable.rememberSaveable
@@ -48,12 +47,13 @@ internal fun SignInRoute(
     restoreLinkPreview: suspend (String) -> Unit,
     error: String,
     homeScroll: HomeScrollState,
-    startupAccount: ShareAccount?,
+    startupChannels: StartupChannels?,
     restoredImages: DecodedImageCache?,
     retry: (() -> Unit)?,
     restoreDiagnostics: String,
     connect: suspend (LoginConnection, (LoginStage) -> Unit) -> Unit,
 ) {
+    val startupAccount = startupChannels?.folders?.account
     val context = LocalContext.current
     val preferences = remember(context) { context.getSharedPreferences("connection", Context.MODE_PRIVATE) }
     val default = LoginConnection.Default
@@ -148,14 +148,8 @@ internal fun SignInRoute(
     val mediaName = remember(dictionary, language) {
         { kind: TimelineMediaKind -> translatedTimelineMediaName(kind) { translateDictionary(dictionary, language, it, emptyMap()) } }
     }
-    val channelCache = remember(context, startupAccount) {
-        startupAccount?.let { AndroidChannelCache(context, it) }
-    }
-    val cachedChannels by key(channelCache) {
-        produceState<CachedChannelList?>(null) {
-            value = withContext(Dispatchers.IO) { channelCache?.channels() }
-        }
-    }
+    val channelCache = startupChannels?.cache
+    val cachedChannels = startupChannels?.saved
     val cachedNotifications by key(channelCache, language) {
         produceState(emptyList<InboxItem>(), dictionary) {
             value = withContext(Dispatchers.IO) {
@@ -237,9 +231,11 @@ internal fun SignInRoute(
             LoginRequiredPage(colors) { sessionActions?.invoke() }
         } else {
             if (selectedPage == TopPage.Channels) {
+                // 保存済みアカウントの判定と読み込み中は、空の一覧を挟まずナビゲーションだけを出す。
+                if (restoring && startupChannels == null && channelId == null) return@StartupNavigation
                 key(startupAccount) {
                     CachedChannels(
-                        startupAccount, channelCache, cachedChannels, channelId, dispatch, draft, startupSends,
+                        startupChannels, channelId, dispatch, draft, startupSends,
                         language = language, colors = colors, loadImage = loadCachedImage, cachedImage = cachedImage,
                         sessionActions = sessionActions,
                     )
@@ -248,7 +244,7 @@ internal fun SignInRoute(
                 NotificationPage(
                     cachedNotifications, foreground = false, colors, nextCursor = null,
                     loadAvatar = { url -> loadCachedImage(TimelineMedia(url, "", TimelineMediaKind.Image, url = url)) },
-                    loadReactions = { emptyList() }, onViewed = {}, onOpen = {}, loadMore = {},
+                    loadReactions = {}, onViewed = {}, onOpen = {}, loadMore = {},
                     loadFailed = false, retry = {}, respond = { _, _, _ -> }, sessionActions = sessionActions,
                 )
             } else if (selectedPage == TopPage.Search) {
@@ -296,7 +292,8 @@ internal fun SignInRoute(
         }
 
         if (showDiagnostics && diagnostics.isNotBlank()) {
-            AlertDialog(
+            ZooDialog(
+                colors,
                 onDismissRequest = { showDiagnostics = false },
                 title = { Text(androidLabel("android.signIn.diagnosticsTitle", "ログインの診断ログ")) },
                 text = {
@@ -322,9 +319,7 @@ internal fun SignInRoute(
 
 @Composable
 private fun ColumnScope.CachedChannels(
-    account: ShareAccount?,
-    cache: AndroidChannelCache?,
-    saved: CachedChannelList?,
+    startup: StartupChannels?,
     channelId: String?,
     dispatch: (AndroidUiAction) -> Unit,
     draft: InputState,
@@ -336,19 +331,17 @@ private fun ColumnScope.CachedChannels(
     sessionActions: (@Composable () -> Unit)?,
 ) {
     val translate = LocalAndroidTranslation.current
+    val account = startup?.folders?.account
+    val cache = startup?.cache
+    val saved = startup?.saved
     val sections = remember(saved, account, language) {
         if (account == null) emptyList() else saved?.sections(account, language) { translate(it, emptyArray()) }.orEmpty()
     }
-    // 接続後と同じく、前回のテーマトピックでフォルダに分け、開閉も同じ保存先を使う。
-    val context = LocalContext.current
-    val folderState = remember(context, account) {
-        account?.let { ThemeTopicFolderState(context.getSharedPreferences("preferences", 0), themeTopicFolderPreferenceKey(it.server, it.userId)) }
-    }
     if (channelId == null) {
         CompositionLocalProvider(LocalTimelineImage provides loadImage, LocalCachedTimelineImage provides cachedImage,
-            LocalThemeTopicFolderState provides folderState) {
+            LocalThemeTopicFolderState provides startup?.folders?.expansion) {
             // 起動直後のキャッシュには未読がないので、「未読のみ」は復元後まで使わせない。
-            ChannelPage(AndroidScreen.Channels(sections, themeTopics = saved?.themeTopics.orEmpty(), unreadReady = false),
+            ChannelPage(AndroidScreen.Channels(sections, themeTopics = startup?.folders?.topics.orEmpty(), unreadReady = false),
                 colors, dispatch, sessionActions = sessionActions)
         }
     } else {

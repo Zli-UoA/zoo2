@@ -6,6 +6,32 @@ class UnifiedNotificationsTest {
     private fun local(id: String, time: String, read: Boolean = false): Row = obj("id" to id, "user_id" to "me", "actor_id" to "alice", "channel_id" to "channel", "message_id" to "message", "notification_type" to "reaction", "is_read" to read, "created_at" to time)
     private fun remote(id: String, time: String, actor: String = "https://peer/alice", read: Boolean = false): Row = obj("id" to id, "actor_id" to actor, "post_id" to "message", "kind" to "like", "is_read" to read, "created_at" to time)
 
+    @Test fun synchronizedBadgeAndLinkFollowReactionRemovalAndMessageDeletion() {
+        val row = local("notice", "2026-10-24T01:00:00Z")
+        fun snapshot(display: String, read: Boolean = false): NotificationDisplay {
+            val notification = kotlinx.serialization.json.JsonObject(row + obj(
+                "display_data" to json.parseToJsonElement(display), "is_read" to read,
+            ))
+            return cachedNotificationDisplays(listOf(notification), emptyList(), { key, _ -> key }, { it }).single()
+        }
+
+        val current = snapshot("""{"message":{"emojis":{"star":{"url":"/star.png"}}},
+            "reactions":[{"user_id":"alice","emoji":":star:"}]}""")
+        assertEquals(NotificationReaction(":star:", "/star.png"), current.reactions.single())
+        assertNull(current.reactionContext)
+        assertEquals(listOf("notice"), current.unreadIds)
+
+        val removed = snapshot("""{"message":{"id":"message"},"reactions":[]}""", read = true)
+        assertTrue(removed.reactions.isEmpty())
+        assertNull(removed.reactionContext)
+        assertFalse(removed.unread)
+        assertNotNull(removed.target)
+
+        val deleted = snapshot("""{"message":null,"reactions":[]}""")
+        assertNull(deleted.target)
+        assertNull(deleted.reactionContext)
+    }
+
     @Test fun interleavesSourcesByMicrosecondsAndKeepsOrderAfterReading() {
         val middle = local("local", "2026-10-24T01:00:00.000002Z")
         val rows = listOf(remote("new", "2026-10-24T01:00:00.000003Z"), remote("old", "2026-10-24T01:00:00.000001Z"))

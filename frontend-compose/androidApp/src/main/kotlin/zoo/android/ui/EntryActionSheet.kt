@@ -71,3 +71,32 @@ internal fun RenoteSheet(entry: TimelineItem, colors: AndroidColors, dismiss: ()
         }
     }
 }
+
+@Composable
+internal fun DeleteEntryDialog(
+    colors: AndroidColors, body: String, status: EntryOperationStatus?, cancel: () -> Unit, delete: () -> Unit,
+) {
+    val sending = status == EntryOperationStatus.Sending
+    ZooDialog(
+        colors, destructive = true, onDismissRequest = { if (!sending) cancel() },
+        title = { Text(androidLabel("android.entry.deleteConfirmTitle", "削除しますか？")) },
+        text = {
+            Column(verticalArrangement = Arrangement.spacedBy(PopupDesign.actionGap)) {
+                Text(body, maxLines = 3, overflow = TextOverflow.Ellipsis)
+                when (status) {
+                    EntryOperationStatus.Sending -> Text(androidLabel("moderation.deleting", "削除中…"))
+                    EntryOperationStatus.Offline -> Text(androidLabel("android.entry.deleteOffline", "接続してから再試行してください"))
+                    EntryOperationStatus.Denied -> Text(androidLabel("android.entry.deleteDenied", "この投稿を削除する権限がありません"))
+                    EntryOperationStatus.Failed -> Text(androidLabel("android.entry.deleteFailed", "削除できませんでした。再試行できます"))
+                    null -> Unit
+                }
+            }
+        },
+        confirmButton = {
+            DialogAction(androidLabel("messages.delete", "削除"), UiIcon.Delete, enabled = !sending, click = delete)
+        },
+        dismissButton = {
+            DialogAction(androidLabel("common.cancel", "キャンセル"), UiIcon.Close, enabled = !sending, click = cancel)
+        },
+    )
+}

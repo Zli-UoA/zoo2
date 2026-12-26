@@ -60,15 +60,22 @@ private class FakePlatform : Platform {
 @OptIn(ExperimentalCoroutinesApi::class)
 class RepositoryTest {
     @Test
-    fun freshNotificationContextRestoresLinkDespiteAnEmptyCachedPreview() = runTest {
+    fun onlyMissingBadgesShareARequestAndRecheckAccessOnResume() = runTest {
         val pendingWrite = CompletableDeferred<Unit>()
-        var contextResponse = """{"message":{"id":"message"},"reactions":[]}"""
+        val responseGate = CompletableDeferred<Unit>()
+        var requests = 0
+        var status = HttpStatusCode.OK
+        var contextResponse = """{"message":{"id":"message"},"reactions":[
+            {"user_id":"bob","emoji":"🚀"},{"user_id":"alice","emoji":"🎉"}]}"""
         val http = HttpClient(MockEngine) {
             engine {
                 dispatcher = StandardTestDispatcher(testScheduler)
                 addHandler { request ->
-                    if (request.url.encodedPath.endsWith("/context")) respond(contextResponse)
-                    else {
+                    if (request.url.encodedPath.endsWith("/context")) {
+                        requests++
+                        responseGate.await()
+                        respond(contextResponse, status)
+                    } else {
                         pendingWrite.await()
                         respond("{}")
                     }
@@ -87,22 +94,124 @@ class RepositoryTest {
                 ))
             }
             runCurrent()
-            val inbox = NotificationInbox(app)
+            val inbox = app.notificationInbox
+            val row = repo.notifications.rows.value.single()
+            val synced = JsonObject(row + obj("display_data" to json.parseToJsonElement(
+                """{"message":{"id":"message"},"reactions":[{"user_id":"alice","emoji":"🌟"}]}""",
+            )))
+            val ready = inbox.snapshot(listOf(synced)).single()
+            ready.reactionContext?.let(inbox::loadReactions)
+            runCurrent()
+            assertEquals("🌟", ready.reactions.single().emoji)
+            assertEquals(0, requests)
+
             val item = inbox.snapshot().single()
             assertNull(item.target)
             val context = assertNotNull(item.reactionContext)
             inbox.loadReactions(context)
-            assertEquals("/channels/channel?message=message", inbox.snapshot().single().target)
-
-            contextResponse = """{"message":null,"reactions":[]}"""
+            runCurrent()
             inbox.loadReactions(context)
-            assertNull(inbox.snapshot().single().target)
+            runCurrent()
+            assertEquals(1, requests)
+            responseGate.complete(Unit)
+            runCurrent()
+            val loaded = inbox.snapshot().single()
+            assertEquals("/channels/channel?message=message", loaded.target)
+            assertEquals("🎉", loaded.reactions.single().emoji)
+            assertNull(loaded.reactionContext)
+            val read = inbox.snapshot(listOf(JsonObject(row + obj("is_read" to true)))).single()
+            assertFalse(read.unread)
+            assertEquals(loaded.reactions, read.reactions)
+            inbox.loadReactions(context)
+            runCurrent()
+            assertEquals(1, requests)
+
+            fun resume() {
+                app.update(app.env.copy(visible = false))
+                app.update(app.env.copy(visible = true))
+                inbox.loadReactions(assertNotNull(inbox.snapshot().single().reactionContext))
+                runCurrent()
+                val unavailable = inbox.snapshot().single()
+                assertNull(unavailable.target)
+                assertTrue(unavailable.reactions.isEmpty())
+                assertNull(unavailable.reactionContext)
+            }
+            contextResponse = """{"message":null,"reactions":[]}"""
+            resume()
+            contextResponse = """{"message":{"id":"message"},"reactions":[]}"""
+            status = HttpStatusCode.Forbidden
+            resume()
+            assertEquals(3, requests)
 
             pendingWrite.complete(Unit)
             runCurrent()
             assertTrue(inbox.snapshot().isEmpty(), "A row removed by sync must not remain in the inbox")
             inbox.loadReactions(context)
-            assertTrue(inbox.snapshot().isEmpty())
+            runCurrent()
+            assertEquals(3, requests)
+        } finally { app.close() }
+    }
+
+    @Test
+    fun deniedNotificationStaysHiddenUntilRevalidationSucceeds() = runTest {
+        val retry = CompletableDeferred<Unit>()
+        var requests = 0
+        val http = HttpClient(MockEngine) {
+            engine {
+                dispatcher = StandardTestDispatcher(testScheduler)
+                addHandler { request ->
+                    if (!request.url.encodedPath.endsWith("/context")) awaitCancellation()
+                    when (++requests) {
+                        1 -> respond("{}", HttpStatusCode.NotFound)
+                        2 -> {
+                            retry.await()
+                            respond("{}", HttpStatusCode.ServiceUnavailable)
+                        }
+                        else -> respond("""{"message":{"id":"message"},"reactions":[]}""")
+                    }
+                }
+            }
+        }
+        val repo = Repository(Config("https://zoo.test", "/shapes", "me", false),
+            FakePlatform(), http, backgroundScope, synchronize = false)
+        val app = Session(repo, backgroundScope, Environment())
+        val inbox = app.notificationInbox
+        fun requestPreview() {
+            inbox.loadReactions(assertNotNull(inbox.snapshot().single().reactionContext))
+            runCurrent()
+        }
+        fun assertHidden() {
+            val item = inbox.snapshot().single()
+            assertNull(item.target)
+            assertNull(item.snippet)
+        }
+        try {
+            backgroundScope.launch {
+                repo.notifications.write(repo.api, "/pending-notification", "POST", row = obj(
+                    "id" to "notice", "user_id" to "me", "actor_id" to "alice",
+                    "channel_id" to "channel", "message_id" to "message", "notification_type" to "reaction",
+                    "created_at" to "2026-11-01T00:00:00Z", "display_data" to obj(), "content" to "preview",
+                ))
+            }
+            runCurrent()
+            requestPreview()
+            assertHidden()
+            app.update(app.env.copy(visible = false))
+            app.update(app.env.copy(visible = true))
+            assertHidden()
+            requestPreview()
+            assertEquals(2, requests)
+            assertHidden()
+            retry.complete(Unit)
+            runCurrent()
+            assertHidden()
+
+            advanceTimeBy(5.seconds)
+            runCurrent()
+            requestPreview()
+            val restored = inbox.snapshot().single()
+            assertEquals("/channels/channel?message=message", restored.target)
+            assertEquals("preview", restored.snippet)
         } finally { app.close() }
     }
 
@@ -679,7 +788,11 @@ class RepositoryTest {
     }
 
     @Test
-    fun mustRefetchHidesMembershipsFromTheOldShapeUntilTheRefetchCatchesUp() = runTest {
+    fun mustRefetchKeepsOnlyTheChannelListUntilAnEmptySnapshotCatchesUp() = runTest {
+        for (name in listOf("channels", "channel_users")) checkChannelListRefetch(name)
+    }
+
+    private suspend fun TestScope.checkChannelListRefetch(name: String) {
         val catchUp = CompletableDeferred<Unit>()
         val invalidate = CompletableDeferred<Unit>()
         var invalidated = false
@@ -690,38 +803,40 @@ class RepositoryTest {
             "electric-schema" to listOf("{}"),
             "content-type" to listOf("application/json"),
         )
-        val membership = """{"key":"m1","value":{"user_id":"alice","channel_id":"private"},"headers":{"operation":"insert"}}"""
+        val value = if (name == "channels") """{"id":"private","channel_name":"dev_api"}"""
+            else """{"user_id":"alice","channel_id":"private"}"""
+        val insert = """{"key":"m1","value":$value,"headers":{"operation":"insert"}}"""
         val http = HttpClient(MockEngine) {
             engine {
                 dispatcher = StandardTestDispatcher(testScheduler)
                 addHandler { request ->
-                    if (request.url.encodedPath != "/api/shapes/channel_users") awaitCancellation()
+                    if (request.url.encodedPath != "/api/shapes/$name") awaitCancellation()
                     val parameters = request.url.parameters
                     val live = parameters["live"] == "true" || parameters["live_sse"] == "true"
                     when {
                         // 最初の Shape。live に進んだら、サーバーが取り直し（409 = must-refetch）を求める。
-                        parameters["handle"] != "members-2" && live -> {
+                        parameters["handle"] != "refetch-$name-2" && live -> {
                             if (invalidated) awaitCancellation()
                             invalidate.await()
                             invalidated = true
-                            respond("[]", HttpStatusCode.Conflict, headersOf("electric-handle", "members-2"))
+                            respond("[]", HttpStatusCode.Conflict, headersOf("electric-handle", "refetch-$name-2"))
                         }
-                        parameters["handle"] != "members-2" -> respond(
-                            """[$membership,{"headers":{"control":"up-to-date"}}]""", headers = headers("members", "1_0"))
+                        parameters["handle"] != "refetch-$name-2" -> respond(
+                            """[$insert,{"headers":{"control":"up-to-date"}}]""", headers = headers("refetch-$name", "1_0"))
                         live -> awaitCancellation()
                         else -> {
                             // 取り直した Shape では外れている。届くまで待たせる。
                             catchUp.await()
-                            respond("""[{"headers":{"control":"up-to-date"}}]""", headers = headers("members-2", "2_0"))
+                            respond("""[{"headers":{"control":"up-to-date"}}]""", headers = headers("refetch-$name-2", "2_0"))
                         }
                     }
                 }
             }
         }
-        val table = SyncedTable("channel_users", config, FakePlatform(), http, backgroundScope, streamOptions = options)
+        val table = SyncedTable(name, config, FakePlatform(), http, backgroundScope, streamOptions = options)
         try {
             val synced = table.connectionRows.first { it != null }
-            assertEquals(listOf("private"), synced?.map { it.text("channel_id") })
+            assertEquals(listOf(json.parseToJsonElement(value).jsonObject), synced)
 
             // 取り直しの間は、直前の Shape の参加情報を今のものとして出さない。
             invalidate.complete(Unit)
@@ -729,9 +844,13 @@ class RepositoryTest {
             runCurrent()
             assertTrue(invalidated)
             assertNull(table.connectionRows.value)
+            assertTrue(table.rows.value.isEmpty())
+            assertEquals(synced, table.channelListRows.value)
 
             catchUp.complete(Unit)
             assertEquals(emptyList(), table.connectionRows.first { it != null })
+            runCurrent()
+            assertTrue(table.channelListRows.value.isEmpty())
         } finally {
             table.close()
             http.close()

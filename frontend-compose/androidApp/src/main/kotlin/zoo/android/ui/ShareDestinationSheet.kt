@@ -84,7 +84,7 @@ internal fun ShareDestinationSheet(
                 }
             }
             if (searchable) stickyHeader(key = "search") {
-                Column(Modifier.fillMaxWidth().background(colors.background)) {
+                Column(Modifier.fillMaxWidth().background(colors.sheetSurface)) {
                     SearchInput(query, {
                         state.query = it
                         list.requestScrollToItem(1)

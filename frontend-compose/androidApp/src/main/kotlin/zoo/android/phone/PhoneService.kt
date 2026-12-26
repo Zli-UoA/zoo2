@@ -9,9 +9,9 @@ import android.graphics.drawable.Icon
 import android.net.Uri
 import android.os.Build
 import androidx.annotation.RequiresApi
-import works.zli.zoo.R
 import zoo.android.MainActivity
 import zoo.android.PushBinding
+import zoo.android.zooNotification
 import zoo.phone.PhoneCall
 
 internal const val INCOMING_NOTIFICATION = 604
@@ -53,8 +53,7 @@ class PhoneService : Service() {
                 CALL_CHANNEL, "Zoo", NotificationManager.IMPORTANCE_LOW,
             ))
         }
-        val builder = Notification.Builder(this, CALL_CHANNEL)
-            .setSmallIcon(R.drawable.ic_notification)
+        val builder = zooNotification(this, CALL_CHANNEL)
             .setContentTitle("Zoo")
             .setCategory(Notification.CATEGORY_CALL)
             .setGroup("zoo.phone.starting")
@@ -146,8 +145,7 @@ private fun action(label: String, intent: PendingIntent) =
     Notification.Action.Builder(null as Icon?, label, intent).build()
 
 private fun callNotification(context: Context, host: AndroidPhoneHost, call: PhoneCall, channel: String) =
-    Notification.Builder(context, channel)
-        .setSmallIcon(R.drawable.ic_notification)
+    zooNotification(context, channel)
         .setContentTitle(call.presentationLabel.ifBlank { "Zoo" })
         .setContentText(host.app.t("sip.status.${call.status}"))
         .setContentIntent(callActivity(context, host, call.id, "OPEN"))
@@ -155,7 +153,7 @@ private fun callNotification(context: Context, host: AndroidPhoneHost, call: Pho
         .setOngoing(true)
         .setOnlyAlertOnce(true)
         .setVisibility(Notification.VISIBILITY_PRIVATE)
-        .setPublicVersion(Notification.Builder(context, channel).setSmallIcon(R.drawable.ic_notification)
+        .setPublicVersion(zooNotification(context, channel)
             .setContentTitle("Zoo").setContentText(host.app.t("sip.title")).build())
 
 private fun callIntent(context: Context, component: Class<*>, host: AndroidPhoneHost, id: String, action: String) =

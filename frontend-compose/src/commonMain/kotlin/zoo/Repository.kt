@@ -55,6 +55,7 @@ class ZooApi(val config: Config, val platform: Platform, private val http: HttpC
         beforeSend: (suspend () -> Unit)? = null,
         /** 条件付きGET。`If-None-Match` を送り、304 は失敗にせず `JsonNull` で返す。 */
         ifNoneMatch: String? = null,
+        onNoStore: (() -> Unit)? = null,
         /** 応答のステータスと ETag を受け取る。 */
         onResponse: ((status: Int, etag: String?) -> Unit)? = null,
     ): JsonElement {
@@ -81,6 +82,9 @@ class ZooApi(val config: Config, val platform: Platform, private val http: HttpC
                 if (failure is Exception) throw failure
                 throw IllegalStateException("HTTP transport failed", failure)
             }
+        if (onNoStore != null && response.headers.getAll(HttpHeaders.CacheControl).orEmpty().any { line ->
+                line.split(',').any { it.substringBefore('=').trim().equals("no-store", ignoreCase = true) }
+            }) onNoStore()
         onResponse?.invoke(response.status.value, response.headers["ETag"])
         if (response.status.value == 304 && ifNoneMatch != null) return JsonNull
         if (response.status.value !in 200..299)
@@ -368,16 +372,22 @@ class SyncedTable(
     val synchronizedRows: StateFlow<List<Row>?> = successfulSnapshot.asStateFlow()
     private val optimistic = MutableStateFlow<Map<String, Row?>>(emptyMap())
     val optimisticChanges = optimistic.asStateFlow()
-    val rows =
-        combine(serverRows, optimistic) { rows, pending ->
+    private fun withOptimisticChanges(source: StateFlow<List<Row>>) =
+        combine(source, optimistic) { rows, pending ->
                 val merged = rows.associateBy(::rowKey).toMutableMap()
                 pending.forEach { (key, row) ->
                     if (row == null) merged.remove(key) else merged[key] = row
                 }
                 merged.values.toList()
             }
-            .stateIn(tableScope, SharingStarted.Eagerly, initialRows)
-    val loading = MutableStateFlow(true)
+            .stateIn(tableScope, SharingStarted.Eagerly, source.value)
+    val rows = withOptimisticChanges(serverRows)
+    // 409 で同期用の行を消しても、一覧だけは取り直しが終わるまで直前の行を使う。
+    private val listSnapshot = if (!onDemand && (name == "channels" || name == "channel_users"))
+        MutableStateFlow(initialRows) else null
+    /** チャンネル一覧の表示専用。参加確認には connectionRows を使う。 */
+    val channelListRows = listSnapshot?.let(::withOptimisticChanges) ?: rows
+    val loading = MutableStateFlow(onDemand || initialRows.isEmpty())
     val error = MutableStateFlow<Throwable?>(null)
     private val initialSyncCompleted = MutableStateFlow(false)
     val initialSyncReady: StateFlow<Boolean> = initialSyncCompleted.asStateFlow()
@@ -732,6 +742,7 @@ class SyncedTable(
                         cachedPage.value = cache.page
                     } else {
                         serverRows.value = value.jsonArray.map { it.jsonObject }
+                        listSnapshot?.value = serverRows.value
                     }
                     loading.value = false
                 }
@@ -827,6 +838,7 @@ class SyncedTable(
             fun acceptSnapshot(rows: List<Row>) {
                 if (onDemand) cachedPage.value = null
                 serverRows.value = rows
+                listSnapshot?.value = rows
                 error.value = null
                 loading.value = false
                 if (onDemand) {
@@ -1151,11 +1163,14 @@ class Repository(
     private val http: HttpClient,
     private val scope: CoroutineScope,
     private val synchronize: Boolean = true,
+    initialChannels: List<Row> = emptyList(),
+    initialUsers: List<Row> = emptyList(),
+    initialMembers: List<Row> = emptyList(),
 ) {
     val api = ZooApi(config, platform, http)
-    val channels = SyncedTable("channels", config, platform, http, scope, synchronize = synchronize)
-    val users = SyncedTable("users", config, platform, http, scope, synchronize = synchronize)
-    val members = SyncedTable("channel_users", config, platform, http, scope, synchronize = synchronize)
+    val channels = SyncedTable("channels", config, platform, http, scope, synchronize = synchronize, initialRows = initialChannels)
+    val users = SyncedTable("users", config, platform, http, scope, synchronize = synchronize, initialRows = initialUsers)
+    val members = SyncedTable("channel_users", config, platform, http, scope, synchronize = synchronize, initialRows = initialMembers)
     val notificationSettings = SyncedTable("channel_notification_settings", config, platform, http, scope, synchronize = synchronize)
     val notifications = SyncedTable("notifications", config, platform, http, scope, synchronize = synchronize)
     private val dynamic = mutableMapOf<Pair<String, String>, SyncedTable>()

@@ -87,6 +87,7 @@ class EncryptedChatCaptureTest {
         activity.setContent {
             AndroidScreens(dmScreen, dark = false, foreground = true, dispatch = {}, photo = { _, _ -> })
             EncryptDmConfirmDialog(
+                colors = zoo.android.ui.AndroidColors(false),
                 title = t("e2ee.convert.titleDm"),
                 description = t("e2ee.convert.description"),
                 points = listOf(

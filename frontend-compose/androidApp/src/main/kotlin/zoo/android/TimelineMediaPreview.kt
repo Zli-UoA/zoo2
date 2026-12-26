@@ -3,7 +3,6 @@ package zoo.android
 import android.widget.MediaController
 import android.widget.VideoView
 import androidx.compose.foundation.layout.*
-import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Text
 import androidx.compose.runtime.*
@@ -229,10 +228,10 @@ internal fun TimelineVideoPreview(
             failed = true
         }
     }
-    AlertDialog(
+    ZooDialog(
+        colors,
         onDismissRequest = dismiss,
         title = { Text(media.name, color = colors.foreground) },
-        containerColor = colors.background,
         text = {
             Box(Modifier.fillMaxWidth().heightIn(min = 80.dp, max = 340.dp), contentAlignment = Alignment.Center) {
                 val file = video

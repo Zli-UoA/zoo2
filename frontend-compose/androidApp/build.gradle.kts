@@ -176,7 +176,8 @@ val prepareRobolectricSdks by tasks.registering(Sync::class) {
 }
 
 tasks.withType<Test>().configureEach {
-    // Capture tests write PNGs outside Gradle's standard test outputs.
+    // Missing captures must invalidate the local up-to-date check as well.
+    if (name == "testDebugUnitTest") outputs.dir(layout.buildDirectory.dir("reports/ui"))
     outputs.doNotCacheIf("CI uploads UI captures written by the tests") { true }
     dependsOn(prepareRobolectricSdks)
     inputs.dir(robolectricSdkDirectory).withPathSensitivity(PathSensitivity.RELATIVE)
@@ -211,16 +212,28 @@ val phoneEngine = layout.buildDirectory.dir("generated/phone-engine")
 val buildAndroidPhone by tasks.registering(Exec::class) {
     val frontend = rootDir.resolve("../frontend")
     inputs.files(
-        fileTree(frontend.resolve("src/android-phone")),
-        fileTree(frontend.resolve("src/lib/call")),
+        fileTree(frontend) { include("src/android-phone/**", "src/lib/call/**") },
         frontend.resolve("vite.android-phone.config.ts"),
         frontend.resolve("scripts/android-phone-smoke.mjs"),
         frontend.resolve("package.json"),
         frontend.resolve("pnpm-lock.yaml"),
         frontend.resolve("pnpm-workspace.yaml"),
         frontend.resolve("tsconfig.json"),
-    )
+    ).withPathSensitivity(PathSensitivity.RELATIVE)
+    for (tool in listOf("node", "pnpm")) {
+        inputs.property(tool, providers.exec {
+            workingDir(frontend)
+            commandLine(tool, "--version")
+        }.standardOutput.asText)
+    }
+    inputs.property("os", System.getProperty("os.name"))
+    inputs.property("arch", System.getProperty("os.arch"))
     outputs.dir(phoneEngine)
+    outputs.cacheIf { true }
+    // Only pass the environment needed to find the package manager and its tools.
+    setEnvironment(listOf("HOME", "PATH", "VOLTA_HOME", "PNPM_HOME", "COREPACK_HOME").mapNotNull { key ->
+        providers.environmentVariable(key).orNull?.let { key to it }
+    }.toMap())
     workingDir(frontend)
     commandLine("pnpm", "build:android-phone")
 }
