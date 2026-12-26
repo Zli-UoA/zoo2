@@ -2,6 +2,12 @@ package zoo.android
 
 import zoo.*
 
+internal fun unreadMentionsByChannel(rows: List<Row>): Map<String, Int> = rows.asSequence()
+    .filter { it.text("notification_type") == "mention" && !it.flag("is_read") }
+    .map { it.text("channel_id") }
+    .filter { it.isNotBlank() }
+    .groupingBy { it }.eachCount()
+
 /** The first synchronized snapshot is history; later unseen IDs are new arrivals. */
 internal class NotificationInbox {
     private val seen = mutableSetOf<String>()

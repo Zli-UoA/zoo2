@@ -226,11 +226,13 @@ suspend fun fetchEncryptedAttachment(
     cipher: AttachmentCipher,
     info: JsonObject,
     cache: DecryptedAttachmentCache? = null,
+    maxBytes: Long? = null,
 ): ByteArray {
+    if (maxBytes != null) require(info.getValue("size").jsonPrimitive.long in 0..maxBytes)
     val id = info.text("attachment_id")
     val revision = cache?.begin(id) ?: 0L
     try {
-        return fetchEncryptedAttachment(api, cipher, info, cache, id, revision)
+        return fetchEncryptedAttachment(api, cipher, info, cache, id, revision, maxBytes)
     } finally {
         cache?.end(id)
     }
@@ -243,6 +245,7 @@ private suspend fun fetchEncryptedAttachment(
     cache: DecryptedAttachmentCache?,
     id: String,
     revision: Long,
+    maxBytes: Long?,
 ): ByteArray {
     val url =
         try {
@@ -254,7 +257,8 @@ private suspend fun fetchEncryptedAttachment(
         }
     val key = decryptedAttachmentKey(info)
     cache?.get(key)?.let { return it }
-    val ciphertext = api.getBytes(url)
+    // AES-CTR の暗号文は平文と同じ長さ。復号前にも上限を適用する。
+    val ciphertext = if (maxBytes == null) api.getBytes(url) else api.getBytes(url, maxBytes)
     val plaintext = cipher.decrypt(info.getValue("file").jsonObject, ciphertext)
     check(plaintext.size.toLong() == info.getValue("size").jsonPrimitive.long) {
         "attachment size mismatch"
