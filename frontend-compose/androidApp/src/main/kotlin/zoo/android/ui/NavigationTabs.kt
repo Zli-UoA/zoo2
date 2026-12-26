@@ -50,11 +50,13 @@ internal data class NavigationTabs(
         fun restore(order: String?, hidden: Set<String>, start: String?): NavigationTabs {
             val movable = TopPage.entries - TopPage.Settings
             val byName = movable.associateBy { it.name }
-            return NavigationTabs(
+            val tabs = NavigationTabs(
                 order = (order.orEmpty().split(',').mapNotNull(byName::get) + movable).distinct(),
                 hidden = hidden.mapNotNull(byName::get).toSet(),
-                start = TopPage.entries.find { it.name == start } ?: TopPage.Home,
             )
+            if (start == null) return tabs
+            val selected = TopPage.entries.find { it.name == start } ?: tabs.visible(homeVisible = true).first()
+            return tabs.copy(start = selected)
         }
     }
 }

@@ -119,11 +119,14 @@ internal const val HOME_VISIBLE_PREFERENCE = "zoo.home.visible"
 internal fun homeVisible(context: android.content.Context): Boolean =
     context.getSharedPreferences("preferences", android.content.Context.MODE_PRIVATE).getBoolean(HOME_VISIBLE_PREFERENCE, true)
 
-internal fun android.content.SharedPreferences.navigationTabs() = NavigationTabs.restore(
-    getString("navigation-order", null),
-    getStringSet("navigation-hidden", null).orEmpty(),
-    getString("navigation-start", null),
-)
+internal fun android.content.SharedPreferences.navigationTabs(): NavigationTabs {
+    val values = all
+    return NavigationTabs.restore(
+        values["navigation-order"] as? String,
+        (values["navigation-hidden"] as? Set<*>)?.filterIsInstance<String>()?.toSet().orEmpty(),
+        values["navigation-start"] as? String,
+    )
+}
 
 private fun readInstanceColors(context: android.content.Context, account: ShareAccount): Map<String, Int> {
     val cache = AccountCache(accountCacheDirectory(context, account.server, account.userId))

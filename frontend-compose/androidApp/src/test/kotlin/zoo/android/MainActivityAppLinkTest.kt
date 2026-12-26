@@ -31,6 +31,18 @@ class MainActivityAppLinkTest {
     private val server = "https://zoo.example"
     private fun view(url: String) = Intent(Intent.ACTION_VIEW, Uri.parse(url))
 
+    @Test fun invalidPreferenceTypesDoNotDiscardValidTabOrder() {
+        val prefs = org.robolectric.RuntimeEnvironment.getApplication().getSharedPreferences("preferences", 0)
+        prefs.edit().putString("navigation-order", "Search,Channels,Home")
+            .putString("navigation-hidden", "Bubble").putString("navigation-start", "Removed").commit()
+        assertEquals(TopPage.Search, prefs.navigationTabs().initial(true))
+        prefs.edit().remove("navigation-start").commit()
+        assertEquals(TopPage.Home, prefs.navigationTabs().initial(true))
+        prefs.edit().putInt("navigation-order", 1).putBoolean("navigation-start", true)
+            .putStringSet("navigation-hidden", setOf("Home")).commit()
+        assertEquals(TopPage.Channels, prefs.navigationTabs().initial(true))
+    }
+
     @Test fun newerNavigationCancelsTheWaitingDirectShare() = runTest {
         val controller = Robolectric.buildActivity(MainActivity::class.java).create()
         val activity = controller.get()
