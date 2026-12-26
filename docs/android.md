@@ -126,9 +126,13 @@ Homeのタイムライン選択には横スクロール可能なタブ、更新�
 
 `testDebugUnitTest` はRobolectricのCompose UIテストも実行します。
 320dpと600dpのナビゲーション、明暗テーマ、文字倍率180%での日本語入力、タッチ領域と無効状態、
-エラーからの再試行を検査します。キャプチャは `frontend-compose/build/reports/ui/` に保存し、
-CIの `zoo-android-test-reports` artifactにテストレポートと一緒に収録します。
-`ui-preview` のキャプチャのうちmainと違うものは、PRのコメントに自動で貼ります（[CIの画像をPRに貼る](pr-images.md)）。
+エラーからの再試行を検査します。キャプチャの保存先はモジュールごとに異なります。
+
+- `:androidApp` は `frontend-compose/androidApp/build/reports/ui/`
+- `:ui-preview` は `frontend-compose/ui-preview/build/reports/android-ui/`
+
+CI は両方のキャプチャをテストレポートと一緒に `zoo-android-test-reports` artifact に収録します。
+main と異なるキャプチャは、PRのコメントに自動で貼ります（[CIの画像をPRに貼る](pr-images.md)）。
 キャプチャは確認用で、自動の画像差分判定や実機のTalkBack検証ではありません。
 
 ### MFM 本文
