@@ -96,7 +96,7 @@ SSEは未確定バッチの64MiBまたは10,000イベント超過でフォール
 | 公開チャンネルへの参加 | `POST /api/channels/{id}/join` |
 | アプリ内通知 | `GET /api/shapes/notifications`、`GET /api/activitypub/notifications` |
 | 通知の既読 | `POST /api/notifications/read`、`POST /api/notifications/read-all` |
-| ホームの連合先プロフィール | 投稿者名を押したときに `GET /api/activitypub/accounts?actor=…` を 1 回呼び、表示名と自己紹介で同じ絵文字を利用する |
+| ホームの連合先プロフィール | 投稿者名を押したときに `GET /api/activitypub/accounts?actor=…` を 1 回呼び、表示名と自己紹介で同じ絵文字を利用する。閉じると取得をキャンセルする。画像の 404・410、連合プロキシの `unsupported_federated_image`、デコード不能・サイズ超過はキャッシュ項目が残る限り再試行しない |
 | 公開プロフィールの表示・編集 | `GET /api/activitypub/profile`、`PUT /api/activitypub/profile` |
 | 送信・返信 | `POST /api/messages` |
 | 編集・削除 | `PATCH /api/messages/{id}`、`DELETE /api/messages/{id}` |

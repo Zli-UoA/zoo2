@@ -24,6 +24,7 @@ final class RemoteImageState {
     @ObservationIgnored fileprivate var digest: Data?
     @ObservationIgnored fileprivate var hasValidators = false
     @ObservationIgnored fileprivate var refreshAfter: TimeInterval = 0
+    /// 恒久エラーはこのキャッシュ項目の寿命まで再試行しない。
     fileprivate var retryAfter: TimeInterval?
     @ObservationIgnored fileprivate var inlineThumbnail: (height: CGFloat, image: UIImage)?
 
@@ -180,6 +181,7 @@ final class RemoteImageStore {
                 for url in displayed.keys { group.addTask { await self.load(url, policy: policy, redirects: redirects) } }
             }
             if policy == .cachedOnly { return }
+            guard displayed.values.contains(where: { $0.retryAfter != .infinity }) else { return }
             do { try await sleep(nextLoadDelay(for: displayed, policy: policy)) }
             catch { return }
         }
@@ -231,6 +233,8 @@ final class RemoteImageStore {
             // ディスクの空き容量不足でも、取得済み画像の表示は続ける。
             try? await disk.store(RemoteImageData(bytes: bytes, checkedAt: checkedAt, validators: validators,
                                                  bodyDigest: state.digest), for: url, namespace: namespace)
+        } catch is PermanentImageError {
+            if active, !Task.isCancelled { state.retryAfter = .infinity }
         } catch {
             if active, !Task.isCancelled { state.retryAfter = uptime() + 30 }
         }
@@ -267,6 +271,8 @@ final class RemoteImageStore {
             url.user == nil && url.password == nil && url.absoluteString.utf8.count <= 4096
     }
 
+    private enum PermanentImageError: Error { case missing, invalidImage }
+
     private struct Decoded: Sendable { let image: UIImage; let digest: Data }
 
     @concurrent private static func decode(_ bytes: Data) async throws -> Decoded {
@@ -279,7 +285,7 @@ final class RemoteImageStore {
                 kCGImageSourceCreateThumbnailWithTransform: true,
                 kCGImageSourceThumbnailMaxPixelSize: 512,
                 kCGImageSourceShouldCacheImmediately: true
-              ] as CFDictionary) else { throw ZooError.invalidResponse }
+              ] as CFDictionary) else { throw PermanentImageError.invalidImage }
         return Decoded(image: UIImage(cgImage: image), digest: Data(SHA256.hash(data: bytes)))
     }
 
@@ -306,12 +312,21 @@ final class RemoteImageStore {
                 continue
             }
             if response.statusCode == 304, let conditional { return (nil, conditional) }
-            guard (200..<300).contains(response.statusCode), response.expectedContentLength <= maximumImageBytes else {
-                throw ZooError.invalidResponse
+            if response.statusCode == 404 || response.statusCode == 410 { throw PermanentImageError.missing }
+            // Zoo は連合先で消えた画像も 502 で返す。一時的なゲートウェイ障害とは応答コードで区別する。
+            if response.statusCode == 502, response.expectedContentLength <= 4096 {
+                var body = Data()
+                for try await byte in bytes.prefix(4096) { body.append(byte) }
+                if let error = try? JSONSerialization.jsonObject(with: body) as? [String: Any],
+                   error["code"] as? String == "unsupported_federated_image" {
+                    throw PermanentImageError.missing
+                }
             }
+            guard (200..<300).contains(response.statusCode) else { throw ZooError.invalidResponse }
+            guard response.expectedContentLength <= maximumImageBytes else { throw PermanentImageError.invalidImage }
             var data = Data()
             for try await byte in bytes {
-                if data.count >= maximumImageBytes { throw ZooError.invalidResponse }
+                if data.count >= maximumImageBytes { throw PermanentImageError.invalidImage }
                 data.append(byte)
             }
             try Task.checkCancellation()
