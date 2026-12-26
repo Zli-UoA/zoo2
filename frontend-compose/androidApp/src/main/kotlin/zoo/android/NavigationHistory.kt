@@ -7,6 +7,7 @@ import zoo.ChannelLinkTarget
 import zoo.channelLinkDestination
 import zoo.Environment
 import zoo.Row
+import zoo.SyncedTable
 import zoo.channelIdFromPath
 import zoo.linkedThread
 import zoo.obj
@@ -26,6 +27,11 @@ internal class NavigationHistory(initialPath: String = "/home", val conversation
     ) {
         // 戻ったときに投稿リンクを再実行しないよう、最新へ移動した要求だけをこの項目に残す。
         fun unreadVisit() = UnreadVisit(latestRequest)
+
+        // 退避した投稿の更新で Entry をコピーしても、同じ履歴項目の未読表示は維持する。
+        @Composable
+        fun rememberUnreadVisit(messageTable: SyncedTable?) =
+            remember(messageTable, latestRequest) { unreadVisit() }
 
         fun atIndex(index: Int) = copy(state = JsonObject(state + obj("__TSR_index" to index)))
     }

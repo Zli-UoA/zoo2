@@ -73,6 +73,28 @@ class PredictiveBackTest {
     }
 
     @Test
+    fun updatingSavedFeedKeepsTheUnreadWindowUntilTheNextVisit() {
+        val navigation = NavigationHistory()
+        navigation.openHashtag("dev", "post", listOf(ConnectedScreenState.FeedOrigin.Surface("post")))
+        lateinit var visit: UnreadVisit
+        activity.setContent { visit = navigation.current.rememberUnreadVisit(null) }
+        val original = ui.runOnIdle {
+            visit.id = "jump"
+            navigation.updateSavedFeeds { null }
+            visit
+        }
+        ui.runOnIdle {
+            assertSame(original, visit)
+            assertEquals("jump", visit.id)
+            navigation.openHashtag("ops", null)
+        }
+        ui.runOnIdle {
+            assertNotSame(original, visit)
+            assertNull(visit.id)
+        }
+    }
+
+    @Test
     @Config(sdk = [30])
     fun android11KeepsTheRootActivityAliveInTheBackground() {
         val navigation = NavigationHistory()
