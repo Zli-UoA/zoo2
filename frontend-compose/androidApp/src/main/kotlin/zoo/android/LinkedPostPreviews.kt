@@ -2,8 +2,13 @@ package zoo.android
 
 import androidx.compose.runtime.*
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.awaitCancellation
+import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.collect
+import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.flow.debounce
+import kotlinx.coroutines.launch
 import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonPrimitive
 import zoo.*
@@ -62,7 +67,17 @@ internal class LinkedPostPreviews(private val fetch: suspend (List<String>) -> L
     }
 
     @OptIn(kotlinx.coroutines.FlowPreview::class)
-    suspend fun observe() {
+    suspend fun observe(subscribe: (() -> Unit) -> (() -> Unit)) = coroutineScope {
+        // 復帰後に画面へ戻った行も、切断前の控えを確定済みとして扱わない。
+        invalidate()
+        launch {
+            snapshotFlow { active }.collectLatest { hasRows ->
+                if (!hasRows) return@collectLatest
+                // 購読開始前に取得した結果も、サーバーから最初の通知が来たら確認する。
+                val unsubscribe = subscribe(::invalidate)
+                try { awaitCancellation() } finally { unsubscribe() }
+            }
+        }
         var appliedRevision = -1
         snapshotFlow { references.keys.toSet() to revision }.debounce(60).collect { (ids, version) ->
             previews.keys.toList().filterNot(ids::contains).forEach(previews::remove)
@@ -76,9 +91,32 @@ internal class LinkedPostPreviews(private val fetch: suspend (List<String>) -> L
         val (requestable, oversized) = pending.partition { it.encodeToByteArray().size <= 2048 }
         oversized.filter(references::containsKey).forEach { previews[it] = PostPreview.Unavailable }
         for (batch in requestable.chunked(100)) {
-            try {
-                val results = fetch(batch).map { it.nested("post").ifEmpty { it } }.associateBy { it.text("id") }
-                for (id in batch) {
+            for (attempt in 0..2) {
+                if (version != revision) return
+                val requested = batch.filter(references::containsKey)
+                if (requested.isEmpty()) break
+                val rows = try {
+                    fetch(requested)
+                } catch (cancelled: CancellationException) {
+                    throw cancelled
+                } catch (failure: Exception) {
+                    val status = (failure as? ApiException)?.status
+                    if (status == null || status == 408 || status == 429 || status >= 500) {
+                        if (attempt < 2) {
+                            delay(1_000L shl attempt)
+                            continue
+                        }
+                    }
+                    if (version == revision) requested.filter(references::containsKey).forEach { id ->
+                        if (status in setOf(401, 403, 404) || previews[id] !is PostPreview.Loaded) {
+                            previews[id] = PostPreview.Failed
+                            expires.remove(id)
+                        }
+                    }
+                    break
+                }
+                val results = rows.map { it.nested("post").ifEmpty { it } }.associateBy { it.text("id") }
+                for (id in requested) {
                     if (id !in references || version != revision) continue
                     val row = results[id]
                     expires.remove(id)
@@ -93,13 +131,7 @@ internal class LinkedPostPreviews(private val fetch: suspend (List<String>) -> L
                         timelineActorEmojis(base, row.array("actor_emojis").rows()),
                     )
                 }
-            } catch (cancelled: CancellationException) { throw cancelled }
-            catch (failure: Exception) {
-                if (version == revision) batch.filter(references::containsKey).forEach { id ->
-                    if ((failure as? ApiException)?.status in setOf(401, 403, 404) || previews[id] !is PostPreview.Loaded) {
-                        previews[id] = PostPreview.Failed
-                    }
-                }
+                break
             }
         }
     }
@@ -115,16 +147,9 @@ internal fun rememberPostPreviews(session: Session, shown: Boolean, active: Bool
             "timeline" to "social", "linked_posts" to true, "entries" to JsonArray(ids.map(::JsonPrimitive)),
         )).rows() }, session.config.apiBaseUrl, { kind -> translatedTimelineMediaName(kind) { session.t(it) } }, limit)
     }
-    DisposableEffect(previews, active, previews.active) {
-        val stop = if (active && previews.active) session.homeLive.subscribeWithReason { reason ->
-            // 前面に戻ったときは observe の初回の取得で確認する。
-            if (reason == HomeLive.Refresh.Change) previews.invalidate()
-        } else null
-        onDispose { stop?.invoke() }
-    }
     LaunchedEffect(previews, shown, active) {
         if (!shown) previews.suspendDisplay()
-        else if (active) previews.observe()
+        else if (active) previews.observe(session.homeLive::subscribe)
     }
     return previews
 }

@@ -1,8 +1,11 @@
 package zoo.android
 
+import androidx.compose.runtime.snapshots.Snapshot
 import kotlinx.coroutines.test.runTest
 import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.cancelAndJoin
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.test.advanceTimeBy
 import kotlinx.coroutines.test.runCurrent
 import org.junit.Assert.*
 import org.junit.Test
@@ -65,14 +68,56 @@ class LinkedPostPreviewsTest {
         val refresh = launch { source.refresh(setOf("one"), true) }
         runCurrent()
         assertEquals("開場は10時です。", (source.read("one") as PostPreview.Loaded).body)
-        slowFailure.complete(Unit)
-        refresh.join()
-        assertEquals("開場は10時です。", (source.read("one") as PostPreview.Loaded).body)
-
         allowed = false
-        source.invalidate()
-        source.refresh(setOf("one"), true)
+        slowFailure.complete(Unit)
+        runCurrent()
+        assertEquals("開場は10時です。", (source.read("one") as PostPreview.Loaded).body)
+        refresh.join()
         assertEquals(PostPreview.Unavailable, source.read("one"))
         assertEquals(listOf(listOf("one", "missing"), listOf("one"), listOf("one")), requests)
+    }
+
+    @OptIn(kotlinx.coroutines.ExperimentalCoroutinesApi::class)
+    @Test fun theFirstNotificationRechecksPreviewsAndReturningRowsUseFreshData() = runTest {
+        var text = "旧本文"
+        var notify: (() -> Unit)? = null
+        val requests = mutableListOf<List<String>>()
+        val source = LinkedPostPreviews({ ids ->
+            requests += ids
+            ids.map { obj("id" to it, "content" to text, "visibility" to "public") }
+        }, "https://zoo.example", noName)
+        fun start() = backgroundScope.launch { source.observe { listener ->
+            notify = listener
+            val unsubscribe: () -> Unit = { notify = null }
+            unsubscribe
+        } }
+        fun settle() {
+            Snapshot.sendApplyNotifications()
+            advanceTimeBy(61)
+            runCurrent()
+        }
+        source.watch("opened")
+        source.watch("offscreen")
+        var observer = start()
+        settle()
+        source.release("offscreen")
+        settle()
+        observer.cancelAndJoin()
+
+        observer = start()
+        settle()
+        text = "オフライン中に編集した本文"
+        source.watch("offscreen")
+        settle()
+        assertEquals(text, (source.read("offscreen") as PostPreview.Loaded).body)
+
+        text = "購読成立前に編集した本文"
+        checkNotNull(notify).invoke()
+        settle()
+        assertEquals(text, (source.read("opened") as PostPreview.Loaded).body)
+        assertEquals(text, (source.read("offscreen") as PostPreview.Loaded).body)
+        assertEquals(listOf(listOf("opened", "offscreen"), listOf("opened"), listOf("offscreen"),
+            listOf("opened", "offscreen")), requests)
+        observer.cancelAndJoin()
     }
 }
