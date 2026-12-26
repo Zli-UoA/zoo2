@@ -10,6 +10,8 @@ export const isAndroidReleaseInput = pathMatcher([
   'frontend-compose/fonts.lock',
   'frontend-compose/src/androidMain/**',
   'frontend-compose/src/commonMain/**',
+  'frontend-compose/core/ui/*.gradle.kts',
+  'frontend-compose/core/ui/src/main/**',
   'frontend-compose/androidApp/*.gradle.kts',
   'frontend-compose/androidApp/firebase-public.properties',
   'frontend-compose/androidApp/proguard-rules.pro',
