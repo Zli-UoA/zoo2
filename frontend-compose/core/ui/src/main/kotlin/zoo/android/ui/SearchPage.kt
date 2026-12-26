@@ -93,7 +93,7 @@ fun ColumnScope.SearchPage(
     val state = screen.state
     val title = androidLabel("globalSearch.title", "検索")
     // A top tab like Channels: no back arrow, the navigation below switches pages.
-    PageHeader(title, colors)
+    TopPageHeader(title, colors)
     sessionActions?.invoke()
     Column(
         Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 8.dp),
