@@ -290,6 +290,7 @@ class PredictiveBackTest {
         val home = HomeScrollState()
         val share = ShareDestinationListState()
         try {
+            ui.runOnIdle { session.start() }
             activity.setContent {
                 SessionTranslation(session) {
                     ConnectedScreens(session, platform, phone.controller, registry, {}, {},
