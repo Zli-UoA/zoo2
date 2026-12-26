@@ -39,7 +39,11 @@ class ParityTest {
     fun channelAndCommandCompletionRespectsCodeUrlsAndTokenSuffix() {
         val range = completionAt("詳しくは #genx", 9)!!
         assertEquals("channel", range.kind)
-        assertEquals("詳しくは #general ", insertCompletion("詳しくは #genx", range, "general").first)
+        assertEquals("詳しくは #general x", insertCompletion("詳しくは #genx", range, "general").first)
+        val text = "これは#開で相談します"
+        assertEquals("これは#開発 で相談します" to 7, insertCompletion(text, completionAt(text, 5)!!, "開発"))
+        val existing = "これは#開発で相談します"
+        assertEquals("これは#開発 で相談します" to 7, insertCompletion(existing, completionAt(existing, 5)!!, "開発"))
         assertEquals("command", completionAt("/ec", 3)?.kind)
         assertNull(completionAt("https://a.test/#gen", 19))
         assertNull(completionAt("`#gen", 5))

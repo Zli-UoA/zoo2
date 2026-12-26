@@ -50,7 +50,6 @@ private val mfmTemplates =
     )
 
 private val channelQuery = Regex("""#([\p{L}\p{M}\p{N}_-]*)\z""")
-private val channelSuffix = Regex("""[\p{L}\p{M}\p{N}_-]+""")
 // URL の後に日本語の本文が続いたら、そこで URL を抜ける。入力途中の括弧も URL に含める。
 private val urlPrefix = Regex("""https?://[a-zA-Z0-9._,/:%#@$&?!~=+()\[\]-]*\z""", RegexOption.IGNORE_CASE)
 
@@ -141,9 +140,13 @@ fun filterMentionOptions(options: List<CompletionOption>, query: String): List<C
 fun insertCompletion(value: String, range: CompletionRange, name: String): Pair<String, Int> {
     if (range.kind in listOf("channel", "command")) {
         val token = (if (range.kind == "channel") "#" else "/") + name
-        val tail =
-            if (range.kind == "channel") value.drop(channelSuffix.matchAt(value, range.end)?.range?.last?.plus(1) ?: range.end)
-            else value.drop(range.end).dropWhile { !it.isWhitespace() && it !in ".,!?<>()[]{}「」『』、。！？" }
+        val after = value.drop(range.end)
+        val tail = if (range.kind == "channel") {
+            // 日本語の本文もチャンネル名の文字になり得る。選んだ名前の続きと重なる分だけを置き換える。
+            val match = name.indexOf(range.query, ignoreCase = true)
+            val remaining = if (match < 0) "" else name.drop(match + range.query.length)
+            after.drop(after.commonPrefixWith(remaining, ignoreCase = true).length)
+        } else after.dropWhile { !it.isWhitespace() && it !in ".,!?<>()[]{}「」『』、。！？" }
         return value.take(range.start) + token + (if (tail.startsWith(' ')) "" else " ") + tail to
             range.start + token.length + 1
     }
