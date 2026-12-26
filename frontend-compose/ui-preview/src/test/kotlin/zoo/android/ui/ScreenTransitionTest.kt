@@ -119,7 +119,7 @@ class ScreenTransitionTest {
         val thread = AndroidScreen.Thread("Team", message, emptyList(), InputState())
         var screen by mutableStateOf<AndroidScreen>(channels)
         ui.setContent { AndroidScreens(screen, false, true, {}) { _, _ -> } }
-        fun left(text: String) = ui.onNodeWithText(text).fetchSemanticsNode().boundsInRoot.left
+        fun left(text: String) = ui.onNodeWithText(text, useUnmergedTree = true).fetchSemanticsNode().boundsInRoot.left
         fun change(target: AndroidScreen) {
             ui.runOnIdle { androidx.compose.runtime.snapshots.Snapshot.withMutableSnapshot { screen = target } }
             ui.mainClock.advanceTimeBy(64)

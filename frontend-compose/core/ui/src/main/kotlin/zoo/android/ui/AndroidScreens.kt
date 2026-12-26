@@ -91,6 +91,8 @@ import androidx.compose.ui.input.key.type
 import androidx.compose.ui.hapticfeedback.HapticFeedback
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.input.pointer.PointerEventPass
+import androidx.compose.ui.input.key.onPreviewKeyEvent
 import androidx.compose.ui.layout.Layout
 import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.layout.onSizeChanged
@@ -495,6 +497,18 @@ private val SilentHaptics = object : HapticFeedback {
     override fun performHapticFeedback(hapticFeedbackType: HapticFeedbackType) = Unit
 }
 
+internal val LocalPageInteractive = staticCompositionLocalOf { true }
+
+// 退出中も画面は描く。下の画面へのタップの通り抜けと、開始済みの操作の確定を防ぐ。
+private val inactivePage = Modifier.clearAndSetSemantics {}
+    .focusProperties { canFocus = false }
+    .onPreviewKeyEvent { true }
+    .pointerInput(Unit) {
+        awaitPointerEventScope {
+            while (true) awaitPointerEvent(PointerEventPass.Initial).changes.forEach { it.consume() }
+        }
+    }
+
 class BackGesture {
     val progress = Animatable(0f)
     private var previewRoute: String? = null
@@ -570,11 +584,19 @@ fun AndroidScreens(
         LocalUnreadOnlyChannels provides unreadOnlyChannels,
         LocalThemeTopicFolderState provides themeTopicFolderState,
     ) {
+        val currentRoute by rememberUpdatedState(screen.routeKey())
         val render: @Composable (AndroidScreen) -> Unit = { visibleScreen ->
-            pageState.SaveableStateProvider(visibleScreen.routeKey()) {
-                RenderAndroidScreen(visibleScreen, dark, foreground && visibleScreen == screen,
-                    dispatch, language, interaction, remoteAudioLevel, loadNotificationAvatar, loadNotificationReactions,
-                    showLoadingDetail && visibleScreen.routeKey() == waitingRoute, homeScroll, homeHeader, photo, sidebar)
+            val id = visibleScreen.routeKey()
+            val active = id == currentRoute
+            pageState.SaveableStateProvider(id) {
+                CompositionLocalProvider(LocalPageInteractive provides active) {
+                    Box(if (active) Modifier else inactivePage) {
+                        RenderAndroidScreen(visibleScreen, dark, foreground && active,
+                            { action -> if (id == currentRoute) dispatch(action) },
+                            language, interaction, remoteAudioLevel, loadNotificationAvatar, loadNotificationReactions,
+                            showLoadingDetail && id == waitingRoute, homeScroll, homeHeader, photo, sidebar)
+                    }
+                }
             }
         }
         if (interaction.reducedMotion) {
@@ -611,13 +633,14 @@ fun AndroidScreens(
         }, label = "Channel and thread") { it.value.chatDepth().toFloat() }
         Box {
             if (preview != null && backGesture != null) {
-                Box(Modifier.matchParentSize().clearAndSetSemantics {}.focusProperties { canFocus = false }) {
+                Box(Modifier.matchParentSize().then(inactivePage)) {
                     // 本画面の保存キーを消費せず、取り消しても表示位置や処理済みの移動要求を書き戻さない。
                     val previewSearch = remember(searchPosition) {
                         SearchPosition(searchPosition.key, searchPosition.scroll.previewCopy())
                     }
                     val previewHome = remember(homeScroll) { homeScroll?.let { it.first to it.second.previewCopy() } }
                     CompositionLocalProvider(
+                        LocalPageInteractive provides false,
                         LocalSaveableStateRegistry provides null,
                         LocalSearchPosition provides previewSearch,
                         LocalChannelListState provides remember(channelListState) { channelListState.previewCopy() },

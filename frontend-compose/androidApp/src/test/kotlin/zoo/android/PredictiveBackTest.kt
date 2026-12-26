@@ -12,6 +12,10 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.test.assertIsDisplayed
+import androidx.compose.ui.test.onNodeWithContentDescription
+import androidx.compose.ui.test.onRoot
+import androidx.compose.ui.test.performTouchInput
+import androidx.compose.ui.test.click
 import androidx.compose.ui.test.junit4.v2.createEmptyComposeRule
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
@@ -139,7 +143,7 @@ class PredictiveBackTest {
             AndroidScreens(if (navigation.thread != null) thread else parent, dark = true, foreground = true,
                 dispatch = {}, backGesture = gesture, backPreview = { parent }) { _, _ -> }
         }
-        fun left() = ui.onNodeWithText("# Team").fetchSemanticsNode().boundsInRoot.left
+        fun left() = ui.onNodeWithText("# Team", useUnmergedTree = true).fetchSemanticsNode().boundsInRoot.left
         val origin = left()
         swipe(0.25f)
         val early = left()
@@ -165,6 +169,38 @@ class PredictiveBackTest {
         ui.onNodeWithText("# Team").assertDoesNotExist()
         ui.onNodeWithText("Team", substring = true).assertIsDisplayed()
         ui.runOnIdle { assertFalse(dispatcher.hasEnabledCallbacks()) }
+    }
+
+    @Test fun exitingThreadCannotSendTheParentDraft() {
+        val navigation = NavigationHistory("/channels/team").apply { thread = "root" }
+        val root = TimelineItem("root", "Alice", "Hello", "12:00")
+        val parent = AndroidScreen.Conversation("team", "Team", "", listOf(root), InputState("親の下書き"))
+        val thread = AndroidScreen.Thread("Team", root, emptyList(), InputState("返信の下書き"))
+        val sent = mutableListOf<String?>()
+        activity.setContent {
+            val gesture = ScreenBackHandler(navigation, null, false, false, false) { navigation.thread = null }
+            AndroidScreens(if (navigation.thread == null) parent else thread, false, true, {
+                if (it == AndroidUiAction.UseInputTool(InputTool.Send)) sent.add(navigation.thread)
+            }, backGesture = gesture, backPreview = { parent }) { _, _ -> }
+        }
+        ui.runOnIdle {
+            dispatcher.dispatchOnBackStarted(BackEventCompat(720f, 0f, 0f, BackEventCompat.EDGE_RIGHT))
+            dispatcher.dispatchOnBackProgressed(BackEventCompat(500f, 0f, 0.6f, BackEventCompat.EDGE_RIGHT))
+        }
+        val button = ui.onNodeWithContentDescription("送信").fetchSemanticsNode().boundsInRoot.center
+        ui.mainClock.autoAdvance = false
+        try {
+            ui.runOnIdle { dispatcher.onBackPressed() }
+            ui.mainClock.advanceTimeByFrame()
+            assertNull(navigation.thread)
+            ui.onRoot().performTouchInput { click(button) }
+            ui.onNodeWithText("返信の下書き").assertDoesNotExist()
+            assertTrue(sent.isEmpty())
+        } finally {
+            ui.mainClock.autoAdvance = true
+        }
+        ui.onNodeWithContentDescription("送信").performClick()
+        assertEquals(listOf<String?>(null), sent)
     }
 
     @Test fun commitRestoresTheScrolledConversation() = returnToScrolledConversation(cancelFirst = false)
