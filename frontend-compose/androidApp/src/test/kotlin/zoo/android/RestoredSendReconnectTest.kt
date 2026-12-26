@@ -293,6 +293,21 @@ class RestoredSendReconnectTest {
         } finally { window.destroy() }
     }
 
+    @Test fun creationLocksOnlyWhenTheDmRowItselfIndicatesEncryption() = runTest {
+        withState(recordingEngine(mutableListOf())) { _, state ->
+            state.dispatch(AndroidUiAction.CreateDm, conversation, room, emptyList(), null, null) {}
+            state.dispatch(AndroidUiAction.SelectResult("bob"), conversation, room, emptyList(), null, null) {}
+            val plain = obj("id" to "dm", "channel_name" to "dm:bob:me", "is_dm" to true)
+            val encrypted = obj("id" to "dm", "channel_name" to "edm:bob:me")
+            state.purgeEncryptedDrafts(listOf(encrypted))
+            assertTrue(state.channelSections(listOf(plain), emptyMap(),
+                listOf(obj("channel_id" to "dm", "user_id" to "me"))).flatMap { it.channels }.single().encrypted)
+            assertNull(state.selectedEncryptedDmId(listOf(plain)))
+            assertEquals("dm", state.selectedEncryptedDmId(listOf(encrypted)))
+            assertEquals("dm", state.selectedEncryptedDmId(listOf(obj("id" to "dm", "channel_name" to "dm:bob:me", "encrypted" to true))))
+        }
+    }
+
     @Test fun retryAfterDirectShareTimeoutRequiresCurrentMembership() = runTest {
         val rooms = kotlinx.coroutines.flow.MutableStateFlow<List<Row>?>(listOf(room))
         val members = kotlinx.coroutines.flow.MutableStateFlow<List<Row>?>(null)

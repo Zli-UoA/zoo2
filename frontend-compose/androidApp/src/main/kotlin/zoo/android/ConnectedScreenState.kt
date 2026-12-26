@@ -420,8 +420,8 @@ internal class ConnectedScreenState(
     var confirmingEncryptDm by mutableStateOf<DmConfirmation?>(null)
 
     fun selectedEncryptedDmId(channels: List<Row>): String? = dmTargets.singleOrNull()?.let {
-        val known = channels + pendingDms.values
-        encryptedDmsByPeer(known, app.config.userId, app.encryptedChannelIds(known))[it]
+        // 履歴だけの保留は平文送信を止めるが、作成画面から同じ DM を開き直すことは許す。
+        encryptedDmsByPeer(channels + pendingDms.values, app.config.userId)[it]
     }
 
     /** 作成は選択した相手、会話設定からの切り替えは確認時の ID に固定する。 */
