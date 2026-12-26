@@ -20,7 +20,7 @@
 | チャンネル | [ライト](images/android-design/rebuild/channels-light.png)・[ダーク](images/android-design/rebuild/channels-dark.png) | 虫眼鏡でチャンネルを探し、＋でチャンネルを作成する。ヘッダーの下で「すべて」「未読」「参加中のスレッド」を切り替える。公開は #、非公開は南京錠、暗号化は鍵穴のある南京錠で示す。 |
 | チャンネル一覧の未読メンション | [ライト](images/android-design/rebuild/channels-mentions-light.png)・[ダーク](images/android-design/rebuild/channels-mentions-dark.png) | 「運営」は3件、「開発」は103件で、右端に「3」と「99+」を表示する。通常の未読だけがある「雑談」は太字で示す。 |
 | チャンネル一覧のスレッド | [600dp・参加中のスレッド](images/android-design/rebuild/channels-600-joined-threads-light.png)・[スレッド選択時](images/android-design/rebuild/channels-thread-selected-light.png) | 親チャンネルの下にスレッドを並べる。長いタイトルは末尾を省略し、返信数を右端に残す。 |
-| チャンネルフォルダ | [展開](images/android-design/rebuild/channels-theme-topics-light.png)・[未読ありで折りたたみ](images/android-design/rebuild/channels-theme-topics-collapsed-dark.png) | 見出しと配下を一続きの面にまとめる。未読の会話があるフォルダーは、閉じてもフォルダー名の太さと読み上げで状態が分かる。 |
+| チャンネルフォルダ | [フォルダー外の行と混在](images/android-design/rebuild/channels-folder-overview-light.png)・[未読ありで折りたたみ](images/android-design/rebuild/channels-folder-collapsed-unread-dark.png)・[スクロールした状態](images/android-design/rebuild/channels-folder-overview-scrolled-dark.png) | フォルダーの行だけをつなぎ、フォルダー外は同じ色と角丸の面を1チャンネルずつ置く。未読の会話があるフォルダーは、閉じてもフォルダー名の太さと読み上げで状態が分かる。 |
 | 文字拡大・分割表示 | [320dp・文字倍率200%](images/android-design/rebuild/channels-320-large-text-dark.png)・[1024dp・会話と選択行](images/android-design/rebuild/channels-unread-only-tablet-light.png) | 狭い幅では長いタブラベルを折り返し、広い幅では会話と一覧を並べて選択行を丸い面で示す。 |
 | 通知バッジ | [下部ナビ](images/android-design/navigation-320-light.png)・[左レール](images/android-design/navigation-600-dark.png) | 未読3件と100件以上の表示 |
 | 通知 | [通知一覧](images/android-design/notifications.png) | 送信者、通知元、抜粋、未読表示 |

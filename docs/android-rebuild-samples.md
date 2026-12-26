@@ -15,7 +15,7 @@
 | Webhook・Slack のカード | [ライト](images/android-design/rebuild/webhook-slack-cards-light.png) | [ダーク](images/android-design/rebuild/webhook-slack-cards-dark.png) |
 | チャンネル一覧 | [ライト](images/android-design/rebuild/channels-light.png) | [ダーク](images/android-design/rebuild/channels-dark.png) |
 | チャンネル一覧の未読メンション | [ライト](images/android-design/rebuild/channels-mentions-light.png) | [ダーク](images/android-design/rebuild/channels-mentions-dark.png) |
-| テーマトピック | [ライト・展開](images/android-design/rebuild/channels-theme-topics-light.png) | [ダーク・折りたたみ](images/android-design/rebuild/channels-theme-topics-collapsed-dark.png) |
+| フォルダー内外にチャンネルがある一覧 | [ライト・展開](images/android-design/rebuild/channels-folder-overview-light.png) | [ダーク・折りたたみ](images/android-design/rebuild/channels-folder-collapsed-unread-dark.png)・[スクロール](images/android-design/rebuild/channels-folder-overview-scrolled-dark.png) |
 | チャンネルのフィルター | [600dp・参加中のスレッド](images/android-design/rebuild/channels-600-joined-threads-light.png) | [320dp・文字倍率200%](images/android-design/rebuild/channels-320-large-text-dark.png) |
 | 一覧と会話の分割表示 | [1024dp・未読の一覧と選択行](images/android-design/rebuild/channels-unread-only-tablet-light.png) | |
 | 通知 | [ライト](images/android-design/rebuild/notifications-light.png) | [ダーク](images/android-design/rebuild/notifications-dark.png) |
