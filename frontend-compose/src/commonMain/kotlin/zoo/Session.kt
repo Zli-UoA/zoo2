@@ -723,10 +723,21 @@ class Session(
     /** 開いていた DM だけを切り替え、Shape が届く前から同じ ID の平文送信を防ぐ。 */
     suspend fun encryptDm(channelId: String) {
         // 応答が失われても、再起動後に同期前の行を信じて平文で送らない。
-        val result = api.request("/api/channels/${channelId.encodeURLParameter()}/encrypt", "POST",
-            beforeSend = { rememberEncryptedChannel(channelId) })
+        encryptedChannels.remember()
+        val token = platform.uuid()
+        val result = try {
+            api.request("/api/channels/${channelId.encodeURLParameter()}/encrypt", "POST",
+                beforeSend = { encryptedChannels.setPending(token, channelId) })
+        } catch (failure: ApiException) {
+            if (failure.status in 400..499 && failure.status != 408) {
+                withContext(NonCancellable) { encryptedChannels.setPending(token, null) }
+            }
+            throw failure
+        }
         val row = result.jsonObject.getValue("data").jsonObject
         check(row.text("id") == channelId && row.flag("encrypted")) { "e2ee.downgraded" }
+        rememberEncryptedChannel(channelId)
+        encryptedChannels.setPending(token, null)
     }
 
     suspend fun createDm(targets: Set<String>, encrypted: Boolean, expectedEncryptedId: String? = null): Row {
@@ -896,7 +907,7 @@ class Session(
         catch (_: Exception) { toast = t("common.writeError"); return false }
         if (isEncryptedChannel(channel)) {
             // 観測済みの設定も、本文を送る前に保存する。
-            try { rememberEncryptedChannel(channel) }
+            try { encryptedChannels.remember() }
             catch (failure: CancellationException) { throw failure }
             catch (_: Exception) { toast = t("common.writeError"); return false }
             val encryption = platform.messageEncryption

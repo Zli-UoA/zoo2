@@ -108,7 +108,8 @@ internal class AndroidChannelCache(private val context: Context, private val acc
 
     private fun encryptionHistory(): Set<String> {
         val history = AccountCache(context.noBackupFilesDir.resolve("e2ee-channel-history").resolve(directory.name))
-        return history.read(encryptedChannelHistoryKey(config))?.let { raw ->
+        val pending = pendingEncryptionEntries(history.read(pendingEncryptionKey(config))).values
+        return pending.toSet() + history.read(encryptedChannelHistoryKey(config))?.let { raw ->
             json.parseToJsonElement(raw).jsonArray.mapTo(mutableSetOf()) { it.jsonPrimitive.content }
         }.orEmpty()
     }

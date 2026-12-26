@@ -154,6 +154,35 @@ class ParityTransportTest {
     }
 
     @Test
+    fun explicitRejectionOnlyReleasesThisConversionAndServerFailureStaysProtected() = runTest {
+        val platform = Browser()
+        val config = Config("https://zoo.test", "/shapes", "alice", false, txidMode = "none")
+        var status = HttpStatusCode.Conflict
+        fun session(): Session {
+            val client = HttpClient(MockEngine { respond("{}", status) })
+            return Session(Repository(config, platform, client, backgroundScope, synchronize = false), backgroundScope, Environment())
+        }
+        val first = session()
+        first.rememberEncryptedChannel("known")
+        assertFailsWith<ApiException> { first.encryptDm("known") }
+        assertFailsWith<ApiException> { first.encryptDm("blocked") }
+        first.requirePlaintextChannel("blocked")
+        status = HttpStatusCode.ServiceUnavailable
+        assertFailsWith<ApiException> { first.encryptDm("uncertain") }
+        status = HttpStatusCode.Forbidden
+        assertFailsWith<ApiException> { first.encryptDm("uncertain") }
+        assertFailsWith<ApiException> { first.encryptDm("disabled") }
+        assertFalse(first.isEncryptedChannel("disabled"))
+        first.close()
+        val reopened = session()
+        reopened.requirePlaintextChannel("blocked")
+        reopened.requirePlaintextChannel("disabled")
+        assertFailsWith<IllegalStateException> { reopened.requirePlaintextChannel("known") }
+        assertFailsWith<IllegalStateException> { reopened.requirePlaintextChannel("uncertain") }
+        reopened.close()
+    }
+
+    @Test
     fun losingConversionResponseNeverReopensPlaintextEvenAfterRestart() = runTest {
         val platform = Browser().apply { channelCache = """[{"id":"dm1","encrypted":false}]""" }
         val paths = mutableListOf<String>()

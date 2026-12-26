@@ -97,6 +97,9 @@ interface Platform {
 
     suspend fun writeEncryptionHistory(key: String, value: String) = writeCache(key, value)
 
+    suspend fun updatePendingEncryption(key: String, token: String, id: String?) =
+        writeEncryptionHistory(key, updatedPendingEncryption(readEncryptionHistory(key), token, id))
+
     suspend fun readLinkPreview(url: String): String? = readCache("link-preview:$url")
 
     suspend fun writeLinkPreview(url: String, value: String) = writeCache("link-preview:$url", value)
