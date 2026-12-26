@@ -158,7 +158,7 @@
 
 ### 検索の固定データ
 
-検索の入力前・チャンネル候補・全件表示の画像は、360dp 幅に設定した Android API 36 エミュレーターで撮影した。固定データはデバッグ APK で表示できる。引数の `state` には `recent`、`candidates`、`results`、`loading`、`empty`、`error` を指定できる。ダークを表示するには `--ez dark true` を付ける。
+検索の入力前・チャンネル候補・全文検索結果は、API 35 の Robolectric で 360dp 幅に描画した。固定データはデバッグ APK でも表示できる。引数の `state` には `recent`、`candidates`、`results`、`loading`、`empty`、`error` を指定できる。ダークを表示するには `--ez dark true` を付ける。
 
 ```sh
 adb shell am start -n works.zli.zoo/zoo.android.SystemSurfaceSampleActivity \
