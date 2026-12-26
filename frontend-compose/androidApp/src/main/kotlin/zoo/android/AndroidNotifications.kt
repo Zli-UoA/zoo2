@@ -531,10 +531,6 @@ internal class AndroidNotifications(
         job.start()
     }
 
-    internal fun refreshReactionSummary(tag: String) {
-        if (!closed && shown.keys.any { notificationTag(app.config.userId, it) == tag }) updateSummaries()
-    }
-
     // Both producers own children in the same OS group. Cancelling a summary also
     // dismisses its children, including those absent from the synchronized inbox.
     private fun updateSummaries(posted: Map<String, Notification> = emptyMap()) = synchronized(PushBinding.lock) {

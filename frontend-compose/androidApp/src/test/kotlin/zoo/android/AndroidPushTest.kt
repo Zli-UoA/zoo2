@@ -129,6 +129,33 @@ class AndroidPushTest {
         assertEquals(binding, open.getStringExtra("binding"))
     }
 
+    @Config(sdk = [26, 33])
+    @Test fun coldSummaryReplacesTheEncryptedPlaceholderAfterDecryption() {
+        val binding = PushBinding(context).bind("https://zoo.example", user)
+        val first = data(binding) + mapOf("actor" to "Alice", "e2ee" to "encrypted", "body" to "placeholder")
+        showPushNotification(context, first)
+        showPushNotification(context, first + mapOf("tag" to "zoo-${UUID.randomUUID()}", "body" to "other"))
+        assertNull(AndroidNotifications.active)
+        showPushNotification(context, first, decryptedBody = "private text")
+        assertEquals(setOf("Alice: private text", "Alice: other"), summaryLines())
+    }
+
+    @Config(sdk = [26, 33])
+    @Test fun coldSummaryReplacesTheReactionForOnlyTheUpdatedPost() {
+        val binding = PushBinding(context).bind("https://zoo.example", user)
+        val first = data(binding) + mapOf("notificationType" to "reaction", "actor" to "Alice",
+            "channelName" to "general", "body" to "post", "reaction" to "👏")
+        showPushNotification(context, first)
+        showPushNotification(context, first + mapOf("tag" to "zoo-${UUID.randomUUID()}", "body" to "other"))
+        assertNull(AndroidNotifications.active)
+        showPushNotification(context, first + ("reaction" to "🎉"))
+        assertEquals(setOf("🎉  Alice: post", "👏  Alice: other"), summaryLines())
+    }
+
+    private fun summaryLines() = manager.activeNotifications.single {
+        it.notification.flags and Notification.FLAG_GROUP_SUMMARY != 0
+    }.notification.extras.getCharSequenceArray(Notification.EXTRA_TEXT_LINES)!!.map { it.toString() }.toSet()
+
     @Test fun channelPostsIdentifyTheSenderConversationAndReasonForDelivery() {
         val binding = PushBinding(context).bind("https://zoo.example", user)
         context.getSharedPreferences("preferences", Context.MODE_PRIVATE).edit().putString("locale", "ja").commit()

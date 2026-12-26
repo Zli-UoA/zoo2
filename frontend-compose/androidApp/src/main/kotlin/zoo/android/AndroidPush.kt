@@ -617,37 +617,32 @@ internal fun showPushNotification(
         if (reaction?.isCustomReaction() == true) {
             onCustomReaction { applyCachedReaction(context, base, user, tag, reaction) }
         }
-        // The synchronized session notification may already have reply actions or a richer preview.
+        fun publish(child: Notification) {
+            manager.notify(tag, 0, child)
+            // notify() can return before the replacement appears in activeNotifications.
+            child.group?.let { refreshPushSummary(context, user, it, posted = mapOf(tag to child)) }
+        }
+
+        // Preserve actions and richer previews already posted by the synchronized session.
         if (existing != null) {
-            // FCM identifies the individual reaction. The synchronized preview can already
-            // refer to a later reaction by the same actor on the same post.
-            if (reaction != null && existing.extras.getString(REACTION_LABEL) != reaction) {
-                val updated = Notification.Builder.recoverBuilder(context, existing)
-                    .reactionIcon(row, reaction)
-                    // API 26 lets recovered extras override addExtras when the key already exists.
-                    .build().apply {
-                        extras.putString(REACTION_LABEL, reaction)
-                        extras.putString(PUSH_LINE, "${notificationSender(row, reaction)}: ${extras.getCharSequence(Notification.EXTRA_TEXT)}")
-                    }
-                try {
-                    manager.notify(tag, 0, updated)
-                    android.os.Handler(android.os.Looper.getMainLooper()).post {
-                        AndroidNotifications.active?.refreshReactionSummary(tag)
-                    }
-                } catch (_: SecurityException) { }
-            }
-            // 同期した通知が先に出ていても、端末で復号できた本文はそこに反映する（操作はそのまま残す。#510）。
-            // スタイルは通知と同じ規則（リアクション以外は会話形式の MessagingStyle）で作り直す。
-            if (decryptedBody != null) try {
-                val previous = existing
-                val avatar = previous.getLargeIcon()?.loadDrawable(context)?.let { (it as? android.graphics.drawable.BitmapDrawable)?.bitmap }
-                val updated = Notification.Builder.recoverBuilder(context, previous)
-                    .setContentText(decryptedBody)
+            val changedReaction = reaction?.takeIf { existing.extras.getString(REACTION_LABEL) != it }
+            if (changedReaction == null && decryptedBody == null) return@synchronized null
+            val builder = Notification.Builder.recoverBuilder(context, existing)
+            if (changedReaction != null) builder.reactionIcon(row, changedReaction)
+            if (decryptedBody != null) {
+                val avatar = existing.getLargeIcon()?.loadDrawable(context)?.let {
+                    (it as? android.graphics.drawable.BitmapDrawable)?.bitmap
+                }
+                builder.setContentText(decryptedBody)
                     .setStyle(notificationStyle(row, decryptedBody, "Zoo", avatar))
-                    .addExtras(Bundle().apply { putString(PUSH_DECRYPTED_BODY, decryptedBody) })
-                    .build()
-                manager.notify(tag, 0, updated.withUnread(context, previous))
-            } catch (_: SecurityException) { }
+            }
+            val updated = builder.build()
+            // On API 26 recovered extras can override addExtras, so update the built notification.
+            changedReaction?.let { updated.extras.putString(REACTION_LABEL, it) }
+            decryptedBody?.let { updated.extras.putString(PUSH_DECRYPTED_BODY, it) }
+            val text = decryptedBody ?: updated.extras.getCharSequence(Notification.EXTRA_TEXT) ?: ""
+            updated.extras.putString(PUSH_LINE, "${notificationSender(row, reaction)}: $text")
+            try { publish(updated.withUnread(context, existing)) } catch (_: SecurityException) { }
             return@synchronized null
         }
         val delivery = deliveryChannel(kind.orEmpty())
@@ -688,9 +683,7 @@ internal fun showPushNotification(
                 .build()
         }
         try {
-            val child = posted.build(null, null).withUnread(context, previous, newPost = true)
-            manager.notify(tag, 0, child)
-            child.group?.let { refreshPushSummary(context, user, it, posted = mapOf(tag to child)) }
+            publish(posted.build(null, null).withUnread(context, previous, newPost = true))
             posted
         } catch (_: SecurityException) { null }
     }
@@ -760,12 +753,12 @@ internal fun refreshPushSummary(
     }.associate { it.tag to it.notification }.toMutableMap()
     // NotificationManager may not yet return the notification just posted.
     children.putAll(posted)
-    val existing = active.any { it.tag == tag }
+    val existing = active.firstOrNull { it.tag == tag }
     if (children.isEmpty()) {
-        if (existing) manager.cancel(tag, 0)
+        if (existing != null) manager.cancel(tag, 0)
         return
     }
-    if (children.size == 1 && !existing) return
+    if (children.size == 1 && existing == null) return
     val ordered = children.entries.sortedWith(compareBy({ it.value.`when` }, { it.key }))
     val latest = ordered.last().value
     val title = latest.extras.getString(PUSH_TITLE) ?: return
@@ -773,6 +766,8 @@ internal fun refreshPushSummary(
     val row = obj("notification_type" to latest.extras.getString(PUSH_KIND))
     val summary = messageNotification(context, latest.channelId, row, summary = true)
         .setWhen(latest.`when`)
-        .conversationSummary(group, title, children.size, lines, latest.contentIntent).setDeleteIntent(dismiss).build()
+        .conversationSummary(group, title, children.size, lines, latest.contentIntent)
+        // FCM updates must not drop the synchronized renderer's group dismissal action.
+        .setDeleteIntent(if (snapshot == null) existing?.notification?.deleteIntent else dismiss).build()
     try { manager.notify(tag, 0, summary) } catch (_: SecurityException) { }
 }
