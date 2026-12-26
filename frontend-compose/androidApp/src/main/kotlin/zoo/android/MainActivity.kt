@@ -734,7 +734,7 @@ class MainActivity : ComponentActivity() {
             ConnectedScreens(current.session, platform, current.phone.controller,
                 zapLaunch = zapLaunch,
                 consumeZapLaunch = { zapLaunch = null },
-                reconnects = current.shapeReconnects,
+                registry = current.registry,
                 settingsVersion = notificationSettingsVersion,
                 savedHomeDisplay = savedHomeDisplay,
                 cachedLinkPreviews = cachedLinkPreviews,

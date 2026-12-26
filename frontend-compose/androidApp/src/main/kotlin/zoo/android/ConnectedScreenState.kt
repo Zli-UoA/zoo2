@@ -9,7 +9,6 @@ import kotlinx.coroutines.Job
 import kotlinx.coroutines.flow.filterNotNull
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.first
-import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.collectLatest
@@ -58,7 +57,6 @@ internal class ConnectedScreenState(
     private val phone: PhoneController,
     startupHome: SavedHome? = null,
     startupInstanceColors: Map<String, Int> = emptyMap(),
-    startupThemeTopics: List<ThemeTopic> = emptyList(),
     startupChannelDrafts: Map<String, InputState> = emptyMap(),
     startupSends: List<StartupAction.Send> = emptyList(),
     /** 起動画面で扱った、入力欄に戻した送信（null は使わない印）。 */
@@ -1416,58 +1414,6 @@ internal class ConnectedScreenState(
                 app.toast = app.t("common.errors.network")
             } finally {
                 pendingPins = pendingPins.filterNot { it.id == operation.id }
-            }
-        }
-    }
-
-    var themeTopics by mutableStateOf(startupThemeTopics)
-        private set
-
-    /** サーバーの応答を採用したか。採用後は、遅れて読み終えた控えで上書きしない。 */
-    private var themeTopicsFromServer = false
-    private var themeTopicCacheWrite: Job? = null
-    private val themeTopicCacheKey get() = themeTopicCacheKey(app.config.apiBaseUrl, app.config.userId)
-
-    /** 前回取得したテーマトピックを、取得を待たずに出す（Web の控えと同じ）。オフラインの起動でもフォルダに分ける。 */
-    suspend fun loadCachedThemeTopics() {
-        val cached = try {
-            platform.readCache(themeTopicCacheKey)
-        } catch (cancelled: CancellationException) {
-            throw cancelled
-        } catch (_: Exception) {
-            null
-        } ?: return
-        val topics = try { themeTopicsFrom(json.parseToJsonElement(cached)) } catch (_: Exception) { null } ?: return
-        if (!themeTopicsFromServer) themeTopics = topics
-    }
-
-    suspend fun observeThemeTopics(reconnects: StateFlow<Long>) {
-        reconnects.collectLatest { refreshThemeTopics() }
-    }
-
-    private suspend fun refreshThemeTopics() {
-        val topics = try {
-            themeTopicsFrom(app.api.request("/api/workspace/theme-topics")) ?: return
-        } catch (cancelled: CancellationException) {
-            throw cancelled
-        } catch (_: Exception) {
-            // A failed registry refresh must not hide joined channels or their last known folders.
-            return
-        }
-        val changed = !themeTopicsFromServer || topics != themeTopics
-        themeTopicsFromServer = true
-        themeTopics = topics
-        if (!changed) return
-        // 控えの書き込みは取得と切り離し、再接続による次の取得を待たせない。書き込みは届いた順に行う。
-        val previous = themeTopicCacheWrite
-        themeTopicCacheWrite = app.scope.launch {
-            previous?.join()
-            try {
-                platform.writeCache(themeTopicCacheKey, encodeThemeTopics(topics))
-            } catch (cancelled: CancellationException) {
-                throw cancelled
-            } catch (_: Exception) {
-                // Keep the registry for this session if the disk cache is unavailable.
             }
         }
     }

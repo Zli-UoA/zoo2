@@ -28,14 +28,13 @@ import org.robolectric.annotation.Config
 import zoo.Platform
 import zoo.Repository
 import zoo.Session
-import zoo.android.phone.AndroidPhoneHost
 import zoo.android.ui.ThemeTopic
 
 @RunWith(RobolectricTestRunner::class)
 @Config(sdk = [35])
 @OptIn(ExperimentalCoroutinesApi::class)
 class ThemeTopicRegistryTest {
-    @Test fun connectedRegistryRefreshesOnReconnectAndKeepsLastSuccessfulResponseAfterFailure() = runTest {
+    @Test fun twoWindowsShareOneRefreshPerReconnectAndKeepTheLastSuccessAfterFailure() = runTest {
         var requests = 0
         var cancelled = false
         val http = HttpClient(MockEngine(MockEngineConfig().apply {
@@ -64,18 +63,23 @@ class ThemeTopicRegistryTest {
             override suspend fun headers() = emptyMap<String, String>()
         }
         val session = Session(Repository(config, transport, http, backgroundScope, synchronize = false), backgroundScope, platform.env)
-        val phone = AndroidPhoneHost(activity, session, http) {}
-        val state = ConnectedScreenState(session, platform, phone.controller)
         val reconnects = MutableStateFlow(0L)
-        val refresh = backgroundScope.launch { state.observeThemeTopics(reconnects) }
+        val state = ThemeTopicRegistry(session, platform, reconnects)
+        val refresh = backgroundScope.launch { state.serverTopics.collect {} }
+        var secondTopics: List<ThemeTopic>? = null
+        val secondWindow = backgroundScope.launch { state.serverTopics.collect { secondTopics = it } }
         try {
-            assertEquals(emptyList(), state.themeTopics)
+            assertEquals(null, state.themeTopics)
             runCurrent()
             assertEquals(listOf(ThemeTopic("dev_", "開発部")), state.themeTopics)
+            assertEquals(state.themeTopics, secondTopics)
             assertEquals(1, requests)
             reconnects.value++
             runCurrent()
             assertEquals(2, requests)
+            secondWindow.cancelAndJoin()
+            runCurrent()
+            kotlin.test.assertFalse(cancelled)
             reconnects.value++
             runCurrent()
             assertTrue(cancelled)
@@ -87,7 +91,7 @@ class ThemeTopicRegistryTest {
             assertEquals(listOf(ThemeTopic("dev_", "技術部")), state.themeTopics)
         } finally {
             refresh.cancelAndJoin()
-            state.close()
+            session.close()
             http.close()
         }
     }
@@ -115,11 +119,9 @@ class ThemeTopicRegistryTest {
             override suspend fun headers() = emptyMap<String, String>()
         }
         val session = Session(Repository(config, transport, http, backgroundScope, synchronize = false), backgroundScope, platform.env)
-        val phone = AndroidPhoneHost(activity, session, http) {}
-        val stale = listOf(ThemeTopic("old_", "古い控え"))
-        val states = List(3) { ConnectedScreenState(session, platform, phone.controller, startupThemeTopics = stale) }
+        val states = List(3) { ThemeTopicRegistry(session, platform, MutableStateFlow(0L)) }
         // 控えの書き込みは IO で進むため、実時間で待って読む。
-        suspend fun readCacheUntil(state: ConnectedScreenState, expected: List<ThemeTopic>) {
+        suspend fun readCacheUntil(state: ThemeTopicRegistry, expected: List<ThemeTopic>) {
             var attempts = 0
             while (state.themeTopics != expected && attempts++ < 250) {
                 state.loadCachedThemeTopics()
@@ -128,19 +130,19 @@ class ThemeTopicRegistryTest {
         }
         val refreshes = mutableListOf<Job>()
         try {
-            refreshes += backgroundScope.launch { states[0].observeThemeTopics(MutableStateFlow(0L)) }
+            refreshes += backgroundScope.launch { states[0].serverTopics.collect {} }
             runCurrent()
             assertEquals(listOf(ThemeTopic("dev_", "開発部")), states[0].themeTopics)
 
             // 取得前は控えを出し、応答を受けたらその一覧（すべて消えた一覧）を使う。
             readCacheUntil(states[1], listOf(ThemeTopic("dev_", "開発部")))
             assertEquals(listOf(ThemeTopic("dev_", "開発部")), states[1].themeTopics)
-            refreshes += backgroundScope.launch { states[1].observeThemeTopics(MutableStateFlow(0L)) }
+            refreshes += backgroundScope.launch { states[1].serverTopics.collect {} }
             runCurrent()
             assertEquals(emptyList(), states[1].themeTopics)
 
             // 空の応答も控え、次の起動で古いフォルダを戻さない（3 回目の取得は応答しない）。
-            refreshes += backgroundScope.launch { states[2].observeThemeTopics(MutableStateFlow(0L)) }
+            refreshes += backgroundScope.launch { states[2].serverTopics.collect {} }
             runCurrent()
             readCacheUntil(states[2], emptyList())
             assertEquals(emptyList(), states[2].themeTopics)
@@ -150,7 +152,7 @@ class ThemeTopicRegistryTest {
             assertEquals(listOf(ThemeTopic("dev_", "開発部")), states[0].themeTopics)
         } finally {
             refreshes.forEach { it.cancelAndJoin() }
-            states.forEach { it.close() }
+            session.close()
             http.close()
         }
     }

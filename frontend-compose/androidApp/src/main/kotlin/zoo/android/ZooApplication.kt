@@ -297,17 +297,19 @@ internal class RunningSession(
     private val connectivity: ConnectivityManager,
     val connection: LoginConnection,
     val routes: OidcNetworkRoutes,
-    val shapeReconnects: MutableStateFlow<Long>,
+    private val shapeReconnects: MutableStateFlow<Long>,
     val auth: DeviceAuth,
     private val e2ee: zoo.crypto.E2eeDeviceManager,
     val notifications: AndroidNotifications,
     val push: AndroidPushRegistration,
     val phone: AndroidPhoneHost,
 ) {
+    val registry = ThemeTopicRegistry(session, platform, shapeReconnects)
     val ended = CompletableDeferred<SessionEnd>()
     private var network = connectivity.activeInternetNetwork()
 
     init {
+        scope.launch { registry.loadCachedThemeTopics() }
         scope.launch {
             recheckDefaultNetworkWhileOffline(snapshotFlow { platform.env.visible && !platform.env.online }) {
                 updateNetworkStatus()

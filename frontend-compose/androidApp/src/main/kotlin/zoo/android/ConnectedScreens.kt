@@ -29,7 +29,6 @@ import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.collect
 import kotlinx.coroutines.flow.MutableStateFlow
-import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.drop
@@ -53,7 +52,7 @@ internal fun ConnectedScreens(
     session: Session,
     platform: AndroidPlatform,
     phone: PhoneController,
-    reconnects: StateFlow<Long>,
+    registry: ThemeTopicRegistry,
     enableNotifications: () -> Unit,
     background: () -> Unit,
     settingsVersion: Int = 0,
@@ -100,7 +99,6 @@ internal fun ConnectedScreens(
     }
     val state = remember(session) {
         ConnectedScreenState(session, platform, phone, savedHomeDisplay?.home, savedHomeDisplay?.instanceColors.orEmpty(),
-            savedHomeDisplay?.themeTopics.orEmpty(),
             startupChannelDrafts, startupActions.orEmpty().filterIsInstance<StartupAction.Send>(),
             startupRecoveredSends = startupRecoveredSends)
     }
@@ -121,10 +119,8 @@ internal fun ConnectedScreens(
     val channelLinks = rememberChannelLinks(session, linkLists, openChannelLink)
     val env = platform.env
     // 前回のテーマトピックを端末の控えから先に出し、取得を待たずにフォルダに分ける。
-    LaunchedEffect(state) { state.loadCachedThemeTopics() }
-    LaunchedEffect(state, reconnects, env.online, env.visible) {
-        if (env.online && env.visible) state.observeThemeTopics(reconnects)
-    }
+    val liveTopics = if (env.online && env.visible) registry.serverTopics.collectAsState().value else null
+    val themeTopics = liveTopics ?: registry.themeTopics ?: savedHomeDisplay?.themeTopics.orEmpty()
     val forwardedMessage = rememberForwardedMessages(session, state.forwardedMessages, linkLists, env.visible && env.online, openChannelLink)
     val channels by session.repo.channels.rows.collectAsState()
     val users by session.repo.users.rows.collectAsState()
@@ -1115,7 +1111,7 @@ internal fun ConnectedScreens(
             loadingDetail = session.t("threads.loadingDetails.channel"))
         else -> AndroidScreen.Channels(channelSections, state.joinedThreads.hasMore,
             threadsFailed = state.joinedThreads.error, threadsLoading = state.joinedThreads.loading,
-            themeTopics = state.themeTopics, unreadReady = unreadReady)
+            themeTopics = themeTopics, unreadReady = unreadReady)
     }
     val historySend = when (screen) {
         is AndroidScreen.Conversation -> screen.input.lastSend
@@ -1152,7 +1148,7 @@ internal fun ConnectedScreens(
         channelSections, state.joinedThreads.hasMore,
         selected = currentThread ?: channelId, threadsFailed = state.joinedThreads.error,
         threadsLoading = state.joinedThreads.loading,
-        themeTopics = state.themeTopics,
+        themeTopics = themeTopics,
         openChannelId = channelId.takeIf { listBeside },
         unreadReady = unreadReady,
     ) else null
