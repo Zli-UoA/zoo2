@@ -17,6 +17,6 @@ internal fun ActionSheet(colors: AndroidColors, dismiss: () -> Unit, modifier: M
     ModalBottomSheet(onDismissRequest = dismiss, modifier = modifier,
         shape = PopupDesign.sheetShape, scrimColor = PopupDesign.scrim(colors),
         sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = skipPartial), sheetMaxWidth = maxWidth,
-        containerColor = colors.background, contentColor = colors.foreground,
+        containerColor = colors.sheetSurface, contentColor = colors.foreground,
         dragHandle = { BottomSheetDefaults.DragHandle(handleModifier, color = colors.secondary) }, content = content)
 }

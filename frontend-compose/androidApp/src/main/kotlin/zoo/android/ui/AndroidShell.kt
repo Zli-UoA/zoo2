@@ -77,6 +77,7 @@ internal class AndroidColors(internal val dark: Boolean) {
     val unreadConversationName = if (dark) Color.White else foreground
     val secondary = if (dark) Color(0xffaaa79b) else Color(0xff66635a)
     val quietSurface = if (dark) Color(0xff181712) else Color(0xfff7f5eb)
+    val sheetSurface = if (dark) quietSurface else background
     val headerLight = if (dark) Color(0xff282103) else Color(0xfffff0b9)
     val inputSurface = if (dark) Color(0xff151515) else Color(0xfff7f7f7)
     val inputText = if (dark) Color(0xfff5f5f5) else Color(0xff202020)
