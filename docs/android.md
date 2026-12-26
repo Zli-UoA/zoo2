@@ -185,6 +185,30 @@ PRの単体テストに加えて、配布前に次を端末で確認します。
 起動時間・スクロールのフレーム時間・メモリ使用量の性能保証には、実機での計測が別途必要です。
 単体テストの成功だけで、これらの性能や端末上の表示品質を保証したとは扱いません。
 
+## チャンネル・スレッド・投稿の App Links
+
+Android は、次の HTTPS リンクを Web と同じ形式で受け取ります。
+
+| パス | 開く場所 |
+| --- | --- |
+| `/channels/<チャンネルID>` | チャンネル |
+| `/channels/<チャンネルID>?message=<メッセージID>` | 通知をタップしたときと同じメッセージ |
+| `/channels/<チャンネルID>?thread=<親ID>` | スレッド。返信を指定するときは `&message=<返信ID>` を付けます |
+| `/home/posts/<投稿ID>` | 投稿詳細。連合先の投稿は URL 全体を 1 つのパス要素にエンコードします |
+
+未ログインならログインを待ちます。ログイン先の HTTPS ホストとポートが一致したときだけ、そのアカウントで開きます。
+別の接続先や不正なリンクは無視します。アカウントの切り替えや、同じリンクの再送は行いません。
+
+### 配布するホストの設定
+
+初回ログイン・再認証と同じホスト（既定は `zli.chat`）だけを Android に登録します。
+セルフホストでは `-Pzoo.android.reauthHost=<ホスト名>` でビルドし、[ログイン](#ログイン)の戻り先も同じホストに登録してください。
+アプリ内で接続先を追加しても、OS が開くホストは増えません。
+
+1. frontend の `ANDROID_APP_PACKAGE`（既定は `works.zli.zoo`）と `ANDROID_APP_CERT_SHA256`（配布用 APK の署名証明書の SHA-256 指紋）を設定します。Zoo の本番・preview は zoo2-infra の PR で設定します。秘密鍵は不要です。
+2. `infra/frontend-entrypoint.sh` が起動時に生成し、nginx が配信する `https://<ホスト名>/.well-known/assetlinks.json` を確認します。パッケージ名、指紋、`delegate_permission/common.handle_all_urls` が必要です。指紋が空なら 404 になります。
+3. 対象の署名で配布した APK をインストールし、Android 12 以降では `adb shell pm get-app-links works.zli.zoo` でホストが `verified` になったことを確認します。別のアプリから上のリンクを開き、未起動時と起動中の両方で遷移を確認します。
+
 ## ログイン
 
 最初の画面が開くと、`ZooApplication` の `AndroidSessions` が保存したログインを復元します。
