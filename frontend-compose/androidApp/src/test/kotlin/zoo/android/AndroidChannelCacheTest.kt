@@ -34,7 +34,7 @@ class AndroidChannelCacheTest {
     }
 
     @Test
-    fun dmWithoutCachedUsersUsesEmbeddedAuthorsAndNeverDisplaysIds() {
+    fun legacyPlaintextDmIsNotRestored() {
         val context = RuntimeEnvironment.getApplication()
         val account = ShareAccount("https://zoo.test", "viewer")
         val config = zoo.Config(account.server, "/api/shapes", account.userId, false)
@@ -49,7 +49,7 @@ class AndroidChannelCacheTest {
         )
         val channel = zoo.obj("id" to "dm", "is_dm" to true, "channel_name" to "dm:peer:viewer")
         val conversation = AndroidChannelCache(context, account).conversation(channel, "はる", emptyMap(), "ja", context.localeText("ja"))
-        assertEquals(listOf("はる", "haru", "ユーザー"), conversation.entries.map { it.author })
+        assertTrue(conversation.entries.isEmpty())
     }
 
     @Test
@@ -58,7 +58,7 @@ class AndroidChannelCacheTest {
         val account = ShareAccount("https://zoo.test", "me")
         val config = zoo.Config(account.server, "/api/shapes", account.userId, false)
         val snapshots = AccountCache(accountCacheDirectory(context, account.server, account.userId))
-        snapshots.write(shapeCacheKey(config, "channels"), """[{"id":"one","channel_name":"一般"},{"id":"other"}]""")
+        snapshots.write(shapeCacheKey(config, "channels"), """[{"id":"one","channel_name":"一般","is_dm":false,"encrypted":false},{"id":"other"}]""")
         snapshots.write(shapeCacheKey(config, "channel_users"), """[{"channel_id":"one","user_id":"me"}]""")
         snapshots.write(shapeCacheKey(config, "users"), """[{"id":"me","display_name":"山田"}]""")
         snapshots.write(shapeCacheKey(config, "notifications"), """[

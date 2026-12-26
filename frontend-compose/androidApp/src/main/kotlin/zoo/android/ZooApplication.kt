@@ -101,7 +101,7 @@ internal class AndroidSessions(private val app: Application) {
         if (startupChannels?.folders?.account != account) {
             val previous = startupChannels
             startupChannels = null
-            if (previous != null) withContext(NonCancellable + Dispatchers.IO) { previous.folders.logout() }
+            if (previous != null) withContext(NonCancellable + Dispatchers.IO) { previous.folders.expire() }
             startupChannels = account?.let { withContext(Dispatchers.IO) { StartupChannels(app, it) } }
         }
         return startupChannels
@@ -160,10 +160,11 @@ internal class AndroidSessions(private val app: Application) {
             if (running == null || running.auth !== auth || logoutJob != null) return@launch
             startupChannels = null
             running.notifications.close()
+            running.platform.folders.stopWrites()
             running.push.forget(expired = true)
             logoutJob = scope.launch(start = CoroutineStart.LAZY) {
                 try {
-                    withContext(Dispatchers.IO) { running.platform.folders.logout() }
+                    withContext(Dispatchers.IO) { running.platform.folders.expire() }
                 } finally {
                     logoutJob = null
                 }

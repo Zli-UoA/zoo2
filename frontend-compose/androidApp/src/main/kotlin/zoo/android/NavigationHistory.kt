@@ -132,6 +132,32 @@ internal class NavigationHistory(initialPath: String = "/home", val conversation
         revision++
     }
 
+    /** 閲覧できなくなった会話は戻る先にも残さない。会話に固定した吹き出しは閉じる。 */
+    fun removeDeniedChannels(denied: Set<String>, closeBubble: () -> Unit) {
+        if (denied.isEmpty()) return
+        if (conversation != null) {
+            if (conversation in denied) closeBubble()
+            return
+        }
+        val kept = mutableListOf<Entry>()
+        var removedPrevious = false
+        for (item in entries) {
+            if (channelIdFromPath(item.path) in denied) {
+                removedPrevious = true
+                continue
+            }
+            // origin は直前の画面で開いていたスレッドや投稿を指す。
+            kept += if (removedPrevious) item.copy(origin = null) else item
+            removedPrevious = false
+        }
+        if (kept.size == entries.size) return
+        if (kept.isEmpty()) return reset("/")
+        if (removedPrevious) thread = linkedThread(kept.last().path)
+        entries.clear()
+        kept.forEachIndexed { index, item -> entries += item.atIndex(index) }
+        revision++
+    }
+
     fun back(restoreOrigin: (Origin) -> Unit = {}): Entry? {
         if (entries.size == 1) return null
         changePath(entries[entries.lastIndex - 1].path)
