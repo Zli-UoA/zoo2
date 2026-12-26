@@ -85,7 +85,7 @@ class ParityTransportTest {
             }
         }
         val api = ZooApi(Config("https://zoo.test", "/shapes", "alice", false), Browser(), http)
-        fun client() = TranslationClient(api, backgroundScope, { true }, errors::add)
+        fun client() = TranslationClient(api, backgroundScope, { true }, {}, errors::add)
         val translations = client()
         val row = obj("id" to "m", "channel_id" to "c", "content" to "こんにちは")
         val first = async { translations.message(row, "en") }
@@ -117,8 +117,9 @@ class ParityTransportTest {
         http.close()
     }
 
-    @Test
-    fun translationIsBlockedUntilVerifiedAndRecheckedAfterAuthentication() = runTest {
+    private suspend fun TestScope.withTranslationSession(
+        test: suspend (Browser, Session, Row, List<String>) -> Unit,
+    ) {
         val platform = Browser()
         val requests = mutableListOf<String>()
         val http = HttpClient(MockEngine) {
@@ -135,17 +136,43 @@ class ParityTransportTest {
                                 "content-type" to listOf("application/json")))
                     } else if (request.url.encodedPath == "/api/translate") {
                         requests += (request.body as TextContent).text
-                        respond("{}", HttpStatusCode.ServiceUnavailable)
+                        respond("""{"code":"E2EE_TRANSLATION_UNAVAILABLE"}""", HttpStatusCode.BadRequest)
                     } else awaitCancellation()
                 }
             }
         }
         val app = Session(Repository(Config("https://zoo.test", "/api/shapes", "alice", false), platform, http,
             backgroundScope), backgroundScope, Environment())
-        val client = app.translations
         val row = obj("id" to "m", "content" to "secret", "channel_id" to "c")
         try {
             runCurrent()
+            test(platform, app, row, requests)
+        } finally {
+            app.close()
+        }
+    }
+
+    @Test
+    fun encryptedTranslationResponseBlocksBothPathsBeforeTheShapeCatchesUp() = runTest {
+        withTranslationSession { platform, app, row, requests ->
+            platform.messageTranslationEnabled = true
+            app.requirePlaintextChannel("c")
+            val client = app.translations
+            assertTrue(client.available("c"))
+            assertNull(client.message(row, "ja"))
+            assertTrue(app.isEncryptedChannel("c"))
+            assertFalse(client.available("c"))
+            assertNull(client.draft("c", "secret", DraftTarget.English))
+            assertNull(client.message(row, "en"))
+            assertEquals(1, requests.size)
+            assertEquals("""["c"]""", platform.cache[encryptedChannelHistoryKey(app.config)])
+        }
+    }
+
+    @Test
+    fun translationIsBlockedUntilVerifiedAndRecheckedAfterAuthentication() = runTest {
+        withTranslationSession { platform, app, row, requests ->
+            val client = app.translations
             assertNull(client.message(row, "ja"))
             app.requirePlaintextChannel("c")
             assertNull(client.draft("c", "secret", DraftTarget.English))
@@ -163,8 +190,6 @@ class ParityTransportTest {
             assertNull(client.message(row, "en"))
             assertFalse(client.available("c"))
             assertTrue(requests.isEmpty())
-        } finally {
-            app.close()
         }
     }
 
@@ -177,7 +202,7 @@ class ParityTransportTest {
                 HttpStatusCode.fromValue(failures.removeFirst()))
         })
         val client = TranslationClient(ZooApi(Config("https://zoo.test", "/shapes", "alice", false), Browser(), http),
-            backgroundScope, { true }, errors::add)
+            backgroundScope, { true }, {}, errors::add)
         repeat(3) { client.message(obj("channel_id" to "c", "id" to "m", "content" to "hi"), "ja") }
         client.draft("c", "hi", DraftTarget.Plain)
         assertEquals(listOf("translation.errors.busy", "translation.errors.unavailable",

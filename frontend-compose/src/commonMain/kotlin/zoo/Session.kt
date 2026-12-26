@@ -677,7 +677,7 @@ class Session(
     }
 
     private val translationClient = lazy {
-        TranslationClient(api, scope, ::translationAllowed) { toast = t(it) }
+        TranslationClient(api, scope, ::translationAllowed, repo::observeEncryption) { toast = t(it) }
     }
     val translations by translationClient
 
@@ -693,7 +693,7 @@ class Session(
             !channel.present("deleted_at") && !channel.text("channel_name").startsWith("edm:") && !isEncryptedChannel(id)
     }
 
-    private val encryptedChannels by lazy { EncryptedChannelHistory(platform, config) }
+    private val encryptedChannels get() = repo.encryptedChannels
 
     suspend fun rememberEncryptedChannel(id: String) = encryptedChannels.remember(listOf(id))
 

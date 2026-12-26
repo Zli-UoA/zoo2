@@ -11,7 +11,7 @@ fun encryptedChannelHistoryKey(config: Config): String =
 internal class EncryptedChannelHistory(private val platform: Platform, config: Config) {
     private val key = encryptedChannelHistoryKey(config)
     private val mutex = Mutex()
-    private val known = mutableSetOf<String>()
+    private val known = androidx.compose.runtime.mutableStateSetOf<String>()
     private var persisted = emptySet<String>()
     /** 保存した記録を読み終えたか。 */
     var loaded = false

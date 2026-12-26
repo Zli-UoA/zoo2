@@ -1186,6 +1186,23 @@ class Repository(
     initialUsers: List<Row> = emptyList(),
     initialMembers: List<Row> = emptyList(),
 ) {
+    internal val encryptedChannels by lazy { EncryptedChannelHistory(platform, config) }
+
+    /** 保存を待つ前に全画面の平文経路を閉じる。要求や履歴画面が消えても保存は続ける。 */
+    internal fun observeEncryption(id: String) {
+        if (encryptedChannels.contains(id)) return
+        encryptedChannels.observe(id)
+        scope.launch(start = CoroutineStart.UNDISPATCHED) {
+            try {
+                encryptedChannels.remember()
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (_: Exception) {
+                // メモリの記録は残し、次の remember（送信直前など）で保存を再試行する。
+            }
+        }
+    }
+
     val api = ZooApi(config, platform, http)
     val channels = SyncedTable("channels", config, platform, http, scope, synchronize = synchronize, initialRows = initialChannels)
     val users = SyncedTable("users", config, platform, http, scope, synchronize = synchronize, initialRows = initialUsers)

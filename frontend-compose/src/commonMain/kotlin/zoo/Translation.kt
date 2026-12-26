@@ -57,6 +57,7 @@ class TranslationClient internal constructor(
     private val api: ZooApi,
     private val scope: CoroutineScope,
     private val allowed: (String) -> Boolean,
+    private val onEncrypted: (String) -> Unit,
     private val report: (String) -> Unit,
 ) {
     private data class Key(val channel: String, val id: String, val version: String, val content: String, val target: String)
@@ -86,7 +87,11 @@ class TranslationClient internal constructor(
         } catch (_: TranslationDisabled) {
             return null
         } catch (failure: Exception) {
-            if (available(channel)) report(translationError(failure, draft))
+            val notify = available(channel)
+            if (failure is ApiException && failure.body?.text("code") == "E2EE_TRANSLATION_UNAVAILABLE") {
+                onEncrypted(channel)
+            }
+            if (notify) report(translationError(failure, draft))
             return null
         }
     }
