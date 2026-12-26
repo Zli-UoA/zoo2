@@ -841,7 +841,7 @@ internal class ConnectedScreenState(
             app.config.apiBaseUrl, app.config.userId, platform::time, platform::day, workspaceEmojiIndex, instanceColors,
             mediaName,
         )
-        val entry = mapper.entry(row, users, attachments, reactions, writable, allowPreview)
+        val entry = mapper.entry(row, users, attachments, reactions, writable, allowPreview, app.t("sync.user"))
         app.noteUnknownEmojis(row.nested("display_data").nested("emojis").keys)
         if (entry.postHeader == null) searchPreviewLinks.remember(row, entry.link.takeUnless { row.present("deleted_at") })
         return withLinkCard(entry)
@@ -1556,7 +1556,7 @@ internal class ConnectedScreenState(
                 val emoji = if (file) emptyMap() else displayEmoji(row, row, body, isPost = false)
                 SearchResultItem(
                     key = globalSearchKey(row, search.type),
-                    author = author(user).ifBlank { row.text("user_id") },
+                    author = user.dmUserName() ?: searchAuthor.dmUserName() ?: app.t("sync.user"),
                     body = body,
                     time = listOf(day, platform.time(createdAt)).filter { it.isNotBlank() }.joinToString(" "),
                     destination = if (dm) dmTitle(channel, users, members) else row.text("channel_name"),

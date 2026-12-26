@@ -340,11 +340,22 @@ internal fun ConnectedScreens(
     val messages = messageEntries.map { state.withLinkCard(it) }
     val rowsById = remember(displayedRows) { displayedRows.associateBy { it.text("id") } }
     val recipientNotices by (encryption?.recipients ?: remember { kotlinx.coroutines.flow.MutableStateFlow(emptyMap()) }).collectAsState()
+    // ユーザー一覧にない参加者を表示するときだけ、表示中の投稿から名前を補う。
+    val embeddedNames by remember(displayedOrder) {
+        lazy {
+            buildMap {
+                for (row in displayedOrder) {
+                    row.nested("display_data").nested("author").dmUserName()?.let { put(row.text("user_id"), it) }
+                }
+            }
+        }
+    }
+    fun participantName(id: String): String = usersById[id]?.dmUserName() ?: embeddedNames[id] ?: session.t("sync.user")
     val encryptionLines = if (!encrypted || channelId == null) emptyList() else recipientNoticeLines(recipientNotices[channelId],
-        { id -> usersById[id]?.let(::author)?.ifBlank { null } ?: id }) { key, args -> session.t(key, *args) }
+        ::participantName) { key, args -> session.t(key, *args) }
     val currentThread = session.thread
     val typingUsers by state.typing.users.collectAsState()
-    val typingLine = TypingPresence.names(typingUsers) { id -> usersById[id]?.let(::author).orEmpty().ifBlank { id } }
+    val typingLine = TypingPresence.names(typingUsers, ::participantName)
         .takeIf { it.isNotEmpty() }
         ?.let { session.t("messages.typing", "names" to it.joinToString(session.t("messages.typingSeparator"))) }
     var threadLoadFailed by remember(channelId, currentThread) { mutableStateOf(false) }
