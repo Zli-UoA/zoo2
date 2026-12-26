@@ -26,6 +26,14 @@ class MentionsTest {
     }
 
     @Test
+    fun completingInsideAUsernameReplacesItsSuffixAndKeepsTheFollowingText() {
+        val text = "@alice に相談"
+        assertEquals("@alice に相談" to 7, insertCompletion(text, completionAt(text, 3)!!, "alice"))
+        val other = "@al.old-2に相談"
+        assertEquals("@alice に相談" to 7, insertCompletion(other, completionAt(other, 3)!!, "alice"))
+    }
+
+    @Test
     fun usersWhoseNamesWouldBroadcastAreNeverOfferedAsPeople() {
         val names = setOf("channel.", "HeRe...", "alice.")
         val users = names.map { obj("id" to it, "user_name" to it, "avatar_url" to "/user.png") }

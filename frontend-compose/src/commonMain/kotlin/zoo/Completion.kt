@@ -150,21 +150,29 @@ fun filterMentionOptions(options: List<CompletionOption>, query: String): List<C
 }
 
 fun insertCompletion(value: String, range: CompletionRange, name: String): Pair<String, Int> {
-    if (range.kind in listOf("channel", "command")) {
-        val token = (if (range.kind == "channel") "#" else "/") + name
+    if (!range.mfm) {
+        val token = when (range.kind) {
+            "channel" -> "#$name"
+            "command" -> "/$name"
+            else -> "@$name"
+        }
         val after = value.drop(range.end)
         val tail = if (range.kind == "channel") {
             // 日本語の本文もチャンネル名の文字になり得る。選んだ名前の続きと重なる分だけを置き換える。
             val match = name.indexOf(range.query, ignoreCase = true)
             val remaining = if (match < 0) "" else name.drop(match + range.query.length)
             after.drop(after.commonPrefixWith(remaining, ignoreCase = true).length)
-        } else after.dropWhile { !it.isWhitespace() && it !in ".,!?<>()[]{}「」『』、。！？" }
+        } else if (range.kind == "command") {
+            after.dropWhile { !it.isWhitespace() && it !in ".,!?<>()[]{}「」『』、。！？" }
+        } else {
+            after.drop(mentionNamePattern.matchAt(after, 0)?.value?.length ?: 0)
+        }
         return value.take(range.start) + token + (if (tail.startsWith(' ')) "" else " ") + tail to
             range.start + token.length + 1
     }
-    val insert = if (range.mfm) "$[${mfmTemplates[name] ?: name} ]" else "@$name "
+    val insert = "$[${mfmTemplates[name] ?: name} ]"
     return (value.take(range.start) + insert + value.drop(range.end)) to
-        (range.start + insert.length - if (range.mfm) 1 else 0)
+        (range.start + insert.length - 1)
 }
 
 fun insideCode(value: String, position: Int): Boolean {
