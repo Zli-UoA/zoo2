@@ -271,11 +271,17 @@ jobs:
             tasks+=(:assembleDebugAndroidTest)
           fi
           ./gradlew --no-daemon -Pzoo.android=true -Pzoo.uiPreview=true "${tasks[@]}"
-      - name: Verify the packaged WebView phone engine
+      - name: Verify packaged libraries, phone assets and UI captures
         if: fromJSON(needs.test-selection.outputs.plan).androidBuild
         working-directory: frontend-compose
         run: |
           unzip -Z1 androidApp/build/outputs/apk/debug/androidApp-debug.apk > "$RUNNER_TEMP/android-apk-entries"
+          for abi in arm64-v8a armeabi-v7a x86_64; do
+            grep -Fx "lib/$abi/libzoo_crypto_ffi.so" "$RUNNER_TEMP/android-apk-entries"
+          done
+          for directory in androidApp/build/reports/ui ui-preview/build/reports/android-ui; do
+            test -n "$(find "$directory" -name '*.png' -size +0c -print -quit)"
+          done
           grep -Fx 'assets/phone/engine.js' "$RUNNER_TEMP/android-apk-entries"
           if grep -q '/libjingle_peerconnection_so.so$' "$RUNNER_TEMP/android-apk-entries"; then
             echo "Unexpected native WebRTC library" >&2
@@ -441,12 +447,21 @@ jobs:
           version_name="main.${version_code}-${GITHUB_SHA:0:7}"
           ./gradlew --no-daemon -Pzoo.android=true -Pzoo.android.abiSplits=true -Pzoo.android.versionCode="$version_code" -Pzoo.android.versionName="$version_name" :androidApp:assembleRelease :androidApp:testReleaseUnitTest :androidApp:lintRelease
           release_tag=$(printf 'android-main-v%010d' "$version_code")
-          for abi in universal arm64-v8a armeabi-v7a x86_64; do
+          abis=(arm64-v8a armeabi-v7a x86_64)
+          for abi in universal "${abis[@]}"; do
             suffix="-$abi"
-            if [ "$abi" = universal ]; then suffix=; fi
+            required=("$abi")
+            if [ "$abi" = universal ]; then
+              suffix=
+              required=("${abis[@]}")
+            fi
             apk="$RUNNER_TEMP/zoo-$release_tag$suffix.apk"
             cp "androidApp/build/outputs/apk/release/androidApp-$abi-release.apk" "$apk"
             "$ANDROID_HOME/build-tools/35.0.0/apksigner" verify "$apk"
+            unzip -Z1 "$apk" > "$RUNNER_TEMP/android-apk-entries"
+            for target in "${required[@]}"; do
+              grep -Fx "lib/$target/libzoo_crypto_ffi.so" "$RUNNER_TEMP/android-apk-entries"
+            done
           done
       - name: Publish the main update channel
         if: steps.release-eligibility.outputs.eligible == 'true'

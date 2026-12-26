@@ -679,7 +679,11 @@ class RepositoryTest {
     }
 
     @Test
-    fun mustRefetchHidesMembershipsFromTheOldShapeUntilTheRefetchCatchesUp() = runTest {
+    fun mustRefetchKeepsOnlyTheChannelListUntilAnEmptySnapshotCatchesUp() = runTest {
+        for (name in listOf("channels", "channel_users")) checkChannelListRefetch(name)
+    }
+
+    private suspend fun TestScope.checkChannelListRefetch(name: String) {
         val catchUp = CompletableDeferred<Unit>()
         val invalidate = CompletableDeferred<Unit>()
         var invalidated = false
@@ -690,38 +694,40 @@ class RepositoryTest {
             "electric-schema" to listOf("{}"),
             "content-type" to listOf("application/json"),
         )
-        val membership = """{"key":"m1","value":{"user_id":"alice","channel_id":"private"},"headers":{"operation":"insert"}}"""
+        val value = if (name == "channels") """{"id":"private","channel_name":"dev_api"}"""
+            else """{"user_id":"alice","channel_id":"private"}"""
+        val insert = """{"key":"m1","value":$value,"headers":{"operation":"insert"}}"""
         val http = HttpClient(MockEngine) {
             engine {
                 dispatcher = StandardTestDispatcher(testScheduler)
                 addHandler { request ->
-                    if (request.url.encodedPath != "/api/shapes/channel_users") awaitCancellation()
+                    if (request.url.encodedPath != "/api/shapes/$name") awaitCancellation()
                     val parameters = request.url.parameters
                     val live = parameters["live"] == "true" || parameters["live_sse"] == "true"
                     when {
                         // 最初の Shape。live に進んだら、サーバーが取り直し（409 = must-refetch）を求める。
-                        parameters["handle"] != "members-2" && live -> {
+                        parameters["handle"] != "refetch-$name-2" && live -> {
                             if (invalidated) awaitCancellation()
                             invalidate.await()
                             invalidated = true
-                            respond("[]", HttpStatusCode.Conflict, headersOf("electric-handle", "members-2"))
+                            respond("[]", HttpStatusCode.Conflict, headersOf("electric-handle", "refetch-$name-2"))
                         }
-                        parameters["handle"] != "members-2" -> respond(
-                            """[$membership,{"headers":{"control":"up-to-date"}}]""", headers = headers("members", "1_0"))
+                        parameters["handle"] != "refetch-$name-2" -> respond(
+                            """[$insert,{"headers":{"control":"up-to-date"}}]""", headers = headers("refetch-$name", "1_0"))
                         live -> awaitCancellation()
                         else -> {
                             // 取り直した Shape では外れている。届くまで待たせる。
                             catchUp.await()
-                            respond("""[{"headers":{"control":"up-to-date"}}]""", headers = headers("members-2", "2_0"))
+                            respond("""[{"headers":{"control":"up-to-date"}}]""", headers = headers("refetch-$name-2", "2_0"))
                         }
                     }
                 }
             }
         }
-        val table = SyncedTable("channel_users", config, FakePlatform(), http, backgroundScope, streamOptions = options)
+        val table = SyncedTable(name, config, FakePlatform(), http, backgroundScope, streamOptions = options)
         try {
             val synced = table.connectionRows.first { it != null }
-            assertEquals(listOf("private"), synced?.map { it.text("channel_id") })
+            assertEquals(listOf(json.parseToJsonElement(value).jsonObject), synced)
 
             // 取り直しの間は、直前の Shape の参加情報を今のものとして出さない。
             invalidate.complete(Unit)
@@ -729,9 +735,13 @@ class RepositoryTest {
             runCurrent()
             assertTrue(invalidated)
             assertNull(table.connectionRows.value)
+            assertTrue(table.rows.value.isEmpty())
+            assertEquals(synced, table.channelListRows.value)
 
             catchUp.complete(Unit)
             assertEquals(emptyList(), table.connectionRows.first { it != null })
+            runCurrent()
+            assertTrue(table.channelListRows.value.isEmpty())
         } finally {
             table.close()
             http.close()

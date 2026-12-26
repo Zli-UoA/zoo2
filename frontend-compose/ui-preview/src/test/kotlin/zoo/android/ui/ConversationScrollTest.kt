@@ -1,6 +1,9 @@
 package zoo.android.ui
 
 import androidx.activity.ComponentActivity
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.size
@@ -11,6 +14,8 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.input.key.Key
+import androidx.compose.ui.layout.onPlaced
+import androidx.compose.ui.layout.positionInRoot
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.test.*
 import androidx.compose.ui.test.junit4.createAndroidComposeRule
@@ -94,6 +99,18 @@ class ConversationScrollTest {
         ui.onNodeWithText("@bobby").assertDoesNotExist()
         ui.onNodeWithText("@bob").performClick()
         ui.runOnIdle { assertEquals("bob", picked) }
+    }
+
+    @Test
+    fun firstPlacementReservesTheMeasuredHeaderHeight() {
+        val positions = mutableListOf<Float>()
+        ui.setContent {
+            CollapsingHeader(header = { Box(Modifier.fillMaxWidth().height(72.dp)) }) { height, _ ->
+                Box(Modifier.padding(top = height).onPlaced { positions += it.positionInRoot().y }.height(24.dp))
+            }
+        }
+        ui.waitForIdle()
+        assertEquals(with(ui.density) { 72.dp.toPx() }, positions.first())
     }
 
     @Test

@@ -1159,6 +1159,8 @@ class AndroidSamplesTest {
                 capture("motion-" + frame.toString().padStart(2, '0'))
             }
             ui.runOnIdle { reduced = true; screen = detail }
+            // 時計を止めたまま、前のアニメーションが終了済みでも状態変更の通知を処理する。
+            ui.waitForIdle()
             ui.mainClock.advanceTimeBy(32)
             ui.onNodeWithText("ダーク").assertIsDisplayed()
             ui.onNodeWithText("外観").assertDoesNotExist()

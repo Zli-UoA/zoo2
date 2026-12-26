@@ -63,19 +63,12 @@ internal fun accountImageDirectory(context: android.content.Context, base: Strin
 internal data class SavedHomeDisplay(
     val home: SavedHome?,
     val instanceColors: Map<String, Int>,
-    /** 最後に取得できたテーマトピック。接続後の最初の表示に使う（起動中の一覧は `AndroidChannelCache` が一覧と同時に読む）。 */
-    val themeTopics: List<zoo.android.ui.ThemeTopic> = emptyList(),
 )
 
 internal fun readSavedHomeDisplay(context: android.content.Context, account: ShareAccount): SavedHomeDisplay {
     val home = runCatching { readSavedHomeForAccount(context, account) }.getOrNull()
     val colors = runCatching { readInstanceColors(context, account) }.getOrDefault(emptyMap())
-    val themeTopics = runCatching {
-        AccountCache(accountCacheDirectory(context, account.server, account.userId))
-            .read(zoo.android.ui.themeTopicCacheKey(account.server, account.userId))
-            ?.let { zoo.android.ui.themeTopicsFrom(Json.parseToJsonElement(it)) }
-    }.getOrNull().orEmpty()
-    return SavedHomeDisplay(home, colors, themeTopics)
+    return SavedHomeDisplay(home, colors)
 }
 
 private fun readSavedHomeForAccount(context: android.content.Context, account: ShareAccount): SavedHome {
@@ -149,6 +142,8 @@ internal class AndroidPlatform(
     private val confirmUnbackedKeys: suspend (count: Int) -> Boolean,
     val saveFile: suspend (ByteArray, String, String) -> Unit,
     private val history: NavigationHistory = NavigationHistory(),
+    val folders: AccountFolders = AccountFolders(activity, ShareAccount(base, userId)),
+    val startupPins: ChannelPinState? = null,
 ) : Platform {
     /** E2EE の端末（#359）。ログインしたあとに設定する。 */
     override var messageEncryption: zoo.MessageEncryption? = null
@@ -160,9 +155,6 @@ internal class AndroidPlatform(
 
     private val prefs = activity.getSharedPreferences("preferences", 0)
     private fun accountPreferenceKey(key: String) = "$base:$userId:$key"
-
-    fun loadThemeTopicFolderState() =
-        zoo.android.ui.ThemeTopicFolderState(prefs, zoo.android.ui.themeTopicFolderPreferenceKey(base, userId))
 
     var navigationCacheLimit by mutableIntStateOf(prefs.getInt("navigation-cache-limit", 8).takeIf {
         it in navigationCacheLimits
@@ -711,6 +703,9 @@ internal class AndroidPlatform(
                 } else {
                     // 端末の削除 API にトークンが要るので、認証情報を消す前に行う。
                     manager?.destroyForLogout()
+                    withContext(NonCancellable + Dispatchers.IO) {
+                        folders.logout()
+                    }
                     try { logout() } finally { clear() }
                 }
                 "{}"
