@@ -1150,6 +1150,32 @@ mod image_tests {
             .mount(&server)
             .await;
         let network = TestNetwork(reqwest::Url::parse(&server.uri()).unwrap());
+        Mock::given(path("/api/emoji"))
+            .and(query_param("name", "external"))
+            .respond_with(ResponseTemplate::new(404))
+            .expect(0)
+            .mount(&server)
+            .await;
+        Mock::given(path("/emoji/external.webp"))
+            .respond_with(
+                ResponseTemplate::new(200)
+                    .set_body_bytes([7])
+                    .insert_header("Content-Type", "image/webp"),
+            )
+            .expect(1)
+            .mount(&server)
+            .await;
+        let external = network
+            .0
+            .join("/emoji/external.webp#misskey-local")
+            .unwrap();
+        assert_eq!(
+            download_image(&network, external, false, false)
+                .await
+                .unwrap()
+                .1,
+            [7]
+        );
         let missing = network.0.join("/emoji/missing.webp").unwrap();
         assert!(matches!(
             download_image(&network, missing, false, true).await,
