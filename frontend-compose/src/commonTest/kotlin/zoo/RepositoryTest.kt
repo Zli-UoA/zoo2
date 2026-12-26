@@ -553,6 +553,38 @@ class RepositoryTest {
     }
 
     @Test
+    fun homeResumeDoesNotMaskChangesInTheSameBatch() = runTest {
+        val http = HttpClient(MockEngine { error("No REST request expected") })
+        val repo = Repository(config, FakePlatform(), http, backgroundScope, synchronize = false)
+        val app = Session(repo, backgroundScope, Environment())
+        lateinit var refresh: () -> Unit
+        val home = HomeLive(app) { _, _, message, _ ->
+            refresh = message
+            message() // 購読直後の refresh
+            return@HomeLive {}
+        }
+        val reasons = mutableListOf<HomeLive.Refresh>()
+        try {
+            home.subscribeWithReason { reasons += it }
+            advanceTimeBy(1_001)
+            assertEquals(listOf(HomeLive.Refresh.Resume), reasons)
+            for (changed in listOf(false, true)) {
+                app.update(app.env.copy(visible = false))
+                runCurrent()
+                app.update(app.env.copy(visible = true))
+                runCurrent()
+                if (changed) refresh()
+                advanceTimeBy(1_001)
+            }
+            assertEquals(listOf(HomeLive.Refresh.Resume, HomeLive.Refresh.Resume, HomeLive.Refresh.Change), reasons)
+        } finally {
+            home.close()
+            app.close()
+            http.close()
+        }
+    }
+
+    @Test
     fun hiddenHomeKeepsTheHomeSocketClosedUntilShownAgain() = runTest {
         val http = HttpClient(MockEngine { error("No Shape or REST request expected") })
         val repo = Repository(config, FakePlatform(), http, backgroundScope, synchronize = false)
