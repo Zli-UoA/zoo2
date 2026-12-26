@@ -623,6 +623,21 @@ enum Source<'a> {
     Call(&'a CallInvitePush, bool),
 }
 
+// Reply eligibility depends on plaintext availability, independently of media visibility.
+fn filter_android_media(body: &mut serde_json::Value, row: Option<&serde_json::Value>) {
+    let Some(data) = body["message"]["data"].as_object_mut() else {
+        return;
+    };
+    if !row.is_some_and(|r| r["reaction_allowed"] == true) {
+        data.remove("reaction");
+    }
+    if !row.is_some_and(|r| r["media_allowed"] == true) {
+        data.remove("avatarUrl");
+        data.remove("senderId");
+        data.remove("imageId");
+    }
+}
+
 impl Source<'_> {
     async fn ttl(
         &self,
@@ -634,19 +649,8 @@ impl Source<'_> {
         let mut tx = db.transaction().await?;
         let row = self.allowed_in(&mut tx, sub).await?;
         let timer = std::time::Instant::now();
-        if let Some(body) = android
-            && let Some(data) = body["message"]["data"].as_object_mut()
-        {
-            if !row.as_ref().is_some_and(|r| r["reaction_allowed"] == true) {
-                data.remove("reaction");
-            }
-            if !row.as_ref().is_some_and(|r| r["media_allowed"] == true) {
-                data.remove("avatarUrl");
-                data.remove("senderId");
-                // Sensitive plaintext allows replies, just like dedicated delivery.
-                // Eligibility was determined from the channel, independently of media.
-                data.remove("imageId");
-            }
+        if let Some(body) = android {
+            filter_android_media(body, row.as_ref());
         }
         Ok(match row {
             None => (0, None),
@@ -1102,6 +1106,18 @@ mod tests {
     }
 
     use super::*;
+
+    #[test]
+    fn sensitive_plaintext_keeps_reply_routing_without_media() {
+        let mut body = serde_json::json!({"message":{"data":{
+            "avatarUrl":"avatar", "imageId":"image", "canReply":"true", "channelId":"c"
+        }}});
+        filter_android_media(&mut body, Some(&serde_json::json!({"media_allowed":false})));
+        assert_eq!(
+            body["message"]["data"],
+            serde_json::json!({"canReply":"true","channelId":"c"})
+        );
+    }
     #[test]
     fn endpoint_validation_prevents_ssrf() {
         for endpoint in [
