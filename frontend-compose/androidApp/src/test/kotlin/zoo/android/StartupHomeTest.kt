@@ -63,20 +63,23 @@ class StartupHomeTest {
     @Test
     fun replyUsesTheEmbeddedParentAndDropsItsContentWhenDeleted() {
         val mapper = TimelineEntryMapper("https://zoo.example", "user", { "" }, { "" }, mediaName = testMediaName)
-        fun preview(deleted: String?) = mapper.entry(obj(
+        fun reply(deleted: String?) = mapper.entry(obj(
             "id" to "reply", "visibility" to "public", "parent_id" to "root",
             "parent" to obj("id" to "root", "user_name" to "haru", "content" to "本文", "deleted_at" to deleted,
+                "remote" to true, "user_id" to "https://parent.example/users/haru",
                 "parent_id" to "ancestor", "quote" to obj("uri" to "https://example.org/posts/q", "post" to obj("id" to "q"))),
-        ), emptyMap()).replyTo
+        ), emptyMap())
 
-        val parent = assertNotNull(preview(null)?.post)
+        val child = reply(null)
+        assertEquals(listOf("parent.example"), instanceHosts(zoo.android.ui.AndroidScreen.Home(listOf(child, child))))
+        val parent = assertNotNull(child.replyTo?.post)
         assertEquals("root", parent.id)
         assertEquals("haru", parent.author)
         assertEquals("本文", parent.body)
         assertNotNull(parent.postHeader)
         assertEquals("q", parent.quote?.postId)
         assertEquals(null, parent.replyTo)
-        assertEquals(zoo.android.ui.ReplyParent(null), preview("2026-12-01T00:00:00Z"))
+        assertEquals(zoo.android.ui.ReplyParent(null), reply("2026-12-01T00:00:00Z").replyTo)
     }
 
     @Test
