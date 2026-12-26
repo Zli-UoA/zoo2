@@ -84,6 +84,8 @@
 | スレッド参加者 | [ライト](images/android-design/rebuild/thread-members-light.png) | [ダーク](images/android-design/rebuild/thread-members-dark.png) |
 | グループ DM 作成 | [ライト](images/android-design/rebuild/group-dm-light.png) | [ダーク](images/android-design/rebuild/group-dm-dark.png) |
 | 画面遷移キャッシュの件数と末尾の消去行 | [ライト](images/android-design/rebuild/navigation-cache-light.png) | [ダーク](images/android-design/rebuild/navigation-cache-dark.png) |
+| 添付キャッシュの容量 | [ライト](images/android-design/rebuild/attachment-cache-light.png) | [ダーク](images/android-design/rebuild/attachment-cache-dark.png) |
+| Labs | [ライト](images/android-design/rebuild/settings-labs-light.png) | [ダーク](images/android-design/rebuild/settings-labs-dark.png) |
 | 返信を読み込み中の投稿詳細 | [ライト](images/android-design/rebuild/post-loading-replies-light.png) | [ダーク](images/android-design/rebuild/post-loading-replies-dark.png) |
 | メッセージ・投稿の編集 | [ライト](images/android-design/rebuild/entry-edit-light.png) | [ダーク](images/android-design/rebuild/entry-edit-dark.png) |
 | ユーザー検索 | [ライト](images/android-design/rebuild/people-search-light.png) | [ダーク](images/android-design/rebuild/people-search-dark.png) |
