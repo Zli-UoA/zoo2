@@ -148,6 +148,19 @@ class AdminSettingsTest {
         }
     }
 
+    @Test fun startingNewUploadClearsPreviousActionErrorDuringAndAfterTransfer() = runBlocking {
+        val model = page(AdminPage.Slack)
+        model.execute { throw ApiException(409) }
+        assertEquals("common.errors.conflict", model.failure)
+        platform.slackUpload.start(app) { finishUpload.await() }
+        assertTrue(platform.slackUpload.running)
+        assertNull(model.failure)
+        finishUpload.complete(Unit)
+        assertFalse(platform.slackUpload.running)
+        model.load()
+        assertNull(model.failure)
+    }
+
     @Test fun reopenedUploadShowsHistoryAndSupportsRefreshCancellationAndRetry() {
         val file = File(activity.cacheDir, "preview-files/workspace.zip")
         file.parentFile!!.mkdirs()
@@ -189,7 +202,7 @@ class AdminSettingsTest {
         ui.onNodeWithText("new.zip").assertDoesNotExist()
         ui.onNodeWithText("workspace.zip").assertIsDisplayed()
         assertFalse(requests.any { it.endsWith("/uploaded") })
-        assertNull(platform.slackUpload.failure)
+        ui.onNodeWithText(app.t("common.writeError")).assertDoesNotExist()
         finishUpload = CompletableDeferred<Unit>()
         ui.runOnIdle { platform.uploadSlackExport(app, uri) }
         waitForRequest("PUT /export", 2)

@@ -38,8 +38,9 @@ internal class SlackUpload {
         private set
     var completed by mutableIntStateOf(0)
         private set
-    var failure by mutableStateOf<String?>(null)
-        private set
+    // 画面からの操作と ZIP 送信でエラーを共有し、次の操作の開始時にまとめて消す。
+    val error = mutableStateOf<String?>(null)
+    private var failure by error
 
     var current by mutableStateOf<Row?>(null)
         private set
@@ -50,6 +51,7 @@ internal class SlackUpload {
     fun cancel(app: Session, id: String) {
         val job = transfer ?: return
         if (current?.text("id") != id || cancelling || !app.canAdminister) return
+        failure = null
         cancelling = true
         app.scope.launch {
             try {
@@ -88,8 +90,6 @@ internal class SlackUpload {
             }
         }
     }
-
-    fun dismissFailure() { failure = null }
 }
 
 private fun adminError(error: Exception, page: AdminPage) = when ((error as? ApiException)?.status) {
@@ -127,11 +127,11 @@ internal class AdminSettings(
         private set
     var writing by mutableStateOf(false)
         private set
-    var failure by mutableStateOf<String?>(null)
+    val upload = platform.slackUpload.takeIf { page == AdminPage.Slack }
+    var failure by (upload?.error ?: mutableStateOf<String?>(null))
         private set
     var revision by mutableIntStateOf(0)
         private set
-    val upload = platform.slackUpload.takeIf { page == AdminPage.Slack }
     private val readable get() = app.canAdminister && app.env.online && app.env.visible && !loading && !writing
     val canRefresh get() = readable && !(page == AdminPage.Topics && registry.saving.value)
     val enabled get() = canRefresh && upload?.running != true && upload?.cancelling != true
@@ -177,13 +177,11 @@ internal class AdminSettings(
 
     fun refresh() {
         failure = null
-        upload?.dismissFailure()
         if (writing) refreshPending = true else if (!loading) revision++
     }
 
     fun execute(block: suspend () -> Unit) {
         if (busy) return
-        upload?.dismissFailure()
         writing = true
         failure = null
         scope.launch {

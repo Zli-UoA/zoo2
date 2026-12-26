@@ -43,7 +43,7 @@ internal fun AdminContent(model: AdminSettings, colors: AndroidColors, topics: T
         UiIconButton(UiIcon.Refresh, app.t("attachments.retry"), colors.foreground, model::refresh, enabled = model.canRefresh)
     }
     Text(app.t("settings.scopeWorkspace"), Modifier.padding(horizontal = SettingsDesign.inset), color = colors.secondary)
-    val error = model.failure ?: model.upload?.failure ?: when {
+    val error = model.failure ?: when {
         page == AdminPage.Topics && topicsFailed -> "common.writeError"
         !app.env.online -> "apps.actionError"
         else -> null
