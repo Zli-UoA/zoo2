@@ -825,7 +825,7 @@ async fn pool_wait_is_already_in_the_database_ttl() -> anyhow::Result<()> {
             hold.commit().await?;
             Ok::<_, anyhow::Error>(())
         },
-        source.ttl(&mut peer, &sub, &Delivery::NORMAL),
+        source.ttl(&mut peer, &sub, &Delivery::NORMAL, None),
         super::begin_send(&mut worker, key, "pool", digest)
     )?;
     let (deadline, timer) = started.unwrap();

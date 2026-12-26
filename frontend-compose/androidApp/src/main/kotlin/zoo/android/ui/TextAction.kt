@@ -10,7 +10,6 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.Text
-import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.remember
@@ -26,7 +25,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.text.font.FontWeight
 
-internal enum class TextActionStyle { Primary, Neutral, Plain, CompactWhite }
+internal enum class TextActionStyle { Primary, Destructive, Neutral, Plain, CompactWhite }
 
 @Composable
 internal fun TextAction(
@@ -42,17 +41,23 @@ internal fun TextAction(
     val compact = style == TextActionStyle.CompactWhite
     val fill = when (style) {
         TextActionStyle.Primary -> if (enabled) colors.accent else colors.inputBoundary
+        TextActionStyle.Destructive -> if (enabled) colors.destructive else colors.inputBoundary
         TextActionStyle.Neutral -> colors.inputSurface
         TextActionStyle.Plain -> Color.Transparent
         TextActionStyle.CompactWhite -> if (enabled) Color.White else colors.inputSurface
     }
     val ink = when {
         !enabled -> colors.inputHint
+        style == TextActionStyle.Destructive -> colors.background
         style == TextActionStyle.Primary || compact -> Color.Black
         else -> colors.foreground
     }
     val shape = if (compact) RoundedCornerShape(AndroidControlSize.compactTextCorner) else CircleShape
-    val outline = if (compact) Modifier.border(1.dp, colors.inputBoundary, shape) else Modifier
+    val outline = when {
+        compact -> Modifier.border(1.dp, colors.inputBoundary, shape)
+        style == TextActionStyle.Neutral -> Modifier.sheetControlBorder(shape)
+        else -> Modifier
+    }
     val target = if (compact) Modifier else Modifier.heightIn(min = AndroidControlSize.target)
     val horizontalInset = when {
         compact -> AndroidControlSize.compactTextInset
@@ -82,14 +87,4 @@ internal fun TextAction(
         }
         CompositionLocalProvider(LocalViewConfiguration provides compactConfiguration, content = action)
     } else action()
-}
-
-@Composable
-internal fun DialogAction(title: String, icon: UiIcon, enabled: Boolean = true, click: () -> Unit) {
-    TextButton(onClick = click, enabled = enabled) {
-        Row(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.CenterVertically) {
-            UiGlyph(icon, androidx.compose.material3.LocalContentColor.current, iconSize = AndroidControlSize.inlineIcon)
-            Text(title, fontWeight = AndroidWeights.emphasis)
-        }
-    }
 }
