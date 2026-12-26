@@ -1011,8 +1011,58 @@ fn note_content(note: &Value) -> Result<String, AppError> {
 #[derive(Default)]
 struct HtmlText {
     text: String,
-    anchor: Option<(usize, String)>,
+    anchor: Option<(usize, reqwest::Url, bool)>,
+    local_base: Option<String>,
     code_depth: usize,
+}
+
+impl HtmlText {
+    fn finish_anchor(&mut self) {
+        let Some((start, url, mention)) = self.anchor.take() else {
+            return;
+        };
+        let Some(name) = self.text[start..].strip_prefix('@').filter(|name| {
+            !name.is_empty()
+                && name
+                    .bytes()
+                    .all(|b| b.is_ascii_alphanumeric() || b"._-".contains(&b))
+        }) else {
+            return;
+        };
+        let target = if !mention {
+            // Keep ordinary links with a handle as their label out of mention resolution.
+            url.to_string()
+        } else if let Some(base) = self
+            .local_base
+            .as_deref()
+            .filter(|base| **base == url.origin().ascii_serialization())
+        {
+            // Zoo profile routes use the actor's ID, never its preferred username.
+            let id = url
+                .path()
+                .strip_prefix("/api/activitypub/users/")
+                .or_else(|| url.path().strip_prefix("/public/users/"));
+            if let Some(id) = id.filter(|id| !id.is_empty() && !id.contains('/')) {
+                format!("{base}/public/users/{id}")
+            } else {
+                // No actor ID was supplied. Use the local account token.
+                self.text.insert(start, ':');
+                self.text.push(':');
+                return;
+            }
+        } else {
+            if let Some(host) = url.domain() {
+                self.text.push('@');
+                self.text.push_str(host);
+            }
+            return;
+        };
+        let link = format!(
+            "[@{name}]({})",
+            target.replace('(', "%28").replace(')', "%29")
+        );
+        self.text.replace_range(start.., &link);
+    }
 }
 
 struct HtmlSink(std::cell::RefCell<HtmlText>);
@@ -1052,25 +1102,17 @@ impl html5ever::tokenizer::TokenSink for HtmlSink {
                         }
                     }
                     (StartTag, "a") if out.code_depth == 0 => {
+                        let mention = attr("class").is_some_and(|classes| {
+                            classes
+                                .split_ascii_whitespace()
+                                .any(|class| class == "mention")
+                        });
                         out.anchor = attr("href")
                             .filter(|v| https(v))
                             .and_then(|v| reqwest::Url::parse(v).ok())
-                            .and_then(|url| {
-                                url.domain().map(|host| (out.text.len(), host.to_owned()))
-                            });
+                            .map(|url| (out.text.len(), url, mention));
                     }
-                    (EndTag, "a") => {
-                        if let Some((start, host)) = out.anchor.take()
-                            && let Some(name) = out.text[start..].strip_prefix('@')
-                            && !name.is_empty()
-                            && name
-                                .bytes()
-                                .all(|b| b.is_ascii_alphanumeric() || b"._-".contains(&b))
-                        {
-                            out.text.push('@');
-                            out.text.push_str(&host);
-                        }
-                    }
+                    (EndTag, "a") => out.finish_anchor(),
                     _ => {}
                 }
             }
@@ -1082,14 +1124,27 @@ impl html5ever::tokenizer::TokenSink for HtmlSink {
 
 testable! {
 fn plain_content(raw: &str) -> String {
+    html_content(raw, base_url().ok())
+}
+}
+
+fn html_content(raw: &str, local_base: Option<String>) -> String {
     use html5ever::tokenizer::{BufferQueue, Tokenizer};
     let input = BufferQueue::default();
     input.push_back(raw.into());
-    let tokenizer = Tokenizer::new(HtmlSink(Default::default()), Default::default());
+    let tokenizer = Tokenizer::new(
+        HtmlSink(
+            HtmlText {
+                local_base,
+                ..Default::default()
+            }
+            .into(),
+        ),
+        Default::default(),
+    );
     let _ = tokenizer.feed(&input);
     tokenizer.end();
     tokenizer.sink.0.into_inner().text
-}
 }
 
 #[cfg(test)]
@@ -1097,11 +1152,20 @@ mod avatar_tests {
     use super::*;
     #[test]
     fn html_mentions_keep_their_explicit_host_and_code_context() {
-        let html = r#"<code>@alice</code> <a href="https://other.example/@alice">@<span>alice</span></a> @bob"#;
+        let html = r#"<code>@alice</code> <a class="u-url mention" href="https://other.example/@alice">@<span>alice</span></a> @bob"#;
         assert_eq!(plain_content(html), "`@alice` @alice@other.example @bob");
         assert_eq!(
             plain_content(r#"<a href="javascript:alert(1)">@alice</a>"#),
             "@alice"
+        );
+    }
+
+    #[test]
+    fn ordinary_links_and_zoo_actors_do_not_become_remote_mentions() {
+        let html = r#"<a href="https://github.com/alice">@alice</a> <a class="mention" href="https://zoo.example/api/activitypub/users/42">@alice</a> <a class="mention" href="https://zoo.example/@alice">@alice</a>"#;
+        assert_eq!(
+            html_content(html, Some("https://zoo.example".into())),
+            "[@alice](https://github.com/alice) [@alice](https://zoo.example/public/users/42) :@alice:"
         );
     }
 
