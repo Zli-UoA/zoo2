@@ -35,11 +35,28 @@ class TweetPreviewUiTest {
     @get:Rule val ui = createAndroidComposeRule<ComponentActivity>()
 
     @Test
+    fun unsupportedDocumentStartKeepsOnlyTheCard() {
+        val url = "https://video.example.org/watch/9"
+        val player = zoo.PreviewPlayer("https://player.example.org/watch/9", 640, 360)
+        ui.setContent {
+            CompositionLocalProvider(LocalEmbedScripts provides null) {
+                TimelineLinkPreview(url, EntryCard("Video", "", url, summaly = true, player = player), AndroidColors(false)) {}
+            }
+        }
+        ui.onNodeWithText("Video").assertIsDisplayed()
+        ui.onNodeWithText("埋め込みを開く").assertDoesNotExist()
+        ui.runOnIdle { assertFalse(ui.activity.window.decorView.allViews.any { it is WebView }) }
+    }
+
+    @Test
     fun restoringAccountBlocksItsServerEvenInsideAnExternalPlayer() {
         val url = "https://video.example.org/watch/9"
         val player = zoo.PreviewPlayer("https://player.example.org/watch/9", 640, 360)
         ui.setContent {
-            CompositionLocalProvider(LocalEmbedPolicy provides rememberEmbedPolicy(null, "https://zoo.example.org")) {
+            CompositionLocalProvider(
+                LocalEmbedPolicy provides rememberEmbedPolicy(null, "https://zoo.example.org"),
+                LocalEmbedScripts provides { _, _ -> },
+            ) {
                 TimelineLinkPreview(url, EntryCard("Video", "", url, summaly = true, player = player), AndroidColors(false)) {}
             }
         }
@@ -99,7 +116,9 @@ class TweetPreviewUiTest {
         val url = "https://video.example.org/watch/9"
         val player = zoo.PreviewPlayer("https://player.example.org/watch/9?autoplay=1", 640, 360)
         ui.setContent {
-            TimelineLinkPreview(url, EntryCard("Video", "", url, summaly = true, player = player), AndroidColors(false)) {}
+            CompositionLocalProvider(LocalEmbedScripts provides { _, _ -> }) {
+                TimelineLinkPreview(url, EntryCard("Video", "", url, summaly = true, player = player), AndroidColors(false)) {}
+            }
         }
         ui.runOnIdle { assertFalse(ui.activity.window.decorView.allViews.any { it is WebView }) }
         ui.onNodeWithText("埋め込みを開く").performClick()

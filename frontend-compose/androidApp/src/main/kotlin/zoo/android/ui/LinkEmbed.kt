@@ -57,6 +57,22 @@ internal val LocalEmbedPolicy = compositionLocalOf { EmbedPolicy() }
 internal fun rememberEmbedPolicy(sessionPolicy: EmbedPolicy?, startupServer: String?): EmbedPolicy =
     remember(sessionPolicy, startupServer) { sessionPolicy ?: EmbedPolicy(startupServer.orEmpty()) }
 
+// These transports bypass both shouldInterceptRequest and blockNetworkLoads.
+private val disableDirectTransports = """
+    for (const name of ["RTCPeerConnection", "webkitRTCPeerConnection", "mozRTCPeerConnection", "WebTransport"]) {
+      Object.defineProperty(globalThis, name, { value: undefined, writable: false, configurable: false });
+    }
+""".trimIndent()
+
+internal val LocalEmbedScripts = compositionLocalOf<((WebView, Boolean) -> Unit)?> {
+    if (WebViewFeature.isFeatureSupported(WebViewFeature.DOCUMENT_START_SCRIPT)) {
+        { view, nico ->
+            WebViewCompat.addDocumentStartJavaScript(view, disableDirectTransports, setOf("*"))
+            if (nico) WebViewCompat.addDocumentStartJavaScript(view, nicoFetch, setOf("https://embed.nicovideo.jp"))
+        }
+    } else null
+}
+
 private val tweetHosts = setOf(
     "x.com", "www.x.com", "mobile.x.com",
     "twitter.com", "www.twitter.com", "mobile.twitter.com",
@@ -90,7 +106,8 @@ internal fun TimelineLinkPreview(
             policy.player(player.url)?.let { EmbedSource.Player(player.copy(url = it.url), it.provider) }
         }
     }
-    if (source == null) {
+    if (source == null || (source is EmbedSource.Player &&
+            source.provider == PreviewPlayerProvider.Generic && LocalEmbedScripts.current == null)) {
         if (card != null) EntryCards(listOf(card), colors, open)
         return
     }
@@ -160,6 +177,7 @@ private fun LinkEmbed(
     onFailure: () -> Unit,
 ) {
     val policy = LocalEmbedPolicy.current
+    val installScripts = LocalEmbedScripts.current
     LaunchedEffect(policy, source, dark, ready) {
         if (!ready) {
             // Generic frames report load only after their dependent resources finish.
@@ -191,13 +209,7 @@ private fun LinkEmbed(
                     val nico = source is EmbedSource.Player &&
                         source.data.url.startsWith("https://embed.nicovideo.jp/watch/")
                     settings.mediaPlaybackRequiresUserGesture = !nico
-                    if (nico) {
-                        if (!WebViewFeature.isFeatureSupported(WebViewFeature.DOCUMENT_START_SCRIPT)) {
-                            post { onFailure() }
-                            return@apply
-                        }
-                        WebViewCompat.addDocumentStartJavaScript(this, nicoFetch, setOf("https://embed.nicovideo.jp"))
-                    }
+                    installScripts?.invoke(this, nico)
                     CookieManager.getInstance().setAcceptThirdPartyCookies(this, false)
                     val html = when (source) {
                         is EmbedSource.Tweet -> tweetHtml(source.id, dark)
