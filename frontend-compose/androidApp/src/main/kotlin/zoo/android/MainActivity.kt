@@ -13,6 +13,7 @@ import androidx.activity.compose.BackHandler
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.browser.auth.AuthTabIntent
 import androidx.compose.foundation.isSystemInDarkTheme
+import androidx.compose.ui.graphics.toArgb
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.material3.*
 import androidx.compose.material3.Text
@@ -28,6 +29,7 @@ import zoo.*
 import zoo.android.phone.AndroidPhoneHost
 import zoo.android.phone.PhonePermissionRequest
 import zoo.android.phone.PhonePictureInPictureActivity
+import zoo.android.ui.AndroidColors
 import zoo.android.ui.AndroidUiAction
 import zoo.android.ui.InputState
 import zoo.android.ui.InputTool
@@ -411,11 +413,15 @@ class MainActivity : ComponentActivity() {
             }
             sections
         } else emptyList()
-        val lightIconsBackground = !(current?.platform?.env?.dark ?: dark)
+        val windowDark = current?.platform?.env?.dark ?: dark
+        DisposableEffect(windowDark) {
+            window.setBackgroundDrawable(android.graphics.drawable.ColorDrawable(AndroidColors(windowDark).background.toArgb()))
+            onDispose {}
+        }
         SideEffect {
             val controller = androidx.core.view.WindowCompat.getInsetsController(window, window.decorView)
-            controller.isAppearanceLightStatusBars = lightIconsBackground
-            controller.isAppearanceLightNavigationBars = lightIconsBackground
+            controller.isAppearanceLightStatusBars = !windowDark
+            controller.isAppearanceLightNavigationBars = !windowDark
         }
         var callPresentation by remember(current) { mutableIntStateOf(0) }
         var zapLaunch by remember(current) { mutableStateOf<ZapLaunchLink?>(null) }
