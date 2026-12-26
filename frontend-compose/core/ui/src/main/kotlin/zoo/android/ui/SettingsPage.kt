@@ -7,7 +7,6 @@ import androidx.compose.foundation.selection.selectable
 import androidx.compose.foundation.selection.selectableGroup
 import androidx.compose.foundation.selection.toggleable
 import androidx.compose.foundation.verticalScroll
-import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.runtime.*
 import androidx.compose.runtime.saveable.rememberSaveable
@@ -84,7 +83,7 @@ internal fun SettingsGroupColumn(
                     is SettingsEntry.Information -> Unit
                     is SettingsEntry.Choice -> if (entry.selected) UiGlyph(UiIcon.Check, colors.foreground, iconSize = AndroidControlSize.inlineIcon)
                     is SettingsEntry.Destination -> UiGlyph(UiIcon.Next, colors.secondary, iconSize = AndroidControlSize.inlineIcon)
-                    is SettingsEntry.Toggle -> Switch(checked = entry.enabled, onCheckedChange = null)
+                    is SettingsEntry.Toggle -> SettingsSwitch(checked = entry.enabled, onCheckedChange = null)
                 }
             }
             if (entry is SettingsEntry.Toggle && entry.id == "swipe" && entry.enabled) {

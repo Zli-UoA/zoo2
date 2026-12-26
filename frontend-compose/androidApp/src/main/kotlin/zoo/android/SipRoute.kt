@@ -5,7 +5,6 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.selection.toggleable
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
-import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
@@ -240,7 +239,7 @@ private fun SipToggle(label: String, checked: Boolean, enabled: Boolean, colors:
         verticalAlignment = Alignment.CenterVertically,
     ) {
         Text(label, Modifier.weight(1f), color = colors.foreground)
-        Switch(checked, onCheckedChange = null, enabled = enabled)
+        SettingsSwitch(checked, onCheckedChange = null, enabled = enabled)
     }
 }
 
