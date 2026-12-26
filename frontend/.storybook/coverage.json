@@ -553,6 +553,13 @@
       "states": [
         "HomeHidden",
         "ToggleHomeVisibility",
+        "Notifications",
+        "Device",
+        "MemberLink",
+        "SharedSip",
+        "AdminDenied",
+        "GeneralWithLogout",
+        "HomeHiddenActivityPubLink",
         "Call",
         "Encryption",
         "EncryptionMobile",
