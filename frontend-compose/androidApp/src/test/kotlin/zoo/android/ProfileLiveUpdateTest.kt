@@ -38,6 +38,7 @@ class ProfileLiveUpdateTest {
     @Test fun authorDetailsAndPostsRefreshOnTheFirstVisit() = runTest {
         val actor = "https://social.example/users/author"
         val first = CompletableDeferred<Unit>()
+        val updated = CompletableDeferred<Unit>()
         var accounts = 0
         var pages = 0
         val http = HttpClient(MockEngine(MockEngineConfig().apply {
@@ -50,6 +51,7 @@ class ProfileLiveUpdateTest {
                             first.await()
                             """{"id":"$actor","display_name":"初回の名前","remote":true}"""
                         } else {
+                            updated.await()
                             """{"id":"$actor","display_name":"更新後の名前","summary":"新しい自己紹介","remote":true,"following":true}"""
                         }
                     }
@@ -80,16 +82,22 @@ class ProfileLiveUpdateTest {
             ui.waitForIdle()
             runCurrent()
             ui.onNodeWithText("投稿者").assertIsDisplayed()
+            // 初回の応答を待つ間に複数の更新が届いても、読み込みをやり直さない。
+            ui.runOnIdle { repeat(3) { state.homeInvalidated() } }
+            ui.waitForIdle()
+            runCurrent()
+            assertEquals(1, accounts)
             first.complete(Unit)
             runCurrent()
             ui.onNodeWithText("初回の名前").assertIsDisplayed()
             ui.onNodeWithText("フォロー").assertIsDisplayed()
 
-            ui.runOnIdle { repeat(3) { state.homeInvalidated() } }
-            ui.waitForIdle()
+            updated.complete(Unit)
+            // 投稿一覧の再取得を集約する期間を進める。
             advanceTimeBy(5_000)
             runCurrent()
             ui.onNodeWithText("届いた投稿").assertIsDisplayed()
+            ui.onNodeWithText("更新後の名前").assertIsDisplayed()
             ui.onNodeWithText("新しい自己紹介").assertIsDisplayed()
             ui.onNodeWithText("フォローを解除").assertIsDisplayed()
             assertEquals(2, accounts)

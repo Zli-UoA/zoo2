@@ -99,8 +99,8 @@ private fun rememberPostNoticeReads(
 
 @Composable
 internal fun ProfileEffects(state: ConnectedScreenState, env: Environment) {
-    LaunchedEffect(state.overlay, state.profile.text("id"), state.feedScreenRevision, state.profileAccountRetry, env.online, env.visible) {
-        if (env.online && env.visible) state.reloadProfileAccount()
+    LaunchedEffect(state, state.overlay, state.profile.text("id"), state.feedScreenRevision, state.profileAccountRetry, env.online, env.visible) {
+        if (env.online && env.visible) state.observeProfileAccount()
     }
     LaunchedEffect(state.overlay, state.profile.text("id"), state.postRevision,
         state.feedScreenRevision, state.profileReloadRequest, env.online, env.visible) {

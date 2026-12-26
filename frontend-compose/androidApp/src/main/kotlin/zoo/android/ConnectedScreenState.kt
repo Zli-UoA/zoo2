@@ -98,6 +98,7 @@ internal class ConnectedScreenState(
     fun homeInvalidated() {
         if (overlay == "profile") {
             homeNeedsLiveRefresh = true
+            profileAccountRevision++
             refreshActiveProfile()
         } else {
             homeNeedsLiveRefresh = false
@@ -565,6 +566,7 @@ internal class ConnectedScreenState(
         private set
     var profileAccountLoadFailed by mutableStateOf(false)
         private set
+    private var profileAccountRevision by mutableIntStateOf(0)
     var profileAccountRetry by mutableIntStateOf(0)
         private set
     var profileReloadRequest by mutableIntStateOf(0)
@@ -1431,7 +1433,18 @@ internal class ConnectedScreenState(
         feedScreenRevision++
     }
 
-    suspend fun reloadProfileAccount() {
+    suspend fun observeProfileAccount() {
+        if (overlay != "profile") return
+        val initial = profileAccountRevision
+        // 初回取得中の通知も取りこぼさず、応答を反映してから最新の通知を一度だけ処理する。
+        snapshotFlow { profileAccountRevision }.collect { revision ->
+            reloadProfileAccount()
+            // 初回の直後はすぐに追従し、以降のライブ更新は Web と同じく 30 秒単位にまとめる。
+            if (revision != initial) delay(30_000)
+        }
+    }
+
+    private suspend fun reloadProfileAccount() {
         if (overlay != "profile") return
         val person = profile
         val id = person.text("id")
