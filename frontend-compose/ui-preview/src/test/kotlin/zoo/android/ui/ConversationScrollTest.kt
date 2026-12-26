@@ -406,6 +406,19 @@ class ConversationScrollTest {
     }
 
     @Test
+    fun lastUnreadMessageFitsAboveTheReturnToLatestButton() {
+        val screen = channel.copy(
+            historicalWindow = true, hideComposer = true, focusMessage = "e2", focusRequest = "unread:1",
+            returnToLatest = {},
+        )
+        ui.setContent { AndroidScreens(screen, false, true, dispatch = {}) { _, _ -> } }
+        ui.onNodeWithTag("conversation-timeline").performScrollToIndex(entries.size)
+        val last = ui.onNodeWithTag("timeline-entry-e40").assertIsDisplayed().fetchSemanticsNode()
+        val button = ui.onNodeWithText("最新のメッセージへ").assertIsDisplayed().fetchSemanticsNode()
+        assertTrue(last.boundsInRoot.bottom <= button.boundsInRoot.top)
+    }
+
+    @Test
     fun deletedUnreadTargetDoesNotBlockPagingOrRefocusWhenAnotherPageArrives() {
         var loads = 0
         var screen by mutableStateOf(channel.copy(

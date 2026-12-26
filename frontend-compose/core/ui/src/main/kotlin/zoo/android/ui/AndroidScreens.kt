@@ -1516,6 +1516,9 @@ fun ColumnScope.TimelineWithInput(
     val scroll = rememberLazyListState()
     val scrollScope = rememberCoroutineScope()
     val endIndex = if (allowThreads) entries.size else entries.lastIndex
+    var latestButtonHeight by remember {
+        mutableStateOf(AndroidControlSize.target + AndroidControlSize.postActionInset)
+    }
     val density = LocalDensity.current
     val expanded by rememberUpdatedState(input.expanded)
     var resizing by remember { mutableStateOf(false) }
@@ -1787,6 +1790,7 @@ fun ColumnScope.TimelineWithInput(
                     viewport = top to (top + it.size.height)
                 }, dispatch, posts = posts,
                     swipeReply = swipeReply, allowThreads = allowThreads, scroll = scroll, topContentPadding = topContentPadding,
+                    bottomContentPadding = if (returnToLatest != null) latestButtonHeight else 0.dp,
                     headerOverlayHeight = headerOverlayHeight, endAnchor = allowThreads,
                     focusMessage = focusMessage.takeIf { jumpRequest == focusRequest },
                     focusIntensity = { jumpIntensity },
@@ -1814,7 +1818,9 @@ fun ColumnScope.TimelineWithInput(
             // 未読履歴では、末尾や空の状態からも入力欄のある通常の会話へ戻れる。
             val showLatest = !historicalWindow && !waitingForPosition && entries.isNotEmpty() && farFromLatest
             if (!overlayInput && (returnToLatest != null || showLatest)) {
-                Box(Modifier.align(Alignment.BottomCenter).padding(bottom = AndroidControlSize.postActionInset)) {
+                Box(Modifier.align(Alignment.BottomCenter)
+                    .onSizeChanged { latestButtonHeight = with(density) { it.height.toDp() } }
+                    .padding(bottom = AndroidControlSize.postActionInset)) {
                     ConversationJumpButton(androidLabel("messages.returnToLatest", "最新のメッセージへ"), colors) {
                         if (returnToLatest != null) returnToLatest()
                         else scrollScope.launch {
@@ -1925,6 +1931,7 @@ private fun Timeline(
     header: (@Composable () -> Unit)? = null,
     scroll: LazyListState = rememberLazyListState(),
     topContentPadding: Dp = 0.dp,
+    bottomContentPadding: Dp = 0.dp,
     headerOverlayHeight: Dp = 0.dp,
     focusMessage: String? = null,
     focusIntensity: () -> Float = { 0f },
@@ -1955,7 +1962,7 @@ private fun Timeline(
         }
     }
     WithHeaderBringIntoView(headerOverlayHeight) { inheritedBringIntoView ->
-        LazyColumn(modifier, state = scroll, contentPadding = PaddingValues(top = topContentPadding)) {
+        LazyColumn(modifier, state = scroll, contentPadding = PaddingValues(top = topContentPadding, bottom = bottomContentPadding)) {
             if (header != null) item(key = "timeline-header") { header() }
             items(entries, key = { it.entryKey }) { entry ->
                 CompositionLocalProvider(LocalBringIntoViewSpec provides inheritedBringIntoView) {
