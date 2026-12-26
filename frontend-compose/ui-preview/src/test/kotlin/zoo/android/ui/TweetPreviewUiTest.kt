@@ -36,8 +36,8 @@ class TweetPreviewUiTest {
 
     @Test
     fun restoringAccountBlocksItsServerEvenInsideAnExternalPlayer() {
-        val url = "https://nico.ms/sm9"
-        val player = zoo.PreviewPlayer("https://embed.nicovideo.jp/watch/sm9", 640, 360)
+        val url = "https://video.example.org/watch/9"
+        val player = zoo.PreviewPlayer("https://player.example.org/watch/9", 640, 360)
         ui.setContent {
             CompositionLocalProvider(LocalEmbedPolicy provides rememberEmbedPolicy(null, "https://zoo.example.org")) {
                 TimelineLinkPreview(url, EntryCard("Video", "", url, summaly = true, player = player), AndroidColors(false)) {}
@@ -96,10 +96,10 @@ class TweetPreviewUiTest {
 
     @Test
     fun genericPlayerWaitsForTapAndRestoresCardOnFailure() {
-        val url = "https://nico.ms/sm9"
-        val player = zoo.PreviewPlayer("https://embed.nicovideo.jp/watch/sm9?autoplay=1", 640, 360)
+        val url = "https://video.example.org/watch/9"
+        val player = zoo.PreviewPlayer("https://player.example.org/watch/9?autoplay=1", 640, 360)
         ui.setContent {
-            TimelineLinkPreview(url, EntryCard("ニコニコ動画", "", url, summaly = true, player = player), AndroidColors(false)) {}
+            TimelineLinkPreview(url, EntryCard("Video", "", url, summaly = true, player = player), AndroidColors(false)) {}
         }
         ui.runOnIdle { assertFalse(ui.activity.window.decorView.allViews.any { it is WebView }) }
         ui.onNodeWithText("埋め込みを開く").performClick()
@@ -114,15 +114,16 @@ class TweetPreviewUiTest {
             assertTrue(client.shouldOverrideUrlLoading(view, local))
             assertFalse(view.settings.allowFileAccess)
             assertFalse(view.settings.allowContentAccess)
-            assertFalse(view.settings.mediaPlaybackRequiresUserGesture)
+            assertTrue(view.settings.mediaPlaybackRequiresUserGesture)
+            assertTrue(view.settings.blockNetworkLoads)
             checkNotNull(view.webChromeClient).onReceivedTitle(view, "200")
         }
-        ui.onNodeWithText("ニコニコ動画").assertDoesNotExist()
+        ui.onNodeWithText("Video").assertDoesNotExist()
         ui.runOnIdle {
             val view = embedWebView()
             checkNotNull(view.webChromeClient).onReceivedTitle(view, "unavailable")
         }
-        ui.onNodeWithText("ニコニコ動画").assertIsDisplayed()
+        ui.onNodeWithText("Video").assertIsDisplayed()
         ui.onNodeWithText("埋め込みを開く").assertIsEnabled()
     }
 

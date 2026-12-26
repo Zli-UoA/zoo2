@@ -40,6 +40,8 @@ import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.viewinterop.AndroidView
+import androidx.webkit.WebViewCompat
+import androidx.webkit.WebViewFeature
 import java.net.URI
 import kotlinx.coroutines.delay
 import zoo.EmbedPolicy
@@ -178,6 +180,7 @@ private fun LinkEmbed(
                     settings.domStorageEnabled = source is EmbedSource.Player
                     settings.allowFileAccess = false
                     settings.allowContentAccess = false
+                    settings.blockNetworkLoads = true
                     @Suppress("DEPRECATION")
                     settings.allowFileAccessFromFileURLs = false
                     @Suppress("DEPRECATION")
@@ -188,6 +191,13 @@ private fun LinkEmbed(
                     val nico = source is EmbedSource.Player &&
                         source.data.url.startsWith("https://embed.nicovideo.jp/watch/")
                     settings.mediaPlaybackRequiresUserGesture = !nico
+                    if (nico) {
+                        if (!WebViewFeature.isFeatureSupported(WebViewFeature.DOCUMENT_START_SCRIPT)) {
+                            post { onFailure() }
+                            return@apply
+                        }
+                        WebViewCompat.addDocumentStartJavaScript(this, nicoFetch, setOf("https://embed.nicovideo.jp"))
+                    }
                     CookieManager.getInstance().setAcceptThirdPartyCookies(this, false)
                     val html = when (source) {
                         is EmbedSource.Tweet -> tweetHtml(source.id, dark)
@@ -236,9 +246,8 @@ private fun LinkEmbed(
                                 ) else WebResourceResponse("text/plain", "UTF-8", 403, "Forbidden", emptyMap(), null)
                             }
                             val document = isPlayerDocument(request)
-                            val response = policy.interceptEmbedRequest(requests, request, document &&
-                                source is EmbedSource.Player && source.provider == PreviewPlayerProvider.Generic)
-                            if (document && response != null && response.statusCode >= 400) view.post { onFailure() }
+                            val response = policy.interceptEmbedRequest(requests, request)
+                            if (document && response.statusCode >= 400) view.post { onFailure() }
                             return response
                         }
 
@@ -282,6 +291,24 @@ private fun LinkEmbed(
         )
     }
 }
+
+// WebView does not expose the request body to shouldInterceptRequest. Carry the
+// small payload in a media type parameter removed before sending over HTTPS.
+private val nicoFetch = """
+    (() => {
+      const fetch = window.fetch.bind(window);
+      window.fetch = async (input, init) => {
+        const request = new Request(input, init);
+        if (request.method !== "POST") return fetch(request);
+        const bytes = new Uint8Array(await request.clone().arrayBuffer());
+        if (bytes.length > 49152) throw new TypeError("Payload too large");
+        const type = request.headers.get("Content-Type") || "";
+        if (!["application/json", "text/plain"].includes(type.split(";")[0])) throw new TypeError("Unsupported body");
+        request.headers.set("Content-Type", type + "; zoo-body=" + btoa(String.fromCharCode(...bytes)));
+        return fetch(request);
+      };
+    })();
+""".trimIndent()
 
 private fun tweetHtml(id: String, dark: Boolean) = """
     <!doctype html>
