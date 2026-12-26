@@ -82,18 +82,19 @@ class StartupHomeTest {
     @Test
     fun attachmentOnlyParentKeepsMediaAndFilesWithoutDuplicatingLinkedImages() {
         val mapper = TimelineEntryMapper("https://zoo.example", "user", { "" }, { "" }, mediaName = testMediaName)
+        val imageId = "e3208ced-804b-4c90-8021-b01fbd27099b"
         fun parent(attachments: JsonArray) = mapper.entry(obj(
             "id" to "reply", "visibility" to "public", "parent_id" to "root",
             "parent" to obj("id" to "root", "content" to "", "attachments" to attachments,
-                "media" to JsonArray(listOf(obj("url" to "/api/home/images/image")))),
+                "media" to JsonArray(listOf(obj("url" to "/api/home/images/$imageId")))),
         ), emptyMap()).replyTo?.post
 
         assertEquals(1, parent(JsonArray(emptyList()))?.media?.size)
         val linked = assertNotNull(parent(JsonArray(listOf(
-            obj("id" to "image", "content_type" to "image/png"),
+            obj("id" to imageId, "content_type" to "image/png"),
             obj("id" to "pdf", "file_name" to "notes.pdf"),
         ))))
-        assertEquals("image", linked.media.single().attachmentId)
+        assertEquals(imageId, linked.media.single().attachmentId)
         assertEquals(listOf("pdf" to "notes.pdf"), linked.attachments)
     }
 
