@@ -6,9 +6,7 @@ import io.ktor.client.engine.callContext
 import io.ktor.client.engine.okhttp.OkHttp
 import io.ktor.client.request.HttpRequestData
 import io.ktor.client.request.HttpResponseData
-import io.ktor.http.HttpMethod
 import io.ktor.http.encodedPath
-import io.ktor.util.AttributeKey
 import io.ktor.utils.io.InternalAPI
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.ensureActive
@@ -26,22 +24,18 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withTimeout
 import zoo.endpoint
 
-internal val ZooLoginRouteFallback = AttributeKey<Unit>("ZooLoginRouteFallback")
-
 /** Selects a fresh connection pool for new calls after returning to the foreground. */
 internal class SessionHttpEngine(
-    private val configure: OkHttpClient.Builder.() -> Unit,
+    private val configure: OkHttpClient.Builder.() -> Unit = {},
 ) : HttpClientEngineBase("zoo-session") {
     private class Engines(
         val rpcClient: OkHttpClient,
         val ordinary: HttpClientEngine,
         val liveShapes: HttpClientEngine,
-        val zooLogin: HttpClientEngine,
     ) {
         fun close() {
             ordinary.close()
             liveShapes.close()
-            zooLogin.close()
         }
     }
 
@@ -56,20 +50,26 @@ internal class SessionHttpEngine(
         // Live requests can wait for headers and consume all of OkHttp's per-host
         // slots. Give them their own dispatcher while keeping one connection pool.
         val connections = ConnectionPool()
+        fun OkHttpClient.Builder.sessionPolicy() {
+            fastFallback(true)
+            retryOnConnectionFailure(false)
+            followRedirects(false)
+            followSslRedirects(false)
+        }
         val client = OkHttpClient.Builder()
-            .followRedirects(false)
-            .followSslRedirects(false)
             .apply(configure)
+            .apply { sessionPolicy() }
             .connectionPool(connections)
             .build()
-        fun engine(allowRouteFallback: Boolean = false) = OkHttp.create {
+        fun engine() = OkHttp.create {
             preconfigured = client
+            // Ktor applies its defaults after cloning the preconfigured client.
             config {
-                // Ktor applies its defaults after cloning the preconfigured client.
-                retryOnConnectionFailure(allowRouteFallback || client.retryOnConnectionFailure)
+                sessionPolicy()
+                addInterceptor(OneShotTokenRequest)
             }
         }
-        return Engines(client, engine(), engine(), engine(allowRouteFallback = true))
+        return Engines(client, engine(), engine())
     }
 
     /** Read-only RPC using the active session pool and the caller’s resolved auth headers. */
@@ -112,11 +112,7 @@ internal class SessionHttpEngine(
         val liveShape = data.url.encodedPath.startsWith("/api/shapes/") && data.url.parameters["live"] == "true"
         val (engine, lease) = synchronized(lock) {
             check(!closed) { "Session HTTP engine is closed" }
-            val selected = when {
-                data.method == HttpMethod.Get && data.attributes.contains(ZooLoginRouteFallback) -> current.zooLogin
-                liveShape -> current.liveShapes
-                else -> current.ordinary
-            }
+            val selected = if (liveShape) current.liveShapes else current.ordinary
             selected to Job(selected.coroutineContext[Job])
         }
         // Keep the engine alive through streaming response bodies as well as request headers.
