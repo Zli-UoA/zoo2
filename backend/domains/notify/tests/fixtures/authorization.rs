@@ -1368,6 +1368,56 @@ async fn queued_event_hides_sensitive_avatar_and_stops_when_read() -> anyhow::Re
         .await?;
     let target = apps::one(&mut tx, TARGET, &[key, "read-test"]).await?;
     assert!(target["data"]["avatar_url"].is_null());
+    let sub = PushSubscription::get_by_id(&mut tx, id.as_str()).await?;
+    let event = Notification::get_by_id(&mut tx, id.as_str()).await?;
+    assert!(
+        Source::Event(&event)
+            .allowed_in(&mut tx, &sub)
+            .await?
+            .is_some()
+    );
+    toasty::sql::statement("SAVEPOINT before_cursor")
+        .exec(&mut tx)
+        .await?;
+    toasty::sql::statement(core_fixture::READ_TEST_MESSAGE)
+        .bind(&id)
+        .exec(&mut tx)
+        .await?;
+    assert!(
+        Source::Event(&event)
+            .allowed_in(&mut tx, &sub)
+            .await?
+            .is_none()
+    );
+    assert!(
+        apps::query(
+            &mut tx,
+            START,
+            &[key, "read-test", target["digest"].as_str().unwrap()]
+        )
+        .await?
+        .is_empty()
+    );
+    toasty::sql::statement(
+        "UPDATE notification_events SET notification_type='reaction' WHERE id=$1",
+    )
+    .bind(&id)
+    .exec(&mut tx)
+    .await?;
+    assert!(
+        Source::Event(&event)
+            .allowed_in(&mut tx, &sub)
+            .await?
+            .is_some()
+    );
+    assert!(
+        apps::one(&mut tx, TARGET, &[key, "read-test"])
+            .await?
+            .is_object()
+    );
+    toasty::sql::statement("ROLLBACK TO SAVEPOINT before_cursor")
+        .exec(&mut tx)
+        .await?;
     let receipt = crate::notifications::mark_read(&mut tx, &id, None, None, Some(&id)).await?;
     assert!(receipt.channel_changed);
     assert!(

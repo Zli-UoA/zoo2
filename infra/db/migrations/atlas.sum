@@ -1,4 +1,4 @@
-h1:Ahd2DoEfJRi89J3Z2UVlEglVNnErpnlEc2H/CWskars=
+h1:jBQLS0LiXtZjc7PHA02uVhuSlqoDVHqimUrlPVa/JAM=
 20261008000000_initial.sql h1:v3rZATh+MriHOzHYMS+oLMrabKMd7J8aLKuEYdsKNfc=
 20261015110156_snake_case_and_replica_identity.sql h1:gWKFhGTel2djLDzitJiG+ufrbKEjusudna0EhabxkZU=
 20261016171538_create_user_identities.sql h1:h8btCK61sRc0EaVuiKnON59nR594VVKdLtl8nes3KKc=
@@ -217,4 +217,4 @@ h1:Ahd2DoEfJRi89J3Z2UVlEglVNnErpnlEc2H/CWskars=
 20261224000002_e2ee_dm_merge_trigger_support.sql h1:WcDzf/WbL8Qf401WOEAmhU+QVIEEBei5Y1zq4t9u16s=
 20261224000003_merge_split_dm_channels.sql h1:vDi8OfSTU65McjjkRLGfBXLpqevCvoGPma2FQUEFk40=
 20261226000001_check_android_reaction_visibility.sql h1:UsLCtBVs/HT9nb5aZIAvQmUYKzwJBNKaYg0ghti9tEc=
-20261226000002_android_read_push.sql h1:I8rrzXCxZKpipfBUg2YTTrK+8NQsmf1ju7XcrLzRWhc=
+20261226000002_android_read_push.sql h1:KqcOV9o+BAypZr2qeF/58ODOXOZykvL65Fr1dYDuPjU=

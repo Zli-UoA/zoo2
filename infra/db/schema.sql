@@ -6154,6 +6154,9 @@ WHERE q.outcome IS NULL AND q.lease IS NOT NULL AND q.ready_at>clock_timestamp()
  AND (q.job->>'provider'<>'fcm' OR CASE q.job->>'kind'
       WHEN 'read' THEN p.endpoint LIKE 'fcm:%'
       WHEN 'event' THEN n.notification_type<>'missed_call'
+        AND (n.notification_type='reaction' OR NOT EXISTS (
+          SELECT 1 FROM public.channel_read_states r
+          WHERE r.user_id=u.id AND r.channel_id=c.id AND r.last_read_at>=m.created_at))
       ELSE c.is_dm AND p.endpoint LIKE 'fcm:%:dm-calls' END)
  AND ((q.job->>'kind'='read' AND q.job->>'provider'='fcm' AND p.id IS NOT NULL)
    OR (q.job->>'kind'='test' AND a.id IS NOT NULL) OR (

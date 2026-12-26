@@ -696,6 +696,9 @@ impl Source<'_> {
             AND ($6='end' OR NOT EXISTS(SELECT 1 FROM user_event_settings WHERE user_id=u.id AND dnd_until>now()))
             AND CASE WHEN $6='event' THEN (n.created_at+interval '5 minutes'>clock_timestamp() AT TIME ZONE 'UTC'
                   AND NOT n.message_deleted AND NOT n.is_read
+                  AND (p.endpoint NOT LIKE 'fcm:%' OR n.notification_type='reaction' OR NOT EXISTS (
+                      SELECT 1 FROM channel_read_states r
+                      WHERE r.user_id=u.id AND r.channel_id=c.id AND r.last_read_at>=m.created_at))
                   AND n.actor_id=$3 AND n.message_id IS NOT DISTINCT FROM NULLIF($5,'')
                   AND CASE WHEN n.notification_type IN ('mention','missed_call') THEN true
                            WHEN n.notification_type='channel_message' THEN s.notification_level='all'
