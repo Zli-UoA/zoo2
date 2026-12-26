@@ -106,7 +106,10 @@ class AdminSettingsTest {
         assertTrue(app.refreshAdmins())
         apps.load()
         assertFailsWith<IllegalStateException> { app.changeAdmin("alice", false) }
+        val managersOnly = obj("id" to "staff", "posting_policy" to "managers")
+        assertTrue(app.forwardDestination(managersOnly, emptySet()))
         app.changeAdmin("me", false)
+        assertFalse(app.forwardDestination(managersOnly, emptySet()))
         assertFalse(app.canAdminister)
         apps.appAction(apps.data!!.rows().single(), "install")
         page(AdminPage.Integrations).load()
