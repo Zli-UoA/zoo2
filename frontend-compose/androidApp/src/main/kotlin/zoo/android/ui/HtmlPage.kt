@@ -11,14 +11,14 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.viewinterop.AndroidView
 import kotlinx.coroutines.delay
 
-internal class HtmlClient(private val loaded: () -> Unit, private val failed: () -> Unit) : WebViewClient() {
+internal class HtmlClient(private val loaded: (WebView) -> Unit, private val failed: () -> Unit) : WebViewClient() {
     override fun shouldOverrideUrlLoading(view: WebView, request: WebResourceRequest) = true
 
     override fun shouldInterceptRequest(view: WebView, request: WebResourceRequest): WebResourceResponse? =
         if (!request.isForMainFrame && request.url.scheme.equals("data", ignoreCase = true)) null
         else WebResourceResponse("text/plain", "UTF-8", 403, "Forbidden", emptyMap(), null)
 
-    override fun onPageFinished(view: WebView, url: String) = loaded()
+    override fun onPageFinished(view: WebView, url: String) = loaded(view)
 
     override fun onReceivedError(view: WebView, request: WebResourceRequest, error: WebResourceError) {
         if (request.isForMainFrame) failed()
@@ -59,7 +59,7 @@ internal fun htmlWebView(context: Context, client: HtmlClient) = WebView(context
 }
 
 @Composable
-internal fun HtmlPage(markup: String, failed: () -> Unit) {
+internal fun HtmlPage(markup: String, scroll: android.graphics.Point, failed: () -> Unit) {
     var loaded by remember { mutableStateOf(false) }
     LaunchedEffect(loaded) {
         if (!loaded) {
@@ -72,7 +72,11 @@ internal fun HtmlPage(markup: String, failed: () -> Unit) {
         factory = { context ->
             FrameLayout(context).apply {
                 try {
-                    val web = htmlWebView(context, HtmlClient({ loaded = true }, failed))
+                    val web = htmlWebView(context, HtmlClient({ view ->
+                        loaded = true
+                        view.scrollTo(scroll.x, scroll.y)
+                        view.setOnScrollChangeListener { _, x, y, _, _ -> scroll.set(x, y) }
+                    }, failed))
                     addView(web)
                     // 署名付き URL やアプリのオリジンを継承しない。
                     web.loadData(Base64.encodeToString(markup.encodeToByteArray(), Base64.NO_WRAP), "text/html;charset=utf-8", "base64")

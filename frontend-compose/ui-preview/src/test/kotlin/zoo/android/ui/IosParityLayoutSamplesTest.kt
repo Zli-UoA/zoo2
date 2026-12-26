@@ -89,6 +89,26 @@ class IosParityLayoutSamplesTest {
     }
 
     @Test
+    fun htmlRestoresSourceAndScrollAfterBackgrounding() {
+        val source = (1..500).joinToString("\n") { "<p>更新内容 $it</p>" }
+        var active by mutableStateOf(true)
+        ui.setContent {
+            HtmlViewer("notes.html", false, source, false, true, {}, {}, {}, {}, active = active) {}
+        }
+        ui.onNodeWithText("ソース").performClick()
+        ui.onNode(hasScrollToIndexAction()).performScrollToIndex(2)
+        val at = ui.onNode(hasScrollToIndexAction()).fetchSemanticsNode().config[
+            androidx.compose.ui.semantics.SemanticsProperties.VerticalScrollAxisRange].value()
+        assertTrue(at > 0)
+        ui.runOnIdle { active = false }
+        ui.onNodeWithText("ソース").assertDoesNotExist()
+        ui.runOnIdle { active = true }
+        ui.onNodeWithText("ソース").assertIsSelected()
+        assertEquals(at, ui.onNode(hasScrollToIndexAction()).fetchSemanticsNode().config[
+            androidx.compose.ui.semantics.SemanticsProperties.VerticalScrollAxisRange].value())
+    }
+
+    @Test
     fun htmlLoadFailureOffersRetryBeforeExportIsAvailable() {
         var failed by mutableStateOf(true)
         ui.setContent {

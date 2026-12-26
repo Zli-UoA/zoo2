@@ -36,7 +36,7 @@ internal fun HtmlPreview(
         }
         failed = document == null
     }
-    if (!active) return
+    val pageScroll = remember(source) { android.graphics.Point() }
     fun export(share: Boolean) {
         val bytes = original ?: return
         session.run {
@@ -50,7 +50,7 @@ internal fun HtmlPreview(
     val page = document
     val retryFetch = (source as? DocumentSource.Decrypting)?.retry
     HtmlViewer(source.name, dark, page?.source, failed || retryFetch != null, original != null, dismiss,
-        { export(true) }, { export(false) }, retry = retryFetch ?: { attempt++ }) {
-        if (page != null) HtmlPage(page.rendered) { failed = true }
+        { export(true) }, { export(false) }, retry = retryFetch ?: { attempt++ }, active = active) {
+        if (page != null) HtmlPage(page.rendered, pageScroll) { failed = true }
     }
 }
