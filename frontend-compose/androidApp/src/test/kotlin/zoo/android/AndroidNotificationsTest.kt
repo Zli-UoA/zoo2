@@ -729,8 +729,8 @@ class AndroidNotificationsTest {
                         "message" to obj("content" to "")))
             }
             f.notifications.update(rows)
-            assertEquals(11, f.translated.count { it == "notifications.mention" },
-                "Format six child notifications and the five overview lines once")
+            assertEquals(6, f.translated.count { it == "notifications.mention" },
+                "Reuse the six formatted children for the overview")
             val before = f.translated.size
             f.notifications.receive(shadowOf(f.summary().notification.deleteIntent).savedIntent)
             assertTrue(f.rows().isEmpty())
