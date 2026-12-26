@@ -20,13 +20,14 @@ struct HomeView: View {
     @State private var noticeReader = ViewedNoticeReader()
     @State private var readablePosts: [String: String] = [:]
     @State private var scrolling = false
+    @State private var profilePost: HomePost?
     @State private var overlayPresented = false
     @State private var newPostsHeight: CGFloat = 0
     @State private var hasAppeared = false
 
     private var visibleNoticeIDs: Set<String> {
         guard hasAppeared, isActive, !noticesCovered, !scrolling, !store.loading, !store.error, !store.viewportError,
-              !overlayPresented, workspace.presentedSheet == nil, !workspace.calls.showingCall,
+              profilePost == nil, !overlayPresented, workspace.presentedSheet == nil, !workspace.calls.showingCall,
               !workspace.showingFiles, !workspace.showingPhotos else { return [] }
         return workspace.inbox.unreadNoticeIDs(visiblePosts: Set(readablePosts.values))
     }
@@ -41,7 +42,7 @@ struct HomeView: View {
                     VStack(spacing: 0) {
                         HomePostRow(post: post, workspace: workspace,
                                     renderState: renderCache.state(for: post.entryID), isVisible: isActive,
-                                    coveredTop: store.newPostCount > 0 ? newPostsHeight : 0) { id in
+                                    openProfile: { profilePost = post }, coveredTop: store.newPostCount > 0 ? newPostsHeight : 0) { id in
                             readablePosts[post.entryID] = id
                         }
                         Divider()
@@ -63,6 +64,9 @@ struct HomeView: View {
                 }
             }
             .scrollTargetLayout()
+        }
+        .sheet(item: $profilePost) { post in
+            RemoteProfileSheet(post: post, workspace: workspace)
         }
         .scrollPosition($position)
         .onScrollTargetVisibilityChange(idType: String.self, threshold: 0.01) { ids in
@@ -153,6 +157,54 @@ struct HomeView: View {
     private var visibleIDsFallback: [String] { store.visibleEntryIDs }
 }
 
+private struct RemoteProfileSheet: View {
+    let post: HomePost
+    let workspace: WorkspaceStore
+    @State private var account: RemoteAccount?
+    @State private var failed = false
+    @State private var renderState = MessageRenderState()
+    @Environment(\.dismiss) private var dismiss
+
+    var body: some View {
+        NavigationStack {
+            ScrollView {
+                VStack(alignment: .leading, spacing: AppDesign.spacing) {
+                    if let account {
+                        HomeDisplayName(name: account.display_name.isEmpty ? account.user_name : account.display_name,
+                                        emojis: account.emojis, server: workspace.client.serverURL)
+                            .font(.headline)
+                        Text("@\(account.user_name)@\(post.remoteHost ?? "")").foregroundStyle(.secondary)
+                            .accessibilityIdentifier("remote-profile-handle")
+                        if !account.summary.isEmpty {
+                            MessageContentView(message: HomePost.message(id: account.id, content: account.summary, emojis: account.emojis,
+                                                                         createdAt: "", channelID: nil),
+                                               workspace: workspace, renderState: renderState, isVisible: true,
+                                               showsLinkPreviews: false, remoteHost: post.remoteHost)
+                        }
+                    } else if failed {
+                        Text("プロフィールを読み込めませんでした")
+                    } else {
+                        ProgressView()
+                    }
+                }
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .padding(AppDesign.horizontalInset)
+            }
+            .navigationTitle("プロフィール")
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar { Button("閉じる") { dismiss() } }
+            .task(id: post.user_id) {
+                do {
+                    let result = try await workspace.client.remoteAccount(actor: post.user_id)
+                    if !Task.isCancelled { account = result }
+                } catch {
+                    if !Task.isCancelled { failed = true }
+                }
+            }
+        }
+    }
+}
+
 /// タイムラインの 1 行。Web の投稿カードと同じ並び（返信先・リノートした人・投稿者・本文・引用・添付・リアクション・件数）。
 struct HomePostRow: View {
     /// 本文の列の外側の余白（行の左右の余白と、アイコンとの間隔）。添付の画像の最大幅を本文の列に合わせる。
@@ -163,6 +215,7 @@ struct HomePostRow: View {
     let workspace: WorkspaceStore
     let renderState: MessageRenderState
     let isVisible: Bool
+    let openProfile: () -> Void
     let coveredTop: CGFloat
     let readablePostChanged: (String?) -> Void
     @State private var measuredPostID: String?
@@ -184,11 +237,17 @@ struct HomePostRow: View {
             HStack(alignment: .top, spacing: Self.avatarSpacing) {
                 AvatarView(name: post.name, url: post.avatarURL(server: server, localAvatar: localAvatar))
                 VStack(alignment: .leading, spacing: 6) {
-                    header
+                    if post.isRemote {
+                        Button(action: openProfile) { header }
+                            .buttonStyle(.plain)
+                            .accessibilityIdentifier("home-profile-" + post.user_id)
+                    } else {
+                        header
+                    }
                     HomePostBody(id: post.entryID, messageID: post.id, content: post.content, emojis: post.emojis, media: post.media,
                                  attachments: post.attachments ?? [], quote: post.quote, channelID: post.channel_id,
                                  createdAt: post.created_at, workspace: workspace, renderState: renderState,
-                                 isVisible: isVisible)
+                                 isVisible: isVisible, remoteHost: post.remoteHost)
                     if let reactions = post.reactions, !reactions.isEmpty {
                         ReactionFlowLayout {
                             ForEach(reactions, id: \.key) { reaction in
@@ -283,6 +342,7 @@ struct HomePostBody: View {
     let workspace: WorkspaceStore
     let renderState: MessageRenderState
     let isVisible: Bool
+    var remoteHost: String? = nil
     var compact = false
     /// 添付の画像の最大幅を、本文の列に合わせるための外側の余白。
     var galleryOutsets = HomePostRow.galleryOutsets
@@ -294,7 +354,7 @@ struct HomePostBody: View {
                 MessageContentView(message: HomePost.message(id: id, content: text, emojis: emojis, createdAt: createdAt,
                                                              channelID: channelID, attachments: attachments),
                                    workspace: workspace, renderState: renderState, isVisible: isVisible,
-                                   showsLinkPreviews: !compact && quote == nil)
+                                   showsLinkPreviews: !compact && quote == nil, remoteHost: remoteHost)
                     .font(compact ? .subheadline : .body)
             }
             if let quote { HomeQuoteCard(quote: quote, workspace: workspace, isVisible: isVisible) }
@@ -326,7 +386,7 @@ private struct HomeReplyContext: View {
                 HomePostBody(id: "parent-\(parent.id)", messageID: parent.id, content: parent.content, emojis: parent.emojis,
                              media: parent.media, attachments: parent.attachments ?? [], quote: parent.quote,
                              channelID: parent.channel_id, createdAt: "", workspace: workspace, renderState: renderState,
-                             isVisible: isVisible, compact: true,
+                             isVisible: isVisible, remoteHost: parent.remoteHost, compact: true,
                              galleryOutsets: EdgeInsets(top: 0, leading: AppDesign.horizontalInset + 10, bottom: 0,
                                                         trailing: AppDesign.horizontalInset))
                     .lineLimit(4)
@@ -359,7 +419,7 @@ private struct HomeQuoteCard: View {
                 }
                 HomePostBody(id: "quote-\(post.id)", content: post.content, emojis: post.emojis, media: post.media,
                              attachments: [], quote: nil, channelID: nil, createdAt: post.created_at,
-                             workspace: workspace, renderState: renderState, isVisible: isVisible, compact: true)
+                             workspace: workspace, renderState: renderState, isVisible: isVisible, remoteHost: post.remoteHost, compact: true)
             } else {
                 Text("引用元の投稿を表示できません").font(.caption).foregroundStyle(.secondary)
                 if quote.local != true, let url = DisplayEmoji.assetURL(quote.uri) {

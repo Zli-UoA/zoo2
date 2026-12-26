@@ -5,6 +5,28 @@ import Testing
 @MainActor
 @Suite("公開プロフィール")
 struct PublicProfileTests {
+    @Test("リモートプロフィールの表示名と自己紹介で同じプロキシ画像を使う")
+    func remoteProfile() async throws {
+        let harness = try ChatHarness()
+        defer { harness.close() }
+        let actor = "https://social.example/users/123"
+        let imageID = String(repeating: "a", count: 64)
+        harness.stub { request in
+            let url = try #require(request.url)
+            #expect(url.path == "/api/activitypub/accounts")
+            #expect(URLComponents(url: url, resolvingAgainstBaseURL: false)?.queryItems == [URLQueryItem(name: "actor", value: actor)])
+            let body: [String: Any] = [
+                "id": actor, "user_name": "alice", "display_name": "Alice :cat:", "summary": ":cat: @bob",
+                "emojis": [["name": ":cat:", "image_id": imageID, "url": "https://cdn.example/cat.png"]],
+            ]
+            return (200, [:], try JSONSerialization.data(withJSONObject: body))
+        }
+        let account = try await harness.client.remoteAccount(actor: actor)
+        #expect(account.display_name == "Alice :cat:")
+        #expect(account.summary == ":cat: @bob")
+        #expect(account.emojis?.first?.path == "/api/activitypub/emoji-images/" + imageID)
+    }
+
     @Test("公開名の取得と更新はサーバーが保存した値を返す")
     func loadAndSave() async throws {
         let harness = try ChatHarness()

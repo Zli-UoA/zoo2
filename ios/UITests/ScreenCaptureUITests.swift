@@ -34,6 +34,7 @@ final class ScreenCaptureUITests: XCTestCase {
             ("13-encrypted-video", { $0.buttons["動画を再生：確認用.mp4"] }),
             ("16-encrypt-dm-confirm", { $0.buttons["dm-recipient-44444444-4444-4444-8444-444444444444"] }),
             ("17-channels-theme-topics", { $0.buttons["theme-topic-開発-"] }),
+            ("21-remote-profile", { $0.buttons["home-profile-https://example.invalid/users/hana"] }),
             ("18-home", { $0.staticTexts["あなたさんがリノート"] }),
             ("19-home-hidden", { $0.buttons["channel-11111111-1111-4111-8111-111111111111"] }),
             ("20-home-setting", { $0.switches["home-visible-toggle"] }),
@@ -107,6 +108,10 @@ final class ScreenCaptureUITests: XCTestCase {
                 let readChannel = app.buttons["channel-bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbb05"]
                 let hidden = XCTNSPredicateExpectation(predicate: NSPredicate(format: "exists == false"), object: readChannel)
                 XCTAssertEqual(XCTWaiter().wait(for: [hidden], timeout: 5), .completed)
+            }
+            if name == "21-remote-profile" {
+                ready(app).tap()
+                XCTAssertTrue(app.staticTexts["remote-profile-handle"].waitForExistence(timeout: 5))
             }
             if name == "18-home", compact {
                 // Android と同じ並び（ホーム・チャンネル・検索・通知）。DM はチャンネルに、プロフィールは右上のアイコンに。

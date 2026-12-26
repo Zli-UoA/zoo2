@@ -92,6 +92,8 @@ struct HomeReaction: Codable, Hashable, Sendable {
 
 /// 引用元の投稿（`quote.post`）。
 struct HomeQuotedPost: Codable, Hashable, Sendable {
+    var user_id: String? = nil
+    var remoteHost: String? { user_id.flatMap { URL(string: $0)?.host } }
     let id: String
     var remote: Bool? = nil
     var content: String = ""
@@ -113,6 +115,8 @@ struct HomeQuote: Codable, Hashable, Sendable {
 
 /// 返信先の投稿（`parent`）。入れ子にしないため、表示に使う項目だけを持つ。
 struct HomeParentPost: Codable, Hashable, Sendable {
+    var user_id: String? = nil
+    var remoteHost: String? { user_id.flatMap { URL(string: $0)?.host } }
     let id: String
     var user_name: String = ""
     var display_name: String = ""
@@ -160,6 +164,7 @@ struct HomePost: Codable, Hashable, Identifiable, Sendable {
     var entryID: String { entry_id.flatMap { $0.isEmpty ? nil : $0 } ?? id }
     var name: String { display_name.isEmpty ? user_name : display_name }
     var isRemote: Bool { remote ?? false }
+    var remoteHost: String? { isRemote ? URL(string: user_id)?.host : nil }
     var date: Date? { ZooDate.parse(created_at) }
 
     static func isImageID(_ value: String) -> Bool {
@@ -323,6 +328,7 @@ extension HomeReaction {
 extension HomeQuotedPost {
     init(from decoder: Decoder) throws {
         let c = try decoder.container(keyedBy: CodingKeys.self)
+        user_id = try? c.decodeIfPresent(String.self, forKey: .user_id)
         id = try c.decode(String.self, forKey: .id)
         remote = try? c.decodeIfPresent(Bool.self, forKey: .remote)
         content = (try? c.decodeIfPresent(String.self, forKey: .content)) ?? ""
@@ -340,6 +346,7 @@ extension HomeQuotedPost {
 extension HomeParentPost {
     init(from decoder: Decoder) throws {
         let c = try decoder.container(keyedBy: CodingKeys.self)
+        user_id = try? c.decodeIfPresent(String.self, forKey: .user_id)
         id = try c.decode(String.self, forKey: .id)
         user_name = (try? c.decodeIfPresent(String.self, forKey: .user_name)) ?? ""
         display_name = (try? c.decodeIfPresent(String.self, forKey: .display_name)) ?? ""
