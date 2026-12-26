@@ -90,6 +90,7 @@ internal class PushBinding(private val context: Context) {
 
     fun syncConversations(binding: String, joined: Map<String, ConversationKind>): Set<String> = synchronized(lock) {
         if (prefs.getString("binding", null) != binding) return@synchronized emptySet()
+        retryPinnedCleanup(context)
         val edit = prefs.edit()
         val changed = mutableSetOf<String>()
         val removed = mutableListOf<ConversationTarget>()

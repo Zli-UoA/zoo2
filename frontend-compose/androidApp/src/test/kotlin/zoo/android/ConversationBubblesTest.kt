@@ -93,6 +93,21 @@ class ConversationBubblesTest {
         assertTrue(shortcuts.isEmpty())
     }
 
+    @Test fun rateLimitedPinnedReplacementSurvivesLogoutAndStopsAfterSuccess() {
+        val target = send("general")
+        store.forgetAll()
+        retryPinnedCleanup(context, setOf(target.id)) { false }
+        val attempted = mutableListOf<String>()
+        repeat(2) {
+            retryPinnedCleanup(context) { replacements ->
+                attempted += replacements.single().id
+                assertEquals("Zoo", replacements.single().shortLabel)
+                true
+            }
+        }
+        assertEquals(listOf(target.id), attempted)
+    }
+
     @Test fun consecutivePostsReplaceOneBubbleAndAnOlderReadCannotDismissIt() {
         val target = send("general")
         val first = manager.activeNotifications.single()

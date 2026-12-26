@@ -112,18 +112,39 @@ internal fun removeConversations(context: Context, targets: List<ConversationTar
         .forEach { manager.cancel(it.tag, it.id) }
     // Android keeps launcher pins even after removing a long-lived shortcut. Replace their labels first.
     val pinned = context.getSystemService(ShortcutManager::class.java).pinnedShortcuts.map { it.id }.toSet()
-    val replacements = targets.filter { it.id in pinned }.map {
-        ShortcutInfoCompat.Builder(context, it.id).setShortLabel("Zoo").setIcon(context.adaptiveIcon(null))
-            .setIntent(Intent(context, MainActivity::class.java).setAction(Intent.ACTION_MAIN)).build()
-    }
-    if (replacements.isNotEmpty()) {
-        ShortcutManagerCompat.updateShortcuts(context, replacements)
-        ShortcutManagerCompat.disableShortcuts(context, replacements.map { it.id }, null)
+    val retiredPins = ids.intersect(pinned)
+    if (retiredPins.isNotEmpty()) {
+        retryPinnedCleanup(context, retiredPins)
+        ShortcutManagerCompat.disableShortcuts(context, retiredPins.toList(), null)
     }
     ids.chunked(100).forEach {
         ShortcutManagerCompat.removeDynamicShortcuts(context, it)
         ShortcutManagerCompat.removeLongLivedShortcuts(context, it)
     }
+}
+
+// Keep failed replacements outside the login preferences. Logout clears those immediately.
+internal fun retryPinnedCleanup(
+    context: Context,
+    retired: Set<String> = emptySet(),
+    update: (List<ShortcutInfoCompat>) -> Boolean = { ShortcutManagerCompat.updateShortcuts(context, it) },
+) = synchronized(PushBinding.lock) {
+    if (Build.VERSION.SDK_INT < 30) return@synchronized
+    val prefs = context.getSharedPreferences("conversation-cleanup", Context.MODE_PRIVATE)
+    val pending = prefs.getStringSet("pins", emptySet()).orEmpty() + retired
+    if (pending.isEmpty()) return@synchronized
+    if (retired.isNotEmpty()) prefs.edit().putStringSet("pins", pending).apply()
+    val icon = context.adaptiveIcon(null)
+    val remaining = pending.toMutableSet()
+    for (batch in pending.chunked(50)) {
+        val replacements = batch.map { id ->
+            ShortcutInfoCompat.Builder(context, id).setShortLabel("Zoo").setLongLabel("Zoo").setIcon(icon)
+                .setPerson(Person.Builder().setName("Zoo").setIcon(icon).build())
+                .setIntent(Intent(context, MainActivity::class.java).setAction(Intent.ACTION_MAIN)).build()
+        }
+        if (runCatching { update(replacements) }.getOrDefault(false)) remaining.removeAll(batch.toSet())
+    }
+    if (remaining != pending) prefs.edit().putStringSet("pins", remaining).apply()
 }
 
 /** A candidate is not necessarily a bubble. Only System UI can set FLAG_BUBBLE. */
