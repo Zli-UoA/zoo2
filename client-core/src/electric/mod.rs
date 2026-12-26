@@ -29,7 +29,35 @@ pub fn spawn(
     id: ShapeId,
     events: mpsc::UnboundedSender<ShapeEvent>,
 ) -> JoinHandle<()> {
-    let (path, params) = id.path_and_params();
+    spawn_with_params(http, api_base_url, credentials, id, events, Vec::new())
+}
+
+pub fn spawn_unread_notifications(
+    http: reqwest::Client,
+    api_base_url: &str,
+    credentials: Credentials,
+    events: mpsc::UnboundedSender<ShapeEvent>,
+) -> JoinHandle<()> {
+    spawn_with_params(
+        http,
+        api_base_url,
+        credentials,
+        ShapeId::Notifications,
+        events,
+        vec![("unread_only".into(), "true".into())],
+    )
+}
+
+fn spawn_with_params(
+    http: reqwest::Client,
+    api_base_url: &str,
+    credentials: Credentials,
+    id: ShapeId,
+    events: mpsc::UnboundedSender<ShapeEvent>,
+    extra: Vec<(String, String)>,
+) -> JoinHandle<()> {
+    let (path, mut params) = id.path_and_params();
+    params.extend(extra);
     let url = format!("{}/api/shapes/{path}", api_base_url.trim_end_matches('/'));
     let mut stream = ShapeStream::new(http, url, params, credentials);
     tokio::spawn(async move {

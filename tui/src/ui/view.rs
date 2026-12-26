@@ -37,6 +37,7 @@ const HIGHLIGHT: Style = Style::new().fg(Color::Black).bg(Color::Yellow);
 
 pub fn draw(frame: &mut Frame, app: &mut App) {
     // 画面の近くに出ているリンク先は、描くたびに集め直す。
+    app.visible_bodies.clear();
     app.links.visible.clear();
     app.forwards.visible.clear();
     app.parsed_links.next_frame();
@@ -923,6 +924,20 @@ fn draw_messages(frame: &mut Frame, app: &mut App, area: Rect) {
             height,
         ));
     }
+    app.visible_bodies.extend(
+        built
+            .bodies
+            .iter()
+            .filter(|(_, range)| {
+                height > 0
+                    && range
+                        .end
+                        .min(scroll + height)
+                        .saturating_sub(range.start.max(scroll))
+                        >= range.len().min(height)
+            })
+            .map(|(id, _)| id.clone()),
+    );
     app.scroll = scroll;
     app.inner_scroll = inner_scroll;
     // 画面の下端にあるメッセージの位置。範囲は行の順に並ぶので二分探索で求め、既読判定と
@@ -1637,6 +1652,20 @@ fn draw_thread(frame: &mut Frame, app: &mut App, area: Rect) {
             height,
         ));
     }
+    app.visible_bodies.extend(
+        built
+            .bodies
+            .iter()
+            .filter(|(_, range)| {
+                height > 0
+                    && range
+                        .end
+                        .min(scroll + height)
+                        .saturating_sub(range.start.max(scroll))
+                        >= range.len().min(height)
+            })
+            .map(|(id, _)| id.clone()),
+    );
     if let Some(thread) = app.thread.as_mut() {
         thread.scroll = scroll;
         thread.inner_scroll = inner_scroll;
@@ -2473,6 +2502,59 @@ mod tests {
             ],
         );
         app
+    }
+
+    #[tokio::test]
+    async fn timed_reads_only_send_visible_bodies_after_focus_returns() {
+        use wiremock::{
+            Mock, MockServer, ResponseTemplate,
+            matchers::{body_json, method, path},
+        };
+        let server = MockServer::start().await;
+        Mock::given(method("POST"))
+            .and(path("/api/notifications/read"))
+            .and(body_json(json!({"ids":["visible"]})))
+            .respond_with(ResponseTemplate::new(200).set_body_json(json!({"txid":"1"})))
+            .expect(1)
+            .mount(&server)
+            .await;
+        let mut app = app();
+        press(&mut app, KeyCode::Enter);
+        app.api = ApiClient::new(
+            reqwest::Client::new(),
+            &server.uri(),
+            Credentials::Dev("u1".into()),
+        );
+        let notice = |id: &str, message: &str| {
+            json!({"id":id,"user_id":"u1","actor_id":"u2","channel_id":"c1","message_id":message,
+            "notification_type":"reaction","is_read":"false","created_at":"2026-11-01 03:04:00"})
+        };
+        app.on_shape(ShapeEvent::Batch(
+            ShapeId::Notifications,
+            batch(vec![
+                ("n1", notice("visible", "m1")),
+                ("n2", notice("child", "r1")),
+            ]),
+        ));
+        render(&mut app);
+        let now = Instant::now();
+        app.read_visible_notifications(now);
+        assert!(app.notice_deadline().is_some());
+        app.on_terminal_event(Event::FocusLost);
+        app.read_visible_notifications(now + std::time::Duration::from_secs(1));
+        assert!(app.notice_deadline().is_none());
+        app.on_terminal_event(Event::FocusGained);
+        render(&mut app);
+        app.read_visible_notifications(now + std::time::Duration::from_secs(2));
+        let deadline = app.notice_deadline().unwrap();
+        app.read_visible_notifications(deadline);
+        tokio::time::timeout(std::time::Duration::from_secs(2), async {
+            while server.received_requests().await.unwrap().is_empty() {
+                tokio::task::yield_now().await;
+            }
+        })
+        .await
+        .unwrap();
     }
 
     #[test]
@@ -6507,8 +6589,9 @@ mod tests {
                 .contains_key(&ShapeId::Messages("c2".into()))
         );
         // Channels / Users / ChannelUsers / ChannelNotificationSettings / UserPinnedChannels /
-        // 開いているチャンネルの Messages。
-        assert_eq!(app.subscriptions.len(), 6);
+        // Notifications / 開いているチャンネルの Messages。
+        assert!(app.subscriptions.contains_key(&ShapeId::Notifications));
+        assert_eq!(app.subscriptions.len(), 7);
         app.on_terminal_event(Event::FocusLost);
         assert!(app.typing.is_empty());
         app.on_tick();

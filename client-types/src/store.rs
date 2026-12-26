@@ -221,6 +221,10 @@ impl Store {
             .any(|pin| pin.channel_id == channel_id)
     }
 
+    pub fn unread_notifications(&self) -> impl Iterator<Item = &Notification> {
+        self.notifications.values().filter(|row| !row.is_read)
+    }
+
     /// 通知を新しい順に返す。
     pub fn notifications(&self) -> Vec<&Notification> {
         let mut notifications: Vec<&Notification> = self.notifications.values().collect();
