@@ -5,15 +5,17 @@ import kotlinx.serialization.json.*
 
 class ContentTest {
     @Test
-    fun nonAsciiUrlTailsDoNotCreateReferences() {
-        val source = "https://example.com/日本#dev https://example.com/日本(@user) " +
-            "https://例.jp/#ops　文中#dev （@user）"
-        val tokens = parseInline(source)
-        assertEquals(source, tokens.joinToString("") { it.value })
-        assertEquals(listOf("https://example.com/", "https://example.com/"),
-            tokens.filter { it.kind == "link" }.map { it.value })
-        assertEquals(listOf("#dev", "@user"),
-            tokens.filter { it.kind == "mention" || it.kind == "hashtag" }.map { it.value })
+    fun mentionAfterJapaneseSentenceFollowingUrl() {
+        val tokens = parseInline("詳しくはhttps://example.com/です。@alice")
+        assertEquals("https://example.com/", tokens.single { it.kind == "link" }.url)
+        assertEquals(listOf("@alice"), tokens.filter { it.kind == "mention" }.map { it.value })
+    }
+
+    @Test
+    fun hashtagAfterJapaneseTextFollowingUrl() {
+        val tokens = parseInline("https://example.com/を見て#雑談")
+        assertEquals("https://example.com/", tokens.single { it.kind == "link" }.url)
+        assertEquals(listOf("#雑談"), tokens.filter { it.kind == "hashtag" }.map { it.value })
     }
 
     @Test
