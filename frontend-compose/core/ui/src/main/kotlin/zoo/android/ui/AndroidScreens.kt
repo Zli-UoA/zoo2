@@ -34,6 +34,7 @@ import androidx.compose.foundation.LocalIndication
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.indication
 import androidx.compose.foundation.interaction.MutableInteractionSource
+import androidx.compose.foundation.interaction.PressInteraction
 import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.focusGroup
 import androidx.compose.foundation.horizontalScroll
@@ -41,6 +42,8 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.gestures.BringIntoViewSpec
 import androidx.compose.foundation.gestures.LocalBringIntoViewSpec
+import androidx.compose.foundation.gestures.awaitEachGesture
+import androidx.compose.foundation.gestures.awaitFirstDown
 import androidx.compose.foundation.gestures.detectHorizontalDragGestures
 import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.layout.*
@@ -138,6 +141,7 @@ import androidx.compose.ui.unit.LayoutDirection
 import androidx.compose.ui.unit.dp
 import kotlin.math.roundToInt
 import androidx.compose.ui.unit.sp
+import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 
@@ -154,6 +158,8 @@ data class ReplyPreview(
 
 internal val TimelineItem.remoteHost: String?
     get() = postHeader?.takeIf { it.remoteServer }?.server
+
+data class ReplyParticipant(val name: String, val avatar: String?)
 
 data class TimelineItem(
     val id: String, val author: String, val body: String, val time: String,
@@ -209,6 +215,7 @@ data class TimelineItem(
     val edited: Boolean = false,
     val readOnlyPost: Boolean = false,
     val mcpAppName: String? = null,
+    val replyParticipants: List<ReplyParticipant> = emptyList(),
 )
 enum class EntryDelivery { Sending, AwaitingSync, Failed }
 enum class EntryOperationStatus { Sending, Offline, Denied, Failed }
@@ -505,10 +512,6 @@ data class AndroidInteractionSettings(
     val reducedMotion: Boolean = false,
 )
 
-private val SilentHaptics = object : HapticFeedback {
-    override fun performHapticFeedback(hapticFeedbackType: HapticFeedbackType) = Unit
-}
-
 // 本画面の保存状態を消費せず、直前の会話の表示位置だけを戻るプレビューに渡す。
 private data class ConversationPosition(val route: String, val anchor: String, val offset: Int)
 private class ConversationPreview {
@@ -571,6 +574,15 @@ fun AndroidScreens(
 ) {
     val layoutDirection = androidx.compose.ui.platform.LocalLayoutDirection.current
     val systemHaptics = LocalHapticFeedback.current
+    // 振動の設定変更で静的な LocalHapticFeedback の配下全体を再構成しない。
+    val hapticsEnabled by rememberUpdatedState(interaction.haptics)
+    val haptics = remember(systemHaptics) {
+        object : HapticFeedback {
+            override fun performHapticFeedback(hapticFeedbackType: HapticFeedbackType) {
+                if (hapticsEnabled) systemHaptics.performHapticFeedback(hapticFeedbackType)
+            }
+        }
+    }
     val waitingRoute = when (screen) {
         is AndroidScreen.Conversation -> screen.routeKey().takeIf { screen.loadingDetail != null }
         is AndroidScreen.OpeningConversation -> screen.routeKey().takeIf {
@@ -598,7 +610,7 @@ fun AndroidScreens(
     val conversationPreview = remember(pageState) { ConversationPreview() }
     val collapsedChannelSections = rememberSaveable { mutableStateOf(arrayListOf<String>()) }
     CompositionLocalProvider(
-        LocalHapticFeedback provides if (interaction.haptics) systemHaptics else SilentHaptics,
+        LocalHapticFeedback provides haptics,
         LocalChannelListState provides channelListState,
         LocalSearchPosition provides searchPosition,
         LocalCollapsedChannelSections provides collapsedChannelSections,
@@ -811,8 +823,9 @@ private fun RenderAndroidScreen(
         else -> null
     }
     val back = { dispatch(AndroidUiAction.Back) }
-    val openSetting = { id: String -> dispatch(AndroidUiAction.OpenSetting(id)) }
-    val toggle = { id: String, value: Boolean -> dispatch(AndroidUiAction.Toggle(id, value)) }
+    val latestDispatch by rememberUpdatedState(dispatch)
+    val openSetting = remember { { id: String -> latestDispatch(AndroidUiAction.OpenSetting(id)) } }
+    val toggle = remember { { id: String, value: Boolean -> latestDispatch(AndroidUiAction.Toggle(id, value)) } }
     val section = top ?: when (screen) {
         is AndroidScreen.Conversation, is AndroidScreen.Thread, is AndroidScreen.OpeningConversation,
         is AndroidScreen.ChannelSettings -> TopPage.Channels
@@ -2481,7 +2494,7 @@ private fun Timeline(
                                     TimelineReactions(entry, colors, showAdd = showAddReaction, dispatch = dispatch)
                                 }
                                 if (allowThreads && confirmed && entry.replyCount > 0) {
-                                    ReplyCountButton(entry.replyCount, colors, menu = { menuEntryKey = entry.entryKey }) {
+                                    ReplyCountButton(entry, colors, menu = { menuEntryKey = entry.entryKey }) {
                                         dispatch(AndroidUiAction.OpenThread(entry.id))
                                     }
                                 }
@@ -2625,14 +2638,14 @@ internal fun TimelineAttachmentRow(
 }
 
 @Composable
-private fun ReplyCountButton(replyCount: Int, colors: AndroidColors, menu: () -> Unit, open: () -> Unit) {
-    val count = replyCount.toString()
+private fun ReplyCountButton(entry: TimelineItem, colors: AndroidColors, menu: () -> Unit, open: () -> Unit) {
+    val count = entry.replyCount.toString()
     val label = androidLabel("threads.openWithCount", "$count 件の返信（スレッドを開く）", "count" to count)
     val interactions = remember { MutableInteractionSource() }
-    val shape = ReplyDesign.countShape
     Row(
         Modifier.fillMaxWidth().layoutId(MessagePart.Replies)
             .semantics { contentDescription = label }
+            // 余白もタップできるようにし、波紋だけを内側の角丸に収める。
             .combinedClickable(
                 interactionSource = interactions, indication = null, role = Role.Button,
                 onLongClickLabel = androidLabel("android.message.actions", "メッセージの操作"),
@@ -2640,17 +2653,30 @@ private fun ReplyCountButton(replyCount: Int, colors: AndroidColors, menu: () ->
             )
             .padding(vertical = ReplyDesign.gap)
             .heightIn(min = ReplyDesign.countMinHeight)
-            .clip(shape).background(colors.inputSurface).border(PopupDesign.border(colors), shape)
+            .clip(ReplyDesign.countShape)
             .indication(interactions, LocalIndication.current)
             .padding(horizontal = AndroidControlSize.compactTextInset, vertical = AndroidControlSize.compactTextVerticalInset),
-        horizontalArrangement = Arrangement.spacedBy(ReplyDesign.gap, Alignment.CenterHorizontally),
+        horizontalArrangement = Arrangement.spacedBy(ReplyDesign.gap),
         verticalAlignment = Alignment.CenterVertically,
     ) {
-        UiGlyph(UiIcon.Reply, colors.foreground, iconSize = AndroidControlSize.inlineIcon)
+        if (entry.replyParticipants.isNotEmpty()) {
+            val cached = LocalCachedTimelineImage.current
+            val initialSize = with(LocalDensity.current) { ReplyDesign.participantInitial.toSp() }
+            Row(horizontalArrangement = Arrangement.spacedBy(ReplyDesign.participantGap)) {
+                entry.replyParticipants.take(minOf(entry.replyCount, ReplyDesign.maxParticipants)).forEach { person ->
+                    // 返信件数のために画像を取得しない。キャッシュにないときは頭文字を使う。
+                    val image = person.avatar?.let { cached(TimelineMedia(it, "", TimelineMediaKind.Image, url = it)) }
+                    UserAvatar(person.name, image, Modifier.size(ReplyDesign.participantSize),
+                        colors.quietSurface, colors.foreground, initialSize, AndroidWeights.emphasis)
+                }
+            }
+        }
         Text(
             androidLabel("threads.replyCount", "$count 件の返信", "count" to count),
-            color = colors.foreground, fontSize = ReplyDesign.countTextSize, fontWeight = AndroidWeights.emphasis,
+            modifier = Modifier.weight(1f),
+            color = colors.link, fontSize = ReplyDesign.countTextSize, fontWeight = AndroidWeights.emphasis,
         )
+        UiGlyph(UiIcon.Next, colors.secondary, iconSize = AndroidControlSize.inlineIcon)
     }
 }
 
@@ -2750,10 +2776,31 @@ internal fun swipeReplyGesture(open: (() -> Unit)?): Modifier {
     }
 }
 
+/** スクロール開始時は押下を出さず、短いタップは実際に開ける行だけ解放時に表示する。 */
+internal suspend fun MutableInteractionSource.conversationPress(
+    position: Offset, tapEnabled: Boolean, delayMillis: Long, awaitRelease: suspend () -> Boolean,
+) = coroutineScope {
+    val press = PressInteraction.Press(position)
+    var shown = false
+    val pending = launch {
+        delay(delayMillis)
+        shown = tryEmit(press)
+    }
+    var released = false
+    try {
+        released = awaitRelease()
+    } finally {
+        pending.cancel()
+        if (!shown && released && tapEnabled) shown = tryEmit(press)
+        if (shown) tryEmit(if (released) PressInteraction.Release(press) else PressInteraction.Cancel(press))
+    }
+}
+
 @Composable
 private fun conversationGestures(
     open: (() -> Unit)?, menu: () -> Unit, swipeReply: Boolean, keyboardFocusColor: Color?, translate: (() -> Unit)? = null,
 ): Modifier {
+    val interactions = remember { MutableInteractionSource() }
     val currentOpen by rememberUpdatedState(open)
     val currentMenu by rememberUpdatedState(menu)
     val haptics = LocalHapticFeedback.current
@@ -2775,11 +2822,36 @@ private fun conversationGestures(
                 true
             }
             .focusable())
+        // 本文リンクの読み上げと既存のキー操作を保ち、子が消費しなかったタッチだけを扱う。
+        .indication(interactions, LocalIndication.current)
+        .pointerInput(Unit) {
+            // スクロールやスワイプ返信の判定後も残った移動で、内側のタップと波紋を取り消す。
+            awaitEachGesture {
+                val down = awaitFirstDown(requireUnconsumed = false)
+                while (true) {
+                    val change = awaitPointerEvent(PointerEventPass.Final).changes.firstOrNull { it.id == down.id } ?: break
+                    if (!change.pressed) break
+                    if ((change.position - down.position).getDistance() > viewConfiguration.touchSlop) {
+                        change.consume()
+                        break
+                    }
+                }
+            }
+        }
         .pointerInput(haptics) {
-            detectTapGestures(onLongPress = {
-                haptics.performHapticFeedback(HapticFeedbackType.LongPress)
-                currentMenu()
-            })
+            detectTapGestures(
+                onPress = { position ->
+                    val tapEnabled = currentOpen != null
+                    val timeout = if (tapEnabled) android.view.ViewConfiguration.getTapTimeout().toLong()
+                        else viewConfiguration.longPressTimeoutMillis
+                    interactions.conversationPress(position, tapEnabled, timeout) { tryAwaitRelease() }
+                },
+                onTap = { currentOpen?.invoke() },
+                onLongPress = {
+                    haptics.performHapticFeedback(HapticFeedbackType.LongPress)
+                    currentMenu()
+                },
+            )
         }
         .semantics {
             customActions = buildList {

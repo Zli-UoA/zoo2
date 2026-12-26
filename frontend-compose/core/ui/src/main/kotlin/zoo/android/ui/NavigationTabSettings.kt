@@ -1,7 +1,6 @@
 package zoo.android.ui
 
 import androidx.compose.foundation.layout.Column
-import androidx.compose.material3.Switch
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.key
 import androidx.compose.ui.Modifier
@@ -27,7 +26,7 @@ internal fun NavigationTabSettings(colors: AndroidColors, save: (NavigationTabs)
                     UiIconButton(UiIcon.ExpandMore, androidLabel("androidTabs.down", "$label を下へ移動", "title" to label),
                         if (index < pages.lastIndex) colors.foreground else Color.Transparent,
                         { save(tabs.move(page, 1, home)) }, enabled = index < pages.lastIndex)
-                    Switch(page !in tabs.hidden, { save(tabs.toggle(page, home)) },
+                    SettingsSwitch(page !in tabs.hidden, { save(tabs.toggle(page, home)) },
                         Modifier.semantics { contentDescription = label })
                 }
             }
