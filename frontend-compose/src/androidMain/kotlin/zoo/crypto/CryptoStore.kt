@@ -929,14 +929,13 @@ class CryptoStore private constructor(
 
     /**
      * 鍵バックアップから取り込む版を決める（新しい端末での解錠の手順 5）。解錠していない、今の版がない、
-     * この版から取り込み終えているときは `null`。版を使えない（[acceptCurrentVersion] が拒んだ）ときは
-     * [ZooCryptoException]。
+     * 自動取り込みでこの版から取り込み終えているときは `null`。手動復元でも [acceptCurrentVersion] で検証する。
      */
     @Synchronized
-    fun backupVersionToImport(currentVersion: JsonObject?): String? {
+    fun backupVersionToImport(currentVersion: JsonObject?, reloadCompletedVersion: Boolean): String? {
         if (state.ownKeys == null || state.secretsRevision == null || currentVersion == null) return null
         val version = acceptCurrentVersion(currentVersion)
-        return version.takeIf { it != state.importedBackupVersion }
+        return version.takeIf { reloadCompletedVersion || it != state.importedBackupVersion }
     }
 
     /**

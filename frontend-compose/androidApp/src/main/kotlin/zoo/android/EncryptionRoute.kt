@@ -163,7 +163,7 @@ internal fun EncryptionRoute(
                     }
                     Text(session.t("settings.scopeDevice"), color = colors.secondary)
                     TextAction(session.t("android.encryption.restoreBackup"), colors, enabled, icon = UiIcon.Download, style = TextActionStyle.Neutral) {
-                        perform { setup.importKeyBackup() }
+                        perform { setup.importKeyBackup(reloadCompletedVersion = true) }
                     }
                 }
             }

@@ -6,6 +6,8 @@ import io.ktor.http.*
 import io.ktor.http.content.TextContent
 import kotlinx.coroutines.*
 import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.flow.map
 import zoo.*
 import java.io.File
 import java.io.IOException
@@ -81,6 +83,19 @@ class E2eeSetupTest {
         }
     }
 
+    private class TestPlatform(private val id: String = "") : Platform {
+        override suspend fun headers() = emptyMap<String, String>()
+        override suspend fun readCache(key: String): String? = null
+        override suspend fun writeCache(key: String, value: String) { error("No plaintext cache") }
+        override fun uuid() = id
+        override fun now() = "2026-01-01T00:00:00Z"
+        override fun navigate(path: String) {}
+        override fun translate(key: String, args: Map<String, String>) = key
+        override fun action(name: String) {}
+        override fun time(timestamp: String) = timestamp
+        override fun day(timestamp: String) = timestamp
+    }
+
     @Test
     fun encryptedChatRetriesEpochDistributesKeysAndKeepsPlaintextOffTheWire() = runBlocking<Unit> {
         val sender = Device("sender")
@@ -106,18 +121,7 @@ class E2eeSetupTest {
                 put(receiver.store.deviceId, Json.parseToJsonElement(receiver.store.deviceKeys()))
             }) })
         })
-        val platform = object : Platform {
-            override suspend fun headers() = emptyMap<String, String>()
-            override suspend fun readCache(key: String): String? = null
-            override suspend fun writeCache(key: String, value: String) { error("No plaintext cache") }
-            override fun uuid() = messageId
-            override fun now() = "2026-01-01T00:00:00Z"
-            override fun navigate(path: String) {}
-            override fun translate(key: String, args: Map<String, String>) = key
-            override fun action(name: String) {}
-            override fun time(timestamp: String) = timestamp
-            override fun day(timestamp: String) = timestamp
-        }
+        val platform = TestPlatform(messageId)
         val http = HttpClient(MockEngine { request ->
             val text = (request.body as? TextContent)?.text.orEmpty()
             requests += text
@@ -159,13 +163,14 @@ class E2eeSetupTest {
             assertEquals("", accepted!!.getValue("content").jsonPrimitive.content)
             assertEquals(2, accepted!!.getValue("epoch").jsonPrimitive.content.toInt())
             val snapshot = snapshot()
+            val row = JsonObject(accepted + buildJsonObject { put("user_id", ALICE) })
+            val reader = AndroidMessageEncryption(MutableStateFlow(receiver.store), ZooApi(Config("https://zoo.test", "/shapes", ALICE, false), platform, http), lifetime)
+            assertEquals("e2ee.undecryptable.keyMissing", reader.decrypt(row).notice)
             assertFailsWith<IllegalStateException> {
                 sender.store.recipients(listOf(JsonObject(snapshot + ("self_signing_keys" to JsonObject(emptyMap())))))
             }
             assertEquals(2, receiver.store.processToDevice(delivered, snapshot.getValue("device_keys").jsonObject,
                 snapshot.getValue("signatures").jsonArray, snapshot).verifiedRoomKeys)
-            val row = JsonObject(accepted!! + buildJsonObject { put("user_id", ALICE) })
-            val reader = AndroidMessageEncryption(MutableStateFlow(receiver.store), ZooApi(Config("https://zoo.test", "/shapes", ALICE, false), platform, http), lifetime)
             assertEquals(secret, reader.decrypt(row).body)
             assertNull(reader.decrypt(row).notice)
             assertNull(reader.decrypt(JsonObject(row + ("channel_id" to JsonPrimitive("00000000-0000-4000-8000-0000000000c2")))).body)
@@ -434,6 +439,70 @@ class E2eeSetupTest {
         assertIs<E2eeStatus.Unlocked>(second.setup.runStartupCheck())
         assertEquals(2, server.backupReads)
         assertEquals(0, second.setup.importKeyBackup())
+    }
+
+    @Test
+    fun manualRestoreReadsKeysAddedToAnAlreadyImportedBackup() = runBlocking<Unit> {
+        val sender = Device("sender")
+        val start = sender.setup.begin()
+        sender.setup.completeSetup(start.session, "t")
+        val receiver = Device("receiver")
+        receiver.setup.unlock(UnlockMethod.Recovery(start.recoveryKey)).session.close()
+        start.session.close()
+        // この端末が空のバックアップを読み終えたあと、別の端末が同じ版に鍵を送る。
+        assertEquals(1, server.backupReads)
+
+        OutboundSession(CHANNEL, 1uL, 0uL).use { outbound ->
+            fun message(id: String, parent: String?, body: String): Row {
+                val ciphertext = sender.store.encrypt(outbound, OutgoingMessage(id, parent, 0uL,
+                    MessageContent(body, "mfm", "message"), Mentions(emptyList(), false, false)))
+                return buildJsonObject {
+                    put("id", id)
+                    put("channel_id", CHANNEL)
+                    parent?.let { put("parent_id", it) }
+                    put("user_id", ALICE)
+                    put("epoch", 1)
+                    put("revision", 0)
+                    // Android の表示ストアが復元する行と同じく、暗号文の封筒は JSON 文字列で持つ。
+                    put("ciphertext", ciphertext.toString())
+                }
+            }
+            val rootId = "00000000-0000-4000-8000-0000000000d1"
+            val root = message(rootId, null, "会話の本文")
+            val reply = message("00000000-0000-4000-8000-0000000000d2", rootId, "スレッドの返信")
+            val http = HttpClient(MockEngine { error("Unexpected message request: ${it.url}") })
+            val lifetime = CoroutineScope(SupervisorJob() + Dispatchers.Unconfined)
+            val api = ZooApi(Config("https://zoo.test", "/shapes", ALICE, false), TestPlatform(), http)
+            fun openReader() = AndroidMessageEncryption(MutableStateFlow(receiver.store), api, lifetime)
+            val reader = openReader()
+            try {
+                val snapshot = buildJsonObject { put("rows", JsonArray(listOf(root, reply))) }.toString()
+                val rows = decodeCachedMessageRows(snapshot)
+                val expected = listOf("会話の本文", "スレッドの返信")
+                assertEquals(List(2) { "e2ee.undecryptable.keyMissing" }, rows.map { reader.decrypt(it).notice })
+
+                assertEquals(BackupUploadResult.Done(1), sender.setup.uploadKeyBackup())
+                val displayed = async(start = CoroutineStart.UNDISPATCHED) {
+                    reader.changes.map { rows.map { reader.decrypt(it).body } }
+                        .first { bodies -> bodies.all { it != null } }
+                }
+                assertEquals(1, receiver.setup.importKeyBackup(reloadCompletedVersion = true))
+                assertEquals(expected, withTimeout(5_000) { displayed.await() })
+
+                val later = message("00000000-0000-4000-8000-0000000000d3", rootId, "復元後に届く返信")
+                assertEquals("復元後に届く返信", reader.decrypt(later).body)
+                val reentered = openReader()
+                assertEquals(expected, decodeCachedMessageRows(snapshot).map { reentered.decrypt(it).body })
+                receiver.restart()
+                assertIs<E2eeStatus.Unlocked>(receiver.setup.runStartupCheck())
+                val reopened = openReader()
+                assertEquals(expected, decodeCachedMessageRows(snapshot).map { reopened.decrypt(it).body })
+                assertEquals(2, server.backupReads)
+            } finally {
+                lifetime.cancel()
+                http.close()
+            }
+        }
     }
 
     @Test
