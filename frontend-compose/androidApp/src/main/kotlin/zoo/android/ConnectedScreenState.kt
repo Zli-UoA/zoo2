@@ -2788,10 +2788,13 @@ internal class ConnectedScreenState(
         val entry = preview.copy(
             delivery = EntryDelivery.Sending, editable = false, canReact = false, canRepost = false,
             media = preview.media.map { it.copy(localImage = localImages[it.key]) },
-            quote = quoted?.let {
-                TimelineQuote("", it.id, it.author, it.body, it.media, it.emoji, avatar = it.avatar,
-                    local = true, handle = it.postHeader?.handle, authorEmojis = it.postHeader?.authorEmojis.orEmpty(),
-                    dateTime = it.postHeader?.dateTime.orEmpty())
+            quote = quoted?.let { original ->
+                val header = original.postHeader
+                val username = original.postAuthor?.text("user_name").orEmpty().ifBlank { header?.handle.orEmpty() }
+                val authority = if (header?.remoteServer == true) original.authorId else app.config.apiBaseUrl
+                TimelineQuote("", original.id, original.author, original.body, original.media, original.emoji,
+                    avatar = original.avatar, local = true, handle = quoteHandle(username, authority),
+                    authorEmojis = header?.authorEmojis.orEmpty(), dateTime = header?.dateTime.orEmpty())
             },
         )
         val releaseSubmission = files?.takeIf { sent.isNotEmpty() }?.retainForSubmission()
