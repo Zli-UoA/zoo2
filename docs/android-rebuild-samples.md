@@ -20,6 +20,19 @@
 ./gradlew -Pzoo.android=true -Pzoo.uiPreview=true :ui-preview:testDebugUnitTest --tests '*.AndroidSamplesTest.captureExpressiveSettings'
 ```
 
+## ホームを非表示にした端末
+
+旧「ホームを表示」がオフの端末は、ホームを通常の非表示タブとして引き継ぐ。下部バーとレールにホームは出なくても、設定トップから開ける。「下部ナビゲーション」でホームを再表示できる。例ではチャンネルが起動先になっている。
+
+| 画面 | ライト | ダーク |
+| --- | --- | --- |
+| 設定トップ・下部バー | [ライト](images/android-design/expressive-settings/settings-home-shortcut-bar-light.png) | [ダーク](images/android-design/expressive-settings/settings-home-shortcut-bar-dark.png) |
+| 設定トップ・レール | [ライト](images/android-design/expressive-settings/settings-home-shortcut-rail-light.png) | [ダーク](images/android-design/expressive-settings/settings-home-shortcut-rail-dark.png) |
+| 下部ナビゲーション・スマートフォン | [ライト](images/android-design/expressive-settings/navigation-home-hidden-bar-light.png) | [ダーク](images/android-design/expressive-settings/navigation-home-hidden-bar-dark.png) |
+| 下部ナビゲーション・タブレット | [ライト](images/android-design/expressive-settings/navigation-home-hidden-rail-light.png) | [ダーク](images/android-design/expressive-settings/navigation-home-hidden-rail-dark.png) |
+
+`HomeVisibilityTest` で再撮影できる。
+
 ## 音声処理の設定と通話中のシート
 
 設定画面では「マイクをテスト」もカードにまとめる。通話中のシートでは、カードとシートの縁の間に余白を置く。
