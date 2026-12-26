@@ -2006,7 +2006,10 @@ internal class ConnectedScreenState(
         val media = currentSearchChannel(id)?.let { searchImage(row, it) } ?: return
         if (media.sensitive && !action.revealedSensitive) return
         val selection = TimelineMediaSelection(listOf(media), 0, ChannelLinkTarget(id, parent))
-        if (canKeepMediaPreview(selection)) mediaPreview = selection
+        if (canKeepMediaPreview(selection)) {
+            rememberSearch()
+            mediaPreview = selection
+        }
     }
 
     private fun searchImage(row: Row, channel: Row): TimelineMedia? =

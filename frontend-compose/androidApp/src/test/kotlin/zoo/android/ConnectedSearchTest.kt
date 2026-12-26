@@ -7,7 +7,7 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.semantics.SemanticsActions
 import androidx.compose.ui.test.*
-import androidx.compose.ui.test.junit4.v2.createAndroidComposeRule
+import androidx.compose.ui.test.junit4.v2.createEmptyComposeRule
 import io.ktor.client.HttpClient
 import io.ktor.client.engine.mock.MockEngine
 import io.ktor.client.engine.mock.respond
@@ -20,18 +20,26 @@ import kotlinx.coroutines.*
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.test.StandardTestDispatcher
 import kotlinx.serialization.json.JsonArray
+import org.junit.After
+import org.junit.Before
 import org.junit.Rule
 import org.junit.Test
 import org.junit.runner.RunWith
+import org.robolectric.Robolectric
 import org.robolectric.RobolectricTestRunner
+import org.robolectric.android.controller.ActivityController
 import org.robolectric.annotation.Config
 import org.robolectric.annotation.GraphicsMode
+import zoo.GlobalSearchType
 import zoo.Platform
 import zoo.Repository
 import zoo.Row
 import zoo.Session
 import zoo.android.phone.AndroidPhoneHost
+import zoo.android.ui.AndroidUiAction
+import zoo.android.ui.InputState
 import zoo.android.ui.ShareDestinationListState
+import zoo.android.ui.TopPage
 import zoo.globalSearchRoute
 import zoo.obj
 import zoo.text
@@ -40,7 +48,17 @@ import zoo.text
 @Config(sdk = [35], qualifiers = "ja-rJP-w360dp-h760dp-xhdpi")
 @GraphicsMode(GraphicsMode.Mode.NATIVE)
 class ConnectedSearchTest {
-    @get:Rule val ui = createAndroidComposeRule<ComponentActivity>()
+    @get:Rule val ui = createEmptyComposeRule()
+    private lateinit var controller: ActivityController<ComponentActivity>
+    private val activity get() = controller.get()
+
+    @Before fun launchActivity() {
+        controller = Robolectric.buildActivity(ComponentActivity::class.java).setup()
+    }
+
+    @After fun destroyActivity() {
+        controller.pause().stop().destroy()
+    }
 
     private val account = obj("id" to "me", "user_name" to "me")
     private val sender = obj("id" to "haru", "user_name" to "haru", "display_name" to "春野")
@@ -63,7 +81,7 @@ class ConnectedSearchTest {
         Window(http, channels = listOf(team), path = "/search?q=会議&type=messages&from=haru").use { first ->
             Window(http, userId = "other", channels = listOf(team)).use { other ->
                 var active by mutableStateOf(first)
-                ui.activity.setContent { active.Content() }
+                activity.setContent { active.Content() }
 
                 ui.waitUntil(5_000) { queries.contains("会議" to "haru") }
                 field.performImeAction()
@@ -77,7 +95,7 @@ class ConnectedSearchTest {
                 val top = result.fetchSemanticsNode().boundsInRoot.top
                 result.performClick()
                 ui.runOnIdle { assertEquals("team", first.navigation.channelId) }
-                ui.runOnIdle { ui.activity.onBackPressedDispatcher.onBackPressed() }
+                ui.runOnIdle { activity.onBackPressedDispatcher.onBackPressed() }
                 result.assertIsDisplayed()
                 assertEquals(top, result.fetchSemanticsNode().boundsInRoot.top)
                 ui.runOnIdle {
@@ -116,7 +134,7 @@ class ConnectedSearchTest {
         }
         Window(http, channels = partials + exact + encrypted,
             members = listOf(obj("id" to "member", "channel_id" to "exact", "user_id" to "me"))).use { window ->
-            ui.activity.setContent { window.Content() }
+            activity.setContent { window.Content() }
             field.performTextInput("#zoo")
             val result = ui.onNode(hasText("zoo") and hasText("チャンネル"))
             result.assertIsDisplayed()
@@ -169,7 +187,7 @@ class ConnectedSearchTest {
         }
         Window(http, users = users, synchronize = true, dispatcher = dispatcher).use { window ->
             dispatcher.scheduler.runCurrent()
-            ui.activity.setContent { window.Content() }
+            activity.setContent { window.Content() }
             field.performTextInput("@haru")
             val candidate = ui.onNode(hasText("春野") and hasText("ユーザー · @haru"))
             candidate.assertIsDisplayed()
@@ -182,6 +200,50 @@ class ConnectedSearchTest {
             candidate.assertDoesNotExist()
             ui.onNodeWithText("春野").assertIsDisplayed()
         }
+    }
+
+    @Test
+    fun openingAnImageRecordsTheSearchWithoutSubmittingTheField() {
+        HttpClient(MockEngine { request ->
+            if (request.url.encodedPath != "/api/search") awaitCancellation()
+            respond("""{"items":[{"id":"image","kind":"file","channel_id":"team","channel_name":"開発","message_id":"00000000-0000-0000-0000-000000000001",
+                "user_id":"haru","file_name":"図面.png","content_type":"image/png"}]}""",
+                headers = headersOf("content-type", "application/json"))
+        }).use { http ->
+            Window(http, channels = listOf(channel("team", "開発")), path = "/search?q=図面&type=files").use { window ->
+                activity.setContent { window.Content() }
+                val thumbnail = hasClickAction() and hasAnyDescendant(hasText("図面.png")) and !hasTestTag("global-search-result")
+                ui.waitUntil(5_000) { ui.onAllNodes(thumbnail, useUnmergedTree = true).fetchSemanticsNodes().isNotEmpty() }
+                ui.onNode(thumbnail, useUnmergedTree = true).performScrollTo()
+                    .performSemanticsAction(SemanticsActions.OnClick)
+                ui.onNodeWithTag("timeline-image-viewer").assertExists()
+                val close = ui.onNode(hasAnyAncestor(hasTestTag("timeline-image-viewer")) and
+                    SemanticsMatcher.keyIsDefined(SemanticsActions.CustomActions), useUnmergedTree = true)
+                    .fetchSemanticsNode().config[SemanticsActions.CustomActions].single { it.label == "閉じる" }
+                ui.runOnIdle { check(close.action()) }
+                field.performTextClearance()
+                ui.onNode(hasText("図面") and hasText("ファイル")).assertIsDisplayed()
+            }
+        }
+    }
+
+    @Test
+    fun searchShowsGuidanceWhileTheSessionIsRestoredOrRetried() {
+        var restoring by mutableStateOf(true)
+        var text by mutableStateOf("")
+        val homeScroll = HomeScrollState()
+        activity.setContent {
+            SignInRoute(false, "ja", restoring, null, TopPage.Search, {}, null, { action ->
+                if (action is AndroidUiAction.SearchMessages) text = action.text
+            }, InputState(), emptyList(), text, GlobalSearchType.All, emptyMap(), {},
+                "", homeScroll, null, null, {}, "", { _, _ -> })
+        }
+        field.performTextInput("図面")
+        val prompt = ui.onNodeWithText("検索する語を入力してください。", substring = true)
+        prompt.assertIsDisplayed()
+        ui.runOnIdle { restoring = false }
+        prompt.assertIsDisplayed()
+        field.assertTextContains("図面")
     }
 
     private fun channel(id: String, name: String, privateChannel: Boolean = false) =
@@ -199,7 +261,7 @@ class ConnectedSearchTest {
     ) : AutoCloseable {
         private val scope = CoroutineScope(SupervisorJob() + dispatcher)
         private val config = zoo.Config("https://search.test", "/api/shapes", userId, false)
-        private val platform = testAndroidPlatform(ui.activity, http, config)
+        private val platform = testAndroidPlatform(activity, http, config)
         private val transport = object : Platform by platform {
             override suspend fun headers() = emptyMap<String, String>()
         }
@@ -207,7 +269,7 @@ class ConnectedSearchTest {
             initialChannels = channels, initialUsers = users, initialMembers = members)
         val session = Session(repo, scope, platform.env)
         val navigation = NavigationHistory(path)
-        private val phone = AndroidPhoneHost(ui.activity, session, http) {}
+        private val phone = AndroidPhoneHost(activity, session, http) {}
         private val registry = ThemeTopicRegistry(scope, session.api, platform.folders, MutableStateFlow(0L))
         private val home = HomeScrollState()
         private val share = ShareDestinationListState()

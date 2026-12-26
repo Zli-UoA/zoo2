@@ -102,7 +102,7 @@ data class SearchScreenState(
     val directory: SearchDirectory? = null,
     val candidates: List<SearchCandidate> = emptyList(),
     val recent: List<RecentSearch> = emptyList(),
-    val directoryAvailable: Boolean = true,
+    val awaitingSession: Boolean = false,
     val scopeReveal: Int = 0,
 )
 
@@ -137,7 +137,7 @@ fun ColumnScope.SearchPage(
 
     val positionKey = with(state.filters) {
         if (state.directory != null) "${state.directory}\n${state.text.trim()}"
-        else listOf(state.type.value, state.text.trim(), from.joinToString(","), inChannels.joinToString(","),
+        else listOf(state.type.value, state.query, from.joinToString(","), inChannels.joinToString(","),
             "$mine", "$noBots", after.orEmpty(), endDay.orEmpty()).joinToString("\n")
     }
     val position = LocalSearchPosition.current ?: remember { SearchPosition() }
@@ -173,7 +173,7 @@ fun ColumnScope.SearchPage(
             item("search-scopes") {
                 SearchScopes(state, colors, position.scopeScroll, dispatch)
             }
-            if (state.text.isBlank()) {
+            if (state.awaitingSession || state.text.isBlank()) {
                 if (state.recent.isEmpty()) {
                     item("search-prompt") {
                         SearchMessage(androidLabel("globalSearch.prompt", "検索する語を入力してください。空白で区切ると、すべての語を含むものを探します。"), colors)
@@ -291,7 +291,7 @@ private fun SearchScopes(
             state.directory == null && state.type == GlobalSearchType.All, colors, "all", state.scopeReveal) {
             dispatch(AndroidUiAction.SelectSearchType(GlobalSearchType.All))
         }
-        if (state.directoryAvailable) SearchDirectory.entries.forEach { directory ->
+        if (!state.awaitingSession) SearchDirectory.entries.forEach { directory ->
             SearchScopeChip(directoryLabel(directory), state.directory == directory, colors, directory.name.lowercase(), state.scopeReveal) {
                 dispatch(AndroidUiAction.SelectSearchDirectory(directory))
             }
