@@ -43,17 +43,23 @@ import zoo.android.update.UpdateScheduler
 private class UnbackedKeysPrompt(val count: Int, val answer: CompletableDeferred<Boolean>)
 
 internal class ViewIntentHistory {
+    private var shareConsumed = false
     private var consumedViewUrl: String? = null
 
     // Only Activity restoration can replay a consumed link. A new Intent always starts fresh.
     fun receive(intent: Intent, savedState: Bundle? = null): Boolean {
+        shareConsumed = savedState?.getBoolean("shareConsumed") == true
+        if (intent.action == Intent.ACTION_SEND || intent.action == Intent.ACTION_SEND_MULTIPLE) return !shareConsumed
         consumedViewUrl = savedState?.getString("consumedViewUrl")
         return intent.action != Intent.ACTION_VIEW || consumedViewUrl == null || consumedViewUrl != intent.dataString
     }
 
     fun save(outState: Bundle) {
+        outState.putBoolean("shareConsumed", shareConsumed)
         outState.putString("consumedViewUrl", consumedViewUrl)
     }
+
+    fun consumeShare() { shareConsumed = true }
 
     fun consume(intent: Intent) {
         consumedViewUrl = intent.dataString
@@ -81,7 +87,8 @@ class MainActivity : ConversationHostActivity() {
     }
 
     private var notificationSettingsVersion by mutableIntStateOf(0)
-    private var shared by mutableStateOf<IncomingShare?>(null)
+    internal var shared by mutableStateOf<IncomingShare?>(null)
+        private set
     private val viewIntents = ViewIntentHistory()
     private var launchIntent by mutableStateOf<Intent?>(null)
 
@@ -194,7 +201,8 @@ class MainActivity : ConversationHostActivity() {
         }
     }
 
-    private fun finishShare() {
+    internal fun finishShare() {
+        viewIntents.consumeShare()
         shared = null
         if (intent.action == Intent.ACTION_SEND || intent.action == Intent.ACTION_SEND_MULTIPLE) {
             setIntent(Intent(Intent.ACTION_MAIN))

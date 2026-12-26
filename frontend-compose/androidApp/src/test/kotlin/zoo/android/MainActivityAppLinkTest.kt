@@ -28,6 +28,20 @@ class MainActivityAppLinkTest {
     private val server = "https://zoo.example"
     private fun view(url: String) = Intent(Intent.ACTION_VIEW, Uri.parse(url))
 
+    @Test fun restorationSkipsConsumedSharesButAcceptsANewShareWithTheSameText() {
+        val send = Intent(Intent.ACTION_SEND).putExtra(Intent.EXTRA_TEXT, "共有")
+        val first = Robolectric.buildActivity(MainActivity::class.java, Intent(send)).create()
+        assertNotNull(first.get().shared)
+        first.get().finishShare()
+        val saved = android.os.Bundle()
+        first.saveInstanceState(saved).destroy()
+        val restored = Robolectric.buildActivity(MainActivity::class.java, Intent(send)).create(saved)
+        assertNull(restored.get().shared)
+        restored.newIntent(Intent(send))
+        assertEquals("共有", restored.get().shared?.text)
+        restored.destroy()
+    }
+
     @Test
     fun coldStartWaitsForLoginAndNewIntentOpensReplyOverThePreviousPost() = runTest {
         val controller = Robolectric.buildActivity(MainActivity::class.java, view("$server/home/posts/42")).create()
