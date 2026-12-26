@@ -86,7 +86,9 @@ class MessageNoticeReadsTest {
         ui.mainClock.autoAdvance = false
         advance(800)
         assertEquals(listOf("like"), viewed)
+        ui.mainClock.autoAdvance = true
         ui.onNodeWithTag("timeline-entry-reply").performScrollTo()
+        ui.mainClock.autoAdvance = false
         advance(250)
         assertEquals(listOf("like"), viewed)
         advance(500)

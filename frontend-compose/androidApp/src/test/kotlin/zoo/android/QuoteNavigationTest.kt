@@ -134,17 +134,21 @@ class QuoteNavigationTest {
         }
     }
 
+    @OptIn(kotlinx.coroutines.ExperimentalCoroutinesApi::class)
     @Test
     fun parentRenoteRequiresKnownStateAndUsesTheParentsOperation() = runTest {
         val activity = Robolectric.buildActivity(Activity::class.java).setup().get()
         val methods = mutableListOf<String>()
         val finish = CompletableDeferred<Unit>()
-        val http = HttpClient(MockEngine { request ->
-            if (request.url.encodedPath != "/api/activitypub/reposts") awaitCancellation()
-            methods += request.method.value
-            finish.await()
-            respond("{}", HttpStatusCode.BadRequest)
-        })
+        val http = HttpClient(MockEngine(MockEngineConfig().apply {
+            dispatcher = StandardTestDispatcher(testScheduler)
+            addHandler { request ->
+                if (request.url.encodedPath != "/api/activitypub/reposts") awaitCancellation()
+                methods += request.method.value
+                finish.await()
+                respond("{}", HttpStatusCode.BadRequest)
+            }
+        }))
         val config = zoo.Config("https://zoo.test", "/api/shapes", "me", false)
         val platform = testAndroidPlatform(activity, http, config)
         val transport = object : Platform by platform {
