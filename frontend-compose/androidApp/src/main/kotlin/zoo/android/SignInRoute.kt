@@ -245,7 +245,7 @@ internal fun SignInRoute(
                 NotificationPage(
                     cachedNotifications, foreground = false, colors, nextCursor = null,
                     loadAvatar = { url -> loadCachedImage(TimelineMedia(url, "", TimelineMediaKind.Image, url = url)) },
-                    loadReactions = { emptyList() }, onViewed = {}, onOpen = {}, loadMore = {},
+                    loadReactions = {}, onViewed = {}, onOpen = {}, loadMore = {},
                     loadFailed = false, retry = {}, respond = { _, _, _ -> }, sessionActions = sessionActions,
                 )
             } else if (selectedPage == TopPage.Search) {
