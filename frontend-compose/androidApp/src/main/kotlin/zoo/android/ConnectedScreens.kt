@@ -82,6 +82,8 @@ internal fun ConnectedScreens(
     openPictureInPicture: ((String) -> Unit)? = null,
     /** 通話エンジンの WebView（映像タイルを描く）。映像の面に埋め込む。読むと再構成される状態にすること。 */
     callVideoView: () -> android.view.View? = { null },
+    contentLink: ContentAppLink? = null,
+    consumeContentLink: () -> Unit = {},
     zapLaunch: ZapLaunchLink? = null,
     consumeZapLaunch: () -> Unit = {},
 ) {
@@ -118,6 +120,12 @@ internal fun ConnectedScreens(
     val notificationNavigation = navigation.notificationNavigation
     LaunchedEffect(state, notificationNavigation) {
         if (notificationNavigation != 0) state.openedFromNotification()
+    }
+    LaunchedEffect(state, contentLink) {
+        if (contentLink != null) {
+            state.openContentLink(contentLink)
+            consumeContentLink()
+        }
     }
     LaunchedEffect(state) { state.restorePostSettings() }
     val openChannelLink = remember(state) { { target: ChannelLinkTarget, parent: String? -> state.openChannelLink(target, parent) } }

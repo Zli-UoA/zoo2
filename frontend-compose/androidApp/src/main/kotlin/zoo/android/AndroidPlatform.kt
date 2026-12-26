@@ -1,5 +1,7 @@
 package zoo.android
 
+import android.content.ActivityNotFoundException
+import android.content.pm.PackageManager
 import android.content.Context
 import android.content.ClipData
 import android.content.ClipboardManager
@@ -21,6 +23,25 @@ import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.serialization.json.*
 import zoo.*
+
+internal fun android.app.Activity.openExternalBrowser(url: Uri): Boolean {
+    // Resolve a generic browser first. An implicit intent for this specific
+    // URL would hit Zoo's own App Link again.
+    val probe = Intent(Intent.ACTION_VIEW, Uri.parse("https://example.invalid/"))
+        .addCategory(Intent.CATEGORY_BROWSABLE)
+    val browsers = packageManager.queryIntentActivities(probe, PackageManager.MATCH_DEFAULT_ONLY)
+        .map { it.activityInfo.packageName }.distinct().filterNot { it == packageName }
+    val preferred = probe.resolveActivity(packageManager)?.packageName?.takeIf { it in browsers }
+    val ordered = if (preferred == null) browsers else listOf(preferred) + (browsers - preferred)
+    return ordered.any { browser ->
+        try {
+            startActivity(Intent(Intent.ACTION_VIEW, url).addCategory(Intent.CATEGORY_BROWSABLE).setPackage(browser))
+            true
+        } catch (_: ActivityNotFoundException) {
+            false
+        }
+    }
+}
 
 internal val navigationCacheLimits = listOf(0, 4, 8, 16)
 internal val attachmentCacheSizesMiB = listOf(0, 128, 256, 512, 1024, 2048)
@@ -605,7 +626,15 @@ internal class AndroidPlatform(
     private fun open(url: String, source: ActivityActions = screen) {
         val absolute = if (url.startsWith('/')) endpoint(base, url) else url
         require(Url(absolute).protocol in listOf(URLProtocol.HTTPS, URLProtocol.HTTP))
-        source.activity.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(absolute)))
+        val uri = Uri.parse(absolute)
+        // 「ブラウザーで投稿を開く」など、外部表示を選んだときは自分の App Links に戻さない。
+        if (uri.scheme == "https" && uri.host.equals(works.zli.zoo.BuildConfig.REAUTH_HOST, ignoreCase = true) &&
+            (uri.path.orEmpty().startsWith("/home/posts/") || uri.path.orEmpty().startsWith("/channels/"))
+        ) {
+            if (!source.activity.openExternalBrowser(uri)) toast(translate("android.login.reauth.browserUnavailable", emptyMap()))
+            return
+        }
+        source.activity.startActivity(Intent(Intent.ACTION_VIEW, uri))
     }
 
     override suspend fun rasterizeSvg(svg: String, width: Int, height: Int): ByteArray =

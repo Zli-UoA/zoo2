@@ -1,8 +1,6 @@
 package zoo.android
 
-import android.content.ActivityNotFoundException
 import android.content.Intent
-import android.content.pm.PackageManager
 import android.net.Uri
 import android.net.Network
 import android.os.Bundle
@@ -45,21 +43,21 @@ import zoo.android.update.UpdateScheduler
 /** 鍵バックアップに送れていない鍵があるときの、ログアウトの確認（#359）。 */
 private class UnbackedKeysPrompt(val count: Int, val answer: CompletableDeferred<Boolean>)
 
-internal class ZapIntentHistory {
-    private var consumedZapUrl: String? = null
+internal class ViewIntentHistory {
+    private var consumedViewUrl: String? = null
 
     // Only Activity restoration can replay a consumed link. A new Intent always starts fresh.
     fun receive(intent: Intent, savedState: Bundle? = null): Boolean {
-        consumedZapUrl = savedState?.getString("consumedZapUrl")
-        return intent.action != Intent.ACTION_VIEW || consumedZapUrl == null || consumedZapUrl != intent.dataString
+        consumedViewUrl = savedState?.getString("consumedViewUrl")
+        return intent.action != Intent.ACTION_VIEW || consumedViewUrl == null || consumedViewUrl != intent.dataString
     }
 
     fun save(outState: Bundle) {
-        outState.putString("consumedZapUrl", consumedZapUrl)
+        outState.putString("consumedViewUrl", consumedViewUrl)
     }
 
     fun consume(intent: Intent) {
-        consumedZapUrl = intent.dataString
+        consumedViewUrl = intent.dataString
     }
 
     fun openGuide(intent: Intent, guide: Uri, open: (Uri) -> Boolean): Boolean {
@@ -85,27 +83,9 @@ class MainActivity : ComponentActivity() {
 
     private var notificationSettingsVersion by mutableIntStateOf(0)
     private var shared by mutableStateOf<IncomingShare?>(null)
-    private val zapIntents = ZapIntentHistory()
-    private var notificationIntent by mutableStateOf<Intent?>(null)
+    private val viewIntents = ViewIntentHistory()
+    private var launchIntent by mutableStateOf<Intent?>(null)
 
-    private fun openZapWebGuide(url: Uri): Boolean {
-        // Resolve a generic browser first. An implicit intent for this specific
-        // URL would hit Zoo's own App Link again.
-        val probe = Intent(Intent.ACTION_VIEW, Uri.parse("https://example.invalid/"))
-            .addCategory(Intent.CATEGORY_BROWSABLE)
-        val browsers = packageManager.queryIntentActivities(probe, PackageManager.MATCH_DEFAULT_ONLY)
-            .map { it.activityInfo.packageName }.distinct().filterNot { it == packageName }
-        val preferred = probe.resolveActivity(packageManager)?.packageName?.takeIf { it in browsers }
-        val ordered = if (preferred == null) browsers else listOf(preferred) + (browsers - preferred)
-        return ordered.any { browser ->
-            try {
-                startActivity(Intent(Intent.ACTION_VIEW, url).addCategory(Intent.CATEGORY_BROWSABLE).setPackage(browser))
-                true
-            } catch (_: ActivityNotFoundException) {
-                false
-            }
-        }
-    }
     private val notificationPermission =
         registerForActivityResult(ActivityResultContracts.RequestPermission()) {
             notificationSettingsVersion++
@@ -249,7 +229,7 @@ class MainActivity : ComponentActivity() {
         super.onCreate(savedInstanceState)
         lifecycle.addObserver(networkLifecycle)
         enableEdgeToEdge()
-        if (zapIntents.receive(intent, savedInstanceState)) receiveLaunchIntent(intent)
+        if (viewIntents.receive(intent, savedInstanceState)) receiveLaunchIntent(intent)
         // 前回のプロセスが PDF の表示中に終わったときの一時ファイル（復号した内容を含みうる）を消す。
         DocumentPreviewFiles.directory(cacheDir)
         videoPreviewFiles.directory(cacheDir)
@@ -291,17 +271,28 @@ class MainActivity : ComponentActivity() {
         if (intent.action == Intent.ACTION_SEND || intent.action == Intent.ACTION_SEND_MULTIPLE) {
             shared = incomingShare(intent)
             if (shared == null) android.widget.Toast.makeText(this, appText("android.share.openFailed"), android.widget.Toast.LENGTH_SHORT).show()
-        } else notificationIntent = intent
+        } else launchIntent = intent
+    }
+
+    // 認証が終わるまで保留し、別サーバーのリンクも一度で破棄する。
+    internal fun takeContentLink(server: String?): ContentAppLink? {
+        val pending = launchIntent ?: return null
+        if (server == null || pending.action != Intent.ACTION_VIEW) return null
+        launchIntent = null
+        val url = pending.dataString ?: return null
+        if (url.length > 4096) return null
+        viewIntents.consume(pending)
+        return parseContentAppLink(url, server)
     }
 
     override fun onSaveInstanceState(outState: Bundle) {
         super.onSaveInstanceState(outState)
-        zapIntents.save(outState)
+        viewIntents.save(outState)
     }
 
     override fun onNewIntent(intent: Intent) {
         super.onNewIntent(intent)
-        zapIntents.receive(intent)
+        viewIntents.receive(intent)
         setIntent(intent)
         // 初回ログインと再認証で同じ App Link を使い、待機中の state と合うものだけを受け取る。
         if (intent.action == ReauthCallbackActivity.ACTION_REAUTH_CALLBACK) {
@@ -414,6 +405,7 @@ class MainActivity : ComponentActivity() {
             controller.isAppearanceLightNavigationBars = !windowDark
         }
         var callPresentation by remember(current) { mutableIntStateOf(0) }
+        var contentLink by remember(current) { mutableStateOf<ContentAppLink?>(null) }
         var zapLaunch by remember(current) { mutableStateOf<ZapLaunchLink?>(null) }
         LaunchedEffect(current) {
             if (current != null && android.os.Build.VERSION.SDK_INT >= 33 &&
@@ -422,14 +414,14 @@ class MainActivity : ComponentActivity() {
                 enableNotifications()
             }
         }
-        LaunchedEffect(current, notificationIntent) {
+        LaunchedEffect(current, launchIntent) {
             if (current != null) {
-                notificationIntent?.let { intent ->
+                launchIntent?.let { intent ->
                     if (intent.action == Intent.ACTION_VIEW) {
                         val workspace = Uri.parse(current.session.config.apiBaseUrl)
                         val launch = intent.data?.let { ZapLaunchLink.parse(it, workspace) }
                         if (launch != null) {
-                            zapIntents.consume(intent)
+                            viewIntents.consume(intent)
                             zapLaunch = launch
                             return@let
                         }
@@ -437,11 +429,13 @@ class MainActivity : ComponentActivity() {
                             ZapLaunchLink.webGuide(it, works.zli.zoo.BuildConfig.REAUTH_HOST)
                         }
                         if (guide != null) {
-                            if (!zapIntents.openGuide(intent, guide, ::openZapWebGuide)) {
+                            if (!viewIntents.openGuide(intent, guide, ::openExternalBrowser)) {
                                 current.session.toast = current.session.t("android.login.reauth.browserUnavailable")
                             }
                             return@let
                         }
+                        contentLink = takeContentLink(current.session.config.apiBaseUrl)
+                        return@let
                     }
                     if (!current.phone.open(intent, navigation::openNotification) { callPresentation++ } &&
                         !current.push.open(intent, current.notifications::dismissTag, navigation::openNotification)
@@ -449,7 +443,7 @@ class MainActivity : ComponentActivity() {
                         current.notifications.open(intent, navigation::openNotification)
                     }
                 }
-                notificationIntent = null
+                launchIntent = null
             }
         }
         DisposableEffect(sessions) {
@@ -740,6 +734,8 @@ class MainActivity : ComponentActivity() {
                 current.session.update(platform.env)
             }
             ConnectedScreens(current.session, platform, current.phone.controller,
+                contentLink = contentLink,
+                consumeContentLink = { contentLink = null },
                 zapLaunch = zapLaunch,
                 consumeZapLaunch = { zapLaunch = null },
                 registry = current.registry,

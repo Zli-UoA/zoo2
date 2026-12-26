@@ -388,6 +388,14 @@ internal class ConnectedScreenState(
             (previewSource as? DocumentSource.Decrypting)?.takeIf { it !== value }?.job?.cancel()
             previewSource = value
         }
+    fun openContentLink(link: ContentAppLink) {
+        closePreviews()
+        when (link) {
+            is ContentAppLink.Channel -> openChannelLink(link.target, null)
+            is ContentAppLink.Post -> openPost(link.id)
+        }
+    }
+
     fun openedFromNotification() = closePreviews()
 
     /** 通知や共有先の画面を覆わないように、動画の再開と PDF の復号を止める。 */
