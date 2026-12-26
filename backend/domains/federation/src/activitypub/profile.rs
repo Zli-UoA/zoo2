@@ -120,7 +120,48 @@ pub(super) fn remote_summary(doc: &Value) -> String {
             summary.push_str(emoji::plain_content(value).trim());
         }
     }
-    summary.chars().take(1000).collect()
+    bounded_summary(summary)
+}
+
+// Keep the delimiters produced by finish_code paired even at the profile limit.
+fn bounded_summary(mut text: String) -> String {
+    const LIMIT: usize = 1000;
+    let Some((end, _)) = text.char_indices().nth(LIMIT) else {
+        return text;
+    };
+    let mut cursor = 0;
+    while cursor < end {
+        let rest = &text[cursor..];
+        let (open, close) = if rest.starts_with("```\n") {
+            ("```\n", "\n```")
+        } else if rest.starts_with("<plain>") {
+            ("<plain>", "</plain>")
+        } else {
+            cursor += rest.chars().next().unwrap().len_utf8();
+            continue;
+        };
+        let body = cursor + open.len();
+        if let Some(offset) = text.get(body..end).and_then(|s| s.find(close)) {
+            cursor = body + offset + close.len();
+            continue;
+        }
+        // Both closing markers are ASCII. Reserve their full character count.
+        let cut = text[..end]
+            .char_indices()
+            .rev()
+            .nth(close.len() - 1)
+            .unwrap()
+            .0;
+        if cut <= body {
+            text.truncate(cursor);
+        } else {
+            text.truncate(cut);
+            text.push_str(close);
+        }
+        return text;
+    }
+    text.truncate(end);
+    text
 }
 
 #[cfg(test)]
@@ -133,6 +174,21 @@ mod tests {
             {"type":"Image","name":"not a field","value":"skip"}
         ]});
         assert_eq!(remote_summary(&actor), ":cat:\nTeam: @alice :cat:");
+    }
+
+    #[test]
+    fn long_profile_code_stays_literal_within_the_character_limit() {
+        let actor = json!({"summary":format!("紹介<pre>@alice {}</pre>", "猫".repeat(1000))});
+        let summary = remote_summary(&actor);
+        assert_eq!(summary.chars().count(), 1000);
+        assert!(summary.starts_with("紹介\n```\n@alice "));
+        assert!(summary.ends_with("\n```"));
+
+        let literal = json!({"summary":format!("<pre>``` @bob {}</pre>", "猫".repeat(1000))});
+        let summary = remote_summary(&literal);
+        assert_eq!(summary.chars().count(), 1000);
+        assert!(summary.starts_with("<plain>``` @bob "));
+        assert!(summary.ends_with("</plain>"));
     }
 
     #[test]
