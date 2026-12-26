@@ -61,14 +61,15 @@
 
 ## 通話と端末連携
 
-| 画面 | デザインモック | 見る箇所 |
+| 画面 | 参照画像 | 見る箇所 |
 | --- | --- | --- |
-| 着信 | [ライト・ダーク](images/android-design/reference/call-themes.webp) | 通話画面の配色と中央の内容幅ボタン。最新の [Compose キャプチャ](android-rebuild-samples.md) は相手のアバターと波紋を反映 |
+| 着信 | [ライト・ダーク](images/android-design/reference/call-themes.webp) | [Compose キャプチャ](android-rebuild-samples.md) では、相手の名前とアバターを中央に、緑の応答と赤の拒否を下部の左右に並べる。 |
+| 発信・通話 | [Compose キャプチャ](android-rebuild-samples.md) | 下部の操作パネルで、ミュートとスピーカーのオンを黄色と角丸四角で示す。終話は赤いピルに置き、応答後は通話時間を表示する。 |
 | ホーム投稿の写真 | [投稿画面内で選択](images/android-design/reference/post-photos.webp) | 最近の写真と OS の写真ピッカーを同じ下書きから使う |
 | ログイン | [アプリからブラウザを開いてホームに戻る](images/android-design/reference/sign-in.webp) | 同じ端末で認証を完了し、アプリに復帰する |
 | OS 通知 | [通知シェードの展開例](images/android-design/reference/notification-shade.webp) | 本文の抜粋、画像、通知からの操作 |
 
-この表の画像はデザインモック。OS の認証復帰、写真のアクセス許可、通知シェードは端末で確認する。
+OS の認証復帰、写真のアクセス許可、通知シェードは端末で確認する。
 
 [Android エミュレーターでの照合結果](android-emulator-review.md) には、端末上のキャプチャとモックとの差分を記録する。
 

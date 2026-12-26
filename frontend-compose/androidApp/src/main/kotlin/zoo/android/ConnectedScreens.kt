@@ -844,6 +844,7 @@ internal fun ConnectedScreens(
                 { CallVideoSurface(view) }
             },
             videoFullscreen = phone.videoFullscreen,
+            connectedAt = call.connectedAt,
         )
     }
     val showFullCall = callScreen != null && (!minimized || callScreen.incoming || phone.error)

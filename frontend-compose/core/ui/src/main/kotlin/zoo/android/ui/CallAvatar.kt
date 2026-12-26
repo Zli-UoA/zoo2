@@ -19,17 +19,21 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.heading
 import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.material3.Text
+import androidx.compose.material3.Button
+import androidx.compose.material3.ButtonDefaults
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.drawscope.Stroke
-import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.window.Dialog
@@ -62,6 +66,8 @@ import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import kotlin.math.roundToLong
 import kotlin.math.sqrt
+import kotlin.time.TimeMark
+import kotlinx.coroutines.delay
 import zoo.phone.CallPeerStats
 
 @Composable
@@ -71,7 +77,7 @@ internal fun CallAvatar(
     motion: Boolean,
     remoteAudioLevel: () -> Float,
 ) {
-    Box(Modifier.size(152.dp), contentAlignment = Alignment.Center) {
+    Box(Modifier.size(CallDesign.avatarFrame), contentAlignment = Alignment.Center) {
         if (call.incoming && motion) {
             val ring = rememberInfiniteTransition(label = "Incoming call")
             val phase = ring.animateFloat(0f, 1f, infiniteRepeatable(tween(2_400, easing = LinearEasing)),
@@ -103,34 +109,39 @@ internal fun CallAvatar(
                 }
             }
         }
-        CallPortrait(call, colors, 88.dp)
+        CallPortrait(call, colors, CallDesign.avatarSize)
     }
 }
 
 @Composable
-internal fun CallToggle(
+private fun CallToggle(
     label: String, icon: UiIcon, active: Boolean, colors: AndroidColors, enabled: Boolean = true,
     /** 読み上げの名前。ラベルだけでは操作が分からないとき（カメラのオン・オフなど）に渡す。 */
     description: String? = null,
-    /** false ならオン・オフのない操作（カメラの切り替えなど）。読み上げでスイッチではなくボタンにする。 */
-    switch: Boolean = true, toggle: () -> Unit,
+    toggle: () -> Unit,
 ) {
     Column(
-        Modifier.widthIn(min = 76.dp).heightIn(min = AndroidControlSize.target)
-            .then(if (switch) Modifier.toggleable(active, enabled = enabled, role = Role.Switch) { toggle() }
-                else Modifier.clickable(enabled = enabled, role = Role.Button, onClick = toggle))
+        Modifier.widthIn(min = CallDesign.dockItemWidth).heightIn(min = AndroidControlSize.target)
+            .toggleable(active, enabled = enabled, role = Role.Switch) { toggle() }
             .then(if (description != null) Modifier.semantics { contentDescription = description } else Modifier)
-            .alpha(if (enabled) 1f else .45f).padding(vertical = 4.dp),
+            .alpha(if (enabled) 1f else .45f),
         horizontalAlignment = Alignment.CenterHorizontally,
-        verticalArrangement = Arrangement.spacedBy(4.dp),
+        verticalArrangement = Arrangement.spacedBy(CallDesign.dockGap),
     ) {
         Box(
-            Modifier.size(AndroidControlSize.target).background(if (active) colors.accent else colors.inputSurface, CircleShape),
+            Modifier.size(
+                width = if (active) CallDesign.dockItemWidth else CallDesign.dockControlSize,
+                height = CallDesign.dockControlSize,
+            ).background(
+                if (active) colors.accent else colors.settingsSurface,
+                if (active) CallDesign.selectedControlShape else CallDesign.defaultControlShape,
+            ),
             contentAlignment = Alignment.Center,
         ) {
             UiGlyph(icon, if (active) Color.Black else colors.foreground)
         }
-        Text(label, color = colors.foreground, fontSize = 12.sp, fontWeight = AndroidWeights.emphasis)
+        Text(label, color = colors.foreground, fontSize = CallDesign.labelSize, fontWeight = AndroidWeights.emphasis,
+            textAlign = TextAlign.Center)
     }
 }
 
@@ -139,13 +150,14 @@ internal fun IncomingCallAction(label: String, icon: UiIcon, fill: Color, colors
     Column(
         Modifier.clickable(role = Role.Button, onClick = action),
         horizontalAlignment = Alignment.CenterHorizontally,
-        verticalArrangement = Arrangement.spacedBy(8.dp),
+        verticalArrangement = Arrangement.spacedBy(CallDesign.identityGap),
     ) {
-        Box(Modifier.size(76.dp).testTag("incoming-call-$label").background(fill, CircleShape),
+        Box(Modifier.size(CallDesign.incomingButtonSize).testTag("incoming-call-$label").background(fill, CircleShape),
             contentAlignment = Alignment.Center) {
-            UiGlyph(icon, Color.White, iconSize = 36.dp)
+            UiGlyph(icon, Color.White, iconSize = CallDesign.incomingIconSize)
         }
-        Text(label, color = colors.foreground, fontSize = 13.sp, fontWeight = AndroidWeights.emphasis)
+        Text(label, color = colors.foreground, fontSize = CallDesign.incomingLabelSize, fontWeight = AndroidWeights.emphasis,
+            textAlign = TextAlign.Center)
     }
 }
 
@@ -247,39 +259,15 @@ fun CallPage(
     var sheet by remember(call.incoming) { mutableStateOf<CallSheet?>(null) }
     val status = call.participantCount?.let {
         androidLabel("call.participantCount", "${it}人が参加中", "count" to it.toString())
-    } ?: call.status ?: if (call.incoming) androidLabel("sip.status.incoming", "着信中") else androidLabel("call.inCall", "通話中")
+    } ?: call.status ?: when {
+        call.incoming -> androidLabel("sip.status.incoming", "着信中")
+        call.active -> androidLabel("call.inCall", "通話中")
+        else -> androidLabel("sip.status.dialing", "呼出中")
+    }
     val video = call.video.takeIf { !call.incoming && call.active }
     if (video != null && call.videoFullscreen) FullscreenVideoPage(video, dispatch)
     else if (video != null) VideoCallPage(call, status, video, colors, dispatch) { sheet = it }
-    else BoxWithConstraints(Modifier.fillMaxSize()) {
-        val detail = if (call.incomingChannel.isBlank()) call.caller else {
-            val caller = androidLabel("call.incomingChannel", "${call.caller} さんが通話に招待しています", "name" to call.caller)
-            "#${call.incomingChannel}\n$caller"
-        }
-        val channel = call.channelRoom && !call.incoming
-        val showMenu = !call.incoming && (call.minimize || call.pictureInPicture || call.connection != null || call.invites != null ||
-            call.audioProcessing != null)
-        BrandPage(
-            if (channel) call.caller else status, if (channel) status else detail, colors,
-            detailWeight = AndroidWeights.userName,
-            compact = maxHeight < 360.dp || (call.connection != null && LocalDensity.current.fontScale >= 1.5f),
-            badge = { CallAvatar(call, colors, motion, remoteAudioLevel) },
-            scrollHeight = maxHeight,
-            headerAction = if (showMenu) {
-                { CallMenu(call, colors, dispatch) { sheet = it } }
-            } else null,
-        ) {
-            if (call.incoming) {
-                Row(
-                    Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 8.dp),
-                    horizontalArrangement = Arrangement.SpaceAround,
-                ) {
-                    IncomingCallAction(answerLabel, UiIcon.Phone, Color(0xff1b743d), colors) { dispatch(AndroidUiAction.Answer) }
-                    IncomingCallAction(dismissLabel, UiIcon.PhoneOff, Color(0xffbc3037), colors) { dispatch(AndroidUiAction.HangUp) }
-                }
-            } else CallControls(call, colors, dispatch)
-        }
-    }
+    else VoiceCallPage(call, status, colors, motion, remoteAudioLevel, dispatch, answerLabel, dismissLabel) { sheet = it }
 
     val close = { sheet = null }
     when (sheet) {
@@ -290,16 +278,108 @@ fun CallPage(
     }
 }
 
-/**
- * 通話中の操作（ミュート・スピーカー・カメラ）と終了。音声だけの画面と映像の画面で共有する。
- * 映像の画面は、操作だけをスクロールさせ、終了ボタンを外の下端に置くので `end = false` で呼ぶ。
- */
-@OptIn(ExperimentalLayoutApi::class)
 @Composable
-private fun CallControls(call: AndroidScreen.Call, colors: AndroidColors, dispatch: (AndroidUiAction) -> Unit, end: Boolean = true) {
-    Column(Modifier.width(IntrinsicSize.Max), verticalArrangement = Arrangement.spacedBy(12.dp)) {
+private fun VoiceCallPage(
+    call: AndroidScreen.Call, status: String, colors: AndroidColors, motion: Boolean,
+    remoteAudioLevel: () -> Float, dispatch: (AndroidUiAction) -> Unit,
+    answerLabel: String, dismissLabel: String, openSheet: (CallSheet) -> Unit,
+) {
+    Box(
+        Modifier.fillMaxSize().background(Brush.verticalGradient(
+            0f to colors.quietSurface, 0.7f to colors.background,
+        )),
+        contentAlignment = Alignment.Center,
+    ) {
+        BoxWithConstraints(
+            Modifier.widthIn(max = CallDesign.contentMaxWidth).fillMaxSize()
+                .padding(horizontal = CallDesign.outerInset, vertical = CallDesign.verticalInset),
+        ) {
+            val controlsMax = maxHeight / 2
+            val showMenu = !call.incoming && (call.minimize || call.pictureInPicture || call.connection != null ||
+                call.invites != null || call.audioProcessing != null)
+            Column(Modifier.fillMaxSize(), horizontalAlignment = Alignment.CenterHorizontally,
+                verticalArrangement = Arrangement.spacedBy(CallDesign.sectionGap)) {
+                if (showMenu) Box(Modifier.fillMaxWidth(), contentAlignment = Alignment.CenterEnd) {
+                    CallMenu(call, colors, dispatch, openSheet)
+                }
+                Box(Modifier.fillMaxWidth().weight(1f), contentAlignment = Alignment.Center) {
+                    Column(
+                        Modifier.fillMaxWidth().verticalScroll(rememberScrollState()),
+                        horizontalAlignment = Alignment.CenterHorizontally,
+                        verticalArrangement = Arrangement.spacedBy(CallDesign.identityGap),
+                    ) {
+                        CallAvatar(call, colors, motion, remoteAudioLevel)
+                        Text(
+                            if (call.incomingChannel.isBlank()) call.caller else "#${call.incomingChannel}",
+                            Modifier.semantics { heading() }, color = colors.foreground,
+                            fontSize = CallDesign.callerSize, lineHeight = CallDesign.callerLineHeight,
+                            fontWeight = AndroidWeights.emphasis, textAlign = TextAlign.Center,
+                        )
+                        if (call.incomingChannel.isNotBlank()) Text(
+                            androidLabel("call.incomingChannel", "${call.caller} さんが通話に招待しています", "name" to call.caller),
+                            color = colors.foreground, textAlign = TextAlign.Center,
+                        )
+                        Text(status, color = colors.secondary, fontSize = CallDesign.statusSize,
+                            lineHeight = CallDesign.statusLineHeight, textAlign = TextAlign.Center)
+                        call.connectedAt?.let { CallDuration(it, colors) }
+                    }
+                }
+                if (call.incoming) {
+                    Row(
+                        Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(CallDesign.sectionGap),
+                    ) {
+                        Box(Modifier.weight(1f), contentAlignment = Alignment.TopCenter) {
+                            IncomingCallAction(answerLabel, UiIcon.Phone, CallDesign.answerFill, colors) { dispatch(AndroidUiAction.Answer) }
+                        }
+                        Box(Modifier.weight(1f), contentAlignment = Alignment.TopCenter) {
+                            IncomingCallAction(dismissLabel, UiIcon.PhoneOff, CallDesign.hangUpFill, colors) { dispatch(AndroidUiAction.HangUp) }
+                        }
+                    }
+                } else CallDock(call, colors, dispatch, controlsMax)
+            }
+        }
+    }
+}
+
+@Composable
+private fun CallDuration(connectedAt: TimeMark, colors: AndroidColors) {
+    val elapsed by produceState(connectedAt.elapsedNow().inWholeSeconds, connectedAt) {
+        while (true) {
+            val millis = connectedAt.elapsedNow().inWholeMilliseconds.coerceAtLeast(0)
+            value = millis / 1_000
+            delay(1_000 - millis % 1_000)
+        }
+    }
+    val minutes = (elapsed / 60).toString().padStart(2, '0')
+    val seconds = (elapsed % 60).toString().padStart(2, '0')
+    Text("$minutes:$seconds", color = colors.foreground, fontSize = CallDesign.clockSize,
+        fontWeight = AndroidWeights.label, style = androidx.compose.material3.LocalTextStyle.current.merge(
+            TextStyle(fontFeatureSettings = "tnum"),
+        ))
+}
+
+@Composable
+private fun CallDock(call: AndroidScreen.Call, colors: AndroidColors, dispatch: (AndroidUiAction) -> Unit, controlsMax: Dp) {
+    Column(Modifier.width(IntrinsicSize.Max), verticalArrangement = Arrangement.spacedBy(CallDesign.sectionGap)) {
+        Box(Modifier.heightIn(max = controlsMax).verticalScroll(rememberScrollState())) {
+            CallControls(call, colors, dispatch)
+        }
+        CallEndAction(dispatch)
+    }
+}
+
+/**
+ * 発信中・通話中の操作。音声だけの画面と映像の画面で共有する。
+ */
+@Composable
+private fun CallControls(call: AndroidScreen.Call, colors: AndroidColors, dispatch: (AndroidUiAction) -> Unit) {
+    Column(Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(CallDesign.sectionGap)) {
         // 大きい文字などで狭い幅に収まらなければ、折り返す（ミュートは折り返しても右端）
-        if (call.active) CallControlRow(Modifier.fillMaxWidth(), gap = if (call.camera != null) 8.dp else 20.dp) {
+        CallControlRow(
+            Modifier.fillMaxWidth().background(colors.quietSurface, CallDesign.dockShape).padding(CallDesign.dockInset),
+            gap = CallDesign.dockGap,
+        ) {
             // 並びは左から スピーカー・カメラ・ミュート（ミュートは右端）。前面・背面の切り替えは、自分の映像の右上に置く
             CallToggle(androidLabel("call.speakerLabel", "スピーカー"), if (call.speaker) UiIcon.Speaker else UiIcon.SpeakerOff, call.speaker, colors) {
                 dispatch(AndroidUiAction.SpeakerCall)
@@ -328,7 +408,6 @@ private fun CallControls(call: AndroidScreen.Call, colors: AndroidColors, dispat
                     { dispatch(AndroidUiAction.DismissCameraError) })
             }
         }
-        if (end) CallEndAction(colors, dispatch)
     }
 }
 
@@ -352,7 +431,7 @@ private class CallControlRowPolicy(private val gap: Dp) : MeasurePolicy {
     override fun MeasureScope.measure(measurables: List<Measurable>, constraints: Constraints): MeasureResult {
         val items = measurables.map { it.measure(constraints.copy(minWidth = 0, minHeight = 0)) }
         val gapPx = gap.roundToPx()
-        val rowGap = 8.dp.roundToPx()
+        val rowGap = gapPx
         val cell = items.maxOfOrNull { it.width } ?: 0
         val width = if (constraints.hasBoundedWidth) constraints.maxWidth else items.sumOf { it.width } + gapPx * (items.size - 1).coerceAtLeast(0)
         val n = items.size
@@ -388,9 +467,17 @@ private class CallControlRowPolicy(private val gap: Dp) : MeasurePolicy {
 }
 
 @Composable
-private fun CallEndAction(colors: AndroidColors, dispatch: (AndroidUiAction) -> Unit) {
-    TextAction(androidLabel("android.call.end", "通話を終了"), colors, style = TextActionStyle.Neutral, modifier = Modifier.fillMaxWidth(),
-        icon = UiIcon.PhoneOff, labelWeight = AndroidWeights.emphasis) { dispatch(AndroidUiAction.HangUp) }
+private fun CallEndAction(dispatch: (AndroidUiAction) -> Unit) {
+    Button(
+        onClick = { dispatch(AndroidUiAction.HangUp) },
+        modifier = Modifier.fillMaxWidth().heightIn(min = CallDesign.dockControlSize),
+        shape = CircleShape,
+        colors = ButtonDefaults.buttonColors(containerColor = CallDesign.hangUpFill, contentColor = Color.White),
+    ) {
+        UiGlyph(UiIcon.PhoneOff, Color.White)
+        Spacer(Modifier.width(CallDesign.dockGap))
+        Text(androidLabel("android.call.end", "通話を終了"), fontWeight = AndroidWeights.emphasis)
+    }
 }
 
 /**
@@ -421,17 +508,15 @@ private fun VideoCallPage(
                     Column(Modifier.weight(1f)) {
                         Text(call.caller, color = colors.foreground, fontSize = 20.sp, fontWeight = AndroidWeights.emphasis, maxLines = 1,
                             overflow = TextOverflow.Ellipsis)
-                        Text(status, color = colors.secondary, fontSize = 13.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                        Text(status, color = colors.secondary, fontSize = CallDesign.statusSize, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                        call.connectedAt?.let { CallDuration(it, colors) }
                     }
                     CallMenu(call, colors, dispatch, openSheet)
                 }
                 Box(Modifier.fillMaxWidth().weight(1f).clip(RoundedCornerShape(16.dp)).background(Color.Black).testTag("call-video")) { video() }
             }
             // 通話の主要操作は内容幅で中央に置く（docs/android-design.md）。終了ボタンは操作と同じ幅にする
-            Column(Modifier.width(IntrinsicSize.Max), verticalArrangement = Arrangement.spacedBy(12.dp)) {
-                Box(Modifier.heightIn(max = controlsMax).verticalScroll(rememberScrollState())) { CallControls(call, colors, dispatch, end = false) }
-                CallEndAction(colors, dispatch)
-            }
+            CallDock(call, colors, dispatch, controlsMax)
         }
     }
 }
@@ -574,7 +659,7 @@ private fun ConnectionSheet(
         "outbound" to androidLabel("call.diagOutbound", "送信"),
     )
     val qualities = CallQuality.entries.associateWith { androidLabel(it.key, it.fallback) }
-    ActionSheet(colors, close, skipPartial = true) {
+    ActionSheet(colors, close, skipPartial = true, containerColor = colors.audioProcessingSheetSurface) {
         LazyColumn(Modifier.fillMaxWidth().testTag("call-connection-sheet"), contentPadding = PaddingValues(bottom = 16.dp)) {
             item { CallSheetTitle(title, colors, close) }
             connection.videoQuality?.let { mode ->
@@ -583,8 +668,10 @@ private fun ConnectionSheet(
                     val modes = listOf("auto" to androidLabel("call.qualityAuto", "自動"),
                         "save" to androidLabel("call.qualitySave", "通信量を節約"),
                         "voice" to androidLabel("call.qualityVoice", "音声優先"))
-                    for ((key, label) in modes) MenuOption(label, colors, chosen = mode == key) {
-                        dispatch(AndroidUiAction.SetCallQuality(key))
+                    for ((key, label) in modes) Box(Modifier.padding(horizontal = SettingsDesign.inset)) {
+                        MenuOption(label, colors, chosen = mode == key, selectedSurface = colors.audioProcessingSheetCard) {
+                            dispatch(AndroidUiAction.SetCallQuality(key))
+                        }
                     }
                 }
             }
@@ -701,7 +788,7 @@ private fun InviteSheet(
     val full = androidLabel("call.inviteFull", "通話は満員です")
     val nobody = androidLabel("call.inviteNobody", "招待できるメンバーはいません")
     val error = androidLabel("call.inviteFailed", "招待を更新できませんでした")
-    ActionSheet(colors, close, skipPartial = true) {
+    ActionSheet(colors, close, skipPartial = true, containerColor = colors.audioProcessingSheetSurface) {
         LazyColumn(Modifier.fillMaxWidth(), contentPadding = PaddingValues(bottom = 16.dp)) {
             item { CallSheetTitle(title, colors, close) }
             if (invites.error) item { LabeledRow(error, null, colors) }
