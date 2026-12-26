@@ -150,6 +150,29 @@ class AndroidNotificationsTest {
         }
     }
 
+    @Test @Config(sdk = [35])
+    fun syncedReadHidesTheNotificationWhileKeepingTheConversationOpen() = runTest {
+        val context = org.robolectric.RuntimeEnvironment.getApplication()
+        val store = PushBinding(context)
+        val binding = store.bind("https://zoo.test", "me")
+        val channel = java.util.UUID.randomUUID().toString()
+        store.syncConversations(binding, mapOf(channel to ConversationKind.Channel))
+        val f = Fixture(backgroundScope)
+        try {
+            f.notifications.update(listOf(row("first", channel)))
+            val notice = f.rows().single()
+            assertEquals(ConversationTarget(binding, channel).id, notice.notification.shortcutId)
+            assertNotNull(notice.notification.bubbleMetadata)
+            notice.notification.flags = notice.notification.flags or Notification.FLAG_BUBBLE
+            f.manager.notify(notice.tag, 0, notice.notification)
+            f.notifications.update(emptyList())
+            assertTrue(f.rows().single().notification.bubbleMetadata!!.isNotificationSuppressed)
+        } finally {
+            f.close()
+            store.forgetAll()
+        }
+    }
+
     @Test fun readCleanupLeavesTheIncomingCallRinging() = runTest {
         val f = Fixture(backgroundScope)
         try {

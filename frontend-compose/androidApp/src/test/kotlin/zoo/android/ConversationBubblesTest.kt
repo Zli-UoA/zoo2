@@ -1,0 +1,110 @@
+package zoo.android
+
+import android.Manifest
+import android.app.Notification
+import android.app.NotificationManager
+import android.content.Context
+import android.content.pm.ShortcutManager
+import android.os.Build
+import java.util.UUID
+import kotlin.test.*
+import org.junit.runner.RunWith
+import org.robolectric.Robolectric
+import org.robolectric.RobolectricTestRunner
+import org.robolectric.RuntimeEnvironment
+import org.robolectric.Shadows.shadowOf
+import org.robolectric.annotation.Config
+import zoo.obj
+
+@RunWith(RobolectricTestRunner::class)
+@Config(sdk = [35])
+class ConversationBubblesTest {
+    private val context: Context get() = RuntimeEnvironment.getApplication()
+    private val manager get() = context.getSystemService(NotificationManager::class.java)
+    private val shortcuts get() = context.getSystemService(ShortcutManager::class.java).dynamicShortcuts
+    private val store get() = PushBinding(context)
+    private val user = UUID.randomUUID().toString()
+    private lateinit var binding: String
+
+    @BeforeTest fun prepare() {
+        shadowOf(RuntimeEnvironment.getApplication()).grantPermissions(Manifest.permission.POST_NOTIFICATIONS)
+        binding = store.bind("https://zoo.test", user)
+    }
+
+    private fun send(name: String, hidden: String? = null): ConversationTarget {
+        val channel = UUID.randomUUID().toString()
+        val row = obj("id" to channel, "channel_name" to name,
+            "is_nsfw" to (hidden == "is_nsfw"), "encrypted" to (hidden == "encrypted"))
+        val joined = joinedConversations(listOf(row), listOf(obj("channel_id" to channel, "user_id" to user)), user)
+        store.syncConversations(binding, joined)
+        showPushNotification(context, mapOf(
+            "userId" to user, "binding" to binding, "notificationType" to if (name.startsWith("dm:")) "dm" else "channel_message",
+            "channelName" to name, "actor" to "Alice", "body" to "Hello", "tag" to "zoo-${UUID.randomUUID()}",
+            "url" to "/channels/$channel?message=${UUID.randomUUID()}",
+        ))
+        return ConversationTarget(binding, channel)
+    }
+
+    @Test @Config(sdk = [26, 35])
+    fun directGroupAndChannelMessagesUseTheConversationShortcutOnlyOnSupportedDevices() {
+        for (name in listOf("dm:alice:me", "dm:group:friends", "general")) {
+            val target = send(name)
+            val notice = manager.activeNotifications.single().notification
+            assertEquals(Notification.MessagingStyle::class.java.name, notice.extras.getString(Notification.EXTRA_TEMPLATE))
+            assertEquals(Notification.VISIBILITY_PRIVATE, notice.visibility)
+            assertEquals("Zoo", notice.publicVersion.extras.getCharSequence(Notification.EXTRA_TITLE))
+            assertNull(notice.publicVersion.extras.get(Notification.EXTRA_MESSAGES))
+            if (Build.VERSION.SDK_INT >= 30) {
+                val style = androidx.core.app.NotificationCompat.MessagingStyle.extractMessagingStyleFromNotification(notice)
+                assertEquals(name != "dm:alice:me", style?.isGroupConversation)
+                val shortcut = shortcuts.single()
+                assertEquals(target.id, shortcut.id)
+                assertEquals(shortcut.id, notice.shortcutId)
+                assertEquals(shortcut.locusId, notice.locusId)
+                val bubble = assertNotNull(notice.bubbleMetadata)
+                assertFalse(bubble.autoExpandBubble)
+                val pending = assertNotNull(bubble.intent)
+                assertFalse(pending.isImmutable)
+                assertEquals(target, ConversationTarget.from(context, shadowOf(pending).savedIntent))
+                assertEquals(BubbleActivity::class.java.name, shortcut.intent?.component?.className)
+            } else assertTrue(shortcuts.isEmpty())
+            manager.cancelAll()
+        }
+    }
+
+    @Test fun sensitiveConversationsUseNeutralShortcutsAndRevocationInvalidatesOldLaunches() {
+        for (flag in listOf("is_nsfw", "encrypted")) {
+            val target = send("private", flag)
+            assertEquals("Zoo", shortcuts.single().shortLabel)
+            val intent = target.intent(context)
+            assertEquals(target, ConversationTarget.from(context, intent))
+            store.syncConversations(binding, emptyMap())
+            assertTrue(shortcuts.isEmpty())
+            assertTrue(manager.activeNotifications.isEmpty())
+            assertTrue(Robolectric.buildActivity(BubbleActivity::class.java, intent).create().get().isFinishing)
+        }
+        send("general")
+        binding = store.bind("https://other.test", user)
+        assertTrue(shortcuts.isEmpty())
+        send("other")
+        store.forgetAll()
+        assertTrue(shortcuts.isEmpty())
+    }
+
+    @Test fun onlyActualBubblesSurviveReadCleanup() {
+        val target = send("general")
+        val notice = manager.activeNotifications.single()
+        val activity = Robolectric.buildActivity(BubbleActivity::class.java, target.intent(context)).create()
+        assertFalse(activity.get().isFinishing)
+        activity.destroy()
+        notice.notification.flags = notice.notification.flags or Notification.FLAG_BUBBLE
+        manager.notify(notice.tag, 0, notice.notification)
+        manager.dismissMessage(context, notice.tag)
+        val retained = manager.activeNotifications.single().notification
+        assertTrue(retained.bubbleMetadata!!.isNotificationSuppressed)
+        retained.flags = retained.flags and Notification.FLAG_BUBBLE.inv()
+        manager.notify(notice.tag, 0, retained)
+        manager.dismissMessage(context, notice.tag)
+        assertTrue(manager.activeNotifications.isEmpty())
+    }
+}

@@ -17,6 +17,37 @@ import zoo.android.ui.TopPage
 @RunWith(RobolectricTestRunner::class)
 @Config(sdk = [35])
 class WindowNavigationTest {
+    @Test fun closingTheBubbleKeepsTheMainWindowsSubscriptionAndThread() = runTest {
+        val activity = Robolectric.buildActivity(Activity::class.java).setup().get()
+        val http = HttpClient(MockEngine { awaitCancellation() })
+        val config = zoo.Config("https://zoo.test", "/api/shapes", "me", false)
+        val platform = testAndroidPlatform(activity, http, config)
+        val binding = PushBinding.Identity(config.apiBaseUrl, config.userId, "login")
+        val sessions = SharedSession<Session>(backgroundScope, { binding }, Session::close)
+        val main = sessions.acquire {
+            Session(Repository(config, platform, http, backgroundScope, synchronize = false), backgroundScope, platform.env)
+        }.second.await()!!
+        val bubble = sessions.acquire { error("A second login was started") }.second.await()!!
+        val first = NavigationHistory("/channels/main")
+        val second = ConversationTarget("login", "main").navigation()
+        val releaseMain = main.repo.retainChannel("main")
+        val releaseBubble = bubble.repo.retainChannel("main")
+        try {
+            first.thread = "first"
+            second.thread = "second"
+            val table = bubble.repo.messages("main")
+            releaseBubble()
+            assertSame(table, main.repo.messages("main"))
+            assertEquals("first", first.thread)
+            releaseMain()
+            assertNotSame(table, main.repo.messages("main"))
+        } finally {
+            sessions.clear()
+            http.close()
+            activity.finish()
+        }
+    }
+
     @Test fun reconnectSelectsTheFrontWindowsChannelWithoutSharingItsPath() = runTest {
         val http = HttpClient(MockEngine { awaitCancellation() })
         val screens = SessionScreens<ActivityActions>()
