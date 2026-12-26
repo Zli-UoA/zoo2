@@ -161,6 +161,7 @@ internal fun EncryptionRoute(
                             if (setup.uploadKeyBackup() is zoo.crypto.BackupUploadResult.Conflict) failure = true
                         }
                     }
+                    Text(session.t("settings.scopeDevice"), color = colors.secondary)
                     TextAction(session.t("android.encryption.restoreBackup"), colors, enabled, icon = UiIcon.Download, style = TextActionStyle.Neutral) {
                         perform { setup.importKeyBackup() }
                     }
