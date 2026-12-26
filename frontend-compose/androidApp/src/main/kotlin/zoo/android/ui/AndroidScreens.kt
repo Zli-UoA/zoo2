@@ -477,7 +477,7 @@ internal fun AndroidScreens(
     interaction: AndroidInteractionSettings = AndroidInteractionSettings(),
     remoteAudioLevel: () -> Float = { 0f },
     loadNotificationAvatar: suspend (String) -> ImageBitmap? = { null },
-    loadNotificationReactions: suspend (InboxReactionContext) -> List<InboxReactionEmoji> = { emptyList() },
+    loadNotificationReactions: (InboxReactionContext) -> Unit = {},
     pageState: SaveableStateHolder = rememberSaveableStateHolder(),
     /** 幅の広い画面で、会話の横に並べるチャンネル一覧。 */
     sidebar: AndroidScreen.Channels? = null,
@@ -604,7 +604,7 @@ private fun RenderAndroidScreen(
     interaction: AndroidInteractionSettings,
     remoteAudioLevel: () -> Float,
     loadNotificationAvatar: suspend (String) -> ImageBitmap?,
-    loadNotificationReactions: suspend (InboxReactionContext) -> List<InboxReactionEmoji>,
+    loadNotificationReactions: (InboxReactionContext) -> Unit,
     showLoadingDetail: Boolean,
     homeScroll: Pair<String, LazyListState>?,
     homeHeader: CollapsingHeaderState?,
