@@ -1996,6 +1996,9 @@ private fun Modifier.replyConnector(colors: AndroidColors) = drawBehind {
     drawLine(colors.inputBoundary, Offset(x, avatar), Offset(x, size.height), ReplyDesign.connectorWidth.toPx())
 }.padding(bottom = ReplyDesign.postBottom + ReplyDesign.postTop)
 
+// リンクのタップ先は保持したまま、埋め込みの親本文と引用からの購読だけを止める。
+internal val LocalResolveChannelLinks = staticCompositionLocalOf { true }
+
 private enum class TimelinePosition { Single, Parent, Reply }
 
 private data class TimelineMenuTarget(val itemKey: String, val parentId: String? = null)
@@ -2015,7 +2018,11 @@ private fun TimelineGroup(
             }
         }
         if (reply.post != null) {
-            key(reply.post.id) { row(reply.post, TimelinePosition.Parent) }
+            key(reply.post.id) {
+                CompositionLocalProvider(LocalResolveChannelLinks provides false) {
+                    row(reply.post, TimelinePosition.Parent)
+                }
+            }
         } else {
             Row(Modifier.fillMaxWidth().padding(horizontal = ReplyDesign.postInset).padding(top = ReplyDesign.postTop)
                 .replyConnector(colors), horizontalArrangement = Arrangement.spacedBy(ReplyDesign.postTop)) {
