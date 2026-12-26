@@ -53,6 +53,9 @@ internal object ChannelMentionBadgeDesign {
 }
 
 internal object CompletionDesign {
+    val postPadding = 16.dp
+    val postLineHeight = 25.sp
+    val panelPadding = 4.dp
     val avatar = 28.dp
     val maxHeight = 192.dp
 }

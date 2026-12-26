@@ -157,6 +157,33 @@ class ConversationScrollTest {
     }
 
     @Test
+    fun shortPostWindowReservesTheEditorAndActionsBeforeSuggestions() {
+        val names = setOf("alice", "alex", "aya", "aki", "anna")
+        val people = MentionCandidates(names.map { zoo.obj("id" to it, "user_name" to it) }, names)
+        var input by mutableStateOf(InputState(mentionCandidates = people))
+        ui.setContent {
+            // ヘッダーと連携先を除くと、IME の上に約 240dp が残る。
+            Box(Modifier.height(344.dp)) {
+                AndroidScreens(AndroidScreen.NewPost(input, emptyList(), false, "public"), false, true,
+                    dispatch = { action ->
+                        when (action) {
+                            is AndroidUiAction.TextChanged -> input = input.copy(text = action.text)
+                            is AndroidUiAction.SelectInput -> input = input.copy(selection = action.range)
+                            else -> Unit
+                        }
+                    }, photo = { _, _ -> })
+            }
+        }
+        val field = ui.onNode(hasSetTextAction())
+        field.performTextInput("@a")
+        ui.waitUntil(5_000) { ui.onAllNodesWithText("@alice").fetchSemanticsNodes().isNotEmpty() }
+        ui.onNodeWithTag("post-actions").assertIsDisplayed().assertHeightIsAtLeast(48.dp)
+        field.assertIsDisplayed().assertHeightIsAtLeast(25.dp)
+        ui.onNodeWithText("@anna").performScrollTo().performClick()
+        ui.runOnIdle { assertEquals("@anna ", input.text) }
+    }
+
+    @Test
     fun firstPlacementReservesTheMeasuredHeaderHeight() {
         val positions = mutableListOf<Float>()
         ui.setContent {

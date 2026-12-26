@@ -142,20 +142,28 @@ internal fun NewPostPage(
             if (it.text != input.text) dispatch(AndroidUiAction.TextChanged(it.text))
             if (it.selection != input.selection) dispatch(AndroidUiAction.SelectInput(it.selection))
         }
-        val completion = composerCompletion(value, focused, input.mentionCandidates, true, change)
-        completion.Panel(colors)
-        BasicTextField(
-            value, change,
-            Modifier.weight(1f).fillMaxWidth().onFocusChanged { focused = it.isFocused }.then(completion.keys).padding(16.dp),
-            textStyle = LocalTextStyle.current.copy(color = colors.foreground, fontSize = 17.sp, lineHeight = 25.sp),
-            cursorBrush = SolidColor(colors.inputText),
-            decorationBox = { field ->
-                Box {
-                    if (input.text.isEmpty()) Text(if (screen.quoting == null) androidLabel("android.post.placeholder", "いま何してる？") else androidLabel("android.post.quoteComment", "コメントを追加"), color = colors.inputHint)
-                    field()
-                }
-            },
-        )
+        // 操作列や添付を測った残りから本文 1 行分を確保し、候補だけをスクロールする。
+        BoxWithConstraints(Modifier.weight(1f).fillMaxWidth()) {
+            val line = with(androidx.compose.ui.platform.LocalDensity.current) { CompletionDesign.postLineHeight.toDp() }
+            val available = maxHeight - line - CompletionDesign.postPadding * 2
+            val showPanel = available >= AndroidControlSize.target + CompletionDesign.panelPadding * 2
+            val completion = composerCompletion(value, focused, input.mentionCandidates, showPanel, change)
+            Column(Modifier.fillMaxSize()) {
+                if (showPanel) Box(Modifier.heightIn(max = available)) { completion.Panel(colors) }
+                BasicTextField(
+                    value, change,
+                    Modifier.weight(1f).fillMaxWidth().onFocusChanged { focused = it.isFocused }.then(completion.keys).padding(CompletionDesign.postPadding),
+                    textStyle = LocalTextStyle.current.copy(color = colors.foreground, fontSize = 17.sp, lineHeight = CompletionDesign.postLineHeight),
+                    cursorBrush = SolidColor(colors.inputText),
+                    decorationBox = { field ->
+                        Box {
+                            if (input.text.isEmpty()) Text(if (screen.quoting == null) androidLabel("android.post.placeholder", "いま何してる？") else androidLabel("android.post.quoteComment", "コメントを追加"), color = colors.inputHint)
+                            field()
+                        }
+                    },
+                )
+            }
+        }
         screen.quoting?.let { entry ->
             Column(Modifier.fillMaxWidth().padding(start = 16.dp, end = 16.dp, bottom = 12.dp)
                 .testTag("composer-quote").background(colors.inputSurface, RoundedCornerShape(12.dp))

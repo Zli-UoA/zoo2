@@ -185,7 +185,7 @@ internal class ComposerCompletion(
             val shape = RoundedCornerShape(8.dp)
             Row(Modifier.fillMaxWidth().padding(horizontal = PopupDesign.actionGap)
                 .clip(shape).background(colors.quietSurface).border(PopupDesign.border(colors), shape)) {
-                Column(Modifier.weight(1f).heightIn(max = CompletionDesign.maxHeight).padding(4.dp)
+                Column(Modifier.weight(1f).heightIn(max = CompletionDesign.maxHeight).padding(CompletionDesign.panelPadding)
                     .semantics { if (!suggestionsVisible) hideFromAccessibility() }
                     .verticalScroll(rememberScrollState())) {
                     options.forEachIndexed { index, option ->
@@ -501,7 +501,7 @@ fun ConversationInput(
                 if (remaining == Constraints.Infinity) 192.dp.roundToPx() else spaceAfter(remaining, editorMinimum)
             )
             remaining = spaceAfter(remaining, notices?.height ?: 0)
-            val minimumSuggestionHeight = AndroidControlSize.target.roundToPx() + 8.dp.roundToPx()
+            val minimumSuggestionHeight = AndroidControlSize.target.roundToPx() + 2 * CompletionDesign.panelPadding.roundToPx()
             fun measureSuggestions(height: Int) = if (height >= minimumSuggestionHeight)
                 suggestionsSlot.measureWithin(minOf(height, CompletionDesign.maxHeight.roundToPx())) else null
 
