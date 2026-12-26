@@ -28,7 +28,7 @@ import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.sp
 
-data class SettingsGroup(val title: String, val entries: List<SettingsEntry>)
+data class SettingsGroup(val title: String, val entries: List<SettingsEntry>, val description: String? = null)
 
 @Immutable
 sealed interface SettingsEntry {
@@ -157,6 +157,10 @@ internal fun SettingsGroupColumn(
             fontSize = 13.sp,
             fontWeight = AndroidWeights.label,
         )
+        group.description?.let {
+            Text(it, Modifier.padding(start = SettingsDesign.inset, end = SettingsDesign.inset, bottom = SettingsDesign.gap),
+                color = colors.secondary, fontSize = 13.sp)
+        }
         SettingsSegments(group.entries.size, surface, itemKey = { group.entries[it].id }) { index, segment ->
             SettingsRow(group.entries[index], colors, segment, open, toggle)
         }

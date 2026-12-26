@@ -472,15 +472,26 @@ class AndroidSamplesTest {
             "settings-admin" to adminIndex(true, ::sampleSettingLabel),
             "navigation-cache" to AndroidScreen.SettingsDetail("画面遷移キャッシュ", listOf(
                 SettingsGroup(sampleSettingLabel("settings.scopeDevice"), listOf(
-                    SettingsEntry.Information("navigation-cache-info", sampleSettingLabel("androidNavigationCache.description") +
-                        " " + sampleSettingLabel("android.navigationCache.reloadHint")),
                     SettingsEntry.Choice("navigation-cache:0", "オフ", false),
                     SettingsEntry.Choice("navigation-cache:4", "4 件", false),
                     SettingsEntry.Choice("navigation-cache:8", "8 件", true),
                     SettingsEntry.Choice("navigation-cache:16", "16 件", false),
-                )),
+                ), description = sampleSettingLabel("androidNavigationCache.description") +
+                    " " + sampleSettingLabel("android.navigationCache.reloadHint")),
                 SettingsGroup(sampleSettingLabel("android.navigationCache.clearDetail") + " · " + sampleSettingLabel("settings.scopeDevice"),
                     listOf(SettingsEntry.Action("clear-navigation-cache", sampleSettingLabel("android.navigationCache.clear"), UiIcon.Delete))),
+            )),
+            "attachment-cache" to AndroidScreen.SettingsDetail(sampleSettingLabel("androidAttachmentCache.title"), listOf(
+                SettingsGroup(sampleSettingLabel("settings.scopeDevice"),
+                    listOf("オフ", "128 MiB", "256 MiB", "512 MiB", "1 GiB", "2 GiB").mapIndexed { index, label ->
+                        SettingsEntry.Choice("attachment-cache:$index", label, index == 3)
+                    }, description = sampleSettingLabel("androidAttachmentCache.description")),
+            )),
+            "settings-labs" to AndroidScreen.SettingsDetail(sampleSettingLabel("labs.tab"), listOf(
+                SettingsGroup(sampleSettingLabel("settings.scopeDevice"), listOf(
+                    SettingsEntry.Toggle("messageTranslation", sampleSettingLabel("labs.features.messageTranslation.name"),
+                        true, sampleSettingLabel("labs.features.messageTranslation.description")),
+                ), description = sampleSettingLabel("labs.description")),
             )),
             "post-loading-replies" to AndroidScreen.Post(homePosts.first(), emptyList(), InputState(), loading = true),
             "conversation-idle" to conversation.copy(input = InputState()),
@@ -541,7 +552,8 @@ class AndroidSamplesTest {
                 SelectionItem("yui", "ゆい", "@yui", isUserName = true, unavailable = "参加済み"),
             )),
             "settings-detail" to AndroidScreen.SettingsDetail("通知", listOf(SettingsGroup("この端末", listOf(
-                SettingsEntry.Destination("os-notifications", "アプリの通知", "許可済み"))))),
+                SettingsEntry.Destination("os-notifications", "アプリの通知", "許可済み")),
+                description = sampleSettingLabel("notifications.settingsHint")))),
             "login" to AndroidScreen.SignIn(false),
             "login-restoring" to AndroidScreen.SignIn(true),
             "call" to AndroidScreen.Call("はる", true, avatar = avatar, hasUser = true),

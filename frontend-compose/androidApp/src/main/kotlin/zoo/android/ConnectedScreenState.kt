@@ -2050,9 +2050,9 @@ internal class ConnectedScreenState(
                 SettingsEntry.Destination("attachment-cache", app.t("androidAttachmentCache.title"), attachmentCacheSizeLabel(platform.attachmentCacheSizeMiB)),
                 SettingsEntry.Destination("app-update", app.t("androidUpdate.title")))))
             "labs" -> page("labs.tab", SettingsGroup(device, listOf(
-                SettingsEntry.Information("labs-description", app.t("labs.description")),
                 SettingsEntry.Toggle("messageTranslation", app.t("labs.features.messageTranslation.name"),
-                    platform.messageTranslationEnabled, app.t("labs.features.messageTranslation.description")))))
+                    platform.messageTranslationEnabled, app.t("labs.features.messageTranslation.description"))),
+                description = app.t("labs.description")))
             "admin" -> if (app.canAdminister) adminIndex(env.homeVisible) { app.t(it) } else null
             else -> null
         }
@@ -2172,14 +2172,12 @@ internal class ConnectedScreenState(
                 appLanguageNames.forEach { (locale, name) -> add(SettingsEntry.Choice("locale:$locale", name, saved == locale)) }
             }
             "navigation-cache" -> app.t("androidNavigationCache.title") to buildList<SettingsEntry> {
-                add(SettingsEntry.Information("navigation-cache-info", app.t("androidNavigationCache.description") + " " + app.t("android.navigationCache.reloadHint")))
                 navigationCacheLimits.forEach { limit ->
                     add(SettingsEntry.Choice("navigation-cache:$limit", cacheLimitLabel(limit),
                         platform.navigationCacheLimit == limit))
                 }
             }
             "attachment-cache" -> app.t("androidAttachmentCache.title") to buildList<SettingsEntry> {
-                add(SettingsEntry.Information("attachment-cache-info", app.t("androidAttachmentCache.description")))
                 attachmentCacheSizesMiB.forEach { sizeMiB ->
                     add(SettingsEntry.Choice("attachment-cache:$sizeMiB", attachmentCacheSizeLabel(sizeMiB),
                         platform.attachmentCacheSizeMiB == sizeMiB))
@@ -2188,11 +2186,17 @@ internal class ConnectedScreenState(
             "search-engine" -> app.t("search.engine") to searchEngines.map {
                 SettingsEntry.Choice("engine:${it.key}", it.value, app.searchEngine == it.key)
             }
-            else -> app.t("notifications.title") to notificationOptions + SettingsEntry.Information("conversation-hint", app.t("notifications.settingsHint"))
+            else -> app.t("notifications.title") to notificationOptions
         }
         val groupTitle = app.t(if (overlay == "search-engine") "settings.scopeAccount" else "settings.scopeDevice")
+        val description = when (overlay) {
+            "navigation-cache" -> app.t("androidNavigationCache.description") + " " + app.t("android.navigationCache.reloadHint")
+            "attachment-cache" -> app.t("androidAttachmentCache.description")
+            "notifications" -> app.t("notifications.settingsHint")
+            else -> null
+        }
         return AndroidScreen.SettingsDetail(title, buildList {
-            add(SettingsGroup(groupTitle, entries))
+            add(SettingsGroup(groupTitle, entries, description))
             if (overlay == "navigation-cache") add(SettingsGroup(app.t("android.navigationCache.clearDetail") + " · " + groupTitle,
                 listOf(SettingsEntry.Action("clear-navigation-cache", app.t("android.navigationCache.clear"), UiIcon.Delete))))
         }, settingsId = overlay)
