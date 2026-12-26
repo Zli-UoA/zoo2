@@ -434,7 +434,7 @@ Android 11（API 30）以降では、個人 DM、グループ DM、一般チャ�
   Bubble Chat のタブ離脱通知、アニメーション画像の複数フレーム再生は未対応です。
 - Slack 連携の画面は Android にもありますが、「Slack から取り込む」は、ZIP から取り込む方式を廃止したため、Android にはありません。
   管理者の Slack 取り込み画面（「Zoo設定」の「Slack 取り込み」タブ）と、連携ユーザーが非公開チャンネルを取り込む画面は、Web 版だけにあります
-  （[Slack からの取り込み](slack-import.md)）。
+  （[Slack からの取り込み](slack-import.md)）。管理者の取り込み画面は[設定画面の移行計画](settings.md)の PR 3 で Android にも追加する予定です。
 
 過去の Web 実験と Android の画面実装は共通ですが、タッチ操作・IME・権限別の全画面の実機検証は別途必要です。
 
