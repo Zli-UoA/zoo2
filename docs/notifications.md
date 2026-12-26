@@ -35,6 +35,12 @@
 
 通話の呼び出し（[音声通話と呼び出し](calls.md)）に応答がなかったときの通知で、`notification_type = 'missed_call'` の `channel` 通知として残す。メッセージを持たない唯一の種類なので、`message_id` は NULL、CHECK 制約（`notification_events_source_shape`）は `missed_call` のときだけそれを許す。`message_deleted` は `false` にして通知 Shape に出し、旧 `notifications` テーブルへは写さない。通知 API と Shape の `message_id` は `null` になりうる。
 
+## 既読と Push
+
+送信待ちの通知が既読になると、Web Push、FCM、APNs の送信対象から外れる。Android では、すでに表示した通知も他端末の既読操作に合わせて取り消す。単一・選択・全件・チャンネル指定の通知既読では、実際に更新したチャンネル通知だけが対象になる。ActivityPub のみの更新や同じ操作の再送では取り消しを送らない。
+
+会話の既読位置と通知一覧の既読状態は別に管理する。会話の既読位置を進めると、Android ではその位置までの通常通知を取り消す。通知一覧の既読状態は変更しない。配送条件とデータ形式は [Android の通知取消](notify-worker.md#android-の通知取消) に記載する。
+
 ## 移行と互換性
 
 `20261102140000_unify_notification_storage.sql` は既存の2テーブルをロックしてから、ID・通知本文用メタデータ・既読状態・日時を共通テーブルへ移す。チャンネルの日時はUTCとして扱い、ActivityPubの `timestamptz` はUTCへ変換する。
