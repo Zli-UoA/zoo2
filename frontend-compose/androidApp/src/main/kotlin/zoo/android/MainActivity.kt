@@ -34,6 +34,7 @@ import zoo.android.ui.LocalEmbedPolicy
 import zoo.android.ui.rememberEmbedPolicy
 import zoo.android.ui.LocalNavigationTabs
 import zoo.android.ui.LocalHomeVisible
+import zoo.android.ui.LocalUnreadNotificationCount
 import zoo.android.ui.ComposerFormatToolbarState
 import zoo.android.ui.LocalComposerFormatToolbar
 import zoo.android.ui.UiIcon
@@ -710,6 +711,7 @@ class MainActivity : ConversationHostActivity() {
             )
         } else CompositionLocalProvider(
             LocalActivityActions provides screen,
+            LocalUnreadNotificationCount provides { notificationBadgeCount(current.session) },
             LocalAndroidTranslation provides { key, args -> current.session.t(key, *args) },
         ) {
             val platform = current.platform

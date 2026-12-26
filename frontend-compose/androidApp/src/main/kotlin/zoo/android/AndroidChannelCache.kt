@@ -17,6 +17,11 @@ import zoo.android.ui.*
 import zoo.crypto.CryptoStoreFiles
 import zoo.crypto.decryptCachedMessages
 
+internal data class CachedNotifications(
+    val items: List<InboxItem> = emptyList(),
+    val mentions: Map<String, Int> = emptyMap(),
+)
+
 internal data class CachedChannelList(
     val channels: List<Row>,
     val users: Map<String, Row>,
@@ -24,8 +29,12 @@ internal data class CachedChannelList(
     /** 前回サーバーで確定したピン留め（`ConnectedScreenState` が保存した控え）。 */
     val pins: ChannelPinState? = null,
 ) {
-    fun sections(account: ShareAccount, locale: String, translate: (String) -> String): List<ChannelSection> =
-        channelSections(channels, users, memberships, account.userId, locale, account.server, pins = pins?.ids.orEmpty(), translate = translate)
+    fun sections(
+        account: ShareAccount, locale: String, mentions: Map<String, Int> = emptyMap(), translate: (String) -> String,
+    ): List<ChannelSection> = channelSections(
+        channels, users, memberships, account.userId, locale, account.server,
+        pins = pins?.ids.orEmpty(), mentions = mentions, translate = translate,
+    )
 }
 
 internal class StartupChannels(context: Context, account: ShareAccount) {
@@ -66,12 +75,14 @@ internal class AndroidChannelCache(private val context: Context, private val acc
     fun notifications(
         locale: String,
         translate: (String, Map<String, String>) -> String,
-    ): List<InboxItem> {
+    ): CachedNotifications {
+        val notifications = rows("notifications")
         val dateTime = DateTimeFormatter.ofPattern("yyyy/MM/dd HH:mm", Locale.forLanguageTag(locale))
             .withZone(ZoneId.systemDefault())
-        return cachedNotificationDisplays(rows("notifications"), rows("users"), translate) { timestamp ->
+        val items = cachedNotificationDisplays(notifications, rows("users"), translate) { timestamp ->
             timestampMillis(timestamp)?.let { dateTime.format(Instant.ofEpochMilli(it)) } ?: timestamp
         }.map { it.copy(target = null, followActor = null, followActivity = null, reactionContext = null).inboxItem() }
+        return CachedNotifications(items, unreadMentionsByChannel(notifications))
     }
 
     private fun isEncrypted(channel: Row): Boolean =

@@ -32,3 +32,11 @@ object BackMotion {
     const val travelFraction = 0.32f
     const val previewScrim = 0.24f
 }
+
+internal object ChannelMentionBadgeDesign {
+    val background = Color(0xffc52230)
+    val minimum = 20.dp
+    val horizontalPadding = 5.dp
+    val fontSize = 12.sp
+    val lineHeight = 16.sp
+}
