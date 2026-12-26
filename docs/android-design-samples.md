@@ -25,7 +25,7 @@
 | 下部ナビゲーション | [ライト](images/android-design/rebuild/navigation-bar-editor-light.png)・[ダーク](images/android-design/rebuild/navigation-bar-editor-dark.png) | スイッチで表示を切り替え、上下の矢印で順序を変える。設定は末尾に固定する。「起動時に開くタブ」で表示中のタブを選ぶ。例では検索を選んだ。 |
 | 幅の広い画面 | [設定トップ（ライト）](images/android-design/rebuild/navigation-rail-light.png)・[設定トップ（ダーク）](images/android-design/rebuild/navigation-rail-dark.png)・[編集（ライト）](images/android-design/rebuild/navigation-rail-editor-light.png)・[編集（ダーク）](images/android-design/rebuild/navigation-rail-editor-dark.png) | 左のレールにも同じ表示と順序を反映する。編集中も設定を選択状態にする。 |
 | 投稿詳細・会話・スレッド | [会話](images/android-design/channel-editor-idle.png)・[スレッド](images/android-design/thread.png) | 子画面ではタブを隠し、入力操作は下に置く |
-| 本文のチャンネル名 | [ライト](images/android-design/rebuild/channel-link-light.png)・[ダーク](images/android-design/rebuild/channel-link-dark.png) | 参加中のチャンネル名をリンク色で表示する。前後の括弧はタップ範囲に含めない。 |
+| 本文のチャンネル名 | [ライト](images/android-design/rebuild/channel-link-light.png)・[ダーク](images/android-design/rebuild/channel-link-dark.png) | 閲覧可能なチャンネル名をリンク色で表示する。未参加の公開チャンネルも対象になる。前後の括弧はタップ範囲に含めない。 |
 | メッセージの転送 | [ライト](images/android-design/rebuild/forward-confirmation-light.png)・[ダーク](images/android-design/rebuild/forward-confirmation-dark.png) | 転送先、リンクのプレビュー、任意のコメントを確認して送信する |
 | 転送時の暗号化確認エラー | [ライト](images/android-design/rebuild/forward-encryption-error-light.png)・[ダーク](images/android-design/rebuild/forward-encryption-error-dark.png) | 転送先とコメントを保ったまま、端末の暗号化記録を読み直す。平文と確認できるまで転送できない |
 | スレッド内の転送カード | [ライト](images/android-design/forwarded-message-light.png)・[ダーク](images/android-design/forwarded-message-dark.png) | メッセージリンクと共通の抜粋と「メッセージが見つかりません」の案内 |

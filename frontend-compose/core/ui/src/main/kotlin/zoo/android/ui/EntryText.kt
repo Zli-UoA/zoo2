@@ -109,7 +109,7 @@ internal class EntryHighlight(val terms: List<String>, val style: SpanStyle)
 /** このアプリのチャンネル・メッセージへのリンク。`label` は行き先が分かったときの短い表示。 */
 internal class EntryChannelLink(val label: String?, val messageIcon: Boolean, val open: () -> Unit)
 
-/** 会話一覧で同期した参加先を、本文の #名前 から開く。 */
+/** 本文の #名前 から、同期済みの一覧にある閲覧可能なチャンネルを開く。 */
 class ChannelHashtags(val ids: Map<String, String>, val open: (name: String, id: String) -> Unit)
 val LocalChannelHashtags = staticCompositionLocalOf<ChannelHashtags?> { null }
 val LocalMentionProfiles = staticCompositionLocalOf<Map<String, Row>> { emptyMap() }
