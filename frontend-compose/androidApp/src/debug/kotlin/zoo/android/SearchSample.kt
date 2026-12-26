@@ -6,6 +6,7 @@ import androidx.activity.compose.BackHandler
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
@@ -44,6 +45,7 @@ internal fun ComponentActivity.showSearchSample(dark: Boolean, initial: String) 
         var type by remember { mutableStateOf(GlobalSearchType.All) }
         var directory by remember { mutableStateOf(SearchDirectory.Channels.takeIf { initial == "candidates" }) }
         var status by remember { mutableStateOf(initial) }
+        var scopeReveal by remember { mutableIntStateOf(0) }
         var target by remember { mutableStateOf<AndroidScreen?>(null) }
         var recent by remember { mutableStateOf(listOf(
             RecentSearch("展示", GlobalSearchType.All),
@@ -61,7 +63,7 @@ internal fun ComponentActivity.showSearchSample(dark: Boolean, initial: String) 
         val search = AndroidScreen.Search(SearchScreenState(
             text, text, type, results = results,
             loading = status == "loading", error = status == "error", loaded = status !in setOf("loading", "error"),
-            directory = directory, candidates = candidates, recent = recent,
+            directory = directory, candidates = candidates, recent = recent, scopeReveal = scopeReveal,
         ))
         BackHandler(target != null) { target = null }
         AndroidScreens(
@@ -77,6 +79,7 @@ internal fun ComponentActivity.showSearchSample(dark: Boolean, initial: String) 
                         text = action.recent.text
                         type = action.recent.type
                         directory = action.recent.directory
+                        scopeReveal++
                         status = "results"
                     }
                     AndroidUiAction.SubmitSearch, AndroidUiAction.RetrySearch -> status = "results"

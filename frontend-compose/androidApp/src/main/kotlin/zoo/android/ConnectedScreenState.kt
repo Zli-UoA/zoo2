@@ -603,6 +603,7 @@ internal class ConnectedScreenState(
     var searchDirectory by mutableStateOf<SearchDirectory?>(null)
         private set
     private var recentSearches by mutableStateOf<List<RecentSearch>>(emptyList())
+    private var searchScopeReveal by mutableIntStateOf(0)
     private var returningFromSearchCandidate = false
 
     fun restoreSearchInput(routeQuery: String, startupInput: String?) {
@@ -1891,6 +1892,7 @@ internal class ConnectedScreenState(
             directory = searchDirectory,
             candidates = searchCandidates(users.values, accessibleChannels),
             recent = recentSearches,
+            scopeReveal = searchScopeReveal,
         ))
     }
 
@@ -2424,6 +2426,7 @@ internal class ConnectedScreenState(
                 if (this in recentSearches) {
                     searchText = text
                     searchDirectory = directory
+                    searchScopeReveal++
                     submitSearch(type, filters)
                 }
             }

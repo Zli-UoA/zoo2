@@ -18,6 +18,7 @@ import java.util.concurrent.ConcurrentLinkedQueue
 import kotlin.test.assertEquals
 import kotlinx.coroutines.*
 import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.test.StandardTestDispatcher
 import kotlinx.serialization.json.JsonArray
 import org.junit.Rule
 import org.junit.Test
@@ -59,20 +60,14 @@ class ConnectedSearchTest {
             respond(obj("items" to JsonArray(hits)).toString(), headers = headersOf("content-type", "application/json"))
         })
         val team = channel("team", "開発")
-        Window(http, channels = listOf(team)).use { first ->
+        Window(http, channels = listOf(team), path = "/search?q=会議&type=messages&from=haru").use { first ->
             Window(http, userId = "other", channels = listOf(team)).use { other ->
                 var active by mutableStateOf(first)
                 ui.activity.setContent { active.Content() }
 
-                field.performTextInput("会議")
-                ui.onNodeWithTag("search-scope-messages").performScrollTo().performClick()
-                ui.onNodeWithTag("search-filter-from").performClick()
-                ui.onNodeWithText("春野").performClick()
-                ui.runOnIdle { ui.activity.onBackPressedDispatcher.onBackPressed() }
-                field.performImeAction()
                 ui.waitUntil(5_000) { queries.contains("会議" to "haru") }
-                ui.onNodeWithTag("search-filter-reset").performScrollTo().performClick()
-                field.performTextClearance()
+                field.performImeAction()
+                ui.runOnIdle { first.navigation.replace("/search?type=messages&from=other") }
                 ui.onNode(hasText("会議") and hasText("メッセージ")).performClick()
 
                 val list = ui.onNodeWithTag("global-search-results")
@@ -145,36 +140,44 @@ class ConnectedSearchTest {
         val replace = CompletableDeferred<Unit>()
         val others = (1..23).map { obj("id" to "person-$it", "user_name" to "a-${it.toString().padStart(2, '0')}-haru") }
         val users = listOf(account, sender) + others
-        val http = HttpClient(MockEngine { request ->
-            if (request.url.encodedPath != "/api/shapes/users") awaitCancellation()
-            when {
-                request.url.parameters["live"] == "true" -> {
-                    replace.await()
-                    respond("[]", HttpStatusCode.Conflict, headersOf("electric-handle", "new"))
-                }
-                replace.isCompleted -> awaitCancellation()
-                else -> {
-                    val inserts = users.joinToString(",") {
-                        """{"key":"${it.text("id")}","value":$it,"headers":{"operation":"insert"}}"""
+        val dispatcher = StandardTestDispatcher()
+        val http = HttpClient(MockEngine) {
+            engine {
+                this.dispatcher = dispatcher
+                addHandler { request ->
+                    if (request.url.encodedPath != "/api/shapes/users") awaitCancellation()
+                    when {
+                        request.url.parameters["handle"] == "new" -> awaitCancellation()
+                        request.url.parameters["live_sse"] == "true" || request.url.parameters["live"] == "true" -> {
+                            replace.await()
+                            respond("[]", HttpStatusCode.Conflict, headersOf("electric-handle", "new"))
+                        }
+                        replace.isCompleted -> awaitCancellation()
+                        else -> {
+                            val inserts = users.joinToString(",") {
+                                """{"key":"${it.text("id")}","value":$it,"headers":{"operation":"insert"}}"""
+                            }
+                            respond("""[$inserts,{"headers":{"control":"up-to-date"}}]""", headers = headersOf(
+                                "content-type" to listOf("application/json"), "electric-handle" to listOf("old"),
+                                "electric-offset" to listOf("1_0"), "electric-cursor" to listOf("old"),
+                                "electric-schema" to listOf("{}"),
+                            ))
+                        }
                     }
-                    respond("""[$inserts,{"headers":{"control":"up-to-date"}}]""", headers = headersOf(
-                        "content-type" to listOf("application/json"), "electric-handle" to listOf("old"),
-                        "electric-offset" to listOf("1_0"), "electric-cursor" to listOf("old"),
-                        "electric-schema" to listOf("{}"),
-                    ))
                 }
             }
-        })
-        Window(http, users = users, synchronize = true).use { window ->
+        }
+        Window(http, users = users, synchronize = true, dispatcher = dispatcher).use { window ->
+            dispatcher.scheduler.runCurrent()
             ui.activity.setContent { window.Content() }
-            ui.waitUntil(5_000) { window.session.repo.users.connectionRows.value != null }
             field.performTextInput("@haru")
             val candidate = ui.onNode(hasText("春野") and hasText("ユーザー · @haru"))
             candidate.assertIsDisplayed()
             ui.onNodeWithText("a-03-haru").assertDoesNotExist()
             ui.onNodeWithTag("search-scope-users").performScrollTo().performClick()
             replace.complete(Unit)
-            ui.waitUntil(5_000) { window.session.repo.users.rows.value.isEmpty() }
+            dispatcher.scheduler.runCurrent()
+            assertEquals(emptyList(), window.session.repo.users.rows.value)
             candidate.assertIsDisplayed().performClick()
             candidate.assertDoesNotExist()
             ui.onNodeWithText("春野").assertIsDisplayed()
@@ -191,8 +194,10 @@ class ConnectedSearchTest {
         members: List<Row> = emptyList(),
         users: List<Row> = listOf(if (userId == "me") account else obj("id" to userId, "user_name" to userId), sender),
         synchronize: Boolean = false,
+        path: String = "/search",
+        dispatcher: CoroutineDispatcher = Dispatchers.Main.immediate,
     ) : AutoCloseable {
-        private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
+        private val scope = CoroutineScope(SupervisorJob() + dispatcher)
         private val config = zoo.Config("https://search.test", "/api/shapes", userId, false)
         private val platform = testAndroidPlatform(ui.activity, http, config)
         private val transport = object : Platform by platform {
@@ -201,7 +206,7 @@ class ConnectedSearchTest {
         private val repo = Repository(config, transport, http, scope, synchronize = synchronize,
             initialChannels = channels, initialUsers = users, initialMembers = members)
         val session = Session(repo, scope, platform.env)
-        val navigation = NavigationHistory("/search")
+        val navigation = NavigationHistory(path)
         private val phone = AndroidPhoneHost(ui.activity, session, http) {}
         private val registry = ThemeTopicRegistry(scope, session.api, platform.folders, MutableStateFlow(0L))
         private val home = HomeScrollState()

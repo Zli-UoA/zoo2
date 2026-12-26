@@ -103,6 +103,7 @@ data class SearchScreenState(
     val candidates: List<SearchCandidate> = emptyList(),
     val recent: List<RecentSearch> = emptyList(),
     val directoryAvailable: Boolean = true,
+    val scopeReveal: Int = 0,
 )
 
 // 戻るプレビューが破棄される前に本画面が組み立てられても、同じ検索位置を引き継ぐ。
@@ -287,30 +288,32 @@ private fun SearchScopes(
         verticalAlignment = Alignment.CenterVertically,
     ) {
         SearchScopeChip(searchTypeLabel(GlobalSearchType.All),
-            state.directory == null && state.type == GlobalSearchType.All, colors, "all") {
+            state.directory == null && state.type == GlobalSearchType.All, colors, "all", state.scopeReveal) {
             dispatch(AndroidUiAction.SelectSearchType(GlobalSearchType.All))
         }
         if (state.directoryAvailable) SearchDirectory.entries.forEach { directory ->
-            SearchScopeChip(directoryLabel(directory), state.directory == directory, colors, directory.name.lowercase()) {
+            SearchScopeChip(directoryLabel(directory), state.directory == directory, colors, directory.name.lowercase(), state.scopeReveal) {
                 dispatch(AndroidUiAction.SelectSearchDirectory(directory))
             }
         }
         SearchScopeChip(searchTypeLabel(GlobalSearchType.Messages),
-            state.directory == null && state.type == GlobalSearchType.Messages, colors, "messages") {
+            state.directory == null && state.type == GlobalSearchType.Messages, colors, "messages", state.scopeReveal) {
             dispatch(AndroidUiAction.SelectSearchType(GlobalSearchType.Messages))
         }
         SearchScopeChip(searchTypeLabel(GlobalSearchType.Files),
-            state.directory == null && state.type == GlobalSearchType.Files, colors, "files") {
+            state.directory == null && state.type == GlobalSearchType.Files, colors, "files", state.scopeReveal) {
             dispatch(AndroidUiAction.SelectSearchType(GlobalSearchType.Files))
         }
     }
 }
 
 @Composable
-private fun SearchScopeChip(label: String, selected: Boolean, colors: AndroidColors, tag: String, click: () -> Unit) {
+private fun SearchScopeChip(
+    label: String, selected: Boolean, colors: AndroidColors, tag: String, scopeReveal: Int, click: () -> Unit,
+) {
     val shape = if (selected) CircleShape else SearchDesign.scopeShape
     val bringIntoView = remember { BringIntoViewRequester() }
-    LaunchedEffect(selected) { if (selected) bringIntoView.bringIntoView() }
+    LaunchedEffect(selected, scopeReveal) { if (selected) bringIntoView.bringIntoView() }
     Box(
         Modifier.bringIntoViewRequester(bringIntoView).heightIn(min = AndroidControlSize.target).widthIn(min = AndroidControlSize.target)
             .clip(shape).selectable(selected, role = Role.Tab, onClick = click).testTag("search-scope-$tag"),
