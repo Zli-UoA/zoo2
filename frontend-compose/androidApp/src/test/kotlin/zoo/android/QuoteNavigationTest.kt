@@ -168,6 +168,8 @@ class QuoteNavigationTest {
             runCurrent()
             assertEquals("root", state.openedPostId)
             assertTrue(methods.isEmpty())
+            renote()
+            assertEquals(session.t("common.loading"), session.toast)
             state.closePost()
             fun react() = state.dispatch(AndroidUiAction.ActOnEntry(root(), EntryOperation.React, "👍"),
                 AndroidScreen.Home(listOf(child())), null, emptyList(), null, null) {}

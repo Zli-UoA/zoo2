@@ -1246,6 +1246,15 @@ internal class ConnectedScreenState(
         app.toast = app.t("common.writeError")
     }
 
+    private fun showPostForInteraction(id: String) {
+        if (overlay != "post" || openedPostId != id) openPost(id)
+        else app.toast = app.t(when {
+            !platform.env.online -> "offline.bannerTitle"
+            postPending && !postLoadFailed -> "common.loading"
+            else -> "common.errors.network"
+        })
+    }
+
     private fun runEntryAction(action: AndroidUiAction.ActOnEntry, post: Boolean, encrypted: Boolean) {
         if (overlay == "post" && quoteDetailReadOnly && action.item.id == openedPostId &&
             action.operation in setOf(EntryOperation.React, EntryOperation.Repost, EntryOperation.QuoteRenote)
@@ -1266,7 +1275,7 @@ internal class ConnectedScreenState(
             }
             EntryOperation.Delete -> if (action.item.editable) confirmingEntry = action
             EntryOperation.React -> if (action.item.canReact) {
-                if (post && !action.item.reactionsKnown) openPost(action.item.id)
+                if (post && !action.item.reactionsKnown) showPostForInteraction(action.item.id)
                 else if (action.value.isBlank()) {
                     confirmingEntry = action
                 } else changeReaction(action, post)
@@ -1278,7 +1287,7 @@ internal class ConnectedScreenState(
             }
             EntryOperation.Repost -> if (post && action.item.canRepost) {
                 val reposted = action.item.reposted
-                if (reposted == null) openPost(action.item.id)
+                if (reposted == null) showPostForInteraction(action.item.id)
                 else changeEntry(action) {
                     app.api.request("/api/activitypub/reposts", if (reposted) "DELETE" else "POST",
                         obj("post_id" to action.item.id))
