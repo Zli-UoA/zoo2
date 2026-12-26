@@ -13,6 +13,7 @@ export interface SipPanelViewProps extends Omit<SipControlsProps, "state"> {
   loading: boolean;
   loadError: boolean;
   isAdmin: boolean;
+  sharedOnly?: boolean;
   channelBusy: boolean;
   users: { id: string; name: string }[];
   onRefresh(this: void): void;
@@ -42,6 +43,12 @@ export function SipPanelView(props: SipPanelViewProps) {
   const [deleting, setDeleting] = useState<SipLine | null>(null);
   const [pending, setPending] = useState(false);
   const [writeError, setWriteError] = useState(false);
+  const sharedOnly = props.sharedOnly ?? false;
+  const lines = directory.lines.filter((line) =>
+    sharedOnly ? line.shared : !line.shared || line.can_connect,
+  );
+  const canManage = (line: SipLine) =>
+    line.can_manage && line.shared === sharedOnly && (!sharedOnly || props.isAdmin);
   const selected = directory.lines.find((line) => line.id === (state.lineId ?? selection));
   const patch = (update: Partial<SipLineInput>) =>
     setEditing((current) =>
@@ -63,12 +70,18 @@ export function SipPanelView(props: SipPanelViewProps) {
             member_ids: [...line.member_ids],
             phones: line.phones.map((p) => ({ ...p })),
           }
-        : emptyInput(),
+        : { ...emptyInput(), shared: sharedOnly },
     });
   };
   async function save(event: FormEvent) {
     event.preventDefault();
-    if (!editing || pending) return;
+    if (
+      !editing ||
+      pending ||
+      editing.input.shared !== sharedOnly ||
+      (editing.id && !lines.some((line) => line.id === editing.id && canManage(line)))
+    )
+      return;
     setPending(true);
     setWriteError(false);
     try {
@@ -80,9 +93,17 @@ export function SipPanelView(props: SipPanelViewProps) {
       setPending(false);
     }
   }
+  if (sharedOnly && !props.isAdmin) return null;
   return (
     <div className="@container space-y-5">
-      <p className="text-sm text-muted-foreground">{t("sip.description")}</p>
+      <p className="text-sm text-muted-foreground">
+        {t(sharedOnly ? "settings.sharedSip" : "sip.description")}
+      </p>
+      {directory.enabled && !sharedOnly ? (
+        <p className="text-xs text-muted-foreground">
+          {t("sip.addLine")} · {t("settings.scopeAccount")}
+        </p>
+      ) : null}
       <div className="flex flex-wrap gap-2">
         <Button type="button" variant="outline" onClick={props.onRefresh} disabled={loading}>
           {t("sip.refresh")}
@@ -102,89 +123,95 @@ export function SipPanelView(props: SipPanelViewProps) {
       {!loading && !loadError && !directory.enabled ? <p>{t("sip.disabled")}</p> : null}
       {directory.enabled ? (
         <>
-          {props.channelBusy ? <p role="status">{t("sip.channelBusy")}</p> : null}
-          <div className="space-y-3 rounded-lg border p-4">
-            <label className="grid gap-1 text-sm">
-              {t("sip.line")}
-              <Select
-                className="w-full"
-                value={state.lineId ?? selection}
-                disabled={state.status !== "offline"}
-                onChange={(e) => setSelection(e.target.value)}
-              >
-                <option value="">{t("sip.selectLine")}</option>
-                {directory.lines
-                  .filter((line) => line.can_connect)
-                  .map((line) => (
-                    <option key={line.id} value={line.id}>
-                      {line.name} · {t(line.shared ? "sip.shared" : "sip.personal")}
-                      {line.phone_number ? ` · ${line.phone_number}` : ""}
-                    </option>
-                  ))}
-              </Select>
-            </label>
-            {state.status === "offline" ? (
-              <Button
-                disabled={!selected?.can_connect || props.channelBusy || loading || loadError}
-                onClick={() => {
-                  if (selected) props.onConnect(selected.id);
-                }}
-              >
-                {t("sip.connect")}
-              </Button>
-            ) : (
-              <Button type="button" variant="outline" onClick={props.onDisconnect}>
-                {t("sip.disconnect")}
-              </Button>
-            )}
-            <SipControls
-              state={state}
-              onAnswer={props.onAnswer}
-              onHangup={props.onHangup}
-              onMute={props.onMute}
-              onDtmf={props.onDtmf}
-            />
-            <form
-              className="flex flex-wrap items-end gap-2"
-              onSubmit={(e) => {
-                e.preventDefault();
-                props.onDial(number.trim());
-              }}
-            >
-              <label className="grid min-w-0 flex-1 gap-1 text-sm">
-                {t("sip.number")}
-                <Input
-                  type="tel"
-                  value={number}
-                  onChange={(e) => setNumber(e.target.value)}
-                  maxLength={33}
-                  pattern="\+?[0-9]{1,32}"
-                  required
+          {!sharedOnly ? (
+            <>
+              {props.channelBusy ? <p role="status">{t("sip.channelBusy")}</p> : null}
+              <div className="space-y-3 rounded-lg border p-4">
+                <p className="text-xs text-muted-foreground">{t("settings.scopeDevice")}</p>
+                <label className="grid gap-1 text-sm">
+                  {t("sip.line")}
+                  <Select
+                    className="w-full"
+                    value={state.lineId ?? selection}
+                    disabled={state.status !== "offline"}
+                    onChange={(e) => setSelection(e.target.value)}
+                  >
+                    <option value="">{t("sip.selectLine")}</option>
+                    {directory.lines
+                      .filter((line) => line.can_connect)
+                      .map((line) => (
+                        <option key={line.id} value={line.id}>
+                          {line.name} · {t(line.shared ? "sip.shared" : "sip.personal")}
+                          {line.phone_number ? ` · ${line.phone_number}` : ""}
+                        </option>
+                      ))}
+                  </Select>
+                </label>
+                {state.status === "offline" ? (
+                  <Button
+                    disabled={!selected?.can_connect || props.channelBusy || loading || loadError}
+                    onClick={() => {
+                      if (selected) props.onConnect(selected.id);
+                    }}
+                  >
+                    {t("sip.connect")}
+                  </Button>
+                ) : (
+                  <Button type="button" variant="outline" onClick={props.onDisconnect}>
+                    {t("sip.disconnect")}
+                  </Button>
+                )}
+                <SipControls
+                  state={state}
+                  onAnswer={props.onAnswer}
+                  onHangup={props.onHangup}
+                  onMute={props.onMute}
+                  onDtmf={props.onDtmf}
                 />
-              </label>
-              <Button
-                type="submit"
-                disabled={
-                  state.status !== "ready" || state.busy || !/^\+?\d{1,32}$/.test(number.trim())
-                }
-              >
-                {t("sip.dial")}
-              </Button>
-            </form>
-          </div>
-          {!directory.lines.length ? <p>{t("sip.empty")}</p> : null}
+                <form
+                  className="flex flex-wrap items-end gap-2"
+                  onSubmit={(e) => {
+                    e.preventDefault();
+                    props.onDial(number.trim());
+                  }}
+                >
+                  <label className="grid min-w-0 flex-1 gap-1 text-sm">
+                    {t("sip.number")}
+                    <Input
+                      type="tel"
+                      value={number}
+                      onChange={(e) => setNumber(e.target.value)}
+                      maxLength={33}
+                      pattern="\+?[0-9]{1,32}"
+                      required
+                    />
+                  </label>
+                  <Button
+                    type="submit"
+                    disabled={
+                      state.status !== "ready" || state.busy || !/^\+?\d{1,32}$/.test(number.trim())
+                    }
+                  >
+                    {t("sip.dial")}
+                  </Button>
+                </form>
+              </div>
+            </>
+          ) : null}
+          {!lines.length ? <p>{t("sip.empty")}</p> : null}
           <ul className="space-y-3">
-            {directory.lines.map((line) => (
+            {lines.map((line) => (
               <li key={line.id} className="space-y-3 rounded-lg border p-4">
                 <div className="flex flex-wrap items-center justify-between gap-2">
                   <div className="min-w-0">
                     <h3 className="break-words font-medium">{line.name}</h3>
                     <p className="break-all text-sm text-muted-foreground">
-                      {t(line.shared ? "sip.shared" : "sip.personal")}
+                      {t(line.shared ? "sip.shared" : "sip.personal")} ·{" "}
+                      {t(line.shared ? "settings.scopeWorkspace" : "settings.scopeAccount")}
                       {line.phone_number ? ` · ${line.phone_number}` : ""}
                     </p>
                   </div>
-                  {line.can_manage ? (
+                  {canManage(line) ? (
                     <div className="flex gap-2">
                       <Button
                         type="button"
@@ -207,7 +234,7 @@ export function SipPanelView(props: SipPanelViewProps) {
                     </div>
                   ) : null}
                 </div>
-                {line.can_manage ? (
+                {canManage(line) ? (
                   <p className="break-all text-xs text-muted-foreground">
                     {t("sip.gatewayAccount")}: <code>home-{line.id}</code>
                   </p>
@@ -221,22 +248,24 @@ export function SipPanelView(props: SipPanelViewProps) {
                       >
                         <span className="min-w-0 break-words">
                           {phone.name} · {phone.extension}
-                          {line.can_manage && phone.id ? (
+                          {canManage(line) && phone.id ? (
                             <span className="block break-all text-xs text-muted-foreground">
                               {t("sip.phoneAccount")}: <code>phone-{phone.id}</code>
                             </span>
                           ) : null}
                         </span>
-                        <Button
-                          variant="outline"
-                          size="sm"
-                          disabled={
-                            state.lineId !== line.id || state.status !== "ready" || state.busy
-                          }
-                          onClick={() => props.onDial(phone.extension)}
-                        >
-                          {t("sip.dial")}
-                        </Button>
+                        {!sharedOnly ? (
+                          <Button
+                            variant="outline"
+                            size="sm"
+                            disabled={
+                              state.lineId !== line.id || state.status !== "ready" || state.busy
+                            }
+                            onClick={() => props.onDial(phone.extension)}
+                          >
+                            {t("sip.dial")}
+                          </Button>
+                        ) : null}
                       </li>
                     ))}
                   </ul>
@@ -263,19 +292,10 @@ export function SipPanelView(props: SipPanelViewProps) {
                 onChange={(e) => patch({ name: e.target.value })}
               />
             </label>
-            <label className="grid gap-1 text-sm">
-              {t("sip.ownership")}
-              <Select
-                value={editing.input.shared ? "shared" : "personal"}
-                disabled={!!editing.id}
-                onChange={(e) => patch({ shared: e.target.value === "shared", member_ids: [] })}
-              >
-                <option value="personal">{t("sip.personal")}</option>
-                {props.isAdmin || editing.input.shared ? (
-                  <option value="shared">{t("sip.shared")}</option>
-                ) : null}
-              </Select>
-            </label>
+            <p className="text-sm">
+              {t(sharedOnly ? "sip.shared" : "sip.personal")} ·{" "}
+              {t(sharedOnly ? "settings.scopeWorkspace" : "settings.scopeAccount")}
+            </p>
             {(["phone_number", "sip_domain", "username"] as const).map((key) => (
               <label key={key} className="grid gap-1 text-sm">
                 {t(`sip.${key}`)}
@@ -429,7 +449,12 @@ export function SipPanelView(props: SipPanelViewProps) {
         pending={pending}
         error={writeError ? t("sip.writeError") : undefined}
         onConfirm={async () => {
-          if (!deleting || pending) return;
+          if (
+            !deleting ||
+            pending ||
+            !lines.some((line) => line.id === deleting.id && canManage(line))
+          )
+            return;
           setPending(true);
           setWriteError(false);
           try {

@@ -2513,6 +2513,7 @@ async fn apub_profile_is_independent_updates_followers_and_detail_respects_audie
     );
     let (status,profile) = request(&app,"PUT",Some(&alice),path,Some(json!({"display_name":"  Federation name  ","summary":"Bio <safe>\nnext line","user_id":bob}))).await?;
     assert_eq!(status, StatusCode::OK);
+    assert_eq!(profile["federation_enabled"], true);
     assert_eq!(profile["display_name"], "Federation name");
     assert_eq!(
         request(&app, "GET", Some(&bob), path, None).await?.1["display_name"],

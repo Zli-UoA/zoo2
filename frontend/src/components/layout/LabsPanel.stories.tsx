@@ -29,6 +29,7 @@ export const Default: Story = {
   play: playForImplementation(async () => {
     const toggle = await screen.findByRole("switch", { name: "メッセージ翻訳" });
     await expect(toggle).not.toBeChecked();
+    await expect(toggle).toHaveAccessibleDescription(/既定はオフ.*サーバー.*暗号化/);
     await expect(screen.getByText(/挙動が変わったり/)).toBeVisible();
     await userEvent.click(toggle);
     await waitFor(() => expect(toggle).toBeChecked());
