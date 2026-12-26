@@ -451,7 +451,10 @@ class MainActivity : ConversationHostActivity() {
         fun connected(running: RunningSession) {
             if (running.ended.isCompleted) return
             val account = ShareAccount(running.session.config.apiBaseUrl, running.session.config.userId)
-            if (startupAccount != account) savedHomeDisplay = null
+            if (startupAccount != account) {
+                savedHomeDisplay = null
+                restoredImages = null
+            }
             val connection = running.connection
             screen.reauth = AndroidReauth(this, running.http, connection, ::launchAuthTab)
             screen.passkey = runCatching { io.ktor.http.Url(connection.issuer) }.getOrNull()
@@ -495,13 +498,6 @@ class MainActivity : ConversationHostActivity() {
                 savedHomeDisplay = cachedHome.takeIf { sessions.acceptsStartupCache(attempt) }
                 val running = result.await()
                 if (running != null) {
-                    // A fast restore can finish while the disk read is suspended. Let Compose draw
-                    // the saved Home before replacing the startup composition with the live screen.
-                    if (savedHomeDisplay?.home?.posts?.isNotEmpty() == true && startupAccount == account &&
-                        navigation.current.path == TopPage.Home.path() && navigation.visible) {
-                        withFrameNanos { }
-                        withFrameNanos { }
-                    }
                     if (topPage(navigation.current.path) == TopPage.Search) startupSearchRoute?.let(navigation::replace)
                     connected(running)
                 } else if (attempt.offline) {
@@ -738,6 +734,7 @@ class MainActivity : ConversationHostActivity() {
                 registry = current.registry,
                 settingsVersion = notificationSettingsVersion,
                 savedHomeDisplay = savedHomeDisplay,
+                restoredHomeImages = restoredImages,
                 cachedLinkPreviews = cachedLinkPreviews,
                 startupActions = startupActions.takeIf {
                     startupAccount == ShareAccount(current.session.config.apiBaseUrl, current.session.config.userId)

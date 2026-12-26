@@ -747,6 +747,9 @@ internal class AndroidPlatform(
             }
         }
 
+    suspend fun restoreHomeImage(media: zoo.android.ui.TimelineMedia, decoded: DecodedImageCache): androidx.compose.ui.graphics.ImageBitmap? =
+        cachedHomeImage(base, images, media, decoded)
+
     override suspend fun image(url: String): ByteArray =
         mediaProxy.image(url, http, images, env.online)
 

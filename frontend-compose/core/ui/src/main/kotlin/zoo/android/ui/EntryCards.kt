@@ -309,12 +309,13 @@ internal fun EntryLinkPreview(
         entry.linkCard?.let { TimelineLinkPreview(null, it, colors, open) }
         return
     }
+    val homeRowVisible = LocalHomeRowVisible.current
     val restore = LocalRestoreLinkPreview.current
-    if (restore != null) LaunchedEffect(url, restore) { restore(url) }
+    if (restore != null && homeRowVisible != false) LaunchedEffect(url, restore) { restore(url) }
     val request = LocalLinkPreviewRequest.current
-    if (request != null && LocalPageActive.current) {
+    if (request != null && LocalPageActive.current && homeRowVisible != false) {
         if (conversationScroll == null) {
-            LaunchedEffect(url, request) { request.load(url, onlyIfSaved = true) }
+            LaunchedEffect(url, request, homeRowVisible) { request.load(url, onlyIfSaved = homeRowVisible == null) }
         } else {
             // LazyColumn は画面外も先に合成する。通信は実際に見えた行だけに絞る。
             LaunchedEffect(conversationScroll, entry.entryKey, url, request) {

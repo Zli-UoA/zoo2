@@ -282,11 +282,11 @@ internal fun TimelineMediaGroup(
 @Composable
 private fun ApubImageGrid(images: List<TimelineMedia>, colors: AndroidColors, open: ((TimelineMedia) -> Unit)?) {
     val single = images.singleOrNull()
-    // Home uses the DTO dimensions (or its placeholder ratio) through cache and network loading.
+    // Keep the Home frame stable once it has been placed, including after a disk cache miss.
     val fixedFrame = LocalHomeRowVisible.current != null
     val cachedImage = LocalCachedTimelineImage.current
-    val knownRatio = remember(single, cachedImage, fixedFrame) {
-        single?.imageAspectRatio ?: single?.takeUnless { it.sensitive || fixedFrame }?.let { media ->
+    val knownRatio = remember(single, cachedImage.takeUnless { fixedFrame }, fixedFrame) {
+        single?.imageAspectRatio ?: single?.takeUnless { it.sensitive }?.let { media ->
             (media.localImage ?: cachedImage(media))?.let { it.width.toFloat() / it.height }
         }
     }

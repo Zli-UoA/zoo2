@@ -94,7 +94,6 @@ internal class ConnectedScreenState(
     val globalSearch = GlobalSearchController(app, searchScope)
     val home = HomeTimeline(app, app.scope, startupHome = startupHome, deferNewNotes = true)
     private var homeNeedsLiveRefresh = false
-    private var awaitingFirstHomeInvalidation = true
 
     fun homeInvalidated(reason: HomeLive.Refresh) {
         if (overlay == "profile") {
@@ -104,9 +103,8 @@ internal class ConnectedScreenState(
             profileAccountRevision++
             refreshActiveProfile()
         } else {
-            val initialResume = awaitingFirstHomeInvalidation && reason == HomeLive.Refresh.Resume
-            awaitingFirstHomeInvalidation = false
-            if (initialResume && (home.updating || !home.needsRefresh())) return
+            // The initial socket update covers changes between the first GET and subscription.
+            // HomeTimeline queues it behind an in-flight refresh.
             homeNeedsLiveRefresh = false
             home.refresh(retain = true)
         }

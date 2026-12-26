@@ -83,6 +83,37 @@ class HomeVisibilityTest {
         assertEquals(initialBounds, firstImage.getUnclippedBoundsInRoot())
     }
 
+    @Test fun aVisibleParentDoesNotLoadItsOffscreenReply() {
+        val requests = mutableListOf<String>()
+        val parent = TimelineItem("parent", "Parent", (1..42).joinToString("\n") { "Parent line $it" }, "12:00",
+            link = "https://article.test/parent")
+        val reply = TimelineItem("reply", "Reply", "Reply body", "12:01",
+            link = "https://article.test/reply", replyTo = ReplyParent(parent))
+        ui.setContent {
+            CompositionLocalProvider(LocalRestoreLinkPreview provides { requests.add(it) }) {
+                AndroidScreens(AndroidScreen.Home(listOf(reply), timeline = "home"), false, true, dispatch = {}) { _, _ -> }
+            }
+        }
+        ui.runOnIdle { assertEquals(listOf("https://article.test/parent"), requests.distinct()) }
+        ui.onNodeWithText("Reply body", useUnmergedTree = true).performScrollTo().assertIsDisplayed()
+        ui.runOnIdle {
+            assertEquals(listOf("https://article.test/parent", "https://article.test/reply"), requests.distinct())
+        }
+    }
+
+    @Test fun cachedPortraitUsesItsRatioInTheFirstHomeFrame() {
+        val bitmap = ImageBitmap(60, 80)
+        val post = TimelineItem("photo", "Author", "Saved photo", "12:00",
+            media = listOf(TimelineMedia("photo", "Portrait", TimelineMediaKind.Image)))
+        ui.setContent {
+            CompositionLocalProvider(LocalCachedTimelineImage provides { bitmap }) {
+                AndroidScreens(AndroidScreen.Home(listOf(post), timeline = "home"), false, true, dispatch = {}) { _, _ -> }
+            }
+        }
+        val frame = ui.onNodeWithTag("apub-image-grid", useUnmergedTree = true).getUnclippedBoundsInRoot()
+        check(kotlin.math.abs((frame.right - frame.left).value / (frame.bottom - frame.top).value - .75f) < .01f)
+    }
+
     @Test fun hiddenHomeCanBeShownAgainFromTheTabEditor() = restoreHomeFromEditor(rail = false)
 
     @Test

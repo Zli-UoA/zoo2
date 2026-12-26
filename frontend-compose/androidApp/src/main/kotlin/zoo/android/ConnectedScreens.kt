@@ -6,6 +6,7 @@ import android.content.Intent
 import android.content.IntentFilter
 import androidx.core.content.ContextCompat
 import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleOwner
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.repeatOnLifecycle
 import androidx.compose.foundation.Image
@@ -25,6 +26,9 @@ import io.ktor.http.Url
 import java.time.LocalDate
 import java.time.ZoneId
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.async
+import kotlinx.coroutines.awaitAll
+import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.collect
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -248,6 +252,7 @@ internal fun ConnectedScreens(
     background: () -> Unit,
     settingsVersion: Int = 0,
     savedHomeDisplay: SavedHomeDisplay? = null,
+    restoredHomeImages: DecodedImageCache? = null,
     cachedLinkPreviews: Map<String, PreviewData?> = emptyMap(),
     startupActions: SnapshotStateList<StartupAction>? = null,
     startupChannelDrafts: Map<String, InputState> = emptyMap(),
@@ -906,21 +911,8 @@ internal fun ConnectedScreens(
         if (route == "/notifications" && env.online && env.visible) session.activityPubNotifications.ensureLoaded()
     }
     val homeOpen = route == "/home" && state.overlay == null && !showFullCall && !zap.visible && state.documentPreview == null
-    var homeSelectionRestored by remember(state) { mutableStateOf(false) }
-    LaunchedEffect(homeOpen, env.visible, env.online) {
-        if (homeOpen && env.visible) {
-            state.home.restoreSelection()
-            homeSelectionRestored = true
-            if (env.online) state.resumeHome()
-        }
-    }
-    val homeFeedOpen = (homeOpen && homeSelectionRestored) || state.overlay == "profile"
-    DisposableEffect(state, homeFeedOpen, env.visible) {
-        val unsubscribe = if (env.visible && homeFeedOpen) {
-            session.homeLive.subscribeWithReason(state::homeInvalidated)
-        } else null
-        onDispose { unsubscribe?.invoke() }
-    }
+    val homeStartup = homeStartupEffects(state, session, platform, savedHomeDisplay?.home, restoredHomeImages,
+        homeOpen, env.visible, env.online)
     val search = state.globalSearch
     val searchRoute = globalSearchRoute(env.path)
     val searching = searchRoute != null
@@ -1048,7 +1040,9 @@ internal fun ConnectedScreens(
     val postReads = rememberPostNoticeReads(session, state, env, route, showFullCall || zapCovering, notifications)
     fun homeScreen(reads: MessageNoticeReads? = null) = AndroidScreen.Home(state.withOutgoing("/home", posts, newestFirst = true), state.home.timeline, state.home.canLoadOlder,
             noticeReads = reads, newNoteCount = state.home.newNoteCount, loadingNewNotes = state.home.loadingNewNotes,
-            newNotesError = state.home.newNotesError, loadFailed = state.home.error || state.home.olderError, online = env.online, openZap = { zap.open() })
+            newNotesError = state.home.newNotesError, loadFailed = state.home.error || state.home.olderError, online = env.online,
+            openZap = { zap.open() },
+            onVisiblePosts = homeStartup.onVisiblePosts, onCachedMediaDrawn = homeStartup.onCachedMediaDrawn)
     val (syncedJoinedIds, candidates, postCandidates) = rememberComposerMembers(session, channelId, state)
     fun conversationInput() = if (viewingUnreadWindow) InputState() else state.input(channelId.orEmpty(), canPost,
         candidates, sensitiveChannel = channel?.flag("is_nsfw") == true, notices = conversationNotices,
@@ -1458,7 +1452,6 @@ internal fun ConnectedScreens(
         if (env.online && env.visible) state.loadInstanceColors(instanceHosts)
     }
     val previewLinks = when (screen) {
-        is AndroidScreen.Home -> screen.posts
         is AndroidScreen.Post -> listOf(screen.root) + screen.replies
         is AndroidScreen.Profile -> screen.posts
         else -> emptyList()
@@ -1466,6 +1459,10 @@ internal fun ConnectedScreens(
     val previewOwner = LocalLifecycleOwner.current
     val previewsVisible = env.visible && !documentCovering && !zapCovering && state.mediaPreview == null && !showFullCall
     val activePreviewService = previewService.takeIf { env.online }.orEmpty()
+    val homePreviews = screen is AndroidScreen.Home
+    val loadImage = rememberScreenImageLoader(session, platform, env.online, homePreviews, restoredHomeImages)
+    val previewRequest = rememberScreenPreviewRequest(state, session, previewOwner, homePreviews,
+        activePreviewService.takeIf { previewsVisible }.orEmpty())
     LaunchedEffect(previewOwner, session, previewsVisible, activePreviewService, previewLinks) {
         if (!previewsVisible || activePreviewService.isBlank() || previewLinks.isEmpty()) return@LaunchedEffect
         previewOwner.repeatOnLifecycle(Lifecycle.State.STARTED) {
@@ -1559,13 +1556,11 @@ internal fun ConnectedScreens(
                 }
             } else {
                 CompositionLocalProvider(
-                    LocalTimelineImage provides remember(session, env.online) { { media -> timelineImage(session, media) } },
-                    LocalTimelineImageWithPreview provides remember(session, env.online) {
-                        { media, onCached -> timelineImage(session, media, onCached = onCached) }
-                    },
+                    LocalTimelineImage provides remember(loadImage) { { media -> loadImage(media, null) } },
+                    LocalTimelineImageWithPreview provides loadImage,
                     LocalTimelineImageRetry provides remember(session, env.online) { { media -> timelineImage(session, media, retry = true) } },
                     LocalAttachmentImageDenied provides remember(session) { session.attachmentLinks::isDenied },
-                    LocalCachedTimelineImage provides remember(session) { { media -> cachedTimelineImage(session, media) } },
+                    LocalCachedTimelineImage provides remember(session, homeStartup.onCachedMediaDrawn != null) { { media -> cachedTimelineImage(session, media) } },
                     LocalKitchenReactionImage provides emojiCatalog::kitchenReaction,
                     LocalAndroidTranslation provides { key, args -> session.t(key, *args) },
                     LocalChannelLinks provides channelLinks,
@@ -1577,15 +1572,7 @@ internal fun ConnectedScreens(
                     LocalRestoreLinkPreview provides remember(session) {
                         { url: String -> session.previews.load("", url); Unit }
                     },
-                    LocalLinkPreviewRequest provides remember(previewOwner, session, activePreviewService, previewsVisible) {
-                        if (!previewsVisible || activePreviewService.isBlank()) null else LinkPreviewRequest { url, onlyIfSaved ->
-                            // Activity が停止すると、再構成が止まっていてもこの表示元の待機を解く。
-                            previewOwner.repeatOnLifecycle(Lifecycle.State.STARTED) {
-                                if (onlyIfSaved) session.previews.restore(activePreviewService, url)
-                                else session.previews.load(activePreviewService, url)
-                            }
-                        }
-                    },
+                    LocalLinkPreviewRequest provides previewRequest,
                     LocalMentionProfiles provides mentionProfiles,
                     LocalMentionUsernames provides mentionUsernames,
                 ) {
@@ -2037,6 +2024,130 @@ private fun ConnectedZap(session: Session, env: Environment, zap: ZapPresentatio
             }
             ZapDialog(session.api, env.dark, env.locale, displayName, zapLaunch, shareChannels) {
                 zap.close()
+            }
+        }
+    }
+}
+
+private fun cachedHomeMedia(entry: TimelineItem): List<TimelineMedia> = buildList {
+    fun icon(url: String?) {
+        if (url != null) add(TimelineMedia(url, "", TimelineMediaKind.Image, url = url))
+    }
+    icon(entry.avatar)
+    icon(entry.reposterAvatar)
+    addAll(entry.media.filter { it.kind == TimelineMediaKind.Image })
+    addAll(entry.emoji.filterKeys(entry.body::contains).values)
+    entry.postHeader?.let { addAll(it.authorEmojis.filterKeys(entry.author::contains).values) }
+    entry.linkCard?.image?.let(::add)
+    entry.reactions.forEach { icon(it.image) }
+    entry.quote?.let { quote ->
+        icon(quote.avatar)
+        addAll(quote.media.filter { it.kind == TimelineMediaKind.Image })
+        addAll(quote.emoji.filterKeys(quote.body::contains).values)
+        addAll(quote.authorEmojis.filterKeys(quote.author::contains).values)
+    }
+}
+
+private data class HomeStartupCallbacks(
+    val onVisiblePosts: ((List<TimelineItem>) -> Unit)?,
+    val onCachedMediaDrawn: (() -> Unit)?,
+)
+
+@Composable
+private fun homeStartupEffects(
+    state: ConnectedScreenState, session: Session, platform: AndroidPlatform, savedHome: SavedHome?,
+    restoredHomeImages: DecodedImageCache?, homeOpen: Boolean, visible: Boolean, online: Boolean,
+): HomeStartupCallbacks {
+    var homeSelectionRestored by remember(state) { mutableStateOf(false) }
+    var firstCachedRows by remember(state) { mutableStateOf<List<TimelineItem>>(emptyList()) }
+    var cachedImagesReady by remember(state) {
+        mutableStateOf(restoredHomeImages == null || savedHome?.posts.isNullOrEmpty())
+    }
+    var cachedImagesDrawn by remember(state) { mutableStateOf(cachedImagesReady) }
+    val canRefreshHome = cachedImagesDrawn || state.home.posts.isEmpty()
+    LaunchedEffect(homeOpen, visible, state.home.timeline, firstCachedRows, cachedImagesReady) {
+        val images = restoredHomeImages ?: return@LaunchedEffect
+        if (!homeOpen || !visible || cachedImagesReady || firstCachedRows.isEmpty()) return@LaunchedEffect
+        coroutineScope {
+            val previewImages = firstCachedRows.mapNotNull(TimelineItem::link).distinct().map { url ->
+                async { session.previews.load("", url)?.image?.let { TimelineMedia(it, "", TimelineMediaKind.Image, url = it) } }
+            }.awaitAll().filterNotNull()
+            (firstCachedRows.flatMap(::cachedHomeMedia) + previewImages).distinct().map { media ->
+                async {
+                    val id = media.attachmentId
+                    if (id == null) platform.restoreHomeImage(media, images)
+                    else if (session.attachmentLinks.isDenied(id)) null
+                    else try {
+                        session.cachedAttachmentBitmap("$id:thumbnail")
+                            ?: session.cachedAttachmentBitmap("$id:original")
+                    } catch (cancelled: CancellationException) {
+                        throw cancelled
+                    } catch (_: Exception) {
+                        null
+                    }
+                }
+            }.awaitAll()
+        }
+        cachedImagesReady = true
+    }
+    LaunchedEffect(homeOpen, visible, online, canRefreshHome) {
+        if (homeOpen && visible && canRefreshHome) {
+            state.home.restoreSelection()
+            homeSelectionRestored = true
+            if (online) state.resumeHome()
+        }
+    }
+    val homeFeedOpen = (homeOpen && homeSelectionRestored) || state.overlay == "profile"
+    DisposableEffect(state, homeFeedOpen, visible) {
+        val unsubscribe = if (visible && homeFeedOpen) {
+            session.homeLive.subscribeWithReason(state::homeInvalidated)
+        } else null
+        onDispose { unsubscribe?.invoke() }
+    }
+    return HomeStartupCallbacks(
+        onVisiblePosts = if (cachedImagesReady) null else ({ rows ->
+            if (firstCachedRows.isEmpty() && rows.isNotEmpty()) firstCachedRows = rows
+        }),
+        onCachedMediaDrawn = if (cachedImagesReady && !cachedImagesDrawn && homeOpen && visible) {
+            { cachedImagesDrawn = true }
+        } else null,
+    )
+}
+
+@Composable
+private fun rememberScreenImageLoader(
+    session: Session, platform: AndroidPlatform, online: Boolean, home: Boolean, restoredImages: DecodedImageCache?,
+): suspend (TimelineMedia, ((ImageBitmap) -> Unit)?) -> ImageBitmap? =
+    remember(session, online, home, restoredImages) {
+        { media, onCached ->
+            val restored = if (home && restoredImages != null && media.attachmentId == null) {
+                cachedTimelineImage(session, media) ?: platform.restoreHomeImage(media, restoredImages)
+            } else null
+            restored ?: timelineImage(session, media, onCached = onCached)
+        }
+    }
+
+@Composable
+private fun rememberScreenPreviewRequest(
+    state: ConnectedScreenState, session: Session, owner: LifecycleOwner, home: Boolean, service: String,
+): LinkPreviewRequest? {
+    val homePreviewSlot = remember(session) { Semaphore(1) }
+    val requestedUrls = remember(state, home, state.home.timeline) { mutableSetOf<String>() }
+    return remember(session, owner, service, home, requestedUrls) {
+        if (service.isBlank()) null else LinkPreviewRequest { url, onlyIfSaved ->
+            owner.repeatOnLifecycle(Lifecycle.State.STARTED) {
+                if (home) {
+                    homePreviewSlot.withPermit {
+                        val normalized = publicUrlString(url) ?: return@withPermit
+                        if (normalized in requestedUrls || requestedUrls.size < 20 && requestedUrls.add(normalized)) {
+                            session.previews.load(service, normalized)
+                        }
+                    }
+                } else if (onlyIfSaved) {
+                    session.previews.restore(service, url)
+                } else {
+                    session.previews.load(service, url)
+                }
             }
         }
     }
