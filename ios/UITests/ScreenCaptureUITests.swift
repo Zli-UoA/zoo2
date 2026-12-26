@@ -34,7 +34,8 @@ final class ScreenCaptureUITests: XCTestCase {
             ("13-encrypted-video", { $0.buttons["動画を再生：確認用.mp4"] }),
             ("16-encrypt-dm-confirm", { $0.buttons["dm-recipient-44444444-4444-4444-8444-444444444444"] }),
             ("17-channels-theme-topics", { $0.buttons["theme-topic-開発-"] }),
-            ("21-remote-profile", { $0.buttons["home-profile-https://example.invalid/users/hana"] }),
+            // 投稿行の識別子がボタンにも付くため、ボタンに表示される連合ハンドルで探す。
+            ("21-remote-profile", { $0.buttons.matching(NSPredicate(format: "label CONTAINS %@", "@hana@example.invalid")).firstMatch }),
             ("18-home", { $0.staticTexts["あなたさんがリノート"] }),
             ("19-home-hidden", { $0.buttons["channel-11111111-1111-4111-8111-111111111111"] }),
             ("20-home-setting", { $0.switches["home-visible-toggle"] }),
@@ -111,7 +112,9 @@ final class ScreenCaptureUITests: XCTestCase {
             }
             if name == "21-remote-profile" {
                 ready(app).tap()
-                XCTAssertTrue(app.staticTexts["remote-profile-handle"].waitForExistence(timeout: 5))
+                let handle = app.staticTexts["remote-profile-handle"]
+                XCTAssertTrue(handle.waitForExistence(timeout: 5))
+                XCTAssertEqual(handle.label, "@hana@example.invalid")
             }
             if name == "18-home", compact {
                 // Android と同じ並び（ホーム・チャンネル・検索・通知）。DM はチャンネルに、プロフィールは右上のアイコンに。
