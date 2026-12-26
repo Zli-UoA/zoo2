@@ -31,6 +31,7 @@ ANALYZE notify_jobs;
 ALTER TABLE users ADD COLUMN avatar_url text;
 ALTER TABLE channels ADD COLUMN is_nsfw boolean DEFAULT false;
 ALTER TABLE messages ADD COLUMN forwarded_message_ids jsonb;
+ALTER TABLE messages ADD COLUMN created_at timestamp DEFAULT now();
 CREATE TABLE home_posts(id text PRIMARY KEY,channel_id text,deleted_at timestamp);
 CREATE TABLE attachments(id text PRIMARY KEY,channel_id text,message_id text,is_sensitive boolean,file_size bigint,content_type text,created_at timestamp);
 CREATE INDEX attachment_message ON attachments(message_id);
@@ -68,3 +69,10 @@ DELETE FROM apns_subscriptions WHERE id IN (SELECT n::text FROM generate_series(
 UPDATE channels SET deleted_at=clock_timestamp() AT TIME ZONE 'UTC' WHERE id='90';
 UPDATE call_invites SET status='cancelled' WHERE id=md5('90')::uuid;
 UPDATE push_subscriptions SET p256dh='key',auth_secret='auth' WHERE id='90';
+CREATE INDEX notification_events_unread ON notification_events(user_id) WHERE NOT is_read;
+INSERT INTO notify_jobs(id,job,ready_at,lease)
+ SELECT 'read'||n,jsonb_build_object('provider','fcm','kind','read','recipient',p.user_id,'device',p.id,
+ 'generation',encode(sha256(convert_to(jsonb_build_array(p.endpoint,p.p256dh,p.auth_secret,extract(epoch FROM p.created_at))::text,'UTF8')),'hex')),
+ now()+interval '1 hour','mine' FROM generate_series(1,8) n JOIN push_subscriptions p ON p.id=(100+n)::text;
+CREATE TABLE channel_read_states (LIKE public.channel_read_states INCLUDING ALL);
+INSERT INTO channel_read_states SELECT id,id,'2026-01-01' FROM users;

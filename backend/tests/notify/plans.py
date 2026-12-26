@@ -46,6 +46,12 @@ def cases(i,digest):
     voip = (ROOT / "domains/notify/src/apns/call_payload.sql").read_text().strip()
     # Projection and registration predicates mirror the Toasty models.
     reg = " FROM push_subscriptions WHERE id=$1 AND user_id=$2 AND endpoint=$3 AND created_at=$4 AND p256dh IS NULL AND auth_secret IS NULL"
+    cursor = (ROOT/"src/routes/read_states.rs").read_text().split('let sql = "INSERT INTO channel_read_states',1)[1].split('"',1)[0]
+    yield "cursor", "INSERT INTO channel_read_states"+cursor, f"'{i}','{i}','2026-02-01'", 1
+    yield "subscriptions", "SELECT * FROM push_subscriptions WHERE user_id=$1", "'1'", 1
+    yield "mark_read", sql("notifications.rs","UPDATE notification_events SET is_read=true"), f"'{100+i}','null','channel','{100+i}'", 1
+    yield "read_target", state("target"), f"'read{i}','mine'", 2
+    yield "preview", sql("push.rs", "SELECT json_build_object(\n          'actor'"), "'1','3','dm'", 1
     yield "event", "SELECT * FROM channel_notifications WHERE id=$1", "'1'", 1
     yield "test_device", "SELECT * FROM apns_subscriptions WHERE id=$1", "'1'", 1
     yield "current", "SELECT *"+reg, f"'{i}','{i}','{i}','2026-01-01'", 1
@@ -55,16 +61,16 @@ def cases(i,digest):
     for n in (1, 2):
         yield f"event_{n}", auth, f"'{n}','{n}','3','{n}','{n}','event'"+registration(n), 2
         yield f"invite_{n}", auth, f"'{n}','{n}','3',md5('{n}'),'','start'"+registration(n), 2
-        yield f"apns_{n}", apns, f"'{n}','test','{n}','{n}','{n}','dm','3'", 2
+        yield f"apns_{n}", apns, f"'{n}','test','{n}','{n}','{n}','dm','3','{n}'", 2
         yield f"voip_{n}", voip, f"md5('{n}'),'{n}','test',true", 2
     yield "end_call", auth, "'1','1','3',md5('1'),'','end'"+registration(1), 2
     yield "deleted_web_end", auth, "'90','90','3',md5('90'),'','end','90','90','2026-01-01','key','auth'", 2
-    yield "test", apns, "'1','test','1',NULL,NULL,'',NULL", 2
+    yield "test", apns, "'1','test','1',NULL,NULL,'',NULL,''", 2
     yield "absent", auth, "'1','1','3','absent','1','event'"+registration(1), 2
     for p in (1, 32):
         rows = [{"id": f"new{i}-{n}", "kind":"event", "recipient":str(n+1)} for n in range(p)]
         yield f"insert_{p}", sql("push/worker.rs","INSERT INTO notify_jobs(id,job)"), "'"+json.dumps(rows)+"'", 2*p
-    for kind in ("event", "start", "end"):
+    for kind in ("event", "start", "end", "read"):
         recipients = [str(101 + (i-1)*32 + n) for n in range(32)]
         rows = [{"id": user if kind=="event" else hashlib.md5(user.encode()).hexdigest(),
                  "kind": kind, "recipient": user} for user in recipients]
@@ -142,7 +148,7 @@ def run(total, mode, workers, barrier, i):
             barrier.wait(60)
             # Repeated rollback of the preceding case leaves dead index entries.
             # Keep every sample including the first, but isolate distinct workloads.
-            if key in ("invalidate","delivery","android","invalidate_web","lag_ready","lag","status","start","expired","prepare_failed","skip","finish","cleanup","empty","claim","claim_call","claim_end"):
+            if key.startswith("insert_") or key in ("invalidate","delivery","android","invalidate_web","lag_ready","lag","status","start","expired","prepare_failed","skip","finish","cleanup","empty","claim","claim_call","claim_end"):
                 if i==1:
                     request("VACUUM (INDEX_CLEANUP ON) notify_jobs")
                 barrier.wait(60)
@@ -171,13 +177,17 @@ def run(total, mode, workers, barrier, i):
                 raw = request(f"EXPLAIN (ANALYZE,BUFFERS,FORMAT JSON) EXECUTE q{params}")
                 elapsed = ms(t)
                 request("ROLLBACK")
+                # Let all transactions release their snapshots before the next round.
+                # Otherwise slower sessions keep rolled-back queue entries visible to VACUUM.
+                if key.startswith(("claim", "insert_")):
+                    barrier.wait(60)
                 plan = json.loads(raw)[0]
                 root = plan["Plan"]
                 counts = {}
                 inspect(root,counts,limit,key.startswith("insert_fcm_"))
                 if key.startswith("insert_fcm_"):
                     assert root["Tuples Inserted"] == 32, key
-                if key in ("delivery","android","deleted_web_end"):
+                if key in ("delivery","android","deleted_web_end","mark_read","read_target","preview","subscriptions"):
                     assert root["Actual Rows"] == 1, key
                 if key.endswith(("_1","_2")) and not key.startswith("insert"):
                     assert root["Actual Rows"] == int(key.endswith("_1") or key in ("invite_2","voip_2")), key
