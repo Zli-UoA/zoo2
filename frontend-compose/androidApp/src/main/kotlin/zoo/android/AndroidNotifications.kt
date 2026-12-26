@@ -16,6 +16,41 @@ import kotlinx.coroutines.*
 import kotlinx.coroutines.flow.collectLatest
 import zoo.*
 
+internal const val READ_CHANNEL = "zoo.notification.channel"
+internal const val READ_MESSAGE = "zoo.notification.message"
+
+// Runs under PushBinding.lock, including when no Activity is alive.
+internal fun cancelReadNotifications(context: Context, user: String, binding: String, data: Map<String, String>) {
+    val ids = data["notificationIds"]?.split(',')?.filter(::isCanonicalUuid)?.toSet().orEmpty()
+    val channel = data["channelId"]?.takeIf(::isCanonicalUuid)
+    val message = data["messageId"]?.takeIf(::isCanonicalUuid)
+    val through = data["readThrough"]?.toLongOrNull()
+    val manager = context.getSystemService(NotificationManager::class.java)
+    val prefix = "zoo:$user:"
+    val active = manager.activeNotifications.filter { it.id == 0 && it.tag?.startsWith(prefix) == true }
+    val removed = mutableSetOf<String>()
+    val affected = mutableSetOf<String>()
+    val remaining = mutableSetOf<String>()
+    for (item in active) {
+        val id = item.tag.removePrefix(prefix)
+        if (!isCanonicalUuid(id)) continue
+        val notice = item.notification
+        val group = notice.group
+        val inChannel = channel != null && message != null && through != null &&
+            notice.extras.getString(READ_CHANNEL) == channel &&
+            (notice.`when` <= through || notice.extras.getString(READ_MESSAGE) == message)
+        if (id in ids || inChannel) {
+            manager.cancel(item.tag, 0)
+            removed += id
+            if (group != null) affected += group
+        } else if (group != null) remaining += group
+    }
+    for (group in affected - remaining) {
+        if (group.startsWith(prefix)) manager.cancel("${prefix}group:${group.removePrefix(prefix)}", 0)
+    }
+    if (removed.isNotEmpty()) AndroidNotifications.active?.dismissRead(user, binding, removed)
+}
+
 /** Notifications use the live authenticated session; credentials are never put in intents. */
 internal class AndroidNotifications(
     private val activity: Activity,
@@ -246,7 +281,11 @@ internal class AndroidNotifications(
             .setContentIntent(PendingIntent.getActivity(activity, 0, destination(row),
                 PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE))
             .setAutoCancel(true)
-            .setExtras(android.os.Bundle().apply { decrypted?.let { putString(PUSH_DECRYPTED_BODY, it) } })
+            .setExtras(Bundle().apply {
+                putString(READ_CHANNEL, row.text("channel_id"))
+                if (kind != "reaction") putString(READ_MESSAGE, row.text("message_id"))
+                decrypted?.let { putString(PUSH_DECRYPTED_BODY, it) }
+            })
             .setDeleteIntent(action(id, "dismiss"))
             .addAction(Notification.Action.Builder(null, app.t("notifications.read"), action(id, "read")).build())
         if (kind != "reaction" && !actions.hasReplied(id) && canReply(row)) {
@@ -415,6 +454,15 @@ internal class AndroidNotifications(
         dismiss(row.text("id"))
     }
 
+    // FCM callbacks run off the main thread. Keep image refreshes from posting a removed row again.
+    fun dismissRead(user: String, binding: String, ids: Set<String>) {
+        app.scope.launch {
+            if (closed || user != app.config.userId || !PushBinding(activity).matches(binding, user)) return@launch
+            ids.filter { it in shown }.forEach { dismiss(it, refreshSummary = false) }
+            updateSummaries()
+        }
+    }
+
     fun dismissTag(tag: String) {
         shown.keys.firstOrNull { notificationTag(app.config.userId, it) == tag }?.let { dismiss(it) }
     }
@@ -505,6 +553,8 @@ internal class AndroidNotifications(
             .setSubText(extras.getCharSequence(Notification.EXTRA_SUB_TEXT))
             .setAutoCancel(true)
             .setExtras(Bundle().apply {
+                putString(READ_CHANNEL, extras.getString(READ_CHANNEL))
+                putString(READ_MESSAGE, extras.getString(READ_MESSAGE))
                 extras.getString(PUSH_DECRYPTED_BODY)?.let { putString(PUSH_DECRYPTED_BODY, it) }
             })
     }
@@ -517,7 +567,7 @@ internal class AndroidNotifications(
 
     companion object {
         private const val MEDIA_HIDDEN = "zoo.notification.mediaHidden"
-        internal var active: AndroidNotifications? = null
+        @Volatile internal var active: AndroidNotifications? = null
             private set
     }
 }

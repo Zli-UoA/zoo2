@@ -50,6 +50,28 @@ class AndroidPushTest {
         "url" to "/channels/$channel?message=$message", "tag" to "zoo-$id", "notificationType" to "dm",
     )
 
+    @Test fun readPushRemovesOnlyMatchingChildrenAndTheirEmptySummary() {
+        val binding = PushBinding(context).bind("https://zoo.example", user)
+        val second = UUID.randomUUID().toString()
+        showPushNotification(context, data(binding) + ("messageAt" to "1000"), sentTime = 4000)
+        showPushNotification(context, data(binding) + mapOf(
+            "tag" to "zoo-$second", "url" to "/channels/$channel?message=${UUID.randomUUID()}",
+        ), sentTime = 3000)
+        val child = manager.activeNotifications.first().notification
+        val summary = child.group.replaceFirst("zoo:$user:", "zoo:$user:group:")
+        manager.notify(summary, 0, Notification.Builder.recoverBuilder(context, child).setGroupSummary(true).build())
+        manager.notify("zoo:$user:call:$id", 604, child)
+        val read = mapOf("notificationType" to "notification_read", "userId" to user, "binding" to binding)
+        val selected = read + ("notificationIds" to second)
+        showPushNotification(context, selected + ("binding" to "stale"))
+        assertEquals(4, manager.activeNotifications.size)
+        showPushNotification(context, read + mapOf("channelId" to channel, "readThrough" to "2000", "messageId" to UUID.randomUUID().toString()))
+        assertEquals(setOf(notificationTag(user, second), summary),
+            manager.activeNotifications.filter { it.id == 0 }.map { it.tag }.toSet())
+        showPushNotification(context, selected)
+        assertEquals(604, manager.activeNotifications.single().id)
+    }
+
     @Test fun discardsLegacyPushImageCacheOnBindingReuse() {
         val store = PushBinding(context)
         val binding = store.bind("https://zoo.example", user)

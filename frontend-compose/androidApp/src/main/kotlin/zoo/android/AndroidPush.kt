@@ -460,6 +460,10 @@ internal fun showPushNotification(
         val user = data["userId"] ?: return@synchronized null
         val store = PushBinding(context)
         if (!store.matches(binding, user)) return@synchronized null
+        if (data["notificationType"] == "notification_read") {
+            cancelReadNotifications(context, user, binding, data)
+            return@synchronized null
+        }
         if (data["notificationType"] in setOf("call_invite", "call_invite_end")) {
             zoo.android.phone.showDmCallPush(context, store, user, binding, data)
             return@synchronized null
@@ -479,7 +483,8 @@ internal fun showPushNotification(
             conversation.ifBlank { it.substringAfterLast(" · #") }.isDmName()
         }.orEmpty().take(200)
         val actor = data["actor"].orEmpty().take(120).ifBlank { title.ifBlank { "Zoo" } }
-        val timestamp = existing?.notification?.`when` ?: sentTime.takeIf { it > 0 } ?: System.currentTimeMillis()
+        val timestamp = existing?.notification?.`when` ?: data["messageAt"]?.toLongOrNull()?.takeIf { it > 0 }
+            ?: sentTime.takeIf { it > 0 } ?: System.currentTimeMillis()
         val encrypted = "e2ee" in data || decryptedBody != null
         val row = obj(
             "notification_type" to kind,
@@ -547,6 +552,8 @@ internal fun showPushNotification(
                 .apply { if (kind == "reaction") reactionIcon(row, reaction.orEmpty()) else setLargeIcon(avatar) }
                 .setGroup("zoo:$user:$group")
                 .setExtras(Bundle().apply {
+                    putString(READ_CHANNEL, row.text("channel_id"))
+                    if (kind != "reaction") putString(READ_MESSAGE, path.substringAfter("?message=", ""))
                     putString(PUSH_RENDER, render)
                     reaction?.let { putString(REACTION_LABEL, it) }
                     decryptedBody?.let { putString(PUSH_DECRYPTED_BODY, it) }
@@ -560,7 +567,7 @@ internal fun showPushNotification(
         } catch (_: SecurityException) { null }
     }
 
-private fun isCanonicalUuid(value: String): Boolean =
+internal fun isCanonicalUuid(value: String): Boolean =
     runCatching { UUID.fromString(value).toString().equals(value, ignoreCase = true) }.getOrDefault(false)
 
 private fun pushAvatarUrl(base: String, raw: String?): String? {
