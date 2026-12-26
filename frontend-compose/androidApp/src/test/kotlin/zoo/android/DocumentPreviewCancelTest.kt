@@ -30,16 +30,21 @@ class DocumentPreviewCancelTest {
 
     private fun withScreen(encryptedHtml: ByteArray? = null, stallFirst: Boolean = false, block: suspend (ConnectedScreenState, Session) -> Unit) = runTest {
         var stall = stallFirst
-        val http = HttpClient(MockEngine {
-            if (stall && it.url.encodedPath.endsWith("/html/url")) {
-                stall = false
-                kotlinx.coroutines.awaitCancellation()
+        val http = HttpClient(MockEngine) {
+            engine {
+                dispatcher = StandardTestDispatcher(testScheduler)
+                addHandler {
+                    if (stall && it.url.encodedPath.endsWith("/html/url")) {
+                        stall = false
+                        kotlinx.coroutines.awaitCancellation()
+                    }
+                    if (it.url.encodedPath.endsWith("/html/url")) respond("""{"data":{"download_url":"https://files.test/page"}}""")
+                    else if (it.url.host == "files.test") respond(requireNotNull(encryptedHtml))
+                    else if (it.url.encodedPath.endsWith("/video/url")) respond("{}", HttpStatusCode.Forbidden)
+                    else respond("[]", headers = headersOf(HttpHeaders.ContentType, "application/json"))
+                }
             }
-            if (it.url.encodedPath.endsWith("/html/url")) respond("""{"data":{"download_url":"https://files.test/page"}}""")
-            else if (it.url.host == "files.test") respond(requireNotNull(encryptedHtml))
-            else if (it.url.encodedPath.endsWith("/video/url")) respond("{}", HttpStatusCode.Forbidden)
-            else respond("[]", headers = headersOf(HttpHeaders.ContentType, "application/json"))
-        })
+        }
         val activity = Robolectric.buildActivity(Activity::class.java).setup().get()
         val config = zoo.Config("https://zoo.test", "/api/shapes", "me", false)
         val platform = testAndroidPlatform(activity, http, config)
