@@ -44,14 +44,14 @@ internal class DisplayWindow private constructor(
             scope: String = "main", parent: String? = null,
         ): DisplayWindow {
             val value = zoo.json.parseToJsonElement(raw)
-            val source = (if (value is JsonArray) value else value.jsonObject.getValue("rows").jsonArray)
-                .map { it.jsonObject }.filter { it.text("channel_id") == channel }
+            val input = if (value is JsonArray) value else value.jsonObject.getValue("rows").jsonArray
+            val source = input.map { it.jsonObject }.filter { it.text("channel_id") == channel }
             val encrypted = restricted || source.any { it["ciphertext"] is JsonObject || it.present("ciphertext") || it.present("epoch") }
             val rows = source.mapNotNull { row ->
                 require(row.text("id").isNotBlank())
                 if (encrypted) encryptedRow(row) else row
             }
-            val page = value as? JsonObject
+            val page = (value as? JsonObject)?.takeIf { rows.size == input.size }
             val body = buildJsonObject {
                 put("rows", JsonArray(rows))
                 for (field in listOf("has_older", "oldest_id", "oldest_time")) {
@@ -80,7 +80,10 @@ internal class DisplayWindow private constructor(
             visit(value, 0)
         }
 
-        fun snapshot(key: String, name: String, value: JsonElement, denied: (String) -> Boolean): DisplayWindow {
+        fun snapshot(
+            key: String, name: String, value: JsonElement, denied: (String) -> Boolean,
+            plain: Set<String> = emptySet(),
+        ): DisplayWindow {
             val body = when (name) {
                 "channels", "users", "channel_users", "channel_notification_settings", "notifications" -> {
                     val rows = value.jsonArray.map { it.jsonObject }.mapNotNull { row ->
@@ -93,7 +96,11 @@ internal class DisplayWindow private constructor(
                             name == "channels" && (row.present("deleted_at") || denied(row.text("id"))) -> null
                             channel.isNotEmpty() && denied(channel) -> null
                             name == "notifications" && channel.isNotEmpty() ->
-                                JsonObject(row.filter { (k, v) -> k in notice && v is JsonPrimitive })
+                                JsonObject(row.filter { (k, v) ->
+                                    (k in notice && v is JsonPrimitive) ||
+                                        (k == "display_data" && channel in plain && v is JsonObject &&
+                                            !v.nested("channel").indicatesEncryption() && !v.nested("channel").isDmChannel())
+                                })
                             else -> row
                         }
                     }
@@ -164,6 +171,14 @@ internal class DisplayCache(context: Context, private val account: ShareAccount)
         text("channel_name").isNotBlank() && !isDmChannel() && !indicatesEncryption() &&
             listOf("is_dm", "encrypted").all { text(it) in setOf("false", "0", "f") }
 
+    private fun DisplayDatabase.Tx.plainNotificationRooms(): Set<String> = runCatching {
+        val protected = pendingEncryptionEntries(history.read(pendingEncryptionKey(config))).values.toMutableSet()
+        history.read(encryptedChannelHistoryKey(config))?.let { encoded ->
+            json.parseToJsonElement(encoded).jsonArray.mapTo(protected) { it.jsonPrimitive.content }
+        }
+        rows(channels).filter { it.confirmedPlain() }.map { it.text("id") }.toSet() - protected
+    }.getOrDefault(emptySet())
+
     private fun DisplayDatabase.Tx.project(key: String, raw: String, visible: Boolean = false): DisplayWindow {
         val channel = channelFor(key)
         if (channel != null) return DisplayWindow.messages(key, channel, raw, restricted(channel), visible)
@@ -178,7 +193,8 @@ internal class DisplayCache(context: Context, private val account: ShareAccount)
             else -> emptyList()
         }
         val denied = blockedTargets(candidates)
-        val window = DisplayWindow.snapshot(key, scope, body, denied::contains)
+        val plain = if (scope == "notifications") plainNotificationRooms() else emptySet()
+        val window = DisplayWindow.snapshot(key, scope, body, denied::contains, plain)
         if (key == channels) {
             val previous = rows(channels).associateBy { it.text("id") }
             body.jsonArray.forEach {
@@ -201,7 +217,8 @@ internal class DisplayCache(context: Context, private val account: ShareAccount)
     }
 
     fun read(key: String): String? = try {
-        if (channelFor(key) != null && db.transaction { meta("m:$channels") } == null) read(channels)
+        val notifications = shapes[key] == "notifications"
+        if ((channelFor(key) != null || notifications) && db.transaction { meta("m:$channels") } == null) read(channels)
         val result = db.transaction {
             val saved = read(key)
             if (key == legacyStartupHomeCacheKey) {
@@ -215,6 +232,11 @@ internal class DisplayCache(context: Context, private val account: ShareAccount)
                 }
             }
             if (saved != null) {
+                if (notifications) {
+                    val checked = project(key, saved)
+                    if (checked.json != saved) put(checked)
+                    return@transaction checked.json
+                }
                 val channel = channelFor(key)
                 if (channel != null && restricted(channel)) {
                     val checked = DisplayWindow.messages(key, channel, saved, restricted = true, visible = false)

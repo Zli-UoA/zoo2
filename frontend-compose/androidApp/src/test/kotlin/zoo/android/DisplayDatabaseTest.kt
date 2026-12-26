@@ -125,6 +125,31 @@ class DisplayDatabaseTest {
         assertEquals(1, restored.memberships.size)
     }
 
+    @Test fun notificationDisplaySurvivesOnlyForConfirmedPlainChannels() {
+        val notices = shapeCacheKey(config, "notifications")
+        val cache = DisplayCache(context, user)
+        cache.write(rooms, """[
+            {"id":"c","channel_name":"general","is_dm":false,"encrypted":false},
+            {"id":"dm","channel_name":"dm:a:b","is_dm":true,"encrypted":false},
+            {"id":"e","channel_name":"hidden","is_dm":false,"encrypted":true}
+        ]""")
+        cache.write(notices, listOf("c", "dm", "e", "unknown").joinToString(",", "[", "]") {
+            """{"id":"$it","channel_id":"$it","display_data":{"channel":{"channel_name":"room-$it"},"message":{"content":"text-$it"}}}"""
+        })
+        cache.db.close(erase = false)
+        val restored = assertNotNull(DisplayCache(context, user).read(notices))
+        assertTrue("room-c" in restored && "text-c" in restored)
+        for (id in listOf("dm", "e", "unknown")) assertFalse("text-$id" in restored || "room-$id" in restored)
+    }
+
+    @Test fun filteredPageDoesNotClaimCoverage() {
+        val input = """{"rows":[{"id":"m","channel_id":"c","content":"plain"}],"has_older":true,"oldest_id":"m","oldest_time":"time"}"""
+        val filtered = DisplayWindow.messages("key", "c", input, true, false)
+        assertEquals("""{"rows":[]}""", filtered.json)
+        assertFalse(filtered.hasOlder)
+        assertTrue(DisplayWindow.messages("key", "c", input, false, false).hasOlder)
+    }
+
     @Test fun tombstoneWithRetainedMembershipCannotRestoreOrGrantAccess() {
         val cache = DisplayCache(context, user)
         cache.write(rooms, """[{"id":"c","channel_name":"general","is_dm":false,"encrypted":false}]""")
