@@ -9,7 +9,7 @@ description: Zoo Androidの画面、Compose部品、ナビゲーション、ジ�
 
 - [Android デザイン](../../../docs/android-design.md) の画面別ルール・検証条件
 - [UI デザインサンプル](../../../docs/android-design-samples.md) のデザインモックと実キャプチャ
-- `frontend-compose/src/commonMain/kotlin/zoo/AndroidDesign.kt` の共通トークン
+- `frontend-compose/core/ui/src/main/kotlin/zoo/android/ui/AndroidDesign.kt` の共通トークン
 - [Frontend consistency](../frontend-consistency/SKILL.md) と [Storybook coverage](../storybook-coverage/SKILL.md)
 
 画面遷移は操作直後に反映し、取得済みのデータやアカウント単位のキャッシュを初回表示に使う。不足分の取得は遷移先で進める。詳細は [画面遷移とキャッシュ](../../../docs/android-design.md#画面遷移とキャッシュ) を参照。
