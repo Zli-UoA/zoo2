@@ -402,7 +402,8 @@ internal class ConnectedScreenState(
     var confirmingEncryptDm by mutableStateOf<DmConfirmation?>(null)
 
     fun selectedEncryptedDmId(channels: List<Row>): String? = dmTargets.singleOrNull()?.let {
-        existingEncryptedDmId(channels + pendingDms.values, app.config.userId, it)
+        val known = channels + pendingDms.values
+        encryptedDmsByPeer(known, app.config.userId, app.encryptedChannelIds(known))[it]
     }
 
     /** 作成は選択した相手、会話設定からの切り替えは確認時の ID に固定する。 */

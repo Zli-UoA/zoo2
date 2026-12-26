@@ -166,11 +166,9 @@ internal fun channelSections(
     }
     fun encrypted(row: Row) = row.indicatesEncryption() || row.text("id") in encryptedIds
     // 共有・転送の可否を判定する前に解決する。暗号化先が対象外でも旧 DM で代替しない。
-    val encryptedPeers = joinedChannels.mapNotNullTo(mutableSetOf()) {
-        if (encrypted(it)) it.text("channel_name").directDmPeer(userId) else null
-    }
+    val encryptedPeers = encryptedDmsByPeer(channels, userId, encryptedIds)
     val active = joinedChannels.filter {
-        eligible(it) && (encrypted(it) || it.text("channel_name").directDmPeer(userId) !in encryptedPeers)
+        eligible(it) && !it.supersededDm(userId, encryptedPeers)
     }.sortedWith { left, right ->
         compareLocaleText(left.text("channel_name"), right.text("channel_name"), locale)
     }
@@ -215,17 +213,22 @@ internal fun shareChannelAvailable(channel: Row, members: List<Row>, userId: Str
     !channel.present("deleted_at") && !channel.present("archive_at") &&
         members.any { it.text("channel_id") == channel.text("id") && it.text("user_id") == userId }
 
-/**
- * 指定した相手（自分自身を含む）との既存の暗号化 1 対 1 DM がローカル一覧にあるか。
- * 退出済みの平文 DM や初回同期前は一覧に現れないため、暗号化済みと確認できる場合だけ確認を省略する。
- */
-internal fun existingEncryptedDmId(channels: List<Row>, userId: String, targetId: String): String? {
-    val (a, b) = if (userId < targetId) userId to targetId else targetId to userId
-    val encName = "edm:$a:$b"
-    return channels.firstOrNull { channel ->
-        channel.flag("is_dm") && !channel.present("deleted_at") &&
-            channel.flag("encrypted") && channel.text("channel_name") == encName
-    }?.text("id")?.takeIf { it.isNotBlank() }
+/** 同期途中は参加行や encrypted より先に edm: が届く。旧 ID の履歴もある場合は edm: を優先する。 */
+internal fun encryptedDmsByPeer(channels: List<Row>, userId: String, encryptedIds: Set<String> = emptySet()): Map<String, String> =
+    buildMap {
+        for (row in channels) {
+            val id = row.text("id")
+            if (id.isBlank() || row.present("deleted_at") || (!row.indicatesEncryption() && id !in encryptedIds)) continue
+            val name = row.text("channel_name")
+            val peer = name.directDmPeer(userId) ?: continue
+            if (peer !in this || name.startsWith("edm:", ignoreCase = true)) put(peer, id)
+        }
+    }
+
+internal fun Row.supersededDm(userId: String, encryptedDms: Map<String, String>): Boolean {
+    val peer = text("channel_name").directDmPeer(userId) ?: return false
+    val encryptedId = encryptedDms[peer] ?: return false
+    return text("id") != encryptedId
 }
 
 internal class UnreadVisit {
