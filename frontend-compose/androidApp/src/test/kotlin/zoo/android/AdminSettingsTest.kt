@@ -167,7 +167,8 @@ class AdminSettingsTest {
                 SessionTranslation(app) {
                     AndroidShell(null, dark, {}, "ja", section = TopPage.Settings) { colors ->
                         AdminContent(model, colors, TopicRegistry(listOf(ThemeTopic("dev-", "開発"))), false, users, {}) {
-                            SlackImportPanel(model, colors, platform, emptyList())
+                            SlackImportPanel(model, colors, platform, listOf(
+                                obj("id" to "1", "channel_name" to "general"), obj("id" to "2", "channel_name" to "team")))
                         }
                     }
                 }
@@ -187,6 +188,19 @@ class AdminSettingsTest {
                     ui.onNodeWithText(app.t("slackImport.title")).performClick()
                     ui.onNodeWithText(app.t("slackImport.actionSkip")).assertIsSelected()
                     capture(entry.id + if (night) "-mapping-dark" else "-mapping-light")
+                    val existing = ui.onNodeWithText(app.t("slackImport.actionExisting"))
+                    existing.performScrollTo().performClick()
+                    ui.onNodeWithText("#team").performScrollTo().performClick()
+                    existing.performScrollTo().performClick()
+                    ui.onNodeWithText("#team").assertIsSelected()
+                    val create = ui.onNodeWithText(app.t("slackImport.actionCreate"))
+                    create.performScrollTo().performClick()
+                    ui.onNode(hasSetTextAction()).performTextReplacement("new-team")
+                    val archive = ui.onNodeWithText(app.t("slackImport.archive"))
+                    archive.performScrollTo().performClick()
+                    create.performScrollTo().performClick()
+                    archive.assertIsOn()
+                    ui.onNodeWithText("new-team").assertExists()
                 }
             }
         }

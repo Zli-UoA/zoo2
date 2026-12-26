@@ -175,7 +175,7 @@ private fun MappingEditor(model: AdminSettings, colors: AndroidColors, export: R
 
 @Composable
 private fun ImportChoice(label: String, selected: Boolean, enabled: Boolean, colors: AndroidColors, choose: () -> Unit) {
-    LabeledRow(label, null, colors, Modifier.selectable(selected, enabled = enabled, role = Role.RadioButton, onClick = choose)) {
+    LabeledRow(label, null, colors, Modifier.selectable(selected, enabled = enabled, role = Role.RadioButton, onClick = { if (!selected) choose() })) {
         if (selected) UiGlyph(UiIcon.Check, colors.foreground)
     }
 }
