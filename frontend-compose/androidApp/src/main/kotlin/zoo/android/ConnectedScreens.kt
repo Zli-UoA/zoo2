@@ -885,11 +885,14 @@ internal fun ConnectedScreens(
     // チャンネル一覧は、チャンネル・メンバー・未読・ピン・スレッドが変わったときだけ作り直す（下書きの入力では作り直さない）。
     val listedChannels by session.repo.channels.channelListRows.collectAsState()
     val listedMembers by session.repo.members.channelListRows.collectAsState()
-    val notifications by key(session) { session.repo.notifications.rows.collectAsState() }
-    val mentions = remember(notifications) { unreadMentionsByChannel(notifications) }
+    val notifications = key(session) { session.repo.notifications.rows.collectAsState() }
+    // 通知の更新でほかの画面を再描画せず、一覧を表示するときだけ件数を集計する。
+    val mentions = remember(notifications) {
+        derivedStateOf(structuralEqualityPolicy()) { unreadMentionsByChannel(notifications.value) }
+    }
     val channelSections by remember(state, listedChannels, usersById, listedMembers, mentions) {
         derivedStateOf {
-            state.channelSections(listedChannels, usersById, listedMembers, includeSelfDmRow = true, mentions = mentions)
+            state.channelSections(listedChannels, usersById, listedMembers, includeSelfDmRow = true, mentions = mentions.value)
         }
     }
     val conversationTitle = remember(state, channel, pendingDm, usersById, listedMembers, env.locale) {
@@ -1068,7 +1071,7 @@ internal fun ConnectedScreens(
         state.overlay in setOf("theme", "language", "notifications", "search-engine", "navigation-cache", "attachment-cache", "call-audio") -> state.settingsDetail(env, notificationOptions)
         searching -> state.searchScreen(usersById, channels, memberships)
         route == "/home" -> homeScreen()
-        route == "/notifications" -> state.inbox.screen(notifications, state.followResponses)
+        route == "/notifications" -> state.inbox.screen(notifications.value, state.followResponses)
         route == "/bubble" -> AndroidScreen.Bubble(bubbles.map { state.entry(it, usersById) }, InputState(bubbleDraft, live = true, characterLimit = 1000), bubbleParticipants.map { it.title })
         route == "/settings" -> AndroidScreen.Settings(state.settings(env, fullScreenAllowed))
         channel != null && (threadRoot != null || deletedRoot) -> {
