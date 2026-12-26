@@ -175,6 +175,15 @@ internal class AndroidPlatform(
     private val prefs = context.getSharedPreferences("preferences", 0)
     private fun accountPreferenceKey(key: String) = "$base:$userId:$key"
 
+    private val translationKey = accountPreferenceKey("zoo:labs:v1:messageTranslation")
+    override var messageTranslationEnabled by mutableStateOf(prefs.all[translationKey] == true)
+        private set
+
+    fun enableMessageTranslation(enabled: Boolean) {
+        messageTranslationEnabled = enabled
+        prefs.edit().putBoolean(translationKey, enabled).apply()
+    }
+
     var navigationCacheLimit by mutableIntStateOf(prefs.getInt("navigation-cache-limit", 8).takeIf {
         it in navigationCacheLimits
     } ?: 8)

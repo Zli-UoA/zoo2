@@ -20,22 +20,25 @@ internal class MessageTranslation(
     val load: suspend () -> String?,
 )
 
+internal enum class TranslationVisibility { Idle, Expanded, Collapsed }
+
 internal class TranslationDisplay {
-    var expanded by mutableStateOf<Boolean?>(null)
+    var visibility by mutableStateOf(TranslationVisibility.Idle)
+    fun show() { visibility = TranslationVisibility.Expanded }
 }
 
 @Composable
 internal fun TranslationBelowBody(entry: TimelineItem, translation: MessageTranslation, display: TranslationDisplay, colors: AndroidColors) {
     val suggestion by produceState(false, entry.body, translation.target) { value = translation.suggest() }
     var text by remember(translation.version, translation.target, entry.body) { mutableStateOf<String?>(null) }
-    when (display.expanded) {
-        null -> if (suggestion) TranslationLink(androidLabel("translation.suggest", "翻訳する"), colors) { display.expanded = true }
-        false -> TranslationLink(androidLabel("translation.showTranslation", "翻訳を表示"), colors) { display.expanded = true }
-        true -> {
+    when (display.visibility) {
+        TranslationVisibility.Idle -> if (suggestion) TranslationLink(androidLabel("translation.suggest", "翻訳する"), colors) { display.show() }
+        TranslationVisibility.Collapsed -> TranslationLink(androidLabel("translation.showTranslation", "翻訳を表示"), colors) { display.show() }
+        TranslationVisibility.Expanded -> {
             LaunchedEffect(translation.version, translation.target, entry.body) {
                 if (text == null) {
                     text = translation.load()
-                    if (text == null) display.expanded = null
+                    if (text == null) display.visibility = TranslationVisibility.Idle
                 }
             }
             val result = text
@@ -48,7 +51,7 @@ internal fun TranslationBelowBody(entry: TimelineItem, translation: MessageTrans
                     EntryBody(result, colors.foreground, entryTextSize, entry.emoji, mentionColors = colors)
                     Text(androidLabel("translation.attribution", "PLaMo 3 Translate による翻訳"),
                         color = colors.secondary, fontSize = metadataTextSize)
-                    TranslationLink(androidLabel("translation.showOriginal", "原文を表示"), colors) { display.expanded = false }
+                    TranslationLink(androidLabel("translation.showOriginal", "原文を表示"), colors) { display.visibility = TranslationVisibility.Collapsed }
                 }
             }
         }
@@ -95,7 +98,7 @@ internal fun DraftTranslationButtons(
             draft.restore(original)
         })
     }
-    if (controls.menu) ActionSheet(colors, { controls.menu = false }) {
+    if (controls.menu) ActionSheet(colors, { controls.menu = false }, skipPartial = true) {
         Column(Modifier.fillMaxWidth().verticalScroll(rememberScrollState()).padding(bottom = PopupDesign.inset)) {
             Text(androidLabel("translation.translateDraftTo", "翻訳する言語"), Modifier.padding(horizontal = PopupDesign.inset),
                 color = colors.secondary, fontWeight = AndroidWeights.emphasis)

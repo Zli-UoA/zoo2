@@ -1931,7 +1931,7 @@ private fun Timeline(
                     val confirmed = entry.delivery == null
                     val translation = entry.translation.takeIf { confirmed && !posts }
                     val display = translation?.let { remember(entry.id) { TranslationDisplay() } }
-                    val translate: (() -> Unit)? = display?.let { { it.expanded = true } }
+                    val translate: (() -> Unit)? = display?.let { it::show }
                     if (menuId == entry.id) {
                         EntryActionSheet(
                             entry = entry,
@@ -2132,7 +2132,6 @@ private fun Timeline(
             if (endAnchor) item(ConversationEndKey) {}
         }
     }
-
 }
 
 @OptIn(ExperimentalFoundationApi::class)

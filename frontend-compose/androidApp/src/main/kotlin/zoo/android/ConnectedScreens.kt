@@ -255,6 +255,14 @@ internal fun ConnectedScreens(
     // 暗号ストアが変わったら（解錠、鍵の受信、鍵バックアップの取り込み）、表示中の行を復号し直す。
     val encryption = platform.messageEncryption
     val cryptoChanges by (encryption?.changes ?: remember { kotlinx.coroutines.flow.MutableStateFlow(0L) }).collectAsState()
+    val canTranslate = if (channelId != null && platform.messageTranslationEnabled && env.visible && env.online && !encrypted) {
+        val records by remember(session) { session.encryptionRecords() }.collectAsState(session.currentEncryptionRecords)
+        val synced by session.repo.channels.connectionRows.collectAsState()
+        val ciphertext by session.repo.linkedMessages.channelsWithCiphertext.collectAsState()
+        records == EncryptionRecords.Loaded && synced != null && channelId !in ciphertext &&
+            session.translations.available(channelId)
+    } else false
+    val detector = remember(session) { TranslationDetector() }
     fun entry(row: Row, decrypted: DecryptedBody?): TimelineItem {
         val data = if (decrypted != null) JsonObject(row + ("content" to JsonPrimitive(decrypted.body.orEmpty()))) else row
         val item = state.entry(data, usersById,
@@ -263,6 +271,14 @@ internal fun ConnectedScreens(
         val allowlist = decrypted?.mentions?.let { zoo.allowedMentionNames(it, usersById) }
         val entry = encryptedEntry(item, row, decrypted, encrypted, session::t)
         return entry.copy(
+            translation = if (canTranslate && decrypted == null && row.text("channel_id") == channelId &&
+                !row.present("epoch") && !row.present("ciphertext") && !entry.richContent.hidesBody && entry.body.isNotBlank()) {
+                val target = translationTarget(env.locale)
+                MessageTranslation(row.text("updated_at"), target, suggest = {
+                    row.text("user_id") != session.config.userId && !translationTooLong(entry.body) &&
+                        detector.suggest(entry.id, entry.body, target)
+                }, load = { session.translations.message(row, target) })
+            } else null,
             canForward = channel != null && forwardChannelAvailable(channel, encrypted) &&
                 !row.present("ciphertext") && !row.present("epoch") && !row.present("deleted_at"),
             allowedMentions = allowlist,
@@ -322,7 +338,7 @@ internal fun ConnectedScreens(
         }
     }
     LaunchedEffect(state, rows) { state.forgetSearchPreviews(rows) }
-    val messageEntries = remember(displayedOrder, usersById, encrypted, channel, canPost, decryptedEntries, session.workspaceEmojis, env.locale) {
+    val messageEntries = remember(displayedOrder, usersById, encrypted, channel, canPost, canTranslate, decryptedEntries, session.workspaceEmojis, env.locale) {
         displayedOrder.map { row ->
             val decrypted = if (row.present("ciphertext"))
                 decryptedEntries[row] ?: DecryptedBody(notice = "common.loading")
@@ -1104,7 +1120,7 @@ internal fun ConnectedScreens(
             state.withOutgoing("$channelId:$currentThread", thread.drop(1)),
             state.input("$channelId:$currentThread", canReplyInThread,
                 rememberMentionCandidates(users, channelMembers),
-                sensitiveChannel = channel.flag("is_nsfw"), notices = recipientLines, typing = typingLine), threadFocus,
+                sensitiveChannel = channel.flag("is_nsfw"), notices = recipientLines, typing = typingLine, canTranslate = canTranslate), threadFocus,
             focusRequest = focusRequest.takeIf { threadFocus != null },
             historicalWindow = viewingHistory != null,
             lockedTitle = channel.flag("is_dm") && encrypted,
@@ -1121,7 +1137,7 @@ internal fun ConnectedScreens(
         channel != null -> AndroidScreen.Conversation(channelId.orEmpty(), conversationTitle, channel.text("description"),
             conversationMessages, if (viewingUnreadWindow) InputState() else state.input(channelId.orEmpty(), canPost,
                 rememberMentionCandidates(users, channelMembers),
-                sensitiveChannel = channel.flag("is_nsfw"), notices = recipientLines, typing = typingLine),
+                sensitiveChannel = channel.flag("is_nsfw"), notices = recipientLines, typing = typingLine, canTranslate = canTranslate),
             lockedTitle = channel.flag("is_dm") && encrypted,
             canCall = navigation.conversation == null && !channel.present("archive_at") && env.online && call == null && !encrypted &&
                 (!channel.flag("is_dm") || member),

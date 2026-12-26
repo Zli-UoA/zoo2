@@ -1269,7 +1269,9 @@ class AndroidSamplesTest {
             AndroidScreens(AndroidScreen.Conversation("dev", "開発", "", listOf(entry), InputState(draft, translation = translation)),
                 dark, foreground = true, dispatch = {}, language = "ja") { _, _ -> }
         }
-        ui.onNodeWithText("翻訳する").performClick()
+        ui.onNodeWithText("翻訳する").assertIsDisplayed()
+        ui.onNodeWithTag("timeline-entry-meeting").performTouchInput { longClick() }
+        ui.onNodeWithText("翻訳").performClick()
         ui.onNodeWithText("明日は10時に集まりましょう。").assertIsDisplayed()
         for (night in listOf(false, true)) {
             ui.runOnIdle { dark = night }

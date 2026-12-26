@@ -22,6 +22,75 @@ import zoo.android.ui.*
 @Config(sdk = [35])
 @OptIn(kotlinx.coroutines.ExperimentalCoroutinesApi::class)
 class SlowComposerTest {
+    @Test fun translationDoesNotReplaceADraftEditedBackToTheSameText() = runTest {
+        val held = CompletableDeferred<Unit>()
+        var requests = 0
+        val http = HttpClient(MockEngine) {
+            engine {
+                dispatcher = StandardTestDispatcher(testScheduler)
+                addHandler { request ->
+                    when {
+                        request.url.encodedPath == "/api/shapes/channels" && request.url.parameters["offset"] == "-1" ->
+                            respond("""[{"key":"c","value":{"id":"c","encrypted":false},"headers":{"operation":"insert"}},
+                                {"headers":{"control":"up-to-date"}}]""", headers = headersOf(
+                                "electric-handle" to listOf("rooms"), "electric-offset" to listOf("1_0"),
+                                "electric-cursor" to listOf("1"), "electric-schema" to listOf("{}"),
+                                "content-type" to listOf("application/json")))
+                        request.url.encodedPath == "/api/translate" -> {
+                            requests++
+                            held.await()
+                            respond("""{"data":{"translated_text":"Hello","target_lang":"en"},"txid":null}""")
+                        }
+                        else -> kotlinx.coroutines.awaitCancellation()
+                    }
+                }
+            }
+        }
+        val activity = Robolectric.buildActivity(Activity::class.java).setup().get()
+        val config = zoo.Config("https://zoo.test", "/api/shapes", "me", false)
+        val platform = testAndroidPlatform(activity, http, config)
+        val transport = object : Platform by platform {
+            override suspend fun headers() = emptyMap<String, String>()
+            override suspend fun readEncryptionHistory(key: String): String? = null
+            override suspend fun readCache(key: String): String? = null
+            override suspend fun writeCache(key: String, value: String) {}
+        }
+        val session = Session(Repository(config, transport, http, backgroundScope), backgroundScope, Environment())
+        val phone = AndroidPhoneHost(activity, session, http) {}
+        val state = ConnectedScreenState(session, platform, phone.controller)
+        try {
+            state.navigation.navigate("/channels/c")
+            val channel = obj("id" to "c")
+            val input = state.input("c", true, canTranslate = true)
+            val screen = AndroidScreen.Conversation("c", "dev", "", emptyList(), input)
+            fun dispatch(action: AndroidUiAction) = state.dispatch(action, screen, channel, emptyList(), null, null) {}
+            assertFalse(platform.messageTranslationEnabled)
+            dispatch(AndroidUiAction.Toggle("messageTranslation", true))
+            assertTrue(testAndroidPlatform(activity, http, config).messageTranslationEnabled)
+            assertFalse(testAndroidPlatform(activity, http, config.copy(userId = "bob")).messageTranslationEnabled)
+            session.requirePlaintextChannel("c")
+            runCurrent()
+            dispatch(AndroidUiAction.TextChanged("こんにちは"))
+            val job = launch { assertNull(input.current().translation!!.translate(DraftTarget.English)) }
+            runCurrent()
+            assertEquals(1, requests)
+            dispatch(AndroidUiAction.TextChanged("別の文"))
+            dispatch(AndroidUiAction.TextChanged("こんにちは"))
+            held.complete(Unit)
+            job.join()
+            assertEquals("こんにちは", input.current().text)
+            input.current().translation!!.translate(DraftTarget.English)
+            assertEquals("Hello", input.current().text)
+            input.current().translation!!.restore("こんにちは")
+            assertEquals("こんにちは", input.current().text)
+        } finally {
+            state.close()
+            phone.close()
+            session.close()
+            http.close()
+        }
+    }
+
     @Test fun subsequentHomeDraftsAreIndependentOfHeldAcknowledgements() = runTest {
         val held = CompletableDeferred<Unit>()
         val writes = mutableListOf<JsonObject>()
