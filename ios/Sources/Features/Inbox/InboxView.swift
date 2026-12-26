@@ -1,5 +1,11 @@
 import SwiftUI
 
+func inboxPreviewText(_ content: String) -> String {
+    // URL の途中で切れないよう、通常リンクとサイレントリンクをラベルにしてから抜粋する。
+    let text = content.contains("](") ? MfmDocument(content).nodes.map(\.plainText).joined() : content
+    return text.isEmpty ? "添付ファイルまたはアプリのメッセージ" : String(text.prefix(280))
+}
+
 struct InboxView: View {
     let store: InboxStore
     let workspace: WorkspaceStore
@@ -276,7 +282,7 @@ private struct InboxCard: View {
     }
 
     private func preview(_ content: String) -> some View {
-        Text(content.isEmpty ? "添付ファイルまたはアプリのメッセージ" : String(content.prefix(280)))
+        Text(inboxPreviewText(content))
             .font(.subheadline).foregroundStyle(.primary).lineLimit(3)
     }
 

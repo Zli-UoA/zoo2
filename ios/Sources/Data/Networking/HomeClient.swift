@@ -1,8 +1,18 @@
 import Foundation
 
+struct RemoteAccount: Decodable, Sendable {
+    let id: String
+    let user_name: String
+    let display_name: String
+    let summary: String
+    let emojis: [HomeEmoji]?
+    var avatar: HomeAvatar? = nil
+}
+
 /// ホーム（ActivityPub）のタイムラインの取得。Web・Android と同じ `/api/home` を使う。
 @MainActor
 protocol HomeClient: Sendable {
+    func remoteAccount(actor: String) async throws -> RemoteAccount
     /// 先頭（`before` が `nil`）または `before` より前の 50 件。
     func homeTimeline(_ timeline: HomeTimelineKind, before: String?) async throws -> [HomePost]
     /// 表示中の行（最大 100 件）の編集・削除・公開範囲の変更を、1 回の要求で確かめる。
@@ -10,6 +20,11 @@ protocol HomeClient: Sendable {
 }
 
 extension NativeChatClient {
+    func remoteAccount(actor: String) async throws -> RemoteAccount {
+        let data = try await api.data("api/activitypub/accounts", query: ["actor": actor])
+        return try JSONDecoder().decode(RemoteAccount.self, from: data)
+    }
+
     func homeTimeline(_ timeline: HomeTimelineKind, before: String?) async throws -> [HomePost] {
         var query = ["timeline": timeline.rawValue]
         if let before { query["before"] = before }

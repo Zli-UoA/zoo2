@@ -297,6 +297,10 @@ struct RemoteImageTests {
         clock.advance(31)
         await store.load(emoji, policy: .reactionEmoji)
         #expect(requests.withLock { $0 } == 1)
+        clock.advance(269)
+        await store.watch([emoji: state], policy: .reactionEmoji)
+        #expect(requests.withLock { $0 } == 2)
+        #expect(waits.isEmpty)
     }
 
     @Test("連合アバターの404と絵文字の一時障害は表示中に復帰する", arguments: [404, 429, 502, -1])
@@ -739,6 +743,32 @@ struct RemoteImageTests {
         await store.load(url)
         #expect(displayed.image != nil)
         #expect(store.state(for: url) === displayed)
+    }
+
+    @Test("消失した画像とデコード不能な画像は監視を終了し、再表示でも取得を繰り返さない", arguments: [404, 410, 502, 200])
+    func permanentImageFailure(status: Int) async throws {
+        let folder = try folder()
+        defer { withExtendedLifetime(folder) {} }
+        let harness = try ChatHarness()
+        defer { harness.close() }
+        let clock = Clock(), requests = Mutex(0)
+        harness.stub { _ in
+            requests.withLock { $0 += 1 }
+            let body = status == 502 ? #"{"code":"unsupported_federated_image"}"# : "invalid"
+            return (status, [:], Data(body.utf8))
+        }
+        let store = RemoteImageStore(namespace: "利用者", disk: RemoteImageDiskCache(directory: folder.url),
+                                     session: harness.api.transport.session, uptime: { clock.uptime }, sleep: { _ in
+                                         Issue.record("恒久エラーの再試行を予約した")
+                                         throw CancellationError()
+                                     })
+        defer { store.close() }
+        let state = store.state(for: url)
+        await store.watch([url: state], policy: .stored)
+        clock.advance(600)
+        await store.load(url)
+        #expect(state.lastLoadFailed)
+        #expect(requests.withLock { $0 } == 1)
     }
 
     @Test("不正画像・過大応答・302応答・エラー応答を保存しない", arguments: ["invalid", "large", "redirect", "failure"])

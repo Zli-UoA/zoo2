@@ -4,6 +4,7 @@ import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.selection.toggleable
 import androidx.compose.material3.Checkbox
 import androidx.compose.material3.Text
@@ -19,12 +20,12 @@ import zoo.android.ui.*
 @Composable
 internal fun AdminRoute(page: AdminPage, app: Session, visible: Boolean, platform: AndroidPlatform, registry: ThemeTopicRegistry,
     topics: TopicRegistry?, users: List<Row>, channels: List<Row>, back: () -> Unit, navigate: (TopPage) -> Unit) {
-    if (!app.canAdminister || (page == AdminPage.Timeline && !app.env.homeVisible)) return
+    if (!app.canAdminister) return
     val scope = rememberCoroutineScope()
     val model = remember(app, page) { AdminSettings(page, app, platform, registry, scope) }
     val active = app.env.online && visible
     LaunchedEffect(model, active, model.revision, model.upload?.completed) { if (active) model.load() }
-    AndroidShell(null, app.env.dark, navigate, app.env.locale, section = TopPage.Settings) { colors ->
+    AndroidShell(null, app.env.dark, navigate, app.env.locale, section = TopPage.Settings, settingsSurface = true) { colors ->
         AdminContent(model, colors, topics, registry.failed.value, users, back) {
             SlackImportPanel(model, colors, platform, channels)
         }
@@ -39,53 +40,54 @@ internal fun AdminContent(model: AdminSettings, colors: AndroidColors, topics: T
     val mapping = page == AdminPage.Slack && model.mapping != null
     val goBack: () -> Unit = if (mapping) ({ model.selectedImport = null }) else back
     if (mapping) androidx.activity.compose.BackHandler(onBack = goBack)
-    PageHeader(page.title { app.t(it) }, colors, onBack = goBack) {
+    SettingsFrame(page.title { app.t(it) }, colors, onBack = goBack, actions = {
         UiIconButton(UiIcon.Refresh, app.t("attachments.retry"), colors.foreground, model::refresh, enabled = model.canRefresh)
-    }
-    Text(app.t("settings.scopeWorkspace"), Modifier.padding(horizontal = SettingsDesign.inset), color = colors.secondary)
-    val error = model.failure ?: when {
-        page == AdminPage.Topics && topicsFailed -> "common.writeError"
-        !app.env.online -> "apps.actionError"
-        else -> null
-    }
-    if (error != null) Text(app.t(error), Modifier.padding(horizontal = SettingsDesign.inset), color = colors.destructive)
-    if (model.upload?.running == true) Text(app.t("slackImport.uploading"), Modifier.padding(horizontal = SettingsDesign.inset), color = colors.secondary)
-    if (model.loading || model.writing) Text(app.t("common.loading"), Modifier.padding(horizontal = SettingsDesign.inset), color = colors.secondary)
-    val data = model.data
-    when (page) {
-        AdminPage.Roles -> RoleList(model, colors, users)
-        AdminPage.Topics -> if (topics != null) TopicEditor(model, colors, topics.topics)
-        AdminPage.Slack -> slack()
-        AdminPage.SharedSip -> Unit // PhoneController が管理する専用画面。
-        else -> if (data != null) when (page) {
-            AdminPage.Defaults -> DefaultChannels(model, colors, data.jsonObject)
-            AdminPage.Apps -> AppApproval(model, colors, data.rows())
-            else -> LazyColumn(Modifier.fillMaxSize().imePadding(), contentPadding = PaddingValues(SettingsDesign.inset),
-                verticalArrangement = Arrangement.spacedBy(SettingsDesign.gap)) {
-                when (page) {
-                    AdminPage.Posting -> item {
-                        Text(app.t("appPostingSettings.description"), color = colors.secondary)
-                        AdminToggle(app.t("appPostingSettings.toggle"), data.jsonObject.flag("unjoined_posts_enabled"), colors, !model.busy) {
-                            model.save(obj("unjoined_posts_enabled" to it))
-                        }
-                    }
-                    AdminPage.Timeline -> item {
-                        if (!data.jsonObject.flag("can_manage")) {
-                            Text(app.t("common.errors.forbidden"), color = colors.destructive)
-                        } else {
-                            val original = data.jsonObject.text("ltl_channel_pattern")
-                            var pattern by remember(original) { mutableStateOf(original) }
-                            Text(app.t("home.ruleHint"), color = colors.secondary)
-                            LabeledField(app.t("home.channelRule"), pattern, colors, enabled = !model.busy) { pattern = it }
-                            if (pattern.length > 200) Text(app.t("common.errors.badRequest"), color = colors.destructive)
-                            FormActions(model, colors, pattern != original && pattern.length <= 200, { pattern = original }) {
-                                model.save(obj("ltl_channel_pattern" to pattern))
+    }) {
+        Text(app.t("settings.scopeWorkspace"), Modifier.padding(horizontal = SettingsDesign.inset), color = colors.secondary)
+        val error = model.failure ?: when {
+            page == AdminPage.Topics && topicsFailed -> "common.writeError"
+            !app.env.online -> "apps.actionError"
+            else -> null
+        }
+        if (error != null) Text(app.t(error), Modifier.padding(horizontal = SettingsDesign.inset), color = colors.destructive)
+        if (model.upload?.running == true) Text(app.t("slackImport.uploading"), Modifier.padding(horizontal = SettingsDesign.inset), color = colors.secondary)
+        if (model.loading || model.writing) Text(app.t("common.loading"), Modifier.padding(horizontal = SettingsDesign.inset), color = colors.secondary)
+        val data = model.data
+        when (page) {
+            AdminPage.Roles -> RoleList(model, colors, users)
+            AdminPage.Topics -> if (topics != null) TopicEditor(model, colors, topics.topics)
+            AdminPage.Slack -> slack()
+            AdminPage.SharedSip -> Unit // PhoneController が管理する専用画面。
+            else -> if (data != null) when (page) {
+                AdminPage.Defaults -> DefaultChannels(model, colors, data.jsonObject)
+                AdminPage.Apps -> AppApproval(model, colors, data.rows())
+                else -> LazyColumn(Modifier.fillMaxSize().imePadding(), contentPadding = PaddingValues(SettingsDesign.inset),
+                    verticalArrangement = Arrangement.spacedBy(SettingsDesign.gap)) {
+                    when (page) {
+                        AdminPage.Posting -> item {
+                            Text(app.t("appPostingSettings.description"), color = colors.secondary)
+                            AdminToggle(app.t("appPostingSettings.toggle"), data.jsonObject.flag("unjoined_posts_enabled"), colors, !model.busy) {
+                                model.save(obj("unjoined_posts_enabled" to it))
                             }
                         }
-                    }
-                    AdminPage.Integrations -> {
-                        if (data.rows().isEmpty()) item { Text(app.t("integrationStatus.empty"), color = colors.secondary) }
-                        items(data.rows()) { integration -> IntegrationStatus(app, colors, integration) }
+                        AdminPage.Timeline -> item {
+                            if (!data.jsonObject.flag("can_manage")) {
+                                Text(app.t("common.errors.forbidden"), color = colors.destructive)
+                            } else {
+                                val original = data.jsonObject.text("ltl_channel_pattern")
+                                var pattern by remember(original) { mutableStateOf(original) }
+                                Text(app.t("home.ruleHint"), color = colors.secondary)
+                                LabeledField(app.t("home.channelRule"), pattern, colors, enabled = !model.busy) { pattern = it }
+                                if (pattern.length > 200) Text(app.t("common.errors.badRequest"), color = colors.destructive)
+                                FormActions(model, colors, pattern != original && pattern.length <= 200, { pattern = original }) {
+                                    model.save(obj("ltl_channel_pattern" to pattern))
+                                }
+                            }
+                        }
+                        AdminPage.Integrations -> {
+                            if (data.rows().isEmpty()) item { Text(app.t("integrationStatus.empty"), color = colors.secondary) }
+                            items(data.rows()) { integration -> IntegrationStatus(app, colors, integration) }
+                        }
                     }
                 }
             }
@@ -95,7 +97,9 @@ internal fun AdminContent(model: AdminSettings, colors: AndroidColors, topics: T
 
 @Composable
 internal fun AdminToggle(title: String, value: Boolean, colors: AndroidColors, enabled: Boolean, change: (Boolean) -> Unit) {
-    LabeledRow(title, null, colors, Modifier.toggleable(value, enabled = enabled, role = Role.Switch, onValueChange = change)) {
+    LabeledRow(title, null, colors, Modifier.settingsSegment(colors)
+        .toggleable(value, enabled = enabled, role = Role.Switch, onValueChange = change)
+        .heightIn(min = SettingsDesign.rowHeight), titleWeight = AndroidWeights.label) {
         SettingsSwitch(value, onCheckedChange = null, enabled = enabled)
     }
 }
@@ -152,14 +156,16 @@ private fun DefaultChannels(model: AdminSettings, colors: AndroidColors, data: R
         Text(app.t("defaultChannels.description"), color = colors.secondary)
         if (channels.isEmpty()) Text(app.t("defaultChannels.empty"), color = colors.secondary)
         if (selected.size >= 100) Text(app.t("defaultChannels.limit"), color = colors.secondary)
-        LazyColumn(Modifier.weight(1f)) {
-            items(channels, key = { it.text("id") }) { channel ->
+        LazyColumn(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(SettingsDesign.segmentGap)) {
+            itemsIndexed(channels, key = { _, channel -> channel.text("id") }) { index, channel ->
                 val id = channel.text("id")
                 val enabled = !model.busy && (id in selected || selected.size < 100)
                 LabeledRow("#" + channel.text("channel_name"), null, colors,
-                    Modifier.toggleable(id in selected, enabled = enabled, role = Role.Checkbox) {
-                        selected = if (it) selected + id else selected - id
-                    }) { Checkbox(id in selected, null, enabled = enabled) }
+                    Modifier.settingsSegment(colors, first = index == 0, last = index == channels.lastIndex)
+                        .toggleable(id in selected, enabled = enabled, role = Role.Checkbox) {
+                            selected = if (it) selected + id else selected - id
+                        }.heightIn(min = SettingsDesign.rowHeight),
+                    titleWeight = AndroidWeights.label) { Checkbox(id in selected, null, enabled = enabled) }
             }
         }
         FormActions(model, colors, selected != original, { selected = original }) {
@@ -231,7 +237,9 @@ private fun AppApproval(model: AdminSettings, colors: AndroidColors, apps: List<
         items(apps, key = { it.text("id") }) { row ->
             val id = row.text("id")
             LabeledRow(row.text("name"), app.t("apps.status." + row.text("status")), colors,
-                Modifier.clickable(enabled = !model.busy, role = Role.Button) { selectedId = if (selectedId == id) null else id }) {
+                Modifier.settingsSegment(colors)
+                    .clickable(enabled = !model.busy, role = Role.Button) { selectedId = if (selectedId == id) null else id }
+                    .heightIn(min = SettingsDesign.rowHeight), titleWeight = AndroidWeights.label) {
                 UiGlyph(UiIcon.ExpandMore, colors.secondary)
             }
             if (selected != null && selected.text("id") == id) {
@@ -294,8 +302,7 @@ internal fun ObserveAdminRole(app: Session, state: ConnectedScreenState, route: 
         if (active) app.refreshAdmins()
     }
     val forbidden = state.overlay?.startsWith("admin") == true && (!app.canAdminister || route != "/settings")
-    LaunchedEffect(state, forbidden, env.homeVisible) {
+    LaunchedEffect(state, forbidden) {
         if (forbidden) state.overlay = null
-        else if (!env.homeVisible && state.overlay == AdminPage.Timeline.id) state.overlay = "admin"
     }
 }

@@ -29,6 +29,7 @@ export interface HomeQuote {
   post: {
     id: string;
     remote?: boolean;
+    user_id?: string;
     content: string;
     user_name: string;
     display_name: string;
@@ -95,6 +96,7 @@ function QuoteCard({ quote }: { quote: HomeQuote }) {
           </QuotePostLink>
           <HomePostContent
             content={post.content}
+            remoteActor={post.remote ? post.user_id : undefined}
             emojis={post.emojis}
             media={post.media}
             previewLinks={false}
@@ -120,6 +122,7 @@ function QuoteCard({ quote }: { quote: HomeQuote }) {
 /** The same MFM, emoji and link rendering in Home and public profiles. */
 export const HomePostContent = memo(function HomePostContent({
   content,
+  remoteActor,
   emojis,
   media = [],
   attachments = [],
@@ -128,6 +131,7 @@ export const HomePostContent = memo(function HomePostContent({
   excludePreviewUrl,
 }: {
   content: string;
+  remoteActor?: string;
   emojis?: CustomEmoji[];
   media?: HomeMedia[];
   attachments?: AttachmentMetadata[];
@@ -151,7 +155,9 @@ export const HomePostContent = memo(function HomePostContent({
         : content;
   return (
     <div className="mfm-body mt-2 whitespace-pre-wrap break-words wrap-anywhere text-sm leading-relaxed">
-      {body.trim() ? <ActivityPubContent text={body} emojis={emojis} /> : null}
+      {body.trim() ? (
+        <ActivityPubContent text={body} emojis={emojis} remoteActor={remoteActor} />
+      ) : null}
       {previewLinks ? (
         <LinkPreviews
           content={body}

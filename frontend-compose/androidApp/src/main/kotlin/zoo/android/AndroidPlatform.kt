@@ -1,6 +1,7 @@
 package zoo.android
 
 import zoo.android.ui.NavigationTabs
+import zoo.android.ui.TopPage
 import android.content.ActivityNotFoundException
 import android.content.pm.PackageManager
 import android.content.Context
@@ -111,21 +112,31 @@ private fun readSavedHomeForAccount(context: android.content.Context, account: S
 
 internal const val instanceColorsCacheKey = "activitypub-instance-colors"
 
-/**
- * 「ホームを表示」の保存先（端末共通の `preferences`）。既定は true。キーは iOS の UserDefaults・Web の localStorage とそろえる。
- */
-internal const val HOME_VISIBLE_PREFERENCE = "zoo.home.visible"
+/** 旧 Android の「ホームを表示」。非表示タブへの初回移行で読み取り、消去する。 */
+private const val LEGACY_HOME_VISIBLE_PREFERENCE = "zoo.home.visible"
 
-internal fun homeVisible(context: android.content.Context): Boolean =
-    context.getSharedPreferences("preferences", android.content.Context.MODE_PRIVATE).getBoolean(HOME_VISIBLE_PREFERENCE, true)
-
+@Synchronized
 internal fun android.content.SharedPreferences.navigationTabs(): NavigationTabs {
     val values = all
-    return NavigationTabs.restore(
+    val hidden = (values["navigation-hidden"] as? Set<*>)?.filterIsInstance<String>()?.toSet().orEmpty()
+    val tabs = NavigationTabs.restore(
         values["navigation-order"] as? String,
-        (values["navigation-hidden"] as? Set<*>)?.filterIsInstance<String>()?.toSet().orEmpty(),
+        hidden,
         values["navigation-start"] as? String,
     )
+    if (LEGACY_HOME_VISIBLE_PREFERENCE !in values) return tabs
+    val editor = edit().remove(LEGACY_HOME_VISIBLE_PREFERENCE)
+    if (values[LEGACY_HOME_VISIBLE_PREFERENCE] != false) {
+        editor.apply()
+        return tabs
+    }
+    val migrated = tabs.copy(hidden = tabs.hidden + TopPage.Home)
+    val start = migrated.initial()
+    // 旧設定の消去とタブの移行を同じ編集にまとめる。
+    editor.putStringSet("navigation-hidden", hidden + TopPage.Home.name)
+    if (start != migrated.start) editor.putString("navigation-start", start.name)
+    editor.apply()
+    return migrated.copy(start = start)
 }
 
 private fun readInstanceColors(context: android.content.Context, account: ShareAccount): Map<String, Int> {
@@ -235,7 +246,6 @@ internal class AndroidPlatform(
         reducedMotion = reducedMotion(),
         swipeReply = prefs.getBoolean("swipe-reply", true),
         operationHaptics = prefs.getBoolean("operation-haptics", true),
-        homeVisible = prefs.getBoolean(HOME_VISIBLE_PREFERENCE, true),
     ))
         private set
 
@@ -656,9 +666,6 @@ internal class AndroidPlatform(
                 updateInteraction("operation-haptics", !env.operationHaptics)
                 if (env.operationHaptics) screen.activity.window.decorView.performHapticFeedback(android.view.HapticFeedbackConstants.CLOCK_TICK)
             }
-            name == "toggleHomeVisible" -> {
-                updateInteraction(HOME_VISIBLE_PREFERENCE, !env.homeVisible)
-            }
             name.startsWith("open:") -> open(name.removePrefix("open:"))
             name.startsWith("theme:") -> {
                 val theme = name.removePrefix("theme:")
@@ -689,7 +696,6 @@ internal class AndroidPlatform(
         prefs.edit().putBoolean(key, enabled).apply()
         env = when (key) {
             "swipe-reply" -> env.copy(swipeReply = enabled)
-            HOME_VISIBLE_PREFERENCE -> env.copy(homeVisible = enabled)
             else -> env.copy(operationHaptics = enabled)
         }
     }

@@ -15,26 +15,36 @@ fn https(value: &str) -> bool {
 }
 // Actor icons share the bounded, DNS-pinned image proxy/cache used by custom emoji.
 pub(super) fn avatar(value: &Value) -> Option<Value> {
-    let image = first_image(value)?;
-    let url = image["url"].as_str()?;
-    let image_id = image_id(url.as_bytes());
-    Some(json!({"url":url,"image_id":image_id}))
+    let (_, url) = first_image(value)?;
+    Some(image_descriptor(url))
 }
+
+fn image_descriptor(url: &str) -> Value {
+    json!({"url":url,"image_id":image_id(url.as_bytes())})
+}
+
 fn image_id(input: &[u8]) -> String {
     openssl::sha::sha256(input)
         .iter()
         .map(|b| format!("{b:02x}"))
         .collect()
 }
-fn first_image(value: &Value) -> Option<&Value> {
+fn first_image(value: &Value) -> Option<(&Value, &str)> {
     let values = value
         .as_array()
         .map(Vec::as_slice)
         .unwrap_or_else(|| std::slice::from_ref(value));
-    values
-        .iter()
-        .take(8)
-        .find(|image| image["url"].as_str().is_some_and(https))
+    values.iter().take(8).find_map(|image| {
+        let url = &image["url"];
+        url.as_array()
+            .map(Vec::as_slice)
+            .unwrap_or_else(|| std::slice::from_ref(url))
+            .iter()
+            .take(8)
+            .filter_map(|v| v.as_str().or_else(|| v["href"].as_str()))
+            .find(|url| https(url))
+            .map(|url| (image, url))
+    })
 }
 testable! {
 fn note_media(ports: &dyn Media, note: &Value) -> Vec<Value> {
@@ -478,8 +488,8 @@ fn tags(value: &Value) -> Vec<Value> {
                 format!(":{name}:")
             };
             shortcode(&name)?;
-            let icon = first_image(&tag["icon"])?;
-            let mut descriptor = avatar(icon)?;
+            let (icon, url) = first_image(&tag["icon"])?;
+            let mut descriptor = image_descriptor(url);
             descriptor["name"] = json!(name);
             descriptor["id"] = json!(tag["id"].as_str().filter(|v| https(v)));
             for key in ["width", "height"] {
@@ -1124,24 +1134,243 @@ fn note_content(note: &Value) -> Result<String, AppError> {
 }
 }
 
+// Keep only text and the context needed by the clients' MFM mention parsers.
+// Tokenize before decoding entities so escaped markup never becomes a tag.
+#[derive(Default)]
+struct HtmlText {
+    text: String,
+    anchor: Option<(usize, reqwest::Url, bool)>,
+    local_base: Option<String>,
+    code_depth: usize,
+    code_start: usize,
+    preformatted: bool,
+}
+
+impl HtmlText {
+    fn finish_code(&mut self) {
+        let code = self.text.split_off(self.code_start);
+        if self.preformatted || code.contains('\n') || code.contains('`') {
+            if !self.text.is_empty() && !self.text.ends_with('\n') {
+                self.text.push('\n');
+            }
+            if code.contains("```") {
+                // MFM fences have a fixed length. Split literal closing tags across
+                // adjacent plain spans so copying the displayed code stays lossless.
+                self.text.push_str("<plain>");
+                self.text
+                    .push_str(&code.replace("</plain>", "<</plain><plain>/plain>"));
+                self.text.push_str("</plain>\n");
+            } else {
+                self.text.push_str("```\n");
+                self.text.push_str(&code);
+                if !code.ends_with('\n') {
+                    self.text.push('\n');
+                }
+                self.text.push_str("```\n");
+            }
+        } else {
+            self.text.push('`');
+            self.text.push_str(&code);
+            self.text.push('`');
+        }
+    }
+
+    fn finish_anchor(&mut self) {
+        let Some((start, url, mention)) = self.anchor.take() else {
+            return;
+        };
+        let Some(name) = self.text[start..].strip_prefix('@').filter(|name| {
+            !name.is_empty()
+                && name
+                    .bytes()
+                    .all(|b| b.is_ascii_alphanumeric() || b"._-".contains(&b))
+        }) else {
+            return;
+        };
+        let target = if !mention {
+            // Keep ordinary links with a handle as their label out of mention resolution.
+            url.to_string()
+        } else if let Some(base) = self
+            .local_base
+            .as_deref()
+            .filter(|base| **base == url.origin().ascii_serialization())
+        {
+            // Zoo profile routes use the actor's ID, never its preferred username.
+            let id = url
+                .path()
+                .strip_prefix("/api/activitypub/users/")
+                .or_else(|| url.path().strip_prefix("/public/users/"));
+            if let Some(id) = id.filter(|id| !id.is_empty() && !id.contains('/')) {
+                format!("{base}/public/users/{id}")
+            } else {
+                // No actor ID was supplied. Use the local account token.
+                self.text.insert(start, ':');
+                self.text.push(':');
+                return;
+            }
+        } else {
+            if let Some(host) = url.domain() {
+                self.text.push('@');
+                self.text.push_str(host);
+            }
+            return;
+        };
+        // A Zoo mention must not displace the article in the post's link preview.
+        let prefix = if mention { "?" } else { "" };
+        let link = format!(
+            "{prefix}[@{name}]({})",
+            target.replace('(', "%28").replace(')', "%29")
+        );
+        self.text.replace_range(start.., &link);
+    }
+}
+
+struct HtmlSink(std::cell::RefCell<HtmlText>);
+
+impl html5ever::tokenizer::TokenSink for HtmlSink {
+    type Handle = ();
+
+    fn process_token(
+        &self,
+        token: html5ever::tokenizer::Token,
+        _: u64,
+    ) -> html5ever::tokenizer::TokenSinkResult<()> {
+        use html5ever::tokenizer::{CharacterTokens, EndTag, StartTag, TagToken, TokenSinkResult};
+        let mut out = self.0.borrow_mut();
+        match token {
+            CharacterTokens(value) => out.text.push_str(&value),
+            TagToken(tag) => {
+                let attr = |name: &str| {
+                    tag.attrs
+                        .iter()
+                        .find(|a| a.name.local.as_ref() == name)
+                        .map(|a| a.value.as_ref())
+                };
+                match (tag.kind, tag.name.as_ref()) {
+                    (StartTag, "br") | (EndTag, "p") => out.text.push('\n'),
+                    (StartTag, "img") => out.text.push_str(attr("alt").unwrap_or_default()),
+                    (StartTag, "code" | "pre") => {
+                        if out.code_depth == 0 {
+                            out.code_start = out.text.len();
+                            out.preformatted = false;
+                        }
+                        out.preformatted |= tag.name.as_ref() == "pre";
+                        out.code_depth += 1;
+                    }
+                    (EndTag, "code" | "pre") if out.code_depth > 0 => {
+                        out.code_depth -= 1;
+                        if out.code_depth == 0 {
+                            out.finish_code();
+                        }
+                    }
+                    (StartTag, "a") if out.code_depth == 0 => {
+                        let mention = attr("class").is_some_and(|classes| {
+                            classes
+                                .split_ascii_whitespace()
+                                .any(|class| class == "mention")
+                        });
+                        out.anchor = attr("href")
+                            .filter(|v| https(v))
+                            .and_then(|v| reqwest::Url::parse(v).ok())
+                            .map(|url| (out.text.len(), url, mention));
+                    }
+                    (EndTag, "a") => out.finish_anchor(),
+                    _ => {}
+                }
+            }
+            _ => {}
+        }
+        TokenSinkResult::Continue
+    }
+}
+
 testable! {
 fn plain_content(raw: &str) -> String {
-    let alt = regex::Regex::new(r#"(?is)<img\b[^>]*\balt=["']([^"']*)["'][^>]*>"#)
-        .unwrap()
-        .replace_all(raw, "$1");
-    let lines = regex::Regex::new("(?i)<br\\s*/?>|</p>")
-        .unwrap()
-        .replace_all(&alt, "\n");
-    let plain = regex::Regex::new("<[^>]*>")
-        .unwrap()
-        .replace_all(&lines, "");
-    html_escape::decode_html_entities(&plain).into_owned()
+    html_content(raw, base_url().ok())
 }
+}
+
+fn html_content(raw: &str, local_base: Option<String>) -> String {
+    use html5ever::tokenizer::{BufferQueue, Tokenizer};
+    let input = BufferQueue::default();
+    input.push_back(raw.into());
+    let tokenizer = Tokenizer::new(
+        HtmlSink(
+            HtmlText {
+                local_base,
+                ..Default::default()
+            }
+            .into(),
+        ),
+        Default::default(),
+    );
+    let _ = tokenizer.feed(&input);
+    tokenizer.end();
+    let mut out = tokenizer.sink.0.into_inner();
+    if out.code_depth > 0 {
+        out.finish_code();
+    }
+    out.text
 }
 
 #[cfg(test)]
 mod image_tests {
     use super::*;
+    #[test]
+    fn html_mentions_keep_their_explicit_host_and_code_context() {
+        let html = r#"<code>@alice</code> <a class="u-url mention" href="https://other.example/@alice">@<span>alice</span></a> @bob"#;
+        assert_eq!(plain_content(html), "`@alice` @alice@other.example @bob");
+        assert_eq!(
+            plain_content(r#"<a href="javascript:alert(1)">@alice</a>"#),
+            "@alice"
+        );
+    }
+
+    #[test]
+    fn multiline_code_and_pre_have_standalone_fences() {
+        assert_eq!(
+            plain_content("before<pre><code>@Override\nvoid f() {}</code></pre>after"),
+            "before\n```\n@Override\nvoid f() {}\n```\nafter"
+        );
+        assert_eq!(plain_content("<code>@a<br>@b</code>"), "```\n@a\n@b\n```\n");
+        assert_eq!(plain_content("<pre>@a</pre>"), "```\n@a\n```\n");
+    }
+
+    #[test]
+    fn code_with_fences_keeps_copyable_text_without_ending_the_literal() {
+        let html = r#"<pre>const s = "```"; @alice &lt;/plain&gt; @bob</pre>"#;
+        let text = plain_content(html);
+        assert_eq!(
+            text,
+            r#"<plain>const s = "```"; @alice <</plain><plain>/plain> @bob</plain>
+"#
+        );
+    }
+
+    #[test]
+    fn ordinary_links_and_zoo_actors_do_not_become_remote_mentions() {
+        let html = r#"<a href="https://github.com/alice">@alice</a> <a class="mention" href="https://zoo.example/api/activitypub/users/42">@alice</a> <a class="mention" href="https://zoo.example/@alice">@alice</a>"#;
+        assert_eq!(
+            html_content(html, Some("https://zoo.example".into())),
+            "[@alice](https://github.com/alice) ?[@alice](https://zoo.example/public/users/42) :@alice:"
+        );
+    }
+
+    #[test]
+    fn actor_emoji_link_uses_the_same_proxy_as_a_string_url() {
+        let url = "https://cdn.peer.example/cat.png";
+        let emojis = tags(&json!({"type":"Emoji","name":"cat","icon":{"url":[
+            {"type":"Link","href":"http://invalid.example/cat"},
+            {"type":"Link","href":url}
+        ]}}));
+        assert_eq!(emojis.len(), 1);
+        assert_eq!(emojis[0]["name"], ":cat:");
+        assert_eq!(
+            emojis[0]["image_id"],
+            avatar(&json!({"url":url})).unwrap()["image_id"]
+        );
+    }
+
     #[test]
     fn external_images_cannot_opt_into_misskey_resolution() {
         let origin = reqwest::Url::parse("https://peer.example/notes/abc").unwrap();

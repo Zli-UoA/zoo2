@@ -12,7 +12,6 @@ internal class InteractionSettingsBinding(private val platform: AndroidPlatform)
         when (action.id) {
             "swipe" -> if (platform.env.swipeReply != action.value) platform.action("toggleSwipeReply")
             "haptics" -> if (platform.env.operationHaptics != action.value) platform.action("toggleOperationHaptics")
-            "home-visible" -> if (platform.env.homeVisible != action.value) platform.action("toggleHomeVisible")
             else -> return false
         }
         return true

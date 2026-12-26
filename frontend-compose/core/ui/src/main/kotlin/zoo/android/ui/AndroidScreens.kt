@@ -159,6 +159,9 @@ data class MessageNoticeReads(
 /** 親が存在しても、削除済みなどで表示できない場合は post が null。 */
 data class ReplyParent(val post: TimelineItem?)
 
+internal val TimelineItem.remoteHost: String?
+    get() = postHeader?.takeIf { it.remoteServer }?.server
+
 data class ReplyParticipant(val name: String, val avatar: String?)
 
 data class TimelineItem(
@@ -346,7 +349,8 @@ sealed interface AndroidScreen {
     data class SettingsDetail(val title: String, val groups: List<SettingsGroup>, val parent: TopPage = TopPage.Settings,
         val editTabs: Boolean = false,
         val settingsId: String? = null,
-        val microphoneTest: (@Composable (AndroidColors) -> Unit)? = null) : AndroidScreen
+        val microphoneTest: (@Composable (AndroidColors) -> Unit)? = null,
+        val scopeNote: String? = null) : AndroidScreen
     data class EditChannel(
         val title: String,
         val name: String,
@@ -396,6 +400,7 @@ sealed interface AndroidScreen {
         /** レールで選択中にするタブ（重ねて開いた下の画面のタブ。チャンネルの投稿の詳細から開いたらチャンネル）。 */
         val parent: TopPage = TopPage.Home,
         val nameEmojis: Map<String, TimelineMedia> = emptyMap(),
+        val remoteHost: String? = null,
         val noticeReads: MessageNoticeReads? = null,
     ) : AndroidScreen
     data class NewPost(val input: InputState, val recent: List<RecentPhoto>, val showPhotos: Boolean,
@@ -971,8 +976,9 @@ private fun RenderAndroidScreen(
                     { dispatch(AndroidUiAction.UseInputTool(it)) }, Modifier.weight(1f),
                     onSelection = { dispatch(AndroidUiAction.SelectInput(it)) }, canResize = false)
             }
-            is AndroidScreen.SettingsDetail -> SettingsPage(screen.groups, colors, openSetting, toggle, screen.title, back) {
-                if (screen.editTabs) NavigationTabSettings(colors) { dispatch(AndroidUiAction.SaveTabs(it)) }
+            is AndroidScreen.SettingsDetail -> SettingsPage(screen.groups, colors, openSetting, toggle, screen.title, back,
+                scopeNote = screen.scopeNote) { scroll, viewport ->
+                if (screen.editTabs) NavigationTabSettings(colors, scroll, viewport) { dispatch(AndroidUiAction.SaveTabs(it)) }
                 screen.microphoneTest?.invoke(colors)
             }
             is AndroidScreen.ChannelSettings -> SettingsPage(screen.groups, colors, openSetting, toggle, screen.channel, back)
@@ -1052,6 +1058,8 @@ private fun RenderAndroidScreen(
     AndroidShell(top, dark, { dispatch(AndroidUiAction.Navigate(it)) }, language, section = section,
         allowRail = !LocalConversationWindow.current && screen !is AndroidScreen.Call && screen !is AndroidScreen.SignIn,
         tintedHeader = screen !is AndroidScreen.Profile && screen !is AndroidScreen.Call,
+        settingsSurface = screen is AndroidScreen.Settings || screen is AndroidScreen.SettingsDetail ||
+            screen is AndroidScreen.ChannelSettings || (screen is AndroidScreen.EditChannel && screen.parent == TopPage.Settings),
         homeHeader = homeHeader.takeIf { screen is AndroidScreen.Home }, screen = body)
 }
 
@@ -2579,7 +2587,8 @@ private fun Timeline(
                                 }
                                 if (!entry.richContent.hidesBody && entry.body.isNotBlank()) {
                                     EntryBody(entry.body, colors.foreground, entryTextSize, entry.emoji,
-                                        mentionColors = colors, allowedMentions = entry.allowedMentions)
+                                        mentionColors = colors, allowedMentions = entry.allowedMentions,
+                                        remoteHost = entry.remoteHost)
                                 }
                                 if (translation != null && translate != null) {
                                     TranslationBelowBody(entry, translation, translations[entry.entryKey], translate, colors)
@@ -2624,7 +2633,7 @@ private fun Timeline(
                                 entry.channelLinks.forEach { url ->
                                     ChannelLinkCard(url, colors, menu = { if (confirmed) openMenu() })
                                 }
-                                if (LocalHomeVisible.current) entry.postLinks.forEach { (url, id) ->
+                                entry.postLinks.forEach { (url, id) ->
                                     PostLinkCard(url, id, colors) { dispatch(AndroidUiAction.OpenPost(id)) }
                                 }
                                 RestoreLinkPreview(entry.link)

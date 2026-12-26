@@ -11,6 +11,7 @@ import kotlin.test.assertFalse
 import kotlin.test.assertEquals
 import kotlin.test.assertNotNull
 import kotlin.test.assertNull
+import kotlin.test.assertTrue
 import kotlinx.coroutines.awaitCancellation
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.test.runTest
@@ -31,18 +32,32 @@ class MainActivityAppLinkTest {
     private val server = "https://zoo.example"
     private fun view(url: String) = Intent(Intent.ACTION_VIEW, Uri.parse(url))
 
-    @Test fun enablingHomeAgainRestoresTheSavedStartupTab() {
+    @Test fun migratingDisabledHomeKeepsTheTabOrderAndAllowsShowingHomeAgain() {
         val controller = Robolectric.buildActivity(android.app.Activity::class.java).setup()
         val activity = controller.get()
         val prefs = activity.getSharedPreferences("preferences", 0)
         val http = HttpClient(MockEngine { awaitCancellation() })
         try {
+            prefs.edit()
+                .putBoolean("zoo.home.visible", false)
+                .putString("navigation-order", "Search,Home,Channels")
+                .putStringSet("navigation-hidden", setOf("Search"))
+                .putString("navigation-start", "Home")
+                .commit()
             val platform = testAndroidPlatform(activity, http, zoo.Config(server, "/api/shapes", "me", false))
-            platform.saveTabs(NavigationTabs(start = TopPage.Home))
-            platform.action("toggleHomeVisible")
-            assertEquals(TopPage.Channels, prefs.navigationTabs().initial(homeVisible(activity)))
-            platform.action("toggleHomeVisible")
-            assertEquals(TopPage.Home, prefs.navigationTabs().initial(homeVisible(activity)))
+            val migrated = prefs.navigationTabs()
+            assertEquals(listOf(TopPage.Search, TopPage.Home, TopPage.Channels), migrated.order.take(3))
+            assertEquals(setOf(TopPage.Search, TopPage.Home), migrated.hidden)
+            assertEquals(TopPage.Channels, migrated.start)
+            assertEquals(TopPage.Home, migrated.shortcut("open-tab:Home"))
+            assertTrue(platform.env.homeVisible)
+            assertFalse(prefs.contains("zoo.home.visible"))
+
+            platform.saveTabs(migrated.toggle(TopPage.Home))
+            val restored = prefs.navigationTabs()
+            assertEquals(migrated.order, restored.order)
+            assertEquals(setOf(TopPage.Search), restored.hidden)
+            assertEquals(TopPage.Channels, restored.initial())
         } finally {
             http.close()
             controller.pause().stop().destroy()
@@ -53,12 +68,12 @@ class MainActivityAppLinkTest {
         val prefs = org.robolectric.RuntimeEnvironment.getApplication().getSharedPreferences("preferences", 0)
         prefs.edit().putString("navigation-order", "Search,Channels,Home")
             .putString("navigation-hidden", "Bubble").putString("navigation-start", "Removed").commit()
-        assertEquals(TopPage.Search, prefs.navigationTabs().initial(true))
+        assertEquals(TopPage.Search, prefs.navigationTabs().initial())
         prefs.edit().remove("navigation-start").commit()
-        assertEquals(TopPage.Home, prefs.navigationTabs().initial(true))
+        assertEquals(TopPage.Home, prefs.navigationTabs().initial())
         prefs.edit().putInt("navigation-order", 1).putBoolean("navigation-start", true)
             .putStringSet("navigation-hidden", setOf("Home")).commit()
-        assertEquals(TopPage.Channels, prefs.navigationTabs().initial(true))
+        assertEquals(TopPage.Channels, prefs.navigationTabs().initial())
     }
 
     @Test fun newerNavigationCancelsTheWaitingDirectShare() = runTest {
@@ -116,7 +131,7 @@ class MainActivityAppLinkTest {
         platform.saveTabs(NavigationTabs(start = TopPage.Bubble, hidden = setOf(TopPage.Home, TopPage.Channels)))
         val saved = activity.getSharedPreferences("preferences", 0).navigationTabs()
         assertEquals(platform.tabs, saved)
-        val navigation = NavigationHistory(saved.initial(true).path())
+        val navigation = NavigationHistory(saved.initial().path())
         val state = ConnectedScreenState(session, platform, phone.controller, navigation = navigation)
         try {
             val zap = ZapPresentation()
@@ -185,8 +200,6 @@ class MainActivityAppLinkTest {
                 assertBrowser(note)
                 assertBrowser("$server/channels/general?utm_source=x")
                 assertBrowser("https://$host:8443/home/posts/42")
-                platform.action("toggleHomeVisible")
-                assertBrowser("https://$host/home/posts/43?utm_source=x")
             } finally {
                 state.close()
                 phone.close()
