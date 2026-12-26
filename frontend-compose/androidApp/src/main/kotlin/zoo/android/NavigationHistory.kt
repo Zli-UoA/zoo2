@@ -10,7 +10,7 @@ import zoo.linkedThread
 import zoo.obj
 
 /** Each entry owns its state; Back must not retain metadata from the page being left. */
-internal class NavigationHistory(initialPath: String = "/home") {
+internal class NavigationHistory(initialPath: String = "/home", val conversation: String? = null) {
     data class Entry(val path: String, val state: Row)
 
     companion object {
@@ -60,6 +60,7 @@ internal class NavigationHistory(initialPath: String = "/home") {
         Entry(path, JsonObject(state + obj("__TSR_index" to index)))
 
     fun navigate(path: String, state: Row = JsonObject(emptyMap())): Entry {
+        if (conversation != null && channelIdFromPath(path) != conversation) return current
         if (path == current.path) return current
         changePath(path)
         revision++
@@ -67,12 +68,14 @@ internal class NavigationHistory(initialPath: String = "/home") {
     }
 
     fun replace(path: String): Entry {
+        if (conversation != null && channelIdFromPath(path) != conversation) return current
         changePath(path)
         if (path != current.path) revision++
         return entry(path, current.state, entries.lastIndex).also { entries[entries.lastIndex] = it }
     }
 
     fun reset(path: String = "/home") {
+        if (conversation != null && channelIdFromPath(path) != conversation) return
         thread = linkedThread(path)
         entries[0] = entry(path, JsonObject(emptyMap()), 0)
         entries.removeRange(1, entries.size)
