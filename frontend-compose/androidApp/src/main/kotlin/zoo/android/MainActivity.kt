@@ -213,7 +213,14 @@ class MainActivity : ConversationHostActivity() {
         if (intent.action == Intent.ACTION_SEND || intent.action == Intent.ACTION_SEND_MULTIPLE) {
             shared = incomingShare(intent)
             if (shared == null) android.widget.Toast.makeText(this, appText("android.share.openFailed"), android.widget.Toast.LENGTH_SHORT).show()
-        } else launchIntent = intent
+        } else {
+            if (shared?.target != null && (intent.action == Intent.ACTION_VIEW ||
+                    intent.action == AndroidPushRegistration.OPEN_ACTION || intent.action == "zoo.notification.OPEN")) {
+                shared?.cancelDirect()
+                finishShare()
+            }
+            launchIntent = intent
+        }
     }
 
     // 認証が終わるまで保留し、別サーバーのリンクは一度だけ外部ブラウザーに渡す。

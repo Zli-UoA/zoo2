@@ -27,6 +27,8 @@ import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.job
 import zoo.android.ui.AndroidColors
 import zoo.android.ui.ShareDestinationSheet
 import zoo.android.ui.ShareDestinationListState
@@ -40,7 +42,21 @@ import zoo.android.ui.ChannelThreadItem
 
 internal class IncomingShare(
     val text: String, val files: List<Uri>, val target: ConversationTarget? = null, val imagesOnly: Boolean = true,
-)
+) {
+    private var pending: kotlinx.coroutines.Job? = null
+    private var cancelled = false
+
+    suspend fun openDirect(block: suspend () -> Unit) {
+        if (cancelled) return
+        pending = currentCoroutineContext().job
+        try { block() } finally { pending = null }
+    }
+
+    fun cancelDirect() {
+        cancelled = true
+        pending?.cancel()
+    }
+}
 
 private fun Context.shareTarget(intent: Intent): ConversationTarget? {
     if (android.os.Build.VERSION.SDK_INT < 30) return null
@@ -198,7 +214,7 @@ internal fun HandleIncomingShare(
     }
     LaunchedEffect(Unit) {
         if (direct != null) {
-            openDraft(direct.channel, target = direct)
+            incoming.openDirect { openDraft(direct.channel, target = direct) }
             openingDirect = false
         } else if (pendingDestination != null) {
             consumeDestination()
