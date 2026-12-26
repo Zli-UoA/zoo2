@@ -10,6 +10,8 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.test.junit4.createAndroidComposeRule
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertTrue
 import org.junit.Rule
 import org.junit.Test
 import org.junit.runner.RunWith
@@ -52,8 +54,19 @@ class ScreenTransitionTest {
             transitionTo(settings)
             transitionTo(detail)
             transitionTo(settings)
-            transitionTo(detail, frames = 5)
-            transitionTo(settings)
+            // 背景が同色でも、開きかけの画面が前面に残っていれば設定画面と一致しない。
+            val original = frame.copy(frame.config!!, false)
+            try {
+                for (target in listOf(detail, AndroidScreen.Channels(emptyList()))) {
+                    transitionTo(target, frames = 5)
+                    assertFalse("切り替え先がまだ見えていない: $target", frame.sameAs(original))
+                    transitionTo(settings, frames = 12)
+                    assertTrue("戻った後も手前に残っている画面: $target", frame.sameAs(original))
+                    ui.mainClock.advanceTimeBy(300)
+                }
+            } finally {
+                original.recycle()
+            }
         } finally {
             frame.recycle()
             ui.mainClock.autoAdvance = true

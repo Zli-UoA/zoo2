@@ -2,6 +2,8 @@ package zoo.android.ui
 
 
 import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.core.updateTransition
 import androidx.compose.animation.AnimatedContent
 import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.draw.drawWithCache
@@ -529,8 +531,17 @@ internal fun AndroidScreens(
                     showLoadingDetail && visibleScreen.routeKey() == waitingRoute, homeScroll, homeHeader, photo, sidebar)
             }
         }
-        if (interaction.reducedMotion) render(screen) else AnimatedContent(
-            targetState = screen,
+        if (interaction.reducedMotion) {
+            render(screen)
+            return@CompositionLocalProvider
+        }
+        val transition = updateTransition(screen, label = "Android screen")
+        // 中断時の currentState は開きかけの画面を指すため、直近の遷移完了時の画面を覚えておく。
+        var settledRoute by remember { mutableStateOf(screen.routeKey()) }
+        if (!transition.isRunning && transition.currentState == transition.targetState) {
+            SideEffect { settledRoute = screen.routeKey() }
+        }
+        transition.AnimatedContent(
             contentKey = { it.routeKey() },
             transitionSpec = {
                 val direction = if (layoutDirection == androidx.compose.ui.unit.LayoutDirection.Ltr) 1 else -1
@@ -540,6 +551,9 @@ internal fun AndroidScreens(
                 // 下の画面は不透明なまま残し、上に重ねる画面だけを動かす。
                 // 両方を同時に薄くすると、途中でウィンドウの背景が透ける。
                 when {
+                    // 遷移の途中で戻ると、元の画面が下に残っている。手前の画面だけを消す。
+                    settledRoute == targetState.routeKey() && initialState.routeKey() != settledRoute ->
+                        EnterTransition.None togetherWith fadeOut(tween(90))
                     opening || closing -> {
                         val sign = if (opening) direction else -direction
                         val slide = slideInHorizontally(tween(if (opening) 200 else 180)) { sign * it / 7 }
@@ -549,7 +563,6 @@ internal fun AndroidScreens(
                     else -> EnterTransition.None togetherWith ExitTransition.None
                 }
             },
-            label = "Android screen",
         ) { render(it) }
     }
 }
