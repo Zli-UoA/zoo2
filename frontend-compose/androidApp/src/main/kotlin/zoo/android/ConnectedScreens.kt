@@ -1278,7 +1278,7 @@ internal fun ConnectedScreens(
             historyReady = !env.online || mainPageReady || historyAvailable,
             loadingDetail = loadingDetail,
             unreadPositionPending = unreadPositionPending && !historyReadContinuous,
-            showPendingHistory = !awaitingInitialRead && (historyAvailable || historyFetchFailed || slowInitialHistory),
+            showPendingHistory = historyAvailable || historyFetchFailed || slowInitialHistory,
             unreadHistoryIncomplete = unreadHistoryIncomplete && !historyReadContinuous,
             unreadJumpOffline = unreadHistoryIncomplete && !env.online && !viewingUnreadWindow &&
                 cachedUnreadTarget == null && !unreadLookupUnavailable,
