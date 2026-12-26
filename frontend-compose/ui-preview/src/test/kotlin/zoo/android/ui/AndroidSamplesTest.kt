@@ -1040,6 +1040,48 @@ class AndroidSamplesTest {
     }
 
     @Test
+    fun refreshingHomeKeepsNewNotesButtonAndPostInPlace() {
+        val post = TimelineItem("cached", "はる", "取得済みの本文", "12:05")
+        var loading by mutableStateOf(true)
+        val actions = mutableListOf<AndroidUiAction>()
+        ui.setContent {
+            AndroidScreens(AndroidScreen.Home(listOf(post), newNoteCount = 2, loadingNewNotes = loading),
+                false, true, dispatch = { actions.add(it) }, language = "ja") { _, _ -> }
+        }
+        val button = ui.onNodeWithText("新しい投稿を見る", substring = true)
+        val entry = ui.onNodeWithTag("timeline-entry-cached")
+        val buttonBounds = button.assertIsDisplayed().fetchSemanticsNode().boundsInRoot
+        val entryBounds = entry.assertIsDisplayed().fetchSemanticsNode().boundsInRoot
+        ui.onNodeWithContentDescription("読み込み中").assertIsDisplayed()
+        capture("home-loading-new-notes")
+        button.performTouchInput { click(topCenter) }
+        ui.runOnIdle {
+            check(AndroidUiAction.ShowNewNotes in actions)
+            loading = false
+        }
+        ui.onNodeWithContentDescription("読み込み中").assertDoesNotExist()
+        assertEquals(buttonBounds, button.fetchSemanticsNode().boundsInRoot)
+        assertEquals(entryBounds, entry.fetchSemanticsNode().boundsInRoot)
+    }
+
+    @Test
+    fun loadingRepliesKeepsPostInPlace() {
+        val post = TimelineItem("root", "はる", "取得済みの本文", "12:05")
+        var loading by mutableStateOf(true)
+        ui.setContent {
+            AndroidScreens(AndroidScreen.Post(post, emptyList(), InputState(), loading = loading),
+                false, true, dispatch = {}, language = "ja") { _, _ -> }
+        }
+        val progress = ui.onNode(SemanticsMatcher.keyIsDefined(SemanticsProperties.ProgressBarRangeInfo))
+        val entry = ui.onNodeWithTag("timeline-entry-root")
+        progress.assertIsDisplayed()
+        val bounds = entry.assertIsDisplayed().fetchSemanticsNode().boundsInRoot
+        ui.runOnIdle { loading = false }
+        progress.assertDoesNotExist()
+        assertEquals(bounds, entry.fetchSemanticsNode().boundsInRoot)
+    }
+
+    @Test
     fun feedsOfferRetryWithoutHidingPostsOrShowingAnEmptyState() {
         val actions = mutableListOf<AndroidUiAction>()
         val post = TimelineItem("post", "はる", "取得済みの本文", "12:05")
@@ -1652,8 +1694,11 @@ class AndroidSamplesTest {
                 )
             }
         }
-        ui.onNodeWithText("展示準備").performClick()
+        val target = ui.onNodeWithText("展示準備")
+        val bounds = target.fetchSemanticsNode().boundsInRoot
+        target.performClick()
         ui.runOnIdle { assertEquals("gallery", choice) }
+        assertEquals(bounds, target.fetchSemanticsNode().boundsInRoot)
         ui.onNodeWithContentDescription("閉じる").performClick()
         ui.onNodeWithTag("share-targets").assertDoesNotExist()
     }
