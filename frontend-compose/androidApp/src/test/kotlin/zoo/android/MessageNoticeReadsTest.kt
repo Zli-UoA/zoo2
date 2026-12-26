@@ -75,9 +75,9 @@ class MessageNoticeReadsTest {
 
     @Test fun aTallParentDoesNotAcknowledgeTheOffscreenReply() {
         val parent = TimelineItem("parent", "Alice", "Long post\n".repeat(60), "12:00")
-        val reply = TimelineItem("reply", "Bob", "Hi", "12:01", replyTo = ReplyParent(parent))
+        var reply by mutableStateOf(TimelineItem("reply", "Bob", "Hi", "12:01", replyTo = ReplyParent(parent)))
         val viewed = mutableListOf<String>()
-        val reads = MessageNoticeReads(mapOf("parent" to setOf("like"), "reply" to setOf("mention"))) { viewed.addAll(it) }
+        val reads = MessageNoticeReads(mapOf("parent" to setOf("like", "boost"), "reply" to setOf("mention"))) { viewed.addAll(it) }
         controller.get().setContent {
             AndroidScreens(AndroidScreen.Home(listOf(reply), noticeReads = reads),
                 dark = false, foreground = true, dispatch = {}) { _, _ -> }
@@ -85,14 +85,17 @@ class MessageNoticeReadsTest {
         ui.onNodeWithTag("timeline-entry-parent").assertIsDisplayed()
         ui.mainClock.autoAdvance = false
         advance(800)
-        assertEquals(listOf("like"), viewed)
+        assertTrue(viewed.isEmpty())
+        ui.runOnIdle { reply = reply.copy(replyTo = ReplyParent(parent.copy(reactionCount = 1, repostCount = 1))) }
+        advance(800)
+        assertEquals(listOf("like", "boost"), viewed)
         ui.mainClock.autoAdvance = true
         ui.onNodeWithTag("timeline-entry-reply").performScrollTo()
         ui.mainClock.autoAdvance = false
         advance(250)
-        assertEquals(listOf("like"), viewed)
+        assertEquals(listOf("like", "boost"), viewed)
         advance(500)
-        assertEquals(listOf("like", "mention"), viewed)
+        assertEquals(listOf("like", "boost", "mention"), viewed)
     }
 
     @Test fun postDetailReadsOnlyVisibleRowsAndWaitsForNewBoosts() {
