@@ -389,6 +389,7 @@ internal class ConnectedScreenState(
             previewSource = value
         }
     fun openContentLink(link: ContentAppLink) {
+        if (link is ContentAppLink.Post && !platform.env.homeVisible) return
         closePreviews()
         when (link) {
             is ContentAppLink.Channel -> openChannelLink(link.target, null)

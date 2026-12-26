@@ -52,6 +52,12 @@ class MainActivityAppLinkTest {
             assertEquals(parent, state.navigation.thread)
             assertTrue(state.navigation.current.path.startsWith("/channels/general?message=$reply&"))
             assertNull(activity.takeContentLink(server))
+
+            platform.action("toggleHomeVisible")
+            controller.newIntent(view("$server/home/posts/43"))
+            state.openContentLink(assertNotNull(activity.takeContentLink(server)))
+            assertNull(state.overlay)
+            assertEquals(parent, state.navigation.thread)
         } finally {
             state.close()
             phone.close()
