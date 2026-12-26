@@ -49,7 +49,8 @@ internal class TimelineEntryMapper(
             )
         }
         val body = data.text("content").let { content ->
-            if (quote == null) content else homeQuoteComment(content, quoteRow.text("uri"))
+            // Local bodies also populate the editor. Only received posts have a federation fallback.
+            if (quote != null && data.flag("remote")) homeQuoteComment(content, quoteRow.text("uri")) else content
         }
         val richContent = if (!isPost && !data.present("ciphertext")) messageRichContent(data) else EntryRichContent()
         val metadata = display.ifEmpty { data }
