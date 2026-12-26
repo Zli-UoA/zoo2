@@ -78,6 +78,7 @@ data class TimelineQuote(
     val handle: String? = null,
     val authorEmojis: Map<String, TimelineMedia> = emptyMap(),
     val dateTime: String = "",
+    val remoteHost: String? = null,
 ) {
     val canOpen: Boolean get() = postId != null || !local
 }
@@ -236,7 +237,8 @@ internal fun TimelineQuoteCard(
         Column(Modifier.fillMaxWidth().then(quoteLink), verticalArrangement = Arrangement.spacedBy(3.dp)) {
             QuoteHeader(quote.author, quote.avatar, quote.authorEmojis, quote.dateTime, colors, quote.handle,
                 fallback = if (quote.author.isBlank()) android.net.Uri.parse(quote.uri).host ?: openPostLabel else "")
-            if (quote.body.isNotBlank()) EntryBody(quote.body, colors.foreground, entryTextSize, quote.emoji, mentionColors = colors, maxLines = 4)
+            if (quote.body.isNotBlank()) EntryBody(quote.body, colors.foreground, entryTextSize, quote.emoji,
+                mentionColors = colors, maxLines = 4, remoteHost = quote.remoteHost)
         }
         TimelineMediaGroup(quote.media, colors, apub = true, open = openMedia)
     }

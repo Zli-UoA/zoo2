@@ -43,6 +43,8 @@ export interface MfmContentProps {
    * 省くと（平文のメッセージ）、今までどおり本文の `@name` をすべてメンションとして表示する。
    */
   mentions?: MentionAllowlist;
+  /** Default instance for unqualified mentions in remote ActivityPub content. */
+  remoteHost?: string;
   /**
    * 検索結果で強調する語。本文の文字（リンクの文字を含む）の中で当たった部分を `<mark>` にする。
    * コード・数式・絵文字・メンションの中は強調しない。
@@ -284,7 +286,7 @@ function renderNode(
     }
     case "mention": {
       // Local mentions retain the chat's existing styling; federated mentions link to their origin.
-      const host = node.props.host;
+      const host = node.props.host ?? options.remoteHost;
       // 暗号化メッセージの `mentions` はこのワークスペースのユーザー ID だけなので、外部のアカウントは
       // メンションとして扱わず、素の文字列で出す。
       if (host && options.mentions) return node.props.acct;

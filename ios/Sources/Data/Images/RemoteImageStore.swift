@@ -26,10 +26,15 @@ final class RemoteImageState {
     @ObservationIgnored fileprivate var hasValidators = false
     @ObservationIgnored fileprivate var refreshAfter: TimeInterval = 0
     @ObservationIgnored fileprivate var missingEmoji = false
+    /// 恒久エラーはこのキャッシュ項目の寿命まで再試行しない。
     fileprivate var retryAfter: TimeInterval?
     @ObservationIgnored fileprivate var inlineThumbnail: (height: CGFloat, image: UIImage)?
 
     var lastLoadFailed: Bool { retryAfter != nil }
+
+    fileprivate func canWatch(policy: RemoteImagePolicy) -> Bool {
+        retryAfter != .infinity && (policy != .reactionEmoji || !missingEmoji)
+    }
 
     func inlineImage(height: CGFloat) -> UIImage? {
         guard let image, image.size.height > 0, image.size.width > 0 else { return image }
@@ -182,9 +187,12 @@ final class RemoteImageStore {
         }
         while active, !Task.isCancelled {
             await withTaskGroup(of: Void.self) { group in
-                for (url, state) in displayed where policy != .reactionEmoji || !state.missingEmoji { group.addTask { await self.load(url, policy: policy, redirects: redirects) } }
+                for (url, state) in displayed where state.canWatch(policy: policy) {
+                    group.addTask { await self.load(url, policy: policy, redirects: redirects) }
+                }
             }
-            if policy == .cachedOnly || (policy == .reactionEmoji && displayed.values.allSatisfy({ $0.missingEmoji })) { return }
+            if policy == .cachedOnly { return }
+            guard displayed.values.contains(where: { $0.canWatch(policy: policy) }) else { return }
             do { try await sleep(nextLoadDelay(for: displayed, policy: policy)) }
             catch { return }
         }
@@ -193,7 +201,7 @@ final class RemoteImageStore {
     func nextLoadDelay(for displayed: [URL: RemoteImageState], policy: RemoteImagePolicy) -> TimeInterval {
         var delay = Self.refreshInterval
         let time = uptime()
-        for state in displayed.values where policy != .reactionEmoji || !state.missingEmoji {
+        for state in displayed.values where state.canWatch(policy: policy) {
             guard policy == .refreshing || state.image == nil else { continue }
             let deadline: TimeInterval
             if let retryAfter = state.retryAfter { deadline = retryAfter }
@@ -225,7 +233,8 @@ final class RemoteImageStore {
             // 保存が失敗した場合は、古いディスク画像の確認結果で現在の画像を上書きしない。
             if state.image == nil || state.digest != saved?.bodyDigest { saved = nil }
             try Task.checkCancellation()
-            let (data, validators) = try await Self.download(url, session: session, validators: saved?.validators, redirects: redirects)
+            let (data, validators) = try await Self.download(url, session: session, validators: saved?.validators,
+                                                            policy: policy, redirects: redirects)
             let decoded: Decoded?
             if let data { decoded = try await Self.decode(data) }
             else { decoded = nil }
@@ -236,9 +245,11 @@ final class RemoteImageStore {
             // ディスクの空き容量不足でも、取得済み画像の表示は続ける。
             try? await disk.store(RemoteImageData(bytes: bytes, checkedAt: checkedAt, validators: validators,
                                                  bodyDigest: state.digest), for: url, namespace: namespace)
+        } catch is PermanentImageError {
+            if active, !Task.isCancelled { state.retryAfter = .infinity }
         } catch {
             guard active, !Task.isCancelled else { return }
-            state.missingEmoji = policy == .reactionEmoji && error is MissingEmoji
+            state.missingEmoji = error is UnavailableImageResponse
             state.retryAfter = uptime() + (state.missingEmoji ? 300 : 30)
         }
     }
@@ -275,6 +286,8 @@ final class RemoteImageStore {
             url.user == nil && url.password == nil && url.absoluteString.utf8.count <= 4096
     }
 
+    private enum PermanentImageError: Error { case missing, invalidImage }
+
     private struct Decoded: Sendable { let image: UIImage; let digest: Data }
 
     @concurrent private static func decode(_ bytes: Data) async throws -> Decoded {
@@ -287,14 +300,15 @@ final class RemoteImageStore {
                 kCGImageSourceCreateThumbnailWithTransform: true,
                 kCGImageSourceThumbnailMaxPixelSize: 512,
                 kCGImageSourceShouldCacheImmediately: true
-              ] as CFDictionary) else { throw ZooError.invalidResponse }
+              ] as CFDictionary) else { throw PermanentImageError.invalidImage }
         return Decoded(image: UIImage(cgImage: image), digest: Data(SHA256.hash(data: bytes)))
     }
 
-    private struct MissingEmoji: Error {}
+    private struct UnavailableImageResponse: Error {}
 
     @concurrent private static func download(_ url: URL, session: URLSession,
                                             validators: RemoteImageValidators?,
+                                            policy: RemoteImagePolicy,
                                             redirects: RemoteImageRedirects = .follow) async throws -> (Data?, RemoteImageValidators?) {
         var current = url
         for _ in 0..<4 {
@@ -315,14 +329,31 @@ final class RemoteImageStore {
                 current = next
                 continue
             }
-            if [404, 405, 410, 415, 501].contains(response.statusCode) { throw MissingEmoji() }
             if response.statusCode == 304, let conditional { return (nil, conditional) }
-            guard (200..<300).contains(response.statusCode), response.expectedContentLength <= maximumImageBytes else {
-                throw ZooError.invalidResponse
+            if policy == .reactionEmoji, [404, 405, 410, 415, 501].contains(response.statusCode) {
+                throw UnavailableImageResponse()
             }
+            if response.statusCode == 404 || response.statusCode == 410 {
+                // 連合画像プロキシの404は、配信元での消失が確認された応答と区別する。
+                if url.deletingLastPathComponent().path.hasSuffix("/api/activitypub/emoji-images") {
+                    throw ZooError.invalidResponse
+                }
+                throw PermanentImageError.missing
+            }
+            // Zoo は連合先で消えた画像も 502 で返す。一時的なゲートウェイ障害とは応答コードで区別する。
+            if response.statusCode == 502, response.expectedContentLength <= 4096 {
+                var body = Data()
+                for try await byte in bytes.prefix(4096) { body.append(byte) }
+                if let error = try? JSONSerialization.jsonObject(with: body) as? [String: Any],
+                   error["code"] as? String == "unsupported_federated_image" {
+                    throw PermanentImageError.missing
+                }
+            }
+            guard (200..<300).contains(response.statusCode) else { throw ZooError.invalidResponse }
+            guard response.expectedContentLength <= maximumImageBytes else { throw PermanentImageError.invalidImage }
             var data = Data()
             for try await byte in bytes {
-                if data.count >= maximumImageBytes { throw ZooError.invalidResponse }
+                if data.count >= maximumImageBytes { throw PermanentImageError.invalidImage }
                 data.append(byte)
             }
             try Task.checkCancellation()

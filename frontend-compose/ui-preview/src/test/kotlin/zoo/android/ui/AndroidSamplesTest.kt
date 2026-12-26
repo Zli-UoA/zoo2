@@ -334,8 +334,8 @@ class AndroidSamplesTest {
             ), ChannelSectionKind.DirectMessages),
         ))
         val inbox = AndroidScreen.Notifications(listOf(
-            InboxItem("reply", listOf(InboxActor("haru", "はる", "fixture-avatar")),
-                "投稿に返信しました", "次のテストでも確認します。", "12:03", true, kind = "reply", destination = "開発"),
+            InboxItem("reply", listOf(InboxActor("https://peer.example/users/haru", "はる", "fixture-avatar")),
+                "投稿に返信しました", "@mizuki 次のテストでも確認します。", "12:03", true, kind = "reply", destination = "開発"),
             InboxItem("mention", listOf(InboxActor("yui", "ゆい")),
                 "開発であなたをメンションしました", "ライト版も読みやすいね。", "11:48", true, kind = "mention", destination = "開発"),
             InboxItem("reaction", listOf(InboxActor("mizuki", "みずき", "fixture-avatar"), InboxActor("nagi", "なぎ")),
@@ -421,7 +421,8 @@ class AndroidSamplesTest {
         val gallery = galleryMap()
         val cases = listOf(
             "quote-renote" to AndroidScreen.NewPost(InputState("当日が楽しみです。"), emptyList(), false, "unlisted",
-                quoting = illustratedPost.copy(postHeader = illustratedPost.postHeader?.copy(audience = PostAudience.Unlisted))),
+                quoting = illustratedPost.copy(body = "@mizuki", postHeader = illustratedPost.postHeader?.copy(
+                    audience = PostAudience.Unlisted, server = "social.example", remoteServer = true))),
             "quote-sensitive" to AndroidScreen.NewPost(InputState(), emptyList(), false, "public",
                 quoting = illustratedPost.copy(body = "", media = illustratedPost.media.filter { it.sensitive })),
             "sending-home" to AndroidScreen.Home(listOf(homePosts.first().copy(
@@ -465,7 +466,7 @@ class AndroidSamplesTest {
                 attached = listOf(RecentPhoto("poster", "展示.png", true))),
             "chat-attachment-retry" to conversation.copy(input = InputState("写真を共有します",
                 files = listOf("poster" to "展示.png"), thumbnails = mapOf("poster" to gallery), failedFiles = setOf("poster"))),
-            "profile-follow-pending" to AndroidScreen.Profile("はる", "", emptyList(), FollowState.Follow, followBusy = true),
+            "profile-follow-pending" to AndroidScreen.Profile("はる", "@mizuki", emptyList(), FollowState.Follow, followBusy = true),
 
             "bubble" to AndroidScreen.Bubble(posts.take(2), InputState(live = true), listOf("はる", "ゆい")),
             "settings" to AndroidScreen.Settings(settings),
@@ -515,10 +516,11 @@ class AndroidSamplesTest {
             "post-compose-federation-off" to AndroidScreen.NewPost(
                 InputState("新しい画面を共有します。"), emptyList(), true, visibility = "unlisted", federate = false,
             ),
-            "profile" to AndroidScreen.Profile("はる", "Android 版をテストしています。[展示の案内](https://example.com/exhibit)",
+            "profile" to AndroidScreen.Profile("はる :party:", "@nagi と Android 版をテストしています。 :party: [展示の案内](https://example.com/exhibit)",
                 homePosts.map {
                     it.copy(author = "はる", postHeader = it.postHeader?.copy(handle = "@haru", channel = null, server = "social.example"))
-                }, FollowState.Follow, handle = "@haru@social.example", avatar = avatar, originalAvailable = true),
+                }, FollowState.Follow, handle = "@haru@social.example", avatar = avatar, originalAvailable = true,
+                remoteHost = "social.example", nameEmojis = richPost.emoji),
             "directory" to AndroidScreen.Directory("チャンネルを探す", "", listOf(SelectionItem("dev", "開発"))),
             "search-prompt" to AndroidScreen.Search(SearchScreenState("", "", GlobalSearchType.All)),
             "search" to searchResults,
@@ -606,6 +608,7 @@ class AndroidSamplesTest {
                     ui.runOnIdle { assertEquals(AndroidUiAction.RemoveQuote, actions.last()) }
                 }
                 if (name == "quote-renote") {
+                    ui.onNodeWithText("@mizuki", useUnmergedTree = true).assertIsDisplayed()
                     ui.onNodeWithText("11/21 12:05").assertIsDisplayed()
                     val quote = ui.onNodeWithTag("composer-quote").getUnclippedBoundsInRoot()
                     val toolbar = ui.onNodeWithTag("post-actions").getUnclippedBoundsInRoot()
@@ -680,6 +683,7 @@ class AndroidSamplesTest {
                     }
                 }
                 if (name == "notifications") {
+                    assertRemoteMention("@mizuki 次のテストでも確認します。")
                     ui.onNodeWithText("未読").assertDoesNotExist()
                     ui.onNodeWithText("リアクション · 2件").assertIsDisplayed()
                     ui.onNodeWithText("🎉").assertIsDisplayed()
@@ -789,8 +793,12 @@ class AndroidSamplesTest {
                     ui.onNodeWithText("メッセージとファイルを検索").assertIsDisplayed()
                     ui.onAllNodesWithText("さらに古い結果を検索").assertCountEquals(0)
                 }
+                if (name == "profile-follow-pending") {
+                    ui.onNodeWithText("@mizuki", useUnmergedTree = true).assertIsDisplayed()
+                }
                 if (name == "profile") {
                     ui.onNodeWithText("@haru@social.example").assertIsDisplayed()
+                    ui.onAllNodesWithContentDescription(":party:", useUnmergedTree = true).assertCountEquals(2)
                     ui.onNodeWithContentDescription("公開プロフィールを開く").assertHasClickAction()
                     ui.onNodeWithText("フォロー").assertHasClickAction()
                 }
@@ -1436,13 +1444,21 @@ class AndroidSamplesTest {
         ui.onAllNodesWithText("本文をコピー").assertCountEquals(1)
     }
 
+    private fun assertRemoteMention(body: String) {
+        val text = ui.onNodeWithText(body, useUnmergedTree = true).assertIsDisplayed()
+            .fetchSemanticsNode().config[SemanticsProperties.Text].single()
+        val link = text.getLinkAnnotations(0, text.length).single().item as androidx.compose.ui.text.LinkAnnotation.Url
+        assertEquals("https://peer.example/@mizuki", link.url)
+    }
+
     @Test
     fun capturesMessageAndDraftTranslation() {
         var dark by mutableStateOf(false)
         var draft by mutableStateOf("明日は何時に集まりますか？")
         var connected by mutableStateOf(true)
         val entry = TimelineItem("meeting", "Alex", "Let's meet at ten tomorrow.", "12:05",
-            translation = MessageTranslation("v1", "ja", { true }, { "明日は10時に集まりましょう。" }))
+            postHeader = PostHeaderData("@alex", "12:05", PostAudience.Public, null, "peer.example", remoteServer = true),
+            translation = MessageTranslation("v1", "ja", { true }, { "@mizuki 明日は10時に集まりましょう。" }))
         ui.setContent {
             val translation = DraftTranslation("dev", if (draft.startsWith("What")) 1 else 0, {
                 check(it == zoo.DraftTarget.English)
@@ -1455,13 +1471,13 @@ class AndroidSamplesTest {
         ui.onNodeWithText("翻訳する").assertIsDisplayed()
         ui.onNodeWithTag("timeline-entry-meeting").performTouchInput { longClick() }
         ui.onNodeWithText("翻訳").performClick()
-        ui.onNodeWithText("明日は10時に集まりましょう。").assertIsDisplayed()
+        assertRemoteMention("@mizuki 明日は10時に集まりましょう。")
         for (night in listOf(false, true)) {
             ui.runOnIdle { dark = night }
             capture("translation-message-${if (night) "dark" else "light"}")
         }
         ui.onNodeWithText("原文を表示").performClick()
-        ui.onNodeWithText("明日は10時に集まりましょう。").assertDoesNotExist()
+        ui.onNodeWithText("@mizuki 明日は10時に集まりましょう。").assertDoesNotExist()
         ui.onNodeWithText("翻訳を表示").performClick()
         ui.onNodeWithContentDescription("下書きを翻訳").performClick()
         ui.onNodeWithText("日本語（です・ます）").assertIsDisplayed()

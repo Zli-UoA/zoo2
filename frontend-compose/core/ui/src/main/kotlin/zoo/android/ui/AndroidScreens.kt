@@ -159,6 +159,9 @@ data class MessageNoticeReads(
 /** 親が存在しても、削除済みなどで表示できない場合は post が null。 */
 data class ReplyParent(val post: TimelineItem?)
 
+internal val TimelineItem.remoteHost: String?
+    get() = postHeader?.takeIf { it.remoteServer }?.server
+
 data class ReplyParticipant(val name: String, val avatar: String?)
 
 data class TimelineItem(
@@ -396,6 +399,7 @@ sealed interface AndroidScreen {
         /** レールで選択中にするタブ（重ねて開いた下の画面のタブ。チャンネルの投稿の詳細から開いたらチャンネル）。 */
         val parent: TopPage = TopPage.Home,
         val nameEmojis: Map<String, TimelineMedia> = emptyMap(),
+        val remoteHost: String? = null,
         val noticeReads: MessageNoticeReads? = null,
     ) : AndroidScreen
     data class NewPost(val input: InputState, val recent: List<RecentPhoto>, val showPhotos: Boolean,
@@ -2579,7 +2583,8 @@ private fun Timeline(
                                 }
                                 if (!entry.richContent.hidesBody && entry.body.isNotBlank()) {
                                     EntryBody(entry.body, colors.foreground, entryTextSize, entry.emoji,
-                                        mentionColors = colors, allowedMentions = entry.allowedMentions)
+                                        mentionColors = colors, allowedMentions = entry.allowedMentions,
+                                        remoteHost = entry.remoteHost)
                                 }
                                 if (translation != null && translate != null) {
                                     TranslationBelowBody(entry, translation, translations[entry.entryKey], translate, colors)
