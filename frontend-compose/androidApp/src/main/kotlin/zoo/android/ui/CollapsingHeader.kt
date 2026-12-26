@@ -17,6 +17,7 @@ import androidx.compose.ui.input.nestedscroll.NestedScrollConnection
 import androidx.compose.ui.input.nestedscroll.NestedScrollSource
 import androidx.compose.ui.input.nestedscroll.nestedScroll
 import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.layout.SubcomposeLayout
 import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.unit.Dp
@@ -64,19 +65,29 @@ internal fun CollapsingHeader(
     val shown = (sharedState?.visible ?: visibleState.value) || forceVisible
     val reportHeader = LocalHeaderVisibility.current
     SideEffect { reportHeader(shown) }
-    Box(Modifier.fillMaxSize().clipToBounds().nestedScroll(scroll)) {
-        Column(Modifier.fillMaxSize()) {
-            content(with(density) { (sharedState?.height ?: heightState.intValue).toDp() }, shown)
-        }
-        AnimatedVisibility(
-            visible = shown,
-            enter = slideInVertically { -it },
-            exit = slideOutVertically { -it },
-        ) {
-            Box(Modifier.onSizeChanged {
-                if (sharedState == null) heightState.intValue = it.height else sharedState.height = it.height
+    // 先にヘッダーを測り、同じフレームで一覧の余白とスクロール位置を決める。
+    SubcomposeLayout(Modifier.fillMaxSize().clipToBounds().nestedScroll(scroll)) { constraints ->
+        val bar = subcompose("header") {
+            Box {
+                AnimatedVisibility(
+                    visible = shown,
+                    enter = slideInVertically { -it },
+                    exit = slideOutVertically { -it },
+                ) {
+                    Box(Modifier.onSizeChanged {
+                        if (sharedState == null) heightState.intValue = it.height else sharedState.height = it.height
+                    }.pointerInput(Unit) { detectTapGestures {} }) { header() }
+                }
             }
-                .pointerInput(Unit) { detectTapGestures {} }) { header() }
+        }.single().measure(constraints.copy(minWidth = 0, minHeight = 0))
+        // 非表示の間も余白を維持し、読み進めた位置をずらさない。
+        val height = (if (shown) bar.height else sharedState?.height ?: heightState.intValue).toDp()
+        val body = subcompose("content") {
+            Column(Modifier.fillMaxSize()) { content(height, shown) }
+        }.single().measure(constraints)
+        layout(body.width, body.height) {
+            body.placeRelative(0, 0)
+            bar.placeRelative(0, 0)
         }
     }
 }

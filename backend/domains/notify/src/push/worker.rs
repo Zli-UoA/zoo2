@@ -96,12 +96,26 @@ pub async fn events(
     tx: &mut toasty::Transaction<'_>,
     events: &[Notification],
 ) -> Result<(), Error> {
+    events_with_reaction(tx, events, None).await
+}
+
+pub async fn events_with_reaction(
+    tx: &mut toasty::Transaction<'_>,
+    events: &[Notification],
+    reaction: Option<&str>,
+) -> Result<(), Error> {
     if dedicated() && !events.is_empty() {
         insert(
             tx,
             events
                 .iter()
-                .map(|n| json!({"kind":"event","id":n.id,"recipient":n.user_id}))
+                .map(|n| {
+                    let mut job = json!({"kind":"event","id":n.id,"recipient":n.user_id});
+                    if let Some(key) = reaction {
+                        job["reaction"] = json!(key);
+                    }
+                    job
+                })
                 .collect(),
         )
         .await?;
@@ -366,6 +380,10 @@ fn browser_payload(job: &Value, data: &Value) -> anyhow::Result<super::Notificat
         })
     };
     let android_preview = n.message_id.as_ref().map(|_| super::AndroidPreview {
+        reaction: job["reaction"]
+            .as_str()
+            .filter(|_| data["reaction_allowed"] == true)
+            .map(str::to_owned),
         actor,
         channel: if dm { String::new() } else { channel_name },
         avatar_url: data["avatar_url"]
@@ -783,6 +801,35 @@ async fn claim_loop(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn queued_reaction_is_only_in_android_data_and_old_jobs_still_work() {
+        let mut job = json!({"kind":"event","id":"n"});
+        let mut data = json!({"type":"reaction","reaction_allowed":true,"message_id":"m","content":"Post","actor":"Alice","channel":"general"});
+        let payload = browser_payload(&job, &data).unwrap();
+        assert!(payload.android_preview.unwrap().reaction.is_none());
+        job["reaction"] = json!(":party:");
+        let payload = browser_payload(&job, &data).unwrap();
+        assert_eq!(
+            payload
+                .android_preview
+                .as_ref()
+                .unwrap()
+                .reaction
+                .as_deref(),
+            Some(":party:")
+        );
+        assert!(!serde_json::to_string(&payload).unwrap().contains(":party:"));
+        data["reaction_allowed"] = json!(false);
+        assert!(
+            browser_payload(&job, &data)
+                .unwrap()
+                .android_preview
+                .unwrap()
+                .reaction
+                .is_none()
+        );
+    }
 
     #[tokio::test]
     #[ignore = "Dedicated empty PostgreSQL with sql/notify-grants.sql"]
