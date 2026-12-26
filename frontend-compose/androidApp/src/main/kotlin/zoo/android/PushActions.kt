@@ -109,7 +109,7 @@ internal suspend fun receivePushAction(
                 }
                 errorKey = "common.writeError"
             }
-            check(current() != null)
+            check(push.identity() == account && (reply != null || current() != null))
             val result = http.request(endpoint(base, path)) {
                 method = verb
                 headers { credentials.forEach { (k, v) -> append(k, v) } }
@@ -170,14 +170,13 @@ internal suspend fun receivePushAction(
     val success = try {
         withTimeoutOrNull(8_000) {
             actionLock.withLock {
-                val active = checkNotNull(current())
-                if (reply != null) check(active.extras.getString(REPLY_TARGET) == target)
+                check(push.identity() == account && (reply != null || current() != null))
                 val running = existing()
                 if (running != null) {
                     check(running.session.config.userId == user && running.connection.base == base)
                     perform(running.http, running.auth, running.session)
                 } else withContext(Dispatchers.IO) {
-                    check(current() != null)
+                    check(push.identity() == account && (reply != null || current() != null))
                     withPushLogin(store, base, user, engine, expired = {
                         synchronized(PushBinding.lock) {
                             if (push.identity() == account) push.forgetAll()
@@ -190,7 +189,22 @@ internal suspend fun receivePushAction(
     } catch (_: Exception) { false }
     finally { if (reply != null) pendingPushReplies.remove(pending) }
     synchronized(PushBinding.lock) {
-        val active = current() ?: return
+        if (push.identity() != account) return
+        val active = current()
+        if (active == null) {
+            // A read receipt can remove the original during authentication. Keep an unsent
+            // draft separate from the original tag so later receipts cannot erase it.
+            if (reply != null && !sent && !success) {
+                val error = context.appText(errorKey)
+                val failure = zooNotification(context, notice.channelId)
+                    .setContentTitle(error).setContentText(reply)
+                    .setStyle(Notification.BigTextStyle().bigText(reply))
+                    .setVisibility(Notification.VISIBILITY_PRIVATE).setPublicVersion(notice.publicVersion)
+                    .setContentIntent(notice.contentIntent).setAutoCancel(true).build()
+                try { manager.notify("zoo:$user:unsent:$render", 0, failure) } catch (_: SecurityException) { }
+            }
+            return
+        }
         if (success) {
             cancelReadNotifications(context, user, binding, mapOf("notificationIds" to id))
         } else {

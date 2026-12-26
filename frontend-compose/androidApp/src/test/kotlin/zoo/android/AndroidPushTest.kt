@@ -248,7 +248,10 @@ class AndroidPushTest {
                             assertFalse(store.hasSession)
                             respond("""{"access_token":"access","refresh_token":"rotated","expires_in":3600}""")
                         }
-                        "/api/users/me" -> respond("""{"id":"$user"}""")
+                        "/api/users/me" -> {
+                            if (reply) manager.cancelAll()
+                            respond("""{"id":"$user"}""")
+                        }
                         "/api/channels/$channel" -> respond("""{"id":"$channel","encrypted":false}""")
                         "/api/messages/forwards/resolve" -> {
                             val child = request.body.toByteArray().decodeToString().contains(message)
@@ -307,6 +310,23 @@ class AndroidPushTest {
                 manager.cancelAll()
             }
         }
+    }
+
+    @Test fun removedNotificationShowsTheUnsentDraftPrivatelyOnFailure() = runBlocking {
+        val binding = PushBinding(context).bind("https://zoo.example", user)
+        showPushNotification(context, data(binding) + mapOf("channelId" to channel, "canReply" to "true"))
+        val action = manager.activeNotifications.single().notification.actions.single { it.remoteInputs != null }
+        val intent = Intent(shadowOf(action.actionIntent).savedIntent)
+        RemoteInput.addResultsToIntent(action.remoteInputs, intent, Bundle().apply { putCharSequence("reply", "draft") })
+        receivePushAction(context, intent, savedPushLogin(context, user)) {
+            MockEngine {
+                manager.cancelAll()
+                respond("{}", HttpStatusCode.ServiceUnavailable)
+            }
+        }
+        val failure = manager.activeNotifications.single().notification
+        assertEquals("draft", failure.extras.getCharSequence(Notification.EXTRA_TEXT))
+        assertNull(failure.publicVersion.extras.getCharSequence(Notification.EXTRA_TEXT))
     }
 
     @Test fun expiredColdAuthenticationRemovesBindingAndNotifications() = runBlocking {
