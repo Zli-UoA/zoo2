@@ -780,6 +780,10 @@ internal fun ConnectedScreens(
     }
     // チャンネル一覧のスクロール位置はアカウント単位で持つ（SIP 設定などで AndroidScreens が外れても保つ）。
     // Activity を作り直したとき（フォントサイズの変更など）も、保存した位置から戻す。
+    // SIP・暗号化・更新設定では AndroidScreens が構成から外れるため、検索位置もここで保持する。
+    val searchPosition = androidx.compose.runtime.saveable.rememberSaveable(
+        session.config.apiBaseUrl, session.config.userId, saver = SearchPosition.Saver,
+    ) { SearchPosition() }
     val channelListState = androidx.compose.runtime.saveable.rememberSaveable(
         session.config.apiBaseUrl, session.config.userId, saver = androidx.compose.foundation.lazy.LazyListState.Saver,
     ) { androidx.compose.foundation.lazy.LazyListState() }
@@ -1447,7 +1451,7 @@ internal fun ConnectedScreens(
                     }
                     // PDF が覆っている間は前面として扱わない（既読位置の報告・通知の閲覧済みを止める）。
                     AndroidScreens(screen, env.dark, env.visible && env.focused && !documentCovering && !zapCovering, channelListState = channelListState,
-                        backGesture = backGesture, backPreview = ::backPreview,
+                        backGesture = backGesture, backPreview = ::backPreview, searchPosition = searchPosition,
                         unreadOnlyChannels = unreadOnlyChannels,
                         dispatch = dispatch,
                         language = env.locale, interaction = state.interaction.snapshot(), pageState = pageState, sidebar = sidebar,

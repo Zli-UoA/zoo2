@@ -492,6 +492,7 @@ internal fun AndroidScreens(
     themeTopicFolderState: ThemeTopicFolderState? = null,
     /** チャンネル一覧のスクロール位置。会話ごとの保存状態の外（呼び出し側）で持つ。 */
     channelListState: LazyListState = rememberLazyListState(),
+    searchPosition: SearchPosition = rememberSaveable(pageState, saver = SearchPosition.Saver) { SearchPosition() },
     /** チャンネル一覧の「未読のみ」。スクロール位置と同じく、呼び出し側がアカウント単位で持つ。 */
     unreadOnlyChannels: MutableState<Boolean> = rememberSaveable { mutableStateOf(false) },
     homeScroll: Pair<String, LazyListState>? = null,
@@ -530,7 +531,7 @@ internal fun AndroidScreens(
     CompositionLocalProvider(
         LocalHapticFeedback provides if (interaction.haptics) systemHaptics else SilentHaptics,
         LocalChannelListState provides channelListState,
-        LocalSearchPosition provides rememberSaveable(pageState, saver = SearchPosition.Saver) { SearchPosition() },
+        LocalSearchPosition provides searchPosition,
         LocalCollapsedChannelSections provides collapsedChannelSections,
         LocalUnreadOnlyChannels provides unreadOnlyChannels,
         LocalThemeTopicFolderState provides themeTopicFolderState,

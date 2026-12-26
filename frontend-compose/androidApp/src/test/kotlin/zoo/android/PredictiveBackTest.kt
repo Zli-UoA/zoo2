@@ -101,12 +101,16 @@ class PredictiveBackTest {
 
     @Test fun committingThePreviewReturnsToTheSameSearchResult() {
         val navigation = NavigationHistory("/search?q=report")
+        val position = SearchPosition()
+        var showingSettings by mutableStateOf(false)
         val search = AndroidScreen.Search(SearchScreenState("report", "report", GlobalSearchType.All,
             results = (1..24).map { SearchResultItem("m$it", "Alice", "report $it", "12:00", "Team") }, loaded = true))
         val conversation = AndroidScreen.Conversation("team", "Team", "", emptyList(), InputState())
         ui.setContent {
             val gesture = ScreenBackHandler(navigation, null, false, false, false) { navigation.back() }
-            AndroidScreens(if (navigation.canGoBack) conversation else search, dark = false, foreground = true,
+            if (showingSettings) Text("SIP")
+            else AndroidScreens(if (navigation.canGoBack) conversation else search, dark = false, foreground = true,
+                searchPosition = position,
                 dispatch = {}, backGesture = gesture, backPreview = { search }) { _, _ -> }
         }
         ui.onNodeWithTag("global-search-results").performScrollToNode(hasText("report 20"))
@@ -116,6 +120,10 @@ class PredictiveBackTest {
         ui.waitForIdle()
         swipe(0.7f)
         ui.runOnIdle { dispatcher.onBackPressed() }
+        assertEquals(top, resultTop())
+        ui.runOnIdle { showingSettings = true }
+        ui.onNodeWithText("SIP").assertIsDisplayed()
+        ui.runOnIdle { showingSettings = false }
         assertEquals(top, resultTop())
     }
 
