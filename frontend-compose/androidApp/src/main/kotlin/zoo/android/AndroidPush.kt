@@ -33,6 +33,21 @@ import zoo.*
 
 internal fun notificationTag(user: String, id: String) = "zoo:$user:$id"
 
+// System UI keys bubbles by notification tag. Actions and receipts still identify individual posts.
+internal const val CONVERSATION_NOTICE = "zoo.conversation.notice"
+
+internal fun PushBinding.deliveryTag(user: String, id: String, binding: String?, channel: String, kind: String?): String {
+    if (Build.VERSION.SDK_INT >= 30 && binding != null && kind != "reaction" && conversation(ConversationTarget(binding, channel)) != null)
+        return notificationTag(user, ConversationTarget(binding, channel).id)
+    return notificationTag(user, id)
+}
+
+internal fun NotificationManager.messageTag(user: String, id: String): String =
+    activeNotifications.firstOrNull {
+        it.id == 0 && it.tag?.startsWith("zoo:$user:conversation:") == true &&
+            it.notification.extras.getString(CONVERSATION_NOTICE) == id
+    }?.tag ?: notificationTag(user, id)
+
 /** No account credentials or message bodies are persisted. A new login gets a new delivery binding. */
 internal class PushBinding(private val context: Context) {
     private val prefs = context.getSharedPreferences("push-binding", Context.MODE_PRIVATE)
@@ -66,7 +81,35 @@ internal class PushBinding(private val context: Context) {
         check(cleanup.edit().putStringSet("pending", entries - entry).putStringSet("atomic", atomic - entry).commit())
     }
 
+    fun conversation(target: ConversationTarget): ConversationKind? = synchronized(lock) {
+        if (prefs.getString("binding", null) != target.binding) return@synchronized null
+        ConversationKind.entries.firstOrNull { target.channel in channels(it) }
+    }
+
+    private fun channels(kind: ConversationKind) = prefs.getStringSet("conversations.$kind", emptySet()).orEmpty()
+
+    fun syncConversations(binding: String, joined: Map<String, ConversationKind>): Set<String> = synchronized(lock) {
+        if (prefs.getString("binding", null) != binding) return@synchronized emptySet()
+        retryPinnedCleanup(context)
+        val edit = prefs.edit()
+        val changed = mutableSetOf<String>()
+        val removed = mutableListOf<ConversationTarget>()
+        for (kind in ConversationKind.entries) {
+            val before = channels(kind)
+            val after = joined.filterValues { it == kind }.keys
+            if (before == after) continue
+            removed += (before - after).map { ConversationTarget(binding, it) }
+            changed += after - before
+            edit.putStringSet("conversations.$kind", after)
+        }
+        removeConversations(context, removed)
+        changed += removed.map { it.channel }
+        if (changed.isNotEmpty()) edit.apply()
+        changed
+    }
+
     private fun retireCurrent() {
+        prefs.getString("binding", null)?.let { syncConversations(it, emptyMap()) }
         prefs.getString("binding", null)?.let { pushImageDirectory(context, it).deleteRecursively() }
         val base = prefs.getString("base", null) ?: return
         val user = prefs.getString("user", null) ?: return
@@ -350,7 +393,8 @@ internal class AndroidPushRegistration(
         navigate(path)
         intent.getStringExtra("tag")?.takeIf { it.startsWith("zoo:${app.config.userId}:") }?.let {
             dismissed(it)
-            context.getSystemService(NotificationManager::class.java).cancel(it, 0)
+            val manager = context.getSystemService(NotificationManager::class.java)
+            manager.dismissPost(context, app.config.userId, it.substringAfterLast(':'))
         }
         return true
     }
@@ -442,7 +486,7 @@ class ZooMessagingService : FirebaseMessagingService() {
     }
 }
 
-private const val PUSH_RENDER = "zoo.push.render"
+internal const val PUSH_RENDER = "zoo.push.render"
 
 /**
  * 端末で復号した暗号化チャンネルの本文（#510）。アプリが動いていて同期した通知で同じ通知を出し直すとき、
@@ -451,9 +495,11 @@ private const val PUSH_RENDER = "zoo.push.render"
 internal const val PUSH_DECRYPTED_BODY = "zoo.push.decrypted"
 
 /** 同じ通知に、Push で端末が復号した本文が出ていれば返す。 */
-internal fun preservedDecryptedBody(manager: NotificationManager, tag: String): String? =
-    manager.activeNotifications.firstOrNull { it.tag == tag && it.id == 0 }
-        ?.notification?.extras?.getString(PUSH_DECRYPTED_BODY)
+internal fun preservedDecryptedBody(manager: NotificationManager, tag: String, id: String = tag.substringAfterLast(':')): String? =
+    manager.activeNotifications.firstOrNull { it.tag == tag && it.id == 0 }?.notification?.let { current ->
+        if ((current.extras.getString(CONVERSATION_NOTICE) ?: id) == id) current.extras.getString(PUSH_DECRYPTED_BODY)
+        else current.conversationMessages().find { it.noticeId == id }?.extras?.getString(PUSH_DECRYPTED_BODY)
+    }
 
 internal data class PostedPush(
     val binding: String,
@@ -491,13 +537,14 @@ internal fun showPushNotification(
         val kind = data["notificationType"]
         if (kind !in setOf("mention", "dm", "reply", "reaction", "channel_message")) return@synchronized null
         val id = data["tag"]?.removePrefix("zoo-")?.takeIf(::isCanonicalUuid) ?: return@synchronized null
-        val tag = notificationTag(user, id)
+        val channelId = path.substringAfter("/channels/").substringBefore('?')
+        val tag = store.deliveryTag(user, id, binding, channelId, kind)
         val manager = context.getSystemService(NotificationManager::class.java)
-        val existing = manager.activeNotifications.firstOrNull { it.tag == tag && it.id == 0 }
+        val previous = manager.activeNotifications.firstOrNull { it.tag == tag && it.id == 0 }
+        val existing = previous?.takeIf { (it.notification.extras.getString(CONVERSATION_NOTICE) ?: id) == id }
         val rootAt = data["messageAt"]?.toLongOrNull()?.takeIf {
             kind != "reaction" && kind != "reply" && data["isRoot"] == "true"
         }
-        val channelId = path.substringAfter("/channels/").substringBefore('?')
         if (rootAt != null && store.alreadyRead(base, user, channelId, rootAt)) return@synchronized null
         val conversation = data["channelName"].orEmpty().take(120)
         // 投稿者名にも「 · #」が入る。チャンネル名が空の場合（DM、プレビューなし、旧形式）は、末尾を調べる。
@@ -507,6 +554,7 @@ internal fun showPushNotification(
         val actor = data["actor"].orEmpty().take(120).ifBlank { title.ifBlank { "Zoo" } }
         val timestamp = existing?.notification?.`when` ?: data["messageAt"]?.toLongOrNull()?.takeIf { it > 0 }
             ?: sentTime.takeIf { it > 0 } ?: System.currentTimeMillis()
+        if (existing == null && previous?.notification?.conversationMessages()?.any { it.noticeId == id } == true && decryptedBody == null) return@synchronized null
         val encrypted = "e2ee" in data || decryptedBody != null
         val row = obj(
             "notification_type" to kind,
@@ -552,7 +600,7 @@ internal fun showPushNotification(
                     .setStyle(notificationStyle(row, decryptedBody, "Zoo", avatar))
                     .addExtras(Bundle().apply { putString(PUSH_DECRYPTED_BODY, decryptedBody) })
                     .build()
-                manager.notify(tag, 0, updated)
+                manager.notify(tag, 0, updated.withUnread(context, previous))
             } catch (_: SecurityException) { }
             return@synchronized null
         }
@@ -563,27 +611,32 @@ internal fun showPushNotification(
         val body = decryptedBody ?: notificationBody(row) { key, name -> context.appText(key, "actor" to name) }
         val render = UUID.randomUUID().toString()
         val group = notificationGroup(row)
-        val avatarUrl = if (encrypted || kind == "reaction") null else pushAvatarUrl(base, data["avatarUrl"])
-        val imageUrl = data["imageId"]?.takeIf { !encrypted && kind != "reaction" && kind != "dm" && isCanonicalUuid(it) }
+        val metadata = store.conversation(ConversationTarget(binding, row.text("channel_id")))
+        val avatarUrl = if (metadata == ConversationKind.Hidden || encrypted || kind == "reaction") null else pushAvatarUrl(base, data["avatarUrl"])
+        val imageUrl = data["imageId"]?.takeIf { metadata == null && !encrypted && kind != "reaction" && kind != "dm" && isCanonicalUuid(it) }
             ?.let { endpoint(base, "/api/home/images/$it") }
         val posted = PostedPush(binding, user, tag, render, avatarUrl, imageUrl) { avatar, picture ->
             messageNotification(context, "zoo.$channel", row)
                 .setContentText(body)
                 .setStyle(if (picture != null) Notification.BigPictureStyle().bigPicture(picture).setSummaryText(body)
-                    else notificationStyle(row, body, "Zoo", avatar))
+                    else notificationStyle(row, body, "Zoo", avatar, metadata == ConversationKind.Group))
                 .apply { if (kind == "reaction") reactionIcon(row, reaction.orEmpty()) else setLargeIcon(avatar) }
                 .setGroup("zoo:$user:$group")
                 .setExtras(Bundle().apply {
                     rootAt?.let { readRoot(channelId, path.substringAfter("?message=", ""), it) }
+                    if (tag != notificationTag(user, id)) putString(CONVERSATION_NOTICE, id)
                     putString(PUSH_RENDER, render)
                     reaction?.let { putString(REACTION_LABEL, it) }
                     decryptedBody?.let { putString(PUSH_DECRYPTED_BODY, it) }
                 })
                 .setContentIntent(PendingIntent.getActivity(context, 0, intent, PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE))
-                .setAutoCancel(true).build()
+                .setAutoCancel(true)
+                .apply { if (picture == null) conversation(context, binding, row, avatar, hidden = encrypted, fromPush = true) }
+                .build()
         }
         try {
-            manager.notify(tag, 0, posted.build(null, null))
+            val notice = posted.build(null, null).withUnread(context, previous?.notification, newPost = true)
+            manager.notify(tag, 0, notice)
             posted
         } catch (_: SecurityException) { null }
     }
@@ -620,11 +673,12 @@ internal suspend fun enrichPushNotification(
         val manager = context.getSystemService(NotificationManager::class.java)
         val current = manager.activeNotifications.firstOrNull { it.tag == posted.tag && it.id == 0 }
         if (current?.notification?.extras?.getString(PUSH_RENDER) != posted.render) return@synchronized
+        if (Build.VERSION.SDK_INT >= 30 && current.notification.bubbleMetadata?.isNotificationSuppressed == true) return@synchronized
         val replacement = posted.build(icon, image)
         // 画像を待つあいだに、端末で復号した本文がこの通知に反映されていたら、サーバーの本文の古い組み立てで戻さない
         // （本文の反映では PUSH_RENDER が変わらないため、ここで確かめる。#510）。
         if (current.notification.extras.getString(PUSH_DECRYPTED_BODY) != null &&
             replacement.extras.getString(PUSH_DECRYPTED_BODY) == null) return@synchronized
-        try { manager.notify(posted.tag, 0, replacement) } catch (_: SecurityException) { }
+        try { manager.notify(posted.tag, 0, replacement.withUnread(context, current.notification)) } catch (_: SecurityException) { }
     }
 }

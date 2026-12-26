@@ -251,6 +251,12 @@ internal class AndroidPlatform(
         return accountInput.edit()
     }
 
+    // Shared by all windows in this login. Editing back to identical text still creates a new draft.
+    val sendingIds = kotlinx.coroutines.flow.MutableStateFlow(emptySet<String>())
+    private val draftVersions = androidx.compose.runtime.mutableStateMapOf<String, Long>()
+    fun draftVersion(key: String) = draftVersions[key] ?: 0L
+    private fun draftChanged(key: String) { draftVersions[key] = draftVersion(key) + 1 }
+
     fun readDraft(key: String): String = accountInput.getString("draft:$key", "").orEmpty()
 
     /**
@@ -259,6 +265,7 @@ internal class AndroidPlatform(
      * 戻した送信を残すときは、このあとに [writeRecoveredSend] で書き直す。
      */
     fun writeDraft(key: String, text: String) {
+        draftChanged(key)
         editInput().apply {
             if (text.isEmpty()) remove("draft:$key") else putString("draft:$key", text)
             remove(RecoveredSendPrefix + key)
@@ -403,9 +410,14 @@ internal class AndroidPlatform(
      * 送信の開始。入力欄の下書きを消すのと送信待ちの本文を残すのを 1 回で書く（途中で終了しても、どちらかが残る）。
      * 要求はこの記録に頼るので、要求の前に [flushInput] で書き終えたかを確かめる。
      */
-    fun moveDraftToPendingSend(draftKey: String, id: String, value: JsonObject) {
-        editInput().remove("draft:$draftKey").remove(RecoveredSendPrefix + draftKey)
-            .putString(PendingSendPrefix + id, value.toString()).apply()
+    fun moveDraftToPendingSend(draftKey: String, id: String, value: JsonObject, version: Long?) {
+        editInput().apply {
+            if (version == draftVersion(draftKey) && readDraft(draftKey) == value.text("text")) {
+                draftChanged(draftKey)
+                remove("draft:$draftKey").remove(RecoveredSendPrefix + draftKey)
+            }
+            putString(PendingSendPrefix + id, value.toString())
+        }.apply()
     }
 
     /**
@@ -413,6 +425,7 @@ internal class AndroidPlatform(
      * [recovered] は、戻した送信の ID と内容（本文・添付・センシティブ指定）。再起動後も、変えずに送り直すときに元の ID を使う。
      */
     fun movePendingSendToDraft(id: String, draftKey: String, text: String, recovered: JsonObject? = null) {
+        draftChanged(draftKey)
         editInput().remove(PendingSendPrefix + id).apply {
             if (text.isEmpty()) remove("draft:$draftKey") else putString("draft:$draftKey", text)
             if (recovered == null) remove(RecoveredSendPrefix + draftKey) else putString(RecoveredSendPrefix + draftKey, recovered.toString())
@@ -431,6 +444,7 @@ internal class AndroidPlatform(
         if (drafts.isEmpty() && recovered.isEmpty() && pendingWrites.isEmpty() && pendingRemovals.isEmpty()) return
         editInput().apply {
             drafts.forEach { (key, text) ->
+                draftChanged(key)
                 if (text.isEmpty()) remove("draft:$key") else putString("draft:$key", text)
                 remove(RecoveredSendPrefix + key)
             }
@@ -456,6 +470,8 @@ internal class AndroidPlatform(
             if (value == null) remove(RecoveredSendPrefix + draftKey) else putString(RecoveredSendPrefix + draftKey, value.toString())
         }.apply()
     }
+
+    fun readPendingSend(id: String): JsonObject? = pendingSend(accountInput.getString(PendingSendPrefix + id, null))
 
     fun readPendingSends(): Map<String, JsonObject> = accountInput.all.mapNotNull { (key, value) ->
         if (!key.startsWith(PendingSendPrefix)) null else pendingSend(value)?.let { key.removePrefix(PendingSendPrefix) to it }

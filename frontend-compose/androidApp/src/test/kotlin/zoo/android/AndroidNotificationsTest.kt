@@ -13,6 +13,7 @@ import android.os.Bundle
 import java.io.ByteArrayOutputStream
 import io.ktor.client.HttpClient
 import io.ktor.client.engine.mock.MockEngine
+import io.ktor.client.engine.mock.respond
 import kotlin.test.*
 import kotlinx.coroutines.*
 import kotlinx.coroutines.test.*
@@ -38,6 +39,7 @@ class AndroidNotificationsTest {
         scope: CoroutineScope, avatarDispatcher: CoroutineDispatcher = Dispatchers.Default,
         channels: List<Row> = emptyList(),
         initialNotifications: List<Row>? = emptyList(),
+        engine: MockEngine? = null,
     ) {
         val activity = Robolectric.buildActivity(Activity::class.java).setup().get()
         val manager = activity.getSystemService(NotificationManager::class.java)
@@ -64,7 +66,7 @@ class AndroidNotificationsTest {
             }
         }
         var apiCalls = 0
-        val http = HttpClient(MockEngine { apiCalls++; error("Network unavailable") })
+        val http = HttpClient(engine ?: MockEngine { apiCalls++; error("Network unavailable") })
         val app = Session(Repository(zoo.Config("https://zoo.test", "/api/shapes", "me", false),
             platform, http, scope, synchronize = false, initialChannels = channels), scope, Environment(visible = false))
         val notifications: AndroidNotifications
@@ -80,8 +82,8 @@ class AndroidNotificationsTest {
         fun close() { notifications.close(); app.close(); http.close(); activity.finish() }
     }
 
-    private fun row(id: String, channel: String = "general", avatar: Boolean = false) = obj(
-        "id" to id, "channel_id" to channel, "actor_id" to "alice", "notification_type" to "mention",
+    private fun row(id: String, channel: String = "general", avatar: Boolean = false, kind: String = "mention") = obj(
+        "id" to id, "channel_id" to channel, "actor_id" to "alice", "notification_type" to kind,
         "created_at" to "2026-11-16T00:00:00Z", "message_id" to "message-$id",
         "display_data" to obj("actor" to obj("display_name" to "Alice",
             "avatar_url" to if (avatar) "https://media.test/alice.png" else ""),
@@ -147,6 +149,156 @@ class AndroidNotificationsTest {
         } finally {
             store.clear(binding)
             f.close()
+        }
+    }
+
+    @Test @Config(sdk = [35])
+    fun syncedReadHidesTheNotificationWhileKeepingTheConversationOpen() = runTest {
+        val context = org.robolectric.RuntimeEnvironment.getApplication()
+        val store = PushBinding(context)
+        val binding = store.bind("https://zoo.test", "me")
+        val channel = java.util.UUID.randomUUID().toString()
+        store.syncConversations(binding, mapOf(channel to ConversationKind.Channel))
+        val f = Fixture(backgroundScope)
+        try {
+            f.notifications.update(listOf(row("first", channel)))
+            val firstTag = f.rows().single().tag
+            f.notifications.update(listOf(row("first", channel), row("second", channel)))
+            val notice = f.rows().single()
+            assertEquals(firstTag, notice.tag)
+            assertEquals("second", notice.notification.extras.getString(CONVERSATION_NOTICE))
+            assertEquals(ConversationTarget(binding, channel).id, notice.notification.shortcutId)
+            assertNotNull(notice.notification.bubbleMetadata)
+            notice.notification.flags = notice.notification.flags or Notification.FLAG_BUBBLE
+            f.manager.notify(notice.tag, 0, notice.notification)
+            f.notifications.update(emptyList())
+            assertTrue(f.rows().single().notification.bubbleMetadata!!.isNotificationSuppressed)
+        } finally {
+            f.close()
+            store.forgetAll()
+        }
+    }
+
+    @Test @Config(sdk = [35])
+    fun ordinaryPostRetainsUnreadMentionAndReplyUntilTheirReceiptsArrive() = runTest {
+        val store = PushBinding(org.robolectric.RuntimeEnvironment.getApplication())
+        val binding = store.bind("https://zoo.test", "me")
+        val channel = java.util.UUID.randomUUID().toString()
+        store.syncConversations(binding, mapOf(channel to ConversationKind.Channel))
+        val f = Fixture(backgroundScope)
+        try {
+            val mention = row("mention", channel)
+            val reply = row("reply", channel, kind = "reply")
+            val post = row("post", channel, kind = "channel_message")
+            fun checkNotice(expected: String, vararg ids: String) {
+                val notice = f.rows().single().notification
+                assertEquals("zoo.$expected", notice.channelId)
+                assertEquals(ids.map { "body-$it" }, notice.conversationMessages().map { it.text.toString() })
+                assertNotNull(notice.actions.first().actionIntent)
+            }
+            f.notifications.update(listOf(mention))
+            f.notifications.update(listOf(mention, reply))
+            f.notifications.update(listOf(mention, reply, post))
+            checkNotice("mentions", "mention", "reply", "post")
+            f.notifications.update(listOf(reply, post))
+            checkNotice("replies", "reply", "post")
+            f.notifications.update(listOf(post))
+            checkNotice("channel_messages", "post")
+        } finally {
+            f.close()
+            store.forgetAll()
+        }
+    }
+
+    @Test @Config(sdk = [35])
+    fun readingTheStackDoesNotDismissAPostDeliveredDuringTheRequest() = runTest {
+        val store = PushBinding(org.robolectric.RuntimeEnvironment.getApplication())
+        val binding = store.bind("https://zoo.test", "me")
+        val channel = java.util.UUID.randomUUID().toString()
+        store.syncConversations(binding, mapOf(channel to ConversationKind.Channel))
+        val started = CompletableDeferred<String>()
+        val finish = CompletableDeferred<Unit>()
+        val engine = MockEngine(io.ktor.client.engine.mock.MockEngineConfig().apply {
+            dispatcher = StandardTestDispatcher(testScheduler)
+            addHandler { request ->
+                started.complete(request.url.encodedPath + " " + (request.body as io.ktor.http.content.TextContent).text)
+                finish.await()
+                respond("{}")
+            }
+        })
+        val f = Fixture(backgroundScope, engine = engine)
+        try {
+            val stack = listOf(row("mention", channel), row("post", channel, kind = "channel_message"))
+            f.notifications.update(stack.take(1))
+            f.notifications.update(stack)
+            val action = f.rows().single().notification.actions.first().actionIntent
+            val read = launch { f.notifications.receive(shadowOf(action).savedIntent) }
+            assertEquals("""/api/notifications/read {"ids":["mention","post"]}""", started.await())
+            f.notifications.update(stack + row("later", channel))
+            finish.complete(Unit)
+            read.join()
+            assertEquals(listOf("later"), f.rows().single().notification.conversationMessages().map { it.noticeId })
+        } finally {
+            finish.complete(Unit)
+            f.close()
+            store.forgetAll()
+        }
+    }
+
+    @Test @Config(sdk = [35])
+    fun anEvictedPostsAvatarCannotAlertAgain() = runTest {
+        val store = PushBinding(org.robolectric.RuntimeEnvironment.getApplication())
+        val binding = store.bind("https://zoo.test", "me")
+        val channel = java.util.UUID.randomUUID().toString()
+        store.syncConversations(binding, mapOf(channel to ConversationKind.Channel))
+        val f = Fixture(backgroundScope, StandardTestDispatcher(testScheduler))
+        try {
+            val posts = (0..10).map { row("post-$it", channel, avatar = it == 0) }
+            posts.indices.forEach { f.notifications.update(posts.take(it + 1)) }
+            runCurrent()
+            assertEquals(0, f.rows().single().notification.flags and Notification.FLAG_ONLY_ALERT_ONCE)
+            f.image.complete(png())
+            runCurrent()
+            val stack = f.rows().single().notification
+            assertTrue(stack.flags and Notification.FLAG_ONLY_ALERT_ONCE != 0)
+            assertEquals(10, stack.conversationMessages().size)
+        } finally {
+            f.close()
+            store.forgetAll()
+        }
+    }
+
+    @Test @Config(sdk = [35])
+    fun pushOnlyInheritsReadActionsFromTheLiveSession() = runTest {
+        val store = PushBinding(org.robolectric.RuntimeEnvironment.getApplication())
+        val binding = store.bind("https://zoo.test", "me")
+        val channel = java.util.UUID.randomUUID().toString()
+        store.syncConversations(binding, mapOf(channel to ConversationKind.Channel))
+        val f = Fixture(backgroundScope)
+        fun push(): Notification {
+            showPushNotification(f.activity, mapOf(
+                "userId" to "me", "binding" to binding, "notificationType" to "channel_message",
+                "body" to "new", "tag" to "zoo-${java.util.UUID.randomUUID()}",
+                "url" to "/channels/$channel?message=${java.util.UUID.randomUUID()}",
+                "messageAt" to "1900000000000",
+            ))
+            return f.rows().single().notification
+        }
+        try {
+            f.notifications.update(listOf(row("first", channel)))
+            val original = f.rows().single()
+            val live = push()
+            assertEquals(2, live.conversationMessages().size)
+            assertEquals(original.notification.actions.first().actionIntent, live.actions.single().actionIntent)
+            // Process death leaves the original notification in System UI without running close().
+            f.notifications.close()
+            f.manager.notify(original.tag, 0, original.notification)
+            val cold = push()
+            assertEquals(2, cold.conversationMessages().size)
+            assertTrue(cold.actions.isNullOrEmpty())
+        } finally {
+            f.close()
+            store.forgetAll()
         }
     }
 

@@ -22,6 +22,11 @@ internal object PopupDesign {
     fun scrim(colors: AndroidColors) = Color.Black.copy(alpha = if (colors.dark) 0.64f else 0.40f)
 }
 
+internal object ConversationBubbleDesign {
+    const val desiredHeightDp = 600
+    const val adaptiveIconSizePx = 108
+}
+
 internal object BackMotion {
     const val cancelMillis = 120
     const val travelFraction = 0.32f

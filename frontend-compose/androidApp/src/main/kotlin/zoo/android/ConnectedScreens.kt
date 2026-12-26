@@ -264,7 +264,12 @@ internal fun ConnectedScreens(
         val scope = if (parent.isEmpty()) PageScope.Main else PageScope.Replies(parent)
         pageCovers(pageStates[scope]?.oldest, row.text("created_at"), focusMessage)
     }
-    val history = messageTable?.messageHistory?.collectChannelState()?.value
+    val reader = remember(messageTable) { SyncedTable.HistoryReader() }
+    DisposableEffect(messageTable) {
+        val detach = messageTable?.attachHistory(reader)
+        onDispose { detach?.invoke() }
+    }
+    val history = reader.window.collectChannelState().value
     val unreadWindow = history?.takeIf { it.isUnread }
     var unreadWindowVisit by remember(messageTable, env.path) { mutableStateOf<String?>(null) }
     fun openUnreadWindow() {
@@ -487,7 +492,7 @@ internal fun ConnectedScreens(
     val prefetchReady by rememberUpdatedState(channelId to ((channelId == null || mainPageReady) && session.channelReadPositionsChecked))
     val prefetchMembers by rememberUpdatedState(memberChannelIds)
     LaunchedEffect(session, channelId) { channelId?.let(session::noteConversationVisit) }
-    LaunchedEffect(session) {
+    if (navigation.conversation == null) LaunchedEffect(session) {
         session.prefetchConversations({ prefetchMembers }, { navigation.channelId }) {
             navigation.visible && prefetchReady == (navigation.channelId to true)
         }
@@ -554,7 +559,7 @@ internal fun ConnectedScreens(
                 if (pageCovers(page?.oldest, row.text("created_at"), target)) {
                     return@withTimeoutOrNull true
                 }
-                table.openMessageHistory(row) != null
+                table.openMessageHistory(row, reader) != null
             }
         } catch (e: CancellationException) {
             throw e
@@ -573,7 +578,7 @@ internal fun ConnectedScreens(
         try {
             val window = viewingHistory ?: return@LaunchedEffect
             if (env.online && env.visible && messageTable != null) {
-                kotlinx.coroutines.withTimeoutOrNull(30_000) { messageTable.loadMessageHistoryPage(window, newer) }
+                kotlinx.coroutines.withTimeoutOrNull(30_000) { messageTable.loadMessageHistoryPage(window, newer, reader) }
             }
         } catch (e: CancellationException) {
             throw e
@@ -615,7 +620,7 @@ internal fun ConnectedScreens(
         val replies = PageScope.Replies(thread)
         if (table.pageStates.value[replies]?.loaded != true) table.loadOlder(replies)
     }
-    val call = phone.call
+    val call = phone.call.takeIf { navigation.conversation == null }
     val callChannelId = call?.target ?: channelId
     val dmPeer = memberships.filter { it.text("channel_id") == callChannelId && it.text("user_id") != session.config.userId }
         .map { it.text("user_id") }.distinct().singleOrNull()
@@ -1140,7 +1145,7 @@ internal fun ConnectedScreens(
                 rememberMentionCandidates(users, channelMembers),
                 sensitiveChannel = channel.flag("is_nsfw"), notices = recipientLines, typing = typingLine),
             lockedTitle = channel.flag("is_dm") && encrypted,
-            canCall = !channel.present("archive_at") && env.online && call == null && !encrypted &&
+            canCall = navigation.conversation == null && !channel.present("archive_at") && env.online && call == null && !encrypted &&
                 (!channel.flag("is_dm") || member),
             focusMessage = if (viewingUnreadWindow) unreadWindow?.targetId else focusMessage,
             focusRequest = if (viewingUnreadWindow) unreadWindow?.targetId?.let { "unread:$unreadWindowVisit" } else focusRequest,
@@ -1211,7 +1216,8 @@ internal fun ConnectedScreens(
         if (channels.isNotEmpty()) state.restorePendingSends(joined.orEmpty(), joined != null)
     }
     // 幅の広い画面では、会話・スレッドの横にもチャンネル一覧を出す（AndroidScreens の ListDetail が幅で決める）。
-    val wideWindow = androidx.compose.ui.platform.LocalConfiguration.current.screenWidthDp.dp >= ListDetailWindowWidth
+    val wideWindow = navigation.conversation == null &&
+        androidx.compose.ui.platform.LocalConfiguration.current.screenWidthDp.dp >= ListDetailWindowWidth
     val listBeside = wideWindow && (screen is AndroidScreen.Conversation || screen is AndroidScreen.Thread ||
         screen is AndroidScreen.OpeningConversation)
     val sidebar = if (listBeside || (wideWindow && screen is AndroidScreen.Channels)) AndroidScreen.Channels(
@@ -1252,7 +1258,7 @@ internal fun ConnectedScreens(
         unreadWindowLoading = true
         try {
             when (val result = kotlinx.coroutines.withTimeoutOrNull(30_000) {
-                messageTable.unreadWindow(unreadCursor, session.config.userId)
+                messageTable.unreadWindow(unreadCursor, session.config.userId, reader)
             }) {
                 UnreadWindowResult.Unavailable -> unreadLookupUnavailable = true
                 is MessageHistoryWindow -> if (openUnreadWhenReady) openUnreadWindow()
@@ -1565,7 +1571,7 @@ internal fun ConnectedScreens(
             }
         }
     }
-    if (phone.error) {
+    if (navigation.conversation == null && phone.error) {
         ZooDialog(
             AndroidColors(env.dark),
             onDismissRequest = phone::clearError,

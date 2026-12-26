@@ -54,6 +54,7 @@ internal class AndroidSessions(private val app: Application) {
     fun update(screen: ActivityActions, visible: Boolean, returning: Boolean, resumed: Boolean) {
         val hadCallScreen = screens.callScreen != null
         screens.update(screen, visible, resumed)
+        if (resumed) retryPinnedCleanup(app)
         sessions.current?.let {
             it.platform.visible(screens.visible)
             if (hadCallScreen && screens.callScreen == null) it.phone.controller.stopCameraInBackground()

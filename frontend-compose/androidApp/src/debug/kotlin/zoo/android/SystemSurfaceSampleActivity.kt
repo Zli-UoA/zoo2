@@ -17,6 +17,29 @@ import zoo.obj
 class SystemSurfaceSampleActivity : ComponentActivity() {
     override fun onCreate(state: Bundle?) {
         super.onCreate(state)
+        if (intent.action == "zoo.sample.CONVERSATION") {
+            val entries = listOf(TimelineItem("1", "はる", "明日の展示は10時からです。", "10:00"))
+            setContent {
+                AndroidScreens(AndroidScreen.Conversation("dev", "開発", "", entries, InputState()),
+                    false, true, dispatch = { if (it == AndroidUiAction.Back) finish() }, language = "ja") { _, _ -> }
+            }
+            return
+        }
+        if (intent.action == "zoo.sample.BUBBLE" && android.os.Build.VERSION.SDK_INT >= 30) {
+            val manager = getSystemService(NotificationManager::class.java)
+            manager.createNotificationChannel(NotificationChannel("sample", "画面検証", NotificationManager.IMPORTANCE_HIGH))
+            val row = obj("actor_id" to "haru", "notification_type" to "channel_message",
+                "display_data" to obj("actor" to obj("display_name" to "はる"), "channel" to obj("channel_name" to "開発")))
+            val launch = Intent(this, SystemSurfaceSampleActivity::class.java).setAction("zoo.sample.CONVERSATION")
+            val body = "明日の展示は10時からです。"
+            manager.notify(7106, messageNotification(this, "sample", row)
+                .setContentIntent(PendingIntent.getActivity(this, 0, launch, PendingIntent.FLAG_IMMUTABLE))
+                .setStyle(notificationStyle(row, body, "自分", null))
+                .attachConversation(this, ConversationTarget("sample", "dev"), launch, row,
+                    ConversationKind.Channel, null, false).build())
+            finish()
+            return
+        }
         if (intent.action == "zoo.sample.ZAP") {
             showZapSample(intent.getBooleanExtra("dark", false))
             return

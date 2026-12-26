@@ -98,6 +98,7 @@ dependencies {
     implementation("androidx.work:work-runtime-ktx:2.10.1")
     implementation("com.google.firebase:firebase-messaging:24.1.1")
     implementation("com.caverock:androidsvg-aar:1.4")
+    implementation("androidx.core:core:1.16.0")
     implementation("androidx.activity:activity-compose:1.10.1")
     implementation("androidx.exifinterface:exifinterface:1.4.1")
     implementation("org.jetbrains.compose.material3:material3:1.9.0")
