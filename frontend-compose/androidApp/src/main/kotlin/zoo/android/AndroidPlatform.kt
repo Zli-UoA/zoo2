@@ -105,7 +105,7 @@ private fun readSavedHomeForAccount(context: android.content.Context, account: S
     val preference = homePreferenceKey(base, userId, homeTimelinePreferencePrefix)
     val timeline = savedHomeTimeline(prefs.getString("$base:$userId:$preference", "").orEmpty())
     if (prefs.getInt("navigation-cache-limit", 8) == 0) return SavedHome(timeline, emptyList())
-    val cache = AccountCache(accountCacheDirectory(context, base, userId))
+    val cache = DisplayCache(context, ShareAccount(base, userId))
     return readSavedHome(timeline, cache.read(homeTimelineCacheKey(timeline)) ?: cache.read(legacyStartupHomeCacheKey))
 }
 
@@ -129,7 +129,7 @@ internal fun android.content.SharedPreferences.navigationTabs(): NavigationTabs 
 }
 
 private fun readInstanceColors(context: android.content.Context, account: ShareAccount): Map<String, Int> {
-    val cache = AccountCache(accountCacheDirectory(context, account.server, account.userId))
+    val cache = DisplayCache(context, account)
     val saved = cache.read(instanceColorsCacheKey) ?: return emptyMap()
     return Json.parseToJsonElement(saved).jsonObject.mapNotNull { (host, value) ->
         (value as? JsonPrimitive)?.intOrNull?.takeIf { it in 0..0xffffff }?.let { host to it }
@@ -241,7 +241,7 @@ internal class AndroidPlatform(
 
     private val files = java.util.concurrent.ConcurrentHashMap<String, Uri>()
     private val cacheDirectory = accountCacheDirectory(context, base, userId)
-    private val cache = AccountCache(cacheDirectory)
+    private val cache = DisplayCache(context, ShareAccount(base, userId))
     private val previewRoot = java.io.File(context.cacheDir, "preview-files")
     private val previewDirectory = java.io.File(previewRoot, cacheDirectory.name)
     private val previewLock = Mutex()
@@ -556,6 +556,19 @@ internal class AndroidPlatform(
             cache.write(key, value)
         }
 
+    override suspend fun channelGeneration(id: String): Long = withContext(Dispatchers.IO) {
+        runCatching { cache.db.transaction { generation(id) } }.getOrNull() ?: -1L
+    }
+
+    override suspend fun saveChannel(key: String, value: String, generation: Long) =
+        withContext(Dispatchers.IO) { cache.write(key, value, generation) }
+
+    override suspend fun revokeChannels(ids: Set<String>) = withContext(Dispatchers.IO) { cache.revoke(ids) }
+
+    override suspend fun showChannel(id: String, visible: Boolean) = withContext(Dispatchers.IO) {
+        cache.show(id, visible)
+    }
+
     override suspend fun removeCache(key: String) = withContext(Dispatchers.IO) { cache.delete(key) }
 
     fun close() {
@@ -570,7 +583,6 @@ internal class AndroidPlatform(
     private suspend fun clear() = withContext(NonCancellable + Dispatchers.IO) {
         // logout closes the session scope; deletion must still finish, off the UI thread.
         close()
-        cache.clear()
         encryptionHistory.clear()
         linkPreviews.clear()
         previewLock.withLock {
@@ -757,12 +769,14 @@ internal class AndroidPlatform(
                     // 取りやめたら、to-device の処理に戻る。
                     manager?.cancelLogout()
                 } else {
-                    // 端末の削除 API にトークンが要るので、認証情報を消す前に行う。
-                    manager?.destroyForLogout()
-                    withContext(NonCancellable + Dispatchers.IO) {
-                        folders.logout()
+                    // 端末削除中に認証が切れても、表示ストアの削除はすでに確定している。
+                    folders.beginLogout()
+                    withContext(NonCancellable + Dispatchers.IO) { folders.logout() }
+                    try {
+                        manager?.destroyForLogout()
+                    } finally {
+                        try { logout() } finally { clear() }
                     }
-                    try { logout() } finally { clear() }
                 }
                 "{}"
             }

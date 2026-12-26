@@ -8,6 +8,31 @@ import zoo.text
 
 class NavigationHistoryTest {
     @Test
+    fun denialRemovesAllVisitsAndBackSkipsTheRevokedConversation() {
+        val history = NavigationHistory()
+        history.navigate("/channels/one")
+        history.thread = "revoked-thread"
+        history.openHashtag("two", null)
+        history.navigate("/channels/one?message=m")
+        history.removeDeniedChannels(setOf("one")) { fail("main window must stay open") }
+        assertEquals("two", history.channelId)
+        assertEquals("1", history.current.state.text("__TSR_index"))
+        assertEquals("/home", history.back()?.path)
+        assertNull(history.thread)
+        assertFalse(history.canGoBack)
+    }
+
+    @Test
+    fun denialClosesOnlyTheBubbleForThatChannel() {
+        val history = NavigationHistory("/channels/one", conversation = "one")
+        var closed = false
+        history.removeDeniedChannels(setOf("two")) { closed = true }
+        assertFalse(closed)
+        history.removeDeniedChannels(setOf("one")) { closed = true }
+        assertTrue(closed)
+    }
+
+    @Test
     fun hashtagBackRestoresTheThreadAndPostOverTheSearchResults() {
         val history = NavigationHistory("/search?q=dev")
         history.openHashtag("one", "post")

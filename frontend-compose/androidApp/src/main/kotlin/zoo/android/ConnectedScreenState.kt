@@ -2607,6 +2607,8 @@ internal class ConnectedScreenState(
             val thread = target.second
             if (thread == null) {
                 app.api.request("/api/channels/${target.first.encodeURLParameter()}/leave", "POST")
+                val room = app.repo.channels.replicatedRows.value.firstOrNull { it.text("id") == target.first }
+                if (room?.readableAfterLeave() != true) app.repo.invalidateChannel(target.first)
                 overlay = null
                 navigation.navigate("/")
             } else {
