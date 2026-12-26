@@ -2,6 +2,7 @@ package zoo.android
 
 import android.content.Context
 import android.graphics.Bitmap
+import androidx.compose.ui.graphics.asImageBitmap
 import java.io.ByteArrayOutputStream
 import kotlin.test.Test
 import kotlin.test.assertEquals
@@ -18,11 +19,62 @@ import org.robolectric.RuntimeEnvironment
 import org.robolectric.annotation.Config
 import zoo.DecodedImageCache
 import zoo.homeTimelineCacheKey
+import zoo.homePreferenceKey
+import zoo.homeTimelinePreferencePrefix
 import zoo.obj
+import zoo.android.ui.TimelineMedia
+import zoo.android.ui.TimelineMediaKind
 
 @RunWith(RobolectricTestRunner::class)
 @Config(sdk = [35])
 class StartupHomeTest {
+    @Test
+    fun startupReadsTheSelectedTimelineOnlyFromTheSavedAccount() {
+        val context = RuntimeEnvironment.getApplication()
+        val first = ShareAccount("https://zoo.example", "first")
+        val second = ShareAccount(first.server, "second")
+        fun saveLocal(account: ShareAccount, id: String) {
+            val preference = homePreferenceKey(account.server, account.userId, homeTimelinePreferencePrefix)
+            context.getSharedPreferences("preferences", Context.MODE_PRIVATE).edit()
+                .putString("${account.server}:${account.userId}:$preference", "local").commit()
+            DisplayCache(context, account).write(homeTimelineCacheKey("local"),
+                obj("timeline" to "local", "posts" to JsonArray(listOf(obj("id" to id, "content" to id)))).toString())
+        }
+        saveLocal(first, "saved-first")
+        saveLocal(second, "saved-second")
+        val home = assertNotNull(readSavedHomeDisplay(context, second).home)
+        assertEquals("local", home.timeline)
+        assertEquals(listOf(obj("id" to "saved-second", "content" to "saved-second")), home.posts)
+
+        DisplayCache(context, second).delete(homeTimelineCacheKey("local"))
+        assertTrue(assertNotNull(readSavedHomeDisplay(context, second).home).posts.isEmpty())
+        assertEquals(1, assertNotNull(readSavedHomeDisplay(context, first).home).posts.size)
+    }
+
+    @Test
+    fun startupAvatarReusesDiskAndDecodedMemoryWithoutAnotherDownload() = runBlocking {
+        AndroidImageCacheTest.Fixture().use { fixture ->
+            val base = fixture.server.url("/").toString().removeSuffix("/")
+            val avatar = TimelineMedia(fixture.url, "avatar", TimelineMediaKind.Image, url = fixture.url)
+            fixture.server.enqueue(MockResponse().setBody(Buffer().write(testPng())))
+            fixture.cache().use { it.download(ImageRequest(fixture.url), 1024) }
+
+            val bitmaps = DecodedImageCache(this)
+            try {
+                fixture.cache().use { cache ->
+                    val disk = assertNotNull(cachedHomeImage(base, cache, avatar, bitmaps))
+                    assertSame(disk, restoredTimelineImage(base, bitmaps, avatar))
+                }
+                val live = Bitmap.createBitmap(8, 8, Bitmap.Config.ARGB_8888).asImageBitmap()
+                bitmaps.get(fixture.url) { live }
+                assertSame(live, restoredTimelineImage(base, bitmaps, avatar))
+                assertEquals(1, fixture.server.requestCount)
+            } finally {
+                bitmaps.close()
+            }
+        }
+    }
+
     @Test
     fun startupUsesTheSavedThemeAndHomeLabels() {
         val context = RuntimeEnvironment.getApplication()

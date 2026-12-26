@@ -448,14 +448,10 @@ class MainActivity : ConversationHostActivity() {
                 else end.failure?.display(this@MainActivity.loginText()).orEmpty()
         }
 
-        suspend fun restoreSavedHome(account: ShareAccount?) {
-            if (account == null || savedHomeDisplay?.home != null) return
-            val cached = withContext(Dispatchers.IO) { readSavedHomeDisplay(this@MainActivity, account) }
-            if (startupAccount == account) savedHomeDisplay = cached
-        }
-
         fun connected(running: RunningSession) {
             if (running.ended.isCompleted) return
+            val account = ShareAccount(running.session.config.apiBaseUrl, running.session.config.userId)
+            if (startupAccount != account) savedHomeDisplay = null
             val connection = running.connection
             screen.reauth = AndroidReauth(this, running.http, connection, ::launchAuthTab)
             screen.passkey = runCatching { io.ktor.http.Url(connection.issuer) }.getOrNull()
@@ -492,9 +488,20 @@ class MainActivity : ConversationHostActivity() {
                     if (startupAccount != null) navigation.reset(topPage(navigation.current.path).path())
                 }
                 startupChannels = channels
-                restoreSavedHome(account)
+                val cachedHome = account?.let {
+                    withContext(Dispatchers.IO) { readSavedHomeDisplay(this@MainActivity, it) }
+                }
+                if (result.isCancelled && !sessions.canRestore) result.await()
+                savedHomeDisplay = cachedHome.takeIf { sessions.acceptsStartupCache(attempt) }
                 val running = result.await()
                 if (running != null) {
+                    // A fast restore can finish while the disk read is suspended. Let Compose draw
+                    // the saved Home before replacing the startup composition with the live screen.
+                    if (savedHomeDisplay?.home?.posts?.isNotEmpty() == true && startupAccount == account &&
+                        navigation.current.path == TopPage.Home.path() && navigation.visible) {
+                        withFrameNanos { }
+                        withFrameNanos { }
+                    }
                     if (topPage(navigation.current.path) == TopPage.Search) startupSearchRoute?.let(navigation::replace)
                     connected(running)
                 } else if (attempt.offline) {
