@@ -61,7 +61,7 @@ class ScreenTransitionTest {
                     settled.recycle()
                 }
             }
-            ui.onNodeWithTag("channel-unread-only").assertIsOn()
+            ui.onNodeWithTag("channel-unread-only").assertIsSelected()
         } finally {
             ui.mainClock.autoAdvance = true
         }
@@ -511,8 +511,45 @@ class ScreenTransitionTest {
         ui.onNodeWithText("未読の会話").performClick()
         assertEquals(messagePosition, position("message 42"))
         selectRailTab("チャンネル")
-        ui.onNodeWithTag("channel-unread-only").assertIsOn()
+        ui.onNodeWithTag("channel-unread-only").assertIsSelected()
         ui.onNodeWithText("既読の会話").assertDoesNotExist()
+    }
+
+    @Test
+    fun backToChannelsRestoresFolderFilterAndScrollPosition() {
+        val folder = ThemeTopic("設計-", "設計室")
+        val channels = listOf(ChannelItem("read", "設計-資料"), ChannelItem("unread", "設計-議事録", unread = true)) +
+            (1..40).map { ChannelItem("row-$it", "会話 $it", unread = it % 2 == 0) }
+        val list = AndroidScreen.Channels(listOf(ChannelSection("参加中", channels)), themeTopics = listOf(folder))
+        val conversation = AndroidScreen.Conversation("row-30", "会話 30", "", emptyList(), InputState())
+        var screen by mutableStateOf<AndroidScreen>(list)
+        ui.setContent {
+            AndroidScreens(screen, false, true, { action ->
+                when (action) {
+                    AndroidUiAction.OpenChannel("row-30") -> screen = conversation
+                    AndroidUiAction.Back -> screen = list
+                    else -> Unit
+                }
+            }, language = "ja") { _, _ -> }
+        }
+
+        val folderRow = ui.onNodeWithText("設計室")
+        folderRow.performClick().assert(SemanticsMatcher.keyIsDefined(androidx.compose.ui.semantics.SemanticsActions.Expand))
+        ui.onNodeWithTag("channel-unread-only").performClick().assertIsSelected()
+        val listNode = ui.onNodeWithTag("channel-list")
+        listNode.performScrollToNode(hasText("会話 30"))
+        val row = ui.onNodeWithText("会話 30")
+        val position = row.assertIsDisplayed().fetchSemanticsNode().positionInRoot
+        row.performClick()
+        ui.onNodeWithContentDescription("戻る").assertIsDisplayed().performClick()
+        assertEquals(position, row.assertIsDisplayed().fetchSemanticsNode().positionInRoot)
+        ui.onNodeWithTag("channel-unread-only").assertIsSelected()
+
+        listNode.performScrollToIndex(0)
+        ui.onNodeWithTag("channel-filter-All").performClick()
+        folderRow.assert(SemanticsMatcher.keyIsDefined(androidx.compose.ui.semantics.SemanticsActions.Expand))
+        ui.onNodeWithText("設計-議事録").assertIsDisplayed()
+        ui.onNodeWithText("設計-資料").assertDoesNotExist()
     }
 
     @Test
@@ -531,7 +568,7 @@ class ScreenTransitionTest {
         ui.mainClock.autoAdvance = false
         try {
             ui.onNodeWithContentDescription("戻る").performClick()
-            ui.mainClock.advanceTimeBy(80)
+            ui.mainClock.advanceTimeBy(112)
             ui.onNodeWithText("Team", useUnmergedTree = true).assertExists()
             ui.onNodeWithText("一覧の行").performTouchInput {
                 click(androidx.compose.ui.geometry.Offset(12f, centerY))

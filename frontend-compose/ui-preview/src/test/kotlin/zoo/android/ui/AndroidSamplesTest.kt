@@ -664,8 +664,8 @@ class AndroidSamplesTest {
                     val colors = AndroidColors(night)
                     val unreadNameColor = if (night) Color.White else colors.foreground
                     val titleStart = ui.onNodeWithText("開発", useUnmergedTree = true).getUnclippedBoundsInRoot().left
-                    assertEquals(12.dp, dmAvatar.left)
-                    assertEquals(10.dp, titleStart - dmAvatar.right)
+                    assertEquals(28.dp, dmAvatar.left)
+                    assertEquals(8.dp, titleStart - dmAvatar.right)
                     for ((title, unread) in listOf(
                         "開発" to true, "雑談" to false, "はる" to true, "ゆい" to false, "展示の準備" to true,
                     )) {
@@ -674,7 +674,12 @@ class AndroidSamplesTest {
                         name.performSemanticsAction(SemanticsActions.GetTextLayoutResult) { it(layouts) }
                         val style = layouts.single().layoutInput.style
                         assertEquals(if (unread) unreadNameColor else colors.readConversationName, style.color)
-                        assertEquals(if (unread) FontWeight.Bold else FontWeight.Normal, style.fontWeight)
+                        val weight = when {
+                            unread -> FontWeight.Bold
+                            title == "ゆい" -> FontWeight.Medium
+                            else -> FontWeight.Normal
+                        }
+                        assertEquals(weight, style.fontWeight)
                         assertEquals(16.sp, style.fontSize)
                         assertEquals(titleStart, name.getUnclippedBoundsInRoot().left)
                     }

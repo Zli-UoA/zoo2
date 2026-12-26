@@ -1,5 +1,8 @@
 package zoo.android
 
+import android.graphics.Bitmap
+import android.graphics.Canvas
+import android.view.View
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
 import androidx.compose.runtime.*
@@ -11,6 +14,7 @@ import androidx.compose.ui.test.performClick
 import io.ktor.client.HttpClient
 import io.ktor.client.engine.mock.MockEngine
 import io.ktor.http.encodedPath
+import java.io.File
 import java.util.concurrent.atomic.AtomicInteger
 import kotlin.test.Test
 import kotlin.test.assertEquals
@@ -142,6 +146,19 @@ class ThemeTopicFirstFrameTest {
             }
             frame(true)
             ui.waitUntil(5000) { ui.mainClock.advanceTimeByFrame(); requests.get() == 1 }
+            ui.mainClock.advanceTimeBy(300)
+            ui.runOnIdle {
+                val view = activity.findViewById<View>(android.R.id.content)
+                val bitmap = Bitmap.createBitmap(view.width, view.height, Bitmap.Config.ARGB_8888)
+                try {
+                    view.draw(Canvas(bitmap))
+                    val output = File("build/reports/ui/channels-connected-cached-light.png")
+                    output.parentFile.mkdirs()
+                    output.outputStream().use { check(bitmap.compress(Bitmap.CompressFormat.PNG, 100, it)) }
+                } finally {
+                    bitmap.recycle()
+                }
+            }
             ui.onNodeWithText("開発部").performClick()
             frame(false)
             ui.runOnIdle { platform.visible(false) }
