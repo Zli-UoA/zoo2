@@ -445,9 +445,12 @@ internal fun ConnectedScreens(
     }
     val viewingUnreadWindow = unreadVisit.id != null && navigation.thread == null
     val basePage = pageStates[currentThread?.let(PageScope::Replies) ?: PageScope.Main]
-    val resume = resumeConversation(messageTable, baseSlot, navigation.visitId, baseRestore,
-        cachedBaseRows, rows, basePage, env.online, env.visible,
-        enabled = focusMessage == null && focusRequest == null && unreadVisit.id == null)
+    val canResume = focusMessage == null && focusRequest == null && unreadVisit.id == null
+    val mainResume = resumeConversation(messageTable, ConversationSlot.Main, navigation.visitId, mainRestore,
+        mainRestore?.rows.orEmpty(), rows, mainPage, env.online, env.visible && currentThread == null, canResume)
+    val resume = if (currentThread == null) mainResume else
+        resumeConversation(messageTable, baseSlot, navigation.visitId, repliesRestore,
+            cachedBaseRows, rows, basePage, env.online, env.visible, canResume)
     val resumedHistory = resume.window
     val showSavedBase = resume.showCachedRows
     val viewingHistory = focusWindow?.takeIf { window ->
@@ -490,10 +493,11 @@ internal fun ConnectedScreens(
                     mentionUsernames, allowlist, entry.emoji.keys),
         )
     }
-    val conversationRows = remember(rows, cachedBaseRows, currentThread, unreadVisit.id, viewingHistory, focusWindow,
+    val parentHistory = focusWindow?.takeIf { it.scope == PageScope.Main } ?: mainResume.window
+    val conversationRows = remember(rows, cachedBaseRows, currentThread, unreadVisit.id, viewingHistory, parentHistory,
         unreadWindow, showSavedBase, historyFromDisk, focusMessage, env.online, liveFocusCovered, cachedFocusCovered) {
         conversationRows(rows, cachedBaseRows, currentThread, unreadVisit.id != null, viewingHistory,
-            focusWindow, unreadWindow, showSavedBase, historyFromDisk, focusMessage, env.online, liveFocusCovered, cachedFocusCovered)
+            parentHistory, unreadWindow, showSavedBase, historyFromDisk, focusMessage, env.online, liveFocusCovered, cachedFocusCovered)
     }
     val (displayedRows, displayedOrder, ordered, historicalThreadParent, threadFromUnreadWindow) = conversationRows
     LaunchedEffect(unreadWindow, viewingUnreadWindow) {
@@ -1019,7 +1023,7 @@ internal fun ConnectedScreens(
         if (overlay in setOf("thread-members", "members", "rename", "add-member", "edit-entry")) return null
         if (currentThread != null && (overlay != null || channel == null)) return null
         if (channel != null && (currentThread != null || overlay != null)) {
-            if (showSavedBase || resumedHistory != null ||
+            if (mainResume.showCachedRows || mainResume.window != null ||
                 !canPreviewLiveConversation(focusWindow?.scope, unreadVisit.id != null)
             ) return null
             return AndroidScreen.Conversation(channelId.orEmpty(), conversationTitle, channel.text("description"),

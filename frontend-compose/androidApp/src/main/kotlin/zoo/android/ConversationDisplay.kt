@@ -173,13 +173,12 @@ internal data class ConversationRows(
 
 internal fun conversationRows(
     rows: List<Row>, cachedBaseRows: List<Row>, currentThread: String?, unreadOpen: Boolean,
-    viewingHistory: MessageHistoryWindow?, focusWindow: MessageHistoryWindow?, unreadWindow: MessageHistoryWindow?,
+    viewingHistory: MessageHistoryWindow?, parentHistory: MessageHistoryWindow?, unreadWindow: MessageHistoryWindow?,
     showSavedBase: Boolean, historyFromDisk: Boolean, focusMessage: String?, online: Boolean,
     liveFocusCovered: Boolean, cachedFocusCovered: Boolean,
 ): ConversationRows {
     val historicalThreadParent = currentThread?.let { id ->
-        val channelHistory = focusWindow?.takeIf { it.scope == PageScope.Main }
-            ?: unreadWindow.takeIf { unreadOpen }
+        val channelHistory = parentHistory ?: unreadWindow.takeIf { unreadOpen }
         channelHistory?.rows?.firstOrNull { it.text("id") == id }
     }
     val threadFromUnreadWindow = unreadOpen && currentThread != null
