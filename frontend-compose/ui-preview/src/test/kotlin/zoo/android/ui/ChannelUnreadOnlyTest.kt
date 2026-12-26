@@ -43,6 +43,40 @@ class ChannelUnreadOnlyTest {
         ), ChannelSectionKind.DirectMessages),
     )
 
+    private val mentionSections = listOf(
+        ChannelSection("ピン留め", listOf(ChannelItem("ops", "運営", unread = true, unreadMentions = 3)),
+            ChannelSectionKind.Pinned),
+        ChannelSection("参加中", listOf(
+            ChannelItem("news", "お知らせ"),
+            ChannelItem("chat", "雑談", unread = true),
+            ChannelItem("dev", "開発", unread = true, unreadMentions = 103,
+                threads = listOf(ChannelThreadItem("t1", "リリース手順の見直し", 12))),
+        )),
+        sections.last(),
+    )
+
+    @Test
+    fun showsMentionsUntilTheNotificationIsRead() {
+        var dark by mutableStateOf(false)
+        var screen by mutableStateOf(AndroidScreen.Channels(mentionSections))
+        ui.setContent {
+            AndroidScreens(screen, dark, true, dispatch = {}, language = "ja") { _, _ -> }
+        }
+        ui.onNodeWithContentDescription("運営, メンション, 未読 3").assertIsDisplayed()
+        ui.onNodeWithContentDescription("開発, メンション, 未読 103").assertIsDisplayed()
+        ui.onNodeWithText("99+", useUnmergedTree = true).assertIsDisplayed()
+        ui.onNodeWithText("0", useUnmergedTree = true).assertDoesNotExist()
+        capture("channels-mentions-light")
+        ui.runOnIdle { dark = true }
+        capture("channels-mentions-dark")
+        ui.runOnIdle {
+            screen = AndroidScreen.Channels(mentionSections.map { section ->
+                section.copy(channels = section.channels.map { it.copy(unreadMentions = 0) })
+            })
+        }
+        ui.onNodeWithContentDescription("メンション", substring = true).assertDoesNotExist()
+    }
+
     @Test
     fun keepsOnlyUnreadConversationsInEverySection() {
         val filtered = unreadOnlySections(sections, emptySet())
@@ -137,12 +171,13 @@ class ChannelUnreadOnlyTest {
     fun tabletKeepsTheOpenConversationAndTheTitle() {
         val messages = listOf(TimelineItem("m1", "みずき", "確認します。", "11:05", dateDivider = "今日"))
         // 横で開いている「雑談」は既読でも残し、320dp の一覧でも題名を省略しない。
-        val list = AndroidScreen.Channels(sections, selected = "chat", openChannelId = "chat")
+        val list = AndroidScreen.Channels(listOf(mentionSections.first()) + sections.drop(1), selected = "chat", openChannelId = "chat")
         ui.setContent {
             AndroidScreens(AndroidScreen.Conversation("chat", "雑談", "", messages, InputState()), false, true,
                 dispatch = {}, language = "ja", sidebar = list, unreadOnlyChannels = mutableStateOf(true)) { _, _ -> }
         }
         ui.onNodeWithTag("channel-list-pane").assertExists()
+        ui.onNodeWithContentDescription("運営, メンション, 未読 3").assertIsDisplayed()
         ui.onAllNodesWithText("雑談").assertCountEquals(2)
         ui.onNodeWithText("デザイン").assertDoesNotExist()
         val layouts = mutableListOf<TextLayoutResult>()
