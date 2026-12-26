@@ -14,6 +14,7 @@ internal class DisplayDatabase private constructor(
     internal val file: File,
     private val legacy: File,
     private val budget: Long,
+    private val trace: ((String, Array<out Any?>) -> Unit)?,
 ) {
     companion object {
         private val active = mutableMapOf<File, DisplayDatabase>()
@@ -21,12 +22,13 @@ internal class DisplayDatabase private constructor(
         @Synchronized fun open(
             context: Context, account: ShareAccount, workspace: String = "/api/workspace",
             budget: Long = DISPLAY_BUDGET,
+            trace: ((String, Array<out Any?>) -> Unit)? = null,
         ): DisplayDatabase {
             val key = listOf(account.server, workspace, account.userId).joinToString("") { "${it.length}:$it" }
             val path = context.noBackupFilesDir.resolve("display/${AttachmentImageDiskCache.digest(key)}.db")
             return active.getOrPut(path) {
                 DisplayDatabase(context.applicationContext, path,
-                    accountCacheDirectory(context, account.server, account.userId), budget)
+                    accountCacheDirectory(context, account.server, account.userId), budget, trace)
             }
         }
     }
@@ -118,21 +120,31 @@ internal class DisplayDatabase private constructor(
     }
 
     inner class Tx(private val db: SQLiteDatabase) {
+        private fun execute(sql: String, args: Array<out Any?>) {
+            trace?.invoke(sql, args)
+            db.execSQL(sql, args)
+        }
+
+        private fun query(sql: String, args: Array<out String>): android.database.Cursor {
+            trace?.invoke(sql, args)
+            return db.rawQuery(sql, args)
+        }
+
         private fun scalar(sql: String, vararg args: String): String? =
-            db.rawQuery(sql, args).use { if (it.moveToFirst()) it.getString(0) else null }
+            query(sql, args).use { if (it.moveToFirst()) it.getString(0) else null }
 
         fun meta(key: String) = scalar("SELECT value FROM kv_meta WHERE key=?", key)
         fun set(key: String, value: String) =
-            db.execSQL("INSERT OR REPLACE INTO kv_meta VALUES (?,?)", arrayOf(key, value))
+            execute("INSERT OR REPLACE INTO kv_meta VALUES (?,?)", arrayOf(key, value))
 
         private fun mark(key: String) = set("m:$key", "1")
         private fun increment(key: String, delta: Long = 1): Long {
-            db.execSQL("UPDATE kv_meta SET value=value+? WHERE key=?", arrayOf<Any?>(delta, key))
+            execute("UPDATE kv_meta SET value=value+? WHERE key=?", arrayOf<Any?>(delta, key))
             return meta(key)!!.toLong()
         }
 
         private fun references(sql: String, arg: String) = buildSet {
-            db.rawQuery(sql, arrayOf(arg)).use { while (it.moveToNext()) add(it.getString(0)) }
+            query(sql, arrayOf(arg)).use { while (it.moveToNext()) add(it.getString(0)) }
         }
 
         fun referringTo(id: String) = references(
@@ -143,7 +155,7 @@ internal class DisplayDatabase private constructor(
             ids.distinct().chunked(400).forEach { batch ->
                 val placeholders = batch.joinToString(",") { "?" }
                 val sql = "SELECT target FROM invalidation_marks WHERE blocked=1 AND target IN ($placeholders)"
-                db.rawQuery(sql, batch.toTypedArray()).use {
+                query(sql, batch.toTypedArray()).use {
                     while (it.moveToNext()) add(it.getString(0))
                 }
             }
@@ -154,7 +166,7 @@ internal class DisplayDatabase private constructor(
         fun blocked(target: String) = scalar("SELECT blocked FROM invalidation_marks WHERE target=?", target) == "1"
 
         fun invalidate(target: String, block: Boolean = true) {
-            db.execSQL("INSERT OR REPLACE INTO invalidation_marks VALUES (?,?,?)",
+            execute("INSERT OR REPLACE INTO invalidation_marks VALUES (?,?,?)",
                 arrayOf<Any?>(target, generation(target) + 1, if (block) 1 else 0))
             references("SELECT window_id FROM dependencies WHERE target=?", target).forEach(::delete)
             increment("committed_version")
@@ -163,12 +175,12 @@ internal class DisplayDatabase private constructor(
         fun delete(id: String) {
             mark(id)
             val size = scalar("SELECT bytes FROM windows WHERE id=?", id)?.toLong() ?: return
-            db.execSQL("DELETE FROM windows WHERE id=?", arrayOf<Any?>(id))
+            execute("DELETE FROM windows WHERE id=?", arrayOf<Any?>(id))
             increment("bytes", -size)
         }
 
         fun pin(id: String, visible: Boolean) {
-            db.execSQL("UPDATE windows SET protected=? WHERE id=? AND protected<>1", arrayOf<Any?>(if (visible) 2 else 0, id))
+            execute("UPDATE windows SET protected=? WHERE id=? AND protected<>1", arrayOf<Any?>(if (visible) 2 else 0, id))
         }
 
         fun read(id: String): String? {
@@ -176,7 +188,7 @@ internal class DisplayDatabase private constructor(
             require(size.toLong() in 0..budget)
             val body = ByteArray(size)
             var offset = 0
-            db.rawQuery("SELECT body FROM entities WHERE id=? ORDER BY part", arrayOf(id)).use {
+            query("SELECT body FROM entities WHERE id=? ORDER BY part", arrayOf(id)).use {
                 while (it.moveToNext()) {
                     val chunk = it.getBlob(0)
                     chunk.copyInto(body, offset)
@@ -187,8 +199,8 @@ internal class DisplayDatabase private constructor(
                 delete(id)
                 return null
             }
-            db.execSQL("UPDATE windows SET accessed=? WHERE id=?", arrayOf<Any?>(increment("clock"), id))
-            db.execSQL("UPDATE entities SET accessed=? WHERE id=?", arrayOf<Any?>(System.currentTimeMillis(), id))
+            execute("UPDATE windows SET accessed=? WHERE id=?", arrayOf<Any?>(increment("clock"), id))
+            execute("UPDATE entities SET accessed=? WHERE id=?", arrayOf<Any?>(System.currentTimeMillis(), id))
             return body.decodeToString()
         }
 
@@ -200,7 +212,7 @@ internal class DisplayDatabase private constructor(
             require(data.size <= budget)
             val pinned = scalar("SELECT protected FROM windows WHERE id=?", id) == "2"
             delete(id)
-            db.execSQL("INSERT INTO windows VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)", arrayOf<Any?>(
+            execute("INSERT INTO windows VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)", arrayOf<Any?>(
                 id, scope, parent, first?.first, first?.second, last?.first, last?.second,
                 hasOlder, hasNewer, anchor, pixels, followTail, version, data.size, increment("clock"),
                 if (startup) 1 else if (visible || pinned) 2 else 0))
@@ -210,13 +222,13 @@ internal class DisplayDatabase private constructor(
             val chunkSize = 256 * 1024
             for (start in data.indices step chunkSize) {
                 val chunk = data.copyOfRange(start, minOf(start + chunkSize, data.size))
-                db.execSQL("INSERT INTO entities VALUES (?,?,?,?,?,?,?,?,?)",
+                execute("INSERT INTO entities VALUES (?,?,?,?,?,?,?,?,?)",
                     arrayOf<Any?>(id, start / chunkSize, scope, chunk, chunk.size, now, now, login, epoch))
             }
             members.forEachIndexed { index, member ->
-                db.execSQL("INSERT INTO window_members VALUES (?,?,?)", arrayOf<Any?>(id, index, member))
+                execute("INSERT INTO window_members VALUES (?,?,?)", arrayOf<Any?>(id, index, member))
             }
-            targets.forEach { db.execSQL("INSERT INTO dependencies VALUES (?,?)", arrayOf<Any?>(id, it)) }
+            targets.forEach { execute("INSERT INTO dependencies VALUES (?,?)", arrayOf<Any?>(id, it)) }
             increment("bytes", data.size.toLong())
             Unit
         }

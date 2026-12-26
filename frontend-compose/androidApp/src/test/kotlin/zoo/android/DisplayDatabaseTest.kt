@@ -113,6 +113,9 @@ class DisplayDatabaseTest {
         cache.write(home, """{"timeline":"home","posts":[{"quote":{"post":{"channel_id":"c"}}}]}""")
         cache.revoke(setOf("c"))
         legacy.write(messages, raw)
+        // The channels writer finishes before membership has confirmed re-entry.
+        cache.write(rooms, """[{"id":"other"},{"id":"c"}]""")
+        assertEquals("""[{"id":"other"}]""", cache.read(rooms))
         cache.allow(setOf("c"), listOf(zoo.obj("id" to "other"), zoo.obj("id" to "c")),
             listOf(zoo.obj("channel_id" to "c", "user_id" to "me")))
         cache.write(messages, raw, expected = 0)
@@ -162,12 +165,54 @@ class DisplayDatabaseTest {
         val db = DisplayDatabase.open(context, user, budget = 64)
         legacy.write(zoo.legacyStartupHomeCacheKey, """{"timeline":"home","posts":[{"id":"old"}]}""")
         val cache = DisplayCache(context, user)
-        assertNotNull(cache.read(zoo.legacyStartupHomeCacheKey))
+        // Leave the legacy file untouched: no migration mark exists for the fallback itself.
         cache.write(key, empty)
         db.transaction { put(DisplayWindow.messages("next", "c", raw, false, false)) }
         assertNull(cache.read(key))
-        legacy.write(zoo.legacyStartupHomeCacheKey, """{"timeline":"home","posts":[{"id":"old"}]}""")
+        assertNotNull(legacy.read(zoo.legacyStartupHomeCacheKey))
         assertNull(cache.read(zoo.legacyStartupHomeCacheKey))
+    }
+
+    /** Replay the exact bound statements on the large host SQLite fixtures. Synthetic data only. */
+    @Test fun bulkRevocationRewritesEachSummaryOnceAndEvictsOnlyTheOldestWindow() {
+        for (removed in listOf(1, 8)) {
+            val account = user.copy(userId = "fixture$removed")
+            val trace = mutableListOf<String>()
+            val db = DisplayDatabase.open(context, account, budget = 16_384) { sql, args ->
+                val values = args.iterator()
+                trace += Regex("[?]").replace(sql) {
+                    when (val value = values.next()) {
+                        null -> "NULL"
+                        is Number -> value.toString()
+                        is Boolean -> if (value) "1" else "0"
+                        is ByteArray -> "X'" + value.joinToString("") { "%02x".format(it) } + "'"
+                        else -> android.database.DatabaseUtils.sqlEscapeString(value.toString())
+                    }
+                }
+            }
+            val cache = DisplayCache(context, account)
+            val cfg = zoo.Config(account.server, "/api/shapes", account.userId, false)
+            val ids = (1..32).map { "room$it" }
+            cache.write(shapeCacheKey(cfg, "channels"), kotlinx.serialization.json.JsonArray(
+                ids.map { zoo.obj("id" to it) }).toString())
+            cache.write(shapeCacheKey(cfg, "channel_users"), kotlinx.serialization.json.JsonArray(
+                ids.map { zoo.obj("channel_id" to it, "user_id" to account.userId) }).toString())
+            db.transaction {
+                ids.take(removed).forEach { put(DisplayWindow.messages("ref-$it", it, raw, true, false)) }
+            }
+            trace += "-- revoke"
+            cache.revoke(ids.take(removed).toSet())
+            assertEquals(2, trace.dropWhile { it != "-- revoke" }.count { it.startsWith("INSERT INTO windows") })
+            trace += "-- prepare"
+            val page = raw.replace("body", "x".repeat(8000))
+            db.transaction { put(DisplayWindow.messages("oldest", "c", page, false, false)) }
+            trace += "-- trim"
+            db.transaction { put(DisplayWindow.messages("latest", "c", page, false, false)) }
+            java.io.File("build/display-$removed.sql").writeText(trace.joinToString("\n"))
+            assertNull(db.transaction { read("oldest") })
+            assertNotNull(db.transaction { read("latest") })
+            assertEquals(32 - removed, AndroidChannelCache(context, account).channels().memberships.size)
+        }
     }
 
     @Test fun invalidLegacyScopeDoesNotPoisonOtherVersionsOrComeBack() {

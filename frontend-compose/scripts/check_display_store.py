@@ -1,5 +1,7 @@
-"""Exercise the Android display schema with the host's SQLite. Run from any directory."""
+"""Run DisplayDatabaseTest first, then replay its bound SQL with host SQLite."""
 import concurrent.futures
+import ctypes as ffi
+import _sqlite3
 import pathlib
 import re
 import sqlite3
@@ -70,7 +72,94 @@ def measure(db):
     return steps
 
 
-def timing(path, clients):
+def replay(db, statements):
+    for sql in statements:
+        db.execute(sql).fetchall()
+
+
+def scan_counts(path, statements):
+    """Read NLOOP and NVISIT from the same SQLite library that backs Python."""
+    lib = ffi.CDLL(_sqlite3.__file__)
+    if not hasattr(lib, "sqlite3_stmt_scanstatus"):
+        raise RuntimeError("Use Python linked with SQLite ENABLE_STMT_SCANSTATUS for visit counts")
+    handle = ffi.c_void_p()
+    assert lib.sqlite3_open(bytes(path), ffi.byref(handle)) == 0
+    totals = [0, 0]
+    try:
+        for sql in ["PRAGMA foreign_keys=ON", "BEGIN IMMEDIATE", *statements, "ROLLBACK"]:
+            stmt = ffi.c_void_p()
+            assert lib.sqlite3_prepare_v2(handle, sql.encode(), -1, ffi.byref(stmt), None) == 0
+            try:
+                status = lib.sqlite3_step(stmt)
+                while status == 100:  # SQLITE_ROW
+                    status = lib.sqlite3_step(stmt)
+                assert status == 101  # SQLITE_DONE
+                index = 0
+                value = ffi.c_int64()
+                while lib.sqlite3_stmt_scanstatus(stmt, index, 0, ffi.byref(value)) == 0:
+                    totals[0] += value.value
+                    assert lib.sqlite3_stmt_scanstatus(stmt, index, 1, ffi.byref(value)) == 0
+                    totals[1] += value.value
+                    index += 1
+            finally:
+                lib.sqlite3_finalize(stmt)
+    finally:
+        lib.sqlite3_close(handle)
+    return totals
+
+
+def trace_cases(db, path):
+    counts = []
+    for removed in (1, 8):
+        source = SOURCE.parents[5] / "build" / f"display-{removed}.sql"
+        if not source.exists():
+            raise SystemExit("Run :androidApp:testDebugUnitTest --tests '*DisplayDatabaseTest' --rerun first")
+        setup, revoke, prepare, trim = [
+            section.strip().splitlines()
+            for section in re.split(r"^-- (?:revoke|prepare|trim)$", source.read_text(), flags=re.M)
+        ]
+        db.execute("BEGIN")
+        db.execute("UPDATE kv_meta SET value=0 WHERE key='bytes'")
+        db.execute("INSERT INTO kv_meta VALUES ('clock',0),('committed_version',0),('login_generation','fixture')")
+        replay(db, setup)
+        for name, statements in (("revoke", revoke), ("trim", trim)):
+            if name == "trim":
+                replay(db, prepare)
+            db.commit()
+            assert sum(sql.startswith("INSERT INTO windows") for sql in statements) == (2 if name == "revoke" else 1)
+            db.execute("BEGIN IMMEDIATE")
+            ticks = []
+            db.set_progress_handler(lambda: ticks.append(1), 1)
+            replay(db, statements)
+            db.set_progress_handler(None, 0)
+            counts.extend([len(statements), len(ticks)])
+            print(name, removed, "SQL", len(statements), "VM", len(ticks))
+            if name == "trim":
+                assert db.execute("SELECT id FROM windows WHERE id IN ('oldest','latest')").fetchall() == [("latest",)]
+            else:
+                assert db.execute("SELECT count(*) FROM invalidation_marks WHERE target LIKE 'room%' AND blocked=1").fetchone() == (removed,)
+            db.rollback()
+            scans = scan_counts(path, statements)
+            print("loops / visits", scans)
+            # With two fixed summaries and one dependent per target, allow one set of
+            # point lookups per target. Repeating both summaries per ID exceeds this bound.
+            assert len(statements) <= (40 + 12 * removed if name == "revoke" else 24)
+            assert scans[1] <= (36 + 9 * removed if name == "revoke" else 17)
+            counts.extend(scans)
+            for concurrency in (1, 8):
+                timing(path, concurrency, statements)
+            db.execute("BEGIN")
+            replay(db, statements)
+        # Remove synthetic rows only. The large seed uses numeric IDs and the single ID deep.
+        db.execute("DELETE FROM windows WHERE scope!='main' OR id='latest'")
+        db.execute("DELETE FROM invalidation_marks WHERE target LIKE 'room%'")
+        db.execute("DELETE FROM kv_meta")
+        db.execute("INSERT INTO kv_meta VALUES ('bytes',0)")
+        db.commit()
+    return counts
+
+
+def timing(path, clients, statements=None):
     barrier = threading.Barrier(clients)
     def runner(_):
         conn = sqlite3.connect(path, timeout=30)
@@ -81,11 +170,16 @@ def timing(path, clients):
             start = time.perf_counter_ns()
             conn.execute("BEGIN IMMEDIATE")
             acquired = time.perf_counter_ns()
-            for sql, args, _ in QUERIES[:9]:
-                conn.execute(sql, args).fetchall()
-            conn.execute("UPDATE windows SET accessed=? WHERE id=?", (i, "deep"))
-            conn.execute("UPDATE entities SET accessed=? WHERE id=?", (i, "deep"))
-            conn.commit()
+            if statements:
+                # Repeat the same pre-state, including the eviction victim, for every writer.
+                replay(conn, statements)
+                conn.rollback()
+            else:
+                for sql, args, _ in QUERIES[:9]:
+                    conn.execute(sql, args).fetchall()
+                conn.execute("UPDATE windows SET accessed=? WHERE id=?", (i, "deep"))
+                conn.execute("UPDATE entities SET accessed=? WHERE id=?", (i, "deep"))
+                conn.commit()
             end = time.perf_counter_ns()
             samples.append(((acquired-start)/1e6, (end-acquired)/1e6, (end-start)/1e6))
         conn.close()
@@ -94,11 +188,13 @@ def timing(path, clients):
     with concurrent.futures.ThreadPoolExecutor(clients) as pool:
         groups = list(pool.map(runner, range(clients)))
     print(clients, "first total ms", groups[0][0][-1])
-    for name, values in zip(("begin", "SQL+commit", "total"), zip(*(row for group in groups for row in group))):
+    for name, values in zip(("begin", "SQL+end", "total"), zip(*(row for group in groups for row in group))):
         print(name, *(round(x, 3) for x in (statistics.median(values), sorted(values)[int(.95*len(values))-1], max(values))))
 
 
 if __name__ == "__main__":
+    if not __debug__:
+        raise SystemExit("Run without -O to enforce the query bounds")
     print(sqlite3.sqlite_version)
     previous = None
     for size in (300_000, 1_000_000):
@@ -108,7 +204,7 @@ if __name__ == "__main__":
             db = sqlite3.connect(path)
             db.execute("PRAGMA foreign_keys=ON")
             fixture(db, size)
-            counts = measure(db)
+            counts = measure(db) + trace_cases(db, path)
             if previous:
                 assert all(y <= x * 1.1 + 5 for x, y in zip(previous, counts))
             previous = counts
