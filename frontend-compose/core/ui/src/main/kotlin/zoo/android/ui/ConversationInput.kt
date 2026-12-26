@@ -191,9 +191,11 @@ internal class ComposerCompletion(
     @Composable
     fun Panel(colors: AndroidColors, suggestionsVisible: Boolean = true) {
         if (options.isNotEmpty()) {
-            val shape = RoundedCornerShape(8.dp)
-            Row(Modifier.fillMaxWidth().padding(horizontal = PopupDesign.actionGap)
-                .clip(shape).background(colors.quietSurface).border(PopupDesign.border(colors), shape)) {
+            Row(
+                Modifier.fillMaxWidth().testTag("completion-tray")
+                    .clip(PopupDesign.sheetShape).background(colors.sheetSurface)
+                    .border(PopupDesign.border(colors), PopupDesign.sheetShape),
+            ) {
                 Column(Modifier.weight(1f).heightIn(max = CompletionDesign.maxHeight).padding(CompletionDesign.panelPadding)
                     .semantics { if (!suggestionsVisible) hideFromAccessibility() }
                     .verticalScroll(rememberScrollState())) {
@@ -342,9 +344,9 @@ fun ConversationInput(
             .then(if (height != null) Modifier.height(height) else Modifier)
             .onSizeChanged {
                 if (!full && drag == 0.dp) compactHeight = with(density) { it.height.toDp() }
-            }
-            .background(colors.inputSurface).padding(bottom = AndroidControlSize.inputEdgeInset),
+            },
             contents = listOf(
+                { Spacer(Modifier.testTag("composer-surface").background(colors.inputSurface)) },
                 {
                     if (state.notices.isNotEmpty() || state.typing != null) Column(Modifier.fillMaxWidth()) {
                         if (state.notices.isNotEmpty()) {
@@ -420,7 +422,7 @@ fun ConversationInput(
                     }
                 },
                 {
-                    Column(Modifier.fillMaxWidth()) {
+                    Column(Modifier.fillMaxWidth().padding(bottom = AndroidControlSize.inputEdgeInset)) {
                         CharacterCount(state.text, state.characterLimit, colors)
                         if (state.files.isNotEmpty()) {
                             Row(Modifier.fillMaxWidth().padding(horizontal = 12.dp)
@@ -492,8 +494,8 @@ fun ConversationInput(
                 },
             ),
         ) { slots, constraints ->
-            val (noticesSlot, suggestionsSlot, handleSlot) = slots
-            val (editorSlot, controlsSlot) = slots.drop(3)
+            val (surfaceSlot, noticesSlot, suggestionsSlot, handleSlot) = slots
+            val (editorSlot, controlsSlot) = slots.drop(4)
             val available = constraints.copy(minWidth = 0, minHeight = 0)
             fun List<Measurable>.measureWithin(height: Int, fill: Boolean = false) =
                 singleOrNull()?.measure(available.copy(minHeight = if (fill) height else 0, maxHeight = height))
@@ -525,10 +527,14 @@ fun ConversationInput(
             }
             suggestionsVisible = suggestions != null
 
-            val placed = listOfNotNull(notices, suggestions, handle, editor)
+            val placed = listOfNotNull(suggestions, notices, handle, editor)
             val usedHeight = placed.sumOf { it.height } + (controls?.height ?: 0)
             val layoutHeight = usedHeight.coerceIn(constraints.minHeight, constraints.maxHeight)
+            // トレイの上角から入力面の色がのぞかないよう、背景はトレイの下端から描く。
+            val inputTop = suggestions?.height ?: 0
+            val surface = surfaceSlot.single().measure(Constraints.fixed(constraints.maxWidth, layoutHeight - inputTop))
             layout(constraints.maxWidth, layoutHeight) {
+                surface.placeRelative(0, inputTop)
                 var y = 0
                 placed.forEach {
                     it.placeRelative(0, y)

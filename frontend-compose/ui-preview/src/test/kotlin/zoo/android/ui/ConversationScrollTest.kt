@@ -141,8 +141,13 @@ class ConversationScrollTest {
                 connection = request.createInputConnection(android.view.inputmethod.EditorInfo())
                 kotlinx.coroutines.awaitCancellation()
             }) {
-                ConversationInput(draft, AndroidColors(false), textChanged = { draft = draft.copy(text = it) },
-                    onSelection = { draft = draft.copy(selection = it) }, onTool = {})
+                androidx.compose.runtime.CompositionLocalProvider(
+                    LocalDensity provides androidx.compose.ui.unit.Density(LocalDensity.current.density, 1.8f),
+                ) {
+                    ConversationInput(draft, AndroidColors(false), textChanged = { draft = draft.copy(text = it) },
+                        onSelection = { draft = draft.copy(selection = it) }, onTool = {},
+                        modifier = Modifier.size(280.dp, 220.dp))
+                }
             }
         }
         ui.onNode(hasSetTextAction()).performClick()
@@ -151,6 +156,9 @@ class ConversationScrollTest {
             connection.setComposingText("あ", 1)
         }
         ui.waitUntil(5_000) { ui.onAllNodesWithText("@aya").fetchSemanticsNodes().isNotEmpty() }
+        val tray = ui.onNodeWithTag("completion-tray").assertWidthIsEqualTo(280.dp).fetchSemanticsNode().boundsInRoot
+        val surface = ui.onNodeWithTag("composer-surface").fetchSemanticsNode().boundsInRoot
+        assertEquals(tray.bottom, surface.top)
         ui.runOnIdle { assertEquals("@あ", draft.text) }
         ui.onNodeWithText("@aya").performClick()
         ui.runOnIdle { assertEquals("@aya ", draft.text) }
@@ -177,6 +185,7 @@ class ConversationScrollTest {
         val field = ui.onNode(hasSetTextAction())
         field.performTextInput("@a")
         ui.waitUntil(5_000) { ui.onAllNodesWithText("@alice").fetchSemanticsNodes().isNotEmpty() }
+        ui.onNodeWithTag("completion-tray").assertWidthIsEqualTo(360.dp)
         ui.onNodeWithTag("post-actions").assertIsDisplayed().assertHeightIsAtLeast(48.dp)
         field.assertIsDisplayed().assertHeightIsAtLeast(25.dp)
         ui.onNodeWithText("@anna").performScrollTo().performClick()
