@@ -27,6 +27,7 @@ import androidx.compose.ui.unit.sp
 import zoo.android.appText
 import zoo.android.ui.AndroidShell
 import zoo.android.ui.PageHeader
+import zoo.android.ui.SettingsSwitch
 import zoo.android.ui.TextAction
 import zoo.android.ui.TextActionStyle
 import zoo.android.ui.TopPage
@@ -119,7 +120,7 @@ internal fun UpdateSettings(context: Context, dark: Boolean, language: String, b
             val autoUpdate = androidLabel("android.update.autoUpdate", "自動更新")
             Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
                 Text(autoUpdate, Modifier.weight(1f), color = colors.foreground)
-                Switch(
+                SettingsSwitch(
                     checked = enabled,
                     onCheckedChange = {
                         UpdateScheduler.configure(context, it)

@@ -51,6 +51,10 @@ object ReplyDesign {
     val countShape = RoundedCornerShape(AndroidControlSize.compactTextCorner)
     val countMinHeight = AndroidControlSize.target - gap * 2
     val countTextSize = 15.sp
+    const val maxParticipants = 3
+    val participantSize = 24.dp
+    val participantGap = 2.dp
+    val participantInitial = 12.dp
     const val previewLines = 4
 }
 
@@ -87,4 +91,14 @@ object SettingsDesign {
     val inset = 16.dp
     val gap = 12.dp
     val actionGap = 8.dp
+}
+
+internal object SettingsSwitchDesign {
+    val width = 52.dp
+    val height = 32.dp
+    val border = 2.dp
+    val thumbOutline = 1.dp
+    val offRadius = 8.dp
+    val onRadius = 12.dp
+    const val durationMillis = 120
 }
