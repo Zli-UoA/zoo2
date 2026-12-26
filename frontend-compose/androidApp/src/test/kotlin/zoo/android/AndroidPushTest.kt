@@ -276,24 +276,35 @@ class AndroidPushTest {
 
     @Test fun encryptionAfterDeliveryStopsTheReplyBeforePosting() = runBlocking {
         val binding = PushBinding(context).bind("https://zoo.example", user)
-        showPushNotification(context, data(binding) + mapOf("channelId" to channel, "canReply" to "true"))
-        val action = manager.activeNotifications.single().notification.actions.single { it.remoteInputs != null }
-        val intent = Intent(shadowOf(action.actionIntent).savedIntent)
-        RemoteInput.addResultsToIntent(action.remoteInputs, intent, Bundle().apply { putCharSequence("reply", "private") })
-        receivePushAction(context, intent, savedLogin()) {
-            MockEngine { request ->
-                when (val path = request.url.encodedPath) {
-                    "/.well-known/openid-configuration" -> respond("""{"issuer":"https://id.example","token_endpoint":"https://id.example/token"}""")
-                    "/token" -> respond("""{"access_token":"access","refresh_token":"rotated","expires_in":3600}""")
-                    "/api/users/me" -> respond("""{"id":"$user"}""")
-                    "/api/channels/$channel" -> respond("""{"id":"$channel","encrypted":true}""")
-                    else -> fail(path)
+        val store = savedLogin()
+        for (encrypted in listOf(true, false)) {
+            val channel = UUID.randomUUID().toString()
+            val observed = zoo.obj("id" to channel, "encrypted" to encrypted,
+                "channel_name" to if (encrypted) "general" else "edm:private")
+            for (response in listOf(observed, zoo.obj("id" to channel, "encrypted" to false))) {
+                showPushNotification(context, data(binding) + mapOf(
+                    "url" to "/channels/$channel?message=$message", "tag" to "zoo-${UUID.randomUUID()}",
+                    "channelId" to channel, "canReply" to "true"))
+                val action = manager.activeNotifications.single().notification.actions.single { it.remoteInputs != null }
+                val intent = Intent(shadowOf(action.actionIntent).savedIntent)
+                RemoteInput.addResultsToIntent(action.remoteInputs, intent, Bundle().apply { putCharSequence("reply", "private") })
+                receivePushAction(context, intent, store) {
+                    MockEngine { request ->
+                        when (val path = request.url.encodedPath) {
+                            "/.well-known/openid-configuration" -> respond("""{"issuer":"https://id.example","token_endpoint":"https://id.example/token"}""")
+                            "/token" -> respond("""{"access_token":"access","refresh_token":"rotated","expires_in":3600}""")
+                            "/api/users/me" -> respond("""{"id":"$user"}""")
+                            "/api/channels/$channel" -> respond(response.toString())
+                            else -> fail(path)
+                        }
+                    }
                 }
+                val notice = manager.activeNotifications.single().notification
+                assertEquals(context.appText("e2ee.sendUnavailable"), notice.extras.getCharSequence(Notification.EXTRA_TEXT))
+                assertNull(notice.actions.single().remoteInputs)
+                manager.cancelAll()
             }
         }
-        val notice = manager.activeNotifications.single().notification
-        assertEquals(context.appText("e2ee.sendUnavailable"), notice.extras.getCharSequence(Notification.EXTRA_TEXT))
-        assertNull(notice.actions.single().remoteInputs)
     }
 
     @Test fun failedColdAuthenticationLeavesAnErrorOnTheNotification() = runBlocking {

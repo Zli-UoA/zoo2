@@ -118,7 +118,17 @@ internal suspend fun receivePushAction(
             // A channel can be archived or encrypted after FCM delivery.
             val row = json.parseToJsonElement(request("/api/channels/$channel", HttpMethod.Get)).jsonObject
             errorKey = "e2ee.sendUnavailable"
-            check(row.text("id") == channel && row["encrypted"] == JsonPrimitive(false))
+            check(row.text("id") == channel)
+            if (row.flag("encrypted") || row.text("channel_name").startsWith("edm:", ignoreCase = true)) {
+                withContext(NonCancellable) {
+                    if (session != null) session.rememberEncryptedChannel(channel)
+                    else withContext(Dispatchers.IO) {
+                        AndroidChannelCache(context, ShareAccount(base, user)).rememberEncryption(channel)
+                    }
+                }
+                error("Encrypted channel")
+            }
+            check(row["encrypted"] == JsonPrimitive(false))
             errorKey = "common.writeError"
             check(!row.present("archive_at"))
             // Retrying the same input after an ambiguous response must not create a second post.

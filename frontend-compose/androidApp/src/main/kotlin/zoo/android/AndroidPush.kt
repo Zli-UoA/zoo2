@@ -507,7 +507,7 @@ internal fun showPushNotification(
         val actor = data["actor"].orEmpty().take(120).ifBlank { title.ifBlank { "Zoo" } }
         val timestamp = existing?.notification?.`when` ?: data["messageAt"]?.toLongOrNull()?.takeIf { it > 0 }
             ?: sentTime.takeIf { it > 0 } ?: System.currentTimeMillis()
-        val encrypted = "e2ee" in data || decryptedBody != null
+        val encrypted = "e2ee" in data || decryptedBody != null || conversation.startsWith("edm:", ignoreCase = true)
         val row = obj(
             "notification_type" to kind,
             "actor_id" to (data["senderId"]?.takeIf {

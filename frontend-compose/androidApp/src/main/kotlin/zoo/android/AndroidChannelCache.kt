@@ -74,6 +74,15 @@ internal class AndroidChannelCache(private val context: Context, private val acc
         }.map { it.copy(target = null, followActor = null, followActivity = null, reactionContext = null).inboxItem() }
     }
 
+    // Cold actions hold AndroidSessions.actionLock until the write completes. An Activity
+    // cannot open a second history writer until it can load this snapshot.
+    fun rememberEncryption(id: String) {
+        val history = AccountCache(context.noBackupFilesDir.resolve("e2ee-channel-history").resolve(directory.name))
+        val key = encryptedChannelHistoryKey(config)
+        val saved = history.read(key)?.let { json.parseToJsonElement(it).jsonArray }.orEmpty()
+        history.write(key, kotlinx.serialization.json.JsonArray((saved + JsonPrimitive(id)).distinct()).toString())
+    }
+
     /** Unreadable history must never permit a plaintext reply. */
     fun recordedEncryption(id: String): Boolean = runCatching {
         val history = AccountCache(context.noBackupFilesDir.resolve("e2ee-channel-history").resolve(directory.name))
