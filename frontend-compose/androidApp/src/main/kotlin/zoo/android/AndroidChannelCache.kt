@@ -7,6 +7,8 @@ import java.time.ZoneId
 import java.time.format.DateTimeFormatter
 import java.util.Locale
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.jsonArray
@@ -38,6 +40,9 @@ internal data class CachedChannelList(
     )
 }
 
+internal fun Row.readableAfterLeave(): Boolean =
+    !present("deleted_at") && !isDmChannel() && text("is_private") in setOf("false", "0", "f")
+
 internal class StartupChannels(context: Context, account: ShareAccount) {
     val folders = AccountFolders(context, account)
     val cache = AndroidChannelCache(context, account)
@@ -47,7 +52,10 @@ internal class StartupChannels(context: Context, account: ShareAccount) {
     fun repository(config: Config, platform: Platform, http: HttpClient, scope: CoroutineScope): Repository {
         require(folders.account == ShareAccount(config.apiBaseUrl, config.userId))
         return Repository(config, platform, http, scope, initialChannels = saved.channels,
-            initialUsers = saved.users.values.toList(), initialMembers = saved.memberships)
+            initialUsers = saved.users.values.toList(), initialMembers = saved.memberships,
+            restoreChannelAccess = { granted, rooms, users ->
+                withContext(Dispatchers.IO) { cache.confirm(granted, rooms, users) }
+            })
     }
 }
 
@@ -55,7 +63,9 @@ internal class StartupChannels(context: Context, account: ShareAccount) {
 internal class AndroidChannelCache(private val context: Context, private val account: ShareAccount) {
     private val config = Config(account.server, "/api/shapes", account.userId, false)
     private val directory = accountCacheDirectory(context, account.server, account.userId)
-    private val cache = AccountCache(directory)
+    private val cache = DisplayCache(context, account)
+
+    fun confirm(ids: Set<String>, rooms: List<Row>, users: List<Row>) = cache.allow(ids, rooms, users)
 
     private fun rows(name: String): List<Row> = runCatching {
         cache.read(shapeCacheKey(config, name))?.let { raw ->

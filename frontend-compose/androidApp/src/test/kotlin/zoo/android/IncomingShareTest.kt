@@ -169,6 +169,8 @@ class IncomingShareTest {
         assertTrue(app.cachedShareDestinations(account.copy(userId = "other"), "ja").all { it.channels.isEmpty() })
         assertTrue(app.cachedShareDestinations(account.copy(server = "https://other.example"), "ja").all { it.channels.isEmpty() })
         cache.clear()
+        assertEquals(destinations, app.cachedShareDestinations(account, "ja").flatMap { it.channels })
+        AccountFolders(app, account).logout()
         assertTrue(app.cachedShareDestinations(account, "ja").all { it.channels.isEmpty() })
     }
 

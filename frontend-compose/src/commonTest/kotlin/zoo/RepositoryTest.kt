@@ -46,6 +46,10 @@ private class FakePlatform : Platform {
         cache.remove(key)
     }
 
+    override suspend fun revokeChannels(ids: Set<String>) {
+        cache.keys.removeAll { key -> ids.any { key.endsWith(":messages:[channel_id=$it]") } }
+    }
+
     override fun uuid() = "new-id"
 
     override fun now() = "2026-10-30T00:00:00Z"
@@ -243,7 +247,7 @@ class RepositoryTest {
             assertTrue(table.replicatedRows.value.isEmpty())
             assertTrue(repository.cachedMessages("private").isEmpty())
             assertFalse(key in platform.cache)
-            assertTrue(repository.linkedMessages.peek("private", "m001").accessRejected)
+            assertTrue(repository.linkedMessages.peek("private", "7df8f689-1872-4ddb-bf89-335d025ddf0f").accessRejected)
             assertFalse(repository.canPrefetchChannel("private"))
             assertEquals(1, snapshotReads)
         } finally {
@@ -419,6 +423,26 @@ class RepositoryTest {
                     override fun subscribe(callback: (Boolean) -> Unit): () -> Unit = {}
                 },
         )
+
+    @Test
+    fun retainedChannelCanReopenAfterRevocationWithoutAMembershipChange() = runTest {
+        val http = HttpClient(MockEngine { error("unexpected request") })
+        val repo = Repository(config, FakePlatform(), http, backgroundScope, synchronize = false)
+        val release = repo.retainChannel("room")
+        try {
+            val before = repo.messages("room")
+            repo.confirmChannels(setOf("room"))
+            repo.invalidateChannel("room")
+            assertTrue("room" in repo.linkedMessages.deniedChannels.value)
+            assertEquals(setOf("room"), repo.confirmChannels(setOf("room")))
+            assertTrue("room" !in repo.linkedMessages.deniedChannels.value)
+            assertTrue(before !== repo.messages("room"))
+        } finally {
+            release()
+            repo.close()
+            http.close()
+        }
+    }
 
     @Test
     fun publicSessionDoesNotReadPrivateCachesOrStartShapeRequests() = runTest {

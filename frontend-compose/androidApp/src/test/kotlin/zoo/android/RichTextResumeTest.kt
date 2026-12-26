@@ -6,9 +6,7 @@ import androidx.compose.ui.semantics.SemanticsActions
 import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.hasSetTextAction
 import androidx.compose.ui.test.junit4.v2.createEmptyComposeRule
-import androidx.compose.ui.test.onNodeWithContentDescription
 import androidx.compose.ui.test.onNodeWithText
-import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performSemanticsAction
 import androidx.compose.ui.test.performTextInput
 import androidx.compose.ui.text.TextLayoutResult
@@ -192,9 +190,8 @@ class RichTextResumeTest {
             ui.runOnIdle { navigation.navigate("/channels/other") }
             ui.onNode(hasSetTextAction()).performTextInput("端末内だけの下書き")
             ui.runOnIdle { navigation.navigate("/channels/dev") }
-            ui.onNodeWithText(session.t("channelLink.channelUnavailable")).assertIsDisplayed()
-            ui.onNodeWithContentDescription(session.t("home.back")).performClick()
             ui.onNodeWithText("端末内だけの下書き").assertIsDisplayed()
+            ui.runOnIdle { assertEquals("other", navigation.channelId) }
         } finally {
             unbind()
             controller.pause().stop().destroy()
