@@ -64,6 +64,76 @@ private class FakePlatform : Platform {
 @OptIn(ExperimentalCoroutinesApi::class)
 class RepositoryTest {
     @Test
+    fun coldStartDropsOnlyCachedConversationsWithConfirmedAccessLoss() = runTest {
+        val privateRoom = obj("id" to "private", "channel_name" to "private", "is_private" to true)
+        val dm = obj("id" to "dm", "channel_name" to "dm:alice:bob", "is_private" to true)
+        val stillJoined = obj("id" to "retained", "channel_name" to "retained", "is_private" to true)
+        val vanished = obj("id" to "vanished", "channel_name" to "vanished", "is_private" to true)
+        fun membership(id: String, user: String = config.userId) = obj(
+            "id" to "$id:$user", "channel_id" to id, "user_id" to user,
+        )
+        fun cacheKey(id: String) = shapeCacheKey(config, "messages", mapOf("channel_id" to id), onDemand = true)
+        val platform = FakePlatform()
+        val cachedIds = setOf("private", "dm", "vanished", "retained")
+        cachedIds.forEach { id ->
+            platform.cache[cacheKey(id)] = CachedFeed(listOf(obj(
+                "id" to "cached-$id", "channel_id" to id, "content" to "cached body",
+            ))).encode()
+        }
+        val membershipsArrive = CompletableDeferred<Unit>()
+        val directoryArrives = CompletableDeferred<Unit>()
+        fun snapshotOf(rows: List<Row>): String = (rows.map { row ->
+            """{"key":"${row.text("id")}","value":$row,"headers":{"operation":"insert"}}"""
+        } + """{"headers":{"control":"up-to-date"}}""").joinToString(",", "[", "]")
+        val http = HttpClient(MockEngine) {
+            engine {
+                dispatcher = StandardTestDispatcher(testScheduler)
+                addHandler { request ->
+                    if (request.url.parameters["live"] == "true") awaitCancellation()
+                    val rows = when (request.url.encodedPath) {
+                        "/api/shapes/channels" -> {
+                            directoryArrives.await()
+                            listOf(privateRoom, dm, stillJoined)
+                        }
+                        "/api/shapes/channel_users" -> {
+                            membershipsArrive.await()
+                            listOf(membership("retained"), membership("private", "other-user"))
+                        }
+                        else -> awaitCancellation()
+                    }
+                    respond(snapshotOf(rows), headers = protocolHeaders())
+                }
+            }
+        }
+        val repository = Repository(config, platform, http, backgroundScope,
+            initialChannels = listOf(privateRoom, dm, stillJoined, vanished),
+            initialMembers = listOf(membership("private"), membership("dm"), membership("retained")))
+        val open = repository.messages("private")
+        try {
+            runCurrent()
+            assertEquals("cached body", open.rows.value.single().text("content"))
+            assertTrue(repository.channelsWithoutAccess.value.isEmpty())
+            assertTrue(cachedIds.all { cacheKey(it) in platform.cache })
+
+            membershipsArrive.complete(Unit)
+            runCurrent()
+            assertEquals(setOf("private", "dm"), repository.channelsWithoutAccess.value)
+            assertTrue(open.rows.value.isEmpty())
+            assertFalse(cacheKey("private") in platform.cache)
+            assertFalse(cacheKey("dm") in platform.cache)
+            assertTrue(cacheKey("vanished") in platform.cache)
+
+            directoryArrives.complete(Unit)
+            runCurrent()
+            assertEquals(setOf("private", "dm", "vanished"), repository.channelsWithoutAccess.value)
+            assertFalse(cacheKey("vanished") in platform.cache)
+            assertTrue(cacheKey("retained") in platform.cache)
+        } finally {
+            repository.close()
+        }
+    }
+
+    @Test
     fun privateChannelsWaitForMembershipAndAnInvitationClearsAnEarlierDenial() = runTest {
         val channelsArrive = CompletableDeferred<Unit>()
         val membersArrive = CompletableDeferred<Unit>()

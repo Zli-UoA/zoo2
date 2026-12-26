@@ -1317,8 +1317,12 @@ class Repository(
 
     init {
         scope.launch {
-            var knownChannels = emptySet<String>()
-            var knownJoined = emptySet<String>()
+            fun joinedByMe(rows: List<Row>): Set<String> = rows.asSequence()
+                .filter { it.text("user_id") == config.userId }.map { it.text("channel_id") }.toSet()
+            // 起動時の控えは前回の状態。今の接続で確認できた一覧と照合してから閲覧不可にする。
+            var knownChannels: Set<String> = initialChannels.filterNot { it.present("deleted_at") }
+                .mapTo(mutableSetOf()) { it.text("id") }
+            var knownJoined = joinedByMe(initialMembers)
             var previouslyAccessible = emptySet<String>()
             var lostMembership = emptySet<String>()
             var refusedByDirectory = emptySet<String>()
@@ -1327,8 +1331,7 @@ class Repository(
             }.collect { (displayed, current, memberships) ->
                 // 取り直し中の一覧欠落では消さない。先に参加一覧が確定したときは、直前の公開範囲で判断する。
                 val listed = current ?: displayed
-                val joined = memberships?.asSequence()?.filter { it.text("user_id") == config.userId }
-                    ?.map { it.text("channel_id") }?.toSet()
+                val joined = memberships?.let(::joinedByMe)
                 if (joined != null) {
                     lostMembership = (lostMembership + (knownJoined - joined)) - joined
                     knownJoined = joined
