@@ -441,7 +441,8 @@ SPA は IdP の Discovery / token エンドポイントをブラウザから直�
 | `CSP_APP_IMAGE_SRC` | frontend の実行時環境変数 | App アイコンの HTTPS 配信元オリジン（空白区切り、`img-src` に追加） |
 | `CSP_AVATAR_SRC` | frontend の実行時環境変数 | OIDCユーザーアイコンの配信元。既定は `https://avater.zliusercontent.com`。別のIdPではその画像配信元のHTTPSオリジンを指定する |
 
-Android アプリの App Links（E2EE の再認証のリダイレクト。`docs/e2ee.md` の「Compose Android」）のために、次の値も起動時に読みます。CSP には関係しません。
+frontend は起動時に次の値を読み、Android App Links の検証に使う `/.well-known/assetlinks.json` を生成します。
+[チャンネル・投稿・スレッドのリンク](../docs/android.md#配布するホストの設定)と、初回ログインや [E2EE の再認証](../docs/e2ee.md#compose-android)のリダイレクトに必要です。CSP には関係しません。
 
 | Variable | 設定元 | 用途 |
 | --- | --- | --- |
