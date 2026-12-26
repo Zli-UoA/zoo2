@@ -198,13 +198,16 @@ internal fun QuoteHeader(
     val spacing = Arrangement.spacedBy(QuoteHeaderDesign.gap)
     Row(Modifier.fillMaxWidth().heightIn(min = QuoteHeaderDesign.minHeight),
         verticalAlignment = Alignment.CenterVertically, horizontalArrangement = spacing) {
-        Row(Modifier.weight(1f), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = spacing) {
-            if (author.isNotBlank()) TimelineAvatar(author, avatar, colors, QuoteHeaderDesign.avatar)
-            DisplayName(author.ifBlank { fallback }, authorEmojis, Modifier.alignByBaseline(),
-                colors.foreground, entryTextSize, AndroidWeights.entryAuthor, maxLines = 1)
-            if (handle != null) {
-                Text(handle, Modifier.alignByBaseline(), color = colors.secondary, fontSize = metadataTextSize,
-                    maxLines = 1, overflow = TextOverflow.Ellipsis)
+        if (author.isNotBlank()) TimelineAvatar(author, avatar, colors, QuoteHeaderDesign.avatar)
+        BoxWithConstraints(Modifier.weight(1f)) {
+            val nameWidth = if (handle == null) maxWidth else maxWidth * QuoteHeaderDesign.nameFraction
+            Row(horizontalArrangement = spacing) {
+                DisplayName(author.ifBlank { fallback }, authorEmojis, Modifier.widthIn(max = nameWidth).alignByBaseline(),
+                    colors.foreground, entryTextSize, AndroidWeights.entryAuthor, maxLines = 1)
+                if (handle != null) {
+                    Text(handle, Modifier.alignByBaseline(), color = colors.secondary, fontSize = metadataTextSize,
+                        maxLines = 1, overflow = TextOverflow.Ellipsis)
+                }
             }
         }
         if (dateTime.isNotBlank()) Text(dateTime, color = colors.secondary, fontSize = metadataTextSize, maxLines = 1)
