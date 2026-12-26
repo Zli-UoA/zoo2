@@ -24,6 +24,11 @@ internal class NotificationActions(
 
     fun hasReplied(id: String): Boolean = id in replied
 
+    fun pushFailed(id: String, sent: Boolean, key: String) {
+        if (sent) replied += id
+        error(id, key)
+    }
+
     private fun error(id: String, key: String) {
         shown[id]?.let { showError(it, key) }
     }

@@ -176,7 +176,15 @@ internal class AndroidNotifications(
         PendingIntent.getBroadcast(context, 0, intent(id, name), PendingIntent.FLAG_UPDATE_CURRENT or
             if (mutable) PendingIntent.FLAG_MUTABLE else PendingIntent.FLAG_IMMUTABLE)
 
+    fun pushFailed(account: PushBinding.Identity, id: String, sent: Boolean, key: String): Boolean {
+        if (closed || account.user != app.config.userId || account.server != app.config.apiBaseUrl || id !in shown) return false
+        actions.pushFailed(id, sent, key)
+        return true
+    }
+
     private fun canReply(row: Row): Boolean {
+        val binding = push.identity().binding
+        if (binding != null && (binding to row.text("id")) in pendingPushReplies) return false
         val id = row.text("channel_id")
         val channel = app.repo.channels.rows.value.find { it.text("id") == id }
         // 行の `encrypted` だけでなく、これまでに暗号化と確認したチャンネルも平文で返信しない。
@@ -293,7 +301,10 @@ internal class AndroidNotifications(
         // Push で端末が復号した本文が同じ通知に出ていれば、それを残す（サーバーは暗号化チャンネルの本文を持たない。#510）。
         // 印は端末が復号したときだけ付けるので、チャンネルの行がまだ同期されていなくても使う。
         val tag = notificationTag(app.config.userId, id)
-        val decrypted = preservedDecryptedBody(manager, tag)
+        val prior = manager.activeNotifications.firstOrNull { it.id == 0 && it.tag == tag }?.notification?.extras
+        val render = prior?.getString(PUSH_RENDER) ?: prior?.getString(PUSH_ACTION_RENDER)
+        val replied = prior?.getBoolean(PUSH_REPLIED) == true || actions.hasReplied(id)
+        val decrypted = prior?.getString(PUSH_DECRYPTED_BODY)
         val body = decrypted ?: notificationBody(row) { key, name -> app.t(key, "actor" to name) }
         val sensitive = isSensitive(row)
         val avatar = if (sensitive) null else avatars[notificationAvatar(row)]
@@ -317,12 +328,14 @@ internal class AndroidNotifications(
                 PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE))
             .setAutoCancel(true)
             .setExtras(Bundle().apply {
+                render?.let { putString(PUSH_ACTION_RENDER, it) }
+                if (replied) putBoolean(PUSH_REPLIED, true)
                 row.rootAt()?.let { readRoot(row.text("channel_id"), row.text("message_id"), it) }
                 decrypted?.let { putString(PUSH_DECRYPTED_BODY, it) }
             })
             .setDeleteIntent(action(id, "dismiss"))
             .addAction(Notification.Action.Builder(null, app.t("notifications.read"), action(id, "read")).build())
-        if (kind != "reaction" && !actions.hasReplied(id) && canReply(row)) {
+        if (kind != "reaction" && !replied && canReply(row)) {
             val input = RemoteInput.Builder("reply").setLabel(app.t("home.reply")).build()
             builder.addAction(Notification.Action.Builder(null, app.t("home.reply"), action(id, "reply", true))
                 .addRemoteInput(input).setAllowGeneratedReplies(true).build())

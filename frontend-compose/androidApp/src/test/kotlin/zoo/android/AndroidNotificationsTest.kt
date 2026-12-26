@@ -13,6 +13,7 @@ import android.os.Bundle
 import java.io.ByteArrayOutputStream
 import io.ktor.client.HttpClient
 import io.ktor.client.engine.mock.MockEngine
+import io.ktor.client.engine.mock.respond
 import kotlin.test.*
 import kotlinx.coroutines.*
 import kotlinx.coroutines.test.*
@@ -107,6 +108,50 @@ class AndroidNotificationsTest {
             restored.update(emptyList())
             assertTrue(f.rows().isEmpty())
         } finally { restored.close(); f.close() }
+    }
+
+    @Test fun synchronizedReplacementDuringPostStillMarksReadAndKeepsReplyStateOnFailure() = runTest {
+        val f = Fixture(backgroundScope)
+        val binding = PushBinding(f.activity).bind("https://zoo.test", "me")
+        val id = java.util.UUID.randomUUID().toString()
+        val channel = java.util.UUID.randomUUID().toString()
+        val message = java.util.UUID.randomUUID().toString()
+        try {
+            showPushNotification(f.activity, mapOf("binding" to binding, "userId" to "me",
+                "tag" to "zoo-$id", "notificationType" to "mention", "channelId" to channel,
+                "canReply" to "true", "url" to "/channels/$channel?message=$message"))
+            val reply = f.rows().single().notification.actions.single { it.remoteInputs != null }
+            val intent = Intent(shadowOf(reply.actionIntent).savedIntent)
+            android.app.RemoteInput.addResultsToIntent(reply.remoteInputs, intent,
+                Bundle().apply { putCharSequence("reply", "hello") })
+            var patched = false
+            runBlocking {
+                receivePushAction(f.activity, intent, savedPushLogin(f.activity, "me", "https://zoo.test")) {
+                    MockEngine { request ->
+                        when (val path = request.url.encodedPath) {
+                            "/.well-known/openid-configuration" -> respond("""{"issuer":"https://id.example","token_endpoint":"https://id.example/token"}""")
+                            "/token" -> respond("""{"access_token":"access","refresh_token":"rotated","expires_in":3600}""")
+                            "/api/users/me" -> respond("""{"id":"me"}""")
+                            "/api/channels/$channel" -> respond("""{"id":"$channel","encrypted":false}""")
+                            "/api/messages" -> {
+                                f.notifications.update(listOf(row(id, channel)))
+                                respond("{}")
+                            }
+                            "/api/notifications/$id/read" -> {
+                                patched = true
+                                respond("{}", io.ktor.http.HttpStatusCode.InternalServerError)
+                            }
+                            else -> fail(path)
+                        }
+                    }
+                }
+            }
+            assertTrue(patched)
+            val updated = f.rows().single().notification
+            assertTrue(updated.extras.getBoolean(PUSH_REPLIED))
+            assertEquals("notifications.readError", updated.extras.getCharSequence(Notification.EXTRA_TEXT))
+            assertNull(updated.actions.single().remoteInputs)
+        } finally { f.close() }
     }
 
     @Test fun conversationReadCancelsDecryptedPushAfterSyncRepostsIt() = runTest {

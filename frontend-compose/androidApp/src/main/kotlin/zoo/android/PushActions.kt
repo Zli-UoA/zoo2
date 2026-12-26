@@ -21,6 +21,9 @@ import kotlinx.coroutines.sync.withLock
 import zoo.*
 
 private const val REPLY_TARGET = "zoo.push.replyTarget"
+internal const val PUSH_REPLIED = "zoo.push.replied"
+// The synchronized renderer takes over actions, but never the push image loader's render token.
+internal const val PUSH_ACTION_RENDER = "zoo.push.actionRender"
 private const val ACTION_ERROR = "zoo.push.actionError"
 
 internal fun Notification.Builder.pushActions(
@@ -50,6 +53,9 @@ internal fun Notification.Builder.pushActions(
 
 internal fun Notification.hasPushError() = extras.containsKey(ACTION_ERROR)
 
+// Both the receiver and the synchronized renderer own action state on Main.
+internal val pendingPushReplies = mutableSetOf<Pair<String, String>>()
+
 // Resolve targets from the active notification, never from mutable RemoteInput extras.
 internal suspend fun receivePushAction(
     context: Context, intent: Intent, store: AndroidLoginStore,
@@ -69,7 +75,8 @@ internal suspend fun receivePushAction(
     val manager = context.getSystemService(NotificationManager::class.java)
     val tag = notificationTag(user, id)
     fun current(): Notification? = manager.activeNotifications.firstOrNull { it.id == 0 && it.tag == tag }
-        ?.notification?.takeIf { push.identity() == account && it.extras.getString(PUSH_RENDER) == render }
+        ?.notification?.takeIf { push.identity() == account && (it.extras.getString(PUSH_RENDER) == render ||
+            it.extras.getString(PUSH_ACTION_RENDER) == render) }
     if (action == "dismiss") {
         synchronized(PushBinding.lock) {
             val group = intent.getStringExtra("group") ?: return
@@ -140,6 +147,8 @@ internal suspend fun receivePushAction(
         }
         request("/api/notifications/$id/read", HttpMethod.Patch, obj())
     }
+    val pending = binding to id
+    if (reply != null && !pendingPushReplies.add(pending)) return
     val success = try {
         withTimeoutOrNull(8_000) {
             actionLock.withLock {
@@ -157,16 +166,20 @@ internal suspend fun receivePushAction(
             true
         } == true
     } catch (_: Exception) { false }
+    finally { if (reply != null) pendingPushReplies.remove(pending) }
     synchronized(PushBinding.lock) {
         val active = current() ?: return
         if (success) {
             cancelReadNotifications(context, user, binding, mapOf("notificationIds" to id))
         } else {
+            if (active.extras.getString(PUSH_ACTION_RENDER) == render &&
+                AndroidNotifications.active?.pushFailed(account, id, sent, errorKey) == true) return
             val error = context.appText(errorKey)
             val updated = Notification.Builder.recoverBuilder(context, active)
                 .setContentText(error).setStyle(Notification.BigTextStyle().bigText(error))
                 .setOnlyAlertOnce(true).build()
             updated.extras.putBoolean(ACTION_ERROR, true)
+            if (sent) updated.extras.putBoolean(PUSH_REPLIED, true)
             if (sent || errorKey == "e2ee.sendUnavailable") {
                 updated.extras.remove(REPLY_TARGET)
                 updated.actions = updated.actions.filter { it.remoteInputs.isNullOrEmpty() }.toTypedArray()

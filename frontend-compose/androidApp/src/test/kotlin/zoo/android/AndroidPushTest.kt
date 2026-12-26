@@ -221,17 +221,9 @@ class AndroidPushTest {
         assertTrue(hidden.extras.getString(REACTION_LABEL).isNullOrEmpty())
     }
 
-    private fun savedLogin(): AndroidLoginStore {
-        val key = KeyGenerator.getInstance("AES").apply { init(256) }.generateKey()
-        val store = AndroidLoginStore(context.getSharedPreferences("action-login", 0), { key }, { key }, {})
-        val connection = LoginConnection("https://zoo.example", "https://id.example", "client", "https://zoo.example/api")
-        store.save(SavedLogin(connection, "old", user), store.beginSession())
-        return store
-    }
-
     @Test fun coldReadAndReplyRotateCredentialsWithoutOpeningASession() = runBlocking {
         val binding = PushBinding(context).bind("https://zoo.example", user)
-        val store = savedLogin()
+        val store = savedPushLogin(context, user)
         for (reply in listOf(false, true)) {
             val requests = mutableListOf<String>()
             val noticeId = UUID.randomUUID().toString()
@@ -276,7 +268,7 @@ class AndroidPushTest {
 
     @Test fun encryptionAfterDeliveryStopsTheReplyBeforePosting() = runBlocking {
         val binding = PushBinding(context).bind("https://zoo.example", user)
-        val store = savedLogin()
+        val store = savedPushLogin(context, user)
         for (encrypted in listOf(true, false)) {
             val channel = UUID.randomUUID().toString()
             val observed = zoo.obj("id" to channel, "encrypted" to encrypted,
@@ -312,7 +304,7 @@ class AndroidPushTest {
         showPushNotification(context, data(binding))
         val notice = manager.activeNotifications.single().notification
         val intent = shadowOf(notice.actions.single().actionIntent).savedIntent
-        val store = savedLogin()
+        val store = savedPushLogin(context, user)
         receivePushAction(context, intent, store) {
             MockEngine { request ->
                 if (request.url.encodedPath == "/token") respond("{}", HttpStatusCode.Unauthorized)
@@ -633,4 +625,12 @@ class AndroidPushTest {
             assertNull(pushDestination(invalid))
         }
     }
+}
+
+internal fun savedPushLogin(context: Context, user: String, base: String = "https://zoo.example"): AndroidLoginStore {
+    val key = KeyGenerator.getInstance("AES").apply { init(256) }.generateKey()
+    val store = AndroidLoginStore(context.getSharedPreferences("action-login", 0), { key }, { key }, {})
+    val connection = LoginConnection(base, "https://id.example", "client", "$base/api")
+    store.save(SavedLogin(connection, "old", user), store.beginSession())
+    return store
 }
