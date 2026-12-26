@@ -258,12 +258,13 @@ internal sealed interface AndroidScreen {
         val historyReady: Boolean = true,
         val loadingDetail: String? = null,
         val retrySync: (() -> Unit)? = null,
+        val visitRevision: Long = 0,
         val unreadPositionPending: Boolean = false,
         val showPendingHistory: Boolean = false,
         val unreadHistoryIncomplete: Boolean = false,
         val jumpToUnread: (() -> Unit)? = null,
         val unreadJumpOffline: Boolean = false,
-        val unreadJumpLoading: Boolean = false,
+        val cancelUnreadJump: (() -> Unit)? = null,
         val historicalWindow: Boolean = false,
         val hideComposer: Boolean = historicalWindow,
         val loadEarlierHistory: (() -> Unit)? = null,
@@ -1101,12 +1102,13 @@ internal fun ColumnScope.ConversationPage(
             FeedLoadError(androidLabel("common.errors.network", "通信エラー"), colors, retry)
         }
         TimelineWithInput(screen.entries, screen.input, colors, dispatch, swipeReply = interaction.swipeReply, allowThreads = true, focusMessage = screen.focusMessage, focusRequest = screen.focusRequest, hideIdleHandle = true, historyReady = screen.historyReady, reducedMotion = interaction.reducedMotion,
+            visitRevision = screen.visitRevision,
             unreadPositionPending = screen.unreadPositionPending,
             showPendingHistory = screen.showPendingHistory,
             loadingDetail = screen.loadingDetail.takeIf { showLoadingDetail },
             jumpToUnread = screen.jumpToUnread,
             unreadJumpOffline = screen.unreadJumpOffline,
-            unreadJumpLoading = screen.unreadJumpLoading,
+            cancelUnreadJump = screen.cancelUnreadJump,
             historicalWindow = screen.historicalWindow,
             hideComposer = screen.hideComposer,
             onUnreadPositioned = screen.onUnreadPositioned,
@@ -1491,12 +1493,13 @@ internal fun ColumnScope.TimelineWithInput(
     headerMeasured: Boolean = true,
     topContentPadding: Dp = 0.dp,
     headerOverlayHeight: Dp = 0.dp,
+    visitRevision: Long = 0,
     unreadPositionPending: Boolean = false,
     showPendingHistory: Boolean = false,
     loadingDetail: String? = null,
     jumpToUnread: (() -> Unit)? = null,
     unreadJumpOffline: Boolean = false,
-    unreadJumpLoading: Boolean = false,
+    cancelUnreadJump: (() -> Unit)? = null,
     historicalWindow: Boolean = false,
     hideComposer: Boolean = false,
     onUnreadPositioned: (() -> Unit)? = null,
@@ -1581,10 +1584,13 @@ internal fun ColumnScope.TimelineWithInput(
     LaunchedEffect(unreadKey, unreadDividerVisible, overlayInput, unreadPositionPending) {
         if (unreadDividerVisible && !overlayInput && !unreadPositionPending) seenUnreadKey = unreadKey
     }
+    // 既読位置の確定は、キャッシュで未読を表示した後や、利用者が読み始めた後にも届く。
+    // その場合も確定は通知するが、表示位置は変えない。
+    var consumedVisit by rememberSaveable { mutableStateOf<Long?>(null) }
     val seekUnread = onUnreadPositioned != null
     val focusPending = focusRequest != null && openedTarget != focusRequest
     val shouldPositionUnread = focusMessage == null && !unreadPositionPending && unreadIndex >= 0 &&
-        (seekUnread || (!positioned && !restorePending))
+        consumedVisit != visitRevision && (seekUnread || (!positioned && !restorePending))
     var firstLayoutRequested by remember { mutableStateOf(false) }
     val waitingForPosition = when {
         !headerMeasured -> true
@@ -1632,6 +1638,7 @@ internal fun ColumnScope.TimelineWithInput(
                 positioned = true
                 scroll.requestScrollToItem(endIndex)
                 onUnreadPositioned?.invoke()
+                return@LaunchedEffect
             }
             focusedIndex >= 0 && openedTarget != focusRequest -> {
                 restorePending = false
@@ -1642,14 +1649,15 @@ internal fun ColumnScope.TimelineWithInput(
                 openedTarget = focusRequest
                 positioned = true
                 onUnreadPositioned?.invoke()
+                return@LaunchedEffect
             }
             shouldPositionUnread -> {
                 restorePending = false
                 followEnd = false
                 scroll.scrollToItem(unreadIndex, -with(density) { headerOverlayHeight.roundToPx() })
+                consumedVisit = visitRevision
                 followEnd = scroll.reachedEnd(allowThreads)
                 positioned = true
-                onUnreadPositioned?.invoke()
             }
             seekUnread && unreadPositionPending -> Unit
             restoredIndex >= 0 -> {
@@ -1668,9 +1676,7 @@ internal fun ColumnScope.TimelineWithInput(
                 positioned = true
             }
         }
-        if (seekUnread && !unreadPositionPending && (unreadIndex < 0 || (focusRequest != null && openedTarget == focusRequest))) {
-            onUnreadPositioned()
-        }
+        if (!unreadPositionPending && !focusPending) onUnreadPositioned?.invoke()
     }
     val latestEntry by rememberUpdatedState(entries.lastOrNull())
     val reportReadThrough by rememberUpdatedState(onReadThrough)
@@ -1701,6 +1707,8 @@ internal fun ColumnScope.TimelineWithInput(
     }
     val canFollowEnd by rememberUpdatedState(!historicalWindow && !unreadPositionPending && !seekUnread)
     val showingHistoricalWindow by rememberUpdatedState(historicalWindow)
+    val currentVisit by rememberUpdatedState(visitRevision)
+    val cancelPendingJump by rememberUpdatedState(cancelUnreadJump)
     val waitingWithCachedHistory by rememberUpdatedState(unreadPositionPending && showPendingHistory)
     FollowHistoryDuringIme(scroll, entries, imeInsets, input.expanded, followEnd && canFollowEnd, focusRequest,
         focusRequest != null && openedTarget != focusRequest)
@@ -1714,6 +1722,8 @@ internal fun ColumnScope.TimelineWithInput(
                 if (tracking.second) return@collect
                 if (scrolling) {
                     wasScrolling = true
+                    consumedVisit = currentVisit
+                    cancelPendingJump?.invoke()
                     restorePending = false
                     if (waitingWithCachedHistory) positioned = true
                 } else {
@@ -1767,11 +1777,12 @@ internal fun ColumnScope.TimelineWithInput(
                 val showUnreadAction = jumpToUnread != null || canJumpToLoadedUnread || unreadJumpOffline
                 if (allowThreads && !overlayInput && showUnreadAction) {
                     Box(Modifier.align(Alignment.TopCenter).padding(top = headerOverlayHeight)) {
-                        val label = if (unreadJumpLoading) androidLabel("common.loading", "読み込み中")
+                        val label = if (cancelUnreadJump != null) androidLabel("common.loading", "読み込み中")
                             else androidLabel("threads.jumpToUnread", "未読へ移動")
-                        ConversationJumpButton(label, colors, enabled = !unreadJumpOffline && !unreadJumpLoading) {
+                        ConversationJumpButton(label, colors, enabled = !unreadJumpOffline && cancelUnreadJump == null) {
                             if (jumpToUnread != null) jumpToUnread()
                             else scrollScope.launch {
+                                consumedVisit = visitRevision
                                 followEnd = false
                                 scroll.scrollToItem(unreadIndex, -with(density) { headerOverlayHeight.roundToPx() })
                             }

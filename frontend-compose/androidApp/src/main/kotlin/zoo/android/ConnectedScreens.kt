@@ -1116,12 +1116,14 @@ internal fun ConnectedScreens(
             canCall = navigation.conversation == null && !channel.present("archive_at") && env.online && call == null && !encrypted &&
                 (!channel.flag("is_dm") || member),
             focusMessage = if (viewingUnreadWindow) unreadWindow?.targetId else focusMessage,
-            focusRequest = if (viewingUnreadWindow) unreadWindow?.targetId?.let { "unread:${unreadVisit.id}" } else focusRequest,
+            // 未読の先頭が削除されても、次のページで同じ移動要求をやり直さない。
+            focusRequest = if (viewingUnreadWindow) "unread:${unreadVisit.id}" else focusRequest,
+            visitRevision = navigation.revision,
             historicalWindow = viewingHistory != null || viewingUnreadWindow,
             hideComposer = viewingUnreadWindow,
             loadEarlierHistory = loadEarlierHistory,
             loadLaterHistory = loadLaterHistory,
-            unreadJumpLoading = unreadVisit.pending && unreadWindowLoading,
+            cancelUnreadJump = if (unreadVisit.pending) ({ unreadVisit.pending = false }) else null,
             loadOlder = viewingHistory == null && !viewingUnreadWindow && pageStates[PageScope.Main]?.let { it.hasOlder && !it.loading } == true,
             historyReady = !env.online || mainPageReady || historyAvailable,
             loadingDetail = loadingDetail,

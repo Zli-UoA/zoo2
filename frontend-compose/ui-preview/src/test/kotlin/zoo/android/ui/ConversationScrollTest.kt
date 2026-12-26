@@ -171,8 +171,51 @@ class ConversationScrollTest {
         val list = ui.onNodeWithTag("conversation-timeline")
         repeat(2) { list.performTouchInput { swipeDown(startY = height * .25f) } }
         ui.onNodeWithTag("timeline-entry-e40").assertIsNotDisplayed()
-        ui.runOnIdle { screen = screen.copy(unreadPositionPending = false) }
+        ui.runOnIdle {
+            screen = screen.copy(
+                entries = entries.map { if (it.id == "e39") it.copy(unreadDivider = "新着") else it },
+                unreadPositionPending = false,
+            )
+        }
         ui.onNodeWithTag("timeline-entry-e40").assertIsNotDisplayed()
+    }
+
+    @Test
+    fun syncingReadPositionDoesNotRepeatTheCachedUnreadJump() {
+        val cached = entries.map { if (it.id == "e30") it.copy(unreadDivider = "新着") else it }
+        var screen by mutableStateOf(channel.copy(entries = cached))
+        ui.setContent { AndroidScreens(screen, false, true, dispatch = {}) { _, _ -> } }
+        ui.onNodeWithText("新着").assertIsDisplayed()
+        val list = ui.onNodeWithTag("conversation-timeline")
+        list.performTouchInput { swipeDown() }
+        list.performScrollToIndex(3)
+        val reading = ui.onNodeWithTag("timeline-entry-e6")
+        reading.assertIsDisplayed()
+        ui.runOnIdle {
+            screen = screen.copy(
+                entries = listOf(TimelineItem("older", "はる", "以前の投稿", "11:59")) + cached,
+                onUnreadPositioned = { screen = screen.copy(onUnreadPositioned = null) },
+            )
+        }
+        reading.assertIsDisplayed()
+        ui.onNodeWithText("未読へ移動").performClick()
+        ui.onNodeWithText("新着").assertIsDisplayed()
+    }
+
+    @Test
+    fun scrollingWhileFetchingOlderUnreadLeavesTheJumpAvailableForRetry() {
+        var waiting by mutableStateOf(false)
+        ui.setContent {
+            val screen = channel.copy(
+                jumpToUnread = { waiting = true },
+                cancelUnreadJump = if (waiting) ({ waiting = false }) else null,
+            )
+            AndroidScreens(screen, false, true, dispatch = {}) { _, _ -> }
+        }
+        ui.onNodeWithText("未読へ移動").performClick()
+        ui.onNodeWithText("読み込み中").assertIsDisplayed()
+        ui.onNodeWithTag("conversation-timeline").performTouchInput { swipeDown(startY = height * .25f) }
+        ui.onNodeWithText("未読へ移動").assertIsEnabled()
     }
 
     @Test
