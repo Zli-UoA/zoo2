@@ -42,10 +42,10 @@ internal fun ScreenBackHandler(
             scope.launch { gesture.progress.animateTo(0f, tween(BackMotion.cancelMillis)) }
             throw cancelled
         }
-        val moved = gesture.active
+        val released = gesture.progress.value
         gesture.progress.snapTo(0f)
         if (start === destination && enabled) {
-            gesture.committed = moved
+            gesture.releasedProgress = released
             currentBack()
         }
     }

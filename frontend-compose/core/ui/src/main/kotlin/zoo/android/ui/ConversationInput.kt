@@ -319,6 +319,7 @@ fun ConversationInput(
         val highlightTransformation = remember(colors) { ComposerHighlightTransformation(colors) }
         val field: @Composable (Modifier) -> Unit = { placement ->
             BasicTextField(
+                enabled = LocalPageInteractive.current,
                 value = value,
                 onValueChange = change,
                 modifier = placement.focusRequester(focusRequester).onFocusChanged { focused = it.isFocused }
