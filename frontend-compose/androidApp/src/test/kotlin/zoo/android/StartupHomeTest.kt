@@ -63,26 +63,56 @@ class StartupHomeTest {
     @Test
     fun replyUsesTheEmbeddedParentAndDropsItsContentWhenDeleted() {
         val mapper = TimelineEntryMapper("https://zoo.example", "user", { "" }, { "" }, mediaName = testMediaName)
-        fun preview(deleted: String?) = mapper.entry(obj(
+        fun reply(deleted: String?) = mapper.entry(obj(
             "id" to "reply", "visibility" to "public", "parent_id" to "root",
-            "parent" to obj("id" to "root", "user_name" to "haru", "content" to "本文", "deleted_at" to deleted),
-        ), emptyMap()).replyTo
+            "parent" to obj("id" to "root", "user_name" to "haru", "content" to "本文", "deleted_at" to deleted,
+                "remote" to true, "user_id" to "https://parent.example/users/haru",
+                "parent_id" to "ancestor", "quote" to obj("uri" to "https://example.org/posts/q", "post" to obj("id" to "q"))),
+        ), emptyMap())
 
-        assertEquals(zoo.android.ui.ReplyPreview("root", "haru", "本文"), preview(null))
-        assertEquals(zoo.android.ui.ReplyPreview("root"), preview("2026-12-01T00:00:00Z"))
+        val child = reply(null)
+        assertEquals(listOf("parent.example"), instanceHosts(zoo.android.ui.AndroidScreen.Home(listOf(child, child))))
+        val parent = assertNotNull(child.replyTo?.post)
+        assertEquals("root", parent.id)
+        assertEquals("haru", parent.author)
+        assertEquals("本文", parent.body)
+        assertNotNull(parent.postHeader)
+        assertEquals("q", parent.quote?.postId)
+        assertEquals(null, parent.replyTo)
+        assertEquals(zoo.android.ui.ReplyParent(null), reply("2026-12-01T00:00:00Z").replyTo)
     }
 
     @Test
-    fun attachmentOnlyParentCountsMediaOnceEvenWhenLinkedToAChannel() {
+    fun parentUsesOnlyInteractionFieldsFromTheSameCachedPost() {
+        val mapper = TimelineEntryMapper("https://zoo.example", "me", { "" }, { "" }, mediaName = testMediaName)
+        val parent = obj("id" to "root", "content" to "新しい本文")
+        val reply = obj("id" to "reply", "visibility" to "public", "parent_id" to "root", "parent" to parent)
+        val rows = listOf(reply, obj("post" to obj("id" to "root", "content" to "古い本文"),
+            "display" to obj("reposted" to true, "reactions" to JsonArray(emptyList()))),
+            obj("id" to "other", "reposted" to false))
+        val item = assertNotNull(mapper.entry(reply, emptyMap(), parentDisplay = postInteractionIndex(rows)::get).replyTo?.post)
+        assertEquals("新しい本文", item.body)
+        assertEquals(true, item.reposted)
+        assertTrue(item.reactionsKnown)
+    }
+
+    @Test
+    fun attachmentOnlyParentKeepsMediaAndFilesWithoutDuplicatingLinkedImages() {
         val mapper = TimelineEntryMapper("https://zoo.example", "user", { "" }, { "" }, mediaName = testMediaName)
-        fun count(attachments: JsonArray) = mapper.entry(obj(
+        val imageId = "e3208ced-804b-4c90-8021-b01fbd27099b"
+        fun parent(attachments: JsonArray) = mapper.entry(obj(
             "id" to "reply", "visibility" to "public", "parent_id" to "root",
             "parent" to obj("id" to "root", "content" to "", "attachments" to attachments,
-                "media" to JsonArray(listOf(obj("url" to "/api/home/images/image")))),
-        ), emptyMap()).replyTo?.attachmentCount
+                "media" to JsonArray(listOf(obj("url" to "/api/home/images/$imageId")))),
+        ), emptyMap()).replyTo?.post
 
-        assertEquals(1, count(JsonArray(emptyList())))
-        assertEquals(2, count(JsonArray(listOf(obj("id" to "image"), obj("id" to "pdf")))))
+        assertEquals(1, parent(JsonArray(emptyList()))?.media?.size)
+        val linked = assertNotNull(parent(JsonArray(listOf(
+            obj("id" to imageId, "content_type" to "image/png"),
+            obj("id" to "pdf", "file_name" to "notes.pdf"),
+        ))))
+        assertEquals(imageId, linked.media.single().attachmentId)
+        assertEquals(listOf("pdf" to "notes.pdf"), linked.attachments)
     }
 
     @Test

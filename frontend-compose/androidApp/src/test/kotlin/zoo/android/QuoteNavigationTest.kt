@@ -37,6 +37,7 @@ import zoo.android.phone.AndroidPhoneHost
 import zoo.android.ui.AndroidScreen
 import zoo.android.ui.AndroidUiAction
 import zoo.android.ui.EntryOperation
+import zoo.android.ui.EntryOperationStatus
 import zoo.android.ui.InputState
 
 @RunWith(RobolectricTestRunner::class)
@@ -133,6 +134,95 @@ class QuoteNavigationTest {
         }
     }
 
+    @OptIn(kotlinx.coroutines.ExperimentalCoroutinesApi::class)
+    @Test
+    fun parentActionsUseKnownStateAndUpdateItOnlyAfterSuccess() = runTest {
+        val activity = Robolectric.buildActivity(Activity::class.java).setup().get()
+        val methods = mutableListOf<String>()
+        val finish = CompletableDeferred<Unit>()
+        val http = HttpClient(MockEngine(MockEngineConfig().apply {
+            dispatcher = StandardTestDispatcher(testScheduler)
+            addHandler { request ->
+                if (request.url.encodedPath !in listOf("/api/activitypub/reposts", "/api/activitypub/reactions")) awaitCancellation()
+                methods += request.method.value
+                finish.await()
+                respond("{}", if (methods.size == 1) HttpStatusCode.BadRequest else HttpStatusCode.OK)
+            }
+        }))
+        val config = zoo.Config("https://zoo.test", "/api/shapes", "me", false)
+        val platform = testAndroidPlatform(activity, http, config)
+        val transport = object : Platform by platform {
+            override suspend fun headers() = emptyMap<String, String>()
+        }
+        val session = Session(Repository(config, transport, http, backgroundScope, synchronize = false), backgroundScope, platform.env)
+        val phone = AndroidPhoneHost(activity, session, http) {}
+        val parent = obj("id" to "root", "remote" to true, "visibility" to "public", "content" to "Parent")
+        val reply = obj("id" to "reply", "visibility" to "public", "parent_id" to "root", "parent" to parent)
+        val state = ConnectedScreenState(session, platform, phone.controller, startupHome = zoo.SavedHome("home", listOf(reply)))
+        try {
+            fun child() = state.entry(reply, emptyMap())
+            fun root() = assertNotNull(child().replyTo?.post)
+            fun renote() = state.dispatch(AndroidUiAction.ActOnEntry(root(), EntryOperation.Repost),
+                AndroidScreen.Home(listOf(child())), null, emptyList(), null, null) {}
+            renote()
+            runCurrent()
+            assertEquals("root", state.openedPostId)
+            assertTrue(methods.isEmpty())
+            renote()
+            assertEquals(session.t("common.loading"), session.toast)
+            platform.online(false)
+            renote()
+            assertEquals(session.t("offline.bannerTitle"), session.toast)
+            platform.online(true)
+            state.closePost()
+            fun react(emoji: String = "👍") = state.dispatch(AndroidUiAction.ActOnEntry(root(), EntryOperation.React, emoji),
+                AndroidScreen.Home(listOf(child())), null, emptyList(), null, null) {}
+            react()
+            runCurrent()
+            assertEquals("root", state.openedPostId)
+            assertTrue(methods.isEmpty())
+            state.closePost()
+            session.cacheHomeDetail("post:root", listOf(obj("id" to "root", "reposted" to true, "reposts" to 2,
+                "likes" to 101, "reactions" to kotlinx.serialization.json.JsonArray(listOf(
+                    obj("reaction" to "👍", "selected" to true, "count" to 1))))))
+            assertTrue(root().reactions.single().selected)
+            assertEquals(101L, root().reactionCount)
+            assertEquals(true, root().reposted)
+            renote()
+            runCurrent()
+            assertEquals(listOf("DELETE"), methods)
+            assertEquals(EntryOperationStatus.Sending, root().operationStatus[EntryOperation.Repost])
+            assertTrue(child().operationStatus.isEmpty())
+            finish.complete(Unit)
+            runCurrent()
+            assertEquals(EntryOperationStatus.Failed, root().operationStatus[EntryOperation.Repost])
+            assertEquals(true, root().reposted)
+            renote()
+            runCurrent()
+            assertEquals(false, root().reposted)
+            assertEquals(1L, root().repostCount)
+            react()
+            runCurrent()
+            assertTrue(root().reactions.isEmpty())
+            assertEquals(100L, root().reactionCount)
+            react()
+            runCurrent()
+            assertTrue(root().reactions.single().selected)
+            assertEquals(101L, root().reactionCount)
+            react("🎉")
+            runCurrent()
+            assertEquals("🎉", root().reactions.single().value)
+            assertEquals(101L, root().reactionCount)
+            assertEquals(listOf("DELETE", "DELETE", "DELETE", "POST", "POST"), methods)
+        } finally {
+            state.close()
+            phone.close()
+            session.close()
+            http.close()
+            activity.finish()
+        }
+    }
+
     @Test
     fun quoteOnlyOriginalStaysOpenWhenTheSourceStillGrantsAccess() = runTest {
         val originalId = "https://social.example/notes/original"
@@ -165,12 +255,15 @@ class QuoteNavigationTest {
         }
         val session = Session(Repository(config, transport, http, backgroundScope, synchronize = false), backgroundScope, platform.env)
         val phone = AndroidPhoneHost(activity, session, http) {}
-        val state = ConnectedScreenState(session, platform, phone.controller)
+        val reply = obj("id" to "reply", "visibility" to "public", "parent_id" to "source", "parent" to source)
+        val state = ConnectedScreenState(session, platform, phone.controller, startupHome = zoo.SavedHome("home", listOf(reply)))
         try {
             state.restorePostSettings()
-            val entry = TimelineEntryMapper(config.apiBaseUrl, "me", { "" }, { "" }, mediaName = testMediaName).entry(source, emptyMap())
+            val child = state.entry(reply, emptyMap())
+            val entry = assertNotNull(child.replyTo?.post)
             state.dispatch(AndroidUiAction.ActOnEntry(entry, EntryOperation.Quote),
-                AndroidScreen.Home(listOf(entry)), null, emptyList(), null, null) {}
+                AndroidScreen.Home(listOf(child)), null, emptyList(), null, null) {}
+            assertEquals("Original", state.postDetailEntries(emptyMap()).single().body)
             assertEquals("post", state.overlay)
             assertEquals(originalId, state.openedPostId)
 

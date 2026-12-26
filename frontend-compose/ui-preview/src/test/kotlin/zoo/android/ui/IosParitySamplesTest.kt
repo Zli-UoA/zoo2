@@ -44,45 +44,71 @@ class IosParitySamplesTest {
     )
 
     @Test
-    fun homeReplyPreviewOpensItsParentInsteadOfTheReply() {
+    fun homeOpensParentQuoteAndReplySeparatelyAtLargeText() {
         val actions = mutableListOf<AndroidUiAction>()
         var dark by mutableStateOf(false)
         var scale by mutableStateOf(1f)
+        val avatars = mapOf(
+            "mizuki" to sampleAvatar(),
+            "nagi" to sampleAvatar(0xffdbeafe.toInt(), 0xff345887.toInt()),
+            "sora" to sampleAvatar(0xffffe5cf.toInt(), 0xff934922.toInt()),
+        )
+        val parent = messages.first().copy(
+            avatar = "mizuki", canReact = true, canRepost = true,
+            dateDivider = null, postHeader = PostHeaderData("@mizuki", "11:02", null, null, null),
+            quote = TimelineQuote("https://example.org/posts/q", "q", "はる", "新機能の紹介をお願いします。", emptyList(),
+                handle = "@haru", dateTime = "10:50"),
+        )
         val posts = listOf(
-            messages.last().copy(replyTo = ReplyPreview("m1", "みずき", "リリースノートの下書きを置きました。")),
-            TimelineItem("m3", "そら", "ありがとうございます！", "11:10", replyTo = ReplyPreview("missing")),
+            messages.last().copy(avatar = "nagi", canReact = true, canRepost = true,
+                replyTo = ReplyParent(parent), postHeader = PostHeaderData("@nagi", "11:05", null, null, null)),
+            TimelineItem("m3", "そら", "ありがとうございます！", "11:10", avatar = "sora", canReact = true, canRepost = true,
+                replyTo = ReplyParent(null),
+                postHeader = PostHeaderData("@sora", "11:10", null, null, null)),
         )
         ui.setContent {
-            CompositionLocalProvider(LocalDensity provides Density(LocalDensity.current.density, scale)) {
+            CompositionLocalProvider(
+                LocalDensity provides Density(LocalDensity.current.density, scale),
+                LocalTimelineImage provides { avatars[it.key] },
+            ) {
                 AndroidScreens(AndroidScreen.Home(posts, "home"), dark, true,
                     dispatch = { actions += it }, language = "ja") { _, _ -> }
             }
         }
-        ui.onNodeWithText("投稿を表示できません").assertIsDisplayed()
+        ui.onNodeWithText("投稿を表示できません").assertIsDisplayed().assertHasNoClickAction().performTouchInput { click() }
+        ui.onNodeWithTag("timeline-entry-m2").assert(
+            SemanticsMatcher.expectValue(SemanticsProperties.StateDescription, "みずきさんに返信"))
         capture("home-reply-context-light")
         ui.runOnIdle { dark = true }
         capture("home-reply-context-dark")
         ui.runOnIdle { scale = 2f }
-        ui.onNodeWithText("みずきさんに返信").assertIsDisplayed().performTouchInput { click() }
-        ui.runOnIdle { assertEquals(listOf(AndroidUiAction.OpenPost("m1")), actions.filterIsInstance<AndroidUiAction.OpenPost>()) }
+        ui.onNodeWithText(parent.body, useUnmergedTree = true).performScrollTo().performTouchInput { click() }
+        ui.onNodeWithText(parent.quote!!.body, useUnmergedTree = true).performScrollTo().performTouchInput { click() }
+        ui.onNodeWithText(posts.first().body, useUnmergedTree = true).performScrollTo().performTouchInput { click() }
+        ui.runOnIdle {
+            assertEquals(listOf(AndroidUiAction.OpenPost("m1"), AndroidUiAction.OpenPost("m2")),
+                actions.filterIsInstance<AndroidUiAction.OpenPost>())
+            assertEquals(AndroidUiAction.ActOnEntry(parent, EntryOperation.Quote), actions.filterIsInstance<AndroidUiAction.ActOnEntry>().single())
+        }
     }
 
     @Test
-    fun profileOpensTheParentFromItsAttachmentCount() {
+    fun profileOpensTheAttachmentOnTheParent() {
         val actions = mutableListOf<AndroidUiAction>()
-        val reply = messages.last().copy(replyTo = ReplyPreview("m1", "みずき", attachmentCount = 2))
+        val parent = messages.first().copy(body = "", dateDivider = null, attachments = listOf("notes" to "release-notes.pdf"))
+        val reply = messages.last().copy(replyTo = ReplyParent(parent))
         var dark by mutableStateOf(false)
         ui.setContent {
             AndroidScreens(AndroidScreen.Profile("なぎ", "", listOf(reply)), dark, true,
                 dispatch = { actions += it }, language = "ja") { _, _ -> }
         }
-        val count = ui.onNodeWithText("添付ファイル 2 件")
-        count.assertIsDisplayed()
+        val file = ui.onNodeWithText("release-notes.pdf")
+        file.assertIsDisplayed()
         capture("profile-reply-attachments-light")
         ui.runOnIdle { dark = true }
         capture("profile-reply-attachments-dark")
-        count.performTouchInput { click() }
-        ui.runOnIdle { assertEquals(listOf(AndroidUiAction.OpenPost("m1")), actions.filterIsInstance<AndroidUiAction.OpenPost>()) }
+        file.performTouchInput { click() }
+        ui.runOnIdle { assertEquals(AndroidUiAction.ActOnEntry(parent, EntryOperation.AttachmentPreview, "notes"), actions.filterIsInstance<AndroidUiAction.ActOnEntry>().single()) }
     }
 
     @Test

@@ -493,7 +493,7 @@ private fun entryChannelLinks(body: String, links: Boolean): Map<String, EntryCh
         url to key(url) {
             val target = checkNotNull(provider.target(url))
             val allowed = target.linkedMessageId?.let { (target.channelId to it) in fetched } ?: true
-            val view = if (bare && allowed && resolved++ < maxResolvedLinks) provider.view(target) else null
+            val view = if (LocalResolveChannelLinks.current && bare && allowed && resolved++ < maxResolvedLinks) provider.view(target) else null
             val parent = (view as? ChannelLinkView.Message)?.parentId
             val label = when (view) {
                 is ChannelLinkView.Message -> view.inlineLabel

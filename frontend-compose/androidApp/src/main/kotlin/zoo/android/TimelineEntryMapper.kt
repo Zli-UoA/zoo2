@@ -1,7 +1,22 @@
 package zoo.android
 
+import kotlinx.serialization.json.JsonArray
+import kotlinx.serialization.json.JsonObject
 import zoo.*
 import zoo.android.ui.*
+
+private val interactionFields = setOf("reactions", "likes", "reposts", "reposted")
+
+internal fun postInteractionIndex(vararg feeds: List<Row>): Map<String, Row> = buildMap {
+    for (rows in feeds) for (row in rows) {
+        val post = row.nested("post").ifEmpty { row }
+        val display = row.nested("display").ifEmpty { post }
+        if (display.present("reposted") || display.present("reactions")) {
+            val id = post.text("id")
+            put(id, JsonObject(get(id).orEmpty() + display.filterKeys { it in interactionFields }))
+        }
+    }
+}
 
 /** 削除済みを除いた時系列の行から、親ごとに最初に返信した順で重複なく拾う。件数は親の display_data を使う。 */
 internal fun conversationEntries(
@@ -43,7 +58,8 @@ internal class TimelineEntryMapper(
     fun entry(
         row: Row, users: Map<String, Row>, attachments: List<Row> = emptyList(),
         reactions: List<Row> = emptyList(), writable: Boolean = false,
-        allowPreview: Boolean = true, unknownAuthor: String = "Zoo",
+        allowPreview: Boolean = true, unknownAuthor: String = "Zoo", embeddedParent: Boolean = false,
+        parentDisplay: (String) -> Row? = { null },
     ): TimelineItem {
         val post = row.nested("post")
         val data = post.takeIf { it.isNotEmpty() } ?: row
@@ -137,7 +153,8 @@ internal class TimelineEntryMapper(
         val mediaUrls = timelineImageIdentities(postMedia + quote?.media.orEmpty())
         // このアプリのリンクは自分のデータから埋め込み、外へ送らないので、暗号化チャンネルでも出す。
         // 外部の URL のカードだけを Summaly で取得する。添付として出す画像の URL は、カードにしない。
-        val links = if (!richContent.hidesBody) messageLinks(body, base, quoteUri, mediaUrls)
+        // 埋め込みの親は本文のリンクだけを有効にし、カードの取得・購読を増やさない。
+        val links = if (!embeddedParent && !richContent.hidesBody) messageLinks(body, base, quoteUri, mediaUrls)
             else MessageLinks(emptyList(), null)
         val url = links.external.takeIf { allowPreview && !data.present("ciphertext") }
 
@@ -160,11 +177,12 @@ internal class TimelineEntryMapper(
             },
             editable = (writable || isPost) && data.text("user_id") == userId && !data.flag("remote"),
             canReact = writable || isPost,
+            reactionsKnown = !isPost || metadata["reactions"] is JsonArray,
             canQuoteRenote = isPost && canQuoteHomePost(data),
             canRepost = isPost && data.text("visibility") in setOf("public", "local", "unlisted"),
-            reposted = metadata.flag("reposted"),
+            reposted = if (isPost) metadata.text("reposted").toBooleanStrictOrNull() else false,
             replyCount = if (isPost) 0 else data.nested("display_data").text("reply_count").toIntOrNull() ?: 0,
-            replyTo = if (isPost) replyPreview(data) else null,
+            replyTo = if (isPost && !embeddedParent) replyParent(data, users, allowPreview, unknownAuthor, parentDisplay) else null,
             repostCount = metadata.text("reposts").toLongOrNull()?.takeIf { it > 0 },
             reactionCount = metadata.text("likes").toLongOrNull()?.takeIf { it > 0 },
             reactions = badges, attachments = files, pdfAttachments = pdfFiles, link = url,
@@ -194,18 +212,18 @@ internal class TimelineEntryMapper(
         publicUrl(post.text("user_id"))?.host ?: publicUrl(post.text("url"))?.host
     } else null
 
-    private fun replyPreview(post: Row): ReplyPreview? {
+    private fun replyParent(post: Row, users: Map<String, Row>, allowPreview: Boolean, unknownAuthor: String,
+        parentDisplay: (String) -> Row?): ReplyParent? {
         val id = post.text("parent_id").takeIf { it.isNotBlank() } ?: return null
         val parent = post.nested("parent")
-        if (parent.text("id") != id || parent.present("deleted_at") || parent.present("ciphertext") || parent.present("epoch")) {
-            return ReplyPreview(id)
+        if (parent.text("id") != id || parent.text("original_visible") == "false" || parent.present("deleted_at") ||
+            parent.present("ciphertext") || parent.present("epoch")) {
+            return ReplyParent(null)
         }
-        val name = parent.text("display_name").ifBlank { parent.text("user_name") }
-        val body = parent.text("content")
-        // チャンネル連携投稿では同じ画像が attachments と media の両方に入る。
-        val attachmentCount = parent.array("attachments").size.takeIf { it > 0 } ?: parent.array("media").size
-        return ReplyPreview(id, name, body, attachmentCount, displayEmoji(parent, parent, body, isPost = true),
-            remoteHost = remoteHost(parent))
+        // 親自身も返信の場合がある。タイムラインでは直近の一段だけを展開する。
+        val known = parentDisplay(id)?.filterKeys { it in interactionFields }.orEmpty()
+        return ReplyParent(entry(obj("post" to JsonObject(parent + known)), users, allowPreview = allowPreview,
+            unknownAuthor = unknownAuthor, embeddedParent = true))
     }
 
     private fun postAuthor(post: Row, name: String = post.text("display_name")): Row? =

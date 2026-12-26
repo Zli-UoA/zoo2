@@ -95,7 +95,9 @@ private fun rememberPostNoticeReads(
         val rows = notifications.value
         val federated = session.activityPubNotifications.items
         remember(session, rows, federated) {
-            MessageNoticeReads(postNoticeIds(rows, federated, session.config.userId), session.notificationInbox::viewedIds)
+            val kinds = mutableMapOf<String, String>()
+            val ids = postNoticeIds(rows, federated, session.config.userId) { id, kind -> kinds[id] = kind }
+            MessageNoticeReads(ids, session.notificationInbox::viewedIds, kinds)
         }
     } else null
 }
@@ -1430,14 +1432,7 @@ internal fun ConnectedScreens(
             }
         }
     }
-    val instanceHosts = when (screen) {
-        is AndroidScreen.Home -> screen.posts
-        is AndroidScreen.Profile -> screen.posts
-        is AndroidScreen.Post -> listOf(screen.root) + screen.replies
-        else -> emptyList()
-    }.mapNotNull { entry ->
-        entry.postHeader?.takeIf { it.remoteServer && it.channel == null }?.server
-    }.distinct().sorted()
+    val instanceHosts = instanceHosts(screen)
     LaunchedEffect(instanceHosts, env.online, env.visible) {
         if (env.online && env.visible) state.loadInstanceColors(instanceHosts)
     }
@@ -1868,6 +1863,24 @@ private fun rememberConversationDay(context: Context): State<Pair<ZoneId, LocalD
         value = currentConversationDay()
         awaitDispose { context.unregisterReceiver(receiver) }
     }
+
+internal fun instanceHosts(screen: AndroidScreen): List<String> {
+    val posts = when (screen) {
+        is AndroidScreen.Home -> screen.posts
+        is AndroidScreen.Profile -> screen.posts
+        is AndroidScreen.Post -> listOf(screen.root) + screen.replies
+        else -> return emptyList()
+    }
+    return buildSet {
+        fun collect(entry: TimelineItem) {
+            entry.postHeader?.takeIf { it.remoteServer && it.channel == null }?.server?.let { add(it) }
+        }
+        for (entry in posts) {
+            collect(entry)
+            if (screen !is AndroidScreen.Post) entry.replyTo?.post?.let(::collect)
+        }
+    }.sorted()
+}
 
 /** 投稿の詳細を重ねて開いた下の画面のタブ（会話の投稿リンクから開いたらチャンネル、ホームから開いたらホーム）。 */
 internal fun postParentTab(route: String, searching: Boolean, inChannel: Boolean): TopPage = when {
