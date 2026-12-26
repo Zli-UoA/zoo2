@@ -186,11 +186,14 @@ struct MfmTests {
         #expect(!MfmDocument(deep).nodes.isEmpty)
         #expect(!MfmDocument(String(repeating: "$[spin ** [", count: 3_000)).nodes.isEmpty)
         #expect(!MfmDocument(String(repeating: ">", count: 40_000)).nodes.isEmpty)
-        let quotes = String(repeating: "> " + String(repeating: "[", count: 1_990) + "\n\n", count: 20)
-        let elapsed = ContinuousClock().measure {
-            #expect(!MfmDocument(quotes).nodes.isEmpty)
-        }
-        #expect(elapsed < .seconds(3))
+        let unclosed = String(repeating: "[", count: 1_990)
+        let quotes = String(repeating: "> " + unclosed + "\n\n", count: 20) + "**後続**"
+        let nodes = MfmDocument(quotes).nodes
+        #expect(nodes.first?.kind == .quote)
+        #expect(nodes.first?.plainText == unclosed)
+        // 引用の解析で予算を使い切ったら、後続の装飾も文字列のまま残る。
+        #expect(nodes.last?.kind == .text)
+        #expect(nodes.last?.plainText.hasSuffix("**後続**") == true)
         let text = String(repeating: "😀日本語\n", count: 6_000)
         #expect(MfmDocument(text).nodes.map(\.plainText).joined() == text)
     }
