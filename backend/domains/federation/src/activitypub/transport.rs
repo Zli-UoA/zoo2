@@ -239,12 +239,19 @@ pub(super) async fn fetch_json_limit(
     read_json(response, limit).await
 }
 pub(super) async fn read_json(
-    mut response: reqwest::Response,
+    response: reqwest::Response,
     limit: usize,
 ) -> Result<Value, AppError> {
     if !response.status().is_success() {
         return Err(AppError::BadGateway("Remote resource unavailable".into()));
     }
+    read_json_body(response, limit).await
+}
+
+pub(super) async fn read_json_body(
+    mut response: reqwest::Response,
+    limit: usize,
+) -> Result<Value, AppError> {
     let mut data = Vec::new();
     while let Some(chunk) = response.chunk().await.map_err(internal)? {
         if data.len() + chunk.len() > limit {

@@ -908,10 +908,15 @@ async fn resolve_misskey_image(
         .await
         .map_err(|_| unavailable())?;
     let missing = || AppError::NotFound("Misskey emoji unavailable".into());
-    if matches!(
-        response.status().as_u16(),
-        400 | 404 | 405 | 410 | 415 | 501
-    ) {
+    if response.status() == reqwest::StatusCode::BAD_REQUEST {
+        let body = transport::read_json_body(response, 16 * 1024).await?;
+        return Err(if body["error"]["code"] == "NO_SUCH_EMOJI" {
+            missing()
+        } else {
+            unavailable()
+        });
+    }
+    if matches!(response.status().as_u16(), 404 | 405 | 410 | 415 | 501) {
         return Err(missing());
     }
     let metadata = transport::read_json(response, 16 * 1024).await?;
@@ -1223,6 +1228,28 @@ mod image_tests {
                 .1,
             [7]
         );
+        for (name, status, code, absent) in [
+            ("unknown", 400, "NO_SUCH_EMOJI", true),
+            ("not_found", 404, "", true),
+            ("other", 400, "OTHER", false),
+            ("server_error", 500, "NO_SUCH_EMOJI", false),
+        ] {
+            Mock::given(path("/api/emoji"))
+                .and(query_param("name", name))
+                .respond_with(
+                    ResponseTemplate::new(status).set_body_json(json!({"error":{"code":code}})),
+                )
+                .expect(1)
+                .mount(&server)
+                .await;
+            let url = network.0.join(&format!("/emoji/{name}.webp")).unwrap();
+            let error = resolve_misskey_image(&network, &url).await.unwrap_err();
+            if absent {
+                assert!(matches!(error, AppError::NotFound(_)));
+            } else {
+                assert!(matches!(error, AppError::BadGateway(_)));
+            }
+        }
         let missing = network.0.join("/emoji/missing.webp").unwrap();
         assert!(matches!(
             download_image(&network, missing, false, true).await,
