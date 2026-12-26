@@ -41,6 +41,12 @@ import zoo.phone.PhoneController
 import zoo.android.phone.CallVideoSurface
 import zoo.android.phone.rememberCallImage
 
+/** channelLinkDestination がエンコードした ID を、行と照合する前に一度だけ戻す。 */
+internal fun focusMessageId(path: String): String? {
+    val encoded = path.substringAfter("?message=", "").substringBefore('&')
+    return runCatching { encoded.decodeURLPart() }.getOrNull()?.takeIf { it.isNotBlank() }
+}
+
 /** 投稿やスレッドの親をIDで取得するときの試行回数。 */
 private const val MAX_FOCUS_FAILURES = 3
 
@@ -81,8 +87,9 @@ internal fun ConnectedScreens(
     openPictureInPicture: ((String) -> Unit)? = null,
     /** 通話エンジンの WebView（映像タイルを描く）。映像の面に埋め込む。読むと再構成される状態にすること。 */
     callVideoView: () -> android.view.View? = { null },
-    zapLaunch: ZapLaunchLink? = null,
-    consumeZapLaunch: () -> Unit = {},
+    contentLink: ContentAppLink? = null,
+    consumeContentLink: () -> Unit = {},
+    zap: ZapPresentation = remember(session) { ZapPresentation() },
 ) {
     val activityContext = androidx.compose.ui.platform.LocalContext.current
     val manager = remember(activityContext) { activityContext.getSystemService(android.app.NotificationManager::class.java) }
@@ -117,6 +124,12 @@ internal fun ConnectedScreens(
     val notificationNavigation = navigation.notificationNavigation
     LaunchedEffect(state, notificationNavigation) {
         if (notificationNavigation != 0) state.openedFromNotification()
+    }
+    LaunchedEffect(state, contentLink) {
+        if (contentLink != null) {
+            state.openContentLink(contentLink, zap)
+            consumeContentLink()
+        }
     }
     LaunchedEffect(state) { state.restorePostSettings() }
     val openChannelLink = remember(state) { { target: ChannelLinkTarget, parent: String? -> state.openChannelLink(target, parent) } }
@@ -232,8 +245,8 @@ internal fun ConnectedScreens(
     val posts = state.home.posts.map { state.entry(it, usersById) }
     val encrypted = channel?.let { session.isEncryptedChannel(it.text("id")) } == true
     var focusFailed by remember(messageTable, env.path) { mutableStateOf(false) }
-    val focusMessage = env.path.substringAfter("?message=", "").substringBefore('&').takeIf {
-        it.isNotBlank() && !focusFailed && rows.none { row -> row.text("id") == it && row.present("deleted_at") }
+    val focusMessage = remember(env.path) { focusMessageId(env.path) }?.takeIf {
+        !focusFailed && rows.none { row -> row.text("id") == it && row.present("deleted_at") }
     }
     val focusRequest = focusMessage?.let { env.path.substringAfter('?') }
     val mainPage = pageStates[PageScope.Main]
@@ -842,8 +855,8 @@ internal fun ConnectedScreens(
         verifying = verification != null,
         back = ::back,
     )
-    var showZap by remember(session) { mutableStateOf(false) }
-    val zapCovering = showZap || zapLaunch != null
+    val zapCovering = zap.visible
+    val zapLaunch = zap.launch
     if (zapCovering) SessionTranslation(session) {
         key(zapLaunch?.requestId) {
             val displayName = usersById[session.config.userId]?.let(::author).orEmpty()
@@ -858,8 +871,7 @@ internal fun ConnectedScreens(
                 }.map { it.text("id") to it.text("channel_name") }.sortedBy { it.second }
             }
             ZapDialog(session.api, env.dark, env.locale, displayName, zapLaunch, shareChannels) {
-                showZap = false
-                consumeZapLaunch()
+                zap.close()
             }
         }
     }
@@ -915,7 +927,7 @@ internal fun ConnectedScreens(
     }
     fun homeScreen() = AndroidScreen.Home(state.withOutgoing("/home", posts, newestFirst = true), state.home.timeline, state.home.canLoadOlder,
             newNoteCount = state.home.newNoteCount, loadingNewNotes = state.home.loadingNewNotes,
-            newNotesError = state.home.newNotesError, loadFailed = state.home.error || state.home.olderError, online = env.online, openZap = { showZap = true })
+            newNotesError = state.home.newNotesError, loadFailed = state.home.error || state.home.olderError, online = env.online, openZap = { zap.open() })
     // 戻り先を現在の表示データから組み立てられるときだけ、操作を伴わないプレビューを出す。
     fun backPreview(): AndroidScreen? {
         val overlay = state.overlay

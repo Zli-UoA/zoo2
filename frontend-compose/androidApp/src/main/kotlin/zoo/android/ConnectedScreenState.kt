@@ -27,6 +27,24 @@ import zoo.phone.CallAudioProcessing
 import zoo.phone.DeepFilterStatus
 import zoo.phone.PhoneController
 
+/** ホームからの起動と App Link からの起動を、同じダイアログで扱う。 */
+internal class ZapPresentation {
+    var visible by mutableStateOf(false)
+        private set
+    var launch by mutableStateOf<ZapLaunchLink?>(null)
+        private set
+
+    fun open(link: ZapLaunchLink? = null) {
+        launch = link
+        visible = true
+    }
+
+    fun close() {
+        visible = false
+        launch = null
+    }
+}
+
 internal fun TopPage.path(search: GlobalSearchController? = null): String = when (this) {
     TopPage.Home -> "/home"
     TopPage.Channels -> "/"
@@ -388,6 +406,25 @@ internal class ConnectedScreenState(
             (previewSource as? DocumentSource.Decrypting)?.takeIf { it !== value }?.job?.cancel()
             previewSource = value
         }
+    fun openContentLink(link: ContentAppLink, zap: ZapPresentation) {
+        fun dismissOverlays() {
+            zap.close()
+            closePreviews()
+        }
+        when (link) {
+            is ContentAppLink.Browser -> return platform.openInBrowser(android.net.Uri.parse(link.url))
+            is ContentAppLink.Post -> {
+                if (!platform.env.homeVisible) return platform.openInBrowser(android.net.Uri.parse(link.url))
+                dismissOverlays()
+                openPost(link.id)
+            }
+            is ContentAppLink.Channel -> {
+                dismissOverlays()
+                openChannelLink(link.target, null)
+            }
+        }
+    }
+
     fun openedFromNotification() = closePreviews()
 
     /** 通知や共有先の画面を覆わないように、動画の再開と PDF の復号を止める。 */
