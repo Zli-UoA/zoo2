@@ -115,7 +115,7 @@ fun completionOptions(
             val name = user.text("user_name")
             if (user.text("id") !in memberIds || user.flag("is_deactivated") ||
                 user.flag("is_bot") && !user.flag("bot_mentionable") ||
-                !mentionNamePattern.matches(name) || name.equals("channel", true) || name.equals("here", true)
+                !mentionNamePattern.matches(name) || name.isBroadcastMention()
             ) continue
             val option = CompletionOption(name, author(user))
             if (option.matchesMention(search)) add(option.copy(avatarUrl = avatar(user)))

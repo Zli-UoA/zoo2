@@ -12,10 +12,15 @@ fun allowedMentionNames(mentions: EncryptedMentions, users: Map<String, Row>): S
         .filter { it.isNotEmpty() && !it.equals("channel", true) && !it.equals("here", true) }.toSet() +
         listOfNotNull("channel".takeIf { mentions.channel }, "here".takeIf { mentions.here })
 
+internal fun String.isBroadcastMention(): Boolean {
+    val name = trimEnd('.')
+    return name.equals("channel", true) || name.equals("here", true)
+}
+
 fun resolvedMentionName(rawName: String, exactMatch: Boolean): String {
     val trimmed = rawName.trimEnd('.')
     return when {
-        trimmed.equals("channel", true) || trimmed.equals("here", true) -> trimmed
+        rawName.isBroadcastMention() -> trimmed
         exactMatch || '@' in rawName -> rawName
         else -> trimmed
     }

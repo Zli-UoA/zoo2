@@ -26,6 +26,15 @@ class MentionsTest {
     }
 
     @Test
+    fun usersWhoseNamesWouldBroadcastAreNeverOfferedAsPeople() {
+        val names = setOf("channel.", "HeRe...", "alice.")
+        val users = names.map { obj("id" to it, "user_name" to it, "avatar_url" to "/user.png") }
+        val options = completionOptions(completionAt("@", 1), users, names)
+        assertEquals(listOf("channel" to null, "here" to null, "alice." to "/user.png"),
+            options.map { it.name to it.avatarUrl })
+    }
+
+    @Test
     fun completionUsesTheTokenAtTheCaretOutsideUrlsAndCode() {
         val text = "次は#開発、確認"
         val range = completionAt(text, 4)!!
