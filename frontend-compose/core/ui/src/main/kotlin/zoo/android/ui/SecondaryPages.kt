@@ -168,10 +168,8 @@ internal fun NewPostPage(
             Column(Modifier.fillMaxWidth().padding(start = 16.dp, end = 16.dp, bottom = 12.dp)
                 .testTag("composer-quote").background(colors.inputSurface, RoundedCornerShape(12.dp))
                 .padding(start = 12.dp, end = 8.dp, top = 4.dp, bottom = 10.dp)) {
-                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                    TimelineAvatar(entry.author, entry.avatar, colors, 20.dp)
-                    DisplayName(entry.author, entry.postHeader?.authorEmojis.orEmpty(), Modifier.weight(1f),
-                        colors.foreground, entryTextSize, AndroidWeights.entryAuthor, maxLines = 1)
+                QuoteHeader(entry.author, entry.avatar, entry.postHeader?.authorEmojis.orEmpty(),
+                    entry.postHeader?.dateTime.orEmpty(), colors) {
                     UiIconButton(UiIcon.Close, androidLabel("android.post.removeQuote", "引用元を外す"), colors.secondary, { dispatch(AndroidUiAction.RemoveQuote) },
                         iconSize = 16.dp, modifier = Modifier.size(32.dp))
                 }

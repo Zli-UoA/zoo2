@@ -191,6 +191,28 @@ internal fun RepostAttribution(actor: String, avatar: String?, colors: AndroidCo
 }
 
 @Composable
+internal fun QuoteHeader(
+    author: String, avatar: String?, authorEmojis: Map<String, TimelineMedia>, dateTime: String,
+    colors: AndroidColors, handle: String? = null, fallback: String = "", trailing: (@Composable () -> Unit)? = null,
+) {
+    val spacing = Arrangement.spacedBy(QuoteHeaderDesign.gap)
+    Row(Modifier.fillMaxWidth().heightIn(min = QuoteHeaderDesign.minHeight),
+        verticalAlignment = Alignment.CenterVertically, horizontalArrangement = spacing) {
+        Row(Modifier.weight(1f), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = spacing) {
+            if (author.isNotBlank()) TimelineAvatar(author, avatar, colors, QuoteHeaderDesign.avatar)
+            DisplayName(author.ifBlank { fallback }, authorEmojis, Modifier.alignByBaseline(),
+                colors.foreground, entryTextSize, AndroidWeights.entryAuthor, maxLines = 1)
+            if (handle != null) {
+                Text(handle, Modifier.alignByBaseline(), color = colors.secondary, fontSize = metadataTextSize,
+                    maxLines = 1, overflow = TextOverflow.Ellipsis)
+            }
+        }
+        if (dateTime.isNotBlank()) Text(dateTime, color = colors.secondary, fontSize = metadataTextSize, maxLines = 1)
+        trailing?.invoke()
+    }
+}
+
+@Composable
 internal fun TimelineQuoteCard(
     quote: TimelineQuote, colors: AndroidColors, open: () -> Unit, openMedia: (TimelineMedia) -> Unit,
 ) {
@@ -209,26 +231,9 @@ internal fun TimelineQuoteCard(
         val quoteLink = quoteFrame.clickable(role = Role.Button, onClick = open)
         val openPostLabel = androidLabel("android.post.open", "投稿を開く")
         Column(Modifier.fillMaxWidth().then(quoteLink), verticalArrangement = Arrangement.spacedBy(3.dp)) {
-            BoxWithConstraints(Modifier.fillMaxWidth()) {
-                val nameWidth = if (quote.handle == null) maxWidth else maxWidth * .46f
-                Row(Modifier.fillMaxWidth().heightIn(min = 28.dp),
-                    verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                    if (quote.author.isNotBlank()) Box(Modifier.testTag("quote-avatar")) {
-                        TimelineAvatar(quote.author, quote.avatar, colors, 20.dp)
-                    }
-                    Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                        DisplayName(quote.author.ifBlank { android.net.Uri.parse(quote.uri).host ?: openPostLabel },
-                            quote.authorEmojis, Modifier.widthIn(max = nameWidth).alignByBaseline(),
-                            colors.foreground, entryTextSize, AndroidWeights.entryAuthor, maxLines = 1)
-                        quote.handle?.let { handle ->
-                            Text(handle, Modifier.alignByBaseline(), color = colors.secondary, fontSize = 12.sp,
-                                maxLines = 1, overflow = TextOverflow.Ellipsis)
-                        }
-                    }
-                }
-            }
+            QuoteHeader(quote.author, quote.avatar, quote.authorEmojis, quote.dateTime, colors, quote.handle,
+                fallback = if (quote.author.isBlank()) android.net.Uri.parse(quote.uri).host ?: openPostLabel else "")
             if (quote.body.isNotBlank()) EntryBody(quote.body, colors.foreground, entryTextSize, quote.emoji, mentionColors = colors, maxLines = 4)
-            if (quote.dateTime.isNotBlank()) Text(quote.dateTime, color = colors.secondary, fontSize = metadataTextSize)
         }
         TimelineMediaGroup(quote.media, colors, apub = true, open = openMedia)
     }

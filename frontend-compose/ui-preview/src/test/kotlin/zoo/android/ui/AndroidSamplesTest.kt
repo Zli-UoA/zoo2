@@ -613,6 +613,7 @@ class AndroidSamplesTest {
                     ui.runOnIdle { assertEquals(AndroidUiAction.RemoveQuote, actions.last()) }
                 }
                 if (name == "quote-renote") {
+                    ui.onNodeWithText("11/21 12:05").assertIsDisplayed()
                     val quote = ui.onNodeWithTag("composer-quote").getUnclippedBoundsInRoot()
                     val toolbar = ui.onNodeWithTag("post-actions").getUnclippedBoundsInRoot()
                     assertEquals(12.dp, toolbar.top - quote.bottom)
@@ -1353,6 +1354,33 @@ class AndroidSamplesTest {
         capture("os-conversation-bubble-light")
         ui.runOnIdle { dark = true }
         capture("os-conversation-bubble-dark")
+    }
+
+    @Test
+    @Config(qualifiers = "ja-rJP-w320dp-h760dp-xhdpi")
+    fun quoteKeepsTheFullTimestampAtTheRightOfTheAuthorAtDoubleFontSize() {
+        val quote = TimelineQuote("https://example.test/notes/42", "42", "とても長い投稿者の表示名です",
+            "展示についてのお知らせ", emptyList(), handle = "@nagi@example.test", dateTime = "11/21 11:45")
+        val post = TimelineItem("post", "はる", "楽しみです", "12:05", quote = quote)
+        ui.setContent {
+            CompositionLocalProvider(LocalDensity provides androidx.compose.ui.unit.Density(LocalDensity.current.density, 2f)) {
+                AndroidScreens(AndroidScreen.Home(listOf(post)), dark = false, foreground = true,
+                    dispatch = {}, language = "ja") { _, _ -> }
+            }
+        }
+        val name = ui.onNodeWithText(quote.author, useUnmergedTree = true).getUnclippedBoundsInRoot()
+        val time = ui.onNodeWithText(quote.dateTime, useUnmergedTree = true).assertIsDisplayed()
+        val bounds = time.getUnclippedBoundsInRoot()
+        val card = ui.onNodeWithText(quote.body).getUnclippedBoundsInRoot()
+        check(name.right <= bounds.left && bounds.top < name.bottom && bounds.bottom > name.top)
+        assertEquals(card.right, bounds.right)
+        val layouts = mutableListOf<TextLayoutResult>()
+        time.performSemanticsAction(SemanticsActions.GetTextLayoutResult) { it(layouts) }
+        with(layouts.single()) {
+            assertEquals(1, lineCount)
+            assertEquals(quote.dateTime.length, getLineEnd(0, visibleEnd = true))
+            check(!isLineEllipsized(0) && getLineRight(0) <= size.width)
+        }
     }
 
     @Test

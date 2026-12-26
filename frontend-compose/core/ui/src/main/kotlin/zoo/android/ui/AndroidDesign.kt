@@ -28,6 +28,12 @@ object PopupDesign {
     fun scrim(colors: AndroidColors) = Color.Black.copy(alpha = if (colors.dark) 0.64f else 0.40f)
 }
 
+internal object QuoteHeaderDesign {
+    val gap = 6.dp
+    val avatar = 20.dp
+    val minHeight = 28.dp
+}
+
 object ReplyDesign {
     val gap = 8.dp
     val countShape = RoundedCornerShape(AndroidControlSize.compactTextCorner)
