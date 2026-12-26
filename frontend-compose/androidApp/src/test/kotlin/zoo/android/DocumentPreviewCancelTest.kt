@@ -72,6 +72,15 @@ class DocumentPreviewCancelTest {
         }
     }
 
+    @Test fun notificationDismissesTheTabEditor() = withScreen { state, _ ->
+        state.navigation.navigate("/settings")
+        state.overlay = "navigation-tabs"
+        state.navigation.openNotification("/channels/other?message=m")
+        state.openedFromNotification()
+        assertNull(state.overlay)
+        assertEquals("/settings", state.navigation.back()?.path)
+    }
+
     @Test fun encryptedHtmlRetriesAfterTimeoutAndKeepsItsOriginalCharset() {
         val type = "text/html; charset=Shift_JIS"
         val source = "<p>確認</p>"

@@ -32,6 +32,7 @@ import zoo.android.ui.ZooDialog
 import zoo.android.ui.LocalAndroidTranslation
 import zoo.android.ui.LocalEmbedPolicy
 import zoo.android.ui.rememberEmbedPolicy
+import zoo.android.ui.LocalNavigationTabs
 import zoo.android.ui.LocalHomeVisible
 import zoo.android.ui.LocalUnreadNotificationCount
 import zoo.android.ui.ComposerFormatToolbarState
@@ -256,10 +257,11 @@ class MainActivity : ConversationHostActivity() {
     @Composable
     private fun AndroidApp() {
         var active by remember { mutableStateOf<RunningSession?>(null) }
-        // 「ホームを表示」がオフなら、チャンネル一覧から始め、復元した履歴にもホームを残さない。
+        // 通常起動時だけ保存したタブを使う。「ホームを表示」がオフなら復元した履歴からもホームを除く。
+        val preferences = remember { getSharedPreferences("preferences", MODE_PRIVATE) }
         val launchHomeVisible = remember { homeVisible(this@MainActivity) }
         val navigation = rememberSaveable(saver = remember { NavigationHistory.saver(launchHomeVisible) }) {
-            NavigationHistory(if (launchHomeVisible) "/home" else "/")
+            NavigationHistory(preferences.navigationTabs().initial(launchHomeVisible).path())
         }
         SideEffect { screen.navigation = navigation }
         BackHandler(active == null && navigation.canGoBack) { navigation.back() }
@@ -567,9 +569,11 @@ class MainActivity : ConversationHostActivity() {
             }
         }
         // 「ホームを表示」。接続後は設定の切り替えに合わせ、起動画面（復元中・ログイン前）は端末の保存値を使う。
+        val startupTabs = remember(current) { preferences.navigationTabs() }
         val startupHomeVisible = remember(current) { homeVisible(this@MainActivity) }
         val homeVisibleNow = current?.platform?.env?.homeVisible ?: startupHomeVisible
         CompositionLocalProvider(
+            LocalNavigationTabs provides (current?.platform?.tabs ?: startupTabs),
             LocalHomeVisible provides homeVisibleNow,
             LocalEmbedPolicy provides rememberEmbedPolicy(current?.session?.previews?.embedPolicy, startupAccount?.server),
         ) {

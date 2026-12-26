@@ -34,6 +34,34 @@ import zoo.android.ui.*
 class ThemeTopicFirstFrameTest {
     @get:Rule val ui = createEmptyComposeRule()
 
+    @Test fun offlineSettingsOpensCachedChannelsWhenEveryOtherTabIsHidden() {
+        val controller = Robolectric.buildActivity(ComponentActivity::class.java).setup()
+        val activity = controller.get()
+        val account = ShareAccount("https://offline.test", "me")
+        val config = zoo.Config(account.server, "/api/shapes", account.userId, false)
+        val cache = AccountCache(accountCacheDirectory(activity, account.server, account.userId))
+        cache.write(shapeCacheKey(config, "channels"), """[{"id":"c","channel_name":"offline_team"}]""")
+        cache.write(shapeCacheKey(config, "channel_users"), """[{"id":"m","channel_id":"c","user_id":"me"}]""")
+        val startup = StartupChannels(activity, account)
+        val tabs = NavigationTabs(hidden = (TopPage.entries - TopPage.Settings).toSet())
+        var page by mutableStateOf(tabs.initial(false))
+        val scroll = HomeScrollState()
+        try {
+            activity.setContent {
+                CompositionLocalProvider(LocalNavigationTabs provides tabs, LocalHomeVisible provides false) {
+                    SignInRoute(false, "ja", false, null, page, { page = it }, null, {},
+                        InputState(), emptyList(), "", GlobalSearchType.entries.first(), emptyMap(), {},
+                        "", scroll, startup, null, {}, "", { _, _ -> })
+                }
+            }
+            ui.onNodeWithText("ホーム").assertDoesNotExist()
+            ui.onNodeWithText("チャンネル").performClick()
+            ui.onNodeWithText("offline_team").assertIsDisplayed()
+        } finally {
+            controller.pause().stop().destroy()
+        }
+    }
+
     @Test fun offlineRestoreHandoffAndResumeKeepTheFolderBeforeAnyResponse() {
         val controller = Robolectric.buildActivity(ComponentActivity::class.java)
         controller.get().setTheme(android.R.style.Theme_Material_Light_NoActionBar)

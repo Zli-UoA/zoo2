@@ -6,6 +6,12 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 
+internal object ChannelListDesign {
+    val selectionShape = RoundedCornerShape(10.dp)
+    val threadTitleSize = 14.sp
+    val replyCountSize = 12.sp
+}
+
 object PopupDesign {
     val corner = 20.dp
     val shape = RoundedCornerShape(corner)
@@ -20,6 +26,11 @@ object PopupDesign {
     fun sheetControlBorder(colors: AndroidColors) = BorderStroke(1.dp, colors.sheetControlBoundary)
     fun border(colors: AndroidColors) = BorderStroke(1.dp, colors.inputBoundary)
     fun scrim(colors: AndroidColors) = Color.Black.copy(alpha = if (colors.dark) 0.64f else 0.40f)
+}
+
+object ReplyDesign {
+    val gap = 8.dp
+    const val previewLines = 4
 }
 
 object ConversationBubbleDesign {

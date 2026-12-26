@@ -44,6 +44,70 @@ class IosParitySamplesTest {
     )
 
     @Test
+    fun homeReplyPreviewOpensItsParentInsteadOfTheReply() {
+        val actions = mutableListOf<AndroidUiAction>()
+        var dark by mutableStateOf(false)
+        var scale by mutableStateOf(1f)
+        val posts = listOf(
+            messages.last().copy(replyTo = ReplyPreview("m1", "みずき", "リリースノートの下書きを置きました。")),
+            TimelineItem("m3", "そら", "ありがとうございます！", "11:10", replyTo = ReplyPreview("missing")),
+        )
+        ui.setContent {
+            CompositionLocalProvider(LocalDensity provides Density(LocalDensity.current.density, scale)) {
+                AndroidScreens(AndroidScreen.Home(posts, "home"), dark, true,
+                    dispatch = { actions += it }, language = "ja") { _, _ -> }
+            }
+        }
+        ui.onNodeWithText("投稿を表示できません").assertIsDisplayed()
+        capture("home-reply-context-light")
+        ui.runOnIdle { dark = true }
+        capture("home-reply-context-dark")
+        ui.runOnIdle { scale = 2f }
+        ui.onNodeWithText("みずきさんに返信").assertIsDisplayed().performTouchInput { click() }
+        ui.runOnIdle { assertEquals(listOf(AndroidUiAction.OpenPost("m1")), actions.filterIsInstance<AndroidUiAction.OpenPost>()) }
+    }
+
+    @Test
+    fun profileOpensTheParentFromItsAttachmentCount() {
+        val actions = mutableListOf<AndroidUiAction>()
+        val reply = messages.last().copy(replyTo = ReplyPreview("m1", "みずき", attachmentCount = 2))
+        var dark by mutableStateOf(false)
+        ui.setContent {
+            AndroidScreens(AndroidScreen.Profile("なぎ", "", listOf(reply)), dark, true,
+                dispatch = { actions += it }, language = "ja") { _, _ -> }
+        }
+        val count = ui.onNodeWithText("添付ファイル 2 件")
+        count.assertIsDisplayed()
+        capture("profile-reply-attachments-light")
+        ui.runOnIdle { dark = true }
+        capture("profile-reply-attachments-dark")
+        count.performTouchInput { click() }
+        ui.runOnIdle { assertEquals(listOf(AndroidUiAction.OpenPost("m1")), actions.filterIsInstance<AndroidUiAction.OpenPost>()) }
+    }
+
+    @Test
+    fun replyCountOpensTheParentThread() {
+        val actions = mutableListOf<AndroidUiAction>()
+        var dark by mutableStateOf(false)
+        var scale by mutableStateOf(1f)
+        val entries = listOf(messages.first().copy(replyCount = 3), messages.last())
+        ui.setContent {
+            CompositionLocalProvider(LocalDensity provides Density(LocalDensity.current.density, scale)) {
+                AndroidScreens(AndroidScreen.Conversation("dev", "開発", "", entries, InputState()),
+                    dark, true, dispatch = { actions += it }, language = "ja") { _, _ -> }
+            }
+        }
+        val button = ui.onNodeWithContentDescription("3 件の返信（スレッドを開く）")
+        button.assertHeightIsAtLeast(48.dp)
+        capture("conversation-replies-light")
+        ui.runOnIdle { dark = true }
+        capture("conversation-replies-dark")
+        ui.runOnIdle { scale = 2f }
+        button.assertIsDisplayed().performTouchInput { click() }
+        ui.runOnIdle { assertEquals(listOf(AndroidUiAction.OpenThread("m1")), actions.filterIsInstance<AndroidUiAction.OpenThread>()) }
+    }
+
+    @Test
     fun conversationShowsWhoIsTypingAndSensitiveAttachments() {
         val actions = mutableListOf<AndroidUiAction>()
         var dark by mutableStateOf(false)
@@ -90,10 +154,14 @@ class IosParitySamplesTest {
         val preferences = ui.activity.getSharedPreferences("preferences", Context.MODE_PRIVATE)
         val primaryKey = "https://zoo.example:alice:theme-topic-folders:v1"
         var folderState by mutableStateOf(ThemeTopicFolderState(preferences, primaryKey))
+        var selected by mutableStateOf<String?>(null)
         var folderName by mutableStateOf("開発部")
         val screen = AndroidScreen.Channels(listOf(
             ChannelSection("参加中", listOf(
-                ChannelItem("dev", "開発-api", unread = true, threads = listOf(ChannelThreadItem("t1", "リリース手順", 2))),
+                ChannelItem("dev", "開発-api", unread = true, threads = listOf(
+                    ChannelThreadItem("t1", "リリース手順", 2),
+                    ChannelThreadItem("t3", "次回のリリースに向けた動作確認と日程の相談", 123),
+                )),
                 ChannelItem("design", "開発-design", threads = listOf(ChannelThreadItem("t2", "コンポーネントの整理", 1))),
                 ChannelItem("random", "雑談"),
             )),
@@ -103,7 +171,7 @@ class IosParitySamplesTest {
             val inputModeManager = LocalInputModeManager.current
             requestKeyboardMode = { inputModeManager.requestInputMode(InputMode.Keyboard) }
             CompositionLocalProvider(LocalDensity provides Density(density.density, fontScale)) {
-                AndroidScreens(screen.copy(themeTopics = listOf(ThemeTopic("開発-", folderName))), dark, true,
+                AndroidScreens(screen.copy(selected = selected, themeTopics = listOf(ThemeTopic("開発-", folderName))), dark, true,
                     dispatch = { actions += it }, language = "ja", themeTopicFolderState = folderState) { _, _ -> }
             }
         }
@@ -124,7 +192,13 @@ class IosParitySamplesTest {
         )
         assertFolderRowSize()
         if (captureSamples) capture("channels-theme-topics-light")
+        ui.runOnIdle { selected = "t1" }
+        ui.onNodeWithText("リリース手順").assertIsSelected().assertHeightIsAtLeast(48.dp)
+        ui.onNodeWithText("開発-api").assertIsNotSelected()
+        if (captureSamples) capture("channels-thread-selected-light")
         ui.runOnIdle { dark = true }
+        if (captureSamples) capture("channels-thread-selected-dark")
+        ui.runOnIdle { selected = null }
         ui.runOnIdle { requestKeyboardMode() }
         folder().performSemanticsAction(SemanticsActions.RequestFocus)
         folder().assertIsFocused().performKeyInput { pressKey(Key.Enter) }

@@ -1082,7 +1082,7 @@ internal fun ConnectedScreens(
                 loadFailed = state.postLoadFailed, online = env.online, loading = state.postPending, parent = postParent)
         }
         state.overlay == "post" -> AndroidScreen.PostLoading(env.online, state.postLoadFailed, postParent)
-        state.overlay in setOf("theme", "language", "notifications", "search-engine", "navigation-cache", "attachment-cache", "call-audio") -> state.settingsDetail(env, notificationOptions)
+        state.overlay in setOf("theme", "language", "navigation-tabs", "notifications", "search-engine", "navigation-cache", "attachment-cache", "call-audio") -> state.settingsDetail(env, notificationOptions)
         searching -> state.searchScreen(usersById, channels, memberships)
         route == "/home" -> homeScreen()
         route == "/notifications" -> state.inbox.screen(notifications.value, state.followResponses)
