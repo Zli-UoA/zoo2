@@ -1929,6 +1929,45 @@ private fun Timeline(
 ) {
     if (entries.isEmpty() && header == null) return
     var menuEntryKey by remember { mutableStateOf<String?>(null) }
+    // 行の破棄と独立して、利用者が翻訳した行だけを保持する。
+    val translations = remember { androidx.compose.runtime.mutableStateMapOf<String, TranslationDisplay>() }
+    fun translateAction(entry: TimelineItem): (() -> Unit)? {
+        if (posts || entry.delivery != null || entry.translation == null) return null
+        return { translations.getOrPut(entry.entryKey) { TranslationDisplay() }.show() }
+    }
+    if (translations.isNotEmpty()) {
+        val byKey = remember(entries) { entries.associateBy(TimelineItem::entryKey) }
+        for ((entryKey, display) in translations) key(entryKey) {
+            val entry = byKey[entryKey]
+            if (entry?.translation == null || entry.delivery != null || posts) {
+                LaunchedEffect(Unit) { translations.remove(entryKey) }
+            } else {
+                display.Load(entry.translation, entry.body)
+            }
+        }
+    }
+    menuEntryKey?.let { selected ->
+        val entry = entries.firstOrNull { it.entryKey == selected }
+        if (entry == null) {
+            LaunchedEffect(selected) { menuEntryKey = null }
+            return@let
+        }
+        val translate = translateAction(entry)
+        EntryActionSheet(
+            entry = entry,
+            colors = colors,
+            translate = translate?.let { request -> { menuEntryKey = null; request() } },
+            dismiss = { menuEntryKey = null },
+            action = { operation, value ->
+                menuEntryKey = null
+                dispatch(AndroidUiAction.ActOnEntry(entry, operation, value))
+            },
+            openThread = if (allowThreads) ({
+                menuEntryKey = null
+                dispatch(AndroidUiAction.OpenThread(entry.id))
+            }) else null,
+        )
+    }
     val visibleItems = scroll.layoutInfo.visibleItemsInfo
     val lastEntry = entries.lastOrNull()?.entryKey
     val tailVisible = lastEntry != null && visibleItems.lastOrNull()?.key == lastEntry
@@ -1957,24 +1996,7 @@ private fun Timeline(
                     val edited = allowThreads && entry.edited
                     val confirmed = entry.delivery == null
                     val translation = entry.translation.takeIf { confirmed && !posts }
-                    val display = translation?.let { remember(entry.id) { TranslationDisplay() } }
-                    val translate: (() -> Unit)? = display?.let { it::show }
-                    if (menuEntryKey == entry.entryKey) {
-                        EntryActionSheet(
-                            entry = entry,
-                            colors = colors,
-                            translate = translate?.let { request -> { menuEntryKey = null; request() } },
-                            dismiss = { menuEntryKey = null },
-                            action = { operation, value ->
-                                menuEntryKey = null
-                                dispatch(AndroidUiAction.ActOnEntry(entry, operation, value))
-                            },
-                            openThread = if (allowThreads) ({
-                                menuEntryKey = null
-                                dispatch(AndroidUiAction.OpenThread(entry.id))
-                            }) else null,
-                        )
-                    }
+                    val translate = translateAction(entry)
                     val sending = entry.delivery == EntryDelivery.Sending
                     val awaitingSync = entry.delivery == EntryDelivery.AwaitingSync
                     val sentLabel = androidLabel("android.message.sent", "送信済み")
@@ -2062,7 +2084,9 @@ private fun Timeline(
                                     EntryBody(entry.body, colors.foreground, entryTextSize, entry.emoji,
                                         mentionColors = colors, allowedMentions = entry.allowedMentions)
                                 }
-                                if (translation != null && display != null) TranslationBelowBody(entry, translation, display, colors)
+                                if (translation != null && translate != null) {
+                                    TranslationBelowBody(entry, translation, translations[entry.entryKey], translate, colors)
+                                }
                                 entry.mcpAppName?.let { app ->
                                     Text(
                                         androidLabel("messages.mcpPostedBy", "${app}から投稿されました", "app" to app),

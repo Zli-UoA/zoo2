@@ -25,23 +25,34 @@ internal enum class TranslationVisibility { Idle, Expanded, Collapsed }
 internal class TranslationDisplay {
     var visibility by mutableStateOf(TranslationVisibility.Idle)
     fun show() { visibility = TranslationVisibility.Expanded }
+
+    private data class Source(val version: String, val target: String, val body: String)
+    private var held by mutableStateOf<Pair<Source, String>?>(null)
+
+    fun text(translation: MessageTranslation, body: String): String? =
+        held?.takeIf { it.first == Source(translation.version, translation.target, body) }?.second
+
+    @Composable
+    fun Load(translation: MessageTranslation, body: String) {
+        if (visibility != TranslationVisibility.Expanded) return
+        LaunchedEffect(translation.version, translation.target, body) {
+            if (text(translation, body) == null) {
+                val result = translation.load()
+                if (result == null) visibility = TranslationVisibility.Idle
+                else held = Source(translation.version, translation.target, body) to result
+            }
+        }
+    }
 }
 
 @Composable
-internal fun TranslationBelowBody(entry: TimelineItem, translation: MessageTranslation, display: TranslationDisplay, colors: AndroidColors) {
+internal fun TranslationBelowBody(entry: TimelineItem, translation: MessageTranslation, display: TranslationDisplay?, show: () -> Unit, colors: AndroidColors) {
     val suggestion by produceState(false, entry.body, translation.target) { value = translation.suggest() }
-    var text by remember(translation.version, translation.target, entry.body) { mutableStateOf<String?>(null) }
-    when (display.visibility) {
-        TranslationVisibility.Idle -> if (suggestion) TranslationLink(androidLabel("translation.suggest", "翻訳する"), colors) { display.show() }
-        TranslationVisibility.Collapsed -> TranslationLink(androidLabel("translation.showTranslation", "翻訳を表示"), colors) { display.show() }
+    when (display?.visibility) {
+        null, TranslationVisibility.Idle -> if (suggestion) TranslationLink(androidLabel("translation.suggest", "翻訳する"), colors, show)
+        TranslationVisibility.Collapsed -> TranslationLink(androidLabel("translation.showTranslation", "翻訳を表示"), colors, show)
         TranslationVisibility.Expanded -> {
-            LaunchedEffect(translation.version, translation.target, entry.body) {
-                if (text == null) {
-                    text = translation.load()
-                    if (text == null) display.visibility = TranslationVisibility.Idle
-                }
-            }
-            val result = text
+            val result = display.text(translation, entry.body)
             if (result == null) {
                 Text(androidLabel("translation.translating", "翻訳しています…"), color = colors.secondary, fontSize = metadataTextSize)
             } else {
