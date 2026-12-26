@@ -23,7 +23,6 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.compositionLocalOf
 import androidx.compose.runtime.staticCompositionLocalOf
 import androidx.compose.ui.unit.Density
-import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.TextUnit
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -384,6 +383,16 @@ class PageHeaderPalette(val background: Color) {
 }
 
 @Composable
+internal fun TopPageHeader(
+    title: String,
+    colors: AndroidColors,
+    paintBackground: Boolean = true,
+    actions: @Composable RowScope.() -> Unit = {},
+) {
+    PageHeader(title, colors, paintBackground = paintBackground, topLevel = true, actions = actions)
+}
+
+@Composable
 fun PageHeader(
     title: String,
     colors: AndroidColors,
@@ -394,10 +403,7 @@ fun PageHeader(
     paintBackground: Boolean = true,
     locked: Boolean = false,
     palette: PageHeaderPalette? = null,
-    /** 右端の余白。アイコンボタンを並べる画面は、Material のトップバーと同じく 48dp の内側の余白で端からの距離を取れる。 */
-    endPadding: Dp = 16.dp,
-    /** 題名が入りきらないとき、省略する前に 16sp まで縮める（操作の多いトップの画面で、大きな文字でも題名を読めるようにする）。 */
-    shrinkTitle: Boolean = false,
+    topLevel: Boolean = false,
     actions: @Composable RowScope.() -> Unit = {},
 ) {
     val foreground = palette?.foreground ?: colors.foreground
@@ -410,13 +416,16 @@ fun PageHeader(
     Row(
         Modifier.fillMaxWidth()
             .then(background)
-            .heightIn(min = 56.dp).padding(start = 16.dp, end = endPadding),
+            .then(if (topLevel) Modifier.testTag("top-page-header") else Modifier)
+            .heightIn(min = PageHeaderDesign.minHeight)
+            .padding(start = PageHeaderDesign.inset,
+                end = if (topLevel) PageHeaderDesign.actionInset else PageHeaderDesign.inset),
         verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.spacedBy(10.dp),
+        horizontalArrangement = Arrangement.spacedBy(PageHeaderDesign.gap),
     ) {
         if (onBack != null) {
             UiIconButton(UiIcon.Back, androidLabel("home.back", "戻る"), foreground, onBack)
-        } else ZooBadge(colors, Modifier.size(26.dp))
+        } else ZooBadge(colors, Modifier.size(PageHeaderDesign.badge))
         val openSettingsLabel = androidLabel("android.channel.openSettings", "チャンネル設定を開く")
         val titleAction = if (onOpen == null) Modifier else Modifier
             .heightIn(min = AndroidControlSize.target)
@@ -429,10 +438,11 @@ fun PageHeader(
             if (locked) UiGlyph(UiIcon.ChannelLockKeyhole, secondary, iconSize = AndroidControlSize.inlineIcon)
             val encryptedLabel = androidLabel("e2ee.badge", "暗号化")
             Column(Modifier.weight(1f).semantics { if (locked) stateDescription = encryptedLabel }) {
-                Text(title, color = foreground, fontSize = if (onOpen == null) 20.sp else 16.sp,
+                Text(title, color = foreground, fontSize = if (onOpen == null) PageHeaderDesign.title else 16.sp,
+                    lineHeight = if (topLevel) PageHeaderDesign.lineHeight else TextUnit.Unspecified,
                     fontWeight = titleWeight, maxLines = 1, overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis,
-                    autoSize = if (shrinkTitle && onOpen == null) {
-                        androidx.compose.foundation.text.TextAutoSize.StepBased(minFontSize = 16.sp, maxFontSize = 20.sp)
+                    autoSize = if (topLevel) {
+                        androidx.compose.foundation.text.TextAutoSize.StepBased(minFontSize = PageHeaderDesign.minimumTitle, maxFontSize = PageHeaderDesign.title)
                     } else null)
                 if (!description.isNullOrEmpty()) {
                     Text(description, color = secondary, fontSize = 13.sp, maxLines = 1,
@@ -441,7 +451,8 @@ fun PageHeader(
             }
             if (onOpen != null) UiGlyph(UiIcon.Next, secondary, iconSize = AndroidControlSize.inlineIcon)
         }
-        actions()
+        // 48dp の操作領域自体に余白があるので、タブ間でボタンの間隔を変えない。
+        if (topLevel) Row(verticalAlignment = Alignment.CenterVertically, content = actions) else actions()
     }
 }
 

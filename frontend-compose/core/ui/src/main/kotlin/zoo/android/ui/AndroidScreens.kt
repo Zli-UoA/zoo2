@@ -607,16 +607,16 @@ fun AndroidScreens(
                 modifier = if (preview == null || backGesture == null) Modifier else Modifier.graphicsLayer {
                     translationX = size.width * BackMotion.travelFraction * backGesture.progress.value
                 },
-                contentKey = { it.routeKey() },
+                // タブ同士は同じ描画枠を即座に差し替え、各画面の保存状態は routeKey で分ける。
+                contentKey = { if (it.isTopLevel()) "tabs" else it.routeKey() },
                 transitionSpec = {
                     val direction = if (layoutDirection == androidx.compose.ui.unit.LayoutDirection.Ltr) 1 else -1
                     val opening = targetState.isDetailOf(initialState)
                     val closing = initialState.isDetailOf(targetState)
-                    val tabs = initialState.isTopLevel() && targetState.isTopLevel() && initialState::class != targetState::class
                     // 下の画面は不透明なまま残し、上に重ねる画面だけを動かす。
                     // 両方を同時に薄くすると、途中でウィンドウの背景が透ける。
                     when {
-                        committed || tabs -> EnterTransition.None togetherWith ExitTransition.None
+                        committed -> EnterTransition.None togetherWith ExitTransition.None
                         // 遷移の途中で戻ると、元の画面が下に残っている。手前の画面だけを消す。
                         settledRoute == targetState.routeKey() && initialState.routeKey() != settledRoute ->
                             EnterTransition.None togetherWith fadeOut(tween(90))
@@ -628,7 +628,7 @@ fun AndroidScreens(
                         else -> EnterTransition.None togetherWith ExitTransition.None
                     }
                 },
-            ) { render(it) }
+            ) { key(it.routeKey()) { render(it) } }
         }
     }
 }
@@ -963,7 +963,7 @@ fun HomePage(
     }
     CollapsingHeader(forceVisible = screen.posts.isEmpty(), sharedState = headerState, header = {
         Column(Modifier.background(colors.background)) {
-            PageHeader(androidLabel("home.title", "ホーム"), colors) {
+            TopPageHeader(androidLabel("home.title", "ホーム"), colors) {
                 screen.openZap?.let { UiIconButton(UiIcon.Zap, "ZAP", colors.foreground, it) }
                 UiIconButton(UiIcon.Search, androidLabel("home.userSearch", "ユーザーを検索"), colors.foreground,
                     { dispatch(AndroidUiAction.OpenSetting("people")) })
@@ -1096,7 +1096,7 @@ fun ColumnScope.BubblePage(
     dispatch: (AndroidUiAction) -> Unit,
     sessionActions: (@Composable () -> Unit)? = null,
 ) {
-    PageHeader(androidLabel("bubbleChat.title", "Bubble"), colors) {
+    TopPageHeader(androidLabel("bubbleChat.title", "Bubble"), colors) {
         if (screen.participants.isNotEmpty()) UiIconButton(UiIcon.Bubble, androidLabel("bubbleChat.participants", "参加者"), colors.foreground,
             { dispatch(AndroidUiAction.OpenSetting("bubble-participants")) })
     }
@@ -1169,17 +1169,15 @@ fun ColumnScope.ChannelPage(
     // 未読が確定する前（起動直後のキャッシュ表示など）は、すべて既読に見えるので絞り込まず、切り替えも押させない。
     val filtering = unreadOnly && screen.unreadReady
     // 操作が 3 つ並ぶので、48dp の操作領域の内側の余白で間隔と右端を取り、横の一覧（320dp）と 360dp 幅の最大の文字でも題名を省略しない。
-    PageHeader(androidLabel("channels.title", "チャンネル"), colors, endPadding = 4.dp, shrinkTitle = true) {
-        Row {
-            UiIconButton(if (filtering) UiIcon.FilterAltFilled else UiIcon.FilterAlt,
-                androidLabel("android.channels.unreadOnly", "未読のみ"),
-                if (screen.unreadReady) colors.foreground else colors.secondary, { unreadOnly = !unreadOnly },
-                enabled = screen.unreadReady, checked = filtering, modifier = Modifier.testTag("channel-unread-only"))
-            UiIconButton(UiIcon.Search, androidLabel("channels.browseTitle", "チャンネルを探す"), colors.foreground,
-                { dispatch(AndroidUiAction.Browse) })
-            UiIconButton(UiIcon.Add, androidLabel("channels.createTitle", "チャンネルを作成"), colors.foreground,
-                { dispatch(AndroidUiAction.CreateChannel) })
-        }
+    TopPageHeader(androidLabel("channels.title", "チャンネル"), colors) {
+        UiIconButton(if (filtering) UiIcon.FilterAltFilled else UiIcon.FilterAlt,
+            androidLabel("android.channels.unreadOnly", "未読のみ"),
+            if (screen.unreadReady) colors.foreground else colors.secondary, { unreadOnly = !unreadOnly },
+            enabled = screen.unreadReady, checked = filtering, modifier = Modifier.testTag("channel-unread-only"))
+        UiIconButton(UiIcon.Search, androidLabel("channels.browseTitle", "チャンネルを探す"), colors.foreground,
+            { dispatch(AndroidUiAction.Browse) })
+        UiIconButton(UiIcon.Add, androidLabel("channels.createTitle", "チャンネルを作成"), colors.foreground,
+            { dispatch(AndroidUiAction.CreateChannel) })
     }
     val collapsedState: MutableState<ArrayList<String>> = LocalCollapsedChannelSections.current
         ?: rememberSaveable { mutableStateOf(arrayListOf<String>()) }

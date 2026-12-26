@@ -6,6 +6,17 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 
+internal object PageHeaderDesign {
+    val minHeight = 56.dp
+    val inset = 16.dp
+    val actionInset = 4.dp
+    val badge = 26.dp
+    val gap = 10.dp
+    val title = 20.sp
+    val minimumTitle = 16.sp
+    val lineHeight = 28.sp
+}
+
 internal object ChannelListDesign {
     val selectionShape = RoundedCornerShape(10.dp)
     val threadTitleSize = 14.sp

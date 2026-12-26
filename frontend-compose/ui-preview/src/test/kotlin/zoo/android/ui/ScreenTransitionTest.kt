@@ -8,7 +8,11 @@ import androidx.activity.ComponentActivity
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
+import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.unit.Density
 import androidx.compose.ui.test.*
+import zoo.GlobalSearchType
 import androidx.compose.ui.test.junit4.createAndroidComposeRule
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -41,7 +45,7 @@ class ScreenTransitionTest {
         ui.mainClock.autoAdvance = false
         try {
             for (target in listOf(home, channels)) {
-                ui.runOnIdle { screen = target }
+                ui.runOnIdle { androidx.compose.runtime.snapshots.Snapshot.withMutableSnapshot { screen = target } }
                 ui.mainClock.advanceTimeByFrame()
                 val first = snapshot()
                 ui.mainClock.advanceTimeBy(300)
@@ -56,6 +60,54 @@ class ScreenTransitionTest {
             ui.onNodeWithTag("channel-unread-only").assertIsOn()
         } finally {
             ui.mainClock.autoAdvance = true
+        }
+    }
+
+    @Test fun bottomTabsKeepHeaderPositions() = checkHeaders()
+
+    @Test
+    @Config(qualifiers = "ja-rJP-w1024dp-h768dp-xhdpi")
+    fun railKeepsHeaderPositions() = checkHeaders()
+
+    private fun checkHeaders() {
+        val channels = AndroidScreen.Channels(emptyList())
+        val home = AndroidScreen.Home(emptyList(), openZap = {})
+        val pages = listOf(
+            home to "ホーム", channels to "チャンネル",
+            AndroidScreen.Search(SearchScreenState("", "", GlobalSearchType.All)) to "検索",
+            AndroidScreen.Notifications(emptyList()) to "通知",
+            AndroidScreen.Bubble(emptyList(), InputState(), listOf("Alice")) to "Bubble",
+            AndroidScreen.Settings(emptyList()) to "設定",
+        )
+        var screen by mutableStateOf<AndroidScreen>(home)
+        var large by mutableStateOf(false)
+        ui.setContent {
+            val density = LocalDensity.current
+            CompositionLocalProvider(LocalDensity provides Density(density.density, if (large) 2f else 1f)) {
+                AndroidScreens(screen, dark = large, foreground = true, dispatch = {}, sidebar = channels) { _, _ -> }
+            }
+        }
+        for (expanded in listOf(false, true)) {
+            ui.runOnIdle { large = expanded }
+            val headers = pages.map { (page, title) ->
+                ui.runOnIdle { screen = page }
+                val bar = ui.onNodeWithTag("top-page-header").fetchSemanticsNode().boundsInRoot
+                val text = ui.onNode(hasText(title) and hasAnyAncestor(hasTestTag("top-page-header")),
+                    useUnmergedTree = true).fetchSemanticsNode().boundsInRoot
+                val action = when (page) {
+                    home -> "ユーザーを検索"
+                    channels -> "チャンネルを作成"
+                    is AndroidScreen.Bubble -> "参加者"
+                    else -> null
+                }
+                if (action != null) {
+                    val button = ui.onNodeWithContentDescription(action).fetchSemanticsNode().boundsInRoot
+                    assertEquals(bar.center.y, button.center.y, 0.5f)
+                    assertEquals(4f * ui.density.density, bar.right - button.right, 0.5f)
+                }
+                Triple(bar.top, bar.height, text.left to text.center.y)
+            }
+            assertEquals(headers.toString(), 1, headers.distinct().size)
         }
     }
 
