@@ -4,6 +4,8 @@ import androidx.activity.ComponentActivity
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
+import androidx.compose.ui.semantics.SemanticsActions
+import androidx.compose.ui.text.TextLayoutResult
 import androidx.compose.ui.test.*
 import androidx.compose.ui.test.junit4.createAndroidComposeRule
 import org.junit.Rule
@@ -31,6 +33,16 @@ class SearchScreenBehaviorTest {
         var screen by mutableStateOf(initial)
         ui.setContent { AndroidScreens(screen, dark = false, foreground = true, dispatch = { actions += it }, language = "ja") { _, _ -> } }
         return { next -> ui.runOnIdle { screen = next } }
+    }
+
+    @Test
+    fun shortenedSnippetKeepsItsInlineFormula() {
+        val body = """01234567890123456789 needle \(x^2\)"""
+        show(search("needle", listOf(results.first().copy(body = body))))
+        val layouts = mutableListOf<TextLayoutResult>()
+        ui.onNodeWithText("…", substring = true, useUnmergedTree = true)
+            .performSemanticsAction(SemanticsActions.GetTextLayoutResult) { it(layouts) }
+        check(layouts.single().placeholderRects.singleOrNull() != null)
     }
 
     @Test

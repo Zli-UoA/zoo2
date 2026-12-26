@@ -298,7 +298,8 @@ private fun isEntryBlock(source: String) =
 private fun AnnotatedString.Builder.appendMath(source: String, tag: String) {
     if (source.isBlank()) return
     val id = "$tag:$length"
-    pushStringAnnotation(tag, source)
+    // 抜粋の短縮で開始位置が変わっても、描画側は同じインライン ID を使う。
+    pushStringAnnotation(id, source)
     withStyle(monospace) {
         appendInlineContent(id, source)
     }
@@ -599,8 +600,8 @@ internal fun EntryBody(
     val quotes = remember(formatted) { formatted.getStringAnnotations(quoteTag, 0, formatted.length) }
     val codeBlocks = remember(formatted) { formatted.getStringAnnotations(codeBlockTag, 0, formatted.length) }
     val math = remember(formatted) {
-        (formatted.getStringAnnotations(mathTag, 0, formatted.length) +
-            formatted.getStringAnnotations(displayMathTag, 0, formatted.length))
+        formatted.getStringAnnotations(0, formatted.length)
+            .filter { it.tag.startsWith("$mathTag:") || it.tag.startsWith("$displayMathTag:") }
             .sortedBy { it.start }.take(16)
     }
     val highlighted = rememberEntryCodeHighlighting(formatted, mentionColors)
@@ -661,9 +662,8 @@ internal fun EntryBody(
         val mathContent = mutableMapOf<String, InlineTextContent>()
         val placeholders = mutableListOf<AnnotatedString.Range<String>>()
         for (formula in math) {
-            val display = formatted.getStringAnnotations(displayMathTag, formula.start, formula.end).any()
-            val tag = if (display) displayMathTag else mathTag
-            val id = "$tag:${formula.start}"
+            val id = formula.tag
+            val display = id.startsWith("$displayMathTag:")
             key(id) {
                 val baseSize = if (fontSize == TextUnit.Unspecified) entryTextSize else fontSize
                 var size = baseSize
