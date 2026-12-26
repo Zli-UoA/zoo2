@@ -2507,7 +2507,8 @@
     "channels": {
       "addMenu": "搵或者建立頻道",
       "createDm": "建立私訊",
-      "unreadOnly": "淨係睇未讀"
+      "joinedThreads": "已加入嘅討論串",
+      "noJoinedThreads": "冇可以顯示嘅已加入討論串"
     },
     "channelEditor": {
       "name": "頻道名稱",

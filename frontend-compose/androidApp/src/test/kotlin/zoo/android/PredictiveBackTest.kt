@@ -33,8 +33,10 @@ import io.ktor.client.engine.mock.MockEngine
 import io.ktor.client.engine.mock.respond
 import io.ktor.http.ContentType
 import io.ktor.http.HttpHeaders
+import io.ktor.http.HttpStatusCode
 import io.ktor.http.headersOf
 import java.io.File
+import java.util.concurrent.atomic.AtomicInteger
 import kotlin.test.*
 import kotlinx.coroutines.*
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -222,6 +224,103 @@ class PredictiveBackTest {
         }
         ui.onNodeWithContentDescription("送信").performClick()
         assertEquals(listOf<String?>(null), sent)
+    }
+
+    @Test fun backPreviewKeepsThreadFoldersCollapsed() {
+        val navigation = NavigationHistory("/")
+        val channels = AndroidScreen.Channels(
+            listOf(ChannelSection("参加中", listOf(
+                ChannelItem("team", "dev-team", threads = listOf(ChannelThreadItem("thread", "Thread in folder", 1))),
+            ))),
+            themeTopics = listOf(ThemeTopic("dev-", "開発")),
+        )
+        val conversation = AndroidScreen.Conversation("other", "Other", "", emptyList(), InputState())
+        activity.setContent {
+            val gesture = ScreenBackHandler(navigation, null, false, false, false) { navigation.back() }
+            AndroidScreens(if (navigation.canGoBack) conversation else channels, false, true, dispatch = {},
+                backGesture = gesture, backPreview = { channels }) { _, _ -> }
+        }
+        val threadFilter = ui.onNodeWithTag("channel-filter-JoinedThreads")
+        val channel = ui.onNodeWithText("dev-team", useUnmergedTree = true)
+        threadFilter.performClick()
+        channel.assertIsDisplayed()
+        ui.onNodeWithText("開発").performClick()
+        channel.assertDoesNotExist()
+        ui.onNodeWithTag("channel-filter-All").performClick()
+        channel.assertIsDisplayed()
+        threadFilter.performClick()
+        channel.assertDoesNotExist()
+
+        ui.runOnIdle { navigation.navigate("/channels/other") }
+        ui.onNodeWithText("Other").assertIsDisplayed()
+        swipe(0.85f)
+        ui.onNodeWithText("開発", useUnmergedTree = true).assertIsDisplayed()
+        channel.assertDoesNotExist()
+        ui.runOnIdle { dispatcher.onBackPressed() }
+        ui.onNodeWithText("開発").assertIsDisplayed()
+        channel.assertDoesNotExist()
+    }
+
+    @Test fun mentionsUpdateTheChannelListOnlyWhenItIsShown() {
+        val config = zoo.Config("https://channel-back.test", "/api/shapes", "me", false)
+        val http = HttpClient(MockEngine { request ->
+            if (request.url.encodedPath == "/api/threads") {
+                respond("{}", HttpStatusCode.InternalServerError,
+                    headers = headersOf(HttpHeaders.ContentType, ContentType.Application.Json.toString()))
+            } else awaitCancellation()
+        })
+        val platform = testAndroidPlatform(activity, http, config)
+        val listReads = AtomicInteger()
+        val transport = object : Platform by platform {
+            override suspend fun headers() = emptyMap<String, String>()
+
+            override fun translate(key: String, args: Map<String, String>): String {
+                if (key == "channelPins.title") listReads.incrementAndGet()
+                return platform.translate(key, args)
+            }
+        }
+        val navigation = NavigationHistory("/")
+        val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
+        val repository = Repository(config, transport, http, scope, synchronize = false,
+            initialChannels = listOf(obj("id" to "team", "channel_name" to "Team")),
+            initialMembers = listOf(obj("id" to "member", "channel_id" to "team", "user_id" to "me")))
+        val session = Session(repository, scope, platform.env)
+        val phone = AndroidPhoneHost(activity, session, http) {}
+        val registry = ThemeTopicRegistry(scope, session.api, platform.folders, MutableStateFlow(0L))
+        val home = HomeScrollState()
+        val share = ShareDestinationListState()
+        try {
+            activity.setContent {
+                SessionTranslation(session) {
+                    ConnectedScreens(session, platform, phone.controller, registry, {}, {},
+                        navigation = navigation, homeScroll = home, shareList = share)
+                }
+            }
+            val error = ui.onNodeWithTag("threads-error")
+            ui.waitUntil(5_000) { runCatching { error.fetchSemanticsNode() }.isSuccess }
+            ui.onNodeWithTag("channel-filter-JoinedThreads").performClick()
+            error.assertIsDisplayed()
+            ui.runOnIdle { navigation.navigate("/channels/team") }
+            ui.onNodeWithTag("channel-filter-JoinedThreads").assertDoesNotExist()
+            val readsBeforeMention = listReads.get()
+            val mention = obj("id" to "notice", "notification_type" to "mention", "channel_id" to "team", "is_read" to "false")
+            val notifications = repository.notifications
+            ui.runOnIdle {
+                scope.launch { notifications.write(session.api, "/test-notification", "POST", row = mention) }
+            }
+            ui.waitUntil(5_000) { notifications.rows.value.contains(mention) }
+            ui.runOnIdle { assertEquals(readsBeforeMention, listReads.get()) }
+
+            swipe(0.85f)
+            ui.onNodeWithTag("threads-error", useUnmergedTree = true).assertIsDisplayed()
+            assertTrue(listReads.get() > readsBeforeMention)
+            ui.runOnIdle { dispatcher.onBackPressed() }
+            error.assertIsDisplayed()
+        } finally {
+            phone.close()
+            scope.cancel()
+            http.close()
+        }
     }
 
     @Test fun archivedThreadPreviewKeepsTheConversationDraftAtItsRestoredHeight() {

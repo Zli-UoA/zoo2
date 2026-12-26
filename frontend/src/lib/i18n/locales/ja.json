@@ -2507,7 +2507,8 @@
     "channels": {
       "addMenu": "チャンネルを探す・作成",
       "createDm": "DMを作成",
-      "unreadOnly": "未読のみ"
+      "joinedThreads": "スレッド",
+      "noJoinedThreads": "表示できる参加中のスレッドはありません"
     },
     "channelEditor": {
       "name": "チャンネル名",

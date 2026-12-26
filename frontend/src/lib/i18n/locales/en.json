@@ -2507,7 +2507,8 @@
     "channels": {
       "addMenu": "Browse or create channels",
       "createDm": "Create a DM",
-      "unreadOnly": "Unread only"
+      "joinedThreads": "Joined threads",
+      "noJoinedThreads": "No joined threads to show"
     },
     "channelEditor": {
       "name": "Channel name",

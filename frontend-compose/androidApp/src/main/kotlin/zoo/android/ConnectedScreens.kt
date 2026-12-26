@@ -952,15 +952,18 @@ internal fun ConnectedScreens(
     val channelListState = androidx.compose.runtime.saveable.rememberSaveable(
         session.config.apiBaseUrl, session.config.userId, saver = androidx.compose.foundation.lazy.LazyListState.Saver,
     ) { androidx.compose.foundation.lazy.LazyListState() }
-    // チャンネル一覧の「未読のみ」も、スクロール位置と同じくアカウント単位で持つ（端末には保存しない）。
+    // チャンネル一覧のフィルターも、スクロール位置と同じくアカウント単位で持つ（端末には保存しない）。
     // 未読は、既読位置を取得できたか、取得に失敗した・オフラインで取得できないときに端末に控えた既読位置があれば確定とみなす。
     // 一度確定したら同じセッションでは戻さない（オフラインから復帰した直後の取得中に、絞り込みが外れないようにする）。
     var unreadReadyOnce by remember(session) { mutableStateOf(false) }
     val unreadReady = unreadReadyOnce || session.hasVerifiedReadPositions ||
         ((session.channelReadPositionsChecked || !env.online) && session.channelReadPositions.isNotEmpty())
     SideEffect { if (unreadReady) unreadReadyOnce = true }
-    val unreadOnlyChannels = androidx.compose.runtime.saveable.rememberSaveable(session.config.apiBaseUrl, session.config.userId) {
-        mutableStateOf(false)
+    val channelListFilter = androidx.compose.runtime.saveable.rememberSaveable(session.config.apiBaseUrl, session.config.userId) {
+        mutableStateOf(ChannelListFilter.All)
+    }
+    val collapsedThreadChannelSections = key(session.config.apiBaseUrl, session.config.userId) {
+        androidx.compose.runtime.saveable.rememberSaveable { mutableStateOf(arrayListOf<String>()) }
     }
     // 投稿の詳細は下の画面に重ねて開くので、レールではその画面のタブを選択中にする。
     val postParent = postParentTab(route, searching, channelId != null)
@@ -1064,6 +1067,11 @@ internal fun ConnectedScreens(
         row.text("id"), notificationsOnly = notificationsOnly,
     )
 
+    fun channelList() = AndroidScreen.Channels(
+        channelSections, moreThreads = state.joinedThreads.hasMore,
+        threadsFailed = state.joinedThreads.error, threadsLoading = state.joinedThreads.loading,
+        themeTopics = themeTopics, unreadReady = unreadReady, threadsLoaded = state.joinedThreads.loaded,
+    )
     // 戻り先を現在の表示データから組み立てられるときだけ、操作を伴わないプレビューを出す。
     fun backPreview(): AndroidScreen? {
         val overlay = state.overlay
@@ -1084,7 +1092,7 @@ internal fun ConnectedScreens(
             "/settings" -> state.category(settingsParent(overlay), env, fullScreenAllowed) ?: AndroidScreen.Settings(state.settingsIndex())
             "/home" -> homeScreen()
             "/search" -> state.searchScreen(usersById, channels, memberships)
-            "/" -> AndroidScreen.Channels(channelSections, themeTopics = themeTopics, unreadReady = unreadReady)
+            "/" -> channelList()
             else -> null
         }
     }
@@ -1306,9 +1314,7 @@ internal fun ConnectedScreens(
         channelId != null && channelsLoading -> AndroidScreen.OpeningConversation(
             "channel:$channelId", session.t("common.loading"), env.online,
             loadingDetail = session.t("threads.loadingDetails.channel"))
-        else -> AndroidScreen.Channels(channelSections, state.joinedThreads.hasMore,
-            threadsFailed = state.joinedThreads.error, threadsLoading = state.joinedThreads.loading,
-            themeTopics = themeTopics, unreadReady = unreadReady)
+        else -> channelList()
     }
     val historySend = when (screen) {
         is AndroidScreen.Conversation -> screen.input.lastSend
@@ -1334,14 +1340,12 @@ internal fun ConnectedScreens(
         androidx.compose.ui.platform.LocalConfiguration.current.screenWidthDp.dp >= ListDetailWindowWidth
     val listBeside = wideWindow && (screen is AndroidScreen.Conversation || screen is AndroidScreen.Thread ||
         screen is AndroidScreen.OpeningConversation)
-    val sidebar = if (listBeside || (wideWindow && screen is AndroidScreen.Channels)) AndroidScreen.Channels(
-        channelSections, state.joinedThreads.hasMore,
-        selected = currentThread ?: channelId, threadsFailed = state.joinedThreads.error,
-        threadsLoading = state.joinedThreads.loading,
-        themeTopics = themeTopics,
-        openChannelId = channelId.takeIf { listBeside },
-        unreadReady = unreadReady,
-    ) else null
+    val sidebar = if (listBeside || (wideWindow && screen is AndroidScreen.Channels)) {
+        (screen as? AndroidScreen.Channels ?: channelList()).copy(
+            selected = currentThread ?: channelId,
+            openChannelId = channelId.takeIf { listBeside },
+        )
+    } else null
     // 全画面の PDF・HTML が会話や一覧を覆っている間は、裏の画面のための取得（参加中のスレッド・入力中）を止め、閉じたら再開する。
     val documentCovering = state.documentPreview != null
     // 参加中のスレッド。チャンネル一覧を表示している間だけ、開いたときと 60 秒ごとに取り直す（iOS と同じ）。
@@ -1597,7 +1601,7 @@ internal fun ConnectedScreens(
                     // PDF が覆っている間は前面として扱わない（既読位置の報告・通知の閲覧済みを止める）。
                     AndroidScreens(screen, env.dark, env.visible && env.focused && !documentCovering && !zapCovering, channelListState = channelListState,
                         backGesture = backGesture, backPreview = ::backPreview, searchPosition = searchPosition,
-                        unreadOnlyChannels = unreadOnlyChannels,
+                        channelListFilter = channelListFilter, collapsedThreadChannelSections = collapsedThreadChannelSections,
                         dispatch = dispatch,
                         language = env.locale, interaction = state.interaction.snapshot(), pageState = pageState, sidebar = sidebar,
                         themeTopicFolderState = platform.folders.expansion,
