@@ -651,7 +651,7 @@ private fun AudioProcessingSheet(
     close: () -> Unit,
     dispatch: (AndroidUiAction) -> Unit,
 ) {
-    ActionSheet(colors, close, skipPartial = true, containerColor = colors.settingsBackground) {
+    ActionSheet(colors, close, skipPartial = true, containerColor = colors.audioProcessingSheetSurface) {
         AudioProcessingSheetContent(groups, colors, close, dispatch)
     }
 }
@@ -669,7 +669,8 @@ fun AudioProcessingSheetContent(
         item { CallSheetTitle(title, colors, close) }
         items(groups) { group ->
             Box(Modifier.padding(horizontal = SettingsDesign.inset)) {
-                SettingsGroupColumn(group, colors, { dispatch(AndroidUiAction.OpenSetting(it)) }, { id, value -> dispatch(AndroidUiAction.Toggle(id, value)) })
+                SettingsGroupColumn(group, colors, { dispatch(AndroidUiAction.OpenSetting(it)) },
+                    { id, value -> dispatch(AndroidUiAction.Toggle(id, value)) }, surface = colors.audioProcessingSheetCard)
             }
         }
     }

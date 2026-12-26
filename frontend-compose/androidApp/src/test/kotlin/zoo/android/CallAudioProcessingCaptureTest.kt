@@ -107,7 +107,8 @@ class CallAudioProcessingCaptureTest {
                 )
                 MaterialTheme(colorScheme = scheme) {
                     Box(Modifier.fillMaxSize().background(Color.Black.copy(alpha = 0.32f)), contentAlignment = Alignment.BottomCenter) {
-                        Box(Modifier.fillMaxWidth().background(colors.settingsBackground, RoundedCornerShape(topStart = 28.dp, topEnd = 28.dp)).padding(top = 24.dp)) {
+                        Box(Modifier.fillMaxWidth().background(colors.audioProcessingSheetSurface,
+                            RoundedCornerShape(topStart = 28.dp, topEnd = 28.dp)).padding(top = 24.dp)) {
                             AudioProcessingSheetContent(groups, colors, {}, {})
                         }
                     }

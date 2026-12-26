@@ -12,7 +12,7 @@ internal fun NavigationTabSettings(colors: AndroidColors, save: (NavigationTabs)
     val tabs = LocalNavigationTabs.current
     val home = LocalHomeVisible.current
     val pages = tabs.editable(home)
-    SettingsSegments(pages.size + 1, colors, itemKey = { pages.getOrElse(it) { TopPage.Settings } }) { index, segment ->
+    SettingsSegments(pages.size + 1, colors.settingsSurface, itemKey = { pages.getOrElse(it) { TopPage.Settings } }) { index, segment ->
         if (index == pages.size) {
             LabeledRow(androidLabel(TopPage.Settings.translationKey, TopPage.Settings.title),
                 androidLabel("androidTabs.fixed", "常に末尾に表示"), colors,

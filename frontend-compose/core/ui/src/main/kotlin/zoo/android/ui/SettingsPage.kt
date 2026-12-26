@@ -20,6 +20,7 @@ import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.input.nestedscroll.nestedScroll
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.heading
@@ -114,7 +115,7 @@ fun SettingsFrame(
 @Composable
 internal fun SettingsSegments(
     size: Int,
-    colors: AndroidColors,
+    surface: Color,
     itemKey: (Int) -> Any,
     modifier: Modifier = Modifier,
     content: @Composable (Int, Modifier) -> Unit,
@@ -125,14 +126,17 @@ internal fun SettingsSegments(
     ) {
         repeat(size) { index ->
             key(itemKey(index)) {
-                content(index, Modifier.settingsSegment(colors, first = index == 0, last = index == size - 1))
+                content(index, Modifier.settingsSegment(surface, first = index == 0, last = index == size - 1))
             }
         }
     }
 }
 
 fun Modifier.settingsSegment(colors: AndroidColors, first: Boolean = true, last: Boolean = true): Modifier =
-    clip(SettingsDesign.segmentShape(first, last)).background(colors.settingsSurface)
+    settingsSegment(colors.settingsSurface, first, last)
+
+private fun Modifier.settingsSegment(surface: Color, first: Boolean, last: Boolean): Modifier =
+    clip(SettingsDesign.segmentShape(first, last)).background(surface)
 
 /** 設定の 1 まとまり（見出しと項目）。設定画面と、通話中の音声処理のシートで共用する。 */
 @Composable
@@ -141,6 +145,7 @@ internal fun SettingsGroupColumn(
     colors: AndroidColors,
     open: (String) -> Unit,
     toggle: (String, Boolean) -> Unit,
+    surface: Color = colors.settingsSurface,
 ) {
     val choices = group.entries.any { it is SettingsEntry.Choice }
     Column(if (choices) Modifier.selectableGroup() else Modifier) {
@@ -152,7 +157,7 @@ internal fun SettingsGroupColumn(
             fontSize = 13.sp,
             fontWeight = AndroidWeights.label,
         )
-        SettingsSegments(group.entries.size, colors, itemKey = { group.entries[it].id }) { index, segment ->
+        SettingsSegments(group.entries.size, surface, itemKey = { group.entries[it].id }) { index, segment ->
             SettingsRow(group.entries[index], colors, segment, open, toggle)
         }
     }

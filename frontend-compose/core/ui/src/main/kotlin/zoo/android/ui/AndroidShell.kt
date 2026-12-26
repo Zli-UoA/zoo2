@@ -93,6 +93,8 @@ class AndroidColors(internal val dark: Boolean) {
     val settingsBackground = if (dark) background else Color(0xfff3f3f3)
     val settingsSurface = if (dark) Color(0xff202020) else background
     val settingsIconSurface = if (dark) Color(0xff363636) else Color(0xffededed)
+    val audioProcessingSheetSurface = if (dark) sheetSurface else settingsBackground
+    val audioProcessingSheetCard = if (dark) settingsIconSurface else settingsSurface
     val reactionUnselectedSurface = if (dark) inputSurface else background
     val reactionSelectedBoundary = if (dark) Color(0xffffd45a) else Color(0xff806100)
     val renote = if (dark) Color(0xff52d9a1) else Color(0xff007747)
