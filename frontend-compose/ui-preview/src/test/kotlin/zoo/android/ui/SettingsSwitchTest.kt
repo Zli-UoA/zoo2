@@ -33,6 +33,42 @@ class SettingsSwitchTest {
     @get:Rule val ui = createAndroidComposeRule<ComponentActivity>()
 
     @Test
+    fun equalRowSkipsRecompositionAndUsesTheLatestDispatch() {
+        var haptics by mutableStateOf(true)
+        var swipeCompositions = 0
+        val actions = mutableListOf<Pair<String, Boolean>>()
+        // この翻訳はスワイプ行のコンポジション中だけに一度呼ばれる。
+        val translate: (String, Array<out Pair<String, String>>) -> String = { key, _ ->
+            if (key == "android.settings.swipeTry") swipeCompositions++
+            key
+        }
+        ui.setContent {
+            val current = haptics
+            val screen = AndroidScreen.Settings(listOf(SettingsGroup("操作", listOf(
+                SettingsEntry.Toggle("swipe", "スワイプで返信", true),
+                SettingsEntry.Toggle("haptics", "振動", current),
+            ))))
+            CompositionLocalProvider(LocalAndroidTranslation provides translate) {
+                AndroidScreens(screen, dark = false, foreground = true,
+                    interaction = AndroidInteractionSettings(haptics = current),
+                    dispatch = {
+                        if (it is AndroidUiAction.Toggle) {
+                            actions += it.id to current
+                            if (it.id == "haptics") haptics = it.value
+                        }
+                    },
+                ) { _, _ -> }
+            }
+        }
+        val initial = ui.runOnIdle { swipeCompositions }
+        check(initial > 0)
+        ui.onNodeWithText("振動").performClick().assertIsOff()
+        ui.runOnIdle { assertEquals(initial, swipeCompositions) }
+        ui.onNodeWithText("スワイプで返信").performClick()
+        ui.runOnIdle { assertEquals(listOf("haptics" to true, "swipe" to false), actions) }
+    }
+
+    @Test
     fun largeTextRowExposesOneLabeledSwitch() {
         val label = "メッセージの翻訳を有効にする"
         var checked by mutableStateOf(false)

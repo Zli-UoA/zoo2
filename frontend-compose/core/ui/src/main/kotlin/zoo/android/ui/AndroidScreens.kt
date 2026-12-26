@@ -492,10 +492,6 @@ data class AndroidInteractionSettings(
     val reducedMotion: Boolean = false,
 )
 
-private val SilentHaptics = object : HapticFeedback {
-    override fun performHapticFeedback(hapticFeedbackType: HapticFeedbackType) = Unit
-}
-
 class BackGesture {
     val progress = Animatable(0f)
     var committed by mutableStateOf(false)
@@ -530,6 +526,15 @@ fun AndroidScreens(
 ) {
     val layoutDirection = androidx.compose.ui.platform.LocalLayoutDirection.current
     val systemHaptics = LocalHapticFeedback.current
+    // 振動の設定変更で静的な LocalHapticFeedback の配下全体を再構成しない。
+    val hapticsEnabled by rememberUpdatedState(interaction.haptics)
+    val haptics = remember(systemHaptics) {
+        object : HapticFeedback {
+            override fun performHapticFeedback(hapticFeedbackType: HapticFeedbackType) {
+                if (hapticsEnabled) systemHaptics.performHapticFeedback(hapticFeedbackType)
+            }
+        }
+    }
     val waitingRoute = when (screen) {
         is AndroidScreen.Conversation -> screen.routeKey().takeIf { screen.loadingDetail != null }
         is AndroidScreen.OpeningConversation -> screen.routeKey().takeIf {
@@ -556,7 +561,7 @@ fun AndroidScreens(
     }
     val collapsedChannelSections = rememberSaveable { mutableStateOf(arrayListOf<String>()) }
     CompositionLocalProvider(
-        LocalHapticFeedback provides if (interaction.haptics) systemHaptics else SilentHaptics,
+        LocalHapticFeedback provides haptics,
         LocalChannelListState provides channelListState,
         LocalSearchPosition provides searchPosition,
         LocalCollapsedChannelSections provides collapsedChannelSections,
@@ -694,8 +699,9 @@ private fun RenderAndroidScreen(
         else -> null
     }
     val back = { dispatch(AndroidUiAction.Back) }
-    val openSetting = { id: String -> dispatch(AndroidUiAction.OpenSetting(id)) }
-    val toggle = { id: String, value: Boolean -> dispatch(AndroidUiAction.Toggle(id, value)) }
+    val latestDispatch by rememberUpdatedState(dispatch)
+    val openSetting = remember { { id: String -> latestDispatch(AndroidUiAction.OpenSetting(id)) } }
+    val toggle = remember { { id: String, value: Boolean -> latestDispatch(AndroidUiAction.Toggle(id, value)) } }
     val section = top ?: when (screen) {
         is AndroidScreen.Conversation, is AndroidScreen.Thread, is AndroidScreen.OpeningConversation,
         is AndroidScreen.ChannelSettings -> TopPage.Channels

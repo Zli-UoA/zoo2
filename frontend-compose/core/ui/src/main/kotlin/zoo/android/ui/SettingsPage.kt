@@ -18,6 +18,7 @@ import androidx.compose.ui.unit.sp
 
 data class SettingsGroup(val title: String, val entries: List<SettingsEntry>)
 
+@Immutable
 sealed interface SettingsEntry {
     val id: String
     val title: String

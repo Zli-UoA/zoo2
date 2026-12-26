@@ -179,7 +179,7 @@ fun AndroidShell(
     homeHeader: CollapsingHeaderState? = null,
     screen: @Composable ColumnScope.(AndroidColors) -> Unit,
 ) {
-    val colors = AndroidColors(dark)
+    val colors = remember(dark) { AndroidColors(dark) }
     val headerVisible = remember(homeHeader) { mutableStateOf(homeHeader?.visible ?: true) }
     val reportHeader = remember(headerVisible) { { visible: Boolean -> headerVisible.value = visible } }
     val background = if (selected == TopPage.Notifications) {
@@ -187,19 +187,21 @@ fun AndroidShell(
         val fadeHeight = with(LocalDensity.current) { (statusBar + 144.dp).toPx() }
         Brush.verticalGradient(listOf(colors.headerLight, colors.background), endY = fadeHeight)
     } else null
-    val scheme = (if (dark) darkColorScheme() else lightColorScheme()).copy(
-        primary = colors.accent,
-        onPrimary = Color.Black,
-        primaryContainer = colors.headerLight,
-        onPrimaryContainer = colors.foreground,
-        background = colors.background,
-        surface = colors.background,
-        onSurface = colors.foreground,
-        surfaceVariant = colors.quietSurface,
-        onSurfaceVariant = colors.secondary,
-        outline = colors.inputHint,
-        outlineVariant = colors.inputBoundary,
-    )
+    val scheme = remember(colors) {
+        (if (dark) darkColorScheme() else lightColorScheme()).copy(
+            primary = colors.accent,
+            onPrimary = Color.Black,
+            primaryContainer = colors.headerLight,
+            onPrimaryContainer = colors.foreground,
+            background = colors.background,
+            surface = colors.background,
+            onSurface = colors.foreground,
+            surfaceVariant = colors.quietSurface,
+            onSurfaceVariant = colors.secondary,
+            outline = colors.inputHint,
+            outlineVariant = colors.inputBoundary,
+        )
+    }
     MaterialTheme(colorScheme = scheme) {
         ProvideAppTextStyle(language) {
             BoxWithConstraints(Modifier.fillMaxSize()) {
