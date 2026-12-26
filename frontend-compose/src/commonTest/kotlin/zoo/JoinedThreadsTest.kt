@@ -107,12 +107,19 @@ class JoinedThreadsTest {
         assertEquals(listOf("t1", "t2", "t3"), threads.threads.map { it.id })
     }
 
-    @Test fun aFailedRefreshKeepsTheList() = runTest {
-        var fail = false
+    @Test fun onlyASuccessfulFetchMakesTheListAvailable() = runTest {
+        var fail = true
         val threads = JoinedThreads { if (fail) throw IllegalStateException("offline") else page(thread("t1")) }
         threads.refresh()
+        assertFalse(threads.loaded)
+        assertTrue(threads.error)
+
+        fail = false
+        threads.retry()
+        assertTrue(threads.loaded)
         fail = true
         threads.refresh()
+        assertTrue(threads.loaded)
         assertEquals(listOf("t1"), threads.threads.map { it.id })
         assertTrue(threads.error)
     }

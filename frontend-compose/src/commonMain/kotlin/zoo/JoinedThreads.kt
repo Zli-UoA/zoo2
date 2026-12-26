@@ -25,6 +25,8 @@ class JoinedThreads(private val request: suspend (String) -> JsonElement) {
         private set
     var hasMore by mutableStateOf(false)
         private set
+    var loaded by mutableStateOf(false)
+        private set
     var loading by mutableStateOf(false)
         private set
     var error by mutableStateOf(false)
@@ -57,6 +59,7 @@ class JoinedThreads(private val request: suspend (String) -> JsonElement) {
 
     fun clear() {
         threads = emptyList()
+        loaded = false
         cursor = null
         expanded = false
         hasMore = false
@@ -98,6 +101,7 @@ class JoinedThreads(private val request: suspend (String) -> JsonElement) {
             cursor = if (rebuild) through else before
             expanded = append || rebuild
             hasMore = cursor != null
+            loaded = true
             error = false
             failedAppend = null
         } catch (cancelled: CancellationException) {

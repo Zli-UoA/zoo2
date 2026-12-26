@@ -5,6 +5,11 @@ import android.graphics.Canvas
 import android.view.View
 import androidx.activity.ComponentActivity
 import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.semantics.SemanticsActions
+import androidx.compose.ui.text.TextLayoutResult
+import androidx.compose.ui.unit.Density
+import org.junit.Assert.assertFalse
 import androidx.compose.ui.test.*
 import androidx.compose.ui.test.junit4.createAndroidComposeRule
 import java.io.File
@@ -46,8 +51,12 @@ class EnglishLocaleSamplesTest {
         return text
     }
 
-    private fun show(screen: AndroidScreen) = ui.setContent {
-        CompositionLocalProvider(LocalAndroidTranslation provides { key, args -> lookup(key, args) }) {
+    private fun show(screen: AndroidScreen, fontScale: Float = 1f) = ui.setContent {
+        val density = LocalDensity.current
+        CompositionLocalProvider(
+            LocalAndroidTranslation provides { key, args -> lookup(key, args) },
+            LocalDensity provides Density(density.density, fontScale),
+        ) {
             AndroidScreens(screen, false, true, dispatch = {}, language = "en") { _, _ -> }
         }
     }
@@ -62,6 +71,20 @@ class EnglishLocaleSamplesTest {
         ui.onAllNodesWithText("Channels").assertCountEquals(2) // 見出しと下のタブ
         ui.onAllNodesWithText("チャンネル", substring = true).assertCountEquals(0)
         capture("en-channels")
+    }
+
+    @Test
+    @Config(qualifiers = "en-rUS-w320dp-h720dp-xhdpi")
+    fun longFilterLabelsFitWithLargeText() {
+        show(AndroidScreen.Channels(emptyList()), fontScale = 2f)
+        listOf("All", "Unread", "Joined threads").forEach { label ->
+            val layout = mutableListOf<TextLayoutResult>()
+            ui.onNodeWithText(label, useUnmergedTree = true).assertIsDisplayed()
+                .performSemanticsAction(SemanticsActions.GetTextLayoutResult) { it(layout) }
+            val text = layout.single()
+            assertFalse("$label: ${text.size}, paragraph=${text.multiParagraph.width}", text.hasVisualOverflow)
+        }
+        capture("channels-320-large-text-en-light")
     }
 
     private fun capture(name: String, dialog: Boolean = false) {
