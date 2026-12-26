@@ -1595,6 +1595,12 @@ internal class ConnectedScreenState(
             ?.takeIf { canViewSearchChannel(it, id in members, guest) }
     }
 
+    fun dismissDeniedVideo(selection: TimelineMediaSelection) {
+        if (mediaPreview !== selection) return
+        mediaPreview = null
+        platform.toast(app.t("android.media.video") + " — " + app.t("android.media.previewFailed"))
+    }
+
     fun canKeepMediaPreview(selection: TimelineMediaSelection): Boolean {
         val target = selection.searchTarget ?: return true
         val channel = currentSearchChannel(target.channelId) ?: return false

@@ -1435,8 +1435,9 @@ internal fun ConnectedScreens(
         version != session.attachmentLinks.accessVersion(id)
     } == true
     val keepViewer = (env.visible || videoSelected) && !showFullCall && canKeepMedia && !videoDenied
-    LaunchedEffect(mediaSelection, keepViewer) {
-        if (!keepViewer && state.mediaPreview == mediaSelection) state.mediaPreview = null
+    LaunchedEffect(mediaSelection, keepViewer, videoDenied) {
+        if (videoDenied) state.dismissDeniedVideo(mediaSelection)
+        else if (!keepViewer && state.mediaPreview === mediaSelection) state.mediaPreview = null
     }
     mediaSelection?.takeIf { keepViewer }?.let { selection ->
         val target = selection.searchTarget
