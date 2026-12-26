@@ -877,12 +877,12 @@ class RepositoryTest {
             assertTrue(invalidated)
             assertNull(table.connectionRows.value)
             assertTrue(table.rows.value.isEmpty())
-            assertEquals(synced, table.channelListRows.value)
+            assertEquals(synced, table.displayRows.value)
 
             catchUp.complete(Unit)
             assertEquals(emptyList(), table.connectionRows.first { it != null })
             runCurrent()
-            assertTrue(table.channelListRows.value.isEmpty())
+            assertTrue(table.displayRows.value.isEmpty())
         } finally {
             table.close()
             http.close()

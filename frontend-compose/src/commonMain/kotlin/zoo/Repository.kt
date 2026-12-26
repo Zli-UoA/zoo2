@@ -395,11 +395,11 @@ class SyncedTable(
             }
             .stateIn(tableScope, SharingStarted.Eagerly, source.value)
     val rows = withOptimisticChanges(serverRows)
-    // 409 で同期用の行を消しても、一覧だけは取り直しが終わるまで直前の行を使う。
-    private val listSnapshot = if (!onDemand && (name == "channels" || name == "channel_users"))
+    // 409 で同期用の行を消しても、一覧と本文の参照表示には直前の名簿を使う。
+    private val listSnapshot = if (!onDemand && (name == "channels" || name == "channel_users" || name == "users"))
         MutableStateFlow(initialRows) else null
-    /** チャンネル一覧の表示専用。参加確認には connectionRows を使う。 */
-    val channelListRows = listSnapshot?.let(::withOptimisticChanges) ?: rows
+    /** 表示専用。今の接続での参加確認には connectionRows を使う。 */
+    val displayRows = listSnapshot?.let(::withOptimisticChanges) ?: rows
     val loading = MutableStateFlow(onDemand || initialRows.isEmpty())
     val error = MutableStateFlow<Throwable?>(null)
     private val initialSyncCompleted = MutableStateFlow(false)
