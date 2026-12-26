@@ -1478,7 +1478,7 @@ internal fun ConnectedScreens(
             if (!showFullCall && admin != null && !sharedManagement) {
                 key(session, admin) {
                     SessionTranslation(session) {
-                        AdminRoute(admin, session, platform, registry, platform.folders.registry.value ?: transientTopics.value,
+                        AdminRoute(admin, session, env.visible, platform, registry, platform.folders.registry.value ?: transientTopics.value,
                             users, channels, ::back, state::navigateTab)
                     }
                 }

@@ -57,6 +57,7 @@ class AdminSettingsTest {
                 assertEquals("""{"revision":7}""", request.body.toByteArray().decodeToString())
                 "{}"
             }
+            "GET /api/workspace/theme-topics" -> """{"topics":[]}"""
             "PATCH /api/workspace/theme-topics" -> """{"topics":[{"prefix":"dev-","name":"開発"}]}"""
             else -> error(key)
         }
@@ -96,6 +97,39 @@ class AdminSettingsTest {
         apps.appAction(apps.data!!.rows().single(), "install")
         page(AdminPage.Integrations).load()
         assertEquals(listOf("GET /api/users/admins", "GET /api/apps", "PATCH /api/users/me/admin"), requests.toList())
+    }
+
+    @Test fun resumedSettingsRetryMissingRolesAndHiddenWindowSkipsDetailReads() {
+        val phone = zoo.android.phone.AndroidPhoneHost(activity, app, http) {}
+        val state = ConnectedScreenState(app, platform, phone.controller)
+        var visible by mutableStateOf(false)
+        try {
+            activity.setContent {
+                ObserveAdminRole(app, state, "/settings", app.env.copy(visible = visible))
+                SessionTranslation(app) {
+                    AdminRoute(AdminPage.Integrations, app, visible, platform, registry, null, emptyList(), emptyList(), {}) {}
+                }
+            }
+            ui.waitForIdle()
+            assertTrue(app.env.visible)
+            assertTrue(requests.isEmpty())
+            ui.runOnIdle { visible = true }
+            ui.waitUntil(5000) { app.admins != null && "GET /api/integrations/status" in requests }
+            assertTrue(app.canAdminister)
+        } finally {
+            phone.close()
+        }
+    }
+
+    @Test fun manualRefreshDoesNotRepeatWhenSharedObserversResume() = runBlocking {
+        assertTrue(app.refreshAdmins())
+        for (entry in listOf(AdminPage.Roles, AdminPage.Topics)) {
+            val model = page(entry)
+            model.refresh()
+            model.load()
+            model.load()
+        }
+        assertEquals(listOf("GET /api/users/admins", "GET /api/users/admins", "GET /api/workspace/theme-topics"), requests.toList())
     }
 
     @Test fun slowReadIsNotDuplicatedAndAnInactivePageDoesNotRead() = runBlocking {

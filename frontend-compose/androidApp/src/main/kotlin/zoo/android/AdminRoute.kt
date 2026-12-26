@@ -18,12 +18,12 @@ import zoo.Row
 import zoo.android.ui.*
 
 @Composable
-internal fun AdminRoute(page: AdminPage, app: Session, platform: AndroidPlatform, registry: ThemeTopicRegistry,
+internal fun AdminRoute(page: AdminPage, app: Session, visible: Boolean, platform: AndroidPlatform, registry: ThemeTopicRegistry,
     topics: TopicRegistry?, users: List<Row>, channels: List<Row>, back: () -> Unit, navigate: (TopPage) -> Unit) {
     if (!app.canAdminister || (page == AdminPage.Timeline && !app.env.homeVisible)) return
     val scope = rememberCoroutineScope()
     val model = remember(app, page) { AdminSettings(page, app, platform.folders, registry, scope) }
-    val active = app.env.online && app.env.visible
+    val active = app.env.online && visible
     LaunchedEffect(model, active, model.revision) { if (active) model.load() }
     AndroidShell(null, app.env.dark, navigate, app.env.locale, section = TopPage.Settings) { colors ->
         AdminContent(model, colors, topics, registry.failed.value, users, back) {
@@ -288,7 +288,7 @@ private fun IntegrationStatus(app: Session, colors: AndroidColors, row: Row) {
 internal fun ObserveAdminRole(app: Session, state: ConnectedScreenState, route: String, env: Environment) {
     val active = route == "/settings" && env.online && env.visible
     LaunchedEffect(app, active) {
-        if (active && app.admins != null) app.refreshAdmins()
+        if (active) app.refreshAdmins()
     }
     val forbidden = state.overlay?.startsWith("admin") == true && (!app.canAdminister || route != "/settings")
     LaunchedEffect(state, forbidden, env.homeVisible) {

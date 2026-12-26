@@ -61,6 +61,7 @@ internal class AdminSettings(
         private set
     val enabled get() = app.canAdminister && app.env.online && app.env.visible && !loading && !writing
     val busy get() = !enabled || (page == AdminPage.Topics && registry.saving.value)
+    private var consumedRevision = 0
     private var refreshPending = false
 
     private suspend fun read(target: AdminRead): JsonElement {
@@ -78,12 +79,15 @@ internal class AdminSettings(
             return
         }
         if (!enabled) return
+        // 復帰時の権限・テーマは監視側で取得する。手動更新は中断時も再実行しない。
+        val requested = revision != consumedRevision
+        consumedRevision = revision
         loading = true
         failure = null
         try {
             when (page) {
-                AdminPage.Roles -> if (app.admins == null || revision > 0) check(app.refreshAdmins())
-                AdminPage.Topics -> if (revision > 0) registry.reload()
+                AdminPage.Roles -> if (app.admins == null || requested) check(app.refreshAdmins())
+                AdminPage.Topics -> if (requested) registry.reload()
                 else -> resource?.let { data = read(it) }
             }
         } catch (cancelled: CancellationException) {
