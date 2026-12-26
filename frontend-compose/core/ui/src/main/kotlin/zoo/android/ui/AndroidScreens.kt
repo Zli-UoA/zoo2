@@ -306,7 +306,7 @@ sealed interface AndroidScreen {
         val visitId: String = "",
         val unreadPositionPending: Boolean = false,
         val showPendingHistory: Boolean = false,
-        val followInitialEnd: Boolean = true,
+        val allowUnreadReposition: Boolean = true,
         val unreadHistoryIncomplete: Boolean = false,
         val returnToLatest: (() -> Unit)? = null,
         val jumpToUnread: (() -> Unit)? = null,
@@ -1450,7 +1450,7 @@ fun ColumnScope.ConversationPage(
             visitId = screen.visitId,
             unreadPositionPending = screen.unreadPositionPending,
             showPendingHistory = screen.showPendingHistory,
-            followInitialEnd = screen.followInitialEnd,
+            allowUnreadReposition = screen.allowUnreadReposition,
             loadingDetail = screen.loadingDetail.takeIf { showLoadingDetail },
             returnToLatest = screen.returnToLatest,
             jumpToUnread = screen.jumpToUnread,
@@ -1876,7 +1876,7 @@ fun ColumnScope.TimelineWithInput(
     visitId: String = "",
     unreadPositionPending: Boolean = false,
     showPendingHistory: Boolean = false,
-    followInitialEnd: Boolean = true,
+    allowUnreadReposition: Boolean = true,
     loadingDetail: String? = null,
     returnToLatest: (() -> Unit)? = null,
     jumpToUnread: (() -> Unit)? = null,
@@ -2071,29 +2071,29 @@ fun ColumnScope.TimelineWithInput(
                 followEnd = false
                 scroll.scrollToItem(unreadIndex, -with(density) { headerOverlayHeight.roundToPx() })
                 consumedVisit = visitId
-                followEnd = followInitialEnd && scroll.reachedEnd(allowThreads)
+                followEnd = !historicalWindow && scroll.reachedEnd(allowThreads)
                 positioned = true
             }
             seekUnread && unreadPositionPending -> Unit
             restoredIndex >= 0 -> {
                 scroll.requestScrollToItem(restoredIndex, restoredOffset)
                 restorePending = false
-                if (!followInitialEnd) {
+                if (!allowUnreadReposition) {
                     consumedVisit = visitId
                     positioned = true
                 }
             }
             restorePending && !followEnd && historyReady -> {
                 restorePending = false
-                if (!followInitialEnd) consumedVisit = visitId
-                followEnd = allowThreads && followInitialEnd
+                if (!allowUnreadReposition) consumedVisit = visitId
+                followEnd = allowThreads && !historicalWindow
                 positioned = true
                 scroll.requestScrollToItem(if (allowThreads) endIndex else 0)
             }
             focusMessage == null && allowThreads && !positioned && !unreadPositionPending -> {
                 scroll.scrollToItem(endIndex)
-                if (!followInitialEnd) consumedVisit = visitId
-                followEnd = followInitialEnd
+                if (!allowUnreadReposition) consumedVisit = visitId
+                followEnd = !historicalWindow
                 positioned = true
             }
         }

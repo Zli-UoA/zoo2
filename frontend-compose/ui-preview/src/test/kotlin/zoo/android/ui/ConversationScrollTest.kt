@@ -312,7 +312,7 @@ class ConversationScrollTest {
     @Test
     fun reconnectDoesNotMoveAnUntouchedOfflineUnreadPosition() {
         val cached = entries.map { if (it.id == "e12") it.copy(unreadDivider = "新着") else it }
-        var screen by mutableStateOf(channel.copy(entries = cached, followInitialEnd = false))
+        var screen by mutableStateOf(channel.copy(entries = cached, allowUnreadReposition = false))
         ui.setContent { AndroidScreens(screen, false, true, dispatch = {}) { _, _ -> } }
         val reading = ui.onNodeWithTag("timeline-entry-e12")
         reading.assertIsDisplayed()
@@ -320,7 +320,7 @@ class ConversationScrollTest {
         ui.runOnIdle {
             screen = screen.copy(
                 entries = entries.map { if (it.id == "e35") it.copy(unreadDivider = "新着") else it },
-                followInitialEnd = true,
+                allowUnreadReposition = true,
                 onUnreadPositioned = { screen = screen.copy(onUnreadPositioned = null) },
             )
         }
@@ -329,19 +329,32 @@ class ConversationScrollTest {
     }
 
     @Test
+    fun anOfflineConversationOpenedAtTheLiveEndFollowsNewMessagesAfterReconnect() {
+        var screen by mutableStateOf(channel.copy(allowUnreadReposition = false))
+        ui.setContent { AndroidScreens(screen, false, true, dispatch = {}) { _, _ -> } }
+        ui.onNodeWithTag("timeline-entry-e40").assertIsDisplayed()
+
+        ui.runOnIdle { screen = screen.copy(allowUnreadReposition = true) }
+        ui.runOnIdle {
+            screen = screen.copy(entries = entries + TimelineItem("e41", "はる", "再接続後の投稿", "12:01"))
+        }
+        ui.onNodeWithTag("timeline-entry-e41").assertIsDisplayed()
+    }
+
+    @Test
     fun theLiveEndFollowsNewMessagesDuringAndAfterReadPositionRefresh() {
         var screen by mutableStateOf(channel)
         ui.setContent { AndroidScreens(screen, false, true, dispatch = {}) { _, _ -> } }
         ui.onNodeWithTag("timeline-entry-e40").assertIsDisplayed()
 
-        ui.runOnIdle { screen = screen.copy(followInitialEnd = false) }
+        ui.runOnIdle { screen = screen.copy(allowUnreadReposition = false) }
         ui.onNodeWithTag("timeline-entry-e40").assertIsDisplayed()
         ui.runOnIdle {
             screen = screen.copy(entries = entries + TimelineItem("e41", "はる", "再接続中の投稿", "12:01"))
         }
         ui.onNodeWithTag("timeline-entry-e41").assertIsDisplayed()
 
-        ui.runOnIdle { screen = screen.copy(followInitialEnd = true) }
+        ui.runOnIdle { screen = screen.copy(allowUnreadReposition = true) }
         ui.runOnIdle {
             screen = screen.copy(entries = screen.entries + TimelineItem("e42", "はる", "再接続後の投稿", "12:02"))
         }
@@ -355,7 +368,7 @@ class ConversationScrollTest {
             entries = entries.take(20),
             unreadPositionPending = true,
             showPendingHistory = true,
-            followInitialEnd = false,
+            allowUnreadReposition = false,
             onReadThrough = { id -> if (id != null) reports.add(id) },
         ))
         ui.setContent { AndroidScreens(screen, false, true, dispatch = {}) { _, _ -> } }
@@ -375,7 +388,7 @@ class ConversationScrollTest {
             screen = screen.copy(
                 entries = screen.entries.map { if (it.id == "e12") it.copy(unreadDivider = "新着") else it },
                 unreadPositionPending = false,
-                followInitialEnd = true,
+                allowUnreadReposition = true,
                 onUnreadPositioned = { screen = screen.copy(onUnreadPositioned = null) },
             )
         }
@@ -670,7 +683,13 @@ class ConversationScrollTest {
             screen = screen.copy(entries = entries.take(30), loadEarlierHistory = null)
         }
         list.performScrollToIndex(screen.entries.size)
-        ui.runOnIdle { assertEquals(1 to 1, older to newer) }
+        ui.onNodeWithTag("timeline-entry-e30").assertIsDisplayed()
+        ui.runOnIdle {
+            assertEquals(1 to 1, older to newer)
+            screen = screen.copy(entries = entries, loadLaterHistory = null)
+        }
+        ui.onNodeWithTag("timeline-entry-e30").assertIsDisplayed()
+        ui.onNodeWithTag("timeline-entry-e40").assertIsNotDisplayed()
     }
 
     @Test
