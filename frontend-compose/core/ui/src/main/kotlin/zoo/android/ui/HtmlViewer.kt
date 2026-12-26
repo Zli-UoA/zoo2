@@ -28,18 +28,7 @@ fun HtmlViewer(
                 ScopeTab(androidLabel("attachments.htmlSource", "ソース"), showSource, colors, Modifier.weight(1f)) { showSource = true }
             }
             if (showSource) {
-                // 長い一行でも一度に全文をレイアウトしない。
-                val chunks = remember(source) {
-                    buildList {
-                        var start = 0
-                        while (start < source.length) {
-                            var end = minOf(start + 2048, source.length)
-                            if (end < source.length && source[end].isLowSurrogate()) end--
-                            add(source.substring(start, end))
-                            start = end
-                        }
-                    }
-                }
+                val chunks = remember(source) { htmlSourceChunks(source) }
                 LazyColumn(Modifier.fillMaxSize(), contentPadding = PaddingValues(PopupDesign.inset)) {
                     items(chunks.size) { Text(chunks[it], color = colors.foreground, fontFamily = FontFamily.Monospace) }
                 }
@@ -50,4 +39,25 @@ fun HtmlViewer(
             } else rendered()
         }
     }
+}
+
+// 別々の Text の間はそれ自体が改行になるので、境界の改行だけを取り除く。
+// 改行がない長い行だけは、サロゲートペアを保って分ける。
+internal fun htmlSourceChunks(source: String): List<String> = buildList {
+    var start = 0
+    while (source.length - start > 2048) {
+        val limit = start + 2048
+        var end = limit
+        while (end >= start && source[end] != '\n' && source[end] != '\r') end--
+        if (end < start) {
+            end = if (source[limit].isLowSurrogate()) limit - 1 else limit
+            add(source.substring(start, end))
+            start = end
+        } else {
+            if (source[end] == '\n' && end > start && source[end - 1] == '\r') end--
+            add(source.substring(start, end))
+            start = end + if (source.startsWith("\r\n", end)) 2 else 1
+        }
+    }
+    add(source.substring(start))
 }
