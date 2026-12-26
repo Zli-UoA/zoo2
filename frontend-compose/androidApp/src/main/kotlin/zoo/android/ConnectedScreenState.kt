@@ -1802,8 +1802,12 @@ internal class ConnectedScreenState(
             themeChoices().firstOrNull { it.first == env.theme }?.second ?: env.theme),
             SettingsEntry.Destination("language", app.t("language.title"),
                 if (platform.savedLocale == null) app.t("language.system") else appLanguageNames[env.locale] ?: env.locale),
+            SettingsEntry.Destination("navigation-tabs", app.t("androidTabs.title")),
             SettingsEntry.Toggle("home-visible", app.t("homeVisibility.label"), env.homeVisible,
                 app.t("homeVisibility.description")))),
+        SettingsGroup(app.t("androidTabs.hidden"), platform.tabs.editable(env.homeVisible)
+            .filter { it in platform.tabs.hidden }
+            .map { SettingsEntry.Destination("open-tab:${it.name}", app.t(it.translationKey)) }),
         SettingsGroup(app.t("settings.interaction"), listOf(SettingsEntry.Toggle("swipe", app.t("settings.swipeReply"), env.swipeReply),
             SettingsEntry.Toggle("haptics", app.t("settings.operationHaptics"), env.operationHaptics))),
         SettingsGroup("Zoo", listOf(SettingsEntry.Destination("search-engine", app.t("search.engine"), app.searchEngine),
@@ -1918,6 +1922,9 @@ internal class ConnectedScreenState(
         }
 
     fun settingsDetail(env: Environment, notificationOptions: List<SettingsEntry>): AndroidScreen {
+        if (overlay == "navigation-tabs") return AndroidScreen.SettingsDetail(
+            app.t("androidTabs.title"), emptyList(), editTabs = true,
+        )
         if (overlay == "call-audio") return AndroidScreen.SettingsDetail(
             app.t("call.audioProcessingTitle"), callAudioGroups(),
             prepareMicTest = if (phone.call == null) phone::prepareMicTest else null,
@@ -1988,6 +1995,7 @@ internal class ConnectedScreenState(
             is AndroidUiAction.ActOnEntry -> runEntryAction(action,
                 screen is AndroidScreen.Home || screen is AndroidScreen.Post || screen is AndroidScreen.Profile,
                 channelId.isNotBlank() && app.isEncryptedChannel(channelId))
+            is AndroidUiAction.SaveTabs -> platform.saveTabs(action.tabs)
             is AndroidUiAction.Navigate -> navigateTab(action.page)
             is AndroidUiAction.OpenChannel -> if (action.id == SelfDmPendingId) openSelfDm() else {
                 overlay = null
@@ -2134,6 +2142,8 @@ internal class ConnectedScreenState(
                 else -> Unit
             }
             is AndroidUiAction.OpenSetting -> when {
+                action.id.startsWith("open-tab:") -> platform.tabs.editable(platform.env.homeVisible)
+                    .find { it.name == action.id.substringAfter(':') }?.let(::navigateTab)
                 action.id == "toggle-federation" -> if (postSettingsReady && (federationAvailable || federationPending)) federatePost = !federatePost else Unit
                 action.id == "profile-original" -> {
                     val url = profile.text("url")

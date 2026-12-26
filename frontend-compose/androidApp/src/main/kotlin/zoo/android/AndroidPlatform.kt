@@ -1,7 +1,6 @@
 package zoo.android
 
 import zoo.android.ui.NavigationTabs
-
 import android.content.ActivityNotFoundException
 import android.content.pm.PackageManager
 import android.content.Context
