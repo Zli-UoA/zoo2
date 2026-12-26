@@ -43,7 +43,19 @@ import zoo.android.ui.ChannelThreadItem
 internal class IncomingShare(
     val text: String, val files: List<Uri>, val target: ConversationTarget? = null, val imagesOnly: Boolean = true,
     val directRequested: Boolean = target != null,
+    private val receivedLogin: PushBinding.Identity? = null,
 ) {
+    // The receiving Activity may not have attached to the application's login yet.
+    fun sameLogin(context: Context, account: ShareAccount): Boolean {
+        val binding = receivedLogin?.binding ?: return false
+        return receivedLogin == PushBinding.Identity(account.server, account.userId, binding) &&
+            PushBinding(context).identity() == receivedLogin
+    }
+
+    val offlineText get() = !directRequested && files.isEmpty()
+
+    fun appendTo(original: String) = listOf(original, text).filter { it.isNotBlank() }.joinToString("\n")
+
     fun canShareToHome(typeOf: (Uri) -> String?): Boolean = files.all { uri ->
         val type = typeOf(uri)
         if (type == null) imagesOnly else type in imageTypes
@@ -98,7 +110,8 @@ internal fun Context.incomingShare(intent: Intent): IncomingShare? {
     }) return null
     val text = intent.getCharSequenceExtra(Intent.EXTRA_TEXT)?.toString().orEmpty()
     return IncomingShare(text, files, shareTarget(intent), intent.type?.startsWith("image/") == true,
-        directRequested = intent.hasExtra(ShortcutManagerCompat.EXTRA_SHORTCUT_ID))
+        directRequested = intent.hasExtra(ShortcutManagerCompat.EXTRA_SHORTCUT_ID),
+        receivedLogin = PushBinding(this).identity())
         .takeIf { text.isNotBlank() || files.isNotEmpty() }
 }
 
@@ -120,8 +133,13 @@ internal data class ShareAccount(val server: String, val userId: String)
 
 internal data class PendingShareDestination(val share: IncomingShare, val account: ShareAccount, val channelId: String?)
 
-internal fun Context.cachedShareDestinations(account: ShareAccount, locale: String): List<ChannelSection> =
-    AndroidChannelCache(this, account).channels().sections(account, locale, localeText(locale))
+internal fun Context.cachedShareDestinations(
+    account: ShareAccount, locale: String, saved: CachedChannelList = AndroidChannelCache(this, account).channels(),
+): List<ChannelSection> {
+    // Without a live session we cannot assume administrator privileges.
+    val writable = saved.channels.filter { it.allowsPosting(account.userId, isAdmin = false) }
+    return saved.copy(channels = writable).sections(account, locale, localeText(locale))
+}
 
 /** 指定した表示言語の辞書で翻訳する（読めなければキーのまま）。 */
 internal fun Context.localeText(locale: String): (String) -> String {
@@ -274,7 +292,7 @@ internal fun HandleIncomingShare(
 internal fun IncomingShareSheet(
     language: String?, incoming: IncomingShare, destinations: List<ChannelSection>, dark: Boolean, busy: Boolean,
     error: String?, cancel: () -> Unit, allowCancelWhileBusy: Boolean = false,
-    state: ShareDestinationListState, allowSelection: Boolean = true, select: (String?) -> Unit,
+    state: ShareDestinationListState, allowSelection: Boolean = true, channelsOnly: Boolean = false, select: (String?) -> Unit,
 ) {
     val colors = AndroidColors(dark)
     val resolver = LocalContext.current.contentResolver
@@ -304,5 +322,5 @@ internal fun IncomingShareSheet(
                 }
             }
         }
-    }, allowCancelWhileBusy = allowCancelWhileBusy, state = state, allowSelection = allowSelection, allowHome = allowHome, select = select)
+    }, allowCancelWhileBusy = allowCancelWhileBusy, state = state, allowSelection = allowSelection, allowHome = allowHome && !channelsOnly, select = select)
 }

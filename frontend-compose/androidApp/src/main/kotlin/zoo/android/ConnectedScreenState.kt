@@ -215,15 +215,14 @@ internal class ConnectedScreenState(
             val attachments = if (channelId == null) postFiles else attachmentDrafts(channelId, channelId)
             attachments.addShare(files)?.let { return it }
         }
-        fun append(original: String) = listOf(original, share.text).filter { it.isNotBlank() }.joinToString("\n")
         closePreviews()
         if (channelId == null) {
-            postDraft = append(postDraft)
+            postDraft = share.appendTo(postDraft)
             postSelection = TextRange(postDraft.length)
             overlay = "new-post"
         } else {
             val old = draft(channelId)
-            val text = append(old.text)
+            val text = share.appendTo(old.text)
             putDraft(channelId, old.copy(text = text, selection = TextRange(text.length)))
             navigation.thread = null
             overlay = null
