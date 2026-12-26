@@ -107,6 +107,7 @@ class AndroidPushTest {
         }
     }
 
+    @org.robolectric.annotation.GraphicsMode(org.robolectric.annotation.GraphicsMode.Mode.NATIVE)
     @Test fun reactionShowsEmojiAndActorAboveTheOriginalPostEvenWithAnOlderServer() {
         val binding = PushBinding(context).bind("https://zoo.example", user)
         for (emoji in listOf("👏", ":party:", "")) {
@@ -116,13 +117,51 @@ class AndroidPushTest {
                 "body" to "展示の予定", "reaction" to emoji,
             ))
             val notice = manager.activeNotifications.single().notification
-            assertEquals(R.drawable.ic_notification_reaction, notice.smallIcon.resId)
+            assertEquals(R.drawable.ic_notification, notice.smallIcon.resId)
             assertNull(notice.extras.getCharSequence(Notification.EXTRA_SUB_TEXT))
             assertEquals(Notification.CATEGORY_SOCIAL, notice.category)
             assertEquals(Notification.BigTextStyle::class.java.name, notice.extras.getString(Notification.EXTRA_TEMPLATE))
-            assertEquals("$emoji  Alice · #開発".trim(), notice.extras.getCharSequence(Notification.EXTRA_TITLE).toString())
+            assertEquals(emoji == "👏", notice.getLargeIcon() != null)
+            assertNull(notice.publicVersion.getLargeIcon())
+            assertEquals(if (emoji == ":party:") ":party:  Alice · #開発" else "Alice · #開発", notice.extras.getCharSequence(Notification.EXTRA_TITLE).toString())
             assertEquals("展示の予定", notice.extras.getCharSequence(Notification.EXTRA_BIG_TEXT).toString())
         }
+    }
+
+    @org.robolectric.annotation.GraphicsMode(org.robolectric.annotation.GraphicsMode.Mode.NATIVE)
+    @Test fun cachedCustomReactionReplacesTheShortcodeOnlyWhileTheNotificationIsActive() = runTest {
+        val base = "https://zoo.example"
+        val binding = PushBinding(context).bind(base, user)
+        val url = "$base/party.png"
+        AccountCache(accountCacheDirectory(context, base, user)).write("emoji-catalog:v1:$base:$user",
+            """{"emojis":[{"name":"party","url":"$url"}]}""")
+        val directory = AndroidImageCache.imageBodyDirectory(accountImageDirectory(context, base, user))
+        val disk = AttachmentImageDiskCache(directory, 1024 * 1024)
+        val key = "public:$url"
+        val token = assertNotNull(disk.beginLoad(key))
+        val image = java.io.ByteArrayOutputStream()
+        Bitmap.createBitmap(16, 16, Bitmap.Config.ARGB_8888).apply {
+            eraseColor(android.graphics.Color.GREEN)
+            compress(Bitmap.CompressFormat.PNG, 100, image)
+        }
+        disk.write(key, token, AttachmentImageDiskCache.Entry(null, null, null, image.toByteArray()))
+        disk.endLoad(key, token)
+        disk.close()
+        val payload = data(binding) + mapOf("notificationType" to "reaction", "actor" to "Alice", "reaction" to ":party:")
+        var update: (suspend () -> Unit)? = null
+        showPushNotification(context, payload) { update = it }
+        val load = assertNotNull(update)
+        load()
+        val notice = manager.activeNotifications.single().notification
+        assertNotNull(notice.getLargeIcon())
+        assertEquals("Alice", notice.extras.getCharSequence(Notification.EXTRA_TITLE).toString())
+        manager.cancelAll()
+        load()
+        assertTrue(manager.activeNotifications.isEmpty())
+        showPushNotification(context, payload + ("e2ee" to "encrypted")) { fail("Encrypted reactions must skip the cache") }
+        val hidden = manager.activeNotifications.single().notification
+        assertNull(hidden.getLargeIcon())
+        assertTrue(hidden.extras.getString(REACTION_LABEL).isNullOrEmpty())
     }
 
     @Test fun encryptedFallbackHasNoRemoteMediaOrPublicPreview() {

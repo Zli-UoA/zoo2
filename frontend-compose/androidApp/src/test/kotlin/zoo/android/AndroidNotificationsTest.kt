@@ -185,12 +185,12 @@ class AndroidNotificationsTest {
         val message = uuid()
         val first = uuid()
         val second = uuid()
-        fun reaction(id: String, emoji: String) = obj(
+        fun reaction(id: String, emoji: String, sensitive: Boolean = false) = obj(
             "id" to id, "channel_id" to channel, "message_id" to message,
             "actor_id" to "alice", "notification_type" to "reaction",
             "created_at" to "2026-11-16T00:00:00Z",
             "display_data" to obj("actor" to obj("display_name" to "Alice"),
-                "channel" to obj("channel_name" to "general"), "message" to obj("content" to "Post"),
+                "channel" to obj("channel_name" to "general", "is_nsfw" to sensitive), "message" to obj("content" to "Post"),
                 "reactions" to kotlinx.serialization.json.JsonArray(listOf(obj("user_id" to "alice", "emoji" to emoji)))),
         )
         fun push(id: String, emoji: String) = showPushNotification(f.activity, mapOf(
@@ -204,13 +204,24 @@ class AndroidNotificationsTest {
             push(second, "🎉")
             f.notifications.update(listOf(reaction(first, "🎉"), reaction(second, "🎉")))
             push(first, "👏")
-            assertEquals("👏  Alice · #general", child(first).extras.getCharSequence(Notification.EXTRA_TITLE).toString())
+            assertEquals("Alice · #general", child(first).extras.getCharSequence(Notification.EXTRA_TITLE).toString())
+            assertEquals("👏", child(first).extras.getString(REACTION_LABEL))
+            assertNotNull(child(first).getLargeIcon())
             assertEquals(1, child(first).actions.size)
             f.notifications.update(listOf(reaction(first, "🙂"), reaction(second, "🙂")))
-            assertEquals("👏  Alice · #general", child(first).extras.getCharSequence(Notification.EXTRA_TITLE).toString())
-            assertEquals("🎉  Alice · #general", child(second).extras.getCharSequence(Notification.EXTRA_TITLE).toString())
+            assertEquals("Alice · #general", child(first).extras.getCharSequence(Notification.EXTRA_TITLE).toString())
+            assertEquals("👏", child(first).extras.getString(REACTION_LABEL))
+            assertNotNull(child(first).getLargeIcon())
+            assertEquals("Alice · #general", child(second).extras.getCharSequence(Notification.EXTRA_TITLE).toString())
+            assertEquals("🎉", child(second).extras.getString(REACTION_LABEL))
+            assertNotNull(child(second).getLargeIcon())
             assertEquals(setOf("👏  Alice: Post", "🎉  Alice: Post"),
                 f.summary().notification.extras.getCharSequenceArray(Notification.EXTRA_TEXT_LINES)?.map { it.toString() }?.toSet())
+            val hidden = uuid()
+            f.notifications.update(listOf(reaction(hidden, "🙂", sensitive = true)))
+            push(hidden, "👏")
+            assertNull(child(hidden).getLargeIcon())
+            assertEquals("Alice · #general", child(hidden).extras.getCharSequence(Notification.EXTRA_TITLE).toString())
         } finally { store.clear(binding); f.close() }
     }
 

@@ -73,11 +73,20 @@ internal fun conversationName(row: Row): String? {
 internal const val REACTION_LABEL = "zoo.notification.reaction"
 
 internal fun reactionKey(row: Row): String {
-    val key = row.text("reaction").ifBlank {
+    if (reactionHidden(row)) return ""
+    return row.text("reaction").ifBlank {
         displayReactions(row).firstOrNull {
             it.text("user_id") == row.text("actor_id")
         }?.text("emoji").orEmpty()
     }
+}
+
+internal fun reactionHidden(row: Row): Boolean {
+    val channel = row.nested("display_data").nested("channel")
+    return channel.flag("is_dm") || channel.flag("encrypted") || channel.flag("is_nsfw")
+}
+
+internal fun reactionLabel(key: String): String {
     // Federated keys contain an image ID before the :shortcode:.
     return if (key.startsWith("apub:")) key.removePrefix("apub:").substringAfter(':', "") else key
 }
@@ -85,7 +94,7 @@ internal fun reactionKey(row: Row): String {
 internal fun notificationSender(row: Row, reaction: String? = null): String {
     val actor = notificationActor(row)
     return when (row.text("notification_type")) {
-        "reaction" -> (reaction ?: reactionKey(row)).takeIf { it.isNotBlank() }?.let { "$it  $actor" } ?: actor
+        "reaction" -> reactionLabel(reaction ?: reactionKey(row)).takeUnless { reactionHidden(row) }?.takeIf { it.isNotBlank() }?.let { "$it  $actor" } ?: actor
         else -> actor
     }
 }
@@ -105,7 +114,6 @@ internal fun messageNotification(context: Context, channel: String, row: Row, su
         summary -> works.zli.zoo.R.drawable.ic_notification
         kind == "mention" -> works.zli.zoo.R.drawable.ic_notification_mention
         kind == "reply" -> works.zli.zoo.R.drawable.ic_notification_reply
-        kind == "reaction" -> works.zli.zoo.R.drawable.ic_notification_reaction
         else -> works.zli.zoo.R.drawable.ic_notification
     }
     return zooNotification(context, channel)

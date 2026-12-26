@@ -377,7 +377,12 @@ class ZooMessagingService : FirebaseMessagingService() {
 
     override fun onMessageReceived(message: RemoteMessage) {
         // 暗号化チャンネルの通知は、端末の暗号ストアで復号できたら本文を置き換える（#510）。
-        val posted = showPushNotification(this, message.data, decryptPushBody(this, message.data), message.sentTime) ?: return
+        var cachedIcon: (suspend () -> Unit)? = null
+        val posted = showPushNotification(this, message.data, decryptPushBody(this, message.data), message.sentTime) {
+            cachedIcon = it
+        }
+        cachedIcon?.let { runBlocking { it() } }
+        if (posted == null) return
         if (posted.avatarUrl == null && posted.imageUrl == null) return
         val base = PushBinding(this).base(posted.binding) ?: return
         runBlocking {
@@ -448,6 +453,7 @@ internal fun showPushNotification(
     data: Map<String, String>,
     decryptedBody: String? = null,
     sentTime: Long = 0L,
+    onCustomReaction: (suspend () -> Unit) -> Unit = {},
 ): PostedPush? =
     synchronized(PushBinding.lock) {
         val binding = data["binding"] ?: return@synchronized null
@@ -482,14 +488,21 @@ internal fun showPushNotification(
                 "channel" to obj("channel_name" to conversation, "is_dm" to (kind == "dm")),
                 "message" to obj("content" to data["body"].orEmpty().take(2000))),
         )
-        val reaction = if (kind == "reaction") reactionKey(row).ifBlank { null } else null
+        val reaction = when {
+            kind != "reaction" -> null
+            encrypted || existing?.notification?.extras?.getString(REACTION_LABEL) == "" -> ""
+            else -> reactionKey(row).ifBlank { null }
+        }
+        if (reaction?.isCustomReaction() == true) {
+            onCustomReaction { applyCachedReaction(context, base, user, tag, reaction) }
+        }
         // The synchronized session notification may already have reply actions or a richer preview.
         if (existing != null) {
             // FCM identifies the individual reaction. The synchronized preview can already
             // refer to a later reaction by the same actor on the same post.
             if (reaction != null && existing.notification.extras.getString(REACTION_LABEL) != reaction) {
                 val updated = Notification.Builder.recoverBuilder(context, existing.notification)
-                    .setContentTitle(notificationTitle(row, reaction))
+                    .reactionIcon(row, reaction)
                     // API 26 lets recovered extras override addExtras when the key already exists.
                     .build().apply { extras.putString(REACTION_LABEL, reaction) }
                 try {
@@ -520,7 +533,7 @@ internal fun showPushNotification(
         val body = decryptedBody ?: notificationBody(row) { key, name -> context.appText(key, "actor" to name) }
         val render = UUID.randomUUID().toString()
         val group = notificationGroup(row)
-        val avatarUrl = if (encrypted) null else pushAvatarUrl(base, data["avatarUrl"])
+        val avatarUrl = if (encrypted || kind == "reaction") null else pushAvatarUrl(base, data["avatarUrl"])
         val imageUrl = data["imageId"]?.takeIf { !encrypted && kind != "reaction" && kind != "dm" && isCanonicalUuid(it) }
             ?.let { endpoint(base, "/api/home/images/$it") }
         val posted = PostedPush(binding, user, tag, render, avatarUrl, imageUrl) { avatar, picture ->
@@ -528,7 +541,7 @@ internal fun showPushNotification(
                 .setContentText(body)
                 .setStyle(if (picture != null) Notification.BigPictureStyle().bigPicture(picture).setSummaryText(body)
                     else notificationStyle(row, body, "Zoo", avatar))
-                .setLargeIcon(avatar)
+                .apply { if (kind == "reaction") reactionIcon(row, reaction.orEmpty()) else setLargeIcon(avatar) }
                 .setGroup("zoo:$user:$group")
                 .setExtras(Bundle().apply {
                     putString(PUSH_RENDER, render)

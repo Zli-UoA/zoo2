@@ -207,11 +207,13 @@ internal class AndroidNotifications(
             // Preserve the first observed label per notification ID until an exact FCM
             // label arrives. Read inside the posting lock so a concurrent push wins.
             if (kind == "reaction") {
-                val label = manager.activeNotifications.firstOrNull { it.tag == tag && it.id == 0 }
+                val label = if (reactionHidden(row)) "" else manager.activeNotifications.firstOrNull { it.tag == tag && it.id == 0 }
                     ?.notification?.extras?.getString(REACTION_LABEL) ?: reactionKey(row)
-                if (label.isNotBlank()) {
-                    builder.setContentTitle(notificationTitle(row, label))
-                        .addExtras(Bundle().apply { putString(REACTION_LABEL, label) })
+                builder.reactionIcon(row, label)
+                // An empty label also prevents a delayed push from restoring a hidden reaction.
+                if (label.isNotBlank() || reactionHidden(row)) builder.addExtras(Bundle().apply { putString(REACTION_LABEL, label) })
+                if (label.isCustomReaction()) app.scope.launch {
+                    applyCachedReaction(activity, app.config.apiBaseUrl, app.config.userId, tag, label, app)
                 }
             }
             try {
@@ -224,7 +226,7 @@ internal class AndroidNotifications(
             } catch (_: SecurityException) { /* Permission may be revoked while building the notification. */ }
         }
         if (refreshSummary) updateSummaries()
-        loadAvatar(row)
+        if (kind != "reaction") loadAvatar(row)
         if (error == null && image != null) loadPicture(image.text("id"))
     }
 
