@@ -34,14 +34,19 @@ import zoo.android.ui.*
 class ThemeTopicFirstFrameTest {
     @get:Rule val ui = createEmptyComposeRule()
 
-    @Test fun offlineSettingsOpensCachedChannelsWhenEveryOtherTabIsHidden() {
+    @Test fun offlineSettingsOpensCachedChannelsWithUnreadFilterAndJoinedThreads() {
         val controller = Robolectric.buildActivity(ComponentActivity::class.java).setup()
         val activity = controller.get()
         val account = ShareAccount("https://offline.test", "me")
         val config = zoo.Config(account.server, "/api/shapes", account.userId, false)
         val cache = AccountCache(accountCacheDirectory(activity, account.server, account.userId))
-        cache.write(shapeCacheKey(config, "channels"), """[{"id":"c","channel_name":"offline_team"}]""")
-        cache.write(shapeCacheKey(config, "channel_users"), """[{"id":"m","channel_id":"c","user_id":"me"}]""")
+        cache.write(shapeCacheKey(config, "channels"),
+            """[{"id":"c","channel_name":"offline_team"},{"id":"read","channel_name":"offline_read"}]""")
+        cache.write(shapeCacheKey(config, "channel_users"),
+            """[{"channel_id":"c","user_id":"me"},{"channel_id":"read","user_id":"me"}]""")
+        cache.write(channelReadPositionsCacheKey(config), """{"c":{"timestamp":1,"unread":true},"read":{"timestamp":2,"unread":false}}""")
+        DisplayCache(activity, account).write(joinedThreadsCacheKey,
+            encodeJoinedThreads(listOf(JoinedThread("thread", "c", "", 17))))
         val startup = StartupChannels(activity, account)
         val tabs = NavigationTabs(hidden = (TopPage.entries - TopPage.Settings).toSet())
         var page by mutableStateOf(tabs.initial(false))
@@ -57,6 +62,12 @@ class ThemeTopicFirstFrameTest {
             ui.onNodeWithText("ホーム").assertDoesNotExist()
             ui.onNodeWithText("チャンネル").performClick()
             ui.onNodeWithText("offline_team").assertIsDisplayed()
+            ui.onNodeWithText("offline_read").assertIsDisplayed()
+            ui.onNodeWithText("17").assertIsDisplayed()
+            ui.onNodeWithTag("channel-unread-only").performClick()
+            ui.onNodeWithText("offline_read").assertDoesNotExist()
+            ui.onNodeWithText("offline_team").assertIsDisplayed()
+            ui.onNodeWithText("17").assertIsDisplayed()
         } finally {
             controller.pause().stop().destroy()
         }

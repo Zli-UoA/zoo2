@@ -5,10 +5,18 @@ import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
 import org.robolectric.RuntimeEnvironment
 import org.robolectric.annotation.Config
+import org.robolectric.annotation.SQLiteMode
+import zoo.ChannelReadPosition
+import zoo.JoinedThread
+import zoo.channelReadPositionsCacheKey
+import zoo.encodeChannelReadPositions
+import zoo.encodeJoinedThreads
+import zoo.joinedThreadsCacheKey
 import zoo.shapeCacheKey
 
 @RunWith(RobolectricTestRunner::class)
 @Config(sdk = [35], manifest = Config.NONE)
+@SQLiteMode(SQLiteMode.Mode.NATIVE)
 class DisplayDatabaseTest {
     private val context get() = RuntimeEnvironment.getApplication()
     private val user = ShareAccount("https://display.test", "me")
@@ -149,6 +157,38 @@ class DisplayDatabaseTest {
         assertEquals("[]", next.read(rooms))
     }
 
+    @Test fun sidebarProjectionSurvivesRestartAndDropsOnlyTheDepartedChannel() {
+        val cache = DisplayCache(context, user)
+        val members = shapeCacheKey(config, "channel_users")
+        val positions = channelReadPositionsCacheKey(config)
+        cache.write(rooms, """[
+            {"id":"c","channel_name":"general","is_private":false,"is_dm":false,"encrypted":false},
+            {"id":"e","channel_name":"encrypted","is_private":true,"is_dm":false,"encrypted":true}
+        ]""")
+        cache.write(members, """[{"channel_id":"c","user_id":"me"},{"channel_id":"e","user_id":"me"}]""")
+        cache.write(messages, raw)
+        cache.write(positions, encodeChannelReadPositions(mapOf(
+            "c" to ChannelReadPosition(1L, true),
+            "e" to ChannelReadPosition(2L, false),
+        )))
+        // Even raw input at the database boundary cannot persist a server excerpt.
+        cache.write(joinedThreadsCacheKey, """[
+            {"channel_id":"c","id":"first","reply_count":1,"content":"plain-excerpt"},
+            {"channel_id":"e","id":"second","reply_count":2,"content":"encrypted-excerpt"}
+        ]""")
+        assertFalse("excerpt" in cache.db.file.readBytes().decodeToString())
+        cache.write(members, """[{"channel_id":"e","user_id":"me"}]""")
+        cache.db.close(erase = false)
+        val reopened = DisplayCache(context, user)
+        val restore = AndroidChannelCache(context, user).channels()
+        assertEquals(setOf("e"), restore.readPositions?.keys)
+        assertEquals(listOf(JoinedThread("second", "e", "", 2)), restore.joinedThreads)
+        assertEquals(raw, reopened.read(messages))
+        reopened.revoke(setOf("e"))
+        assertEquals(emptyMap(), AndroidChannelCache(context, user).channels().readPositions)
+        assertEquals(emptyList(), AndroidChannelCache(context, user).channels().joinedThreads)
+    }
+
     @Test fun savingAnEmptyChannelShapeRevokesTheWindowWithoutAnObserver() {
         val cache = DisplayCache(context, user)
         cache.write(rooms, """[{"id":"c","channel_name":"general","is_dm":false,"encrypted":false}]""")
@@ -255,13 +295,19 @@ class DisplayDatabaseTest {
                 ids.map { zoo.obj("id" to it) }).toString())
             cache.write(shapeCacheKey(cfg, "channel_users"), kotlinx.serialization.json.JsonArray(
                 ids.map { zoo.obj("channel_id" to it, "user_id" to account.userId) }).toString())
+            val readPositions = channelReadPositionsCacheKey(cfg)
+            cache.write(readPositions, encodeChannelReadPositions(ids.associateWith { ChannelReadPosition(1L, true) }))
+            cache.write(joinedThreadsCacheKey,
+                encodeJoinedThreads(ids.map { JoinedThread("thread-$it", it, "", 1) }))
             db.transaction {
                 ids.take(removed).forEach { put(DisplayWindow.messages("ref-$it", it, raw, true, false)) }
             }
             trace += "-- revoke"
             cache.revoke(ids.take(removed).toSet())
-            assertEquals(2, trace.dropWhile { it != "-- revoke" }.count { it.startsWith("INSERT INTO windows") })
+            assertEquals(4, trace.dropWhile { it != "-- revoke" }.count { it.startsWith("INSERT INTO windows") })
             trace += "-- prepare"
+            cache.delete(readPositions)
+            cache.delete(joinedThreadsCacheKey)
             val page = raw.replace("body", "x".repeat(8000))
             db.transaction { put(DisplayWindow.messages("oldest", "c", page, false, false)) }
             trace += "-- trim"

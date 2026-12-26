@@ -414,6 +414,78 @@ class RepositoryTest {
     }
 
     @Test
+    fun sidebarUsesSavedPositionsAndSharesTheThreadRefreshBetweenWindows() = runTest {
+        val readResponse = CompletableDeferred<Unit>()
+        val threadResponse = CompletableDeferred<Unit>()
+        var readRequests = 0
+        var threadRequests = 0
+        val http = HttpClient(MockEngine) {
+            engine {
+                dispatcher = StandardTestDispatcher(testScheduler)
+                addHandler { request ->
+                    when (request.url.encodedPath) {
+                        "/api/channel-read-states" -> {
+                            readRequests++
+                            readResponse.await()
+                            respond("[]", headers = headersOf(HttpHeaders.CacheControl, "no-store"))
+                        }
+                        "/api/threads" -> {
+                            threadRequests++
+                            threadResponse.await()
+                            respond("""{"items":[{"id":"new","channel_id":"c","reply_count":2,"content":"live"}]}""",
+                                headers = headersOf(HttpHeaders.CacheControl, "private, no-store"))
+                        }
+                        else -> respond("", HttpStatusCode.NotFound)
+                    }
+                }
+            }
+        }
+        val platform = FakePlatform()
+        val repo = Repository(config, platform, http, backgroundScope, synchronize = false)
+        val app = Session(repo, backgroundScope, Environment(path = "/", online = false),
+            initialReadPositions = mapOf("c" to ChannelReadPosition(1L, true)),
+            initialJoinedThreads = listOf(JoinedThread("old", "c", "", 1)))
+        val releaseFirst = app.retainJoinedThreads()
+        val releaseSecond = app.retainJoinedThreads()
+        try {
+            app.start()
+            runCurrent()
+            assertEquals(0, readRequests)
+            assertEquals(0, threadRequests)
+            app.update(app.env.copy(online = true))
+            Snapshot.sendApplyNotifications()
+            runCurrent()
+            assertEquals(1, readRequests)
+            assertEquals(1, threadRequests)
+            assertTrue(app.channelReadPositionsAvailable)
+            assertFalse(app.hasVerifiedReadPositions)
+            assertTrue(app.channelReadPositions.getValue("c").hasUnread)
+            assertEquals("old", app.joinedThreads.threads.single().id)
+
+            releaseFirst()
+            readResponse.complete(Unit)
+            threadResponse.complete(Unit)
+            runCurrent()
+            assertTrue(app.hasVerifiedReadPositions)
+            assertTrue(app.channelReadPositions.isEmpty())
+            assertEquals("new", app.joinedThreads.threads.single().id)
+            assertEquals("{}", platform.cache[channelReadPositionsCacheKey(config)])
+            assertEquals(JoinedThread("new", "c", "", 2),
+                decodeJoinedThreads(platform.cache.getValue(joinedThreadsCacheKey)).single())
+            assertEquals(1, threadRequests)
+
+            app.update(app.env, reconnect = true)
+            Snapshot.sendApplyNotifications()
+            runCurrent()
+            assertEquals(2, threadRequests)
+            assertEquals(2, readRequests)
+        } finally {
+            releaseSecond()
+            app.close()
+        }
+    }
+
+    @Test
     fun timedOutReadPositionsStopBlockingTheConversationAfterForegroundRecovery() = runTest {
         var reads = 0
         val http = HttpClient(MockEngine) {

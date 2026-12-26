@@ -126,7 +126,7 @@ def trace_cases(db, path):
             if name == "trim":
                 replay(db, prepare)
             db.commit()
-            assert sum(sql.startswith("INSERT INTO windows") for sql in statements) == (2 if name == "revoke" else 1)
+            assert sum(sql.startswith("INSERT INTO windows") for sql in statements) == (4 if name == "revoke" else 1)
             db.execute("BEGIN IMMEDIATE")
             ticks = []
             db.set_progress_handler(lambda: ticks.append(1), 1)
@@ -141,10 +141,10 @@ def trace_cases(db, path):
             db.rollback()
             scans = scan_counts(path, statements)
             print("loops / visits", scans)
-            # With two fixed summaries and one dependent per target, allow one set of
-            # point lookups per target. Repeating both summaries per ID exceeds this bound.
-            assert len(statements) <= (40 + 12 * removed if name == "revoke" else 24)
-            assert scans[1] <= (36 + 9 * removed if name == "revoke" else 17)
+            # Four fixed summaries of 32 rows and one dependent per revoked target.
+            # Each sidebar replacement inserts 32 - removed dependency rows.
+            assert len(statements) <= (144 + 10 * removed if name == "revoke" else 24)
+            assert scans[1] <= (132 + 9 * removed if name == "revoke" else 17)
             counts.extend(scans)
             for concurrency in (1, 8):
                 timing(path, concurrency, statements)
