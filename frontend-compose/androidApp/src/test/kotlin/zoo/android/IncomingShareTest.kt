@@ -192,8 +192,12 @@ class IncomingShareTest {
         for (memberships in listOf(ownMemberships + remainingGroupMember + others, ownMemberships + remainingGroupMember)) {
             val items = channelSections(channels, users, memberships, "me", "ja", "https://zoo.example", translate = { it })
                 .flatMap { it.channels }.associateBy { it.id }
-            for (id in listOf("plain", "encrypted")) {
-                val dm = items.getValue(id)
+            assertFalse("plain" in items)
+            assertTrue(items.getValue("encrypted").encrypted)
+            val plain = channelSections(channels.filterNot { it.text("id") == "encrypted" }, users, memberships,
+                "me", "ja", "https://zoo.example", translate = { it }).flatMap { it.channels }.single { it.id == "plain" }
+            assertFalse(plain.encrypted)
+            for (dm in listOf(plain, items.getValue("encrypted"))) {
                 assertFalse(dm.groupDm)
                 assertEquals("はる", dm.title)
                 assertEquals("https://zoo.example/avatars/haru.png", dm.avatar)
@@ -226,9 +230,24 @@ class IncomingShareTest {
         // 暗号化のセルフ DM があるときも、未作成用の行は出さない（平文と暗号化で分かれない）。
         val encrypted = obj("id" to "enc", "channel_name" to "edm:me:me", "is_dm" to true, "encrypted" to true)
         assertEquals(listOf("enc"), dms(listOf(encrypted), true).map { it.id })
+        assertEquals(listOf("enc"), dms(listOf(self, encrypted), true).map { it.id })
         // 暗号化の印は名前に混ぜず、一覧と見出しが別のアイコンで出す。
         assertEquals("はる（自分）", dms(listOf(encrypted), true).single().title)
         assertEquals(true, dms(listOf(encrypted), true).single().encrypted)
+    }
+
+    @Test fun unavailableEncryptedDestinationDoesNotExposeOldPlainDmOrTransferItsPinAndUnread() {
+        val rows = listOf(obj("id" to "old", "channel_name" to "dm:bob:me"),
+            obj("id" to "new", "channel_name" to "edm:bob:me"))
+        val members = rows.map { obj("channel_id" to it.text("id"), "user_id" to "me") }
+        fun destinations(allow: Boolean) = channelSections(rows, emptyMap(), members, "me", "ja", "https://zoo.example",
+            pins = listOf("old"), hasUnread = { it == "old" }, translate = { it },
+            eligible = { allow || it.text("id") != "new" })
+        assertTrue(destinations(false).all { it.channels.isEmpty() })
+        val item = destinations(true).single { it.kind == ChannelSectionKind.DirectMessages }.channels.single()
+        assertEquals("new", item.id)
+        assertFalse(item.unread)
+        assertTrue(item.encrypted)
     }
 
     @Test fun detectsExistingEncryptedOneToOneAndSelfDmLocally() {
@@ -236,13 +255,13 @@ class IncomingShareTest {
         val encBob = obj("id" to "d2", "channel_name" to "edm:bob:me", "is_dm" to true, "encrypted" to true)
         val encSelf = obj("id" to "d3", "channel_name" to "edm:me:me", "is_dm" to true, "encrypted" to true)
         val deletedEnc = obj("id" to "d4", "channel_name" to "edm:carol:me", "is_dm" to true, "encrypted" to true, "deleted_at" to "2026-12-01")
-        assertFalse(hasExistingEncryptedOneToOneDm(emptyList(), "me", "bob"))
-        assertFalse(hasExistingEncryptedOneToOneDm(listOf(plainBob), "me", "bob"))
-        assertTrue(hasExistingEncryptedOneToOneDm(listOf(encBob), "me", "bob"))
-        assertTrue(hasExistingEncryptedOneToOneDm(listOf(encBob), "bob", "me"))
-        assertTrue(hasExistingEncryptedOneToOneDm(listOf(plainBob, encBob), "me", "bob"))
-        assertTrue(hasExistingEncryptedOneToOneDm(listOf(encSelf), "me", "me"))
-        assertFalse(hasExistingEncryptedOneToOneDm(listOf(deletedEnc), "me", "carol"))
+        assertNull(existingEncryptedDmId(emptyList(), "me", "bob"))
+        assertNull(existingEncryptedDmId(listOf(plainBob), "me", "bob"))
+        assertEquals("d2", existingEncryptedDmId(listOf(encBob), "me", "bob"))
+        assertEquals("d2", existingEncryptedDmId(listOf(encBob), "bob", "me"))
+        assertEquals("d2", existingEncryptedDmId(listOf(plainBob, encBob), "me", "bob"))
+        assertEquals("d3", existingEncryptedDmId(listOf(encSelf), "me", "me"))
+        assertNull(existingEncryptedDmId(listOf(deletedEnc), "me", "carol"))
     }
 
     @Config(sdk = [26])
