@@ -37,6 +37,7 @@ import zoo.android.phone.AndroidPhoneHost
 import zoo.android.ui.AndroidScreen
 import zoo.android.ui.AndroidUiAction
 import zoo.android.ui.EntryOperation
+import zoo.android.ui.EntryOperationStatus
 import zoo.android.ui.InputState
 
 @RunWith(RobolectricTestRunner::class)
@@ -169,8 +170,11 @@ class QuoteNavigationTest {
             renote()
             runCurrent()
             assertEquals(listOf("DELETE"), methods)
+            assertEquals(EntryOperationStatus.Sending, root().operationStatus[EntryOperation.Repost])
+            assertTrue(child().operationStatus.isEmpty())
             finish.complete(Unit)
             runCurrent()
+            assertEquals(EntryOperationStatus.Failed, root().operationStatus[EntryOperation.Repost])
         } finally {
             state.close()
             phone.close()

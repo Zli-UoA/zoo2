@@ -1059,17 +1059,19 @@ internal class ConnectedScreenState(
             else null
         }
 
-    fun withLinkCard(entry: TimelineItem): TimelineItem {
-        val status = buildMap {
-            for (operation in listOf(EntryOperation.React, EntryOperation.Repost, EntryOperation.Delete)) {
-                operationStates[entry.id to operation]?.let { put(operation, it) }
-            }
+    private fun operationStatuses(id: String) = buildMap {
+        for (operation in listOf(EntryOperation.React, EntryOperation.Repost, EntryOperation.Delete)) {
+            operationStates[id to operation]?.let { put(operation, it) }
         }
+    }
+
+    fun withLinkCard(entry: TimelineItem): TimelineItem {
         val parent = entry.replyTo?.post
         val reply = if (parent == null) entry.replyTo else ReplyParent(parent.copy(
             reposted = parent.reposted ?: knownRepost(parent.id),
+            operationStatus = operationStatuses(parent.id),
         ))
-        return entry.copy(replyTo = reply, operationStatus = status, linkCard = entry.link?.let {
+        return entry.copy(replyTo = reply, operationStatus = operationStatuses(entry.id), linkCard = entry.link?.let {
             summalyCard(it, entry.attachedImageUrls)
         })
     }
