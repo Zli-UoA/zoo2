@@ -29,6 +29,7 @@ import androidx.compose.foundation.LocalIndication
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.indication
 import androidx.compose.foundation.interaction.MutableInteractionSource
+import androidx.compose.foundation.interaction.PressInteraction
 import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.focusGroup
 import androidx.compose.foundation.horizontalScroll
@@ -2555,6 +2556,7 @@ internal fun swipeReplyGesture(open: (() -> Unit)?): Modifier {
 private fun conversationGestures(
     open: (() -> Unit)?, menu: () -> Unit, swipeReply: Boolean, keyboardFocusColor: Color?, translate: (() -> Unit)? = null,
 ): Modifier {
+    val interactions = remember { MutableInteractionSource() }
     val currentOpen by rememberUpdatedState(open)
     val currentMenu by rememberUpdatedState(menu)
     val haptics = LocalHapticFeedback.current
@@ -2576,11 +2578,26 @@ private fun conversationGestures(
                 true
             }
             .focusable())
+        // 本文リンクの読み上げと既存のキー操作を保ち、子が消費しなかったタッチだけを扱う。
+        .indication(interactions, LocalIndication.current)
         .pointerInput(haptics) {
-            detectTapGestures(onLongPress = {
-                haptics.performHapticFeedback(HapticFeedbackType.LongPress)
-                currentMenu()
-            })
+            detectTapGestures(
+                onPress = { position ->
+                    val press = PressInteraction.Press(position)
+                    interactions.emit(press)
+                    var released = false
+                    try {
+                        released = tryAwaitRelease()
+                    } finally {
+                        interactions.tryEmit(if (released) PressInteraction.Release(press) else PressInteraction.Cancel(press))
+                    }
+                },
+                onTap = { currentOpen?.invoke() },
+                onLongPress = {
+                    haptics.performHapticFeedback(HapticFeedbackType.LongPress)
+                    currentMenu()
+                },
+            )
         }
         .semantics {
             customActions = buildList {
