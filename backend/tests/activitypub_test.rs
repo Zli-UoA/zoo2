@@ -1397,6 +1397,40 @@ async fn signed_qualified_reaction_accepts_exact_emoji_tag_without_an_id() -> an
 }
 
 #[tokio::test]
+async fn misskey_registry_keeps_both_image_ids_in_either_order() -> anyhow::Result<()> {
+    use citadel_federation::activitypub::emoji;
+    let mut db = init_db(&Config::from_env().database_url).await?;
+    let mut tx = db.transaction().await?;
+    let origin = reqwest::Url::parse("https://remote.example/notes/abc")?;
+    for (name, local_first) in [("local_first", true), ("external_first", false)] {
+        let local = emoji::misskey_image(&origin, name).unwrap();
+        let external =
+            emoji::tags(&json!({"type":"Emoji","name":name,"icon":{"url":local["url"]}}))
+                .pop()
+                .unwrap();
+        let pair = if local_first {
+            [local, external]
+        } else {
+            [external, local]
+        };
+        for image in &pair {
+            emoji::remember(&mut tx, std::slice::from_ref(image)).await?;
+        }
+        let rows = test_db::query(
+            &mut tx,
+            "SELECT to_json(id)::text FROM apub_emoji_images WHERE id IN ($1,$2)",
+            &[
+                pair[0]["image_id"].as_str().unwrap(),
+                pair[1]["image_id"].as_str().unwrap(),
+            ],
+        )
+        .await?;
+        assert_eq!(rows.len(), 2);
+    }
+    Ok(())
+}
+
+#[tokio::test]
 async fn advertised_reaction_emoji_is_reusable_without_the_origin_counts_cache()
 -> anyhow::Result<()> {
     let _serial = PROTOCOL_SERIAL.lock().await;

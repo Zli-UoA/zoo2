@@ -501,6 +501,15 @@ async fn remember(tx: &mut toasty::Transaction<'_>, emojis: &[Value]) -> Result<
     Ok(())
 }
 }
+// The registry has unique constraints on both ID and URL. A deferred lookup
+// and a literal HTTPS image at the same path must remain separate entries.
+const MISSKEY_REGISTRY_PREFIX: &str = "misskey-local:";
+
+pub(super) fn deferred_url(emoji: &Value) -> Option<reqwest::Url> {
+    let url = reqwest::Url::parse(emoji["url"].as_str()?).ok()?;
+    (emoji["image_id"] == misskey_image_id(&url)).then_some(url)
+}
+
 pub(super) async fn register_images(
     tx: &mut toasty::Transaction<'_>,
     emojis: &[Value],
@@ -518,6 +527,13 @@ pub(super) async fn register_images(
                             .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
                 })
                 && emoji["url"].as_str().is_some_and(https)
+        })
+        .map(|emoji| {
+            let url = match deferred_url(emoji) {
+                Some(url) => json!(format!("{MISSKEY_REGISTRY_PREFIX}{url}")),
+                None => emoji["url"].clone(),
+            };
+            json!({"image_id":emoji["image_id"],"url":url})
         })
         .collect();
     toasty::sql::statement("INSERT INTO apub_emoji_images(id,url) SELECT DISTINCT e->>'image_id',e->>'url' FROM jsonb_array_elements($1::jsonb) e ON CONFLICT(id) DO UPDATE SET last_seen_at=now() WHERE apub_emoji_images.last_seen_at<now()-interval '1 day'").bind(json!(emojis).to_string()).exec(&mut *tx).await?;
@@ -787,7 +803,11 @@ pub async fn serve_image(
     )
     .await?;
     drop(tx);
-    let url = reqwest::Url::parse(string(&image, "url")?).map_err(internal)?;
+    let registered = string(&image, "url")?;
+    let raw = registered
+        .strip_prefix(MISSKEY_REGISTRY_PREFIX)
+        .unwrap_or(registered);
+    let url = reqwest::Url::parse(raw).map_err(internal)?;
     emoji_cache::get(
         &format!("{}:{id}", if media { "media" } else { "emoji" }),
         peer,
@@ -828,9 +848,11 @@ fn misskey_image_id(url: &reqwest::Url) -> String {
     image_id(format!("misskey-local\0{url}").as_bytes())
 }
 
-pub(super) fn misskey_image(origin: &reqwest::Url, name: &str) -> Option<Value> {
+testable! {
+fn misskey_image(origin: &reqwest::Url, name: &str) -> Option<Value> {
     let url = origin.join(&format!("/emoji/{name}.webp")).ok()?;
     Some(json!({"name":format!(":{name}:"), "url":url.as_str(), "image_id":misskey_image_id(&url)}))
+}
 }
 
 fn misskey_image_url(name: &str, metadata: &Value) -> Option<reqwest::Url> {
