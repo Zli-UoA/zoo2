@@ -7,6 +7,7 @@ import android.net.Uri
 import io.ktor.client.HttpClient
 import io.ktor.client.engine.mock.MockEngine
 import kotlin.test.Test
+import kotlin.test.assertFalse
 import kotlin.test.assertEquals
 import kotlin.test.assertNotNull
 import kotlin.test.assertNull
@@ -39,13 +40,19 @@ class MainActivityAppLinkTest {
         val phone = AndroidPhoneHost(activity, session, http) {}
         val state = ConnectedScreenState(session, platform, phone.controller)
         try {
-            state.openContentLink(assertNotNull(activity.takeContentLink(server)))
+            val zap = ZapPresentation()
+            zap.open()
+            state.openContentLink(assertNotNull(activity.takeContentLink(server)), zap)
+            assertFalse(zap.visible)
             assertEquals("post", state.overlay)
             assertEquals("42", state.openedPostId)
             val parent = "019503a2-2290-701b-bf20-1a3338885566"
             val reply = "019503a2-2290-701b-bf20-1a3338885577"
             controller.newIntent(view("$server/channels/general?thread=$parent&message=%7B$reply%7D"))
-            state.openContentLink(assertNotNull(activity.takeContentLink(server)))
+            zap.open(ZapLaunchLink("019503a2-2290-701b-bf20-1a3338885511", null))
+            state.openContentLink(assertNotNull(activity.takeContentLink(server)), zap)
+            assertFalse(zap.visible)
+            assertNull(zap.launch)
             assertNull(state.overlay)
             assertEquals("general", state.navigation.channelId)
             assertEquals(parent, state.navigation.thread)
@@ -88,7 +95,7 @@ class MainActivityAppLinkTest {
             try {
                 fun assertBrowser(url: String) {
                     controller.newIntent(view(url))
-                    state.openContentLink(assertNotNull(activity.takeContentLink(config.apiBaseUrl)))
+                    state.openContentLink(assertNotNull(activity.takeContentLink(config.apiBaseUrl)), ZapPresentation())
                     val external = assertNotNull(shadowOf(activity).nextStartedActivity)
                     assertEquals(browser.packageName, external.`package`)
                     assertEquals(url, external.dataString)

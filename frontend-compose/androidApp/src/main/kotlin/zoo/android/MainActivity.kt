@@ -406,7 +406,7 @@ class MainActivity : ComponentActivity() {
         }
         var callPresentation by remember(current) { mutableIntStateOf(0) }
         var contentLink by remember(current) { mutableStateOf<ContentAppLink?>(null) }
-        var zapLaunch by remember(current) { mutableStateOf<ZapLaunchLink?>(null) }
+        val zap = remember(current) { ZapPresentation() }
         LaunchedEffect(current) {
             if (current != null && android.os.Build.VERSION.SDK_INT >= 33 &&
                 !current.notifications.allowed() &&
@@ -422,7 +422,8 @@ class MainActivity : ComponentActivity() {
                         val launch = intent.data?.let { ZapLaunchLink.parse(it, workspace) }
                         if (launch != null) {
                             viewIntents.consume(intent)
-                            zapLaunch = launch
+                            contentLink = null
+                            zap.open(launch)
                             return@let
                         }
                         val guide = intent.data?.let {
@@ -736,8 +737,7 @@ class MainActivity : ComponentActivity() {
             ConnectedScreens(current.session, platform, current.phone.controller,
                 contentLink = contentLink,
                 consumeContentLink = { contentLink = null },
-                zapLaunch = zapLaunch,
-                consumeZapLaunch = { zapLaunch = null },
+                zap = zap,
                 registry = current.registry,
                 settingsVersion = notificationSettingsVersion,
                 savedHomeDisplay = savedHomeDisplay,

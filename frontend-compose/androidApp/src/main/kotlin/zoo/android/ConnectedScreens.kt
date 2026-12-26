@@ -90,8 +90,7 @@ internal fun ConnectedScreens(
     callVideoView: () -> android.view.View? = { null },
     contentLink: ContentAppLink? = null,
     consumeContentLink: () -> Unit = {},
-    zapLaunch: ZapLaunchLink? = null,
-    consumeZapLaunch: () -> Unit = {},
+    zap: ZapPresentation = remember(session) { ZapPresentation() },
 ) {
     val activityContext = androidx.compose.ui.platform.LocalContext.current
     val manager = remember(activityContext) { activityContext.getSystemService(android.app.NotificationManager::class.java) }
@@ -129,7 +128,7 @@ internal fun ConnectedScreens(
     }
     LaunchedEffect(state, contentLink) {
         if (contentLink != null) {
-            state.openContentLink(contentLink)
+            state.openContentLink(contentLink, zap)
             consumeContentLink()
         }
     }
@@ -842,8 +841,8 @@ internal fun ConnectedScreens(
         }
     }
     BackHandler { back() }
-    var showZap by remember(session) { mutableStateOf(false) }
-    val zapCovering = showZap || zapLaunch != null
+    val zapCovering = zap.visible
+    val zapLaunch = zap.launch
     if (zapCovering) SessionTranslation(session) {
         key(zapLaunch?.requestId) {
             val displayName = usersById[session.config.userId]?.let(::author).orEmpty()
@@ -858,8 +857,7 @@ internal fun ConnectedScreens(
                 }.map { it.text("id") to it.text("channel_name") }.sortedBy { it.second }
             }
             ZapDialog(session.api, env.dark, env.locale, displayName, zapLaunch, shareChannels) {
-                showZap = false
-                consumeZapLaunch()
+                zap.close()
             }
         }
     }
@@ -1046,7 +1044,7 @@ internal fun ConnectedScreens(
         searching -> state.searchScreen(usersById, channels, memberships)
         route == "/home" -> AndroidScreen.Home(state.withOutgoing("/home", posts, newestFirst = true), state.home.timeline, state.home.canLoadOlder,
             newNoteCount = state.home.newNoteCount, loadingNewNotes = state.home.loadingNewNotes,
-            newNotesError = state.home.newNotesError, loadFailed = state.home.error || state.home.olderError, online = env.online, openZap = { showZap = true })
+            newNotesError = state.home.newNotesError, loadFailed = state.home.error || state.home.olderError, online = env.online, openZap = { zap.open() })
         route == "/notifications" -> state.inbox.screen(state.followResponses)
         route == "/bubble" -> AndroidScreen.Bubble(bubbles.map { state.entry(it, usersById) }, InputState(bubbleDraft, live = true, characterLimit = 1000), bubbleParticipants.map { it.title })
         route == "/settings" -> AndroidScreen.Settings(state.settings(env, fullScreenAllowed))
