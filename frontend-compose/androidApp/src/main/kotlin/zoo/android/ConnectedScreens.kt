@@ -197,45 +197,11 @@ internal fun ConnectedScreens(
     val previewService by session.previews.summalyEndpoint.collectAsState()
     val usersById = remember(users) { users.associateBy { it.text("id") } }
     if (incoming != null) key(incoming, session) {
-        val scope = rememberCoroutineScope()
-        var busy by remember { mutableStateOf(pendingDestination != null) }
-        var error by remember { mutableStateOf<String?>(null) }
         val showingCachedDestinations = (channelsLoading || membershipsLoading) && cachedShareDestinations.any { it.channels.isNotEmpty() }
         val destinations = if (showingCachedDestinations) cachedShareDestinations
             else state.channelSections(channels, usersById, memberships)
-        suspend fun openDraft(destination: String?, verify: Boolean) {
-            try {
-                error = state.receiveShare(incoming, destination, verify)
-                if (error == null) finishShare()
-            } catch (e: CancellationException) {
-                throw e
-            } catch (_: Exception) {
-                error = session.t("android.share.openFailed")
-            } finally {
-                busy = false
-            }
-        }
-        LaunchedEffect(Unit) {
-            if (pendingDestination != null) {
-                consumeDestination()
-                if (pendingDestination.account == ShareAccount(session.config.apiBaseUrl, session.config.userId)) {
-                    openDraft(pendingDestination.channelId, verify = true)
-                } else {
-                    busy = false
-                }
-            }
-        }
-        SessionTranslation(session) {
-            IncomingShareSheet(env.locale, incoming, destinations, env.dark, busy, error, finishShare, state = shareList) { destination ->
-                if (!busy) {
-                    busy = true
-                    // Cache hydration clears loading before the first server snapshots arrive.
-                    scope.launch {
-                        openDraft(destination, verify = shareReceivedWithoutSession)
-                    }
-                }
-            }
-        }
+        HandleIncomingShare(session, state, incoming, destinations, env.locale, env.dark, shareList,
+            pendingDestination, consumeDestination, shareReceivedWithoutSession, finishShare)
     }
 
     val mentionProfiles = remember(session.accountProfiles) {
@@ -932,7 +898,7 @@ internal fun ConnectedScreens(
     }
     LaunchedEffect(session, channelId, member, conversationTitle, channel?.flag("is_nsfw"), encrypted) {
         if (channelId == null || !member || android.os.Build.VERSION.SDK_INT < 30) return@LaunchedEffect
-        val (rooms, members) = combine(session.repo.channels.synchronizedRows, session.repo.members.synchronizedRows, ::Pair)
+        val (rooms, members) = combine(session.repo.channels.connectionRows, session.repo.members.connectionRows, ::Pair)
             .first { (rooms, members) -> rooms != null && members != null }
         val room = rooms.orEmpty().find { it.text("id") == channelId } ?: return@LaunchedEffect
         if (room == channel && shareChannelAvailable(room, members.orEmpty(), session.config.userId)) {

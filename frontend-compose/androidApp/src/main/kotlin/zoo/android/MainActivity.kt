@@ -547,7 +547,7 @@ class MainActivity : ConversationHostActivity() {
             LocalEmbedPolicy provides rememberEmbedPolicy(current?.session?.previews?.embedPolicy, startupAccount?.server),
         ) {
         if (current == null) {
-            if (restoring && incoming != null) {
+            if (restoring && incoming != null && incoming.target == null) {
                 key(incoming) {
                     // ログインの復元中は Session がないので、表示言語の辞書を直接渡す。
                     CompositionLocalProvider(LocalAndroidTranslation provides { key, args -> this@MainActivity.appText(key, *args) }) {

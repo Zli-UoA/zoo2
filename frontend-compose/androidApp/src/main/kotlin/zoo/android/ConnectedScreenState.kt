@@ -164,33 +164,48 @@ internal class ConnectedScreenState(
     /** 暗号化した添付として上げる下書き（[channelFiles] のキー）。 */
     private val encryptedFileKeys = mutableSetOf<String>()
 
-    suspend fun receiveShare(share: IncomingShare, channelId: String?, verifyDestination: Boolean): String? {
-        if (verifyDestination && channelId != null) {
-            val (channels, members) = withTimeoutOrNull(10_000) {
-                combine(app.repo.channels.synchronizedRows, app.repo.members.synchronizedRows, ::Pair)
-                    .first { (channels, members) -> channels != null && members != null }
-            } ?: return app.t("android.share.destinationUnverified")
-            val channel = channels.orEmpty().firstOrNull { it.text("id") == channelId }
-            if (channel == null || !shareChannelAvailable(channel, members.orEmpty(), app.config.userId)) {
-                return app.t("android.share.destinationUnavailable")
-            }
-            return receiveShare(share, channelId, channel)
+    suspend fun receiveShare(
+        share: IncomingShare, channelId: String?, verifyDestination: Boolean,
+        directValid: (() -> Boolean)? = null,
+    ): String? {
+        if (!verifyDestination || channelId == null) return receiveShare(share, channelId, confirmed = null)
+        // A Direct Share shortcut can outlive the previous connection and its membership snapshot.
+        val rooms = if (directValid == null) app.repo.channels.synchronizedRows else app.repo.channels.connectionRows
+        val membership = if (directValid == null) app.repo.members.synchronizedRows else app.repo.members.connectionRows
+        val (channels, members) = withTimeoutOrNull(10_000) {
+            combine(rooms, membership, ::Pair).first { (channels, members) -> channels != null && members != null }
+        } ?: return app.t("android.share.destinationUnverified")
+        val channel = channels.orEmpty().firstOrNull { it.text("id") == channelId }
+        if (channel == null || !shareChannelAvailable(channel, members.orEmpty(), app.config.userId)) {
+            return app.t("android.share.destinationUnavailable")
         }
-        return receiveShare(share, channelId, confirmed = null)
+        return receiveShare(share, channelId, channel) {
+            directValid == null || (directValid() &&
+                rooms.value?.firstOrNull { it.text("id") == channelId } == channel &&
+                shareChannelAvailable(channel, membership.value.orEmpty(), app.config.userId))
+        }
     }
 
     /** [confirmed] は、同期し終えた一覧で確かめた共有先の行（確かめていなければ null）。 */
-    internal suspend fun receiveShare(share: IncomingShare, channelId: String?, confirmed: Row?): String? {
+    internal suspend fun receiveShare(
+        share: IncomingShare, channelId: String?, confirmed: Row?, stillValid: () -> Boolean = { true },
+    ): String? {
         if (channelId != null && confirmed != null) {
             // 確かめた共有先が DM・暗号化チャンネルなら、一覧の反映を待たずに、共有した本文を最初からメモリにだけ持つ。
             purgeEncryptedDrafts(listOf(confirmed))
-            if (share.images.isNotEmpty()) {
+            if (share.files.isNotEmpty()) {
                 val records = app.encryptionRecords().first { it != EncryptionRecords.Loading }
                 if (records != EncryptionRecords.Loaded) return app.t("common.writeError")
                 if (confirmed.flag("encrypted")) app.rememberEncryptedChannel(channelId)
             }
         }
-        val files = if (share.images.isEmpty()) null else platform.registerFiles(share.images)
+        val files = if (share.files.isEmpty()) null else platform.registerFiles(share.files)
+        // Reading provider metadata may suspend across logout or a membership change.
+        if (!stillValid()) {
+            files?.let { json.parseToJsonElement(it).jsonObject.array("files").rows() }
+                ?.forEach { platform.action("fileRelease:${it.text("id")}") }
+            return app.t("android.share.destinationUnavailable")
+        }
         if (files != null) {
             val attachments = if (channelId == null) postFiles else attachmentDrafts(channelId, channelId)
             attachments.addShare(files)?.let { return it }

@@ -73,7 +73,7 @@ internal fun ShareDestinationSheet(
                     Column(Modifier.fillMaxWidth().padding(vertical = 12.dp)
                         .background(colors.inputSurface, RoundedCornerShape(12.dp)).padding(12.dp),
                         verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                        if (imageCount > 0 || forwarding) preview()
+                        preview()
                         if (text.isNotBlank()) Text(text, color = colors.foreground, fontSize = 15.sp, maxLines = 3, overflow = TextOverflow.Ellipsis)
                         if (imageCount > 0) Text(androidLabel("android.share.imageCount", "画像 $imageCount 件", "count" to imageCount.toString()), color = colors.secondary, fontSize = 12.sp)
                     }

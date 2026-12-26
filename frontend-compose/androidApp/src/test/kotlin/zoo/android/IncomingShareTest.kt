@@ -35,13 +35,13 @@ class IncomingShareTest {
         val text = Intent(Intent.ACTION_SEND).putExtra(Intent.EXTRA_TEXT, "集合は北口です")
         val incoming = assertNotNull(recipient.incomingShare(text))
         assertEquals("集合は北口です", incoming.text)
-        assertTrue(incoming.images.isEmpty())
+        assertTrue(incoming.files.isEmpty())
         val clip = ClipData.newRawUri("写真", second).apply {
             addItem(ClipData.Item(readable))
             addItem(ClipData.Item(second))
         }
         val intent = Intent(Intent.ACTION_SEND_MULTIPLE).apply { clipData = clip }
-        assertEquals(listOf(second, readable), recipient.incomingShare(intent)?.images)
+        assertEquals(listOf(second, readable), recipient.incomingShare(intent)?.files)
     }
 
     @Test fun refusesUnreadableAndPrivateContent() {
