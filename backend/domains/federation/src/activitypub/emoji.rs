@@ -15,23 +15,33 @@ fn https(value: &str) -> bool {
 }
 // Actor icons share the bounded, DNS-pinned image proxy/cache used by custom emoji.
 pub(super) fn avatar(value: &Value) -> Option<Value> {
-    let image = first_image(value)?;
-    let url = image["url"].as_str()?;
+    let (_, url) = first_image(value)?;
+    Some(image_descriptor(url))
+}
+
+fn image_descriptor(url: &str) -> Value {
     let image_id = openssl::sha::sha256(url.as_bytes())
         .iter()
         .map(|b| format!("{b:02x}"))
         .collect::<String>();
-    Some(json!({"url":url,"image_id":image_id}))
+    json!({"url":url,"image_id":image_id})
 }
-fn first_image(value: &Value) -> Option<&Value> {
+fn first_image(value: &Value) -> Option<(&Value, &str)> {
     let values = value
         .as_array()
         .map(Vec::as_slice)
         .unwrap_or_else(|| std::slice::from_ref(value));
-    values
-        .iter()
-        .take(8)
-        .find(|image| image["url"].as_str().is_some_and(https))
+    values.iter().take(8).find_map(|image| {
+        let url = &image["url"];
+        url.as_array()
+            .map(Vec::as_slice)
+            .unwrap_or_else(|| std::slice::from_ref(url))
+            .iter()
+            .take(8)
+            .filter_map(|v| v.as_str().or_else(|| v["href"].as_str()))
+            .find(|url| https(url))
+            .map(|url| (image, url))
+    })
 }
 testable! {
 fn note_media(ports: &dyn Media, note: &Value) -> Vec<Value> {
@@ -475,8 +485,8 @@ fn tags(value: &Value) -> Vec<Value> {
                 format!(":{name}:")
             };
             shortcode(&name)?;
-            let icon = first_image(&tag["icon"])?;
-            let mut descriptor = avatar(icon)?;
+            let (icon, url) = first_image(&tag["icon"])?;
+            let mut descriptor = image_descriptor(url);
             descriptor["name"] = json!(name);
             descriptor["id"] = json!(tag["id"].as_str().filter(|v| https(v)));
             for key in ["width", "height"] {
@@ -1014,6 +1024,21 @@ fn plain_content(raw: &str) -> String {
 #[cfg(test)]
 mod avatar_tests {
     use super::*;
+    #[test]
+    fn actor_emoji_link_uses_the_same_proxy_as_a_string_url() {
+        let url = "https://cdn.peer.example/cat.png";
+        let emojis = tags(&json!({"type":"Emoji","name":"cat","icon":{"url":[
+            {"type":"Link","href":"http://invalid.example/cat"},
+            {"type":"Link","href":url}
+        ]}}));
+        assert_eq!(emojis.len(), 1);
+        assert_eq!(emojis[0]["name"], ":cat:");
+        assert_eq!(
+            emojis[0]["image_id"],
+            avatar(&json!({"url":url})).unwrap()["image_id"]
+        );
+    }
+
     #[test]
     fn actor_icons_use_registered_https_image_ids() {
         let icon = json!({"type":"Image","url":"https://cdn.peer.example/avatar.png"});

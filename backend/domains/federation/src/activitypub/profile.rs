@@ -97,9 +97,44 @@ async fn queue_next_update(state: &Context, stop: Stop<'_>) -> Result<bool, AppE
 }
 }
 
+// Keep the existing bounded, plain-text profile contract for all clients.
+pub(super) fn remote_summary(doc: &Value) -> String {
+    let mut summary = emoji::plain_content(doc["summary"].as_str().unwrap_or(""));
+    let fields = &doc["attachment"];
+    for field in fields
+        .as_array()
+        .map(Vec::as_slice)
+        .unwrap_or_else(|| std::slice::from_ref(fields))
+        .iter()
+        .take(16)
+    {
+        if field["type"] != "PropertyValue" {
+            continue;
+        }
+        if let (Some(name), Some(value)) = (field["name"].as_str(), field["value"].as_str()) {
+            if !summary.is_empty() && !summary.ends_with('\n') {
+                summary.push('\n');
+            }
+            summary.push_str(emoji::plain_content(name).trim());
+            summary.push_str(": ");
+            summary.push_str(emoji::plain_content(value).trim());
+        }
+    }
+    summary.chars().take(1000).collect()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn remote_fields_keep_emoji_and_mentions_without_external_html() {
+        let actor = json!({"summary":"<p>:cat:</p>", "attachment":[
+            {"type":"PropertyValue","name":"<b>Team</b>","value":"@alice <img alt=\":cat:\" src=\"https://other.example/cat\">"},
+            {"type":"Image","name":"not a field","value":"skip"}
+        ]});
+        assert_eq!(remote_summary(&actor), ":cat:\nTeam: @alice :cat:");
+    }
+
     #[test]
     fn names_trim_reset_and_validate_unicode_length() {
         assert_eq!(display_name("  APub名  ").unwrap(), "APub名");
