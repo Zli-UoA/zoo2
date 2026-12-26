@@ -611,10 +611,17 @@ impl Source<'_> {
         db: &mut toasty::Db,
         sub: &PushSubscription,
         delivery: &Delivery,
+        android: Option<&mut serde_json::Value>,
     ) -> anyhow::Result<(u32, Option<u64>)> {
         let mut tx = db.transaction().await?;
         let row = self.allowed_in(&mut tx, sub).await?;
         let timer = std::time::Instant::now();
+        if let Some(body) = android
+            && !row.as_ref().is_some_and(|r| r["reaction_allowed"] == true)
+            && let Some(data) = body["message"]["data"].as_object_mut()
+        {
+            data.remove("reaction");
+        }
         Ok(match row {
             None => (0, None),
             Some(value) => (
@@ -659,6 +666,7 @@ impl Source<'_> {
         ]);
         let rows=apps::query(tx,"
             SELECT json_build_object('expires',CASE WHEN $6='start' THEN floor(extract(epoch FROM i.expires_at)) END,
+                'reaction_allowed',n.notification_type='reaction' AND NOT c.encrypted AND NOT c.is_dm AND NOT c.is_nsfw,
                 'remaining',CASE WHEN $6='start' THEN extract(epoch FROM i.expires_at-clock_timestamp())
                     WHEN $6='event' THEN extract(epoch FROM n.created_at)+300-extract(epoch FROM clock_timestamp()) END)::text
             FROM users u JOIN channels c ON c.id=$2
@@ -726,7 +734,7 @@ async fn push_to_user(
             if let Some(android) = android.filter(|_| {
                 fcm::accepts_notification(&subscription.endpoint, &payload.notification_type)
             }) {
-                let Ok(body) = fcm::prepare_message(&subscription.endpoint, user_id, payload)
+                let Ok(mut body) = fcm::prepare_message(&subscription.endpoint, user_id, payload)
                 else {
                     worker::record(false, false);
                     tracing::warn!("Android push preparation failed");
@@ -736,7 +744,11 @@ async fn push_to_user(
                     worker::record(false, false);
                     continue;
                 };
-                let (ttl, expires) = delivery_window(source.ttl(db, &subscription, delivery).await);
+                let (ttl, expires) = delivery_window(
+                    source
+                        .ttl(db, &subscription, delivery, Some(&mut body))
+                        .await,
+                );
                 if ttl == 0 {
                     continue;
                 }
@@ -780,7 +792,7 @@ async fn push_to_user(
             _ => None,
         };
         let request = web_request(client, config, endpoint, body, delivery)?;
-        let (ttl, _) = delivery_window(source.ttl(db, &subscription, delivery).await);
+        let (ttl, _) = delivery_window(source.ttl(db, &subscription, delivery, None).await);
         if ttl == 0 {
             continue;
         }

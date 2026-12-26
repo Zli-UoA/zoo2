@@ -380,7 +380,10 @@ fn browser_payload(job: &Value, data: &Value) -> anyhow::Result<super::Notificat
         })
     };
     let android_preview = n.message_id.as_ref().map(|_| super::AndroidPreview {
-        reaction: job["reaction"].as_str().map(str::to_owned),
+        reaction: job["reaction"]
+            .as_str()
+            .filter(|_| data["reaction_allowed"] == true)
+            .map(str::to_owned),
         actor,
         channel: if dm { String::new() } else { channel_name },
         avatar_url: data["avatar_url"]
@@ -802,7 +805,7 @@ mod tests {
     #[test]
     fn queued_reaction_is_only_in_android_data_and_old_jobs_still_work() {
         let mut job = json!({"kind":"event","id":"n"});
-        let data = json!({"type":"reaction","message_id":"m","content":"Post","actor":"Alice","channel":"general"});
+        let mut data = json!({"type":"reaction","reaction_allowed":true,"message_id":"m","content":"Post","actor":"Alice","channel":"general"});
         let payload = browser_payload(&job, &data).unwrap();
         assert!(payload.android_preview.unwrap().reaction.is_none());
         job["reaction"] = json!(":party:");
@@ -817,6 +820,15 @@ mod tests {
             Some(":party:")
         );
         assert!(!serde_json::to_string(&payload).unwrap().contains(":party:"));
+        data["reaction_allowed"] = json!(false);
+        assert!(
+            browser_payload(&job, &data)
+                .unwrap()
+                .android_preview
+                .unwrap()
+                .reaction
+                .is_none()
+        );
     }
 
     #[tokio::test]
