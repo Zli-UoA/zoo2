@@ -63,6 +63,7 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Text
+import androidx.compose.material3.LocalTextStyle
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
@@ -138,10 +139,12 @@ import androidx.compose.foundation.selection.selectable
 import androidx.compose.foundation.selection.selectableGroup
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.text.style.LineBreak
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.TextRange
 import androidx.compose.ui.unit.Constraints
 import androidx.compose.ui.unit.Dp
+import androidx.compose.ui.unit.TextUnit
 import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.LayoutDirection
 import androidx.compose.ui.unit.dp
@@ -282,6 +285,8 @@ sealed interface AndroidScreen {
          * 起動直後のキャッシュ表示や、控えのない初回取得の前は false。
          */
         val unreadReady: Boolean = true,
+        /** 参加中のスレッドの取得に一度は成功した。取得中も直前の結果を使う。 */
+        val threadsLoaded: Boolean = true,
     ) : AndroidScreen
     data class Notifications(val items: List<InboxItem>, val nextCursor: String? = null, val loadFailed: Boolean = false, val appendFailed: Boolean = false) : AndroidScreen
     data class Bubble(val entries: List<TimelineItem>, val input: InputState, val participants: List<String> = emptyList()) : AndroidScreen
@@ -1452,10 +1457,11 @@ fun ColumnScope.ConversationPage(
 
 @Composable
 private fun ChannelListFilters(
-    filter: ChannelListFilter, unreadReady: Boolean, colors: AndroidColors, reducedMotion: Boolean,
+    filter: ChannelListFilter, availableFilters: List<ChannelListFilter>, colors: AndroidColors, reducedMotion: Boolean,
     onSelect: (ChannelListFilter) -> Unit,
 ) {
     val design = ChannelListDesign
+    val labelStyle = LocalTextStyle.current.copy(lineBreak = LineBreak.Heading, letterSpacing = TextUnit.Unspecified)
     Box(
         Modifier.padding(horizontal = design.inset).fillMaxWidth()
             .clip(design.filterTrackShape).background(colors.inputSurface),
@@ -1475,7 +1481,7 @@ private fun ChannelListFilters(
                     ChannelListFilter.JoinedThreads -> androidLabel("android.channels.joinedThreads", "スレッド")
                 }
                 val selected = filter == option
-                val enabled = option != ChannelListFilter.Unread || unreadReady
+                val enabled = option in availableFilters
                 Box(
                     Modifier.weight(1f).fillMaxHeight().heightIn(min = AndroidControlSize.target)
                         .testTag(if (option == ChannelListFilter.Unread) "channel-unread-only" else "channel-filter-${option.name}")
@@ -1483,8 +1489,9 @@ private fun ChannelListFilters(
                         .selectable(selected, enabled = enabled, role = Role.Tab, onClick = { onSelect(option) }),
                     contentAlignment = Alignment.Center,
                 ) {
-                    Text(label, Modifier.padding(design.filterPadding), color = if (enabled) colors.foreground else colors.secondary,
-                        fontSize = design.filterLabelSize, lineHeight = design.filterLabelLineHeight,
+                    Text(label, Modifier.fillMaxWidth().padding(design.filterPadding),
+                        color = if (enabled) colors.foreground else colors.secondary,
+                        fontSize = design.filterLabelSize, lineHeight = design.filterLabelLineHeight, style = labelStyle,
                         fontWeight = if (selected) AndroidWeights.emphasis else AndroidWeights.label, textAlign = TextAlign.Center)
                 }
             }
@@ -1512,8 +1519,11 @@ fun ColumnScope.ChannelPage(
     }
     val collapsedState: MutableState<ArrayList<String>> = LocalCollapsedChannelSections.current
         ?: rememberSaveable { mutableStateOf(arrayListOf<String>()) }
-    var collapsedSections by collapsedState
-    val themeTopicFolderState = LocalThemeTopicFolderState.current
+    val filteringThreads = filter == ChannelListFilter.JoinedThreads
+    // スレッドは最初から見えるようにし、絞り込み中の開閉を通常の一覧へ持ち越さない。
+    val threadCollapsedState = rememberSaveable { mutableStateOf(arrayListOf<String>()) }
+    var collapsedSections by if (filteringThreads) threadCollapsedState else collapsedState
+    val themeTopicFolderState = LocalThemeTopicFolderState.current.takeUnless { filteringThreads }
     val scroll = LocalChannelListState.current ?: rememberLazyListState()
     // 作成用の行（セルフ DM）だけでは、実際のチャンネルが復元されたとみなさない。
     val visibleScroll = if (screen.sections.any { section -> section.channels.any { it.id != SelfDmPendingId } }) scroll else rememberLazyListState()
@@ -1523,19 +1533,29 @@ fun ColumnScope.ChannelPage(
             scroll.requestScrollToItem(0)
         }
     }
-    ChannelListFilters(filter, screen.unreadReady, colors, reducedMotion, ::selectFilter)
+    val availableFilters = ChannelListFilter.entries.filter { option ->
+        when (option) {
+            ChannelListFilter.All -> true
+            ChannelListFilter.Unread -> screen.unreadReady
+            ChannelListFilter.JoinedThreads -> screen.threadsLoaded || screen.threadsFailed
+        }
+    }
+    ChannelListFilters(filter, availableFilters, colors, reducedMotion, ::selectFilter)
     val swipeDirection = if (androidx.compose.ui.platform.LocalLayoutDirection.current == LayoutDirection.Ltr) 1 else -1
     val chooseFilter by rememberUpdatedState<(ChannelListFilter) -> Unit>(::selectFilter)
-    val filterSwipe = Modifier.pointerInput(filter, screen.unreadReady, swipeDirection) {
-        val filters = ChannelListFilter.entries.filter { screen.unreadReady || it != ChannelListFilter.Unread }
+    val filterSwipe = Modifier.pointerInput(filter, availableFilters, swipeDirection) {
         val distance = ChannelListDesign.filterSwipeDistance.toPx()
         var drag = 0f
         detectHorizontalDragGestures(
             onDragStart = { drag = 0f },
             onDragEnd = {
                 if (kotlin.math.abs(drag) >= distance) {
-                    val next = filters.indexOf(filter) + if (drag * swipeDirection < 0) 1 else -1
-                    filters.getOrNull(next)?.let(chooseFilter)
+                    val next = if (drag * swipeDirection < 0) {
+                        availableFilters.firstOrNull { it.ordinal > filter.ordinal }
+                    } else {
+                        availableFilters.lastOrNull { it.ordinal < filter.ordinal }
+                    }
+                    next?.let(chooseFilter)
                 }
             },
             onHorizontalDrag = { _, delta -> drag += delta },
@@ -1543,7 +1563,6 @@ fun ColumnScope.ChannelPage(
     }
     val keepChannels = setOf(screen.selected, screen.openChannelId)
     val filteringUnread = filter == ChannelListFilter.Unread
-    val filteringThreads = filter == ChannelListFilter.JoinedThreads
     val sections = remember(filter, screen.sections, keepChannels) {
         when (filter) {
             ChannelListFilter.All -> screen.sections
@@ -1554,6 +1573,7 @@ fun ColumnScope.ChannelPage(
             }
         }
     }
+    val hasJoinedThreads = filteringThreads && sections.any { section -> section.channels.any { it.threads.isNotEmpty() } }
     // スレッドだけに絞った結果が空でも、失敗した取得の再試行や次ページを開ける。
     val canShowThreads = filteringThreads || sections.any { section ->
         section.kind != ChannelSectionKind.DirectMessages && section.kind.name !in collapsedSections &&
@@ -1588,12 +1608,16 @@ fun ColumnScope.ChannelPage(
                     .semantics { liveRegion = LiveRegionMode.Polite },
                 color = colors.secondary, textAlign = TextAlign.Center)
         }
-        if (filteringThreads && sections.isEmpty() && !screen.threadsFailed && !screen.moreThreads) {
+        if (filteringThreads && !hasJoinedThreads && !screen.threadsFailed && !screen.moreThreads) {
             item(key = "threads:empty") {
-                val message = if (screen.threadsLoading) androidLabel("threads.loading", "読み込み中…")
-                    else androidLabel("android.channels.noJoinedThreads", "表示できる参加中のスレッドはありません")
+                val message = if (screen.threadsLoaded) {
+                    androidLabel("android.channels.noJoinedThreads", "表示できる参加中のスレッドはありません")
+                } else {
+                    androidLabel("threads.loading", "読み込み中…")
+                }
                 Text(message, Modifier.fillMaxWidth().padding(vertical = ChannelListDesign.emptyPadding)
-                    .semantics { liveRegion = LiveRegionMode.Polite }, color = colors.secondary, textAlign = TextAlign.Center)
+                    .semantics { liveRegion = LiveRegionMode.Polite }, color = colors.secondary, textAlign = TextAlign.Center,
+                    style = LocalTextStyle.current.copy(lineBreak = LineBreak.Heading))
             }
         }
         sections.forEach { section ->

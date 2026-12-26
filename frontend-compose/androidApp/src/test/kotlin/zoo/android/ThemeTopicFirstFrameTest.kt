@@ -7,6 +7,12 @@ import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
 import androidx.compose.runtime.*
 import androidx.compose.ui.test.assertIsDisplayed
+import androidx.compose.ui.test.assertIsNotEnabled
+import androidx.compose.ui.test.assertIsNotSelected
+import androidx.compose.ui.test.assertIsSelected
+import androidx.compose.ui.test.click
+import androidx.compose.ui.test.performTouchInput
+import androidx.compose.ui.test.swipeLeft
 import androidx.compose.ui.test.junit4.createEmptyComposeRule
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.onNodeWithTag
@@ -135,6 +141,11 @@ class ThemeTopicFirstFrameTest {
                 androidx.compose.runtime.snapshots.Snapshot.sendApplyNotifications()
             }
             frame(false)
+            val threads = ui.onNodeWithTag("channel-filter-JoinedThreads")
+            threads.assertIsNotEnabled().performTouchInput { click() }.assertIsNotSelected()
+            ui.onNodeWithTag("channel-list").performTouchInput { swipeLeft() }
+            ui.onNodeWithTag("channel-filter-All").assertIsSelected()
+            ui.onNodeWithText("表示できる参加中のスレッドはありません").assertDoesNotExist()
             ui.runOnIdle { restoring = false }
             frame(false)
             assertEquals(0, requests.get())
@@ -145,6 +156,8 @@ class ThemeTopicFirstFrameTest {
                 androidx.compose.runtime.snapshots.Snapshot.sendApplyNotifications()
             }
             frame(true)
+            threads.assertIsNotEnabled()
+            ui.onNodeWithTag("channel-filter-All").assertIsSelected()
             ui.waitUntil(5000) { ui.mainClock.advanceTimeByFrame(); requests.get() == 1 }
             ui.mainClock.advanceTimeBy(300)
             ui.runOnIdle {

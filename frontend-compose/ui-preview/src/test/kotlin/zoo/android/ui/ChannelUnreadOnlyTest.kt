@@ -7,6 +7,7 @@ import androidx.activity.ComponentActivity
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
+import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.test.*
 import androidx.compose.ui.test.junit4.createAndroidComposeRule
 import java.io.File
@@ -206,7 +207,10 @@ class ChannelUnreadOnlyTest {
     fun tabletKeepsTheOpenConversationAndTheTitle() {
         val messages = listOf(TimelineItem("m1", "みずき", "確認します。", "11:05", dateDivider = "今日"))
         // 横で開いている「雑談」は既読でも残し、320dp の一覧でも題名を省略しない。
-        val list = AndroidScreen.Channels(listOf(mentionSections.first()) + sections.drop(1), selected = "chat", openChannelId = "chat")
+        val joined = sections[1].copy(channels = sections[1].channels.map { it.copy(threads = emptyList()) })
+        val list = AndroidScreen.Channels(
+            listOf(mentionSections.first(), joined, sections.last()), selected = "chat", openChannelId = "chat",
+        )
         val filter = mutableStateOf(ChannelListFilter.Unread)
         ui.setContent {
             AndroidScreens(AndroidScreen.Conversation("chat", "雑談", "", messages, InputState()), false, true,
@@ -222,6 +226,10 @@ class ChannelUnreadOnlyTest {
             .performSemanticsAction(SemanticsActions.GetTextLayoutResult) { it(layouts) }
         assertFalse(layouts.single().isLineEllipsized(0))
         capture("channels-unread-only-tablet-light")
+        ui.onNodeWithTag("channel-filter-JoinedThreads").performClick().assertIsSelected()
+        ui.onNode(isSelected() and hasText("雑談")).assertIsDisplayed()
+        ui.onNodeWithText("表示できる参加中のスレッドはありません").assertIsDisplayed()
+        capture("channels-threads-empty-tablet-light")
     }
 
     @Test
@@ -244,33 +252,50 @@ class ChannelUnreadOnlyTest {
         }
         assertEquals(2, layouts.size)
         layouts.forEach { layout -> (0 until layout.lineCount).forEach { assertFalse(layout.isLineEllipsized(it)) } }
-        val filters = listOf("channel-filter-All", "channel-unread-only", "channel-filter-JoinedThreads")
-        filters.forEach { ui.onNodeWithTag(it).assertIsDisplayed().assertHeightIsAtLeast(48.dp) }
+        assertEqualFilterTargets()
+        listOf("すべて", "未読", "スレッド").forEach { label ->
+            val layout = mutableListOf<TextLayoutResult>()
+            ui.onNodeWithText(label, useUnmergedTree = true)
+                .performSemanticsAction(SemanticsActions.GetTextLayoutResult) { it(layout) }
+            val text = layout.single()
+            assertFalse("$label: ${text.size}, paragraph=${text.multiParagraph.width}", text.hasVisualOverflow)
+        }
         capture("channels-320-large-text-dark")
     }
 
     @Test
     @Config(qualifiers = "ja-rJP-w600dp-h760dp-xhdpi")
     fun joinedThreadsUseTheExistingRowsAndKeepPaginationWhenNoneMatch() {
-        var screen by mutableStateOf(AndroidScreen.Channels(sections, moreThreads = true))
+        val channel = sections[1].channels.first().copy(unread = false)
+        val joined = sections[1].copy(channels = listOf(channel) + sections[1].channels.drop(1))
+        var screen by mutableStateOf(AndroidScreen.Channels(
+            listOf(sections.first(), joined, sections.last()), moreThreads = true,
+            themeTopics = listOf(ThemeTopic("開発", "プロジェクト")),
+        ))
         val actions = mutableListOf<AndroidUiAction>()
         ui.setContent {
             AndroidScreens(screen, false, true, dispatch = { actions += it }, language = "ja") { _, _ -> }
         }
         val filter = ui.onNodeWithTag("channel-filter-JoinedThreads")
         val list = ui.onNodeWithTag("channel-list")
+        assertEqualFilterTargets()
+        ui.onNodeWithText("プロジェクト").performClick()
+        ui.onNodeWithText("リリース手順の見直し").assertDoesNotExist()
         list.performTouchInput { swipeLeft() }
         ui.onNodeWithTag("channel-unread-only").assertIsSelected()
         list.performTouchInput { swipeLeft() }
         filter.assertIsSelected()
         list.performTouchInput { swipeRight() }
         ui.onNodeWithTag("channel-unread-only").assertIsSelected()
-        filter.performClick().assertIsSelected()
+        filter.performTouchInput { click(Offset(right - 1f, centerY)) }.assertIsSelected()
         ui.onNodeWithTag("navigation-rail").assertIsDisplayed()
         ui.onNodeWithText("開発").assertIsDisplayed()
         ui.onNodeWithText("雑談").assertDoesNotExist()
         ui.onNodeWithText("みずき").assertDoesNotExist()
         capture("channels-600-joined-threads-light")
+        ui.onNodeWithTag("channel-filter-All").performClick().assertIsSelected()
+        ui.onNodeWithText("リリース手順の見直し").assertDoesNotExist()
+        filter.performClick().assertIsSelected()
         ui.onNodeWithText("リリース手順の見直し").performClick()
         ui.runOnIdle {
             assertEquals(listOf(AndroidUiAction.OpenChannelThread("dev", "t1")), actions)
@@ -287,6 +312,20 @@ class ChannelUnreadOnlyTest {
             screen = screen.copy(threadsFailed = false)
         }
         ui.onNodeWithText("表示できる参加中のスレッドはありません").assertIsDisplayed()
+    }
+
+    private fun assertEqualFilterTargets() {
+        val targets = listOf("channel-filter-All", "channel-unread-only", "channel-filter-JoinedThreads").map { tag ->
+            ui.onNodeWithTag(tag).assertIsDisplayed().assertHeightIsAtLeast(48.dp).fetchSemanticsNode().boundsInRoot
+        }
+        val list = ui.onNodeWithTag("channel-list").fetchSemanticsNode().boundsInRoot
+        // 左右の12dpの余白を引いた幅を3等分する。ピクセル単位の丸めだけを許容する。
+        val inset = with(ui.density) { 12.dp.toPx() }
+        assertEquals(list.left + inset, targets.first().left, 1f)
+        assertEquals(list.right - inset, targets.last().right, 1f)
+        val width = (list.width - inset * 2) / 3
+        targets.forEach { assertEquals(width, it.width, 1f) }
+        targets.zipWithNext().forEach { (left, right) -> assertEquals(left.right, right.left, 0f) }
     }
 
     private fun capture(name: String) {

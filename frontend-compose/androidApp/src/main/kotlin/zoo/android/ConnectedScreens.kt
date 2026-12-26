@@ -1078,7 +1078,8 @@ internal fun ConnectedScreens(
             "/settings" -> state.category(settingsParent(overlay), env, fullScreenAllowed) ?: AndroidScreen.Settings(state.settingsIndex(env))
             "/home" -> homeScreen().takeIf { env.homeVisible }
             "/search" -> state.searchScreen(usersById, channels, memberships)
-            "/" -> AndroidScreen.Channels(channelSections, themeTopics = themeTopics, unreadReady = unreadReady)
+            "/" -> AndroidScreen.Channels(channelSections, themeTopics = themeTopics, unreadReady = unreadReady,
+                threadsLoaded = state.joinedThreads.loaded)
             else -> null
         }
     }
@@ -1306,7 +1307,7 @@ internal fun ConnectedScreens(
             "channel:$channelId", session.t("common.loading"), env.online,
             loadingDetail = session.t("threads.loadingDetails.channel"))
         else -> AndroidScreen.Channels(channelSections, state.joinedThreads.hasMore,
-            threadsFailed = state.joinedThreads.error, threadsLoading = state.joinedThreads.loading,
+            threadsFailed = state.joinedThreads.error, threadsLoading = state.joinedThreads.loading, threadsLoaded = state.joinedThreads.loaded,
             themeTopics = themeTopics, unreadReady = unreadReady)
     }
     val historySend = when (screen) {
@@ -1336,7 +1337,7 @@ internal fun ConnectedScreens(
     val sidebar = if (listBeside || (wideWindow && screen is AndroidScreen.Channels)) AndroidScreen.Channels(
         channelSections, state.joinedThreads.hasMore,
         selected = currentThread ?: channelId, threadsFailed = state.joinedThreads.error,
-        threadsLoading = state.joinedThreads.loading,
+        threadsLoading = state.joinedThreads.loading, threadsLoaded = state.joinedThreads.loaded,
         themeTopics = themeTopics,
         openChannelId = channelId.takeIf { listBeside },
         unreadReady = unreadReady,

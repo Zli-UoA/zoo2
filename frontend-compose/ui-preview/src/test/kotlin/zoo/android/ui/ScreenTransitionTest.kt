@@ -350,7 +350,9 @@ class ScreenTransitionTest {
         fun change(target: AndroidScreen) = ui.runOnIdle {
             androidx.compose.runtime.snapshots.Snapshot.withMutableSnapshot { screen = target }
         }
-        fun titleX() = ui.onNodeWithText("スレッド", useUnmergedTree = true).fetchSemanticsNode().positionInRoot.x
+        val threadTab = hasTestTag("channel-filter-JoinedThreads")
+        val title = ui.onNode(hasText("スレッド") and !threadTab and !hasAnyAncestor(threadTab), useUnmergedTree = true)
+        fun titleX() = title.fetchSemanticsNode().positionInRoot.x
         ui.mainClock.autoAdvance = false
         try {
             change(opening)
@@ -371,7 +373,7 @@ class ScreenTransitionTest {
                 }
             }
             ui.mainClock.advanceTimeBy(32)
-            ui.onNodeWithText("スレッド").assertDoesNotExist()
+            title.assertDoesNotExist()
             ui.onNodeWithTag("channel-unread-only").assertIsDisplayed()
         } finally {
             ui.mainClock.autoAdvance = true

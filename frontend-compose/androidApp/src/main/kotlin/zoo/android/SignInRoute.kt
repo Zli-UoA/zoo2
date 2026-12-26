@@ -351,9 +351,10 @@ private fun ColumnScope.CachedChannels(
     if (channelId == null) {
         CompositionLocalProvider(LocalTimelineImage provides loadImage, LocalCachedTimelineImage provides cachedImage,
             LocalThemeTopicFolderState provides startup?.folders?.expansion) {
-            // 起動直後は会話の既読位置が未確定なので、「未読のみ」は復元後まで使わせない。
+            // キャッシュ表示中は会話の既読位置と参加中のスレッドが未確定。
             pageState.SaveableStateProvider("cached-channel-list") {
-                ChannelPage(AndroidScreen.Channels(sections, themeTopics = startup?.folders?.topics.orEmpty(), unreadReady = false),
+                ChannelPage(AndroidScreen.Channels(sections, themeTopics = startup?.folders?.topics.orEmpty(),
+                    unreadReady = false, threadsLoaded = false),
                     colors, dispatch, sessionActions = sessionActions)
             }
         }
