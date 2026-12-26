@@ -10,7 +10,6 @@ import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertNotNull
 import kotlin.test.assertNull
-import kotlin.test.assertTrue
 import kotlinx.coroutines.awaitCancellation
 import kotlinx.coroutines.test.runTest
 import org.junit.runner.RunWith
@@ -45,12 +44,12 @@ class MainActivityAppLinkTest {
             assertEquals("42", state.openedPostId)
             val parent = "019503a2-2290-701b-bf20-1a3338885566"
             val reply = "019503a2-2290-701b-bf20-1a3338885577"
-            controller.newIntent(view("$server/channels/general?thread=$parent&message=$reply"))
+            controller.newIntent(view("$server/channels/general?thread=$parent&message=%7B$reply%7D"))
             state.openContentLink(assertNotNull(activity.takeContentLink(server)))
             assertNull(state.overlay)
             assertEquals("general", state.navigation.channelId)
             assertEquals(parent, state.navigation.thread)
-            assertTrue(state.navigation.current.path.startsWith("/channels/general?message=$reply&"))
+            assertEquals("{$reply}", focusMessageId(state.navigation.current.path))
             assertNull(activity.takeContentLink(server))
 
             platform.action("toggleHomeVisible")

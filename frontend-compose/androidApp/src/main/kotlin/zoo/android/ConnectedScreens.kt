@@ -42,6 +42,12 @@ import zoo.phone.PhoneController
 import zoo.android.phone.CallVideoSurface
 import zoo.android.phone.rememberCallImage
 
+/** channelLinkDestination がエンコードした ID を、行と照合する前に一度だけ戻す。 */
+internal fun focusMessageId(path: String): String? {
+    val encoded = path.substringAfter("?message=", "").substringBefore('&')
+    return runCatching { encoded.decodeURLPart() }.getOrNull()?.takeIf { it.isNotBlank() }
+}
+
 /** 投稿やスレッドの親をIDで取得するときの試行回数。 */
 private const val MAX_FOCUS_FAILURES = 3
 
@@ -241,8 +247,8 @@ internal fun ConnectedScreens(
     val posts = state.home.posts.map { state.entry(it, usersById) }
     val encrypted = channel?.let { session.isEncryptedChannel(it.text("id")) } == true
     var focusFailed by remember(messageTable, env.path) { mutableStateOf(false) }
-    val focusMessage = env.path.substringAfter("?message=", "").substringBefore('&').takeIf {
-        it.isNotBlank() && !focusFailed && rows.none { row -> row.text("id") == it && row.present("deleted_at") }
+    val focusMessage = remember(env.path) { focusMessageId(env.path) }?.takeIf {
+        !focusFailed && rows.none { row -> row.text("id") == it && row.present("deleted_at") }
     }
     val focusRequest = focusMessage?.let { env.path.substringAfter('?') }
     val mainPage = pageStates[PageScope.Main]
