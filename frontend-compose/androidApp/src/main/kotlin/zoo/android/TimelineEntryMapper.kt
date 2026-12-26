@@ -1,8 +1,22 @@
 package zoo.android
 
+import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonObject
 import zoo.*
 import zoo.android.ui.*
+
+private val interactionFields = setOf("reactions", "likes", "reposts", "reposted")
+
+internal fun postInteractionIndex(vararg feeds: List<Row>): Map<String, Row> = buildMap {
+    for (rows in feeds) for (row in rows) {
+        val post = row.nested("post").ifEmpty { row }
+        val display = row.nested("display").ifEmpty { post }
+        if (display.present("reposted") || display.present("reactions")) {
+            val id = post.text("id")
+            put(id, JsonObject(get(id).orEmpty() + display.filterKeys { it in interactionFields }))
+        }
+    }
+}
 
 internal class TimelineEntryMapper(
     private val base: String,
@@ -141,7 +155,7 @@ internal class TimelineEntryMapper(
             },
             editable = (writable || isPost) && data.text("user_id") == userId && !data.flag("remote"),
             canReact = writable || isPost,
-            reactionsKnown = !isPost || metadata["reactions"] is kotlinx.serialization.json.JsonArray,
+            reactionsKnown = !isPost || metadata["reactions"] is JsonArray,
             canQuoteRenote = isPost && canQuoteHomePost(data),
             canRepost = isPost && data.text("visibility") in setOf("public", "local", "unlisted"),
             reposted = if (isPost) metadata.text("reposted").toBooleanStrictOrNull() else false,
@@ -181,7 +195,7 @@ internal class TimelineEntryMapper(
             return ReplyParent(null)
         }
         // 親自身も返信の場合がある。タイムラインでは直近の一段だけを展開する。
-        val known = parentDisplay(id)?.filterKeys { it in setOf("reactions", "likes", "reposts", "reposted") }.orEmpty()
+        val known = parentDisplay(id)?.filterKeys { it in interactionFields }.orEmpty()
         return ReplyParent(entry(obj("post" to JsonObject(parent + known)), users, allowPreview = allowPreview,
             unknownAuthor = unknownAuthor, embeddedParent = true))
     }

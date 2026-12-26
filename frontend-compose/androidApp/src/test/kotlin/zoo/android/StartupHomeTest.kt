@@ -83,6 +83,20 @@ class StartupHomeTest {
     }
 
     @Test
+    fun parentUsesOnlyInteractionFieldsFromTheSameCachedPost() {
+        val mapper = TimelineEntryMapper("https://zoo.example", "me", { "" }, { "" }, mediaName = testMediaName)
+        val parent = obj("id" to "root", "content" to "新しい本文")
+        val reply = obj("id" to "reply", "visibility" to "public", "parent_id" to "root", "parent" to parent)
+        val rows = listOf(reply, obj("post" to obj("id" to "root", "content" to "古い本文"),
+            "display" to obj("reposted" to true, "reactions" to JsonArray(emptyList()))),
+            obj("id" to "other", "reposted" to false))
+        val item = assertNotNull(mapper.entry(reply, emptyMap(), parentDisplay = postInteractionIndex(rows)::get).replyTo?.post)
+        assertEquals("新しい本文", item.body)
+        assertEquals(true, item.reposted)
+        assertTrue(item.reactionsKnown)
+    }
+
+    @Test
     fun attachmentOnlyParentKeepsMediaAndFilesWithoutDuplicatingLinkedImages() {
         val mapper = TimelineEntryMapper("https://zoo.example", "user", { "" }, { "" }, mediaName = testMediaName)
         val imageId = "e3208ced-804b-4c90-8021-b01fbd27099b"

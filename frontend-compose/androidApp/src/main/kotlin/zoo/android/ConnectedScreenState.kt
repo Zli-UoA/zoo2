@@ -1040,15 +1040,7 @@ internal class ConnectedScreenState(
 
     // 一覧の行ごとに全投稿を探索しない。表示中の投稿に次いで、開いた詳細のキャッシュを使う。
     private val postDisplays by derivedStateOf {
-        buildMap<String, Row> {
-            for (rows in listOf(home.posts, profileTimeline?.posts.orEmpty(), postDetail)) {
-                for (row in rows) {
-                    val post = row.nested("post").ifEmpty { row }
-                    val display = row.nested("display").ifEmpty { post }
-                    if (display.present("reposted") || display.present("reactions")) put(post.text("id"), display)
-                }
-            }
-        }
+        postInteractionIndex(home.posts, profileTimeline?.posts.orEmpty(), postDetail)
     }
 
     private fun knownParentDisplay(id: String): Row? {
