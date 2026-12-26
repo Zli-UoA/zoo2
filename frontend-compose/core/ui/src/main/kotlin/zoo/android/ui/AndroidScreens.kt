@@ -2174,6 +2174,11 @@ private fun Timeline(
                 TimelineGroup(item, colors, showReplyContext, inheritedBringIntoView) { entry, position ->
                     val parent = position == TimelinePosition.Parent
                     val connected = position == TimelinePosition.Reply
+                    val replyLabel = if (connected) {
+                        val author = item.replyTo?.post?.author
+                        if (author == null) androidLabel("home.reply", "返信")
+                        else androidLabel("home.replyTo", "${author}さんに返信", "name" to author)
+                    } else null
                     // 親の通知は種類を区別できないので、両方の反応が見えてから既読にする。
                     val readable = !parent || ((entry.reactionCount != null || entry.reactions.isNotEmpty()) &&
                         entry.repostCount != null)
@@ -2194,6 +2199,7 @@ private fun Timeline(
                         Modifier.fillMaxWidth().testTag("timeline-entry-${entry.id}")
                             .then(if (showReplyContext && readable) postNoticeModifier(entry, noticeReads, scroll,
                                 headerOverlayHeight + noticeTopInset, menuTarget != null) else Modifier)
+                            .then(if (replyLabel != null) Modifier.semantics { stateDescription = replyLabel } else Modifier)
                             .then(if (sending || awaitingSync) Modifier.semantics {
                                 stateDescription = if (sending) sendingLabel else sentLabel
                             } else Modifier)

@@ -76,6 +76,8 @@ class IosParitySamplesTest {
             }
         }
         ui.onNodeWithText("投稿を表示できません").assertIsDisplayed().assertHasNoClickAction().performTouchInput { click() }
+        ui.onNodeWithTag("timeline-entry-m2").assert(
+            SemanticsMatcher.expectValue(SemanticsProperties.StateDescription, "みずきさんに返信"))
         capture("home-reply-context-light")
         ui.runOnIdle { dark = true }
         capture("home-reply-context-dark")
