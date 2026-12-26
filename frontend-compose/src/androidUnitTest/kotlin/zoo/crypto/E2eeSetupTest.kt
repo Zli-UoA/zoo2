@@ -67,6 +67,7 @@ class E2eeSetupTest {
     private inner class Device(name: String) {
         private var wrapping: SecretKey = KeyGenerator.getInstance("AES").apply { init(256) }.generateKey()
         private val files = CryptoStoreFiles(File(root, name), { wrapping }) {}
+        val stateFile get() = files.directory.resolve("state.json")
         var store: CryptoStore = openStore()
         val setup = E2eeSetup(server, ALICE, store = { store })
 
@@ -479,15 +480,24 @@ class E2eeSetupTest {
                 val snapshot = buildJsonObject { put("rows", JsonArray(listOf(root, reply))) }.toString()
                 val rows = decodeCachedMessageRows(snapshot)
                 val expected = listOf("会話の本文", "スレッドの返信")
-                assertEquals(List(2) { "e2ee.undecryptable.keyMissing" }, rows.map { reader.decrypt(it).notice })
-
                 assertEquals(BackupUploadResult.Done(1), sender.setup.uploadKeyBackup())
+                val initial = CompletableDeferred<List<DecryptedBody>>()
                 val displayed = async(start = CoroutineStart.UNDISPATCHED) {
-                    reader.changes.map { rows.map { reader.decrypt(it).body } }
-                        .first { bodies -> bodies.all { it != null } }
+                    reader.changes.map {
+                        rows.map { reader.decrypt(it) }.also { initial.complete(it) }
+                    }.first { results -> results.all { it.body != null } }
                 }
+                val missing = withTimeout(5_000) { initial.await() }
+                assertEquals(List(2) { "e2ee.undecryptable.keyMissing" }, missing.map { it.notice })
+                assertTrue(missing.all { it.body == null })
                 assertEquals(1, receiver.setup.importKeyBackup(reloadCompletedVersion = true))
-                assertEquals(expected, withTimeout(5_000) { displayed.await() })
+                assertEquals(expected, withTimeout(5_000) { displayed.await() }.map { it.body })
+
+                val saved = receiver.stateFile.readBytes()
+                val changes = receiver.store.changes.value
+                receiver.setup.importKeyBackup(reloadCompletedVersion = true)
+                assertTrue(saved.contentEquals(receiver.stateFile.readBytes()))
+                assertEquals(changes, receiver.store.changes.value)
 
                 val later = message("00000000-0000-4000-8000-0000000000d3", rootId, "復元後に届く返信")
                 assertEquals("復元後に届く返信", reader.decrypt(later).body)
@@ -497,12 +507,62 @@ class E2eeSetupTest {
                 assertIs<E2eeStatus.Unlocked>(receiver.setup.runStartupCheck())
                 val reopened = openReader()
                 assertEquals(expected, decodeCachedMessageRows(snapshot).map { reopened.decrypt(it).body })
-                assertEquals(2, server.backupReads)
+                assertEquals(3, server.backupReads)
             } finally {
                 lifetime.cancel()
                 http.close()
             }
         }
+    }
+
+    @Test
+    fun backupPageCanBeRetriedAfterSavingFails() = runBlocking<Unit> {
+        val sender = Device("sender")
+        val start = sender.setup.begin()
+        sender.setup.completeSetup(start.session, "t")
+        val receiver = Device("receiver")
+        receiver.setup.unlock(UnlockMethod.Recovery(start.recoveryKey)).session.close()
+        start.session.close()
+        receiveRoomKey(sender.store)
+        sender.setup.uploadKeyBackup()
+        val rows = server.backupRows.values.single()
+
+        val path = receiver.stateFile.toPath()
+        val backup = path.resolveSibling("state.previous")
+        Files.move(path, backup)
+        Files.createDirectory(path)
+        try {
+            assertFailsWith<IOException> { receiver.store.importBackupRows(rows) }
+            assertEquals(0, receiver.store.inboundSessionCount)
+        } finally {
+            Files.delete(path)
+            Files.move(backup, path)
+        }
+        assertEquals(1, receiver.store.importBackupRows(rows))
+        receiver.restart()
+        assertEquals(1, receiver.store.inboundSessionCount)
+    }
+
+    @Test
+    fun backupPageArrivingAfterTheLoginClosesDoesNotInstallKeys() = runBlocking<Unit> {
+        val sender = Device("sender")
+        val start = sender.setup.begin()
+        sender.setup.completeSetup(start.session, "t")
+        val receiver = Device("receiver")
+        receiver.setup.unlock(UnlockMethod.Recovery(start.recoveryKey)).session.close()
+        start.session.close()
+        receiveRoomKey(sender.store)
+        sender.setup.uploadKeyBackup()
+
+        server.backupPageOverride = {
+            receiver.restart()
+            buildJsonObject {
+                put("sessions", JsonArray(server.backupRows.values.single()))
+                put("next", JsonNull)
+            }
+        }
+        assertFailsWith<IllegalStateException> { receiver.setup.importKeyBackup(reloadCompletedVersion = true) }
+        assertEquals(0, receiver.store.inboundSessionCount)
     }
 
     @Test
