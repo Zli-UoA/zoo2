@@ -44,6 +44,36 @@ class IncomingShareTest {
         assertEquals(listOf(second, readable), recipient.incomingShare(intent)?.files)
     }
 
+    @Test @Config(sdk = [35])
+    fun directShareRequiresTheCurrentLoginAndJoinedChannelButKeepsThePayloadOnFallback() {
+        val account = ShareAccount("https://zoo.test", "me")
+        val store = PushBinding(app)
+        val binding = store.bind(account.server, account.userId)
+        val target = ConversationTarget(binding, java.util.UUID.randomUUID().toString())
+        store.syncConversations(binding, mapOf(target.channel to ConversationKind.Direct))
+        val intent = Intent(Intent.ACTION_SEND_MULTIPLE).setType("*/*")
+            .putParcelableArrayListExtra(Intent.EXTRA_STREAM, arrayListOf(second, readable))
+            .putExtra(Intent.EXTRA_SHORTCUT_ID, target.id)
+        val share = assertNotNull(recipient.incomingShare(intent))
+        assertEquals(target, share.target)
+        assertEquals(listOf(second, readable), share.files)
+        assertTrue(target.available(app, account))
+        assertFalse(target.available(app, account.copy(server = "https://other.test")))
+        val text = Intent(Intent.ACTION_SEND).putExtra(Intent.EXTRA_TEXT, "共有")
+        fun receive(id: String) = assertNotNull(recipient.incomingShare(text.putExtra(Intent.EXTRA_SHORTCUT_ID, id)))
+        assertEquals(target, receive(target.id).target)
+        assertNull(receive(target.id + ":extra").target)
+        store.syncConversations(binding, emptyMap())
+        assertNull(receive(target.id).target)
+        val next = store.bind(account.server, "other")
+        store.syncConversations(next, mapOf(target.channel to ConversationKind.Direct))
+        assertFalse(target.available(app, account))
+        assertNull(receive(target.id).target)
+        store.forgetAll()
+        assertNull(receive(ConversationTarget(next, target.channel).id).target)
+        assertEquals("共有", receive(target.id).text)
+    }
+
     @Test fun refusesUnreadableAndPrivateContent() {
         for (uri in listOf(Uri.parse("file:///private.jpg"), Uri.parse("content://photos.example/unreadable"),
             Uri.parse("content://${app.packageName}.files/private"))) {

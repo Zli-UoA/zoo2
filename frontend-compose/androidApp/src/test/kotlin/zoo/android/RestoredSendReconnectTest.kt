@@ -266,6 +266,18 @@ class RestoredSendReconnectTest {
         }
     }
 
+    @Test fun revokedDirectShareDoesNotChangeTheDraftOrNavigate() = runTest {
+        withState(recordingEngine(mutableListOf())) { _, state ->
+            val share = IncomingShare("共有した本文", emptyList())
+            assertNotNull(state.receiveShare(share, "room", room) { false })
+            assertEquals("", state.draftText("room"))
+            assertNull(state.navigation.channelId)
+            assertNull(state.receiveShare(share, "room", room) { true })
+            assertEquals("共有した本文", state.draftText("room"))
+            assertEquals("room", state.navigation.channelId)
+        }
+    }
+
     /** アプリが起動していないときに共有し、同期し終えた一覧で確かめた先が DM なら、共有した本文を端末に書かない。 */
     @Test fun sharedTextIntoAConfirmedDmIsNotPersisted() = runTest {
         val engine = MockEngine(MockEngineConfig().apply {

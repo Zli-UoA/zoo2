@@ -61,6 +61,7 @@ class ConversationBubblesTest {
                 // FCM omits privacy flags, even when the last synchronized channel was public.
                 assertEquals("Zoo", shortcut.shortLabel)
                 assertEquals(target.id, shortcut.id)
+                assertContains(shortcut.categories.orEmpty(), "works.zli.zoo.category.CONVERSATION")
                 assertEquals(shortcut.id, notice.shortcutId)
                 assertEquals(shortcut.locusId, notice.locusId)
                 val bubble = assertNotNull(notice.bubbleMetadata)
@@ -72,6 +73,27 @@ class ConversationBubblesTest {
             } else assertTrue(shortcuts.isEmpty())
             manager.cancelAll()
         }
+    }
+
+    @Test fun openingWithoutANotificationPublishesOneShortcutAndHidesSensitiveChanges() {
+        val channel = UUID.randomUUID().toString()
+        val account = ShareAccount("https://zoo.test", user)
+        val members = listOf(obj("channel_id" to channel, "user_id" to user))
+        fun open(vararg fields: Pair<String, Any?>) {
+            val row = obj("id" to channel, "channel_name" to "general", *fields)
+            store.syncConversations(binding, joinedConversations(listOf(row), members, user))
+            context.recordConversation(account, row, "general")
+        }
+        open()
+        assertEquals("general", shortcuts.single().shortLabel)
+        assertEquals(ConversationTarget(binding, channel).id, shortcuts.single().id)
+        assertEquals(0, shortcuts.single().rank)
+        open("is_nsfw" to true)
+        assertEquals("Zoo", shortcuts.single().shortLabel)
+        open("encrypted" to true)
+        assertEquals("Zoo", shortcuts.single().shortLabel)
+        open("deleted_at" to "2026-12-01")
+        assertTrue(shortcuts.isEmpty())
     }
 
     @Test fun sensitiveConversationsUseNeutralShortcutsAndRevocationInvalidatesOldLaunches() {
