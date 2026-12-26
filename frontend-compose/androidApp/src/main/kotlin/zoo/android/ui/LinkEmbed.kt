@@ -63,9 +63,9 @@ internal val disableDirectTransports = """
       const define = Object.defineProperty;
       const descriptor = Object.getOwnPropertyDescriptor;
       const apply = Reflect.apply;
-      const installed = new WeakSet();
-      const seen = installed.has.bind(installed);
-      const mark = installed.add.bind(installed);
+      // Parent and child document-start scripts have independent closures.
+      // Share the marker across same-origin realms, but not across navigations.
+      const installed = Symbol.for("zoo.embed.transports");
       // A page can call a parent's DOM method on a child's node, or vice versa.
       // Check the same-origin tree, regardless of which realm supplied the method.
       const root = globalThis;
@@ -83,8 +83,8 @@ internal val disableDirectTransports = """
         // Track the document, which is read-only and changes on navigation.
         let doc;
         try { doc = win.document; } catch { return false; } // Cross-origin frames run their own hook.
-        if (seen(doc)) return true;
-        mark(doc);
+        if (descriptor(doc, installed)) return true;
+        define(doc, installed, { value: true });
         const disabled = { value: undefined, writable: false, configurable: false };
         define(win, "RTCPeerConnection", disabled);
         define(win, "webkitRTCPeerConnection", disabled);
@@ -97,7 +97,7 @@ internal val disableDirectTransports = """
         const child = descriptor(frame, "contentWindow").get;
         for (const name of ["contentWindow", "contentDocument"]) {
           const get = descriptor(frame, name).get;
-          define(frame, name, { configurable: false, get() {
+          define(frame, name, { get() {
             const nested = apply(child, this, []);
             if (nested) restrict(nested);
             return apply(get, this, []);
@@ -105,9 +105,11 @@ internal val disableDirectTransports = """
         }
         function wrap(proto, ...methods) {
           for (const name of methods) {
-            const original = proto[name];
+            const original = descriptor(proto, name)?.value;
             if (!original) continue;
-            define(proto, name, { writable: false, configurable: false, value: function(...args) {
+            // Preserve the native descriptor flags so players can override
+            // methods on individual elements, including in strict mode.
+            define(proto, name, { value: function(...args) {
               try { return apply(original, this, args); } finally { lockChildren(); }
             }});
           }
@@ -125,7 +127,7 @@ internal val disableDirectTransports = """
         wrap(win.ShadowRoot.prototype, "setHTMLUnsafe");
         function wrapSetter(proto, name) {
           const setter = descriptor(proto, name).set;
-          define(proto, name, { configurable: false, set(value) {
+          define(proto, name, { set(value) {
             try { apply(setter, this, [value]); } finally { lockChildren(); }
           }});
         }

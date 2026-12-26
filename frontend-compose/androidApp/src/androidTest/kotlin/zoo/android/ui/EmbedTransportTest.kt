@@ -17,8 +17,38 @@ import org.junit.Test
 import zoo.EMBED_CSP
 
 class EmbedTransportTest {
-    @SuppressLint("SetJavaScriptEnabled")
     @Test fun locksIndexedBlankFramesBeforeInsertionReturnsAndBlocksBlobWorkers() {
+        assertEquals("result:locked,blocked", runPage(page))
+    }
+
+    @Test fun sameOriginChildKeepsItsHooksAndAllowsPlayerOverrides() {
+        // The wrapper can load the child. The child has its own document-start
+        // invocation and records the hook before the parent scans it.
+        val wrapper = """
+            <!doctype html><body><script>
+            'use strict';
+            window.onerror = message => document.title = 'result:' + message;
+            const frame = document.createElement('iframe');
+            frame.onload = () => {
+              const child = frame.contentWindow;
+              if (child.Node.prototype.appendChild !== child.originalHook) throw Error('hook replaced');
+              const el = child.document.createElement('div');
+              const append = el.appendChild;
+              let calls = 0;
+              el.appendChild = function(node) { calls++; return append.call(this, node); };
+              el.appendChild(child.document.createElement('span'));
+              document.title = 'result:' + calls + ',' + el.childElementCount;
+            };
+            frame.src = '/child';
+            document.body.appendChild(frame);
+            </script>
+        """.trimIndent()
+        val child = "<!doctype html><script>window.originalHook = Node.prototype.appendChild;</script>"
+        assertEquals("result:1,1", runPage(wrapper, child))
+    }
+
+    @SuppressLint("SetJavaScriptEnabled")
+    private fun runPage(html: String, child: String? = null): String? {
         val instrumentation = InstrumentationRegistry.getInstrumentation()
         val results = ArrayBlockingQueue<String>(1)
         lateinit var view: WebView
@@ -29,9 +59,13 @@ class EmbedTransportTest {
                 settings.blockNetworkLoads = true
                 WebViewCompat.addDocumentStartJavaScript(this, disableDirectTransports, setOf("*"))
                 webViewClient = object : WebViewClient() {
-                    override fun shouldInterceptRequest(view: WebView, request: WebResourceRequest) =
-                        WebResourceResponse("text/html", "UTF-8", 200, "OK",
-                            mapOf("Content-Security-Policy" to EMBED_CSP), page.byteInputStream())
+                    override fun shouldInterceptRequest(view: WebView, request: WebResourceRequest): WebResourceResponse {
+                        val wrapper = child != null && request.isForMainFrame
+                        val headers = if (wrapper) emptyMap() else mapOf("Content-Security-Policy" to EMBED_CSP)
+                        val content = if (request.isForMainFrame) html else child.orEmpty()
+                        return WebResourceResponse("text/html", "UTF-8", 200, "OK",
+                            headers, content.byteInputStream())
+                    }
                 }
                 webChromeClient = object : WebChromeClient() {
                     override fun onReceivedTitle(view: WebView, title: String) {
@@ -42,7 +76,7 @@ class EmbedTransportTest {
             }
         }
         try {
-            assertEquals("result:locked,blocked", results.poll(15, TimeUnit.SECONDS))
+            return results.poll(15, TimeUnit.SECONDS)
         } finally {
             instrumentation.runOnMainSync { view.destroy() }
         }
