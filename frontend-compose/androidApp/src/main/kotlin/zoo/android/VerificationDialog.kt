@@ -1,5 +1,6 @@
 package zoo.android
 
+import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.*
@@ -53,23 +54,29 @@ internal fun cancelledKey(code: String, byUs: Boolean): String = when (code) {
  * 終わった検証は、閉じるまで結果を出す。
  */
 @Composable
-internal fun VerificationHost(session: Session, platform: AndroidPlatform) {
+internal fun VerificationHost(session: Session, platform: AndroidPlatform, entry: SasEntry) {
     val controller = platform.e2ee?.sas ?: return
-    val entries by controller.entries.collectAsState()
-    val entry = entries.firstOrNull() ?: return
     val scope = rememberCoroutineScope()
     val users by session.repo.users.rows.collectAsState()
     val name = users.firstOrNull { it.text("id") == entry.view.theirUserId }?.let(::author)?.ifBlank { null }
         ?: entry.view.theirUserId
     AndroidShellColors(platform) { colors ->
-        ZooDialogSurface(
-            colors,
-            onDismissRequest = {},
-            properties = DialogProperties(dismissOnBackPress = false, dismissOnClickOutside = false, usePlatformDefaultWidth = false),
-        ) {
+        VerificationDialog(colors) {
             VerificationContent(entry, name, colors, session::t, controller, scope)
         }
     }
+}
+
+@Composable
+internal fun VerificationDialog(colors: AndroidColors, content: @Composable () -> Unit) {
+    // ダイアログの表示中は、Activity に届いた戻る操作でも背後の画面を閉じない。
+    BackHandler {}
+    ZooDialogSurface(
+        colors,
+        onDismissRequest = {},
+        properties = DialogProperties(dismissOnBackPress = false, dismissOnClickOutside = false, usePlatformDefaultWidth = false),
+        content = content,
+    )
 }
 
 @Composable

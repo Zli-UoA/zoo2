@@ -513,7 +513,7 @@ internal class AndroidNotifications(
     // FCM callbacks run off the main thread. Keep image refreshes from posting a removed row again.
     fun dismissRead(user: String, binding: String, ids: Set<String>) {
         app.scope.launch {
-            if (closed || user != app.config.userId || !PushBinding(context).matches(binding, user)) return@launch
+            if (closed || user != app.config.userId || !push.matches(binding, user)) return@launch
             ids.filter { it in shown }.forEach { dismiss(it, refreshSummary = false) }
             updateSummaries()
         }

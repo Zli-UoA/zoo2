@@ -32,6 +32,7 @@
     </queries>
     <application
         android:name="zoo.android.ZooApplication"
+        android:enableOnBackInvokedCallback="true"
         android:label="Zoo"
         android:icon="@mipmap/zoo_launcher"
         android:roundIcon="@mipmap/zoo_launcher"
