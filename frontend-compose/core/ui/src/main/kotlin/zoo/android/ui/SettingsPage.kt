@@ -23,6 +23,7 @@ sealed interface SettingsEntry {
     val id: String
     val title: String
 
+    data class Action(override val id: String, override val title: String, val icon: UiIcon = UiIcon.Close) : SettingsEntry
     data class Destination(override val id: String, override val title: String, val value: String? = null) : SettingsEntry
     data class Choice(override val id: String, override val title: String, val selected: Boolean, val description: String? = null) : SettingsEntry
     data class Information(override val id: String, override val title: String) : SettingsEntry
@@ -44,8 +45,8 @@ fun SettingsPage(
         Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(vertical = 16.dp),
         verticalArrangement = Arrangement.spacedBy(24.dp),
     ) {
-        sessionActions?.invoke()
         for (group in groups) key(group.title) { SettingsGroupColumn(group, colors, open, toggle) }
+        sessionActions?.invoke()
     }
 }
 
@@ -73,13 +74,18 @@ internal fun SettingsGroupColumn(
 }
 
 @Composable
-private fun SettingsRow(
+private fun ColumnScope.SettingsRow(
     entry: SettingsEntry,
     colors: AndroidColors,
     open: (String) -> Unit,
     toggle: (String, Boolean) -> Unit,
 ) {
     val action = when (entry) {
+        is SettingsEntry.Action -> {
+            TextAction(entry.title, colors, style = TextActionStyle.Destructive,
+                modifier = Modifier.align(Alignment.CenterHorizontally), icon = entry.icon) { open(entry.id) }
+            return
+        }
         is SettingsEntry.Information -> Modifier
         is SettingsEntry.Choice -> Modifier.selectable(entry.selected, role = Role.RadioButton) { open(entry.id) }
         is SettingsEntry.Destination -> Modifier.clickable(role = Role.Button) { open(entry.id) }
@@ -93,7 +99,7 @@ private fun SettingsRow(
     }
     LabeledRow(entry.title, detail, colors, action) {
         when (entry) {
-            is SettingsEntry.Information -> Unit
+            is SettingsEntry.Action, is SettingsEntry.Information -> Unit
             is SettingsEntry.Choice -> if (entry.selected) UiGlyph(UiIcon.Check, colors.foreground, iconSize = AndroidControlSize.inlineIcon)
             is SettingsEntry.Destination -> UiGlyph(UiIcon.Next, colors.secondary, iconSize = AndroidControlSize.inlineIcon)
             is SettingsEntry.Toggle -> SettingsSwitch(checked = entry.enabled, onCheckedChange = null)

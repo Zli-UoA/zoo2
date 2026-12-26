@@ -318,10 +318,11 @@ test("OIDC PKCE ログイン後に API と Shape が Bearer で通る", async ({
     .click();
   await expect(page.locator("html")).not.toHaveClass(/dark/);
 
-  // 別ユーザーへ切り替えてログアウト（ログアウトは設定画面の一般タブにある） → 再ログインする。
+  // 別ユーザーへ切り替えてログアウト（ログアウトは設定画面の「アカウントとプロフィール」にある） → 再ログインする。
   await page.request.post(`${mockIdpOrigin}/__mock/user`, {
     data: { sub: "user-b", preferredUsername: "bee", name: "Bee", email: "bee@example.com" },
   });
+  await page.getByRole("tab", { name: "アカウントとプロフィール" }).click();
   await page.getByRole("button", { name: "ログアウト" }).click();
   // AuthGate may render the logged-out state before the IdP redirect finishes.
   // Wait for the post-logout redirect itself so this still verifies its state parameter.

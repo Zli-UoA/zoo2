@@ -35,7 +35,7 @@ internal object ThemeTopics : ReadResource<Unit, TopicRegistry>("theme-topics", 
 
 /** アカウントを画面へ公開する前に IO 上で開き、接続後もこのまま引き継ぐ。 */
 internal class AccountFolders(context: Context, val account: ShareAccount) {
-    private val store = AccountReadStore.process.open(context, account)
+    val store = AccountReadStore.process.open(context, account)
     val registry = store.entry(ThemeTopics, Unit)
     fun logout() = AccountReadStore.process.logout(store)
     val topics get() = registry.value?.topics.orEmpty()

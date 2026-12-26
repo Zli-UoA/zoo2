@@ -21,7 +21,9 @@ fn display_name(value: &str) -> Result<&str, AppError> {
 pub async fn read(state: Context, user: Viewer) -> Result<Value, AppError> {
     let mut db = state.db.clone();
     let mut tx = db.transaction().await?;
-    Ok(one(&mut tx,"SELECT json_build_object('display_name',COALESCE(p.display_name,''),'default_display_name',u.display_name,'summary',COALESCE(p.summary,''))::text FROM users u LEFT JOIN apub_profiles p ON p.user_id=u.id WHERE u.id=$1",&[&user.id]).await?)
+    let mut profile = one(&mut tx,"SELECT json_build_object('display_name',COALESCE(p.display_name,''),'default_display_name',u.display_name,'summary',COALESCE(p.summary,''))::text FROM users u LEFT JOIN apub_profiles p ON p.user_id=u.id WHERE u.id=$1",&[&user.id]).await?;
+    profile["federation_enabled"] = Value::Bool(base_url().is_ok());
+    Ok(profile)
 }
 pub async fn update(state: Context, user: Viewer, input: ProfileInput) -> Result<Value, AppError> {
     let name = display_name(&input.display_name)?;

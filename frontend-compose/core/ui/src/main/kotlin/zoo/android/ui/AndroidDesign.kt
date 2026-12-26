@@ -90,6 +90,12 @@ internal object CompletionDesign {
     val maxHeight = 192.dp
 }
 
+object SettingsDesign {
+    val inset = 16.dp
+    val gap = 12.dp
+    val actionGap = 8.dp
+}
+
 internal object SettingsSwitchDesign {
     val width = 52.dp
     val height = 32.dp

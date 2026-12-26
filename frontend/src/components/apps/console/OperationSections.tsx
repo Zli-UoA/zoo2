@@ -334,7 +334,7 @@ export function InstallSection(props: SectionProps) {
     <>
       <SettingsSection
         title={t("appConsole.install.approval")}
-        description={t("appConsole.install.approvalHelp")}
+        description={`${t("settings.scopeWorkspace")} · ${t("appConsole.install.approvalHelp")}`}
       >
         <p className="text-sm">
           {t(`apps.status.${detail.status}`)}

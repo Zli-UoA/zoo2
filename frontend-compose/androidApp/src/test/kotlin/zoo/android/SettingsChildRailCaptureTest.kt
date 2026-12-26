@@ -166,10 +166,10 @@ class SettingsChildRailCaptureTest {
         val phone = AndroidPhoneHost(activity, session, http) {}
         val state = ConnectedScreenState(session, platform, phone.controller)
         try {
-            val groups = state.settings(platform.env, null)
+            val groups = state.category("account", platform.env, null)!!.groups
             val profile = groups.first().entries.map { it.title }
-            assertEquals("Profile", groups.first().title)
-            assertEquals(listOf("Edit profile", "Edit name and icon", "View public page"), profile)
+            assertEquals("Account", groups.first().title)
+            assertEquals(listOf("Edit name and icon", "Edit profile", "View public page"), profile)
             val nodes = render("settings-profile-rows-en-light") {
                 SessionTranslation(session) {
                     zoo.android.ui.AndroidScreens(zoo.android.ui.AndroidScreen.Settings(groups), false, true,
@@ -179,7 +179,7 @@ class SettingsChildRailCaptureTest {
             assertTrue(nodes.none { node -> node.config.getOrNull(SemanticsProperties.Text)?.any {
                 it.text == "名前・アイコンを編集" || it.text == "公開ページを見る" || it.text == "プロフィール" } == true })
             // グループの見出しも表示言語にする。
-            assertTrue(nodes.any { node -> node.config.getOrNull(SemanticsProperties.Text)?.any { it.text == "Profile" } == true })
+            assertTrue(nodes.any { node -> node.config.getOrNull(SemanticsProperties.Text)?.any { it.text == "Account" } == true })
             val editor = render("public-profile-edit-en-light") {
                 SessionTranslation(session) {
                     zoo.android.ui.AndroidScreens(zoo.android.ui.AndroidScreen.EditChannel(session.t("activitypubSettings.editProfile"),
@@ -231,7 +231,7 @@ class SettingsChildRailCaptureTest {
             assertEquals(session.t("language.system"), system.title)
             assertEquals(deviceName, system.description)
             assertEquals(listOf("locale:system"), selected())
-            assertEquals(session.t("language.system"), state.settings(platform.env, null)
+            assertEquals(session.t("language.system"), state.category("display", platform.env, null)!!.groups
                 .flatMap { it.entries }.filterIsInstance<zoo.android.ui.SettingsEntry.Destination>().single { it.id == "language" }.value)
             val nodes = render(capture) {
                 SessionTranslation(session) {
@@ -289,7 +289,7 @@ class SettingsChildRailCaptureTest {
         val session = Session(Repository(config, transport, http, scope, synchronize = false), scope, platform.env)
         val phone = AndroidPhoneHost(activity, session, http) {}
         val state = ConnectedScreenState(session, platform, phone.controller)
-        fun themeValue() = state.settings(platform.env, null).flatMap { it.entries }
+        fun themeValue() = state.category("display", platform.env, null)!!.groups.flatMap { it.entries }
             .filterIsInstance<zoo.android.ui.SettingsEntry.Destination>().single { it.id == "theme" }.value
         fun pickerTitle(theme: String): String {
             state.overlay = "theme"
@@ -311,7 +311,7 @@ class SettingsChildRailCaptureTest {
             state.overlay = null
             val nodes = render(capture) {
                 SessionTranslation(session) {
-                    zoo.android.ui.AndroidScreens(zoo.android.ui.AndroidScreen.Settings(state.settings(platform.env, null)), true, true,
+                    zoo.android.ui.AndroidScreens(zoo.android.ui.AndroidScreen.Settings(state.category("display", platform.env, null)!!.groups), true, true,
                         dispatch = {}, language = locale) { _, _ -> }
                 }
             }

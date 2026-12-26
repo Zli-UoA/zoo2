@@ -130,7 +130,11 @@ export function ActivityPubProfile({
               </span>
             ) : null}
             {!account.remote && currentUserId === account.id ? (
-              <Link to="/settings" search={{ tab: "activitypub" }} className="text-sm text-link">
+              <Link
+                to="/settings"
+                search={{ tab: "account", section: "activitypub" }}
+                className="text-sm text-link"
+              >
                 {t("activitypubSettings.editProfile")}
               </Link>
             ) : null}

@@ -388,16 +388,23 @@ class PredictiveBackTest {
                         navigation = navigation, homeScroll = home, shareList = share)
                 }
             }
+            ui.onNodeWithText(session.t("settings.administration")).assertDoesNotExist()
+            ui.onNodeWithText(session.t("settings.display")).performClick()
             ui.onNodeWithText(session.t("theme.title")).performClick()
-            ui.onNodeWithText(session.t("settings.appearance")).assertDoesNotExist()
+            ui.onNodeWithText(session.t("settings.appearance"), substring = true).assertDoesNotExist()
             fun choiceLeft() = ui.onNodeWithText(session.t("theme.dark")).fetchSemanticsNode().boundsInRoot.left
             val initial = choiceLeft()
             swipe(0.6f)
             assertTrue(choiceLeft() > initial)
             capture("settings-light")
+            ui.runOnIdle { dispatcher.dispatchOnBackCancelled() }
+            assertEquals(initial, choiceLeft())
+            swipe(0.6f)
             ui.runOnIdle { dispatcher.onBackPressed() }
-            ui.onNodeWithText(session.t("settings.appearance")).assertIsDisplayed()
+            ui.onNodeWithText(session.t("settings.appearance"), substring = true).assertIsDisplayed()
             assertEquals("/settings", navigation.current.path)
+            ui.runOnIdle { dispatcher.onBackPressed() }
+            ui.onNodeWithText(session.t("settings.personal")).assertIsDisplayed()
             ui.runOnIdle { dispatcher.onBackPressed() }
             ui.runOnIdle {
                 assertEquals("/home", navigation.current.path)
