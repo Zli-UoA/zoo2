@@ -82,7 +82,7 @@ class ConversationBubblesTest {
         fun open(vararg fields: Pair<String, Any?>) {
             val row = obj("id" to channel, "channel_name" to "general", *fields)
             store.syncConversations(binding, joinedConversations(listOf(row), members, user))
-            context.recordConversation(account, row, "general")
+            context.recordConversation(account, row, "general", hidden = false)
         }
         open()
         assertEquals("general", shortcuts.single().shortLabel)

@@ -902,7 +902,10 @@ internal fun ConnectedScreens(
             .first { (rooms, members) -> rooms != null && members != null }
         val room = rooms.orEmpty().find { it.text("id") == channelId } ?: return@LaunchedEffect
         if (room == channel && shareChannelAvailable(room, members.orEmpty(), session.config.userId)) {
-            context.recordConversation(ShareAccount(session.config.apiBaseUrl, session.config.userId), room, conversationTitle)
+            session.encryptionRecords().collect { records ->
+                context.recordConversation(ShareAccount(session.config.apiBaseUrl, session.config.userId), room,
+                    conversationTitle, hidden = session.hideConversation(channelId, records))
+            }
         }
     }
     fun homeScreen() = AndroidScreen.Home(state.withOutgoing("/home", posts, newestFirst = true), state.home.timeline, state.home.canLoadOlder,

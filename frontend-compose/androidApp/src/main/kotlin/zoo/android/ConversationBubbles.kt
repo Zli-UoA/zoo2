@@ -81,8 +81,11 @@ private fun Context.conversationShortcut(target: ConversationTarget, intent: Int
         .setCategories(setOf(SHARE_CATEGORY)).setRank(0)
         .setLongLived(true).setLocusId(LocusIdCompat(target.id)).build()
 
+internal fun Session.hideConversation(channelId: String, records: EncryptionRecords): Boolean =
+    records != EncryptionRecords.Loaded || isEncryptedChannel(channelId)
+
 /** Include conversations opened without receiving a notification. Keep a synchronized DM avatar. */
-internal fun Context.recordConversation(account: ShareAccount, channel: Row, title: String) {
+internal fun Context.recordConversation(account: ShareAccount, channel: Row, title: String, hidden: Boolean) {
     if (Build.VERSION.SDK_INT < 30) return
     synchronized(PushBinding.lock) {
         val store = PushBinding(this)
@@ -90,10 +93,10 @@ internal fun Context.recordConversation(account: ShareAccount, channel: Row, tit
         val target = ConversationTarget(binding, channel.text("id"))
         val kind = store.conversation(target) ?: return
         if (kind != channel.conversationKind()) return
-        val label = if (kind == ConversationKind.Hidden) "Zoo" else title.ifBlank { "Zoo" }.take(120)
+        val label = if (hidden || kind == ConversationKind.Hidden) "Zoo" else title.ifBlank { "Zoo" }.take(120)
         runCatching {
             val current = getSystemService(ShortcutManager::class.java).dynamicShortcuts.find { it.id == target.id }
-            if (current != null && current.isEnabled && current.shortLabel == label && current.categories?.contains(SHARE_CATEGORY) == true) {
+            if (!hidden && current != null && current.isEnabled && current.shortLabel == label && current.categories?.contains(SHARE_CATEGORY) == true) {
                 ShortcutManagerCompat.reportShortcutUsed(this, target.id)
             } else {
                 val shortcut = conversationShortcut(target, target.intent(this), label, adaptiveIcon(null))
