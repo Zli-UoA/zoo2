@@ -12,6 +12,10 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.test.assertIsDisplayed
+import androidx.compose.ui.test.onNodeWithContentDescription
+import androidx.compose.ui.test.onRoot
+import androidx.compose.ui.test.performTouchInput
+import androidx.compose.ui.test.click
 import androidx.compose.ui.test.junit4.v2.createEmptyComposeRule
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
@@ -62,9 +66,9 @@ class PredictiveBackTest {
         controller.pause().stop().destroy()
     }
 
-    private fun swipe(progress: Float) = ui.runOnIdle {
-        dispatcher.dispatchOnBackStarted(BackEventCompat(0f, 0f, 0f, BackEventCompat.EDGE_LEFT))
-        dispatcher.dispatchOnBackProgressed(BackEventCompat(100f, 0f, progress, BackEventCompat.EDGE_LEFT))
+    private fun swipe(progress: Float, edge: Int = BackEventCompat.EDGE_LEFT) = ui.runOnIdle {
+        dispatcher.dispatchOnBackStarted(BackEventCompat(0f, 0f, 0f, edge))
+        dispatcher.dispatchOnBackProgressed(BackEventCompat(100f, 0f, progress, edge))
     }
 
     private fun capture(name: String) = ui.runOnIdle {
@@ -139,7 +143,7 @@ class PredictiveBackTest {
             AndroidScreens(if (navigation.thread != null) thread else parent, dark = true, foreground = true,
                 dispatch = {}, backGesture = gesture, backPreview = { parent }) { _, _ -> }
         }
-        fun left() = ui.onNodeWithText("# Team").fetchSemanticsNode().boundsInRoot.left
+        fun left() = ui.onNodeWithText("# Team", useUnmergedTree = true).fetchSemanticsNode().boundsInRoot.left
         val origin = left()
         swipe(0.25f)
         val early = left()
@@ -151,10 +155,52 @@ class PredictiveBackTest {
         assertEquals(origin, left())
         assertEquals("root", navigation.thread)
         swipe(0.6f)
-        ui.runOnIdle { dispatcher.onBackPressed() }
+        val released = left()
+        ui.mainClock.autoAdvance = false
+        try {
+            ui.runOnIdle { dispatcher.onBackPressed() }
+            ui.mainClock.advanceTimeByFrame()
+            assertEquals(released, left(), 1f)
+            ui.mainClock.advanceTimeBy(48)
+            assertTrue(left() > released)
+        } finally {
+            ui.mainClock.autoAdvance = true
+        }
         ui.onNodeWithText("# Team").assertDoesNotExist()
         ui.onNodeWithText("Team", substring = true).assertIsDisplayed()
         ui.runOnIdle { assertFalse(dispatcher.hasEnabledCallbacks()) }
+    }
+
+    @Test fun exitingThreadCannotSendTheParentDraft() {
+        val navigation = NavigationHistory("/channels/team").apply { thread = "root" }
+        val root = TimelineItem("root", "Alice", "Hello", "12:00")
+        val parent = AndroidScreen.Conversation("team", "Team", "", listOf(root), InputState("親の下書き"))
+        val thread = AndroidScreen.Thread("Team", root, emptyList(), InputState("返信の下書き"))
+        val sent = mutableListOf<String?>()
+        activity.setContent {
+            val gesture = ScreenBackHandler(navigation, null, false, false, false) { navigation.thread = null }
+            AndroidScreens(if (navigation.thread == null) parent else thread, false, true, {
+                if (it == AndroidUiAction.UseInputTool(InputTool.Send)) sent.add(navigation.thread)
+            }, backGesture = gesture, backPreview = { parent }) { _, _ -> }
+        }
+        ui.runOnIdle {
+            dispatcher.dispatchOnBackStarted(BackEventCompat(720f, 0f, 0f, BackEventCompat.EDGE_RIGHT))
+            dispatcher.dispatchOnBackProgressed(BackEventCompat(500f, 0f, 0.6f, BackEventCompat.EDGE_RIGHT))
+        }
+        val button = ui.onNodeWithContentDescription("送信").fetchSemanticsNode().boundsInRoot.center
+        ui.mainClock.autoAdvance = false
+        try {
+            ui.runOnIdle { dispatcher.onBackPressed() }
+            ui.mainClock.advanceTimeByFrame()
+            assertNull(navigation.thread)
+            ui.onRoot().performTouchInput { click(button) }
+            ui.onNodeWithText("返信の下書き").assertDoesNotExist()
+            assertTrue(sent.isEmpty())
+        } finally {
+            ui.mainClock.autoAdvance = true
+        }
+        ui.onNodeWithContentDescription("送信").performClick()
+        assertEquals(listOf<String?>(null), sent)
     }
 
     @Test fun commitRestoresTheScrolledConversation() = returnToScrolledConversation(cancelFirst = false)
@@ -165,7 +211,7 @@ class PredictiveBackTest {
         val navigation = NavigationHistory("/channels/team?message=m3")
         val entries = (1..50).map { TimelineItem("m$it", "Alice", "message $it", "12:00") }
         var conversation by mutableStateOf(AndroidScreen.Conversation("team", "Team", "", entries, InputState(), focusMessage = "m3"))
-        val thread = AndroidScreen.Thread("Team", entries[29], emptyList(), InputState())
+        val thread = AndroidScreen.Thread("Team", entries[28], emptyList(), InputState())
         activity.setContent {
             val gesture = ScreenBackHandler(navigation, null, false, false, false) { navigation.thread = null }
             AndroidScreens(if (navigation.thread == null) conversation else thread, dark = false, foreground = true,
@@ -174,12 +220,15 @@ class PredictiveBackTest {
         ui.onNodeWithTag("conversation-timeline").performScrollToNode(hasText("message 30"))
         fun top() = ui.onNodeWithText("message 30").fetchSemanticsNode().boundsInRoot.top
         val before = top()
-        ui.runOnIdle { navigation.thread = "m30" }
+        ui.runOnIdle { navigation.thread = "m29" }
         ui.onNodeWithText("# Team").assertIsDisplayed()
         fun threadLeft() = ui.onNodeWithText("# Team").fetchSemanticsNode().boundsInRoot.left
         val initial = threadLeft()
         swipe(0.75f)
         assertTrue(threadLeft() > initial)
+        val previewTop = ui.onNodeWithText("message 30", useUnmergedTree = true)
+            .fetchSemanticsNode().boundsInRoot.top
+        assertEquals(before, previewTop)
         if (cancelFirst) {
             ui.runOnIdle { dispatcher.dispatchOnBackCancelled() }
             ui.onNodeWithText("# Team").assertIsDisplayed()
@@ -231,6 +280,60 @@ class PredictiveBackTest {
             assertEquals(12, scroll.firstVisibleItemScrollOffset)
             dispatcher.dispatchOnBackCancelled()
         }
+    }
+
+    @Test
+    @Config(qualifiers = "ja-rJP-w1024dp-h768dp-xhdpi")
+    fun searchPreviewUsesTheSameWidthAsTheRestoredPage() {
+        val navigation = NavigationHistory("/search").apply { navigate("/channels/team") }
+        val search = AndroidScreen.Search(SearchScreenState("report", "report", GlobalSearchType.All,
+            results = listOf(SearchResultItem("m1", "Alice", "Report", "12:00", "Other")), loaded = true))
+        val conversation = AndroidScreen.Conversation("team", "Team", "", emptyList(), InputState())
+        val sidebar = AndroidScreen.Channels(emptyList())
+        activity.setContent {
+            val gesture = ScreenBackHandler(navigation, null, false, false, false) { navigation.back() }
+            AndroidScreens(if (navigation.canGoBack) conversation else search, false, true, {},
+                sidebar = sidebar.takeIf { navigation.canGoBack }, backGesture = gesture, backPreview = { search }) { _, _ -> }
+        }
+        ui.onNodeWithTag("channel-list-pane").assertIsDisplayed()
+        swipe(0.6f)
+        fun bounds() = ui.onNodeWithTag("global-search-results", useUnmergedTree = true).fetchSemanticsNode().boundsInRoot
+        val preview = bounds()
+        assertContinuesAfterRelease("Team", movingRight = true)
+        assertEquals(bounds(), preview)
+    }
+
+    @Test
+    @Config(qualifiers = "ja-rJP-w720dp-h768dp-xhdpi")
+    fun channelSettingsContinueSlidingAfterRelease() {
+        val navigation = NavigationHistory("/channels/team")
+        val conversation = AndroidScreen.Conversation("team", "Team", "", emptyList(), InputState())
+        var settings by mutableStateOf(true)
+        activity.setContent {
+            val gesture = ScreenBackHandler(navigation, if (settings) "channel-settings" else null,
+                false, false, false) { settings = false }
+            AndroidScreens(if (settings) AndroidScreen.ChannelSettings("Details", emptyList()) else conversation,
+                false, true, {}, backGesture = gesture, backPreview = { conversation }) { _, _ -> }
+        }
+        swipe(0.6f, BackEventCompat.EDGE_RIGHT)
+        assertContinuesAfterRelease("Details", movingRight = false)
+        ui.onNodeWithText("Team").assertIsDisplayed()
+    }
+
+    private fun assertContinuesAfterRelease(title: String, movingRight: Boolean) {
+        fun left() = ui.onNodeWithText(title, useUnmergedTree = true).fetchSemanticsNode().positionInRoot.x
+        val released = left()
+        ui.mainClock.autoAdvance = false
+        try {
+            ui.runOnIdle { dispatcher.onBackPressed() }
+            ui.mainClock.advanceTimeByFrame()
+            assertEquals(released, left(), 1f)
+            ui.mainClock.advanceTimeBy(32)
+            assertTrue(if (movingRight) left() > released else left() < released)
+        } finally {
+            ui.mainClock.autoAdvance = true
+        }
+        ui.onNodeWithText(title, useUnmergedTree = true).assertDoesNotExist()
     }
 
     @Test fun committingThePreviewReturnsToTheSameSearchResult() {

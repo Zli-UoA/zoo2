@@ -100,6 +100,31 @@ class ConversationScrollTest {
     }
 
     @Test
+    fun firstArrowSelectsTheFirstOrLastMentionFromTwoMatches() {
+        val names = setOf("alice", "alicia")
+        val people = MentionCandidates(names.map { zoo.obj("id" to it, "user_name" to it) }, names)
+        var draft by mutableStateOf(InputState(mentionCandidates = people))
+        ui.setContent {
+            ConversationInput(draft, AndroidColors(false), textChanged = { draft = draft.copy(text = it) },
+                onSelection = { draft = draft.copy(selection = it) }, onTool = {})
+        }
+        val field = ui.onNode(hasSetTextAction())
+        field.performTextInput("@al")
+        ui.waitUntil(5_000) { ui.onAllNodesWithText("@alicia").fetchSemanticsNodes().isNotEmpty() }
+        ui.onNodeWithText("@alice").assertIsNotSelected()
+        field.performKeyInput { pressKey(Key.DirectionDown) }
+        ui.onNodeWithText("@alice").assertIsSelected()
+
+        field.performTextInput("i")
+        ui.onNodeWithText("@alice").assertIsNotSelected()
+        ui.onNodeWithText("@alicia").assertIsNotSelected()
+        field.performKeyInput { pressKey(Key.DirectionUp) }
+        ui.onNodeWithText("@alicia").assertIsSelected()
+        field.performKeyInput { pressKey(Key.Enter) }
+        ui.runOnIdle { assertEquals("@alicia ", draft.text) }
+    }
+
+    @Test
     fun replacingAMentionDropsOldSuggestionsAndOffersOnlyCurrentMembers() {
         val candidates = MentionCandidates(listOf(
             zoo.obj("id" to "1", "user_name" to "alice"),
@@ -124,7 +149,7 @@ class ConversationScrollTest {
         ui.onNodeWithText("@alice").assertDoesNotExist()
         ui.waitUntil(5_000) { ui.onAllNodesWithText("@bob").fetchSemanticsNodes().isNotEmpty() }
         ui.onNodeWithText("@bobby").assertDoesNotExist()
-        ui.onNodeWithText("@bob").performClick()
+        ui.onNodeWithText("@bob").assertIsNotSelected().performClick()
         ui.runOnIdle { assertEquals("@bob ", draft.text) }
     }
 
@@ -141,8 +166,13 @@ class ConversationScrollTest {
                 connection = request.createInputConnection(android.view.inputmethod.EditorInfo())
                 kotlinx.coroutines.awaitCancellation()
             }) {
-                ConversationInput(draft, AndroidColors(false), textChanged = { draft = draft.copy(text = it) },
-                    onSelection = { draft = draft.copy(selection = it) }, onTool = {})
+                androidx.compose.runtime.CompositionLocalProvider(
+                    LocalDensity provides androidx.compose.ui.unit.Density(LocalDensity.current.density, 1.8f),
+                ) {
+                    ConversationInput(draft, AndroidColors(false), textChanged = { draft = draft.copy(text = it) },
+                        onSelection = { draft = draft.copy(selection = it) }, onTool = {},
+                        modifier = Modifier.size(280.dp, 220.dp))
+                }
             }
         }
         ui.onNode(hasSetTextAction()).performClick()
@@ -151,6 +181,11 @@ class ConversationScrollTest {
             connection.setComposingText("あ", 1)
         }
         ui.waitUntil(5_000) { ui.onAllNodesWithText("@aya").fetchSemanticsNodes().isNotEmpty() }
+        val tray = ui.onNodeWithTag("completion-tray").assertWidthIsEqualTo(280.dp).fetchSemanticsNode().boundsInRoot
+        val surface = ui.onNodeWithTag("composer-surface").fetchSemanticsNode().boundsInRoot
+        assertEquals(tray.bottom, surface.top)
+        val candidate = ui.onNodeWithText("@aya").fetchSemanticsNode().boundsInRoot
+        assertEquals(candidate.left - tray.left, tray.right - candidate.right)
         ui.runOnIdle { assertEquals("@あ", draft.text) }
         ui.onNodeWithText("@aya").performClick()
         ui.runOnIdle { assertEquals("@aya ", draft.text) }
@@ -177,6 +212,7 @@ class ConversationScrollTest {
         val field = ui.onNode(hasSetTextAction())
         field.performTextInput("@a")
         ui.waitUntil(5_000) { ui.onAllNodesWithText("@alice").fetchSemanticsNodes().isNotEmpty() }
+        ui.onNodeWithTag("completion-tray").assertWidthIsEqualTo(360.dp)
         ui.onNodeWithTag("post-actions").assertIsDisplayed().assertHeightIsAtLeast(48.dp)
         field.assertIsDisplayed().assertHeightIsAtLeast(25.dp)
         ui.onNodeWithText("@anna").performScrollTo().performClick()

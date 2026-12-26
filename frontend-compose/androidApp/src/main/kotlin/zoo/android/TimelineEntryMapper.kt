@@ -57,7 +57,6 @@ internal class TimelineEntryMapper(
                 original.text("content"), distinctTimelineMedia(original.array("media").rows().mapNotNull(::postMedia)),
                 displayEmoji(original, original, original.text("content"), isPost = true),
                 avatar = timelineAvatarUrl(base, original, users[original.text("user_id")]),
-                postAuthor = postAuthor(original),
                 authorEmojis = timelineActorEmojis(base, original.array("actor_emojis").rows()),
                 local = quoteRow.flag("local"),
                 dateTime = original.text("created_at").takeIf { it.isNotBlank() }?.let { dateTime(it) }.orEmpty(),

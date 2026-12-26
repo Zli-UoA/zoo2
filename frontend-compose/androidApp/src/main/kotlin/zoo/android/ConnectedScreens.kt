@@ -1283,7 +1283,7 @@ internal fun ConnectedScreens(
     }
     val hashtags = rememberChannelHashtags(session, state, syncedJoinedIds, openBubbleChannel)
     SyncChannelDrafts(session, state, channels, syncedJoinedIds, env.online, channelId)
-    // 幅の広い画面では、会話・スレッドの横にもチャンネル一覧を出す（AndroidScreens の ListDetail が幅で決める）。
+    // 幅の広い画面では、会話・スレッドの横にもチャンネル一覧を出す（AndroidScreens の ChatPanes が幅で決める）。
     val wideWindow = navigation.conversation == null &&
         androidx.compose.ui.platform.LocalConfiguration.current.screenWidthDp.dp >= ListDetailWindowWidth
     val listBeside = wideWindow && (screen is AndroidScreen.Conversation || screen is AndroidScreen.Thread ||
