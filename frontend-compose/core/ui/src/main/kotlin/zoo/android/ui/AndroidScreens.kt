@@ -2246,9 +2246,6 @@ private fun Timeline(
                                 entry.quote?.let { quote ->
                                     TimelineQuoteCard(quote, colors,
                                         open = { if (confirmed) dispatch(AndroidUiAction.ActOnEntry(entry, EntryOperation.Quote)) },
-                                        openProfile = quote.postAuthor.takeIf { posts }?.let { author ->
-                                            { dispatch(AndroidUiAction.OpenProfile(author)) }
-                                        },
                                         openMedia = {
                                             if (confirmed) dispatch(AndroidUiAction.ActOnEntry(entry, EntryOperation.Media, it.key, quotedMedia = true))
                                         })

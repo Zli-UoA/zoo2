@@ -376,7 +376,7 @@ class AndroidSamplesTest {
             repostedBy = "みずき", reposterAvatar = "fixture-avatar", canQuoteRenote = true,
             postAuthor = zoo.obj("id" to "haru"),
             quote = TimelineQuote("https://example.test/notes/42", "https://example.test/notes/42", "なぎ", "チケットは当日も受付で購入できます。", emptyList(), handle = "@nagi@example.test",
-                postAuthor = zoo.obj("id" to "nagi"), dateTime = "11/21 11:45"),
+                dateTime = "11/21 11:45"),
             media = listOf(TimelineMedia("post-image", "投稿画像", TimelineMediaKind.Image, imageAspectRatio = 16f / 9f),
                 TimelineMedia("post-video", "投稿動画", TimelineMediaKind.Video, sensitive = true)),
         )
@@ -710,7 +710,9 @@ class AndroidSamplesTest {
                     check(repost.left < author.left && repost.bottom <= author.top)
                     ui.onNodeWithText("11/21 11:45").performClick()
                     ui.runOnIdle { assertEquals(AndroidUiAction.ActOnEntry(illustratedPost, EntryOperation.Quote), actions.last()) }
-                    ui.onNodeWithText("なぎ").assertIsDisplayed().performClick()
+                    ui.runOnIdle { actions.clear() }
+                    ui.onNodeWithText("なぎ", useUnmergedTree = true).assertIsDisplayed().performTouchInput { click() }
+                    ui.runOnIdle { assertEquals(AndroidUiAction.ActOnEntry(illustratedPost, EntryOperation.Quote), actions.single()) }
                     ui.onNodeWithContentDescription("投稿画像").assertIsDisplayed()
                 }
                 if (name == "channel-media") {
