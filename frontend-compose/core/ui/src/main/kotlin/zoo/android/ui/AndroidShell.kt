@@ -68,7 +68,7 @@ enum class TopPage(val title: String, val icon: UiIcon, val translationKey: Stri
  * 設定の「ホームを表示」。false ならナビゲーションからホームを外す（ホームと ActivityPub の UI をまとめて隠す）。
  * 起動画面は端末の保存値、接続後は `Environment.homeVisible` から渡す。
  */
-val LocalHomeVisible = staticCompositionLocalOf { true }
+val LocalHomeVisible = compositionLocalOf { true }
 val LocalUnreadNotificationCount = compositionLocalOf<@Composable () -> Int> { { 0 } }
 
 /** ナビゲーションに出すタブ。「ホームを表示」がオフならホームを外す。 */
