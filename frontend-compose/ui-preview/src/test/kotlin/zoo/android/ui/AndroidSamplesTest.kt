@@ -141,7 +141,14 @@ class AndroidSamplesTest {
         ui.onAllNodesWithText("ホーム").onFirst().assertExists()
         ui.onNode(progress).assertDoesNotExist()
         ui.runOnIdle {
-            posts = listOf(TimelineItem("saved", "みずき", "前回の公開投稿", ""))
+            posts = listOf(TimelineItem(
+                "saved", "みずき", "前回の公開投稿", "",
+                canReact = true,
+                reactions = listOf(
+                    TimelineReaction("👏", "👏", "3", selected = false),
+                    TimelineReaction("⭐", "⭐", "2", selected = true),
+                ),
+            ))
         }
         ui.onNodeWithTag("timeline-entry-saved").assertIsDisplayed().assertHasClickAction()
         ui.onNodeWithContentDescription("新しい投稿").assertIsEnabled().performClick()
