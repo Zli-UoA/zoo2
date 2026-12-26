@@ -75,7 +75,15 @@ class TimelineMediaLayoutTest {
         }
         first.performTouchInput { swipeLeft() }
         first.assertIsDisplayed()
-        first.performTouchInput { doubleClick() }
+        // タップ中のわずかな指の揺れをパンと判定すると、等倍に戻らずページを送れない。
+        first.performTouchInput {
+            repeat(2) {
+                down(center)
+                moveTo(center.copy(x = center.x + 1f))
+                up()
+                advanceEventTime(80)
+            }
+        }
         first.performTouchInput { swipeLeft() }
         ui.onNodeWithTag("viewer-image-1").assertIsDisplayed().performTouchInput { swipeDown() }
         ui.runOnIdle { assertEquals(true, closed) }

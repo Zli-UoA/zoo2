@@ -240,20 +240,24 @@ private fun Modifier.zoomableImage(zoom: ImageZoom, bitmap: ImageBitmap) = clipT
     }
     .pointerInput(zoom, bitmap) {
         awaitEachGesture {
-            awaitFirstDown(requireUnconsumed = false, pass = PointerEventPass.Initial)
+            val down = awaitFirstDown(requireUnconsumed = false, pass = PointerEventPass.Initial)
             // 等倍に戻ったあとも、最後の指が離れるまでページ送りや閉じる操作に渡さない。
-            var pinching = false
+            var transforming = false
             do {
                 val event = awaitPointerEvent(PointerEventPass.Initial)
-                if (event.changes.count { it.pressed } >= 2) pinching = true
-                if (pinching || zoom.scale > 1f) {
+                if (!transforming) {
+                    val pinch = event.changes.count { it.pressed } >= 2
+                    val pan = zoom.scale > 1f && event.changes.any {
+                        it.id == down.id && (it.position - down.position).getDistance() > viewConfiguration.touchSlop
+                    }
+                    transforming = pinch || pan
+                }
+                if (transforming) {
                     val focus = event.calculateCentroid(useCurrent = false)
                     if (focus != Offset.Unspecified && event.changes.any { it.pressed }) {
                         zoom.transform(size, bitmap, focus, event.calculateZoom(), event.calculatePan())
                     }
-                    if (pinching || event.changes.any { it.position != it.previousPosition }) {
-                        event.changes.forEach { it.consume() }
-                    }
+                    event.changes.forEach { it.consume() }
                 }
             } while (event.changes.any { it.pressed })
         }
