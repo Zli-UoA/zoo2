@@ -8,8 +8,7 @@ import zoo.*
 import zoo.android.ui.*
 
 internal fun forwardChannelAvailable(channel: Row, knownEncrypted: Boolean): Boolean =
-    !channel.present("deleted_at") && !channel.flag("encrypted") && !knownEncrypted &&
-        !channel.text("channel_name").startsWith("edm:")
+    !channel.present("deleted_at") && !channel.indicatesEncryption() && !knownEncrypted
 
 internal fun forwardDestination(channel: Row, encrypted: Set<String>, userId: String, isAdmin: Boolean): Boolean =
     forwardChannelAvailable(channel, channel.text("id") in encrypted) && !channel.present("archive_at") &&
@@ -63,8 +62,9 @@ internal fun ForwardSheet(
         session.forwardEncryptedIds(channels)
     }
     val sections = remember(channels, users, memberships, encrypted, session.env.locale) {
-        channelSections(channels.filter { forwardDestination(it, encrypted, config.userId, config.isAdmin) },
-            users, memberships, config.userId, session.env.locale, config.apiBaseUrl, translate = { session.t(it) })
+        channelSections(channels, users, memberships, config.userId, session.env.locale, config.apiBaseUrl,
+            translate = { session.t(it) }, encryptedIds = encrypted,
+            eligible = { forwardDestination(it, encrypted, config.userId, config.isAdmin) })
     }
     var destinationId by remember { mutableStateOf<String?>(null) }
     var comment by remember { mutableStateOf("") }

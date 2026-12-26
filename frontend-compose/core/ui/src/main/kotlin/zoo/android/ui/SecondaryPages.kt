@@ -74,7 +74,7 @@ data class RecentPhoto(val id: String, val label: String, val failed: Boolean = 
 internal fun DirectoryPage(
     title: String, query: String, results: List<SelectionItem>, colors: AndroidColors,
     back: () -> Unit, search: (String) -> Unit, select: (String) -> Unit,
-    submit: String?, canSubmit: Boolean, encryption: Boolean?, onSubmit: () -> Unit, onEncryption: () -> Unit,
+    submit: String?, canSubmit: Boolean, encryption: Boolean?, encryptionLocked: Boolean, onSubmit: () -> Unit, onEncryption: () -> Unit,
 ) {
     PageHeader(title, colors, onBack = back)
     Column(Modifier.fillMaxSize().padding(vertical = 16.dp)) {
@@ -91,10 +91,10 @@ internal fun DirectoryPage(
             }
         }
         if (encryption != null) {
-            Row(Modifier.fillMaxWidth().heightIn(min = AndroidControlSize.target).clickable(onClick = onEncryption).padding(horizontal = 16.dp),
+            Row(Modifier.fillMaxWidth().heightIn(min = AndroidControlSize.target).clickable(enabled = !encryptionLocked, onClick = onEncryption).padding(horizontal = 16.dp),
                 verticalAlignment = Alignment.CenterVertically) {
                 Text(androidLabel("e2ee.title", "エンドツーエンド暗号化"), Modifier.weight(1f), color = colors.foreground)
-                androidx.compose.material3.Switch(encryption, onCheckedChange = null)
+                androidx.compose.material3.Switch(encryptionLocked || encryption, onCheckedChange = null, enabled = !encryptionLocked)
             }
         }
         if (submit != null) Box(Modifier.fillMaxWidth().padding(horizontal = 16.dp), contentAlignment = Alignment.CenterEnd) {

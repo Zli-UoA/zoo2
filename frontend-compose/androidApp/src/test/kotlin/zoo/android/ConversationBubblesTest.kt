@@ -111,6 +111,18 @@ class ConversationBubblesTest {
         assertFalse("works.zli.zoo.category.CONVERSATION" in shortcuts.single().categories.orEmpty())
     }
 
+    @Test fun encryptedPeerRemovesOldDmFromDirectShareBeforeItsMembershipArrives() {
+        val target = send("dm:$user:alice")
+        val channels = listOf(obj("id" to target.channel, "channel_name" to "dm:$user:alice"),
+            obj("id" to "new", "channel_name" to "edm:$user:alice"))
+        val joined = joinedConversations(channels, listOf(obj("channel_id" to target.channel, "user_id" to user)), user)
+        assertTrue(store.canShare(target))
+        store.syncConversations(binding, joined, writableConversations(channels, joined, user, false))
+        assertFalse(store.canShare(target))
+        assertFalse("works.zli.zoo.category.CONVERSATION" in shortcuts.single().categories.orEmpty())
+        assertEquals(target, ConversationTarget.from(context, target.intent(context)))
+    }
+
     @Test fun archivingKeepsTheUnreadBubbleButRemovesDirectShare() {
         val target = send("general")
         val channels = listOf(obj("id" to target.channel, "channel_name" to "general", "archive_at" to "2026-12-01"))

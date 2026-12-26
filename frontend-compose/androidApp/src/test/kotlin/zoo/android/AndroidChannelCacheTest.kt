@@ -13,6 +13,27 @@ import zoo.shapeCacheKey
 @Config(sdk = [35], manifest = Config.NONE)
 class AndroidChannelCacheTest {
     @Test
+    fun rejectingOneConversionKeepsOtherRequestsAndConcurrentPushHistory() {
+        val context = RuntimeEnvironment.getApplication()
+        val account = ShareAccount("https://zoo.test", "viewer")
+        val config = zoo.Config(account.server, "/api/shapes", account.userId, false)
+        val directory = accountCacheDirectory(context, account.server, account.userId)
+        val history = AccountCache(context.noBackupFilesDir.resolve("e2ee-channel-history").resolve(directory.name))
+        val key = zoo.pendingEncryptionKey(config)
+        val cache = AndroidChannelCache(context, account)
+        history.updatePendingEncryption(key, "first", "dm")
+        history.updatePendingEncryption(key, "second", "dm")
+        history.updatePendingEncryption(key, "first", null)
+        assertTrue(cache.recordedEncryption("dm"))
+        history.updatePendingEncryption(key, "second", null)
+        assertEquals(false, cache.recordedEncryption("dm"))
+        history.updatePendingEncryption(key, "third", "dm")
+        cache.rememberEncryption("dm")
+        history.updatePendingEncryption(key, "third", null)
+        assertTrue(cache.recordedEncryption("dm"))
+    }
+
+    @Test
     fun dmWithoutCachedUsersUsesEmbeddedAuthorsAndNeverDisplaysIds() {
         val context = RuntimeEnvironment.getApplication()
         val account = ShareAccount("https://zoo.test", "viewer")

@@ -59,6 +59,11 @@ internal class AccountCache(private val directory: File, private val maxEntries:
         if (merged != saved) write(key, JsonArray(merged).toString())
     }
 
+    fun updatePendingEncryption(key: String, token: String, id: String?) = synchronized(lock) {
+        check(!closed)
+        write(key, zoo.updatedPendingEncryption(read(key), token, id))
+    }
+
     fun delete(key: String): Unit = synchronized(lock) {
         if (closed) return@synchronized
         file(key).delete()

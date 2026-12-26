@@ -339,7 +339,7 @@ class AndroidSamplesTest {
             ChannelSection("参加中", listOf(ChannelItem("dev", "開発", true), ChannelItem("chat", "雑談"),
                 ChannelItem("news", "お知らせ"))),
             ChannelSection("ダイレクトメッセージ", listOf(
-                ChannelItem("dm", "はる", unread = true, isUserName = true, direct = true, avatar = "fixture-avatar"),
+                ChannelItem("dm", "はる", unread = true, isUserName = true, direct = true, avatar = "fixture-avatar", encrypted = true),
                 ChannelItem("read-dm", "ゆい", isUserName = true, direct = true),
                 ChannelItem("group-dm", "展示の準備", unread = true, direct = true, groupDm = true),
             ), ChannelSectionKind.DirectMessages),

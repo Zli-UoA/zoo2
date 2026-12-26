@@ -293,6 +293,39 @@ class RestoredSendReconnectTest {
         } finally { window.destroy() }
     }
 
+    @Test fun botDmHasNoEncryptionControlInCreationOrConversationSettings() = runTest {
+        withState(recordingEngine(mutableListOf())) { _, state ->
+            state.dispatch(AndroidUiAction.CreateDm, conversation, room, emptyList(), null, null) {}
+            state.dispatch(AndroidUiAction.SelectResult("bob"), conversation, room, emptyList(), null, null) {}
+            val dm = obj("id" to "dm", "channel_name" to "dm:bob:me", "is_dm" to true)
+            fun offersConversion(users: Map<String, Row>) =
+                state.channelSettings(dm, true, false, null, emptyList(), users)
+                    .flatMap { it.entries }.any { it.id == "encrypt-dm" }
+            val bot = mapOf("bob" to obj("is_bot" to true, "bot_dm_enabled" to true))
+            val person = mapOf("bob" to obj("is_bot" to false))
+            assertNull(state.dmEncryptionOption(bot))
+            assertFalse(offersConversion(bot))
+            assertFalse(offersConversion(emptyMap()))
+            assertEquals(false, state.dmEncryptionOption(person))
+            assertTrue(offersConversion(person))
+        }
+    }
+
+    @Test fun creationLocksOnlyWhenTheDmRowItselfIndicatesEncryption() = runTest {
+        withState(recordingEngine(mutableListOf())) { _, state ->
+            state.dispatch(AndroidUiAction.CreateDm, conversation, room, emptyList(), null, null) {}
+            state.dispatch(AndroidUiAction.SelectResult("bob"), conversation, room, emptyList(), null, null) {}
+            val plain = obj("id" to "dm", "channel_name" to "dm:bob:me", "is_dm" to true)
+            val encrypted = obj("id" to "dm", "channel_name" to "edm:bob:me")
+            state.purgeEncryptedDrafts(listOf(encrypted))
+            assertTrue(state.channelSections(listOf(plain), emptyMap(),
+                listOf(obj("channel_id" to "dm", "user_id" to "me"))).flatMap { it.channels }.single().encrypted)
+            assertNull(state.selectedEncryptedDmId(listOf(plain)))
+            assertEquals("dm", state.selectedEncryptedDmId(listOf(encrypted)))
+            assertEquals("dm", state.selectedEncryptedDmId(listOf(obj("id" to "dm", "channel_name" to "dm:bob:me", "encrypted" to true))))
+        }
+    }
+
     @Test fun retryAfterDirectShareTimeoutRequiresCurrentMembership() = runTest {
         val rooms = kotlinx.coroutines.flow.MutableStateFlow<List<Row>?>(listOf(room))
         val members = kotlinx.coroutines.flow.MutableStateFlow<List<Row>?>(null)
@@ -309,6 +342,23 @@ class RestoredSendReconnectTest {
             rooms.value = listOf(room)
             assertNull(state.receiveShare(share, "room", rooms = rooms, membership = members))
             assertEquals("共有", state.draftText("room"))
+        }
+    }
+
+    @Test fun staleDirectShareNeverStartsAnUploadOrMovesTheDraftToTheEncryptedDm() = runTest {
+        val old = obj("id" to "old", "channel_name" to "dm:bob:me")
+        val both = listOf(old, obj("id" to "new", "channel_name" to "edm:bob:me"))
+        val rooms = kotlinx.coroutines.flow.MutableStateFlow<List<Row>?>(both)
+        val members = kotlinx.coroutines.flow.MutableStateFlow<List<Row>?>(listOf(obj("channel_id" to "old", "user_id" to "me")))
+        val share = IncomingShare("共有", listOf(android.net.Uri.parse("content://photos.example/file")), directRequested = true)
+        withState(recordingEngine(mutableListOf())) { _, state ->
+            assertNotNull(state.receiveShare(share, "old", rooms = rooms, membership = members))
+            rooms.value = listOf(old)
+            assertNotNull(state.receiveShare(IncomingShare("共有", emptyList(), directRequested = true), "old",
+                { rooms.value = both; true }, rooms, members))
+            assertEquals("", state.draftText("old"))
+            assertEquals("", state.draftText("new"))
+            assertNull(state.navigation.channelId)
         }
     }
 
