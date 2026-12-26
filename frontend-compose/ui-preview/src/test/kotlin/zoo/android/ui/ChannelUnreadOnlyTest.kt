@@ -182,6 +182,26 @@ class ChannelUnreadOnlyTest {
     }
 
     @Test
+    fun fallsBackToAllUntilTheRestoredThreadFilterCanBeUsed() {
+        val filter = mutableStateOf(ChannelListFilter.JoinedThreads)
+        var screen by mutableStateOf(AndroidScreen.Channels(sections, threadsLoaded = false))
+        ui.setContent {
+            AndroidScreens(screen, false, true, dispatch = {}, language = "ja", channelListFilter = filter) { _, _ -> }
+        }
+
+        val threads = ui.onNodeWithTag("channel-filter-JoinedThreads")
+        threads.assertIsNotEnabled().assertIsNotSelected()
+        ui.onNodeWithTag("channel-filter-All").assertIsSelected()
+        ui.onNodeWithText("雑談").assertIsDisplayed()
+
+        ui.runOnIdle { screen = screen.copy(threadsLoaded = true) }
+
+        threads.assertIsEnabled().assertIsSelected()
+        ui.onNodeWithText("雑談").assertDoesNotExist()
+        ui.onNodeWithText("リリース手順の見直し").assertIsDisplayed()
+    }
+
+    @Test
     fun hidesChannelThreadFooterWhenOnlyDirectMessagesRemain() {
         // ピン留めした DM も、チャンネルのスレッドの対象にしない。
         val pinnedDm = ChannelItem("pinned-dm", "なぎ", unread = true, isUserName = true, direct = true)

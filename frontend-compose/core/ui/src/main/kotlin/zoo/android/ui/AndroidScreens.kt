@@ -1363,7 +1363,7 @@ private val LocalChannelListFilter = staticCompositionLocalOf<MutableState<Chann
 private val ChannelItem.hasUnreadActivity: Boolean get() = unread || unreadMentions > 0
 
 /**
- * 「未読のみ」で残す行。ピン留め・参加中・DM のどれでも未読の会話だけを残し、空になった区分は出さない。
+ * 「未読」フィルターで残す行。ピン留め・参加中・DM のどれでも未読の会話だけを残し、空になった区分は出さない。
  * 作成前のセルフ DM の行は未読にならないので消える。横に並べて開いている会話は、読んでも一覧から消えないよう残す。
  */
 internal fun unreadOnlySections(sections: List<ChannelSection>, keep: Set<String?>): List<ChannelSection> =
@@ -1509,8 +1509,15 @@ fun ColumnScope.ChannelPage(
 ) {
     val filterState = LocalChannelListFilter.current ?: rememberSaveable { mutableStateOf(ChannelListFilter.All) }
     var requestedFilter by filterState
-    // 既読位置が確定するまでは全件を表示する。
-    val filter = if (!screen.unreadReady && requestedFilter == ChannelListFilter.Unread) ChannelListFilter.All else requestedFilter
+    val availableFilters = ChannelListFilter.entries.filter { option ->
+        when (option) {
+            ChannelListFilter.All -> true
+            ChannelListFilter.Unread -> screen.unreadReady
+            ChannelListFilter.JoinedThreads -> screen.threadsLoaded || screen.threadsFailed
+        }
+    }
+    // 復元したフィルターが使えるようになるまで、全件を表示する。
+    val filter = requestedFilter.takeIf { it in availableFilters } ?: ChannelListFilter.All
     TopPageHeader(androidLabel("channels.title", "チャンネル"), colors) {
         UiIconButton(UiIcon.Search, androidLabel("channels.browseTitle", "チャンネルを探す"), colors.foreground,
             { dispatch(AndroidUiAction.Browse) })
@@ -1531,13 +1538,6 @@ fun ColumnScope.ChannelPage(
         if (option != requestedFilter) {
             requestedFilter = option
             scroll.requestScrollToItem(0)
-        }
-    }
-    val availableFilters = ChannelListFilter.entries.filter { option ->
-        when (option) {
-            ChannelListFilter.All -> true
-            ChannelListFilter.Unread -> screen.unreadReady
-            ChannelListFilter.JoinedThreads -> screen.threadsLoaded || screen.threadsFailed
         }
     }
     ChannelListFilters(filter, availableFilters, colors, reducedMotion, ::selectFilter)
@@ -1610,12 +1610,8 @@ fun ColumnScope.ChannelPage(
         }
         if (filteringThreads && !hasJoinedThreads && !screen.threadsFailed && !screen.moreThreads) {
             item(key = "threads:empty") {
-                val message = if (screen.threadsLoaded) {
-                    androidLabel("android.channels.noJoinedThreads", "表示できる参加中のスレッドはありません")
-                } else {
-                    androidLabel("threads.loading", "読み込み中…")
-                }
-                Text(message, Modifier.fillMaxWidth().padding(vertical = ChannelListDesign.emptyPadding)
+                Text(androidLabel("android.channels.noJoinedThreads", "表示できる参加中のスレッドはありません"),
+                    Modifier.fillMaxWidth().padding(vertical = ChannelListDesign.emptyPadding)
                     .semantics { liveRegion = LiveRegionMode.Polite }, color = colors.secondary, textAlign = TextAlign.Center,
                     style = LocalTextStyle.current.copy(lineBreak = LineBreak.Heading))
             }
