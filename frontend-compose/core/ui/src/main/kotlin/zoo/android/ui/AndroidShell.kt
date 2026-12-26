@@ -90,6 +90,7 @@ class AndroidColors(internal val dark: Boolean) {
     val inputText = if (dark) Color(0xfff5f5f5) else Color(0xff202020)
     val inputHint = if (dark) Color(0xffa6a6a6) else Color(0xff616161)
     val inputBoundary = if (dark) Color(0xff363636) else Color(0xffdedede)
+    val reactionUnselectedSurface = if (dark) inputSurface else background
     val reactionSelectedBoundary = if (dark) Color(0xffffd45a) else Color(0xff806100)
     val renote = if (dark) Color(0xff52d9a1) else Color(0xff007747)
     val destructive = if (dark) Color(0xffff9494) else Color(0xffb91c1c)
