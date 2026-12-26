@@ -445,7 +445,10 @@ internal class ConnectedScreenState(
         }
     }
 
-    fun openedFromNotification() = closePreviews()
+    fun openedFromNotification() {
+        if (overlay == "navigation-tabs") overlay = null
+        closePreviews()
+    }
 
     /** 通知や共有先の画面を覆わないように、動画の再開と PDF の復号を止める。 */
     private fun closePreviews() {

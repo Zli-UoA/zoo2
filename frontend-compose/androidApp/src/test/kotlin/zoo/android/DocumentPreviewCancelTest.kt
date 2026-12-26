@@ -47,6 +47,15 @@ class DocumentPreviewCancelTest {
         }
     }
 
+    @Test fun notificationDismissesTheTabEditor() = withScreen { state, _ ->
+        state.navigation.navigate("/settings")
+        state.overlay = "navigation-tabs"
+        state.navigation.openNotification("/channels/other?message=m")
+        state.openedFromNotification()
+        assertNull(state.overlay)
+        assertEquals("/settings", state.navigation.back()?.path)
+    }
+
     @Test fun initialVideoDenialExplainsWhyTheViewerClosed() = withScreen { state, session ->
         state.mediaPreview = video
         assertEquals(403, assertFailsWith<ApiException> { session.attachmentLinks.getAfterResume("video") }.status)

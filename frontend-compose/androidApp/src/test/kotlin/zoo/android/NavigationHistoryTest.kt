@@ -9,11 +9,11 @@ import zoo.text
 class NavigationHistoryTest {
     @Test
     fun notificationOpensAHiddenTabOverTheCustomRoot() {
-        val tabs = NavigationTabs(start = TopPage.Bubble).toggle(TopPage.Notifications, true)
+        val tabs = NavigationTabs(start = TopPage.Bubble).toggle(TopPage.Channels, true)
         val history = NavigationHistory(tabs.initial(true).path())
         assertFalse(history.canGoBack)
-        history.openNotification("/notifications")
-        assertEquals("/notifications", history.current.path)
+        history.openNotification("/channels/other?message=m")
+        assertEquals("/channels/other?message=m", history.current.path)
         assertEquals("/bubble", history.back()?.path)
         assertFalse(history.canGoBack)
     }
