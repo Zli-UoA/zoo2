@@ -610,6 +610,55 @@ class RepositoryTest {
     }
 
     @Test
+    fun confirmedNewMembershipClearsDepartureWithoutAnIntermediateEmptySnapshot() = runTest {
+        fun member(joinedAt: String) = obj("channel_id" to "c", "user_id" to config.userId, "joined_at" to joinedAt)
+        val original = member("2026-12-01T00:00:00Z")
+        val updated = member("2026-12-02T00:00:00Z")
+        val rejoin = CompletableDeferred<Unit>()
+        val ready = """{"headers":{"control":"up-to-date"}}"""
+        var sent = false
+        val http = HttpClient(MockEngine) {
+            engine {
+                dispatcher = StandardTestDispatcher(testScheduler)
+                addHandler { request ->
+                    if (request.url.encodedPath != "/api/shapes/channel_users") awaitCancellation()
+                    if (request.url.parameters["live"] != "true") {
+                        respond("""[{"key":"membership","value":$original,"headers":{"operation":"insert"}},$ready]""",
+                            headers = protocolHeaders())
+                    } else {
+                        if (sent) awaitCancellation()
+                        rejoin.await()
+                        sent = true
+                        val event = """{"key":"membership","value":$updated,"headers":{"operation":"update"}}"""
+                        respond("data: $event\n\ndata: $ready\n\n", headers = headersOf(
+                            "content-type" to listOf("text/event-stream"),
+                            "electric-offset" to listOf("2_0"),
+                            "electric-handle" to listOf("h"),
+                            "electric-cursor" to listOf("2"),
+                        ))
+                    }
+                }
+            }
+        }
+        val repository = Repository(config, FakePlatform(), http, backgroundScope, initialMembers = listOf(original))
+        val changes = mutableListOf<Set<String>>()
+        repository.onSidebarChannelsChanged = { changes += it }
+        try {
+            runCurrent()
+            assertEquals(listOf(original), repository.members.connectionRows.value)
+            repository.forgetChannelMembership("c", repository.membershipJoinedAt("c"))
+            assertTrue(repository.sidebarChannelExcluded("c"))
+            rejoin.complete(Unit)
+            runCurrent()
+            assertEquals(listOf(updated), repository.members.connectionRows.value)
+            assertFalse(repository.sidebarChannelExcluded("c"))
+            assertEquals(listOf(setOf("c"), emptySet()), changes)
+        } finally {
+            repository.close()
+        }
+    }
+
+    @Test
     fun sidebarUsesSavedPositionsAndSharesTheThreadRefreshBetweenWindows() = runTest {
         val readResponse = CompletableDeferred<Unit>()
         val threadResponse = CompletableDeferred<Unit>()

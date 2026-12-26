@@ -561,7 +561,7 @@ internal fun ConnectedScreens(
         !readPositionAvailable && !session.channelReadPositionsChecked
     var visitReadCaptured by remember(session, channelId) { mutableStateOf(false) }
     SideEffect {
-        if (!visitReadCaptured && readPositionAvailable) {
+        if (!visitReadCaptured && currentReadPosition != null) {
             visitReadPosition = currentReadPosition
             visitReadCaptured = true
         }
@@ -661,7 +661,7 @@ internal fun ConnectedScreens(
     }
     val historyFetchFailed = messageSyncFailed || initialMessagePageFailed
     val shouldRetryHistory = historyFetchFailed || (!mainPageReady && slowInitialHistory)
-    val shouldSettleUnread = readPositionAvailable && !unreadPositioned && !unreadPositionPending
+    val shouldSettleUnread = visitRead != null && !unreadPositioned && !unreadPositionPending
     val waitingForTarget = focusMessage != null && displayedRows.none { it.text("id") == focusMessage }
     val loadingDetail = when {
         !env.online || ((historyAvailable || mainPageReady) && !waitingForTarget) -> null

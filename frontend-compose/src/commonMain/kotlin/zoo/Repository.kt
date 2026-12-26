@@ -1333,7 +1333,7 @@ class Repository(
                 val joined = memberships?.let(::joinedByMe)
                 val departures = if (joined == null) emptySet() else knownJoined - joined
                 if (memberships != null && joined != null) {
-                    confirmSidebarMemberships(memberships, joined - knownJoined)
+                    accessStore.withLock { confirmSidebarMemberships(memberships, joined - knownJoined) }
                     lostMembership = (lostMembership + (knownJoined - joined)) - joined
                     knownJoined = joined
                 }
@@ -1417,13 +1417,18 @@ class Repository(
         }?.text("joined_at")?.ifBlank { null }
 
     suspend fun forgetChannelMembership(id: String, priorJoinedAt: String?) {
-        val current = membershipJoinedAt(id)
-        if (current == null || current == priorJoinedAt) departedMemberships[id] = priorJoinedAt
-        onSidebarChannelsChanged(setOf(id))
-        withContext(NonCancellable) { accessStore.withLock { platform.forgetChannelMemberships(setOf(id)) } }
+        withContext(NonCancellable) {
+            accessStore.withLock {
+                departedMemberships[id] = priorJoinedAt
+                onSidebarChannelsChanged(setOf(id))
+                platform.forgetChannelMemberships(setOf(id))
+                // The new membership may have reached the Shape while the leave request was in flight.
+                confirmSidebarMemberships(members.connectionRows.value.orEmpty(), emptySet())
+            }
+        }
     }
 
-    internal fun confirmSidebarMemberships(memberships: List<Row>, newlyJoined: Set<String>) {
+    private fun confirmSidebarMemberships(memberships: List<Row>, newlyJoined: Set<String>) {
         var restored = false
         for (row in memberships) {
             if (row.text("user_id") != config.userId) continue
