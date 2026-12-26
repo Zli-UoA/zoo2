@@ -1,6 +1,7 @@
 package zoo.android.ui
 
 import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.unit.dp
@@ -138,4 +139,38 @@ internal object SettingsSwitchDesign {
     val offRadius = 8.dp
     val onRadius = 12.dp
     const val durationMillis = 120
+}
+
+internal object CallDesign {
+    val outerInset = 20.dp
+    val minimizedInset = 16.dp
+    val verticalInset = 16.dp
+    val contentMaxWidth = 480.dp
+    val sectionGap = 12.dp
+    val identityGap = 8.dp
+    val callerSize = 38.sp
+    val callerLineHeight = 44.sp
+    val statusSize = 16.sp
+    val statusLineHeight = 22.sp
+    val clockSize = 18.sp
+    val avatarSize = 88.dp
+    val avatarFrame = 152.dp
+    val dockControlSize = 56.dp
+    val dockItemWidth = 80.dp
+    val dockInset = 8.dp
+    val dockGap = 8.dp
+    val dockShape = RoundedCornerShape(32.dp)
+    val defaultControlShape = CircleShape
+    val selectedControlShape = RoundedCornerShape(17.dp)
+    val labelSize = 12.sp
+    val compactHeight = 328.dp
+    val compactCallerSize = 24.sp
+    val compactCallerLineHeight = 30.sp
+    val compactIdentityGap = 4.dp
+    val clockLineHeight = 24.sp
+    val incomingButtonSize = 76.dp
+    val incomingIconSize = 36.dp
+    val incomingLabelSize = 13.sp
+    val answerFill = Color(0xff1b743d)
+    val hangUpFill = Color(0xffbc3037)
 }
