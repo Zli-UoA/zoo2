@@ -136,6 +136,12 @@ class ConversationBubblesTest {
         assertTrue(finished)
     }
 
+    @Test fun cancelAlsoReachesNotificationsMissingFromTheActiveSnapshot() {
+        send("general")
+        manager.dismissMessage(context, manager.activeNotifications.single().tag, current = null)
+        assertTrue(manager.activeNotifications.isEmpty())
+    }
+
     @Test fun onlyActualBubblesSurviveReadCleanup() {
         val target = send("general")
         val notice = manager.activeNotifications.single()

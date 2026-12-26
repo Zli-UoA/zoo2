@@ -148,9 +148,11 @@ internal fun retryPinnedCleanup(
 }
 
 /** A candidate is not necessarily a bubble. Only System UI can set FLAG_BUBBLE. */
-internal fun NotificationManager.dismissMessage(context: Context, tag: String) {
-    if (Build.VERSION.SDK_INT >= 30) {
-        val current = activeNotifications.firstOrNull { it.tag == tag && it.id == 0 }?.notification ?: return
+internal fun NotificationManager.dismissMessage(
+    context: Context, tag: String,
+    current: Notification? = activeNotifications.firstOrNull { it.tag == tag && it.id == 0 }?.notification,
+) {
+    if (Build.VERSION.SDK_INT >= 30 && current != null) {
         val bubble = current.bubbleMetadata
         if (current.flags and Notification.FLAG_BUBBLE != 0 && bubble != null) {
             if (bubble.isNotificationSuppressed && current.group == null) return
