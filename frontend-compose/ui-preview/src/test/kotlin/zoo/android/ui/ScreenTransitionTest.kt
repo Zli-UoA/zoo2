@@ -446,6 +446,30 @@ class ScreenTransitionTest {
     }
 
     @Test
+    @Config(qualifiers = "ja-rJP-w1024dp-h768dp-xhdpi")
+    fun switchingTabsFromTheRailShowsOnlyTheDestinationInTheFirstFrame() {
+        val conversation = AndroidScreen.Conversation("team", "Team", "", emptyList(), InputState())
+        val home = AndroidScreen.Home(listOf(TimelineItem("post", "Alice", "Home post", "12:00")), timeline = "home")
+        var screen by mutableStateOf<AndroidScreen>(conversation)
+        ui.setContent {
+            AndroidScreens(screen, false, true, { action ->
+                if (action == AndroidUiAction.Navigate(TopPage.Home)) {
+                    androidx.compose.runtime.snapshots.Snapshot.withMutableSnapshot { screen = home }
+                }
+            }) { _, _ -> }
+        }
+        ui.mainClock.autoAdvance = false
+        try {
+            ui.onNode(hasText("ホーム") and hasAnyAncestor(hasTestTag("navigation-rail"))).performClick()
+            ui.mainClock.advanceTimeByFrame()
+            ui.onNodeWithText("Team", useUnmergedTree = true).assertDoesNotExist()
+            ui.onNodeWithText("Home post").assertIsDisplayed()
+        } finally {
+            ui.mainClock.autoAdvance = true
+        }
+    }
+
+    @Test
     fun channelListAndTabsAcceptInputWhileTheConversationCloses() {
         val channels = AndroidScreen.Channels(listOf(ChannelSection("参加中", listOf(ChannelItem("team", "一覧の行")))))
         var screen by mutableStateOf<AndroidScreen>(AndroidScreen.Conversation("team", "Team", "", emptyList(), InputState()))

@@ -1079,83 +1079,90 @@ private fun ChatPanes(
 ) {
     val direction = androidx.compose.ui.platform.LocalLayoutDirection.current
     val slideDirection = if (direction == LayoutDirection.Ltr) 1f else -1f
-    BoxWithConstraints(Modifier.fillMaxSize()) {
-        // 幅が変わっても会話は同じ場所で描き、スクロール位置と入力状態を保つ。
-        val allowRail = !LocalConversationWindow.current
-        val rail = allowRail && maxWidth >= AndroidLayout.railMinWidth
-        val chat = screen.chatDepth() >= 0
-        val fullPreview = chat && preview != null && preview.chatDepth() < 0
-        if (fullPreview) previewLayer(preview, null)
-        val host = key(chat) { rememberUpdatedState(screen to list) }
-        val transition = updateTransition(host, label = "Channel layout")
-        // 一覧と会話をまとめて動かす場合も、指を離した位置から画面端まで移動を続ける。
-        val released = remember(host) { if (reduced) 0f else gesture?.releaseFor(screen) ?: 0f }
-        val source = transition.segment.initialState.value.first
-        val target = transition.segment.targetState.value.first
-        val fullSlide = !reduced && (target.opensConversationFrom(source) || source.opensConversationFrom(target))
-        val slide = fullSlide || released != 0f
-        val chatFraction = transition.animateFloat(transitionSpec = {
-            when {
-                released != 0f -> tween(BackMotion.closeMillis, easing = LinearOutSlowInEasing)
-                !fullSlide -> snap()
-                targetState.value.first.chatDepth() > 0 -> tween(BackMotion.openMillis, easing = EaseInOutSine)
-                else -> tween(BackMotion.closeMillis, easing = EaseInOutSine)
-            }
-        }, label = "Channel layout slide") { if (it.value.first.chatDepth() >= 0) 1f else 0f }
-        transition.AnimatedContent(
-            contentKey = { it.value.first.chatDepth() >= 0 },
-            modifier = if (!fullPreview || gesture == null) Modifier else Modifier.graphicsLayer {
-                translationX = size.width * BackMotion.travelFraction * gesture.progress.value
-            },
-            transitionSpec = {
-                val source = initialState.value.first
-                val target = targetState.value.first
-                val opening = target.isDetailOf(source)
+    var railNavigation by remember { mutableIntStateOf(0) }
+    // レールの選択では横移動中の画面も破棄し、選んだトップをそのフレームで描く。
+    key(railNavigation) {
+        BoxWithConstraints(Modifier.fillMaxSize()) {
+            // 幅が変わっても会話は同じ場所で描き、スクロール位置と入力状態を保つ。
+            val allowRail = !LocalConversationWindow.current
+            val rail = allowRail && maxWidth >= AndroidLayout.railMinWidth
+            val chat = screen.chatDepth() >= 0
+            val fullPreview = chat && preview != null && preview.chatDepth() < 0
+            if (fullPreview) previewLayer(preview, null)
+            val host = key(chat) { rememberUpdatedState(screen to list) }
+            val transition = updateTransition(host, label = "Channel layout")
+            // 一覧と会話をまとめて動かす場合も、指を離した位置から画面端まで移動を続ける。
+            val released = remember(host) { if (reduced) 0f else gesture?.releaseFor(screen) ?: 0f }
+            val source = transition.segment.initialState.value.first
+            val target = transition.segment.targetState.value.first
+            val fullSlide = !reduced && (target.opensConversationFrom(source) || source.opensConversationFrom(target))
+            val slide = fullSlide || released != 0f
+            val chatFraction = transition.animateFloat(transitionSpec = {
                 when {
-                    slide -> (EnterTransition.None togetherWith ExitTransition.KeepUntilTransitionsFinished).apply {
-                        if (released != 0f || !chat) targetContentZIndex = -1f
-                    } using null
-                    !reduced && (opening || source.isDetailOf(target)) -> detailTransition(opening, direction)
-                    else -> EnterTransition.None togetherWith ExitTransition.None
+                    released != 0f -> tween(BackMotion.closeMillis, easing = LinearOutSlowInEasing)
+                    !fullSlide -> snap()
+                    targetState.value.first.chatDepth() > 0 -> tween(BackMotion.openMillis, easing = EaseInOutSine)
+                    else -> tween(BackMotion.closeMillis, easing = EaseInOutSine)
                 }
-            },
-        ) { state ->
-            val (page, sidebar) = state.value
-            val outgoing = state !== host
-            val moving = if (released != 0f) outgoing else page.chatDepth() >= 0
-            val motion = when {
-                !slide -> Modifier
-                moving -> Modifier.graphicsLayer {
-                    val distance = if (released != 0f && chat) chatFraction.value else 1f - chatFraction.value
-                    val start = BackMotion.travelFraction * released
-                    val end = if (released == 0f) slideDirection else kotlin.math.sign(released)
-                    translationX = size.width * (start + (end - start) * distance)
+            }, label = "Channel layout slide") { if (it.value.first.chatDepth() >= 0) 1f else 0f }
+            transition.AnimatedContent(
+                contentKey = { it.value.first.chatDepth() >= 0 },
+                modifier = if (!fullPreview || gesture == null) Modifier else Modifier.graphicsLayer {
+                    translationX = size.width * BackMotion.travelFraction * gesture.progress.value
+                },
+                transitionSpec = {
+                    val source = initialState.value.first
+                    val target = targetState.value.first
+                    val opening = target.isDetailOf(source)
+                    when {
+                        slide -> (EnterTransition.None togetherWith ExitTransition.KeepUntilTransitionsFinished).apply {
+                            if (released != 0f || !chat) targetContentZIndex = -1f
+                        } using null
+                        !reduced && (opening || source.isDetailOf(target)) -> detailTransition(opening, direction)
+                        else -> EnterTransition.None togetherWith ExitTransition.None
+                    }
+                },
+            ) { state ->
+                val (page, sidebar) = state.value
+                val outgoing = state !== host
+                val moving = if (released != 0f) outgoing else page.chatDepth() >= 0
+                val motion = when {
+                    !slide -> Modifier
+                    moving -> Modifier.graphicsLayer {
+                        val distance = if (released != 0f && chat) chatFraction.value else 1f - chatFraction.value
+                        val start = BackMotion.travelFraction * released
+                        val end = if (released == 0f) slideDirection else kotlin.math.sign(released)
+                        translationX = size.width * (start + (end - start) * distance)
+                    }
+                    else -> Modifier.drawWithContent {
+                        drawContent()
+                        val covered = if (released != 0f && chat) 1f - chatFraction.value else chatFraction.value
+                        drawRect(Color.Black, alpha = BackMotion.previewScrim * covered * (1f - kotlin.math.abs(released)))
+                    }
                 }
-                else -> Modifier.drawWithContent {
-                    drawContent()
-                    val covered = if (released != 0f && chat) 1f - chatFraction.value else chatFraction.value
-                    drawRect(Color.Black, alpha = BackMotion.previewScrim * covered * (1f - kotlin.math.abs(released)))
-                }
-            }
-            Box(if (outgoing) motion.then(inactivePage) else motion) {
-                if (page.chatDepth() < 0) {
-                    content(page, null)
-                    return@Box
-                }
-                val safe = WindowInsets.safeDrawing.asPaddingValues()
-                val width = this@BoxWithConstraints.maxWidth - safe.calculateLeftPadding(direction) - safe.calculateRightPadding(direction)
-                val split = rail && sidebar != null && width >= AndroidLayout.railWidth + AndroidLayout.listDetailMinWidth
-                AndroidShell(null, dark, { dispatch(AndroidUiAction.Navigate(it)) }, language,
-                    section = TopPage.Channels, allowRail = allowRail, headerKey = page.routeKey()) { colors ->
-                    Row(Modifier.fillMaxSize()) {
-                        if (split) {
-                            Column(Modifier.width(AndroidLayout.listPaneWidth).fillMaxHeight().testTag("channel-list-pane")) {
-                                ChannelPage(sidebar, colors, dispatch)
+                Box(if (outgoing) motion.then(inactivePage) else motion) {
+                    if (page.chatDepth() < 0) {
+                        content(page, null)
+                        return@Box
+                    }
+                    val safe = WindowInsets.safeDrawing.asPaddingValues()
+                    val width = this@BoxWithConstraints.maxWidth - safe.calculateLeftPadding(direction) - safe.calculateRightPadding(direction)
+                    val split = rail && sidebar != null && width >= AndroidLayout.railWidth + AndroidLayout.listDetailMinWidth
+                    AndroidShell(null, dark, {
+                        if (it != TopPage.Channels || page !is AndroidScreen.Channels) railNavigation++
+                        dispatch(AndroidUiAction.Navigate(it))
+                    }, language,
+                        section = TopPage.Channels, allowRail = allowRail, headerKey = page.routeKey()) { colors ->
+                        Row(Modifier.fillMaxSize()) {
+                            if (split) {
+                                Column(Modifier.width(AndroidLayout.listPaneWidth).fillMaxHeight().testTag("channel-list-pane")) {
+                                    ChannelPage(sidebar, colors, dispatch)
+                                }
+                                Box(Modifier.width(1.dp).fillMaxHeight().background(colors.inputBoundary))
                             }
-                            Box(Modifier.width(1.dp).fillMaxHeight().background(colors.inputBoundary))
-                        }
-                        Box(Modifier.weight(1f).fillMaxHeight().clipToBounds()) {
-                            content(page, ChatPane(colors, split, rail))
+                            Box(Modifier.weight(1f).fillMaxHeight().clipToBounds()) {
+                                content(page, ChatPane(colors, split, rail))
+                            }
                         }
                     }
                 }
