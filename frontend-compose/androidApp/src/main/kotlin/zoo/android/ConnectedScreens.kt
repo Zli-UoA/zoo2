@@ -1438,7 +1438,8 @@ internal fun ConnectedScreens(
         for (url in previewLinks) session.previews.load(activePreviewService, url)
     }
     // ホームを隠しているあいだは、チャンネルのメッセージにあるホームの投稿のプレビューを取得しない（カードも出さない）。
-    val linkedPosts = rememberPostPreviews(session, env.visible && env.online && env.homeVisible, platform.navigationCacheLimit)
+    val linkedPosts = rememberPostPreviews(session, shown = env.homeVisible,
+        active = env.homeVisible && env.visible && env.online, limit = platform.navigationCacheLimit)
     val compactCall = callScreen?.takeIf { !showFullCall }
     val dispatch: (AndroidUiAction) -> Unit = { action ->
         when {

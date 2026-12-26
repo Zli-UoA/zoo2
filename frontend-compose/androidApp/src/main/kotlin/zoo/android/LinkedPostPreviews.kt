@@ -94,8 +94,12 @@ internal class LinkedPostPreviews(private val fetch: suspend (List<String>) -> L
                     )
                 }
             } catch (cancelled: CancellationException) { throw cancelled }
-            catch (_: Exception) {
-                if (version == revision) batch.filter(references::containsKey).forEach { previews[it] = PostPreview.Failed }
+            catch (failure: Exception) {
+                if (version == revision) batch.filter(references::containsKey).forEach { id ->
+                    if ((failure as? ApiException)?.status in setOf(401, 403, 404) || previews[id] !is PostPreview.Loaded) {
+                        previews[id] = PostPreview.Failed
+                    }
+                }
             }
         }
     }
@@ -103,7 +107,7 @@ internal class LinkedPostPreviews(private val fetch: suspend (List<String>) -> L
 }
 
 @Composable
-internal fun rememberPostPreviews(session: Session, enabled: Boolean, limit: Int): PostPreviewSource {
+internal fun rememberPostPreviews(session: Session, shown: Boolean, active: Boolean, limit: Int): PostPreviewSource {
     // 名前のないメディアの種類名は、取得時に表示言語で訳して持つ。表示言語を変えたら作り直して取り直す（保持中・待機中のプレビューに
     // 前の言語の名前を残さない）。
     val previews = remember(session, limit, session.navigationCacheRevision, session.env.locale) {
@@ -111,12 +115,16 @@ internal fun rememberPostPreviews(session: Session, enabled: Boolean, limit: Int
             "timeline" to "social", "linked_posts" to true, "entries" to JsonArray(ids.map(::JsonPrimitive)),
         )).rows() }, session.config.apiBaseUrl, { kind -> translatedTimelineMediaName(kind) { session.t(it) } }, limit)
     }
-    DisposableEffect(previews, enabled, previews.active) {
-        val stop = if (enabled && previews.active) session.homeLive.subscribe(previews::invalidate) else null
+    DisposableEffect(previews, active, previews.active) {
+        val stop = if (active && previews.active) session.homeLive.subscribeWithReason { reason ->
+            // 前面に戻ったときは observe の初回の取得で確認する。
+            if (reason == HomeLive.Refresh.Change) previews.invalidate()
+        } else null
         onDispose { stop?.invoke() }
     }
-    LaunchedEffect(previews, enabled) {
-        if (enabled) { previews.invalidate(); previews.observe() } else previews.suspendDisplay()
+    LaunchedEffect(previews, shown, active) {
+        if (!shown) previews.suspendDisplay()
+        else if (active) previews.observe()
     }
     return previews
 }

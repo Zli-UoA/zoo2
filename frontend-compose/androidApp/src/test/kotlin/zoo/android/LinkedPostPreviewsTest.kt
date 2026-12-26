@@ -1,6 +1,9 @@
 package zoo.android
 
 import kotlinx.coroutines.test.runTest
+import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.test.runCurrent
 import org.junit.Assert.*
 import org.junit.Test
 import zoo.*
@@ -10,7 +13,7 @@ import zoo.android.ui.TimelineMediaKind
 class LinkedPostPreviewsTest {
     private val noName: (TimelineMediaKind) -> String = { error("unused") }
 
-    @Test fun onlyRecentPublicResultsSurviveScrollAndForegroundChanges() = runTest {
+    @Test fun onlyRecentPublicResultsSurviveScrolling() = runTest {
         var now = 100L
         var reads = 0
         val source = LinkedPostPreviews({ ids ->
@@ -32,12 +35,21 @@ class LinkedPostPreviewsTest {
         assertEquals(7, reads)
     }
 
-    @Test fun sharesResultsAndDropsTheBodyWhenTheReaderLosesAccess() = runTest {
+    @OptIn(kotlinx.coroutines.ExperimentalCoroutinesApi::class)
+    @Test fun keepsThePreviewDuringRevalidationAndDropsTheBodyWhenTheReaderLosesAccess() = runTest {
         var allowed = true
+        val slowFailure = CompletableDeferred<Unit>()
         val requests = mutableListOf<List<String>>()
         val source = LinkedPostPreviews({ ids ->
             requests += ids
-            if (allowed) listOf(obj("post" to obj("id" to "one", "display_name" to "なぎ", "content" to "開場は10時です。"))) else emptyList()
+            when {
+                requests.size == 2 -> {
+                    slowFailure.await()
+                    throw ApiException(503)
+                }
+                allowed -> listOf(obj("post" to obj("id" to "one", "display_name" to "なぎ", "content" to "開場は10時です。")))
+                else -> emptyList()
+            }
         }, "https://zoo.example", noName)
         source.watch("one")
         source.watch("one")
@@ -48,10 +60,19 @@ class LinkedPostPreviewsTest {
         source.release("one")
         source.refresh(setOf("one"), false)
         assertEquals(1, requests.size)
+
+        source.invalidate()
+        val refresh = launch { source.refresh(setOf("one"), true) }
+        runCurrent()
+        assertEquals("開場は10時です。", (source.read("one") as PostPreview.Loaded).body)
+        slowFailure.complete(Unit)
+        refresh.join()
+        assertEquals("開場は10時です。", (source.read("one") as PostPreview.Loaded).body)
+
         allowed = false
         source.invalidate()
         source.refresh(setOf("one"), true)
         assertEquals(PostPreview.Unavailable, source.read("one"))
-        assertEquals(listOf(listOf("one", "missing"), listOf("one")), requests)
+        assertEquals(listOf(listOf("one", "missing"), listOf("one"), listOf("one")), requests)
     }
 }
