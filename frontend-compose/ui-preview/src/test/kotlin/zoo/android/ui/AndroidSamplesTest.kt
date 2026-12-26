@@ -1486,14 +1486,6 @@ class AndroidSamplesTest {
         ui.onNodeWithText("明日は何時に集まりますか？").assertIsDisplayed()
     }
 
-    private fun sampleAvatar() = Bitmap.createBitmap(128, 128, Bitmap.Config.ARGB_8888).apply {
-            eraseColor(0xffd6e9df.toInt())
-            val canvas = Canvas(this)
-            val paint = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = 0xff38594b.toInt() }
-            canvas.drawCircle(64f, 48f, 24f, paint)
-            canvas.drawOval(22f, 77f, 106f, 160f, paint)
-        }.asImageBitmap()
-
     @Test
     fun capturesComposerCompletions() {
         val avatar = sampleAvatar()
@@ -2035,3 +2027,11 @@ class AndroidSamplesTest {
         }
     }
 }
+
+internal fun sampleAvatar() = Bitmap.createBitmap(128, 128, Bitmap.Config.ARGB_8888).apply {
+    eraseColor(0xffd6e9df.toInt())
+    val canvas = Canvas(this)
+    val paint = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = 0xff38594b.toInt() }
+    canvas.drawCircle(64f, 48f, 24f, paint)
+    canvas.drawOval(22f, 77f, 106f, 160f, paint)
+}.asImageBitmap()

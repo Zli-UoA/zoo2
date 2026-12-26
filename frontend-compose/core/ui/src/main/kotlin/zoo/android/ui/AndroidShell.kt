@@ -11,6 +11,7 @@ import androidx.compose.ui.platform.testTag
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.material3.Badge
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.LocalContentColor
 import androidx.compose.material3.LocalTextStyle
 import androidx.compose.material3.ProvideTextStyle
 import androidx.compose.material3.Text
@@ -219,7 +220,11 @@ fun AndroidShell(
                     WindowInsetsSides.Horizontal + WindowInsetsSides.Bottom))) {
                 if (rail) NavigationRailColumn(section, colors, onSelect)
                 Column(Modifier.weight(1f).fillMaxHeight()) {
-                CompositionLocalProvider(LocalHeaderVisibility provides reportHeader) {
+                CompositionLocalProvider(
+                    LocalHeaderVisibility provides reportHeader,
+                    // Material の波紋は LocalContentColor を基準にする。独自の背景にもテーマの前景色を渡す。
+                    LocalContentColor provides colors.foreground,
+                ) {
                     Column(Modifier.weight(1f).fillMaxWidth()) { screen(colors) }
                 }
                 if (selected != null && !rail) BottomNavigationRow(selected, colors, onSelect)

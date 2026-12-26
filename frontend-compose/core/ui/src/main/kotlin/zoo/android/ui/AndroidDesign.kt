@@ -51,6 +51,10 @@ object ReplyDesign {
     val countShape = RoundedCornerShape(AndroidControlSize.compactTextCorner)
     val countMinHeight = AndroidControlSize.target - gap * 2
     val countTextSize = 15.sp
+    const val maxParticipants = 3
+    val participantSize = 24.dp
+    val participantGap = 2.dp
+    val participantInitial = 12.dp
     const val previewLines = 4
 }
 
