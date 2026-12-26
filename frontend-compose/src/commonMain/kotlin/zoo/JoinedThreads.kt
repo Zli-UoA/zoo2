@@ -46,15 +46,17 @@ fun decodeJoinedThreads(raw: String): List<JoinedThread> =
  * - 取得に失敗しても直前の一覧を残す。
  */
 class JoinedThreads(
-    initial: List<JoinedThread> = emptyList(),
+    initial: List<JoinedThread>? = null,
     private val save: suspend (List<JoinedThread>, () -> Boolean) -> Unit = { _, _ -> },
     private val delete: suspend (String) -> Unit = {},
     private val excluded: (String) -> Boolean = { false },
     private val request: suspend (String) -> JsonElement,
 ) {
-    var threads by mutableStateOf(initial)
+    var threads by mutableStateOf(initial.orEmpty())
         private set
     var hasMore by mutableStateOf(false)
+        private set
+    var loaded by mutableStateOf(initial != null)
         private set
     var loading by mutableStateOf(false)
         private set
@@ -109,6 +111,17 @@ class JoinedThreads(
         }
     }
 
+    fun clear() {
+        revision.value++
+        threads = emptyList()
+        loaded = false
+        cursor = null
+        expanded = false
+        hasMore = false
+        error = false
+        failedAppend = null
+    }
+
     /** [lock] の中で呼ぶ。 */
     private suspend fun fetch(append: Boolean) {
         if (append && cursor == null) return
@@ -148,6 +161,7 @@ class JoinedThreads(
             cursor = if (rebuild) through else before
             expanded = append || rebuild
             hasMore = cursor != null
+            loaded = true
             error = false
             failedAppend = null
             persist()

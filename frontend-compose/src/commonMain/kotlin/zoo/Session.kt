@@ -121,7 +121,7 @@ class Session(
     initial: Environment,
     private val restoredBitmaps: DecodedImageCache? = null,
     initialReadPositions: Map<String, ChannelReadPosition>? = null,
-    initialJoinedThreads: List<JoinedThread> = emptyList(),
+    initialJoinedThreads: List<JoinedThread>? = null,
 ) {
     internal val homeTimelines = HomeTimelineCache()
     internal val homeTimelineDiskCache = HomeTimelineDiskCache(repo.platform)

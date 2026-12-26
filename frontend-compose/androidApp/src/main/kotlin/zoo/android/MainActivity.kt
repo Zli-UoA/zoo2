@@ -26,6 +26,7 @@ import zoo.android.ui.AndroidUiAction
 import zoo.android.ui.InputState
 import zoo.android.ui.InputTool
 import zoo.android.ui.TopPage
+import zoo.android.ui.ChannelListFilter
 import zoo.android.ui.ChannelSection
 import zoo.android.ui.ShareDestinationListState
 import zoo.android.ui.ZooDialog
@@ -336,8 +337,13 @@ class MainActivity : ConversationHostActivity() {
         var pendingDestination by remember { mutableStateOf<PendingShareDestination?>(null) }
         val incoming = shared
         val current = active
-        val unreadOnlyAccount = current?.session?.config?.let { ShareAccount(it.apiBaseUrl, it.userId) } ?: startupAccount
-        val unreadOnlyChannels = key(unreadOnlyAccount) { rememberSaveable { mutableStateOf(false) } }
+        val channelListAccount = current?.session?.config?.let { ShareAccount(it.apiBaseUrl, it.userId) } ?: startupAccount
+        val channelListFilterState = key(channelListAccount) {
+            rememberSaveable { mutableStateOf(ChannelListFilter.All) }
+        }
+        val collapsedThreadSections = key(channelListAccount) {
+            rememberSaveable { mutableStateOf(arrayListOf<String>()) }
+        }
         val offlinePicker = current == null && !restoring && restoreOnReconnect && canRestore &&
             incoming?.offlineText == true
         val cachedAccount = startupAccount.takeIf { restoring || current != null || offlinePicker }
@@ -678,7 +684,7 @@ class MainActivity : ConversationHostActivity() {
                 error = restoreError,
                 homeScroll = homeScroll,
                 startupChannels = startupChannels,
-                unreadOnlyState = unreadOnlyChannels, threadId = navigation.thread,
+                channelListFilterState = channelListFilterState, collapsedThreadSections = collapsedThreadSections, threadId = navigation.thread,
                 restoredImages = restoredImages,
                 retry = if (canRestore && !restoring) ({
                     if (!restoring) {
@@ -721,7 +727,7 @@ class MainActivity : ConversationHostActivity() {
                 contentLink = contentLink,
                 consumeContentLink = { contentLink = null },
                 zap = zap,
-                unreadOnlyState = unreadOnlyChannels,
+                channelListFilterState = channelListFilterState, collapsedThreadSections = collapsedThreadSections,
                 registry = current.registry,
                 settingsVersion = notificationSettingsVersion,
                 savedHomeDisplay = savedHomeDisplay,

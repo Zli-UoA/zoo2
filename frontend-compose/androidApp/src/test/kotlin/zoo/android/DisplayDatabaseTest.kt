@@ -162,6 +162,7 @@ class DisplayDatabaseTest {
     @Test fun sidebarProjectionSurvivesRestartAndDropsOnlyTheDepartedChannel() {
         val cache = DisplayCache(context, user)
         try {
+            assertNull(AndroidChannelCache(context, user).channels().joinedThreads)
             val members = shapeCacheKey(config, "channel_users")
             val positions = channelReadPositionsCacheKey(config)
             cache.write(rooms, """[

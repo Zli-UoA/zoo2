@@ -133,13 +133,29 @@ class JoinedThreadsTest {
         assertEquals(listOf(JoinedThread("kept", "c2", "root kept", 3)), persisted)
     }
 
-    @Test fun aFailedRefreshKeepsTheList() = runTest {
-        var fail = false
+    @Test fun onlyASuccessfulFetchMakesTheListAvailable() = runTest {
+        var fail = true
         val threads = JoinedThreads { if (fail) throw IllegalStateException("offline") else page(thread("t1")) }
         threads.refresh()
+        assertFalse(threads.loaded)
+        assertTrue(threads.error)
+
+        fail = false
+        threads.retry()
+        assertTrue(threads.loaded)
         fail = true
         threads.refresh()
+        assertTrue(threads.loaded)
         assertEquals(listOf("t1"), threads.threads.map { it.id })
         assertTrue(threads.error)
+    }
+
+    @Test fun aCachedEmptyListIsAvailableWithoutAnAppendCursor() = runTest {
+        val threads = JoinedThreads(initial = emptyList()) { error("No page should be requested") }
+        threads.loadMore()
+        assertTrue(threads.loaded)
+        assertTrue(threads.threads.isEmpty())
+        assertFalse(threads.hasMore)
+        assertFalse(threads.error)
     }
 }

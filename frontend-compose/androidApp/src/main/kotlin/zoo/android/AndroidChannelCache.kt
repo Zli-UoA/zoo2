@@ -32,12 +32,12 @@ internal data class CachedChannelList(
     val pins: ChannelPinState? = null,
     val encryptedIds: Set<String> = emptySet(),
     val readPositions: Map<String, ChannelReadPosition>? = null,
-    val joinedThreads: List<JoinedThread> = emptyList(),
+    val joinedThreads: List<JoinedThread>? = null,
 ) {
     fun sections(
         account: ShareAccount, locale: String, mentions: Map<String, Int> = emptyMap(), translate: (String) -> String,
     ): List<ChannelSection> {
-        val threads = joinedThreads.groupBy { it.channelId }
+        val threads = joinedThreads.orEmpty().groupBy { it.channelId }
         return channelSections(
             channels, users, memberships, account.userId, locale, account.server,
             pins = pins?.ids.orEmpty(), mentions = mentions, encryptedIds = encryptedIds,
@@ -90,7 +90,7 @@ internal class AndroidChannelCache(private val context: Context, private val acc
             rows("channels"), rows("users").associateBy { it.text("id") }, rows("channel_users"), pins(),
             runCatching { encryptionHistory() }.getOrDefault(emptySet()),
             readPositions(),
-            runCatching { cache.read(joinedThreadsCacheKey)?.let(::decodeJoinedThreads) }.getOrNull().orEmpty(),
+            runCatching { cache.read(joinedThreadsCacheKey)?.let(::decodeJoinedThreads) }.getOrNull(),
         )
 
     private fun readPositions(): Map<String, ChannelReadPosition>? =

@@ -14,7 +14,9 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.Text
 import androidx.compose.runtime.*
+import androidx.compose.runtime.saveable.SaveableStateHolder
 import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.runtime.saveable.rememberSaveableStateHolder
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.ClipEntry
 import androidx.compose.ui.platform.LocalClipboard
@@ -52,10 +54,12 @@ internal fun SignInRoute(
     retry: (() -> Unit)?,
     restoreDiagnostics: String,
     connect: suspend (LoginConnection, (LoginStage) -> Unit) -> Unit,
-    unreadOnlyState: MutableState<Boolean>? = null,
+    channelListFilterState: MutableState<ChannelListFilter>? = null,
+    collapsedThreadSections: MutableState<ArrayList<String>>? = null,
     threadId: String? = null,
 ) {
     val startupAccount = startupChannels?.folders?.account
+    val cachedChannelPageState = key(startupAccount) { rememberSaveableStateHolder() }
     val context = LocalContext.current
     val preferences = remember(context) { context.getSharedPreferences("connection", Context.MODE_PRIVATE) }
     val default = LoginConnection.Default
@@ -243,7 +247,8 @@ internal fun SignInRoute(
                     CachedChannels(
                         startupChannels, cachedNotifications.mentions, channelId, dispatch, draft, startupSends,
                         language = language, colors = colors, loadImage = loadCachedImage, cachedImage = cachedImage,
-                        sessionActions = sessionActions, unreadOnlyState = unreadOnlyState,
+                        pageState = cachedChannelPageState, sessionActions = sessionActions,
+                        channelListFilterState = channelListFilterState, collapsedThreadSections = collapsedThreadSections,
                         threadId = threadId, restoring = restoring,
                     )
                 }
@@ -339,8 +344,10 @@ private fun ColumnScope.CachedChannels(
     colors: AndroidColors,
     loadImage: suspend (TimelineMedia) -> androidx.compose.ui.graphics.ImageBitmap?,
     cachedImage: (TimelineMedia) -> androidx.compose.ui.graphics.ImageBitmap?,
+    pageState: SaveableStateHolder,
     sessionActions: (@Composable () -> Unit)?,
-    unreadOnlyState: MutableState<Boolean>?,
+    channelListFilterState: MutableState<ChannelListFilter>?,
+    collapsedThreadSections: MutableState<ArrayList<String>>?,
     threadId: String?,
     restoring: Boolean,
 ) {
@@ -354,11 +361,12 @@ private fun ColumnScope.CachedChannels(
     if (channelId == null) {
         CompositionLocalProvider(LocalTimelineImage provides loadImage, LocalCachedTimelineImage provides cachedImage,
             LocalThemeTopicFolderState provides startup?.folders?.expansion) {
-            ChannelPage(
-                AndroidScreen.Channels(sections, themeTopics = startup?.folders?.topics.orEmpty(),
-                    unreadReady = saved?.readPositions != null),
-                colors, dispatch, sessionActions = sessionActions, unreadOnlyState = unreadOnlyState,
-            )
+            pageState.SaveableStateProvider("cached-channel-list") {
+                ChannelPage(AndroidScreen.Channels(sections, themeTopics = startup?.folders?.topics.orEmpty(),
+                    unreadReady = saved?.readPositions != null, threadsLoaded = saved?.joinedThreads != null),
+                    colors, dispatch, sessionActions = sessionActions,
+                    channelListFilterState = channelListFilterState, collapsedThreadSections = collapsedThreadSections)
+            }
         }
     } else {
         val selectedChannel = sections.asSequence().flatMap { it.channels.asSequence() }.firstOrNull { it.id == channelId }

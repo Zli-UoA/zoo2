@@ -2496,7 +2496,8 @@
     "channels": {
       "addMenu": "통로 찾기·만들기",
       "createDm": "DM 만들기",
-      "unreadOnly": "읽지 않은 대화만"
+      "joinedThreads": "참가 중인 타래",
+      "noJoinedThreads": "표시할 참가 중인 타래가 없습니다"
     },
     "channelEditor": {
       "name": "통로 이름",
