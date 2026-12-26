@@ -2167,6 +2167,14 @@
     "title": "圖片快取",
     "description": "將此帳號的圖片儲存在裝置上。降低上限時，優先刪除最久未使用的圖片。關閉後會清除已儲存的圖片。"
   },
+  "androidTabs": {
+    "title": "底部導覽",
+    "hidden": "開啟隱藏的分頁",
+    "start": "啟動時開啟的分頁",
+    "fixed": "一律顯示在最後",
+    "up": "上移{{title}}",
+    "down": "下移{{title}}"
+  },
   "androidNavigationCache": {
     "title": "頁面切換快取",
     "description": "設定記憶體中保留的首頁、貼文詳情與個人資料項目數，以及獨立的頻道項目數。",

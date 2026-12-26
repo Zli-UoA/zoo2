@@ -9,6 +9,8 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.test.*
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.SemanticsProperties
 import androidx.compose.ui.test.junit4.createAndroidComposeRule
 import java.io.File
 import org.junit.Assert.assertEquals
@@ -26,15 +28,17 @@ import org.robolectric.annotation.GraphicsMode
 class HomeVisibilityTest {
     @get:Rule val ui = createAndroidComposeRule<ComponentActivity>()
 
-    private fun settings(visible: Boolean) = AndroidScreen.Settings(listOf(
+    private fun settings(visible: Boolean, tabs: NavigationTabs = NavigationTabs()) = AndroidScreen.Settings(listOf(
         SettingsGroup("外観", listOf(
             SettingsEntry.Destination("theme", "テーマ", "端末に従う"),
             SettingsEntry.Destination("language", "言語", "日本語"),
+            SettingsEntry.Destination("navigation-tabs", "下部ナビゲーション"),
             SettingsEntry.Toggle("home-visible", "ホームを表示", visible,
                 "オフにすると、ホームと ActivityPub（連合）の機能を隠します。この端末だけの設定です。"),
         )),
+        SettingsGroup("非表示のタブを開く", tabs.hidden.map { SettingsEntry.Destination("open-tab:${it.name}", it.title) }),
         SettingsGroup("操作", listOf(SettingsEntry.Toggle("swipe", "スワイプで返信", true))),
-    ))
+    ).filter { it.entries.isNotEmpty() })
 
     @Test
     fun turningHomeOffRemovesTheHomeTab() {
@@ -77,6 +81,51 @@ class HomeVisibilityTest {
         ui.onNodeWithText("ホーム").assertDoesNotExist()
         ui.onNodeWithText("チャンネル").assertExists()
         capture("settings-home-hidden-tablet-dark")
+    }
+
+    @Test
+    fun customizeBottomBar() = customizeTabs(rail = false)
+
+    @Test
+    @Config(qualifiers = "ja-rJP-w1024dp-h768dp-xhdpi")
+    fun customizeRail() = customizeTabs(rail = true)
+
+    private fun customizeTabs(rail: Boolean) {
+        var tabs by mutableStateOf(NavigationTabs())
+        var detail by mutableStateOf(true)
+        var dark by mutableStateOf(false)
+        val layout = if (rail) "rail" else "bar"
+        ui.setContent {
+            CompositionLocalProvider(LocalNavigationTabs provides tabs) {
+                val screen = if (detail) AndroidScreen.SettingsDetail("下部ナビゲーション", emptyList(), editTabs = true)
+                    else settings(true, tabs)
+                AndroidScreens(screen, dark, true, dispatch = {
+                    if (it is AndroidUiAction.SaveTabs) tabs = it.tabs
+                }, language = "ja") { _, _ -> }
+            }
+        }
+        ui.onNodeWithContentDescription("チャンネル を上へ移動").performClick()
+        ui.onNodeWithContentDescription("Bubble").performClick()
+        ui.onNodeWithText("起動時に開くタブ").performScrollTo()
+        val radio = SemanticsMatcher.expectValue(SemanticsProperties.Role, Role.RadioButton)
+        ui.onNode(hasText("ホーム") and radio and isSelected()).assertExists()
+        ui.onNode(hasText("検索") and radio and isNotSelected()).performScrollTo().performClick()
+        ui.runOnIdle { assertEquals(TopPage.Search, tabs.initial(true)) }
+        ui.onNodeWithContentDescription("チャンネル を上へ移動").performScrollTo().assertIsNotEnabled()
+        for (theme in listOf("light", "dark")) {
+            ui.runOnIdle { dark = theme == "dark" }
+            capture("navigation-$layout-editor-$theme")
+        }
+        ui.runOnIdle { detail = false }
+        ui.onNodeWithText("非表示のタブを開く").assertIsDisplayed()
+        ui.onAllNodesWithText("Bubble").assertCountEquals(1)
+        val channels = ui.onNodeWithText("チャンネル").fetchSemanticsNode().boundsInRoot
+        val home = ui.onNodeWithText("ホーム").fetchSemanticsNode().boundsInRoot
+        check(if (rail) channels.top < home.top else channels.left < home.left)
+        for (theme in listOf("light", "dark")) {
+            ui.runOnIdle { dark = theme == "dark" }
+            capture("navigation-$layout-$theme")
+        }
     }
 
     private fun capture(name: String) {

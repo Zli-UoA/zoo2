@@ -138,6 +138,8 @@ internal class TimelineEntryMapper(
             canQuoteRenote = isPost && (data.flag("apub") || data.flag("remote")) && data.text("visibility") in setOf("public", "unlisted"),
             canRepost = isPost && data.text("visibility") in setOf("public", "local", "unlisted"),
             reposted = metadata.flag("reposted"),
+            replyCount = if (isPost) 0 else data.nested("display_data").text("reply_count").toIntOrNull() ?: 0,
+            replyTo = if (isPost) replyPreview(data) else null,
             repostCount = metadata.text("reposts").toLongOrNull()?.takeIf { it > 0 },
             reactionCount = metadata.text("likes").toLongOrNull()?.takeIf { it > 0 },
             reactions = badges, attachments = files, pdfAttachments = pdfFiles, link = url,
@@ -161,6 +163,19 @@ internal class TimelineEntryMapper(
             repostedBy = data.text("reposted_by").ifBlank { data.text("reposter_actor") }.ifBlank { null },
             authorId = data.text("user_id"), createdAt = createdAt, edited = !isPost && data.present("updated_at"),
         )
+    }
+
+    private fun replyPreview(post: Row): ReplyPreview? {
+        val id = post.text("parent_id").takeIf { it.isNotBlank() } ?: return null
+        val parent = post.nested("parent")
+        if (parent.text("id") != id || parent.present("deleted_at") || parent.present("ciphertext") || parent.present("epoch")) {
+            return ReplyPreview(id)
+        }
+        val name = parent.text("display_name").ifBlank { parent.text("user_name") }
+        val body = parent.text("content")
+        // チャンネル連携投稿では同じ画像が attachments と media の両方に入る。
+        val attachmentCount = parent.array("attachments").size.takeIf { it > 0 } ?: parent.array("media").size
+        return ReplyPreview(id, name, body, attachmentCount, displayEmoji(parent, parent, body, isPost = true))
     }
 
     private fun postAuthor(post: Row, name: String = post.text("display_name")): Row? =
