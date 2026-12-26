@@ -39,7 +39,7 @@ fun SettingsPage(
     onBack: (() -> Unit)? = null,
     sessionActions: (@Composable () -> Unit)? = null,
 ) {
-    PageHeader(title, colors, onBack = onBack)
+    if (onBack == null) TopPageHeader(title, colors) else PageHeader(title, colors, onBack = onBack)
     Column(
         Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(vertical = 16.dp),
         verticalArrangement = Arrangement.spacedBy(24.dp),

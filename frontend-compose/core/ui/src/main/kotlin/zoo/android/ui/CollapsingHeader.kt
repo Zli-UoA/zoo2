@@ -64,7 +64,7 @@ fun CollapsingHeader(
     }
     val shown = (sharedState?.visible ?: visibleState.value) || forceVisible
     val reportHeader = LocalHeaderVisibility.current
-    SideEffect { reportHeader(shown) }
+    if (LocalPageInteractive.current) SideEffect { reportHeader(shown) }
     // 先にヘッダーを測り、同じフレームで一覧の余白とスクロール位置を決める。
     SubcomposeLayout(Modifier.fillMaxSize().clipToBounds().nestedScroll(scroll)) { constraints ->
         val bar = subcompose("header") {
