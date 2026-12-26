@@ -17,6 +17,14 @@ class HomePostContentTest {
         }
     }
 
+    @Test fun federationFallbackIsRemovedOnceWithoutTrimmingTheAuthorsOwnLink() {
+        val uri = "https://remote.test/notes/one"
+        val comment = "参照 <$uri>"
+        assertEquals(comment, homeQuoteComment("$comment\n\nRE: <$uri>", uri))
+        assertEquals(comment, homeQuoteComment(comment, uri))
+        assertEquals("", homeQuoteComment("<$uri>", uri))
+    }
+
     @Test fun quoteUrlsAreExcludedBeforeTheThreePreviewLimit() {
         assertEquals(listOf("https://a.test/", "https://b.test/", "https://c.test/"),
             previewUrls("https://quoted.test https://a.test https://b.test https://c.test", "https://quoted.test/"))

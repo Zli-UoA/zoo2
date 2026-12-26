@@ -11,3 +11,10 @@ fun canQuoteHomePost(post: Row): Boolean {
     val url = publicUrl(id) ?: return false
     return url.protocol.name == "https" && url.port == 443 && url.toString().encodeToByteArray().size <= 2048
 }
+
+/** Strip only the fallback appended by federation, preserving links written in the comment. */
+fun homeQuoteComment(content: String, uri: String): String = when {
+    content == "<$uri>" -> ""
+    content.endsWith("\n\nRE: <$uri>") -> content.removeSuffix("\n\nRE: <$uri>")
+    else -> content.removeSuffix("\n\n<$uri>")
+}
