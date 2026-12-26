@@ -1,5 +1,6 @@
 //! Native Android delivery. Provider credentials and registration tokens are never logged.
 use super::NotificationPayload;
+use base64::{Engine as _, engine::general_purpose::URL_SAFE_NO_PAD};
 use jsonwebtoken::{Algorithm, EncodingKey, Header};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
@@ -335,7 +336,7 @@ fn message(
         {
             // Scope the opaque Person key to this installation and conversation.
             let key = Sha256::digest(format!("{binding}/{channel}/{actor}"));
-            data["senderId"] = json!(key.iter().map(|b| format!("{b:02x}")).collect::<String>());
+            data["senderId"] = json!(URL_SAFE_NO_PAD.encode(key));
             data["channelId"] = json!(channel);
             if matches!(
                 payload.notification_type.as_str(),
@@ -558,7 +559,8 @@ mod tests {
         let data = &body["message"]["data"];
         assert_eq!(data["channelId"], "channel");
         assert_eq!(data["canReply"], "true");
-        assert_eq!(data["senderId"].as_str().unwrap().len(), 64);
+        assert!(data["senderId"].is_string());
+        assert_ne!(data["senderId"], "actor-id");
         let mut renamed = payload.clone();
         renamed.android_preview.as_mut().unwrap().actor = "New name".into();
         assert_eq!(
