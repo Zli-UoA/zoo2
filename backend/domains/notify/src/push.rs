@@ -181,6 +181,7 @@ pub struct NotificationPayload {
 #[derive(Clone)]
 struct AndroidPreview {
     message_at: Option<i64>,
+    is_root: bool,
     reaction: Option<String>,
     actor: String,
     channel: String,
@@ -473,6 +474,7 @@ async fn android_preview(
         SELECT json_build_object(
           'actor', COALESCE(NULLIF(u.display_name::text, ''), u.user_name),
           'channel', CASE WHEN c.is_dm THEN '' ELSE c.channel_name END,
+          'is_root', m.parent_id IS NULL,
           'message_at', CASE WHEN $3 <> 'reaction' THEN (extract(epoch FROM m.created_at)*1000)::bigint END,
           'avatar_url', CASE WHEN NOT c.encrypted AND NOT c.is_nsfw THEN u.avatar_url END,
           'image_id', CASE WHEN NOT c.encrypted AND NOT c.is_private AND NOT c.is_dm AND NOT c.is_nsfw
@@ -491,6 +493,7 @@ async fn android_preview(
         &[notice.message_id.as_deref().unwrap_or_default(), &notice.actor_id, &notice.notification_type],
     ).await?.into_iter().next();
     Ok(row.map(|row| AndroidPreview {
+        is_root: row["is_root"] == true,
         message_at: row["message_at"].as_i64(),
         reaction: None,
         actor: row["actor"]
@@ -696,7 +699,7 @@ impl Source<'_> {
             AND ($6='end' OR NOT EXISTS(SELECT 1 FROM user_event_settings WHERE user_id=u.id AND dnd_until>now()))
             AND CASE WHEN $6='event' THEN (n.created_at+interval '5 minutes'>clock_timestamp() AT TIME ZONE 'UTC'
                   AND NOT n.message_deleted AND NOT n.is_read
-                  AND (p.endpoint NOT LIKE 'fcm:%' OR n.notification_type='reaction' OR NOT EXISTS (
+                  AND (p.endpoint NOT LIKE 'fcm:%' OR n.notification_type='reaction' OR m.parent_id IS NOT NULL OR NOT EXISTS (
                       SELECT 1 FROM channel_read_states r
                       WHERE r.user_id=u.id AND r.channel_id=c.id AND r.last_read_at>=m.created_at))
                   AND n.actor_id=$3 AND n.message_id IS NOT DISTINCT FROM NULLIF($5,'')

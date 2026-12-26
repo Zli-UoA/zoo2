@@ -102,7 +102,7 @@ class AndroidNotificationsTest {
                 "tag" to "zoo-$id", "url" to "/channels/$channel?message=$message", "notificationType" to "mention",
             ), decryptedBody = "復号した本文")
             f.notifications.update(listOf(obj(*row(id, channel).map { it.key to it.value }.toTypedArray(),
-                "message_id" to message)))
+                "message_id" to message, "display_data" to obj("message" to obj("root_at" to 1900000000000L)))))
             val reposted = f.rows().single().notification
             assertFalse(reposted.actions.isNullOrEmpty())
             assertEquals("復号した本文", reposted.extras.getString(PUSH_DECRYPTED_BODY))

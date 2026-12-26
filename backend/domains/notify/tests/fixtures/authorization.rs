@@ -1398,6 +1398,30 @@ async fn queued_event_hides_sensitive_avatar_and_stops_when_read() -> anyhow::Re
         .await?
         .is_empty()
     );
+    assert_eq!(target["data"]["is_root"], true);
+    toasty::sql::statement("SAVEPOINT thread")
+        .exec(&mut tx)
+        .await?;
+    for sql in [
+        core_fixture::INSERT_TEST_REPLY,
+        "UPDATE notification_events SET message_id=$1||'-reply' WHERE id=$1",
+    ] {
+        toasty::sql::statement(sql).bind(&id).exec(&mut tx).await?;
+    }
+    let reply = Notification::get_by_id(&mut tx, id.as_str()).await?;
+    assert!(
+        Source::Event(&reply)
+            .allowed_in(&mut tx, &sub)
+            .await?
+            .is_some()
+    );
+    assert_eq!(
+        apps::one(&mut tx, TARGET, &[key, "read-test"]).await?["data"]["is_root"],
+        false
+    );
+    toasty::sql::statement("ROLLBACK TO SAVEPOINT thread")
+        .exec(&mut tx)
+        .await?;
     toasty::sql::statement(
         "UPDATE notification_events SET notification_type='reaction' WHERE id=$1",
     )

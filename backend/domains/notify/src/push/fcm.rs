@@ -329,6 +329,9 @@ fn message(
         }
         if let Some(at) = preview.message_at {
             data["messageAt"] = json!(at.to_string());
+            if preview.is_root {
+                data["isRoot"] = json!("true");
+            }
         }
         data["actor"] = json!(preview.actor);
         data["channelName"] = json!(preview.channel);
@@ -481,6 +484,7 @@ mod tests {
         let mut payload = encrypted_payload(100);
         payload.notification_type = "reaction".into();
         payload.android_preview = Some(super::super::AndroidPreview {
+            is_root: false,
             message_at: None,
             actor: "Alice".into(),
             channel: "General".into(),
@@ -510,6 +514,7 @@ mod tests {
             invite_id: None,
             android_preview: Some(super::super::AndroidPreview {
                 reaction: None,
+                is_root: true,
                 message_at: Some(1234),
                 actor: "Actor".into(),
                 channel: "General".into(),
@@ -525,6 +530,7 @@ mod tests {
         assert!(body["message"]["data"].get("e2ee").is_none());
         assert_eq!(body["message"]["data"]["actor"], "Actor");
         assert_eq!(body["message"]["data"]["messageAt"], "1234");
+        assert_eq!(body["message"]["data"]["isRoot"], "true");
         assert_eq!(body["message"]["data"]["imageId"], "attachment-id");
         assert!(
             serde_json::to_value(&payload)

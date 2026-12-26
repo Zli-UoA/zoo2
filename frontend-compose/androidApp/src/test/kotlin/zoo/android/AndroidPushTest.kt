@@ -53,7 +53,7 @@ class AndroidPushTest {
     @Test fun readPushRemovesOnlyMatchingChildrenAndTheirEmptySummary() {
         val binding = PushBinding(context).bind("https://zoo.example", user)
         val second = UUID.randomUUID().toString()
-        showPushNotification(context, data(binding) + ("messageAt" to "1000"), sentTime = 4000)
+        showPushNotification(context, data(binding) + mapOf("messageAt" to "1000", "isRoot" to "true"), sentTime = 4000)
         showPushNotification(context, data(binding) + mapOf(
             "tag" to "zoo-$second", "url" to "/channels/$channel?message=${UUID.randomUUID()}",
         ), sentTime = 3000)
@@ -70,6 +70,22 @@ class AndroidPushTest {
             manager.activeNotifications.filter { it.id == 0 }.map { it.tag }.toSet())
         showPushNotification(context, selected)
         assertEquals(604, manager.activeNotifications.single().id)
+    }
+
+    @Test fun channelReadKeepsThreadsAndReactionsUntilReadById() {
+        val binding = PushBinding(context).bind("https://zoo.example", user)
+        val ids = listOf("reply", "mention", "reaction").map { kind ->
+            val notice = UUID.randomUUID().toString()
+            showPushNotification(context, data(binding) + mapOf(
+                "notificationType" to kind, "tag" to "zoo-$notice", "messageAt" to "1000",
+            ))
+            notice
+        }
+        val read = mapOf("notificationType" to "notification_read", "userId" to user, "binding" to binding)
+        showPushNotification(context, read + mapOf("channelId" to channel, "messageId" to message, "readThrough" to "2000"))
+        assertEquals(ids.map { notificationTag(user, it) }.toSet(), manager.activeNotifications.map { it.tag }.toSet())
+        showPushNotification(context, read + ("notificationIds" to ids.joinToString(",")))
+        assertTrue(manager.activeNotifications.isEmpty())
     }
 
     @Test fun discardsLegacyPushImageCacheOnBindingReuse() {

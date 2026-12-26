@@ -19,6 +19,18 @@ import zoo.*
 internal const val READ_CHANNEL = "zoo.notification.channel"
 internal const val READ_MESSAGE = "zoo.notification.message"
 
+private const val READ_ROOT_AT = "zoo.notification.rootAt"
+
+private fun Row.rootAt(): Long? =
+    if (text("notification_type") in setOf("reaction", "reply")) null
+    else nested("display_data").nested("message").text("root_at").toLongOrNull()
+
+internal fun Bundle.readRoot(channel: String, message: String, at: Long) {
+    putString(READ_CHANNEL, channel)
+    putString(READ_MESSAGE, message)
+    putLong(READ_ROOT_AT, at)
+}
+
 // Runs under PushBinding.lock, including when no Activity is alive.
 internal fun cancelReadNotifications(context: Context, user: String, binding: String, data: Map<String, String>) {
     val ids = data["notificationIds"]?.split(',')?.filter(::isCanonicalUuid)?.toSet().orEmpty()
@@ -37,8 +49,8 @@ internal fun cancelReadNotifications(context: Context, user: String, binding: St
         val notice = item.notification
         val group = notice.group
         val inChannel = channel != null && message != null && through != null &&
-            notice.extras.getString(READ_CHANNEL) == channel &&
-            (notice.`when` <= through || notice.extras.getString(READ_MESSAGE) == message)
+            notice.extras.containsKey(READ_ROOT_AT) && notice.extras.getString(READ_CHANNEL) == channel &&
+            (notice.extras.getLong(READ_ROOT_AT) <= through || notice.extras.getString(READ_MESSAGE) == message)
         if (id in ids || inChannel) {
             manager.cancel(item.tag, 0)
             removed += id
@@ -282,8 +294,7 @@ internal class AndroidNotifications(
                 PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE))
             .setAutoCancel(true)
             .setExtras(Bundle().apply {
-                putString(READ_CHANNEL, row.text("channel_id"))
-                if (kind != "reaction") putString(READ_MESSAGE, row.text("message_id"))
+                row.rootAt()?.let { readRoot(row.text("channel_id"), row.text("message_id"), it) }
                 decrypted?.let { putString(PUSH_DECRYPTED_BODY, it) }
             })
             .setDeleteIntent(action(id, "dismiss"))
@@ -553,6 +564,7 @@ internal class AndroidNotifications(
             .setSubText(extras.getCharSequence(Notification.EXTRA_SUB_TEXT))
             .setAutoCancel(true)
             .setExtras(Bundle().apply {
+                if (extras.containsKey(READ_ROOT_AT)) putLong(READ_ROOT_AT, extras.getLong(READ_ROOT_AT))
                 putString(READ_CHANNEL, extras.getString(READ_CHANNEL))
                 putString(READ_MESSAGE, extras.getString(READ_MESSAGE))
                 extras.getString(PUSH_DECRYPTED_BODY)?.let { putString(PUSH_DECRYPTED_BODY, it) }

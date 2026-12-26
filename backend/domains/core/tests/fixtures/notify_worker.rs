@@ -60,6 +60,8 @@ pub const INSERT_SWEEP_TEST_USER: &str =
 pub const DELETE_TEST_CHANNEL: &str = "DELETE FROM channels WHERE id=$1";
 
 #[allow(dead_code)]
+pub const INSERT_TEST_REPLY: &str = "INSERT INTO messages(id,user_id,channel_id,content,parent_id) VALUES($1||'-reply',$1,$1,'reply',$1)";
+#[allow(dead_code)]
 pub const READ_TEST_MESSAGE: &str = "INSERT INTO channel_read_states(user_id,channel_id,last_read_at) SELECT $1,$1,created_at FROM messages WHERE id=$1";
 #[allow(dead_code)]
 pub const SET_TEST_AVATAR: &str =

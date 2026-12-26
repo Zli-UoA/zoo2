@@ -9,6 +9,7 @@ SELECT q.id,q.lease,CASE WHEN q.job->>'kind'='read' THEN jsonb_build_object(
  'actor',coalesce(nullif(actor.display_name,''),actor.user_name),'actor_id',actor.id,
  'channel',c.channel_name,'channel_id',c.id,'dm',c.is_dm,
  'type',n.notification_type,'message_id',m.id,
+ 'is_root',m.parent_id IS NULL,
  'message_at',CASE WHEN q.job->>'provider'='fcm' AND n.notification_type<>'reaction'
     THEN (extract(epoch FROM m.created_at)*1000)::bigint END,
  'content',CASE WHEN NOT c.encrypted THEN left(m.content,240) END,
@@ -55,7 +56,7 @@ WHERE q.outcome IS NULL AND q.lease IS NOT NULL AND q.ready_at>clock_timestamp()
  AND (q.job->>'provider'<>'fcm' OR CASE q.job->>'kind'
       WHEN 'read' THEN p.endpoint LIKE 'fcm:%'
       WHEN 'event' THEN n.notification_type<>'missed_call'
-        AND (n.notification_type='reaction' OR NOT EXISTS (
+        AND (n.notification_type='reaction' OR m.parent_id IS NOT NULL OR NOT EXISTS (
           SELECT 1 FROM public.channel_read_states r
           WHERE r.user_id=u.id AND r.channel_id=c.id AND r.last_read_at>=m.created_at))
       ELSE c.is_dm AND p.endpoint LIKE 'fcm:%:dm-calls' END)
@@ -77,3 +78,28 @@ WHERE q.outcome IS NULL AND q.lease IS NOT NULL AND q.ready_at>clock_timestamp()
           SELECT 1 FROM public.call_rooms WHERE channel_id=c.id AND mode='sfu'))
       WHEN 'end' THEN i.status<>'pending' AND ((q.job->>'provider'='fcm' AND c.is_dm) OR (q.job->>'provider'='web' AND p.p256dh IS NOT NULL AND p.auth_secret IS NOT NULL))
       ELSE false END));
+
+CREATE OR REPLACE VIEW notification_display AS
+SELECT n.id, jsonb_build_object(
+  'message', CASE WHEN m.deleted_at IS NULL AND m.id IS NOT NULL THEN
+    jsonb_build_object('id',m.id,'user_id',m.user_id,'content',left(m.content,281),
+      'root_at',CASE WHEN m.parent_id IS NULL THEN (extract(epoch FROM m.created_at)*1000)::bigint END,
+      'has_forwards',(m.forwarded_message_ids IS NOT NULL AND jsonb_typeof(m.forwarded_message_ids)='array' AND jsonb_array_length(m.forwarded_message_ids)>0),
+      'emojis',COALESCE((SELECT jsonb_object_agg(e.key,e.value)
+        FROM jsonb_each(COALESCE(m.display_data->'emojis','{}'::jsonb)) e
+        WHERE strpos(left(m.content,281),':'||e.key||':')>0 OR
+          badge.reaction->>'emoji' IN (e.key,':'||e.key||':')), '{}'::jsonb)) ELSE NULL END,
+  'reactions', CASE WHEN n.notification_type='reaction' AND m.deleted_at IS NULL AND badge.reaction IS NOT NULL
+    THEN jsonb_build_array(badge.reaction) ELSE '[]'::jsonb END,
+  'actor', jsonb_build_object('id',u.id,'user_name',u.user_name,'display_name',u.display_name,
+    'avatar_url',u.avatar_url,'is_bot',u.is_bot,'app_id',u.app_id),
+  'channel', jsonb_build_object('id',c.id,'channel_name',c.channel_name,'description',c.description,'created_user_id',c.created_user_id,'is_private',c.is_private,'is_dm',c.is_dm,'created_at',c.created_at,'updated_at',c.updated_at,'archive_at',c.archive_at,'deleted_at',c.deleted_at,'imported_from_slack',c.imported_from_slack,'slack_import_kind',c.slack_import_kind,'slack_imported_at',c.slack_imported_at,'topic',c.topic,'posting_policy',c.posting_policy,'encrypted',c.encrypted,'is_nsfw',c.is_nsfw)
+) AS display_data
+FROM notification_events n JOIN users u ON u.id=n.actor_id JOIN channels c ON c.id=n.channel_id
+LEFT JOIN messages m ON m.id=n.message_id AND m.channel_id=n.channel_id
+LEFT JOIN LATERAL (
+  SELECT entry.value AS reaction FROM jsonb_array_elements(COALESCE(m.display_data->'reactions','[]'::jsonb)) AS entry(value)
+  WHERE n.notification_type='reaction' AND entry.value->>'user_id'=n.actor_id
+  ORDER BY entry.value->>'created_at' DESC,entry.value->>'id' LIMIT 1
+) badge ON true
+WHERE n.source='channel';

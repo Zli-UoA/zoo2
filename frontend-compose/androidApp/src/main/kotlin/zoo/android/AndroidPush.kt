@@ -552,8 +552,11 @@ internal fun showPushNotification(
                 .apply { if (kind == "reaction") reactionIcon(row, reaction.orEmpty()) else setLargeIcon(avatar) }
                 .setGroup("zoo:$user:$group")
                 .setExtras(Bundle().apply {
-                    putString(READ_CHANNEL, row.text("channel_id"))
-                    if (kind != "reaction") putString(READ_MESSAGE, path.substringAfter("?message=", ""))
+                    if (kind != "reaction" && kind != "reply" && data["isRoot"] == "true") {
+                        data["messageAt"]?.toLongOrNull()?.let {
+                            readRoot(row.text("channel_id"), path.substringAfter("?message=", ""), it)
+                        }
+                    }
                     putString(PUSH_RENDER, render)
                     reaction?.let { putString(REACTION_LABEL, it) }
                     decryptedBody?.let { putString(PUSH_DECRYPTED_BODY, it) }

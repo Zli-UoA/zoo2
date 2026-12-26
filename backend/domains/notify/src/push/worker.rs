@@ -384,6 +384,7 @@ fn browser_payload(job: &Value, data: &Value) -> anyhow::Result<super::Notificat
         })
     };
     let android_preview = n.message_id.as_ref().map(|_| super::AndroidPreview {
+        is_root: data["is_root"] == true,
         message_at: data["message_at"].as_i64(),
         reaction: job["reaction"]
             .as_str()

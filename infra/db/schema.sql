@@ -5167,6 +5167,7 @@ CREATE OR REPLACE VIEW notification_display AS
 SELECT n.id, jsonb_build_object(
   'message', CASE WHEN m.deleted_at IS NULL AND m.id IS NOT NULL THEN
     jsonb_build_object('id',m.id,'user_id',m.user_id,'content',left(m.content,281),
+      'root_at',CASE WHEN m.parent_id IS NULL THEN (extract(epoch FROM m.created_at)*1000)::bigint END,
       'has_forwards',(m.forwarded_message_ids IS NOT NULL AND jsonb_typeof(m.forwarded_message_ids)='array' AND jsonb_array_length(m.forwarded_message_ids)>0),
       'emojis',COALESCE((SELECT jsonb_object_agg(e.key,e.value)
         FROM jsonb_each(COALESCE(m.display_data->'emojis','{}'::jsonb)) e
@@ -6108,6 +6109,7 @@ SELECT q.id,q.lease,CASE WHEN q.job->>'kind'='read' THEN jsonb_build_object(
  'actor',coalesce(nullif(actor.display_name,''),actor.user_name),'actor_id',actor.id,
  'channel',c.channel_name,'channel_id',c.id,'dm',c.is_dm,
  'type',n.notification_type,'message_id',m.id,
+ 'is_root',m.parent_id IS NULL,
  'message_at',CASE WHEN q.job->>'provider'='fcm' AND n.notification_type<>'reaction'
     THEN (extract(epoch FROM m.created_at)*1000)::bigint END,
  'content',CASE WHEN NOT c.encrypted THEN left(m.content,240) END,
@@ -6154,7 +6156,7 @@ WHERE q.outcome IS NULL AND q.lease IS NOT NULL AND q.ready_at>clock_timestamp()
  AND (q.job->>'provider'<>'fcm' OR CASE q.job->>'kind'
       WHEN 'read' THEN p.endpoint LIKE 'fcm:%'
       WHEN 'event' THEN n.notification_type<>'missed_call'
-        AND (n.notification_type='reaction' OR NOT EXISTS (
+        AND (n.notification_type='reaction' OR m.parent_id IS NOT NULL OR NOT EXISTS (
           SELECT 1 FROM public.channel_read_states r
           WHERE r.user_id=u.id AND r.channel_id=c.id AND r.last_read_at>=m.created_at))
       ELSE c.is_dm AND p.endpoint LIKE 'fcm:%:dm-calls' END)
