@@ -4,6 +4,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import zoo.NotificationDisplay
+import zoo.Row
 import zoo.Session
 import zoo.android.ui.AndroidScreen
 import zoo.android.ui.AndroidUiAction
@@ -17,8 +18,7 @@ internal class NotificationInboxBinding(private val app: Session) {
     private val inbox = app.notificationInbox
 
     @Composable
-    fun screen(responses: Map<String, FollowResponse> = emptyMap()): AndroidScreen.Notifications {
-        val notifications by app.repo.notifications.rows.collectAsState()
+    fun screen(notifications: List<Row>, responses: Map<String, FollowResponse> = emptyMap()): AndroidScreen.Notifications {
         val users by app.repo.users.rows.collectAsState()
         return AndroidScreen.Notifications(
             inbox.snapshot(notifications, users).map { it.inboxItem(responses[it.followActivity]) },

@@ -156,6 +156,7 @@ internal fun channelSections(
     translate: (String) -> String,
     /** 自分自身との平文の DM がなければ、作成用の行を DM に足す（サイドバー用。共有先の一覧では足さない）。 */
     includeSelfDmRow: Boolean = false,
+    mentions: Map<String, Int> = emptyMap(),
 ): List<ChannelSection> {
     val joined = members.filter { it.text("user_id") == userId }.map { it.text("channel_id") }.toSet()
     val active = channels.filter {
@@ -176,7 +177,7 @@ internal fun channelSections(
         return ChannelItem(id, title, hasUnread(id), peer?.dmUserName() != null, threads = threads(id),
             direct = direct, handle = peer?.text("user_name")?.takeIf { it.isNotBlank() }?.let { "@" + it.removePrefix("@") },
             avatar = peer?.let { timelineAvatarUrl(apiBaseUrl, it) }, groupDm = dm?.group == true,
-            isPrivate = row.flag("is_private"), encrypted = row.flag("encrypted"))
+            isPrivate = row.flag("is_private"), encrypted = row.flag("encrypted"), unreadMentions = mentions[id] ?: 0)
     }
     val activeById = active.associateBy { it.text("id") }
     val unpinned = active.filterNot { it.text("id") in pins }

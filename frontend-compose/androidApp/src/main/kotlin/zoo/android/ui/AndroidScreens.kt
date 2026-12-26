@@ -201,6 +201,7 @@ internal data class ChannelItem(
     val groupDm: Boolean = false,
     val isPrivate: Boolean = false,
     val encrypted: Boolean = false,
+    val unreadMentions: Int = 0,
 )
 internal data class ChannelThreadItem(val id: String, val title: String, val replies: Int)
 internal enum class ChannelSectionKind { Pinned, Joined, DirectMessages }
@@ -1316,6 +1317,11 @@ private fun Modifier.channelFolderConnector(colors: AndroidColors, connector: Ch
 @Composable
 private fun ChannelListRow(channel: ChannelItem, colors: AndroidColors, selected: Boolean,
     modifier: Modifier = Modifier, onOpen: () -> Unit) {
+    val mentionDescription = if (channel.unreadMentions > 0) {
+        val label = androidLabel("notifications.mentionContext", "メンション")
+        val unread = androidLabel("notifications.unreadStatus", "未読")
+        "${channel.title}, $label, $unread ${channel.unreadMentions}"
+    } else null
     val status = buildList {
         if (channel.unread) add(androidLabel("notifications.unreadStatus", "未読"))
         if (!channel.direct && channel.isPrivate) add(androidLabel("channelLink.privateChannel", "非公開チャンネル"))
@@ -1326,6 +1332,7 @@ private fun ChannelListRow(channel: ChannelItem, colors: AndroidColors, selected
             .then(if (selected) Modifier.background(colors.headerLight, RoundedCornerShape(10.dp)) else Modifier)
             .clickable(role = Role.Button, onClick = onOpen)
             .semantics {
+                if (mentionDescription != null) contentDescription = mentionDescription
                 if (status.isNotEmpty()) stateDescription = status
                 this.selected = selected
             }.padding(start = channelListStartPadding, end = channelListEndPadding),
@@ -1348,11 +1355,28 @@ private fun ChannelListRow(channel: ChannelItem, colors: AndroidColors, selected
                 }
             }
         }
-        ChannelRowTitle(channel.title, colors, channel.unread, Modifier.weight(1f, fill = false))
-        // 暗号化 DM の印は、名前が省略されても見えるように、名前とは別のアイコンで出す。
-        if (channel.direct && channel.encrypted) {
-            UiGlyph(UiIcon.ChannelLockKeyhole, colors.secondary, iconSize = AndroidControlSize.inlineIcon)
+        Row(Modifier.weight(1f), horizontalArrangement = Arrangement.spacedBy(channelListIconGap),
+            verticalAlignment = Alignment.CenterVertically) {
+            ChannelRowTitle(channel.title, colors, channel.unread, Modifier.weight(1f, fill = false))
+            // 名前が省略されても暗号化 DM の印は名前のすぐ隣に残す。
+            if (channel.direct && channel.encrypted) {
+                UiGlyph(UiIcon.ChannelLockKeyhole, colors.secondary, iconSize = AndroidControlSize.inlineIcon)
+            }
         }
+        if (channel.unreadMentions > 0) ChannelMentionBadge(channel.unreadMentions)
+    }
+}
+
+@Composable
+private fun ChannelMentionBadge(count: Int) {
+    val design = ChannelMentionBadgeDesign
+    Box(
+        Modifier.clearAndSetSemantics {}.sizeIn(minWidth = design.minimum, minHeight = design.minimum)
+            .background(design.background, CircleShape).padding(horizontal = design.horizontalPadding),
+        contentAlignment = Alignment.Center,
+    ) {
+        Text(if (count > 99) "99+" else count.toString(), color = Color.White, fontSize = design.fontSize,
+            lineHeight = design.lineHeight, fontWeight = AndroidWeights.emphasis, maxLines = 1)
     }
 }
 
