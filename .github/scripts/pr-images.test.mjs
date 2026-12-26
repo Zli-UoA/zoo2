@@ -240,6 +240,28 @@ test('a viewer-only run replaces the previous Android images and keeps the iOS s
   assert.deepEqual([...state.branch.files.keys()], ['README.md']);
 });
 
+test('iOS removes the previous images only for a capture-skip marker from the current attempt', async () => {
+  const name = 'iOSビルド環境の検証';
+  const pr = {head: {sha: runPayload().head_sha, repo: {full_name: 'Zli-UoA/zoo2'}}};
+  const {github, state} = fakeGitHub({
+    pr,
+    artifacts: {100: [artifact(1, 'zoo-ios-screenshots')],
+      101: [artifact(2, 'zoo-ios-captures-skipped-1'), artifact(3, 'zoo-ios-captures-skipped-3')]},
+    zips: {1: zip([{name: 'home.png', data: png('original')}])},
+    baselineRuns: [],
+  });
+  await publish({github, context: context(runPayload({name})), core: core(), config});
+  pr.head.sha = 'b'.repeat(40);
+  const next = runPayload({name, id: 101, head_sha: pr.head.sha});
+  await publish({github, context: context({...next, run_attempt: 2, conclusion: 'failure'}), core: core(), config});
+  assert.match(state.comments[0].body, /home\.png/);
+  await publish({github, context: context({...next, run_attempt: 3}), core: core(), config});
+  assert.equal(state.comments.length, 1);
+  assert.match(state.comments[0].body, /iOS の画面撮影を省略しました/);
+  assert.doesNotMatch(state.comments[0].body, /home\.png/);
+  assert.deepEqual([...state.branch.files.keys()], ['README.md']);
+});
+
 test('publish does nothing for forks, stale heads, missing artifacts or no differences', async () => {
   for (const [run, options, reason] of [
     [runPayload({head_repository: {full_name: 'someone/zoo2'}}), {}, /fork/],

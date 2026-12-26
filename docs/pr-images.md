@@ -26,6 +26,8 @@ Web の PR の実行は `pr-ci.yaml`（`name: CI`）が `ci-frontend.yaml` を�
 
 単独ビューア専用ファイルや Web 専用翻訳キーだけの変更で Android の撮影を省いた場合、既存の Android 欄に省略を表示し、前の実行の Android 画像を取り除きます。辞書検査だけのレポートは `zoo-android-dictionary-test-reports` に保存します。画像を収録していない main の成果物は比較元から外し、条件を満たす直近の撮影済み実行と比較します。
 
+iOS の最新の PR 実行で撮影を省いた場合も、既存の iOS 欄に省略を表示し、前の iOS 画像を取り除きます。省略の判定には、その試行の `zoo-ios-captures-skipped-<試行番号>` を使います。
+
 `ci-pr-images` ブランチは、main と共通の履歴を持たない（orphan）ブランチです。画像は `https://github.com/<owner>/<repo>/blob/ci-pr-images/<path>?raw=true` で直接参照します。パスは実行ごとに変わるので、古い画像のキャッシュは表示されません。
 
 ## 掃除

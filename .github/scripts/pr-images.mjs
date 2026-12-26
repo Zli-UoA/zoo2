@@ -445,11 +445,11 @@ export async function publish({github, context, core, config = loadConfig(), now
     if (!pr) return skip('no open pull request at this head');
     // Check only this attempt's marker. The marker is data from the PR
     // workflow, so its contents are never downloaded or interpreted.
-    if (source.key === 'android' &&
-        await findArtifact(github, repo, run.id, `zoo-android-captures-skipped-${run.run_attempt ?? 1}`)) {
+    if (['android', 'ios'].includes(source.key) &&
+        await findArtifact(github, repo, run.id, `zoo-${source.key}-captures-skipped-${run.run_attempt ?? 1}`)) {
       const comment = await findComment(github, repo, pr.number);
-      if (!hasSection(comment?.body, source.key)) return skip('no earlier Android images');
-      const section = noteSection(source, `[${run.name} #${run.run_number}](${run.html_url})（${run.head_sha.slice(0, 7)}）は、変更内容に応じて Android の画面撮影を省略しました。`);
+      if (!hasSection(comment?.body, source.key)) return skip(`no earlier ${source.label} images`);
+      const section = noteSection(source, `[${run.name} #${run.run_number}](${run.html_url})（${run.head_sha.slice(0, 7)}）は、変更内容に応じて ${source.label} の画面撮影を省略しました。`);
       if (!await updateImageSection({github, core, repo, pr, run, source, comment, section, config})) return skip('pull request moved on');
       return {posted: pr.number};
     }

@@ -146,6 +146,9 @@ test('iOS PR, merge queue and main triggers include every selected macOS job inp
   assert.match(source, /\.unit && !fromJSON\(needs\.test-selection\.outputs\.ios\)\.standaloneUnit \}\}\n +run: &simulator-unit \|\n[^]*?-only-testing:ZooTests\s/);
   assert.match(unit, /run: \*simulator-unit/);
   assert.doesNotMatch(unit, /ScreenCaptureUITests|upload-artifact/);
+  const marker = source.split('\n  capture-skipped:\n')[1].split('\n  check:\n')[0];
+  assert.match(marker, /if: github\.event_name == 'pull_request' && !fromJSON\(needs\.test-selection\.outputs\.ios\)\.capture/);
+  assert.match(marker, /name: zoo-ios-captures-skipped-\$\{\{ github\.run_attempt \}\}/);
 });
 
 test('PR gate and merge queue agree on platform and test ownership', () => {

@@ -218,7 +218,7 @@ for (const [name, input, expected, hostedExpected] of cases) {
 const fixedJobs = {"pr-assign.yaml": ["assign"], "flux-status.yaml": ["report"],"cd-preview-label.yaml": ["label"], "cd-image-cleanup.yaml": ["preview", "production"], "ci-flux-status.yaml": ["test"], "cd-images.yaml": ["promote", "publish"], "cd-db-erd.yaml": ["deploy"], "deployment-badges.yaml": ["test", "publish"], "terraform-r2.yaml": ["apply", "plan", "validate"]};
 const dockerJobs = {"cd-db-erd.yaml": ["build"], "ci-github-bot.yaml": ["test", "publish"], "ci-mcp.yaml": ["test", "publish"], "ci-backend.yaml": ["deploy-image", "e2e", "shared-emoji-projection"], "ci-frontend.yaml": ["container", "proxy"], "ci-frontend-auth-e2e.yaml": ["oidc-e2e"], "ci-frontend-e2ee-e2e.yaml": ["e2ee-e2e"], "cd-images.yaml": ["build"], "ci-db-erd.yaml": ["check"], "ci-sfu-bridge.yaml": ["test"], "ci-zoobot.yaml": ["integration"]};
 // Kotlin builds use hosted runners for memory and the preinstalled Android SDK.
-const hostedJobs = {"cd-images.yaml": ["plan"], "pr-review-relay.yaml": ["relay"], "pr-images.yaml": ["test", "publish", "cleanup"], "select-tests.yaml": ["select"], "ci-android.yaml": ["android", "publish-main"], "cd-storybook-label.yaml": ["label"], "cd-storybook.yaml": ["check", "build"],
+const hostedJobs = {"cd-images.yaml": ["plan"], "pr-review-relay.yaml": ["relay"], "pr-images.yaml": ["test", "publish", "cleanup"], "select-tests.yaml": ["select"], "ci-android.yaml": ["android", "publish-main"], "ci-ios.yaml": ["capture-skipped"], "cd-storybook-label.yaml": ["label"], "cd-storybook.yaml": ["check", "build"],
   "ci-desktop-tauri.yaml": ["check"],
   "ci-frontend.yaml": ["browser-test"],
   // merge_group には fork の情報がなく、キューに入った PR のコードを self-hosted で動かさない。

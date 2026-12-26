@@ -79,6 +79,19 @@ jobs:
     with:
       workflow: ci-ios
 
+  capture-skipped:
+    if: github.event_name == 'pull_request' && !fromJSON(needs.test-selection.outputs.ios).capture
+    needs: test-selection
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - run: echo captures-skipped > "$RUNNER_TEMP/ios-captures-skipped"
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: zoo-ios-captures-skipped-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/ios-captures-skipped
+          if-no-files-found: error
+
   check:
     if: fromJSON(needs.test-selection.outputs.ios).check
     needs: test-selection
