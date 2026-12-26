@@ -62,6 +62,8 @@ internal object AndroidControlSize {
 // Google Material Design Icons (Outlined, 24px), Apache-2.0.
 // Source and license are bundled in assets/licenses/material-design-icons.txt.
 internal enum class UiIcon(val pathData: String, val outlined: Boolean = false) {
+    Translate("M2 5h12 M8 2v3 M5 8l6 7 M12 5Q10 12 3 17 M12 21l5-13 5 13 M14 17h6", true),
+    Undo("M4 5v7h7 M4 12Q9 6 15 9Q20 11 21 18", true),
     Folder("M20 18H4V8H20M20 6H12L10 4H4C2.89 4 2 4.89 2 6V18C2 19.1 2.9 20 4 20H20C21.1 20 22 19.1 22 18V8C22 6.89 21.1 6 20 6Z"),
     // Original Zoo post actions share a rounded stroke on a 24-unit grid.
     Share("M8 11l8-5 M8 13l8 5 M7.5 12a2.5 2.5 0 1 1-5 0 2.5 2.5 0 1 1 5 0 M20.5 5a2.5 2.5 0 1 1-5 0 2.5 2.5 0 1 1 5 0 M20.5 19a2.5 2.5 0 1 1-5 0 2.5 2.5 0 1 1 5 0", true),

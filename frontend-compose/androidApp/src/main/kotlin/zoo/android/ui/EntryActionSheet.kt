@@ -20,6 +20,7 @@ import kotlinx.coroutines.launch
 internal fun EntryActionSheet(
     entry: TimelineItem, colors: AndroidColors,
     dismiss: () -> Unit, openThread: (() -> Unit)?,
+    translate: (() -> Unit)? = null,
     action: (EntryOperation, String) -> Unit,
 ) {
     val clipboard = LocalClipboard.current
@@ -30,6 +31,9 @@ internal fun EntryActionSheet(
             Spacer(Modifier.height(12.dp))
             if (openThread != null) {
                 SheetAction(UiIcon.Bubble, androidLabel("threads.open", "スレッドを開く"), colors, click = openThread)
+            }
+            if (translate != null) {
+                SheetAction(UiIcon.Translate, androidLabel("translation.translateMessage", "翻訳"), colors, click = translate)
             }
             if (entry.canForward && entry.delivery == null) {
                 SheetAction(UiIcon.Forward, androidLabel("messages.forward", "メッセージを転送…"), colors) {

@@ -146,6 +146,7 @@ internal data class TimelineItem(
     val quote: TimelineQuote? = null, val repostedBy: String? = null, val reposterAvatar: String? = null,
     val postHeader: PostHeaderData? = null,
     val canForward: Boolean = false,
+    val translation: MessageTranslation? = null,
     val forwardedIds: List<String> = emptyList(),
     val richContent: EntryRichContent = EntryRichContent(),
     val linkCard: EntryCard? = null,
@@ -1928,6 +1929,25 @@ private fun Timeline(
                     val continuesGroup = allowThreads && entry.continuesGroup
                     val edited = allowThreads && entry.edited
                     val confirmed = entry.delivery == null
+                    val translation = entry.translation.takeIf { confirmed && !posts }
+                    val display = translation?.let { remember(entry.id) { TranslationDisplay() } }
+                    val translate: (() -> Unit)? = display?.let { { it.expanded = true } }
+                    if (menuId == entry.id) {
+                        EntryActionSheet(
+                            entry = entry,
+                            colors = colors,
+                            translate = translate?.let { request -> { menuId = null; request() } },
+                            dismiss = { menuId = null },
+                            action = { operation, value ->
+                                menuId = null
+                                dispatch(AndroidUiAction.ActOnEntry(entry, operation, value))
+                            },
+                            openThread = if (allowThreads) ({
+                                menuId = null
+                                dispatch(AndroidUiAction.OpenThread(entry.id))
+                            }) else null,
+                        )
+                    }
                     val sending = entry.delivery == EntryDelivery.Sending
                     val awaitingSync = entry.delivery == EntryDelivery.AwaitingSync
                     val sentLabel = androidLabel("android.message.sent", "送信済み")
@@ -1958,7 +1978,7 @@ private fun Timeline(
                             ) else conversationGestures(
                                 open = if (allowThreads) ({ dispatch(AndroidUiAction.OpenThread(entry.id)) }) else null,
                                 menu = { menuId = entry.id },
-                                swipeReply = swipeReply,
+                                swipeReply = swipeReply, translate = translate,
                                 keyboardFocusColor = colors.foreground,
                             ))
                             .padding(start = 16.dp, end = 16.dp, top = if (continuesGroup) 4.dp else 12.dp,
@@ -2015,6 +2035,7 @@ private fun Timeline(
                                     EntryBody(entry.body, colors.foreground, entryTextSize, entry.emoji,
                                         mentionColors = colors, allowedMentions = entry.allowedMentions)
                                 }
+                                if (translation != null && display != null) TranslationBelowBody(entry, translation, display, colors)
                                 entry.mcpAppName?.let { app ->
                                     Text(
                                         androidLabel("messages.mcpPostedBy", "${app}から投稿されました", "app" to app),
@@ -2111,21 +2132,7 @@ private fun Timeline(
             if (endAnchor) item(ConversationEndKey) {}
         }
     }
-    entries.firstOrNull { it.id == menuId }?.let { entry ->
-        EntryActionSheet(
-            entry = entry,
-            colors = colors,
-            dismiss = { menuId = null },
-            action = { operation, value ->
-                menuId = null
-                dispatch(AndroidUiAction.ActOnEntry(entry, operation, value))
-            },
-            openThread = if (allowThreads) ({
-                menuId = null
-                dispatch(AndroidUiAction.OpenThread(entry.id))
-            }) else null,
-        )
-    }
+
 }
 
 @OptIn(ExperimentalFoundationApi::class)
@@ -2290,12 +2297,13 @@ internal fun swipeReplyGesture(open: (() -> Unit)?): Modifier {
 
 @Composable
 private fun conversationGestures(
-    open: (() -> Unit)?, menu: () -> Unit, swipeReply: Boolean, keyboardFocusColor: Color?,
+    open: (() -> Unit)?, menu: () -> Unit, swipeReply: Boolean, keyboardFocusColor: Color?, translate: (() -> Unit)? = null,
 ): Modifier {
     val currentOpen by rememberUpdatedState(open)
     val currentMenu by rememberUpdatedState(menu)
     val haptics = LocalHapticFeedback.current
     val openThreadLabel = androidLabel("threads.open", "スレッドを開く")
+    val translateLabel = androidLabel("translation.translateMessage", "翻訳")
     val messageActionsLabel = androidLabel("android.message.actions", "メッセージの操作")
     var keyboardFocused by remember { mutableStateOf(false) }
     return swipeReplyGesture(if (swipeReply) open else null)
@@ -2324,6 +2332,7 @@ private fun conversationGestures(
                     currentOpen?.invoke()
                     true
                 })
+                if (translate != null) add(CustomAccessibilityAction(translateLabel) { translate(); true })
                 add(CustomAccessibilityAction(messageActionsLabel) {
                     currentMenu()
                     true

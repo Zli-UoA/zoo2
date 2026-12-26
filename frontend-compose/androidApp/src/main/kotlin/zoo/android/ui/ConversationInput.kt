@@ -97,6 +97,7 @@ internal data class InputState(val text: String = "", override val expanded: Boo
     val thumbnails: Map<String, androidx.compose.ui.graphics.ImageBitmap> = emptyMap(),
     val failedFiles: Set<String> = emptySet(),
     val characterLimit: Int = 40_000,
+    val translation: DraftTranslation? = null,
 ) : TimelineInput {
     override fun current() = this
 }
@@ -160,6 +161,8 @@ internal fun ConversationInput(
     onResizeChanged: (Boolean) -> Unit = {},
 ) {
     val state = input.current()
+    val controls = remember(state.translation?.key) { DraftControls() }
+    val translationScope = key(state.translation?.key) { rememberCoroutineScope() }
     var fieldValue by remember { mutableStateOf(TextFieldValue(state.text, state.selection ?: TextRange(state.text.length))) }
     val value = if (fieldValue.text == state.text && (state.selection == null || fieldValue.selection == state.selection)) {
         fieldValue
@@ -421,6 +424,10 @@ internal fun ConversationInput(
                                             { setToolbarOpen(true); focusRequester.requestFocus() },
                                             modifier = Modifier.testTag("format-toggle"))
                                         UiIconButton(UiIcon.Emoji, androidLabel("reactions.tabEmoji", "絵文字"), colors.inputText, { onTool(InputTool.Emoji) }, enabled = value.composition == null)
+                                    }
+                                    state.translation?.let { draft ->
+                                        DraftTranslationButtons(controls, draft, value.text,
+                                            state.canSend && value.composition == null, colors, translationScope)
                                     }
                                     Spacer(Modifier.weight(1f))
                                 }

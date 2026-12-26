@@ -1255,6 +1255,43 @@ class AndroidSamplesTest {
     }
 
     @Test
+    fun capturesMessageAndDraftTranslation() {
+        var dark by mutableStateOf(false)
+        var draft by mutableStateOf("明日は何時に集まりますか？")
+        val entry = TimelineItem("meeting", "Alex", "Let's meet at ten tomorrow.", "12:05",
+            translation = MessageTranslation("v1", "ja", { true }, { "明日は10時に集まりましょう。" }))
+        ui.setContent {
+            val translation = DraftTranslation("dev", if (draft.startsWith("What")) 1 else 0, {
+                check(it == zoo.DraftTarget.English)
+                draft = "What time shall we meet tomorrow?"
+                1L
+            }, { draft = it })
+            AndroidScreens(AndroidScreen.Conversation("dev", "開発", "", listOf(entry), InputState(draft, translation = translation)),
+                dark, foreground = true, dispatch = {}, language = "ja") { _, _ -> }
+        }
+        ui.onNodeWithText("翻訳する").performClick()
+        ui.onNodeWithText("明日は10時に集まりましょう。").assertIsDisplayed()
+        for (night in listOf(false, true)) {
+            ui.runOnIdle { dark = night }
+            capture("translation-message-${if (night) "dark" else "light"}")
+        }
+        ui.onNodeWithText("原文を表示").performClick()
+        ui.onNodeWithText("明日は10時に集まりましょう。").assertDoesNotExist()
+        ui.onNodeWithText("翻訳を表示").performClick()
+        ui.onNodeWithContentDescription("下書きを翻訳").performClick()
+        ui.onNodeWithText("日本語（です・ます）").assertIsDisplayed()
+        ui.onNodeWithText("日本語（だ・である）").assertIsDisplayed()
+        for (night in listOf(false, true)) {
+            ui.runOnIdle { dark = night }
+            capture("translation-draft-${if (night) "dark" else "light"}", withSheet = true)
+        }
+        ui.onNodeWithText("英語").performClick()
+        ui.onNodeWithText("What time shall we meet tomorrow?").assertIsDisplayed()
+        ui.onNodeWithContentDescription("翻訳を元に戻す").performClick()
+        ui.onNodeWithText("明日は何時に集まりますか？").assertIsDisplayed()
+    }
+
+    @Test
     fun capturesConversationCardsAttachmentsAndMentions() {
         var dark by mutableStateOf(false)
         val actions = mutableListOf<EntryOperation>()
