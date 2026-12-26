@@ -579,6 +579,8 @@ fun AndroidScreens(
     searchPosition: SearchPosition = rememberSaveable(pageState, saver = SearchPosition.Saver) { SearchPosition() },
     /** チャンネル一覧のフィルター。スクロール位置と同じく、呼び出し側がアカウント単位で持つ。 */
     channelListFilter: MutableState<ChannelListFilter> = rememberSaveable { mutableStateOf(ChannelListFilter.All) },
+    /** スレッド表示の開閉状態。通常の一覧と分け、戻るプレビューにも渡す。 */
+    collapsedThreadChannelSections: MutableState<ArrayList<String>> = rememberSaveable(pageState) { mutableStateOf(arrayListOf()) },
     homeScroll: Pair<String, LazyListState>? = null,
     homeHeader: CollapsingHeaderState? = null,
     backGesture: BackGesture? = null,
@@ -627,6 +629,7 @@ fun AndroidScreens(
         LocalChannelListState provides channelListState,
         LocalSearchPosition provides searchPosition,
         LocalCollapsedChannelSections provides collapsedChannelSections,
+        LocalCollapsedThreadChannelSections provides collapsedThreadChannelSections,
         LocalChannelListFilter provides channelListFilter,
         LocalThemeTopicFolderState provides themeTopicFolderState,
     ) {
@@ -1355,6 +1358,7 @@ private fun FeedLoadError(message: String, colors: AndroidColors, retry: () -> U
 val LocalConversationWindow = staticCompositionLocalOf { false }
 private val LocalChannelListState = staticCompositionLocalOf<LazyListState?> { null }
 private val LocalCollapsedChannelSections = staticCompositionLocalOf<MutableState<ArrayList<String>>?> { null }
+private val LocalCollapsedThreadChannelSections = staticCompositionLocalOf<MutableState<ArrayList<String>>?> { null }
 val LocalThemeTopicFolderState = staticCompositionLocalOf<ThemeTopicFolderState?> { null }
 /** 一覧を単独で表示するときと、会話の横に並べるときで共有する。 */
 private val LocalChannelListFilter = staticCompositionLocalOf<MutableState<ChannelListFilter>?> { null }
@@ -1528,7 +1532,8 @@ fun ColumnScope.ChannelPage(
         ?: rememberSaveable { mutableStateOf(arrayListOf<String>()) }
     val filteringThreads = filter == ChannelListFilter.JoinedThreads
     // スレッドは最初から見えるようにし、絞り込み中の開閉を通常の一覧へ持ち越さない。
-    val threadCollapsedState = rememberSaveable { mutableStateOf(arrayListOf<String>()) }
+    val threadCollapsedState = LocalCollapsedThreadChannelSections.current
+        ?: rememberSaveable { mutableStateOf(arrayListOf<String>()) }
     var collapsedSections by if (filteringThreads) threadCollapsedState else collapsedState
     val themeTopicFolderState = LocalThemeTopicFolderState.current.takeUnless { filteringThreads }
     val scroll = LocalChannelListState.current ?: rememberLazyListState()

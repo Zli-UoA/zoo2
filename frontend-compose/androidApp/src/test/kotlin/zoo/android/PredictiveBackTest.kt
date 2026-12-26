@@ -225,6 +225,41 @@ class PredictiveBackTest {
         assertEquals(listOf<String?>(null), sent)
     }
 
+    @Test fun backPreviewKeepsThreadFoldersCollapsed() {
+        val navigation = NavigationHistory("/")
+        val channels = AndroidScreen.Channels(
+            listOf(ChannelSection("参加中", listOf(
+                ChannelItem("team", "dev-team", threads = listOf(ChannelThreadItem("thread", "Thread in folder", 1))),
+            ))),
+            themeTopics = listOf(ThemeTopic("dev-", "開発")),
+        )
+        val conversation = AndroidScreen.Conversation("other", "Other", "", emptyList(), InputState())
+        activity.setContent {
+            val gesture = ScreenBackHandler(navigation, null, false, false, false) { navigation.back() }
+            AndroidScreens(if (navigation.canGoBack) conversation else channels, false, true, dispatch = {},
+                backGesture = gesture, backPreview = { channels }) { _, _ -> }
+        }
+        val threadFilter = ui.onNodeWithTag("channel-filter-JoinedThreads")
+        val channel = ui.onNodeWithText("dev-team", useUnmergedTree = true)
+        threadFilter.performClick()
+        channel.assertIsDisplayed()
+        ui.onNodeWithText("開発").performClick()
+        channel.assertDoesNotExist()
+        ui.onNodeWithTag("channel-filter-All").performClick()
+        channel.assertIsDisplayed()
+        threadFilter.performClick()
+        channel.assertDoesNotExist()
+
+        ui.runOnIdle { navigation.navigate("/channels/other") }
+        ui.onNodeWithText("Other").assertIsDisplayed()
+        swipe(0.85f)
+        ui.onNodeWithText("開発", useUnmergedTree = true).assertIsDisplayed()
+        channel.assertDoesNotExist()
+        ui.runOnIdle { dispatcher.onBackPressed() }
+        ui.onNodeWithText("開発").assertIsDisplayed()
+        channel.assertDoesNotExist()
+    }
+
     @Test fun mentionsUpdateTheChannelListOnlyWhenItIsShown() {
         val config = zoo.Config("https://channel-back.test", "/api/shapes", "me", false)
         val http = HttpClient(MockEngine { request ->
