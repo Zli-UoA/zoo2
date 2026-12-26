@@ -1079,8 +1079,10 @@ impl HtmlText {
             }
             return;
         };
+        // A Zoo mention must not displace the article in the post's link preview.
+        let prefix = if mention { "?" } else { "" };
         let link = format!(
-            "[@{name}]({})",
+            "{prefix}[@{name}]({})",
             target.replace('(', "%28").replace(')', "%29")
         );
         self.text.replace_range(start.., &link);
@@ -1203,7 +1205,7 @@ mod avatar_tests {
         let html = r#"<a href="https://github.com/alice">@alice</a> <a class="mention" href="https://zoo.example/api/activitypub/users/42">@alice</a> <a class="mention" href="https://zoo.example/@alice">@alice</a>"#;
         assert_eq!(
             html_content(html, Some("https://zoo.example".into())),
-            "[@alice](https://github.com/alice) [@alice](https://zoo.example/public/users/42) :@alice:"
+            "[@alice](https://github.com/alice) ?[@alice](https://zoo.example/public/users/42) :@alice:"
         );
     }
 
