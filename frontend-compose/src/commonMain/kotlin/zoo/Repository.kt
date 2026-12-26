@@ -329,7 +329,8 @@ internal data class CachedFeed(val rows: List<Row>, val page: PageState? = null)
     }
 }
 
-fun decodeCachedMessageRows(raw: String): List<Row> = CachedFeed.decode(json.parseToJsonElement(raw)).rows
+fun decodeCachedMessagePage(raw: String): Pair<List<Row>, PageState?> =
+    CachedFeed.decode(json.parseToJsonElement(raw)).let { it.rows to it.page }
 
 internal fun cacheFeed(rows: List<Row>, page: PageState): CachedFeed {
     val window = feedCacheRows(rows, MESSAGE_PAGE_SIZE + 1)
@@ -1330,7 +1331,9 @@ class Repository(
                 // 再同期中は直前の確定行を使う。起動時の控えは、今の接続の応答と照合するために使う。
                 val listed = current ?: lastChannels
                 val joined = memberships?.let(::joinedByMe)
-                if (joined != null) {
+                val departures = if (joined == null) emptySet() else knownJoined - joined
+                if (memberships != null && joined != null) {
+                    accessStore.withLock { confirmSidebarMemberships(memberships, joined - knownJoined) }
                     lostMembership = (lostMembership + (knownJoined - joined)) - joined
                     knownJoined = joined
                 }
@@ -1342,6 +1345,12 @@ class Repository(
                 val removed = if (current == null) emptySet() else lastChannels.map { it.text("id") }.toSet() - present
                 val refused = removed + left + deleted.takeIf { current != null }.orEmpty()
                 invalidateChannels(refused)
+                val publicDepartures = departures - refused
+                if (publicDepartures.isNotEmpty()) {
+                    for (id in publicDepartures) if (id !in departedMemberships) departedMemberships[id] = null
+                    onSidebarChannelsChanged(publicDepartures)
+                    withContext(NonCancellable) { accessStore.withLock { platform.forgetChannelMemberships(publicDepartures) } }
+                }
                 refusedByDirectory += refused
                 if (current != null) lastChannels = current
                 if (current != null && memberships != null && joined != null) {
@@ -1396,6 +1405,45 @@ class Repository(
             else -> error("Unknown Shape resource")
         }
 
+    var onSidebarChannelsChanged: (Set<String>) -> Unit = {}
+    private val departedMemberships = mutableMapOf<String, String?>()
+
+    fun sidebarChannelExcluded(id: String): Boolean =
+        id in channelsWithoutAccess.value || id in departedMemberships
+
+    fun membershipJoinedAt(id: String): String? =
+        (members.connectionRows.value ?: members.replicatedRows.value).firstOrNull {
+            it.text("user_id") == config.userId && it.text("channel_id") == id
+        }?.text("joined_at")?.ifBlank { null }
+
+    suspend fun forgetChannelMembership(id: String, priorJoinedAt: String?) {
+        withContext(NonCancellable) {
+            accessStore.withLock {
+                departedMemberships[id] = priorJoinedAt
+                onSidebarChannelsChanged(setOf(id))
+                platform.forgetChannelMemberships(setOf(id))
+                // The new membership may have reached the Shape while the leave request was in flight.
+                confirmSidebarMemberships(members.connectionRows.value.orEmpty(), emptySet())
+            }
+        }
+    }
+
+    private fun confirmSidebarMemberships(memberships: List<Row>, newlyJoined: Set<String>) {
+        var restored = false
+        for (row in memberships) {
+            if (row.text("user_id") != config.userId) continue
+            val id = row.text("channel_id")
+            if (id !in departedMemberships) continue
+            val joinedAt = row.text("joined_at")
+            val previous = departedMemberships[id]
+            if (id in newlyJoined || (previous != null && joinedAt.isNotBlank() && joinedAt != previous)) {
+                departedMemberships.remove(id)
+                restored = true
+            }
+        }
+        if (restored) onSidebarChannelsChanged(emptySet())
+    }
+
     /** A server denial also removes the previous confirmation, even if membership did not change. */
     suspend fun confirmChannels(current: Set<String>, restore: suspend (Set<String>) -> Unit = {}): Set<String> {
         confirmedChannels.retainAll(current)
@@ -1403,7 +1451,10 @@ class Repository(
         confirmedChannels.addAll(granted)
         if (granted.isNotEmpty()) {
             accessStore.withLock { restore(granted intersect confirmedChannels) }
-            if (linked.isInitialized()) linkedMessages.allow(granted intersect confirmedChannels)
+            val stillConfirmed = granted intersect confirmedChannels
+            val hadDenied = stillConfirmed.any { it in channelsWithoutAccess.value }
+            if (linked.isInitialized()) linkedMessages.allow(stillConfirmed)
+            if (hadDenied) onSidebarChannelsChanged(emptySet())
         }
         return granted
     }
@@ -1415,6 +1466,7 @@ class Repository(
         val newlyDenied = ids - channelsWithoutAccess.value
         if (newlyDenied.isEmpty()) return
         confirmedChannels.removeAll(newlyDenied)
+        onSidebarChannelsChanged(newlyDenied)
         linkedMessages.invalidate(newlyDenied)
         for (id in newlyDenied) {
             dynamic.remove("messages" to id)?.discardMessageDisplay()

@@ -272,6 +272,8 @@ internal fun ConnectedScreens(
     contentLink: ContentAppLink? = null,
     consumeContentLink: () -> Unit = {},
     zap: ZapPresentation = remember(session) { ZapPresentation() },
+    channelListFilterState: MutableState<ChannelListFilter>? = null,
+    collapsedThreadSections: MutableState<ArrayList<String>>? = null,
 ) {
     val deniedChannels by session.repo.channelsWithoutAccess.collectChannelState()
     val activityContext = androidx.compose.ui.platform.LocalContext.current
@@ -555,17 +557,17 @@ internal fun ConnectedScreens(
     val currentReadPosition = session.channelReadPositions[channelId]
     var visitReadPosition by remember(session, channelId) { mutableStateOf<ChannelReadPosition?>(null) }
     val readPositionsVerified = session.hasVerifiedReadPositions
-    var visitReadVerified by remember(session, channelId) { mutableStateOf(false) }
-    LaunchedEffect(channelId, currentReadPosition, readPositionsVerified) {
-        if (!visitReadVerified && readPositionsVerified) {
-            visitReadPosition = currentReadPosition
-            visitReadVerified = true
-        }
-    }
+    val awaitingInitialRead = env.online && (member || membershipsLoading) &&
+        !readPositionsVerified && !session.channelReadPositionsChecked
     val visitRead = visitReadPosition ?: currentReadPosition
-    val readBoundary = visitRead?.timestamp
     var unreadPositioned by remember(session, channelId) { mutableStateOf(false) }
-    val onUnreadPositioned = remember(session, channelId) { { unreadPositioned = true } }
+    val freezeVisitRead: (ChannelReadPosition) -> Unit = { position ->
+        if (visitReadPosition == null) visitReadPosition = position
+    }
+    val onUnreadPositioned = {
+        currentReadPosition?.let(freezeVisitRead)
+        unreadPositioned = true
+    }
     var visibleReadThrough by remember(session, channelId) { mutableStateOf<String?>(null) }
     val onReadThrough = remember(session, channelId) { { id: String? -> visibleReadThrough = id } }
     val threadRoot = messages.find { it.id == currentThread }
@@ -594,12 +596,14 @@ internal fun ConnectedScreens(
     ObserveAdminRole(session, state, route, env)
     val emptyGeneration = remember { MutableStateFlow(0) }
     val generation by (messageTable?.pageGeneration ?: emptyGeneration).collectChannelState()
-    val firstUnreadInWindow = remember(ordered, mainOldest, readBoundary, session.config.userId) {
-        if (readBoundary == null) null else ordered.firstOrNull {
-            it.text("parent_id").isEmpty() && it.text("user_id") != session.config.userId &&
-                (mainOldest == null || pageCovers(mainOldest, it.text("created_at"), it.text("id"))) &&
-                (timestampMillis(it.text("created_at")) ?: Long.MIN_VALUE) > readBoundary
-        }?.text("id")
+    val firstUnreadInWindow = remember(ordered, mainOldest, visitRead, session.config.userId) {
+        firstUnreadRow(
+            ordered.asSequence().filter {
+                it.text("parent_id").isEmpty() &&
+                    (mainOldest == null || pageCovers(mainOldest, it.text("created_at"), it.text("id")))
+            },
+            visitRead, session.config.userId,
+        )
     }
     val latestOtherTimestamp = remember(ordered, session.config.userId) {
         ordered.asSequence()
@@ -631,8 +635,7 @@ internal fun ConnectedScreens(
     val unreadHistoryIncomplete = unreadHistoryOutsideWindow
     val mainPageReady = mainPage?.loaded == true
     val historyAvailable = visiblePage?.loaded == true || ordered.isNotEmpty()
-    val awaitingInitialRead = env.online && (member || membershipsLoading) && !visitReadVerified
-    val unreadPositionPending = env.online && !unreadPositioned && (!mainPageReady || awaitingInitialRead)
+    val unreadPositionPending = unreadPositionPending(env.online, unreadPositioned, mainPageReady, awaitingInitialRead)
     val canLoadUnreadHistory = channel != null && currentThread == null && env.online && env.visible &&
         focusMessage == null && unreadHistoryOutsideWindow && !unreadLookupUnavailable
     var historyRetry by remember(messageTable) { mutableIntStateOf(0) }
@@ -656,7 +659,8 @@ internal fun ConnectedScreens(
     }
     val historyFetchFailed = messageSyncFailed || initialMessagePageFailed
     val shouldRetryHistory = historyFetchFailed || (!mainPageReady && slowInitialHistory)
-    val shouldSettleUnread = !unreadPositioned && !unreadPositionPending && visitReadVerified
+    val shouldSettleUnread = env.online && readPositionsVerified && currentReadPosition != null && mainPageReady &&
+        !unreadPositioned && !unreadPositionPending
     val waitingForTarget = focusMessage != null && displayedRows.none { it.text("id") == focusMessage }
     val loadingDetail = when {
         !env.online || ((historyAvailable || mainPageReady) && !waitingForTarget) -> null
@@ -952,17 +956,11 @@ internal fun ConnectedScreens(
     val channelListState = androidx.compose.runtime.saveable.rememberSaveable(
         session.config.apiBaseUrl, session.config.userId, saver = androidx.compose.foundation.lazy.LazyListState.Saver,
     ) { androidx.compose.foundation.lazy.LazyListState() }
-    // チャンネル一覧のフィルターも、スクロール位置と同じくアカウント単位で持つ（端末には保存しない）。
-    // 未読は、既読位置を取得できたか、取得に失敗した・オフラインで取得できないときに端末に控えた既読位置があれば確定とみなす。
-    // 一度確定したら同じセッションでは戻さない（オフラインから復帰した直後の取得中に、絞り込みが外れないようにする）。
-    var unreadReadyOnce by remember(session) { mutableStateOf(false) }
-    val unreadReady = unreadReadyOnce || session.hasVerifiedReadPositions ||
-        ((session.channelReadPositionsChecked || !env.online) && session.channelReadPositions.isNotEmpty())
-    SideEffect { if (unreadReady) unreadReadyOnce = true }
-    val channelListFilter = androidx.compose.runtime.saveable.rememberSaveable(session.config.apiBaseUrl, session.config.userId) {
-        mutableStateOf(ChannelListFilter.All)
-    }
-    val collapsedThreadChannelSections = key(session.config.apiBaseUrl, session.config.userId) {
+    val unreadReady = session.channelReadPositionsAvailable
+    val channelListFilter = channelListFilterState ?: androidx.compose.runtime.saveable.rememberSaveable(
+        session.config.apiBaseUrl, session.config.userId,
+    ) { mutableStateOf(ChannelListFilter.All) }
+    val collapsedThreadChannelSections = collapsedThreadSections ?: key(session.config.apiBaseUrl, session.config.userId) {
         androidx.compose.runtime.saveable.rememberSaveable { mutableStateOf(arrayListOf<String>()) }
     }
     // 投稿の詳細は下の画面に重ねて開くので、レールではその画面のタブを選択中にする。
@@ -1283,11 +1281,12 @@ internal fun ConnectedScreens(
             loadingDetail = loadingDetail,
             unreadPositionPending = unreadPositionPending && !historyReadContinuous,
             showPendingHistory = historyAvailable || historyFetchFailed || slowInitialHistory,
+            allowUnreadReposition = env.online && readPositionsVerified,
             unreadHistoryIncomplete = unreadHistoryIncomplete && !historyReadContinuous,
             unreadJumpOffline = unreadHistoryIncomplete && !env.online && !viewingUnreadWindow &&
                 cachedUnreadTarget == null && !unreadLookupUnavailable,
             jumpToUnread = if (!viewingUnreadWindow && ((unreadHistoryIncomplete && cachedUnreadTarget != null) ||
-                (canLoadUnreadHistory && mainPageReady && visitReadVerified))) {
+                (canLoadUnreadHistory && mainPageReady && readPositionsVerified))) {
                 {
                     if (cachedUnreadTarget != null) openUnreadWindow()
                     else {
@@ -1296,7 +1295,7 @@ internal fun ConnectedScreens(
                     }
                 }
             } else null,
-            onUnreadPositioned = onUnreadPositioned.takeIf { viewingHistory == null && !viewingUnreadWindow && env.online && shouldSettleUnread && currentReadPosition != null },
+            onUnreadPositioned = onUnreadPositioned.takeIf { viewingHistory == null && !viewingUnreadWindow && shouldSettleUnread },
             noticeReads = noticeReads,
             onReadThrough = onReadThrough.takeIf {
                 !viewingUnreadWindow && (historyReadContinuous || viewingHistory == null && unreadPositioned)
@@ -1343,13 +1342,11 @@ internal fun ConnectedScreens(
     } else null
     // 全画面の PDF・HTML が会話や一覧を覆っている間は、裏の画面のための取得（参加中のスレッド・入力中）を止め、閉じたら再開する。
     val documentCovering = state.documentPreview != null
-    // 参加中のスレッド。チャンネル一覧を表示している間だけ、開いたときと 60 秒ごとに取り直す（iOS と同じ）。
-    val showingChannels = (screen is AndroidScreen.Channels || listBeside) && env.online && env.visible && !documentCovering
-    LaunchedEffect(state, showingChannels) {
-        while (showingChannels) {
-            state.joinedThreads.refresh()
-            delay(60_000)
-        }
+    // One session owns the poll, even when multiple windows show the list.
+    val showingChannels = (screen is AndroidScreen.Channels || listBeside) && navigation.visible && !documentCovering
+    DisposableEffect(session, showingChannels) {
+        val release = if (showingChannels) session.retainJoinedThreads() else null
+        onDispose { release?.invoke() }
     }
     // 入力中（Web の useTyping）。会話かスレッドを表示していて、書き込めるときだけ送受信する。
     val typingScope = when (screen) {
@@ -1365,7 +1362,7 @@ internal fun ConnectedScreens(
         state.typing.run(id, parent, snapshotFlow { state.draftText(key) }.drop(1).map { it.isNotBlank() })
     }
     val canFetchUnread = screen is AndroidScreen.Conversation && canLoadUnreadHistory &&
-        mainPageReady && visitReadVerified
+        mainPageReady && readPositionsVerified
     LaunchedEffect(messageTable, canFetchUnread, unreadCursor, unreadWindowRequest) {
         if (messageTable == null || !canFetchUnread || viewingUnreadWindow) return@LaunchedEffect
         if (cachedUnreadTarget != null) return@LaunchedEffect
@@ -1406,7 +1403,7 @@ internal fun ConnectedScreens(
             .collect { cursor ->
                 val (id, timestamp) = cursor ?: return@collect
                 try {
-                    session.markChannelRead(channelId, id, timestamp) {
+                    session.markChannelRead(channelId, id, timestamp, onReadStart = freezeVisitRead) {
                         navigation.visible && navigation.channelId == channelId && navigation.thread == null
                     }
                 } catch (e: CancellationException) {

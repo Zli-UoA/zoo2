@@ -37,6 +37,7 @@ internal suspend fun pollWhileVisible(
     interval: Long,
     maximum: Long = interval,
     onTimeout: () -> Unit = {},
+    attemptTimeout: Long = 10_000,
     load: suspend () -> Boolean,
 ) = coroutineScope {
     val pending = Channel<Unit>(Channel.CONFLATED)
@@ -49,7 +50,7 @@ internal suspend fun pollWhileVisible(
                 var wait = interval
                 while (isActive) {
                     val active = try {
-                        withTimeout(10000) { load() }
+                        withTimeout(attemptTimeout) { load() }
                     } catch (_: TimeoutCancellationException) {
                         onTimeout()
                         false
