@@ -58,35 +58,87 @@ internal fun rememberEmbedPolicy(sessionPolicy: EmbedPolicy?, startupServer: Str
     remember(sessionPolicy, startupServer) { sessionPolicy ?: EmbedPolicy(startupServer.orEmpty()) }
 
 // These transports bypass both shouldInterceptRequest and blockNetworkLoads.
-private val disableDirectTransports = """
+internal val disableDirectTransports = """
     (() => {
       const define = Object.defineProperty;
+      const descriptor = Object.getOwnPropertyDescriptor;
+      const apply = Reflect.apply;
+      const installed = new WeakSet();
+      const seen = installed.has.bind(installed);
+      const mark = installed.add.bind(installed);
+      // A page can call a parent's DOM method on a child's node, or vice versa.
+      // Check the same-origin tree, regardless of which realm supplied the method.
+      const root = globalThis;
+      const length = descriptor(root, "length").get;
+      function scan(win) {
+        const count = apply(length, win, []);
+        for (let i = 0; i < count; i++) {
+          const child = win[i];
+          if (restrict(child)) scan(child);
+        }
+      }
+      function lockChildren() { scan(root); }
       function restrict(win) {
-        for (const name of ["RTCPeerConnection", "webkitRTCPeerConnection", "mozRTCPeerConnection", "WebTransport"]) {
-          define(win, name, { value: undefined, writable: false, configurable: false });
-        }
-      }
-      restrict(globalThis);
+        // WindowProxy survives navigation and the page can replace window.Node.
+        // Track the document, which is read-only and changes on navigation.
+        let doc;
+        try { doc = win.document; } catch { return false; } // Cross-origin frames run their own hook.
+        if (seen(doc)) return true;
+        mark(doc);
+        const disabled = { value: undefined, writable: false, configurable: false };
+        define(win, "RTCPeerConnection", disabled);
+        define(win, "webkitRTCPeerConnection", disabled);
+        define(win, "mozRTCPeerConnection", disabled);
+        define(win, "WebTransport", disabled);
 
-      // Initial about:blank documents can skip the document-start hook. Cover
-      // same-origin children both at insertion and on synchronous DOM access.
-      const proto = HTMLIFrameElement.prototype;
-      const child = Object.getOwnPropertyDescriptor(proto, "contentWindow").get;
-      function protect(frame) {
-        const win = child.call(frame);
-        try { if (win) restrict(win); } catch { /* cross-origin document has its own hook */ }
-        return win;
-      }
-      define(proto, "contentWindow", { get() { return protect(this); } });
-      const doc = Object.getOwnPropertyDescriptor(proto, "contentDocument").get;
-      define(proto, "contentDocument", { get() { protect(this); return doc.call(this); } });
-      new MutationObserver(records => {
-        for (const record of records) for (const node of record.addedNodes) {
-          if (node.nodeType !== 1) continue;
-          if (node.localName === "iframe") protect(node);
-          node.querySelectorAll("iframe").forEach(protect);
+        // Initial about:blank can skip document-start. Lock indexed children and
+        // install the same hooks in their realms before returning to page code.
+        const frame = win.HTMLIFrameElement.prototype;
+        const child = descriptor(frame, "contentWindow").get;
+        for (const name of ["contentWindow", "contentDocument"]) {
+          const get = descriptor(frame, name).get;
+          define(frame, name, { configurable: false, get() {
+            const nested = apply(child, this, []);
+            if (nested) restrict(nested);
+            return apply(get, this, []);
+          }});
         }
-      }).observe(document, { childList: true, subtree: true });
+        function wrap(proto, ...methods) {
+          for (const name of methods) {
+            const original = proto[name];
+            if (!original) continue;
+            define(proto, name, { writable: false, configurable: false, value: function(...args) {
+              try { return apply(original, this, args); } finally { lockChildren(); }
+            }});
+          }
+        }
+        wrap(win.Node.prototype, "appendChild", "insertBefore", "replaceChild");
+        wrap(win.Range.prototype, "insertNode", "surroundContents");
+        wrap(win.Document.prototype, "write", "writeln");
+        for (const proto of [win.Document.prototype, win.DocumentFragment.prototype, win.Element.prototype]) {
+          wrap(proto, "append", "prepend", "replaceChildren", "moveBefore");
+        }
+        for (const proto of [win.Element.prototype, win.CharacterData.prototype, win.DocumentType.prototype]) {
+          wrap(proto, "before", "after", "replaceWith");
+        }
+        wrap(win.Element.prototype, "insertAdjacentElement", "insertAdjacentHTML", "setHTMLUnsafe");
+        wrap(win.ShadowRoot.prototype, "setHTMLUnsafe");
+        function wrapSetter(proto, name) {
+          const setter = descriptor(proto, name).set;
+          define(proto, name, { configurable: false, set(value) {
+            try { apply(setter, this, [value]); } finally { lockChildren(); }
+          }});
+        }
+        wrapSetter(win.Element.prototype, "innerHTML");
+        wrapSetter(win.Element.prototype, "outerHTML");
+        wrapSetter(win.ShadowRoot.prototype, "innerHTML");
+        // Also cover frames created by the HTML parser.
+        win.addEventListener("load", lockChildren, true);
+        new win.MutationObserver(lockChildren).observe(doc, { childList: true, subtree: true });
+        return true;
+      }
+      restrict(root);
+      lockChildren();
     })();
 """.trimIndent()
 
