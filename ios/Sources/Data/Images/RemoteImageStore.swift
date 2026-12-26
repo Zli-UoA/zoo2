@@ -7,6 +7,7 @@ import UIKit
 enum RemoteImagePolicy: Sendable {
     case refreshing
     case stored
+    case reactionEmoji
     case cachedOnly
 }
 
@@ -24,11 +25,10 @@ final class RemoteImageState {
     @ObservationIgnored fileprivate var digest: Data?
     @ObservationIgnored fileprivate var hasValidators = false
     @ObservationIgnored fileprivate var refreshAfter: TimeInterval = 0
-    @ObservationIgnored fileprivate var emojiFailures = 0
+    @ObservationIgnored fileprivate var missingEmoji = false
     fileprivate var retryAfter: TimeInterval?
     @ObservationIgnored fileprivate var inlineThumbnail: (height: CGFloat, image: UIImage)?
 
-    fileprivate var stoppedRetrying: Bool { emojiFailures >= 3 }
     var lastLoadFailed: Bool { retryAfter != nil }
 
     func inlineImage(height: CGFloat) -> UIImage? {
@@ -177,14 +177,14 @@ final class RemoteImageStore {
         guard active, !Task.isCancelled else { return }
         // body が監視した状態を表示中は保持し、退避後も同じ状態に取得結果を届ける。
         defer { withExtendedLifetime(displayed) {} }
-        for state in displayed.values where state.stoppedRetrying && (state.retryAfter ?? 0) <= uptime() {
-            state.emojiFailures = 0
+        for state in displayed.values where state.missingEmoji && (state.retryAfter ?? 0) <= uptime() {
+            state.missingEmoji = false
         }
         while active, !Task.isCancelled {
             await withTaskGroup(of: Void.self) { group in
-                for (url, state) in displayed where !state.stoppedRetrying { group.addTask { await self.load(url, policy: policy, redirects: redirects) } }
+                for (url, state) in displayed where policy != .reactionEmoji || !state.missingEmoji { group.addTask { await self.load(url, policy: policy, redirects: redirects) } }
             }
-            if policy == .cachedOnly || displayed.values.allSatisfy({ $0.stoppedRetrying }) { return }
+            if policy == .cachedOnly || (policy == .reactionEmoji && displayed.values.allSatisfy({ $0.missingEmoji })) { return }
             do { try await sleep(nextLoadDelay(for: displayed, policy: policy)) }
             catch { return }
         }
@@ -193,7 +193,7 @@ final class RemoteImageStore {
     func nextLoadDelay(for displayed: [URL: RemoteImageState], policy: RemoteImagePolicy) -> TimeInterval {
         var delay = Self.refreshInterval
         let time = uptime()
-        for state in displayed.values where !state.stoppedRetrying {
+        for state in displayed.values where policy != .reactionEmoji || !state.missingEmoji {
             guard policy == .refreshing || state.image == nil else { continue }
             let deadline: TimeInterval
             if let retryAfter = state.retryAfter { deadline = retryAfter }
@@ -238,10 +238,8 @@ final class RemoteImageStore {
                                                  bodyDigest: state.digest), for: url, namespace: namespace)
         } catch {
             guard active, !Task.isCancelled else { return }
-            if url.path.contains("/api/activitypub/emoji-images/") {
-                state.emojiFailures = error is MissingEmoji ? 3 : state.emojiFailures + 1
-            }
-            state.retryAfter = uptime() + (state.stoppedRetrying ? 300 : 30)
+            state.missingEmoji = policy == .reactionEmoji && error is MissingEmoji
+            state.retryAfter = uptime() + (state.missingEmoji ? 300 : 30)
         }
     }
 
@@ -254,7 +252,7 @@ final class RemoteImageStore {
         }
         state.hasValidators = validators != nil
         state.refreshAfter = refreshAfter
-        state.emojiFailures = 0
+        state.missingEmoji = false
         state.retryAfter = nil
         cache(state, for: url)
     }
