@@ -35,10 +35,12 @@ class AdminSettingsTest {
     private val requests = java.util.concurrent.CopyOnWriteArrayList<String>()
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Unconfined)
     private var blockRead: CompletableDeferred<Unit>? = null
+    private var failAdminRead = false
     private val started = CompletableDeferred<Unit>()
     private val http = HttpClient(MockEngine { request ->
         val key = "${request.method.value} ${request.url.encodedPath}"
         requests.add(key)
+        if (failAdminRead && key == "GET /api/users/admins") return@MockEngine respondError(HttpStatusCode.ServiceUnavailable)
         blockRead?.let {
             started.complete(Unit)
             it.await()
@@ -101,6 +103,9 @@ class AdminSettingsTest {
 
     @Test fun resumedSettingsRetryMissingRolesAndHiddenWindowSkipsDetailReads() {
         val phone = zoo.android.phone.AndroidPhoneHost(activity, app, http) {}
+        failAdminRead = true
+        runBlocking { assertFalse(app.refreshAdmins()) }
+        failAdminRead = false
         val state = ConnectedScreenState(app, platform, phone.controller)
         var visible by mutableStateOf(false)
         try {
@@ -112,9 +117,15 @@ class AdminSettingsTest {
             }
             ui.waitForIdle()
             assertTrue(app.env.visible)
-            assertTrue(requests.isEmpty())
+            assertNull(app.admins)
+            assertEquals(1, requests.count { it == "GET /api/users/admins" })
+            assertFalse("GET /api/integrations/status" in requests)
             ui.runOnIdle { visible = true }
-            ui.waitUntil(5000) { app.admins != null && "GET /api/integrations/status" in requests }
+            ui.waitUntil(5000) {
+                ui.waitForIdle()
+                app.admins != null && "GET /api/integrations/status" in requests
+            }
+            assertEquals(2, requests.count { it == "GET /api/users/admins" })
             assertTrue(app.canAdminister)
         } finally {
             phone.close()
