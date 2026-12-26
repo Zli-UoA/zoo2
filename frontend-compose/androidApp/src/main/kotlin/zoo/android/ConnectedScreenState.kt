@@ -144,7 +144,7 @@ internal class ConnectedScreenState(
         }
     }
 
-    val interaction = InteractionSettingsBinding(app)
+    val interaction = InteractionSettingsBinding(platform)
     val photoBytes = mutableStateMapOf<String, ByteArray>()
     val postFiles = AttachmentDrafts(app, "", app.scope) { file ->
         attachmentPayload(app.api.request("/api/home/images", "POST", obj(
