@@ -22,11 +22,13 @@ Linux x86_64 の Android 開発シェルには端末テスト用のエミュレ�
 ```sh
 cd frontend-compose
 ./gradlew -Pzoo.android=true :androidApp:assembleDebug
-./gradlew -Pzoo.android=true :androidApp:testDebugUnitTest testDebugUnitTest :androidApp:lintDebug
+./gradlew -Pzoo.android=true -Pzoo.uiPreview=true testDebugUnitTest :core:ui:lintDebug :androidApp:lintDebug
 adb install -r androidApp/build/outputs/apk/debug/androidApp-debug.apk
 ```
 
 Android ターゲットは `zoo.android=true` で明示的に有効にします。
+`:androidApp` と撮影テスト用の `:ui-preview`（`zoo.uiPreview=true` で追加）は、`:core:ui` がコンパイルした Compose の画面と部品を使います。
+`:core:ui` はルートプロジェクト（`:`）の共有 Kotlin 層に依存します。Activity、通知、共有先への送信など、端末との連携は `:androidApp` が担当します。
 JVM の単体テストだけを実行する場合、暗号ライブラリは開発機向けにだけビルドします。
 APK・AAR を作るときは、cargo-ndk と `ANDROID_NDK_HOME` で指定した NDK を使って
 arm64-v8a、armeabi-v7a、x86_64 向けにもビルドします。
@@ -124,9 +126,13 @@ Homeのタイムライン選択には横スクロール可能なタブ、更新�
 
 `testDebugUnitTest` はRobolectricのCompose UIテストも実行します。
 320dpと600dpのナビゲーション、明暗テーマ、文字倍率180%での日本語入力、タッチ領域と無効状態、
-エラーからの再試行を検査します。キャプチャは `frontend-compose/build/reports/ui/` に保存し、
-CIの `zoo-android-test-reports` artifactにテストレポートと一緒に収録します。
-`ui-preview` のキャプチャのうちmainと違うものは、PRのコメントに自動で貼ります（[CIの画像をPRに貼る](pr-images.md)）。
+エラーからの再試行を検査します。キャプチャの保存先はモジュールごとに異なります。
+
+- `:androidApp` は `frontend-compose/androidApp/build/reports/ui/`
+- `:ui-preview` は `frontend-compose/ui-preview/build/reports/android-ui/`
+
+CI は両方のキャプチャをテストレポートと一緒に `zoo-android-test-reports` artifact に収録します。
+main と異なるキャプチャは、PRのコメントに自動で貼ります（[CIの画像をPRに貼る](pr-images.md)）。
 キャプチャは確認用で、自動の画像差分判定や実機のTalkBack検証ではありません。
 
 ### MFM 本文
