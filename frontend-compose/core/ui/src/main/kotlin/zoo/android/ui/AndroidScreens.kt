@@ -144,6 +144,8 @@ data class ReplyPreview(
     val emoji: Map<String, TimelineMedia> = emptyMap(),
 )
 
+data class ReplyParticipant(val name: String, val avatar: String?)
+
 data class TimelineItem(
     val id: String, val author: String, val body: String, val time: String,
     val editable: Boolean = false, val canReact: Boolean = false, val canRepost: Boolean = false,
@@ -198,6 +200,7 @@ data class TimelineItem(
     val edited: Boolean = false,
     val readOnlyPost: Boolean = false,
     val mcpAppName: String? = null,
+    val replyParticipants: List<ReplyParticipant> = emptyList(),
 )
 enum class EntryDelivery { Sending, AwaitingSync, Failed }
 enum class EntryOperationStatus { Sending, Offline, Denied, Failed }
@@ -2281,7 +2284,7 @@ private fun Timeline(
                                     TimelineReactions(entry, colors, showAdd = showAddReaction, dispatch = dispatch)
                                 }
                                 if (allowThreads && confirmed && entry.replyCount > 0) {
-                                    ReplyCountButton(entry.replyCount, colors, menu = { menuEntryKey = entry.entryKey }) {
+                                    ReplyCountButton(entry, colors, menu = { menuEntryKey = entry.entryKey }) {
                                         dispatch(AndroidUiAction.OpenThread(entry.id))
                                     }
                                 }
@@ -2425,8 +2428,8 @@ internal fun TimelineAttachmentRow(
 }
 
 @Composable
-private fun ReplyCountButton(replyCount: Int, colors: AndroidColors, menu: () -> Unit, open: () -> Unit) {
-    val count = replyCount.toString()
+private fun ReplyCountButton(entry: TimelineItem, colors: AndroidColors, menu: () -> Unit, open: () -> Unit) {
+    val count = entry.replyCount.toString()
     val label = androidLabel("threads.openWithCount", "$count 件の返信（スレッドを開く）", "count" to count)
     val interactions = remember { MutableInteractionSource() }
     Row(
@@ -2440,13 +2443,23 @@ private fun ReplyCountButton(replyCount: Int, colors: AndroidColors, menu: () ->
             )
             .padding(vertical = ReplyDesign.gap)
             .heightIn(min = ReplyDesign.countMinHeight)
-            .clip(ReplyDesign.countShape).background(ReplyDesign.countBackground(colors))
+            .clip(ReplyDesign.countShape)
             .indication(interactions, LocalIndication.current)
             .padding(horizontal = AndroidControlSize.compactTextInset, vertical = AndroidControlSize.compactTextVerticalInset),
         horizontalArrangement = Arrangement.spacedBy(ReplyDesign.gap),
         verticalAlignment = Alignment.CenterVertically,
     ) {
-        UiGlyph(UiIcon.Reply, colors.link, iconSize = AndroidControlSize.inlineIcon)
+        val cached = LocalCachedTimelineImage.current
+        val initialSize = with(LocalDensity.current) { ReplyDesign.participantInitial.toSp() }
+        Row(horizontalArrangement = Arrangement.spacedBy(ReplyDesign.participantGap)) {
+            val participants = entry.replyParticipants.ifEmpty { listOf(ReplyParticipant(entry.author, entry.avatar)) }
+            participants.take(minOf(entry.replyCount, ReplyDesign.maxParticipants)).forEach { person ->
+                // 返信件数のために画像を取得しない。キャッシュにないときは頭文字を使う。
+                val image = person.avatar?.let { cached(TimelineMedia(it, "", TimelineMediaKind.Image, url = it)) }
+                UserAvatar(person.name, image, Modifier.size(ReplyDesign.participantSize),
+                    colors.quietSurface, colors.foreground, initialSize, AndroidWeights.emphasis)
+            }
+        }
         Text(
             androidLabel("threads.replyCount", "$count 件の返信", "count" to count),
             modifier = Modifier.weight(1f),

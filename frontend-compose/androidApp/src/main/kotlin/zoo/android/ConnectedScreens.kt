@@ -427,8 +427,9 @@ internal fun ConnectedScreens(
         }
     }
     LaunchedEffect(state, rows) { state.forgetSearchPreviews(rows) }
-    val messageEntries = remember(displayedOrder, usersById, encrypted, channel, canPost, canTranslate, decryptedEntries, session.workspaceEmojis, env.locale) {
-        displayedOrder.map { row ->
+    val messageEntries = remember(displayedOrder, ordered, usersById, encrypted, channel, canPost, canTranslate,
+        decryptedEntries, session.workspaceEmojis, env.locale) {
+        conversationEntries(displayedOrder, ordered, usersById, session.config.apiBaseUrl) { row ->
             val decrypted = if (row.present("ciphertext"))
                 decryptedEntries[row] ?: DecryptedBody(notice = "common.loading")
             else null

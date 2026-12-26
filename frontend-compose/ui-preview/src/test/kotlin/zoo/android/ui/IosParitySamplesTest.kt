@@ -90,9 +90,15 @@ class IosParitySamplesTest {
         val actions = mutableListOf<AndroidUiAction>()
         var dark by mutableStateOf(false)
         var scale by mutableStateOf(1f)
-        val entries = listOf(messages.first().copy(replyCount = 3), messages.last())
+        val avatar = sampleAvatar()
+        val participants = listOf(ReplyParticipant("なぎ", "fixture-avatar"), ReplyParticipant("そら", null))
+        val entries = listOf(messages.first().copy(replyCount = 3, replyParticipants = participants), messages.last())
         ui.setContent {
-            CompositionLocalProvider(LocalDensity provides Density(LocalDensity.current.density, scale)) {
+            CompositionLocalProvider(
+                LocalDensity provides Density(LocalDensity.current.density, scale),
+                LocalCachedTimelineImage provides { if (it.url == "fixture-avatar") avatar else null },
+                LocalTimelineImage provides { error("返信者の画像はキャッシュだけを使う") },
+            ) {
                 AndroidScreens(AndroidScreen.Conversation("dev", "開発", "", entries, InputState()),
                     dark, true, dispatch = { actions += it }, language = "ja") { _, _ -> }
             }
