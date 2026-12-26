@@ -2185,7 +2185,7 @@
   },
   "androidTabs": {
     "reorder": "{{title}} 순서 변경",
-    "reorderHint": "손잡이를 위아래로 끌어 타브 순서를 바꾸십시오.",
+    "reorderHint": "손잡이를 위아래로 끌어 탭 순서를 바꾸십시오.",
     "title": "하단 탐색",
     "hidden": "숨긴 탭 열기",
     "start": "시작할 때 열 탭",
