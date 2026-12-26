@@ -132,6 +132,7 @@ enum class EntryOperation { Forward, Edit, Delete, React, Repost, QuoteRenote, A
 data class TimelineItem(
     val id: String, val author: String, val body: String, val time: String,
     val editable: Boolean = false, val canReact: Boolean = false, val canRepost: Boolean = false,
+    val replyCount: Int = 0,
     val repostCount: Long? = null, val reactionCount: Long? = null,
     val reposted: Boolean = false, val reactions: List<TimelineReaction> = emptyList(),
     val attachments: List<Pair<String, String>> = emptyList(), val link: String? = null,
@@ -2070,6 +2071,15 @@ private fun Timeline(
                                 }
                                 if (entry.reactions.isNotEmpty()) {
                                     TimelineReactions(entry, colors, showAdd = showAddReaction, dispatch = dispatch)
+                                }
+                                if (allowThreads && confirmed && entry.replyCount > 0) {
+                                    val count = entry.replyCount.toString()
+                                    val label = androidLabel("threads.openWithCount", "$count 件の返信（スレッドを開く）", "count" to count)
+                                    TextAction(
+                                        androidLabel("threads.replyCount", "$count 件の返信", "count" to count),
+                                        colors, style = TextActionStyle.Neutral, icon = UiIcon.Reply,
+                                        modifier = Modifier.semantics { contentDescription = label },
+                                    ) { dispatch(AndroidUiAction.OpenThread(entry.id)) }
                                 }
                                 if (posts) PostActions(entry, colors, dispatch, onMore = { menuId = entry.id })
                                 entry.operationStatus.forEach { (operation, status) ->

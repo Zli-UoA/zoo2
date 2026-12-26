@@ -44,6 +44,28 @@ class IosParitySamplesTest {
     )
 
     @Test
+    fun replyCountOpensTheParentThread() {
+        val actions = mutableListOf<AndroidUiAction>()
+        var dark by mutableStateOf(false)
+        var scale by mutableStateOf(1f)
+        val entries = listOf(messages.first().copy(replyCount = 3), messages.last())
+        ui.setContent {
+            CompositionLocalProvider(LocalDensity provides Density(LocalDensity.current.density, scale)) {
+                AndroidScreens(AndroidScreen.Conversation("dev", "開発", "", entries, InputState()),
+                    dark, true, dispatch = { actions += it }, language = "ja") { _, _ -> }
+            }
+        }
+        val button = ui.onNodeWithContentDescription("3 件の返信（スレッドを開く）")
+        button.assertHeightIsAtLeast(48.dp)
+        capture("conversation-replies-light")
+        ui.runOnIdle { dark = true }
+        capture("conversation-replies-dark")
+        ui.runOnIdle { scale = 2f }
+        button.assertIsDisplayed().performTouchInput { click() }
+        ui.runOnIdle { assertEquals(listOf(AndroidUiAction.OpenThread("m1")), actions.filterIsInstance<AndroidUiAction.OpenThread>()) }
+    }
+
+    @Test
     fun conversationShowsWhoIsTypingAndSensitiveAttachments() {
         val actions = mutableListOf<AndroidUiAction>()
         var dark by mutableStateOf(false)
