@@ -28,12 +28,13 @@ internal data class CachedChannelList(
     val memberships: List<Row>,
     /** 前回サーバーで確定したピン留め（`ConnectedScreenState` が保存した控え）。 */
     val pins: ChannelPinState? = null,
+    val encryptedIds: Set<String> = emptySet(),
 ) {
     fun sections(
         account: ShareAccount, locale: String, mentions: Map<String, Int> = emptyMap(), translate: (String) -> String,
     ): List<ChannelSection> = channelSections(
         channels, users, memberships, account.userId, locale, account.server,
-        pins = pins?.ids.orEmpty(), mentions = mentions, translate = translate,
+        pins = pins?.ids.orEmpty(), mentions = mentions, encryptedIds = encryptedIds, translate = translate,
     )
 }
 
@@ -65,6 +66,7 @@ internal class AndroidChannelCache(private val context: Context, private val acc
     fun channels(): CachedChannelList =
         CachedChannelList(
             rows("channels"), rows("users").associateBy { it.text("id") }, rows("channel_users"), pins(),
+            runCatching { encryptionHistory() }.getOrDefault(emptySet()),
         )
 
     /** オフライン起動やセッションの復元中の一覧にも、接続後と同じピンの節を出す。 */
@@ -86,7 +88,7 @@ internal class AndroidChannelCache(private val context: Context, private val acc
     }
 
     private fun isEncrypted(channel: Row): Boolean =
-        channel.flag("encrypted") || recordedEncryption(channel.text("id"))
+        channel.indicatesEncryption() || recordedEncryption(channel.text("id"))
 
     /** 履歴の読み取りは IO で済ませ、ログインを再確認してから入力欄と保存値を一度に更新する。 */
     fun prepareOfflineShare(channel: Row, share: IncomingShare): (String) -> String {
@@ -104,13 +106,16 @@ internal class AndroidChannelCache(private val context: Context, private val acc
         history.mergeEncryptionHistory(key, kotlinx.serialization.json.JsonArray(listOf(JsonPrimitive(id))))
     }
 
-    /** Unreadable history must never permit a plaintext reply. */
-    fun recordedEncryption(id: String): Boolean = runCatching {
+    private fun encryptionHistory(): Set<String> {
         val history = AccountCache(context.noBackupFilesDir.resolve("e2ee-channel-history").resolve(directory.name))
-        history.read(encryptedChannelHistoryKey(config))?.let { raw ->
-            json.parseToJsonElement(raw).jsonArray.any { it.jsonPrimitive.content == id }
-        } ?: false
-    }.getOrDefault(true)
+        val pending = pendingEncryptionEntries(history.read(pendingEncryptionKey(config))).values
+        return pending.toSet() + history.read(encryptedChannelHistoryKey(config))?.let { raw ->
+            json.parseToJsonElement(raw).jsonArray.mapTo(mutableSetOf()) { it.jsonPrimitive.content }
+        }.orEmpty()
+    }
+
+    /** Unreadable history must never permit a plaintext reply. */
+    fun recordedEncryption(id: String): Boolean = runCatching { id in encryptionHistory() }.getOrDefault(true)
 
     fun conversation(
         channel: Row, title: String, users: Map<String, Row>, locale: String, translate: (String) -> String,
@@ -150,7 +155,7 @@ internal class AndroidChannelCache(private val context: Context, private val acc
         return AndroidScreen.Conversation(
             id, title, channel.text("description"), withConversationDividers(withBoundary, null, date, date, ""),
             InputState(),
-            lockedTitle = channel.flag("is_dm") && encrypted,
+            lockedTitle = channel.isDmChannel() && encrypted,
             canCall = !channel.present("archive_at") && !encrypted,
         )
     }

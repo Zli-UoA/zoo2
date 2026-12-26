@@ -678,6 +678,9 @@ class Session(
 
     private val encryptedChannels by lazy { EncryptedChannelHistory(platform, config) }
 
+    /** 端末の暗号化履歴だけが変わったときも、共有ショートカットを更新する。 */
+    fun recordedEncryptedIds(): Flow<Set<String>> = snapshotFlow { encryptedChannels.snapshot() }
+
     suspend fun rememberEncryptedChannel(id: String) = encryptedChannels.remember(listOf(id))
 
     private val encryptionRecordsLoader by lazy {
@@ -717,8 +720,29 @@ class Session(
         return result
     }
 
-    suspend fun createDm(targets: Set<String>, encrypted: Boolean): Row {
+    /** 開いていた DM だけを切り替え、Shape が届く前から同じ ID の平文送信を防ぐ。 */
+    suspend fun encryptDm(channelId: String) {
+        // 応答が失われても、再起動後に同期前の行を信じて平文で送らない。
+        encryptedChannels.remember()
+        val token = platform.uuid()
+        val result = try {
+            api.request("/api/channels/${channelId.encodeURLParameter()}/encrypt", "POST",
+                beforeSend = { encryptedChannels.setPending(token, channelId) })
+        } catch (failure: ApiException) {
+            if (failure.status in 400..499 && failure.status != 408) {
+                withContext(NonCancellable) { encryptedChannels.setPending(token, null) }
+            }
+            throw failure
+        }
+        val row = result.jsonObject.getValue("data").jsonObject
+        check(row.text("id") == channelId && row.flag("encrypted")) { "e2ee.downgraded" }
+        rememberEncryptedChannel(channelId)
+        encryptedChannels.setPending(token, null)
+    }
+
+    suspend fun createDm(targets: Set<String>, encrypted: Boolean, expectedEncryptedId: String? = null): Row {
         val id = platform.uuid()
+        if (expectedEncryptedId != null) rememberEncryptedChannel(expectedEncryptedId)
         if (encrypted) rememberEncryptedChannel(id)
         val result = api.request("/api/dms", "POST", buildJsonObject {
             put("id", id)
@@ -727,9 +751,13 @@ class Session(
         })
         if (encrypted) verifyEncryptedCreation(result, id)
         val row = result.jsonObject.getValue("data").jsonObject
+        if (expectedEncryptedId != null) {
+            check(row.text("id") == expectedEncryptedId && row.flag("encrypted")) { "e2ee.downgraded" }
+        }
         // 平文要求でも既存の暗号化 DM が返ったときは、Shape の反映を待たずに暗号化チャンネルとして記録する。
-        if (!encrypted && row.flag("encrypted")) {
+        if (!encrypted && row.indicatesEncryption()) {
             row.text("id").takeIf(String::isNotBlank)?.let { rememberEncryptedChannel(it) }
+            check(row.flag("encrypted")) { "e2ee.downgraded" }
         }
         return row
     }
@@ -757,7 +785,7 @@ class Session(
         }
         scope.launch {
             repo.channels.rows.collect { rows ->
-                try { encryptedChannels.remember(rows.filter { it.flag("encrypted") }.map { it.text("id") }) }
+                try { encryptedChannels.remember(rows.filter { it.indicatesEncryption() }.map { it.text("id") }) }
                 catch (failure: CancellationException) { throw failure }
                 catch (_: Exception) { toast = t("common.writeError") }
             }
@@ -879,7 +907,7 @@ class Session(
         catch (_: Exception) { toast = t("common.writeError"); return false }
         if (isEncryptedChannel(channel)) {
             // 観測済みの設定も、本文を送る前に保存する。
-            try { rememberEncryptedChannel(channel) }
+            try { encryptedChannels.remember() }
             catch (failure: CancellationException) { throw failure }
             catch (_: Exception) { toast = t("common.writeError"); return false }
             val encryption = platform.messageEncryption
@@ -1000,7 +1028,7 @@ class Session(
      */
     fun encryptedChannelIds(channels: List<Row>): Set<String> = channels.mapNotNullTo(mutableSetOf()) { row ->
         val id = row.text("id")
-        if (row.flag("encrypted")) encryptedChannels.observe(id)
+        if (row.indicatesEncryption()) encryptedChannels.observe(id)
         id.takeIf { it.isNotBlank() && encryptedChannels.contains(it) }
     }
 

@@ -44,6 +44,7 @@ class EncryptedChatCaptureTest {
             "次の人は新しいメッセージを読めません",
             "Carol さんは暗号化を設定していません",
         )),
+        lockedTitle = true,
     )
 
     private fun capture(dark: Boolean) {

@@ -18,7 +18,17 @@ internal class NavigationHistory(initialPath: String = "/home", val conversation
         val overlay: String?,
         val feed: List<ConnectedScreenState.FeedOrigin>,
     )
-    data class Entry(val path: String, val state: Row, val origin: Origin? = null)
+    data class Entry(
+        val path: String,
+        val state: Row,
+        val origin: Origin? = null,
+        private val latestRequest: MutableState<String?> = mutableStateOf(null),
+    ) {
+        // 戻ったときに投稿リンクを再実行しないよう、最新へ移動した要求だけをこの項目に残す。
+        fun unreadVisit() = UnreadVisit(latestRequest)
+
+        fun atIndex(index: Int) = copy(state = JsonObject(state + obj("__TSR_index" to index)))
+    }
 
     companion object {
         val Saver = saver(homeVisible = true)
@@ -61,11 +71,15 @@ internal class NavigationHistory(initialPath: String = "/home", val conversation
         if (current.path.substringBefore('?') != path.substringBefore('?')) thread = linkedThread(path)
     }
 
+    // 復元した履歴では revision が再び 0 から始まる。保存済みの会話位置と照合するときは履歴も区別する。
+    private val historyId = java.util.UUID.randomUUID()
+    val visitId get() = "$historyId:$revision"
+
     var revision = 0L
         private set
 
     private fun entry(path: String, state: Row, index: Int) =
-        Entry(path, JsonObject(state + obj("__TSR_index" to index)))
+        Entry(path, state).atIndex(index)
 
     fun navigate(path: String, state: Row = JsonObject(emptyMap())): Entry {
         if (conversation != null && channelIdFromPath(path) != conversation) return current
@@ -102,8 +116,9 @@ internal class NavigationHistory(initialPath: String = "/home", val conversation
 
     fun replace(path: String): Entry {
         if (conversation != null && channelIdFromPath(path) != conversation) return current
+        if (path == current.path) return current
         changePath(path)
-        if (path != current.path) revision++
+        revision++
         return entry(path, current.state, entries.lastIndex).copy(origin = current.origin).also { entries[entries.lastIndex] = it }
     }
 
@@ -121,13 +136,13 @@ internal class NavigationHistory(initialPath: String = "/home", val conversation
      */
     fun withoutHome(): Boolean {
         if (entries.none { it.path.substringBefore('?') == "/home" }) return false
-        val paths = entries.map { if (it.path.substringBefore('?') == "/home") "/" to JsonObject(emptyMap()) else it.path to it.state }
-            .fold(mutableListOf<Pair<String, Row>>()) { kept, entry ->
-                if (kept.lastOrNull()?.first != entry.first) kept += entry
+        val updated = entries.map { if (it.path.substringBefore('?') == "/home") Entry("/", JsonObject(emptyMap())) else it }
+            .fold(mutableListOf<Entry>()) { kept, entry ->
+                if (kept.lastOrNull()?.path != entry.path) kept += entry
                 kept
             }
         entries.clear()
-        paths.forEachIndexed { index, (path, state) -> entries += entry(path, state, index) }
+        updated.forEachIndexed { index, item -> entries += item.atIndex(index) }
         revision++
         return true
     }

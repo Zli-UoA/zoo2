@@ -74,7 +74,7 @@ data class RecentPhoto(val id: String, val label: String, val failed: Boolean = 
 internal fun DirectoryPage(
     title: String, query: String, results: List<SelectionItem>, colors: AndroidColors,
     back: () -> Unit, search: (String) -> Unit, select: (String) -> Unit,
-    submit: String?, canSubmit: Boolean, encryption: Boolean?, onSubmit: () -> Unit, onEncryption: () -> Unit,
+    submit: String?, canSubmit: Boolean, encryption: Boolean?, encryptionLocked: Boolean, onSubmit: () -> Unit, onEncryption: () -> Unit,
 ) {
     PageHeader(title, colors, onBack = back)
     Column(Modifier.fillMaxSize().padding(vertical = 16.dp)) {
@@ -91,10 +91,10 @@ internal fun DirectoryPage(
             }
         }
         if (encryption != null) {
-            Row(Modifier.fillMaxWidth().heightIn(min = AndroidControlSize.target).clickable(onClick = onEncryption).padding(horizontal = 16.dp),
+            Row(Modifier.fillMaxWidth().heightIn(min = AndroidControlSize.target).clickable(enabled = !encryptionLocked, onClick = onEncryption).padding(horizontal = 16.dp),
                 verticalAlignment = Alignment.CenterVertically) {
                 Text(androidLabel("e2ee.title", "エンドツーエンド暗号化"), Modifier.weight(1f), color = colors.foreground)
-                androidx.compose.material3.Switch(encryption, onCheckedChange = null)
+                androidx.compose.material3.Switch(encryptionLocked || encryption, onCheckedChange = null, enabled = !encryptionLocked)
             }
         }
         if (submit != null) Box(Modifier.fillMaxWidth().padding(horizontal = 16.dp), contentAlignment = Alignment.CenterEnd) {
@@ -112,7 +112,7 @@ internal fun NewPostPage(
     val input = screen.input
     var describing by androidx.compose.runtime.saveable.rememberSaveable { mutableStateOf<String?>(null) }
     PageHeader(if (screen.quoting != null) androidLabel("android.post.quoteRenote", "引用リノート") else androidLabel("android.post.new", "新しい投稿"), colors, onBack = { dispatch(AndroidUiAction.Back) }) {
-        screen.visibility?.let { PostAudienceButton(it, colors, dispatch) }
+        screen.visibility?.let { PostAudienceButton(it, screen.quoting?.postHeader?.audience, colors, dispatch) }
         screen.federate?.let { enabled ->
             FederationButton(enabled, colors) { dispatch(AndroidUiAction.OpenSetting("toggle-federation")) }
         }
@@ -162,7 +162,16 @@ internal fun NewPostPage(
                     UiIconButton(UiIcon.Close, androidLabel("android.post.removeQuote", "引用元を外す"), colors.secondary, { dispatch(AndroidUiAction.RemoveQuote) },
                         iconSize = 16.dp, modifier = Modifier.size(32.dp))
                 }
-                EntryBody(entry.body, colors.foreground, entryTextSize, entry.emoji, maxLines = 3, mentionColors = colors)
+                if (entry.body.isNotBlank()) {
+                    EntryBody(entry.body, colors.foreground, entryTextSize, entry.emoji, maxLines = 3, mentionColors = colors)
+                } else entry.media.firstOrNull()?.let { media ->
+                    val label = when {
+                        media.sensitive -> androidLabel("android.channelEditor.sensitive", "センシティブな内容を含む")
+                        media.kind == TimelineMediaKind.Video -> androidLabel("android.media.video", "動画")
+                        else -> androidLabel("home.image", "画像")
+                    }
+                    Text(label, color = colors.secondary, fontSize = entryTextSize)
+                }
             }
         }
         CharacterCount(input.text, 1000, colors)
@@ -361,14 +370,14 @@ private fun PostChannelSelector(
 }
 
 @Composable
-private fun PostAudienceButton(visibility: String, colors: AndroidColors, dispatch: (AndroidUiAction) -> Unit) {
+private fun PostAudienceButton(visibility: String, original: PostAudience?, colors: AndroidColors, dispatch: (AndroidUiAction) -> Unit) {
     val audience = PostAudience.fromApi(visibility) ?: return
     var expanded by remember { mutableStateOf(false) }
     Box {
         UiIconButton(audience.icon, "${androidLabel("home.audience", "公開範囲")}：${audience.localizedLabel()}", colors.foreground, { expanded = true })
         ZooDropdownMenu(colors, expanded, onDismissRequest = { expanded = false }) {
             Column(Modifier.selectableGroup()) {
-                for (option in PostAudience.composerOptions) {
+                for (option in PostAudience.optionsForQuote(original)) {
                     MenuOption(option.localizedLabel(), colors, option.icon, chosen = option == audience) {
                         expanded = false
                         dispatch(AndroidUiAction.SelectPostVisibility(option.apiValue))

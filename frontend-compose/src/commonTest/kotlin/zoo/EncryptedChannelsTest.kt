@@ -11,10 +11,12 @@ class EncryptedChannelsTest {
     }
 
     @Test
-    fun onlyChannelsMarkedEncryptedBlockSending() {
-        val rows = listOf(channel("plain", "f"), channel("secret", "t"), channel("old", null))
+    fun encryptedFlagOrEncryptedDmNameBlocksPlaintext() {
+        val rows = listOf(channel("plain", "f"), channel("secret", "t"), channel("old", null),
+            obj("id" to "dm", "channel_name" to "edm:a:b", "encrypted" to false))
         // Electric は bool を "t" / "f" で配る。暗号化チャンネルには平文を送らない（docs/e2ee.md）。
         assertTrue(isEncryptedChannel(rows, "secret"))
+        assertTrue(isEncryptedChannel(rows, "dm"))
         assertFalse(isEncryptedChannel(rows, "plain"))
         // 古いスキーマの行（encrypted がない）は平文のチャンネルとして扱う。
         assertFalse(isEncryptedChannel(rows, "old"))

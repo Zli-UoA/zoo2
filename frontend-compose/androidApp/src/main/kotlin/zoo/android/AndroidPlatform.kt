@@ -526,6 +526,9 @@ internal class AndroidPlatform(
     override suspend fun writeLinkPreview(url: String, value: String) =
         withContext(Dispatchers.IO) { linkPreviews.write(url, value) }
 
+    override suspend fun updatePendingEncryption(key: String, token: String, id: String?) =
+        withContext(Dispatchers.IO) { encryptionHistory.updatePendingEncryption(key, token, id) }
+
     override suspend fun readEncryptionHistory(key: String): String? = withContext(Dispatchers.IO) { encryptionHistory.read(key) }
 
     override suspend fun writeEncryptionHistory(key: String, value: String) = withContext(Dispatchers.IO) { encryptionHistory.mergeEncryptionHistory(key, json.parseToJsonElement(value).jsonArray) }
