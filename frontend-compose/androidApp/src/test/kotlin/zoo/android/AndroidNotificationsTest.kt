@@ -89,6 +89,38 @@ class AndroidNotificationsTest {
             "channel" to obj("channel_name" to channel), "message" to obj("content" to "body-$id")),
     )
 
+    @Test fun expiredRunningSessionPreservesUnsentPushReply() = runTest {
+        val f = Fixture(backgroundScope)
+        val base = f.app.config.apiBaseUrl
+        val push = PushBinding(f.activity)
+        val binding = push.bind(base, "me")
+        val http = HttpClient(MockEngine { respond("{}", io.ktor.http.HttpStatusCode.ServiceUnavailable) })
+        try {
+            val auth = DeviceAuth(http, onExpired = { push.forgetAll() })
+            auth.acceptBrowserLogin(LoginConnection(base, "https://id.test", "client", "$base/api"),
+                BrowserAuthorization("https://id.test/token",
+                    obj("access_token" to "old", "refresh_token" to "once", "expires_in" to 1)))
+            fun uuid() = java.util.UUID.randomUUID().toString()
+            val channel = uuid()
+            showPushNotification(f.activity, mapOf("binding" to binding, "userId" to "me", "channelId" to channel,
+                "tag" to "zoo-${uuid()}", "notificationType" to "mention", "body" to "post",
+                "canReply" to "true", "url" to "/channels/$channel?message=${uuid()}"))
+            val action = f.rows().single().notification.actions.single { it.remoteInputs != null }
+            val intent = Intent(shadowOf(action.actionIntent).savedIntent)
+            android.app.RemoteInput.addResultsToIntent(action.remoteInputs, intent,
+                Bundle().apply { putCharSequence("reply", "draft") })
+            receivePushAction(f.activity, intent, savedPushLogin(f.activity, "me", base),
+                existing = { PushActionSession(f.app, http, auth) })
+
+            assertFalse(push.matches(binding, "me"))
+            val failure = f.rows().single().notification
+            assertEquals("draft", failure.extras.getCharSequence(Notification.EXTRA_TEXT))
+            assertEquals(f.activity.appText("android.login.sessionExpired"),
+                failure.extras.getCharSequence(Notification.EXTRA_TITLE))
+            assertEquals(Notification.VISIBILITY_PRIVATE, failure.visibility)
+        } finally { http.close(); f.close() }
+    }
+
     @Test fun mixedSummaryKeepsPushChildrenWhenSynchronizedChildrenAreRead() = runTest {
         val f = Fixture(backgroundScope, initialNotifications = null)
         val binding = PushBinding(f.activity).bind("https://zoo.test", "me")

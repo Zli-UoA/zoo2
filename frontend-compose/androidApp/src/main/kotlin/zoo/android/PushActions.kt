@@ -56,11 +56,13 @@ internal fun Notification.hasPushError() = extras.containsKey(ACTION_ERROR)
 // Both the receiver and the synchronized renderer own action state on Main.
 internal val pendingPushReplies = mutableSetOf<Pair<String, String>>()
 
+internal class PushActionSession(val session: Session, val http: HttpClient, val auth: DeviceAuth)
+
 // Resolve targets from the active notification, never from mutable RemoteInput extras.
 internal suspend fun receivePushAction(
     context: Context, intent: Intent, store: AndroidLoginStore,
     actionLock: Mutex = Mutex(),
-    existing: suspend () -> RunningSession? = { null },
+    existing: suspend () -> PushActionSession? = { null },
     engine: () -> io.ktor.client.engine.HttpClientEngine = { SessionHttpEngine() },
 ) {
     val uri = intent.data ?: return
@@ -187,8 +189,20 @@ internal suspend fun receivePushAction(
                 check(push.identity() == account && (reply != null || current() != null))
                 val running = existing()
                 if (running != null) {
-                    check(running.session.config.userId == user && running.connection.base == base)
-                    perform(running.http, running.auth, running.session)
+                    check(running.session.config.userId == user && running.session.config.apiBaseUrl == base)
+                    try {
+                        perform(running.http, running.auth, running.session)
+                    } catch (failure: LoginFailure) {
+                        if (failure.requiresLogin) synchronized(PushBinding.lock) {
+                            // Session expiry clears the old binding before headers() fails.
+                            // Never expose the draft to a replacement account.
+                            val current = push.identity()
+                            if (current.user == null || current == account) {
+                                showUnsentReply("android.login.sessionExpired", expired = true)
+                            }
+                        }
+                        throw failure
+                    }
                 } else withContext(Dispatchers.IO) {
                     check(push.identity() == account && (reply != null || current() != null))
                     withPushLogin(store, base, user, engine, expired = {

@@ -48,7 +48,7 @@ internal class AndroidSessions(private val app: Application) {
     suspend fun pushAction(intent: android.content.Intent) {
         receivePushAction(app, intent, loginStore, actionLock, existing = {
             check(logoutJob == null)
-            sessions.existing()
+            sessions.existing()?.let { PushActionSession(it.session, it.http, it.auth) }
         })
     }
 
