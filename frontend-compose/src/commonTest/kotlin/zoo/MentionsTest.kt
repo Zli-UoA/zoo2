@@ -32,6 +32,8 @@ class MentionsTest {
         assertEquals(listOf("製品開発"), completionOptions(range, emptyList(), emptySet(),
             hashtagNames = listOf("general", "製品開発")).map { it.name })
         assertEquals("次は#製品開発 、確認" to 8, insertCompletion(text, range, "製品開発"))
+        val afterUrl = "https://example.org/を見て#雑談"
+        assertEquals("雑談", completionAt(afterUrl, afterUrl.length)?.query)
         for (prefix in listOf("a#dev", "##dev", "@#dev", "#dev ", "https://example.org/#dev",
             "https://example.org/(@al", "`x @al", "```\n@al", "前#dev。")) {
             assertNull(completionAt(prefix, prefix.length), prefix)

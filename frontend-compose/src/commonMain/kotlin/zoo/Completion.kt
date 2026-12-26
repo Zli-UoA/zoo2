@@ -51,7 +51,8 @@ private val mfmTemplates =
 
 private val channelQuery = Regex("""#([\p{L}\p{M}\p{N}_-]*)\z""")
 private val channelSuffix = Regex("""[\p{L}\p{M}\p{N}_-]+""")
-private val urlPrefix = Regex("""https?://[^\s<>]*\z""", RegexOption.IGNORE_CASE)
+// URL の後に日本語の本文が続いたら、そこで URL を抜ける。入力途中の括弧も URL に含める。
+private val urlPrefix = Regex("""https?://[a-zA-Z0-9._,/:%#@$&?!~=+()\[\]-]*\z""", RegexOption.IGNORE_CASE)
 
 fun completionAt(value: String, caret: Int): CompletionRange? {
     if (caret !in 0..value.length) return null
@@ -60,14 +61,14 @@ fun completionAt(value: String, caret: Int): CompletionRange? {
     Regex("^/([a-zA-Z0-9_-]*)$").find(prefix)?.let {
         return CompletionRange(0, caret, it.groupValues[1].lowercase(), false, "command")
     }
-    if (inCode || urlPrefix.containsMatchIn(prefix)) return null
+    if (inCode) return null
     channelQuery.find(prefix)?.let {
-        if (hashtagBoundary(value.getOrNull(it.range.first - 1))) {
+        if (hashtagBoundary(value.getOrNull(it.range.first - 1)) && !urlPrefix.containsMatchIn(prefix.take(it.range.first))) {
             return CompletionRange(it.range.first, caret, normalizeQuery(it.groupValues[1]), false, "channel")
         }
     }
     val mfm = Regex("\\$\\[?([a-zA-Z0-9]*)$").find(prefix)
-    if (mfm != null) {
+    if (mfm != null && !urlPrefix.containsMatchIn(prefix)) {
         val escapes = prefix.take(mfm.range.first).takeLastWhile { it == '\\' }.length
         val code =
             prefix.take(mfm.range.first).count { it == '`' } % 2 == 1 ||
@@ -77,7 +78,9 @@ fun completionAt(value: String, caret: Int): CompletionRange? {
     }
     val mention = mentionQueryPattern.find(prefix) ?: return null
     val query = mention.groupValues[1]
-    return CompletionRange(caret - query.length - 1, caret, normalizeMentionSearch(query), false)
+    val start = caret - query.length - 1
+    if (urlPrefix.containsMatchIn(prefix.take(start))) return null
+    return CompletionRange(start, caret, normalizeMentionSearch(query), false)
 }
 
 fun completionOptions(
@@ -96,7 +99,7 @@ fun completionOptions(
             .map { CompletionOption(it.text("name"), it.text("app_name"), it.text("app_id")) }
     if (range.kind == "channel")
         return hashtagNames.asSequence()
-            .filter { it.isNotBlank() && normalizeQuery(it).contains(range.query) }
+            .filter { it.any { c -> c !in '0'..'9' } && normalizeQuery(it).contains(range.query) }
             .take(20)
             .map { CompletionOption(it, "") }
             .toList()
@@ -105,24 +108,28 @@ fun completionOptions(
             .filter { it.startsWith(range.query) }
             .map { CompletionOption(it, "mfm.functions.$it") }
     val special = if (broadcast) listOf(CompletionOption("channel", "@channel"), CompletionOption("here", "@here")) else emptyList()
-    val options = special + users
-            .filter {
-                it.text("id") in memberIds &&
-                    // Slack から取り込んだ未連携のプレースホルダなど、無効化済みのユーザーは選ばせない
-                    !it.flag("is_deactivated") &&
-                    (!it.flag("is_bot") || it.flag("bot_mentionable")) &&
-                    mentionNamePattern.matches(it.text("user_name")) &&
-                    it.text("user_name").lowercase() !in setOf("channel", "here")
-            }
-            .map { CompletionOption(it.text("user_name"), author(it), avatarUrl = avatar(it)) }
-    return filterMentionOptions(options, range.query)
+    val search = normalizeMentionSearch(range.query)
+    return buildList {
+        addAll(special.filter { it.matchesMention(search) })
+        for (user in users) {
+            val name = user.text("user_name")
+            if (user.text("id") !in memberIds || user.flag("is_deactivated") ||
+                user.flag("is_bot") && !user.flag("bot_mentionable") ||
+                !mentionNamePattern.matches(name) || name.equals("channel", true) || name.equals("here", true)
+            ) continue
+            val option = CompletionOption(name, author(user))
+            if (option.matchesMention(search)) add(option.copy(avatarUrl = avatar(user)))
+            if (size == 8) break
+        }
+    }
 }
+
+private fun CompletionOption.matchesMention(search: String) =
+    normalizeMentionSearch(name).contains(search) || normalizeMentionSearch(label).contains(search)
 
 fun filterMentionOptions(options: List<CompletionOption>, query: String): List<CompletionOption> {
     val search = normalizeMentionSearch(query)
-    return options
-        .filter { normalizeMentionSearch(it.name).contains(search) || normalizeMentionSearch(it.label).contains(search) }
-        .take(8)
+    return options.filter { it.matchesMention(search) }.take(8)
 }
 
 fun insertCompletion(value: String, range: CompletionRange, name: String): Pair<String, Int> {
