@@ -14,6 +14,16 @@ internal data class NavigationTabs(
 
     fun visible(homeVisible: Boolean) = editable(homeVisible).filterNot { it in hidden } + TopPage.Settings
 
+    private fun shortcuts(homeVisible: Boolean) = editable(homeVisible).filter { it in hidden }
+
+    fun hiddenGroup(homeVisible: Boolean, label: (String) -> String) =
+        SettingsGroup(label("androidTabs.hidden"), shortcuts(homeVisible).map {
+            SettingsEntry.Destination("open-tab:${it.name}", label(it.translationKey))
+        })
+
+    fun shortcut(id: String, homeVisible: Boolean) =
+        shortcuts(homeVisible).find { "open-tab:${it.name}" == id }
+
     fun initial(homeVisible: Boolean): TopPage {
         val pages = visible(homeVisible)
         return start.takeIf { it in pages } ?: pages.first()

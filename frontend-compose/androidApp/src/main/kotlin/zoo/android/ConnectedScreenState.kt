@@ -1805,9 +1805,7 @@ internal class ConnectedScreenState(
             SettingsEntry.Destination("navigation-tabs", app.t("androidTabs.title")),
             SettingsEntry.Toggle("home-visible", app.t("homeVisibility.label"), env.homeVisible,
                 app.t("homeVisibility.description")))),
-        SettingsGroup(app.t("androidTabs.hidden"), platform.tabs.editable(env.homeVisible)
-            .filter { it in platform.tabs.hidden }
-            .map { SettingsEntry.Destination("open-tab:${it.name}", app.t(it.translationKey)) }),
+        platform.tabs.hiddenGroup(env.homeVisible) { app.t(it) },
         SettingsGroup(app.t("settings.interaction"), listOf(SettingsEntry.Toggle("swipe", app.t("settings.swipeReply"), env.swipeReply),
             SettingsEntry.Toggle("haptics", app.t("settings.operationHaptics"), env.operationHaptics))),
         SettingsGroup("Zoo", listOf(SettingsEntry.Destination("search-engine", app.t("search.engine"), app.searchEngine),
@@ -2142,8 +2140,7 @@ internal class ConnectedScreenState(
                 else -> Unit
             }
             is AndroidUiAction.OpenSetting -> when {
-                action.id.startsWith("open-tab:") -> platform.tabs.editable(platform.env.homeVisible)
-                    .find { it.name == action.id.substringAfter(':') }?.let(::navigateTab)
+                action.id.startsWith("open-tab:") -> platform.tabs.shortcut(action.id, platform.env.homeVisible)?.let(::navigateTab)
                 action.id == "toggle-federation" -> if (postSettingsReady && (federationAvailable || federationPending)) federatePost = !federatePost else Unit
                 action.id == "profile-original" -> {
                     val url = profile.text("url")
