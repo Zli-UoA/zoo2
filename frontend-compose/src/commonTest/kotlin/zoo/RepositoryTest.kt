@@ -1421,8 +1421,10 @@ class RepositoryTest {
             val target = obj("id" to "m100", "created_at" to timestamp, "parent_id" to "root")
             val bubble = SyncedTable.HistoryReader()
             val detach = table.attachHistory(bubble)
-            val window = assertNotNull(table.openMessageHistory(target, bubble))
-            assertEquals("m100", window.targetId)
+            assertNotNull(table.openMessageHistory(target))
+            val other = obj("id" to "m080", "created_at" to timestamp, "parent_id" to "root")
+            val window = assertNotNull(table.openMessageHistory(other, bubble))
+            assertEquals("m080", window.targetId)
             assertTrue(window.hasOlder && window.hasNewer)
 
             val reopened = assertNotNull(table.openMessageHistory(target))
@@ -1441,11 +1443,11 @@ class RepositoryTest {
 
             requests.close()
             val captured = buildList { for (request in requests) add(request) }
-            assertEquals(listOf("25", "25", "25", "25", "50", "50", "50"), captured.map { it["subset__limit"] })
-            assertEquals(listOf("m100", "m100", "m100", "m100", "m075", "m025", "m124"), captured.map {
+            assertEquals(listOf("25", "25", "25", "25", "25", "25", "50", "50", "50"), captured.map { it["subset__limit"] })
+            assertEquals(listOf("m100", "m100", "m080", "m080", "m100", "m100", "m075", "m025", "m124"), captured.map {
                 json.parseToJsonElement(it.getValue("subset__params")).jsonObject.text("3")
             })
-            captured.take(4).chunked(2).forEach { pair ->
+            captured.take(6).chunked(2).forEach { pair ->
                 val clauses = pair.map { it.getValue("subset__where") }
                 assertEquals(1, clauses.count { "id < " in it })
                 assertEquals(1, clauses.count { "id >= " in it })

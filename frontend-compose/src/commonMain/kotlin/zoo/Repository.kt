@@ -684,7 +684,8 @@ class SyncedTable(
             )
             if (window.targetId == null || window.rows.none { it.text("id") == window.targetId }) return null
             reader.history.value = window
-            return window
+            // StateFlow can retain the previous equal window. Paging checks its anchor by identity.
+            return reader.history.value
         } finally {
             historyPage.unlock()
         }
