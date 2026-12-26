@@ -112,9 +112,10 @@ fun SettingsFrame(
 }
 
 @Composable
-fun SettingsSegments(
+internal fun SettingsSegments(
     size: Int,
     colors: AndroidColors,
+    itemKey: (Int) -> Any,
     modifier: Modifier = Modifier,
     content: @Composable (Int, Modifier) -> Unit,
 ) {
@@ -123,7 +124,9 @@ fun SettingsSegments(
         verticalArrangement = Arrangement.spacedBy(SettingsDesign.segmentGap),
     ) {
         repeat(size) { index ->
-            content(index, Modifier.settingsSegment(colors, first = index == 0, last = index == size - 1))
+            key(itemKey(index)) {
+                content(index, Modifier.settingsSegment(colors, first = index == 0, last = index == size - 1))
+            }
         }
     }
 }
@@ -149,9 +152,8 @@ internal fun SettingsGroupColumn(
             fontSize = 13.sp,
             fontWeight = AndroidWeights.label,
         )
-        SettingsSegments(group.entries.size, colors) { index, segment ->
-            val entry = group.entries[index]
-            key(entry.id) { SettingsRow(entry, colors, segment, open, toggle) }
+        SettingsSegments(group.entries.size, colors, itemKey = { group.entries[it].id }) { index, segment ->
+            SettingsRow(group.entries[index], colors, segment, open, toggle)
         }
     }
 }

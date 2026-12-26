@@ -1,7 +1,6 @@
 package zoo.android.ui
 
 import androidx.compose.runtime.Composable
-import androidx.compose.runtime.key
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.rotate
 import androidx.compose.ui.graphics.Color
@@ -13,26 +12,24 @@ internal fun NavigationTabSettings(colors: AndroidColors, save: (NavigationTabs)
     val tabs = LocalNavigationTabs.current
     val home = LocalHomeVisible.current
     val pages = tabs.editable(home)
-    SettingsSegments(pages.size + 1, colors) { index, segment ->
+    SettingsSegments(pages.size + 1, colors, itemKey = { pages.getOrElse(it) { TopPage.Settings } }) { index, segment ->
         if (index == pages.size) {
             LabeledRow(androidLabel(TopPage.Settings.translationKey, TopPage.Settings.title),
                 androidLabel("androidTabs.fixed", "常に末尾に表示"), colors,
                 segment, titleWeight = AndroidWeights.label)
         } else {
             val page = pages[index]
-            key(page) {
-                val label = androidLabel(page.translationKey, page.title)
-                LabeledRow(label, null, colors, segment, titleWeight = AndroidWeights.label) {
-                    UiIconButton(UiIcon.ExpandMore, androidLabel("androidTabs.up", "$label を上へ移動", "title" to label),
-                        if (index > 0) colors.foreground else Color.Transparent,
-                        { save(tabs.move(page, -1, home)) }, enabled = index > 0,
-                        modifier = Modifier.rotate(180f))
-                    UiIconButton(UiIcon.ExpandMore, androidLabel("androidTabs.down", "$label を下へ移動", "title" to label),
-                        if (index < pages.lastIndex) colors.foreground else Color.Transparent,
-                        { save(tabs.move(page, 1, home)) }, enabled = index < pages.lastIndex)
-                    SettingsSwitch(page !in tabs.hidden, { save(tabs.toggle(page, home)) },
-                        Modifier.semantics { contentDescription = label })
-                }
+            val label = androidLabel(page.translationKey, page.title)
+            LabeledRow(label, null, colors, segment, titleWeight = AndroidWeights.label) {
+                UiIconButton(UiIcon.ExpandMore, androidLabel("androidTabs.up", "$label を上へ移動", "title" to label),
+                    if (index > 0) colors.foreground else Color.Transparent,
+                    { save(tabs.move(page, -1, home)) }, enabled = index > 0,
+                    modifier = Modifier.rotate(180f))
+                UiIconButton(UiIcon.ExpandMore, androidLabel("androidTabs.down", "$label を下へ移動", "title" to label),
+                    if (index < pages.lastIndex) colors.foreground else Color.Transparent,
+                    { save(tabs.move(page, 1, home)) }, enabled = index < pages.lastIndex)
+                SettingsSwitch(page !in tabs.hidden, { save(tabs.toggle(page, home)) },
+                    Modifier.semantics { contentDescription = label })
             }
         }
     }

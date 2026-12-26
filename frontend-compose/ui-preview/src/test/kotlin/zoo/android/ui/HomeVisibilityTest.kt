@@ -8,7 +8,10 @@ import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
+import androidx.compose.ui.input.InputMode
+import androidx.compose.ui.input.key.Key
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.LocalInputModeManager
 import androidx.compose.ui.test.*
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.SemanticsActions
@@ -99,6 +102,29 @@ class HomeVisibilityTest {
     @Test
     @Config(qualifiers = "ja-rJP-w1024dp-h768dp-xhdpi")
     fun customizeRail() = customizeTabs(rail = true)
+
+    @Test
+    fun movingATabKeepsTheSameFocusedControl() {
+        var tabs by mutableStateOf(NavigationTabs())
+        lateinit var requestKeyboardMode: () -> Unit
+        ui.setContent {
+            val inputMode = LocalInputModeManager.current
+            requestKeyboardMode = { inputMode.requestInputMode(InputMode.Keyboard) }
+            CompositionLocalProvider(LocalNavigationTabs provides tabs) {
+                AndroidScreens(AndroidScreen.SettingsDetail("下部ナビゲーション", emptyList(), editTabs = true),
+                    false, true, dispatch = { if (it is AndroidUiAction.SaveTabs) tabs = it.tabs }, language = "ja") { _, _ -> }
+            }
+        }
+        val down = ui.onNodeWithContentDescription("チャンネル を下へ移動")
+        ui.runOnIdle { requestKeyboardMode() }
+        down.performSemanticsAction(SemanticsActions.RequestFocus).assertIsFocused()
+        val before = down.fetchSemanticsNode()
+        val previousTop = before.positionInRoot.y
+        down.performKeyInput { pressKey(Key.Enter) }.assertIsFocused()
+        val after = down.fetchSemanticsNode()
+        assertEquals(before.id, after.id)
+        check(after.positionInRoot.y > previousTop)
+    }
 
     @Test
     @Config(qualifiers = "ja-rJP-w320dp-h720dp-xhdpi")
