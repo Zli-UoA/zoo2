@@ -2401,7 +2401,7 @@
     },
     "channel": {
       "unarchive": "보관 풀기",
-      "information": "채널 정보",
+      "information": "통로 정보",
       "notifyAllPosts": "모든 글",
       "notifyMentionsOnly": "언급만 알림",
       "openSettings": "통로 설정 열기",
