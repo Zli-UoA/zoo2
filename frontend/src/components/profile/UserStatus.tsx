@@ -1,6 +1,18 @@
-import { Clock3, Globe2, Moon, Smile, Sun, X } from "lucide-react";
+import {
+  DropdownMenu,
+  DropdownMenuTrigger,
+  DropdownMenuContent,
+  DropdownMenuGroup,
+  DropdownMenuItem,
+  DropdownMenuLabel,
+  DropdownMenuSeparator,
+  DropdownMenuSub,
+  DropdownMenuSubTrigger,
+  DropdownMenuSubContent,
+} from "../ui/dropdown-menu";
+import { BellOff, Clock3, Globe2, Smile, X } from "lucide-react";
 import { useState } from "react";
-import { useTranslation } from "react-i18next";
+import { Trans, useTranslation } from "react-i18next";
 import { useKitchenCatalog } from "../../hooks/useKitchenCatalog";
 import { kitchenParts } from "../../lib/emoji/kitchen";
 import { ReactionEmoji } from "../chat/messages/ReactionEmoji";
@@ -30,22 +42,122 @@ function Glyph({ emoji }: { emoji: string }) {
   );
 }
 
-function Identity({ member, large = false }: { member: StatusMember; large?: boolean }) {
+function StatusAvatar({ member, large = false }: { member: StatusMember; large?: boolean }) {
   const { t } = useTranslation();
-  const active = member.presence === "active";
+  return (
+    <Avatar size={large ? "lg" : "default"}>
+      <AvatarFallback>{member.name.slice(0, 1)}</AvatarFallback>
+      <AvatarBadge presence={member.presence}>
+        <span className="sr-only">
+          {member.presence === "active" ? t("userStatus.active") : t("userStatus.away")}
+        </span>
+      </AvatarBadge>
+    </Avatar>
+  );
+}
+
+function Identity({ member, large = false }: { member: StatusMember; large?: boolean }) {
   return (
     <>
-      <Avatar size={large ? "lg" : "default"}>
-        <AvatarFallback>{member.name.slice(0, 1)}</AvatarFallback>
-        <AvatarBadge presence={member.presence} />
-      </Avatar>
+      <StatusAvatar member={member} large={large} />
       <span className="flex min-w-0 flex-col items-start">
         <span className="max-w-full truncate font-semibold">{member.name}</span>
-        <span className="max-w-full truncate text-xs text-muted-foreground">
-          {active ? t("userStatus.active") : t("userStatus.away")} · @{member.handle}
-        </span>
+        <span className="max-w-full truncate text-xs text-muted-foreground">@{member.handle}</span>
       </span>
     </>
+  );
+}
+
+export function StatusMenu({
+  member,
+  now,
+  onEdit,
+  onManualAway,
+  pausedUntil,
+  onPause,
+}: {
+  member: StatusMember;
+  now: number;
+  onEdit: () => void;
+  onManualAway: (away: boolean) => void;
+  pausedUntil: number | null;
+  onPause: (until: number | null) => void;
+}) {
+  const { t } = useTranslation();
+  const active = member.presence === "active";
+  const paused = pausedUntil !== null && pausedUntil > now;
+  return (
+    <DropdownMenu>
+      <DropdownMenuTrigger
+        render={<Button variant="ghost" size="icon-touch" />}
+        aria-label={t("userStatus.menu", { name: member.name })}
+      >
+        <StatusAvatar member={member} />
+      </DropdownMenuTrigger>
+      <DropdownMenuContent
+        side="top"
+        align="start"
+        sideOffset={8}
+        className="w-80 max-w-[calc(100vw-1rem)]"
+      >
+        <div className="flex items-center gap-3 p-3 text-sm">
+          <Identity member={member} large />
+        </div>
+        <DropdownMenuItem onClick={onEdit}>
+          <span className="flex w-full min-w-0 items-center gap-2 rounded-md border border-input bg-background px-3 py-2 text-muted-foreground">
+            <span className="flex max-w-10">
+              {member.emoji ? <Glyph emoji={member.emoji} /> : <Smile />}
+            </span>
+            <span className="truncate">{t("userStatus.update")}</span>
+          </span>
+        </DropdownMenuItem>
+        <DropdownMenuSeparator />
+        <DropdownMenuItem onClick={() => onManualAway(active)}>
+          <span className="px-2 py-1.5 whitespace-normal">
+            {active ? (
+              <Trans i18nKey="userStatus.setAway" components={{ strong: <strong /> }} />
+            ) : (
+              <Trans i18nKey="userStatus.setActive" components={{ strong: <strong /> }} />
+            )}
+          </span>
+        </DropdownMenuItem>
+        <DropdownMenuSub>
+          <DropdownMenuSubTrigger>
+            <span className="flex flex-1 items-center justify-between gap-2 px-2 py-1.5">
+              {t("notifications.title")}
+              <span className="flex items-center gap-1.5 text-muted-foreground">
+                {paused && <BellOff />}
+                {paused ? t("userStatus.off") : t("userStatus.on")}
+              </span>
+            </span>
+          </DropdownMenuSubTrigger>
+          <DropdownMenuSubContent>
+            {paused && (
+              <>
+                <DropdownMenuItem onClick={() => onPause(null)}>
+                  {t("userStatus.resume")}
+                </DropdownMenuItem>
+                <DropdownMenuSeparator />
+              </>
+            )}
+            <DropdownMenuGroup>
+              <DropdownMenuLabel>{t("userStatus.pause")}</DropdownMenuLabel>
+              {(
+                [
+                  [30, t("userStatus.minutes30")],
+                  [60, t("userStatus.hours1")],
+                  [120, t("userStatus.hours2")],
+                ] as const
+              ).map(([minutes, label]) => (
+                <DropdownMenuItem key={minutes} onClick={() => onPause(now + minutes * 60000)}>
+                  <span className="py-1">{label}</span>
+                </DropdownMenuItem>
+              ))}
+            </DropdownMenuGroup>
+          </DropdownMenuSubContent>
+        </DropdownMenuSub>
+      </DropdownMenuContent>
+    </DropdownMenu>
   );
 }
 
@@ -200,25 +312,23 @@ function StatusEditor({
 export function UserStatus({
   members,
   selfId,
-  manualAway,
   now,
   onSave,
-  onManualAway,
-  initialId = selfId,
-  initiallyEditing = false,
+  selected,
+  editing,
+  onSelect,
+  onEdit,
 }: {
   members: StatusMember[];
   selfId: string;
-  manualAway: boolean;
   now: number;
   onSave: (member: StatusMember) => void;
-  onManualAway: (away: boolean) => void;
-  initialId?: string;
-  initiallyEditing?: boolean;
+  selected: string;
+  editing: boolean;
+  onSelect: (id: string) => void;
+  onEdit: (open: boolean) => void;
 }) {
   const { t, i18n } = useTranslation();
-  const [selected, setSelected] = useState(initialId);
-  const [editing, setEditing] = useState(initiallyEditing);
   const visible = members.map((member) =>
     member.expiresAt !== null && member.expiresAt <= now
       ? { ...member, text: "", emoji: "", expiresAt: null }
@@ -227,7 +337,6 @@ export function UserStatus({
   const member = visible.find((m) => m.id === selected);
   if (!member) return null;
   const self = member.id === selfId;
-  const active = member.presence === "active";
   return (
     <div className="@container mx-auto w-full max-w-3xl text-sm">
       <div className="grid overflow-hidden rounded-xl border bg-background shadow-sm @2xl:grid-cols-[16rem_minmax(0,1fr)]">
@@ -244,8 +353,8 @@ export function UserStatus({
               size="lg-touch"
               className="w-full justify-start"
               onClick={() => {
-                setSelected(m.id);
-                setEditing(false);
+                onSelect(m.id);
+                onEdit(false);
               }}
             >
               <Identity member={m} />
@@ -260,31 +369,15 @@ export function UserStatus({
         <section className="flex min-w-0 flex-col gap-5 p-5 @2xl:p-6">
           <div className="flex items-center gap-3">
             <Identity member={member} large />
-            {self && (
-              <Button
-                variant="outline"
-                size="sm-wrap"
-                className="ml-auto max-w-1/2"
-                onClick={() => onManualAway(active)}
-              >
-                {active ? <Moon /> : <Sun />}
-                {active ? t("userStatus.setAway") : t("userStatus.setActive")}
-              </Button>
-            )}
           </div>
-          {self && manualAway && (
-            <p className="rounded-md bg-muted p-3 text-muted-foreground">
-              {t("userStatus.manual")}
-            </p>
-          )}
           {self && editing ? (
             <StatusEditor
               member={member}
               now={now}
-              onCancel={() => setEditing(false)}
+              onCancel={() => onEdit(false)}
               onSave={(next) => {
                 onSave(next);
-                setEditing(false);
+                onEdit(false);
               }}
             />
           ) : (
@@ -323,7 +416,7 @@ export function UserStatus({
               )}
               {self && (
                 <div className="mt-auto flex flex-wrap gap-2 border-t pt-4">
-                  <Button size="sm-wrap" onClick={() => setEditing(true)}>
+                  <Button size="sm-wrap" onClick={() => onEdit(true)}>
                     {t("userStatus.edit")}
                   </Button>
                   {(member.emoji || member.text) && (

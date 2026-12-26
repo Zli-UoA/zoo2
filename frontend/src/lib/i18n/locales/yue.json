@@ -2,9 +2,8 @@
   "userStatus": {
     "active": "上線中",
     "away": "離開",
-    "setAway": "設為離開",
-    "setActive": "恢復上線",
-    "manual": "手動離開狀態會維持到你返嚟。",
+    "setAway": "設為<strong>離開</strong>",
+    "setActive": "設為<strong>上線</strong>",
     "status": "狀態",
     "placeholder": "你做緊咩？",
     "expiry": "清除狀態的時間",
@@ -21,7 +20,16 @@
     "local": "當地時間",
     "edit": "編輯狀態和時區",
     "clear": "清除狀態",
-    "removeEmoji": "移除表情"
+    "removeEmoji": "移除表情",
+    "menu": "{{name}} 嘅選單",
+    "update": "更新狀態",
+    "on": "開",
+    "off": "關",
+    "pause": "暫停通知…",
+    "resume": "恢復通知",
+    "minutes30": "30 分鐘",
+    "hours1": "1 個鐘",
+    "hours2": "2 個鐘"
   },
   "integrationStatus": {
     "slackQueueDescription": "已到預定執行時間嘅工作。統計唔計租約同提早喚醒訊號。",

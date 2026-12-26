@@ -2,9 +2,8 @@
   "userStatus": {
     "active": "アクティブ",
     "away": "離席中",
-    "setAway": "離席にする",
-    "setActive": "アクティブに戻る",
-    "manual": "手動で離席中です。アクティブに戻すまで離席が続きます。",
+    "setAway": "ログイン状態を<strong>離席中</strong>に変更",
+    "setActive": "<strong>アクティブ</strong>に変更",
     "status": "ステータス",
     "placeholder": "今何をしていますか？",
     "expiry": "ステータスの解除",
@@ -21,7 +20,16 @@
     "local": "現地時刻",
     "edit": "ステータスとタイムゾーンを編集",
     "clear": "ステータスを解除",
-    "removeEmoji": "絵文字を外す"
+    "removeEmoji": "絵文字を外す",
+    "menu": "{{name}} のメニュー",
+    "update": "ステータスを更新する",
+    "on": "オン",
+    "off": "オフ",
+    "pause": "次の期間、通知を一時停止…",
+    "resume": "通知を再開",
+    "minutes30": "30分",
+    "hours1": "1時間",
+    "hours2": "2時間"
   },
   "integrationStatus": {
     "slackQueueDescription": "予定時刻に達した項目です。リースや前倒しの通知は反映しません。",

@@ -2,9 +2,8 @@
   "userStatus": {
     "active": "在线",
     "away": "离开",
-    "setAway": "设为离开",
-    "setActive": "恢复在线",
-    "manual": "手动离开状态将持续到你恢复在线。",
+    "setAway": "设为<strong>离开</strong>",
+    "setActive": "设为<strong>在线</strong>",
     "status": "状态",
     "placeholder": "你在做什么？",
     "expiry": "清除状态的时间",
@@ -21,7 +20,16 @@
     "local": "当地时间",
     "edit": "编辑状态和时区",
     "clear": "清除状态",
-    "removeEmoji": "移除表情"
+    "removeEmoji": "移除表情",
+    "menu": "{{name}} 的菜单",
+    "update": "更新状态",
+    "on": "开",
+    "off": "关",
+    "pause": "暂停通知…",
+    "resume": "恢复通知",
+    "minutes30": "30 分钟",
+    "hours1": "1 小时",
+    "hours2": "2 小时"
   },
   "integrationStatus": {
     "slackQueueDescription": "已到计划执行时间的任务。统计不考虑租约和提前唤醒信号。",

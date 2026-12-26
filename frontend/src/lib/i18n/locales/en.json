@@ -2,9 +2,8 @@
   "userStatus": {
     "active": "Active",
     "away": "Away",
-    "setAway": "Set away",
-    "setActive": "Set active",
-    "manual": "You set yourself away. Set yourself active to resume automatic updates.",
+    "setAway": "Set yourself <strong>away</strong>",
+    "setActive": "Set yourself <strong>active</strong>",
     "status": "Status",
     "placeholder": "What are you doing?",
     "expiry": "Clear status",
@@ -21,7 +20,16 @@
     "local": "Local time",
     "edit": "Edit status and time zone",
     "clear": "Clear status",
-    "removeEmoji": "Remove emoji"
+    "removeEmoji": "Remove emoji",
+    "menu": "Menu for {{name}}",
+    "update": "Update your status",
+    "on": "On",
+    "off": "Off",
+    "pause": "Pause notifications for…",
+    "resume": "Resume notifications",
+    "minutes30": "30 minutes",
+    "hours1": "1 hour",
+    "hours2": "2 hours"
   },
   "integrationStatus": {
     "slackQueueDescription": "Items whose scheduled time has arrived. Lease state and wake signals do not affect this count.",

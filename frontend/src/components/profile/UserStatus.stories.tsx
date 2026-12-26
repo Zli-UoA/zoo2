@@ -1,10 +1,16 @@
 import type { Meta, StoryObj } from "@storybook/react-vite";
 import { http, HttpResponse } from "msw";
 import { useState } from "react";
-import { expect, userEvent, within } from "storybook/test";
+import { expect, screen, userEvent, waitFor, within } from "storybook/test";
 import { storyUsers } from "../../../.storybook/fixtures";
 import { customEmojiFixture } from "../../../.storybook/preference-fixtures";
-import { UserStatus, type StatusMember } from "./UserStatus";
+import {
+  RailNavigation,
+  NotificationsRailLink,
+  CatchUpRailLink,
+  OnboardingRailButton,
+} from "../layout/RailNavigation";
+import { StatusMenu, UserStatus, type StatusMember } from "./UserStatus";
 
 const cat = {
   ...customEmojiFixture,
@@ -23,7 +29,9 @@ function Preview({
   editing?: boolean;
   profile?: number;
 }) {
-  const [away, setAway] = useState(manual);
+  const [pausedUntil, onPause] = useState<number | null>(null);
+  const [editingStatus, onEdit] = useState(editing);
+  const [selected, onSelect] = useState(storyUsers[profile]!.id);
   const [members, setMembers] = useState<StatusMember[]>(() =>
     storyUsers.slice(0, 4).map((user, index) => ({
       id: user.id,
@@ -37,24 +45,47 @@ function Preview({
     })),
   );
   return (
-    <div className="p-4 sm:p-10">
-      <UserStatus
-        members={members}
-        selfId={members[0]!.id}
-        initialId={members[profile]!.id}
-        initiallyEditing={editing}
-        now={now}
-        manualAway={away}
-        onSave={(next) =>
-          setMembers((current) => current.map((m) => (m.id === next.id ? next : m)))
+    <div className="flex h-dvh bg-muted/30">
+      <RailNavigation
+        channelId={null}
+        disabled
+        notifications={<NotificationsRailLink />}
+        catchUp={<CatchUpRailLink />}
+        onboarding={<OnboardingRailButton />}
+        account={
+          <StatusMenu
+            member={members[0]!}
+            now={now}
+            pausedUntil={pausedUntil}
+            onPause={onPause}
+            onEdit={() => {
+              onSelect(members[0]!.id);
+              onEdit(true);
+            }}
+            onManualAway={(value) =>
+              setMembers((current) =>
+                current.map((m, i) =>
+                  i === 0 ? { ...m, presence: value ? "away" : "active" } : m,
+                ),
+              )
+            }
+          />
         }
-        onManualAway={(value) => {
-          setAway(value);
-          setMembers((current) =>
-            current.map((m, i) => (i === 0 ? { ...m, presence: value ? "away" : "active" } : m)),
-          );
-        }}
       />
+      <div className="min-w-0 flex-1 overflow-auto p-2 sm:p-8">
+        <UserStatus
+          members={members}
+          selfId={members[0]!.id}
+          selected={selected}
+          onSelect={onSelect}
+          editing={editingStatus}
+          onEdit={onEdit}
+          now={now}
+          onSave={(next) =>
+            setMembers((current) => current.map((m) => (m.id === next.id ? next : m)))
+          }
+        />
+      </div>
     </div>
   );
 }
@@ -72,19 +103,49 @@ export default meta;
 type Story = StoryObj<typeof meta>;
 export const Default: Story = {};
 export const AwayProfile: Story = { args: { profile: 1 } };
-export const ManualAway: Story = { args: { manual: true } };
+async function openMenu(canvasElement: HTMLElement) {
+  await userEvent.click(within(canvasElement).getByRole("button", { name: "Alice のメニュー" }));
+  await waitFor(() =>
+    expect(screen.getByRole("menuitem", { name: /ステータスを更新する/ })).toBeVisible(),
+  );
+}
+async function openNotifications(canvasElement: HTMLElement) {
+  await openMenu(canvasElement);
+  await userEvent.hover(screen.getByRole("menuitem", { name: /通知/ }));
+  await screen.findByRole("menuitem", { name: "30分" });
+}
+export const Menu: Story = { play: async ({ canvasElement }) => openMenu(canvasElement) };
+export const ManualAway: Story = {
+  args: { manual: true },
+  play: async ({ canvasElement }) => openMenu(canvasElement),
+};
+export const Notifications: Story = {
+  play: async ({ canvasElement }) => openNotifications(canvasElement),
+};
+export const Paused: Story = {
+  play: async ({ canvasElement }) => {
+    await openNotifications(canvasElement);
+    await userEvent.click(screen.getByRole("menuitem", { name: "1時間" }));
+    await openMenu(canvasElement);
+    await expect(screen.getByRole("menuitem", { name: /通知.*オフ/ })).toBeVisible();
+  },
+};
 export const Settings: Story = { args: { editing: true } };
 export const Update: Story = {
   play: async ({ canvasElement }) => {
     const canvas = within(canvasElement);
-    await userEvent.click(canvas.getByRole("button", { name: "離席にする" }));
-    await userEvent.click(canvas.getByRole("button", { name: "ステータスとタイムゾーンを編集" }));
+    await openMenu(canvasElement);
+    await userEvent.click(screen.getByRole("menuitem", { name: /ログイン状態を/ }));
+    await openMenu(canvasElement);
+    await userEvent.click(screen.getByRole("menuitem", { name: /ステータスを更新する/ }));
     const field = canvas.getByRole("textbox", { name: "ステータス" });
     await userEvent.clear(field);
     await userEvent.type(field, "会議中");
     await userEvent.click(canvas.getByRole("button", { name: "保存" }));
     await expect(canvas.getByText("会議中")).toBeVisible();
-    await userEvent.click(canvas.getByRole("button", { name: "アクティブに戻る" }));
-    await expect(canvas.getByRole("button", { name: "離席にする" })).toBeVisible();
+    await openMenu(canvasElement);
+    await userEvent.click(screen.getByRole("menuitem", { name: /アクティブ.*変更/ }));
+    await openMenu(canvasElement);
+    await expect(screen.getByRole("menuitem", { name: /ログイン状態を/ })).toBeVisible();
   },
 };

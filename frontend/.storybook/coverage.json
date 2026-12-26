@@ -3,7 +3,16 @@
   "stories": [
     {
       "file": "src/components/profile/UserStatus.stories.tsx",
-      "states": ["Default", "AwayProfile", "ManualAway", "Settings", "Update"]
+      "states": [
+        "Default",
+        "AwayProfile",
+        "Menu",
+        "ManualAway",
+        "Notifications",
+        "Paused",
+        "Settings",
+        "Update"
+      ]
     },
     {
       "file": "src/components/layout/ThemeTopicsSettings.stories.tsx",
