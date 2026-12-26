@@ -443,6 +443,12 @@ internal class ConnectedScreenState(
         data class Profile(val account: Row) : FeedOrigin
     }
     private val feedBackStack = ArrayDeque<FeedOrigin>()
+    val returnsToBaseScreen: Boolean
+        get() = when (val origin = feedBackStack.lastOrNull()) {
+            null -> true
+            is FeedOrigin.Surface -> origin.overlay == null
+            else -> false
+        }
     var postRevision by mutableIntStateOf(0)
         private set
     private var postDetailRevision by mutableIntStateOf(-1)
@@ -845,8 +851,14 @@ internal class ConnectedScreenState(
     private fun memoryOnlyDraft(key: String): Boolean =
         key.substringBefore(':').let { it in memoryOnlyDraftChannels || pendingDm(it) != null || app.isEncryptedChannel(it) }
 
+    private fun inputKey(channelId: String?, threadId: String?) =
+        channelId?.let { it + (threadId?.let { ":$it" } ?: "") }
+
+    fun expandedInput(channelId: String?, threadId: String?): Boolean =
+        inputKey(channelId, threadId)?.let { drafts[it]?.expanded } == true
+
     fun collapseInput(channelId: String?, threadId: String?): Boolean {
-        val key = channelId?.let { it + (threadId?.let { ":$it" } ?: "") } ?: return false
+        val key = inputKey(channelId, threadId) ?: return false
         val draft = draft(key).takeIf { it.expanded } ?: return false
         putDraft(key, draft.copy(expanded = false))
         return true

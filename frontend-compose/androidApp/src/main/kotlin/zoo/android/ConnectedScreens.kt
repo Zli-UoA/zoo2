@@ -4,7 +4,6 @@ import android.content.BroadcastReceiver
 import android.content.Context
 import android.content.Intent
 import android.content.IntentFilter
-import androidx.activity.compose.BackHandler
 import androidx.core.content.ContextCompat
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
@@ -794,6 +793,10 @@ internal fun ConnectedScreens(
     }
     // チャンネル一覧のスクロール位置はアカウント単位で持つ（SIP 設定などで AndroidScreens が外れても保つ）。
     // Activity を作り直したとき（フォントサイズの変更など）も、保存した位置から戻す。
+    // SIP・暗号化・更新設定では AndroidScreens が構成から外れるため、検索位置もここで保持する。
+    val searchPosition = androidx.compose.runtime.saveable.rememberSaveable(
+        session.config.apiBaseUrl, session.config.userId, saver = SearchPosition.Saver,
+    ) { SearchPosition() }
     val channelListState = androidx.compose.runtime.saveable.rememberSaveable(
         session.config.apiBaseUrl, session.config.userId, saver = androidx.compose.foundation.lazy.LazyListState.Saver,
     ) { androidx.compose.foundation.lazy.LazyListState() }
@@ -840,7 +843,18 @@ internal fun ConnectedScreens(
             }
         }
     }
-    BackHandler { back() }
+    val inputExpanded by remember(state, channelId, currentThread) {
+        derivedStateOf { state.expandedInput(channelId, currentThread) }
+    }
+    val verification = platform.e2ee?.sas?.entries?.collectAsState()?.value?.firstOrNull()
+    val backGesture = ScreenBackHandler(
+        navigation, state.overlay, viewingUnreadWindow,
+        interceptBack = showFullCall || state.mediaPreview != null || state.documentPreview != null ||
+            sipRoute || (state.overlay == null && inputExpanded),
+        reducedMotion = env.reducedMotion,
+        verifying = verification != null,
+        back = ::back,
+    )
     val zapCovering = zap.visible
     val zapLaunch = zap.launch
     if (zapCovering) SessionTranslation(session) {
@@ -863,7 +877,7 @@ internal fun ConnectedScreens(
     }
     // 他のユーザーの検証（届いた要求と、自分から始めた検証）は、どの画面にいても前面に出す。設定の「暗号化」から
     // 始めた検証も出せるよう、画面を切り替える早期の return より前に置く。
-    VerificationHost(session, platform)
+    if (verification != null) VerificationHost(session, platform, verification)
     if (call == null && state.overlay == "app-update") {
         pageState.SaveableStateProvider("app-update") {
             SessionTranslation(session) {
@@ -909,6 +923,30 @@ internal fun ConnectedScreens(
             channel == null -> ""
             pendingDm != null || channel.isDmChannel() -> state.dmTitle(channel, usersById, listedMembers)
             else -> channel.text("channel_name")
+        }
+    }
+    fun homeScreen() = AndroidScreen.Home(state.withOutgoing("/home", posts, newestFirst = true), state.home.timeline, state.home.canLoadOlder,
+            newNoteCount = state.home.newNoteCount, loadingNewNotes = state.home.loadingNewNotes,
+            newNotesError = state.home.newNotesError, loadFailed = state.home.error || state.home.olderError, online = env.online, openZap = { zap.open() })
+    // 戻り先を現在の表示データから組み立てられるときだけ、操作を伴わないプレビューを出す。
+    fun backPreview(): AndroidScreen? {
+        val overlay = state.overlay
+        if (overlay in setOf("post", "profile") && !state.returnsToBaseScreen) return null
+        if (overlay in setOf("thread-members", "members", "rename", "add-member", "edit-entry")) return null
+        if (currentThread != null && (overlay != null || channel == null)) return null
+        if (channel != null && (currentThread != null || overlay != null)) {
+            if (!canPreviewLiveConversation(focusWindow?.scope, unreadWindowVisit != null)) return null
+            return AndroidScreen.Conversation(channelId.orEmpty(), conversationTitle, channel.text("description"),
+                conversationMessages, InputState(), lockedTitle = channel.flag("is_dm") && encrypted)
+        }
+        if (viewingUnreadWindow) return null
+        val path = if (overlay != null) env.path else navigation.previous?.path ?: return null
+        return when (path.substringBefore('?')) {
+            "/settings" -> AndroidScreen.Settings(state.settings(env, fullScreenAllowed))
+            "/home" -> homeScreen().takeIf { env.homeVisible }
+            "/search" -> state.searchScreen(usersById, channels, memberships)
+            "/" -> AndroidScreen.Channels(channelSections, themeTopics = themeTopics, unreadReady = unreadReady)
+            else -> null
         }
     }
     val screen = when {
@@ -1042,9 +1080,7 @@ internal fun ConnectedScreens(
         state.overlay == "post" -> AndroidScreen.PostLoading(env.online, state.postLoadFailed, postParent)
         state.overlay in setOf("theme", "language", "notifications", "search-engine", "navigation-cache", "attachment-cache", "call-audio") -> state.settingsDetail(env, notificationOptions)
         searching -> state.searchScreen(usersById, channels, memberships)
-        route == "/home" -> AndroidScreen.Home(state.withOutgoing("/home", posts, newestFirst = true), state.home.timeline, state.home.canLoadOlder,
-            newNoteCount = state.home.newNoteCount, loadingNewNotes = state.home.loadingNewNotes,
-            newNotesError = state.home.newNotesError, loadFailed = state.home.error || state.home.olderError, online = env.online, openZap = { zap.open() })
+        route == "/home" -> homeScreen()
         route == "/notifications" -> state.inbox.screen(state.followResponses)
         route == "/bubble" -> AndroidScreen.Bubble(bubbles.map { state.entry(it, usersById) }, InputState(bubbleDraft, live = true, characterLimit = 1000), bubbleParticipants.map { it.title })
         route == "/settings" -> AndroidScreen.Settings(state.settings(env, fullScreenAllowed))
@@ -1427,6 +1463,7 @@ internal fun ConnectedScreens(
                     }
                     // PDF が覆っている間は前面として扱わない（既読位置の報告・通知の閲覧済みを止める）。
                     AndroidScreens(screen, env.dark, env.visible && env.focused && !documentCovering && !zapCovering, channelListState = channelListState,
+                        backGesture = backGesture, backPreview = ::backPreview, searchPosition = searchPosition,
                         unreadOnlyChannels = unreadOnlyChannels,
                         dispatch = dispatch,
                         language = env.locale, interaction = state.interaction.snapshot(), pageState = pageState, sidebar = sidebar,
@@ -1691,6 +1728,10 @@ private val ListDetailWindowWidth = AndroidLayout.listDetailMinWidth + AndroidLa
  */
 internal fun closingThreadLeavesRoute(path: String, thread: String, focusParent: String?): Boolean =
     focusParent == thread || linkedThread(path) == thread
+
+// 履歴を開いたスレッドやその上の設定では、通常の会話と表示範囲が異なる。
+internal fun canPreviewLiveConversation(focusScope: PageScope?, fromUnreadWindow: Boolean): Boolean =
+    !fromUnreadWindow && focusScope == null
 
 private fun currentConversationDay(): Pair<ZoneId, LocalDate> {
     val zone = ZoneId.systemDefault()
