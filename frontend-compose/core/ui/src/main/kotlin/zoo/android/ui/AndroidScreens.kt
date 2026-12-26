@@ -1523,6 +1523,7 @@ fun ColumnScope.TimelineWithInput(
         snapshotFlow { scroll.isScrollInProgress }.collect { if (it) drags++ }
     }
     var openedTarget by rememberSaveable { mutableStateOf<String?>(null) }
+    val emptyUnreadHistory = historicalWindow && focusRequest != null && focusMessage == null && entries.isEmpty()
     val readyToPage = positioned && (focusRequest == null || openedTarget == focusRequest)
     val atTop by remember(historicalWindow) {
         derivedStateOf { if (historicalWindow) !scroll.canScrollBackward else scroll.firstVisibleItemIndex == 0 }
@@ -1531,6 +1532,15 @@ fun ColumnScope.TimelineWithInput(
     TimelinePageTrigger(atTop, readyToPage, drags, entries.firstOrNull()?.entryKey, loadEarlier,
         requireGesture = !allowThreads && !historicalWindow)
     TimelinePageTrigger(atEnd, readyToPage, drags, entries.lastOrNull()?.entryKey, loadLater)
+    // 全行が消えると端の行を使ったページ取得ができない。空になったときだけ隣のページを要求する。
+    val adjacentPage = loadLater ?: loadEarlier
+    LaunchedEffect(emptyUnreadHistory, focusRequest, adjacentPage != null) {
+        if (emptyUnreadHistory && openedTarget != focusRequest) {
+            openedTarget = focusRequest
+            positioned = true
+            adjacentPage?.invoke()
+        }
+    }
     var jumpRequest by remember { mutableStateOf<String?>(null) }
     var jumpIntensity by remember { mutableFloatStateOf(0f) }
     LaunchedEffect(jumpRequest, focusRequest, reducedMotion) {
@@ -1556,7 +1566,9 @@ fun ColumnScope.TimelineWithInput(
     val restoredOffset = remember { scroll.firstVisibleItemScrollOffset }
     var followEnd by rememberSaveable { mutableStateOf(false) }
     var restorePending by remember { mutableStateOf(restoredAnchor != null && !followEnd) }
-    val focusedIndex = entries.indexOfFirst { it.id == focusMessage }
+    // 未読の先頭が消えたら、残った履歴の末尾で要求を完了する。次のページの投稿には再移動しない。
+    val targetMissing = historicalWindow && focusRequest != null && focusMessage == null
+    val focusedIndex = if (targetMissing) endIndex else entries.indexOfFirst { it.id == focusMessage }
     val restoredIndex = if (restorePending && !followEnd) entries.indexOfFirst { it.entryKey == restoredAnchor } else -1
     val unreadIndex = entries.indexOfFirst { it.unreadDivider != null }
     val unreadKey = entries.getOrNull(unreadIndex)?.entryKey
@@ -1574,7 +1586,7 @@ fun ColumnScope.TimelineWithInput(
     var unreadBounds by remember(unreadKey) { mutableStateOf<Pair<Float, Float>?>(null) }
     val visibleUnreadRow = scroll.layoutInfo.visibleItemsInfo.any { it.key == unreadKey }
     val headerHeightPx = with(density) { headerOverlayHeight.toPx() }
-    val focusOffset = if (historicalWindow) -headerHeightPx.roundToInt() else 0
+    val focusOffset = if (historicalWindow && !targetMissing) -headerHeightPx.roundToInt() else 0
     val unreadDividerVisible = visibleUnreadRow && viewport?.let { (top, bottom) ->
         unreadBounds?.let { (dividerTop, dividerBottom) ->
             dividerTop >= top + headerHeightPx && dividerBottom <= bottom
@@ -1589,7 +1601,7 @@ fun ColumnScope.TimelineWithInput(
     var consumedVisit by rememberSaveable { mutableStateOf<Long?>(null) }
     val seekUnread = onUnreadPositioned != null
     val focusPending = focusRequest != null && openedTarget != focusRequest
-    val shouldPositionUnread = focusMessage == null && !unreadPositionPending && unreadIndex >= 0 &&
+    val shouldPositionUnread = focusRequest == null && focusMessage == null && !unreadPositionPending && unreadIndex >= 0 &&
         consumedVisit != visitRevision && (seekUnread || (!positioned && !restorePending))
     var firstLayoutRequested by remember { mutableStateOf(false) }
     val waitingForPosition = when {
