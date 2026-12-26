@@ -40,7 +40,7 @@ class QuoteNavigationTest {
     @Test
     fun quoteOnlyOriginalStaysOpenWhenTheSourceStillGrantsAccess() = runTest {
         val originalId = "https://social.example/notes/original"
-        val original = obj("id" to originalId, "remote" to true, "visibility" to "public", "content" to "Original")
+        val original = obj("id" to originalId, "remote" to true, "apub" to true, "visibility" to "public", "content" to "Original")
         val source = obj("id" to "source", "visibility" to "public",
             "quote" to obj("uri" to originalId, "post" to original))
         val requests = mutableListOf<String>()

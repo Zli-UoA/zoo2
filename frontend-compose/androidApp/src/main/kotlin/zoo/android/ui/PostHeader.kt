@@ -36,6 +36,9 @@ internal enum class PostAudience(val apiValue: String, val icon: UiIcon, val lab
     companion object {
         val composerOptions = listOf(Public, Unlisted, Followers)
 
+        fun optionsForQuote(original: PostAudience?): List<PostAudience> =
+            if (original == Unlisted) composerOptions.filterNot { it == Public } else composerOptions
+
         fun fromApi(visibility: String): PostAudience? = entries.firstOrNull { it.apiValue == visibility }
     }
 }

@@ -1,15 +1,24 @@
 package zoo
 
-import androidx.compose.ui.unit.dp
 import kotlin.test.*
-import kotlinx.serialization.json.JsonObject
 
 class HomePostContentTest {
-    private val quote = obj("uri" to "https://remote.test/notes/one")
+    @Test fun onlyFederatedPublicOrUnlistedOriginalsWithSupportedIdsCanBeQuoted() {
+        fun eligible(visibility: String, apub: Boolean = true, remote: String? = null) =
+            canQuoteHomePost(obj("id" to (remote ?: "local-id"), "remote" to (remote != null),
+                "apub" to apub, "visibility" to visibility))
+
+        assertTrue(eligible("public"))
+        assertTrue(eligible("unlisted", remote = "https://remote.test/notes/1"))
+        assertFalse(eligible("public", apub = false))
+        for (scope in listOf("followers", "direct", "local")) assertFalse(eligible(scope))
+        for (id in listOf("http://remote.test/1", "https://remote.test:8443/1", "https://user@remote.test/1")) {
+            assertFalse(eligible("public", remote = id))
+        }
+    }
 
     @Test fun quoteUrlsAreExcludedBeforeTheThreePreviewLimit() {
         assertEquals(listOf("https://a.test/", "https://b.test/", "https://c.test/"),
             previewUrls("https://quoted.test https://a.test https://b.test https://c.test", "https://quoted.test/"))
     }
-
 }

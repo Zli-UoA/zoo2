@@ -81,6 +81,15 @@ class SlowComposerTest {
                 federationOnly.close()
             }
             state.dispatch(AndroidUiAction.SelectPostChannel(null), screen, null, emptyList(), null, null) {}
+            val original = obj("id" to "https://social.example/notes/1", "visibility" to "unlisted",
+                "apub" to true, "remote" to true, "content" to "展示のお知らせ")
+            val entry = TimelineEntryMapper(config.apiBaseUrl, "me", { "" }, { "" }, mediaName = testMediaName)
+                .entry(original, emptyMap())
+            state.dispatch(AndroidUiAction.SelectPostVisibility("public"), screen, null, emptyList(), null, null) {}
+            state.dispatch(AndroidUiAction.ActOnEntry(entry, EntryOperation.QuoteRenote),
+                AndroidScreen.Home(listOf(entry)), null, emptyList(), null, null) {}
+            assertEquals("new-post", state.overlay)
+            assertEquals("unlisted", state.postVisibility)
             for ((text, audience) in listOf("一件目" to "public", "二件目" to "followers")) {
                 state.postDraft = text
                 state.dispatch(AndroidUiAction.SelectPostVisibility(audience), screen, null, emptyList(), null, null) {}
@@ -99,7 +108,9 @@ class SlowComposerTest {
             held.complete(Unit)
             runCurrent()
             assertEquals(listOf("一件目", "二件目"), writes.map { it.text("content") })
-            assertEquals(listOf("public", "followers"), writes.map { it.text("visibility") })
+            assertEquals(entry.id, writes.first().text("quote_post_id"))
+            assertFalse(writes.last().present("quote_post_id"))
+            assertEquals(listOf("unlisted", "followers"), writes.map { it.text("visibility") })
             val reopened = ConnectedScreenState(session, platform, phone.controller)
             try {
                 reopened.restorePostSettings()
