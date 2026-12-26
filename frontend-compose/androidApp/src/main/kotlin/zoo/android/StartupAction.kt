@@ -58,7 +58,7 @@ private fun AndroidUiAction.canResumeAfterRestore(): Boolean = when (this) {
     AndroidUiAction.ComposePost, AndroidUiAction.Browse, AndroidUiAction.CreateChannel, AndroidUiAction.CreateDm,
     is AndroidUiAction.OpenSetting, is AndroidUiAction.OpenChannelSettings,
     is AndroidUiAction.OpenPost, is AndroidUiAction.OpenProfile, is AndroidUiAction.ReplyToPost,
-    is AndroidUiAction.OpenThread, is AndroidUiAction.SelectTimeline -> true
+    is AndroidUiAction.OpenThread, is AndroidUiAction.OpenChannelThread, is AndroidUiAction.SelectTimeline -> true
     is AndroidUiAction.ActOnEntry -> when (operation) {
         EntryOperation.Attachment, EntryOperation.AttachmentPreview, EntryOperation.Link, EntryOperation.Media,
         EntryOperation.Quote, EntryOperation.QuoteRenote -> true

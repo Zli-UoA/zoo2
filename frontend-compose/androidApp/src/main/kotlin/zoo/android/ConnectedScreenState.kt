@@ -593,7 +593,7 @@ internal class ConnectedScreenState(
     var postDraft by mutableStateOf("")
     var replyDraft by mutableStateOf("")
     val bubble = BubbleController(app)
-    val joinedThreads = JoinedThreads { path -> app.api.request(path) }
+    val joinedThreads get() = app.joinedThreads
     val typing = TypingPresence({ path, method, body -> app.api.request(path, method, body) }, platform.uuid())
 
     /** [typing] に渡す、会話・スレッドの下書きの本文（スナップショットの読み取り）。 */
@@ -1735,10 +1735,15 @@ internal class ConnectedScreenState(
     /** `refreshList` が false のときは、参加中スレッドの一覧を読み直さない（続く操作のあとに 1 回だけ読み直す）。 */
     suspend fun loadThread(id: String, operation: String? = null, refreshList: Boolean = true) {
         val path = "/api/threads/${id.encodeURLParameter()}"
-        val result = if (operation == null) app.api.request(path)
-            else app.api.request("$path/$operation", "POST")
+        val result = try {
+            if (operation == null) app.api.request(path) else app.api.request("$path/$operation", "POST")
+        } catch (failure: ApiException) {
+            if (operation == null && failure.status in setOf(403, 404, 410)) joinedThreads.removeThread(id)
+            throw failure
+        }
         if (navigation.thread == id) threadDetails = result.jsonObject.nested("data")
-        if (operation != null && refreshList) joinedThreads.refresh()
+        if (operation == "leave") joinedThreads.removeThread(id)
+        if (operation != null && refreshList) app.refreshJoinedThreads()
     }
 
     fun threadSettings(threadId: String, canManage: Boolean, member: Boolean): List<SettingsGroup> {
@@ -1767,10 +1772,7 @@ internal class ConnectedScreenState(
             hasUnread = { app.channelReadPositions[it]?.hasUnread == true },
             includeSelfDmRow = includeSelfDmRow, mentions = mentions, encryptedIds = app.encryptedChannelIds(channels), eligible = eligible,
             threads = { id ->
-                threads[id].orEmpty().map {
-                    ChannelThreadItem(it.id, it.content.lineSequence().firstOrNull { line -> line.isNotBlank() }?.trim()
-                        ?: app.t("threads.untitled"), it.replies)
-                }
+                threads[id].orEmpty().map { it.channelItem { key -> app.t(key) } }
             }, translate = { app.t(it) })
     }
 
@@ -2417,7 +2419,7 @@ internal class ConnectedScreenState(
                             loadThread(id, "unarchive", refreshList = false)
                             loadThread(id, "join", refreshList = false)
                         } finally {
-                            joinedThreads.refresh()
+                            app.refreshJoinedThreads()
                         }
                     }
                 }
@@ -2608,7 +2610,8 @@ internal class ConnectedScreenState(
             if (thread == null) {
                 app.api.request("/api/channels/${target.first.encodeURLParameter()}/leave", "POST")
                 val room = app.repo.channels.replicatedRows.value.firstOrNull { it.text("id") == target.first }
-                if (room?.readableAfterLeave() != true) app.repo.invalidateChannel(target.first)
+                if (room?.readableAfterLeave() == true) app.repo.forgetChannelMemberships(setOf(target.first))
+                else app.repo.invalidateChannel(target.first)
                 overlay = null
                 navigation.navigate("/")
             } else {
@@ -3087,7 +3090,7 @@ internal class ConnectedScreenState(
                         try { loadThread(parent) }
                         catch (cancelled: CancellationException) { throw cancelled }
                         catch (_: Exception) { }
-                        joinedThreads.refresh()
+                        app.refreshJoinedThreads()
                     }
                 }
             } catch (cancelled: CancellationException) { throw cancelled }

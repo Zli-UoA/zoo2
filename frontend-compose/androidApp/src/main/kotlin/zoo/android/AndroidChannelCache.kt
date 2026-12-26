@@ -33,14 +33,26 @@ internal data class CachedChannelList(
     /** 前回サーバーで確定したピン留め（`ConnectedScreenState` が保存した控え）。 */
     val pins: ChannelPinState? = null,
     val encryptedIds: Set<String> = emptySet(),
+    val readPositions: Map<String, ChannelReadPosition>? = null,
+    val joinedThreads: List<JoinedThread> = emptyList(),
 ) {
     fun sections(
         account: ShareAccount, locale: String, mentions: Map<String, Int> = emptyMap(), translate: (String) -> String,
-    ): List<ChannelSection> = channelSections(
-        channels, users, memberships, account.userId, locale, account.server,
-        pins = pins?.ids.orEmpty(), mentions = mentions, encryptedIds = encryptedIds, translate = translate,
-    )
+    ): List<ChannelSection> {
+        val threads = joinedThreads.groupBy { it.channelId }
+        return channelSections(
+            channels, users, memberships, account.userId, locale, account.server,
+            pins = pins?.ids.orEmpty(), mentions = mentions, encryptedIds = encryptedIds,
+            hasUnread = { readPositions?.get(it)?.hasUnread == true },
+            threads = { id -> threads[id].orEmpty().map { it.channelItem(translate) } },
+            translate = translate,
+        )
+    }
 }
+
+internal fun JoinedThread.channelItem(translate: (String) -> String) =
+    ChannelThreadItem(id, content.lineSequence().firstOrNull { it.isNotBlank() }?.trim()
+        ?: translate("threads.untitled"), replies)
 
 internal fun Row.readableAfterLeave(): Boolean =
     !present("deleted_at") && !isDmChannel() && text("is_private") in setOf("false", "0", "f")
@@ -66,8 +78,10 @@ internal class StartupChannels(context: Context, account: ShareAccount) {
                 val current = rooms?.mapTo(mutableSetOf()) { it.text("id") }?.minus(deleted) ?: known
                 val membership = syncedJoinedChannels(users, config.userId) ?: joined
                 if (rooms != null) publicRooms = rooms.filter { it.readableAfterLeave() }.map { it.text("id") }.toSet()
-                val removed = (known - current) + (joined - membership - publicRooms)
-                repo.invalidateChannels(removed + (deleted - tombstones))
+                val removed = (known - current) + (joined - membership - publicRooms) + (deleted - tombstones)
+                repo.invalidateChannels(removed)
+                repo.forgetChannelMemberships(joined - membership - removed)
+                repo.confirmSidebarMemberships((membership - joined) intersect current)
                 if (rooms != null) tombstones = deleted
                 known = current
                 joined = membership
@@ -101,7 +115,12 @@ internal class AndroidChannelCache(private val context: Context, private val acc
         CachedChannelList(
             rows("channels"), rows("users").associateBy { it.text("id") }, rows("channel_users"), pins(),
             runCatching { encryptionHistory() }.getOrDefault(emptySet()),
+            readPositions(),
+            runCatching { cache.read(joinedThreadsCacheKey)?.let(::decodeJoinedThreads) }.getOrNull().orEmpty(),
         )
+
+    private fun readPositions(): Map<String, ChannelReadPosition>? =
+        runCatching { cache.read(channelReadPositionsCacheKey(config))?.let(::decodeChannelReadPositions) }.getOrNull()
 
     /** オフライン起動やセッションの復元中の一覧にも、接続後と同じピンの節を出す。 */
     private fun pins(): ChannelPinState? = runCatching {
@@ -155,10 +174,9 @@ internal class AndroidChannelCache(private val context: Context, private val acc
         channel: Row, title: String, users: Map<String, Row>, locale: String, translate: (String) -> String,
     ): AndroidScreen.Conversation {
         val id = channel.text("id")
-        val rows = runCatching {
-            val key = shapeCacheKey(config, "messages", mapOf("channel_id" to id), onDemand = true)
-            cache.read(key)?.let(::decodeCachedMessageRows).orEmpty()
-        }.getOrDefault(emptyList()).filter {
+        val key = shapeCacheKey(config, "messages", mapOf("channel_id" to id), onDemand = true)
+        val feed = runCatching { cache.read(key)?.let(::decodeCachedMessagePage) }.getOrNull()
+        val rows = feed?.first.orEmpty().filter {
             it.text("channel_id") == id && it.text("parent_id").isEmpty() && !it.present("deleted_at")
         }.sortedWith(compareBy({ it.text("created_at") }, { it.text("id") }))
         val encrypted = isEncrypted(channel)
@@ -186,8 +204,14 @@ internal class AndroidChannelCache(private val context: Context, private val acc
             )
         }
         val withBoundary = withEncryptionBoundary(entries, rows.associateBy { it.text("id") }, encrypted, translate)
+        val position = readPositions()?.get(id)
+        val firstUnread = firstUnreadRow(rows, position, account.userId)
+        val unreadId = firstUnread.takeUnless {
+            unreadHistoryOutsideWindow(feed?.second, position?.copy(hasUnread = position.hasUnread || firstUnread != null))
+        }
         return AndroidScreen.Conversation(
-            id, title, channel.text("description"), withConversationDividers(withBoundary, null, date, date, ""),
+            id, title, channel.text("description"),
+            withConversationDividers(withBoundary, unreadId, date, date, translate("messages.new")),
             InputState(),
             lockedTitle = channel.isDmChannel() && encrypted,
             canCall = !channel.present("archive_at") && !encrypted,

@@ -2,6 +2,8 @@ package zoo.android
 
 import zoo.ChannelReadPosition
 import zoo.PageState
+import zoo.Row
+import zoo.text
 import zoo.android.ui.TimelineItem
 import zoo.timestampMillis
 
@@ -38,6 +40,14 @@ internal fun withConversationDividers(
             continuesGroup = continuesGroup,
         )
     }
+}
+
+internal fun firstUnreadRow(rows: List<Row>, position: ChannelReadPosition?, userId: String): String? {
+    if (position == null) return null
+    return rows.firstOrNull {
+        it.text("user_id") != userId &&
+            (timestampMillis(it.text("created_at")) ?: Long.MIN_VALUE) > position.timestamp
+    }?.text("id")
 }
 
 internal fun unreadHistoryOutsideWindow(page: PageState?, position: ChannelReadPosition?): Boolean {

@@ -52,6 +52,7 @@ internal fun SignInRoute(
     retry: (() -> Unit)?,
     restoreDiagnostics: String,
     connect: suspend (LoginConnection, (LoginStage) -> Unit) -> Unit,
+    unreadOnlyState: MutableState<Boolean>? = null,
 ) {
     val startupAccount = startupChannels?.folders?.account
     val context = LocalContext.current
@@ -239,7 +240,7 @@ internal fun SignInRoute(
                     CachedChannels(
                         startupChannels, cachedNotifications.mentions, channelId, dispatch, draft, startupSends,
                         language = language, colors = colors, loadImage = loadCachedImage, cachedImage = cachedImage,
-                        sessionActions = sessionActions,
+                        sessionActions = sessionActions, unreadOnlyState = unreadOnlyState,
                     )
                 }
             } else if (selectedPage == TopPage.Notifications) {
@@ -336,6 +337,7 @@ private fun ColumnScope.CachedChannels(
     loadImage: suspend (TimelineMedia) -> androidx.compose.ui.graphics.ImageBitmap?,
     cachedImage: (TimelineMedia) -> androidx.compose.ui.graphics.ImageBitmap?,
     sessionActions: (@Composable () -> Unit)?,
+    unreadOnlyState: MutableState<Boolean>?,
 ) {
     val translate = LocalAndroidTranslation.current
     val account = startup?.folders?.account
@@ -347,9 +349,11 @@ private fun ColumnScope.CachedChannels(
     if (channelId == null) {
         CompositionLocalProvider(LocalTimelineImage provides loadImage, LocalCachedTimelineImage provides cachedImage,
             LocalThemeTopicFolderState provides startup?.folders?.expansion) {
-            // 起動直後は会話の既読位置が未確定なので、「未読のみ」は復元後まで使わせない。
-            ChannelPage(AndroidScreen.Channels(sections, themeTopics = startup?.folders?.topics.orEmpty(), unreadReady = false),
-                colors, dispatch, sessionActions = sessionActions)
+            ChannelPage(
+                AndroidScreen.Channels(sections, themeTopics = startup?.folders?.topics.orEmpty(),
+                    unreadReady = saved?.readPositions != null),
+                colors, dispatch, sessionActions = sessionActions, unreadOnlyState = unreadOnlyState,
+            )
         }
     } else {
         val selectedChannel = sections.asSequence().flatMap { it.channels.asSequence() }.firstOrNull { it.id == channelId }

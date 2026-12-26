@@ -1374,8 +1374,9 @@ fun ColumnScope.ChannelPage(
     colors: AndroidColors,
     dispatch: (AndroidUiAction) -> Unit,
     sessionActions: (@Composable () -> Unit)? = null,
+    unreadOnlyState: MutableState<Boolean>? = null,
 ) {
-    val unreadOnlyToggle: MutableState<Boolean> = LocalUnreadOnlyChannels.current ?: rememberSaveable { mutableStateOf(false) }
+    val unreadOnlyToggle = unreadOnlyState ?: LocalUnreadOnlyChannels.current ?: rememberSaveable { mutableStateOf(false) }
     var unreadOnly by unreadOnlyToggle
     // 未読が確定する前（起動直後のキャッシュ表示など）は、すべて既読に見えるので絞り込まず、切り替えも押させない。
     val filtering = unreadOnly && screen.unreadReady

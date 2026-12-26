@@ -338,6 +338,8 @@ class MainActivity : ConversationHostActivity() {
         var pendingDestination by remember { mutableStateOf<PendingShareDestination?>(null) }
         val incoming = shared
         val current = active
+        val unreadOnlyAccount = current?.session?.config?.let { ShareAccount(it.apiBaseUrl, it.userId) } ?: startupAccount
+        val unreadOnlyChannels = key(unreadOnlyAccount) { rememberSaveable { mutableStateOf(false) } }
         val offlinePicker = current == null && !restoring && restoreOnReconnect && canRestore &&
             incoming?.offlineText == true
         val cachedAccount = startupAccount.takeIf { restoring || current != null || offlinePicker }
@@ -681,6 +683,7 @@ class MainActivity : ConversationHostActivity() {
                 error = restoreError,
                 homeScroll = homeScroll,
                 startupChannels = startupChannels,
+                unreadOnlyState = unreadOnlyChannels,
                 restoredImages = restoredImages,
                 retry = if (canRestore && !restoring) ({
                     if (!restoring) {
@@ -723,6 +726,7 @@ class MainActivity : ConversationHostActivity() {
                 contentLink = contentLink,
                 consumeContentLink = { contentLink = null },
                 zap = zap,
+                unreadOnlyState = unreadOnlyChannels,
                 registry = current.registry,
                 settingsVersion = notificationSettingsVersion,
                 savedHomeDisplay = savedHomeDisplay,
