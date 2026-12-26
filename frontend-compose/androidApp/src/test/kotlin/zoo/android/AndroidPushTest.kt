@@ -334,6 +334,27 @@ class AndroidPushTest {
         assertNull(failure.publicVersion.extras.getCharSequence(Notification.EXTRA_TEXT))
     }
 
+    @Test fun failedRefreshKeepsPrivateDraftAndOpensLoginWithoutTheExpiredBinding() = runBlocking {
+        val binding = PushBinding(context).bind("https://zoo.example", user)
+        showPushNotification(context, data(binding) + mapOf("channelId" to channel, "canReply" to "true"))
+        val action = manager.activeNotifications.single().notification.actions.single { it.remoteInputs != null }
+        val intent = Intent(shadowOf(action.actionIntent).savedIntent)
+        RemoteInput.addResultsToIntent(action.remoteInputs, intent, Bundle().apply { putCharSequence("reply", "draft") })
+        receivePushAction(context, intent, savedPushLogin(context, user)) {
+            MockEngine { request ->
+                if (request.url.encodedPath == "/token") respond("{}", HttpStatusCode.ServiceUnavailable)
+                else respond("""{"issuer":"https://id.example","token_endpoint":"https://id.example/token"}""")
+            }
+        }
+        assertFalse(PushBinding(context).matches(binding, user))
+        val failure = manager.activeNotifications.single().notification
+        assertEquals(context.appText("android.login.sessionExpired"), failure.extras.getCharSequence(Notification.EXTRA_TITLE))
+        assertEquals("draft", failure.extras.getCharSequence(Notification.EXTRA_TEXT))
+        assertEquals(Notification.VISIBILITY_PRIVATE, failure.visibility)
+        assertNull(failure.publicVersion.extras.getCharSequence(Notification.EXTRA_TEXT))
+        assertNull(shadowOf(failure.contentIntent).savedIntent.getStringExtra("binding"))
+    }
+
     @Test fun expiredColdAuthenticationRemovesBindingAndNotifications() = runBlocking {
         val binding = PushBinding(context).bind("https://zoo.example", user)
         showPushNotification(context, data(binding))

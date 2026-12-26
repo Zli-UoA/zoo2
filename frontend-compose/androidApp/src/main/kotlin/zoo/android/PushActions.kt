@@ -165,6 +165,20 @@ internal suspend fun receivePushAction(
         }
         request("/api/notifications/$id/read", HttpMethod.Patch, obj())
     }
+    fun showUnsentReply(key: String, expired: Boolean = false) {
+        if (reply == null || sent) return
+        // After expiry the original push intent points at a retired registration.
+        val open = if (expired) PendingIntent.getActivity(context, 0,
+            Intent(context, MainActivity::class.java).addFlags(Intent.FLAG_ACTIVITY_CLEAR_TOP or Intent.FLAG_ACTIVITY_SINGLE_TOP),
+            PendingIntent.FLAG_IMMUTABLE) else notice.contentIntent
+        val failure = zooNotification(context, notice.channelId)
+            .setContentTitle(context.appText(key)).setContentText(reply)
+            .setStyle(Notification.BigTextStyle().bigText(reply))
+            .setVisibility(Notification.VISIBILITY_PRIVATE).setPublicVersion(notice.publicVersion)
+            .setContentIntent(open).setAutoCancel(true).build()
+        try { manager.notify("zoo:$user:unsent:$render", 0, failure) } catch (_: SecurityException) { }
+    }
+
     val pending = binding to id
     if (reply != null && !pendingPushReplies.add(pending)) return
     val success = try {
@@ -179,7 +193,10 @@ internal suspend fun receivePushAction(
                     check(push.identity() == account && (reply != null || current() != null))
                     withPushLogin(store, base, user, engine, expired = {
                         synchronized(PushBinding.lock) {
-                            if (push.identity() == account) push.forgetAll()
+                            if (push.identity() == account) {
+                                push.forgetAll()
+                                showUnsentReply("android.login.sessionExpired", expired = true)
+                            }
                         }
                     }) { http, auth -> perform(http, auth, null) }
                 }
@@ -194,15 +211,7 @@ internal suspend fun receivePushAction(
         if (active == null) {
             // A read receipt can remove the original during authentication. Keep an unsent
             // draft separate from the original tag so later receipts cannot erase it.
-            if (reply != null && !sent && !success) {
-                val error = context.appText(errorKey)
-                val failure = zooNotification(context, notice.channelId)
-                    .setContentTitle(error).setContentText(reply)
-                    .setStyle(Notification.BigTextStyle().bigText(reply))
-                    .setVisibility(Notification.VISIBILITY_PRIVATE).setPublicVersion(notice.publicVersion)
-                    .setContentIntent(notice.contentIntent).setAutoCancel(true).build()
-                try { manager.notify("zoo:$user:unsent:$render", 0, failure) } catch (_: SecurityException) { }
-            }
+            if (!success) showUnsentReply(errorKey)
             return
         }
         if (success) {
