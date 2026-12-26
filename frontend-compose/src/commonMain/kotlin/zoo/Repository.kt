@@ -325,8 +325,6 @@ internal data class CachedFeed(val rows: List<Row>, val page: PageState? = null)
     }
 }
 
-fun decodeCachedMessageRows(raw: String): List<Row> = CachedFeed.decode(json.parseToJsonElement(raw)).rows
-
 fun decodeCachedMessagePage(raw: String): Pair<List<Row>, PageState?> =
     CachedFeed.decode(json.parseToJsonElement(raw)).let { it.rows to it.page }
 

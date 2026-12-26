@@ -588,7 +588,7 @@ internal fun ConnectedScreens(
     val generation by (messageTable?.pageGeneration ?: emptyGeneration).collectChannelState()
     val firstUnreadInWindow = remember(ordered, mainOldest, visitRead, session.config.userId) {
         firstUnreadRow(
-            ordered.filter {
+            ordered.asSequence().filter {
                 it.text("parent_id").isEmpty() &&
                     (mainOldest == null || pageCovers(mainOldest, it.text("created_at"), it.text("id")))
             },

@@ -81,7 +81,7 @@ internal class StartupChannels(context: Context, account: ShareAccount) {
                 val removed = (known - current) + (joined - membership - publicRooms) + (deleted - tombstones)
                 repo.invalidateChannels(removed)
                 repo.forgetChannelMemberships(joined - membership - removed)
-                repo.confirmSidebarMemberships((membership - joined) intersect current)
+                repo.confirmSidebarMemberships(membership - joined)
                 if (rooms != null) tombstones = deleted
                 known = current
                 joined = membership
@@ -205,7 +205,7 @@ internal class AndroidChannelCache(private val context: Context, private val acc
         }
         val withBoundary = withEncryptionBoundary(entries, rows.associateBy { it.text("id") }, encrypted, translate)
         val position = readPositions()?.get(id)
-        val firstUnread = firstUnreadRow(rows, position, account.userId)
+        val firstUnread = firstUnreadRow(rows.asSequence(), position, account.userId)
         val unreadId = firstUnread.takeUnless {
             unreadHistoryOutsideWindow(feed?.second, position?.copy(hasUnread = position.hasUnread || firstUnread != null))
         }

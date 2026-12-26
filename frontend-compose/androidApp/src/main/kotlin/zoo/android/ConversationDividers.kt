@@ -42,7 +42,7 @@ internal fun withConversationDividers(
     }
 }
 
-internal fun firstUnreadRow(rows: List<Row>, position: ChannelReadPosition?, userId: String): String? {
+internal fun firstUnreadRow(rows: Sequence<Row>, position: ChannelReadPosition?, userId: String): String? {
     if (position == null) return null
     return rows.firstOrNull {
         it.text("user_id") != userId &&
