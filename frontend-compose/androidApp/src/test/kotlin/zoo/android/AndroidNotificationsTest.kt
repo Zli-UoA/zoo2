@@ -13,6 +13,7 @@ import android.os.Bundle
 import java.io.ByteArrayOutputStream
 import io.ktor.client.HttpClient
 import io.ktor.client.engine.mock.MockEngine
+import io.ktor.client.engine.mock.MockEngineConfig
 import io.ktor.client.engine.mock.respond
 import kotlin.test.*
 import kotlinx.coroutines.*
@@ -89,17 +90,38 @@ class AndroidNotificationsTest {
             "channel" to obj("channel_name" to channel), "message" to obj("content" to "body-$id")),
     )
 
-    @Test fun expiredRunningSessionPreservesUnsentPushReply() = runTest {
+    private enum class RefreshOwner { Reply, Sync, Restore }
+
+    @Test fun expiredRunningSessionPreservesUnsentPushReply() = checkExpiredReply(RefreshOwner.Reply)
+
+    @Test fun replyWaitingForAnotherRequestToRefreshPreservesDraft() = checkExpiredReply(RefreshOwner.Sync)
+
+    @Test fun replyWaitingForSessionRestorePreservesDraft() = checkExpiredReply(RefreshOwner.Restore)
+
+    private fun checkExpiredReply(owner: RefreshOwner) = runTest {
         val f = Fixture(backgroundScope)
         val base = f.app.config.apiBaseUrl
         val push = PushBinding(f.activity)
         val binding = push.bind(base, "me")
-        val http = HttpClient(MockEngine { respond("{}", io.ktor.http.HttpStatusCode.ServiceUnavailable) })
+        val refreshing = CompletableDeferred<Unit>()
+        val release = CompletableDeferred<Unit>()
+        val http = HttpClient(MockEngine(MockEngineConfig().apply {
+            dispatcher = StandardTestDispatcher(testScheduler)
+            addHandler { request ->
+                if (request.url.encodedPath == "/token") {
+                    refreshing.complete(Unit)
+                    release.await()
+                    respond("{}", io.ktor.http.HttpStatusCode.ServiceUnavailable)
+                } else respond("""{"issuer":"https://id.test","token_endpoint":"https://id.test/token"}""")
+            }
+        }))
         try {
             val auth = DeviceAuth(http, onExpired = { push.forgetAll() })
-            auth.acceptBrowserLogin(LoginConnection(base, "https://id.test", "client", "$base/api"),
-                BrowserAuthorization("https://id.test/token",
-                    obj("access_token" to "old", "refresh_token" to "once", "expires_in" to 1)))
+            if (owner != RefreshOwner.Restore) {
+                auth.acceptBrowserLogin(LoginConnection(base, "https://id.test", "client", "$base/api"),
+                    BrowserAuthorization("https://id.test/token",
+                        obj("access_token" to "old", "refresh_token" to "once", "expires_in" to 1)))
+            }
             fun uuid() = java.util.UUID.randomUUID().toString()
             val channel = uuid()
             showPushNotification(f.activity, mapOf("binding" to binding, "userId" to "me", "channelId" to channel,
@@ -109,8 +131,29 @@ class AndroidNotificationsTest {
             val intent = Intent(shadowOf(action.actionIntent).savedIntent)
             android.app.RemoteInput.addResultsToIntent(action.remoteInputs, intent,
                 Bundle().apply { putCharSequence("reply", "draft") })
-            receivePushAction(f.activity, intent, savedPushLogin(f.activity, "me", base),
-                existing = { PushActionSession(f.app, http, auth) })
+            val store = savedPushLogin(f.activity, "me", base)
+            supervisorScope {
+                val running = PushActionSession(f.app, http, auth)
+                val sessions = SharedSession<PushActionSession>(this, push::identity) {}
+                val renewal = when (owner) {
+                    RefreshOwner.Reply -> null
+                    RefreshOwner.Sync -> async { auth.headers() }
+                    RefreshOwner.Restore -> sessions.acquire {
+                        auth.restore("https://id.test", "client", "$base/api", "saved")
+                        running
+                    }.second
+                }
+                if (renewal != null) refreshing.await()
+                // Enter headers() or existing() before the failed refresh clears the binding.
+                val reply = async(start = CoroutineStart.UNDISPATCHED) {
+                    receivePushAction(f.activity, intent, store, existing = {
+                        if (owner == RefreshOwner.Restore) sessions.existing() else running
+                    })
+                }
+                release.complete(Unit)
+                reply.await()
+                if (renewal != null) assertTrue(assertFailsWith<LoginFailure> { renewal.await() }.requiresLogin)
+            }
 
             assertFalse(push.matches(binding, "me"))
             val failure = f.rows().single().notification

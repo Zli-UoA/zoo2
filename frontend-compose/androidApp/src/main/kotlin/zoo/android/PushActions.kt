@@ -187,23 +187,24 @@ internal suspend fun receivePushAction(
         withTimeoutOrNull(8_000) {
             actionLock.withLock {
                 check(push.identity() == account && (reply != null || current() != null))
-                val running = existing()
-                if (running != null) {
-                    check(running.session.config.userId == user && running.session.config.apiBaseUrl == base)
-                    try {
-                        perform(running.http, running.auth, running.session)
-                    } catch (failure: LoginFailure) {
-                        if (failure.requiresLogin) synchronized(PushBinding.lock) {
-                            // Session expiry clears the old binding before headers() fails.
-                            // Never expose the draft to a replacement account.
-                            val current = push.identity()
-                            if (current.user == null || current == account) {
-                                showUnsentReply("android.login.sessionExpired", expired = true)
-                            }
-                        }
-                        throw failure
+                try {
+                    val running = existing()
+                    if (running != null) {
+                        check(running.session.config.userId == user && running.session.config.apiBaseUrl == base)
+                        return@withLock perform(running.http, running.auth, running.session)
                     }
-                } else withContext(Dispatchers.IO) {
+                } catch (failure: LoginFailure) {
+                    if (failure.requiresLogin) synchronized(PushBinding.lock) {
+                        // A failed restore or refresh can already have cleared the binding.
+                        // Never expose the draft to a replacement account.
+                        val current = push.identity()
+                        if (current.user == null || current == account) {
+                            showUnsentReply("android.login.sessionExpired", expired = true)
+                        }
+                    }
+                    throw failure
+                }
+                withContext(Dispatchers.IO) {
                     check(push.identity() == account && (reply != null || current() != null))
                     withPushLogin(store, base, user, engine, expired = {
                         synchronized(PushBinding.lock) {
