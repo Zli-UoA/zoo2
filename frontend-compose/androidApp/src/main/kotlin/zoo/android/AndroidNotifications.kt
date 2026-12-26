@@ -116,7 +116,7 @@ internal class AndroidNotifications(
         active = this
         val prefix = "zoo:${app.config.userId}:"
         manager.activeNotifications.filter { notice ->
-            notice.tag?.let { it.startsWith("zoo:") && (!it.startsWith(prefix) || it.startsWith("${prefix}group:")) } == true
+            notice.tag?.let { it.startsWith("zoo:") && !it.startsWith(prefix) } == true
         }.forEach { manager.cancel(it.tag, it.id) }
         DeliveryChannel.entries.forEach { it.register(context, manager) }
         observer = app.scope.launch {
@@ -191,14 +191,19 @@ internal class AndroidNotifications(
     private fun reconcileActiveNotifications(newlySensitive: Set<String>? = null) {
         val prefix = "zoo:${app.config.userId}:"
         synchronized(PushBinding.lock) {
-            for (notice in manager.activeNotifications) {
+            val removed = mutableSetOf<String>()
+            val active = manager.activeNotifications
+            for (notice in active) {
                 val tag = notice.tag ?: continue
                 if (notice.id != 0 || !tag.startsWith(prefix)) continue
                 val id = tag.removePrefix(prefix)
                 if (':' in id) continue // 着信とグループ概要は別に管理する。
                 val row = unread[id]
                 if (row == null) {
-                    if (newlySensitive == null) manager.cancel(tag, 0)
+                    if (newlySensitive == null) {
+                        manager.cancel(tag, 0)
+                        removed += id
+                    }
                     continue
                 }
                 if (newlySensitive != null && row.text("channel_id") !in newlySensitive) continue
@@ -212,6 +217,13 @@ internal class AndroidNotifications(
                     catch (_: SecurityException) { manager.cancel(tag, 0) }
                 }
             }
+            // Android also removes the children when a summary is cancelled.
+            if (newlySensitive == null) active.filter { it.tag?.startsWith("${prefix}group:") == true }
+                .forEach { notice ->
+                    val group = notice.notification.group ?: return@forEach
+                    if (group.removePrefix(prefix) !in summaries)
+                        refreshPushSummary(context, app.config.userId, group, removed)
+                }
         }
     }
 
@@ -442,7 +454,9 @@ internal class AndroidNotifications(
     }
 
     private fun updateSummaries() {
-        val groups = shown.values.groupBy(::notificationGroup).filterValues { it.size > 1 }
+        val groups = shown.values.groupBy(::notificationGroup).filter { (group, rows) ->
+            rows.size > 1 || group in summaries
+        }
         (summaries - groups.keys).forEach { manager.cancel("zoo:${app.config.userId}:group:$it", 0) }
         summaries.retainAll(groups.keys)
         if (closed || !allowed()) return

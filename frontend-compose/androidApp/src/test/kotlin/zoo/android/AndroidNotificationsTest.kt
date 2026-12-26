@@ -88,6 +88,27 @@ class AndroidNotificationsTest {
             "channel" to obj("channel_name" to channel), "message" to obj("content" to "body-$id")),
     )
 
+    @Test fun restoringKeepsThePushSummaryUntilItsLastUnreadChildIsGone() = runTest {
+        val f = Fixture(backgroundScope, initialNotifications = null)
+        val binding = PushBinding(f.activity).bind("https://zoo.test", "me")
+        val channel = java.util.UUID.randomUUID().toString()
+        val rows = List(2) {
+            val id = java.util.UUID.randomUUID().toString()
+            showPushNotification(f.activity, mapOf("binding" to binding, "userId" to "me",
+                "tag" to "zoo-$id", "notificationType" to "mention",
+                "url" to "/channels/$channel?message=${java.util.UUID.randomUUID()}"))
+            row(id, channel)
+        }
+        val restored = AndroidNotifications(f.activity, f.app)
+        try {
+            assertEquals(2, f.summary().notification.number)
+            restored.update(rows.take(1))
+            assertEquals(1, f.summary().notification.number)
+            restored.update(emptyList())
+            assertTrue(f.rows().isEmpty())
+        } finally { restored.close(); f.close() }
+    }
+
     @Test fun conversationReadCancelsDecryptedPushAfterSyncRepostsIt() = runTest {
         val f = Fixture(backgroundScope)
         val store = PushBinding(f.activity)
@@ -257,7 +278,7 @@ class AndroidNotificationsTest {
             runCurrent()
             val child = f.rows().first { it.notification.flags and Notification.FLAG_GROUP_SUMMARY == 0 }
             assertTrue(push.open(shadowOf(child.notification.contentIntent).savedIntent, f.notifications::dismissTag))
-            assertEquals(1, f.rows().size, "Dismiss the tapped child and recompute its summary")
+            assertEquals(1, f.summary().notification.number)
             f.image.complete(png())
             runCurrent()
             assertTrue(f.rows().none { it.tag == child.tag }, "Avatar completion cannot repost the tapped notification")
@@ -479,7 +500,7 @@ class AndroidNotificationsTest {
         } finally { store.clear(binding); f.close() }
     }
 
-    @Test fun summariesAppearForTwoNotificationsAndDisappearWhenOneIsRead() = runTest {
+    @Test fun summariesRemainUntilTheLastChildIsRead() = runTest {
         val f = Fixture(backgroundScope)
         try {
             val first = row("1")
@@ -501,7 +522,7 @@ class AndroidNotificationsTest {
             assertEquals(listOf("Alice: body-1", "Alice: body-2"),
                 summary.extras.getCharSequenceArray(Notification.EXTRA_TEXT_LINES)?.map { it.toString() })
             f.notifications.update(listOf(first))
-            assertEquals(1, f.rows().size)
+            assertEquals(1, f.summary().notification.number)
             f.notifications.update(emptyList())
             assertTrue(f.rows().isEmpty())
             f.notifications.update(listOf(first, second))
