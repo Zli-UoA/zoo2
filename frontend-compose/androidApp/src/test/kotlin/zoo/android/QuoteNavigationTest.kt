@@ -156,7 +156,7 @@ class QuoteNavigationTest {
         }
         val session = Session(Repository(config, transport, http, backgroundScope, synchronize = false), backgroundScope, platform.env)
         val phone = AndroidPhoneHost(activity, session, http) {}
-        val parent = obj("id" to "root", "visibility" to "public", "content" to "Parent")
+        val parent = obj("id" to "root", "remote" to true, "visibility" to "public", "content" to "Parent")
         val reply = obj("id" to "reply", "visibility" to "public", "parent_id" to "root", "parent" to parent)
         val state = ConnectedScreenState(session, platform, phone.controller, startupHome = zoo.SavedHome("home", listOf(reply)))
         try {
@@ -175,7 +175,7 @@ class QuoteNavigationTest {
             assertEquals(session.t("offline.bannerTitle"), session.toast)
             platform.online(true)
             state.closePost()
-            fun react() = state.dispatch(AndroidUiAction.ActOnEntry(root(), EntryOperation.React, "👍"),
+            fun react(emoji: String = "👍") = state.dispatch(AndroidUiAction.ActOnEntry(root(), EntryOperation.React, emoji),
                 AndroidScreen.Home(listOf(child())), null, emptyList(), null, null) {}
             react()
             runCurrent()
@@ -183,10 +183,10 @@ class QuoteNavigationTest {
             assertTrue(methods.isEmpty())
             state.closePost()
             session.cacheHomeDetail("post:root", listOf(obj("id" to "root", "reposted" to true, "reposts" to 2,
-                "likes" to 1, "reactions" to kotlinx.serialization.json.JsonArray(listOf(
+                "likes" to 101, "reactions" to kotlinx.serialization.json.JsonArray(listOf(
                     obj("reaction" to "👍", "selected" to true, "count" to 1))))))
             assertTrue(root().reactions.single().selected)
-            assertEquals(1L, root().reactionCount)
+            assertEquals(101L, root().reactionCount)
             assertEquals(true, root().reposted)
             renote()
             runCurrent()
@@ -204,11 +204,16 @@ class QuoteNavigationTest {
             react()
             runCurrent()
             assertTrue(root().reactions.isEmpty())
-            assertNull(root().reactionCount)
+            assertEquals(100L, root().reactionCount)
             react()
             runCurrent()
             assertTrue(root().reactions.single().selected)
-            assertEquals(listOf("DELETE", "DELETE", "DELETE", "POST"), methods)
+            assertEquals(101L, root().reactionCount)
+            react("🎉")
+            runCurrent()
+            assertEquals("🎉", root().reactions.single().value)
+            assertEquals(101L, root().reactionCount)
+            assertEquals(listOf("DELETE", "DELETE", "DELETE", "POST", "POST"), methods)
         } finally {
             state.close()
             phone.close()

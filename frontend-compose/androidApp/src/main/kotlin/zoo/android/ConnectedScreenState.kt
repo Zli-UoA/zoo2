@@ -1164,7 +1164,11 @@ internal class ConnectedScreenState(
         }.toMutableList()
         if (!matched && !remove) next.add(obj("reaction" to action.value, "count" to 1, "selected" to true,
             "emoji" to action.reactionImageId?.let { obj("image_id" to it) }))
-        return obj("reactions" to JsonArray(next), "likes" to next.sumOf { it.text("count").toLongOrNull() ?: 0L })
+        // リモートの合計には、絵文字別の内訳を取得できないいいねも含まれる。
+        val before = reactions.sumOf { it.text("count").toLongOrNull() ?: 0L }
+        val delta = next.sumOf { it.text("count").toLongOrNull() ?: 0L } - before
+        val likes = display.text("likes").toLongOrNull() ?: before
+        return obj("reactions" to JsonArray(next), "likes" to (likes + delta).coerceAtLeast(0L))
     }
 
     suspend fun replayReaction(reaction: StartupAction.Reaction) {
