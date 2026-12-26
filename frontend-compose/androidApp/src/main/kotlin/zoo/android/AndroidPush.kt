@@ -491,7 +491,7 @@ internal fun showPushNotification(
                 val avatar = previous.getLargeIcon()?.loadDrawable(context)?.let { (it as? android.graphics.drawable.BitmapDrawable)?.bitmap }
                 val updated = Notification.Builder.recoverBuilder(context, previous)
                     .setContentText(decryptedBody)
-                    .setStyle(notificationStyle(context, row, decryptedBody, "Zoo", avatar))
+                    .setStyle(notificationStyle(row, decryptedBody, "Zoo", avatar))
                     .addExtras(Bundle().apply { putString(PUSH_DECRYPTED_BODY, decryptedBody) })
                     .build()
                 manager.notify(tag, 0, updated)
@@ -512,7 +512,7 @@ internal fun showPushNotification(
             messageNotification(context, "zoo.$channel", row)
                 .setContentText(body)
                 .setStyle(if (picture != null) Notification.BigPictureStyle().bigPicture(picture).setSummaryText(body)
-                    else notificationStyle(context, row, body, "Zoo", avatar))
+                    else notificationStyle(row, body, "Zoo", avatar))
                 .setLargeIcon(avatar)
                 .setGroup("zoo:$user:$group")
                 .setExtras(Bundle().apply {

@@ -64,7 +64,7 @@ internal fun notificationActor(row: Row): String =
 internal fun notificationAvatar(row: Row): String =
     row.nested("display_data").nested("actor").text("avatar_url")
 
-private fun conversationName(row: Row): String? {
+internal fun conversationName(row: Row): String? {
     val channel = row.nested("display_data").nested("channel")
     if (channel.flag("is_dm") || row.text("notification_type") == "dm") return null
     return channel.text("channel_name").trim().trimStart('#').takeIf { it.isNotEmpty() }?.let { "#$it" }
@@ -93,25 +93,22 @@ internal fun notificationBody(row: Row, translate: (String, String) -> String): 
     return content.ifBlank { notificationKindText(row.text("notification_type"), notificationActor(row), translate) }
 }
 
-// Android can hide subtext for grouped MessagingStyle children. Keep the reason in the title.
-internal fun conversationTitle(context: Context, row: Row): String? {
-    val reason = when (row.text("notification_type")) {
-        "mention" -> "@ " + context.appText("notifications.mentionContext")
-        "reply" -> "↩ " + context.appText("home.reply")
-        else -> null
-    }
-    return listOfNotNull(reason, conversationName(row)).joinToString(" · ").ifEmpty { null }
-}
-
 // The public version must not inherit messages, names, images, extras or actions.
-internal fun messageNotification(context: Context, channel: String, row: Row): Notification.Builder {
+internal fun messageNotification(context: Context, channel: String, row: Row, summary: Boolean = false): Notification.Builder {
     val kind = row.text("notification_type")
+    val icon = when {
+        summary -> works.zli.zoo.R.drawable.ic_notification
+        kind == "mention" -> works.zli.zoo.R.drawable.ic_notification_mention
+        kind == "reply" -> works.zli.zoo.R.drawable.ic_notification_reply
+        kind == "reaction" -> works.zli.zoo.R.drawable.ic_notification_reaction
+        else -> works.zli.zoo.R.drawable.ic_notification
+    }
     return zooNotification(context, channel)
+        .setSmallIcon(icon)
         .setVisibility(Notification.VISIBILITY_PRIVATE)
         .setPublicVersion(zooNotification(context, channel).setContentTitle("Zoo").setShowWhen(false).build())
         .setCategory(if (kind == "reaction") Notification.CATEGORY_SOCIAL else Notification.CATEGORY_MESSAGE)
-        .setContentTitle(listOfNotNull(notificationSender(row), conversationTitle(context, row)).joinToString(" · "))
-        .setSubText(if (kind == "reaction") context.appText("notifications.reactionContext") else null)
+        .setContentTitle(listOfNotNull(notificationSender(row), conversationName(row)).joinToString(" · "))
         .setWhen(timestampMillis(row.text("created_at")) ?: System.currentTimeMillis())
         .setGroupAlertBehavior(Notification.GROUP_ALERT_CHILDREN)
         .setOnlyAlertOnce(true)
@@ -131,9 +128,9 @@ private fun notificationKindText(kind: String, actor: String, translate: (String
 }
 
 /** Native styles let Android handle expansion, accessibility and conversation layout. */
-internal fun notificationStyle(context: Context, row: Row, body: String, self: String, avatar: Bitmap?): Notification.Style {
+internal fun notificationStyle(row: Row, body: String, self: String, avatar: Bitmap?): Notification.Style {
     if (row.text("notification_type") == "reaction") return Notification.BigTextStyle().bigText(body)
-    val conversation = conversationTitle(context, row)
+    val conversation = conversationName(row)
     val style = if (Build.VERSION.SDK_INT >= 28)
         Notification.MessagingStyle(Person.Builder().setName(self).build())
     else Notification.MessagingStyle(self)
@@ -141,7 +138,7 @@ internal fun notificationStyle(context: Context, row: Row, body: String, self: S
     if (conversation != null) style.setConversationTitle(conversation)
     val time = timestampMillis(row.text("created_at")) ?: 0L
     if (Build.VERSION.SDK_INT >= 28) {
-        style.setGroupConversation(conversationName(row) != null)
+        style.setGroupConversation(conversation != null)
         val person = Person.Builder().setName(notificationActor(row))
             .setKey(row.text("actor_id"))
             .apply { avatar?.let { setIcon(Icon.createWithBitmap(it)) } }.build()

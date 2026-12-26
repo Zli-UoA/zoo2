@@ -25,6 +25,7 @@ import zoo.android.phone.phoneDictionaryLocale
 import zoo.android.phone.phoneLabel
 import zoo.android.phone.phoneTranslation
 import zoo.obj
+import works.zli.zoo.R
 
 @RunWith(RobolectricTestRunner::class)
 @Config(sdk = [33])
@@ -83,18 +84,23 @@ class AndroidPushTest {
     @Test fun channelPostsIdentifyTheSenderConversationAndReasonForDelivery() {
         val binding = PushBinding(context).bind("https://zoo.example", user)
         context.getSharedPreferences("preferences", Context.MODE_PRIVATE).edit().putString("locale", "ja").commit()
-        for ((kind, label) in listOf("channel_message" to null, "mention" to "@ メンション", "reply" to "↩ 返信")) {
+        for ((kind, icon) in mapOf(
+            "channel_message" to R.drawable.ic_notification,
+            "mention" to R.drawable.ic_notification_mention,
+            "reply" to R.drawable.ic_notification_reply,
+        )) {
             manager.cancelAll()
             showPushNotification(context, data(binding) + mapOf(
                 "notificationType" to kind, "actor" to "Alice", "channelName" to "開発", "body" to "10時に集合",
             ), sentTime = 1700000000000L)
             val notice = manager.activeNotifications.single().notification
-            assertEquals(works.zli.zoo.R.drawable.ic_notification, notice.smallIcon.resId)
+            assertEquals(icon, notice.smallIcon.resId)
+            assertNull(notice.extras.getCharSequence(Notification.EXTRA_SUB_TEXT))
             assertEquals(Notification.CATEGORY_MESSAGE, notice.category)
             assertEquals(1700000000000L, notice.`when`)
             val style = Notification.Builder.recoverBuilder(context, notice).style as Notification.MessagingStyle
             assertTrue(style.isGroupConversation)
-            assertEquals(if (label == null) "#開発" else "$label · #開発", style.conversationTitle.toString())
+            assertEquals("#開発", style.conversationTitle.toString())
             assertEquals("Alice", style.messages.single().senderPerson?.name.toString())
             assertEquals("10時に集合", style.messages.single().text.toString())
             assertEquals("/channels/$channel?message=$message", shadowOf(notice.contentIntent).savedIntent.getStringExtra("path"))
@@ -110,7 +116,8 @@ class AndroidPushTest {
                 "body" to "展示の予定", "reaction" to emoji,
             ))
             val notice = manager.activeNotifications.single().notification
-            assertEquals(works.zli.zoo.R.drawable.ic_notification, notice.smallIcon.resId)
+            assertEquals(R.drawable.ic_notification_reaction, notice.smallIcon.resId)
+            assertNull(notice.extras.getCharSequence(Notification.EXTRA_SUB_TEXT))
             assertEquals(Notification.CATEGORY_SOCIAL, notice.category)
             assertEquals(Notification.BigTextStyle::class.java.name, notice.extras.getString(Notification.EXTRA_TEMPLATE))
             assertEquals("$emoji  Alice · #開発".trim(), notice.extras.getCharSequence(Notification.EXTRA_TITLE).toString())
@@ -127,7 +134,8 @@ class AndroidPushTest {
         assertNull(posted.avatarUrl)
         assertNull(posted.imageUrl)
         val notice = manager.activeNotifications.single().notification
-        assertEquals(works.zli.zoo.R.drawable.ic_notification, notice.smallIcon.resId)
+        assertEquals(R.drawable.ic_notification_mention, notice.smallIcon.resId)
+        assertNull(notice.extras.getCharSequence(Notification.EXTRA_SUB_TEXT))
         assertEquals(Notification.MessagingStyle::class.java.name, notice.extras.getString(Notification.EXTRA_TEMPLATE))
         assertEquals("新しいメッセージ", notice.extras.getCharSequence(Notification.EXTRA_TEXT).toString())
         showPushNotification(context, data(binding), decryptedBody = "秘密の本文")

@@ -178,7 +178,7 @@ internal class AndroidNotifications(
             .setStyle(when {
                 error != null -> Notification.BigTextStyle().bigText(error)
                 picture != null -> Notification.BigPictureStyle().bigPicture(picture).setSummaryText(body)
-                else -> notificationStyle(activity, row, body, self, avatar)
+                else -> notificationStyle(row, body, self, avatar)
             })
             .setLargeIcon(avatar)
             .setGroup("zoo:${app.config.userId}:${notificationGroup(row)}")
@@ -202,7 +202,7 @@ internal class AndroidNotifications(
             if (latest != null && latest != decrypted && error == null) {
                 builder.setContentText(latest)
                     .setStyle(if (picture != null) Notification.BigPictureStyle().bigPicture(picture).setSummaryText(latest)
-                        else notificationStyle(activity, row, latest, self, avatar))
+                        else notificationStyle(row, latest, self, avatar))
             }
             try {
                 manager.notify(tag, 0, builder.build())
@@ -306,13 +306,13 @@ internal class AndroidNotifications(
             val ordered = rows.sortedWith(compareBy<Row> { timestampMillis(it.text("created_at")) ?: 0L }
                 .thenBy { it.text("id") })
             val latest = ordered.last()
-            val title = conversationTitle(activity, latest) ?: notificationActor(latest)
+            val title = conversationName(latest) ?: notificationActor(latest)
             val style = Notification.InboxStyle().setBigContentTitle(title)
             ordered.takeLast(5).forEach { item ->
                 val text = notificationBody(item) { key, actor -> app.t(key, "actor" to actor) }
                 style.addLine("${notificationSender(item)}: $text")
             }
-            val summary = messageNotification(activity, "zoo.${notificationChannel(latest)}", latest)
+            val summary = messageNotification(activity, "zoo.${notificationChannel(latest)}", latest, summary = true)
                 .setContentTitle(title).setNumber(rows.size).setStyle(style)
                 .setContentIntent(PendingIntent.getActivity(activity, 0, destination(latest),
                     PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE))
@@ -410,6 +410,7 @@ internal class AndroidNotifications(
         val extras = notification.extras
         val body = extras.getCharSequence(Notification.EXTRA_TEXT)
         return zooNotification(activity, notification.channelId)
+            .setSmallIcon(notification.smallIcon)
             .setLargeIcon(notification.getLargeIcon())
             .setContentTitle(extras.getCharSequence(Notification.EXTRA_TITLE))
             .setContentText(body)

@@ -187,7 +187,8 @@ class AndroidNotificationsTest {
             assertEquals(3, f.rows().size)
             val summary = f.summary().notification
             assertEquals(2, summary.number)
-            assertTrue(summary.extras.getCharSequence(Notification.EXTRA_TITLE).toString().endsWith(" · #general"))
+            assertEquals("#general", summary.extras.getCharSequence(Notification.EXTRA_TITLE).toString())
+            assertEquals(works.zli.zoo.R.drawable.ic_notification, summary.smallIcon.resId)
             assertEquals("Zoo", summary.publicVersion.extras.getCharSequence(Notification.EXTRA_TITLE).toString())
             assertNull(summary.publicVersion.extras.getCharSequenceArray(Notification.EXTRA_TEXT_LINES))
             assertTrue(f.rows().all { it.notification.group == summary.group })

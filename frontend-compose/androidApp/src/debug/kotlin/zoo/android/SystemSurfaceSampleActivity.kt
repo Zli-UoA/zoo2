@@ -80,7 +80,7 @@ class SystemSurfaceSampleActivity : ComponentActivity() {
                         "reactions" to JsonArray(listOf(obj("user_id" to "haru", "emoji" to "👏")))))
                 val body = notificationBody(row) { _, actor -> "${actor}さんがリアクションしました" }
                 manager.notify(7100 + index, messageNotification(this, "sample", row)
-                    .setContentText(body).setStyle(notificationStyle(this, row, body, "自分", null)).build())
+                    .setGroup("sample.$kind").setContentText(body).setStyle(notificationStyle(row, body, "自分", null)).build())
             }
         }
         finish()
