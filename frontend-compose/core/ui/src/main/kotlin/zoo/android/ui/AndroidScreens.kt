@@ -232,6 +232,10 @@ enum class EntryOperationStatus { Sending, Offline, Denied, Failed }
 /** まだ作っていない自分自身との DM（メモ用）の、一覧での行の ID。開くと作る（docs/self-dm.md）。 */
 const val SelfDmPendingId = "self-dm:pending"
 
+fun unreadPositionPending(
+    online: Boolean, positioned: Boolean, latestPageReady: Boolean, awaitingReadPosition: Boolean,
+): Boolean = online && !positioned && (!latestPageReady || awaitingReadPosition)
+
 data class ChannelItem(
     val id: String,
     val title: String,
@@ -310,6 +314,7 @@ sealed interface AndroidScreen {
         val visitId: String = "",
         val unreadPositionPending: Boolean = false,
         val showPendingHistory: Boolean = false,
+        val allowUnreadReposition: Boolean = true,
         val unreadHistoryIncomplete: Boolean = false,
         val returnToLatest: (() -> Unit)? = null,
         val jumpToUnread: (() -> Unit)? = null,
@@ -485,6 +490,10 @@ sealed interface AndroidUiAction {
     data class SearchMessages(val text: String) : AndroidUiAction
     data object SubmitSearch : AndroidUiAction
     data class SelectSearchType(val type: zoo.GlobalSearchType) : AndroidUiAction
+    data class SelectSearchDirectory(val directory: SearchDirectory) : AndroidUiAction
+    data object ClearRecentSearches : AndroidUiAction
+    data class RepeatSearch(val recent: RecentSearch) : AndroidUiAction
+    data class OpenSearchCandidate(val directory: SearchDirectory, val id: String) : AndroidUiAction
     data class SelectSearchFilter(val field: SearchFilterField, val ids: List<String>) : AndroidUiAction
     data class ToggleSearchFilter(val flag: SearchFilterFlag) : AndroidUiAction
     data class OpenSearchResult(val key: String) : AndroidUiAction
@@ -656,7 +665,8 @@ fun AndroidScreens(
             if (backGesture != null) Box(Modifier.fillMaxSize().then(inactivePage)) {
                 // 本画面の保存キーを消費せず、取り消しても表示位置や処理済みの移動要求を書き戻さない。
                 val previewSearch = remember(searchPosition) {
-                    SearchPosition(searchPosition.key, searchPosition.scroll.previewCopy())
+                    SearchPosition(searchPosition.key, searchPosition.scroll.previewCopy(),
+                        androidx.compose.foundation.ScrollState(searchPosition.scopeScroll.value))
                 }
                 val previewHome = remember(homeScroll) { homeScroll?.let { it.first to it.second.previewCopy() } }
                 CompositionLocalProvider(
@@ -957,16 +967,12 @@ private fun RenderAndroidScreen(
                     focusMessage = screen.focusMessage, focusRequest = screen.focusRequest, hideIdleHandle = true, historyReady = screen.historyReady, reducedMotion = interaction.reducedMotion,
                     noticeReads = screen.noticeReads.takeIf { foreground },
                     historicalWindow = screen.historicalWindow,
+                    conversationPreviews = true,
                     loadEarlier = screen.loadEarlierHistory ?: if (screen.loadOlder) { { dispatch(AndroidUiAction.LoadOlderMessages) } } else null,
                     loadLater = screen.loadLaterHistory)
             }
-            is AndroidScreen.OpeningConversation -> {
-                PageHeader(screen.title, colors, onBack = back)
-                Box(Modifier.weight(1f).fillMaxWidth(), contentAlignment = Alignment.Center) {
-                    LoadingStatus(screen.online, screen.failed, colors, screen.retry,
-                        screen.loadingDetail.takeIf { showLoadingDetail })
-                }
-            }
+            is AndroidScreen.OpeningConversation ->
+                OpeningConversationPage(screen, colors, back, showLoadingDetail)
             is AndroidScreen.PostLoading -> {
                 PageHeader(androidLabel("android.post.title", "投稿"), colors, onBack = back)
                 Box(Modifier.weight(1f).fillMaxWidth(), contentAlignment = Alignment.Center) {
@@ -1341,6 +1347,19 @@ fun HomePage(
 }
 
 @Composable
+fun ColumnScope.OpeningConversationPage(
+    screen: AndroidScreen.OpeningConversation,
+    colors: AndroidColors,
+    back: () -> Unit,
+    showLoadingDetail: Boolean = false,
+) {
+    PageHeader(screen.title, colors, onBack = back)
+    Box(Modifier.weight(1f).fillMaxWidth(), contentAlignment = Alignment.Center) {
+        LoadingStatus(screen.online, screen.failed, colors, screen.retry, screen.loadingDetail.takeIf { showLoadingDetail })
+    }
+}
+
+@Composable
 private fun LoadingStatus(online: Boolean, failed: Boolean, colors: AndroidColors, retry: (() -> Unit)?, detail: String? = null) {
     when {
         !online -> Text(androidLabel("offline.bannerTitle", "オフラインです"), color = colors.secondary)
@@ -1457,9 +1476,11 @@ fun ColumnScope.ConversationPage(
         val loadEarlier = screen.loadEarlierHistory ?: loadOlder.takeIf { screen.loadOlder }
         TimelineWithInput(screen.entries, screen.input, colors, dispatch, swipeReply = interaction.swipeReply, allowThreads = true, focusMessage = screen.focusMessage, focusRequest = screen.focusRequest, hideIdleHandle = true, historyReady = screen.historyReady, reducedMotion = interaction.reducedMotion,
             conversationRoute = route,
+            conversationPreviews = true,
             visitId = screen.visitId,
             unreadPositionPending = screen.unreadPositionPending,
             showPendingHistory = screen.showPendingHistory,
+            allowUnreadReposition = screen.allowUnreadReposition,
             loadingDetail = screen.loadingDetail.takeIf { showLoadingDetail },
             returnToLatest = screen.returnToLatest,
             jumpToUnread = screen.jumpToUnread,
@@ -1529,8 +1550,10 @@ fun ColumnScope.ChannelPage(
     dispatch: (AndroidUiAction) -> Unit,
     reducedMotion: Boolean = false,
     sessionActions: (@Composable () -> Unit)? = null,
+    channelListFilterState: MutableState<ChannelListFilter>? = null,
+    collapsedThreadSections: MutableState<ArrayList<String>>? = null,
 ) {
-    val filterState = LocalChannelListFilter.current ?: rememberSaveable { mutableStateOf(ChannelListFilter.All) }
+    val filterState = channelListFilterState ?: LocalChannelListFilter.current ?: rememberSaveable { mutableStateOf(ChannelListFilter.All) }
     var requestedFilter by filterState
     val availableFilters = ChannelListFilter.entries.filter { option ->
         when (option) {
@@ -1551,7 +1574,7 @@ fun ColumnScope.ChannelPage(
         ?: rememberSaveable { mutableStateOf(arrayListOf<String>()) }
     val filteringThreads = filter == ChannelListFilter.JoinedThreads
     // スレッドは最初から見えるようにし、絞り込み中の開閉を通常の一覧へ持ち越さない。
-    val threadCollapsedState = LocalCollapsedThreadChannelSections.current
+    val threadCollapsedState = collapsedThreadSections ?: LocalCollapsedThreadChannelSections.current
         ?: rememberSaveable { mutableStateOf(arrayListOf<String>()) }
     var collapsedSections by if (filteringThreads) threadCollapsedState else collapsedState
     val themeTopicFolderState = LocalThemeTopicFolderState.current.takeUnless { filteringThreads }
@@ -1980,6 +2003,7 @@ fun ColumnScope.TimelineWithInput(
     visitId: String = "",
     unreadPositionPending: Boolean = false,
     showPendingHistory: Boolean = false,
+    allowUnreadReposition: Boolean = true,
     loadingDetail: String? = null,
     returnToLatest: (() -> Unit)? = null,
     jumpToUnread: (() -> Unit)? = null,
@@ -1993,6 +2017,7 @@ fun ColumnScope.TimelineWithInput(
     reducedMotion: Boolean = false,
     imeInsets: WindowInsets = WindowInsets.ime.exclude(WindowInsets.systemBars),
     conversationRoute: String? = null,
+    conversationPreviews: Boolean = false,
 ) {
     val previewPosition = LocalPreviewPosition.current
     val scroll = rememberLazyListState()
@@ -2148,6 +2173,7 @@ fun ColumnScope.TimelineWithInput(
                 followedSend = input.lastSend
                 openedTarget = focusRequest
                 restorePending = false
+                consumedVisit = visitId
                 followEnd = true
                 positioned = true
                 scroll.requestScrollToItem(endIndex)
@@ -2173,23 +2199,29 @@ fun ColumnScope.TimelineWithInput(
                 followEnd = false
                 scroll.scrollToItem(unreadIndex, -with(density) { headerOverlayHeight.roundToPx() })
                 consumedVisit = visitId
-                followEnd = scroll.reachedEnd(allowThreads)
+                followEnd = !historicalWindow && scroll.reachedEnd(allowThreads)
                 positioned = true
             }
             seekUnread && unreadPositionPending -> Unit
             restoredIndex >= 0 -> {
                 scroll.requestScrollToItem(restoredIndex, restoredOffset)
                 restorePending = false
+                if (!allowUnreadReposition) {
+                    consumedVisit = visitId
+                    positioned = true
+                }
             }
             restorePending && !followEnd && historyReady -> {
                 restorePending = false
-                followEnd = allowThreads
+                if (!allowUnreadReposition) consumedVisit = visitId
+                followEnd = allowThreads && !historicalWindow
                 positioned = true
                 scroll.requestScrollToItem(if (allowThreads) endIndex else 0)
             }
             focusMessage == null && allowThreads && !positioned && !unreadPositionPending -> {
                 scroll.scrollToItem(endIndex)
-                followEnd = true
+                if (!allowUnreadReposition) consumedVisit = visitId
+                followEnd = !historicalWindow
                 positioned = true
             }
         }
@@ -2222,19 +2254,18 @@ fun ColumnScope.TimelineWithInput(
             report(null)
         }
     }
-    val canFollowEnd by rememberUpdatedState(!historicalWindow && !unreadPositionPending && !seekUnread)
-    val showingHistoricalWindow by rememberUpdatedState(historicalWindow)
+    val liveWindow by rememberUpdatedState(!historicalWindow)
     val currentVisit by rememberUpdatedState(visitId)
     val cancelPendingJump by rememberUpdatedState(cancelUnreadJump)
     val waitingWithCachedHistory by rememberUpdatedState(unreadPositionPending && showPendingHistory)
-    FollowHistoryDuringIme(scroll, entries, imeInsets, input.expanded, followEnd && canFollowEnd, focusRequest,
+    FollowHistoryDuringIme(scroll, entries, imeInsets, input.expanded, followEnd && liveWindow, focusRequest,
         focusRequest != null && openedTarget != focusRequest)
 
     // Viewport, row height and item count can all change without user scrolling.
     // Only follow those changes while the reader is at the end or has just sent a message.
     LaunchedEffect(scroll) {
         var wasScrolling = false
-        snapshotFlow { Triple(scroll.isScrollInProgress, scroll.layoutInfo, (followEnd && canFollowEnd) to (expanded || resizing)) }
+        snapshotFlow { Triple(scroll.isScrollInProgress, scroll.layoutInfo, (followEnd && liveWindow) to (expanded || resizing)) }
             .collect { (scrolling, layout, tracking) ->
                 if (tracking.second) return@collect
                 if (scrolling) {
@@ -2245,11 +2276,11 @@ fun ColumnScope.TimelineWithInput(
                     if (waitingWithCachedHistory) positioned = true
                 } else {
                     if (wasScrolling) {
-                        followEnd = !showingHistoricalWindow && scroll.reachedEnd(allowThreads)
+                        followEnd = liveWindow && scroll.reachedEnd(allowThreads)
                         wasScrolling = false
                     }
                     if (layout.viewportSize.height > 0 && layout.totalItemsCount > 0) {
-                        if (followEnd && canFollowEnd && !scroll.reachedEnd(allowThreads)) {
+                        if (followEnd && liveWindow && !scroll.reachedEnd(allowThreads)) {
                             val lastIndex = layout.totalItemsCount - 1
                             val offset = layout.visibleItemsInfo.lastOrNull()?.takeIf { it.index == lastIndex }?.size ?: 0
                             scroll.requestScrollToItem(lastIndex, offset)
@@ -2283,6 +2314,7 @@ fun ColumnScope.TimelineWithInput(
                     viewport = top to (top + it.size.height)
                 }, dispatch, posts = posts,
                     swipeReply = swipeReply, allowThreads = allowThreads, scroll = scroll, topContentPadding = topContentPadding,
+                    conversationPreviews = conversationPreviews,
                     // A thread without a jump starts at its parent without a positioning request.
                     noticeReads = noticeReads.takeIf { historyReady && !focusPending && (positioned || !allowThreads) && !restorePending &&
                         !unreadPositionPending && !seekUnread && !overlayInput },
@@ -2524,6 +2556,7 @@ private fun Timeline(
     unreadDividerModifier: Modifier = Modifier,
     footer: (@Composable () -> Unit)? = null,
     onViewport: ((List<String>, Boolean) -> Unit)? = null,
+    conversationPreviews: Boolean = false,
 ) {
     if (entries.isEmpty() && header == null) return
     var menuTarget by remember { mutableStateOf<TimelineMenuTarget?>(null) }
@@ -2755,11 +2788,7 @@ private fun Timeline(
                                 entry.postLinks.forEach { (url, id) ->
                                     PostLinkCard(url, id, colors) { dispatch(AndroidUiAction.OpenPost(id)) }
                                 }
-                                RestoreLinkPreview(entry.link)
-                                val linkCard = entry.linkCard ?: entry.link?.let { url ->
-                                    LocalSavedLinkPreviews.current[url]?.let { summalyCard(url, it, entry.attachedImageUrls) }
-                                }
-                                TimelineLinkPreview(entry.link, linkCard, colors) { url ->
+                                EntryLinkPreview(entry, colors, scroll.takeIf { conversationPreviews }) { url ->
                                     dispatch(AndroidUiAction.ActOnEntry(entry, EntryOperation.Link, url))
                                 }
                                 if (entry.reactions.isNotEmpty()) {

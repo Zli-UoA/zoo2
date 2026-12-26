@@ -259,7 +259,8 @@ internal class AndroidSessions(private val app: Application) {
                 assetsBaseUrl = connection.base,
             )
             val session = Session(initial.repository(config, platform, http, lifetime), lifetime, platform.env,
-                restoredImages)
+                restoredImages, initialReadPositions = initial.saved.readPositions,
+                initialJoinedThreads = initial.saved.joinedThreads)
             session.setNavigationCacheLimit(platform.navigationCacheLimit)
             lifetime.launch {
                 if (!platform.enforceAttachmentCacheSize()) session.toast = session.t("offline.deleteFailed")

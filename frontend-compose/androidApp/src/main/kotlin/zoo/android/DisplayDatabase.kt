@@ -179,6 +179,10 @@ internal class DisplayDatabase private constructor(
             increment("bytes", -size)
         }
 
+        fun protectStartup(id: String) {
+            execute("UPDATE windows SET protected=1 WHERE id=? AND protected<>1", arrayOf(id))
+        }
+
         fun pin(id: String, visible: Boolean) {
             execute("UPDATE windows SET protected=? WHERE id=? AND protected<>1", arrayOf<Any?>(if (visible) 2 else 0, id))
         }

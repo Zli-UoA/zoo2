@@ -566,6 +566,7 @@ class RepositoryTest {
         val second = "2026-11-01T02:00:00Z"
         val third = "2026-11-01T03:00:00Z"
         var writes = 0
+        val boundaries = mutableListOf<ChannelReadPosition>()
         val http = HttpClient(MockEngine) {
             engine {
                 dispatcher = StandardTestDispatcher(testScheduler)
@@ -577,6 +578,7 @@ class RepositoryTest {
                         }
                         "/api/channels/c1/read-state" -> {
                             assertEquals(HttpMethod.Post, request.method)
+                            assertEquals(if (writes == 0) first else second, boundaries.lastOrNull()?.cursor)
                             writes++
                             val timestamp = if (writes == 1) second else third
                             respond("""{"data":{"last_read_at":"$timestamp","has_unread":${writes == 1}}}""")
@@ -594,19 +596,141 @@ class RepositoryTest {
             assertTrue(app.channelReadPositions.getValue("c1").hasUnread)
             val secondTime = checkNotNull(timestampMillis(second))
             val thirdTime = checkNotNull(timestampMillis(third))
-            app.markChannelRead("c1", "second", secondTime)
-            app.markChannelRead("c1", "second", secondTime)
+            app.markChannelRead("c1", "second", secondTime, onReadStart = { boundaries.add(it) })
+            app.markChannelRead("c1", "second", secondTime, onReadStart = { boundaries.add(it) })
             assertEquals(1, writes)
             assertTrue(app.channelReadPositions.getValue("c1").hasUnread)
 
             app.update(app.env.copy(visible = false))
-            app.markChannelRead("c1", "third", thirdTime)
+            app.markChannelRead("c1", "third", thirdTime, onReadStart = { boundaries.add(it) })
             assertEquals(1, writes)
             app.update(app.env.copy(visible = true))
-            app.markChannelRead("c1", "third", thirdTime)
+            app.markChannelRead("c1", "third", thirdTime, onReadStart = { boundaries.add(it) })
             assertEquals(2, writes)
+            assertEquals(listOf(first, second), boundaries.map { it.cursor })
             assertFalse(app.channelReadPositions.getValue("c1").hasUnread)
         } finally { app.close() }
+    }
+
+    @Test
+    fun confirmedNewMembershipClearsDepartureWithoutAnIntermediateEmptySnapshot() = runTest {
+        fun member(joinedAt: String) = obj("channel_id" to "c", "user_id" to config.userId, "joined_at" to joinedAt)
+        val original = member("2026-12-01T00:00:00Z")
+        val updated = member("2026-12-02T00:00:00Z")
+        val rejoin = CompletableDeferred<Unit>()
+        val ready = """{"headers":{"control":"up-to-date"}}"""
+        var sent = false
+        val http = HttpClient(MockEngine) {
+            engine {
+                dispatcher = StandardTestDispatcher(testScheduler)
+                addHandler { request ->
+                    if (request.url.encodedPath != "/api/shapes/channel_users") awaitCancellation()
+                    if (request.url.parameters["live"] != "true") {
+                        respond("""[{"key":"membership","value":$original,"headers":{"operation":"insert"}},$ready]""",
+                            headers = protocolHeaders())
+                    } else {
+                        if (sent) awaitCancellation()
+                        rejoin.await()
+                        sent = true
+                        val event = """{"key":"membership","value":$updated,"headers":{"operation":"update"}}"""
+                        respond("data: $event\n\ndata: $ready\n\n", headers = headersOf(
+                            "content-type" to listOf("text/event-stream"),
+                            "electric-offset" to listOf("2_0"),
+                            "electric-handle" to listOf("h"),
+                            "electric-cursor" to listOf("2"),
+                        ))
+                    }
+                }
+            }
+        }
+        val repository = Repository(config, FakePlatform(), http, backgroundScope, initialMembers = listOf(original))
+        val changes = mutableListOf<Set<String>>()
+        repository.onSidebarChannelsChanged = { changes += it }
+        try {
+            runCurrent()
+            assertEquals(listOf(original), repository.members.connectionRows.value)
+            repository.forgetChannelMembership("c", repository.membershipJoinedAt("c"))
+            assertTrue(repository.sidebarChannelExcluded("c"))
+            rejoin.complete(Unit)
+            runCurrent()
+            assertEquals(listOf(updated), repository.members.connectionRows.value)
+            assertFalse(repository.sidebarChannelExcluded("c"))
+            assertEquals(listOf(setOf("c"), emptySet()), changes)
+        } finally {
+            repository.close()
+        }
+    }
+
+    @Test
+    fun sidebarUsesSavedPositionsAndSharesTheThreadRefreshBetweenWindows() = runTest {
+        val readResponse = CompletableDeferred<Unit>()
+        val threadResponse = CompletableDeferred<Unit>()
+        var readRequests = 0
+        var threadRequests = 0
+        val http = HttpClient(MockEngine) {
+            engine {
+                dispatcher = StandardTestDispatcher(testScheduler)
+                addHandler { request ->
+                    when (request.url.encodedPath) {
+                        "/api/channel-read-states" -> {
+                            readRequests++
+                            readResponse.await()
+                            respond("[]", headers = headersOf(HttpHeaders.CacheControl, "no-store"))
+                        }
+                        "/api/threads" -> {
+                            threadRequests++
+                            threadResponse.await()
+                            respond("""{"items":[{"id":"new","channel_id":"c","reply_count":2,"content":"live"}]}""",
+                                headers = headersOf(HttpHeaders.CacheControl, "private, no-store"))
+                        }
+                        else -> respond("", HttpStatusCode.NotFound)
+                    }
+                }
+            }
+        }
+        val platform = FakePlatform()
+        val repo = Repository(config, platform, http, backgroundScope, synchronize = false)
+        val app = Session(repo, backgroundScope, Environment(path = "/", online = false),
+            initialReadPositions = mapOf("c" to ChannelReadPosition(1L, true)),
+            initialJoinedThreads = listOf(JoinedThread("old", "c", "", 1)))
+        val releaseFirst = app.retainJoinedThreads()
+        val releaseSecond = app.retainJoinedThreads()
+        try {
+            app.start()
+            runCurrent()
+            assertEquals(0, readRequests)
+            assertEquals(0, threadRequests)
+            app.update(app.env.copy(online = true))
+            Snapshot.sendApplyNotifications()
+            runCurrent()
+            assertEquals(1, readRequests)
+            assertEquals(1, threadRequests)
+            assertTrue(app.channelReadPositionsAvailable)
+            assertFalse(app.hasVerifiedReadPositions)
+            assertTrue(app.channelReadPositions.getValue("c").hasUnread)
+            assertEquals("old", app.joinedThreads.threads.single().id)
+
+            releaseFirst()
+            readResponse.complete(Unit)
+            threadResponse.complete(Unit)
+            runCurrent()
+            assertTrue(app.hasVerifiedReadPositions)
+            assertTrue(app.channelReadPositions.isEmpty())
+            assertEquals("new", app.joinedThreads.threads.single().id)
+            assertEquals("{}", platform.cache[channelReadPositionsCacheKey(config)])
+            assertEquals(JoinedThread("new", "c", "", 2),
+                decodeJoinedThreads(platform.cache.getValue(joinedThreadsCacheKey)).single())
+            assertEquals(1, threadRequests)
+
+            app.update(app.env, reconnect = true)
+            Snapshot.sendApplyNotifications()
+            runCurrent()
+            assertEquals(2, threadRequests)
+            assertEquals(2, readRequests)
+        } finally {
+            releaseSecond()
+            app.close()
+        }
     }
 
     @Test

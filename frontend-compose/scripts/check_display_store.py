@@ -26,6 +26,7 @@ QUERIES = [
     ("UPDATE windows SET protected=0 WHERE protected=2", (), 0),
     ("UPDATE entities SET accessed=? WHERE id=?", (10, "deep"), 0),
     ("DELETE FROM windows WHERE id=?", ("deep",), 0),
+    ("UPDATE windows SET protected=1 WHERE id=? AND protected<>1", ("deep",), 0),
 ]
 
 
@@ -66,6 +67,10 @@ def measure(db):
         if sql.startswith("DELETE"):
             assert db.execute("SELECT changes()").fetchone() == (1,)
             assert db.execute("SELECT count(*) FROM entities WHERE id='deep'").fetchone() == (0,)
+        if sql.startswith("UPDATE windows SET protected=1"):
+            assert db.execute("SELECT changes()").fetchone() == (1,)
+            db.execute(sql, args)
+            assert db.execute("SELECT changes()").fetchone() == (0,)
         db.rollback()
         steps.append(len(ticks))
         print(sql, plan, len(ticks))
@@ -126,7 +131,7 @@ def trace_cases(db, path):
             if name == "trim":
                 replay(db, prepare)
             db.commit()
-            assert sum(sql.startswith("INSERT INTO windows") for sql in statements) == (2 if name == "revoke" else 1)
+            assert sum(sql.startswith("INSERT INTO windows") for sql in statements) == (4 if name == "revoke" else 1)
             db.execute("BEGIN IMMEDIATE")
             ticks = []
             db.set_progress_handler(lambda: ticks.append(1), 1)
@@ -141,10 +146,10 @@ def trace_cases(db, path):
             db.rollback()
             scans = scan_counts(path, statements)
             print("loops / visits", scans)
-            # With two fixed summaries and one dependent per target, allow one set of
-            # point lookups per target. Repeating both summaries per ID exceeds this bound.
-            assert len(statements) <= (40 + 12 * removed if name == "revoke" else 24)
-            assert scans[1] <= (36 + 9 * removed if name == "revoke" else 17)
+            # Four fixed summaries of 32 rows and one dependent per revoked target.
+            # Each sidebar replacement inserts 32 - removed dependency rows.
+            assert len(statements) <= (144 + 10 * removed if name == "revoke" else 24)
+            assert scans[1] <= (132 + 9 * removed if name == "revoke" else 17)
             counts.extend(scans)
             for concurrency in (1, 8):
                 timing(path, concurrency, statements)

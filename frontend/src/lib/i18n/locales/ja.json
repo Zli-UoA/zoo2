@@ -2740,7 +2740,13 @@
       "reloadHint": "件数を減らすと、古い画面に戻った際に再読み込みします。"
     },
     "search": {
-      "clear": "検索をクリア"
+      "clear": "検索をクリア",
+      "workspaceHint": "ワークスペースを検索",
+      "recent": "最近の検索",
+      "clearRecent": "履歴を消去",
+      "channels": "チャンネル",
+      "users": "ユーザー",
+      "contentResults": "メッセージとファイル"
     },
     "share": {
       "imageCount_one": "画像 {{count}} 件",

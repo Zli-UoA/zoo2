@@ -259,22 +259,33 @@ class ConversationScrollTest {
         val reported = mutableListOf<String>()
         var screen by mutableStateOf(channel.copy(
             entries = entries.take(20),
-            unreadPositionPending = true,
+            unreadPositionPending = unreadPositionPending(true, positioned, latestPageReady = false, awaitingReadPosition = true),
             showPendingHistory = true,
-            onUnreadPositioned = { positioned = true },
             onReadThrough = { id -> if (id != null) reported.add(id) },
         ))
+        screen = screen.copy(onUnreadPositioned = {
+            positioned = true
+            screen = screen.copy(onUnreadPositioned = null)
+        })
         ui.setContent { AndroidScreens(screen, false, true, dispatch = {}) { _, _ -> } }
         ui.onNodeWithTag("timeline-entry-e20").assertIsDisplayed()
         ui.runOnIdle {
             assertTrue(!positioned && reported.isEmpty())
+            // The latest page arrives while the read-state request is still waiting.
+            screen = screen.copy(entries = entries,
+                unreadPositionPending = unreadPositionPending(true, positioned, latestPageReady = true, awaitingReadPosition = true))
+        }
+        ui.runOnIdle {
+            assertTrue(!positioned && reported.isEmpty())
             screen = screen.copy(
                 entries = entries.map { if (it.id == "e21") it.copy(unreadDivider = "新着") else it },
-                unreadPositionPending = false,
+                unreadPositionPending = unreadPositionPending(true, positioned, latestPageReady = true, awaitingReadPosition = false),
             )
         }
         ui.onNodeWithTag("timeline-entry-e21").assertIsDisplayed()
         ui.runOnIdle { assertTrue(positioned && reported.isEmpty()) }
+        ui.onNodeWithTag("conversation-timeline").performScrollToIndex(entries.lastIndex)
+        ui.runOnIdle { assertEquals(listOf("e40"), reported.distinct()) }
     }
 
     @Test
@@ -296,6 +307,94 @@ class ConversationScrollTest {
             )
         }
         ui.onNodeWithTag("timeline-entry-e40").assertIsNotDisplayed()
+    }
+
+    @Test
+    fun reconnectDoesNotMoveAnUntouchedOfflineUnreadPosition() {
+        val cached = entries.map { if (it.id == "e12") it.copy(unreadDivider = "新着") else it }
+        var screen by mutableStateOf(channel.copy(entries = cached, allowUnreadReposition = false))
+        ui.setContent { AndroidScreens(screen, false, true, dispatch = {}) { _, _ -> } }
+        val reading = ui.onNodeWithTag("timeline-entry-e12")
+        reading.assertIsDisplayed()
+
+        ui.runOnIdle {
+            screen = screen.copy(
+                entries = entries.map { if (it.id == "e35") it.copy(unreadDivider = "新着") else it },
+                allowUnreadReposition = true,
+                onUnreadPositioned = { screen = screen.copy(onUnreadPositioned = null) },
+            )
+        }
+        reading.assertIsDisplayed()
+        ui.onNodeWithTag("timeline-entry-e35").assertIsNotDisplayed()
+    }
+
+    @Test
+    fun anOfflineConversationOpenedAtTheLiveEndFollowsNewMessagesAfterReconnect() {
+        var screen by mutableStateOf(channel.copy(allowUnreadReposition = false))
+        ui.setContent { AndroidScreens(screen, false, true, dispatch = {}) { _, _ -> } }
+        ui.onNodeWithTag("timeline-entry-e40").assertIsDisplayed()
+
+        ui.runOnIdle { screen = screen.copy(allowUnreadReposition = true) }
+        ui.runOnIdle {
+            screen = screen.copy(entries = entries + TimelineItem("e41", "はる", "再接続後の投稿", "12:01"))
+        }
+        ui.onNodeWithTag("timeline-entry-e41").assertIsDisplayed()
+    }
+
+    @Test
+    fun theLiveEndFollowsNewMessagesDuringAndAfterReadPositionRefresh() {
+        var screen by mutableStateOf(channel)
+        ui.setContent { AndroidScreens(screen, false, true, dispatch = {}) { _, _ -> } }
+        ui.onNodeWithTag("timeline-entry-e40").assertIsDisplayed()
+
+        ui.runOnIdle { screen = screen.copy(allowUnreadReposition = false) }
+        ui.onNodeWithTag("timeline-entry-e40").assertIsDisplayed()
+        ui.runOnIdle {
+            screen = screen.copy(entries = entries + TimelineItem("e41", "はる", "再接続中の投稿", "12:01"))
+        }
+        ui.onNodeWithTag("timeline-entry-e41").assertIsDisplayed()
+
+        ui.runOnIdle { screen = screen.copy(allowUnreadReposition = true) }
+        ui.runOnIdle {
+            screen = screen.copy(entries = screen.entries + TimelineItem("e42", "はる", "再接続後の投稿", "12:02"))
+        }
+        ui.onNodeWithTag("timeline-entry-e42").assertIsDisplayed()
+    }
+
+    @Test
+    fun sendingFromCachedHistoryFollowsTheLiveEndBeforeReadPositionIsVerified() {
+        val reports = mutableListOf<String>()
+        var screen by mutableStateOf(channel.copy(
+            entries = entries.take(20),
+            unreadPositionPending = true,
+            showPendingHistory = true,
+            allowUnreadReposition = false,
+            onReadThrough = { id -> if (id != null) reports.add(id) },
+        ))
+        ui.setContent { AndroidScreens(screen, false, true, dispatch = {}) { _, _ -> } }
+        ui.onNodeWithTag("timeline-entry-e20").assertIsDisplayed()
+        ui.runOnIdle { screen = screen.copy(entries = entries) }
+        ui.onNodeWithTag("timeline-entry-e40").assertIsNotDisplayed()
+
+        ui.runOnIdle { screen = screen.copy(input = InputState(lastSend = "send-1")) }
+        ui.onNodeWithTag("timeline-entry-e40").assertIsDisplayed()
+        ui.runOnIdle {
+            // The send signal can arrive before the new entry is projected.
+            screen = screen.copy(entries = entries + TimelineItem("e41", "はる", "送った投稿", "12:01"))
+        }
+        ui.onNodeWithTag("timeline-entry-e41").assertIsDisplayed()
+        ui.runOnIdle {
+            assertTrue(reports.isEmpty())
+            screen = screen.copy(
+                entries = screen.entries.map { if (it.id == "e12") it.copy(unreadDivider = "新着") else it },
+                unreadPositionPending = false,
+                allowUnreadReposition = true,
+                onUnreadPositioned = { screen = screen.copy(onUnreadPositioned = null) },
+            )
+        }
+        ui.onNodeWithTag("timeline-entry-e41").assertIsDisplayed()
+        ui.onNodeWithTag("timeline-entry-e12").assertIsNotDisplayed()
+        ui.runOnIdle { assertTrue(reports.isEmpty()) }
     }
 
     @Test
@@ -584,7 +683,13 @@ class ConversationScrollTest {
             screen = screen.copy(entries = entries.take(30), loadEarlierHistory = null)
         }
         list.performScrollToIndex(screen.entries.size)
-        ui.runOnIdle { assertEquals(1 to 1, older to newer) }
+        ui.onNodeWithTag("timeline-entry-e30").assertIsDisplayed()
+        ui.runOnIdle {
+            assertEquals(1 to 1, older to newer)
+            screen = screen.copy(entries = entries, loadLaterHistory = null)
+        }
+        ui.onNodeWithTag("timeline-entry-e30").assertIsDisplayed()
+        ui.onNodeWithTag("timeline-entry-e40").assertIsNotDisplayed()
     }
 
     @Test

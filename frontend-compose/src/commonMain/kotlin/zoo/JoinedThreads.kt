@@ -5,13 +5,38 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
 import io.ktor.http.encodeURLParameter
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.NonCancellable
+import kotlinx.coroutines.withContext
+import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
-import kotlinx.serialization.json.JsonElement
-import kotlinx.serialization.json.jsonObject
+import kotlinx.serialization.json.*
 
 /** 参加中のスレッドの 1 行（`GET /api/threads` の `items`）。 */
 data class JoinedThread(val id: String, val channelId: String, val content: String, val replies: Int)
+
+const val joinedThreadsCacheKey = "zoo-joined-threads:v1"
+private const val JOINED_THREADS_PROJECTION_LIMIT = 100
+
+/** Server excerpts and activity cursors are deliberately absent from the local sidebar projection. */
+fun encodeJoinedThreads(threads: List<JoinedThread>): String = buildJsonArray {
+    threads.take(JOINED_THREADS_PROJECTION_LIMIT).forEach { thread ->
+        add(buildJsonObject {
+            put("id", thread.id)
+            put("channel_id", thread.channelId)
+            put("reply_count", thread.replies)
+        })
+    }
+}.toString()
+
+fun decodeJoinedThreads(raw: String): List<JoinedThread> =
+    json.parseToJsonElement(raw).jsonArray.take(JOINED_THREADS_PROJECTION_LIMIT).mapNotNull {
+        val row = it as? JsonObject ?: return@mapNotNull null
+        val id = row.text("id")
+        val channel = row.text("channel_id")
+        val replies = row.text("reply_count").toIntOrNull() ?: return@mapNotNull null
+        if (id.isNotBlank() && channel.isNotBlank() && replies > 0) JoinedThread(id, channel, "", replies) else null
+    }.distinctBy { it.id }
 
 /**
  * チャンネル一覧の、各チャンネルの下に並べる参加中のスレッド（Web の `useThreadIndex`、iOS の `ChannelThreads`）。
@@ -20,12 +45,18 @@ data class JoinedThread(val id: String, val channelId: String, val content: Stri
  * - 返信のないスレッドと、アーカイブ済みのスレッドは出さない。
  * - 取得に失敗しても直前の一覧を残す。
  */
-class JoinedThreads(private val request: suspend (String) -> JsonElement) {
-    var threads by mutableStateOf<List<JoinedThread>>(emptyList())
+class JoinedThreads(
+    initial: List<JoinedThread>? = null,
+    private val save: suspend (List<JoinedThread>, () -> Boolean) -> Unit = { _, _ -> },
+    private val delete: suspend (String) -> Unit = {},
+    private val excluded: (String) -> Boolean = { false },
+    private val request: suspend (String) -> JsonElement,
+) {
+    var threads by mutableStateOf(initial.orEmpty())
         private set
     var hasMore by mutableStateOf(false)
         private set
-    var loaded by mutableStateOf(false)
+    var loaded by mutableStateOf(initial != null)
         private set
     var loading by mutableStateOf(false)
         private set
@@ -33,6 +64,7 @@ class JoinedThreads(private val request: suspend (String) -> JsonElement) {
         private set
 
     private val lock = Mutex()
+    private val revision = MutableStateFlow(0L)
     private var cursor: String? = null
     private var expanded = false
     /** 失敗した取得（追加ページなら true）。[retry] で同じ取得をやり直す。 */
@@ -57,7 +89,30 @@ class JoinedThreads(private val request: suspend (String) -> JsonElement) {
         fetch(append)
     }
 
+    fun removeChannels(ids: Set<String>) {
+        revision.value++
+        threads = threads.filterNot { it.channelId in ids }
+    }
+
+    suspend fun removeThread(id: String) {
+        revision.value++
+        threads = threads.filterNot { it.id == id }
+        withContext(NonCancellable) { delete(id) }
+    }
+
+    private suspend fun persist() {
+        val current = revision.value
+        try {
+            save(threads) { revision.value == current }
+        } catch (e: CancellationException) {
+            throw e
+        } catch (_: Exception) {
+            // The request succeeded. Storage failure must not replace the live list with an error.
+        }
+    }
+
     fun clear() {
+        revision.value++
         threads = emptyList()
         loaded = false
         cursor = null
@@ -70,6 +125,7 @@ class JoinedThreads(private val request: suspend (String) -> JsonElement) {
     /** [lock] の中で呼ぶ。 */
     private suspend fun fetch(append: Boolean) {
         if (append && cursor == null) return
+        val current = revision.value
         val rebuild = !append && expanded
         val through = if (rebuild) cursor else null
         loading = true
@@ -89,6 +145,7 @@ class JoinedThreads(private val request: suspend (String) -> JsonElement) {
                 if (next != null && next in seen) throw IllegalStateException("Repeated thread cursor")
                 before = next
             } while (rebuild && before != null)
+            if (revision.value != current) return
             val fetched = rows.map {
                 JoinedThread(it.text("id"), it.text("channel_id"), it.text("content"),
                     it.text("reply_count").toIntOrNull() ?: 0) to it.present("thread_archive_at")
@@ -97,13 +154,17 @@ class JoinedThreads(private val request: suspend (String) -> JsonElement) {
             val merged = LinkedHashMap<String, Pair<JoinedThread, Boolean>>()
             if (append) threads.forEach { merged[it.id] = it to false }
             fetched.forEach { merged[it.first.id] = it }
-            threads = merged.values.filter { (thread, archived) -> thread.replies > 0 && !archived }.map { it.first }
+            revision.value++
+            threads = merged.values.filter { (thread, archived) ->
+                thread.replies > 0 && !archived && !excluded(thread.channelId)
+            }.map { it.first }
             cursor = if (rebuild) through else before
             expanded = append || rebuild
             hasMore = cursor != null
             loaded = true
             error = false
             failedAppend = null
+            persist()
         } catch (cancelled: CancellationException) {
             throw cancelled
         } catch (_: Exception) {

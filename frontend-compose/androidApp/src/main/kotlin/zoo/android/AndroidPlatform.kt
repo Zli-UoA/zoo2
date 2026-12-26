@@ -566,6 +566,15 @@ internal class AndroidPlatform(
             cache.write(key, value)
         }
 
+    override suspend fun writeDisplayProjection(key: String, value: String, isCurrent: () -> Boolean) =
+        withContext(Dispatchers.IO) { cache.write(key, value, isCurrent = isCurrent) }
+
+    override suspend fun forgetJoinedThread(id: String) =
+        withContext(Dispatchers.IO) { cache.forgetJoinedThread(id) }
+
+    override suspend fun forgetChannelMemberships(ids: Set<String>) =
+        withContext(Dispatchers.IO) { cache.forgetMemberships(ids) }
+
     override suspend fun channelGeneration(id: String): Long = withContext(Dispatchers.IO) {
         runCatching { cache.db.transaction { generation(id) } }.getOrNull() ?: -1L
     }
