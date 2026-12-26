@@ -2,6 +2,8 @@ package zoo
 
 import io.ktor.http.*
 import androidx.compose.runtime.mutableStateMapOf
+import kotlinx.coroutines.sync.Semaphore
+import kotlinx.coroutines.sync.withPermit
 import kotlinx.coroutines.flow.*
 import kotlinx.coroutines.*
 import kotlinx.serialization.json.*
@@ -215,6 +217,7 @@ class PreviewLoader(private val app: Session, private val clock: TimeSource = Ti
     private data class Work(val request: Deferred<PreviewData?>, var users: Int = 0)
 
     private val pending = mutableMapOf<String, Work>()
+    private val previewRequests = Semaphore(2)
     val summalyEndpoint = runtimeEndpoint("/summaly-endpoint", app.config.summalyUrl)
     val mediaProxyEndpoint = runtimeEndpoint("/media-proxy-endpoint", app.config.mediaProxyUrl)
     val endpoints =
@@ -304,9 +307,11 @@ class PreviewLoader(private val app: Session, private val clock: TimeSource = Ti
                 val path = URLBuilder(endpoint).apply { parameters["url"] = normalizedUrl }.buildString()
                 repeat(3) { attempt ->
                     try {
-                        val response = json.parseToJsonElement(
+                        val raw = previewRequests.withPermit {
+                            if (!app.env.online || !app.env.visible) return@async previous
                             app.platform.invoke("publicGet", obj("url" to path).toString())
-                        ).jsonObject
+                        }
+                        val response = json.parseToJsonElement(raw).jsonObject
                         val body = response.text("body")
                         val fresh = parsePreview(json.parseToJsonElement(body).jsonObject, normalizedUrl, embedPolicy)
                         val preview = if (previous != null && !fresh.copy(player = null).hasContentFor(target)) {

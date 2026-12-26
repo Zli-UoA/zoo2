@@ -50,6 +50,33 @@ class PreviewLoaderTest {
         } finally { app.close(); http.close() }
     }
 
+    @Test fun limitsConcurrentFetchesAndDropsCancelledWaiters() = runTest {
+        val release = CompletableDeferred<Unit>()
+        var requests = 0
+        val platform = PublicPlatform {
+            requests++
+            release.await()
+            obj("body" to obj("title" to "Preview").toString()).toString()
+        }
+        val http = HttpClient(MockEngine { error("Unexpected API request") })
+        val app = Session(Repository(Config("https://zoo.test", "/shapes", "alice", false),
+            platform, http, backgroundScope, synchronize = false), backgroundScope, Environment())
+        try {
+            val service = "https://summaly.test/url"
+            val first = async { app.previews.load(service, "https://target.test/first") }
+            val second = async { app.previews.load(service, "https://target.test/second") }
+            val gone = async { app.previews.load(service, "https://target.test/gone") }
+            val remaining = async { app.previews.load(service, "https://target.test/remaining") }
+            runCurrent()
+            assertEquals(2, requests)
+            gone.cancelAndJoin()
+            release.complete(Unit)
+            assertEquals(listOf("Preview", "Preview", "Preview"),
+                awaitAll(first, second, remaining).map { it?.title })
+            assertEquals(3, requests)
+        } finally { app.close(); http.close() }
+    }
+
     @Test fun retriesTemporaryFailuresWithoutCachingTheFailedResult() = runTest {
         var requests = 0
         val platform = PublicPlatform {
