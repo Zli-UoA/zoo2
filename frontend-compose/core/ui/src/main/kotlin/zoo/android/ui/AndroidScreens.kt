@@ -9,6 +9,7 @@ import androidx.compose.animation.core.animateFloat
 import androidx.compose.animation.core.snap
 import androidx.compose.animation.core.updateTransition
 import androidx.compose.animation.AnimatedContent
+import androidx.compose.ui.draw.clipToBounds
 import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.draw.drawWithCache
 import androidx.compose.ui.draw.drawWithContent
@@ -594,6 +595,7 @@ fun AndroidScreens(
         LocalUnreadOnlyChannels provides unreadOnlyChannels,
         LocalThemeTopicFolderState provides themeTopicFolderState,
     ) {
+      ChatPanes(sidebar?.takeIf { screen.chatDepth() >= 0 }, dark, language, dispatch) { detailColors ->
         val currentRoute by rememberUpdatedState(screen.routeKey())
         val render: @Composable (AndroidScreen) -> Unit = { visibleScreen ->
             val id = visibleScreen.routeKey()
@@ -607,14 +609,14 @@ fun AndroidScreens(
                         RenderAndroidScreen(visibleScreen, dark, foreground && active,
                             { action -> if (id == currentRoute) dispatch(action) },
                             language, interaction, remoteAudioLevel, loadNotificationAvatar, loadNotificationReactions,
-                            showLoadingDetail && id == waitingRoute, homeScroll, homeHeader, photo, sidebar)
+                            showLoadingDetail && id == waitingRoute, homeScroll, homeHeader, photo, detailColors)
                     }
                 }
             }
         }
         if (interaction.reducedMotion) {
             render(screen)
-            return@CompositionLocalProvider
+            return@ChatPanes
         }
         // 読み込み完了や新着で画面データが変わっても、同じ経路の移動は中断しない。
         // 遷移元は離れる直前の内容を保持する。
@@ -660,7 +662,7 @@ fun AndroidScreens(
                         LocalChannelListState provides remember(channelListState) { channelListState.previewCopy() },
                     ) {
                         RenderAndroidScreen(preview, dark, false, {}, language, interaction, { 0f }, { null }, {},
-                            false, previewHome, null, { _, _ -> }, sidebar)
+                            false, previewHome, null, { _, _ -> }, detailColors)
                     }
                     Box(Modifier.matchParentSize().pointerInput(Unit) { detectTapGestures {} }.drawBehind {
                         drawRect(Color.Black, alpha = BackMotion.previewScrim * (1f - kotlin.math.abs(backGesture.progress.value)))
@@ -722,6 +724,7 @@ fun AndroidScreens(
                 Box(motion) { key(page.routeKey()) { render(page) } }
             }
         }
+      }
     }
 }
 
@@ -779,7 +782,7 @@ private fun RenderAndroidScreen(
     homeScroll: Pair<String, LazyListState>?,
     homeHeader: CollapsingHeaderState?,
     photo: @Composable (RecentPhoto, Modifier) -> Unit,
-    sidebar: AndroidScreen.Channels? = null,
+    detailColors: AndroidColors?,
 ) {
     val top = when (screen) {
         is AndroidScreen.Home -> TopPage.Home
@@ -806,16 +809,7 @@ private fun RenderAndroidScreen(
         is AndroidScreen.EditEntry -> screen.parent
         else -> null
     }
-    // 会話・スレッドを開いているとき（と、チャンネル一覧そのもの）だけ、一覧を横に並べる。
-    val list = sidebar?.takeIf {
-        screen is AndroidScreen.Channels || screen is AndroidScreen.Conversation || screen is AndroidScreen.Thread ||
-            screen is AndroidScreen.OpeningConversation
-    }
-    AndroidShell(top, dark, { dispatch(AndroidUiAction.Navigate(it)) }, language, section = section,
-        allowRail = !LocalConversationWindow.current && screen !is AndroidScreen.Call && screen !is AndroidScreen.SignIn,
-        tintedHeader = screen !is AndroidScreen.Profile && screen !is AndroidScreen.Call,
-        homeHeader = homeHeader.takeIf { screen is AndroidScreen.Home }) { colors ->
-      ListDetail(list, screen is AndroidScreen.Channels, colors, dispatch) {
+    val body: @Composable ColumnScope.(AndroidColors) -> Unit = { colors ->
         when (screen) {
             is AndroidScreen.Home -> HomePage(if (foreground) screen else screen.copy(noticeReads = null), colors, dispatch, scroll = homeScroll?.takeIf { it.first == screen.timeline }?.second ?: rememberLazyListState(), headerState = homeHeader)
             is AndroidScreen.Channels -> ChannelPage(screen, colors, dispatch)
@@ -965,34 +959,48 @@ private fun RenderAndroidScreen(
             is AndroidScreen.Call -> CallPage(screen, colors, foreground && !interaction.reducedMotion,
                 remoteAudioLevel, dispatch)
         }
-      }
     }
+    if (detailColors != null) {
+        Column(Modifier.fillMaxSize().background(detailColors.background)) {
+            if (screen is AndroidScreen.Channels) {
+                Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+                    Text(androidLabel("welcome.description", "左のリストからチャンネルを選択すると、メッセージのやり取りを表示します。"), color = detailColors.secondary)
+                }
+            } else body(detailColors)
+        }
+        return
+    }
+    AndroidShell(top, dark, { dispatch(AndroidUiAction.Navigate(it)) }, language, section = section,
+        allowRail = !LocalConversationWindow.current && screen !is AndroidScreen.Call && screen !is AndroidScreen.SignIn,
+        tintedHeader = screen !is AndroidScreen.Profile && screen !is AndroidScreen.Call,
+        homeHeader = homeHeader.takeIf { screen is AndroidScreen.Home }, screen = body)
 }
 
-/**
- * 幅の広い画面では、チャンネル一覧を左に、開いている会話を右に並べる（iPad の分割表示と同じ）。
- * 一覧そのもの（[listOnly]）を開いているときは、右に案内を出す。狭い画面では [content] だけを出す。
- */
+// 2ペインではレールと一覧を1つだけ描き、戻るプレビューを含む遷移を右側に閉じ込める。
 @Composable
-private fun ColumnScope.ListDetail(
-    list: AndroidScreen.Channels?, listOnly: Boolean, colors: AndroidColors, dispatch: (AndroidUiAction) -> Unit,
-    content: @Composable ColumnScope.() -> Unit,
+private fun ChatPanes(
+    list: AndroidScreen.Channels?, dark: Boolean, language: String?, dispatch: (AndroidUiAction) -> Unit,
+    content: @Composable (AndroidColors?) -> Unit,
 ) {
-    if (list == null) { content(); return }
-    BoxWithConstraints(Modifier.weight(1f).fillMaxWidth()) {
-        if (maxWidth < AndroidLayout.listDetailMinWidth) {
-            Column(Modifier.fillMaxSize()) { content() }
+    if (list == null || LocalConversationWindow.current) {
+        content(null)
+        return
+    }
+    BoxWithConstraints(Modifier.fillMaxSize()) {
+        val safe = WindowInsets.safeDrawing.asPaddingValues()
+        val direction = androidx.compose.ui.platform.LocalLayoutDirection.current
+        val width = maxWidth - safe.calculateLeftPadding(direction) - safe.calculateRightPadding(direction)
+        if (width < AndroidLayout.railWidth + AndroidLayout.listDetailMinWidth) {
+            content(null)
             return@BoxWithConstraints
         }
-        Row(Modifier.fillMaxSize()) {
-            Column(Modifier.width(AndroidLayout.listPaneWidth).fillMaxHeight().testTag("channel-list-pane")) {
-                ChannelPage(list, colors, dispatch)
-            }
-            Box(Modifier.width(1.dp).fillMaxHeight().background(colors.inputBoundary))
-            Column(Modifier.weight(1f).fillMaxHeight()) {
-                if (listOnly) Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
-                    Text(androidLabel("welcome.description", "左のリストからチャンネルを選択すると、メッセージのやり取りを表示します。"), color = colors.secondary)
-                } else content()
+        AndroidShell(null, dark, { dispatch(AndroidUiAction.Navigate(it)) }, language, section = TopPage.Channels) { colors ->
+            Row(Modifier.fillMaxSize()) {
+                Column(Modifier.width(AndroidLayout.listPaneWidth).fillMaxHeight().testTag("channel-list-pane")) {
+                    ChannelPage(list, colors, dispatch)
+                }
+                Box(Modifier.width(1.dp).fillMaxHeight().background(colors.inputBoundary))
+                Box(Modifier.weight(1f).fillMaxHeight().clipToBounds()) { content(colors) }
             }
         }
     }

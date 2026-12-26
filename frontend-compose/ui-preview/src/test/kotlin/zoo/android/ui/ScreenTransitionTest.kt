@@ -154,6 +154,35 @@ class ScreenTransitionTest {
     }
 
     @Test
+    @Config(qualifiers = "ja-rJP-w1024dp-h768dp-xhdpi")
+    fun wideChatMovesOnlyTheDetailPane() {
+        val channels = AndroidScreen.Channels(listOf(ChannelSection("参加中", listOf(ChannelItem("team", "一覧の行")))))
+        val root = TimelineItem("root", "Alice", "Hello", "12:00")
+        val conversation = AndroidScreen.Conversation("team", "Team", "", listOf(root), InputState())
+        val thread = AndroidScreen.Thread("Team", root, emptyList(), InputState())
+        var screen by mutableStateOf<AndroidScreen>(channels)
+        ui.setContent { AndroidScreens(screen, false, true, {}, sidebar = channels) { _, _ -> } }
+        fun bounds(tag: String) = ui.onNodeWithTag(tag, useUnmergedTree = true).fetchSemanticsNode().boundsInRoot
+        val rail = bounds("navigation-rail")
+        val list = bounds("channel-list-pane")
+        ui.mainClock.autoAdvance = false
+        try {
+            for (target in listOf(conversation, thread, conversation, channels)) {
+                val movingTitle = if (target == channels || screen == channels) "Team" else "# Team"
+                ui.runOnIdle { androidx.compose.runtime.snapshots.Snapshot.withMutableSnapshot { screen = target } }
+                ui.mainClock.advanceTimeBy(96)
+                assertEquals(rail, bounds("navigation-rail"))
+                assertEquals(list, bounds("channel-list-pane"))
+                val left = ui.onNodeWithText(movingTitle, useUnmergedTree = true).fetchSemanticsNode().boundsInRoot.left
+                assertTrue(left > list.right + 100 * ui.density.density)
+                ui.mainClock.advanceTimeBy(400)
+            }
+        } finally {
+            ui.mainClock.autoAdvance = true
+        }
+    }
+
+    @Test
     fun tabsAndDetailsCoverTheWindowThroughoutTheTransition() {
         val settings = AndroidScreen.Settings(emptyList())
         var screen by mutableStateOf<AndroidScreen>(AndroidScreen.Channels(emptyList()))
