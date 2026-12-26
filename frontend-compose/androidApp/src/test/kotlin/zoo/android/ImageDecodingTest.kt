@@ -82,12 +82,14 @@ class ImageDecodingTest {
             render()
             assertNull(observed)
             assertEquals(0, requests)
+            assertEquals(1, verifications)
 
             denied.value = false
             Snapshot.sendApplyNotifications()
             render()
             assertSame(restored, observed)
             assertEquals(1, requests)
+            assertEquals(1, verifications)
         } finally {
             controller.pause().stop().destroy()
         }

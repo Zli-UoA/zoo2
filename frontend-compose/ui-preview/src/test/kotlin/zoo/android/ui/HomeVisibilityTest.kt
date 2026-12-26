@@ -102,6 +102,23 @@ class HomeVisibilityTest {
         avatar.assertIsDisplayed()
     }
 
+    @Test fun missingCustomEmojiLoadsWhenTheVisiblePostReconnects() {
+        var online by mutableStateOf(false)
+        val image = ImageBitmap(24, 24)
+        val load: suspend (TimelineMedia) -> ImageBitmap? = { if (online) image else null }
+        val post = TimelineItem("emoji", "Alice", "Saved post :party:", "12:00",
+            emoji = mapOf(":party:" to TimelineMedia("emoji-image", "party", TimelineMediaKind.Image)))
+        ui.setContent {
+            CompositionLocalProvider(LocalTimelineImage provides load, LocalTimelineImageOnline provides online) {
+                AndroidScreens(AndroidScreen.Home(listOf(post), timeline = "home"), false, true, dispatch = {}) { _, _ -> }
+            }
+        }
+        val emoji = ui.onNodeWithContentDescription(":party:", useUnmergedTree = true)
+        emoji.assertDoesNotExist()
+        ui.runOnIdle { online = true }
+        emoji.assertIsDisplayed()
+    }
+
     @Test fun aVisibleParentDoesNotLoadItsOffscreenReply() {
         val requests = mutableListOf<String>()
         val parent = TimelineItem("parent", "Parent", (1..42).joinToString("\n") { "Parent line $it" }, "12:00",

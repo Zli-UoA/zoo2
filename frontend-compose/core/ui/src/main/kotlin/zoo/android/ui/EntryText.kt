@@ -525,7 +525,7 @@ private fun rememberEntryEmojiImages(codes: Collection<String>, emoji: Map<Strin
             codes.forEach { code -> emoji[code]?.let(cached)?.let { put(code, it) } }
         }
     }
-    LaunchedEffect(codes, emoji, loader, cached, kitchenImage, rowVisible) {
+    LaunchedEffect(codes, emoji, loader, cached, kitchenImage, rowVisible, LocalTimelineImageOnline.current) {
         if (!rowVisible) return@LaunchedEffect
         codes.filterNot(images::containsKey).forEach { code ->
             launch {

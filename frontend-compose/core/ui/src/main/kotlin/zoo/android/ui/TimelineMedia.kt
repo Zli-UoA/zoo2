@@ -113,32 +113,35 @@ fun rememberTimelineImage(media: TimelineMedia?, revealed: Boolean = true): Imag
     val online = LocalTimelineImageOnline.current
     val initial = remember(media, cached, denied) { if (denied) null else media?.let(cached) }
     val isRevealed = rememberUpdatedState(revealed)
-    return key(media, load, loadWithPreview, retry, isDenied, denied) {
+    return key(media, load, loadWithPreview, retry, isDenied) {
         var bitmap by remember { mutableStateOf(initial) }
+        var needsAccessReload by remember { mutableStateOf(denied) }
         LaunchedEffect(rowVisible, online) {
-            if (media == null || !rowVisible) return@LaunchedEffect
+            if (media == null) return@LaunchedEffect
             var first = true
             snapshotFlow { media.attachmentId?.let(isDenied) == true }.collectLatest { blocked ->
                 val opening = first
                 first = false
-                if (blocked && !opening) {
+                if (blocked) {
+                    needsAccessReload = true
                     bitmap = null
                     return@collectLatest
                 }
+                if (!rowVisible) return@collectLatest
                 if (opening && bitmap != null && media.attachmentId == null) return@collectLatest
 
                 val prefetching = !isRevealed.value
-                val loaded = if (opening && loadWithPreview != null) {
+                val loaded = if (opening && !needsAccessReload && loadWithPreview != null) {
                     loadWithPreview(media) { bitmap = it }
                 } else load(media)
                 bitmap = if (media.attachmentId?.let(isDenied) == true) null else loaded ?: bitmap
-                if (prefetching && bitmap == null && !blocked) {
+                if (prefetching && bitmap == null) {
                     snapshotFlow { isRevealed.value }.first { it }
                     bitmap = retry(media)
                 }
             }
         }
-        (bitmap ?: initial).takeUnless { denied }
+        (bitmap ?: initial.takeUnless { needsAccessReload }).takeUnless { denied }
     }
 }
 
