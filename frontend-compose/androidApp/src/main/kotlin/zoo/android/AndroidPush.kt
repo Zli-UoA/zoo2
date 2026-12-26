@@ -474,7 +474,7 @@ internal fun showPushNotification(
         val manager = context.getSystemService(NotificationManager::class.java)
         val existing = manager.activeNotifications.firstOrNull { it.tag == tag && it.id == 0 }
         val conversation = data["channelName"].orEmpty().take(120)
-        // 投稿者名にも「 · #」が入る。チャンネル名が届かない旧形式だけ、末尾を調べる。
+        // 投稿者名にも「 · #」が入る。チャンネル名が空の場合（DM、プレビューなし、旧形式）は、末尾を調べる。
         val title = data["title"].orEmpty().takeUnless {
             conversation.ifBlank { it.substringAfterLast(" · #") }.isDmName()
         }.orEmpty().take(200)
