@@ -16,6 +16,29 @@ import zoo.android.ui.TimelineMediaKind
 class LinkedPostPreviewsTest {
     private val noName: (TimelineMediaKind) -> String = { error("unused") }
 
+    @OptIn(kotlinx.coroutines.ExperimentalCoroutinesApi::class)
+    @Test fun aNewLinkLoadsWhileAnotherLinkWaitsToRetry() = runTest {
+        val requests = mutableListOf<List<String>>()
+        val source = LinkedPostPreviews({ ids ->
+            requests += ids
+            if (requests.size == 1) throw ApiException(503)
+            ids.map { obj("id" to it, "content" to it) }
+        }, "https://zoo.example", noName)
+        source.watch("first")
+        val observer = backgroundScope.launch { source.observe { {} } }
+        advanceTimeBy(61)
+        source.watch("new")
+        Snapshot.sendApplyNotifications()
+        advanceTimeBy(61)
+        assertEquals("new", (source.read("new") as PostPreview.Loaded).body)
+        assertEquals(PostPreview.Loading, source.read("first"))
+        assertEquals(listOf(listOf("first"), listOf("new")), requests)
+        advanceTimeBy(1_000)
+        assertEquals("first", (source.read("first") as PostPreview.Loaded).body)
+        assertEquals(listOf(listOf("first"), listOf("new"), listOf("first")), requests)
+        observer.cancelAndJoin()
+    }
+
     @Test fun onlyRecentPublicResultsSurviveScrolling() = runTest {
         var now = 100L
         var reads = 0

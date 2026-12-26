@@ -2,6 +2,7 @@ package zoo.android
 
 import androidx.compose.runtime.*
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.awaitCancellation
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.delay
@@ -9,6 +10,8 @@ import kotlinx.coroutines.flow.collect
 import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.flow.debounce
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonPrimitive
 import zoo.*
@@ -28,6 +31,8 @@ internal class LinkedPostPreviews(private val fetch: suspend (List<String>) -> L
     private val idle = LinkedHashMap<String, Cached>()
     private val expires = mutableMapOf<String, Long>()
     private val references = mutableStateMapOf<String, Int>()
+    private val requests = Mutex()
+    private val retrying = mutableMapOf<String, Int>()
     private val previews = mutableStateMapOf<String, PostPreview>()
     var revision by mutableIntStateOf(0)
         private set
@@ -78,62 +83,77 @@ internal class LinkedPostPreviews(private val fetch: suspend (List<String>) -> L
                 try { awaitCancellation() } finally { unsubscribe() }
             }
         }
+        val observerScope = this
         var appliedRevision = -1
         snapshotFlow { references.keys.toSet() to revision }.debounce(60).collect { (ids, version) ->
             previews.keys.toList().filterNot(ids::contains).forEach(previews::remove)
-            refresh(ids, version != appliedRevision, version)
+            refresh(ids, version != appliedRevision, version, observerScope)
             appliedRevision = version
         }
     }
 
-    internal suspend fun refresh(ids: Set<String>, invalidate: Boolean, version: Int = revision) {
-        val pending = if (invalidate) ids else ids - previews.keys
+    internal suspend fun refresh(ids: Set<String>, invalidate: Boolean, version: Int = revision,
+        retryScope: CoroutineScope? = null,
+    ) = coroutineScope {
+        val pending = (if (invalidate) ids else ids - previews.keys).filterNot { retrying[it] == version }
         val (requestable, oversized) = pending.partition { it.encodeToByteArray().size <= 2048 }
         oversized.filter(references::containsKey).forEach { previews[it] = PostPreview.Unavailable }
         for (batch in requestable.chunked(100)) {
-            for (attempt in 0..2) {
-                if (version != revision) return
-                val requested = batch.filter(references::containsKey)
-                if (requested.isEmpty()) break
-                val rows = try {
-                    fetch(requested)
-                } catch (cancelled: CancellationException) {
-                    throw cancelled
-                } catch (failure: Exception) {
-                    val status = (failure as? ApiException)?.status
-                    if (status == null || status == 408 || status == 429 || status >= 500) {
-                        if (attempt < 2) {
-                            delay(1_000L shl attempt)
-                            continue
-                        }
+            if (!fetchBatch(batch, version, lastAttempt = false)) continue
+            batch.forEach { retrying[it] = version }
+            (retryScope ?: this).launch {
+                try {
+                    // 待機中は次に画面へ入ったリンクを取得できる。要求自体は直列に送る。
+                    delay(1_000)
+                    if (fetchBatch(batch, version, lastAttempt = false)) {
+                        delay(2_000)
+                        fetchBatch(batch, version, lastAttempt = true)
                     }
-                    if (version == revision) requested.filter(references::containsKey).forEach { id ->
-                        if (status in setOf(401, 403, 404) || previews[id] !is PostPreview.Loaded) {
-                            previews[id] = PostPreview.Failed
-                            expires.remove(id)
-                        }
-                    }
-                    break
+                } finally {
+                    batch.forEach { retrying.remove(it, version) }
                 }
-                val results = rows.map { it.nested("post").ifEmpty { it } }.associateBy { it.text("id") }
-                for (id in requested) {
-                    if (id !in references || version != revision) continue
-                    val row = results[id]
-                    expires.remove(id)
-                    if (row != null && row.text("visibility") == "public" && !row.present("deleted_at") &&
-                        !row.present("ciphertext") && !row.present("quote") && !row.present("parent") &&
-                        !row.flag("sensitive") && row.array("media").rows().none { it.flag("is_sensitive") } &&
-                        row.toString().length <= 8192) expires[id] = now() + 30_000
-                    previews[id] = if (row == null || row.present("deleted_at")) PostPreview.Unavailable else PostPreview.Loaded(
-                        row.text("display_name").ifBlank { row.text("user_name") }, row.text("content"),
-                        timelineAvatarUrl(base, row), row.array("media").rows().mapNotNull { timelinePostMedia(base, it, mediaName) },
-                        quoteHandle(row.text("user_name"), if (row.flag("remote")) row.text("user_id") else base),
-                        timelineActorEmojis(base, row.array("actor_emojis").rows()),
-                    )
-                }
-                break
             }
         }
+    }
+
+    /** 一時エラーで再試行が必要なら true。 */
+    private suspend fun fetchBatch(batch: List<String>, version: Int, lastAttempt: Boolean): Boolean = requests.withLock {
+        if (version != revision) return@withLock false
+        val requested = batch.filter(references::containsKey)
+        if (requested.isEmpty()) return@withLock false
+        val rows = try {
+            fetch(requested)
+        } catch (cancelled: CancellationException) {
+            throw cancelled
+        } catch (failure: Exception) {
+            if (version != revision) return@withLock false
+            val status = (failure as? ApiException)?.status
+            if (!lastAttempt && (status == null || status == 408 || status == 429 || status >= 500)) return@withLock true
+            for (id in requested.filter(references::containsKey)) {
+                if (status in setOf(401, 403, 404) || previews[id] !is PostPreview.Loaded) {
+                    previews[id] = PostPreview.Failed
+                    expires.remove(id)
+                }
+            }
+            return@withLock false
+        }
+        if (version != revision) return@withLock false
+        val results = rows.map { it.nested("post").ifEmpty { it } }.associateBy { it.text("id") }
+        for (id in requested.filter(references::containsKey)) {
+            val row = results[id]
+            expires.remove(id)
+            if (row != null && row.text("visibility") == "public" && !row.present("deleted_at") &&
+                !row.present("ciphertext") && !row.present("quote") && !row.present("parent") &&
+                !row.flag("sensitive") && row.array("media").rows().none { it.flag("is_sensitive") } &&
+                row.toString().length <= 8192) expires[id] = now() + 30_000
+            previews[id] = if (row == null || row.present("deleted_at")) PostPreview.Unavailable else PostPreview.Loaded(
+                row.text("display_name").ifBlank { row.text("user_name") }, row.text("content"),
+                timelineAvatarUrl(base, row), row.array("media").rows().mapNotNull { timelinePostMedia(base, it, mediaName) },
+                quoteHandle(row.text("user_name"), if (row.flag("remote")) row.text("user_id") else base),
+                timelineActorEmojis(base, row.array("actor_emojis").rows()),
+            )
+        }
+        false
     }
 
 }
