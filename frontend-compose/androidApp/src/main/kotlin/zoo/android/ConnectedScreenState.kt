@@ -1783,7 +1783,8 @@ internal class ConnectedScreenState(
         val entries = buildList {
             if (channel.text("description").isNotBlank()) add(SettingsEntry.Information("description", channel.text("description")))
             if (encrypted) add(SettingsEntry.Information("encrypted", app.t("channelLink.encryptedChannel")))
-            else if (member && !archived && channel.isDmChannel()) {
+            // 送信前に保存した履歴は平文を防ぐ。応答を失ったときは同じ ID で再試行できる。
+            if (member && !archived && channel.isDmChannel() && !channel.indicatesEncryption()) {
                 add(SettingsEntry.Destination("encrypt-dm", app.t("e2ee.convert.actionDm")))
             }
             add(SettingsEntry.Destination("members", app.t("members.title")))
@@ -2179,7 +2180,7 @@ internal class ConnectedScreenState(
                 }
                 action.id == "profile-follow" -> toggleProfileFollow()
                 action.id == "encrypt-dm" && overlay == "channel-settings" && channel?.isDmChannel() == true &&
-                    !channel.present("archive_at") && !app.isEncryptedChannel(channelId) && !saving -> {
+                    !channel.present("archive_at") && !channel.indicatesEncryption() && !saving -> {
                     confirmingEncryptDm = DmConfirmation.Existing(channelId)
                 }
                 action.id == "submit-dm" && dmTargets.isNotEmpty() && !saving -> {

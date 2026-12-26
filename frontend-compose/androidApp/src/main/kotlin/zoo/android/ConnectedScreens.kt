@@ -1651,7 +1651,7 @@ internal fun ConnectedScreens(
     }
     val confirmation = state.confirmingEncryptDm
     if (confirmation is ConnectedScreenState.DmConfirmation.Existing &&
-        (confirmation.id != channelId || !member || encrypted || channel?.present("archive_at") != false)) {
+        (confirmation.id != channelId || !member || channel == null || channel.indicatesEncryption() || channel.present("archive_at"))) {
         LaunchedEffect(confirmation) { state.confirmingEncryptDm = null }
     } else if (confirmation != null) {
         EncryptDmConfirmDialog(
