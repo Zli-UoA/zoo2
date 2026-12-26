@@ -33,6 +33,7 @@ class AndroidNotificationsTest {
     private class Fixture(
         scope: CoroutineScope, avatarDispatcher: CoroutineDispatcher = Dispatchers.Default,
         channels: List<Row> = emptyList(),
+        initialNotifications: List<Row> = emptyList(),
     ) {
         val activity = Robolectric.buildActivity(Activity::class.java).setup().get()
         val manager = activity.getSystemService(NotificationManager::class.java)
@@ -67,7 +68,7 @@ class AndroidNotificationsTest {
         init {
             shadowOf(activity.application).grantPermissions(Manifest.permission.POST_NOTIFICATIONS)
             notifications = AndroidNotifications(activity, app, avatarDispatcher)
-            notifications.update(emptyList())
+            notifications.update(initialNotifications)
         }
 
         fun rows() = manager.activeNotifications.toList()
@@ -243,6 +244,54 @@ class AndroidNotificationsTest {
             assertEquals(listOf("Alice: Post", "Alice: Post"),
                 f.summary().notification.extras.getCharSequenceArray(Notification.EXTRA_TEXT_LINES)?.map { it.toString() })
         } finally { f.close() }
+    }
+
+    @Test fun recreatedActivityHidesRetainedMediaWhetherChannelSettingsArriveBeforeOrAfterSync() = runTest {
+        fun uuid() = java.util.UUID.randomUUID().toString()
+        val earlyChannel = uuid()
+        val lateChannel = uuid()
+        val early = obj("id" to uuid(), "channel_id" to earlyChannel, "message_id" to uuid(),
+            "notification_type" to "mention", "display_data" to obj(
+                "actor" to obj("display_name" to "Alice", "avatar_url" to "https://media.test/alice.png"),
+                "message" to obj("content" to "Post")))
+        fun reaction() = obj("id" to uuid(), "channel_id" to lateChannel, "message_id" to uuid(),
+            "notification_type" to "reaction", "reaction" to "🎉")
+        val late = reaction()
+        val dismissed = reaction()
+        val rows = listOf(early, late, dismissed)
+        val original = Fixture(backgroundScope, StandardTestDispatcher(testScheduler))
+        val store = PushBinding(original.activity)
+        val binding = store.bind("https://zoo.test", "me")
+        fun tag(row: Row) = notificationTag("me", row.text("id"))
+        try {
+            original.image.complete(png())
+            original.notifications.update(rows)
+            runCurrent()
+            original.notifications.close(preserveNotifications = true)
+            original.activity.finish()
+            original.manager.cancel(tag(dismissed), 0)
+            assertEquals(2, original.rows().count { it.notification.getLargeIcon() != null })
+
+            val next = Fixture(backgroundScope, channels = listOf(obj("id" to earlyChannel, "is_nsfw" to true)),
+                initialNotifications = rows)
+            try {
+                fun notice(row: Row) = next.rows().single { it.tag == tag(row) }.notification
+                assertNull(notice(early).getLargeIcon())
+                assertFalse(notice(early).extras.containsKey(Notification.EXTRA_MESSAGES))
+                assertEquals("Post", notice(early).extras.getCharSequence(Notification.EXTRA_TEXT).toString())
+                assertNotNull(notice(late).getLargeIcon())
+                val change = backgroundScope.launch {
+                    next.app.repo.channels.write(next.app.api, "/channels/$lateChannel", "PATCH",
+                        row = obj("id" to lateChannel, "is_nsfw" to true), beforeSend = { awaitCancellation() })
+                }
+                runCurrent()
+                assertEquals(setOf(tag(early), tag(late)), next.rows().map { it.tag }.toSet())
+                assertNull(notice(late).getLargeIcon())
+                assertEquals("", notice(late).extras.getString(REACTION_LABEL))
+                assertEquals(binding, shadowOf(notice(late).contentIntent).savedIntent.getStringExtra("binding"))
+                change.cancelAndJoin()
+            } finally { next.close() }
+        } finally { store.clear(binding); original.close() }
     }
 
     @Test fun enablingSensitiveModeRemovesAnAlreadyVisibleReaction() = runTest {
