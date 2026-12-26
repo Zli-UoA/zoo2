@@ -231,7 +231,8 @@ internal class AndroidPlatform(
     }
 
     // Shared by all windows in this login. Editing back to identical text still creates a new draft.
-    private val draftVersions = mutableMapOf<String, Long>()
+    val sendingIds = java.util.concurrent.ConcurrentHashMap.newKeySet<String>()
+    private val draftVersions = androidx.compose.runtime.mutableStateMapOf<String, Long>()
     fun draftVersion(key: String) = draftVersions[key] ?: 0L
     private fun draftChanged(key: String) { draftVersions[key] = draftVersion(key) + 1 }
 

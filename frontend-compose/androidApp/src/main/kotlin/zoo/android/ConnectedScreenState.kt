@@ -563,9 +563,19 @@ internal class ConnectedScreenState(
      * DM は平文でも作れる（`createDm` の `encrypted` が false）ので、暗号化の有無によらずメモリだけにする。
      */
     private val draftVersions = mutableMapOf<String, Long>()
+    // snapshotFlow also reads drafts. Invalidate the plain cache without writing Compose state during a read.
+    private val invalidatedDrafts = mutableSetOf<String>()
     private fun draft(key: String): InputState {
-        draftVersions.getOrPut(key) { platform.draftVersion(key) }
-        return drafts[key] ?: InputState(text = loadedDrafts.getOrPut(key) { platform.readDraft(key) })
+        val version = platform.draftVersion(key)
+        if (draftVersions.put(key, version)?.let { it != version } == true && !memoryOnlyDraft(key)) {
+            loadedDrafts.remove(key)
+            recoveredSends.remove(key)
+            draftSources.remove(key)
+            invalidatedDrafts.add(key)
+        }
+        val local = drafts[key]
+        if (local != null && key !in invalidatedDrafts) return local
+        return InputState(text = loadedDrafts.getOrPut(key) { platform.readDraft(key) })
     }
 
     /**
@@ -588,6 +598,7 @@ internal class ConnectedScreenState(
     /** `persist = false` は、端末への保存を呼び出し側が送信待ちの本文と一緒に書くとき。 */
     private fun putDraft(key: String, value: InputState, persist: Boolean = true) {
         val previous = draft(key).text
+        invalidatedDrafts.remove(key)
         drafts[key] = value
         // 本文を変えたら（全部消したときも）、戻した送信の元の ID は使わない（後で同じ文面を別件として送ったときに、古い ID を
         // 使わない）。戻したときは、本文を入れたあとに元の ID を付け直す（[recoverPendingSend]）。
@@ -689,7 +700,7 @@ internal class ConnectedScreenState(
         // 下書きと送信待ちの両方にも残らない）。
         val draftWrites = mutableMapOf<String, String>()
         drafts.forEach { (key, value) ->
-            if (channelOf(key) in plain && value.text != platform.readDraft(key)) draftWrites[key] = value.text
+            if (key !in invalidatedDrafts && channelOf(key) in plain && value.text != platform.readDraft(key)) draftWrites[key] = value.text
         }
         // 戻した送信の記録も、メモリの状態（使った・消したものは null）に合わせる。
         val recoveredWrites = recoveredSends.filterKeys { channelOf(it) in plain }.mapValues { (_, recovered) -> recovered?.json() }
@@ -2389,7 +2400,7 @@ internal class ConnectedScreenState(
                 val text = saved.text("text")
                 if (key.isBlank() || text.isBlank() || memoryOnlyDraft(key)) { platform.removePendingSend(id); return@forEach }
                 // このセッションで送っている最中のもの（復元中に送った本文の記録など）は、送信の処理が扱う。
-                if (outgoing.any { it.entry.id == id }) return@forEach
+                if (id in platform.sendingIds || outgoing.any { it.entry.id == id }) return@forEach
                 val row = obj("id" to id, "user_id" to authorId, "content" to text, "created_at" to saved.text("created_at"))
                 val entry = entry(row, mapOf(authorId to obj("display_name" to app.t("members.you"))), emptyList(), allowPreview = false)
                 unconfirmedSends[id] = UnconfirmedSend(key, text, command = saved.flag("command"), recovered = RecoveredSend.of(id, saved))
@@ -2490,6 +2501,10 @@ internal class ConnectedScreenState(
         homePost: Boolean, channelId: String, key: String, sensitiveChannel: Boolean, restoredSend: StartupAction.Send? = null,
     ): Job? {
         if (!platform.env.online) return null
+        if (!homePost && restoredSend == null && draftVersions[key]?.let { it != platform.draftVersion(key) } == true) {
+            draft(key)
+            return null
+        }
         val destination = if (homePost) "/home" else key
         val files = if (restoredSend != null) null else if (homePost) postFiles else channelFiles[key]
         val text = restoredSend?.text ?: if (homePost) postDraft else draft(key).text
@@ -2602,6 +2617,7 @@ internal class ConnectedScreenState(
             putDraft(key, InputState(lastSend = id), persist = false)
             // 送信の順番を待つ間は、まだ何も送っていないので、通常の送信待ちとして残す（終了しても下書きに戻せる）。
             platform.moveDraftToPendingSend(key, id, pendingRecord, sentVersion)
+            draftVersions[key] = platform.draftVersion(key)
         } else {
             putDraft(key, InputState(lastSend = id))
             // 確認前は本文を端末に書かないが、端末に残る下書きと同じ本文を送るなら、その下書きに送信 ID を付けておく（応答の前に
@@ -2612,6 +2628,7 @@ internal class ConnectedScreenState(
             }
         }
         val lock = sendLocks.getOrPut(destination) { Mutex() }
+        platform.sendingIds.add(id)
         return app.scope.launch {
             var serverAccepted = false
             // 登録済みスラッシュコマンドの API を呼んだあと（404 で通常の投稿へ切り替えるまで）。ここで失敗すると、実行されたかが分からない。
@@ -2780,7 +2797,7 @@ internal class ConnectedScreenState(
                 releaseSubmission?.invoke()
                 if (outgoing.none { it.destination == destination && it.entry.delivery == EntryDelivery.Sending }) sendLocks.remove(destination)
             }
-        }
+        }.also { job -> job.invokeOnCompletion { platform.sendingIds.remove(id) } }
     }
 
     private fun inputTool(tool: InputTool, screen: AndroidScreen, channel: Row?, key: String, rows: List<Row>) {

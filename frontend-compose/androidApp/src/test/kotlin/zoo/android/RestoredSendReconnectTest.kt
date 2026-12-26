@@ -382,6 +382,26 @@ class RestoredSendReconnectTest {
             platform.writeDraft("room", "second")
             state.sendInput()
             assertEquals("second", platform.readDraft("room"))
+            assertEquals("second", state.input("room", true).current().text)
+            assertTrue(platform.readPendingSends().isEmpty())
+        }
+    }
+
+    @Test fun anotherWindowObservesEditsAndDoesNotRecoverAnInFlightSend() = runTest {
+        val engine = MockEngine { kotlinx.coroutines.awaitCancellation() }
+        lateinit var other: ConnectedScreenState
+        withState(engine, secondWindow = { other = it }) { platform, state ->
+            val input = other.input("room", true)
+            other.dispatch(AndroidUiAction.TextChanged("old"), conversation, room, emptyList(), null, null) {}
+            state.dispatch(AndroidUiAction.TextChanged("edited"), conversation, room, emptyList(), null, null) {}
+            assertEquals("edited", input.current().text)
+            state.sendInput()
+            assertEquals("", input.current().text)
+            assertEquals(1, platform.readPendingSends().size)
+            other.restorePendingSends(setOf("room"), membershipSynced = true)
+            assertTrue(other.withOutgoing("room", emptyList()).isEmpty())
+            other.sendInput()
+            assertEquals(1, platform.readPendingSends().size)
         }
     }
 
@@ -1992,6 +2012,7 @@ class RestoredSendReconnectTest {
         confirmed: List<kotlinx.serialization.json.JsonObject>? = listOf(obj("id" to "room"), obj("id" to "private")),
         startupRecovered: Map<String, RecoveredSend?> = emptyMap(),
         syncedChannels: kotlinx.coroutines.flow.StateFlow<List<kotlinx.serialization.json.JsonObject>?>? = null,
+        secondWindow: ((ConnectedScreenState) -> Unit)? = null,
         block: suspend (AndroidPlatform, ConnectedScreenState) -> Unit,
     ) {
         val scope = backgroundScope
@@ -2009,8 +2030,15 @@ class RestoredSendReconnectTest {
             startupRecoveredSends = startupRecovered,
             syncedChannelRows = syncedChannels ?: session.repo.channels.synchronizedRows)
         confirmed?.let(state::confirmDraftChannels)
+        val other = secondWindow?.let { init ->
+            ConnectedScreenState(session, platform, phone.controller).also {
+                confirmed?.let(it::confirmDraftChannels)
+                init(it)
+            }
+        }
         try { block(platform, state) }
         finally {
+            other?.close()
             state.close()
             phone.close()
             http.close()
