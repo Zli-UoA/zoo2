@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import { classifyTranslationChanges, translationOnlyChange, validateTranslationDictionaries } from './test-selection-diff.mjs';
+import { classifyTranslationChanges, validateTranslationDictionaries } from './test-selection-diff.mjs';
 import { test } from 'node:test';
 import { readdirSync } from 'node:fs';
 import { selectPrPlans, selectWorkflowPlan, selectSuites, shouldVerifySelector } from './test-selection.mjs';
@@ -8,6 +8,11 @@ import { selectOtherJobs } from './test-selection-jobs.mjs';
 import { selectIos } from './ios-test-selection.mjs';
 
 const change = path => ({ status: 'M', path });
+const locale = change('frontend/src/lib/i18n/locales/ko-KP.json');
+const classifyLocale = (before, after) => classifyTranslationChanges('a'.repeat(40), [locale], {
+  git: () => before, read: () => after,
+});
+const dictionary = messages => JSON.stringify(messages, null, 2) + '\n';
 
 test('VRT selection matches the tsx-only include; vrt.test.ts belongs to unit', () => {
   for (const status of ['A', 'M']) {
@@ -230,11 +235,10 @@ test('classified backend routes select dedicated targets and independently edite
   assert.equal(shared.backend.full, true);
 });
 
-test('Android source and translation edits do not select web application tests', () => {
-  const locale = change('frontend/src/lib/i18n/locales/ja.json');
+test('Android source and the frontend README do not select web application tests', () => {
   const android = change('frontend-compose/androidApp/src/main/kotlin/zoo/android/Settings.kt');
   const readme = change('frontend/README.md');
-  for (const changes of [[locale, android], [locale], [readme]]) {
+  for (const changes of [[readme, android], [readme]]) {
     const plan = selectSuites('pull_request', changes);
     assert.ok(Object.values(plan.frontend).every(value => !value));
     assert.ok(Object.values(plan.frontendBuild).every(value => !value));
@@ -246,27 +250,12 @@ test('ordinary web source and test edits do not select the broad Playwright or c
   const selection = selectSuites('pull_request', [
     change('frontend/src/components/Button.tsx'),
     change('frontend/src/components/Button.browser.test.tsx'),
-    change('frontend/src/lib/i18n/locales/ja.json'),
     change('frontend-compose/androidApp/src/main/kotlin/zoo/android/Settings.kt'),
   ]);
   assert.deepEqual(Object.keys(selection.frontend).filter(key => selection.frontend[key]), ['unit', 'browser', 'vrt', 'storybook']);
   assert.equal(selection.backend.check, false);
   assert.equal(selection.frontend.catalog, false);
   assert.equal(selectSuites('merge_group', [change('frontend/src/components/Button.tsx')]).frontend.catalog, true);
-});
-
-test('translation edits retain broader checks when keys or interpolation variables change', () => {
-  const before = '{"setting":"{{count}} items"}';
-  assert.equal(translationOnlyChange(before, '{"setting":"Items: {{count}}","added":"New"}', 'en.json'), true);
-  assert.equal(translationOnlyChange(before, '{"setting":"{{total}} items"}', 'en.json'), false);
-  assert.equal(translationOnlyChange(before, '{}', 'en.json'), false);
-  assert.throws(() => translationOnlyChange(before, '{"setting":"{{count"}', 'en.json'), /invalid interpolation/);
-  assert.throws(() => translationOnlyChange(before, '{', 'en.json'), SyntaxError);
-
-  const [changeWithRemovedKey] = classifyTranslationChanges('a'.repeat(40), [
-    change('frontend/src/lib/i18n/locales/en.json'),
-  ], { git: () => before, read: () => '{}' });
-  assert.equal(selectSuites('pull_request', [changeWithRemovedKey]).frontend.i18n, true);
 });
 
 test('resources consumed outside the Vitest import graph keep their direct checks', () => {
@@ -356,30 +345,62 @@ test('changes to the shared translation policy validate the CI selection rules',
   assert.equal(shouldVerifySelector('pull_request', [change('frontend/src/lib/i18n/locales/ja.json')]), false);
 });
 
-test('existing copy edits keep all Web text-sensitive checks before merge', () => {
-  const inputs = ['frontend/src/lib/i18n/locales/ja.json'];
-  const changes = inputs.map(change);
-  const base = 'a'.repeat(40);
-  const before = '{"a11y":{"label":"本文へスキップ"}}';
-  const edit = after => classifyTranslationChanges(base, changes, { git: () => before, read: () => after });
-  const plan = selectSuites('pull_request', edit('{"a11y":{"label":"本文に移動"}}'));
-  for (const suite of ['unit', 'browser', 'vrt', 'storybook', 'i18n', 'layout']) assert.equal(plan.frontend[suite], true);
-  assert.equal(plan.frontend.container, false);
-  const addition = selectSuites('pull_request', edit('{"a11y":{"label":"本文へスキップ","new":"戻る"}}'));
-  assert.ok(Object.values(addition.frontend).every(value => !value));
+test('a dictionary copy edit keeps text-sensitive checks and APK assets on PR, queue and main', () => {
+  // The only change in b945775a0.
+  const changes = classifyLocale(dictionary({ settings: { appAdmin: '앱 게시 설정과 승인' } }),
+    dictionary({ settings: { appAdmin: 'App 게시 설정과 승인' } }));
+  for (const event of ['pull_request', 'merge_group', 'push']) {
+    const plan = selectWorkflowPlan(event, 'ci-frontend', changes);
+    assert.deepEqual(Object.keys(plan.frontend).filter(suite => plan.frontend[suite]),
+      ['unit', 'browser', 'vrt', 'storybook', 'i18n', 'layout']);
+    assert.deepEqual(plan.frontendBuild, { check: true, build: false, wasm: true });
+    const android = selectWorkflowPlan(event, 'ci-android', changes);
+    assert.ok(android.androidBuild && android.androidMedia && !android.androidPhone);
+    assert.equal(android.androidRelease, event === 'push');
+  }
+  assert.ok(selectPrPlans(changes)['ci-frontend']);
 });
 
 test('Slack event documentation embedded in the backend selects deploy validation', () => {
   assert.equal(selectSuites('pull_request', [change('docs/slack-event-coverage.json')]).backend.deploy, true);
 });
 
-test('a new plural variant of an existing message runs localization tests', () => {
-  const path = 'frontend/src/lib/i18n/locales/ja.json';
-  const changed = classifyTranslationChanges('a'.repeat(40), [change(path)], {
-    git: () => '{"messages":{"count_one":"1 message","count_other":"{{count}} messages"}}',
-    read: () => '{"messages":{"count_one":"1 message","count_other":"{{count}} messages","count_zero":"No messages"}}',
-  });
-  assert.equal(selectSuites('pull_request', changed).frontend.unit, true);
+test('dictionary structure, message syntax and unverified diffs use the broad checks', () => {
+  const before = dictionary({ label: '앱 게시', count_other: '{{count}} items' });
+  for (const after of [
+    dictionary({ label: '앱 게시', count_other: '{{count}} items', count_zero: 'No items' }),
+    dictionary({ label: '앱 게시' }),
+    dictionary({ label: '앱 게시', count_other: '{{total}} items' }),
+    dictionary({ label: '<0>App</0> 게시', count_other: '{{count}} items' }),
+    '{',
+  ]) {
+    const changes = classifyLocale(before, after);
+    const pr = selectPrPlans(changes)['ci-frontend'];
+    assert.ok(pr.frontendBuild.build && pr.frontend.i18n);
+    for (const event of ['merge_group', 'push']) {
+      assert.ok(selectWorkflowPlan(event, 'ci-frontend', changes).frontend.container);
+      assert.ok(selectWorkflowPlan(event, 'ci-android', changes).androidPhone);
+    }
+  }
+});
+
+test('file additions, removals, mixed code and build rules retain the normal plan', () => {
+  const changes = classifyLocale(dictionary({ label: '一覧' }), dictionary({ label: '全部' }));
+  const added = { path: 'frontend/src/lib/i18n/locales/other.json', status: 'A' };
+  for (const rest of [
+    [added],
+    [{ ...locale, status: 'D' }, added], // Both sides of a rename.
+    [change('frontend/src/components/Button.tsx')],
+    [change('frontend/x18n.config.ts')],
+    [change('frontend/vite.config.ts')],
+    [change('frontend-compose/androidApp/build.gradle.kts')],
+  ]) {
+    const mixed = [...changes, ...rest];
+    for (const event of ['merge_group', 'push']) {
+      assert.ok(selectWorkflowPlan(event, 'ci-frontend', mixed).frontendBuild.build);
+      assert.ok(selectWorkflowPlan(event, 'ci-android', mixed).androidPhone);
+    }
+  }
 });
 
 test('the Android reauthentication callback validates its production container', () => {

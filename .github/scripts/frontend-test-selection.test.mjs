@@ -144,10 +144,9 @@ test('main does not fetch history and a selected test failure is not retried', (
   }
 });
 
-test('unrelated Android and translation changes do not widen Vitest dependency selection', () => {
+test('unrelated Android and README changes do not widen Vitest dependency selection', () => {
   const selected = selectTests('pull_request', event, [
     ...changes,
-    { status: 'M', path: 'frontend/src/lib/i18n/locales/ja.json' },
     { status: 'M', path: 'frontend-compose/androidApp/src/main/kotlin/zoo/android/Settings.kt' },
     { status: 'M', path: 'frontend/README.md' },
   ]);

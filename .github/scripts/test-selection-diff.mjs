@@ -45,8 +45,13 @@ export function workflowChanges(workflow, changes, eventName) {
 
 export const isFrontendLocale = path => /^frontend\/src\/lib\/i18n\/locales\/[^/]+\.json$/.test(path);
 
-export function isLightweightChange({ path, status, translationText }) {
-  return path === 'frontend/README.md' || (status === 'M' && isFrontendLocale(path) && !translationText);
+export function isLightweightChange({ path }) {
+  return path === 'frontend/README.md';
+}
+
+export function isPlainTranslationDiff(changes) {
+  return changes?.length > 0 && changes.every(({ path, status, plainTranslation }) =>
+    status === 'M' && isFrontendLocale(path) && plainTranslation === true);
 }
 
 export function isFrontendTestInput(path) {
@@ -71,6 +76,7 @@ function translationEntries(value, file, key = '', entries = new Map()) {
     if (!value.trim()) throw new Error(`${file}: empty translation for ${key}`);
     const variables = translationVariables(value);
     if (!variables) throw new Error(`${file}: invalid interpolation in ${key}`);
+    if (entries.has(key)) throw new Error(`${file}: ambiguous translation key ${key}`);
     entries.set(key, { value, variables: variables.join(',') });
     return entries;
   }
@@ -81,13 +87,6 @@ function translationEntries(value, file, key = '', entries = new Map()) {
     translationEntries(child, file, key ? `${key}.${name}` : name, entries);
   }
   return entries;
-}
-
-// Removing a key or changing its interpolation contract can affect callers.
-export function translationOnlyChange(before, after, file) {
-  const oldEntries = translationEntries(JSON.parse(before), file);
-  const newEntries = translationEntries(JSON.parse(after), file);
-  return [...oldEntries].every(([key, { variables }]) => newEntries.get(key)?.variables === variables);
 }
 
 export function validateTranslationDictionaries(dictionaries) {
@@ -123,17 +122,30 @@ export function validateChangedTranslations(changes) {
 
 export function classifyTranslationChanges(base, changes, { git = execFileSync, read = readFileSync } = {}) {
   return changes.map(change => {
-    if (!isFrontendLocale(change.path) || !['A', 'M'].includes(change.status)) return change;
-    const before = change.status === 'A' ? '{}' : git('git', ['show', `${base}:${change.path}`], { cwd: root, encoding: 'utf8' });
-    const after = read(resolve(root, change.path), 'utf8');
-    if (!translationOnlyChange(before, after, change.path)) return { ...change, status: 'T' };
-    const oldEntries = translationEntries(JSON.parse(before), change.path);
-    const newEntries = translationEntries(JSON.parse(after), change.path);
-    const variants = /_(?:zero|one|two|few|many|other)$/;
-    const existingMessages = new Set([...oldEntries.keys()].map(key => key.replace(variants, '')));
-    const translationText = [...oldEntries].some(([key, { value }]) => value !== newEntries.get(key).value) ||
-      [...newEntries.keys()].some(key => !oldEntries.has(key) && variants.test(key) &&
-        existingMessages.has(key.replace(variants, '')));
-    return { ...change, translationText };
+    if (!isFrontendLocale(change.path) || change.status !== 'M') return change;
+    try {
+      const before = git('git', ['show', `${base}:${change.path}`], { cwd: root, encoding: 'utf8', timeout: 30000 });
+      const after = read(resolve(root, change.path), 'utf8');
+      const oldDictionary = JSON.parse(before);
+      const newDictionary = JSON.parse(after);
+      const oldEntries = translationEntries(oldDictionary, change.path);
+      const newEntries = translationEntries(newDictionary, change.path);
+      const shape = dictionary => JSON.stringify(dictionary, (_, value) => typeof value === 'string' ? null : value);
+      if (shape(oldDictionary) !== shape(newDictionary)) return change;
+      // The checked-in dictionaries use canonical JSON. Require it here so
+      // duplicate keys and other syntax changes hidden by JSON.parse stay broad.
+      const canonical = dictionary => JSON.stringify(dictionary, null, 2) + '\n';
+      if (before !== canonical(oldDictionary) || after !== canonical(newDictionary)) return change;
+      const copyEdits = [...oldEntries].filter(([key, { value }]) => value !== newEntries.get(key).value);
+      if (!copyEdits.length) return change;
+      // Leave formatted messages, markup, nesting and interpolation on the
+      // broad plan. A plain-copy edit can still change layout and test labels.
+      const plain = /^[\p{L}\p{M}\p{N}\p{Zs}.,!?、。！？'"’“”‘…:;()（）-]+$/u;
+      return copyEdits.every(([key, { value }]) => plain.test(value) && plain.test(newEntries.get(key).value))
+        ? { ...change, plainTranslation: true } : change;
+    } catch {
+      // The selector cannot prove what changed. Keep the broad checks.
+      return change;
+    }
   });
 }

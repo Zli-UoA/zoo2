@@ -2,7 +2,7 @@ import { isAndroidReleaseInput } from './android-release-paths.mjs';
 import { selectIos } from './ios-test-selection.mjs';
 import { appendFileSync, readFileSync } from 'node:fs';
 import { pathToFileURL } from 'node:url';
-import { classifyTranslationChanges, isFrontendLocale, isFrontendTestInput, isLightweightChange, readChanges, testBaseSha, usesSelectiveTests, validateChangedTranslations, workflowChanges } from './test-selection-diff.mjs';
+import { classifyTranslationChanges, isFrontendLocale, isFrontendTestInput, isLightweightChange, isPlainTranslationDiff, readChanges, testBaseSha, usesSelectiveTests, validateChangedTranslations, workflowChanges } from './test-selection-diff.mjs';
 import { e2eLegs, routeTestTargets } from './backend-e2e-selection.mjs';
 import { backendPackages, domainBudgets, domainTargets, workspaceGraph } from './backend-test-selection.mjs';
 import { isVitestInput } from './frontend-test-selection.mjs';
@@ -51,12 +51,15 @@ const specs = {
   'frontend/scripts/offline-csp.test.mjs': 'offline',
 };
 
-export function selectSuites(eventName, changes) {
+export function selectSuites(eventName, changes, plainTranslationDiff = false) {
   const full = reason => ({
     reason, frontend: Object.fromEntries(suites.map(s => [s, true])),
     frontendBuild: { check: true, build: true, wasm: true },
     backend: { full: true, targets: [], legs: e2eLegs({ full: true }), run: true, emoji: true },
   });
+  if (plainTranslationDiff && changes?.length) {
+    return { ...selectByInput(changes, full), reason: 'only plain text changed in existing translation dictionaries' };
+  }
   if (!usesSelectiveTests(eventName)) return full('push and manual runs use all suites by default');
   if (!changes?.length) return full('diff unavailable or empty');
   // Keep the queue's broad application checks. Isolated test harnesses
@@ -155,7 +158,7 @@ function selectByInput(changes, full) {
       if (path.startsWith('infra/compose.stack')) selected.push('proxy');
       if (path === 'infra/frontend-nginx.conf') selected.push('offline');
       enable(path, ...selected);
-    } else if (isFrontendLocale(path) && edit) {
+    } else if (isFrontendLocale(path) && change.plainTranslation) {
       enable(path, 'unit', 'browser', 'vrt', 'storybook', 'i18n', 'layout');
     } else if (Object.hasOwn(specs, path)) {
       if (/\.tsx?$/.test(path)) frontendBuild.check = true;
@@ -236,7 +239,9 @@ export function selectWorkflowPlan(eventName, workflow, changes, base) {
   const otherJobs = otherChanges?.length === 0 && relevant?.length
     ? { clients: { tui: false }, bots: { bot: false, sdk: false, image: false } }
     : selectOtherJobs(eventName, otherChanges);
-  let selection = { ...selectSuites(eventName, relevant), ...otherJobs };
+  // Use the complete diff: a workflow's path filters may hide a mixed input.
+  const plainTranslationDiff = (usesSelectiveTests(eventName) || eventName === 'push') && isPlainTranslationDiff(changes);
+  let selection = { ...selectSuites(eventName, relevant, workflow === 'ci-frontend' && plainTranslationDiff), ...otherJobs };
   selection.ios = selectIos(eventName, relevant);
   if (base && changes) {
     const jobs = workflowJobs(workflow, changes, { base });
@@ -258,7 +263,9 @@ export function selectWorkflowPlan(eventName, workflow, changes, base) {
       (eventName === 'push' && Boolean(changes?.some(({ path }) => isAndroidReleaseInput(path))));
     selection.androidBuild = selection.androidRelease || !standaloneViewerChange;
     selection.androidFfi = selection.androidBuild && !webOnly;
-    selection.androidPhone = selection.androidBuild && (!webOnly || relevant.some(({ path }) => !viewerOnly(path)));
+    // The APK still builds and smoke-checks its bundled phone engine in Gradle.
+    selection.androidPhone = selection.androidBuild && !plainTranslationDiff &&
+      (!webOnly || relevant.some(({ path }) => !viewerOnly(path)));
   }
   // The two release script tests run on Linux. Windows also invokes the
   // updater verifier. Native sources and shared crates keep all three OSes.
@@ -359,9 +366,13 @@ if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) 
   if (workflow === 'ci-android' && eventName === 'push' && !changes) {
     throw new Error('Cannot determine Android release inputs for this push');
   }
-  if (eventName === 'pull_request' && changes) {
-    validateChangedTranslations(changes);
-    changes = classifyTranslationChanges(base, changes);
+  if (changes) {
+    if (eventName === 'pull_request') validateChangedTranslations(changes);
+    // Other events need classification only for the workflows that can use
+    // the plan for edits to plain text.
+    if (eventName === 'pull_request' || ['ci-frontend', 'ci-android'].includes(workflow)) {
+      changes = classifyTranslationChanges(base, changes);
+    }
   }
   const sharedPlan = process.env.TEST_PR_BATCH === 'true';
   const selection = sharedPlan ? selectPrPlans(changes, base) : selectWorkflowPlan(eventName, workflow, changes, base);

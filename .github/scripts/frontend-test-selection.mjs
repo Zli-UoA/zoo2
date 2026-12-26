@@ -2,7 +2,7 @@ import { execFileSync, spawnSync } from 'node:child_process';
 import { readFileSync } from 'node:fs';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { escapePattern, readChangedCases } from './browser-test-selection.mjs';
-import { classifyTranslationChanges, eventBaseSha, isFrontendTestInput, isLightweightChange, readChanges, testBaseSha, usesSelectiveTests, workflowChanges } from './test-selection-diff.mjs';
+import { eventBaseSha, isFrontendTestInput, isLightweightChange, readChanges, testBaseSha, usesSelectiveTests, workflowChanges } from './test-selection-diff.mjs';
 import { fixtureTestChanges, isStorybookVitestInput } from './frontend-test-selection-paths.mjs';
 import { selectSourceCases } from './vitest-test-selection.mjs';
 import { closeSourceParser } from './source-test-selection.mjs';
@@ -97,8 +97,7 @@ export function runTests({ project, eventName, event, git = execFileSync, run = 
     }
   }
   if (eventName === 'pull_request' && changes) {
-    changes = classifyTranslationChanges(base, changes, { git })
-      .filter(change => isPrVitestInput(change, project));
+    changes = changes.filter(change => isPrVitestInput(change, project));
   }
   const selection = selectSourceCases(project, selectCaseTitles(project, selectTests(eventName, event, changes, project), changes, base, { git }), changes, base, { git, log });
   closeSourceParser();
