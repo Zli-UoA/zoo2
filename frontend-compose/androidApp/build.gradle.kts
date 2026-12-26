@@ -179,6 +179,8 @@ val prepareRobolectricSdks by tasks.registering(Sync::class) {
 }
 
 tasks.withType<Test>().configureEach {
+    // The full Robolectric suite can exhaust Gradle's default 512 MiB test heap.
+    maxHeapSize = "1g"
     // Missing captures must invalidate the local up-to-date check as well.
     if (name == "testDebugUnitTest") outputs.dir(layout.buildDirectory.dir("reports/ui"))
     outputs.doNotCacheIf("CI uploads UI captures written by the tests") { true }

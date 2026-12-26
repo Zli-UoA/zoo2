@@ -370,7 +370,8 @@ class ChannelSettingsCaptureTest {
             state.close()
             phone.close()
             scope.cancel()
-            http.close()
+            session.close()
+            platform.close()
             controller.pause().stop().destroy()
         }
     }
