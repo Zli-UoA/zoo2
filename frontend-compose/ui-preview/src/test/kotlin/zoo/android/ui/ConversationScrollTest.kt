@@ -329,6 +329,62 @@ class ConversationScrollTest {
     }
 
     @Test
+    fun theLiveEndFollowsNewMessagesDuringAndAfterReadPositionRefresh() {
+        var screen by mutableStateOf(channel)
+        ui.setContent { AndroidScreens(screen, false, true, dispatch = {}) { _, _ -> } }
+        ui.onNodeWithTag("timeline-entry-e40").assertIsDisplayed()
+
+        ui.runOnIdle { screen = screen.copy(followInitialEnd = false) }
+        ui.onNodeWithTag("timeline-entry-e40").assertIsDisplayed()
+        ui.runOnIdle {
+            screen = screen.copy(entries = entries + TimelineItem("e41", "はる", "再接続中の投稿", "12:01"))
+        }
+        ui.onNodeWithTag("timeline-entry-e41").assertIsDisplayed()
+
+        ui.runOnIdle { screen = screen.copy(followInitialEnd = true) }
+        ui.runOnIdle {
+            screen = screen.copy(entries = screen.entries + TimelineItem("e42", "はる", "再接続後の投稿", "12:02"))
+        }
+        ui.onNodeWithTag("timeline-entry-e42").assertIsDisplayed()
+    }
+
+    @Test
+    fun sendingFromCachedHistoryFollowsTheLiveEndBeforeReadPositionIsVerified() {
+        val reports = mutableListOf<String>()
+        var screen by mutableStateOf(channel.copy(
+            entries = entries.take(20),
+            unreadPositionPending = true,
+            showPendingHistory = true,
+            followInitialEnd = false,
+            onReadThrough = { id -> if (id != null) reports.add(id) },
+        ))
+        ui.setContent { AndroidScreens(screen, false, true, dispatch = {}) { _, _ -> } }
+        ui.onNodeWithTag("timeline-entry-e20").assertIsDisplayed()
+        ui.runOnIdle { screen = screen.copy(entries = entries) }
+        ui.onNodeWithTag("timeline-entry-e40").assertIsNotDisplayed()
+
+        ui.runOnIdle { screen = screen.copy(input = InputState(lastSend = "send-1")) }
+        ui.onNodeWithTag("timeline-entry-e40").assertIsDisplayed()
+        ui.runOnIdle {
+            // The send signal can arrive before the new entry is projected.
+            screen = screen.copy(entries = entries + TimelineItem("e41", "はる", "送った投稿", "12:01"))
+        }
+        ui.onNodeWithTag("timeline-entry-e41").assertIsDisplayed()
+        ui.runOnIdle {
+            assertTrue(reports.isEmpty())
+            screen = screen.copy(
+                entries = screen.entries.map { if (it.id == "e12") it.copy(unreadDivider = "新着") else it },
+                unreadPositionPending = false,
+                followInitialEnd = true,
+                onUnreadPositioned = { screen = screen.copy(onUnreadPositioned = null) },
+            )
+        }
+        ui.onNodeWithTag("timeline-entry-e41").assertIsDisplayed()
+        ui.onNodeWithTag("timeline-entry-e12").assertIsNotDisplayed()
+        ui.runOnIdle { assertTrue(reports.isEmpty()) }
+    }
+
+    @Test
     fun syncingReadPositionDoesNotRepeatTheCachedUnreadJump() {
         val cached = entries.map { if (it.id == "e30") it.copy(unreadDivider = "新着") else it }
         var screen by mutableStateOf(channel.copy(entries = cached))

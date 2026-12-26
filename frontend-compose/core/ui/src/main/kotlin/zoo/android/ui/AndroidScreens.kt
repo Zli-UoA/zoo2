@@ -2045,6 +2045,7 @@ fun ColumnScope.TimelineWithInput(
                 followedSend = input.lastSend
                 openedTarget = focusRequest
                 restorePending = false
+                consumedVisit = visitId
                 followEnd = true
                 positioned = true
                 scroll.requestScrollToItem(endIndex)
@@ -2125,23 +2126,18 @@ fun ColumnScope.TimelineWithInput(
             report(null)
         }
     }
-    LaunchedEffect(followInitialEnd) {
-        if (!followInitialEnd) followEnd = false
-    }
-    val canFollowEnd by rememberUpdatedState(followInitialEnd && !historicalWindow && !unreadPositionPending && !seekUnread)
-    val followLiveEnd by rememberUpdatedState(followInitialEnd)
-    val showingHistoricalWindow by rememberUpdatedState(historicalWindow)
+    val liveWindow by rememberUpdatedState(!historicalWindow)
     val currentVisit by rememberUpdatedState(visitId)
     val cancelPendingJump by rememberUpdatedState(cancelUnreadJump)
     val waitingWithCachedHistory by rememberUpdatedState(unreadPositionPending && showPendingHistory)
-    FollowHistoryDuringIme(scroll, entries, imeInsets, input.expanded, followEnd && canFollowEnd, focusRequest,
+    FollowHistoryDuringIme(scroll, entries, imeInsets, input.expanded, followEnd && liveWindow, focusRequest,
         focusRequest != null && openedTarget != focusRequest)
 
     // Viewport, row height and item count can all change without user scrolling.
     // Only follow those changes while the reader is at the end or has just sent a message.
     LaunchedEffect(scroll) {
         var wasScrolling = false
-        snapshotFlow { Triple(scroll.isScrollInProgress, scroll.layoutInfo, (followEnd && canFollowEnd) to (expanded || resizing)) }
+        snapshotFlow { Triple(scroll.isScrollInProgress, scroll.layoutInfo, (followEnd && liveWindow) to (expanded || resizing)) }
             .collect { (scrolling, layout, tracking) ->
                 if (tracking.second) return@collect
                 if (scrolling) {
@@ -2152,11 +2148,11 @@ fun ColumnScope.TimelineWithInput(
                     if (waitingWithCachedHistory) positioned = true
                 } else {
                     if (wasScrolling) {
-                        followEnd = followLiveEnd && !showingHistoricalWindow && scroll.reachedEnd(allowThreads)
+                        followEnd = liveWindow && scroll.reachedEnd(allowThreads)
                         wasScrolling = false
                     }
                     if (layout.viewportSize.height > 0 && layout.totalItemsCount > 0) {
-                        if (followEnd && canFollowEnd && !scroll.reachedEnd(allowThreads)) {
+                        if (followEnd && liveWindow && !scroll.reachedEnd(allowThreads)) {
                             val lastIndex = layout.totalItemsCount - 1
                             val offset = layout.visibleItemsInfo.lastOrNull()?.takeIf { it.index == lastIndex }?.size ?: 0
                             scroll.requestScrollToItem(lastIndex, offset)
