@@ -221,8 +221,7 @@ impl BackupDecryptionKey {
         let bad_key =
             |field: &str| CryptoError::BackupDecryption(format!("{field} が鍵ではありません"));
         Ok(BackupSession {
-            sender_key: Curve25519PublicKey::from_base64(&data.sender_key)
-                .map_err(|_| bad_key("sender_key"))?,
+            sender_key: parse_backup_sender_key(&data.sender_key)?,
             sender_signing_key: Ed25519PublicKey::from_base64(&data.sender_claimed_keys.ed25519)
                 .map_err(|_| bad_key("sender_claimed_keys.ed25519"))?,
             channel_id: data.channel_id,
@@ -246,6 +245,18 @@ impl BackupDecryptionKey {
             })
             .count()
     }
+}
+
+/// バックアップ行の識別子と、暗号ストアが使うパディングなしの表記をそろえる。
+fn parse_backup_sender_key(value: &str) -> Result<Curve25519PublicKey, CryptoError> {
+    let key = Curve25519PublicKey::from_base64(value)
+        .map_err(|_| CryptoError::BackupDecryption("sender_key が鍵ではありません".into()))?;
+    if key.to_base64() != value {
+        return Err(CryptoError::BackupDecryption(
+            "sender_key が正規の表記ではありません".into(),
+        ));
+    }
+    Ok(key)
 }
 
 /// 版の公開鍵。セッションを暗号化する。
@@ -943,6 +954,15 @@ impl BackupUploadState {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn backup_sender_key_requires_the_store_representation() {
+        let key = super::BackupDecryptionKey::generate().public_key();
+        let encoded = key.to_base64();
+        assert_eq!(super::parse_backup_sender_key(&encoded).unwrap(), key);
+        assert!(super::parse_backup_sender_key(&format!("{encoded}=")).is_err());
+        assert!(super::parse_backup_sender_key("invalid").is_err());
+    }
+
     use super::*;
     use crate::cross_signing::CrossSigningKeys;
 
