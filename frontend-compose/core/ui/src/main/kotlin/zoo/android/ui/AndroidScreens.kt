@@ -4,6 +4,7 @@ package zoo.android.ui
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.animation.core.Animatable
+import androidx.compose.animation.core.EaseInOutSine
 import androidx.compose.animation.core.LinearOutSlowInEasing
 import androidx.compose.animation.core.Transition
 import androidx.compose.animation.core.animateFloat
@@ -695,8 +696,8 @@ fun AndroidScreens(
         if (backGesture != null && backGesture.releasedProgress != 0f) SideEffect { backGesture.releasedProgress = 0f }
         // 会話が移動中でもスレッドを開ける。階層ごとに進捗を持ち、手前の画面が変わっても
         // 背後で移動中の画面を終点に飛ばさない。
-        val conversation = transition.animateChatLayer(1)
-        val thread = transition.animateChatLayer(2)
+        val conversation = transition.animateChatLayer(1, released != 0f && from.chatDepth() == 1)
+        val thread = transition.animateChatLayer(2, released != 0f && from.chatDepth() == 2)
         Box {
             if (preview != null && backGesture != null) {
                 previewLayer(preview, detailColors)
@@ -788,12 +789,12 @@ private fun AndroidScreen.isChatStep(other: AndroidScreen) =
     chatDepth() >= 0 && other.chatDepth() >= 0 && chatDepth() != other.chatDepth()
 
 @Composable
-private fun Transition<State<AndroidScreen>>.animateChatLayer(depth: Int): State<Float> =
+private fun Transition<State<AndroidScreen>>.animateChatLayer(depth: Int, released: Boolean): State<Float> =
     animateFloat(transitionSpec = {
         when {
             !initialState.value.isChatStep(targetState.value) -> snap()
-            targetState.value.chatDepth() >= depth -> tween(BackMotion.openMillis)
-            else -> tween(BackMotion.closeMillis, easing = LinearOutSlowInEasing)
+            targetState.value.chatDepth() >= depth -> tween(BackMotion.openMillis, easing = EaseInOutSine)
+            else -> tween(BackMotion.closeMillis, easing = if (released) LinearOutSlowInEasing else EaseInOutSine)
         }
     }, label = if (depth == 1) "Channel" else "Thread") {
         if (it.value.chatDepth() >= depth) 1f else 0f
@@ -1053,6 +1054,9 @@ private fun AnimatedContentTransitionScope<*>.detailTransition(
 
 private data class ChatPane(val colors: AndroidColors, val split: Boolean, val rail: Boolean)
 
+private fun AndroidScreen.opensConversationFrom(parent: AndroidScreen) =
+    chatDepth() > 0 && (parent is AndroidScreen.Home || parent is AndroidScreen.Search || parent is AndroidScreen.Notifications)
+
 // レール表示では会話内の移動と、設定など画面全体の移動を分ける。
 // 一覧の有無が変わっても外側の遷移元を保持し、戻るプレビューにも本来の幅を渡す。
 @Composable
@@ -1063,6 +1067,7 @@ private fun ChatPanes(
     content: @Composable (AndroidScreen, ChatPane?) -> Unit,
 ) {
     val direction = androidx.compose.ui.platform.LocalLayoutDirection.current
+    val slideDirection = if (direction == LayoutDirection.Ltr) 1f else -1f
     BoxWithConstraints(Modifier.fillMaxSize()) {
         // 幅が変わっても会話は同じ場所で描き、スクロール位置と入力状態を保つ。
         val allowRail = !LocalConversationWindow.current
@@ -1074,9 +1079,18 @@ private fun ChatPanes(
         val transition = updateTransition(host, label = "Channel layout")
         // 一覧と会話をまとめて動かす場合も、指を離した位置から画面端まで移動を続ける。
         val released = remember(host) { if (reduced) 0f else gesture?.releaseFor(screen) ?: 0f }
+        val source = transition.segment.initialState.value.first
+        val target = transition.segment.targetState.value.first
+        val fullSlide = !reduced && (target.opensConversationFrom(source) || source.opensConversationFrom(target))
+        val slide = fullSlide || released != 0f
         val chatFraction = transition.animateFloat(transitionSpec = {
-            if (released == 0f) snap() else tween(BackMotion.closeMillis, easing = LinearOutSlowInEasing)
-        }, label = "Channel layout back") { if (it.value.first.chatDepth() >= 0) 1f else 0f }
+            when {
+                released != 0f -> tween(BackMotion.closeMillis, easing = LinearOutSlowInEasing)
+                !fullSlide -> snap()
+                targetState.value.first.chatDepth() > 0 -> tween(BackMotion.openMillis, easing = EaseInOutSine)
+                else -> tween(BackMotion.closeMillis, easing = EaseInOutSine)
+            }
+        }, label = "Channel layout slide") { if (it.value.first.chatDepth() >= 0) 1f else 0f }
         transition.AnimatedContent(
             contentKey = { it.value.first.chatDepth() >= 0 },
             modifier = if (!fullPreview || gesture == null) Modifier else Modifier.graphicsLayer {
@@ -1087,8 +1101,8 @@ private fun ChatPanes(
                 val target = targetState.value.first
                 val opening = target.isDetailOf(source)
                 when {
-                    released != 0f -> (EnterTransition.None togetherWith ExitTransition.KeepUntilTransitionsFinished).apply {
-                        targetContentZIndex = -1f
+                    slide -> (EnterTransition.None togetherWith ExitTransition.KeepUntilTransitionsFinished).apply {
+                        if (released != 0f || !chat) targetContentZIndex = -1f
                     } using null
                     !reduced && (opening || source.isDetailOf(target)) -> detailTransition(opening, direction)
                     else -> EnterTransition.None togetherWith ExitTransition.None
@@ -1097,16 +1111,18 @@ private fun ChatPanes(
         ) { state ->
             val (page, sidebar) = state.value
             val outgoing = state !== host
+            val moving = if (released != 0f) outgoing else page.chatDepth() >= 0
             val motion = when {
-                released == 0f -> Modifier
-                outgoing -> Modifier.graphicsLayer {
-                    val distance = if (chat) chatFraction.value else 1f - chatFraction.value
+                !slide -> Modifier
+                moving -> Modifier.graphicsLayer {
+                    val distance = if (released != 0f && chat) chatFraction.value else 1f - chatFraction.value
                     val start = BackMotion.travelFraction * released
-                    translationX = size.width * (start + (kotlin.math.sign(released) - start) * distance)
+                    val end = if (released == 0f) slideDirection else kotlin.math.sign(released)
+                    translationX = size.width * (start + (end - start) * distance)
                 }
                 else -> Modifier.drawWithContent {
                     drawContent()
-                    val covered = if (chat) 1f - chatFraction.value else chatFraction.value
+                    val covered = if (released != 0f && chat) 1f - chatFraction.value else chatFraction.value
                     drawRect(Color.Black, alpha = BackMotion.previewScrim * covered * (1f - kotlin.math.abs(released)))
                 }
             }

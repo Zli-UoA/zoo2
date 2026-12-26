@@ -158,6 +158,113 @@ class ScreenTransitionTest {
     }
 
     @Test
+    fun ordinaryChatNavigationShowsIntermediateFramesAndRestoresTheParent() {
+        val rooms = List(24) { index -> ChannelItem("c$index", if (index == 14) "一覧の行" else "room $index") }
+        val channels = AndroidScreen.Channels(listOf(ChannelSection("参加中", rooms)))
+        val listScroll = androidx.compose.foundation.lazy.LazyListState(12, 16)
+        val entries = (1..42).map { TimelineItem("m$it", "Alice", "message $it", "12:00", replyCount = 1) }
+        val root = entries[26]
+        val conversation = AndroidScreen.Conversation("c14", "Team", "", entries, InputState("親の下書き"), focusMessage = root.id)
+        val thread = AndroidScreen.Thread("Team", root, emptyList(), InputState())
+        var screen by mutableStateOf<AndroidScreen>(channels)
+        ui.setContent {
+            AndroidScreens(screen, false, true, { action ->
+                androidx.compose.runtime.snapshots.Snapshot.withMutableSnapshot {
+                    screen = when (action) {
+                        is AndroidUiAction.OpenChannel -> conversation
+                        is AndroidUiAction.OpenThread -> thread
+                        AndroidUiAction.Back -> if (screen is AndroidScreen.Thread) conversation else channels
+                        else -> screen
+                    }
+                }
+            }, channelListState = listScroll) { _, _ -> }
+        }
+        fun position(text: String) = ui.onNodeWithText(text, useUnmergedTree = true).fetchSemanticsNode().positionInRoot
+        val view = ui.activity.findViewById<View>(android.R.id.content)
+        val listPosition = position("一覧の行")
+        val captures = System.getenv("ZOO_NAV_CAPTURE_DIR")?.let { java.io.File(it) }
+        fun frames(name: String, text: String, action: () -> Unit): List<androidx.compose.ui.geometry.Offset> {
+            ui.mainClock.autoAdvance = false
+            try {
+                action()
+                return (0..16).mapNotNull { index ->
+                    ui.mainClock.advanceTimeByFrame()
+                    if (captures != null) ui.runOnIdle {
+                        captures.mkdirs()
+                        val bitmap = Bitmap.createBitmap(view.width, view.height, Bitmap.Config.ARGB_8888)
+                        try {
+                            view.draw(Canvas(bitmap))
+                            java.io.File(captures, "%s-%02d.png".format(name, index)).outputStream().use {
+                                bitmap.compress(Bitmap.CompressFormat.PNG, 100, it)
+                            }
+                        } finally { bitmap.recycle() }
+                    }
+                    ui.onAllNodesWithText(text, useUnmergedTree = true).fetchSemanticsNodes().singleOrNull()?.positionInRoot
+                }
+            } finally { ui.mainClock.autoAdvance = true }
+        }
+        val opening = frames("open-channel", "Team") { ui.onNodeWithText("一覧の行").performClick() }
+        val channelHeader = position("Team")
+        val row = position(root.body)
+        ui.onNodeWithText(root.body).performTouchInput { click() }
+        val threadHeader = position("スレッド")
+        val closingThread = frames("close-thread", "スレッド") { ui.onNodeWithContentDescription("戻る").performClick() }
+        assertEquals(row, position(root.body))
+        ui.onNodeWithText("親の下書き").assertIsDisplayed()
+        val closingChannel = frames("close-channel", "Team") { ui.onNodeWithContentDescription("戻る").performClick() }
+        assertEquals(listPosition, position("一覧の行"))
+        for ((label, positions, resting) in listOf(
+            Triple("open-channel", opening, channelHeader),
+            Triple("close-thread", closingThread, threadHeader),
+            Triple("close-channel", closingChannel, channelHeader),
+        )) {
+            check(positions.size >= 8) { "$label: $positions" }
+            assertTrue("$label のヘッダーの高さ: $positions", positions.all { it.y == resting.y })
+            val distances = positions.zipWithNext { a, b -> kotlin.math.abs(a.x - b.x) }
+            captures?.resolve("coordinates.txt")?.appendText("$label width=${view.width} offsets=$positions distances=$distances\n")
+            assertTrue("$label の初動: $distances", distances.first { it > 0.5f } < view.width * 0.08f)
+            assertTrue("$label のフレーム間移動: $distances", distances.all { it <= view.width * 0.15f })
+        }
+    }
+
+    @Test
+    fun conversationSlidesInAndOutOverTheSameSearchResult() {
+        val search = AndroidScreen.Search(SearchScreenState("report", "report", GlobalSearchType.All,
+            results = (1..24).map { SearchResultItem("m$it", "Alice", "report $it", "12:00", "Team") }, loaded = true))
+        val conversation = AndroidScreen.Conversation("team", "Development conversation", "", emptyList(), InputState())
+        var screen by mutableStateOf<AndroidScreen>(search)
+        ui.setContent {
+            AndroidScreens(screen, false, true, { action ->
+                androidx.compose.runtime.snapshots.Snapshot.withMutableSnapshot {
+                    screen = if (action == AndroidUiAction.Back) search else conversation
+                }
+            }) { _, _ -> }
+        }
+        ui.onNodeWithTag("global-search-results").performScrollToNode(hasText("report 18"))
+        fun resultTop() = ui.onNodeWithText("report 18", useUnmergedTree = true).fetchSemanticsNode().positionInRoot.y
+        val top = resultTop()
+        fun left() = ui.onNodeWithText("Development conversation", useUnmergedTree = true).fetchSemanticsNode().positionInRoot.x
+        ui.mainClock.autoAdvance = false
+        try {
+            ui.onNodeWithText("report 18", useUnmergedTree = true).performTouchInput { click() }
+            ui.mainClock.advanceTimeBy(96)
+            assertEquals(top, resultTop())
+            val entering = left()
+            ui.mainClock.advanceTimeBy(300)
+            val resting = left()
+            assertTrue(entering > resting)
+            ui.onNodeWithContentDescription("戻る").performClick()
+            ui.mainClock.advanceTimeBy(96)
+            assertTrue(left() > resting)
+            assertEquals(top, resultTop())
+            ui.mainClock.advanceTimeBy(300)
+            assertEquals(top, resultTop())
+        } finally {
+            ui.mainClock.autoAdvance = true
+        }
+    }
+
+    @Test
     fun secondBackDoesNotBringTheExitingThreadBackOnScreen() {
         val root = TimelineItem("root", "Alice", "Hello", "12:00")
         var screen by mutableStateOf<AndroidScreen>(AndroidScreen.Thread("Team", root, emptyList(), InputState()))
@@ -293,13 +400,16 @@ class ScreenTransitionTest {
         try {
             for (target in listOf(conversation, thread, conversation, channels)) {
                 val movingTitle = if (target == channels || screen == channels) "Team" else "# Team"
+                fun titleLeft() = ui.onNodeWithText(movingTitle, useUnmergedTree = true).fetchSemanticsNode().positionInRoot.x
+                val exitingFrom = if (target == channels || screen == thread) titleLeft() else null
                 ui.runOnIdle { androidx.compose.runtime.snapshots.Snapshot.withMutableSnapshot { screen = target } }
                 ui.mainClock.advanceTimeBy(96)
                 assertEquals(rail, bounds("navigation-rail"))
                 if (split) assertEquals(list, bounds("channel-list-pane"))
-                val left = ui.onNodeWithText(movingTitle, useUnmergedTree = true).fetchSemanticsNode().boundsInRoot.left
-                assertTrue(left > list.right + 100 * ui.density.density)
+                val movingLeft = titleLeft()
                 ui.mainClock.advanceTimeBy(400)
+                val restingLeft = exitingFrom ?: titleLeft()
+                assertTrue("右ペインの移動中: $movingLeft、静止時: $restingLeft", movingLeft > restingLeft)
             }
         } finally {
             ui.mainClock.autoAdvance = true
