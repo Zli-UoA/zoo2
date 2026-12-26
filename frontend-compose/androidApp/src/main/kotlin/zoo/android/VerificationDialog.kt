@@ -1,5 +1,6 @@
 package zoo.android
 
+import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.*
@@ -62,14 +63,22 @@ internal fun VerificationHost(session: Session, platform: AndroidPlatform) {
     val name = users.firstOrNull { it.text("id") == entry.view.theirUserId }?.let(::author)?.ifBlank { null }
         ?: entry.view.theirUserId
     AndroidShellColors(platform) { colors ->
-        ZooDialogSurface(
-            colors,
-            onDismissRequest = {},
-            properties = DialogProperties(dismissOnBackPress = false, dismissOnClickOutside = false, usePlatformDefaultWidth = false),
-        ) {
+        VerificationDialog(colors) {
             VerificationContent(entry, name, colors, session::t, controller, scope)
         }
     }
+}
+
+@Composable
+internal fun VerificationDialog(colors: AndroidColors, content: @Composable () -> Unit) {
+    // ダイアログの表示中は、Activity に届いた戻る操作でも背後の画面を閉じない。
+    BackHandler {}
+    ZooDialogSurface(
+        colors,
+        onDismissRequest = {},
+        properties = DialogProperties(dismissOnBackPress = false, dismissOnClickOutside = false, usePlatformDefaultWidth = false),
+        content = content,
+    )
 }
 
 @Composable

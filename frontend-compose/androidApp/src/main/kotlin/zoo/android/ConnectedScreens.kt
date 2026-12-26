@@ -4,7 +4,6 @@ import android.content.BroadcastReceiver
 import android.content.Context
 import android.content.Intent
 import android.content.IntentFilter
-import androidx.activity.compose.BackHandler
 import androidx.core.content.ContextCompat
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
@@ -827,7 +826,16 @@ internal fun ConnectedScreens(
             }
         }
     }
-    BackHandler { back() }
+    val inputExpanded by remember(state, channelId, currentThread) {
+        derivedStateOf { state.expandedInput(channelId, currentThread) }
+    }
+    val backGesture = ScreenBackHandler(
+        navigation, state.overlay, viewingUnreadWindow,
+        interceptBack = showFullCall || state.mediaPreview != null || state.documentPreview != null ||
+            sipRoute || (state.overlay == null && inputExpanded),
+        reducedMotion = env.reducedMotion,
+        back = ::back,
+    )
     var showZap by remember(session) { mutableStateOf(false) }
     val zapCovering = showZap || zapLaunch != null
     if (zapCovering) SessionTranslation(session) {
@@ -897,6 +905,29 @@ internal fun ConnectedScreens(
             channel == null -> ""
             pendingDm != null || channel.isDmChannel() -> state.dmTitle(channel, usersById, listedMembers)
             else -> channel.text("channel_name")
+        }
+    }
+    fun homeScreen() = AndroidScreen.Home(state.withOutgoing("/home", posts, newestFirst = true), state.home.timeline, state.home.canLoadOlder,
+            newNoteCount = state.home.newNoteCount, loadingNewNotes = state.home.loadingNewNotes,
+            newNotesError = state.home.newNotesError, loadFailed = state.home.error || state.home.olderError, online = env.online, openZap = { showZap = true })
+    // 戻り先を現在の表示データから組み立てられるときだけ、操作を伴わないプレビューを出す。
+    fun backPreview(): AndroidScreen? {
+        val overlay = state.overlay
+        if (overlay in setOf("post", "profile") && !state.returnsToBaseScreen) return null
+        if (overlay in setOf("thread-members", "members", "rename", "add-member", "edit-entry")) return null
+        if (currentThread != null && (overlay != null || channel == null || threadFromUnreadWindow)) return null
+        if (channel != null && (currentThread != null || overlay != null)) {
+            return AndroidScreen.Conversation(channelId.orEmpty(), conversationTitle, channel.text("description"),
+                conversationMessages, InputState(), lockedTitle = channel.flag("is_dm") && encrypted)
+        }
+        if (viewingUnreadWindow) return null
+        val path = if (overlay != null) env.path else navigation.previous?.path ?: return null
+        return when (path.substringBefore('?')) {
+            "/settings" -> AndroidScreen.Settings(state.settings(env, fullScreenAllowed))
+            "/home" -> homeScreen().takeIf { env.homeVisible }
+            "/search" -> state.searchScreen(usersById, channels, memberships)
+            "/" -> AndroidScreen.Channels(channelSections, themeTopics = themeTopics, unreadReady = unreadReady)
+            else -> null
         }
     }
     val screen = when {
@@ -1030,9 +1061,7 @@ internal fun ConnectedScreens(
         state.overlay == "post" -> AndroidScreen.PostLoading(env.online, state.postLoadFailed, postParent)
         state.overlay in setOf("theme", "language", "notifications", "search-engine", "navigation-cache", "attachment-cache", "call-audio") -> state.settingsDetail(env, notificationOptions)
         searching -> state.searchScreen(usersById, channels, memberships)
-        route == "/home" -> AndroidScreen.Home(state.withOutgoing("/home", posts, newestFirst = true), state.home.timeline, state.home.canLoadOlder,
-            newNoteCount = state.home.newNoteCount, loadingNewNotes = state.home.loadingNewNotes,
-            newNotesError = state.home.newNotesError, loadFailed = state.home.error || state.home.olderError, online = env.online, openZap = { showZap = true })
+        route == "/home" -> homeScreen()
         route == "/notifications" -> state.inbox.screen(state.followResponses)
         route == "/bubble" -> AndroidScreen.Bubble(bubbles.map { state.entry(it, usersById) }, InputState(bubbleDraft, live = true, characterLimit = 1000), bubbleParticipants.map { it.title })
         route == "/settings" -> AndroidScreen.Settings(state.settings(env, fullScreenAllowed))
@@ -1415,6 +1444,7 @@ internal fun ConnectedScreens(
                     }
                     // PDF が覆っている間は前面として扱わない（既読位置の報告・通知の閲覧済みを止める）。
                     AndroidScreens(screen, env.dark, env.visible && env.focused && !documentCovering && !zapCovering, channelListState = channelListState,
+                        backGesture = backGesture, backPreview = ::backPreview,
                         unreadOnlyChannels = unreadOnlyChannels,
                         dispatch = dispatch,
                         language = env.locale, interaction = state.interaction.snapshot(), pageState = pageState, sidebar = sidebar,

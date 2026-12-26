@@ -3,6 +3,7 @@ package zoo.android.ui
 
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
+import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.updateTransition
 import androidx.compose.animation.AnimatedContent
 import androidx.compose.ui.draw.drawBehind
@@ -22,6 +23,7 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.focusable
 import androidx.compose.ui.graphics.ImageBitmap
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.focusGroup
@@ -467,6 +469,12 @@ private val SilentHaptics = object : HapticFeedback {
     override fun performHapticFeedback(hapticFeedbackType: HapticFeedbackType) = Unit
 }
 
+internal class BackGesture {
+    val progress = Animatable(0f)
+    var committed by mutableStateOf(false)
+    val active by derivedStateOf { progress.value != 0f }
+}
+
 @Composable
 internal fun AndroidScreens(
     screen: AndroidScreen,
@@ -488,6 +496,8 @@ internal fun AndroidScreens(
     unreadOnlyChannels: MutableState<Boolean> = rememberSaveable { mutableStateOf(false) },
     homeScroll: Pair<String, LazyListState>? = null,
     homeHeader: CollapsingHeaderState? = null,
+    backGesture: BackGesture? = null,
+    backPreview: () -> AndroidScreen? = { null },
     photo: @Composable (RecentPhoto, Modifier) -> Unit,
 ) {
     val layoutDirection = androidx.compose.ui.platform.LocalLayoutDirection.current
@@ -541,29 +551,52 @@ internal fun AndroidScreens(
         if (!transition.isRunning && transition.currentState == transition.targetState) {
             SideEffect { settledRoute = screen.routeKey() }
         }
-        transition.AnimatedContent(
-            contentKey = { it.routeKey() },
-            transitionSpec = {
-                val direction = if (layoutDirection == androidx.compose.ui.unit.LayoutDirection.Ltr) 1 else -1
-                val opening = targetState.isDetailOf(initialState)
-                val closing = initialState.isDetailOf(targetState)
-                val tabs = initialState.isTopLevel() && targetState.isTopLevel() && initialState::class != targetState::class
-                // 下の画面は不透明なまま残し、上に重ねる画面だけを動かす。
-                // 両方を同時に薄くすると、途中でウィンドウの背景が透ける。
-                when {
-                    // 遷移の途中で戻ると、元の画面が下に残っている。手前の画面だけを消す。
-                    settledRoute == targetState.routeKey() && initialState.routeKey() != settledRoute ->
-                        EnterTransition.None togetherWith fadeOut(tween(90))
-                    opening || closing -> {
-                        val sign = if (opening) direction else -direction
-                        val slide = slideInHorizontally(tween(if (opening) 200 else 180)) { sign * it / 7 }
-                        (fadeIn(tween(160)) + slide) togetherWith ExitTransition.KeepUntilTransitionsFinished
+        // プレビューは履歴や既読位置を更新しない。進捗だけの変化は描画レイヤーで扱う。
+        val preview = if (backGesture?.active == true && settledRoute == screen.routeKey() && !transition.isRunning) {
+            backPreview()?.takeIf { it.routeKey() != screen.routeKey() }
+        } else null
+        val committed = backGesture?.committed == true
+        if (committed) SideEffect { backGesture.committed = false }
+        Box {
+            if (preview != null && backGesture != null) {
+                Box(Modifier.matchParentSize().clearAndSetSemantics {}.focusProperties { canFocus = false }) {
+                    pageState.SaveableStateProvider(preview.routeKey()) {
+                        RenderAndroidScreen(preview, dark, false, {}, language, interaction, { 0f }, { null }, {},
+                            false, homeScroll, homeHeader, { _, _ -> }, sidebar)
                     }
-                    tabs -> fadeIn(tween(110)) togetherWith ExitTransition.KeepUntilTransitionsFinished
-                    else -> EnterTransition.None togetherWith ExitTransition.None
+                    Box(Modifier.matchParentSize().pointerInput(Unit) { detectTapGestures {} }.drawBehind {
+                        drawRect(Color.Black, alpha = BackMotion.previewScrim * (1f - kotlin.math.abs(backGesture.progress.value)))
+                    })
                 }
-            },
-        ) { render(it) }
+            }
+            transition.AnimatedContent(
+                modifier = if (preview == null || backGesture == null) Modifier else Modifier.graphicsLayer {
+                    translationX = size.width * BackMotion.travelFraction * backGesture.progress.value
+                },
+                contentKey = { it.routeKey() },
+                transitionSpec = {
+                    val direction = if (layoutDirection == androidx.compose.ui.unit.LayoutDirection.Ltr) 1 else -1
+                    val opening = targetState.isDetailOf(initialState)
+                    val closing = initialState.isDetailOf(targetState)
+                    val tabs = initialState.isTopLevel() && targetState.isTopLevel() && initialState::class != targetState::class
+                    // 下の画面は不透明なまま残し、上に重ねる画面だけを動かす。
+                    // 両方を同時に薄くすると、途中でウィンドウの背景が透ける。
+                    when {
+                        committed -> EnterTransition.None togetherWith ExitTransition.None
+                        // 遷移の途中で戻ると、元の画面が下に残っている。手前の画面だけを消す。
+                        settledRoute == targetState.routeKey() && initialState.routeKey() != settledRoute ->
+                            EnterTransition.None togetherWith fadeOut(tween(90))
+                        opening || closing -> {
+                            val sign = if (opening) direction else -direction
+                            val slide = slideInHorizontally(tween(if (opening) 200 else 180)) { sign * it / 7 }
+                            (fadeIn(tween(160)) + slide) togetherWith ExitTransition.KeepUntilTransitionsFinished
+                        }
+                        tabs -> fadeIn(tween(110)) togetherWith ExitTransition.KeepUntilTransitionsFinished
+                        else -> EnterTransition.None togetherWith ExitTransition.None
+                    }
+                },
+            ) { render(it) }
+        }
     }
 }
 
