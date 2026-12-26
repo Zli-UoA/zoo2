@@ -4,13 +4,14 @@
 
 ## 設定の大見出しとグループカード
 
-400×920dp、2倍密度で撮影した。設定トップには有効な暗号化と管理者向けカテゴリを表示し、「表示と操作」にはオンとオフのスイッチ、「テーマ」には端末に従う選択状態を表示する。
+400×920dp、2倍密度で撮影した。設定トップでは暗号化と管理者向けのカテゴリを表示する。「表示と操作」ではオンとオフのスイッチ、「テーマ」では端末に従う選択状態、「アカウントとプロフィール」では赤いログアウトボタンを確認できる。
 
 | 画面 | ライト | ダーク |
 | --- | --- | --- |
 | 設定トップ | [ライト](images/android-design/expressive-settings/settings-expressive-top-light.png) | [ダーク](images/android-design/expressive-settings/settings-expressive-top-dark.png) |
 | 表示と操作 | [ライト](images/android-design/expressive-settings/settings-expressive-display-light.png) | [ダーク](images/android-design/expressive-settings/settings-expressive-display-dark.png) |
 | テーマ | [ライト](images/android-design/expressive-settings/settings-expressive-theme-light.png) | [ダーク](images/android-design/expressive-settings/settings-expressive-theme-dark.png) |
+| アカウントとプロフィール | [ライト](images/android-design/expressive-settings/settings-expressive-account-light.png) | [ダーク](images/android-design/expressive-settings/settings-expressive-account-dark.png) |
 
 再撮影するには、`frontend-compose` で次を実行する。PNG は `ui-preview/build/reports/android-ui/` に生成される。
 
@@ -61,7 +62,7 @@
 | チャンネルのメンバー | [ライト](images/android-design/rebuild/channel-members-light.png) | [ダーク](images/android-design/rebuild/channel-members-dark.png) |
 | チャンネルのメンバー追加 | [ライト](images/android-design/rebuild/channel-add-member-light.png) | [ダーク](images/android-design/rebuild/channel-add-member-dark.png) |
 | 管理者向け | [ライト](images/android-design/rebuild/settings-admin-light.png) | [ダーク](images/android-design/rebuild/settings-admin-dark.png) |
-| 設定の子画面 | [ライト](images/android-design/rebuild/settings-detail-light.png) | [ダーク](images/android-design/rebuild/settings-detail-dark.png) |
+| 通知設定 | [ライト](images/android-design/rebuild/settings-detail-light.png) | [ダーク](images/android-design/rebuild/settings-detail-dark.png) |
 | ログイン | [ライト](images/android-design/rebuild/login-light.png) | [ダーク](images/android-design/rebuild/login-dark.png) |
 | ログイン復元中 | [ライト](images/android-design/rebuild/login-restoring-light.png) | [ダーク](images/android-design/rebuild/login-restoring-dark.png) |
 | 着信（相手のアバターと一定間隔の波紋） | [ライト](images/android-design/rebuild/call-light.png) | [ダーク](images/android-design/rebuild/call-dark.png) |

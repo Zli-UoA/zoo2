@@ -284,7 +284,7 @@ Robolectric / API 35で実際のCompose部品を描画したキャプチャ。
 
 | Bubble | 設定 | スレッド |
 | --- | --- | --- |
-| ![Bubble](images/android-design/bubble.png) | ![設定](images/android-design/settings.png) | ![スレッド](images/android-design/thread.png) |
+| ![Bubble](images/android-design/bubble.png) | ![設定](images/android-design/expressive-settings/settings-expressive-top-light.png) | ![スレッド](images/android-design/thread.png) |
 
 360dp幅のテスト用の会話と下書きを表示する。OSのIMEはRobolectricのキャプチャに含まれない。
 

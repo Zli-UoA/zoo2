@@ -1583,13 +1583,18 @@ class AndroidSamplesTest {
             SettingsEntry.Choice("theme:light", sampleSettingLabel("theme.light"), false),
             SettingsEntry.Choice("theme:dark", sampleSettingLabel("theme.dark"), false),
         )), settingsId = "theme")
+        val accountPage = AndroidScreen.SettingsDetail(sampleSettingLabel("settings.account"), listOf(
+            group(account, SettingsEntry.Destination("public-profile", sampleSettingLabel("activitypubSettings.editProfile"),
+                sampleSettingLabel("settings.audience"))),
+            group(device, SettingsEntry.Action("logout", sampleSettingLabel("auth.logout"))),
+        ), settingsId = "account")
         val top = AndroidScreen.Settings(sampleSettings())
         var screen by mutableStateOf<AndroidScreen>(top)
         var dark by mutableStateOf(false)
         ui.setContent {
             AndroidScreens(screen, dark, true, dispatch = {}, language = "ja") { _, _ -> }
         }
-        for ((name, page) in listOf("top" to top, "display" to display, "theme" to theme)) {
+        for ((name, page) in listOf("top" to top, "display" to display, "theme" to theme, "account" to accountPage)) {
             for (night in listOf(false, true)) {
                 ui.runOnIdle { screen = page; dark = night }
                 capture("settings-expressive-$name-${if (night) "dark" else "light"}")
