@@ -203,10 +203,12 @@ internal fun ConnectedScreens(
     val posts = state.home.posts.map { state.entry(it, usersById) }
     val encrypted = channel?.let { session.isEncryptedChannel(it.text("id")) } == true
     var focusFailed by remember(messageTable, env.path) { mutableStateOf(false) }
-    val focusMessage = remember(env.path) { focusMessageId(env.path) }?.takeIf {
+    val historyEntry = navigation.current
+    val unreadVisit = remember(messageTable, historyEntry) { historyEntry.unreadVisit() }
+    val linkedMessage = remember(env.path) { focusMessageId(env.path) }?.takeIf {
         !focusFailed && rows.none { row -> row.text("id") == it && row.present("deleted_at") }
     }
-    val focusRequest = focusMessage?.let { env.path.substringAfter('?') }
+    val (focusMessage, focusRequest) = unreadVisit.liveFocus(env.path, linkedMessage)
     val mainPage = pageStates[PageScope.Main]
     val cachedMainPage = if (messageTable == null) null else {
         val cached by messageTable.cachedMainPage.collectChannelState()
@@ -229,7 +231,6 @@ internal fun ConnectedScreens(
     }
     val history = reader.window.collectChannelState().value
     val unreadWindow = history?.takeIf { it.isUnread }
-    val unreadVisit = remember(messageTable, env.path) { UnreadVisit() }
     if (incoming != null) key(incoming, session) {
         val showingCachedDestinations = (channelsLoading || membershipsLoading) && cachedShareDestinations.any { it.channels.isNotEmpty() }
         val destinations = if (showingCachedDestinations) cachedShareDestinations
@@ -801,16 +802,7 @@ internal fun ConnectedScreens(
             state.overlay == "add-member" -> state.overlay = "members"
             state.overlay != null -> state.overlay = null
             state.collapseInput(channelId, currentThread) -> Unit
-            currentThread != null -> {
-                // A notification for a reply has no target in the channel's timeline.
-                if (closingThreadLeavesRoute(env.path, currentThread, focusParent)) navigation.replace(route)
-                navigation.thread = null
-            }
-            viewingUnreadWindow -> unreadVisit.id = null
-            navigation.back() != null -> Unit
-            else -> {
-                background()
-            }
+            else -> navigation.backFromContent(focusParent, background)
         }
     }
     val inputExpanded by remember(state, channelId, currentThread) {
@@ -929,7 +921,6 @@ internal fun ConnectedScreens(
             return AndroidScreen.Conversation(channelId.orEmpty(), conversationTitle, channel.text("description"),
                 conversationMessages, InputState(), lockedTitle = channel.isDmChannel() && encrypted)
         }
-        if (viewingUnreadWindow) return null
         val path = if (overlay != null) env.path else navigation.previous?.path ?: return null
         return when (path.substringBefore('?')) {
             "/settings" -> AndroidScreen.Settings(state.settings(env, fullScreenAllowed))
@@ -1139,12 +1130,15 @@ internal fun ConnectedScreens(
             canCall = navigation.conversation == null && !channel.present("archive_at") && env.online && call == null && !encrypted &&
                 (!channel.isDmChannel() || member),
             focusMessage = if (viewingUnreadWindow) unreadWindow?.targetId else focusMessage,
-            focusRequest = if (viewingUnreadWindow) unreadWindow?.targetId?.let { "unread:${unreadVisit.id}" } else focusRequest,
+            // 未読の先頭が削除されても、次のページで同じ移動要求をやり直さない。
+            focusRequest = if (viewingUnreadWindow) "unread:${unreadVisit.id}" else focusRequest,
+            returnToLatest = if (viewingUnreadWindow) unreadVisit::returnToLatest else null,
+            visitId = navigation.visitId,
             historicalWindow = viewingHistory != null || viewingUnreadWindow,
             hideComposer = viewingUnreadWindow,
             loadEarlierHistory = loadEarlierHistory,
             loadLaterHistory = loadLaterHistory,
-            unreadJumpLoading = unreadVisit.pending && unreadWindowLoading,
+            cancelUnreadJump = if (unreadVisit.pending) ({ unreadVisit.pending = false }) else null,
             loadOlder = viewingHistory == null && !viewingUnreadWindow && pageStates[PageScope.Main]?.let { it.hasOlder && !it.loading } == true,
             historyReady = !env.online || mainPageReady || historyAvailable,
             loadingDetail = loadingDetail,
@@ -1729,6 +1723,18 @@ private val ListDetailWindowWidth = AndroidLayout.listDetailMinWidth + AndroidLa
  */
 internal fun closingThreadLeavesRoute(path: String, thread: String, focusParent: String?): Boolean =
     focusParent == thread || linkedThread(path) == thread
+
+// 未読への移動は会話内の位置変更なので、スレッドを閉じた後は元の画面へ直接戻る。
+internal fun NavigationHistory.backFromContent(focusParent: String?, background: () -> Unit) {
+    val currentThread = thread
+    when {
+        currentThread != null -> {
+            if (closingThreadLeavesRoute(current.path, currentThread, focusParent)) replace(current.path.substringBefore('?'))
+            thread = null
+        }
+        back() == null -> background()
+    }
+}
 
 // 履歴を開いたスレッドやその上の設定では、通常の会話と表示範囲が異なる。
 internal fun canPreviewLiveConversation(focusScope: PageScope?, fromUnreadWindow: Boolean): Boolean =
