@@ -26,13 +26,12 @@ import kotlinx.coroutines.withTimeout
 import kotlinx.coroutines.withContext
 import okhttp3.Call
 import okhttp3.EventListener
+import okhttp3.Protocol
 import okhttp3.mockwebserver.Dispatcher
 import okhttp3.mockwebserver.MockResponse
 import okhttp3.mockwebserver.MockWebServer
 import okhttp3.mockwebserver.RecordedRequest
 import okhttp3.mockwebserver.SocketPolicy
-import okhttp3.tls.HandshakeCertificates
-import okhttp3.tls.HeldCertificate
 import zoo.text
 
 class SessionHttpEngineTest {
@@ -284,14 +283,12 @@ class SessionHttpEngineTest {
 
     @Test
     fun reconnectUsesANewHttp2ConnectionWhileAnOldRequestFinishes() = runBlocking {
-        val certificate = HeldCertificate.Builder()
-            .commonName("localhost").addSubjectAlternativeName("localhost").build()
-        val serverTls = HandshakeCertificates.Builder().heldCertificate(certificate).build()
-        val clientTls = HandshakeCertificates.Builder().addTrustedCertificate(certificate.certificate).build()
-        val clientSocketFactory = clientTls.sslSocketFactory()
+        // Robolectric can leave Conscrypt 2.5.2 installed, which ignores JDK ALPN
+        // settings. Use HTTP/2 directly on loopback to isolate connection reuse.
+        val http2 = listOf(Protocol.H2_PRIOR_KNOWLEDGE)
         val release = CountDownLatch(1)
         MockWebServer().use { server ->
-            server.useHttps(serverTls.sslSocketFactory(), false)
+            server.protocols = http2
             server.dispatcher = object : Dispatcher() {
                 override fun dispatch(request: RecordedRequest): MockResponse {
                     if (request.path == "/in-flight" && !release.await(10, TimeUnit.SECONDS)) {
@@ -301,12 +298,14 @@ class SessionHttpEngineTest {
                 }
             }
             val engine = SessionHttpEngine {
-                sslSocketFactory(clientSocketFactory, clientTls.trustManager)
+                protocols(http2)
             }
             val http = HttpClient(engine)
             try {
                 val livePath = "/api/shapes/messages?live=true"
-                assertEquals(livePath, http.get(server.url(livePath).toString()).bodyAsText())
+                val live = http.get(server.url(livePath).toString())
+                assertEquals(HttpProtocolVersion.HTTP_2_0, live.version)
+                assertEquals(livePath, live.bodyAsText())
                 val liveRequest = assertNotNull(withContext(Dispatchers.IO) { server.takeRequest(5, TimeUnit.SECONDS) })
                 assertEquals(0, liveRequest.sequenceNumber)
                 val inFlight = async { http.get(server.url("/in-flight").toString()) }
