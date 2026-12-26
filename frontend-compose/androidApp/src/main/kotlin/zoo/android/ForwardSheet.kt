@@ -35,7 +35,7 @@ private suspend fun Session.sendForward(id: String, from: String, to: String, co
         check(currentEncryptionRecords == EncryptionRecords.Loaded)
         check(forwardChannelAvailable(source, from in encrypted))
         check(shareChannelAvailable(destination, members, config.userId))
-        check(forwardDestination(destination, encrypted, config.userId, config.isAdmin))
+        check(forwardDestination(destination, encrypted, config.userId, canAdminister))
     })
 }
 
@@ -61,10 +61,11 @@ internal fun ForwardSheet(
     val encrypted = remember(session, channels, ciphertext, records) {
         session.forwardEncryptedIds(channels)
     }
-    val sections = remember(channels, users, memberships, encrypted, session.env.locale) {
+    val canAdminister = session.canAdminister
+    val sections = remember(channels, users, memberships, encrypted, session.env.locale, canAdminister) {
         channelSections(channels, users, memberships, config.userId, session.env.locale, config.apiBaseUrl,
             translate = { session.t(it) }, encryptedIds = encrypted,
-            eligible = { forwardDestination(it, encrypted, config.userId, config.isAdmin) })
+            eligible = { forwardDestination(it, encrypted, config.userId, canAdminister) })
     }
     var destinationId by remember { mutableStateOf<String?>(null) }
     var comment by remember { mutableStateOf("") }
