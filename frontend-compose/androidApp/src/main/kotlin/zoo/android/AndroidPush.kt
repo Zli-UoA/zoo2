@@ -635,8 +635,7 @@ internal fun showPushNotification(
                 .build()
         }
         try {
-            val notice = posted.build(null, null).withUnread(context, previous?.notification)
-            if (previous != null) notice.flags = notice.flags and Notification.FLAG_ONLY_ALERT_ONCE.inv()
+            val notice = posted.build(null, null).withUnread(context, previous?.notification, newPost = true)
             manager.notify(tag, 0, notice)
             posted
         } catch (_: SecurityException) { null }

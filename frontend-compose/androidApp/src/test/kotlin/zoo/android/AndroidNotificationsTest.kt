@@ -245,6 +245,29 @@ class AndroidNotificationsTest {
         }
     }
 
+    @Test @Config(sdk = [35])
+    fun anEvictedPostsAvatarCannotAlertAgain() = runTest {
+        val store = PushBinding(org.robolectric.RuntimeEnvironment.getApplication())
+        val binding = store.bind("https://zoo.test", "me")
+        val channel = java.util.UUID.randomUUID().toString()
+        store.syncConversations(binding, mapOf(channel to ConversationKind.Channel))
+        val f = Fixture(backgroundScope, StandardTestDispatcher(testScheduler))
+        try {
+            val posts = (0..10).map { row("post-$it", channel, avatar = it == 0) }
+            posts.indices.forEach { f.notifications.update(posts.take(it + 1)) }
+            runCurrent()
+            assertEquals(0, f.rows().single().notification.flags and Notification.FLAG_ONLY_ALERT_ONCE)
+            f.image.complete(png())
+            runCurrent()
+            val stack = f.rows().single().notification
+            assertTrue(stack.flags and Notification.FLAG_ONLY_ALERT_ONCE != 0)
+            assertEquals(10, stack.conversationMessages().size)
+        } finally {
+            f.close()
+            store.forgetAll()
+        }
+    }
+
     @Test fun readCleanupLeavesTheIncomingCallRinging() = runTest {
         val f = Fixture(backgroundScope)
         try {

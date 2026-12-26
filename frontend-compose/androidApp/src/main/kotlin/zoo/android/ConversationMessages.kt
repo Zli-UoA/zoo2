@@ -28,7 +28,7 @@ internal fun Notification.conversationMessages(): List<Message> {
     return Message.getMessagesFromBundleArray(messages).filter { it.noticeId.isNotEmpty() }
 }
 
-internal fun Notification.withUnread(context: Context, previous: Notification?): Notification {
+internal fun Notification.withUnread(context: Context, previous: Notification?, newPost: Boolean = false): Notification {
     if (Build.VERSION.SDK_INT < 30) return this
     val id = extras.getString(CONVERSATION_NOTICE) ?: return this
     val style = Notification.Builder.recoverBuilder(context, this).style as? MessagingStyle ?: return this
@@ -44,7 +44,7 @@ internal fun Notification.withUnread(context: Context, previous: Notification?):
     val fresh = messages.put(id, incoming) == null
     val ordered = messages.values.sortedBy { it.timestamp }
     val latest = if (ordered.last() === incoming) this else previous ?: this
-    return latest.renderMessages(context, ordered, alert = fresh && previous != null)
+    return latest.renderMessages(context, ordered, arrival = incoming.takeIf { newPost && fresh && previous != null })
 }
 
 private fun Bundle.copyReceipt(source: Bundle) {
@@ -54,19 +54,22 @@ private fun Bundle.copyReceipt(source: Bundle) {
 
 @RequiresApi(30)
 @Suppress("DEPRECATION")
-private fun Notification.renderMessages(context: Context, messages: List<Message>, alert: Boolean): Notification {
+private fun Notification.renderMessages(context: Context, messages: List<Message>, arrival: Message? = null): Notification {
     val manager = context.getSystemService(NotificationManager::class.java)
-    val priority = messages.map { it.extras.getString(DELIVERY).orEmpty() }.distinct().associateWith { channel ->
-        val importance = manager.getNotificationChannel(channel)?.importance ?: NotificationManager.IMPORTANCE_DEFAULT
-        val rank = DeliveryChannel.entries.indexOfFirst { "zoo.${it.id}" == channel }
-        importance * 10 - rank
+    fun Message.delivery() = extras.getString(DELIVERY)!!
+    val channels = messages.map { it.delivery() }.distinct().associateWith { manager.getNotificationChannel(it) }
+    fun importance(message: Message) = channels[message.delivery()]?.importance ?: NotificationManager.IMPORTANCE_DEFAULT
+    val priority = compareBy<Message>(::importance).thenByDescending { message ->
+        DeliveryChannel.entries.indexOfFirst { "zoo.${it.id}" == message.delivery() }
     }
-    fun rank(message: Message) = priority.getValue(message.extras.getString(DELIVERY).orEmpty())
     // Reserve space for the newest post. Prefer mentions and replies when the window fills.
     val latest = messages.last()
-    val kept = messages.dropLast(1).sortedBy(::rank).takeLast(MAX_MESSAGES - 1).toSet()
+    val kept = messages.dropLast(1).sortedWith(priority).takeLast(MAX_MESSAGES - 1).toSet()
     val timeline = messages.filter { it === latest || it in kept }
-    val highest = timeline.maxBy(::rank)
+    val highest = timeline.maxWith(priority)
+    // An older mention must not make a muted post audible, even at equal importance.
+    val alert = arrival != null && arrival in timeline && importance(arrival) == importance(highest) &&
+        channels[arrival.delivery()]?.sound == channels[highest.delivery()]?.sound
     val builder = Notification.Builder.recoverBuilder(context, this)
     val original = builder.style as MessagingStyle
     val style = MessagingStyle(original.user).setGroupConversation(original.isGroupConversation)
@@ -85,7 +88,7 @@ private fun Notification.renderMessages(context: Context, messages: List<Message
             .setContentText(latest.text).setWhen(latest.timestamp)
     }
     val result = builder.setStyle(style).setOnlyAlertOnce(!alert)
-        .setChannelId(highest.extras.getString(DELIVERY)!!).build()
+        .setChannelId(highest.delivery()).build()
     if (changed || result.actions.isNullOrEmpty()) {
         val read = timeline.asReversed().firstNotNullOfOrNull { it.extras.getParcelable<Notification.Action>(READ) }
         result.actions = read?.let { arrayOf(it) }
@@ -101,7 +104,7 @@ internal fun NotificationManager.removeMessages(context: Context, tag: String, c
     if (Build.VERSION.SDK_INT < 30 || remaining.isEmpty()) {
         dismissMessage(context, tag, current)
     } else {
-        try { notify(tag, 0, current.renderMessages(context, remaining, alert = false)) }
+        try { notify(tag, 0, current.renderMessages(context, remaining)) }
         catch (_: SecurityException) { cancel(tag, 0) }
     }
 }

@@ -176,7 +176,7 @@ internal class AndroidNotifications(
             if (row.text("id") !in unread) continue
             if (allowed() && row.text("channel_id").isNotEmpty() && row.text("notification_type") != "missed_call") {
                 shown[row.text("id")] = row
-                post(row, refreshSummary = false)
+                post(row, refreshSummary = false, newPost = true)
             }
         }
         updateSummaries()
@@ -301,6 +301,7 @@ internal class AndroidNotifications(
         error: String? = errors[row.text("id")],
         refreshSummary: Boolean = true,
         suppressPicture: Boolean = false,
+        newPost: Boolean = false,
     ) {
         if (!allowed()) return
         val id = row.text("id")
@@ -386,7 +387,7 @@ internal class AndroidNotifications(
                 builder.conversation(context, binding, row, avatar, hidden)
             }
             try {
-                manager.notify(tag, 0, builder.build().withUnread(context, current))
+                manager.notify(tag, 0, builder.build().withUnread(context, current, newPost))
                 if (error == null && picture != null && pictureId != null) {
                     postedPictures[id] = PostedPicture(pictureId, app.attachmentLinks.accessVersion(pictureId))
                 } else {

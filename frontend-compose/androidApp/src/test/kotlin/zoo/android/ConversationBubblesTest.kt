@@ -165,6 +165,24 @@ class ConversationBubblesTest {
         assertEquals(listOf("older"), retained.conversationMessages().map { it.text.toString() })
     }
 
+    @Test fun aQuietPostCannotReplayTheSoundOfAnUnreadMention() {
+        manager.createNotificationChannel(android.app.NotificationChannel(
+            "zoo.channel_messages", "Posts", NotificationManager.IMPORTANCE_LOW))
+        val target = send("general")
+        fun deliver(kind: String): Notification {
+            showPushNotification(context, mapOf(
+                "userId" to user, "binding" to binding, "notificationType" to kind,
+                "body" to "new", "tag" to "zoo-${UUID.randomUUID()}",
+                "url" to "/channels/${target.channel}?message=${UUID.randomUUID()}",
+            ))
+            return manager.activeNotifications.single().notification
+        }
+        assertEquals(0, deliver("mention").flags and Notification.FLAG_ONLY_ALERT_ONCE)
+        val stack = deliver("channel_message")
+        assertEquals("zoo.mentions", stack.channelId)
+        assertTrue(stack.flags and Notification.FLAG_ONLY_ALERT_ONCE != 0)
+    }
+
     @Test fun recreationCancelsObservationWithoutClosingTheBubble() = kotlinx.coroutines.test.runTest {
         var finished = false
         assertFailsWith<kotlinx.coroutines.CancellationException> {
