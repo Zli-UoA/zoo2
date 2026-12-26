@@ -716,7 +716,7 @@ const prf = credential.getClientExtensionResults().prf?.results?.first;
 
 #### Web
 
-- 【決定】設定の「暗号化」タブ（`routes/_shell.settings.tsx` の `encryption`、`components/e2ee/EncryptionTab.tsx`）に、E2EE の設定をまとめる。上から、状態と解錠、鍵（パスキー、リカバリーキー）、端末（一覧、削除、失効）、他のユーザーの検証のセクションを並べる。前の 2 つは `EncryptionSettings`、後の 2 つは `DevicesSettings`。以前は端末と検証を別の「端末」タブに置いていたが、どれも暗号化を設定して解錠したあとに使う操作で、「通話」タブのマイクやカメラの「端末」とも紛らわしいので、まとめた。古いリンクの `?tab=devices` は、暗号化タブの端末のセクションへ移す（`section=devices`）。暗号ストアを開けていないあいだは、その理由（`E2eeNotReadyNotice`）をタブの上に 1 回だけ出し、各セクションは出さない。
+- 【決定】設定の「セキュリティと暗号化」タブ（以下、Web の「暗号化」タブ。`routes/_shell.settings.tsx` の `encryption`、`components/e2ee/EncryptionTab.tsx`）に、E2EE の設定をまとめる。上から、状態と解錠、鍵（パスキー、リカバリーキー）、端末（一覧、削除、失効）、他のユーザーの検証のセクションを並べる。前の 2 つは `EncryptionSettings`、後の 2 つは `DevicesSettings`。以前は端末と検証を別の「端末」タブに置いていたが、どれも暗号化を設定して解錠したあとに使う操作で、「通話」タブのマイクやカメラの「端末」とも紛らわしいので、まとめた。古いリンクの `?tab=devices` は、暗号化タブの端末のセクションへ移す（`section=devices`）。暗号ストアを開けていないあいだは、その理由（`E2eeNotReadyNotice`）をタブの上に 1 回だけ出し、各セクションは出さない。
 - 【決定】暗号化タブの状態と解錠、鍵のセクション（`components/e2ee/EncryptionSettings.tsx`）で、初回設定、解錠、初回設定の続き、鍵スロットの追加と削除、E2EE のリセットを行う。マスター鍵の秘密鍵と SSSS 鍵は Worker（`lib/e2ee/setupSession.ts`）のメモリーにだけ置き、メインスレッドには要求の本文とリカバリーキーの表示だけを返す。SSSS 鍵は、解錠のあとページを閉じるまでメモリーに残し、鍵スロットの追加に使う（読み込み直したあとに追加するときは、解錠し直す）。
 - 【決定】自分の鍵は、暗号ストアの `meta` に `own_keys`（上の封筒）と `secrets_revision`（最後に解錠したときの値）として置く。
 - 【決定】起動時の確認（`startup_check`）は、端末の登録が済んだあとに `E2eeProvider` が行い、署名がなければ署名し直す。暗号ストアに自分の鍵がない（まだ解錠していない）端末は、確認のための取得をしない。止まった初回設定（`ResumeSetup`）と鍵の不一致（`Unlock`）は、暗号化タブで「初回設定が途中です」「解錠し直してください」と案内する。

@@ -1,6 +1,6 @@
 # SIP電話
 
-「設定 → 電話（SIP）」で個人用・サークル共有の回線と電話機を登録する。Web・Androidとzoo2間は通常通話と同じHTTP/SSE・WebRTC。SIPはサーバー内のJanusからPBXまでに限定し、SIP認証情報をクライアントへ渡さない。
+Web では「Zoo設定」→「通話」→「電話（SIP）」で個人回線と電話機を登録し、個人回線と利用を許可された共有回線で発着信する。共有回線と電話機の登録・変更は「管理者向け」→「共有 SIP 回線の管理」で行う。Android は「設定 → 電話（SIP）」から管理する（[移行計画](settings.md)の PR 3 で分離）。Web・Androidとzoo2間は通常通話と同じHTTP/SSE・WebRTC。SIPはサーバー内のJanusからPBXまでに限定し、SIP認証情報をクライアントへ渡さない。
 
 ## 経路と登録
 
