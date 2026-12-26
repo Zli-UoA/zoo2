@@ -88,6 +88,42 @@ it("uses one unread count and fans out selected or all reads to both stores with
   }
 });
 
+it("shares pending and in-flight ActivityPub IDs between the inbox and Home in both directions", async () => {
+  vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
+  const root = createRoot(document.createElement("div"));
+  let feed!: ReturnType<typeof useUnifiedNotifications>;
+  function Probe() {
+    feed = useUnifiedNotifications();
+    return null;
+  }
+  let resolve!: () => void;
+  const promise = new Promise<void>((done) => {
+    resolve = done;
+  });
+  mocks.post.mockReset().mockReturnValue(promise);
+  mocks.remoteRead.mockReset().mockReturnValue(promise);
+  try {
+    await act(async () =>
+      root.render(createElement(NotificationsProvider, { children: createElement(Probe) })),
+    );
+    feed.enqueue(["home"]);
+    const inbox = feed.markRead(["activitypub:home", "activitypub:inbox"]);
+    await Promise.resolve();
+    await feed.markRead(["activitypub:home"]);
+    feed.enqueue(["inbox"]);
+    resolve();
+    await inbox;
+    expect(mocks.remoteRead.mock.calls).toEqual([[["inbox"]]]);
+    expect(mocks.post.mock.calls).toEqual([["/api/notifications/read", { ids: ["home"] }]]);
+  } finally {
+    resolve();
+    mocks.post.mockReset();
+    mocks.acknowledge.mockClear();
+    await act(async () => root.unmount());
+    vi.unstubAllGlobals();
+  }
+});
+
 it("serializes exact selections across panes and discards queued work on unmount", async () => {
   vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
   let enqueue!: ReturnType<typeof useUnifiedNotifications>["enqueue"];

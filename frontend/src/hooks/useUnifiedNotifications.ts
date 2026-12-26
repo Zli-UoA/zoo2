@@ -18,7 +18,7 @@ import { unifiedNotificationFeed } from "../components/chat/notifications/groupN
 function useNotificationFeed(includeActivityPub: boolean) {
   const channel = useNotifications();
   const activitypub = useActivityPubNotifications(includeActivityPub);
-  const enqueue = useSelectedReads(activitypub.acknowledge);
+  const { enqueue, readFromInbox } = useSelectedReads(activitypub.acknowledge);
   const feed = useMemo(
     () =>
       unifiedNotificationFeed(channel.notifications, activitypub.items, !!activitypub.next_cursor),
@@ -37,11 +37,11 @@ function useNotificationFeed(includeActivityPub: boolean) {
       for (const mirror of feed.mirrors)
         if (local.includes(mirror.channelId)) remote.add(mirror.item.id);
       await Promise.all([
-        channel.markRead(local),
-        remote.size ? activitypub.markRead([...remote]) : Promise.resolve(),
+        readFromInbox(local, channel.markRead),
+        readFromInbox([...remote], activitypub.markRead),
       ]);
     },
-    [channel.markRead, activitypub.markRead, feed.mirrors],
+    [channel.markRead, activitypub.markRead, feed.mirrors, readFromInbox],
   );
   return {
     channel,
@@ -125,6 +125,18 @@ function useSelectedReads(acknowledge: (ids: string[]) => void) {
         active = false;
         pending.clear();
       },
+      readFromInbox: async (ids: string[], write: (ids: string[]) => Promise<void>) => {
+        // Reserve synchronously so a Home timer cannot submit these IDs during the inbox write.
+        const selected = ids.filter((id) => !pending.has(id) && !sent.has(id));
+        if (!selected.length) return;
+        for (const id of selected) sent.add(id);
+        try {
+          await write(selected);
+        } catch (error) {
+          for (const id of selected) sent.delete(id);
+          throw error;
+        }
+      },
       enqueue: (ids: string[]) => {
         for (const id of ids) if (!sent.has(id)) pending.add(id);
         queueMicrotask(() => void flush());
@@ -135,5 +147,5 @@ function useSelectedReads(acknowledge: (ids: string[]) => void) {
     queue.start();
     return () => queue.stop();
   }, [queue]);
-  return queue.enqueue;
+  return queue;
 }
