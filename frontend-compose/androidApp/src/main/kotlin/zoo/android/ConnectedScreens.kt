@@ -252,7 +252,12 @@ internal fun ConnectedScreens(
         val scope = if (parent.isEmpty()) PageScope.Main else PageScope.Replies(parent)
         pageCovers(pageStates[scope]?.oldest, row.text("created_at"), focusMessage)
     }
-    val history = messageTable?.messageHistory?.collectChannelState()?.value
+    val reader = remember(messageTable) { SyncedTable.HistoryReader() }
+    DisposableEffect(messageTable) {
+        val detach = messageTable?.attachHistory(reader)
+        onDispose { detach?.invoke() }
+    }
+    val history = reader.window.collectChannelState().value
     val unreadWindow = history?.takeIf { it.isUnread }
     var unreadWindowVisit by remember(messageTable, env.path) { mutableStateOf<String?>(null) }
     fun openUnreadWindow() {
@@ -542,7 +547,7 @@ internal fun ConnectedScreens(
                 if (pageCovers(page?.oldest, row.text("created_at"), target)) {
                     return@withTimeoutOrNull true
                 }
-                table.openMessageHistory(row) != null
+                table.openMessageHistory(row, reader) != null
             }
         } catch (e: CancellationException) {
             throw e
@@ -561,7 +566,7 @@ internal fun ConnectedScreens(
         try {
             val window = viewingHistory ?: return@LaunchedEffect
             if (env.online && env.visible && messageTable != null) {
-                kotlinx.coroutines.withTimeoutOrNull(30_000) { messageTable.loadMessageHistoryPage(window, newer) }
+                kotlinx.coroutines.withTimeoutOrNull(30_000) { messageTable.loadMessageHistoryPage(window, newer, reader) }
             }
         } catch (e: CancellationException) {
             throw e
@@ -1205,7 +1210,7 @@ internal fun ConnectedScreens(
         unreadWindowLoading = true
         try {
             when (val result = kotlinx.coroutines.withTimeoutOrNull(30_000) {
-                messageTable.unreadWindow(unreadCursor, session.config.userId)
+                messageTable.unreadWindow(unreadCursor, session.config.userId, reader)
             }) {
                 UnreadWindowResult.Unavailable -> unreadLookupUnavailable = true
                 is MessageHistoryWindow -> if (openUnreadWhenReady) openUnreadWindow()

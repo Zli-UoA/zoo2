@@ -455,8 +455,20 @@ class SyncedTable(
     /** on-demand に移す前の、全件入りの控え（添付・リアクションの別 Shape の分も）。読まずに消す。 */
     private val legacyCacheKeys =
         listOf(name, "attachments", "message_reactions").map { shapeCacheKey(config, it, params) }
-    private val history = MutableStateFlow<MessageHistoryWindow?>(null)
-    val messageHistory: StateFlow<MessageHistoryWindow?> = history.asStateFlow()
+    // Pages belong to a reader. All readers still receive changes from this table's single subscription.
+    class HistoryReader {
+        internal val history = MutableStateFlow<MessageHistoryWindow?>(null)
+        val window = history.asStateFlow()
+    }
+    private val defaultReader = HistoryReader()
+    private val readers = MutableStateFlow(setOf(defaultReader))
+    val messageHistory = defaultReader.window
+
+    fun attachHistory(reader: HistoryReader): () -> Unit {
+        readers.update { it + reader }
+        return { readers.update { it - reader } }
+    }
+
     private val historyPage = Mutex()
 
     private var worker = startSync(readCache = true)
@@ -586,7 +598,7 @@ class SyncedTable(
     }
 
     /** Unread uses the server's verified cursor, then the same history window as a message link. */
-    suspend fun unreadWindow(cursor: String?, readerId: String): UnreadWindowResult? {
+    suspend fun unreadWindow(cursor: String?, readerId: String, reader: HistoryReader = defaultReader): UnreadWindowResult? {
         if (!onDemand || !synchronize) return null
         val epoch = refetchEpoch
         val channel = params.getValue("channel_id").encodeURLPathPart()
@@ -598,13 +610,13 @@ class SyncedTable(
             is JsonObject -> boundary
             else -> return null
         }
-        return openHistory(target, PageScope.Main, cursor, readerId)
+        return openHistory(target, PageScope.Main, reader, cursor, readerId)
     }
 
-    suspend fun openMessageHistory(target: Row): MessageHistoryWindow? {
+    suspend fun openMessageHistory(target: Row, reader: HistoryReader = defaultReader): MessageHistoryWindow? {
         if (!onDemand || !synchronize || target.present("deleted_at")) return null
         val scope = target.text("parent_id").takeIf { it.isNotEmpty() }?.let(PageScope::Replies) ?: PageScope.Main
-        return openHistory(target, scope)
+        return openHistory(target, scope, reader)
     }
 
     private data class HistoryPage(val records: Map<String, Row>, val next: Pair<String, String>?, val metadata: SnapshotMetadata) {
@@ -652,6 +664,7 @@ class SyncedTable(
     private suspend fun openHistory(
         target: Row,
         scope: PageScope,
+        reader: HistoryReader,
         cursor: String? = null,
         readerId: String? = null,
     ): MessageHistoryWindow? {
@@ -670,14 +683,15 @@ class SyncedTable(
                 older.snapshots + newer.snapshots,
             )
             if (window.targetId == null || window.rows.none { it.text("id") == window.targetId }) return null
-            history.value = window
-            return history.value
+            reader.history.value = window
+            return window
         } finally {
             historyPage.unlock()
         }
     }
 
-    suspend fun loadMessageHistoryPage(window: MessageHistoryWindow, newer: Boolean) {
+    suspend fun loadMessageHistoryPage(window: MessageHistoryWindow, newer: Boolean, reader: HistoryReader = defaultReader) {
+        val history = reader.history
         val cursor = (if (newer) window.newerCursor else window.olderCursor) ?: return
         if (!synchronize) return
         historyPage.lock()
@@ -703,7 +717,7 @@ class SyncedTable(
     }
 
     private fun startSync(readCache: Boolean): Job {
-        history.value = null
+        readers.value.forEach { it.history.value = null }
         initialSyncCompleted.value = false
         connectionSnapshot.value = null
         // 新しい接続は、最初に追いついたときに確定する（前の接続の再接続の印は使わない）。
@@ -864,7 +878,7 @@ class SyncedTable(
                         val changed =
                             batch.any { it.jsonObject["headers"]?.jsonObject?.containsKey("operation") == true }
                         if (batch.any { control(it) == "must-refetch" }) {
-                            history.value = null
+                            readers.value.forEach { it.history.value = null }
                             pendingTxids.clear()
                             refetchEpoch++
                             refetchPending = true
@@ -897,7 +911,7 @@ class SyncedTable(
                             }
                         pendingTxids.addAll(txids)
                         if (onDemand) {
-                            if (changed) history.update { it?.applyChanges(batch) }
+                            if (changed) readers.value.forEach { reader -> reader.history.update { it?.applyChanges(batch) } }
                             if (accepting.value && (changed || upToDate)) acceptSnapshot(materialized.currentRows)
                             if (upToDate || (accepting.value && changed)) acceptTxids()
                         } else if (materialized.isUpToDate) {

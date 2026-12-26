@@ -1419,7 +1419,9 @@ class RepositoryTest {
         try {
             val latest = table.rows.first { it.isNotEmpty() }
             val target = obj("id" to "m100", "created_at" to timestamp, "parent_id" to "root")
-            val window = assertNotNull(table.openMessageHistory(target))
+            val bubble = SyncedTable.HistoryReader()
+            val detach = table.attachHistory(bubble)
+            val window = assertNotNull(table.openMessageHistory(target, bubble))
             assertEquals("m100", window.targetId)
             assertTrue(window.hasOlder && window.hasNewer)
 
@@ -1432,6 +1434,8 @@ class RepositoryTest {
             table.loadMessageHistoryPage(reopened, newer = true)
             val expanded = assertNotNull(table.messageHistory.value)
             assertEquals((23..126).map { "m" + it.toString().padStart(3, '0') }, expanded.rows.map { it.text("id") })
+            assertSame(window, bubble.window.value)
+            detach()
             assertFalse(expanded.hasOlder || expanded.hasNewer)
             assertEquals(latest, table.rows.value)
 
