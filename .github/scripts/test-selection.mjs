@@ -2,7 +2,7 @@ import { isAndroidReleaseInput } from './android-release-paths.mjs';
 import { selectIos } from './ios-test-selection.mjs';
 import { appendFileSync, readFileSync } from 'node:fs';
 import { pathToFileURL } from 'node:url';
-import { classifyTranslationChanges, hasVerifiedPushBase, isFrontendLocale, isFrontendTestInput, isLightweightChange, isPlainTranslationDiff, readChanges, testBaseSha, translationKeyOwner, usesSelectiveTests, validateChangedTranslations, workflowChanges } from './test-selection-diff.mjs';
+import { classifyTranslationChanges, hasVerifiedPushBase, isFrontendLocale, isFrontendTestInput, isLightweightChange, isPlainTranslationDiff, readChanges, testBaseSha, translationKeyOwner, usesSelectiveTests, validateChangedTranslations, withoutAdditiveTranslations, workflowChanges } from './test-selection-diff.mjs';
 import { e2eLegs, routeTestTargets } from './backend-e2e-selection.mjs';
 import { backendPackages, domainBudgets, domainTargets, workspaceGraph } from './backend-test-selection.mjs';
 import { isVitestInput } from './frontend-test-selection.mjs';
@@ -243,7 +243,8 @@ export function selectWorkflowPlan(eventName, workflow, changes, base, { keyOwne
   const canNarrowTranslations = usesSelectiveTests(eventName) || (eventName === 'push' && verifiedPushBase);
   if (!canNarrowTranslations) keyOwner = undefined;
   const plainTranslationDiff = canNarrowTranslations && isPlainTranslationDiff(changes);
-  let selection = { ...selectSuites(eventName, relevant, workflow === 'ci-frontend' && plainTranslationDiff), ...otherJobs };
+  const inputs = eventName === 'pull_request' && workflow === 'ci-frontend' ? withoutAdditiveTranslations(relevant) : relevant;
+  let selection = { ...selectSuites(eventName, inputs, workflow === 'ci-frontend' && plainTranslationDiff), ...otherJobs };
   selection.ios = selectIos(eventName, relevant);
   if (base && changes) {
     const jobs = workflowJobs(workflow, changes, { base });

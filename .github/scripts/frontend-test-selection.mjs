@@ -2,7 +2,7 @@ import { execFileSync, spawnSync } from 'node:child_process';
 import { readFileSync } from 'node:fs';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { escapePattern, readChangedCases } from './browser-test-selection.mjs';
-import { eventBaseSha, isFrontendTestInput, isLightweightChange, readChanges, testBaseSha, usesSelectiveTests, workflowChanges } from './test-selection-diff.mjs';
+import { classifyTranslationChanges, eventBaseSha, isFrontendTestInput, isLightweightChange, readChanges, testBaseSha, usesSelectiveTests, withoutAdditiveTranslations, workflowChanges } from './test-selection-diff.mjs';
 import { fixtureTestChanges, isStorybookVitestInput } from './frontend-test-selection-paths.mjs';
 import { selectSourceCases } from './vitest-test-selection.mjs';
 import { closeSourceParser } from './source-test-selection.mjs';
@@ -38,7 +38,7 @@ export function selectTests(eventName, event, changes, project) {
   if (!eventBaseSha(eventName, event)) return full('missing or invalid event base');
   if (!changes?.length) return full('diff unavailable or empty');
   if (eventName === 'pull_request') {
-    changes = changes.filter(change => isPrVitestInput(change, project));
+    changes = withoutAdditiveTranslations(changes).filter(change => isPrVitestInput(change, project));
   }
   if (!changes.length) return full('no applicable source diff');
   changes = changes.flatMap(fixtureTestChanges);
@@ -97,7 +97,8 @@ export function runTests({ project, eventName, event, git = execFileSync, run = 
     }
   }
   if (eventName === 'pull_request' && changes) {
-    changes = changes.filter(change => isPrVitestInput(change, project));
+    changes = withoutAdditiveTranslations(classifyTranslationChanges(base, changes, { git }))
+      .filter(change => isPrVitestInput(change, project));
   }
   const selection = selectSourceCases(project, selectCaseTitles(project, selectTests(eventName, event, changes, project), changes, base, { git }), changes, base, { git, log });
   closeSourceParser();

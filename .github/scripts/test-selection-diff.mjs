@@ -130,6 +130,15 @@ export function isFrontendTestInput(path) {
     !/^(frontend-compose\/|docs\/images\/|docs\/.+\.md$|\.agents\/|\.github\/workflows\/ci-android\.yaml$)/.test(path);
 }
 
+// A PR that introduces messages alongside Web code can select tests via the
+// code's imports. The PR planner validates the dictionaries before filtering.
+export function withoutAdditiveTranslations(changes) {
+  if (!changes?.some(({ path, status }) =>
+    ['A', 'M'].includes(status) && isFrontendTestInput(path) &&
+    /^frontend\/src\/.+\.tsx?$/.test(path) && !/\.(?:test|spec|stories|d)\.tsx?$/.test(path))) return changes;
+  return changes.filter(change => !change.additiveTranslation);
+}
+
 export function readChanges(base, git = execFileSync) {
   if (!shaPattern.test(base ?? '')) throw new Error('Invalid base SHA');
   const options = { cwd: root, encoding: 'utf8', timeout: 30000 };
@@ -191,6 +200,12 @@ export function validateChangedTranslations(changes) {
   validateTranslationDictionaries(Object.fromEntries(files.map(file => [file, readFileSync(resolve(directory, file), 'utf8')])));
 }
 
+function retainsTranslations(before, after) {
+  if (typeof before === 'string') return before === after;
+  return after && typeof after === 'object' && Object.entries(before).every(([key, value]) =>
+    Object.hasOwn(after, key) && retainsTranslations(value, after[key]));
+}
+
 export function classifyTranslationChanges(base, changes, { git = execFileSync, read = readFileSync } = {}) {
   return changes.map(change => {
     if (!isFrontendLocale(change.path) || change.status !== 'M') return change;
@@ -205,12 +220,17 @@ export function classifyTranslationChanges(base, changes, { git = execFileSync, 
       // duplicate keys and other syntax changes hidden by JSON.parse stay broad.
       const canonical = dictionary => JSON.stringify(dictionary, null, 2) + '\n';
       if (before !== canonical(oldDictionary) || after !== canonical(newDictionary)) return change;
-      const changedKeys = [
-        ...[...oldEntries.keys()].filter(key => !newEntries.has(key)),
-        ...[...newEntries.keys()].filter(key => !oldEntries.has(key)),
-      ];
+      const removed = [...oldEntries.keys()].filter(key => !newEntries.has(key));
+      const added = [...newEntries.keys()].filter(key => !oldEntries.has(key));
+      const changedKeys = [...removed, ...added];
       if (changedKeys.length && [...oldEntries].every(([key, { value }]) =>
-        !newEntries.has(key) || value === newEntries.get(key).value)) return { ...change, changedKeys };
+        !newEntries.has(key) || value === newEntries.get(key).value)) {
+        const variants = /_(?:zero|one|two|few|many|other|ordinal_(?:zero|one|two|few|many|other))$/;
+        const existingMessages = new Set([...oldEntries.keys()].map(key => key.replace(variants, '')));
+        const addsVariant = added.some(key => existingMessages.has(key.replace(variants, '')));
+        return { ...change, changedKeys,
+          additiveTranslation: !removed.length && !addsVariant && retainsTranslations(oldDictionary, newDictionary) };
+      }
       const shape = dictionary => JSON.stringify(dictionary, (_, value) => typeof value === 'string' ? null : value);
       if (shape(oldDictionary) !== shape(newDictionary)) return change;
       const copyEdits = [...oldEntries].filter(([key, { value }]) => value !== newEntries.get(key).value);
