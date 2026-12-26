@@ -27,6 +27,11 @@ adb install -r androidApp/build/outputs/apk/debug/androidApp-debug.apk
 ```
 
 Android ターゲットは `zoo.android=true` で明示的に有効にします。
+JVM の単体テストだけを実行する場合、暗号ライブラリは開発機向けにだけビルドします。
+APK・AAR を作るときは、cargo-ndk と `ANDROID_NDK_HOME` で指定した NDK を使って
+arm64-v8a、armeabi-v7a、x86_64 向けにもビルドします。
+Gradle は暗号ライブラリ、Kotlin バインディング、通話用のファイル、固定フォントをビルドキャッシュから再利用します。
+
 汎用 APK と ABI 別 APK をローカルで生成するには、`./gradlew -Pzoo.android=true -Pzoo.android.abiSplits=true :androidApp:assembleRelease` を実行します。
 日本語は Android のロケール別フォントを使います。標準絵文字は端末のフォントで表示し、
 対応するフォントプロバイダがある端末では Compose の EmojiCompat がダウンロードした絵文字で表示を補います。

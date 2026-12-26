@@ -14,6 +14,9 @@ const denoiseAssets = {
 };
 
 export default defineConfig({
+  // Keep local .env files and unrelated public assets out of Gradle's cached bundle.
+  envDir: false,
+  publicDir: false,
   define: { "process.env.NODE_ENV": JSON.stringify("production") },
   plugins: [
     {

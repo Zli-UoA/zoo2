@@ -1,10 +1,12 @@
 package zoo.android
 
 import android.content.Context
+import io.ktor.client.HttpClient
 import java.time.Instant
 import java.time.ZoneId
 import java.time.format.DateTimeFormatter
 import java.util.Locale
+import kotlinx.coroutines.CoroutineScope
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.jsonArray
@@ -19,13 +21,24 @@ internal data class CachedChannelList(
     val channels: List<Row>,
     val users: Map<String, Row>,
     val memberships: List<Row>,
-    /** 最後に取得できたテーマトピック。一覧と同じ時点で読み、最初の表示からフォルダに分ける。 */
-    val themeTopics: List<ThemeTopic> = emptyList(),
     /** 前回サーバーで確定したピン留め（`ConnectedScreenState` が保存した控え）。 */
-    val pins: List<String> = emptyList(),
+    val pins: ChannelPinState? = null,
 ) {
     fun sections(account: ShareAccount, locale: String, translate: (String) -> String): List<ChannelSection> =
-        channelSections(channels, users, memberships, account.userId, locale, account.server, pins = pins, translate = translate)
+        channelSections(channels, users, memberships, account.userId, locale, account.server, pins = pins?.ids.orEmpty(), translate = translate)
+}
+
+internal class StartupChannels(context: Context, account: ShareAccount) {
+    val folders = AccountFolders(context, account)
+    val cache = AndroidChannelCache(context, account)
+    val saved = cache.channels()
+
+    /** サーバー確認済みの行とは区別したまま、最初の Shape の表示にも同じ一覧を渡す。 */
+    fun repository(config: Config, platform: Platform, http: HttpClient, scope: CoroutineScope): Repository {
+        require(folders.account == ShareAccount(config.apiBaseUrl, config.userId))
+        return Repository(config, platform, http, scope, initialChannels = saved.channels,
+            initialUsers = saved.users.values.toList(), initialMembers = saved.memberships)
+    }
 }
 
 /** Reads the account's normal Shape snapshots without opening subscriptions. */
@@ -42,17 +55,13 @@ internal class AndroidChannelCache(private val context: Context, private val acc
 
     fun channels(): CachedChannelList =
         CachedChannelList(
-            rows("channels"), rows("users").associateBy { it.text("id") }, rows("channel_users"), themeTopics(), pins(),
+            rows("channels"), rows("users").associateBy { it.text("id") }, rows("channel_users"), pins(),
         )
 
-    private fun themeTopics(): List<ThemeTopic> = runCatching {
-        cache.read(themeTopicCacheKey(account.server, account.userId))?.let { themeTopicsFrom(json.parseToJsonElement(it)) }
-    }.getOrNull().orEmpty()
-
     /** オフライン起動やセッションの復元中の一覧にも、接続後と同じピンの節を出す。 */
-    private fun pins(): List<String> = runCatching {
-        cache.read(channelPinCacheKey(account.server, account.userId))?.let(::decodeChannelPinCache)?.ids
-    }.getOrNull().orEmpty()
+    private fun pins(): ChannelPinState? = runCatching {
+        cache.read(channelPinCacheKey(account.server, account.userId))?.let(::decodeChannelPinCache)
+    }.getOrNull()
 
     fun notifications(
         locale: String,

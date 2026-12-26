@@ -13,6 +13,7 @@ import androidx.activity.compose.BackHandler
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.browser.auth.AuthTabIntent
 import androidx.compose.foundation.isSystemInDarkTheme
+import androidx.compose.ui.graphics.toArgb
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.material3.*
 import androidx.compose.material3.Text
@@ -28,6 +29,7 @@ import zoo.*
 import zoo.android.phone.AndroidPhoneHost
 import zoo.android.phone.PhonePermissionRequest
 import zoo.android.phone.PhonePictureInPictureActivity
+import zoo.android.ui.AndroidColors
 import zoo.android.ui.AndroidUiAction
 import zoo.android.ui.InputState
 import zoo.android.ui.InputTool
@@ -333,7 +335,15 @@ class MainActivity : ComponentActivity() {
         var restoreError by remember { mutableStateOf("") }
         var restoreDiagnostics by remember { mutableStateOf("") }
         var savedHomeDisplay by remember { mutableStateOf<SavedHomeDisplay?>(null) }
-        var startupAccount by remember { mutableStateOf<ShareAccount?>(null) }
+        var startupChannels by remember { mutableStateOf<StartupChannels?>(null) }
+        val startupAccount by remember { derivedStateOf { startupChannels?.folders?.account } }
+        suspend fun forgetStartupAccount() {
+            val previous = startupChannels?.folders ?: return
+            startupChannels = null
+            withContext(NonCancellable + Dispatchers.IO) {
+                previous.logout()
+            }
+        }
         val startupActions = remember(startupAccount) { mutableStateListOf<StartupAction>() }
         val cachedLinkPreviews = remember(startupAccount) { mutableStateMapOf<String, PreviewData?>() }
         val restoreLinkPreview = remember(startupAccount) {
@@ -403,11 +413,15 @@ class MainActivity : ComponentActivity() {
             }
             sections
         } else emptyList()
-        val lightIconsBackground = !(current?.platform?.env?.dark ?: dark)
+        val windowDark = current?.platform?.env?.dark ?: dark
+        DisposableEffect(windowDark) {
+            window.setBackgroundDrawable(android.graphics.drawable.ColorDrawable(AndroidColors(windowDark).background.toArgb()))
+            onDispose {}
+        }
         SideEffect {
             val controller = androidx.core.view.WindowCompat.getInsetsController(window, window.decorView)
-            controller.isAppearanceLightStatusBars = lightIconsBackground
-            controller.isAppearanceLightNavigationBars = lightIconsBackground
+            controller.isAppearanceLightStatusBars = !windowDark
+            controller.isAppearanceLightNavigationBars = !windowDark
         }
         var callPresentation by remember(current) { mutableIntStateOf(0) }
         var zapLaunch by remember(current) { mutableStateOf<ZapLaunchLink?>(null) }
@@ -472,20 +486,23 @@ class MainActivity : ComponentActivity() {
             val readHome = launch { restoreSavedHome(account) }
             val running = try {
                 openSession(
-                    connection, loginStore, systemDark, saved, navigation, stage, bitmaps,
+                    connection, loginStore, systemDark, saved, navigation, stage, bitmaps, startupChannels,
                     onExpired = { expiredAuth ->
                         scope.launch {
                             val running = active
                             if (running == null && !loginStore.hasSession) PushBinding(this@MainActivity).forgetAll()
                             if (running != null && running.auth === expiredAuth) {
                                 savedHomeDisplay = null
-                                startupAccount = null
+                                startupChannels = null
                                 restoredImages = null
                                 navigation.reset(topPage(navigation.current.path).path())
                                 homeScroll.clear()
                                 active = null
                                 canRestore = false
                                 restoreError = this@MainActivity.appText("android.login.sessionExpired")
+                                withContext(NonCancellable + Dispatchers.IO) {
+                                    running.platform.folders.logout()
+                                }
                                 running.notifications.close()
                                 running.push.forget()
                                 running.close(preserveNotifications = false)
@@ -504,7 +521,7 @@ class MainActivity : ComponentActivity() {
                                     restoreError = failure.display(this@MainActivity.loginText())
                                 } finally {
                                     savedHomeDisplay = null
-                                    startupAccount = null
+                                    startupChannels = null
                                     restoredImages = null
                                     navigation.reset(topPage(navigation.current.path).path())
                                     homeScroll.clear()
@@ -548,9 +565,14 @@ class MainActivity : ComponentActivity() {
                 if (startupAccount != account) {
                     restoredImages = account?.let { DecodedImageCache(scope) }
                     savedHomeDisplay = null
-                    if (startupAccount != null) navigation.reset(topPage(navigation.current.path).path())
+                    if (startupAccount != null) {
+                        navigation.reset(topPage(navigation.current.path).path())
+                        forgetStartupAccount()
+                    }
+                    startupChannels = account?.let {
+                        withContext(Dispatchers.IO) { StartupChannels(this@MainActivity, it) }
+                    }
                 }
-                startupAccount = account
                 when {
                     saved == null -> PushBinding(this@MainActivity).forgetAll()
                     connectivity.activeInternetNetwork() == null -> {
@@ -578,7 +600,7 @@ class MainActivity : ComponentActivity() {
                 if (!canRestore) {
                     notifyCurrentUnsentMessages()
                     savedHomeDisplay = null
-                    startupAccount = null
+                    forgetStartupAccount()
                     restoredImages = null
                     navigation.reset(topPage(navigation.current.path).path())
                     homeScroll.clear()
@@ -720,7 +742,7 @@ class MainActivity : ComponentActivity() {
                 restoreLinkPreview = restoreLinkPreview,
                 error = restoreError,
                 homeScroll = homeScroll,
-                startupAccount = startupAccount,
+                startupChannels = startupChannels,
                 restoredImages = restoredImages,
                 retry = if (canRestore && !restoring) ({
                     if (!restoring) {
@@ -736,7 +758,7 @@ class MainActivity : ComponentActivity() {
                     restoreDiagnostics = ""
                     notifyUnsentStartupMessages()
                     savedHomeDisplay = null
-                    startupAccount = null
+                    forgetStartupAccount()
                     restoredImages = null
                     navigation.reset(topPage(navigation.current.path).path())
                     homeScroll.clear()
@@ -882,6 +904,7 @@ class MainActivity : ComponentActivity() {
         navigation: NavigationHistory,
         stage: (LoginStage) -> Unit,
         restoredImages: DecodedImageCache?,
+        startupChannels: StartupChannels?,
         onExpired: (DeviceAuth) -> Unit,
         logout: () -> Unit,
     ): RunningSession {
@@ -939,9 +962,13 @@ class MainActivity : ComponentActivity() {
             }
             currentCoroutineContext().ensureActive()
             stage(LoginStage.Session)
+            val account = ShareAccount(connection.base, actualUserId)
+            val initial = startupChannels?.takeIf { it.folders.account == account }
+                ?: withContext(Dispatchers.IO) { StartupChannels(this@MainActivity, account) }
             val lifetime = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
             val platform = AndroidPlatform(
                 this, http, auth, connection.base, me.text("id"), logout, ::chooseFiles, recentPhotos, ::requestRecentPhotos, ::confirmUnbackedKeys, ::saveFile, navigation,
+                folders = initial.folders, startupPins = initial.saved.pins,
             )
             platform.systemDark(systemDark)
             platform.visible(lifecycle.currentState.isAtLeast(Lifecycle.State.STARTED))
@@ -950,7 +977,7 @@ class MainActivity : ComponentActivity() {
                 assetsBaseUrl = connection.base,
             )
             val networkRevisionAtStart = networkLifecycle.reconnectRevision
-            val session = Session(Repository(config, platform, http, lifetime), lifetime, platform.env,
+            val session = Session(initial.repository(config, platform, http, lifetime), lifetime, platform.env,
                 restoredImages)
             session.setNavigationCacheLimit(platform.navigationCacheLimit)
             lifetime.launch {

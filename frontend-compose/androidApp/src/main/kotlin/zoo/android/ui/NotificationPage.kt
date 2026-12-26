@@ -28,7 +28,7 @@ import kotlinx.coroutines.delay
 internal data class InboxActor(val id: String, val name: String, val avatar: String? = null)
 
 internal data class InboxReactionEmoji(val emoji: String, val image: String? = null)
-internal data class InboxReactionContext(val id: String, val actorIds: Set<String>)
+internal typealias InboxReactionContext = zoo.NotificationReactionContext
 
 internal data class InboxItem(
     val id: String,
@@ -53,7 +53,7 @@ internal fun NotificationPage(
     colors: AndroidColors,
     nextCursor: String?,
     loadAvatar: suspend (String) -> ImageBitmap?,
-    loadReactions: suspend (InboxReactionContext) -> List<InboxReactionEmoji>,
+    loadReactions: (InboxReactionContext) -> Unit,
     onViewed: (String) -> Unit,
     onOpen: (String) -> Unit,
     loadMore: () -> Unit,
@@ -98,11 +98,9 @@ internal fun NotificationPage(
                     viewed(item.id)
                 }
             }
-            val channelReactions by key(item.reactionContext) {
-                produceState(emptyList<InboxReactionEmoji>(), foreground && item.id in visible) {
-                    if (foreground && item.id in visible) {
-                        value = item.reactionContext?.let { loadReactions(it) }.orEmpty()
-                    }
+            if (foreground && item.id in visible) {
+                item.reactionContext?.let { context ->
+                    LaunchedEffect(context) { loadReactions(context) }
                 }
             }
             val target = item.target
@@ -123,7 +121,7 @@ internal fun NotificationPage(
                             .background(colors.quietSurface, CircleShape),
                         contentAlignment = Alignment.Center,
                     ) {
-                        val reaction = (item.reactions + channelReactions).firstOrNull()
+                        val reaction = item.reactions.firstOrNull()
                         if (reaction != null) InboxReaction(reaction, colors, loadAvatar)
                         else UiGlyph(item.kind.activityIcon(), colors.foreground, iconSize = 12.dp)
                     }

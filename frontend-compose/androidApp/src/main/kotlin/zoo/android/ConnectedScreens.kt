@@ -48,6 +48,11 @@ import zoo.android.phone.rememberCallImage
 /** 投稿やスレッドの親をIDで取得するときの試行回数。 */
 private const val MAX_FOCUS_FAILURES = 3
 
+// 購読先が替わると collectAsState は次の通知まで以前の値を返す。
+// 新しいチャンネルの初回描画から、そのチャンネルの現在値を使う。
+@Composable
+internal fun <T> StateFlow<T>.collectChannelState(): State<T> = key(this) { collectAsState() }
+
 @Composable
 internal fun ConnectedScreens(
     session: Session,
@@ -100,7 +105,6 @@ internal fun ConnectedScreens(
     }
     val state = remember(session) {
         ConnectedScreenState(session, platform, phone, savedHomeDisplay?.home, savedHomeDisplay?.instanceColors.orEmpty(),
-            savedHomeDisplay?.themeTopics.orEmpty(),
             startupChannelDrafts, startupActions.orEmpty().filterIsInstance<StartupAction.Send>(),
             startupRecoveredSends = startupRecoveredSends)
     }
@@ -110,7 +114,6 @@ internal fun ConnectedScreens(
         homeScroll.open(homeAccountKey, homeTimeline)
     }
     val pageState = key(session.config.apiBaseUrl, session.config.userId) { rememberSaveableStateHolder() }
-    val themeTopicFolderState = remember(platform) { platform.loadThemeTopicFolderState() }
     DisposableEffect(state) { onDispose { state.close() } }
     LaunchedEffect(state, notificationNavigation) {
         if (notificationNavigation != 0) state.openedFromNotification()
@@ -120,8 +123,6 @@ internal fun ConnectedScreens(
     val linkLists = rememberChannelLinkLists(session, state::workspaceEmojiIndex, state::setLinkEmojiDemand)
     val channelLinks = rememberChannelLinks(session, linkLists, openChannelLink)
     val env = platform.env
-    // 前回のテーマトピックを端末の控えから先に出し、取得を待たずにフォルダに分ける。
-    LaunchedEffect(state) { state.loadCachedThemeTopics() }
     LaunchedEffect(state, reconnects, env.online, env.visible) {
         if (env.online && env.visible) state.observeThemeTopics(reconnects)
     }
@@ -151,20 +152,20 @@ internal fun ConnectedScreens(
             dmSyncDelayed = true
         }
     }
-    val messageTable = if (channelId == null) null else remember(channelId) { session.repo.messages(channelId) }
-    val initialMessageSyncReady = messageTable?.initialSyncReady?.collectAsState()?.value == true
-    val messageSyncFailed = messageTable?.error?.collectAsState()?.value != null
-    val initialMessagePageFailed = messageTable?.initialPageFailed?.collectAsState()?.value == true
+    val messageTable = if (channelId == null) null else remember(session, channelId) { session.repo.messages(channelId) }
+    val initialMessageSyncReady = messageTable?.initialSyncReady?.collectChannelState()?.value == true
+    val messageSyncFailed = messageTable?.error?.collectChannelState()?.value != null
+    val initialMessagePageFailed = messageTable?.initialPageFailed?.collectChannelState()?.value == true
     LaunchedEffect(messageTable) {
         messageTable?.replicatedRows?.collect(state::reconcileOutgoing)
     }
-    if (channelId != null) DisposableEffect(channelId) { onDispose { session.repo.releaseChannel(channelId) } }
+    if (channelId != null) DisposableEffect(session, channelId) { onDispose { session.repo.releaseChannel(channelId) } }
     val rows = if (messageTable == null) emptyList() else {
-        val messages by messageTable.rows.collectAsState()
+        val messages by messageTable.rows.collectChannelState()
         messages
     }
     val pageStates = if (messageTable == null) emptyMap() else {
-        val states by messageTable.pageStates.collectAsState()
+        val states by messageTable.pageStates.collectChannelState()
         states
     }
     val context = androidx.compose.ui.platform.LocalContext.current.applicationContext
@@ -229,7 +230,7 @@ internal fun ConnectedScreens(
     val focusRequest = focusMessage?.let { env.path.substringAfter('?') }
     val mainPage = pageStates[PageScope.Main]
     val cachedMainPage = if (messageTable == null) null else {
-        val cached by messageTable.cachedMainPage.collectAsState()
+        val cached by messageTable.cachedMainPage.collectChannelState()
         cached
     }
     val visiblePage = mainPage?.takeIf { it.loaded } ?: cachedMainPage
@@ -242,7 +243,7 @@ internal fun ConnectedScreens(
         val scope = if (parent.isEmpty()) PageScope.Main else PageScope.Replies(parent)
         pageCovers(pageStates[scope]?.oldest, row.text("created_at"), focusMessage)
     }
-    val history = messageTable?.messageHistory?.collectAsState()?.value
+    val history = messageTable?.messageHistory?.collectChannelState()?.value
     val unreadWindow = history?.takeIf { it.isUnread }
     var unreadWindowVisit by remember(messageTable, env.path) { mutableStateOf<String?>(null) }
     fun openUnreadWindow() {
@@ -408,7 +409,7 @@ internal fun ConnectedScreens(
     }.map { it.text("id") }.toSet()
     val route = env.path.substringBefore('?')
     val emptyGeneration = remember { MutableStateFlow(0) }
-    val generation by (messageTable?.pageGeneration ?: emptyGeneration).collectAsState()
+    val generation by (messageTable?.pageGeneration ?: emptyGeneration).collectChannelState()
     val firstUnreadInWindow = remember(ordered, mainOldest, readBoundary, session.config.userId) {
         if (readBoundary == null) null else ordered.firstOrNull {
             it.text("parent_id").isEmpty() && it.text("user_id") != session.config.userId &&
@@ -877,8 +878,10 @@ internal fun ConnectedScreens(
     // スレッドは既定で通常入力欄を出し、返信送信で自動参加・アーカイブ自動再Openを行う（親が削除済み・投稿権限なし/管理者のみ投稿の非管理者は不可）。
     val canReplyInThread = threadCanReopen
     // チャンネル一覧は、チャンネル・メンバー・未読・ピン・スレッドが変わったときだけ作り直す（下書きの入力では作り直さない）。
-    val channelSections by remember(state, channels, usersById, memberships) {
-        derivedStateOf { state.channelSections(channels, usersById, memberships, includeSelfDmRow = true) }
+    val listedChannels by session.repo.channels.channelListRows.collectAsState()
+    val listedMembers by session.repo.members.channelListRows.collectAsState()
+    val channelSections by remember(state, listedChannels, usersById, listedMembers) {
+        derivedStateOf { state.channelSections(listedChannels, usersById, listedMembers, includeSelfDmRow = true) }
     }
     val conversationTitle = remember(state, channel, pendingDm, usersById, memberships, env.locale) {
         when {
@@ -1404,7 +1407,7 @@ internal fun ConnectedScreens(
                         unreadOnlyChannels = unreadOnlyChannels,
                         dispatch = dispatch,
                         language = env.locale, interaction = state.interaction.snapshot(), pageState = pageState, sidebar = sidebar,
-                        themeTopicFolderState = themeTopicFolderState,
+                        themeTopicFolderState = platform.folders.expansion,
                         homeScroll = homeTimeline to homeListScroll,
                         homeHeader = homeScroll.header(homeAccountKey, homeTimeline),
                         remoteAudioLevel = { phone.remoteAudioLevel },

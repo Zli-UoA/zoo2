@@ -129,7 +129,8 @@ class Session(
     fun cacheHomeDetail(key: String, rows: List<Row>) {
         homeTimelines.save("detail:$key", HomeTimelineSnapshot(rows, false, 0, 0, 0))
     }
-    internal val notificationContexts = mutableMapOf<String, Row>()
+    private val inboxState = lazy { NotificationInbox(this) }
+    val notificationInbox by inboxState
     internal val accountDetails = mutableMapOf<String, Row>()
     internal val homeComposerState by lazy {
         HomeComposerState(homePreferenceKey(this, "zoo-home-post-settings:v1:"))
@@ -658,6 +659,7 @@ class Session(
                 else "sidebar"
         }
         if (next.online && (reconnect || !old.online || (!old.visible && next.visible))) {
+            if (inboxState.isInitialized()) notificationInbox.reset()
             networkRevision++
             repo.refresh(reconnect = true, activeChannelId = channelId)
         }
@@ -1060,7 +1062,7 @@ class Session(
         toastController.close()
         if (preferenceState.isInitialized()) preferenceState.value.close()
         homeTimelines.clear()
-        notificationContexts.clear()
+        if (inboxState.isInitialized()) notificationInbox.close()
         accountDetails.clear()
         if (restoredBitmaps == null) bitmapCache.close()
         imageCache.close()
