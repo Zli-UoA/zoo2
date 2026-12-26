@@ -1,4 +1,6 @@
 //! RFC 8291 encrypted notification payloads with RFC 8292 VAPID authentication.
+mod read;
+pub use read::ReadPush;
 mod subscriptions;
 pub use subscriptions::{SubscriptionRequest, save_subscription, unsubscribe};
 pub mod fcm;
@@ -178,6 +180,7 @@ pub struct NotificationPayload {
 
 #[derive(Clone)]
 struct AndroidPreview {
+    message_at: Option<i64>,
     reaction: Option<String>,
     actor: String,
     channel: String,
@@ -470,7 +473,8 @@ async fn android_preview(
         SELECT json_build_object(
           'actor', COALESCE(NULLIF(u.display_name::text, ''), u.user_name),
           'channel', CASE WHEN c.is_dm THEN '' ELSE c.channel_name END,
-          'avatar_url', CASE WHEN NOT c.encrypted THEN u.avatar_url END,
+          'message_at', CASE WHEN $3 <> 'reaction' THEN (extract(epoch FROM m.created_at)*1000)::bigint END,
+          'avatar_url', CASE WHEN NOT c.encrypted AND NOT c.is_nsfw THEN u.avatar_url END,
           'image_id', CASE WHEN NOT c.encrypted AND NOT c.is_private AND NOT c.is_dm AND NOT c.is_nsfw
             AND $3 <> 'reaction' THEN (
               SELECT a.id FROM attachments a
@@ -487,6 +491,7 @@ async fn android_preview(
         &[notice.message_id.as_deref().unwrap_or_default(), &notice.actor_id, &notice.notification_type],
     ).await?.into_iter().next();
     Ok(row.map(|row| AndroidPreview {
+        message_at: row["message_at"].as_i64(),
         reaction: None,
         actor: row["actor"]
             .as_str()
@@ -617,10 +622,15 @@ impl Source<'_> {
         let row = self.allowed_in(&mut tx, sub).await?;
         let timer = std::time::Instant::now();
         if let Some(body) = android
-            && !row.as_ref().is_some_and(|r| r["reaction_allowed"] == true)
             && let Some(data) = body["message"]["data"].as_object_mut()
         {
-            data.remove("reaction");
+            if !row.as_ref().is_some_and(|r| r["reaction_allowed"] == true) {
+                data.remove("reaction");
+            }
+            if !row.as_ref().is_some_and(|r| r["media_allowed"] == true) {
+                data.remove("avatarUrl");
+                data.remove("imageId");
+            }
         }
         Ok(match row {
             None => (0, None),
@@ -666,6 +676,7 @@ impl Source<'_> {
         ]);
         let rows=apps::query(tx,"
             SELECT json_build_object('expires',CASE WHEN $6='start' THEN floor(extract(epoch FROM i.expires_at)) END,
+                'media_allowed',NOT c.encrypted AND NOT c.is_nsfw,
                 'reaction_allowed',n.notification_type='reaction' AND NOT c.encrypted AND NOT c.is_dm AND NOT c.is_nsfw,
                 'remaining',CASE WHEN $6='start' THEN extract(epoch FROM i.expires_at-clock_timestamp())
                     WHEN $6='event' THEN extract(epoch FROM n.created_at)+300-extract(epoch FROM clock_timestamp()) END)::text
@@ -684,7 +695,7 @@ impl Source<'_> {
                 SELECT 1 FROM channel_user WHERE user_id=u.id AND channel_id=c.id))
             AND ($6='end' OR NOT EXISTS(SELECT 1 FROM user_event_settings WHERE user_id=u.id AND dnd_until>now()))
             AND CASE WHEN $6='event' THEN (n.created_at+interval '5 minutes'>clock_timestamp() AT TIME ZONE 'UTC'
-                  AND NOT n.message_deleted
+                  AND NOT n.message_deleted AND NOT n.is_read
                   AND n.actor_id=$3 AND n.message_id IS NOT DISTINCT FROM NULLIF($5,'')
                   AND CASE WHEN n.notification_type IN ('mention','missed_call') THEN true
                            WHEN n.notification_type='channel_message' THEN s.notification_level='all'

@@ -151,6 +151,7 @@ const INSERT:&str="INSERT INTO notify_jobs(id,job)
    FROM push_subscriptions p
    WHERE p.user_id=j->>'recipient' AND j->>'kind'<>'test'
      AND CASE
+       WHEN j->>'kind'='read' THEN p.endpoint LIKE 'fcm:%'
        WHEN p.endpoint NOT LIKE 'fcm:%' THEN j->>'kind'<>'end' OR (p.p256dh IS NOT NULL AND p.auth_secret IS NOT NULL)
        WHEN j->>'kind'='event' THEN (SELECT n.notification_type<>'missed_call'
            FROM notification_events n WHERE n.id=j->>'id' AND n.user_id=p.user_id)
@@ -162,7 +163,7 @@ const INSERT:&str="INSERT INTO notify_jobs(id,job)
    SELECT a.id,a.environment,CASE WHEN j->>'kind'='test' THEN encode(sha256(convert_to(a.revocation_hash,'UTF8')),'hex')
      ELSE encode(sha256(convert_to(jsonb_build_array(a.revocation_hash,extract(epoch FROM a.created_at))::text,'UTF8')),'hex') END
    FROM apns_subscriptions a
-   WHERE a.user_id=j->>'recipient' AND j->>'kind'<>'end'
+   WHERE a.user_id=j->>'recipient' AND j->>'kind' NOT IN ('end','read')
      AND (j->>'kind'<>'test' OR a.id=j->>'device')
      AND (a.id=encode(sha256(('voip:'||a.environment||':'||a.device_token)::bytea),'hex'))=(j->>'kind'='start')
  ) d
@@ -170,7 +171,10 @@ const INSERT:&str="INSERT INTO notify_jobs(id,job)
    SELECT 1 FROM user_event_settings WHERE user_id=j->>'recipient' AND dnd_until>statement_timestamp()
  ) ON CONFLICT DO NOTHING";
 
-async fn insert(tx: &mut toasty::Transaction<'_>, rows: Vec<Value>) -> anyhow::Result<()> {
+pub(super) async fn insert(
+    tx: &mut toasty::Transaction<'_>,
+    rows: Vec<Value>,
+) -> anyhow::Result<()> {
     toasty::sql::statement(INSERT)
         .bind(serde_json::to_string(&rows)?)
         .exec(tx)
@@ -380,6 +384,7 @@ fn browser_payload(job: &Value, data: &Value) -> anyhow::Result<super::Notificat
         })
     };
     let android_preview = n.message_id.as_ref().map(|_| super::AndroidPreview {
+        message_at: data["message_at"].as_i64(),
         reaction: job["reaction"]
             .as_str()
             .filter(|_| data["reaction_allowed"] == true)
@@ -453,15 +458,26 @@ async fn prepare(
             )?)))
         }
         "fcm" => {
-            let payload = browser_payload(job, data)?;
-            if (job["kind"] == "start" && data["dm"] != true)
-                || !fcm::accepts_notification(text(data, "endpoint"), &payload.notification_type)
-            {
-                return Ok(None);
-            }
+            let body = if job["kind"] == "read" {
+                fcm::read_message(
+                    text(data, "read_endpoint"),
+                    text(data, "user"),
+                    &job["read"],
+                )?
+            } else {
+                let payload = browser_payload(job, data)?;
+                if (job["kind"] == "start" && data["dm"] != true)
+                    || !fcm::accepts_notification(
+                        text(data, "endpoint"),
+                        &payload.notification_type,
+                    )
+                {
+                    return Ok(None);
+                }
+                fcm::prepare_message(text(data, "endpoint"), text(data, "user"), &payload)?
+            };
             let config =
                 fcm::FcmConfig::from_env()?.ok_or_else(|| anyhow::anyhow!("FCM disabled"))?;
-            let body = fcm::prepare_message(text(data, "endpoint"), text(data, "user"), &payload)?;
             let access = config.access_token(client).await?;
             Ok(Some(Prepared::Android(config, access, body)))
         }

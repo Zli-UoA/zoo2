@@ -387,8 +387,9 @@ async fn mark_read(
     let sql = "INSERT INTO channel_read_states (user_id, channel_id, last_read_at)
         VALUES ($1, $2, $3::text::timestamp)
         ON CONFLICT (user_id, channel_id) DO UPDATE
-        SET last_read_at = GREATEST(channel_read_states.last_read_at, EXCLUDED.last_read_at)";
-    toasty::sql::statement(sql)
+        SET last_read_at = EXCLUDED.last_read_at
+        WHERE channel_read_states.last_read_at < EXCLUDED.last_read_at";
+    let advanced = toasty::sql::statement(sql)
         .bind(actor.id.as_str())
         .bind(channel_id.as_str())
         .bind(message.created_at.to_string())
@@ -398,7 +399,24 @@ async fn mark_read(
         .await?
         .pop()
         .ok_or_else(|| AppError::NotFound("Channel not found".into()))?;
+    let read_push = if advanced > 0 {
+        Some(
+            citadel_notify::push::ReadPush::channel(
+                &mut tx,
+                &actor.id,
+                &channel_id,
+                &message.id,
+                message.created_at,
+            )
+            .await?,
+        )
+    } else {
+        None
+    };
     let txid = get_current_txid(&mut tx).await?;
     tx.commit().await?;
+    if let Some(push) = read_push {
+        push.dispatch(db);
+    }
     Ok(Json(ApiResponse::new(result, txid)))
 }

@@ -175,6 +175,7 @@ async fn mark_notification_read(
         None
     };
     tx.commit().await?;
+    result.read_push.dispatch(db);
 
     Ok(Json(ApiResponse::new(
         NotificationResponse::from(updated),
@@ -205,6 +206,7 @@ async fn mark_selected_notifications_read(
         None
     };
     tx.commit().await?;
+    result.read_push.dispatch(db);
     Ok(Json(ApiResponse::new(
         ReadAllResponse { updated_count },
         txid,
@@ -257,6 +259,7 @@ async fn mark_all_notifications_read(
         None
     };
     tx.commit().await?;
+    result.read_push.dispatch(db);
 
     Ok(Json(ApiResponse::new(
         ReadAllResponse { updated_count },

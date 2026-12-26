@@ -363,3 +363,52 @@ async fn electric_stream_reads_the_common_store_without_changing_the_client_row_
     electric.verify().await;
     Ok(())
 }
+
+#[tokio::test]
+#[ignore = "Isolated PostgreSQL with ZOO_NOTIFY_MODE=dedicated"]
+async fn android_read_jobs_follow_committed_changes_only() -> anyhow::Result<()> {
+    assert!(citadel_notify::push::worker::dedicated());
+    let (app, mut db, owner, actor, channel, message) = setup().await?;
+    let local = channel_notice(&mut db, &owner, &actor, &channel, &message).await?;
+    let remote = remote_notice(&mut db, &owner).await?;
+    sql(&mut db,"INSERT INTO push_subscriptions(id,user_id,endpoint,created_at) VALUES($1,$1,'fcm:device:'||$1,now()),('web-'||$1,$1,'https://example.invalid/'||$1,now()) RETURNING to_json(id)::text", &[&owner]).await?;
+    for _ in 0..2 {
+        let (status, _) = call(
+            &app,
+            "POST",
+            "/api/notifications/read",
+            &owner,
+            json!({"ids":[local,remote]}),
+        )
+        .await?;
+        assert_eq!(status, StatusCode::OK);
+        let (status, _) = call(
+            &app,
+            "POST",
+            &format!("/api/channels/{channel}/read-state"),
+            &owner,
+            json!({"message_id":message}),
+        )
+        .await?;
+        assert_eq!(status, StatusCode::OK);
+    }
+    let jobs = sql(
+        &mut db,
+        "SELECT job::text FROM notify_jobs WHERE job->>'recipient'=$1",
+        &[&owner],
+    )
+    .await?;
+    assert_eq!(jobs.len(), 2);
+    assert!(
+        jobs.iter()
+            .all(|j| j["kind"] == "read" && j["provider"] == "fcm" && j["device"] == owner)
+    );
+    assert!(
+        jobs.iter()
+            .any(|j| j["read"] == json!({"notificationIds":local}))
+    );
+    assert!(jobs.iter().any(|j| j["read"]["channelId"] == channel
+        && j["read"]["messageId"] == message
+        && j["read"]["readThrough"].is_string()));
+    Ok(())
+}

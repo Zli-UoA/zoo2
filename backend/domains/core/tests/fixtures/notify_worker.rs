@@ -58,3 +58,9 @@ pub const INSERT_SWEEP_TEST_USER: &str =
     "INSERT INTO users(id,user_name,display_name) VALUES($1,$1,'sweep')";
 #[allow(dead_code)]
 pub const DELETE_TEST_CHANNEL: &str = "DELETE FROM channels WHERE id=$1";
+
+#[allow(dead_code)]
+pub const SET_TEST_AVATAR: &str =
+    "UPDATE users SET avatar_url='https://example.org/avatar' WHERE id=$1";
+#[allow(dead_code)]
+pub const MARK_TEST_CHANNEL_SENSITIVE: &str = "UPDATE channels SET is_nsfw=true WHERE id=$1";

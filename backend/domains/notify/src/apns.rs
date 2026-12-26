@@ -306,7 +306,8 @@ async fn authorized_payload(
          LEFT JOIN messages m ON m.id=$5 AND m.channel_id=c.id AND m.deleted_at IS NULL
          LEFT JOIN users actor ON actor.id=$7
          WHERE s.id=$1 AND s.revocation_hash=$2 AND s.user_id=$3 AND NOT u.is_deactivated
-           AND ($4::text IS NULL OR (c.id IS NOT NULL AND c.deleted_at IS NULL AND actor.id IS NOT NULL
+           AND ($4::text IS NULL OR (EXISTS(SELECT 1 FROM notification_events n WHERE n.id=$8 AND n.user_id=u.id AND NOT n.is_read)
+           AND c.id IS NOT NULL AND c.deleted_at IS NULL AND actor.id IS NOT NULL
            AND (NOT c.is_private AND NOT c.is_dm AND NOT u.is_guest OR EXISTS(
                SELECT 1 FROM channel_user WHERE user_id=u.id AND channel_id=c.id))
            AND CASE WHEN $6 IN ('mention','missed_call') THEN true
@@ -322,6 +323,7 @@ async fn authorized_payload(
     .bind_typed(notification.and_then(|n| n.message_id.as_deref()), toasty::schema::db::Type::Text)
     .bind(notification.map_or("", |n| n.notification_type.as_str()))
     .bind_typed(notification.map(|n| n.actor_id.as_str()), toasty::schema::db::Type::Text)
+    .bind(event.id())
     .exec(db).await?;
     let Some(row) = rows.first() else {
         return Ok(None);
@@ -685,6 +687,7 @@ mod tests {
             is_read: false,
             created_at: crate::models::now_utc_millis(),
         };
+        crate::insert_channel_notifications(&mut tx, &[json!(notification)]).await?;
         assert!(!can_deliver(&mut tx, &sub, Some(&notification)).await?);
         core_fixture::join_channel(&mut tx, user.as_str(), channel.as_str()).await?;
         assert!(can_deliver(&mut tx, &sub, Some(&notification)).await?);
