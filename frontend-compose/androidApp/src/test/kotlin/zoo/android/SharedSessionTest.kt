@@ -50,7 +50,8 @@ class SharedSessionTest {
             "connected"
         }
         fun staleLogin() = sessions.login(form, { saved = "" }) { error("Unexpected browser launch") }
-        assertFailsWith<CancellationException> { staleLogin() }
+        val busy = assertFailsWith<LoginFailure> { staleLogin() }
+        assertEquals("android.login.store.inProgress", loginErrorText(busy, LoginText { key, _ -> key }))
         assertEquals("connected", result.await())
         assertEquals("connected", otherWindow.await())
         assertFailsWith<CancellationException> { staleLogin() }

@@ -34,7 +34,10 @@ internal class SharedSession<T : Any>(
 
     /** A sign-in form may predate a login in a different window. Check before touching the store. */
     fun login(expected: Long, reset: () -> Unit, open: suspend (RestoreProgress) -> T): Deferred<T?> {
-        if (expected != generation || entry != null) throw CancellationException("Login superseded")
+        if (expected != generation) throw CancellationException("Login superseded")
+        if (entry != null) throw LoginFailure("別の画面でログイン中です。その画面でログインを完了してください。") {
+            it.t("android.login.store.inProgress")
+        }
         reset()
         return acquire(open).second
     }
