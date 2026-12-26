@@ -73,6 +73,19 @@ class StartupHomeTest {
     }
 
     @Test
+    fun attachmentOnlyParentCountsMediaOnceEvenWhenLinkedToAChannel() {
+        val mapper = TimelineEntryMapper("https://zoo.example", "user", { "" }, { "" }, mediaName = testMediaName)
+        fun count(attachments: JsonArray) = mapper.entry(obj(
+            "id" to "reply", "visibility" to "public", "parent_id" to "root",
+            "parent" to obj("id" to "root", "content" to "", "attachments" to attachments,
+                "media" to JsonArray(listOf(obj("url" to "/api/home/images/image")))),
+        ), emptyMap()).replyTo?.attachmentCount
+
+        assertEquals(1, count(JsonArray(emptyList())))
+        assertEquals(2, count(JsonArray(listOf(obj("id" to "image"), obj("id" to "pdf")))))
+    }
+
+    @Test
     fun remoteQuoteKeepsItsPostIdAndUsesTheSameAuthorEmojiAsTheOriginal() {
         val uri = "https://social.example/notes/original"
         val imageId = "a".repeat(64)

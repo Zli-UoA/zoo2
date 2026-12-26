@@ -131,6 +131,7 @@ enum class EntryOperation { Forward, Edit, Delete, React, Repost, QuoteRenote, A
 
 data class ReplyPreview(
     val id: String, val author: String? = null, val body: String = "",
+    val attachmentCount: Int = 0,
     val emoji: Map<String, TimelineMedia> = emptyMap(),
 )
 
@@ -1907,6 +1908,10 @@ private fun ReplyContext(parent: ReplyPreview, colors: AndroidColors, open: () -
         if (parent.body.isNotBlank()) {
             EntryBody(parent.body, colors.secondary, entryTextSize, parent.emoji,
                 maxLines = ReplyDesign.previewLines, links = false, mentionColors = colors)
+        } else if (parent.attachmentCount > 0) {
+            val count = parent.attachmentCount.toString()
+            Text(androidLabel("channelLink.attachments", "添付ファイル $count 件", "count" to count),
+                color = colors.secondary, fontSize = entryTextSize)
         }
     }
 }

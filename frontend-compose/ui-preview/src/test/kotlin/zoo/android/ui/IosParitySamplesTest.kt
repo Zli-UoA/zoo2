@@ -68,6 +68,24 @@ class IosParitySamplesTest {
     }
 
     @Test
+    fun profileOpensTheParentFromItsAttachmentCount() {
+        val actions = mutableListOf<AndroidUiAction>()
+        val reply = messages.last().copy(replyTo = ReplyPreview("m1", "みずき", attachmentCount = 2))
+        var dark by mutableStateOf(false)
+        ui.setContent {
+            AndroidScreens(AndroidScreen.Profile("なぎ", "", listOf(reply)), dark, true,
+                dispatch = { actions += it }, language = "ja") { _, _ -> }
+        }
+        val count = ui.onNodeWithText("添付ファイル 2 件")
+        count.assertIsDisplayed()
+        capture("profile-reply-attachments-light")
+        ui.runOnIdle { dark = true }
+        capture("profile-reply-attachments-dark")
+        count.performTouchInput { click() }
+        ui.runOnIdle { assertEquals(listOf(AndroidUiAction.OpenPost("m1")), actions.filterIsInstance<AndroidUiAction.OpenPost>()) }
+    }
+
+    @Test
     fun replyCountOpensTheParentThread() {
         val actions = mutableListOf<AndroidUiAction>()
         var dark by mutableStateOf(false)

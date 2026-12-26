@@ -173,7 +173,9 @@ internal class TimelineEntryMapper(
         }
         val name = parent.text("display_name").ifBlank { parent.text("user_name") }
         val body = parent.text("content")
-        return ReplyPreview(id, name, body, displayEmoji(parent, parent, body, isPost = true))
+        // チャンネル連携投稿では同じ画像が attachments と media の両方に入る。
+        val attachmentCount = parent.array("attachments").size.takeIf { it > 0 } ?: parent.array("media").size
+        return ReplyPreview(id, name, body, attachmentCount, displayEmoji(parent, parent, body, isPost = true))
     }
 
     private fun postAuthor(post: Row, name: String = post.text("display_name")): Row? =
