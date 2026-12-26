@@ -63,6 +63,7 @@ internal fun cancelReadNotifications(context: Context, user: String, binding: St
     for (group in affected - remaining) {
         if (group.startsWith(prefix)) manager.cancel("${prefix}group:${group.removePrefix(prefix)}", 0)
     }
+    for (group in affected.intersect(remaining)) refreshPushSummary(context, user, group, removed)
     if (removed.isNotEmpty()) AndroidNotifications.active?.dismissRead(user, binding, removed)
 }
 
@@ -75,7 +76,7 @@ internal class AndroidNotifications(
     private val manager = context.getSystemService(NotificationManager::class.java)
     private val token = java.util.UUID.randomUUID().toString()
     private val inbox = NotificationInbox()
-    private val push = PushBinding(activity)
+    private val push = PushBinding(context)
 
     private fun Row.alreadyRead(): Boolean = rootAt()?.let {
         push.alreadyRead(app.config.apiBaseUrl, app.config.userId, text("channel_id"), it)
@@ -453,17 +454,15 @@ internal class AndroidNotifications(
                 .thenBy { it.text("id") })
             val latest = ordered.last()
             val title = conversationName(latest) ?: notificationActor(latest)
-            val style = Notification.InboxStyle().setBigContentTitle(title)
-            ordered.takeLast(5).forEach { item ->
+            val lines = ordered.takeLast(5).map { item ->
                 val text = notificationBody(item) { key, actor -> app.t(key, "actor" to actor) }
                 val label = if (isSensitive(item)) "" else labels[notificationTag(app.config.userId, item.text("id"))]
-                style.addLine("${notificationSender(item, label)}: $text")
+                "${notificationSender(item, label)}: $text"
             }
             val summary = messageNotification(context, "zoo.${notificationChannel(latest)}", latest, summary = true)
-                .setContentTitle(title).setNumber(rows.size).setStyle(style)
-                .setContentIntent(PendingIntent.getActivity(context, 0, destination(latest),
-                    PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE))
-                .setGroup("zoo:${app.config.userId}:$group").setGroupSummary(true)
+                .conversationSummary("zoo:${app.config.userId}:$group", title, rows.size, lines,
+                    PendingIntent.getActivity(context, 0, destination(latest),
+                        PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE))
                 .setDeleteIntent(action(group, "dismissGroup"))
                 .build()
             try {
@@ -483,7 +482,7 @@ internal class AndroidNotifications(
     // FCM callbacks run off the main thread. Keep image refreshes from posting a removed row again.
     fun dismissRead(user: String, binding: String, ids: Set<String>) {
         app.scope.launch {
-            if (closed || user != app.config.userId || !PushBinding(activity).matches(binding, user)) return@launch
+            if (closed || user != app.config.userId || !PushBinding(context).matches(binding, user)) return@launch
             ids.filter { it in shown }.forEach { dismiss(it, refreshSummary = false) }
             updateSummaries()
         }

@@ -59,7 +59,10 @@ class AndroidPushTest {
         ), sentTime = 3000)
         val child = manager.activeNotifications.first().notification
         val summary = child.group.replaceFirst("zoo:$user:", "zoo:$user:group:")
-        manager.notify(summary, 0, Notification.Builder.recoverBuilder(context, child).setGroupSummary(true).build())
+        val grouped = manager.activeNotifications.single { it.tag == summary }.notification
+        assertEquals(2, grouped.number)
+        assertEquals(2, grouped.extras.getCharSequenceArray(Notification.EXTRA_TEXT_LINES)?.size)
+        assertNull(grouped.publicVersion.extras.getCharSequenceArray(Notification.EXTRA_TEXT_LINES))
         manager.notify("zoo:$user:call:$id", 604, child)
         val read = mapOf("notificationType" to "notification_read", "userId" to user, "binding" to binding)
         val selected = read + ("notificationIds" to second)
@@ -131,6 +134,7 @@ class AndroidPushTest {
             manager.cancelAll()
             showPushNotification(context, data(binding) + mapOf(
                 "notificationType" to kind, "actor" to "Alice", "channelName" to "開発", "body" to "10時に集合",
+                "channelId" to channel, "senderId" to "stable",
             ), sentTime = 1700000000000L)
             val notice = manager.activeNotifications.single().notification
             assertEquals(icon, notice.smallIcon.resId)
@@ -141,6 +145,7 @@ class AndroidPushTest {
             assertTrue(style.isGroupConversation)
             assertEquals("#開発", style.conversationTitle.toString())
             assertEquals("Alice", style.messages.single().senderPerson?.name.toString())
+            assertEquals("stable", style.messages.single().senderPerson?.key)
             assertEquals("10時に集合", style.messages.single().text.toString())
             assertEquals("/channels/$channel?message=$message", shadowOf(notice.contentIntent).savedIntent.getStringExtra("path"))
         }

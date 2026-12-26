@@ -158,3 +158,16 @@ internal fun notificationStyle(row: Row, body: String, self: String, avatar: Bit
     }
     return style
 }
+
+internal fun Notification.Builder.conversationSummary(
+    group: String,
+    title: String,
+    count: Int,
+    lines: List<String>,
+    destination: android.app.PendingIntent,
+): Notification.Builder {
+    val style = Notification.InboxStyle().setBigContentTitle(title)
+    lines.takeLast(5).forEach { style.addLine(it) }
+    return setContentTitle(title).setNumber(count).setStyle(style)
+        .setContentIntent(destination).setGroup(group).setGroupSummary(true)
+}

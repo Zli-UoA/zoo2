@@ -510,7 +510,9 @@ internal fun showPushNotification(
         val encrypted = "e2ee" in data || decryptedBody != null
         val row = obj(
             "notification_type" to kind,
-            "actor_id" to actor,
+            "actor_id" to (data["senderId"]?.takeIf {
+                !encrypted && data["channelId"] == channelId && it.isNotBlank() && it.length <= 128
+            } ?: actor),
             "channel_id" to channelId,
             "created_at" to java.time.Instant.ofEpochMilli(timestamp).toString(),
             "reaction" to data["reaction"]?.takeUnless { encrypted }?.take(512),
@@ -576,6 +578,9 @@ internal fun showPushNotification(
                 .setExtras(Bundle().apply {
                     rootAt?.let { readRoot(channelId, path.substringAfter("?message=", ""), it) }
                     putString(PUSH_RENDER, render)
+                    putString(PUSH_TITLE, conversationName(row) ?: notificationActor(row))
+                    putString(PUSH_LINE, "${notificationSender(row, reaction)}: $body")
+                    putString(PUSH_KIND, kind)
                     reaction?.let { putString(REACTION_LABEL, it) }
                     decryptedBody?.let { putString(PUSH_DECRYPTED_BODY, it) }
                 })
@@ -584,6 +589,7 @@ internal fun showPushNotification(
         }
         try {
             manager.notify(tag, 0, posted.build(null, null))
+            refreshPushSummary(context, user, "zoo:$user:$group")
             posted
         } catch (_: SecurityException) { null }
     }
@@ -627,4 +633,35 @@ internal suspend fun enrichPushNotification(
             replacement.extras.getString(PUSH_DECRYPTED_BODY) == null) return@synchronized
         try { manager.notify(posted.tag, 0, replacement) } catch (_: SecurityException) { }
     }
+}
+
+private const val PUSH_TITLE = "zoo.push.title"
+private const val PUSH_LINE = "zoo.push.line"
+private const val PUSH_KIND = "zoo.push.kind"
+
+// Reconstruct from OS-owned children after process death. Never copy actions or media to the summary.
+internal fun refreshPushSummary(context: Context, user: String, group: String, excluded: Set<String> = emptySet()) {
+    val prefix = "zoo:$user:"
+    if (!group.startsWith(prefix)) return
+    val tag = "${prefix}group:${group.removePrefix(prefix)}"
+    val manager = context.getSystemService(NotificationManager::class.java)
+    val active = manager.activeNotifications.filter { it.id == 0 && it.notification.group == group }
+    val children = active.filter {
+        it.tag?.startsWith(prefix) == true && isCanonicalUuid(it.tag.removePrefix(prefix)) &&
+            it.tag.removePrefix(prefix) !in excluded
+    }.sortedWith(compareBy({ it.notification.`when` }, { it.tag }))
+    val existing = active.any { it.tag == tag }
+    if (children.isEmpty()) {
+        if (existing) manager.cancel(tag, 0)
+        return
+    }
+    if (children.size == 1 && !existing) return
+    val latest = children.last().notification
+    val title = latest.extras.getString(PUSH_TITLE) ?: return
+    val lines = children.takeLast(5).mapNotNull { it.notification.extras.getString(PUSH_LINE) }
+    val row = obj("notification_type" to latest.extras.getString(PUSH_KIND))
+    val summary = messageNotification(context, latest.channelId, row, summary = true)
+        .setWhen(latest.`when`)
+        .conversationSummary(group, title, children.size, lines, latest.contentIntent).build()
+    try { manager.notify(tag, 0, summary) } catch (_: SecurityException) { }
 }
