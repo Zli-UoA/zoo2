@@ -1237,6 +1237,24 @@ class AndroidSamplesTest {
     }
 
     @Test
+    @Config(qualifiers = "ja-rJP-w760dp-h480dp-land-xhdpi")
+    fun wideConversationBubbleKeepsOnlyTheConversation() {
+        var dark by mutableStateOf(false)
+        val messages = listOf(TimelineItem("1", "はる", "明日の展示は10時からです。", "10:00"))
+        ui.setContent {
+            CompositionLocalProvider(LocalConversationWindow provides true) {
+                AndroidScreens(AndroidScreen.Conversation("dev", "開発", "", messages, InputState()),
+                    dark, true, dispatch = {}, language = "ja") { _, _ -> }
+            }
+        }
+        ui.onNodeWithTag("navigation-rail").assertDoesNotExist()
+        ui.onNodeWithText("明日の展示は10時からです。").assertIsDisplayed()
+        capture("os-conversation-bubble-light")
+        ui.runOnIdle { dark = true }
+        capture("os-conversation-bubble-dark")
+    }
+
+    @Test
     fun capturesConversationCardsAttachmentsAndMentions() {
         var dark by mutableStateOf(false)
         val actions = mutableListOf<EntryOperation>()
