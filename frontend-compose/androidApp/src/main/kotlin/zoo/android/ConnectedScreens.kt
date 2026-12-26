@@ -383,6 +383,11 @@ internal fun ConnectedScreens(
     val mentionUsernames = remember(users) { users.map { it.text("user_name") }.toSet() }
     val posts = state.home.posts.map { state.entry(it, usersById) }
     val encrypted = channel?.let { session.isEncryptedChannel(it.text("id")) } == true
+    val notificationLevel = channelId?.let { channelNotificationLevel(notificationSettings, it) }
+    val memberCount = if (channel != null && (channelMembers.isNotEmpty() || !membershipsLoading && syncedChannel != null)) {
+        session.tCount("android.channel.memberCount", channelMembers.size)
+    } else null
+    val channelDetails = channel?.let { state.channelHeaderDetails(it, member, encrypted, notificationLevel, memberCount) }
     var focusFailed by remember(messageTable, env.path) { mutableStateOf(false) }
     val unreadVisit = navigation.current.rememberUnreadVisit(messageTable)
     val linkedMessage = remember(env.path) { focusMessageId(env.path) }?.takeIf {
@@ -976,8 +981,9 @@ internal fun ConnectedScreens(
             state.overlay == "profile" -> state.closeProfile()
             state.overlay == "thread-members" -> state.overlay = "thread-settings"
             state.overlay == "thread-settings" -> state.overlay = null
-            state.overlay in setOf("members", "rename", "archive", "unarchive") -> state.overlay = "channel-settings"
-            state.overlay == "add-member" -> state.overlay = "members"
+            state.overlay == "members" -> state.overlay = state.memberReturnOverlay
+            state.overlay in setOf("archive", "unarchive") -> state.overlay = "channel-settings"
+            state.overlay == "add-member" -> state.overlay = "members".takeIf { state.memberReturnOverlay != null }
             state.overlay != null -> state.overlay = settingsParent(state.overlay)
             state.collapseInput(channelId, currentThread) -> Unit
             else -> navigation.backFromContent(focusParent, state::backInHistory, background)
@@ -1049,6 +1055,13 @@ internal fun ConnectedScreens(
         canTranslate = canTranslate)
     val canCallConversation = channel != null && navigation.conversation == null && !channel.present("archive_at") &&
         env.online && call == null && !encrypted && (!channel.isDmChannel() || member)
+    fun channelSettingsScreen(row: Row, notificationsOnly: Boolean) = AndroidScreen.ChannelSettings(
+        conversationTitle,
+        state.channelSettings(row, member, encrypted, notificationLevel, channelMembers, usersById,
+            memberCount, notificationsOnly),
+        row.text("id"), notificationsOnly = notificationsOnly,
+    )
+
     fun channelList() = AndroidScreen.Channels(
         channelSections, moreThreads = state.joinedThreads.hasMore,
         threadsFailed = state.joinedThreads.error, threadsLoading = state.joinedThreads.loading,
@@ -1058,13 +1071,15 @@ internal fun ConnectedScreens(
     fun backPreview(): AndroidScreen? {
         val overlay = state.overlay
         if (overlay in setOf("post", "profile") && !state.returnsToBaseScreen) return null
-        if (overlay in setOf("thread-members", "members", "rename", "add-member", "edit-entry")) return null
+        if (overlay in setOf("thread-members", "members", "add-member", "edit-entry")) return null
         if (currentThread != null && (overlay != null || channel == null)) return null
         if (channel != null && (currentThread != null || overlay != null)) {
-            if (!canPreviewLiveConversation(focusWindow?.scope, unreadVisit.id != null)) return null
-            return AndroidScreen.Conversation(channelId.orEmpty(), conversationTitle, channel.text("description"),
-                conversationMessages, conversationInput(), lockedTitle = channel.isDmChannel() && encrypted,
-                canCall = canCallConversation)
+            return channelBackPreview(overlay, settings = { channelSettingsScreen(channel, false) }) {
+                if (!canPreviewLiveConversation(focusWindow?.scope, unreadVisit.id != null)) null
+                else AndroidScreen.Conversation(channelId.orEmpty(), conversationTitle, channel.text("description"),
+                    conversationMessages, conversationInput(), lockedTitle = channel.isDmChannel() && encrypted,
+                    canCall = canCallConversation, channelDetails = checkNotNull(channelDetails))
+            }
         }
         if (overlay == null && navigation.current.origin?.overlay != null) return null
         val path = if (overlay != null) env.path else navigation.previous?.path ?: return null
@@ -1150,21 +1165,16 @@ internal fun ConnectedScreens(
             },
             parent = TopPage.Settings,
         )
-        state.overlay == "create" || state.overlay == "rename" -> AndroidScreen.EditChannel(
-            if (state.overlay == "create") session.t("channels.createTitle") else session.t("channels.editTitle"),
-            state.channelName, state.channelDescription,
-            if (state.overlay == "create") session.t("android.channel.create") else session.t("common.save"),
-            env.online && state.channelName.isNotBlank() && !state.saving, creating = state.overlay == "create",
-            privateChannel = state.channelPrivate.takeUnless { state.overlay == "rename" && encrypted },
-            saveError = state.channelSaveError,
-            sensitive = state.channelSensitive,
-            encrypted = state.channelEncrypted.takeIf { state.overlay == "create" && state.channelPrivate },
+        state.overlay == "channel-info" && channel != null ->
+            state.channelInformation(channel, conversationTitle, encrypted, env.online)
+        state.overlay == "create" -> AndroidScreen.EditChannel(
+            session.t("channels.createTitle"), state.channelName, state.channelDescription, session.t("android.channel.create"),
+            env.online && state.channelName.isNotBlank() && !state.saving, creating = true,
+            privateChannel = state.channelPrivate, saveError = state.channelSaveError,
+            sensitive = state.channelSensitive, encrypted = state.channelEncrypted.takeIf { state.channelPrivate },
         )
-        state.overlay in setOf("channel-settings", "archive", "unarchive") && channel != null -> AndroidScreen.ChannelSettings(
-            conversationTitle,
-            state.channelSettings(channel, member, encrypted,
-                channelNotificationLevel(notificationSettings, channel.text("id")), channelMembers, usersById),
-            channel.text("id"))
+        state.overlay in setOf("channel-settings", "channel-notifications", "channel-notification-settings", "archive", "unarchive") && channel != null ->
+            channelSettingsScreen(channel, state.overlay in setOf("channel-notifications", "channel-notification-settings"))
         state.overlay == "new-post" -> {
             val syncedChannels by session.repo.channels.synchronizedRows.collectAsState()
             val syncedMembers by session.repo.members.synchronizedRows.collectAsState()
@@ -1257,7 +1267,7 @@ internal fun ConnectedScreens(
         channel != null -> AndroidScreen.Conversation(channelId.orEmpty(), conversationTitle, channel.text("description"),
             conversationMessages, conversationInput(),
             lockedTitle = channel.isDmChannel() && encrypted,
-            canCall = canCallConversation,
+            canCall = canCallConversation, channelDetails = checkNotNull(channelDetails),
             focusMessage = if (viewingUnreadWindow) unreadWindow?.targetId else focusMessage,
             // 未読の先頭が削除されても、次のページで同じ移動要求をやり直さない。
             focusRequest = if (viewingUnreadWindow) "unread:${unreadVisit.id}" else focusRequest,
@@ -1873,6 +1883,13 @@ internal fun NavigationHistory.backFromContent(
         backInHistory() == null -> background()
     }
 }
+
+// 通知は設定と会話の両方から開ける。戻る確定時と同じ親画面を使う。
+internal fun channelBackPreview(
+    overlay: String?,
+    settings: () -> AndroidScreen.ChannelSettings,
+    conversation: () -> AndroidScreen.Conversation?,
+): AndroidScreen? = if (settingsParent(overlay) == "channel-settings") settings() else conversation()
 
 // 履歴を開いたスレッドやその上の設定では、通常の会話と表示範囲が異なる。
 internal fun canPreviewLiveConversation(focusScope: PageScope?, fromUnreadWindow: Boolean): Boolean =

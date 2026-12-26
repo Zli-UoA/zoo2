@@ -330,6 +330,7 @@ sealed interface AndroidScreen {
         val onUnreadPositioned: (() -> Unit)? = null,
         val noticeReads: MessageNoticeReads? = null,
         val onReadThrough: ((String?) -> Unit)? = null,
+        val channelDetails: ChannelHeaderDetails = ChannelHeaderDetails(),
     ) : AndroidScreen
     data class Thread(
         val channelName: String, val root: TimelineItem, val replies: List<TimelineItem>, val input: TimelineInput,
@@ -360,7 +361,12 @@ sealed interface AndroidScreen {
         val parent: TopPage = TopPage.Home,
         val noticeReads: MessageNoticeReads? = null,
     ) : AndroidScreen
-    data class ChannelSettings(val channel: String, val groups: List<SettingsGroup>, val id: String = channel) : AndroidScreen
+    data class ChannelSettings(
+        val channel: String,
+        val groups: List<SettingsGroup>,
+        val id: String = channel,
+        val notificationsOnly: Boolean = false,
+    ) : AndroidScreen
     /** [parent] はレールで選択中にするタブ（スレッド設定はチャンネルから開く）。 */
     data class SettingsDetail(val title: String, val groups: List<SettingsGroup>, val parent: TopPage = TopPage.Settings,
         val editTabs: Boolean = false,
@@ -392,6 +398,7 @@ sealed interface AndroidScreen {
         val notice: String? = null,
         /** レールで選ぶ親のタブ。公開プロフィールの編集は設定から開くので [TopPage.Settings]。 */
         val parent: TopPage = TopPage.Channels,
+        val channelDetails: SettingsGroup? = null,
     ) : AndroidScreen
     data class Directory(
         val title: String, val query: String, val results: List<SelectionItem>,
@@ -465,7 +472,7 @@ sealed interface AndroidUiAction {
     data class SelectInput(val range: TextRange) : AndroidUiAction
     data class ViewedNotification(val id: String) : AndroidUiAction
     data class OpenChannel(val id: String) : AndroidUiAction
-    data class OpenChannelSettings(val id: String) : AndroidUiAction
+    data class OpenChannelSettings(val id: String, val destination: ChannelDestination = ChannelDestination.Settings) : AndroidUiAction
     data class OpenPost(val id: String) : AndroidUiAction
     data object RetryPost : AndroidUiAction
     data object OpenPostOriginal : AndroidUiAction
@@ -844,7 +851,8 @@ private fun Transition<State<AndroidScreen>>.animateChatLayer(depth: Int, releas
     }
 
 private fun AndroidScreen.isDetailOf(parent: AndroidScreen): Boolean = when (this) {
-    is AndroidScreen.ChannelSettings -> parent is AndroidScreen.Conversation
+    is AndroidScreen.ChannelSettings -> parent is AndroidScreen.Conversation ||
+        (notificationsOnly && parent is AndroidScreen.ChannelSettings && !parent.notificationsOnly && parent.id == id)
     is AndroidScreen.EditChannel -> parent is AndroidScreen.ChannelSettings || parent is AndroidScreen.Channels ||
         (parent is AndroidScreen.SettingsDetail && parent.settingsId == "account")
     is AndroidScreen.SettingsDetail -> parent is AndroidScreen.Settings || parent is AndroidScreen.ChannelSettings ||
@@ -861,7 +869,7 @@ private fun AndroidScreen.routeKey(): String = when (this) {
     is AndroidScreen.Thread -> "thread:${root.id}"
     is AndroidScreen.Post -> "post:${root.id}"
     is AndroidScreen.Profile -> if (postsPending && posts.isEmpty()) "profile-loading:$id" else "profile:$id"
-    is AndroidScreen.ChannelSettings -> "channel-settings:$id"
+    is AndroidScreen.ChannelSettings -> if (notificationsOnly) "channel-notifications:$id" else "channel-settings:$id"
     is AndroidScreen.SettingsDetail -> "settings-detail:${settingsId ?: title}"
     is AndroidScreen.Directory -> "directory:$title:${scopeId.orEmpty()}"
     else -> this::class.simpleName.orEmpty()
@@ -1006,7 +1014,11 @@ private fun RenderAndroidScreen(
                 if (screen.editTabs) NavigationTabSettings(colors, scroll, viewport) { dispatch(AndroidUiAction.SaveTabs(it)) }
                 screen.microphoneTest?.invoke(colors)
             }
-            is AndroidScreen.ChannelSettings -> SettingsPage(screen.groups, colors, openSetting, toggle, screen.channel, back)
+            is AndroidScreen.ChannelSettings -> SettingsPage(
+                screen.groups, colors, openSetting, toggle,
+                if (screen.notificationsOnly) androidLabel("notifications.title", "通知") else screen.channel,
+                back,
+            )
             is AndroidScreen.EditChannel -> ChannelEditorPage(screen, colors, dispatch)
             is AndroidScreen.Directory -> DirectoryPage(
                 screen.title, screen.query, screen.results, colors, back,
@@ -1084,7 +1096,7 @@ private fun RenderAndroidScreen(
         allowRail = !LocalConversationWindow.current && screen !is AndroidScreen.Call && screen !is AndroidScreen.SignIn,
         tintedHeader = screen !is AndroidScreen.Profile && screen !is AndroidScreen.Call,
         settingsSurface = screen is AndroidScreen.Settings || screen is AndroidScreen.SettingsDetail ||
-            screen is AndroidScreen.ChannelSettings || (screen is AndroidScreen.EditChannel && screen.parent == TopPage.Settings),
+            screen is AndroidScreen.ChannelSettings || (screen is AndroidScreen.EditChannel && (screen.parent == TopPage.Settings || screen.channelDetails != null)),
         homeHeader = homeHeader.takeIf { screen is AndroidScreen.Home }, screen = body)
 }
 
@@ -1460,11 +1472,7 @@ fun ColumnScope.ConversationPage(
     val density = LocalDensity.current
     val active = LocalPageActive.current
     CollapsingHeader(header = {
-        PageHeader(screen.name, colors, screen.description, onBack = back, locked = screen.lockedTitle,
-            onOpen = { dispatch(AndroidUiAction.OpenChannelSettings(screen.id)) }) {
-            if (screen.canCall) UiIconButton(UiIcon.Phone, androidLabel("call.start", "通話を開始"), colors.foreground,
-                { dispatch(AndroidUiAction.StartCall) })
-        }
+        ConversationChannelHeader(screen, colors, dispatch, back, interaction.reducedMotion)
     }, sharedState = headerState) { headerHeight, headerVisible ->
         if (preview != null && active) SideEffect {
             preview.header = ConversationHeaderPosition(route, with(density) { headerHeight.roundToPx() }, headerVisible)

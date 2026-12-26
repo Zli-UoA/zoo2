@@ -9,11 +9,44 @@ import org.robolectric.RuntimeEnvironment
 import org.robolectric.annotation.Config
 import zoo.channelReadPositionsCacheKey
 import zoo.shapeCacheKey
+import zoo.text
+import zoo.android.ui.UiIcon
 import zoo.timestampMillis
 
 @RunWith(RobolectricTestRunner::class)
 @Config(sdk = [35], manifest = Config.NONE)
 class AndroidChannelCacheTest {
+    @Test
+    fun startupHeaderUsesOnlyKnownVisibilityFromTheAccountCache() {
+        val context = RuntimeEnvironment.getApplication()
+        val account = ShareAccount("https://zoo.test", "viewer")
+        val config = zoo.Config(account.server, "/api/shapes", account.userId, false)
+        val snapshots = AccountCache(accountCacheDirectory(context, account.server, account.userId))
+        snapshots.write(shapeCacheKey(config, "channels"), """[
+            {"id":"public","channel_name":"public","is_private":false,"is_dm":false,"encrypted":false},
+            {"id":"private","channel_name":"private","is_private":true,"is_dm":false,"encrypted":false},
+            {"id":"protected","channel_name":"protected","is_private":false,"is_dm":false,"encrypted":false},
+            {"id":"dm","channel_name":"dm:peer:viewer","is_dm":true,"encrypted":false},
+            {"id":"unknown","channel_name":"unknown","is_dm":false,"encrypted":false}
+        ]""")
+        val cache = AndroidChannelCache(context, account)
+        cache.rememberEncryption("protected")
+        val saved = cache.channels()
+        val expected = mapOf("public" to UiIcon.ChannelHash, "private" to UiIcon.ChannelLock,
+            "protected" to UiIcon.ChannelLockKeyhole, "dm" to UiIcon.Groups, "unknown" to null)
+        assertEquals(expected, saved.channels.associate { channel ->
+            val id = channel.text("id")
+            id to cachedChannelHeader(channel, id in saved.encryptedIds) { it }.visibility
+        })
+        assertEquals(expected, saved.channels.associate { channel ->
+            val id = channel.text("id")
+            id to cache.conversation(channel, id, saved.users, "ja") { it }.channelDetails.visibility
+        })
+        val other = AndroidChannelCache(context, account.copy(userId = "another")).channels()
+        assertTrue(other.channels.isEmpty())
+        assertEquals(null, cachedChannelHeader(null, null) { it }.visibility)
+    }
+
     @Test
     fun rejectingOneConversionKeepsOtherRequestsAndConcurrentPushHistory() {
         val context = RuntimeEnvironment.getApplication()
