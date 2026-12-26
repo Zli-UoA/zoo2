@@ -109,10 +109,9 @@ internal class EntryHighlight(val terms: List<String>, val style: SpanStyle)
 /** このアプリのチャンネル・メッセージへのリンク。`label` は行き先が分かったときの短い表示。 */
 internal class EntryChannelLink(val label: String?, val messageIcon: Boolean, val open: () -> Unit)
 
-/**
- * What [formatEntry] draws besides the MFM: custom emoji, search marks, whether links can be opened, and the
- * links into this app (`channelLink` returns `null` for other URLs; `bare` tells that the URL itself was written).
- */
+/** 本文の #名前 から、同期済みの一覧にある閲覧可能なチャンネルを開く。 */
+class ChannelHashtags(val ids: Map<String, String>, val open: (name: String, id: String) -> Unit)
+val LocalChannelHashtags = staticCompositionLocalOf<ChannelHashtags?> { null }
 val LocalMentionProfiles = staticCompositionLocalOf<Map<String, Row>> { emptyMap() }
 val LocalMentionUsernames = staticCompositionLocalOf<Set<String>> { emptySet() }
 private const val mentionAvatarTag = "mention-avatar"
@@ -126,6 +125,7 @@ private class EntryFormat(
     val mentionProfiles: Map<String, Row>,
     val mentionUsernames: Set<String>,
     val linkColor: Color,
+    val hashtags: ChannelHashtags? = null,
 ) {
     /** リンクのラベル用。中の URL は、リンクにせず、短くせず、行き先も取らない。 */
     fun withoutLinks() = EntryFormat(emoji, mark, links = false, channelLink = null, mentionStyle = null, allowedMentions = emptySet(), mentionProfiles = emptyMap(), mentionUsernames = emptySet(), linkColor = linkColor)
@@ -137,15 +137,30 @@ internal fun formatEntry(
     mentionProfiles: Map<String, Row> = emptyMap(),
     mentionUsernames: Set<String> = emptySet(),
     linkColor: Color = Color.Unspecified,
+    hashtags: ChannelHashtags? = null,
     channelLink: ((url: String, bare: Boolean) -> EntryChannelLink?)? = null,
 ) = buildAnnotatedString {
-    val format = EntryFormat(emoji, highlight?.takeIf { it.terms.isNotEmpty() }, links, channelLink, mentionStyle, allowedMentions, mentionProfiles, mentionUsernames, linkColor)
+    val format = EntryFormat(emoji, highlight?.takeIf { it.terms.isNotEmpty() }, links, channelLink, mentionStyle, allowedMentions, mentionProfiles, mentionUsernames, linkColor, hashtags)
     messageHeadingBlocks(body).forEachIndexed { index, block ->
         if (index > 0) append('\n')
         val level = block.level
         if (level == null) appendBlocks(block.content, format)
         else withStyle(SpanStyle(fontSize = headingScale[level - 1].em,
             fontWeight = AndroidWeights.emphasis)) { appendMfm(block.content, format) }
+    }
+}.let { formatted ->
+    // コードやリンクの途中で切っても、残った文字列を解析し直さない。
+    val start = if (highlight == null) 0 else zoo.focusSnippetStart(formatted.text, highlight.terms)
+    if (start == 0) formatted else AnnotatedString("…") + formatted.subSequence(start, formatted.length)
+}
+
+/** アバターを埋め込まないカードやプロフィールでも、本文と同じ行き先を使う。 */
+@Composable
+internal fun rememberFormattedText(body: String, linkColor: Color): AnnotatedString {
+    val hashtags = LocalChannelHashtags.current
+    val usernames = LocalMentionUsernames.current
+    return remember(body, linkColor, hashtags, usernames) {
+        formatEntry(body, linkColor = linkColor, hashtags = hashtags, mentionUsernames = usernames)
     }
 }
 
@@ -283,7 +298,8 @@ private fun isEntryBlock(source: String) =
 private fun AnnotatedString.Builder.appendMath(source: String, tag: String) {
     if (source.isBlank()) return
     val id = "$tag:$length"
-    pushStringAnnotation(tag, source)
+    // 抜粋の短縮で開始位置が変わっても、描画側は同じインライン ID を使う。
+    pushStringAnnotation(id, source)
     withStyle(monospace) {
         appendInlineContent(id, source)
     }
@@ -311,7 +327,7 @@ private fun AnnotatedString.Builder.appendMfm(body: String, format: EntryFormat,
                 if (url == null) append(value)
                 else if (!format.links) {
                     // Plain text with the link's formatting; a bare URL is not parsed again.
-                    if (value == token.url) appendHighlighted(value, format.mark) else appendMfm(value, format, depth + 1)
+                    if (value == token.url) appendHighlighted(value, format.mark) else appendMfm(value, format.withoutLinks(), depth + 1)
                 }
                 else {
                     val bare = token.bare
@@ -351,7 +367,10 @@ private fun AnnotatedString.Builder.appendMfm(body: String, format: EntryFormat,
                 val exact = rawName in format.mentionProfiles || rawName in format.mentionUsernames || allowed?.contains(rawName) == true
                 val username = zoo.resolvedMentionName(rawName, exact)
                 val mention = "@$username"
-                if (username.isEmpty() || allowed != null && !zoo.isAllowedMention(username, allowed)) append(mention)
+                val recognized = if (allowed != null) zoo.isAllowedMention(username, allowed)
+                    else username.equals("channel", true) || username.equals("here", true) ||
+                        username in format.mentionProfiles || username in format.mentionUsernames
+                if (username.isEmpty() || !recognized) append(mention)
                 else {
                     pushStringAnnotation(renderedMentionTag, username)
                     if (format.mentionStyle != null) append('\u202F')
@@ -372,7 +391,15 @@ private fun AnnotatedString.Builder.appendMfm(body: String, format: EntryFormat,
                 }
                 append(rawName.drop(username.length))
             }
-            "hashtag" -> withStyle(SpanStyle(fontWeight = AndroidWeights.emphasis)) { append(value) }
+            "hashtag" -> {
+                val hashtags = format.hashtags
+                val name = value.drop(1)
+                val id = hashtags?.ids?.get(name)
+                if (id == null) appendHighlighted(value, format.mark)
+                else withLink(LinkAnnotation.Clickable(channelLinkTag, entryLinkStyles(format.linkColor)) {
+                    hashtags.open(name, id)
+                }) { appendHighlighted(value, format.mark) }
+            }
             else -> appendHighlighted(value, format.mark)
         }
     }
@@ -537,12 +564,14 @@ internal fun EntryBody(
 ) {
     val mentionProfiles = LocalMentionProfiles.current
     val mentionUsernames = LocalMentionUsernames.current
+    // 検索結果や Bubble でも、URL の展開とは独立に同期済みの名前を引く。
+    val hashtags = LocalChannelHashtags.current
     val channelLinks = entryChannelLinks(body, links && appLinks)
-    val formatted = remember(body, emoji, highlight, links, channelLinks, mentionColors, allowedMentions, mentionProfiles, mentionUsernames) {
+    val formatted = remember(body, emoji, highlight, links, channelLinks, hashtags, mentionColors, allowedMentions, mentionProfiles, mentionUsernames) {
         val lookup: ((String, Boolean) -> EntryChannelLink?)? =
             channelLinks?.let { found -> { url: String, _: Boolean -> found[url] } }
         formatEntry(body, emoji.keys, highlight, links, SpanStyle(fontWeight = AndroidWeights.label),
-            allowedMentions, mentionProfiles, mentionUsernames, linkColor = mentionColors.link, channelLink = lookup)
+            allowedMentions, mentionProfiles, mentionUsernames, linkColor = mentionColors.link, hashtags = hashtags, channelLink = lookup)
     }
     val codes = remember(formatted) {
         entryEmojiCodes(formatted)
@@ -571,8 +600,8 @@ internal fun EntryBody(
     val quotes = remember(formatted) { formatted.getStringAnnotations(quoteTag, 0, formatted.length) }
     val codeBlocks = remember(formatted) { formatted.getStringAnnotations(codeBlockTag, 0, formatted.length) }
     val math = remember(formatted) {
-        (formatted.getStringAnnotations(mathTag, 0, formatted.length) +
-            formatted.getStringAnnotations(displayMathTag, 0, formatted.length))
+        formatted.getStringAnnotations(0, formatted.length)
+            .filter { it.tag.startsWith("$mathTag:") || it.tag.startsWith("$displayMathTag:") }
             .sortedBy { it.start }.take(16)
     }
     val highlighted = rememberEntryCodeHighlighting(formatted, mentionColors)
@@ -633,9 +662,8 @@ internal fun EntryBody(
         val mathContent = mutableMapOf<String, InlineTextContent>()
         val placeholders = mutableListOf<AnnotatedString.Range<String>>()
         for (formula in math) {
-            val display = formatted.getStringAnnotations(displayMathTag, formula.start, formula.end).any()
-            val tag = if (display) displayMathTag else mathTag
-            val id = "$tag:${formula.start}"
+            val id = formula.tag
+            val display = id.startsWith("$displayMathTag:")
             key(id) {
                 val baseSize = if (fontSize == TextUnit.Unspecified) entryTextSize else fontSize
                 var size = baseSize

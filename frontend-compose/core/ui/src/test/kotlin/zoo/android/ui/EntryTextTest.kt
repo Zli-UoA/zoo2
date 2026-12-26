@@ -10,6 +10,15 @@ import zoo.obj
 
 class EntryTextTest {
     @Test
+    fun onlyKnownUsersAndBroadcastsReceiveMentionStyling() {
+        val style = SpanStyle(background = Color.Yellow)
+        val text = formatEntry("（@Bob.k.） @bob.k @all @missing @HERE. @Channel @Bob.k@example.com",
+            mentionStyle = style, mentionUsernames = setOf("Bob.k"))
+        assertEquals(listOf("@Bob.k", "@HERE", "@Channel"), text.spanStyles.filter { it.item == style }
+            .map { text.text.substring(it.start, it.end) })
+    }
+
+    @Test
     fun parsesNestedFormattingAndRetainsLiteralText() {
         val text = formatEntry("**bold ~~gone~~** <plain>**literal**</plain> `code`")
         assertEquals("bold gone **literal** code", text.text)

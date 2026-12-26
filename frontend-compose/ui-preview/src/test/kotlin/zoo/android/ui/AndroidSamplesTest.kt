@@ -1432,10 +1432,12 @@ class AndroidSamplesTest {
             reactions = listOf(TimelineReaction("👏", "👏", "3", false)),
         )
         ui.setContent {
-            AndroidScreens(AndroidScreen.Conversation("dev", "開発", "", listOf(entry), InputState()),
-                dark, foreground = true, dispatch = {
-                    if (it is AndroidUiAction.ActOnEntry) actions += it.operation
-                }, language = "ja") { _, _ -> }
+            CompositionLocalProvider(LocalMentionUsernames provides setOf("ao")) {
+                AndroidScreens(AndroidScreen.Conversation("dev", "開発", "", listOf(entry), InputState()),
+                    dark, foreground = true, dispatch = {
+                        if (it is AndroidUiAction.ActOnEntry) actions += it.operation
+                    }, language = "ja") { _, _ -> }
+            }
         }
         for (night in listOf(false, true)) {
             ui.runOnIdle { dark = night }

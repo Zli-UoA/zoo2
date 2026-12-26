@@ -12,7 +12,7 @@ private val accountEmoji = Regex(accountEmojiPattern)
 fun accountEmojiName(code: String): String? = accountEmoji.matchEntire(code)?.groupValues?.get(1)
 
 private val atoms = Regex(
-    "https?://[^\\s<>]+|$accountEmojiPattern|@[A-Za-z0-9._-]+(?:@[A-Za-z0-9.-]+)?|#[^\\s#.,!?:;<>]+|:[a-zA-Z0-9_+-]+(?:@[A-Za-z0-9.-]+)?:"
+    "https?://[^\\s<>]+|$accountEmojiPattern|@[A-Za-z0-9._-]+(?:@[A-Za-z0-9.-]+)?|#[\\p{L}\\p{M}\\p{N}_-]+|:[a-zA-Z0-9_+-]+(?:@[A-Za-z0-9.-]+)?:"
 )
 // Shared emoji aliases may include Unicode and spaces. Only registered candidates become tokens.
 private val customEmojiShortcode = Regex(""":[^:\p{Cc}]{1,100}:""")
@@ -258,12 +258,18 @@ private class MfmScanner(length: Int) {
                                 value.startsWith('#') -> "hashtag"
                                 else -> "emoji"
                             }
-                            val boundary = source.getOrNull(at - 1)?.let {
-                                !it.isLetterOrDigit() && it !in "_/@"
-                            } != false
+                            val previous = source.getOrNull(at - 1)
+                            val boundary = when (kind) {
+                                "mention" -> previous == null || isMentionBoundary(previous)
+                                // MFM は日本語の直後でも # を認識する。名前はサーバーの許可文字まで。
+                                "hashtag" -> (previous == null || previous !in 'a'..'z' && previous !in 'A'..'Z' &&
+                                    previous !in '0'..'9' && previous !in "@#") &&
+                                    value.drop(1).any { it !in '0'..'9' }
+                                else -> true
+                            }
                             val overlapsRegistered = kind == "emoji" && customEmojis.isNotEmpty() &&
                                 customEmojiShortcode.matchAt(source, match.range.last)?.value in customEmojis
-                            if (!overlapsRegistered && (kind !in setOf("mention", "hashtag") || boundary)) {
+                            if (!overlapsRegistered && boundary) {
                                 val trimmed = if (kind == "link") leadingUrl(value) else value
                                 if (trimmed != null) {
                                     token = Inline(trimmed, kind, trimmed.takeIf { kind == "link" }, kind == "link")

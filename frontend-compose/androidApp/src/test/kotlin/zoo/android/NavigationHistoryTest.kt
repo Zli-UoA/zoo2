@@ -8,6 +8,25 @@ import zoo.text
 
 class NavigationHistoryTest {
     @Test
+    fun hashtagBackRestoresTheThreadAndPostOverTheSearchResults() {
+        val history = NavigationHistory("/search?q=dev")
+        history.openHashtag("one", "post")
+        assertEquals("one", history.channelId)
+        history.thread = "root"
+        history.openHashtag("two", null)
+        assertEquals("two", history.channelId)
+        assertNull(history.thread)
+        history.back()
+        assertEquals("one", history.channelId)
+        assertEquals("root", history.thread)
+        history.thread = null
+        var overlay: String? = null
+        assertEquals("/search?q=dev", history.back { overlay = it.overlay }?.path)
+        assertEquals("post", overlay)
+        assertFalse(history.canGoBack)
+    }
+
+    @Test
     fun returningFromSettingsKeepsTheLatestRequestOnlyForTheOriginalHistoryEntry() {
         val path = "/channels/team?message=old&open=1"
         val history = NavigationHistory("/")

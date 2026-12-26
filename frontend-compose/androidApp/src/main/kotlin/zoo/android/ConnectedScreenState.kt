@@ -523,7 +523,7 @@ internal class ConnectedScreenState(
     var editingPost = false
         private set
     private var returnOverlay: String? = null
-    private sealed interface FeedOrigin {
+    sealed interface FeedOrigin {
         data class Surface(val overlay: String?) : FeedOrigin
         data class Post(val id: String, val draft: String, val selection: TextRange?,
             val focusRequest: Int, val lastSend: String?, val quoteSourceId: String?) : FeedOrigin
@@ -1306,7 +1306,7 @@ internal class ConnectedScreenState(
         postRevision++
         mediaPreview = null
         home.remove(id)
-        feedBackStack.removeAll { it is FeedOrigin.Post && it.id == id }
+        updateFeedHistory { item -> item.takeUnless { it is FeedOrigin.Post && it.id == id } }
         profileTimeline?.remove(id)
         postDetail = postDetail.mapNotNull { it.withoutUnavailableHomePost(id) }
     }
@@ -1445,7 +1445,7 @@ internal class ConnectedScreenState(
         catch (failure: Exception) {
             if (failure is ApiException && failure.status in setOf(403, 404)) {
                 followStates.remove(id)
-                feedBackStack.removeAll { it is FeedOrigin.Profile && it.account.text("id") == id }
+                updateFeedHistory { item -> item.takeUnless { it is FeedOrigin.Profile && it.account.text("id") == id } }
                 if (isCurrent()) {
                     profile = obj()
                     profileTimeline?.discardWindow()
@@ -1712,8 +1712,8 @@ internal class ConnectedScreenState(
                 }
                 val createdAt = row.text("created_at")
                 val day = platform.day(createdAt).let { if (it.substringBefore('/') == year) it.substringAfter('/') else it }
-                // Like Web, keep the first hit within the three lines of a narrow screen.
-                val body = if (file) row.text("file_name") else focusSnippet(row.text("snippet"), searchTerms(search.query))
+                // コードの開始記号を失わないよう、検索結果は MFM の描画後に短縮する。
+                val body = if (file) row.text("file_name") else row.text("snippet")
                 val emoji = if (file) emptyMap() else displayEmoji(row, row, body, isPost = false)
                 SearchResultItem(
                     key = globalSearchKey(row, search.type),
@@ -2099,7 +2099,7 @@ internal class ConnectedScreenState(
         if (overlay in setOf("post", "profile", "people", "new-post", "public-profile") || (overlay == "edit-entry" && editingPost)) {
             overlay = null
         }
-        feedBackStack.clear()
+        updateFeedHistory { null }
     }
 
     fun dispatch(action: AndroidUiAction, screen: AndroidScreen, channel: Row?, rows: List<Row>, callPeerId: String?, callPeerName: String?, enableNotifications: () -> Unit) {
@@ -3137,9 +3137,34 @@ internal class ConnectedScreenState(
     }
 
     private fun updateSavedPost(id: String, update: (FeedOrigin.Post) -> FeedOrigin.Post) {
-        for (index in feedBackStack.indices) {
-            val saved = feedBackStack[index]
-            if (saved is FeedOrigin.Post && saved.id == id) feedBackStack[index] = update(saved)
+        updateFeedHistory { saved ->
+            if (saved is FeedOrigin.Post && saved.id == id) update(saved) else saved
+        }
+    }
+
+    private fun updateFeedHistory(transform: (FeedOrigin) -> FeedOrigin?) {
+        val updated = feedBackStack.mapNotNull(transform)
+        feedBackStack.clear()
+        feedBackStack.addAll(updated)
+        navigation.updateSavedFeeds(transform)
+    }
+
+    fun openHashtag(id: String) {
+        // リンク先で別の投稿を開くと、その画面の履歴が始まる。元の投稿とその前の履歴を一緒に退避する。
+        val feed = if (overlay == "post" || overlay == "profile") {
+            rememberFeedOrigin(overlay)
+            feedBackStack.toList().also { feedBackStack.clear() }
+        } else emptyList()
+        navigation.openHashtag(id, overlay, feed)
+        overlay = null
+    }
+
+    fun backInHistory() = navigation.back { origin ->
+        if (origin.feed.isEmpty()) overlay = origin.overlay
+        else {
+            feedBackStack.clear()
+            feedBackStack.addAll(origin.feed)
+            restoreFeedOrigin()
         }
     }
 

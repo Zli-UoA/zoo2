@@ -3,21 +3,35 @@ package zoo.android
 import androidx.compose.runtime.*
 import androidx.compose.runtime.saveable.listSaver
 import kotlinx.serialization.json.JsonObject
+import zoo.ChannelLinkTarget
+import zoo.channelLinkDestination
 import zoo.Environment
 import zoo.Row
+import zoo.SyncedTable
 import zoo.channelIdFromPath
 import zoo.linkedThread
 import zoo.obj
 
 /** Each entry owns its state; Back must not retain metadata from the page being left. */
 internal class NavigationHistory(initialPath: String = "/home", val conversation: String? = null) {
+    data class Origin(
+        val thread: String?,
+        val overlay: String?,
+        val feed: List<ConnectedScreenState.FeedOrigin>,
+    )
     data class Entry(
         val path: String,
         val state: Row,
+        val origin: Origin? = null,
         private val latestRequest: MutableState<String?> = mutableStateOf(null),
     ) {
         // 戻ったときに投稿リンクを再実行しないよう、最新へ移動した要求だけをこの項目に残す。
         fun unreadVisit() = UnreadVisit(latestRequest)
+
+        // 退避した投稿の更新で Entry をコピーしても、同じ履歴項目の未読表示は維持する。
+        @Composable
+        fun rememberUnreadVisit(messageTable: SyncedTable?) =
+            remember(messageTable, latestRequest) { unreadVisit() }
 
         fun atIndex(index: Int) = copy(state = JsonObject(state + obj("__TSR_index" to index)))
     }
@@ -81,12 +95,37 @@ internal class NavigationHistory(initialPath: String = "/home", val conversation
         return entry(path, state, entries.size).also { entries.add(it) }
     }
 
+    /** スレッドと投稿詳細はパスに含まれないので、リンクを開いた時点の表示を残す。 */
+    fun openHashtag(id: String, overlay: String?, feed: List<ConnectedScreenState.FeedOrigin> = emptyList()) {
+        if (id == channelId && thread == null && overlay == null) return
+        val from = Origin(thread, overlay, feed)
+        val path = channelLinkDestination(ChannelLinkTarget(id), null, kotlin.time.Clock.System.now().toEpochMilliseconds())
+        val before = current
+        val target = navigate(path)
+        if (before === target) return
+        thread = null
+        entries[entries.lastIndex] = target.copy(origin = from)
+    }
+
+    /** 退避した投稿やプロフィールにも、表示中の履歴と同じ送信結果・削除を反映する。 */
+    fun updateSavedFeeds(transform: (ConnectedScreenState.FeedOrigin) -> ConnectedScreenState.FeedOrigin?) {
+        for (index in entries.indices) {
+            val entry = entries[index]
+            val origin = entry.origin ?: continue
+            if (origin.feed.isEmpty()) continue
+            val feed = origin.feed.mapNotNull(transform)
+            if (feed != origin.feed) {
+                entries[index] = entry.copy(origin = origin.copy(feed = feed, overlay = origin.overlay.takeIf { feed.isNotEmpty() }))
+            }
+        }
+    }
+
     fun replace(path: String): Entry {
         if (conversation != null && channelIdFromPath(path) != conversation) return current
         if (path == current.path) return current
         changePath(path)
         revision++
-        return entry(path, current.state, entries.lastIndex).also { entries[entries.lastIndex] = it }
+        return entry(path, current.state, entries.lastIndex).copy(origin = current.origin).also { entries[entries.lastIndex] = it }
     }
 
     fun reset(path: String = "/home") {
@@ -114,10 +153,14 @@ internal class NavigationHistory(initialPath: String = "/home", val conversation
         return true
     }
 
-    fun back(): Entry? {
+    fun back(restoreOrigin: (Origin) -> Unit = {}): Entry? {
         if (entries.size == 1) return null
         changePath(entries[entries.lastIndex - 1].path)
-        entries.removeAt(entries.lastIndex)
+        val leaving = entries.removeAt(entries.lastIndex)
+        leaving.origin?.let {
+            thread = it.thread
+            restoreOrigin(it)
+        }
         revision++
         return current
     }

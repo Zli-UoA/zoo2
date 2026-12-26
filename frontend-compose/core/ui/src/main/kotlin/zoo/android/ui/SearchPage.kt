@@ -197,7 +197,7 @@ private fun SearchResult(
                 item.fileSize?.let { Text(it, color = colors.secondary, fontSize = 12.sp, maxLines = 1) }
             } else {
                 // The snippet is MFM like Web's result row; only its text parts are marked.
-                // Links in the snippet stay text: a tap anywhere on the row opens the result, not the link.
+                // URLs stay text. Only joined channel names have their own tap target inside the result.
                 EntryBody(item.body, colors.foreground, entryTextSize, item.emoji, maxLines = 3, highlight = highlight,
                     lineHeight = 23.sp, links = false, mentionColors = colors)
             }

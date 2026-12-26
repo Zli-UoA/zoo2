@@ -60,12 +60,23 @@ class ChannelLinkCardTest {
     private fun show(entries: List<TimelineItem>, dark: Boolean = false): (Boolean) -> Unit {
         var theme by mutableStateOf(dark)
         ui.setContent {
-            CompositionLocalProvider(LocalChannelLinks provides provider) {
+            CompositionLocalProvider(
+                LocalChannelLinks provides provider,
+                LocalChannelHashtags provides ChannelHashtags(mapOf("開発" to "dev")) { _, id -> provider.open(ChannelLinkTarget(id), null) },
+            ) {
                 AndroidScreens(AndroidScreen.Conversation("c", "general", "", entries, InputState()), dark = theme,
                     foreground = true, dispatch = {}, language = "ja") { _, _ -> }
             }
         }
         return { next -> ui.runOnIdle { theme = next } }
+    }
+
+    @Test
+    fun tappingAChannelNameInTheTimelineOpensThatChannel() {
+        show(listOf(entry("tag", "詳細は（#開発）へ", emptyList())))
+        ui.onNodeWithText("詳細は（#開発）へ", useUnmergedTree = true)
+            .performFirstLinkClick()
+        ui.runOnIdle { assertEquals(listOf(ChannelLinkTarget("dev") to null), opened) }
     }
 
     @Test
@@ -86,7 +97,7 @@ class ChannelLinkCardTest {
     @Test
     fun captureBothThemes() {
         val setDark = show(listOf(
-            entry("e1", "こうだと？ ${url("reply")}", listOf(url("reply"))),
+            entry("e1", "（#開発）で相談 ${url("reply")}", listOf(url("reply"))),
             entry("slack", url("slack"), listOf(url("slack"))),
             entry("e2", "チャンネルは https://zoo.test/channels/dev", listOf("https://zoo.test/channels/dev")),
             entry("e3", "展開できないリンク: ${url("gone")}", listOf(url("gone"))),

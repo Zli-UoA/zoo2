@@ -16,15 +16,47 @@ import zoo.LinkedMessageKind
 import zoo.LinkedMessageState
 import zoo.Row
 import zoo.Session
+import kotlinx.coroutines.flow.StateFlow
+import zoo.android.ui.ChannelHashtags
 import zoo.android.ui.ChannelLinkBody
 import zoo.android.ui.ChannelLinkProvider
 import zoo.android.ui.ChannelLinkView
 import zoo.android.ui.UiIcon
+import zoo.isDmChannel
+import zoo.present
 import zoo.linkedChannel
 import zoo.messageExcerptNeedsWorkspaceEmoji
 import zoo.parseChannelLink
 import zoo.resolveChannelLink
 import zoo.text
+
+internal fun channelHashtags(
+    ids: Map<String, String>,
+    channels: StateFlow<List<Row>?>,
+    members: StateFlow<List<Row>?>,
+    userId: String,
+    open: (String) -> Unit,
+) = ChannelHashtags(ids) { name, id ->
+    // 再描画前のリンクでも、退出・名前変更・再接続を反映した現在の行で確認する。
+    val channel = channels.value?.firstOrNull { it.text("id") == id }
+    val joined = members.value?.any { it.text("user_id") == userId && it.text("channel_id") == id } == true
+    if (channel != null && channel.text("channel_name") == name && channel.canOpenHashtag(joined)) open(id)
+}
+
+private val publicFlags = setOf("false", "0", "f")
+
+// 公開状態が未取得の行は、参加が確認できる場合に限る。
+internal fun Row.canOpenHashtag(joined: Boolean): Boolean =
+    !present("deleted_at") && !isDmChannel() && (joined || text("is_private") in publicFlags)
+
+internal fun hashtagChannelNames(channels: List<Row>, joined: Set<String>): Map<String, String> = buildMap {
+    for (channel in channels) {
+        val id = channel.text("id")
+        if (channel.canOpenHashtag(id in joined)) {
+            put(channel.text("channel_name"), id)
+        }
+    }
+}
 
 @Composable
 internal fun rememberChannelLinkLists(

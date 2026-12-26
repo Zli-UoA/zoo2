@@ -142,9 +142,8 @@ private fun IntegrationCard(card: EntryCard, colors: AndroidColors) {
         Text(entryLabel(card.title, card.url, colors.link), color = if (card.url == null) colors.foreground else colors.link,
             fontSize = entryTextSize, fontWeight = AndroidWeights.emphasis)
         if (card.description.isNotBlank()) {
-            val description = remember(card.description, card.formatted, colors.link) {
-                if (card.formatted) formatEntry(card.description, linkColor = colors.link) else entryLabel(card.description, null)
-            }
+            val description = if (card.formatted) rememberFormattedText(card.description, colors.link)
+                else entryLabel(card.description, null)
             var expanded by remember(description) { mutableStateOf(false) }
             var overflows by remember(description) { mutableStateOf(false) }
             Text(rememberEntryCodeHighlighting(description, colors), modifier = Modifier.entryTextSemantics(description), color = colors.secondary, fontSize = entryTextSize,
@@ -197,7 +196,7 @@ private fun IntegrationField(field: EntryCardField, colors: AndroidColors, modif
         val value = when {
             field.url != null -> entryLabel(field.value, field.url, colors.link)
             field.code -> entryCode(field.value)
-            else -> formatEntry(field.value, linkColor = colors.link)
+            else -> rememberFormattedText(field.value, colors.link)
         }
         Text(rememberEntryCodeHighlighting(value, colors), modifier = Modifier.entryTextSemantics(value), color = if (field.url == null) colors.secondary else colors.link, fontSize = 14.sp,
             fontFamily = if (field.code) FontFamily.Monospace else null)

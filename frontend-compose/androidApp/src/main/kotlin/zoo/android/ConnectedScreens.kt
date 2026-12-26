@@ -152,6 +152,7 @@ internal fun ConnectedScreens(
     consumeDestination: () -> Unit = {},
     callPresentation: Int = 0,
     navigation: NavigationHistory,
+    openBubbleChannel: ((String) -> Unit)? = null,
     openIncomingSettings: (() -> Unit)? = null,
     openPictureInPicture: ((String) -> Unit)? = null,
     /** 通話エンジンの WebView（映像タイルを描く）。映像の面に埋め込む。読むと再構成される状態にすること。 */
@@ -263,8 +264,7 @@ internal fun ConnectedScreens(
     val posts = state.home.posts.map { state.entry(it, usersById) }
     val encrypted = channel?.let { session.isEncryptedChannel(it.text("id")) } == true
     var focusFailed by remember(messageTable, env.path) { mutableStateOf(false) }
-    val historyEntry = navigation.current
-    val unreadVisit = remember(messageTable, historyEntry) { historyEntry.unreadVisit() }
+    val unreadVisit = navigation.current.rememberUnreadVisit(messageTable)
     val linkedMessage = remember(env.path) { focusMessageId(env.path) }?.takeIf {
         !focusFailed && rows.none { row -> row.text("id") == it && row.present("deleted_at") }
     }
@@ -873,7 +873,7 @@ internal fun ConnectedScreens(
             state.overlay == "add-member" -> state.overlay = "members"
             state.overlay != null -> state.overlay = null
             state.collapseInput(channelId, currentThread) -> Unit
-            else -> navigation.backFromContent(focusParent, background)
+            else -> navigation.backFromContent(focusParent, state::backInHistory, background)
         }
     }
     val inputExpanded by remember(state, channelId, currentThread) {
@@ -980,6 +980,7 @@ internal fun ConnectedScreens(
             return AndroidScreen.Conversation(channelId.orEmpty(), conversationTitle, channel.text("description"),
                 conversationMessages, InputState(), lockedTitle = channel.isDmChannel() && encrypted)
         }
+        if (overlay == null && navigation.current.origin?.overlay != null) return null
         val path = if (overlay != null) env.path else navigation.previous?.path ?: return null
         return when (path.substringBefore('?')) {
             "/settings" -> AndroidScreen.Settings(state.settings(env, fullScreenAllowed))
@@ -1247,22 +1248,9 @@ internal fun ConnectedScreens(
             navigation.replace(route)
         }
     }
-    LaunchedEffect(state, channels) { state.purgeEncryptedDrafts(channels) }
-    // 表示用の一覧（キャッシュ）と同期した一覧が同じでも、同期が済んだ時点で保存を待っている下書きを確定する。
-    LaunchedEffect(state) { session.repo.channels.synchronizedRows.collect(state::confirmDraftChannels) }
-    // 前回の送信待ちは、一覧が届いてから戻し、サーバーに届いたかを確かめる
-    // （通信が戻ったとき・参加しているチャンネルが変わったとき・会話を開いたときも確かめ直す）。
-    // 参加情報は、端末に保存した前回の分や切断前の分ではなく、今の接続で同期し終えたものだけで「届いていない」を決める
-    // （再接続すると null に戻り、その接続で追いついたら届く。届いたら保留中の元の ID を確かめ直す）。
-    val syncedMemberships by session.repo.members.connectionRows.collectAsState()
-    val syncedJoinedIds = remember(syncedMemberships, session.config.userId) {
-        syncedJoinedChannels(syncedMemberships, session.config.userId)
-    }
-    LaunchedEffect(state, channels.isNotEmpty(), env.online, syncedJoinedIds, channelId) {
-        // 通信が戻ったときは、画面に届く前の古い値を使わないよう、今の値を読み直す（再接続を始めた時点で null になっている）。
-        val joined = syncedJoinedChannels(session.repo.members.connectionRows.value, session.config.userId)
-        if (channels.isNotEmpty()) state.restorePendingSends(joined.orEmpty(), joined != null)
-    }
+    val syncedJoinedIds = rememberJoinedChannelIds(session)
+    val hashtags = rememberChannelHashtags(session, state, syncedJoinedIds, openBubbleChannel)
+    SyncChannelDrafts(session, state, channels, syncedJoinedIds, env.online, channelId)
     // 幅の広い画面では、会話・スレッドの横にもチャンネル一覧を出す（AndroidScreens の ListDetail が幅で決める）。
     val wideWindow = navigation.conversation == null &&
         androidx.compose.ui.platform.LocalConfiguration.current.screenWidthDp.dp >= ListDetailWindowWidth
@@ -1497,6 +1485,7 @@ internal fun ConnectedScreens(
                     LocalKitchenReactionImage provides emojiCatalog::kitchenReaction,
                     LocalAndroidTranslation provides { key, args -> session.t(key, *args) },
                     LocalChannelLinks provides channelLinks,
+                    LocalChannelHashtags provides hashtags,
                     LocalForwardedMessage provides forwardedMessage,
                     LocalPostPreviews provides linkedPosts,
                     LocalSavedLinkPreviews provides cachedLinkPreviews,
@@ -1788,14 +1777,18 @@ internal fun closingThreadLeavesRoute(path: String, thread: String, focusParent:
     focusParent == thread || linkedThread(path) == thread
 
 // 未読への移動は会話内の位置変更なので、スレッドを閉じた後は元の画面へ直接戻る。
-internal fun NavigationHistory.backFromContent(focusParent: String?, background: () -> Unit) {
+internal fun NavigationHistory.backFromContent(
+    focusParent: String?,
+    backInHistory: () -> NavigationHistory.Entry? = { back() },
+    background: () -> Unit,
+) {
     val currentThread = thread
     when {
         currentThread != null -> {
             if (closingThreadLeavesRoute(current.path, currentThread, focusParent)) replace(current.path.substringBefore('?'))
             thread = null
         }
-        back() == null -> background()
+        backInHistory() == null -> background()
     }
 }
 
@@ -1850,3 +1843,53 @@ private fun rememberMentionCandidates(users: List<Row>, members: List<Row>): Men
     remember(users, members) {
         MentionCandidates(users, members.mapTo(mutableSetOf()) { it.text("user_id") })
     }
+
+@Composable
+private fun rememberJoinedChannelIds(session: Session): Set<String>? {
+    val syncedMemberships by session.repo.members.connectionRows.collectAsState()
+    return remember(syncedMemberships, session.config.userId) {
+        syncedJoinedChannels(syncedMemberships, session.config.userId)
+    }
+}
+
+@Composable
+private fun rememberChannelHashtags(
+    session: Session,
+    state: ConnectedScreenState,
+    syncedJoinedIds: Set<String>?,
+    openBubbleChannel: ((String) -> Unit)?,
+): ChannelHashtags {
+    val syncedChannels by session.repo.channels.connectionRows.collectAsState()
+    return remember(session, state, syncedChannels, syncedJoinedIds, openBubbleChannel) {
+        channelHashtags(
+            hashtagChannelNames(syncedChannels.orEmpty(), syncedJoinedIds.orEmpty()),
+            session.repo.channels.connectionRows, session.repo.members.connectionRows, session.config.userId,
+        ) { id ->
+            if (openBubbleChannel != null && id != state.navigation.conversation) openBubbleChannel(id)
+            else state.openHashtag(id)
+        }
+    }
+}
+
+@Composable
+private fun SyncChannelDrafts(
+    session: Session,
+    state: ConnectedScreenState,
+    channels: List<Row>,
+    syncedJoinedIds: Set<String>?,
+    online: Boolean,
+    channelId: String?,
+) {
+    LaunchedEffect(state, channels) { state.purgeEncryptedDrafts(channels) }
+    // 表示用の一覧（キャッシュ）と同期した一覧が同じでも、同期が済んだ時点で保存を待っている下書きを確定する。
+    LaunchedEffect(state) { session.repo.channels.synchronizedRows.collect(state::confirmDraftChannels) }
+    // 前回の送信待ちは、一覧が届いてから戻し、サーバーに届いたかを確かめる
+    // （通信が戻ったとき・参加しているチャンネルが変わったとき・会話を開いたときも確かめ直す）。
+    // 参加情報は、端末に保存した前回の分や切断前の分ではなく、今の接続で同期し終えたものだけで「届いていない」を決める
+    // （再接続すると null に戻り、その接続で追いついたら届く。届いたら保留中の元の ID を確かめ直す）。
+    LaunchedEffect(state, channels.isNotEmpty(), online, syncedJoinedIds, channelId) {
+        // 通信が戻ったときは、画面に届く前の古い値を使わないよう、今の値を読み直す（再接続を始めた時点で null になっている）。
+        val joined = syncedJoinedChannels(session.repo.members.connectionRows.value, session.config.userId)
+        if (channels.isNotEmpty()) state.restorePendingSends(joined.orEmpty(), joined != null)
+    }
+}
