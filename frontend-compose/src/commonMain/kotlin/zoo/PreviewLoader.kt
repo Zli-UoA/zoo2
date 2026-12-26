@@ -277,15 +277,30 @@ class PreviewLoader(private val app: Session, private val clock: TimeSource = Ti
         return if (service.isBlank()) restored else load(service, url)
     }
 
-    /** Each viewport may fetch at most [limit] distinct URLs that still need network metadata. */
-    suspend fun loadVisible(service: String, urls: List<String>, limit: Int) {
-        var remaining = limit
-        for (url in urls.mapNotNull(::publicUrlString).distinct()) {
-            val saved = load("", url)
-            if (remaining == 0 || (saved != null && url !in uncheckedPlayers)) continue
-            if (emptyResults["$service\n$url"]?.elapsedNow()?.let { it < 5.minutes } == true) continue
-            remaining--
-            load(service, url)
+    /** Keep work for visible URLs across viewport changes and bound new network requests per viewport. */
+    suspend fun loadVisible(service: String, viewports: Flow<List<String>>, limit: Int) = coroutineScope {
+        val requests = mutableMapOf<String, Job>()
+        val slot = Semaphore(1)
+        val requestScope = this
+        viewports.collectLatest { viewport ->
+            val urls = viewport.mapNotNull(::publicUrlString).toSet()
+            val entries = requests.iterator()
+            while (entries.hasNext()) {
+                val (url, job) = entries.next()
+                if (url !in urls || job.isCompleted) {
+                    job.cancel()
+                    entries.remove()
+                }
+            }
+            var remaining = limit - requests.size
+            for (url in urls) {
+                if (url in requests) continue
+                val saved = load("", url)
+                if (remaining <= 0 || (saved != null && url !in uncheckedPlayers)) continue
+                if (emptyResults["$service\n$url"]?.elapsedNow()?.let { it < 5.minutes } == true) continue
+                remaining--
+                requests[url] = requestScope.launch { slot.withPermit { load(service, url) } }
+            }
         }
     }
 

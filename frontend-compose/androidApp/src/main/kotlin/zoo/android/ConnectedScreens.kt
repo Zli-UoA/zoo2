@@ -2079,10 +2079,10 @@ private fun homeStartupEffects(
     var homeSelectionRestored by remember(state) { mutableStateOf(false) }
     var firstCachedRows by remember(state) { mutableStateOf<List<TimelineItem>>(emptyList()) }
     var visibleUrls by remember(state, homeOpen, state.home.timeline) { mutableStateOf<List<String>>(emptyList()) }
-    LaunchedEffect(owner, session, homeOpen, visible, previewService, visibleUrls) {
-        if (!homeOpen || !visible || previewService.isBlank() || visibleUrls.isEmpty()) return@LaunchedEffect
+    LaunchedEffect(owner, session, homeOpen, visible, previewService, state.home.timeline) {
+        if (!homeOpen || !visible || previewService.isBlank()) return@LaunchedEffect
         owner.repeatOnLifecycle(Lifecycle.State.STARTED) {
-            session.previews.loadVisible(previewService, visibleUrls, limit = 20)
+            session.previews.loadVisible(previewService, snapshotFlow { visibleUrls }, limit = 20)
         }
     }
     var cachedImagesReady by remember(state) {
