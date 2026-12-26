@@ -616,7 +616,7 @@ fun AndroidScreens(
                     // 下の画面は不透明なまま残し、上に重ねる画面だけを動かす。
                     // 両方を同時に薄くすると、途中でウィンドウの背景が透ける。
                     when {
-                        committed -> EnterTransition.None togetherWith ExitTransition.None
+                        committed || tabs -> EnterTransition.None togetherWith ExitTransition.None
                         // 遷移の途中で戻ると、元の画面が下に残っている。手前の画面だけを消す。
                         settledRoute == targetState.routeKey() && initialState.routeKey() != settledRoute ->
                             EnterTransition.None togetherWith fadeOut(tween(90))
@@ -625,7 +625,6 @@ fun AndroidScreens(
                             val slide = slideInHorizontally(tween(if (opening) 200 else 180)) { sign * it / 7 }
                             (fadeIn(tween(160)) + slide) togetherWith ExitTransition.KeepUntilTransitionsFinished
                         }
-                        tabs -> fadeIn(tween(110)) togetherWith ExitTransition.KeepUntilTransitionsFinished
                         else -> EnterTransition.None togetherWith ExitTransition.None
                     }
                 },

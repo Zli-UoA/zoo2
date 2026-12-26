@@ -8,6 +8,7 @@ import androidx.activity.ComponentActivity
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
+import androidx.compose.ui.test.*
 import androidx.compose.ui.test.junit4.createAndroidComposeRule
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -24,6 +25,39 @@ import org.robolectric.annotation.GraphicsMode
 @GraphicsMode(GraphicsMode.Mode.NATIVE)
 class ScreenTransitionTest {
     @get:Rule val ui = createAndroidComposeRule<ComponentActivity>()
+
+    @Test
+    fun tabsShowTheFinalFrameImmediatelyAndRetainTheFilter() {
+        val channels = AndroidScreen.Channels(emptyList())
+        val home = AndroidScreen.Home(listOf(TimelineItem("post", "Alice", "Hello", "12:00")), timeline = "home")
+        var screen by mutableStateOf<AndroidScreen>(channels)
+        ui.setContent { AndroidScreens(screen, false, true, {}) { _, _ -> } }
+        ui.onNodeWithTag("channel-unread-only").performClick()
+        ui.waitForIdle()
+        val view = ui.activity.findViewById<View>(android.R.id.content)
+        fun snapshot() = ui.runOnIdle {
+            Bitmap.createBitmap(view.width, view.height, Bitmap.Config.ARGB_8888).also { view.draw(Canvas(it)) }
+        }
+        ui.mainClock.autoAdvance = false
+        try {
+            for (target in listOf(home, channels)) {
+                ui.runOnIdle { screen = target }
+                ui.mainClock.advanceTimeByFrame()
+                val first = snapshot()
+                ui.mainClock.advanceTimeBy(300)
+                val settled = snapshot()
+                try {
+                    assertTrue("タブ切替の最初のフレーム: ${target::class.simpleName}", first.sameAs(settled))
+                } finally {
+                    first.recycle()
+                    settled.recycle()
+                }
+            }
+            ui.onNodeWithTag("channel-unread-only").assertIsOn()
+        } finally {
+            ui.mainClock.autoAdvance = true
+        }
+    }
 
     @Test
     fun tabsAndDetailsCoverTheWindowThroughoutTheTransition() {
