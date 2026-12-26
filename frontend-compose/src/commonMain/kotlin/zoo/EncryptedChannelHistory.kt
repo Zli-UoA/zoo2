@@ -1,5 +1,6 @@
 package zoo
 
+import androidx.compose.runtime.mutableStateSetOf
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.serialization.json.*
@@ -11,7 +12,7 @@ fun encryptedChannelHistoryKey(config: Config): String =
 internal class EncryptedChannelHistory(private val platform: Platform, config: Config) {
     private val key = encryptedChannelHistoryKey(config)
     private val mutex = Mutex()
-    private val known = mutableSetOf<String>()
+    private val known = mutableStateSetOf<String>()
     private var persisted = emptySet<String>()
     /** 保存した記録を読み終えたか。 */
     var loaded = false

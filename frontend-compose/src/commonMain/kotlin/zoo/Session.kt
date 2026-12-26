@@ -717,8 +717,17 @@ class Session(
         return result
     }
 
-    suspend fun createDm(targets: Set<String>, encrypted: Boolean): Row {
+    /** 開いていた DM だけを切り替え、Shape が届く前から同じ ID の平文送信を防ぐ。 */
+    suspend fun encryptDm(channelId: String) {
+        val result = api.request("/api/channels/${channelId.encodeURLParameter()}/encrypt", "POST")
+        rememberEncryptedChannel(channelId)
+        val row = result.jsonObject.getValue("data").jsonObject
+        check(row.text("id") == channelId && row.flag("encrypted")) { "e2ee.downgraded" }
+    }
+
+    suspend fun createDm(targets: Set<String>, encrypted: Boolean, expectedEncryptedId: String? = null): Row {
         val id = platform.uuid()
+        if (expectedEncryptedId != null) rememberEncryptedChannel(expectedEncryptedId)
         if (encrypted) rememberEncryptedChannel(id)
         val result = api.request("/api/dms", "POST", buildJsonObject {
             put("id", id)
@@ -727,9 +736,13 @@ class Session(
         })
         if (encrypted) verifyEncryptedCreation(result, id)
         val row = result.jsonObject.getValue("data").jsonObject
+        if (expectedEncryptedId != null) {
+            check(row.text("id") == expectedEncryptedId && row.flag("encrypted")) { "e2ee.downgraded" }
+        }
         // 平文要求でも既存の暗号化 DM が返ったときは、Shape の反映を待たずに暗号化チャンネルとして記録する。
-        if (!encrypted && row.flag("encrypted")) {
+        if (!encrypted && row.indicatesEncryption()) {
             row.text("id").takeIf(String::isNotBlank)?.let { rememberEncryptedChannel(it) }
+            check(row.flag("encrypted")) { "e2ee.downgraded" }
         }
         return row
     }
@@ -757,7 +770,7 @@ class Session(
         }
         scope.launch {
             repo.channels.rows.collect { rows ->
-                try { encryptedChannels.remember(rows.filter { it.flag("encrypted") }.map { it.text("id") }) }
+                try { encryptedChannels.remember(rows.filter { it.indicatesEncryption() }.map { it.text("id") }) }
                 catch (failure: CancellationException) { throw failure }
                 catch (_: Exception) { toast = t("common.writeError") }
             }
@@ -1000,7 +1013,7 @@ class Session(
      */
     fun encryptedChannelIds(channels: List<Row>): Set<String> = channels.mapNotNullTo(mutableSetOf()) { row ->
         val id = row.text("id")
-        if (row.flag("encrypted")) encryptedChannels.observe(id)
+        if (row.indicatesEncryption()) encryptedChannels.observe(id)
         id.takeIf { it.isNotBlank() && encryptedChannels.contains(it) }
     }
 

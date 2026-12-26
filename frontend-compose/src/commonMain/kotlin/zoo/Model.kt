@@ -224,10 +224,13 @@ internal fun isHomePath(path: String): Boolean {
 }
 
 /**
- * 暗号化チャンネルか（Channels の Shape の行の `encrypted`）。平文の送信経路との分岐に使う。
+ * 暗号化フラグが欠けた暗号化 DM も平文経路へ渡さない。
  */
+fun Row.indicatesEncryption(): Boolean =
+    flag("encrypted") || text("channel_name").startsWith("edm:", ignoreCase = true)
+
 fun isEncryptedChannel(channels: List<Row>, channel: String): Boolean =
-    channels.any { it.text("id") == channel && it.flag("encrypted") }
+    channels.any { it.text("id") == channel && it.indicatesEncryption() }
 
 internal fun isPublicProfilePath(path: String): Boolean =
     Regex("^/public/users/[^/]+/?$").matches(path.substringBefore('?').substringBefore('#'))
