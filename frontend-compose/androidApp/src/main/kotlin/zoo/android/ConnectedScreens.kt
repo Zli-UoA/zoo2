@@ -56,15 +56,14 @@ private const val MAX_FOCUS_FAILURES = 3
 internal fun <T> StateFlow<T>.collectChannelState(): State<T> = key(this) { collectAsState() }
 
 @Composable
-private fun conversationTable(session: Session, navigation: NavigationHistory, channelId: String?): SyncedTable? {
-    if (channelId == null) return null
+private fun conversationTable(
+    session: Session, navigation: NavigationHistory, channelId: String?, closeBubble: () -> Unit,
+): SyncedTable? {
     val denied by session.repo.linkedMessages.deniedChannels.collectChannelState()
-    if (channelId in denied) {
-        LaunchedEffect(channelId) {
-            if (navigation.channelId == channelId) navigation.navigate("/")
-        }
-        return null
+    LaunchedEffect(navigation, denied, channelId) {
+        navigation.removeDeniedChannels(denied, closeBubble)
     }
+    if (channelId == null || channelId in denied) return null
     DisposableEffect(session, channelId) {
         val release = session.repo.retainChannel(channelId)
         onDispose { release() }
@@ -283,7 +282,7 @@ internal fun ConnectedScreens(
             dmSyncDelayed = true
         }
     }
-    val messageTable = conversationTable(session, navigation, channelId)
+    val messageTable = conversationTable(session, navigation, channelId, background)
     val initialMessageSyncReady = messageTable?.initialSyncReady?.collectChannelState()?.value == true
     val messageSyncFailed = messageTable?.error?.collectChannelState()?.value != null
     val initialMessagePageFailed = messageTable?.initialPageFailed?.collectChannelState()?.value == true
