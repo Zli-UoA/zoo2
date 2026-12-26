@@ -176,6 +176,28 @@ class AndroidNotificationsTest {
         } finally { push.forget(); f.close() }
     }
 
+    @Test fun wideCustomReactionKeepsItsAspectRatioFromTheSessionCache() = runTest {
+        val f = Fixture(backgroundScope)
+        try {
+            val base = f.app.config.apiBaseUrl
+            val imageId = "a".repeat(64)
+            val key = "apub:$imageId::party:"
+            f.image.complete(png(width = 512, height = 192))
+            f.app.imageBitmap("$base/api/activitypub/emoji-images/$imageId")
+            val tag = notificationTag("me", "wide")
+            f.manager.notify(tag, 0, Notification.Builder(f.activity, "zoo.reactions")
+                .setSmallIcon(works.zli.zoo.R.drawable.ic_notification)
+                .setContentTitle(":party:  Alice")
+                .addExtras(Bundle().apply { putString(REACTION_LABEL, key) }).build())
+
+            applyCachedReaction(f.activity, base, "me", tag, key, f.app)
+
+            val icon = assertNotNull(f.rows().single().notification.getLargeIcon())
+            val bitmap = (icon.loadDrawable(f.activity) as android.graphics.drawable.BitmapDrawable).bitmap
+            assertEquals(128 to 48, bitmap.width to bitmap.height)
+        } finally { f.close() }
+    }
+
     @Test fun separateReactionsKeepTheirEmojiWhetherPushOrSyncArrivesFirst() = runTest {
         val f = Fixture(backgroundScope)
         val store = PushBinding(f.activity)
@@ -287,8 +309,8 @@ class AndroidNotificationsTest {
         } finally { f.close() }
     }
 
-    private fun png(): ByteArray = ByteArrayOutputStream().use { output ->
-        val bitmap = Bitmap.createBitmap(512, 512, Bitmap.Config.ARGB_8888)
+    private fun png(width: Int = 512, height: Int = 512): ByteArray = ByteArrayOutputStream().use { output ->
+        val bitmap = Bitmap.createBitmap(width, height, Bitmap.Config.ARGB_8888)
         try {
             assertTrue(bitmap.compress(Bitmap.CompressFormat.PNG, 100, output))
             output.toByteArray()

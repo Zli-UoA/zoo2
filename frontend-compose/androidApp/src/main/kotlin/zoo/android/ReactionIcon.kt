@@ -8,6 +8,7 @@ import android.graphics.Canvas
 import android.graphics.Paint
 import android.graphics.Rect
 import androidx.compose.ui.graphics.asAndroidBitmap
+import kotlin.math.roundToInt
 import kotlinx.coroutines.*
 import zoo.*
 
@@ -50,8 +51,13 @@ internal suspend fun applyCachedReaction(
                     json.parseToJsonElement(saved).objectOrEmpty().array("emojis").rows()
                 }
             val url = timelineReactionEmoji(base, key, workspaceEmojiImages(base, catalog)).second ?: return@withContext null
-            session?.cachedImageBitmap(url)?.asAndroidBitmap()?.let {
-                return@withContext Bitmap.createScaledBitmap(it, 128, 128, true)
+            session?.cachedImageBitmap(url)?.asAndroidBitmap()?.let { bitmap ->
+                val longEdge = maxOf(bitmap.width, bitmap.height)
+                if (longEdge <= 128) return@withContext bitmap
+                val scale = 128f / longEdge
+                val width = (bitmap.width * scale).roundToInt().coerceAtLeast(1)
+                val height = (bitmap.height * scale).roundToInt().coerceAtLeast(1)
+                return@withContext Bitmap.createScaledBitmap(bitmap, width, height, true)
             }
             val source = normalizedImageSource(base, url)?.toString() ?: return@withContext null
             AndroidImageCache.readPublicImage(accountImageDirectory(context, base, user),
