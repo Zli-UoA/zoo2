@@ -71,4 +71,41 @@ class MessageNoticeReadsTest {
         advance(600)
         assertEquals(listOf("mention", "reaction", "reply"), viewed)
     }
+
+    @Test fun postDetailReadsOnlyVisibleRowsAndWaitsForNewBoosts() {
+        val root = TimelineItem("root", "Alice", "Hello", "12:00")
+        val replies = (1..30).map { TimelineItem("child-$it", "Bob", "Reply $it", "12:01") }
+        val viewed = mutableListOf<String>()
+        val report: (Collection<String>) -> Unit = { viewed.addAll(it) }
+        var ids by mutableStateOf(mapOf("root" to setOf("like"), "child-30" to setOf("reply")))
+        var foreground by mutableStateOf(false)
+        controller.get().setContent {
+            val screen = AndroidScreen.Post(root, replies, InputState(), noticeReads = MessageNoticeReads(ids, report))
+            AndroidScreens(screen, dark = true, foreground = foreground, dispatch = {}) { _, _ -> }
+        }
+        ui.onNodeWithTag("timeline-entry-root").assertIsDisplayed()
+        ui.mainClock.autoAdvance = false
+        advance(600)
+        assertTrue(viewed.isEmpty())
+        ui.runOnIdle { foreground = true }
+        advance(250)
+        ui.runOnIdle { ids = ids + ("root" to setOf("like", "boost")) }
+        advance(220)
+        assertEquals(listOf("like"), viewed)
+        advance(300)
+        assertEquals(listOf("like", "boost"), viewed)
+    }
+
+    @Test fun newPostButtonCoversOnlyTheFirstRow() {
+        val posts = (1..12).map { TimelineItem("p$it", "Alice", "Post $it", "12:00") }
+        val viewed = mutableListOf<String>()
+        val reads = MessageNoticeReads(mapOf("p1" to setOf("covered"), "p3" to setOf("visible"))) { viewed.addAll(it) }
+        controller.get().setContent {
+            AndroidScreens(AndroidScreen.Home(posts, newNoteCount = 1, noticeReads = reads),
+                dark = true, foreground = true, dispatch = {}) { _, _ -> }
+        }
+        ui.onNodeWithTag("timeline-entry-p3").assertIsDisplayed()
+        advance(600)
+        assertEquals(listOf("visible"), viewed)
+    }
 }

@@ -3,6 +3,7 @@ import SwiftUI
 struct TabletWorkspaceView: View {
     @Bindable var workspace: WorkspaceStore
     let session: AppSession
+    let homeCovered: Bool
     @Environment(\.scenePhase) private var scenePhase
     @AppStorage(HomeVisibilityPreference.key) private var homeVisible = true
 
@@ -15,7 +16,8 @@ struct TabletWorkspaceView: View {
             switch workspace.selectedTab {
             case .home:
                 NavigationStack {
-                    HomeView(store: workspace.home, workspace: workspace, isActive: scenePhase == .active)
+                    HomeView(store: workspace.home, workspace: workspace, isActive: scenePhase == .active,
+                             noticesCovered: homeCovered)
                         .safeAreaInset(edge: .top, spacing: 0) { CallBanner(workspace: workspace) }
                 }
             case .channels:

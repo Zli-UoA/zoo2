@@ -34,6 +34,7 @@ final class InboxStore {
     private let userID: String
     private(set) var entries: [InboxEntry] = []
     private(set) var unreadCount = 0
+    private var unreadByPost: [String: Set<String>] = [:]
     private var unreadByMessage: [String: [String: Set<String>]] = [:]
     private var hasFederationCount = false
     private var hasChannelSnapshot = false
@@ -452,7 +453,15 @@ final class InboxStore {
         entries = feed.entries
         unreadCount = feed.unreadCount
         unreadByMessage = feed.unreadByMessage
+        unreadByPost = feed.unreadByPost
         hasMore = nextCursor != nil
+    }
+
+    func unreadNoticeIDs(visiblePosts: Set<String>) -> Set<String> {
+        guard !markingAll else { return [] }
+        return visiblePosts.reduce(into: Set<String>()) { ids, post in
+            if let unread = unreadByPost[post] { ids.formUnion(unread) }
+        }
     }
 
     func unreadNoticeIDs(channelID: String, visibleMessages: Set<String>) -> Set<String> {

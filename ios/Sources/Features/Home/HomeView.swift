@@ -16,6 +16,21 @@ struct HomeView: View {
     let store: HomeStore
     let workspace: WorkspaceStore
     let isActive: Bool
+    let noticesCovered: Bool
+    @State private var noticeReader = ViewedNoticeReader()
+    @State private var readablePosts: [String: String] = [:]
+    @State private var scrolling = false
+    @State private var overlayPresented = false
+    @State private var newPostsHeight: CGFloat = 0
+    @State private var hasAppeared = false
+
+    private var visibleNoticeIDs: Set<String> {
+        guard hasAppeared, isActive, !noticesCovered, !scrolling, !store.loading, !store.error, !store.viewportError,
+              !overlayPresented, workspace.presentedSheet == nil, !workspace.calls.showingCall,
+              !workspace.showingFiles, !workspace.showingPhotos else { return [] }
+        return workspace.inbox.unreadNoticeIDs(visiblePosts: Set(readablePosts.values))
+    }
+
     @State private var renderCache = MessageRenderCache()
     @State private var position = ScrollPosition(idType: String.self)
 
@@ -25,7 +40,10 @@ struct HomeView: View {
                 ForEach(store.posts, id: \.entryID) { post in
                     VStack(spacing: 0) {
                         HomePostRow(post: post, workspace: workspace,
-                                    renderState: renderCache.state(for: post.entryID), isVisible: isActive)
+                                    renderState: renderCache.state(for: post.entryID), isVisible: isActive,
+                                    coveredTop: store.newPostCount > 0 ? newPostsHeight : 0) { id in
+                            readablePosts[post.entryID] = id
+                        }
                         Divider()
                     }
                     .id(post.entryID)
@@ -79,6 +97,7 @@ struct HomeView: View {
                 }
                 .buttonStyle(.glassProminent)
                 .padding(.top, AppDesign.spacing)
+                .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { newPostsHeight = $0 }
                 .accessibilityIdentifier("home-new-posts")
             }
         }
@@ -118,7 +137,16 @@ struct HomeView: View {
             guard isActive else { return }
             await store.run()
         }
-        .onDisappear { renderCache.cancelLoads() }
+        .onPreferenceChange(ConversationOverlayPresented.self) { overlayPresented = $0 }
+        .onAppear { hasAppeared = true }
+        .onScrollPhaseChange { _, phase in scrolling = phase != .idle }
+        .onChange(of: visibleNoticeIDs, initial: true) { _, ids in noticeReader.display(ids, in: workspace.inbox) }
+        .onDisappear {
+            hasAppeared = false
+            scrolling = false
+            noticeReader.display([], in: workspace.inbox)
+            renderCache.cancelLoads()
+        }
     }
 
     /// 先頭からの移動だけを伝えるときは、直前に見えていた行をそのまま使う。
@@ -135,6 +163,10 @@ struct HomePostRow: View {
     let workspace: WorkspaceStore
     let renderState: MessageRenderState
     let isVisible: Bool
+    let coveredTop: CGFloat
+    let readablePostChanged: (String?) -> Void
+    @State private var measuredPostID: String?
+    @State private var appeared = false
 
     private var server: String { workspace.client.serverURL }
     private var localAvatar: URL? { post.isRemote ? nil : workspace.people[post.user_id]?.avatarURL }
@@ -166,6 +198,23 @@ struct HomePostRow: View {
                     }
                     counts
                 }
+            }
+            // 画像の多い返信先だけで画面が埋まっても、返信本体の表示時間には含めない。
+            .onGeometryChange(for: String?.self) { [coveredTop, id = post.id] geometry in
+                isMessageContentVisible(size: geometry.size, viewport: geometry.bounds(of: .scrollView(axis: .vertical)),
+                                        coveredTop: coveredTop) ? id : nil
+            } action: { id in
+                measuredPostID = id
+                if appeared { readablePostChanged(id) }
+            }
+            .onAppear {
+                appeared = true
+                // タブから同じ位置へ戻ると、座標が変わらず再計測の通知が届かないことがある。
+                readablePostChanged(measuredPostID == post.id ? post.id : nil)
+            }
+            .onDisappear {
+                appeared = false
+                readablePostChanged(nil)
             }
         }
         .padding(.horizontal, AppDesign.horizontalInset)

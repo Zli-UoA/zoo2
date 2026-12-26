@@ -167,6 +167,41 @@ struct InboxTests {
         #expect(visible(height: 900, top: 80))
     }
 
+    @Test("添付の保存中に投稿の表示が途切れたら、閉じてから既読を計り直す")
+    func interruptedHomeRead() async throws {
+        let harness = try ChatHarness()
+        defer { harness.close() }
+        let writes = Mutex([[String]]())
+        harness.stub { request in
+            #expect(request.url?.path == "/api/notifications/read")
+            let body = try JSONDecoder().decode([String: [String]].self, from: StubProtocol.body(request))
+            writes.withLock { $0.append(body["ids"] ?? []) }
+            return (200, [:], Data("{}".utf8))
+        }
+        let inbox = InboxStore(client: harness.client, userID: "u")
+        defer { inbox.shutdown() }
+        let reader = ViewedNoticeReader()
+        let interrupted = try #require(reader.display(["like"], in: inbox))
+        reader.display([], in: inbox)
+        await interrupted.value
+        #expect(writes.withLock { $0.isEmpty })
+        let resumed = try #require(reader.display(["like", "boost"], in: inbox))
+        await resumed.value
+        #expect(writes.withLock { $0.map { Set($0) } } == [Set(["like", "boost"])])
+    }
+
+    @Test("返信先が画面を埋めている間と新着ボタンが返信に重なる間は、返信を既読にしない")
+    func homeReplyVisibility() {
+        let reply = CGSize(width: 300, height: 80)
+        func visible(_ replyTop: CGFloat) -> Bool {
+            isMessageContentVisible(size: reply, viewport: CGRect(x: 0, y: -replyTop, width: 320, height: 500),
+                                    coveredTop: 60)
+        }
+        #expect(!visible(510))
+        #expect(!visible(30))
+        #expect(visible(80))
+    }
+
     @Test("端末へのバッジ反映中に件数が変わったら、最後の件数を反映する")
     func latestIconBadgeWins() async {
         let started = AsyncStream<Void>.makeStream(), release = AsyncStream<Void>.makeStream()
@@ -584,7 +619,22 @@ struct InboxTests {
         #expect(Set(group.unreadIDs) == ["first", "next", "f"])
         #expect(feed.unreadByMessage["c"]?["m"] == ["first", "next", "f"])
         #expect(feed.unreadByMessage["c"]?["other"] == ["old"])
+        #expect(feed.unreadByPost == ["m": ["first", "f"]])
         #expect(feed.unreadCount == 4)
+    }
+
+    @Test("ホームの既読候補は返信自体の ID で分け、フォローと既読の通知を除く")
+    func homePostReads() {
+        func notice(_ id: String, _ kind: String, _ post: String, read: Bool = false) -> FederatedNotice {
+            FederatedNotice(id: id, actor_id: "remote", display_name: "花", avatar: nil, kind: kind,
+                            activity_id: id, post_id: post, content: nil, created_at: "2026-11-18T12:00:00Z",
+                            is_read: read, pending: false, reaction: nil)
+        }
+        let items = [notice("boost", "repost", "parent"), notice("response", "reply", "child"),
+                     notice("follow", "follow_accepted", "parent"), notice("old", "like", "parent", read: true)]
+        let feed = InboxFeed(channels: [], federated: items, federatedUnread: 3, more: false,
+                             acknowledged: [], server: "https://ui.test.invalid")
+        #expect(feed.unreadByPost == ["parent": ["boost"], "child": ["response"]])
     }
 
     @Test("連合通知の次ページを読み、選択既読と全件既読をサーバーに保存する")

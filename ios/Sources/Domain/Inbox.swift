@@ -123,12 +123,13 @@ struct InboxEntry: Identifiable, Equatable, Sendable {
 struct InboxFeed {
     var entries: [InboxEntry]
     var unreadCount: Int
+    var unreadByPost: [String: Set<String>] = [:]
     var unreadByMessage: [String: [String: Set<String>]] = [:]
 
     init(channels: [ChannelNotice], federated: [FederatedNotice], federatedUnread: Int, more: Bool,
          acknowledged: Set<String>, server: String) {
         var grouped: [String: InboxEntry] = [:]
-        var mirrors: [String: (key: String, unread: Bool)] = [:]
+        var mirrors: [String: (key: String, unreadIDs: Set<String>)] = [:]
         var unread = federatedUnread
         let sorted = channels.map { ($0, ZooDate.parse($0.created_at) ?? .distantPast) }
             .sorted { ($0.1, $0.0.id) > ($1.1, $1.0.id) }
@@ -159,8 +160,7 @@ struct InboxFeed {
             if let message = row.message_id, ["reply", "mention", "reaction"].contains(row.notification_type) {
                 let kind = row.notification_type == "reaction" ? "like" : "reply"
                 let mirrorID = "\(kind):\(row.actor_id):\(message)"
-                let previous = mirrors[mirrorID]
-                mirrors[mirrorID] = (previous?.key ?? key, isUnread || previous?.unread == true)
+                mirrors[mirrorID, default: (key, [])].unreadIDs.formUnion(unreadIDs)
             }
         }
         var oldest: Date?
@@ -169,12 +169,16 @@ struct InboxFeed {
             let isUnread = !row.is_read && !acknowledged.contains(row.id)
             let date = ZooDate.parse(row.created_at) ?? .distantPast
             oldest = min(date, oldest ?? date)
-            if row.actor_id.hasPrefix("local:"), let post = row.post_id,
+            if isUnread, let post = row.post_id, !post.isEmpty, ["like", "repost", "reply"].contains(row.kind) {
+                unreadByPost[post, default: []].insert(row.id)
+            }
+            if row.actor_id.hasPrefix("local:"), let post = row.post_id, !post.isEmpty,
                let mirror = mirrors["\(row.kind):\(row.actor_id.dropFirst(6)):\(post)"] {
+                if !mirror.unreadIDs.isEmpty { unreadByPost[post, default: []].formUnion(mirror.unreadIDs) }
                 fetchedMirrors.insert(mirror.key)
                 if isUnread {
                     grouped[mirror.key]?.unreadIDs.append(row.id)
-                    if mirror.unread { unread -= 1 }
+                    if !mirror.unreadIDs.isEmpty { unread -= 1 }
                 }
                 continue
             }

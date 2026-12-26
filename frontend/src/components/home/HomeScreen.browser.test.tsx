@@ -16,6 +16,7 @@ import { HomeScreen, type HomePost } from "./HomeScreen";
 import { ApiError } from "../../lib/api/client";
 
 const fixture = vi.hoisted(() => ({
+  notifications: vi.fn(),
   get: vi.fn(),
   request: vi.fn(),
   config: { apiBaseUrl: "https://home.test", devUserId: "me" },
@@ -23,6 +24,9 @@ const fixture = vi.hoisted(() => ({
   live: () => {
     window.dispatchEvent(new Event("test-home-live"));
   },
+}));
+vi.mock("../../hooks/useUnifiedNotifications", () => ({
+  useOptionalNotifications: fixture.notifications,
 }));
 vi.mock("../../lib/api/client", () => ({
   ApiError: class extends Error {
@@ -105,6 +109,7 @@ const view = () => <RouterProvider key={fixture.user} router={router} />;
 let failDelete = false;
 beforeEach(async () => {
   await page.viewport(1440, 900);
+  fixture.notifications.mockReset();
   fixture.user = "me";
   rows = Array.from({ length: 180 }, (_, index) => ({
     id: `p-${index}`,
@@ -174,6 +179,35 @@ async function mount() {
 function approachTail() {
   fireEvent.scroll(root, { target: { scrollTop: root.scrollHeight - root.clientHeight - 700 } });
 }
+it("waits for the modal to close before reading the original post in detail", async () => {
+  const enqueue = vi.fn();
+  rows[0].entry_id = "boost-entry";
+  fixture.notifications.mockReturnValue({
+    activitypub: {
+      items: [
+        { id: "like", post_id: "p-0", kind: "like", is_read: false },
+        { id: "other", post_id: "boost-entry", kind: "repost", is_read: false },
+      ],
+    },
+    channel: { notifications: [] },
+    mirrors: [],
+    enqueue,
+  });
+  await router.navigate({ to: "/home/posts/$postId", params: { postId: "p-0" } });
+  const modal = document.createElement("dialog");
+  document.body.append(modal);
+  modal.showModal();
+  try {
+    await mount();
+    await new Promise((resolve) => setTimeout(resolve, 500));
+    expect(enqueue).not.toHaveBeenCalled();
+    modal.close();
+    await waitFor(() => expect(enqueue.mock.calls).toEqual([[["like"]]]));
+  } finally {
+    modal.remove();
+  }
+});
+
 it("stays on the timeline when dismissing a post media preview", async () => {
   rows[0].media = [
     { url: "https://home.test/clip.mp3", name: "clip.mp3", media_type: "audio/mpeg" },

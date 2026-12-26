@@ -53,6 +53,29 @@ class ActivityPubNotificationsStateTest {
     }
 
     @Test
+    fun homeAndInboxSharePendingAndInFlightReads() = runTest {
+        val paths = mutableListOf<String>()
+        val finish = CompletableDeferred<Unit>()
+        val app = app { request ->
+            if (!request.url.encodedPath.endsWith("/read")) awaitCancellation()
+            paths += request.url.encodedPath
+            finish.await()
+            respond("{}")
+        }
+        val entry = UnifiedNotificationEntry("activitypub:n", "", item = obj("id" to "n", "is_read" to false))
+        app.notificationReads.viewedIds(listOf("n"))
+        app.notificationReads.viewed(entry)
+        advanceTimeBy(150)
+        runCurrent()
+        app.notificationReads.viewed(entry)
+        finish.complete(Unit)
+        advanceTimeBy(300)
+        runCurrent()
+        assertEquals(listOf("/api/notifications/read"), paths)
+        app.close()
+    }
+
+    @Test
     fun inboxCountIncludesOlderPagesAndCountsMirroredNoticesOnce() = runTest {
         var requests = 0
         val app = app { request ->

@@ -18,7 +18,7 @@ import { unifiedNotificationFeed } from "../components/chat/notifications/groupN
 function useNotificationFeed(includeActivityPub: boolean) {
   const channel = useNotifications();
   const activitypub = useActivityPubNotifications(includeActivityPub);
-  const enqueue = useSelectedReads(activitypub.acknowledge);
+  const { enqueue, readFromInbox } = useSelectedReads(activitypub.acknowledge);
   const feed = useMemo(
     () =>
       unifiedNotificationFeed(channel.notifications, activitypub.items, !!activitypub.next_cursor),
@@ -37,11 +37,11 @@ function useNotificationFeed(includeActivityPub: boolean) {
       for (const mirror of feed.mirrors)
         if (local.includes(mirror.channelId)) remote.add(mirror.item.id);
       await Promise.all([
-        channel.markRead(local),
-        remote.size ? activitypub.markRead([...remote]) : Promise.resolve(),
+        readFromInbox(local, channel.markRead),
+        readFromInbox([...remote], activitypub.markRead),
       ]);
     },
-    [channel.markRead, activitypub.markRead, feed.mirrors],
+    [channel.markRead, activitypub.markRead, feed.mirrors, readFromInbox],
   );
   return {
     channel,
@@ -94,28 +94,37 @@ function useSelectedReads(acknowledge: (ids: string[]) => void) {
   const { config } = useCollections();
   const queue = useMemo(() => {
     const client = createConfiguredApiClient(config);
-    const pending = new Set<string>();
     const sent = new Set<string>();
+    const writes = new Map<string, Promise<void>>();
     let active = true;
-    let writing = false;
-    async function flush() {
-      if (writing) return;
-      writing = true;
-      while (active && pending.size) {
-        const ids = [...pending].slice(0, 500);
-        for (const id of ids) {
-          pending.delete(id);
-          sent.add(id);
-        }
-        try {
-          await client.post("/api/notifications/read", { ids });
-          if (active) acknowledge(ids);
-        } catch {
-          // A later exposure may retry. Never fall back to the collection's read-all writer.
-          for (const id of ids) sent.delete(id);
-        }
-      }
-      writing = false;
+    let tail = Promise.resolve();
+    let batch: { ids: string[]; result: Promise<void> } | undefined;
+
+    function track(ids: string[], request: Promise<void>): Promise<void> {
+      const result = request
+        .then(() => {
+          for (const id of ids) sent.add(id);
+        })
+        .finally(() => {
+          for (const id of ids) writes.delete(id);
+        });
+      for (const id of ids) writes.set(id, result);
+      return result;
+    }
+
+    function nextBatch() {
+      const ids: string[] = [];
+      // Keep the batch open until the previous POST settles, including this turn's other rows.
+      const request = tail.then(async () => {
+        if (batch?.ids === ids) batch = undefined;
+        if (!active) throw new Error("Notification feed closed");
+        await client.post("/api/notifications/read", { ids });
+        if (active) acknowledge(ids);
+      });
+      const result = track(ids, request);
+      // A failed batch must not block later batches. Inbox callers still await the original result.
+      tail = result.catch(() => undefined);
+      return { ids, result };
     }
     return {
       start() {
@@ -123,11 +132,26 @@ function useSelectedReads(acknowledge: (ids: string[]) => void) {
       },
       stop() {
         active = false;
-        pending.clear();
+        batch = undefined;
+      },
+      readFromInbox: async (ids: string[], write: (ids: string[]) => Promise<void>) => {
+        const shared = new Set<Promise<void>>();
+        const selected: string[] = [];
+        for (const id of ids) {
+          const request = writes.get(id);
+          if (request) shared.add(request);
+          else if (!sent.has(id)) selected.push(id);
+        }
+        if (selected.length) shared.add(track(selected, write(selected)));
+        await Promise.all(shared);
       },
       enqueue: (ids: string[]) => {
-        for (const id of ids) if (!sent.has(id)) pending.add(id);
-        queueMicrotask(() => void flush());
+        for (const id of ids) {
+          if (sent.has(id) || writes.has(id)) continue;
+          if (!batch || batch.ids.length === 500) batch = nextBatch();
+          batch.ids.push(id);
+          writes.set(id, batch.result);
+        }
       },
     };
   }, [config, acknowledge]);
@@ -135,5 +159,5 @@ function useSelectedReads(acknowledge: (ids: string[]) => void) {
     queue.start();
     return () => queue.stop();
   }, [queue]);
-  return queue.enqueue;
+  return queue;
 }
