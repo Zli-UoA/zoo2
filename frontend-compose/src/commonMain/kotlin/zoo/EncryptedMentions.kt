@@ -19,7 +19,7 @@ data class EncryptedMentions(
 private val MENTION_PUNCTUATION = setOf('.', ',', '!', '?', ':', ';', '。', '、', '！', '？')
 
 /** `@` の直前に来てよい文字（行頭のほか）。 */
-private fun isMentionBoundary(prev: Char): Boolean =
+internal fun isMentionBoundary(prev: Char): Boolean =
     prev.isWhitespace() || prev in "([{<（「『\"'。、"
 
 private fun isMentionNameChar(c: Char): Boolean =

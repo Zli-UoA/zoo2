@@ -351,7 +351,10 @@ private fun AnnotatedString.Builder.appendMfm(body: String, format: EntryFormat,
                 val exact = rawName in format.mentionProfiles || rawName in format.mentionUsernames || allowed?.contains(rawName) == true
                 val username = zoo.resolvedMentionName(rawName, exact)
                 val mention = "@$username"
-                if (username.isEmpty() || allowed != null && !zoo.isAllowedMention(username, allowed)) append(mention)
+                val recognized = if (allowed != null) zoo.isAllowedMention(username, allowed)
+                    else username.equals("channel", true) || username.equals("here", true) ||
+                        username in format.mentionProfiles || username in format.mentionUsernames
+                if (username.isEmpty() || !recognized) append(mention)
                 else {
                     pushStringAnnotation(renderedMentionTag, username)
                     if (format.mentionStyle != null) append('\u202F')
