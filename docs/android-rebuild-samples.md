@@ -19,6 +19,17 @@
 ./gradlew -Pzoo.android=true -Pzoo.uiPreview=true :ui-preview:testDebugUnitTest --tests '*.AndroidSamplesTest.captureExpressiveSettings'
 ```
 
+## 音声処理の設定と通話中のシート
+
+設定画面では「マイクをテスト」もカードにまとめる。通話中のシートでは、カードとシートの縁の間に余白を置く。
+
+| 画面 | ライト | ダーク |
+| --- | --- | --- |
+| 音声処理の設定 | [ライト](images/android-design/expressive-settings/call-audio-settings-light.png) | [ダーク](images/android-design/expressive-settings/call-audio-settings-dark.png) |
+| 通話中のシート | [ライト](images/android-design/expressive-settings/call-audio-in-call-light.png) | [ダーク](images/android-design/expressive-settings/call-audio-in-call-dark.png) |
+
+`CallAudioProcessingCaptureTest` で再撮影できる。シートは実際の Compose 部品を通話画面の下端に重ねて撮影する。
+
 ## 画面一覧
 
 ライトテーマでは、メンション付きの投稿でも未選択のリアクションの背景を白にしている。現在の表示は[ホーム](images/android-design/rebuild/startup-home-light.png)と[メンション付きのチャンネル投稿](images/android-design/rebuild/channel-cards-attachments-mention-light.png)を参照。表の「旧配色」は、背景が灰色だったときの比較用の画像。

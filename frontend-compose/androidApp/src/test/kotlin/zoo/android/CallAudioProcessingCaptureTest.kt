@@ -33,6 +33,7 @@ import zoo.android.ui.AndroidColors
 import zoo.android.ui.AndroidScreen
 import zoo.android.ui.AndroidScreens
 import zoo.android.ui.AudioProcessingSheetContent
+import zoo.android.ui.MicrophoneTest
 import zoo.android.ui.SettingsEntry
 import zoo.android.ui.SettingsGroup
 
@@ -93,7 +94,7 @@ class CallAudioProcessingCaptureTest {
         controller.get().setTheme(android.R.style.Theme_Material_Light_NoActionBar)
         val activity = controller.setup().get()
         val screen = if (inCall) AndroidScreen.Call("Alice", incoming = false, active = true, hasUser = true, audioProcessing = groups)
-            else AndroidScreen.SettingsDetail("音声処理", groups)
+            else AndroidScreen.SettingsDetail("音声処理", groups, microphoneTest = { colors -> MicrophoneTest(colors) {} })
         activity.setContent {
             AndroidScreens(screen, dark = dark, foreground = true, dispatch = {}, photo = { _, _ -> })
             if (inCall) {
@@ -106,7 +107,7 @@ class CallAudioProcessingCaptureTest {
                 )
                 MaterialTheme(colorScheme = scheme) {
                     Box(Modifier.fillMaxSize().background(Color.Black.copy(alpha = 0.32f)), contentAlignment = Alignment.BottomCenter) {
-                        Box(Modifier.fillMaxWidth().background(colors.background, RoundedCornerShape(topStart = 28.dp, topEnd = 28.dp)).padding(top = 24.dp)) {
+                        Box(Modifier.fillMaxWidth().background(colors.settingsBackground, RoundedCornerShape(topStart = 28.dp, topEnd = 28.dp)).padding(top = 24.dp)) {
                             AudioProcessingSheetContent(groups, colors, {}, {})
                         }
                     }
@@ -132,8 +133,15 @@ class CallAudioProcessingCaptureTest {
         assertTrue(file.length() > 0)
     }
 
-    @Test fun settingsLight() = capture(dark = false, inCall = false)
+    @Test
+    @Config(qualifiers = "ja-rJP-w360dp-h960dp-xxhdpi")
+    fun settingsLight() = capture(dark = false, inCall = false)
+
+    @Test
+    @Config(qualifiers = "ja-rJP-w360dp-h960dp-xxhdpi")
+    fun settingsDark() = capture(dark = true, inCall = false)
     @Test fun inCallLight() = capture(dark = false, inCall = true)
+    @Test fun inCallDark() = capture(dark = true, inCall = true)
     @Test fun failedLight() = capture(dark = false, inCall = true, variant = "failed")
     @Test fun deepFilterLight() = capture(dark = false, inCall = false, variant = "deepfilter")
 }
