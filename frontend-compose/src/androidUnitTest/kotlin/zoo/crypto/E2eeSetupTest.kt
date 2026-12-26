@@ -175,9 +175,17 @@ class E2eeSetupTest {
             assertEquals(secret, reader.decrypt(row).body)
             assertNull(reader.decrypt(row).notice)
             assertNull(reader.decrypt(JsonObject(row + ("channel_id" to JsonPrimitive("00000000-0000-4000-8000-0000000000c2")))).body)
+            assertEquals(BackupUploadResult.Done(2), sender.setup.uploadKeyBackup())
+            assertEquals(2, receiver.store.pendingBackupCount())
+            assertEquals(2, receiver.setup.importKeyBackup(reloadCompletedVersion = true))
+            assertEquals(2, receiver.store.inboundSessionCount)
+            assertEquals(2, receiver.store.pendingBackupCount())
+            assertNull(reader.decrypt(row).notice)
             receiver.restart()
             val reopened = AndroidMessageEncryption(MutableStateFlow(receiver.store), ZooApi(Config("https://zoo.test", "/shapes", ALICE, false), platform, http), lifetime)
             assertEquals(secret, reopened.decrypt(row).body)
+            assertNull(reopened.decrypt(row).notice)
+            assertEquals(2, receiver.store.pendingBackupCount())
             epoch = 1
             assertFailsWith<IllegalStateException> { encryption.send(channel, messageId, null, secret) }
             assertEquals(2, posts) // 一度確認した epoch より古い配布先には送らない。
