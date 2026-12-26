@@ -50,7 +50,7 @@ class AndroidChannelCacheTest {
             ]}""",
         )
         val channel = zoo.obj("id" to "dm", "is_dm" to true, "channel_name" to "dm:peer:viewer")
-        val conversation = AndroidChannelCache(context, account).conversation(channel, "はる", emptyMap(), "ja", context.localeText("ja"))
+        val conversation = AndroidChannelCache(context, account).conversation(channel, "はる", emptyMap(), "ja", translate = context.localeText("ja"))
         assertTrue(conversation.entries.isEmpty())
     }
 

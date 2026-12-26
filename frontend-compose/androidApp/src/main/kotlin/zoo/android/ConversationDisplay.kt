@@ -141,6 +141,18 @@ internal fun persistConversationViewport(
         }
         if (body != null || viewport != null) platform.writeConversation(channelId, slot, epoch, body, position)
     }
+    val focusedRoot = (viewingHistory?.scope as? PageScope.Replies)?.rootId.takeIf {
+        positionSlot is ConversationSlot.Focus
+    }
+    LaunchedEffect(messageTable, channelId, focusedRoot, basePage, replicated, generation, visible, historyFromDisk) {
+        if (!visible || channelId == null || focusedRoot == null || basePage?.loaded != true ||
+            viewingHistory == null || historyFromDisk
+        ) return@LaunchedEffect
+        // The focused reply range can be reopened offline with its parent after a cold start.
+        val epoch = messageTable?.displayCacheGeneration(generation) ?: return@LaunchedEffect
+        val body = withContext(Dispatchers.Default) { encodeDisplayReplies(replicated, focusedRoot, basePage, null) }
+        if (body != null) platform.writeConversation(channelId, ConversationSlot.Replies(focusedRoot), epoch, body, null)
+    }
     LaunchedEffect(messageTable, liveHistory, viewingUnreadWindow, generation, visible) {
         val window = liveHistory ?: return@LaunchedEffect
         if (visible && window.isUnread && !viewingUnreadWindow && channelId != null) {

@@ -375,9 +375,10 @@ internal class DisplayCache(context: Context, private val account: ShareAccount)
                 if (raw == null) {
                     position?.let { saveViewport(key, it) }
                 } else {
-                    val window = conversationWindow(channel, slot, key, raw, key in viewing, position ?: viewport(key))
+                    val candidate = position ?: viewport(key)
+                    val window = conversationWindow(channel, slot, key, raw, key in viewing, candidate)
                     if (window == null || blockedTargets(window.targets).isNotEmpty()) delete(key)
-                    else if (position?.messageId == null || window.anchor != null) {
+                    else if (candidate?.messageId == null || window.anchor != null) {
                         put(window)
                         // Reaching or explicitly returning to the live range replaces the old resume window.
                         if (position != null && (slot is ConversationSlot.Replies || slot == ConversationSlot.Main)) {
