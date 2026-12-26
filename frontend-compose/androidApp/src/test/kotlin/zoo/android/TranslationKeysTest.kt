@@ -35,7 +35,8 @@ class TranslationKeysTest {
 
     @Test fun everyUsedKeyExistsInEveryLanguage() {
         assertEquals(setOf("ja", "en", "ko-KP", "ko-KR", "yue", "zh-Hans", "zh-Hant"), locales.keys)
-        val sources = listOf("frontend-compose/androidApp/src/main/kotlin", "frontend-compose/src/commonMain/kotlin",
+        val sources = listOf("frontend-compose/androidApp/src/main/kotlin", "frontend-compose/core/ui/src/main/kotlin",
+            "frontend-compose/src/commonMain/kotlin",
             "frontend-compose/src/androidMain/kotlin").flatMap { File(root, it).walkTopDown().filter { f -> f.extension == "kt" }.toList() }
         val used = sources.flatMap { file -> call.findAll(file.readText()).map { it.groupValues[1] to file.name } }.toSet()
         assertTrue(used.size > 100, "keys found: ${used.size}")
