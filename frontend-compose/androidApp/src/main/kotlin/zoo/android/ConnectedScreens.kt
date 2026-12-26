@@ -1464,7 +1464,7 @@ internal fun ConnectedScreens(
     val previewsVisible = env.visible && !documentCovering && !zapCovering && state.mediaPreview == null && !showFullCall
     val activePreviewService = previewService.takeIf { env.online }.orEmpty()
     LaunchedEffect(previewOwner, session, previewsVisible, activePreviewService, previewLinks) {
-        if (!previewsVisible || previewLinks.isEmpty()) return@LaunchedEffect
+        if (!previewsVisible || activePreviewService.isBlank() || previewLinks.isEmpty()) return@LaunchedEffect
         previewOwner.repeatOnLifecycle(Lifecycle.State.STARTED) {
             for (url in previewLinks) session.previews.load(activePreviewService, url)
         }
@@ -1575,20 +1575,17 @@ internal fun ConnectedScreens(
                     LocalPostPreviews provides linkedPosts,
                     LocalSavedLinkPreviews provides cachedLinkPreviews,
                     LocalCachedLinkPreview provides remember(session) { session.previews::cached },
-                    LocalLoadConversationLinkPreview provides remember(previewOwner, session, activePreviewService, previewsVisible) {
-                        if (!previewsVisible) null else ({ url: String ->
+                    LocalRestoreLinkPreview provides remember(session) {
+                        { url: String -> session.previews.load("", url); Unit }
+                    },
+                    LocalLinkPreviewRequest provides remember(previewOwner, session, activePreviewService, previewsVisible) {
+                        if (!previewsVisible || activePreviewService.isBlank()) null else LinkPreviewRequest { url, onlyIfSaved ->
                             // Activity が停止すると、再構成が止まっていてもこの表示元の待機を解く。
                             previewOwner.repeatOnLifecycle(Lifecycle.State.STARTED) {
-                                session.previews.load(activePreviewService, url)
+                                if (onlyIfSaved) session.previews.restore(activePreviewService, url)
+                                else session.previews.load(activePreviewService, url)
                             }
-                        })
-                    },
-                    LocalRestoreLinkPreview provides remember(previewOwner, session, activePreviewService, previewsVisible) {
-                        if (!previewsVisible) null else ({ url: String ->
-                            previewOwner.repeatOnLifecycle(Lifecycle.State.STARTED) {
-                                session.previews.restore(activePreviewService, url)
-                            }
-                        })
+                        }
                     },
                     LocalMentionProfiles provides mentionProfiles,
                     LocalMentionUsernames provides mentionUsernames,

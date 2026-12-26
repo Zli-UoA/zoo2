@@ -55,6 +55,8 @@ import zoo.Repository
 import zoo.Session
 import zoo.Platform
 import zoo.shapeCacheKey
+import zoo.text
+import io.ktor.http.encodedPath
 import zoo.android.phone.AndroidPhoneHost
 import zoo.android.ui.*
 
@@ -224,6 +226,30 @@ class PredictiveBackTest {
         assertEquals(listOf<String?>(null), sent)
     }
 
+    @Test fun predictiveBackRestoresTheParentCardWithoutFetchingIt() {
+        val navigation = NavigationHistory("/channels/team").apply { thread = "root" }
+        val root = TimelineItem("root", "Alice", "Hello", "12:00")
+        val url = "https://example.org/saved"
+        val saved = androidx.compose.runtime.mutableStateMapOf<String, zoo.PreviewData?>()
+        val parent = AndroidScreen.Conversation("team", "Team", "", listOf(root.copy(link = url)), InputState())
+        val thread = AndroidScreen.Thread("Team", root, emptyList(), InputState())
+        var requests = 0
+        val restore: suspend (String) -> Unit = { requested ->
+            if (requested == url) saved[url] = zoo.PreviewData("Saved parent card", "", "", "", "Example")
+        }
+        activity.setContent {
+            val gesture = ScreenBackHandler(navigation, null, false, false, false) { navigation.thread = null }
+            CompositionLocalProvider(LocalSavedLinkPreviews provides saved, LocalRestoreLinkPreview provides restore,
+                LocalLinkPreviewRequest provides LinkPreviewRequest { _, _ -> requests++ }) {
+                AndroidScreens(thread, false, true, {}, backGesture = gesture, backPreview = { parent }) { _, _ -> }
+            }
+        }
+        ui.onNodeWithText("# Team").assertIsDisplayed()
+        swipe(0.75f)
+        ui.onNodeWithText("Saved parent card", useUnmergedTree = true).assertExists()
+        ui.runOnIdle { assertEquals(0, requests) }
+    }
+
     @Test fun conversationPreviewReleasesItsRequestWhenCoveredOrStopped() {
         val base = "https://preview-visibility.test"
         val config = zoo.Config(base, "/api/shapes", "me", false, assetsBaseUrl = base, summalyUrl = "$base/summaly")
@@ -240,9 +266,13 @@ class PredictiveBackTest {
             override suspend fun image(url: String): ByteArray = awaitCancellation()
             override suspend fun invoke(name: String, payload: String): String {
                 if (name != "publicGet") return platform.invoke(name, payload)
-                if (payload.contains("summaly-endpoint")) return obj(
+                val url = kotlinx.serialization.json.Json.parseToJsonElement(payload) as kotlinx.serialization.json.JsonObject
+                val request = io.ktor.http.Url(url.text("url"))
+                if (request.encodedPath == "/summaly-endpoint") return obj(
                     "contentType" to "text/plain", "body" to "$base/summaly",
                 ).toString()
+                if (request.encodedPath != "/summaly") return platform.invoke(name, payload)
+                assertEquals("https://example.org/article", request.parameters["url"])
                 starts.incrementAndGet()
                 try {
                     awaitCancellation()
@@ -264,6 +294,14 @@ class PredictiveBackTest {
         val navigation = NavigationHistory("/channels/team")
         val home = HomeScrollState()
         val share = ShareDestinationListState()
+        fun awaitRequests(started: Int, cancelled: Int) {
+            // Advance the Compose clock and drain the Android main looper before reading the transport.
+            ui.waitUntil(5_000) { ui.runOnIdle { starts.get() >= started && cancels.get() >= cancelled } }
+            ui.runOnIdle {
+                assertEquals(started, starts.get())
+                assertEquals(cancelled, cancels.get())
+            }
+        }
         try {
             activity.setContent {
                 CompositionLocalProvider(androidx.lifecycle.compose.LocalLifecycleOwner provides owner) {
@@ -274,25 +312,23 @@ class PredictiveBackTest {
                 }
             }
             ui.waitUntil(5_000) { ui.onAllNodesWithText("Fixture image").fetchSemanticsNodes().isNotEmpty() }
-            ui.waitUntil(5_000) { starts.get() >= 1 }
-            assertEquals(1, starts.get())
+            awaitRequests(started = 1, cancelled = 0)
             ui.onNodeWithText("Fixture image").performTouchInput { click() }
             ui.onNodeWithTag("timeline-image-viewer").assertIsDisplayed()
-            ui.waitUntil(5_000) { cancels.get() == 1 }
+            awaitRequests(started = 1, cancelled = 1)
             ui.runOnIdle { dispatcher.onBackPressed() }
             ui.onNodeWithTag("timeline-image-viewer").assertDoesNotExist()
-            ui.waitUntil(5_000) { starts.get() == 2 }
+            awaitRequests(started = 2, cancelled = 1)
 
             // The shared session stays visible, as it does with a second Zoo window.
             ui.runOnIdle { owner.lifecycle.currentState = androidx.lifecycle.Lifecycle.State.CREATED }
-            ui.waitUntil(5_000) { cancels.get() == 2 }
+            awaitRequests(started = 2, cancelled = 2)
             ui.runOnIdle {
                 assertTrue(session.env.visible)
                 owner.lifecycle.currentState = androidx.lifecycle.Lifecycle.State.STARTED
             }
             ui.onNodeWithText("Fixture image").assertIsDisplayed()
-            ui.waitUntil(5_000) { starts.get() >= 3 }
-            assertEquals(3, starts.get())
+            awaitRequests(started = 3, cancelled = 2)
         } finally {
             ui.runOnIdle { owner.lifecycle.currentState = androidx.lifecycle.Lifecycle.State.DESTROYED }
             phone.close()

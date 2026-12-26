@@ -291,8 +291,12 @@ val LocalRestoreLinkPreview =
 val LocalCachedLinkPreview =
     androidx.compose.runtime.staticCompositionLocalOf<(String) -> zoo.PreviewData?> { { null } }
 
-val LocalLoadConversationLinkPreview =
-    androidx.compose.runtime.staticCompositionLocalOf<(suspend (String) -> Unit)?> { null }
+fun interface LinkPreviewRequest {
+    suspend fun load(url: String, onlyIfSaved: Boolean)
+}
+
+val LocalLinkPreviewRequest =
+    androidx.compose.runtime.compositionLocalOf<LinkPreviewRequest?> { null }
 
 @Composable
 internal fun EntryLinkPreview(
@@ -304,20 +308,21 @@ internal fun EntryLinkPreview(
         return
     }
     val restore = LocalRestoreLinkPreview.current
-    if (conversationScroll == null) {
-        if (restore != null) LaunchedEffect(url, restore) { restore(url) }
-    } else {
-        val load = LocalLoadConversationLinkPreview.current ?: restore
-        if (load != null && LocalPageActive.current) {
-            // LazyColumn は画面外も先に合成する。最初の位置が確定し、実際に見えた行だけを取得する。
-            LaunchedEffect(conversationScroll, entry.entryKey, url, load) {
+    if (restore != null) LaunchedEffect(url, restore) { restore(url) }
+    val request = LocalLinkPreviewRequest.current
+    if (request != null && LocalPageActive.current) {
+        if (conversationScroll == null) {
+            LaunchedEffect(url, request) { request.load(url, onlyIfSaved = true) }
+        } else {
+            // LazyColumn は画面外も先に合成する。通信は実際に見えた行だけに絞る。
+            LaunchedEffect(conversationScroll, entry.entryKey, url, request) {
                 snapshotFlow {
                     val layout = conversationScroll.layoutInfo
                     layout.visibleItemsInfo.any { item ->
                         item.key == entry.entryKey && item.offset < layout.viewportEndOffset &&
                             item.offset + item.size > layout.viewportStartOffset
                     }
-                }.collectLatest { visible -> if (visible) load(url) }
+                }.collectLatest { visible -> if (visible) request.load(url, onlyIfSaved = false) }
             }
         }
     }

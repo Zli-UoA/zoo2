@@ -225,7 +225,7 @@ class ScreenTransitionTest {
             }
         }
         ui.setContent {
-            CompositionLocalProvider(LocalLoadConversationLinkPreview provides load) {
+            CompositionLocalProvider(LocalLinkPreviewRequest provides LinkPreviewRequest { url, _ -> load(url) }) {
                 AndroidScreens(screen, false, true, {}) { _, _ -> }
             }
         }
