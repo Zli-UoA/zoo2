@@ -130,9 +130,16 @@ import kotlinx.coroutines.launch
 
 enum class EntryOperation { Forward, Edit, Delete, React, Repost, QuoteRenote, Attachment, AttachmentPreview, Link, Media, Quote }
 
+data class ReplyPreview(
+    val id: String, val author: String? = null, val body: String = "",
+    val attachmentCount: Int = 0,
+    val emoji: Map<String, TimelineMedia> = emptyMap(),
+)
+
 data class TimelineItem(
     val id: String, val author: String, val body: String, val time: String,
     val editable: Boolean = false, val canReact: Boolean = false, val canRepost: Boolean = false,
+    val replyCount: Int = 0, val replyTo: ReplyPreview? = null,
     val repostCount: Long? = null, val reactionCount: Long? = null,
     val reposted: Boolean = false, val reactions: List<TimelineReaction> = emptyList(),
     val attachments: List<Pair<String, String>> = emptyList(), val link: String? = null,
@@ -801,7 +808,7 @@ private fun RenderAndroidScreen(
                 if (screen.viewportError && screen.online) {
                     TimelineLoadError(colors) { dispatch(AndroidUiAction.RetryProfileViewport) }
                 }
-                Timeline(screen.posts, colors, Modifier.weight(1f), dispatch, posts = true,
+                Timeline(screen.posts, colors, Modifier.weight(1f), dispatch, posts = true, showReplyContext = true,
                     loadOlder = if (screen.loadOlder) { { dispatch(AndroidUiAction.LoadOlderPosts) } } else null,
                     onViewport = { ids, atTop -> dispatch(AndroidUiAction.ProfileViewport(ids, atTop)) },
                     footer = if (screen.loadingOlder || screen.olderError && screen.online) {
@@ -955,7 +962,7 @@ fun HomePage(
     }) { headerHeight, headerVisible ->
         Box(Modifier.fillMaxSize().nestedScroll(newerScroll)) {
             Timeline(
-                screen.posts, colors, Modifier.fillMaxSize(), dispatch, posts = true,
+                screen.posts, colors, Modifier.fillMaxSize(), dispatch, posts = true, showReplyContext = true,
                 topContentPadding = headerHeight,
                 headerOverlayHeight = if (headerVisible) headerHeight else 0.dp,
                 loadOlder = if (screen.loadOlder) { { dispatch(AndroidUiAction.LoadOlderPosts) } } else null,
@@ -1918,11 +1925,40 @@ private fun FollowHistoryDuringIme(
     }
 }
 
+@Composable
+private fun ReplyContext(parent: ReplyPreview, colors: AndroidColors, open: () -> Unit) {
+    val label = when (val author = parent.author) {
+        null -> androidLabel("home.postUnavailable", "投稿を表示できません")
+        "" -> androidLabel("home.reply", "返信")
+        else -> androidLabel("home.replyTo", "${author}さんに返信", "name" to author)
+    }
+    val link = if (parent.author == null) Modifier else Modifier
+        .heightIn(min = AndroidControlSize.target)
+        .clickable(role = Role.Button, onClickLabel = androidLabel("android.post.open", "投稿を開く"), onClick = open)
+    Column(
+        Modifier.fillMaxWidth().then(link).padding(bottom = ReplyDesign.gap),
+        verticalArrangement = Arrangement.Center,
+    ) {
+        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(ReplyDesign.gap)) {
+            UiGlyph(UiIcon.Reply, colors.secondary, AndroidControlSize.inlineIcon)
+            Text(label, color = colors.secondary, fontSize = metadataTextSize, fontWeight = AndroidWeights.label)
+        }
+        if (parent.body.isNotBlank()) {
+            EntryBody(parent.body, colors.secondary, entryTextSize, parent.emoji,
+                maxLines = ReplyDesign.previewLines, links = false, mentionColors = colors)
+        } else if (parent.attachmentCount > 0) {
+            val count = parent.attachmentCount.toString()
+            Text(androidLabel("channelLink.attachments", "添付ファイル $count 件", "count" to count),
+                color = colors.secondary, fontSize = entryTextSize)
+        }
+    }
+}
+
 @OptIn(ExperimentalFoundationApi::class)
 @Composable
 private fun Timeline(
     entries: List<TimelineItem>, colors: AndroidColors, modifier: Modifier,
-    dispatch: (AndroidUiAction) -> Unit, posts: Boolean = false,
+    dispatch: (AndroidUiAction) -> Unit, posts: Boolean = false, showReplyContext: Boolean = false,
     swipeReply: Boolean = false,
     allowThreads: Boolean = false,
     loadOlder: (() -> Unit)? = null,
@@ -2003,6 +2039,9 @@ private fun Timeline(
                                 bottom = if (posts || continuesGroup) 4.dp else 12.dp),
                     ) {
                         entry.divider?.let { EncryptionDivider(it, colors) }
+                        if (showReplyContext) entry.replyTo?.let { parent ->
+                            ReplyContext(parent, colors) { dispatch(AndroidUiAction.OpenPost(parent.id)) }
+                        }
                         entry.repostedBy?.let { RepostAttribution(it, entry.reposterAvatar, colors) }
                         val openProfile = entry.postAuthor.takeIf { posts }?.let { author ->
                             { dispatch(AndroidUiAction.OpenProfile(author)) }
@@ -2108,6 +2147,15 @@ private fun Timeline(
                                 }
                                 if (entry.reactions.isNotEmpty()) {
                                     TimelineReactions(entry, colors, showAdd = showAddReaction, dispatch = dispatch)
+                                }
+                                if (allowThreads && confirmed && entry.replyCount > 0) {
+                                    val count = entry.replyCount.toString()
+                                    val label = androidLabel("threads.openWithCount", "$count 件の返信（スレッドを開く）", "count" to count)
+                                    TextAction(
+                                        androidLabel("threads.replyCount", "$count 件の返信", "count" to count),
+                                        colors, style = TextActionStyle.Neutral, icon = UiIcon.Reply,
+                                        modifier = Modifier.semantics { contentDescription = label },
+                                    ) { dispatch(AndroidUiAction.OpenThread(entry.id)) }
                                 }
                                 if (posts) PostActions(entry, colors, dispatch, onMore = { menuId = entry.id })
                                 entry.operationStatus.forEach { (operation, status) ->
