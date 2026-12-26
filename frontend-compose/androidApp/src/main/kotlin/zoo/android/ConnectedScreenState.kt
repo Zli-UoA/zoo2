@@ -1923,7 +1923,7 @@ internal class ConnectedScreenState(
     fun settingsDetail(env: Environment, notificationOptions: List<SettingsEntry>): AndroidScreen {
         if (overlay == "call-audio") return AndroidScreen.SettingsDetail(
             app.t("call.audioProcessingTitle"), callAudioGroups(),
-            prepareMicTest = if (phone.call == null) phone::prepareMicTest else null,
+            microphoneTest = if (phone.call == null) { colors -> MicrophoneTest(colors, phone::prepareMicTest) } else null,
         )
         val (title, entries) = when (overlay) {
             "theme" -> app.t("theme.title") to themeChoices()

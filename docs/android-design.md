@@ -1,7 +1,7 @@
 # Android のデザイン規則
 
 Androidの見た目を変更するときの基準。ポップアップの寸法は
-`frontend-compose/androidApp/src/main/kotlin/zoo/android/ui/AndroidDesign.kt`、実装時の手順は
+`frontend-compose/core/ui/src/main/kotlin/zoo/android/ui/AndroidDesign.kt`、実装時の手順は
 [android-designスキル](../.agents/skills/android-design/SKILL.md)に置く。
 
 ## 画面と操作の方針
