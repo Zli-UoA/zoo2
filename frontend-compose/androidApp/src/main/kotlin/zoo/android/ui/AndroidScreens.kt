@@ -37,6 +37,7 @@ import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.lazy.LazyListLayoutInfo
 import androidx.compose.foundation.lazy.LazyListState
 import androidx.compose.foundation.lazy.LazyListScope
@@ -1157,19 +1158,22 @@ internal fun ColumnScope.ChannelPage(
         section.kind != ChannelSectionKind.DirectMessages && section.kind.name !in collapsedSections &&
             section.channels.any { !it.direct }
     }
-    fun LazyListScope.channelRows(channel: ChannelItem, connector: ChannelFolderConnector? = null) {
+    fun LazyListScope.channelRows(channel: ChannelItem, connector: ChannelConnector? = null) {
         val indent = if (connector == null) Modifier else Modifier.padding(start = AndroidControlSize.icon)
         item(key = channel.id) {
-            val modifier = if (connector == null) indent else Modifier.channelFolderConnector(colors, connector).then(indent)
-            ChannelListRow(channel, colors, selected = channel.id == screen.selected, modifier = modifier) {
+            val modifier = if (connector == null) indent else Modifier.channelConnector(colors, connector).then(indent)
+            val row = if (channel.threads.isEmpty()) modifier else modifier.channelConnector(colors, ChannelConnector.Parent)
+            ChannelListRow(channel, colors, selected = channel.id == screen.selected, modifier = row) {
                 dispatch(AndroidUiAction.OpenChannel(channel.id))
             }
         }
-        items(channel.threads, key = { "thread:${it.id}" }) { thread ->
-            val modifier = if (connector == ChannelFolderConnector.Channel) {
-                Modifier.channelFolderConnector(colors, ChannelFolderConnector.Continuation).then(indent)
+        itemsIndexed(channel.threads, key = { _, thread -> "thread:${thread.id}" }) { index, thread ->
+            val modifier = if (connector == ChannelConnector.Child) {
+                Modifier.channelConnector(colors, ChannelConnector.Continuation).then(indent)
             } else indent
-            ChannelThreadRow(channel.id, thread, colors, dispatch, current = thread.id == screen.selected, modifier = modifier)
+            val branch = if (index == channel.threads.lastIndex) ChannelConnector.LastChild else ChannelConnector.Child
+            ChannelThreadRow(channel.id, thread, colors, dispatch, current = thread.id == screen.selected,
+                modifier = modifier.channelConnector(colors, branch).padding(start = AndroidControlSize.icon))
         }
     }
     LazyColumn(Modifier.weight(1f), state = visibleScroll, contentPadding = PaddingValues(vertical = 8.dp)) {
@@ -1203,7 +1207,7 @@ internal fun ColumnScope.ChannelPage(
                             }
                             item(key = folderKey) {
                                 ChannelSectionHeader(entry.topic.name, colors, folderOpen, onCreateDm = null,
-                                    modifier = if (visibleChannels.isNotEmpty()) Modifier.channelFolderConnector(colors, ChannelFolderConnector.Folder) else Modifier,
+                                    modifier = if (visibleChannels.isNotEmpty()) Modifier.channelConnector(colors, ChannelConnector.Parent) else Modifier,
                                     icon = UiIcon.Folder, unread = entry.channels.any(ChannelItem::unread),
                                 ) {
                                     if (themeTopicFolderState != null) {
@@ -1215,8 +1219,8 @@ internal fun ColumnScope.ChannelPage(
                             }
                             visibleChannels.forEachIndexed { index, channel ->
                                 val connector = if (index == visibleChannels.lastIndex) {
-                                    ChannelFolderConnector.LastChannel
-                                } else ChannelFolderConnector.Channel
+                                    ChannelConnector.LastChild
+                                } else ChannelConnector.Child
                                 channelRows(channel, connector)
                             }
                         }
@@ -1294,23 +1298,45 @@ private val channelListStartPadding = 12.dp
 private val channelListEndPadding = 16.dp
 private val channelListIconGap = 10.dp
 
-private enum class ChannelFolderConnector { Folder, Channel, LastChannel, Continuation }
+private enum class ChannelConnector { Parent, Child, LastChild, Continuation }
 
-private fun Modifier.channelFolderConnector(colors: AndroidColors, connector: ChannelFolderConnector) = drawWithContent {
+private fun Modifier.channelConnector(colors: AndroidColors, connector: ChannelConnector) = drawWithContent {
     drawContent()
-    val folderIconCenter = channelListStartPadding + AndroidControlSize.icon / 2
+    val parentIconCenter = channelListStartPadding + AndroidControlSize.icon / 2
     val ltr = layoutDirection == LayoutDirection.Ltr
-    val x = if (ltr) folderIconCenter.toPx() else size.width - folderIconCenter.toPx()
+    val x = if (ltr) parentIconCenter.toPx() else size.width - parentIconCenter.toPx()
     val centerY = size.height / 2
-    val top = if (connector == ChannelFolderConnector.Folder) centerY + AndroidControlSize.inlineIcon.toPx() / 2 else 0f
-    val bottom = if (connector == ChannelFolderConnector.LastChannel) centerY else size.height
+    val top = if (connector == ChannelConnector.Parent) centerY + AndroidControlSize.inlineIcon.toPx() / 2 else 0f
+    val bottom = if (connector == ChannelConnector.LastChild) centerY else size.height
     val stroke = 1.dp.toPx()
     drawLine(colors.inputBoundary, Offset(x, top), Offset(x, bottom), strokeWidth = stroke)
-    if (connector == ChannelFolderConnector.Channel || connector == ChannelFolderConnector.LastChannel) {
+    if (connector == ChannelConnector.Child || connector == ChannelConnector.LastChild) {
         val childIconInset = AndroidControlSize.icon + channelListStartPadding + (AndroidControlSize.icon - AndroidControlSize.inlineIcon) / 2
         val branchEnd = (childIconInset - 4.dp).toPx()
         drawLine(colors.inputBoundary, Offset(x, centerY), Offset(if (ltr) branchEnd else size.width - branchEnd, centerY), strokeWidth = stroke)
     }
+}
+
+@Composable
+private fun ChannelTreeRow(
+    modifier: Modifier, colors: AndroidColors, selected: Boolean, onOpen: () -> Unit,
+    status: String? = null, label: String? = null,
+    content: @Composable RowScope.() -> Unit,
+) {
+    Row(
+        modifier.fillMaxWidth().heightIn(min = AndroidControlSize.target)
+            .then(if (selected) Modifier.background(colors.headerLight, ChannelListDesign.selectionShape) else Modifier)
+            .clickable(role = Role.Button, onClick = onOpen)
+            .semantics {
+                this.selected = selected
+                if (status != null) stateDescription = status
+                if (label != null) contentDescription = label
+            }
+            .padding(start = channelListStartPadding, end = channelListEndPadding),
+        horizontalArrangement = Arrangement.spacedBy(channelListIconGap),
+        verticalAlignment = Alignment.CenterVertically,
+        content = content,
+    )
 }
 
 @Composable
@@ -1321,17 +1347,7 @@ private fun ChannelListRow(channel: ChannelItem, colors: AndroidColors, selected
         if (!channel.direct && channel.isPrivate) add(androidLabel("channelLink.privateChannel", "非公開チャンネル"))
         if (channel.encrypted) add(androidLabel("e2ee.badge", "暗号化"))
     }.joinToString(", ")
-    Row(
-        modifier.fillMaxWidth().heightIn(min = AndroidControlSize.target)
-            .then(if (selected) Modifier.background(colors.headerLight, RoundedCornerShape(10.dp)) else Modifier)
-            .clickable(role = Role.Button, onClick = onOpen)
-            .semantics {
-                if (status.isNotEmpty()) stateDescription = status
-                this.selected = selected
-            }.padding(start = channelListStartPadding, end = channelListEndPadding),
-        horizontalArrangement = Arrangement.spacedBy(channelListIconGap),
-        verticalAlignment = Alignment.CenterVertically,
-    ) {
+    ChannelTreeRow(modifier, colors, selected, onOpen, status = status.ifEmpty { null }) {
         ChannelRowIconSlot {
             when {
                 channel.groupDm -> UiGlyph(UiIcon.Groups, colors.secondary)
@@ -1381,20 +1397,14 @@ private fun ChannelThreadRow(
 ) {
     val label = androidLabel("threads.sidebarOpen", "スレッドを開く: ${thread.title}（${thread.replies} 件の返信）",
         "title" to thread.title, "count" to thread.replies.toString())
-    Row(
-        modifier.fillMaxWidth().heightIn(min = AndroidControlSize.target)
-            .then(if (current) Modifier.background(colors.headerLight, RoundedCornerShape(10.dp)) else Modifier)
-            .clickable(role = Role.Button) { dispatch(AndroidUiAction.OpenChannelThread(channelId, thread.id)) }
-            .semantics(mergeDescendants = true) { contentDescription = label; selected = current }
-            .padding(start = channelListStartPadding + AndroidControlSize.icon + channelListIconGap,
-                end = channelListEndPadding),
-        horizontalArrangement = Arrangement.spacedBy(8.dp),
-        verticalAlignment = Alignment.CenterVertically,
+    ChannelTreeRow(
+        modifier, colors, current, label = label,
+        onOpen = { dispatch(AndroidUiAction.OpenChannelThread(channelId, thread.id)) },
     ) {
-        UiGlyph(UiIcon.Bubble, colors.secondary, iconSize = AndroidControlSize.inlineIcon)
-        Text(thread.title, Modifier.weight(1f), color = colors.foreground, fontSize = 14.sp,
+        ChannelRowIconSlot { UiGlyph(UiIcon.Bubble, colors.secondary, iconSize = AndroidControlSize.inlineIcon) }
+        Text(thread.title, Modifier.weight(1f), color = colors.readConversationName, fontSize = ChannelListDesign.threadTitleSize,
             maxLines = 1, overflow = TextOverflow.Ellipsis)
-        Text(thread.replies.toString(), color = colors.secondary, fontSize = 12.sp)
+        Text(thread.replies.toString(), color = colors.secondary, fontSize = ChannelListDesign.replyCountSize)
     }
 }
 
