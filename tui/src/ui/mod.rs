@@ -80,6 +80,8 @@ pub async fn run(
         if let Err(err) = terminal.draw(|frame| view::draw(frame, &mut app)) {
             break Err(err.into());
         }
+        app.read_visible_notifications(std::time::Instant::now());
+        let notice_deadline = app.notice_deadline();
         // 描画で画面の近くに出たリンク先を取得する。
         app.sync_links();
         tokio::select! {
@@ -107,6 +109,11 @@ pub async fn run(
             }
             Some(event) = app_rx.recv() => app.on_app_event(event),
             _ = tick.tick() => app.on_tick(),
+            _ = async {
+                if let Some(deadline) = notice_deadline {
+                    tokio::time::sleep_until(deadline.into()).await;
+                }
+            }, if notice_deadline.is_some() => {}
         }
         if app.should_quit {
             break Ok(());

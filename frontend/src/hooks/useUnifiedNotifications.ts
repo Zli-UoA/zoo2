@@ -1,9 +1,11 @@
+import { createConfiguredApiClient } from "../lib/api/client";
 import {
   createContext,
   createElement,
   useCallback,
   useContext,
   useMemo,
+  useEffect,
   type ReactNode,
 } from "react";
 import { useCurrentUser } from "./useCurrentUser";
@@ -16,6 +18,7 @@ import { unifiedNotificationFeed } from "../components/chat/notifications/groupN
 function useNotificationFeed(includeActivityPub: boolean) {
   const channel = useNotifications();
   const activitypub = useActivityPubNotifications(includeActivityPub);
+  const enqueue = useSelectedReads(activitypub.acknowledge);
   const feed = useMemo(
     () =>
       unifiedNotificationFeed(channel.notifications, activitypub.items, !!activitypub.next_cursor),
@@ -44,6 +47,8 @@ function useNotificationFeed(includeActivityPub: boolean) {
     channel,
     activitypub,
     entries: feed.entries,
+    mirrors: feed.mirrors,
+    enqueue,
     markRead,
     unreadCount: channel.unreadCount + activitypub.unread_count - feed.duplicateUnreadCount,
   };
@@ -79,4 +84,56 @@ export function useUnifiedNotifications() {
   const notifications = useContext(NotificationsContext);
   if (!notifications) throw new Error("NotificationsProvider is required");
   return notifications;
+}
+
+export function useOptionalNotifications() {
+  return useContext(NotificationsContext);
+}
+
+function useSelectedReads(acknowledge: (ids: string[]) => void) {
+  const { config } = useCollections();
+  const queue = useMemo(() => {
+    const client = createConfiguredApiClient(config);
+    const pending = new Set<string>();
+    const sent = new Set<string>();
+    let active = true;
+    let writing = false;
+    async function flush() {
+      if (writing) return;
+      writing = true;
+      while (active && pending.size) {
+        const ids = [...pending].slice(0, 500);
+        for (const id of ids) {
+          pending.delete(id);
+          sent.add(id);
+        }
+        try {
+          await client.post("/api/notifications/read", { ids });
+          if (active) acknowledge(ids);
+        } catch {
+          // A later exposure may retry. Never fall back to the collection's read-all writer.
+          for (const id of ids) sent.delete(id);
+        }
+      }
+      writing = false;
+    }
+    return {
+      start() {
+        active = true;
+      },
+      stop() {
+        active = false;
+        pending.clear();
+      },
+      enqueue: (ids: string[]) => {
+        for (const id of ids) if (!sent.has(id)) pending.add(id);
+        queueMicrotask(() => void flush());
+      },
+    };
+  }, [config, acknowledge]);
+  useEffect(() => {
+    queue.start();
+    return () => queue.stop();
+  }, [queue]);
+  return queue.enqueue;
 }

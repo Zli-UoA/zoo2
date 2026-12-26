@@ -36,6 +36,7 @@ const EMBED_BAR: &str = "┃ ";
 pub struct Timeline {
     pub lines: Vec<Line<'static>>,
     /// メッセージ id と、それが占める行の範囲。
+    pub bodies: Vec<(String, Range<usize>)>,
     pub ranges: Vec<(String, Range<usize>)>,
     /// アプリ内リンクのあるメッセージの id と、その行き先。
     pub links: Vec<(String, Vec<LinkTarget>)>,
@@ -76,6 +77,7 @@ pub fn build(messages: &[&Message], ctx: &Context, width: u16) -> Timeline {
     let width = usize::from(width).max(INDENT + 4);
     let mut timeline = Timeline {
         lines: Vec::new(),
+        bodies: Vec::new(),
         ranges: Vec::new(),
         links: Vec::new(),
     };
@@ -115,7 +117,7 @@ pub fn build(messages: &[&Message], ctx: &Context, width: u16) -> Timeline {
 
         let start = timeline.lines.len();
         let selected = ctx.selected == Some(message.id.as_str());
-        let (lines, targets) = message_lines(
+        let (lines, targets, body_end) = message_lines(
             message,
             created.as_ref(),
             today,
@@ -123,10 +125,23 @@ pub fn build(messages: &[&Message], ctx: &Context, width: u16) -> Timeline {
             unencrypted_after_encrypted,
             width - INDENT,
         );
-        for line in lines {
+        let mut body = start..start;
+        for (i, line) in lines.into_iter().enumerate() {
+            if i == 1 {
+                body.start = timeline.lines.len();
+            }
+            if i == body_end {
+                body.end = timeline.lines.len();
+            }
             for wrapped in wrap(line, width - INDENT) {
                 timeline.lines.push(gutter(wrapped, selected));
             }
+        }
+        if body_end > 1 {
+            if body.end == start {
+                body.end = timeline.lines.len();
+            }
+            timeline.bodies.push((message.id.clone(), body));
         }
         if !targets.is_empty() {
             timeline.links.push((message.id.clone(), targets));
@@ -187,7 +202,7 @@ fn message_lines(
     ctx: &Context,
     unencrypted_after_encrypted: bool,
     width: usize,
-) -> (Vec<Line<'static>>, Vec<LinkTarget>) {
+) -> (Vec<Line<'static>>, Vec<LinkTarget>, usize) {
     let time = created
         .map(|at| zoo2_client_core::timestamps::message_timestamp(at.datetime(), today))
         .unwrap_or_default();
@@ -329,6 +344,11 @@ fn message_lines(
         lines.extend(embed_lines(embed, width));
     }
 
+    let body_end = if message.deleted_at.is_some() || matches!(shown, Shown::Undecryptable(_)) {
+        0
+    } else {
+        lines.len()
+    };
     let reactions = ctx
         .reactions
         .get(&message.id)
@@ -353,7 +373,7 @@ fn message_lines(
             Style::new().fg(Color::Cyan),
         )));
     }
-    (lines, links.targets)
+    (lines, links.targets, body_end)
 }
 
 /// リンクの埋め込みを、左の線を付けて幅に収めた行にする。本文は決まった行数で切って `…` を付ける。

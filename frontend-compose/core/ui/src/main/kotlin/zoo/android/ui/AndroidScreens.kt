@@ -130,6 +130,8 @@ import kotlinx.coroutines.launch
 
 enum class EntryOperation { Forward, Edit, Delete, React, Repost, QuoteRenote, Attachment, AttachmentPreview, Link, Media, Quote }
 
+data class MessageNoticeReads(val byMessage: Map<String, Set<String>>, val viewed: (Collection<String>) -> Unit)
+
 data class ReplyPreview(
     val id: String, val author: String? = null, val body: String = "",
     val attachmentCount: Int = 0,
@@ -280,6 +282,7 @@ sealed interface AndroidScreen {
         val loadEarlierHistory: (() -> Unit)? = null,
         val loadLaterHistory: (() -> Unit)? = null,
         val onUnreadPositioned: (() -> Unit)? = null,
+        val noticeReads: MessageNoticeReads? = null,
         val onReadThrough: ((String?) -> Unit)? = null,
     ) : AndroidScreen
     data class Thread(
@@ -292,6 +295,7 @@ sealed interface AndroidScreen {
         val historicalWindow: Boolean = false,
         val loadEarlierHistory: (() -> Unit)? = null,
         val loadLaterHistory: (() -> Unit)? = null,
+        val noticeReads: MessageNoticeReads? = null,
         val headerAction: ThreadHeaderAction? = null,
         val archivedBadge: Boolean = false,
         val lockedTitle: Boolean = false,
@@ -752,6 +756,7 @@ private fun RenderAndroidScreen(
                 }
                 TimelineWithInput(listOf(screen.root) + screen.replies, screen.input, colors, dispatch,
                     focusMessage = screen.focusMessage, focusRequest = screen.focusRequest, hideIdleHandle = true, historyReady = screen.historyReady, reducedMotion = interaction.reducedMotion,
+                    noticeReads = screen.noticeReads.takeIf { foreground },
                     historicalWindow = screen.historicalWindow,
                     loadEarlier = screen.loadEarlierHistory ?: if (screen.loadOlder) { { dispatch(AndroidUiAction.LoadOlderMessages) } } else null,
                     loadLater = screen.loadLaterHistory)
@@ -1133,6 +1138,7 @@ fun ColumnScope.ConversationPage(
             historicalWindow = screen.historicalWindow,
             hideComposer = screen.hideComposer,
             onUnreadPositioned = screen.onUnreadPositioned,
+            noticeReads = screen.noticeReads.takeIf { foreground },
             onReadThrough = screen.onReadThrough.takeIf { foreground && !screen.unreadHistoryIncomplete },
             headerMeasured = headerHeight > 0.dp,
             topContentPadding = if (hasStatusAboveHistory) 0.dp else headerHeight,
@@ -1558,6 +1564,7 @@ fun ColumnScope.TimelineWithInput(
     historicalWindow: Boolean = false,
     hideComposer: Boolean = false,
     onUnreadPositioned: (() -> Unit)? = null,
+    noticeReads: MessageNoticeReads? = null,
     onReadThrough: ((String?) -> Unit)? = null,
     reducedMotion: Boolean = false,
     imeInsets: WindowInsets = WindowInsets.ime.exclude(WindowInsets.systemBars),
@@ -1839,6 +1846,9 @@ fun ColumnScope.TimelineWithInput(
                     viewport = top to (top + it.size.height)
                 }, dispatch, posts = posts,
                     swipeReply = swipeReply, allowThreads = allowThreads, scroll = scroll, topContentPadding = topContentPadding,
+                    // A thread without a jump starts at its parent without a positioning request.
+                    noticeReads = noticeReads.takeIf { historyReady && !focusPending && (positioned || !allowThreads) && !restorePending &&
+                        !unreadPositionPending && !seekUnread && !overlayInput },
                     bottomContentPadding = if (returnToLatest != null) latestButtonHeight else 0.dp,
                     headerOverlayHeight = headerOverlayHeight, endAnchor = allowThreads,
                     focusMessage = focusMessage.takeIf { jumpRequest == focusRequest },
@@ -2014,6 +2024,7 @@ private fun Timeline(
     focusMessage: String? = null,
     focusIntensity: () -> Float = { 0f },
     endAnchor: Boolean = false,
+    noticeReads: MessageNoticeReads? = null,
     unreadDividerModifier: Modifier = Modifier,
     footer: (@Composable () -> Unit)? = null,
     onViewport: ((List<String>, Boolean) -> Unit)? = null,
@@ -2021,6 +2032,23 @@ private fun Timeline(
     if (entries.isEmpty() && header == null) return
     var menuId by remember { mutableStateOf<String?>(null) }
     val visibleItems = scroll.layoutInfo.visibleItemsInfo
+    if (noticeReads != null && menuId == null && !scroll.isScrollInProgress) {
+        val layout = scroll.layoutInfo
+        val top = layout.viewportStartOffset + with(LocalDensity.current) { headerOverlayHeight.roundToPx() }
+        // The return-to-latest button overlays the bottom of unread history.
+        val bottom = layout.viewportEndOffset - layout.afterContentPadding
+        for (item in visibleItems) {
+            val entry = entries.getOrNull(item.index) ?: continue
+            if (entry.entryKey != item.key || entry.notice != null || entry.delivery != null || item.size <= 0 ||
+                bottom <= top || minOf(bottom, item.offset + item.size) - maxOf(top, item.offset) < minOf(item.size, bottom - top)) continue
+            for (id in noticeReads.byMessage[entry.id].orEmpty()) key(entry.id, id) {
+                LaunchedEffect(noticeReads.viewed, id) {
+                    delay(400)
+                    noticeReads.viewed(listOf(id))
+                }
+            }
+        }
+    }
     val lastEntry = entries.lastOrNull()?.entryKey
     val tailVisible = lastEntry != null && visibleItems.lastOrNull()?.key == lastEntry
     val requestOlder by rememberUpdatedState(loadOlder)

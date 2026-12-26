@@ -151,6 +151,14 @@ class ActivityPubNotificationsState(
         }
     }
 
+    internal fun acknowledge(ids: Set<String>) {
+        val changed = loadedItems.count { !it.flag("is_read") && it.text("id") in ids }
+        if (changed == 0) return
+        readRevision++
+        loadedItems = loadedItems.map { if (it.text("id") in ids) JsonObject(it + ("is_read" to JsonPrimitive(true))) else it }
+        loadedUnreadCount = (loadedUnreadCount - changed).coerceAtLeast(0)
+    }
+
     suspend fun markRead(ids: List<String>? = null) {
         if (!enabled || (ids != null && ids.isEmpty())) return
         val selected = ids?.toSet() ?: loadedItems.filterNot { it.flag("is_read") }.map { it.text("id") }.toSet()

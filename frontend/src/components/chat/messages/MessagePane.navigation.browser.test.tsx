@@ -309,6 +309,7 @@ vi.mock("./ThreadPane", () => ({
   }) => (
     <div
       data-testid="thread-pane-mock"
+      data-member={String(isMember)}
       data-target-message-id={targetMessageId ?? ""}
       data-is-active={String(isActive ?? true)}
       data-current-user-id={currentUserId ?? ""}
@@ -550,6 +551,7 @@ describe("links and threads whose rows are older than the loaded range", () => {
       expect(thread.dataset.currentUserId).toBe(actionId);
       expect(thread.dataset.viewerId).toBe("alice");
       expect(thread.dataset.mentionUserId).toBe(mentionId);
+      expect(thread.dataset.member).toBe(String(isMember));
     },
   );
 

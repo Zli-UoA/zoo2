@@ -23,6 +23,15 @@ internal class NotificationReadQueue(private val app: Session) {
             val id = row.text("id")
             if (id.isNotEmpty() && !row.flag("is_read") && id !in writingFederated) pendingFederated += id
         }
+        schedule()
+    }
+
+    fun viewedIds(ids: Collection<String>) {
+        pendingChannel.addAll(ids.filterNot(writingChannel::contains))
+        schedule()
+    }
+
+    private fun schedule() {
         if (worker?.isActive == true) return
         worker = app.scope.launch {
             while (pendingChannel.isNotEmpty() || pendingFederated.isNotEmpty()) {
@@ -48,6 +57,7 @@ internal class NotificationReadQueue(private val app: Session) {
     private suspend fun write(serverIds: Set<String>, federatedIds: Set<String>) {
         for (ids in serverIds.chunked(500)) {
             app.api.request("/api/notifications/read", "POST", obj("ids" to JsonArray(ids.map(::JsonPrimitive))))
+            app.activityPubNotifications.acknowledge(ids.toSet())
         }
         if (federatedIds.isNotEmpty()) app.activityPubNotifications.markRead(federatedIds.toList())
     }

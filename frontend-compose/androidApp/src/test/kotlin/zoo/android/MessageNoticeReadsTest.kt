@@ -1,0 +1,74 @@
+package zoo.android
+
+import androidx.activity.ComponentActivity
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.setValue
+import androidx.activity.compose.setContent
+import androidx.compose.ui.test.junit4.v2.createEmptyComposeRule
+import androidx.compose.ui.test.onNodeWithTag
+import androidx.compose.ui.test.assertIsDisplayed
+import org.robolectric.Robolectric
+import org.junit.After
+import kotlin.test.Test
+import kotlin.test.assertEquals
+import kotlin.test.assertTrue
+import org.junit.Rule
+import org.junit.runner.RunWith
+import org.robolectric.RobolectricTestRunner
+import org.robolectric.annotation.Config
+import zoo.android.ui.*
+
+@RunWith(RobolectricTestRunner::class)
+@Config(sdk = [35], qualifiers = "ja-rJP-w360dp-h760dp-xhdpi")
+class MessageNoticeReadsTest {
+    @get:Rule val ui = createEmptyComposeRule()
+    private val controller by lazy { Robolectric.buildActivity(ComponentActivity::class.java).setup() }
+
+    @After fun destroyActivity() {
+        controller.pause().stop().destroy()
+    }
+
+    private fun advance(milliseconds: Long) {
+        ui.mainClock.advanceTimeByFrame()
+        ui.waitForIdle()
+        ui.mainClock.advanceTimeBy(milliseconds)
+        ui.waitForIdle()
+    }
+
+    @Test fun onlyTheForegroundPaneAcknowledgesEachNewEventAfterItsOwnDelay() {
+        val root = TimelineItem("root", "Alice", "Hello", "12:00")
+        val reply = TimelineItem("child", "Bob", "Hi", "12:01")
+        val viewed = mutableListOf<String>()
+        var foreground by mutableStateOf(false)
+        var thread by mutableStateOf(false)
+        var ids by mutableStateOf(mapOf("root" to setOf("mention"), "child" to setOf("reply")))
+        val report: (Collection<String>) -> Unit = { viewed.addAll(it) }
+        controller.get().setContent {
+            val reads = MessageNoticeReads(ids, report)
+            val screen = if (thread) AndroidScreen.Thread("Team", root, listOf(reply), InputState(), noticeReads = reads)
+                else AndroidScreen.Conversation("team", "Team", "", listOf(root), InputState(), noticeReads = reads)
+            AndroidScreens(screen, dark = true, foreground = foreground, dispatch = {}) { _, _ -> }
+        }
+        ui.onNodeWithTag("timeline-entry-root").assertIsDisplayed()
+        ui.mainClock.autoAdvance = false
+        advance(800)
+        assertTrue(viewed.isEmpty())
+        ui.runOnIdle { foreground = true }
+        advance(800)
+        assertEquals(listOf("mention"), viewed)
+        ui.runOnIdle { ids = mapOf("root" to setOf("reaction"), "child" to setOf("reply")) }
+        advance(250)
+        ui.runOnIdle { foreground = false }
+        advance(500)
+        assertEquals(listOf("mention"), viewed)
+        ui.runOnIdle { foreground = true }
+        advance(800)
+        assertEquals(listOf("mention", "reaction"), viewed)
+        ui.runOnIdle { thread = true; ids = mapOf("child" to setOf("reply")) }
+        advance(600)
+        ui.onNodeWithTag("timeline-entry-child").assertIsDisplayed()
+        advance(600)
+        assertEquals(listOf("mention", "reaction", "reply"), viewed)
+    }
+}

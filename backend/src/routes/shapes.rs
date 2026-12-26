@@ -807,6 +807,9 @@ async fn notifications_shape(
     Query(raw_query): Query<HashMap<String, String>>,
 ) -> Result<Response, AppError> {
     let (mut where_clause, mut extra_params) = notifications_shape_where(auth_user.id.as_str());
+    if raw_query.get("unread_only").is_some_and(|v| v == "true") {
+        where_clause.push_str(" AND is_read = false");
+    }
     extra_params.push((
         "columns",
         "id,user_id,actor_id,channel_id,message_id,notification_type,is_read,created_at,display_data",
