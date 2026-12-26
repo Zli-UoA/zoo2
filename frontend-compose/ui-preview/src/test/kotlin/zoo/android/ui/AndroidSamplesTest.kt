@@ -567,6 +567,10 @@ class AndroidSamplesTest {
                 LocalPostPreviews provides sharedPost, LocalTimelineImage provides { when (it.key) { "fixture-emoji" -> reactionEmoji; "photo" -> gallery; else -> avatar } }) {
                 AndroidScreens(screen, dark, foreground || screen is AndroidScreen.Call, dispatch = { action ->
                     actions.add(action)
+                    if (action is AndroidUiAction.SearchMessages) {
+                        val search = (screen as? AndroidScreen.Search)?.state
+                        if (search != null) screen = AndroidScreen.Search(search.copy(text = action.text, query = action.text))
+                    }
                     if (action == AndroidUiAction.UseInputTool(InputTool.Emoji)) emojiPicker = true
                     if (action == AndroidUiAction.OpenChannelSettings("dev")) {
                         screen = channelSettings
@@ -758,8 +762,7 @@ class AndroidSamplesTest {
                         }
                     check(marked("…次の会議") == listOf("会議", "資料")) { marked("…次の会議").toString() }
                     check(marked("会議資料_2026") == listOf("会議", "資料")) { marked("会議資料_2026").toString() }
-                    // The kind is the first filter: "all" by default, shown but not filled.
-                    ui.onNodeWithTag("search-filter-type").assertTextEquals("すべて").assertIsNotSelected()
+                    ui.onNodeWithTag("search-scope-all").assertTextEquals("すべて").assertIsSelected()
                         .assertHeightIsEqualTo(48.dp)
                     ui.onNodeWithText("運営 · スレッドの返信", useUnmergedTree = true).assertIsDisplayed()
                     ui.onNodeWithText("1.2 MB", useUnmergedTree = true).assertIsDisplayed()
@@ -769,7 +772,7 @@ class AndroidSamplesTest {
                     ui.onNodeWithTag("global-search-results").performScrollToIndex(0)
                 }
                 if (name == "search-files") {
-                    ui.onNodeWithTag("search-filter-type").assertTextEquals("ファイル").assertIsSelected()
+                    ui.onNodeWithTag("search-scope-files").assertTextEquals("ファイル").assertIsSelected()
                     ui.onNodeWithText("2025-12 まで検索しました").assertIsDisplayed()
                     ui.onNodeWithText("さらに古い結果を検索").assertDoesNotExist()
                 }
@@ -786,7 +789,7 @@ class AndroidSamplesTest {
                     ui.onNode(isToggleable() and hasText("ボットを除く")).assertIsOff()
                 }
                 if (name == "search-prompt") {
-                    ui.onNodeWithText("メッセージとファイルを検索").assertIsDisplayed()
+                    ui.onNodeWithContentDescription("ワークスペースを検索").assertIsDisplayed()
                     ui.onAllNodesWithText("さらに古い結果を検索").assertCountEquals(0)
                 }
                 if (name == "profile") {
@@ -934,11 +937,8 @@ class AndroidSamplesTest {
         ui.onNode(isSelectable() and hasText("検索")).performClick()
         ui.runOnIdle { screen = searchResults }
         ui.onNodeWithTag("global-search-field").performTextReplacement("会議")
-        ui.onNodeWithTag("search-filter-type").performClick()
-        ui.onNode(hasText("すべて") and isSelected()).assertExists()
-        captureMenu("search-type-menu")
-        ui.onNodeWithText("メッセージ").assertIsNotSelected().assertHeightIsAtLeast(48.dp).performClick()
-        ui.onNodeWithText("メッセージ").assertDoesNotExist()
+        ui.onNodeWithTag("search-scope-all").assertIsSelected()
+        ui.onNodeWithTag("search-scope-messages").assertIsNotSelected().assertHeightIsAtLeast(48.dp).performClick()
         ui.onNodeWithText("みずき", useUnmergedTree = true).performClick()
         ui.onNodeWithTag("global-search-results").performScrollToNode(hasText("さらに古い結果を検索"))
         ui.onNodeWithText("さらに古い結果を検索").performClick()
