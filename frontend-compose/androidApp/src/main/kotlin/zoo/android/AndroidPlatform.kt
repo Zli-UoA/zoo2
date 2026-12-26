@@ -763,13 +763,14 @@ internal class AndroidPlatform(
                     // 取りやめたら、to-device の処理に戻る。
                     manager?.cancelLogout()
                 } else {
-                    // 端末の削除 API にトークンが要るので、認証情報を消す前に行う。
-                    folders.stopWrites()
-                    manager?.destroyForLogout()
-                    withContext(NonCancellable + Dispatchers.IO) {
-                        folders.logout()
+                    // 端末削除中に認証が切れても、表示ストアの削除はすでに確定している。
+                    folders.beginLogout()
+                    withContext(NonCancellable + Dispatchers.IO) { folders.logout() }
+                    try {
+                        manager?.destroyForLogout()
+                    } finally {
+                        try { logout() } finally { clear() }
                     }
-                    try { logout() } finally { clear() }
                 }
                 "{}"
             }

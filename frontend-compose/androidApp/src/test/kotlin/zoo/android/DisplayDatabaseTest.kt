@@ -78,6 +78,19 @@ class DisplayDatabaseTest {
         assertNull(DisplayCache(context, user).read(rooms))
     }
 
+    @Test fun explicitLogoutWinsEvenIfExpiryClosesTheOwnerFirst() {
+        val folders = AccountFolders(context, user)
+        val cache = DisplayCache(context, user)
+        cache.write(rooms, """[{"id":"c"}]""")
+        legacy.write("old", "previous")
+        folders.beginLogout()
+        folders.expire()
+        folders.logout()
+        assertFalse(cache.db.file.exists())
+        assertNull(legacy.read("old"))
+        assertNull(DisplayCache(context, user).read(rooms))
+    }
+
     @Test fun interruptedLogoutRetriesBeforeOpeningOrImportingAnyLegacyValue() {
         val cache = DisplayCache(context, user)
         cache.write(rooms, """[{"id":"c"}]""")

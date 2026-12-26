@@ -37,6 +37,7 @@ internal object ThemeTopics : ReadResource<Unit, TopicRegistry>("theme-topics", 
 internal class AccountFolders(context: Context, val account: ShareAccount) {
     private val store = AccountReadStore.process.open(context, account)
     val registry = store.entry(ThemeTopics, Unit)
+    fun beginLogout() = store.beginLogout()
     fun stopWrites() = store.stopWrites()
     fun expire() = AccountReadStore.process.logout(store, erase = false)
     fun logout() = AccountReadStore.process.logout(store)

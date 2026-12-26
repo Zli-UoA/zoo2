@@ -63,7 +63,7 @@ internal class AccountReadStore private constructor(
             if (stores[owner.root] !== owner) return
             stores.remove(owner.root)
             owner.invalidate()
-            owner.db.close(erase)
+            owner.db.close(erase || owner.eraseRequested)
         }
     }
 
@@ -76,6 +76,13 @@ internal class AccountReadStore private constructor(
         val header get() = "v$schemaVersion\n"
     }
     private val entries = mutableMapOf<Key, Entry<*, *>>()
+
+    @Volatile private var eraseRequested = false
+
+    fun beginLogout() {
+        eraseRequested = true
+        stopWrites()
+    }
 
     fun stopWrites() {
         db.stopWrites()
