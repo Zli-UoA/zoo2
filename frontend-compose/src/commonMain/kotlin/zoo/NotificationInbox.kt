@@ -148,6 +148,10 @@ class NotificationInbox internal constructor(private val session: Session) {
         return ReactionPreview(true, reactionBadge(emoji, image))
     }
 
+    fun viewedIds(ids: Collection<String>) {
+        if (session.env.visible && session.env.focused && session.env.online) session.notificationReads.viewedIds(ids)
+    }
+
     fun viewed(id: String) {
         if (!session.env.visible || !session.env.focused || !session.env.online) return
         groups(session.repo.notifications.rows.value)[id]?.let(session.notificationReads::viewed)

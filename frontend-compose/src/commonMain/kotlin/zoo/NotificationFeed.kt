@@ -70,3 +70,22 @@ fun notificationPreviewImage(message: Row?): Row? =
         it.text("id").isNotEmpty() && !it.flag("is_sensitive") &&
             it.text("content_type") in imageTypes
     }
+
+
+/** Keep each event separate even when several reactions share a card. */
+fun messageNoticeIds(rows: List<Row>, federated: List<Row>, user: String, channel: String): Map<String, Set<String>> {
+    val local = rows.filter { it.text("user_id") == user && it.text("channel_id") == channel &&
+        it.text("message_id").isNotBlank() && it.text("notification_type") != "missed_call" &&
+        !it.text("notification_type").startsWith("follow_") }
+    val mirrors = unifiedNotificationFeed(local, federated).mirrors.groupBy { it.channelId }
+    val result = mutableMapOf<String, MutableSet<String>>()
+    for (row in local) {
+        val id = row.text("id")
+        val message = row.text("message_id")
+        if (!row.flag("is_read")) result.getOrPut(message) { mutableSetOf() }.add(id)
+        for (mirror in mirrors[id].orEmpty()) if (!mirror.item.flag("is_read")) {
+            result.getOrPut(message) { mutableSetOf() }.add(mirror.item.text("id"))
+        }
+    }
+    return result
+}

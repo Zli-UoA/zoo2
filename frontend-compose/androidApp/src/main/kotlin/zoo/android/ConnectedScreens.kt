@@ -932,6 +932,20 @@ internal fun ConnectedScreens(
             else -> null
         }
     }
+    // Activity とバブルが同じ Session を使うため、描画しているウィンドウのフォーカスも確認する。
+    val windowFocused = androidx.compose.ui.platform.LocalWindowInfo.current.isWindowFocused
+    val noticeReads = if (windowFocused && channelId != null && member && initialMessageSyncReady && !messageSyncFailed &&
+        env.online && env.visible && env.focused && !showFullCall && state.overlay == null &&
+        state.mediaPreview == null && state.forwardingId == null && state.confirmingEncryptDm == null) {
+        val rows by session.repo.notifications.connectionRows.collectChannelState()
+        val federated = session.activityPubNotifications.items
+        remember(session, channelId, rows, federated) {
+            rows?.let {
+                MessageNoticeReads(messageNoticeIds(it, federated, session.config.userId, channelId),
+                    session.notificationInbox::viewedIds)
+            }
+        }
+    } else null
     val screen = when {
         showFullCall -> checkNotNull(callScreen)
         state.overlay == "people" -> AndroidScreen.Directory(session.t("home.userSearch"), state.query, parent = TopPage.Home, results =
@@ -1110,6 +1124,7 @@ internal fun ConnectedScreens(
             lockedTitle = channel.flag("is_dm") && encrypted,
             loadEarlierHistory = loadEarlierHistory,
             loadLaterHistory = loadLaterHistory,
+            noticeReads = noticeReads,
             headerAction = threadHeaderAction,
             archivedBadge = threadArchived && threadHeaderAction == null,
             loadOlder = viewingHistory == null && pageStates[PageScope.Replies(currentThread.orEmpty())]?.let { it.hasOlder && !it.loading } == true,
@@ -1151,6 +1166,7 @@ internal fun ConnectedScreens(
                 }
             } else null,
             onUnreadPositioned = onUnreadPositioned.takeIf { viewingHistory == null && !viewingUnreadWindow && env.online && shouldSettleUnread && currentReadPosition != null },
+            noticeReads = noticeReads,
             onReadThrough = onReadThrough.takeIf {
                 !viewingUnreadWindow && (historyReadContinuous || viewingHistory == null && unreadPositioned)
             },
