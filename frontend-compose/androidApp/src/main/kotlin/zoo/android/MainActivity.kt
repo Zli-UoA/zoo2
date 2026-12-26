@@ -274,7 +274,7 @@ class MainActivity : ComponentActivity() {
         } else launchIntent = intent
     }
 
-    // 認証が終わるまで保留し、別サーバーのリンクも一度で破棄する。
+    // 認証が終わるまで保留し、別サーバーのリンクは一度だけ外部ブラウザーに渡す。
     internal fun takeContentLink(server: String?): ContentAppLink? {
         val pending = launchIntent ?: return null
         if (server == null || pending.action != Intent.ACTION_VIEW) return null
