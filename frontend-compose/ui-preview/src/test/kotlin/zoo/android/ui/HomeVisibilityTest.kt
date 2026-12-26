@@ -8,10 +8,15 @@ import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.test.*
 import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.SemanticsActions
 import androidx.compose.ui.semantics.SemanticsProperties
 import androidx.compose.ui.test.junit4.createAndroidComposeRule
+import androidx.compose.ui.text.TextLayoutResult
+import androidx.compose.ui.unit.Density
+import androidx.compose.ui.unit.dp
 import java.io.File
 import org.junit.Assert.assertEquals
 import org.junit.Rule
@@ -46,7 +51,7 @@ class HomeVisibilityTest {
         val toggles = mutableListOf<Pair<String, Boolean>>()
         ui.setContent {
             CompositionLocalProvider(LocalHomeVisible provides visible) {
-                AndroidScreens(if (detail) display(visible) else AndroidScreen.Settings(sampleSettings()), false, true, dispatch = { action ->
+                AndroidScreens(if (detail) display(visible) else AndroidScreen.Settings(sampleSettings(homeVisible = visible)), false, true, dispatch = { action ->
                     if (action is AndroidUiAction.OpenSetting) detail = true
                     if (action == AndroidUiAction.Back) detail = false
                     if (action is AndroidUiAction.Toggle) {
@@ -57,6 +62,7 @@ class HomeVisibilityTest {
             }
         }
         ui.onNodeWithText("ホーム").assertExists()
+        ui.onNodeWithText("プロフィールを編集 · ログアウト").assertExists()
         ui.onNodeWithText("表示と操作").performClick()
         ui.onNodeWithText("ホームを表示").assertIsOn()
 
@@ -67,9 +73,10 @@ class HomeVisibilityTest {
         ui.onNodeWithText("オフにすると、ホームと ActivityPub（連合）の機能を隠します。この端末だけの設定です。").assertExists()
         capture("settings-home-hidden-light")
 
-        ui.onNodeWithText("ホームを表示").performClick()
         ui.runOnIdle { detail = false }
-        ui.onNodeWithText("ホーム").assertExists()
+        ui.onNodeWithText("ホーム").assertDoesNotExist()
+        ui.onNodeWithText("ログアウト").assertExists()
+        ui.onNodeWithText("プロフィールを編集 · ログアウト").assertDoesNotExist()
     }
 
     @Test
@@ -92,6 +99,60 @@ class HomeVisibilityTest {
     @Test
     @Config(qualifiers = "ja-rJP-w1024dp-h768dp-xhdpi")
     fun customizeRail() = customizeTabs(rail = true)
+
+    @Test
+    @Config(qualifiers = "ja-rJP-w320dp-h720dp-xhdpi")
+    fun navigationEditorAt320DpAndLargeText() = checkNavigationEditorLayout(1.8f, rail = false)
+
+    @Test
+    @Config(qualifiers = "ja-rJP-w600dp-h760dp-xhdpi")
+    fun navigationEditorAt600Dp() = checkNavigationEditorLayout(1f, rail = true)
+
+    private fun checkNavigationEditorLayout(fontScale: Float, rail: Boolean) {
+        val title = "下部ナビゲーションの表示順序"
+        ui.setContent {
+            CompositionLocalProvider(LocalDensity provides Density(LocalDensity.current.density, fontScale)) {
+                AndroidScreens(AndroidScreen.SettingsDetail(title, emptyList(), editTabs = true),
+                    dark = rail, foreground = true, dispatch = {}, language = "ja") { _, _ -> }
+            }
+        }
+        val heading = ui.onNode(hasText(title) and SemanticsMatcher.keyIsDefined(SemanticsProperties.Heading))
+        val layouts = mutableListOf<TextLayoutResult>()
+        heading.assertIsDisplayed().performSemanticsAction(SemanticsActions.GetTextLayoutResult) { it(layouts) }
+        val layout = layouts.single()
+        check(!layout.isLineEllipsized(layout.lineCount - 1)) {
+            "Title truncated: ${layout.layoutInput.constraints}, ${layout.size}"
+        }
+        if (!rail) check(layouts.single().lineCount == 2)
+
+        val label = ui.onNode(hasText("チャンネル") and !isSelectable())
+        val bounds = listOf("チャンネル を上へ移動", "チャンネル を下へ移動", "チャンネル").map {
+            ui.onNodeWithContentDescription(it).assertIsDisplayed()
+                .assertWidthIsAtLeast(48.dp).assertHeightIsAtLeast(48.dp).fetchSemanticsNode().boundsInRoot
+        }
+        check(label.fetchSemanticsNode().boundsInRoot.right <= bounds.first().left)
+        check(bounds.zipWithNext().all { (left, right) -> left.right <= right.left }) { bounds }
+        if (rail) ui.onNodeWithTag("navigation-rail").assertIsDisplayed()
+        else ui.onNodeWithTag("navigation-rail").assertDoesNotExist()
+    }
+
+    @Test
+    fun onlyTheLogoutButtonDispatchesLogout() {
+        val actions = mutableListOf<AndroidUiAction>()
+        ui.setContent {
+            AndroidScreens(AndroidScreen.SettingsDetail("アカウント", listOf(
+                SettingsGroup("この端末", listOf(SettingsEntry.Action("logout", "ログアウト"))),
+            )), false, true, actions::add, language = "ja") { _, _ -> }
+        }
+        val logout = ui.onNodeWithText("ログアウト").assertHeightIsAtLeast(48.dp)
+        val button = logout.fetchSemanticsNode().boundsInRoot
+        ui.onRoot().performTouchInput {
+            click(androidx.compose.ui.geometry.Offset(button.left / 2, button.center.y))
+        }
+        ui.runOnIdle { assertEquals(emptyList<AndroidUiAction>(), actions) }
+        logout.performClick()
+        ui.runOnIdle { assertEquals(listOf(AndroidUiAction.OpenSetting("logout")), actions) }
+    }
 
     private fun customizeTabs(rail: Boolean) {
         var tabs by mutableStateOf(NavigationTabs())
@@ -156,5 +217,5 @@ internal fun sampleSettingLabel(key: String) = key.split('.').fold(sampleWords) 
     (value as kotlinx.serialization.json.JsonObject).getValue(part)
 }.let { (it as kotlinx.serialization.json.JsonPrimitive).content }
 
-internal fun sampleSettings(tabs: NavigationTabs = NavigationTabs()) =
-    settingsIndex(true, true, tabs.hiddenGroup(true, ::sampleSettingLabel), ::sampleSettingLabel)
+internal fun sampleSettings(tabs: NavigationTabs = NavigationTabs(), homeVisible: Boolean = true) =
+    settingsIndex(true, true, homeVisible, tabs.hiddenGroup(homeVisible, ::sampleSettingLabel), ::sampleSettingLabel)
