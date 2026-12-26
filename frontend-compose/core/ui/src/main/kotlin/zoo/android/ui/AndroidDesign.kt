@@ -18,7 +18,17 @@ internal object PageHeaderDesign {
 }
 
 internal object ChannelListDesign {
-    val selectionShape = RoundedCornerShape(10.dp)
+    val inset = 12.dp
+    val rowInset = 12.dp
+    val gap = 8.dp
+    val selectionInset = 4.dp
+    val selectionShape = RoundedCornerShape(percent = 50)
+    val folderCorner = 24.dp
+    val unreadDot = 8.dp
+    val filterLabelSize = 14.sp
+    val filterGap = 4.dp
+    val filterInnerCorner = 8.dp
+    const val folderMotionMillis = 180
     val threadTitleSize = 14.sp
     val replyCountSize = 12.sp
 }
