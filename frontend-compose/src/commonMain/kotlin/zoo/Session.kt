@@ -676,7 +676,20 @@ class Session(
         }
     }
 
-    private val encryptedChannels by lazy { EncryptedChannelHistory(platform, config) }
+    private val translationClient = lazy {
+        TranslationClient(api, scope, ::translationAllowed, repo::observeEncryption) { toast = t(it) }
+    }
+    val translations by translationClient
+
+    private fun translationAllowed(id: String): Boolean {
+        if (!platform.messageTranslationEnabled || !env.visible || !env.online ||
+            currentEncryptionRecords != EncryptionRecords.Loaded) return false
+        val channel = repo.channels.connectionRows.value?.firstOrNull { it.text("id") == id } ?: return false
+        return !repo.hasLoadedCiphertext(id) && channel.text("encrypted") in setOf("false", "0", "f") &&
+            !channel.present("deleted_at") && !channel.text("channel_name").startsWith("edm:") && !isEncryptedChannel(id)
+    }
+
+    private val encryptedChannels get() = repo.encryptedChannels
 
     /** 端末の暗号化履歴だけが変わったときも、共有ショートカットを更新する。 */
     fun recordedEncryptedIds(): Flow<Set<String>> = snapshotFlow { encryptedChannels.snapshot() }
@@ -1096,6 +1109,7 @@ class Session(
         get() = homeLiveState.value
 
     fun close() {
+        if (translationClient.isInitialized()) translations.close()
         if (homeLiveState.isInitialized()) homeLiveState.value.close()
         notificationReads.close()
         activityPubNotifications.close()

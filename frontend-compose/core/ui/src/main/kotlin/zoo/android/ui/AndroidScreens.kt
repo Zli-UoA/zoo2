@@ -156,6 +156,7 @@ data class TimelineItem(
     val quote: TimelineQuote? = null, val repostedBy: String? = null, val reposterAvatar: String? = null,
     val postHeader: PostHeaderData? = null,
     val canForward: Boolean = false,
+    val translation: MessageTranslation? = null,
     val forwardedIds: List<String> = emptyList(),
     val richContent: EntryRichContent = EntryRichContent(),
     val linkCard: EntryCard? = null,
@@ -2030,9 +2031,48 @@ private fun Timeline(
     onViewport: ((List<String>, Boolean) -> Unit)? = null,
 ) {
     if (entries.isEmpty() && header == null) return
-    var menuId by remember { mutableStateOf<String?>(null) }
+    var menuEntryKey by remember { mutableStateOf<String?>(null) }
+    // 行の破棄と独立して、利用者が翻訳した行だけを保持する。
+    val translations = remember { androidx.compose.runtime.mutableStateMapOf<String, TranslationDisplay>() }
+    fun translateAction(entry: TimelineItem): (() -> Unit)? {
+        if (posts || entry.delivery != null || entry.translation == null) return null
+        return { translations.getOrPut(entry.entryKey) { TranslationDisplay() }.show() }
+    }
+    if (translations.isNotEmpty()) {
+        val byKey = remember(entries) { entries.associateBy(TimelineItem::entryKey) }
+        for ((entryKey, display) in translations) key(entryKey) {
+            val entry = byKey[entryKey]
+            if (entry?.translation == null || entry.delivery != null || posts) {
+                LaunchedEffect(Unit) { translations.remove(entryKey) }
+            } else {
+                display.Load(entry.translation, entry.body)
+            }
+        }
+    }
+    menuEntryKey?.let { selected ->
+        val entry = entries.firstOrNull { it.entryKey == selected }
+        if (entry == null) {
+            LaunchedEffect(selected) { menuEntryKey = null }
+            return@let
+        }
+        val translate = translateAction(entry)
+        EntryActionSheet(
+            entry = entry,
+            colors = colors,
+            translate = translate?.let { request -> { menuEntryKey = null; request() } },
+            dismiss = { menuEntryKey = null },
+            action = { operation, value ->
+                menuEntryKey = null
+                dispatch(AndroidUiAction.ActOnEntry(entry, operation, value))
+            },
+            openThread = if (allowThreads) ({
+                menuEntryKey = null
+                dispatch(AndroidUiAction.OpenThread(entry.id))
+            }) else null,
+        )
+    }
     val visibleItems = scroll.layoutInfo.visibleItemsInfo
-    if (noticeReads != null && menuId == null && !scroll.isScrollInProgress) {
+    if (noticeReads != null && menuEntryKey == null && !scroll.isScrollInProgress) {
         val layout = scroll.layoutInfo
         val top = layout.viewportStartOffset + with(LocalDensity.current) { headerOverlayHeight.roundToPx() }
         // The return-to-latest button overlays the bottom of unread history.
@@ -2075,6 +2115,8 @@ private fun Timeline(
                     val continuesGroup = allowThreads && entry.continuesGroup
                     val edited = allowThreads && entry.edited
                     val confirmed = entry.delivery == null
+                    val translation = entry.translation.takeIf { confirmed && !posts }
+                    val translate = translateAction(entry)
                     val sending = entry.delivery == EntryDelivery.Sending
                     val awaitingSync = entry.delivery == EntryDelivery.AwaitingSync
                     val sentLabel = androidLabel("android.message.sent", "送信済み")
@@ -2101,11 +2143,11 @@ private fun Timeline(
                             } else Modifier)
                             .then(if (!confirmed) Modifier else if (posts) Modifier.combinedClickable(
                                 onClick = { dispatch(AndroidUiAction.OpenPost(entry.id)) },
-                                onLongClick = { menuId = entry.id },
+                                onLongClick = { menuEntryKey = entry.entryKey },
                             ) else conversationGestures(
                                 open = if (allowThreads) ({ dispatch(AndroidUiAction.OpenThread(entry.id)) }) else null,
-                                menu = { menuId = entry.id },
-                                swipeReply = swipeReply,
+                                menu = { menuEntryKey = entry.entryKey },
+                                swipeReply = swipeReply, translate = translate,
                                 keyboardFocusColor = colors.foreground,
                             ))
                             .padding(start = 16.dp, end = 16.dp, top = if (continuesGroup) 4.dp else 12.dp,
@@ -2165,6 +2207,9 @@ private fun Timeline(
                                     EntryBody(entry.body, colors.foreground, entryTextSize, entry.emoji,
                                         mentionColors = colors, allowedMentions = entry.allowedMentions)
                                 }
+                                if (translation != null && translate != null) {
+                                    TranslationBelowBody(entry, translation, translations[entry.entryKey], translate, colors)
+                                }
                                 entry.mcpAppName?.let { app ->
                                     Text(
                                         androidLabel("messages.mcpPostedBy", "${app}から投稿されました", "app" to app),
@@ -2201,12 +2246,12 @@ private fun Timeline(
                                         if (forwardedMessage == null) {
                                             ForwardNotice(androidLabel("channelLink.loadFailed", "リンク先を読み込めませんでした"), colors)
                                         } else {
-                                            forwardedMessage(id, colors, if (confirmed) { { menuId = entry.id } } else null)
+                                            forwardedMessage(id, colors, if (confirmed) { { menuEntryKey = entry.entryKey } } else null)
                                         }
                                     }
                                 }
                                 entry.channelLinks.forEach { url ->
-                                    ChannelLinkCard(url, colors, menu = { if (confirmed) menuId = entry.id })
+                                    ChannelLinkCard(url, colors, menu = { if (confirmed) menuEntryKey = entry.entryKey })
                                 }
                                 if (LocalHomeVisible.current) entry.postLinks.forEach { (url, id) ->
                                     PostLinkCard(url, id, colors) { dispatch(AndroidUiAction.OpenPost(id)) }
@@ -2230,7 +2275,7 @@ private fun Timeline(
                                         modifier = Modifier.semantics { contentDescription = label },
                                     ) { dispatch(AndroidUiAction.OpenThread(entry.id)) }
                                 }
-                                if (posts) PostActions(entry, colors, dispatch, onMore = { menuId = entry.id })
+                                if (posts) PostActions(entry, colors, dispatch, onMore = { menuEntryKey = entry.entryKey })
                                 entry.operationStatus.forEach { (operation, status) ->
                                     val name = when (operation) {
                                         EntryOperation.React -> androidLabel("home.react", "リアクション")
@@ -2269,21 +2314,6 @@ private fun Timeline(
             // Anchor below the last row so even a row taller than the viewport starts at the end.
             if (endAnchor) item(ConversationEndKey) {}
         }
-    }
-    entries.firstOrNull { it.id == menuId }?.let { entry ->
-        EntryActionSheet(
-            entry = entry,
-            colors = colors,
-            dismiss = { menuId = null },
-            action = { operation, value ->
-                menuId = null
-                dispatch(AndroidUiAction.ActOnEntry(entry, operation, value))
-            },
-            openThread = if (allowThreads) ({
-                menuId = null
-                dispatch(AndroidUiAction.OpenThread(entry.id))
-            }) else null,
-        )
     }
 }
 
@@ -2449,12 +2479,13 @@ internal fun swipeReplyGesture(open: (() -> Unit)?): Modifier {
 
 @Composable
 private fun conversationGestures(
-    open: (() -> Unit)?, menu: () -> Unit, swipeReply: Boolean, keyboardFocusColor: Color?,
+    open: (() -> Unit)?, menu: () -> Unit, swipeReply: Boolean, keyboardFocusColor: Color?, translate: (() -> Unit)? = null,
 ): Modifier {
     val currentOpen by rememberUpdatedState(open)
     val currentMenu by rememberUpdatedState(menu)
     val haptics = LocalHapticFeedback.current
     val openThreadLabel = androidLabel("threads.open", "スレッドを開く")
+    val translateLabel = androidLabel("translation.translateMessage", "翻訳")
     val messageActionsLabel = androidLabel("android.message.actions", "メッセージの操作")
     var keyboardFocused by remember { mutableStateOf(false) }
     return swipeReplyGesture(if (swipeReply) open else null)
@@ -2483,6 +2514,7 @@ private fun conversationGestures(
                     currentOpen?.invoke()
                     true
                 })
+                if (translate != null) add(CustomAccessibilityAction(translateLabel) { translate(); true })
                 add(CustomAccessibilityAction(messageActionsLabel) {
                     currentMenu()
                     true
