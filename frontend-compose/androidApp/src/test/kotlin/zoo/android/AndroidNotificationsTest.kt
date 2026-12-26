@@ -368,6 +368,10 @@ class AndroidNotificationsTest {
             push(hidden, "👏")
             assertNull(child(hidden).getLargeIcon())
             assertEquals("Alice · #general", child(hidden).extras.getCharSequence(Notification.EXTRA_TITLE).toString())
+
+            f.notifications.update(listOf(reaction(hidden, "🙂")))
+            assertEquals("🙂", child(hidden).extras.getString(REACTION_LABEL))
+            assertNotNull(child(hidden).getLargeIcon())
         } finally { store.clear(binding); f.close() }
     }
 
