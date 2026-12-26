@@ -15,9 +15,16 @@ const isIosSelectionInput = pathMatcher([
   '.github/scripts/workflow-test-selection.mjs',
 ]);
 const isIosUnitTestInput = pathMatcher([
-  'ios/Tests/**', '!ios/Tests/**/*.md',
+  'ios/Tests/**',
+  'ios/Sources/**',
+  'ios/Shared/**',
+  'ios/WatchShared/**',
+  'ios/CallActivityShared/**',
   'ios/project.yml',
-  'ios/Sources/Domain/HomePost.swift', // HomeTests covers the remote reaction glyph.
+  'proto/**',
+  'crates/zoo-crypto/**',
+  'crates/zoo-crypto-ffi/**',
+  '!**/*.md',
 ]);
 
 // ci-ios.yaml の check（開発シェル、暗号ライブラリの生成、公開準備の検査）を動かす入力。
