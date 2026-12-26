@@ -1071,7 +1071,7 @@ internal fun ConnectedScreens(
         return when (path.substringBefore('?')) {
             "/settings" -> state.category(settingsParent(overlay), env, fullScreenAllowed) ?: AndroidScreen.Settings(state.settingsIndex(env))
             "/home" -> homeScreen().takeIf { env.homeVisible }
-            "/search" -> state.searchScreen(usersById, channels, memberships)
+            "/search" -> state.searchScreen(usersById, channels, memberships, deniedChannels)
             "/" -> AndroidScreen.Channels(channelSections, themeTopics = themeTopics, unreadReady = unreadReady)
             else -> null
         }
@@ -1195,7 +1195,7 @@ internal fun ConnectedScreens(
         state.overlay == "post" && state.postDetail.isNotEmpty() -> postScreen(state, usersById, env, postParent, postReads, postCandidates)
         state.overlay == "post" -> AndroidScreen.PostLoading(env.online, state.postLoadFailed, postParent)
         state.overlay in setOf("theme", "language", "navigation-tabs", "notifications", "search-engine", "navigation-cache", "attachment-cache", "call-audio") -> state.settingsDetail(env, notificationOptions)
-        searching -> state.searchScreen(usersById, channels, memberships)
+        searching -> state.searchScreen(usersById, channels, memberships, deniedChannels)
         route == "/home" -> homeScreen(postReads)
         route == "/notifications" -> state.inbox.screen(notifications.value, state.followResponses)
         route == "/bubble" -> AndroidScreen.Bubble(bubbles.map { state.entry(it, usersById) },

@@ -623,15 +623,17 @@ internal class ConnectedScreenState(
     private fun rememberSearch() {
         val text = searchText.trim()
         if (text.isEmpty() || searchQueryProblem(text) != null) return
-        val recent = RecentSearch(text, globalSearch.type, searchDirectory)
+        val directory = searchDirectory
+        val recent = RecentSearch(text, if (directory == null) globalSearch.type else GlobalSearchType.All,
+            directory, if (directory == null) globalSearch.filters else GlobalSearchFilters())
         recentSearches = (listOf(recent) + recentSearches.filterNot { it.text == text }).take(6)
     }
 
-    private fun submitSearch(type: GlobalSearchType = globalSearch.type) {
+    private fun submitSearch(type: GlobalSearchType = globalSearch.type, filters: GlobalSearchFilters = globalSearch.filters) {
         if (searchDirectory == null) {
             // Keep the existing IME action: search immediately, or refresh the same query.
-            if (searchText.trim() == globalSearch.query && type == globalSearch.type) globalSearch.refresh()
-            else globalSearch.search(searchText, type)
+            if (searchText.trim() == globalSearch.query && type == globalSearch.type && filters == globalSearch.filters) globalSearch.refresh()
+            else globalSearch.search(searchText, type, filters)
         }
         rememberSearch()
     }
@@ -1833,21 +1835,24 @@ internal class ConnectedScreenState(
     }
 
     fun searchScreen(
-        users: Map<String, Row>, channels: List<Row>, members: List<Row>,
+        users: Map<String, Row>, channels: List<Row>, members: List<Row>, deniedChannels: Set<String>,
     ): AndroidScreen.Search {
         val search = globalSearch
-        val channelsById = channels.associateBy { it.text("id") }
         val memberChannels = searchMemberChannels(members)
         val guest = isSearchGuest(users[app.config.userId])
+        // 候補と本文の結果で、同じ名簿と暗号化 ID を使う。
+        val encryptedChannels = app.encryptedChannelIds(channels)
+        val accessibleChannels = channels.filter { channel ->
+            val id = channel.text("id")
+            id !in deniedChannels && searchChannelVisible(channel, id in memberChannels, guest, id in encryptedChannels)
+        }
+        val channelsById = accessibleChannels.associateBy { it.text("id") }
         val messagesByChannel = mutableMapOf<String, Map<String, Row>>()
         val year = platform.day(platform.now()).substringBefore('/')
         return AndroidScreen.Search(SearchScreenState(
             searchText, search.query, search.type,
             if (searchDirectory != null || searchText.trim() != search.query) emptyList() else search.items.mapNotNull { row ->
-                val channelId = row.text("channel_id")
-                val channel = channelsById[channelId]?.takeIf {
-                    canViewSearchChannel(it, channelId in memberChannels, guest)
-                } ?: return@mapNotNull null
+                val channel = channelsById[row.text("channel_id")] ?: return@mapNotNull null
                 val file = isGlobalSearchFile(row, search.type)
                 val dm = channel.isDmChannel() || row.isDmChannel()
                 val searchAuthor = row.nested("author")
@@ -1883,16 +1888,14 @@ internal class ConnectedScreenState(
             loading = search.loading, loadingOlder = search.loadingOlder, error = search.error, loaded = search.loaded,
             canLoadOlder = search.nextCursor != null, searchedUntil = search.searchedUntil,
             problem = searchQueryProblem(search.query),
-            filters = if (searchDirectory == null) searchFilters(users, channels) else SearchFilterState(),
+            filters = if (searchDirectory == null) searchFilters(users, accessibleChannels) else SearchFilterState(),
             directory = searchDirectory,
-            candidates = searchCandidates(users.values, channels, memberChannels, guest),
+            candidates = searchCandidates(users.values, accessibleChannels),
             recent = recentSearches.filter { it.directory != SearchDirectory.Users || app.env.homeVisible },
         ))
     }
 
-    private fun searchCandidates(
-        users: Collection<Row>, channels: List<Row>, members: Set<String>, guest: Boolean,
-    ): List<SearchCandidate> {
+    private fun searchCandidates(users: Collection<Row>, channels: List<Row>): List<SearchCandidate> {
         val text = searchText.trim()
         val search = globalSearch
         val directory = searchDirectory
@@ -1901,21 +1904,24 @@ internal class ConnectedScreenState(
         return buildList {
             val channelTerm = text.removePrefix("#")
             if (directory != SearchDirectory.Users && !text.startsWith('@') && channelTerm.isNotBlank()) {
-                visibleChannels(channels).asSequence()
-                    .filter {
-                        !it.isDmChannel() && it.text("channel_name").contains(channelTerm, ignoreCase = true) &&
-                            canViewSearchChannel(it, it.text("id") in members, guest)
-                    }
-                    .take(limit).forEach {
+                channels.asSequence()
+                    .filter { !it.isDmChannel() && it.text("channel_name").contains(channelTerm, ignoreCase = true) }
+                    .sortedWith(compareBy<Row>(
+                        { !it.text("channel_name").equals(channelTerm, ignoreCase = true) },
+                        { it.text("channel_name").lowercase() },
+                    )).take(limit).forEach {
                         add(SearchCandidate(it.text("id"), SearchDirectory.Channels, it.text("channel_name"),
                             privateChannel = it.flag("is_private")))
                     }
             }
             val userTerm = text.removePrefix("@")
             if (app.env.homeVisible && directory != SearchDirectory.Channels && !text.startsWith('#') && userTerm.isNotBlank()) {
-                users.asSequence().filter { !it.flag("is_deactivated") && it.dmUserName() != null }
+                users.asSequence().filter(::isSearchUser)
                     .filter { author(it).contains(userTerm, ignoreCase = true) || it.text("user_name").contains(userTerm, ignoreCase = true) }
-                    .sortedBy { author(it).lowercase() }.take(limit).forEach {
+                    .sortedWith(compareBy<Row>(
+                        { !it.text("user_name").equals(userTerm, ignoreCase = true) && !author(it).equals(userTerm, ignoreCase = true) },
+                        { author(it).lowercase() },
+                    )).take(limit).forEach {
                         add(SearchCandidate(it.text("id"), SearchDirectory.Users, author(it),
                             it.text("user_name").takeIf(String::isNotBlank)?.let { name -> "@$name" }))
                     }
@@ -1933,8 +1939,8 @@ internal class ConnectedScreenState(
             }
             SearchDirectory.Users -> {
                 if (!app.env.homeVisible) return
-                val user = app.repo.users.rows.value.firstOrNull {
-                    it.text("id") == action.id && !it.flag("is_deactivated") && it.dmUserName() != null
+                val user = app.repo.users.displayRows.value.firstOrNull {
+                    it.text("id") == action.id && isSearchUser(it)
                 } ?: return
                 rememberSearch()
                 openProfile(user)
@@ -1948,14 +1954,15 @@ internal class ConnectedScreenState(
 
     private fun isSearchGuest(user: Row?): Boolean = user == null || user.flag("is_guest")
 
-    private fun canViewSearchChannel(channel: Row, member: Boolean, guest: Boolean): Boolean =
-        searchChannelVisible(channel, member, guest, app.isEncryptedChannel(channel.text("id")))
+    private fun isSearchUser(user: Row): Boolean =
+        !user.flag("is_deactivated") && user.dmUserName() != null
 
     private fun currentSearchChannel(id: String): Row? {
+        if (id in app.repo.channelsWithoutAccess.value) return null
         val members = searchMemberChannels(app.repo.members.rows.value)
-        val guest = isSearchGuest(app.repo.users.rows.value.firstOrNull { it.text("id") == app.config.userId })
+        val guest = isSearchGuest(app.repo.users.displayRows.value.firstOrNull { it.text("id") == app.config.userId })
         return app.repo.channels.rows.value.firstOrNull { it.text("id") == id }
-            ?.takeIf { canViewSearchChannel(it, id in members, guest) }
+            ?.takeIf { searchChannelVisible(it, id in members, guest, app.isEncryptedChannel(id)) }
     }
 
     fun dismissDeniedVideo(selection: TimelineMediaSelection) {
@@ -2021,7 +2028,7 @@ internal class ConnectedScreenState(
                 )
             }
         val reachable = visibleChannels(channels)
-            .filter { !it.isDmChannel() && !it.flag("encrypted") }
+            .filterNot { it.isDmChannel() }
             .map {
                 SearchFilterOption(it.text("id"), it.text("channel_name"),
                     mark = if (it.flag("is_private")) SearchFilterMark.PrivateChannel else SearchFilterMark.Channel)
@@ -2432,11 +2439,12 @@ internal class ConnectedScreenState(
             is AndroidUiAction.SelectSearchDirectory -> if (action.directory != SearchDirectory.Users || app.env.homeVisible) {
                 searchDirectory = action.directory
             }
+            AndroidUiAction.ClearRecentSearches -> recentSearches = emptyList()
             is AndroidUiAction.RepeatSearch -> with(action.recent) {
                 if (this in recentSearches && (directory != SearchDirectory.Users || app.env.homeVisible)) {
                     searchText = text
                     searchDirectory = directory
-                    submitSearch(type)
+                    submitSearch(type, filters)
                 }
             }
             is AndroidUiAction.OpenSearchCandidate -> openSearchCandidate(action)
@@ -2463,6 +2471,7 @@ internal class ConnectedScreenState(
             is AndroidUiAction.OpenSearchResult -> {
                 val search = globalSearch
                 search.items.firstOrNull { globalSearchKey(it, search.type) == action.key }
+                    ?.takeIf { currentSearchChannel(it.text("channel_id")) != null }
                     // `open` makes each tap a new request: the conversation keeps the last opened target and
                     // would otherwise stay where it was scrolled when the same result is opened again.
                     ?.let {

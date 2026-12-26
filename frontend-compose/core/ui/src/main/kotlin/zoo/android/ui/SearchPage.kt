@@ -4,6 +4,8 @@ import androidx.compose.foundation.ScrollState
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.horizontalScroll
+import androidx.compose.foundation.relocation.BringIntoViewRequester
+import androidx.compose.foundation.relocation.bringIntoViewRequester
 import androidx.compose.foundation.selection.selectable
 import androidx.compose.foundation.selection.selectableGroup
 import androidx.compose.foundation.shape.CircleShape
@@ -37,6 +39,7 @@ import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import zoo.GlobalSearchFilters
 import zoo.GlobalSearchType
 import zoo.SearchQueryProblem
 import zoo.searchTerms
@@ -71,7 +74,12 @@ data class SearchCandidate(
     val privateChannel: Boolean = false,
 )
 
-data class RecentSearch(val text: String, val type: GlobalSearchType, val directory: SearchDirectory? = null)
+data class RecentSearch(
+    val text: String,
+    val type: GlobalSearchType,
+    val directory: SearchDirectory? = null,
+    val filters: GlobalSearchFilters = GlobalSearchFilters(),
+)
 
 /**
  * `/search`: `text` is the field, `query` the searched (debounced) words. Older months are only
@@ -171,10 +179,22 @@ fun ColumnScope.SearchPage(
                     }
                 } else {
                     item("search-recents-heading") {
-                        SearchHeading(androidLabel("android.search.recent", "最近の検索"), colors)
+                        Row(
+                            Modifier.fillMaxWidth().padding(end = SearchDesign.inset),
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            Box(Modifier.weight(1f)) {
+                                SearchHeading(androidLabel("android.search.recent", "最近の検索"), colors)
+                            }
+                            TextAction(androidLabel("android.search.clearRecent", "履歴を消去"), colors,
+                                style = TextActionStyle.Plain, icon = UiIcon.Delete) {
+                                dispatch(AndroidUiAction.ClearRecentSearches)
+                            }
+                        }
                     }
                     items(state.recent, key = { "recent:${it.text}" }) { recent ->
-                        SearchChoice(recent.text, recent.directory?.let { directoryLabel(it) }, UiIcon.Refresh, colors) {
+                        val scope = recent.directory?.let { directoryLabel(it) } ?: searchTypeLabel(recent.type)
+                        SearchChoice(recent.text, scope, UiIcon.Refresh, colors) {
                             focus.clearFocus()
                             dispatch(AndroidUiAction.RepeatSearch(recent))
                         }
@@ -250,6 +270,13 @@ private fun directoryLabel(directory: SearchDirectory): String = when (directory
 }
 
 @Composable
+private fun searchTypeLabel(type: GlobalSearchType): String = androidLabel(type.labelKey, when (type) {
+    GlobalSearchType.All -> "すべて"
+    GlobalSearchType.Messages -> "メッセージ"
+    GlobalSearchType.Files -> "ファイル"
+})
+
+@Composable
 private fun SearchScopes(
     state: SearchScreenState, colors: AndroidColors, scroll: ScrollState, dispatch: (AndroidUiAction) -> Unit,
 ) {
@@ -259,7 +286,7 @@ private fun SearchScopes(
         horizontalArrangement = Arrangement.spacedBy(SearchDesign.scopeGap),
         verticalAlignment = Alignment.CenterVertically,
     ) {
-        SearchScopeChip(androidLabel(GlobalSearchType.All.labelKey, "すべて"),
+        SearchScopeChip(searchTypeLabel(GlobalSearchType.All),
             state.directory == null && state.type == GlobalSearchType.All, colors, "all") {
             dispatch(AndroidUiAction.SelectSearchType(GlobalSearchType.All))
         }
@@ -270,11 +297,11 @@ private fun SearchScopes(
                 dispatch(AndroidUiAction.SelectSearchDirectory(directory))
             }
         }
-        SearchScopeChip(androidLabel(GlobalSearchType.Messages.labelKey, "メッセージ"),
+        SearchScopeChip(searchTypeLabel(GlobalSearchType.Messages),
             state.directory == null && state.type == GlobalSearchType.Messages, colors, "messages") {
             dispatch(AndroidUiAction.SelectSearchType(GlobalSearchType.Messages))
         }
-        SearchScopeChip(androidLabel(GlobalSearchType.Files.labelKey, "ファイル"),
+        SearchScopeChip(searchTypeLabel(GlobalSearchType.Files),
             state.directory == null && state.type == GlobalSearchType.Files, colors, "files") {
             dispatch(AndroidUiAction.SelectSearchType(GlobalSearchType.Files))
         }
@@ -284,8 +311,10 @@ private fun SearchScopes(
 @Composable
 private fun SearchScopeChip(label: String, selected: Boolean, colors: AndroidColors, tag: String, click: () -> Unit) {
     val shape = if (selected) CircleShape else SearchDesign.scopeShape
+    val bringIntoView = remember { BringIntoViewRequester() }
+    LaunchedEffect(selected) { if (selected) bringIntoView.bringIntoView() }
     Box(
-        Modifier.heightIn(min = AndroidControlSize.target).widthIn(min = AndroidControlSize.target)
+        Modifier.bringIntoViewRequester(bringIntoView).heightIn(min = AndroidControlSize.target).widthIn(min = AndroidControlSize.target)
             .clip(shape).selectable(selected, role = Role.Tab, onClick = click).testTag("search-scope-$tag"),
         contentAlignment = Alignment.Center,
     ) {

@@ -520,7 +520,16 @@ class AndroidSamplesTest {
                     it.copy(author = "はる", postHeader = it.postHeader?.copy(handle = "@haru", channel = null, server = "social.example"))
                 }, FollowState.Follow, handle = "@haru@social.example", avatar = avatar, originalAvailable = true),
             "directory" to AndroidScreen.Directory("チャンネルを探す", "", listOf(SelectionItem("dev", "開発"))),
-            "search-prompt" to AndroidScreen.Search(SearchScreenState("", "", GlobalSearchType.All)),
+            "search-prompt" to AndroidScreen.Search(SearchScreenState("", "", GlobalSearchType.All, recent = listOf(
+                RecentSearch("展示", GlobalSearchType.All),
+                RecentSearch("会場案内", GlobalSearchType.Messages),
+                RecentSearch("はる", GlobalSearchType.All, SearchDirectory.Users),
+            ))),
+            "search-candidates" to AndroidScreen.Search(SearchScreenState("展示", "展示", GlobalSearchType.All,
+                directory = SearchDirectory.Channels, candidates = listOf(
+                    SearchCandidate("exhibition", SearchDirectory.Channels, "展示準備"),
+                    SearchCandidate("venue", SearchDirectory.Channels, "展示会場", privateChannel = true),
+                ))),
             "search" to searchResults,
             "search-files" to AndroidScreen.Search(SearchScreenState("資料", "資料", GlobalSearchType.Files,
                 searchResults.state.results.filter { it.file }, loaded = true, searchedUntil = "2025-12")),

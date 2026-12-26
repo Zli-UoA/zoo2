@@ -463,6 +463,7 @@ sealed interface AndroidUiAction {
     data object SubmitSearch : AndroidUiAction
     data class SelectSearchType(val type: zoo.GlobalSearchType) : AndroidUiAction
     data class SelectSearchDirectory(val directory: SearchDirectory) : AndroidUiAction
+    data object ClearRecentSearches : AndroidUiAction
     data class RepeatSearch(val recent: RecentSearch) : AndroidUiAction
     data class OpenSearchCandidate(val directory: SearchDirectory, val id: String) : AndroidUiAction
     data class SelectSearchFilter(val field: SearchFilterField, val ids: List<String>) : AndroidUiAction

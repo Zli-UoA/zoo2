@@ -45,11 +45,11 @@ internal fun ComponentActivity.showSearchSample(dark: Boolean, initial: String) 
         var directory by remember { mutableStateOf(SearchDirectory.Channels.takeIf { initial == "candidates" }) }
         var status by remember { mutableStateOf(initial) }
         var target by remember { mutableStateOf<AndroidScreen?>(null) }
-        val recent = listOf(
+        var recent by remember { mutableStateOf(listOf(
             RecentSearch("展示", GlobalSearchType.All),
             RecentSearch("会場案内", GlobalSearchType.Messages),
             RecentSearch("はる", GlobalSearchType.All, SearchDirectory.Users),
-        )
+        )) }
         val candidates = sampleCandidates.filter {
             (it.directory == directory || directory == null && type == GlobalSearchType.All) &&
                 text.isNotBlank() && (it.title.contains(text) || it.detail?.contains(text) == true)
@@ -72,6 +72,7 @@ internal fun ComponentActivity.showSearchSample(dark: Boolean, initial: String) 
                     is AndroidUiAction.SearchMessages -> { text = action.text; status = "results" }
                     is AndroidUiAction.SelectSearchType -> { type = action.type; directory = null }
                     is AndroidUiAction.SelectSearchDirectory -> directory = action.directory
+                    AndroidUiAction.ClearRecentSearches -> recent = emptyList()
                     is AndroidUiAction.RepeatSearch -> {
                         text = action.recent.text
                         type = action.recent.type

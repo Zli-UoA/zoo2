@@ -65,12 +65,17 @@ class SearchScreenBehaviorTest {
     fun historyRunsAQueryAndDirectoryCandidatesAreAccessible() {
         RuntimeEnvironment.setFontScale(1.5f)
         val actions = mutableListOf<AndroidUiAction>()
-        val recent = RecentSearch("会議", GlobalSearchType.All)
+        val recent = RecentSearch("会議", GlobalSearchType.Files)
         val initial = search("", emptyList()).state.copy(recent = listOf(recent))
         val set = show(AndroidScreen.Search(initial), actions)
         ui.onNode(SemanticsMatcher.keyIsDefined(SemanticsProperties.Heading) and hasText("最近の検索")).assertIsDisplayed()
-        ui.onNodeWithText("会議").assertHeightIsAtLeast(48.dp).performClick()
+        ui.onNode(hasText("会議") and hasText("ファイル")).assertHeightIsAtLeast(48.dp).performClick()
         ui.runOnIdle { check(actions.last() == AndroidUiAction.RepeatSearch(recent)) }
+        set(AndroidScreen.Search(initial.copy(text = "会議", query = "会議", type = GlobalSearchType.Files)))
+        ui.onNodeWithTag("search-scope-files").assertIsSelected().assertIsDisplayed()
+        set(AndroidScreen.Search(initial))
+        ui.onNodeWithText("履歴を消去").performClick()
+        ui.runOnIdle { check(actions.last() == AndroidUiAction.ClearRecentSearches) }
 
         val field = ui.onNodeWithTag("global-search-field")
         field.performTextInput("会議")
@@ -78,7 +83,7 @@ class SearchScreenBehaviorTest {
         field.performImeAction()
         ui.runOnIdle { check(actions.last() == AndroidUiAction.SubmitSearch) }
 
-        ui.onNodeWithTag("search-scope-users").assertIsNotSelected().assertHasClickAction().performClick()
+        ui.onNodeWithTag("search-scope-users").performScrollTo().assertIsNotSelected().assertHasClickAction().performClick()
         ui.runOnIdle { check(actions.last() == AndroidUiAction.SelectSearchDirectory(SearchDirectory.Users)) }
         set(AndroidScreen.Search(initial.copy(
             text = "会議", directory = SearchDirectory.Users,

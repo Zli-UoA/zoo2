@@ -2724,6 +2724,7 @@
       "clear": "Clear search",
       "workspaceHint": "Search workspace",
       "recent": "Recent searches",
+      "clearRecent": "Clear history",
       "channels": "Channels",
       "users": "Users",
       "contentResults": "Messages and files"

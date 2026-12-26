@@ -2724,6 +2724,7 @@
       "clear": "清除搜尋",
       "workspaceHint": "搜尋工作區",
       "recent": "最近搜尋",
+      "clearRecent": "清除搜尋記錄",
       "channels": "頻道",
       "users": "使用者",
       "contentResults": "訊息與檔案"

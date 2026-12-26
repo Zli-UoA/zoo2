@@ -2724,6 +2724,7 @@
       "clear": "검색 지우기",
       "workspaceHint": "작업공간 검색",
       "recent": "최근 검색",
+      "clearRecent": "검색기록 지우기",
       "channels": "채널",
       "users": "사용자",
       "contentResults": "메시지와 파일"

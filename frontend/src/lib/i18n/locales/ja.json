@@ -2724,6 +2724,7 @@
       "clear": "検索をクリア",
       "workspaceHint": "ワークスペースを検索",
       "recent": "最近の検索",
+      "clearRecent": "履歴を消去",
       "channels": "チャンネル",
       "users": "ユーザー",
       "contentResults": "メッセージとファイル"
