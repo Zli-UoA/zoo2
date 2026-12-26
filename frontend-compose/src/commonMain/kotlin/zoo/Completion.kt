@@ -95,6 +95,7 @@ fun completionOptions(
     hashtagNames: Collection<String> = emptyList(),
     commands: List<Row> = emptyList(),
     broadcast: Boolean = true,
+    channelOrder: Comparator<in String> = naturalOrder<String>(),
     avatar: (Row) -> String? = { it.text("avatar_url").ifBlank { null } },
 ): List<CompletionOption> {
     if (range == null) return emptyList()
@@ -104,9 +105,20 @@ fun completionOptions(
             .map { CompletionOption(it.text("name"), it.text("app_name"), it.text("app_id")) }
     if (range.kind == "channel")
         return hashtagNames.asSequence()
-            .filter { it.any { c -> c !in '0'..'9' } && normalizeQuery(it).contains(range.query) }
+            .filter { name -> name.any { it !in '0'..'9' } }
+            .mapNotNull { name ->
+                val normalized = normalizeQuery(name)
+                val rank = when {
+                    normalized == range.query -> 0
+                    normalized.startsWith(range.query) -> 1
+                    normalized.contains(range.query) -> 2
+                    else -> return@mapNotNull null
+                }
+                rank to name
+            }
+            .sortedWith(compareBy<Pair<Int, String>> { it.first }.thenBy(channelOrder) { it.second })
             .take(20)
-            .map { CompletionOption(it, "") }
+            .map { (_, name) -> CompletionOption(name, "") }
             .toList()
     if (range.mfm)
         return mfmFunctions

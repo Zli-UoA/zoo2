@@ -56,6 +56,7 @@ import androidx.compose.ui.layout.Layout
 import androidx.compose.ui.layout.Measurable
 import androidx.compose.ui.layout.Placeable
 import androidx.compose.ui.unit.Constraints
+import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.semantics.CustomAccessibilityAction
 import androidx.compose.ui.semantics.customActions
@@ -72,6 +73,8 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
+import java.text.Collator
+import java.util.Locale
 import zoo.ComposerFormat
 import zoo.applyComposerFormat
 import zoo.codePointCount
@@ -127,12 +130,18 @@ internal fun composerCompletion(
     val channel = range.kind == "channel"
     val hashtags = if (channel) LocalChannelHashtags.current ?: return ComposerCompletion() else null
     if (!channel && candidates == null) return ComposerCompletion()
+    val locale = if (channel) {
+        val locales = LocalTextStyle.current.localeList
+        if (locales == null || locales.isEmpty()) LocalConfiguration.current.locales[0]
+        else Locale.forLanguageTag(locales[0].toLanguageTag())
+    } else null
     // 候補の種類・閲覧範囲が変わったら、前の検索結果は表示しない。
-    val options = key(candidates, hashtags) {
+    val options = key(candidates, hashtags, locale) {
         val results by produceState(emptyList<zoo.CompletionOption>(), range.query) {
             value = withContext(completionDispatcher) {
                 zoo.completionOptions(range, candidates?.users.orEmpty(), candidates?.memberIds.orEmpty(),
                     hashtagNames = hashtags?.ids?.keys.orEmpty(),
+                    channelOrder = if (locale == null) naturalOrder<String>() else Comparator<String>(Collator.getInstance(locale)::compare),
                     broadcast = candidates?.broadcast == true, avatar = candidates?.avatar ?: { null })
             }
         }

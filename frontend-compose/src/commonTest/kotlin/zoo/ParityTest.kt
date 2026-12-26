@@ -36,6 +36,14 @@ class ParityTest {
     }
 
     @Test
+    fun channelMatchesAreRankedAndSortedBeforeLimitingTheList() {
+        val partial = ('a'..'z').map { "$it-dev" }
+        val names = partial.reversed() + listOf("dev-z", "dev-a", "dev")
+        val options = completionOptions(completionAt("#DEV", 4), emptyList(), emptySet(), names)
+        assertEquals(listOf("dev", "dev-a", "dev-z") + partial.take(17), options.map { it.name })
+    }
+
+    @Test
     fun channelAndCommandCompletionRespectsCodeUrlsAndTokenSuffix() {
         val range = completionAt("詳しくは #genx", 9)!!
         assertEquals("channel", range.kind)
