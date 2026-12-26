@@ -1,6 +1,9 @@
 package zoo.android
 
 import android.app.Activity
+import androidx.compose.runtime.snapshots.Snapshot
+import androidx.compose.runtime.snapshots.SnapshotStateObserver
+import androidx.compose.ui.text.TextRange
 import io.ktor.client.HttpClient
 import io.ktor.client.engine.mock.*
 import io.ktor.http.*
@@ -333,6 +336,44 @@ class RestoredSendReconnectTest {
 
     private val room = obj("id" to "room", "name" to "room")
     private val conversation = AndroidScreen.Conversation("room", "room", "", emptyList(), InputState())
+
+    @Test fun editingTheDraftInvalidatesOnlyTheComposerUntilTheLayoutChanges() = runTest {
+        withState(recordingEngine(mutableListOf())) { platform, state ->
+            val changes = mutableSetOf<String>()
+            val observer = SnapshotStateObserver { it() }
+            val changed: (String) -> Unit = { changes.add(it) }
+            fun dispatch(action: AndroidUiAction) {
+                state.dispatch(action, conversation, room, emptyList(), null, null) {}
+                Snapshot.sendApplyNotifications()
+            }
+            observer.start()
+            try {
+                lateinit var input: TimelineInput
+                observer.observeReads("timeline", changed) {
+                    input = state.input("room", canPost = true)
+                    assertFalse(input.expanded)
+                    assertNull(input.lastSend)
+                }
+                observer.observeReads("composer", changed) { assertEquals("", input.current().text) }
+                dispatch(AndroidUiAction.TextChanged("入力中"))
+                assertEquals(setOf("composer"), changes)
+                assertEquals("入力中", platform.readDraft("room"))
+
+                changes.clear()
+                dispatch(AndroidUiAction.SelectInput(TextRange(2)))
+                assertEquals(setOf("composer"), changes)
+                assertEquals(TextRange(2), input.current().selection)
+
+                changes.clear()
+                dispatch(AndroidUiAction.UseInputTool(InputTool.Expand))
+                assertTrue("timeline" in changes)
+                assertTrue(input.expanded)
+            } finally {
+                observer.stop()
+                observer.clear()
+            }
+        }
+    }
 
     private fun send(state: ConnectedScreenState, text: String) {
         state.dispatch(AndroidUiAction.TextChanged(text), conversation, room, emptyList(), null, null) {}

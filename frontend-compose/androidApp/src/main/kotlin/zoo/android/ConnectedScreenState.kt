@@ -1326,12 +1326,22 @@ internal class ConnectedScreenState(
         }
     }
 
-    fun input(key: String, canPost: Boolean, people: List<Row> = emptyList(), sensitiveChannel: Boolean = false): InputState {
+    fun input(
+        key: String, canPost: Boolean, candidates: MentionCandidates? = null, sensitiveChannel: Boolean = false,
+        notices: List<String> = emptyList(), typing: String? = null,
+    ): TimelineInput = object : TimelineInput {
+        override val expanded by derivedStateOf { draft(key).expanded }
+        override val lastSend by derivedStateOf { draft(key).lastSend }
+
+        override fun current() = composerState(key, canPost, sensitiveChannel).copy(
+            mentionCandidates = candidates, notices = notices, typing = typing,
+        )
+    }
+
+    private fun composerState(key: String, canPost: Boolean, sensitiveChannel: Boolean): InputState {
         val draft = draft(key)
         val files = channelFiles[key]
-        val mention = mentionRange(draft)
         return draft.copy(
-            mentions = zoo.completionOptions(mention, people, people.map { it.text("id") }.toSet()),
             canSend = canPost && !saving && (files == null || files.canSend(draft.text)),
             hasAttachments = files?.items?.isNotEmpty() == true,
             thumbnails = files?.items.orEmpty().mapNotNull { item -> item.bitmap?.let { item.file.text("id") to it } }.toMap(),
@@ -1346,12 +1356,6 @@ internal class ConnectedScreenState(
             },
             sensitiveLocked = sensitiveChannel && key !in encryptedFileKeys,
         )
-    }
-
-    private fun mentionRange(draft: InputState): zoo.CompletionRange? {
-        val selection = draft.selection
-        if (selection != null && !selection.collapsed) return null
-        return zoo.completionAt(draft.text, selection?.end ?: draft.text.length)?.takeIf { it.kind == "mention" }
     }
 
     private val pinCacheKey get() = channelPinCacheKey(app.config.apiBaseUrl, app.config.userId)
@@ -1951,7 +1955,7 @@ internal class ConnectedScreenState(
             }
             is AndroidUiAction.Mention -> {
                 val draft = draft(draftKey)
-                mentionRange(draft)?.let { range ->
+                draft.mentionRange()?.let { range ->
                     val (text, caret) = zoo.insertCompletion(draft.text, range, action.name)
                     putDraft(draftKey, draft.copy(text = text, selection = TextRange(caret)))
                 }

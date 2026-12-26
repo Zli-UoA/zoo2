@@ -1060,8 +1060,8 @@ internal fun ConnectedScreens(
             thread.first(),
             state.withOutgoing("$channelId:$currentThread", thread.drop(1)),
             state.input("$channelId:$currentThread", canReplyInThread,
-                users.filter { user -> channelMembers.any { it.text("user_id") == user.text("id") } },
-                sensitiveChannel = channel.flag("is_nsfw")).copy(notices = recipientLines, typing = typingLine), threadFocus,
+                rememberMentionCandidates(users, channelMembers),
+                sensitiveChannel = channel.flag("is_nsfw"), notices = recipientLines, typing = typingLine), threadFocus,
             focusRequest = focusRequest.takeIf { threadFocus != null },
             historicalWindow = viewingHistory != null,
             lockedTitle = channel.flag("is_dm") && encrypted,
@@ -1077,8 +1077,8 @@ internal fun ConnectedScreens(
             "thread:$currentThread", session.t("threads.title"), env.online, threadLoadFailed) { threadRetry++ }
         channel != null -> AndroidScreen.Conversation(channelId.orEmpty(), conversationTitle, channel.text("description"),
             conversationMessages, if (viewingUnreadWindow) InputState() else state.input(channelId.orEmpty(), canPost,
-                users.filter { user -> channelMembers.any { it.text("user_id") == user.text("id") } },
-                sensitiveChannel = channel.flag("is_nsfw")).copy(notices = recipientLines, typing = typingLine),
+                rememberMentionCandidates(users, channelMembers),
+                sensitiveChannel = channel.flag("is_nsfw"), notices = recipientLines, typing = typingLine),
             lockedTitle = channel.flag("is_dm") && encrypted,
             canCall = !channel.present("archive_at") && env.online && call == null && !encrypted &&
                 (!channel.flag("is_dm") || member),
@@ -1694,3 +1694,9 @@ internal fun postParentTab(route: String, searching: Boolean, inChannel: Boolean
 internal fun SessionTranslation(session: Session, content: @Composable () -> Unit) {
     CompositionLocalProvider(LocalAndroidTranslation provides { key, args -> session.t(key, *args) }, content = content)
 }
+
+@Composable
+private fun rememberMentionCandidates(users: List<Row>, members: List<Row>): MentionCandidates =
+    remember(users, members) {
+        MentionCandidates(users, members.mapTo(mutableSetOf()) { it.text("user_id") })
+    }
