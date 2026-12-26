@@ -9,6 +9,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.test.*
+import androidx.compose.ui.unit.dp
 import androidx.compose.ui.test.junit4.createAndroidComposeRule
 import java.io.File
 import org.junit.Assert.assertEquals
@@ -69,6 +70,25 @@ class ChannelLinkCardTest {
             }
         }
         return { next -> ui.runOnIdle { theme = next } }
+    }
+
+    @Test
+    fun replyAreaFollowsTheLastVisibleCard() {
+        val link = "https://example.org/article"
+        show(listOf(
+            entry("a", "記事", listOf(url("reply"))).copy(replyCount = 2, link = link,
+                linkCard = EntryCard("記事タイトル", "", link, summaly = true)),
+            entry("b", "リンク", listOf(url("slack"), "https://zoo.test/channels/dev")).copy(replyCount = 3),
+            entry("c", "転送", emptyList()).copy(replyCount = 4, forwardedIds = listOf("missing")),
+        ))
+        fun replyTop(count: Int) = ui.onNodeWithContentDescription("$count 件の返信（スレッドを開く）")
+            .getUnclippedBoundsInRoot().top
+        val article = ui.onNodeWithText("記事タイトル").getUnclippedBoundsInRoot()
+        assertEquals(8.dp, article.top - ui.onNodeWithText("はる").getUnclippedBoundsInRoot().bottom)
+        assertEquals(article.bottom, replyTop(2))
+        assertEquals(ui.onNodeWithText("Slack").getUnclippedBoundsInRoot().bottom, replyTop(3))
+        val notice = ui.onNodeWithText("リンク先を読み込めませんでした").getUnclippedBoundsInRoot()
+        assertEquals(notice.bottom + AndroidControlSize.compactTextInset, replyTop(4))
     }
 
     @Test

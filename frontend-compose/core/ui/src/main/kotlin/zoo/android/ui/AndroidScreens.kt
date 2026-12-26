@@ -6,6 +6,7 @@ import androidx.compose.animation.fadeOut
 import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.updateTransition
 import androidx.compose.animation.AnimatedContent
+import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.draw.drawWithCache
 import androidx.compose.ui.draw.drawWithContent
@@ -24,7 +25,10 @@ import androidx.compose.foundation.border
 import androidx.compose.foundation.focusable
 import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.foundation.LocalIndication
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.indication
+import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.focusGroup
 import androidx.compose.foundation.horizontalScroll
@@ -89,6 +93,7 @@ import androidx.compose.ui.hapticfeedback.HapticFeedback
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.Layout
+import androidx.compose.ui.layout.layoutId
 import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.layout.positionInRoot
@@ -2186,7 +2191,7 @@ private fun Timeline(
                         ) {
                             if (continuesGroup) Spacer(Modifier.width(AndroidControlSize.timelineAvatar))
                             else TimelineAvatar(entry.author, entry.avatar, colors, openProfile = openProfile)
-                            Column(Modifier.weight(1f)) {
+                            MessageContent(Modifier.weight(1f), allowThreads) {
                                 if (posts && entry.postHeader != null) {
                                     PostHeader(entry.author, entry.postHeader, colors, openProfile)
                                 } else if (!continuesGroup || edited) Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -2277,13 +2282,9 @@ private fun Timeline(
                                     TimelineReactions(entry, colors, showAdd = showAddReaction, dispatch = dispatch)
                                 }
                                 if (allowThreads && confirmed && entry.replyCount > 0) {
-                                    val count = entry.replyCount.toString()
-                                    val label = androidLabel("threads.openWithCount", "$count 件の返信（スレッドを開く）", "count" to count)
-                                    TextAction(
-                                        androidLabel("threads.replyCount", "$count 件の返信", "count" to count),
-                                        colors, style = TextActionStyle.Neutral, icon = UiIcon.Reply,
-                                        modifier = Modifier.semantics { contentDescription = label },
-                                    ) { dispatch(AndroidUiAction.OpenThread(entry.id)) }
+                                    ReplyCountButton(entry.replyCount, colors, menu = { menuEntryKey = entry.entryKey }) {
+                                        dispatch(AndroidUiAction.OpenThread(entry.id))
+                                    }
                                 }
                                 if (posts) PostActions(entry, colors, dispatch, onMore = { menuEntryKey = entry.entryKey })
                                 entry.operationStatus.forEach { (operation, status) ->
@@ -2346,6 +2347,39 @@ internal fun WithHeaderBringIntoView(headerOverlayHeight: Dp, content: @Composab
     CompositionLocalProvider(LocalBringIntoViewSpec provides bringIntoView) { content(inheritedBringIntoView) }
 }
 
+private enum class MessagePart { Card, Replies }
+
+internal fun Modifier.entryCardSpacing() =
+    layoutId(MessagePart.Card).padding(vertical = AndroidControlSize.entryCardVerticalInset)
+
+// カードが実際に表示されたときだけ、末尾の余白を返信ボタンのタップ領域に含める。
+// 読み込み中や非表示のリンクをデータだけで判定しない。
+@Composable
+private fun MessageContent(modifier: Modifier, allowThreads: Boolean, content: @Composable () -> Unit) {
+    if (!allowThreads) {
+        Column(modifier) { content() }
+        return
+    }
+    Layout(content = content, modifier = modifier) { children, constraints ->
+        val inset = AndroidControlSize.entryCardVerticalInset.roundToPx()
+        val childConstraints = constraints.copy(minWidth = 0, minHeight = 0)
+        var height = 0
+        var previousCard = false
+        val tops = IntArray(children.size)
+        val items = children.mapIndexed { index, child ->
+            val item = child.measure(childConstraints)
+            if (previousCard && child.layoutId == MessagePart.Replies) height -= inset
+            tops[index] = height
+            height += item.height
+            if (item.height > 0) previousCard = child.layoutId == MessagePart.Card
+            item
+        }
+        layout(constraints.maxWidth, height) {
+            items.forEachIndexed { index, item -> item.placeRelative(0, tops[index]) }
+        }
+    }
+}
+
 @Composable
 internal fun TimelineAttachmentRow(
     name: String,
@@ -2362,7 +2396,7 @@ internal fun TimelineAttachmentRow(
     val hidden = sensitive && !revealed
     val showLabel = androidLabel("attachments.showSensitiveFile", "センシティブな添付を表示")
     Row(
-        Modifier.fillMaxWidth().padding(vertical = 4.dp).entryCardSurface(colors),
+        Modifier.fillMaxWidth().entryCardSpacing().entryCardSurface(colors),
         verticalAlignment = Alignment.CenterVertically,
     ) {
         Row(
@@ -2388,6 +2422,36 @@ internal fun TimelineAttachmentRow(
             if (hidden) androidLabel("attachments.downloadShort", "ダウンロード")
             else androidLabel("attachments.download", "$name をダウンロード", "name" to name),
             colors.secondary, download, enabled = enabled && !hidden)
+    }
+}
+
+@Composable
+private fun ReplyCountButton(replyCount: Int, colors: AndroidColors, menu: () -> Unit, open: () -> Unit) {
+    val count = replyCount.toString()
+    val label = androidLabel("threads.openWithCount", "$count 件の返信（スレッドを開く）", "count" to count)
+    val interactions = remember { MutableInteractionSource() }
+    val shape = ReplyDesign.countShape
+    Row(
+        Modifier.fillMaxWidth().layoutId(MessagePart.Replies)
+            .semantics { contentDescription = label }
+            .combinedClickable(
+                interactionSource = interactions, indication = null, role = Role.Button,
+                onLongClickLabel = androidLabel("android.message.actions", "メッセージの操作"),
+                onLongClick = menu, onClick = open,
+            )
+            .padding(vertical = ReplyDesign.gap)
+            .heightIn(min = ReplyDesign.countMinHeight)
+            .clip(shape).background(colors.inputSurface).border(PopupDesign.border(colors), shape)
+            .indication(interactions, LocalIndication.current)
+            .padding(horizontal = AndroidControlSize.compactTextInset, vertical = AndroidControlSize.compactTextVerticalInset),
+        horizontalArrangement = Arrangement.spacedBy(ReplyDesign.gap, Alignment.CenterHorizontally),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        UiGlyph(UiIcon.Reply, colors.foreground, iconSize = AndroidControlSize.inlineIcon)
+        Text(
+            androidLabel("threads.replyCount", "$count 件の返信", "count" to count),
+            color = colors.foreground, fontSize = ReplyDesign.countTextSize, fontWeight = AndroidWeights.emphasis,
+        )
     }
 }
 

@@ -165,9 +165,10 @@ class ChannelUnreadOnlyTest {
                 else -> section.copy(channels = section.channels.map { it.copy(unread = false) })
             }
         }
+        val unreadOnly = mutableStateOf(true)
         ui.setContent {
             AndroidScreens(AndroidScreen.Channels(dmOnly, moreThreads = true, threadsFailed = true), false, true,
-                dispatch = {}, language = "ja", unreadOnlyChannels = mutableStateOf(true)) { _, _ -> }
+                dispatch = {}, language = "ja", unreadOnlyChannels = unreadOnly) { _, _ -> }
         }
         ui.onNodeWithText("みずき").assertExists()
         ui.onNodeWithText("なぎ").assertExists()
@@ -180,9 +181,10 @@ class ChannelUnreadOnlyTest {
         val messages = listOf(TimelineItem("m1", "みずき", "確認します。", "11:05", dateDivider = "今日"))
         // 横で開いている「雑談」は既読でも残し、320dp の一覧でも題名を省略しない。
         val list = AndroidScreen.Channels(listOf(mentionSections.first()) + sections.drop(1), selected = "chat", openChannelId = "chat")
+        val unreadOnly = mutableStateOf(true)
         ui.setContent {
             AndroidScreens(AndroidScreen.Conversation("chat", "雑談", "", messages, InputState()), false, true,
-                dispatch = {}, language = "ja", sidebar = list, unreadOnlyChannels = mutableStateOf(true)) { _, _ -> }
+                dispatch = {}, language = "ja", sidebar = list, unreadOnlyChannels = unreadOnly) { _, _ -> }
         }
         ui.onNodeWithTag("channel-list-pane").assertExists()
         ui.onNodeWithContentDescription("運営, メンション, 未読 3").assertIsDisplayed()
