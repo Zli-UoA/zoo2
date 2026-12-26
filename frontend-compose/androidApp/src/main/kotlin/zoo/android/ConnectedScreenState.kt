@@ -2084,7 +2084,7 @@ internal class ConnectedScreenState(
             SettingsGroup(app.t("android.channel.personalSettings"), buildList {
                 if (member && !archived) {
                     add(SettingsEntry.Destination("channel-notification-settings", app.t("notifications.title"),
-                        notificationLevelLabel(notificationLevel), UiIcon.Bell))
+                        notificationLevelLabel(notificationLevel), UiIcon.Bell, wrapValue = true))
                 }
                 channelPin(channel, member)?.let { add(it.copy(categoryIcon = UiIcon.Pin)) }
             }),

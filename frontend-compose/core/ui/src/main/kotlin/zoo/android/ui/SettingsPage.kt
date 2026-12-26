@@ -52,6 +52,7 @@ sealed interface SettingsEntry {
         override val title: String,
         val value: String? = null,
         val categoryIcon: UiIcon? = null,
+        val wrapValue: Boolean = false,
     ) : SettingsEntry
     data class Choice(override val id: String, override val title: String, val selected: Boolean, val description: String? = null) : SettingsEntry
     data class Information(override val id: String, override val title: String, val detail: String? = null) : SettingsEntry
@@ -243,7 +244,7 @@ private fun SettingsRow(
                         contentAlignment = Alignment.Center) { UiGlyph(glyph, ink) }
                 }
             },
-            detailMaxLines = if (icon == null) Int.MAX_VALUE else 1,
+            detailMaxLines = if (icon == null || (entry is SettingsEntry.Destination && entry.wrapValue)) Int.MAX_VALUE else 1,
         ) {
             when (entry) {
                 is SettingsEntry.Information, is SettingsEntry.Action, is SettingsEntry.Confirmation -> Unit

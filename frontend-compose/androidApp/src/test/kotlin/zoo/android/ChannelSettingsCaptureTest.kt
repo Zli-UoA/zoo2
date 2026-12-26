@@ -235,6 +235,20 @@ class ChannelSettingsCaptureTest {
         settings.performClick()
         ui.onNodeWithText("アーカイブ").performScrollTo().assertIsDisplayed()
         capture(fixture.activity, "channel-settings-320-large-dark")
+        ui.runOnIdle { fixture.level = "mute" }
+        val value = "メンション以外を通知しない"
+        for (dark in listOf(true, false)) {
+            ui.runOnIdle { fixture.dark = dark }
+            ui.onNode(hasText("通知") and hasText(value)).assertHasClickAction().performScrollTo().assertIsDisplayed()
+            val layouts = mutableListOf<androidx.compose.ui.text.TextLayoutResult>()
+            ui.onNodeWithText(value, useUnmergedTree = true)
+                .performSemanticsAction(SemanticsActions.GetTextLayoutResult) { it(layouts) }
+            val layout = layouts.single()
+            assertTrue(layout.lineCount > 1)
+            assertFalse(layout.hasVisualOverflow)
+            assertFalse((0 until layout.lineCount).any(layout::isLineEllipsized))
+            capture(fixture.activity, "channel-notification-320-large-${theme(dark)}")
+        }
         ui.runOnIdle { fixture.encrypted = true }
         ui.onNodeWithText("チャンネル情報").performScrollTo().performClick()
         ui.onNodeWithText("暗号化チャンネル").performScrollTo().assertIsDisplayed()
@@ -263,6 +277,7 @@ class ChannelSettingsCaptureTest {
         var access by mutableStateOf(Access.Manager)
         var dark by mutableStateOf(false)
         var encrypted by mutableStateOf(false)
+        var level by mutableStateOf("mentions")
         private val messages = listOf(
             "展示台の位置を測りました。",
             "試作品は棚の右側に置いてあります。",
@@ -287,13 +302,13 @@ class ChannelSettingsCaptureTest {
         val gesture = BackGesture()
         fun preview() = channelBackPreview(state.overlay, { settings(false) }, ::conversation)
         fun settings(notificationsOnly: Boolean = state.overlay in setOf("channel-notifications", "channel-notification-settings")) = AndroidScreen.ChannelSettings(channel.text("channel_name"),
-            state.channelSettings(channel, true, encrypted, "mentions", emptyList(), emptyMap(), count,
+            state.channelSettings(channel, true, encrypted, level, emptyList(), emptyMap(), count,
                 notificationsOnly = notificationsOnly),
             channel.text("id"), notificationsOnly = notificationsOnly)
         fun conversation() = AndroidScreen.Conversation(channel.text("id"), channel.text("channel_name"), channel.text("description"),
             messages,
             InputState(), canCall = !channel.present("archive_at"),
-            channelDetails = state.channelHeaderDetails(channel, true, encrypted, "mentions", count))
+            channelDetails = state.channelHeaderDetails(channel, true, encrypted, level, count))
     }
 
     private fun withChannel(fontScale: Float = 1f, test: (Fixture) -> Unit) {
