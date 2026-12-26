@@ -7,6 +7,7 @@ import { useUsers } from "../../hooks/useRealtime";
 import { useKitchenCatalog } from "../../hooks/useKitchenCatalog";
 import { ReactionEmoji } from "../chat/messages/ReactionEmoji";
 import { ActivityPubBadge } from "./ActivityPubBadge";
+import { usePostNotificationReads } from "../../hooks/useMessageNotificationReads";
 import { HomePostContent } from "./HomePostContent";
 import {
   timelineEntryId,
@@ -298,6 +299,11 @@ function HomeScreenContent({
   const [deleting, setDeleting] = useState(false);
   const [deleteError, setDeleteError] = useState(false);
   const scrollRoot = useRef<HTMLDivElement>(null);
+  usePostNotificationReads(
+    scrollRoot,
+    !loading && !error && !viewportError,
+    initialDetailKey ?? cacheKey,
+  );
   const generation = useRef(0);
   const refreshRequest = useRef<AbortController | null>(null);
   const olderRequest = useRef<AbortController | null>(null);
@@ -853,6 +859,9 @@ function HomeScreenContent({
                       </p>
                     ) : null}
                     <article
+                      data-readable-message={
+                        editingId === (post.entry_id ?? post.id) ? undefined : post.id
+                      }
                       className="flex min-w-0 cursor-pointer gap-3"
                       onClick={(event) => {
                         if (editingId === (post.entry_id ?? post.id) || post.id === postId) return;
@@ -886,7 +895,7 @@ function HomeScreenContent({
                           name={post.display_name || post.user_name}
                         />
                       </Link>
-                      <div className="min-w-0 flex-1">
+                      <div data-readable-content="" className="min-w-0 flex-1">
                         <div className="flex flex-wrap items-baseline gap-x-2 gap-y-1 text-xs text-muted-foreground">
                           <Link
                             to="/home/users/$actorId"

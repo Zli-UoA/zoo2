@@ -1,4 +1,4 @@
-import { useEffect, useRef, type RefObject } from "react";
+import { useEffect, useMemo, useRef, type RefObject } from "react";
 import { useOptionalNotifications } from "./useUnifiedNotifications";
 
 export function observeMessageReads(
@@ -102,19 +102,9 @@ export function useMessageNotificationReads(
   const channel = feed?.channel;
   const enqueue = feed?.enqueue;
   const mirrors = feed?.mirrors;
-  const observer = useRef<ReturnType<typeof observeMessageReads> | null>(null);
-  useEffect(
-    () => () => {
-      observer.current?.close();
-      observer.current = null;
-    },
-    [ref, enabled, channelId, scope, enqueue],
-  );
-  useEffect(() => {
-    const root = ref.current;
+  const targets = useMemo(() => {
     if (
       !enabled ||
-      !root ||
       !channelId ||
       !channel ||
       !enqueue ||
@@ -124,9 +114,7 @@ export function useMessageNotificationReads(
       channel.isLoadingError ||
       channel.isCrashed
     ) {
-      observer.current?.close();
-      observer.current = null;
-      return;
+      return null;
     }
     const targets = new Map<string, string[]>();
     const messages = new Map<string, string>();
@@ -147,16 +135,10 @@ export function useMessageNotificationReads(
       if (message && !mirror.item.is_read)
         targets.set(message, [...(targets.get(message) ?? []), mirror.item.id]);
     }
-    if (!targets.size) {
-      observer.current?.close();
-      observer.current = null;
-    } else if (observer.current) observer.current.update(targets);
-    else observer.current = observeMessageReads(root, targets, enqueue);
+    return targets;
   }, [
-    ref,
     enabled,
     channelId,
-    scope,
     channel?.notifications,
     channel?.networkSynced,
     channel?.isSyncError,
@@ -164,6 +146,58 @@ export function useMessageNotificationReads(
     channel?.isLoadingError,
     channel?.isCrashed,
     mirrors,
-    enqueue,
   ]);
+  useReadObserver(ref, targets, enqueue, channelId, scope);
+}
+
+export function usePostNotificationReads(
+  ref: RefObject<HTMLElement | null>,
+  enabled: boolean,
+  scope: string,
+) {
+  const feed = useOptionalNotifications();
+  const items = feed?.activitypub.items;
+  const mirrors = feed?.mirrors;
+  const rows = feed?.channel.notifications;
+  const targets = useMemo(() => {
+    if (!enabled || !items) return null;
+    const result = new Map<string, string[]>();
+    const unread = new Set(rows?.filter((row) => !row.is_read).map((row) => row.id));
+    const local = new Map(mirrors?.map(({ item, channelId }) => [item.id, channelId]));
+    for (const item of items) {
+      if (!item.post_id || !["like", "repost", "reply"].includes(item.kind)) continue;
+      const ids = result.get(item.post_id) ?? [];
+      const mirror = local.get(item.id);
+      if (mirror && unread.has(mirror)) ids.push(mirror);
+      if (!item.is_read) ids.push(item.id);
+      if (ids.length) result.set(item.post_id, ids);
+    }
+    return result;
+  }, [enabled, items, mirrors, rows]);
+  useReadObserver(ref, targets, feed?.enqueue, scope);
+}
+
+function useReadObserver(
+  ref: RefObject<HTMLElement | null>,
+  targets: Map<string, string[]> | null,
+  enqueue: ((ids: string[]) => void) | undefined,
+  channelId?: string | null,
+  scope?: string,
+) {
+  const observer = useRef<ReturnType<typeof observeMessageReads> | null>(null);
+  useEffect(
+    () => () => {
+      observer.current?.close();
+      observer.current = null;
+    },
+    [ref, channelId, scope, enqueue],
+  );
+  useEffect(() => {
+    const root = ref.current;
+    if (!root || !enqueue || !targets?.size) {
+      observer.current?.close();
+      observer.current = null;
+    } else if (observer.current) observer.current.update(targets);
+    else observer.current = observeMessageReads(root, targets, enqueue);
+  }, [ref, channelId, scope, targets, enqueue]);
 }
