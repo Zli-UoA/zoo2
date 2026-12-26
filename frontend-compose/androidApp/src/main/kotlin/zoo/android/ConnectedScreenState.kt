@@ -2895,7 +2895,8 @@ internal class ConnectedScreenState(
                 val authority = if (header?.remoteServer == true) original.authorId else app.config.apiBaseUrl
                 TimelineQuote("", original.id, original.author, original.body, original.media, original.emoji,
                     avatar = original.avatar, local = true, handle = quoteHandle(username, authority),
-                    authorEmojis = header?.authorEmojis.orEmpty(), dateTime = header?.dateTime.orEmpty())
+                    authorEmojis = header?.authorEmojis.orEmpty(), dateTime = header?.dateTime.orEmpty(),
+                    remoteHost = header?.server?.takeIf { header.remoteServer })
             },
         )
         val releaseSubmission = files?.takeIf { sent.isNotEmpty() }?.retainForSubmission()
