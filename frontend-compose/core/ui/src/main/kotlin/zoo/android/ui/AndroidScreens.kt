@@ -669,7 +669,9 @@ fun AndroidScreens(
         val chat = from.isChatStep(to)
         // 指を離した位置と向きは、履歴の更新後もこの遷移が終わるまで保つ。
         val released = remember(from.routeKey(), to.routeKey()) { backGesture?.releaseFor(to) ?: 0f }
-        SideEffect { backGesture?.previewing(preview) }
+        if (pageScreen.routeKey() == currentRoute) SideEffect {
+            backGesture?.previewing(if (detailColors != null && destination?.chatDepth() == -1) destination else preview)
+        }
         if (backGesture != null && backGesture.releasedProgress != 0f) SideEffect { backGesture.releasedProgress = 0f }
         val depth = transition.animateFloat(transitionSpec = {
             when {
@@ -1020,8 +1022,13 @@ private fun ChatPanes(
         val fullPreview = chat && preview != null && preview.chatDepth() < 0
         if (fullPreview) previewLayer(preview, null)
         val host = key(chat) { rememberUpdatedState(screen to list) }
-        AnimatedContent(
-            targetState = host,
+        val transition = updateTransition(host, label = "Channel layout")
+        // 一覧と会話をまとめて動かす場合も、指を離した位置から画面端まで移動を続ける。
+        val released = remember(host) { if (reduced) 0f else gesture?.releaseFor(screen) ?: 0f }
+        val chatFraction = transition.animateFloat(transitionSpec = {
+            if (released == 0f) snap() else tween(BackMotion.closeMillis, easing = LinearOutSlowInEasing)
+        }, label = "Channel layout back") { if (it.value.first.chatDepth() >= 0) 1f else 0f }
+        transition.AnimatedContent(
             contentKey = { it.value.first.chatDepth() >= 0 },
             modifier = if (!fullPreview || gesture == null) Modifier else Modifier.graphicsLayer {
                 translationX = size.width * BackMotion.travelFraction * gesture.progress.value
@@ -1030,32 +1037,49 @@ private fun ChatPanes(
                 val source = initialState.value.first
                 val target = targetState.value.first
                 val opening = target.isDetailOf(source)
-                if (!reduced && (opening || source.isDetailOf(target)) && (gesture?.releasedProgress ?: 0f) == 0f) {
-                    detailTransition(opening, direction)
-                } else EnterTransition.None togetherWith ExitTransition.None
+                when {
+                    released != 0f -> (EnterTransition.None togetherWith ExitTransition.KeepUntilTransitionsFinished).apply {
+                        targetContentZIndex = -1f
+                    } using null
+                    !reduced && (opening || source.isDetailOf(target)) -> detailTransition(opening, direction)
+                    else -> EnterTransition.None togetherWith ExitTransition.None
+                }
             },
-            label = "Channel layout",
         ) { state ->
             val (page, sidebar) = state.value
-            if (page.chatDepth() < 0) {
-                content(page, null)
-            } else {
+            val outgoing = state !== host
+            val motion = when {
+                released == 0f -> Modifier
+                outgoing -> Modifier.graphicsLayer {
+                    val distance = if (chat) chatFraction.value else 1f - chatFraction.value
+                    val start = BackMotion.travelFraction * released
+                    translationX = size.width * (start + (kotlin.math.sign(released) - start) * distance)
+                }
+                else -> Modifier.drawWithContent {
+                    drawContent()
+                    val covered = if (chat) 1f - chatFraction.value else chatFraction.value
+                    drawRect(Color.Black, alpha = BackMotion.previewScrim * covered * (1f - kotlin.math.abs(released)))
+                }
+            }
+            Box(if (outgoing) motion.then(inactivePage) else motion) {
+                if (page.chatDepth() < 0) {
+                    content(page, null)
+                    return@Box
+                }
                 val safe = WindowInsets.safeDrawing.asPaddingValues()
-                val width = maxWidth - safe.calculateLeftPadding(direction) - safe.calculateRightPadding(direction)
+                val width = this@BoxWithConstraints.maxWidth - safe.calculateLeftPadding(direction) - safe.calculateRightPadding(direction)
                 val split = rail && sidebar != null && width >= AndroidLayout.railWidth + AndroidLayout.listDetailMinWidth
-                Box(if (state === host) Modifier else inactivePage) {
-                    AndroidShell(null, dark, { dispatch(AndroidUiAction.Navigate(it)) }, language,
-                        section = TopPage.Channels, allowRail = allowRail, headerKey = page.routeKey()) { colors ->
-                        Row(Modifier.fillMaxSize()) {
-                            if (split) {
-                                Column(Modifier.width(AndroidLayout.listPaneWidth).fillMaxHeight().testTag("channel-list-pane")) {
-                                    ChannelPage(sidebar, colors, dispatch)
-                                }
-                                Box(Modifier.width(1.dp).fillMaxHeight().background(colors.inputBoundary))
+                AndroidShell(null, dark, { dispatch(AndroidUiAction.Navigate(it)) }, language,
+                    section = TopPage.Channels, allowRail = allowRail, headerKey = page.routeKey()) { colors ->
+                    Row(Modifier.fillMaxSize()) {
+                        if (split) {
+                            Column(Modifier.width(AndroidLayout.listPaneWidth).fillMaxHeight().testTag("channel-list-pane")) {
+                                ChannelPage(sidebar, colors, dispatch)
                             }
-                            Box(Modifier.weight(1f).fillMaxHeight().clipToBounds()) {
-                                content(page, ChatPane(colors, split, rail))
-                            }
+                            Box(Modifier.width(1.dp).fillMaxHeight().background(colors.inputBoundary))
+                        }
+                        Box(Modifier.weight(1f).fillMaxHeight().clipToBounds()) {
+                            content(page, ChatPane(colors, split, rail))
                         }
                     }
                 }
