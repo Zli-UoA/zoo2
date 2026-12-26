@@ -95,4 +95,17 @@ class MessageNoticeReadsTest {
         advance(300)
         assertEquals(listOf("like", "boost"), viewed)
     }
+
+    @Test fun newPostButtonCoversOnlyTheFirstRow() {
+        val posts = (1..12).map { TimelineItem("p$it", "Alice", "Post $it", "12:00") }
+        val viewed = mutableListOf<String>()
+        val reads = MessageNoticeReads(mapOf("p1" to setOf("covered"), "p3" to setOf("visible"))) { viewed.addAll(it) }
+        controller.get().setContent {
+            AndroidScreens(AndroidScreen.Home(posts, newNoteCount = 1, noticeReads = reads),
+                dark = true, foreground = true, dispatch = {}) { _, _ -> }
+        }
+        ui.onNodeWithTag("timeline-entry-p3").assertIsDisplayed()
+        advance(600)
+        assertEquals(listOf("visible"), viewed)
+    }
 }

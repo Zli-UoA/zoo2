@@ -975,10 +975,13 @@ fun HomePage(
             }
         }
     }) { headerHeight, headerVisible ->
+        val density = LocalDensity.current
+        var newNotesHeight by remember { mutableStateOf(0.dp) }
         Box(Modifier.fillMaxSize().nestedScroll(newerScroll)) {
             Timeline(
                 screen.posts, colors, Modifier.fillMaxSize(), dispatch, posts = true, showReplyContext = true,
-                noticeReads = screen.noticeReads.takeIf { screen.newNoteCount == 0 },
+                noticeReads = screen.noticeReads,
+                noticeTopInset = if (screen.newNoteCount > 0) newNotesHeight else 0.dp,
                 topContentPadding = headerHeight,
                 headerOverlayHeight = if (headerVisible) headerHeight else 0.dp,
                 loadOlder = if (screen.loadOlder) { { dispatch(AndroidUiAction.LoadOlderPosts) } } else null,
@@ -993,7 +996,8 @@ fun HomePage(
                 }),
             )
             if (screen.newNoteCount > 0) {
-                Column(Modifier.align(Alignment.TopCenter).padding(top = if (headerVisible) headerHeight else 0.dp),
+                Column(Modifier.align(Alignment.TopCenter).padding(top = if (headerVisible) headerHeight else 0.dp)
+                    .onSizeChanged { newNotesHeight = with(density) { it.height.toDp() } },
                     horizontalAlignment = Alignment.CenterHorizontally) {
                     if (screen.loadingNewNotes) {
                         Text(androidLabel("common.loading", "読み込み中"), color = colors.secondary,
@@ -2025,6 +2029,7 @@ private fun Timeline(
     scroll: LazyListState = rememberLazyListState(),
     topContentPadding: Dp = 0.dp,
     bottomContentPadding: Dp = 0.dp,
+    noticeTopInset: Dp = 0.dp,
     headerOverlayHeight: Dp = 0.dp,
     focusMessage: String? = null,
     focusIntensity: () -> Float = { 0f },
@@ -2039,7 +2044,7 @@ private fun Timeline(
     val visibleItems = scroll.layoutInfo.visibleItemsInfo
     if (noticeReads != null && menuId == null && !scroll.isScrollInProgress) {
         val layout = scroll.layoutInfo
-        val top = layout.viewportStartOffset + with(LocalDensity.current) { headerOverlayHeight.roundToPx() }
+        val top = layout.viewportStartOffset + with(LocalDensity.current) { (headerOverlayHeight + noticeTopInset).roundToPx() }
         // The return-to-latest button overlays the bottom of unread history.
         val bottom = layout.viewportEndOffset - layout.afterContentPadding
         for (item in visibleItems) {
