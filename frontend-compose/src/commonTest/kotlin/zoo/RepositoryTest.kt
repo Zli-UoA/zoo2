@@ -42,6 +42,14 @@ private class FakePlatform : Platform {
         saved.complete(Unit)
     }
 
+    override suspend fun removeCache(key: String) {
+        cache.remove(key)
+    }
+
+    override suspend fun revokeChannels(ids: Set<String>) {
+        cache.keys.removeAll { key -> ids.any { key.endsWith(":messages:[channel_id=$it]") } }
+    }
+
     override fun uuid() = "new-id"
 
     override fun now() = "2026-10-30T00:00:00Z"
@@ -59,6 +67,194 @@ private class FakePlatform : Platform {
 
 @OptIn(ExperimentalCoroutinesApi::class)
 class RepositoryTest {
+    @Test
+    fun coldStartDropsOnlyCachedConversationsWithConfirmedAccessLoss() = runTest {
+        val privateRoom = obj("id" to "private", "channel_name" to "private", "is_private" to true)
+        val dm = obj("id" to "dm", "channel_name" to "dm:alice:bob", "is_private" to true)
+        val stillJoined = obj("id" to "retained", "channel_name" to "retained", "is_private" to true)
+        val vanished = obj("id" to "vanished", "channel_name" to "vanished", "is_private" to true)
+        fun membership(id: String, user: String = config.userId) = obj(
+            "id" to "$id:$user", "channel_id" to id, "user_id" to user,
+        )
+        fun cacheKey(id: String) = shapeCacheKey(config, "messages", mapOf("channel_id" to id), onDemand = true)
+        val platform = FakePlatform()
+        val cachedIds = setOf("private", "dm", "vanished", "retained")
+        cachedIds.forEach { id ->
+            platform.cache[cacheKey(id)] = CachedFeed(listOf(obj(
+                "id" to "cached-$id", "channel_id" to id, "content" to "cached body",
+            ))).encode()
+        }
+        val membershipsArrive = CompletableDeferred<Unit>()
+        val directoryArrives = CompletableDeferred<Unit>()
+        fun snapshotOf(rows: List<Row>): String = (rows.map { row ->
+            """{"key":"${row.text("id")}","value":$row,"headers":{"operation":"insert"}}"""
+        } + """{"headers":{"control":"up-to-date"}}""").joinToString(",", "[", "]")
+        val http = HttpClient(MockEngine) {
+            engine {
+                dispatcher = StandardTestDispatcher(testScheduler)
+                addHandler { request ->
+                    if (request.url.parameters["live"] == "true") awaitCancellation()
+                    val rows = when (request.url.encodedPath) {
+                        "/api/shapes/channels" -> {
+                            directoryArrives.await()
+                            listOf(privateRoom, dm, stillJoined)
+                        }
+                        "/api/shapes/channel_users" -> {
+                            membershipsArrive.await()
+                            listOf(membership("retained"), membership("private", "other-user"))
+                        }
+                        else -> awaitCancellation()
+                    }
+                    respond(snapshotOf(rows), headers = protocolHeaders())
+                }
+            }
+        }
+        val repository = Repository(config, platform, http, backgroundScope,
+            initialChannels = listOf(privateRoom, dm, stillJoined, vanished),
+            initialMembers = listOf(membership("private"), membership("dm"), membership("retained")))
+        val open = repository.messages("private")
+        try {
+            runCurrent()
+            assertEquals("cached body", open.rows.value.single().text("content"))
+            assertTrue(repository.channelsWithoutAccess.value.isEmpty())
+            assertTrue(cachedIds.all { cacheKey(it) in platform.cache })
+
+            membershipsArrive.complete(Unit)
+            runCurrent()
+            assertEquals(setOf("private", "dm"), repository.channelsWithoutAccess.value)
+            assertTrue(open.rows.value.isEmpty())
+            assertFalse(cacheKey("private") in platform.cache)
+            assertFalse(cacheKey("dm") in platform.cache)
+            assertTrue(cacheKey("vanished") in platform.cache)
+
+            directoryArrives.complete(Unit)
+            runCurrent()
+            assertEquals(setOf("private", "dm", "vanished"), repository.channelsWithoutAccess.value)
+            assertFalse(cacheKey("vanished") in platform.cache)
+            assertTrue(cacheKey("retained") in platform.cache)
+        } finally {
+            repository.close()
+        }
+    }
+
+    @Test
+    fun privateChannelsWaitForMembershipAndAnInvitationClearsAnEarlierDenial() = runTest {
+        val channelsArrive = CompletableDeferred<Unit>()
+        val membersArrive = CompletableDeferred<Unit>()
+        val ready = """{"headers":{"control":"up-to-date"}}"""
+        var membershipsSent = false
+        val http = HttpClient(MockEngine) {
+            engine {
+                dispatcher = StandardTestDispatcher(testScheduler)
+                addHandler { request ->
+                    val live = request.url.parameters["live"] == "true"
+                    when (request.url.encodedPath) {
+                        "/api/shapes/messages" -> respond("[]", HttpStatusCode.NotFound)
+                        "/api/shapes/channels" -> {
+                            if (live) awaitCancellation()
+                            channelsArrive.await()
+                            val rows = listOf("created", "invited").joinToString(",") { id ->
+                                """{"key":"$id","value":{"id":"$id","is_private":true},"headers":{"operation":"insert"}}"""
+                            }
+                            respond("[$rows,$ready]", headers = protocolHeaders())
+                        }
+                        "/api/shapes/channel_users" -> {
+                            if (!live) respond("[$ready]", headers = protocolHeaders())
+                            else {
+                                if (membershipsSent) awaitCancellation()
+                                membersArrive.await()
+                                membershipsSent = true
+                                val events = listOf("created", "invited").joinToString("") { id ->
+                                    """data: {"key":"$id","value":{"channel_id":"$id","user_id":"${config.userId}"},"headers":{"operation":"insert"}}""" + "\n\n"
+                                }
+                                respond(events + "data: $ready\n\n", headers = headersOf(
+                                    "content-type" to listOf("text/event-stream"),
+                                    "electric-offset" to listOf("2_0"),
+                                    "electric-handle" to listOf("h"),
+                                    "electric-cursor" to listOf("2"),
+                                ))
+                            }
+                        }
+                        else -> awaitCancellation()
+                    }
+                }
+            }
+        }
+        val repository = Repository(config, FakePlatform(), http, backgroundScope)
+        try {
+            repository.messages("invited")
+            runCurrent()
+            assertEquals(setOf("invited"), repository.channelsWithoutAccess.value)
+            assertEquals(emptyList(), repository.members.connectionRows.value)
+
+            channelsArrive.complete(Unit)
+            runCurrent()
+            assertEquals(setOf("created", "invited"), repository.channels.connectionRows.value.orEmpty().map { it.text("id") }.toSet())
+            assertEquals(setOf("invited"), repository.channelsWithoutAccess.value)
+
+            membersArrive.complete(Unit)
+            runCurrent()
+            assertTrue(repository.channelsWithoutAccess.value.isEmpty())
+        } finally {
+            repository.close()
+        }
+    }
+
+    @Test
+    fun deniedMessageShapeDiscardsCachedRowsWhileTheChannelDirectoryIsUnavailable() = runTest {
+        val platform = FakePlatform()
+        val denied = CompletableDeferred<Unit>()
+        var returning = false
+        var snapshotReads = 0
+        val http = HttpClient(MockEngine) {
+            engine {
+                dispatcher = StandardTestDispatcher(testScheduler)
+                addHandler { request ->
+                    if (request.url.encodedPath != "/api/shapes/messages") awaitCancellation()
+                    when {
+                        request.url.parameters["live"] == "true" -> awaitCancellation()
+                        returning -> {
+                            denied.await()
+                            respond("[]", HttpStatusCode.NotFound)
+                        }
+                        request.url.parameters["subset__where"] != null -> {
+                            snapshotReads++
+                            respond(snapshot(listOf(message(1, "private body"))), headers = protocolHeaders())
+                        }
+                        else -> respond("""[{"headers":{"control":"up-to-date"}}]""", headers = protocolHeaders())
+                    }
+                }
+            }
+        }
+        val repository = Repository(config, platform, http, backgroundScope)
+        val key = shapeCacheKey(config, "messages", mapOf("channel_id" to "private"), onDemand = true)
+        val table = repository.messages("private")
+        try {
+            runCurrent()
+            assertEquals("private body", table.rows.value.single().text("content"))
+            assertTrue(key in platform.cache)
+
+            returning = true
+            repository.refresh(reconnect = true, activeChannelId = "private")
+            runCurrent()
+            assertTrue(repository.channelsWithoutAccess.value.isEmpty())
+            assertEquals("private body", table.rows.value.single().text("content"))
+
+            denied.complete(Unit)
+            runCurrent()
+            assertEquals(setOf("private"), repository.channelsWithoutAccess.value)
+            assertTrue(table.rows.value.isEmpty())
+            assertTrue(table.replicatedRows.value.isEmpty())
+            assertTrue(repository.cachedMessages("private").isEmpty())
+            assertFalse(key in platform.cache)
+            assertTrue(repository.linkedMessages.peek("private", "7df8f689-1872-4ddb-bf89-335d025ddf0f").accessRejected)
+            assertFalse(repository.canPrefetchChannel("private"))
+            assertEquals(1, snapshotReads)
+        } finally {
+            repository.close()
+        }
+    }
+
     @Test
     fun onlyMissingBadgesShareARequestAndRecheckAccessOnResume() = runTest {
         val pendingWrite = CompletableDeferred<Unit>()
@@ -897,12 +1093,12 @@ class RepositoryTest {
             assertTrue(invalidated)
             assertNull(table.connectionRows.value)
             assertTrue(table.rows.value.isEmpty())
-            assertEquals(synced, table.channelListRows.value)
+            assertEquals(synced, table.displayRows.value)
 
             catchUp.complete(Unit)
             assertEquals(emptyList(), table.connectionRows.first { it != null })
             runCurrent()
-            assertTrue(table.channelListRows.value.isEmpty())
+            assertTrue(table.displayRows.value.isEmpty())
         } finally {
             table.close()
             http.close()

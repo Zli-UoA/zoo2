@@ -196,9 +196,12 @@ class Session(
             val now = kotlin.time.Clock.System.now().toEpochMilliseconds()
             if (!force && accountProfilesChecked != 0L && now - accountProfilesChecked < 60_000) return
             accountProfilesChecked = now
-            try { accountProfiles = api.request("/api/emoji-accounts").jsonObject["accounts"]?.rows() ?: emptyList() }
+            try { accountProfiles = api.request("/api/emoji-accounts").jsonObject.getValue("accounts").jsonArray.rows() }
             catch (e: CancellationException) { accountProfilesChecked = 0L; throw e }
-            catch (_: Exception) { accountProfiles = emptyList() }
+            catch (e: Exception) {
+                // 通信に失敗しても、表示済みのメンションから名前やアバターを外さない。
+                if (e is ApiException && e.status in listOf(401, 403)) accountProfiles = emptyList()
+            }
         } finally { accountProfilesMutex.unlock() }
     }
     var workspaceEmojis by mutableStateOf<List<Row>>(emptyList())
