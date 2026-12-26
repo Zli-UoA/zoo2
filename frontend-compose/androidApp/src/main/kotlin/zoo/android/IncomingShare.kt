@@ -138,7 +138,7 @@ internal fun Context.cachedShareDestinations(
 ): List<ChannelSection> {
     // Without a live session we cannot assume administrator privileges.
     val writable = saved.channels.filter { it.allowsPosting(account.userId, isAdmin = false) }
-    return saved.copy(channels = writable).sections(account, locale, localeText(locale))
+    return saved.copy(channels = writable).sections(account, locale, translate = localeText(locale))
 }
 
 /** 指定した表示言語の辞書で翻訳する（読めなければキーのまま）。 */
