@@ -904,7 +904,7 @@ internal fun ConnectedScreens(
             state.overlay == "thread-settings" -> state.overlay = null
             state.overlay in setOf("members", "rename", "archive", "unarchive") -> state.overlay = "channel-settings"
             state.overlay == "add-member" -> state.overlay = "members"
-            state.overlay != null -> state.overlay = null
+            state.overlay != null -> state.overlay = settingsParent(state.overlay)
             state.collapseInput(channelId, currentThread) -> Unit
             else -> navigation.backFromContent(focusParent, state::backInHistory, background)
         }
@@ -1017,7 +1017,7 @@ internal fun ConnectedScreens(
         if (overlay == null && navigation.current.origin?.overlay != null) return null
         val path = if (overlay != null) env.path else navigation.previous?.path ?: return null
         return when (path.substringBefore('?')) {
-            "/settings" -> AndroidScreen.Settings(state.settings(env, fullScreenAllowed))
+            "/settings" -> state.category(settingsParent(overlay), env, fullScreenAllowed) ?: AndroidScreen.Settings(state.settingsIndex(env))
             "/home" -> homeScreen().takeIf { env.homeVisible }
             "/search" -> state.searchScreen(usersById, channels, memberships)
             "/" -> AndroidScreen.Channels(channelSections, themeTopics = themeTopics, unreadReady = unreadReady)
@@ -1101,7 +1101,7 @@ internal fun ConnectedScreens(
             nameLabel = session.t("activitypubSettings.displayName"),
             descriptionLabel = session.t("activitypubSettings.bio"),
             nameHint = state.publicProfile?.text("default_display_name")?.ifBlank { null },
-            description2 = session.t("activitypubSettings.description") + "\n" + session.t("activitypubSettings.nameHint"),
+            description2 = session.t("settings.scopeAccount") + " · " + session.t("settings.audience") + "\n" + session.t("activitypubSettings.description") + "\n" + session.t("activitypubSettings.nameHint"),
             // オフラインでは取得を始めないので、読み込み中ではなくオフラインと出す（復帰すると取得を始める）。
             offline = state.publicProfile == null && !env.online,
             loading = state.publicProfile == null && !state.publicProfileFailed && env.online,
@@ -1163,7 +1163,7 @@ internal fun ConnectedScreens(
         route == "/notifications" -> state.inbox.screen(notifications.value, state.followResponses)
         route == "/bubble" -> AndroidScreen.Bubble(bubbles.map { state.entry(it, usersById) },
             bubbleInput(session, bubbleDraft, bubbleParticipants), bubbleParticipants.map { it.title })
-        route == "/settings" -> AndroidScreen.Settings(state.settings(env, fullScreenAllowed))
+        route == "/settings" -> state.category(state.overlay, env, fullScreenAllowed) ?: AndroidScreen.Settings(state.settingsIndex(env))
         channel != null && (threadRoot != null || deletedRoot) -> {
           // 暗号化の境目は、スレッドの画面に出す親と返信の中で決める。
           val thread = withEncryptionBoundary(
@@ -1499,9 +1499,10 @@ internal fun ConnectedScreens(
             }
         }
         Box(Modifier.weight(1f)) {
-            if (!showFullCall && (state.overlay == "sip" || (state.overlay == null && sipRoute))) {
-                pageState.SaveableStateProvider("sip") {
-                    SessionTranslation(session) { SipRoute(session, phone, users, ::back, state::navigateTab) }
+            val sharedManagement = state.overlay == AdminPage.SharedSip.id && session.config.isAdmin
+            if (!showFullCall && (sharedManagement || state.overlay == "sip" || (state.overlay == null && sipRoute))) {
+                pageState.SaveableStateProvider(if (sharedManagement) "admin-shared-sip" else "sip") {
+                    SessionTranslation(session) { SipRoute(session, phone, users, ::back, sharedManagement, state::navigateTab) }
                 }
             } else {
                 CompositionLocalProvider(

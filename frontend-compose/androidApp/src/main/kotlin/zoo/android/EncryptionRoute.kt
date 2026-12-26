@@ -101,6 +101,7 @@ internal fun EncryptionRoute(
         PageHeader(session.t("e2ee.title"), colors, onBack = back)
         Column(Modifier.fillMaxSize().imePadding().verticalScroll(rememberScrollState()).padding(16.dp),
             verticalArrangement = Arrangement.spacedBy(12.dp)) {
+            Text(session.t("settings.scopeAccount"), color = colors.secondary)
             val enabled = job == null && platform.env.online
             val setupStart = start
             val unfinished = pending

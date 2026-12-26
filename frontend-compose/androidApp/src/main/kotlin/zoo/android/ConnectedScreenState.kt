@@ -1909,45 +1909,53 @@ internal class ConnectedScreenState(
         return groups
     }
 
-    fun settings(env: Environment, fullScreenAllowed: Boolean?): List<SettingsGroup> = listOf(
-        // 自分のプロフィール（iOS のプロフィールタブ）。名前とアイコンは認証基盤の設定で変える。
-        // 公開プロフィール（ActivityPub の表示名・自己紹介と公開ページ）は、ホームを隠しているときは出さない。
-        SettingsGroup(app.t("android.settings.profile"), buildList {
-            if (env.homeVisible) add(SettingsEntry.Destination("public-profile", app.t("activitypubSettings.editProfile")))
-            if (platform.issuer != null) add(SettingsEntry.Destination("account-profile", app.t("android.settings.editNameIcon")))
-            if (env.homeVisible) add(SettingsEntry.Destination("public-page", app.t("android.settings.viewPublicPage")))
-        }),
-        SettingsGroup(app.t("settings.appearance"), listOf(SettingsEntry.Destination("theme", app.t("theme.title"),
-            themeChoices().firstOrNull { it.first == env.theme }?.second ?: env.theme),
-            SettingsEntry.Destination("language", app.t("language.title"),
-                if (platform.savedLocale == null) app.t("language.system") else appLanguageNames[env.locale] ?: env.locale),
-            SettingsEntry.Destination("navigation-tabs", app.t("androidTabs.title")),
-            SettingsEntry.Toggle("home-visible", app.t("homeVisibility.label"), env.homeVisible,
-                app.t("homeVisibility.description")))),
-        platform.tabs.hiddenGroup(env.homeVisible) { app.t(it) },
-        SettingsGroup(app.t("settings.interaction"), listOf(SettingsEntry.Toggle("swipe", app.t("settings.swipeReply"), env.swipeReply),
-            SettingsEntry.Toggle("haptics", app.t("settings.operationHaptics"), env.operationHaptics))),
-        SettingsGroup(app.t("labs.tab"), listOf(
-            SettingsEntry.Information("labs-description", app.t("labs.description")),
-            SettingsEntry.Toggle("messageTranslation", app.t("labs.features.messageTranslation.name"),
-                platform.messageTranslationEnabled, app.t("labs.features.messageTranslation.description")),
-        )),
-        SettingsGroup("Zoo", listOf(SettingsEntry.Destination("search-engine", app.t("search.engine"), app.searchEngine),
-            SettingsEntry.Destination("notifications", app.t("notifications.title")),
-            SettingsEntry.Destination("navigation-cache", app.t("androidNavigationCache.title"), cacheLimitLabel(platform.navigationCacheLimit)),
-            SettingsEntry.Destination("attachment-cache", app.t("androidAttachmentCache.title"),
-                attachmentCacheSizeLabel(platform.attachmentCacheSizeMiB)),
-            SettingsEntry.Destination("app-update", app.t("androidUpdate.title")),
-            SettingsEntry.Destination("encryption", app.t("e2ee.title")),
-            SettingsEntry.Destination("logout", app.t("auth.logout")))),
-        SettingsGroup(app.t("call.settingsTab"), buildList {
-            add(SettingsEntry.Destination("call-audio", app.t("call.audioProcessingTitle"), denoiseLabel(phone.audioProcessing.denoise)))
-            add(SettingsEntry.Destination("sip", app.t("sip.title")))
-            if (fullScreenAllowed != null) {
-                add(SettingsEntry.Destination("incoming-screen", app.t("androidPhone.incomingScreenSettings"), if (fullScreenAllowed) app.t("android.settings.allowed") else app.t("android.settings.permissionNeeded")))
-            }
-        }),
-    ).filter { it.entries.isNotEmpty() }
+    fun settingsIndex(env: Environment) = settingsIndex(app.config.isAdmin, platform.e2ee != null,
+        platform.tabs.hiddenGroup(env.homeVisible) { app.t(it) }) { app.t(it) }
+
+    fun category(id: String?, env: Environment, fullScreenAllowed: Boolean?): AndroidScreen.SettingsDetail? {
+        val device = app.t("settings.scopeDevice")
+        val account = app.t("settings.scopeAccount")
+        fun page(title: String, vararg groups: SettingsGroup) =
+            AndroidScreen.SettingsDetail(app.t(title), groups.filter { it.entries.isNotEmpty() })
+        return when (id) {
+            "account" -> page("settings.account",
+                SettingsGroup(account, buildList {
+                    if (platform.issuer != null) add(SettingsEntry.Destination("account-profile", app.t("android.settings.editNameIcon")))
+                    if (env.homeVisible) {
+                        add(SettingsEntry.Destination("public-profile", app.t("activitypubSettings.editProfile"), app.t("settings.audience")))
+                        add(SettingsEntry.Destination("public-page", app.t("android.settings.viewPublicPage")))
+                    }
+                }),
+                SettingsGroup(device, listOf(SettingsEntry.Action("logout", app.t("auth.logout")))))
+            "display" -> page("settings.display",
+                SettingsGroup(app.t("settings.appearance") + " · " + device, listOf(
+                    SettingsEntry.Destination("theme", app.t("theme.title"), themeChoices().firstOrNull { it.first == env.theme }?.second ?: env.theme),
+                    SettingsEntry.Destination("language", app.t("language.title"),
+                        if (platform.savedLocale == null) app.t("language.system") else appLanguageNames[env.locale] ?: env.locale),
+                    SettingsEntry.Toggle("home-visible", app.t("homeVisibility.label"), env.homeVisible, app.t("homeVisibility.description")),
+                    SettingsEntry.Destination("navigation-tabs", app.t("androidTabs.title")))),
+                SettingsGroup(app.t("settings.interaction") + " · " + device, listOf(
+                    SettingsEntry.Toggle("swipe", app.t("settings.swipeReply"), env.swipeReply),
+                    SettingsEntry.Toggle("haptics", app.t("settings.operationHaptics"), env.operationHaptics))),
+                SettingsGroup(account, listOf(SettingsEntry.Destination("search-engine", app.t("search.engine"), searchEngines[app.searchEngine]))))
+            "call" -> page("call.settingsTab",
+                SettingsGroup(device, buildList {
+                    add(SettingsEntry.Destination("call-audio", app.t("call.audioProcessingTitle"), denoiseLabel(phone.audioProcessing.denoise)))
+                    if (fullScreenAllowed != null) add(SettingsEntry.Destination("incoming-screen", app.t("androidPhone.incomingScreenSettings"),
+                        if (fullScreenAllowed) app.t("android.settings.allowed") else app.t("android.settings.permissionNeeded")))
+                }), SettingsGroup(account, listOf(SettingsEntry.Destination("sip", app.t("sip.title")))))
+            "device" -> page("settings.device", SettingsGroup(device, listOf(
+                SettingsEntry.Destination("navigation-cache", app.t("androidNavigationCache.title"), cacheLimitLabel(platform.navigationCacheLimit)),
+                SettingsEntry.Destination("attachment-cache", app.t("androidAttachmentCache.title"), attachmentCacheSizeLabel(platform.attachmentCacheSizeMiB)),
+                SettingsEntry.Destination("app-update", app.t("androidUpdate.title")))))
+            "labs" -> page("labs.tab", SettingsGroup(device, listOf(
+                SettingsEntry.Information("labs-description", app.t("labs.description")),
+                SettingsEntry.Toggle("messageTranslation", app.t("labs.features.messageTranslation.name"),
+                    platform.messageTranslationEnabled, app.t("labs.features.messageTranslation.description")))))
+            "admin" -> if (app.config.isAdmin) adminIndex(env.homeVisible) { app.t(it) } else null
+            else -> null
+        }
+    }
 
     private fun denoiseLabel(mode: String) = when (mode) {
         "rnnoise" -> app.t("call.denoiseRnnoise")
@@ -2045,15 +2053,15 @@ internal class ConnectedScreenState(
 
     fun settingsDetail(env: Environment, notificationOptions: List<SettingsEntry>): AndroidScreen {
         if (overlay == "navigation-tabs") return AndroidScreen.SettingsDetail(
-            app.t("androidTabs.title"), emptyList(), editTabs = true,
+            app.t("androidTabs.title"), listOf(SettingsGroup(app.t("settings.scopeDevice"), emptyList())), editTabs = true,
         )
         if (overlay == "call-audio") return AndroidScreen.SettingsDetail(
-            app.t("call.audioProcessingTitle"), callAudioGroups(),
+            app.t("call.audioProcessingTitle"), listOf(SettingsGroup(app.t("settings.scopeDevice"), emptyList())) + callAudioGroups(),
             microphoneTest = if (phone.call == null) { colors -> MicrophoneTest(colors, phone::prepareMicTest) } else null,
         )
         val (title, entries) = when (overlay) {
             "theme" -> app.t("theme.title") to themeChoices()
-                .map { SettingsEntry.Destination("theme:${it.first}", it.second, if (env.theme == it.first) app.t("dms.selected") else null) }
+                .map { SettingsEntry.Choice("theme:${it.first}", it.second, env.theme == it.first) }
             // 先頭の「端末の言語に従う」は、言語を選んでいないときに選択中にし、端末の言語から決めた言語を添える。
             // 言語を選んだら、その言語だけを選択中にする（自動で決めた言語と、選んだ言語を区別する）。
             "language" -> app.t("language.title") to buildList<SettingsEntry> {
@@ -2078,11 +2086,11 @@ internal class ConnectedScreenState(
                 }
             }
             "search-engine" -> app.t("search.engine") to searchEngines.map {
-                SettingsEntry.Destination("engine:${it.key}", it.value, if (app.searchEngine == it.key) app.t("dms.selected") else null)
+                SettingsEntry.Choice("engine:${it.key}", it.value, app.searchEngine == it.key)
             }
-            else -> app.t("notifications.title") to notificationOptions
+            else -> app.t("notifications.title") to notificationOptions + SettingsEntry.Information("conversation-hint", app.t("notifications.settingsHint"))
         }
-        val groupTitle = if (overlay in setOf("navigation-cache", "attachment-cache")) "" else title
+        val groupTitle = app.t(if (overlay == "search-engine") "settings.scopeAccount" else "settings.scopeDevice")
         return AndroidScreen.SettingsDetail(title, listOf(SettingsGroup(groupTitle, entries)))
     }
 
@@ -2258,6 +2266,8 @@ internal class ConnectedScreenState(
                 else -> Unit
             }
             is AndroidUiAction.OpenSetting -> when {
+                action.id.startsWith("admin") && !app.config.isAdmin -> Unit
+                action.id == AdminPage.Timeline.id && !app.env.homeVisible -> Unit
                 action.id.startsWith("open-tab:") -> platform.tabs.shortcut(action.id, platform.env.homeVisible)?.let(::navigateTab)
                 action.id == "toggle-federation" -> if (postSettingsReady && (federationAvailable || federationPending)) federatePost = !federatePost else Unit
                 action.id == "profile-original" -> {

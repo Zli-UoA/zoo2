@@ -58,7 +58,12 @@ private fun dialNumber(value: String) = Regex("\\+?[0-9]{1,32}").matches(value)
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
 internal fun SipRoute(app: Session, controller: PhoneController, users: List<Row>, back: () -> Unit,
-    navigate: (TopPage) -> Unit) {
+    sharedManagement: Boolean = false, navigate: (TopPage) -> Unit) {
+    if (sharedManagement && !app.config.isAdmin) return
+    val lines = controller.lines.filter {
+        if (sharedManagement) it.flag("shared") && it.flag("can_manage")
+        else !it.flag("shared") || it.flag("can_connect")
+    }
     val online = app.env.online
     var refreshStarted by remember(controller, online) { mutableStateOf(false) }
     LaunchedEffect(controller, online) {
@@ -75,26 +80,27 @@ internal fun SipRoute(app: Session, controller: PhoneController, users: List<Row
     val canDial = controller.registration.status == "ready" && controller.call == null && !controller.busy
     // 幅の広い画面では、ほかの設定の子画面と同じくレールを出し、設定を選択中にする。
     AndroidShell(null, app.env.dark, navigate, app.env.locale, section = TopPage.Settings) { colors ->
-        PageHeader(app.t("sip.title"), colors, onBack = back) {
+        PageHeader(app.t(if (sharedManagement) "settings.sharedSip" else "sip.title"), colors, onBack = back) {
             UiIconButton(UiIcon.Refresh, app.t("sip.refresh"), colors.foreground,
                 { controller.refresh() }, enabled = online && !controller.loading)
             if (controller.enabled) UiIconButton(UiIcon.Add, app.t("sip.addLine"), colors.foreground,
                 {
                     editingId = null
-                    draft = PhoneDraft()
+                    draft = PhoneDraft().apply { shared = sharedManagement }
                 }, enabled = canManageLines)
         }
         Column(
             Modifier.fillMaxSize().imePadding().verticalScroll(rememberScrollState()).padding(16.dp),
             verticalArrangement = Arrangement.spacedBy(12.dp),
         ) {
+            Text(app.t(if (sharedManagement) "settings.scopeWorkspace" else "settings.scopeAccount"), color = colors.secondary)
             when {
                 controller.loading -> Text(app.t("sip.loading"), color = colors.secondary)
                 controller.loadError -> SipError(app.t("sip.loadError"))
                 !controller.enabled -> Text(app.t("sip.disabled"), color = colors.secondary)
-                controller.lines.isEmpty() -> Text(app.t("sip.empty"), color = colors.secondary)
+                lines.isEmpty() -> Text(app.t("sip.empty"), color = colors.secondary)
             }
-            if (controller.registration.lineId != null) {
+            if (!sharedManagement && controller.registration.lineId != null) {
                 val status = if (controller.registration.status == "ready") "ready" else "connecting"
                 Text(app.t("sip.status.$status"), color = colors.foreground)
                 SipField(colors, number, app.t("sip.number"), 33, true, KeyboardType.Phone) { number = it }
@@ -105,17 +111,17 @@ internal fun SipRoute(app: Session, controller: PhoneController, users: List<Row
                     TextAction(app.t("sip.disconnect"), colors, style = TextActionStyle.Neutral) { controller.disconnectSip() }
                 }
             }
-            for (line in controller.lines) {
+            for (line in lines) {
                 val id = line.text("id")
                 Text(line.text("name"), color = colors.foreground, fontSize = 16.sp, fontWeight = AndroidWeights.emphasis)
                 Text(listOf(app.t(if (line.flag("shared")) "sip.shared" else "sip.personal"), line.text("phone_number"))
                     .filter { it.isNotBlank() }.joinToString(" · "), color = colors.secondary, fontSize = 13.sp)
                 FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    if (line.flag("can_connect")) TextAction(app.t("sip.connect"), colors,
+                    if (!sharedManagement && line.flag("can_connect")) TextAction(app.t("sip.connect"), colors,
                         controller.registration.status == "offline" && !controller.busy, icon = UiIcon.Phone) {
                         controller.connectSip(id)
                     }
-                    if (line.flag("can_manage")) {
+                    if (line.flag("can_manage") && line.flag("shared") == sharedManagement) {
                         TextAction(app.t("sip.edit"), colors, canManageLines, TextActionStyle.Plain, icon = UiIcon.Format) {
                             editingId = id
                             draft = PhoneDraft(line)
@@ -126,7 +132,7 @@ internal fun SipRoute(app: Session, controller: PhoneController, users: List<Row
                     }
                 }
                 if (controller.sipConnectionError == id) SipError(app.t("sip.callError"))
-                for (contact in line.array("phones").rows()) {
+                if (!sharedManagement) for (contact in line.array("phones").rows()) {
                     Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
                         Text("${contact.text("name")} · ${contact.text("extension")}", Modifier.weight(1f), color = colors.foreground)
                         UiIconButton(UiIcon.Phone, app.t("sip.dial"), colors.secondary, {
@@ -141,13 +147,6 @@ internal fun SipRoute(app: Session, controller: PhoneController, users: List<Row
                 Text(app.t(if (editingId == null) "sip.addLine" else "sip.edit"), color = colors.foreground,
                     fontSize = 18.sp, fontWeight = AndroidWeights.emphasis)
                 SipField(colors, editor.name, app.t("sip.name"), 100, editable) { editor.name = it }
-                if (app.config.isAdmin || editor.shared) {
-                    SipToggle(app.t("sip.shared"), editor.shared,
-                        editable && editingId == null && app.config.isAdmin, colors) {
-                        editor.shared = it
-                        editor.members.clear()
-                    }
-                }
                 SipField(colors, editor.number, app.t("sip.phone_number"), 33, editable, KeyboardType.Phone) { editor.number = it }
                 SipField(colors, editor.domain, app.t("sip.sip_domain"), 128, editable) { editor.domain = it }
                 SipField(colors, editor.username, app.t("sip.username"), 128, editable) { editor.username = it }
