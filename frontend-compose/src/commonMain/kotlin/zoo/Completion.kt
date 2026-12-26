@@ -54,6 +54,12 @@ private val channelSuffix = Regex("""[\p{L}\p{M}\p{N}_-]+""")
 // URL の後に日本語の本文が続いたら、そこで URL を抜ける。入力途中の括弧も URL に含める。
 private val urlPrefix = Regex("""https?://[a-zA-Z0-9._,/:%#@$&?!~=+()\[\]-]*\z""", RegexOption.IGNORE_CASE)
 
+private fun insideLinkDestination(prefix: String): Boolean {
+    val separator = prefix.lastIndexOf("](")
+    if (separator < 1 || prefix.lastIndexOf('[', separator) <= prefix.lastIndexOf('\n')) return false
+    return linkDestinationEnd(prefix, separator + 2, allowUnclosed = true) { true } == prefix.length
+}
+
 fun completionAt(value: String, caret: Int): CompletionRange? {
     if (caret !in 0..value.length) return null
     val prefix = value.take(caret)
@@ -61,7 +67,7 @@ fun completionAt(value: String, caret: Int): CompletionRange? {
     Regex("^/([a-zA-Z0-9_-]*)$").find(prefix)?.let {
         return CompletionRange(0, caret, it.groupValues[1].lowercase(), false, "command")
     }
-    if (inCode) return null
+    if (inCode || insideLinkDestination(prefix)) return null
     channelQuery.find(prefix)?.let {
         if (hashtagBoundary(value.getOrNull(it.range.first - 1)) && !urlPrefix.containsMatchIn(prefix.take(it.range.first))) {
             return CompletionRange(it.range.first, caret, normalizeQuery(it.groupValues[1]), false, "channel")
