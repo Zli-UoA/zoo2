@@ -1372,7 +1372,13 @@ class AndroidSamplesTest {
         val time = ui.onNodeWithText(quote.dateTime, useUnmergedTree = true).assertIsDisplayed()
         val bounds = time.getUnclippedBoundsInRoot()
         val card = ui.onNodeWithText(quote.body).getUnclippedBoundsInRoot()
-        check(name.right <= bounds.left && bounds.top < name.bottom && bounds.bottom > name.top)
+        val handle = ui.onNodeWithText(requireNotNull(quote.handle), useUnmergedTree = true).assertIsDisplayed()
+        val id = handle.getUnclippedBoundsInRoot()
+        check(id.right > id.left && name.right <= id.left && id.right <= bounds.left)
+        check(bounds.top < name.bottom && bounds.bottom > name.top && id.top < bounds.bottom && id.bottom > bounds.top)
+        val idLayouts = mutableListOf<TextLayoutResult>()
+        handle.performSemanticsAction(SemanticsActions.GetTextLayoutResult) { it(idLayouts) }
+        check(idLayouts.single().isLineEllipsized(0))
         assertEquals(card.right, bounds.right)
         val layouts = mutableListOf<TextLayoutResult>()
         time.performSemanticsAction(SemanticsActions.GetTextLayoutResult) { it(layouts) }
