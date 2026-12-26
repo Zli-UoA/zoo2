@@ -17,7 +17,9 @@ export function observeMessageReads(
     if (
       document.visibilityState === "visible" &&
       document.hasFocus() &&
-      !document.querySelector('[aria-modal="true"],dialog[open]')
+      Array.from(document.querySelectorAll('[aria-modal="true"],dialog[open]')).every((modal) =>
+        modal.contains(root),
+      )
     ) {
       const bounds = root.getBoundingClientRect();
       const top = Math.max(0, bounds.top),
@@ -64,6 +66,7 @@ export function observeMessageReads(
     attributes: true,
     attributeFilter: [
       "aria-modal",
+      "open",
       "hidden",
       "data-state",
       "data-readable-message",

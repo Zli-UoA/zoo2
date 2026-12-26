@@ -63,3 +63,40 @@ it("times each new event independently and cancels interrupted or covered exposu
     vi.useRealTimers();
   }
 });
+
+it("times replies inside the mobile thread modal and restarts after another dialog closes", () => {
+  vi.useFakeTimers();
+  const thread = document.createElement("div");
+  thread.setAttribute("aria-modal", "true");
+  const root = document.createElement("div");
+  root.innerHTML = '<div data-readable-message="reply"><div data-readable-content></div></div>';
+  thread.append(root);
+  document.body.append(thread);
+  const row = root.firstElementChild!;
+  const send = vi.fn();
+  vi.spyOn(document, "hasFocus").mockReturnValue(true);
+  vi.spyOn(document, "elementFromPoint").mockReturnValue(row);
+  vi.spyOn(root, "getBoundingClientRect").mockReturnValue(new DOMRect(0, 0, 360, 640));
+  vi.spyOn(row, "getBoundingClientRect").mockReturnValue(new DOMRect(0, 20, 360, 100));
+  const watch = observeMessageReads(root, new Map([["reply", ["notice"]]]), send);
+  try {
+    vi.advanceTimersByTime(300);
+    const dialog = document.createElement("dialog");
+    dialog.setAttribute("open", "");
+    thread.append(dialog);
+    window.dispatchEvent(new Event("scroll"));
+    vi.advanceTimersByTime(500);
+    expect(send).not.toHaveBeenCalled();
+    dialog.remove();
+    window.dispatchEvent(new Event("scroll"));
+    vi.advanceTimersByTime(399);
+    expect(send).not.toHaveBeenCalled();
+    vi.advanceTimersByTime(1);
+    expect(send.mock.calls).toEqual([[["notice"]]]);
+  } finally {
+    watch.close();
+    thread.remove();
+    vi.restoreAllMocks();
+    vi.useRealTimers();
+  }
+});
