@@ -12,7 +12,7 @@ private val accountEmoji = Regex(accountEmojiPattern)
 fun accountEmojiName(code: String): String? = accountEmoji.matchEntire(code)?.groupValues?.get(1)
 
 private val atoms = Regex(
-    "https?://[^\\s<>]+|$accountEmojiPattern|@[A-Za-z0-9._-]+(?:@[A-Za-z0-9.-]+)?|#[\\p{L}\\p{M}\\p{N}_-]+|:[a-zA-Z0-9_+-]+(?:@[A-Za-z0-9.-]+)?:"
+    "https?://[^\\s\\p{Z}<>]+|$accountEmojiPattern|@[A-Za-z0-9._-]+(?:@[A-Za-z0-9.-]+)?|#[\\p{L}\\p{M}\\p{N}_-]+|:[a-zA-Z0-9_+-]+(?:@[A-Za-z0-9.-]+)?:"
 )
 // Shared emoji aliases may include Unicode and spaces. Only registered candidates become tokens.
 private val customEmojiShortcode = Regex(""":[^:\p{Cc}]{1,100}:""")
@@ -174,6 +174,7 @@ private class MfmScanner(length: Int) {
     fun inlineSlices(source: String, customEmojis: Set<String>): List<InlineSlice> {
         val result = mutableListOf<InlineSlice>()
         var at = 0
+        var urlCandidateEnd = 0
         var pendingStart = 0
         val pending = StringBuilder()
         fun flush() {
@@ -260,9 +261,14 @@ private class MfmScanner(length: Int) {
                             }
                             val previous = source.getOrNull(at - 1)
                             val boundary = when (kind) {
-                                "mention" -> previous == null || isMentionBoundary(previous)
+                                // leadingUrl が日本語の手前で切れても、空白などで区切られるまでは URL 内の参照。
+                                "link" -> {
+                                    urlCandidateEnd = match.range.last + 1
+                                    true
+                                }
+                                "mention" -> at >= urlCandidateEnd && (previous == null || isMentionBoundary(previous))
                                 // MFM は日本語の直後でも # を認識する。名前はサーバーの許可文字まで。
-                                "hashtag" -> (previous == null || previous !in 'a'..'z' && previous !in 'A'..'Z' &&
+                                "hashtag" -> at >= urlCandidateEnd && (previous == null || previous !in 'a'..'z' && previous !in 'A'..'Z' &&
                                     previous !in '0'..'9' && previous !in "@#") &&
                                     value.drop(1).any { it !in '0'..'9' }
                                 else -> true

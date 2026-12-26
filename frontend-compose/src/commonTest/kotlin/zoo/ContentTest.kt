@@ -5,6 +5,18 @@ import kotlinx.serialization.json.*
 
 class ContentTest {
     @Test
+    fun nonAsciiUrlTailsDoNotCreateReferences() {
+        val source = "https://example.com/日本#dev https://example.com/日本(@user) " +
+            "https://例.jp/#ops　文中#dev （@user）"
+        val tokens = parseInline(source)
+        assertEquals(source, tokens.joinToString("") { it.value })
+        assertEquals(listOf("https://example.com/", "https://example.com/"),
+            tokens.filter { it.kind == "link" }.map { it.value })
+        assertEquals(listOf("#dev", "@user"),
+            tokens.filter { it.kind == "mention" || it.kind == "hashtag" }.map { it.value })
+    }
+
+    @Test
     fun inlineReferencesRespectJapaneseDelimitersAndLiteralRegions() {
         val tokens = parseInline(
             "文中@alice、（@bob.k）「@HERE」 !@bad user@example.com #123 abc#foo 文中#雑談、（#dev_2-a）。" +
