@@ -2005,7 +2005,8 @@ fun ColumnScope.TimelineWithInput(
             firstLayoutRequested = true
         }
     }
-    LaunchedEffect(input.expanded, input.lastSend, focusRequest, focusedIndex, entries.isNotEmpty(),
+    val active = LocalPageActive.current
+    LaunchedEffect(active, input.expanded, input.lastSend, focusRequest, focusedIndex, entries.isNotEmpty(),
         restoredIndex, historyReady, headerMeasured, unreadPositionPending, unreadIndex, seekUnread) {
         if (seenFocusRequest != focusRequest) {
             seenFocusRequest = focusRequest
@@ -2018,7 +2019,7 @@ fun ColumnScope.TimelineWithInput(
         }
         if (!headerMeasured || input.expanded || entries.isEmpty()) return@LaunchedEffect
         when {
-            input.lastSend != null && input.lastSend != followedSend -> {
+            active && input.lastSend != null && input.lastSend != followedSend -> {
                 followedSend = input.lastSend
                 openedTarget = focusRequest
                 restorePending = false

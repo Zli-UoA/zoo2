@@ -281,15 +281,29 @@ class PredictiveBackTest {
 
     @Test fun cancelDoesNotReopenAnAlreadyVisitedMessage() = returnToScrolledConversation(cancelFirst = true)
 
-    private fun returnToScrolledConversation(cancelFirst: Boolean) {
+    @Test fun channelSettingsPreviewRestoresTheScrolledConversation() =
+        returnToScrolledConversation(cancelFirst = false, fromSettings = true)
+
+    private fun returnToScrolledConversation(cancelFirst: Boolean, fromSettings: Boolean = false) {
         val navigation = NavigationHistory("/channels/team?message=m3")
         val entries = (1..50).map { TimelineItem("m$it", "Alice", "message $it", "12:00") }
         val draft = "親の下書き"
-        var conversation by mutableStateOf(AndroidScreen.Conversation("team", "Team", "", entries, InputState(draft), focusMessage = "m3"))
+        var conversation by mutableStateOf(AndroidScreen.Conversation("team", "Team", "", entries,
+            InputState(draft, lastSend = "sent-before-scrolling"), focusMessage = "m3"))
         val thread = AndroidScreen.Thread("Team", entries[28], emptyList(), InputState())
+        val settings = AndroidScreen.ChannelSettings("Channel settings", emptyList())
+        var showingSettings by mutableStateOf(false)
+        val title = if (fromSettings) "Channel settings" else "# Team"
         activity.setContent {
-            val gesture = ScreenBackHandler(navigation, null, false, false, false) { navigation.thread = null }
-            AndroidScreens(if (navigation.thread == null) conversation else thread, dark = false, foreground = true,
+            val gesture = ScreenBackHandler(navigation, "channel-settings".takeIf { showingSettings }, false, false, false) {
+                showingSettings = false
+                navigation.thread = null
+            }
+            AndroidScreens(when {
+                showingSettings -> settings
+                navigation.thread != null -> thread
+                else -> conversation
+            }, dark = false, foreground = true,
                 dispatch = {}, backGesture = gesture, backPreview = { conversation.copy(focusMessage = null, focusRequest = null) }) { _, _ -> }
         }
         ui.onNodeWithTag("conversation-timeline").performTouchInput { swipeUp() }
@@ -297,9 +311,9 @@ class PredictiveBackTest {
         ui.onNodeWithTag("conversation-timeline").performScrollToNode(hasText("message 30"))
         fun top() = ui.onNodeWithText("message 30").fetchSemanticsNode().boundsInRoot.top
         val before = top()
-        ui.runOnIdle { navigation.thread = "m29" }
-        ui.onNodeWithText("# Team").assertIsDisplayed()
-        fun threadLeft() = ui.onNodeWithText("# Team").fetchSemanticsNode().boundsInRoot.left
+        ui.runOnIdle { if (fromSettings) showingSettings = true else navigation.thread = "m29" }
+        ui.onNodeWithText(title).assertIsDisplayed()
+        fun threadLeft() = ui.onNodeWithText(title).fetchSemanticsNode().boundsInRoot.left
         val initial = threadLeft()
         swipe(0.75f)
         assertTrue(threadLeft() > initial)
@@ -315,7 +329,7 @@ class PredictiveBackTest {
             ui.runOnIdle { conversation = conversation.copy(entries = entries.filterNot { it.id == "m3" }) }
         }
         ui.runOnIdle { dispatcher.onBackPressed() }
-        ui.onNodeWithText("# Team").assertDoesNotExist()
+        ui.onNodeWithText(title).assertDoesNotExist()
         assertEquals(before, top())
         ui.onNodeWithText("Team").assertDoesNotExist()
         ui.onNodeWithText(draft).assertIsDisplayed()
