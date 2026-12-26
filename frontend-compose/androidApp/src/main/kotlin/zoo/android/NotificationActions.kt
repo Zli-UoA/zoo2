@@ -83,3 +83,13 @@ internal class NotificationActions(
 
 /** 返信の要求の直前に、返信できなくなった（暗号化と分かったなど）ことを示す。要求は送っていない。 */
 private class ReplyUnavailable : Exception()
+
+// A single-use token rotation may outlive cancellation. Bound the receiver's wait
+// independently, leaving the owner of the rotation responsible for persistence.
+internal suspend fun finishNotificationBroadcast(action: Job, finish: () -> Unit) {
+    try {
+        withTimeoutOrNull(9_000) { action.join() }
+    } finally {
+        finish()
+    }
+}

@@ -599,11 +599,7 @@ internal class AndroidNotifications(
             })
     }
 
-    fun dispatch(intent: Intent, finished: () -> Unit) {
-        app.scope.launch {
-            receive(intent)
-        }.invokeOnCompletion { finished() }
-    }
+    fun dispatch(intent: Intent): Job = app.scope.launch { receive(intent) }
 
     companion object {
         private const val MEDIA_HIDDEN = "zoo.notification.mediaHidden"
@@ -614,16 +610,14 @@ internal class AndroidNotifications(
 
 class NotificationActionReceiver : BroadcastReceiver() {
     override fun onReceive(context: Context, intent: Intent) {
-        if (intent.data?.scheme == "zoo-push-action") {
-            val app = context.applicationContext as ZooApplication
-            val result = goAsync()
-            CoroutineScope(Dispatchers.Main.immediate).launch {
-                app.sessions.pushAction(intent)
-            }.invokeOnCompletion { result.finish() }
-            return
-        }
-        val controller = AndroidNotifications.active ?: return
+        val push = intent.data?.scheme == "zoo-push-action"
+        val controller = AndroidNotifications.active
+        if (!push && controller == null) return
         val result = goAsync()
-        controller.dispatch(intent) { result.finish() }
+        val scope = CoroutineScope(Dispatchers.Main.immediate)
+        val action = if (push) scope.launch {
+            (context.applicationContext as ZooApplication).sessions.pushAction(intent)
+        } else checkNotNull(controller).dispatch(intent)
+        scope.launch { finishNotificationBroadcast(action) { result.finish() } }
     }
 }

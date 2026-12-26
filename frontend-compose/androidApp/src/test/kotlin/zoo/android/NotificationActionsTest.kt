@@ -7,6 +7,23 @@ import zoo.*
 
 @OptIn(ExperimentalCoroutinesApi::class)
 class NotificationActionsTest {
+    @Test fun receiverFinishesWhileCancelledTokenRotationStillPersists() = runTest {
+        var persisted = false
+        val action = launch {
+            withTimeoutOrNull(8_000) {
+                withContext(NonCancellable) { delay(30_000); persisted = true }
+            }
+        }
+        var finishes = 0
+        launch { finishNotificationBroadcast(action) { finishes++ } }
+        advanceTimeBy(9_001)
+        assertEquals(1, finishes)
+        assertFalse(persisted)
+        advanceUntilIdle()
+        assertTrue(persisted)
+        assertEquals(1, finishes)
+    }
+
     private class Fixture {
         val shown = mutableMapOf("notice" to obj("id" to "notice", "channel_id" to "channel"))
         val calls = mutableListOf<Triple<String, String, Row>>()
