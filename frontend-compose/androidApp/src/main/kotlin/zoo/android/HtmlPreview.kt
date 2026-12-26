@@ -50,7 +50,7 @@ internal fun HtmlPreview(
     val page = document
     val retryFetch = (source as? DocumentSource.Decrypting)?.retry
     HtmlViewer(source.name, dark, page?.source, failed || retryFetch != null, original != null, dismiss,
-        { export(true) }, { export(false) }, retry = retryFetch ?: { attempt++ }, active = active) {
+        { export(true) }, { export(false) }, retry = retryFetch ?: { attempt += 1 }, active = active) {
         if (page != null) HtmlPage(page.rendered, pageScroll) { failed = true }
     }
 }
