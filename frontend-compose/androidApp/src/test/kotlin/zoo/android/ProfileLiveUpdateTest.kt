@@ -138,6 +138,32 @@ class ProfileLiveUpdateTest {
             ui.mainClock.advanceTimeBy(1_100)
             runCurrent()
             assertEquals(resumed + 2, accounts)
+            ui.waitForIdle()
+
+            // 30 秒の集約中に次の通知を予約し、Compose が非表示を観測しないまま停止する。
+            changeEnvironment { state.homeInvalidated(HomeLive.Refresh.Change) }
+            val beforeStop = accounts
+            controller.pause().stop()
+            session.update(platform.env.copy(visible = false))
+            ui.mainClock.advanceTimeBy(31_000)
+            advanceTimeBy(31_000)
+            runCurrent()
+            assertEquals(beforeStop, accounts)
+            val stoppedPages = pages
+
+            session.update(platform.env)
+            controller.restart().start().resume().visible()
+            ui.waitForIdle()
+            runCurrent()
+            ui.waitForIdle()
+            assertEquals(beforeStop + 1, accounts)
+            assertEquals(stoppedPages + 1, pages)
+            changeEnvironment { state.homeInvalidated(HomeLive.Refresh.Resume) }
+            ui.mainClock.advanceTimeBy(31_000)
+            advanceTimeBy(31_000)
+            runCurrent()
+            assertEquals(beforeStop + 1, accounts)
+            assertEquals(stoppedPages + 1, pages)
         } finally {
             controller.pause().stop().destroy()
             state.close()
