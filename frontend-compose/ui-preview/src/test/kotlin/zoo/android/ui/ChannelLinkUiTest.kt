@@ -62,7 +62,7 @@ class ChannelLinkCardTest {
         ui.setContent {
             CompositionLocalProvider(
                 LocalChannelLinks provides provider,
-                LocalChannelHashtags provides ChannelHashtags(mapOf("開発" to "dev")) { provider.open(ChannelLinkTarget(it), null) },
+                LocalChannelHashtags provides ChannelHashtags(mapOf("開発" to "dev")) { _, id -> provider.open(ChannelLinkTarget(id), null) },
             ) {
                 AndroidScreens(AndroidScreen.Conversation("c", "general", "", entries, InputState()), dark = theme,
                     foreground = true, dispatch = {}, language = "ja") { _, _ -> }

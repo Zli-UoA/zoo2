@@ -204,8 +204,8 @@ class PredictiveBackTest {
         activity.setContent {
             val gesture = ScreenBackHandler(navigation, null, false, false, false) { navigation.back() }
             if (showingSettings) Text("SIP")
-            else CompositionLocalProvider(LocalChannelHashtags provides ChannelHashtags(mapOf("Team" to "team")) {
-                navigation.openHashtag(it, null)
+            else CompositionLocalProvider(LocalChannelHashtags provides ChannelHashtags(mapOf("Team" to "team")) { _, id ->
+                navigation.openHashtag(id, null)
             }) {
                 AndroidScreens(if (navigation.canGoBack) conversation else search, dark = false, foreground = true,
                     searchPosition = position,

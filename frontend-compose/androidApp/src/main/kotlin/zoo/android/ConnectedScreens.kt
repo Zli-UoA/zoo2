@@ -1192,7 +1192,10 @@ internal fun ConnectedScreens(
     }
     val syncedChannels by session.repo.channels.connectionRows.collectAsState()
     val hashtags = remember(state, syncedChannels, syncedJoinedIds, openBubbleChannel) {
-        ChannelHashtags(joinedChannelNames(syncedChannels.orEmpty(), syncedJoinedIds.orEmpty())) { id ->
+        channelHashtags(
+            joinedChannelNames(syncedChannels.orEmpty(), syncedJoinedIds.orEmpty()),
+            session.repo.channels.connectionRows, session.repo.members.connectionRows, session.config.userId,
+        ) { id ->
             if (openBubbleChannel != null && id != navigation.conversation) openBubbleChannel(id)
             else state.openHashtag(id)
         }

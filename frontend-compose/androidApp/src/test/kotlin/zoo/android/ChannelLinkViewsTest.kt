@@ -1,5 +1,7 @@
 package zoo.android
 
+import kotlinx.coroutines.flow.MutableStateFlow
+import zoo.Row
 import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertNull
@@ -13,6 +15,24 @@ import zoo.android.ui.ChannelLinkView
 import zoo.android.ui.UiIcon
 
 class ChannelLinkViewsTest {
+    @Test
+    fun aRenderedHashtagRechecksTheCurrentConnectionBeforeOpening() {
+        val channels = MutableStateFlow<List<Row>?>(listOf(obj("id" to "1", "channel_name" to "dev")))
+        val joined = listOf(obj("user_id" to "me", "channel_id" to "1"))
+        val members = MutableStateFlow<List<Row>?>(joined)
+        val opened = mutableListOf<String>()
+        val tags = channelHashtags(mapOf("dev" to "1"), channels, members, "me") { opened += it }
+        tags.open("dev", "1")
+        members.value = listOf(obj("user_id" to "other", "channel_id" to "1"))
+        tags.open("dev", "1")
+        members.value = null
+        tags.open("dev", "1")
+        members.value = joined
+        channels.value = listOf(obj("id" to "1", "channel_name" to "ops"), obj("id" to "2", "channel_name" to "dev"))
+        tags.open("dev", "1")
+        assertEquals(listOf("1"), opened)
+    }
+
     @Test
     fun hashtagsOnlyResolveJoinedVisibleNonDmChannels() {
         val channels = listOf(

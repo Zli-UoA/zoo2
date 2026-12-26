@@ -12,7 +12,7 @@ class ChannelLinkTextTest {
         val terms = listOf("needle")
         val text = formatEntry(snippet, links = false,
             highlight = EntryHighlight(terms, androidx.compose.ui.text.SpanStyle()),
-            hashtags = ChannelHashtags(mapOf("dev" to "c")) {})
+            hashtags = ChannelHashtags(mapOf("dev" to "c")) { _, _ -> })
         assertTrue(text.text.startsWith("…"))
         assertEquals(listOf(text.text.lastIndexOf("#dev")), text.getLinkAnnotations(0, text.length).map { it.start })
     }
@@ -22,7 +22,7 @@ class ChannelLinkTextTest {
         val opened = mutableListOf<String>()
         val text = formatEntry("🙂 :cat: **（#開発）** #不存在 #DEV [#開発](https://example.org) `#開発`",
             emoji = setOf(":cat:"), links = false,
-            hashtags = ChannelHashtags(mapOf("開発" to "c", "dev" to "d")) { opened += it })
+            hashtags = ChannelHashtags(mapOf("開発" to "c", "dev" to "d")) { _, id -> opened += id })
         val link = text.getLinkAnnotations(0, text.length).single()
         assertEquals(text.text.indexOf("#開発"), link.start)
         assertEquals("#開発", text.text.substring(link.start, link.end))

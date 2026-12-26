@@ -110,7 +110,7 @@ internal class EntryHighlight(val terms: List<String>, val style: SpanStyle)
 internal class EntryChannelLink(val label: String?, val messageIcon: Boolean, val open: () -> Unit)
 
 /** 会話一覧で同期した参加先を、本文の #名前 から開く。 */
-class ChannelHashtags(val ids: Map<String, String>, val open: (String) -> Unit)
+class ChannelHashtags(val ids: Map<String, String>, val open: (name: String, id: String) -> Unit)
 val LocalChannelHashtags = staticCompositionLocalOf<ChannelHashtags?> { null }
 val LocalMentionProfiles = staticCompositionLocalOf<Map<String, Row>> { emptyMap() }
 val LocalMentionUsernames = staticCompositionLocalOf<Set<String>> { emptySet() }
@@ -392,10 +392,11 @@ private fun AnnotatedString.Builder.appendMfm(body: String, format: EntryFormat,
             }
             "hashtag" -> {
                 val hashtags = format.hashtags
-                val id = hashtags?.ids?.get(value.drop(1))
+                val name = value.drop(1)
+                val id = hashtags?.ids?.get(name)
                 if (id == null) appendHighlighted(value, format.mark)
                 else withLink(LinkAnnotation.Clickable(channelLinkTag, entryLinkStyles(format.linkColor)) {
-                    hashtags.open(id)
+                    hashtags.open(name, id)
                 }) { appendHighlighted(value, format.mark) }
             }
             else -> appendHighlighted(value, format.mark)

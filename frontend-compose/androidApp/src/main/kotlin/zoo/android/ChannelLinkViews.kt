@@ -16,6 +16,8 @@ import zoo.LinkedMessageKind
 import zoo.LinkedMessageState
 import zoo.Row
 import zoo.Session
+import kotlinx.coroutines.flow.StateFlow
+import zoo.android.ui.ChannelHashtags
 import zoo.android.ui.ChannelLinkBody
 import zoo.android.ui.ChannelLinkProvider
 import zoo.android.ui.ChannelLinkView
@@ -27,6 +29,22 @@ import zoo.messageExcerptNeedsWorkspaceEmoji
 import zoo.parseChannelLink
 import zoo.resolveChannelLink
 import zoo.text
+
+internal fun channelHashtags(
+    ids: Map<String, String>,
+    channels: StateFlow<List<Row>?>,
+    members: StateFlow<List<Row>?>,
+    userId: String,
+    open: (String) -> Unit,
+) = ChannelHashtags(ids) { name, id ->
+    // 再描画前のリンクでも、退出・名前変更・再接続を反映した現在の行で確認する。
+    val channel = channels.value?.firstOrNull { it.text("id") == id }
+    if (channel != null && channel.text("channel_name") == name && !channel.present("deleted_at") &&
+        !channel.isDmChannel() && members.value?.any {
+            it.text("user_id") == userId && it.text("channel_id") == id
+        } == true
+    ) open(id)
+}
 
 internal fun joinedChannelNames(channels: List<Row>, joined: Set<String>): Map<String, String> = buildMap {
     for (channel in channels) {
