@@ -14,6 +14,17 @@ data class DmDisplay(val title: String, val peer: Row?, val group: Boolean)
 
 private val directDmName = Regex("e?dm:([^:]+):([^:]+)", RegexOption.IGNORE_CASE)
 
+/** 同じ相手の旧 dm: と edm: が同期中に重なるときの一覧用。グループや他人同士の DM はまとめない。 */
+fun String.directDmPeer(userId: String): String? {
+    if (startsWith("dm:group:", ignoreCase = true)) return null
+    val (_, first, second) = directDmName.matchEntire(this)?.groupValues ?: return null
+    return when (userId) {
+        first -> second
+        second -> first
+        else -> null
+    }
+}
+
 /** 1 対 1 は参加情報が届く前でも内部名から相手を特定できる。グループは参加者か作成時の宛先を使う。 */
 fun dmDisplay(
     name: String, userId: String, users: Map<String, Row>, locale: String,

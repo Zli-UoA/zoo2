@@ -144,7 +144,7 @@ internal suspend fun receivePushAction(
             val row = json.parseToJsonElement(request("/api/channels/$channel", HttpMethod.Get)).jsonObject
             errorKey = "e2ee.sendUnavailable"
             check(row.text("id") == channel)
-            if (row.flag("encrypted") || row.text("channel_name").startsWith("edm:", ignoreCase = true)) {
+            if (row.indicatesEncryption()) {
                 withContext(NonCancellable) {
                     if (session != null) session.rememberEncryptedChannel(channel)
                     else withContext(Dispatchers.IO) {

@@ -40,8 +40,9 @@ class QuoteNavigationTest {
     @Test
     fun quoteOnlyOriginalStaysOpenWhenTheSourceStillGrantsAccess() = runTest {
         val originalId = "https://social.example/notes/original"
-        val original = obj("id" to originalId, "remote" to true, "visibility" to "public", "content" to "Original")
-        val source = obj("id" to "source", "visibility" to "public",
+        val original = obj("id" to originalId, "remote" to true, "apub" to true, "visibility" to "public", "content" to "Original")
+        val comment = "手書きのリンク\n\n<$originalId>"
+        val source = obj("id" to "source", "visibility" to "public", "user_id" to "me", "content" to comment,
             "quote" to obj("uri" to originalId, "post" to original))
         val requests = mutableListOf<String>()
         var threadAvailable = false
@@ -144,8 +145,12 @@ class QuoteNavigationTest {
             state.dispatch(AndroidUiAction.OpenPost("source"),
                 AndroidScreen.Home(listOf(entry)), null, emptyList(), null, null) {}
             val localPost = state.postDetailEntries(emptyMap()).single()
-            state.dispatch(AndroidUiAction.OpenPostOriginal,
-                AndroidScreen.Post(localPost, emptyList(), InputState()), null, emptyList(), null, null) {}
+            val localScreen = AndroidScreen.Post(localPost, emptyList(), InputState())
+            state.dispatch(AndroidUiAction.ActOnEntry(localPost, EntryOperation.Edit),
+                localScreen, null, emptyList(), null, null) {}
+            assertEquals(comment, state.editDraft)
+            state.finishEditing()
+            state.dispatch(AndroidUiAction.OpenPostOriginal, localScreen, null, emptyList(), null, null) {}
             val localIntent = assertNotNull(shadowOf(activity).nextStartedActivity)
             assertEquals(Intent.ACTION_VIEW, localIntent.action)
             assertEquals("https://zoo.test/home/posts/source", localIntent.dataString)

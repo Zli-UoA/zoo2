@@ -8,6 +8,37 @@ import zoo.text
 
 class NavigationHistoryTest {
     @Test
+    fun returningFromSettingsKeepsTheLatestRequestOnlyForTheOriginalHistoryEntry() {
+        val path = "/channels/team?message=old&open=1"
+        val history = NavigationHistory("/")
+        val visit = history.navigate(path).unreadVisit()
+        val linkedMessage = focusMessageId(path)
+        assertEquals("old" to "message=old&open=1", visit.liveFocus(path, linkedMessage))
+        visit.id = "jump"
+        visit.returnToLatest()
+        val (message, request) = visit.liveFocus(path, linkedMessage)
+        assertNull(message)
+        assertNotNull(request)
+        assertEquals(visit.latestRequest, request)
+
+        history.navigate("/settings")
+        val restored = assertNotNull(history.back())
+        assertEquals(null to request, restored.unreadVisit().liveFocus(restored.path, linkedMessage))
+
+        history.navigate("/settings")
+        val reopened = history.navigate(path)
+        assertEquals("old" to "message=old&open=1", reopened.unreadVisit().liveFocus(reopened.path, linkedMessage))
+    }
+
+    @Test
+    fun reopeningAfterActivityRecreationDoesNotReuseThePreviousUnreadVisit() {
+        val first = NavigationHistory("/").apply { navigate("/channels/team") }
+        val restored = NavigationHistory.Saver.restore(listOf("/"))!!
+        restored.navigate("/channels/team")
+        assertNotEquals(first.visitId, restored.visitId)
+    }
+
+    @Test
     fun notificationOpensAHiddenTabOverTheCustomRoot() {
         val tabs = NavigationTabs(start = TopPage.Bubble).toggle(TopPage.Channels, true)
         val history = NavigationHistory(tabs.initial(true).path())

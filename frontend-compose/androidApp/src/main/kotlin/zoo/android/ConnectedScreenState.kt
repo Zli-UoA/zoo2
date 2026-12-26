@@ -22,6 +22,7 @@ import kotlinx.serialization.json.contentOrNull
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.jsonObject
+import kotlinx.serialization.json.jsonPrimitive
 import zoo.*
 import zoo.android.ui.*
 import zoo.phone.CallAudioProcessing
@@ -179,15 +180,21 @@ internal class ConnectedScreenState(
         val (channels, members) = withTimeoutOrNull(10_000) {
             combine(rooms, membership, ::Pair).first { (channels, members) -> channels != null && members != null }
         } ?: return app.t("android.share.destinationUnverified")
-        val channel = channels.orEmpty().firstOrNull { it.text("id") == channelId }
-        if (channel == null || !channel.allowsPosting(app.config.userId, app.config.isAdmin) ||
-            !shareChannelAvailable(channel, members.orEmpty(), app.config.userId)) {
+        fun available(rows: List<Row>?, memberships: List<Row>?): Row? {
+            val channel = rows?.firstOrNull { it.text("id") == channelId } ?: return null
+            val user = app.config.userId
+            if (!channel.allowsPosting(user, app.config.isAdmin) ||
+                !shareChannelAvailable(channel, memberships.orEmpty(), user)) return null
+            val known = rows + pendingDms.values
+            val encrypted = encryptedDmsByPeer(known, user, app.encryptedChannelIds(known))
+            return channel.takeUnless { it.supersededDm(user, encrypted) }
+        }
+        val channel = available(channels, members)
+        if (channel == null) {
             return app.t("android.share.destinationUnavailable")
         }
         return receiveShare(share, channelId, channel) {
-            directValid?.invoke() != false &&
-                rooms.value?.firstOrNull { it.text("id") == channelId } == channel &&
-                shareChannelAvailable(channel, membership.value.orEmpty(), app.config.userId)
+            directValid?.invoke() != false && available(rooms.value, membership.value) == channel
         }
     }
 
@@ -201,7 +208,7 @@ internal class ConnectedScreenState(
             if (share.files.isNotEmpty()) {
                 val records = app.encryptionRecords().first { it != EncryptionRecords.Loading }
                 if (records != EncryptionRecords.Loaded) return app.t("common.writeError")
-                if (confirmed.flag("encrypted")) app.rememberEncryptedChannel(channelId)
+                if (confirmed.indicatesEncryption()) app.rememberEncryptedChannel(channelId)
             }
         }
         val files = if (share.files.isEmpty()) null else platform.registerFiles(share.files)
@@ -331,7 +338,7 @@ internal class ConnectedScreenState(
         set(value) {
             if (currentOverlay != value) {
                 feedScreenRevision++
-                if (value != "dm") confirmingEncryptDm = null
+                confirmingEncryptDm = null
             }
             currentOverlay = value
         }
@@ -356,7 +363,7 @@ internal class ConnectedScreenState(
     private val pendingDms = mutableStateMapOf<DmSelection, Row>()
 
     /** DM を作る（あれば返る）か開く。一覧に届くまでの間も、同じ宛先なら同じ DM を使う。 */
-    private suspend fun openDm(selection: DmSelection) {
+    private suspend fun openDm(selection: DmSelection, expectedEncryptedId: String? = null) {
         // 作成を待つ間に別の画面へ移っていたら、DM の登録だけして移動しない（あとから選んだ画面を優先する）。
         val startedAt = navigation.current.path
         val startedOverlay = overlay
@@ -366,16 +373,17 @@ internal class ConnectedScreenState(
         } else {
             pendingDms[selection]
         }
-        val channel = cached ?: app.createDm(selection.members, selection.encrypted).also {
-            // 一覧に届く前に開いた DM でも、下書きを端末に保存しない（開く前に登録する）。
-            it.text("id").takeIf(String::isNotBlank)?.let(memoryOnlyDraftChannels::add)
-            if (selection.members.size == 1 && it.flag("encrypted")) {
-                pendingDms.remove(DmSelection(selection.members, false))
-                pendingDms[DmSelection(selection.members, true)] = it
-            } else {
-                pendingDms[selection] = it
+        val channel = cached?.takeIf { expectedEncryptedId == null || it.text("id") == expectedEncryptedId && it.flag("encrypted") }
+            ?: app.createDm(selection.members, selection.encrypted, expectedEncryptedId).also {
+                // 一覧に届く前に開いた DM でも、下書きを端末に保存しない（開く前に登録する）。
+                it.text("id").takeIf(String::isNotBlank)?.let(memoryOnlyDraftChannels::add)
+                if (selection.members.size == 1 && it.flag("encrypted")) {
+                    pendingDms.remove(DmSelection(selection.members, false))
+                    pendingDms[DmSelection(selection.members, true)] = it
+                } else {
+                    pendingDms[selection] = it
+                }
             }
-        }
         if (navigation.current.path != startedAt || overlay != startedOverlay) return
         overlay = null
         navigation.navigate("/channels/${channel.text("id").encodeURLParameter()}")
@@ -405,11 +413,32 @@ internal class ConnectedScreenState(
     var dmTargets by mutableStateOf<Set<String>>(emptySet())
         private set
     var encryptedDm by mutableStateOf(false)
-    var confirmingEncryptDm by mutableStateOf<Set<String>?>(null)
+    sealed interface DmConfirmation {
+        data class Create(val targets: Set<String>) : DmConfirmation
+        data class Existing(val id: String) : DmConfirmation
+    }
+    var confirmingEncryptDm by mutableStateOf<DmConfirmation?>(null)
 
-    /** 既存の平文 1 対 1 DM を暗号化に切り替える確認のあとに DM を開く。 */
+    fun dmEncryptionOption(users: Map<String, Row>): Boolean? =
+        encryptedDm.takeIf { dmTargets.all { id -> id == app.config.userId || users[id]?.flag("is_bot") == false } }
+
+    fun canEncryptDm(channel: Row, members: List<Row>, users: Map<String, Row>): Boolean {
+        if (!channel.isDmChannel() || channel.indicatesEncryption() || channel.present("archive_at")) return false
+        val me = app.config.userId
+        val peer = channel.text("channel_name").directDmPeer(me)
+        if (peer != null) return peer == me || users[peer]?.flag("is_bot") == false
+        val others = members.map { it.text("user_id") }.filterNot { it == me }
+        return others.isNotEmpty() && others.all { users[it]?.flag("is_bot") == false }
+    }
+
+    fun selectedEncryptedDmId(channels: List<Row>): String? = dmTargets.singleOrNull()?.let {
+        // 履歴だけの保留は平文送信を止めるが、作成画面から同じ DM を開き直すことは許す。
+        encryptedDmsByPeer(channels + pendingDms.values, app.config.userId)[it]
+    }
+
+    /** 作成は選択した相手、会話設定からの切り替えは確認時の ID に固定する。 */
     fun confirmEncryptDm() {
-        val targets = confirmingEncryptDm ?: return
+        val confirmation = confirmingEncryptDm ?: return
         if (saving) return
         if (!platform.env.online) {
             app.toast = app.t("common.errors.network")
@@ -419,7 +448,30 @@ internal class ConnectedScreenState(
         request {
             saving = true
             try {
-                openDm(DmSelection(targets, true))
+                when (confirmation) {
+                    is DmConfirmation.Create -> openDm(DmSelection(confirmation.targets, true))
+                    is DmConfirmation.Existing -> {
+                        if (overlay != "channel-settings" || navigation.channelId != confirmation.id) return@request
+                        try {
+                            app.encryptDm(confirmation.id)
+                        } catch (failure: ApiException) {
+                            val blocker = failure.body?.array("blockers")?.firstOrNull()?.jsonPrimitive?.content
+                            app.toast = when {
+                                failure.body?.text("code") == "E2EE_DISABLED" -> app.t("e2ee.errors.disabled")
+                                blocker in setOf("apps", "webhooks", "encrypted_dm") -> app.t("e2ee.convert.blockers.$blocker")
+                                blocker == "channel_notes" -> app.t("notes.tab") + " — " + app.t("common.errors.conflict")
+                                failure.status == 409 -> app.t("common.errors.conflict")
+                                failure.status == 403 -> app.t("common.errors.forbidden")
+                                else -> throw failure
+                            }
+                            return@request
+                        }
+                        if (overlay == "channel-settings" && navigation.channelId == confirmation.id) {
+                            overlay = null
+                            app.toast = app.t("e2ee.convert.success")
+                        }
+                    }
+                }
             } finally { saving = false }
         }
     }
@@ -606,11 +658,14 @@ internal class ConnectedScreenState(
     val postSettingsReady get() = savedPostSettings != null
     private val postSettingsKey = homePreferenceKey(app, "zoo-home-post-settings:v1:")
 
+    private fun visibilityForDraft(value: String): String =
+        PostAudience.optionsForQuote(quoteDraft?.postHeader?.audience)
+            .firstOrNull { it.apiValue == value }?.apiValue ?: PostAudience.Unlisted.apiValue
+
     suspend fun restorePostSettings() {
         if (postSettingsReady) return
         val saved = parseHomePostSettings(readHomePreference(app, postSettingsKey), defaultApub = false)
-        postVisibility = if (quoteDraft?.postHeader?.audience == PostAudience.Unlisted &&
-            saved.text("visibility") == "public") "unlisted" else saved.text("visibility")
+        postVisibility = visibilityForDraft(saved.text("visibility"))
         federatePost = saved.flag("apub")
         postChannelId = saved.text("channel_id").takeIf(String::isNotEmpty)
         savedPostSettings = saved
@@ -730,7 +785,7 @@ internal class ConnectedScreenState(
         channels.forEach { row ->
             val id = row.text("id")
             if (id.isBlank()) return@forEach
-            if (id in encrypted || row.flag("is_dm")) memoryOnlyDraftChannels.add(id)
+            if (id in encrypted || row.isDmChannel()) memoryOnlyDraftChannels.add(id)
             if (id in memoryOnlyDraftChannels && purgedDraftChannels.add(id)) purge += id
         }
         // 端末の保存値は、消すチャンネルをまとめて 1 回だけ走査する。
@@ -756,7 +811,7 @@ internal class ConnectedScreenState(
         synced.forEach { row ->
             val id = row.text("id")
             if (id.isBlank()) return@forEach
-            if (id in encrypted || row.flag("is_dm")) {
+            if (id in encrypted || row.isDmChannel()) {
                 // 平文と確認したあとに暗号化されたチャンネルも、以後は端末に書かない。
                 confirmedPlainChannels.remove(id)
                 memoryOnlyDraftChannels.add(id)
@@ -1079,7 +1134,7 @@ internal class ConnectedScreenState(
 
     /** 同期済みの一覧で確かめた送信先へ、起動中に送った本文を送る。 */
     internal suspend fun sendRestored(send: StartupAction.Send, channel: Row) {
-        if (channel.flag("encrypted")) app.rememberEncryptedChannel(send.channelId)
+        if (channel.indicatesEncryption()) app.rememberEncryptedChannel(send.channelId)
         val job = queueSend(false, send.channelId, send.channelId, channel.flag("is_nsfw"), restoredSend = send)
         if (job == null) restoreUnsentMessage(send) else job.join()
     }
@@ -1138,7 +1193,7 @@ internal class ConnectedScreenState(
             }
             EntryOperation.QuoteRenote -> if (post && action.item.canQuoteRenote) {
                 quoteDraft = action.item
-                if (action.item.postHeader?.audience == PostAudience.Unlisted && postVisibility in setOf("public", "local")) postVisibility = "unlisted"
+                postVisibility = visibilityForDraft(postVisibility)
                 overlay = "new-post"
             }
             EntryOperation.Repost -> if (post && action.item.canRepost) changeEntry(action) {
@@ -1570,11 +1625,12 @@ internal class ConnectedScreenState(
     fun channelSections(
         channels: List<Row>, users: Map<String, Row>, members: List<Row>, includeSelfDmRow: Boolean = false,
         mentions: Map<String, Int> = emptyMap(),
+        eligible: (Row) -> Boolean = { true },
     ): List<ChannelSection> {
         val threads = joinedThreads.byChannel()
         return channelSections(channels, users, members, app.config.userId, app.env.locale, app.config.apiBaseUrl, pins,
             hasUnread = { app.channelReadPositions[it]?.hasUnread == true },
-            includeSelfDmRow = includeSelfDmRow, mentions = mentions,
+            includeSelfDmRow = includeSelfDmRow, mentions = mentions, encryptedIds = app.encryptedChannelIds(channels), eligible = eligible,
             threads = { id ->
                 threads[id].orEmpty().map {
                     ChannelThreadItem(it.id, it.content.lineSequence().firstOrNull { line -> line.isNotBlank() }?.trim()
@@ -1767,11 +1823,16 @@ internal class ConnectedScreenState(
         }
     }
 
-    fun channelSettings(channel: Row, member: Boolean, encrypted: Boolean, notificationLevel: String?): List<SettingsGroup> {
+    fun channelSettings(channel: Row, member: Boolean, encrypted: Boolean, notificationLevel: String?,
+        members: List<Row>, users: Map<String, Row>): List<SettingsGroup> {
         val archived = channel.present("archive_at")
         val entries = buildList {
             if (channel.text("description").isNotBlank()) add(SettingsEntry.Information("description", channel.text("description")))
             if (encrypted) add(SettingsEntry.Information("encrypted", app.t("channelLink.encryptedChannel")))
+            // 送信前に保存した履歴は平文を防ぐ。応答を失ったときは同じ ID で再試行できる。
+            if (member && canEncryptDm(channel, members, users)) {
+                add(SettingsEntry.Destination("encrypt-dm", app.t("e2ee.convert.actionDm")))
+            }
             add(SettingsEntry.Destination("members", app.t("members.title")))
             if (member && !archived) {
                 val pinned = channel.text("id") in pins
@@ -2171,17 +2232,20 @@ internal class ConnectedScreenState(
                     if (publicUrl(url) != null) platform.action("open:$url")
                 }
                 action.id == "profile-follow" -> toggleProfileFollow()
+                action.id == "encrypt-dm" && overlay == "channel-settings" && channel?.isDmChannel() == true &&
+                    !channel.present("archive_at") && !channel.indicatesEncryption() && !saving -> {
+                    confirmingEncryptDm = DmConfirmation.Existing(channelId)
+                }
                 action.id == "submit-dm" && dmTargets.isNotEmpty() && !saving -> {
-                    val knownChannels = app.repo.channels.rows.value + pendingDms.values
-                    if (encryptedDm && dmTargets.size == 1 &&
-                        !hasExistingEncryptedOneToOneDm(knownChannels, app.config.userId, dmTargets.single())) {
-                        confirmingEncryptDm = dmTargets
+                    val expectedId = (screen as? AndroidScreen.Directory)?.encryptedDmId
+                        ?: selectedEncryptedDmId(app.repo.channels.rows.value)
+                    val selection = DmSelection(dmTargets, encryptedDm && expectedId == null)
+                    if (selection.encrypted && selection.members.size == 1) {
+                        confirmingEncryptDm = DmConfirmation.Create(selection.members)
                     } else {
                         request {
                             saving = true
-                            try {
-                                openDm(DmSelection(dmTargets, encryptedDm))
-                            } finally { saving = false }
+                            try { openDm(selection, expectedId) } finally { saving = false }
                         }
                     }
                 }
@@ -2359,7 +2423,7 @@ internal class ConnectedScreenState(
                 app.repo.messages(channelId).loadOlder(navigation.thread?.let(PageScope::Replies) ?: PageScope.Main)
             }
             is AndroidUiAction.SelectPostVisibility -> if (postSettingsReady &&
-                (quoteDraft?.postHeader?.audience != PostAudience.Unlisted || action.id !in setOf("public", "local"))) {
+                visibilityForDraft(action.id) == action.id) {
                 postVisibility = action.id
                 if (postVisibility == "followers") postChannelId = null
             }
@@ -2693,7 +2757,8 @@ internal class ConnectedScreenState(
             media = preview.media.map { it.copy(localImage = localImages[it.key]) },
             quote = quoted?.let {
                 TimelineQuote("", it.id, it.author, it.body, it.media, it.emoji, avatar = it.avatar,
-                    local = true, handle = it.postHeader?.handle, authorEmojis = it.postHeader?.authorEmojis.orEmpty())
+                    local = true, handle = it.postHeader?.handle, authorEmojis = it.postHeader?.authorEmojis.orEmpty(),
+                    dateTime = it.postHeader?.dateTime.orEmpty())
             },
         )
         val releaseSubmission = files?.takeIf { sent.isNotEmpty() }?.retainForSubmission()
