@@ -66,7 +66,7 @@ struct HomeView: View {
             .scrollTargetLayout()
         }
         .sheet(item: $profilePost) { post in
-            RemoteProfileSheet(post: post, workspace: workspace)
+            RemoteProfileSheet(post: post, workspace: workspace).id(post.user_id)
         }
         .scrollPosition($position)
         .onScrollTargetVisibilityChange(idType: String.self, threshold: 0.01) { ids in
@@ -157,11 +157,30 @@ struct HomeView: View {
     private var visibleIDsFallback: [String] { store.visibleEntryIDs }
 }
 
+/// シートごとに一度だけ取得する。取得は SwiftUI の task 内で待ち、閉じたときのキャンセルを通信に伝える。
+@Observable @MainActor
+final class RemoteProfileLoader {
+    private(set) var account: RemoteAccount?
+    private(set) var failed = false
+    private var loading = false
+
+    func load(_ fetch: @MainActor () async throws -> RemoteAccount) async {
+        guard !Task.isCancelled, !loading, account == nil, !failed else { return }
+        loading = true
+        defer { loading = false }
+        do {
+            let result = try await fetch()
+            if !Task.isCancelled { account = result }
+        } catch {
+            if !Task.isCancelled { failed = true }
+        }
+    }
+}
+
 private struct RemoteProfileSheet: View {
     let post: HomePost
     let workspace: WorkspaceStore
-    @State private var account: RemoteAccount?
-    @State private var failed = false
+    @State private var profile = RemoteProfileLoader()
     @State private var renderState = MessageRenderState()
     @Environment(\.dismiss) private var dismiss
 
@@ -169,7 +188,7 @@ private struct RemoteProfileSheet: View {
         NavigationStack {
             ScrollView {
                 VStack(alignment: .leading, spacing: AppDesign.spacing) {
-                    if let account {
+                    if let account = profile.account {
                         HomeDisplayName(name: account.display_name.isEmpty ? account.user_name : account.display_name,
                                         emojis: account.emojis, server: workspace.client.serverURL)
                             .font(.headline)
@@ -181,7 +200,7 @@ private struct RemoteProfileSheet: View {
                                                workspace: workspace, renderState: renderState, isVisible: true,
                                                showsLinkPreviews: false, remoteHost: post.remoteHost)
                         }
-                    } else if failed {
+                    } else if profile.failed {
                         Text("プロフィールを読み込めませんでした")
                     } else {
                         ProgressView()
@@ -194,12 +213,7 @@ private struct RemoteProfileSheet: View {
             .navigationBarTitleDisplayMode(.inline)
             .toolbar { Button("閉じる") { dismiss() } }
             .task(id: post.user_id) {
-                do {
-                    let result = try await workspace.client.remoteAccount(actor: post.user_id)
-                    if !Task.isCancelled { account = result }
-                } catch {
-                    if !Task.isCancelled { failed = true }
-                }
+                await profile.load { try await workspace.client.remoteAccount(actor: post.user_id) }
             }
         }
     }

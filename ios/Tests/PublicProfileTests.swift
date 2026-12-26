@@ -5,6 +5,43 @@ import Testing
 @MainActor
 @Suite("公開プロフィール")
 struct PublicProfileTests {
+    @Test("シートの再描画では取得を重ねず、閉じた後の応答は表示しない", arguments: [true, false])
+    func remoteProfileLifetime(dismiss: Bool) async throws {
+        let loader = RemoteProfileLoader()
+        let started = AsyncStream<Void>.makeStream()
+        let response = AsyncStream<Void>.makeStream()
+        defer { started.continuation.finish(); response.continuation.finish() }
+        var requests = 0
+        var cancelled = false
+        @MainActor func fetch() async -> RemoteAccount {
+            requests += 1
+            started.continuation.yield(())
+            for await _ in response.stream { break }
+            cancelled = Task.isCancelled
+            return RemoteAccount(id: "https://peer.example/u", user_name: "alice",
+                                 display_name: "Alice", summary: "@bob", emojis: [])
+        }
+        let presentation = Task { await loader.load(fetch) }
+        for await _ in started.stream { break }
+        await loader.load {
+            Issue.record("応答待ちの再描画で取得が重複した")
+            throw ZooError.invalidResponse
+        }
+        #expect(loader.account == nil)
+        if dismiss { presentation.cancel() }
+        response.continuation.finish()
+        await presentation.value
+        #expect(cancelled == dismiss)
+        #expect(!loader.failed)
+        if dismiss {
+            #expect(loader.account == nil)
+        } else {
+            await loader.load(fetch)
+            #expect(loader.account?.summary == "@bob")
+        }
+        #expect(requests == 1)
+    }
+
     @Test("リモートプロフィールの表示名と自己紹介で同じプロキシ画像を使う")
     func remoteProfile() async throws {
         let harness = try ChatHarness()
