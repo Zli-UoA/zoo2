@@ -2401,7 +2401,7 @@
     },
     "channel": {
       "unarchive": "アーカイブを解除",
-      "editInformation": "チャンネル情報の編集",
+      "information": "チャンネル情報",
       "notifyAllPosts": "すべての投稿",
       "notifyMentionsOnly": "メンション以外を通知しない",
       "openSettings": "チャンネル設定を開く",
@@ -2410,7 +2410,6 @@
       "closeQuickPanel": "チャンネルメニューを閉じる",
       "settingsAndDetails": "設定と詳細",
       "publicChannel": "公開チャンネル",
-      "overview": "概要",
       "topic": "トピック",
       "viewMembers": "メンバー一覧",
       "personalSettings": "自分の設定",

@@ -382,6 +382,7 @@ sealed interface AndroidScreen {
         val notice: String? = null,
         /** レールで選ぶ親のタブ。公開プロフィールの編集は設定から開くので [TopPage.Settings]。 */
         val parent: TopPage = TopPage.Channels,
+        val channelDetails: SettingsGroup? = null,
     ) : AndroidScreen
     data class Directory(
         val title: String, val query: String, val results: List<SelectionItem>,
@@ -1069,7 +1070,7 @@ private fun RenderAndroidScreen(
         allowRail = !LocalConversationWindow.current && screen !is AndroidScreen.Call && screen !is AndroidScreen.SignIn,
         tintedHeader = screen !is AndroidScreen.Profile && screen !is AndroidScreen.Call,
         settingsSurface = screen is AndroidScreen.Settings || screen is AndroidScreen.SettingsDetail ||
-            screen is AndroidScreen.ChannelSettings || (screen is AndroidScreen.EditChannel && screen.parent == TopPage.Settings),
+            screen is AndroidScreen.ChannelSettings || (screen is AndroidScreen.EditChannel && (screen.parent == TopPage.Settings || screen.channelDetails != null)),
         homeHeader = homeHeader.takeIf { screen is AndroidScreen.Home }, screen = body)
 }
 

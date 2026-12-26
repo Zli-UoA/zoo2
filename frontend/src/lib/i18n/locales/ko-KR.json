@@ -2401,7 +2401,7 @@
     },
     "channel": {
       "unarchive": "보관 해제",
-      "editInformation": "채널 정보 편집",
+      "information": "채널 정보",
       "notifyAllPosts": "모든 게시물",
       "notifyMentionsOnly": "멘션만 알림",
       "openSettings": "채널 설정 열기",
@@ -2410,7 +2410,6 @@
       "closeQuickPanel": "채널 메뉴 닫기",
       "settingsAndDetails": "설정 및 세부 정보",
       "publicChannel": "공개 채널",
-      "overview": "개요",
       "topic": "주제",
       "viewMembers": "모든 멤버 보기",
       "personalSettings": "내 설정",

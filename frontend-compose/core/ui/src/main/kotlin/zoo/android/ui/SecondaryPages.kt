@@ -294,7 +294,7 @@ internal fun ChannelEditorPage(
     dispatch: (AndroidUiAction) -> Unit,
 ) {
     val back = { dispatch(AndroidUiAction.Back) }
-    if (screen.parent == TopPage.Settings) {
+    if (screen.parent == TopPage.Settings || screen.channelDetails != null) {
         SettingsFrame(screen.title, colors, back) { ChannelEditorContent(screen, colors, dispatch) }
     } else {
         PageHeader(screen.title, colors, onBack = back)
@@ -330,6 +330,9 @@ private fun ChannelEditorContent(
                 dispatch(AndroidUiAction.ChannelDescriptionChanged(it))
             }
         }
+        screen.channelDetails?.let { details ->
+            SettingsGroupColumn(details, colors, open = {}, toggle = { id, _ -> dispatch(AndroidUiAction.OpenSetting(id)) })
+        }
         screen.saveError?.let { Text(it, color = colors.unread, fontSize = 14.sp) }
         screen.notice?.let { Text(it, Modifier.testTag("editor-notice"), color = colors.secondary, fontSize = 13.sp) }
         val options = listOf(
@@ -352,7 +355,7 @@ private fun ChannelEditorContent(
             }
         }
         Spacer(Modifier.weight(1f))
-        Box(Modifier.fillMaxWidth(), contentAlignment = Alignment.CenterEnd) {
+        Box(Modifier.fillMaxWidth(), contentAlignment = if (screen.channelDetails != null) Alignment.Center else Alignment.CenterEnd) {
             TextAction(screen.submitLabel, colors, screen.canSubmit,
                 icon = if (screen.creating) UiIcon.Add else UiIcon.Save) { dispatch(AndroidUiAction.SubmitChannel) }
         }

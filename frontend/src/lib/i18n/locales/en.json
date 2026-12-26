@@ -2401,7 +2401,7 @@
     },
     "channel": {
       "unarchive": "Unarchive",
-      "editInformation": "Edit channel information",
+      "information": "Channel information",
       "notifyAllPosts": "All posts",
       "notifyMentionsOnly": "Only notify for mentions",
       "openSettings": "Open channel settings",
@@ -2410,7 +2410,6 @@
       "closeQuickPanel": "Close channel menu",
       "settingsAndDetails": "Settings and details",
       "publicChannel": "Public channel",
-      "overview": "Overview",
       "topic": "Topic",
       "viewMembers": "View all members",
       "personalSettings": "My settings",

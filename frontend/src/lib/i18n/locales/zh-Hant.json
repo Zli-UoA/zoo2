@@ -2401,7 +2401,7 @@
     },
     "channel": {
       "unarchive": "取消封存",
-      "editInformation": "編輯頻道資訊",
+      "information": "頻道資訊",
       "notifyAllPosts": "所有貼文",
       "notifyMentionsOnly": "僅通知提及",
       "openSettings": "開啟頻道設定",
@@ -2410,7 +2410,6 @@
       "closeQuickPanel": "關閉頻道選單",
       "settingsAndDetails": "設定與詳細資料",
       "publicChannel": "公開頻道",
-      "overview": "總覽",
       "topic": "主題",
       "viewMembers": "查看所有成員",
       "personalSettings": "我的設定",

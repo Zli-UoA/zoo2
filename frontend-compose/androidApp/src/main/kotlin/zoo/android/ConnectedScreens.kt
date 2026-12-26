@@ -986,7 +986,7 @@ internal fun ConnectedScreens(
             state.overlay == "thread-members" -> state.overlay = "thread-settings"
             state.overlay == "thread-settings" -> state.overlay = null
             state.overlay == "members" -> state.overlay = state.memberReturnOverlay
-            state.overlay in setOf("rename", "archive", "unarchive") -> state.overlay = "channel-settings"
+            state.overlay in setOf("archive", "unarchive") -> state.overlay = "channel-settings"
             state.overlay == "add-member" -> state.overlay = "members".takeIf { state.memberReturnOverlay != null }
             state.overlay != null -> state.overlay = settingsParent(state.overlay)
             state.collapseInput(channelId, currentThread) -> Unit
@@ -1061,7 +1061,7 @@ internal fun ConnectedScreens(
     fun backPreview(): AndroidScreen? {
         val overlay = state.overlay
         if (overlay in setOf("post", "profile") && !state.returnsToBaseScreen) return null
-        if (overlay in setOf("thread-members", "members", "rename", "add-member", "edit-entry")) return null
+        if (overlay in setOf("thread-members", "members", "channel-info", "add-member", "edit-entry")) return null
         if (currentThread != null && (overlay != null || channel == null)) return null
         if (channel != null && (currentThread != null || overlay != null)) {
             if (!canPreviewLiveConversation(focusWindow?.scope, unreadVisit.id != null)) return null
@@ -1153,15 +1153,13 @@ internal fun ConnectedScreens(
             },
             parent = TopPage.Settings,
         )
-        state.overlay == "create" || state.overlay == "rename" -> AndroidScreen.EditChannel(
-            if (state.overlay == "create") session.t("channels.createTitle") else session.t("channels.editTitle"),
-            state.channelName, state.channelDescription,
-            if (state.overlay == "create") session.t("android.channel.create") else session.t("common.save"),
-            env.online && state.channelName.isNotBlank() && !state.saving, creating = state.overlay == "create",
-            privateChannel = state.channelPrivate.takeUnless { state.overlay == "rename" && encrypted },
-            saveError = state.channelSaveError,
-            sensitive = state.channelSensitive,
-            encrypted = state.channelEncrypted.takeIf { state.overlay == "create" && state.channelPrivate },
+        state.overlay == "channel-info" && channel != null ->
+            state.channelInformation(channel, conversationTitle, encrypted, env.online)
+        state.overlay == "create" -> AndroidScreen.EditChannel(
+            session.t("channels.createTitle"), state.channelName, state.channelDescription, session.t("android.channel.create"),
+            env.online && state.channelName.isNotBlank() && !state.saving, creating = true,
+            privateChannel = state.channelPrivate, saveError = state.channelSaveError,
+            sensitive = state.channelSensitive, encrypted = state.channelEncrypted.takeIf { state.channelPrivate },
         )
         state.overlay in setOf("channel-settings", "channel-notifications", "channel-notification-settings", "archive", "unarchive") && channel != null -> {
             val notificationsOnly = state.overlay in setOf("channel-notifications", "channel-notification-settings")

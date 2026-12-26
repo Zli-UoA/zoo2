@@ -2401,7 +2401,7 @@
     },
     "channel": {
       "unarchive": "取消归档",
-      "editInformation": "编辑频道信息",
+      "information": "频道信息",
       "notifyAllPosts": "所有帖子",
       "notifyMentionsOnly": "仅通知提及",
       "openSettings": "打开频道设置",
@@ -2410,7 +2410,6 @@
       "closeQuickPanel": "关闭频道菜单",
       "settingsAndDetails": "设置与详情",
       "publicChannel": "公开频道",
-      "overview": "概览",
       "topic": "主题",
       "viewMembers": "查看所有成员",
       "personalSettings": "我的设置",

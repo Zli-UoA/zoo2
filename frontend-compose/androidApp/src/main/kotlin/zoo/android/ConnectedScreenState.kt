@@ -2024,6 +2024,33 @@ internal class ConnectedScreenState(
         )
     }
 
+    private fun canEditChannel(channel: Row) = !channel.isDmChannel() && !channel.present("archive_at") &&
+        canManage(channel, app.config.userId, app.canAdminister)
+
+    fun channelInformation(channel: Row, title: String, encrypted: Boolean, online: Boolean): AndroidScreen {
+        val heading = app.t("android.channel.information")
+        val editable = canEditChannel(channel)
+        val details = SettingsGroup("", buildList {
+            if (!editable) add(SettingsEntry.Information("name", app.t("android.channelEditor.name"), title))
+            channel.text("topic").takeIf(String::isNotBlank)?.let {
+                add(SettingsEntry.Information("topic", app.t("android.channel.topic"), it))
+            }
+            if (!editable) channel.text("description").takeIf(String::isNotBlank)?.let {
+                add(SettingsEntry.Information("description", app.t("android.channelEditor.description"), it))
+            }
+            if (editable && !encrypted) {
+                add(SettingsEntry.Toggle("channel-private", app.t("slackImport.private"), channelPrivate))
+            } else {
+                add(SettingsEntry.Information("visibility", channelVisibility(channel, encrypted).second))
+            }
+            if (channel.present("archive_at")) add(SettingsEntry.Information("archived", app.t("moderation.archived")))
+            if (editable) add(SettingsEntry.Toggle("channel-sensitive", app.t("android.channelEditor.sensitive"), channelSensitive))
+        })
+        if (!editable) return AndroidScreen.SettingsDetail(heading, listOf(details), TopPage.Channels, settingsId = "channel-info")
+        return AndroidScreen.EditChannel(heading, channelName, channelDescription, app.t("common.save"),
+            online && channelName.isNotBlank() && !saving, saveError = channelSaveError, channelDetails = details)
+    }
+
     fun channelSettings(
         channel: Row, member: Boolean, encrypted: Boolean, notificationLevel: String?,
         members: List<Row>, users: Map<String, Row>, memberCount: String? = null, notificationsOnly: Boolean = false,
@@ -2039,10 +2066,8 @@ internal class ConnectedScreenState(
 
         return listOf(
             SettingsGroup(app.t("moderation.manageChannel"), buildList {
-                if (manages && !archived) {
-                    add(SettingsEntry.Destination("rename", app.t("android.channel.editInformation"),
-                        categoryIcon = UiIcon.Create))
-                }
+                add(SettingsEntry.Destination("channel-info", app.t("android.channel.information"),
+                    categoryIcon = channelVisibility(channel, encrypted).first))
                 add(SettingsEntry.Destination("members", app.t("android.channel.viewMembers"), memberCount, UiIcon.Groups))
                 if (canEditMembers(channel)) {
                     add(SettingsEntry.Destination("add-member", app.t("members.addLabel"), categoryIcon = UiIcon.UserAdd))
@@ -2062,17 +2087,6 @@ internal class ConnectedScreenState(
                         notificationLevelLabel(notificationLevel), UiIcon.Bell))
                 }
                 channelPin(channel, member)?.let { add(it.copy(categoryIcon = UiIcon.Pin)) }
-            }),
-            SettingsGroup(app.t("android.channel.overview"), buildList {
-                val (_, visibility) = channelVisibility(channel, encrypted)
-                add(SettingsEntry.Information("visibility", visibility))
-                if (archived) add(SettingsEntry.Information("archived", app.t("moderation.archived")))
-                channel.text("topic").takeIf(String::isNotBlank)?.let {
-                    add(SettingsEntry.Information("topic", app.t("android.channel.topic"), it))
-                }
-                channel.text("description").takeIf(String::isNotBlank)?.let {
-                    add(SettingsEntry.Information("description", app.t("android.channelEditor.description"), it))
-                }
             }),
             SettingsGroup(app.t("android.channel.confirmActions"), buildList {
                 if (!dm && !archived && member) {
@@ -2564,14 +2578,14 @@ internal class ConnectedScreenState(
                         overlay = action.id
                     }
                 }
-                action.id == "rename" && channel != null && !channel.isDmChannel() -> {
+                action.id == "channel-info" && channel != null -> {
                     channelSaveError = null
                     channelName = channel.text("channel_name")
                     channelDescription = channel.text("description")
                     channelPrivate = channel.flag("is_private")
                     channelSensitive = channel.flag("is_nsfw")
                     channelEncrypted = app.isEncryptedChannel(channelId)
-                    overlay = "rename"
+                    overlay = "channel-info"
                 }
                 action.id == "join" && channel != null -> request {
                     app.api.request("/api/channels/${channelId.encodeURLParameter()}/${action.id}", "POST")
@@ -2610,9 +2624,12 @@ internal class ConnectedScreenState(
                 try {
                     val payload = obj("channel_name" to channelName.trim(), "description" to channelDescription,
                         "is_private" to channelPrivate, "is_nsfw" to channelSensitive)
-                    if (overlay == "rename" && channel != null) {
+                    if (overlay == "channel-info") {
+                        if (channel == null || !canEditChannel(channel)) return@request
                         app.repo.channels.write(app.api, "/api/channels/${channelId.encodeURLParameter()}", "PATCH", payload)
-                    } else app.createChannel(kotlinx.serialization.json.JsonObject(payload + ("encrypted" to JsonPrimitive(channelEncrypted))))
+                    } else if (overlay == "create") {
+                        app.createChannel(kotlinx.serialization.json.JsonObject(payload + ("encrypted" to JsonPrimitive(channelEncrypted))))
+                    } else return@request
                     overlay = null
                 } catch (e: CancellationException) { throw e }
                 catch (_: Exception) { channelSaveError = app.t("android.channelEditor.saveFailed") }
