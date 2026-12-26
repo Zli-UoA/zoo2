@@ -521,7 +521,6 @@ pub struct App {
     /// 直近の描画でタイムラインに出ていた最も新しいメッセージ (チャンネル, メッセージ)。
     /// 既読はここまでしか進めない。
     pub visible_bodies: HashSet<String>,
-    unread_notices: HashMap<String, (String, String)>,
     notice_since: HashMap<String, Instant>,
     notice_sent: HashSet<String>,
     notice_failed: HashSet<String>,
@@ -703,7 +702,6 @@ impl App {
             inner_scroll: 0,
             thread: None,
             visible_bodies: HashSet::new(),
-            unread_notices: HashMap::new(),
             notice_since: HashMap::new(),
             notice_sent: HashSet::new(),
             notice_failed: HashSet::new(),
@@ -1020,23 +1018,23 @@ impl App {
                         }
                     }
                 } else {
+                    if id == ShapeId::Notifications {
+                        if batch.reset {
+                            self.notice_sent.clear();
+                            self.notice_since.clear();
+                            self.notice_failed.clear();
+                        }
+                        for change in &batch.changes {
+                            if let electric::Change::Delete { key } = change
+                                && let Some(row) = self.store.notification_by_key(key)
+                            {
+                                self.notice_sent.remove(&row.id);
+                                self.notice_since.remove(&row.id);
+                                self.notice_failed.remove(&row.id);
+                            }
+                        }
+                    }
                     self.store.apply(&id, batch);
-                }
-                if id == ShapeId::Notifications {
-                    self.unread_notices = self
-                        .store
-                        .unread_notifications()
-                        .filter(|n| {
-                            n.user_id == self.me.id
-                                && n.notification_type != "missed_call"
-                                && !n.notification_type.starts_with("follow_")
-                        })
-                        .filter_map(|n| {
-                            Some((n.id.clone(), (n.channel_id.clone(), n.message_id.clone()?)))
-                        })
-                        .collect();
-                    self.notice_sent
-                        .retain(|id| self.unread_notices.contains_key(id));
                 }
                 if id == ShapeId::UserPinnedChannels && !self.pin_pending.is_empty() {
                     // 書き込みが成功した操作は、Shape に反映されたら Store の並びに任せる。
@@ -1064,7 +1062,15 @@ impl App {
             }
             ShapeEvent::Failed(id, err) => {
                 if id == ShapeId::Notifications {
-                    self.unread_notices.clear();
+                    self.store.apply(
+                        &id,
+                        Batch {
+                            reset: true,
+                            changes: vec![],
+                            up_to_date: false,
+                        },
+                    );
+                    self.notice_sent.clear();
                     self.notice_since.clear();
                 }
                 let mut notice = format!("同期を停止しました ({id:?}): {err}");
@@ -2182,17 +2188,28 @@ impl App {
         }
         // A failed write may retry on the next exposure, never on every redraw.
         self.notice_failed.retain(|id| {
-            self.unread_notices
-                .get(id)
-                .is_some_and(|(channel, message)| {
-                    Some(channel) == self.current.as_ref() && self.visible_bodies.contains(message)
-                })
+            self.store.notification(id).is_some_and(|row| {
+                Some(&row.channel_id) == self.current.as_ref()
+                    && row
+                        .message_id
+                        .as_ref()
+                        .is_some_and(|m| self.visible_bodies.contains(m))
+            })
         });
         let mut visible = HashMap::new();
         let mut ready = Vec::new();
-        for (id, (channel, message)) in &self.unread_notices {
-            if Some(channel) != self.current.as_ref()
-                || !self.visible_bodies.contains(message)
+        let Some(channel) = self.current.as_ref() else {
+            return;
+        };
+        for row in self
+            .visible_bodies
+            .iter()
+            .flat_map(|message| self.store.unread_for_message(channel, message))
+        {
+            let id = &row.id;
+            if row.user_id != self.me.id
+                || row.notification_type == "missed_call"
+                || row.notification_type.starts_with("follow_")
                 || self.notice_sent.contains(id)
                 || self.notice_failed.contains(id)
             {

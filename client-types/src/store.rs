@@ -37,6 +37,7 @@ pub struct Store {
     attachments: HashMap<String, HashMap<String, Attachment>>,
     notifications: HashMap<String, Notification>,
     notification_keys: HashMap<String, String>,
+    unread_by_message: HashMap<String, HashMap<String, HashSet<String>>>,
     call_invites: HashMap<String, CallInvite>,
     user_pinned_channels: HashMap<String, UserPinnedChannel>,
     synced: HashSet<ShapeId>,
@@ -110,12 +111,54 @@ impl Store {
                 batch.changes,
                 &mut invalid,
             ),
-            ShapeId::Notifications => apply_rows(
-                &mut self.notifications,
-                batch.reset,
-                batch.changes,
-                &mut invalid,
-            ),
+            ShapeId::Notifications => {
+                if batch.reset {
+                    self.notifications.clear();
+                    self.notification_keys.clear();
+                    self.unread_by_message.clear();
+                }
+                for change in batch.changes {
+                    let (key, next) = match change {
+                        Change::Upsert { key, row } => match Notification::from_row(&row) {
+                            Ok(row) => (key, Some(row)),
+                            Err(_) => {
+                                invalid += 1;
+                                continue;
+                            }
+                        },
+                        Change::Delete { key } => (key, None),
+                    };
+                    if let Some(old) = self.notifications.remove(&key) {
+                        self.notification_keys.remove(&old.id);
+                        if let Some(message) = old.message_id
+                            && let Some(messages) = self.unread_by_message.get_mut(&old.channel_id)
+                            && let Some(ids) = messages.get_mut(&message)
+                        {
+                            ids.remove(&old.id);
+                            if ids.is_empty() {
+                                messages.remove(&message);
+                            }
+                            if messages.is_empty() {
+                                self.unread_by_message.remove(&old.channel_id);
+                            }
+                        }
+                    }
+                    if let Some(row) = next {
+                        if !row.is_read
+                            && let Some(message) = &row.message_id
+                        {
+                            self.unread_by_message
+                                .entry(row.channel_id.clone())
+                                .or_default()
+                                .entry(message.clone())
+                                .or_default()
+                                .insert(row.id.clone());
+                        }
+                        self.notification_keys.insert(row.id.clone(), key.clone());
+                        self.notifications.insert(key, row);
+                    }
+                }
+            }
             ShapeId::CallInvites => apply_rows(
                 &mut self.call_invites,
                 batch.reset,
@@ -148,9 +191,6 @@ impl Store {
                     .iter()
                     .map(|(key, row)| ((row.channel_id.clone(), row.user_id.clone()), key.clone()))
                     .collect();
-            }
-            ShapeId::Notifications => {
-                self.notification_keys = index(&self.notifications, |n| &n.id)
             }
             _ => {}
         }
@@ -221,8 +261,21 @@ impl Store {
             .any(|pin| pin.channel_id == channel_id)
     }
 
-    pub fn unread_notifications(&self) -> impl Iterator<Item = &Notification> {
-        self.notifications.values().filter(|row| !row.is_read)
+    pub fn notification_by_key(&self, key: &str) -> Option<&Notification> {
+        self.notifications.get(key)
+    }
+
+    pub fn unread_for_message(
+        &self,
+        channel: &str,
+        message: &str,
+    ) -> impl Iterator<Item = &Notification> {
+        self.unread_by_message
+            .get(channel)
+            .and_then(|messages| messages.get(message))
+            .into_iter()
+            .flatten()
+            .filter_map(|id| self.notification(id))
     }
 
     /// 通知を新しい順に返す。
@@ -979,6 +1032,22 @@ mod tests {
         );
         assert!(store.notification("n1").is_none());
         assert!(store.notification("n2").is_some());
+        assert_eq!(store.unread_for_message("c1", "m1").count(), 1);
+        let mut moved = notification("n2");
+        if let Change::Upsert { row, .. } = &mut moved {
+            row.insert("message_id".into(), json!("m2"));
+        }
+        store.apply(&ShapeId::Notifications, batch(vec![moved]));
+        assert_eq!(store.unread_for_message("c1", "m1").count(), 0);
+        assert_eq!(store.unread_for_message("c1", "m2").count(), 1);
+        store.apply(
+            &ShapeId::Notifications,
+            Batch {
+                reset: true,
+                ..batch(vec![])
+            },
+        );
+        assert_eq!(store.unread_for_message("c1", "m2").count(), 0);
     }
 
     #[test]
