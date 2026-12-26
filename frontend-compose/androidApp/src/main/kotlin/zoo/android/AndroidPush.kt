@@ -536,7 +536,10 @@ internal fun showPushNotification(
                 val updated = Notification.Builder.recoverBuilder(context, existing.notification)
                     .reactionIcon(row, reaction)
                     // API 26 lets recovered extras override addExtras when the key already exists.
-                    .build().apply { extras.putString(REACTION_LABEL, reaction) }
+                    .build().apply {
+                        extras.putString(REACTION_LABEL, reaction)
+                        extras.putString(PUSH_LINE, "${notificationSender(row, reaction)}: ${extras.getCharSequence(Notification.EXTRA_TEXT)}")
+                    }
                 try {
                     manager.notify(tag, 0, updated)
                     android.os.Handler(android.os.Looper.getMainLooper()).post {
@@ -640,22 +643,24 @@ internal suspend fun enrichPushNotification(
     }
 }
 
-private const val PUSH_TITLE = "zoo.push.title"
-private const val PUSH_LINE = "zoo.push.line"
-private const val PUSH_KIND = "zoo.push.kind"
+internal const val PUSH_TITLE = "zoo.push.title"
+internal const val PUSH_LINE = "zoo.push.line"
+internal const val PUSH_KIND = "zoo.push.kind"
 
 // Reconstruct from OS-owned children after process death. Never copy actions or media to the summary.
 internal fun refreshPushSummary(
     context: Context, user: String, group: String, excluded: Set<String> = emptySet(),
     posted: Pair<String, Notification>? = null,
+    snapshot: List<android.service.notification.StatusBarNotification>? = null,
+    dismiss: PendingIntent? = null,
 ) {
     val prefix = "zoo:$user:"
     if (!group.startsWith(prefix)) return
     val tag = "${prefix}group:${group.removePrefix(prefix)}"
     val manager = context.getSystemService(NotificationManager::class.java)
-    val active = manager.activeNotifications.filter { it.id == 0 && it.notification.group == group }
+    val active = snapshot ?: manager.activeNotifications.filter { it.id == 0 && it.notification.group == group }
     val children = active.filter {
-        it.tag?.startsWith(prefix) == true && isCanonicalUuid(it.tag.removePrefix(prefix)) &&
+        it.tag?.startsWith(prefix) == true && !it.tag.removePrefix(prefix).contains(':') &&
             it.tag.removePrefix(prefix) !in excluded
     }.associate { it.tag to it.notification }.toMutableMap()
     // NotificationManager may not yet return the notification just posted.
@@ -673,6 +678,6 @@ internal fun refreshPushSummary(
     val row = obj("notification_type" to latest.extras.getString(PUSH_KIND))
     val summary = messageNotification(context, latest.channelId, row, summary = true)
         .setWhen(latest.`when`)
-        .conversationSummary(group, title, children.size, lines, latest.contentIntent).build()
+        .conversationSummary(group, title, children.size, lines, latest.contentIntent).setDeleteIntent(dismiss).build()
     try { manager.notify(tag, 0, summary) } catch (_: SecurityException) { }
 }

@@ -89,6 +89,29 @@ class AndroidNotificationsTest {
             "channel" to obj("channel_name" to channel), "message" to obj("content" to "body-$id")),
     )
 
+    @Test fun mixedSummaryKeepsPushChildrenWhenSynchronizedChildrenAreRead() = runTest {
+        val f = Fixture(backgroundScope, initialNotifications = null)
+        val binding = PushBinding(f.activity).bind("https://zoo.test", "me")
+        fun uuid() = java.util.UUID.randomUUID().toString()
+        val channel = uuid()
+        try {
+            val retained = List(2) {
+                val id = uuid()
+                showPushNotification(f.activity, mapOf("binding" to binding, "userId" to "me",
+                    "tag" to "zoo-$id", "notificationType" to "mention", "body" to "push",
+                    "url" to "/channels/$channel?message=${uuid()}"))
+                row(id, channel)
+            }
+            f.notifications.update(retained)
+            f.notifications.update(retained + List(2) { row(uuid(), channel) })
+            assertEquals(4, f.summary().notification.number)
+            assertEquals(4, f.summary().notification.extras.getCharSequenceArray(Notification.EXTRA_TEXT_LINES)?.size)
+            f.notifications.update(retained)
+            assertEquals(2, f.summary().notification.number)
+            assertEquals(3, f.rows().size)
+        } finally { f.close() }
+    }
+
     @Test fun restoringKeepsThePushSummaryUntilItsLastUnreadChildIsGone() = runTest {
         val f = Fixture(backgroundScope, initialNotifications = null)
         val binding = PushBinding(f.activity).bind("https://zoo.test", "me")

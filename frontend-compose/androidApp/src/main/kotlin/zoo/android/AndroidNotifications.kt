@@ -84,7 +84,7 @@ internal class AndroidNotifications(
 
     private var unread = emptyMap<String, Row>()
     private val shown = mutableMapOf<String, Row>()
-    private val summaries = mutableSetOf<String>()
+    private val removedChildren = mutableSetOf<String>()
     private val errors = mutableMapOf<String, String>()
     private val avatars = linkedMapOf<String, Bitmap>()
     private val avatarJobs = mutableMapOf<String, Job>()
@@ -203,7 +203,6 @@ internal class AndroidNotifications(
     private fun reconcileActiveNotifications(newlySensitive: Set<String>? = null) {
         val prefix = "zoo:${app.config.userId}:"
         synchronized(PushBinding.lock) {
-            val removed = mutableSetOf<String>()
             val active = manager.activeNotifications
             for (notice in active) {
                 val tag = notice.tag ?: continue
@@ -214,7 +213,7 @@ internal class AndroidNotifications(
                 if (row == null) {
                     if (newlySensitive == null) {
                         manager.cancel(tag, 0)
-                        removed += id
+                        removedChildren += id
                     }
                     continue
                 }
@@ -229,13 +228,7 @@ internal class AndroidNotifications(
                     catch (_: SecurityException) { manager.cancel(tag, 0) }
                 }
             }
-            // Android also removes the children when a summary is cancelled.
-            if (newlySensitive == null) active.filter { it.tag?.startsWith("${prefix}group:") == true }
-                .forEach { notice ->
-                    val group = notice.notification.group ?: return@forEach
-                    if (group.removePrefix(prefix) !in summaries)
-                        refreshPushSummary(context, app.config.userId, group, removed)
-                }
+
         }
     }
 
@@ -374,7 +367,13 @@ internal class AndroidNotifications(
                 }
             }
             try {
-                manager.notify(tag, 0, builder.build())
+                val child = builder.build()
+                child.extras.putString(PUSH_KIND, kind)
+                child.extras.putString(PUSH_TITLE, conversationName(row) ?: notificationActor(row))
+                val sender = notificationSender(row, child.extras.getString(REACTION_LABEL))
+                child.extras.putString(PUSH_LINE, "$sender: ${latest ?: body}")
+                manager.notify(tag, 0, child)
+                removedChildren.remove(id)
                 if (error == null && picture != null && pictureId != null) {
                     postedPictures[id] = PostedPicture(pictureId, app.attachmentLinks.accessVersion(pictureId))
                 } else {
@@ -470,37 +469,20 @@ internal class AndroidNotifications(
         if (!closed && shown.keys.any { notificationTag(app.config.userId, it) == tag }) updateSummaries()
     }
 
-    private fun updateSummaries() {
-        val groups = shown.values.groupBy(::notificationGroup).filter { (group, rows) ->
-            rows.size > 1 || group in summaries
+    // Both producers own children in the same OS group. Cancelling a summary also
+    // dismisses its children, including those absent from the synchronized inbox.
+    private fun updateSummaries() = synchronized(PushBinding.lock) {
+        val user = app.config.userId
+        val prefix = "zoo:$user:"
+        val groups = manager.activeNotifications.filter {
+            it.id == 0 && it.tag?.startsWith(prefix) == true && it.notification.group?.startsWith(prefix) == true
+        }.groupBy { it.notification.group }
+        for ((group, snapshot) in groups) {
+            val key = group.removePrefix(prefix)
+            refreshPushSummary(context, user, group, removedChildren, snapshot = snapshot,
+                dismiss = if (closed) null else action(key, "dismissGroup"))
         }
-        (summaries - groups.keys).forEach { manager.cancel("zoo:${app.config.userId}:group:$it", 0) }
-        summaries.retainAll(groups.keys)
-        if (closed || !allowed()) return
-        val labels = if (groups.values.any { it.first().text("notification_type") == "reaction" })
-            manager.activeNotifications.associate { it.tag to it.notification.extras.getString(REACTION_LABEL) }
-        else emptyMap()
-        groups.forEach { (group, rows) ->
-            val ordered = rows.sortedWith(compareBy<Row> { timestampMillis(it.text("created_at")) ?: 0L }
-                .thenBy { it.text("id") })
-            val latest = ordered.last()
-            val title = conversationName(latest) ?: notificationActor(latest)
-            val lines = ordered.takeLast(5).map { item ->
-                val text = notificationBody(item) { key, actor -> app.t(key, "actor" to actor) }
-                val label = if (isSensitive(item)) "" else labels[notificationTag(app.config.userId, item.text("id"))]
-                "${notificationSender(item, label)}: $text"
-            }
-            val summary = messageNotification(context, "zoo.${notificationChannel(latest)}", latest, summary = true)
-                .conversationSummary("zoo:${app.config.userId}:$group", title, rows.size, lines,
-                    PendingIntent.getActivity(context, 0, destination(latest),
-                        PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE))
-                .setDeleteIntent(action(group, "dismissGroup"))
-                .build()
-            try {
-                manager.notify("zoo:${app.config.userId}:group:$group", 0, summary)
-                summaries += group
-            } catch (_: SecurityException) { /* Permission may have changed. */ }
-        }
+        removedChildren.clear()
     }
 
     fun open(intent: Intent, navigate: (String) -> Unit = app::navigate) {
@@ -525,6 +507,7 @@ internal class AndroidNotifications(
 
     private fun dismiss(id: String, refreshSummary: Boolean = true) {
         manager.cancel(notificationTag(app.repo.config.userId, id), 0)
+        removedChildren += id
         shown.remove(id)
         postedPictures.remove(id)
         errors.remove(id)
