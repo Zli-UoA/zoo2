@@ -318,6 +318,31 @@ class SettingsChildRailCaptureTest {
             val texts = nodes.flatMap { it.config.getOrNull(SemanticsProperties.Text).orEmpty().map { text -> text.text } }
             assertTrue(texts.any { session.t("theme.dark") in it }, texts.toString())
             assertTrue(texts.none { it == "dark" || it == "system" }, texts.toString())
+            platform.systemDark(false)
+            assertTrue(platform.env.dark)
+            platform.action("theme:system")
+            assertEquals("system", platform.env.theme)
+            assertFalse(platform.env.dark)
+            state.overlay = "theme"
+            val themeScreen = state.settingsDetail(platform.env, emptyList())
+            for ((night, label) in listOf(false to "light", true to "dark")) {
+                platform.systemDark(night)
+                assertEquals(night, platform.env.dark)
+                val choices = render("settings-theme-system-$locale-$label") {
+                    SessionTranslation(session) {
+                        zoo.android.ui.AndroidScreens(themeScreen, platform.env.dark, true, dispatch = {}, language = locale) { _, _ -> }
+                    }
+                }.filter { it.config.getOrNull(SemanticsProperties.Role) == androidx.compose.ui.semantics.Role.RadioButton }
+                    .associate {
+                        checkNotNull(it.config.getOrNull(SemanticsProperties.Text)).single().text to
+                            checkNotNull(it.config.getOrNull(SemanticsProperties.Selected))
+                    }
+                assertEquals(mapOf(
+                    session.t("android.settings.themeSystem") to true,
+                    session.t("theme.light") to false,
+                    session.t("theme.dark") to false,
+                ), choices)
+            }
         } finally {
             state.close()
             phone.close()
@@ -327,11 +352,11 @@ class SettingsChildRailCaptureTest {
     }
 
     @Test
-    @Config(qualifiers = "ja-rJP-w360dp-h760dp-xhdpi")
+    @Config(qualifiers = "ja-rJP-w360dp-h760dp-notnight-xhdpi")
     fun settingsTopShowsTheThemeNameInJapanese() = assertThemeLabels("ja", "settings-top-theme-dark-ja")
 
     @Test
-    @Config(qualifiers = "en-rUS-w360dp-h760dp-xhdpi")
+    @Config(qualifiers = "en-rUS-w360dp-h760dp-notnight-xhdpi")
     fun settingsTopShowsTheThemeNameInEnglish() = assertThemeLabels("en", "settings-top-theme-dark-en")
 
     @Test fun appUpdateKeepsTheRailWithSettingsSelected() {
