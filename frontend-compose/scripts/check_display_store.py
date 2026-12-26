@@ -26,6 +26,7 @@ QUERIES = [
     ("UPDATE windows SET protected=0 WHERE protected=2", (), 0),
     ("UPDATE entities SET accessed=? WHERE id=?", (10, "deep"), 0),
     ("DELETE FROM windows WHERE id=?", ("deep",), 0),
+    ("UPDATE windows SET protected=1 WHERE id=? AND protected<>1", ("deep",), 0),
 ]
 
 
@@ -66,6 +67,10 @@ def measure(db):
         if sql.startswith("DELETE"):
             assert db.execute("SELECT changes()").fetchone() == (1,)
             assert db.execute("SELECT count(*) FROM entities WHERE id='deep'").fetchone() == (0,)
+        if sql.startswith("UPDATE windows SET protected=1"):
+            assert db.execute("SELECT changes()").fetchone() == (1,)
+            db.execute(sql, args)
+            assert db.execute("SELECT changes()").fetchone() == (0,)
         db.rollback()
         steps.append(len(ticks))
         print(sql, plan, len(ticks))
