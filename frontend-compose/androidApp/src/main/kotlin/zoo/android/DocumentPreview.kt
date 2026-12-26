@@ -15,13 +15,15 @@ import kotlinx.coroutines.withContext
 import zoo.Session
 import zoo.android.ui.*
 
-/** 添付の PDF をアプリ内で開く（iOS の `PDFPreviewView`）。平文の添付は署名付き URL から、暗号化した添付は復号した内容から開く。 */
+/** 添付の PDF と HTML をアプリ内で開く。平文の添付は署名付き URL から、暗号化した添付は復号した内容から開く。 */
 internal sealed interface DocumentSource {
     val name: String
-    data class Signed(val attachmentId: String, override val name: String) : DocumentSource
-    class Decrypted(val bytes: ByteArray, override val name: String) : DocumentSource
+    /** HTML は文字コードを含む元の MIME 宣言を保持する。null は PDF。 */
+    val htmlType: String?
+    data class Signed(val attachmentId: String, override val name: String, override val htmlType: String? = null) : DocumentSource
+    class Decrypted(val bytes: ByteArray, override val name: String, override val htmlType: String? = null) : DocumentSource
     /** 暗号化した添付を取得・復号している間。ビューアーは読み込み中を出し、閉じると [job] を取り消す。 */
-    class Decrypting(override val name: String) : DocumentSource { var job: kotlinx.coroutines.Job? = null }
+    class Decrypting(override val name: String, override val htmlType: String? = null) : DocumentSource { var job: kotlinx.coroutines.Job? = null }
 }
 
 /** PDF として開く添付か（名前で判定する。中身は開くときに `%PDF-` で確かめる）。 */
@@ -191,6 +193,10 @@ internal fun DocumentPreview(
     openExternally: ((DocumentSource.Signed) -> Unit)? = null,
     dismiss: () -> Unit,
 ) {
+    source.htmlType?.let { type ->
+        HtmlPreview(session, attachments, source, type, dark, active, dismiss)
+        return
+    }
     val context = LocalContext.current
     val currentOpenExternally by rememberUpdatedState(openExternally)
     var file by remember(source) { mutableStateOf<SharedPreviewFile?>(null) }

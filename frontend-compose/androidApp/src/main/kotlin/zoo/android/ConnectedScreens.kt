@@ -1206,7 +1206,7 @@ internal fun ConnectedScreens(
         openChannelId = channelId.takeIf { listBeside },
         unreadReady = unreadReady,
     ) else null
-    // 全画面の PDF が会話や一覧を覆っている間は、裏の画面のための取得（参加中のスレッド・入力中）を止め、閉じたら再開する。
+    // 全画面の PDF・HTML が会話や一覧を覆っている間は、裏の画面のための取得（参加中のスレッド・入力中）を止め、閉じたら再開する。
     val documentCovering = state.documentPreview != null
     // 参加中のスレッド。チャンネル一覧を表示している間だけ、開いたときと 60 秒ごとに取り直す（iOS と同じ）。
     val showingChannels = (screen is AndroidScreen.Channels || listBeside) && env.online && env.visible && !documentCovering
@@ -1251,7 +1251,7 @@ internal fun ConnectedScreens(
             unreadVisit.pending = false
         }
     }
-    // 全画面の PDF が会話を覆っている間は、見ていない新着を既読にしない（閉じたら、その時点の表示位置から報告し直す）。
+    // 全画面の PDF・HTML が会話を覆っている間は、見ていない新着を既読にしない（閉じたら、その時点の表示位置から報告し直す）。
     val readEnabled = screen is AndroidScreen.Conversation && !viewingUnreadWindow && member && env.online &&
         env.visible && env.focused && !documentCovering && !zapCovering && readPositionsVerified && currentReadPosition != null && mainPageReady &&
         (historyReadContinuous || viewingHistory == null && unreadPositioned &&

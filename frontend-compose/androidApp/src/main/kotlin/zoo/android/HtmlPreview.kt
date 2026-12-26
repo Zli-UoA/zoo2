@@ -1,0 +1,50 @@
+package zoo.android
+
+import androidx.compose.runtime.*
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
+import kotlinx.coroutines.withTimeoutOrNull
+import zoo.Session
+import zoo.android.ui.HtmlPage
+import zoo.android.ui.HtmlViewer
+
+@Composable
+internal fun HtmlPreview(
+    session: Session, attachments: AndroidPlatform.Attachments, source: DocumentSource,
+    type: String, dark: Boolean, active: Boolean, dismiss: () -> Unit,
+) {
+    var original by remember(source) { mutableStateOf<ByteArray?>(null) }
+    var document by remember(source) { mutableStateOf<HtmlDocument?>(null) }
+    var failed by remember(source) { mutableStateOf(false) }
+    LaunchedEffect(source) {
+        if (source is DocumentSource.Decrypting) return@LaunchedEffect
+        document = nullOnFailure {
+            withTimeoutOrNull(15_000) {
+                val bytes = when (source) {
+                    is DocumentSource.Decrypted -> source.bytes
+                    is DocumentSource.Signed -> session.api.getBytes(session.attachmentLinks.get(source.attachmentId), MaxHtmlBytes)
+                    is DocumentSource.Decrypting -> return@withTimeoutOrNull null
+                }
+                original = bytes
+                withContext(Dispatchers.Default) { htmlDocument(bytes, type) }
+            }
+        }
+        failed = document == null
+    }
+    if (!active) return
+    fun export(share: Boolean) {
+        val bytes = original ?: return
+        session.run {
+            try {
+                if (share) attachments.shareFile(bytes, source.name, "text/html")
+                else attachments.saveToDownloads(bytes, source.name, "text/html")
+            } catch (cancelled: CancellationException) { throw cancelled }
+            catch (_: Exception) { session.toast = session.t("attachments.downloadError") }
+        }
+    }
+    val page = document
+    HtmlViewer(source.name, dark, page?.source, failed, original != null, dismiss, { export(true) }, { export(false) }) {
+        if (page != null) HtmlPage(page.rendered) { failed = true }
+    }
+}
