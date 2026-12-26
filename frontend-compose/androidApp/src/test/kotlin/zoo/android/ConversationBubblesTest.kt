@@ -99,12 +99,18 @@ class ConversationBubblesTest {
         activity.destroy()
         notice.notification.flags = notice.notification.flags or Notification.FLAG_BUBBLE
         manager.notify(notice.tag, 0, notice.notification)
-        manager.dismissMessage(context, notice.tag)
+        showPushNotification(context, mapOf(
+            "notificationType" to "notification_read", "userId" to user, "binding" to binding,
+            "notificationIds" to notice.tag.substringAfterLast(':'),
+        ))
         val retained = manager.activeNotifications.single().notification
         assertTrue(retained.bubbleMetadata!!.isNotificationSuppressed)
         retained.flags = retained.flags and Notification.FLAG_BUBBLE.inv()
         manager.notify(notice.tag, 0, retained)
-        manager.dismissMessage(context, notice.tag)
+        showPushNotification(context, mapOf(
+            "notificationType" to "notification_read", "userId" to user, "binding" to binding,
+            "notificationIds" to notice.tag.substringAfterLast(':'),
+        ))
         assertTrue(manager.activeNotifications.isEmpty())
     }
 }

@@ -56,7 +56,7 @@ internal fun cancelReadNotifications(context: Context, user: String, binding: St
             notice.extras.containsKey(READ_ROOT_AT) && notice.extras.getString(READ_CHANNEL) == channel &&
             (notice.extras.getLong(READ_ROOT_AT) <= through || notice.extras.getString(READ_MESSAGE) == message)
         if (id in ids || inChannel) {
-            manager.cancel(item.tag, 0)
+            manager.dismissMessage(context, item.tag)
             removed += id
             if (group != null) affected += group
         } else if (group != null) remaining += group
@@ -78,10 +78,9 @@ internal class AndroidNotifications(
     private val binding = store.identity().takeIf { it.server == app.config.apiBaseUrl && it.user == app.config.userId }?.binding
     private val token = java.util.UUID.randomUUID().toString()
     private val inbox = NotificationInbox()
-    private val push = PushBinding(activity)
 
     private fun Row.alreadyRead(): Boolean = rootAt()?.let {
-        push.alreadyRead(app.config.apiBaseUrl, app.config.userId, text("channel_id"), it)
+        store.alreadyRead(app.config.apiBaseUrl, app.config.userId, text("channel_id"), it)
     } == true
 
     private var unread = emptyMap<String, Row>()
@@ -506,7 +505,7 @@ internal class AndroidNotifications(
     // FCM callbacks run off the main thread. Keep image refreshes from posting a removed row again.
     fun dismissRead(user: String, binding: String, ids: Set<String>) {
         app.scope.launch {
-            if (closed || user != app.config.userId || !PushBinding(activity).matches(binding, user)) return@launch
+            if (closed || user != app.config.userId || !store.matches(binding, user)) return@launch
             ids.filter { it in shown }.forEach { dismiss(it, refreshSummary = false) }
             updateSummaries()
         }
