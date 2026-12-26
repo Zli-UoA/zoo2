@@ -83,19 +83,43 @@ class ChannelUnreadOnlyTest {
     @Test
     fun collapsedFolderKeepsChannelsWithOnlyUnreadMentions() {
         val section = ChannelSection("参加中", listOf(
+            ChannelItem("announcements", "お知らせ"),
+            ChannelItem("general", "全体連絡", unread = true),
             ChannelItem("api", "開発-api", unreadMentions = 1),
-            ChannelItem("design", "開発-design"),
-        ))
-        val screen = AndroidScreen.Channels(listOf(section), themeTopics = listOf(ThemeTopic("開発-", "開発部")))
+            ChannelItem("design", "開発-design", isPrivate = true),
+            ChannelItem("mobile", "開発-mobile"),
+            ChannelItem("chat", "雑談"),
+            ChannelItem("showcase", "つくったもの"),
+            ChannelItem("release", "運用-リリース", unread = true),
+            ChannelItem("infra", "運用-インフラ", isPrivate = true),
+            ChannelItem("monitoring", "運用-監視"),
+        ) + listOf("読書会", "質問・相談", "イベント案内", "技術共有", "もくもく会", "新歓", "広報", "備品管理",
+            "発表の相談", "部室", "制作メモ", "制作物のレビュー", "勉強会", "小さな改善", "写真共有",
+            "会計", "作業予定", "振り返り", "展示会", "アーカイブ案内",
+        ).mapIndexed { index, name -> ChannelItem("other-$index", name) })
+        val screen = AndroidScreen.Channels(
+            listOf(mentionSections.first(), section, sections.last()),
+            themeTopics = listOf(ThemeTopic("開発-", "開発部"), ThemeTopic("運用-", "サービス運用")),
+        )
+        var dark by mutableStateOf(false)
         ui.setContent {
-            AndroidScreens(screen, true, true, dispatch = {}, language = "ja") { _, _ -> }
+            AndroidScreens(screen, dark, true, dispatch = {}, language = "ja") { _, _ -> }
         }
         val folder = ui.onNodeWithText("開発部")
+        ui.onNodeWithText("開発-design").assertIsDisplayed()
+        val general = ui.onNodeWithText("全体連絡").getUnclippedBoundsInRoot()
+        check(general.bottom < folder.getUnclippedBoundsInRoot().top)
+        capture("channels-folder-overview-light")
+        ui.runOnIdle { dark = true }
         folder.performClick()
         folder.assert(SemanticsMatcher.expectValue(SemanticsProperties.StateDescription, "未読"))
         ui.onNodeWithText("開発-api").assertIsDisplayed()
         ui.onNodeWithText("開発-design").assertDoesNotExist()
+        ui.onNodeWithText("雑談").assertIsDisplayed()
         capture("channels-folder-collapsed-unread-dark")
+        val list = ui.onNodeWithTag("channel-list")
+        list.performScrollToKey("theme-topic:運用-")
+        capture("channels-folder-overview-scrolled-dark")
     }
 
     @Test

@@ -23,17 +23,21 @@ internal object ChannelListDesign {
     val gap = 8.dp
     val selectionInset = 4.dp
     val selectionShape = RoundedCornerShape(percent = 50)
-    val folderCorner = 24.dp
+    val groupCorner = 16.dp
+    val groupGap = 4.dp
+    val hierarchyIndent = 16.dp
     val filterLabelSize = 14.sp
     val filterLabelLineHeight = 20.sp
-    val filterGap = 4.dp
     val filterSwipeDistance = 56.dp
     val filterPadding = 4.dp
     val emptyPadding = 24.dp
     const val allFilterWeight = 1.38f
     const val threadFilterWeight = 1.77f
-    val filterInnerCorner = 8.dp
+    val filterTrackShape = RoundedCornerShape(20.dp)
+    val filterSelectionShape = RoundedCornerShape(16.dp)
+    val filterMaxWidth = 384.dp
     const val folderMotionMillis = 180
+    const val filterMotionMillis = 180
     val threadTitleSize = 14.sp
     val replyCountSize = 12.sp
 }

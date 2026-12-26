@@ -7,6 +7,7 @@ import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.EaseInOutSine
 import androidx.compose.animation.core.LinearOutSlowInEasing
 import androidx.compose.animation.core.Transition
+import androidx.compose.animation.core.animateDpAsState
 import androidx.compose.animation.core.animateFloat
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.snap
@@ -1452,50 +1453,43 @@ fun ColumnScope.ConversationPage(
 
 @Composable
 private fun ChannelListFilters(
-    filter: ChannelListFilter, unreadReady: Boolean, colors: AndroidColors, onSelect: (ChannelListFilter) -> Unit,
+    filter: ChannelListFilter, unreadReady: Boolean, colors: AndroidColors, reducedMotion: Boolean,
+    onSelect: (ChannelListFilter) -> Unit,
 ) {
     val design = ChannelListDesign
-    Row(
-        Modifier.fillMaxWidth().padding(horizontal = design.inset).height(IntrinsicSize.Min).selectableGroup(),
-        horizontalArrangement = Arrangement.spacedBy(design.filterGap),
+    val weights = listOf(design.allFilterWeight, 1f, design.threadFilterWeight)
+    Box(
+        Modifier.padding(horizontal = design.inset).widthIn(max = design.filterMaxWidth).fillMaxWidth()
+            .clip(design.filterTrackShape).background(colors.inputSurface),
     ) {
-        ChannelListFilter.entries.forEach { option ->
-            val label = when (option) {
-                ChannelListFilter.All -> androidLabel("notifications.filterAll", "すべて")
-                ChannelListFilter.Unread -> androidLabel("notifications.unreadStatus", "未読")
-                ChannelListFilter.JoinedThreads -> androidLabel("android.channels.joinedThreads", "参加中のスレッド")
-            }
-            val selected = filter == option
-            val enabled = option != ChannelListFilter.Unread || unreadReady
-            val shape = when {
-                selected -> design.selectionShape
-                option == ChannelListFilter.All -> RoundedCornerShape(
-                    topStart = design.folderCorner, bottomStart = design.folderCorner,
-                    topEnd = design.filterInnerCorner, bottomEnd = design.filterInnerCorner,
-                )
-                option == ChannelListFilter.JoinedThreads -> RoundedCornerShape(
-                    topStart = design.filterInnerCorner, bottomStart = design.filterInnerCorner,
-                    topEnd = design.folderCorner, bottomEnd = design.folderCorner,
-                )
-                else -> RoundedCornerShape(design.filterInnerCorner)
-            }
-            val weight = when (option) {
-                ChannelListFilter.All -> design.allFilterWeight
-                ChannelListFilter.Unread -> 1f
-                ChannelListFilter.JoinedThreads -> design.threadFilterWeight
-            }
-            Box(
-                Modifier.weight(weight)
-                    .fillMaxHeight().heightIn(min = AndroidControlSize.target)
-                    .testTag(if (option == ChannelListFilter.Unread) "channel-unread-only" else "channel-filter-${option.name}")
-                    .clip(shape).background(if (selected) colors.headerLight else colors.inputSurface)
-                    .selectable(selected, enabled = enabled, role = Role.Tab, onClick = { onSelect(option) })
-                    .padding(design.filterPadding),
-                contentAlignment = Alignment.Center,
-            ) {
-                Text(label, color = if (enabled) colors.foreground else colors.secondary, fontSize = design.filterLabelSize,
-                    lineHeight = design.filterLabelLineHeight,
-                    fontWeight = if (selected) AndroidWeights.emphasis else AndroidWeights.label, textAlign = TextAlign.Center)
+        BoxWithConstraints(Modifier.matchParentSize()) {
+            val unit = maxWidth / weights.sum()
+            val motion = if (reducedMotion) snap() else tween<Dp>(design.filterMotionMillis)
+            val start by animateDpAsState(unit * weights.take(filter.ordinal).sum(), motion, label = "Channel filter start")
+            val width by animateDpAsState(unit * weights[filter.ordinal], motion, label = "Channel filter width")
+            Box(Modifier.offset(x = start).width(width).fillMaxHeight().padding(design.filterPadding)
+                .background(colors.inputBoundary, design.filterSelectionShape))
+        }
+        Row(Modifier.fillMaxWidth().height(IntrinsicSize.Min).selectableGroup()) {
+            ChannelListFilter.entries.forEach { option ->
+                val label = when (option) {
+                    ChannelListFilter.All -> androidLabel("notifications.filterAll", "すべて")
+                    ChannelListFilter.Unread -> androidLabel("notifications.unreadStatus", "未読")
+                    ChannelListFilter.JoinedThreads -> androidLabel("android.channels.joinedThreads", "参加中のスレッド")
+                }
+                val selected = filter == option
+                val enabled = option != ChannelListFilter.Unread || unreadReady
+                Box(
+                    Modifier.weight(weights[option.ordinal]).fillMaxHeight().heightIn(min = AndroidControlSize.target)
+                        .testTag(if (option == ChannelListFilter.Unread) "channel-unread-only" else "channel-filter-${option.name}")
+                        .clip(design.filterSelectionShape)
+                        .selectable(selected, enabled = enabled, role = Role.Tab, onClick = { onSelect(option) }),
+                    contentAlignment = Alignment.Center,
+                ) {
+                    Text(label, Modifier.padding(design.filterPadding), color = if (enabled) colors.foreground else colors.secondary,
+                        fontSize = design.filterLabelSize, lineHeight = design.filterLabelLineHeight,
+                        fontWeight = if (selected) AndroidWeights.emphasis else AndroidWeights.label, textAlign = TextAlign.Center)
+                }
             }
         }
     }
@@ -1532,7 +1526,7 @@ fun ColumnScope.ChannelPage(
             scroll.requestScrollToItem(0)
         }
     }
-    ChannelListFilters(filter, screen.unreadReady, colors, ::selectFilter)
+    ChannelListFilters(filter, screen.unreadReady, colors, reducedMotion, ::selectFilter)
     val swipeDirection = if (androidx.compose.ui.platform.LocalLayoutDirection.current == LayoutDirection.Ltr) 1 else -1
     val chooseFilter by rememberUpdatedState<(ChannelListFilter) -> Unit>(::selectFilter)
     val filterSwipe = Modifier.pointerInput(filter, screen.unreadReady, swipeDirection) {
@@ -1568,21 +1562,24 @@ fun ColumnScope.ChannelPage(
         section.kind != ChannelSectionKind.DirectMessages && section.kind.name !in collapsedSections &&
             section.channels.any { !it.direct }
     }
-    fun LazyListScope.channelRows(channel: ChannelItem, inFolder: Boolean = false, lastInFolder: Boolean = false) {
-        val channelIndent = if (inFolder) AndroidControlSize.icon else 0.dp
-        item(key = channel.id) {
-            val motion = if (reducedMotion) Modifier else Modifier.animateItem()
-            val surface = if (inFolder) motion.channelFolderSurface(colors, last = lastInFolder && channel.threads.isEmpty()) else motion
-            ChannelListRow(channel, colors, selected = channel.id == screen.selected,
-                modifier = surface, indent = channelIndent) {
-                dispatch(AndroidUiAction.OpenChannel(channel.id))
+    fun LazyListScope.channelRows(channels: List<ChannelItem>, inFolder: Boolean = false) {
+        val channelIndent = if (inFolder) ChannelListDesign.hierarchyIndent else 0.dp
+        channels.forEachIndexed { channelIndex, channel ->
+            val lastChannel = !inFolder || channelIndex == channels.lastIndex
+            item(key = channel.id) {
+                val motion = if (reducedMotion) Modifier else Modifier.animateItem()
+                ChannelListRow(
+                    channel, colors, selected = channel.id == screen.selected, indent = channelIndent,
+                    modifier = motion.channelGroupSurface(colors, first = !inFolder,
+                        last = lastChannel && channel.threads.isEmpty()),
+                ) { dispatch(AndroidUiAction.OpenChannel(channel.id)) }
             }
-        }
-        itemsIndexed(channel.threads, key = { _, thread -> "thread:${thread.id}" }) { index, thread ->
-            val motion = if (reducedMotion) Modifier else Modifier.animateItem()
-            val surface = if (inFolder) motion.channelFolderSurface(colors, last = lastInFolder && index == channel.threads.lastIndex) else motion
-            ChannelThreadRow(channel.id, thread, colors, dispatch, current = thread.id == screen.selected,
-                modifier = surface, indent = channelIndent + AndroidControlSize.icon)
+            itemsIndexed(channel.threads, key = { _, thread -> "thread:${thread.id}" }) { index, thread ->
+                val motion = if (reducedMotion) Modifier else Modifier.animateItem()
+                ChannelThreadRow(channel.id, thread, colors, dispatch, current = thread.id == screen.selected,
+                    modifier = motion.channelGroupSurface(colors, last = lastChannel && index == channel.threads.lastIndex),
+                    indent = channelIndent + ChannelListDesign.hierarchyIndent)
+            }
         }
     }
     LazyColumn(Modifier.weight(1f).then(filterSwipe).testTag("channel-list"), state = visibleScroll, contentPadding = PaddingValues(
@@ -1619,7 +1616,7 @@ fun ColumnScope.ChannelPage(
             if (section.kind == ChannelSectionKind.Joined && screen.themeTopics.isNotEmpty()) {
                 themeTopicFolders(section.channels, screen.themeTopics).forEach { entry ->
                     when (entry) {
-                        is ChannelListEntry.Channel -> channelRows(entry.channel)
+                        is ChannelListEntry.Channel -> channelRows(listOf(entry.channel))
                         is ChannelListEntry.Folder -> {
                             val folderKey = "theme-topic:${entry.topic.prefix}"
                             val folderOpen = themeTopicFolderState?.isOpen(entry.topic.prefix) ?: (folderKey !in collapsedSections)
@@ -1629,7 +1626,7 @@ fun ColumnScope.ChannelPage(
                             item(key = folderKey) {
                                 val motion = if (reducedMotion) Modifier else Modifier.animateItem()
                                 ChannelSectionHeader(entry.topic.name, colors, folderOpen, reducedMotion, onCreateDm = null,
-                                    modifier = motion.channelFolderSurface(colors, first = true, last = visibleChannels.isEmpty()),
+                                    modifier = motion.channelGroupSurface(colors, first = true, last = visibleChannels.isEmpty()),
                                     icon = UiIcon.Folder, unread = entry.channels.any(ChannelItem::hasUnreadActivity),
                                 ) {
                                     if (themeTopicFolderState != null) {
@@ -1639,15 +1636,12 @@ fun ColumnScope.ChannelPage(
                                     }
                                 }
                             }
-                            visibleChannels.forEachIndexed { index, channel ->
-                                channelRows(channel, inFolder = true, lastInFolder = index == visibleChannels.lastIndex)
-                            }
-                            item(key = "$folderKey:gap") { Spacer(Modifier.height(ChannelListDesign.gap)) }
+                            channelRows(visibleChannels, inFolder = true)
                         }
                     }
                 }
             } else {
-                section.channels.forEach { channelRows(it) }
+                channelRows(section.channels)
             }
         }
         if (canShowThreads && screen.threadsFailed) item(key = "threads:error") {
@@ -1669,10 +1663,11 @@ fun ColumnScope.ChannelPage(
     sessionActions?.invoke()
 }
 
-private fun Modifier.channelFolderSurface(colors: AndroidColors, first: Boolean = false, last: Boolean = false): Modifier {
-    val top = if (first) ChannelListDesign.folderCorner else 0.dp
-    val bottom = if (last) ChannelListDesign.folderCorner else 0.dp
-    return clip(RoundedCornerShape(topStart = top, topEnd = top, bottomStart = bottom, bottomEnd = bottom))
+private fun Modifier.channelGroupSurface(colors: AndroidColors, first: Boolean = false, last: Boolean = false): Modifier {
+    val top = if (first) ChannelListDesign.groupCorner else 0.dp
+    val bottom = if (last) ChannelListDesign.groupCorner else 0.dp
+    return padding(bottom = if (last) ChannelListDesign.groupGap else 0.dp)
+        .clip(RoundedCornerShape(topStart = top, topEnd = top, bottomStart = bottom, bottomEnd = bottom))
         .background(colors.inputSurface)
 }
 
