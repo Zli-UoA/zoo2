@@ -122,7 +122,6 @@ internal fun composerCompletion(
     change: (TextFieldValue) -> Unit,
 ): ComposerCompletion {
     var dismissed by remember(field.text, field.selection, focused) { mutableStateOf(false) }
-    var selectedOption by remember(field.text, field.selection) { mutableIntStateOf(0) }
     val range = remember(field.text, field.selection, focused, dismissed) {
         if (!focused || dismissed || !field.selection.collapsed || field.text.none { it == '@' || it == '#' }) null
         else zoo.completionAt(field.text, field.selection.end)?.takeIf { it.kind == "mention" || it.kind == "channel" }
@@ -150,7 +149,9 @@ internal fun composerCompletion(
             else zoo.filterMentionOptions(results, range.query)
         }
     }
-    val activeOption = selectedOption.coerceAtMost(options.lastIndex.coerceAtLeast(0))
+    // 上下キーを押すまでは選択色を付けず、Enter・Tab では先頭を確定する。
+    var selectedOption by remember(field.text, field.selection) { mutableStateOf<Int?>(null) }
+    val activeOption = selectedOption?.coerceAtMost(options.lastIndex.coerceAtLeast(0))
     val pick: (String) -> Unit = { name ->
         val (text, caret) = zoo.insertCompletion(field.text, range, name)
         change(TextFieldValue(text, TextRange(caret)))
@@ -162,12 +163,16 @@ internal fun composerCompletion(
             false
         } else when (event.key) {
             Key.DirectionUp, Key.DirectionDown -> {
-                val step = if (event.key == Key.DirectionDown) 1 else -1
-                selectedOption = (activeOption + step + options.size) % options.size
+                val down = event.key == Key.DirectionDown
+                selectedOption = when {
+                    activeOption == null -> if (down) 0 else options.lastIndex
+                    down -> (activeOption + 1) % options.size
+                    else -> (activeOption + options.lastIndex) % options.size
+                }
                 true
             }
             Key.Enter, Key.Tab -> {
-                pick(options[activeOption].name)
+                pick(options[activeOption ?: 0].name)
                 true
             }
             Key.Escape -> {
@@ -177,60 +182,60 @@ internal fun composerCompletion(
             else -> false
         }
     }
-    return ComposerCompletion(keys, options, activeOption, channel, pick) { dismissed = true }
+    return ComposerCompletion(keys, options, activeOption, channel, pick)
 }
 
 internal class ComposerCompletion(
     val keys: Modifier = Modifier,
     private val options: List<zoo.CompletionOption> = emptyList(),
-    private val activeOption: Int = 0,
+    private val activeOption: Int? = null,
     private val channel: Boolean = false,
     private val pick: (String) -> Unit = {},
-    private val dismiss: () -> Unit = {},
 ) {
     @Composable
     fun Panel(colors: AndroidColors, suggestionsVisible: Boolean = true) {
         if (options.isNotEmpty()) {
-            val shape = RoundedCornerShape(8.dp)
-            Row(Modifier.fillMaxWidth().padding(horizontal = PopupDesign.actionGap)
-                .clip(shape).background(colors.quietSurface).border(PopupDesign.border(colors), shape)) {
-                Column(Modifier.weight(1f).heightIn(max = CompletionDesign.maxHeight).padding(CompletionDesign.panelPadding)
+            Column(
+                Modifier.fillMaxWidth().testTag("completion-tray")
+                    .heightIn(max = CompletionDesign.maxHeight)
+                    .clip(PopupDesign.sheetShape).background(colors.sheetSurface)
+                    .border(PopupDesign.border(colors), PopupDesign.sheetShape)
+                    .padding(CompletionDesign.panelPadding)
                     .semantics { if (!suggestionsVisible) hideFromAccessibility() }
-                    .verticalScroll(rememberScrollState())) {
-                    options.forEachIndexed { index, option ->
-                        val bringIntoView = remember { BringIntoViewRequester() }
-                        LaunchedEffect(index == activeOption) {
-                            if (index == activeOption) bringIntoView.bringIntoView()
+                    .verticalScroll(rememberScrollState()),
+            ) {
+                options.forEachIndexed { index, option ->
+                    val bringIntoView = remember { BringIntoViewRequester() }
+                    if (index == (activeOption ?: 0)) {
+                        LaunchedEffect(activeOption) { bringIntoView.bringIntoView() }
+                    }
+                    Row(
+                        Modifier.fillMaxWidth().heightIn(min = AndroidControlSize.target)
+                            .bringIntoViewRequester(bringIntoView)
+                            .clip(RoundedCornerShape(4.dp))
+                            .background(if (index == activeOption) colors.suggestionSelected else Color.Transparent)
+                            .semantics { selected = index == activeOption }
+                            .clickable(enabled = suggestionsVisible) { pick(option.name) }
+                            .padding(horizontal = 8.dp, vertical = 4.dp),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        if (!channel) {
+                            when (option.name) {
+                                "channel", "here" -> UiGlyph(if (option.name == "channel") UiIcon.Groups else UiIcon.Bell,
+                                    colors.secondary, CompletionDesign.avatar)
+                                else -> TimelineAvatar(option.label, option.avatarUrl, colors, CompletionDesign.avatar)
+                            }
                         }
-                        Row(
-                            Modifier.fillMaxWidth().heightIn(min = AndroidControlSize.target)
-                                .bringIntoViewRequester(bringIntoView)
-                                .clip(RoundedCornerShape(4.dp))
-                                .background(if (index == activeOption) colors.suggestionSelected else Color.Transparent)
-                                .semantics { selected = index == activeOption }
-                                .clickable(enabled = suggestionsVisible) { pick(option.name) }
-                                .padding(horizontal = 8.dp, vertical = 4.dp),
-                            horizontalArrangement = Arrangement.spacedBy(8.dp),
-                            verticalAlignment = Alignment.CenterVertically,
-                        ) {
-                            if (!channel) {
-                                when (option.name) {
-                                    "channel", "here" -> UiGlyph(if (option.name == "channel") UiIcon.Groups else UiIcon.Bell,
-                                        colors.secondary, CompletionDesign.avatar)
-                                    else -> TimelineAvatar(option.label, option.avatarUrl, colors, CompletionDesign.avatar)
-                                }
-                            }
-                            Text((if (channel) "#" else "@") + option.name,
-                                color = colors.foreground, fontSize = 14.sp, fontFamily = FontFamily.Monospace,
-                                maxLines = 1, overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis)
-                            if (option.label.isNotBlank() && option.label.removePrefix("@") != option.name) {
-                                Text(option.label, Modifier.weight(1f), color = colors.secondary, fontSize = 14.sp, maxLines = 1,
-                                    overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis)
-                            }
+                        Text((if (channel) "#" else "@") + option.name,
+                            color = colors.foreground, fontSize = 14.sp, fontFamily = FontFamily.Monospace,
+                            maxLines = 1, overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis)
+                        if (option.label.isNotBlank() && option.label.removePrefix("@") != option.name) {
+                            Text(option.label, Modifier.weight(1f), color = colors.secondary, fontSize = 14.sp, maxLines = 1,
+                                overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis)
                         }
                     }
                 }
-                UiIconButton(UiIcon.Close, androidLabel("common.close", "閉じる"), colors.secondary, dismiss)
             }
         }
     }
@@ -343,9 +348,9 @@ fun ConversationInput(
             .then(if (height != null) Modifier.height(height) else Modifier)
             .onSizeChanged {
                 if (!full && drag == 0.dp) compactHeight = with(density) { it.height.toDp() }
-            }
-            .background(colors.inputSurface).padding(bottom = AndroidControlSize.inputEdgeInset),
+            },
             contents = listOf(
+                { Spacer(Modifier.testTag("composer-surface").background(colors.inputSurface)) },
                 {
                     if (state.notices.isNotEmpty() || state.typing != null) Column(Modifier.fillMaxWidth()) {
                         if (state.notices.isNotEmpty()) {
@@ -421,7 +426,7 @@ fun ConversationInput(
                     }
                 },
                 {
-                    Column(Modifier.fillMaxWidth()) {
+                    Column(Modifier.fillMaxWidth().padding(bottom = AndroidControlSize.inputEdgeInset)) {
                         CharacterCount(state.text, state.characterLimit, colors)
                         if (state.files.isNotEmpty()) {
                             Row(Modifier.fillMaxWidth().padding(horizontal = 12.dp)
@@ -493,8 +498,8 @@ fun ConversationInput(
                 },
             ),
         ) { slots, constraints ->
-            val (noticesSlot, suggestionsSlot, handleSlot) = slots
-            val (editorSlot, controlsSlot) = slots.drop(3)
+            val (surfaceSlot, noticesSlot, suggestionsSlot, handleSlot) = slots
+            val (editorSlot, controlsSlot) = slots.drop(4)
             val available = constraints.copy(minWidth = 0, minHeight = 0)
             fun List<Measurable>.measureWithin(height: Int, fill: Boolean = false) =
                 singleOrNull()?.measure(available.copy(minHeight = if (fill) height else 0, maxHeight = height))
@@ -526,10 +531,14 @@ fun ConversationInput(
             }
             suggestionsVisible = suggestions != null
 
-            val placed = listOfNotNull(notices, suggestions, handle, editor)
+            val placed = listOfNotNull(suggestions, notices, handle, editor)
             val usedHeight = placed.sumOf { it.height } + (controls?.height ?: 0)
             val layoutHeight = usedHeight.coerceIn(constraints.minHeight, constraints.maxHeight)
+            // トレイの上角から入力面の色がのぞかないよう、背景はトレイの下端から描く。
+            val inputTop = suggestions?.height ?: 0
+            val surface = surfaceSlot.single().measure(Constraints.fixed(constraints.maxWidth, layoutHeight - inputTop))
             layout(constraints.maxWidth, layoutHeight) {
+                surface.placeRelative(0, inputTop)
                 var y = 0
                 placed.forEach {
                     it.placeRelative(0, y)
