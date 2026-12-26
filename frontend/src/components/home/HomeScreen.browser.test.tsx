@@ -176,6 +176,25 @@ async function mount() {
   await screen.findByText(/^投稿 0/);
   return rendered;
 }
+it("uses the registered proxy for a third-party reaction on a remote post", async () => {
+  const name = ":cat@other.example:";
+  const image_id = "a".repeat(64);
+  rows[0].remote = true;
+  rows[0].id = "https://peer.example/notes/abc";
+  rows[0].reactions = [
+    {
+      reaction: name,
+      emoji: { name, image_id, url: "https://cdn.example/cat.png" },
+      count: 2,
+      selected: false,
+    },
+  ];
+  await mount();
+  expect(screen.getByAltText(name).getAttribute("src")).toBe(
+    `https://home.test/api/activitypub/emoji-images/${image_id}`,
+  );
+});
+
 function approachTail() {
   fireEvent.scroll(root, { target: { scrollTop: root.scrollHeight - root.clientHeight - 700 } });
 }

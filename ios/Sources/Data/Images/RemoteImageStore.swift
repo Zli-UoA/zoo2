@@ -7,6 +7,7 @@ import UIKit
 enum RemoteImagePolicy: Sendable {
     case refreshing
     case stored
+    case reactionEmoji
     case cachedOnly
 }
 
@@ -24,6 +25,7 @@ final class RemoteImageState {
     @ObservationIgnored fileprivate var digest: Data?
     @ObservationIgnored fileprivate var hasValidators = false
     @ObservationIgnored fileprivate var refreshAfter: TimeInterval = 0
+    @ObservationIgnored fileprivate var missingEmoji = false
     fileprivate var retryAfter: TimeInterval?
     @ObservationIgnored fileprivate var inlineThumbnail: (height: CGFloat, image: UIImage)?
 
@@ -175,11 +177,14 @@ final class RemoteImageStore {
         guard active, !Task.isCancelled else { return }
         // body が監視した状態を表示中は保持し、退避後も同じ状態に取得結果を届ける。
         defer { withExtendedLifetime(displayed) {} }
+        for state in displayed.values where state.missingEmoji && (state.retryAfter ?? 0) <= uptime() {
+            state.missingEmoji = false
+        }
         while active, !Task.isCancelled {
             await withTaskGroup(of: Void.self) { group in
-                for url in displayed.keys { group.addTask { await self.load(url, policy: policy, redirects: redirects) } }
+                for (url, state) in displayed where policy != .reactionEmoji || !state.missingEmoji { group.addTask { await self.load(url, policy: policy, redirects: redirects) } }
             }
-            if policy == .cachedOnly { return }
+            if policy == .cachedOnly || (policy == .reactionEmoji && displayed.values.allSatisfy({ $0.missingEmoji })) { return }
             do { try await sleep(nextLoadDelay(for: displayed, policy: policy)) }
             catch { return }
         }
@@ -188,7 +193,7 @@ final class RemoteImageStore {
     func nextLoadDelay(for displayed: [URL: RemoteImageState], policy: RemoteImagePolicy) -> TimeInterval {
         var delay = Self.refreshInterval
         let time = uptime()
-        for state in displayed.values {
+        for state in displayed.values where policy != .reactionEmoji || !state.missingEmoji {
             guard policy == .refreshing || state.image == nil else { continue }
             let deadline: TimeInterval
             if let retryAfter = state.retryAfter { deadline = retryAfter }
@@ -232,7 +237,9 @@ final class RemoteImageStore {
             try? await disk.store(RemoteImageData(bytes: bytes, checkedAt: checkedAt, validators: validators,
                                                  bodyDigest: state.digest), for: url, namespace: namespace)
         } catch {
-            if active, !Task.isCancelled { state.retryAfter = uptime() + 30 }
+            guard active, !Task.isCancelled else { return }
+            state.missingEmoji = policy == .reactionEmoji && error is MissingEmoji
+            state.retryAfter = uptime() + (state.missingEmoji ? 300 : 30)
         }
     }
 
@@ -245,6 +252,7 @@ final class RemoteImageStore {
         }
         state.hasValidators = validators != nil
         state.refreshAfter = refreshAfter
+        state.missingEmoji = false
         state.retryAfter = nil
         cache(state, for: url)
     }
@@ -283,6 +291,8 @@ final class RemoteImageStore {
         return Decoded(image: UIImage(cgImage: image), digest: Data(SHA256.hash(data: bytes)))
     }
 
+    private struct MissingEmoji: Error {}
+
     @concurrent private static func download(_ url: URL, session: URLSession,
                                             validators: RemoteImageValidators?,
                                             redirects: RemoteImageRedirects = .follow) async throws -> (Data?, RemoteImageValidators?) {
@@ -305,6 +315,7 @@ final class RemoteImageStore {
                 current = next
                 continue
             }
+            if [404, 405, 410, 415, 501].contains(response.statusCode) { throw MissingEmoji() }
             if response.statusCode == 304, let conditional { return (nil, conditional) }
             guard (200..<300).contains(response.statusCode), response.expectedContentLength <= maximumImageBytes else {
                 throw ZooError.invalidResponse
