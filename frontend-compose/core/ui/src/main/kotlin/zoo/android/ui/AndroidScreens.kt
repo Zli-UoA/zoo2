@@ -310,6 +310,7 @@ sealed interface AndroidScreen {
     data class ChannelSettings(val channel: String, val groups: List<SettingsGroup>, val id: String = channel) : AndroidScreen
     /** [parent] はレールで選択中にするタブ（スレッド設定はチャンネルから開く）。 */
     data class SettingsDetail(val title: String, val groups: List<SettingsGroup>, val parent: TopPage = TopPage.Settings,
+        val editTabs: Boolean = false,
         val microphoneTest: (@Composable (AndroidColors) -> Unit)? = null) : AndroidScreen
     data class EditChannel(
         val title: String,
@@ -381,6 +382,7 @@ sealed interface AndroidScreen {
 }
 
 sealed interface AndroidUiAction {
+    data class SaveTabs(val tabs: NavigationTabs) : AndroidUiAction
     data class Navigate(val page: TopPage) : AndroidUiAction
     data class OpenNotification(val path: String) : AndroidUiAction
     data object RetryNotifications : AndroidUiAction
@@ -789,6 +791,7 @@ private fun RenderAndroidScreen(
                     onSelection = { dispatch(AndroidUiAction.SelectInput(it)) }, canResize = false)
             }
             is AndroidScreen.SettingsDetail -> SettingsPage(screen.groups, colors, openSetting, toggle, screen.title, back) {
+                if (screen.editTabs) NavigationTabSettings(colors) { dispatch(AndroidUiAction.SaveTabs(it)) }
                 screen.microphoneTest?.invoke(colors)
             }
             is AndroidScreen.ChannelSettings -> SettingsPage(screen.groups, colors, openSetting, toggle, screen.channel, back)

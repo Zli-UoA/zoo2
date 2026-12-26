@@ -20,7 +20,10 @@
 | チャンネルフォルダ | [未読あり](images/android-design/rebuild/channels-folder-mixed-dark.png)・[すべて既読](images/android-design/rebuild/channels-folder-read-dark.png) | フォルダ名は通常のチャンネル名と同じ位置に揃える。配下に未読があれば、展開時も折りたたみ時もフォルダ名の色と太さで未読を示す。すべて既読になると、フォルダ名も既読のチャンネル名と同じ表示に戻る。 |
 | 通知バッジ | [下部ナビ](images/android-design/navigation-320-light.png)・[左レール](images/android-design/navigation-600-dark.png) | 未読3件と100件以上の表示 |
 | 通知 | [通知一覧](images/android-design/notifications.png) | 送信者、通知元、抜粋、未読表示 |
-| Bubble・設定 | [Bubble](images/android-design/bubble.png)・[設定トップ](images/android-design/settings.png) | 下部ナビから直接開けるトップ |
+| Bubble | [Bubble](images/android-design/bubble.png) | 初期状態では下部タブから開く。 |
+| 設定トップ | [ライト](images/android-design/rebuild/navigation-bar-light.png)・[ダーク](images/android-design/rebuild/navigation-bar-dark.png) | 「外観」の「下部ナビゲーション」から編集する。例ではチャンネルを先頭に移し、Bubble を隠した。Bubble は「非表示のタブを開く」から開ける。 |
+| 下部ナビゲーション | [ライト](images/android-design/rebuild/navigation-bar-editor-light.png)・[ダーク](images/android-design/rebuild/navigation-bar-editor-dark.png) | スイッチで表示を切り替え、上下の矢印で順序を変える。設定は末尾に固定する。「起動時に開くタブ」で表示中のタブを選ぶ。例では検索を選んだ。 |
+| 幅の広い画面 | [設定トップ（ライト）](images/android-design/rebuild/navigation-rail-light.png)・[設定トップ（ダーク）](images/android-design/rebuild/navigation-rail-dark.png)・[編集（ライト）](images/android-design/rebuild/navigation-rail-editor-light.png)・[編集（ダーク）](images/android-design/rebuild/navigation-rail-editor-dark.png) | 左のレールにも同じ表示と順序を反映する。編集中も設定を選択状態にする。 |
 | 投稿詳細・会話・スレッド | [会話](images/android-design/channel-editor-idle.png)・[スレッド](images/android-design/thread.png) | 子画面ではタブを隠し、入力操作は下に置く |
 | メッセージの転送 | [ライト](images/android-design/rebuild/forward-confirmation-light.png)・[ダーク](images/android-design/rebuild/forward-confirmation-dark.png) | 転送先、リンクのプレビュー、任意のコメントを確認して送信する |
 | 転送時の暗号化確認エラー | [ライト](images/android-design/rebuild/forward-encryption-error-light.png)・[ダーク](images/android-design/rebuild/forward-encryption-error-dark.png) | 転送先とコメントを保ったまま、端末の暗号化記録を読み直す。平文と確認できるまで転送できない |

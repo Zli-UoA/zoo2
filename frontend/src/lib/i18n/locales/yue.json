@@ -2167,6 +2167,14 @@
     "title": "圖片快取",
     "description": "將呢個帳戶嘅圖片儲存喺部裝置。調低上限會先刪除最耐冇用嘅圖片。關閉會清除已儲存嘅圖片。"
   },
+  "androidTabs": {
+    "title": "底部導覽",
+    "hidden": "開啟隱藏咗嘅分頁",
+    "start": "啟動時開嘅分頁",
+    "fixed": "固定喺最後顯示",
+    "up": "將{{title}}移上",
+    "down": "將{{title}}移落"
+  },
   "androidNavigationCache": {
     "title": "頁面切換快取",
     "description": "設定記憶體保留嘅首頁、帖文詳情同個人資料項目數，以及另外嘅頻道項目數。",

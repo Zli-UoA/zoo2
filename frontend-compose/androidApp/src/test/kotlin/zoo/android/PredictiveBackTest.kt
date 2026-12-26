@@ -260,8 +260,8 @@ class PredictiveBackTest {
         }
     }
 
-    @Test fun verificationBlocksBackAndHomeReleasesItToTheSystem() {
-        val navigation = NavigationHistory().apply { navigate("/settings") }
+    @Test fun verificationBlocksBackAndCustomRootReleasesItToTheSystem() {
+        val navigation = NavigationHistory("/bubble").apply { navigate("/settings") }
         var verifying by mutableStateOf(false)
         activity.setContent {
             ScreenBackHandler(navigation, null, false, false, false, verifying = verifying) { navigation.back() }
@@ -282,7 +282,7 @@ class PredictiveBackTest {
         }
         swipe(0.7f)
         ui.runOnIdle { dispatcher.onBackPressed() }
-        ui.onNodeWithText("/home").assertIsDisplayed()
+        ui.onNodeWithText("/bubble").assertIsDisplayed()
         ui.runOnIdle { assertFalse(dispatcher.hasEnabledCallbacks()) }
     }
 }
