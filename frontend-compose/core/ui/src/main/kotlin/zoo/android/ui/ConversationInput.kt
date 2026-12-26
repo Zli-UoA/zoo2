@@ -177,7 +177,7 @@ internal fun composerCompletion(
             else -> false
         }
     }
-    return ComposerCompletion(keys, options, activeOption, channel, pick) { dismissed = true }
+    return ComposerCompletion(keys, options, activeOption, channel, pick)
 }
 
 internal class ComposerCompletion(
@@ -186,53 +186,51 @@ internal class ComposerCompletion(
     private val activeOption: Int = 0,
     private val channel: Boolean = false,
     private val pick: (String) -> Unit = {},
-    private val dismiss: () -> Unit = {},
 ) {
     @Composable
     fun Panel(colors: AndroidColors, suggestionsVisible: Boolean = true) {
         if (options.isNotEmpty()) {
-            Row(
+            Column(
                 Modifier.fillMaxWidth().testTag("completion-tray")
+                    .heightIn(max = CompletionDesign.maxHeight)
                     .clip(PopupDesign.sheetShape).background(colors.sheetSurface)
-                    .border(PopupDesign.border(colors), PopupDesign.sheetShape),
-            ) {
-                Column(Modifier.weight(1f).heightIn(max = CompletionDesign.maxHeight).padding(CompletionDesign.panelPadding)
+                    .border(PopupDesign.border(colors), PopupDesign.sheetShape)
+                    .padding(CompletionDesign.panelPadding)
                     .semantics { if (!suggestionsVisible) hideFromAccessibility() }
-                    .verticalScroll(rememberScrollState())) {
-                    options.forEachIndexed { index, option ->
-                        val bringIntoView = remember { BringIntoViewRequester() }
-                        LaunchedEffect(index == activeOption) {
-                            if (index == activeOption) bringIntoView.bringIntoView()
+                    .verticalScroll(rememberScrollState()),
+            ) {
+                options.forEachIndexed { index, option ->
+                    val bringIntoView = remember { BringIntoViewRequester() }
+                    LaunchedEffect(index == activeOption) {
+                        if (index == activeOption) bringIntoView.bringIntoView()
+                    }
+                    Row(
+                        Modifier.fillMaxWidth().heightIn(min = AndroidControlSize.target)
+                            .bringIntoViewRequester(bringIntoView)
+                            .clip(RoundedCornerShape(4.dp))
+                            .background(if (index == activeOption) colors.suggestionSelected else Color.Transparent)
+                            .semantics { selected = index == activeOption }
+                            .clickable(enabled = suggestionsVisible) { pick(option.name) }
+                            .padding(horizontal = 8.dp, vertical = 4.dp),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        if (!channel) {
+                            when (option.name) {
+                                "channel", "here" -> UiGlyph(if (option.name == "channel") UiIcon.Groups else UiIcon.Bell,
+                                    colors.secondary, CompletionDesign.avatar)
+                                else -> TimelineAvatar(option.label, option.avatarUrl, colors, CompletionDesign.avatar)
+                            }
                         }
-                        Row(
-                            Modifier.fillMaxWidth().heightIn(min = AndroidControlSize.target)
-                                .bringIntoViewRequester(bringIntoView)
-                                .clip(RoundedCornerShape(4.dp))
-                                .background(if (index == activeOption) colors.suggestionSelected else Color.Transparent)
-                                .semantics { selected = index == activeOption }
-                                .clickable(enabled = suggestionsVisible) { pick(option.name) }
-                                .padding(horizontal = 8.dp, vertical = 4.dp),
-                            horizontalArrangement = Arrangement.spacedBy(8.dp),
-                            verticalAlignment = Alignment.CenterVertically,
-                        ) {
-                            if (!channel) {
-                                when (option.name) {
-                                    "channel", "here" -> UiGlyph(if (option.name == "channel") UiIcon.Groups else UiIcon.Bell,
-                                        colors.secondary, CompletionDesign.avatar)
-                                    else -> TimelineAvatar(option.label, option.avatarUrl, colors, CompletionDesign.avatar)
-                                }
-                            }
-                            Text((if (channel) "#" else "@") + option.name,
-                                color = colors.foreground, fontSize = 14.sp, fontFamily = FontFamily.Monospace,
-                                maxLines = 1, overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis)
-                            if (option.label.isNotBlank() && option.label.removePrefix("@") != option.name) {
-                                Text(option.label, Modifier.weight(1f), color = colors.secondary, fontSize = 14.sp, maxLines = 1,
-                                    overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis)
-                            }
+                        Text((if (channel) "#" else "@") + option.name,
+                            color = colors.foreground, fontSize = 14.sp, fontFamily = FontFamily.Monospace,
+                            maxLines = 1, overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis)
+                        if (option.label.isNotBlank() && option.label.removePrefix("@") != option.name) {
+                            Text(option.label, Modifier.weight(1f), color = colors.secondary, fontSize = 14.sp, maxLines = 1,
+                                overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis)
                         }
                     }
                 }
-                UiIconButton(UiIcon.Close, androidLabel("common.close", "閉じる"), colors.secondary, dismiss)
             }
         }
     }

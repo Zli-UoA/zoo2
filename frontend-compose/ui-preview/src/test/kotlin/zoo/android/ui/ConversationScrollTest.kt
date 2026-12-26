@@ -159,6 +159,8 @@ class ConversationScrollTest {
         val tray = ui.onNodeWithTag("completion-tray").assertWidthIsEqualTo(280.dp).fetchSemanticsNode().boundsInRoot
         val surface = ui.onNodeWithTag("composer-surface").fetchSemanticsNode().boundsInRoot
         assertEquals(tray.bottom, surface.top)
+        val candidate = ui.onNodeWithText("@aya").fetchSemanticsNode().boundsInRoot
+        assertEquals(candidate.left - tray.left, tray.right - candidate.right)
         ui.runOnIdle { assertEquals("@あ", draft.text) }
         ui.onNodeWithText("@aya").performClick()
         ui.runOnIdle { assertEquals("@aya ", draft.text) }
