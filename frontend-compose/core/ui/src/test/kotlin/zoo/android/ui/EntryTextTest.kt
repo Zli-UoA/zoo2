@@ -1,6 +1,7 @@
 package zoo.android.ui
 
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.text.LinkAnnotation
 import androidx.compose.ui.text.SpanStyle
 import androidx.compose.ui.text.style.TextDecoration
 import org.junit.Assert.assertEquals
@@ -9,6 +10,14 @@ import org.junit.Test
 import zoo.obj
 
 class EntryTextTest {
+    @Test
+    fun remoteMentionLinksUseActorHostEvenWhenLocalUsernameExists() {
+        val text = formatEntry("@alice. @bob@other.example `@code`", remoteHost = "peer.example",
+            mentionUsernames = setOf("alice"))
+        assertEquals(listOf("https://peer.example/@alice", "https://other.example/@bob"),
+            text.getLinkAnnotations(0, text.length).map { (it.item as LinkAnnotation.Url).url })
+    }
+
     @Test
     fun onlyKnownUsersAndBroadcastsReceiveMentionStyling() {
         val style = SpanStyle(background = Color.Yellow)

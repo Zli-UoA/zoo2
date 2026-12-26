@@ -141,6 +141,7 @@ data class ReplyPreview(
     val id: String, val author: String? = null, val body: String = "",
     val attachmentCount: Int = 0,
     val emoji: Map<String, TimelineMedia> = emptyMap(),
+    val remoteHost: String? = null,
 )
 
 data class TimelineItem(
@@ -375,6 +376,7 @@ sealed interface AndroidScreen {
         /** レールで選択中にするタブ（重ねて開いた下の画面のタブ。チャンネルの投稿の詳細から開いたらチャンネル）。 */
         val parent: TopPage = TopPage.Home,
         val nameEmojis: Map<String, TimelineMedia> = emptyMap(),
+        val remoteHost: String? = null,
         val noticeReads: MessageNoticeReads? = null,
     ) : AndroidScreen
     data class NewPost(val input: InputState, val recent: List<RecentPhoto>, val showPhotos: Boolean,
@@ -2012,7 +2014,7 @@ private fun ReplyContext(parent: ReplyPreview, colors: AndroidColors, open: () -
         }
         if (parent.body.isNotBlank()) {
             EntryBody(parent.body, colors.secondary, entryTextSize, parent.emoji,
-                maxLines = ReplyDesign.previewLines, links = false, mentionColors = colors)
+                maxLines = ReplyDesign.previewLines, links = false, mentionColors = colors, remoteHost = parent.remoteHost)
         } else if (parent.attachmentCount > 0) {
             val count = parent.attachmentCount.toString()
             Text(androidLabel("channelLink.attachments", "添付ファイル $count 件", "count" to count),
@@ -2218,7 +2220,8 @@ private fun Timeline(
                                 }
                                 if (!entry.richContent.hidesBody && entry.body.isNotBlank()) {
                                     EntryBody(entry.body, colors.foreground, entryTextSize, entry.emoji,
-                                        mentionColors = colors, allowedMentions = entry.allowedMentions)
+                                        mentionColors = colors, allowedMentions = entry.allowedMentions,
+                                        remoteHost = entry.postHeader?.takeIf { it.remoteServer }?.server)
                                 }
                                 if (translation != null && translate != null) {
                                     TranslationBelowBody(entry, translation, translations[entry.entryKey], translate, colors)

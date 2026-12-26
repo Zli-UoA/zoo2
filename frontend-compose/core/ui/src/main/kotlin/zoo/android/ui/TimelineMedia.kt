@@ -79,6 +79,7 @@ data class TimelineQuote(
     val handle: String? = null,
     val authorEmojis: Map<String, TimelineMedia> = emptyMap(),
     val dateTime: String = "",
+    val remoteHost: String? = null,
 ) {
     val canOpen: Boolean get() = postId != null || !local
 }
@@ -233,7 +234,8 @@ internal fun TimelineQuoteCard(
                     }
                 }
             }
-            if (quote.body.isNotBlank()) EntryBody(quote.body, colors.foreground, entryTextSize, quote.emoji, mentionColors = colors, maxLines = 4)
+            if (quote.body.isNotBlank()) EntryBody(quote.body, colors.foreground, entryTextSize, quote.emoji,
+                mentionColors = colors, maxLines = 4, remoteHost = quote.remoteHost)
             if (quote.dateTime.isNotBlank()) Text(quote.dateTime, color = colors.secondary, fontSize = metadataTextSize)
         }
         TimelineMediaGroup(quote.media, colors, apub = true, open = openMedia)

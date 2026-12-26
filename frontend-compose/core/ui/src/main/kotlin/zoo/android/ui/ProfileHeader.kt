@@ -36,9 +36,10 @@ internal fun ProfileHeader(profile: AndroidScreen.Profile, colors: AndroidColors
                 Text(handle, color = colors.secondary, fontSize = 14.sp)
             }
             if (profile.bio.isNotBlank()) {
-                val bio = rememberFormattedText(profile.bio, colors.link)
-                Text(rememberEntryCodeHighlighting(bio, colors), Modifier.padding(top = 10.dp).entryTextSemantics(bio), color = colors.foreground,
-                    fontSize = 15.sp, lineHeight = 22.sp)
+                Box(Modifier.padding(top = 10.dp)) {
+                    EntryBody(profile.bio, colors.foreground, 15.sp, profile.nameEmojis, lineHeight = 22.sp,
+                        mentionColors = colors, remoteHost = profile.remoteHost, appLinks = false)
+                }
             }
             Text(androidLabel("android.profile.posts", "投稿"), Modifier.padding(top = 18.dp, bottom = 4.dp), color = colors.foreground,
                 fontWeight = AndroidWeights.emphasis, fontSize = 16.sp)

@@ -42,6 +42,7 @@ internal class TimelineEntryMapper(
                 displayEmoji(original, original, original.text("content"), isPost = true),
                 avatar = timelineAvatarUrl(base, original, users[original.text("user_id")]),
                 postAuthor = postAuthor(original),
+                remoteHost = remoteHost(original),
                 authorEmojis = timelineActorEmojis(base, original.array("actor_emojis").rows()),
                 local = quoteRow.flag("local"),
                 dateTime = original.text("created_at").takeIf { it.isNotBlank() }?.let { dateTime(it) }.orEmpty(),
@@ -124,9 +125,7 @@ internal class TimelineEntryMapper(
             val handle = username.trimStart('@').substringBefore('@').takeIf { it.isNotBlank() }?.let { "@$it" }
             val channelName = data.text("channel_name").trimStart('#').takeUnless { it.isBlank() || it.isDmName() }
             val remote = data.flag("remote")
-            val server = if (remote) {
-                publicUrl(data.text("user_id"))?.host ?: publicUrl(data.text("url"))?.host
-            } else publicUrl(base)?.host
+            val server = if (remote) remoteHost(data) else publicUrl(base)?.host
             PostHeaderData(handle, dateTime(createdAt, time),
                 PostAudience.fromApi(data.text("visibility")), channelName, server,
                 remoteServer = remote, serverRgb = if (remote && server != null) instanceColors[server] else null,
@@ -168,6 +167,10 @@ internal class TimelineEntryMapper(
         )
     }
 
+    private fun remoteHost(post: Row): String? = if (post.flag("remote")) {
+        publicUrl(post.text("user_id"))?.host ?: publicUrl(post.text("url"))?.host
+    } else null
+
     private fun replyPreview(post: Row): ReplyPreview? {
         val id = post.text("parent_id").takeIf { it.isNotBlank() } ?: return null
         val parent = post.nested("parent")
@@ -178,7 +181,8 @@ internal class TimelineEntryMapper(
         val body = parent.text("content")
         // チャンネル連携投稿では同じ画像が attachments と media の両方に入る。
         val attachmentCount = parent.array("attachments").size.takeIf { it > 0 } ?: parent.array("media").size
-        return ReplyPreview(id, name, body, attachmentCount, displayEmoji(parent, parent, body, isPost = true))
+        return ReplyPreview(id, name, body, attachmentCount, displayEmoji(parent, parent, body, isPost = true),
+            remoteHost = remoteHost(parent))
     }
 
     private fun postAuthor(post: Row, name: String = post.text("display_name")): Row? =

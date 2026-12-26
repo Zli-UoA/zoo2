@@ -90,7 +90,7 @@ class StartupHomeTest {
         val uri = "https://social.example/notes/original"
         val imageId = "a".repeat(64)
         val original = obj("id" to uri, "remote" to true, "visibility" to "public",
-            "display_name" to "ゆい :star:",
+            "display_name" to "ゆい :star:", "user_id" to "https://actor.example/users/yui",
             "media" to JsonArray(listOf(obj("media_type" to "image/png", "image_id" to imageId,
                 "url" to "https://social.example/image.png", "is_sensitive" to true))),
             "actor_emojis" to JsonArray(listOf(obj("name" to ":star:", "image_id" to imageId))))
@@ -100,6 +100,7 @@ class StartupHomeTest {
 
         val embedded = assertNotNull(mapper.entry(post, emptyMap()).quote)
         assertEquals(uri, embedded.postId)
+        assertEquals("actor.example", embedded.remoteHost)
         assertTrue(embedded.media.single().sensitive)
         assertEquals("https://zoo.example/api/activitypub/emoji-images/$imageId", embedded.authorEmojis[":star:"]?.url)
         assertEquals(mapper.entry(original, emptyMap()).postHeader?.authorEmojis, embedded.authorEmojis)

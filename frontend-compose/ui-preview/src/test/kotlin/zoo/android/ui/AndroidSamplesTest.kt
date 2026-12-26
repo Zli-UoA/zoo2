@@ -523,10 +523,11 @@ class AndroidSamplesTest {
             "post-compose-federation-off" to AndroidScreen.NewPost(
                 InputState("新しい画面を共有します。"), emptyList(), true, visibility = "unlisted", federate = false,
             ),
-            "profile" to AndroidScreen.Profile("はる", "Android 版をテストしています。[展示の案内](https://example.com/exhibit)",
+            "profile" to AndroidScreen.Profile("はる :party:", "@nagi と Android 版をテストしています。 :party: [展示の案内](https://example.com/exhibit)",
                 homePosts.map {
                     it.copy(author = "はる", postHeader = it.postHeader?.copy(handle = "@haru", channel = null, server = "social.example"))
-                }, FollowState.Follow, handle = "@haru@social.example", avatar = avatar, originalAvailable = true),
+                }, FollowState.Follow, handle = "@haru@social.example", avatar = avatar, originalAvailable = true,
+                remoteHost = "social.example", nameEmojis = richPost.emoji),
             "directory" to AndroidScreen.Directory("チャンネルを探す", "", listOf(SelectionItem("dev", "開発"))),
             "search-prompt" to AndroidScreen.Search(SearchScreenState("", "", GlobalSearchType.All)),
             "search" to searchResults,
@@ -795,6 +796,7 @@ class AndroidSamplesTest {
                 }
                 if (name == "profile") {
                     ui.onNodeWithText("@haru@social.example").assertIsDisplayed()
+                    ui.onAllNodesWithContentDescription(":party:", useUnmergedTree = true).assertCountEquals(2)
                     ui.onNodeWithContentDescription("公開プロフィールを開く").assertHasClickAction()
                     ui.onNodeWithText("フォロー").assertHasClickAction()
                 }
