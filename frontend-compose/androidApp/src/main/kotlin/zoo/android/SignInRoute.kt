@@ -260,7 +260,8 @@ internal fun SignInRoute(
                     loadFailed = false, retry = {}, respond = { _, _, _ -> }, sessionActions = sessionActions,
                 )
             } else if (selectedPage == TopPage.Search) {
-                SearchPage(AndroidScreen.Search(SearchScreenState(searchText, "", searchType)), colors, dispatch, sessionActions)
+                val search = SearchScreenState(searchText, "", searchType, awaitingSession = true)
+                SearchPage(AndroidScreen.Search(search), colors, dispatch, sessionActions)
             } else if (selectedPage == TopPage.Bubble) {
                 BubblePage(AndroidScreen.Bubble(emptyList(), draft.copy(live = true, characterLimit = 1000)), colors, dispatch, sessionActions)
             } else if (selectedPage == TopPage.Settings) {

@@ -2729,7 +2729,13 @@
       "reloadHint": "減少數量後，返回舊頁面時會重新載入。"
     },
     "search": {
-      "clear": "清除搜尋"
+      "clear": "清除搜尋",
+      "workspaceHint": "搜尋工作區",
+      "recent": "最近搜尋",
+      "clearRecent": "清除搜尋記錄",
+      "channels": "頻道",
+      "users": "使用者",
+      "contentResults": "訊息與檔案"
     },
     "share": {
       "imageCount_one": "{{count}} 張圖片",

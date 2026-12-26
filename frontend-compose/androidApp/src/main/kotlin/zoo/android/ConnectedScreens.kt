@@ -921,24 +921,18 @@ internal fun ConnectedScreens(
     val searching = searchRoute != null
     var initialSearchInput by remember(state) { mutableStateOf(startupSearchInput) }
     LaunchedEffect(searchRoute) {
-        searchRoute?.let(search::followRoute)?.let { query ->
-            state.searchText = initialSearchInput?.takeIf { it.trim() == query.trim() } ?: query
-        }
+        searchRoute?.let { state.followSearchRoute(it, initialSearchInput) }
     }
     LaunchedEffect(searching) {
-        if (!searching) return@LaunchedEffect
-        // Back from an opened result, the route still names the shown words, so `followRoute` changes nothing.
-        // Drop words typed but not yet searched when leaving; otherwise they would replace the kept list and
-        // its position. In-screen `replace` keeps `searching`, so the words being edited stay.
-        searchRoute?.let { route ->
-            state.searchText = initialSearchInput?.takeIf { it.trim() == route.query.trim() } ?: route.query
-        }
+        val route = searchRoute ?: return@LaunchedEffect
+        state.restoreSearchInput(route.query, initialSearchInput)
         initialSearchInput = null
-        search.refreshIfStale()
+        if (state.searchDirectory == null && state.searchText.trim() == search.query) search.refreshIfStale()
     }
-    LaunchedEffect(searching, state.searchText) {
+    val fullTextSearchVisible = searching && state.overlay == null && state.searchDirectory == null
+    LaunchedEffect(fullTextSearchVisible, state.searchText) {
         // Wait for typing to pause: each request may scan 12 months.
-        if (!searching || state.searchText.trim() == search.query) return@LaunchedEffect
+        if (!fullTextSearchVisible || state.searchText.trim() == search.query) return@LaunchedEffect
         delay(350)
         search.search(state.searchText)
     }
@@ -1079,7 +1073,7 @@ internal fun ConnectedScreens(
         return when (path.substringBefore('?')) {
             "/settings" -> state.category(settingsParent(overlay), env, fullScreenAllowed) ?: AndroidScreen.Settings(state.settingsIndex())
             "/home" -> homeScreen()
-            "/search" -> state.searchScreen(usersById, channels, memberships)
+            "/search" -> state.searchScreen(usersById, channels, memberships, deniedChannels)
             "/" -> channelList()
             else -> null
         }
@@ -1203,7 +1197,7 @@ internal fun ConnectedScreens(
         state.overlay == "post" && state.postDetail.isNotEmpty() -> postScreen(state, usersById, env, postParent, postReads, postCandidates)
         state.overlay == "post" -> AndroidScreen.PostLoading(env.online, state.postLoadFailed, postParent)
         state.overlay in setOf("theme", "language", "navigation-tabs", "notifications", "search-engine", "navigation-cache", "attachment-cache", "call-audio") -> state.settingsDetail(env, notificationOptions)
-        searching -> state.searchScreen(usersById, channels, memberships)
+        searching -> state.searchScreen(usersById, channels, memberships, deniedChannels)
         route == "/home" -> homeScreen(postReads)
         route == "/notifications" -> state.inbox.screen(notifications.value, state.followResponses)
         route == "/bubble" -> AndroidScreen.Bubble(bubbles.map { state.entry(it, usersById) },

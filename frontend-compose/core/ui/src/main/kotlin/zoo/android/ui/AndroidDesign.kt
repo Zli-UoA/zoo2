@@ -141,6 +141,23 @@ internal object SettingsSwitchDesign {
     const val durationMillis = 120
 }
 
+internal object SearchDesign {
+    val maxWidth = 720.dp
+    val inset = 16.dp
+    val gap = 8.dp
+    val sectionGap = 16.dp
+    val fieldHeight = 56.dp
+    val fieldShape = CircleShape
+    val scopeShape = RoundedCornerShape(12.dp)
+    val scopeHeight = 36.dp
+    val scopeInset = 8.dp
+    val scopeGap = 4.dp
+    val scopeText = 13.sp
+    val rowVerticalInset = 8.dp
+    val tileSize = 40.dp
+    val tileShape = RoundedCornerShape(14.dp)
+}
+
 internal object CallDesign {
     val outerInset = 20.dp
     val minimizedInset = 16.dp

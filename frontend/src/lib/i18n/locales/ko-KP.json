@@ -2729,7 +2729,13 @@
       "reloadHint": "개수를 줄이면 오래된 화면으로 돌아갈 때 다시 읽어들입니다."
     },
     "search": {
-      "clear": "검색 지우기"
+      "clear": "검색 지우기",
+      "workspaceHint": "작업공간 검색",
+      "recent": "최근 검색",
+      "clearRecent": "검색기록 지우기",
+      "channels": "통로",
+      "users": "사용자",
+      "contentResults": "통보문과 화일"
     },
     "share": {
       "imageCount_one": "화상 {{count}}개",
