@@ -122,7 +122,6 @@ internal fun composerCompletion(
     change: (TextFieldValue) -> Unit,
 ): ComposerCompletion {
     var dismissed by remember(field.text, field.selection, focused) { mutableStateOf(false) }
-    var selectedOption by remember(field.text, field.selection) { mutableIntStateOf(0) }
     val range = remember(field.text, field.selection, focused, dismissed) {
         if (!focused || dismissed || !field.selection.collapsed || field.text.none { it == '@' || it == '#' }) null
         else zoo.completionAt(field.text, field.selection.end)?.takeIf { it.kind == "mention" || it.kind == "channel" }
@@ -150,7 +149,10 @@ internal fun composerCompletion(
             else zoo.filterMentionOptions(results, range.query)
         }
     }
-    val activeOption = selectedOption.coerceAtMost(options.lastIndex.coerceAtLeast(0))
+    // 上下キーを押すまでは選択色を付けず、Enter・Tab では先頭を確定する。
+    var selectedOption by remember(field.text, field.selection) { mutableStateOf<Int?>(null) }
+    val activeOption = selectedOption?.coerceAtMost(options.lastIndex.coerceAtLeast(0))
+    val target = activeOption ?: 0
     val pick: (String) -> Unit = { name ->
         val (text, caret) = zoo.insertCompletion(field.text, range, name)
         change(TextFieldValue(text, TextRange(caret)))
@@ -163,11 +165,11 @@ internal fun composerCompletion(
         } else when (event.key) {
             Key.DirectionUp, Key.DirectionDown -> {
                 val step = if (event.key == Key.DirectionDown) 1 else -1
-                selectedOption = (activeOption + step + options.size) % options.size
+                selectedOption = (target + step + options.size) % options.size
                 true
             }
             Key.Enter, Key.Tab -> {
-                pick(options[activeOption].name)
+                pick(options[target].name)
                 true
             }
             Key.Escape -> {
@@ -183,7 +185,7 @@ internal fun composerCompletion(
 internal class ComposerCompletion(
     val keys: Modifier = Modifier,
     private val options: List<zoo.CompletionOption> = emptyList(),
-    private val activeOption: Int = 0,
+    private val activeOption: Int? = null,
     private val channel: Boolean = false,
     private val pick: (String) -> Unit = {},
 ) {
@@ -201,8 +203,9 @@ internal class ComposerCompletion(
             ) {
                 options.forEachIndexed { index, option ->
                     val bringIntoView = remember { BringIntoViewRequester() }
-                    LaunchedEffect(index == activeOption) {
-                        if (index == activeOption) bringIntoView.bringIntoView()
+                    val current = index == (activeOption ?: 0)
+                    LaunchedEffect(current) {
+                        if (current) bringIntoView.bringIntoView()
                     }
                     Row(
                         Modifier.fillMaxWidth().heightIn(min = AndroidControlSize.target)

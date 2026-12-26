@@ -118,13 +118,16 @@ class ConversationScrollTest {
         ui.onNodeWithText("@alice").assertDoesNotExist()
         field.performTextInputSelection(androidx.compose.ui.text.TextRange(4))
         ui.waitUntil(5_000) { ui.onAllNodesWithText("@alice").fetchSemanticsNodes().isNotEmpty() }
+        ui.onNodeWithText("@alice").assertIsNotSelected()
+        field.performKeyInput { pressKey(Key.DirectionDown) }
+        ui.onNodeWithText("@alice").assertIsSelected()
         field.performKeyInput { pressKey(Key.Escape) }
         ui.onNodeWithText("@alice").assertDoesNotExist()
         field.performTextReplacement("@bo")
         ui.onNodeWithText("@alice").assertDoesNotExist()
         ui.waitUntil(5_000) { ui.onAllNodesWithText("@bob").fetchSemanticsNodes().isNotEmpty() }
         ui.onNodeWithText("@bobby").assertDoesNotExist()
-        ui.onNodeWithText("@bob").performClick()
+        ui.onNodeWithText("@bob").assertIsNotSelected().performClick()
         ui.runOnIdle { assertEquals("@bob ", draft.text) }
     }
 
