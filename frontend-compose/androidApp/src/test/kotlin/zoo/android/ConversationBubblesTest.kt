@@ -96,6 +96,17 @@ class ConversationBubblesTest {
         assertTrue(shortcuts.isEmpty())
     }
 
+    @Test fun archivingKeepsTheUnreadBubbleButRemovesDirectShare() {
+        val target = send("general")
+        val channels = listOf(obj("id" to target.channel, "channel_name" to "general", "archive_at" to "2026-12-01"))
+        val members = listOf(obj("channel_id" to target.channel, "user_id" to user))
+        val joined = joinedConversations(channels, members, user)
+        store.syncConversations(binding, joined, writableConversations(channels, joined, user, true))
+        assertFalse(store.canShare(target))
+        assertEquals(target, ConversationTarget.from(context, target.intent(context)))
+        assertNotNull(manager.activeNotifications.single().notification.bubbleMetadata)
+    }
+
     @Test fun managersOnlyRemovesTheShareCategoryButKeepsTheBubble() {
         val target = send("announcements")
         val channel = obj("id" to target.channel, "posting_policy" to "managers", "created_user_id" to "owner")

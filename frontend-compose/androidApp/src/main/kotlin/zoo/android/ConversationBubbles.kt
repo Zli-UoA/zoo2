@@ -26,9 +26,15 @@ internal enum class ConversationKind { Direct, Group, Channel, Hidden }
 internal fun joinedConversations(channels: List<Row>, members: List<Row>, user: String): Map<String, ConversationKind> {
     val joined = members.filter { it.text("user_id") == user }.mapTo(hashSetOf()) { it.text("channel_id") }
     return channels.filter {
-        it.text("id") in joined && !it.present("deleted_at") && !it.present("archive_at")
+        it.text("id") in joined && !it.present("deleted_at")
     }.associate { it.text("id") to it.conversationKind() }
 }
+
+internal fun writableConversations(
+    channels: List<Row>, joined: Map<String, ConversationKind>, user: String, isAdmin: Boolean,
+): Set<String> = channels.filter {
+    it.text("id") in joined && !it.present("archive_at") && it.allowsPosting(user, isAdmin)
+}.mapTo(mutableSetOf()) { it.text("id") }
 
 private fun Row.conversationKind(): ConversationKind {
     val name = text("channel_name")

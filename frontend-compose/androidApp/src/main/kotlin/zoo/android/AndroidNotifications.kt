@@ -130,9 +130,7 @@ internal class AndroidNotifications(
                 combine(app.repo.channels.synchronizedRows, app.repo.members.synchronizedRows) { channels, members ->
                     if (channels == null || members == null) return@combine null
                     val joined = joinedConversations(channels, members, app.config.userId)
-                    val writable = channels.filter { it.text("id") in joined && it.allowsPosting(app.config.userId, app.config.isAdmin) }
-                        .mapTo(mutableSetOf()) { it.text("id") }
-                    joined to writable
+                    joined to writableConversations(channels, joined, app.config.userId, app.config.isAdmin)
                 }.collect { snapshot ->
                     val (joined, writable) = snapshot ?: return@collect
                     val changed = store.syncConversations(binding, joined, writable)
