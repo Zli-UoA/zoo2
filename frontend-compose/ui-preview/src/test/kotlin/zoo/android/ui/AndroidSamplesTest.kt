@@ -20,7 +20,6 @@ import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.graphics.toArgb
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.platform.LocalDensity
-import androidx.compose.ui.unit.Density
 import androidx.compose.ui.semantics.SemanticsProperties
 import androidx.compose.ui.semantics.SemanticsActions
 import androidx.compose.ui.text.TextLayoutResult
@@ -37,6 +36,7 @@ import org.junit.Rule
 import org.junit.Test
 import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
+import org.robolectric.RuntimeEnvironment
 import zoo.phone.CallPeerStats
 import org.robolectric.annotation.Config
 import org.robolectric.annotation.GraphicsMode
@@ -1092,15 +1092,16 @@ class AndroidSamplesTest {
     fun largeTextInShortWindowKeepsInputAndSaveReachable() {
         var name by mutableStateOf("")
         var saved: String? = null
+        RuntimeEnvironment.setFontScale(1.8f)
         ui.setContent {
             val colors = AndroidColors(true)
-            val density = LocalDensity.current.density
-            CompositionLocalProvider(LocalDensity provides remember(density) { Density(density, fontScale = 1.8f) }) {
-                ZooDialog(colors, onDismissRequest = {}, title = { Text("端末名を変更") },
-                    text = { LabeledField("端末名", name, colors) { name = it } },
-                    dismissButton = { DialogAction("キャンセル", UiIcon.Close) {} },
-                    confirmButton = { DialogAction("保存", UiIcon.Save, enabled = name.isNotBlank()) { saved = name } })
-            }
+            ZooDialog(colors, onDismissRequest = {}, title = { Text("端末名を変更") },
+                text = {
+                    assertEquals(1.8f, LocalDensity.current.fontScale, 0.001f)
+                    LabeledField("端末名", name, colors) { name = it }
+                },
+                dismissButton = { DialogAction("キャンセル", UiIcon.Close) {} },
+                confirmButton = { DialogAction("保存", UiIcon.Save, enabled = name.isNotBlank()) { saved = name } })
         }
         ui.onNodeWithText("保存").assertIsNotEnabled()
         ui.onNode(hasSetTextAction()).performScrollTo().performTextInput("図書館")
