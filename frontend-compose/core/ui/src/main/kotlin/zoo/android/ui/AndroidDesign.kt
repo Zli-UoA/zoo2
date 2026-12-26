@@ -33,6 +33,7 @@ object ReplyDesign {
     val countShape = RoundedCornerShape(AndroidControlSize.compactTextCorner)
     val countMinHeight = AndroidControlSize.target - gap * 2
     val countTextSize = 15.sp
+    fun countBackground(colors: AndroidColors) = colors.link.copy(alpha = if (colors.dark) .12f else .06f)
     const val previewLines = 4
 }
 

@@ -2428,10 +2428,10 @@ private fun ReplyCountButton(replyCount: Int, colors: AndroidColors, menu: () ->
     val count = replyCount.toString()
     val label = androidLabel("threads.openWithCount", "$count 件の返信（スレッドを開く）", "count" to count)
     val interactions = remember { MutableInteractionSource() }
-    val shape = ReplyDesign.countShape
     Row(
         Modifier.fillMaxWidth().layoutId(MessagePart.Replies)
             .semantics { contentDescription = label }
+            // 余白もタップできるようにし、波紋だけを内側の角丸に収める。
             .combinedClickable(
                 interactionSource = interactions, indication = null, role = Role.Button,
                 onLongClickLabel = androidLabel("android.message.actions", "メッセージの操作"),
@@ -2439,17 +2439,19 @@ private fun ReplyCountButton(replyCount: Int, colors: AndroidColors, menu: () ->
             )
             .padding(vertical = ReplyDesign.gap)
             .heightIn(min = ReplyDesign.countMinHeight)
-            .clip(shape).background(colors.inputSurface).border(PopupDesign.border(colors), shape)
+            .clip(ReplyDesign.countShape).background(ReplyDesign.countBackground(colors))
             .indication(interactions, LocalIndication.current)
             .padding(horizontal = AndroidControlSize.compactTextInset, vertical = AndroidControlSize.compactTextVerticalInset),
-        horizontalArrangement = Arrangement.spacedBy(ReplyDesign.gap, Alignment.CenterHorizontally),
+        horizontalArrangement = Arrangement.spacedBy(ReplyDesign.gap),
         verticalAlignment = Alignment.CenterVertically,
     ) {
-        UiGlyph(UiIcon.Reply, colors.foreground, iconSize = AndroidControlSize.inlineIcon)
+        UiGlyph(UiIcon.Reply, colors.link, iconSize = AndroidControlSize.inlineIcon)
         Text(
             androidLabel("threads.replyCount", "$count 件の返信", "count" to count),
-            color = colors.foreground, fontSize = ReplyDesign.countTextSize, fontWeight = AndroidWeights.emphasis,
+            modifier = Modifier.weight(1f),
+            color = colors.link, fontSize = ReplyDesign.countTextSize, fontWeight = AndroidWeights.emphasis,
         )
+        UiGlyph(UiIcon.Next, colors.secondary, iconSize = AndroidControlSize.inlineIcon)
     }
 }
 
