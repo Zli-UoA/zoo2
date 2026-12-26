@@ -43,6 +43,7 @@ import androidx.compose.ui.viewinterop.AndroidView
 import java.net.URI
 import kotlinx.coroutines.delay
 import zoo.EmbedPolicy
+import zoo.EmbedRequests
 import zoo.PreviewPlayer
 import zoo.PreviewPlayerProvider
 import zoo.interceptEmbedRequest
@@ -166,6 +167,7 @@ private fun LinkEmbed(
         }
     }
     key(policy, source, dark) {
+        val requests = remember { EmbedRequests() }
         var rendererGone by remember { mutableStateOf(false) }
         AndroidView(
             modifier = modifier,
@@ -234,7 +236,7 @@ private fun LinkEmbed(
                                 ) else WebResourceResponse("text/plain", "UTF-8", 403, "Forbidden", emptyMap(), null)
                             }
                             val document = isPlayerDocument(request)
-                            val response = policy.interceptEmbedRequest(request, document &&
+                            val response = policy.interceptEmbedRequest(requests, request, document &&
                                 source is EmbedSource.Player && source.provider == PreviewPlayerProvider.Generic)
                             if (document && response != null && response.statusCode >= 400) view.post { onFailure() }
                             return response
@@ -269,11 +271,11 @@ private fun LinkEmbed(
                     else View.IMPORTANT_FOR_ACCESSIBILITY_NO_HIDE_DESCENDANTS
             },
             onRelease = {
+                requests.close()
                 (it.parent as? ViewGroup)?.removeView(it)
                 if (!rendererGone) {
                     it.webChromeClient = null
                     it.stopLoading()
-                    it.webViewClient = WebViewClient()
                 }
                 it.destroy()
             },

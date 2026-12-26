@@ -5,6 +5,8 @@ import android.webkit.WebResourceResponse
 import java.io.IOException
 import java.net.InetAddress
 import java.net.UnknownHostException
+import okhttp3.Call
+import okhttp3.EventListener
 import okhttp3.Dns
 import okhttp3.OkHttpClient
 import okhttp3.Request
@@ -21,7 +23,33 @@ private val publicDns = object : Dns {
 // document with checked DNS, no redirect following, no cookie jar or Zoo credentials.
 private val documents = OkHttpClient.Builder().dns(publicDns).followRedirects(false).build()
 
+// Synchronous execute() leaves the dispatcher once headers arrive. Keep tracking
+// through body consumption, including streams handed off to WebView.
+class EmbedRequests internal constructor(base: OkHttpClient) : AutoCloseable {
+    constructor() : this(documents)
+
+    private val active = mutableSetOf<Call>()
+    private var closed = false
+    internal val client = base.newBuilder().eventListener(object : EventListener() {
+        override fun callStart(call: Call) {
+            if (!synchronized(active) { !closed && active.add(call) }) call.cancel()
+        }
+
+        override fun callEnd(call: Call) { synchronized(active) { active.remove(call) } }
+        override fun callFailed(call: Call, ioe: IOException) = callEnd(call)
+    }).build()
+
+    override fun close() {
+        val pending = synchronized(active) {
+            closed = true
+            active.toList().also { active.clear() }
+        }
+        pending.forEach(Call::cancel)
+    }
+}
+
 fun EmbedPolicy.interceptEmbedRequest(
+    requests: EmbedRequests,
     request: WebResourceRequest,
     playerDocument: Boolean,
 ): WebResourceResponse? {
@@ -38,7 +66,7 @@ fun EmbedPolicy.interceptEmbedRequest(
         for ((name, value) in request.requestHeaders) {
             if (name.equals("User-Agent", true) || name.equals("Referer", true)) builder.header(name, value)
         }
-        val response = documents.newCall(builder.build()).execute()
+        val response = requests.client.newCall(builder.build()).execute()
         val body = response.body
         if (!response.isSuccessful || body == null) {
             response.close()
