@@ -492,7 +492,6 @@ internal fun showPushNotification(
         val id = data["tag"]?.removePrefix("zoo-")?.takeIf(::isCanonicalUuid) ?: return@synchronized null
         val tag = notificationTag(user, id)
         val manager = context.getSystemService(NotificationManager::class.java)
-        val existing = manager.activeNotifications.firstOrNull { it.tag == tag && it.id == 0 }
         val rootAt = data["messageAt"]?.toLongOrNull()?.takeIf {
             kind != "reaction" && kind != "reply" && data["isRoot"] == "true"
         }
@@ -503,8 +502,7 @@ internal fun showPushNotification(
             conversation.ifBlank { it.substringAfterLast(" · #") }.isDmName()
         }.orEmpty().take(200)
         val actor = data["actor"].orEmpty().take(120).ifBlank { title.ifBlank { "Zoo" } }
-        val timestamp = existing?.notification?.`when` ?: data["messageAt"]?.toLongOrNull()?.takeIf { it > 0 }
-            ?: sentTime.takeIf { it > 0 } ?: System.currentTimeMillis()
+        var revoked: Notification? = null
         val encrypted = "e2ee" in data || decryptedBody != null || conversation.startsWith("edm:", ignoreCase = true)
         val history = AndroidChannelCache(context, ShareAccount(base, user))
         if (encrypted) {
@@ -517,12 +515,19 @@ internal fun showPushNotification(
                     child.actions.orEmpty().none { !it.remoteInputs.isNullOrEmpty() }) continue
                 child.actions = child.actions.filter { it.remoteInputs.isNullOrEmpty() }.toTypedArray()
                 child.extras.remove(REPLY_TARGET)
+                child.extras.getString(PUSH_RENDER)?.let { child.extras.putString(PUSH_ACTION_RENDER, it) }
                 child.extras.remove(PUSH_RENDER)
+                if (item.tag == tag) revoked = child
                 try { manager.notify(item.tag, 0, child) } catch (_: SecurityException) { }
             }
         }
         if (!notificationsAllowed(context)) return@synchronized null
         if (rootAt != null && store.alreadyRead(base, user, channelId, rootAt)) return@synchronized null
+        // notify() can still be queued. Never recover a builder from pre-revocation actions.
+        val existing = manager.activeNotifications.firstOrNull { it.tag == tag && it.id == 0 }
+            ?.let { revoked ?: it.notification }
+        val timestamp = existing?.`when` ?: data["messageAt"]?.toLongOrNull()?.takeIf { it > 0 }
+            ?: sentTime.takeIf { it > 0 } ?: System.currentTimeMillis()
         val row = obj(
             "notification_type" to kind,
             "actor_id" to (data["senderId"]?.takeIf {
@@ -537,7 +542,7 @@ internal fun showPushNotification(
         )
         val reaction = when {
             kind != "reaction" -> null
-            encrypted || existing?.notification?.extras?.getString(REACTION_LABEL) == "" -> ""
+            encrypted || existing?.extras?.getString(REACTION_LABEL) == "" -> ""
             else -> reactionKey(row).ifBlank { null }
         }
         if (reaction?.isCustomReaction() == true) {
@@ -547,8 +552,8 @@ internal fun showPushNotification(
         if (existing != null) {
             // FCM identifies the individual reaction. The synchronized preview can already
             // refer to a later reaction by the same actor on the same post.
-            if (reaction != null && existing.notification.extras.getString(REACTION_LABEL) != reaction) {
-                val updated = Notification.Builder.recoverBuilder(context, existing.notification)
+            if (reaction != null && existing.extras.getString(REACTION_LABEL) != reaction) {
+                val updated = Notification.Builder.recoverBuilder(context, existing)
                     .reactionIcon(row, reaction)
                     // API 26 lets recovered extras override addExtras when the key already exists.
                     .build().apply {
@@ -565,7 +570,7 @@ internal fun showPushNotification(
             // 同期した通知が先に出ていても、端末で復号できた本文はそこに反映する（操作はそのまま残す。#510）。
             // スタイルは通知と同じ規則（リアクション以外は会話形式の MessagingStyle）で作り直す。
             if (decryptedBody != null) try {
-                val previous = existing.notification
+                val previous = existing
                 val avatar = previous.getLargeIcon()?.loadDrawable(context)?.let { (it as? android.graphics.drawable.BitmapDrawable)?.bitmap }
                 val updated = Notification.Builder.recoverBuilder(context, previous)
                     .setContentText(decryptedBody)

@@ -372,7 +372,7 @@ class AndroidPushTest {
         assertTrue(manager.activeNotifications.isEmpty())
     }
 
-    @Test fun encryptedPushRevokesOlderReplyAndPersistsTheObservation() {
+    @Test fun encryptedPushRevokesOlderReplyAndPersistsTheObservation() = runBlocking {
         val base = "https://zoo.example"
         val binding = PushBinding(context).bind(base, user)
         showPushNotification(context, data(binding) + mapOf("channelId" to channel, "canReply" to "true"))
@@ -381,6 +381,28 @@ class AndroidPushTest {
         assertTrue(AndroidChannelCache(context, ShareAccount(base, user)).recordedEncryption(channel))
         val older = manager.activeNotifications.single { it.tag == notificationTag(user, id) }
         assertNull(older.notification.actions.single().remoteInputs)
+        val read = shadowOf(older.notification.actions.single().actionIntent).savedIntent
+        receivePushAction(context, read, savedPushLogin(context, user)) {
+            MockEngine { request ->
+                when (val path = request.url.encodedPath) {
+                    "/.well-known/openid-configuration" -> respond("""{"issuer":"https://id.example","token_endpoint":"https://id.example/token"}""")
+                    "/token" -> respond("""{"access_token":"access","refresh_token":"rotated","expires_in":3600}""")
+                    "/api/users/me" -> respond("""{"id":"$user"}""")
+                    "/api/notifications/$id/read" -> respond("{}")
+                    else -> fail(path)
+                }
+            }
+        }
+        assertTrue(manager.activeNotifications.none { it.tag == older.tag })
+    }
+
+    @Test fun sameIdDecryptionDoesNotRestoreTheRevokedReply() {
+        val binding = PushBinding(context).bind("https://zoo.example", user)
+        showPushNotification(context, data(binding) + mapOf("channelId" to channel, "canReply" to "true"))
+        showPushNotification(context, data(binding) + ("e2ee" to "encrypted"), decryptedBody = "private")
+        val updated = manager.activeNotifications.single().notification
+        assertEquals("private", updated.extras.getString(PUSH_DECRYPTED_BODY))
+        assertNull(updated.actions.single().remoteInputs)
     }
 
     @Test fun encryptedFallbackHasNoRemoteMediaOrPublicPreview() {
