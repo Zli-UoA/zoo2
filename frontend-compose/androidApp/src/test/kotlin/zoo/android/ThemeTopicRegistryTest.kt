@@ -9,8 +9,10 @@ import io.ktor.http.HttpHeaders
 import io.ktor.http.HttpStatusCode
 import io.ktor.http.encodedPath
 import io.ktor.http.headersOf
+import androidx.compose.runtime.mutableStateOf
 import kotlin.test.Test
 import kotlin.test.assertEquals
+import kotlin.test.assertFalse
 import kotlin.test.assertTrue
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.channels.Channel
@@ -28,14 +30,46 @@ import org.robolectric.annotation.Config
 import zoo.Platform
 import zoo.Repository
 import zoo.Session
-import zoo.android.phone.AndroidPhoneHost
 import zoo.android.ui.ThemeTopic
 
 @RunWith(RobolectricTestRunner::class)
 @Config(sdk = [35])
 @OptIn(ExperimentalCoroutinesApi::class)
 class ThemeTopicRegistryTest {
-    @Test fun connectedRegistryRefreshesOnReconnectAndKeepsLastSuccessfulResponseAfterFailure() = runTest {
+    @Test fun noStoreIsVisibleToCurrentWindowsButNotToTheNextWindow() = runTest {
+        val http = HttpClient(MockEngine(MockEngineConfig().apply {
+            dispatcher = StandardTestDispatcher(testScheduler)
+            addHandler {
+                respond("""{"topics":[{"prefix":"dev_","name":"開発部"}]}""",
+                    headers = headersOf(HttpHeaders.CacheControl, "no-store"))
+            }
+        }))
+        val activity = Robolectric.buildActivity(Activity::class.java).setup().get()
+        val config = zoo.Config("https://private.test", "/api/shapes", "me", false)
+        val platform = testAndroidPlatform(activity, http, config)
+        val api = zoo.ZooApi(config, object : Platform by platform {
+            override suspend fun headers() = emptyMap<String, String>()
+        }, http)
+        val registry = ThemeTopicRegistry(backgroundScope, api, platform.folders, MutableStateFlow(0L))
+        val windows = List(3) { mutableStateOf<TopicRegistry?>(null) }
+        val observers = windows.take(2).map { backgroundScope.launch { registry.observe(it) } }
+        try {
+            runCurrent()
+            val expected = TopicRegistry(listOf(ThemeTopic("dev_", "開発部")))
+            assertEquals(expected, windows[0].value)
+            assertEquals(expected, windows[1].value)
+            val next = backgroundScope.launch { registry.observe(windows[2]) }
+            runCurrent()
+            assertEquals(null, platform.folders.registry.value)
+            assertEquals(null, windows[2].value)
+            next.cancelAndJoin()
+        } finally {
+            observers.forEach { it.cancelAndJoin() }
+            http.close()
+        }
+    }
+
+    @Test fun twoWindowsShareOneRefreshPerReconnectAndKeepTheLastSuccessAfterFailure() = runTest {
         var requests = 0
         var cancelled = false
         val started = Channel<Int>(Channel.UNLIMITED)
@@ -61,40 +95,43 @@ class ThemeTopicRegistryTest {
         }))
         val activity = Robolectric.buildActivity(Activity::class.java).setup().get()
         val config = zoo.Config("https://zoo.test", "/api/shapes", "me", false)
-        val platform = AndroidPlatform(activity, http, DeviceAuth(http), config.apiBaseUrl, "me",
-            {}, { emptyList() }, RecentPhotos(activity), {}, { true }, { _, _, _ -> })
+        val platform = testAndroidPlatform(activity, http, config)
         val transport = object : Platform by platform {
             override suspend fun headers() = emptyMap<String, String>()
         }
         val session = Session(Repository(config, transport, http, backgroundScope, synchronize = false), backgroundScope, platform.env)
-        val phone = AndroidPhoneHost(activity, session, http) {}
-        val state = ConnectedScreenState(session, platform, phone.controller)
         val reconnects = MutableStateFlow(0L)
-        val refresh = backgroundScope.launch { state.observeThemeTopics(reconnects) }
+        val registry = ThemeTopicRegistry(backgroundScope, session.api, platform.folders, reconnects)
+        val refresh = backgroundScope.launch { registry.observe(mutableStateOf(null)) }
+        val second = backgroundScope.launch { registry.observe(mutableStateOf(null)) }
         try {
-            assertEquals(emptyList(), state.themeTopics)
+            assertEquals(emptyList(), platform.folders.topics)
             runCurrent()
-            assertEquals(listOf(ThemeTopic("dev_", "開発部")), state.themeTopics)
+            assertEquals(listOf(ThemeTopic("dev_", "開発部")), platform.folders.topics)
             assertEquals(1, started.receive())
             runCurrent()
             reconnects.value++
             runCurrent()
             assertEquals(2, started.receive())
+            second.cancelAndJoin()
             runCurrent()
+            assertEquals(2, requests)
+            assertFalse(cancelled)
             reconnects.value++
             runCurrent()
             assertEquals(3, started.receive())
             assertTrue(cancelled)
             runCurrent()
-            assertEquals(listOf(ThemeTopic("dev_", "技術部")), state.themeTopics)
+            assertEquals(listOf(ThemeTopic("dev_", "技術部")), platform.folders.topics)
             reconnects.value++
             runCurrent()
             assertEquals(4, started.receive())
+            assertEquals(4, requests)
             runCurrent()
-            assertEquals(listOf(ThemeTopic("dev_", "技術部")), state.themeTopics)
+            assertEquals(listOf(ThemeTopic("dev_", "技術部")), platform.folders.topics)
         } finally {
             refresh.cancelAndJoin()
-            state.close()
+            session.close()
             http.close()
         }
     }

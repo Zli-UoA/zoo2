@@ -1,6 +1,6 @@
 package zoo.android
 
-import android.app.Activity
+import android.content.Context
 import android.content.ClipData
 import android.content.ClipboardManager
 import android.content.Intent
@@ -126,34 +126,26 @@ internal fun readImageCacheSize(context: android.content.Context, account: Strin
         .takeIf { it in attachmentCacheSizesMiB } ?: DefaultAttachmentCacheMiB
 
 internal class AndroidPlatform(
-    private val activity: Activity,
+    private val context: Context,
     private val http: HttpClient,
     private val auth: DeviceAuth,
     private val base: String,
     private val userId: String,
     val logout: () -> Unit,
-    private val chooseFiles: suspend (Boolean) -> List<Uri>,
-    private val recentPhotos: RecentPhotos,
-    private val requestRecentPhotos: suspend () -> Unit,
-    /**
-     * 鍵バックアップに送れていない鍵があるときの、ログアウトの確認（docs/e2ee.md の「ログアウトと
-     * 端末の削除」）。`count` が負なら数えられなかった。ログアウトしてよければ真を返す。
-     */
-    private val confirmUnbackedKeys: suspend (count: Int) -> Boolean,
-    val saveFile: suspend (ByteArray, String, String) -> Unit,
-    private val history: NavigationHistory = NavigationHistory(),
-    val folders: AccountFolders = AccountFolders(activity, ShareAccount(base, userId)),
+    private val screens: SessionScreens<ActivityActions>,
+    val folders: AccountFolders = AccountFolders(context, ShareAccount(base, userId)),
     val startupPins: ChannelPinState? = null,
 ) : Platform {
     /** E2EE の端末（#359）。ログインしたあとに設定する。 */
     override var messageEncryption: zoo.MessageEncryption? = null
-    var reauthenticate: (suspend () -> String)? = null
-    var passkey: zoo.crypto.UnlockMethod.Passkey? = null
+    private val screen get() = screens.current ?: throw CancellationException("Screen closed")
+    private val recentPhotos = RecentPhotos(context)
+
     /** ログインに使う OIDC の issuer（失効の画面の AuthZ へのリンクに使う）。 */
     var issuer: String? = null
     var e2ee: zoo.crypto.E2eeDeviceManager? = null
 
-    private val prefs = activity.getSharedPreferences("preferences", 0)
+    private val prefs = context.getSharedPreferences("preferences", 0)
     private fun accountPreferenceKey(key: String) = "$base:$userId:$key"
 
     var navigationCacheLimit by mutableIntStateOf(prefs.getInt("navigation-cache-limit", 8).takeIf {
@@ -173,15 +165,15 @@ internal class AndroidPlatform(
         private set
 
     /** 端末の言語から決めた表示言語（アプリで言語を選んでいないときの言語）。 */
-    fun deviceLocale(): String = resolveAppLocale(null, deviceLanguageTags(activity))
+    fun deviceLocale(): String = resolveAppLocale(null, deviceLanguageTags(context))
     private fun reducedMotion() = android.provider.Settings.Global.getFloat(
-        activity.contentResolver, android.provider.Settings.Global.ANIMATOR_DURATION_SCALE, 1f,
+        context.contentResolver, android.provider.Settings.Global.ANIMATOR_DURATION_SCALE, 1f,
     ) == 0f
 
-    var env by mutableStateOf(Environment(path = history.current.path, historyState = history.current.state, touch = true, oidc = true,
+    var env by mutableStateOf(Environment(path = "/home", touch = true, oidc = true,
         theme = savedTheme,
-        locale = androidLanguage(prefs, deviceLanguageTags(activity)),
-        dark = androidDark(savedTheme, (activity.resources.configuration.uiMode and 48) == 32),
+        locale = androidLanguage(prefs, deviceLanguageTags(context)),
+        dark = androidDark(savedTheme, (context.resources.configuration.uiMode and 48) == 32),
         reducedMotion = reducedMotion(),
         swipeReply = prefs.getBoolean("swipe-reply", true),
         operationHaptics = prefs.getBoolean("operation-haptics", true),
@@ -189,25 +181,19 @@ internal class AndroidPlatform(
     ))
         private set
 
-    var onNavigation: ((Environment) -> Unit)? = null
-    /** 画面を移した回数。通知を開いたときに移動が起きたかを比べる。 */
-    var navigations = 0
-        private set
-
-    val navigationRevision: Long get() = history.revision
     private val files = java.util.concurrent.ConcurrentHashMap<String, Uri>()
-    private val cacheDirectory = accountCacheDirectory(activity, base, userId)
+    private val cacheDirectory = accountCacheDirectory(context, base, userId)
     private val cache = AccountCache(cacheDirectory)
-    private val previewRoot = java.io.File(activity.cacheDir, "preview-files")
+    private val previewRoot = java.io.File(context.cacheDir, "preview-files")
     private val previewDirectory = java.io.File(previewRoot, cacheDirectory.name)
     private val previewLock = Mutex()
     private var previewsClosed = false
-    private val linkPreviews = linkPreviewCache(activity, cacheDirectory)
-    private val encryptionHistory = AccountCache(java.io.File(activity.noBackupFilesDir, "e2ee-channel-history/${cacheDirectory.name}"))
-    private val mediaProxy = AndroidMediaProxy(activity, base)
+    private val linkPreviews = linkPreviewCache(context, cacheDirectory)
+    private val encryptionHistory = AccountCache(java.io.File(context.noBackupFilesDir, "e2ee-channel-history/${cacheDirectory.name}"))
+    private val mediaProxy = AndroidMediaProxy(context, base)
     private val attachmentCachePreference = imageCachePreference(cacheDirectory.name)
-    private val imageDirectory = accountImageDirectory(activity, base, userId)
-    var attachmentCacheSizeMiB by mutableIntStateOf(readImageCacheSize(activity, cacheDirectory.name))
+    private val imageDirectory = accountImageDirectory(context, base, userId)
+    var attachmentCacheSizeMiB by mutableIntStateOf(readImageCacheSize(context, cacheDirectory.name))
         private set
     private val attachmentCacheSettingsLock = Mutex()
     private val images = AndroidImageCache(
@@ -233,7 +219,7 @@ internal class AndroidPlatform(
     private val dictionaries = mutableMapOf<String, Row>()
 
     /** アカウント単位の、端末だけに置く入力の状態（会話の下書き、最近使った絵文字）。ログアウトで消す。 */
-    private val accountInput = accountInputPreferences(activity, cacheDirectory)
+    private val accountInput = accountInputPreferences(context, cacheDirectory)
 
     /** 入力の保存値への書き込みの回数（1 回の編集でまとめて書くことをテストで確かめる）。 */
     internal var inputEdits = 0
@@ -493,12 +479,11 @@ internal class AndroidPlatform(
     override suspend fun removeCache(key: String) = withContext(Dispatchers.IO) { cache.delete(key) }
 
     fun close() {
-        onNavigation = null
         images.close()
     }
 
     suspend fun clearMediaCache() = withContext(NonCancellable + Dispatchers.IO) {
-        videoPreviewFiles.clear(activity.cacheDir)
+        videoPreviewFiles.clear(context.cacheDir)
         AndroidImageCache.clearAccount(imageDirectory)
     }
 
@@ -521,41 +506,17 @@ internal class AndroidPlatform(
 
     override fun now() = Instant.now().toString()
 
-    override fun navigate(path: String) {
-        applyNavigation(history.navigate(path))
-    }
+    override fun activeChannelId(env: Environment): String? =
+        if (screens.visible) screens.current?.navigation?.channelId else null
 
-    override fun navigate(path: String, state: Row) {
-        applyNavigation(history.navigate(path, state))
-    }
+    override fun navigate(path: String) { screen.navigation.navigate(path) }
 
-    fun applyCurrentNavigation() = applyNavigation(history.current)
+    override fun navigate(path: String, state: Row) { screen.navigation.navigate(path, state) }
 
-    private fun applyNavigation(entry: NavigationHistory.Entry) {
-        navigations++
-        env = env.copy(path = entry.path, historyState = entry.state)
-        onNavigation?.invoke(env)
-    }
-
-    override fun replace(path: String) {
-        applyNavigation(history.replace(path))
-    }
-
-    fun back(): Boolean {
-        val entry = history.back() ?: return false
-        applyNavigation(entry)
-        return true
-    }
+    override fun replace(path: String) { screen.navigation.replace(path) }
 
     fun online(value: Boolean) {
         env = env.copy(online = value)
-    }
-
-    fun protectScreen(): () -> Unit {
-        val flag = android.view.WindowManager.LayoutParams.FLAG_SECURE
-        val alreadyProtected = activity.window.attributes.flags and flag != 0
-        if (!alreadyProtected) activity.window.addFlags(flag)
-        return { if (!alreadyProtected) activity.window.clearFlags(flag) }
     }
 
     fun visible(value: Boolean) {
@@ -567,7 +528,7 @@ internal class AndroidPlatform(
     }
 
     override fun translate(key: String, args: Map<String, String>): String {
-        val dictionary = dictionaries.getOrPut(env.locale) { readAndroidDictionary(activity, env.locale) }
+        val dictionary = dictionaries.getOrPut(env.locale) { readAndroidDictionary(context, env.locale) }
         return translateDictionary(dictionary, env.locale, key, args)
     }
 
@@ -593,20 +554,18 @@ internal class AndroidPlatform(
 
     override fun action(name: String) {
         when {
-            name == "back" -> back()
+            name == "back" -> screen.navigation.back()
             name == "haptic:longPress" && env.operationHaptics ->
-                activity.window.decorView.performHapticFeedback(android.view.HapticFeedbackConstants.LONG_PRESS)
+                screen.activity.window.decorView.performHapticFeedback(android.view.HapticFeedbackConstants.LONG_PRESS)
             name == "haptic:threshold" && env.operationHaptics ->
-                activity.window.decorView.performHapticFeedback(android.view.HapticFeedbackConstants.CLOCK_TICK)
+                screen.activity.window.decorView.performHapticFeedback(android.view.HapticFeedbackConstants.CLOCK_TICK)
             name == "toggleSwipeReply" -> updateInteraction("swipe-reply", !env.swipeReply)
             name == "toggleOperationHaptics" -> {
                 updateInteraction("operation-haptics", !env.operationHaptics)
-                if (env.operationHaptics) activity.window.decorView.performHapticFeedback(android.view.HapticFeedbackConstants.CLOCK_TICK)
+                if (env.operationHaptics) screen.activity.window.decorView.performHapticFeedback(android.view.HapticFeedbackConstants.CLOCK_TICK)
             }
             name == "toggleHomeVisible" -> {
                 updateInteraction(HOME_VISIBLE_PREFERENCE, !env.homeVisible)
-                // 隠したら、戻る操作でホームに戻らないよう履歴からも外す。
-                if (!env.homeVisible && history.withoutHome()) applyNavigation(history.current)
             }
             name.startsWith("open:") -> open(name.removePrefix("open:"))
             name.startsWith("theme:") -> {
@@ -615,7 +574,7 @@ internal class AndroidPlatform(
                 env =
                     env.copy(
                         theme = theme,
-                        dark = androidDark(theme, (activity.resources.configuration.uiMode and 48) == 32),
+                        dark = androidDark(theme, (context.resources.configuration.uiMode and 48) == 32),
                     )
             }
             // 「端末の言語に従う」。保存した言語を消し、端末の言語から決め直す。
@@ -643,10 +602,10 @@ internal class AndroidPlatform(
         }
     }
 
-    private fun open(url: String) {
+    private fun open(url: String, source: ActivityActions = screen) {
         val absolute = if (url.startsWith('/')) endpoint(base, url) else url
         require(Url(absolute).protocol in listOf(URLProtocol.HTTPS, URLProtocol.HTTP))
-        activity.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(absolute)))
+        source.activity.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(absolute)))
     }
 
     override suspend fun rasterizeSvg(svg: String, width: Int, height: Int): ByteArray =
@@ -693,12 +652,16 @@ internal class AndroidPlatform(
     override suspend fun invoke(name: String, payload: String): String =
         when (name) {
             "logout" -> {
+                val source = screen
                 val manager = e2ee
                 // 件数を数える前に to-device の処理を止める（数えたあとで増えた鍵を、確かめずに消さないため）。
                 val count = manager?.prepareLogout() ?: 0
                 // 終わっていない失効があれば、進み具合が消えることを先に確かめる（Web の `logout.revocation*`）。
                 val revocationPending = manager?.revocationPendingForLogout() == true
-                if (revocationPending && !confirmUnbackedKeys(REVOCATION_PENDING_PROMPT) || count != 0 && !confirmUnbackedKeys(count)) {
+                if (screens.current !== source ||
+                    revocationPending && !source.confirmUnbackedKeys(REVOCATION_PENDING_PROMPT) ||
+                    count != 0 && !source.confirmUnbackedKeys(count)
+                ) {
                     // 取りやめたら、to-device の処理に戻る。
                     manager?.cancelLogout()
                 } else {
@@ -712,7 +675,7 @@ internal class AndroidPlatform(
                 "{}"
             }
             "copy" -> {
-                (activity.getSystemService(ClipboardManager::class.java)).setPrimaryClip(
+                (context.getSystemService(ClipboardManager::class.java)).setPrimaryClip(
                     ClipData.newPlainText("Zoo", payload)
                 )
                 "{}"
@@ -747,21 +710,16 @@ internal class AndroidPlatform(
                 require(data.text("base64").length <= 24 * 1024 * 1024)
                 val bytes = android.util.Base64.decode(data.text("base64"), android.util.Base64.DEFAULT)
                 require(bytes.size <= 16 * 1024 * 1024)
-                shareFile(bytes, data.text("name"), data.text("type"))
-                "{}"
-            }
-            "attachmentDownload" -> {
-                val data = json.parseToJsonElement(payload).jsonObject
-                downloadAttachment(data.text("url"), data.text("name"))
+                attachments().shareFile(bytes, data.text("name"), data.text("type"))
                 "{}"
             }
             "recentPhotos" -> recentPhotos.list()
             "requestRecentPhotos" -> {
-                requestRecentPhotos()
+                screen.requestRecentPhotos()
                 recentPhotos.list()
             }
             "pickRecentPhoto" -> registerFiles(listOf(recentPhotos.select(payload.toLong())), mediaStoreId = payload)
-            "pickFiles" -> registerFiles(chooseFiles(json.parseToJsonElement(payload).jsonObject.flag("photos")).take(10))
+            "pickFiles" -> registerFiles(screen.chooseFiles(json.parseToJsonElement(payload).jsonObject.flag("photos")).take(10))
             "fileRead" ->
                 android.util.Base64.encodeToString(readFile(payload), android.util.Base64.NO_WRAP)
             "filePut" -> {
@@ -780,53 +738,11 @@ internal class AndroidPlatform(
             else -> error("Android では未対応の操作です: $name")
         }
 
-    /**
-     * 添付を端末の「ダウンロード」に保存する（iOS の「ファイルに保存」に当たる）。Android 10 以降は DownloadManager が
-     * 保存先の権限なしで書き込み、完了を通知する。それより前は保存先に権限が要るので、従来どおりブラウザーで開く。
-     */
-    private suspend fun downloadAttachment(url: String, name: String) {
-        val absolute = if (url.startsWith('/')) endpoint(base, url) else url
-        // ブラウザーに渡す経路は open() の検証（HTTP・HTTPS）に任せる。開発用の HTTP のストレージもここで開ける。
-        // DownloadManager には HTTPS だけを渡す。開発用の HTTP のストレージは、Android 10 以降でもブラウザーで保存する。
-        if (android.os.Build.VERSION.SDK_INT < android.os.Build.VERSION_CODES.Q || Url(absolute).protocol != URLProtocol.HTTPS) {
-            open(absolute); return
-        }
-        val manager = activity.getSystemService(android.app.DownloadManager::class.java)
-        @Suppress("DEPRECATION")
-        val directory = android.os.Environment.getExternalStoragePublicDirectory(android.os.Environment.DIRECTORY_DOWNLOADS)
-        // DownloadManager は同じ名前のファイルを上書きしないので、既にある名前なら「report (1).pdf」のように変える。
-        // 名前の確認（DownloadManager の問い合わせとファイルの有無）と登録は、メインスレッドを止めないよう IO で行う。
-        val fileName = reserveDownloadName(downloadFileName(name), Dispatchers.IO,
-            inFlight = { inFlightDownloadTitles(manager) },
-            exists = { java.io.File(directory, it).exists() },
-        ) { fileName ->
-            manager.enqueue(android.app.DownloadManager.Request(Uri.parse(absolute))
-                .setTitle(fileName)
-                .setNotificationVisibility(android.app.DownloadManager.Request.VISIBILITY_VISIBLE_NOTIFY_COMPLETED)
-                .setDestinationInExternalPublicDir(android.os.Environment.DIRECTORY_DOWNLOADS, fileName))
-        }
-        toast("${translate("attachments.downloading", emptyMap())}: $fileName")
-    }
-
-    /** 復号した添付などを、端末の「ダウンロード」に書き込む。Android 10 より前は共有から保存先を選ぶ。 */
-    suspend fun saveToDownloads(bytes: ByteArray, name: String, type: String) {
-        require(bytes.size <= 64 * 1024 * 1024)
-        if (android.os.Build.VERSION.SDK_INT < android.os.Build.VERSION_CODES.Q) { shareFile(bytes, name, type); return }
-        writeToDownloads(name, type) { it.write(bytes) }
-    }
-
-    /** 端末にあるファイル（表示のために取得した PDF など）を「ダウンロード」に写す。中身はヒープに読まず、ストリームで写す。 */
-    suspend fun saveToDownloads(source: java.io.File, name: String, type: String) {
-        require(withContext(Dispatchers.IO) { source.length() } <= 64 * 1024 * 1024)
-        if (android.os.Build.VERSION.SDK_INT < android.os.Build.VERSION_CODES.Q) { shareFile(source, name, type); return }
-        writeToDownloads(name, type) { output -> source.inputStream().use { it.copyTo(output) } }
-    }
-
     @androidx.annotation.RequiresApi(android.os.Build.VERSION_CODES.Q)
     private suspend fun writeToDownloads(name: String, type: String, write: (java.io.OutputStream) -> Unit) {
         val fileName = downloadFileName(name)
         withContext(Dispatchers.IO) {
-            val resolver = activity.contentResolver
+            val resolver = context.contentResolver
             val values = android.content.ContentValues().apply {
                 put(android.provider.MediaStore.Downloads.DISPLAY_NAME, fileName)
                 put(android.provider.MediaStore.Downloads.MIME_TYPE, type.ifEmpty { "application/octet-stream" })
@@ -866,7 +782,7 @@ internal class AndroidPlatform(
         }
     }
 
-    fun toast(text: String) = android.widget.Toast.makeText(activity, text, android.widget.Toast.LENGTH_SHORT).show()
+    fun toast(text: String) = android.widget.Toast.makeText(context, text, android.widget.Toast.LENGTH_SHORT).show()
 
     private fun downloadFileName(name: String): String =
         sharedFileName(name.substringAfterLast('/').substringAfterLast('\\').replace(Regex("[\\p{Cntrl}]"), "_"))
@@ -901,32 +817,97 @@ internal class AndroidPlatform(
             }
         }
         return androidx.core.content.FileProvider.getUriForFile(
-            activity, "${activity.packageName}.preview-files", target,
+            context, "${context.packageName}.preview-files", target,
         )
     }
 
-    suspend fun shareFile(bytes: ByteArray, name: String, type: String) = openShare(stageFile(bytes, name), name, type)
+    fun attachments(source: ActivityActions? = null) = Attachments(screens.bind(source ?: screen))
 
-    /** 端末にあるファイルを共有する。中身をヒープに読まず、共有用の場所へストリームで写す（大きな PDF でもメモリを使わない）。 */
-    suspend fun shareFile(source: java.io.File, name: String, type: String) {
-        val size = withContext(Dispatchers.IO) { source.length() }
-        require(size <= 64 * 1024 * 1024)
-        openShare(stageInto(size, name) { target -> source.inputStream().use { input -> target.outputStream().use { input.copyTo(it) } } }, name, type)
-    }
-
-    private suspend fun openShare(uri: Uri, name: String, type: String) {
-        withContext(Dispatchers.Main) {
-            val share = fileShareIntent(activity.contentResolver, uri, name, type)
-            activity.startActivity(Intent.createChooser(share, name))
+    /** 取得・復号・ファイルの準備を待つ間に最前面が変わっても、開始元だけに渡す。 */
+    inner class Attachments(private val resolve: () -> ActivityActions) {
+        private fun owner(): ActivityActions {
+            val source = resolve()
+            if (source.activity.isFinishing || source.activity.isDestroyed) throw CancellationException("Screen closed")
+            return source
         }
-    }
 
-    suspend fun previewFile(bytes: ByteArray, name: String, type: String) {
-        val uri = stageFile(bytes, name)
-        withContext(Dispatchers.Main) {
-            val preview = Intent(Intent.ACTION_VIEW).setDataAndType(uri, type)
-                .addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
-            activity.startActivity(preview)
+        suspend fun saveFile(bytes: ByteArray, name: String, type: String) = owner().saveFile(bytes, name, type)
+
+        fun open(url: String) = this@AndroidPlatform.open(url, owner())
+
+        fun toast(text: String) {
+            owner()
+            this@AndroidPlatform.toast(text)
+        }
+
+        /**
+         * 添付を端末の「ダウンロード」に保存する（iOS の「ファイルに保存」に当たる）。Android 10 以降は DownloadManager が
+         * 保存先の権限なしで書き込み、完了を通知する。それより前は保存先に権限が要るので、従来どおりブラウザーで開く。
+         */
+        suspend fun downloadAttachment(url: String, name: String) {
+            val absolute = if (url.startsWith('/')) endpoint(base, url) else url
+            // ブラウザーに渡す経路は open() の検証（HTTP・HTTPS）に任せる。開発用の HTTP のストレージもここで開ける。
+            // DownloadManager には HTTPS だけを渡す。開発用の HTTP のストレージは、Android 10 以降でもブラウザーで保存する。
+            if (android.os.Build.VERSION.SDK_INT < android.os.Build.VERSION_CODES.Q || Url(absolute).protocol != URLProtocol.HTTPS) {
+                open(absolute); return
+            }
+            owner()
+            val manager = context.getSystemService(android.app.DownloadManager::class.java)
+            @Suppress("DEPRECATION")
+            val directory = android.os.Environment.getExternalStoragePublicDirectory(android.os.Environment.DIRECTORY_DOWNLOADS)
+            // DownloadManager は同じ名前のファイルを上書きしないので、既にある名前なら「report (1).pdf」のように変える。
+            // 名前の確認（DownloadManager の問い合わせとファイルの有無）と登録は、メインスレッドを止めないよう IO で行う。
+            val fileName = reserveDownloadName(downloadFileName(name), Dispatchers.IO,
+                inFlight = { inFlightDownloadTitles(manager) },
+                exists = { java.io.File(directory, it).exists() },
+            ) { fileName ->
+                manager.enqueue(android.app.DownloadManager.Request(Uri.parse(absolute))
+                    .setTitle(fileName)
+                    .setNotificationVisibility(android.app.DownloadManager.Request.VISIBILITY_VISIBLE_NOTIFY_COMPLETED)
+                    .setDestinationInExternalPublicDir(android.os.Environment.DIRECTORY_DOWNLOADS, fileName))
+            }
+            toast("${translate("attachments.downloading", emptyMap())}: $fileName")
+        }
+
+        /** 復号した添付などを、端末の「ダウンロード」に書き込む。Android 10 より前は共有から保存先を選ぶ。 */
+        suspend fun saveToDownloads(bytes: ByteArray, name: String, type: String) {
+            require(bytes.size <= 64 * 1024 * 1024)
+            if (android.os.Build.VERSION.SDK_INT < android.os.Build.VERSION_CODES.Q) { shareFile(bytes, name, type); return }
+            owner()
+            writeToDownloads(name, type) { it.write(bytes) }
+        }
+
+        /** 端末にあるファイル（表示のために取得した PDF など）を「ダウンロード」に写す。中身はヒープに読まず、ストリームで写す。 */
+        suspend fun saveToDownloads(source: java.io.File, name: String, type: String) {
+            require(withContext(Dispatchers.IO) { source.length() } <= 64 * 1024 * 1024)
+            if (android.os.Build.VERSION.SDK_INT < android.os.Build.VERSION_CODES.Q) { shareFile(source, name, type); return }
+            owner()
+            writeToDownloads(name, type) { output -> source.inputStream().use { it.copyTo(output) } }
+        }
+
+        suspend fun shareFile(bytes: ByteArray, name: String, type: String) = openShare(stageFile(bytes, name), name, type)
+
+        /** 端末にあるファイルを共有する。中身をヒープに読まず、共有用の場所へストリームで写す（大きな PDF でもメモリを使わない）。 */
+        suspend fun shareFile(source: java.io.File, name: String, type: String) {
+            val size = withContext(Dispatchers.IO) { source.length() }
+            require(size <= 64 * 1024 * 1024)
+            openShare(stageInto(size, name) { target -> source.inputStream().use { input -> target.outputStream().use { input.copyTo(it) } } }, name, type)
+        }
+
+        private suspend fun openShare(uri: Uri, name: String, type: String) {
+            withContext(Dispatchers.Main) {
+                val share = fileShareIntent(context.contentResolver, uri, name, type)
+                owner().activity.startActivity(Intent.createChooser(share, name))
+            }
+        }
+
+        suspend fun previewFile(bytes: ByteArray, name: String, type: String) {
+            val uri = stageFile(bytes, name)
+            withContext(Dispatchers.Main) {
+                val preview = Intent(Intent.ACTION_VIEW).setDataAndType(uri, type)
+                    .addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+                owner().activity.startActivity(preview)
+            }
         }
     }
 
@@ -937,7 +918,7 @@ internal class AndroidPlatform(
                     val id = uuid()
                     var name = "attachment"
                     var size = 0L
-                    activity.contentResolver
+                    context.contentResolver
                         .query(
                             uri,
                             arrayOf(OpenableColumns.DISPLAY_NAME, OpenableColumns.SIZE),
@@ -955,7 +936,7 @@ internal class AndroidPlatform(
                         "id" to id,
                         "name" to name,
                         "size" to size,
-                        "type" to activity.contentResolver.getType(uri).orEmpty(),
+                        "type" to context.contentResolver.getType(uri).orEmpty(),
                         "media_store_id" to mediaStoreId,
                     )
                 }
@@ -972,7 +953,7 @@ internal class AndroidPlatform(
     private suspend fun readFile(id: String): ByteArray =
         withContext(Dispatchers.IO) {
             val uri = files[id] ?: error("ファイルを選び直してください")
-            activity.contentResolver.openInputStream(uri)!!.use { stream ->
+            context.contentResolver.openInputStream(uri)!!.use { stream ->
                 val output = java.io.ByteArrayOutputStream()
                 val buffer = ByteArray(8192)
                 while (true) {

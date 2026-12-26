@@ -187,6 +187,15 @@ PRの単体テストに加えて、配布前に次を端末で確認します。
 
 ## ログイン
 
+最初の画面が開くと、`ZooApplication` の `AndroidSessions` が保存したログインを復元します。
+FCM の受信だけでは復元しません。復元中に別の画面が開いた場合も、同じサーバー・利用者・通知の登録 ID（binding）なら、進行中の復元結果を待ちます。
+更新中は使い捨ての refresh token が一時的に保存先から消えるため、保存先を読む前に復元処理を共有します。
+同じ利用者でも再ログインで binding が変われば、以前のセッションは引き継ぎません。
+
+認証、HTTP、Electric、E2EE、通知、通話、ネットワーク監視は画面間で共有し、最後の画面が閉じたときに解放します。
+再認証や権限の要求、確認ダイアログは Activity が扱います。
+いずれかの画面が見えている間はアプリを前面として扱い、カメラは通話を扱う画面がすべて隠れた時点で停止します。
+
 初回ログインと暗号化の再認証には OIDC 認可コードフローと S256 PKCE を使います。対応ブラウザーでは Auth Tab を開き、Digital Asset Links で検証された HTTPS リダイレクトをブラウザーの結果として受け取ります。Auth Tab 非対応時は Custom Tabs と検証済み App Links を使います。コールバックの `state` とIDトークンの `nonce` を照合してからセッションを作ります。初回ログインは `offline_access` を要求し、暗号化の再認証は `max_age=0` を指定します。
 
 「接続先の設定」でZooサーバーのHTTPS origin、OIDC issuer、Android用public client ID、resourceを設定できます。既定のサーバーは `https://zli.chat`、issuerは `https://account.zli.works/api/auth`、resourceは `https://zli.chat/api` です。既定の接続先にはAndroid用のpublic client IDが設定されています。別の接続先を使う場合は、その環境のclient IDを設定してください。

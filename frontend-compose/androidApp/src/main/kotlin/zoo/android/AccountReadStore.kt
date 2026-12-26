@@ -103,7 +103,7 @@ internal class AccountReadStore private constructor(
         private val state = mutableStateOf(restore())
         override val value get() = state.value
         private var flight: Deferred<ReadResult<D>?>? = null
-        private val observers = mutableListOf<MutableState<D?>?>()
+        private val observers = mutableListOf<(D?) -> Unit>()
         @Volatile private var revision = 0L
         private val writeLock = Any()
 
@@ -151,11 +151,14 @@ internal class AccountReadStore private constructor(
         }
 
         /** 最後の利用者が離れたときだけ通信を中断する。 */
-        suspend fun refresh(api: ZooApi, transient: MutableState<D?>? = null): ReadResult<D>? {
+        suspend fun refresh(api: ZooApi, transient: MutableState<D?>? = null): ReadResult<D>? =
+            refresh(api) { transient?.value = it }
+
+        suspend fun refresh(api: ZooApi, publish: (D?) -> Unit): ReadResult<D>? {
             require(api.config.apiBaseUrl == account.server && api.config.userId == account.userId)
             val context = currentCoroutineContext()
             val request = synchronized(this@AccountReadStore) {
-                observers.add(transient)
+                observers.add(publish)
                 flight ?: CoroutineScope(context + lifetime).async(start = CoroutineStart.LAZY) {
                     fetch(api)
                 }.also { flight = it }
@@ -164,7 +167,7 @@ internal class AccountReadStore private constructor(
                 request.await()
             } finally {
                 synchronized(this@AccountReadStore) {
-                    observers.remove(transient)
+                    observers.remove(publish)
                     if (observers.isEmpty()) {
                         flight = null
                         request.cancel()
@@ -188,7 +191,7 @@ internal class AccountReadStore private constructor(
                 lifetime.ensureActive()
                 // no-store でも画面の値が途切れないよう、呼び出し元への引き渡しと共有値の失効を同時に公開する。
                 Snapshot.withMutableSnapshot {
-                    observers.forEach { it?.value = display.takeUnless { reusable } }
+                    observers.forEach { it(display.takeUnless { reusable }) }
                     state.value = display.takeIf { reusable }
                 }
                 ++revision

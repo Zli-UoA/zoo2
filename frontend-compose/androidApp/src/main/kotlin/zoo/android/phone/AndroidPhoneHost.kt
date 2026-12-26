@@ -73,14 +73,9 @@ internal class AndroidPhoneHost(
     private var incomingTag: String? = null
     private var currentInviteRows = emptyList<Row>()
     private val inviteEvaluation = MutableStateFlow(0L)
-    private data class PushedInvite(val invite: DmCallPushAnswer, val answer: Boolean)
+    private data class PushedInvite(val invite: DmCallPushAnswer, val answer: Boolean, val navigate: (String) -> Unit)
     private val pushedInvite = MutableStateFlow<PushedInvite?>(null)
 
-    /**
-     * 通知（DM の着信の「応答」）から、接続を待ってあとで会話へ移った回数。`open` の直後には移らないので、
-     * 呼び出し側は通知から移ったとき（開いていた PDF を閉じるなど）の扱いをこの値の変化でも行う。
-     */
-    val notificationNavigations = MutableStateFlow(0)
     private var pushedInviteExpiry: Job? = null
     private var audioReady: CompletableDeferred<Unit>? = null
     private var audioCallId: String? = null
@@ -99,6 +94,11 @@ internal class AndroidPhoneHost(
     var prepareCamera: suspend () -> Unit = { error("Camera permission unavailable") }
     /** 通話中のエンジンの WebView。映像の面に埋め込む。 */
     var videoView by mutableStateOf<View?>(null); private set
+    // Telecom can answer while all Activities are stopped. Only a permission prompt needs a window.
+    private val ensureMicrophone: suspend () -> Unit = {
+        if (context.checkSelfPermission(Manifest.permission.RECORD_AUDIO) != PackageManager.PERMISSION_GRANTED) prepare()
+    }
+
     val controller: PhoneController = PhoneController(
         app.scope,
         request = { path, method, body -> app.api.request(path, method, body) },
@@ -115,8 +115,8 @@ internal class AndroidPhoneHost(
             }
         },
         telecom = this,
-        prepare = { check(available); prepare() },
-        requestMicrophone = prepare,
+        prepare = { check(available); ensureMicrophone() },
+        requestMicrophone = ensureMicrophone,
         waiting = ::waiting,
         uuid = { UUID.randomUUID().toString() },
         initialAudioProcessing = readCallAudioProcessing(preferences),
@@ -359,9 +359,7 @@ internal class AndroidPhoneHost(
                             }
                             if (row != null) {
                                 clearPushedInvite()
-                                app.navigate("/channels/${row.text("channel_id").encodeURLPathPart()}")
-                                // 応答の経路と同じく、通知から移ったことを画面に伝える（開いていた PDF などを閉じる）。
-                                notificationNavigations.value++
+                                selection.navigate("/channels/${row.text("channel_id").encodeURLPathPart()}")
                             }
                         }
                         controller.invites(rows, app.config.userId, now,
@@ -444,12 +442,11 @@ internal class AndroidPhoneHost(
         val call = controller.call ?: return
         if (controller.ringingInviteId != selection.invite.id || connection?.id != call.id) return
         clearPushedInvite()
-        app.navigate("/channels/${call.target.encodeURLPathPart()}")
-        notificationNavigations.value++
+        selection.navigate("/channels/${call.target.encodeURLPathPart()}")
         controller.answer()
     }
 
-    fun open(intent: Intent, present: () -> Unit = {}): Boolean {
+    fun open(intent: Intent, navigate: (String) -> Unit = app::navigate, present: () -> Unit = {}): Boolean {
         if (intent.action == DM_PUSH_ANSWER_ACTION || intent.action == DM_PUSH_OPEN_ACTION) {
             val invite = DmCallPushAnswer.fromIntent(intent) ?: return true
             val remaining = invite.remainingMillis()
@@ -458,7 +455,7 @@ internal class AndroidPhoneHost(
                 remaining > 0
             ) {
                 pushedInviteExpiry?.cancel()
-                pushedInvite.value = PushedInvite(invite, intent.action == DM_PUSH_ANSWER_ACTION)
+                pushedInvite.value = PushedInvite(invite, intent.action == DM_PUSH_ANSWER_ACTION, navigate)
                 pushedInviteExpiry = app.scope.launch {
                     delay(remaining)
                     pushedInvite.value = null
@@ -474,7 +471,7 @@ internal class AndroidPhoneHost(
         val call = controller.call ?: return true
         present()
         if (intent.action == "zoo.phone.ANSWER") controller.answer()
-        app.navigate(if (call.kind != "sip") "/channels/${call.target.encodeURLPathPart()}" else "/settings?tab=sip")
+        navigate(if (call.kind != "sip") "/channels/${call.target.encodeURLPathPart()}" else "/settings?tab=sip")
         return true
     }
     fun serviceDestroyed(instance: PhoneService) {

@@ -87,8 +87,7 @@ class PublicProfileEditTest {
         val http = HttpClient(engine)
         val activity = Robolectric.buildActivity(Activity::class.java).setup().get()
         val config = zoo.Config("https://zoo.test", "/api/shapes", "me", false)
-        val platform = AndroidPlatform(activity, http, DeviceAuth(http), config.apiBaseUrl, "me",
-            {}, { emptyList() }, RecentPhotos(activity), {}, { true }, { _, _, _ -> })
+        val platform = testAndroidPlatform(activity, http, config)
         val transport = object : Platform by platform {
             override suspend fun headers() = emptyMap<String, String>()
         }

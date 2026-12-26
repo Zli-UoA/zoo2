@@ -56,8 +56,8 @@ class ThemeTopicFirstFrameTest {
             try { awaitCancellation() } finally { cancelled.incrementAndGet() }
         })
         val platform = AndroidPlatform(activity, http, DeviceAuth(http), account.server, account.userId,
-            {}, { emptyList() }, RecentPhotos(activity), {}, { true }, { _, _, _ -> },
-            NavigationHistory("/"), folders = startup.folders, startupPins = startup.saved.pins)
+            {}, SessionScreens<ActivityActions>().apply { attach(testActivityActions(activity), calls = true) },
+            folders = startup.folders, startupPins = startup.saved.pins)
         val transport = object : Platform by platform {
             override suspend fun headers() = emptyMap<String, String>()
         }
@@ -66,7 +66,8 @@ class ThemeTopicFirstFrameTest {
         val session = Session(startup.repository(config, transport, http, scope), scope, platform.env)
         val phone = AndroidPhoneHost(activity, session, http) {}
         val homeScroll = HomeScrollState()
-        val reconnects = MutableStateFlow(0L)
+        val registry = ThemeTopicRegistry(CoroutineScope(scope.coroutineContext + Dispatchers.Main.immediate),
+            session.api, platform.folders, MutableStateFlow(0L))
         val shareList = ShareDestinationListState()
         var loaded by mutableStateOf<StartupChannels?>(null)
         var restoring by mutableStateOf(true)
@@ -85,8 +86,8 @@ class ThemeTopicFirstFrameTest {
                 SessionTranslation(session) {
                     if (connected) {
                         SideEffect { renderedConnected = true }
-                        ConnectedScreens(session, platform, phone.controller, reconnects, {}, {},
-                            homeScroll = homeScroll, shareList = shareList)
+                        ConnectedScreens(session, platform, phone.controller, registry, {}, {},
+                            navigation = remember { NavigationHistory("/") }, homeScroll = homeScroll, shareList = shareList)
                     } else {
                         SignInRoute(false, "ja", restoring, null, TopPage.Channels, {}, null, {},
                             InputState(), emptyList(), "", GlobalSearchType.entries.first(), emptyMap(), {},

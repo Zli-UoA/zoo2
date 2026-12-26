@@ -29,9 +29,9 @@ class AccountReadStoreTest {
     private val expected = TopicRegistry(listOf(ThemeTopic("dev_", "開発")))
 
     private fun api(http: HttpClient): ZooApi {
-        val platform = AndroidPlatform(activity, http, DeviceAuth(http), account.server, account.userId,
-            {}, { emptyList() }, RecentPhotos(activity), {}, { true }, { _, _, _ -> })
-        return ZooApi(zoo.Config(account.server, "/api/shapes", account.userId, false), object : Platform by platform {
+        val config = zoo.Config(account.server, "/api/shapes", account.userId, false)
+        val platform = testAndroidPlatform(activity, http, config)
+        return ZooApi(config, object : Platform by platform {
             override suspend fun headers() = emptyMap<String, String>()
         }, http)
     }

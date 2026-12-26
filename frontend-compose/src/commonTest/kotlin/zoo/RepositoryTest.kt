@@ -1792,12 +1792,19 @@ class RepositoryTest {
         val channel = "reopen"
         try {
             val first = repo.messages(channel)
+            val closeFirst = repo.retainChannel(channel)
+            val second = repo.messages(channel)
+            val closeSecond = repo.retainChannel(channel)
+            closeSecond()
             runCurrent()
+            assertTrue(first === second)
             assertTrue(first.initialSyncReady.value)
+            assertEquals(listOf("m001"), first.rows.value.map { it.text("id") })
             assertEquals(1, subsetCalls)
-            repo.releaseChannel(channel)
+            closeFirst()
 
             val reopened = repo.messages(channel)
+            assertTrue(reopened !== first)
             runCurrent()
             assertTrue(reopened.initialSyncReady.value)
             assertEquals(2, subsetCalls)
@@ -1809,6 +1816,7 @@ class RepositoryTest {
 
     @Test
     fun firstPageIsRequestedWithoutWaitingForTheInitialUpToDateAndLiveChangesContinue() = runTest(timeout = 10.seconds) {
+        val allowEdit = CompletableDeferred<Unit>()
         val requests = mutableListOf<String>()
         val http = HttpClient(MockEngine) {
             engine {
@@ -1827,6 +1835,7 @@ class RepositoryTest {
                             awaitCancellation()
                         }
                         params["offset"] == "1_0" && params["live"] != "true" -> {
+                            allowEdit.await()
                             requests += "follow:${params["handle"]}"
                             respond("""[
                                 {"key":"m1","value":{"content":"edited"},"headers":{"operation":"update","txids":[5]}},
@@ -1838,19 +1847,24 @@ class RepositoryTest {
                 }
             }
         }
-        val table = SyncedTable("messages", config, FakePlatform(), http, backgroundScope,
-            mapOf("channel_id" to "channel-a"), options.copy(liveSse = false), onDemand = true)
+        val repo = Repository(config, FakePlatform(), http, backgroundScope)
+        val table = repo.messages("channel-a")
+        val closeFirst = repo.retainChannel("channel-a")
+        val closeSecond = repo.retainChannel("channel-a")
         try {
             table.pageStates.first { it[PageScope.Main]?.loaded == true }
             assertEquals(listOf("m001"), table.rows.first { it.isNotEmpty() }.map { it.text("id") })
+            // 片方を閉じた後に届く編集も、残った画面で受け取れる。
+            closeSecond()
+            allowEdit.complete(Unit)
             // スナップショットの応答の handle・offset から live が続き、取得済みの行の編集が届く。
             table.rows.first { rows -> rows.any { it.text("content") == "edited" } }
             assertTrue(table.initialSyncReady.first { it })
             assertEquals("follow:h", requests.last())
             assertEquals(1, requests.count { it.startsWith("subset") })
         } finally {
-            table.close()
-            http.close()
+            closeFirst()
+            repo.close()
         }
     }
 

@@ -18,11 +18,11 @@ import zoo.*
 
 /** Notifications use the live authenticated session; credentials are never put in intents. */
 internal class AndroidNotifications(
-    private val activity: Activity,
+    private val context: Context,
     private val app: Session,
     private val avatarDispatcher: CoroutineDispatcher = Dispatchers.Default,
 ) {
-    private val manager = activity.getSystemService(NotificationManager::class.java)
+    private val manager = context.getSystemService(NotificationManager::class.java)
     private val token = java.util.UUID.randomUUID().toString()
     private val inbox = NotificationInbox()
     private var unread = emptyMap<String, Row>()
@@ -61,7 +61,7 @@ internal class AndroidNotifications(
         manager.activeNotifications.filter { notice ->
             notice.tag?.let { it.startsWith("zoo:") && (!it.startsWith(prefix) || it.startsWith("${prefix}group:")) } == true
         }.forEach { manager.cancel(it.tag, it.id) }
-        DeliveryChannel.entries.forEach { it.register(activity, manager) }
+        DeliveryChannel.entries.forEach { it.register(context, manager) }
         observer = app.scope.launch {
             launch { observeSensitiveChannels() }
             app.repo.notifications.synchronizedRows.collectLatest(::update)
@@ -106,16 +106,16 @@ internal class AndroidNotifications(
     }
 
     fun allowed(): Boolean = manager.areNotificationsEnabled() &&
-        (Build.VERSION.SDK_INT < 33 || activity.checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS) == PackageManager.PERMISSION_GRANTED)
+        (Build.VERSION.SDK_INT < 33 || context.checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS) == PackageManager.PERMISSION_GRANTED)
 
     private fun intent(id: String, action: String): Intent =
-        Intent(activity, NotificationActionReceiver::class.java)
+        Intent(context, NotificationActionReceiver::class.java)
             .setAction(action)
             .setData(Uri.parse("zoo-notification://$token/$id/$action"))
             .putExtra("session", token).putExtra("notification", id)
 
     private fun action(id: String, name: String, mutable: Boolean = false): PendingIntent =
-        PendingIntent.getBroadcast(activity, 0, intent(id, name), PendingIntent.FLAG_UPDATE_CURRENT or
+        PendingIntent.getBroadcast(context, 0, intent(id, name), PendingIntent.FLAG_UPDATE_CURRENT or
             if (mutable) PendingIntent.FLAG_MUTABLE else PendingIntent.FLAG_IMMUTABLE)
 
     private fun canReply(row: Row): Boolean {
@@ -201,8 +201,8 @@ internal class AndroidNotifications(
 
     private fun destination(row: Row): Intent {
         val id = row.text("id")
-        return PushBinding(activity).openIntent(app.config.userId, id,
-            "/channels/${row.text("channel_id")}?message=${row.text("message_id")}") ?: Intent(activity, MainActivity::class.java)
+        return PushBinding(context).openIntent(app.config.userId, id,
+            "/channels/${row.text("channel_id")}?message=${row.text("message_id")}") ?: Intent(context, MainActivity::class.java)
             .setAction("zoo.notification.OPEN")
             .setData(Uri.parse("zoo-notification://$token/$id/open"))
             .putExtra("session", token).putExtra("notification", id)
@@ -234,7 +234,7 @@ internal class AndroidNotifications(
         val picture = pictureId?.let(pictures::get)
         val self = app.repo.users.rows.value.find { it.text("id") == app.config.userId }
             ?.let(::author)?.ifEmpty { null } ?: "Zoo"
-        val builder = messageNotification(activity, "zoo.$channelId", row)
+        val builder = messageNotification(context, "zoo.$channelId", row)
             .setContentText(error ?: body)
             .setStyle(when {
                 error != null -> Notification.BigTextStyle().bigText(error)
@@ -243,7 +243,7 @@ internal class AndroidNotifications(
             })
             .setLargeIcon(avatar)
             .setGroup("zoo:${app.config.userId}:${notificationGroup(row)}")
-            .setContentIntent(PendingIntent.getActivity(activity, 0, destination(row),
+            .setContentIntent(PendingIntent.getActivity(context, 0, destination(row),
                 PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE))
             .setAutoCancel(true)
             .setExtras(android.os.Bundle().apply { decrypted?.let { putString(PUSH_DECRYPTED_BODY, it) } })
@@ -275,7 +275,7 @@ internal class AndroidNotifications(
                 // An empty label also prevents a delayed push from restoring a hidden reaction.
                 if (label.isNotBlank() || hidden) builder.addExtras(Bundle().apply { putString(REACTION_LABEL, label) })
                 if (label.isCustomReaction()) app.scope.launch {
-                    applyCachedReaction(activity, app.config.apiBaseUrl, app.config.userId, tag, label, app)
+                    applyCachedReaction(context, app.config.apiBaseUrl, app.config.userId, tag, label, app)
                 }
             }
             try {
@@ -394,9 +394,9 @@ internal class AndroidNotifications(
                 val label = if (isSensitive(item)) "" else labels[notificationTag(app.config.userId, item.text("id"))]
                 style.addLine("${notificationSender(item, label)}: $text")
             }
-            val summary = messageNotification(activity, "zoo.${notificationChannel(latest)}", latest, summary = true)
+            val summary = messageNotification(context, "zoo.${notificationChannel(latest)}", latest, summary = true)
                 .setContentTitle(title).setNumber(rows.size).setStyle(style)
-                .setContentIntent(PendingIntent.getActivity(activity, 0, destination(latest),
+                .setContentIntent(PendingIntent.getActivity(context, 0, destination(latest),
                     PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE))
                 .setGroup("zoo:${app.config.userId}:$group").setGroupSummary(true)
                 .setDeleteIntent(action(group, "dismissGroup"))
@@ -408,10 +408,10 @@ internal class AndroidNotifications(
         }
     }
 
-    fun open(intent: Intent) {
+    fun open(intent: Intent, navigate: (String) -> Unit = app::navigate) {
         if (intent.getStringExtra("session") != token) return
         val row = shown[intent.getStringExtra("notification")] ?: return
-        app.navigate("/channels/${row.text("channel_id")}?message=${row.text("message_id")}")
+        navigate("/channels/${row.text("channel_id")}?message=${row.text("message_id")}")
         dismiss(row.text("id"))
     }
 
@@ -459,7 +459,7 @@ internal class AndroidNotifications(
             for (row in shown.values.toList()) {
                 val id = row.text("id")
                 val tag = notificationTag(app.config.userId, id)
-                val destination = PushBinding(activity).openIntent(app.config.userId, id,
+                val destination = PushBinding(context).openIntent(app.config.userId, id,
                     "/channels/${row.text("channel_id")}?message=${row.text("message_id")}")
                 val notification = posted[tag]?.notification
                 if (destination == null || notification == null) {
@@ -470,9 +470,9 @@ internal class AndroidNotifications(
                     notification.extras.getString(Notification.EXTRA_TEMPLATE) == Notification.BigPictureStyle::class.java.name
                 val builder = if (hasPicture) {
                     notificationWithoutMedia(notification).setLargeIcon(notification.getLargeIcon())
-                } else Notification.Builder.recoverBuilder(activity, notification)
+                } else Notification.Builder.recoverBuilder(context, notification)
                 val detached = builder.setActions().setDeleteIntent(null).setGroup(null)
-                    .setContentIntent(PendingIntent.getActivity(activity, 0, destination,
+                    .setContentIntent(PendingIntent.getActivity(context, 0, destination,
                         PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE))
                     .setOnlyAlertOnce(true).build().apply {
                         // recoverBuilder can retain the original array when its action list is empty.
@@ -492,7 +492,7 @@ internal class AndroidNotifications(
     private fun notificationWithoutMedia(notification: Notification): Notification.Builder {
         val extras = notification.extras
         val body = extras.getCharSequence(Notification.EXTRA_TEXT)
-        return zooNotification(activity, notification.channelId)
+        return zooNotification(context, notification.channelId)
             .setSmallIcon(notification.smallIcon)
             .setDeleteIntent(notification.deleteIntent)
             .setContentTitle(extras.getCharSequence(Notification.EXTRA_TITLE))

@@ -94,6 +94,12 @@ internal class PushBinding(private val context: Context) {
         }
     }
 
+    data class Identity(val server: String?, val user: String?, val binding: String?)
+
+    fun identity() = synchronized(lock) {
+        Identity(prefs.getString("base", null), prefs.getString("user", null), prefs.getString("binding", null))
+    }
+
     fun matches(binding: String?, user: String?): Boolean = synchronized(lock) {
         !binding.isNullOrEmpty() && !user.isNullOrEmpty() &&
             prefs.getString("binding", null) == binding && prefs.getString("user", null) == user
@@ -323,14 +329,14 @@ internal class AndroidPushRegistration(
         close()
     }
 
-    fun open(intent: Intent, dismissed: (String) -> Unit = {}): Boolean {
+    fun open(intent: Intent, dismissed: (String) -> Unit = {}, navigate: (String) -> Unit = app::navigate): Boolean {
         if (intent.action != OPEN_ACTION) return false
         if (!store.matches(intent.getStringExtra("binding"), app.repo.config.userId)) {
             app.toast = app.t("android.notifications.accountChanged")
             return true
         }
         val path = pushDestination(intent.getStringExtra("path")) ?: return false
-        app.navigate(path)
+        navigate(path)
         intent.getStringExtra("tag")?.takeIf { it.startsWith("zoo:${app.config.userId}:") }?.let {
             dismissed(it)
             context.getSystemService(NotificationManager::class.java).cancel(it, 0)

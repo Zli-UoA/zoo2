@@ -24,15 +24,14 @@ class DocumentPreviewCancelTest {
     private val clip = TimelineMedia("video", "clip.mp4", TimelineMediaKind.Video, attachmentId = "video")
     private val video = TimelineMediaSelection(listOf(clip), 0)
 
-    private fun withScreen(block: suspend (ConnectedScreenState, AndroidPlatform, Session) -> Unit) = runTest {
+    private fun withScreen(block: suspend (ConnectedScreenState, Session) -> Unit) = runTest {
         val http = HttpClient(MockEngine {
             if (it.url.encodedPath.endsWith("/video/url")) respond("{}", HttpStatusCode.Forbidden)
             else respond("[]", headers = headersOf(HttpHeaders.ContentType, "application/json"))
         })
         val activity = Robolectric.buildActivity(Activity::class.java).setup().get()
         val config = zoo.Config("https://zoo.test", "/api/shapes", "me", false)
-        val platform = AndroidPlatform(activity, http, DeviceAuth(http), config.apiBaseUrl, "me",
-            {}, { emptyList() }, RecentPhotos(activity), {}, { true }, { _, _, _ -> })
+        val platform = testAndroidPlatform(activity, http, config)
         val transport = object : Platform by platform {
             override suspend fun headers() = emptyMap<String, String>()
         }
@@ -40,7 +39,7 @@ class DocumentPreviewCancelTest {
         val phone = AndroidPhoneHost(activity, session, http) {}
         val state = ConnectedScreenState(session, platform, phone.controller)
         try {
-            block(state, platform, session)
+            block(state, session)
         } finally {
             state.close()
             phone.close()
@@ -48,7 +47,7 @@ class DocumentPreviewCancelTest {
         }
     }
 
-    @Test fun initialVideoDenialExplainsWhyTheViewerClosed() = withScreen { state, _, session ->
+    @Test fun initialVideoDenialExplainsWhyTheViewerClosed() = withScreen { state, session ->
         state.mediaPreview = video
         assertEquals(403, assertFailsWith<ApiException> { session.attachmentLinks.getAfterResume("video") }.status)
         state.dismissDeniedVideo(video)
@@ -57,7 +56,7 @@ class DocumentPreviewCancelTest {
             ShadowToast.getTextOfLatestToast())
     }
 
-    @Test fun closingADecryptingPreviewCancelsItsFetch() = withScreen { state, platform, _ ->
+    @Test fun closingADecryptingPreviewCancelsItsFetch() = withScreen { state, _ ->
         val first = DocumentSource.Decrypting("a.pdf").apply { job = Job() }
         state.documentPreview = first
         val second = DocumentSource.Decrypting("b.pdf").apply { job = Job() }
@@ -71,9 +70,9 @@ class DocumentPreviewCancelTest {
         val third = DocumentSource.Decrypting("c.pdf").apply { job = Job() }
         state.documentPreview = third
         state.mediaPreview = video
-        val before = platform.navigations
-        platform.navigate("/channels/other?message=m")
-        assertNotEquals(before, platform.navigations)
+        val before = state.navigation.notificationNavigation
+        state.navigation.openNotification("/channels/other?message=m")
+        assertNotEquals(before, state.navigation.notificationNavigation)
         state.openedFromNotification()
         assertNull(state.mediaPreview)
         assertNull(state.documentPreview)

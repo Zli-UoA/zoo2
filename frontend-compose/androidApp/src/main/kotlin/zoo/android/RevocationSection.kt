@@ -76,6 +76,7 @@ internal fun RevocationSection(
     var authzDone by remember { mutableStateOf(false) }
     var recovery by remember { mutableStateOf("") }
     var keyNoted by remember { mutableStateOf(false) }
+    val screen = LocalActivityActions.current
     fun t(key: String, vararg args: Pair<String, String>) = session.t(key, *args)
     // AuthZ の画面は issuer と同じ origin にある（Web の `accountRevocationUrls`）。
     val links = platform.issuer?.let { AuthzRevocationUrls.fromIssuer(it) }
@@ -84,7 +85,7 @@ internal fun RevocationSection(
     // リカバリーキーを入力する段と、新しいリカバリーキーを出す段では、画面のキャプチャーを止める（初回設定と同じ）。
     val showsSecret = step is RevocationStep.Unlock || (step as? RevocationStep.Review)?.recoveryKey != null
     DisposableEffect(showsSecret) {
-        val release = if (showsSecret) platform.protectScreen() else ({})
+        val release = if (showsSecret) screen?.protectScreen() ?: {} else ({})
         onDispose { release() }
     }
     fun perform(block: suspend () -> Unit) {
@@ -214,7 +215,7 @@ internal fun RevocationSection(
                         step = RevocationStep.Review(summary, if (current.scope == RevocationScope.FULL) revocation.newRecoveryKey() else null)
                     }
                 }
-                platform.passkey?.let { passkey ->
+                screen?.passkey?.let { passkey ->
                     TextAction(t("e2ee.unlockWithPasskey"), colors, can, icon = UiIcon.Key) { open(passkey) }
                 }
                 RecoveryKeyField(t("e2ee.recoveryKeyInput"), recovery, can, colors) { recovery = it }
@@ -232,7 +233,7 @@ internal fun RevocationSection(
                         Checkbox(keyNoted, null)
                         Text(t("e2ee.recoveryKeyConfirm"), color = colors.foreground)
                     }
-                    platform.passkey?.let { passkey ->
+                    screen?.passkey?.let { passkey ->
                         body(t("e2ee.revocation.passkeyDescription"))
                         TextAction(t("e2ee.addPasskey"), colors, can, TextActionStyle.Neutral, icon = UiIcon.Key) {
                             perform { revocation.addPasskey(passkey.client, passkey.rpId, null) }
@@ -257,7 +258,7 @@ internal fun RevocationSection(
                 TextAction(t("e2ee.revocation.execute"), colors, can && (current.recoveryKey == null || keyNoted), icon = UiIcon.Check) {
                     perform {
                         step = RevocationStep.Running(summary.stage)
-                        val result = revocation.continueRevocation(null, platform.reauthenticate?.let { re -> { re() } },
+                        val result = revocation.continueRevocation(null, screen?.reauth?.let { re -> { re.reauthenticate() } },
                             summary.revocationId) { progress -> step = RevocationStep.Running(progress.stage) }
                         step = RevocationStep.Done(result)
                         onFinished()

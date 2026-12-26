@@ -84,6 +84,14 @@ private fun Row.channelReadPosition() = ChannelReadPosition(
     text("last_read_at").ifEmpty { null },
 )
 
+fun channelIdFromPath(path: String): String? =
+    path
+        .substringBefore('?')
+        .substringBefore('#')
+        .takeIf { it.startsWith("/channels/") }
+        ?.removePrefix("/channels/")
+        ?.decodeURLPart()
+
 class Session(
     val repo: Repository,
     val scope: CoroutineScope,
@@ -385,10 +393,14 @@ class Session(
     }
 
     /** 未読のチャンネルを先に、次に最近開いた既読のチャンネルを先読みする（[prefetchTargets]・[runPrefetches]）。 */
-    suspend fun prefetchConversations(memberIds: () -> Set<String>, ready: () -> Boolean) {
+    suspend fun prefetchConversations(
+        memberIds: () -> Set<String>,
+        activeChannel: () -> String? = { channelId },
+        ready: () -> Boolean,
+    ) {
         val plans = snapshotFlow {
             val members = if (env.online && env.visible) memberIds() else emptySet()
-            val active = channelId
+            val active = activeChannel()
             val inMemory = (repo.navigationCacheLimit / 2).coerceAtLeast(1)
             val targets = if (members.isNotEmpty() && ready()) {
                 prefetchTargets(recentConversationIds, channelReadPositions) { id -> id != active && id in members }
@@ -397,7 +409,7 @@ class Session(
             channelReadPollRevision to PrefetchPlan(targets, members, active, inMemory)
         }.map { (_, plan) -> plan }
         runPrefetches(plans, needsPrefetch = { repo.canPrefetchChannel(it.channelId, it.unreadSince) }) { id, unreadSince, keepInMemory ->
-            repo.prefetchChannel(id, unreadSince, keepInMemory) { channelId }
+            repo.prefetchChannel(id, unreadSince, keepInMemory, activeChannel)
         }
     }
 
@@ -425,12 +437,17 @@ class Session(
     var hasVerifiedReadPositions by mutableStateOf(false)
         private set
 
-    suspend fun markChannelRead(channelId: String, messageId: String, timestamp: Long) {
+    suspend fun markChannelRead(
+        channelId: String,
+        messageId: String,
+        timestamp: Long,
+        viewingChannel: () -> Boolean = { this.channelId == channelId && thread == null },
+    ) {
         channelReadMutex.withLock {
             val saved = channelReadPositions[channelId] ?: return@withLock
             if (!hasVerifiedReadPositions || timestamp <= saved.timestamp) return@withLock
             if (!env.online || !env.visible || !env.focused) return@withLock
-            if (this.channelId != channelId || thread != null) return@withLock
+            if (!viewingChannel()) return@withLock
             val result = api.request(
                 "/api/channels/${channelId.encodeURLPathPart()}/read-state",
                 "POST",
@@ -452,18 +469,12 @@ class Session(
     private val assetClient = HttpClient()
     val assets = mutableMapOf<String, JsonElement>()
     val activityPubNotifications by lazy { ActivityPubNotificationsState(this) }
-    val globalSearch by lazy { GlobalSearchController(this) }
     internal val notificationReads = NotificationReadQueue(this)
     val previews = PreviewLoader(this)
     val attachmentLinks = AttachmentLinks(this)
     val channelId: String?
         get() =
-            env.path
-                .substringBefore('?')
-                .substringBefore('#')
-                .takeIf { it.startsWith("/channels/") }
-                ?.removePrefix("/channels/")
-                ?.decodeURLPart()
+            channelIdFromPath(env.path)
 
     val contextChannelId: String?
         get() = channelId ?: query["channel"]
@@ -661,7 +672,7 @@ class Session(
         if (next.online && (reconnect || !old.online || (!old.visible && next.visible))) {
             if (inboxState.isInitialized()) notificationInbox.reset()
             networkRevision++
-            repo.refresh(reconnect = true, activeChannelId = channelId)
+            repo.refresh(reconnect = true, activeChannelId = platform.activeChannelId(next))
         }
     }
 
@@ -848,6 +859,7 @@ class Session(
         encryptedAttachments: List<JsonObject> = emptyList(),
         messageId: String = platform.uuid(),
         onAccepted: (() -> Unit)? = null,
+        onParentResolved: (String, String) -> Unit = { from, to -> if (thread == from) thread = to },
         /**
          * 登録済みスラッシュコマンドの API の要求を始める直前（認証ヘッダーを得たあと）に呼ぶ。以後に応答を失うと、コマンドが
          * 実行されたかは分からない。ここで投げると要求は送らない（送れなかった失敗として扱う）。
@@ -964,7 +976,7 @@ class Session(
             // 開いているスレッドを確定した親へ移し、送った返信が画面から外れないようにする。
             val resolved = ((result as? JsonObject)?.get("data") as? JsonObject)
                 ?.get("parent_id")?.jsonPrimitive?.contentOrNull
-            if (parent != null && resolved != null && resolved != parent && thread == parent) thread = resolved
+            if (parent != null && resolved != null && resolved != parent) onParentResolved(parent, resolved)
             true
         } catch (e: CancellationException) {
             throw e

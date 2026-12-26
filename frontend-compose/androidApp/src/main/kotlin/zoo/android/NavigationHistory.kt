@@ -1,9 +1,12 @@
 package zoo.android
 
-import androidx.compose.runtime.mutableStateListOf
+import androidx.compose.runtime.*
 import androidx.compose.runtime.saveable.listSaver
 import kotlinx.serialization.json.JsonObject
+import zoo.Environment
 import zoo.Row
+import zoo.channelIdFromPath
+import zoo.linkedThread
 import zoo.obj
 
 /** Each entry owns its state; Back must not retain metadata from the page being left. */
@@ -27,6 +30,29 @@ internal class NavigationHistory(initialPath: String = "/home") {
     private val entries = mutableStateListOf(entry(initialPath, JsonObject(emptyMap()), 0))
     val current: Entry get() = entries.last()
     val canGoBack: Boolean get() = entries.size > 1
+    val channelId get() = channelIdFromPath(current.path)
+    var thread by mutableStateOf(linkedThread(initialPath))
+    var notificationNavigation by mutableIntStateOf(0)
+        private set
+
+    fun openNotification(path: String) {
+        navigate(path)
+        notificationNavigation++
+    }
+
+    // セッションが前面でも、この画面が隠れていれば既読を進めない。
+    var visible by mutableStateOf(true)
+
+    fun environment(base: Environment) = base.copy(
+        path = current.path,
+        historyState = current.state,
+        visible = visible && base.visible,
+    )
+
+    private fun changePath(path: String) {
+        if (current.path.substringBefore('?') != path.substringBefore('?')) thread = linkedThread(path)
+    }
+
     var revision = 0L
         private set
 
@@ -35,16 +61,19 @@ internal class NavigationHistory(initialPath: String = "/home") {
 
     fun navigate(path: String, state: Row = JsonObject(emptyMap())): Entry {
         if (path == current.path) return current
+        changePath(path)
         revision++
         return entry(path, state, entries.size).also { entries.add(it) }
     }
 
     fun replace(path: String): Entry {
+        changePath(path)
         if (path != current.path) revision++
         return entry(path, current.state, entries.lastIndex).also { entries[entries.lastIndex] = it }
     }
 
     fun reset(path: String = "/home") {
+        thread = linkedThread(path)
         entries[0] = entry(path, JsonObject(emptyMap()), 0)
         entries.removeRange(1, entries.size)
         revision++
@@ -69,6 +98,7 @@ internal class NavigationHistory(initialPath: String = "/home") {
 
     fun back(): Entry? {
         if (entries.size == 1) return null
+        changePath(entries[entries.lastIndex - 1].path)
         entries.removeAt(entries.lastIndex)
         revision++
         return current

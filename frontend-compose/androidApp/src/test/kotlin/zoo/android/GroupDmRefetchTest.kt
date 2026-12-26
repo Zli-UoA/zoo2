@@ -59,8 +59,8 @@ class GroupDmRefetchTest {
                 }
             }
         }
-        val platform = AndroidPlatform(activity, http, DeviceAuth(http), config.apiBaseUrl, config.userId,
-            {}, { emptyList() }, RecentPhotos(activity), {}, { true }, { _, _, _ -> }, NavigationHistory("/channels/group"))
+        val platform = testAndroidPlatform(activity, http, config)
+        val navigation = NavigationHistory("/channels/group")
         val transport = object : Platform by platform {
             override suspend fun headers() = emptyMap<String, String>()
             override suspend fun readCache(key: String): String? = null
@@ -70,15 +70,16 @@ class GroupDmRefetchTest {
             initialUsers = listOf(obj("id" to "alice", "display_name" to "Alice"), obj("id" to "bob", "display_name" to "Bob")))
         val session = Session(repo, scope, platform.env)
         val phone = AndroidPhoneHost(activity, session, http) {}
-        val reconnects = MutableStateFlow(0L)
+        val registry = ThemeTopicRegistry(CoroutineScope(scope.coroutineContext + Dispatchers.Main.immediate),
+            session.api, platform.folders, MutableStateFlow(0L))
         val homeScroll = HomeScrollState()
         val shareList = ShareDestinationListState()
         try {
             dispatcher.scheduler.runCurrent()
             activity.setContent {
                 SessionTranslation(session) {
-                    ConnectedScreens(session, platform, phone.controller, reconnects, {}, {},
-                        homeScroll = homeScroll, shareList = shareList)
+                    ConnectedScreens(session, platform, phone.controller, registry, {}, {},
+                        navigation = navigation, homeScroll = homeScroll, shareList = shareList)
                 }
             }
             ui.onNodeWithText("Alice, Bob").assertIsDisplayed()

@@ -21,17 +21,16 @@ import zoo.android.ui.TimelineMediaKind
 @RunWith(RobolectricTestRunner::class)
 @Config(sdk = [35])
 class MediaPreviewAccessTest {
-    private suspend fun TestScope.withSession(http: HttpClient, block: suspend (Session, AndroidPlatform) -> Unit) {
+    private suspend fun TestScope.withSession(http: HttpClient, block: suspend (Session, AndroidPlatform.Attachments) -> Unit) {
         val activity = Robolectric.buildActivity(Activity::class.java).setup().get()
         val config = zoo.Config("https://zoo.test", "/api/shapes", "me", false)
-        val platform = AndroidPlatform(activity, http, DeviceAuth(http), config.apiBaseUrl, "me",
-            {}, { emptyList() }, RecentPhotos(activity), {}, { true }, { _, _, _ -> })
+        val platform = testAndroidPlatform(activity, http, config)
         val transport = object : Platform by platform {
             override suspend fun headers() = emptyMap<String, String>()
         }
         val session = Session(Repository(config, transport, http, backgroundScope, synchronize = false), backgroundScope, platform.env)
         try {
-            block(session, platform)
+            block(session, platform.attachments())
         } finally {
             platform.close()
             http.close()
@@ -40,11 +39,11 @@ class MediaPreviewAccessTest {
 
     @Test fun exportFailureShowsAnAndroidToastForSaveAndShare() = runTest {
         val http = HttpClient(MockEngine { respond("{}", HttpStatusCode.Forbidden) })
-        withSession(http) { session, platform ->
+        withSession(http) { session, attachments ->
             val item = TimelineMedia("photo", "photo.png", TimelineMediaKind.Image, attachmentId = "photo")
             for (action in ImageExport.entries) {
                 val before = ShadowToast.shownToastCount()
-                exportTimelineImage(session, platform, item, action) { true }
+                exportTimelineImage(session, attachments, item, action) { true }
                 assertEquals(before + 1, ShadowToast.shownToastCount())
                 assertEquals(session.t("attachments.downloadError"), ShadowToast.getTextOfLatestToast())
             }
@@ -53,17 +52,17 @@ class MediaPreviewAccessTest {
 
     @Test fun repeatedTapsStartOnlyOneExportPerImageAndActionUntilCompletion() = runTest {
         val http = HttpClient(MockEngine { error("unavailable images should not be downloaded") })
-        withSession(http) { session, platform ->
+        withSession(http) { session, attachments ->
             val image = TimelineMedia("one", "photo.png", TimelineMediaKind.Image)
             val before = ShadowToast.shownToastCount()
             repeat(2) {
-                requestTimelineImageExport(session, platform, image, ImageExport.Save) { false }
-                requestTimelineImageExport(session, platform, image, ImageExport.Share) { false }
-                requestTimelineImageExport(session, platform, image.copy(key = "two"), ImageExport.Save) { false }
+                requestTimelineImageExport(session, attachments, image, ImageExport.Save) { false }
+                requestTimelineImageExport(session, attachments, image, ImageExport.Share) { false }
+                requestTimelineImageExport(session, attachments, image.copy(key = "two"), ImageExport.Save) { false }
             }
             testScheduler.runCurrent()
             assertEquals(before + 3, ShadowToast.shownToastCount())
-            requestTimelineImageExport(session, platform, image, ImageExport.Save) { false }
+            requestTimelineImageExport(session, attachments, image, ImageExport.Save) { false }
             testScheduler.runCurrent()
             assertEquals(before + 4, ShadowToast.shownToastCount())
         }

@@ -250,13 +250,10 @@ class AttachmentLinks(private val app: Session) {
         return work.await().getOrThrow()
     }
 
-    fun download(file: Row, force: Boolean = false) {
+    fun download(file: Row, force: Boolean = false, save: suspend (url: String, name: String) -> Unit) {
         app.run {
             try {
-                app.platform.invoke(
-                    "attachmentDownload",
-                    obj("url" to get(file.text("id"), force = force), "name" to file.text("file_name")).toString(),
-                )
+                save(get(file.text("id"), force = force), file.text("file_name"))
             } catch (e: CancellationException) {
                 throw e
             } catch (_: Exception) {

@@ -2579,6 +2579,7 @@
       },
       "store": {
         "changed": "The saved credentials changed. Try automatic login again",
+        "inProgress": "Sign-in is in progress in another window. Finish signing in there.",
         "superseded": "Another login was started. Start again from the login screen",
         "removeOldFailed": "Couldn't delete the old credentials. Check the device's free storage",
         "saveFailed": "Couldn't save the credentials. Check the device's free storage and screen lock settings",
