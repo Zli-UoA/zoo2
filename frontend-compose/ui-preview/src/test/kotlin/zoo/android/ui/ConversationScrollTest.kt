@@ -310,6 +310,27 @@ class ConversationScrollTest {
     }
 
     @Test
+    fun reconnectDoesNotMoveAnUntouchedOfflineUnreadPosition() {
+        val cached = entries.map { if (it.id == "e12") it.copy(unreadDivider = "新着") else it }
+        var screen by mutableStateOf(channel.copy(entries = cached, followInitialEnd = false))
+        ui.setContent { AndroidScreens(screen, false, true, dispatch = {}) { _, _ -> } }
+        val reading = ui.onNodeWithTag("timeline-entry-e12")
+        reading.assertIsDisplayed()
+        val before = reading.fetchSemanticsNode().boundsInRoot.top
+
+        ui.runOnIdle {
+            screen = screen.copy(
+                entries = entries.map { if (it.id == "e35") it.copy(unreadDivider = "新着") else it },
+                followInitialEnd = true,
+                onUnreadPositioned = { screen = screen.copy(onUnreadPositioned = null) },
+            )
+        }
+        reading.assertIsDisplayed()
+        assertEquals(before, reading.fetchSemanticsNode().boundsInRoot.top, 1f)
+        ui.onNodeWithTag("timeline-entry-e35").assertIsNotDisplayed()
+    }
+
+    @Test
     fun syncingReadPositionDoesNotRepeatTheCachedUnreadJump() {
         val cached = entries.map { if (it.id == "e30") it.copy(unreadDivider = "新着") else it }
         var screen by mutableStateOf(channel.copy(entries = cached))

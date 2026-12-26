@@ -306,6 +306,7 @@ sealed interface AndroidScreen {
         val visitId: String = "",
         val unreadPositionPending: Boolean = false,
         val showPendingHistory: Boolean = false,
+        val followInitialEnd: Boolean = true,
         val unreadHistoryIncomplete: Boolean = false,
         val returnToLatest: (() -> Unit)? = null,
         val jumpToUnread: (() -> Unit)? = null,
@@ -1449,6 +1450,7 @@ fun ColumnScope.ConversationPage(
             visitId = screen.visitId,
             unreadPositionPending = screen.unreadPositionPending,
             showPendingHistory = screen.showPendingHistory,
+            followInitialEnd = screen.followInitialEnd,
             loadingDetail = screen.loadingDetail.takeIf { showLoadingDetail },
             returnToLatest = screen.returnToLatest,
             jumpToUnread = screen.jumpToUnread,
@@ -1874,6 +1876,7 @@ fun ColumnScope.TimelineWithInput(
     visitId: String = "",
     unreadPositionPending: Boolean = false,
     showPendingHistory: Boolean = false,
+    followInitialEnd: Boolean = true,
     loadingDetail: String? = null,
     returnToLatest: (() -> Unit)? = null,
     jumpToUnread: (() -> Unit)? = null,
@@ -2066,25 +2069,30 @@ fun ColumnScope.TimelineWithInput(
                 restorePending = false
                 followEnd = false
                 scroll.scrollToItem(unreadIndex, -with(density) { headerOverlayHeight.roundToPx() })
-                // A provisional offline jump must not consume the server-confirmed initial position.
-                if (seekUnread) consumedVisit = visitId
-                followEnd = scroll.reachedEnd(allowThreads)
+                consumedVisit = visitId
+                followEnd = followInitialEnd && scroll.reachedEnd(allowThreads)
                 positioned = true
             }
             seekUnread && unreadPositionPending -> Unit
             restoredIndex >= 0 -> {
                 scroll.requestScrollToItem(restoredIndex, restoredOffset)
                 restorePending = false
+                if (!followInitialEnd) {
+                    consumedVisit = visitId
+                    positioned = true
+                }
             }
             restorePending && !followEnd && historyReady -> {
                 restorePending = false
-                followEnd = allowThreads
+                if (!followInitialEnd) consumedVisit = visitId
+                followEnd = allowThreads && followInitialEnd
                 positioned = true
                 scroll.requestScrollToItem(if (allowThreads) endIndex else 0)
             }
             focusMessage == null && allowThreads && !positioned && !unreadPositionPending -> {
                 scroll.scrollToItem(endIndex)
-                followEnd = true
+                if (!followInitialEnd) consumedVisit = visitId
+                followEnd = followInitialEnd
                 positioned = true
             }
         }
@@ -2117,7 +2125,11 @@ fun ColumnScope.TimelineWithInput(
             report(null)
         }
     }
-    val canFollowEnd by rememberUpdatedState(!historicalWindow && !unreadPositionPending && !seekUnread)
+    LaunchedEffect(followInitialEnd) {
+        if (!followInitialEnd) followEnd = false
+    }
+    val canFollowEnd by rememberUpdatedState(followInitialEnd && !historicalWindow && !unreadPositionPending && !seekUnread)
+    val followLiveEnd by rememberUpdatedState(followInitialEnd)
     val showingHistoricalWindow by rememberUpdatedState(historicalWindow)
     val currentVisit by rememberUpdatedState(visitId)
     val cancelPendingJump by rememberUpdatedState(cancelUnreadJump)
@@ -2140,7 +2152,7 @@ fun ColumnScope.TimelineWithInput(
                     if (waitingWithCachedHistory) positioned = true
                 } else {
                     if (wasScrolling) {
-                        followEnd = !showingHistoricalWindow && scroll.reachedEnd(allowThreads)
+                        followEnd = followLiveEnd && !showingHistoricalWindow && scroll.reachedEnd(allowThreads)
                         wasScrolling = false
                     }
                     if (layout.viewportSize.height > 0 && layout.totalItemsCount > 0) {
