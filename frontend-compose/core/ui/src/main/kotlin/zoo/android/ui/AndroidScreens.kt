@@ -150,6 +150,7 @@ import androidx.compose.ui.unit.TextUnit
 import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.LayoutDirection
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.util.lerp
 import kotlin.math.roundToInt
 import androidx.compose.ui.unit.sp
 import kotlinx.coroutines.coroutineScope
@@ -818,7 +819,7 @@ fun AndroidScreens(
                         val distance = 1f - position.value.coerceIn(0f, 1f)
                         val start = release * BackMotion.travelFraction
                         val end = if (release == 0f) direction.toFloat() else kotlin.math.sign(release)
-                        translationX = size.width * (start + (end - start) * distance)
+                        translationX = size.width * lerp(start, end, distance)
                     }
                     slide.drawWithContent {
                         drawContent()
@@ -1192,7 +1193,7 @@ private fun ChatPanes(
                     val distance = if (released != 0f && chat) chatFraction.value else 1f - chatFraction.value
                     val start = BackMotion.travelFraction * released
                     val end = if (released == 0f) slideDirection else kotlin.math.sign(released)
-                    translationX = size.width * (start + (end - start) * distance)
+                    translationX = size.width * lerp(start, end, distance)
                 }
                 else -> Modifier.drawWithContent {
                     drawContent()
