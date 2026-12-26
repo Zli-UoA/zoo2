@@ -14,15 +14,12 @@ import zoo.timestampMillis
 
 class ConversationDividersTest {
     @Test
-    fun missingCachedChannelWaitsForItsReadPosition() {
-        assertFalse(readBoundaryKnown(position = null, verified = false))
+    fun theNewReadBoundaryFindsTheFirstUnreadRow() {
         val position = ChannelReadPosition(checkNotNull(timestampMillis("2026-11-01T15:00:00Z")), true)
-        assertTrue(readBoundaryKnown(position, verified = true))
         assertEquals("unread", firstUnreadRow(sequenceOf(
             zoo.obj("id" to "read", "user_id" to "peer", "created_at" to "2026-11-01T15:00:00Z"),
             zoo.obj("id" to "unread", "user_id" to "peer", "created_at" to "2026-11-01T15:01:00Z"),
         ), position, "me"))
-        assertTrue(readBoundaryKnown(position = null, verified = true))
     }
 
     @Test

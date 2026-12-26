@@ -42,9 +42,6 @@ internal fun withConversationDividers(
     }
 }
 
-internal fun readBoundaryKnown(position: ChannelReadPosition?, verified: Boolean): Boolean =
-    position != null || verified
-
 internal fun firstUnreadRow(rows: Sequence<Row>, position: ChannelReadPosition?, userId: String): String? {
     if (position == null) return null
     return rows.firstOrNull {

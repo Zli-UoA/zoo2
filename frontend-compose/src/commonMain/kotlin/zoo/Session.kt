@@ -507,12 +507,14 @@ class Session(
             if (!env.online || !env.visible || !env.focused) return@withLock
             if (!viewingChannel()) return@withLock
             val revision = sidebarChanges.value
+            val connection = networkRevision
             val result = api.request(
                 "/api/channels/${channelId.encodeURLPathPart()}/read-state",
                 "POST",
                 obj("message_id" to messageId),
             ).jsonObject.getValue("data").jsonObject.channelReadPosition()
-            if (revision != sidebarChanges.value || channelId !in channelReadPositions) return@withLock
+            if (revision != sidebarChanges.value || connection != networkRevision || channelId !in channelReadPositions)
+                return@withLock
             channelReadPositions = channelReadPositions + (channelId to result)
             persistChannelReadPositions(revision)
         }
@@ -765,6 +767,10 @@ class Session(
                     "chat"
                 else "sidebar"
         }
+        if (next.online && (reconnect || !old.online)) {
+            hasVerifiedReadPositions = false
+            channelReadPositionsChecked = false
+        }
         if (reconnect && old.online && old.visible && next.online && next.visible) sidebarReconnectRevision++
         if (next.online && (reconnect || !old.online || (!old.visible && next.visible))) {
             if (inboxState.isInitialized()) notificationInbox.reset()
@@ -928,6 +934,7 @@ class Session(
                     throw e
                 } catch (_: Exception) { }
             }
+            var readAttemptConnection = networkRevision
             pollWhileVisible(
                 snapshotFlow { env.online && env.visible },
                 changes = merge(
@@ -935,15 +942,19 @@ class Session(
                     sidebarChanges.drop(1).map { Unit },
                 ),
                 interval = 10_000,
-                onTimeout = { channelReadPositionsChecked = true },
+                onTimeout = {
+                    if (readAttemptConnection == networkRevision) channelReadPositionsChecked = true
+                },
             ) {
+                val connection = networkRevision
+                readAttemptConnection = connection
                 try {
                     channelReadMutex.withLock {
                         val revision = sidebarChanges.value
                         val positions = api.request("/api/channel-read-states").rows()
                             .filterNot { repo.sidebarChannelExcluded(it.text("channel_id")) }
                             .associate { it.text("channel_id") to it.channelReadPosition() }
-                        if (revision == sidebarChanges.value) {
+                        if (revision == sidebarChanges.value && connection == networkRevision) {
                             val changed = !channelReadPositionsAvailable || positions != channelReadPositions
                             channelReadPositions = positions
                             channelReadPositionsAvailable = true
@@ -957,7 +968,7 @@ class Session(
                 } catch (_: Exception) {
                     // Keep the last successful read positions while the network is unavailable.
                 }
-                channelReadPositionsChecked = true
+                if (connection == networkRevision) channelReadPositionsChecked = true
                 capabilities = json.parseToJsonElement(platform.invoke("capabilities")).jsonObject
                 false
             }

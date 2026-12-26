@@ -556,19 +556,15 @@ internal fun ConnectedScreens(
     val currentReadPosition = session.channelReadPositions[channelId]
     var visitReadPosition by remember(session, channelId) { mutableStateOf<ChannelReadPosition?>(null) }
     val readPositionsVerified = session.hasVerifiedReadPositions
-    val readPositionAvailable = readBoundaryKnown(currentReadPosition, readPositionsVerified)
     val awaitingInitialRead = env.online && (member || membershipsLoading) &&
-        !readPositionAvailable && !session.channelReadPositionsChecked
-    var visitReadCaptured by remember(session, channelId) { mutableStateOf(false) }
-    SideEffect {
-        if (!visitReadCaptured && currentReadPosition != null) {
-            visitReadPosition = currentReadPosition
-            visitReadCaptured = true
-        }
-    }
-    val visitRead = if (visitReadCaptured) visitReadPosition else currentReadPosition
+        !readPositionsVerified && !session.channelReadPositionsChecked
+    val visitRead = visitReadPosition ?: currentReadPosition
     var unreadPositioned by remember(session, channelId) { mutableStateOf(false) }
-    val onUnreadPositioned = remember(session, channelId) { { unreadPositioned = true } }
+    val onUnreadPositioned = {
+        // Freeze the boundary only after the server's position has been used for this visit.
+        visitReadPosition = currentReadPosition
+        unreadPositioned = true
+    }
     var visibleReadThrough by remember(session, channelId) { mutableStateOf<String?>(null) }
     val onReadThrough = remember(session, channelId) { { id: String? -> visibleReadThrough = id } }
     val threadRoot = messages.find { it.id == currentThread }
@@ -636,8 +632,7 @@ internal fun ConnectedScreens(
     val unreadHistoryIncomplete = unreadHistoryOutsideWindow
     val mainPageReady = mainPage?.loaded == true
     val historyAvailable = visiblePage?.loaded == true || ordered.isNotEmpty()
-    val unreadPositionPending = env.online && !unreadPositioned &&
-        ((!mainPageReady && !historyAvailable) || awaitingInitialRead)
+    val unreadPositionPending = unreadPositionPending(env.online, unreadPositioned, mainPageReady, awaitingInitialRead)
     val canLoadUnreadHistory = channel != null && currentThread == null && env.online && env.visible &&
         focusMessage == null && unreadHistoryOutsideWindow && !unreadLookupUnavailable
     var historyRetry by remember(messageTable) { mutableIntStateOf(0) }
@@ -661,7 +656,8 @@ internal fun ConnectedScreens(
     }
     val historyFetchFailed = messageSyncFailed || initialMessagePageFailed
     val shouldRetryHistory = historyFetchFailed || (!mainPageReady && slowInitialHistory)
-    val shouldSettleUnread = visitRead != null && !unreadPositioned && !unreadPositionPending
+    val shouldSettleUnread = env.online && readPositionsVerified && currentReadPosition != null && mainPageReady &&
+        !unreadPositioned && !unreadPositionPending
     val waitingForTarget = focusMessage != null && displayedRows.none { it.text("id") == focusMessage }
     val loadingDetail = when {
         !env.online || ((historyAvailable || mainPageReady) && !waitingForTarget) -> null
@@ -1387,7 +1383,7 @@ internal fun ConnectedScreens(
     }
     // 全画面の PDF・HTML が会話を覆っている間は、見ていない新着を既読にしない（閉じたら、その時点の表示位置から報告し直す）。
     val readEnabled = screen is AndroidScreen.Conversation && !viewingUnreadWindow && member && env.online &&
-        env.visible && env.focused && !documentCovering && !zapCovering && readPositionsVerified && (visitReadCaptured || readPositionAvailable) && currentReadPosition != null && mainPageReady &&
+        env.visible && env.focused && !documentCovering && !zapCovering && readPositionsVerified && currentReadPosition != null && mainPageReady &&
         (historyReadContinuous || viewingHistory == null && unreadPositioned &&
             !unreadPositionPending && !unreadHistoryOutsideWindow)
     LaunchedEffect(session, channelId, messageTable, readEnabled) {

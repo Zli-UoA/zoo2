@@ -259,7 +259,7 @@ class ConversationScrollTest {
         val reported = mutableListOf<String>()
         var screen by mutableStateOf(channel.copy(
             entries = entries.take(20),
-            unreadPositionPending = true,
+            unreadPositionPending = unreadPositionPending(true, positioned, latestPageReady = false, awaitingReadPosition = true),
             showPendingHistory = true,
             onUnreadPositioned = { positioned = true },
             onReadThrough = { id -> if (id != null) reported.add(id) },
@@ -268,13 +268,21 @@ class ConversationScrollTest {
         ui.onNodeWithTag("timeline-entry-e20").assertIsDisplayed()
         ui.runOnIdle {
             assertTrue(!positioned && reported.isEmpty())
+            // The latest page arrives while the read-state request is still waiting.
+            screen = screen.copy(entries = entries,
+                unreadPositionPending = unreadPositionPending(true, positioned, latestPageReady = true, awaitingReadPosition = true))
+        }
+        ui.runOnIdle {
+            assertTrue(!positioned && reported.isEmpty())
             screen = screen.copy(
                 entries = entries.map { if (it.id == "e21") it.copy(unreadDivider = "新着") else it },
-                unreadPositionPending = false,
+                unreadPositionPending = unreadPositionPending(true, positioned, latestPageReady = true, awaitingReadPosition = false),
             )
         }
         ui.onNodeWithTag("timeline-entry-e21").assertIsDisplayed()
         ui.runOnIdle { assertTrue(positioned && reported.isEmpty()) }
+        ui.onNodeWithTag("conversation-timeline").performScrollToIndex(entries.lastIndex)
+        ui.runOnIdle { assertEquals(listOf("e40"), reported.distinct()) }
     }
 
     @Test

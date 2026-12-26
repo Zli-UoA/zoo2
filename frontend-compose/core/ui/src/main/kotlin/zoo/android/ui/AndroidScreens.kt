@@ -224,6 +224,10 @@ enum class EntryOperationStatus { Sending, Offline, Denied, Failed }
 /** まだ作っていない自分自身との DM（メモ用）の、一覧での行の ID。開くと作る（docs/self-dm.md）。 */
 const val SelfDmPendingId = "self-dm:pending"
 
+fun unreadPositionPending(
+    online: Boolean, positioned: Boolean, latestPageReady: Boolean, awaitingReadPosition: Boolean,
+): Boolean = online && !positioned && (!latestPageReady || awaitingReadPosition)
+
 data class ChannelItem(
     val id: String,
     val title: String,
@@ -2054,7 +2058,8 @@ fun ColumnScope.TimelineWithInput(
                 restorePending = false
                 followEnd = false
                 scroll.scrollToItem(unreadIndex, -with(density) { headerOverlayHeight.roundToPx() })
-                consumedVisit = visitId
+                // A provisional offline jump must not consume the server-confirmed initial position.
+                if (seekUnread) consumedVisit = visitId
                 followEnd = scroll.reachedEnd(allowThreads)
                 positioned = true
             }
