@@ -83,7 +83,7 @@ class ProfileLiveUpdateTest {
             runCurrent()
             ui.onNodeWithText("投稿者").assertIsDisplayed()
             // 初回の応答を待つ間に複数の更新が届いても、読み込みをやり直さない。
-            ui.runOnIdle { repeat(3) { state.homeInvalidated() } }
+            ui.runOnIdle { repeat(3) { state.homeInvalidated(HomeLive.Refresh.Change) } }
             ui.waitForIdle()
             runCurrent()
             assertEquals(1, accounts)
@@ -102,6 +102,42 @@ class ProfileLiveUpdateTest {
             ui.onNodeWithText("フォローを解除").assertIsDisplayed()
             assertEquals(2, accounts)
             assertEquals(2, pages)
+
+            fun changeEnvironment(change: () -> Unit) {
+                ui.runOnIdle {
+                    change()
+                    session.update(platform.env)
+                }
+                ui.waitForIdle()
+                runCurrent()
+                ui.waitForIdle()
+            }
+
+            for (foreground in listOf(true, false)) {
+                fun active(value: Boolean) {
+                    changeEnvironment { if (foreground) platform.visible(value) else platform.online(value) }
+                }
+                val before = accounts
+                active(false)
+                active(true)
+                assertEquals(before + 1, accounts)
+                ui.mainClock.advanceTimeBy(1_000)
+                changeEnvironment { state.homeInvalidated(HomeLive.Refresh.Resume) }
+                ui.mainClock.advanceTimeBy(30_000)
+                runCurrent()
+                assertEquals(before + 1, accounts)
+            }
+
+            val resumed = accounts
+            changeEnvironment { state.homeInvalidated(HomeLive.Refresh.Change) }
+            assertEquals(resumed + 1, accounts)
+            changeEnvironment { repeat(3) { state.homeInvalidated(HomeLive.Refresh.Change) } }
+            ui.mainClock.advanceTimeBy(29_000)
+            runCurrent()
+            assertEquals(resumed + 1, accounts)
+            ui.mainClock.advanceTimeBy(1_100)
+            runCurrent()
+            assertEquals(resumed + 2, accounts)
         } finally {
             controller.pause().stop().destroy()
             state.close()

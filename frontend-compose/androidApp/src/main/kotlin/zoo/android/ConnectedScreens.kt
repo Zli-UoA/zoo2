@@ -877,7 +877,7 @@ internal fun ConnectedScreens(
     val homeFeedOpen = env.homeVisible && (route == "/home" || state.overlay == "profile")
     DisposableEffect(state, homeFeedOpen, env.visible) {
         val unsubscribe = if (env.visible && homeFeedOpen) {
-            session.homeLive.subscribe(state::homeInvalidated)
+            session.homeLive.subscribeWithReason(state::homeInvalidated)
         } else null
         onDispose { unsubscribe?.invoke() }
     }

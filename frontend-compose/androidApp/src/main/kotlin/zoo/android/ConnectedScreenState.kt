@@ -95,9 +95,11 @@ internal class ConnectedScreenState(
     val home = HomeTimeline(app, app.scope, startupHome = startupHome, deferNewNotes = true)
     private var homeNeedsLiveRefresh = false
 
-    fun homeInvalidated() {
+    fun homeInvalidated(reason: HomeLive.Refresh) {
         if (overlay == "profile") {
             homeNeedsLiveRefresh = true
+            // 復帰時は ProfileEffects がアカウントと投稿を取得する。
+            if (reason == HomeLive.Refresh.Resume) return
             profileAccountRevision++
             refreshActiveProfile()
         } else {
