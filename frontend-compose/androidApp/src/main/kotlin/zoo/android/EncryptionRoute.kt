@@ -1,11 +1,13 @@
 package zoo.android
 
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.Text
 import androidx.compose.runtime.*
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
@@ -161,9 +163,11 @@ internal fun EncryptionRoute(
                                 if (setup.uploadKeyBackup() is zoo.crypto.BackupUploadResult.Conflict) failure = true
                             }
                         }
-                        Text(session.t("settings.scopeDevice"), color = colors.secondary)
-                        TextAction(session.t("android.encryption.restoreBackup"), colors, enabled, icon = UiIcon.Download, style = TextActionStyle.Neutral) {
-                            perform { setup.importKeyBackup() }
+                        LabeledRow(session.t("android.encryption.restoreBackup"), session.t("settings.scopeDevice"), colors,
+                            Modifier.settingsSegment(colors).clickable(enabled = enabled, role = Role.Button) {
+                                perform { setup.importKeyBackup() }
+                            }, titleWeight = AndroidWeights.label) {
+                            UiGlyph(UiIcon.Download, colors.secondary)
                         }
                     }
                 }
@@ -173,7 +177,7 @@ internal fun EncryptionRoute(
                     TextAction(session.t("android.encryption.reload"), colors, enabled, icon = UiIcon.Refresh, style = TextActionStyle.Neutral) { perform { reload() } }
                 }
                 if (devices.isNotEmpty()) {
-                    Text(session.t("e2ee.devices.title") + " · " + session.t("settings.scopeAccount"), color = colors.foreground, fontWeight = AndroidWeights.label)
+                    Text(session.t("e2ee.devices.title"), color = colors.foreground, fontWeight = AndroidWeights.label)
                     Text(session.t("e2ee.devices.description"), color = colors.secondary, fontSize = 14.sp)
                     devices.forEach { device ->
                         val id = device.text("device_id")
