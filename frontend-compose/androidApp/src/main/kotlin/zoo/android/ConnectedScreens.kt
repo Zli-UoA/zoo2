@@ -1185,20 +1185,9 @@ internal fun ConnectedScreens(
             navigation.replace(route)
         }
     }
-    LaunchedEffect(state, channels) { state.purgeEncryptedDrafts(channels) }
-    // 表示用の一覧（キャッシュ）と同期した一覧が同じでも、同期が済んだ時点で保存を待っている下書きを確定する。
-    LaunchedEffect(state) { session.repo.channels.synchronizedRows.collect(state::confirmDraftChannels) }
-    // 前回の送信待ちは、一覧が届いてから戻し、サーバーに届いたかを確かめる
-    // （通信が戻ったとき・参加しているチャンネルが変わったとき・会話を開いたときも確かめ直す）。
-    // 参加情報は、端末に保存した前回の分や切断前の分ではなく、今の接続で同期し終えたものだけで「届いていない」を決める
-    // （再接続すると null に戻り、その接続で追いついたら届く。届いたら保留中の元の ID を確かめ直す）。
     val syncedJoinedIds = rememberJoinedChannelIds(session)
     val hashtags = rememberChannelHashtags(session, state, syncedJoinedIds, openBubbleChannel)
-    LaunchedEffect(state, channels.isNotEmpty(), env.online, syncedJoinedIds, channelId) {
-        // 通信が戻ったときは、画面に届く前の古い値を使わないよう、今の値を読み直す（再接続を始めた時点で null になっている）。
-        val joined = syncedJoinedChannels(session.repo.members.connectionRows.value, session.config.userId)
-        if (channels.isNotEmpty()) state.restorePendingSends(joined.orEmpty(), joined != null)
-    }
+    SyncChannelDrafts(session, state, channels, syncedJoinedIds, env.online, channelId)
     // 幅の広い画面では、会話・スレッドの横にもチャンネル一覧を出す（AndroidScreens の ListDetail が幅で決める）。
     val wideWindow = navigation.conversation == null &&
         androidx.compose.ui.platform.LocalConfiguration.current.screenWidthDp.dp >= ListDetailWindowWidth
@@ -1816,5 +1805,28 @@ private fun rememberChannelHashtags(
             if (openBubbleChannel != null && id != state.navigation.conversation) openBubbleChannel(id)
             else state.openHashtag(id)
         }
+    }
+}
+
+@Composable
+private fun SyncChannelDrafts(
+    session: Session,
+    state: ConnectedScreenState,
+    channels: List<Row>,
+    syncedJoinedIds: Set<String>?,
+    online: Boolean,
+    channelId: String?,
+) {
+    LaunchedEffect(state, channels) { state.purgeEncryptedDrafts(channels) }
+    // 表示用の一覧（キャッシュ）と同期した一覧が同じでも、同期が済んだ時点で保存を待っている下書きを確定する。
+    LaunchedEffect(state) { session.repo.channels.synchronizedRows.collect(state::confirmDraftChannels) }
+    // 前回の送信待ちは、一覧が届いてから戻し、サーバーに届いたかを確かめる
+    // （通信が戻ったとき・参加しているチャンネルが変わったとき・会話を開いたときも確かめ直す）。
+    // 参加情報は、端末に保存した前回の分や切断前の分ではなく、今の接続で同期し終えたものだけで「届いていない」を決める
+    // （再接続すると null に戻り、その接続で追いついたら届く。届いたら保留中の元の ID を確かめ直す）。
+    LaunchedEffect(state, channels.isNotEmpty(), online, syncedJoinedIds, channelId) {
+        // 通信が戻ったときは、画面に届く前の古い値を使わないよう、今の値を読み直す（再接続を始めた時点で null になっている）。
+        val joined = syncedJoinedChannels(session.repo.members.connectionRows.value, session.config.userId)
+        if (channels.isNotEmpty()) state.restorePendingSends(joined.orEmpty(), joined != null)
     }
 }
