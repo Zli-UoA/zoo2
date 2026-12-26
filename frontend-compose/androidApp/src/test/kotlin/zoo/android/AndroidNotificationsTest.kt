@@ -160,7 +160,11 @@ class AndroidNotificationsTest {
         val f = Fixture(backgroundScope)
         try {
             f.notifications.update(listOf(row("first", channel)))
+            val firstTag = f.rows().single().tag
+            f.notifications.update(listOf(row("first", channel), row("second", channel)))
             val notice = f.rows().single()
+            assertEquals(firstTag, notice.tag)
+            assertEquals("second", notice.notification.extras.getString(CONVERSATION_NOTICE))
             assertEquals(ConversationTarget(binding, channel).id, notice.notification.shortcutId)
             assertNotNull(notice.notification.bubbleMetadata)
             notice.notification.flags = notice.notification.flags or Notification.FLAG_BUBBLE

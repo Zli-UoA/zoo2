@@ -33,6 +33,21 @@ import zoo.*
 
 internal fun notificationTag(user: String, id: String) = "zoo:$user:$id"
 
+// System UI keys bubbles by notification tag. Actions and receipts still identify individual posts.
+internal const val CONVERSATION_NOTICE = "zoo.conversation.notice"
+
+internal fun PushBinding.deliveryTag(user: String, id: String, binding: String?, channel: String, kind: String?): String {
+    if (Build.VERSION.SDK_INT >= 30 && binding != null && kind != "reaction" && conversation(ConversationTarget(binding, channel)) != null)
+        return notificationTag(user, ConversationTarget(binding, channel).id)
+    return notificationTag(user, id)
+}
+
+internal fun NotificationManager.messageTag(user: String, id: String): String =
+    activeNotifications.firstOrNull {
+        it.id == 0 && it.tag?.startsWith("zoo:$user:conversation:") == true &&
+            it.notification.extras.getString(CONVERSATION_NOTICE) == id
+    }?.tag ?: notificationTag(user, id)
+
 /** No account credentials or message bodies are persisted. A new login gets a new delivery binding. */
 internal class PushBinding(private val context: Context) {
     private val prefs = context.getSharedPreferences("push-binding", Context.MODE_PRIVATE)
@@ -377,7 +392,8 @@ internal class AndroidPushRegistration(
         navigate(path)
         intent.getStringExtra("tag")?.takeIf { it.startsWith("zoo:${app.config.userId}:") }?.let {
             dismissed(it)
-            context.getSystemService(NotificationManager::class.java).dismissMessage(context, it)
+            val manager = context.getSystemService(NotificationManager::class.java)
+            manager.dismissMessage(context, manager.messageTag(app.config.userId, it.substringAfterLast(':')))
         }
         return true
     }
@@ -478,8 +494,10 @@ internal const val PUSH_RENDER = "zoo.push.render"
 internal const val PUSH_DECRYPTED_BODY = "zoo.push.decrypted"
 
 /** 同じ通知に、Push で端末が復号した本文が出ていれば返す。 */
-internal fun preservedDecryptedBody(manager: NotificationManager, tag: String): String? =
-    manager.activeNotifications.firstOrNull { it.tag == tag && it.id == 0 }
+internal fun preservedDecryptedBody(manager: NotificationManager, tag: String, id: String = tag.substringAfterLast(':')): String? =
+    manager.activeNotifications.firstOrNull {
+        it.tag == tag && it.id == 0 && (it.notification.extras.getString(CONVERSATION_NOTICE) ?: id) == id
+    }
         ?.notification?.extras?.getString(PUSH_DECRYPTED_BODY)
 
 internal data class PostedPush(
@@ -518,13 +536,14 @@ internal fun showPushNotification(
         val kind = data["notificationType"]
         if (kind !in setOf("mention", "dm", "reply", "reaction", "channel_message")) return@synchronized null
         val id = data["tag"]?.removePrefix("zoo-")?.takeIf(::isCanonicalUuid) ?: return@synchronized null
-        val tag = notificationTag(user, id)
+        val channelId = path.substringAfter("/channels/").substringBefore('?')
+        val tag = store.deliveryTag(user, id, binding, channelId, kind)
         val manager = context.getSystemService(NotificationManager::class.java)
-        val existing = manager.activeNotifications.firstOrNull { it.tag == tag && it.id == 0 }
+        val previous = manager.activeNotifications.firstOrNull { it.tag == tag && it.id == 0 }
+        val existing = previous?.takeIf { (it.notification.extras.getString(CONVERSATION_NOTICE) ?: id) == id }
         val rootAt = data["messageAt"]?.toLongOrNull()?.takeIf {
             kind != "reaction" && kind != "reply" && data["isRoot"] == "true"
         }
-        val channelId = path.substringAfter("/channels/").substringBefore('?')
         if (rootAt != null && store.alreadyRead(base, user, channelId, rootAt)) return@synchronized null
         val conversation = data["channelName"].orEmpty().take(120)
         // 投稿者名にも「 · #」が入る。チャンネル名が空の場合（DM、プレビューなし、旧形式）は、末尾を調べる。
@@ -534,6 +553,7 @@ internal fun showPushNotification(
         val actor = data["actor"].orEmpty().take(120).ifBlank { title.ifBlank { "Zoo" } }
         val timestamp = existing?.notification?.`when` ?: data["messageAt"]?.toLongOrNull()?.takeIf { it > 0 }
             ?: sentTime.takeIf { it > 0 } ?: System.currentTimeMillis()
+        if (existing == null && previous != null && previous.notification.`when` > timestamp) return@synchronized null
         val encrypted = "e2ee" in data || decryptedBody != null
         val row = obj(
             "notification_type" to kind,
@@ -603,6 +623,7 @@ internal fun showPushNotification(
                 .setGroup("zoo:$user:$group")
                 .setExtras(Bundle().apply {
                     rootAt?.let { readRoot(channelId, path.substringAfter("?message=", ""), it) }
+                    if (tag != notificationTag(user, id)) putString(CONVERSATION_NOTICE, id)
                     putString(PUSH_RENDER, render)
                     reaction?.let { putString(REACTION_LABEL, it) }
                     decryptedBody?.let { putString(PUSH_DECRYPTED_BODY, it) }
@@ -613,7 +634,9 @@ internal fun showPushNotification(
                 .build()
         }
         try {
-            manager.notify(tag, 0, posted.build(null, null))
+            val notice = posted.build(null, null)
+            if (previous != null) notice.flags = notice.flags and Notification.FLAG_ONLY_ALERT_ONCE.inv()
+            manager.notify(tag, 0, notice)
             posted
         } catch (_: SecurityException) { null }
     }

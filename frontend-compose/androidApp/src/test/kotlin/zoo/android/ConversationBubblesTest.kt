@@ -93,6 +93,24 @@ class ConversationBubblesTest {
         assertTrue(shortcuts.isEmpty())
     }
 
+    @Test fun consecutivePostsReplaceOneBubbleAndAnOlderReadCannotDismissIt() {
+        val target = send("general")
+        val first = manager.activeNotifications.single()
+        val next = UUID.randomUUID().toString()
+        showPushNotification(context, mapOf(
+            "userId" to user, "binding" to binding, "notificationType" to "mention",
+            "body" to "next", "tag" to "zoo-$next", "url" to "/channels/${target.channel}?message=${UUID.randomUUID()}",
+        ))
+        showPushNotification(context, mapOf(
+            "userId" to user, "binding" to binding, "notificationType" to "notification_read",
+            "notificationIds" to first.notification.extras.getString(CONVERSATION_NOTICE)!!,
+        ))
+        val latest = manager.activeNotifications.single()
+        assertEquals(first.tag, latest.tag)
+        assertEquals(next, latest.notification.extras.getString(CONVERSATION_NOTICE))
+        assertNotNull(latest.notification.bubbleMetadata)
+    }
+
     @Test fun onlyActualBubblesSurviveReadCleanup() {
         val target = send("general")
         val notice = manager.activeNotifications.single()
@@ -103,7 +121,7 @@ class ConversationBubblesTest {
         manager.notify(notice.tag, 0, notice.notification)
         showPushNotification(context, mapOf(
             "notificationType" to "notification_read", "userId" to user, "binding" to binding,
-            "notificationIds" to notice.tag.substringAfterLast(':'),
+            "notificationIds" to notice.notification.extras.getString(CONVERSATION_NOTICE)!!,
         ))
         val retained = manager.activeNotifications.single().notification
         assertTrue(retained.bubbleMetadata!!.isNotificationSuppressed)
@@ -111,7 +129,7 @@ class ConversationBubblesTest {
         manager.notify(notice.tag, 0, retained)
         showPushNotification(context, mapOf(
             "notificationType" to "notification_read", "userId" to user, "binding" to binding,
-            "notificationIds" to notice.tag.substringAfterLast(':'),
+            "notificationIds" to notice.notification.extras.getString(CONVERSATION_NOTICE)!!,
         ))
         assertTrue(manager.activeNotifications.isEmpty())
     }

@@ -48,7 +48,7 @@ internal fun cancelReadNotifications(context: Context, user: String, binding: St
     val affected = mutableSetOf<String>()
     val remaining = mutableSetOf<String>()
     for (item in active) {
-        val id = item.tag.removePrefix(prefix)
+        val id = item.notification.extras.getString(CONVERSATION_NOTICE) ?: item.tag.removePrefix(prefix)
         if (!isCanonicalUuid(id)) continue
         val notice = item.notification
         val group = notice.group
@@ -129,7 +129,7 @@ internal class AndroidNotifications(
                     if (joined == null) return@collect
                     val changed = store.syncConversations(binding, joined)
                     val affected = shown.values.filter { it.text("channel_id") in changed }
-                    for (row in affected) {
+                    for (row in affected.sortedByDescending { timestampMillis(it.text("created_at")) }) {
                         if (row.text("channel_id") in joined) post(row, refreshSummary = false)
                         else dismiss(row.text("id"), refreshSummary = false)
                     }
@@ -209,7 +209,7 @@ internal class AndroidNotifications(
             for (notice in manager.activeNotifications) {
                 val tag = notice.tag ?: continue
                 if (notice.id != 0 || !tag.startsWith(prefix)) continue
-                val id = tag.removePrefix(prefix)
+                val id = notice.notification.extras.getString(CONVERSATION_NOTICE) ?: tag.removePrefix(prefix)
                 if (':' in id) continue // 着信とグループ概要は別に管理する。
                 val row = unread[id]
                 if (row == null) {
@@ -282,6 +282,9 @@ internal class AndroidNotifications(
             .addFlags(Intent.FLAG_ACTIVITY_SINGLE_TOP or Intent.FLAG_ACTIVITY_CLEAR_TOP)
     }
 
+    private fun deliveryTag(row: Row) = store.deliveryTag(app.config.userId, row.text("id"), binding,
+        row.text("channel_id"), row.text("notification_type"))
+
     private fun post(
         row: Row,
         error: String? = errors[row.text("id")],
@@ -295,8 +298,9 @@ internal class AndroidNotifications(
         val channelId = notificationChannel(row)
         // Push で端末が復号した本文が同じ通知に出ていれば、それを残す（サーバーは暗号化チャンネルの本文を持たない。#510）。
         // 印は端末が復号したときだけ付けるので、チャンネルの行がまだ同期されていなくても使う。
-        val tag = notificationTag(app.config.userId, id)
-        val decrypted = preservedDecryptedBody(manager, tag)
+        val tag = deliveryTag(row)
+        val sharedTag = tag != notificationTag(app.config.userId, id)
+        val decrypted = preservedDecryptedBody(manager, tag, id)
         val body = decrypted ?: notificationBody(row) { key, name -> app.t(key, "actor" to name) }
         val sensitive = isSensitive(row)
         val avatar = if (sensitive) null else avatars[notificationAvatar(row)]
@@ -339,7 +343,26 @@ internal class AndroidNotifications(
                 dismiss(id, refreshSummary = false)
                 return
             }
-            val latest = preservedDecryptedBody(manager, tag)
+            if (sharedTag) {
+                val current = manager.activeNotifications.firstOrNull { it.tag == tag && it.id == 0 }?.notification
+                val previousId = current?.extras?.getString(CONVERSATION_NOTICE)
+                if (previousId != null && previousId != id) {
+                    if (current.`when` > (timestampMillis(row.text("created_at")) ?: Long.MAX_VALUE)) {
+                        shown.remove(id)
+                        return
+                    }
+                    builder.setOnlyAlertOnce(false)
+                }
+                // Retire callbacks for superseded rows without cancelling the shared notification.
+                val superseded = shown.values.filter { it.text("id") != id && deliveryTag(it) == tag }
+                for (old in superseded) {
+                    manager.cancel(notificationTag(app.config.userId, old.text("id")), 0)
+                    dismiss(old.text("id"), refreshSummary = false, cancel = false)
+                }
+                manager.cancel(notificationTag(app.config.userId, id), 0)
+                builder.addExtras(Bundle().apply { putString(CONVERSATION_NOTICE, id) })
+            }
+            val latest = preservedDecryptedBody(manager, tag, id)
             // エラーを出すときも、復号した本文の印は残す（次に出し直すときに本文へ戻すため）。
             (latest ?: decrypted)?.let { kept -> builder.addExtras(Bundle().apply { putString(PUSH_DECRYPTED_BODY, kept) }) }
             if (latest != null && latest != decrypted && error == null) {
@@ -515,8 +538,10 @@ internal class AndroidNotifications(
         shown.keys.firstOrNull { notificationTag(app.config.userId, it) == tag }?.let { dismiss(it) }
     }
 
-    private fun dismiss(id: String, refreshSummary: Boolean = true) {
-        manager.dismissMessage(context, notificationTag(app.repo.config.userId, id))
+    private fun dismiss(id: String, refreshSummary: Boolean = true, cancel: Boolean = true) {
+        if (cancel) synchronized(PushBinding.lock) {
+            manager.dismissMessage(context, manager.messageTag(app.repo.config.userId, id))
+        }
         shown.remove(id)
         postedPictures.remove(id)
         errors.remove(id)
@@ -554,7 +579,7 @@ internal class AndroidNotifications(
             val posted = manager.activeNotifications.associateBy { it.tag }
             for (row in shown.values.toList()) {
                 val id = row.text("id")
-                val tag = notificationTag(app.config.userId, id)
+                val tag = manager.messageTag(app.config.userId, id)
                 val destination = PushBinding(context).openIntent(app.config.userId, id,
                     "/channels/${row.text("channel_id")}?message=${row.text("message_id")}")
                 val notification = posted[tag]?.notification
@@ -601,6 +626,7 @@ internal class AndroidNotifications(
             .setSubText(extras.getCharSequence(Notification.EXTRA_SUB_TEXT))
             .setAutoCancel(true)
             .setExtras(Bundle().apply {
+                putString(CONVERSATION_NOTICE, extras.getString(CONVERSATION_NOTICE))
                 if (extras.containsKey(READ_ROOT_AT)) putLong(READ_ROOT_AT, extras.getLong(READ_ROOT_AT))
                 putString(READ_CHANNEL, extras.getString(READ_CHANNEL))
                 putString(READ_MESSAGE, extras.getString(READ_MESSAGE))
