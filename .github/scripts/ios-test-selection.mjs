@@ -14,7 +14,11 @@ const isIosSelectionInput = pathMatcher([
   '.github/scripts/test-selection-diff.mjs',
   '.github/scripts/workflow-test-selection.mjs',
 ]);
-const isIosUnitTestInput = pathMatcher(['ios/Tests/**', '!ios/Tests/**/*.md']);
+const isIosUnitTestInput = pathMatcher([
+  'ios/Tests/**', '!ios/Tests/**/*.md',
+  'ios/project.yml',
+  'ios/Sources/Domain/HomePost.swift', // HomeTests covers the remote reaction glyph.
+]);
 
 // ci-ios.yaml の check（開発シェル、暗号ライブラリの生成、公開準備の検査）を動かす入力。
 const isIosToolInput = pathMatcher([
@@ -83,13 +87,15 @@ function isLeadingSwiftCommentEdit({ path, status }, base, read) {
 }
 
 export function selectIos(eventName, changes, { base, read = readSwiftSource } = {}) {
+  const standaloneUnit = changes?.some(({ path }) => path === '.github/workflows/ci-ios.yaml') ?? false;
   if (!(usesSelectiveTests(eventName) || eventName === 'push') || !changes?.length ||
       changes.some(({ path, status }) => !path || !['A', 'M', 'D', 'T'].includes(status) || isIosSelectionInput(path))) {
-    return { check: true, capture: true, unit: true };
+    return { check: true, capture: true, unit: true, standaloneUnit };
   }
   return {
     check: changes.some(change => isIosToolInput(change.path) && !isLeadingSwiftCommentEdit(change, base, read)),
     capture: changes.some(change => isIosCaptureInput(change.path) && !isLeadingSwiftCommentEdit(change, base, read)),
-    unit: changes.some(({ path }) => isIosUnitTestInput(path)),
+    unit: changes.some(change => isIosUnitTestInput(change.path) && !isLeadingSwiftCommentEdit(change, base, read)),
+    standaloneUnit,
   };
 }

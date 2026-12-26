@@ -167,10 +167,9 @@ jobs:
             ios/.build/capture/ScreenCapture.xcresult
             ios/.build/capture/screenshots.*/
           if-no-files-found: ignore
-      - &simulator-unit
-        name: シミュレーターで単体テストを実行
-        if: ${{ !cancelled() && steps.simulator-project.outcome == 'success' && fromJSON(needs.test-selection.outputs.ios).unit }}
-        run: |
+      - name: シミュレーターで単体テストを実行
+        if: ${{ !cancelled() && steps.simulator-project.outcome == 'success' && fromJSON(needs.test-selection.outputs.ios).unit && !fromJSON(needs.test-selection.outputs.ios).standaloneUnit }}
+        run: &simulator-unit |
           set -euo pipefail
           udid="$(xcrun simctl list devices available -j | nix develop .#ios --command node ios/Scripts/pick-simulator.mjs)"
           derived="${IOS_CAPTURE_WORK_DIR:-$PWD/ios/.build/unit}/DerivedData"
@@ -182,7 +181,7 @@ jobs:
             -skipPackagePluginValidation -skipMacroValidation test CODE_SIGN_IDENTITY=-
 
   unit:
-    if: fromJSON(needs.test-selection.outputs.ios).unit && !fromJSON(needs.test-selection.outputs.ios).capture
+    if: fromJSON(needs.test-selection.outputs.ios).unit && (!fromJSON(needs.test-selection.outputs.ios).capture || fromJSON(needs.test-selection.outputs.ios).standaloneUnit)
     needs: test-selection
     runs-on: xcode-27
     timeout-minutes: 60
@@ -191,4 +190,5 @@ jobs:
       - *simulator-xcode
       - *simulator-nix
       - *simulator-project
-      - *simulator-unit
+      - name: シミュレーターで単体テストを実行
+        run: *simulator-unit

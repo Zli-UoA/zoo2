@@ -604,7 +604,8 @@ test('iOS selects the toolchain, capture and unit tests by their inputs', () => 
       ['ios/Sources/Preview/PreviewHome.swift', ['capture']],
       ['ios/Sources/Resources/zap-bridge.js', ['capture']],
       ['ios/NotificationService.entitlements', ['capture']],
-      ['ios/project.yml', ['capture']],
+      ['ios/project.yml', ['capture', 'unit']],
+      ['ios/Sources/Domain/HomePost.swift', ['capture', 'unit']],
       ['ios/UITests/ScreenCaptureUITests.swift', ['capture']],
       ['ios/Scripts/capture-screens.sh', ['capture']],
       ['ios/Sources/Resources/PrivacyInfo.xcprivacy', ['check', 'capture']],
@@ -613,13 +614,13 @@ test('iOS selects the toolchain, capture and unit tests by their inputs', () => 
       ['flake.lock', ['check', 'capture']],
       ['.github/scripts/ios-test-selection.mjs', ['check', 'capture', 'unit']],
       ['.github/scripts/test-selection-diff.mjs', ['check', 'capture', 'unit']],
-      ['.github/workflows/ci-ios.yaml', ['check', 'capture', 'unit']],
+      ['.github/workflows/ci-ios.yaml', ['check', 'capture', 'unit', 'standaloneUnit']],
     ]) {
       const chosen = selectWorkflowPlan(event, 'ci-ios', [change(path)]).ios;
       assert.deepEqual(Object.keys(chosen).filter(job => chosen[job]), expected, `${event} ${path}`);
     }
     const mixed = ['ios/Tests/HomeTests.swift', 'ios/Info.plist', 'crates/zoo-crypto/src/backup.rs'].map(change);
-    assert.deepEqual(selectWorkflowPlan(event, 'ci-ios', mixed).ios, { check: true, capture: true, unit: true });
+    assert.deepEqual(selectWorkflowPlan(event, 'ci-ios', mixed).ios, { check: true, capture: true, unit: true, standaloneUnit: false });
   }
 });
 
@@ -630,7 +631,7 @@ test('iOS omits only verified replacements of leading Swift comments', () => {
     base, read: ref => ref === base ? before : after,
   });
   const source = 'import SwiftUI\n\n/// Old\nenum HomeVisibilityPreference {}\n';
-  assert.deepEqual(commentEdit(source, source.replace('Old', 'New')), { check: false, capture: false, unit: false });
+  assert.deepEqual(commentEdit(source, source.replace('Old', 'New')), { check: false, capture: false, unit: false, standaloneUnit: false });
   for (const [before, after] of [
     [source, source.replace('Old', 'New').replace('enum', 'struct')],
     [source, source.replace('/// Old\n', '')],
@@ -644,7 +645,7 @@ test('iOS omits only verified replacements of leading Swift comments', () => {
 });
 
 test('iOS keeps every check when the diff is missing, empty or has an unknown status', () => {
-  const full = { check: true, capture: true, unit: true };
+  const full = { check: true, capture: true, unit: true, standaloneUnit: false };
   for (const event of ['pull_request', 'merge_group', 'push']) {
     for (const changes of [undefined, [], [{ status: 'X', path: 'README.md' }]]) {
       assert.deepEqual(selectWorkflowPlan(event, 'ci-ios', changes).ios, full);
