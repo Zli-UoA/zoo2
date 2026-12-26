@@ -63,7 +63,7 @@ fun NotificationPage(
     respond: (String, String, Boolean) -> Unit,
     sessionActions: (@Composable () -> Unit)? = null,
 ) {
-    PageHeader(androidLabel("notifications.title", "通知"), colors, paintBackground = false)
+    TopPageHeader(androidLabel("notifications.title", "通知"), colors, paintBackground = false)
     sessionActions?.invoke()
     if (loadFailed) {
         Row(Modifier.fillMaxWidth().padding(horizontal = 16.dp), verticalAlignment = Alignment.CenterVertically) {

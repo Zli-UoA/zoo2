@@ -6,6 +6,17 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 
+internal object PageHeaderDesign {
+    val minHeight = 56.dp
+    val inset = 16.dp
+    val actionInset = 4.dp
+    val badge = 26.dp
+    val gap = 10.dp
+    val title = 20.sp
+    val minimumTitle = 16.sp
+    val lineHeight = 28.sp
+}
+
 internal object ChannelListDesign {
     val selectionShape = RoundedCornerShape(10.dp)
     val threadTitleSize = 14.sp
@@ -28,6 +39,13 @@ object PopupDesign {
     fun scrim(colors: AndroidColors) = Color.Black.copy(alpha = if (colors.dark) 0.64f else 0.40f)
 }
 
+internal object QuoteHeaderDesign {
+    const val nameFraction = 0.46f
+    val gap = 6.dp
+    val avatar = 20.dp
+    val minHeight = 28.dp
+}
+
 object ReplyDesign {
     val gap = 8.dp
     val countShape = RoundedCornerShape(AndroidControlSize.compactTextCorner)
@@ -42,6 +60,8 @@ object ConversationBubbleDesign {
 }
 
 object BackMotion {
+    const val openMillis = 240
+    const val closeMillis = 210
     const val cancelMillis = 120
     const val travelFraction = 0.32f
     const val previewScrim = 0.24f
@@ -58,7 +78,7 @@ internal object ChannelMentionBadgeDesign {
 internal object CompletionDesign {
     val postPadding = 16.dp
     val postLineHeight = 25.sp
-    val panelPadding = 4.dp
+    val panelPadding = PopupDesign.actionGap
     val avatar = 28.dp
     val maxHeight = 192.dp
 }

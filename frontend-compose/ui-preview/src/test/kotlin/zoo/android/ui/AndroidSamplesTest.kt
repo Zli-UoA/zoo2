@@ -376,7 +376,7 @@ class AndroidSamplesTest {
             repostedBy = "みずき", reposterAvatar = "fixture-avatar", canQuoteRenote = true,
             postAuthor = zoo.obj("id" to "haru"),
             quote = TimelineQuote("https://example.test/notes/42", "https://example.test/notes/42", "なぎ", "チケットは当日も受付で購入できます。", emptyList(), handle = "@nagi@example.test",
-                postAuthor = zoo.obj("id" to "nagi"), dateTime = "11/21 11:45"),
+                dateTime = "11/21 11:45"),
             media = listOf(TimelineMedia("post-image", "投稿画像", TimelineMediaKind.Image, imageAspectRatio = 16f / 9f),
                 TimelineMedia("post-video", "投稿動画", TimelineMediaKind.Video, sensitive = true)),
         )
@@ -616,6 +616,7 @@ class AndroidSamplesTest {
                 }
                 if (name == "quote-renote") {
                     ui.onNodeWithText("@mizuki", useUnmergedTree = true).assertIsDisplayed()
+                    ui.onNodeWithText("11/21 12:05").assertIsDisplayed()
                     val quote = ui.onNodeWithTag("composer-quote").getUnclippedBoundsInRoot()
                     val toolbar = ui.onNodeWithTag("post-actions").getUnclippedBoundsInRoot()
                     assertEquals(12.dp, toolbar.top - quote.bottom)
@@ -714,7 +715,9 @@ class AndroidSamplesTest {
                     check(repost.left < author.left && repost.bottom <= author.top)
                     ui.onNodeWithText("11/21 11:45").performClick()
                     ui.runOnIdle { assertEquals(AndroidUiAction.ActOnEntry(illustratedPost, EntryOperation.Quote), actions.last()) }
-                    ui.onNodeWithText("なぎ").assertIsDisplayed().performClick()
+                    ui.runOnIdle { actions.clear() }
+                    ui.onNodeWithText("なぎ", useUnmergedTree = true).assertIsDisplayed().performTouchInput { click() }
+                    ui.runOnIdle { assertEquals(AndroidUiAction.ActOnEntry(illustratedPost, EntryOperation.Quote), actions.single()) }
                     ui.onNodeWithContentDescription("投稿画像").assertIsDisplayed()
                 }
                 if (name == "channel-media") {
@@ -1359,6 +1362,39 @@ class AndroidSamplesTest {
         capture("os-conversation-bubble-light")
         ui.runOnIdle { dark = true }
         capture("os-conversation-bubble-dark")
+    }
+
+    @Test
+    @Config(qualifiers = "ja-rJP-w320dp-h760dp-xhdpi")
+    fun quoteKeepsTheFullTimestampAtTheRightOfTheAuthorAtDoubleFontSize() {
+        val quote = TimelineQuote("https://example.test/notes/42", "42", "とても長い投稿者の表示名です",
+            "展示についてのお知らせ", emptyList(), handle = "@nagi@example.test", dateTime = "11/21 11:45")
+        val post = TimelineItem("post", "はる", "楽しみです", "12:05", quote = quote)
+        ui.setContent {
+            CompositionLocalProvider(LocalDensity provides androidx.compose.ui.unit.Density(LocalDensity.current.density, 2f)) {
+                AndroidScreens(AndroidScreen.Home(listOf(post)), dark = false, foreground = true,
+                    dispatch = {}, language = "ja") { _, _ -> }
+            }
+        }
+        val name = ui.onNodeWithText(quote.author, useUnmergedTree = true).getUnclippedBoundsInRoot()
+        val time = ui.onNodeWithText(quote.dateTime, useUnmergedTree = true).assertIsDisplayed()
+        val bounds = time.getUnclippedBoundsInRoot()
+        val card = ui.onNodeWithText(quote.body).getUnclippedBoundsInRoot()
+        val handle = ui.onNodeWithText(requireNotNull(quote.handle), useUnmergedTree = true).assertIsDisplayed()
+        val id = handle.getUnclippedBoundsInRoot()
+        check(id.right > id.left && name.right <= id.left && id.right <= bounds.left)
+        check(bounds.top < name.bottom && bounds.bottom > name.top && id.top < bounds.bottom && id.bottom > bounds.top)
+        val idLayouts = mutableListOf<TextLayoutResult>()
+        handle.performSemanticsAction(SemanticsActions.GetTextLayoutResult) { it(idLayouts) }
+        check(idLayouts.single().isLineEllipsized(0))
+        assertEquals(card.right, bounds.right)
+        val layouts = mutableListOf<TextLayoutResult>()
+        time.performSemanticsAction(SemanticsActions.GetTextLayoutResult) { it(layouts) }
+        with(layouts.single()) {
+            assertEquals(1, lineCount)
+            assertEquals(quote.dateTime.length, getLineEnd(0, visibleEnd = true))
+            check(!isLineEllipsized(0) && getLineRight(0) <= size.width)
+        }
     }
 
     @Test
