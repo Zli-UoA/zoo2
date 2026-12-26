@@ -271,6 +271,18 @@ internal class DisplayCache(context: Context, private val account: ShareAccount)
         if (db.transaction {
             if (channel != null && (blocked(channel) || expected != null && generation(channel) != expected))
                 return@transaction false
+            if (key == channels || key == members) {
+                val next = json.parseToJsonElement(value).jsonArray.map { it.jsonObject }
+                val removed = if (key == channels) {
+                    rows(channels).map { it.text("id") }.toSet() -
+                        next.filterNot { it.present("deleted_at") }.map { it.text("id") }.toSet()
+                } else {
+                    val lost = syncedJoinedChannels(rows(members), account.userId).orEmpty() -
+                        syncedJoinedChannels(next, account.userId).orEmpty()
+                    if (lost.isEmpty()) lost else lost - rows(channels).filter { it.readableAfterLeave() }.map { it.text("id") }.toSet()
+                }
+                if (removed.isNotEmpty()) revokeTargets(removed, replacing = key)
+            }
             val window = project(key, value, channel != null && channel in viewing)
             if (blockedTargets(window.targets).isNotEmpty()) {
                 delete(key)
@@ -283,21 +295,23 @@ internal class DisplayCache(context: Context, private val account: ShareAccount)
         if (db.transaction { delete(key) } != null) old.delete(key)
     }
 
+    private fun DisplayDatabase.Tx.revokeTargets(ids: Set<String>, replacing: String? = null) {
+        ids.forEach { id ->
+            invalidate(id)
+            delete(messageKey(id))
+        }
+        for (slot in listOf(channels, members)) {
+            if (slot == replacing) continue
+            val field = if (slot == channels) "id" else "channel_id"
+            val kept = rows(slot).filterNot { it.text(field) in ids }
+            put(DisplayWindow.snapshot(slot, name(slot), JsonArray(kept), ids::contains))
+        }
+    }
+
     fun revoke(ids: Set<String>) {
         if (ids.isEmpty()) return
         try {
-            db.transaction {
-                ids.forEach { id ->
-                    invalidate(id)
-                    delete(messageKey(id))
-                }
-                // Rewrite each shared summary once, regardless of how many memberships disappeared.
-                for (slot in listOf(channels, members)) {
-                    val field = if (slot == channels) "id" else "channel_id"
-                    val kept = rows(slot).filterNot { it.text(field) in ids }
-                    put(DisplayWindow.snapshot(slot, name(slot), JsonArray(kept), ids::contains))
-                }
-            }
+            db.transaction { revokeTargets(ids) }
             ids.forEach { old.delete(messageKey(it)) }
         } catch (_: Exception) {
             db.close(erase = true)
@@ -306,7 +320,8 @@ internal class DisplayCache(context: Context, private val account: ShareAccount)
 
     fun allow(confirmed: Set<String>, rooms: List<Row>, users: List<Row>) {
         val active = rooms.filterNot { it.present("deleted_at") }.mapTo(mutableSetOf()) { it.text("id") }
-        val joined = syncedJoinedChannels(users, account.userId).orEmpty()
+        val joined = syncedJoinedChannels(users, account.userId).orEmpty() +
+            rooms.filter { it.readableAfterLeave() }.map { it.text("id") }
         runCatching {
             db.transaction {
                 val granted = blockedTargets(confirmed).filter { it in active && it in joined }

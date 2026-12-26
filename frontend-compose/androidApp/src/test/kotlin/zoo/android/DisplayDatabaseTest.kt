@@ -125,6 +125,39 @@ class DisplayDatabaseTest {
         assertEquals(1, restored.memberships.size)
     }
 
+    @Test fun savingMembershipAlonePreservesPublicWindowsButRevokesPrivateOnesBeforeRestart() {
+        val members = shapeCacheKey(config, "channel_users")
+        val home = zoo.homeTimelineCacheKey("home")
+        val public = """[{"id":"c","channel_name":"general","is_dm":false,"encrypted":false,"is_private":false}]"""
+        val membership = """[{"channel_id":"c","user_id":"me"}]"""
+        val cache = DisplayCache(context, user)
+        cache.write(rooms, public)
+        cache.write(members, membership)
+        cache.write(messages, raw)
+        cache.write(home, """{"timeline":"home","posts":[{"channel_id":"c"}]}""")
+        cache.write(members, "[]")
+        assertEquals(public, cache.read(rooms))
+        assertEquals(raw, cache.read(messages))
+        assertNotNull(cache.read(home))
+        cache.write(members, membership)
+        cache.write(rooms, public.replace("private\":false", "private\":true"))
+        cache.write(members, "[]")
+        cache.db.close(erase = false)
+        val next = DisplayCache(context, user)
+        assertNull(next.read(messages))
+        assertNull(next.read(home))
+        assertEquals("[]", next.read(rooms))
+    }
+
+    @Test fun savingAnEmptyChannelShapeRevokesTheWindowWithoutAnObserver() {
+        val cache = DisplayCache(context, user)
+        cache.write(rooms, """[{"id":"c","channel_name":"general","is_dm":false,"encrypted":false}]""")
+        cache.write(messages, raw)
+        cache.write(rooms, "[]")
+        cache.db.close(erase = false)
+        assertNull(DisplayCache(context, user).read(messages))
+    }
+
     @Test fun notificationDisplaySurvivesOnlyForConfirmedPlainChannels() {
         val notices = shapeCacheKey(config, "notifications")
         val cache = DisplayCache(context, user)

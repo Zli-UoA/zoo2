@@ -42,6 +42,9 @@ internal data class CachedChannelList(
     )
 }
 
+internal fun Row.readableAfterLeave(): Boolean =
+    !present("deleted_at") && !isDmChannel() && text("is_private") in setOf("false", "0", "f")
+
 internal class StartupChannels(context: Context, account: ShareAccount) {
     val folders = AccountFolders(context, account)
     val cache = AndroidChannelCache(context, account)
@@ -57,22 +60,22 @@ internal class StartupChannels(context: Context, account: ShareAccount) {
             var known = saved.channels.map { it.text("id") }.toSet()
             var tombstones = emptySet<String>()
             var joined = syncedJoinedChannels(saved.memberships, config.userId).orEmpty()
-            var confirmed = emptySet<String>()
+            var publicRooms = saved.channels.filter { it.readableAfterLeave() }.map { it.text("id") }.toSet()
             combine(repo.channels.synchronizedRows, repo.members.synchronizedRows, ::Pair).collect { (rooms, users) ->
                 val deleted = rooms.orEmpty().filter { it.present("deleted_at") }.mapTo(mutableSetOf()) { it.text("id") }
                 val current = rooms?.mapTo(mutableSetOf()) { it.text("id") }?.minus(deleted) ?: known
                 val membership = syncedJoinedChannels(users, config.userId) ?: joined
-                val removed = (known - current) + (joined - membership)
+                if (rooms != null) publicRooms = rooms.filter { it.readableAfterLeave() }.map { it.text("id") }.toSet()
+                val removed = (known - current) + (joined - membership - publicRooms)
                 repo.invalidateChannels(removed + (deleted - tombstones))
                 if (rooms != null) tombstones = deleted
                 known = current
                 joined = membership
                 if (rooms != null && users != null) {
-                    val next = current intersect membership
-                    // Do not lift a fresh denial when an unrelated row changes in an old snapshot.
-                    val granted = next - confirmed
-                    if (granted.isNotEmpty()) withContext(Dispatchers.IO) { cache.confirm(granted, rooms, users) }
-                    confirmed = next
+                    val next = current intersect (membership + publicRooms)
+                    repo.confirmChannels(next) { granted ->
+                        withContext(Dispatchers.IO) { cache.confirm(granted, rooms, users) }
+                    }
                 }
             }
         }
