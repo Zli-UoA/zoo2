@@ -983,7 +983,7 @@ internal fun ConnectedScreens(
                     it.text("user_name"), isUserName = true, selected = it.text("id") in state.dmTargets)
             },
             session.t("android.dm.start"), env.online && !state.saving && state.dmTargets.isNotEmpty(),
-            state.encryptedDm.takeUnless { state.dmTargets.any { usersById[it]?.flag("is_bot") == true } },
+            state.dmEncryptionOption(usersById),
             encryptedDmId = state.selectedEncryptedDmId(channels))
         state.overlay == "thread-settings" && currentThread != null ->
             AndroidScreen.SettingsDetail(session.t("android.thread.settingsTitle"), state.threadSettings(currentThread, threadCanReopen, member), parent = TopPage.Channels)
@@ -1038,7 +1038,7 @@ internal fun ConnectedScreens(
         state.overlay in setOf("channel-settings", "archive", "unarchive") && channel != null -> AndroidScreen.ChannelSettings(
             conversationTitle,
             state.channelSettings(channel, member, encrypted,
-                channelNotificationLevel(notificationSettings, channel.text("id"))),
+                channelNotificationLevel(notificationSettings, channel.text("id")), channelMembers, usersById),
             channel.text("id"))
         state.overlay == "new-post" -> {
             val syncedChannels by session.repo.channels.synchronizedRows.collectAsState()
@@ -1658,7 +1658,7 @@ internal fun ConnectedScreens(
     }
     val confirmation = state.confirmingEncryptDm
     if (confirmation is ConnectedScreenState.DmConfirmation.Existing &&
-        (confirmation.id != channelId || !member || channel == null || channel.indicatesEncryption() || channel.present("archive_at"))) {
+        (confirmation.id != channelId || !member || channel == null || !state.canEncryptDm(channel, channelMembers, usersById))) {
         LaunchedEffect(confirmation) { state.confirmingEncryptDm = null }
     } else if (confirmation != null) {
         EncryptDmConfirmDialog(

@@ -293,6 +293,24 @@ class RestoredSendReconnectTest {
         } finally { window.destroy() }
     }
 
+    @Test fun botDmHasNoEncryptionControlInCreationOrConversationSettings() = runTest {
+        withState(recordingEngine(mutableListOf())) { _, state ->
+            state.dispatch(AndroidUiAction.CreateDm, conversation, room, emptyList(), null, null) {}
+            state.dispatch(AndroidUiAction.SelectResult("bob"), conversation, room, emptyList(), null, null) {}
+            val dm = obj("id" to "dm", "channel_name" to "dm:bob:me", "is_dm" to true)
+            fun offersConversion(users: Map<String, Row>) =
+                state.channelSettings(dm, true, false, null, emptyList(), users)
+                    .flatMap { it.entries }.any { it.id == "encrypt-dm" }
+            val bot = mapOf("bob" to obj("is_bot" to true, "bot_dm_enabled" to true))
+            val person = mapOf("bob" to obj("is_bot" to false))
+            assertNull(state.dmEncryptionOption(bot))
+            assertFalse(offersConversion(bot))
+            assertFalse(offersConversion(emptyMap()))
+            assertEquals(false, state.dmEncryptionOption(person))
+            assertTrue(offersConversion(person))
+        }
+    }
+
     @Test fun creationLocksOnlyWhenTheDmRowItselfIndicatesEncryption() = runTest {
         withState(recordingEngine(mutableListOf())) { _, state ->
             state.dispatch(AndroidUiAction.CreateDm, conversation, room, emptyList(), null, null) {}

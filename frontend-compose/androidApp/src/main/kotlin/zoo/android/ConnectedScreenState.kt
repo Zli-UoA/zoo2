@@ -419,6 +419,18 @@ internal class ConnectedScreenState(
     }
     var confirmingEncryptDm by mutableStateOf<DmConfirmation?>(null)
 
+    fun dmEncryptionOption(users: Map<String, Row>): Boolean? =
+        encryptedDm.takeIf { dmTargets.all { id -> id == app.config.userId || users[id]?.flag("is_bot") == false } }
+
+    fun canEncryptDm(channel: Row, members: List<Row>, users: Map<String, Row>): Boolean {
+        if (!channel.isDmChannel() || channel.indicatesEncryption() || channel.present("archive_at")) return false
+        val me = app.config.userId
+        val peer = channel.text("channel_name").directDmPeer(me)
+        if (peer != null) return peer == me || users[peer]?.flag("is_bot") == false
+        val others = members.map { it.text("user_id") }.filterNot { it == me }
+        return others.isNotEmpty() && others.all { users[it]?.flag("is_bot") == false }
+    }
+
     fun selectedEncryptedDmId(channels: List<Row>): String? = dmTargets.singleOrNull()?.let {
         // 履歴だけの保留は平文送信を止めるが、作成画面から同じ DM を開き直すことは許す。
         encryptedDmsByPeer(channels + pendingDms.values, app.config.userId)[it]
@@ -444,8 +456,14 @@ internal class ConnectedScreenState(
                             app.encryptDm(confirmation.id)
                         } catch (failure: ApiException) {
                             val blocker = failure.body?.array("blockers")?.firstOrNull()?.jsonPrimitive?.content
-                            if (blocker !in setOf("apps", "webhooks", "encrypted_dm")) throw failure
-                            app.toast = app.t("e2ee.convert.blockers.$blocker")
+                            app.toast = when {
+                                failure.body?.text("code") == "E2EE_DISABLED" -> app.t("e2ee.errors.disabled")
+                                blocker in setOf("apps", "webhooks", "encrypted_dm") -> app.t("e2ee.convert.blockers.$blocker")
+                                blocker == "channel_notes" -> app.t("notes.tab") + " — " + app.t("common.errors.conflict")
+                                failure.status == 409 -> app.t("common.errors.conflict")
+                                failure.status == 403 -> app.t("common.errors.forbidden")
+                                else -> throw failure
+                            }
                             return@request
                         }
                         if (overlay == "channel-settings" && navigation.channelId == confirmation.id) {
@@ -1799,13 +1817,14 @@ internal class ConnectedScreenState(
         }
     }
 
-    fun channelSettings(channel: Row, member: Boolean, encrypted: Boolean, notificationLevel: String?): List<SettingsGroup> {
+    fun channelSettings(channel: Row, member: Boolean, encrypted: Boolean, notificationLevel: String?,
+        members: List<Row>, users: Map<String, Row>): List<SettingsGroup> {
         val archived = channel.present("archive_at")
         val entries = buildList {
             if (channel.text("description").isNotBlank()) add(SettingsEntry.Information("description", channel.text("description")))
             if (encrypted) add(SettingsEntry.Information("encrypted", app.t("channelLink.encryptedChannel")))
             // 送信前に保存した履歴は平文を防ぐ。応答を失ったときは同じ ID で再試行できる。
-            if (member && !archived && channel.isDmChannel() && !channel.indicatesEncryption()) {
+            if (member && canEncryptDm(channel, members, users)) {
                 add(SettingsEntry.Destination("encrypt-dm", app.t("e2ee.convert.actionDm")))
             }
             add(SettingsEntry.Destination("members", app.t("members.title")))
