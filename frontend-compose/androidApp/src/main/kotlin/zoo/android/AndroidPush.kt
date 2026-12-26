@@ -612,7 +612,7 @@ internal fun showPushNotification(
         try {
             val child = posted.build(null, null)
             manager.notify(tag, 0, child)
-            refreshPushSummary(context, user, "zoo:$user:$group", posted = tag to child)
+            refreshPushSummary(context, user, "zoo:$user:$group", posted = mapOf(tag to child))
             posted
         } catch (_: SecurityException) { null }
     }
@@ -666,7 +666,7 @@ internal const val PUSH_KIND = "zoo.push.kind"
 // Reconstruct from OS-owned children after process death. Never copy actions or media to the summary.
 internal fun refreshPushSummary(
     context: Context, user: String, group: String, excluded: Set<String> = emptySet(),
-    posted: Pair<String, Notification>? = null,
+    posted: Map<String, Notification> = emptyMap(),
     snapshot: List<android.service.notification.StatusBarNotification>? = null,
     dismiss: PendingIntent? = null,
 ) {
@@ -680,7 +680,7 @@ internal fun refreshPushSummary(
             it.tag.removePrefix(prefix) !in excluded
     }.associate { it.tag to it.notification }.toMutableMap()
     // NotificationManager may not yet return the notification just posted.
-    if (posted != null) children[posted.first] = posted.second
+    children.putAll(posted)
     val existing = active.any { it.tag == tag }
     if (children.isEmpty()) {
         if (existing) manager.cancel(tag, 0)

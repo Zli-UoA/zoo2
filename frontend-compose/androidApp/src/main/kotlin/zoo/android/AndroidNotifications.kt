@@ -148,23 +148,24 @@ internal class AndroidNotifications(
 
     internal fun update(rows: List<Row>?) {
         if (closed || rows == null) return
+        val posted = mutableMapOf<String, Notification>()
         unread = rows.filterNot { it.flag("is_read") || it.alreadyRead() }.associateBy { it.text("id") }
         reconcileActiveNotifications()
         shown.keys.toList().filter { it !in unread }.forEach { dismiss(it, refreshSummary = false) }
         unread.forEach { (id, row) ->
             if (id in shown) {
                 val previous = shown.put(id, row)
-                if (previous != row) post(row, refreshSummary = false)
+                if (previous != row) post(row, refreshSummary = false, batch = posted)
             }
         }
         for (row in inbox.update(rows)) {
             if (row.text("id") !in unread) continue
             if (allowed() && row.text("channel_id").isNotEmpty() && row.text("notification_type") != "missed_call") {
                 shown[row.text("id")] = row
-                post(row, refreshSummary = false)
+                post(row, refreshSummary = false, batch = posted)
             }
         }
-        updateSummaries()
+        updateSummaries(posted)
     }
 
     fun allowed(): Boolean = manager.areNotificationsEnabled() &&
@@ -296,6 +297,7 @@ internal class AndroidNotifications(
         error: String? = errors[row.text("id")],
         refreshSummary: Boolean = true,
         suppressPicture: Boolean = false,
+        batch: MutableMap<String, Notification>? = null,
     ) {
         if (!allowed()) return
         val id = row.text("id")
@@ -381,6 +383,7 @@ internal class AndroidNotifications(
                 val sender = notificationSender(row, child.extras.getString(REACTION_LABEL))
                 child.extras.putString(PUSH_LINE, "$sender: ${latest ?: body}")
                 manager.notify(tag, 0, child)
+                batch?.put(tag, child)
                 removedChildren.remove(id)
                 if (error == null && picture != null && pictureId != null) {
                     postedPictures[id] = PostedPicture(pictureId, app.attachmentLinks.accessVersion(pictureId))
@@ -479,15 +482,17 @@ internal class AndroidNotifications(
 
     // Both producers own children in the same OS group. Cancelling a summary also
     // dismisses its children, including those absent from the synchronized inbox.
-    private fun updateSummaries() = synchronized(PushBinding.lock) {
+    private fun updateSummaries(posted: Map<String, Notification> = emptyMap()) = synchronized(PushBinding.lock) {
         val user = app.config.userId
         val prefix = "zoo:$user:"
         val groups = manager.activeNotifications.filter {
             it.id == 0 && it.tag?.startsWith(prefix) == true && it.notification.group?.startsWith(prefix) == true
         }.groupBy { it.notification.group }
-        for ((group, snapshot) in groups) {
+        val fresh = posted.entries.groupBy { it.value.group }
+        for (group in groups.keys + fresh.keys) {
             val key = group.removePrefix(prefix)
-            refreshPushSummary(context, user, group, removedChildren, snapshot = snapshot,
+            refreshPushSummary(context, user, group, removedChildren, snapshot = groups[group].orEmpty(),
+                posted = fresh[group].orEmpty().associate { it.key to it.value },
                 dismiss = if (closed) null else action(key, "dismissGroup"))
         }
         removedChildren.clear()
