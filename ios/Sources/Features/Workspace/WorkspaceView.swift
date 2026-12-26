@@ -31,7 +31,7 @@ struct WorkspaceView: View {
     var body: some View {
         Group {
             if horizontalSizeClass == .regular {
-                TabletWorkspaceView(workspace: workspace, session: session)
+                TabletWorkspaceView(workspace: workspace, session: session, homeCovered: zapLink != nil)
             } else {
                 compactTabs
             }
@@ -199,7 +199,8 @@ struct WorkspaceView: View {
                     NavigationStack {
                         HomeView(store: workspace.home, workspace: workspace,
                                  // プロフィールを重ねている間は、裏のホームの購読と取得を止める。
-                                 isActive: workspace.selectedTab == .home && workspace.profileTab != .home && scenePhase == .active)
+                                 isActive: workspace.selectedTab == .home && workspace.profileTab != .home && scenePhase == .active,
+                                 noticesCovered: zapLink != nil)
                             .modifier(profileEntry(.home))
                             .safeAreaInset(edge: .top, spacing: 0) { CallBanner(workspace: workspace) }
                     }

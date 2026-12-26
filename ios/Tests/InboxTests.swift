@@ -584,7 +584,22 @@ struct InboxTests {
         #expect(Set(group.unreadIDs) == ["first", "next", "f"])
         #expect(feed.unreadByMessage["c"]?["m"] == ["first", "next", "f"])
         #expect(feed.unreadByMessage["c"]?["other"] == ["old"])
+        #expect(feed.unreadByPost == ["m": ["first", "f"]])
         #expect(feed.unreadCount == 4)
+    }
+
+    @Test("ホームの既読候補は返信自体の ID で分け、フォローと既読の通知を除く")
+    func homePostReads() {
+        func notice(_ id: String, _ kind: String, _ post: String, read: Bool = false) -> FederatedNotice {
+            FederatedNotice(id: id, actor_id: "remote", display_name: "花", avatar: nil, kind: kind,
+                            activity_id: id, post_id: post, content: nil, created_at: "2026-11-18T12:00:00Z",
+                            is_read: read, pending: false, reaction: nil)
+        }
+        let items = [notice("boost", "repost", "parent"), notice("response", "reply", "child"),
+                     notice("follow", "follow_accepted", "parent"), notice("old", "like", "parent", read: true)]
+        let feed = InboxFeed(channels: [], federated: items, federatedUnread: 3, more: false,
+                             acknowledged: [], server: "https://ui.test.invalid")
+        #expect(feed.unreadByPost == ["parent": ["boost"], "child": ["response"]])
     }
 
     @Test("連合通知の次ページを読み、選択既読と全件既読をサーバーに保存する")

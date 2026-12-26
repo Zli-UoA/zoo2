@@ -16,6 +16,19 @@ struct HomeView: View {
     let store: HomeStore
     let workspace: WorkspaceStore
     let isActive: Bool
+    let noticesCovered: Bool
+    @State private var noticeReader = ViewedNoticeReader()
+    @State private var readablePosts: [String: String] = [:]
+    @State private var scrolling = false
+    @State private var hasAppeared = false
+
+    private var visibleNoticeIDs: Set<String> {
+        guard hasAppeared, isActive, !noticesCovered, !scrolling, !store.loading, !store.error, !store.viewportError,
+              store.newPostCount == 0, workspace.presentedSheet == nil, !workspace.calls.showingCall,
+              !workspace.showingFiles, !workspace.showingPhotos else { return [] }
+        return workspace.inbox.unreadNoticeIDs(visiblePosts: Set(readablePosts.values))
+    }
+
     @State private var renderCache = MessageRenderCache()
     @State private var position = ScrollPosition(idType: String.self)
 
@@ -29,6 +42,13 @@ struct HomeView: View {
                         Divider()
                     }
                     .id(post.entryID)
+                    .onGeometryChange(for: String?.self) { geometry in
+                        isMessageContentVisible(size: geometry.size, viewport: geometry.bounds(of: .scrollView(axis: .vertical)))
+                            ? post.id : nil
+                    } action: { id in
+                        readablePosts[post.entryID] = id
+                    }
+                    .onDisappear { readablePosts[post.entryID] = nil }
                     .onAppear { store.rowAppeared(post) }
                 }
                 if store.hasMore || store.olderError {
@@ -118,7 +138,14 @@ struct HomeView: View {
             guard isActive else { return }
             await store.run()
         }
-        .onDisappear { renderCache.cancelLoads() }
+        .onAppear { hasAppeared = true }
+        .onScrollPhaseChange { _, phase in scrolling = phase != .idle }
+        .onChange(of: visibleNoticeIDs, initial: true) { _, ids in noticeReader.display(ids, in: workspace.inbox) }
+        .onDisappear {
+            hasAppeared = false
+            noticeReader.display([], in: workspace.inbox)
+            renderCache.cancelLoads()
+        }
     }
 
     /// 先頭からの移動だけを伝えるときは、直前に見えていた行をそのまま使う。
