@@ -922,25 +922,7 @@ internal fun ConnectedScreens(
         back = ::back,
     )
     val zapCovering = zap.visible
-    val zapLaunch = zap.launch
-    if (zapCovering) SessionTranslation(session) {
-        key(zapLaunch?.requestId) {
-            val displayName = usersById[session.config.userId]?.let(::author).orEmpty()
-            val shareChannels = remember(channels, memberships, session) {
-                val joined = memberships.filter { it.text("user_id") == session.config.userId }
-                    .mapTo(mutableSetOf()) { it.text("channel_id") }
-                channels.filter {
-                    it.text("id") in joined && !it.isDmChannel() && !it.flag("encrypted") &&
-                        it.text("archive_at").isBlank() && it.text("deleted_at").isBlank() &&
-                        (it.text("posting_policy") != "managers" || session.config.isAdmin ||
-                            it.text("created_user_id") == session.config.userId)
-                }.map { it.text("id") to it.text("channel_name") }.sortedBy { it.second }
-            }
-            ZapDialog(session.api, env.dark, env.locale, displayName, zapLaunch, shareChannels) {
-                zap.close()
-            }
-        }
-    }
+    ConnectedZap(session, env, zap, usersById, channels, memberships)
     // 他のユーザーの検証（届いた要求と、自分から始めた検証）は、どの画面にいても前面に出す。設定の「暗号化」から
     // 始めた検証も出せるよう、画面を切り替える早期の return より前に置く。
     if (verification != null) VerificationHost(session, platform, verification)
@@ -963,19 +945,7 @@ internal fun ConnectedScreens(
     val remoteProfile = profile.flag("remote")
     val profileUrl = profile.text("url").takeIf { publicUrl(it) != null }
     val profileHost = profileUrl?.let { Url(it).host }.orEmpty()
-    val profileAvatarUrl = timelineAvatarUrl(session.config.apiBaseUrl, profile)
-    val profileAvatar = if (state.overlay == "profile" && profileAvatarUrl != null) {
-        key(session, profileAvatarUrl) {
-            val initial = session.cachedImageBitmap(profileAvatarUrl)
-            produceState(initial) {
-                if (initial == null) {
-                    value = try { session.imageBitmap(profileAvatarUrl) }
-                    catch (cancelled: CancellationException) { throw cancelled }
-                    catch (_: Exception) { null }
-                }
-            }.value
-        }
-    } else null
+    val profileAvatar = if (state.overlay == "profile") profileImage(session, profile) else null
     // スレッドは既定で通常入力欄を出し、返信送信で自動参加・アーカイブ自動再Openを行う（親が削除済み・投稿権限なし/管理者のみ投稿の非管理者は不可）。
     val canReplyInThread = threadCanReopen
     // チャンネル一覧は、チャンネル・メンバー・未読・ピン・スレッドが変わったときだけ作り直す（下書きの入力では作り直さない）。
@@ -1953,4 +1923,45 @@ private fun SyncChannelDrafts(
         val joined = syncedJoinedChannels(session.repo.members.connectionRows.value, session.config.userId)
         if (channels.isNotEmpty()) state.restorePendingSends(joined.orEmpty(), joined != null)
     }
+}
+
+@Composable
+private fun ConnectedZap(session: Session, env: Environment, zap: ZapPresentation,
+    usersById: Map<String, Row>, channels: List<Row>, memberships: List<Row>) {
+    val zapLaunch = zap.launch
+    if (zap.visible) SessionTranslation(session) {
+        key(zapLaunch?.requestId) {
+            val displayName = usersById[session.config.userId]?.let(::author).orEmpty()
+            val shareChannels = remember(channels, memberships, session) {
+                val joined = memberships.filter { it.text("user_id") == session.config.userId }
+                    .mapTo(mutableSetOf()) { it.text("channel_id") }
+                channels.filter {
+                    it.text("id") in joined && !it.isDmChannel() && !it.flag("encrypted") &&
+                        it.text("archive_at").isBlank() && it.text("deleted_at").isBlank() &&
+                        (it.text("posting_policy") != "managers" || session.config.isAdmin ||
+                            it.text("created_user_id") == session.config.userId)
+                }.map { it.text("id") to it.text("channel_name") }.sortedBy { it.second }
+            }
+            ZapDialog(session.api, env.dark, env.locale, displayName, zapLaunch, shareChannels) {
+                zap.close()
+            }
+        }
+    }
+}
+
+@Composable
+private fun profileImage(session: Session, profile: Row): ImageBitmap? {
+    val profileAvatarUrl = timelineAvatarUrl(session.config.apiBaseUrl, profile)
+    return if ( profileAvatarUrl != null) {
+        key(session, profileAvatarUrl) {
+            val initial = session.cachedImageBitmap(profileAvatarUrl)
+            produceState(initial) {
+                if (initial == null) {
+                    value = try { session.imageBitmap(profileAvatarUrl) }
+                    catch (cancelled: CancellationException) { throw cancelled }
+                    catch (_: Exception) { null }
+                }
+            }.value
+        }
+    } else null
 }
