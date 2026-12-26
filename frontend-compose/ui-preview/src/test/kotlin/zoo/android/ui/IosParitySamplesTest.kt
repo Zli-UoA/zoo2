@@ -131,6 +131,20 @@ class IosParitySamplesTest {
     }
 
     @Test
+    fun replyTapAreaStartsImmediatelyAfterLastAttachment() {
+        val entry = messages.first().copy(replyCount = 3, attachments = listOf("a" to "a.pdf", "b" to "b.pdf"))
+        ui.setContent {
+            AndroidScreens(AndroidScreen.Conversation("dev", "開発", "", listOf(entry), InputState()),
+                false, true, dispatch = {}, language = "ja") { _, _ -> }
+        }
+        val first = ui.onNodeWithText("a.pdf").getUnclippedBoundsInRoot()
+        val last = ui.onNodeWithText("b.pdf").assertHeightIsAtLeast(48.dp).getUnclippedBoundsInRoot()
+        val replies = ui.onNodeWithContentDescription("3 件の返信（スレッドを開く）")
+        assertEquals(8.dp, last.top - first.bottom)
+        assertEquals(last.bottom, replies.assertHeightIsAtLeast(48.dp).getUnclippedBoundsInRoot().top)
+    }
+
+    @Test
     fun conversationShowsWhoIsTypingAndSensitiveAttachments() {
         val actions = mutableListOf<AndroidUiAction>()
         var dark by mutableStateOf(false)

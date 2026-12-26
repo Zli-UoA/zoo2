@@ -2232,11 +2232,20 @@ private fun Timeline(
                                     )
                                 }
                                 EntryBlocks(entry.richContent.blocks, colors, entryTextSize, entry.emoji)
-                                entry.attachments.forEach { (id, name) ->
+                                val linkCard = entry.linkCard ?: entry.link?.let { url ->
+                                    LocalSavedLinkPreviews.current[url]?.let { summalyCard(url, it, entry.attachedImageUrls) }
+                                }
+                                val showReplies = allowThreads && confirmed && entry.replyCount > 0
+                                val repliesFollowAttachments = showReplies && entry.attachments.isNotEmpty() &&
+                                    entry.media.isEmpty() && entry.quote == null && entry.forwardedIds.isEmpty() &&
+                                    entry.channelLinks.isEmpty() && (!LocalHomeVisible.current || entry.postLinks.isEmpty()) &&
+                                    linkCard == null && entry.link?.let(::tweetId) == null && entry.reactions.isEmpty()
+                                entry.attachments.forEachIndexed { index, (id, name) ->
                                     TimelineAttachmentRow(
                                         name, colors, confirmed,
                                         size = entry.attachmentSizes[id]?.takeIf { it.toLongOrNull() != null }?.let(::attachmentSize),
                                         sensitive = id in entry.sensitiveAttachments,
+                                        followedByReplies = repliesFollowAttachments && index == entry.attachments.lastIndex,
                                         preview = { dispatch(AndroidUiAction.ActOnEntry(entry, EntryOperation.AttachmentPreview, id)) },
                                         download = { dispatch(AndroidUiAction.ActOnEntry(entry, EntryOperation.Attachment, id)) },
                                     )
@@ -2271,16 +2280,13 @@ private fun Timeline(
                                     PostLinkCard(url, id, colors) { dispatch(AndroidUiAction.OpenPost(id)) }
                                 }
                                 RestoreLinkPreview(entry.link)
-                                val linkCard = entry.linkCard ?: entry.link?.let { url ->
-                                    LocalSavedLinkPreviews.current[url]?.let { summalyCard(url, it, entry.attachedImageUrls) }
-                                }
                                 TimelineLinkPreview(entry.link, linkCard, colors) { url ->
                                     dispatch(AndroidUiAction.ActOnEntry(entry, EntryOperation.Link, url))
                                 }
                                 if (entry.reactions.isNotEmpty()) {
                                     TimelineReactions(entry, colors, showAdd = showAddReaction, dispatch = dispatch)
                                 }
-                                if (allowThreads && confirmed && entry.replyCount > 0) {
+                                if (showReplies) {
                                     ReplyCountButton(entry.replyCount, colors, menu = { menuEntryKey = entry.entryKey }) {
                                         dispatch(AndroidUiAction.OpenThread(entry.id))
                                     }
@@ -2357,12 +2363,16 @@ internal fun TimelineAttachmentRow(
     size: String? = null,
     /** センシティブ指定の添付。名前を隠し、最初のタップで覆いを外すまで開かない。 */
     sensitive: Boolean = false,
+    followedByReplies: Boolean = false,
 ) {
     var revealed by remember(name, sensitive) { mutableStateOf(false) }
     val hidden = sensitive && !revealed
     val showLabel = androidLabel("attachments.showSensitiveFile", "センシティブな添付を表示")
     Row(
-        Modifier.fillMaxWidth().padding(vertical = 4.dp).entryCardSurface(colors),
+        Modifier.fillMaxWidth().padding(
+            top = AndroidControlSize.entryCardVerticalInset,
+            bottom = if (followedByReplies) 0.dp else AndroidControlSize.entryCardVerticalInset,
+        ).entryCardSurface(colors),
         verticalAlignment = Alignment.CenterVertically,
     ) {
         Row(
