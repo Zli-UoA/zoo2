@@ -172,15 +172,31 @@ private fun SettingsRow(
     toggle: (String, Boolean) -> Unit,
 ) {
     if (entry is SettingsEntry.Action) {
-        Box(Modifier.fillMaxWidth().then(segment).padding(SettingsDesign.actionGap),
-            contentAlignment = Alignment.Center) {
-            TextAction(entry.title, colors, style = TextActionStyle.Destructive, icon = entry.icon) { open(entry.id) }
+        var confirming by rememberSaveable { mutableStateOf(false) }
+        LabeledRow(entry.title, null, colors,
+            segment.clickable(role = Role.Button) { confirming = true }.heightIn(min = SettingsDesign.rowHeight),
+            titleWeight = AndroidWeights.label, titleColor = colors.destructive) {
+            UiGlyph(entry.icon, colors.destructive)
+        }
+        if (confirming && LocalPageInteractive.current) {
+            ZooDialog(
+                colors,
+                onDismissRequest = { confirming = false },
+                title = { Text(entry.title) },
+                destructive = true,
+                dismissButton = { DialogAction(androidLabel("common.cancel", "キャンセル"), UiIcon.Close) { confirming = false } },
+                confirmButton = {
+                    DialogAction(entry.title, entry.icon) {
+                        confirming = false
+                        open(entry.id)
+                    }
+                },
+            )
         }
         return
     }
     val action = when (entry) {
-        is SettingsEntry.Action -> Modifier
-        is SettingsEntry.Information -> Modifier
+        is SettingsEntry.Action, is SettingsEntry.Information -> Modifier
         is SettingsEntry.Choice -> Modifier.selectable(entry.selected, role = Role.RadioButton) { open(entry.id) }
         is SettingsEntry.Destination -> Modifier.clickable(role = Role.Button) { open(entry.id) }
         is SettingsEntry.Toggle -> Modifier.toggleable(entry.enabled, role = Role.Switch) { toggle(entry.id, it) }

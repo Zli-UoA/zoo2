@@ -163,20 +163,29 @@ class HomeVisibilityTest {
     }
 
     @Test
-    fun onlyTheLogoutButtonDispatchesLogout() {
+    fun fullWidthLogoutRowRequiresConfirmation() {
         val actions = mutableListOf<AndroidUiAction>()
         ui.setContent {
             AndroidScreens(AndroidScreen.SettingsDetail("アカウント", listOf(
-                SettingsGroup("この端末", listOf(SettingsEntry.Action("logout", "ログアウト"))),
+                SettingsGroup("この端末", listOf(
+                    SettingsEntry.Destination("profile", "プロフィール"),
+                    SettingsEntry.Action("logout", "ログアウト"),
+                )),
             )), false, true, actions::add, language = "ja") { _, _ -> }
         }
         val logout = ui.onNodeWithText("ログアウト").assertHeightIsAtLeast(48.dp)
-        val button = logout.fetchSemanticsNode().boundsInRoot
+        val row = logout.fetchSemanticsNode().boundsInRoot
+        val neighbor = ui.onNodeWithText("プロフィール").fetchSemanticsNode().boundsInRoot
+        assertEquals(neighbor.left, row.left)
+        assertEquals(neighbor.right, row.right)
         ui.onRoot().performTouchInput {
-            click(androidx.compose.ui.geometry.Offset(button.left / 2, button.center.y))
+            click(androidx.compose.ui.geometry.Offset(row.left + 2f, row.center.y))
         }
         ui.runOnIdle { assertEquals(emptyList<AndroidUiAction>(), actions) }
+        ui.onNodeWithText("キャンセル").performClick()
+        ui.runOnIdle { assertEquals(emptyList<AndroidUiAction>(), actions) }
         logout.performClick()
+        ui.onNode(hasText("ログアウト") and hasClickAction() and hasAnyAncestor(isDialog())).performClick()
         ui.runOnIdle { assertEquals(listOf(AndroidUiAction.OpenSetting("logout")), actions) }
     }
 
