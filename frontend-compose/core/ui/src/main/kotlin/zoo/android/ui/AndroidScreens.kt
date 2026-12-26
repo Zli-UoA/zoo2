@@ -37,6 +37,7 @@ import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.lazy.LazyListLayoutInfo
 import androidx.compose.foundation.lazy.LazyListState
 import androidx.compose.foundation.lazy.LazyListScope
@@ -129,9 +130,16 @@ import kotlinx.coroutines.launch
 
 enum class EntryOperation { Forward, Edit, Delete, React, Repost, QuoteRenote, Attachment, AttachmentPreview, Link, Media, Quote }
 
+data class ReplyPreview(
+    val id: String, val author: String? = null, val body: String = "",
+    val attachmentCount: Int = 0,
+    val emoji: Map<String, TimelineMedia> = emptyMap(),
+)
+
 data class TimelineItem(
     val id: String, val author: String, val body: String, val time: String,
     val editable: Boolean = false, val canReact: Boolean = false, val canRepost: Boolean = false,
+    val replyCount: Int = 0, val replyTo: ReplyPreview? = null,
     val repostCount: Long? = null, val reactionCount: Long? = null,
     val reposted: Boolean = false, val reactions: List<TimelineReaction> = emptyList(),
     val attachments: List<Pair<String, String>> = emptyList(), val link: String? = null,
@@ -201,6 +209,7 @@ data class ChannelItem(
     val groupDm: Boolean = false,
     val isPrivate: Boolean = false,
     val encrypted: Boolean = false,
+    val unreadMentions: Int = 0,
 )
 data class ChannelThreadItem(val id: String, val title: String, val replies: Int)
 enum class ChannelSectionKind { Pinned, Joined, DirectMessages }
@@ -303,6 +312,7 @@ sealed interface AndroidScreen {
     data class ChannelSettings(val channel: String, val groups: List<SettingsGroup>, val id: String = channel) : AndroidScreen
     /** [parent] はレールで選択中にするタブ（スレッド設定はチャンネルから開く）。 */
     data class SettingsDetail(val title: String, val groups: List<SettingsGroup>, val parent: TopPage = TopPage.Settings,
+        val editTabs: Boolean = false,
         val microphoneTest: (@Composable (AndroidColors) -> Unit)? = null) : AndroidScreen
     data class EditChannel(
         val title: String,
@@ -374,6 +384,7 @@ sealed interface AndroidScreen {
 }
 
 sealed interface AndroidUiAction {
+    data class SaveTabs(val tabs: NavigationTabs) : AndroidUiAction
     data class Navigate(val page: TopPage) : AndroidUiAction
     data class OpenNotification(val path: String) : AndroidUiAction
     data object RetryNotifications : AndroidUiAction
@@ -782,6 +793,7 @@ private fun RenderAndroidScreen(
                     onSelection = { dispatch(AndroidUiAction.SelectInput(it)) }, canResize = false)
             }
             is AndroidScreen.SettingsDetail -> SettingsPage(screen.groups, colors, openSetting, toggle, screen.title, back) {
+                if (screen.editTabs) NavigationTabSettings(colors) { dispatch(AndroidUiAction.SaveTabs(it)) }
                 screen.microphoneTest?.invoke(colors)
             }
             is AndroidScreen.ChannelSettings -> SettingsPage(screen.groups, colors, openSetting, toggle, screen.channel, back)
@@ -801,7 +813,7 @@ private fun RenderAndroidScreen(
                 if (screen.viewportError && screen.online) {
                     TimelineLoadError(colors) { dispatch(AndroidUiAction.RetryProfileViewport) }
                 }
-                Timeline(screen.posts, colors, Modifier.weight(1f), dispatch, posts = true,
+                Timeline(screen.posts, colors, Modifier.weight(1f), dispatch, posts = true, showReplyContext = true,
                     loadOlder = if (screen.loadOlder) { { dispatch(AndroidUiAction.LoadOlderPosts) } } else null,
                     onViewport = { ids, atTop -> dispatch(AndroidUiAction.ProfileViewport(ids, atTop)) },
                     footer = if (screen.loadingOlder || screen.olderError && screen.online) {
@@ -955,7 +967,7 @@ fun HomePage(
     }) { headerHeight, headerVisible ->
         Box(Modifier.fillMaxSize().nestedScroll(newerScroll)) {
             Timeline(
-                screen.posts, colors, Modifier.fillMaxSize(), dispatch, posts = true,
+                screen.posts, colors, Modifier.fillMaxSize(), dispatch, posts = true, showReplyContext = true,
                 topContentPadding = headerHeight,
                 headerOverlayHeight = if (headerVisible) headerHeight else 0.dp,
                 loadOlder = if (screen.loadOlder) { { dispatch(AndroidUiAction.LoadOlderPosts) } } else null,
@@ -1051,12 +1063,15 @@ val LocalThemeTopicFolderState = staticCompositionLocalOf<ThemeTopicFolderState?
 /** チャンネル一覧の「未読のみ」。一覧と横に並べた一覧で共有し、アプリを閉じるまで保つ（iOS と同じく端末には保存しない）。 */
 private val LocalUnreadOnlyChannels = staticCompositionLocalOf<MutableState<Boolean>?> { null }
 
+// 会話の既読位置にはスレッド返信へのメンションが反映されない。
+private val ChannelItem.hasUnreadActivity: Boolean get() = unread || unreadMentions > 0
+
 /**
  * 「未読のみ」で残す行。ピン留め・参加中・DM のどれでも未読の会話だけを残し、空になった区分は出さない。
  * 作成前のセルフ DM の行は未読にならないので消える。横に並べて開いている会話は、読んでも一覧から消えないよう残す。
  */
 internal fun unreadOnlySections(sections: List<ChannelSection>, keep: Set<String?>): List<ChannelSection> =
-    sections.map { section -> section.copy(channels = section.channels.filter { it.unread || it.id in keep }) }
+    sections.map { section -> section.copy(channels = section.channels.filter { it.hasUnreadActivity || it.id in keep }) }
         .filter { it.channels.isNotEmpty() }
 
 @Composable
@@ -1164,19 +1179,22 @@ fun ColumnScope.ChannelPage(
         section.kind != ChannelSectionKind.DirectMessages && section.kind.name !in collapsedSections &&
             section.channels.any { !it.direct }
     }
-    fun LazyListScope.channelRows(channel: ChannelItem, connector: ChannelFolderConnector? = null) {
+    fun LazyListScope.channelRows(channel: ChannelItem, connector: ChannelConnector? = null) {
         val indent = if (connector == null) Modifier else Modifier.padding(start = AndroidControlSize.icon)
         item(key = channel.id) {
-            val modifier = if (connector == null) indent else Modifier.channelFolderConnector(colors, connector).then(indent)
-            ChannelListRow(channel, colors, selected = channel.id == screen.selected, modifier = modifier) {
+            val modifier = if (connector == null) indent else Modifier.channelConnector(colors, connector).then(indent)
+            val row = if (channel.threads.isEmpty()) modifier else modifier.channelConnector(colors, ChannelConnector.Parent)
+            ChannelListRow(channel, colors, selected = channel.id == screen.selected, modifier = row) {
                 dispatch(AndroidUiAction.OpenChannel(channel.id))
             }
         }
-        items(channel.threads, key = { "thread:${it.id}" }) { thread ->
-            val modifier = if (connector == ChannelFolderConnector.Channel) {
-                Modifier.channelFolderConnector(colors, ChannelFolderConnector.Continuation).then(indent)
+        itemsIndexed(channel.threads, key = { _, thread -> "thread:${thread.id}" }) { index, thread ->
+            val modifier = if (connector == ChannelConnector.Child) {
+                Modifier.channelConnector(colors, ChannelConnector.Continuation).then(indent)
             } else indent
-            ChannelThreadRow(channel.id, thread, colors, dispatch, current = thread.id == screen.selected, modifier = modifier)
+            val branch = if (index == channel.threads.lastIndex) ChannelConnector.LastChild else ChannelConnector.Child
+            ChannelThreadRow(channel.id, thread, colors, dispatch, current = thread.id == screen.selected,
+                modifier = modifier.channelConnector(colors, branch).padding(start = AndroidControlSize.icon))
         }
     }
     LazyColumn(Modifier.weight(1f), state = visibleScroll, contentPadding = PaddingValues(vertical = 8.dp)) {
@@ -1206,12 +1224,12 @@ fun ColumnScope.ChannelPage(
                             val folderKey = "theme-topic:${entry.topic.prefix}"
                             val folderOpen = themeTopicFolderState?.isOpen(entry.topic.prefix) ?: (folderKey !in collapsedSections)
                             val visibleChannels = if (folderOpen) entry.channels else entry.channels.filter {
-                                it.unread || it.id == screen.openChannelId || (filtering && it.id in keepChannels)
+                                it.hasUnreadActivity || it.id == screen.openChannelId || (filtering && it.id in keepChannels)
                             }
                             item(key = folderKey) {
                                 ChannelSectionHeader(entry.topic.name, colors, folderOpen, onCreateDm = null,
-                                    modifier = if (visibleChannels.isNotEmpty()) Modifier.channelFolderConnector(colors, ChannelFolderConnector.Folder) else Modifier,
-                                    icon = UiIcon.Folder, unread = entry.channels.any(ChannelItem::unread),
+                                    modifier = if (visibleChannels.isNotEmpty()) Modifier.channelConnector(colors, ChannelConnector.Parent) else Modifier,
+                                    icon = UiIcon.Folder, unread = entry.channels.any(ChannelItem::hasUnreadActivity),
                                 ) {
                                     if (themeTopicFolderState != null) {
                                         themeTopicFolderState.setOpen(entry.topic.prefix, !folderOpen)
@@ -1222,8 +1240,8 @@ fun ColumnScope.ChannelPage(
                             }
                             visibleChannels.forEachIndexed { index, channel ->
                                 val connector = if (index == visibleChannels.lastIndex) {
-                                    ChannelFolderConnector.LastChannel
-                                } else ChannelFolderConnector.Channel
+                                    ChannelConnector.LastChild
+                                } else ChannelConnector.Child
                                 channelRows(channel, connector)
                             }
                         }
@@ -1301,19 +1319,19 @@ private val channelListStartPadding = 12.dp
 private val channelListEndPadding = 16.dp
 private val channelListIconGap = 10.dp
 
-private enum class ChannelFolderConnector { Folder, Channel, LastChannel, Continuation }
+private enum class ChannelConnector { Parent, Child, LastChild, Continuation }
 
-private fun Modifier.channelFolderConnector(colors: AndroidColors, connector: ChannelFolderConnector) = drawWithContent {
+private fun Modifier.channelConnector(colors: AndroidColors, connector: ChannelConnector) = drawWithContent {
     drawContent()
-    val folderIconCenter = channelListStartPadding + AndroidControlSize.icon / 2
+    val parentIconCenter = channelListStartPadding + AndroidControlSize.icon / 2
     val ltr = layoutDirection == LayoutDirection.Ltr
-    val x = if (ltr) folderIconCenter.toPx() else size.width - folderIconCenter.toPx()
+    val x = if (ltr) parentIconCenter.toPx() else size.width - parentIconCenter.toPx()
     val centerY = size.height / 2
-    val top = if (connector == ChannelFolderConnector.Folder) centerY + AndroidControlSize.inlineIcon.toPx() / 2 else 0f
-    val bottom = if (connector == ChannelFolderConnector.LastChannel) centerY else size.height
+    val top = if (connector == ChannelConnector.Parent) centerY + AndroidControlSize.inlineIcon.toPx() / 2 else 0f
+    val bottom = if (connector == ChannelConnector.LastChild) centerY else size.height
     val stroke = 1.dp.toPx()
     drawLine(colors.inputBoundary, Offset(x, top), Offset(x, bottom), strokeWidth = stroke)
-    if (connector == ChannelFolderConnector.Channel || connector == ChannelFolderConnector.LastChannel) {
+    if (connector == ChannelConnector.Child || connector == ChannelConnector.LastChild) {
         val childIconInset = AndroidControlSize.icon + channelListStartPadding + (AndroidControlSize.icon - AndroidControlSize.inlineIcon) / 2
         val branchEnd = (childIconInset - 4.dp).toPx()
         drawLine(colors.inputBoundary, Offset(x, centerY), Offset(if (ltr) branchEnd else size.width - branchEnd, centerY), strokeWidth = stroke)
@@ -1321,23 +1339,42 @@ private fun Modifier.channelFolderConnector(colors: AndroidColors, connector: Ch
 }
 
 @Composable
+private fun ChannelTreeRow(
+    modifier: Modifier, colors: AndroidColors, selected: Boolean, onOpen: () -> Unit,
+    status: String? = null, label: String? = null,
+    content: @Composable RowScope.() -> Unit,
+) {
+    Row(
+        modifier.fillMaxWidth().heightIn(min = AndroidControlSize.target)
+            .then(if (selected) Modifier.background(colors.headerLight, ChannelListDesign.selectionShape) else Modifier)
+            .clickable(role = Role.Button, onClick = onOpen)
+            .semantics {
+                this.selected = selected
+                if (status != null) stateDescription = status
+                if (label != null) contentDescription = label
+            }
+            .padding(start = channelListStartPadding, end = channelListEndPadding),
+        horizontalArrangement = Arrangement.spacedBy(channelListIconGap),
+        verticalAlignment = Alignment.CenterVertically,
+        content = content,
+    )
+}
+
+@Composable
 private fun ChannelListRow(channel: ChannelItem, colors: AndroidColors, selected: Boolean,
     modifier: Modifier = Modifier, onOpen: () -> Unit) {
+    val mentionDescription = if (channel.unreadMentions > 0) {
+        val label = androidLabel("notifications.mentionContext", "メンション")
+        val unread = androidLabel("notifications.unreadStatus", "未読")
+        "${channel.title}, $label, $unread ${channel.unreadMentions}"
+    } else null
     val status = buildList {
-        if (channel.unread) add(androidLabel("notifications.unreadStatus", "未読"))
+        if (channel.unread && mentionDescription == null) add(androidLabel("notifications.unreadStatus", "未読"))
         if (!channel.direct && channel.isPrivate) add(androidLabel("channelLink.privateChannel", "非公開チャンネル"))
         if (channel.encrypted) add(androidLabel("e2ee.badge", "暗号化"))
     }.joinToString(", ")
-    Row(
-        modifier.fillMaxWidth().heightIn(min = AndroidControlSize.target)
-            .then(if (selected) Modifier.background(colors.headerLight, RoundedCornerShape(10.dp)) else Modifier)
-            .clickable(role = Role.Button, onClick = onOpen)
-            .semantics {
-                if (status.isNotEmpty()) stateDescription = status
-                this.selected = selected
-            }.padding(start = channelListStartPadding, end = channelListEndPadding),
-        horizontalArrangement = Arrangement.spacedBy(channelListIconGap),
-        verticalAlignment = Alignment.CenterVertically,
+    ChannelTreeRow(
+        modifier, colors, selected, onOpen, status = status.ifEmpty { null }, label = mentionDescription,
     ) {
         ChannelRowIconSlot {
             when {
@@ -1355,11 +1392,28 @@ private fun ChannelListRow(channel: ChannelItem, colors: AndroidColors, selected
                 }
             }
         }
-        ChannelRowTitle(channel.title, colors, channel.unread, Modifier.weight(1f, fill = false))
-        // 暗号化 DM の印は、名前が省略されても見えるように、名前とは別のアイコンで出す。
-        if (channel.direct && channel.encrypted) {
-            UiGlyph(UiIcon.ChannelLockKeyhole, colors.secondary, iconSize = AndroidControlSize.inlineIcon)
+        Row(Modifier.weight(1f), horizontalArrangement = Arrangement.spacedBy(channelListIconGap),
+            verticalAlignment = Alignment.CenterVertically) {
+            ChannelRowTitle(channel.title, colors, channel.unread, Modifier.weight(1f, fill = false))
+            // 名前が省略されても暗号化 DM の印は名前のすぐ隣に残す。
+            if (channel.direct && channel.encrypted) {
+                UiGlyph(UiIcon.ChannelLockKeyhole, colors.secondary, iconSize = AndroidControlSize.inlineIcon)
+            }
         }
+        if (channel.unreadMentions > 0) ChannelMentionBadge(channel.unreadMentions)
+    }
+}
+
+@Composable
+private fun ChannelMentionBadge(count: Int) {
+    val design = ChannelMentionBadgeDesign
+    Box(
+        Modifier.clearAndSetSemantics {}.sizeIn(minWidth = design.minimum, minHeight = design.minimum)
+            .background(design.background, CircleShape).padding(horizontal = design.horizontalPadding),
+        contentAlignment = Alignment.Center,
+    ) {
+        Text(if (count > 99) "99+" else count.toString(), color = Color.White, fontSize = design.fontSize,
+            lineHeight = design.lineHeight, fontWeight = AndroidWeights.emphasis, maxLines = 1)
     }
 }
 
@@ -1388,20 +1442,14 @@ private fun ChannelThreadRow(
 ) {
     val label = androidLabel("threads.sidebarOpen", "スレッドを開く: ${thread.title}（${thread.replies} 件の返信）",
         "title" to thread.title, "count" to thread.replies.toString())
-    Row(
-        modifier.fillMaxWidth().heightIn(min = AndroidControlSize.target)
-            .then(if (current) Modifier.background(colors.headerLight, RoundedCornerShape(10.dp)) else Modifier)
-            .clickable(role = Role.Button) { dispatch(AndroidUiAction.OpenChannelThread(channelId, thread.id)) }
-            .semantics(mergeDescendants = true) { contentDescription = label; selected = current }
-            .padding(start = channelListStartPadding + AndroidControlSize.icon + channelListIconGap,
-                end = channelListEndPadding),
-        horizontalArrangement = Arrangement.spacedBy(8.dp),
-        verticalAlignment = Alignment.CenterVertically,
+    ChannelTreeRow(
+        modifier, colors, current, label = label,
+        onOpen = { dispatch(AndroidUiAction.OpenChannelThread(channelId, thread.id)) },
     ) {
-        UiGlyph(UiIcon.Bubble, colors.secondary, iconSize = AndroidControlSize.inlineIcon)
-        Text(thread.title, Modifier.weight(1f), color = colors.foreground, fontSize = 14.sp,
+        ChannelRowIconSlot { UiGlyph(UiIcon.Bubble, colors.secondary, iconSize = AndroidControlSize.inlineIcon) }
+        Text(thread.title, Modifier.weight(1f), color = colors.readConversationName, fontSize = ChannelListDesign.threadTitleSize,
             maxLines = 1, overflow = TextOverflow.Ellipsis)
-        Text(thread.replies.toString(), color = colors.secondary, fontSize = 12.sp)
+        Text(thread.replies.toString(), color = colors.secondary, fontSize = ChannelListDesign.replyCountSize)
     }
 }
 
@@ -1920,11 +1968,40 @@ private fun FollowHistoryDuringIme(
     }
 }
 
+@Composable
+private fun ReplyContext(parent: ReplyPreview, colors: AndroidColors, open: () -> Unit) {
+    val label = when (val author = parent.author) {
+        null -> androidLabel("home.postUnavailable", "投稿を表示できません")
+        "" -> androidLabel("home.reply", "返信")
+        else -> androidLabel("home.replyTo", "${author}さんに返信", "name" to author)
+    }
+    val link = if (parent.author == null) Modifier else Modifier
+        .heightIn(min = AndroidControlSize.target)
+        .clickable(role = Role.Button, onClickLabel = androidLabel("android.post.open", "投稿を開く"), onClick = open)
+    Column(
+        Modifier.fillMaxWidth().then(link).padding(bottom = ReplyDesign.gap),
+        verticalArrangement = Arrangement.Center,
+    ) {
+        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(ReplyDesign.gap)) {
+            UiGlyph(UiIcon.Reply, colors.secondary, AndroidControlSize.inlineIcon)
+            Text(label, color = colors.secondary, fontSize = metadataTextSize, fontWeight = AndroidWeights.label)
+        }
+        if (parent.body.isNotBlank()) {
+            EntryBody(parent.body, colors.secondary, entryTextSize, parent.emoji,
+                maxLines = ReplyDesign.previewLines, links = false, mentionColors = colors)
+        } else if (parent.attachmentCount > 0) {
+            val count = parent.attachmentCount.toString()
+            Text(androidLabel("channelLink.attachments", "添付ファイル $count 件", "count" to count),
+                color = colors.secondary, fontSize = entryTextSize)
+        }
+    }
+}
+
 @OptIn(ExperimentalFoundationApi::class)
 @Composable
 private fun Timeline(
     entries: List<TimelineItem>, colors: AndroidColors, modifier: Modifier,
-    dispatch: (AndroidUiAction) -> Unit, posts: Boolean = false,
+    dispatch: (AndroidUiAction) -> Unit, posts: Boolean = false, showReplyContext: Boolean = false,
     swipeReply: Boolean = false,
     allowThreads: Boolean = false,
     loadOlder: (() -> Unit)? = null,
@@ -2006,6 +2083,9 @@ private fun Timeline(
                                 bottom = if (posts || continuesGroup) 4.dp else 12.dp),
                     ) {
                         entry.divider?.let { EncryptionDivider(it, colors) }
+                        if (showReplyContext) entry.replyTo?.let { parent ->
+                            ReplyContext(parent, colors) { dispatch(AndroidUiAction.OpenPost(parent.id)) }
+                        }
                         entry.repostedBy?.let { RepostAttribution(it, entry.reposterAvatar, colors) }
                         val openProfile = entry.postAuthor.takeIf { posts }?.let { author ->
                             { dispatch(AndroidUiAction.OpenProfile(author)) }
@@ -2111,6 +2191,15 @@ private fun Timeline(
                                 }
                                 if (entry.reactions.isNotEmpty()) {
                                     TimelineReactions(entry, colors, showAdd = showAddReaction, dispatch = dispatch)
+                                }
+                                if (allowThreads && confirmed && entry.replyCount > 0) {
+                                    val count = entry.replyCount.toString()
+                                    val label = androidLabel("threads.openWithCount", "$count 件の返信（スレッドを開く）", "count" to count)
+                                    TextAction(
+                                        androidLabel("threads.replyCount", "$count 件の返信", "count" to count),
+                                        colors, style = TextActionStyle.Neutral, icon = UiIcon.Reply,
+                                        modifier = Modifier.semantics { contentDescription = label },
+                                    ) { dispatch(AndroidUiAction.OpenThread(entry.id)) }
                                 }
                                 if (posts) PostActions(entry, colors, dispatch, onMore = { menuId = entry.id })
                                 entry.operationStatus.forEach { (operation, status) ->

@@ -141,6 +141,21 @@ class EncryptedAttachmentsTest {
     }
 
     @Test
+    fun htmlPreviewBoundsBothDeclaredAndDownloadedBytes() = runTest {
+        val recorded = Recorded()
+        val (api, http) = api(recorded)
+        val html = "<p>添付</p>".encodeToByteArray()
+        val info = uploadEncryptedAttachment(api, XorCipher, "channel-1", html, "page.htm", "text/html")
+        val limit = html.size.toLong()
+        assertFailsWith<IllegalArgumentException> { fetchEncryptedAttachment(api, XorCipher, info, maxBytes = limit - 1) }
+        assertEquals(0, recorded.urlRequests)
+        assertContentEquals(html, fetchEncryptedAttachment(api, XorCipher, info, maxBytes = limit))
+        recorded.uploaded = recorded.uploaded!! + 1
+        assertFailsWith<IllegalArgumentException> { fetchEncryptedAttachment(api, XorCipher, info, maxBytes = limit) }
+        http.close()
+    }
+
+    @Test
     fun reusesDecryptedPlaintextInMemoryButRechecksAccessEveryTime() = runTest {
         val recorded = Recorded()
         val (api, http) = api(recorded)

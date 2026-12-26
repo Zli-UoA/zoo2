@@ -14,6 +14,10 @@ import org.robolectric.annotation.Config
 import org.robolectric.shadows.ShadowToast
 import zoo.*
 import zoo.android.phone.AndroidPhoneHost
+import zoo.android.ui.AndroidScreen
+import zoo.android.ui.AndroidUiAction
+import zoo.android.ui.EntryOperation
+import zoo.android.ui.TimelineItem
 import zoo.android.ui.TimelineMedia
 import zoo.android.ui.TimelineMediaKind
 import zoo.android.ui.TimelineMediaSelection
@@ -24,11 +28,23 @@ class DocumentPreviewCancelTest {
     private val clip = TimelineMedia("video", "clip.mp4", TimelineMediaKind.Video, attachmentId = "video")
     private val video = TimelineMediaSelection(listOf(clip), 0)
 
-    private fun withScreen(block: suspend (ConnectedScreenState, Session) -> Unit) = runTest {
-        val http = HttpClient(MockEngine {
-            if (it.url.encodedPath.endsWith("/video/url")) respond("{}", HttpStatusCode.Forbidden)
-            else respond("[]", headers = headersOf(HttpHeaders.ContentType, "application/json"))
-        })
+    private fun withScreen(encryptedHtml: ByteArray? = null, stallFirst: Boolean = false, block: suspend (ConnectedScreenState, Session) -> Unit) = runTest {
+        var stall = stallFirst
+        val http = HttpClient(MockEngine) {
+            engine {
+                dispatcher = StandardTestDispatcher(testScheduler)
+                addHandler {
+                    if (stall && it.url.encodedPath.endsWith("/html/url")) {
+                        stall = false
+                        kotlinx.coroutines.awaitCancellation()
+                    }
+                    if (it.url.encodedPath.endsWith("/html/url")) respond("""{"data":{"download_url":"https://files.test/page"}}""")
+                    else if (it.url.host == "files.test") respond(requireNotNull(encryptedHtml))
+                    else if (it.url.encodedPath.endsWith("/video/url")) respond("{}", HttpStatusCode.Forbidden)
+                    else respond("[]", headers = headersOf(HttpHeaders.ContentType, "application/json"))
+                }
+            }
+        }
         val activity = Robolectric.buildActivity(Activity::class.java).setup().get()
         val config = zoo.Config("https://zoo.test", "/api/shapes", "me", false)
         val platform = testAndroidPlatform(activity, http, config)
@@ -36,6 +52,15 @@ class DocumentPreviewCancelTest {
             override suspend fun headers() = emptyMap<String, String>()
         }
         val session = Session(Repository(config, transport, http, backgroundScope, synchronize = false), backgroundScope, platform.env)
+        if (encryptedHtml != null) {
+            val encryption = zoo.crypto.AndroidMessageEncryption(kotlinx.coroutines.flow.MutableStateFlow(null), session.api, backgroundScope)
+            platform.messageEncryption = object : MessageEncryption by encryption {
+                override val attachmentCipher = object : AttachmentCipher {
+                    override fun encrypt(plaintext: ByteArray): EncryptedBytes = error("unused")
+                    override fun decrypt(file: Row, ciphertext: ByteArray) = ciphertext.reversedArray()
+                }
+            }
+        }
         val phone = AndroidPhoneHost(activity, session, http) {}
         val state = ConnectedScreenState(session, platform, phone.controller)
         try {
@@ -44,6 +69,36 @@ class DocumentPreviewCancelTest {
             state.close()
             phone.close()
             http.close()
+        }
+    }
+
+    @Test fun notificationDismissesTheTabEditor() = withScreen { state, _ ->
+        state.navigation.navigate("/settings")
+        state.overlay = "navigation-tabs"
+        state.navigation.openNotification("/channels/other?message=m")
+        state.openedFromNotification()
+        assertNull(state.overlay)
+        assertEquals("/settings", state.navigation.back()?.path)
+    }
+
+    @Test fun encryptedHtmlRetriesAfterTimeoutAndKeepsItsOriginalCharset() {
+        val type = "text/html; charset=Shift_JIS"
+        val source = "<p>確認</p>"
+        val bytes = source.toByteArray(charset("Shift_JIS"))
+        withScreen(bytes.reversedArray(), stallFirst = true) { state, session ->
+            val info = encryptedAttachmentInfo("html", "notes", type, bytes.size, obj())
+            val item = TimelineItem("m", "a", "", "", encryptedFiles = mapOf("html" to info.toString()))
+            state.dispatch(AndroidUiAction.ActOnEntry(item, EntryOperation.AttachmentPreview, "html"),
+                AndroidScreen.Settings(emptyList()), null, emptyList(), null, null) {}
+            val pending = assertIs<DocumentSource.Decrypting>(state.documentPreview)
+            pending.job!!.join()
+            assertSame(pending, state.documentPreview)
+            assertNotEquals(session.t("attachments.previewLimit"), session.toast)
+            assertNotNull(pending.retry).invoke()
+            val retried = assertIs<DocumentSource.Decrypting>(state.documentPreview)
+            retried.job!!.join()
+            val opened = assertIs<DocumentSource.Decrypted>(state.documentPreview)
+            assertEquals(source, htmlDocument(opened.bytes, assertNotNull(opened.htmlType)).source)
         }
     }
 

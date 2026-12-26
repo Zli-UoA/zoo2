@@ -5,6 +5,10 @@ import android.graphics.Canvas
 import android.graphics.Paint
 import android.view.View
 import androidx.activity.ComponentActivity
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.padding
+import androidx.compose.material3.Text
+import androidx.compose.ui.Modifier
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
@@ -56,6 +60,63 @@ class IosParityLayoutSamplesTest {
             for (line in 0 until 14) canvas.drawRect(width * 0.08f, height * (0.16f + line * 0.05f),
                 width * (if (line % 4 == 3) 0.6f else 0.92f), height * (0.16f + line * 0.05f) + width / 60f, paint)
         }
+    }
+
+    @Test
+    fun htmlSwitchesBetweenRenderedAndOriginalSource() {
+        val source = "<h1>リリースノート</h1>\n<p>更新内容を確認してください。</p>"
+        var dark by mutableStateOf(false)
+        ui.setContent {
+            HtmlViewer("notes.html", dark, source, false, true, {}, {}, {}, {}) {
+                // Robolectric は Chromium を描画しないので、本文だけを固定データで代用する。
+                Column(Modifier.padding(PopupDesign.inset)) {
+                    Text("リリースノート", color = AndroidColors(dark).foreground, fontSize = PopupDesign.titleSize,
+                        fontWeight = AndroidWeights.emphasis)
+                    Text("更新内容を確認してください。", color = AndroidColors(dark).foreground)
+                }
+            }
+        }
+        for (theme in listOf("light", "dark")) {
+            ui.runOnIdle { dark = theme == "dark" }
+            ui.onNodeWithText("表示").assertIsSelected()
+            ui.onNodeWithText(source).assertDoesNotExist()
+            capture("document-html-rendered-$theme", dialog = true)
+            ui.onNodeWithText("ソース").performClick()
+            ui.onNodeWithText(source).assertIsDisplayed()
+            capture("document-html-source-$theme", dialog = true)
+            ui.onNodeWithText("表示").performClick()
+        }
+    }
+
+    @Test
+    fun htmlRestoresSourceAndScrollAfterBackgrounding() {
+        val source = (1..500).joinToString("\n") { "<p>更新内容 $it</p>" }
+        var active by mutableStateOf(true)
+        ui.setContent {
+            HtmlViewer("notes.html", false, source, false, true, {}, {}, {}, {}, active = active) {}
+        }
+        ui.onNodeWithText("ソース").performClick()
+        ui.onNode(hasScrollToIndexAction()).performScrollToIndex(2)
+        val at = ui.onNode(hasScrollToIndexAction()).fetchSemanticsNode().config[
+            androidx.compose.ui.semantics.SemanticsProperties.VerticalScrollAxisRange].value()
+        assertTrue(at > 0)
+        ui.runOnIdle { active = false }
+        ui.onNodeWithText("ソース").assertDoesNotExist()
+        ui.runOnIdle { active = true }
+        ui.onNodeWithText("ソース").assertIsSelected()
+        assertEquals(at, ui.onNode(hasScrollToIndexAction()).fetchSemanticsNode().config[
+            androidx.compose.ui.semantics.SemanticsProperties.VerticalScrollAxisRange].value())
+    }
+
+    @Test
+    fun htmlLoadFailureOffersRetryBeforeExportIsAvailable() {
+        var failed by mutableStateOf(true)
+        ui.setContent {
+            HtmlViewer("slow.html", false, null, failed, false, {}, {}, {}, retry = { failed = false }) {}
+        }
+        ui.onNodeWithTag("document-share").assertIsNotEnabled()
+        ui.onNodeWithText("再試行").performClick()
+        ui.onNodeWithText("再試行").assertDoesNotExist()
     }
 
     @Test

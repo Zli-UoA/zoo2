@@ -2167,6 +2167,14 @@
     "title": "Image cache",
     "description": "Stores images for this account on this device. Lowering the limit removes the least recently used images first. Turning it off clears saved images."
   },
+  "androidTabs": {
+    "title": "Bottom navigation",
+    "hidden": "Open hidden tabs",
+    "start": "Tab on startup",
+    "fixed": "Always shown last",
+    "up": "Move {{title}} up",
+    "down": "Move {{title}} down"
+  },
   "androidNavigationCache": {
     "title": "Navigation cache",
     "description": "Sets the number of entries kept in memory for Home, post details and profiles, and separately for channels.",

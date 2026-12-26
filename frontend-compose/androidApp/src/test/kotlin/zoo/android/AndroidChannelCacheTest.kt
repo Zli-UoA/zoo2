@@ -40,12 +40,16 @@ class AndroidChannelCacheTest {
         snapshots.write(shapeCacheKey(config, "channels"), """[{"id":"one","channel_name":"一般"},{"id":"other"}]""")
         snapshots.write(shapeCacheKey(config, "channel_users"), """[{"channel_id":"one","user_id":"me"}]""")
         snapshots.write(shapeCacheKey(config, "users"), """[{"id":"me","display_name":"山田"}]""")
+        snapshots.write(shapeCacheKey(config, "notifications"), """[
+            {"id":"a","channel_id":"one","notification_type":"mention","is_read":false},
+            {"id":"b","channel_id":"one","notification_type":"mention","is_read":true}
+        ]""")
         snapshots.write(channelPinCacheKey(account.server, account.userId), """{"version":3,"pins":["one"]}""")
         snapshots.write(
             shapeCacheKey(config, "messages", mapOf("channel_id" to "one"), onDemand = true),
             """{"rows":[
                 {"id":"2","channel_id":"one","user_id":"me","content":"二番目","created_at":"2026-11-30T12:01:00Z"},
-                {"id":"1","channel_id":"one","user_id":"me","content":"一番目","created_at":"2026-11-30T12:00:00Z"},
+                {"id":"1","channel_id":"one","user_id":"me","content":"一番目","display_data":{"reply_count":3},"created_at":"2026-11-30T12:00:00Z"},
                 {"id":"3","channel_id":"one","parent_id":"1","content":"返信"},
                 {"id":"4","channel_id":"one","deleted_at":"2026-11-30T12:00:00Z","content":"削除済み"},
                 {"id":"5","channel_id":"other","content":"別チャンネル"}
@@ -54,12 +58,15 @@ class AndroidChannelCacheTest {
 
         val cache = AndroidChannelCache(context, account)
         val list = cache.channels()
-        val sections = list.sections(account, "ja") { it }
+        val notifications = cache.notifications("ja") { key, _ -> key }
+        val sections = list.sections(account, "ja", notifications.mentions) { it }
+        assertEquals(1, sections.flatMap { it.channels }.single().unreadMentions)
         // 接続前の一覧にも、保存したピンの節を出す（通常の一覧からは外れる）。
         assertEquals(listOf("one"), sections.first { it.kind == zoo.android.ui.ChannelSectionKind.Pinned }.channels.map { it.id })
         assertEquals(listOf("one"), sections.flatMap { it.channels }.map { it.id })
         val conversation = cache.conversation(list.channels.first(), "一般", list.users, "ja") { it }
         assertEquals(listOf("一番目", "二番目"), conversation.entries.map { it.body })
+        assertEquals(listOf(3, 0), conversation.entries.map { it.replyCount })
         assertEquals(listOf("山田", "山田"), conversation.entries.map { it.author })
         assertTrue(AndroidChannelCache(context, account.copy(userId = "another")).channels().channels.isEmpty())
     }

@@ -151,11 +151,11 @@ internal fun SignInRoute(
     val channelCache = startupChannels?.cache
     val cachedChannels = startupChannels?.saved
     val cachedNotifications by key(channelCache, language) {
-        produceState(emptyList<InboxItem>(), dictionary) {
+        produceState(CachedNotifications(), dictionary) {
             value = withContext(Dispatchers.IO) {
                 channelCache?.notifications(language) { key, args ->
                     translateDictionary(dictionary, language, key, args)
-                }.orEmpty()
+                } ?: CachedNotifications()
             }
         }
     }
@@ -174,6 +174,8 @@ internal fun SignInRoute(
         dark = dark, language = language,
         homeHeader = startupHeader.takeIf { selectedPage == TopPage.Home && channelId == null && !loginRequired && !editing },
         onSelect = selectPage,
+        // 同じ投稿へのリアクションは一覧で1行にまとまるため、未読の通知IDを数える。
+        unreadNotificationCount = remember(cachedNotifications) { cachedNotifications.items.sumOf { it.unreadIds.size } },
         cachedLinkPreviews = cachedLinkPreviews,
         restoreLinkPreview = restoreLinkPreview,
         label = { key, args -> translateDictionary(dictionary, language, key, args.toMap()) },
@@ -235,14 +237,14 @@ internal fun SignInRoute(
                 if (restoring && startupChannels == null && channelId == null) return@StartupNavigation
                 key(startupAccount) {
                     CachedChannels(
-                        startupChannels, channelId, dispatch, draft, startupSends,
+                        startupChannels, cachedNotifications.mentions, channelId, dispatch, draft, startupSends,
                         language = language, colors = colors, loadImage = loadCachedImage, cachedImage = cachedImage,
                         sessionActions = sessionActions,
                     )
                 }
             } else if (selectedPage == TopPage.Notifications) {
                 NotificationPage(
-                    cachedNotifications, foreground = false, colors, nextCursor = null,
+                    cachedNotifications.items, foreground = false, colors, nextCursor = null,
                     loadAvatar = { url -> loadCachedImage(TimelineMedia(url, "", TimelineMediaKind.Image, url = url)) },
                     loadReactions = {}, onViewed = {}, onOpen = {}, loadMore = {},
                     loadFailed = false, retry = {}, respond = { _, _, _ -> }, sessionActions = sessionActions,
@@ -252,9 +254,12 @@ internal fun SignInRoute(
             } else if (selectedPage == TopPage.Bubble) {
                 BubblePage(AndroidScreen.Bubble(emptyList(), draft.copy(live = true, characterLimit = 1000)), colors, dispatch, sessionActions)
             } else if (selectedPage == TopPage.Settings) {
-                SettingsPage(emptyList(), colors,
-                    open = { dispatch(AndroidUiAction.OpenSetting(it)) },
-                    toggle = { id, value -> dispatch(AndroidUiAction.Toggle(id, value)) },
+                val tabs = LocalNavigationTabs.current
+                val homeVisible = LocalHomeVisible.current
+                val hidden = tabs.hiddenGroup(homeVisible) { translateDictionary(dictionary, language, it, emptyMap()) }
+                SettingsPage(listOf(hidden).filter { it.entries.isNotEmpty() }, colors,
+                    open = { tabs.shortcut(it, homeVisible)?.let(selectPage) },
+                    toggle = { _, _ -> },
                     sessionActions = sessionActions)
             } else {
                 val posts = remember(startupHome, startupAccount, cachedChannels, language, savedHomeDisplay) {
@@ -320,6 +325,7 @@ internal fun SignInRoute(
 @Composable
 private fun ColumnScope.CachedChannels(
     startup: StartupChannels?,
+    mentions: Map<String, Int>,
     channelId: String?,
     dispatch: (AndroidUiAction) -> Unit,
     draft: InputState,
@@ -334,13 +340,13 @@ private fun ColumnScope.CachedChannels(
     val account = startup?.folders?.account
     val cache = startup?.cache
     val saved = startup?.saved
-    val sections = remember(saved, account, language) {
-        if (account == null) emptyList() else saved?.sections(account, language) { translate(it, emptyArray()) }.orEmpty()
+    val sections = remember(saved, account, language, mentions) {
+        if (account == null) emptyList() else saved?.sections(account, language, mentions) { translate(it, emptyArray()) }.orEmpty()
     }
     if (channelId == null) {
         CompositionLocalProvider(LocalTimelineImage provides loadImage, LocalCachedTimelineImage provides cachedImage,
             LocalThemeTopicFolderState provides startup?.folders?.expansion) {
-            // 起動直後のキャッシュには未読がないので、「未読のみ」は復元後まで使わせない。
+            // 起動直後は会話の既読位置が未確定なので、「未読のみ」は復元後まで使わせない。
             ChannelPage(AndroidScreen.Channels(sections, themeTopics = startup?.folders?.topics.orEmpty(), unreadReady = false),
                 colors, dispatch, sessionActions = sessionActions)
         }

@@ -53,6 +53,29 @@ class ActivityPubNotificationsStateTest {
     }
 
     @Test
+    fun inboxCountIncludesOlderPagesAndCountsMirroredNoticesOnce() = runTest {
+        var requests = 0
+        val app = app { request ->
+            if (request.url.encodedPath != "/api/activitypub/notifications") awaitCancellation()
+            requests++
+            respond("""{"items":[{"id":"mirror","actor_id":"local:alice","post_id":"post","kind":"like","is_read":false}],"unread_count":100,"next_cursor":"older"}""")
+        }
+        try {
+            app.activityPubNotifications.ensureLoaded()
+            runCurrent()
+            val mirror = obj("id" to "a", "notification_type" to "reaction", "actor_id" to "alice", "message_id" to "post")
+            val local = obj("id" to "b", "notification_type" to "mention", "message_id" to "other")
+            val state = app.activityPubNotifications
+            assertEquals(101, state.unifiedUnreadCount(listOf(mirror, local)))
+            assertEquals(100, state.unifiedUnreadCount(listOf(mirror, kotlinx.serialization.json.JsonObject(local + obj("is_read" to true)))))
+            runCurrent()
+            assertEquals(1, requests)
+        } finally {
+            app.close()
+        }
+    }
+
+    @Test
     fun paginationDeduplicatesAndWritesUseTheRealEndpointThenRefresh() = runTest {
         var approved = false
         val writes = mutableListOf<String>()

@@ -22,12 +22,44 @@ import org.robolectric.annotation.Config
 import zoo.Repository
 import zoo.Session
 import zoo.android.phone.AndroidPhoneHost
+import zoo.android.ui.NavigationTabs
+import zoo.android.ui.TopPage
 
 @RunWith(RobolectricTestRunner::class)
 @Config(sdk = [35])
 class MainActivityAppLinkTest {
     private val server = "https://zoo.example"
     private fun view(url: String) = Intent(Intent.ACTION_VIEW, Uri.parse(url))
+
+    @Test fun enablingHomeAgainRestoresTheSavedStartupTab() {
+        val controller = Robolectric.buildActivity(android.app.Activity::class.java).setup()
+        val activity = controller.get()
+        val prefs = activity.getSharedPreferences("preferences", 0)
+        val http = HttpClient(MockEngine { awaitCancellation() })
+        try {
+            val platform = testAndroidPlatform(activity, http, zoo.Config(server, "/api/shapes", "me", false))
+            platform.saveTabs(NavigationTabs(start = TopPage.Home))
+            platform.action("toggleHomeVisible")
+            assertEquals(TopPage.Channels, prefs.navigationTabs().initial(homeVisible(activity)))
+            platform.action("toggleHomeVisible")
+            assertEquals(TopPage.Home, prefs.navigationTabs().initial(homeVisible(activity)))
+        } finally {
+            http.close()
+            controller.pause().stop().destroy()
+        }
+    }
+
+    @Test fun invalidPreferenceTypesDoNotDiscardValidTabOrder() {
+        val prefs = org.robolectric.RuntimeEnvironment.getApplication().getSharedPreferences("preferences", 0)
+        prefs.edit().putString("navigation-order", "Search,Channels,Home")
+            .putString("navigation-hidden", "Bubble").putString("navigation-start", "Removed").commit()
+        assertEquals(TopPage.Search, prefs.navigationTabs().initial(true))
+        prefs.edit().remove("navigation-start").commit()
+        assertEquals(TopPage.Home, prefs.navigationTabs().initial(true))
+        prefs.edit().putInt("navigation-order", 1).putBoolean("navigation-start", true)
+            .putStringSet("navigation-hidden", setOf("Home")).commit()
+        assertEquals(TopPage.Channels, prefs.navigationTabs().initial(true))
+    }
 
     @Test fun newerNavigationCancelsTheWaitingDirectShare() = runTest {
         val controller = Robolectric.buildActivity(MainActivity::class.java).create()
@@ -81,7 +113,11 @@ class MainActivityAppLinkTest {
         val platform = testAndroidPlatform(activity, http, config)
         val session = Session(Repository(config, platform, http, backgroundScope, synchronize = false), backgroundScope, platform.env)
         val phone = AndroidPhoneHost(activity, session, http) {}
-        val state = ConnectedScreenState(session, platform, phone.controller)
+        platform.saveTabs(NavigationTabs(start = TopPage.Bubble, hidden = setOf(TopPage.Home, TopPage.Channels)))
+        val saved = activity.getSharedPreferences("preferences", 0).navigationTabs()
+        assertEquals(platform.tabs, saved)
+        val navigation = NavigationHistory(saved.initial(true).path())
+        val state = ConnectedScreenState(session, platform, phone.controller, navigation = navigation)
         try {
             val zap = ZapPresentation()
             zap.open()
