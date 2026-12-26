@@ -108,6 +108,31 @@ fun DocumentViewer(
     /** ボタンや番号で選んだページ。リストと同じく呼び出し側が持てば、ビューアーを外して戻っても、前後の移動の基準を保つ。 */
     selectedPage: MutableIntState = remember { mutableIntStateOf(-1) },
 ) {
+    DocumentDialog(name, dark, dismiss, share, canShare, save, canSave) { colors ->
+        Box(Modifier.fillMaxSize().background(colors.quietSurface), contentAlignment = Alignment.Center) {
+            when (state) {
+                DocumentViewerState.Failed -> DocumentLoadFailure(colors, retry)
+                DocumentViewerState.Loading -> CircularProgressIndicator(color = colors.accent)
+                is DocumentViewerState.Ready -> DocumentPages(name, state.pages, ratio, page, colors, list, zoom, horizontal, selectedPage)
+            }
+        }
+    }
+}
+
+@Composable
+internal fun DocumentLoadFailure(colors: AndroidColors, retry: () -> Unit) {
+    Column(horizontalAlignment = Alignment.CenterHorizontally,
+        verticalArrangement = Arrangement.spacedBy(12.dp)) {
+        Text(androidLabel("attachments.loadError", "プレビューを表示できません"), color = colors.foreground)
+        TextAction(androidLabel("attachments.retry", "再試行"), colors, icon = UiIcon.Refresh, click = retry)
+    }
+}
+
+@Composable
+internal fun DocumentDialog(
+    name: String, dark: Boolean, dismiss: () -> Unit, share: () -> Unit, canShare: Boolean,
+    save: () -> Unit, canSave: Boolean, content: @Composable (AndroidColors) -> Unit,
+) {
     Dialog(onDismissRequest = dismiss, properties = DialogProperties(usePlatformDefaultWidth = false, decorFitsSystemWindows = false)) {
         AndroidShell(null, dark, {}, allowRail = false) { colors ->
             PageHeader(name, colors, onBack = dismiss) {
@@ -119,17 +144,7 @@ fun DocumentViewer(
                     if (canSave) colors.foreground else colors.secondary, save,
                     enabled = canSave, modifier = Modifier.testTag("document-save"))
             }
-            Box(Modifier.fillMaxSize().background(colors.quietSurface), contentAlignment = Alignment.Center) {
-                when (state) {
-                    DocumentViewerState.Failed -> Column(horizontalAlignment = Alignment.CenterHorizontally,
-                        verticalArrangement = Arrangement.spacedBy(12.dp)) {
-                        Text(androidLabel("attachments.loadError", "プレビューを表示できません"), color = colors.foreground)
-                        TextAction(androidLabel("attachments.retry", "再試行"), colors, icon = UiIcon.Refresh, click = retry)
-                    }
-                    DocumentViewerState.Loading -> CircularProgressIndicator(color = colors.accent)
-                    is DocumentViewerState.Ready -> DocumentPages(name, state.pages, ratio, page, colors, list, zoom, horizontal, selectedPage)
-                }
-            }
+            content(colors)
         }
     }
 }

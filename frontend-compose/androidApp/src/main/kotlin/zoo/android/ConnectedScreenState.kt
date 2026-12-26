@@ -265,7 +265,7 @@ internal class ConnectedScreenState(
     }
 
     /**
-     * 暗号化した添付を取得して復号し、開くか保存する。[preview] で PDF ならアプリ内のビューアー、それ以外は Android の対応ビューアーで開く（ハッシュが合わなければ開かない）。平文の添付ならサーバーが
+     * 暗号化した添付を取得して復号し、開くか保存する。[preview] で PDF・HTML ならアプリ内のビューアー、それ以外は Android の対応ビューアーで開く（ハッシュが合わなければ開かない）。平文の添付ならサーバーが
      * 拒否する種類は、取得も保存もしない（Web の `receivedAttachmentView`）。
      */
     /** 開いた暗号化添付の平文（メモリだけ。この画面の状態といっしょに、ログアウト・アカウント切替で捨てる。#945）。 */
@@ -281,12 +281,25 @@ internal class ConnectedScreenState(
             return
         }
         val name = view.name.ifBlank { "attachment" }
-        // PDF は押した時点で読み込み中のビューアーを開く。閉じたり別の添付を開いたりしたら取得を取り消し、移動先の画面を覆わない。
+        // PDF・HTML は押した時点で読み込み中のビューアーを開く。閉じたり別の添付を開いたりしたら取得を取り消し、移動先の画面を覆わない。
+        val html = info.text("mimetype").takeIf { preview && isHtmlAttachment(name, it) }
+        if (html != null && info.text("size").toLong() > MaxHtmlBytes) {
+            app.toast = app.t("attachments.previewLimit")
+            return
+        }
         val pdf = preview && (isPdfAttachment(view.name) || view.mimetype == "application/pdf")
-        val pending = if (pdf) DocumentSource.Decrypting(name).also { documentPreview = it } else null
+        val pending = if (pdf || html != null) DocumentSource.Decrypting(name, html).also { documentPreview = it } else null
         val job = app.scope.launch {
             val bytes = try {
-                fetchEncryptedAttachment(app.api, encryption.attachmentCipher, info, decryptedAttachments)
+                if (html == null) fetchEncryptedAttachment(app.api, encryption.attachmentCipher, info, decryptedAttachments)
+                else kotlinx.coroutines.withTimeoutOrNull(15_000) {
+                    fetchEncryptedAttachment(app.api, encryption.attachmentCipher, info, decryptedAttachments, MaxHtmlBytes)
+                } ?: run {
+                    if (pending != null && documentPreview === pending) {
+                        pending.retry = { openEncryptedAttachment(raw, preview = true) }
+                    }
+                    return@launch
+                }
             } catch (cancelled: CancellationException) { throw cancelled }
             catch (_: Exception) {
                 // 取得や照合の失敗。ハッシュが合わない場合も含むので、中身が変わったおそれを伝える。
@@ -296,11 +309,10 @@ internal class ConnectedScreenState(
             }
             try {
                 when {
-                    // PDF はアプリ内で開く（iOS と同じ）。保存はプレビューの保存ボタンから行う。
                     // 置き換えで自分の取得を取り消さないよう、先に job を外す。
                     pending != null -> if (documentPreview === pending) {
                         pending.job = null
-                        documentPreview = DocumentSource.Decrypted(bytes, name)
+                        documentPreview = DocumentSource.Decrypted(bytes, name, pending.htmlType)
                     }
                     preview -> attachments.previewFile(bytes, name, attachmentViewerType(view.name, view.mimetype))
                     else -> attachments.saveFile(bytes, name, view.mimetype)
@@ -417,9 +429,9 @@ internal class ConnectedScreenState(
     var editing by mutableStateOf<AndroidUiAction.ActOnEntry?>(null)
         private set
     var mediaPreview by mutableStateOf<TimelineMediaSelection?>(null)
-    /** アプリ内で開いている PDF。 */
+    /** アプリ内で開いている PDF・HTML。 */
     private var previewSource by mutableStateOf<DocumentSource?>(null)
-    /** 開いている PDF。復号中のものを閉じる・置き換えるときは、その取得を取り消す。 */
+    /** 開いている PDF・HTML。復号中のものを閉じる・置き換えるときは、その取得を取り消す。 */
     var documentPreview: DocumentSource?
         get() = previewSource
         set(value) {
@@ -1159,12 +1171,20 @@ internal class ConnectedScreenState(
     private fun openAttachment(action: AndroidUiAction.ActOnEntry, preview: Boolean) {
         action.item.encryptedFiles[action.value]?.let { openEncryptedAttachment(it, preview); return }
         val name = action.item.attachments.firstOrNull { it.first == action.value }?.second ?: return
-        // PDF はアプリ内のビューアーで開く（iOS と同じ。名前か content_type で判定する）。ほかは Android の対応ビューアーに渡す。
+        val type = action.item.attachmentTypes[action.value].orEmpty()
+        if (preview && isHtmlAttachment(name, type)) {
+            if ((action.item.attachmentSizes[action.value]?.toLongOrNull() ?: 0) > MaxHtmlBytes) {
+                app.toast = app.t("attachments.previewLimit")
+            } else {
+                documentPreview = DocumentSource.Signed(action.value, name, type)
+            }
+            return
+        }
         if (preview && (isPdfAttachment(name) || action.value in action.item.pdfAttachments)) {
             documentPreview = DocumentSource.Signed(action.value, name)
             return
         }
-        fetchAttachment(action.value, name, action.item.attachmentTypes[action.value].orEmpty(), preview)
+        fetchAttachment(action.value, name, type, preview)
     }
 
     /**
