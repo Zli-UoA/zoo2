@@ -241,8 +241,9 @@ internal suspend fun receivePushAction(
             return
         }
         val active = current()
-        // Preserve the draft on timeout, then repost the original to end RemoteInput's spinner.
-        if (success == null || active == null) showUnsentReply(errorKey)
+        // Keep the input before removing RemoteInput or handing the error to the live session.
+        val replyUnavailable = errorKey == "e2ee.sendUnavailable"
+        if (success == null || active == null || replyUnavailable) showUnsentReply(errorKey)
         if (active == null) return
         if (active.extras.getString(PUSH_ACTION_RENDER) == render &&
             AndroidNotifications.active?.pushFailed(account, id, sent, errorKey) == true) return
@@ -255,7 +256,7 @@ internal suspend fun receivePushAction(
             .setOnlyAlertOnce(true).build()
         updated.extras.putBoolean(ACTION_ERROR, true)
         if (sent) updated.extras.putBoolean(PUSH_REPLIED, true)
-        if (sent || errorKey == "e2ee.sendUnavailable") {
+        if (sent || replyUnavailable) {
             updated.extras.remove(REPLY_TARGET)
             updated.actions = updated.actions.filter { it.remoteInputs.isNullOrEmpty() }.toTypedArray()
         }

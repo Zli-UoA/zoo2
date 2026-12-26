@@ -414,7 +414,12 @@ class AndroidPushTest {
                         }
                     }
                 }
-                val notice = manager.activeNotifications.single().notification
+                val notices = manager.activeNotifications
+                val draft = notices.single { it.tag.startsWith("zoo:$user:unsent:") }.notification
+                assertEquals("private", draft.extras.getCharSequence(Notification.EXTRA_TEXT))
+                assertEquals(Notification.VISIBILITY_PRIVATE, draft.visibility)
+                assertNull(draft.publicVersion.extras.getCharSequence(Notification.EXTRA_TEXT))
+                val notice = notices.single { !it.tag.startsWith("zoo:$user:unsent:") }.notification
                 assertEquals(context.appText("e2ee.sendUnavailable"), notice.extras.getCharSequence(Notification.EXTRA_TEXT))
                 assertNull(notice.actions.single().remoteInputs)
                 manager.cancelAll()
