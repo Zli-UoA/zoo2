@@ -1,4 +1,5 @@
 // @vitest-environment happy-dom
+import { observeMessageReads } from "./useMessageNotificationReads";
 import { act, createElement } from "react";
 import { createRoot } from "react-dom/client";
 import { expect, it, vi } from "vite-plus/test";
@@ -6,11 +7,14 @@ import { NotificationsProvider, useUnifiedNotifications } from "./useUnifiedNoti
 import type { NotificationRow } from "../lib/electric/types";
 import type { ActivityPubNotification } from "./useActivityPubNotifications";
 const mocks = vi.hoisted(() => ({
+  post: vi.fn(),
+  acknowledge: vi.fn(),
   localRead: vi.fn(),
   remoteRead: vi.fn(),
   rows: [] as NotificationRow[],
   items: [] as ActivityPubNotification[],
 }));
+vi.mock("../lib/api/client", () => ({ createConfiguredApiClient: () => ({ post: mocks.post }) }));
 vi.mock("./useCurrentUser", () => ({ useCurrentUser: () => ({ currentUserId: "me" }) }));
 vi.mock("../lib/electric/collections-context", () => ({
   useCollections: () => ({ config: { apiBaseUrl: "", devUserId: "me" } }),
@@ -24,6 +28,7 @@ vi.mock("./useNotifications", () => ({
 }));
 vi.mock("./useActivityPubNotifications", () => ({
   useActivityPubNotifications: () => ({
+    acknowledge: mocks.acknowledge,
     items: mocks.items,
     unread_count: 2,
     markRead: mocks.remoteRead,
@@ -78,6 +83,86 @@ it("uses one unread count and fans out selected or all reads to both stores with
     expect(mocks.remoteRead).toHaveBeenLastCalledWith();
   } finally {
     await act(async () => root.unmount());
+    vi.unstubAllGlobals();
+  }
+});
+
+it("serializes exact selections across panes and discards queued work on unmount", async () => {
+  vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
+  let enqueue!: ReturnType<typeof useUnifiedNotifications>["enqueue"];
+  function Probe() {
+    enqueue = useUnifiedNotifications().enqueue;
+    return null;
+  }
+  const root = createRoot(document.createElement("div"));
+  let resolve!: () => void;
+  const first = new Promise<void>((done) => {
+    resolve = done;
+  });
+  mocks.post.mockReturnValueOnce(first);
+  try {
+    await act(async () =>
+      root.render(createElement(NotificationsProvider, { children: createElement(Probe) })),
+    );
+    const ids = Array.from({ length: 500 }, (_, i) => String(i));
+    enqueue(ids);
+    enqueue(["0", "mirror"]);
+    await Promise.resolve();
+    enqueue(["0", "mirror", "later"]);
+    await Promise.resolve();
+    expect(mocks.post.mock.calls).toEqual([["/api/notifications/read", { ids }]]);
+    await act(async () => root.unmount());
+    resolve();
+    await Promise.resolve();
+    expect(mocks.post).toHaveBeenCalledTimes(1);
+    expect(mocks.acknowledge).not.toHaveBeenCalled();
+  } finally {
+    resolve();
+    vi.unstubAllGlobals();
+  }
+});
+
+it("retries a failed selection only after another 400ms exposure", async () => {
+  vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
+  vi.useFakeTimers();
+  mocks.post.mockReset().mockRejectedValueOnce(new Error("offline")).mockResolvedValue(undefined);
+  const viewport = document.createElement("div");
+  viewport.innerHTML = '<div data-readable-message="m"><div data-readable-content></div></div>';
+  document.body.append(viewport);
+  const row = viewport.firstElementChild!;
+  vi.spyOn(document, "hasFocus").mockReturnValue(true);
+  vi.spyOn(document, "elementFromPoint").mockReturnValue(row);
+  vi.spyOn(viewport, "getBoundingClientRect").mockReturnValue(new DOMRect(0, 0, 500, 400));
+  const rect = vi.spyOn(row, "getBoundingClientRect").mockReturnValue(new DOMRect(0, 20, 500, 100));
+  let enqueue!: ReturnType<typeof useUnifiedNotifications>["enqueue"];
+  function Probe() {
+    enqueue = useUnifiedNotifications().enqueue;
+    return null;
+  }
+  const root = createRoot(document.createElement("div"));
+  let watch: ReturnType<typeof observeMessageReads> | undefined;
+  try {
+    await act(async () =>
+      root.render(createElement(NotificationsProvider, { children: createElement(Probe) })),
+    );
+    watch = observeMessageReads(viewport, new Map([["m", ["failed"]]]), enqueue);
+    await vi.advanceTimersByTimeAsync(800);
+    expect(mocks.post).toHaveBeenCalledTimes(1);
+    for (const top of [500, 20]) {
+      rect.mockReturnValue(new DOMRect(0, top, 500, 100));
+      window.dispatchEvent(new Event("scroll"));
+    }
+    await vi.advanceTimersByTimeAsync(399);
+    expect(mocks.post).toHaveBeenCalledTimes(1);
+    await vi.advanceTimersByTimeAsync(1);
+    expect(mocks.post).toHaveBeenCalledTimes(2);
+    expect(mocks.acknowledge).toHaveBeenCalledWith(["failed"]);
+  } finally {
+    watch?.close();
+    viewport.remove();
+    await act(async () => root.unmount());
+    vi.restoreAllMocks();
+    vi.useRealTimers();
     vi.unstubAllGlobals();
   }
 });

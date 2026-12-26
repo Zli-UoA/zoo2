@@ -48,6 +48,7 @@ fun isMember(rows: List<Row>, channelId: String, userId: String) =
     rows.any { it.text("channel_id") == channelId && it.text("user_id") == userId }
 
 interface Platform {
+    val messageTranslationEnabled: Boolean get() = false
     val messageEncryption: MessageEncryption? get() = null
 
     fun imageFrames(

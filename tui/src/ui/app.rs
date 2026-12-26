@@ -78,6 +78,7 @@ enum SyncWait {
 /// 非同期の API 呼び出しから画面に返す結果。
 #[derive(Debug)]
 pub enum AppEvent {
+    NoticesWritten(Vec<String>, bool),
     Forwards(u64, Vec<(String, forwards::Source)>),
     ForwardSent(String, bool),
     Notice(String),
@@ -519,6 +520,11 @@ pub struct App {
     pub global_search: GlobalSearch,
     /// 直近の描画でタイムラインに出ていた最も新しいメッセージ (チャンネル, メッセージ)。
     /// 既読はここまでしか進めない。
+    pub visible_bodies: HashSet<String>,
+    notice_since: HashMap<String, Instant>,
+    notice_sent: HashSet<String>,
+    notice_failed: HashSet<String>,
+    notice_busy: bool,
     pub newest_shown: Option<(String, String)>,
     pub composer: TextArea<'static>,
     /// 入力欄の書式のツールバー (`Ctrl+T`) を開いている。
@@ -695,6 +701,11 @@ impl App {
             scroll: 0,
             inner_scroll: 0,
             thread: None,
+            visible_bodies: HashSet::new(),
+            notice_since: HashMap::new(),
+            notice_sent: HashSet::new(),
+            notice_failed: HashSet::new(),
+            notice_busy: false,
             newest_shown: None,
             composer: new_composer(),
             format_bar: false,
@@ -760,6 +771,7 @@ impl App {
             ShapeId::Channels,
             ShapeId::Users,
             ShapeId::ChannelUsers,
+            ShapeId::Notifications,
             ShapeId::ChannelNotificationSettings,
             ShapeId::UserPinnedChannels,
         ] {
@@ -812,13 +824,22 @@ impl App {
             self.sync_waits
                 .insert(channel_id.clone(), SyncWait::Since(Instant::now()));
         }
-        let task = electric::spawn(
-            self.http.clone(),
-            &self.api_base_url,
-            self.credentials.clone(),
-            id.clone(),
-            self.shape_tx.clone(),
-        );
+        let task = if id == ShapeId::Notifications {
+            electric::spawn_unread_notifications(
+                self.http.clone(),
+                &self.api_base_url,
+                self.credentials.clone(),
+                self.shape_tx.clone(),
+            )
+        } else {
+            electric::spawn(
+                self.http.clone(),
+                &self.api_base_url,
+                self.credentials.clone(),
+                id.clone(),
+                self.shape_tx.clone(),
+            )
+        };
         self.subscriptions.insert(id, task);
     }
 
@@ -997,6 +1018,22 @@ impl App {
                         }
                     }
                 } else {
+                    if id == ShapeId::Notifications {
+                        if batch.reset {
+                            self.notice_sent.clear();
+                            self.notice_since.clear();
+                            self.notice_failed.clear();
+                        }
+                        for change in &batch.changes {
+                            if let electric::Change::Delete { key } = change
+                                && let Some(row) = self.store.notification_by_key(key)
+                            {
+                                self.notice_sent.remove(&row.id);
+                                self.notice_since.remove(&row.id);
+                                self.notice_failed.remove(&row.id);
+                            }
+                        }
+                    }
                     self.store.apply(&id, batch);
                 }
                 if id == ShapeId::UserPinnedChannels && !self.pin_pending.is_empty() {
@@ -1024,6 +1061,18 @@ impl App {
                 }
             }
             ShapeEvent::Failed(id, err) => {
+                if id == ShapeId::Notifications {
+                    self.store.apply(
+                        &id,
+                        Batch {
+                            reset: true,
+                            changes: vec![],
+                            up_to_date: false,
+                        },
+                    );
+                    self.notice_sent.clear();
+                    self.notice_since.clear();
+                }
                 let mut notice = format!("同期を停止しました ({id:?}): {err}");
                 if id == ShapeId::Channels {
                     self.channels_resyncing = false;
@@ -1133,6 +1182,16 @@ impl App {
 
     fn apply_app_event(&mut self, event: AppEvent) {
         match event {
+            AppEvent::NoticesWritten(ids, ok) => {
+                self.notice_busy = false;
+                if !ok {
+                    for id in ids {
+                        self.notice_sent.remove(&id);
+                        self.notice_failed.insert(id);
+                    }
+                    self.notify("通知の既読を保存できませんでした");
+                }
+            }
             AppEvent::Forwards(generation, items) => {
                 self.forwards.apply(generation, items, Instant::now())
             }
@@ -2098,6 +2157,84 @@ impl App {
         });
     }
 
+    pub fn notice_deadline(&self) -> Option<Instant> {
+        if self.notice_busy {
+            return None;
+        }
+        self.notice_since
+            .values()
+            .min()
+            .map(|time| *time + Duration::from_millis(400))
+    }
+
+    pub fn read_visible_notifications(&mut self, now: Instant) {
+        let active = self.terminal_active
+            && matches!(self.mode, Mode::Normal | Mode::Insert)
+            && !self.devices.has_open_verification()
+            && !(self.mode == Mode::Insert
+                && self
+                    .command_menu
+                    .as_ref()
+                    .is_some_and(|menu| !menu.dismissed))
+            && self.store.is_synced(&ShapeId::Notifications)
+            && self.current.as_ref().is_some_and(|c| {
+                self.store.is_synced(&ShapeId::Messages(c.clone()))
+                    && self.store.is_member(c, &self.me.id)
+            });
+        if !active {
+            self.notice_failed.clear();
+            self.notice_since.clear();
+            return;
+        }
+        // A failed write may retry on the next exposure, never on every redraw.
+        self.notice_failed.retain(|id| {
+            self.store.notification(id).is_some_and(|row| {
+                Some(&row.channel_id) == self.current.as_ref()
+                    && row
+                        .message_id
+                        .as_ref()
+                        .is_some_and(|m| self.visible_bodies.contains(m))
+            })
+        });
+        let mut visible = HashMap::new();
+        let mut ready = Vec::new();
+        let Some(channel) = self.current.as_ref() else {
+            return;
+        };
+        for row in self
+            .visible_bodies
+            .iter()
+            .flat_map(|message| self.store.unread_for_message(channel, message))
+        {
+            let id = &row.id;
+            if row.user_id != self.me.id
+                || row.notification_type == "missed_call"
+                || row.notification_type.starts_with("follow_")
+                || self.notice_sent.contains(id)
+                || self.notice_failed.contains(id)
+            {
+                continue;
+            }
+            let since = self.notice_since.get(id).copied().unwrap_or(now);
+            if !self.notice_busy && now.duration_since(since) >= Duration::from_millis(400) {
+                ready.push(id.clone());
+            } else {
+                visible.insert(id.clone(), since);
+            }
+        }
+        self.notice_since = visible;
+        if !ready.is_empty() {
+            self.notice_busy = true;
+            self.notice_sent.extend(ready.iter().cloned());
+            let api = self.api.clone();
+            let tx = self.app_tx.clone();
+            tokio::spawn(async move {
+                let ok = api.read_notifications(&ready).await.is_ok();
+                let _ = tx.send(AppEvent::NoticesWritten(ready, ok));
+            });
+        }
+    }
+
     /// 開いているチャンネルの最新のルートメッセージまで既読にする。参加していないチャンネルは
     /// backend が既読を持たないので送らない。
     fn mark_current_read(&mut self) {
@@ -2299,6 +2436,7 @@ impl App {
 
     pub fn on_terminal_event(&mut self, event: Event) {
         if matches!(event, Event::FocusLost | Event::FocusGained) {
+            self.notice_since.clear();
             self.terminal_active = matches!(event, Event::FocusGained);
             if self.terminal_active {
                 self.refresh_threads();
@@ -4652,6 +4790,7 @@ impl App {
         // チャンネルを開くとスレッドが閉じてその行が消え、添字がずれるので、カーソルは同じ行に残す。
         let selected = self.selected_sidebar_item();
         if self.current.as_deref() != Some(channel_id.as_str()) {
+            self.notice_since.clear();
             let previous: Vec<_> = self
                 .subscriptions
                 .keys()

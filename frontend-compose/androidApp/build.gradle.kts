@@ -182,6 +182,7 @@ tasks.withType<Test>().configureEach {
     // Missing captures must invalidate the local up-to-date check as well.
     if (name == "testDebugUnitTest") outputs.dir(layout.buildDirectory.dir("reports/ui"))
     outputs.doNotCacheIf("CI uploads UI captures written by the tests") { true }
+    inputs.file("../../client-types/fixtures/translation-detect-corpus.json").withPathSensitivity(PathSensitivity.RELATIVE)
     dependsOn(prepareRobolectricSdks)
     inputs.dir(robolectricSdkDirectory).withPathSensitivity(PathSensitivity.RELATIVE)
     systemProperty("robolectric.offline", "true")

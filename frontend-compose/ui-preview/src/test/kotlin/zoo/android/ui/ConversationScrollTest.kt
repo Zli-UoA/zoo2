@@ -41,6 +41,30 @@ class ConversationScrollTest {
     private val channel = AndroidScreen.Conversation("dev", "開発", "", entries, InputState())
 
     @Test
+    fun translatingFromAnOpenSheetSurvivesDisposalOfTheSelectedRow() {
+        var loads = 0
+        val last = entries.last().copy(translation = MessageTranslation("v1", "en", { false }, { loads++; "Message 40" }))
+        val screen = channel.copy(entries = entries.dropLast(1) + last)
+        ui.setContent { AndroidScreens(screen, false, true, dispatch = {}) { _, _ -> } }
+        val list = ui.onNodeWithTag("conversation-timeline")
+        val row = ui.onNodeWithTag("timeline-entry-e40")
+        row.performTouchInput { longClick() }
+        ui.onNodeWithText("翻訳").assertIsDisplayed()
+        list.performScrollToIndex(0)
+        row.assertDoesNotExist()
+        ui.onNodeWithText("翻訳").performClick()
+        list.performScrollToIndex(entries.lastIndex)
+        ui.onNodeWithText("Message 40").assertIsDisplayed()
+        ui.onNodeWithText("原文を表示").performClick()
+        list.performScrollToIndex(0)
+        row.assertDoesNotExist()
+        list.performScrollToIndex(entries.lastIndex)
+        ui.onNodeWithText("翻訳を表示").performClick()
+        ui.onNodeWithText("Message 40").assertIsDisplayed()
+        ui.runOnIdle { assertEquals(1, loads) }
+    }
+
+    @Test
     fun typingWhileSearchingKeepsMatchingMentionsSelectableUntilTheRangeEnds() {
         val resume = CountDownLatch(1)
         val members = object : Set<String> by setOf("1", "2") {

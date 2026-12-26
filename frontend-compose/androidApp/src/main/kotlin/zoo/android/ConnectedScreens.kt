@@ -56,6 +56,75 @@ private const val MAX_FOCUS_FAILURES = 3
 internal fun <T> StateFlow<T>.collectChannelState(): State<T> = key(this) { collectAsState() }
 
 @Composable
+private fun RecordConversationShortcut(
+    context: Context, session: Session, channelId: String?, channel: Row?, member: Boolean,
+    conversationTitle: String, encrypted: Boolean,
+) {
+    LaunchedEffect(session, channelId, member, conversationTitle, channel?.flag("is_nsfw"), encrypted) {
+        if (channelId == null || !member || android.os.Build.VERSION.SDK_INT < 30) return@LaunchedEffect
+        val (rooms, members) = combine(session.repo.channels.connectionRows, session.repo.members.connectionRows, ::Pair)
+            .first { (rooms, members) -> rooms != null && members != null }
+        val room = rooms.orEmpty().find { it.text("id") == channelId } ?: return@LaunchedEffect
+        if (room == channel && shareChannelAvailable(room, members.orEmpty(), session.config.userId)) {
+            session.encryptionRecords().collect { records ->
+                context.recordConversation(ShareAccount(session.config.apiBaseUrl, session.config.userId), room,
+                    if (room.text("channel_name").startsWith("dm:group:", ignoreCase = true)) session.groupShortcutTitle(channelId)
+                    else conversationTitle, hidden = session.hideConversation(channelId, records))
+            }
+        }
+    }
+}
+
+@Composable
+private fun rememberMessageNoticeReads(
+    session: Session, state: ConnectedScreenState, env: Environment, channelId: String?,
+    ready: Boolean, showFullCall: Boolean,
+): MessageNoticeReads? {
+    // Activity とバブルが同じ Session を使うため、描画しているウィンドウのフォーカスも確認する。
+    val windowFocused = androidx.compose.ui.platform.LocalWindowInfo.current.isWindowFocused
+    return if (windowFocused && channelId != null && ready &&
+        env.online && env.visible && env.focused && !showFullCall && state.overlay == null &&
+        state.mediaPreview == null && state.forwardingId == null && state.confirmingEncryptDm == null) {
+        val rows by session.repo.notifications.connectionRows.collectChannelState()
+        val federated = session.activityPubNotifications.items
+        remember(session, channelId, rows, federated) {
+            rows?.let {
+                MessageNoticeReads(messageNoticeIds(it, federated, session.config.userId, channelId),
+                    session.notificationInbox::viewedIds)
+            }
+        }
+    } else null
+}
+
+@Composable
+private fun translationAvailable(session: Session, channelId: String): Boolean {
+    val records by remember(session) { session.encryptionRecords() }.collectAsState(session.currentEncryptionRecords)
+    val synced by session.repo.channels.connectionRows.collectAsState()
+    val ciphertext by session.repo.linkedMessages.channelsWithCiphertext.collectAsState()
+    return records == EncryptionRecords.Loaded && synced != null && channelId !in ciphertext &&
+        session.translations.available(channelId)
+}
+
+@Composable
+private fun rememberNotificationOptions(
+    session: Session,
+    platform: AndroidPlatform,
+    manager: android.app.NotificationManager,
+    settingsVersion: Int,
+): List<SettingsEntry.Destination> {
+    // 行は表示言語で訳して持つので、アプリ内で言語を変えたら作り直す。
+    return remember(settingsVersion, manager, platform.env.locale) {
+        listOf(SettingsEntry.Destination("os-notifications", session.t("android.settings.appNotifications"), if (manager.areNotificationsEnabled()) session.t("android.settings.allowed") else session.t("android.settings.stopped"))) +
+            manager.notificationChannels.filterNot { it.id == "sample" }.map { channel ->
+                // Android に登録した名前は端末の言語なので、既知の通知チャンネルはアプリの辞書で引く。
+                SettingsEntry.Destination("os-channel/" + channel.id,
+                    notificationChannelLabelKey(channel.id)?.let { session.t(it) } ?: channel.name.toString(),
+                    if (channel.importance == android.app.NotificationManager.IMPORTANCE_NONE) session.t("android.settings.stopped") else session.t("android.settings.enabled"))
+            }
+    }
+}
+
+@Composable
 internal fun ConnectedScreens(
     session: Session,
     platform: AndroidPlatform,
@@ -94,16 +163,7 @@ internal fun ConnectedScreens(
 ) {
     val activityContext = androidx.compose.ui.platform.LocalContext.current
     val manager = remember(activityContext) { activityContext.getSystemService(android.app.NotificationManager::class.java) }
-    // 行は表示言語で訳して持つので、アプリ内で言語を変えたら作り直す。
-    val notificationOptions = remember(settingsVersion, manager, platform.env.locale) {
-        listOf(SettingsEntry.Destination("os-notifications", session.t("android.settings.appNotifications"), if (manager.areNotificationsEnabled()) session.t("android.settings.allowed") else session.t("android.settings.stopped"))) +
-            manager.notificationChannels.filterNot { it.id == "sample" }.map { channel ->
-                // Android に登録した名前は端末の言語なので、既知の通知チャンネルはアプリの辞書で引く。
-                SettingsEntry.Destination("os-channel/" + channel.id,
-                    notificationChannelLabelKey(channel.id)?.let { session.t(it) } ?: channel.name.toString(),
-                    if (channel.importance == android.app.NotificationManager.IMPORTANCE_NONE) session.t("android.settings.stopped") else session.t("android.settings.enabled"))
-            }
-    }
+    val notificationOptions = rememberNotificationOptions(session, platform, manager, settingsVersion)
     val fullScreenAllowed = remember(settingsVersion, manager) {
         if (android.os.Build.VERSION.SDK_INT >= 34) manager.canUseFullScreenIntent() else null
     }
@@ -256,6 +316,9 @@ internal fun ConnectedScreens(
     // 暗号ストアが変わったら（解錠、鍵の受信、鍵バックアップの取り込み）、表示中の行を復号し直す。
     val encryption = platform.messageEncryption
     val cryptoChanges by (encryption?.changes ?: remember { kotlinx.coroutines.flow.MutableStateFlow(0L) }).collectAsState()
+    val canTranslate = channelId != null && platform.messageTranslationEnabled && env.visible && env.online &&
+        !encrypted && translationAvailable(session, channelId)
+    val detector = remember(session) { TranslationDetector() }
     fun entry(row: Row, decrypted: DecryptedBody?): TimelineItem {
         val data = if (decrypted != null) JsonObject(row + ("content" to JsonPrimitive(decrypted.body.orEmpty()))) else row
         val item = state.entry(data, usersById,
@@ -264,6 +327,14 @@ internal fun ConnectedScreens(
         val allowlist = decrypted?.mentions?.let { zoo.allowedMentionNames(it, usersById) }
         val entry = encryptedEntry(item, row, decrypted, encrypted, session::t)
         return entry.copy(
+            translation = if (canTranslate && decrypted == null && row.text("channel_id") == channelId &&
+                !row.present("epoch") && !row.present("ciphertext") && !entry.richContent.hidesBody && entry.body.isNotBlank()) {
+                val target = translationTarget(env.locale)
+                MessageTranslation(row.text("updated_at"), target, suggest = {
+                    row.text("user_id") != session.config.userId && !translationTooLong(entry.body) &&
+                        detector.suggest(entry.id, entry.body, target)
+                }, load = { session.translations.message(row, target) })
+            } else null,
             canForward = channel != null && forwardChannelAvailable(channel, encrypted) &&
                 !row.present("ciphertext") && !row.present("epoch") && !row.present("deleted_at"),
             allowedMentions = allowlist,
@@ -323,7 +394,7 @@ internal fun ConnectedScreens(
         }
     }
     LaunchedEffect(state, rows) { state.forgetSearchPreviews(rows) }
-    val messageEntries = remember(displayedOrder, usersById, encrypted, channel, canPost, decryptedEntries, session.workspaceEmojis, env.locale) {
+    val messageEntries = remember(displayedOrder, usersById, encrypted, channel, canPost, canTranslate, decryptedEntries, session.workspaceEmojis, env.locale) {
         displayedOrder.map { row ->
             val decrypted = if (row.present("ciphertext"))
                 decryptedEntries[row] ?: DecryptedBody(notice = "common.loading")
@@ -894,19 +965,7 @@ internal fun ConnectedScreens(
             else -> channel.text("channel_name")
         }
     }
-    LaunchedEffect(session, channelId, member, conversationTitle, channel?.flag("is_nsfw"), encrypted) {
-        if (channelId == null || !member || android.os.Build.VERSION.SDK_INT < 30) return@LaunchedEffect
-        val (rooms, members) = combine(session.repo.channels.connectionRows, session.repo.members.connectionRows, ::Pair)
-            .first { (rooms, members) -> rooms != null && members != null }
-        val room = rooms.orEmpty().find { it.text("id") == channelId } ?: return@LaunchedEffect
-        if (room == channel && shareChannelAvailable(room, members.orEmpty(), session.config.userId)) {
-            session.encryptionRecords().collect { records ->
-                context.recordConversation(ShareAccount(session.config.apiBaseUrl, session.config.userId), room,
-                    if (room.text("channel_name").startsWith("dm:group:", ignoreCase = true)) session.groupShortcutTitle(channelId)
-                    else conversationTitle, hidden = session.hideConversation(channelId, records))
-            }
-        }
-    }
+    RecordConversationShortcut(context, session, channelId, channel, member, conversationTitle, encrypted)
     fun homeScreen() = AndroidScreen.Home(state.withOutgoing("/home", posts, newestFirst = true), state.home.timeline, state.home.canLoadOlder,
             newNoteCount = state.home.newNoteCount, loadingNewNotes = state.home.loadingNewNotes,
             newNotesError = state.home.newNotesError, loadFailed = state.home.error || state.home.olderError, online = env.online, openZap = { zap.open() })
@@ -931,6 +990,8 @@ internal fun ConnectedScreens(
             else -> null
         }
     }
+    val noticeReads = rememberMessageNoticeReads(session, state, env, channelId,
+        ready = member && initialMessageSyncReady && !messageSyncFailed, showFullCall = showFullCall)
     val screen = when {
         showFullCall -> checkNotNull(callScreen)
         state.overlay == "people" -> AndroidScreen.Directory(session.t("home.userSearch"), state.query, parent = TopPage.Home, results =
@@ -1109,12 +1170,13 @@ internal fun ConnectedScreens(
             state.withOutgoing("$channelId:$currentThread", thread.drop(1)),
             state.input("$channelId:$currentThread", canReplyInThread,
                 rememberMentionCandidates(users, channelMembers),
-                sensitiveChannel = channel.flag("is_nsfw"), notices = recipientLines, typing = typingLine), threadFocus,
+                sensitiveChannel = channel.flag("is_nsfw"), notices = recipientLines, typing = typingLine, canTranslate = canTranslate), threadFocus,
             focusRequest = focusRequest.takeIf { threadFocus != null },
             historicalWindow = viewingHistory != null,
             lockedTitle = channel.isDmChannel() && encrypted,
             loadEarlierHistory = loadEarlierHistory,
             loadLaterHistory = loadLaterHistory,
+            noticeReads = noticeReads,
             headerAction = threadHeaderAction,
             archivedBadge = threadArchived && threadHeaderAction == null,
             loadOlder = viewingHistory == null && pageStates[PageScope.Replies(currentThread.orEmpty())]?.let { it.hasOlder && !it.loading } == true,
@@ -1126,7 +1188,7 @@ internal fun ConnectedScreens(
         channel != null -> AndroidScreen.Conversation(channelId.orEmpty(), conversationTitle, channel.text("description"),
             conversationMessages, if (viewingUnreadWindow) InputState() else state.input(channelId.orEmpty(), canPost,
                 rememberMentionCandidates(users, channelMembers),
-                sensitiveChannel = channel.flag("is_nsfw"), notices = recipientLines, typing = typingLine),
+                sensitiveChannel = channel.flag("is_nsfw"), notices = recipientLines, typing = typingLine, canTranslate = canTranslate),
             lockedTitle = channel.isDmChannel() && encrypted,
             canCall = navigation.conversation == null && !channel.present("archive_at") && env.online && call == null && !encrypted &&
                 (!channel.isDmChannel() || member),
@@ -1159,6 +1221,7 @@ internal fun ConnectedScreens(
                 }
             } else null,
             onUnreadPositioned = onUnreadPositioned.takeIf { viewingHistory == null && !viewingUnreadWindow && env.online && shouldSettleUnread && currentReadPosition != null },
+            noticeReads = noticeReads,
             onReadThrough = onReadThrough.takeIf {
                 !viewingUnreadWindow && (historyReadContinuous || viewingHistory == null && unreadPositioned)
             },

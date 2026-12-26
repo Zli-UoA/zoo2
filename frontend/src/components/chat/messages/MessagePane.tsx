@@ -1395,6 +1395,7 @@ export function MessagePane({
             ) : null}
 
             <MessageList
+              canReadNotifications={canWrite && isMember && !messagesQuery.isSyncError}
               targetMessageId={targetMessageId}
               key={`${visit.key}:${dismissedHistory === visit}`}
               channelId={channelId}
@@ -1542,6 +1543,14 @@ export function MessagePane({
 
           {threadPaneRoot ? (
             <ThreadPane
+              canReadNotifications={
+                canWrite &&
+                isMember &&
+                threadQuery.networkSynced &&
+                !threadQuery.isSyncError &&
+                !messagesQuery.isInitialSyncLoading &&
+                !messagesQuery.isSyncError
+              }
               id={threadPaneId}
               widthPx={threadWidthPx}
               commands={commandSuggestions.commands}
@@ -1558,7 +1567,7 @@ export function MessagePane({
               readOnly={readOnly || !threadRoot}
               rootDeleted={!threadRoot}
               isArchived={threadIsArchived}
-              isMember={!readOnly && isMember}
+              isMember={isMember}
               isOffline={!isOnline}
               typingUsers={threadTyping.users}
               onTyping={threadTyping.onTyping}

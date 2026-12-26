@@ -4,6 +4,19 @@ import kotlin.test.*
 import zoo.*
 
 class NotificationInboxTest {
+    @Test fun messageReadsKeepRepliesSeparateAndIncludeOnlyMatchingUnreadMirrors() {
+        fun notice(id: String, message: String, kind: String, channel: String = "c") =
+            obj("id" to id, "user_id" to "me", "actor_id" to "alice", "channel_id" to channel,
+                "message_id" to message, "notification_type" to kind, "is_read" to false)
+        val rows = listOf(notice("reaction", "m", "reaction"), notice("reply", "child", "reply"),
+            notice("foreign", "m", "mention", "other"), notice("call", "m", "missed_call"),
+            notice("follow", "m", "follow_request"))
+        val mirror = obj("id" to "mirror", "actor_id" to "local:alice", "post_id" to "m",
+            "kind" to "like", "is_read" to false)
+        assertEquals(mapOf("m" to setOf("reaction", "mirror"), "child" to setOf("reply")),
+            messageNoticeIds(rows, listOf(mirror), "me", "c"))
+    }
+
     @Test fun countsOnlyUnreadMentionNotificationsForEachChannel() {
         fun notice(channel: String, type: String = "mention", read: Boolean = false) =
             obj("channel_id" to channel, "notification_type" to type, "is_read" to read)

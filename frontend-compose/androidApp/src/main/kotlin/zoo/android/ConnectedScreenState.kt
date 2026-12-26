@@ -697,6 +697,12 @@ internal class ConnectedScreenState(
      */
     private val draftVersions = mutableMapOf<String, Long>()
     // snapshotFlow also reads drafts. Invalidate the plain cache without writing Compose state during a read.
+    // 送信後の打ち直しや A→B→A の編集も、翻訳を始めたときとは別の下書きとして扱う。
+    private val draftRevisions = mutableMapOf<String, Long>()
+    private fun advanceDraft(key: String) {
+        draftRevisions[key] = (draftRevisions[key] ?: 0L) + 1
+    }
+
     private val invalidatedDrafts = mutableSetOf<String>()
     private fun draft(key: String): InputState {
         val version = platform.draftVersion(key)
@@ -705,6 +711,7 @@ internal class ConnectedScreenState(
             recoveredSends.remove(key)
             draftSources.remove(key)
             invalidatedDrafts.add(key)
+            advanceDraft(key)
         }
         val local = drafts[key]
         if (local != null && key !in invalidatedDrafts) return local
@@ -732,6 +739,7 @@ internal class ConnectedScreenState(
     private fun putDraft(key: String, value: InputState, persist: Boolean = true) {
         val previous = draft(key).text
         invalidatedDrafts.remove(key)
+        if (value.text != previous) advanceDraft(key)
         drafts[key] = value
         // 本文を変えたら（全部消したときも）、戻した送信の元の ID は使わない（後で同じ文面を別件として送ったときに、古い ID を
         // 使わない）。戻したときは、本文を入れたあとに元の ID を付け直す（[recoverPendingSend]）。
@@ -1500,15 +1508,41 @@ internal class ConnectedScreenState(
         }
     }
 
+    private fun draftTranslation(key: String, original: String): DraftTranslation {
+        val version = draftRevisions[key] ?: 0L
+        val channel = key.substringBefore(':')
+        val thread = key.substringAfter(':', "").ifBlank { null }
+        fun current() = navigation.visible && navigation.channelId == channel && navigation.thread == thread &&
+            draft(key).text == original && (draftRevisions[key] ?: 0L) == version && app.translations.available(channel)
+        fun replace(text: String) = putDraft(key, draft(key).copy(text = text, selection = TextRange(text.length)))
+        return DraftTranslation(key, version, translate = { target ->
+            val result = if (current()) app.translations.draft(channel, original, target) else null
+            when {
+                result == null -> null
+                !current() -> {
+                    app.toast = app.t("translation.errors.draftChanged")
+                    null
+                }
+                result == original -> null
+                else -> {
+                    replace(result)
+                    draftRevisions[key]
+                }
+            }
+        }, restore = { if (current()) replace(it) })
+    }
+
     fun input(
         key: String, canPost: Boolean, candidates: MentionCandidates? = null, sensitiveChannel: Boolean = false,
-        notices: List<String> = emptyList(), typing: String? = null,
+        notices: List<String> = emptyList(), typing: String? = null, canTranslate: Boolean = false,
     ): TimelineInput = object : TimelineInput {
         override val expanded by derivedStateOf { draft(key).expanded }
         override val lastSend by derivedStateOf { draft(key).lastSend }
 
         override fun current() = composerState(key, canPost, sensitiveChannel).copy(
             mentionCandidates = candidates, notices = notices, typing = typing,
+            draftKey = key,
+            translation = if (canTranslate) draftTranslation(key, draft(key).text) else null,
         )
     }
 
@@ -1893,6 +1927,11 @@ internal class ConnectedScreenState(
         platform.tabs.hiddenGroup(env.homeVisible) { app.t(it) },
         SettingsGroup(app.t("settings.interaction"), listOf(SettingsEntry.Toggle("swipe", app.t("settings.swipeReply"), env.swipeReply),
             SettingsEntry.Toggle("haptics", app.t("settings.operationHaptics"), env.operationHaptics))),
+        SettingsGroup(app.t("labs.tab"), listOf(
+            SettingsEntry.Information("labs-description", app.t("labs.description")),
+            SettingsEntry.Toggle("messageTranslation", app.t("labs.features.messageTranslation.name"),
+                platform.messageTranslationEnabled, app.t("labs.features.messageTranslation.description")),
+        )),
         SettingsGroup("Zoo", listOf(SettingsEntry.Destination("search-engine", app.t("search.engine"), app.searchEngine),
             SettingsEntry.Destination("notifications", app.t("notifications.title")),
             SettingsEntry.Destination("navigation-cache", app.t("androidNavigationCache.title"), cacheLimitLabel(platform.navigationCacheLimit)),
@@ -2149,7 +2188,8 @@ internal class ConnectedScreenState(
             AndroidUiAction.RetryNotifications -> app.activityPubNotifications.refresh()
             AndroidUiAction.LoadMoreNotifications -> app.activityPubNotifications.loadMore()
             is AndroidUiAction.ViewedNotification -> inbox.dispatch(action)
-            is AndroidUiAction.Toggle -> if (!toggleCallAudio(action)) interaction.dispatch(action)
+            is AndroidUiAction.Toggle -> if (action.id == "messageTranslation") platform.enableMessageTranslation(action.value)
+                else if (!toggleCallAudio(action)) interaction.dispatch(action)
             is AndroidUiAction.TextChanged -> when (screen) {
                 is AndroidScreen.EditEntry -> editDraft = action.text
                 is AndroidScreen.NewPost -> postDraft = action.text
