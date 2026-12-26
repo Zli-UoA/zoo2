@@ -126,6 +126,16 @@ class ConversationBubblesTest {
         assertNotNull(latest.notification.bubbleMetadata)
     }
 
+    @Test fun recreationCancelsObservationWithoutClosingTheBubble() = kotlinx.coroutines.test.runTest {
+        var finished = false
+        assertFailsWith<kotlinx.coroutines.CancellationException> {
+            observeBubbleSession({ finished = true }) { throw kotlinx.coroutines.CancellationException() }
+        }
+        assertFalse(finished)
+        observeBubbleSession({ finished = true }) { error("restore failed") }
+        assertTrue(finished)
+    }
+
     @Test fun onlyActualBubblesSurviveReadCleanup() {
         val target = send("general")
         val notice = manager.activeNotifications.single()

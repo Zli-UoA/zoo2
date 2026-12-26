@@ -45,9 +45,9 @@ class BubbleActivity : ConversationHostActivity() {
             val systemDark = isSystemInDarkTheme()
             var ready by remember { mutableStateOf<RunningSession?>(null) }
             LaunchedEffect(target) {
-                try {
-                    val running = sessions.restore().second.await() ?: return@LaunchedEffect
-                    if (ConversationTarget.from(this@BubbleActivity, intent) != target) return@LaunchedEffect
+                observeBubbleSession(::finish) {
+                    val running = sessions.restore().second.await() ?: return@observeBubbleSession finish()
+                    if (ConversationTarget.from(this@BubbleActivity, intent) != target) return@observeBubbleSession finish()
                     val repo = running.session.repo
                     combine(repo.channels.connectionRows, repo.members.connectionRows, sessions.active) { channels, members, active ->
                         when {
@@ -63,10 +63,6 @@ class BubbleActivity : ConversationHostActivity() {
                             finish()
                         } else if (joined == true) ready = running
                     }
-                } catch (_: Exception) {
-                    // A failed or superseded restore must never open a login form in a bubble.
-                } finally {
-                    finish()
                 }
             }
             val current = ready
@@ -104,5 +100,16 @@ class BubbleActivity : ConversationHostActivity() {
         cancelFileRequests()
         detach?.invoke()
         super.onDestroy()
+    }
+}
+
+internal suspend fun observeBubbleSession(finish: () -> Unit, observe: suspend () -> Unit) {
+    try {
+        observe()
+    } catch (cancelled: CancellationException) {
+        // Configuration changes dispose the composition while the bubble stays open.
+        throw cancelled
+    } catch (_: Exception) {
+        finish()
     }
 }
