@@ -52,7 +52,7 @@ class AdminSettingsTest {
             "GET /api/home/settings" -> """{"can_manage":true,"ltl_channel_pattern":"^public-.*$"}"""
             "GET /api/integrations/status" -> """[{"id":"slack","name":"Slack","enabled":true,"configured":true,"worker_mode":"dedicated","queue":{"due":2,"capped":false}}]"""
             "GET /api/admin/slack-imports" -> """{"imports":[{"id":"archive","file_name":"workspace.zip","status":"ready","created_at":"2026-12-01","analysis":{"user_count":2,"channels":[{"slack_channel_id":"C1","name":"dev","suggested_name":"dev","message_count":15,"members":2}]}}]}"""
-            "GET /api/apps" -> """[{"id":"calendar","name":"Calendar","status":"pending","description":"予定を通知します","can_manage":true,"revision":7,"manifest":{"scopes":["messages:write.unjoined"]}}]"""
+            "GET /api/apps" -> """[{"id":"calendar","name":"Calendar","status":"pending","description":"予定を通知します","can_manage":true,"revision":7,"manifest":{"transport":"http","event_url":"https://calendar.test/events","redirect_uris":["https://calendar.test/auth","https://calendar.test/mobile"],"scopes":["messages:write.unjoined"]}}]"""
             "POST /api/apps/calendar/actions/install" -> {
                 assertEquals("""{"revision":7}""", request.body.toByteArray().decodeToString())
                 "{}"
@@ -202,7 +202,13 @@ class AdminSettingsTest {
             assertNull(next.failure, entry.id)
             for (night in listOf(false, true)) {
                 ui.runOnIdle { model = next; dark = night }
-                if (entry == AdminPage.Apps) ui.onNodeWithText("Calendar").performClick()
+                if (entry == AdminPage.Apps) {
+                    ui.onNodeWithText("Calendar").performClick()
+                    ui.onNodeWithText(app.t("apps.transport") + " · http").assertExists()
+                    for (path in listOf("events", "auth", "mobile")) {
+                        ui.onNodeWithText("https://calendar.test/$path").assertExists()
+                    }
+                }
                 ui.onNodeWithText(app.t("settings.scopeWorkspace")).assertIsDisplayed()
                 capture(entry.id + if (night) "-dark" else "-light")
                 if (entry == AdminPage.Slack) {

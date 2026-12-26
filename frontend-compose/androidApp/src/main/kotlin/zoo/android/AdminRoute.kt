@@ -235,6 +235,16 @@ private fun AppApproval(model: AdminSettings, colors: AndroidColors, apps: List<
                 val manifest = selected.nested("manifest")
                 val scopes = manifest.array("scopes").map { it.jsonPrimitive.content }
                 Text(selected.text("description"), color = colors.foreground)
+                Text(app.t("apps.transport") + " · " + manifest.text("transport"), color = colors.foreground)
+                if (manifest.present("event_url")) {
+                    Text(app.t("apps.eventEndpoint"), color = colors.secondary)
+                    Text(manifest.text("event_url"), color = colors.foreground)
+                }
+                val redirects = manifest.array("redirect_uris")
+                if (redirects.isNotEmpty()) {
+                    Text(app.t("appConsole.permissions.redirectUris"), color = colors.secondary)
+                    redirects.forEach { Text(it.jsonPrimitive.content, color = colors.foreground) }
+                }
                 Text(scopes.joinToString(", "), color = colors.secondary)
                 if ("messages:read.addressed" in scopes) Text(app.t("appConsole.install.warning_addressed"), color = colors.secondary)
                 if ("messages:write.unjoined" in scopes) Text(app.t("appConsole.install.warning_unjoined"), color = colors.secondary)
