@@ -7,7 +7,7 @@ class UnreadOnlySectionsTest {
     @Test
     fun keepsOnlyUnreadConversationsInEverySection() {
         val sections = listOf(
-            ChannelSection("ピン留め", listOf(ChannelItem("ops", "運営", unread = true), ChannelItem("news", "お知らせ")),
+            ChannelSection("ピン留め", listOf(ChannelItem("ops", "運営", unreadMentions = 1), ChannelItem("news", "お知らせ")),
                 ChannelSectionKind.Pinned),
             ChannelSection("参加中", listOf(ChannelItem("dev", "開発", unread = true), ChannelItem("chat", "雑談"))),
             ChannelSection("ダイレクトメッセージ", listOf(

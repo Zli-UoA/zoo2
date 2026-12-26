@@ -48,6 +48,7 @@ object AndroidControlSize {
     val metadataIcon = 12.dp
     val navigationHeight = 60.dp
     val navigationIndicatorHeight = 32.dp
+    val navigationBadgeOffset = 4.dp
     val textInset = 24.dp
     val textVerticalInset = 8.dp
     val entryCardVerticalInset = 4.dp

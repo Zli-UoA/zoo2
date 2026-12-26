@@ -119,6 +119,70 @@ class AndroidSamplesTest {
     }
 
     @Test
+    fun notificationBadgeStopsObservingWhileBottomNavigationIsHidden() {
+        val unread = kotlinx.coroutines.flow.MutableStateFlow(3)
+        var page by mutableStateOf<TopPage?>(TopPage.Home)
+        ui.setContent {
+            CompositionLocalProvider(LocalUnreadNotificationCount provides { unread.collectAsState().value }) {
+                AndroidShell(page, false, {}) {}
+            }
+        }
+        ui.onNodeWithContentDescription("未読通知 3 件").assertIsDisplayed()
+        ui.runOnIdle { page = null }
+        ui.runOnIdle {
+            assertEquals(0, unread.subscriptionCount.value)
+            unread.value = 5
+            page = TopPage.Home
+        }
+        ui.onNodeWithContentDescription("未読通知 5 件").assertIsDisplayed()
+    }
+
+    @Test
+    @Config(qualifiers = "ja-rJP-w320dp-h640dp-xhdpi")
+    fun bottomNavigationNotificationBadge() = captureNotificationBadge("bottom")
+
+    @Test
+    @Config(qualifiers = "ja-rJP-w600dp-h760dp-xhdpi")
+    fun railNavigationNotificationBadge() = captureNotificationBadge("rail")
+
+    private fun captureNotificationBadge(layout: String) {
+        var count by mutableStateOf(0)
+        var dark by mutableStateOf(false)
+        var largeText by mutableStateOf(false)
+        val home = AndroidScreen.Home(listOf(TimelineItem("post", "みずき", "今日の予定を共有しました。", "11:00")), timeline = "home")
+        ui.setContent {
+            val density = LocalDensity.current
+            CompositionLocalProvider(
+                LocalUnreadNotificationCount provides { count },
+                LocalDensity provides if (largeText) androidx.compose.ui.unit.Density(density.density, 1.8f) else density,
+            ) {
+                AndroidShell(TopPage.Home, dark, {}) { colors -> HomePage(home, colors, dispatch = {}) }
+            }
+        }
+        if (layout == "rail") ui.onNodeWithTag("navigation-rail").assertIsDisplayed()
+        else ui.onNodeWithTag("navigation-rail").assertDoesNotExist()
+        for (night in listOf(false, true)) {
+            ui.runOnIdle { dark = night }
+            for ((unread, text) in listOf(3 to "3", 99 to "99", 100 to "99+", 0 to "")) {
+                ui.runOnIdle { count = unread }
+                val tab = ui.onNodeWithText("通知").assertHasClickAction()
+                if (unread == 0) {
+                    tab.assert(SemanticsMatcher.keyNotDefined(SemanticsProperties.ContentDescription))
+                    ui.onNodeWithText("99+", useUnmergedTree = true).assertDoesNotExist()
+                } else {
+                    tab.assertContentDescriptionEquals("未読通知 $unread 件")
+                    ui.onNodeWithText(text, useUnmergedTree = true).assertIsDisplayed()
+                }
+                if (unread != 99) capture("navigation-$layout-$unread-${if (night) "dark" else "light"}")
+            }
+        }
+        if (layout == "bottom") {
+            ui.runOnIdle { largeText = true; count = 100 }
+            capture("navigation-bottom-100-large-dark")
+        }
+    }
+
+    @Test
     fun startupHomeShowsCachedPostsAndDispatchesActionsWithoutProgress() {
         var posts by mutableStateOf(emptyList<TimelineItem>())
         var dark by mutableStateOf(false)
@@ -141,7 +205,14 @@ class AndroidSamplesTest {
         ui.onAllNodesWithText("ホーム").onFirst().assertExists()
         ui.onNode(progress).assertDoesNotExist()
         ui.runOnIdle {
-            posts = listOf(TimelineItem("saved", "みずき", "前回の公開投稿", ""))
+            posts = listOf(TimelineItem(
+                "saved", "みずき", "前回の公開投稿", "",
+                canReact = true,
+                reactions = listOf(
+                    TimelineReaction("👏", "👏", "3", selected = false),
+                    TimelineReaction("⭐", "⭐", "2", selected = true),
+                ),
+            ))
         }
         ui.onNodeWithTag("timeline-entry-saved").assertIsDisplayed().assertHasClickAction()
         ui.onNodeWithContentDescription("新しい投稿").assertIsEnabled().performClick()

@@ -521,7 +521,7 @@ internal fun TimelineReactionChip(reaction: TimelineReaction, colors: AndroidCol
     Row(
         Modifier.alpha(if (reaction.canToggle) 1f else 0.55f).heightIn(min = 32.dp)
             .clip(ReactionShape)
-            .background(if (reaction.selected) colors.headerLight else colors.inputSurface)
+            .background(if (reaction.selected) colors.headerLight else colors.reactionUnselectedSurface)
             .border(1.dp, if (reaction.selected) colors.reactionSelectedBoundary else colors.inputBoundary, ReactionShape)
             .semantics { selected = reaction.selected }
             .clickable(enabled = reaction.canToggle, role = Role.Button, onClick = toggle).padding(horizontal = 10.dp, vertical = 4.dp),

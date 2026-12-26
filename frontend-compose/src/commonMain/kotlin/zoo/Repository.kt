@@ -6,7 +6,9 @@ import io.ktor.client.request.*
 import io.ktor.client.statement.*
 import io.ktor.http.*
 import io.ktor.client.plugins.timeout
+import io.ktor.utils.io.readRemaining
 import io.ktor.utils.io.readUTF8Line
+import kotlinx.io.readByteArray
 import kotlinx.coroutines.*
 import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.flow.*
@@ -150,6 +152,16 @@ class ZooApi(val config: Config, val platform: Platform, private val http: HttpC
             }
         if (response.status.value !in 200..299) throw ApiException(response.status.value)
     }
+
+    /** Content-Length がない場合も、プレビューの上限を超えた時点で読み込みを止める。 */
+    suspend fun getBytes(url: String, maxBytes: Long): ByteArray =
+        http.prepareGet(url).execute { response ->
+            if (response.status.value !in 200..299) throw ApiException(response.status.value)
+            require((response.contentLength() ?: 0) <= maxBytes)
+            response.bodyAsChannel().readRemaining(maxBytes + 1).readByteArray().also {
+                require(it.size <= maxBytes)
+            }
+        }
 
     /** 署名付きの URL（S3 の presign）から取得する。認証ヘッダーは付けない。 */
     suspend fun getBytes(url: String): ByteArray {
