@@ -5,7 +5,7 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.asStateFlow
 
 internal class RestoreProgress(var identity: PushBinding.Identity) {
-    val account = CompletableDeferred<ShareAccount?>()
+    val channels = CompletableDeferred<StartupChannels?>()
     val stages = mutableListOf(LoginStage.SavedSession)
     var offline = false
 }
@@ -69,7 +69,7 @@ internal class SharedSession<T : Any>(
             }
         }
         next.result.invokeOnCompletion { failure ->
-            if (failure != null) next.progress.account.completeExceptionally(failure)
+            if (failure != null) next.progress.channels.completeExceptionally(failure)
         }
         next.result.start()
         return next.progress to next.result

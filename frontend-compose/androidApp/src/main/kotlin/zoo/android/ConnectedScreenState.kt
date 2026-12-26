@@ -285,10 +285,10 @@ internal class ConnectedScreenState(
     var inputMenu by mutableStateOf<InputTool?>(null)
     var memberToRemove by mutableStateOf<SelectionItem?>(null)
     /** サーバーで確定したピン留め。起動直後は端末の控えを入れ、取得・書き込みの応答で上書きする。 */
-    private var confirmedPins by mutableStateOf(ChannelPinState(emptyList(), 0))
+    private var confirmedPins by mutableStateOf(platform.startupPins ?: ChannelPinState(emptyList(), 0))
     /** 控えでなく、サーバーの応答を採用したか。採用前は、控えより古い版の応答でも採用する。 */
     private var pinsFromServer = false
-    private var pinCacheRead = false
+    private var pinCacheRead = platform.startupPins != null
     /** 応答待ちのピン留め・解除。応答を待たずに一覧へ反映する。 */
     private var pendingPins by mutableStateOf<List<PendingPin>>(emptyList())
     private var pinOperationSeq = 0L
@@ -297,7 +297,7 @@ internal class ConnectedScreenState(
     /** 控えの保存を直列にする。古い版の保存が、新しい版の保存を追い越して上書きしないようにする。 */
     private val pinCacheLock = Mutex()
     /** 端末の控えに保存できた最後の状態。保存に失敗した状態は入れない（次の採用で保存し直す）。 */
-    private var persistedPins: ChannelPinState? = null
+    private var persistedPins: ChannelPinState? = platform.startupPins
     private val pins: List<String> get() = pinsWithPending(confirmedPins.ids, pendingPins)
     private data class DmSelection(val members: Set<String>, val encrypted: Boolean)
     private val pendingDms = mutableStateMapOf<DmSelection, Row>()

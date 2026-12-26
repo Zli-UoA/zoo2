@@ -25,6 +25,7 @@ internal class AndroidSessions(private val app: Application) {
     private val sessions = SharedSession<RunningSession>(scope, binding::identity) {
         it.close()
     }
+    private var startupChannels: StartupChannels? = null
     private var cacheAccount: ShareAccount? = null
     private var images: DecodedImageCache? = null
     private var logoutJob: Job? = null
@@ -70,6 +71,7 @@ internal class AndroidSessions(private val app: Application) {
 
     private fun release() {
         connectivity.unregisterNetworkCallback(networkCallback)
+        startupChannels = null
         if (logoutJob == null) sessions.clear()
         imagesFor(null)
     }
@@ -83,17 +85,33 @@ internal class AndroidSessions(private val app: Application) {
         return images
     }
 
+    private suspend fun channelsFor(account: ShareAccount?): StartupChannels? {
+        if (startupChannels?.folders?.account != account) {
+            val previous = startupChannels
+            startupChannels = null
+            if (previous != null) withContext(NonCancellable + Dispatchers.IO) { previous.folders.logout() }
+            startupChannels = account?.let { withContext(Dispatchers.IO) { StartupChannels(app, it) } }
+        }
+        return startupChannels
+    }
+
     suspend fun restore(navigation: NavigationHistory): Pair<RestoreProgress, Deferred<RunningSession?>> {
         logoutJob?.join()
         return sessions.acquire { attempt ->
             val saved = withContext(Dispatchers.IO) { loginStore.load() }
             val account = saved?.userId?.takeIf { it.isNotBlank() }?.let { ShareAccount(saved.connection.base, it) }
             val bitmaps = imagesFor(account)
-            attempt.account.complete(account)
+            attempt.channels.complete(channelsFor(account))
             when {
                 saved == null -> { binding.forgetAll(); null }
                 connectivity.activeInternetNetwork() == null -> { attempt.offline = true; null }
-                else -> openSession(attempt, saved.connection, saved, navigation, { attempt.stages.add(it) }, bitmaps)
+                else -> try {
+                    openSession(attempt, saved.connection, saved, navigation, { attempt.stages.add(it) }, bitmaps)
+                } catch (failure: Exception) {
+                    // A rejected refresh or account mismatch can remove the saved login before publication.
+                    if (failure !is CancellationException && !loginStore.hasSession) channelsFor(null)
+                    throw failure
+                }
             }
         }
     }
@@ -105,14 +123,14 @@ internal class AndroidSessions(private val app: Application) {
         stage: (LoginStage) -> Unit,
         authorize: suspend (HttpClient, OidcNetworkRoutes) -> BrowserAuthorization,
     ): RunningSession {
+        logoutJob?.join()
         val result = sessions.login(expectedGeneration, reset = {
             loginStore.clear()
             binding.forgetAll()
             imagesFor(null)
         }) { attempt ->
-            openSession(attempt, connection, null, navigation, stage, null, authorize).also {
-                attempt.account.complete(ShareAccount(connection.base, it.session.config.userId))
-            }
+            channelsFor(null)
+            openSession(attempt, connection, null, navigation, stage, null, authorize)
         }
         try {
             return checkNotNull(result.await())
@@ -127,8 +145,17 @@ internal class AndroidSessions(private val app: Application) {
             val running = sessions.current
             if (running == null && !loginStore.hasSession) binding.forgetAll()
             if (running == null || running.auth !== auth || logoutJob != null) return@launch
+            startupChannels = null
             running.notifications.close()
             running.push.forget()
+            logoutJob = scope.launch(start = CoroutineStart.LAZY) {
+                try {
+                    withContext(Dispatchers.IO) { running.platform.folders.logout() }
+                } finally {
+                    logoutJob = null
+                }
+            }
+            logoutJob?.start()
             running.ended.complete(SessionEnd(expired = true))
             sessions.clear()
             imagesFor(null)
@@ -145,6 +172,7 @@ internal class AndroidSessions(private val app: Application) {
             } catch (failure: LoginFailure) {
                 error = failure
             } finally {
+                startupChannels = null
                 running.ended.complete(SessionEnd(failure = error))
                 sessions.clear()
                 imagesFor(null)
@@ -216,16 +244,19 @@ internal class AndroidSessions(private val app: Application) {
             currentCoroutineContext().ensureActive()
             if (binding.identity() != attempt.identity) throw CancellationException("Login binding changed")
             stage(LoginStage.Session)
+            val initial = checkNotNull(channelsFor(ShareAccount(connection.base, actualUserId)))
+            attempt.channels.complete(initial)
             val lifetime = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
             val platform = AndroidPlatform(
                 app, http, auth, connection.base, userId, { logout(auth) }, screens, navigation,
+                folders = initial.folders, startupPins = initial.saved.pins,
             )
             platform.visible(screens.visible)
             val config = Config(
                 connection.base, "/api/shapes", me.text("id"), me.flag("is_admin"),
                 assetsBaseUrl = connection.base,
             )
-            val session = Session(Repository(config, platform, http, lifetime), lifetime, platform.env,
+            val session = Session(initial.repository(config, platform, http, lifetime), lifetime, platform.env,
                 restoredImages)
             session.setNavigationCacheLimit(platform.navigationCacheLimit)
             lifetime.launch {
@@ -304,12 +335,11 @@ internal class RunningSession(
     val push: AndroidPushRegistration,
     val phone: AndroidPhoneHost,
 ) {
-    val registry = ThemeTopicRegistry(session, platform, shapeReconnects)
+    val registry = ThemeTopicRegistry(scope, session.api, platform.folders, shapeReconnects)
     val ended = CompletableDeferred<SessionEnd>()
     private var network = connectivity.activeInternetNetwork()
 
     init {
-        scope.launch { registry.loadCachedThemeTopics() }
         scope.launch {
             recheckDefaultNetworkWhileOffline(snapshotFlow { platform.env.visible && !platform.env.online }) {
                 updateNetworkStatus()

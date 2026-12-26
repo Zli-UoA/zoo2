@@ -1,64 +1,39 @@
 package zoo.android
 
-import androidx.compose.runtime.*
+import androidx.compose.runtime.MutableState
 import kotlinx.coroutines.*
-import kotlinx.coroutines.flow.*
-import zoo.Session
-import zoo.json
-import zoo.android.ui.*
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.collectLatest
+import zoo.ZooApi
 
-@OptIn(ExperimentalCoroutinesApi::class)
+/** 再接続はセッションごとに一度だけ処理する。no-store の一覧は応答時の画面だけに渡す。 */
 internal class ThemeTopicRegistry(
-    private val app: Session,
-    private val platform: AndroidPlatform,
-    reconnects: StateFlow<Long>,
+    private val scope: CoroutineScope,
+    private val api: ZooApi,
+    private val folders: AccountFolders,
+    private val reconnects: StateFlow<Long>,
 ) {
-    private var cachedTopics by mutableStateOf<List<ThemeTopic>?>(null)
-    val themeTopics get() = serverTopics.value ?: cachedTopics
+    private val windows = mutableSetOf<MutableState<TopicRegistry?>>()
+    private var refresh: Job? = null
 
-    private var themeTopicCacheWrite: Job? = null
-    private val themeTopicCacheKey get() = themeTopicCacheKey(app.config.apiBaseUrl, app.config.userId)
-
-    /** 前回取得したテーマトピックを、取得を待たずに出す（Web の控えと同じ）。オフラインの起動でもフォルダに分ける。 */
-    suspend fun loadCachedThemeTopics() {
-        val cached = try {
-            platform.readCache(themeTopicCacheKey)
-        } catch (cancelled: CancellationException) {
-            throw cancelled
-        } catch (_: Exception) {
-            null
-        } ?: return
-        val topics = try { themeTopicsFrom(json.parseToJsonElement(cached)) } catch (_: Exception) { null } ?: return
-        cachedTopics = topics
-    }
-
-    // One collector per session, even when multiple windows are visible.
-    val serverTopics: StateFlow<List<ThemeTopic>?> = reconnects
-        .mapLatest {
-            try {
-                themeTopicsFrom(app.api.request("/api/workspace/theme-topics"))
-            } catch (cancelled: CancellationException) {
-                throw cancelled
-            } catch (_: Exception) {
-                null // Keep the last successful response, including an empty list.
+    suspend fun observe(transient: MutableState<TopicRegistry?>) {
+        windows.add(transient)
+        if (windows.size == 1) {
+            refresh = scope.launch {
+                reconnects.collectLatest {
+                    folders.registry.refresh(api) { display ->
+                        windows.forEach { it.value = display }
+                    }
+                }
             }
         }
-        .filterNotNull()
-        .distinctUntilChanged()
-        .onEach(::writeCache)
-        .stateIn(app.scope, SharingStarted.WhileSubscribed(), null)
-
-    private fun writeCache(topics: List<ThemeTopic>) {
-        // 控えの書き込みは取得と切り離し、再接続による次の取得を待たせない。書き込みは届いた順に行う。
-        val previous = themeTopicCacheWrite
-        themeTopicCacheWrite = app.scope.launch {
-            previous?.join()
-            try {
-                platform.writeCache(themeTopicCacheKey, encodeThemeTopics(topics))
-            } catch (cancelled: CancellationException) {
-                throw cancelled
-            } catch (_: Exception) {
-                // Keep the registry for this session if the disk cache is unavailable.
+        try {
+            awaitCancellation()
+        } finally {
+            windows.remove(transient)
+            if (windows.isEmpty()) {
+                refresh?.cancel()
+                refresh = null
             }
         }
     }

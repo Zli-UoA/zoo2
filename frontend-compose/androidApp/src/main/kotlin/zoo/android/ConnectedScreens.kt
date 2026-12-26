@@ -108,7 +108,6 @@ internal fun ConnectedScreens(
         homeScroll.open(homeAccountKey, homeTimeline)
     }
     val pageState = key(session.config.apiBaseUrl, session.config.userId) { rememberSaveableStateHolder() }
-    val themeTopicFolderState = remember(platform) { platform.loadThemeTopicFolderState() }
     DisposableEffect(state) { onDispose { state.close() } }
     LaunchedEffect(state, notificationNavigation) {
         if (notificationNavigation != 0) state.openedFromNotification()
@@ -118,9 +117,11 @@ internal fun ConnectedScreens(
     val linkLists = rememberChannelLinkLists(session, state::workspaceEmojiIndex, state::setLinkEmojiDemand)
     val channelLinks = rememberChannelLinks(session, linkLists, openChannelLink)
     val env = platform.env
-    // 前回のテーマトピックを端末の控えから先に出し、取得を待たずにフォルダに分ける。
-    val liveTopics = if (env.online && env.visible) registry.serverTopics.collectAsState().value else null
-    val themeTopics = liveTopics ?: registry.themeTopics ?: savedHomeDisplay?.themeTopics.orEmpty()
+    val transientTopics = remember(registry) { mutableStateOf<TopicRegistry?>(null) }
+    val themeTopics = platform.folders.registry.value?.topics ?: transientTopics.value?.topics.orEmpty()
+    LaunchedEffect(registry, env.online, env.visible) {
+        if (env.online && env.visible) registry.observe(transientTopics)
+    }
     val forwardedMessage = rememberForwardedMessages(session, state.forwardedMessages, linkLists, env.visible && env.online, openChannelLink)
     val channels by session.repo.channels.rows.collectAsState()
     val users by session.repo.users.rows.collectAsState()
@@ -862,8 +863,10 @@ internal fun ConnectedScreens(
     // スレッドは既定で通常入力欄を出し、返信送信で自動参加・アーカイブ自動再Openを行う（親が削除済み・投稿権限なし/管理者のみ投稿の非管理者は不可）。
     val canReplyInThread = threadCanReopen
     // チャンネル一覧は、チャンネル・メンバー・未読・ピン・スレッドが変わったときだけ作り直す（下書きの入力では作り直さない）。
-    val channelSections by remember(state, channels, usersById, memberships) {
-        derivedStateOf { state.channelSections(channels, usersById, memberships, includeSelfDmRow = true) }
+    val listedChannels by session.repo.channels.channelListRows.collectAsState()
+    val listedMembers by session.repo.members.channelListRows.collectAsState()
+    val channelSections by remember(state, listedChannels, usersById, listedMembers) {
+        derivedStateOf { state.channelSections(listedChannels, usersById, listedMembers, includeSelfDmRow = true) }
     }
     // DM の見出しは内部の名前（dm:…）ではなく、一覧と同じ表示名（相手の名前、セルフ DM は「<名前>（自分）」）にする。
     // 作成直後で一覧にまだ届いていないセルフ DM も、一覧と同じ表示名にする。
@@ -1394,7 +1397,7 @@ internal fun ConnectedScreens(
                         unreadOnlyChannels = unreadOnlyChannels,
                         dispatch = dispatch,
                         language = env.locale, interaction = state.interaction.snapshot(), pageState = pageState, sidebar = sidebar,
-                        themeTopicFolderState = themeTopicFolderState,
+                        themeTopicFolderState = platform.folders.expansion,
                         homeScroll = homeTimeline to homeListScroll,
                         homeHeader = homeScroll.header(homeAccountKey, homeTimeline),
                         remoteAudioLevel = { phone.remoteAudioLevel },

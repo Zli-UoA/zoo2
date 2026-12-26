@@ -328,7 +328,8 @@ class MainActivity : ComponentActivity() {
         var restoreError by remember { mutableStateOf("") }
         var restoreDiagnostics by remember { mutableStateOf("") }
         var savedHomeDisplay by remember { mutableStateOf<SavedHomeDisplay?>(null) }
-        var startupAccount by remember { mutableStateOf<ShareAccount?>(null) }
+        var startupChannels by remember { mutableStateOf<StartupChannels?>(null) }
+        val startupAccount by remember { derivedStateOf { startupChannels?.folders?.account } }
         val startupActions = remember(startupAccount) { mutableStateListOf<StartupAction>() }
         val cachedLinkPreviews = remember(startupAccount) { mutableStateMapOf<String, PreviewData?>() }
         val restoreLinkPreview = remember(startupAccount) {
@@ -475,7 +476,7 @@ class MainActivity : ComponentActivity() {
             screen.reauth = null
             screen.passkey = null
             savedHomeDisplay = null
-            startupAccount = null
+            startupChannels = null
             restoredImages = null
             navigation.reset(topPage(navigation.current.path).path())
             homeScroll.clear()
@@ -522,13 +523,14 @@ class MainActivity : ComponentActivity() {
             try {
                 val (attempt, result) = sessions.restore(navigation)
                 stages = attempt.stages
-                val account = attempt.account.await()
+                val channels = attempt.channels.await()
+                val account = channels?.folders?.account
                 if (startupAccount != account) {
                     restoredImages = sessions.imagesFor(account)
                     savedHomeDisplay = null
                     if (startupAccount != null) navigation.reset(topPage(navigation.current.path).path())
                 }
-                startupAccount = account
+                startupChannels = channels
                 restoreSavedHome(account)
                 val running = result.await()
                 if (running != null) {
@@ -555,7 +557,7 @@ class MainActivity : ComponentActivity() {
                 if (!canRestore) {
                     notifyCurrentUnsentMessages()
                     savedHomeDisplay = null
-                    startupAccount = null
+                    startupChannels = null
                     restoredImages = null
                     navigation.reset(topPage(navigation.current.path).path())
                     homeScroll.clear()
@@ -696,7 +698,7 @@ class MainActivity : ComponentActivity() {
                 restoreLinkPreview = restoreLinkPreview,
                 error = restoreError,
                 homeScroll = homeScroll,
-                startupAccount = startupAccount,
+                startupChannels = startupChannels,
                 restoredImages = restoredImages,
                 retry = if (canRestore && !restoring) ({
                     if (!restoring) {
@@ -712,7 +714,7 @@ class MainActivity : ComponentActivity() {
                     restoreDiagnostics = ""
                     notifyUnsentStartupMessages()
                     savedHomeDisplay = null
-                    startupAccount = null
+                    startupChannels = null
                     restoredImages = null
                     navigation.reset(topPage(navigation.current.path).path())
                     homeScroll.clear()
