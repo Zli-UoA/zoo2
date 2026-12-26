@@ -46,6 +46,13 @@ class MainActivityAppLinkTest {
             controller.newIntent(next)
             assertNull(activity.shared)
             kotlin.test.assertTrue(waiting.isCancelled)
+
+            controller.newIntent(Intent(Intent.ACTION_SEND).putExtra(Intent.EXTRA_TEXT, "選び直す")
+                .putExtra(Intent.EXTRA_SHORTCUT_ID, target.id))
+            val retry = assertNotNull(activity.shared)
+            retry.openDirect { /* Verification ended without consuming the share. */ }
+            controller.newIntent(next)
+            assertEquals(retry, activity.shared)
         }
         controller.destroy()
     }

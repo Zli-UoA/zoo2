@@ -217,7 +217,7 @@ class MainActivity : ConversationHostActivity() {
             shared = incomingShare(intent)
             if (shared == null) android.widget.Toast.makeText(this, appText("android.share.openFailed"), android.widget.Toast.LENGTH_SHORT).show()
         } else {
-            if (shared?.target != null && (intent.action == Intent.ACTION_VIEW ||
+            if (shared?.waitingForDirect == true && (intent.action == Intent.ACTION_VIEW ||
                     intent.action == AndroidPushRegistration.OPEN_ACTION || intent.action == "zoo.notification.OPEN")) {
                 shared?.cancelDirect()
                 finishShare()

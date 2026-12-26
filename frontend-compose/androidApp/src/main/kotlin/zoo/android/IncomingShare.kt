@@ -45,16 +45,20 @@ internal class IncomingShare(
     val directRequested: Boolean = target != null,
 ) {
     private var pending: kotlinx.coroutines.Job? = null
-    private var cancelled = false
+    var waitingForDirect = target != null
+        private set
 
     suspend fun openDirect(block: suspend () -> Unit) {
-        if (cancelled) return
+        if (!waitingForDirect) return
         pending = currentCoroutineContext().job
-        try { block() } finally { pending = null }
+        try { block() } finally {
+            pending = null
+            waitingForDirect = false
+        }
     }
 
     fun cancelDirect() {
-        cancelled = true
+        waitingForDirect = false
         pending?.cancel()
     }
 }
@@ -212,7 +216,9 @@ internal fun HandleIncomingShare(
     val context = LocalContext.current.applicationContext
     val scope = rememberCoroutineScope()
     val account = ShareAccount(session.config.apiBaseUrl, session.config.userId)
-    val direct = remember { incoming.target?.takeIf { it.available(context, account) } }
+    val direct = remember {
+        incoming.target?.takeIf { incoming.waitingForDirect && it.available(context, account) }
+    }
     var openingDirect by remember { mutableStateOf(direct != null) }
     var busy by remember { mutableStateOf(pendingDestination != null || openingDirect) }
     var error by remember { mutableStateOf<String?>(null) }
@@ -233,6 +239,7 @@ internal fun HandleIncomingShare(
         }
     }
     LaunchedEffect(Unit) {
+        if (direct == null) incoming.cancelDirect()
         if (direct != null) {
             incoming.openDirect { openDraft(direct.channel, target = direct) }
             openingDirect = false
