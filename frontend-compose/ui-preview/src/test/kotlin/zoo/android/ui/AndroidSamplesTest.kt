@@ -363,13 +363,7 @@ class AndroidSamplesTest {
                     else -> post
                 }
             }, InputState("確認しました。"))
-        val avatar = Bitmap.createBitmap(128, 128, Bitmap.Config.ARGB_8888).apply {
-            eraseColor(0xffd6e9df.toInt())
-            val canvas = Canvas(this)
-            val paint = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = 0xff38594b.toInt() }
-            canvas.drawCircle(64f, 48f, 24f, paint)
-            canvas.drawOval(22f, 77f, 106f, 160f, paint)
-        }.asImageBitmap()
+        val avatar = sampleAvatar()
         val reactionEmoji = Bitmap.createBitmap(48, 48, Bitmap.Config.ARGB_8888).apply {
             val paint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
                 color = 0xffedab00.toInt()
@@ -1412,6 +1406,59 @@ class AndroidSamplesTest {
         ui.runOnIdle { connected = true }
         ui.onNodeWithContentDescription("翻訳を元に戻す").performClick()
         ui.onNodeWithText("明日は何時に集まりますか？").assertIsDisplayed()
+    }
+
+    private fun sampleAvatar() = Bitmap.createBitmap(128, 128, Bitmap.Config.ARGB_8888).apply {
+            eraseColor(0xffd6e9df.toInt())
+            val canvas = Canvas(this)
+            val paint = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = 0xff38594b.toInt() }
+            canvas.drawCircle(64f, 48f, 24f, paint)
+            canvas.drawOval(22f, 77f, 106f, 160f, paint)
+        }.asImageBitmap()
+
+    @Test
+    fun capturesComposerCompletions() {
+        val avatar = sampleAvatar()
+        val people = MentionCandidates(listOf(
+            zoo.obj("id" to "a", "user_name" to "mika", "display_name" to "美香", "avatar_url" to "fixture-avatar"),
+            zoo.obj("id" to "b", "user_name" to "minato", "display_name" to "湊"),
+        ), setOf("a", "b"))
+        val tags = ChannelHashtags(mapOf("開発" to "1", "開発相談" to "2")) { _, _ -> }
+        var dark by mutableStateOf(false)
+        var input by mutableStateOf(InputState(mentionCandidates = people))
+        val entries = listOf(TimelineItem("1", "なぎ", "今日の打ち合わせはどこでしますか？", "10:20"))
+        ui.setContent {
+            CompositionLocalProvider(LocalChannelHashtags provides tags, LocalCachedTimelineImage provides { avatar }) {
+                AndroidScreens(AndroidScreen.Conversation("c", "general", "", entries, input), dark, true,
+                    dispatch = { action ->
+                        when (action) {
+                            is AndroidUiAction.TextChanged -> input = input.copy(text = action.text)
+                            is AndroidUiAction.SelectInput -> input = input.copy(selection = action.range)
+                            else -> Unit
+                        }
+                    }, photo = { _, _ -> })
+            }
+        }
+        val field = ui.onNode(hasSetTextAction())
+        field.performTextInput("担当は @mi")
+        ui.waitUntil(5_000) { ui.onAllNodesWithText("@mika").fetchSemanticsNodes().isNotEmpty() }
+        ui.onNodeWithText("@minato").assertIsDisplayed()
+        for (theme in listOf("light", "dark")) {
+            ui.runOnIdle { dark = theme == "dark" }
+            capture("composer-mention-$theme")
+        }
+        field.performTextReplacement("続きは#開")
+        ui.waitUntil(5_000) { ui.onAllNodesWithText("#開発").fetchSemanticsNodes().isNotEmpty() }
+        for (theme in listOf("light", "dark")) {
+            ui.runOnIdle { dark = theme == "dark" }
+            capture("composer-channel-$theme")
+        }
+        ui.onNodeWithText("#開発").performClick()
+        ui.runOnIdle {
+            assertEquals("続きは#開発 ", input.text)
+            assertEquals(androidx.compose.ui.text.TextRange(input.text.length), input.selection)
+        }
+        ui.onNodeWithText("#開発相談").assertDoesNotExist()
     }
 
     @Test
