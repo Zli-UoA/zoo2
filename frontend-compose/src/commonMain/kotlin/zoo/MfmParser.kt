@@ -262,8 +262,9 @@ private class MfmScanner(length: Int) {
                             val boundary = when (kind) {
                                 "mention" -> previous == null || isMentionBoundary(previous)
                                 // MFM は日本語の直後でも # を認識する。名前はサーバーの許可文字まで。
-                                "hashtag" -> previous == null || previous !in 'a'..'z' && previous !in 'A'..'Z' &&
-                                    previous !in '0'..'9' && previous !in "/@#"
+                                "hashtag" -> (previous == null || previous !in 'a'..'z' && previous !in 'A'..'Z' &&
+                                    previous !in '0'..'9' && previous !in "/@#") &&
+                                    value.drop(1).any { it !in '0'..'9' }
                                 else -> true
                             }
                             val overlapsRegistered = kind == "emoji" && customEmojis.isNotEmpty() &&

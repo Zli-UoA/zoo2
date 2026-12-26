@@ -7,7 +7,7 @@ class ContentTest {
     @Test
     fun inlineReferencesRespectJapaneseDelimitersAndLiteralRegions() {
         val tokens = parseInline(
-            "文中@alice、（@bob.k）「@HERE」 !@bad user@example.com 文中#雑談、（#dev_2-a）。" +
+            "文中@alice、（@bob.k）「@HERE」 !@bad user@example.com #123 abc#foo 文中#雑談、（#dev_2-a）。" +
                 " https://example.com/#foo https://example.com/@user `@alice #foo`\n```\n@alice #foo\n```"
         )
         assertEquals(listOf("@bob.k", "@HERE", "#雑談", "#dev_2-a"),
