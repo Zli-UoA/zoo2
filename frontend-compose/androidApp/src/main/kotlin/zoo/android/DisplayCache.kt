@@ -204,6 +204,16 @@ internal class DisplayCache(context: Context, private val account: ShareAccount)
         if (channelFor(key) != null && db.transaction { meta("m:$channels") } == null) read(channels)
         val result = db.transaction {
             val saved = read(key)
+            if (key == legacyStartupHomeCacheKey) {
+                // Both startup and connected Home use this fallback. A current slot's tombstone
+                // survives eviction and takes precedence even over an already imported fallback.
+                val fallback = saved ?: old.read(key) ?: return@transaction null
+                val timeline = runCatching { json.parseToJsonElement(fallback).jsonObject.text("timeline") }.getOrNull()
+                if (timeline.isNullOrBlank() || meta("m:${homeTimelineCacheKey(timeline)}") != null) {
+                    delete(key)
+                    return@transaction null
+                }
+            }
             if (saved != null) {
                 val channel = channelFor(key)
                 if (channel != null && restricted(channel)) {
@@ -227,7 +237,7 @@ internal class DisplayCache(context: Context, private val account: ShareAccount)
         result
     } catch (_: Exception) { null }
 
-    private val viewing = java.util.concurrent.ConcurrentHashMap.newKeySet<String>()
+    private val viewing get() = db.viewing
 
     fun show(channel: String, visible: Boolean) {
         if (visible) viewing.add(channel) else viewing.remove(channel)

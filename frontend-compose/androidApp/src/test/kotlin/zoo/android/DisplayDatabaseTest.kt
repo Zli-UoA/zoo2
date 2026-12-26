@@ -122,6 +122,54 @@ class DisplayDatabaseTest {
         assertEquals(1, restored.memberships.size)
     }
 
+    @Test fun tombstoneWithRetainedMembershipCannotRestoreOrGrantAccess() {
+        val cache = DisplayCache(context, user)
+        cache.write(rooms, """[{"id":"c","channel_name":"general","is_dm":false,"encrypted":false}]""")
+        cache.write(messages, raw)
+        assertEquals(raw, cache.read(messages))
+        val deleted = zoo.obj("id" to "c", "deleted_at" to "2026-12-01")
+        cache.write(rooms, "[$deleted]")
+        cache.allow(setOf("c"), listOf(deleted), listOf(zoo.obj("channel_id" to "c", "user_id" to "me")))
+        cache.write(messages, raw)
+        assertEquals("[]", cache.read(rooms))
+        assertNull(cache.read(messages))
+    }
+
+    @Test fun incompleteLegacyChannelNeverImportsPlaintextOrAttachments() {
+        legacy.write(rooms, """[{"id":"c"}]""")
+        legacy.write(messages, """[{"id":"m","channel_id":"c","content":"private-text","attachments":["private-url"]}]""")
+        val cache = DisplayCache(context, user)
+        assertEquals("""{"rows":[]}""", cache.read(messages))
+        assertFalse("private-" in cache.db.file.readBytes().decodeToString())
+    }
+
+    @Test fun viewingBeforeFirstImportProtectsTheWindowAcrossReaders() {
+        val list = """[{"id":"c","channel_name":"general","is_dm":false,"encrypted":false}]"""
+        val db = DisplayDatabase.open(context, user, budget = (list.length + raw.length).toLong())
+        legacy.write(rooms, list)
+        legacy.write(messages, raw)
+        val cache = DisplayCache(context, user)
+        cache.show("c", true)
+        assertEquals(raw, DisplayCache(context, user).read(messages))
+        db.transaction { put(DisplayWindow.messages("next", "c", raw, false, false)) }
+        assertEquals(raw, cache.read(messages))
+        assertNull(db.transaction { read("next") })
+    }
+
+    @Test fun evictingEmptyHomeCannotResurrectTheLegacyStartupWindow() {
+        val key = zoo.homeTimelineCacheKey("home")
+        val empty = """{"timeline":"home","posts":[]}"""
+        val db = DisplayDatabase.open(context, user, budget = 64)
+        legacy.write(zoo.legacyStartupHomeCacheKey, """{"timeline":"home","posts":[{"id":"old"}]}""")
+        val cache = DisplayCache(context, user)
+        assertNotNull(cache.read(zoo.legacyStartupHomeCacheKey))
+        cache.write(key, empty)
+        db.transaction { put(DisplayWindow.messages("next", "c", raw, false, false)) }
+        assertNull(cache.read(key))
+        legacy.write(zoo.legacyStartupHomeCacheKey, """{"timeline":"home","posts":[{"id":"old"}]}""")
+        assertNull(cache.read(zoo.legacyStartupHomeCacheKey))
+    }
+
     @Test fun invalidLegacyScopeDoesNotPoisonOtherVersionsOrComeBack() {
         legacy.write(rooms, """[{"id":"c","channel_name":"general","is_dm":false,"encrypted":false}]""")
         legacy.write(messages, raw)

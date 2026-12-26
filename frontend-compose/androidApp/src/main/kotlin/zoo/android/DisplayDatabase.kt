@@ -31,6 +31,7 @@ internal class DisplayDatabase private constructor(
         }
     }
 
+    val viewing = java.util.concurrent.ConcurrentHashMap.newKeySet<String>()
     private val login = UUID.randomUUID().toString()
     private val pending = File("$file.purge")
     @Volatile private var closed = false
