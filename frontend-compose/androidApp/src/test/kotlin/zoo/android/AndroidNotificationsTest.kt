@@ -119,7 +119,7 @@ class AndroidNotificationsTest {
         try {
             showPushNotification(f.activity, mapOf("binding" to binding, "userId" to "me",
                 "tag" to "zoo-$id", "notificationType" to "mention", "channelId" to channel,
-                "canReply" to "true", "url" to "/channels/$channel?message=$message"))
+                "canReply" to "true", "isRoot" to "true", "url" to "/channels/$channel?message=$message"))
             val reply = f.rows().single().notification.actions.single { it.remoteInputs != null }
             val intent = Intent(shadowOf(reply.actionIntent).savedIntent)
             android.app.RemoteInput.addResultsToIntent(reply.remoteInputs, intent,

@@ -577,6 +577,7 @@ internal fun showPushNotification(
                 .setGroup("zoo:$user:$group")
                 .setExtras(Bundle().apply {
                     rootAt?.let { readRoot(channelId, path.substringAfter("?message=", ""), it) }
+                    putBoolean(PUSH_ROOT, data["isRoot"] == "true")
                     putString(PUSH_RENDER, render)
                     putString(PUSH_TITLE, conversationName(row) ?: notificationActor(row))
                     putString(PUSH_LINE, "${notificationSender(row, reaction)}: $body")

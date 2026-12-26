@@ -225,6 +225,7 @@ class AndroidPushTest {
         val binding = PushBinding(context).bind("https://zoo.example", user)
         val store = savedPushLogin(context, user)
         for (reply in listOf(false, true)) {
+            val root = UUID.randomUUID().toString()
             val requests = mutableListOf<String>()
             val noticeId = UUID.randomUUID().toString()
             showPushNotification(context, data(binding) + mapOf("tag" to "zoo-$noticeId",
@@ -249,9 +250,16 @@ class AndroidPushTest {
                         }
                         "/api/users/me" -> respond("""{"id":"$user"}""")
                         "/api/channels/$channel" -> respond("""{"id":"$channel","encrypted":false}""")
+                        "/api/messages/forwards/resolve" -> {
+                            val child = request.body.toByteArray().decodeToString().contains(message)
+                            val key = if (child) message else root
+                            val item = zoo.obj("status" to "ok", "id" to key, "channel_id" to channel,
+                                "parent_id" to root.takeIf { child })
+                            respond("""{"data":{"items":{"$key":$item}}}""")
+                        }
                         "/api/messages" -> {
                             val body = request.body.toByteArray().decodeToString()
-                            assertTrue(body.contains("hello") && body.contains(message))
+                            assertTrue(body.contains("hello") && body.contains(root))
                             respond("{}")
                         }
                         "/api/notifications/$noticeId/read" -> respond("{}")
@@ -260,7 +268,8 @@ class AndroidPushTest {
                 }
             }
             assertEquals(listOf("GET /.well-known/openid-configuration", "POST /token", "GET /api/users/me") +
-                (if (reply) listOf("GET /api/channels/$channel", "POST /api/messages") else emptyList()) +
+                (if (reply) listOf("GET /api/channels/$channel", "POST /api/messages/forwards/resolve",
+                    "POST /api/messages/forwards/resolve", "POST /api/messages") else emptyList()) +
                 "PATCH /api/notifications/$noticeId/read", requests)
             assertEquals("rotated", store.load()?.refreshToken)
             assertTrue(manager.activeNotifications.isEmpty())

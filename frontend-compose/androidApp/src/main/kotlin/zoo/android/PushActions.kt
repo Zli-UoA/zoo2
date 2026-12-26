@@ -19,6 +19,7 @@ import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import zoo.*
 
+internal const val PUSH_ROOT = "zoo.push.root"
 private const val REPLY_TARGET = "zoo.push.replyTarget"
 internal const val PUSH_REPLIED = "zoo.push.replied"
 // The synchronized renderer takes over actions, but never the push image loader's render token.
@@ -100,7 +101,7 @@ internal suspend fun receivePushAction(
     suspend fun perform(http: HttpClient, auth: DeviceAuth, session: Session?) {
         suspend fun request(path: String, verb: HttpMethod, body: Row? = null): String {
             val credentials = auth.headers()
-            if (verb == HttpMethod.Post) {
+            if (path == "/api/messages") {
                 errorKey = "e2ee.sendUnavailable"
                 if (session != null) session.requirePlaintextChannel(channel)
                 else withContext(Dispatchers.IO) {
@@ -137,10 +138,28 @@ internal suspend fun receivePushAction(
             check(row["encrypted"] == JsonPrimitive(false))
             errorKey = "common.writeError"
             check(!row.present("archive_at"))
+            val parent = if (notice.extras.getBoolean(PUSH_ROOT)) target else {
+                val notification = obj("channel_id" to channel, "message_id" to target)
+                val cached = session?.repo?.cachedMessages(channel).orEmpty()
+                notificationReplyParent(notification, cached) ?: run {
+                    suspend fun resolve(id: String): Row {
+                        require(isCanonicalUuid(id))
+                        val raw = request("/api/messages/forwards/resolve", HttpMethod.Post,
+                            obj("ids" to JsonArray(listOf(JsonPrimitive(id)))))
+                        val item = json.parseToJsonElement(raw).jsonObject.nested("data").nested("items").nested(id)
+                        check(item.text("status") == "ok" && item.text("id") == id &&
+                            item.text("channel_id") == channel && "parent_id" in item)
+                        return item
+                    }
+                    val child = resolve(checkNotNull(target))
+                    val root = child.text("parent_id").takeIf { it.isNotEmpty() }?.let { resolve(it) }
+                    checkNotNull(notificationReplyParent(notification, listOfNotNull(child, root)))
+                }
+            }
             // Retrying the same input after an ambiguous response must not create a second post.
             val messageId = UUID.nameUUIDFromBytes("$render:$reply".toByteArray()).toString()
             request("/api/messages", HttpMethod.Post, obj("id" to messageId, "channel_id" to channel,
-                "parent_id" to target, "content" to reply))
+                "parent_id" to parent, "content" to reply))
             sent = true
             errorKey = "notifications.readError"
         }
