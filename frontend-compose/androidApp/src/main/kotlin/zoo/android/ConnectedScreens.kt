@@ -558,9 +558,11 @@ internal fun ConnectedScreens(
         !readPositionsVerified && !session.channelReadPositionsChecked
     val visitRead = visitReadPosition ?: currentReadPosition
     var unreadPositioned by remember(session, channelId) { mutableStateOf(false) }
+    val freezeVisitRead: (ChannelReadPosition) -> Unit = { position ->
+        if (visitReadPosition == null) visitReadPosition = position
+    }
     val onUnreadPositioned = {
-        // Freeze the boundary only after the server's position has been used for this visit.
-        visitReadPosition = currentReadPosition
+        currentReadPosition?.let(freezeVisitRead)
         unreadPositioned = true
     }
     var visibleReadThrough by remember(session, channelId) { mutableStateOf<String?>(null) }
@@ -1266,6 +1268,7 @@ internal fun ConnectedScreens(
             loadingDetail = loadingDetail,
             unreadPositionPending = unreadPositionPending && !historyReadContinuous,
             showPendingHistory = historyAvailable || historyFetchFailed || slowInitialHistory,
+            followInitialEnd = env.online && readPositionsVerified,
             unreadHistoryIncomplete = unreadHistoryIncomplete && !historyReadContinuous,
             unreadJumpOffline = unreadHistoryIncomplete && !env.online && !viewingUnreadWindow &&
                 cachedUnreadTarget == null && !unreadLookupUnavailable,
@@ -1391,7 +1394,7 @@ internal fun ConnectedScreens(
             .collect { cursor ->
                 val (id, timestamp) = cursor ?: return@collect
                 try {
-                    session.markChannelRead(channelId, id, timestamp) {
+                    session.markChannelRead(channelId, id, timestamp, onReadStart = freezeVisitRead) {
                         navigation.visible && navigation.channelId == channelId && navigation.thread == null
                     }
                 } catch (e: CancellationException) {

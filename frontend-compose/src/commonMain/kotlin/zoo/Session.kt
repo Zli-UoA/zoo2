@@ -499,6 +499,7 @@ class Session(
         channelId: String,
         messageId: String,
         timestamp: Long,
+        onReadStart: (ChannelReadPosition) -> Unit = {},
         viewingChannel: () -> Boolean = { this.channelId == channelId && thread == null },
     ) {
         channelReadMutex.withLock {
@@ -506,6 +507,7 @@ class Session(
             if (!hasVerifiedReadPositions || timestamp <= saved.timestamp) return@withLock
             if (!env.online || !env.visible || !env.focused) return@withLock
             if (!viewingChannel()) return@withLock
+            onReadStart(saved)
             val revision = sidebarChanges.value
             val connection = networkRevision
             val result = api.request(

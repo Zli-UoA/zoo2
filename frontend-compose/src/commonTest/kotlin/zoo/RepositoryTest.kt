@@ -566,6 +566,7 @@ class RepositoryTest {
         val second = "2026-11-01T02:00:00Z"
         val third = "2026-11-01T03:00:00Z"
         var writes = 0
+        val boundaries = mutableListOf<ChannelReadPosition>()
         val http = HttpClient(MockEngine) {
             engine {
                 dispatcher = StandardTestDispatcher(testScheduler)
@@ -577,6 +578,7 @@ class RepositoryTest {
                         }
                         "/api/channels/c1/read-state" -> {
                             assertEquals(HttpMethod.Post, request.method)
+                            assertEquals(if (writes == 0) first else second, boundaries.lastOrNull()?.cursor)
                             writes++
                             val timestamp = if (writes == 1) second else third
                             respond("""{"data":{"last_read_at":"$timestamp","has_unread":${writes == 1}}}""")
@@ -594,17 +596,18 @@ class RepositoryTest {
             assertTrue(app.channelReadPositions.getValue("c1").hasUnread)
             val secondTime = checkNotNull(timestampMillis(second))
             val thirdTime = checkNotNull(timestampMillis(third))
-            app.markChannelRead("c1", "second", secondTime)
-            app.markChannelRead("c1", "second", secondTime)
+            app.markChannelRead("c1", "second", secondTime, onReadStart = { boundaries.add(it) })
+            app.markChannelRead("c1", "second", secondTime, onReadStart = { boundaries.add(it) })
             assertEquals(1, writes)
             assertTrue(app.channelReadPositions.getValue("c1").hasUnread)
 
             app.update(app.env.copy(visible = false))
-            app.markChannelRead("c1", "third", thirdTime)
+            app.markChannelRead("c1", "third", thirdTime, onReadStart = { boundaries.add(it) })
             assertEquals(1, writes)
             app.update(app.env.copy(visible = true))
-            app.markChannelRead("c1", "third", thirdTime)
+            app.markChannelRead("c1", "third", thirdTime, onReadStart = { boundaries.add(it) })
             assertEquals(2, writes)
+            assertEquals(listOf(first, second), boundaries.map { it.cursor })
             assertFalse(app.channelReadPositions.getValue("c1").hasUnread)
         } finally { app.close() }
     }
