@@ -36,6 +36,8 @@ import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.firstOrNull
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.sync.Semaphore
+import kotlinx.coroutines.sync.withPermit
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
 import zoo.*
@@ -903,13 +905,16 @@ internal fun ConnectedScreens(
     LaunchedEffect(route, env.visible, env.online) {
         if (route == "/notifications" && env.online && env.visible) session.activityPubNotifications.ensureLoaded()
     }
-    LaunchedEffect(route, state.overlay == null, env.visible, env.online) {
-        if (route == "/home" && state.overlay == null && env.visible) {
+    val homeOpen = route == "/home" && state.overlay == null && !showFullCall && !zap.visible && state.documentPreview == null
+    var homeSelectionRestored by remember(state) { mutableStateOf(false) }
+    LaunchedEffect(homeOpen, env.visible, env.online) {
+        if (homeOpen && env.visible) {
             state.home.restoreSelection()
+            homeSelectionRestored = true
             if (env.online) state.resumeHome()
         }
     }
-    val homeFeedOpen = route == "/home" || state.overlay == "profile"
+    val homeFeedOpen = (homeOpen && homeSelectionRestored) || state.overlay == "profile"
     DisposableEffect(state, homeFeedOpen, env.visible) {
         val unsubscribe = if (env.visible && homeFeedOpen) {
             session.homeLive.subscribeWithReason(state::homeInvalidated)
@@ -1554,11 +1559,11 @@ internal fun ConnectedScreens(
                 }
             } else {
                 CompositionLocalProvider(
-                    LocalTimelineImage provides remember(session) { { media -> timelineImage(session, media) } },
-                    LocalTimelineImageWithPreview provides remember(session) {
+                    LocalTimelineImage provides remember(session, env.online) { { media -> timelineImage(session, media) } },
+                    LocalTimelineImageWithPreview provides remember(session, env.online) {
                         { media, onCached -> timelineImage(session, media, onCached = onCached) }
                     },
-                    LocalTimelineImageRetry provides remember(session) { { media -> timelineImage(session, media, retry = true) } },
+                    LocalTimelineImageRetry provides remember(session, env.online) { { media -> timelineImage(session, media, retry = true) } },
                     LocalAttachmentImageDenied provides remember(session) { session.attachmentLinks::isDenied },
                     LocalCachedTimelineImage provides remember(session) { { media -> cachedTimelineImage(session, media) } },
                     LocalKitchenReactionImage provides emojiCatalog::kitchenReaction,

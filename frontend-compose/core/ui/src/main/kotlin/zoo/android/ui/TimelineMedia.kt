@@ -14,6 +14,7 @@ import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.SideEffect
+import androidx.compose.runtime.compositionLocalOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableStateOf
@@ -94,6 +95,9 @@ val LocalAttachmentImageDenied = staticCompositionLocalOf<(String) -> Boolean> {
 
 val LocalCachedTimelineImage = staticCompositionLocalOf<(TimelineMedia) -> ImageBitmap?> { { null } }
 
+/** Home rows can be composed for prefetch or a navigation preview before entering the viewport. */
+internal val LocalHomeRowVisible = compositionLocalOf<Boolean?> { null }
+
 @Composable
 fun rememberTimelineImage(media: TimelineMedia?, revealed: Boolean = true): ImageBitmap? {
     media?.localImage?.let { return it.takeIf { revealed } }
@@ -103,12 +107,13 @@ fun rememberTimelineImage(media: TimelineMedia?, revealed: Boolean = true): Imag
     val load = LocalTimelineImage.current
     val loadWithPreview = LocalTimelineImageWithPreview.current
     val retry = LocalTimelineImageRetry.current
+    val rowVisible = LocalHomeRowVisible.current != false
     val initial = remember(media, cached) { if (denied) null else media?.let(cached) }
     val isRevealed = rememberUpdatedState(revealed)
     return key(media, cached, load, loadWithPreview, retry, isDenied) {
         var bitmap by remember { mutableStateOf(initial) }
-        LaunchedEffect(Unit) {
-            if (media == null) return@LaunchedEffect
+        LaunchedEffect(rowVisible) {
+            if (media == null || !rowVisible) return@LaunchedEffect
             var first = true
             snapshotFlow { media.attachmentId?.let(isDenied) == true }.collectLatest { blocked ->
                 val opening = first
@@ -117,7 +122,7 @@ fun rememberTimelineImage(media: TimelineMedia?, revealed: Boolean = true): Imag
                     bitmap = null
                     return@collectLatest
                 }
-                if (opening && initial != null && media.attachmentId == null) return@collectLatest
+                if (opening && bitmap != null && media.attachmentId == null) return@collectLatest
 
                 val prefetching = !isRevealed.value
                 val loaded = if (opening && loadWithPreview != null) {
@@ -277,9 +282,11 @@ internal fun TimelineMediaGroup(
 @Composable
 private fun ApubImageGrid(images: List<TimelineMedia>, colors: AndroidColors, open: ((TimelineMedia) -> Unit)?) {
     val single = images.singleOrNull()
+    // Home uses the DTO dimensions (or its placeholder ratio) through cache and network loading.
+    val fixedFrame = LocalHomeRowVisible.current != null
     val cachedImage = LocalCachedTimelineImage.current
-    val knownRatio = remember(single, cachedImage) {
-        single?.imageAspectRatio ?: single?.takeUnless { it.sensitive }?.let { media ->
+    val knownRatio = remember(single, cachedImage, fixedFrame) {
+        single?.imageAspectRatio ?: single?.takeUnless { it.sensitive || fixedFrame }?.let { media ->
             (media.localImage ?: cachedImage(media))?.let { it.width.toFloat() / it.height }
         }
     }
@@ -292,7 +299,7 @@ private fun ApubImageGrid(images: List<TimelineMedia>, colors: AndroidColors, op
         if (single != null) {
             MediaFrame(single, colors, Modifier.matchParentSize(),
                 contentScale = if (imageRatio == null) ContentScale.Fit else ContentScale.Crop,
-                onImageRatio = if (knownRatio == null && !single.sensitive) ({ decodedRatio = it }) else null,
+                onImageRatio = if (knownRatio == null && !fixedFrame && !single.sensitive) ({ decodedRatio = it }) else null,
                 open = open?.let { { it(single) } })
         } else {
             Row(Modifier.matchParentSize(), horizontalArrangement = Arrangement.spacedBy(gap)) {
@@ -522,9 +529,12 @@ private val ReactionShape = RoundedCornerShape(9.dp)
 @Composable
 internal fun TimelineReactionChip(reaction: TimelineReaction, colors: AndroidColors, toggle: () -> Unit) {
     val kitchen = LocalKitchenReactionImage.current
+    val rowVisible = LocalHomeRowVisible.current != false
     val url = if (reaction.image == null && reaction.value.startsWith("kitchen:")) {
         key(reaction.value, kitchen) {
-            produceState<String?>(null) { value = kitchen(reaction.value) }.value
+            produceState<String?>(null, rowVisible) {
+                if (rowVisible && value == null) value = kitchen(reaction.value)
+            }.value
         }
     } else reaction.image
     val image = timelineIcon(url)

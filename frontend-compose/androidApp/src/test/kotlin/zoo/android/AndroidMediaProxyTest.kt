@@ -124,6 +124,29 @@ class AndroidMediaProxyTest {
         }
     }
 
+    @Test fun offlineReadsTheDiskImageWithoutFetchingAnUncachedImage() = runBlocking {
+        AndroidImageCacheTest.Fixture().use { fixture ->
+            val context = RuntimeEnvironment.getApplication()
+            context.getSharedPreferences("media-proxy", Context.MODE_PRIVATE).edit()
+                .putString(base, fixture.url).commit()
+            val route = assertNotNull(imageRequest(base, source, fixture.url))
+            val http = HttpClient(MockEngine { error("Offline proxy discovery") })
+            try {
+                fixture.server.enqueue(MockResponse().setBody("cached"))
+                fixture.server.enqueue(MockResponse().setBody("unexpected download"))
+                fixture.cache().use { it.download(route, 1024, source = source) }
+                fixture.cache().use { cache ->
+                    val proxy = AndroidMediaProxy(context, base)
+                    assertEquals("cached", proxy.image(source, http, cache, online = false).decodeToString())
+                    assertFailsWith<java.io.IOException> {
+                        proxy.image("https://remote.test/uncached.png", http, cache, online = false)
+                    }
+                }
+                assertEquals(1, fixture.server.requestCount)
+            } finally { http.close() }
+        }
+    }
+
     @Test fun pushFallsBackToSavedProxyWhenSettingsRequestTimesOut() = runBlocking {
         AndroidImageCacheTest.Fixture().use { fixture ->
             val context = RuntimeEnvironment.getApplication()

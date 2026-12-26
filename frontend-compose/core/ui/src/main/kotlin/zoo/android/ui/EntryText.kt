@@ -519,12 +519,14 @@ private fun rememberEntryEmojiImages(codes: Collection<String>, emoji: Map<Strin
     val loader = LocalTimelineImage.current
     val cached = LocalCachedTimelineImage.current
     val kitchenImage = LocalKitchenReactionImage.current
+    val rowVisible = LocalHomeRowVisible.current != false
     val images = remember(codes, emoji, loader, cached, kitchenImage) {
         mutableStateMapOf<String, ImageBitmap>().apply {
             codes.forEach { code -> emoji[code]?.let(cached)?.let { put(code, it) } }
         }
     }
-    LaunchedEffect(codes, emoji, loader, cached, kitchenImage) {
+    LaunchedEffect(codes, emoji, loader, cached, kitchenImage, rowVisible) {
+        if (!rowVisible) return@LaunchedEffect
         codes.filterNot(images::containsKey).forEach { code ->
             launch {
                 val media = emoji[code] ?: run {

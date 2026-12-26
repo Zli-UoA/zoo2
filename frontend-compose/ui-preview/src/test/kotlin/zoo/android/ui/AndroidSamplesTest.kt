@@ -591,7 +591,7 @@ class AndroidSamplesTest {
         ui.setContent {
             CompositionLocalProvider(LocalMentionProfiles provides mapOf("mizuki" to zoo.obj("display_name" to "みずき", "avatar_url" to "fixture-avatar")),
                 LocalPostPreviews provides sharedPost, LocalTimelineImage provides { when (it.key) { "fixture-emoji" -> reactionEmoji; "photo" -> gallery; else -> avatar } }) {
-                AndroidScreens(screen, dark, foreground || screen is AndroidScreen.Call, dispatch = { action ->
+                AndroidScreens(screen, dark, foreground || screen is AndroidScreen.Call || screen is AndroidScreen.Home, dispatch = { action ->
                     actions.add(action)
                     if (action is AndroidUiAction.SearchMessages) {
                         val search = (screen as? AndroidScreen.Search)?.state

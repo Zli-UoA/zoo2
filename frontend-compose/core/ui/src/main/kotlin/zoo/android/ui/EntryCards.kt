@@ -262,9 +262,11 @@ val LocalPostPreviews = androidx.compose.runtime.staticCompositionLocalOf<PostPr
 @Composable
 internal fun PostLinkCard(url: String, id: String, colors: AndroidColors, open: () -> Unit) {
     val source = LocalPostPreviews.current
-    androidx.compose.runtime.DisposableEffect(source, id) {
-        source?.watch(id)
-        onDispose { source?.release(id) }
+    if (LocalHomeRowVisible.current != false) {
+        androidx.compose.runtime.DisposableEffect(source, id) {
+            source?.watch(id)
+            onDispose { source?.release(id) }
+        }
     }
     when (val preview = source?.read(id) ?: PostPreview.Loading) {
         is PostPreview.Loaded -> TimelineQuoteCard(

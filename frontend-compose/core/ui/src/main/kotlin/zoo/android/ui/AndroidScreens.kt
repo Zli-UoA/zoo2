@@ -913,7 +913,9 @@ private fun RenderAndroidScreen(
     }
     val body: @Composable ColumnScope.(AndroidColors) -> Unit = { colors ->
         when (screen) {
-            is AndroidScreen.Home -> HomePage(if (foreground) screen else screen.copy(noticeReads = null), colors, dispatch, scroll = homeScroll?.takeIf { it.first == screen.timeline }?.second ?: rememberLazyListState(), headerState = homeHeader)
+            is AndroidScreen.Home -> HomePage(if (foreground) screen else screen.copy(noticeReads = null), colors, dispatch,
+                scroll = homeScroll?.takeIf { it.first == screen.timeline }?.second ?: rememberLazyListState(),
+                headerState = homeHeader, foreground = foreground)
             is AndroidScreen.Channels -> ChannelPage(screen, colors, dispatch, reducedMotion = interaction.reducedMotion)
             is AndroidScreen.Notifications -> NotificationPage(screen.items, foreground, colors,
                 nextCursor = screen.nextCursor, loadAvatar = loadNotificationAvatar, loadReactions = loadNotificationReactions,
@@ -1216,6 +1218,7 @@ fun HomePage(
     sessionActions: (@Composable () -> Unit)? = null,
     scroll: LazyListState = rememberLazyListState(),
     headerState: CollapsingHeaderState? = null,
+    foreground: Boolean = true,
 ) {
     var newNotesAnchor by remember(scroll, screen.timeline) { mutableStateOf<Pair<Any, Int>?>(null) }
     var previousPostKeys by remember(scroll, screen.timeline) { mutableStateOf<Set<String>>(emptySet()) }
@@ -1286,6 +1289,7 @@ fun HomePage(
                 noticeTopInset = if (screen.newNoteCount > 0) newNotesHeight else 0.dp,
                 topContentPadding = headerHeight,
                 headerOverlayHeight = visibleHeaderHeight,
+                homeForeground = foreground,
                 loadOlder = if (screen.loadOlder) { { dispatch(AndroidUiAction.LoadOlderPosts) } } else null,
                 scroll = if (screen.posts.isEmpty()) rememberLazyListState() else scroll,
                 header = if (!hasListHeader) null else ({
@@ -2457,8 +2461,12 @@ private data class TimelineMenuTarget(val itemKey: String, val parentId: String?
 private fun TimelineGroup(
     item: TimelineItem, colors: AndroidColors, showReplyContext: Boolean,
     inheritedBringIntoView: BringIntoViewSpec,
+    homeRowVisible: Boolean?,
     row: @Composable (TimelineItem, TimelinePosition) -> Unit,
-) = CompositionLocalProvider(LocalBringIntoViewSpec provides inheritedBringIntoView) {
+) = CompositionLocalProvider(
+    LocalBringIntoViewSpec provides inheritedBringIntoView,
+    LocalHomeRowVisible provides homeRowVisible,
+) {
     val reply = item.replyTo.takeIf { showReplyContext }
     if (reply != null) {
         item.repostedBy?.let {
@@ -2549,6 +2557,7 @@ private fun Timeline(
     footer: (@Composable () -> Unit)? = null,
     onViewport: ((List<String>, Boolean) -> Unit)? = null,
     conversationPreviews: Boolean = false,
+    homeForeground: Boolean? = null,
 ) {
     if (entries.isEmpty() && header == null) return
     var menuTarget by remember { mutableStateOf<TimelineMenuTarget?>(null) }
@@ -2593,6 +2602,18 @@ private fun Timeline(
         )
     }
     val visibleItems = scroll.layoutInfo.visibleItemsInfo
+    val coveredTop = with(LocalDensity.current) { (headerOverlayHeight + noticeTopInset).roundToPx() }
+    val visibleRequestKeys by remember(scroll, homeForeground, coveredTop) {
+        derivedStateOf<Set<Any>> {
+            if (homeForeground != true) emptySet()
+            else {
+                val layout = scroll.layoutInfo
+                val top = layout.viewportStartOffset + coveredTop
+                val bottom = layout.viewportEndOffset - layout.afterContentPadding
+                layout.visibleItemsInfo.filter { it.offset < bottom && it.offset + it.size > top }.mapTo(HashSet()) { it.key }
+            }
+        }
+    }
     if (!showReplyContext && noticeReads != null && menuTarget == null && !scroll.isScrollInProgress) {
         val layout = scroll.layoutInfo
         val top = layout.viewportStartOffset + with(LocalDensity.current) { (headerOverlayHeight + noticeTopInset).roundToPx() }
@@ -2628,7 +2649,8 @@ private fun Timeline(
             if (header != null) item(key = "timeline-header") { header() }
             itemsIndexed(entries, key = { _, item -> item.entryKey }) { index, item ->
                 if (showReplyContext && index > 0) HorizontalDivider(color = colors.inputBoundary)
-                TimelineGroup(item, colors, showReplyContext, inheritedBringIntoView) { entry, position ->
+                TimelineGroup(item, colors, showReplyContext, inheritedBringIntoView,
+                    homeRowVisible = homeForeground?.let { item.entryKey in visibleRequestKeys }) { entry, position ->
                     val parent = position == TimelinePosition.Parent
                     val connected = position == TimelinePosition.Reply
                     val replyLabel = if (connected) {

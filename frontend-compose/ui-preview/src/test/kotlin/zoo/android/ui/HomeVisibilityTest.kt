@@ -9,6 +9,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.input.InputMode
 import androidx.compose.ui.input.key.Key
 import androidx.compose.ui.platform.LocalDensity
@@ -36,6 +37,51 @@ import org.robolectric.annotation.GraphicsMode
 @GraphicsMode(GraphicsMode.Mode.NATIVE)
 class HomeVisibilityTest {
     @get:Rule val ui = createAndroidComposeRule<ComponentActivity>()
+
+    @Test fun cachedPostPaintsBeforeMediaAndOnlyTheForegroundViewportLoads() {
+        val requests = mutableListOf<String>()
+        var foreground by mutableStateOf(false)
+        var downloadedImage by mutableStateOf<ImageBitmap?>(null)
+        val cachedAvatar = ImageBitmap(24, 24)
+        val posts = List(10) { index ->
+            val id = "cached-$index"
+            TimelineItem(id, "Alice", "Saved post $index", "12:00",
+                avatar = "https://image.test/avatar-$index",
+                media = listOf(TimelineMedia(id, id, TimelineMediaKind.Image, url = "https://image.test/$id")),
+                link = "https://article.test/$id")
+        }
+        ui.setContent {
+            val result = downloadedImage
+            CompositionLocalProvider(
+                LocalCachedTimelineImage provides { media ->
+                    cachedAvatar.takeIf { media.url == "https://image.test/avatar-0" }
+                },
+                LocalTimelineImage provides { media ->
+                    requests.add(media.key)
+                    result
+                },
+                LocalRestoreLinkPreview provides { url -> requests.add(url) },
+            ) {
+                AndroidScreens(AndroidScreen.Home(posts, timeline = "local"), false, foreground, dispatch = {}) { _, _ -> }
+            }
+        }
+        ui.onNodeWithText("Saved post 0").assertIsDisplayed()
+        ui.onNodeWithTag("timeline-avatar", useUnmergedTree = true).assertIsDisplayed()
+        val firstImage = ui.onAllNodesWithTag("apub-image-grid", useUnmergedTree = true).onFirst()
+        val initialBounds = firstImage.getUnclippedBoundsInRoot()
+        ui.runOnIdle {
+            assertEquals(emptyList<String>(), requests)
+            foreground = true
+        }
+        ui.runOnIdle {
+            assertEquals(listOf("cached-0", "https://article.test/cached-0"), requests.filter { it.endsWith("cached-0") }.sorted())
+            assertEquals(emptyList<String>(), requests.filter { it.endsWith("cached-9") })
+            assertEquals(emptyList<String>(), requests.filter { it.endsWith("avatar-0") || it.endsWith("avatar-9") })
+            downloadedImage = ImageBitmap(60, 80)
+        }
+        ui.onNodeWithContentDescription("cached-0", useUnmergedTree = true).assertIsDisplayed()
+        assertEquals(initialBounds, firstImage.getUnclippedBoundsInRoot())
+    }
 
     @Test fun hiddenHomeCanBeShownAgainFromTheTabEditor() = restoreHomeFromEditor(rail = false)
 
