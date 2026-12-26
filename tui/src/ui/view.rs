@@ -2511,12 +2511,12 @@ mod tests {
             matchers::{body_json, method, path},
         };
         let server = MockServer::start().await;
-        Mock::given(method("POST"))
+        let receipt = Mock::given(method("POST"))
             .and(path("/api/notifications/read"))
             .and(body_json(json!({"ids":["visible"]})))
             .respond_with(ResponseTemplate::new(200).set_body_json(json!({"txid":"1"})))
             .expect(1)
-            .mount(&server)
+            .mount_as_scoped(&server)
             .await;
         let mut app = app();
         press(&mut app, KeyCode::Enter);
@@ -2548,11 +2548,10 @@ mod tests {
         app.read_visible_notifications(now + std::time::Duration::from_secs(2));
         let deadline = app.notice_deadline().unwrap();
         app.read_visible_notifications(deadline);
-        tokio::time::timeout(std::time::Duration::from_secs(2), async {
-            while server.received_requests().await.unwrap().is_empty() {
-                tokio::task::yield_now().await;
-            }
-        })
+        tokio::time::timeout(
+            std::time::Duration::from_secs(2),
+            receipt.wait_until_satisfied(),
+        )
         .await
         .unwrap();
     }
