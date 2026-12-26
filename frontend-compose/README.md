@@ -10,6 +10,7 @@ Android 版はこのディレクトリ（`frontend-compose/`）で開発・検�
 
 | パス | 役割 |
 | --- | --- |
+| `core/ui/` | アプリと撮影テストが共用する Compose の画面・部品・デザイントークン |
 | `androidApp/` | Android アプリ本体（画面 UI・ナビゲーション・Activity・FCM・署名・Gradle 設定） |
 | `src/commonMain/` | プラットフォーム非依存の共有 Kotlin 層（データモデル・リポジトリ・MFM／数式解析・E2EE 制御・状態管理・翻訳資源） |
 | `src/androidMain/` | Android 固有の実装（`AndroidActuals.kt`、`zoo-crypto-ffi` 連携、Android リソース） |
