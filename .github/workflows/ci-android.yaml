@@ -322,7 +322,7 @@ jobs:
         if: always() && fromJSON(needs.test-selection.outputs.plan).androidBuild
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:
-          name: zoo-android-test-reports
+          name: ${{ fromJSON(needs.test-selection.outputs.plan).androidTranslationAssetsOnly && 'zoo-android-dictionary-test-reports' || 'zoo-android-test-reports' }}
           path: |
             frontend-compose/build/reports/tests/
             frontend-compose/core/ui/build/reports/tests/

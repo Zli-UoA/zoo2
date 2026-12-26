@@ -369,7 +369,7 @@ async function download(github, repo, artifact) {
 // 比較元は、既定ブランチへの push で成功した、同じ workflow の実行の成果物にする。
 // PR の実行は main とのマージ結果を撮るので、PR の実行より前に始まった、最新の main の実行と比べる。
 // PR の実行のあとに main で変わった画像を、PR の変更として出さないためである。
-async function findBaseline(github, repo, run, source, defaultBranch) {
+async function findBaseline(github, repo, run, source, defaultBranch, config) {
   const created = run.created_at ? {created: `<=${run.created_at}`} : {};
   const pages = github.paginate.iterator(github.rest.actions.listWorkflowRuns, {
     ...repo, workflow_id: source.baselineWorkflow ?? run.workflow_id,
@@ -379,7 +379,9 @@ async function findBaseline(github, repo, run, source, defaultBranch) {
   for await (const {data: candidates} of pages) {
     for (const candidate of candidates) {
       const artifact = await findArtifact(github, repo, candidate.id, source.artifact);
-      if (artifact) return {run: candidate, artifact};
+      if (!artifact || artifact.size_in_bytes > config.maxArtifactBytes) continue;
+      const captures = extractImages(await download(github, repo, artifact), source, config);
+      if (captures.images.size || captures.skipped.length) return {run: candidate, captures};
     }
     if (++pagesChecked === BASELINE_PAGE_LIMIT) break;
   }
@@ -447,7 +449,7 @@ export async function publish({github, context, core, config = loadConfig(), now
         await findArtifact(github, repo, run.id, `zoo-android-captures-skipped-${run.run_attempt ?? 1}`)) {
       const comment = await findComment(github, repo, pr.number);
       if (!hasSection(comment?.body, source.key)) return skip('no earlier Android images');
-      const section = noteSection(source, `[${run.name} #${run.run_number}](${run.html_url})（${run.head_sha.slice(0, 7)}）は、単独ビューアのみの変更のため撮影を省略しました。`);
+      const section = noteSection(source, `[${run.name} #${run.run_number}](${run.html_url})（${run.head_sha.slice(0, 7)}）は、変更内容に応じて Android の画面撮影を省略しました。`);
       if (!await updateImageSection({github, core, repo, pr, run, source, comment, section, config})) return skip('pull request moved on');
       return {posted: pr.number};
     }
@@ -455,13 +457,12 @@ export async function publish({github, context, core, config = loadConfig(), now
     if (!artifact) return skip(`no ${source.artifact} artifact`);
     if (artifact.size_in_bytes > config.maxArtifactBytes) return skip(`${source.artifact} is too large`);
     const current = extractImages(await download(github, repo, artifact), source, config);
-    const baselineRun = await findBaseline(github, repo, run, source, context.payload.repository?.default_branch ?? 'main');
+    const baselineRun = await findBaseline(github, repo, run, source, context.payload.repository?.default_branch ?? 'main', config);
     let baseline = null;
     const excluded = new Set(current.skipped);
-    if (baselineRun && baselineRun.artifact.size_in_bytes <= config.maxArtifactBytes) {
-      const extracted = extractImages(await download(github, repo, baselineRun.artifact), source, config);
-      baseline = extracted.images;
-      for (const name of extracted.skipped) excluded.add(name);
+    if (baselineRun) {
+      baseline = baselineRun.captures.images;
+      for (const name of baselineRun.captures.skipped) excluded.add(name);
     }
     const diff = diffImages(current.images, baseline, {excluded, judgeRemoved: run.conclusion === 'success'});
     const comment = await findComment(github, repo, pr.number);
