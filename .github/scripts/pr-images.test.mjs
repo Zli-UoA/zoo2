@@ -128,7 +128,10 @@ function fakeGitHub({pr = {}, comments = [], branch = null, artifacts = {}, zips
   const pull = {number: 7, state: 'open', body: '', head: {sha: 'a'.repeat(40), repo: {full_name: 'Zli-UoA/zoo2'}}, ...pr};
   state.pull = pull;
   const github = {
-    paginate: async (fn, params) => (await fn(params)).data,
+    paginate: async (fn, params) => {
+      const {data} = await fn(params);
+      return data.artifacts ?? data;
+    },
     rest: {
       pulls: {
         get: async ({pull_number}) => ({headers: {etag: '"v1"'}, data: {...pull, number: pull_number, state: pull_number === pull.number ? pull.state : 'closed'}}),
@@ -136,7 +139,7 @@ function fakeGitHub({pr = {}, comments = [], branch = null, artifacts = {}, zips
         update: async ({body}) => { if (forbid) throw Object.assign(new Error('Resource not accessible'), {status: 403}); pull.body = body; },
       },
       actions: {
-        listWorkflowRunArtifacts: async ({run_id, name}) => ({data: {artifacts: (artifacts[run_id] ?? []).filter(a => a.name === name)}}),
+        listWorkflowRunArtifacts: async ({run_id, name}) => ({data: {artifacts: (artifacts[run_id] ?? []).filter(a => name === undefined || a.name === name)}}),
         downloadArtifact: async ({artifact_id}) => ({data: zips[artifact_id]}),
         listWorkflowRuns: async ({page = 1, per_page}) => ({
           data: {workflow_runs: baselineRuns.slice((page - 1) * per_page, page * per_page)},
@@ -311,6 +314,11 @@ test('the baseline comes from the latest successful main run with captures acros
     zips: {1: androidZip({'home.png': 'new'}), 3: androidZip({'home.png': 'old'}), 4: androidZip({'home.png': 'older'}),
       6: zip([{name: 'androidApp/build/reports/tests/index.html', data: Buffer.from('translation tests')}])},
   });
+  const list = github.rest.actions.listWorkflowRuns;
+  github.rest.actions.listWorkflowRuns = params => {
+    assert.equal(params.status, 'success');
+    return list(params);
+  };
   await publish({github, context: context(runPayload()), core: core(), config});
   assert.match(state.comments[0].body, /\/actions\/runs\/889/);
   assert.match(state.comments[0].body, /変更 1・追加 0/);
@@ -455,25 +463,32 @@ test('images excluded on either side are reported by name, even when nothing els
   assert.doesNotMatch(body, /\nmain との差分はありません/);
 });
 
-test('iOS uses the latest completed main capture from its own attempt even if unit tests failed', async () => {
+test('iOS uses the newest usable capture within a main run after a partial or full rerun', async () => {
   const iosArtifact = 'zoo-ios-screenshots';
-  const {github, state} = fakeGitHub({
-    baselineRuns: [[904, 'cancelled', 2], [903, 'success', 2], [902, 'failure', 2], [901, 'success', 1]]
-      .map(([id, conclusion, run_attempt]) => ({id, run_number: id, conclusion, run_attempt, html_url: `https://github.com/x/actions/runs/${id}`})),
-    artifacts: {100: [artifact(1, iosArtifact)], 904: [artifact(9, `${iosArtifact}-2`)],
-      903: [artifact(9, `${iosArtifact}-1`), artifact(9, iosArtifact)],
-      902: [artifact(2, `${iosArtifact}-2`)], 901: [artifact(9, iosArtifact)]},
-    zips: {1: zip([{name: 'home.png', data: png('new')}]), 2: zip([{name: 'home.png', data: png('latest capture')}])},
-  });
-  const list = github.rest.actions.listWorkflowRuns;
-  github.rest.actions.listWorkflowRuns = params => {
-    assert.equal(params.status, 'completed');
-    return list(params);
-  };
-  const result = await publish({github, context: context(runPayload({name: 'iOSビルド環境の検証'})), core: core(), config});
-  assert.equal(result.posted, 7);
-  assert.match(state.comments[0].body, /\/actions\/runs\/902/);
-  assert.match(state.comments[0].body, /変更 1・追加 0/);
+  for (const [attempt, conclusion, captures, expected] of [
+    [3, 'success', [{...artifact(4, `${iosArtifact}-2`), expired: true}], 'first capture'],
+    [2, 'failure', [artifact(3, `${iosArtifact}-2`)], 'second capture'],
+  ]) {
+    const {github, state} = fakeGitHub({
+      baselineRuns: [[905, 'success', 2], [904, 'cancelled', 2], [903, conclusion, attempt], [902, 'success', 1]]
+        .map(([id, conclusion, run_attempt]) => ({id, run_number: id, conclusion, run_attempt, html_url: `https://github.com/x/actions/runs/${id}`})),
+      artifacts: {100: [artifact(1, iosArtifact)], 905: [artifact(4, 'zoo-ios-captures-skipped-2'), artifact(4, iosArtifact)],
+        904: [artifact(4, `${iosArtifact}-2`)], 903: [artifact(2, `${iosArtifact}-1`), ...captures],
+        902: [artifact(4, iosArtifact)]},
+      zips: Object.fromEntries(['new', 'first capture', 'second capture', 'wrong run'].map((label, index) =>
+        [index + 1, zip([{name: 'home.png', data: png(label)}])])),
+    });
+    const list = github.rest.actions.listWorkflowRuns;
+    github.rest.actions.listWorkflowRuns = params => {
+      assert.equal(params.status, 'completed');
+      return list(params);
+    };
+    const result = await publish({github, context: context(runPayload({name: 'iOSビルド環境の検証'})), core: core(), config});
+    assert.equal(result.posted, 7);
+    assert.match(state.comments[0].body, /\/actions\/runs\/903/);
+    const before = [...state.branch.files].find(([path]) => path.endsWith('/before/home.png'))?.[1];
+    assert.deepEqual(state.blobs.get(before), png(expected));
+  }
 });
 
 test('iOS and Web read PNGs at the artifact root and Web compares with ci-frontend', () => {

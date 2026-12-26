@@ -366,7 +366,25 @@ async function download(github, repo, artifact) {
   return Buffer.from(data);
 }
 
-// iOS は撮影後の単体テストが失敗しても、同じ試行の撮影成果物を比較元にできる。
+async function iosBaselineArtifacts(github, repo, candidate, artifactName) {
+  const attempt = candidate.run_attempt;
+  if (!Number.isSafeInteger(attempt) || attempt < 1) return [];
+  // 部分再実行で撮影が省かれた場合は、同じ run の撮影成果物を新しい試行から探す。
+  const artifacts = await github.paginate(github.rest.actions.listWorkflowRunArtifacts, {
+    ...repo, run_id: candidate.id, per_page: 100,
+  });
+  const byName = new Map(artifacts.filter(artifact => !artifact.expired).map(artifact => [artifact.name, artifact]));
+  const captures = [];
+  for (let number = attempt; number >= 1; number--) {
+    const capture = byName.get(`${artifactName}-${number}`);
+    if (capture) captures.push(capture);
+  }
+  // 試行番号なしの旧形式は、初回以外ではどの試行の撮影か分からない。
+  if (attempt === 1 && byName.has(artifactName)) captures.push(byName.get(artifactName));
+  return captures;
+}
+
+// iOS は撮影後の単体テストが失敗しても、同じ run の撮影成果物を比較元にできる。
 // PR の実行は main とのマージ結果を撮るので、PR の実行より前に始まった、最新の main の実行と比べる。
 // PR の実行のあとに main で変わった画像を、PR の変更として出さないためである。
 async function findBaseline(github, repo, run, source, defaultBranch, config) {
@@ -380,16 +398,13 @@ async function findBaseline(github, repo, run, source, defaultBranch, config) {
   for await (const {data: candidates} of pages) {
     for (const candidate of candidates) {
       if (ios && !['success', 'failure'].includes(candidate.conclusion)) continue;
-      const attempt = candidate.run_attempt;
-      if (ios && !Number.isSafeInteger(attempt)) continue;
-      let artifact = await findArtifact(github, repo, candidate.id, ios ? `${source.artifact}-${attempt}` : source.artifact);
-      // 従来の名前は、別の試行と混同しない初回だけで使う。
-      if (!artifact && ios && attempt === 1) {
-        artifact = await findArtifact(github, repo, candidate.id, source.artifact);
+      const artifacts = ios ? await iosBaselineArtifacts(github, repo, candidate, source.artifact)
+        : [await findArtifact(github, repo, candidate.id, source.artifact)];
+      for (const artifact of artifacts) {
+        if (!artifact || artifact.size_in_bytes > config.maxArtifactBytes) continue;
+        const captures = extractImages(await download(github, repo, artifact), source, config);
+        if (captures.images.size || captures.skipped.length) return {run: candidate, captures};
       }
-      if (!artifact || artifact.size_in_bytes > config.maxArtifactBytes) continue;
-      const captures = extractImages(await download(github, repo, artifact), source, config);
-      if (captures.images.size || captures.skipped.length) return {run: candidate, captures};
     }
     if (++pagesChecked === BASELINE_PAGE_LIMIT) break;
   }
