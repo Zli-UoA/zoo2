@@ -631,7 +631,7 @@ internal fun showPushNotification(
                 })
                 .setContentIntent(PendingIntent.getActivity(context, 0, intent, PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE))
                 .setAutoCancel(true)
-                .apply { if (picture == null) conversation(context, binding, row, avatar, hidden = true) }
+                .apply { if (picture == null) conversation(context, binding, row, avatar, hidden = encrypted, fromPush = true) }
                 .build()
         }
         try {

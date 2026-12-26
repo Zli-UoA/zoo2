@@ -69,20 +69,20 @@ private fun Context.adaptiveIcon(avatar: Bitmap?): IconCompat {
 
 /** Called inside PushBinding.lock, including delayed avatar updates. */
 internal fun Notification.Builder.conversation(
-    context: Context, binding: String?, row: Row, avatar: Bitmap?, hidden: Boolean,
+    context: Context, binding: String?, row: Row, avatar: Bitmap?, hidden: Boolean, fromPush: Boolean = false,
 ): Notification.Builder {
     if (Build.VERSION.SDK_INT < 30 || binding == null || row.text("notification_type") == "reaction") return this
     val target = ConversationTarget(binding, row.text("channel_id"))
     val kind = PushBinding(context).conversation(target) ?: return this
-    return attachConversation(context, target, target.intent(context), row, kind, avatar, hidden)
+    return attachConversation(context, target, target.intent(context), row, kind, avatar, hidden, fromPush)
 }
 
 @RequiresApi(30)
 internal fun Notification.Builder.attachConversation(
     context: Context, target: ConversationTarget, intent: Intent, row: Row,
-    kind: ConversationKind, avatar: Bitmap?, hidden: Boolean,
+    kind: ConversationKind, avatar: Bitmap?, hidden: Boolean, fromPush: Boolean = false,
 ): Notification.Builder {
-    val redact = hidden || kind == ConversationKind.Hidden
+    val redact = fromPush || hidden || kind == ConversationKind.Hidden
     val label = when {
         redact -> "Zoo"
         kind == ConversationKind.Group -> context.appText("dms.title")
@@ -96,7 +96,13 @@ internal fun Notification.Builder.attachConversation(
         .setPerson(Person.Builder().setName(label).setKey(target.id).setIcon(icon).build())
         .setLongLived(true).setLocusId(locus).build()
     // A launcher can refuse an update. Keep the ordinary notification usable in that case.
-    if (!runCatching { ShortcutManagerCompat.pushDynamicShortcut(context, shortcut) }.getOrDefault(false)) return this
+    // FCM cannot supply a trusted label. Keep the shortcut published by the last sync.
+    val reuse = fromPush && !hidden && kind != ConversationKind.Hidden && runCatching {
+        context.getSystemService(ShortcutManager::class.java)
+            .getShortcuts(ShortcutManager.FLAG_MATCH_DYNAMIC or ShortcutManager.FLAG_MATCH_CACHED or ShortcutManager.FLAG_MATCH_PINNED)
+            .any { it.id == target.id && it.isEnabled }
+    }.getOrDefault(false)
+    if (!reuse && !runCatching { ShortcutManagerCompat.pushDynamicShortcut(context, shortcut) }.getOrDefault(false)) return this
     val pending = PendingIntent.getActivity(context, 0, intent, PendingIntent.FLAG_MUTABLE or PendingIntent.FLAG_UPDATE_CURRENT)
     val bubble = NotificationCompat.BubbleMetadata.Builder(pending, icon).setDesiredHeight(ConversationBubbleDesign.desiredHeightDp).build()
     return setShortcutId(target.id).setLocusId(locus.toLocusId())

@@ -93,6 +93,21 @@ class ConversationBubblesTest {
         assertTrue(shortcuts.isEmpty())
     }
 
+    @Test fun pushKeepsTheSynchronizedShortcutLabel() {
+        val target = send("general")
+        Notification.Builder(context, "zoo.channel").attachConversation(context, target, target.intent(context),
+            obj("channel_name" to "general", "display_data" to obj("channel" to obj("channel_name" to "general"))),
+            ConversationKind.Channel, null, hidden = false)
+        val label = shortcuts.single().shortLabel
+        assertNotEquals("Zoo", label)
+        showPushNotification(context, mapOf(
+            "userId" to user, "binding" to binding, "notificationType" to "mention",
+            "channelName" to "untrusted", "body" to "next", "tag" to "zoo-${UUID.randomUUID()}",
+            "url" to "/channels/${target.channel}?message=${UUID.randomUUID()}",
+        ))
+        assertEquals(label, shortcuts.single().shortLabel)
+    }
+
     @Test fun rateLimitedPinnedReplacementSurvivesLogoutAndStopsAfterSuccess() {
         val target = send("general")
         store.forgetAll()
