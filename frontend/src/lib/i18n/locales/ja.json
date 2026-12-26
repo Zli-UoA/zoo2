@@ -1,4 +1,28 @@
 {
+  "userStatus": {
+    "active": "アクティブ",
+    "away": "離席中",
+    "setAway": "離席にする",
+    "setActive": "アクティブに戻る",
+    "manual": "手動で離席中です。アクティブに戻すまで離席が続きます。",
+    "status": "ステータス",
+    "placeholder": "今何をしていますか？",
+    "expiry": "ステータスの解除",
+    "keep": "現在の期限を維持",
+    "halfHour": "30分後",
+    "hour": "1時間後",
+    "today": "今日の終わり",
+    "custom": "日時を指定",
+    "never": "自動で解除しない",
+    "zone": "タイムゾーン",
+    "unset": "未設定",
+    "public": "タイムゾーンと現地時刻は zoo の全員に表示されます。",
+    "until": "{{time}} まで",
+    "local": "現地時刻",
+    "edit": "ステータスとタイムゾーンを編集",
+    "clear": "ステータスを解除",
+    "removeEmoji": "絵文字を外す"
+  },
   "integrationStatus": {
     "slackQueueDescription": "予定時刻に達した項目です。リースや前倒しの通知は反映しません。",
     "queueDue": "期限が来た処理",

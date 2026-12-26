@@ -1,4 +1,28 @@
 {
+  "userStatus": {
+    "active": "在线",
+    "away": "离开",
+    "setAway": "设为离开",
+    "setActive": "恢复在线",
+    "manual": "手动离开状态将持续到你恢复在线。",
+    "status": "状态",
+    "placeholder": "你在做什么？",
+    "expiry": "清除状态的时间",
+    "keep": "保留当前期限",
+    "halfHour": "30 分钟后",
+    "hour": "1 小时后",
+    "today": "今天结束时",
+    "custom": "选择日期和时间",
+    "never": "不自动清除",
+    "zone": "时区",
+    "unset": "未设置",
+    "public": "所有 zoo 用户都能看到你的时区和当地时间。",
+    "until": "截至 {{time}}",
+    "local": "当地时间",
+    "edit": "编辑状态和时区",
+    "clear": "清除状态",
+    "removeEmoji": "移除表情"
+  },
   "integrationStatus": {
     "slackQueueDescription": "已到计划执行时间的任务。统计不考虑租约和提前唤醒信号。",
     "queueDue": "到期任务",

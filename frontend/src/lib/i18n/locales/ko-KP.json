@@ -1,4 +1,28 @@
 {
+  "userStatus": {
+    "active": "활동 중",
+    "away": "자리 비움",
+    "setAway": "자리 비움으로 설정",
+    "setActive": "활동 중으로 전환",
+    "manual": "활동 중으로 변경할 때까지 자리 비움 상태가 유지됩니다.",
+    "status": "상태",
+    "placeholder": "무엇을 하고 있나요?",
+    "expiry": "상태 해제",
+    "keep": "현재 기한 유지",
+    "halfHour": "30분 후",
+    "hour": "1시간 후",
+    "today": "오늘 자정",
+    "custom": "날짜와 시간 선택",
+    "never": "자동 해제 안 함",
+    "zone": "시간대",
+    "unset": "설정 안 됨",
+    "public": "시간대와 현지 시간이 zoo의 모든 사용자에게 표시됩니다.",
+    "until": "{{time}}까지",
+    "local": "현지 시간",
+    "edit": "상태 및 시간대 편집",
+    "clear": "상태 해제",
+    "removeEmoji": "그림문자 제거"
+  },
   "integrationStatus": {
     "slackQueueDescription": "예약 시각이 지난 항목입니다. 임대 상태와 깨우기 신호는 집계에 반영하지 않습니다.",
     "queueDue": "기한이 지난 작업",

@@ -1,4 +1,28 @@
 {
+  "userStatus": {
+    "active": "Active",
+    "away": "Away",
+    "setAway": "Set away",
+    "setActive": "Set active",
+    "manual": "You set yourself away. Set yourself active to resume automatic updates.",
+    "status": "Status",
+    "placeholder": "What are you doing?",
+    "expiry": "Clear status",
+    "keep": "Keep current expiry",
+    "halfHour": "In 30 minutes",
+    "hour": "In an hour",
+    "today": "End of today",
+    "custom": "Choose date and time",
+    "never": "Never",
+    "zone": "Time zone",
+    "unset": "Not set",
+    "public": "Everyone on zoo can see your time zone and local time.",
+    "until": "Until {{time}}",
+    "local": "Local time",
+    "edit": "Edit status and time zone",
+    "clear": "Clear status",
+    "removeEmoji": "Remove emoji"
+  },
   "integrationStatus": {
     "slackQueueDescription": "Items whose scheduled time has arrived. Lease state and wake signals do not affect this count.",
     "queueDue": "Due jobs",

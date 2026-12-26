@@ -1,4 +1,28 @@
 {
+  "userStatus": {
+    "active": "上線中",
+    "away": "離開",
+    "setAway": "設為離開",
+    "setActive": "恢復上線",
+    "manual": "手動離開狀態會持續到你恢復上線。",
+    "status": "狀態",
+    "placeholder": "你在做什麼？",
+    "expiry": "清除狀態的時間",
+    "keep": "保留目前期限",
+    "halfHour": "30 分鐘後",
+    "hour": "1 小時後",
+    "today": "今天結束時",
+    "custom": "選擇日期和時間",
+    "never": "不自動清除",
+    "zone": "時區",
+    "unset": "未設定",
+    "public": "所有 zoo 使用者都能看到你的時區和當地時間。",
+    "until": "至 {{time}}",
+    "local": "當地時間",
+    "edit": "編輯狀態和時區",
+    "clear": "清除狀態",
+    "removeEmoji": "移除表情"
+  },
   "integrationStatus": {
     "slackQueueDescription": "已到預定執行時間的工作。統計不考慮租約與提前喚醒訊號。",
     "queueDue": "到期工作",
