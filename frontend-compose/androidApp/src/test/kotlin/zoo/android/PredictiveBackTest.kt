@@ -4,6 +4,7 @@ import android.graphics.Bitmap
 import android.view.View
 import androidx.activity.BackEventCompat
 import androidx.activity.ComponentActivity
+import androidx.compose.foundation.lazy.LazyListState
 import androidx.compose.material3.Text
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -154,6 +155,26 @@ class PredictiveBackTest {
         ui.runOnIdle { dispatcher.onBackPressed() }
         row.assertIsDisplayed()
         assertEquals(before, row.fetchSemanticsNode().boundsInRoot.top)
+    }
+
+    @Test
+    @Config(qualifiers = "ja-rJP-w1200dp-h760dp-xhdpi")
+    fun previewSidebarCannotClampTheChannelListPosition() {
+        val navigation = NavigationHistory("/channels/team")
+        val scroll = LazyListState(20, 12)
+        val sidebar = AndroidScreen.Channels(listOf(ChannelSection("Channels", listOf(ChannelItem("team", "Team")))))
+        val parent = AndroidScreen.Conversation("team", "Team", "", emptyList(), InputState())
+        ui.setContent {
+            val gesture = ScreenBackHandler(navigation, "channel-settings", false, false, false) {}
+            AndroidScreens(AndroidScreen.SettingsDetail("Detail", emptyList()), dark = false, foreground = true,
+                dispatch = {}, sidebar = sidebar, channelListState = scroll, backGesture = gesture, backPreview = { parent }) { _, _ -> }
+        }
+        swipe(0.6f)
+        ui.runOnIdle {
+            assertEquals(20, scroll.firstVisibleItemIndex)
+            assertEquals(12, scroll.firstVisibleItemScrollOffset)
+            dispatcher.dispatchOnBackCancelled()
+        }
     }
 
     @Test fun committingThePreviewReturnsToTheSameSearchResult() {

@@ -571,6 +571,7 @@ internal fun AndroidScreens(
                     CompositionLocalProvider(
                         LocalSaveableStateRegistry provides null,
                         LocalSearchPosition provides previewSearch,
+                        LocalChannelListState provides remember(channelListState) { channelListState.previewCopy() },
                     ) {
                         RenderAndroidScreen(preview, dark, false, {}, language, interaction, { 0f }, { null }, {},
                             false, previewHome, null, { _, _ -> }, sidebar)
