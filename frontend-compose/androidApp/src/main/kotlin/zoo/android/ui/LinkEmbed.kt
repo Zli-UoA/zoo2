@@ -4,6 +4,8 @@ import android.annotation.SuppressLint
 import android.text.TextUtils
 import android.view.View
 import android.view.ViewGroup
+import android.webkit.CookieManager
+import android.webkit.WebSettings
 import android.webkit.RenderProcessGoneDetail
 import android.webkit.WebChromeClient
 import android.webkit.WebResourceError
@@ -23,6 +25,7 @@ import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.compositionLocalOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableStateOf
@@ -39,10 +42,13 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.viewinterop.AndroidView
 import java.net.URI
 import kotlinx.coroutines.delay
+import zoo.EmbedPolicy
 import zoo.PreviewPlayer
 import zoo.PreviewPlayerProvider
+import zoo.interceptEmbedRequest
 import zoo.publicUrlString
-import zoo.trustedPlayerUrl
+
+internal val LocalEmbedPolicy = compositionLocalOf { EmbedPolicy() }
 
 private val tweetHosts = setOf(
     "x.com", "www.x.com", "mobile.x.com",
@@ -71,10 +77,11 @@ internal fun TimelineLinkPreview(
     colors: AndroidColors,
     open: (String) -> Unit,
 ) {
-    val source = remember(url, card?.player) {
-        card?.player?.let { player ->
-            trustedPlayerUrl(player.url)?.let { EmbedSource.Player(player.copy(url = it.url), it.provider) }
-        } ?: url?.let(::tweetId)?.let { EmbedSource.Tweet(it) }
+    val policy = LocalEmbedPolicy.current
+    val source = remember(url, card?.player, policy) {
+        url?.let(::tweetId)?.let { EmbedSource.Tweet(it) } ?: card?.player?.let { player ->
+            policy.player(player.url)?.let { EmbedSource.Player(player.copy(url = it.url), it.provider) }
+        }
     }
     if (source == null) {
         if (card != null) EntryCards(listOf(card), colors, open)
@@ -82,9 +89,9 @@ internal fun TimelineLinkPreview(
     }
 
     val dark = colors.background == Color.Black
-    var requested by remember(url, source) { mutableStateOf(false) }
-    var failed by remember(url, source) { mutableStateOf(false) }
-    var height by remember(url, source, dark) { mutableStateOf<Int?>(null) }
+    var requested by remember(policy, url, source) { mutableStateOf(false) }
+    var failed by remember(policy, url, source) { mutableStateOf(false) }
+    var height by remember(policy, url, source, dark) { mutableStateOf<Int?>(null) }
     val ready = requested && height != null
     Column(Modifier.fillMaxWidth()) {
         Box(Modifier.fillMaxWidth()) {
@@ -145,13 +152,16 @@ private fun LinkEmbed(
     onHeight: (Int) -> Unit,
     onFailure: () -> Unit,
 ) {
-    LaunchedEffect(source, dark, ready) {
+    val policy = LocalEmbedPolicy.current
+    LaunchedEffect(policy, source, dark, ready) {
         if (!ready) {
-            delay(15_000)
+            // Generic frames report load only after their dependent resources finish.
+            val generic = source is EmbedSource.Player && source.provider == PreviewPlayerProvider.Generic
+            delay(if (generic) 45_000 else 15_000)
             onFailure()
         }
     }
-    key(source, dark) {
+    key(policy, source, dark) {
         var rendererGone by remember { mutableStateOf(false) }
         AndroidView(
             modifier = modifier,
@@ -162,6 +172,25 @@ private fun LinkEmbed(
                     settings.domStorageEnabled = source is EmbedSource.Player
                     settings.allowFileAccess = false
                     settings.allowContentAccess = false
+                    @Suppress("DEPRECATION")
+                    settings.allowFileAccessFromFileURLs = false
+                    @Suppress("DEPRECATION")
+                    settings.allowUniversalAccessFromFileURLs = false
+                    settings.mixedContentMode = WebSettings.MIXED_CONTENT_NEVER_ALLOW
+                    // The user already tapped Open. Niconico creates its video asynchronously,
+                    // after the original gesture has expired.
+                    val nico = source is EmbedSource.Player &&
+                        source.data.url.startsWith("https://embed.nicovideo.jp/watch/")
+                    settings.mediaPlaybackRequiresUserGesture = !nico
+                    CookieManager.getInstance().setAcceptThirdPartyCookies(this, false)
+                    val html = when (source) {
+                        is EmbedSource.Tweet -> tweetHtml(source.id, dark)
+                        is EmbedSource.Player -> playerHtml(source.data, source.provider, nico)
+                    }
+                    // YouTube identifies Android clients with an HTTPS referrer using the installed app ID.
+                    val baseUrl = if (source is EmbedSource.Player && source.provider == PreviewPlayerProvider.YouTube)
+                        "https://${context.packageName.lowercase()}/"
+                    else "https://link-embed.invalid/"
                     webViewClient = object : WebViewClient() {
                         override fun onRenderProcessGone(view: WebView, detail: RenderProcessGoneDetail): Boolean {
                             if (!rendererGone) {
@@ -185,16 +214,35 @@ private fun LinkEmbed(
 
                         private fun isPlayerDocument(request: WebResourceRequest): Boolean =
                             source is EmbedSource.Player &&
-                                trustedPlayerUrl(request.url.toString())?.url?.substringBefore('?')?.substringBefore('#') ==
+                                request.url.toString().substringBefore('?').substringBefore('#') ==
                                     source.data.url.substringBefore('?').substringBefore('#')
 
-                        override fun shouldOverrideUrlLoading(view: WebView, request: WebResourceRequest): Boolean {
-                            if (!request.isForMainFrame && request.url.scheme == "https" &&
-                                (source is EmbedSource.Tweet || trustedPlayerUrl(request.url.toString()) != null)
-                            ) return false
-                            if (request.hasGesture() && request.url.scheme == "https") {
-                                open(request.url.toString())
+                        override fun shouldInterceptRequest(
+                            view: WebView, request: WebResourceRequest,
+                        ): WebResourceResponse? {
+                            // Serve only our own wrapper as the top-level page. loadDataWithBaseURL
+                            // would give the interceptor a data: URL indistinguishable from external data.
+                            if (request.isForMainFrame) {
+                                val allowed = request.url.toString() == baseUrl && request.method == "GET"
+                                return if (allowed) WebResourceResponse(
+                                    "text/html", "UTF-8", 200, "OK", mapOf("Cache-Control" to "no-store"),
+                                    html.byteInputStream(),
+                                ) else WebResourceResponse("text/plain", "UTF-8", 403, "Forbidden", emptyMap(), null)
                             }
+                            val document = isPlayerDocument(request)
+                            val response = policy.interceptEmbedRequest(request, document &&
+                                source is EmbedSource.Player && source.provider == PreviewPlayerProvider.Generic)
+                            if (document && response != null && response.statusCode >= 400) view.post { onFailure() }
+                            return response
+                        }
+
+                        override fun shouldOverrideUrlLoading(view: WebView, request: WebResourceRequest): Boolean {
+                            val target = request.url.toString()
+                            if (policy.externalHost(target) == null) return true
+                            if (!request.isForMainFrame && (source is EmbedSource.Tweet || isPlayerDocument(request))) {
+                                return false
+                            }
+                            if (request.hasGesture()) open(target)
                             return true
                         }
                     }
@@ -204,15 +252,7 @@ private fun LinkEmbed(
                             title.toIntOrNull()?.takeIf { it in 1..4096 }?.let(onHeight)
                         }
                     }
-                    val html = when (source) {
-                        is EmbedSource.Tweet -> tweetHtml(source.id, dark)
-                        is EmbedSource.Player -> playerHtml(source.data, source.provider)
-                    }
-                    // YouTube identifies Android clients with an HTTPS referrer using the installed app ID.
-                    val baseUrl = if (source is EmbedSource.Player && source.provider == PreviewPlayerProvider.YouTube)
-                        "https://${context.packageName.lowercase()}/"
-                    else "https://link-embed.invalid/"
-                    loadDataWithBaseURL(baseUrl, html, "text/html", "UTF-8", null)
+                    loadUrl(baseUrl)
                 }
             },
             update = {
@@ -270,23 +310,33 @@ private fun tweetHtml(id: String, dark: Boolean) = """
 """.trimIndent()
 
 
-private fun playerHtml(player: PreviewPlayer, provider: PreviewPlayerProvider): String {
+private fun playerHtml(player: PreviewPlayer, provider: PreviewPlayerProvider, nico: Boolean): String {
     val vimeo = provider == PreviewPlayerProvider.Vimeo
     val width = player.width ?: 16
     val height = player.height ?: 9
     val ratio = if (player.width != null && player.height != null)
         (width.toDouble() / height).takeIf { it in 0.25..4.0 } ?: (16.0 / 9)
         else 16.0 / 9
-    val sdk = if (vimeo) "https://player.vimeo.com/api/player.js" else "https://www.youtube.com/iframe_api"
-    val minimumSize = if (vimeo) 0 else 200
+    val sdk = when (provider) {
+        PreviewPlayerProvider.YouTube -> "https://www.youtube.com/iframe_api"
+        PreviewPlayerProvider.Vimeo -> "https://player.vimeo.com/api/player.js"
+        PreviewPlayerProvider.Generic -> ""
+    }
+    val minimumSize = if (provider == PreviewPlayerProvider.YouTube) 200 else 0
+    val framePolicy = if (provider == PreviewPlayerProvider.Generic) {
+        val host = android.net.Uri.parse(player.url).host
+        """<meta http-equiv="Content-Security-Policy" content="frame-src https://$host">"""
+    } else ""
     return """
         <!doctype html>
         <meta name="viewport" content="width=device-width, initial-scale=1">
+        $framePolicy
         <style>
           body { margin: 0; }
           iframe { display: block; border: 0; width: 100%; min-height: ${minimumSize}px; aspect-ratio: $ratio; }
         </style>
         <iframe id="player" referrerpolicy="strict-origin-when-cross-origin" data-src="${TextUtils.htmlEncode(player.url)}"
+          ${if (nico) "allow=\"autoplay\"" else ""}
           sandbox="allow-scripts allow-same-origin allow-presentation"></iframe>
         <script>
           const frame = document.getElementById("player");
@@ -308,6 +358,12 @@ private fun playerHtml(player: PreviewPlayer, provider: PreviewPlayerProvider): 
               new ResizeObserver(updateHeight).observe(frame);
               updateHeight();
             };
+            if (${provider == PreviewPlayerProvider.Generic}) {
+              frame.onload = ready;
+              frame.onerror = failed;
+              frame.src = destination.href;
+              return;
+            }
             if (!vimeo) {
               destination.searchParams.set("enablejsapi", "1");
               destination.searchParams.set("origin", location.origin);

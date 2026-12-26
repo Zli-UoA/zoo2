@@ -104,7 +104,7 @@ class PreviewLoaderTest {
             gate.await()
             obj("body" to obj("player" to obj("url" to player)).toString()).toString()
         }
-        platform.writeLinkPreview(url, obj("title" to "Old card").toString())
+        platform.writeLinkPreview(url, obj("title" to "Old card", "player" to null).toString())
         val http = HttpClient(MockEngine { error("Unexpected API request") })
         val app = Session(Repository(Config("https://zoo.test", "/shapes", "alice", false),
             platform, http, backgroundScope, synchronize = false), backgroundScope, Environment())
@@ -124,13 +124,35 @@ class PreviewLoaderTest {
         } finally { app.close(); http.close() }
     }
 
-    @Test fun ignoresUnsupportedPlayerMetadata() {
-        val preview = parsePreview(
-            obj("player" to obj("url" to "https://www.youtube.com.example.org/embed/NMIEAhH_fTU")),
-            "https://example.org/",
-        )
-        assertNull(preview.player)
-        assertFalse(preview.hasContentFor(checkNotNull(publicUrl("https://example.org/"))))
+    private val policy = EmbedPolicy("https://zoo.example.org")
+
+    @Test fun acceptsExternalPlayersAndKeepsDedicatedProviderApis() {
+        val nico = "https://embed.nicovideo.jp/watch/sm9?autoplay=1"
+        for (link in listOf("https://www.nicovideo.jp/watch/sm9", "https://nico.ms/sm9")) {
+            val preview = parsePreview(
+                obj("player" to obj("url" to nico, "width" to 640, "height" to 360)), link, policy,
+            )
+            assertEquals(PreviewPlayer(nico, 640, 360), preview.player)
+        }
+        assertEquals(PreviewPlayerProvider.Generic, policy.player("https://media.example.org/p/42")?.provider)
+        assertEquals(PreviewPlayerProvider.YouTube, policy.player("https://www.youtube.com/embed/NMIEAhH_fTU")?.provider)
+        assertEquals(PreviewPlayerProvider.Vimeo, policy.player("https://player.vimeo.com/video/42")?.provider)
+    }
+
+    @Test fun unsafePlayersLeaveTheCardIntact() {
+        for (raw in listOf(
+            "http://media.example.org", "javascript:alert(1)", "file:///tmp/video", "content://example.org",
+            "data:text/html,test", "intent://example.org", "https://localhost", "https://sub.localhost",
+            "https://storage.local", "https://storage.internal", "https://192.168.1.1", "https://8.8.8.8",
+            "https://[::1]", "https://127.1", "https://0x7f.0x1", "https://2130706433",
+            "https://ZOO.example.org:443/video", "https://zoo.example.org./", "https://%7aoo.example.org",
+            "https://zoo.example.org@media.example.org", "https://zoo.example.org\\@media.example.org",
+        )) {
+            val saved = obj("title" to "Card", "player" to obj("url" to raw)).toString()
+            val card = assertNotNull(parseSavedPreview(saved, "https://example.org/", policy))
+            assertEquals("Card", card.title)
+            assertNull(card.player, raw)
+        }
     }
 
     @Test fun metadataWithoutContentDoesNotCreateOrPersistAPreview() = runTest {

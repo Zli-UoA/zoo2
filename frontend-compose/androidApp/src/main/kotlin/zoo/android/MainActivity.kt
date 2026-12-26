@@ -36,6 +36,7 @@ import zoo.android.ui.ChannelSection
 import zoo.android.ui.ShareDestinationListState
 import zoo.android.ui.DialogAction
 import zoo.android.ui.LocalAndroidTranslation
+import zoo.android.ui.LocalEmbedPolicy
 import zoo.android.ui.LocalHomeVisible
 import zoo.android.ui.ComposerFormatToolbarState
 import zoo.android.ui.LocalComposerFormatToolbar
@@ -747,7 +748,10 @@ class MainActivity : ComponentActivity() {
                     connect(connection, null, stage)
                 },
             )
-        } else CompositionLocalProvider(LocalAndroidTranslation provides { key, args -> current.session.t(key, *args) }) {
+        } else CompositionLocalProvider(
+            LocalEmbedPolicy provides current.session.previews.embedPolicy,
+            LocalAndroidTranslation provides { key, args -> current.session.t(key, *args) },
+        ) {
             val platform = current.platform
             LaunchedEffect(platform.env, systemDark) {
                 platform.systemDark(systemDark)
