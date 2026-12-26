@@ -2751,7 +2751,7 @@
     "features": {
       "messageTranslation": {
         "name": "Message translation",
-        "description": "Translation sends the message or draft to your Zoo server for PLaMo 3 Translate. It stays inside the cluster. Unavailable in encrypted conversations."
+        "description": "Off by default. Translation sends the message or draft to your Zoo server for PLaMo 3 Translate. It stays inside the cluster. Unavailable in encrypted conversations."
       }
     }
   },

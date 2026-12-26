@@ -2751,7 +2751,7 @@
     "features": {
       "messageTranslation": {
         "name": "訊息翻譯",
-        "description": "翻譯時會將內文或草稿傳送至連線的 Zoo 伺服器，使用 PLaMo 3 Translate 翻譯。內容不會傳到叢集外。加密對話中無法使用。"
+        "description": "預設關閉。翻譯時會將內文或草稿傳送至連線的 Zoo 伺服器，使用 PLaMo 3 Translate 翻譯。內容不會傳到叢集外。加密對話中無法使用。"
       }
     }
   },

@@ -2751,7 +2751,7 @@
     "features": {
       "messageTranslation": {
         "name": "통보문 번역",
-        "description": "번역할 때 본문이나 초안을 련결된 Zoo 봉사기의 PLaMo 3 Translate로 보냅니다. 클라스터밖으로 보내지 않습니다. 암호화된 대화에서는 리용할수 없습니다."
+        "description": "기본적으로 꺼져있습니다. 번역할 때 본문이나 초안을 련결된 Zoo 봉사기의 PLaMo 3 Translate로 보냅니다. 클라스터밖으로 보내지 않습니다. 암호화된 대화에서는 리용할수 없습니다."
       }
     }
   },

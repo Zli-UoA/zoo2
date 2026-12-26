@@ -2751,7 +2751,7 @@
     "features": {
       "messageTranslation": {
         "name": "メッセージ翻訳",
-        "description": "翻訳を実行すると本文や下書きを接続先の Zoo サーバーに送り、PLaMo 3 Translate で翻訳します。クラスタ外には送信しません。暗号化された会話では使えません。"
+        "description": "既定はオフです。翻訳を実行すると本文や下書きを接続先の Zoo サーバーに送り、PLaMo 3 Translate で翻訳します。クラスタ外には送信しません。暗号化された会話では使えません。"
       }
     }
   },
