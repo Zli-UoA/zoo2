@@ -46,7 +46,11 @@ export function ActivityPubProfileDetails({
       </div>
       {account.summary ? (
         <div className="mfm-body whitespace-pre-wrap break-words text-sm leading-relaxed [overflow-wrap:anywhere]">
-          <ActivityPubContent text={account.summary} emojis={account.emojis} />
+          <ActivityPubContent
+            text={account.summary}
+            remoteActor={account.remote ? account.id : undefined}
+            emojis={account.emojis}
+          />
         </div>
       ) : null}
     </>
