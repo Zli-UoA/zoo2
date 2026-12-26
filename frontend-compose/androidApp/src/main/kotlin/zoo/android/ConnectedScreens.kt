@@ -4,7 +4,6 @@ import android.content.BroadcastReceiver
 import android.content.Context
 import android.content.Intent
 import android.content.IntentFilter
-import androidx.activity.compose.BackHandler
 import androidx.core.content.ContextCompat
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.compose.LocalLifecycleOwner
@@ -256,23 +255,6 @@ internal fun ConnectedScreens(
     zap: ZapPresentation = remember(session) { ZapPresentation() },
 ) {
     val deniedChannels by session.repo.channelsWithoutAccess.collectChannelState()
-    val requestedChannel = navigation.channelId
-    if (requestedChannel != null && requestedChannel in deniedChannels) {
-        val leave = {
-            if (navigation.canGoBack) navigation.back()
-            else if (navigation.conversation != null) background()
-            else navigation.replace("/")
-            Unit
-        }
-        BackHandler(onBack = leave)
-        SessionTranslation(session) {
-            AndroidScreens(AndroidScreen.OpeningConversation("denied:$requestedChannel",
-                session.t("channelLink.channelUnavailable"), platform.env.online, failed = true),
-                dark = platform.env.dark, foreground = platform.env.visible, language = platform.env.locale,
-                dispatch = { if (it == AndroidUiAction.Back) leave() }) { _, _ -> }
-        }
-        return
-    }
     val activityContext = androidx.compose.ui.platform.LocalContext.current
     val manager = remember(activityContext) { activityContext.getSystemService(android.app.NotificationManager::class.java) }
     val notificationOptions = rememberNotificationOptions(session, platform, manager, settingsVersion)
@@ -324,13 +306,17 @@ internal fun ConnectedScreens(
     val notificationSettings by session.repo.notificationSettings.rows.collectAsState()
     val membershipsLoading by session.repo.members.loading.collectAsState()
     val channelId = navigation.channelId
+    val channelDenied = channelId != null && channelId in deniedChannels
+    LaunchedEffect(state, channelId, channelDenied) {
+        if (channelDenied) state.closeDeniedConversation()
+    }
     val channelsLoading by session.repo.channels.loading.collectAsState()
     val directory by session.repo.channels.displayRows.collectChannelState()
     val listedChannels = remember(directory, deniedChannels) { directory.filterNot { it.text("id") in deniedChannels } }
     val listedMembers by session.repo.members.displayRows.collectChannelState()
     val syncedChannel = channels.find { it.text("id") == channelId }
     val pendingDm = state.pendingDm(channelId)
-    val channel = listedChannels.find { it.text("id") == channelId } ?: pendingDm
+    val channel = if (channelDenied) null else listedChannels.find { it.text("id") == channelId } ?: pendingDm
     val channelMembers = memberships.filter { it.text("channel_id") == channelId }
     val member = channelMembers.any { it.text("user_id") == session.config.userId }
     LaunchedEffect(channels, memberships, pendingDm) {
@@ -346,14 +332,14 @@ internal fun ConnectedScreens(
             dmSyncDelayed = true
         }
     }
-    val messageTable = if (channelId == null) null else remember(session, channelId) { session.repo.messages(channelId) }
+    val messageTable = if (channelId == null || channelDenied) null else remember(session, channelId) { session.repo.messages(channelId) }
     val initialMessageSyncReady = messageTable?.initialSyncReady?.collectChannelState()?.value == true
     val messageSyncFailed = messageTable?.error?.collectChannelState()?.value != null
     val initialMessagePageFailed = messageTable?.initialPageFailed?.collectChannelState()?.value == true
     LaunchedEffect(messageTable) {
         messageTable?.replicatedRows?.collect(state::reconcileOutgoing)
     }
-    if (channelId != null) DisposableEffect(session, channelId) {
+    if (channelId != null && !channelDenied) DisposableEffect(session, channelId) {
         val release = session.repo.retainChannel(channelId)
         onDispose { release() }
     }
@@ -534,7 +520,7 @@ internal fun ConnectedScreens(
     fun participantName(id: String): String = usersById[id]?.dmUserName() ?: embeddedNames[id] ?: session.t("sync.user")
     val encryptionLines = if (!encrypted || channelId == null) emptyList() else recipientNoticeLines(recipientNotices[channelId],
         ::participantName) { key, args -> session.t(key, *args) }
-    val currentThread = navigation.thread
+    val currentThread = navigation.thread.takeUnless { channelDenied }
     val typingUsers by state.typing.users.collectAsState()
     val typingLine = TypingPresence.names(typingUsers, ::participantName)
         .takeIf { it.isNotEmpty() }
@@ -970,6 +956,11 @@ internal fun ConnectedScreens(
         when {
             // 全画面の通話中は、背後のプレビューより先に通話を下げる（PDF の閲覧位置を保つ）。
             showFullCall -> background()
+            channelDenied -> {
+                if (navigation.canGoBack) state.backInHistory()
+                else if (navigation.conversation != null) background()
+                else navigation.replace("/")
+            }
             state.mediaPreview != null -> state.mediaPreview = null
             state.documentPreview != null -> state.documentPreview = null
             sipRoute && state.overlay == null -> {
@@ -994,7 +985,7 @@ internal fun ConnectedScreens(
     val verification = platform.e2ee?.sas?.entries?.collectAsState()?.value?.firstOrNull()
     val backGesture = ScreenBackHandler(
         navigation, state.overlay, viewingUnreadWindow,
-        interceptBack = showFullCall || state.mediaPreview != null || state.documentPreview != null ||
+        interceptBack = showFullCall || channelDenied || state.mediaPreview != null || state.documentPreview != null ||
             sipRoute || (state.overlay == null && inputExpanded),
         reducedMotion = env.reducedMotion,
         verifying = verification != null,
@@ -1005,7 +996,7 @@ internal fun ConnectedScreens(
     // 他のユーザーの検証（届いた要求と、自分から始めた検証）は、どの画面にいても前面に出す。設定の「暗号化」から
     // 始めた検証も出せるよう、画面を切り替える早期の return より前に置く。
     if (verification != null) VerificationHost(session, platform, verification)
-    if (call == null && state.overlay == "app-update") {
+    if (!channelDenied && call == null && state.overlay == "app-update") {
         pageState.SaveableStateProvider("app-update") {
             SessionTranslation(session) {
                 zoo.android.update.UpdateSettings(androidx.compose.ui.platform.LocalContext.current, env.dark, env.locale, ::back,
@@ -1014,7 +1005,7 @@ internal fun ConnectedScreens(
         }
         return
     }
-    if (call == null && state.overlay == "encryption" && platform.e2ee != null) {
+    if (!channelDenied && call == null && state.overlay == "encryption" && platform.e2ee != null) {
         pageState.SaveableStateProvider("encryption") {
             SessionTranslation(session) { EncryptionRoute(session, platform, ::back, state::navigateTab) }
         }
@@ -1071,6 +1062,8 @@ internal fun ConnectedScreens(
     val (syncedJoinedIds, candidates, postCandidates) = rememberComposerMembers(session, channelId, state)
     val screen = when {
         showFullCall -> checkNotNull(callScreen)
+        channelDenied -> AndroidScreen.OpeningConversation("denied:$channelId",
+            session.t("channelLink.channelUnavailable"), env.online, failed = true)
         state.overlay == "people" -> AndroidScreen.Directory(session.t("home.userSearch"), state.query, parent = TopPage.Home, results =
             state.people.map { SelectionItem(it.text("id"), author(it), it.text("user_name"), isUserName = true) })
         state.overlay == "profile" -> profileScreen(session, state, usersById, env, postParent, postReads)
@@ -1529,7 +1522,13 @@ internal fun ConnectedScreens(
                 route == "/settings" && session.canAdminister && (it != AdminPage.Timeline || env.homeVisible)
             }
             val sharedManagement = admin == AdminPage.SharedSip
-            if (!showFullCall && admin != null && !sharedManagement) {
+            if (channelDenied && !showFullCall) {
+                // 拒否前の本文を画面遷移のアニメーションにも残さない。
+                SessionTranslation(session) {
+                    AndroidScreens(screen, env.dark, env.visible, dispatch = dispatch,
+                        language = env.locale) { _, _ -> }
+                }
+            } else if (!showFullCall && admin != null && !sharedManagement) {
                 key(session, admin) {
                     SessionTranslation(session) {
                         AdminRoute(admin, session, env.visible, platform, registry, platform.folders.registry.value ?: transientTopics.value,
@@ -1602,7 +1601,7 @@ internal fun ConnectedScreens(
             }
         }
     }
-    val mediaSelection = state.mediaPreview
+    val mediaSelection = state.mediaPreview.takeUnless { channelDenied }
     // Observe the current Shapes so a change to channel visibility closes an open search image.
     val canKeepMedia = remember(mediaSelection, channels, memberships, users) {
         mediaSelection?.let(state::canKeepMediaPreview) ?: true
@@ -1665,7 +1664,7 @@ internal fun ConnectedScreens(
         }
     }
     // 裏に回っている間・全画面の通話中も外さない（取得したファイルと閲覧位置を保ち、描画だけ止める）。
-    state.documentPreview?.let { source ->
+    state.documentPreview?.takeUnless { channelDenied }?.let { source ->
         key(source) {
             CompositionLocalProvider(LocalAndroidTranslation provides { key, args -> session.t(key, *args) }) {
                 DocumentPreview(session, state.attachments, source, env.dark, active = env.visible && !showFullCall,
@@ -1683,6 +1682,7 @@ internal fun ConnectedScreens(
             confirmButton = { DialogAction(session.t("common.close"), UiIcon.Close, click = phone::clearError) },
         )
     }
+    if (channelDenied) return
     // 最近使った絵文字（標準とカスタム）。アカウント単位で端末に残す（iOS と同じ）。
     val recentEmojis = remember(session) { mutableStateListOf<String>().apply { addAll(platform.readRecentEmojis()) } }
     if (pickerOpen) {

@@ -3,9 +3,14 @@ package zoo.android
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
 import androidx.compose.ui.semantics.SemanticsActions
+import androidx.compose.ui.test.assertIsDisplayed
+import androidx.compose.ui.test.hasSetTextAction
 import androidx.compose.ui.test.junit4.v2.createEmptyComposeRule
+import androidx.compose.ui.test.onNodeWithContentDescription
 import androidx.compose.ui.test.onNodeWithText
+import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performSemanticsAction
+import androidx.compose.ui.test.performTextInput
 import androidx.compose.ui.text.TextLayoutResult
 import io.ktor.client.HttpClient
 import io.ktor.client.engine.mock.MockEngine
@@ -84,7 +89,12 @@ class RichTextResumeTest {
                                 }
                                 val data = if (invalidate && name != "users") "" else
                                     """{"key":"$name","value":$row,"headers":{"operation":"insert"}},"""
-                                respond("[$data$ready]", headers = headersOf(
+                                val other = when (name) {
+                                    "channels" -> """{"key":"other","value":{"id":"other","channel_name":"別の会話","is_private":true,"encrypted":true},"headers":{"operation":"insert"}},"""
+                                    "channel_users" -> """{"key":"other-member","value":{"id":"other-member","channel_id":"other","user_id":"me"},"headers":{"operation":"insert"}},"""
+                                    else -> ""
+                                }
+                                respond("[$data$other$ready]", headers = headersOf(
                                     "content-type" to listOf("application/json"),
                                     "electric-handle" to listOf(next),
                                     "electric-offset" to listOf(if (invalidate) "2_0" else "1_0"),
@@ -177,6 +187,14 @@ class RichTextResumeTest {
             replacement.complete(Unit)
             runCurrent()
             assertEquals(shapes.size, replacementReads.size)
+
+            // 閲覧できない会話へ移動しても、別の暗号化会話で入力中の下書きを失わない。
+            ui.runOnIdle { navigation.navigate("/channels/other") }
+            ui.onNode(hasSetTextAction()).performTextInput("端末内だけの下書き")
+            ui.runOnIdle { navigation.navigate("/channels/dev") }
+            ui.onNodeWithText(session.t("channelLink.channelUnavailable")).assertIsDisplayed()
+            ui.onNodeWithContentDescription(session.t("home.back")).performClick()
+            ui.onNodeWithText("端末内だけの下書き").assertIsDisplayed()
         } finally {
             unbind()
             controller.pause().stop().destroy()
