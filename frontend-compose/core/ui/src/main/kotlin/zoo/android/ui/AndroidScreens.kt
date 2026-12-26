@@ -93,6 +93,7 @@ import androidx.compose.ui.hapticfeedback.HapticFeedback
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.Layout
+import androidx.compose.ui.layout.layoutId
 import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.layout.positionInRoot
@@ -2190,7 +2191,7 @@ private fun Timeline(
                         ) {
                             if (continuesGroup) Spacer(Modifier.width(AndroidControlSize.timelineAvatar))
                             else TimelineAvatar(entry.author, entry.avatar, colors, openProfile = openProfile)
-                            Column(Modifier.weight(1f)) {
+                            MessageContent(Modifier.weight(1f), allowThreads) {
                                 if (posts && entry.postHeader != null) {
                                     PostHeader(entry.author, entry.postHeader, colors, openProfile)
                                 } else if (!continuesGroup || edited) Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -2232,20 +2233,11 @@ private fun Timeline(
                                     )
                                 }
                                 EntryBlocks(entry.richContent.blocks, colors, entryTextSize, entry.emoji)
-                                val linkCard = entry.linkCard ?: entry.link?.let { url ->
-                                    LocalSavedLinkPreviews.current[url]?.let { summalyCard(url, it, entry.attachedImageUrls) }
-                                }
-                                val showReplies = allowThreads && confirmed && entry.replyCount > 0
-                                val repliesFollowAttachments = showReplies && entry.attachments.isNotEmpty() &&
-                                    entry.media.isEmpty() && entry.quote == null && entry.forwardedIds.isEmpty() &&
-                                    entry.channelLinks.isEmpty() && (!LocalHomeVisible.current || entry.postLinks.isEmpty()) &&
-                                    linkCard == null && entry.link?.let(::tweetId) == null && entry.reactions.isEmpty()
-                                entry.attachments.forEachIndexed { index, (id, name) ->
+                                entry.attachments.forEach { (id, name) ->
                                     TimelineAttachmentRow(
                                         name, colors, confirmed,
                                         size = entry.attachmentSizes[id]?.takeIf { it.toLongOrNull() != null }?.let(::attachmentSize),
                                         sensitive = id in entry.sensitiveAttachments,
-                                        followedByReplies = repliesFollowAttachments && index == entry.attachments.lastIndex,
                                         preview = { dispatch(AndroidUiAction.ActOnEntry(entry, EntryOperation.AttachmentPreview, id)) },
                                         download = { dispatch(AndroidUiAction.ActOnEntry(entry, EntryOperation.Attachment, id)) },
                                     )
@@ -2280,13 +2272,16 @@ private fun Timeline(
                                     PostLinkCard(url, id, colors) { dispatch(AndroidUiAction.OpenPost(id)) }
                                 }
                                 RestoreLinkPreview(entry.link)
+                                val linkCard = entry.linkCard ?: entry.link?.let { url ->
+                                    LocalSavedLinkPreviews.current[url]?.let { summalyCard(url, it, entry.attachedImageUrls) }
+                                }
                                 TimelineLinkPreview(entry.link, linkCard, colors) { url ->
                                     dispatch(AndroidUiAction.ActOnEntry(entry, EntryOperation.Link, url))
                                 }
                                 if (entry.reactions.isNotEmpty()) {
                                     TimelineReactions(entry, colors, showAdd = showAddReaction, dispatch = dispatch)
                                 }
-                                if (showReplies) {
+                                if (allowThreads && confirmed && entry.replyCount > 0) {
                                     ReplyCountButton(entry.replyCount, colors, menu = { menuEntryKey = entry.entryKey }) {
                                         dispatch(AndroidUiAction.OpenThread(entry.id))
                                     }
@@ -2352,6 +2347,39 @@ internal fun WithHeaderBringIntoView(headerOverlayHeight: Dp, content: @Composab
     CompositionLocalProvider(LocalBringIntoViewSpec provides bringIntoView) { content(inheritedBringIntoView) }
 }
 
+private enum class MessagePart { Card, Replies }
+
+internal fun Modifier.entryCardSpacing() =
+    layoutId(MessagePart.Card).padding(vertical = AndroidControlSize.entryCardVerticalInset)
+
+// カードが実際に表示されたときだけ、末尾の余白を返信ボタンのタップ領域に含める。
+// 読み込み中や非表示のリンクをデータだけで判定しない。
+@Composable
+private fun MessageContent(modifier: Modifier, allowThreads: Boolean, content: @Composable () -> Unit) {
+    if (!allowThreads) {
+        Column(modifier) { content() }
+        return
+    }
+    Layout(content = content, modifier = modifier) { children, constraints ->
+        val inset = AndroidControlSize.entryCardVerticalInset.roundToPx()
+        val childConstraints = constraints.copy(minWidth = 0, minHeight = 0)
+        var height = 0
+        var previousCard = false
+        val tops = IntArray(children.size)
+        val items = children.mapIndexed { index, child ->
+            val item = child.measure(childConstraints)
+            if (previousCard && child.layoutId == MessagePart.Replies) height -= inset
+            tops[index] = height
+            height += item.height
+            if (item.height > 0) previousCard = child.layoutId == MessagePart.Card
+            item
+        }
+        layout(constraints.maxWidth, height) {
+            items.forEachIndexed { index, item -> item.placeRelative(0, tops[index]) }
+        }
+    }
+}
+
 @Composable
 internal fun TimelineAttachmentRow(
     name: String,
@@ -2363,16 +2391,12 @@ internal fun TimelineAttachmentRow(
     size: String? = null,
     /** センシティブ指定の添付。名前を隠し、最初のタップで覆いを外すまで開かない。 */
     sensitive: Boolean = false,
-    followedByReplies: Boolean = false,
 ) {
     var revealed by remember(name, sensitive) { mutableStateOf(false) }
     val hidden = sensitive && !revealed
     val showLabel = androidLabel("attachments.showSensitiveFile", "センシティブな添付を表示")
     Row(
-        Modifier.fillMaxWidth().padding(
-            top = AndroidControlSize.entryCardVerticalInset,
-            bottom = if (followedByReplies) 0.dp else AndroidControlSize.entryCardVerticalInset,
-        ).entryCardSurface(colors),
+        Modifier.fillMaxWidth().entryCardSpacing().entryCardSurface(colors),
         verticalAlignment = Alignment.CenterVertically,
     ) {
         Row(
@@ -2408,7 +2432,7 @@ private fun ReplyCountButton(replyCount: Int, colors: AndroidColors, menu: () ->
     val interactions = remember { MutableInteractionSource() }
     val shape = ReplyDesign.countShape
     Row(
-        Modifier.fillMaxWidth()
+        Modifier.fillMaxWidth().layoutId(MessagePart.Replies)
             .semantics { contentDescription = label }
             .combinedClickable(
                 interactionSource = interactions, indication = null, role = Role.Button,

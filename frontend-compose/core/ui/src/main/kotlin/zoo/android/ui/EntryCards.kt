@@ -95,7 +95,7 @@ internal fun EntryBlocks(
             // 連携の投稿の本文は、アプリ内リンクを短くせず、行き先も取らない（docs/mfm.md）。
             is EntryContentText -> EntryBody(block.body, colors.foreground, fontSize, emoji, appLinks = false, mentionColors = colors)
             is EntryContentPanel -> Column(
-                Modifier.padding(vertical = 4.dp).fillMaxWidth()
+                Modifier.entryCardSpacing().fillMaxWidth()
                     .entryCardSurface(colors, if (block.showAccent) block.accent ?: colors.accent else null)
                     .padding(12.dp),
                 verticalArrangement = Arrangement.spacedBy(4.dp),
@@ -115,7 +115,7 @@ internal fun EntryBlocks(
 @Composable
 internal fun EntryCards(cards: List<EntryCard>, colors: AndroidColors, open: ((String) -> Unit)? = null) {
     if (cards.isEmpty()) return
-    Column(Modifier.padding(vertical = AndroidControlSize.entryCardVerticalInset), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+    Column(Modifier.entryCardSpacing(), verticalArrangement = Arrangement.spacedBy(6.dp)) {
         cards.forEach { card ->
             if (card.summaly) SummalyCard(card, colors, open)
             else IntegrationCard(card, colors)
