@@ -11,6 +11,10 @@ private val accountEmoji = Regex(accountEmojiPattern)
 
 fun accountEmojiName(code: String): String? = accountEmoji.matchEntire(code)?.groupValues?.get(1)
 
+internal fun hashtagBoundary(previous: Char?): Boolean =
+    previous == null || previous !in 'a'..'z' && previous !in 'A'..'Z' &&
+        previous !in '0'..'9' && previous !in "@#"
+
 private val atoms = Regex(
     "https?://[^\\s<>]+|$accountEmojiPattern|@[A-Za-z0-9._-]+(?:@[A-Za-z0-9.-]+)?|#[\\p{L}\\p{M}\\p{N}_-]+|:[a-zA-Z0-9_+-]+(?:@[A-Za-z0-9.-]+)?:"
 )
@@ -262,8 +266,7 @@ private class MfmScanner(length: Int) {
                             val boundary = when (kind) {
                                 "mention" -> previous == null || isMentionBoundary(previous)
                                 // MFM は日本語の直後でも # を認識する。名前はサーバーの許可文字まで。
-                                "hashtag" -> (previous == null || previous !in 'a'..'z' && previous !in 'A'..'Z' &&
-                                    previous !in '0'..'9' && previous !in "@#") &&
+                                "hashtag" -> hashtagBoundary(previous) &&
                                     value.drop(1).any { it !in '0'..'9' }
                                 else -> true
                             }

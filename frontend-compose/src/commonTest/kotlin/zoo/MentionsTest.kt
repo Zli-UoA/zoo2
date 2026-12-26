@@ -10,18 +10,32 @@ class MentionsTest {
     @Test
     fun searchesNormalizedNamesAndExcludesBotsThatCannotBeMentioned() {
         val users = listOf(
-            obj("id" to "a", "user_name" to "alice", "display_name" to "ガリ"),
+            obj("id" to "a", "user_name" to "alice", "avatar_url" to "/alice.png", "display_name" to "ガリ"),
             obj("id" to "b", "user_name" to "bot", "display_name" to "ガリ", "is_bot" to true),
             obj("id" to "c", "user_name" to "app", "display_name" to "ガリ", "is_bot" to true, "bot_mentionable" to true),
             obj("id" to "d", "user_name" to "dave", "display_name" to "ガリ"),
         )
         val text = "本文（@カ\u3099リ）"
         val range = completionAt(text, text.lastIndex)!!
-        assertEquals(listOf("alice", "app"), completionOptions(range, users, setOf("a", "b", "c")).map { it.name })
+        val options = completionOptions(range, users, setOf("a", "b", "c"))
+        assertEquals(listOf("alice" to "/alice.png", "app" to null), options.map { it.name to it.avatarUrl })
         assertEquals("本文（@alice ）" to 10, insertCompletion(text, range, "alice"))
         assertEquals("alice", completionAt("@ＡＬＩＣＥ", 6)?.query)
         assertNull(completionAt("mail@alice", 10))
         assertNull(completionAt("＠alice", 6))
+    }
+
+    @Test
+    fun completionUsesTheTokenAtTheCaretOutsideUrlsAndCode() {
+        val text = "次は#開発、確認"
+        val range = completionAt(text, 4)!!
+        assertEquals(listOf("製品開発"), completionOptions(range, emptyList(), emptySet(),
+            hashtagNames = listOf("general", "製品開発")).map { it.name })
+        assertEquals("次は#製品開発 、確認" to 8, insertCompletion(text, range, "製品開発"))
+        for (prefix in listOf("a#dev", "##dev", "@#dev", "#dev ", "https://example.org/#dev",
+            "https://example.org/(@al", "`x @al", "```\n@al", "前#dev。")) {
+            assertNull(completionAt(prefix, prefix.length), prefix)
+        }
     }
 
     @Test

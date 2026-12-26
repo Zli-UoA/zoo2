@@ -8,7 +8,7 @@ data class CompletionRange(
     val kind: String = if (mfm) "mfm" else "mention",
 )
 
-data class CompletionOption(val name: String, val label: String, val appId: String? = null)
+data class CompletionOption(val name: String, val label: String, val appId: String? = null, val avatarUrl: String? = null)
 
 val mfmFunctions =
     listOf(
@@ -49,6 +49,10 @@ private val mfmTemplates =
         "clickable" to "clickable.ev=click",
     )
 
+private val channelQuery = Regex("""#([\p{L}\p{M}\p{N}_-]*)\z""")
+private val channelSuffix = Regex("""[\p{L}\p{M}\p{N}_-]+""")
+private val urlPrefix = Regex("""https?://[^\s<>]*\z""", RegexOption.IGNORE_CASE)
+
 fun completionAt(value: String, caret: Int): CompletionRange? {
     if (caret !in 0..value.length) return null
     val prefix = value.take(caret)
@@ -56,28 +60,14 @@ fun completionAt(value: String, caret: Int): CompletionRange? {
     Regex("^/([a-zA-Z0-9_-]*)$").find(prefix)?.let {
         return CompletionRange(0, caret, it.groupValues[1].lowercase(), false, "command")
     }
-    var channelStart = caret
-    while (
-        channelStart > 0 &&
-            !value[channelStart - 1].isWhitespace() &&
-            value[channelStart - 1] !in "#.,!?<>()[]{}「」『』、。！？"
-    ) channelStart--
-    if (
-        !inCode && channelStart > 0 &&
-            value[channelStart - 1] == '#' &&
-            (channelStart == 1 ||
-                value[channelStart - 2].isWhitespace() ||
-                value[channelStart - 2] in "([{（「『")
-    )
-        return CompletionRange(
-            channelStart - 1,
-            caret,
-            normalizeQuery(value.substring(channelStart, caret)),
-            false,
-            "channel",
-        )
+    if (inCode || urlPrefix.containsMatchIn(prefix)) return null
+    channelQuery.find(prefix)?.let {
+        if (hashtagBoundary(value.getOrNull(it.range.first - 1))) {
+            return CompletionRange(it.range.first, caret, normalizeQuery(it.groupValues[1]), false, "channel")
+        }
+    }
     val mfm = Regex("\\$\\[?([a-zA-Z0-9]*)$").find(prefix)
-    if (!inCode && mfm != null && !Regex("https?://[^\\s]*$").containsMatchIn(prefix)) {
+    if (mfm != null) {
         val escapes = prefix.take(mfm.range.first).takeLastWhile { it == '\\' }.length
         val code =
             prefix.take(mfm.range.first).count { it == '`' } % 2 == 1 ||
@@ -94,8 +84,10 @@ fun completionOptions(
     range: CompletionRange?,
     users: List<Row>,
     memberIds: Set<String>,
-    channels: List<Row> = emptyList(),
+    hashtagNames: Collection<String> = emptyList(),
     commands: List<Row> = emptyList(),
+    broadcast: Boolean = true,
+    avatar: (Row) -> String? = { it.text("avatar_url").ifBlank { null } },
 ): List<CompletionOption> {
     if (range == null) return emptyList()
     if (range.kind == "command")
@@ -103,19 +95,17 @@ fun completionOptions(
             .filter { it.text("name").startsWith(range.query, true) }
             .map { CompletionOption(it.text("name"), it.text("app_name"), it.text("app_id")) }
     if (range.kind == "channel")
-        return visibleChannels(channels)
-            .filter {
-                !it.isDmChannel() &&
-                    normalizeQuery(it.text("channel_name")).contains(range.query, true)
-            }
+        return hashtagNames.asSequence()
+            .filter { it.isNotBlank() && normalizeQuery(it).contains(range.query) }
             .take(20)
-            .map { CompletionOption(it.text("channel_name"), "") }
+            .map { CompletionOption(it, "") }
+            .toList()
     if (range.mfm)
         return mfmFunctions
             .filter { it.startsWith(range.query) }
             .map { CompletionOption(it, "mfm.functions.$it") }
-    val options = listOf(CompletionOption("channel", "@channel"), CompletionOption("here", "@here")) +
-        users
+    val special = if (broadcast) listOf(CompletionOption("channel", "@channel"), CompletionOption("here", "@here")) else emptyList()
+    val options = special + users
             .filter {
                 it.text("id") in memberIds &&
                     // Slack から取り込んだ未連携のプレースホルダなど、無効化済みのユーザーは選ばせない
@@ -124,7 +114,7 @@ fun completionOptions(
                     mentionNamePattern.matches(it.text("user_name")) &&
                     it.text("user_name").lowercase() !in setOf("channel", "here")
             }
-            .map { CompletionOption(it.text("user_name"), author(it)) }
+            .map { CompletionOption(it.text("user_name"), author(it), avatarUrl = avatar(it)) }
     return filterMentionOptions(options, range.query)
 }
 
@@ -139,7 +129,8 @@ fun insertCompletion(value: String, range: CompletionRange, name: String): Pair<
     if (range.kind in listOf("channel", "command")) {
         val token = (if (range.kind == "channel") "#" else "/") + name
         val tail =
-            value.drop(range.end).dropWhile { !it.isWhitespace() && it !in ".,!?<>()[]{}「」『』、。！？" }
+            if (range.kind == "channel") value.drop(channelSuffix.matchAt(value, range.end)?.range?.last?.plus(1) ?: range.end)
+            else value.drop(range.end).dropWhile { !it.isWhitespace() && it !in ".,!?<>()[]{}「」『』、。！？" }
         return value.take(range.start) + token + (if (tail.startsWith(' ')) "" else " ") + tail to
             range.start + token.length + 1
     }
