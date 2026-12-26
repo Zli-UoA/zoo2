@@ -312,6 +312,23 @@ class RestoredSendReconnectTest {
         }
     }
 
+    @Test fun staleDirectShareNeverStartsAnUploadOrMovesTheDraftToTheEncryptedDm() = runTest {
+        val old = obj("id" to "old", "channel_name" to "dm:bob:me")
+        val both = listOf(old, obj("id" to "new", "channel_name" to "edm:bob:me"))
+        val rooms = kotlinx.coroutines.flow.MutableStateFlow<List<Row>?>(both)
+        val members = kotlinx.coroutines.flow.MutableStateFlow<List<Row>?>(listOf(obj("channel_id" to "old", "user_id" to "me")))
+        val share = IncomingShare("共有", listOf(android.net.Uri.parse("content://photos.example/file")), directRequested = true)
+        withState(recordingEngine(mutableListOf())) { _, state ->
+            assertNotNull(state.receiveShare(share, "old", rooms = rooms, membership = members))
+            rooms.value = listOf(old)
+            assertNotNull(state.receiveShare(IncomingShare("共有", emptyList(), directRequested = true), "old",
+                { rooms.value = both; true }, rooms, members))
+            assertEquals("", state.draftText("old"))
+            assertEquals("", state.draftText("new"))
+            assertNull(state.navigation.channelId)
+        }
+    }
+
     @Test fun revokedDirectShareDoesNotChangeTheDraftOrNavigate() = runTest {
         withState(recordingEngine(mutableListOf())) { _, state ->
             val share = IncomingShare("共有した本文", emptyList())

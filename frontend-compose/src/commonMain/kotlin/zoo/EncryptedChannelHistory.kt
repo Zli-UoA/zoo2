@@ -19,6 +19,7 @@ internal class EncryptedChannelHistory(private val platform: Platform, config: C
         private set
 
     fun observe(id: String) { known += id }
+    fun snapshot(): Set<String> = known.toSet()
     fun contains(id: String): Boolean = id in known
 
     /** 読み取り・保存に失敗したときは例外で止め、平文の経路へ進ませない。 */

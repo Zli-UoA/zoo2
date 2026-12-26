@@ -32,9 +32,15 @@ internal fun joinedConversations(channels: List<Row>, members: List<Row>, user: 
 
 internal fun writableConversations(
     channels: List<Row>, joined: Map<String, ConversationKind>, user: String, isAdmin: Boolean,
-): Set<String> = channels.filter {
-    it.text("id") in joined && joined[it.text("id")] != ConversationKind.Hidden && !it.present("archive_at") && it.allowsPosting(user, isAdmin)
-}.mapTo(mutableSetOf()) { it.text("id") }
+    encryptedIds: Set<String> = emptySet(),
+): Set<String> {
+    val encryptedDms = encryptedDmsByPeer(channels, user, encryptedIds)
+    return channels.filter {
+        val id = it.text("id")
+        id in joined && joined[id] != ConversationKind.Hidden && id !in encryptedIds &&
+            !it.supersededDm(user, encryptedDms) && !it.present("archive_at") && it.allowsPosting(user, isAdmin)
+    }.mapTo(mutableSetOf()) { it.text("id") }
+}
 
 private fun Row.conversationKind(): ConversationKind {
     val name = text("channel_name")

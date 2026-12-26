@@ -180,15 +180,21 @@ internal class ConnectedScreenState(
         val (channels, members) = withTimeoutOrNull(10_000) {
             combine(rooms, membership, ::Pair).first { (channels, members) -> channels != null && members != null }
         } ?: return app.t("android.share.destinationUnverified")
-        val channel = channels.orEmpty().firstOrNull { it.text("id") == channelId }
-        if (channel == null || !channel.allowsPosting(app.config.userId, app.config.isAdmin) ||
-            !shareChannelAvailable(channel, members.orEmpty(), app.config.userId)) {
+        fun available(rows: List<Row>?, memberships: List<Row>?): Row? {
+            val channel = rows?.firstOrNull { it.text("id") == channelId } ?: return null
+            val user = app.config.userId
+            if (!channel.allowsPosting(user, app.config.isAdmin) ||
+                !shareChannelAvailable(channel, memberships.orEmpty(), user)) return null
+            val known = rows + pendingDms.values
+            val encrypted = encryptedDmsByPeer(known, user, app.encryptedChannelIds(known))
+            return channel.takeUnless { it.supersededDm(user, encrypted) }
+        }
+        val channel = available(channels, members)
+        if (channel == null) {
             return app.t("android.share.destinationUnavailable")
         }
         return receiveShare(share, channelId, channel) {
-            directValid?.invoke() != false &&
-                rooms.value?.firstOrNull { it.text("id") == channelId } == channel &&
-                shareChannelAvailable(channel, membership.value.orEmpty(), app.config.userId)
+            directValid?.invoke() != false && available(rooms.value, membership.value) == channel
         }
     }
 

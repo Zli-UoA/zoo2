@@ -678,6 +678,9 @@ class Session(
 
     private val encryptedChannels by lazy { EncryptedChannelHistory(platform, config) }
 
+    /** 端末の暗号化履歴だけが変わったときも、共有ショートカットを更新する。 */
+    fun recordedEncryptedIds(): Flow<Set<String>> = snapshotFlow { encryptedChannels.snapshot() }
+
     suspend fun rememberEncryptedChannel(id: String) = encryptedChannels.remember(listOf(id))
 
     private val encryptionRecordsLoader by lazy {
