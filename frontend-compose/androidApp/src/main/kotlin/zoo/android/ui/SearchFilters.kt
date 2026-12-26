@@ -14,11 +14,8 @@ import androidx.compose.foundation.selection.toggleable
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.material3.Checkbox
 import androidx.compose.material3.CheckboxDefaults
-import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.ExperimentalMaterial3Api
-import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.Text
-import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -207,7 +204,7 @@ private fun TypeChip(type: GlobalSearchType, colors: AndroidColors, select: (Glo
     Box {
         FilterChip(androidLabel(type.labelKey, type.fallback), type != GlobalSearchType.All, UiIcon.Document, colors,
             Modifier.testTag("search-filter-type")) { expanded = true }
-        DropdownMenu(expanded = expanded, onDismissRequest = { expanded = false }, containerColor = colors.background) {
+        ZooDropdownMenu(colors, expanded, onDismissRequest = { expanded = false }) {
             Column(Modifier.selectableGroup()) {
                 for (kind in GlobalSearchType.entries) {
                     val chosen = kind == type
@@ -341,14 +338,7 @@ private fun SearchPeriodSheet(
     fun applyCustom() {
         if (!reversed && (after != null || end != null)) change(after, end?.let { shiftSearchDay(it, 1) })
     }
-    ModalBottomSheet(
-        onDismissRequest = dismiss,
-        modifier = Modifier.semantics { paneTitle = title },
-        sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true),
-        sheetMaxWidth = Dp.Unspecified,
-        containerColor = colors.background,
-        contentColor = colors.foreground,
-    ) {
+    ActionSheet(colors, dismiss, Modifier.semantics { paneTitle = title }, skipPartial = true, maxWidth = Dp.Unspecified) {
         // 横向きや分割画面の低い画面でも「適用」まで届くよう、内容を縦にスクロールできるようにする。
         Column(Modifier.fillMaxWidth().verticalScroll(rememberScrollState()).padding(horizontal = 16.dp).selectableGroup()) {
             Text(title, color = colors.foreground, fontSize = 17.sp, fontWeight = AndroidWeights.emphasis)
@@ -423,19 +413,29 @@ private fun SearchDayPicker(day: String?, colors: AndroidColors, dismiss: () -> 
         initialSelectedDateMillis = day?.let { java.time.LocalDate.parse(it).atStartOfDay(java.time.ZoneOffset.UTC).toInstant().toEpochMilli() },
         yearRange = years,
     )
+    val palette = androidx.compose.material3.DatePickerDefaults.colors(
+        containerColor = colors.background, selectedDayContainerColor = colors.accent,
+        selectedDayContentColor = androidx.compose.ui.graphics.Color.Black,
+        todayContentColor = colors.reactionSelectedBoundary, todayDateBorderColor = colors.reactionSelectedBoundary,
+    )
     androidx.compose.material3.DatePickerDialog(
         onDismissRequest = dismiss,
+        shape = PopupDesign.shape,
+        modifier = Modifier.border(PopupDesign.border(colors), PopupDesign.shape),
+        colors = palette,
         confirmButton = {
-            androidx.compose.material3.TextButton(onClick = {
+            TextAction(androidLabel("common.ok", "OK"), colors, icon = UiIcon.Check) {
                 pick(picker.selectedDateMillis?.let {
                     java.time.Instant.ofEpochMilli(it).atZone(java.time.ZoneOffset.UTC).toLocalDate().toString()
                 })
-            }) { Text(androidLabel("common.ok", "OK"), color = colors.foreground) }
-        },
-        dismissButton = {
-            androidx.compose.material3.TextButton(onClick = dismiss) {
-                Text(androidLabel("common.cancel", "キャンセル"), color = colors.foreground)
             }
         },
-    ) { androidx.compose.material3.DatePicker(picker) }
+        dismissButton = {
+            TextAction(androidLabel("common.cancel", "キャンセル"), colors, style = TextActionStyle.Neutral,
+                icon = UiIcon.Close, click = dismiss)
+        },
+    ) {
+        DialogScrim(colors)
+        androidx.compose.material3.DatePicker(picker, colors = palette)
+    }
 }

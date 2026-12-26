@@ -3,7 +3,6 @@ package zoo.android
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
-import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Text
 import androidx.compose.runtime.*
 import androidx.compose.ui.Modifier
@@ -252,7 +251,8 @@ internal fun EncryptionRoute(
         }
     }
     rename?.let { device ->
-        AlertDialog(
+        ZooDialog(
+            AndroidColors(platform.env.dark),
             onDismissRequest = { rename = null },
             title = { Text(session.t("e2ee.devices.rename")) },
             text = { LabeledField(session.t("android.encryption.deviceName"), deviceName, AndroidColors(platform.env.dark)) { deviceName = it } },
@@ -271,7 +271,9 @@ internal fun EncryptionRoute(
         )
     }
     remove?.let { device ->
-        AlertDialog(
+        ZooDialog(
+            AndroidColors(platform.env.dark),
+            destructive = true,
             onDismissRequest = { remove = null },
             title = { Text(session.t("e2ee.devices.deleteConfirmTitle")) },
             text = { Text(listOf(device.text("display_name").ifBlank { session.t("e2ee.devices.unnamed") },

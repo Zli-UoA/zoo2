@@ -123,7 +123,7 @@ internal class AndroidImageCache(
 
     companion object {
         private class SharedStore(val disk: AttachmentImageDiskCache, var users: Int = 1)
-        private fun imageBodyDirectory(directory: File) = directory.resolveSibling("${directory.name}-attachment-bodies-v3")
+        internal fun imageBodyDirectory(directory: File) = directory.resolveSibling("${directory.name}-attachment-bodies-v3")
         private val stores = mutableMapOf<File, SharedStore>()
 
         @Synchronized
@@ -143,6 +143,13 @@ internal class AndroidImageCache(
                 stores.remove(directory)
                 disk.close()
             }
+        }
+
+        /** Read a cached public image without creating a network client. Call on an IO dispatcher. */
+        fun readPublicImage(directory: File, maxBytes: Long, legacyDirectory: File, source: String, limit: Int): ByteArray? {
+            val body = imageBodyDirectory(directory)
+            val disk = acquire(body, maxBytes, legacyDirectory)
+            return try { disk.read("public:$source", limit)?.bytes } finally { release(body, disk) }
         }
 
         @Synchronized

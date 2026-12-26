@@ -207,7 +207,15 @@ fn fitting_message(
 ) -> anyhow::Result<Value> {
     let mut body = message(token, binding, user, payload, ttl);
     if payload.e2ee.is_some() && data_len(&body)? > MAX_FCM_DATA_BYTES {
-        body = message(token, binding, user, &payload.without_ciphertext(), ttl);
+        body["message"]["data"]
+            .as_object_mut()
+            .unwrap()
+            .remove("e2ee");
+    }
+    if data_len(&body)? > MAX_FCM_DATA_BYTES
+        && let Some(data) = body["message"]["data"].as_object_mut()
+    {
+        data.remove("reaction");
     }
     anyhow::ensure!(
         data_len(&body)? <= MAX_FCM_DATA_BYTES,
@@ -295,6 +303,12 @@ fn message(
         data["e2ee"] = json!(serde_json::to_string(e2ee).unwrap_or_default());
     }
     if let Some(preview) = &payload.android_preview {
+        if payload.notification_type == "reaction"
+            && payload.e2ee.is_none()
+            && let Some(key) = &preview.reaction
+        {
+            data["reaction"] = json!(key);
+        }
         data["actor"] = json!(preview.actor);
         data["channelName"] = json!(preview.channel);
         if let Some(avatar) = &preview.avatar_url {
@@ -442,6 +456,27 @@ mod tests {
     }
 
     #[test]
+    fn reaction_key_preserves_the_post_and_is_omitted_for_encrypted_content() {
+        let mut payload = encrypted_payload(100);
+        payload.notification_type = "reaction".into();
+        payload.android_preview = Some(super::super::AndroidPreview {
+            actor: "Alice".into(),
+            channel: "General".into(),
+            avatar_url: None,
+            image_id: None,
+            reaction: Some("🎉".into()),
+        });
+        let send = |p: &NotificationPayload| {
+            message("token", "binding", "user", p, 300)["message"]["data"].clone()
+        };
+        assert!(send(&payload).get("reaction").is_none());
+        payload.e2ee = None;
+        payload.body = "Post".into();
+        assert_eq!(send(&payload)["reaction"], "🎉");
+        assert_eq!(send(&payload)["body"], "Post");
+    }
+
+    #[test]
     fn high_priority_data_carries_account_binding_without_browser_payload() {
         let payload = NotificationPayload {
             title: "Actor".into(),
@@ -452,6 +487,7 @@ mod tests {
             e2ee: None,
             invite_id: None,
             android_preview: Some(super::super::AndroidPreview {
+                reaction: None,
                 actor: "Actor".into(),
                 channel: "General".into(),
                 avatar_url: Some("https://zoo.example/avatar.png".into()),

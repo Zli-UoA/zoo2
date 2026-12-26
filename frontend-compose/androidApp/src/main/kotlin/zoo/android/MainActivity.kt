@@ -31,7 +31,7 @@ import zoo.android.ui.InputTool
 import zoo.android.ui.TopPage
 import zoo.android.ui.ChannelSection
 import zoo.android.ui.ShareDestinationListState
-import zoo.android.ui.DialogAction
+import zoo.android.ui.ZooDialog
 import zoo.android.ui.LocalAndroidTranslation
 import zoo.android.ui.LocalHomeVisible
 import zoo.android.ui.ComposerFormatToolbarState
@@ -785,7 +785,9 @@ class MainActivity : ComponentActivity() {
                     prompt.count == 1 -> current.session.t("e2ee.logout.unbackedDescription_one", args)
                     else -> current.session.t("e2ee.logout.unbackedDescription_other", args)
                 }
-                AlertDialog(
+                ZooDialog(
+                    AndroidColors(current.platform.env.dark),
+                    destructive = true,
                     onDismissRequest = { prompt.answer.complete(false) },
                     title = { Text(current.session.t(if (prompt.count == REVOCATION_PENDING_PROMPT) "e2ee.logout.revocationTitle" else "e2ee.logout.unbackedTitle")) },
                     text = { Text(detail) },
