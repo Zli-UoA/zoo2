@@ -1025,6 +1025,12 @@ internal fun ConnectedScreens(
     fun homeScreen(reads: MessageNoticeReads? = null) = AndroidScreen.Home(state.withOutgoing("/home", posts, newestFirst = true), state.home.timeline, state.home.canLoadOlder,
             noticeReads = reads, newNoteCount = state.home.newNoteCount, loadingNewNotes = state.home.loadingNewNotes,
             newNotesError = state.home.newNotesError, loadFailed = state.home.error || state.home.olderError, online = env.online, openZap = { zap.open() })
+    val (syncedJoinedIds, candidates, postCandidates) = rememberComposerMembers(session, channelId, state)
+    fun conversationInput() = if (viewingUnreadWindow) InputState() else state.input(channelId.orEmpty(), canPost,
+        candidates, sensitiveChannel = channel?.flag("is_nsfw") == true, notices = recipientLines, typing = typingLine,
+        canTranslate = canTranslate)
+    val canCallConversation = channel != null && navigation.conversation == null && !channel.present("archive_at") &&
+        env.online && call == null && !encrypted && (!channel.isDmChannel() || member)
     // 戻り先を現在の表示データから組み立てられるときだけ、操作を伴わないプレビューを出す。
     fun backPreview(): AndroidScreen? {
         val overlay = state.overlay
@@ -1034,7 +1040,8 @@ internal fun ConnectedScreens(
         if (channel != null && (currentThread != null || overlay != null)) {
             if (!canPreviewLiveConversation(focusWindow?.scope, unreadVisit.id != null)) return null
             return AndroidScreen.Conversation(channelId.orEmpty(), conversationTitle, channel.text("description"),
-                conversationMessages, InputState(), lockedTitle = channel.isDmChannel() && encrypted)
+                conversationMessages, conversationInput(), lockedTitle = channel.isDmChannel() && encrypted,
+                canCall = canCallConversation)
         }
         if (overlay == null && navigation.current.origin?.overlay != null) return null
         val path = if (overlay != null) env.path else navigation.previous?.path ?: return null
@@ -1048,7 +1055,6 @@ internal fun ConnectedScreens(
     }
     val noticeReads = rememberMessageNoticeReads(session, state, env, channelId,
         ready = member && initialMessageSyncReady && !messageSyncFailed, showFullCall = showFullCall)
-    val (syncedJoinedIds, candidates, postCandidates) = rememberComposerMembers(session, channelId, state)
     val screen = when {
         showFullCall -> checkNotNull(callScreen)
         state.overlay == "people" -> AndroidScreen.Directory(session.t("home.userSearch"), state.query, parent = TopPage.Home, results =
@@ -1223,12 +1229,9 @@ internal fun ConnectedScreens(
         currentThread != null && channelId != null && (channel != null || channelsLoading) -> AndroidScreen.OpeningConversation(
             "thread:$currentThread", session.t("threads.title"), env.online, threadLoadFailed) { threadRetry++ }
         channel != null -> AndroidScreen.Conversation(channelId.orEmpty(), conversationTitle, channel.text("description"),
-            conversationMessages, if (viewingUnreadWindow) InputState() else state.input(channelId.orEmpty(), canPost,
-                candidates,
-                sensitiveChannel = channel.flag("is_nsfw"), notices = recipientLines, typing = typingLine, canTranslate = canTranslate),
+            conversationMessages, conversationInput(),
             lockedTitle = channel.isDmChannel() && encrypted,
-            canCall = navigation.conversation == null && !channel.present("archive_at") && env.online && call == null && !encrypted &&
-                (!channel.isDmChannel() || member),
+            canCall = canCallConversation,
             focusMessage = if (viewingUnreadWindow) unreadWindow?.targetId else focusMessage,
             // 未読の先頭が削除されても、次のページで同じ移動要求をやり直さない。
             focusRequest = if (viewingUnreadWindow) "unread:${unreadVisit.id}" else focusRequest,

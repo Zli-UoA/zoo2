@@ -516,9 +516,12 @@ data class AndroidInteractionSettings(
 private data class ConversationPosition(val route: String, val anchor: String, val offset: Int)
 private class ConversationPreview {
     var position: ConversationPosition? = null
+    var header: ConversationHeaderPosition? = null
 }
+private data class ConversationHeaderPosition(val route: String, val height: Int, val visible: Boolean)
 private val LocalConversationPreview = staticCompositionLocalOf<ConversationPreview?> { null }
 private val LocalPreviewPosition = staticCompositionLocalOf<ConversationPosition?> { null }
+private val LocalPreviewHeader = staticCompositionLocalOf<ConversationHeaderPosition?> { null }
 
 internal val LocalPageInteractive = staticCompositionLocalOf { true }
 
@@ -631,6 +634,7 @@ fun AndroidScreens(
                 CompositionLocalProvider(
                     LocalPageInteractive provides false,
                     LocalPreviewPosition provides conversationPreview.position?.takeIf { it.route == preview.routeKey() },
+                    LocalPreviewHeader provides conversationPreview.header?.takeIf { it.route == preview.routeKey() },
                     LocalSaveableStateRegistry provides null,
                     LocalSearchPosition provides previewSearch,
                     LocalChannelListState provides remember(channelListState) { channelListState.previewCopy() },
@@ -1356,13 +1360,29 @@ fun ColumnScope.ConversationPage(
     foreground: Boolean = true,
     showLoadingDetail: Boolean = false,
 ) {
+    val preview = LocalConversationPreview.current
+    val previewHeader = LocalPreviewHeader.current
+    val headerState = remember(previewHeader) {
+        previewHeader?.let {
+            CollapsingHeaderState().apply {
+                height = it.height
+                visible = it.visible
+            }
+        }
+    }
+    val route = screen.routeKey()
+    val density = LocalDensity.current
+    val interactive = LocalPageInteractive.current
     CollapsingHeader(header = {
         PageHeader(screen.name, colors, screen.description, onBack = back, locked = screen.lockedTitle,
             onOpen = { dispatch(AndroidUiAction.OpenChannelSettings(screen.id)) }) {
             if (screen.canCall) UiIconButton(UiIcon.Phone, androidLabel("call.start", "通話を開始"), colors.foreground,
                 { dispatch(AndroidUiAction.StartCall) })
         }
-    }) { headerHeight, headerVisible ->
+    }, sharedState = headerState) { headerHeight, headerVisible ->
+        if (preview != null && interactive) SideEffect {
+            preview.header = ConversationHeaderPosition(route, with(density) { headerHeight.roundToPx() }, headerVisible)
+        }
         val visibleHeaderHeight = if (headerVisible) headerHeight else 0.dp
         val hasStatusAboveHistory = screen.retrySync != null
         if (hasStatusAboveHistory) Spacer(Modifier.height(visibleHeaderHeight))
@@ -1373,7 +1393,7 @@ fun ColumnScope.ConversationPage(
         val loadOlder = { dispatch(AndroidUiAction.LoadOlderMessages) }
         val loadEarlier = screen.loadEarlierHistory ?: loadOlder.takeIf { screen.loadOlder }
         TimelineWithInput(screen.entries, screen.input, colors, dispatch, swipeReply = interaction.swipeReply, allowThreads = true, focusMessage = screen.focusMessage, focusRequest = screen.focusRequest, hideIdleHandle = true, historyReady = screen.historyReady, reducedMotion = interaction.reducedMotion,
-            conversationRoute = screen.routeKey(),
+            conversationRoute = route,
             visitId = screen.visitId,
             unreadPositionPending = screen.unreadPositionPending,
             showPendingHistory = screen.showPendingHistory,

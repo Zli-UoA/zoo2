@@ -16,6 +16,7 @@ import androidx.compose.ui.test.onNodeWithContentDescription
 import androidx.compose.ui.test.onRoot
 import androidx.compose.ui.test.performTouchInput
 import androidx.compose.ui.test.click
+import androidx.compose.ui.test.swipeUp
 import androidx.compose.ui.test.junit4.v2.createEmptyComposeRule
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
@@ -210,13 +211,16 @@ class PredictiveBackTest {
     private fun returnToScrolledConversation(cancelFirst: Boolean) {
         val navigation = NavigationHistory("/channels/team?message=m3")
         val entries = (1..50).map { TimelineItem("m$it", "Alice", "message $it", "12:00") }
-        var conversation by mutableStateOf(AndroidScreen.Conversation("team", "Team", "", entries, InputState(), focusMessage = "m3"))
+        val draft = "親の下書き"
+        var conversation by mutableStateOf(AndroidScreen.Conversation("team", "Team", "", entries, InputState(draft), focusMessage = "m3"))
         val thread = AndroidScreen.Thread("Team", entries[28], emptyList(), InputState())
         activity.setContent {
             val gesture = ScreenBackHandler(navigation, null, false, false, false) { navigation.thread = null }
             AndroidScreens(if (navigation.thread == null) conversation else thread, dark = false, foreground = true,
                 dispatch = {}, backGesture = gesture, backPreview = { conversation.copy(focusMessage = null, focusRequest = null) }) { _, _ -> }
         }
+        ui.onNodeWithTag("conversation-timeline").performTouchInput { swipeUp() }
+        ui.onNodeWithText("Team").assertDoesNotExist()
         ui.onNodeWithTag("conversation-timeline").performScrollToNode(hasText("message 30"))
         fun top() = ui.onNodeWithText("message 30").fetchSemanticsNode().boundsInRoot.top
         val before = top()
@@ -229,6 +233,8 @@ class PredictiveBackTest {
         val previewTop = ui.onNodeWithText("message 30", useUnmergedTree = true)
             .fetchSemanticsNode().boundsInRoot.top
         assertEquals(before, previewTop)
+        ui.onNodeWithText("Team", useUnmergedTree = true).assertDoesNotExist()
+        ui.onNodeWithText(draft, useUnmergedTree = true).assertIsDisplayed()
         if (cancelFirst) {
             ui.runOnIdle { dispatcher.dispatchOnBackCancelled() }
             ui.onNodeWithText("# Team").assertIsDisplayed()
@@ -238,6 +244,8 @@ class PredictiveBackTest {
         ui.runOnIdle { dispatcher.onBackPressed() }
         ui.onNodeWithText("# Team").assertDoesNotExist()
         assertEquals(before, top())
+        ui.onNodeWithText("Team").assertDoesNotExist()
+        ui.onNodeWithText(draft).assertIsDisplayed()
     }
 
     @Test fun committingThePreviewKeepsTheSettingsListPosition() {
