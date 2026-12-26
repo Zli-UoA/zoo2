@@ -173,7 +173,7 @@ internal fun EncryptionRoute(
                 TextAction(session.t("android.encryption.reload"), colors, enabled, icon = UiIcon.Refresh, style = TextActionStyle.Neutral) { perform { reload() } }
             }
             if (devices.isNotEmpty()) {
-                Text(session.t("e2ee.devices.title"), color = colors.foreground, fontWeight = AndroidWeights.label)
+                Text(session.t("e2ee.devices.title") + " · " + session.t("settings.scopeAccount"), color = colors.foreground, fontWeight = AndroidWeights.label)
                 Text(session.t("e2ee.devices.description"), color = colors.secondary, fontSize = 14.sp)
                 devices.forEach { device ->
                     val id = device.text("device_id")
