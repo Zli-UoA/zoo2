@@ -243,6 +243,35 @@ class ScreenTransitionTest {
     }
 
     @Test
+    @Config(qualifiers = "ja-rJP-w1024dp-h768dp-xhdpi")
+    fun threadRestoresStatusBarTintAfterHidingConversationHeader() {
+        val messages = (1..60).map { TimelineItem("m$it", "Alice", "message $it", "12:00") }
+        var screen by mutableStateOf<AndroidScreen>(
+            AndroidScreen.Conversation("team", "Team", "", messages, InputState(), focusMessage = "m10"))
+        ui.setContent { AndroidScreens(screen, false, true, {}, sidebar = AndroidScreen.Channels(emptyList())) { _, _ -> } }
+        val view = ui.activity.findViewById<View>(android.R.id.content)
+        ui.runOnIdle {
+            view.dispatchApplyWindowInsets(android.view.WindowInsets.Builder()
+                .setInsets(android.view.WindowInsets.Type.statusBars(), android.graphics.Insets.of(0, 48, 0, 0)).build())
+        }
+        fun statusColor() = ui.runOnIdle {
+            val strip = Bitmap.createBitmap(view.width, 1, Bitmap.Config.ARGB_8888)
+            try {
+                view.draw(Canvas(strip))
+                strip.getPixel(view.width / 2, 0)
+            } finally {
+                strip.recycle()
+            }
+        }
+        val tint = statusColor()
+        ui.onNodeWithTag("conversation-timeline").performTouchInput { swipeUp() }
+        ui.onNodeWithText("Team").assertDoesNotExist()
+        assertTrue(statusColor() != tint)
+        ui.runOnIdle { screen = AndroidScreen.Thread("Team", messages[9], emptyList(), InputState()) }
+        assertEquals(tint, statusColor())
+    }
+
+    @Test
     fun tabsAndDetailsCoverTheWindowThroughoutTheTransition() {
         val settings = AndroidScreen.Settings(emptyList())
         var screen by mutableStateOf<AndroidScreen>(AndroidScreen.Channels(emptyList()))

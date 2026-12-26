@@ -176,10 +176,11 @@ fun AndroidShell(
     allowRail: Boolean = true,
     tintedHeader: Boolean = true,
     homeHeader: CollapsingHeaderState? = null,
+    headerKey: String? = null,
     screen: @Composable ColumnScope.(AndroidColors) -> Unit,
 ) {
     val colors = AndroidColors(dark)
-    val headerVisible = remember(homeHeader) { mutableStateOf(homeHeader?.visible ?: true) }
+    val headerVisible = remember(homeHeader, headerKey) { mutableStateOf(homeHeader?.visible ?: true) }
     val reportHeader = remember(headerVisible) { { visible: Boolean -> headerVisible.value = visible } }
     val background = if (selected == TopPage.Notifications) {
         val statusBar = WindowInsets.statusBars.asPaddingValues().calculateTopPadding()

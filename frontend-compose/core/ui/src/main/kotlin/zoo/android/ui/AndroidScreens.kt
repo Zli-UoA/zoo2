@@ -1037,7 +1037,7 @@ private fun ChatPanes(
                 val split = sidebar != null && width >= AndroidLayout.railWidth + AndroidLayout.listDetailMinWidth
                 Box(if (state === host) Modifier else inactivePage) {
                     AndroidShell(null, dark, { dispatch(AndroidUiAction.Navigate(it)) }, language,
-                        section = TopPage.Channels) { colors ->
+                        section = TopPage.Channels, headerKey = page.routeKey()) { colors ->
                         Row(Modifier.fillMaxSize()) {
                             if (split && sidebar != null) {
                                 Column(Modifier.width(AndroidLayout.listPaneWidth).fillMaxHeight().testTag("channel-list-pane")) {
