@@ -136,7 +136,10 @@ import kotlinx.coroutines.launch
 
 enum class EntryOperation { Forward, Edit, Delete, React, Repost, QuoteRenote, Attachment, AttachmentPreview, Link, Media, Quote }
 
-data class MessageNoticeReads(val byMessage: Map<String, Set<String>>, val viewed: (Collection<String>) -> Unit)
+data class MessageNoticeReads(
+    val byMessage: Map<String, Set<String>>, val viewed: (Collection<String>) -> Unit,
+    val postKinds: Map<String, String> = emptyMap(),
+)
 
 /** 親が存在しても、削除済みなどで表示できない場合は post が null。 */
 data class ReplyParent(val post: TimelineItem?)
@@ -2042,8 +2045,14 @@ private fun TimelineGroup(
 }
 
 @Composable
-private fun NoticeTimer(entry: TimelineItem, reads: MessageNoticeReads) {
+private fun NoticeTimer(entry: TimelineItem, reads: MessageNoticeReads, parent: Boolean = false) {
     for (id in reads.byMessage[entry.id].orEmpty()) key(entry.id, id) {
+        if (parent) when (reads.postKinds[id]) {
+            "like" -> if (entry.reactionCount == null && entry.reactions.isEmpty()) return@key
+            "repost" -> if (entry.repostCount == null) return@key
+            "reply" -> Unit
+            else -> return@key
+        }
         LaunchedEffect(reads.viewed, id) {
             delay(400)
             reads.viewed(listOf(id))
@@ -2054,7 +2063,7 @@ private fun NoticeTimer(entry: TimelineItem, reads: MessageNoticeReads) {
 // 親と返信は同じ LazyColumn 項目。項目全体の高さではなく、各行が見えた時間を測る。
 @Composable
 private fun postNoticeModifier(
-    entry: TimelineItem, reads: MessageNoticeReads?, scroll: LazyListState, inset: Dp, menuOpen: Boolean,
+    entry: TimelineItem, reads: MessageNoticeReads?, scroll: LazyListState, inset: Dp, menuOpen: Boolean, parent: Boolean,
 ): Modifier {
     if (reads == null || reads.byMessage[entry.id].isNullOrEmpty() || entry.notice != null || entry.delivery != null) return Modifier
     var bounds by remember(entry.id) { mutableStateOf<Rect?>(null) }
@@ -2064,7 +2073,7 @@ private fun postNoticeModifier(
     val row = bounds
     if (!menuOpen && !scroll.isScrollInProgress && row != null && row.height > 0 && bottom > top &&
         minOf(bottom, row.bottom) - maxOf(top, row.top) >= minOf(row.height, bottom - top) - 0.5f) {
-        NoticeTimer(entry, reads)
+        NoticeTimer(entry, reads, parent)
     }
     return Modifier.onGloballyPositioned {
         bounds = Rect(it.positionInParent(), Size(it.size.width.toFloat(), it.size.height.toFloat()))
@@ -2179,9 +2188,6 @@ private fun Timeline(
                         if (author == null) androidLabel("home.reply", "返信")
                         else androidLabel("home.replyTo", "${author}さんに返信", "name" to author)
                     } else null
-                    // 親の通知は種類を区別できないので、両方の反応が見えてから既読にする。
-                    val readable = !parent || ((entry.reactionCount != null || entry.reactions.isNotEmpty()) &&
-                        entry.repostCount != null)
                     val openMenu = { menuTarget = TimelineMenuTarget(item.entryKey, entry.id.takeIf { parent }) }
                     val continuesGroup = allowThreads && entry.continuesGroup
                     val edited = allowThreads && entry.edited
@@ -2197,8 +2203,8 @@ private fun Timeline(
                     entry.unreadDivider?.let { ConversationDivider(it, colors, unread = true, labelModifier = unreadDividerModifier) }
                     Column(
                         Modifier.fillMaxWidth().testTag("timeline-entry-${entry.id}")
-                            .then(if (showReplyContext && readable) postNoticeModifier(entry, noticeReads, scroll,
-                                headerOverlayHeight + noticeTopInset, menuTarget != null) else Modifier)
+                            .then(if (showReplyContext) postNoticeModifier(entry, noticeReads, scroll,
+                                headerOverlayHeight + noticeTopInset, menuTarget != null, parent) else Modifier)
                             .then(if (replyLabel != null) Modifier.semantics { stateDescription = replyLabel } else Modifier)
                             .then(if (sending || awaitingSync) Modifier.semantics {
                                 stateDescription = if (sending) sendingLabel else sentLabel

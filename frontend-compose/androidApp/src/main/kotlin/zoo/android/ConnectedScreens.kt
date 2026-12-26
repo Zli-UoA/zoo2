@@ -92,7 +92,9 @@ private fun rememberPostNoticeReads(
         val rows = notifications.value
         val federated = session.activityPubNotifications.items
         remember(session, rows, federated) {
-            MessageNoticeReads(postNoticeIds(rows, federated, session.config.userId), session.notificationInbox::viewedIds)
+            val kinds = mutableMapOf<String, String>()
+            val ids = postNoticeIds(rows, federated, session.config.userId) { id, kind -> kinds[id] = kind }
+            MessageNoticeReads(ids, session.notificationInbox::viewedIds, kinds)
         }
     } else null
 }
