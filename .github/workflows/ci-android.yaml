@@ -264,7 +264,11 @@ jobs:
         if: fromJSON(needs.test-selection.outputs.plan).androidBuild
         working-directory: frontend-compose
         run: |
-          tasks=(:testDebugUnitTest :androidApp:testDebugUnitTest :androidApp:assembleDebug :androidApp:lintDebug :ui-preview:testDebugUnitTest)
+          tasks=(
+            :testDebugUnitTest :core:ui:testDebugUnitTest :core:ui:lintDebug
+            :androidApp:testDebugUnitTest :androidApp:assembleDebug :androidApp:lintDebug
+            :ui-preview:testDebugUnitTest
+          )
           # The shared module has a runner for future instrumented tests.
           # Build its test APK only when a tracked instrumented source set exists.
           if [[ -n "$(git ls-files -- ':(glob)src/androidTest*/**' ':(glob)src/androidInstrumentedTest*/**')" ]]; then
@@ -309,6 +313,7 @@ jobs:
           name: zoo-android-test-reports
           path: |
             frontend-compose/build/reports/tests/
+            frontend-compose/core/ui/build/reports/tests/
             frontend-compose/ui-preview/build/reports/tests/
             frontend-compose/ui-preview/build/reports/android-ui/
             frontend-compose/androidApp/build/reports/tests/
@@ -445,7 +450,7 @@ jobs:
           PY
           version_code=$(git rev-list --first-parent --count HEAD)
           version_name="main.${version_code}-${GITHUB_SHA:0:7}"
-          ./gradlew --no-daemon -Pzoo.android=true -Pzoo.android.abiSplits=true -Pzoo.android.versionCode="$version_code" -Pzoo.android.versionName="$version_name" :androidApp:assembleRelease :androidApp:testReleaseUnitTest :androidApp:lintRelease
+          ./gradlew --no-daemon -Pzoo.android=true -Pzoo.android.abiSplits=true -Pzoo.android.versionCode="$version_code" -Pzoo.android.versionName="$version_name" :androidApp:assembleRelease :androidApp:testReleaseUnitTest :androidApp:lintRelease :core:ui:lintRelease
           release_tag=$(printf 'android-main-v%010d' "$version_code")
           abis=(arm64-v8a armeabi-v7a x86_64)
           for abi in universal "${abis[@]}"; do
