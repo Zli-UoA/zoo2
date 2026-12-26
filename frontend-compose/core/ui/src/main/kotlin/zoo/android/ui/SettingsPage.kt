@@ -164,8 +164,15 @@ private fun SettingsRow(
     open: (String) -> Unit,
     toggle: (String, Boolean) -> Unit,
 ) {
+    if (entry is SettingsEntry.Action) {
+        Box(Modifier.fillMaxWidth().then(segment).padding(SettingsDesign.actionGap),
+            contentAlignment = Alignment.Center) {
+            TextAction(entry.title, colors, style = TextActionStyle.Destructive, icon = entry.icon) { open(entry.id) }
+        }
+        return
+    }
     val action = when (entry) {
-        is SettingsEntry.Action -> Modifier.clickable(role = Role.Button) { open(entry.id) }
+        is SettingsEntry.Action -> Modifier
         is SettingsEntry.Information -> Modifier
         is SettingsEntry.Choice -> Modifier.selectable(entry.selected, role = Role.RadioButton) { open(entry.id) }
         is SettingsEntry.Destination -> Modifier.clickable(role = Role.Button) { open(entry.id) }
@@ -191,8 +198,7 @@ private fun SettingsRow(
             detailMaxLines = if (icon == null) Int.MAX_VALUE else 1,
         ) {
             when (entry) {
-                is SettingsEntry.Information -> Unit
-                is SettingsEntry.Action -> UiGlyph(entry.icon, colors.destructive)
+                is SettingsEntry.Information, is SettingsEntry.Action -> Unit
                 is SettingsEntry.Choice -> if (entry.selected) UiGlyph(UiIcon.Check, colors.foreground, iconSize = AndroidControlSize.inlineIcon)
                 is SettingsEntry.Destination -> UiGlyph(UiIcon.Next, colors.secondary, iconSize = AndroidControlSize.inlineIcon)
                 is SettingsEntry.Toggle -> SettingsSwitch(checked = entry.enabled, onCheckedChange = null)

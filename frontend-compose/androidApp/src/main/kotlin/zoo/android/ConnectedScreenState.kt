@@ -2010,7 +2010,7 @@ internal class ConnectedScreenState(
         return groups
     }
 
-    fun settingsIndex(env: Environment) = settingsIndex(app.canAdminister, platform.e2ee != null,
+    fun settingsIndex(env: Environment) = settingsIndex(app.canAdminister, platform.e2ee != null, env.homeVisible,
         platform.tabs.hiddenGroup(env.homeVisible) { app.t(it) }) { app.t(it) }
 
     fun category(id: String?, env: Environment, fullScreenAllowed: Boolean?): AndroidScreen.SettingsDetail? {
