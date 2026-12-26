@@ -327,7 +327,7 @@ internal fun ConnectedScreens(
     if (incoming != null) key(incoming, session) {
         val showingCachedDestinations = (channelsLoading || membershipsLoading) && cachedShareDestinations.any { it.channels.isNotEmpty() }
         val destinations = if (showingCachedDestinations) cachedShareDestinations
-            else state.channelSections(channels, usersById, memberships) { it.allowsPosting(session.config.userId, session.config.isAdmin) }
+            else state.channelSections(channels, usersById, memberships) { it.allowsPosting(session.config.userId, session.canAdminister) }
         HandleIncomingShare(session, state, incoming, destinations, env.locale, env.dark, shareList,
             pendingDestination, consumeDestination, shareReceivedWithoutSession, finishShare, zap, unreadVisit)
     }
@@ -490,7 +490,7 @@ internal fun ConnectedScreens(
     val threadMembershipKnown = threadMembership.isNotEmpty()
     // 再Open・再Openを伴う送信には投稿権限が要る（管理者のみ投稿のチャンネルは、作成者と管理者だけ）。
     val canPostByPolicy = canPost && channel != null &&
-        channel.allowsPosting(session.config.userId, session.config.isAdmin)
+        channel.allowsPosting(session.config.userId, session.canAdminister)
     val threadCanReopen = canPostByPolicy && threadRoot != null
     val recipientLines = encryptionLines + listOfNotNull(when {
         channel?.present("archive_at") == true -> session.t("android.channel.archivedNotice")
@@ -505,6 +505,7 @@ internal fun ConnectedScreens(
             pageCovers(repliesOldest, row.text("created_at"), row.text("id")))
     }.map { it.text("id") }.toSet()
     val route = env.path.substringBefore('?')
+    ObserveAdminRole(session, state, route, env)
     val emptyGeneration = remember { MutableStateFlow(0) }
     val generation by (messageTable?.pageGeneration ?: emptyGeneration).collectChannelState()
     val firstUnreadInWindow = remember(ordered, mainOldest, readBoundary, session.config.userId) {
@@ -1104,7 +1105,7 @@ internal fun ConnectedScreens(
             val channelRows = syncedChannels ?: channels
             val memberRows = syncedMembers ?: memberships
             val postChannels = remember(channelRows, memberRows, session) {
-                homePostChannels(channelRows, memberRows, session.config.userId, session.config.isAdmin)
+                homePostChannels(channelRows, memberRows, session.config.userId, session.canAdminister)
             }
             val channelPending = state.postChannelPending(postChannels, syncedChannels != null && syncedMembers != null)
             AndroidScreen.NewPost(
@@ -1469,8 +1470,18 @@ internal fun ConnectedScreens(
             }
         }
         Box(Modifier.weight(1f)) {
-            val sharedManagement = state.overlay == AdminPage.SharedSip.id && session.config.isAdmin
-            if (!showFullCall && (sharedManagement || state.overlay == "sip" || (state.overlay == null && sipRoute))) {
+            val admin = AdminPage.find(state.overlay)?.takeIf {
+                route == "/settings" && session.canAdminister && (it != AdminPage.Timeline || env.homeVisible)
+            }
+            val sharedManagement = admin == AdminPage.SharedSip
+            if (!showFullCall && admin != null && !sharedManagement) {
+                key(session, admin) {
+                    SessionTranslation(session) {
+                        AdminRoute(admin, session, platform, registry, platform.folders.registry.value ?: transientTopics.value,
+                            users, channels, ::back, state::navigateTab)
+                    }
+                }
+            } else if (!showFullCall && (sharedManagement || state.overlay == "sip" || (state.overlay == null && sipRoute))) {
                 pageState.SaveableStateProvider(if (sharedManagement) "admin-shared-sip" else "sip") {
                     SessionTranslation(session) { SipRoute(session, phone, users, ::back, sharedManagement, state::navigateTab) }
                 }
@@ -1938,7 +1949,7 @@ private fun ConnectedZap(session: Session, env: Environment, zap: ZapPresentatio
                 channels.filter {
                     it.text("id") in joined && !it.isDmChannel() && !it.flag("encrypted") &&
                         it.text("archive_at").isBlank() && it.text("deleted_at").isBlank() &&
-                        (it.text("posting_policy") != "managers" || session.config.isAdmin ||
+                        (it.text("posting_policy") != "managers" || session.canAdminister ||
                             it.text("created_user_id") == session.config.userId)
                 }.map { it.text("id") to it.text("channel_name") }.sortedBy { it.second }
             }

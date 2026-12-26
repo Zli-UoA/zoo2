@@ -7,10 +7,12 @@ enum class AdminPage(val id: String, val label: String) {
     Topics("admin-topics", "themeTopics.title"),
     Timeline("admin-timeline", "home.channelRule"),
     Posting("admin-posting", "appPostingSettings.title"),
-    Apps("admin-apps", "apps.ui.configuration"),
+    Apps("admin-apps", "appConsole.install.approval"),
     SharedSip("admin-shared-sip", "settings.sharedSip"),
     Slack("admin-slack-import", "slackImport.tab"),
     Integrations("admin-integrations", "integrationStatus.title");
+
+    fun title(t: (String) -> String) = if (this == Apps) "App · " + t(label) else t(label)
 
     companion object {
         fun find(id: String?) = entries.find { it.id == id }
@@ -44,5 +46,5 @@ fun settingsIndex(admin: Boolean, encryption: Boolean, hidden: SettingsGroup, t:
 fun adminIndex(homeVisible: Boolean, t: (String) -> String) = AndroidScreen.SettingsDetail(
     t("settings.administration"), listOf(SettingsGroup(t("settings.scopeWorkspace"), AdminPage.entries
         .filter { homeVisible || it != AdminPage.Timeline }
-        .map { SettingsEntry.Destination(it.id, t(it.label)) })),
+        .map { SettingsEntry.Destination(it.id, it.title(t)) })),
 )

@@ -75,3 +75,9 @@ internal object CompletionDesign {
     val avatar = 28.dp
     val maxHeight = 192.dp
 }
+
+object SettingsDesign {
+    val inset = 16.dp
+    val gap = 12.dp
+    val actionGap = 8.dp
+}
