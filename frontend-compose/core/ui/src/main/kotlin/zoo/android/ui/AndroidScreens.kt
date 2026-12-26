@@ -95,6 +95,7 @@ import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.Layout
 import androidx.compose.ui.layout.layoutId
 import androidx.compose.ui.layout.onGloballyPositioned
+import androidx.compose.ui.layout.positionInParent
 import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.layout.positionInRoot
 import androidx.compose.ui.platform.LocalDensity
@@ -2032,6 +2033,36 @@ private fun TimelineGroup(
     row(item, if (reply == null) TimelinePosition.Single else TimelinePosition.Reply)
 }
 
+@Composable
+private fun NoticeTimer(entry: TimelineItem, reads: MessageNoticeReads) {
+    for (id in reads.byMessage[entry.id].orEmpty()) key(entry.id, id) {
+        LaunchedEffect(reads.viewed, id) {
+            delay(400)
+            reads.viewed(listOf(id))
+        }
+    }
+}
+
+// 親と返信は同じ LazyColumn 項目。項目全体の高さではなく、各行が見えた時間を測る。
+@Composable
+private fun postNoticeModifier(
+    entry: TimelineItem, reads: MessageNoticeReads?, scroll: LazyListState, inset: Dp, menuOpen: Boolean,
+): Modifier {
+    if (reads == null || reads.byMessage[entry.id].isNullOrEmpty() || entry.notice != null || entry.delivery != null) return Modifier
+    var bounds by remember(entry.id) { mutableStateOf<Rect?>(null) }
+    val layout = scroll.layoutInfo
+    val top = with(LocalDensity.current) { inset.toPx() }
+    val bottom = (layout.viewportSize.height - layout.afterContentPadding).toFloat()
+    val row = bounds
+    if (!menuOpen && !scroll.isScrollInProgress && row != null && row.height > 0 && bottom > top &&
+        minOf(bottom, row.bottom) - maxOf(top, row.top) >= minOf(row.height, bottom - top) - 0.5f) {
+        NoticeTimer(entry, reads)
+    }
+    return Modifier.onGloballyPositioned {
+        bounds = Rect(it.positionInParent(), Size(it.size.width.toFloat(), it.size.height.toFloat()))
+    }
+}
+
 @OptIn(ExperimentalFoundationApi::class)
 @Composable
 private fun Timeline(
@@ -2097,7 +2128,7 @@ private fun Timeline(
         )
     }
     val visibleItems = scroll.layoutInfo.visibleItemsInfo
-    if (noticeReads != null && menuTarget == null && !scroll.isScrollInProgress) {
+    if (!showReplyContext && noticeReads != null && menuTarget == null && !scroll.isScrollInProgress) {
         val layout = scroll.layoutInfo
         val top = layout.viewportStartOffset + with(LocalDensity.current) { (headerOverlayHeight + noticeTopInset).roundToPx() }
         // The return-to-latest button overlays the bottom of unread history.
@@ -2106,12 +2137,7 @@ private fun Timeline(
             val entry = entries.getOrNull(item.index - (if (header == null) 0 else 1)) ?: continue
             if (entry.entryKey != item.key || entry.notice != null || entry.delivery != null || item.size <= 0 ||
                 bottom <= top || minOf(bottom, item.offset + item.size) - maxOf(top, item.offset) < minOf(item.size, bottom - top)) continue
-            for (id in noticeReads.byMessage[entry.id].orEmpty()) key(entry.id, id) {
-                LaunchedEffect(noticeReads.viewed, id) {
-                    delay(400)
-                    noticeReads.viewed(listOf(id))
-                }
-            }
+            NoticeTimer(entry, noticeReads)
         }
     }
     val lastEntry = entries.lastOrNull()?.entryKey
@@ -2155,6 +2181,8 @@ private fun Timeline(
                     entry.unreadDivider?.let { ConversationDivider(it, colors, unread = true, labelModifier = unreadDividerModifier) }
                     Column(
                         Modifier.fillMaxWidth().testTag("timeline-entry-${entry.id}")
+                            .then(if (showReplyContext) postNoticeModifier(entry, noticeReads, scroll,
+                                headerOverlayHeight + noticeTopInset, menuTarget != null) else Modifier)
                             .then(if (sending || awaitingSync) Modifier.semantics {
                                 stateDescription = if (sending) sendingLabel else sentLabel
                             } else Modifier)

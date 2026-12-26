@@ -7,6 +7,7 @@ import androidx.compose.runtime.setValue
 import androidx.activity.compose.setContent
 import androidx.compose.ui.test.junit4.v2.createEmptyComposeRule
 import androidx.compose.ui.test.onNodeWithTag
+import androidx.compose.ui.test.performScrollTo
 import androidx.compose.ui.test.assertIsDisplayed
 import org.robolectric.Robolectric
 import org.junit.After
@@ -70,6 +71,26 @@ class MessageNoticeReadsTest {
         ui.onNodeWithTag("timeline-entry-child").assertIsDisplayed()
         advance(600)
         assertEquals(listOf("mention", "reaction", "reply"), viewed)
+    }
+
+    @Test fun aTallParentDoesNotAcknowledgeTheOffscreenReply() {
+        val parent = TimelineItem("parent", "Alice", "Long post\n".repeat(60), "12:00")
+        val reply = TimelineItem("reply", "Bob", "Hi", "12:01", replyTo = ReplyParent(parent))
+        val viewed = mutableListOf<String>()
+        val reads = MessageNoticeReads(mapOf("parent" to setOf("like"), "reply" to setOf("mention"))) { viewed.addAll(it) }
+        controller.get().setContent {
+            AndroidScreens(AndroidScreen.Home(listOf(reply), noticeReads = reads),
+                dark = false, foreground = true, dispatch = {}) { _, _ -> }
+        }
+        ui.onNodeWithTag("timeline-entry-parent").assertIsDisplayed()
+        ui.mainClock.autoAdvance = false
+        advance(800)
+        assertEquals(listOf("like"), viewed)
+        ui.onNodeWithTag("timeline-entry-reply").performScrollTo()
+        advance(250)
+        assertEquals(listOf("like"), viewed)
+        advance(500)
+        assertEquals(listOf("like", "mention"), viewed)
     }
 
     @Test fun postDetailReadsOnlyVisibleRowsAndWaitsForNewBoosts() {
