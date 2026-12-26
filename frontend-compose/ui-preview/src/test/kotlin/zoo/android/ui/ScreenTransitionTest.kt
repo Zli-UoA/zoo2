@@ -14,6 +14,7 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.semantics.SemanticsProperties
 import androidx.compose.ui.unit.Density
 import androidx.compose.ui.test.*
 import zoo.GlobalSearchType
@@ -81,7 +82,6 @@ class ScreenTransitionTest {
             AndroidScreen.Search(SearchScreenState("", "", GlobalSearchType.All)) to "検索",
             AndroidScreen.Notifications(emptyList()) to "通知",
             AndroidScreen.Bubble(emptyList(), InputState(), listOf("Alice")) to "Bubble",
-            AndroidScreen.Settings(emptyList()) to "設定",
         )
         var screen by mutableStateOf<AndroidScreen>(home)
         var large by mutableStateOf(false)
@@ -113,6 +113,26 @@ class ScreenTransitionTest {
             }
             assertEquals(headers.toString(), 1, headers.distinct().size)
         }
+    }
+
+    @Test
+    fun settingsTitleCollapsesAndExpandsWhileBottomTabsStayInPlace() {
+        val settings = AndroidScreen.Settings(listOf(SettingsGroup("項目", (1..20).map {
+            SettingsEntry.Destination("item-$it", "項目 $it")
+        })))
+        ui.setContent { AndroidScreens(settings, false, true, {}) { _, _ -> } }
+        val title = ui.onNode(hasText("設定") and SemanticsMatcher.keyIsDefined(SemanticsProperties.Heading))
+        val tab = ui.onNode(hasText("設定") and isSelectable())
+        val expanded = title.getUnclippedBoundsInRoot().top
+        val bottom = tab.getUnclippedBoundsInRoot()
+
+        ui.onRoot().performTouchInput { swipeUp(startY = height * 0.75f, endY = height * 0.4f) }
+        assertTrue(title.getUnclippedBoundsInRoot().top < expanded)
+        assertEquals(bottom, tab.getUnclippedBoundsInRoot())
+
+        ui.onRoot().performTouchInput { swipeDown(startY = height * 0.35f, endY = height * 0.82f) }
+        assertEquals(expanded, title.getUnclippedBoundsInRoot().top)
+        assertEquals(bottom, tab.getUnclippedBoundsInRoot())
     }
 
     @Test

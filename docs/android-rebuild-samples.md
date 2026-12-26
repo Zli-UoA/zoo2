@@ -1,6 +1,24 @@
 # Android 作り直しブランチの実キャプチャ
 
-このキャプチャは、新しい Compose 部品を API 35 の Robolectric を日本語ロケールに設定し、架空データとともに描画したもの。360×760dpを2倍密度（720×1520px）のPNGで保存している。端末のステータスバーやキーボード、ブラウザ、通話・写真への実接続は検証対象外。
+このキャプチャは、新しい Compose 部品を API 35 の Robolectric を日本語ロケールに設定し、架空データとともに描画したもの。標準の画像は360×760dpを2倍密度（720×1520px）のPNGで保存している。端末のステータスバーやキーボード、ブラウザ、通話・写真への実接続は検証対象外。
+
+## 設定の大見出しとグループカード
+
+400×920dp、2倍密度で撮影した。設定トップには有効な暗号化と管理者向けカテゴリを表示し、「表示と操作」にはオンとオフのスイッチ、「テーマ」には端末に従う選択状態を表示する。
+
+| 画面 | ライト | ダーク |
+| --- | --- | --- |
+| 設定トップ | [ライト](images/android-design/expressive-settings/settings-expressive-top-light.png) | [ダーク](images/android-design/expressive-settings/settings-expressive-top-dark.png) |
+| 表示と操作 | [ライト](images/android-design/expressive-settings/settings-expressive-display-light.png) | [ダーク](images/android-design/expressive-settings/settings-expressive-display-dark.png) |
+| テーマ | [ライト](images/android-design/expressive-settings/settings-expressive-theme-light.png) | [ダーク](images/android-design/expressive-settings/settings-expressive-theme-dark.png) |
+
+再撮影するには、`frontend-compose` で次を実行する。PNG は `ui-preview/build/reports/android-ui/` に生成される。
+
+```sh
+./gradlew -Pzoo.android=true -Pzoo.uiPreview=true :ui-preview:testDebugUnitTest --tests '*.AndroidSamplesTest.captureExpressiveSettings'
+```
+
+## 画面一覧
 
 ライトテーマでは、メンション付きの投稿でも未選択のリアクションの背景を白にしている。現在の表示は[ホーム](images/android-design/rebuild/startup-home-light.png)と[メンション付きのチャンネル投稿](images/android-design/rebuild/channel-cards-attachments-mention-light.png)を参照。表の「旧配色」は、背景が灰色だったときの比較用の画像。
 
@@ -21,7 +39,6 @@
 | フォルダ内がすべて既読 | [展開](images/android-design/rebuild/channels-folder-read-light.png)・[折りたたみ](images/android-design/rebuild/channels-folder-read-collapsed-light.png) | [展開](images/android-design/rebuild/channels-folder-read-dark.png)・[折りたたみ](images/android-design/rebuild/channels-folder-read-collapsed-dark.png) |
 | 通知 | [ライト](images/android-design/rebuild/notifications-light.png) | [ダーク](images/android-design/rebuild/notifications-dark.png) |
 | Bubble | [ライト](images/android-design/rebuild/bubble-light.png) | [ダーク](images/android-design/rebuild/bubble-dark.png) |
-| 設定 | [ライト](images/android-design/rebuild/settings-light.png) | [ダーク](images/android-design/rebuild/settings-dark.png) |
 | 会話・待機中（日付と未読の区切り） | [ライト](images/android-design/rebuild/conversation-idle-light.png) | [ダーク](images/android-design/rebuild/conversation-idle-dark.png) |
 | 会話・入力中 | [ライト](images/android-design/rebuild/conversation-light.png) | [ダーク](images/android-design/rebuild/conversation-dark.png) |
 | 全画面入力 | [ライト](images/android-design/rebuild/composer-light.png) | [ダーク](images/android-design/rebuild/composer-dark.png) |

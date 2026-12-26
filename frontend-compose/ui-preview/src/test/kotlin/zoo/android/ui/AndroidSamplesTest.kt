@@ -1562,6 +1562,42 @@ class AndroidSamplesTest {
     }
 
     @Test
+    @Config(qualifiers = "ja-rJP-w400dp-h920dp-xhdpi")
+    fun captureExpressiveSettings() {
+        fun group(scope: String, vararg entries: SettingsEntry) = SettingsGroup(scope, entries.toList())
+        val device = sampleSettingLabel("settings.scopeDevice")
+        val account = sampleSettingLabel("settings.scopeAccount")
+        val display = AndroidScreen.SettingsDetail(sampleSettingLabel("settings.display"), listOf(
+            group(sampleSettingLabel("settings.appearance") + " · " + device,
+                SettingsEntry.Destination("theme", sampleSettingLabel("theme.title"), sampleSettingLabel("android.settings.themeSystem")),
+                SettingsEntry.Destination("language", sampleSettingLabel("language.title"), sampleSettingLabel("language.system")),
+                SettingsEntry.Toggle("home-visible", sampleSettingLabel("homeVisibility.label"), true, sampleSettingLabel("homeVisibility.description")),
+                SettingsEntry.Destination("navigation-tabs", sampleSettingLabel("androidTabs.title"))),
+            group(sampleSettingLabel("settings.interaction") + " · " + device,
+                SettingsEntry.Toggle("swipe", sampleSettingLabel("settings.swipeReply"), false),
+                SettingsEntry.Toggle("haptics", sampleSettingLabel("settings.operationHaptics"), true)),
+            group(account, SettingsEntry.Destination("search-engine", sampleSettingLabel("search.engine"), "Google")),
+        ), settingsId = "display")
+        val theme = AndroidScreen.SettingsDetail(sampleSettingLabel("theme.title"), listOf(group(device,
+            SettingsEntry.Choice("theme:system", sampleSettingLabel("android.settings.themeSystem"), true),
+            SettingsEntry.Choice("theme:light", sampleSettingLabel("theme.light"), false),
+            SettingsEntry.Choice("theme:dark", sampleSettingLabel("theme.dark"), false),
+        )), settingsId = "theme")
+        val top = AndroidScreen.Settings(sampleSettings())
+        var screen by mutableStateOf<AndroidScreen>(top)
+        var dark by mutableStateOf(false)
+        ui.setContent {
+            AndroidScreens(screen, dark, true, dispatch = {}, language = "ja") { _, _ -> }
+        }
+        for ((name, page) in listOf("top" to top, "display" to display, "theme" to theme)) {
+            for (night in listOf(false, true)) {
+                ui.runOnIdle { screen = page; dark = night }
+                capture("settings-expressive-$name-${if (night) "dark" else "light"}")
+            }
+        }
+    }
+
+    @Test
     fun captureSettingsNavigationAndReducedMotion() {
         val settings = AndroidScreen.Settings(listOf(SettingsGroup("外観", listOf(SettingsEntry.Destination("theme", "テーマ", "ライト")))))
         val detail = AndroidScreen.SettingsDetail("テーマ", listOf(SettingsGroup("", listOf(

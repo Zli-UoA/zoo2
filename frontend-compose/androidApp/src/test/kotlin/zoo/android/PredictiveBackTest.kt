@@ -17,6 +17,7 @@ import androidx.compose.ui.test.onRoot
 import androidx.compose.ui.test.performTouchInput
 import androidx.compose.ui.test.click
 import androidx.compose.ui.test.junit4.v2.createEmptyComposeRule
+import androidx.compose.ui.test.onAllNodesWithText
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performFirstLinkClick
@@ -321,7 +322,9 @@ class PredictiveBackTest {
     }
 
     private fun assertContinuesAfterRelease(title: String, movingRight: Boolean) {
-        fun left() = ui.onNodeWithText(title, useUnmergedTree = true).fetchSemanticsNode().positionInRoot.x
+        // LargeTopAppBar keeps the compact title in the unmerged tree while the large title is visible.
+        fun left() = ui.onAllNodesWithText(title, useUnmergedTree = true).fetchSemanticsNodes()
+            .maxBy { it.positionInRoot.y }.positionInRoot.x
         val released = left()
         ui.mainClock.autoAdvance = false
         try {

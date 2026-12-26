@@ -120,12 +120,12 @@ class HomeVisibilityTest {
             capture("navigation-$layout-editor-$theme")
         }
         ui.runOnIdle { detail = false }
-        ui.onNodeWithText("非表示のタブを開く").assertIsDisplayed()
-        ui.onNodeWithText("Bubble Chat").assertIsDisplayed()
         ui.onNodeWithText("Bubble").assertDoesNotExist()
         val channels = ui.onNodeWithText("チャンネル").fetchSemanticsNode().boundsInRoot
         val home = ui.onNodeWithText("ホーム").fetchSemanticsNode().boundsInRoot
         check(if (rail) channels.top < home.top else channels.left < home.left)
+        ui.onNodeWithText("Bubble Chat").performScrollTo().assertIsDisplayed()
+        ui.onNodeWithText("非表示のタブを開く").assertIsDisplayed()
         for (theme in listOf("light", "dark")) {
             ui.runOnIdle { dark = theme == "dark" }
             capture("navigation-$layout-$theme")
