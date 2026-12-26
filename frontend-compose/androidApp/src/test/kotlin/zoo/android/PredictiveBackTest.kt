@@ -394,7 +394,8 @@ class PredictiveBackTest {
             ui.onNodeWithText(session.t("settings.administration")).assertDoesNotExist()
             ui.onNodeWithText(session.t("settings.display")).performClick()
             ui.onNodeWithText(session.t("theme.title")).performClick()
-            ui.onNodeWithText(session.t("settings.appearance"), substring = true).assertDoesNotExist()
+            val navigationSetting = ui.onNodeWithText(session.t("androidTabs.title"))
+            navigationSetting.assertDoesNotExist()
             fun choiceLeft() = ui.onNodeWithText(session.t("theme.dark")).fetchSemanticsNode().boundsInRoot.left
             val initial = choiceLeft()
             swipe(0.6f)
@@ -404,7 +405,7 @@ class PredictiveBackTest {
             assertEquals(initial, choiceLeft())
             swipe(0.6f)
             ui.runOnIdle { dispatcher.onBackPressed() }
-            ui.onNodeWithText(session.t("settings.appearance"), substring = true).assertIsDisplayed()
+            navigationSetting.assertIsDisplayed()
             assertEquals("/settings", navigation.current.path)
             ui.runOnIdle { dispatcher.onBackPressed() }
             ui.onNodeWithText(session.t("settings.personal")).assertIsDisplayed()

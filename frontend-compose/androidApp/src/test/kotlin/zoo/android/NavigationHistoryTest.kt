@@ -72,7 +72,7 @@ class NavigationHistoryTest {
     fun hidingHomeUsesTheFirstVisiblePageAndSettingsCannotBeHidden() {
         val tabs = NavigationTabs.restore("Search,Home,Settings,Search", setOf("Settings", "Home"), "Home")
         assertEquals(TopPage.Search, tabs.initial())
-        val onlySettings = tabs.order.fold(tabs) { value, page -> value.toggle(page) }
+        val onlySettings = tabs.order.filterNot { it in tabs.hidden }.fold(tabs) { value, page -> value.toggle(page) }
             .toggle(TopPage.Settings)
         assertEquals(listOf(TopPage.Settings), onlySettings.visible())
         assertEquals(TopPage.Settings, onlySettings.initial())
