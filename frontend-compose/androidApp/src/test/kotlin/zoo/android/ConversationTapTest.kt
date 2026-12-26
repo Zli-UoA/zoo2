@@ -60,6 +60,9 @@ class ConversationTapTest {
         ui.runOnIdle {
             assertEquals(listOf(AndroidUiAction.OpenThread(root.id)), actions.filterIsInstance<AndroidUiAction.OpenThread>())
         }
+        ui.onNodeWithText(root.body).performTouchInput { longClick() }
+        ui.onNodeWithText("本文をコピー").assertIsDisplayed()
+        ui.onNodeWithText("スレッドを開く").assertDoesNotExist()
     }
 
     @Test fun draggingInsideTheRowIsNotATapWhenSwipeReplyIsOff() {

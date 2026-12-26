@@ -141,6 +141,7 @@ import androidx.compose.ui.unit.LayoutDirection
 import androidx.compose.ui.unit.dp
 import kotlin.math.roundToInt
 import androidx.compose.ui.unit.sp
+import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 
@@ -2765,6 +2766,26 @@ internal fun swipeReplyGesture(open: (() -> Unit)?): Modifier {
     }
 }
 
+/** スクロール開始時は押下を出さず、短いタップは実際に開ける行だけ解放時に表示する。 */
+internal suspend fun MutableInteractionSource.conversationPress(
+    position: Offset, tapEnabled: Boolean, delayMillis: Long, awaitRelease: suspend () -> Boolean,
+) = coroutineScope {
+    val press = PressInteraction.Press(position)
+    var shown = false
+    val pending = launch {
+        delay(delayMillis)
+        shown = tryEmit(press)
+    }
+    var released = false
+    try {
+        released = awaitRelease()
+    } finally {
+        pending.cancel()
+        if (!shown && released && tapEnabled) shown = tryEmit(press)
+        if (shown) tryEmit(if (released) PressInteraction.Release(press) else PressInteraction.Cancel(press))
+    }
+}
+
 @Composable
 private fun conversationGestures(
     open: (() -> Unit)?, menu: () -> Unit, swipeReply: Boolean, keyboardFocusColor: Color?, translate: (() -> Unit)? = null,
@@ -2810,14 +2831,10 @@ private fun conversationGestures(
         .pointerInput(haptics) {
             detectTapGestures(
                 onPress = { position ->
-                    val press = PressInteraction.Press(position)
-                    interactions.emit(press)
-                    var released = false
-                    try {
-                        released = tryAwaitRelease()
-                    } finally {
-                        interactions.tryEmit(if (released) PressInteraction.Release(press) else PressInteraction.Cancel(press))
-                    }
+                    val tapEnabled = currentOpen != null
+                    val timeout = if (tapEnabled) android.view.ViewConfiguration.getTapTimeout().toLong()
+                        else viewConfiguration.longPressTimeoutMillis
+                    interactions.conversationPress(position, tapEnabled, timeout) { tryAwaitRelease() }
                 },
                 onTap = { currentOpen?.invoke() },
                 onLongPress = {
