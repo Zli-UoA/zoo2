@@ -38,6 +38,8 @@ import org.robolectric.android.controller.ActivityController
 import org.robolectric.annotation.Config
 import org.robolectric.annotation.GraphicsMode
 import zoo.GlobalSearchType
+import zoo.Row
+import zoo.obj
 import zoo.Repository
 import zoo.Session
 import zoo.android.phone.AndroidPhoneHost
@@ -233,6 +235,9 @@ class PredictiveBackTest {
 
     @Test fun committingThePreviewReturnsToTheSameSearchResult() {
         val navigation = NavigationHistory("/search?q=report")
+        val channels = MutableStateFlow<List<Row>?>(listOf(obj("id" to "team", "channel_name" to "Team", "is_private" to false)))
+        val tags = channelHashtags(hashtagChannelNames(channels.value.orEmpty(), emptySet()),
+            channels, MutableStateFlow(emptyList()), "me") { navigation.openHashtag(it, null) }
         val position = SearchPosition()
         var showingSettings by mutableStateOf(false)
         val search = AndroidScreen.Search(SearchScreenState("report", "report", GlobalSearchType.All,
@@ -241,9 +246,7 @@ class PredictiveBackTest {
         activity.setContent {
             val gesture = ScreenBackHandler(navigation, null, false, false, false) { navigation.back() }
             if (showingSettings) Text("SIP")
-            else CompositionLocalProvider(LocalChannelHashtags provides ChannelHashtags(mapOf("Team" to "team")) { _, id ->
-                navigation.openHashtag(id, null)
-            }) {
+            else CompositionLocalProvider(LocalChannelHashtags provides tags) {
                 AndroidScreens(if (navigation.canGoBack) conversation else search, dark = false, foreground = true,
                     searchPosition = position,
                     dispatch = {}, backGesture = gesture, backPreview = { search }) { _, _ -> }

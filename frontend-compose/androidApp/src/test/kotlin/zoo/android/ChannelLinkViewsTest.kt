@@ -34,14 +34,34 @@ class ChannelLinkViewsTest {
     }
 
     @Test
-    fun hashtagsOnlyResolveJoinedVisibleNonDmChannels() {
+    fun hashtagsResolvePublicAndJoinedPrivateChannelsOnly() {
         val channels = listOf(
             obj("id" to "1", "channel_name" to "開発", "is_private" to true),
-            obj("id" to "2", "channel_name" to "未参加"),
+            obj("id" to "2", "channel_name" to "未参加", "is_private" to false),
+            obj("id" to "5", "channel_name" to "秘密", "is_private" to true),
+            obj("id" to "6", "channel_name" to "不明"),
+            obj("id" to "7", "channel_name" to "dm:other", "is_private" to false),
             obj("id" to "3", "channel_name" to "削除", "deleted_at" to "2026-12-01"),
-            obj("id" to "4", "channel_name" to "個人", "is_dm" to true),
+            obj("id" to "4", "channel_name" to "個人", "is_private" to false, "is_dm" to true),
         )
-        assertEquals(mapOf("開発" to "1"), joinedChannelNames(channels, setOf("1", "3", "4", "invisible")))
+        assertEquals(mapOf("開発" to "1", "未参加" to "2"), hashtagChannelNames(channels, setOf("1", "3", "4", "invisible")))
+    }
+
+    @Test
+    fun publicHashtagStopsOpeningAfterPrivacyChanges() {
+        val public = obj("id" to "1", "channel_name" to "dev", "is_private" to false)
+        val channels = MutableStateFlow<List<Row>?>(listOf(public))
+        val members = MutableStateFlow<List<Row>?>(emptyList())
+        val opened = mutableListOf<String>()
+        val tags = channelHashtags(mapOf("dev" to "1"), channels, members, "me") { opened += it }
+        tags.open("dev", "1")
+        channels.value = listOf(obj("id" to "1", "channel_name" to "dev", "is_private" to true))
+        tags.open("dev", "1")
+        channels.value = listOf(obj("id" to "1", "channel_name" to "dev", "is_private" to false, "is_dm" to true))
+        tags.open("dev", "1")
+        channels.value = null
+        tags.open("dev", "1")
+        assertEquals(listOf("1"), opened)
     }
 
     private val channel = LinkedChannel("c", "開発", "雑談", isPrivate = false, isDm = false, encrypted = false)
