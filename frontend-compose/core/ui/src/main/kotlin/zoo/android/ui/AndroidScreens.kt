@@ -137,16 +137,13 @@ enum class EntryOperation { Forward, Edit, Delete, React, Repost, QuoteRenote, A
 
 data class MessageNoticeReads(val byMessage: Map<String, Set<String>>, val viewed: (Collection<String>) -> Unit)
 
-data class ReplyPreview(
-    val id: String, val author: String? = null, val body: String = "",
-    val attachmentCount: Int = 0,
-    val emoji: Map<String, TimelineMedia> = emptyMap(),
-)
+/** 親が存在しても、削除済みなどで表示できない場合は post が null。 */
+data class ReplyParent(val post: TimelineItem?)
 
 data class TimelineItem(
     val id: String, val author: String, val body: String, val time: String,
     val editable: Boolean = false, val canReact: Boolean = false, val canRepost: Boolean = false,
-    val replyCount: Int = 0, val replyTo: ReplyPreview? = null,
+    val replyCount: Int = 0, val replyTo: ReplyParent? = null,
     val repostCount: Long? = null, val reactionCount: Long? = null,
     val reposted: Boolean = false, val reactions: List<TimelineReaction> = emptyList(),
     val attachments: List<Pair<String, String>> = emptyList(), val link: String? = null,
@@ -1992,33 +1989,47 @@ private fun FollowHistoryDuringIme(
     }
 }
 
+private fun Modifier.replyConnector(colors: AndroidColors) = drawBehind {
+    val avatar = AndroidControlSize.timelineAvatar.toPx()
+    val x = if (layoutDirection == androidx.compose.ui.unit.LayoutDirection.Ltr) avatar / 2 else size.width - avatar / 2
+    drawLine(colors.inputBoundary, Offset(x, avatar), Offset(x, size.height), ReplyDesign.connectorWidth.toPx())
+}.padding(bottom = ReplyDesign.postBottom + ReplyDesign.postTop)
+
+private enum class TimelinePosition { Single, Parent, Reply }
+
+private data class TimelineMenuTarget(val itemKey: String, val parentId: String? = null)
+
+@OptIn(ExperimentalFoundationApi::class)
 @Composable
-private fun ReplyContext(parent: ReplyPreview, colors: AndroidColors, open: () -> Unit) {
-    val label = when (val author = parent.author) {
-        null -> androidLabel("home.postUnavailable", "投稿を表示できません")
-        "" -> androidLabel("home.reply", "返信")
-        else -> androidLabel("home.replyTo", "${author}さんに返信", "name" to author)
-    }
-    val link = if (parent.author == null) Modifier else Modifier
-        .heightIn(min = AndroidControlSize.target)
-        .clickable(role = Role.Button, onClickLabel = androidLabel("android.post.open", "投稿を開く"), onClick = open)
-    Column(
-        Modifier.fillMaxWidth().then(link).padding(bottom = ReplyDesign.gap),
-        verticalArrangement = Arrangement.Center,
-    ) {
-        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(ReplyDesign.gap)) {
-            UiGlyph(UiIcon.Reply, colors.secondary, AndroidControlSize.inlineIcon)
-            Text(label, color = colors.secondary, fontSize = metadataTextSize, fontWeight = AndroidWeights.label)
+private fun TimelineGroup(
+    item: TimelineItem, colors: AndroidColors, showReplyContext: Boolean,
+    inheritedBringIntoView: BringIntoViewSpec,
+    row: @Composable (TimelineItem, TimelinePosition) -> Unit,
+) = CompositionLocalProvider(LocalBringIntoViewSpec provides inheritedBringIntoView) {
+    val reply = item.replyTo.takeIf { showReplyContext }
+    if (reply != null) {
+        item.repostedBy?.let {
+            Box(Modifier.padding(horizontal = ReplyDesign.postInset, vertical = ReplyDesign.postBottom)) {
+                RepostAttribution(it, item.reposterAvatar, colors)
+            }
         }
-        if (parent.body.isNotBlank()) {
-            EntryBody(parent.body, colors.secondary, entryTextSize, parent.emoji,
-                maxLines = ReplyDesign.previewLines, links = false, mentionColors = colors)
-        } else if (parent.attachmentCount > 0) {
-            val count = parent.attachmentCount.toString()
-            Text(androidLabel("channelLink.attachments", "添付ファイル $count 件", "count" to count),
-                color = colors.secondary, fontSize = entryTextSize)
+        if (reply.post != null) {
+            key(reply.post.id) { row(reply.post, TimelinePosition.Parent) }
+        } else {
+            Row(Modifier.fillMaxWidth().padding(horizontal = ReplyDesign.postInset).padding(top = ReplyDesign.postTop)
+                .replyConnector(colors), horizontalArrangement = Arrangement.spacedBy(ReplyDesign.postTop)) {
+                Box(Modifier.size(AndroidControlSize.timelineAvatar).background(colors.inputSurface, CircleShape),
+                    contentAlignment = Alignment.Center) {
+                    UiGlyph(UiIcon.Reply, colors.secondary, AndroidControlSize.inlineIcon)
+                }
+                Box(Modifier.heightIn(min = AndroidControlSize.timelineAvatar), contentAlignment = Alignment.CenterStart) {
+                    Text(androidLabel("home.postUnavailable", "投稿を表示できません"),
+                        color = colors.secondary, fontSize = metadataTextSize)
+                }
+            }
         }
     }
+    row(item, if (reply == null) TimelinePosition.Single else TimelinePosition.Reply)
 }
 
 @OptIn(ExperimentalFoundationApi::class)
@@ -2044,7 +2055,7 @@ private fun Timeline(
     onViewport: ((List<String>, Boolean) -> Unit)? = null,
 ) {
     if (entries.isEmpty() && header == null) return
-    var menuEntryKey by remember { mutableStateOf<String?>(null) }
+    var menuTarget by remember { mutableStateOf<TimelineMenuTarget?>(null) }
     // 行の破棄と独立して、利用者が翻訳した行だけを保持する。
     val translations = remember { androidx.compose.runtime.mutableStateMapOf<String, TranslationDisplay>() }
     fun translateAction(entry: TimelineItem): (() -> Unit)? {
@@ -2062,30 +2073,31 @@ private fun Timeline(
             }
         }
     }
-    menuEntryKey?.let { selected ->
-        val entry = entries.firstOrNull { it.entryKey == selected }
+    menuTarget?.let { selected ->
+        val item = entries.firstOrNull { it.entryKey == selected.itemKey }
+        val entry = if (selected.parentId == null) item else item?.replyTo?.post?.takeIf { it.id == selected.parentId }
         if (entry == null) {
-            LaunchedEffect(selected) { menuEntryKey = null }
+            LaunchedEffect(selected) { menuTarget = null }
             return@let
         }
         val translate = translateAction(entry)
         EntryActionSheet(
             entry = entry,
             colors = colors,
-            translate = translate?.let { request -> { menuEntryKey = null; request() } },
-            dismiss = { menuEntryKey = null },
+            translate = translate?.let { request -> { menuTarget = null; request() } },
+            dismiss = { menuTarget = null },
             action = { operation, value ->
-                menuEntryKey = null
+                menuTarget = null
                 dispatch(AndroidUiAction.ActOnEntry(entry, operation, value))
             },
             openThread = if (allowThreads) ({
-                menuEntryKey = null
+                menuTarget = null
                 dispatch(AndroidUiAction.OpenThread(entry.id))
             }) else null,
         )
     }
     val visibleItems = scroll.layoutInfo.visibleItemsInfo
-    if (noticeReads != null && menuEntryKey == null && !scroll.isScrollInProgress) {
+    if (noticeReads != null && menuTarget == null && !scroll.isScrollInProgress) {
         val layout = scroll.layoutInfo
         val top = layout.viewportStartOffset + with(LocalDensity.current) { (headerOverlayHeight + noticeTopInset).roundToPx() }
         // The return-to-latest button overlays the bottom of unread history.
@@ -2123,8 +2135,12 @@ private fun Timeline(
     WithHeaderBringIntoView(headerOverlayHeight) { inheritedBringIntoView ->
         LazyColumn(modifier, state = scroll, contentPadding = PaddingValues(top = topContentPadding, bottom = bottomContentPadding)) {
             if (header != null) item(key = "timeline-header") { header() }
-            items(entries, key = { it.entryKey }) { entry ->
-                CompositionLocalProvider(LocalBringIntoViewSpec provides inheritedBringIntoView) {
+            itemsIndexed(entries, key = { _, item -> item.entryKey }) { index, item ->
+                if (showReplyContext && index > 0) HorizontalDivider(color = colors.inputBoundary)
+                TimelineGroup(item, colors, showReplyContext, inheritedBringIntoView) { entry, position ->
+                    val parent = position == TimelinePosition.Parent
+                    val connected = position == TimelinePosition.Reply
+                    val openMenu = { menuTarget = TimelineMenuTarget(item.entryKey, entry.id.takeIf { parent }) }
                     val continuesGroup = allowThreads && entry.continuesGroup
                     val edited = allowThreads && entry.edited
                     val confirmed = entry.delivery == null
@@ -2156,26 +2172,24 @@ private fun Timeline(
                             } else Modifier)
                             .then(if (!confirmed) Modifier else if (posts) Modifier.combinedClickable(
                                 onClick = { dispatch(AndroidUiAction.OpenPost(entry.id)) },
-                                onLongClick = { menuEntryKey = entry.entryKey },
+                                onLongClick = openMenu,
                             ) else conversationGestures(
                                 open = if (allowThreads) ({ dispatch(AndroidUiAction.OpenThread(entry.id)) }) else null,
-                                menu = { menuEntryKey = entry.entryKey },
+                                menu = openMenu,
                                 swipeReply = swipeReply, translate = translate,
                                 keyboardFocusColor = colors.foreground,
                             ))
-                            .padding(start = 16.dp, end = 16.dp, top = if (continuesGroup) 4.dp else 12.dp,
-                                bottom = if (posts || continuesGroup) 4.dp else 12.dp),
+                            .padding(horizontal = ReplyDesign.postInset)
+                            .padding(top = if (connected) 0.dp else if (continuesGroup) ReplyDesign.postBottom else ReplyDesign.postTop,
+                                bottom = if (parent) 0.dp else if (posts || continuesGroup) ReplyDesign.postBottom else ReplyDesign.postTop),
                     ) {
                         entry.divider?.let { EncryptionDivider(it, colors) }
-                        if (showReplyContext) entry.replyTo?.let { parent ->
-                            ReplyContext(parent, colors) { dispatch(AndroidUiAction.OpenPost(parent.id)) }
-                        }
-                        entry.repostedBy?.let { RepostAttribution(it, entry.reposterAvatar, colors) }
+                        if (!connected) entry.repostedBy?.let { RepostAttribution(it, entry.reposterAvatar, colors) }
                         val openProfile = entry.postAuthor.takeIf { posts }?.let { author ->
                             { dispatch(AndroidUiAction.OpenProfile(author)) }
                         }
                         Row(
-                            modifier = if (confirmed || awaitingSync) Modifier else Modifier.drawWithCache {
+                            modifier = if (parent) Modifier.replyConnector(colors) else if (confirmed || awaitingSync) Modifier else Modifier.drawWithCache {
                                 val paint = Paint().apply {
                                     alpha = .62f
                                     colorFilter = ColorFilter.colorMatrix(ColorMatrix().apply { setToSaturation(0f) })
@@ -2259,12 +2273,12 @@ private fun Timeline(
                                         if (forwardedMessage == null) {
                                             ForwardNotice(androidLabel("channelLink.loadFailed", "リンク先を読み込めませんでした"), colors)
                                         } else {
-                                            forwardedMessage(id, colors, if (confirmed) { { menuEntryKey = entry.entryKey } } else null)
+                                            forwardedMessage(id, colors, if (confirmed) { openMenu } else null)
                                         }
                                     }
                                 }
                                 entry.channelLinks.forEach { url ->
-                                    ChannelLinkCard(url, colors, menu = { if (confirmed) menuEntryKey = entry.entryKey })
+                                    ChannelLinkCard(url, colors, menu = { if (confirmed) openMenu() })
                                 }
                                 if (LocalHomeVisible.current) entry.postLinks.forEach { (url, id) ->
                                     PostLinkCard(url, id, colors) { dispatch(AndroidUiAction.OpenPost(id)) }
@@ -2280,11 +2294,11 @@ private fun Timeline(
                                     TimelineReactions(entry, colors, showAdd = showAddReaction, dispatch = dispatch)
                                 }
                                 if (allowThreads && confirmed && entry.replyCount > 0) {
-                                    ReplyCountButton(entry.replyCount, colors, menu = { menuEntryKey = entry.entryKey }) {
+                                    ReplyCountButton(entry.replyCount, colors, menu = openMenu) {
                                         dispatch(AndroidUiAction.OpenThread(entry.id))
                                     }
                                 }
-                                if (posts) PostActions(entry, colors, dispatch, onMore = { menuEntryKey = entry.entryKey })
+                                if (posts) PostActions(entry, colors, dispatch, onMore = openMenu)
                                 entry.operationStatus.forEach { (operation, status) ->
                                     val name = when (operation) {
                                         EntryOperation.React -> androidLabel("home.react", "リアクション")

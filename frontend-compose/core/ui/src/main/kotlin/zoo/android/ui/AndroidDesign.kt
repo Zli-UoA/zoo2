@@ -33,7 +33,10 @@ object ReplyDesign {
     val countShape = RoundedCornerShape(AndroidControlSize.compactTextCorner)
     val countMinHeight = AndroidControlSize.target - gap * 2
     val countTextSize = 15.sp
-    const val previewLines = 4
+    val connectorWidth = 2.dp
+    val postInset = 16.dp
+    val postTop = 12.dp
+    val postBottom = 4.dp
 }
 
 object ConversationBubbleDesign {

@@ -65,24 +65,36 @@ class StartupHomeTest {
         val mapper = TimelineEntryMapper("https://zoo.example", "user", { "" }, { "" }, mediaName = testMediaName)
         fun preview(deleted: String?) = mapper.entry(obj(
             "id" to "reply", "visibility" to "public", "parent_id" to "root",
-            "parent" to obj("id" to "root", "user_name" to "haru", "content" to "本文", "deleted_at" to deleted),
+            "parent" to obj("id" to "root", "user_name" to "haru", "content" to "本文", "deleted_at" to deleted,
+                "parent_id" to "ancestor", "quote" to obj("uri" to "https://example.org/posts/q", "post" to obj("id" to "q"))),
         ), emptyMap()).replyTo
 
-        assertEquals(zoo.android.ui.ReplyPreview("root", "haru", "本文"), preview(null))
-        assertEquals(zoo.android.ui.ReplyPreview("root"), preview("2026-12-01T00:00:00Z"))
+        val parent = assertNotNull(preview(null)?.post)
+        assertEquals("root", parent.id)
+        assertEquals("haru", parent.author)
+        assertEquals("本文", parent.body)
+        assertNotNull(parent.postHeader)
+        assertEquals("q", parent.quote?.postId)
+        assertEquals(null, parent.replyTo)
+        assertEquals(zoo.android.ui.ReplyParent(null), preview("2026-12-01T00:00:00Z"))
     }
 
     @Test
-    fun attachmentOnlyParentCountsMediaOnceEvenWhenLinkedToAChannel() {
+    fun attachmentOnlyParentKeepsMediaAndFilesWithoutDuplicatingLinkedImages() {
         val mapper = TimelineEntryMapper("https://zoo.example", "user", { "" }, { "" }, mediaName = testMediaName)
-        fun count(attachments: JsonArray) = mapper.entry(obj(
+        fun parent(attachments: JsonArray) = mapper.entry(obj(
             "id" to "reply", "visibility" to "public", "parent_id" to "root",
             "parent" to obj("id" to "root", "content" to "", "attachments" to attachments,
                 "media" to JsonArray(listOf(obj("url" to "/api/home/images/image")))),
-        ), emptyMap()).replyTo?.attachmentCount
+        ), emptyMap()).replyTo?.post
 
-        assertEquals(1, count(JsonArray(emptyList())))
-        assertEquals(2, count(JsonArray(listOf(obj("id" to "image"), obj("id" to "pdf")))))
+        assertEquals(1, parent(JsonArray(emptyList()))?.media?.size)
+        val linked = assertNotNull(parent(JsonArray(listOf(
+            obj("id" to "image", "content_type" to "image/png"),
+            obj("id" to "pdf", "file_name" to "notes.pdf"),
+        ))))
+        assertEquals("image", linked.media.single().attachmentId)
+        assertEquals(listOf("pdf" to "notes.pdf"), linked.attachments)
     }
 
     @Test

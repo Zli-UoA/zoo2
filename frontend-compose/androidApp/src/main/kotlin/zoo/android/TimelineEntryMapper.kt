@@ -19,7 +19,7 @@ internal class TimelineEntryMapper(
     fun entry(
         row: Row, users: Map<String, Row>, attachments: List<Row> = emptyList(),
         reactions: List<Row> = emptyList(), writable: Boolean = false,
-        allowPreview: Boolean = true, unknownAuthor: String = "Zoo",
+        allowPreview: Boolean = true, unknownAuthor: String = "Zoo", embeddedParent: Boolean = false,
     ): TimelineItem {
         val post = row.nested("post")
         val data = post.takeIf { it.isNotEmpty() } ?: row
@@ -113,7 +113,8 @@ internal class TimelineEntryMapper(
         val mediaUrls = timelineImageIdentities(postMedia + quote?.media.orEmpty())
         // このアプリのリンクは自分のデータから埋め込み、外へ送らないので、暗号化チャンネルでも出す。
         // 外部の URL のカードだけを Summaly で取得する。添付として出す画像の URL は、カードにしない。
-        val links = if (!richContent.hidesBody) messageLinks(body, base, quoteUri, mediaUrls)
+        // 埋め込みの親は本文のリンクだけを有効にし、カードの取得・購読を増やさない。
+        val links = if (!embeddedParent && !richContent.hidesBody) messageLinks(body, base, quoteUri, mediaUrls)
             else MessageLinks(emptyList(), null)
         val url = links.external.takeIf { allowPreview && !data.present("ciphertext") }
 
@@ -142,7 +143,7 @@ internal class TimelineEntryMapper(
             canRepost = isPost && data.text("visibility") in setOf("public", "local", "unlisted"),
             reposted = metadata.flag("reposted"),
             replyCount = if (isPost) 0 else data.nested("display_data").text("reply_count").toIntOrNull() ?: 0,
-            replyTo = if (isPost) replyPreview(data) else null,
+            replyTo = if (isPost && !embeddedParent) replyParent(data, users, allowPreview, unknownAuthor) else null,
             repostCount = metadata.text("reposts").toLongOrNull()?.takeIf { it > 0 },
             reactionCount = metadata.text("likes").toLongOrNull()?.takeIf { it > 0 },
             reactions = badges, attachments = files, pdfAttachments = pdfFiles, link = url,
@@ -168,17 +169,16 @@ internal class TimelineEntryMapper(
         )
     }
 
-    private fun replyPreview(post: Row): ReplyPreview? {
+    private fun replyParent(post: Row, users: Map<String, Row>, allowPreview: Boolean, unknownAuthor: String): ReplyParent? {
         val id = post.text("parent_id").takeIf { it.isNotBlank() } ?: return null
         val parent = post.nested("parent")
-        if (parent.text("id") != id || parent.present("deleted_at") || parent.present("ciphertext") || parent.present("epoch")) {
-            return ReplyPreview(id)
+        if (parent.text("id") != id || parent.text("original_visible") == "false" || parent.present("deleted_at") ||
+            parent.present("ciphertext") || parent.present("epoch")) {
+            return ReplyParent(null)
         }
-        val name = parent.text("display_name").ifBlank { parent.text("user_name") }
-        val body = parent.text("content")
-        // チャンネル連携投稿では同じ画像が attachments と media の両方に入る。
-        val attachmentCount = parent.array("attachments").size.takeIf { it > 0 } ?: parent.array("media").size
-        return ReplyPreview(id, name, body, attachmentCount, displayEmoji(parent, parent, body, isPost = true))
+        // 親自身も返信の場合がある。タイムラインでは直近の一段だけを展開する。
+        return ReplyParent(entry(obj("post" to parent), users, allowPreview = allowPreview,
+            unknownAuthor = unknownAuthor, embeddedParent = true))
     }
 
     private fun postAuthor(post: Row, name: String = post.text("display_name")): Row? =
