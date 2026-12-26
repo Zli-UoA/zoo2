@@ -1429,7 +1429,11 @@ internal fun ConnectedScreens(
         mediaSelection?.let(state::canKeepMediaPreview) ?: true
     }
     val videoSelected = mediaSelection?.selected?.kind == TimelineMediaKind.Video
-    val videoDenied = videoSelected && mediaSelection?.selected?.attachmentId?.let(session.attachmentLinks::isDenied) == true
+    // 前回の拒否が残っていても、新しく開いたときは権限を確認し直す。
+    val videoDenied = videoSelected && mediaSelection.selected.attachmentId?.let { id ->
+        val version = remember(session, mediaSelection) { session.attachmentLinks.accessVersion(id) }
+        version != session.attachmentLinks.accessVersion(id)
+    } == true
     val keepViewer = (env.visible || videoSelected) && !showFullCall && canKeepMedia && !videoDenied
     LaunchedEffect(mediaSelection, keepViewer) {
         if (!keepViewer && state.mediaPreview == mediaSelection) state.mediaPreview = null
