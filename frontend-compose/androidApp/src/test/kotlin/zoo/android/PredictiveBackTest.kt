@@ -12,6 +12,9 @@ import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.junit4.createAndroidComposeRule
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
+import androidx.compose.ui.test.hasText
+import androidx.compose.ui.test.onNodeWithTag
+import androidx.compose.ui.test.performScrollToNode
 import androidx.core.view.drawToBitmap
 import io.ktor.client.HttpClient
 import io.ktor.client.engine.mock.MockEngine
@@ -25,6 +28,7 @@ import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
 import org.robolectric.annotation.Config
 import org.robolectric.annotation.GraphicsMode
+import zoo.GlobalSearchType
 import zoo.Repository
 import zoo.Session
 import zoo.android.phone.AndroidPhoneHost
@@ -75,6 +79,26 @@ class PredictiveBackTest {
         ui.onNodeWithText("# Team").assertDoesNotExist()
         ui.onNodeWithText("Team", substring = true).assertIsDisplayed()
         ui.runOnIdle { assertFalse(dispatcher.hasEnabledCallbacks()) }
+    }
+
+    @Test fun committingThePreviewReturnsToTheSameSearchResult() {
+        val navigation = NavigationHistory("/search?q=report")
+        val search = AndroidScreen.Search(SearchScreenState("report", "report", GlobalSearchType.All,
+            results = (1..24).map { SearchResultItem("m$it", "Alice", "report $it", "12:00", "Team") }, loaded = true))
+        val conversation = AndroidScreen.Conversation("team", "Team", "", emptyList(), InputState())
+        ui.setContent {
+            val gesture = ScreenBackHandler(navigation, null, false, false, false) { navigation.back() }
+            AndroidScreens(if (navigation.canGoBack) conversation else search, dark = false, foreground = true,
+                dispatch = {}, backGesture = gesture, backPreview = { search }) { _, _ -> }
+        }
+        ui.onNodeWithTag("global-search-results").performScrollToNode(hasText("report 20"))
+        fun resultTop() = ui.onNodeWithText("report 20").fetchSemanticsNode().boundsInRoot.top
+        val top = resultTop()
+        ui.runOnIdle { navigation.navigate("/channels/team") }
+        ui.waitForIdle()
+        swipe(0.7f)
+        ui.runOnIdle { dispatcher.onBackPressed() }
+        assertEquals(top, resultTop())
     }
 
     @Test fun settingsDetailReturnsToSettingsWithoutPoppingTheTab() {

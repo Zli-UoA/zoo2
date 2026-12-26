@@ -530,6 +530,7 @@ internal fun AndroidScreens(
     CompositionLocalProvider(
         LocalHapticFeedback provides if (interaction.haptics) systemHaptics else SilentHaptics,
         LocalChannelListState provides channelListState,
+        LocalSearchPosition provides rememberSaveable(pageState, saver = SearchPosition.Saver) { SearchPosition() },
         LocalCollapsedChannelSections provides collapsedChannelSections,
         LocalUnreadOnlyChannels provides unreadOnlyChannels,
         LocalThemeTopicFolderState provides themeTopicFolderState,
