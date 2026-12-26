@@ -1,5 +1,6 @@
 package zoo.android
 
+import kotlinx.serialization.json.JsonObject
 import zoo.*
 import zoo.android.ui.*
 
@@ -20,6 +21,7 @@ internal class TimelineEntryMapper(
         row: Row, users: Map<String, Row>, attachments: List<Row> = emptyList(),
         reactions: List<Row> = emptyList(), writable: Boolean = false,
         allowPreview: Boolean = true, unknownAuthor: String = "Zoo", embeddedParent: Boolean = false,
+        parentDisplay: (String) -> Row? = { null },
     ): TimelineItem {
         val post = row.nested("post")
         val data = post.takeIf { it.isNotEmpty() } ?: row
@@ -139,11 +141,12 @@ internal class TimelineEntryMapper(
             },
             editable = (writable || isPost) && data.text("user_id") == userId && !data.flag("remote"),
             canReact = writable || isPost,
+            reactionsKnown = !isPost || metadata["reactions"] is kotlinx.serialization.json.JsonArray,
             canQuoteRenote = isPost && canQuoteHomePost(data),
             canRepost = isPost && data.text("visibility") in setOf("public", "local", "unlisted"),
             reposted = if (isPost) metadata.text("reposted").toBooleanStrictOrNull() else false,
             replyCount = if (isPost) 0 else data.nested("display_data").text("reply_count").toIntOrNull() ?: 0,
-            replyTo = if (isPost && !embeddedParent) replyParent(data, users, allowPreview, unknownAuthor) else null,
+            replyTo = if (isPost && !embeddedParent) replyParent(data, users, allowPreview, unknownAuthor, parentDisplay) else null,
             repostCount = metadata.text("reposts").toLongOrNull()?.takeIf { it > 0 },
             reactionCount = metadata.text("likes").toLongOrNull()?.takeIf { it > 0 },
             reactions = badges, attachments = files, pdfAttachments = pdfFiles, link = url,
@@ -169,7 +172,8 @@ internal class TimelineEntryMapper(
         )
     }
 
-    private fun replyParent(post: Row, users: Map<String, Row>, allowPreview: Boolean, unknownAuthor: String): ReplyParent? {
+    private fun replyParent(post: Row, users: Map<String, Row>, allowPreview: Boolean, unknownAuthor: String,
+        parentDisplay: (String) -> Row?): ReplyParent? {
         val id = post.text("parent_id").takeIf { it.isNotBlank() } ?: return null
         val parent = post.nested("parent")
         if (parent.text("id") != id || parent.text("original_visible") == "false" || parent.present("deleted_at") ||
@@ -177,7 +181,8 @@ internal class TimelineEntryMapper(
             return ReplyParent(null)
         }
         // 親自身も返信の場合がある。タイムラインでは直近の一段だけを展開する。
-        return ReplyParent(entry(obj("post" to parent), users, allowPreview = allowPreview,
+        val known = parentDisplay(id)?.filterKeys { it in setOf("reactions", "likes", "reposts", "reposted") }.orEmpty()
+        return ReplyParent(entry(obj("post" to JsonObject(parent + known)), users, allowPreview = allowPreview,
             unknownAuthor = unknownAuthor, embeddedParent = true))
     }
 

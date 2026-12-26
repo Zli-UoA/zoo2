@@ -136,17 +136,17 @@ class QuoteNavigationTest {
 
     @OptIn(kotlinx.coroutines.ExperimentalCoroutinesApi::class)
     @Test
-    fun parentRenoteRequiresKnownStateAndUsesTheParentsOperation() = runTest {
+    fun parentActionsUseKnownStateAndUpdateItOnlyAfterSuccess() = runTest {
         val activity = Robolectric.buildActivity(Activity::class.java).setup().get()
         val methods = mutableListOf<String>()
         val finish = CompletableDeferred<Unit>()
         val http = HttpClient(MockEngine(MockEngineConfig().apply {
             dispatcher = StandardTestDispatcher(testScheduler)
             addHandler { request ->
-                if (request.url.encodedPath != "/api/activitypub/reposts") awaitCancellation()
+                if (request.url.encodedPath !in listOf("/api/activitypub/reposts", "/api/activitypub/reactions")) awaitCancellation()
                 methods += request.method.value
                 finish.await()
-                respond("{}", HttpStatusCode.BadRequest)
+                respond("{}", if (methods.size == 1) HttpStatusCode.BadRequest else HttpStatusCode.OK)
             }
         }))
         val config = zoo.Config("https://zoo.test", "/api/shapes", "me", false)
@@ -169,7 +169,18 @@ class QuoteNavigationTest {
             assertEquals("root", state.openedPostId)
             assertTrue(methods.isEmpty())
             state.closePost()
-            session.cacheHomeDetail("post:root", listOf(obj("id" to "root", "reposted" to true)))
+            fun react() = state.dispatch(AndroidUiAction.ActOnEntry(root(), EntryOperation.React, "👍"),
+                AndroidScreen.Home(listOf(child())), null, emptyList(), null, null) {}
+            react()
+            runCurrent()
+            assertEquals("root", state.openedPostId)
+            assertTrue(methods.isEmpty())
+            state.closePost()
+            session.cacheHomeDetail("post:root", listOf(obj("id" to "root", "reposted" to true, "reposts" to 2,
+                "likes" to 1, "reactions" to kotlinx.serialization.json.JsonArray(listOf(
+                    obj("reaction" to "👍", "selected" to true, "count" to 1))))))
+            assertTrue(root().reactions.single().selected)
+            assertEquals(1L, root().reactionCount)
             assertEquals(true, root().reposted)
             renote()
             runCurrent()
@@ -179,6 +190,19 @@ class QuoteNavigationTest {
             finish.complete(Unit)
             runCurrent()
             assertEquals(EntryOperationStatus.Failed, root().operationStatus[EntryOperation.Repost])
+            assertEquals(true, root().reposted)
+            renote()
+            runCurrent()
+            assertEquals(false, root().reposted)
+            assertEquals(1L, root().repostCount)
+            react()
+            runCurrent()
+            assertTrue(root().reactions.isEmpty())
+            assertNull(root().reactionCount)
+            react()
+            runCurrent()
+            assertTrue(root().reactions.single().selected)
+            assertEquals(listOf("DELETE", "DELETE", "DELETE", "POST"), methods)
         } finally {
             state.close()
             phone.close()

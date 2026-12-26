@@ -188,6 +188,7 @@ data class TimelineItem(
     val recoverDraft: (() -> Unit)? = null,
     /** 前回のアプリから残った送信で、届いたかを確かめられなかったとき。確かめ直すだけで、再送はしない。 */
     val retryDelivery: (() -> Unit)? = null,
+    val reactionsKnown: Boolean = false,
     val operationStatus: Map<EntryOperation, EntryOperationStatus> = emptyMap(),
     val continuesGroup: Boolean = false,
     val authorId: String = "",
