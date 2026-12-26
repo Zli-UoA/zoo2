@@ -89,28 +89,50 @@ class HomeVisibilityTest {
 
     @OptIn(ExperimentalTestApi::class)
     @Test
-    fun movingATabKeepsTheSameFocusedControl() {
+    fun arrowsMoveFocusAndShiftArrowsReorderOnlyWhenPossible() {
         var tabs by mutableStateOf(NavigationTabs())
+        val updates = mutableListOf<NavigationTabs>()
         lateinit var requestKeyboardMode: () -> Unit
         ui.setContent {
             val inputMode = LocalInputModeManager.current
             requestKeyboardMode = { inputMode.requestInputMode(InputMode.Keyboard) }
             CompositionLocalProvider(LocalNavigationTabs provides tabs) {
                 AndroidScreens(AndroidScreen.SettingsDetail("下部ナビゲーション", emptyList(), editTabs = true, scopeNote = "この端末"),
-                    false, true, dispatch = { if (it is AndroidUiAction.SaveTabs) tabs = it.tabs }, language = "ja") { _, _ -> }
+                    false, true, dispatch = { action ->
+                        if (action is AndroidUiAction.SaveTabs) {
+                            tabs = action.tabs
+                            updates += action.tabs
+                        }
+                    },
+                    language = "ja") { _, _ -> }
             }
         }
         val handle = ui.onNodeWithContentDescription("チャンネル の並べ替え")
+        val first = ui.onNodeWithContentDescription("ホーム の並べ替え")
         ui.runOnIdle { requestKeyboardMode() }
-        handle.performSemanticsAction(SemanticsActions.RequestFocus).assertIsFocused()
+        first.performSemanticsAction(SemanticsActions.RequestFocus).assertIsFocused()
+        first.performKeyInput {
+            keyDown(Key.ShiftLeft)
+            pressKey(Key.DirectionUp)
+            keyUp(Key.ShiftLeft)
+        }.assertIsNotFocused()
+        first.performSemanticsAction(SemanticsActions.RequestFocus)
+            .performKeyInput { pressKey(Key.DirectionDown) }
+        handle.assertIsFocused()
+        ui.runOnIdle { assertEquals(emptyList<NavigationTabs>(), updates) }
         val before = handle.fetchSemanticsNode()
         val previousTop = before.positionInRoot.y
-        handle.performKeyInput { pressKey(Key.DirectionDown) }.assertIsFocused()
+        handle.performKeyInput {
+            keyDown(Key.ShiftLeft)
+            pressKey(Key.DirectionDown)
+            keyUp(Key.ShiftLeft)
+        }.assertIsFocused()
         val after = handle.fetchSemanticsNode()
         assertEquals(before.id, after.id)
         check(after.positionInRoot.y > previousTop)
         handle.performCustomAccessibilityActionWithLabel("チャンネル を上へ移動").assertIsFocused()
         assertEquals(previousTop, handle.fetchSemanticsNode().positionInRoot.y)
+        ui.runOnIdle { assertEquals(2, updates.size) }
     }
 
     @Test

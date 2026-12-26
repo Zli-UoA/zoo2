@@ -195,11 +195,15 @@ private fun NavigationDragHandle(
                 }
             }
             .onKeyEvent { event ->
-                when (event.key) {
-                    Key.DirectionUp -> if (event.type == KeyEventType.KeyDown && canMoveUp) move(-1)
-                    Key.DirectionDown -> if (event.type == KeyEventType.KeyDown && canMoveDown) move(1)
+                if (!event.isShiftPressed || event.isCtrlPressed || event.isAltPressed || event.isMetaPressed ||
+                    event.type != KeyEventType.KeyDown
+                ) return@onKeyEvent false
+                val offset = when (event.key) {
+                    Key.DirectionUp -> if (canMoveUp) -1 else return@onKeyEvent false
+                    Key.DirectionDown -> if (canMoveDown) 1 else return@onKeyEvent false
                     else -> return@onKeyEvent false
                 }
+                move(offset)
                 true
             }
             .onFocusChanged { focused = it.isFocused }
