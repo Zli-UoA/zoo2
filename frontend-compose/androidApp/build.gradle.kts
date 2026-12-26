@@ -14,6 +14,7 @@ android {
     compileSdk = 36
     testOptions.unitTests.isIncludeAndroidResources = true
     defaultConfig {
+        testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
         applicationId = "works.zli.zoo"
         minSdk = 26
         targetSdk = 35
@@ -147,6 +148,7 @@ tasks.named("preBuild") { dependsOn(translations, emojiCatalogs, zapBridge) }
 
 dependencies {
     testImplementation(kotlin("test-junit"))
+    androidTestImplementation("androidx.test:runner:1.7.0")
     testImplementation("androidx.compose.ui:ui-test-junit4:1.9.0")
     testImplementation(project(":electric4k"))
     testImplementation("org.robolectric:robolectric:4.16.1")
