@@ -26,7 +26,9 @@ class HomePostContentTest {
     }
 
     @Test fun quoteUrlsAreExcludedBeforeTheThreePreviewLimit() {
-        assertEquals(listOf("https://a.test/", "https://b.test/", "https://c.test/"),
-            previewUrls("https://quoted.test https://a.test https://b.test https://c.test", "https://quoted.test/"))
+        val body = "https://quoted.test https://a.test https://b.test https://c.test"
+        val quote = "https://quoted.test/"
+        assertEquals(listOf("https://a.test/", "https://b.test/", "https://c.test/"), previewUrls(body, quote))
+        assertEquals("https://a.test/", messageLinks(body, "https://zoo.test", excludeUrl = quote).external)
     }
 }
