@@ -62,6 +62,7 @@ import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.saveable.LocalSaveableStateRegistry
 import androidx.compose.runtime.saveable.SaveableStateHolder
 import androidx.compose.runtime.saveable.listSaver
 import androidx.compose.runtime.saveable.rememberSaveableStateHolder
@@ -562,9 +563,17 @@ internal fun AndroidScreens(
         Box {
             if (preview != null && backGesture != null) {
                 Box(Modifier.matchParentSize().clearAndSetSemantics {}.focusProperties { canFocus = false }) {
-                    pageState.SaveableStateProvider(preview.routeKey()) {
+                    // 本画面の保存キーを消費せず、取り消しても表示位置や処理済みの移動要求を書き戻さない。
+                    val previewSearch = remember(searchPosition) {
+                        SearchPosition(searchPosition.key, searchPosition.scroll.previewCopy())
+                    }
+                    val previewHome = remember(homeScroll) { homeScroll?.let { it.first to it.second.previewCopy() } }
+                    CompositionLocalProvider(
+                        LocalSaveableStateRegistry provides null,
+                        LocalSearchPosition provides previewSearch,
+                    ) {
                         RenderAndroidScreen(preview, dark, false, {}, language, interaction, { 0f }, { null }, {},
-                            false, homeScroll, homeHeader, { _, _ -> }, sidebar)
+                            false, previewHome, null, { _, _ -> }, sidebar)
                     }
                     Box(Modifier.matchParentSize().pointerInput(Unit) { detectTapGestures {} }.drawBehind {
                         drawRect(Color.Black, alpha = BackMotion.previewScrim * (1f - kotlin.math.abs(backGesture.progress.value)))
@@ -601,6 +610,8 @@ internal fun AndroidScreens(
         }
     }
 }
+
+private fun LazyListState.previewCopy() = LazyListState(firstVisibleItemIndex, firstVisibleItemScrollOffset)
 
 private fun AndroidScreen.isTopLevel() = this is AndroidScreen.Home || this is AndroidScreen.Channels ||
     this is AndroidScreen.Notifications || this is AndroidScreen.Search || this is AndroidScreen.Bubble || this is AndroidScreen.Settings

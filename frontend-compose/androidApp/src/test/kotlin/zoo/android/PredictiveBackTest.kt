@@ -14,6 +14,7 @@ import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.hasText
 import androidx.compose.ui.test.onNodeWithTag
+import androidx.compose.ui.test.performScrollTo
 import androidx.compose.ui.test.performScrollToNode
 import androidx.core.view.drawToBitmap
 import io.ktor.client.HttpClient
@@ -97,6 +98,62 @@ class PredictiveBackTest {
         ui.onNodeWithText("# Team").assertDoesNotExist()
         ui.onNodeWithText("Team", substring = true).assertIsDisplayed()
         ui.runOnIdle { assertFalse(dispatcher.hasEnabledCallbacks()) }
+    }
+
+    @Test fun commitRestoresTheScrolledConversation() = returnToScrolledConversation(cancelFirst = false)
+
+    @Test fun cancelDoesNotReopenAnAlreadyVisitedMessage() = returnToScrolledConversation(cancelFirst = true)
+
+    private fun returnToScrolledConversation(cancelFirst: Boolean) {
+        val navigation = NavigationHistory("/channels/team?message=m3")
+        val entries = (1..50).map { TimelineItem("m$it", "Alice", "message $it", "12:00") }
+        var conversation by mutableStateOf(AndroidScreen.Conversation("team", "Team", "", entries, InputState(), focusMessage = "m3"))
+        val thread = AndroidScreen.Thread("Team", entries[29], emptyList(), InputState())
+        ui.setContent {
+            val gesture = ScreenBackHandler(navigation, null, false, false, false) { navigation.thread = null }
+            AndroidScreens(if (navigation.thread == null) conversation else thread, dark = false, foreground = true,
+                dispatch = {}, backGesture = gesture, backPreview = { conversation.copy(focusMessage = null, focusRequest = null) }) { _, _ -> }
+        }
+        ui.onNodeWithTag("conversation-timeline").performScrollToNode(hasText("message 30"))
+        fun top() = ui.onNodeWithText("message 30").fetchSemanticsNode().boundsInRoot.top
+        val before = top()
+        ui.runOnIdle { navigation.thread = "m30" }
+        ui.onNodeWithText("# Team").assertIsDisplayed()
+        fun threadLeft() = ui.onNodeWithText("# Team").fetchSemanticsNode().boundsInRoot.left
+        val initial = threadLeft()
+        swipe(0.75f)
+        assertTrue(threadLeft() > initial)
+        if (cancelFirst) {
+            ui.runOnIdle { dispatcher.dispatchOnBackCancelled() }
+            ui.onNodeWithText("# Team").assertIsDisplayed()
+            // 表示済みの検索対象が同期範囲から外れても、同じ要求を待ち直さない。
+            ui.runOnIdle { conversation = conversation.copy(entries = entries.filterNot { it.id == "m3" }) }
+        }
+        ui.runOnIdle { dispatcher.onBackPressed() }
+        ui.onNodeWithText("# Team").assertDoesNotExist()
+        assertEquals(before, top())
+    }
+
+    @Test fun committingThePreviewKeepsTheSettingsListPosition() {
+        val navigation = NavigationHistory("/settings")
+        val settings = AndroidScreen.Settings(listOf(SettingsGroup("Settings", (1..40).map {
+            SettingsEntry.Destination("setting-$it", "Setting $it")
+        })))
+        var detail by mutableStateOf(false)
+        ui.setContent {
+            val gesture = ScreenBackHandler(navigation, if (detail) "theme" else null, false, false, false) { detail = false }
+            AndroidScreens(if (detail) AndroidScreen.SettingsDetail("Detail", emptyList()) else settings,
+                dark = false, foreground = true, dispatch = {}, backGesture = gesture, backPreview = { settings }) { _, _ -> }
+        }
+        val row = ui.onNodeWithText("Setting 35")
+        row.performScrollTo()
+        val before = row.fetchSemanticsNode().boundsInRoot.top
+        ui.runOnIdle { detail = true }
+        ui.onNodeWithText("Detail").assertIsDisplayed()
+        swipe(0.7f)
+        ui.runOnIdle { dispatcher.onBackPressed() }
+        row.assertIsDisplayed()
+        assertEquals(before, row.fetchSemanticsNode().boundsInRoot.top)
     }
 
     @Test fun committingThePreviewReturnsToTheSameSearchResult() {
