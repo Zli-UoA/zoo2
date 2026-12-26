@@ -13,7 +13,11 @@ import zoo.obj
 
 /** Each entry owns its state; Back must not retain metadata from the page being left. */
 internal class NavigationHistory(initialPath: String = "/home", val conversation: String? = null) {
-    data class Origin(val thread: String?, val overlay: String?)
+    data class Origin(
+        val thread: String?,
+        val overlay: String?,
+        val feed: List<ConnectedScreenState.FeedOrigin>,
+    )
     data class Entry(val path: String, val state: Row, val origin: Origin? = null)
 
     companion object {
@@ -72,9 +76,9 @@ internal class NavigationHistory(initialPath: String = "/home", val conversation
     }
 
     /** スレッドと投稿詳細はパスに含まれないので、リンクを開いた時点の表示を残す。 */
-    fun openHashtag(id: String, overlay: String?) {
+    fun openHashtag(id: String, overlay: String?, feed: List<ConnectedScreenState.FeedOrigin> = emptyList()) {
         if (id == channelId && thread == null && overlay == null) return
-        val from = Origin(thread, overlay)
+        val from = Origin(thread, overlay, feed)
         val path = channelLinkDestination(ChannelLinkTarget(id), null, kotlin.time.Clock.System.now().toEpochMilliseconds())
         val before = current
         val target = navigate(path)
@@ -115,13 +119,13 @@ internal class NavigationHistory(initialPath: String = "/home", val conversation
         return true
     }
 
-    fun back(restoreOverlay: (String?) -> Unit = {}): Entry? {
+    fun back(restoreOrigin: (Origin) -> Unit = {}): Entry? {
         if (entries.size == 1) return null
         changePath(entries[entries.lastIndex - 1].path)
         val leaving = entries.removeAt(entries.lastIndex)
         leaving.origin?.let {
             thread = it.thread
-            restoreOverlay(it.overlay)
+            restoreOrigin(it)
         }
         revision++
         return current

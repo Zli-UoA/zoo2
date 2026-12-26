@@ -19,7 +19,7 @@ class NavigationHistoryTest {
         assertEquals("root", history.thread)
         history.thread = null
         var overlay: String? = null
-        assertEquals("/search?q=dev", history.back { overlay = it }?.path)
+        assertEquals("/search?q=dev", history.back { overlay = it.overlay }?.path)
         assertEquals("post", overlay)
         assertFalse(history.canGoBack)
     }

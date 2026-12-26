@@ -456,7 +456,7 @@ internal class ConnectedScreenState(
     var editingPost = false
         private set
     private var returnOverlay: String? = null
-    private sealed interface FeedOrigin {
+    sealed interface FeedOrigin {
         data class Surface(val overlay: String?) : FeedOrigin
         data class Post(val id: String, val draft: String, val selection: TextRange?,
             val focusRequest: Int, val lastSend: String?, val quoteSourceId: String?) : FeedOrigin
@@ -3004,6 +3004,25 @@ internal class ConnectedScreenState(
         for (index in feedBackStack.indices) {
             val saved = feedBackStack[index]
             if (saved is FeedOrigin.Post && saved.id == id) feedBackStack[index] = update(saved)
+        }
+    }
+
+    fun openHashtag(id: String) {
+        // リンク先で別の投稿を開くと、その画面の履歴が始まる。元の投稿とその前の履歴を一緒に退避する。
+        val feed = if (overlay == "post" || overlay == "profile") {
+            rememberFeedOrigin(overlay)
+            feedBackStack.toList().also { feedBackStack.clear() }
+        } else emptyList()
+        navigation.openHashtag(id, overlay, feed)
+        overlay = null
+    }
+
+    fun backInHistory() = navigation.back { origin ->
+        if (origin.feed.isEmpty()) overlay = origin.overlay
+        else {
+            feedBackStack.clear()
+            feedBackStack.addAll(origin.feed)
+            restoreFeedOrigin()
         }
     }
 

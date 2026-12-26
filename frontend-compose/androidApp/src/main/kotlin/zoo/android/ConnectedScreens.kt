@@ -808,7 +808,7 @@ internal fun ConnectedScreens(
                 navigation.thread = null
             }
             viewingUnreadWindow -> unreadVisit.id = null
-            navigation.back { state.overlay = it } != null -> Unit
+            state.backInHistory() != null -> Unit
             else -> {
                 background()
             }
@@ -1194,10 +1194,7 @@ internal fun ConnectedScreens(
     val hashtags = remember(state, syncedChannels, syncedJoinedIds, openBubbleChannel) {
         ChannelHashtags(joinedChannelNames(syncedChannels.orEmpty(), syncedJoinedIds.orEmpty())) { id ->
             if (openBubbleChannel != null && id != navigation.conversation) openBubbleChannel(id)
-            else {
-                navigation.openHashtag(id, state.overlay)
-                state.overlay = null
-            }
+            else state.openHashtag(id)
         }
     }
     LaunchedEffect(state, channels.isNotEmpty(), env.online, syncedJoinedIds, channelId) {

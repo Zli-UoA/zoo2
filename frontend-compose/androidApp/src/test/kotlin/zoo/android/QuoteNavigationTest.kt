@@ -38,6 +38,44 @@ import zoo.android.ui.InputState
 @Config(sdk = [35])
 class QuoteNavigationTest {
     @Test
+    fun returningThroughAChannelRestoresTheFirstPostAndItsReply() = runTest {
+        val activity = Robolectric.buildActivity(Activity::class.java).setup().get()
+        val http = HttpClient(MockEngine { awaitCancellation() })
+        val config = zoo.Config("https://zoo.test", "/api/shapes", "me", false)
+        val platform = testAndroidPlatform(activity, http, config)
+        val session = Session(Repository(config, platform, http, backgroundScope, synchronize = false), backgroundScope, platform.env)
+        val phone = AndroidPhoneHost(activity, session, http) {}
+        val state = ConnectedScreenState(session, platform, phone.controller)
+        try {
+            fun open(id: String) {
+                session.cacheHomeDetail("post:$id", listOf(obj("id" to id, "content" to "body $id")))
+                state.dispatch(AndroidUiAction.OpenPost(id), AndroidScreen.Home(emptyList()), null, emptyList(), null, null) {}
+            }
+            open("A")
+            state.replyDraft = "reply A"
+            state.openHashtag("dev")
+            open("B")
+            state.replyDraft = "reply B"
+            state.closePost()
+            assertNull(state.overlay)
+            assertEquals("dev", state.navigation.channelId)
+            state.backInHistory()
+            assertEquals("post", state.overlay)
+            assertEquals("A", state.openedPostId)
+            assertEquals("body A", state.postDetail.single().text("content"))
+            assertEquals("reply A", state.replyDraft)
+            state.closePost()
+            assertNull(state.overlay)
+        } finally {
+            state.close()
+            phone.close()
+            session.close()
+            http.close()
+            activity.finish()
+        }
+    }
+
+    @Test
     fun quoteOnlyOriginalStaysOpenWhenTheSourceStillGrantsAccess() = runTest {
         val originalId = "https://social.example/notes/original"
         val original = obj("id" to originalId, "remote" to true, "visibility" to "public", "content" to "Original")
