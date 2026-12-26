@@ -1619,6 +1619,65 @@ class AndroidSamplesTest {
     }
 
     @Test
+    fun backupRestoreRowDimsItsTextAndIconWhileDisabled() {
+        var enabled by mutableStateOf(true)
+        var dark by mutableStateOf(false)
+        var restores = 0
+        val title = "バックアップの復元"
+        ui.setContent {
+            val colors = AndroidColors(dark)
+            SettingsFrame("セキュリティと暗号化", colors, onBack = {}) {
+                Box(Modifier.padding(SettingsDesign.inset)) {
+                    SettingsActionRow(title, UiIcon.Download, colors, detail = "この端末", enabled = enabled) { restores++ }
+                }
+            }
+        }
+        val row = ui.onNodeWithText(title)
+        val label = ui.onNodeWithText(title, useUnmergedTree = true)
+        fun titleColor(): Color {
+            val layouts = mutableListOf<TextLayoutResult>()
+            label.performSemanticsAction(SemanticsActions.GetTextLayoutResult) { it(layouts) }
+            return layouts.single().layoutInput.style.color
+        }
+        fun drawRow(): Bitmap {
+            val bounds = row.fetchSemanticsNode().boundsInRoot
+            return ui.runOnIdle {
+                val view = ui.activity.findViewById<View>(android.R.id.content)
+                Bitmap.createBitmap(bounds.width.toInt(), bounds.height.toInt(), Bitmap.Config.ARGB_8888).apply {
+                    val canvas = Canvas(this)
+                    canvas.translate(-bounds.left, -bounds.top)
+                    view.draw(canvas)
+                }
+            }
+        }
+        for (night in listOf(false, true)) {
+            ui.runOnIdle { dark = night; enabled = true }
+            val colors = AndroidColors(night)
+            val normalText = titleColor()
+            row.assertIsEnabled()
+            val normal = drawRow()
+            val (x, y) = try {
+                (normal.width * 3 / 4 until normal.width).firstNotNullOf { x ->
+                    (0 until normal.height).firstOrNull { y -> normal.getPixel(x, y) == colors.secondary.toArgb() }
+                        ?.let { y -> x to y }
+                }
+            } finally { normal.recycle() }
+            row.performTouchInput { click() }
+            ui.runOnIdle { enabled = false }
+            row.assertIsNotEnabled()
+            check(titleColor().alpha < normalText.alpha)
+            val muted = drawRow()
+            val icon = try { Color(muted.getPixel(x, y)) } finally { muted.recycle() }
+            val background = colors.settingsSurface.luminance()
+            check(kotlin.math.abs(icon.luminance() - background) <
+                kotlin.math.abs(colors.secondary.luminance() - background))
+            row.performTouchInput { click() }
+            capture("settings-backup-restore-disabled-${if (night) "dark" else "light"}")
+        }
+        ui.runOnIdle { assertEquals(2, restores) }
+    }
+
+    @Test
     fun captureSettingsNavigationAndReducedMotion() {
         val settings = AndroidScreen.Settings(listOf(SettingsGroup("外観", listOf(SettingsEntry.Destination("theme", "テーマ", "ライト")))))
         val detail = AndroidScreen.SettingsDetail("テーマ", listOf(SettingsGroup("", listOf(

@@ -1,13 +1,11 @@
 package zoo.android
 
-import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.Text
 import androidx.compose.runtime.*
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
@@ -163,11 +161,9 @@ internal fun EncryptionRoute(
                                 if (setup.uploadKeyBackup() is zoo.crypto.BackupUploadResult.Conflict) failure = true
                             }
                         }
-                        LabeledRow(session.t("android.encryption.restoreBackup"), session.t("settings.scopeDevice"), colors,
-                            Modifier.settingsSegment(colors).clickable(enabled = enabled, role = Role.Button) {
-                                perform { setup.importKeyBackup() }
-                            }, titleWeight = AndroidWeights.label) {
-                            UiGlyph(UiIcon.Download, colors.secondary)
+                        SettingsActionRow(session.t("android.encryption.restoreBackup"), UiIcon.Download, colors,
+                            detail = session.t("settings.scopeDevice"), enabled = enabled) {
+                            perform { setup.importKeyBackup() }
                         }
                     }
                 }

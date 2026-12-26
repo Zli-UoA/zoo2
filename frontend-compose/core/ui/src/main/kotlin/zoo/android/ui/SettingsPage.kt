@@ -189,11 +189,7 @@ private fun SettingsRow(
 ) {
     if (entry is SettingsEntry.Action) {
         var confirming by rememberSaveable { mutableStateOf(false) }
-        LabeledRow(entry.title, null, colors,
-            segment.clickable(role = Role.Button) { confirming = true }.heightIn(min = SettingsDesign.rowHeight),
-            titleWeight = AndroidWeights.label, titleColor = colors.destructive) {
-            UiGlyph(entry.icon, colors.destructive)
-        }
+        SettingsActionRow(entry.title, entry.icon, colors, segment, destructive = true) { confirming = true }
         if (confirming && LocalPageInteractive.current) {
             ZooDialog(
                 colors,
@@ -253,5 +249,29 @@ private fun SettingsRow(
                     color = colors.secondary, fontSize = 14.sp)
             }
         }
+    }
+}
+
+@Composable
+fun SettingsActionRow(
+    title: String,
+    icon: UiIcon,
+    colors: AndroidColors,
+    segment: Modifier = Modifier.settingsSegment(colors),
+    detail: String? = null,
+    enabled: Boolean = true,
+    destructive: Boolean = false,
+    onClick: () -> Unit,
+) {
+    val subdued = if (enabled) colors.secondary else colors.foreground.copy(alpha = SettingsDesign.disabledContentAlpha)
+    val ink = when {
+        !enabled -> subdued
+        destructive -> colors.destructive
+        else -> colors.foreground
+    }
+    LabeledRow(title, detail, colors,
+        segment.clickable(enabled = enabled, role = Role.Button, onClick = onClick).heightIn(min = SettingsDesign.rowHeight),
+        titleWeight = AndroidWeights.label, titleColor = ink, detailColor = subdued) {
+        UiGlyph(icon, if (destructive) ink else subdued)
     }
 }

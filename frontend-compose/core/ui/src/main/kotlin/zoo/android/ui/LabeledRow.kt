@@ -17,6 +17,7 @@ fun LabeledRow(
     titleWeight: FontWeight = AndroidWeights.body, leading: (@Composable () -> Unit)? = null,
     detailMaxLines: Int = Int.MAX_VALUE,
     titleColor: Color = colors.foreground,
+    detailColor: Color = colors.secondary,
     trailing: @Composable () -> Unit = {},
 ) {
     Row(Modifier.fillMaxWidth().then(modifier).heightIn(min = AndroidControlSize.target)
@@ -25,7 +26,7 @@ fun LabeledRow(
         leading?.invoke()
         Column(Modifier.weight(1f)) {
             Text(title, color = titleColor, fontSize = 16.sp, fontWeight = titleWeight)
-            if (!detail.isNullOrEmpty()) Text(detail, color = colors.secondary, fontSize = 13.sp,
+            if (!detail.isNullOrEmpty()) Text(detail, color = detailColor, fontSize = 13.sp,
                 maxLines = detailMaxLines, overflow = TextOverflow.Ellipsis)
         }
         trailing()

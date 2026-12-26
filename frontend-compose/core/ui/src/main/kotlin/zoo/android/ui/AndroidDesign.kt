@@ -102,6 +102,7 @@ object SettingsDesign {
     val iconBadge = 40.dp
     val maxWidth = 680.dp
     internal val reorderScrollStep = 12.dp
+    internal const val disabledContentAlpha = 0.38f
 
     private val outerCorner = 24.dp
     private val innerCorner = 4.dp
