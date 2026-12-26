@@ -1,3 +1,4 @@
+import { collectionDemand, useInitialNetworkSync } from "./useInitialNetworkSync";
 import { useCallback } from "react";
 import { eq, useLiveQuery } from "@tanstack/react-db";
 import { useCollections } from "../lib/electric/collections-context";
@@ -18,6 +19,12 @@ export function useNotifications() {
         : undefined,
     queryKey: [collection?.id ?? null, currentUserId],
   });
+  const networkSynced = useInitialNetworkSync(
+    collection,
+    currentUserId
+      ? collectionDemand(collections.namespace, "notifications:" + currentUserId)
+      : null,
+  );
   const notifications = query.data ?? [];
   const unread = notifications.filter((notification) => !notification.is_read);
   const markRead = useCallback(
@@ -49,5 +56,5 @@ export function useNotifications() {
     },
     [collection, notifications],
   );
-  return { ...query, notifications, unreadCount: unread.length, markRead };
+  return { ...query, networkSynced, notifications, unreadCount: unread.length, markRead };
 }

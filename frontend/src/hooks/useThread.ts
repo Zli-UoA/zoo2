@@ -1,3 +1,4 @@
+import { messageFeedDemand, useInitialNetworkSync } from "./useInitialNetworkSync";
 import {
   createCollection,
   createLiveQueryCollection,
@@ -23,7 +24,11 @@ const NO_ROWS: never[] = [];
  * `MESSAGE_PAGE_SIZE` 件ずつ (`loadOlder()` で古い方へ)。`data` は古い順。
  */
 export function useThreadFeed(channelId: string, rootId: string | null) {
-  const { messages, users } = useCollections();
+  const { messages, users, namespace } = useCollections();
+  const networkSynced = useInitialNetworkSync(
+    rootId ? messages(channelId) : null,
+    rootId ? messageFeedDemand(namespace, channelId, rootId, MESSAGE_PAGE_SIZE) : null,
+  );
   useRetainChannel(rootId ? channelId : null);
   const empty = useMemo(
     () =>
@@ -48,6 +53,7 @@ export function useThreadFeed(channelId: string, rootId: string | null) {
   const data = useOptimisticDisplay(rootId ? channelId : null, rootId ? oldestFirst : NO_ROWS);
   return {
     ...query,
+    networkSynced,
     data,
     loadOlder: query.fetchNextPage,
     hasOlder: query.hasNextPage,

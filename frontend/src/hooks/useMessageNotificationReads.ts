@@ -1,0 +1,163 @@
+import { useEffect, useRef, type RefObject } from "react";
+import { useOptionalNotifications } from "./useUnifiedNotifications";
+
+export function observeMessageReads(
+  root: HTMLElement,
+  targets: Map<string, string[]>,
+  send: (ids: string[]) => void,
+) {
+  const since = new Map<string, number>();
+  const sent = new Set<string>();
+  let timer: number | undefined;
+  function check() {
+    window.clearTimeout(timer);
+    const now = performance.now();
+    const visible = new Set<string>();
+    if (
+      document.visibilityState === "visible" &&
+      document.hasFocus() &&
+      !document.querySelector('[aria-modal="true"],dialog[open]')
+    ) {
+      const bounds = root.getBoundingClientRect();
+      const top = Math.max(0, bounds.top),
+        bottom = Math.min(innerHeight, bounds.bottom);
+      for (const row of root.querySelectorAll<HTMLElement>("[data-readable-message]")) {
+        const ids = targets.get(row.dataset.readableMessage ?? "");
+        if (!ids || !row.querySelector("[data-readable-content]")) continue;
+        const r = row.getBoundingClientRect();
+        const start = Math.max(r.top, top),
+          end = Math.min(r.bottom, bottom);
+        const x = (Math.max(0, r.left) + Math.min(innerWidth, r.right)) / 2;
+        if (end <= start || end - start + 1 < Math.min(r.height, bottom - top) || r.width <= 0)
+          continue;
+        if (
+          ![start + 0.5, (start + end) / 2, end - 0.5].every((y) =>
+            row.contains(document.elementFromPoint(x, y)),
+          )
+        )
+          continue;
+        for (const id of ids) if (!sent.has(id)) visible.add(id);
+      }
+    }
+    for (const id of since.keys()) if (!visible.has(id)) since.delete(id);
+    const ready: string[] = [];
+    let wait = Infinity;
+    for (const id of visible) {
+      const began = since.get(id) ?? now;
+      since.set(id, began);
+      const left = 400 - (now - began);
+      if (left <= 0) {
+        ready.push(id);
+        sent.add(id);
+      } else wait = Math.min(left, wait);
+    }
+    if (ready.length) send(ready);
+    if (Number.isFinite(wait)) timer = window.setTimeout(check, Math.ceil(wait));
+  }
+  const observer = new MutationObserver(check);
+  observer.observe(document.body, {
+    subtree: true,
+    childList: true,
+    attributes: true,
+    attributeFilter: [
+      "aria-modal",
+      "hidden",
+      "data-state",
+      "data-readable-message",
+      "data-readable-content",
+    ],
+  });
+  const resize = new ResizeObserver(check);
+  resize.observe(root);
+  const events = ["focus", "blur", "resize", "scroll", "visibilitychange"];
+  for (const event of events) window.addEventListener(event, check, true);
+  check();
+  return {
+    update(next: Map<string, string[]>) {
+      targets = next;
+      check();
+    },
+    close() {
+      observer.disconnect();
+      resize.disconnect();
+      window.clearTimeout(timer);
+      for (const event of events) window.removeEventListener(event, check, true);
+    },
+  };
+}
+
+export function useMessageNotificationReads(
+  ref: RefObject<HTMLElement | null>,
+  channelId: string | null | undefined,
+  enabled: boolean,
+  scope?: string,
+) {
+  const feed = useOptionalNotifications();
+  const channel = feed?.channel;
+  const enqueue = feed?.enqueue;
+  const mirrors = feed?.mirrors;
+  const observer = useRef<ReturnType<typeof observeMessageReads> | null>(null);
+  useEffect(
+    () => () => {
+      observer.current?.close();
+      observer.current = null;
+    },
+    [ref, enabled, channelId, scope, enqueue],
+  );
+  useEffect(() => {
+    const root = ref.current;
+    if (
+      !enabled ||
+      !root ||
+      !channelId ||
+      !channel ||
+      !enqueue ||
+      !channel.networkSynced ||
+      channel.isSyncError ||
+      channel.isLoading ||
+      channel.isLoadingError ||
+      channel.isCrashed
+    ) {
+      observer.current?.close();
+      observer.current = null;
+      return;
+    }
+    const targets = new Map<string, string[]>();
+    const messages = new Map<string, string>();
+    for (const row of channel.notifications) {
+      if (
+        row.channel_id !== channelId ||
+        !row.message_id ||
+        row.notification_type === "missed_call" ||
+        row.notification_type.startsWith("follow_")
+      )
+        continue;
+      messages.set(row.id, row.message_id);
+      if (!row.is_read)
+        targets.set(row.message_id, [...(targets.get(row.message_id) ?? []), row.id]);
+    }
+    for (const mirror of mirrors ?? []) {
+      const message = messages.get(mirror.channelId);
+      if (message && !mirror.item.is_read)
+        targets.set(message, [...(targets.get(message) ?? []), mirror.item.id]);
+    }
+    if (!targets.size) {
+      observer.current?.close();
+      observer.current = null;
+    } else if (observer.current) observer.current.update(targets);
+    else observer.current = observeMessageReads(root, targets, enqueue);
+  }, [
+    ref,
+    enabled,
+    channelId,
+    scope,
+    channel?.notifications,
+    channel?.networkSynced,
+    channel?.isSyncError,
+    channel?.isLoading,
+    channel?.isLoadingError,
+    channel?.isCrashed,
+    mirrors,
+    enqueue,
+  ]);
+}

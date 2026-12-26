@@ -1,3 +1,4 @@
+import { useMessageNotificationReads } from "../../../hooks/useMessageNotificationReads";
 import { useTranslation } from "react-i18next";
 import { toast } from "sonner";
 import { useVirtualizer } from "@tanstack/react-virtual";
@@ -103,6 +104,7 @@ interface MessageListProps {
   canCompose?: boolean;
   /** オフラインか。スケルトンの代わりに保存済みがない旨を出す。 */
   isOffline?: boolean;
+  canReadNotifications?: boolean;
   /** 未読区切りを明示する（読み取り専用画面では既読 API を使わずに渡す）。 */
   unreadBoundaryId?: string | null;
   readState?: Pick<
@@ -199,6 +201,7 @@ interface MessageScrollViewportProps {
   items: MessageItem[];
   firstUnreadId: string | null;
   lastRead: number | null;
+  notificationReady: boolean;
   readStatePending: boolean;
   markRead: () => void;
   firstEncryptedIndex: number;
@@ -266,6 +269,7 @@ export function MessageList({
   onOpenThread,
   onForward,
   canCompose = true,
+  canReadNotifications = false,
   isOffline = false,
   unreadBoundaryId,
   readState,
@@ -449,6 +453,14 @@ export function MessageList({
           items={items}
           firstUnreadId={boundaryId}
           lastRead={readBoundary}
+          notificationReady={
+            canReadNotifications &&
+            !isInitialSyncLoading &&
+            !isLoading &&
+            !isError &&
+            !isOffline &&
+            !!viewerId
+          }
           readStatePending={readStatePending}
           markRead={markRead}
           firstEncryptedIndex={firstEncryptedIndex}
@@ -537,6 +549,7 @@ function MessageScrollViewport({
   items,
   firstUnreadId,
   lastRead,
+  notificationReady,
   readStatePending,
   markRead,
   firstEncryptedIndex,
@@ -593,6 +606,11 @@ function MessageScrollViewport({
   });
 
   const scrollRef = useRef<HTMLDivElement>(null);
+  useMessageNotificationReads(
+    scrollRef,
+    channelId,
+    isActive && notificationReady && !readStatePending,
+  );
   const listRef = useRef<HTMLDivElement>(null);
   const hasInitialTargetInItems = Boolean(
     targetMessageId && items.some((item) => item.message.id === targetMessageId),
@@ -1666,6 +1684,9 @@ function MessageScrollViewport({
                 key={virtualRow.key}
                 ref={virtualizer.measureElement}
                 data-index={virtualRow.index}
+                data-readable-message={
+                  !item.message.parent_id && !item.message.deleted_at ? item.message.id : undefined
+                }
                 data-message-id={item.message.id}
                 role="listitem"
                 className="absolute left-0 top-0 w-full translate-y-(--message-row-offset)"

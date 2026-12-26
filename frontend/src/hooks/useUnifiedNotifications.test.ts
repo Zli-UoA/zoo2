@@ -6,11 +6,14 @@ import { NotificationsProvider, useUnifiedNotifications } from "./useUnifiedNoti
 import type { NotificationRow } from "../lib/electric/types";
 import type { ActivityPubNotification } from "./useActivityPubNotifications";
 const mocks = vi.hoisted(() => ({
+  post: vi.fn(),
+  acknowledge: vi.fn(),
   localRead: vi.fn(),
   remoteRead: vi.fn(),
   rows: [] as NotificationRow[],
   items: [] as ActivityPubNotification[],
 }));
+vi.mock("../lib/api/client", () => ({ createConfiguredApiClient: () => ({ post: mocks.post }) }));
 vi.mock("./useCurrentUser", () => ({ useCurrentUser: () => ({ currentUserId: "me" }) }));
 vi.mock("../lib/electric/collections-context", () => ({
   useCollections: () => ({ config: { apiBaseUrl: "", devUserId: "me" } }),
@@ -24,6 +27,7 @@ vi.mock("./useNotifications", () => ({
 }));
 vi.mock("./useActivityPubNotifications", () => ({
   useActivityPubNotifications: () => ({
+    acknowledge: mocks.acknowledge,
     items: mocks.items,
     unread_count: 2,
     markRead: mocks.remoteRead,
@@ -78,6 +82,41 @@ it("uses one unread count and fans out selected or all reads to both stores with
     expect(mocks.remoteRead).toHaveBeenLastCalledWith();
   } finally {
     await act(async () => root.unmount());
+    vi.unstubAllGlobals();
+  }
+});
+
+it("serializes exact selections across panes and discards queued work on unmount", async () => {
+  vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
+  let enqueue!: ReturnType<typeof useUnifiedNotifications>["enqueue"];
+  function Probe() {
+    enqueue = useUnifiedNotifications().enqueue;
+    return null;
+  }
+  const root = createRoot(document.createElement("div"));
+  let resolve!: () => void;
+  const first = new Promise<void>((done) => {
+    resolve = done;
+  });
+  mocks.post.mockReturnValueOnce(first);
+  try {
+    await act(async () =>
+      root.render(createElement(NotificationsProvider, { children: createElement(Probe) })),
+    );
+    const ids = Array.from({ length: 500 }, (_, i) => String(i));
+    enqueue(ids);
+    enqueue(["0", "mirror"]);
+    await Promise.resolve();
+    enqueue(["0", "mirror", "later"]);
+    await Promise.resolve();
+    expect(mocks.post.mock.calls).toEqual([["/api/notifications/read", { ids }]]);
+    await act(async () => root.unmount());
+    resolve();
+    await Promise.resolve();
+    expect(mocks.post).toHaveBeenCalledTimes(1);
+    expect(mocks.acknowledge).not.toHaveBeenCalled();
+  } finally {
+    resolve();
     vi.unstubAllGlobals();
   }
 });
