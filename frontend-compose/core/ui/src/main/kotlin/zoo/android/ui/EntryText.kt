@@ -148,6 +148,10 @@ internal fun formatEntry(
         else withStyle(SpanStyle(fontSize = headingScale[level - 1].em,
             fontWeight = AndroidWeights.emphasis)) { appendMfm(block.content, format) }
     }
+}.let { formatted ->
+    // コードやリンクの途中で切っても、残った文字列を解析し直さない。
+    val start = if (highlight == null) 0 else zoo.focusSnippetStart(formatted.text, highlight.terms)
+    if (start == 0) formatted else AnnotatedString("…") + formatted.subSequence(start, formatted.length)
 }
 
 /** アバターを埋め込まないカードやプロフィールでも、本文と同じ行き先を使う。 */

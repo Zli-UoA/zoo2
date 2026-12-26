@@ -1598,8 +1598,8 @@ internal class ConnectedScreenState(
                 }
                 val createdAt = row.text("created_at")
                 val day = platform.day(createdAt).let { if (it.substringBefore('/') == year) it.substringAfter('/') else it }
-                // Like Web, keep the first hit within the three lines of a narrow screen.
-                val body = if (file) row.text("file_name") else focusSnippet(row.text("snippet"), searchTerms(search.query))
+                // コードの開始記号を失わないよう、検索結果は MFM の描画後に短縮する。
+                val body = if (file) row.text("file_name") else row.text("snippet")
                 val emoji = if (file) emptyMap() else displayEmoji(row, row, body, isPost = false)
                 SearchResultItem(
                     key = globalSearchKey(row, search.type),

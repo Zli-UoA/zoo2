@@ -7,6 +7,17 @@ import org.junit.Test
 
 class ChannelLinkTextTest {
     @Test
+    fun shorteningSearchKeepsCodeLiteralAndTheFollowingChannelClickable() {
+        val snippet = "`01234567890123456789 #dev needle` and #dev"
+        val terms = listOf("needle")
+        val text = formatEntry(snippet, links = false,
+            highlight = EntryHighlight(terms, androidx.compose.ui.text.SpanStyle()),
+            hashtags = ChannelHashtags(mapOf("dev" to "c")) {})
+        assertTrue(text.text.startsWith("…"))
+        assertEquals(listOf(text.text.lastIndexOf("#dev")), text.getLinkAnnotations(0, text.length).map { it.start })
+    }
+
+    @Test
     fun searchKeepsTheHashtagHitAreaAfterEmojiFormattingAndLinkLabels() {
         val opened = mutableListOf<String>()
         val text = formatEntry("🙂 :cat: **（#開発）** #不存在 #DEV [#開発](https://example.org) `#開発`",
