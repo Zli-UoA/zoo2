@@ -949,6 +949,7 @@ private fun RenderAndroidScreen(
                     focusMessage = screen.focusMessage, focusRequest = screen.focusRequest, hideIdleHandle = true, historyReady = screen.historyReady, reducedMotion = interaction.reducedMotion,
                     noticeReads = screen.noticeReads.takeIf { foreground },
                     historicalWindow = screen.historicalWindow,
+                    conversationPreviews = true,
                     loadEarlier = screen.loadEarlierHistory ?: if (screen.loadOlder) { { dispatch(AndroidUiAction.LoadOlderMessages) } } else null,
                     loadLater = screen.loadLaterHistory)
             }
@@ -1449,6 +1450,7 @@ fun ColumnScope.ConversationPage(
         val loadEarlier = screen.loadEarlierHistory ?: loadOlder.takeIf { screen.loadOlder }
         TimelineWithInput(screen.entries, screen.input, colors, dispatch, swipeReply = interaction.swipeReply, allowThreads = true, focusMessage = screen.focusMessage, focusRequest = screen.focusRequest, hideIdleHandle = true, historyReady = screen.historyReady, reducedMotion = interaction.reducedMotion,
             conversationRoute = route,
+            conversationPreviews = true,
             visitId = screen.visitId,
             unreadPositionPending = screen.unreadPositionPending,
             showPendingHistory = screen.showPendingHistory,
@@ -1985,6 +1987,7 @@ fun ColumnScope.TimelineWithInput(
     reducedMotion: Boolean = false,
     imeInsets: WindowInsets = WindowInsets.ime.exclude(WindowInsets.systemBars),
     conversationRoute: String? = null,
+    conversationPreviews: Boolean = false,
 ) {
     val previewPosition = LocalPreviewPosition.current
     val scroll = rememberLazyListState()
@@ -2275,6 +2278,7 @@ fun ColumnScope.TimelineWithInput(
                     viewport = top to (top + it.size.height)
                 }, dispatch, posts = posts,
                     swipeReply = swipeReply, allowThreads = allowThreads, scroll = scroll, topContentPadding = topContentPadding,
+                    conversationPreviews = conversationPreviews,
                     // A thread without a jump starts at its parent without a positioning request.
                     noticeReads = noticeReads.takeIf { historyReady && !focusPending && (positioned || !allowThreads) && !restorePending &&
                         !unreadPositionPending && !seekUnread && !overlayInput },
@@ -2516,6 +2520,7 @@ private fun Timeline(
     unreadDividerModifier: Modifier = Modifier,
     footer: (@Composable () -> Unit)? = null,
     onViewport: ((List<String>, Boolean) -> Unit)? = null,
+    conversationPreviews: Boolean = false,
 ) {
     if (entries.isEmpty() && header == null) return
     var menuTarget by remember { mutableStateOf<TimelineMenuTarget?>(null) }
@@ -2747,11 +2752,7 @@ private fun Timeline(
                                 entry.postLinks.forEach { (url, id) ->
                                     PostLinkCard(url, id, colors) { dispatch(AndroidUiAction.OpenPost(id)) }
                                 }
-                                RestoreLinkPreview(entry.link)
-                                val linkCard = entry.linkCard ?: entry.link?.let { url ->
-                                    LocalSavedLinkPreviews.current[url]?.let { summalyCard(url, it, entry.attachedImageUrls) }
-                                }
-                                TimelineLinkPreview(entry.link, linkCard, colors) { url ->
+                                EntryLinkPreview(entry, colors, scroll.takeIf { conversationPreviews }) { url ->
                                     dispatch(AndroidUiAction.ActOnEntry(entry, EntryOperation.Link, url))
                                 }
                                 if (entry.reactions.isNotEmpty()) {

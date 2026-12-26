@@ -516,7 +516,9 @@ internal fun ConnectedScreens(
             entry(row, decrypted)
         }
     }
-    val messages = messageEntries.map { state.withLinkCard(it) }
+    val messages by remember(state, messageEntries) {
+        derivedStateOf(structuralEqualityPolicy()) { messageEntries.map(state::withOperationStatus) }
+    }
     val rowsById = remember(displayedRows) { displayedRows.associateBy { it.text("id") } }
     val recipientNotices by (encryption?.recipients ?: remember { kotlinx.coroutines.flow.MutableStateFlow(emptyMap()) }).collectAsState()
     // ユーザー一覧にない参加者を表示するときだけ、表示中の投稿から名前を補う。
@@ -1461,15 +1463,18 @@ internal fun ConnectedScreens(
     }
     val previewLinks = when (screen) {
         is AndroidScreen.Home -> screen.posts
-        is AndroidScreen.Conversation -> screen.entries.takeLast(20)
-        is AndroidScreen.Thread -> listOf(screen.root) + screen.replies.takeLast(20)
         is AndroidScreen.Post -> listOf(screen.root) + screen.replies
         is AndroidScreen.Profile -> screen.posts
         else -> emptyList()
     }.mapNotNull { it.link }.distinct().take(20)
-    val activePreviewService = previewService.takeIf { env.online && env.visible }.orEmpty()
-    LaunchedEffect(activePreviewService, previewLinks) {
-        for (url in previewLinks) session.previews.load(activePreviewService, url)
+    val previewOwner = LocalLifecycleOwner.current
+    val previewsVisible = env.visible && !documentCovering && !zapCovering && state.mediaPreview == null && !showFullCall
+    val activePreviewService = previewService.takeIf { env.online }.orEmpty()
+    LaunchedEffect(previewOwner, session, previewsVisible, activePreviewService, previewLinks) {
+        if (!previewsVisible || activePreviewService.isBlank() || previewLinks.isEmpty()) return@LaunchedEffect
+        previewOwner.repeatOnLifecycle(Lifecycle.State.STARTED) {
+            for (url in previewLinks) session.previews.load(activePreviewService, url)
+        }
     }
     // ホームタブを非表示にしても、チャンネルの投稿リンクはプレビューできる。
     val linkedPosts = rememberPostPreviews(session, shown = true,
@@ -1572,8 +1577,18 @@ internal fun ConnectedScreens(
                     LocalForwardedMessage provides forwardedMessage,
                     LocalPostPreviews provides linkedPosts,
                     LocalSavedLinkPreviews provides cachedLinkPreviews,
-                    LocalRestoreLinkPreview provides remember(session, activePreviewService) {
-                        { url: String -> session.previews.restore(activePreviewService, url); Unit }
+                    LocalCachedLinkPreview provides remember(session) { session.previews::cached },
+                    LocalRestoreLinkPreview provides remember(session) {
+                        { url: String -> session.previews.load("", url); Unit }
+                    },
+                    LocalLinkPreviewRequest provides remember(previewOwner, session, activePreviewService, previewsVisible) {
+                        if (!previewsVisible || activePreviewService.isBlank()) null else LinkPreviewRequest { url, onlyIfSaved ->
+                            // Activity が停止すると、再構成が止まっていてもこの表示元の待機を解く。
+                            previewOwner.repeatOnLifecycle(Lifecycle.State.STARTED) {
+                                if (onlyIfSaved) session.previews.restore(activePreviewService, url)
+                                else session.previews.load(activePreviewService, url)
+                            }
+                        }
                     },
                     LocalMentionProfiles provides mentionProfiles,
                     LocalMentionUsernames provides mentionUsernames,
