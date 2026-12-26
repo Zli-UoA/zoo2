@@ -3,6 +3,7 @@ package zoo.android
 import androidx.compose.runtime.*
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeoutOrNull
 import zoo.Session
@@ -27,7 +28,8 @@ internal fun HtmlPreview(
                     is DocumentSource.Decrypting -> return@withTimeoutOrNull null
                 }
                 original = bytes
-                withContext(Dispatchers.Default) { htmlDocument(bytes, type) }
+                // withTimeoutOrNull の期限と、ビューアーを閉じたときの取り消しを同期処理にも伝える。
+                withContext(Dispatchers.Default) { htmlDocument(bytes, type) { ensureActive() } }
             }
         }
         failed = document == null

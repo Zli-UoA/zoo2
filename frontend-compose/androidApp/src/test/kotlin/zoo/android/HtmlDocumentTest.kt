@@ -1,6 +1,11 @@
 package zoo.android
 
 import kotlin.test.*
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.ensureActive
+import kotlinx.coroutines.test.runTest
+import kotlinx.coroutines.withTimeoutOrNull
 import org.jsoup.Jsoup
 
 class HtmlDocumentTest {
@@ -44,6 +49,29 @@ class HtmlDocumentTest {
         assertFailsWith<IllegalArgumentException> { htmlDocument("<br>".repeat(25_001).encodeToByteArray(), "") }
         // 1 ノードでも & は &amp; に展開される。
         assertFailsWith<IllegalArgumentException> { htmlDocument("&".repeat(210_000).encodeToByteArray(), "") }
+    }
+
+    @OptIn(kotlinx.coroutines.ExperimentalCoroutinesApi::class)
+    @Test fun parsingStopsWhenThePreviewDeadlineExpires() = runTest {
+        val bytes = "<p>text".repeat(2_000).encodeToByteArray()
+        val result = withTimeoutOrNull(15_000) {
+            htmlDocument(bytes, "") {
+                // 仮想時計を進めて、同期解析の途中でタイムアウトさせる。
+                testScheduler.advanceTimeBy(1_000)
+                ensureActive()
+            }
+            fail("Parsing continued after the deadline")
+        }
+        assertNull(result)
+    }
+
+    @Test fun closingTheViewerStopsSerializationBeforeTheNextWrite() {
+        val job = Job()
+        val output = HtmlOutput { job.ensureActive() }
+        output.append("<p>")
+        job.cancel()
+        assertFailsWith<CancellationException> { output.append("body") }
+        assertEquals("<p>", output.toString())
     }
 
     @Test fun enforcesByteAndDecodedTextLimits() {
