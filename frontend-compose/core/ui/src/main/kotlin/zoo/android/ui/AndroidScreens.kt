@@ -87,6 +87,7 @@ import androidx.compose.runtime.saveable.listSaver
 import androidx.compose.runtime.saveable.rememberSaveableStateHolder
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
+import androidx.compose.runtime.structuralEqualityPolicy
 import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.getValue
 import androidx.compose.ui.Alignment
@@ -2611,7 +2612,6 @@ private fun Timeline(
             }) else null,
         )
     }
-    val visibleItems = scroll.layoutInfo.visibleItemsInfo
     val coveredTop = with(LocalDensity.current) { (headerOverlayHeight + noticeTopInset).roundToPx() }
     var homeViewport by remember(scroll) { mutableStateOf<Rect?>(null) }
     val visibleHomePosts = remember(scroll) { androidx.compose.runtime.mutableStateMapOf<Any, TimelineItem>() }
@@ -2626,7 +2626,7 @@ private fun Timeline(
         val top = layout.viewportStartOffset + with(LocalDensity.current) { (headerOverlayHeight + noticeTopInset).roundToPx() }
         // The return-to-latest button overlays the bottom of unread history.
         val bottom = layout.viewportEndOffset - layout.afterContentPadding
-        for (item in visibleItems) {
+        for (item in layout.visibleItemsInfo) {
             val entry = entries.getOrNull(item.index - (if (header == null) 0 else 1)) ?: continue
             if (entry.entryKey != item.key || entry.notice != null || entry.delivery != null || item.size <= 0 ||
                 bottom <= top || minOf(bottom, item.offset + item.size) - maxOf(top, item.offset) < minOf(item.size, bottom - top)) continue
@@ -2634,14 +2634,20 @@ private fun Timeline(
         }
     }
     val lastEntry = entries.lastOrNull()?.entryKey
-    val tailVisible = lastEntry != null && visibleItems.lastOrNull()?.key == lastEntry
+    val tailVisible by remember(scroll, lastEntry) {
+        derivedStateOf { lastEntry != null && scroll.layoutInfo.visibleItemsInfo.lastOrNull()?.key == lastEntry }
+    }
     val requestOlder by rememberUpdatedState(loadOlder)
     LaunchedEffect(tailVisible, lastEntry, loadOlder != null) {
         if (tailVisible) requestOlder?.invoke()
     }
     if (onViewport != null) {
         val entryKeys = remember(entries) { entries.mapTo(HashSet(), TimelineItem::entryKey) }
-        val visibleIds = visibleItems.mapNotNull { (it.key as? String)?.takeIf(entryKeys::contains) }
+        val visibleIds by remember(scroll, entryKeys) {
+            derivedStateOf(structuralEqualityPolicy()) {
+                scroll.layoutInfo.visibleItemsInfo.mapNotNull { (it.key as? String)?.takeIf(entryKeys::contains) }
+            }
+        }
         val atTop = !scroll.canScrollBackward
         val callback by rememberUpdatedState(onViewport)
         LaunchedEffect(visibleIds, atTop) {
@@ -2667,11 +2673,15 @@ private fun Timeline(
                         } else {
                             val key = Triple(item.entryKey, entry.id, repost)
                             var bounds by remember(key) { mutableStateOf<Rect?>(null) }
-                            val viewport = homeViewport
-                            val visible = homeForeground && viewport != null && bounds?.let { row ->
-                                row.bottom > viewport.top + coveredTop &&
-                                    row.top < viewport.bottom - scroll.layoutInfo.afterContentPadding
-                            } == true
+                            val visible by remember(scroll, key, coveredTop, homeForeground) {
+                                derivedStateOf {
+                                    val viewport = homeViewport
+                                    homeForeground && viewport != null && bounds?.let { row ->
+                                        row.bottom > viewport.top + coveredTop &&
+                                            row.top < viewport.bottom - scroll.layoutInfo.afterContentPadding
+                                    } == true
+                                }
+                            }
                             if (visible && onVisibleHomePosts != null) {
                                 DisposableEffect(key, entry) {
                                     visibleHomePosts[key] = entry

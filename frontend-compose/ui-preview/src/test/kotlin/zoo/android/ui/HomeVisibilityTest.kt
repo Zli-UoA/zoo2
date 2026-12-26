@@ -83,6 +83,25 @@ class HomeVisibilityTest {
         assertEquals(initialBounds, firstImage.getUnclippedBoundsInRoot())
     }
 
+    @Test fun loadedAvatarRemainsOnHomeWhenCacheLookupAndConnectivityChange() {
+        var online by mutableStateOf(true)
+        val cached = { _: TimelineMedia -> null }
+        val image = ImageBitmap(24, 24)
+        val load: suspend (TimelineMedia) -> ImageBitmap? = { if (online) image else null }
+        val post = TimelineItem("cached", "Alice", "Saved post", "12:00", avatar = "https://image.test/avatar")
+        ui.setContent {
+            val initialLookup = if (online) cached else { _: TimelineMedia -> null }
+            CompositionLocalProvider(LocalTimelineImage provides load, LocalCachedTimelineImage provides initialLookup,
+                LocalTimelineImageOnline provides online) {
+                AndroidScreens(AndroidScreen.Home(listOf(post), timeline = "home"), false, online, dispatch = {}) { _, _ -> }
+            }
+        }
+        val avatar = ui.onNodeWithTag("timeline-avatar", useUnmergedTree = true)
+        avatar.assertIsDisplayed()
+        ui.runOnIdle { online = false }
+        avatar.assertIsDisplayed()
+    }
+
     @Test fun aVisibleParentDoesNotLoadItsOffscreenReply() {
         val requests = mutableListOf<String>()
         val parent = TimelineItem("parent", "Parent", (1..42).joinToString("\n") { "Parent line $it" }, "12:00",

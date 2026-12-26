@@ -95,6 +95,8 @@ val LocalAttachmentImageDenied = staticCompositionLocalOf<(String) -> Boolean> {
 
 val LocalCachedTimelineImage = staticCompositionLocalOf<(TimelineMedia) -> ImageBitmap?> { { null } }
 
+val LocalTimelineImageOnline = compositionLocalOf { true }
+
 /** Home rows can be composed for prefetch or a navigation preview before entering the viewport. */
 internal val LocalHomeRowVisible = compositionLocalOf<Boolean?> { null }
 
@@ -108,11 +110,12 @@ fun rememberTimelineImage(media: TimelineMedia?, revealed: Boolean = true): Imag
     val loadWithPreview = LocalTimelineImageWithPreview.current
     val retry = LocalTimelineImageRetry.current
     val rowVisible = LocalHomeRowVisible.current != false
-    val initial = remember(media, cached) { if (denied) null else media?.let(cached) }
+    val online = LocalTimelineImageOnline.current
+    val initial = remember(media, cached, denied) { if (denied) null else media?.let(cached) }
     val isRevealed = rememberUpdatedState(revealed)
-    return key(media, cached, load, loadWithPreview, retry, isDenied) {
+    return key(media, load, loadWithPreview, retry, isDenied, denied) {
         var bitmap by remember { mutableStateOf(initial) }
-        LaunchedEffect(rowVisible) {
+        LaunchedEffect(rowVisible, online) {
             if (media == null || !rowVisible) return@LaunchedEffect
             var first = true
             snapshotFlow { media.attachmentId?.let(isDenied) == true }.collectLatest { blocked ->
@@ -135,7 +138,7 @@ fun rememberTimelineImage(media: TimelineMedia?, revealed: Boolean = true): Imag
                 }
             }
         }
-        bitmap.takeUnless { denied }
+        (bitmap ?: initial).takeUnless { denied }
     }
 }
 
