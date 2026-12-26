@@ -1014,9 +1014,31 @@ struct HtmlText {
     anchor: Option<(usize, reqwest::Url, bool)>,
     local_base: Option<String>,
     code_depth: usize,
+    code_start: usize,
+    preformatted: bool,
 }
 
 impl HtmlText {
+    fn finish_code(&mut self) {
+        let code = self.text.split_off(self.code_start);
+        if self.preformatted || code.contains('\n') || code.contains('`') {
+            if !self.text.is_empty() && !self.text.ends_with('\n') {
+                self.text.push('\n');
+            }
+            self.text.push_str("```\n");
+            // Do not let a fence inside untrusted code end the block early.
+            self.text.push_str(&code.replace("```", "``\u{200b}`"));
+            if !code.ends_with('\n') {
+                self.text.push('\n');
+            }
+            self.text.push_str("```\n");
+        } else {
+            self.text.push('`');
+            self.text.push_str(&code);
+            self.text.push('`');
+        }
+    }
+
     fn finish_anchor(&mut self) {
         let Some((start, url, mention)) = self.anchor.take() else {
             return;
@@ -1091,14 +1113,16 @@ impl html5ever::tokenizer::TokenSink for HtmlSink {
                     (StartTag, "img") => out.text.push_str(attr("alt").unwrap_or_default()),
                     (StartTag, "code" | "pre") => {
                         if out.code_depth == 0 {
-                            out.text.push('`');
+                            out.code_start = out.text.len();
+                            out.preformatted = false;
                         }
+                        out.preformatted |= tag.name.as_ref() == "pre";
                         out.code_depth += 1;
                     }
                     (EndTag, "code" | "pre") if out.code_depth > 0 => {
                         out.code_depth -= 1;
                         if out.code_depth == 0 {
-                            out.text.push('`');
+                            out.finish_code();
                         }
                     }
                     (StartTag, "a") if out.code_depth == 0 => {
@@ -1144,7 +1168,11 @@ fn html_content(raw: &str, local_base: Option<String>) -> String {
     );
     let _ = tokenizer.feed(&input);
     tokenizer.end();
-    tokenizer.sink.0.into_inner().text
+    let mut out = tokenizer.sink.0.into_inner();
+    if out.code_depth > 0 {
+        out.finish_code();
+    }
+    out.text
 }
 
 #[cfg(test)]
@@ -1158,6 +1186,16 @@ mod avatar_tests {
             plain_content(r#"<a href="javascript:alert(1)">@alice</a>"#),
             "@alice"
         );
+    }
+
+    #[test]
+    fn multiline_code_and_pre_have_standalone_fences() {
+        assert_eq!(
+            plain_content("before<pre><code>@Override\nvoid f() {}</code></pre>after"),
+            "before\n```\n@Override\nvoid f() {}\n```\nafter"
+        );
+        assert_eq!(plain_content("<code>@a<br>@b</code>"), "```\n@a\n@b\n```\n");
+        assert_eq!(plain_content("<pre>@a</pre>"), "```\n@a\n```\n");
     }
 
     #[test]

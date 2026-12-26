@@ -12,7 +12,7 @@ Home・投稿詳細・返信先プレビューでは、チャンネルに添付�
 
 リモート Actor の表示名と自己紹介には、Actor の `tag` にある `Emoji` の画像 ID を使います。`icon.url` は HTTPS 文字列と Link の `href` に対応し、画像は既存のプロキシから取得します。Actor 取得時に `attachment` の先頭 16 件に含まれる `PropertyValue` をプレーンテキストに変換し、自己紹介の末尾に追加します。保存上限は全体で 1,000 文字です。保存済みのプロフィールには次回の Actor 更新時に反映されます。
 
-リモートの自己紹介と投稿本文にある `@alice` は Actor ID のホストを使って `https://<host>/@alice` にリンクします。`@alice@other.example` の明示ホストを優先し、コード内は展開しません。ローカルプロフィールとチャンネルの解決方法は変わりません。iOS はホームのリモート投稿者名からプロフィールを開けます。TUI は `zoo2-tui profile <Actor URL>` で Zoo の Web 版を開きます。
+リモートの自己紹介と投稿本文にある `@alice` は Actor ID のホストを使って `https://<host>/@alice` にリンクします。`@alice@other.example` の明示ホストを優先し、コード内は展開しません。HTML の `pre` と複数行の `code` は MFM のコードブロックに変換します。HTML のリンクは `mention` クラスがある場合にだけホストを補い、Zoo の Actor ID がある場合は対応する公開プロフィールにリンクします。Zoo 宛てで ID がない場合はローカルアカウントの表記（`:@alice:`）を使います。ローカルプロフィールとチャンネルの解決方法は変わりません。iOS はホームのリモート投稿者名からプロフィールを開けます。TUI は `zoo2-tui profile <Actor URL>` で Zoo の Web 版を開きます。
 
 設定の **ActivityPub** 画面（`/settings?tab=activitypub`）でAPub表示名と自己紹介を編集します。表示名は100文字、自己紹介は1000文字までです。表示名を空欄にすると通常の表示名を使います。通常のチャンネルでの名前・ユーザー名・Actor IDは変わりません。変更時は受理済みの外部フォロワーへActorのUpdateを配送します。
 
