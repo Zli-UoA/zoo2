@@ -10,8 +10,7 @@ import androidx.compose.ui.semantics.semantics
 @Composable
 internal fun NavigationTabSettings(colors: AndroidColors, save: (NavigationTabs) -> Unit) {
     val tabs = LocalNavigationTabs.current
-    val home = LocalHomeVisible.current
-    val pages = tabs.editable(home)
+    val pages = tabs.order
     SettingsSegments(pages.size + 1, colors.settingsSurface, itemKey = { pages.getOrElse(it) { TopPage.Settings } }) { index, segment ->
         if (index == pages.size) {
             LabeledRow(androidLabel(TopPage.Settings.translationKey, TopPage.Settings.title),
@@ -23,20 +22,20 @@ internal fun NavigationTabSettings(colors: AndroidColors, save: (NavigationTabs)
             LabeledRow(label, null, colors, segment, titleWeight = AndroidWeights.label) {
                 UiIconButton(UiIcon.ExpandMore, androidLabel("androidTabs.up", "$label を上へ移動", "title" to label),
                     if (index > 0) colors.foreground else Color.Transparent,
-                    { save(tabs.move(page, -1, home)) }, enabled = index > 0,
+                    { save(tabs.move(page, -1)) }, enabled = index > 0,
                     modifier = Modifier.rotate(180f))
                 UiIconButton(UiIcon.ExpandMore, androidLabel("androidTabs.down", "$label を下へ移動", "title" to label),
                     if (index < pages.lastIndex) colors.foreground else Color.Transparent,
-                    { save(tabs.move(page, 1, home)) }, enabled = index < pages.lastIndex)
-                SettingsSwitch(page !in tabs.hidden, { save(tabs.toggle(page, home)) },
+                    { save(tabs.move(page, 1)) }, enabled = index < pages.lastIndex)
+                SettingsSwitch(page !in tabs.hidden, { save(tabs.toggle(page)) },
                     Modifier.semantics { contentDescription = label })
             }
         }
     }
-    val visible = tabs.visible(home)
+    val visible = tabs.visible()
     SettingsGroupColumn(
         SettingsGroup(androidLabel("androidTabs.start", "起動時に開くタブ"), visible.map { page ->
-            SettingsEntry.Choice(page.name, androidLabel(page.translationKey, page.title), page == tabs.initial(home))
+            SettingsEntry.Choice(page.name, androidLabel(page.translationKey, page.title), page == tabs.initial())
         }),
         colors,
         open = { name -> save(tabs.copy(start = visible.first { it.name == name })) },

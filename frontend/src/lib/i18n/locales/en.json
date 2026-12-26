@@ -2838,7 +2838,6 @@
   },
   "homeVisibility": {
     "label": "Show Home",
-    "description": "When off, Home and ActivityPub (federation) features are hidden. This setting applies only to this device.",
-    "featureDescription": "When off, Home and ActivityPub (federation) features are hidden."
+    "description": "When off, Home and ActivityPub (federation) features are hidden. This setting applies only to this device."
   }
 }

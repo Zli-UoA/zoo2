@@ -2548,7 +2548,7 @@ private fun Timeline(
                                 entry.channelLinks.forEach { url ->
                                     ChannelLinkCard(url, colors, menu = { if (confirmed) openMenu() })
                                 }
-                                if (LocalHomeVisible.current) entry.postLinks.forEach { (url, id) ->
+                                entry.postLinks.forEach { (url, id) ->
                                     PostLinkCard(url, id, colors) { dispatch(AndroidUiAction.OpenPost(id)) }
                                 }
                                 RestoreLinkPreview(entry.link)

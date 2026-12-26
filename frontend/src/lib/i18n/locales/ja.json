@@ -2838,7 +2838,6 @@
   },
   "homeVisibility": {
     "label": "ホームを表示",
-    "description": "オフにすると、ホームと ActivityPub（連合）の機能を隠します。この端末だけの設定です。",
-    "featureDescription": "オフにすると、ホームと ActivityPub（連合）の機能を隠します。"
+    "description": "オフにすると、ホームと ActivityPub（連合）の機能を隠します。この端末だけの設定です。"
   }
 }

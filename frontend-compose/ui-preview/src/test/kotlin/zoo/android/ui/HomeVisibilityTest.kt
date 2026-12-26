@@ -29,71 +29,54 @@ import org.robolectric.RobolectricTestRunner
 import org.robolectric.annotation.Config
 import org.robolectric.annotation.GraphicsMode
 
-/** 設定の「ホームを表示」。オフにすると、下のタブ（幅の広い画面ではレール）からホームを外す。 */
+/** ホームは下部タブやレールから隠しても、設定から表示を戻せる。 */
 @RunWith(RobolectricTestRunner::class)
 @Config(sdk = [35], qualifiers = "ja-rJP-w360dp-h760dp-xhdpi")
 @GraphicsMode(GraphicsMode.Mode.NATIVE)
 class HomeVisibilityTest {
     @get:Rule val ui = createAndroidComposeRule<ComponentActivity>()
 
-    private fun display(visible: Boolean) = AndroidScreen.SettingsDetail("表示と操作", listOf(
-        SettingsGroup("この端末", listOf(
-            SettingsEntry.Destination("theme", "テーマ", "端末に従う"),
-            SettingsEntry.Destination("language", "言語", "日本語"),
-            SettingsEntry.Toggle("home-visible", "ホームを表示", visible,
-                "オフにすると、ホームと ActivityPub（連合）の機能を隠します。"),
-            SettingsEntry.Destination("navigation-tabs", "下部ナビゲーション"),
-            SettingsEntry.Toggle("swipe", "スワイプで返信", true),
-        )),
-    ), settingsId = "display")
-
-    @Test
-    fun turningHomeOffRemovesTheHomeTab() {
-        var visible by mutableStateOf(true)
-        var detail by mutableStateOf(false)
-        val toggles = mutableListOf<Pair<String, Boolean>>()
-        ui.setContent {
-            CompositionLocalProvider(LocalHomeVisible provides visible) {
-                AndroidScreens(if (detail) display(visible) else AndroidScreen.Settings(sampleSettings(homeVisible = visible)), false, true, dispatch = { action ->
-                    if (action is AndroidUiAction.OpenSetting) detail = true
-                    if (action == AndroidUiAction.Back) detail = false
-                    if (action is AndroidUiAction.Toggle) {
-                        toggles += action.id to action.value
-                        visible = action.value
-                    }
-                }, language = "ja") { _, _ -> }
-            }
-        }
-        ui.onNodeWithText("ホーム").assertExists()
-        ui.onNodeWithText("プロフィールを編集 · ログアウト").assertExists()
-        ui.onNodeWithText("表示と操作").performClick()
-        ui.onNodeWithText("ホームを表示").assertIsOn()
-
-        ui.onNodeWithText("ホームを表示").performClick()
-        ui.runOnIdle { assertEquals(listOf("home-visible" to false), toggles) }
-        ui.onNodeWithText("ホームを表示").assertIsOff()
-        ui.onNodeWithText("ホーム").assertDoesNotExist()
-        ui.onNodeWithText("オフにすると、ホームと ActivityPub（連合）の機能を隠します。").assertExists()
-        capture("settings-home-hidden-light")
-
-        ui.runOnIdle { detail = false }
-        ui.onNodeWithText("ホーム").assertDoesNotExist()
-        ui.onNodeWithText("ログアウト").assertExists()
-        ui.onNodeWithText("プロフィールを編集 · ログアウト").assertDoesNotExist()
-    }
+    @Test fun hiddenHomeCanBeShownAgainFromTheTabEditor() = restoreHomeFromEditor(rail = false)
 
     @Test
     @Config(qualifiers = "ja-rJP-w1024dp-h768dp-xhdpi")
-    fun hiddenHomeIsLeftOutOfTheRail() {
+    fun hiddenHomeCanBeShownAgainOnTheRail() = restoreHomeFromEditor(rail = true)
+
+    private fun restoreHomeFromEditor(rail: Boolean) {
+        var tabs by mutableStateOf(NavigationTabs(hidden = setOf(TopPage.Home)))
+        var editing by mutableStateOf(false)
+        var dark by mutableStateOf(false)
+        val actions = mutableListOf<AndroidUiAction>()
+        val layout = if (rail) "rail" else "bar"
         ui.setContent {
-            CompositionLocalProvider(LocalHomeVisible provides false) {
-                AndroidScreens(AndroidScreen.Settings(sampleSettings()), true, true, dispatch = {}, language = "ja") { _, _ -> }
+            CompositionLocalProvider(LocalNavigationTabs provides tabs) {
+                val screen = if (editing) AndroidScreen.SettingsDetail("下部ナビゲーション", emptyList(), editTabs = true,
+                    scopeNote = "この端末") else AndroidScreen.Settings(sampleSettings(tabs))
+                AndroidScreens(screen, dark, true, dispatch = { action ->
+                    if (action is AndroidUiAction.SaveTabs) tabs = action.tabs
+                    else actions.add(action)
+                }, language = "ja") { _, _ -> }
             }
         }
-        ui.onNodeWithTag("navigation-rail").assertExists()
-        ui.onNodeWithText("ホーム").assertDoesNotExist()
-        ui.onNodeWithText("チャンネル").assertExists()
-        capture("settings-home-hidden-tablet-dark")
+        val homeTab = ui.onNode(hasText("ホーム") and SemanticsMatcher.expectValue(SemanticsProperties.Role, Role.Tab))
+        homeTab.assertDoesNotExist()
+        val hiddenHome = ui.onNode(hasText(sampleSettingLabel("home.title")) and hasClickAction())
+        hiddenHome.performScrollTo().assertIsDisplayed().performClick()
+        ui.runOnIdle { assertEquals(listOf(AndroidUiAction.OpenSetting("open-tab:Home")), actions) }
+        for (night in listOf(false, true)) {
+            ui.runOnIdle { dark = night }
+            capture("settings-home-shortcut-$layout-${if (night) "dark" else "light"}")
+        }
+        ui.onNodeWithText("プロフィールを編集 · ログアウト").assertExists()
+        ui.runOnIdle { editing = true }
+        val homeSwitch = ui.onNodeWithContentDescription("ホーム").assertIsOff()
+        for (night in listOf(false, true)) {
+            ui.runOnIdle { dark = night }
+            capture("navigation-home-hidden-$layout-${if (night) "dark" else "light"}")
+        }
+        homeSwitch.performClick().assertIsOn()
+        ui.runOnIdle { editing = false }
+        homeTab.assertIsDisplayed()
     }
 
     @Test
@@ -209,7 +192,7 @@ class HomeVisibilityTest {
         val radio = SemanticsMatcher.expectValue(SemanticsProperties.Role, Role.RadioButton)
         ui.onNode(hasText("ホーム") and radio and isSelected()).assertExists()
         ui.onNode(hasText("検索") and radio and isNotSelected()).performScrollTo().performClick()
-        ui.runOnIdle { assertEquals(TopPage.Search, tabs.initial(true)) }
+        ui.runOnIdle { assertEquals(TopPage.Search, tabs.initial()) }
         ui.onNodeWithContentDescription("チャンネル を上へ移動").performScrollTo().assertIsNotEnabled()
         for (theme in listOf("light", "dark")) {
             ui.runOnIdle { dark = theme == "dark" }
@@ -252,5 +235,5 @@ internal fun sampleSettingLabel(key: String) = key.split('.').fold(sampleWords) 
     (value as kotlinx.serialization.json.JsonObject).getValue(part)
 }.let { (it as kotlinx.serialization.json.JsonPrimitive).content }
 
-internal fun sampleSettings(tabs: NavigationTabs = NavigationTabs(), homeVisible: Boolean = true) =
-    settingsIndex(true, true, homeVisible, tabs.hiddenGroup(homeVisible, ::sampleSettingLabel), ::sampleSettingLabel)
+internal fun sampleSettings(tabs: NavigationTabs = NavigationTabs()) =
+    settingsIndex(true, true, tabs.hiddenGroup(::sampleSettingLabel), ::sampleSettingLabel)

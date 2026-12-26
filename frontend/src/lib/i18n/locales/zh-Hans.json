@@ -2838,7 +2838,6 @@
   },
   "homeVisibility": {
     "label": "显示首页",
-    "description": "关闭后，将隐藏首页和 ActivityPub（联邦）功能。此设置仅适用于本设备。",
-    "featureDescription": "关闭后，将隐藏首页和 ActivityPub（联邦）功能。"
+    "description": "关闭后，将隐藏首页和 ActivityPub（联邦）功能。此设置仅适用于本设备。"
   }
 }

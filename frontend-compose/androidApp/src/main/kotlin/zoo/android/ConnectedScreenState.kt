@@ -501,7 +501,6 @@ internal class ConnectedScreenState(
         when (link) {
             is ContentAppLink.Browser -> return platform.openInBrowser(android.net.Uri.parse(link.url))
             is ContentAppLink.Post -> {
-                if (!platform.env.homeVisible) return platform.openInBrowser(android.net.Uri.parse(link.url))
                 dismissOverlays()
                 openPost(link.id)
             }
@@ -2010,8 +2009,8 @@ internal class ConnectedScreenState(
         return groups
     }
 
-    fun settingsIndex(env: Environment) = settingsIndex(app.canAdminister, platform.e2ee != null, env.homeVisible,
-        platform.tabs.hiddenGroup(env.homeVisible) { app.t(it) }) { app.t(it) }
+    fun settingsIndex() = settingsIndex(app.canAdminister, platform.e2ee != null,
+        platform.tabs.hiddenGroup { app.t(it) }) { app.t(it) }
 
     fun category(id: String?, env: Environment, fullScreenAllowed: Boolean?): AndroidScreen.SettingsDetail? {
         val device = app.t("settings.scopeDevice")
@@ -2022,10 +2021,8 @@ internal class ConnectedScreenState(
             "account" -> page("settings.account",
                 SettingsGroup(account, buildList {
                     if (platform.issuer != null) add(SettingsEntry.Destination("account-profile", app.t("android.settings.editNameIcon")))
-                    if (env.homeVisible) {
-                        add(SettingsEntry.Destination("public-profile", app.t("activitypubSettings.editProfile"), app.t("settings.audience")))
-                        add(SettingsEntry.Destination("public-page", app.t("android.settings.viewPublicPage")))
-                    }
+                    add(SettingsEntry.Destination("public-profile", app.t("activitypubSettings.editProfile"), app.t("settings.audience")))
+                    add(SettingsEntry.Destination("public-page", app.t("android.settings.viewPublicPage")))
                 }),
                 SettingsGroup(device, listOf(SettingsEntry.Action("logout", app.t("auth.logout"), UiIcon.Logout))))
             "display" -> page("settings.display",
@@ -2033,7 +2030,6 @@ internal class ConnectedScreenState(
                     SettingsEntry.Destination("theme", app.t("theme.title"), themeChoices().firstOrNull { it.first == env.theme }?.second ?: env.theme),
                     SettingsEntry.Destination("language", app.t("language.title"),
                         if (platform.savedLocale == null) app.t("language.system") else appLanguageNames[env.locale] ?: env.locale),
-                    SettingsEntry.Toggle("home-visible", app.t("homeVisibility.label"), env.homeVisible, app.t("homeVisibility.featureDescription")),
                     SettingsEntry.Destination("navigation-tabs", app.t("androidTabs.title")),
                     SettingsEntry.Toggle("swipe", app.t("settings.swipeReply"), env.swipeReply),
                     SettingsEntry.Toggle("haptics", app.t("settings.operationHaptics"), env.operationHaptics))),
@@ -2052,7 +2048,7 @@ internal class ConnectedScreenState(
                 SettingsEntry.Toggle("messageTranslation", app.t("labs.features.messageTranslation.name"),
                     platform.messageTranslationEnabled, app.t("labs.features.messageTranslation.description"))),
                 description = app.t("labs.experimentalNote")), scopeNote = device)
-            "admin" -> if (app.canAdminister) adminIndex(env.homeVisible) { app.t(it) } else null
+            "admin" -> if (app.canAdminister) adminIndex { app.t(it) } else null
             else -> null
         }
     }
@@ -2208,23 +2204,7 @@ internal class ConnectedScreenState(
         navigation.navigate(page.path(globalSearch))
     }
 
-    /** 設定で「ホームを表示」をオフにしたとき、開いていたホーム・ActivityPub の画面を閉じる。 */
-    fun closeHomeScreens() {
-        if (overlay in setOf("post", "profile", "people", "new-post", "public-profile") || (overlay == "edit-entry" && editingPost)) {
-            overlay = null
-        }
-        updateFeedHistory { null }
-    }
-
     fun dispatch(action: AndroidUiAction, screen: AndroidScreen, channel: Row?, rows: List<Row>, callPeerId: String?, callPeerName: String?, enableNotifications: () -> Unit) {
-        // ホームを隠しているあいだは、ホームの投稿・プロフィール・投稿作成・公開プロフィールを開かない（残った入口からも開かない）。
-        if (!platform.env.homeVisible && when (action) {
-                is AndroidUiAction.OpenPost, is AndroidUiAction.OpenProfile, is AndroidUiAction.ReplyToPost,
-                AndroidUiAction.ComposePost, is AndroidUiAction.RespondFollow -> true
-                is AndroidUiAction.OpenNotification -> action.path.startsWith("post:")
-                is AndroidUiAction.OpenSetting -> action.id == "public-profile" || action.id == "public-page"
-                else -> false
-            }) return
         val channelId = channel?.text("id").orEmpty()
         val draftKey = channelId + (navigation.thread?.let { ":$it" } ?: "")
         when (action) {
@@ -2373,8 +2353,7 @@ internal class ConnectedScreenState(
             }
             is AndroidUiAction.OpenSetting -> when {
                 action.id.startsWith("admin") && !app.canAdminister -> Unit
-                action.id == AdminPage.Timeline.id && !app.env.homeVisible -> Unit
-                action.id.startsWith("open-tab:") -> platform.tabs.shortcut(action.id, platform.env.homeVisible)?.let(::navigateTab)
+                action.id.startsWith("open-tab:") -> platform.tabs.shortcut(action.id)?.let(::navigateTab)
                 action.id == "toggle-federation" -> if (postSettingsReady && (federationAvailable || federationPending)) federatePost = !federatePost else Unit
                 action.id == "profile-original" -> {
                     val url = profile.text("url")

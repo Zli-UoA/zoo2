@@ -27,14 +27,12 @@ fun settingsParent(id: String?): String? = when (id) {
     else -> AdminPage.find(id)?.let { "admin" }
 }
 
-fun settingsIndex(admin: Boolean, encryption: Boolean, homeVisible: Boolean, hidden: SettingsGroup, t: (String) -> String): List<SettingsGroup> {
+fun settingsIndex(admin: Boolean, encryption: Boolean, hidden: SettingsGroup, t: (String) -> String): List<SettingsGroup> {
     fun link(id: String, key: String, icon: UiIcon, vararg summary: String) =
         SettingsEntry.Destination(id, t(key), summary.joinToString(" · ") { t(it) }, icon)
-    val accountSummary = if (homeVisible) arrayOf("activitypubSettings.editProfile", "auth.logout")
-        else arrayOf("auth.logout")
     return buildList {
         add(SettingsGroup(t("settings.personal"), buildList {
-            add(link("account", "settings.account", UiIcon.Person, *accountSummary))
+            add(link("account", "settings.account", UiIcon.Person, "activitypubSettings.editProfile", "auth.logout"))
             add(link("display", "settings.display", UiIcon.Display, "theme.title", "language.title", "androidTabs.title"))
             add(link("notifications", "notifications.title", UiIcon.Bell, "android.settings.appNotifications"))
             add(link("call", "call.settingsTab", UiIcon.Phone, "call.audioProcessingTitle", "sip.title"))
@@ -51,8 +49,7 @@ fun settingsIndex(admin: Boolean, encryption: Boolean, homeVisible: Boolean, hid
     }
 }
 
-fun adminIndex(homeVisible: Boolean, t: (String) -> String) = AndroidScreen.SettingsDetail(
+fun adminIndex(t: (String) -> String) = AndroidScreen.SettingsDetail(
     t("settings.administration"), listOf(SettingsGroup(t("settings.scopeWorkspace"), AdminPage.entries
-        .filter { homeVisible || it != AdminPage.Timeline }
         .map { SettingsEntry.Destination(it.id, it.title(t)) })), settingsId = "admin",
 )

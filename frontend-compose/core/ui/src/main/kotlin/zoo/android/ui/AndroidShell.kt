@@ -64,17 +64,12 @@ enum class TopPage(val title: String, val icon: UiIcon, val translationKey: Stri
     Settings("設定", UiIcon.Settings, "settings.navTitle"),
 }
 
-/**
- * 設定の「ホームを表示」。false ならナビゲーションからホームを外す（ホームと ActivityPub の UI をまとめて隠す）。
- * 起動画面は端末の保存値、接続後は `Environment.homeVisible` から渡す。
- */
-val LocalHomeVisible = compositionLocalOf { true }
 val LocalUnreadNotificationCount = compositionLocalOf<@Composable () -> Int> { { 0 } }
 
-/** ナビゲーションに出すタブ。「ホームを表示」がオフならホームを外す。 */
+/** ナビゲーションに出すタブ。 */
 @Composable
 internal fun navigationPages(): List<TopPage> =
-    LocalNavigationTabs.current.visible(LocalHomeVisible.current)
+    LocalNavigationTabs.current.visible()
 
 class AndroidColors(internal val dark: Boolean) {
     val background = if (dark) Color.Black else Color.White

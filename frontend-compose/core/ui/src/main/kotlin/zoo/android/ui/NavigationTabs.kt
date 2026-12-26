@@ -4,33 +4,31 @@ import androidx.compose.runtime.compositionLocalOf
 
 val LocalNavigationTabs = compositionLocalOf { NavigationTabs() }
 
-/** 表示設定は遷移を制限しない。ホーム機能の無効化だけは別に扱う。 */
+/** 表示設定は遷移を制限しない。 */
 data class NavigationTabs(
     val order: List<TopPage> = TopPage.entries - TopPage.Settings,
     val hidden: Set<TopPage> = emptySet(),
     val start: TopPage = TopPage.Home,
 ) {
-    fun editable(homeVisible: Boolean) = order.filter { homeVisible || it != TopPage.Home }
+    fun visible() = order.filterNot { it in hidden } + TopPage.Settings
 
-    fun visible(homeVisible: Boolean) = editable(homeVisible).filterNot { it in hidden } + TopPage.Settings
+    private fun shortcuts() = order.filter { it in hidden }
 
-    private fun shortcuts(homeVisible: Boolean) = editable(homeVisible).filter { it in hidden }
-
-    fun hiddenGroup(homeVisible: Boolean, label: (String) -> String) =
-        SettingsGroup(label("androidTabs.hidden"), shortcuts(homeVisible).map {
+    fun hiddenGroup(label: (String) -> String) =
+        SettingsGroup(label("androidTabs.hidden"), shortcuts().map {
             SettingsEntry.Destination("open-tab:${it.name}", label(it.translationKey))
         })
 
-    fun shortcut(id: String, homeVisible: Boolean) =
-        shortcuts(homeVisible).find { "open-tab:${it.name}" == id }
+    fun shortcut(id: String) =
+        shortcuts().find { "open-tab:${it.name}" == id }
 
-    fun initial(homeVisible: Boolean): TopPage {
-        val pages = visible(homeVisible)
+    fun initial(): TopPage {
+        val pages = visible()
         return start.takeIf { it in pages } ?: pages.first()
     }
 
-    fun move(page: TopPage, offset: Int, homeVisible: Boolean): NavigationTabs {
-        val pages = editable(homeVisible)
+    fun move(page: TopPage, offset: Int): NavigationTabs {
+        val pages = order
         if (page !in pages) return this
         val other = pages.getOrNull(pages.indexOf(page) + offset) ?: return this
         return copy(order = order.map { when (it) {
@@ -40,11 +38,10 @@ data class NavigationTabs(
         } })
     }
 
-    fun toggle(page: TopPage, homeVisible: Boolean): NavigationTabs {
-        if (page !in editable(homeVisible)) return this
+    fun toggle(page: TopPage): NavigationTabs {
+        if (page !in order) return this
         val updated = copy(hidden = if (page in hidden) hidden - page else hidden + page)
-        // 「ホームを表示」がオフの間も、ほかのタブの変更でホームの起動設定を失わない。
-        return if (page == start && page in updated.hidden) updated.copy(start = updated.initial(homeVisible))
+        return if (page == start && page in updated.hidden) updated.copy(start = updated.initial())
         else updated
     }
 
@@ -57,7 +54,7 @@ data class NavigationTabs(
                 hidden = hidden.mapNotNull(byName::get).toSet(),
             )
             if (start == null) return tabs
-            val selected = TopPage.entries.find { it.name == start } ?: tabs.visible(homeVisible = true).first()
+            val selected = TopPage.entries.find { it.name == start } ?: tabs.visible().first()
             return tabs.copy(start = selected)
         }
     }

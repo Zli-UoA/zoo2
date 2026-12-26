@@ -2838,7 +2838,6 @@
   },
   "homeVisibility": {
     "label": "顯示首頁",
-    "description": "關閉後，將隱藏首頁與 ActivityPub（聯邦）功能。此設定僅適用於此裝置。",
-    "featureDescription": "關閉後，將隱藏首頁與 ActivityPub（聯邦）功能。"
+    "description": "關閉後，將隱藏首頁與 ActivityPub（聯邦）功能。此設定僅適用於此裝置。"
   }
 }

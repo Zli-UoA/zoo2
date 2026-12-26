@@ -257,10 +257,9 @@ internal fun SignInRoute(
                 BubblePage(AndroidScreen.Bubble(emptyList(), draft.copy(live = true, characterLimit = 1000)), colors, dispatch, sessionActions)
             } else if (selectedPage == TopPage.Settings) {
                 val tabs = LocalNavigationTabs.current
-                val homeVisible = LocalHomeVisible.current
-                val hidden = tabs.hiddenGroup(homeVisible) { translateDictionary(dictionary, language, it, emptyMap()) }
+                val hidden = tabs.hiddenGroup { translateDictionary(dictionary, language, it, emptyMap()) }
                 SettingsPage(listOf(hidden).filter { it.entries.isNotEmpty() }, colors,
-                    open = { tabs.shortcut(it, homeVisible)?.let(selectPage) },
+                    open = { tabs.shortcut(it)?.let(selectPage) },
                     toggle = { _, _ -> },
                     sessionActions = sessionActions)
             } else {

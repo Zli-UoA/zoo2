@@ -20,7 +20,7 @@ import zoo.android.ui.*
 @Composable
 internal fun AdminRoute(page: AdminPage, app: Session, visible: Boolean, platform: AndroidPlatform, registry: ThemeTopicRegistry,
     topics: TopicRegistry?, users: List<Row>, channels: List<Row>, back: () -> Unit, navigate: (TopPage) -> Unit) {
-    if (!app.canAdminister || (page == AdminPage.Timeline && !app.env.homeVisible)) return
+    if (!app.canAdminister) return
     val scope = rememberCoroutineScope()
     val model = remember(app, page) { AdminSettings(page, app, platform, registry, scope) }
     val active = app.env.online && visible
@@ -302,8 +302,7 @@ internal fun ObserveAdminRole(app: Session, state: ConnectedScreenState, route: 
         if (active) app.refreshAdmins()
     }
     val forbidden = state.overlay?.startsWith("admin") == true && (!app.canAdminister || route != "/settings")
-    LaunchedEffect(state, forbidden, env.homeVisible) {
+    LaunchedEffect(state, forbidden) {
         if (forbidden) state.overlay = null
-        else if (!env.homeVisible && state.overlay == AdminPage.Timeline.id) state.overlay = "admin"
     }
 }

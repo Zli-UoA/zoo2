@@ -469,7 +469,7 @@ class AndroidSamplesTest {
 
             "bubble" to AndroidScreen.Bubble(posts.take(2), InputState(live = true), listOf("はる", "ゆい")),
             "settings" to AndroidScreen.Settings(settings),
-            "settings-admin" to adminIndex(true, ::sampleSettingLabel),
+            "settings-admin" to adminIndex(::sampleSettingLabel),
             "navigation-cache" to AndroidScreen.SettingsDetail("画面遷移キャッシュ", listOf(
                 SettingsGroup("", listOf(
                     SettingsEntry.Choice("navigation-cache:0", "オフ", false),
@@ -1583,7 +1583,6 @@ class AndroidSamplesTest {
             group(device,
                 SettingsEntry.Destination("theme", sampleSettingLabel("theme.title"), sampleSettingLabel("android.settings.themeSystem")),
                 SettingsEntry.Destination("language", sampleSettingLabel("language.title"), sampleSettingLabel("language.system")),
-                SettingsEntry.Toggle("home-visible", sampleSettingLabel("homeVisibility.label"), true, sampleSettingLabel("homeVisibility.featureDescription")),
                 SettingsEntry.Destination("navigation-tabs", sampleSettingLabel("androidTabs.title")),
                 SettingsEntry.Toggle("swipe", sampleSettingLabel("settings.swipeReply"), false),
                 SettingsEntry.Toggle("haptics", sampleSettingLabel("settings.operationHaptics"), true)),
