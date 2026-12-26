@@ -120,7 +120,7 @@ internal class AndroidSessions(private val app: Application) {
         expectedGeneration: Long,
         connection: LoginConnection,
         stage: (LoginStage) -> Unit,
-        authorize: suspend (HttpClient, OidcNetworkRoutes) -> BrowserAuthorization,
+        authorize: suspend (HttpClient) -> BrowserAuthorization,
     ): RunningSession {
         logoutJob?.join()
         val result = sessions.login(expectedGeneration, reset = {
@@ -187,18 +187,11 @@ internal class AndroidSessions(private val app: Application) {
         saved: SavedLogin?,
         stage: (LoginStage) -> Unit,
         restoredImages: DecodedImageCache?,
-        authorize: (suspend (HttpClient, OidcNetworkRoutes) -> BrowserAuthorization)? = null,
+        authorize: (suspend (HttpClient) -> BrowserAuthorization)? = null,
     ): RunningSession {
         connection.validate()
         val owner = withContext(Dispatchers.IO) { loginStore.beginSession(saved) }
-        val oidcRoutes = OidcNetworkRoutes()
-        val transport = SessionHttpEngine {
-            // Refresh tokens are single-use: never replay a request inside OkHttp.
-            retryOnConnectionFailure(false)
-            dns(oidcRoutes)
-            followRedirects(false)
-            followSslRedirects(false)
-        }
+        val transport = SessionHttpEngine()
         val http = HttpClient(transport) {
             followRedirects = false
             install(HttpTimeout) {
@@ -217,11 +210,10 @@ internal class AndroidSessions(private val app: Application) {
             },
             consumeRefresh = { loginStore.consume(owner) },
             onExpired = ::expired,
-            readDiscovery = oidcRoutes::discover,
         )
         try {
             if (saved == null) {
-                auth.acceptBrowserLogin(connection, requireNotNull(authorize)(http, oidcRoutes))
+                auth.acceptBrowserLogin(connection, requireNotNull(authorize)(http))
             } else {
                 auth.restore(connection.issuer, connection.client, connection.resource, saved.refreshToken, stage)
             }
@@ -292,7 +284,7 @@ internal class AndroidSessions(private val app: Application) {
             // Registration creates a binding on first login. Only this operation may adopt a new one.
             attempt.identity = binding.identity()
             return RunningSession(
-                session, platform, lifetime, http, transport, connectivity, connection, oidcRoutes,
+                session, platform, lifetime, http, transport, connectivity, connection,
                 shapeReconnects, auth, e2ee, AndroidNotifications(app, session), push, phone,
             ).also {
                 try {
@@ -324,7 +316,6 @@ internal class RunningSession(
     private val transport: SessionHttpEngine,
     private val connectivity: ConnectivityManager,
     val connection: LoginConnection,
-    val routes: OidcNetworkRoutes,
     private val shapeReconnects: MutableStateFlow<Long>,
     val auth: DeviceAuth,
     private val e2ee: zoo.crypto.E2eeDeviceManager,

@@ -493,7 +493,7 @@ class MainActivity : ComponentActivity() {
         fun connected(running: RunningSession) {
             if (running.ended.isCompleted) return
             val connection = running.connection
-            screen.reauth = AndroidReauth(this, running.http, connection, ::launchAuthTab, running.routes::discover)
+            screen.reauth = AndroidReauth(this, running.http, connection, ::launchAuthTab)
             screen.passkey = runCatching { io.ktor.http.Url(connection.issuer) }.getOrNull()
                 ?.takeIf { it.protocol == io.ktor.http.URLProtocol.HTTPS && it.host.isNotBlank() }
                 ?.let { zoo.crypto.UnlockMethod.Passkey(AndroidPasskeys(this), it.host) }
@@ -717,8 +717,8 @@ class MainActivity : ComponentActivity() {
                     homeScroll.clear()
                     pendingDestination = null
                     canRestore = false
-                    connected(sessions.login(loginGeneration, connection, stage) { http, routes ->
-                        val browser = AndroidReauth(this@MainActivity, http, connection, ::launchAuthTab, routes::discover)
+                    connected(sessions.login(loginGeneration, connection, stage) { http ->
+                        val browser = AndroidReauth(this@MainActivity, http, connection, ::launchAuthTab)
                         screen.reauth = browser
                         try { browser.signIn(stage) } finally { if (screen.reauth === browser) screen.reauth = null }
                     })

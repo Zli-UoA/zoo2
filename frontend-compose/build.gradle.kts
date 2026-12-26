@@ -32,7 +32,8 @@ kotlin {
         }
         if (androidEnabled) named("androidMain") {
             dependencies {
-                implementation("io.ktor:ktor-client-okhttp:3.1.3"); implementation("com.squareup.okhttp3:okhttp:4.12.0")
+                implementation("io.ktor:ktor-client-okhttp:3.1.3"); implementation("com.squareup.okhttp3:okhttp:5.3.2")
+                implementation("com.squareup.okhttp3:okhttp-sse:5.3.2")
                 // zoo-crypto の UniFFI バインディング（#353）が使う。Android の各 ABI の libjnidispatch.so は aar に入っている。
                 implementation("net.java.dev.jna:jna:$jnaVersion@aar")
             }
