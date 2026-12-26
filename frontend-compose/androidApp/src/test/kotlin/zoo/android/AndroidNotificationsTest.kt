@@ -268,6 +268,40 @@ class AndroidNotificationsTest {
         }
     }
 
+    @Test @Config(sdk = [35])
+    fun pushOnlyInheritsReadActionsFromTheLiveSession() = runTest {
+        val store = PushBinding(org.robolectric.RuntimeEnvironment.getApplication())
+        val binding = store.bind("https://zoo.test", "me")
+        val channel = java.util.UUID.randomUUID().toString()
+        store.syncConversations(binding, mapOf(channel to ConversationKind.Channel))
+        val f = Fixture(backgroundScope)
+        fun push(): Notification {
+            showPushNotification(f.activity, mapOf(
+                "userId" to "me", "binding" to binding, "notificationType" to "channel_message",
+                "body" to "new", "tag" to "zoo-${java.util.UUID.randomUUID()}",
+                "url" to "/channels/$channel?message=${java.util.UUID.randomUUID()}",
+                "messageAt" to "1900000000000",
+            ))
+            return f.rows().single().notification
+        }
+        try {
+            f.notifications.update(listOf(row("first", channel)))
+            val original = f.rows().single()
+            val live = push()
+            assertEquals(2, live.conversationMessages().size)
+            assertEquals(original.notification.actions.first().actionIntent, live.actions.single().actionIntent)
+            // Process death leaves the original notification in System UI without running close().
+            f.notifications.close()
+            f.manager.notify(original.tag, 0, original.notification)
+            val cold = push()
+            assertEquals(2, cold.conversationMessages().size)
+            assertTrue(cold.actions.isNullOrEmpty())
+        } finally {
+            f.close()
+            store.forgetAll()
+        }
+    }
+
     @Test fun readCleanupLeavesTheIncomingCallRinging() = runTest {
         val f = Fixture(backgroundScope)
         try {

@@ -80,7 +80,7 @@ internal class AndroidNotifications(
     private val manager = context.getSystemService(NotificationManager::class.java)
     private val store = PushBinding(context)
     private val binding = store.identity().takeIf { it.server == app.config.apiBaseUrl && it.user == app.config.userId }?.binding
-    private val token = java.util.UUID.randomUUID().toString()
+    internal val token = java.util.UUID.randomUUID().toString()
     private val inbox = NotificationInbox()
 
     private fun Row.alreadyRead(): Boolean = rootAt()?.let {
@@ -387,7 +387,7 @@ internal class AndroidNotifications(
                 builder.conversation(context, binding, row, avatar, hidden)
             }
             try {
-                manager.notify(tag, 0, builder.build().withUnread(context, current, newPost))
+                manager.notify(tag, 0, builder.build().withUnread(context, current, newPost, token))
                 if (error == null && picture != null && pictureId != null) {
                     postedPictures[id] = PostedPicture(pictureId, app.attachmentLinks.accessVersion(pictureId))
                 } else {

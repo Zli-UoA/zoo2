@@ -12,10 +12,14 @@ import androidx.annotation.RequiresApi
 
 private const val DELIVERY = "zoo.delivery"
 private const val OPEN = "zoo.open"
+private const val READ_SESSION = "zoo.read.session"
 private const val READ = "zoo.read"
 private const val MAX_MESSAGES = 10
 
-internal fun Message.clearSessionAction() { extras.remove(READ) }
+internal fun Message.clearSessionAction() {
+    extras.remove(READ)
+    extras.remove(READ_SESSION)
+}
 
 internal val Message.noticeId: String get() = extras.getString(CONVERSATION_NOTICE).orEmpty()
 
@@ -28,7 +32,9 @@ internal fun Notification.conversationMessages(): List<Message> {
     return Message.getMessagesFromBundleArray(messages).filter { it.noticeId.isNotEmpty() }
 }
 
-internal fun Notification.withUnread(context: Context, previous: Notification?, newPost: Boolean = false): Notification {
+internal fun Notification.withUnread(
+    context: Context, previous: Notification?, newPost: Boolean = false, session: String? = null,
+): Notification {
     if (Build.VERSION.SDK_INT < 30) return this
     val id = extras.getString(CONVERSATION_NOTICE) ?: return this
     val style = Notification.Builder.recoverBuilder(context, this).style as? MessagingStyle ?: return this
@@ -38,6 +44,7 @@ internal fun Notification.withUnread(context: Context, previous: Notification?, 
         putString(DELIVERY, channelId)
         putParcelable(OPEN, contentIntent)
         putParcelable(READ, actions?.firstOrNull())
+        putString(READ_SESSION, session ?: this@withUnread.extras.getString(READ_SESSION))
         copyReceipt(this@withUnread.extras)
     }
     val messages = previous?.conversationMessages().orEmpty().associateByTo(linkedMapOf()) { it.noticeId }
@@ -74,8 +81,10 @@ private fun Notification.renderMessages(context: Context, messages: List<Message
     val original = builder.style as MessagingStyle
     val style = MessagingStyle(original.user).setGroupConversation(original.isGroupConversation)
         .setConversationTitle(original.conversationTitle)
+    val activeSession = AndroidNotifications.active?.token
     // Only the latest sender needs an avatar. Do not carry old images into a redacted update.
     timeline.forEach { message ->
+        if (activeSession == null || message.extras.getString(READ_SESSION) != activeSession) message.clearSessionAction()
         val sender = message.senderPerson
         if (message === latest || sender?.icon == null) style.addMessage(message)
         else style.addMessage(Message(message.text, message.timestamp, sender.toBuilder().setIcon(null).build())
@@ -89,10 +98,11 @@ private fun Notification.renderMessages(context: Context, messages: List<Message
     }
     val result = builder.setStyle(style).setOnlyAlertOnce(!alert)
         .setChannelId(highest.delivery()).build()
-    if (changed || result.actions.isNullOrEmpty()) {
+    if (changed || result.actions.isNullOrEmpty() || latest.extras.getString(READ_SESSION) == null) {
         val read = timeline.asReversed().firstNotNullOfOrNull { it.extras.getParcelable<Notification.Action>(READ) }
         result.actions = read?.let { arrayOf(it) }
     }
+    result.extras.putString(READ_SESSION, latest.extras.getString(READ_SESSION))
     result.extras.putString(CONVERSATION_NOTICE, latest.noticeId)
     result.extras.copyReceipt(latest.extras)
     if (changed) result.extras.remove(PUSH_RENDER)
