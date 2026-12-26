@@ -154,6 +154,31 @@ class ScreenTransitionTest {
     }
 
     @Test
+    fun secondBackDoesNotBringTheExitingThreadBackOnScreen() {
+        val root = TimelineItem("root", "Alice", "Hello", "12:00")
+        var screen by mutableStateOf<AndroidScreen>(AndroidScreen.Thread("Team", root, emptyList(), InputState()))
+        ui.setContent { AndroidScreens(screen, false, true, {}) { _, _ -> } }
+        val title = ui.onNodeWithText("スレッド", useUnmergedTree = true)
+        fun left() = title.fetchSemanticsNode().boundsInRoot.left
+        val origin = left()
+        ui.mainClock.autoAdvance = false
+        try {
+            ui.runOnIdle { androidx.compose.runtime.snapshots.Snapshot.withMutableSnapshot { screen = AndroidScreen.Conversation("team", "Team", "", listOf(root), InputState()) } }
+            ui.mainClock.advanceTimeBy(64)
+            val exiting = left()
+            assertTrue("$origin → $exiting", exiting > origin)
+            ui.runOnIdle { androidx.compose.runtime.snapshots.Snapshot.withMutableSnapshot { screen = AndroidScreen.Channels(emptyList()) } }
+            ui.mainClock.advanceTimeByFrame()
+            val remaining = ui.onAllNodesWithText("スレッド", useUnmergedTree = true).fetchSemanticsNodes()
+            assertTrue(remaining.all { it.boundsInRoot.left >= exiting || it.boundsInRoot.isEmpty })
+            ui.mainClock.advanceTimeBy(400)
+            title.assertDoesNotExist()
+        } finally {
+            ui.mainClock.autoAdvance = true
+        }
+    }
+
+    @Test
     @Config(qualifiers = "ja-rJP-w1024dp-h768dp-xhdpi")
     fun wideChatMovesOnlyTheDetailPane() {
         val channels = AndroidScreen.Channels(listOf(ChannelSection("参加中", listOf(ChannelItem("team", "一覧の行")))))

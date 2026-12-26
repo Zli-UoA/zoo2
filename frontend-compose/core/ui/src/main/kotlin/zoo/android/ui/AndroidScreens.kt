@@ -707,12 +707,14 @@ fun AndroidScreens(
                 val page = state.value
                 // フレームごとの読み取りは描画レイヤーだけ。戻り先の一覧と下部バーは固定する。
                 val layer = page.chatDepth()
+                // 連続して戻ると、先に退出し始めたスレッドもまだ画面上に残っている。
+                val release = remember(layer > to.chatDepth()) { released }
                 val motion = when {
                     !chat -> Modifier
-                    layer == maxOf(from.chatDepth(), to.chatDepth()) -> Modifier.graphicsLayer {
+                    layer >= maxOf(from.chatDepth(), to.chatDepth()) -> Modifier.graphicsLayer {
                         val distance = (layer - depth.value).coerceIn(0f, 1f)
-                        val start = released * BackMotion.travelFraction
-                        val end = if (released == 0f) direction.toFloat() else kotlin.math.sign(released)
+                        val start = release * BackMotion.travelFraction
+                        val end = if (release == 0f) direction.toFloat() else kotlin.math.sign(release)
                         translationX = size.width * (start + (end - start) * distance)
                     }
                     else -> Modifier.drawWithContent {
