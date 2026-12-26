@@ -43,7 +43,9 @@ internal data class NavigationTabs(
     fun toggle(page: TopPage, homeVisible: Boolean): NavigationTabs {
         if (page !in editable(homeVisible)) return this
         val updated = copy(hidden = if (page in hidden) hidden - page else hidden + page)
-        return updated.copy(start = updated.initial(homeVisible))
+        // 「ホームを表示」がオフの間も、ほかのタブの変更でホームの起動設定を失わない。
+        return if (page == start && page in updated.hidden) updated.copy(start = updated.initial(homeVisible))
+        else updated
     }
 
     companion object {

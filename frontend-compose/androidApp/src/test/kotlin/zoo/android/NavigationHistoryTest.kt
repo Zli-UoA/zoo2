@@ -19,6 +19,13 @@ class NavigationHistoryTest {
     }
 
     @Test
+    fun hidingTheFallbackWhileHomeIsDisabledKeepsHomeAsTheStartupTab() {
+        val tabs = NavigationTabs().toggle(TopPage.Channels, homeVisible = false)
+        assertEquals(TopPage.Search, tabs.initial(false))
+        assertEquals(TopPage.Home, tabs.initial(true))
+    }
+
+    @Test
     fun disablingHomeUsesTheFirstVisiblePageAndSettingsCannotBeHidden() {
         val tabs = NavigationTabs.restore("Search,Home,Settings,Search", setOf("Settings"), "Home")
         assertEquals(TopPage.Search, tabs.initial(false))
