@@ -209,13 +209,13 @@ class AndroidNotificationsTest {
         } finally { f.close() }
     }
 
-    @Test fun wideCustomReactionKeepsItsAspectRatioFromTheSessionCache() = runTest {
+    private suspend fun TestScope.cachedReactionIcon(width: Int, height: Int): Bitmap {
         val f = Fixture(backgroundScope)
         try {
             val base = f.app.config.apiBaseUrl
             val imageId = "a".repeat(64)
             val key = "apub:$imageId::party:"
-            f.image.complete(png(width = 512, height = 192))
+            f.image.complete(png(width, height))
             f.app.imageBitmap("$base/api/activitypub/emoji-images/$imageId")
             val tag = notificationTag("me", "wide")
             f.manager.notify(tag, 0, Notification.Builder(f.activity, "zoo.reactions")
@@ -226,13 +226,24 @@ class AndroidNotificationsTest {
             applyCachedReaction(f.activity, base, "me", tag, key, f.app)
 
             val icon = assertNotNull(f.rows().single().notification.getLargeIcon())
-            val bitmap = (icon.loadDrawable(f.activity) as android.graphics.drawable.BitmapDrawable).bitmap
-            assertEquals(128 to 128, bitmap.width to bitmap.height)
-            assertEquals(Color.TRANSPARENT, bitmap.getPixel(64, 39))
-            assertEquals(Color.GREEN, bitmap.getPixel(0, 40))
-            assertEquals(Color.GREEN, bitmap.getPixel(127, 87))
-            assertEquals(Color.TRANSPARENT, bitmap.getPixel(64, 88))
+            return (icon.loadDrawable(f.activity) as android.graphics.drawable.BitmapDrawable).bitmap
         } finally { f.close() }
+    }
+
+    @Test fun wideCustomReactionKeepsItsAspectRatioFromTheSessionCache() = runTest {
+        val bitmap = cachedReactionIcon(512, 192)
+        assertEquals(128 to 128, bitmap.width to bitmap.height)
+        assertEquals(Color.TRANSPARENT, bitmap.getPixel(64, 39))
+        assertEquals(Color.GREEN, bitmap.getPixel(0, 40))
+        assertEquals(Color.GREEN, bitmap.getPixel(127, 87))
+        assertEquals(Color.TRANSPARENT, bitmap.getPixel(64, 88))
+    }
+
+    @Test fun thinCustomReactionsKeepOneVisiblePixelAcrossTheShortEdge() = runTest {
+        val tall = cachedReactionIcon(8, 2048)
+        val wide = cachedReactionIcon(2048, 8)
+        assertEquals(1, (63..64).count { tall.getPixel(it, 64) == Color.GREEN })
+        assertEquals(1, (63..64).count { wide.getPixel(64, it) == Color.GREEN })
     }
 
     @Test fun sensitiveChannelHidesMediaEvenWhenTheNotificationOmitsTheFlag() = runTest {

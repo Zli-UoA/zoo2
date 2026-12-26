@@ -42,8 +42,10 @@ internal fun String.isCustomReaction() = startsWith(':') || startsWith("apub:")
 private fun customReactionIcon(source: Bitmap): Bitmap {
     val icon = Bitmap.createBitmap(128, 128, Bitmap.Config.ARGB_8888)
     val scale = 128f / maxOf(source.width, source.height)
-    val left = (128f - source.width * scale) / 2
-    val top = (128f - source.height * scale) / 2
+    val drawWidth = maxOf(1f, source.width * scale)
+    val drawHeight = maxOf(1f, source.height * scale)
+    val left = (128f - drawWidth) / 2
+    val top = (128f - drawHeight) / 2
     Canvas(icon).drawBitmap(source, null, RectF(left, top, 128f - left, 128f - top), Paint(Paint.FILTER_BITMAP_FLAG))
     return icon
 }
