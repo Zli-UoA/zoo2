@@ -131,12 +131,14 @@ internal fun StartupNavigation(
     /** 幅の広い画面でナビゲーションレールを出すか（接続先の設定では出さない）。 */
     allowRail: Boolean = true,
     homeHeader: CollapsingHeaderState? = null,
+    unreadNotificationCount: Int = 0,
     cachedLinkPreviews: Map<String, zoo.PreviewData?> = emptyMap(),
     restoreLinkPreview: (suspend (String) -> Unit)? = null,
     content: @Composable ColumnScope.(AndroidColors) -> Unit,
 ) {
     CompositionLocalProvider(
         LocalAndroidTranslation provides label,
+        LocalUnreadNotificationCount provides { unreadNotificationCount },
         LocalSavedLinkPreviews provides cachedLinkPreviews,
         LocalRestoreLinkPreview provides restoreLinkPreview,
     ) {
