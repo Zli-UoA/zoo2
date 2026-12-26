@@ -1916,7 +1916,7 @@ internal class ConnectedScreenState(
         val device = app.t("settings.scopeDevice")
         val account = app.t("settings.scopeAccount")
         fun page(title: String, vararg groups: SettingsGroup) =
-            AndroidScreen.SettingsDetail(app.t(title), groups.filter { it.entries.isNotEmpty() })
+            AndroidScreen.SettingsDetail(app.t(title), groups.filter { it.entries.isNotEmpty() }, settingsId = id)
         return when (id) {
             "account" -> page("settings.account",
                 SettingsGroup(account, buildList {
@@ -2053,11 +2053,11 @@ internal class ConnectedScreenState(
 
     fun settingsDetail(env: Environment, notificationOptions: List<SettingsEntry>): AndroidScreen {
         if (overlay == "navigation-tabs") return AndroidScreen.SettingsDetail(
-            app.t("androidTabs.title"), listOf(SettingsGroup(app.t("settings.scopeDevice"), emptyList())), editTabs = true,
+            app.t("androidTabs.title"), listOf(SettingsGroup(app.t("settings.scopeDevice"), emptyList())), editTabs = true, settingsId = overlay,
         )
         if (overlay == "call-audio") return AndroidScreen.SettingsDetail(
             app.t("call.audioProcessingTitle"), listOf(SettingsGroup(app.t("settings.scopeDevice"), emptyList())) + callAudioGroups(),
-            microphoneTest = if (phone.call == null) { colors -> MicrophoneTest(colors, phone::prepareMicTest) } else null,
+            settingsId = overlay, microphoneTest = if (phone.call == null) { colors -> MicrophoneTest(colors, phone::prepareMicTest) } else null,
         )
         val (title, entries) = when (overlay) {
             "theme" -> app.t("theme.title") to themeChoices()
@@ -2072,7 +2072,6 @@ internal class ConnectedScreenState(
             }
             "navigation-cache" -> app.t("androidNavigationCache.title") to buildList<SettingsEntry> {
                 add(SettingsEntry.Information("navigation-cache-info", app.t("androidNavigationCache.description") + " " + app.t("android.navigationCache.reloadHint")))
-                add(SettingsEntry.Destination("clear-navigation-cache", app.t("android.navigationCache.clear"), app.t("android.navigationCache.clearDetail")))
                 navigationCacheLimits.forEach { limit ->
                     add(SettingsEntry.Choice("navigation-cache:$limit", cacheLimitLabel(limit),
                         platform.navigationCacheLimit == limit))
@@ -2091,7 +2090,11 @@ internal class ConnectedScreenState(
             else -> app.t("notifications.title") to notificationOptions + SettingsEntry.Information("conversation-hint", app.t("notifications.settingsHint"))
         }
         val groupTitle = app.t(if (overlay == "search-engine") "settings.scopeAccount" else "settings.scopeDevice")
-        return AndroidScreen.SettingsDetail(title, listOf(SettingsGroup(groupTitle, entries)))
+        return AndroidScreen.SettingsDetail(title, buildList {
+            add(SettingsGroup(groupTitle, entries))
+            if (overlay == "navigation-cache") add(SettingsGroup(app.t("android.navigationCache.clearDetail") + " · " + groupTitle,
+                listOf(SettingsEntry.Action("clear-navigation-cache", app.t("android.navigationCache.clear"), UiIcon.Delete))))
+        }, settingsId = overlay)
     }
 
     /** 下部のナビゲーションやレールのタブへ移る（設定の子画面のレールからも使う）。 */

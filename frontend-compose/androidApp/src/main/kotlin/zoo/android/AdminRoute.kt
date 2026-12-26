@@ -5,10 +5,12 @@ import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.selection.toggleable
+import androidx.compose.material3.Checkbox
 import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.runtime.*
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.rotate
 import androidx.compose.ui.semantics.Role
 import kotlinx.serialization.json.*
 import zoo.*
@@ -82,7 +84,6 @@ internal fun AdminContent(model: AdminSettings, colors: AndroidColors, topics: T
                         if (data.rows().isEmpty()) item { Text(app.t("integrationStatus.empty"), color = colors.secondary) }
                         items(data.rows()) { integration -> IntegrationStatus(app, colors, integration) }
                     }
-                    else -> Unit
                 }
             }
         }
@@ -151,8 +152,11 @@ private fun DefaultChannels(model: AdminSettings, colors: AndroidColors, data: R
         LazyColumn(Modifier.weight(1f)) {
             items(channels, key = { it.text("id") }) { channel ->
                 val id = channel.text("id")
-                AdminToggle("#" + channel.text("channel_name"), id in selected, colors,
-                    !model.busy && (id in selected || selected.size < 100)) { selected = if (it) selected + id else selected - id }
+                val enabled = !model.busy && (id in selected || selected.size < 100)
+                LabeledRow("#" + channel.text("channel_name"), null, colors,
+                    Modifier.toggleable(id in selected, enabled = enabled, role = Role.Checkbox) {
+                        selected = if (it) selected + id else selected - id
+                    }) { Checkbox(id in selected, null, enabled = enabled) }
             }
         }
         FormActions(model, colors, selected != original, { selected = original }) {
@@ -180,10 +184,11 @@ private fun TopicEditor(model: AdminSettings, colors: AndroidColors, original: L
                 FlowRow {
                     for (offset in listOf(-1, 1)) {
                         val next = index + offset
-                        TextAction(app.t(if (offset < 0) "androidTabs.up" else "androidTabs.down", "title" to row.name),
-                            colors, !model.busy && next in rows.indices, TextActionStyle.Plain, icon = UiIcon.Format) {
-                            draft = rows.toMutableList().apply { add(next, removeAt(index)) }
-                        }
+                        UiIconButton(UiIcon.ExpandMore, app.t(if (offset < 0) "androidTabs.up" else "androidTabs.down",
+                            "title" to row.name), colors.foreground,
+                            { draft = rows.toMutableList().apply { add(next, removeAt(index)) } },
+                            enabled = !model.busy && next in rows.indices,
+                            modifier = if (offset < 0) Modifier.rotate(180f) else Modifier)
                     }
                     TextAction(app.t("themeTopics.remove"), colors, !model.busy, TextActionStyle.Plain, icon = UiIcon.Delete) {
                         draft = rows.toMutableList().apply { removeAt(index) }

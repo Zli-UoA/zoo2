@@ -896,7 +896,8 @@ internal fun ConnectedScreens(
             state.mediaPreview != null -> state.mediaPreview = null
             state.documentPreview != null -> state.documentPreview = null
             sipRoute && state.overlay == null -> {
-                navigation.navigate("/settings")
+                navigation.replace("/settings")
+                state.overlay = "call"
             }
             state.overlay == "edit-entry" -> state.finishEditing()
             state.overlay == "post" -> state.closePost()
@@ -1104,7 +1105,7 @@ internal fun ConnectedScreens(
             val syncedMembers by session.repo.members.synchronizedRows.collectAsState()
             val channelRows = syncedChannels ?: channels
             val memberRows = syncedMembers ?: memberships
-            val postChannels = remember(channelRows, memberRows, session) {
+            val postChannels = remember(channelRows, memberRows, session, session.canAdminister) {
                 homePostChannels(channelRows, memberRows, session.config.userId, session.canAdminister)
             }
             val channelPending = state.postChannelPending(postChannels, syncedChannels != null && syncedMembers != null)
@@ -1943,7 +1944,7 @@ private fun ConnectedZap(session: Session, env: Environment, zap: ZapPresentatio
     if (zap.visible) SessionTranslation(session) {
         key(zapLaunch?.requestId) {
             val displayName = usersById[session.config.userId]?.let(::author).orEmpty()
-            val shareChannels = remember(channels, memberships, session) {
+            val shareChannels = remember(channels, memberships, session, session.canAdminister) {
                 val joined = memberships.filter { it.text("user_id") == session.config.userId }
                     .mapTo(mutableSetOf()) { it.text("channel_id") }
                 channels.filter {

@@ -32,7 +32,7 @@ internal class ThemeTopicRegistry(
         failed.value = folders.registry.refresh(api, ::publish) == null
     }
 
-    suspend fun save(body: JsonElement) {
+    suspend fun save(body: JsonElement) = scope.async(start = CoroutineStart.UNDISPATCHED) {
         check(!saving.value)
         saving.value = true
         try {
@@ -45,7 +45,7 @@ internal class ThemeTopicRegistry(
         } finally {
             saving.value = false
         }
-    }
+    }.await()
 
     suspend fun observe(transient: MutableState<TopicRegistry?>) {
         windows.add(transient)

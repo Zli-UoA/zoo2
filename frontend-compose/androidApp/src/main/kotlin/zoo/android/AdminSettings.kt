@@ -40,7 +40,7 @@ internal class AdminSettings(
     private val registry: ThemeTopicRegistry,
     private val scope: CoroutineScope,
 ) {
-    val resource = when (page) {
+    private val resource = when (page) {
         AdminPage.Defaults -> AdminRead.Defaults
         AdminPage.Timeline -> AdminRead.Timeline
         AdminPage.Posting -> AdminRead.Posting
@@ -89,7 +89,8 @@ internal class AdminSettings(
         } catch (cancelled: CancellationException) {
             throw cancelled
         } catch (_: Exception) {
-            failure = "common.writeError"
+            failure = "apps.actionError"
+            if (resource != null) app.refreshAdmins()
         } finally {
             loading = false
         }
@@ -150,6 +151,8 @@ internal class AdminSettings(
             obj("revision" to selected.getValue("revision").jsonPrimitive.long)
         } else null
         app.api.request("$path/actions/$action", "POST", body)
+        // 再取得の前に、承認済みのリビジョンをもう一度操作できないようにする。
+        data = null
         refresh()
     }
 }

@@ -46,5 +46,5 @@ fun settingsIndex(admin: Boolean, encryption: Boolean, hidden: SettingsGroup, t:
 fun adminIndex(homeVisible: Boolean, t: (String) -> String) = AndroidScreen.SettingsDetail(
     t("settings.administration"), listOf(SettingsGroup(t("settings.scopeWorkspace"), AdminPage.entries
         .filter { homeVisible || it != AdminPage.Timeline }
-        .map { SettingsEntry.Destination(it.id, it.title(t)) })),
+        .map { SettingsEntry.Destination(it.id, it.title(t)) })), settingsId = "admin",
 )

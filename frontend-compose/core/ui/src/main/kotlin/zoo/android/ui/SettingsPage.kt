@@ -23,7 +23,7 @@ sealed interface SettingsEntry {
     val id: String
     val title: String
 
-    data class Action(override val id: String, override val title: String) : SettingsEntry
+    data class Action(override val id: String, override val title: String, val icon: UiIcon = UiIcon.Close) : SettingsEntry
     data class Destination(override val id: String, override val title: String, val value: String? = null) : SettingsEntry
     data class Choice(override val id: String, override val title: String, val selected: Boolean, val description: String? = null) : SettingsEntry
     data class Information(override val id: String, override val title: String) : SettingsEntry
@@ -70,7 +70,7 @@ internal fun SettingsGroupColumn(
         for (entry in group.entries) {
             if (entry is SettingsEntry.Action) {
                 TextAction(entry.title, colors, style = TextActionStyle.Destructive,
-                    modifier = Modifier.align(Alignment.CenterHorizontally), icon = UiIcon.Close) { open(entry.id) }
+                    modifier = Modifier.align(Alignment.CenterHorizontally), icon = entry.icon) { open(entry.id) }
                 continue
             }
             val action = when (entry) {

@@ -185,7 +185,7 @@ internal fun SipRoute(app: Session, controller: PhoneController, users: List<Row
                 FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                     TextAction(app.t(if (editable) "sip.save" else "sip.saving"), colors,
                         editable && editor.valid(editingId != null), icon = UiIcon.Save) {
-                        controller.save(editingId, editor.body()) { draft = null }
+                        if (!editor.shared || app.canAdminister) controller.save(editingId, editor.body()) { draft = null }
                     }
                     TextAction(app.t("sip.cancel"), colors, editable, TextActionStyle.Neutral) {
                         editor.password = ""
@@ -202,13 +202,14 @@ internal fun SipRoute(app: Session, controller: PhoneController, users: List<Row
                 title = { Text(app.t("sip.deleteTitle")) },
                 text = {
                     Column {
+                        Text(line.text("name"))
                         Text(app.t("sip.deleteHelp"))
                         if (controller.writeError) SipError(app.t("sip.writeError"))
                     }
                 },
                 confirmButton = {
                     DialogAction(app.t("sip.delete"), UiIcon.Delete, enabled = !controller.writing) {
-                        controller.remove(line.text("id")) { deleting = null }
+                        if (!line.flag("shared") || app.canAdminister) controller.remove(line.text("id")) { deleting = null }
                     }
                 },
                 dismissButton = {
