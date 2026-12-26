@@ -1220,7 +1220,7 @@ internal class ConnectedScreenState(
         postRevision++
         mediaPreview = null
         home.remove(id)
-        feedBackStack.removeAll { it is FeedOrigin.Post && it.id == id }
+        updateFeedHistory { item -> item.takeUnless { it is FeedOrigin.Post && it.id == id } }
         profileTimeline?.remove(id)
         postDetail = postDetail.mapNotNull { it.withoutUnavailableHomePost(id) }
     }
@@ -1359,7 +1359,7 @@ internal class ConnectedScreenState(
         catch (failure: Exception) {
             if (failure is ApiException && failure.status in setOf(403, 404)) {
                 followStates.remove(id)
-                feedBackStack.removeAll { it is FeedOrigin.Profile && it.account.text("id") == id }
+                updateFeedHistory { item -> item.takeUnless { it is FeedOrigin.Profile && it.account.text("id") == id } }
                 if (isCurrent()) {
                     profile = obj()
                     profileTimeline?.discardWindow()
@@ -1970,7 +1970,7 @@ internal class ConnectedScreenState(
         if (overlay in setOf("post", "profile", "people", "new-post", "public-profile") || (overlay == "edit-entry" && editingPost)) {
             overlay = null
         }
-        feedBackStack.clear()
+        updateFeedHistory { null }
     }
 
     fun dispatch(action: AndroidUiAction, screen: AndroidScreen, channel: Row?, rows: List<Row>, callPeerId: String?, callPeerName: String?, enableNotifications: () -> Unit) {
@@ -3001,10 +3001,16 @@ internal class ConnectedScreenState(
     }
 
     private fun updateSavedPost(id: String, update: (FeedOrigin.Post) -> FeedOrigin.Post) {
-        for (index in feedBackStack.indices) {
-            val saved = feedBackStack[index]
-            if (saved is FeedOrigin.Post && saved.id == id) feedBackStack[index] = update(saved)
+        updateFeedHistory { saved ->
+            if (saved is FeedOrigin.Post && saved.id == id) update(saved) else saved
         }
+    }
+
+    private fun updateFeedHistory(transform: (FeedOrigin) -> FeedOrigin?) {
+        val updated = feedBackStack.mapNotNull(transform)
+        feedBackStack.clear()
+        feedBackStack.addAll(updated)
+        navigation.updateSavedFeeds(transform)
     }
 
     fun openHashtag(id: String) {

@@ -87,6 +87,19 @@ internal class NavigationHistory(initialPath: String = "/home", val conversation
         entries[entries.lastIndex] = target.copy(origin = from)
     }
 
+    /** 退避した投稿やプロフィールにも、表示中の履歴と同じ送信結果・削除を反映する。 */
+    fun updateSavedFeeds(transform: (ConnectedScreenState.FeedOrigin) -> ConnectedScreenState.FeedOrigin?) {
+        for (index in entries.indices) {
+            val entry = entries[index]
+            val origin = entry.origin ?: continue
+            if (origin.feed.isEmpty()) continue
+            val feed = origin.feed.mapNotNull(transform)
+            if (feed != origin.feed) {
+                entries[index] = entry.copy(origin = origin.copy(feed = feed, overlay = origin.overlay.takeIf { feed.isNotEmpty() }))
+            }
+        }
+    }
+
     fun replace(path: String): Entry {
         if (conversation != null && channelIdFromPath(path) != conversation) return current
         changePath(path)

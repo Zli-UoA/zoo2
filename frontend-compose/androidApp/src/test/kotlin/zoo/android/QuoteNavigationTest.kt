@@ -4,6 +4,11 @@ import android.app.Activity
 import android.content.Intent
 import io.ktor.client.HttpClient
 import io.ktor.client.engine.mock.MockEngine
+import io.ktor.client.engine.mock.MockEngineConfig
+import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.test.StandardTestDispatcher
+import kotlinx.coroutines.test.runCurrent
+import zoo.android.ui.InputTool
 import io.ktor.client.engine.mock.respond
 import io.ktor.http.HttpHeaders
 import io.ktor.http.HttpStatusCode
@@ -37,6 +42,53 @@ import zoo.android.ui.InputState
 @RunWith(RobolectricTestRunner::class)
 @Config(sdk = [35])
 class QuoteNavigationTest {
+    @OptIn(kotlinx.coroutines.ExperimentalCoroutinesApi::class)
+    @Test
+    fun replyCompletedInAChannelIsNotRestoredAsADraft() = runTest {
+        val sent = CompletableDeferred<Unit>()
+        val http = HttpClient(MockEngine(MockEngineConfig().apply {
+            dispatcher = StandardTestDispatcher(testScheduler)
+            addHandler { request ->
+                if (request.url.encodedPath != "/api/home" || request.method.value != "POST") awaitCancellation()
+                sent.await()
+                respond("{}", headers = headersOf(HttpHeaders.ContentType, "application/json"))
+            }
+        }))
+        val activity = Robolectric.buildActivity(Activity::class.java).setup().get()
+        val config = zoo.Config("https://zoo.test", "/api/shapes", "me", false)
+        val platform = testAndroidPlatform(activity, http, config)
+        val transport = object : Platform by platform {
+            override suspend fun headers() = emptyMap<String, String>()
+        }
+        val session = Session(Repository(config, transport, http, backgroundScope, synchronize = false), backgroundScope, platform.env)
+        val phone = AndroidPhoneHost(activity, session, http) {}
+        val state = ConnectedScreenState(session, platform, phone.controller)
+        try {
+            state.restorePostSettings()
+            session.cacheHomeDetail("post:A", listOf(obj("id" to "A", "visibility" to "local", "content" to "#dev")))
+            state.dispatch(AndroidUiAction.OpenPost("A"), AndroidScreen.Home(emptyList()), null, emptyList(), null, null) {}
+            state.replyDraft = "reply A"
+            val screen = AndroidScreen.Post(state.postDetailEntries(emptyMap()).single(), emptyList(), InputState())
+            state.dispatch(AndroidUiAction.UseInputTool(InputTool.Send), screen, null, emptyList(), null, null) {}
+            runCurrent()
+            assertTrue(state.saving)
+            state.openHashtag("dev")
+            sent.complete(Unit)
+            runCurrent()
+            assertFalse(state.saving)
+            state.backInHistory()
+            assertEquals("A", state.openedPostId)
+            assertEquals("", state.replyDraft)
+            assertNotNull(state.replyLastSend)
+        } finally {
+            state.close()
+            phone.close()
+            session.close()
+            http.close()
+            activity.finish()
+        }
+    }
+
     @Test
     fun returningThroughAChannelRestoresTheFirstPostAndItsReply() = runTest {
         val activity = Robolectric.buildActivity(Activity::class.java).setup().get()
@@ -65,6 +117,12 @@ class QuoteNavigationTest {
             assertEquals("body A", state.postDetail.single().text("content"))
             assertEquals("reply A", state.replyDraft)
             state.closePost()
+            assertNull(state.overlay)
+
+            open("A")
+            state.openHashtag("dev")
+            state.closeHomeScreens()
+            state.backInHistory()
             assertNull(state.overlay)
         } finally {
             state.close()
