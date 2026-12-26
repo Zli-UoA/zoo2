@@ -101,6 +101,7 @@ object SettingsDesign {
     val categoryHeight = 64.dp
     val iconBadge = 40.dp
     val maxWidth = 680.dp
+    internal val reorderScrollStep = 12.dp
 
     private val outerCorner = 24.dp
     private val innerCorner = 4.dp

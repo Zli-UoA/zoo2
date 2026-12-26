@@ -28,14 +28,13 @@ data class NavigationTabs(
     }
 
     fun move(page: TopPage, offset: Int): NavigationTabs {
-        val pages = order
-        if (page !in pages) return this
-        val other = pages.getOrNull(pages.indexOf(page) + offset) ?: return this
-        return copy(order = order.map { when (it) {
-            page -> other
-            other -> page
-            else -> it
-        } })
+        val index = order.indexOf(page)
+        val destination = index + offset
+        if (index < 0 || destination !in order.indices || destination == index) return this
+        return copy(order = order.toMutableList().apply {
+            removeAt(index)
+            add(destination, page)
+        })
     }
 
     fun toggle(page: TopPage): NavigationTabs {

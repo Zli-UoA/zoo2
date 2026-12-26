@@ -8,6 +8,7 @@ import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
+import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.input.InputMode
 import androidx.compose.ui.input.key.Key
 import androidx.compose.ui.platform.LocalDensity
@@ -86,6 +87,7 @@ class HomeVisibilityTest {
     @Config(qualifiers = "ja-rJP-w1024dp-h768dp-xhdpi")
     fun customizeRail() = customizeTabs(rail = true)
 
+    @OptIn(ExperimentalTestApi::class)
     @Test
     fun movingATabKeepsTheSameFocusedControl() {
         var tabs by mutableStateOf(NavigationTabs())
@@ -98,15 +100,86 @@ class HomeVisibilityTest {
                     false, true, dispatch = { if (it is AndroidUiAction.SaveTabs) tabs = it.tabs }, language = "ja") { _, _ -> }
             }
         }
-        val down = ui.onNodeWithContentDescription("チャンネル を下へ移動")
+        val handle = ui.onNodeWithContentDescription("チャンネル の並べ替え")
         ui.runOnIdle { requestKeyboardMode() }
-        down.performSemanticsAction(SemanticsActions.RequestFocus).assertIsFocused()
-        val before = down.fetchSemanticsNode()
+        handle.performSemanticsAction(SemanticsActions.RequestFocus).assertIsFocused()
+        val before = handle.fetchSemanticsNode()
         val previousTop = before.positionInRoot.y
-        down.performKeyInput { pressKey(Key.Enter) }.assertIsFocused()
-        val after = down.fetchSemanticsNode()
+        handle.performKeyInput { pressKey(Key.DirectionDown) }.assertIsFocused()
+        val after = handle.fetchSemanticsNode()
         assertEquals(before.id, after.id)
         check(after.positionInRoot.y > previousTop)
+        handle.performCustomAccessibilityActionWithLabel("チャンネル を上へ移動").assertIsFocused()
+        assertEquals(previousTop, handle.fetchSemanticsNode().positionInRoot.y)
+    }
+
+    @Test
+    fun theLabelAndSwitchScrollWhileACancelledHandleDragKeepsTheOrder() {
+        val updates = mutableListOf<NavigationTabs>()
+        ui.setContent {
+            AndroidScreens(AndroidScreen.SettingsDetail("下部ナビゲーション", emptyList(), editTabs = true),
+                false, true, dispatch = { if (it is AndroidUiAction.SaveTabs) updates += it.tabs },
+                language = "ja") { _, _ -> }
+        }
+        val root = ui.onRoot()
+        val handle = ui.onNodeWithContentDescription("チャンネル の並べ替え")
+        val initialY = handle.fetchSemanticsNode().positionInRoot.y
+        val label = ui.onNode(hasText("チャンネル") and !isSelectable()).fetchSemanticsNode().boundsInRoot.center
+        root.performTouchInput { swipe(label, label - Offset(0f, 100f)) }
+        check(handle.fetchSemanticsNode().positionInRoot.y < initialY)
+        val switch = ui.onNodeWithContentDescription("チャンネル").assertIsOn()
+        val switchCenter = switch.fetchSemanticsNode().boundsInRoot.center
+        root.performTouchInput { swipe(switchCenter, switchCenter - Offset(0f, 80f)) }
+        switch.assertIsOn()
+        ui.runOnIdle { assertEquals(emptyList<NavigationTabs>(), updates) }
+
+        val first = ui.onNodeWithContentDescription("ホーム の並べ替え").performScrollTo()
+        val start = first.fetchSemanticsNode().boundsInRoot.center
+        val end = handle.fetchSemanticsNode().boundsInRoot.center + Offset(0f, 24f)
+        root.performTouchInput {
+            down(start)
+            moveTo(start + Offset(0f, 32f))
+            moveTo(end)
+            cancel()
+        }
+        check(first.fetchSemanticsNode().positionInRoot.y < handle.fetchSemanticsNode().positionInRoot.y)
+        ui.runOnIdle { assertEquals(emptyList<NavigationTabs>(), updates) }
+    }
+
+    @Test
+    @Config(qualifiers = "ja-rJP-w320dp-h500dp-xhdpi")
+    fun draggingNearTheBottomCanMoveATabPastRowsBelowTheViewport() {
+        var tabs by mutableStateOf(NavigationTabs())
+        ui.setContent {
+            CompositionLocalProvider(
+                LocalNavigationTabs provides tabs,
+                LocalDensity provides Density(LocalDensity.current.density, 1.8f),
+            ) {
+                AndroidScreens(AndroidScreen.SettingsDetail("下部ナビゲーション", emptyList(), editTabs = true),
+                    false, true, dispatch = { if (it is AndroidUiAction.SaveTabs) tabs = it.tabs },
+                    language = "ja") { _, _ -> }
+            }
+        }
+        val root = ui.onRoot()
+        val home = ui.onNodeWithContentDescription("ホーム の並べ替え")
+        ui.onNodeWithContentDescription("Bubble の並べ替え").assertIsNotDisplayed()
+        val start = home.fetchSemanticsNode().boundsInRoot.center
+        ui.mainClock.autoAdvance = false
+        try {
+            root.performTouchInput {
+                down(start)
+                moveTo(Offset(start.x, height - 24f))
+            }
+            repeat(25) {
+                ui.mainClock.advanceTimeByFrame()
+                ui.waitForIdle()
+            }
+            assertEquals(TopPage.Home, tabs.order.first())
+            root.performTouchInput { up() }
+        } finally {
+            ui.mainClock.autoAdvance = true
+        }
+        ui.runOnIdle { assertEquals(TopPage.Home, tabs.order.last()) }
     }
 
     @Test
@@ -119,8 +192,12 @@ class HomeVisibilityTest {
 
     private fun checkNavigationEditorLayout(fontScale: Float, rail: Boolean) {
         val title = "下部ナビゲーションの表示順序"
+        val longLabel = "参加中のチャンネルとダイレクトメッセージ"
         ui.setContent {
-            CompositionLocalProvider(LocalDensity provides Density(LocalDensity.current.density, fontScale)) {
+            CompositionLocalProvider(
+                LocalDensity provides Density(LocalDensity.current.density, fontScale),
+                LocalAndroidTranslation provides { key, _ -> if (key == "channels.title") longLabel else key },
+            ) {
                 AndroidScreens(AndroidScreen.SettingsDetail(title, emptyList(), editTabs = true, scopeNote = "この端末"),
                     dark = rail, foreground = true, dispatch = {}, language = "ja") { _, _ -> }
             }
@@ -134,13 +211,18 @@ class HomeVisibilityTest {
         }
         if (!rail) check(layouts.single().lineCount == 2)
 
-        val label = ui.onNode(hasText("チャンネル") and !isSelectable())
-        val bounds = listOf("チャンネル を上へ移動", "チャンネル を下へ移動", "チャンネル").map {
+        val label = ui.onNode(hasText(longLabel) and !isSelectable())
+        val rowLayouts = mutableListOf<TextLayoutResult>()
+        label.assertIsDisplayed().performSemanticsAction(SemanticsActions.GetTextLayoutResult) { it(rowLayouts) }
+        if (!rail) check(rowLayouts.single().lineCount > 1)
+        check(rowLayouts.single().let { it.getLineEnd(it.lineCount - 1) == longLabel.length })
+        val bounds = listOf("$longLabel の並べ替え", longLabel).map {
             ui.onNodeWithContentDescription(it).assertIsDisplayed()
                 .assertWidthIsAtLeast(48.dp).assertHeightIsAtLeast(48.dp).fetchSemanticsNode().boundsInRoot
         }
-        check(label.fetchSemanticsNode().boundsInRoot.right <= bounds.first().left)
-        check(bounds.zipWithNext().all { (left, right) -> left.right <= right.left }) { bounds }
+        val labelBounds = label.fetchSemanticsNode().boundsInRoot
+        check(bounds.first().right <= labelBounds.left && labelBounds.right <= bounds.last().left)
+        ui.onNodeWithContentDescription("設定 の並べ替え").assertDoesNotExist()
         if (rail) ui.onNodeWithTag("navigation-rail").assertIsDisplayed()
         else ui.onNodeWithTag("navigation-rail").assertDoesNotExist()
     }
@@ -186,14 +268,24 @@ class HomeVisibilityTest {
                 }, language = "ja") { _, _ -> }
             }
         }
-        ui.onNodeWithContentDescription("チャンネル を上へ移動").performClick()
+        val channelsHandle = ui.onNodeWithContentDescription("チャンネル の並べ替え")
+        val homeHandle = ui.onNodeWithContentDescription("ホーム の並べ替え")
+        val start = channelsHandle.fetchSemanticsNode().boundsInRoot.center
+        val end = homeHandle.fetchSemanticsNode().boundsInRoot.center - Offset(0f, 24f)
+        val root = ui.onRoot()
+        root.performTouchInput { click(start) }
+        ui.runOnIdle { assertEquals(TopPage.Home, tabs.order.first()) }
+        root.performTouchInput { swipe(start, end) }
+        ui.runOnIdle { assertEquals(TopPage.Channels, tabs.order.first()) }
         ui.onNodeWithContentDescription("Bubble").performClick()
         ui.onNodeWithText("起動時に開くタブ").performScrollTo()
         val radio = SemanticsMatcher.expectValue(SemanticsProperties.Role, Role.RadioButton)
         ui.onNode(hasText("ホーム") and radio and isSelected()).assertExists()
         ui.onNode(hasText("検索") and radio and isNotSelected()).performScrollTo().performClick()
         ui.runOnIdle { assertEquals(TopPage.Search, tabs.initial()) }
-        ui.onNodeWithContentDescription("チャンネル を上へ移動").performScrollTo().assertIsNotEnabled()
+        channelsHandle.performScrollTo()
+        assertEquals(listOf("チャンネル を下へ移動"),
+            channelsHandle.fetchSemanticsNode().config[SemanticsActions.CustomActions].map { it.label })
         for (theme in listOf("light", "dark")) {
             ui.runOnIdle { dark = theme == "dark" }
             capture("navigation-$layout-editor-$theme")

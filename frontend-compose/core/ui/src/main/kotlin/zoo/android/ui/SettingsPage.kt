@@ -1,5 +1,6 @@
 package zoo.android.ui
 
+import androidx.compose.foundation.ScrollState
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.*
@@ -21,7 +22,10 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.geometry.Rect
 import androidx.compose.ui.input.nestedscroll.nestedScroll
+import androidx.compose.ui.layout.boundsInRoot
+import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.heading
 import androidx.compose.ui.semantics.semantics
@@ -56,11 +60,15 @@ fun SettingsPage(
     title: String = androidLabel("settings.navTitle", "設定"),
     onBack: (() -> Unit)? = null,
     scopeNote: String? = null,
-    sessionActions: (@Composable () -> Unit)? = null,
+    sessionActions: (@Composable (ScrollState, Rect?) -> Unit)? = null,
 ) {
     SettingsFrame(title, colors, onBack) {
+        val scroll = rememberScrollState()
+        var viewport by remember { mutableStateOf<Rect?>(null) }
         Column(
-            Modifier.fillMaxSize().verticalScroll(rememberScrollState())
+            Modifier.fillMaxSize()
+                .then(if (sessionActions == null) Modifier else Modifier.onGloballyPositioned { viewport = it.boundsInRoot() })
+                .verticalScroll(scroll)
                 .padding(SettingsDesign.inset),
             horizontalAlignment = Alignment.CenterHorizontally,
         ) {
@@ -71,7 +79,7 @@ fun SettingsPage(
                 }
                 Column(verticalArrangement = Arrangement.spacedBy(SettingsDesign.sectionGap)) {
                     for (group in groups) key(group.title) { SettingsGroupColumn(group, colors, open, toggle) }
-                    sessionActions?.invoke()
+                    sessionActions?.invoke(scroll, viewport)
                 }
             }
         }

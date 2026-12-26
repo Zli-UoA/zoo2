@@ -63,6 +63,7 @@ object AndroidControlSize {
 // Google Material Design Icons (Outlined, 24px), Apache-2.0.
 // Source and license are bundled in assets/licenses/material-design-icons.txt.
 enum class UiIcon(val pathData: String, val outlined: Boolean = false) {
+    DragIndicator("M11 18a2 2 0 1 1-4 0 2 2 0 0 1 4 0zm-2-8a2 2 0 1 0 0 4 2 2 0 0 0 0-4zm0-6a2 2 0 1 0 0 4 2 2 0 0 0 0-4zm6 4a2 2 0 1 0 0-4 2 2 0 0 0 0 4zm0 2a2 2 0 1 0 0 4 2 2 0 0 0 0-4zm0 6a2 2 0 1 0 0 4 2 2 0 0 0 0-4z"),
     Display("M4 4h16a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2h-5v2h3v2H6v-2h3v-2H4a2 2 0 0 1-2-2V6a2 2 0 0 1 2-2zm0 2v8h16V6H4z"),
     Smartphone("M17 1H7c-1.1 0-2 .9-2 2v18c0 1.1.9 2 2 2h10c1.1 0 2-.9 2-2V3c0-1.1-.9-2-2-2zm0 20H7V3h10v18zm-6-3h2v2h-2z"),
     Science("M19.8 18.4 15 12V5h1V3H8v2h1v7l-4.8 6.4C3.2 19.7 4.1 21 5.8 21h12.4c1.7 0 2.6-1.3 1.6-2.6zM11 12.7V5h2v7.7l3.2 4.3H7.8l3.2-4.3zM6.3 19l.4-.5h10.6l.4.5H6.3z"),

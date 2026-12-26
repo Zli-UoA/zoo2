@@ -261,7 +261,7 @@ internal fun SignInRoute(
                 SettingsPage(listOf(hidden).filter { it.entries.isNotEmpty() }, colors,
                     open = { tabs.shortcut(it)?.let(selectPage) },
                     toggle = { _, _ -> },
-                    sessionActions = sessionActions)
+                    sessionActions = sessionActions?.let { actions -> { _, _ -> actions() } })
             } else {
                 val posts = remember(startupHome, startupAccount, cachedChannels, language, savedHomeDisplay) {
                     val account = startupAccount
