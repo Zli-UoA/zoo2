@@ -1,7 +1,11 @@
 package zoo.android
 
 import java.nio.charset.Charset
-import org.jsoup.Jsoup
+import org.jsoup.nodes.Document
+import org.jsoup.nodes.Element
+import org.jsoup.nodes.Node
+import org.jsoup.parser.Parser
+import org.jsoup.parser.StreamParser
 import org.jsoup.safety.Cleaner
 import org.jsoup.safety.Safelist
 
@@ -51,11 +55,61 @@ private val staticHtml = Safelist.relaxed()
         "figcaption", "details", "summary", "mark", "time", "ruby", "rp", "rt", "del", "ins", "s", "kbd", "small")
     .addAttributes(":all", "id", "class", "style", "lang", "dir", "title", "hidden")
 
+// 未閉鎖の書式タグを jsoup が段落ごとに再構築すると、短い入力でも属性が何度も複製される。
+private class DomBudget {
+    private var nodes = 25_000
+    private var attributes = 25_000
+    private var characters = MaxHtmlCharacters
+
+    fun count(node: Node) {
+        require(--nodes >= 0) { "Too many HTML nodes" }
+        if (node !is Element || node.attributesSize() == 0) return
+        attributes -= node.attributesSize()
+        require(attributes >= 0) { "Too many HTML attributes" }
+        for (attribute in node.attributes()) {
+            characters -= attribute.key.length + attribute.value.length
+            require(characters >= 0) { "HTML attributes too large" }
+        }
+    }
+}
+
+private fun parseBounded(source: String): Document =
+    StreamParser(Parser.htmlParser()).parse(source, "").use { parser ->
+        // 要素が閉じるたびに調べ、巨大なツリーを最後まで組み立てない。
+        val elements = DomBudget()
+        for (element in parser) elements.count(element)
+        // 補正後のツリーでは、テキストやコメントなどの非要素ノードも数える。
+        val tree = DomBudget()
+        parser.document().also { doc -> doc.traverse { node, _ -> tree.count(node) } }
+    }
+
+// エスケープや閉じタグの補完で増えた分も、Base64 変換前に CSP 込みで 100 万文字までに抑える。
+private class HtmlOutput : Appendable {
+    private val buffer = StringBuilder()
+
+    override fun append(value: CharSequence?): Appendable {
+        val text = value ?: "null"
+        return append(text, 0, text.length)
+    }
+
+    override fun append(value: CharSequence?, start: Int, end: Int): Appendable = apply {
+        require(end - start <= 1_000_000 - buffer.length) { "Rendered HTML too large" }
+        buffer.append(value, start, end)
+    }
+
+    override fun append(value: Char): Appendable = apply {
+        require(buffer.length < 1_000_000) { "Rendered HTML too large" }
+        buffer.append(value)
+    }
+
+    override fun toString() = buffer.toString()
+}
+
 internal fun htmlDocument(bytes: ByteArray, type: String): HtmlDocument {
     require(bytes.size <= MaxHtmlBytes)
     val source = String(bytes, bytes.htmlCharset(type)).removePrefix("\uFEFF")
     require(source.length <= MaxHtmlCharacters)
-    val parsed = Jsoup.parse(source)
+    val parsed = parseBounded(source)
     parsed.select("script, iframe, object, embed, noscript, svg, math").remove()
     parsed.select("template[shadowrootmode]").unwrap()
     parsed.select("template").remove()
@@ -70,5 +124,5 @@ internal fun htmlDocument(bytes: ByteArray, type: String): HtmlDocument {
         }
     }
     val policy = """<!doctype html><meta http-equiv="Content-Security-Policy" content="$HtmlCsp">"""
-    return HtmlDocument(source, policy + clean.outerHtml())
+    return HtmlDocument(source, clean.html(HtmlOutput().append(policy)).toString())
 }

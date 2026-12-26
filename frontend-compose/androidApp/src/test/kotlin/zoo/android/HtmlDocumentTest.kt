@@ -35,6 +35,17 @@ class HtmlDocumentTest {
         assertContains(doc.select("style").html(), "color:red")
     }
 
+    @Test fun rejectsFormattingAttributesReconstructedAcrossParagraphs() {
+        val source = "<p><b title='${"x".repeat(100_000)}'>text" + "<p>more".repeat(10_000)
+        assertFailsWith<IllegalArgumentException> { htmlDocument(source.encodeToByteArray(), "") }
+    }
+
+    @Test fun boundsNodesAndEscapedOutputIndependentlyOfInputLength() {
+        assertFailsWith<IllegalArgumentException> { htmlDocument("<br>".repeat(25_001).encodeToByteArray(), "") }
+        // 1 ノードでも & は &amp; に展開される。
+        assertFailsWith<IllegalArgumentException> { htmlDocument("&".repeat(210_000).encodeToByteArray(), "") }
+    }
+
     @Test fun enforcesByteAndDecodedTextLimits() {
         val max = "あ".repeat(500_000)
         assertEquals(max, htmlDocument(max.encodeToByteArray(), "").source)
