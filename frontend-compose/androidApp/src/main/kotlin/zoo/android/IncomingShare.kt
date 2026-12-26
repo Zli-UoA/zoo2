@@ -82,20 +82,6 @@ internal fun Context.localeText(locale: String): (String) -> String {
     return { key -> translateDictionary(dictionary, locale, key, emptyMap()) }
 }
 
-private const val GroupDmPrefix = "dm:group:"
-private val directDmName = Regex("e?dm:([^:]+):([^:]+)")
-
-private fun directDmPeerId(channelName: String, userId: String): String? {
-    val (first, second) = directDmName.matchEntire(channelName)?.destructured ?: return null
-    return when {
-        // 自分自身との DM（メモ用）。相手は自分。
-        first == userId && second == userId -> userId
-        first == userId && second != userId -> second
-        second == userId && first != userId -> first
-        else -> null
-    }
-}
-
 internal fun channelSections(
     channels: List<Row>, users: Map<String, Row>, members: List<Row>, userId: String, locale: String,
     apiBaseUrl: String,
@@ -116,40 +102,33 @@ internal fun channelSections(
     fun item(row: Row): ChannelItem {
         val id = row.text("id")
         val channelName = row.text("channel_name")
-        val direct = row.flag("is_dm")
-        val groupDm = direct && channelName.startsWith(GroupDmPrefix)
-        val peer = if (direct && !groupDm) directDmPeerId(channelName, userId)?.let(users::get) else null
-        val userName = peer?.let(::author)?.takeIf { it.isNotBlank() }
-        val selfDm = direct && (channelName == "dm:$userId:$userId" || channelName == "edm:$userId:$userId")
-        val title = when {
-            selfDm -> userName?.let { translate("dms.selfName").replace("{{name}}", it) } ?: translate("dms.selfNotes")
-            groupDm -> peersByChannel[id].orEmpty().mapNotNull { users[it.text("user_id")]?.let(::author) }
-                .filter { it.isNotBlank() }.sortedWith { left, right -> compareLocaleText(left, right, locale) }
-                .joinToString(", ").ifBlank { translate("dms.untitled") }
-            direct -> userName ?: translate("dms.untitled")
-            else -> channelName
-        }
-        return ChannelItem(id, title, hasUnread(id), userName != null, threads = threads(id),
+        val direct = row.isDmChannel()
+        val dm = if (direct) dmDisplay(channelName, userId, users, locale, translate) {
+            peersByChannel[id].orEmpty().map { it.text("user_id") }
+        } else null
+        val peer = dm?.peer
+        val title = dm?.title ?: channelName
+        return ChannelItem(id, title, hasUnread(id), peer?.dmUserName() != null, threads = threads(id),
             direct = direct, handle = peer?.text("user_name")?.takeIf { it.isNotBlank() }?.let { "@" + it.removePrefix("@") },
-            avatar = peer?.let { timelineAvatarUrl(apiBaseUrl, it) }, groupDm = groupDm,
+            avatar = peer?.let { timelineAvatarUrl(apiBaseUrl, it) }, groupDm = dm?.group == true,
             isPrivate = row.flag("is_private"), encrypted = row.flag("encrypted"))
     }
     val activeById = active.associateBy { it.text("id") }
     val unpinned = active.filterNot { it.text("id") in pins }
     val hasSelfDm = active.any {
-        it.flag("is_dm") && (it.text("channel_name") == "dm:$userId:$userId" || it.text("channel_name") == "edm:$userId:$userId")
+        it.isDmChannel() && (it.text("channel_name") == "dm:$userId:$userId" || it.text("channel_name") == "edm:$userId:$userId")
     }
     val selfDmRow = if (includeSelfDmRow && !hasSelfDm) {
         val me = users[userId]
-        val name = me?.let(::author)?.takeIf { it.isNotBlank() }
+        val name = me?.dmUserName()
         listOf(ChannelItem(SelfDmPendingId, name?.let { translate("dms.selfName").replace("{{name}}", it) } ?: translate("dms.selfNotes"),
             direct = true, isUserName = name != null, handle = me?.text("user_name")?.takeIf { it.isNotBlank() }?.let { "@" + it.removePrefix("@") },
             avatar = me?.let { timelineAvatarUrl(apiBaseUrl, it) }, isPrivate = true))
     } else emptyList()
     return listOf(
         ChannelSection(translate("channelPins.title"), pins.mapNotNull(activeById::get).map(::item), ChannelSectionKind.Pinned),
-        ChannelSection(translate("members.joined"), unpinned.filterNot { it.flag("is_dm") }.map(::item)),
-        ChannelSection(translate("dms.title"), selfDmRow + unpinned.filter { it.flag("is_dm") }.map(::item), ChannelSectionKind.DirectMessages),
+        ChannelSection(translate("members.joined"), unpinned.filterNot { it.isDmChannel() }.map(::item)),
+        ChannelSection(translate("dms.title"), selfDmRow + unpinned.filter { it.isDmChannel() }.map(::item), ChannelSectionKind.DirectMessages),
     )
 }
 

@@ -6,6 +6,19 @@ class UnifiedNotificationsTest {
     private fun local(id: String, time: String, read: Boolean = false): Row = obj("id" to id, "user_id" to "me", "actor_id" to "alice", "channel_id" to "channel", "message_id" to "message", "notification_type" to "reaction", "is_read" to read, "created_at" to time)
     private fun remote(id: String, time: String, actor: String = "https://peer/alice", read: Boolean = false): Row = obj("id" to id, "actor_id" to actor, "post_id" to "message", "kind" to "like", "is_read" to read, "created_at" to time)
 
+    @Test fun cachedDmReactionShowsTheActorWithoutAnInternalChannelLabel() {
+        val notice = obj("id" to "1", "user_id" to "me", "actor_id" to "alice", "channel_id" to "channel",
+            "message_id" to "message", "notification_type" to "reaction", "created_at" to "2026-01-01T00:00:00Z",
+            "display_data" to obj("channel" to obj("channel_name" to "dm:me:alice"),
+                "reactions" to json.parseToJsonElement("""[{"user_id":"alice","emoji":"👍"}]""")))
+        val people = listOf(obj("id" to "alice", "display_name" to "Alice"))
+        val item = cachedNotificationDisplays(listOf(notice), people, { key, _ -> key }, { it }).single()
+        assertEquals("Alice", item.actors.single().name)
+        assertNull(item.destination)
+        assertEquals("👍", item.reactions.single().emoji)
+        assertNull(item.reactionContext)
+    }
+
     @Test fun synchronizedBadgeAndLinkFollowReactionRemovalAndMessageDeletion() {
         val row = local("notice", "2026-10-24T01:00:00Z")
         fun snapshot(display: String, read: Boolean = false): NotificationDisplay {

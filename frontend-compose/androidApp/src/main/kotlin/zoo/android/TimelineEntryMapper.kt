@@ -16,7 +16,7 @@ internal class TimelineEntryMapper(
     fun entry(
         row: Row, users: Map<String, Row>, attachments: List<Row> = emptyList(),
         reactions: List<Row> = emptyList(), writable: Boolean = false,
-        allowPreview: Boolean = true,
+        allowPreview: Boolean = true, unknownAuthor: String = "Zoo",
     ): TimelineItem {
         val post = row.nested("post")
         val data = post.takeIf { it.isNotEmpty() } ?: row
@@ -24,7 +24,9 @@ internal class TimelineEntryMapper(
         val isPost = post.isNotEmpty() || data.present("visibility")
         val id = data.text("id").ifBlank { data.text("user_id") }
         val name = data.text("display_name").ifBlank {
-            users[data.text("user_id")]?.let(::author) ?: data.text("user_name").ifBlank { data.text("user_id") }
+            users[data.text("user_id")]?.dmUserName()
+                ?: data.nested("display_data").nested("author").dmUserName()
+                ?: data.text("user_name").ifBlank { unknownAuthor }
         }
         val quoteRow = data.nested("quote")
         val original = quoteRow.nested("post")
@@ -117,7 +119,7 @@ internal class TimelineEntryMapper(
         val postHeader = if (isPost) {
             val username = data.text("user_name").ifBlank { users[data.text("user_id")]?.text("user_name").orEmpty() }
             val handle = username.trimStart('@').substringBefore('@').takeIf { it.isNotBlank() }?.let { "@$it" }
-            val channelName = data.text("channel_name").trimStart('#').ifBlank { null }
+            val channelName = data.text("channel_name").trimStart('#').takeUnless { it.isBlank() || it.isDmName() }
             val remote = data.flag("remote")
             val server = if (remote) {
                 publicUrl(data.text("user_id"))?.host ?: publicUrl(data.text("url"))?.host
