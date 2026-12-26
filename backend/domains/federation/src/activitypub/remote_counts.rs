@@ -332,17 +332,25 @@ fn misskey_counts(origin: &reqwest::Url, note: &Value) -> Counts {
         ..Counts::default()
     };
     if let Some(reactions) = note["reactions"].as_object() {
-        if counts.likes.is_none() {
+        let derive_likes = counts.likes.is_none();
+        if derive_likes {
             counts.likes = Some(reactions.values().filter_map(count).sum::<u64>());
         }
         for (reaction, value) in reactions.iter().take(128) {
             if let Some(n) = count(value).filter(|n| *n > 0)
-                && let Some(reaction) = reaction_key(reaction)
+                && let Some(key) = reaction_key(reaction, origin.host_str())
             {
-                if let Some(image) = misskey_reaction_emoji(origin, note, &reaction) {
-                    counts.reaction_emojis.insert(reaction.clone(), image);
+                if let Some(image) = misskey_reaction_emoji(origin, note, &key) {
+                    counts.reaction_emojis.insert(key.clone(), image);
                 }
-                let total = counts.reactions.entry(reaction).or_default();
+                let total = counts.reactions.entry(key).or_default();
+                if derive_likes
+                    && reaction.starts_with(':')
+                    && let Some(likes) = &mut counts.likes
+                {
+                    // The derived total initially counted both spellings.
+                    *likes -= (*total).min(n);
+                }
                 *total = (*total).max(n);
             }
         }
@@ -445,24 +453,18 @@ fn count(value: &Value) -> Option<u64> {
     value.as_u64().filter(|n| *n <= i32::MAX as u64)
 }
 
-fn reaction_key(reaction: &str) -> Option<String> {
+fn reaction_key(reaction: &str, origin: Option<&str>) -> Option<String> {
     if reaction.len() > 200 {
         return None;
     }
-    if let Some(name) = reaction
-        .strip_prefix(':')
-        .and_then(|name| name.strip_suffix(':'))
-    {
-        // Misskey suffixes emoji local to the note origin with @..
-        let name = name.strip_suffix("@.").unwrap_or(name);
-        if !name.is_empty()
-            && name
-                .bytes()
-                .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'_' | b'-' | b'+' | b'@' | b'.'))
-        {
-            return Some(format!(":{name}:"));
-        }
-        return None;
+    if reaction.starts_with(':') {
+        let (name, host) = emoji::shortcode(reaction)?;
+        return Some(match host {
+            Some(h) if h != "." && !origin.is_some_and(|o| o.eq_ignore_ascii_case(h)) => {
+                reaction.to_owned()
+            }
+            _ => format!(":{name}:"),
+        });
     }
     emojis::get(reaction).map(|emoji| emoji.as_str().to_owned())
 }
@@ -752,6 +754,21 @@ mod tests {
         assert_eq!(groups[1]["reaction"], ":cat@other.example:");
         assert_eq!(groups[1]["emoji"]["url"], "https://cdn.example/other.png");
         assert_eq!(post["likes"], 6);
+    }
+
+    #[test]
+    fn origin_aliases_share_one_reaction_and_image_before_merge() {
+        let counts = example_counts(&json!({
+            "reactions":{":cat@.:":3, ":cat@example.com:":2, ":cat:":1, ":cat@EXAMPLE.COM:":3}
+        }));
+        let mut post = json!({"id":"https://example.com/notes/abc"});
+        merge(&mut post, &counts, None);
+        let groups = post["reactions"].as_array().unwrap();
+        assert_eq!(groups.len(), 1);
+        assert_eq!(groups[0]["reaction"], ":cat@example.com:");
+        assert_eq!(groups[0]["count"], 3);
+        assert_eq!(post["likes"], 3);
+        assert_eq!(counts.reaction_emojis.len(), 1);
     }
 
     #[test]
