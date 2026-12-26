@@ -12,7 +12,6 @@ import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.text.selection.SelectionContainer
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
-import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Text
 import androidx.compose.runtime.*
 import androidx.compose.runtime.saveable.rememberSaveable
@@ -293,7 +292,8 @@ internal fun SignInRoute(
         }
 
         if (showDiagnostics && diagnostics.isNotBlank()) {
-            AlertDialog(
+            ZooDialog(
+                colors,
                 onDismissRequest = { showDiagnostics = false },
                 title = { Text(androidLabel("android.signIn.diagnosticsTitle", "ログインの診断ログ")) },
                 text = {

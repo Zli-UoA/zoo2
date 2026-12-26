@@ -32,6 +32,7 @@ internal fun LabeledField(label: String, value: String, colors: AndroidColors, s
         Text(label, color = colors.secondary, fontSize = 13.sp)
         BasicTextField(value, change,
             Modifier.fillMaxWidth().background(colors.inputSurface, RoundedCornerShape(10.dp))
+                .sheetControlBorder(RoundedCornerShape(10.dp))
                 .padding(12.dp).semantics { contentDescription = label },
             enabled = enabled, singleLine = singleLine, minLines = if (singleLine) 1 else 3,
             visualTransformation = transformation, keyboardOptions = keyboard,

@@ -30,7 +30,8 @@ internal fun SearchInput(
         keyboardActions = if (submit == null) KeyboardActions.Default else KeyboardActions(onSearch = { submit() }),
         decorationBox = { field ->
             Row(Modifier.fillMaxWidth().heightIn(min = AndroidControlSize.target)
-                .background(colors.inputSurface, RoundedCornerShape(14.dp)).padding(horizontal = 12.dp),
+                .background(colors.inputSurface, RoundedCornerShape(14.dp))
+                .sheetControlBorder(RoundedCornerShape(14.dp)).padding(horizontal = 12.dp),
                 verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 UiGlyph(UiIcon.Search, colors.inputHint, AndroidControlSize.inlineIcon)
                 Box(Modifier.weight(1f)) {

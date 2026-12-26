@@ -22,7 +22,6 @@ import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
-import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.Text
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
@@ -490,7 +489,7 @@ private fun CallMenu(
     var expanded by remember { mutableStateOf(false) }
     Box {
         UiIconButton(UiIcon.More, androidLabel("messages.more", "その他の操作"), colors.foreground, { expanded = true })
-        DropdownMenu(expanded, onDismissRequest = { expanded = false }, containerColor = colors.background) {
+        ZooDropdownMenu(colors, expanded, onDismissRequest = { expanded = false }) {
             // 前面・背面の切り替えは自分の映像の右上にも置くが、低い画面ではタイルが小さく押せないので、メニューにも置く
             call.camera?.takeIf { it.on && it.switchable && !it.busy }?.let {
                 MenuOption(androidLabel("call.cameraSwitchDescription", "前面と背面のカメラを切り替える"), colors, UiIcon.CameraSwitch) {
