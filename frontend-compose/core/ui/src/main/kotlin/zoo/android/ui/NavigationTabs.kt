@@ -1,8 +1,8 @@
 package zoo.android.ui
 
-import androidx.compose.runtime.staticCompositionLocalOf
+import androidx.compose.runtime.compositionLocalOf
 
-val LocalNavigationTabs = staticCompositionLocalOf { NavigationTabs() }
+val LocalNavigationTabs = compositionLocalOf { NavigationTabs() }
 
 /** 表示設定は遷移を制限しない。ホーム機能の無効化だけは別に扱う。 */
 data class NavigationTabs(
