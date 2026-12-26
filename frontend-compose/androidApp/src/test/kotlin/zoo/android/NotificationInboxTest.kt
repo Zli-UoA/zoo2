@@ -17,6 +17,14 @@ class NotificationInboxTest {
             messageNoticeIds(rows, listOf(mirror), "me", "c"))
     }
 
+    @Test fun countsOnlyUnreadMentionNotificationsForEachChannel() {
+        fun notice(channel: String, type: String = "mention", read: Boolean = false) =
+            obj("channel_id" to channel, "notification_type" to type, "is_read" to read)
+        val rows = listOf(notice("dev"), notice("chat"), notice("dev"), notice("chat", read = true),
+            notice("dev", "reply"), notice("dev", "reaction"), notice("dm", "dm"), notice(""))
+        assertEquals(mapOf("dev" to 2, "chat" to 1), unreadMentionsByChannel(rows))
+    }
+
     @Test fun firstSuccessfulSnapshotAfterErrorsIsHistory() {
         val inbox = NotificationInbox()
         val old = obj("id" to "old", "is_read" to false)

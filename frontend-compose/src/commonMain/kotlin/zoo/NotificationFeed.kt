@@ -32,16 +32,46 @@ internal data class NotificationMirror(val channelId: String, val item: Row, val
 internal data class UnifiedNotificationEntry(val key: String, val createdAt: String, val channel: List<Row>? = null, val item: Row? = null, val mirrors: List<NotificationMirror> = emptyList())
 internal data class UnifiedNotificationFeed(val entries: List<UnifiedNotificationEntry>, val mirrors: List<NotificationMirror>, val duplicateUnreadCount: Int)
 
+private fun Row.channelMirrorKey(): String? {
+    val kind = when (text("notification_type")) {
+        "reaction" -> "like"
+        "reply", "mention" -> "reply"
+        else -> return null
+    }
+    return "$kind:${text("actor_id")}:${text("message_id")}"
+}
+
+private fun Row.federatedMirrorKey(): String? {
+    val actor = text("actor_id")
+    if (!actor.startsWith("local:")) return null
+    return "${text("kind")}:${actor.removePrefix("local:")}:${text("post_id")}"
+}
+
+/** Count unread rows without building, sorting or grouping the inbox. */
+fun ActivityPubNotificationsState.unifiedUnreadCount(notifications: List<Row>): Int {
+    if (unreadCount == 0 || items.isEmpty()) return unreadCount + notifications.count { !it.flag("is_read") }
+    val unreadMirrors = mutableSetOf<String>()
+    var channelUnread = 0
+    for (row in notifications) {
+        if (row.flag("is_read")) continue
+        channelUnread++
+        row.channelMirrorKey()?.let(unreadMirrors::add)
+    }
+    val duplicates = if (unreadMirrors.isEmpty()) 0 else items.count { item ->
+        !item.flag("is_read") && item.federatedMirrorKey() in unreadMirrors
+    }
+    return channelUnread + unreadCount - duplicates
+}
+
 internal fun unifiedNotificationFeed(rows: List<Row>, federated: List<Row>, hasOlder: Boolean = false): UnifiedNotificationFeed {
     val channels = notificationGroups(rows).map { UnifiedNotificationEntry("channel:${notificationGroupKey(it)}", it.first().text("created_at"), channel = it) }.toMutableList()
     val matches = mutableMapOf<String, Pair<Int, Row>>()
     channels.forEachIndexed { index, entry -> entry.channel!!.forEach { row ->
-        val kind = when(row.text("notification_type")) { "reaction" -> "like"; "reply", "mention" -> "reply"; else -> null }
-        if (kind != null) matches["$kind:${row.text("actor_id")}:${row.text("message_id")}"] = index to row
+        row.channelMirrorKey()?.let { matches[it] = index to row }
     } }
     val remote = mutableListOf<UnifiedNotificationEntry>()
     federated.forEach { item ->
-        val match = if (item.text("actor_id").startsWith("local:")) matches["${item.text("kind")}:${item.text("actor_id").removePrefix("local:")}:${item.text("post_id")}"] else null
+        val match = item.federatedMirrorKey()?.let(matches::get)
         if (match != null) {
             val entry = channels[match.first]
             channels[match.first] = entry.copy(

@@ -885,8 +885,15 @@ internal fun ConnectedScreens(
     // チャンネル一覧は、チャンネル・メンバー・未読・ピン・スレッドが変わったときだけ作り直す（下書きの入力では作り直さない）。
     val listedChannels by session.repo.channels.channelListRows.collectAsState()
     val listedMembers by session.repo.members.channelListRows.collectAsState()
-    val channelSections by remember(state, listedChannels, usersById, listedMembers) {
-        derivedStateOf { state.channelSections(listedChannels, usersById, listedMembers, includeSelfDmRow = true) }
+    val notifications = key(session) { session.repo.notifications.rows.collectAsState() }
+    // 通知の更新でほかの画面を再描画せず、一覧を表示するときだけ件数を集計する。
+    val mentions = remember(notifications) {
+        derivedStateOf(structuralEqualityPolicy()) { unreadMentionsByChannel(notifications.value) }
+    }
+    val channelSections by remember(state, listedChannels, usersById, listedMembers, mentions) {
+        derivedStateOf {
+            state.channelSections(listedChannels, usersById, listedMembers, includeSelfDmRow = true, mentions = mentions.value)
+        }
     }
     val conversationTitle = remember(state, channel, pendingDm, usersById, listedMembers, env.locale) {
         when {
@@ -1078,7 +1085,7 @@ internal fun ConnectedScreens(
         state.overlay in setOf("theme", "language", "notifications", "search-engine", "navigation-cache", "attachment-cache", "call-audio") -> state.settingsDetail(env, notificationOptions)
         searching -> state.searchScreen(usersById, channels, memberships)
         route == "/home" -> homeScreen()
-        route == "/notifications" -> state.inbox.screen(state.followResponses)
+        route == "/notifications" -> state.inbox.screen(notifications.value, state.followResponses)
         route == "/bubble" -> AndroidScreen.Bubble(bubbles.map { state.entry(it, usersById) }, InputState(bubbleDraft, live = true, characterLimit = 1000), bubbleParticipants.map { it.title })
         route == "/settings" -> AndroidScreen.Settings(state.settings(env, fullScreenAllowed))
         channel != null && (threadRoot != null || deletedRoot) -> {
@@ -1222,7 +1229,7 @@ internal fun ConnectedScreens(
         openChannelId = channelId.takeIf { listBeside },
         unreadReady = unreadReady,
     ) else null
-    // 全画面の PDF が会話や一覧を覆っている間は、裏の画面のための取得（参加中のスレッド・入力中）を止め、閉じたら再開する。
+    // 全画面の PDF・HTML が会話や一覧を覆っている間は、裏の画面のための取得（参加中のスレッド・入力中）を止め、閉じたら再開する。
     val documentCovering = state.documentPreview != null
     // 参加中のスレッド。チャンネル一覧を表示している間だけ、開いたときと 60 秒ごとに取り直す（iOS と同じ）。
     val showingChannels = (screen is AndroidScreen.Channels || listBeside) && env.online && env.visible && !documentCovering
@@ -1267,7 +1274,7 @@ internal fun ConnectedScreens(
             unreadVisit.pending = false
         }
     }
-    // 全画面の PDF が会話を覆っている間は、見ていない新着を既読にしない（閉じたら、その時点の表示位置から報告し直す）。
+    // 全画面の PDF・HTML が会話を覆っている間は、見ていない新着を既読にしない（閉じたら、その時点の表示位置から報告し直す）。
     val readEnabled = screen is AndroidScreen.Conversation && !viewingUnreadWindow && member && env.online &&
         env.visible && env.focused && !documentCovering && !zapCovering && readPositionsVerified && currentReadPosition != null && mainPageReady &&
         (historyReadContinuous || viewingHistory == null && unreadPositioned &&

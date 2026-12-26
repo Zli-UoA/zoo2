@@ -18,3 +18,6 @@
 -keepclassmembers class zoo.android.phone.PhoneJavascriptBridge {
     @android.webkit.JavascriptInterface <methods>;
 }
+
+# jsoup の任意の正規表現エンジン。HTML プレビューでは RE2/J を使わない。
+-dontwarn com.google.re2j.**
