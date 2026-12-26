@@ -119,6 +119,25 @@ class AndroidSamplesTest {
     }
 
     @Test
+    fun notificationBadgeStopsObservingWhileBottomNavigationIsHidden() {
+        val unread = kotlinx.coroutines.flow.MutableStateFlow(3)
+        var page by mutableStateOf<TopPage?>(TopPage.Home)
+        ui.setContent {
+            CompositionLocalProvider(LocalUnreadNotificationCount provides { unread.collectAsState().value }) {
+                AndroidShell(page, false, {}) {}
+            }
+        }
+        ui.onNodeWithContentDescription("未読通知 3 件").assertIsDisplayed()
+        ui.runOnIdle { page = null }
+        ui.runOnIdle {
+            assertEquals(0, unread.subscriptionCount.value)
+            unread.value = 5
+            page = TopPage.Home
+        }
+        ui.onNodeWithContentDescription("未読通知 5 件").assertIsDisplayed()
+    }
+
+    @Test
     @Config(qualifiers = "ja-rJP-w320dp-h640dp-xhdpi")
     fun bottomNavigationNotificationBadge() = captureNotificationBadge("bottom")
 
@@ -134,7 +153,7 @@ class AndroidSamplesTest {
         ui.setContent {
             val density = LocalDensity.current
             CompositionLocalProvider(
-                LocalUnreadNotificationCount provides count,
+                LocalUnreadNotificationCount provides { count },
                 LocalDensity provides if (largeText) androidx.compose.ui.unit.Density(density.density, 1.8f) else density,
             ) {
                 AndroidShell(TopPage.Home, dark, {}) { colors -> HomePage(home, colors, dispatch = {}) }

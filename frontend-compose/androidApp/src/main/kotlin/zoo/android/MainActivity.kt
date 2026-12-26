@@ -707,10 +707,7 @@ class MainActivity : ConversationHostActivity() {
             )
         } else CompositionLocalProvider(
             LocalActivityActions provides screen,
-            LocalUnreadNotificationCount provides key(current.session) {
-                val rows by current.session.repo.notifications.rows.collectAsState()
-                current.session.notificationInbox.unreadCount(rows)
-            },
+            LocalUnreadNotificationCount provides { notificationBadgeCount(current.session) },
             LocalAndroidTranslation provides { key, args -> current.session.t(key, *args) },
         ) {
             val platform = current.platform

@@ -3,6 +3,9 @@ package zoo.android
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.key
+import androidx.compose.runtime.remember
+import zoo.unifiedUnreadCount
 import zoo.NotificationDisplay
 import zoo.Session
 import zoo.android.ui.AndroidScreen
@@ -12,6 +15,13 @@ import zoo.android.ui.InboxActor
 import zoo.android.ui.InboxReactionContext
 import zoo.android.ui.InboxReactionEmoji
 import zoo.android.ui.FollowResponse
+
+@Composable
+internal fun notificationBadgeCount(app: Session): Int = key(app) {
+    val rows by app.repo.notifications.rows.collectAsState()
+    val federated = app.activityPubNotifications
+    remember(rows, federated.items, federated.unreadCount) { federated.unifiedUnreadCount(rows) }
+}
 
 internal class NotificationInboxBinding(private val app: Session) {
     private val inbox = app.notificationInbox

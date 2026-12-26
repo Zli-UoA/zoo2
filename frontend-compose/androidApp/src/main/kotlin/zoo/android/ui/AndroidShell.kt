@@ -69,7 +69,7 @@ internal enum class TopPage(val title: String, val icon: UiIcon, val translation
  * 起動画面は端末の保存値、接続後は `Environment.homeVisible` から渡す。
  */
 internal val LocalHomeVisible = staticCompositionLocalOf { true }
-internal val LocalUnreadNotificationCount = compositionLocalOf { 0 }
+internal val LocalUnreadNotificationCount = compositionLocalOf<@Composable () -> Int> { { 0 } }
 
 /** ナビゲーションに出すタブ。「ホームを表示」がオフならホームを外す。 */
 @Composable
@@ -292,7 +292,7 @@ private fun NavigationIcon(page: TopPage, active: Boolean, colors: AndroidColors
     ) {
         UiGlyph(page.icon, if (active) colors.foreground else colors.secondary)
         if (page != TopPage.Notifications) return@Box
-        val count = LocalUnreadNotificationCount.current
+        val count = LocalUnreadNotificationCount.current()
         if (count <= 0) return@Box
         val description = androidLabel(zoo.pluralKey("notifications.unread", count), "未読通知 $count 件",
             "count" to count.toString())

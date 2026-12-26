@@ -65,9 +65,9 @@ class ActivityPubNotificationsStateTest {
             runCurrent()
             val mirror = obj("id" to "a", "notification_type" to "reaction", "actor_id" to "alice", "message_id" to "post")
             val local = obj("id" to "b", "notification_type" to "mention", "message_id" to "other")
-            val inbox = app.notificationInbox
-            assertEquals(101, inbox.unreadCount(listOf(mirror, local)))
-            assertEquals(100, inbox.unreadCount(listOf(mirror, kotlinx.serialization.json.JsonObject(local + obj("is_read" to true)))))
+            val state = app.activityPubNotifications
+            assertEquals(101, state.unifiedUnreadCount(listOf(mirror, local)))
+            assertEquals(100, state.unifiedUnreadCount(listOf(mirror, kotlinx.serialization.json.JsonObject(local + obj("is_read" to true)))))
             runCurrent()
             assertEquals(1, requests)
         } finally {

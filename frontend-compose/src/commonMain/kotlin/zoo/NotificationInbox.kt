@@ -86,7 +86,7 @@ class NotificationInbox internal constructor(private val session: Session) {
         notifications: List<Row> = session.repo.notifications.rows.value,
         people: List<Row> = session.repo.users.rows.value,
     ): List<NotificationDisplay> = notificationDisplays(
-        groupingFor(notifications).groups, people, { key, args ->
+        groups(notifications), people, { key, args ->
             val count = args["count"]?.toIntOrNull()
             if (count == null) session.t(key) else session.tCount(key, count, *args.minus("count").toList().toTypedArray())
         },
@@ -150,7 +150,7 @@ class NotificationInbox internal constructor(private val session: Session) {
 
     fun viewed(id: String) {
         if (!session.env.visible || !session.env.focused || !session.env.online) return
-        groupingFor(session.repo.notifications.rows.value).groups[id]?.let(session.notificationReads::viewed)
+        groups(session.repo.notifications.rows.value)[id]?.let(session.notificationReads::viewed)
     }
 
     private data class Grouping(
@@ -158,28 +158,21 @@ class NotificationInbox internal constructor(private val session: Session) {
         val federated: List<Row>,
         val hasOlder: Boolean,
         val groups: Map<String, UnifiedNotificationEntry>,
-        val additionalChannelUnread: Int,
     )
 
     private var grouping: Grouping? = null
 
-    // The server total includes unloaded pages. Only add channel notices not counted there.
-    fun unreadCount(notifications: List<Row>): Int =
-        session.activityPubNotifications.unreadCount + groupingFor(notifications).additionalChannelUnread
-
-    private fun groupingFor(notifications: List<Row>): Grouping {
+    private fun groups(notifications: List<Row>): Map<String, UnifiedNotificationEntry> {
         val federated = session.activityPubNotifications.items
         val hasOlder = session.activityPubNotifications.nextCursor != null
         val previous = grouping
         if (previous != null && previous.notifications === notifications &&
             previous.federated === federated && previous.hasOlder == hasOlder) {
-            return previous
+            return previous.groups
         }
-        val feed = unifiedNotificationFeed(notifications, federated, hasOlder)
-        return Grouping(
-            notifications, federated, hasOlder, feed.entries.associateBy { it.key },
-            notifications.count { !it.flag("is_read") } - feed.duplicateUnreadCount,
-        ).also { grouping = it }
+        val groups = unifiedNotificationFeed(notifications, federated, hasOlder).entries.associateBy { it.key }
+        grouping = Grouping(notifications, federated, hasOlder, groups)
+        return groups
     }
 
 }
