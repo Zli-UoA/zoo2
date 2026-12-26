@@ -1025,13 +1025,21 @@ impl HtmlText {
             if !self.text.is_empty() && !self.text.ends_with('\n') {
                 self.text.push('\n');
             }
-            self.text.push_str("```\n");
-            // Do not let a fence inside untrusted code end the block early.
-            self.text.push_str(&code.replace("```", "``\u{200b}`"));
-            if !code.ends_with('\n') {
-                self.text.push('\n');
+            if code.contains("```") {
+                // MFM fences have a fixed length. Split literal closing tags across
+                // adjacent plain spans so copying the displayed code stays lossless.
+                self.text.push_str("<plain>");
+                self.text
+                    .push_str(&code.replace("</plain>", "<</plain><plain>/plain>"));
+                self.text.push_str("</plain>\n");
+            } else {
+                self.text.push_str("```\n");
+                self.text.push_str(&code);
+                if !code.ends_with('\n') {
+                    self.text.push('\n');
+                }
+                self.text.push_str("```\n");
             }
-            self.text.push_str("```\n");
         } else {
             self.text.push('`');
             self.text.push_str(&code);
@@ -1198,6 +1206,17 @@ mod avatar_tests {
         );
         assert_eq!(plain_content("<code>@a<br>@b</code>"), "```\n@a\n@b\n```\n");
         assert_eq!(plain_content("<pre>@a</pre>"), "```\n@a\n```\n");
+    }
+
+    #[test]
+    fn code_with_fences_keeps_copyable_text_without_ending_the_literal() {
+        let html = r#"<pre>const s = "```"; @alice &lt;/plain&gt; @bob</pre>"#;
+        let text = plain_content(html);
+        assert_eq!(
+            text,
+            r#"<plain>const s = "```"; @alice <</plain><plain>/plain> @bob</plain>
+"#
+        );
     }
 
     #[test]
