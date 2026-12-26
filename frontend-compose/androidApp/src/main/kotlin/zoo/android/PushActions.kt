@@ -1,0 +1,200 @@
+package zoo.android
+
+import android.app.Notification
+import android.app.NotificationManager
+import android.app.PendingIntent
+import android.app.RemoteInput
+import android.content.Context
+import android.content.Intent
+import android.net.Uri
+import android.os.Bundle
+import io.ktor.client.HttpClient
+import io.ktor.client.plugins.HttpTimeout
+import io.ktor.client.request.*
+import io.ktor.client.statement.bodyAsText
+import io.ktor.http.*
+import java.util.UUID
+import kotlinx.coroutines.*
+import kotlinx.serialization.json.*
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
+import zoo.*
+
+private const val REPLY_TARGET = "zoo.push.replyTarget"
+private const val ACTION_ERROR = "zoo.push.actionError"
+
+internal fun Notification.Builder.pushActions(
+    context: Context, binding: String, id: String, render: String,
+    group: String, channel: String, message: String, reply: Boolean,
+): Notification.Builder {
+    fun pending(action: String): PendingIntent {
+        val intent = Intent(context, NotificationActionReceiver::class.java).setAction(action)
+            .setData(Uri.parse("zoo-push-action://$binding/$id/$render/$action"))
+        if (action == "dismiss") intent.putExtra("group", group)
+        val flags = if (action == "reply") PendingIntent.FLAG_MUTABLE else PendingIntent.FLAG_IMMUTABLE
+        return PendingIntent.getBroadcast(context, 0, intent, PendingIntent.FLAG_UPDATE_CURRENT or flags)
+    }
+    setDeleteIntent(pending("dismiss"))
+    addAction(Notification.Action.Builder(null, context.appText("notifications.read"), pending("read")).build())
+    if (reply) {
+        addExtras(Bundle().apply {
+            putString(READ_CHANNEL, channel)
+            putString(REPLY_TARGET, message)
+        })
+        val label = context.appText("home.reply")
+        addAction(Notification.Action.Builder(null, label, pending("reply"))
+            .addRemoteInput(RemoteInput.Builder("reply").setLabel(label).build()).build())
+    }
+    return this
+}
+
+internal fun Notification.hasPushError() = extras.containsKey(ACTION_ERROR)
+
+// Resolve targets from the active notification, never from mutable RemoteInput extras.
+internal suspend fun receivePushAction(
+    context: Context, intent: Intent, store: AndroidLoginStore,
+    actionLock: Mutex = Mutex(),
+    existing: suspend () -> RunningSession? = { null },
+    engine: () -> io.ktor.client.engine.HttpClientEngine = { SessionHttpEngine() },
+) {
+    val uri = intent.data ?: return
+    val binding = uri.host ?: return
+    val (id, render, action) = uri.pathSegments.takeIf { it.size == 3 } ?: return
+    if (!isCanonicalUuid(id) || action != intent.action) return
+    val push = PushBinding(context)
+    val account = push.identity()
+    val user = account.user ?: return
+    val base = account.server ?: return
+    if (!push.matches(binding, user)) return
+    val manager = context.getSystemService(NotificationManager::class.java)
+    val tag = notificationTag(user, id)
+    fun current(): Notification? = manager.activeNotifications.firstOrNull { it.id == 0 && it.tag == tag }
+        ?.notification?.takeIf { push.identity() == account && it.extras.getString(PUSH_RENDER) == render }
+    if (action == "dismiss") {
+        synchronized(PushBinding.lock) {
+            val group = intent.getStringExtra("group") ?: return
+            if (push.identity() == account) refreshPushSummary(context, user, "zoo:$user:$group", setOf(id))
+        }
+        return
+    }
+    val notice = current() ?: return
+    val channel = notice.extras.getString(READ_CHANNEL).orEmpty()
+    val target = notice.extras.getString(REPLY_TARGET)
+    val reply = when (action) {
+        "read" -> null
+        "reply" -> {
+            if (target == null || !isCanonicalUuid(target) || !isCanonicalUuid(channel)) return
+            RemoteInput.getResultsFromIntent(intent)?.getCharSequence("reply")?.toString()?.trim()
+                ?.takeIf { it.isNotEmpty() } ?: return
+        }
+        else -> return
+    }
+    var sent = false
+    var errorKey = if (reply == null) "notifications.readError" else "common.writeError"
+    suspend fun perform(http: HttpClient, auth: DeviceAuth, session: Session?) {
+        suspend fun request(path: String, verb: HttpMethod, body: Row? = null): String {
+            val credentials = auth.headers()
+            if (verb == HttpMethod.Post) {
+                errorKey = "e2ee.sendUnavailable"
+                if (session != null) session.requirePlaintextChannel(channel)
+                else withContext(Dispatchers.IO) {
+                    check(!AndroidChannelCache(context, ShareAccount(base, user)).recordedEncryption(channel))
+                }
+                errorKey = "common.writeError"
+            }
+            check(current() != null)
+            val result = http.request(endpoint(base, path)) {
+                method = verb
+                headers { credentials.forEach { (k, v) -> append(k, v) } }
+                if (body != null) {
+                    contentType(ContentType.Application.Json)
+                    setBody(body.toString())
+                }
+            }
+            check(result.status.isSuccess())
+            return result.bodyAsText()
+        }
+        if (reply != null) {
+            // A channel can be archived or encrypted after FCM delivery.
+            val row = json.parseToJsonElement(request("/api/channels/$channel", HttpMethod.Get)).jsonObject
+            errorKey = "e2ee.sendUnavailable"
+            check(row.text("id") == channel && row["encrypted"] == JsonPrimitive(false))
+            errorKey = "common.writeError"
+            check(!row.present("archive_at"))
+            // Retrying the same input after an ambiguous response must not create a second post.
+            val messageId = UUID.nameUUIDFromBytes("$render:$reply".toByteArray()).toString()
+            request("/api/messages", HttpMethod.Post, obj("id" to messageId, "channel_id" to channel,
+                "parent_id" to target, "content" to reply))
+            sent = true
+            errorKey = "notifications.readError"
+        }
+        request("/api/notifications/$id/read", HttpMethod.Patch, obj())
+    }
+    val success = try {
+        withTimeoutOrNull(8_000) {
+            actionLock.withLock {
+                val active = checkNotNull(current())
+                if (reply != null) check(active.extras.getString(REPLY_TARGET) == target)
+                val running = existing()
+                if (running != null) {
+                    check(running.session.config.userId == user && running.connection.base == base)
+                    perform(running.http, running.auth, running.session)
+                } else withContext(Dispatchers.IO) {
+                    check(current() != null)
+                    withPushLogin(store, base, user, engine) { http, auth -> perform(http, auth, null) }
+                }
+            }
+            true
+        } == true
+    } catch (_: Exception) { false }
+    synchronized(PushBinding.lock) {
+        val active = current() ?: return
+        if (success) {
+            cancelReadNotifications(context, user, binding, mapOf("notificationIds" to id))
+        } else {
+            val error = context.appText(errorKey)
+            val updated = Notification.Builder.recoverBuilder(context, active)
+                .setContentText(error).setStyle(Notification.BigTextStyle().bigText(error))
+                .setOnlyAlertOnce(true).build()
+            updated.extras.putBoolean(ACTION_ERROR, true)
+            if (sent || errorKey == "e2ee.sendUnavailable") {
+                updated.extras.remove(REPLY_TARGET)
+                updated.actions = updated.actions.filter { it.remoteInputs.isNullOrEmpty() }.toTypedArray()
+            }
+            try { manager.notify(tag, 0, updated) } catch (_: SecurityException) { }
+        }
+    }
+}
+
+private suspend fun withPushLogin(
+    store: AndroidLoginStore, base: String, user: String,
+    engine: () -> io.ktor.client.engine.HttpClientEngine,
+    perform: suspend (HttpClient, DeviceAuth) -> Unit,
+) {
+    val saved = checkNotNull(store.load())
+    val connection = saved.connection
+    check(saved.userId == user && connection.base == base)
+    connection.validate()
+    val owner = store.beginSession(saved)
+    val transport = engine()
+    val http = HttpClient(transport) {
+        followRedirects = false
+        install(HttpTimeout) { requestTimeoutMillis = 3_000 }
+    }
+    val auth = DeviceAuth(http, persistRefresh = { token ->
+        if (token == null) store.clear(owner) else store.save(SavedLogin(connection, token, user), owner)
+    }, consumeRefresh = { store.consume(owner) })
+    try {
+        auth.restore(connection.issuer, connection.client, connection.resource, saved.refreshToken)
+        val me = fetchZooLoginUser(http, base, auth.headers(), auth::forget)
+        if (me.text("id") != user) {
+            auth.forget()
+            error("Account changed")
+        }
+        perform(http, auth)
+    } finally {
+        auth.close()
+        http.close()
+        transport.close()
+    }
+}

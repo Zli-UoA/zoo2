@@ -442,7 +442,7 @@ class ZooMessagingService : FirebaseMessagingService() {
     }
 }
 
-private const val PUSH_RENDER = "zoo.push.render"
+internal const val PUSH_RENDER = "zoo.push.render"
 
 /**
  * 端末で復号した暗号化チャンネルの本文（#510）。アプリが動いていて同期した通知で同じ通知を出し直すとき、
@@ -585,11 +585,14 @@ internal fun showPushNotification(
                     decryptedBody?.let { putString(PUSH_DECRYPTED_BODY, it) }
                 })
                 .setContentIntent(PendingIntent.getActivity(context, 0, intent, PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE))
+                .pushActions(context, binding, id, render, group, channelId, path.substringAfter("?message="),
+                    !encrypted && kind != "reaction" && data["channelId"] == channelId && data["canReply"] == "true")
                 .setAutoCancel(true).build()
         }
         try {
-            manager.notify(tag, 0, posted.build(null, null))
-            refreshPushSummary(context, user, "zoo:$user:$group")
+            val child = posted.build(null, null)
+            manager.notify(tag, 0, child)
+            refreshPushSummary(context, user, "zoo:$user:$group", posted = tag to child)
             posted
         } catch (_: SecurityException) { null }
     }
@@ -626,6 +629,7 @@ internal suspend fun enrichPushNotification(
         val manager = context.getSystemService(NotificationManager::class.java)
         val current = manager.activeNotifications.firstOrNull { it.tag == posted.tag && it.id == 0 }
         if (current?.notification?.extras?.getString(PUSH_RENDER) != posted.render) return@synchronized
+        if (current.notification.hasPushError()) return@synchronized
         val replacement = posted.build(icon, image)
         // 画像を待つあいだに、端末で復号した本文がこの通知に反映されていたら、サーバーの本文の古い組み立てで戻さない
         // （本文の反映では PUSH_RENDER が変わらないため、ここで確かめる。#510）。
@@ -640,7 +644,10 @@ private const val PUSH_LINE = "zoo.push.line"
 private const val PUSH_KIND = "zoo.push.kind"
 
 // Reconstruct from OS-owned children after process death. Never copy actions or media to the summary.
-internal fun refreshPushSummary(context: Context, user: String, group: String, excluded: Set<String> = emptySet()) {
+internal fun refreshPushSummary(
+    context: Context, user: String, group: String, excluded: Set<String> = emptySet(),
+    posted: Pair<String, Notification>? = null,
+) {
     val prefix = "zoo:$user:"
     if (!group.startsWith(prefix)) return
     val tag = "${prefix}group:${group.removePrefix(prefix)}"
@@ -649,16 +656,19 @@ internal fun refreshPushSummary(context: Context, user: String, group: String, e
     val children = active.filter {
         it.tag?.startsWith(prefix) == true && isCanonicalUuid(it.tag.removePrefix(prefix)) &&
             it.tag.removePrefix(prefix) !in excluded
-    }.sortedWith(compareBy({ it.notification.`when` }, { it.tag }))
+    }.associate { it.tag to it.notification }.toMutableMap()
+    // NotificationManager may not yet return the notification just posted.
+    if (posted != null) children[posted.first] = posted.second
     val existing = active.any { it.tag == tag }
     if (children.isEmpty()) {
         if (existing) manager.cancel(tag, 0)
         return
     }
     if (children.size == 1 && !existing) return
-    val latest = children.last().notification
+    val ordered = children.entries.sortedWith(compareBy({ it.value.`when` }, { it.key }))
+    val latest = ordered.last().value
     val title = latest.extras.getString(PUSH_TITLE) ?: return
-    val lines = children.takeLast(5).mapNotNull { it.notification.extras.getString(PUSH_LINE) }
+    val lines = ordered.takeLast(5).mapNotNull { it.value.extras.getString(PUSH_LINE) }
     val row = obj("notification_type" to latest.extras.getString(PUSH_KIND))
     val summary = messageNotification(context, latest.channelId, row, summary = true)
         .setWhen(latest.`when`)

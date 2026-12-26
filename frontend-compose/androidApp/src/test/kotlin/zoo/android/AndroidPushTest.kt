@@ -3,6 +3,12 @@ package zoo.android
 import android.Manifest
 import android.app.Notification
 import android.app.NotificationManager
+import android.app.RemoteInput
+import android.os.Bundle
+import io.ktor.client.engine.mock.*
+import io.ktor.http.HttpStatusCode
+import kotlinx.coroutines.runBlocking
+import javax.crypto.KeyGenerator
 import android.app.PendingIntent
 import android.content.Intent
 import android.content.Context
@@ -163,6 +169,7 @@ class AndroidPushTest {
             val notice = manager.activeNotifications.single().notification
             assertEquals(R.drawable.ic_notification, notice.smallIcon.resId)
             assertNull(notice.extras.getCharSequence(Notification.EXTRA_SUB_TEXT))
+            assertNull(notice.actions.single().remoteInputs)
             assertEquals(Notification.CATEGORY_SOCIAL, notice.category)
             assertEquals(Notification.BigTextStyle::class.java.name, notice.extras.getString(Notification.EXTRA_TEMPLATE))
             assertEquals(emoji == "👏", notice.getLargeIcon() != null)
@@ -214,15 +221,108 @@ class AndroidPushTest {
         assertTrue(hidden.extras.getString(REACTION_LABEL).isNullOrEmpty())
     }
 
+    private fun savedLogin(): AndroidLoginStore {
+        val key = KeyGenerator.getInstance("AES").apply { init(256) }.generateKey()
+        val store = AndroidLoginStore(context.getSharedPreferences("action-login", 0), { key }, { key }, {})
+        val connection = LoginConnection("https://zoo.example", "https://id.example", "client", "https://zoo.example/api")
+        store.save(SavedLogin(connection, "old", user), store.beginSession())
+        return store
+    }
+
+    @Test fun coldReadAndReplyRotateCredentialsWithoutOpeningASession() = runBlocking {
+        val binding = PushBinding(context).bind("https://zoo.example", user)
+        val store = savedLogin()
+        for (reply in listOf(false, true)) {
+            val requests = mutableListOf<String>()
+            val noticeId = UUID.randomUUID().toString()
+            showPushNotification(context, data(binding) + mapOf("tag" to "zoo-$noticeId",
+                "channelId" to channel, "canReply" to "true"))
+            val notice = manager.activeNotifications.single().notification
+            val action = notice.actions.single { (it.remoteInputs != null) == reply }
+            val intent = Intent(shadowOf(action.actionIntent).savedIntent)
+            if (reply) RemoteInput.addResultsToIntent(action.remoteInputs, intent,
+                Bundle().apply { putCharSequence("reply", "hello") })
+            assertNull(AndroidNotifications.active)
+            receivePushAction(context, intent, store) {
+                MockEngine { request ->
+                    val path = request.url.encodedPath
+                    requests += "${request.method.value} $path"
+                    if (path.startsWith("/api/")) assertEquals("Bearer access", request.headers["Authorization"])
+                    when (path) {
+                        "/.well-known/openid-configuration" -> respond("""{"issuer":"https://id.example","token_endpoint":"https://id.example/token"}""")
+                        "/token" -> {
+                            assertFalse(store.hasSession)
+                            respond("""{"access_token":"access","refresh_token":"rotated","expires_in":3600}""")
+                        }
+                        "/api/users/me" -> respond("""{"id":"$user"}""")
+                        "/api/channels/$channel" -> respond("""{"id":"$channel","encrypted":false}""")
+                        "/api/messages" -> {
+                            val body = request.body.toByteArray().decodeToString()
+                            assertTrue(body.contains("hello") && body.contains(message))
+                            respond("{}")
+                        }
+                        "/api/notifications/$noticeId/read" -> respond("{}")
+                        else -> fail(path)
+                    }
+                }
+            }
+            assertEquals(listOf("GET /.well-known/openid-configuration", "POST /token", "GET /api/users/me") +
+                (if (reply) listOf("GET /api/channels/$channel", "POST /api/messages") else emptyList()) +
+                "PATCH /api/notifications/$noticeId/read", requests)
+            assertEquals("rotated", store.load()?.refreshToken)
+            assertTrue(manager.activeNotifications.isEmpty())
+        }
+    }
+
+    @Test fun encryptionAfterDeliveryStopsTheReplyBeforePosting() = runBlocking {
+        val binding = PushBinding(context).bind("https://zoo.example", user)
+        showPushNotification(context, data(binding) + mapOf("channelId" to channel, "canReply" to "true"))
+        val action = manager.activeNotifications.single().notification.actions.single { it.remoteInputs != null }
+        val intent = Intent(shadowOf(action.actionIntent).savedIntent)
+        RemoteInput.addResultsToIntent(action.remoteInputs, intent, Bundle().apply { putCharSequence("reply", "private") })
+        receivePushAction(context, intent, savedLogin()) {
+            MockEngine { request ->
+                when (val path = request.url.encodedPath) {
+                    "/.well-known/openid-configuration" -> respond("""{"issuer":"https://id.example","token_endpoint":"https://id.example/token"}""")
+                    "/token" -> respond("""{"access_token":"access","refresh_token":"rotated","expires_in":3600}""")
+                    "/api/users/me" -> respond("""{"id":"$user"}""")
+                    "/api/channels/$channel" -> respond("""{"id":"$channel","encrypted":true}""")
+                    else -> fail(path)
+                }
+            }
+        }
+        val notice = manager.activeNotifications.single().notification
+        assertEquals(context.appText("e2ee.sendUnavailable"), notice.extras.getCharSequence(Notification.EXTRA_TEXT))
+        assertNull(notice.actions.single().remoteInputs)
+    }
+
+    @Test fun failedColdAuthenticationLeavesAnErrorOnTheNotification() = runBlocking {
+        val binding = PushBinding(context).bind("https://zoo.example", user)
+        showPushNotification(context, data(binding))
+        val notice = manager.activeNotifications.single().notification
+        val intent = shadowOf(notice.actions.single().actionIntent).savedIntent
+        val store = savedLogin()
+        receivePushAction(context, intent, store) {
+            MockEngine { request ->
+                if (request.url.encodedPath == "/token") respond("{}", HttpStatusCode.Unauthorized)
+                else respond("""{"issuer":"https://id.example","token_endpoint":"https://id.example/token"}""")
+            }
+        }
+        assertFalse(store.hasSession)
+        val error = manager.activeNotifications.single().notification
+        assertEquals(context.appText("notifications.readError"), error.extras.getCharSequence(Notification.EXTRA_TEXT))
+    }
+
     @Test fun encryptedFallbackHasNoRemoteMediaOrPublicPreview() {
         val binding = PushBinding(context).bind("https://zoo.example", user)
         val posted = assertNotNull(showPushNotification(context, data(binding) + mapOf(
             "notificationType" to "mention", "actor" to "Alice", "channelName" to "秘密",
-            "e2ee" to "unavailable", "avatarUrl" to "https://zoo.example/a.png", "imageId" to message,
+            "channelId" to channel, "canReply" to "true", "e2ee" to "unavailable", "avatarUrl" to "https://zoo.example/a.png", "imageId" to message,
         )))
         assertNull(posted.avatarUrl)
         assertNull(posted.imageUrl)
         val notice = manager.activeNotifications.single().notification
+        assertNull(notice.actions.single().remoteInputs)
         assertEquals(R.drawable.ic_notification_mention, notice.smallIcon.resId)
         assertNull(notice.extras.getCharSequence(Notification.EXTRA_SUB_TEXT))
         assertEquals(Notification.MessagingStyle::class.java.name, notice.extras.getString(Notification.EXTRA_TEMPLATE))

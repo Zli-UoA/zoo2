@@ -6,6 +6,8 @@ import androidx.compose.runtime.snapshotFlow
 import io.ktor.client.*
 import io.ktor.client.plugins.*
 import kotlinx.coroutines.*
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.update
 import zoo.*
@@ -39,7 +41,16 @@ internal class AndroidSessions(private val app: Application) {
 
     val active get() = sessions.active
     val generation get() = sessions.generation
-    val canRestore get() = sessions.current != null || loginStore.hasSession
+    // During a cold action the single-use refresh token is temporarily absent from disk.
+    private val actionLock = Mutex()
+    val canRestore get() = actionLock.isLocked || sessions.current != null || loginStore.hasSession
+
+    suspend fun pushAction(intent: android.content.Intent) {
+        receivePushAction(app, intent, loginStore, actionLock, existing = {
+            check(logoutJob == null)
+            sessions.existing()
+        })
+    }
 
     fun watchRetry(listener: (android.net.Network?) -> Unit): () -> Unit {
         retryListeners.add(listener)
@@ -97,6 +108,7 @@ internal class AndroidSessions(private val app: Application) {
 
     suspend fun restore(): Pair<RestoreProgress, Deferred<RunningSession?>> {
         logoutJob?.join()
+        actionLock.withLock { /* Wait for an action to persist its rotated token. */ }
         return sessions.acquire { attempt ->
             val saved = withContext(Dispatchers.IO) { loginStore.load() }
             val account = saved?.userId?.takeIf { it.isNotBlank() }?.let { ShareAccount(saved.connection.base, it) }
@@ -123,6 +135,7 @@ internal class AndroidSessions(private val app: Application) {
         authorize: suspend (HttpClient) -> BrowserAuthorization,
     ): RunningSession {
         logoutJob?.join()
+        actionLock.withLock { /* Do not replace credentials while rotating. */ }
         val result = sessions.login(expectedGeneration, reset = {
             loginStore.clear()
             binding.forgetAll()

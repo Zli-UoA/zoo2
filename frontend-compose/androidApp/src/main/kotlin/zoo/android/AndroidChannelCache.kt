@@ -74,6 +74,14 @@ internal class AndroidChannelCache(private val context: Context, private val acc
         }.map { it.copy(target = null, followActor = null, followActivity = null, reactionContext = null).inboxItem() }
     }
 
+    /** Unreadable history must never permit a plaintext reply. */
+    fun recordedEncryption(id: String): Boolean = runCatching {
+        val history = AccountCache(context.noBackupFilesDir.resolve("e2ee-channel-history").resolve(directory.name))
+        history.read(encryptedChannelHistoryKey(config))?.let { raw ->
+            json.parseToJsonElement(raw).jsonArray.any { it.jsonPrimitive.content == id }
+        } ?: false
+    }.getOrDefault(true)
+
     fun conversation(
         channel: Row, title: String, users: Map<String, Row>, locale: String, translate: (String) -> String,
     ): AndroidScreen.Conversation {
@@ -84,12 +92,7 @@ internal class AndroidChannelCache(private val context: Context, private val acc
         }.getOrDefault(emptyList()).filter {
             it.text("channel_id") == id && it.text("parent_id").isEmpty() && !it.present("deleted_at")
         }.sortedWith(compareBy({ it.text("created_at") }, { it.text("id") }))
-        val encrypted = channel.flag("encrypted") || runCatching {
-            val history = AccountCache(context.noBackupFilesDir.resolve("e2ee-channel-history").resolve(directory.name))
-            history.read(encryptedChannelHistoryKey(config))?.let { raw ->
-                json.parseToJsonElement(raw).jsonArray.any { it.jsonPrimitive.content == id }
-            } ?: false
-        }.getOrDefault(true)
+        val encrypted = channel.flag("encrypted") || recordedEncryption(id)
         val decrypted = decryptCachedMessages(
             CryptoStoreFiles.android(context, account.server, account.userId), account.userId,
             rows.filter { it.present("ciphertext") },

@@ -600,6 +600,14 @@ internal class AndroidNotifications(
 
 class NotificationActionReceiver : BroadcastReceiver() {
     override fun onReceive(context: Context, intent: Intent) {
+        if (intent.data?.scheme == "zoo-push-action") {
+            val app = context.applicationContext as ZooApplication
+            val result = goAsync()
+            CoroutineScope(Dispatchers.Main.immediate).launch {
+                app.sessions.pushAction(intent)
+            }.invokeOnCompletion { result.finish() }
+            return
+        }
         val controller = AndroidNotifications.active ?: return
         val result = goAsync()
         controller.dispatch(intent) { result.finish() }
