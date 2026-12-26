@@ -295,8 +295,9 @@ internal class ConnectedScreenState(
                 else kotlinx.coroutines.withTimeoutOrNull(15_000) {
                     fetchEncryptedAttachment(app.api, encryption.attachmentCipher, info, decryptedAttachments, MaxHtmlBytes)
                 } ?: run {
-                    if (documentPreview === pending) documentPreview = null
-                    app.toast = app.t("attachments.previewLimit")
+                    if (pending != null && documentPreview === pending) {
+                        pending.retry = { openEncryptedAttachment(raw, preview = true) }
+                    }
                     return@launch
                 }
             } catch (cancelled: CancellationException) { throw cancelled }

@@ -18,11 +18,13 @@ internal fun HtmlPreview(
     var original by remember(source) { mutableStateOf<ByteArray?>(null) }
     var document by remember(source) { mutableStateOf<HtmlDocument?>(null) }
     var failed by remember(source) { mutableStateOf(false) }
-    LaunchedEffect(source) {
+    var attempt by remember(source) { mutableIntStateOf(0) }
+    LaunchedEffect(source, attempt) {
         if (source is DocumentSource.Decrypting) return@LaunchedEffect
+        failed = false
         document = nullOnFailure {
             withTimeoutOrNull(15_000) {
-                val bytes = when (source) {
+                val bytes = original ?: when (source) {
                     is DocumentSource.Decrypted -> source.bytes
                     is DocumentSource.Signed -> session.api.getBytes(session.attachmentLinks.get(source.attachmentId), MaxHtmlBytes)
                     is DocumentSource.Decrypting -> return@withTimeoutOrNull null
@@ -46,7 +48,9 @@ internal fun HtmlPreview(
         }
     }
     val page = document
-    HtmlViewer(source.name, dark, page?.source, failed, original != null, dismiss, { export(true) }, { export(false) }) {
+    val retryFetch = (source as? DocumentSource.Decrypting)?.retry
+    HtmlViewer(source.name, dark, page?.source, failed || retryFetch != null, original != null, dismiss,
+        { export(true) }, { export(false) }, retry = retryFetch ?: { attempt++ }) {
         if (page != null) HtmlPage(page.rendered) { failed = true }
     }
 }

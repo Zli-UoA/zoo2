@@ -28,8 +28,13 @@ class DocumentPreviewCancelTest {
     private val clip = TimelineMedia("video", "clip.mp4", TimelineMediaKind.Video, attachmentId = "video")
     private val video = TimelineMediaSelection(listOf(clip), 0)
 
-    private fun withScreen(encryptedHtml: ByteArray? = null, block: suspend (ConnectedScreenState, Session) -> Unit) = runTest {
+    private fun withScreen(encryptedHtml: ByteArray? = null, stallFirst: Boolean = false, block: suspend (ConnectedScreenState, Session) -> Unit) = runTest {
+        var stall = stallFirst
         val http = HttpClient(MockEngine {
+            if (stall && it.url.encodedPath.endsWith("/html/url")) {
+                stall = false
+                kotlinx.coroutines.awaitCancellation()
+            }
             if (it.url.encodedPath.endsWith("/html/url")) respond("""{"data":{"download_url":"https://files.test/page"}}""")
             else if (it.url.host == "files.test") respond(requireNotNull(encryptedHtml))
             else if (it.url.encodedPath.endsWith("/video/url")) respond("{}", HttpStatusCode.Forbidden)
@@ -62,17 +67,22 @@ class DocumentPreviewCancelTest {
         }
     }
 
-    @Test fun encryptedHtmlOpensFromMemoryWithItsOriginalCharset() {
+    @Test fun encryptedHtmlRetriesAfterTimeoutAndKeepsItsOriginalCharset() {
         val type = "text/html; charset=Shift_JIS"
         val source = "<p>確認</p>"
         val bytes = source.toByteArray(charset("Shift_JIS"))
-        withScreen(bytes.reversedArray()) { state, _ ->
+        withScreen(bytes.reversedArray(), stallFirst = true) { state, session ->
             val info = encryptedAttachmentInfo("html", "notes", type, bytes.size, obj())
             val item = TimelineItem("m", "a", "", "", encryptedFiles = mapOf("html" to info.toString()))
             state.dispatch(AndroidUiAction.ActOnEntry(item, EntryOperation.AttachmentPreview, "html"),
                 AndroidScreen.Settings(emptyList()), null, emptyList(), null, null) {}
             val pending = assertIs<DocumentSource.Decrypting>(state.documentPreview)
             pending.job!!.join()
+            assertSame(pending, state.documentPreview)
+            assertNotEquals(session.t("attachments.previewLimit"), session.toast)
+            assertNotNull(pending.retry).invoke()
+            val retried = assertIs<DocumentSource.Decrypting>(state.documentPreview)
+            retried.job!!.join()
             val opened = assertIs<DocumentSource.Decrypted>(state.documentPreview)
             assertEquals(source, htmlDocument(opened.bytes, assertNotNull(opened.htmlType)).source)
         }

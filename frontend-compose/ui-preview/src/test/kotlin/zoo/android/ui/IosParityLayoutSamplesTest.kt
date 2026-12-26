@@ -67,7 +67,7 @@ class IosParityLayoutSamplesTest {
         val source = "<h1>リリースノート</h1>\n<p>更新内容を確認してください。</p>"
         var dark by mutableStateOf(false)
         ui.setContent {
-            HtmlViewer("notes.html", dark, source, false, true, {}, {}, {}) {
+            HtmlViewer("notes.html", dark, source, false, true, {}, {}, {}, {}) {
                 // Robolectric は Chromium を描画しないので、本文だけを固定データで代用する。
                 Column(Modifier.padding(PopupDesign.inset)) {
                     Text("リリースノート", color = AndroidColors(dark).foreground, fontSize = PopupDesign.titleSize,
@@ -86,6 +86,17 @@ class IosParityLayoutSamplesTest {
             capture("document-html-source-$theme", dialog = true)
             ui.onNodeWithText("表示").performClick()
         }
+    }
+
+    @Test
+    fun htmlLoadFailureOffersRetryBeforeExportIsAvailable() {
+        var failed by mutableStateOf(true)
+        ui.setContent {
+            HtmlViewer("slow.html", false, null, failed, false, {}, {}, {}, retry = { failed = false }) {}
+        }
+        ui.onNodeWithTag("document-share").assertIsNotEnabled()
+        ui.onNodeWithText("再試行").performClick()
+        ui.onNodeWithText("再試行").assertDoesNotExist()
     }
 
     @Test

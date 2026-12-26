@@ -13,12 +13,12 @@ import androidx.compose.ui.text.font.FontFamily
 @Composable
 fun HtmlViewer(
     name: String, dark: Boolean, source: String?, failed: Boolean, canExport: Boolean,
-    dismiss: () -> Unit, share: () -> Unit, save: () -> Unit, rendered: @Composable () -> Unit,
+    dismiss: () -> Unit, share: () -> Unit, save: () -> Unit, retry: () -> Unit, rendered: @Composable () -> Unit,
 ) {
     DocumentDialog(name, dark, dismiss, share, canExport, save, canExport) { colors ->
         if (source == null) {
             Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
-                if (failed) Text(androidLabel("attachments.loadError", "プレビューを表示できません"), color = colors.foreground)
+                if (failed) DocumentLoadFailure(colors, retry)
                 else CircularProgressIndicator(color = colors.accent)
             }
         } else {
@@ -34,7 +34,7 @@ fun HtmlViewer(
                 }
             } else if (failed) {
                 Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
-                    Text(androidLabel("attachments.loadError", "プレビューを表示できません"), color = colors.foreground)
+                    DocumentLoadFailure(colors, retry)
                 }
             } else rendered()
         }

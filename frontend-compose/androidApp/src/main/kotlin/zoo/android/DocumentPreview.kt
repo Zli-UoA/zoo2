@@ -23,7 +23,10 @@ internal sealed interface DocumentSource {
     data class Signed(val attachmentId: String, override val name: String, override val htmlType: String? = null) : DocumentSource
     class Decrypted(val bytes: ByteArray, override val name: String, override val htmlType: String? = null) : DocumentSource
     /** 暗号化した添付を取得・復号している間。ビューアーは読み込み中を出し、閉じると [job] を取り消す。 */
-    class Decrypting(override val name: String, override val htmlType: String? = null) : DocumentSource { var job: kotlinx.coroutines.Job? = null }
+    class Decrypting(override val name: String, override val htmlType: String? = null) : DocumentSource {
+        var job: kotlinx.coroutines.Job? = null
+        var retry by mutableStateOf<(() -> Unit)?>(null)
+    }
 }
 
 /** PDF として開く添付か（名前で判定する。中身は開くときに `%PDF-` で確かめる）。 */

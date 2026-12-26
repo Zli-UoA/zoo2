@@ -111,15 +111,20 @@ fun DocumentViewer(
     DocumentDialog(name, dark, dismiss, share, canShare, save, canSave) { colors ->
         Box(Modifier.fillMaxSize().background(colors.quietSurface), contentAlignment = Alignment.Center) {
             when (state) {
-                DocumentViewerState.Failed -> Column(horizontalAlignment = Alignment.CenterHorizontally,
-                    verticalArrangement = Arrangement.spacedBy(12.dp)) {
-                    Text(androidLabel("attachments.loadError", "プレビューを表示できません"), color = colors.foreground)
-                    TextAction(androidLabel("attachments.retry", "再試行"), colors, icon = UiIcon.Refresh, click = retry)
-                }
+                DocumentViewerState.Failed -> DocumentLoadFailure(colors, retry)
                 DocumentViewerState.Loading -> CircularProgressIndicator(color = colors.accent)
                 is DocumentViewerState.Ready -> DocumentPages(name, state.pages, ratio, page, colors, list, zoom, horizontal, selectedPage)
             }
         }
+    }
+}
+
+@Composable
+internal fun DocumentLoadFailure(colors: AndroidColors, retry: () -> Unit) {
+    Column(horizontalAlignment = Alignment.CenterHorizontally,
+        verticalArrangement = Arrangement.spacedBy(12.dp)) {
+        Text(androidLabel("attachments.loadError", "プレビューを表示できません"), color = colors.foreground)
+        TextAction(androidLabel("attachments.retry", "再試行"), colors, icon = UiIcon.Refresh, click = retry)
     }
 }
 
