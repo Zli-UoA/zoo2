@@ -450,6 +450,31 @@ class AndroidNotificationsTest {
         } finally { f.close() }
     }
 
+    @Test fun hidingRetainedMediaPreservesBothLinesWhenTheSummaryIsRebuilt() = runTest {
+        fun uuid() = java.util.UUID.randomUUID().toString()
+        val channel = uuid()
+        val f = Fixture(backgroundScope, channels = listOf(obj("id" to channel, "is_nsfw" to true)),
+            initialNotifications = null)
+        val binding = PushBinding(f.activity).bind("https://zoo.test", "me")
+        try {
+            val rows = listOf("first", "second").map { text ->
+                val id = uuid()
+                showPushNotification(f.activity, mapOf("binding" to binding, "userId" to "me",
+                    "tag" to "zoo-$id", "notificationType" to "mention", "actor" to "Alice",
+                    "channelName" to "general", "body" to text, "url" to "/channels/$channel?message=${uuid()}"))
+                row(id, channel)
+            }
+            f.notifications.update(rows)
+            val children = f.rows().filter { it.notification.flags and Notification.FLAG_GROUP_SUMMARY == 0 }
+            assertTrue(children.all { it.notification.extras.getString(PUSH_KIND) == "mention" })
+            assertTrue(children.all { !it.notification.extras.containsKey(Notification.EXTRA_MESSAGES) })
+            val summary = f.summary().notification
+            assertEquals("#general", summary.extras.getCharSequence(Notification.EXTRA_TITLE))
+            assertEquals(setOf("Alice: first", "Alice: second"),
+                summary.extras.getCharSequenceArray(Notification.EXTRA_TEXT_LINES)?.map { it.toString() }?.toSet())
+        } finally { f.close() }
+    }
+
     @Test fun recreatedActivityHidesRetainedMediaWhetherChannelSettingsArriveBeforeOrAfterSync() = runTest {
         fun uuid() = java.util.UUID.randomUUID().toString()
         val earlyChannel = uuid()

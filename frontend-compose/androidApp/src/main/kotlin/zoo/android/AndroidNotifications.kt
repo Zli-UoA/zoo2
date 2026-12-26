@@ -249,7 +249,12 @@ internal class AndroidNotifications(
             .setOnlyAlertOnce(true)
             .addExtras(Bundle().apply {
                 putBoolean(MEDIA_HIDDEN, true)
-                if (row.text("notification_type") == "reaction") putString(REACTION_LABEL, "")
+                if (row.text("notification_type") == "reaction") {
+                    putString(REACTION_LABEL, "")
+                    // A sensitive reaction must also lose its emoji in the overview.
+                    val body = current.extras.getCharSequence(Notification.EXTRA_TEXT) ?: ""
+                    putString(PUSH_LINE, "${notificationSender(row, "")}: $body")
+                }
             }).build()
 
     // 通知より後にチャンネルの設定が届いた場合も、表示中の画像を取り除く。
@@ -608,6 +613,9 @@ internal class AndroidNotifications(
                 if (extras.containsKey(READ_ROOT_AT)) putLong(READ_ROOT_AT, extras.getLong(READ_ROOT_AT))
                 putString(READ_CHANNEL, extras.getString(READ_CHANNEL))
                 putString(READ_MESSAGE, extras.getString(READ_MESSAGE))
+                for (key in listOf(PUSH_TITLE, PUSH_LINE, PUSH_KIND)) {
+                    extras.getString(key)?.let { putString(key, it) }
+                }
                 extras.getString(PUSH_DECRYPTED_BODY)?.let { putString(PUSH_DECRYPTED_BODY, it) }
             })
     }
