@@ -94,28 +94,37 @@ function useSelectedReads(acknowledge: (ids: string[]) => void) {
   const { config } = useCollections();
   const queue = useMemo(() => {
     const client = createConfiguredApiClient(config);
-    const pending = new Set<string>();
     const sent = new Set<string>();
+    const writes = new Map<string, Promise<void>>();
     let active = true;
-    let writing = false;
-    async function flush() {
-      if (writing) return;
-      writing = true;
-      while (active && pending.size) {
-        const ids = [...pending].slice(0, 500);
-        for (const id of ids) {
-          pending.delete(id);
-          sent.add(id);
-        }
-        try {
-          await client.post("/api/notifications/read", { ids });
-          if (active) acknowledge(ids);
-        } catch {
-          // A later exposure may retry. Never fall back to the collection's read-all writer.
-          for (const id of ids) sent.delete(id);
-        }
-      }
-      writing = false;
+    let tail = Promise.resolve();
+    let batch: { ids: string[]; result: Promise<void> } | undefined;
+
+    function track(ids: string[], request: Promise<void>): Promise<void> {
+      const result = request
+        .then(() => {
+          for (const id of ids) sent.add(id);
+        })
+        .finally(() => {
+          for (const id of ids) writes.delete(id);
+        });
+      for (const id of ids) writes.set(id, result);
+      return result;
+    }
+
+    function nextBatch() {
+      const ids: string[] = [];
+      // Keep the batch open until the previous POST settles, including this turn's other rows.
+      const request = tail.then(async () => {
+        if (batch?.ids === ids) batch = undefined;
+        if (!active) throw new Error("Notification feed closed");
+        await client.post("/api/notifications/read", { ids });
+        if (active) acknowledge(ids);
+      });
+      const result = track(ids, request);
+      // A failed batch must not block later batches. Inbox callers still await the original result.
+      tail = result.catch(() => undefined);
+      return { ids, result };
     }
     return {
       start() {
@@ -123,23 +132,26 @@ function useSelectedReads(acknowledge: (ids: string[]) => void) {
       },
       stop() {
         active = false;
-        pending.clear();
+        batch = undefined;
       },
       readFromInbox: async (ids: string[], write: (ids: string[]) => Promise<void>) => {
-        // Reserve synchronously so a Home timer cannot submit these IDs during the inbox write.
-        const selected = ids.filter((id) => !pending.has(id) && !sent.has(id));
-        if (!selected.length) return;
-        for (const id of selected) sent.add(id);
-        try {
-          await write(selected);
-        } catch (error) {
-          for (const id of selected) sent.delete(id);
-          throw error;
+        const shared = new Set<Promise<void>>();
+        const selected: string[] = [];
+        for (const id of ids) {
+          const request = writes.get(id);
+          if (request) shared.add(request);
+          else if (!sent.has(id)) selected.push(id);
         }
+        if (selected.length) shared.add(track(selected, write(selected)));
+        await Promise.all(shared);
       },
       enqueue: (ids: string[]) => {
-        for (const id of ids) if (!sent.has(id)) pending.add(id);
-        queueMicrotask(() => void flush());
+        for (const id of ids) {
+          if (sent.has(id) || writes.has(id)) continue;
+          if (!batch || batch.ids.length === 500) batch = nextBatch();
+          batch.ids.push(id);
+          writes.set(id, batch.result);
+        }
       },
     };
   }, [config, acknowledge]);

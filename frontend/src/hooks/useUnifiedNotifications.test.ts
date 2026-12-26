@@ -109,16 +109,53 @@ it("shares pending and in-flight ActivityPub IDs between the inbox and Home in b
     feed.enqueue(["home"]);
     const inbox = feed.markRead(["activitypub:home", "activitypub:inbox"]);
     await Promise.resolve();
-    await feed.markRead(["activitypub:home"]);
+    const joined = feed.markRead(["activitypub:home"]);
     feed.enqueue(["inbox"]);
     resolve();
-    await inbox;
+    await Promise.all([inbox, joined]);
     expect(mocks.remoteRead.mock.calls).toEqual([[["inbox"]]]);
     expect(mocks.post.mock.calls).toEqual([["/api/notifications/read", { ids: ["home"] }]]);
   } finally {
     resolve();
     mocks.post.mockReset();
     mocks.acknowledge.mockClear();
+    await act(async () => root.unmount());
+    vi.unstubAllGlobals();
+  }
+});
+
+it("reports a failed Home POST to pending and in-flight inbox readers and allows a retry", async () => {
+  vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
+  const root = createRoot(document.createElement("div"));
+  let feed!: ReturnType<typeof useUnifiedNotifications>;
+  function Probe() {
+    feed = useUnifiedNotifications();
+    return null;
+  }
+  let fail!: (error: Error) => void;
+  const slow = new Promise<void>((_, reject) => {
+    fail = reject;
+  });
+  mocks.post.mockReset().mockReturnValueOnce(slow);
+  mocks.remoteRead.mockReset().mockResolvedValue(undefined);
+  try {
+    await act(async () =>
+      root.render(createElement(NotificationsProvider, { children: createElement(Probe) })),
+    );
+    feed.enqueue(["home"]);
+    const queued = feed.markRead(["activitypub:home"]);
+    await Promise.resolve();
+    const writing = feed.markRead(["activitypub:home"]);
+    fail(new Error("offline"));
+    await Promise.all([
+      expect(queued).rejects.toThrow("offline"),
+      expect(writing).rejects.toThrow("offline"),
+    ]);
+    expect(mocks.remoteRead).not.toHaveBeenCalled();
+    await feed.markRead(["activitypub:home"]);
+    expect(mocks.remoteRead.mock.calls).toEqual([[["home"]]]);
+  } finally {
+    mocks.post.mockReset();
     await act(async () => root.unmount());
     vi.unstubAllGlobals();
   }
