@@ -60,15 +60,22 @@ private class FakePlatform : Platform {
 @OptIn(ExperimentalCoroutinesApi::class)
 class RepositoryTest {
     @Test
-    fun freshNotificationContextRestoresLinkDespiteAnEmptyCachedPreview() = runTest {
+    fun onlyMissingBadgesShareARequestAndRecheckAccessOnResume() = runTest {
         val pendingWrite = CompletableDeferred<Unit>()
-        var contextResponse = """{"message":{"id":"message"},"reactions":[]}"""
+        val responseGate = CompletableDeferred<Unit>()
+        var requests = 0
+        var status = HttpStatusCode.OK
+        var contextResponse = """{"message":{"id":"message"},"reactions":[
+            {"user_id":"bob","emoji":"🚀"},{"user_id":"alice","emoji":"🎉"}]}"""
         val http = HttpClient(MockEngine) {
             engine {
                 dispatcher = StandardTestDispatcher(testScheduler)
                 addHandler { request ->
-                    if (request.url.encodedPath.endsWith("/context")) respond(contextResponse)
-                    else {
+                    if (request.url.encodedPath.endsWith("/context")) {
+                        requests++
+                        responseGate.await()
+                        respond(contextResponse, status)
+                    } else {
                         pendingWrite.await()
                         respond("{}")
                     }
@@ -87,22 +94,61 @@ class RepositoryTest {
                 ))
             }
             runCurrent()
-            val inbox = NotificationInbox(app)
+            val inbox = app.notificationInbox
+            val row = repo.notifications.rows.value.single()
+            val synced = JsonObject(row + obj("display_data" to json.parseToJsonElement(
+                """{"message":{"id":"message"},"reactions":[{"user_id":"alice","emoji":"🌟"}]}""",
+            )))
+            val ready = inbox.snapshot(listOf(synced)).single()
+            ready.reactionContext?.let(inbox::loadReactions)
+            runCurrent()
+            assertEquals("🌟", ready.reactions.single().emoji)
+            assertEquals(0, requests)
+
             val item = inbox.snapshot().single()
             assertNull(item.target)
             val context = assertNotNull(item.reactionContext)
             inbox.loadReactions(context)
-            assertEquals("/channels/channel?message=message", inbox.snapshot().single().target)
-
-            contextResponse = """{"message":null,"reactions":[]}"""
+            runCurrent()
             inbox.loadReactions(context)
-            assertNull(inbox.snapshot().single().target)
+            runCurrent()
+            assertEquals(1, requests)
+            responseGate.complete(Unit)
+            runCurrent()
+            val loaded = inbox.snapshot().single()
+            assertEquals("/channels/channel?message=message", loaded.target)
+            assertEquals("🎉", loaded.reactions.single().emoji)
+            assertNull(loaded.reactionContext)
+            val read = inbox.snapshot(listOf(JsonObject(row + obj("is_read" to true)))).single()
+            assertFalse(read.unread)
+            assertEquals(loaded.reactions, read.reactions)
+            inbox.loadReactions(context)
+            runCurrent()
+            assertEquals(1, requests)
+
+            fun resume() {
+                app.update(app.env.copy(visible = false))
+                app.update(app.env.copy(visible = true))
+                inbox.loadReactions(assertNotNull(inbox.snapshot().single().reactionContext))
+                runCurrent()
+                val unavailable = inbox.snapshot().single()
+                assertNull(unavailable.target)
+                assertTrue(unavailable.reactions.isEmpty())
+                assertNull(unavailable.reactionContext)
+            }
+            contextResponse = """{"message":null,"reactions":[]}"""
+            resume()
+            contextResponse = """{"message":{"id":"message"},"reactions":[]}"""
+            status = HttpStatusCode.Forbidden
+            resume()
+            assertEquals(3, requests)
 
             pendingWrite.complete(Unit)
             runCurrent()
             assertTrue(inbox.snapshot().isEmpty(), "A row removed by sync must not remain in the inbox")
             inbox.loadReactions(context)
-            assertTrue(inbox.snapshot().isEmpty())
+            runCurrent()
+            assertEquals(3, requests)
         } finally { app.close() }
     }
 
