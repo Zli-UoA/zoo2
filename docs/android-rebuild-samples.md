@@ -4,7 +4,7 @@
 
 ## 設定の大見出しとグループカード
 
-400×920dp、2倍密度で撮影した。設定トップでは暗号化と管理者向けのカテゴリを表示する。「表示と操作」ではオンとオフのスイッチ、「テーマ」では端末に従う選択状態、「アカウントとプロフィール」では赤いログアウトボタンを確認できる。
+400×920dp、2倍密度で撮影した。設定トップでは暗号化と管理者向けのカテゴリを表示する。「表示と操作」ではオンとオフのスイッチ、「テーマ」では端末に従う選択状態、「アカウントとプロフィール」ではログアウトの操作行と確認ダイアログを確認できる。
 
 | 画面 | ライト | ダーク |
 | --- | --- | --- |
@@ -12,6 +12,7 @@
 | 表示と操作 | [ライト](images/android-design/expressive-settings/settings-expressive-display-light.png) | [ダーク](images/android-design/expressive-settings/settings-expressive-display-dark.png) |
 | テーマ | [ライト](images/android-design/expressive-settings/settings-expressive-theme-light.png) | [ダーク](images/android-design/expressive-settings/settings-expressive-theme-dark.png) |
 | アカウントとプロフィール | [ライト](images/android-design/expressive-settings/settings-expressive-account-light.png) | [ダーク](images/android-design/expressive-settings/settings-expressive-account-dark.png) |
+| ログアウトの確認 | [ライト](images/android-design/expressive-settings/settings-expressive-logout-confirm-light.png) | [ダーク](images/android-design/expressive-settings/settings-expressive-logout-confirm-dark.png) |
 
 再撮影するには、`frontend-compose` で次を実行する。PNG は `ui-preview/build/reports/android-ui/` に生成される。
 
@@ -82,7 +83,7 @@
 | スレッド設定 | [ライト](images/android-design/rebuild/thread-settings-light.png) | [ダーク](images/android-design/rebuild/thread-settings-dark.png) |
 | スレッド参加者 | [ライト](images/android-design/rebuild/thread-members-light.png) | [ダーク](images/android-design/rebuild/thread-members-dark.png) |
 | グループ DM 作成 | [ライト](images/android-design/rebuild/group-dm-light.png) | [ダーク](images/android-design/rebuild/group-dm-dark.png) |
-| 画面遷移キャッシュの件数と末尾の消去ボタン | [ライト](images/android-design/rebuild/navigation-cache-light.png) | [ダーク](images/android-design/rebuild/navigation-cache-dark.png) |
+| 画面遷移キャッシュの件数と末尾の消去行 | [ライト](images/android-design/rebuild/navigation-cache-light.png) | [ダーク](images/android-design/rebuild/navigation-cache-dark.png) |
 | 返信を読み込み中の投稿詳細 | [ライト](images/android-design/rebuild/post-loading-replies-light.png) | [ダーク](images/android-design/rebuild/post-loading-replies-dark.png) |
 | メッセージ・投稿の編集 | [ライト](images/android-design/rebuild/entry-edit-light.png) | [ダーク](images/android-design/rebuild/entry-edit-dark.png) |
 | ユーザー検索 | [ライト](images/android-design/rebuild/people-search-light.png) | [ダーク](images/android-design/rebuild/people-search-dark.png) |

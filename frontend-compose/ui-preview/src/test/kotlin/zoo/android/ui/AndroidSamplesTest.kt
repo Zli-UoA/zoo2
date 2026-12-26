@@ -1597,7 +1597,13 @@ class AndroidSamplesTest {
         for ((name, page) in listOf("top" to top, "display" to display, "theme" to theme, "account" to accountPage)) {
             for (night in listOf(false, true)) {
                 ui.runOnIdle { screen = page; dark = night }
-                capture("settings-expressive-$name-${if (night) "dark" else "light"}")
+                val themeName = if (night) "dark" else "light"
+                capture("settings-expressive-$name-$themeName")
+                if (page == accountPage) {
+                    ui.onNodeWithText(sampleSettingLabel("auth.logout")).performClick()
+                    capture("settings-expressive-logout-confirm-$themeName", centeredDialog = true)
+                    ui.onNodeWithText("キャンセル").performClick()
+                }
             }
         }
     }
