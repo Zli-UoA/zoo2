@@ -76,7 +76,7 @@ Home右上の人＋虫眼鏡アイコンからユーザー検索を開きます�
 - `GET /api/home?timeline=home|local|social&before=<post-id>&author=<user-or-actor-id>`：認証必須。`before`、`author` は省略可能。
 - `POST /api/home`：`{"content":"近況","apub":true,"visibility":"public","channel_id":"任意のチャンネルID"}`。`apub` は公開範囲と独立した連合フラグです。`false` でも `public` / `unlisted` / `followers` を指定できます。両方省略した場合は従来互換の `local` 投稿です。
 - `GET /api/home/<post-id>`：認証済みの閲覧者に許可された投稿を取得。削除済み・閲覧不可は404。
-- `GET/PUT /api/activitypub/profile`：自分のAPub表示名・自己紹介。PUTは `{"display_name":"表示名","summary":"自己紹介"}`。
+- `GET/PUT /api/activitypub/profile`：自分のAPub表示名・自己紹介。応答の `federation_enabled` は連合の有効状態を示します。Web の設定では、これが `true` のときだけ「公開ページ」へのリンクを表示します。PUTは `{"display_name":"表示名","summary":"自己紹介"}`。
 - `GET /api/activitypub/accounts?actor=<user-or-actor-id>`：認証済みの閲覧者向けプロフィールとフォロー状態。
 - `PATCH /api/home/<post-id>`：`{"content":"更新した本文"}`。公開範囲・紐づけ先は投稿後には変更できません。
 - `DELETE /api/home/<post-id>`：投稿者本人のみ削除。

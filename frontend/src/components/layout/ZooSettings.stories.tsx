@@ -303,11 +303,13 @@ export const ChannelRule: Story = {
   ),
 };
 
-let savedProfile = {
+const initialProfile = {
+  federation_enabled: true,
   display_name: activityPubProfileInitial.display_name,
   summary: activityPubProfileInitial.summary,
   default_display_name: "Alice",
 };
+let savedProfile = initialProfile;
 const profileHandlers = [
   ...appHandlers,
   http.get("*/api/activitypub/profile", () => HttpResponse.json(savedProfile)),
@@ -317,19 +319,35 @@ const profileHandlers = [
     return HttpResponse.json(savedProfile);
   }),
 ];
+export const FederationDisabled: Story = {
+  parameters: {
+    router: { initialEntries: ["/settings?tab=activitypub"] },
+    msw: {
+      handlers: [
+        http.get("*/api/activitypub/profile", () =>
+          HttpResponse.json({ ...initialProfile, federation_enabled: false }),
+        ),
+      ],
+    },
+  },
+  play: playForImplementation(async () => {
+    await expect(await screen.findByRole("textbox", { name: "APub表示名" })).toBeEnabled();
+    await expect(screen.queryByRole("link", { name: "公開ページ" })).not.toBeInTheDocument();
+  }),
+};
 export const ActivityPub: Story = {
   beforeEach: () => {
-    savedProfile = {
-      display_name: activityPubProfileInitial.display_name,
-      summary: activityPubProfileInitial.summary,
-      default_display_name: "Alice",
-    };
+    savedProfile = initialProfile;
   },
   parameters: { msw: { handlers: profileHandlers } },
   play: playForImplementation(
     async () => {
       await userEvent.click(await screen.findByRole("tab", { name: "アカウントとプロフィール" }));
       const field = await screen.findByRole("textbox", { name: "APub表示名" });
+      await expect(await screen.findByRole("link", { name: "公開ページ" })).toHaveAttribute(
+        "href",
+        "/public/users/user-alice",
+      );
       await expect(field).toHaveValue(activityPubProfileInitial.display_name);
       await userEvent.clear(field);
       await userEvent.type(field, activityPubProfileSaved.display_name);

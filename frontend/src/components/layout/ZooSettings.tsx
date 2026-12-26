@@ -582,6 +582,7 @@ function ActivityPubSettings() {
   const [profile, setProfile] = useState<{
     display_name: string;
     default_display_name: string;
+    federation_enabled?: boolean;
     summary: string;
   } | null>(null);
   const [name, setName] = useState("");
@@ -618,7 +619,7 @@ function ActivityPubSettings() {
       title="ActivityPub"
       description={`${t("settings.scopeAccount")} · ${t("activitypubSettings.description")} ${t("settings.audience")}`}
     >
-      {currentUserId ? (
+      {currentUserId && profile?.federation_enabled === true ? (
         <Link className="text-link" to="/public/users/$userId" params={{ userId: currentUserId }}>
           {t("settings.publicPage")}
         </Link>
