@@ -34,6 +34,7 @@ import { Textarea } from "../../ui/textarea";
 import { MfmContent } from "../messages/MfmContent";
 import {
   acquireNotesCreateGuard,
+  serializeNotesScopeKey,
   type NotesScopeKey,
   type NotesCreateGuardSnapshot,
 } from "./notesCreateGuard";
@@ -58,8 +59,10 @@ import {
 import { acquireNotesStore, type NotesStoreError } from "./notesStore";
 import { deriveSupportedChannelNotesCapabilities } from "./noteAccess";
 import { useNotesNavigationGuard } from "./useNotesNavigationGuard";
+import { ZeeeImportButton, ZeeeLink } from "./ZeeeNotes";
 
 export interface ChannelNotesScreenProps {
+  channelName?: string;
   channelId: string;
   userId: string;
   apiBaseUrl: string;
@@ -560,6 +563,7 @@ function CreateGuardBanner({
 }
 
 export function ChannelNotesScreen({
+  channelName,
   channelId,
   userId,
   apiBaseUrl,
@@ -756,6 +760,18 @@ export function ChannelNotesScreen({
       : undefined;
   const viewedActiveNoteIdRef = useRef<string | undefined>(viewedActiveNoteId);
   viewedActiveNoteIdRef.current = viewedActiveNoteId;
+  const linkedNoteId =
+    viewedActiveNoteId && store.activeDetails.get(viewedActiveNoteId)?.zeee
+      ? viewedActiveNoteId
+      : undefined;
+  useEffect(() => {
+    if (!linkedNoteId) return;
+    // Zeee のバックグラウンド更新には Shape 通知がない。詳細表示中だけ既存の共有リクエストを使う。
+    const timer = window.setInterval(() => {
+      if (document.visibilityState === "visible") void store.loadActiveDetail(linkedNoteId);
+    }, 60_000);
+    return () => window.clearInterval(timer);
+  }, [store, linkedNoteId]);
 
   useEffect(() => {
     return store.attachVisibilityRefresh({
@@ -782,6 +798,35 @@ export function ChannelNotesScreen({
   const startCreate = () => {
     if (!canSubmitWrite) return;
     dispatchDraft({ type: "START_CREATE" });
+  };
+
+  const importZeee = async (pageId: string, signal: AbortSignal) => {
+    if (
+      !canSubmitWrite ||
+      createGuard.isBlocked() ||
+      authSessionGeneration !== getAuthSessionGeneration()
+    )
+      return;
+    const token = createGuard.beginCreate();
+    if (token.id === 0) return;
+    let note: NoteDetail;
+    try {
+      note = await api.linkZeee(channelId, pageId, { signal });
+    } catch (error) {
+      if (error instanceof ApiError && [400, 403, 404, 409, 422].includes(error.status)) {
+        createGuard.finishKnown(token);
+        throw error;
+      }
+      // The proxy can fail after commit. Close the picker to expose the confirmation banner.
+      createGuard.finishUnknown(token);
+      return;
+    }
+    createGuard.finishKnown(token);
+    if (getAuthSessionGeneration() !== authSessionGeneration || signal.aborted) return;
+    const refresh = store.getSnapshot().activeStatus !== "ready";
+    store.applyCreatedNote(note);
+    if (refresh) void store.refreshActive();
+    if (mountedRef.current) openNote(note.id);
   };
 
   const resolveConflictLatest = async (noteId: string, requestId: number) => {
@@ -1227,16 +1272,18 @@ export function ChannelNotesScreen({
           </Button>
           {effectiveCanWrite ? (
             <div className="flex flex-wrap gap-2">
-              <Button
-                variant="outline"
-                size="sm"
-                onClick={() => {
-                  if (canSubmitWrite) dispatchDraft({ type: "START_EDIT", note: activeDetail });
-                }}
-                disabled={detailActionDisabled}
-              >
-                {t("notes.edit")}
-              </Button>
+              {!activeDetail.zeee ? (
+                <Button
+                  variant="outline"
+                  size="sm"
+                  onClick={() => {
+                    if (canSubmitWrite) dispatchDraft({ type: "START_EDIT", note: activeDetail });
+                  }}
+                  disabled={detailActionDisabled}
+                >
+                  {t("notes.edit")}
+                </Button>
+              ) : null}
               <Button
                 variant="destructive"
                 size="sm"
@@ -1267,6 +1314,24 @@ export function ChannelNotesScreen({
           </div>
         ) : null}
         <h2 className="break-words text-lg font-semibold">{activeDetail.title}</h2>
+        {activeDetail.zeee ? (
+          <ZeeeLink
+            key={JSON.stringify([serializeNotesScopeKey(scope), activeDetail.id])}
+            note={activeDetail}
+            canWrite={effectiveCanWrite}
+            disabled={detailActionDisabled || isMembershipSyncing}
+            onUnlink={async (version) => {
+              try {
+                const note = await api.unlinkZeee(channelId, activeDetail.id, version);
+                if ((store.activeDetails.get(note.id)?.version ?? 0) <= note.version)
+                  store.applyUpdatedNote(note);
+              } catch (error) {
+                await store.loadActiveDetail(activeDetail.id, { force: true });
+                throw error;
+              }
+            }}
+          />
+        ) : null}
         <div className="mfm-body whitespace-pre-wrap break-words text-sm leading-relaxed">
           <MfmContent content={activeDetail.content} interactive={false} />
         </div>
@@ -1292,6 +1357,14 @@ export function ChannelNotesScreen({
             <Button onClick={startCreate} disabled={createBlocked || isEncryptionChecking}>
               {t("notes.newNote")}
             </Button>
+            <ZeeeImportButton
+              api={api}
+              channelId={channelId}
+              channelName={channelName}
+              key={serializeNotesScopeKey(scope)}
+              disabled={createBlocked || isEncryptionChecking || isMembershipSyncing}
+              onImport={importZeee}
+            />
             {snapshot.activeOrderIds.length > 1 ? (
               <Button
                 variant="outline"

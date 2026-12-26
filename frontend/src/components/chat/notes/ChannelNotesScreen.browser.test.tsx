@@ -1,4 +1,5 @@
-import { act, fireEvent, render, screen, waitFor } from "@testing-library/react";
+import "../../../styles.css";
+import { act, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vite-plus/test";
 import { I18nextProvider } from "react-i18next";
 
@@ -61,6 +62,21 @@ function makeDetail(id: string, overrides: Partial<NoteDetail> = {}): NoteDetail
 
 function makeMockApi(overrides: Partial<ChannelNotesApi> = {}): ChannelNotesApi {
   return {
+    startZeeeOAuth: async () => ({ authorize_url: "https://auth.example.test/oauth2/authorize" }),
+    disconnectZeee: async () => ({ revocation_confirmed: true }),
+    listZeee: async () => ({
+      pages: [
+        {
+          id: "12345678-abcd-4000-8000-000000000001",
+          title: "開発/リリース手順",
+          author: "山田",
+          linked: false,
+        },
+      ],
+      cursor: null,
+    }),
+    linkZeee: vi.fn(),
+    unlinkZeee: vi.fn(),
     listNotes: vi.fn(async () => [
       makeSummary("n1", 0, { title: "Deploy Runbook" }),
       makeSummary("n2", 1, { title: "On-call Checklist" }),
@@ -106,6 +122,7 @@ function renderNotes(overrides: Partial<ChannelNotesScreenProps> = {}) {
   return {
     api,
     onNavigateNote,
+    i18n,
     ...render(
       <I18nextProvider i18n={i18n}>
         <ChannelNotesScreen {...props} />
@@ -175,6 +192,364 @@ describe("ChannelNotesScreen", () => {
       ),
     );
     await waitFor(() => expect(onNavigateNote).toHaveBeenCalledWith("n3", { internal: true }));
+  });
+
+  it("allows disconnecting even when the Zeee catalogue is unavailable", async () => {
+    const disconnectZeee = vi.fn().mockResolvedValue({ revocation_confirmed: true });
+    const listZeee = vi.fn().mockRejectedValue(new ApiError(502, "offline"));
+    renderNotes({ api: makeMockApi({ listZeee, disconnectZeee }) });
+    fireEvent.click(await screen.findByRole("button", { name: "Import from Zeee" }));
+    await screen.findByText(/Could not connect to Zeee/);
+    fireEvent.click(screen.getByRole("button", { name: "Disconnect account" }));
+    const dialog = await screen.findByRole("alertdialog");
+    fireEvent.click(within(dialog).getByRole("button", { name: "Disconnect account" }));
+    await screen.findByRole("button", { name: "Connect with AuthZ" });
+    expect(disconnectZeee).toHaveBeenCalledTimes(1);
+  });
+
+  it("shows progress while rechecking AuthZ and focuses the first new selectable page", async () => {
+    const page = { id: "a", title: "First", author: "A", linked: false };
+    type Pages = Awaited<ReturnType<ChannelNotesApi["listZeee"]>>;
+    let finishRetry!: (pages: Pages) => void;
+    let finishMore!: (pages: Pages) => void;
+    const retry = new Promise<Pages>((resolve) => {
+      finishRetry = resolve;
+    });
+    const more = new Promise<Pages>((resolve) => {
+      finishMore = resolve;
+    });
+    const listZeee = vi
+      .fn<ChannelNotesApi["listZeee"]>()
+      .mockRejectedValueOnce(new ApiError(403, "unlinked", { code: "ZEEE_ACCOUNT_REQUIRED" }))
+      .mockReturnValueOnce(retry)
+      .mockReturnValueOnce(more);
+    renderNotes({ api: makeMockApi({ listZeee }) });
+    fireEvent.click(await screen.findByRole("button", { name: "Import from Zeee" }));
+    await screen.findByRole("button", { name: "Connect with AuthZ" });
+    fireEvent.click(screen.getByRole("button", { name: "Retry" }));
+    await screen.findByText("Loading…");
+    finishRetry({ pages: [page], cursor: "next" });
+    const button = await screen.findByRole("button", { name: "Load more" });
+    button.focus();
+    fireEvent.click(button);
+    expect(document.activeElement).toBe(button);
+    fireEvent.click(button);
+    expect(listZeee).toHaveBeenCalledTimes(3);
+    finishMore({
+      pages: [page, { ...page, id: "b", linked: true }, { ...page, id: "c", title: "Third" }],
+      cursor: null,
+    });
+    const third = await screen.findByRole("button", { name: /Third/ });
+    await waitFor(() => expect(document.activeElement).toBe(third));
+  });
+
+  it("preserves the page and retry focus after a transient error, then moves focus on reauthorization", async () => {
+    const listZeee = vi
+      .fn<ChannelNotesApi["listZeee"]>()
+      .mockResolvedValueOnce({
+        pages: [{ id: "first", title: "First", author: "A", linked: false }],
+        cursor: "next",
+      })
+      .mockRejectedValueOnce(new ApiError(502, "offline"))
+      .mockRejectedValueOnce(new ApiError(403, "expired", { code: "ZEEE_ACCOUNT_REQUIRED" }));
+    renderNotes({ api: makeMockApi({ listZeee }) });
+    fireEvent.click(await screen.findByRole("button", { name: "Import from Zeee" }));
+    const page = await screen.findByRole("button", { name: /First/ });
+    fireEvent.click(page);
+    const more = screen.getByRole("button", { name: "Load more" });
+    more.focus();
+    fireEvent.click(more);
+    await screen.findByText(/Could not connect to Zeee/);
+    expect(document.activeElement).toBe(more);
+    expect(page.getAttribute("aria-pressed")).toBe("true");
+    fireEvent.click(more);
+    const connect = await screen.findByRole("button", { name: "Connect with AuthZ" });
+    await waitFor(() => expect(document.activeElement).toBe(connect));
+    expect(screen.queryByRole("button", { name: /First/ })).toBeNull();
+  });
+
+  it("announces an empty Zeee search without moving focus", async () => {
+    renderNotes({ api: makeMockApi({ listZeee: async () => ({ pages: [], cursor: null }) }) });
+    fireEvent.click(await screen.findByRole("button", { name: "Import from Zeee" }));
+    expect((await screen.findByText("No pages found.")).getAttribute("role")).toBe("status");
+  });
+
+  it("allows removing a saved grant even when Zeee rejects the account", async () => {
+    const listZeee = vi
+      .fn()
+      .mockRejectedValue(
+        new ApiError(403, "missing", { code: "ZEEE_ACCOUNT_REQUIRED", connected: true }),
+      );
+    const disconnectZeee = vi.fn().mockResolvedValue({ revocation_confirmed: true });
+    renderNotes({ channelName: "a".repeat(100), api: makeMockApi({ listZeee, disconnectZeee }) });
+    fireEvent.click(await screen.findByRole("button", { name: "Import from Zeee" }));
+    await screen.findByRole("button", { name: "Connect with AuthZ" });
+    const popup = screen.getByRole("dialog");
+    expect(popup.scrollWidth).toBeLessThanOrEqual(popup.clientWidth);
+    expect(screen.getByText(/Sign in to Zeee/).getAttribute("role")).toBe("status");
+    fireEvent.click(screen.getByRole("button", { name: "Disconnect account" }));
+    const dialog = await screen.findByRole("alertdialog");
+    fireEvent.click(within(dialog).getByRole("button", { name: "Disconnect account" }));
+    await waitFor(() =>
+      expect(screen.queryByRole("button", { name: "Disconnect account" })).toBeNull(),
+    );
+    expect(disconnectZeee).toHaveBeenCalledTimes(1);
+  });
+
+  it("marks a page linked when another member starts the sync first", async () => {
+    const linkZeee = vi
+      .fn()
+      .mockRejectedValue(new ApiError(409, "duplicate", { code: "ZEEE_ALREADY_LINKED" }));
+    renderNotes({ api: makeMockApi({ linkZeee }) });
+    fireEvent.click(await screen.findByRole("button", { name: "Import from Zeee" }));
+    const page = await screen.findByRole("button", { name: /リリース手順/ });
+    fireEvent.click(page);
+    fireEvent.click(screen.getByRole("button", { name: "Start sync" }));
+    await screen.findByText("This page is already synced to this channel.");
+    expect((page as HTMLButtonElement).disabled).toBe(true);
+    expect(page.getAttribute("aria-pressed")).toBe("false");
+    expect((screen.getByRole("button", { name: "Start sync" }) as HTMLButtonElement).disabled).toBe(
+      true,
+    );
+  });
+
+  it("removes a Zeee page that disappeared before sync started", async () => {
+    const linkZeee = vi.fn().mockRejectedValue(new ApiError(404, "missing"));
+    renderNotes({ api: makeMockApi({ linkZeee }) });
+    fireEvent.click(await screen.findByRole("button", { name: "Import from Zeee" }));
+    fireEvent.click(await screen.findByRole("button", { name: /リリース手順/ }));
+    fireEvent.click(screen.getByRole("button", { name: "Start sync" }));
+    await screen.findByText("The selected Zeee page is no longer available.");
+    expect(screen.queryByRole("button", { name: /リリース手順/ })).toBeNull();
+    expect((screen.getByRole("button", { name: "Start sync" }) as HTMLButtonElement).disabled).toBe(
+      true,
+    );
+  });
+
+  it("clears a hidden selection when the Zeee catalogue is replaced", async () => {
+    const listZeee = vi
+      .fn<ChannelNotesApi["listZeee"]>()
+      .mockResolvedValueOnce({
+        pages: [{ id: "a", title: "First", author: "Bob", linked: false }],
+        cursor: null,
+      })
+      .mockResolvedValue({ pages: [], cursor: null });
+    const { i18n } = renderNotes({ api: makeMockApi({ listZeee }) });
+    fireEvent.click(await screen.findByRole("button", { name: "Import from Zeee" }));
+    fireEvent.click(await screen.findByRole("button", { name: /First/ }));
+    await act(async () => {
+      await i18n.changeLanguage("ja");
+    });
+    await screen.findByText("ページが見つかりません。");
+    expect((screen.getByRole("button", { name: "同期を開始" }) as HTMLButtonElement).disabled).toBe(
+      true,
+    );
+  });
+
+  it.each([502, 503])("requires list confirmation after an ambiguous Zeee %i", async (status) => {
+    const linkZeee = vi.fn().mockRejectedValue(new ApiError(status, "upstream"));
+    renderNotes({ api: makeMockApi({ linkZeee }) });
+    fireEvent.click(await screen.findByRole("button", { name: "Import from Zeee" }));
+    fireEvent.click(await screen.findByRole("button", { name: /リリース手順/ }));
+    fireEvent.click(screen.getByRole("button", { name: "Start sync" }));
+    await screen.findByRole("button", { name: /Confirm list/i });
+    expect(
+      (screen.getByRole("button", { name: "Import from Zeee" }) as HTMLButtonElement).disabled,
+    ).toBe(true);
+  });
+
+  it("does not restore an old catalogue after disconnecting during a locale change", async () => {
+    const catalogue = {
+      pages: [{ id: "a", title: "Old catalogue", author: "A", linked: false }],
+      cursor: null,
+    };
+    let finishList!: (value: typeof catalogue) => void;
+    let finishDisconnect!: (value: { revocation_confirmed: boolean }) => void;
+    const pendingList = new Promise<typeof catalogue>((resolve) => {
+      finishList = resolve;
+    });
+    const disconnectZeee = vi.fn(
+      () =>
+        new Promise<{ revocation_confirmed: boolean }>((resolve) => {
+          finishDisconnect = resolve;
+        }),
+    );
+    const listZeee = vi
+      .fn<ChannelNotesApi["listZeee"]>()
+      .mockResolvedValueOnce(catalogue)
+      .mockReturnValue(pendingList);
+    const { i18n } = renderNotes({ api: makeMockApi({ listZeee, disconnectZeee }) });
+    fireEvent.click(await screen.findByRole("button", { name: "Import from Zeee" }));
+    fireEvent.click(await screen.findByRole("button", { name: "Disconnect account" }));
+    const dialog = await screen.findByRole("alertdialog");
+    fireEvent.click(within(dialog).getByRole("button", { name: "Disconnect account" }));
+    await act(async () => {
+      await i18n.changeLanguage("ja");
+    });
+    await act(async () => {
+      await new Promise((resolve) => window.setTimeout(resolve, 0));
+    });
+    finishDisconnect({ revocation_confirmed: true });
+    await screen.findByRole("button", { name: "AuthZ で連携" });
+    await act(async () => {
+      finishList(catalogue);
+    });
+    expect(screen.queryByText("Old catalogue")).toBeNull();
+    expect(listZeee).toHaveBeenCalledTimes(1);
+    expect(screen.getByRole("button", { name: "AuthZ で連携" })).toBeTruthy();
+  });
+
+  it("confirms account disconnection and keeps the OAuth action available after failure", async () => {
+    const disconnectZeee = vi.fn().mockResolvedValue({ revocation_confirmed: false });
+    let fail!: (reason: Error) => void;
+    const startZeeeOAuth = vi.fn(
+      () =>
+        new Promise<never>((_, reject) => {
+          fail = reject;
+        }),
+    );
+    const listZeee = vi
+      .fn<ChannelNotesApi["listZeee"]>()
+      .mockResolvedValueOnce({ pages: [], cursor: null })
+      .mockRejectedValue(new ApiError(403, "unlinked", { code: "ZEEE_ACCOUNT_REQUIRED" }));
+    renderNotes({ api: makeMockApi({ disconnectZeee, startZeeeOAuth, listZeee }) });
+    fireEvent.click(await screen.findByRole("button", { name: "Import from Zeee" }));
+    fireEvent.click(await screen.findByRole("button", { name: "Disconnect account" }));
+    const dialog = await screen.findByRole("alertdialog");
+    expect(disconnectZeee).not.toHaveBeenCalled();
+    fireEvent.click(within(dialog).getByRole("button", { name: "Disconnect account" }));
+    await screen.findByText(/could not confirm revocation/i);
+    await act(async () => {
+      document.dispatchEvent(new Event("visibilitychange"));
+    });
+    expect(listZeee).toHaveBeenCalledTimes(2);
+    expect(screen.getByText(/could not confirm revocation/i)).toBeTruthy();
+    fireEvent.click(await screen.findByRole("button", { name: "Connect with AuthZ" }));
+    expect(disconnectZeee).toHaveBeenCalledTimes(1);
+    await screen.findByText("Loading…");
+    fail(new Error("offline"));
+    await screen.findByText(/Could not connect to Zeee/);
+    expect(startZeeeOAuth).toHaveBeenCalledWith("ch-1", expect.anything());
+    expect(screen.getByRole("button", { name: "Connect with AuthZ" })).toBeTruthy();
+
+    listZeee.mockResolvedValueOnce({ pages: [], cursor: null });
+    await act(async () => {
+      document.dispatchEvent(new Event("visibilitychange"));
+    });
+    await screen.findByRole("button", { name: "Disconnect account" });
+    expect(screen.queryByText(/could not confirm revocation/i)).toBeNull();
+  });
+
+  it("offers account linking once, then permits another author's page but not existing links", async () => {
+    const page = "00000000-0000-4000-8000-000000000001";
+    let finish!: (detail: NoteDetail) => void;
+    const linkZeee = vi.fn<ChannelNotesApi["linkZeee"]>(
+      () =>
+        new Promise((resolve) => {
+          finish = resolve;
+        }),
+    );
+    const listZeee = vi
+      .fn<ChannelNotesApi["listZeee"]>()
+      .mockRejectedValueOnce(new ApiError(403, "unlinked", { code: "ZEEE_ACCOUNT_REQUIRED" }))
+      .mockResolvedValueOnce({
+        pages: [
+          { id: page, title: "Project", author: "Bob", linked: false },
+          { id: "old", title: "Existing", author: "Carol", linked: true },
+        ],
+        cursor: null,
+      });
+    const { onNavigateNote } = renderNotes({ api: makeMockApi({ linkZeee, listZeee }) });
+    fireEvent.click(await screen.findByRole("button", { name: "Import from Zeee" }));
+    await screen.findByRole("button", { name: "Connect with AuthZ" });
+    fireEvent.click(await screen.findByRole("button", { name: "Retry" }));
+    expect(
+      ((await screen.findByRole("button", { name: /Existing/ })) as HTMLButtonElement).disabled,
+    ).toBe(true);
+    expect(screen.getByText("Pages shown: 2").getAttribute("role")).toBe("status");
+    fireEvent.click(screen.getByRole("button", { name: /Project.*Bob/ }));
+    expect(linkZeee).not.toHaveBeenCalled();
+    fireEvent.click(screen.getByRole("button", { name: "Start sync" }));
+    expect(screen.getAllByRole("status").some((node) => node.textContent === "Saving…")).toBe(true);
+    finish(makeDetail("linked"));
+    await waitFor(() => expect(onNavigateNote).toHaveBeenCalledWith("linked", { internal: true }));
+    expect(linkZeee).toHaveBeenCalledWith("ch-1", page, expect.anything());
+  });
+
+  it("keeps the last copy on sync errors, then unlocks local editing on confirmed unlink", async () => {
+    const linked = makeDetail("n1", {
+      version: 4,
+      content: "Last copy",
+      zeee: {
+        page_id: "00000000-0000-4000-8000-000000000001",
+        failed: true,
+      },
+    });
+    const unlinkZeee = vi
+      .fn<ChannelNotesApi["unlinkZeee"]>()
+      .mockResolvedValue(makeDetail("n1", { version: 5, content: "Last copy" }));
+    renderNotes({
+      selectedNoteId: "n1",
+      api: makeMockApi({ getNote: async () => linked, unlinkZeee }),
+    });
+    expect((await screen.findByText(/Sync failed/)).getAttribute("role")).toBe("status");
+    expect(screen.getByText("Last copy")).toBeTruthy();
+    expect(screen.queryByRole("button", { name: "Edit" })).toBeNull();
+    fireEvent.click(screen.getByRole("button", { name: "Stop sync" }));
+    const dialog = await screen.findByRole("alertdialog");
+    expect(unlinkZeee).not.toHaveBeenCalled();
+    fireEvent.click(within(dialog).getByRole("button", { name: "Stop sync" }));
+    await screen.findByRole("button", { name: "Edit" });
+    expect(unlinkZeee).toHaveBeenCalledWith("ch-1", "n1", 4);
+    expect(screen.queryByText(/Sync failed/)).toBeNull();
+    expect(screen.getByText("Last copy")).toBeTruthy();
+  });
+
+  it("refreshes a visible linked note, coalesces slow reads and stops polling after unlink", async () => {
+    vi.useFakeTimers({ toFake: ["setInterval", "clearInterval"] });
+    try {
+      let resolve!: (note: NoteDetail) => void;
+      const delayed = new Promise<NoteDetail>((done) => {
+        resolve = done;
+      });
+      const getNote = vi
+        .fn<ChannelNotesApi["getNote"]>()
+        .mockResolvedValueOnce(
+          makeDetail("n1", {
+            zeee: {
+              page_id: "00000000-0000-4000-8000-000000000001",
+              failed: false,
+            },
+          }),
+        )
+        .mockReturnValueOnce(delayed);
+      const view = renderNotes({ api: makeMockApi({ getNote }), selectedNoteId: "n1" });
+      await screen.findByText(/Syncing from Zeee/);
+      Object.defineProperty(document, "visibilityState", { configurable: true, value: "hidden" });
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(60_000);
+      });
+      expect(getNote).toHaveBeenCalledTimes(1);
+      Object.defineProperty(document, "visibilityState", { configurable: true, value: "visible" });
+      await act(async () => {
+        document.dispatchEvent(new Event("visibilitychange"));
+        await vi.advanceTimersByTimeAsync(120_000);
+      });
+      expect(getNote).toHaveBeenCalledTimes(2);
+      await act(async () => {
+        resolve(makeDetail("n1", { version: 2, content: "Updated copy" }));
+      });
+      await screen.findByText("Updated copy");
+      await screen.findByRole("button", { name: "Edit" });
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(60_000);
+      });
+      expect(getNote).toHaveBeenCalledTimes(2);
+      view.unmount();
+    } finally {
+      Reflect.deleteProperty(document, "visibilityState");
+      vi.useRealTimers();
+    }
   });
 
   it("handles 409 edit conflict by fetching latest version and allowing overwrite with latest version", async () => {

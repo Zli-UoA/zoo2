@@ -158,6 +158,18 @@ erDiagram
     }
     channel_message_authors }o--o| channels : channel_message_authors_channel_id_fkey
     channel_message_authors }o--o| users : channel_message_authors_user_id_fkey
+    channel_note_zeee_links {
+      text note_id PK,FK
+      text channel_id
+      uuid page_id
+      text identity_id FK
+      integer synced_version
+      timestamptz next_sync_at
+      uuid attempt
+      boolean failed
+    }
+    channel_note_zeee_links }o--o| user_identities : channel_note_zeee_links_identity_id_fkey
+    channel_note_zeee_links |o--o| channel_notes : channel_note_zeee_links_note_id_fkey
     channel_notes {
       text id PK
       text channel_id FK
@@ -724,4 +736,15 @@ erDiagram
       jsonb manifest
     }
     zap_versions }o--o| apps : zap_versions_app_id_fkey
+    zeee_oauth_accounts {
+      text identity_id PK,FK
+      text state_hash
+      text pending
+      timestamptz pending_until
+      uuid revision
+      text credentials
+      timestamptz expires_at
+      timestamptz refreshing_until
+    }
+    zeee_oauth_accounts |o--o| user_identities : zeee_oauth_accounts_identity_id_fkey
 ```

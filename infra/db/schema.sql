@@ -314,6 +314,32 @@ CREATE INDEX idx_channel_notes_channel_updated ON channel_notes (channel_id, upd
 CREATE INDEX idx_channel_notes_channel_position ON channel_notes (channel_id, position) WHERE deleted_at IS NULL;
 CREATE INDEX idx_channel_notes_deleted_at ON channel_notes (channel_id, deleted_at) WHERE deleted_at IS NOT NULL;
 CREATE INDEX idx_channel_notes_expired ON channel_notes (channel_id, deleted_at, id) WHERE deleted_at IS NOT NULL;
+
+-- AuthZ アカウントと外部ページを分け、ノート本文に同期用の識別子を埋め込まない。
+CREATE INDEX idx_user_identities_user_issuer ON user_identities (user_id, iss);
+CREATE TABLE zeee_oauth_accounts (
+  identity_id text PRIMARY KEY REFERENCES user_identities (id) ON DELETE CASCADE,
+  state_hash text UNIQUE,
+  pending text,
+  pending_until timestamptz,
+  revision uuid NOT NULL,
+  credentials text,
+  expires_at timestamptz,
+  refreshing_until timestamptz
+);
+CREATE TABLE channel_note_zeee_links (
+  note_id text PRIMARY KEY REFERENCES channel_notes (id) ON DELETE CASCADE,
+  channel_id text NOT NULL,
+  page_id uuid NOT NULL,
+  identity_id text NOT NULL REFERENCES user_identities (id) ON DELETE CASCADE,
+  synced_version integer NOT NULL CHECK (synced_version > 0),
+  next_sync_at timestamptz NOT NULL DEFAULT CURRENT_TIMESTAMP,
+  attempt uuid,
+  failed boolean NOT NULL DEFAULT false,
+  UNIQUE (channel_id, page_id)
+);
+CREATE INDEX idx_channel_note_zeee_due ON channel_note_zeee_links (next_sync_at, note_id);
+CREATE INDEX idx_channel_note_zeee_identity ON channel_note_zeee_links (identity_id);
 -- Structured integration cards are separate from user-controlled message content.
 ALTER TABLE messages ADD COLUMN card text;
 ALTER TABLE users ADD COLUMN is_bot boolean NOT NULL DEFAULT false;

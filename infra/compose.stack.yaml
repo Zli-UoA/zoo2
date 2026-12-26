@@ -144,6 +144,8 @@ services:
       OIDC_AUDIENCE:
       OIDC_CLIENT_ID:
       OIDC_JWKS_URL:
+      ZEEE_OAUTH_CLIENT_ID:
+      ZEEE_TOKEN_ENCRYPTION_KEY:
       HOME_IMAGE_LEGACY_WRITES_DRAINED:
       # Slack エクスポートの取り込み (docs/slack-import.md)
       SLACK_CLIENT_ID:

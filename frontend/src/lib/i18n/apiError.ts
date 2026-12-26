@@ -22,7 +22,7 @@ function isChannelNameConflict(error: ApiError): boolean {
 }
 
 /** E2EE などの API が返す `code`（`{"error", "code"}` の形）。なければ `null`。 */
-function apiErrorCode(error: ApiError): string | null {
+export function apiErrorCode(error: ApiError): string | null {
   const body = error.body;
   if (typeof body === "object" && body !== null && "code" in body) {
     const code = (body as { code: unknown }).code;

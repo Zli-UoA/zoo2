@@ -70,6 +70,590 @@ async fn create_user(app: &Router, id: &str) -> String {
     user_name
 }
 
+#[tokio::test]
+async fn zeee_sync_uses_the_linked_identity_and_never_overwrites_a_detached_note()
+-> anyhow::Result<()> {
+    use backend::routes::channel_notes::zeee::Client;
+    use wiremock::{
+        Mock, MockServer, ResponseTemplate,
+        matchers::{body_json, header, method},
+    };
+
+    let mut config = Config::from_env();
+    config.dev_auth_enabled = true;
+    let mut db = init_db(&config.database_url).await?;
+    let server = MockServer::start().await;
+    let issuer = server.uri();
+    let token = Uuid::new_v4().to_string().repeat(2);
+    let client = Client::new(server.uri(), issuer.clone(), "test-client".into(), [7; 32])?;
+    let app =
+        create_router(AppState::new(db.clone(), config)).layer(axum::Extension(client.clone()));
+    let owner = Uuid::new_v4().to_string();
+    let outsider = Uuid::new_v4().to_string();
+    create_user(&app, &owner).await;
+    create_user(&app, &outsider).await;
+    let channel = Uuid::new_v4().to_string();
+    let page_id = Uuid::new_v4();
+    let channel_path = format!("/api/channels/{channel}");
+    let import = format!("{channel_path}/zeee-notes");
+    let body = json!({"page_id":page_id});
+    assert_eq!(request(&app, "POST", "/api/channels", &owner, json!({
+        "id": channel, "channel_name": format!("zeee_{}", Uuid::new_v4().simple()), "is_private":false
+    })).await.0, StatusCode::OK);
+    assert_eq!(
+        request(&app, "POST", &import, &outsider, body.clone())
+            .await
+            .0,
+        StatusCode::FORBIDDEN
+    );
+    let denied = request(&app, "POST", &import, &owner, body.clone()).await;
+    assert_eq!(denied.1["code"], "ZEEE_ACCOUNT_REQUIRED");
+    assert!(server.received_requests().await.unwrap().is_empty());
+    let subject = Uuid::new_v4().to_string();
+    toasty::sql::statement(
+        "INSERT INTO user_identities(id,user_id,iss,sub) VALUES(gen_random_uuid()::text,$1,$2,$3)",
+    )
+    .bind(owner.as_str())
+    .bind(issuer.as_str())
+    .bind(subject.as_str())
+    .exec(&mut db)
+    .await?;
+    let (status, start) = request(
+        &app,
+        "POST",
+        &format!("{channel_path}/zeee-oauth"),
+        &owner,
+        Value::Null,
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{start}");
+    let auth = reqwest::Url::parse(start["authorize_url"].as_str().unwrap())?;
+    let params = auth
+        .query_pairs()
+        .collect::<std::collections::HashMap<_, _>>();
+    assert_eq!(params["code_challenge_method"], "S256");
+    let callback = format!(
+        "/api/zeee/oauth/callback?code=test&state={}",
+        params["state"]
+    );
+    use wiremock::matchers::{body_string_contains, path};
+    Mock::given(path("/oauth2/token")).and(body_string_contains("grant_type=authorization_code")).respond_with(ResponseTemplate::new(200).set_body_json(json!({"access_token":"first","refresh_token":"rotate","token_type":"Bearer","expires_in":1}))).expect(1).mount(&server).await;
+    let started = std::sync::Arc::new(tokio::sync::Notify::new());
+    let notice = started.clone();
+    let refreshed = json!({"access_token":token,"refresh_token":"next","token_type":"Bearer","expires_in":3600});
+    Mock::given(path("/oauth2/token"))
+        .and(body_string_contains("grant_type=refresh_token"))
+        .and(body_string_contains("refresh_token=rotate"))
+        .respond_with(move |_: &wiremock::Request| {
+            notice.notify_one();
+            ResponseTemplate::new(200)
+                .set_delay(std::time::Duration::from_millis(300))
+                .set_body_json(&refreshed)
+        })
+        .expect(1)
+        .mount(&server)
+        .await;
+    Mock::given(path("/oauth2/userinfo"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(json!({"sub":subject})))
+        .mount(&server)
+        .await;
+    assert_eq!(
+        request(&app, "GET", &callback, &owner, Value::Null).await.0,
+        StatusCode::SEE_OTHER
+    );
+    assert_eq!(
+        request(&app, "GET", &callback, &owner, Value::Null).await.0,
+        StatusCode::FORBIDDEN
+    );
+    Mock::given(path("/pages"))
+        .and(body_json(json!({"query":"missing","cursor":null})))
+        .respond_with(ResponseTemplate::new(403))
+        .expect(1)
+        .mount(&server)
+        .await;
+    Mock::given(path("/pages"))
+        .and(body_json(json!({"query":"","cursor":"invalid"})))
+        .respond_with(ResponseTemplate::new(400))
+        .expect(1)
+        .mount(&server)
+        .await;
+    Mock::given(path("/pages"))
+        .and(header("authorization", format!("Bearer {token}")))
+        .respond_with(ResponseTemplate::new(200).set_body_json(json!({"pages":[{"id":page_id,"title":"Docs","author":"A"},{"id":Uuid::new_v4(),"title":"Other","author":"B"}],"cursor":null})))
+        .mount(&server)
+        .await;
+    // Drop the first search while AuthZ is exchanging its single-use refresh token.
+    tokio::select! {
+        _ = started.notified() => {},
+        response = request(&app, "GET", &import, &owner, Value::Null) => panic!("search finished before cancellation: {}", response.0),
+        _ = tokio::time::sleep(std::time::Duration::from_secs(5)) => panic!("rotation did not start"),
+    }
+    let (one, two) = tokio::join!(
+        request(&app, "GET", &import, &owner, Value::Null),
+        request(&app, "GET", &import, &owner, Value::Null)
+    );
+    assert_eq!((one.0, two.0), (StatusCode::OK, StatusCode::OK));
+    let page = |title: &str, markdown: &str| {
+        ResponseTemplate::new(200)
+            .set_body_json(json!({"id":page_id,"title":title,"markdown":markdown}))
+    };
+    let response = std::sync::Arc::new(std::sync::Mutex::new(page("Docs", "# Original")));
+    let requested = std::sync::Arc::new(tokio::sync::Notify::new());
+    let replies = response.clone();
+    let notify = requested.clone();
+    Mock::given(method("POST"))
+        .and(header("authorization", format!("Bearer {token}")))
+        .and(body_json(json!({"page_id":page_id})))
+        .respond_with(move |_: &wiremock::Request| {
+            notify.notify_one();
+            replies.lock().unwrap().clone()
+        })
+        .mount(&server)
+        .await;
+    let (status, created) = request(&app, "POST", &import, &owner, body.clone()).await;
+    assert_eq!(status, StatusCode::OK, "{created}");
+    let id = created["data"]["id"].as_str().unwrap();
+    let note = format!("{channel_path}/notes/{id}");
+    let link = format!("{note}/zeee");
+    assert_eq!(created["data"]["content"], "# Original");
+    let (_, catalogue) = request(&app, "GET", &import, &owner, Value::Null).await;
+    assert_eq!(catalogue["data"]["pages"][0]["linked"], true);
+    assert_eq!(catalogue["data"]["pages"][1]["linked"], false);
+    assert_eq!(created["data"]["zeee"]["page_id"], page_id.to_string());
+    *response.lock().unwrap() = ResponseTemplate::new(404);
+    let before = server.received_requests().await.unwrap().len();
+    let (status, error) = request(&app, "POST", &import, &owner, body).await;
+    assert_eq!(status, StatusCode::CONFLICT);
+    assert_eq!(error["code"], "ZEEE_ALREADY_LINKED");
+    assert_eq!(server.received_requests().await.unwrap().len(), before);
+    *response.lock().unwrap() = page("Docs", "# Original");
+    assert_eq!(
+        request(
+            &app,
+            "GET",
+            &format!("{channel_path}/notes"),
+            &owner,
+            Value::Null
+        )
+        .await
+        .1["data"]
+            .as_array()
+            .unwrap()
+            .len(),
+        1
+    );
+    let edit = json!({"title":"Zoo","content":"local","version":1});
+    assert_eq!(
+        request(&app, "PATCH", &note, &owner, edit).await.0,
+        StatusCode::CONFLICT
+    );
+    let due = || async {
+        toasty::sql::statement(
+            "UPDATE channel_note_zeee_links SET next_sync_at=now() WHERE note_id=$1",
+        )
+        .bind(id)
+        .exec(&mut db.clone())
+        .await
+        .unwrap();
+    };
+    let read =
+        || async { request(&app, "GET", &note, &owner, Value::Null).await.1["data"].clone() };
+    toasty::sql::statement("UPDATE channel_notes SET deleted_at=now() WHERE id=$1")
+        .bind(id)
+        .exec(&mut db.clone())
+        .await?;
+    due().await;
+    let before = server.received_requests().await.unwrap().len();
+    client.sync_due(&db).await?;
+    assert_eq!(server.received_requests().await.unwrap().len(), before);
+    toasty::sql::statement("UPDATE channel_notes SET deleted_at=NULL WHERE id=$1")
+        .bind(id)
+        .exec(&mut db.clone())
+        .await?;
+    let (status, error) = request(
+        &app,
+        "GET",
+        &format!("{import}?query=missing"),
+        &owner,
+        Value::Null,
+    )
+    .await;
+    assert_eq!(status, StatusCode::FORBIDDEN);
+    assert_eq!(error["code"], "ZEEE_ACCOUNT_REQUIRED");
+    assert_eq!(error["connected"], true);
+    due().await;
+    client.sync_due(&db).await?;
+    assert_eq!(read().await["version"], 1);
+    *response.lock().unwrap() = ResponseTemplate::new(503);
+    due().await;
+    client.sync_due(&db).await?;
+    let stale = read().await;
+    assert_eq!(stale["content"], "# Original");
+    assert_eq!(stale["zeee"]["failed"], true);
+    *response.lock().unwrap() = page("Renamed", "日本語\n**変更**");
+    due().await;
+    client.sync_due(&db).await?;
+    let fresh = read().await;
+    assert_eq!(fresh["title"], "Renamed");
+    assert_eq!(fresh["content"], "日本語\n**変更**");
+    assert_eq!(fresh["version"], 2);
+    assert_eq!(fresh["zeee"]["failed"], false);
+    assert_eq!(
+        request(&app, "DELETE", &link, &owner, json!({"version":1}))
+            .await
+            .0,
+        StatusCode::CONFLICT
+    );
+    assert_eq!(
+        request(&app, "DELETE", &link, &outsider, json!({"version":2}))
+            .await
+            .0,
+        StatusCode::FORBIDDEN
+    );
+    requested.notified().await;
+    *response.lock().unwrap() =
+        page("Late", "must not win").set_delay(std::time::Duration::from_secs(1));
+    // Lose write access after the remote read started. No lock spans the request,
+    // and the in-flight result must not be published under the old authorization.
+    due().await;
+    let (sync, archived) = tokio::join!(client.sync_due(&db), async {
+        tokio::time::timeout(std::time::Duration::from_secs(5), requested.notified()).await?;
+        toasty::sql::statement("UPDATE channels SET archive_at=now() WHERE id=$1")
+            .bind(channel.as_str())
+            .exec(&mut db.clone())
+            .await?;
+        Ok::<_, anyhow::Error>(())
+    });
+    archived?;
+    sync?;
+    let unchanged = read().await;
+    assert_eq!(unchanged["version"], 2);
+    assert_eq!(unchanged["zeee"]["failed"], true);
+    toasty::sql::statement("UPDATE channels SET archive_at=NULL WHERE id=$1")
+        .bind(channel.as_str())
+        .exec(&mut db.clone())
+        .await?;
+    due().await;
+    let (sync, unlinked) = tokio::join!(client.sync_due(&db), async {
+        tokio::time::timeout(std::time::Duration::from_secs(5), requested.notified())
+            .await
+            .unwrap();
+        request(&app, "DELETE", &link, &owner, json!({"version":2})).await
+    });
+    sync?;
+    assert_eq!(unlinked.0, StatusCode::OK);
+    let copy = read().await;
+    assert_eq!(copy["content"], "日本語\n**変更**");
+    assert!(copy["zeee"].is_null());
+    assert_eq!(
+        request(
+            &app,
+            "PATCH",
+            &note,
+            &owner,
+            json!({"title":"Local","content":"edited","version":3})
+        )
+        .await
+        .0,
+        StatusCode::OK
+    );
+
+    // A legacy soft delete pauses sync. A new import may take the link only
+    // while the old note is still deleted, and must not inherit its worker state.
+    let import_page = || request(&app, "POST", &import, &owner, json!({"page_id":page_id}));
+    *response.lock().unwrap() = page("Old", "original");
+    let (status, old) = import_page().await;
+    assert_eq!(status, StatusCode::OK);
+    let old_id = old["data"]["id"].as_str().unwrap();
+    let old_path = format!("{channel_path}/notes/{old_id}");
+    let test_db = &db;
+    let set_deleted = |deleted: bool| async move {
+        let sql = if deleted {
+            "UPDATE channel_notes SET deleted_at=now() WHERE id=$1"
+        } else {
+            "UPDATE channel_notes SET deleted_at=NULL WHERE id=$1"
+        };
+        toasty::sql::statement(sql)
+            .bind(old_id)
+            .exec(&mut test_db.clone())
+            .await
+    };
+    set_deleted(true).await?;
+    let (_, catalogue) = request(&app, "GET", &import, &owner, Value::Null).await;
+    assert_eq!(catalogue["data"]["pages"][0]["linked"], false);
+    *response.lock().unwrap() = ResponseTemplate::new(503);
+    assert_eq!(import_page().await.0, StatusCode::BAD_GATEWAY);
+    set_deleted(false).await?;
+    let (_, restored) = request(&app, "GET", &old_path, &owner, Value::Null).await;
+    assert_eq!(restored["data"]["zeee"]["page_id"], page_id.to_string());
+    set_deleted(true).await?;
+    *response.lock().unwrap() = page("Replacement", "fresh");
+    let (first, second) = tokio::join!(import_page(), import_page());
+    let (success, conflict) = if first.0 == StatusCode::OK {
+        (first, second)
+    } else {
+        (second, first)
+    };
+    assert_eq!(success.0, StatusCode::OK);
+    assert_eq!(conflict.1["code"], "ZEEE_ALREADY_LINKED");
+    let new_id = success.1["data"]["id"].as_str().unwrap();
+    assert_ne!(old_id, new_id);
+    set_deleted(false).await?;
+    *response.lock().unwrap() = page("Replacement", "updated");
+    toasty::sql::statement(
+        "UPDATE channel_note_zeee_links SET next_sync_at=now() WHERE channel_id=$1",
+    )
+    .bind(channel.as_str())
+    .exec(&mut db.clone())
+    .await?;
+    client.sync_due(&db).await?;
+    let (_, restored) = request(&app, "GET", &old_path, &owner, Value::Null).await;
+    assert!(restored["data"]["zeee"].is_null());
+    assert_eq!(restored["data"]["content"], "original");
+    let (_, replacement) = request(
+        &app,
+        "GET",
+        &format!("{channel_path}/notes/{new_id}"),
+        &owner,
+        Value::Null,
+    )
+    .await;
+    assert_eq!(replacement["data"]["content"], "updated");
+    assert_eq!(replacement["data"]["zeee"]["failed"], false);
+
+    assert_eq!(
+        request(
+            &app,
+            "GET",
+            &format!("{import}?cursor=invalid"),
+            &owner,
+            Value::Null
+        )
+        .await
+        .0,
+        StatusCode::BAD_REQUEST
+    );
+    server.verify().await;
+    server.reset().await;
+    let rotating = std::sync::Arc::new(tokio::sync::Notify::new());
+    let notify = rotating.clone();
+    Mock::given(path("/oauth2/token")).and(body_string_contains("refresh_token=next"))
+        .respond_with(move |_: &wiremock::Request| {
+            notify.notify_one();
+            ResponseTemplate::new(200).set_delay(std::time::Duration::from_millis(350))
+                .set_body_json(json!({"access_token":"fresh","refresh_token":"late","token_type":"Bearer","expires_in":3600}))
+        }).expect(1).mount(&server).await;
+    Mock::given(path("/oauth2/userinfo"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(json!({"sub":subject})))
+        .mount(&server)
+        .await;
+    toasty::sql::statement("UPDATE zeee_oauth_accounts SET expires_at=now() WHERE identity_id IN (SELECT id FROM user_identities WHERE user_id=$1)")
+        .bind(owner.as_str()).exec(&mut db).await?;
+    Mock::given(path("/oauth2/revoke"))
+        .and(body_string_contains("token=late"))
+        .respond_with(ResponseTemplate::new(200))
+        .expect(1)
+        .mount(&server)
+        .await;
+    let (listing, disconnected) =
+        tokio::join!(request(&app, "GET", &import, &owner, Value::Null), async {
+            tokio::time::timeout(std::time::Duration::from_secs(5), rotating.notified())
+                .await
+                .unwrap();
+            request(&app, "DELETE", "/api/zeee/oauth", &owner, Value::Null).await
+        });
+    assert_eq!(listing.0, StatusCode::FORBIDDEN);
+    assert_eq!(disconnected.0, StatusCode::OK);
+    assert_eq!(disconnected.1["revocation_confirmed"], false);
+    assert_eq!(
+        request(&app, "GET", &import, &owner, Value::Null).await.0,
+        StatusCode::FORBIDDEN
+    );
+    server.verify().await;
+    server.reset().await;
+
+    for (error, expected) in [
+        ("server_error", StatusCode::BAD_GATEWAY),
+        ("temporarily_unavailable", StatusCode::BAD_GATEWAY),
+        ("access_denied", StatusCode::SEE_OTHER),
+        ("invalid_request", StatusCode::FORBIDDEN),
+    ] {
+        let (_, start) = request(
+            &app,
+            "POST",
+            &format!("{channel_path}/zeee-oauth"),
+            &owner,
+            Value::Null,
+        )
+        .await;
+        let url = reqwest::Url::parse(start["authorize_url"].as_str().unwrap())?;
+        let state = url.query_pairs().find(|(key, _)| key == "state").unwrap().1;
+        let callback = format!("/api/zeee/oauth/callback?error={error}&state={state}");
+        assert_eq!(
+            request(&app, "GET", &callback, &owner, Value::Null).await.0,
+            expected
+        );
+        assert_eq!(
+            request(&app, "GET", &callback, &owner, Value::Null).await.0,
+            StatusCode::FORBIDDEN
+        );
+    }
+    assert!(server.received_requests().await.unwrap().is_empty());
+
+    for (status, expected, revoke_status) in [
+        (429, StatusCode::BAD_GATEWAY, None),
+        (503, StatusCode::BAD_GATEWAY, None),
+        (400, StatusCode::FORBIDDEN, None),
+        (200, StatusCode::SEE_OTHER, Some((200, false))),
+        (200, StatusCode::SEE_OTHER, Some((202, false))),
+        (200, StatusCode::SEE_OTHER, Some((503, false))),
+        (200, StatusCode::SEE_OTHER, Some((200, true))),
+    ] {
+        let (_, start) = request(
+            &app,
+            "POST",
+            &format!("{channel_path}/zeee-oauth"),
+            &owner,
+            Value::Null,
+        )
+        .await;
+        let url = reqwest::Url::parse(start["authorize_url"].as_str().unwrap())?;
+        let state = url.query_pairs().find(|(key, _)| key == "state").unwrap().1;
+        Mock::given(path("/oauth2/token"))
+            .respond_with(ResponseTemplate::new(status).set_body_json(json!({
+                "access_token":"access","refresh_token":"current","token_type":"Bearer","expires_in":3600
+            }))).expect(1).mount(&server).await;
+        Mock::given(path("/oauth2/userinfo"))
+            .respond_with(ResponseTemplate::new(200).set_body_json(json!({"sub":subject})))
+            .mount(&server)
+            .await;
+        let callback = format!("/api/zeee/oauth/callback?code=status&state={state}");
+        assert_eq!(
+            request(&app, "GET", &callback, &owner, Value::Null).await.0,
+            expected
+        );
+        if let Some((code, cancel)) = revoke_status {
+            let revoked = Mock::given(path("/oauth2/revoke"))
+                .and(body_string_contains("token=current"))
+                .respond_with(ResponseTemplate::new(code))
+                .expect(1)
+                .mount_as_scoped(&server)
+                .await;
+            if cancel {
+                // Drop the request while the account row is locked, before DELETE commits.
+                let (lock, connection) = tokio_postgres::connect(
+                    &Config::from_env().database_url,
+                    tokio_postgres::NoTls,
+                )
+                .await?;
+                tokio::spawn(connection);
+                lock.batch_execute("BEGIN").await?;
+                let pid = lock
+                    .query_one(
+                        "SELECT pg_backend_pid() FROM zeee_oauth_accounts a JOIN user_identities i
+                     ON i.id=a.identity_id WHERE i.user_id=$1 FOR UPDATE OF a",
+                        &[&owner],
+                    )
+                    .await?
+                    .get(0);
+                tokio::select! {
+                    blocked = wait_until_blocked_by(&lock, pid) => { blocked?; },
+                    _ = request(&app, "DELETE", "/api/zeee/oauth", &owner, Value::Null) => panic!("disconnect did not wait for the lock"),
+                }
+                lock.batch_execute("COMMIT").await?;
+                tokio::time::timeout(
+                    std::time::Duration::from_secs(5),
+                    revoked.wait_until_satisfied(),
+                )
+                .await?;
+            } else {
+                let (status, result) =
+                    request(&app, "DELETE", "/api/zeee/oauth", &owner, Value::Null).await;
+                assert_eq!(status, StatusCode::OK);
+                assert_eq!(result["revocation_confirmed"], code == 200);
+            }
+            assert_eq!(
+                request(&app, "GET", &import, &owner, Value::Null).await.0,
+                StatusCode::FORBIDDEN
+            );
+        }
+        server.verify().await;
+        server.reset().await;
+    }
+
+    // A different account in the AuthZ browser session cannot authorize this identity.
+    let (_, start) = request(
+        &app,
+        "POST",
+        &format!("{channel_path}/zeee-oauth"),
+        &owner,
+        Value::Null,
+    )
+    .await;
+    let auth = reqwest::Url::parse(start["authorize_url"].as_str().unwrap())?;
+    let state = auth
+        .query_pairs()
+        .find(|(name, _)| name == "state")
+        .unwrap()
+        .1;
+    Mock::given(path("/oauth2/token"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(json!({
+            "access_token":"other","refresh_token":"other-refresh","token_type":"Bearer","expires_in":3600
+        }))).expect(1).mount(&server).await;
+    Mock::given(path("/oauth2/userinfo"))
+        .and(header("authorization", "Bearer other"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(json!({"sub":"different-account"})))
+        .expect(1)
+        .mount(&server)
+        .await;
+    let callback = format!("/api/zeee/oauth/callback?code=other&state={state}");
+    assert_eq!(
+        request(&app, "GET", &callback, &owner, Value::Null).await.0,
+        StatusCode::FORBIDDEN
+    );
+    assert_eq!(
+        request(&app, "GET", &import, &owner, Value::Null).await.0,
+        StatusCode::FORBIDDEN
+    );
+
+    // A rejected grant must be revoked even if the browser closes during exchange.
+    server.verify().await;
+    server.reset().await;
+    let (_, start) = request(
+        &app,
+        "POST",
+        &format!("{channel_path}/zeee-oauth"),
+        &owner,
+        Value::Null,
+    )
+    .await;
+    let url = reqwest::Url::parse(start["authorize_url"].as_str().unwrap())?;
+    let state = url.query_pairs().find(|(key, _)| key == "state").unwrap().1;
+    let callback = format!("/api/zeee/oauth/callback?code=invalid&state={state}");
+    let exchanging = std::sync::Arc::new(tokio::sync::Notify::new());
+    let notify = exchanging.clone();
+    Mock::given(path("/oauth2/token"))
+        .respond_with(move |_: &wiremock::Request| {
+            notify.notify_one();
+            ResponseTemplate::new(200).set_delay(std::time::Duration::from_millis(200))
+                .set_body_json(json!({"access_token":"bad","refresh_token":"rejected","token_type":"Bearer","expires_in":86401}))
+        }).expect(1).mount(&server).await;
+    let revoked = Mock::given(path("/oauth2/revoke"))
+        .and(body_string_contains("token=rejected"))
+        .respond_with(ResponseTemplate::new(200))
+        .expect(1)
+        .mount_as_scoped(&server)
+        .await;
+    let timeout = std::time::Duration::from_secs(5);
+    tokio::select! {
+        _ = exchanging.notified() => {},
+        _ = request(&app, "GET", &callback, &owner, Value::Null) => panic!("callback returned before cancellation"),
+        _ = tokio::time::sleep(timeout) => panic!("exchange did not start"),
+    }
+    tokio::time::timeout(timeout, revoked.wait_until_satisfied()).await?;
+    Ok(())
+}
+
 async fn wait_until_blocked_by(
     observer: &tokio_postgres::Client,
     blocker_pid: i32,

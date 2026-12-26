@@ -21,6 +21,7 @@ export interface NoteSummary {
 }
 
 export interface NoteDetail {
+  zeee?: { page_id: string; failed: boolean } | null;
   id: string;
   channel_id: string;
   title: string;
@@ -70,7 +71,22 @@ export interface NoteRequestOptions {
   signal?: AbortSignal;
 }
 
+export interface ZeeeCatalogue {
+  pages: { id: string; title: string; author: string; linked: boolean }[];
+  cursor: string | null;
+}
+
 export interface ChannelNotesApi {
+  startZeeeOAuth(channelId: string, signal: AbortSignal): Promise<{ authorize_url: string }>;
+  disconnectZeee(): Promise<{ revocation_confirmed: boolean }>;
+  listZeee(
+    channelId: string,
+    query: string,
+    cursor: string | undefined,
+    signal: AbortSignal,
+  ): Promise<ZeeeCatalogue>;
+  linkZeee(channelId: string, pageId: string, options?: NoteRequestOptions): Promise<NoteDetail>;
+  unlinkZeee(channelId: string, noteId: string, version: number): Promise<NoteDetail>;
   listNotes(channelId: string, options?: ListNotesOptions): Promise<NoteSummary[]>;
   getNote(channelId: string, noteId: string, options?: NoteRequestOptions): Promise<NoteDetail>;
   createNote(
@@ -183,6 +199,44 @@ function expectObject<T>(value: unknown): T {
 
 export function createChannelNotesApi(client: ApiClient): ChannelNotesApi {
   return {
+    startZeeeOAuth: (channelId, signal) =>
+      client.request<{ authorize_url: string }>(apiPath`/api/channels/${channelId}/zeee-oauth`, {
+        method: "POST",
+        signal,
+      }),
+    disconnectZeee: () =>
+      client.request<{ revocation_confirmed: boolean }>("/api/zeee/oauth", { method: "DELETE" }),
+    listZeee: async (channelId, query, cursor, signal) => {
+      const params = new URLSearchParams({ query });
+      if (cursor) params.set("cursor", cursor);
+      const { data } = await client.requestWithTx<ZeeeCatalogue>(
+        apiPath`/api/channels/${channelId}/zeee-notes` + "?" + params,
+        { method: "GET", signal },
+      );
+      return data;
+    },
+    linkZeee: async (channelId, pageId, options) => {
+      const { data } = await client.requestWithTx<NoteDetail>(
+        apiPath`/api/channels/${channelId}/zeee-notes`,
+        { method: "POST", body: { page_id: pageId }, signal: options?.signal },
+      );
+      if (
+        typeof data?.id !== "string" ||
+        !data.id.trim() ||
+        data.channel_id !== channelId ||
+        data.zeee?.page_id !== pageId
+      ) {
+        throw new Error("Unexpected Zeee import response");
+      }
+      return data;
+    },
+    unlinkZeee: async (channelId, noteId, version) => {
+      const { data } = await client.requestWithTx<NoteDetail>(
+        apiPath`/api/channels/${channelId}/notes/${noteId}/zeee`,
+        { method: "DELETE", body: { version } },
+      );
+      return data;
+    },
     listNotes: async (channelId, options) => {
       const { data } = await client.requestWithTx<unknown>(
         listPath(apiPath`/api/channels/${channelId}/notes`, options),
