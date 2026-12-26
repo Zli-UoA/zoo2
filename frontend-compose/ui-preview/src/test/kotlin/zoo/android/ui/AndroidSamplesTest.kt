@@ -51,6 +51,38 @@ class AndroidSamplesTest {
     @get:Rule val ui = createAndroidComposeRule<ComponentActivity>()
 
     @Test
+    fun onlyVisibleMissingBadgesRequestContextAndSyncedChangesReplaceThem() {
+        val ready = InboxItem("notice", listOf(InboxActor("alice", "Alice")), "リアクション", null,
+            "12:00", false, reactions = listOf(InboxReactionEmoji("🎉")))
+        var item by mutableStateOf(ready)
+        var foreground by mutableStateOf(true)
+        val requests = mutableListOf<String>()
+        ui.setContent {
+            AndroidScreens(AndroidScreen.Notifications(listOf(item)), dark = false, foreground = foreground,
+                dispatch = {}, loadNotificationReactions = { requests.add(it.id) }, photo = { _, _ -> })
+        }
+        ui.onNodeWithText("🎉").assertIsDisplayed()
+        ui.runOnIdle {
+            assertEquals(emptyList<String>(), requests)
+            foreground = false
+            item = ready.copy(reactions = emptyList(), reactionContext = InboxReactionContext("notice", "alice", zoo.obj()))
+        }
+        ui.onNodeWithText("🎉").assertDoesNotExist()
+        ui.runOnIdle {
+            assertEquals(emptyList<String>(), requests)
+            foreground = true
+        }
+        ui.runOnIdle {
+            assertEquals(listOf("notice"), requests)
+            item = ready.copy(reactions = listOf(InboxReactionEmoji("⭐")))
+        }
+        ui.onNodeWithText("⭐").assertIsDisplayed()
+        ui.runOnIdle { item = ready.copy(reactions = emptyList()) }
+        ui.onNodeWithText("⭐").assertDoesNotExist()
+        ui.runOnIdle { assertEquals(listOf("notice"), requests) }
+    }
+
+    @Test
     fun startupWithoutSavedLoginShowsConnectionSetupWithoutTabs() {
         var opened = false
         ui.setContent {
@@ -1239,6 +1271,8 @@ class AndroidSamplesTest {
                 capture("motion-" + frame.toString().padStart(2, '0'))
             }
             ui.runOnIdle { reduced = true; screen = detail }
+            // 時計を止めたまま、前のアニメーションが終了済みでも状態変更の通知を処理する。
+            ui.waitForIdle()
             ui.mainClock.advanceTimeBy(32)
             ui.onNodeWithText("ダーク").assertIsDisplayed()
             ui.onNodeWithText("外観").assertDoesNotExist()
