@@ -64,13 +64,13 @@ private fun Context.shareTarget(intent: Intent): ConversationTarget? {
     val store = PushBinding(this)
     val binding = store.identity().binding ?: return null
     val target = ConversationTarget(binding, id.substringAfterLast(':'))
-    return target.takeIf { it.id == id && isCanonicalUuid(it.channel) && store.conversation(it) != null }
+    return target.takeIf { it.id == id && isCanonicalUuid(it.channel) && store.canShare(it) }
 }
 
 internal fun ConversationTarget.available(context: Context, account: ShareAccount): Boolean {
     val store = PushBinding(context)
     return store.identity() == PushBinding.Identity(account.server, account.userId, binding) &&
-        store.conversation(this) != null
+        store.canShare(this)
 }
 
 internal fun Context.incomingShare(intent: Intent): IncomingShare? {
@@ -167,6 +167,9 @@ internal fun channelSections(
         ChannelSection(translate("dms.title"), selfDmRow + unpinned.filter { it.isDmChannel() }.map(::item), ChannelSectionKind.DirectMessages),
     )
 }
+
+internal fun Row.allowsPosting(userId: String, isAdmin: Boolean) =
+    text("posting_policy") != "managers" || canManage(this, userId, isAdmin)
 
 internal fun shareChannelAvailable(channel: Row, members: List<Row>, userId: String): Boolean =
     !channel.present("deleted_at") && !channel.present("archive_at") &&

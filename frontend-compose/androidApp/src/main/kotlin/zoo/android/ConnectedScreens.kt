@@ -232,11 +232,10 @@ internal fun ConnectedScreens(
     if (incoming != null) key(incoming, session) {
         val showingCachedDestinations = (channelsLoading || membershipsLoading) && cachedShareDestinations.any { it.channels.isNotEmpty() }
         val destinations = if (showingCachedDestinations) cachedShareDestinations
-            else state.channelSections(channels, usersById, memberships)
+            else state.channelSections(channels.filter { it.allowsPosting(session.config.userId, session.config.isAdmin) }, usersById, memberships)
         HandleIncomingShare(session, state, incoming, destinations, env.locale, env.dark, shareList,
             pendingDestination, consumeDestination, finishShare, zap, unreadVisit)
     }
-
 
     fun openUnreadWindow() {
         unreadVisit.id = platform.uuid()
@@ -385,7 +384,7 @@ internal fun ConnectedScreens(
     val threadMembershipKnown = threadMembership.isNotEmpty()
     // 再Open・再Openを伴う送信には投稿権限が要る（管理者のみ投稿のチャンネルは、作成者と管理者だけ）。
     val canPostByPolicy = canPost && channel != null &&
-        (channel.text("posting_policy") != "managers" || canManage(channel, session.config.userId, session.config.isAdmin))
+        channel.allowsPosting(session.config.userId, session.config.isAdmin)
     val threadCanReopen = canPostByPolicy && threadRoot != null
     val recipientLines = encryptionLines + listOfNotNull(when {
         channel?.present("archive_at") == true -> session.t("android.channel.archivedNotice")

@@ -176,7 +176,8 @@ internal class ConnectedScreenState(
             combine(rooms, membership, ::Pair).first { (channels, members) -> channels != null && members != null }
         } ?: return app.t("android.share.destinationUnverified")
         val channel = channels.orEmpty().firstOrNull { it.text("id") == channelId }
-        if (channel == null || !shareChannelAvailable(channel, members.orEmpty(), app.config.userId)) {
+        if (channel == null || !channel.allowsPosting(app.config.userId, app.config.isAdmin) ||
+            !shareChannelAvailable(channel, members.orEmpty(), app.config.userId)) {
             return app.t("android.share.destinationUnavailable")
         }
         return receiveShare(share, channelId, channel) {
@@ -3166,7 +3167,7 @@ internal fun homePostChannels(
         .filter {
             it.text("id") in joined && !it.flag("is_private") && !it.isDmChannel() &&
                 !it.present("archive_at") && !it.present("deleted_at") &&
-                (it.text("posting_policy") != "managers" || canManage(it, userId, isAdmin))
+                it.allowsPosting(userId, isAdmin)
         }
         .map { SelectionItem(it.text("id"), it.text("channel_name")) }
         .sortedBy { it.title }

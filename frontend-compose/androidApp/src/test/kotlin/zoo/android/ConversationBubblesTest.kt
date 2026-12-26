@@ -96,6 +96,19 @@ class ConversationBubblesTest {
         assertTrue(shortcuts.isEmpty())
     }
 
+    @Test fun managersOnlyRemovesTheShareCategoryButKeepsTheBubble() {
+        val target = send("announcements")
+        val channel = obj("id" to target.channel, "posting_policy" to "managers", "created_user_id" to "owner")
+        assertTrue(channel.allowsPosting("owner", false))
+        assertTrue(channel.allowsPosting(user, true))
+        val writable = setOf(target.channel).filterTo(mutableSetOf()) { channel.allowsPosting(user, false) }
+        store.syncConversations(binding, mapOf(target.channel to ConversationKind.Channel), writable)
+        assertFalse(store.canShare(target))
+        assertFalse("works.zli.zoo.category.CONVERSATION" in shortcuts.single().categories.orEmpty())
+        assertEquals(target, ConversationTarget.from(context, target.intent(context)))
+        assertNotNull(manager.activeNotifications.single().notification.bubbleMetadata)
+    }
+
     @Test fun sensitiveConversationsUseNeutralShortcutsAndRevocationInvalidatesOldLaunches() {
         for (flag in listOf("is_nsfw", "encrypted")) {
             val target = send("private", flag)

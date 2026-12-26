@@ -128,10 +128,14 @@ internal class AndroidNotifications(
             launch { observeSensitiveChannels() }
             if (Build.VERSION.SDK_INT >= 30 && binding != null) launch {
                 combine(app.repo.channels.synchronizedRows, app.repo.members.synchronizedRows) { channels, members ->
-                    if (channels == null || members == null) null else joinedConversations(channels, members, app.config.userId)
-                }.collect { joined ->
-                    if (joined == null) return@collect
-                    val changed = store.syncConversations(binding, joined)
+                    if (channels == null || members == null) return@combine null
+                    val joined = joinedConversations(channels, members, app.config.userId)
+                    val writable = channels.filter { it.text("id") in joined && it.allowsPosting(app.config.userId, app.config.isAdmin) }
+                        .mapTo(mutableSetOf()) { it.text("id") }
+                    joined to writable
+                }.collect { snapshot ->
+                    val (joined, writable) = snapshot ?: return@collect
+                    val changed = store.syncConversations(binding, joined, writable)
                     val affected = shown.values.filter { it.text("channel_id") in changed }
                     for (row in affected.sortedByDescending { timestampMillis(it.text("created_at")) }) {
                         if (row.text("channel_id") in joined) post(row, refreshSummary = false)

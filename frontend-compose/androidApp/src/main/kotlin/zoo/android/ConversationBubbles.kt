@@ -73,12 +73,28 @@ private fun Context.adaptiveIcon(avatar: Bitmap?): IconCompat {
 
 private const val SHARE_CATEGORY = "works.zli.zoo.category.CONVERSATION"
 
+private fun conversationCategories(writable: Boolean) =
+    setOf(if (writable) SHARE_CATEGORY else "works.zli.zoo.category.BUBBLE")
+
+// Updating only categories preserves the bubble, its launch intent and any synchronized avatar.
+internal fun updateShareCategories(context: Context, binding: String, changed: Set<String>, writable: Set<String>) {
+    if (Build.VERSION.SDK_INT < 30 || changed.isEmpty()) return
+    val manager = context.getSystemService(ShortcutManager::class.java)
+    val byId = changed.associateBy { ConversationTarget(binding, it).id }
+    val updates = manager.dynamicShortcuts.mapNotNull { shortcut ->
+        val channel = byId[shortcut.id] ?: return@mapNotNull null
+        android.content.pm.ShortcutInfo.Builder(context, shortcut.id)
+            .setCategories(conversationCategories(channel in writable)).build()
+    }
+    if (updates.isNotEmpty()) runCatching { manager.updateShortcuts(updates) }
+}
+
 @RequiresApi(30)
 private fun Context.conversationShortcut(target: ConversationTarget, intent: Intent, label: String, icon: IconCompat) =
     ShortcutInfoCompat.Builder(this, target.id)
         .setShortLabel(label).setIcon(icon).setIntent(intent)
         .setPerson(Person.Builder().setName(label).setKey(target.id).setIcon(icon).build())
-        .setCategories(setOf(SHARE_CATEGORY)).setRank(0)
+        .setCategories(conversationCategories(PushBinding(this).canShare(target))).setRank(0)
         .setLongLived(true).setLocusId(LocusIdCompat(target.id)).build()
 
 internal fun Session.hideConversation(channelId: String, records: EncryptionRecords): Boolean =
@@ -96,7 +112,7 @@ internal fun Context.recordConversation(account: ShareAccount, channel: Row, tit
         val label = if (hidden || kind == ConversationKind.Hidden) "Zoo" else title.ifBlank { "Zoo" }.take(120)
         runCatching {
             val current = getSystemService(ShortcutManager::class.java).dynamicShortcuts.find { it.id == target.id }
-            if (!hidden && current != null && current.isEnabled && current.shortLabel == label && current.categories?.contains(SHARE_CATEGORY) == true) {
+            if (!hidden && current != null && current.isEnabled && current.shortLabel == label && current.categories == conversationCategories(store.canShare(target))) {
                 ShortcutManagerCompat.reportShortcutUsed(this, target.id)
             } else {
                 val shortcut = conversationShortcut(target, target.intent(this), label, adaptiveIcon(null))

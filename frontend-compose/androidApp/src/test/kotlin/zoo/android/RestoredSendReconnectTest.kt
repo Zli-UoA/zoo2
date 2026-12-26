@@ -276,6 +276,10 @@ class RestoredSendReconnectTest {
             assertNotNull(state.receiveShare(share, "room", rooms = rooms, membership = members))
             assertEquals("", state.draftText("room"))
             members.value = listOf(obj("channel_id" to "room", "user_id" to "me"))
+            rooms.value = listOf(obj("id" to "room", "posting_policy" to "managers", "created_user_id" to "other"))
+            assertNotNull(state.receiveShare(share, "room", { true }, rooms, members))
+            assertEquals("", state.draftText("room"))
+            rooms.value = listOf(room)
             assertNull(state.receiveShare(share, "room", rooms = rooms, membership = members))
             assertEquals("共有", state.draftText("room"))
         }

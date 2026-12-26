@@ -88,10 +88,17 @@ internal class PushBinding(private val context: Context) {
 
     private fun channels(kind: ConversationKind) = prefs.getStringSet("conversations.$kind", emptySet()).orEmpty()
 
-    fun syncConversations(binding: String, joined: Map<String, ConversationKind>): Set<String> = synchronized(lock) {
+    fun canShare(target: ConversationTarget): Boolean = synchronized(lock) {
+        conversation(target) != null && target.channel in prefs.getStringSet("writable", emptySet()).orEmpty()
+    }
+
+    fun syncConversations(
+        binding: String, joined: Map<String, ConversationKind>, writable: Set<String> = joined.keys,
+    ): Set<String> = synchronized(lock) {
         if (prefs.getString("binding", null) != binding) return@synchronized emptySet()
         retryPinnedCleanup(context)
         val edit = prefs.edit()
+        val previous = prefs.getStringSet("writable", emptySet()).orEmpty()
         val changed = mutableSetOf<String>()
         val removed = mutableListOf<ConversationTarget>()
         for (kind in ConversationKind.entries) {
@@ -104,7 +111,12 @@ internal class PushBinding(private val context: Context) {
         }
         removeConversations(context, removed)
         changed += removed.map { it.channel }
-        if (changed.isNotEmpty()) edit.apply()
+        if (changed.isNotEmpty() || previous != writable) {
+            edit.putStringSet("writable", writable).apply()
+            val policyChanges = ((previous - writable) + (writable - previous)).intersect(joined.keys) - changed
+            updateShareCategories(context, binding, policyChanges, writable)
+            changed += policyChanges
+        }
         changed
     }
 
