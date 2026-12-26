@@ -471,14 +471,16 @@ class AndroidSamplesTest {
             "settings" to AndroidScreen.Settings(settings),
             "settings-admin" to adminIndex(true, ::sampleSettingLabel),
             "navigation-cache" to AndroidScreen.SettingsDetail("画面遷移キャッシュ", listOf(
-                SettingsGroup("", listOf(
-                    SettingsEntry.Information("navigation-cache-info", "Home・投稿詳細・プロフィールと、チャンネルにそれぞれ適用するメモリ上の保持件数です。"),
-                    SettingsEntry.Destination("clear-navigation-cache", "画面キャッシュを消去", "ホームと過去に開いた画面の保存内容"),
+                SettingsGroup(sampleSettingLabel("settings.scopeDevice"), listOf(
+                    SettingsEntry.Information("navigation-cache-info", sampleSettingLabel("androidNavigationCache.description") +
+                        " " + sampleSettingLabel("android.navigationCache.reloadHint")),
                     SettingsEntry.Choice("navigation-cache:0", "オフ", false),
                     SettingsEntry.Choice("navigation-cache:4", "4 件", false),
                     SettingsEntry.Choice("navigation-cache:8", "8 件", true),
                     SettingsEntry.Choice("navigation-cache:16", "16 件", false),
                 )),
+                SettingsGroup(sampleSettingLabel("android.navigationCache.clearDetail") + " · " + sampleSettingLabel("settings.scopeDevice"),
+                    listOf(SettingsEntry.Action("clear-navigation-cache", sampleSettingLabel("android.navigationCache.clear"), UiIcon.Delete))),
             )),
             "post-loading-replies" to AndroidScreen.Post(homePosts.first(), emptyList(), InputState(), loading = true),
             "conversation-idle" to conversation.copy(input = InputState()),
