@@ -29,7 +29,10 @@ import zoo.android.phone.dmNotificationTag
 @Config(sdk = [26, 35])
 @GraphicsMode(GraphicsMode.Mode.NATIVE)
 class AndroidNotificationsTest {
-    private class Fixture(scope: CoroutineScope, avatarDispatcher: CoroutineDispatcher = Dispatchers.Default) {
+    private class Fixture(
+        scope: CoroutineScope, avatarDispatcher: CoroutineDispatcher = Dispatchers.Default,
+        channels: List<Row> = emptyList(),
+    ) {
         val activity = Robolectric.buildActivity(Activity::class.java).setup().get()
         val manager = activity.getSystemService(NotificationManager::class.java)
         val requested = mutableListOf<String>()
@@ -57,7 +60,7 @@ class AndroidNotificationsTest {
         var apiCalls = 0
         val http = HttpClient(MockEngine { apiCalls++; error("Network unavailable") })
         val app = Session(Repository(zoo.Config("https://zoo.test", "/api/shapes", "me", false),
-            platform, http, scope, synchronize = false), scope, Environment(visible = false))
+            platform, http, scope, synchronize = false, initialChannels = channels), scope, Environment(visible = false))
         val notifications: AndroidNotifications
 
         init {
@@ -212,6 +215,45 @@ class AndroidNotificationsTest {
             val icon = assertNotNull(f.rows().single().notification.getLargeIcon())
             val bitmap = (icon.loadDrawable(f.activity) as android.graphics.drawable.BitmapDrawable).bitmap
             assertEquals(128 to 48, bitmap.width to bitmap.height)
+        } finally { f.close() }
+    }
+
+    @Test fun sensitiveChannelHidesMediaEvenWhenTheNotificationOmitsTheFlag() = runTest {
+        val f = Fixture(backgroundScope, channels = listOf(obj("id" to "general", "is_nsfw" to true)))
+        fun reaction(id: String, key: String) = obj(
+            "id" to id, "channel_id" to "general", "notification_type" to "reaction", "reaction" to key,
+            "display_data" to obj("actor" to obj("display_name" to "Alice"), "message" to obj("content" to "Post")),
+        )
+        try {
+            f.notifications.update(listOf(row("mention", avatar = true), reaction("one", ":party:"), reaction("two", "🎉")))
+            runCurrent()
+
+            assertTrue(f.requested.isEmpty())
+            for (id in listOf("one", "two")) {
+                val notice = f.rows().single { it.tag == notificationTag("me", id) }.notification
+                assertNull(notice.getLargeIcon())
+                assertEquals("Alice", notice.extras.getCharSequence(Notification.EXTRA_TITLE).toString())
+                assertEquals("", notice.extras.getString(REACTION_LABEL))
+            }
+            assertEquals(listOf("Alice: Post", "Alice: Post"),
+                f.summary().notification.extras.getCharSequenceArray(Notification.EXTRA_TEXT_LINES)?.map { it.toString() })
+        } finally { f.close() }
+    }
+
+    @Test fun enablingSensitiveModeRemovesAnAlreadyVisibleReaction() = runTest {
+        val f = Fixture(backgroundScope)
+        try {
+            f.notifications.update(listOf(obj("id" to "one", "channel_id" to "general",
+                "notification_type" to "reaction", "reaction" to "🎉")))
+            assertNotNull(f.rows().single().notification.getLargeIcon())
+
+            val change = backgroundScope.launch {
+                f.app.repo.channels.write(f.app.api, "/channels/general", "PATCH",
+                    row = obj("id" to "general", "is_nsfw" to true), beforeSend = { awaitCancellation() })
+            }
+            runCurrent()
+            assertNull(f.rows().single().notification.getLargeIcon())
+            change.cancelAndJoin()
         } finally { f.close() }
     }
 

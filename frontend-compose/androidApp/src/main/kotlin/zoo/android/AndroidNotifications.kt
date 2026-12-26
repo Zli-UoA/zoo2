@@ -62,6 +62,7 @@ internal class AndroidNotifications(
         }.forEach { manager.cancel(it.tag, it.id) }
         DeliveryChannel.entries.forEach { it.register(activity, manager) }
         observer = app.scope.launch {
+            launch { observeSensitiveChannels() }
             app.repo.notifications.synchronizedRows.collectLatest(::update)
         }
         pictureAccessObserver = app.scope.launch {
@@ -134,6 +135,29 @@ internal class AndroidNotifications(
     private fun replyParent(row: Row): String? =
         notificationReplyParent(row, app.repo.cachedMessages(row.text("channel_id")))
 
+    // 通知より後にチャンネルの設定が届いた場合も、表示中の画像を取り除く。
+    private suspend fun observeSensitiveChannels() {
+        var sensitive = emptySet<String>()
+        app.repo.channels.rows.collect { channels ->
+            val current = channels.filter { it.flag("is_nsfw") }.mapTo(mutableSetOf()) { it.text("id") }
+            val added = current - sensitive
+            sensitive = current
+            if (added.isEmpty()) return@collect
+            val affected = shown.values.filter { it.text("channel_id") in added }
+            if (affected.isEmpty()) return@collect
+            val activeTags = manager.activeNotifications.mapTo(mutableSetOf()) { it.tag }
+            affected.filter { notificationTag(app.config.userId, it.text("id")) in activeTags }
+                .forEach { post(it, refreshSummary = false) }
+            updateSummaries()
+        }
+    }
+
+    private fun isSensitive(row: Row): Boolean {
+        val id = row.text("channel_id")
+        return row.nested("display_data").nested("channel").flag("is_nsfw") ||
+            app.repo.channels.rows.value.any { it.text("id") == id && it.flag("is_nsfw") }
+    }
+
     private fun previewImage(row: Row): Row? {
         if (row.text("notification_type") in setOf("reaction", "dm")) return null
         val id = row.text("channel_id")
@@ -170,8 +194,9 @@ internal class AndroidNotifications(
         val tag = notificationTag(app.config.userId, id)
         val decrypted = preservedDecryptedBody(manager, tag)
         val body = decrypted ?: notificationBody(row) { key, name -> app.t(key, "actor" to name) }
-        val avatar = avatars[notificationAvatar(row)]
-        val image = if (suppressPicture) null else previewImage(row)
+        val sensitive = isSensitive(row)
+        val avatar = if (sensitive) null else avatars[notificationAvatar(row)]
+        val image = if (sensitive || suppressPicture) null else previewImage(row)
         val pictureId = image?.text("id")?.takeIf {
             !app.attachmentLinks.isDenied(it) && pictureVersions[it] == app.attachmentLinks.accessVersion(it)
         }
@@ -212,11 +237,12 @@ internal class AndroidNotifications(
             // Preserve the first observed label per notification ID until an exact FCM
             // label arrives. Read inside the posting lock so a concurrent push wins.
             if (kind == "reaction") {
-                val label = if (reactionHidden(row)) "" else manager.activeNotifications.firstOrNull { it.tag == tag && it.id == 0 }
+                val hidden = sensitive || reactionHidden(row)
+                val label = if (hidden) "" else manager.activeNotifications.firstOrNull { it.tag == tag && it.id == 0 }
                     ?.notification?.extras?.getString(REACTION_LABEL) ?: reactionKey(row)
                 builder.reactionIcon(row, label)
                 // An empty label also prevents a delayed push from restoring a hidden reaction.
-                if (label.isNotBlank() || reactionHidden(row)) builder.addExtras(Bundle().apply { putString(REACTION_LABEL, label) })
+                if (label.isNotBlank() || hidden) builder.addExtras(Bundle().apply { putString(REACTION_LABEL, label) })
                 if (label.isCustomReaction()) app.scope.launch {
                     applyCachedReaction(activity, app.config.apiBaseUrl, app.config.userId, tag, label, app)
                 }
@@ -231,7 +257,7 @@ internal class AndroidNotifications(
             } catch (_: SecurityException) { /* Permission may be revoked while building the notification. */ }
         }
         if (refreshSummary) updateSummaries()
-        if (kind != "reaction") loadAvatar(row)
+        if (!sensitive && kind != "reaction") loadAvatar(row)
         if (error == null && image != null) loadPicture(image.text("id"))
     }
 
@@ -334,7 +360,7 @@ internal class AndroidNotifications(
             val style = Notification.InboxStyle().setBigContentTitle(title)
             ordered.takeLast(5).forEach { item ->
                 val text = notificationBody(item) { key, actor -> app.t(key, "actor" to actor) }
-                val label = labels[notificationTag(app.config.userId, item.text("id"))]
+                val label = if (isSensitive(item)) "" else labels[notificationTag(app.config.userId, item.text("id"))]
                 style.addLine("${notificationSender(item, label)}: $text")
             }
             val summary = messageNotification(activity, "zoo.${notificationChannel(latest)}", latest, summary = true)
