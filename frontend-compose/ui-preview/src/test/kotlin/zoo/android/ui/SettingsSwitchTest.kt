@@ -2,6 +2,7 @@ package zoo.android.ui
 
 import android.graphics.Bitmap
 import android.graphics.Canvas
+import android.graphics.Color
 import android.view.View
 import androidx.activity.ComponentActivity
 import androidx.compose.runtime.CompositionLocalProvider
@@ -19,6 +20,7 @@ import androidx.compose.ui.unit.Density
 import androidx.compose.ui.unit.dp
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNotEquals
+import org.junit.Assert.assertTrue
 import org.junit.Rule
 import org.junit.Test
 import org.junit.runner.RunWith
@@ -90,15 +92,30 @@ class SettingsSwitchTest {
     @Test
     fun toggleAnnouncesImmediatelyAndReversesFromAnIntermediateFrame() {
         var checked by mutableStateOf(false)
-        ui.setContent { SettingsSwitch(checked, { checked = it }, Modifier.testTag("switch")) }
+        ui.setContent {
+            AndroidShell(null, dark = true, onSelect = {}) {
+                SettingsSwitch(checked, { checked = it }, Modifier.testTag("switch"))
+            }
+        }
         val control = ui.onNodeWithTag("switch").assertHeightIsAtLeast(48.dp).assertIsOff()
         val bounds = control.fetchSemanticsNode().boundsInRoot
         // つまみや枠に重ならない、トラック上端の内側の色を調べる。
-        fun track() = ui.runOnIdle {
+        fun track(checkContrast: Boolean = false) = ui.runOnIdle {
             val view = ui.activity.findViewById<View>(android.R.id.content)
             val bitmap = Bitmap.createBitmap(view.width, view.height, Bitmap.Config.ARGB_8888)
             try {
                 view.draw(Canvas(bitmap))
+                if (checkContrast) {
+                    // ダークテーマでつまみと背景の明るさが交差する途中でも、輪郭を見分けられる。
+                    val y = bounds.center.y.toInt()
+                    fun luminance(x: Int) = Color.luminance(bitmap.getPixel(x, y))
+                    val margin = (6 * ui.density.density).toInt()
+                    val end = bounds.right.toInt() - margin
+                    val background = luminance(end)
+                    val brightest = (bounds.left.toInt() + margin until end).maxOf(::luminance)
+                    val ratio = (brightest + 0.05f) / (background + 0.05f)
+                    assertTrue("thumb contrast = $ratio", ratio >= 3f)
+                }
                 bitmap.getPixel(bounds.center.x.toInt(), (bounds.center.y - 13 * ui.density.density).toInt())
             } finally { bitmap.recycle() }
         }
@@ -107,7 +124,7 @@ class SettingsSwitchTest {
         control.performClick()
         repeat(4) { ui.mainClock.advanceTimeByFrame(); ui.waitForIdle() }
         control.assertIsOn()
-        val moving = track()
+        val moving = track(checkContrast = true)
         assertNotEquals(off, moving)
         control.performClick()
         ui.mainClock.advanceTimeByFrame()

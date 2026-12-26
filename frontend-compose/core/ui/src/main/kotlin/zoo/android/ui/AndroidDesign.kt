@@ -67,6 +67,7 @@ internal object SettingsSwitchDesign {
     val width = 52.dp
     val height = 32.dp
     val border = 2.dp
+    val thumbOutline = 1.dp
     val offRadius = 8.dp
     val onRadius = 12.dp
     const val durationMillis = 120

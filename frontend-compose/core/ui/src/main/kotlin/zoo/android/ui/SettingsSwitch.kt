@@ -7,6 +7,7 @@ import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.selection.toggleable
+import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.SwitchDefaults
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.Alignment
@@ -16,6 +17,7 @@ import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.lerp
+import androidx.compose.ui.graphics.luminance
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.unit.LayoutDirection
 
@@ -29,6 +31,8 @@ fun SettingsSwitch(
 ) {
     val design = SettingsSwitchDesign
     val colors = SwitchDefaults.colors()
+    val scheme = MaterialTheme.colorScheme
+    val outline = if (enabled && scheme.surface.luminance() < 0.5f) scheme.onSurface else null
     val progress = animateFloatAsState(
         if (checked) 1f else 0f, tween(design.durationMillis), label = "SettingsSwitch",
     )
@@ -53,7 +57,15 @@ fun SettingsSwitch(
                 CornerRadius(radius - inset), style = Stroke(stroke))
             val position = if (layoutDirection == LayoutDirection.Rtl) 1f - t else t
             val x = radius + (size.width - size.height) * position
-            drawCircle(thumb, (design.offRadius + (design.onRadius - design.offRadius) * t).toPx(), Offset(x, radius))
+            val center = Offset(x, radius)
+            val thumbRadius = (design.offRadius + (design.onRadius - design.offRadius) * t).toPx()
+            drawCircle(thumb, thumbRadius, center)
+            // 暗いテーマでは途中でつまみとトラックの明度が一致する。両端では輪郭を消す。
+            if (outline != null && t > 0f && t < 1f) {
+                val width = design.thumbOutline.toPx()
+                drawCircle(outline, thumbRadius - width / 2, center,
+                    alpha = 0.85f * 4 * t * (1 - t), style = Stroke(width))
+            }
         }
     }
 }
