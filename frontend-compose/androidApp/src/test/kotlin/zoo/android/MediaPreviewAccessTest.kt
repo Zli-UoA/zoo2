@@ -51,6 +51,24 @@ class MediaPreviewAccessTest {
         }
     }
 
+    @Test fun repeatedTapsStartOnlyOneExportPerImageAndActionUntilCompletion() = runTest {
+        val http = HttpClient(MockEngine { error("unavailable images should not be downloaded") })
+        withSession(http) { session, platform ->
+            val image = TimelineMedia("one", "photo.png", TimelineMediaKind.Image)
+            val before = ShadowToast.shownToastCount()
+            repeat(2) {
+                requestTimelineImageExport(session, platform, image, ImageExport.Save) { false }
+                requestTimelineImageExport(session, platform, image, ImageExport.Share) { false }
+                requestTimelineImageExport(session, platform, image.copy(key = "two"), ImageExport.Save) { false }
+            }
+            testScheduler.runCurrent()
+            assertEquals(before + 3, ShadowToast.shownToastCount())
+            requestTimelineImageExport(session, platform, image, ImageExport.Save) { false }
+            testScheduler.runCurrent()
+            assertEquals(before + 4, ShadowToast.shownToastCount())
+        }
+    }
+
     @Test fun lateApprovalFromPreviousVisitCannotResumeRevokedVideo() = runTest {
         val started = CompletableDeferred<Unit>()
         val release = CompletableDeferred<Unit>()

@@ -1472,10 +1472,8 @@ internal fun ConnectedScreens(
                     LocalAndroidTranslation provides { key, args -> session.t(key, *args) },
                 ) {
                     TimelineImageViewer(selection, dismiss, openOriginal) { item, action ->
-                        session.run {
-                            exportTimelineImage(session, platform, item, action) {
-                                state.canKeepMediaPreview(selection)
-                            }
+                        requestTimelineImageExport(session, platform, item, action) {
+                            state.canKeepMediaPreview(selection)
                         }
                     }
                 }

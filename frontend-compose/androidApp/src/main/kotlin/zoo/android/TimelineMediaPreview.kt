@@ -203,6 +203,14 @@ internal suspend fun timelineImage(
     }
 }
 
+internal fun requestTimelineImageExport(
+    session: Session, platform: AndroidPlatform, item: TimelineMedia, action: ImageExport, allowed: () -> Boolean,
+) {
+    session.run("image-export:$action:${item.key}") {
+        exportTimelineImage(session, platform, item, action, allowed)
+    }
+}
+
 // 表示と同じキャッシュキーで画像本体を取り出す。署名付き URL を共有先に渡さない。
 internal suspend fun exportTimelineImage(
     session: Session, platform: AndroidPlatform, item: TimelineMedia, action: ImageExport, allowed: () -> Boolean,
