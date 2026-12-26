@@ -152,9 +152,8 @@ class ThemeTopicFirstFrameTest {
                 val bitmap = Bitmap.createBitmap(view.width, view.height, Bitmap.Config.ARGB_8888)
                 try {
                     view.draw(Canvas(bitmap))
-                    val output = File("build/reports/ui/channels-connected-cached-light.png")
-                    output.parentFile.mkdirs()
-                    output.outputStream().use { check(bitmap.compress(Bitmap.CompressFormat.PNG, 100, it)) }
+                    val output = File("build/reports/ui").apply { mkdirs() }
+                    output.resolve("channels-connected-cached-light.png").outputStream().use { check(bitmap.compress(Bitmap.CompressFormat.PNG, 100, it)) }
                 } finally {
                     bitmap.recycle()
                 }

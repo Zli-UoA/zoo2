@@ -16,9 +16,8 @@
 | チャンネル一覧 | [ライト](images/android-design/rebuild/channels-light.png) | [ダーク](images/android-design/rebuild/channels-dark.png) |
 | チャンネル一覧の未読メンション | [ライト](images/android-design/rebuild/channels-mentions-light.png) | [ダーク](images/android-design/rebuild/channels-mentions-dark.png) |
 | テーマトピック | [ライト・展開](images/android-design/rebuild/channels-theme-topics-light.png) | [ダーク・折りたたみ](images/android-design/rebuild/channels-theme-topics-collapsed-dark.png) |
-| フォルダ内に未読あり | [展開](images/android-design/rebuild/channels-folder-mixed-light.png)・[折りたたみ](images/android-design/rebuild/channels-folder-mixed-collapsed-light.png) | [展開](images/android-design/rebuild/channels-folder-mixed-dark.png)・[折りたたみ](images/android-design/rebuild/channels-folder-mixed-collapsed-dark.png) |
-| 会話と並べた一覧でフォルダを折りたたみ | [既読の選択行と未読行](images/android-design/rebuild/channels-folder-current-collapsed-light.png) | [既読の選択行と未読行](images/android-design/rebuild/channels-folder-current-collapsed-dark.png) |
-| フォルダ内がすべて既読 | [展開](images/android-design/rebuild/channels-folder-read-light.png)・[折りたたみ](images/android-design/rebuild/channels-folder-read-collapsed-light.png) | [展開](images/android-design/rebuild/channels-folder-read-dark.png)・[折りたたみ](images/android-design/rebuild/channels-folder-read-collapsed-dark.png) |
+| チャンネルのフィルター | [600dp・参加中のスレッド](images/android-design/rebuild/channels-600-joined-threads-light.png) | [320dp・文字倍率200%](images/android-design/rebuild/channels-320-large-text-dark.png) |
+| 一覧と会話の分割表示 | [1024dp・未読の一覧と選択行](images/android-design/rebuild/channels-unread-only-tablet-light.png) | |
 | 通知 | [ライト](images/android-design/rebuild/notifications-light.png) | [ダーク](images/android-design/rebuild/notifications-dark.png) |
 | Bubble | [ライト](images/android-design/rebuild/bubble-light.png) | [ダーク](images/android-design/rebuild/bubble-dark.png) |
 | 設定 | [ライト](images/android-design/rebuild/settings-light.png) | [ダーク](images/android-design/rebuild/settings-dark.png) |
