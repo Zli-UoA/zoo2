@@ -303,11 +303,11 @@ internal fun EntryLinkPreview(
         entry.linkCard?.let { TimelineLinkPreview(null, it, colors, open) }
         return
     }
+    val restore = LocalRestoreLinkPreview.current
     if (conversationScroll == null) {
-        val restore = LocalRestoreLinkPreview.current
         if (restore != null) LaunchedEffect(url, restore) { restore(url) }
     } else {
-        val load = LocalLoadConversationLinkPreview.current
+        val load = LocalLoadConversationLinkPreview.current ?: restore
         if (load != null && LocalPageActive.current) {
             // LazyColumn は画面外も先に合成する。最初の位置が確定し、実際に見えた行だけを取得する。
             LaunchedEffect(conversationScroll, entry.entryKey, url, load) {

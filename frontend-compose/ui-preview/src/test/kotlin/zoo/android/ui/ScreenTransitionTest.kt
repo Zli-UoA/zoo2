@@ -179,6 +179,26 @@ class ScreenTransitionTest {
     }
 
     @Test
+    fun startupConversationRestoresTheSavedLinkCard() {
+        val url = "https://example.org/saved"
+        val cached = androidx.compose.runtime.mutableStateMapOf<String, zoo.PreviewData?>()
+        val conversation = AndroidScreen.Conversation("team", "Team", "", listOf(
+            TimelineItem("cached", "Alice", "Saved message", "12:00", link = url),
+        ), InputState())
+        ui.setContent {
+            StartupNavigation(page = null, dark = false, language = "en", onSelect = {}, label = { key, _ -> key },
+                cachedLinkPreviews = cached,
+                restoreLinkPreview = { requested ->
+                    if (requested == url) cached[url] = zoo.PreviewData("Saved card", "", "", "", "Example")
+                }) { colors ->
+                ConversationPage(conversation, colors, {}, back = {})
+            }
+        }
+        ui.onNodeWithText("Saved message").assertIsDisplayed()
+        ui.onNodeWithText("Saved card").assertIsDisplayed()
+    }
+
+    @Test
     fun conversationLoadsOnlyVisibleLinkPreviewsAndCancelsWhenCovered() {
         val visibleUrl = "https://example.org/current"
         val olderUrl = "https://example.org/older"
