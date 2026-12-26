@@ -243,6 +243,31 @@ private fun Exception.isTemporaryImageFailure(): Boolean = when (this) {
     else -> false
 }
 
+// Activity の再作成では表示中の動画を消さず、プロセスの初回だけ前回の残りを回収する。
+internal class VideoPreviewFiles {
+    private var initialized = false
+
+    @Synchronized
+    fun directory(cacheDir: File): File {
+        if (!initialized) {
+            clear(cacheDir)
+            initialized = true
+        }
+        return File(cacheDir, "video-preview").apply { mkdirs() }
+    }
+
+    @Synchronized
+    fun clear(cacheDir: File) {
+        File(cacheDir, "video-preview").listFiles()?.forEach { it.delete() }
+        // 旧版でキャッシュ直下に作った動画も対象にする。
+        cacheDir.listFiles()?.forEach {
+            if (it.name.startsWith("zoo-preview-") && it.name.endsWith(".video") && it.isFile) it.delete()
+        }
+    }
+}
+
+internal val videoPreviewFiles = VideoPreviewFiles()
+
 /** ファイルは閲覧中だけ所有する。VideoView は復帰ごとに作り直す。 */
 internal class PreviewPlayback {
     private var file: File? = null
@@ -307,7 +332,7 @@ internal fun TimelineVideoPreview(
         try {
             video = playback.open(resolve = {
                 media.attachmentId?.let { session.attachmentLinks.getAfterResume(it) } ?: requireNotNull(media.url)
-            }) { url -> downloadPreviewFile(url, cacheDir, ".video", MaxVideoBytes, ::supportedVideoContainer) }
+            }) { url -> downloadPreviewFile(url, videoPreviewFiles.directory(cacheDir), ".video", MaxVideoBytes, ::supportedVideoContainer) }
         } catch (cancelled: CancellationException) {
             throw cancelled
         } catch (_: Exception) {

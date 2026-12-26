@@ -505,7 +505,8 @@ internal class AndroidPlatform(
         images.close()
     }
 
-    suspend fun clearImageCache() = withContext(NonCancellable + Dispatchers.IO) {
+    suspend fun clearMediaCache() = withContext(NonCancellable + Dispatchers.IO) {
+        videoPreviewFiles.clear(activity.cacheDir)
         AndroidImageCache.clearAccount(imageDirectory)
     }
 

@@ -30,6 +30,22 @@ class PreviewPlaybackTest {
         override fun seekTo(msec: Int) { position = msec }
     }
 
+    @Test fun startupAndLogoutRemoveOnlyPreviewVideos() {
+        val cache = files.root
+        val legacy = files.newFile("zoo-preview-123.video")
+        val unrelated = files.newFile("another.video")
+        val old = files.newFolder("video-preview").resolve("orphan.video").apply { createNewFile() }
+        val previews = VideoPreviewFiles()
+        val active = previews.directory(cache).resolve("active.video").apply { createNewFile() }
+        assertFalse(old.exists())
+        assertFalse(legacy.exists())
+        previews.directory(cache)
+        assertTrue(active.exists())
+        previews.clear(cache)
+        assertFalse(active.exists())
+        assertTrue(unrelated.exists())
+    }
+
     @Test fun returnChecksAccessAndResumesWithoutDownloadingAgainUntilClosed() = runBlocking {
         val playback = PreviewPlayback()
         val file = files.newFile()
