@@ -157,7 +157,7 @@ internal suspend fun receivePushAction(
                 }
             }
             // Retrying the same input after an ambiguous response must not create a second post.
-            val messageId = UUID.nameUUIDFromBytes("$render:$reply".toByteArray()).toString()
+            val messageId = pushReplyId(render, reply)
             request("/api/messages", HttpMethod.Post, obj("id" to messageId, "channel_id" to channel,
                 "parent_id" to parent, "content" to reply))
             sent = true
@@ -261,3 +261,8 @@ private suspend fun withPushLogin(
         transport.close()
     }
 }
+
+
+// The render token survives replacement by the synchronized renderer. Never persist reply text.
+internal fun pushReplyId(render: String, text: String): String =
+    UUID.nameUUIDFromBytes("$render:$text".toByteArray()).toString()

@@ -9,6 +9,7 @@ internal class NotificationActions(
     /** 最後の引数は、認証ヘッダーを得たあと HTTP の要求を始める直前に呼ぶ（[ZooApi.request] の `beforeSend`）。 */
     private val request: suspend (String, String, Row, (suspend () -> Unit)?) -> Unit,
     private val uuid: () -> String,
+    private val pushRender: (String) -> String? = { null },
     private val canReply: (Row) -> Boolean,
     /** 端末に保存した暗号化の記録を読んでから、平文で送ってよいチャンネルかを確かめる。読めない・暗号化なら投げる。 */
     private val requirePlaintext: suspend (String) -> Unit,
@@ -61,7 +62,7 @@ internal class NotificationActions(
                     // 認証ヘッダーを得たあと送る直前に、保存した暗号化の記録を読み込んでから確かめる。
                     // 暗号化と分かったときも、記録を読めないときも、平文の本文を送らない。
                     request("/api/messages", "POST", obj(
-                        "id" to replyIds.getOrPut(id to text, uuid),
+                        "id" to replyIds.getOrPut(id to text) { pushRender(id)?.let { pushReplyId(it, text) } ?: uuid() },
                         "channel_id" to row.text("channel_id"),
                         "parent_id" to parent,
                         "content" to text,

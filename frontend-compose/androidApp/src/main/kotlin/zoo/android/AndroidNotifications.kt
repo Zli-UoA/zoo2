@@ -97,6 +97,10 @@ internal class AndroidNotifications(
         shown = shown,
         request = { path, method, body, beforeSend -> app.api.request(path, method, body, beforeSend = beforeSend); Unit },
         uuid = app.platform::uuid,
+        pushRender = { id ->
+            manager.activeNotifications.firstOrNull { it.id == 0 && it.tag == notificationTag(app.config.userId, id) }
+                ?.notification?.extras?.getString(PUSH_ACTION_RENDER)
+        },
         canReply = ::canReply,
         requirePlaintext = app::requirePlaintextChannel,
         replyParent = ::replyParent,

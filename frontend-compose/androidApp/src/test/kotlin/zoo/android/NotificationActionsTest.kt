@@ -24,7 +24,13 @@ class NotificationActionsTest {
         assertEquals(1, finishes)
     }
 
-    private class Fixture {
+    @Test fun synchronizedRetryUsesTheSamePostIdAsTheTimedOutPush() = runTest {
+        val f = Fixture("render")
+        f.actions.receive("notice", "reply", " hello ")
+        assertEquals(pushReplyId("render", "hello"), f.calls.first().third.text("id"))
+    }
+
+    private class Fixture(render: String? = null) {
         val shown = mutableMapOf("notice" to obj("id" to "notice", "channel_id" to "channel"))
         val calls = mutableListOf<Triple<String, String, Row>>()
         val errors = mutableListOf<String>()
@@ -40,6 +46,7 @@ class NotificationActionsTest {
                 beforeSend?.invoke()
                 calls += Triple(path, method, body); response(path, method, body)
             },
+            pushRender = { render },
             uuid = { "reply-${++sequence}" }, canReply = { canReply },
             requirePlaintext = { requirePlaintext(it) }, replyParent = { "root" },
             showError = { _, key -> errors += key }, dismiss = { shown.remove(it) })
