@@ -374,6 +374,17 @@ class RestoredSendReconnectTest {
         }
     }
 
+    @Test fun sendingFromAnOlderWindowPreservesTheNewerWindowsDraft() = runTest {
+        val engine = MockEngine { kotlinx.coroutines.awaitCancellation() }
+        withState(engine) { platform, state ->
+            platform.writeDraft("room", "first")
+            assertEquals("first", state.draftText("room"))
+            platform.writeDraft("room", "second")
+            state.sendInput()
+            assertEquals("second", platform.readDraft("room"))
+        }
+    }
+
     private fun send(state: ConnectedScreenState, text: String) {
         state.dispatch(AndroidUiAction.TextChanged(text), conversation, room, emptyList(), null, null) {}
         state.dispatch(AndroidUiAction.UseInputTool(InputTool.Send), conversation, room, emptyList(), null, null) {}

@@ -562,8 +562,11 @@ internal class ConnectedScreenState(
      * 暗号化チャンネル・DM の下書きは平文で端末に残さず、メモリにだけ持つ（docs/e2ee.md の「平文を残さない」）。
      * DM は平文でも作れる（`createDm` の `encrypted` が false）ので、暗号化の有無によらずメモリだけにする。
      */
-    private fun draft(key: String): InputState =
-        drafts[key] ?: InputState(text = loadedDrafts.getOrPut(key) { platform.readDraft(key) })
+    private val draftVersions = mutableMapOf<String, Long>()
+    private fun draft(key: String): InputState {
+        draftVersions.getOrPut(key) { platform.draftVersion(key) }
+        return drafts[key] ?: InputState(text = loadedDrafts.getOrPut(key) { platform.readDraft(key) })
+    }
 
     /**
      * 端末から読み込んだ下書き（まだ入力していない会話の分）。読み込んだ本文は、暗号化と分かって端末の保存値を消したあとも
@@ -593,7 +596,10 @@ internal class ConnectedScreenState(
         if (value.text.isEmpty() && previous.isNotEmpty()) draftSources.remove(key)
         val channel = key.substringBefore(':')
         if (memoryOnlyDraft(key)) { if (purgedDraftChannels.add(channel)) purgeChannelDrafts(setOf(channel)) }
-        else if (persist && persistable(key) && value.text != previous) platform.writeDraft(key, value.text)
+        else if (persist && persistable(key) && value.text != previous) {
+            platform.writeDraft(key, value.text)
+            draftVersions[key] = platform.draftVersion(key)
+        }
     }
 
     /** 送信待ちの本文を入力欄へ戻す。端末の記録は 1 回の書き込みで移す。 */
@@ -605,6 +611,7 @@ internal class ConnectedScreenState(
             recoveredSends[key] = recovered
             draftSources.remove(key)
             platform.movePendingSendToDraft(id, key, text, recovered.json())
+            draftVersions[key] = platform.draftVersion(key)
         } else if (persisted && !memoryOnlyDraft(key)) {
             // まだ平文と確認していない。本文はメモリに戻し、端末の送信待ちは確認できるまで残す。
             putDraft(key, InputState(text))
@@ -700,7 +707,10 @@ internal class ConnectedScreenState(
             channelOf(deferred.key) in plain && !deferred.written && persistable(deferred.key)
         }.mapValues { (_, deferred) -> deferred.record }
         // 以後の要求は、ここで書く送信待ちに頼る。要求の前に、端末へ書き終えたかを確かめる（[AndroidPlatform.flushInput]）。
-        platform.writeConfirmed(draftWrites, recoveredWrites, pendingWrites, pendingRemovals)
+        fun unchanged(key: String) = draftVersions[key]?.let { it == platform.draftVersion(key) } ?: true
+        val owned = draftWrites.filterKeys(::unchanged)
+        platform.writeConfirmed(owned, recoveredWrites.filterKeys(::unchanged), pendingWrites, pendingRemovals)
+        owned.keys.forEach { draftVersions[it] = platform.draftVersion(it) }
         heldPendingSends.keys.removeAll(held.keys)
         pendingWrites.keys.forEach { deferredPendingSends[it]?.written = true }
         // 送れなかった送信待ちは、このあと要求を始めないので、ここで端末へ書き終えたかを確かめる（IO のスレッドで待つ）。
@@ -995,6 +1005,7 @@ internal class ConnectedScreenState(
             putDraft(key, draft.copy(text = text, selection = null), persist = false)
             recoveredSends[key] = recovered
             platform.movePendingSendToDraft(send.id, key, text, recovered?.json())
+            draftVersions[key] = platform.draftVersion(key)
         } else {
             putDraft(key, draft.copy(text = text, selection = null))
             if (recovered != null) {
@@ -2562,7 +2573,9 @@ internal class ConnectedScreenState(
         } else null
         // 確認前に入力欄から送るときは、端末に残る下書きを引き継ぐ（ほかに頼っている送信が無ければ。[diskDraftSends]）。
         val reliesOnDiskDraft = deferred != null && restoredSend == null
+        val sentVersion = draftVersions[key]
         val takesDiskDraft = reliesOnDiskDraft && diskDraftSends[key].isNullOrEmpty()
+        fun ownsDiskDraft() = takesDiskDraft && sentVersion == platform.draftVersion(key)
         if (reliesOnDiskDraft) diskDraftSends.getOrPut(key) { mutableSetOf() }.add(id)
         // 起動中に送った本文は、起動画面での送信 ID で数えている。
         val diskDraftId = restoredSend?.id ?: id
@@ -2588,12 +2601,12 @@ internal class ConnectedScreenState(
             // 下書きを消すのと送信待ちの本文を残すのは 1 回で書く（途中で終了しても本文を失わず、両方にも残らない）。
             putDraft(key, InputState(lastSend = id), persist = false)
             // 送信の順番を待つ間は、まだ何も送っていないので、通常の送信待ちとして残す（終了しても下書きに戻せる）。
-            platform.moveDraftToPendingSend(key, id, pendingRecord)
+            platform.moveDraftToPendingSend(key, id, pendingRecord, sentVersion)
         } else {
             putDraft(key, InputState(lastSend = id))
             // 確認前は本文を端末に書かないが、端末に残る下書きと同じ本文を送るなら、その下書きに送信 ID を付けておく（応答の前に
             // 終了しても、再起動後に変えずに送り直せば同じ ID で送るので、届いていても二重にならない）。新しい本文は書かない。
-            if (takesDiskDraft && attachmentIds.isEmpty() && platform.readDraft(key) == text) {
+            if (ownsDiskDraft() && attachmentIds.isEmpty() && platform.readDraft(key) == text) {
                 platform.writeRecoveredSend(key, RecoveredSend(id, text, emptyList(), emptySet()).json())
                 wroteRecoveredId = true
             }
@@ -2666,7 +2679,7 @@ internal class ConnectedScreenState(
                             // ほかの送信待ち（送り直して失敗した別の投稿など）は消さない。
                             if (deferred != null && !deferred.written) {
                                 val held = setOfNotNull(heldSource(key, source))
-                                val (removed, durable) = platform.clearDraftDurably(key, held, draft = takesDiskDraft)
+                                val (removed, durable) = platform.clearDraftDurably(key, held, draft = ownsDiskDraft())
                                 if (!durable) {
                                     // 書けなかった。メモリ上の値を戻す（あとの書き込みで、消したつもりの状態を端末に書かない）。待つ間に
                                     // DM・暗号化と分かって消したチャンネルには、平文を書き戻さない。平文と確認した（確認の書き込みが
@@ -2704,7 +2717,7 @@ internal class ConnectedScreenState(
                 if (deferred != null && !deferred.written && restoredSend == null) {
                     val consumed = setOfNotNull(heldSource(key, source))
                     heldPendingSends.keys.removeAll(consumed)
-                    platform.clearSentDraft(key, consumed, draft = takesDiskDraft)
+                    platform.clearSentDraft(key, consumed, draft = ownsDiskDraft())
                 }
                 forgetDeferred()
                 releaseDiskDraft(key, diskDraftId)
