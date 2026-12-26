@@ -886,14 +886,15 @@ private fun RenderAndroidScreen(
                 }
             }
             is AndroidScreen.Post -> {
-                PageHeader(androidLabel("android.post.title", "投稿"), colors, onBack = back) {
-                    UiIconButton(UiIcon.External, androidLabel("android.post.openInBrowser", "ブラウザーで投稿を開く"), colors.foreground,
-                        { dispatch(AndroidUiAction.OpenPostOriginal) })
+                LoadingHeader(screen.loading && screen.online && !screen.loadFailed, colors.accent) {
+                    PageHeader(androidLabel("android.post.title", "投稿"), colors, onBack = back) {
+                        UiIconButton(UiIcon.External, androidLabel("android.post.openInBrowser", "ブラウザーで投稿を開く"), colors.foreground,
+                            { dispatch(AndroidUiAction.OpenPostOriginal) })
+                    }
                 }
                 if (screen.loadFailed && screen.online) FeedLoadError(androidLabel("common.errors.network", "通信エラー"), colors) {
                     dispatch(AndroidUiAction.RetryPost)
                 }
-                ProgressStrip(screen.loading && screen.online && !screen.loadFailed, colors.accent)
                 TimelineWithInput(listOf(screen.root) + screen.replies, screen.input, colors, dispatch,
                     noticeReads = screen.noticeReads.takeIf { foreground }, posts = true, canResize = false, hideComposer = screen.root.readOnlyPost)
             }
@@ -1167,6 +1168,7 @@ fun HomePage(
         }
     }) { headerHeight, headerVisible ->
         val density = LocalDensity.current
+        val visibleHeaderHeight = if (headerVisible) headerHeight else 0.dp
         var newNotesHeight by remember { mutableStateOf(0.dp) }
         Box(Modifier.fillMaxSize().nestedScroll(newerScroll)) {
             Timeline(
@@ -1174,7 +1176,7 @@ fun HomePage(
                 noticeReads = screen.noticeReads,
                 noticeTopInset = if (screen.newNoteCount > 0) newNotesHeight else 0.dp,
                 topContentPadding = headerHeight,
-                headerOverlayHeight = if (headerVisible) headerHeight else 0.dp,
+                headerOverlayHeight = visibleHeaderHeight,
                 loadOlder = if (screen.loadOlder) { { dispatch(AndroidUiAction.LoadOlderPosts) } } else null,
                 scroll = if (screen.posts.isEmpty()) rememberLazyListState() else scroll,
                 header = if (!hasListHeader) null else ({
@@ -1187,13 +1189,12 @@ fun HomePage(
                 }),
             )
             if (screen.newNoteCount > 0) {
-                Column(Modifier.align(Alignment.TopCenter).padding(top = if (headerVisible) headerHeight else 0.dp)
+                if (screen.loadingNewNotes) {
+                    LoadingBar(colors.accent, Modifier.align(Alignment.TopCenter).padding(top = visibleHeaderHeight))
+                }
+                Column(Modifier.align(Alignment.TopCenter).padding(top = visibleHeaderHeight)
                     .onSizeChanged { newNotesHeight = with(density) { it.height.toDp() } },
                     horizontalAlignment = Alignment.CenterHorizontally) {
-                    if (screen.loadingNewNotes) {
-                        Text(androidLabel("common.loading", "読み込み中"), color = colors.secondary,
-                            modifier = Modifier.background(colors.background).padding(8.dp))
-                    }
                     if (screen.newNotesError) {
                         Column(Modifier.background(colors.background)) {
                             TimelineLoadError(colors, ::requestNewNotes)
@@ -2846,12 +2847,28 @@ private fun EntryMarks(marks: List<String>, colors: AndroidColors) {
 }
 
 
-/** Retain the same boundary while a refresh starts or finishes. */
+/** バーをヘッダーの計測から外し、読み込み中も直下の表示位置を保つ。 */
 @Composable
-internal fun ProgressStrip(active: Boolean, color: androidx.compose.ui.graphics.Color) {
-    Box(Modifier.fillMaxWidth().height(4.dp)) {
-        if (active) LinearProgressIndicator(Modifier.fillMaxSize(), color = color)
+internal fun LoadingHeader(
+    loading: Boolean,
+    color: Color,
+    modifier: Modifier = Modifier,
+    content: @Composable ColumnScope.() -> Unit,
+) {
+    Box(modifier) {
+        Column(content = content)
+        if (loading) {
+            Box(Modifier.matchParentSize(), contentAlignment = Alignment.BottomCenter) {
+                LoadingBar(color)
+            }
+        }
     }
+}
+
+@Composable
+private fun LoadingBar(color: Color, modifier: Modifier = Modifier) {
+    val label = androidLabel("common.loading", "読み込み中")
+    LinearProgressIndicator(modifier.fillMaxWidth().semantics { contentDescription = label }, color = color)
 }
 
 /**
