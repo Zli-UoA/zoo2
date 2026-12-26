@@ -2,7 +2,7 @@
 
 このキャプチャは、新しい Compose 部品を API 35 の Robolectric を日本語ロケールに設定し、架空データとともに描画したもの。360×760dpを2倍密度（720×1520px）のPNGで保存している。端末のステータスバーやキーボード、ブラウザ、通話・写真への実接続は検証対象外。
 
-ライトテーマでは未選択のリアクションの背景を透明にしている。現在の表示は[ホーム](images/android-design/rebuild/startup-home-light.png)と[メンション付きのチャンネル投稿](images/android-design/rebuild/channel-cards-attachments-mention-light.png)を参照。表の「旧配色」は、背景が灰色だったときの比較用の画像。
+ライトテーマでは、メンション付きの投稿でも未選択のリアクションの背景を白にしている。現在の表示は[ホーム](images/android-design/rebuild/startup-home-light.png)と[メンション付きのチャンネル投稿](images/android-design/rebuild/channel-cards-attachments-mention-light.png)を参照。表の「旧配色」は、背景が灰色だったときの比較用の画像。
 
 | 画面 | ライト | ダーク |
 | --- | --- | --- |
