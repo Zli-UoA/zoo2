@@ -67,6 +67,7 @@ export const PersonalAndShared: Story = {
   play: playForImplementation(async ({ canvasElement, args }) => {
     const c = within(canvasElement);
     await expect(c.getByText("phone-550e8400-e29b-41d4-a716-446655440001")).toBeVisible();
+    await expect(c.getByText(/サークル共有 · ワークスペース（インスタンス）/)).toBeVisible();
     await expect(c.getAllByRole("button", { name: "編集" })).toHaveLength(1);
     await userEvent.selectOptions(c.getByRole("combobox", { name: "発着信に使う回線" }), "circle");
     await userEvent.click(c.getByRole("button", { name: "接続して待ち受け" }));

@@ -207,13 +207,7 @@ export function SipPanelView(props: SipPanelViewProps) {
                     <h3 className="break-words font-medium">{line.name}</h3>
                     <p className="break-all text-sm text-muted-foreground">
                       {t(line.shared ? "sip.shared" : "sip.personal")} ·{" "}
-                      {t(
-                        line.shared
-                          ? sharedOnly
-                            ? "settings.scopeWorkspace"
-                            : "settings.scopeDevice"
-                          : "settings.scopeAccount",
-                      )}
+                      {t(line.shared ? "settings.scopeWorkspace" : "settings.scopeAccount")}
                       {line.phone_number ? ` · ${line.phone_number}` : ""}
                     </p>
                   </div>
