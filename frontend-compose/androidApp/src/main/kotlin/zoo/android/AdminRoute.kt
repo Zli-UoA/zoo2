@@ -6,7 +6,6 @@ import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.selection.toggleable
 import androidx.compose.material3.Checkbox
-import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.runtime.*
 import androidx.compose.ui.Modifier
@@ -93,7 +92,7 @@ internal fun AdminContent(model: AdminSettings, colors: AndroidColors, topics: T
 @Composable
 internal fun AdminToggle(title: String, value: Boolean, colors: AndroidColors, enabled: Boolean, change: (Boolean) -> Unit) {
     LabeledRow(title, null, colors, Modifier.toggleable(value, enabled = enabled, role = Role.Switch, onValueChange = change)) {
-        Switch(value, null, enabled = enabled)
+        SettingsSwitch(value, onCheckedChange = null, enabled = enabled)
     }
 }
 
