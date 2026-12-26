@@ -204,6 +204,16 @@ internal class AndroidNotifications(
                     .setStyle(if (picture != null) Notification.BigPictureStyle().bigPicture(picture).setSummaryText(latest)
                         else notificationStyle(row, latest, self, avatar))
             }
+            // Preserve the first observed label per notification ID until an exact FCM
+            // label arrives. Read inside the posting lock so a concurrent push wins.
+            if (kind == "reaction") {
+                val label = manager.activeNotifications.firstOrNull { it.tag == tag && it.id == 0 }
+                    ?.notification?.extras?.getString(REACTION_LABEL) ?: reactionKey(row)
+                if (label.isNotBlank()) {
+                    builder.setContentTitle(notificationTitle(row, label))
+                        .addExtras(Bundle().apply { putString(REACTION_LABEL, label) })
+                }
+            }
             try {
                 manager.notify(tag, 0, builder.build())
                 if (error == null && picture != null && pictureId != null) {
@@ -297,11 +307,18 @@ internal class AndroidNotifications(
         job.start()
     }
 
+    internal fun refreshReactionSummary(tag: String) {
+        if (!closed && shown.keys.any { notificationTag(app.config.userId, it) == tag }) updateSummaries()
+    }
+
     private fun updateSummaries() {
         val groups = shown.values.groupBy(::notificationGroup).filterValues { it.size > 1 }
         (summaries - groups.keys).forEach { manager.cancel("zoo:${app.config.userId}:group:$it", 0) }
         summaries.retainAll(groups.keys)
         if (closed || !allowed()) return
+        val labels = if (groups.values.any { it.first().text("notification_type") == "reaction" })
+            manager.activeNotifications.associate { it.tag to it.notification.extras.getString(REACTION_LABEL) }
+        else emptyMap()
         groups.forEach { (group, rows) ->
             val ordered = rows.sortedWith(compareBy<Row> { timestampMillis(it.text("created_at")) ?: 0L }
                 .thenBy { it.text("id") })
@@ -310,7 +327,8 @@ internal class AndroidNotifications(
             val style = Notification.InboxStyle().setBigContentTitle(title)
             ordered.takeLast(5).forEach { item ->
                 val text = notificationBody(item) { key, actor -> app.t(key, "actor" to actor) }
-                style.addLine("${notificationSender(item)}: $text")
+                val label = labels[notificationTag(app.config.userId, item.text("id"))]
+                style.addLine("${notificationSender(item, label)}: $text")
             }
             val summary = messageNotification(activity, "zoo.${notificationChannel(latest)}", latest, summary = true)
                 .setContentTitle(title).setNumber(rows.size).setStyle(style)

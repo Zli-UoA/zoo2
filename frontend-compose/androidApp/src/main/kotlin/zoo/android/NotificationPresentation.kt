@@ -70,7 +70,9 @@ internal fun conversationName(row: Row): String? {
     return channel.text("channel_name").trim().trimStart('#').takeIf { it.isNotEmpty() }?.let { "#$it" }
 }
 
-private fun reactionKey(row: Row): String {
+internal const val REACTION_LABEL = "zoo.notification.reaction"
+
+internal fun reactionKey(row: Row): String {
     val key = row.text("reaction").ifBlank {
         displayReactions(row).firstOrNull {
             it.text("user_id") == row.text("actor_id")
@@ -80,13 +82,16 @@ private fun reactionKey(row: Row): String {
     return if (key.startsWith("apub:")) key.removePrefix("apub:").substringAfter(':', "") else key
 }
 
-internal fun notificationSender(row: Row): String {
+internal fun notificationSender(row: Row, reaction: String? = null): String {
     val actor = notificationActor(row)
     return when (row.text("notification_type")) {
-        "reaction" -> reactionKey(row).takeIf { it.isNotBlank() }?.let { "$it  $actor" } ?: actor
+        "reaction" -> (reaction ?: reactionKey(row)).takeIf { it.isNotBlank() }?.let { "$it  $actor" } ?: actor
         else -> actor
     }
 }
+
+internal fun notificationTitle(row: Row, reaction: String? = null) =
+    listOfNotNull(notificationSender(row, reaction), conversationName(row)).joinToString(" · ")
 
 internal fun notificationBody(row: Row, translate: (String, String) -> String): String {
     val content = row.nested("display_data").nested("message").text("content")
@@ -108,7 +113,7 @@ internal fun messageNotification(context: Context, channel: String, row: Row, su
         .setVisibility(Notification.VISIBILITY_PRIVATE)
         .setPublicVersion(zooNotification(context, channel).setContentTitle("Zoo").setShowWhen(false).build())
         .setCategory(if (kind == "reaction") Notification.CATEGORY_SOCIAL else Notification.CATEGORY_MESSAGE)
-        .setContentTitle(listOfNotNull(notificationSender(row), conversationName(row)).joinToString(" · "))
+        .setContentTitle(notificationTitle(row))
         .setWhen(timestampMillis(row.text("created_at")) ?: System.currentTimeMillis())
         .setGroupAlertBehavior(Notification.GROUP_ALERT_CHILDREN)
         .setOnlyAlertOnce(true)

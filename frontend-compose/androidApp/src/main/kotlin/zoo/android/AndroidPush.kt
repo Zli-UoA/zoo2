@@ -482,8 +482,23 @@ internal fun showPushNotification(
                 "channel" to obj("channel_name" to conversation, "is_dm" to (kind == "dm")),
                 "message" to obj("content" to data["body"].orEmpty().take(2000))),
         )
+        val reaction = if (kind == "reaction") reactionKey(row).ifBlank { null } else null
         // The synchronized session notification may already have reply actions or a richer preview.
         if (existing != null) {
+            // FCM identifies the individual reaction. The synchronized preview can already
+            // refer to a later reaction by the same actor on the same post.
+            if (reaction != null && existing.notification.extras.getString(REACTION_LABEL) != reaction) {
+                val updated = Notification.Builder.recoverBuilder(context, existing.notification)
+                    .setContentTitle(notificationTitle(row, reaction))
+                    // API 26 lets recovered extras override addExtras when the key already exists.
+                    .build().apply { extras.putString(REACTION_LABEL, reaction) }
+                try {
+                    manager.notify(tag, 0, updated)
+                    android.os.Handler(android.os.Looper.getMainLooper()).post {
+                        AndroidNotifications.active?.refreshReactionSummary(tag)
+                    }
+                } catch (_: SecurityException) { }
+            }
             // 同期した通知が先に出ていても、端末で復号できた本文はそこに反映する（操作はそのまま残す。#510）。
             // スタイルは通知と同じ規則（リアクション以外は会話形式の MessagingStyle）で作り直す。
             if (decryptedBody != null) try {
@@ -517,6 +532,7 @@ internal fun showPushNotification(
                 .setGroup("zoo:$user:$group")
                 .setExtras(Bundle().apply {
                     putString(PUSH_RENDER, render)
+                    reaction?.let { putString(REACTION_LABEL, it) }
                     decryptedBody?.let { putString(PUSH_DECRYPTED_BODY, it) }
                 })
                 .setContentIntent(PendingIntent.getActivity(context, 0, intent, PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE))
