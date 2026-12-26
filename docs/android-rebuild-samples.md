@@ -2,6 +2,8 @@
 
 このキャプチャは、新しい Compose 部品を API 35 の Robolectric を日本語ロケールに設定し、架空データとともに描画したもの。360×760dpを2倍密度（720×1520px）のPNGで保存している。端末のステータスバーやキーボード、ブラウザ、通話・写真への実接続は検証対象外。
 
+ライトテーマでは、メンション付きの投稿でも未選択のリアクションの背景を白にしている。現在の表示は[ホーム](images/android-design/rebuild/startup-home-light.png)と[メンション付きのチャンネル投稿](images/android-design/rebuild/channel-cards-attachments-mention-light.png)を参照。表の「旧配色」は、背景が灰色だったときの比較用の画像。
+
 | 画面 | ライト | ダーク |
 | --- | --- | --- |
 | ホーム | [ライト](images/android-design/rebuild/home-light.png) | [ダーク](images/android-design/rebuild/home-dark.png) |
@@ -79,20 +81,20 @@
 | ホーム添付の再試行 | [ライト](images/android-design/rebuild/post-attachment-retry-light.png) | [ダーク](images/android-design/rebuild/post-attachment-retry-dark.png) |
 | フォロー処理中 | [ライト](images/android-design/rebuild/profile-follow-pending-light.png) | [ダーク](images/android-design/rebuild/profile-follow-pending-dark.png) |
 | 引用リノートの作成 | [ライト](images/android-design/rebuild/quote-renote-light.png) | [ダーク](images/android-design/rebuild/quote-renote-dark.png) |
-| チャンネルのリアクション・選択済み | [ライト](images/android-design/rebuild/reaction-channel-light-after.png) | [ダーク](images/android-design/rebuild/reaction-channel-dark-after.png) |
-| チャンネルの連投と既存のリアクション | [ライト](images/android-design/rebuild/reaction-channel-light-before.png) | [ダーク](images/android-design/rebuild/reaction-channel-dark-before.png) |
-| チャンネルの投稿を長押ししてリアクションを追加 | [ライト](images/android-design/rebuild/channel-reaction-menu-light.png) | [ダーク](images/android-design/rebuild/channel-reaction-menu-dark.png) |
-| ホームのリアクション・選択済み | [ライト](images/android-design/rebuild/reaction-home-light-after.png) | [ダーク](images/android-design/rebuild/reaction-home-dark-after.png) |
-| ホームのリアクション・既存 | [ライト](images/android-design/rebuild/reaction-home-light-before.png) | [ダーク](images/android-design/rebuild/reaction-home-dark-before.png) |
+| チャンネルのリアクション・選択済み | [ライト（旧配色）](images/android-design/rebuild/reaction-channel-light-after.png) | [ダーク](images/android-design/rebuild/reaction-channel-dark-after.png) |
+| チャンネルの連投と既存のリアクション | [ライト（旧配色）](images/android-design/rebuild/reaction-channel-light-before.png) | [ダーク](images/android-design/rebuild/reaction-channel-dark-before.png) |
+| チャンネルの投稿を長押ししてリアクションを追加 | [ライト（旧配色）](images/android-design/rebuild/channel-reaction-menu-light.png) | [ダーク](images/android-design/rebuild/channel-reaction-menu-dark.png) |
+| ホームのリアクション・選択済み | [ライト（旧配色）](images/android-design/rebuild/reaction-home-light-after.png) | [ダーク](images/android-design/rebuild/reaction-home-dark-after.png) |
+| ホームのリアクション・既存 | [ライト（旧配色）](images/android-design/rebuild/reaction-home-light-before.png) | [ダーク](images/android-design/rebuild/reaction-home-dark-before.png) |
 | ホームのリアクション・追加前 | [ライト](images/android-design/rebuild/reaction-home-light-empty.png) | [ダーク](images/android-design/rebuild/reaction-home-dark-empty.png) |
-| セッション復元中のホーム | [ライト](images/android-design/rebuild/startup-home-light.png) | [ダーク](images/android-design/rebuild/startup-home-dark.png) |
+| セッション復元中のホーム（未選択と選択済みのリアクション） | [ライト](images/android-design/rebuild/startup-home-light.png) | [ダーク](images/android-design/rebuild/startup-home-dark.png) |
 | オフラインのリアクション | [ライト](images/android-design/rebuild/reaction-offline-light.png) | [ダーク](images/android-design/rebuild/reaction-offline-dark.png) |
 | リノート処理中 | [ライト](images/android-design/rebuild/repost-pending-light.png) | [ダーク](images/android-design/rebuild/repost-pending-dark.png) |
 | 検索条件の選択 | [ライト](images/android-design/rebuild/search-filter-sheet-light.png) | [ダーク](images/android-design/rebuild/search-filter-sheet-dark.png) |
 | 検索条件を適用 | [ライト](images/android-design/rebuild/search-filtered-light.png) | [ダーク](images/android-design/rebuild/search-filtered-dark.png) |
 | ホームで送信中 | [ライト](images/android-design/rebuild/sending-home-light.png) | [ダーク](images/android-design/rebuild/sending-home-dark.png) |
-| チャンネルで連投を送信中 | [ライト](images/android-design/rebuild/sending-channel-light.png) | [ダーク](images/android-design/rebuild/sending-channel-dark.png) |
-| チャンネルの編集済み投稿 | [ライト](images/android-design/rebuild/edited-channel-light.png) | [ダーク](images/android-design/rebuild/edited-channel-dark.png) |
+| チャンネルで連投を送信中 | [ライト（旧配色）](images/android-design/rebuild/sending-channel-light.png) | [ダーク](images/android-design/rebuild/sending-channel-dark.png) |
+| チャンネルの編集済み投稿 | [ライト（旧配色）](images/android-design/rebuild/edited-channel-light.png) | [ダーク](images/android-design/rebuild/edited-channel-dark.png) |
 | 共有内容と送信先 | [ライト](images/android-design/rebuild/share-destination-light.png) | [ダーク](images/android-design/rebuild/share-destination-dark.png) |
 | 共有先200件 | [一覧](images/android-design/rebuild/share-many-destinations.png) · [末尾](images/android-design/rebuild/share-list-end.png) · [同名のDMを検索](images/android-design/rebuild/share-destination-results.png) | |
 | 共有された投稿へのリンク | [ライト](images/android-design/rebuild/shared-post-link-light.png) | [ダーク](images/android-design/rebuild/shared-post-link-dark.png) |
