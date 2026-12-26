@@ -161,6 +161,7 @@ private data class ZapPrompt(
     val title: String,
     val description: String,
     val alternatives: List<String>,
+    val confirmIcon: UiIcon?,
     val complete: (Int) -> Unit,
 )
 
@@ -321,12 +322,13 @@ internal fun ZapRuntime(
         api.request("$base/run", "POST", obj("version" to version, "check" to permission))
     }
 
-    suspend fun choose(title: String, description: String, alternatives: List<String>): Int =
+    // 投稿先などの選択リストは候補が1件でも確定操作と区別する。
+    suspend fun choose(title: String, description: String, alternatives: List<String>, confirmIcon: UiIcon? = null): Int =
         suspendCancellableCoroutine { result ->
             if (prompt != null) {
                 result.resume(-1)
             } else {
-                prompt = ZapPrompt(title, description, alternatives) {
+                prompt = ZapPrompt(title, description, alternatives, confirmIcon) {
                     prompt = null
                     if (result.isActive) result.resume(it)
                 }
@@ -334,7 +336,7 @@ internal fun ZapRuntime(
         }
 
     suspend fun confirm(title: String) {
-        if (choose(app.text("name"), title, listOf(allow)) != 0) error("ZAP_CANCELLED")
+        if (choose(app.text("name"), title, listOf(allow), UiIcon.Check) != 0) error("ZAP_CANCELLED")
     }
 
     fun limited(value: String, size: Int): String {
@@ -374,7 +376,7 @@ internal fun ZapRuntime(
                     .joinToString(", ") { (it as JsonPrimitive).content } else ""
                 val description = listOf(translations.getValue(requested), hosts).filter(String::isNotBlank).joinToString("\n")
                 if (prompt != null) error("ZAP_BUSY")
-                if (choose(app.text("name"), description, listOf(allow)) != 0) return JsonPrimitive(false)
+                if (choose(app.text("name"), description, listOf(allow), UiIcon.Check) != 0) return JsonPrimitive(false)
                 check(requested)
                 grants.add(requested)
                 JsonPrimitive(true)
@@ -400,7 +402,7 @@ internal fun ZapRuntime(
                 "language" to state.second, "safeArea" to obj("top" to 0, "right" to 0, "bottom" to 0, "left" to 0),
             )
             "showModal" -> obj("confirm" to (choose(
-                limited(args.text("title"), 120), limited(args.text("content"), 2000), listOf(ok),
+                limited(args.text("title"), 120), limited(args.text("content"), 2000), listOf(ok), UiIcon.Check,
             ) == 0))
             "showActionSheet" -> obj("tapIndex" to choose(
                 app.text("name"), "", args.array("items").take(8).map { limited((it as JsonPrimitive).content, 80) },
@@ -488,7 +490,7 @@ internal fun ZapRuntime(
                             options.getOrNull(index) ?: error("ZAP_CANCELLED")
                         } else null
                         val destination = channel?.let { "#${it.second}" } ?: timeline
-                        if (choose(app.text("name"), "$destination\n\n$content", listOf(post)) != 0) error("ZAP_CANCELLED")
+                        if (choose(app.text("name"), "$destination\n\n$content", listOf(post), UiIcon.Send) != 0) error("ZAP_CANCELLED")
                         check("share")
                         if (channel == null) api.request("/api/home", "POST", obj(
                             "visibility" to "local", "apub" to false, "content" to content,
@@ -499,7 +501,7 @@ internal fun ZapRuntime(
                         obj("url" to url)
                     }
                     else -> {
-                        if (choose(app.text("name"), url, listOf(copy)) != 0) error("ZAP_CANCELLED")
+                        if (choose(app.text("name"), url, listOf(copy), UiIcon.Copy) != 0) error("ZAP_CANCELLED")
                         check("share")
                         context.getSystemService(ClipboardManager::class.java).setPrimaryClip(ClipData.newPlainText("ZAP", url))
                         obj("url" to url)
@@ -669,7 +671,18 @@ internal fun ZapRuntime(
     }
 
     prompt?.let { request ->
-        ZooDialog(
+        val cancel = androidLabel("common.cancel", "キャンセル")
+        val icon = request.confirmIcon
+        if (icon != null) {
+            ZooDialog(
+                colors,
+                onDismissRequest = { request.complete(-1) },
+                title = { Text(request.title) },
+                text = { if (request.description.isNotEmpty()) Text(request.description) },
+                dismissButton = { DialogAction(cancel, UiIcon.Close) { request.complete(-1) } },
+                confirmButton = { DialogAction(request.alternatives.single(), icon) { request.complete(0) } },
+            )
+        } else ZooDialog(
             colors,
             onDismissRequest = { request.complete(-1) },
             title = { Text(request.title) },
@@ -684,7 +697,7 @@ internal fun ZapRuntime(
                 }
             },
             confirmButton = {
-                TextAction(androidLabel("common.cancel", "キャンセル"), colors, style = TextActionStyle.Plain) {
+                TextAction(cancel, colors, style = TextActionStyle.Plain, icon = UiIcon.Close) {
                     request.complete(-1)
                 }
             },
