@@ -61,9 +61,24 @@ pub async fn mark_read(
             .bind(serde_json::json!(ids).to_string()),
         None => toasty::sql::query(include_str!("read_all.sql")).bind(user),
     };
-    let rows = query
+    let locked = query
         .bind(source.unwrap_or_default())
         .bind(channel.unwrap_or_default())
+        .exec(tx)
+        .await?;
+    use toasty::stmt::Value;
+    let [Value::Record(row)] = locked.as_slice() else {
+        return Err(Error::Internal(anyhow::anyhow!(
+            "missing locked notification rows"
+        )));
+    };
+    let [Value::String(tids)] = row.fields.as_slice() else {
+        return Err(Error::Internal(anyhow::anyhow!(
+            "invalid locked notification rows"
+        )));
+    };
+    let rows = toasty::sql::query(include_str!("read_locked.sql"))
+        .bind(tids.as_str())
         .exec(tx)
         .await?;
     let channel_ids: Vec<_> = rows

@@ -467,3 +467,41 @@ async fn overlapping_inbox_reads() -> anyhow::Result<()> {
     }
     Ok(())
 }
+
+#[tokio::test]
+#[ignore = "Isolated PostgreSQL with ZOO_NOTIFY_MODE=dedicated"]
+async fn read_follows_a_display_update_committed_while_waiting() -> anyhow::Result<()> {
+    assert!(citadel_notify::push::worker::dedicated());
+    for all in [false, true] {
+        let (app, mut db, owner, actor, channel, message) = setup().await?;
+        let id = channel_notice(&mut db, &owner, &actor, &channel, &message).await?;
+        sql(&mut db,"INSERT INTO push_subscriptions(id,user_id,endpoint,created_at) VALUES($1,$1,'fcm:device:'||$1,now()) RETURNING to_json(id)::text",&[&owner]).await?;
+        let mut writer = db.transaction().await?;
+        test_db::query(&mut writer,"UPDATE notification_events SET display_data='{\"changed\":true}' WHERE id=$1 RETURNING to_json(id)::text",&[&id]).await?;
+        let (path, body) = if all {
+            ("/api/notifications/read-all", json!({}))
+        } else {
+            ("/api/notifications/read", json!({"ids":[id]}))
+        };
+        let wait = async {
+            loop {
+                let blocked=test_db::query(&mut writer,"SELECT to_json(EXISTS(SELECT FROM pg_stat_activity WHERE pg_backend_pid()=ANY(pg_blocking_pids(pid))))::text",&[]).await?;
+                if blocked == [json!(true)] {
+                    break;
+                }
+                tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+            }
+            writer.commit().await?;
+            Ok::<_, anyhow::Error>(())
+        };
+        let (response, committed) = tokio::join!(
+            call(&app, "POST", path, &owner, body),
+            tokio::time::timeout(std::time::Duration::from_secs(10), wait)
+        );
+        committed??;
+        assert_eq!(response?.0, StatusCode::OK);
+        assert_eq!(sql(&mut db,"SELECT to_json(e.is_read AND n.is_read AND e.display_data ? 'changed')::text FROM notification_events e JOIN notifications n USING(id) WHERE e.id=$1",&[&id]).await?,[json!(true)]);
+        assert_eq!(sql(&mut db,"SELECT (job->'read'->'notificationIds')::text FROM notify_jobs WHERE job->>'recipient'=$1",&[&owner]).await?,[json!(id)]);
+    }
+    Ok(())
+}
