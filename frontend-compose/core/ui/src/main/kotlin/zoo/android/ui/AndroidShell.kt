@@ -9,6 +9,7 @@ import androidx.compose.foundation.selection.selectable
 import androidx.compose.foundation.selection.selectableGroup
 import androidx.compose.ui.platform.testTag
 import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.material3.Badge
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.LocalTextStyle
 import androidx.compose.material3.ProvideTextStyle
@@ -19,7 +20,9 @@ import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.compositionLocalOf
 import androidx.compose.runtime.staticCompositionLocalOf
+import androidx.compose.ui.unit.Density
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.TextUnit
 import androidx.compose.ui.Alignment
@@ -31,6 +34,8 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.luminance
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.clearAndSetSemantics
+import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.semantics.stateDescription
 import androidx.compose.ui.text.font.FontFamily
@@ -64,6 +69,7 @@ enum class TopPage(val title: String, val icon: UiIcon, val translationKey: Stri
  * 起動画面は端末の保存値、接続後は `Environment.homeVisible` から渡す。
  */
 val LocalHomeVisible = staticCompositionLocalOf { true }
+val LocalUnreadNotificationCount = compositionLocalOf<@Composable () -> Int> { { 0 } }
 
 /** ナビゲーションに出すタブ。「ホームを表示」がオフならホームを外す。 */
 @Composable
@@ -84,6 +90,7 @@ class AndroidColors(internal val dark: Boolean) {
     val inputText = if (dark) Color(0xfff5f5f5) else Color(0xff202020)
     val inputHint = if (dark) Color(0xffa6a6a6) else Color(0xff616161)
     val inputBoundary = if (dark) Color(0xff363636) else Color(0xffdedede)
+    val reactionUnselectedSurface = if (dark) inputSurface else background
     val reactionSelectedBoundary = if (dark) Color(0xffffd45a) else Color(0xff806100)
     val renote = if (dark) Color(0xff52d9a1) else Color(0xff007747)
     val destructive = if (dark) Color(0xffff9494) else Color(0xffb91c1c)
@@ -125,12 +132,14 @@ fun StartupNavigation(
     /** 幅の広い画面でナビゲーションレールを出すか（接続先の設定では出さない）。 */
     allowRail: Boolean = true,
     homeHeader: CollapsingHeaderState? = null,
+    unreadNotificationCount: Int = 0,
     cachedLinkPreviews: Map<String, zoo.PreviewData?> = emptyMap(),
     restoreLinkPreview: (suspend (String) -> Unit)? = null,
     content: @Composable ColumnScope.(AndroidColors) -> Unit,
 ) {
     CompositionLocalProvider(
         LocalAndroidTranslation provides label,
+        LocalUnreadNotificationCount provides { unreadNotificationCount },
         LocalSavedLinkPreviews provides cachedLinkPreviews,
         LocalRestoreLinkPreview provides restoreLinkPreview,
     ) {
@@ -225,13 +234,7 @@ fun AndroidShell(
                                 horizontalAlignment = Alignment.CenterHorizontally,
                                 verticalArrangement = Arrangement.Center,
                             ) {
-                                Box(
-                                    Modifier.background(if (active) colors.headerLight else Color.Transparent, CircleShape)
-                                        .size(width = AndroidControlSize.target, height = AndroidControlSize.navigationIndicatorHeight),
-                                    contentAlignment = Alignment.Center,
-                                ) {
-                                    UiGlyph(page.icon, if (active) colors.foreground else colors.secondary)
-                                }
+                                NavigationIcon(page, active, colors)
                                 NavigationLabel(androidLabel(page.translationKey, page.title), active, colors, labelFit)
                             }
                         }
@@ -276,12 +279,37 @@ private fun NavigationRailColumn(section: TopPage?, colors: AndroidColors, onSel
                 horizontalAlignment = Alignment.CenterHorizontally,
                 verticalArrangement = Arrangement.Center,
             ) {
-                Box(
-                    Modifier.background(if (active) colors.headerLight else Color.Transparent, CircleShape)
-                        .size(width = AndroidControlSize.target, height = AndroidControlSize.navigationIndicatorHeight),
-                    contentAlignment = Alignment.Center,
-                ) { UiGlyph(page.icon, if (active) colors.foreground else colors.secondary) }
+                NavigationIcon(page, active, colors)
                 NavigationLabel(androidLabel(page.translationKey, page.title), active, colors, labelFit)
+            }
+        }
+    }
+}
+
+@Composable
+private fun NavigationIcon(page: TopPage, active: Boolean, colors: AndroidColors) {
+    Box(
+        Modifier.background(if (active) colors.headerLight else Color.Transparent, CircleShape)
+            .size(width = AndroidControlSize.target, height = AndroidControlSize.navigationIndicatorHeight),
+        contentAlignment = Alignment.Center,
+    ) {
+        UiGlyph(page.icon, if (active) colors.foreground else colors.secondary)
+        if (page != TopPage.Notifications) return@Box
+        val count = LocalUnreadNotificationCount.current()
+        if (count <= 0) return@Box
+        val description = androidLabel(zoo.pluralKey("notifications.unread", count), "未読通知 $count 件",
+            "count" to count.toString())
+        Badge(
+            modifier = Modifier.align(Alignment.TopEnd)
+                .offset(x = AndroidControlSize.navigationBadgeOffset, y = -AndroidControlSize.navigationBadgeOffset)
+                .clearAndSetSemantics { contentDescription = description },
+            containerColor = colors.unread,
+            contentColor = colors.background,
+        ) {
+            // 文字を拡大しても「99+」がベルを覆わないよう、バッジ内だけ倍率を抑える。
+            val density = LocalDensity.current
+            CompositionLocalProvider(LocalDensity provides Density(density.density, density.fontScale.coerceAtMost(1.2f))) {
+                Text(if (count > 99) "99+" else count.toString(), maxLines = 1)
             }
         }
     }
