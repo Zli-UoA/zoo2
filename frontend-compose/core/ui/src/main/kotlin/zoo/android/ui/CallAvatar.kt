@@ -37,6 +37,7 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
@@ -298,39 +299,59 @@ private fun VoiceCallPage(
             Modifier.widthIn(max = CallDesign.contentMaxWidth).fillMaxSize()
                 .padding(horizontal = CallDesign.outerInset, vertical = CallDesign.verticalInset),
         ) {
-            val controlsMax = maxHeight / 2
-            val compactIncoming = call.incoming && maxHeight < CallDesign.compactIncomingHeight
             val showMenu = !call.incoming && (call.minimize || call.pictureInPicture || call.connection != null ||
                 call.invites != null || call.audioProcessing != null)
+            val identityHeight = compactCallIdentityHeight(call)
+            val dockFixedHeight = CallDesign.dockControlSize + CallDesign.sectionGap * 2
+            val menuHeight = if (showMenu) AndroidControlSize.target + CallDesign.sectionGap else 0.dp
+            val shortScreen = maxHeight <= CallDesign.compactHeight ||
+                (!call.incoming && maxHeight / 2 < identityHeight + dockFixedHeight + menuHeight)
+            val sectionGap = if (shortScreen) CallDesign.identityGap else CallDesign.sectionGap
+            val availableForDock = maxHeight - identityHeight - CallDesign.dockControlSize - CallDesign.sectionGap - sectionGap
+            val controlsMax = (availableForDock - if (shortScreen) 0.dp else menuHeight)
+                .coerceAtLeast(AndroidControlSize.target).coerceAtMost(maxHeight / 2)
             Column(Modifier.fillMaxSize(), horizontalAlignment = Alignment.CenterHorizontally,
-                verticalArrangement = Arrangement.spacedBy(CallDesign.sectionGap)) {
-                if (showMenu) Box(Modifier.fillMaxWidth(), contentAlignment = Alignment.CenterEnd) {
+                verticalArrangement = Arrangement.spacedBy(sectionGap)) {
+                if (showMenu && !shortScreen) Box(Modifier.fillMaxWidth(), contentAlignment = Alignment.CenterEnd) {
                     CallMenu(call, colors, dispatch, openSheet)
                 }
-                Box(Modifier.fillMaxWidth().weight(1f), contentAlignment = Alignment.Center) {
+                BoxWithConstraints(Modifier.fillMaxWidth().weight(1f), contentAlignment = Alignment.Center) {
+                    val portraitHeight = with(LocalDensity.current) {
+                        identityHeight + CallDesign.avatarFrame + CallDesign.identityGap * 3 +
+                            (CallDesign.callerLineHeight.toDp() - CallDesign.compactCallerLineHeight.toDp())
+                    }
+                    val compact = shortScreen || maxHeight < portraitHeight
+                    val menuBesideIdentity = showMenu && shortScreen
                     Column(
-                        Modifier.fillMaxWidth().verticalScroll(rememberScrollState()),
+                        Modifier.fillMaxWidth()
+                            .padding(horizontal = if (menuBesideIdentity) AndroidControlSize.target else 0.dp)
+                            .verticalScroll(rememberScrollState()),
                         horizontalAlignment = Alignment.CenterHorizontally,
-                        verticalArrangement = Arrangement.spacedBy(CallDesign.identityGap),
+                        verticalArrangement = Arrangement.spacedBy(if (compact) CallDesign.compactIdentityGap else CallDesign.identityGap),
                     ) {
-                        if (!compactIncoming) CallAvatar(call, colors, motion, remoteAudioLevel)
+                        if (!compact) CallAvatar(call, colors, motion, remoteAudioLevel)
                         Text(
-                            if (compactIncoming || call.incomingChannel.isBlank()) call.caller else "#${call.incomingChannel}",
+                            if (compact || call.incomingChannel.isBlank()) call.caller else "#${call.incomingChannel}",
                             Modifier.semantics { heading() }, color = colors.foreground,
-                            fontSize = CallDesign.callerSize, lineHeight = CallDesign.callerLineHeight,
+                            fontSize = if (compact) CallDesign.compactCallerSize else CallDesign.callerSize,
+                            lineHeight = if (compact) CallDesign.compactCallerLineHeight else CallDesign.callerLineHeight,
                             fontWeight = AndroidWeights.emphasis, textAlign = TextAlign.Center,
-                            maxLines = if (compactIncoming) 1 else Int.MAX_VALUE, overflow = TextOverflow.Ellipsis,
+                            maxLines = if (compact) 1 else Int.MAX_VALUE, overflow = TextOverflow.Ellipsis,
                         )
-                        if (!compactIncoming && call.incomingChannel.isNotBlank()) Text(
+                        if (!compact && call.incomingChannel.isNotBlank()) Text(
                             androidLabel("call.incomingChannel", "${call.caller} さんが通話に招待しています", "name" to call.caller),
                             color = colors.foreground, textAlign = TextAlign.Center,
                         )
                         Text(status, color = colors.secondary, fontSize = CallDesign.statusSize,
-                            lineHeight = CallDesign.statusLineHeight, textAlign = TextAlign.Center)
-                        if (compactIncoming && call.incomingChannel.isNotBlank()) Text(
+                            lineHeight = CallDesign.statusLineHeight, textAlign = TextAlign.Center,
+                            maxLines = if (compact) 1 else Int.MAX_VALUE, overflow = TextOverflow.Ellipsis)
+                        call.connectedAt?.let { CallDuration(it, colors) }
+                        if (compact && call.incomingChannel.isNotBlank()) Text(
                             "#${call.incomingChannel}", color = colors.secondary, maxLines = 1, overflow = TextOverflow.Ellipsis,
                         )
-                        call.connectedAt?.let { CallDuration(it, colors) }
+                    }
+                    if (menuBesideIdentity) Box(Modifier.align(Alignment.TopEnd)) {
+                        CallMenu(call, colors, dispatch, openSheet)
                     }
                 }
                 if (call.incoming) {
@@ -352,6 +373,13 @@ private fun VoiceCallPage(
 }
 
 @Composable
+private fun compactCallIdentityHeight(call: AndroidScreen.Call): Dp = with(LocalDensity.current) {
+    // 日本語などのフォールバックフォントで行が指定の高さを超える場合の余白も確保する。
+    CallDesign.compactCallerLineHeight.toDp() + CallDesign.statusLineHeight.toDp() + CallDesign.compactIdentityGap + CallDesign.identityGap +
+        if (call.connectedAt != null) CallDesign.clockLineHeight.toDp() + CallDesign.compactIdentityGap else 0.dp
+}
+
+@Composable
 private fun CallDuration(connectedAt: TimeMark, colors: AndroidColors) {
     val elapsed by produceState(connectedAt.elapsedNow().inWholeSeconds, connectedAt) {
         while (true) {
@@ -362,7 +390,7 @@ private fun CallDuration(connectedAt: TimeMark, colors: AndroidColors) {
     }
     val minutes = (elapsed / 60).toString().padStart(2, '0')
     val seconds = (elapsed % 60).toString().padStart(2, '0')
-    Text("$minutes:$seconds", color = colors.foreground, fontSize = CallDesign.clockSize,
+    Text("$minutes:$seconds", color = colors.foreground, fontSize = CallDesign.clockSize, lineHeight = CallDesign.clockLineHeight,
         fontWeight = AndroidWeights.label, style = androidx.compose.material3.LocalTextStyle.current.merge(
             TextStyle(fontFeatureSettings = "tnum"),
         ))
@@ -520,8 +548,8 @@ private fun VideoCallPage(
     BoxWithConstraints(Modifier.fillMaxSize().background(colors.background).padding(horizontal = 16.dp, vertical = 8.dp)) {
         // 低い画面・横向き・大きい文字でも終了ボタンを常に画面内に残す。Column は重みのない子を先に測るので、
         // 操作と終了ボタンを重みのない下の組にして先に高さを取り、見出しと映像は残りの高さ（重み）に置く。
-        // 操作は高さの半分（終了ボタンの分を除く）まで、見出しは 1/4 までにし、超えたらそれぞれをスクロールする
-        val headerMax = maxHeight / 4
+        // 短い画面でも名前・状態・時間の行を確保する。さらに高さが足りないときは見出しをスクロールする。
+        val headerMax = (maxHeight / 4).coerceAtLeast(compactCallIdentityHeight(call))
         // 操作は高さの半分（終了ボタンの分を除く。小さくても 1 段分）まで。ただし終了ボタンと間隔の分は必ず残す
         val controlsMax = (maxHeight / 2 - AndroidControlSize.target).coerceAtLeast(AndroidControlSize.target)
             .coerceAtMost((maxHeight - AndroidControlSize.target - 12.dp).coerceAtLeast(0.dp))

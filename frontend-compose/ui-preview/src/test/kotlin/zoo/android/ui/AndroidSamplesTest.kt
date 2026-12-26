@@ -2053,17 +2053,48 @@ class AndroidSamplesTest {
 
     @Test
     @Config(qualifiers = "ja-rJP-w600dp-h300dp-land-xhdpi")
-    fun shortIncomingCallShowsCallerAndStatusOnTheFirstScreen() {
+    fun shortVoiceCallsShowIdentityAndStatusOnTheFirstScreen() {
         var dark by mutableStateOf(false)
+        val incoming = AndroidScreen.Call("はる", incoming = true, hasUser = true)
+        val outgoing = incoming.copy(incoming = false, minimize = true)
+        val active = outgoing.copy(active = true, muted = true, speaker = true, pictureInPicture = true,
+            connectedAt = TestTimeSource().markNow() - 84.seconds)
+        var call by mutableStateOf(incoming)
         ui.setContent {
-            CallPage(AndroidScreen.Call("はる", incoming = true, hasUser = true),
-                AndroidColors(dark), motion = false, remoteAudioLevel = { 0f }, dispatch = {})
+            CallPage(call, AndroidColors(dark), motion = false, remoteAudioLevel = { 0f }, dispatch = {})
         }
         for (night in listOf(false, true)) {
-            ui.runOnIdle { dark = night }
-            for (label in listOf("はる", "着信中", "応答", "拒否")) ui.onNodeWithText(label).assertIsDisplayed()
-            capture("call-incoming-short-${if (night) "dark" else "light"}")
+            val theme = if (night) "dark" else "light"
+            ui.runOnIdle { dark = night; call = incoming }
+            listOf("はる", "着信中", "応答", "拒否").forEach(::assertCallLabelFullyVisible)
+            capture("call-incoming-short-$theme")
+
+            ui.runOnIdle { call = outgoing }
+            listOf("はる", "呼出中", "スピーカー", "ミュート", "通話を終了").forEach(::assertCallLabelFullyVisible)
+            capture("call-outgoing-short-$theme")
+
+            ui.runOnIdle { call = active }
+            listOf("はる", "通話中", "01:24", "通話を終了").forEach(::assertCallLabelFullyVisible)
+            capture("call-active-short-$theme")
         }
+    }
+
+    @Test
+    @Config(qualifiers = "ja-rJP-w600dp-h300dp-land-xhdpi")
+    fun shortVideoCallShowsIdentityAndElapsedTime() {
+        ui.setContent {
+            CallPage(AndroidScreen.Call("はる", incoming = false, active = true, minimize = true,
+                connectedAt = TestTimeSource().markNow() - 84.seconds,
+                video = { Box(Modifier.fillMaxSize()) }), AndroidColors(dark = false),
+                motion = false, remoteAudioLevel = { 0f }, dispatch = {})
+        }
+        listOf("はる", "通話中", "01:24", "通話を終了").forEach(::assertCallLabelFullyVisible)
+        ui.onNodeWithTag("call-video").assertIsDisplayed()
+    }
+
+    private fun assertCallLabelFullyVisible(label: String) {
+        val node = ui.onNodeWithText(label).assertIsDisplayed()
+        assertEquals(label, node.getUnclippedBoundsInRoot(), node.getBoundsInRoot())
     }
 
     @Test
