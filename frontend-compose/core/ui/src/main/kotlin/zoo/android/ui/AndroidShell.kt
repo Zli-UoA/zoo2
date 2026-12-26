@@ -74,7 +74,7 @@ val LocalUnreadNotificationCount = compositionLocalOf<@Composable () -> Int> { {
 /** ナビゲーションに出すタブ。「ホームを表示」がオフならホームを外す。 */
 @Composable
 internal fun navigationPages(): List<TopPage> =
-    if (LocalHomeVisible.current) TopPage.entries else TopPage.entries.filterNot { it == TopPage.Home }
+    LocalNavigationTabs.current.visible(LocalHomeVisible.current)
 
 class AndroidColors(internal val dark: Boolean) {
     val background = if (dark) Color.Black else Color.White

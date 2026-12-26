@@ -1,5 +1,6 @@
 package zoo.android
 
+import zoo.android.ui.NavigationTabs
 import android.content.ActivityNotFoundException
 import android.content.pm.PackageManager
 import android.content.Context
@@ -118,6 +119,15 @@ internal const val HOME_VISIBLE_PREFERENCE = "zoo.home.visible"
 internal fun homeVisible(context: android.content.Context): Boolean =
     context.getSharedPreferences("preferences", android.content.Context.MODE_PRIVATE).getBoolean(HOME_VISIBLE_PREFERENCE, true)
 
+internal fun android.content.SharedPreferences.navigationTabs(): NavigationTabs {
+    val values = all
+    return NavigationTabs.restore(
+        values["navigation-order"] as? String,
+        (values["navigation-hidden"] as? Set<*>)?.filterIsInstance<String>()?.toSet().orEmpty(),
+        values["navigation-start"] as? String,
+    )
+}
+
 private fun readInstanceColors(context: android.content.Context, account: ShareAccount): Map<String, Int> {
     val cache = AccountCache(accountCacheDirectory(context, account.server, account.userId))
     val saved = cache.read(instanceColorsCacheKey) ?: return emptyMap()
@@ -182,6 +192,18 @@ internal class AndroidPlatform(
     fun enableMessageTranslation(enabled: Boolean) {
         messageTranslationEnabled = enabled
         prefs.edit().putBoolean(translationKey, enabled).apply()
+    }
+
+    var tabs by mutableStateOf(prefs.navigationTabs())
+        private set
+
+    fun saveTabs(value: NavigationTabs) {
+        tabs = value
+        prefs.edit()
+            .putString("navigation-order", value.order.joinToString(",") { it.name })
+            .putStringSet("navigation-hidden", value.hidden.map { it.name }.toSet())
+            .putString("navigation-start", value.start.name)
+            .apply()
     }
 
     var navigationCacheLimit by mutableIntStateOf(prefs.getInt("navigation-cache-limit", 8).takeIf {
@@ -512,6 +534,9 @@ internal class AndroidPlatform(
 
     override suspend fun writeLinkPreview(url: String, value: String) =
         withContext(Dispatchers.IO) { linkPreviews.write(url, value) }
+
+    override suspend fun updatePendingEncryption(key: String, token: String, id: String?) =
+        withContext(Dispatchers.IO) { encryptionHistory.updatePendingEncryption(key, token, id) }
 
     override suspend fun readEncryptionHistory(key: String): String? = withContext(Dispatchers.IO) { encryptionHistory.read(key) }
 

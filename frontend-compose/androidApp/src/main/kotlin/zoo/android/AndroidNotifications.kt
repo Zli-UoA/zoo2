@@ -132,10 +132,11 @@ internal class AndroidNotifications(
         observer = app.scope.launch {
             launch { observeSensitiveChannels() }
             if (Build.VERSION.SDK_INT >= 30 && binding != null) launch {
-                combine(app.repo.channels.synchronizedRows, app.repo.members.synchronizedRows) { channels, members ->
+                combine(app.repo.channels.synchronizedRows, app.repo.members.synchronizedRows,
+                    app.recordedEncryptedIds()) { channels, members, encryptedIds ->
                     if (channels == null || members == null) return@combine null
                     val joined = joinedConversations(channels, members, app.config.userId)
-                    joined to writableConversations(channels, joined, app.config.userId, app.config.isAdmin)
+                    joined to writableConversations(channels, joined, app.config.userId, app.config.isAdmin, encryptedIds)
                 }.collect { snapshot ->
                     val (joined, writable) = snapshot ?: return@collect
                     val changed = store.syncConversations(binding, joined, writable)

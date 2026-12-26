@@ -607,7 +607,14 @@ export function MessageRow({
           </div>
         )}
 
-        <div className="min-w-0 flex-1">
+        <div
+          className="min-w-0 flex-1"
+          data-readable-content={
+            !isEditing && !message.deleted_at && resolvedDecryption?.status !== "undecryptable"
+              ? ""
+              : undefined
+          }
+        >
           {showHeader ? (
             <div className="flex flex-wrap items-center gap-2">
               {item.isGroupStart ? <AuthorIdentity message={message} /> : null}

@@ -61,11 +61,38 @@ class StartupHomeTest {
     }
 
     @Test
+    fun replyUsesTheEmbeddedParentAndDropsItsContentWhenDeleted() {
+        val mapper = TimelineEntryMapper("https://zoo.example", "user", { "" }, { "" }, mediaName = testMediaName)
+        fun preview(deleted: String?) = mapper.entry(obj(
+            "id" to "reply", "visibility" to "public", "parent_id" to "root",
+            "parent" to obj("id" to "root", "user_name" to "haru", "content" to "本文", "deleted_at" to deleted),
+        ), emptyMap()).replyTo
+
+        assertEquals(zoo.android.ui.ReplyPreview("root", "haru", "本文"), preview(null))
+        assertEquals(zoo.android.ui.ReplyPreview("root"), preview("2026-12-01T00:00:00Z"))
+    }
+
+    @Test
+    fun attachmentOnlyParentCountsMediaOnceEvenWhenLinkedToAChannel() {
+        val mapper = TimelineEntryMapper("https://zoo.example", "user", { "" }, { "" }, mediaName = testMediaName)
+        fun count(attachments: JsonArray) = mapper.entry(obj(
+            "id" to "reply", "visibility" to "public", "parent_id" to "root",
+            "parent" to obj("id" to "root", "content" to "", "attachments" to attachments,
+                "media" to JsonArray(listOf(obj("url" to "/api/home/images/image")))),
+        ), emptyMap()).replyTo?.attachmentCount
+
+        assertEquals(1, count(JsonArray(emptyList())))
+        assertEquals(2, count(JsonArray(listOf(obj("id" to "image"), obj("id" to "pdf")))))
+    }
+
+    @Test
     fun remoteQuoteKeepsItsPostIdAndUsesTheSameAuthorEmojiAsTheOriginal() {
         val uri = "https://social.example/notes/original"
         val imageId = "a".repeat(64)
         val original = obj("id" to uri, "remote" to true, "visibility" to "public",
             "display_name" to "ゆい :star:",
+            "media" to JsonArray(listOf(obj("media_type" to "image/png", "image_id" to imageId,
+                "url" to "https://social.example/image.png", "is_sensitive" to true))),
             "actor_emojis" to JsonArray(listOf(obj("name" to ":star:", "image_id" to imageId))))
         val quote = obj("uri" to uri, "post" to original)
         val post = obj("id" to "repost", "visibility" to "public", "quote" to quote)
@@ -73,6 +100,7 @@ class StartupHomeTest {
 
         val embedded = assertNotNull(mapper.entry(post, emptyMap()).quote)
         assertEquals(uri, embedded.postId)
+        assertTrue(embedded.media.single().sensitive)
         assertEquals("https://zoo.example/api/activitypub/emoji-images/$imageId", embedded.authorEmojis[":star:"]?.url)
         assertEquals(mapper.entry(original, emptyMap()).postHeader?.authorEmojis, embedded.authorEmojis)
         assertEquals(emptyMap(), embedded.emoji)

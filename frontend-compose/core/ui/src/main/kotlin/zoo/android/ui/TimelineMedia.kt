@@ -78,6 +78,7 @@ data class TimelineQuote(
     val local: Boolean = false,
     val handle: String? = null,
     val authorEmojis: Map<String, TimelineMedia> = emptyMap(),
+    val dateTime: String = "",
 ) {
     val canOpen: Boolean get() = postId != null || !local
 }
@@ -198,8 +199,12 @@ internal fun TimelineQuoteCard(
     val shape = RoundedCornerShape(12.dp)
     Column(Modifier.fillMaxWidth().padding(top = 6.dp).clip(shape).background(colors.background)
         .border(1.dp, colors.inputBoundary, shape).padding(horizontal = 12.dp, vertical = 8.dp)) {
-        if (!quote.canOpen) {
-            Text(androidLabel("android.post.previewUnavailable", "この投稿は表示できません"), color = colors.secondary)
+        if (quote.postId == null) {
+            Text(androidLabel("home.quoteUnavailable", "引用元の投稿を表示できません"), color = colors.secondary)
+            if (quote.canOpen) {
+                TextAction(androidLabel("home.openQuotedPost", "引用元を開く"), colors,
+                    icon = UiIcon.External, style = TextActionStyle.Plain, click = open)
+            }
             return@Column
         }
         val quoteFrame = Modifier.heightIn(min = AndroidControlSize.target)
@@ -229,6 +234,7 @@ internal fun TimelineQuoteCard(
                 }
             }
             if (quote.body.isNotBlank()) EntryBody(quote.body, colors.foreground, entryTextSize, quote.emoji, mentionColors = colors, maxLines = 4)
+            if (quote.dateTime.isNotBlank()) Text(quote.dateTime, color = colors.secondary, fontSize = metadataTextSize)
         }
         TimelineMediaGroup(quote.media, colors, apub = true, open = openMedia)
     }

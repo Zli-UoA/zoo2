@@ -319,6 +319,100 @@ class ParityTransportTest {
     }
 
     @Test
+    fun anEncryptedSelectionRejectsAnotherIdOrMissingEncryptionWithoutProtectingAnUnrelatedPlainDm() = runTest {
+        val platform = Browser()
+        var row = obj("id" to "other", "encrypted" to false)
+        val client = HttpClient(MockEngine { request ->
+            assertEquals("/api/dms", request.url.encodedPath)
+            respond(obj("data" to row).toString())
+        })
+        val config = Config("https://zoo.test", "/shapes", "alice", false, txidMode = "none")
+        val session = Session(Repository(config, platform, client, backgroundScope, synchronize = false), backgroundScope, Environment())
+        assertFailsWith<IllegalStateException> { session.createDm(setOf("bob"), false, "known") }
+        assertFalse(session.isEncryptedChannel("other"))
+        row = obj("id" to "known", "encrypted" to false)
+        assertFailsWith<IllegalStateException> { session.createDm(setOf("bob"), false, "known") }
+        assertTrue(session.isEncryptedChannel("known"))
+        row = obj("id" to "missing", "channel_name" to "edm:alice:carol")
+        assertFailsWith<IllegalStateException> { session.createDm(setOf("carol"), false) }
+        assertTrue(session.isEncryptedChannel("missing"))
+        session.close()
+    }
+
+    @Test
+    fun explicitRejectionOnlyReleasesThisConversionAndServerFailureStaysProtected() = runTest {
+        val platform = Browser()
+        val config = Config("https://zoo.test", "/shapes", "alice", false, txidMode = "none")
+        var status = HttpStatusCode.Conflict
+        fun session(): Session {
+            val client = HttpClient(MockEngine { respond("{}", status) })
+            return Session(Repository(config, platform, client, backgroundScope, synchronize = false), backgroundScope, Environment())
+        }
+        val first = session()
+        first.rememberEncryptedChannel("known")
+        assertFailsWith<ApiException> { first.encryptDm("known") }
+        assertFailsWith<ApiException> { first.encryptDm("blocked") }
+        first.requirePlaintextChannel("blocked")
+        status = HttpStatusCode.ServiceUnavailable
+        assertFailsWith<ApiException> { first.encryptDm("uncertain") }
+        status = HttpStatusCode.Forbidden
+        assertFailsWith<ApiException> { first.encryptDm("uncertain") }
+        assertFailsWith<ApiException> { first.encryptDm("disabled") }
+        assertFalse(first.isEncryptedChannel("disabled"))
+        first.close()
+        val reopened = session()
+        reopened.requirePlaintextChannel("blocked")
+        reopened.requirePlaintextChannel("disabled")
+        assertFailsWith<IllegalStateException> { reopened.requirePlaintextChannel("known") }
+        assertFailsWith<IllegalStateException> { reopened.requirePlaintextChannel("uncertain") }
+        reopened.close()
+    }
+
+    @Test
+    fun losingConversionResponseNeverReopensPlaintextEvenAfterRestart() = runTest {
+        val platform = Browser().apply { channelCache = """[{"id":"dm1","encrypted":false}]""" }
+        val paths = mutableListOf<String>()
+        val config = Config("https://zoo.test", "/shapes", "alice", false, txidMode = "none")
+        fun session(): Session {
+            val client = HttpClient(MockEngine { request ->
+                paths += request.url.encodedPath
+                error("response lost")
+            })
+            return Session(Repository(config, platform, client, backgroundScope, synchronize = false), backgroundScope, Environment())
+        }
+        val first = session()
+        assertFailsWith<IllegalStateException> { first.encryptDm("dm1") }
+        assertTrue(first.isEncryptedChannel("dm1"))
+        first.close()
+        val reopened = session()
+        assertFalse(reopened.send("dm1", "private", null))
+        assertTrue(reopened.isEncryptedChannel("dm1"))
+        assertEquals(listOf("/api/channels/dm1/encrypt"), paths)
+        reopened.close()
+    }
+
+    @Test
+    fun conversionProtectsOnlyTheConfirmedDmBeforeSyncAndAfterRestart() = runTest {
+        val platform = Browser()
+        val paths = mutableListOf<String>()
+        val client = HttpClient(MockEngine { request ->
+            paths += request.url.encodedPath
+            respond(obj("data" to obj("id" to "dm1", "encrypted" to true)).toString())
+        })
+        val config = Config("https://zoo.test", "/shapes", "alice", false, txidMode = "none")
+        fun session() = Session(Repository(config, platform, client, backgroundScope, synchronize = false), backgroundScope, Environment())
+        val first = session()
+        first.encryptDm("dm1")
+        assertTrue(first.isEncryptedChannel("dm1"))
+        assertFalse(first.isEncryptedChannel("dm2"))
+        first.close()
+        val reopened = session()
+        assertFalse(reopened.send("dm1", "private", null))
+        assertEquals(listOf("/api/channels/dm1/encrypt"), paths)
+        reopened.close()
+    }
+
+    @Test
     fun encryptedChannelUsesOnlyEncryptionAndNeverFallsBackToCommandsOrPlaintext() = runTest {
         val platform = Browser().apply { channelCache = """[{"id":"secret","encrypted":"t"}]""" }
         var sent = ""

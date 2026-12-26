@@ -194,6 +194,12 @@ async fn mark_selected_notifications_read(
     auth_user: AuthUser,
     Json(body): Json<ReadNotificationsRequest>,
 ) -> Result<Json<ApiResponse<ReadAllResponse>>, AppError> {
+    if body.ids.is_empty() {
+        return Ok(Json(ApiResponse::new(
+            ReadAllResponse { updated_count: 0 },
+            None,
+        )));
+    }
     let mut db = state.db.clone();
     let mut tx = db.transaction().await?;
     let result =

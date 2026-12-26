@@ -13,6 +13,27 @@ import zoo.shapeCacheKey
 @Config(sdk = [35], manifest = Config.NONE)
 class AndroidChannelCacheTest {
     @Test
+    fun rejectingOneConversionKeepsOtherRequestsAndConcurrentPushHistory() {
+        val context = RuntimeEnvironment.getApplication()
+        val account = ShareAccount("https://zoo.test", "viewer")
+        val config = zoo.Config(account.server, "/api/shapes", account.userId, false)
+        val directory = accountCacheDirectory(context, account.server, account.userId)
+        val history = AccountCache(context.noBackupFilesDir.resolve("e2ee-channel-history").resolve(directory.name))
+        val key = zoo.pendingEncryptionKey(config)
+        val cache = AndroidChannelCache(context, account)
+        history.updatePendingEncryption(key, "first", "dm")
+        history.updatePendingEncryption(key, "second", "dm")
+        history.updatePendingEncryption(key, "first", null)
+        assertTrue(cache.recordedEncryption("dm"))
+        history.updatePendingEncryption(key, "second", null)
+        assertEquals(false, cache.recordedEncryption("dm"))
+        history.updatePendingEncryption(key, "third", "dm")
+        cache.rememberEncryption("dm")
+        history.updatePendingEncryption(key, "third", null)
+        assertTrue(cache.recordedEncryption("dm"))
+    }
+
+    @Test
     fun dmWithoutCachedUsersUsesEmbeddedAuthorsAndNeverDisplaysIds() {
         val context = RuntimeEnvironment.getApplication()
         val account = ShareAccount("https://zoo.test", "viewer")
@@ -49,7 +70,7 @@ class AndroidChannelCacheTest {
             shapeCacheKey(config, "messages", mapOf("channel_id" to "one"), onDemand = true),
             """{"rows":[
                 {"id":"2","channel_id":"one","user_id":"me","content":"二番目","created_at":"2026-11-30T12:01:00Z"},
-                {"id":"1","channel_id":"one","user_id":"me","content":"一番目","created_at":"2026-11-30T12:00:00Z"},
+                {"id":"1","channel_id":"one","user_id":"me","content":"一番目","display_data":{"reply_count":3},"created_at":"2026-11-30T12:00:00Z"},
                 {"id":"3","channel_id":"one","parent_id":"1","content":"返信"},
                 {"id":"4","channel_id":"one","deleted_at":"2026-11-30T12:00:00Z","content":"削除済み"},
                 {"id":"5","channel_id":"other","content":"別チャンネル"}
@@ -66,6 +87,7 @@ class AndroidChannelCacheTest {
         assertEquals(listOf("one"), sections.flatMap { it.channels }.map { it.id })
         val conversation = cache.conversation(list.channels.first(), "一般", list.users, "ja") { it }
         assertEquals(listOf("一番目", "二番目"), conversation.entries.map { it.body })
+        assertEquals(listOf(3, 0), conversation.entries.map { it.replyCount })
         assertEquals(listOf("山田", "山田"), conversation.entries.map { it.author })
         assertTrue(AndroidChannelCache(context, account.copy(userId = "another")).channels().channels.isEmpty())
     }

@@ -1,3 +1,4 @@
+import { useMessageNotificationReads } from "../../../hooks/useMessageNotificationReads";
 import { useTranslation } from "react-i18next";
 import { ArrowLeftIcon, UsersIcon, XIcon } from "lucide-react";
 import {
@@ -118,6 +119,7 @@ export interface ThreadPaneProps {
   isMember?: boolean;
   /** オフラインか。返信がないときの案内と composer を切り替える。 */
   isOffline?: boolean;
+  canReadNotifications?: boolean;
   /** 返信を送れない理由（暗号化チャンネルで暗号化の送信がまだ使えない、など）。指定すると入力欄を止める。 */
   composeDisabledReason?: string;
   onRetryEncryptionCheck?: () => void;
@@ -220,6 +222,7 @@ export function ThreadPane({
   mentionUsers,
   mentionMemberIds,
   isMember = true,
+  canReadNotifications = false,
   isOffline = false,
   composeDisabledReason,
   onRetryEncryptionCheck,
@@ -400,6 +403,18 @@ export function ThreadPane({
         : null;
   const calendar = useLocalCalendar();
   const scrollRef = useRef<HTMLDivElement>(null);
+  useMessageNotificationReads(
+    scrollRef,
+    root.channel_id,
+    canReadNotifications &&
+      isActive &&
+      isMember &&
+      !isOffline &&
+      !sessionSync &&
+      !isLoading &&
+      !isError,
+    root.id,
+  );
   const firstReplyRef = useRef<HTMLDivElement>(null);
   const requestedBeforeRef = useRef<string | undefined>(undefined);
   const hasTargetInReplies = Boolean(
@@ -709,6 +724,7 @@ export function ThreadPane({
               <div
                 key={message.id}
                 ref={message.id === firstReplyId ? firstReplyRef : undefined}
+                data-readable-message={!message.deleted_at ? message.id : undefined}
                 data-message-id={message.id}
                 role="listitem"
               >

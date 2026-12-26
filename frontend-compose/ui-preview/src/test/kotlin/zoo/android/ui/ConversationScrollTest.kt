@@ -195,8 +195,51 @@ class ConversationScrollTest {
         val list = ui.onNodeWithTag("conversation-timeline")
         repeat(2) { list.performTouchInput { swipeDown(startY = height * .25f) } }
         ui.onNodeWithTag("timeline-entry-e40").assertIsNotDisplayed()
-        ui.runOnIdle { screen = screen.copy(unreadPositionPending = false) }
+        ui.runOnIdle {
+            screen = screen.copy(
+                entries = entries.map { if (it.id == "e39") it.copy(unreadDivider = "新着") else it },
+                unreadPositionPending = false,
+            )
+        }
         ui.onNodeWithTag("timeline-entry-e40").assertIsNotDisplayed()
+    }
+
+    @Test
+    fun syncingReadPositionDoesNotRepeatTheCachedUnreadJump() {
+        val cached = entries.map { if (it.id == "e30") it.copy(unreadDivider = "新着") else it }
+        var screen by mutableStateOf(channel.copy(entries = cached))
+        ui.setContent { AndroidScreens(screen, false, true, dispatch = {}) { _, _ -> } }
+        ui.onNodeWithText("新着").assertIsDisplayed()
+        val list = ui.onNodeWithTag("conversation-timeline")
+        list.performTouchInput { swipeDown() }
+        list.performScrollToIndex(3)
+        val reading = ui.onNodeWithTag("timeline-entry-e6")
+        reading.assertIsDisplayed()
+        ui.runOnIdle {
+            screen = screen.copy(
+                entries = listOf(TimelineItem("older", "はる", "以前の投稿", "11:59")) + cached,
+                onUnreadPositioned = { screen = screen.copy(onUnreadPositioned = null) },
+            )
+        }
+        reading.assertIsDisplayed()
+        ui.onNodeWithText("未読へ移動").performClick()
+        ui.onNodeWithText("新着").assertIsDisplayed()
+    }
+
+    @Test
+    fun scrollingWhileFetchingOlderUnreadLeavesTheJumpAvailableForRetry() {
+        var waiting by mutableStateOf(false)
+        ui.setContent {
+            val screen = channel.copy(
+                jumpToUnread = { waiting = true },
+                cancelUnreadJump = if (waiting) ({ waiting = false }) else null,
+            )
+            AndroidScreens(screen, false, true, dispatch = {}) { _, _ -> }
+        }
+        ui.onNodeWithText("未読へ移動").performClick()
+        ui.onNodeWithText("読み込み中").assertIsDisplayed()
+        ui.onNodeWithTag("conversation-timeline").performTouchInput { swipeDown(startY = height * .25f) }
+        ui.onNodeWithText("未読へ移動").assertIsEnabled()
     }
 
     @Test
@@ -367,6 +410,65 @@ class ConversationScrollTest {
         val afterScroll = older.fetchSemanticsNode().positionInRoot.y
         ui.runOnIdle { imeHeight = 0.dp }
         assertEquals(afterScroll, older.fetchSemanticsNode().positionInRoot.y, 1f)
+    }
+
+    @Test
+    fun unreadHistoryOffersTheLiveComposerEvenAtTheEndOfAShortWindow() {
+        var screen by mutableStateOf(channel)
+        ui.setContent { AndroidScreens(screen, false, true, dispatch = {}) { _, _ -> } }
+        ui.onNodeWithTag("conversation-timeline").performScrollToIndex(0)
+        ui.runOnIdle {
+            screen = channel.copy(
+                entries = entries.take(3), historicalWindow = true, hideComposer = true, focusMessage = "e2", focusRequest = "unread:1",
+                returnToLatest = { screen = channel.copy(focusRequest = "latest:1") },
+            )
+        }
+        ui.onNodeWithTag("timeline-entry-e2").assertIsDisplayed()
+        ui.onNodeWithText("最新のメッセージへ").performClick()
+        ui.onNodeWithTag("timeline-entry-e40").assertIsDisplayed()
+        ui.onNode(hasSetTextAction()).performTextInput("返信")
+    }
+
+    @Test
+    fun lastUnreadMessageFitsAboveTheReturnToLatestButton() {
+        val screen = channel.copy(
+            historicalWindow = true, hideComposer = true, focusMessage = "e2", focusRequest = "unread:1",
+            returnToLatest = {},
+        )
+        ui.setContent { AndroidScreens(screen, false, true, dispatch = {}) { _, _ -> } }
+        ui.onNodeWithTag("conversation-timeline").performScrollToIndex(entries.size)
+        val last = ui.onNodeWithTag("timeline-entry-e40").assertIsDisplayed().fetchSemanticsNode()
+        val button = ui.onNodeWithText("最新のメッセージへ").assertIsDisplayed().fetchSemanticsNode()
+        assertTrue(last.boundsInRoot.bottom <= button.boundsInRoot.top)
+    }
+
+    @Test
+    fun deletedUnreadTargetDoesNotBlockPagingOrRefocusWhenAnotherPageArrives() {
+        var loads = 0
+        var screen by mutableStateOf(channel.copy(
+            historicalWindow = true, hideComposer = true, focusRequest = "unread:1", loadEarlierHistory = { loads++ },
+        ))
+        ui.setContent { AndroidScreens(screen, false, true, dispatch = {}) { _, _ -> } }
+        val list = ui.onNodeWithTag("conversation-timeline")
+        list.performScrollToIndex(0)
+        val reading = ui.onNodeWithTag("timeline-entry-e4")
+        reading.assertIsDisplayed()
+        ui.runOnIdle {
+            assertTrue(loads > 0)
+            screen = screen.copy(focusMessage = "e35", loadEarlierHistory = null)
+        }
+        reading.assertIsDisplayed()
+    }
+
+    @Test
+    fun anEmptyUnreadWindowLoadsTheAdjacentPage() {
+        var screen by mutableStateOf(channel)
+        screen = channel.copy(
+            entries = emptyList(), historicalWindow = true, hideComposer = true, focusRequest = "unread:empty",
+            loadLaterHistory = { screen = screen.copy(entries = entries.take(3), loadLaterHistory = null) },
+        )
+        ui.setContent { AndroidScreens(screen, false, true, dispatch = {}) { _, _ -> } }
+        ui.onNodeWithTag("timeline-entry-e2").assertIsDisplayed()
     }
 
     @Test

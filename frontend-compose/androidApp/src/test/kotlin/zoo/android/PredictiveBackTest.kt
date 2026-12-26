@@ -88,6 +88,21 @@ class PredictiveBackTest {
         }
     }
 
+    @Test fun backFromUnreadHistoryReturnsToTheChannelListInOneGesture() {
+        val navigation = NavigationHistory("/").apply { navigate("/channels/team") }
+        activity.setContent {
+            ScreenBackHandler(navigation, null, unreadWindow = true, interceptBack = false, reducedMotion = false) {
+                navigation.backFromContent(null) { fail("Unexpected background") }
+            }
+        }
+        swipe(0.6f)
+        ui.runOnIdle { dispatcher.dispatchOnBackCancelled() }
+        ui.runOnIdle { assertEquals("/channels/team", navigation.current.path) }
+        swipe(0.6f)
+        ui.runOnIdle { dispatcher.onBackPressed() }
+        ui.runOnIdle { assertEquals("/", navigation.current.path) }
+    }
+
     @Test fun threadTracksTheGestureUntilCancellationOrCommit() {
         val navigation = NavigationHistory("/channels/team").apply { thread = "root" }
         val root = TimelineItem("root", "Alice", "Hello", "12:00")
@@ -260,8 +275,8 @@ class PredictiveBackTest {
         }
     }
 
-    @Test fun verificationBlocksBackAndHomeReleasesItToTheSystem() {
-        val navigation = NavigationHistory().apply { navigate("/settings") }
+    @Test fun verificationBlocksBackAndCustomRootReleasesItToTheSystem() {
+        val navigation = NavigationHistory("/bubble").apply { navigate("/settings") }
         var verifying by mutableStateOf(false)
         activity.setContent {
             ScreenBackHandler(navigation, null, false, false, false, verifying = verifying) { navigation.back() }
@@ -282,7 +297,7 @@ class PredictiveBackTest {
         }
         swipe(0.7f)
         ui.runOnIdle { dispatcher.onBackPressed() }
-        ui.onNodeWithText("/home").assertIsDisplayed()
+        ui.onNodeWithText("/bubble").assertIsDisplayed()
         ui.runOnIdle { assertFalse(dispatcher.hasEnabledCallbacks()) }
     }
 }

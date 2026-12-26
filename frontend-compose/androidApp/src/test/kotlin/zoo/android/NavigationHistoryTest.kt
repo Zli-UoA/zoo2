@@ -1,10 +1,71 @@
 package zoo.android
 
 import kotlin.test.*
+import zoo.android.ui.NavigationTabs
+import zoo.android.ui.TopPage
 import zoo.obj
 import zoo.text
 
 class NavigationHistoryTest {
+    @Test
+    fun returningFromSettingsKeepsTheLatestRequestOnlyForTheOriginalHistoryEntry() {
+        val path = "/channels/team?message=old&open=1"
+        val history = NavigationHistory("/")
+        val visit = history.navigate(path).unreadVisit()
+        val linkedMessage = focusMessageId(path)
+        assertEquals("old" to "message=old&open=1", visit.liveFocus(path, linkedMessage))
+        visit.id = "jump"
+        visit.returnToLatest()
+        val (message, request) = visit.liveFocus(path, linkedMessage)
+        assertNull(message)
+        assertNotNull(request)
+        assertEquals(visit.latestRequest, request)
+
+        history.navigate("/settings")
+        val restored = assertNotNull(history.back())
+        assertEquals(null to request, restored.unreadVisit().liveFocus(restored.path, linkedMessage))
+
+        history.navigate("/settings")
+        val reopened = history.navigate(path)
+        assertEquals("old" to "message=old&open=1", reopened.unreadVisit().liveFocus(reopened.path, linkedMessage))
+    }
+
+    @Test
+    fun reopeningAfterActivityRecreationDoesNotReuseThePreviousUnreadVisit() {
+        val first = NavigationHistory("/").apply { navigate("/channels/team") }
+        val restored = NavigationHistory.Saver.restore(listOf("/"))!!
+        restored.navigate("/channels/team")
+        assertNotEquals(first.visitId, restored.visitId)
+    }
+
+    @Test
+    fun notificationOpensAHiddenTabOverTheCustomRoot() {
+        val tabs = NavigationTabs(start = TopPage.Bubble).toggle(TopPage.Channels, true)
+        val history = NavigationHistory(tabs.initial(true).path())
+        assertFalse(history.canGoBack)
+        history.openNotification("/channels/other?message=m")
+        assertEquals("/channels/other?message=m", history.current.path)
+        assertEquals("/bubble", history.back()?.path)
+        assertFalse(history.canGoBack)
+    }
+
+    @Test
+    fun hidingTheFallbackWhileHomeIsDisabledKeepsHomeAsTheStartupTab() {
+        val tabs = NavigationTabs().toggle(TopPage.Channels, homeVisible = false)
+        assertEquals(TopPage.Search, tabs.initial(false))
+        assertEquals(TopPage.Home, tabs.initial(true))
+    }
+
+    @Test
+    fun disablingHomeUsesTheFirstVisiblePageAndSettingsCannotBeHidden() {
+        val tabs = NavigationTabs.restore("Search,Home,Settings,Search", setOf("Settings"), "Home")
+        assertEquals(TopPage.Search, tabs.initial(false))
+        val onlySettings = tabs.order.fold(tabs) { value, page -> value.toggle(page, true) }
+            .toggle(TopPage.Settings, true)
+        assertEquals(listOf(TopPage.Settings), onlySettings.visible(true))
+        assertEquals(TopPage.Settings, onlySettings.initial(true))
+    }
+
     @Test
     fun conversationWindowKeepsItsRootWhenFollowingLinks() {
         val history = NavigationHistory("/channels/one", conversation = "one")

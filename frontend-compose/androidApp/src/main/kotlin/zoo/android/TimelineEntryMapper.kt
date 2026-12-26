@@ -13,6 +13,9 @@ internal class TimelineEntryMapper(
     /** 名前のない添付・メディアの表示名（表示言語の「画像」「動画」。`translatedTimelineMediaName`）。 */
     private val mediaName: (TimelineMediaKind) -> String,
 ) {
+    private fun dateTime(createdAt: String, time: String = timeLabel(createdAt)): String =
+        listOf(dayLabel(createdAt).substringAfter('/'), time).filter { it.isNotBlank() }.joinToString(" ")
+
     fun entry(
         row: Row, users: Map<String, Row>, attachments: List<Row> = emptyList(),
         reactions: List<Row> = emptyList(), writable: Boolean = false,
@@ -41,13 +44,13 @@ internal class TimelineEntryMapper(
                 postAuthor = postAuthor(original),
                 authorEmojis = timelineActorEmojis(base, original.array("actor_emojis").rows()),
                 local = quoteRow.flag("local"),
+                dateTime = original.text("created_at").takeIf { it.isNotBlank() }?.let { dateTime(it) }.orEmpty(),
                 handle = quoteHandle(original.text("user_name"), if (original.flag("remote")) original.text("user_id") else uri),
             )
         }
         val body = data.text("content").let { content ->
-            val rawQuoteUrl = quoteRow.text("uri")
-            if (quote == null || !data.flag("remote")) content
-            else content.trimEnd().removeSuffix("\n\nRE: <$rawQuoteUrl>").removeSuffix("<$rawQuoteUrl>").removeSuffix(rawQuoteUrl).trimEnd()
+            // Local bodies also populate the editor. Only received posts have a federation fallback.
+            if (quote != null && data.flag("remote")) homeQuoteComment(content, quoteRow.text("uri")) else content
         }
         val richContent = if (!isPost && !data.present("ciphertext")) messageRichContent(data) else EntryRichContent()
         val metadata = display.ifEmpty { data }
@@ -124,7 +127,7 @@ internal class TimelineEntryMapper(
             val server = if (remote) {
                 publicUrl(data.text("user_id"))?.host ?: publicUrl(data.text("url"))?.host
             } else publicUrl(base)?.host
-            PostHeaderData(handle, listOf(dayLabel(createdAt).substringAfter('/'), time).filter { it.isNotBlank() }.joinToString(" "),
+            PostHeaderData(handle, dateTime(createdAt, time),
                 PostAudience.fromApi(data.text("visibility")), channelName, server,
                 remoteServer = remote, serverRgb = if (remote && server != null) instanceColors[server] else null,
                 authorEmojis = timelineActorEmojis(base, data.array("actor_emojis").rows()))
@@ -135,9 +138,11 @@ internal class TimelineEntryMapper(
             },
             editable = (writable || isPost) && data.text("user_id") == userId && !data.flag("remote"),
             canReact = writable || isPost,
-            canQuoteRenote = isPost && (data.flag("apub") || data.flag("remote")) && data.text("visibility") in setOf("public", "unlisted"),
+            canQuoteRenote = isPost && canQuoteHomePost(data),
             canRepost = isPost && data.text("visibility") in setOf("public", "local", "unlisted"),
             reposted = metadata.flag("reposted"),
+            replyCount = if (isPost) 0 else data.nested("display_data").text("reply_count").toIntOrNull() ?: 0,
+            replyTo = if (isPost) replyPreview(data) else null,
             repostCount = metadata.text("reposts").toLongOrNull()?.takeIf { it > 0 },
             reactionCount = metadata.text("likes").toLongOrNull()?.takeIf { it > 0 },
             reactions = badges, attachments = files, pdfAttachments = pdfFiles, link = url,
@@ -161,6 +166,19 @@ internal class TimelineEntryMapper(
             repostedBy = data.text("reposted_by").ifBlank { data.text("reposter_actor") }.ifBlank { null },
             authorId = data.text("user_id"), createdAt = createdAt, edited = !isPost && data.present("updated_at"),
         )
+    }
+
+    private fun replyPreview(post: Row): ReplyPreview? {
+        val id = post.text("parent_id").takeIf { it.isNotBlank() } ?: return null
+        val parent = post.nested("parent")
+        if (parent.text("id") != id || parent.present("deleted_at") || parent.present("ciphertext") || parent.present("epoch")) {
+            return ReplyPreview(id)
+        }
+        val name = parent.text("display_name").ifBlank { parent.text("user_name") }
+        val body = parent.text("content")
+        // チャンネル連携投稿では同じ画像が attachments と media の両方に入る。
+        val attachmentCount = parent.array("attachments").size.takeIf { it > 0 } ?: parent.array("media").size
+        return ReplyPreview(id, name, body, attachmentCount, displayEmoji(parent, parent, body, isPost = true))
     }
 
     private fun postAuthor(post: Row, name: String = post.text("display_name")): Row? =

@@ -1077,6 +1077,18 @@ impl ApiClient {
         .await
     }
 
+    pub async fn read_notifications(&self, ids: &[String]) -> Result<()> {
+        for batch in ids.chunks(500) {
+            self.write(
+                Method::POST,
+                "/api/notifications/read",
+                Some(json!({ "ids": batch })),
+            )
+            .await?;
+        }
+        Ok(())
+    }
+
     /// 入力中の状態を送る。backend は6秒で失効させるので、入力中は数秒おきに送り直す。
     pub async fn set_typing(
         &self,

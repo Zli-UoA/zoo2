@@ -300,7 +300,23 @@ export function useActivityPubNotifications(enabled = true) {
     if (visible && !wasVisible && snapshot.current.items.findIndex((item) => item.id === id) >= 100)
       schedule.current();
   }, []);
-  const actions = { loadMore, refresh, act, markRead, setVisible };
+  const acknowledge = useCallback((ids: string[]) => {
+    const selected = new Set(ids);
+    const previous = snapshot.current;
+    const changed = previous.items.filter((item) => !item.is_read && selected.has(item.id)).length;
+    if (!changed) return;
+    readRevision.current++;
+    const updated = {
+      ...previous,
+      items: previous.items.map((item) =>
+        selected.has(item.id) ? { ...item, is_read: true } : item,
+      ),
+      unread_count: Math.max(0, previous.unread_count - changed),
+    };
+    snapshot.current = updated;
+    setData(updated);
+  }, []);
+  const actions = { acknowledge, loadMore, refresh, act, markRead, setVisible };
   // 隠しているあいだは、前に取得した通知と件数も出さない（再びオンにすると取り直す）。
   if (!enabled)
     return { ...emptyPage, error: false, loading: false, loadingMore: false, ...actions };
