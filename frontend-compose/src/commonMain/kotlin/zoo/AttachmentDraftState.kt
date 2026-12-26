@@ -194,6 +194,15 @@ class AttachmentLinks(private val app: Session) {
 
     suspend fun get(id: String, force: Boolean = false): String = getLinks(id, force).original
 
+    /** 復帰前に始まった確認の結果では再生しない。先行する通信を待ち、復帰後の確認だけを共有する。 */
+    suspend fun getAfterResume(id: String): String {
+        requests[id]?.let { previous ->
+            previous.join()
+            if (requests[id] === previous) requests.remove(id)
+        }
+        return get(id, force = true)
+    }
+
     suspend fun getLinks(id: String, force: Boolean = false): AttachmentImageLinks {
         requests[id]?.let { return it.await().getOrThrow() }
         errors.remove(id)

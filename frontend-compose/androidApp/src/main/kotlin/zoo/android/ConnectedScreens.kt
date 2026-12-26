@@ -1070,8 +1070,8 @@ internal fun ConnectedScreens(
             thread.first(),
             state.withOutgoing("$channelId:$currentThread", thread.drop(1)),
             state.input("$channelId:$currentThread", canReplyInThread,
-                users.filter { user -> channelMembers.any { it.text("user_id") == user.text("id") } },
-                sensitiveChannel = channel.flag("is_nsfw")).copy(notices = recipientLines, typing = typingLine), threadFocus,
+                rememberMentionCandidates(users, channelMembers),
+                sensitiveChannel = channel.flag("is_nsfw"), notices = recipientLines, typing = typingLine), threadFocus,
             focusRequest = focusRequest.takeIf { threadFocus != null },
             historicalWindow = viewingHistory != null,
             lockedTitle = channel.flag("is_dm") && encrypted,
@@ -1087,8 +1087,8 @@ internal fun ConnectedScreens(
             "thread:$currentThread", session.t("threads.title"), env.online, threadLoadFailed) { threadRetry++ }
         channel != null -> AndroidScreen.Conversation(channelId.orEmpty(), conversationTitle, channel.text("description"),
             conversationMessages, if (viewingUnreadWindow) InputState() else state.input(channelId.orEmpty(), canPost,
-                users.filter { user -> channelMembers.any { it.text("user_id") == user.text("id") } },
-                sensitiveChannel = channel.flag("is_nsfw")).copy(notices = recipientLines, typing = typingLine),
+                rememberMentionCandidates(users, channelMembers),
+                sensitiveChannel = channel.flag("is_nsfw"), notices = recipientLines, typing = typingLine),
             lockedTitle = channel.flag("is_dm") && encrypted,
             canCall = !channel.present("archive_at") && env.online && call == null && !encrypted &&
                 (!channel.flag("is_dm") || member),
@@ -1446,10 +1446,18 @@ internal fun ConnectedScreens(
     val canKeepMedia = remember(mediaSelection, channels, memberships, users) {
         mediaSelection?.let(state::canKeepMediaPreview) ?: true
     }
-    LaunchedEffect(env.visible, showFullCall, canKeepMedia) {
-        if (!env.visible || showFullCall || !canKeepMedia) state.mediaPreview = null
+    val videoSelected = mediaSelection?.selected?.kind == TimelineMediaKind.Video
+    // 前回の拒否が残っていても、新しく開いたときは権限を確認し直す。
+    val videoDenied = videoSelected && mediaSelection.selected.attachmentId?.let { id ->
+        val version = remember(session, mediaSelection) { session.attachmentLinks.accessVersion(id) }
+        version != session.attachmentLinks.accessVersion(id)
+    } == true
+    val keepViewer = (env.visible || videoSelected) && !showFullCall && canKeepMedia && !videoDenied
+    LaunchedEffect(mediaSelection, keepViewer, videoDenied) {
+        if (videoDenied) state.dismissDeniedVideo(mediaSelection)
+        else if (!keepViewer && state.mediaPreview === mediaSelection) state.mediaPreview = null
     }
-    mediaSelection?.takeIf { env.visible && !showFullCall && canKeepMedia }?.let { selection ->
+    mediaSelection?.takeIf { keepViewer }?.let { selection ->
         val target = selection.searchTarget
         if (target?.messageId != null) {
             LaunchedEffect(selection) {
@@ -1458,7 +1466,7 @@ internal fun ConnectedScreens(
                 }
             }
         }
-        key(selection) {
+        key(session, selection) {
             val media = selection.selected
             val dismiss = { state.mediaPreview = null }
             val openOriginal: (TimelineMedia) -> Unit = { original ->
@@ -1481,7 +1489,11 @@ internal fun ConnectedScreens(
                     LocalCachedTimelineImage provides remember(session) { { image -> cachedTimelineImage(session, image) } },
                     LocalAndroidTranslation provides { key, args -> session.t(key, *args) },
                 ) {
-                    TimelineImageViewer(selection, dismiss, openOriginal)
+                    TimelineImageViewer(selection, dismiss, openOriginal) { item, action ->
+                        requestTimelineImageExport(session, platform, item, action) {
+                            state.canKeepMediaPreview(selection)
+                        }
+                    }
                 }
             } else {
                 TimelineVideoPreview(session, media, AndroidColors(env.dark), dismiss) {
@@ -1706,3 +1718,9 @@ internal fun postParentTab(route: String, searching: Boolean, inChannel: Boolean
 internal fun SessionTranslation(session: Session, content: @Composable () -> Unit) {
     CompositionLocalProvider(LocalAndroidTranslation provides { key, args -> session.t(key, *args) }, content = content)
 }
+
+@Composable
+private fun rememberMentionCandidates(users: List<Row>, members: List<Row>): MentionCandidates =
+    remember(users, members) {
+        MentionCandidates(users, members.mapTo(mutableSetOf()) { it.text("user_id") })
+    }

@@ -354,7 +354,7 @@ internal class RunningSession(
     suspend fun logout() {
         notifications.close()
         try { push.logout() } finally {
-            try { platform.clearImageCache() } finally { auth.forget() }
+            try { platform.clearMediaCache() } finally { auth.forget() }
         }
     }
 
