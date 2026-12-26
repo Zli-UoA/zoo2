@@ -1060,6 +1060,11 @@ internal fun ConnectedScreens(
         canTranslate = canTranslate)
     val canCallConversation = channel != null && navigation.conversation == null && !channel.present("archive_at") &&
         env.online && call == null && !encrypted && (!channel.isDmChannel() || member)
+    val channelList = AndroidScreen.Channels(
+        channelSections, moreThreads = state.joinedThreads.hasMore,
+        threadsFailed = state.joinedThreads.error, threadsLoading = state.joinedThreads.loading,
+        themeTopics = themeTopics, unreadReady = unreadReady, threadsLoaded = state.joinedThreads.loaded,
+    )
     // 戻り先を現在の表示データから組み立てられるときだけ、操作を伴わないプレビューを出す。
     fun backPreview(): AndroidScreen? {
         val overlay = state.overlay
@@ -1078,8 +1083,7 @@ internal fun ConnectedScreens(
             "/settings" -> state.category(settingsParent(overlay), env, fullScreenAllowed) ?: AndroidScreen.Settings(state.settingsIndex(env))
             "/home" -> homeScreen().takeIf { env.homeVisible }
             "/search" -> state.searchScreen(usersById, channels, memberships)
-            "/" -> AndroidScreen.Channels(channelSections, themeTopics = themeTopics, unreadReady = unreadReady,
-                threadsLoaded = state.joinedThreads.loaded)
+            "/" -> channelList
             else -> null
         }
     }
@@ -1306,9 +1310,7 @@ internal fun ConnectedScreens(
         channelId != null && channelsLoading -> AndroidScreen.OpeningConversation(
             "channel:$channelId", session.t("common.loading"), env.online,
             loadingDetail = session.t("threads.loadingDetails.channel"))
-        else -> AndroidScreen.Channels(channelSections, state.joinedThreads.hasMore,
-            threadsFailed = state.joinedThreads.error, threadsLoading = state.joinedThreads.loading, threadsLoaded = state.joinedThreads.loaded,
-            themeTopics = themeTopics, unreadReady = unreadReady)
+        else -> channelList
     }
     val historySend = when (screen) {
         is AndroidScreen.Conversation -> screen.input.lastSend
@@ -1334,13 +1336,9 @@ internal fun ConnectedScreens(
         androidx.compose.ui.platform.LocalConfiguration.current.screenWidthDp.dp >= ListDetailWindowWidth
     val listBeside = wideWindow && (screen is AndroidScreen.Conversation || screen is AndroidScreen.Thread ||
         screen is AndroidScreen.OpeningConversation)
-    val sidebar = if (listBeside || (wideWindow && screen is AndroidScreen.Channels)) AndroidScreen.Channels(
-        channelSections, state.joinedThreads.hasMore,
-        selected = currentThread ?: channelId, threadsFailed = state.joinedThreads.error,
-        threadsLoading = state.joinedThreads.loading, threadsLoaded = state.joinedThreads.loaded,
-        themeTopics = themeTopics,
+    val sidebar = if (listBeside || (wideWindow && screen is AndroidScreen.Channels)) channelList.copy(
+        selected = currentThread ?: channelId,
         openChannelId = channelId.takeIf { listBeside },
-        unreadReady = unreadReady,
     ) else null
     // 全画面の PDF・HTML が会話や一覧を覆っている間は、裏の画面のための取得（参加中のスレッド・入力中）を止め、閉じたら再開する。
     val documentCovering = state.documentPreview != null
