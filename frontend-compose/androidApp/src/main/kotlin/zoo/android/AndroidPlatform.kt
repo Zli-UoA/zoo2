@@ -497,7 +497,8 @@ internal class AndroidPlatform(
         images.close()
     }
 
-    suspend fun clearImageCache() = withContext(NonCancellable + Dispatchers.IO) {
+    suspend fun clearMediaCache() = withContext(NonCancellable + Dispatchers.IO) {
+        videoPreviewFiles.clear(activity.cacheDir)
         AndroidImageCache.clearAccount(imageDirectory)
     }
 
@@ -865,7 +866,7 @@ internal class AndroidPlatform(
         }
     }
 
-    private fun toast(text: String) = android.widget.Toast.makeText(activity, text, android.widget.Toast.LENGTH_SHORT).show()
+    fun toast(text: String) = android.widget.Toast.makeText(activity, text, android.widget.Toast.LENGTH_SHORT).show()
 
     private fun downloadFileName(name: String): String =
         sharedFileName(name.substringAfterLast('/').substringAfterLast('\\').replace(Regex("[\\p{Cntrl}]"), "_"))

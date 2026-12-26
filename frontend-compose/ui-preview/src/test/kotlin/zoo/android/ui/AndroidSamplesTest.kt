@@ -1068,6 +1068,33 @@ class AndroidSamplesTest {
     }
 
     @Test
+    fun captureImageViewerActions() {
+        val bitmap = Bitmap.createBitmap(720, 480, Bitmap.Config.ARGB_8888).apply {
+            eraseColor(0xff7fa7cc.toInt())
+            val canvas = Canvas(this)
+            val paint = Paint(Paint.ANTI_ALIAS_FLAG)
+            paint.color = 0xffffdf88.toInt()
+            canvas.drawCircle(500f, 160f, 68f, paint)
+            paint.color = 0xff315873.toInt()
+            canvas.drawOval(-160f, 260f, 880f, 840f, paint)
+        }.asImageBitmap()
+        val item = TimelineMedia("sunset", "夕景", TimelineMediaKind.Image, url = "https://example.org/sunset.png")
+        val exports = mutableListOf<Pair<TimelineMedia, ImageExport>>()
+        ui.setContent {
+            CompositionLocalProvider(LocalTimelineImage provides { bitmap }) {
+                TimelineImagePages(TimelineMediaSelection(listOf(item), 0),
+                    export = { image, action -> exports.add(image to action) }) {}
+            }
+        }
+        ui.onNodeWithContentDescription("夕景").assertIsDisplayed()
+        capture("timeline-image-viewer")
+        for (label in listOf("保存", "共有")) {
+            ui.onNodeWithContentDescription(label).assertWidthIsAtLeast(48.dp).assertHeightIsAtLeast(48.dp).performClick()
+        }
+        ui.runOnIdle { assertEquals(listOf(item to ImageExport.Save, item to ImageExport.Share), exports) }
+    }
+
+    @Test
     @Config(qualifiers = "ja-rJP-w320dp-h640dp-xhdpi")
     fun deleteRequiresConfirmationAndCannotRepeatWhileSending() {
         var dark by mutableStateOf(false)

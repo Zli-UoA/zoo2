@@ -174,8 +174,7 @@ internal class ConnectedScreenState(
             attachments.addShare(files)?.let { return it }
         }
         fun append(original: String) = listOf(original, share.text).filter { it.isNotBlank() }.joinToString("\n")
-        // 共有先の下書きを開く。開いていた PDF は閉じる（前面に戻ったときに下書きを覆わないように。取得中なら取り消す）。
-        documentPreview = null
+        closePreviews()
         if (channelId == null) {
             postDraft = append(postDraft)
             postSelection = TextRange(postDraft.length)
@@ -386,8 +385,11 @@ internal class ConnectedScreenState(
             (previewSource as? DocumentSource.Decrypting)?.takeIf { it !== value }?.job?.cancel()
             previewSource = value
         }
-    /** 通知から別の画面へ移ったとき。開いていた PDF は移動先を覆わないよう閉じる（復号中なら取得も取り消す）。 */
-    fun openedFromNotification() {
+    fun openedFromNotification() = closePreviews()
+
+    /** 通知や共有先の画面を覆わないように、動画の再開と PDF の復号を止める。 */
+    private fun closePreviews() {
+        mediaPreview = null
         documentPreview = null
     }
     var confirmingEntry by mutableStateOf<AndroidUiAction.ActOnEntry?>(null)
@@ -1550,6 +1552,12 @@ internal class ConnectedScreenState(
         val guest = isSearchGuest(app.repo.users.rows.value.firstOrNull { it.text("id") == app.config.userId })
         return app.repo.channels.rows.value.firstOrNull { it.text("id") == id }
             ?.takeIf { canViewSearchChannel(it, id in members, guest) }
+    }
+
+    fun dismissDeniedVideo(selection: TimelineMediaSelection) {
+        if (mediaPreview !== selection) return
+        mediaPreview = null
+        platform.toast(app.t("android.media.video") + " — " + app.t("android.media.previewFailed"))
     }
 
     fun canKeepMediaPreview(selection: TimelineMediaSelection): Boolean {

@@ -37,6 +37,8 @@ class TimelineMediaLayoutTest {
             }
         }
         ui.onNodeWithText("画像を読み込めませんでした").assertIsDisplayed()
+        ui.onNodeWithContentDescription("保存").assertDoesNotExist()
+        ui.onNodeWithContentDescription("共有").assertDoesNotExist()
         ui.onNodeWithContentDescription("再試行").performClick()
         ui.onNodeWithContentDescription(image.name).assertIsDisplayed()
         ui.onNodeWithContentDescription("元のファイル").performClick()
@@ -44,5 +46,46 @@ class TimelineMediaLayoutTest {
             assertEquals(2, loads)
             assertEquals(image, opened)
         }
+    }
+
+    @Test
+    fun zoomKeepsDragsOnTheImageUntilReset() {
+        val bitmap = Bitmap.createBitmap(100, 100, Bitmap.Config.ARGB_8888).asImageBitmap()
+        var closed = false
+        ui.setContent {
+            CompositionLocalProvider(LocalTimelineImage provides { bitmap }) {
+                TimelineImagePages(TimelineMediaSelection(images.take(2), 0)) { closed = true }
+            }
+        }
+        val first = ui.onNodeWithTag("viewer-image-0")
+        first.performTouchInput { doubleClick() }
+        first.performTouchInput { swipeLeft() }
+        first.performTouchInput { swipeDown() }
+        first.assertIsDisplayed()
+        ui.runOnIdle { assertEquals(false, closed) }
+        first.performTouchInput { doubleClick() }
+        first.performTouchInput {
+            down(0, center.copy(x = center.x * 0.8f))
+            down(1, center.copy(x = center.x * 1.2f))
+            updatePointerTo(0, center.copy(x = center.x * 0.3f))
+            updatePointerTo(1, center.copy(x = center.x * 1.7f))
+            move()
+            up(0)
+            up(1)
+        }
+        first.performTouchInput { swipeLeft() }
+        first.assertIsDisplayed()
+        // タップ中のわずかな指の揺れをパンと判定すると、等倍に戻らずページを送れない。
+        first.performTouchInput {
+            repeat(2) {
+                down(center)
+                moveTo(center.copy(x = center.x + 1f))
+                up()
+                advanceEventTime(80)
+            }
+        }
+        first.performTouchInput { swipeLeft() }
+        ui.onNodeWithTag("viewer-image-1").assertIsDisplayed().performTouchInput { swipeDown() }
+        ui.runOnIdle { assertEquals(true, closed) }
     }
 }

@@ -1434,10 +1434,18 @@ internal fun ConnectedScreens(
     val canKeepMedia = remember(mediaSelection, channels, memberships, users) {
         mediaSelection?.let(state::canKeepMediaPreview) ?: true
     }
-    LaunchedEffect(env.visible, showFullCall, canKeepMedia) {
-        if (!env.visible || showFullCall || !canKeepMedia) state.mediaPreview = null
+    val videoSelected = mediaSelection?.selected?.kind == TimelineMediaKind.Video
+    // 前回の拒否が残っていても、新しく開いたときは権限を確認し直す。
+    val videoDenied = videoSelected && mediaSelection.selected.attachmentId?.let { id ->
+        val version = remember(session, mediaSelection) { session.attachmentLinks.accessVersion(id) }
+        version != session.attachmentLinks.accessVersion(id)
+    } == true
+    val keepViewer = (env.visible || videoSelected) && !showFullCall && canKeepMedia && !videoDenied
+    LaunchedEffect(mediaSelection, keepViewer, videoDenied) {
+        if (videoDenied) state.dismissDeniedVideo(mediaSelection)
+        else if (!keepViewer && state.mediaPreview === mediaSelection) state.mediaPreview = null
     }
-    mediaSelection?.takeIf { env.visible && !showFullCall && canKeepMedia }?.let { selection ->
+    mediaSelection?.takeIf { keepViewer }?.let { selection ->
         val target = selection.searchTarget
         if (target?.messageId != null) {
             LaunchedEffect(selection) {
@@ -1446,7 +1454,7 @@ internal fun ConnectedScreens(
                 }
             }
         }
-        key(selection) {
+        key(session, selection) {
             val media = selection.selected
             val dismiss = { state.mediaPreview = null }
             val openOriginal: (TimelineMedia) -> Unit = { original ->
@@ -1469,7 +1477,11 @@ internal fun ConnectedScreens(
                     LocalCachedTimelineImage provides remember(session) { { image -> cachedTimelineImage(session, image) } },
                     LocalAndroidTranslation provides { key, args -> session.t(key, *args) },
                 ) {
-                    TimelineImageViewer(selection, dismiss, openOriginal)
+                    TimelineImageViewer(selection, dismiss, openOriginal) { item, action ->
+                        requestTimelineImageExport(session, platform, item, action) {
+                            state.canKeepMediaPreview(selection)
+                        }
+                    }
                 }
             } else {
                 TimelineVideoPreview(session, media, AndroidColors(env.dark), dismiss) {
