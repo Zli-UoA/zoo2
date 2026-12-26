@@ -22,7 +22,7 @@ dependencies {
     testImplementation(project(":"))
     testImplementation("org.jetbrains.kotlinx:kotlinx-serialization-json:1.8.1")
     testImplementation("org.jetbrains.compose.material3:material3:1.9.0")
-    debugImplementation("androidx.compose.ui:ui-test-manifest:1.9.0")
+    implementation("androidx.compose.ui:ui-test-manifest:1.9.0")
     testImplementation("androidx.activity:activity-compose:1.10.1")
     testImplementation("androidx.compose.ui:ui-test-junit4:1.9.0")
     testImplementation("org.robolectric:robolectric:4.16.1")
@@ -38,6 +38,8 @@ val prepareRobolectricSdk by tasks.registering(Sync::class) {
 }
 
 tasks.withType<Test>().configureEach {
+    // Both variants write to the same capture directory.
+    if (name == "testReleaseUnitTest") mustRunAfter("testDebugUnitTest")
     // Missing captures must invalidate the local up-to-date check as well.
     if (name == "testDebugUnitTest") outputs.dir(layout.buildDirectory.dir("reports/android-ui"))
     outputs.doNotCacheIf("CI uploads UI captures written by the tests") { true }
