@@ -2073,7 +2073,7 @@ internal class ConnectedScreenState(
                     add(SettingsEntry.Destination("add-member", app.t("members.addLabel"), categoryIcon = UiIcon.UserAdd))
                 }
                 if (!dm && !archived && !member && !channel.flag("is_private")) {
-                    add(SettingsEntry.Destination("join", app.t("members.join")))
+                    add(SettingsEntry.Destination("join", app.t("members.join"), categoryIcon = UiIcon.UserAdd))
                 }
                 // 送信前に保存した履歴は平文を防ぐ。応答を失ったときは同じ ID で再試行できる。
                 if (member && canEncryptDm(channel, members, users)) {

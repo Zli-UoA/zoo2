@@ -271,10 +271,28 @@ class ChannelSettingsCaptureTest {
         capture(fixture.activity, "channel-settings-600-light")
     }
 
+    @Test fun publicJoinRowAlignsWithOtherChannelActions() = withChannel { fixture ->
+        ui.runOnIdle {
+            fixture.member = false
+            fixture.state.overlay = "channel-settings"
+        }
+        val join = ui.onNodeWithText("参加")
+        val members = ui.onNodeWithText("メンバー一覧")
+        join.assertHasClickAction().assertIsDisplayed()
+        val joinBounds = join.getUnclippedBoundsInRoot()
+        val membersBounds = members.getUnclippedBoundsInRoot()
+        assertEquals(membersBounds.bottom - membersBounds.top, joinBounds.bottom - joinBounds.top)
+        assertEquals(
+            ui.onNodeWithText("メンバー一覧", useUnmergedTree = true).getUnclippedBoundsInRoot().left,
+            ui.onNodeWithText("参加", useUnmergedTree = true).getUnclippedBoundsInRoot().left,
+        )
+    }
+
     private enum class Access { Manager, Member, Archived }
 
     private class Fixture(val activity: ComponentActivity, val state: ConnectedScreenState) {
         var access by mutableStateOf(Access.Manager)
+        var member by mutableStateOf(true)
         var dark by mutableStateOf(false)
         var encrypted by mutableStateOf(false)
         var level by mutableStateOf("mentions")
@@ -304,7 +322,7 @@ class ChannelSettingsCaptureTest {
         val gesture = BackGesture()
         fun preview() = channelBackPreview(state.overlay, { settings(false) }, ::conversation)
         fun settings(notificationsOnly: Boolean = state.overlay in setOf("channel-notifications", "channel-notification-settings")) = AndroidScreen.ChannelSettings(channel.text("channel_name"),
-            state.channelSettings(channel, true, encrypted, level, emptyList(), emptyMap(), count,
+            state.channelSettings(channel, member, encrypted, level, emptyList(), emptyMap(), count,
                 notificationsOnly = notificationsOnly),
             channel.text("id"), notificationsOnly = notificationsOnly)
         fun conversation() = AndroidScreen.Conversation(channel.text("id"), channel.text("channel_name"), channel.text("description"),
