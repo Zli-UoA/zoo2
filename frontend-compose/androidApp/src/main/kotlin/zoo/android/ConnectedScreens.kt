@@ -148,14 +148,17 @@ internal fun ConnectedScreens(
             dmSyncDelayed = true
         }
     }
-    val messageTable = if (channelId == null) null else remember(channelId) { session.repo.messages(channelId) }
+    val messageTable = if (channelId == null) null else remember(session, channelId) { session.repo.messages(channelId) }
     val initialMessageSyncReady = messageTable?.initialSyncReady?.collectAsState()?.value == true
     val messageSyncFailed = messageTable?.error?.collectAsState()?.value != null
     val initialMessagePageFailed = messageTable?.initialPageFailed?.collectAsState()?.value == true
     LaunchedEffect(messageTable) {
         messageTable?.replicatedRows?.collect(state::reconcileOutgoing)
     }
-    if (channelId != null) DisposableEffect(channelId) { onDispose { session.repo.releaseChannel(channelId) } }
+    if (channelId != null) DisposableEffect(session, channelId) {
+        val release = session.repo.retainChannel(channelId)
+        onDispose { release() }
+    }
     val rows = if (messageTable == null) emptyList() else {
         val messages by messageTable.rows.collectAsState()
         messages

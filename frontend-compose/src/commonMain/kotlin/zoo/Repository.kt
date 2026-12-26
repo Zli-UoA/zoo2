@@ -1236,11 +1236,28 @@ class Repository(
             else -> error("Unknown Shape resource")
         }
 
+    private val channelReaders = mutableMapOf<String, Int>()
+
+    /** 表示中の画面ごとに購読を保持し、最後の画面が離れたときだけ関連テーブルを閉じる。 */
+    fun retainChannel(channelId: String): () -> Unit {
+        channelReaders[channelId] = (channelReaders[channelId] ?: 0) + 1
+        var released = false
+        return release@{
+            if (released) return@release
+            released = true
+            val remaining = channelReaders.getValue(channelId) - 1
+            if (remaining == 0) {
+                channelReaders.remove(channelId)
+                closeChannel(channelId)
+            } else channelReaders[channelId] = remaining
+        }
+    }
+
     /**
      * チャンネルの購読を閉じる。`keepInMemory` が偽なら、最新ページをメモリの控え（[recentMessages]）に残さない
      * （ディスクの控えは書き込み済みのまま残り、次に開いたときに読む）。
      */
-    fun releaseChannel(channelId: String, keepInMemory: Boolean = true) {
+    private fun closeChannel(channelId: String, keepInMemory: Boolean = true) {
         dynamic.keys
             .filter { it.second == channelId }
             .toList()
@@ -1296,8 +1313,8 @@ class Repository(
             } != null
             if (loaded) withTimeoutOrNull(PREFETCH_PAGE_TIMEOUT_MILLIS) { table.awaitSavedMessagePage() }
         } finally {
-            if (activeChannel() != channelId) {
-                if (dynamic[key] === table) releaseChannel(channelId, keepInMemory)
+            if (activeChannel() != channelId && channelId !in channelReaders) {
+                if (dynamic[key] === table) closeChannel(channelId, keepInMemory)
                 withContext(NonCancellable) { table.awaitClosed() }
             }
         }

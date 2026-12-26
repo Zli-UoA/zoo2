@@ -1683,12 +1683,19 @@ class RepositoryTest {
         val channel = "reopen"
         try {
             val first = repo.messages(channel)
+            val closeFirst = repo.retainChannel(channel)
+            val second = repo.messages(channel)
+            val closeSecond = repo.retainChannel(channel)
+            closeSecond()
             runCurrent()
+            assertTrue(first === second)
             assertTrue(first.initialSyncReady.value)
+            assertEquals(listOf("m001"), first.rows.value.map { it.text("id") })
             assertEquals(1, subsetCalls)
-            repo.releaseChannel(channel)
+            closeFirst()
 
             val reopened = repo.messages(channel)
+            assertTrue(reopened !== first)
             runCurrent()
             assertTrue(reopened.initialSyncReady.value)
             assertEquals(2, subsetCalls)
