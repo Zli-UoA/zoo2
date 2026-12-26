@@ -446,11 +446,39 @@ class ScreenTransitionTest {
     }
 
     @Test
+    fun channelListAndTabsAcceptInputWhileTheConversationCloses() {
+        val channels = AndroidScreen.Channels(listOf(ChannelSection("参加中", listOf(ChannelItem("team", "一覧の行")))))
+        var screen by mutableStateOf<AndroidScreen>(AndroidScreen.Conversation("team", "Team", "", emptyList(), InputState()))
+        val actions = mutableListOf<AndroidUiAction>()
+        ui.setContent {
+            AndroidScreens(screen, false, true, { action ->
+                actions += action
+                if (action == AndroidUiAction.Back) {
+                    androidx.compose.runtime.snapshots.Snapshot.withMutableSnapshot { screen = channels }
+                }
+            }) { _, _ -> }
+        }
+        ui.mainClock.autoAdvance = false
+        try {
+            ui.onNodeWithContentDescription("戻る").performClick()
+            ui.mainClock.advanceTimeBy(80)
+            ui.onNodeWithText("Team", useUnmergedTree = true).assertExists()
+            ui.onNodeWithText("一覧の行").performTouchInput {
+                click(androidx.compose.ui.geometry.Offset(12f, centerY))
+            }
+            ui.onNodeWithText("ホーム").performClick()
+            assertEquals(listOf(AndroidUiAction.Back, AndroidUiAction.OpenChannel("team"), AndroidUiAction.Navigate(TopPage.Home)), actions)
+        } finally {
+            ui.mainClock.autoAdvance = true
+        }
+    }
+
+    @Test
     @Config(qualifiers = "ja-rJP-w1024dp-h768dp-xhdpi")
     fun threadRestoresStatusBarTintAfterHidingConversationHeader() {
         val messages = (1..60).map { TimelineItem("m$it", "Alice", "message $it", "12:00") }
-        var screen by mutableStateOf<AndroidScreen>(
-            AndroidScreen.Conversation("team", "Team", "", messages, InputState(), focusMessage = "m10"))
+        val conversation = AndroidScreen.Conversation("team", "Team", "", messages, InputState(), focusMessage = "m10")
+        var screen by mutableStateOf<AndroidScreen>(conversation)
         ui.setContent { AndroidScreens(screen, false, true, {}, sidebar = AndroidScreen.Channels(emptyList())) { _, _ -> } }
         val view = ui.activity.findViewById<View>(android.R.id.content)
         ui.runOnIdle {
@@ -469,9 +497,19 @@ class ScreenTransitionTest {
         val tint = statusColor()
         ui.onNodeWithTag("conversation-timeline").performTouchInput { swipeUp() }
         ui.onNodeWithText("Team").assertDoesNotExist()
-        assertTrue(statusColor() != tint)
+        val hiddenTint = statusColor()
+        assertTrue(hiddenTint != tint)
         ui.runOnIdle { screen = AndroidScreen.Thread("Team", messages[9], emptyList(), InputState()) }
         assertEquals(tint, statusColor())
+        ui.mainClock.autoAdvance = false
+        try {
+            ui.runOnIdle { androidx.compose.runtime.snapshots.Snapshot.withMutableSnapshot { screen = conversation } }
+            ui.mainClock.advanceTimeBy(64)
+            ui.onNodeWithText("# Team", useUnmergedTree = true).assertExists()
+            assertEquals(hiddenTint, statusColor())
+        } finally {
+            ui.mainClock.autoAdvance = true
+        }
     }
 
     @Test

@@ -185,10 +185,16 @@ class PredictiveBackTest {
         val parent = AndroidScreen.Conversation("team", "Team", "", listOf(root), InputState("親の下書き"))
         val thread = AndroidScreen.Thread("Team", root, emptyList(), InputState("返信の下書き"))
         val sent = mutableListOf<String?>()
+        var closedThread by mutableStateOf(false)
+        var historyRequests = 0
         activity.setContent {
-            val gesture = ScreenBackHandler(navigation, null, false, false, false) { navigation.thread = null }
-            AndroidScreens(if (navigation.thread == null) parent else thread, false, true, {
+            val gesture = ScreenBackHandler(navigation, null, false, false, false) {
+                navigation.thread = null
+                closedThread = true
+            }
+            AndroidScreens(if (navigation.thread == null) parent.copy(loadOlder = closedThread) else thread, false, true, {
                 if (it == AndroidUiAction.UseInputTool(InputTool.Send)) sent.add(navigation.thread)
+                if (it == AndroidUiAction.LoadOlderMessages) historyRequests++
             }, backGesture = gesture, backPreview = { parent }) { _, _ -> }
         }
         val exposedSend = ui.onNodeWithContentDescription("送信").fetchSemanticsNode().boundsInRoot.center
@@ -208,6 +214,8 @@ class PredictiveBackTest {
             ui.onRoot().performTouchInput { click(exposedSend) }
             ui.onNodeWithText("返信の下書き").assertDoesNotExist()
             assertTrue(sent.isEmpty())
+            ui.mainClock.advanceTimeBy(48)
+            assertEquals(1, historyRequests)
         } finally {
             ui.mainClock.autoAdvance = true
         }

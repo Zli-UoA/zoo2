@@ -525,6 +525,7 @@ private val LocalPreviewPosition = staticCompositionLocalOf<ConversationPosition
 private val LocalPreviewHeader = staticCompositionLocalOf<ConversationHeaderPosition?> { null }
 
 internal val LocalPageInteractive = staticCompositionLocalOf { true }
+internal val LocalPageActive = staticCompositionLocalOf { true }
 
 // 退出中も画面は描く。下の画面へのタップの通り抜けと、開始済みの操作の確定を防ぐ。
 private val inactivePage = Modifier.clearAndSetSemantics {}
@@ -634,6 +635,7 @@ fun AndroidScreens(
                 val previewHome = remember(homeScroll) { homeScroll?.let { it.first to it.second.previewCopy() } }
                 CompositionLocalProvider(
                     LocalPageInteractive provides false,
+                    LocalPageActive provides false,
                     LocalPreviewPosition provides conversationPreview.position?.takeIf { it.route == preview.routeKey() },
                     LocalPreviewHeader provides conversationPreview.header?.takeIf { it.route == preview.routeKey() },
                     LocalSaveableStateRegistry provides null,
@@ -653,15 +655,20 @@ fun AndroidScreens(
         val render: @Composable (AndroidScreen, Boolean) -> Unit = { visibleScreen, interactive ->
             val id = visibleScreen.routeKey()
             val active = id == currentRoute
-            val acceptInput by rememberUpdatedState(active && interactive)
+            val acceptInput by rememberUpdatedState(interactive)
             pageState.SaveableStateProvider(id) {
                 CompositionLocalProvider(
                     LocalPageInteractive provides (active && interactive),
+                    LocalPageActive provides active,
                     LocalConversationPreview provides conversationPreview,
                 ) {
                     Box(if (active && interactive) Modifier else inactivePage) {
                         RenderAndroidScreen(visibleScreen, dark, foreground && active,
-                            { action -> if (acceptInput && id == currentRoute) dispatch(action) },
+                            { action ->
+                                if (id == currentRoute && (acceptInput || action == AndroidUiAction.LoadOlderMessages)) {
+                                    dispatch(action)
+                                }
+                            },
                             language, interaction, remoteAudioLevel, loadNotificationAvatar, loadNotificationReactions,
                             showLoadingDetail && id == waitingRoute, homeScroll, homeHeader, photo, detailColors)
                     }
@@ -768,7 +775,7 @@ fun AndroidScreens(
                         }
                     }
                 }
-                Box(motion) { key(page.routeKey()) { render(page, !returning) } }
+                Box(motion) { key(page.routeKey()) { render(page, !(returning && page is AndroidScreen.Conversation)) } }
             }
         }
       }
@@ -1392,7 +1399,7 @@ fun ColumnScope.ConversationPage(
     }
     val route = screen.routeKey()
     val density = LocalDensity.current
-    val interactive = LocalPageInteractive.current
+    val active = LocalPageActive.current
     CollapsingHeader(header = {
         PageHeader(screen.name, colors, screen.description, onBack = back, locked = screen.lockedTitle,
             onOpen = { dispatch(AndroidUiAction.OpenChannelSettings(screen.id)) }) {
@@ -1400,7 +1407,7 @@ fun ColumnScope.ConversationPage(
                 { dispatch(AndroidUiAction.StartCall) })
         }
     }, sharedState = headerState) { headerHeight, headerVisible ->
-        if (preview != null && interactive) SideEffect {
+        if (preview != null && active) SideEffect {
             preview.header = ConversationHeaderPosition(route, with(density) { headerHeight.roundToPx() }, headerVisible)
         }
         val visibleHeaderHeight = if (headerVisible) headerHeight else 0.dp
