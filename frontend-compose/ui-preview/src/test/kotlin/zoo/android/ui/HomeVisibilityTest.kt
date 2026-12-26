@@ -111,7 +111,7 @@ class HomeVisibilityTest {
             val inputMode = LocalInputModeManager.current
             requestKeyboardMode = { inputMode.requestInputMode(InputMode.Keyboard) }
             CompositionLocalProvider(LocalNavigationTabs provides tabs) {
-                AndroidScreens(AndroidScreen.SettingsDetail("下部ナビゲーション", emptyList(), editTabs = true),
+                AndroidScreens(AndroidScreen.SettingsDetail("下部ナビゲーション", emptyList(), editTabs = true, scopeNote = "この端末"),
                     false, true, dispatch = { if (it is AndroidUiAction.SaveTabs) tabs = it.tabs }, language = "ja") { _, _ -> }
             }
         }
@@ -138,7 +138,7 @@ class HomeVisibilityTest {
         val title = "下部ナビゲーションの表示順序"
         ui.setContent {
             CompositionLocalProvider(LocalDensity provides Density(LocalDensity.current.density, fontScale)) {
-                AndroidScreens(AndroidScreen.SettingsDetail(title, emptyList(), editTabs = true),
+                AndroidScreens(AndroidScreen.SettingsDetail(title, emptyList(), editTabs = true, scopeNote = "この端末"),
                     dark = rail, foreground = true, dispatch = {}, language = "ja") { _, _ -> }
             }
         }
@@ -196,7 +196,7 @@ class HomeVisibilityTest {
         val layout = if (rail) "rail" else "bar"
         ui.setContent {
             CompositionLocalProvider(LocalNavigationTabs provides tabs) {
-                val screen = if (detail) AndroidScreen.SettingsDetail("下部ナビゲーション", listOf(SettingsGroup("この端末", emptyList())), editTabs = true)
+                val screen = if (detail) AndroidScreen.SettingsDetail("下部ナビゲーション", emptyList(), editTabs = true, scopeNote = "この端末")
                     else AndroidScreen.Settings(sampleSettings(tabs))
                 AndroidScreens(screen, dark, true, dispatch = {
                     if (it is AndroidUiAction.SaveTabs) tabs = it.tabs
