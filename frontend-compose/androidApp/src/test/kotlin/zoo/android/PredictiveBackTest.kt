@@ -282,6 +282,27 @@ class PredictiveBackTest {
         }
     }
 
+    @Test
+    @Config(qualifiers = "ja-rJP-w1024dp-h768dp-xhdpi")
+    fun searchPreviewUsesTheSameWidthAsTheRestoredPage() {
+        val navigation = NavigationHistory("/search").apply { navigate("/channels/team") }
+        val search = AndroidScreen.Search(SearchScreenState("report", "report", GlobalSearchType.All,
+            results = listOf(SearchResultItem("m1", "Alice", "Report", "12:00", "Team")), loaded = true))
+        val conversation = AndroidScreen.Conversation("team", "Team", "", emptyList(), InputState())
+        val sidebar = AndroidScreen.Channels(emptyList())
+        activity.setContent {
+            val gesture = ScreenBackHandler(navigation, null, false, false, false) { navigation.back() }
+            AndroidScreens(if (navigation.canGoBack) conversation else search, false, true, {},
+                sidebar = sidebar.takeIf { navigation.canGoBack }, backGesture = gesture, backPreview = { search }) { _, _ -> }
+        }
+        ui.onNodeWithTag("channel-list-pane").assertIsDisplayed()
+        swipe(0.6f)
+        fun bounds() = ui.onNodeWithTag("global-search-results", useUnmergedTree = true).fetchSemanticsNode().boundsInRoot
+        val preview = bounds()
+        ui.runOnIdle { dispatcher.onBackPressed() }
+        assertEquals(bounds(), preview)
+    }
+
     @Test fun committingThePreviewReturnsToTheSameSearchResult() {
         val navigation = NavigationHistory("/search?q=report")
         val channels = MutableStateFlow<List<Row>?>(listOf(obj("id" to "team", "channel_name" to "Team", "is_private" to false)))

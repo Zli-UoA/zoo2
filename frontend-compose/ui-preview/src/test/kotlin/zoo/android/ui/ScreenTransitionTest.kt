@@ -180,16 +180,22 @@ class ScreenTransitionTest {
 
     @Test
     @Config(qualifiers = "ja-rJP-w1024dp-h768dp-xhdpi")
-    fun wideChatMovesOnlyTheDetailPane() {
+    fun wideChatMovesOnlyTheDetailPane() = checkFixedNavigation(split = true)
+
+    @Test
+    @Config(qualifiers = "ja-rJP-w720dp-h768dp-xhdpi")
+    fun mediumChatKeepsOneStationaryRail() = checkFixedNavigation(split = false)
+
+    private fun checkFixedNavigation(split: Boolean) {
         val channels = AndroidScreen.Channels(listOf(ChannelSection("参加中", listOf(ChannelItem("team", "一覧の行")))))
         val root = TimelineItem("root", "Alice", "Hello", "12:00")
         val conversation = AndroidScreen.Conversation("team", "Team", "", listOf(root), InputState())
         val thread = AndroidScreen.Thread("Team", root, emptyList(), InputState())
         var screen by mutableStateOf<AndroidScreen>(channels)
-        ui.setContent { AndroidScreens(screen, false, true, {}, sidebar = channels) { _, _ -> } }
+        ui.setContent { AndroidScreens(screen, false, true, {}, sidebar = channels.takeIf { split }) { _, _ -> } }
         fun bounds(tag: String) = ui.onNodeWithTag(tag, useUnmergedTree = true).fetchSemanticsNode().boundsInRoot
         val rail = bounds("navigation-rail")
-        val list = bounds("channel-list-pane")
+        val list = if (split) bounds("channel-list-pane") else rail
         ui.mainClock.autoAdvance = false
         try {
             for (target in listOf(conversation, thread, conversation, channels)) {
@@ -197,11 +203,40 @@ class ScreenTransitionTest {
                 ui.runOnIdle { androidx.compose.runtime.snapshots.Snapshot.withMutableSnapshot { screen = target } }
                 ui.mainClock.advanceTimeBy(96)
                 assertEquals(rail, bounds("navigation-rail"))
-                assertEquals(list, bounds("channel-list-pane"))
+                if (split) assertEquals(list, bounds("channel-list-pane"))
                 val left = ui.onNodeWithText(movingTitle, useUnmergedTree = true).fetchSemanticsNode().boundsInRoot.left
                 assertTrue(left > list.right + 100 * ui.density.density)
                 ui.mainClock.advanceTimeBy(400)
             }
+        } finally {
+            ui.mainClock.autoAdvance = true
+        }
+    }
+
+    @Test
+    @Config(qualifiers = "ja-rJP-w1024dp-h768dp-xhdpi")
+    fun channelSettingsSlideOverTheWideConversation() {
+        val conversation = AndroidScreen.Conversation("team", "Team", "", emptyList(), InputState())
+        val sidebar = AndroidScreen.Channels(emptyList())
+        var screen by mutableStateOf<AndroidScreen>(conversation)
+        ui.setContent {
+            AndroidScreens(screen, false, true, {}, sidebar = sidebar.takeIf { screen == conversation }) { _, _ -> }
+        }
+        ui.waitForIdle()
+        ui.mainClock.autoAdvance = false
+        try {
+            ui.runOnIdle {
+                androidx.compose.runtime.snapshots.Snapshot.withMutableSnapshot {
+                    screen = AndroidScreen.ChannelSettings("チャンネル設定", emptyList())
+                }
+            }
+            ui.mainClock.advanceTimeBy(64)
+            val title = ui.onNodeWithText("チャンネル設定")
+            val entering = title.fetchSemanticsNode().boundsInRoot.left
+            ui.onNodeWithTag("channel-list-pane", useUnmergedTree = true).assertExists()
+            ui.mainClock.advanceTimeBy(300)
+            assertTrue(entering > title.fetchSemanticsNode().boundsInRoot.left)
+            ui.onNodeWithTag("channel-list-pane", useUnmergedTree = true).assertDoesNotExist()
         } finally {
             ui.mainClock.autoAdvance = true
         }
