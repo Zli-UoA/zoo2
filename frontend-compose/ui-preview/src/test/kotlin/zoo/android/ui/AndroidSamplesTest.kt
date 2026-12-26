@@ -406,17 +406,13 @@ class AndroidSamplesTest {
         ))
         val channelSettings = AndroidScreen.ChannelSettings("開発", listOf(
             SettingsGroup("チャンネルの管理", listOf(
-                SettingsEntry.Destination("rename", "チャンネル情報の編集", categoryIcon = UiIcon.Create),
+                SettingsEntry.Destination("channel-info", "チャンネル情報", categoryIcon = UiIcon.ChannelHash),
                 SettingsEntry.Destination("members", "メンバー一覧", "8 人", UiIcon.Groups),
                 SettingsEntry.Destination("add-member", "メンバーを追加", categoryIcon = UiIcon.UserAdd),
             )),
             SettingsGroup("自分の設定", listOf(
                 SettingsEntry.Destination("channel-notification-settings", "通知", "メンション", UiIcon.Bell),
                 SettingsEntry.Destination("pin", "ピン留め", categoryIcon = UiIcon.Pin),
-            )),
-            SettingsGroup("概要", listOf(
-                SettingsEntry.Information("visibility", "公開チャンネル"),
-                SettingsEntry.Information("description", "説明", "Zoo の開発と通話のテストについて相談するチャンネルです。"),
             )),
             SettingsGroup("確認が必要な操作", listOf(
                 SettingsEntry.Confirmation("leave", "退出"),

@@ -124,11 +124,9 @@ class ChannelSettingsCaptureTest {
                 ui.onNodeWithText("チャンネルの管理").assertIsDisplayed()
                 val groups = fixture.settings().groups
                 val expected = buildList {
-                    if (access == Access.Manager) add(listOf("rename", "members", "add-member"))
-                    else add(listOf("members"))
+                    if (access == Access.Manager) add(listOf("channel-info", "members", "add-member"))
+                    else add(listOf("channel-info", "members"))
                     if (access != Access.Archived) add(listOf("channel-notification-settings", "pin"))
-                    add(if (access == Access.Archived) listOf("visibility", "archived", "topic", "description")
-                        else listOf("visibility", "topic", "description"))
                     add(when (access) {
                         Access.Manager -> listOf("leave", "archive")
                         Access.Member -> listOf("leave")
@@ -140,7 +138,6 @@ class ChannelSettingsCaptureTest {
                 capture(fixture.activity, "channel-settings-${access.name.lowercase()}-${theme(dark)}")
 
                 val entries = fixture.settings().groups.flatMap { it.entries }.associateBy { it.id }
-                assertEquals(access == Access.Manager, "rename" in entries)
                 assertEquals(access == Access.Manager, "add-member" in entries)
                 assertEquals(access != Access.Archived, "pin" in entries)
                 assertEquals(access != Access.Archived, "leave" in entries)
@@ -148,8 +145,6 @@ class ChannelSettingsCaptureTest {
                 assertEquals(access == Access.Archived, "unarchive" in entries)
                 if (access == Access.Manager) {
                     assertTrue(assertIs<SettingsEntry.Confirmation>(entries["archive"]).destructive)
-                    ui.onNodeWithText("アーカイブ").performScrollTo().assertIsDisplayed()
-                    capture(fixture.activity, "channel-settings-manager-actions-${theme(dark)}")
                 }
                 if (access == Access.Archived) assertFalse(assertIs<SettingsEntry.Confirmation>(entries["unarchive"]).destructive)
                 val reference = ui.onNodeWithText("メンバー一覧").getUnclippedBoundsInRoot()
@@ -183,13 +178,26 @@ class ChannelSettingsCaptureTest {
                     ui.onNodeWithContentDescription("戻る").performClick()
                     assertEquals("channel-settings", fixture.state.overlay)
                 }
+                checkRow("チャンネル情報")
+                ui.onNodeWithText("展示用の試作品と進捗").assertIsDisplayed()
+                ui.onNodeWithText("試作品の写真や改善案を共有します。").assertIsDisplayed()
                 if (access == Access.Manager) {
-                    checkRow("チャンネル情報の編集")
-                    ui.runOnIdle {
-                        assertEquals("rename", fixture.state.overlay)
-                        fixture.state.overlay = "channel-settings"
-                    }
+                    ui.onNodeWithText("保存").assertIsDisplayed()
+                    ui.onNodeWithContentDescription("チャンネル名").assert(hasSetTextAction())
+                } else {
+                    ui.onNodeWithText("保存").assertDoesNotExist()
+                    ui.onAllNodes(hasSetTextAction()).assertCountEquals(0)
+                    ui.onNodeWithText("公開チャンネル").assertIsDisplayed()
+                    if (access == Access.Archived) ui.onNodeWithText("アーカイブ済み").assertIsDisplayed()
                 }
+                capture(fixture.activity, "channel-info-${access.name.lowercase()}-${theme(dark)}")
+                if (access == Access.Manager) {
+                    ui.onNodeWithContentDescription("チャンネル名").performTextReplacement("展示室")
+                    assertEquals("展示室", fixture.state.channelName)
+                    ui.onNodeWithText("非公開").performClick().assertIsOn()
+                }
+                ui.onNodeWithContentDescription("戻る").performClick()
+                assertEquals("channel-settings", fixture.state.overlay)
                 checkRow("メンバー一覧")
                 ui.runOnIdle {
                     assertEquals("members", fixture.state.overlay)
@@ -218,6 +226,11 @@ class ChannelSettingsCaptureTest {
         settings.performClick()
         ui.onNodeWithText("アーカイブ").performScrollTo().assertIsDisplayed()
         capture(fixture.activity, "channel-settings-320-large-dark")
+        ui.runOnIdle { fixture.encrypted = true }
+        ui.onNodeWithText("チャンネル情報").performScrollTo().performClick()
+        ui.onNodeWithText("暗号化チャンネル").performScrollTo().assertIsDisplayed()
+        ui.onNodeWithText("非公開").assertDoesNotExist()
+        ui.onNodeWithText("保存").performScrollTo().assertIsDisplayed()
     }
 
     @Test
@@ -240,6 +253,7 @@ class ChannelSettingsCaptureTest {
     private class Fixture(val activity: ComponentActivity, val state: ConnectedScreenState) {
         var access by mutableStateOf(Access.Manager)
         var dark by mutableStateOf(false)
+        var encrypted by mutableStateOf(false)
         private val messages = listOf(
             "展示台の位置を測りました。",
             "試作品は棚の右側に置いてあります。",
@@ -254,6 +268,7 @@ class ChannelSettingsCaptureTest {
         val channel get() = obj(
             "id" to "sample-${access.name}",
             "channel_name" to "試作展示室",
+            "is_private" to encrypted,
             "created_user_id" to if (access == Access.Member) "other" else "me",
             "topic" to "展示用の試作品と進捗",
             "description" to "試作品の写真や改善案を共有します。",
@@ -262,13 +277,13 @@ class ChannelSettingsCaptureTest {
         val count = "8 人"
         private val notificationsOnly get() = state.overlay in setOf("channel-notifications", "channel-notification-settings")
         fun settings() = AndroidScreen.ChannelSettings(channel.text("channel_name"),
-            state.channelSettings(channel, true, false, "mentions", emptyList(), emptyMap(), count,
+            state.channelSettings(channel, true, encrypted, "mentions", emptyList(), emptyMap(), count,
                 notificationsOnly = notificationsOnly),
             channel.text("id"), notificationsOnly = notificationsOnly)
         fun conversation() = AndroidScreen.Conversation(channel.text("id"), channel.text("channel_name"), channel.text("description"),
             messages,
             InputState(), canCall = !channel.present("archive_at"),
-            channelDetails = state.channelHeaderDetails(channel, true, false, "mentions", count))
+            channelDetails = state.channelHeaderDetails(channel, true, encrypted, "mentions", count))
     }
 
     private fun withChannel(fontScale: Float = 1f, test: (Fixture) -> Unit) {
@@ -293,6 +308,7 @@ class ChannelSettingsCaptureTest {
                 SessionTranslation(session) {
                     val screen = when (state.overlay) {
                         "channel-settings", "channel-notifications", "channel-notification-settings", "archive", "unarchive" -> fixture.settings()
+                        "channel-info" -> state.channelInformation(fixture.channel, fixture.channel.text("channel_name"), fixture.encrypted, true)
                         "members" -> AndroidScreen.Directory("メンバー", "", emptyList())
                         else -> fixture.conversation()
                     }
