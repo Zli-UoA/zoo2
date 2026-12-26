@@ -107,6 +107,26 @@ class TelecomIntegrationTest {
         }
     }
 
+    @Test fun speakerRequestWaitsForTelecomAndReportsTimeout() = runTest {
+        Fixture(backgroundScope).use { f ->
+            val call = PhoneCall("call", "dm", "target-dm", "Bob", "dialing")
+            f.setCall(call)
+            f.host.controller.speaker()
+            assertEquals(true, f.host.controller.call?.speakerRequested)
+            assertEquals(false, f.host.controller.call?.speaker)
+            f.host.audio(call.id, false, null)
+            assertEquals(true, f.host.controller.call?.speakerRequested)
+            advanceTimeBy(12_001); runCurrent()
+            assertEquals(true, f.host.controller.call?.speakerFailed)
+            assertNull(f.host.controller.call?.speakerRequested)
+            f.host.controller.speaker()
+            f.host.audio(call.id, true, null)
+            assertEquals(true, f.host.controller.call?.speaker)
+            assertNull(f.host.controller.call?.speakerRequested)
+            assertEquals(false, f.host.controller.call?.speakerFailed)
+        }
+    }
+
     @Test fun pictureInPictureRejectsUnconnectedAndMismatchedCalls() = runTest {
         Fixture(backgroundScope).use { f ->
             runCurrent()

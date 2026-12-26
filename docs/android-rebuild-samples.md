@@ -90,8 +90,15 @@
 | ログイン | [ライト](images/android-design/rebuild/login-light.png) | [ダーク](images/android-design/rebuild/login-dark.png) |
 | ログイン復元中 | [ライト](images/android-design/rebuild/login-restoring-light.png) | [ダーク](images/android-design/rebuild/login-restoring-dark.png) |
 | 着信（相手のアバターと一定間隔の波紋） | [ライト](images/android-design/rebuild/call-light.png) | [ダーク](images/android-design/rebuild/call-dark.png) |
-| 発信中・最小化操作 | [ライト](images/android-design/rebuild/call-outgoing-light.png) | [ダーク](images/android-design/rebuild/call-outgoing-dark.png) |
-| 通話中・最小化とPiPの操作 | [ライト](images/android-design/rebuild/call-active-light.png) | [ダーク](images/android-design/rebuild/call-active-dark.png) |
+| 発信中（スピーカーとミュートを操作可能） | [ライト](images/android-design/rebuild/call-outgoing-light.png) | [ダーク](images/android-design/rebuild/call-outgoing-dark.png) |
+| 通話中（スピーカーとミュートがオン、通話時間を表示） | [ライト](images/android-design/rebuild/call-active-light.png) | [ダーク](images/android-design/rebuild/call-active-dark.png) |
+| 横向き・高さ300dpの着信 | [ライト](images/android-design/rebuild/call-incoming-short-light.png) | [ダーク](images/android-design/rebuild/call-incoming-short-dark.png) |
+| 横向き・高さ300dpの発信 | [ライト](images/android-design/rebuild/call-outgoing-short-light.png) | [ダーク](images/android-design/rebuild/call-outgoing-short-dark.png) |
+| 横向き・高さ300dpの通話 | [ライト](images/android-design/rebuild/call-active-short-light.png) | [ダーク](images/android-design/rebuild/call-active-short-dark.png) |
+| ミュートと音声出力先の切り替え中 | [ライト](images/android-design/rebuild/call-audio-pending-light.png) | [ダーク](images/android-design/rebuild/call-audio-pending-dark.png) |
+| ミュート確認不能・音声出力先の切り替え失敗 | [ライト](images/android-design/rebuild/call-audio-unconfirmed-light.png) | [ダーク](images/android-design/rebuild/call-audio-unconfirmed-dark.png) |
+| 通話画面をしまっている間のミュート切り替え失敗 | [ライト](images/android-design/rebuild/call-minimized-mute-failed-light.png) | [ダーク](images/android-design/rebuild/call-minimized-mute-failed-dark.png) |
+| 通話画面をしまっている間のミュート状態の確認不能 | [ライト](images/android-design/rebuild/call-minimized-mute-unconfirmed-light.png) | [ダーク](images/android-design/rebuild/call-minimized-mute-unconfirmed-dark.png) |
 | スレッド設定 | [ライト](images/android-design/rebuild/thread-settings-light.png) | [ダーク](images/android-design/rebuild/thread-settings-dark.png) |
 | スレッド参加者 | [ライト](images/android-design/rebuild/thread-members-light.png) | [ダーク](images/android-design/rebuild/thread-members-dark.png) |
 | グループ DM 作成 | [ライト](images/android-design/rebuild/group-dm-light.png) | [ダーク](images/android-design/rebuild/group-dm-dark.png) |

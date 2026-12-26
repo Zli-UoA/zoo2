@@ -202,6 +202,10 @@ export class AndroidSfuCall {
     void this.adapter?.setMuted(muted);
   }
 
+  micTrack(): MediaStreamTrack {
+    return this.mic;
+  }
+
   /** 通信状況のために、Cloudflare との PeerConnection を返す。 */
   peerConnections(): RTCPeerConnection[] {
     return this.adapter?.peerConnections() ?? [];
