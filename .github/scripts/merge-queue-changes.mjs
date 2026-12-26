@@ -110,7 +110,11 @@ export function parseChanges(diff) {
   const fields = diff.split('\0');
   if (fields.pop() !== '' || fields.length % 2) throw new Error('Invalid git diff');
   const changes = [];
-  for (let i = 0; i < fields.length; i += 2) changes.push({ status: fields[i], path: fields[i + 1] });
+  for (let i = 0; i < fields.length; i += 2) {
+    const [status, path] = [fields[i], fields[i + 1]];
+    if (!['A', 'M', 'D', 'T'].includes(status) || !path) throw new Error('Unrecognized git diff entry');
+    changes.push({ status, path });
+  }
   return changes;
 }
 

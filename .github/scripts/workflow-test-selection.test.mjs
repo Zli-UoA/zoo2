@@ -74,7 +74,6 @@ test('CI-only changes are narrowed per workflow; application changes never use t
 test('Tauri Linux-only edits do not select macOS or Windows; frontend proxy-only edits need no Wasm', () => {
   assert.deepEqual(restrictWorkflow({}, 'ci-desktop-tauri', new Set(['check'])).desktopTauri, { check: true, macos: false, windows: false });
   assert.deepEqual(restrictWorkflow({}, 'ci-desktop-tauri', new Set(['windows'])).desktopTauri, { check: false, macos: false, windows: true });
-  assert.deepEqual(restrictWorkflow({}, 'ci-ios', new Set(['test-selection', 'unit'])).ios, { check: false, capture: false, unit: true });
   const plan = restrictWorkflow({ frontend: {} }, 'ci-frontend', new Set(['proxy', 'runner', 'test-selection']));
   assert.equal(plan.frontend.proxy, true);
   assert.equal(plan.frontend.browser, false);
@@ -351,13 +350,13 @@ test('client checks follow native and script consumers across both plan entry po
   }
 });
 
-test('merge queue keeps every workflow on a failed or empty diff', () => {
+test('merge queue keeps every workflow on a failed, empty or unrecognized diff', () => {
   const read = name => readFileSync(new URL(`../workflows/${name}.yaml`, import.meta.url), 'utf8');
   const base = 'a'.repeat(40);
-  for (const failure of ['fetch', 'diff', 'empty']) {
+  for (const failure of ['fetch', 'diff', 'empty', 'unknown']) {
     const git = (_, [command]) => {
       if (command === failure) throw new Error(command);
-      return '';
+      return failure === 'unknown' ? 'X\0README.md\0' : '';
     };
     assert.deepEqual(selectMergeQueue(base, read, git), Object.fromEntries(WORKFLOWS.map(name => [name, true])));
   }

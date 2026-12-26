@@ -246,7 +246,8 @@ export function selectWorkflowPlan(eventName, workflow, changes, base, { keyOwne
   const inputs = eventName === 'pull_request' && workflow === 'ci-frontend' ? withoutAdditiveTranslations(relevant) : relevant;
   let selection = { ...selectSuites(eventName, inputs, workflow === 'ci-frontend' && plainTranslationDiff), ...otherJobs };
   selection.ios = selectIos(eventName, workflow === 'ci-ios' ? changes : relevant, { base });
-  if (base && changes) {
+  // iOS simulator jobs share YAML steps. A job-local edit can affect both jobs.
+  if (base && changes && workflow !== 'ci-ios') {
     const jobs = workflowJobs(workflow, changes, { base });
     if (jobs) console.log(`Changed workflow job closure (${workflow}): ${[...jobs].join(', ') || 'no application jobs'}`);
     selection = restrictWorkflow(selection, workflow, jobs);

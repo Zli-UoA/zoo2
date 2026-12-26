@@ -68,8 +68,8 @@ permissions:
   contents: read
 
 concurrency:
-  # main の実行は、PR の画像の比較元になるので、新しい push で取り消さない。
-  group: ios-tools-${{ github.event.pull_request.number || github.ref }}
+  # PR は差分全体を再判定する。push は差分を引き継がないため、待機中の実行も置き換えない。
+  group: ios-tools-${{ github.event_name }}-${{ github.event_name == 'push' && github.run_id || github.event.pull_request.number || github.ref }}
   cancel-in-progress: ${{ github.event_name != 'push' }}
 
 jobs:

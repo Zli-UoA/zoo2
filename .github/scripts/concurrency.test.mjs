@@ -31,3 +31,9 @@ test('push CI workflows group runs per PR or ref so that PRs never cancel each o
     assert.match(concurrency, /group: .*(github\.event\.pull_request\.number \|\| github\.ref|github\.ref)/, `${file}: group`);
   }
 });
+
+test('iOS main pushes use a group per run so newer pushes cannot discard queued diffs', () => {
+  const ios = workflows.find(({file}) => file === 'ci-ios.yaml');
+  assert.match(ios.concurrency,
+    /group: .*github\.event_name.*github\.event_name == 'push' && github\.run_id \|\| github\.event\.pull_request\.number/);
+});
