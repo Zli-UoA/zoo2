@@ -193,6 +193,7 @@ class LinkedChannelTable(
     scope: CoroutineScope,
     options: ShapeStreamOptions = ShapeStreamOptions(liveSse = true),
     private val clock: TimeSource = TimeSource.Monotonic,
+    private val onAccessDenied: () -> Unit = {},
 ) : LinkedChannelSource {
     private val tableScope =
         CoroutineScope(scope.coroutineContext + SupervisorJob(scope.coroutineContext[Job]))
@@ -238,7 +239,10 @@ class LinkedChannelTable(
     private val kept = mutableMapOf<String, Row>()
 
     private val unsubscribe =
-        stream.subscribe({ batch -> accept(batch) }) { failure -> values.update { it.copy(failure = failure) } }
+        stream.subscribe({ batch -> accept(batch) }) { failure ->
+            values.update { it.copy(failure = failure) }
+            if (failure.deniesChannelShapeAccess()) onAccessDenied()
+        }
 
     private fun accept(batch: JsonArray) {
         fun control(message: JsonElement) =
@@ -322,7 +326,8 @@ class LinkedChannelTable(
                 }
             } catch (cancelled: CancellationException) {
                 throw cancelled
-            } catch (_: Exception) {
+            } catch (failure: Exception) {
+                if (failure.deniesChannelShapeAccess()) onAccessDenied()
                 if (startedAt == generation) values.update { it.copy(failed = it.failed + messageId) }
             }
         }
@@ -387,6 +392,7 @@ class LinkedMessages(
     private val clock: TimeSource = TimeSource.Monotonic,
     private val maxChannels: Int = LINK_MAX_CHANNELS,
     private val fetchable: (messageId: String) -> Boolean = ::isMessageId,
+    private val deniedChannels: StateFlow<Set<String>> = MutableStateFlow(emptySet()),
 ) {
     private class Entry(val source: LinkedChannelSource) {
         var users = 0
@@ -414,6 +420,7 @@ class LinkedMessages(
 
     /** 要求を出さずに、いま分かっている状態を返す（最初の描画用）。 */
     fun peek(channelId: String, messageId: String): LinkedMessageState {
+        if (channelId in deniedChannels.value) return LinkedMessageState(LinkedRow.Failed, accessRejected = true)
         if (!fetchable(messageId)) return LinkedMessageState(LinkedRow.Missing)
         val rows = openRows(channelId)?.value
         val source = entries[channelId]?.source?.state?.value
@@ -432,7 +439,11 @@ class LinkedMessages(
     fun observe(channelId: String, messageId: String): Flow<LinkedMessageState> {
         if (!fetchable(messageId)) return flowOf(LinkedMessageState(LinkedRow.Missing))
         // 暗号文は、同じチャンネルのほかのリンクの取得で見つかることもある。
-        return combine(rowState(channelId, messageId), ciphertextChannels) { state, seen ->
+        val rows = deniedChannels.map { channelId in it }.distinctUntilChanged().flatMapLatest { denied ->
+            if (denied) flowOf(LinkedMessageState(LinkedRow.Failed, accessRejected = true))
+            else rowState(channelId, messageId)
+        }
+        return combine(rows, ciphertextChannels) { state, seen ->
             if (channelId in seen) state.copy(hasCiphertext = true) else state
         }.distinctUntilChanged()
     }
@@ -477,6 +488,7 @@ class LinkedMessages(
     }
 
     private fun result(key: Key, state: LinkedChannelSource.State, late: Boolean): LinkedMessageState {
+        if (key.channelId in deniedChannels.value) return LinkedMessageState(LinkedRow.Failed, accessRejected = true)
         val row = state.rows[key.messageId]
         // 再試行されない失敗（認証や権限の 4xx）は、その前に取得できた行があっても出さない。
         val current = when {
@@ -573,6 +585,14 @@ class LinkedMessages(
 
     fun refresh() {
         entries.values.toList().forEach { it.source.refresh() }
+    }
+
+    internal fun discardChannel(channelId: String) {
+        entries[channelId]?.let {
+            it.release?.cancel()
+            remove(channelId, it)
+        }
+        results.keys.removeAll { it.channelId == channelId }
     }
 
     fun close() {

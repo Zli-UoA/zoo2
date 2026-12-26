@@ -36,13 +36,14 @@ internal fun rememberChannelHashtags(session: Session, open: (String) -> Unit): 
     // 再接続中も最後に同期できた名前を表示する。タップ時は現在の接続で確かめる。
     val channels by session.repo.channels.synchronizedRows.collectChannelState()
     val members by session.repo.members.synchronizedRows.collectChannelState()
+    val denied by session.repo.channelsWithoutAccess.collectChannelState()
     val userId = session.config.userId
-    return remember(session, channels, members, open) {
+    return remember(session, channels, members, denied, open) {
         val joined = syncedJoinedChannels(members, userId).orEmpty()
         channelHashtags(
-            hashtagChannelNames(channels.orEmpty(), joined),
-            session.repo.channels.connectionRows, session.repo.members.connectionRows, userId, open,
-        )
+            hashtagChannelNames(channels.orEmpty().filterNot { it.text("id") in denied }, joined),
+            session.repo.channels.connectionRows, session.repo.members.connectionRows, userId,
+        ) { id -> if (id !in session.repo.channelsWithoutAccess.value) open(id) }
     }
 }
 
@@ -82,9 +83,12 @@ internal fun rememberChannelLinkLists(
     val channels = session.repo.channels.displayRows.collectChannelState()
     val synchronized = session.repo.channels.synchronizedRows.collectChannelState()
     val users = session.repo.users.displayRows.collectChannelState()
-    return remember(channels, synchronized, users, workspaceEmojis, onEmojiDemand) {
+    val denied = session.repo.channelsWithoutAccess.collectChannelState()
+    return remember(channels, synchronized, users, denied, workspaceEmojis, onEmojiDemand) {
         ChannelLinkLists(
-            channels = derivedStateOf { channels.value.associateBy { it.text("id") } },
+            channels = derivedStateOf {
+                channels.value.filterNot { it.text("id") in denied.value }.associateBy { it.text("id") }
+            },
             synchronized = derivedStateOf { synchronized.value != null },
             users = derivedStateOf { users.value.associateBy { it.text("id") } },
             workspaceEmojis = workspaceEmojis,

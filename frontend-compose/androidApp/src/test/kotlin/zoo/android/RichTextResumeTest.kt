@@ -51,6 +51,7 @@ class RichTextResumeTest {
             "users" to """{"id":"bob","user_name":"bob"}""",
         )
         val replacement = CompletableDeferred<Unit>()
+        val membership = CompletableDeferred<Unit>()
         val replacementReads = mutableListOf<String>()
         val profilesResponse = CompletableDeferred<Unit>()
         var invalidate = false
@@ -79,7 +80,7 @@ class RichTextResumeTest {
                                 val next = if (invalidate) "new" else "old"
                                 if (invalidate) {
                                     replacementReads += name
-                                    replacement.await()
+                                    if (name == "channel_users") membership.await() else replacement.await()
                                 }
                                 val data = if (invalidate && name != "users") "" else
                                     """{"key":"$name","value":$row,"headers":{"operation":"insert"}},"""
@@ -165,12 +166,16 @@ class RichTextResumeTest {
             runCurrent()
             assertSameFrame()
 
-            replacement.complete(Unit)
+            // チャンネル一覧がまだ再同期中でも、先に参加解除が確定したら参照を消す。
+            membership.complete(Unit)
             runCurrent()
             val updated = bodyLayout(marker).layoutInput.text
             assertTrue(updated.text.contains("https://resume.zoo.test/channels/dev"))
             assertTrue(updated.text.contains("アリス"))
             assertEquals(2, updated.getLinkAnnotations(0, updated.length).size)
+            assertEquals(setOf("dev"), repository.channelsWithoutAccess.value)
+            replacement.complete(Unit)
+            runCurrent()
             assertEquals(shapes.size, replacementReads.size)
         } finally {
             unbind()

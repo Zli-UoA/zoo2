@@ -42,6 +42,10 @@ private class FakePlatform : Platform {
         saved.complete(Unit)
     }
 
+    override suspend fun removeCache(key: String) {
+        cache.remove(key)
+    }
+
     override fun uuid() = "new-id"
 
     override fun now() = "2026-10-30T00:00:00Z"
@@ -59,6 +63,61 @@ private class FakePlatform : Platform {
 
 @OptIn(ExperimentalCoroutinesApi::class)
 class RepositoryTest {
+    @Test
+    fun deniedMessageShapeDiscardsCachedRowsWhileTheChannelDirectoryIsUnavailable() = runTest {
+        val platform = FakePlatform()
+        val denied = CompletableDeferred<Unit>()
+        var returning = false
+        var snapshotReads = 0
+        val http = HttpClient(MockEngine) {
+            engine {
+                dispatcher = StandardTestDispatcher(testScheduler)
+                addHandler { request ->
+                    if (request.url.encodedPath != "/api/shapes/messages") awaitCancellation()
+                    when {
+                        request.url.parameters["live"] == "true" -> awaitCancellation()
+                        returning -> {
+                            denied.await()
+                            respond("[]", HttpStatusCode.NotFound)
+                        }
+                        request.url.parameters["subset__where"] != null -> {
+                            snapshotReads++
+                            respond(snapshot(listOf(message(1, "private body"))), headers = protocolHeaders())
+                        }
+                        else -> respond("""[{"headers":{"control":"up-to-date"}}]""", headers = protocolHeaders())
+                    }
+                }
+            }
+        }
+        val repository = Repository(config, platform, http, backgroundScope)
+        val key = shapeCacheKey(config, "messages", mapOf("channel_id" to "private"), onDemand = true)
+        val table = repository.messages("private")
+        try {
+            runCurrent()
+            assertEquals("private body", table.rows.value.single().text("content"))
+            assertTrue(key in platform.cache)
+
+            returning = true
+            repository.refresh(reconnect = true, activeChannelId = "private")
+            runCurrent()
+            assertTrue(repository.channelsWithoutAccess.value.isEmpty())
+            assertEquals("private body", table.rows.value.single().text("content"))
+
+            denied.complete(Unit)
+            runCurrent()
+            assertEquals(setOf("private"), repository.channelsWithoutAccess.value)
+            assertTrue(table.rows.value.isEmpty())
+            assertTrue(table.replicatedRows.value.isEmpty())
+            assertTrue(repository.cachedMessages("private").isEmpty())
+            assertFalse(key in platform.cache)
+            assertTrue(repository.linkedMessages.peek("private", "m001").accessRejected)
+            assertFalse(repository.canPrefetchChannel("private"))
+            assertEquals(1, snapshotReads)
+        } finally {
+            repository.close()
+        }
+    }
+
     @Test
     fun onlyMissingBadgesShareARequestAndRecheckAccessOnResume() = runTest {
         val pendingWrite = CompletableDeferred<Unit>()

@@ -20,6 +20,9 @@ import kotlin.time.TimeSource
 
 class ApiException(val status: Int, val body: JsonObject? = null) : Exception("HTTP $status")
 
+internal fun Throwable.deniesChannelShapeAccess(): Boolean =
+    this is ShapeHttpException && (status == 403 || status == 404)
+
 private const val THREAD_JOIN_REQUIRED_CODE = "THREAD_JOIN_REQUIRED"
 private const val THREAD_JOIN_REQUIRED_MESSAGE = "Join the thread before replying"
 
@@ -365,6 +368,8 @@ class SyncedTable(
     initialCachedPage: PageState? = null,
     private val cacheClock: TimeSource = TimeSource.Monotonic,
     private val onCiphertext: (() -> Unit)? = null,
+    private val onAccessDenied: (() -> Unit)? = null,
+    private val awaitCacheRemoval: suspend () -> Unit = {},
 ) {
     private val tableScope =
         CoroutineScope(scope.coroutineContext + SupervisorJob(scope.coroutineContext[Job]))
@@ -386,20 +391,24 @@ class SyncedTable(
     private val optimistic = MutableStateFlow<Map<String, Row?>>(emptyMap())
     val optimisticChanges = optimistic.asStateFlow()
     private fun withOptimisticChanges(source: StateFlow<List<Row>>) =
-        combine(source, optimistic) { rows, pending ->
-                val merged = rows.associateBy(::rowKey).toMutableMap()
-                pending.forEach { (key, row) ->
-                    if (row == null) merged.remove(key) else merged[key] = row
-                }
-                merged.values.toList()
+        MutableStateFlow(source.value).also { output ->
+            tableScope.launch {
+                combine(source, optimistic) { rows, pending ->
+                    val merged = rows.associateBy(::rowKey).toMutableMap()
+                    pending.forEach { (key, row) ->
+                        if (row == null) merged.remove(key) else merged[key] = row
+                    }
+                    merged.values.toList()
+                }.collect { output.value = it }
             }
-            .stateIn(tableScope, SharingStarted.Eagerly, source.value)
-    val rows = withOptimisticChanges(serverRows)
+        }
+    private val visibleRows = withOptimisticChanges(serverRows)
+    val rows = visibleRows.asStateFlow()
     // 409 で同期用の行を消しても、一覧と本文の参照表示には直前の名簿を使う。
     private val listSnapshot = if (!onDemand && (name == "channels" || name == "channel_users" || name == "users"))
         MutableStateFlow(initialRows) else null
     /** 表示専用。今の接続での参加確認には connectionRows を使う。 */
-    val displayRows = listSnapshot?.let(::withOptimisticChanges) ?: rows
+    val displayRows = listSnapshot?.let { withOptimisticChanges(it).asStateFlow() } ?: rows
     val loading = MutableStateFlow(onDemand || initialRows.isEmpty())
     val error = MutableStateFlow<Throwable?>(null)
     private val initialSyncCompleted = MutableStateFlow(false)
@@ -542,7 +551,12 @@ class SyncedTable(
 
     private suspend fun fetchSubset(subset: SubsetParams, idleTimeoutMillis: Long? = null): SubsetSnapshot {
         val source = streamReady.await()
-        val snapshot = subsetRequests.request { source.requestSnapshot(subset, idleTimeoutMillis) }
+        val snapshot = try {
+            subsetRequests.request { source.requestSnapshot(subset, idleTimeoutMillis) }
+        } catch (failure: Exception) {
+            if (failure.deniesChannelShapeAccess()) onAccessDenied?.invoke()
+            throw failure
+        }
         observeSnapshot(snapshot)
         snapshotMetas.update { (it + snapshot.metadata).takeLast(32) }
         // 行は snapshot の配信の中で Shape に入っている。最初のメインのページが届いたら、画面へ反映する。
@@ -785,6 +799,7 @@ class SyncedTable(
                 } catch (_: Exception) {}
             }
             try {
+                awaitCacheRemoval()
                 (if (persist && readCache && serverRows.value.isEmpty()) platform.readCache(cacheKey) else null)?.let { raw ->
                     val value = json.parseToJsonElement(raw)
                     if (onDemand) {
@@ -961,7 +976,7 @@ class SyncedTable(
                         }
                     },
                     {
-                        error.value = it
+                        reportShapeError(it)
                         loading.value = false
                         connectionSnapshot.value = null
                     },
@@ -969,7 +984,7 @@ class SyncedTable(
             materialized.subscribe { change ->
                 val failure = materialized.error
                 if (failure != null) {
-                    error.value = failure
+                    reportShapeError(failure)
                     loading.value = false
                 } else if (!onDemand && materialized.isUpToDate) {
                     acceptSnapshot(change.rows)
@@ -1068,7 +1083,7 @@ class SyncedTable(
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Exception) {
-                error.value = e
+                reportShapeError(e)
                 loading.value = false
             } finally {
                 ready.completeExceptionally(IllegalStateException("Shape stream closed"))
@@ -1156,6 +1171,24 @@ class SyncedTable(
         tableScope.cancel()
     }
 
+    private fun reportShapeError(failure: Throwable) {
+        error.value = failure
+        if (failure.deniesChannelShapeAccess()) onAccessDenied?.invoke()
+    }
+
+    internal fun discardMessageDisplay() {
+        close()
+        accepting.value = false
+        serverRows.value = emptyList()
+        visibleRows.value = emptyList()
+        optimistic.value = emptyMap()
+        navigationCache.value = null
+        cachedPage.value = null
+        savedMessagePage.value = null
+        pages.value = emptyMap()
+        readers.value.forEach { it.history.value = null }
+    }
+
     internal suspend fun awaitClosed() {
         tableScope.coroutineContext.job.join()
     }
@@ -1204,7 +1237,7 @@ class SyncedTable(
             } catch (e: Exception) {
                 // Visibility may pause the stream between the check and the refresh call.
                 if (!source.isPaused() || source.error != null) {
-                    error.value = e
+                    reportShapeError(e)
                     loading.value = false
                 }
             }
@@ -1249,6 +1282,10 @@ class Repository(
     private val recentMessages = linkedMapOf<String, CachedFeed>()
     /** ディスクに保存した最新ページ。メモリから本文を追い出しても先読みの判定に使う。 */
     private val savedMessagePages = mutableMapOf<String, SavedMessagePage>()
+    private val deniedChannels = MutableStateFlow(emptySet<String>())
+    val channelsWithoutAccess: StateFlow<Set<String>> = deniedChannels.asStateFlow()
+    private val cacheRemovals = mutableMapOf<String, Job>()
+    private var recheckDeniedAccess = emptySet<String>()
     internal var clock: TimeSource = TimeSource.Monotonic
     var navigationCacheLimit: Int = 8
         set(value) {
@@ -1270,11 +1307,68 @@ class Repository(
         LinkedMessages(
             scope,
             openRows = { channelId -> dynamic["messages" to channelId]?.replicatedRows },
-            openSource = { channelId -> LinkedChannelTable(channelId, config, platform, http, scope) },
+            openSource = { channelId -> LinkedChannelTable(channelId, config, platform, http, scope,
+                onAccessDenied = { denyChannelAccess(channelId) }) },
+            deniedChannels = deniedChannels,
         )
     }
     /** 本文のリンクが指すメッセージ（開いていないチャンネルの 1 件を取る）。 */
     val linkedMessages: LinkedMessages get() = linked.value
+
+    init {
+        scope.launch {
+            var knownChannels = emptySet<String>()
+            var refusedByDirectory = emptySet<String>()
+            combine(channels.displayRows, channels.connectionRows, members.connectionRows) { displayed, current, memberships ->
+                Triple(displayed, current, memberships)
+            }.collect { (displayed, current, memberships) ->
+                // 取り直し中の一覧欠落では消さない。先に参加一覧が確定したときは、直前の公開範囲で判断する。
+                val listed = current ?: displayed
+                val joined = memberships?.asSequence()?.filter { it.text("user_id") == config.userId }
+                    ?.map { it.text("channel_id") }?.toSet()
+                val present = listed.filterNot { it.present("deleted_at") }.mapTo(mutableSetOf()) { it.text("id") }
+                val left = listed.filter { (it.flag("is_private") || it.isDmChannel()) &&
+                    joined != null && it.text("id") !in joined }.map { it.text("id") }
+                val refused = (knownChannels - present).takeIf { current != null }.orEmpty() + left
+                refused.forEach(::denyChannelAccess)
+                if (current != null && joined != null) {
+                    val restored = ((refusedByDirectory + recheckDeniedAccess) - refused).intersect(present)
+                    restored.forEach { dynamic.remove("messages" to it)?.close() }
+                    deniedChannels.update { it - restored }
+                    recheckDeniedAccess = emptySet()
+                    refusedByDirectory = (refusedByDirectory + refused) - restored
+                    knownChannels = present
+                } else {
+                    refusedByDirectory += refused
+                }
+            }
+        }
+    }
+
+    private fun denyChannelAccess(channelId: String) {
+        if (channelId in deniedChannels.value) return
+        deniedChannels.update { it + channelId }
+        val table = dynamic.remove("messages" to channelId)
+        table?.discardMessageDisplay()
+        recentMessages.remove(channelId)
+        savedMessagePages.remove(channelId)
+        if (linked.isInitialized()) linked.value.discardChannel(channelId)
+        val params = mapOf("channel_id" to channelId)
+        val keys = listOf(shapeCacheKey(config, "messages", params, onDemand = true)) +
+            listOf("messages", "attachments", "message_reactions").map { shapeCacheKey(config, it, params) }
+        val removal = scope.launch(start = CoroutineStart.UNDISPATCHED) {
+            withContext(NonCancellable) {
+                // 取り消した取得やキャッシュへの書き込みが終わってから削除する。
+                table?.awaitClosed()
+                for (key in keys) {
+                    try { platform.removeCache(key) }
+                    catch (_: Exception) { /* The in-memory denial still blocks reuse in this session. */ }
+                }
+            }
+        }
+        cacheRemovals[channelId] = removal
+        removal.invokeOnCompletion { cacheRemovals.remove(channelId, removal) }
+    }
 
     /** リンク、開いている会話、画面遷移用のキャッシュを、購読を始めずに調べる。 */
     fun hasLoadedCiphertext(channelId: String): Boolean =
@@ -1298,12 +1392,15 @@ class Repository(
                         http,
                         scope,
                         mapOf("channel_id" to channelId),
-                        synchronize = synchronize,
+                        synchronize = synchronize && channelId !in deniedChannels.value,
+                        persist = channelId !in deniedChannels.value,
                         onDemand = true,
                         initialRows = cached?.rows.orEmpty(),
                         initialCachedPage = cached?.page,
                         cacheClock = clock,
                         onCiphertext = { observeEncryption(channelId) },
+                        onAccessDenied = { denyChannelAccess(channelId) },
+                        awaitCacheRemoval = { cacheRemovals[channelId]?.join() },
                     )
                 }
             else -> error("Unknown Shape resource")
@@ -1360,7 +1457,8 @@ class Repository(
      * 控えが [PREFETCH_STALE_AFTER] より古いときだけ取り直す（既読状態 API は最新メッセージの時刻を返さないので、時間で補う）。
      */
     internal fun canPrefetchChannel(channelId: String, unreadSince: Long? = null): Boolean {
-        if (!synchronize || navigationCacheLimit <= 0 || ("messages" to channelId) in dynamic) return false
+        if (!synchronize || channelId in deniedChannels.value || navigationCacheLimit <= 0 ||
+            ("messages" to channelId) in dynamic) return false
         val cached = savedMessagePages[channelId] ?: return true
         if (unreadSince == null) return false
         val newest = cached.newestOtherMessageAt
@@ -1394,6 +1492,7 @@ class Repository(
     }
 
     fun refresh(reconnect: Boolean = false, activeChannelId: String? = null) {
+        if (reconnect) recheckDeniedAccess = deniedChannels.value
         val active = activeChannelId?.let { dynamic["messages" to it] }
         active?.refresh(reconnect)
         (listOf(channels, users, members, notificationSettings, notifications) + dynamic.values)

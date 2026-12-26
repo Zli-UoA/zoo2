@@ -4,6 +4,7 @@ import android.content.BroadcastReceiver
 import android.content.Context
 import android.content.Intent
 import android.content.IntentFilter
+import androidx.activity.compose.BackHandler
 import androidx.core.content.ContextCompat
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.compose.LocalLifecycleOwner
@@ -254,6 +255,24 @@ internal fun ConnectedScreens(
     consumeContentLink: () -> Unit = {},
     zap: ZapPresentation = remember(session) { ZapPresentation() },
 ) {
+    val deniedChannels by session.repo.channelsWithoutAccess.collectChannelState()
+    val requestedChannel = navigation.channelId
+    if (requestedChannel != null && requestedChannel in deniedChannels) {
+        val leave = {
+            if (navigation.canGoBack) navigation.back()
+            else if (navigation.conversation != null) background()
+            else navigation.replace("/")
+            Unit
+        }
+        BackHandler(onBack = leave)
+        SessionTranslation(session) {
+            AndroidScreens(AndroidScreen.OpeningConversation("denied:$requestedChannel",
+                session.t("channelLink.channelUnavailable"), platform.env.online, failed = true),
+                dark = platform.env.dark, foreground = platform.env.visible, language = platform.env.locale,
+                dispatch = { if (it == AndroidUiAction.Back) leave() }) { _, _ -> }
+        }
+        return
+    }
     val activityContext = androidx.compose.ui.platform.LocalContext.current
     val manager = remember(activityContext) { activityContext.getSystemService(android.app.NotificationManager::class.java) }
     val notificationOptions = rememberNotificationOptions(session, platform, manager, settingsVersion)
@@ -306,7 +325,8 @@ internal fun ConnectedScreens(
     val membershipsLoading by session.repo.members.loading.collectAsState()
     val channelId = navigation.channelId
     val channelsLoading by session.repo.channels.loading.collectAsState()
-    val listedChannels by session.repo.channels.displayRows.collectChannelState()
+    val directory by session.repo.channels.displayRows.collectChannelState()
+    val listedChannels = remember(directory, deniedChannels) { directory.filterNot { it.text("id") in deniedChannels } }
     val listedMembers by session.repo.members.displayRows.collectChannelState()
     val syncedChannel = channels.find { it.text("id") == channelId }
     val pendingDm = state.pendingDm(channelId)
