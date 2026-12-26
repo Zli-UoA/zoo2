@@ -183,7 +183,7 @@ internal class ConnectedScreenState(
         fun available(rows: List<Row>?, memberships: List<Row>?): Row? {
             val channel = rows?.firstOrNull { it.text("id") == channelId } ?: return null
             val user = app.config.userId
-            if (!channel.allowsPosting(user, app.config.isAdmin) ||
+            if (!channel.allowsPosting(user, app.canAdminister) ||
                 !shareChannelAvailable(channel, memberships.orEmpty(), user)) return null
             val known = rows + pendingDms.values
             val encrypted = encryptedDmsByPeer(known, user, app.encryptedChannelIds(known))
@@ -1838,7 +1838,7 @@ internal class ConnectedScreenState(
     }
 
     fun canEditMembers(channel: Row): Boolean = !channel.flag("is_dm") &&
-        !channel.present("archive_at") && canManage(channel, app.config.userId, app.config.isAdmin)
+        !channel.present("archive_at") && canManage(channel, app.config.userId, app.canAdminister)
 
     fun addMember(channel: Row, userId: String) {
         if (!canEditMembers(channel)) return
@@ -1873,11 +1873,11 @@ internal class ConnectedScreenState(
                 add(SettingsEntry.Destination(if (pinned) "unpin" else "pin", if (pinned) app.t("channelPins.unpin") else app.t("channelPins.pin")))
             }
             if (canEditMembers(channel)) add(SettingsEntry.Destination("add-member", app.t("members.addLabel")))
-            if (canManage(channel, app.config.userId, app.config.isAdmin) && !channel.flag("is_dm")) {
+            if (canManage(channel, app.config.userId, app.canAdminister) && !channel.flag("is_dm")) {
                 add(SettingsEntry.Destination(if (archived) "unarchive" else "archive",
                     if (archived) app.t("android.channel.unarchive") else app.t("moderation.archive")))
             }
-            if (canManage(channel, app.config.userId, app.config.isAdmin) &&
+            if (canManage(channel, app.config.userId, app.canAdminister) &&
                 !archived && !channel.flag("is_dm")) {
                 add(SettingsEntry.Destination("rename", app.t("android.channel.editNameDescription")))
             }
@@ -1909,7 +1909,7 @@ internal class ConnectedScreenState(
         return groups
     }
 
-    fun settingsIndex(env: Environment) = settingsIndex(app.config.isAdmin, platform.e2ee != null,
+    fun settingsIndex(env: Environment) = settingsIndex(app.canAdminister, platform.e2ee != null,
         platform.tabs.hiddenGroup(env.homeVisible) { app.t(it) }) { app.t(it) }
 
     fun category(id: String?, env: Environment, fullScreenAllowed: Boolean?): AndroidScreen.SettingsDetail? {
@@ -1952,7 +1952,7 @@ internal class ConnectedScreenState(
                 SettingsEntry.Information("labs-description", app.t("labs.description")),
                 SettingsEntry.Toggle("messageTranslation", app.t("labs.features.messageTranslation.name"),
                     platform.messageTranslationEnabled, app.t("labs.features.messageTranslation.description")))))
-            "admin" -> if (app.config.isAdmin) adminIndex(env.homeVisible) { app.t(it) } else null
+            "admin" -> if (app.canAdminister) adminIndex(env.homeVisible) { app.t(it) } else null
             else -> null
         }
     }
@@ -2266,7 +2266,7 @@ internal class ConnectedScreenState(
                 else -> Unit
             }
             is AndroidUiAction.OpenSetting -> when {
-                action.id.startsWith("admin") && !app.config.isAdmin -> Unit
+                action.id.startsWith("admin") && !app.canAdminister -> Unit
                 action.id == AdminPage.Timeline.id && !app.env.homeVisible -> Unit
                 action.id.startsWith("open-tab:") -> platform.tabs.shortcut(action.id, platform.env.homeVisible)?.let(::navigateTab)
                 action.id == "toggle-federation" -> if (postSettingsReady && (federationAvailable || federationPending)) federatePost = !federatePost else Unit
@@ -2512,7 +2512,7 @@ internal class ConnectedScreenState(
     }
 
     fun archiveChannel(channel: Row, operation: String) {
-        if (channel.flag("is_dm") || !canManage(channel, app.config.userId, app.config.isAdmin)) return
+        if (channel.flag("is_dm") || !canManage(channel, app.config.userId, app.canAdminister)) return
         request {
             app.api.request("/api/channels/${channel.text("id").encodeURLParameter()}/$operation", "POST")
             overlay = "channel-settings"
@@ -2752,7 +2752,7 @@ internal class ConnectedScreenState(
             val channelRows = syncedChannels ?: app.repo.channels.rows.value
             val channels = homePostChannels(
                 channelRows, syncedMembers ?: app.repo.members.rows.value,
-                app.config.userId, app.config.isAdmin,
+                app.config.userId, app.canAdminister,
             )
             if (postChannelPending(channels, syncedChannels != null && syncedMembers != null)) return null
             postChannelId?.takeIf { selected -> visibility != "followers" && channels.any { it.id == selected } }

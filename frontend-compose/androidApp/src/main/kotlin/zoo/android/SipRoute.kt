@@ -59,7 +59,7 @@ private fun dialNumber(value: String) = Regex("\\+?[0-9]{1,32}").matches(value)
 @Composable
 internal fun SipRoute(app: Session, controller: PhoneController, users: List<Row>, back: () -> Unit,
     sharedManagement: Boolean = false, navigate: (TopPage) -> Unit) {
-    if (sharedManagement && !app.config.isAdmin) return
+    if (sharedManagement && !app.canAdminister) return
     val lines = controller.lines.filter {
         if (sharedManagement) it.flag("shared") && it.flag("can_manage")
         else !it.flag("shared") || it.flag("can_connect")
