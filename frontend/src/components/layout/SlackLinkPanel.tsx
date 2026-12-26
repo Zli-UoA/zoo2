@@ -120,7 +120,7 @@ export function SlackLinkPanel({ navigateTo = (url: string) => window.location.a
           .catch(() => setError(t("slackLink.loadError")));
       })
       .finally(() => setPending(false));
-  }, [result, client, navigate, t]);
+  }, [result, client, navigate, t, search.channel]);
 
   async function link() {
     if (pending) return;
@@ -153,7 +153,10 @@ export function SlackLinkPanel({ navigateTo = (url: string) => window.location.a
 
   return (
     <div data-onboarding="slack" className="space-y-4">
-      <SettingsSection title={t("slackLink.title")} description={t("slackLink.description")}>
+      <SettingsSection
+        title={t("slackLink.title")}
+        description={`${t("settings.scopeAccount")} · ${t("slackLink.description")}`}
+      >
         {state === null && !error ? (
           <Spinner label={t("slackLink.loading")} className="justify-start" />
         ) : null}
@@ -317,7 +320,7 @@ function OwnImportSection({ client }: { client: ReturnType<typeof createConfigur
   return (
     <SettingsSection
       title={t("slackLink.privateTitle")}
-      description={t("slackLink.privateDescription")}
+      description={`${t("settings.scopeWorkspace")} · ${t("slackLink.privateDescription")}`}
     >
       {data === null && !error && !loadError ? (
         <Spinner label={t("slackLink.privateLoading")} className="justify-start" />

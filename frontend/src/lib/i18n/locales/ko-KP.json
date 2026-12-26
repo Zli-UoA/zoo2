@@ -298,6 +298,21 @@
     "invalidState": "이 조작은 현재 상태에서는 실행할수 없습니다."
   },
   "settings": {
+    "personal": "개인 설정",
+    "services": "봉사와 단말기",
+    "account": "계정과 프로필",
+    "display": "표시와 조작",
+    "security": "보안과 암호화",
+    "workspace": "작업공간과 련동",
+    "device": "단말기와 갱신",
+    "administration": "관리자용",
+    "roles": "성원 권한",
+    "sharedSip": "공유 SIP 회선 관리",
+    "scopeDevice": "이 단말기",
+    "scopeAccount": "계정",
+    "scopeWorkspace": "작업공간(인스탄스)",
+    "publicPage": "공개 페지",
+    "audience": "가입하지 않은 사람과 련합 봉사기 리용자도 표시이름과 자기소개를 볼수 있습니다.",
     "appearance": "겉모양",
     "interaction": "조작",
     "swipeReply": "밀어서 회답",
@@ -2213,7 +2228,7 @@
     },
     "settings": {
       "title": "개인 설정 바꾸기",
-      "description": "일반 설정 화면입니다. 강조된 탭에서 표시와 조작을 조정하십시오. 라침반 단추로 안내를 다시 열수 있습니다."
+      "description": "표시와 조작 설정 화면입니다. 강조된 탭에서 표시와 조작을 조정하십시오. 라침반 단추로 안내를 다시 열수 있습니다."
     },
     "slack": {
       "title": "Slack과 련동하기",
@@ -2730,12 +2745,12 @@
   },
   "labs": {
     "tab": "Labs",
-    "description": "시험중인 기능을 이 단말기와 계정에서 먼저 써볼수 있습니다. 시험중인 기능은 동작이 바뀌거나 예고없이 없어질수 있습니다.",
+    "description": "시험중인 기능을 이 단말기에서 먼저 써볼수 있습니다. 시험중인 기능은 동작이 바뀌거나 예고없이 없어질수 있습니다.",
     "empty": "지금 써볼수 있는 기능이 없습니다.",
     "features": {
       "messageTranslation": {
         "name": "통보문 번역",
-        "description": "통보문과 보내기 전의 초안을 PLaMo 3 Translate로 번역합니다. 본문은 번역을 위해 Zoo 봉사기로 보내집니다. 암호화된 통로에서는 쓸수 없습니다."
+        "description": "번역할 때 본문이나 초안을 련결된 Zoo 봉사기의 PLaMo 3 Translate로 보냅니다. 클라스터밖으로 보내지 않습니다. 암호화된 대화에서는 리용할수 없습니다."
       }
     }
   },

@@ -298,6 +298,21 @@
     "invalidState": "而家嘅狀態做唔到呢個操作。"
   },
   "settings": {
+    "personal": "個人設定",
+    "services": "服務同裝置",
+    "account": "帳戶同個人資料",
+    "display": "顯示同操作",
+    "security": "安全同加密",
+    "workspace": "工作區同整合",
+    "device": "裝置同更新",
+    "administration": "管理員設定",
+    "roles": "成員權限",
+    "sharedSip": "管理共用 SIP 線路",
+    "scopeDevice": "呢部裝置",
+    "scopeAccount": "帳戶",
+    "scopeWorkspace": "工作區（實例）",
+    "publicPage": "公開頁面",
+    "audience": "未登入嘅訪客同聯邦伺服器嘅用戶都睇到你嘅顯示名稱同自我介紹。",
     "appearance": "外觀",
     "interaction": "手勢操作",
     "swipeReply": "撥動回覆",
@@ -2213,7 +2228,7 @@
     },
     "settings": {
       "title": "調整個人設定",
-      "description": "而家係一般設定。用框住嘅分頁調整顯示同操作。之後可以撳指南針掣重睇導覽。"
+      "description": "而家係顯示同操作設定。用框住嘅分頁調整顯示同操作。之後可以撳指南針掣重睇導覽。"
     },
     "slack": {
       "title": "連結 Slack",
@@ -2730,12 +2745,12 @@
   },
   "labs": {
     "tab": "Labs",
-    "description": "喺呢部裝置同帳戶度搶先試用實驗功能。實驗功能嘅運作可能會改變，亦可能冇預告咁取消。",
+    "description": "喺呢部裝置度搶先試用實驗功能。實驗功能嘅運作可能會改變，亦可能冇預告咁取消。",
     "empty": "而家冇功能可以試用。",
     "features": {
       "messageTranslation": {
         "name": "訊息翻譯",
-        "description": "用 PLaMo 3 Translate 翻譯訊息同未傳送嘅草稿。內文會傳去 Zoo 伺服器做翻譯。加密頻道用唔到。"
+        "description": "翻譯嗰陣會將內文或者草稿傳去連緊嘅 Zoo 伺服器，用 PLaMo 3 Translate 翻譯。內容唔會傳出叢集。加密對話用唔到。"
       }
     }
   },

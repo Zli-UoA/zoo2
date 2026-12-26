@@ -14,7 +14,7 @@ import { Input } from "../ui/input";
 import { ConfirmActionDialog } from "../ui/confirm-action-dialog";
 import { apiPath } from "../../lib/api/path";
 
-export function WorkspaceMembers() {
+export function WorkspaceMembers({ manageRoles = false }: { manageRoles?: boolean }) {
   const { t } = useTranslation();
   const { locale } = useLocale();
   const { config } = useCollections();
@@ -62,7 +62,7 @@ export function WorkspaceMembers() {
     [usersQuery.data, locale, query],
   );
   async function changeRole() {
-    if (!target || pending) return;
+    if (!manageRoles || !isAdmin || !target || pending) return;
     setPending(true);
     setError("");
     try {
@@ -127,7 +127,7 @@ export function WorkspaceMembers() {
                 {t("settings.admin")}
               </span>
             ) : null}
-            {isAdmin ? (
+            {manageRoles && isAdmin ? (
               <Button
                 variant="outline"
                 size="sm"

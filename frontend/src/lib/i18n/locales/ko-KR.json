@@ -298,6 +298,21 @@
     "invalidState": "현재 상태에서는 이 작업을 수행할 수 없습니다."
   },
   "settings": {
+    "personal": "개인 설정",
+    "services": "서비스 및 기기",
+    "account": "계정 및 프로필",
+    "display": "표시 및 조작",
+    "security": "보안 및 암호화",
+    "workspace": "워크스페이스 및 연동",
+    "device": "기기 및 업데이트",
+    "administration": "관리자용",
+    "roles": "멤버 권한",
+    "sharedSip": "공유 SIP 회선 관리",
+    "scopeDevice": "이 기기",
+    "scopeAccount": "계정",
+    "scopeWorkspace": "워크스페이스(인스턴스)",
+    "publicPage": "공개 페이지",
+    "audience": "로그인하지 않은 사람과 연합 서버 사용자도 표시 이름과 자기소개를 볼 수 있습니다.",
     "appearance": "모양",
     "interaction": "동작",
     "swipeReply": "밀어서 답장",
@@ -2213,7 +2228,7 @@
     },
     "settings": {
       "title": "개인 설정 바꾸기",
-      "description": "일반 설정 화면입니다. 강조된 탭에서 표시와 조작을 조정해 주세요. 나침반 버튼으로 안내를 다시 열 수 있습니다."
+      "description": "표시 및 조작 설정 화면입니다. 강조된 탭에서 표시와 조작을 조정해 주세요. 나침반 버튼으로 안내를 다시 열 수 있습니다."
     },
     "slack": {
       "title": "Slack 연결하기",
@@ -2730,12 +2745,12 @@
   },
   "labs": {
     "tab": "Labs",
-    "description": "실험 중인 기능을 이 기기와 계정에서 먼저 사용해 볼 수 있습니다. 실험 중인 기능은 동작이 바뀌거나 예고 없이 없어질 수 있습니다.",
+    "description": "실험 중인 기능을 이 기기에서 먼저 사용해 볼 수 있습니다. 실험 중인 기능은 동작이 바뀌거나 예고 없이 없어질 수 있습니다.",
     "empty": "지금 사용해 볼 수 있는 기능이 없습니다.",
     "features": {
       "messageTranslation": {
         "name": "메시지 번역",
-        "description": "메시지와 보내기 전의 초안을 PLaMo 3 Translate로 번역합니다. 본문은 번역을 위해 Zoo 서버로 전송됩니다. 암호화된 채널에서는 사용할 수 없습니다."
+        "description": "번역할 때 본문이나 초안을 연결된 Zoo 서버의 PLaMo 3 Translate로 보냅니다. 클러스터 밖으로 보내지 않습니다. 암호화된 대화에서는 사용할 수 없습니다."
       }
     }
   },

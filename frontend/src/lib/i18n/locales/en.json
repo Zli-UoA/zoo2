@@ -298,6 +298,21 @@
     "invalidState": "This action cannot be performed in the current state."
   },
   "settings": {
+    "personal": "Personal settings",
+    "services": "Services and device",
+    "account": "Account and profile",
+    "display": "Display and controls",
+    "security": "Security and encryption",
+    "workspace": "Workspace and integrations",
+    "device": "Device and updates",
+    "administration": "Administration",
+    "roles": "Member roles",
+    "sharedSip": "Manage shared SIP lines",
+    "scopeDevice": "This device",
+    "scopeAccount": "Account",
+    "scopeWorkspace": "Workspace (instance)",
+    "publicPage": "Public page",
+    "audience": "Anyone, including signed-out visitors and users on federated servers, can see your display name and bio.",
     "appearance": "Appearance",
     "interaction": "Gestures",
     "swipeReply": "Swipe to reply",
@@ -2213,7 +2228,7 @@
     },
     "settings": {
       "title": "Make Zoo your own",
-      "description": "This is General settings. Use the highlighted tabs to adjust display and behavior. You can restart the tour with the compass button."
+      "description": "This is Display and controls settings. Use the highlighted tabs to adjust display and behavior. You can restart the tour with the compass button."
     },
     "slack": {
       "title": "Connect Slack",
@@ -2730,12 +2745,12 @@
   },
   "labs": {
     "tab": "Labs",
-    "description": "Try experimental features early on this device and account. Experimental features may change or disappear without notice.",
+    "description": "Try experimental features early on this device. Experimental features may change or disappear without notice.",
     "empty": "No features to try right now.",
     "features": {
       "messageTranslation": {
         "name": "Message translation",
-        "description": "Translate messages and drafts with PLaMo 3 Translate. The text is sent to the Zoo server for translation. Not available in encrypted channels."
+        "description": "Translation sends the message or draft to your Zoo server for PLaMo 3 Translate. It stays inside the cluster. Unavailable in encrypted conversations."
       }
     }
   },
