@@ -6,6 +6,9 @@
       "states": [
         "Default",
         "AwayProfile",
+        "Members",
+        "ManualZone",
+        "EditStatus",
         "Menu",
         "ManualAway",
         "Notifications",

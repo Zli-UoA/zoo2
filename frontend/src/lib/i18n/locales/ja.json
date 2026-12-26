@@ -18,7 +18,7 @@
     "public": "タイムゾーンと現地時刻は zoo の全員に表示されます。",
     "until": "{{time}} まで",
     "local": "現地時刻",
-    "edit": "ステータスとタイムゾーンを編集",
+    "edit": "ステータスを編集",
     "clear": "ステータスを解除",
     "removeEmoji": "絵文字を外す",
     "menu": "{{name}} のメニュー",
@@ -29,7 +29,8 @@
     "resume": "通知を再開",
     "minutes30": "30分",
     "hours1": "1時間",
-    "hours2": "2時間"
+    "hours2": "2時間",
+    "auto": "自動で設定する"
   },
   "integrationStatus": {
     "slackQueueDescription": "予定時刻に達した項目です。リースや前倒しの通知は反映しません。",

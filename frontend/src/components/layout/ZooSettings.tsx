@@ -1,3 +1,4 @@
+import { useStatusView } from "../profile/status-context";
 import { SipPanel } from "../sip/SipPanel";
 import { useWorkspaceEmojis } from "../../lib/emoji/workspace";
 import { ExternalLink } from "../ui/external-link";
@@ -71,6 +72,7 @@ import { useSip } from "../sip/SipProvider";
 import { LAB_FEATURES } from "../../lib/labs";
 
 export function ZooSettings() {
+  const status = useStatusView();
   const { t, i18n } = useTranslation();
   const munhwaoFilterEnabled = useSyncExternalStore(
     subscribeMunhwaoFilterPreference,
@@ -221,6 +223,7 @@ export function ZooSettings() {
                     <ExternalLink href={profileUrl}>{t("auth.profile")}</ExternalLink>
                   </SettingsSection>
                 ) : null}
+                {status?.settings}
                 {homeVisible ? <ActivityPubSettings key={currentUserId} /> : null}
                 {config.oidc ? (
                   <div className="mt-6 overflow-hidden rounded-lg border border-destructive/50">

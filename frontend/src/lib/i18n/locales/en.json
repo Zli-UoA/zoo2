@@ -18,7 +18,7 @@
     "public": "Everyone on zoo can see your time zone and local time.",
     "until": "Until {{time}}",
     "local": "Local time",
-    "edit": "Edit status and time zone",
+    "edit": "Edit status",
     "clear": "Clear status",
     "removeEmoji": "Remove emoji",
     "menu": "Menu for {{name}}",
@@ -29,7 +29,8 @@
     "resume": "Resume notifications",
     "minutes30": "30 minutes",
     "hours1": "1 hour",
-    "hours2": "2 hours"
+    "hours2": "2 hours",
+    "auto": "Set automatically"
   },
   "integrationStatus": {
     "slackQueueDescription": "Items whose scheduled time has arrived. Lease state and wake signals do not affect this count.",

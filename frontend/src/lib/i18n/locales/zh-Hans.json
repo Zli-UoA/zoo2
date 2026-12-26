@@ -18,7 +18,7 @@
     "public": "所有 zoo 用户都能看到你的时区和当地时间。",
     "until": "截至 {{time}}",
     "local": "当地时间",
-    "edit": "编辑状态和时区",
+    "edit": "编辑状态",
     "clear": "清除状态",
     "removeEmoji": "移除表情",
     "menu": "{{name}} 的菜单",
@@ -29,7 +29,8 @@
     "resume": "恢复通知",
     "minutes30": "30 分钟",
     "hours1": "1 小时",
-    "hours2": "2 小时"
+    "hours2": "2 小时",
+    "auto": "自动设置"
   },
   "integrationStatus": {
     "slackQueueDescription": "已到计划执行时间的任务。统计不考虑租约和提前唤醒信号。",

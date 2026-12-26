@@ -335,6 +335,7 @@ export function PinnedSection({
               const peerId = dmAvatarPeerId(channel.channel_name, currentUserId);
               return (
                 <DmListItem
+                  peerId={peerId}
                   key={channel.id}
                   channel={channel}
                   label={label}

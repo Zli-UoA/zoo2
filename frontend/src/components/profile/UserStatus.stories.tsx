@@ -4,13 +4,14 @@ import { useState } from "react";
 import { expect, screen, userEvent, waitFor, within } from "storybook/test";
 import { storyUsers } from "../../../.storybook/fixtures";
 import { customEmojiFixture } from "../../../.storybook/preference-fixtures";
-import {
-  RailNavigation,
-  NotificationsRailLink,
-  CatchUpRailLink,
-  OnboardingRailButton,
-} from "../layout/RailNavigation";
-import { StatusMenu, UserStatus, type StatusMember } from "./UserStatus";
+import { AppShell } from "../layout/AppShell";
+import { ZooSettings } from "../layout/ZooSettings";
+import { ChannelScreen } from "../chat/ChannelScreen";
+import { HomeScreen } from "../home/HomeScreen";
+import { appHandlers } from "../../../.storybook/app-fixtures";
+import { activityPubProfileInitial } from "../../../.storybook/preference-fixtures";
+import { UserStatusProvider, type StatusMember } from "./UserStatus";
+const channelId = "00000000-0000-4000-8000-000000000001";
 
 const cat = {
   ...customEmojiFixture,
@@ -22,79 +23,74 @@ const cat = {
 const now = Date.parse("2026-12-27T03:15:00Z");
 function Preview({
   manual = false,
-  editing = false,
-  profile = 0,
+  page = "channel",
 }: {
   manual?: boolean;
-  editing?: boolean;
-  profile?: number;
+  page?: "channel" | "profile" | "settings";
 }) {
   const [pausedUntil, onPause] = useState<number | null>(null);
-  const [editingStatus, onEdit] = useState(editing);
-  const [selected, onSelect] = useState(storyUsers[profile]!.id);
   const [members, setMembers] = useState<StatusMember[]>(() =>
-    storyUsers.slice(0, 4).map((user, index) => ({
+    storyUsers.map((user, index) => ({
       id: user.id,
       name: user.display_name,
       handle: user.user_name,
       presence: index === 1 || (index === 0 && manual) ? "away" : "active",
-      emoji: ["🍱", "🌙", "📚", `:${cat.name}:`][index]!,
-      text: ["お昼休み", "就寝中", "資料を読んでいます", "作業中"][index]!,
-      timeZone: ["Asia/Tokyo", "America/Los_Angeles", "Europe/Paris", "Asia/Taipei"][index]!,
+      emoji: ["🍱", "🌙", "📚", "", `:${cat.name}:`][index]!,
+      text: ["お昼休み", "就寝中", "資料を読んでいます", "", "作業中"][index]!,
+      timeZone: ["Asia/Tokyo", "America/Los_Angeles", "Europe/Paris", "Asia/Taipei", "Asia/Tokyo"][
+        index
+      ]!,
       expiresAt: index === 0 ? now + 45 * 60000 : null,
     })),
   );
   return (
-    <div className="flex h-dvh bg-muted/30">
-      <RailNavigation
-        channelId={null}
-        disabled
-        notifications={<NotificationsRailLink />}
-        catchUp={<CatchUpRailLink />}
-        onboarding={<OnboardingRailButton />}
-        account={
-          <StatusMenu
-            member={members[0]!}
-            now={now}
-            pausedUntil={pausedUntil}
-            onPause={onPause}
-            onEdit={() => {
-              onSelect(members[0]!.id);
-              onEdit(true);
-            }}
-            onManualAway={(value) =>
-              setMembers((current) =>
-                current.map((m, i) =>
-                  i === 0 ? { ...m, presence: value ? "away" : "active" } : m,
-                ),
-              )
-            }
-          />
-        }
-      />
-      <div className="min-w-0 flex-1 overflow-auto p-2 sm:p-8">
-        <UserStatus
-          members={members}
-          selfId={members[0]!.id}
-          selected={selected}
-          onSelect={onSelect}
-          editing={editingStatus}
-          onEdit={onEdit}
-          now={now}
-          onSave={(next) =>
-            setMembers((current) => current.map((m) => (m.id === next.id ? next : m)))
-          }
-        />
-      </div>
-    </div>
+    <UserStatusProvider
+      members={members}
+      selfId={members[0]!.id}
+      now={now}
+      pausedUntil={pausedUntil}
+      onPause={onPause}
+      onSave={(next) => setMembers((current) => current.map((m) => (m.id === next.id ? next : m)))}
+      onManualAway={(value) =>
+        setMembers((current) =>
+          current.map((m, i) => (i === 0 ? { ...m, presence: value ? "away" : "active" } : m)),
+        )
+      }
+    >
+      <AppShell>
+        {page === "settings" ? (
+          <ZooSettings />
+        ) : page === "profile" ? (
+          <HomeScreen actorId="user-bob" />
+        ) : (
+          <ChannelScreen channelId={channelId} />
+        )}
+      </AppShell>
+    </UserStatusProvider>
   );
 }
 
 const meta = {
   title: "Pages/Profile/UserStatus",
   component: Preview,
+  beforeEach: () => {
+    localStorage.setItem("zoo:onboarding:v1:user-alice", "done");
+  },
   parameters: {
-    msw: { handlers: [http.get("*/api/emojis", () => HttpResponse.json([cat]))] },
+    router: { initialEntries: [`/channels/${channelId}`] },
+    msw: {
+      handlers: [
+        http.get("*/api/emojis", () => HttpResponse.json([cat])),
+        http.get("*/api/home", () => HttpResponse.json([])),
+        http.get("*/api/activitypub/accounts", () =>
+          HttpResponse.json({ ...storyUsers[1], remote: false, summary: "写真と旅が好きです。" }),
+        ),
+        http.get("*/api/activitypub/profile", () =>
+          HttpResponse.json({ ...activityPubProfileInitial, default_display_name: "Alice" }),
+        ),
+        ...appHandlers,
+      ],
+    },
     layout: "fullscreen",
     a11y: { test: "error" },
   },
@@ -102,9 +98,31 @@ const meta = {
 export default meta;
 type Story = StoryObj<typeof meta>;
 export const Default: Story = {};
-export const AwayProfile: Story = { args: { profile: 1 } };
+export const AwayProfile: Story = {
+  tags: ["capture"],
+  args: { page: "profile" },
+  parameters: { router: { initialEntries: ["/home/users/user-bob"] } },
+  play: async () => {
+    await screen.findByText(/America\/Los_Angeles/);
+  },
+};
+export const Members: Story = {
+  tags: ["capture"],
+  play: async () => {
+    await userEvent.click(await screen.findByRole("button", { name: /^メンバー / }));
+    await screen.findByRole("dialog", { name: /メンバー/ });
+  },
+};
 async function openMenu(canvasElement: HTMLElement) {
-  await userEvent.click(within(canvasElement).getByRole("button", { name: "Alice のメニュー" }));
+  await waitFor(async () => {
+    await expect(
+      screen.queryByRole("dialog", { name: "ステータスを編集", hidden: true }),
+    ).toBeNull();
+    await expect(screen.queryByRole("menu", { hidden: true })).toBeNull();
+  });
+  await userEvent.click(
+    await within(canvasElement).findByRole("button", { name: "Alice のメニュー" }),
+  );
   await waitFor(() =>
     expect(screen.getByRole("menuitem", { name: /ステータスを更新する/ })).toBeVisible(),
   );
@@ -120,6 +138,7 @@ export const ManualAway: Story = {
   play: async ({ canvasElement }) => openMenu(canvasElement),
 };
 export const Notifications: Story = {
+  tags: ["capture"],
   play: async ({ canvasElement }) => openNotifications(canvasElement),
 };
 export const Paused: Story = {
@@ -130,22 +149,50 @@ export const Paused: Story = {
     await expect(screen.getByRole("menuitem", { name: /通知.*オフ/ })).toBeVisible();
   },
 };
-export const Settings: Story = { args: { editing: true } };
+export const Settings: Story = {
+  tags: ["capture"],
+  args: { page: "settings" },
+  parameters: { router: { initialEntries: ["/settings?tab=account"] } },
+};
+export const ManualZone: Story = {
+  tags: ["capture"],
+  ...Settings,
+  play: async () => {
+    const toggle = await screen.findByRole("switch", { name: "自動で設定する" });
+    await expect(toggle).toBeChecked();
+    await expect(screen.queryByRole("combobox", { name: "タイムゾーン" })).toBeNull();
+    await userEvent.click(toggle);
+    const select = await screen.findByRole("combobox", { name: "タイムゾーン" });
+    await userEvent.selectOptions(select, "Europe/Paris");
+    await expect(select).toHaveValue("Europe/Paris");
+  },
+};
+async function editStatus(canvasElement: HTMLElement) {
+  await openMenu(canvasElement);
+  await userEvent.click(screen.getByRole("menuitem", { name: /ステータスを更新する/ }));
+  return within(await screen.findByRole("dialog", { name: "ステータスを編集" }));
+}
+export const EditStatus: Story = {
+  tags: ["capture"],
+  play: async ({ canvasElement }) => {
+    await editStatus(canvasElement);
+  },
+};
 export const Update: Story = {
   play: async ({ canvasElement }) => {
-    const canvas = within(canvasElement);
     await openMenu(canvasElement);
     await userEvent.click(screen.getByRole("menuitem", { name: /ログイン状態を/ }));
-    await openMenu(canvasElement);
-    await userEvent.click(screen.getByRole("menuitem", { name: /ステータスを更新する/ }));
-    const field = canvas.getByRole("textbox", { name: "ステータス" });
+    const dialog = await editStatus(canvasElement);
+    const field = dialog.getByRole("textbox", { name: "ステータス" });
     await userEvent.clear(field);
     await userEvent.type(field, "会議中");
-    await userEvent.click(canvas.getByRole("button", { name: "保存" }));
-    await expect(canvas.getByText("会議中")).toBeVisible();
+    await userEvent.click(dialog.getByRole("button", { name: "保存" }));
+    const saved = await editStatus(canvasElement);
+    await expect(saved.getByRole("textbox", { name: "ステータス" })).toHaveValue("会議中");
+    await userEvent.click(saved.getByRole("button", { name: "キャンセル" }));
     await openMenu(canvasElement);
     await userEvent.click(screen.getByRole("menuitem", { name: /アクティブ.*変更/ }));
     await openMenu(canvasElement);
-    await expect(screen.getByRole("menuitem", { name: /ログイン状態を/ })).toBeVisible();
+    await expect(await screen.findByRole("menuitem", { name: /ログイン状態を/ })).toBeVisible();
   },
 };

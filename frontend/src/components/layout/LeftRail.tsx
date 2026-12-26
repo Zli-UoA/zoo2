@@ -1,3 +1,4 @@
+import { useStatusView } from "../profile/status-context";
 import { OnboardingButton } from "./OnboardingTour";
 import { useShell } from "./shell-context";
 import { useTranslation } from "react-i18next";
@@ -24,6 +25,7 @@ export function LeftRail() {
   const version =
     document.documentElement.dataset.zooBuildSha?.slice(0, 12) || t("aboutZoo.versionUnknown");
   const shell = useShell();
+  const status = useStatusView();
   const { config } = useCollections();
   const { currentUserId, me: myProfile } = useCurrentUser();
   const usersQuery = useUsers();
@@ -61,7 +63,8 @@ export function LeftRail() {
         update={<AppUpdateButton />}
         onboarding={<OnboardingButton />}
         account={
-          profileUrl ? (
+          status?.account ??
+          (profileUrl ? (
             <a
               href={profileUrl}
               aria-label={`${meLabel} - ${t("auth.profile")}`}
@@ -72,7 +75,7 @@ export function LeftRail() {
             </a>
           ) : (
             <AppAvatar label={avatarLabel} src={me?.avatar_url} size="sm" title={meLabel} />
-          )
+          ))
         }
       />
       <AppDialogHost />

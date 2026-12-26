@@ -322,6 +322,7 @@ function ChannelMembersContent({ channel }: { channel: ChannelRow }) {
                       });
                     return (
                       <MemberRow
+                        userId={member.user_id}
                         key={member.user_id}
                         label={label}
                         avatarUrl={bot?.avatar_url}

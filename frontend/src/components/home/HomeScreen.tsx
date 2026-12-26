@@ -1,3 +1,4 @@
+import { useStatusView } from "../profile/status-context";
 import { PostTimestamp } from "../chat/messages/PostTimestamp";
 import { toast } from "sonner";
 import { createHomeTimelineCache } from "../../lib/homeTimelineCache";
@@ -136,6 +137,7 @@ function HomeScreenContent({
   currentUserId,
 }: HomeScreenProps & { currentUserId: string | null }) {
   const { t, i18n } = useTranslation();
+  const statusView = useStatusView();
   const navigate = useNavigate();
   const router = useRouter();
   const [historyKey] = useState(
@@ -885,6 +887,7 @@ function HomeScreenContent({
                         className="shrink-0 rounded-full focus-visible:ring-2 focus-visible:ring-ring"
                       >
                         <ActivityPubAvatar
+                          localUserId={post.remote ? undefined : post.user_id}
                           avatar={post.remote ? post.avatar : null}
                           avatarUrl={
                             post.remote
@@ -908,6 +911,7 @@ function HomeScreenContent({
                               emojis={post.actor_emojis}
                             />
                           </Link>
+                          {!post.remote && statusView?.emoji(post.user_id)}
                           <Link
                             to="/home/users/$actorId"
                             params={{ actorId: post.user_id }}
@@ -1278,6 +1282,7 @@ function HomeScreenContent({
                       onClick={() => setSearchOpen(false)}
                     >
                       <ActivityPubAvatar
+                        localUserId={user.remote ? undefined : user.id}
                         avatar={user.remote ? user.avatar : null}
                         avatarUrl={
                           user.remote
@@ -1302,6 +1307,7 @@ function HomeScreenContent({
                             emojis={user.emojis}
                           />
                         </Link>
+                        {!user.remote && statusView?.emoji(user.id)}
                       </h3>
                       <p className="break-all text-sm text-muted-foreground">
                         <FederatedAccount
