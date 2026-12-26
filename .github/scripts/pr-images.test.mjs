@@ -455,17 +455,24 @@ test('images excluded on either side are reported by name, even when nothing els
   assert.doesNotMatch(body, /\nmain との差分はありません/);
 });
 
-test('iOS compares with the latest main capture after successful runs without screenshots', async () => {
+test('iOS uses the latest completed main capture from its own attempt even if unit tests failed', async () => {
   const iosArtifact = 'zoo-ios-screenshots';
   const {github, state} = fakeGitHub({
-    baselineRuns: [903, 902, 901, 900].map(id => ({id, run_number: id, html_url: `https://github.com/x/actions/runs/${id}`})),
-    artifacts: {100: [artifact(1, iosArtifact)], 901: [artifact(2, iosArtifact)], 900: [artifact(3, iosArtifact)]},
-    zips: Object.fromEntries(['new', 'latest capture', 'older capture'].map((label, index) =>
-      [index + 1, zip([{name: 'home.png', data: png(label)}])])),
+    baselineRuns: [[904, 'cancelled', 2], [903, 'success', 2], [902, 'failure', 2], [901, 'success', 1]]
+      .map(([id, conclusion, run_attempt]) => ({id, run_number: id, conclusion, run_attempt, html_url: `https://github.com/x/actions/runs/${id}`})),
+    artifacts: {100: [artifact(1, iosArtifact)], 904: [artifact(9, `${iosArtifact}-2`)],
+      903: [artifact(9, `${iosArtifact}-1`), artifact(9, iosArtifact)],
+      902: [artifact(2, `${iosArtifact}-2`)], 901: [artifact(9, iosArtifact)]},
+    zips: {1: zip([{name: 'home.png', data: png('new')}]), 2: zip([{name: 'home.png', data: png('latest capture')}])},
   });
+  const list = github.rest.actions.listWorkflowRuns;
+  github.rest.actions.listWorkflowRuns = params => {
+    assert.equal(params.status, 'completed');
+    return list(params);
+  };
   const result = await publish({github, context: context(runPayload({name: 'iOSビルド環境の検証'})), core: core(), config});
   assert.equal(result.posted, 7);
-  assert.match(state.comments[0].body, /\/actions\/runs\/901/);
+  assert.match(state.comments[0].body, /\/actions\/runs\/902/);
   assert.match(state.comments[0].body, /変更 1・追加 0/);
 });
 

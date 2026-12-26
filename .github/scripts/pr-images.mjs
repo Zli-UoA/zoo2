@@ -366,19 +366,27 @@ async function download(github, repo, artifact) {
   return Buffer.from(data);
 }
 
-// 比較元は、既定ブランチへの push で成功した、同じ workflow の実行の成果物にする。
+// iOS は撮影後の単体テストが失敗しても、同じ試行の撮影成果物を比較元にできる。
 // PR の実行は main とのマージ結果を撮るので、PR の実行より前に始まった、最新の main の実行と比べる。
 // PR の実行のあとに main で変わった画像を、PR の変更として出さないためである。
 async function findBaseline(github, repo, run, source, defaultBranch, config) {
   const created = run.created_at ? {created: `<=${run.created_at}`} : {};
+  const ios = source.key === 'ios';
   const pages = github.paginate.iterator(github.rest.actions.listWorkflowRuns, {
     ...repo, workflow_id: source.baselineWorkflow ?? run.workflow_id,
-    branch: defaultBranch, event: 'push', status: 'success', per_page: 10, ...created,
+    branch: defaultBranch, event: 'push', status: ios ? 'completed' : 'success', per_page: 10, ...created,
   });
   let pagesChecked = 0;
   for await (const {data: candidates} of pages) {
     for (const candidate of candidates) {
-      const artifact = await findArtifact(github, repo, candidate.id, source.artifact);
+      if (ios && !['success', 'failure'].includes(candidate.conclusion)) continue;
+      const attempt = candidate.run_attempt;
+      if (ios && !Number.isSafeInteger(attempt)) continue;
+      let artifact = await findArtifact(github, repo, candidate.id, ios ? `${source.artifact}-${attempt}` : source.artifact);
+      // 従来の名前は、別の試行と混同しない初回だけで使う。
+      if (!artifact && ios && attempt === 1) {
+        artifact = await findArtifact(github, repo, candidate.id, source.artifact);
+      }
       if (!artifact || artifact.size_in_bytes > config.maxArtifactBytes) continue;
       const captures = extractImages(await download(github, repo, artifact), source, config);
       if (captures.images.size || captures.skipped.length) return {run: candidate, captures};

@@ -168,7 +168,7 @@ jobs:
       - name: 撮影した画面をアップロード
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:
-          name: zoo-ios-screenshots
+          name: ${{ github.event_name == 'push' && format('zoo-ios-screenshots-{0}', github.run_attempt) || 'zoo-ios-screenshots' }}
           path: ios/.build/screenshots/*.png
           if-no-files-found: error
       - name: 失敗時に結果バンドルをアップロード
