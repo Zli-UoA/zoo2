@@ -52,7 +52,8 @@ private val staticHtml = Safelist.relaxed()
     .removeAttributes("q", "cite")
     .removeProtocols("img", "src", "http", "https")
     .addProtocols("img", "src", "data")
-    .addTags("style", "main", "article", "section", "aside", "nav", "header", "footer", "figure",
+    .addAttributes("details", "open")
+    .addTags("hr", "style", "main", "article", "section", "aside", "nav", "header", "footer", "figure",
         "figcaption", "details", "summary", "mark", "time", "ruby", "rp", "rt", "del", "ins", "s", "kbd", "small")
     .addAttributes(":all", "id", "class", "style", "lang", "dir", "title", "hidden")
 

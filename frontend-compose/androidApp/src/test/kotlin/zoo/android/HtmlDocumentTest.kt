@@ -40,6 +40,13 @@ class HtmlDocumentTest {
         assertContains(doc.select("style").html(), "color:red")
     }
 
+    @Test fun retainsEmbeddedImagesAndOpenDetailsButDropsExternalImageSources() {
+        val image = "data:image/png;base64,iVBORw0KGgo="
+        val source = """<hr><details open><summary>図</summary><img src="$image"><img src="https://example.org/x"></details>"""
+        val doc = Jsoup.parse(htmlDocument(source.encodeToByteArray(), "").rendered)
+        assertEquals(image, doc.select("hr + details[open] img[src]").single().attr("src"))
+    }
+
     @Test fun rejectsFormattingAttributesReconstructedAcrossParagraphs() {
         val source = "<p><b title='${"x".repeat(100_000)}'>text" + "<p>more".repeat(10_000)
         assertFailsWith<IllegalArgumentException> { htmlDocument(source.encodeToByteArray(), "") }

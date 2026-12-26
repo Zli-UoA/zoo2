@@ -14,8 +14,9 @@ import kotlinx.coroutines.delay
 internal class HtmlClient(private val loaded: () -> Unit, private val failed: () -> Unit) : WebViewClient() {
     override fun shouldOverrideUrlLoading(view: WebView, request: WebResourceRequest) = true
 
-    override fun shouldInterceptRequest(view: WebView, request: WebResourceRequest) =
-        WebResourceResponse("text/plain", "UTF-8", 403, "Forbidden", emptyMap(), null)
+    override fun shouldInterceptRequest(view: WebView, request: WebResourceRequest): WebResourceResponse? =
+        if (!request.isForMainFrame && request.url.scheme.equals("data", ignoreCase = true)) null
+        else WebResourceResponse("text/plain", "UTF-8", 403, "Forbidden", emptyMap(), null)
 
     override fun onPageFinished(view: WebView, url: String) = loaded()
 
@@ -42,7 +43,7 @@ internal fun htmlWebView(context: Context, client: HtmlClient) = WebView(context
         allowUniversalAccessFromFileURLs = false
         blockNetworkLoads = true
         blockNetworkImage = true
-        loadsImagesAutomatically = false
+        loadsImagesAutomatically = true
         cacheMode = WebSettings.LOAD_NO_CACHE
         saveFormData = false
         setGeolocationEnabled(false)

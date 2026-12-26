@@ -21,22 +21,25 @@ class HtmlWebViewTest {
                 assertFalse(javaScriptEnabled || domStorageEnabled || databaseEnabled)
                 assertFalse(allowFileAccess || allowContentAccess || allowFileAccessFromFileURLs || allowUniversalAccessFromFileURLs)
                 assertTrue(blockNetworkLoads && blockNetworkImage)
-                assertFalse(loadsImagesAutomatically || saveFormData)
+                assertTrue(loadsImagesAutomatically)
+                assertFalse(saveFormData)
                 assertEquals(WebSettings.LOAD_NO_CACHE, cacheMode)
                 // RoboWebSettings の Safe Browsing は setter が空で getter が常に false。実機で確認する。
             }
             assertFalse(CookieManager.getInstance().acceptThirdPartyCookies(web))
             for (scheme in listOf("http", "https", "ws", "file", "content", "intent", "data")) {
-                val request = object : WebResourceRequest {
+                fun request(main: Boolean) = object : WebResourceRequest {
                     override fun getUrl(): Uri = Uri.parse("$scheme://example.org/path")
-                    override fun isForMainFrame() = true
+                    override fun isForMainFrame() = main
                     override fun isRedirect() = true
                     override fun hasGesture() = true
-                    override fun getMethod() = "POST"
+                    override fun getMethod() = if (main) "POST" else "GET"
                     override fun getRequestHeaders() = mutableMapOf<String, String>()
                 }
-                assertTrue(web.webViewClient.shouldOverrideUrlLoading(web, request))
-                assertEquals(403, web.webViewClient.shouldInterceptRequest(web, request)?.statusCode)
+                assertTrue(web.webViewClient.shouldOverrideUrlLoading(web, request(true)))
+                assertEquals(403, web.webViewClient.shouldInterceptRequest(web, request(true))?.statusCode)
+                val resource = web.webViewClient.shouldInterceptRequest(web, request(false))
+                if (scheme == "data") assertNull(resource) else assertEquals(403, resource?.statusCode)
             }
         } finally { web.destroy() }
     }
