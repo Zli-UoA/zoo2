@@ -133,7 +133,7 @@ class ScreenTransitionTest {
         try {
             change(conversation.copy(entries = emptyList()))
             val early = left("Team")
-            change(conversation)
+            change(conversation.copy(focusMessage = message.id, historicalWindow = true))
             val middle = left("Team")
             assertEquals(listLeft, left("一覧の行"))
             ui.mainClock.advanceTimeBy(400)
@@ -193,6 +193,81 @@ class ScreenTransitionTest {
             ui.mainClock.autoAdvance = true
             header.recycle()
             original.recycle()
+        }
+    }
+
+    @Test
+    fun openingThreadBeforeConversationSettlesKeepsTheConversationMoving() {
+        val channels = AndroidScreen.Channels(listOf(ChannelSection("参加中", listOf(ChannelItem("team", "一覧の行")))))
+        val root = TimelineItem("root", "Alice", "Parent message", "12:00")
+        val conversation = AndroidScreen.Conversation("team", "Team", "", listOf(root), InputState("Draft"))
+        val thread = AndroidScreen.Thread("Team", root, emptyList(), InputState())
+        var screen by mutableStateOf<AndroidScreen>(channels)
+        ui.setContent {
+            AndroidScreens(screen, false, true, {}) { _, _ -> }
+        }
+        fun open(target: AndroidScreen) = ui.runOnIdle {
+            androidx.compose.runtime.snapshots.Snapshot.withMutableSnapshot { screen = target }
+        }
+        fun titleX() = ui.onNodeWithText("Team", useUnmergedTree = true).fetchSemanticsNode().positionInRoot.x
+        ui.mainClock.autoAdvance = false
+        try {
+            open(conversation)
+            ui.mainClock.advanceTimeBy(96)
+            val before = titleX()
+            open(thread)
+            val positions = listOf(before) + List(8) {
+                ui.mainClock.advanceTimeByFrame()
+                titleX()
+            }
+            assertTrue("会話が途中で着地した: $positions",
+                positions.zipWithNext().all { (a, b) -> a - b < before / 3 })
+            ui.mainClock.advanceTimeBy(400)
+            ui.onNodeWithText("# Team").assertIsDisplayed()
+        } finally {
+            ui.mainClock.autoAdvance = true
+        }
+    }
+
+    @Test
+    fun threadFromChannelListKeepsSlidingWhenItsParentArrives() {
+        val channels = AndroidScreen.Channels(emptyList())
+        val opening = AndroidScreen.OpeningConversation("thread:root", "スレッド", online = true)
+        val root = TimelineItem("root", "Alice", "Parent message", "12:00")
+        val thread = AndroidScreen.Thread("Team", root, emptyList(), InputState())
+        var screen by mutableStateOf<AndroidScreen>(channels)
+        var reducedMotion by mutableStateOf(false)
+        ui.setContent {
+            AndroidScreens(screen, false, true, {}, interaction = AndroidInteractionSettings(reducedMotion = reducedMotion)) { _, _ -> }
+        }
+        fun change(target: AndroidScreen) = ui.runOnIdle {
+            androidx.compose.runtime.snapshots.Snapshot.withMutableSnapshot { screen = target }
+        }
+        fun titleX() = ui.onNodeWithText("スレッド", useUnmergedTree = true).fetchSemanticsNode().positionInRoot.x
+        ui.mainClock.autoAdvance = false
+        try {
+            change(opening)
+            ui.mainClock.advanceTimeBy(64)
+            val beforeLoad = titleX()
+            ui.onNodeWithText(root.body).assertDoesNotExist()
+            change(thread)
+            ui.mainClock.advanceTimeBy(64)
+            val afterLoad = titleX()
+            ui.mainClock.advanceTimeBy(400)
+            assertTrue("読み込み前: $beforeLoad, 読み込み後: $afterLoad, 停止位置: ${titleX()}",
+                beforeLoad > afterLoad && afterLoad > titleX())
+            ui.onNodeWithText(root.body).assertIsDisplayed()
+            ui.runOnIdle {
+                androidx.compose.runtime.snapshots.Snapshot.withMutableSnapshot {
+                    reducedMotion = true
+                    screen = channels
+                }
+            }
+            ui.mainClock.advanceTimeBy(32)
+            ui.onNodeWithText("スレッド").assertDoesNotExist()
+            ui.onNodeWithTag("channel-unread-only").assertIsDisplayed()
+        } finally {
+            ui.mainClock.autoAdvance = true
         }
     }
 

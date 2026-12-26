@@ -5,11 +5,13 @@ import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.LinearOutSlowInEasing
+import androidx.compose.animation.core.Transition
 import androidx.compose.animation.core.animateFloat
 import androidx.compose.animation.core.snap
 import androidx.compose.animation.core.updateTransition
 import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.AnimatedContentTransitionScope
+import androidx.compose.runtime.State
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.clipToBounds
 import androidx.compose.ui.draw.drawBehind
@@ -666,7 +668,7 @@ fun AndroidScreens(
         }
         // 読み込み完了や新着で画面データが変わっても、同じ経路の移動は中断しない。
         // 遷移元は離れる直前の内容を保持する。
-        val route = key(pageScreen.routeKey()) { rememberUpdatedState(pageScreen) }
+        val route = key(pageScreen.motionRouteKey()) { rememberUpdatedState(pageScreen) }
         val transition = updateTransition(route, label = "Android screen")
         // 中断時の currentState は開きかけの画面を指すため、直近の遷移完了時の画面を覚えておく。
         var settledRoute by remember { mutableStateOf(pageScreen.routeKey()) }
@@ -687,13 +689,10 @@ fun AndroidScreens(
             backGesture?.previewing(if (detailColors != null && destination?.chatDepth() == -1) destination else preview)
         }
         if (backGesture != null && backGesture.releasedProgress != 0f) SideEffect { backGesture.releasedProgress = 0f }
-        val depth = transition.animateFloat(transitionSpec = {
-            when {
-                !initialState.value.isChatStep(targetState.value) -> snap()
-                initialState.value.chatDepth() < targetState.value.chatDepth() -> tween(BackMotion.openMillis)
-                else -> tween(BackMotion.closeMillis, easing = LinearOutSlowInEasing)
-            }
-        }, label = "Channel and thread") { it.value.chatDepth().toFloat() }
+        // 会話が移動中でもスレッドを開ける。階層ごとに進捗を持ち、手前の画面が変わっても
+        // 背後で移動中の画面を終点に飛ばさない。
+        val conversation = transition.animateChatLayer(1)
+        val thread = transition.animateChatLayer(2)
         Box {
             if (preview != null && backGesture != null) {
                 previewLayer(preview, detailColors)
@@ -703,7 +702,7 @@ fun AndroidScreens(
                     translationX = size.width * BackMotion.travelFraction * backGesture.progress.value
                 },
                 // タブ同士は同じ描画枠を即座に差し替え、各画面の保存状態は routeKey で分ける。
-                contentKey = { if (it.value.isTopLevel()) "tabs" else it.value.routeKey() },
+                contentKey = { if (it.value.isTopLevel()) "tabs" else it.value.motionRouteKey() },
                 transitionSpec = {
                     val source = initialState.value
                     val target = targetState.value
@@ -733,19 +732,31 @@ fun AndroidScreens(
                 // フレームごとの読み取りは描画レイヤーだけ。戻り先の一覧と下部バーは固定する。
                 val layer = page.chatDepth()
                 // 連続して戻ると、先に退出し始めたスレッドもまだ画面上に残っている。
-                val release = remember(layer > to.chatDepth()) { released }
-                val motion = when {
-                    !chat -> Modifier
-                    layer >= maxOf(from.chatDepth(), to.chatDepth()) -> Modifier.graphicsLayer {
-                        val distance = (layer - depth.value).coerceIn(0f, 1f)
+                val release = remember(layer > to.chatDepth()) {
+                    released.takeIf { layer == from.chatDepth() } ?: 0f
+                }
+                val motion = if (!chat) Modifier else {
+                    val position = when (layer) {
+                        1 -> conversation
+                        2 -> thread
+                        else -> null
+                    }
+                    val slide = if (position == null) Modifier else Modifier.graphicsLayer {
+                        val distance = 1f - position.value.coerceIn(0f, 1f)
                         val start = release * BackMotion.travelFraction
                         val end = if (release == 0f) direction.toFloat() else kotlin.math.sign(release)
                         translationX = size.width * (start + (end - start) * distance)
                     }
-                    else -> Modifier.drawWithContent {
+                    slide.drawWithContent {
                         drawContent()
-                        val covered = (depth.value - layer).coerceIn(0f, 1f)
-                        drawRect(Color.Black, alpha = BackMotion.previewScrim * covered * (1f - kotlin.math.abs(released)))
+                        val covered = when (layer) {
+                            0 -> maxOf(conversation.value, thread.value)
+                            1 -> thread.value
+                            else -> 0f
+                        }.coerceIn(0f, 1f)
+                        if (covered > 0f) {
+                            drawRect(Color.Black, alpha = BackMotion.previewScrim * covered * (1f - kotlin.math.abs(released)))
+                        }
                     }
                 }
                 Box(motion) { key(page.routeKey()) { render(page) } }
@@ -770,7 +781,19 @@ private fun AndroidScreen.chatDepth() = when (this) {
 }
 
 private fun AndroidScreen.isChatStep(other: AndroidScreen) =
-    chatDepth() >= 0 && other.chatDepth() >= 0 && kotlin.math.abs(chatDepth() - other.chatDepth()) == 1
+    chatDepth() >= 0 && other.chatDepth() >= 0 && chatDepth() != other.chatDepth()
+
+@Composable
+private fun Transition<State<AndroidScreen>>.animateChatLayer(depth: Int): State<Float> =
+    animateFloat(transitionSpec = {
+        when {
+            !initialState.value.isChatStep(targetState.value) -> snap()
+            targetState.value.chatDepth() >= depth -> tween(BackMotion.openMillis)
+            else -> tween(BackMotion.closeMillis, easing = LinearOutSlowInEasing)
+        }
+    }, label = if (depth == 1) "Channel" else "Thread") {
+        if (it.value.chatDepth() >= depth) 1f else 0f
+    }
 
 private fun AndroidScreen.isDetailOf(parent: AndroidScreen): Boolean = when (this) {
     is AndroidScreen.ChannelSettings -> parent is AndroidScreen.Conversation
@@ -795,6 +818,10 @@ private fun AndroidScreen.routeKey(): String = when (this) {
     is AndroidScreen.Directory -> "directory:$title:${scopeId.orEmpty()}"
     else -> this::class.simpleName.orEmpty()
 }
+
+// 投稿へのリンクでは、読み込み後に履歴の表示範囲が変わる。同じ会話を表示する移動は続ける。
+private fun AndroidScreen.motionRouteKey() =
+    if (this is AndroidScreen.Conversation && !hideComposer) "channel:$id" else routeKey()
 
 @Composable
 private fun RenderAndroidScreen(
