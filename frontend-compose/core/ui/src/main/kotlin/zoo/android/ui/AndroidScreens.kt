@@ -2281,7 +2281,7 @@ private fun Timeline(
                                     TimelineReactions(entry, colors, showAdd = showAddReaction, dispatch = dispatch)
                                 }
                                 if (allowThreads && confirmed && entry.replyCount > 0) {
-                                    ReplyCountButton(entry.replyCount, colors) {
+                                    ReplyCountButton(entry.replyCount, colors, menu = { menuEntryKey = entry.entryKey }) {
                                         dispatch(AndroidUiAction.OpenThread(entry.id))
                                     }
                                 }
@@ -2392,7 +2392,7 @@ internal fun TimelineAttachmentRow(
 }
 
 @Composable
-private fun ReplyCountButton(replyCount: Int, colors: AndroidColors, open: () -> Unit) {
+private fun ReplyCountButton(replyCount: Int, colors: AndroidColors, menu: () -> Unit, open: () -> Unit) {
     val count = replyCount.toString()
     val label = androidLabel("threads.openWithCount", "$count 件の返信（スレッドを開く）", "count" to count)
     val interactions = remember { MutableInteractionSource() }
@@ -2400,7 +2400,11 @@ private fun ReplyCountButton(replyCount: Int, colors: AndroidColors, open: () ->
     Row(
         Modifier.fillMaxWidth()
             .semantics { contentDescription = label }
-            .clickable(interactionSource = interactions, indication = null, role = Role.Button, onClick = open)
+            .combinedClickable(
+                interactionSource = interactions, indication = null, role = Role.Button,
+                onLongClickLabel = androidLabel("android.message.actions", "メッセージの操作"),
+                onLongClick = menu, onClick = open,
+            )
             .padding(vertical = ReplyDesign.gap)
             .heightIn(min = ReplyDesign.countMinHeight)
             .clip(shape).background(colors.inputSurface).border(PopupDesign.border(colors), shape)

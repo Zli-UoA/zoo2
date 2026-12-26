@@ -115,6 +115,22 @@ class IosParitySamplesTest {
     }
 
     @Test
+    fun longPressOnReplyBarOpensMessageMenuWithoutOpeningThread() {
+        val actions = mutableListOf<AndroidUiAction>()
+        val entries = listOf(messages.first().copy(replyCount = 3), messages.last())
+        ui.setContent {
+            AndroidScreens(AndroidScreen.Conversation("dev", "開発", "", entries, InputState()),
+                false, true, dispatch = { actions += it }, language = "ja") { _, _ -> }
+        }
+        ui.onNodeWithContentDescription("3 件の返信（スレッドを開く）")
+            .performTouchInput { longClick(percentOffset(0.95f, 0.5f)) }
+        ui.onNodeWithText("スレッドを開く").assertIsDisplayed()
+        ui.runOnIdle { assertEquals(emptyList<AndroidUiAction.OpenThread>(), actions.filterIsInstance<AndroidUiAction.OpenThread>()) }
+        ui.onNodeWithText("スレッドを開く").performClick()
+        ui.runOnIdle { assertEquals(listOf(AndroidUiAction.OpenThread("m1")), actions.filterIsInstance<AndroidUiAction.OpenThread>()) }
+    }
+
+    @Test
     fun conversationShowsWhoIsTypingAndSensitiveAttachments() {
         val actions = mutableListOf<AndroidUiAction>()
         var dark by mutableStateOf(false)
