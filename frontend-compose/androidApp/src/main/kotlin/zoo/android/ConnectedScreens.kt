@@ -1060,7 +1060,7 @@ internal fun ConnectedScreens(
         canTranslate = canTranslate)
     val canCallConversation = channel != null && navigation.conversation == null && !channel.present("archive_at") &&
         env.online && call == null && !encrypted && (!channel.isDmChannel() || member)
-    val channelList = AndroidScreen.Channels(
+    fun channelList() = AndroidScreen.Channels(
         channelSections, moreThreads = state.joinedThreads.hasMore,
         threadsFailed = state.joinedThreads.error, threadsLoading = state.joinedThreads.loading,
         themeTopics = themeTopics, unreadReady = unreadReady, threadsLoaded = state.joinedThreads.loaded,
@@ -1083,7 +1083,7 @@ internal fun ConnectedScreens(
             "/settings" -> state.category(settingsParent(overlay), env, fullScreenAllowed) ?: AndroidScreen.Settings(state.settingsIndex(env))
             "/home" -> homeScreen().takeIf { env.homeVisible }
             "/search" -> state.searchScreen(usersById, channels, memberships)
-            "/" -> channelList
+            "/" -> channelList()
             else -> null
         }
     }
@@ -1310,7 +1310,7 @@ internal fun ConnectedScreens(
         channelId != null && channelsLoading -> AndroidScreen.OpeningConversation(
             "channel:$channelId", session.t("common.loading"), env.online,
             loadingDetail = session.t("threads.loadingDetails.channel"))
-        else -> channelList
+        else -> channelList()
     }
     val historySend = when (screen) {
         is AndroidScreen.Conversation -> screen.input.lastSend
@@ -1336,10 +1336,12 @@ internal fun ConnectedScreens(
         androidx.compose.ui.platform.LocalConfiguration.current.screenWidthDp.dp >= ListDetailWindowWidth
     val listBeside = wideWindow && (screen is AndroidScreen.Conversation || screen is AndroidScreen.Thread ||
         screen is AndroidScreen.OpeningConversation)
-    val sidebar = if (listBeside || (wideWindow && screen is AndroidScreen.Channels)) channelList.copy(
-        selected = currentThread ?: channelId,
-        openChannelId = channelId.takeIf { listBeside },
-    ) else null
+    val sidebar = if (listBeside || (wideWindow && screen is AndroidScreen.Channels)) {
+        (screen as? AndroidScreen.Channels ?: channelList()).copy(
+            selected = currentThread ?: channelId,
+            openChannelId = channelId.takeIf { listBeside },
+        )
+    } else null
     // 全画面の PDF・HTML が会話や一覧を覆っている間は、裏の画面のための取得（参加中のスレッド・入力中）を止め、閉じたら再開する。
     val documentCovering = state.documentPreview != null
     // 参加中のスレッド。チャンネル一覧を表示している間だけ、開いたときと 60 秒ごとに取り直す（iOS と同じ）。
