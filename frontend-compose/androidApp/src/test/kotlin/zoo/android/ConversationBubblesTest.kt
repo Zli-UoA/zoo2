@@ -61,6 +61,7 @@ class ConversationBubblesTest {
                 // FCM omits privacy flags, even when the last synchronized channel was public.
                 assertEquals("Zoo", shortcut.shortLabel)
                 assertEquals(target.id, shortcut.id)
+                assertFalse("works.zli.zoo.category.CONVERSATION" in shortcut.categories.orEmpty())
                 assertEquals(shortcut.id, notice.shortcutId)
                 assertEquals(shortcut.locusId, notice.locusId)
                 val bubble = assertNotNull(notice.bubbleMetadata)
@@ -72,6 +73,66 @@ class ConversationBubblesTest {
             } else assertTrue(shortcuts.isEmpty())
             manager.cancelAll()
         }
+    }
+
+    @Test fun openingWithoutANotificationPublishesOneShortcutAndHidesSensitiveChanges() {
+        val channel = UUID.randomUUID().toString()
+        val account = ShareAccount("https://zoo.test", user)
+        val members = listOf(obj("channel_id" to channel, "user_id" to user))
+        fun open(vararg fields: Pair<String, Any?>) {
+            val row = obj("id" to channel, "channel_name" to "general", *fields)
+            store.syncConversations(binding, joinedConversations(listOf(row), members, user))
+            context.recordConversation(account, row, "general", hidden = false)
+        }
+        open()
+        assertEquals("general", shortcuts.single().shortLabel)
+        assertContains(shortcuts.single().categories.orEmpty(), "works.zli.zoo.category.CONVERSATION")
+        assertEquals(ConversationTarget(binding, channel).id, shortcuts.single().id)
+        assertEquals(0, shortcuts.single().rank)
+        open("is_nsfw" to true)
+        assertEquals("Zoo", shortcuts.single().shortLabel)
+        assertFalse("works.zli.zoo.category.CONVERSATION" in shortcuts.single().categories.orEmpty())
+        open("encrypted" to true)
+        assertEquals("Zoo", shortcuts.single().shortLabel)
+        open("deleted_at" to "2026-12-01")
+        assertTrue(shortcuts.isEmpty())
+    }
+
+    @Test fun aGroupNotificationKeepsTheMemberNamesFromTheConversationList() {
+        val target = send("dm:group:friends")
+        val users = listOf(obj("id" to "b", "user_name" to "Bob"), obj("id" to "a", "display_name" to "Alice"))
+        val members = listOf(user, "b", "a").map { obj("channel_id" to target.channel, "user_id" to it) }
+        val title = groupShortcutTitle(target.channel, user, "en", users, members)
+        Notification.Builder(context, "zoo.channel").conversation(context, binding, obj("channel_id" to target.channel),
+            null, hidden = false, groupTitle = title)
+        assertEquals("Alice, Bob", shortcuts.single().shortLabel)
+        assertContains(shortcuts.single().categories.orEmpty(), "works.zli.zoo.category.CONVERSATION")
+        store.syncConversations(binding, mapOf(target.channel to ConversationKind.Group), emptySet())
+        assertFalse("works.zli.zoo.category.CONVERSATION" in shortcuts.single().categories.orEmpty())
+    }
+
+    @Test fun archivingKeepsTheUnreadBubbleButRemovesDirectShare() {
+        val target = send("general")
+        val channels = listOf(obj("id" to target.channel, "channel_name" to "general", "archive_at" to "2026-12-01"))
+        val members = listOf(obj("channel_id" to target.channel, "user_id" to user))
+        val joined = joinedConversations(channels, members, user)
+        store.syncConversations(binding, joined, writableConversations(channels, joined, user, true))
+        assertFalse(store.canShare(target))
+        assertEquals(target, ConversationTarget.from(context, target.intent(context)))
+        assertNotNull(manager.activeNotifications.single().notification.bubbleMetadata)
+    }
+
+    @Test fun managersOnlyRemovesTheShareCategoryButKeepsTheBubble() {
+        val target = send("announcements")
+        val channel = obj("id" to target.channel, "posting_policy" to "managers", "created_user_id" to "owner")
+        assertTrue(channel.allowsPosting("owner", false))
+        assertTrue(channel.allowsPosting(user, true))
+        val writable = setOf(target.channel).filterTo(mutableSetOf()) { channel.allowsPosting(user, false) }
+        store.syncConversations(binding, mapOf(target.channel to ConversationKind.Channel), writable)
+        assertFalse(store.canShare(target))
+        assertFalse("works.zli.zoo.category.CONVERSATION" in shortcuts.single().categories.orEmpty())
+        assertEquals(target, ConversationTarget.from(context, target.intent(context)))
+        assertNotNull(manager.activeNotifications.single().notification.bubbleMetadata)
     }
 
     @Test fun sensitiveConversationsUseNeutralShortcutsAndRevocationInvalidatesOldLaunches() {

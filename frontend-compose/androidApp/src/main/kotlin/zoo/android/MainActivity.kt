@@ -43,17 +43,26 @@ import zoo.android.update.UpdateScheduler
 private class UnbackedKeysPrompt(val count: Int, val answer: CompletableDeferred<Boolean>)
 
 internal class ViewIntentHistory {
+    private var shareConsumed = false
     private var consumedViewUrl: String? = null
 
     // Only Activity restoration can replay a consumed link. A new Intent always starts fresh.
     fun receive(intent: Intent, savedState: Bundle? = null): Boolean {
+        if (savedState != null) shareConsumed = savedState.getBoolean("shareConsumed")
         consumedViewUrl = savedState?.getString("consumedViewUrl")
+        if (intent.action == Intent.ACTION_SEND || intent.action == Intent.ACTION_SEND_MULTIPLE) {
+            if (savedState == null) shareConsumed = false
+            return !shareConsumed
+        }
         return intent.action != Intent.ACTION_VIEW || consumedViewUrl == null || consumedViewUrl != intent.dataString
     }
 
     fun save(outState: Bundle) {
+        outState.putBoolean("shareConsumed", shareConsumed)
         outState.putString("consumedViewUrl", consumedViewUrl)
     }
+
+    fun consumeShare() { shareConsumed = true }
 
     fun consume(intent: Intent) {
         consumedViewUrl = intent.dataString
@@ -81,7 +90,8 @@ class MainActivity : ConversationHostActivity() {
     }
 
     private var notificationSettingsVersion by mutableIntStateOf(0)
-    private var shared by mutableStateOf<IncomingShare?>(null)
+    internal var shared by mutableStateOf<IncomingShare?>(null)
+        private set
     private val viewIntents = ViewIntentHistory()
     private var launchIntent by mutableStateOf<Intent?>(null)
 
@@ -194,7 +204,8 @@ class MainActivity : ConversationHostActivity() {
         }
     }
 
-    private fun finishShare() {
+    internal fun finishShare() {
+        viewIntents.consumeShare()
         shared = null
         if (intent.action == Intent.ACTION_SEND || intent.action == Intent.ACTION_SEND_MULTIPLE) {
             setIntent(Intent(Intent.ACTION_MAIN))
@@ -205,7 +216,14 @@ class MainActivity : ConversationHostActivity() {
         if (intent.action == Intent.ACTION_SEND || intent.action == Intent.ACTION_SEND_MULTIPLE) {
             shared = incomingShare(intent)
             if (shared == null) android.widget.Toast.makeText(this, appText("android.share.openFailed"), android.widget.Toast.LENGTH_SHORT).show()
-        } else launchIntent = intent
+        } else {
+            if (shared?.waitingForDirect == true && (intent.action == Intent.ACTION_VIEW ||
+                    intent.action == AndroidPushRegistration.OPEN_ACTION || intent.action == "zoo.notification.OPEN")) {
+                shared?.cancelDirect()
+                finishShare()
+            }
+            launchIntent = intent
+        }
     }
 
     // 認証が終わるまで保留し、別サーバーのリンクは一度だけ外部ブラウザーに渡す。
@@ -302,14 +320,14 @@ class MainActivity : ConversationHostActivity() {
             startupAccount?.let { readSavedDraft(this@MainActivity, it, channelId) }.orEmpty()
         fun startupDraft(channelId: String): InputState =
             startupChannelDrafts[channelId] ?: InputState(text = savedStartupDraft(channelId))
-        fun updateStartupDraft(update: (InputState) -> InputState) {
-            if (startupChannelId != null) {
-                val previous = startupDraft(startupChannelId)
+        fun updateStartupDraft(channelId: String? = startupChannelId, update: (InputState) -> InputState) {
+            if (channelId != null) {
+                val previous = startupDraft(channelId)
                 val draft = update(previous)
-                startupRecoveredSends.edited(startupChannelId, previous.text, draft.text)
+                startupRecoveredSends.edited(channelId, previous.text, draft.text)
                 // 保存した下書きを空にした・送ったときは、空の編集として残す（接続後に保存値を消す）。
-                if (draft.text.isEmpty() && savedStartupDraft(startupChannelId).isEmpty()) startupChannelDrafts.remove(startupChannelId)
-                else startupChannelDrafts[startupChannelId] = draft
+                if (draft.text.isEmpty() && savedStartupDraft(channelId).isEmpty()) startupChannelDrafts.remove(channelId)
+                else startupChannelDrafts[channelId] = draft
             } else if (startupPage == TopPage.Bubble) startupBubbleDraft = update(startupBubbleDraft)
         }
         var restoredImages by remember { mutableStateOf<DecodedImageCache?>(null) }
@@ -317,14 +335,21 @@ class MainActivity : ConversationHostActivity() {
         var pendingDestination by remember { mutableStateOf<PendingShareDestination?>(null) }
         val incoming = shared
         val current = active
-        val shareReceivedWithoutSession = remember(incoming) { incoming != null && current == null }
-        val cachedAccount = startupAccount.takeIf { restoring || current != null }
+        val offlinePicker = current == null && !restoring && restoreOnReconnect && canRestore &&
+            incoming?.offlineText == true
+        val cachedAccount = startupAccount.takeIf { restoring || current != null || offlinePicker }
         val shareAccount = current?.let { ShareAccount(it.session.config.apiBaseUrl, it.session.config.userId) }
             ?: cachedAccount
+        val sameShareLogin = remember(incoming, current, shareAccount) {
+            incoming != null && shareAccount != null && incoming.sameLogin(this@MainActivity, shareAccount)
+        }
         val shareList = remember(incoming, shareAccount) { ShareDestinationListState() }
-        val cachedDestinations = if (shareReceivedWithoutSession && cachedAccount != null && cachedAccount == shareAccount) {
-            val sections by produceState(emptyList<ChannelSection>(), cachedAccount, language) {
-                value = withContext(Dispatchers.IO) { cachedShareDestinations(cachedAccount, language) }
+        val showOfflinePicker = offlinePicker && sameShareLogin
+        val shareListSource = startupChannels?.saved
+        val cachedDestinations = if (incoming != null && cachedAccount != null && cachedAccount == shareAccount &&
+            shareListSource != null && (current == null || !sameShareLogin)) {
+            val sections by produceState(emptyList<ChannelSection>(), shareListSource, cachedAccount, language) {
+                value = withContext(Dispatchers.IO) { cachedShareDestinations(cachedAccount, language, shareListSource) }
             }
             sections
         } else emptyList()
@@ -489,7 +514,8 @@ class MainActivity : ConversationHostActivity() {
                     navigation.reset(topPage(navigation.current.path).path())
                     homeScroll.clear()
                 }
-                if (active == null) pendingDestination = null
+                if (active == null && (!canRestore || !restoreOnReconnect || shared?.offlineText != true ||
+                    pendingDestination?.channelId == null)) pendingDestination = null
                 restoring = false
             }
         }
@@ -547,7 +573,27 @@ class MainActivity : ConversationHostActivity() {
             LocalEmbedPolicy provides rememberEmbedPolicy(current?.session?.previews?.embedPolicy, startupAccount?.server),
         ) {
         if (current == null) {
-            if (restoring && incoming != null) {
+            if (showOfflinePicker && incoming != null && cachedAccount != null && cachedDestinations.isNotEmpty()) {
+                val selected = pendingDestination?.takeIf { it.share === incoming }
+                LaunchedEffect(selected, cachedDestinations) {
+                    val channelId = selected?.channelId ?: return@LaunchedEffect
+                    val channels = startupChannels ?: return@LaunchedEffect
+                    val channel = channels.saved.channels.firstOrNull { it.text("id") == channelId } ?: return@LaunchedEffect
+                    val append = withContext(Dispatchers.IO) { channels.cache.prepareOfflineShare(channel, incoming) }
+                    if (pendingDestination !== selected) return@LaunchedEffect
+                    pendingDestination = null
+                    if (shared !== incoming || selected.account != cachedAccount || channels !== startupChannels ||
+                        !incoming.sameLogin(this@MainActivity, cachedAccount) ||
+                        cachedDestinations.none { section -> section.channels.any { it.id == channelId } }) return@LaunchedEffect
+                    updateStartupDraft(channelId) { old ->
+                        val text = append(old.text)
+                        old.copy(text = text, selection = androidx.compose.ui.text.TextRange(text.length))
+                    }
+                    navigation.navigate("/channels/${channelId.encodeURLParameter()}")
+                    finishShare()
+                }
+            }
+            if ((restoring || showOfflinePicker) && incoming != null && incoming.target == null) {
                 key(incoming) {
                     // ログインの復元中は Session がないので、表示言語の辞書を直接渡す。
                     CompositionLocalProvider(LocalAndroidTranslation provides { key, args -> this@MainActivity.appText(key, *args) }) {
@@ -563,6 +609,7 @@ class MainActivity : ConversationHostActivity() {
                             allowCancelWhileBusy = true,
                             state = shareList,
                             allowSelection = cachedAccount != null,
+                            channelsOnly = showOfflinePicker,
                         ) { channelId ->
                             if (cachedAccount != null && shared === incoming && pendingDestination?.share !== incoming) {
                                 pendingDestination = PendingShareDestination(incoming, cachedAccount, channelId)
@@ -692,7 +739,7 @@ class MainActivity : ConversationHostActivity() {
                 homeScroll = homeScroll,
                 incoming = incoming,
                 shareList = shareList,
-                shareReceivedWithoutSession = shareReceivedWithoutSession,
+                shareReceivedWithoutSession = !sameShareLogin,
                 cachedShareDestinations = cachedDestinations,
                 pendingDestination = pendingDestination?.takeIf { it.share === incoming },
                 consumeDestination = {

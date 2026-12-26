@@ -133,10 +133,12 @@ internal class AndroidNotifications(
             launch { observeSensitiveChannels() }
             if (Build.VERSION.SDK_INT >= 30 && binding != null) launch {
                 combine(app.repo.channels.synchronizedRows, app.repo.members.synchronizedRows) { channels, members ->
-                    if (channels == null || members == null) null else joinedConversations(channels, members, app.config.userId)
-                }.collect { joined ->
-                    if (joined == null) return@collect
-                    val changed = store.syncConversations(binding, joined)
+                    if (channels == null || members == null) return@combine null
+                    val joined = joinedConversations(channels, members, app.config.userId)
+                    joined to writableConversations(channels, joined, app.config.userId, app.config.isAdmin)
+                }.collect { snapshot ->
+                    val (joined, writable) = snapshot ?: return@collect
+                    val changed = store.syncConversations(binding, joined, writable)
                     val affected = shown.values.filter { it.text("channel_id") in changed }
                     for (row in affected.sortedByDescending { timestampMillis(it.text("created_at")) }) {
                         if (row.text("channel_id") in joined) post(row, refreshSummary = false)
@@ -427,9 +429,12 @@ internal class AndroidNotifications(
                 }
             }
             if (conversation != null && kind != "reaction") {
-                val hidden = sensitive || app.isEncryptedChannel(row.text("channel_id")) ||
+                val hidden = sensitive || app.hideConversation(row.text("channel_id"), app.currentEncryptionRecords) ||
                     row.nested("display_data").nested("channel").flag("encrypted")
-                builder.conversation(context, binding, row, avatar, hidden)
+                val groupTitle = if (!hidden && conversation == ConversationKind.Group) {
+                    app.groupShortcutTitle(row.text("channel_id"))
+                } else null
+                builder.conversation(context, binding, row, avatar, hidden, groupTitle = groupTitle)
             }
             try {
                 val child = builder.build().withUnread(context, current, newPost, token)

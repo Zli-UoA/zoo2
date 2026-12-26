@@ -71,6 +71,12 @@ internal fun readSavedDraft(context: android.content.Context, account: ShareAcco
     accountInputPreferences(context, accountCacheDirectory(context, account.server, account.userId))
         .getString("draft:$key", "").orEmpty()
 
+internal fun android.content.SharedPreferences.Editor.replaceDraft(key: String, text: String) {
+    if (text.isEmpty()) remove("draft:$key") else putString("draft:$key", text)
+    remove(RecoveredSendPrefix + key)
+    apply()
+}
+
 /** 同じアカウントの、入力欄に戻した送信の記録（ログイン前の起動画面から読む）。 */
 internal fun readSavedRecoveredSend(context: android.content.Context, account: ShareAccount, key: String): RecoveredSend? =
     accountInputPreferences(context, accountCacheDirectory(context, account.server, account.userId))
@@ -266,10 +272,7 @@ internal class AndroidPlatform(
      */
     fun writeDraft(key: String, text: String) {
         draftChanged(key)
-        editInput().apply {
-            if (text.isEmpty()) remove("draft:$key") else putString("draft:$key", text)
-            remove(RecoveredSendPrefix + key)
-        }.apply()
+        editInput().replaceDraft(key, text)
     }
 
     /** チャンネル本体と、その配下の全スレッドの下書き（キーは `channel` または `channel:thread`）。保存値を 1 回だけ走査する。 */

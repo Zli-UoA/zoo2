@@ -31,17 +31,67 @@ class IncomingShareTest {
             if (uri == readable || uri == second) PackageManager.PERMISSION_GRANTED else PackageManager.PERMISSION_DENIED
     }
 
+    @Test @Config(sdk = [35])
+    fun showingTheDraftClosesZapAndPreventsUnreadHistoryFromReopening() {
+        val zap = ZapPresentation().apply { open() }
+        val unread = UnreadVisit().apply { id = "visit"; pending = true }
+        unread.showSharedDraft(zap)
+        assertFalse(zap.visible)
+        assertNull(unread.id)
+        assertFalse(unread.pending)
+    }
+
+    @Test @Config(sdk = [35])
+    fun homeAcceptsTextAndPhotosButNotAPdfInAMixedShare() {
+        val share = Intent(Intent.ACTION_SEND_MULTIPLE).setType("*/*")
+            .putParcelableArrayListExtra(Intent.EXTRA_STREAM, arrayListOf(readable, second))
+        val incoming = assertNotNull(recipient.incomingShare(share))
+        assertFalse(incoming.canShareToHome { if (it == second) "application/pdf" else "image/png" })
+        assertTrue(incoming.canShareToHome { "image/jpeg" })
+        assertTrue(IncomingShare("本文", emptyList()).canShareToHome { null })
+    }
+
     @Test fun acceptsTextAndKeepsClipOrderWithoutRepeatingImages() {
         val text = Intent(Intent.ACTION_SEND).putExtra(Intent.EXTRA_TEXT, "集合は北口です")
         val incoming = assertNotNull(recipient.incomingShare(text))
         assertEquals("集合は北口です", incoming.text)
-        assertTrue(incoming.images.isEmpty())
+        assertTrue(incoming.files.isEmpty())
         val clip = ClipData.newRawUri("写真", second).apply {
             addItem(ClipData.Item(readable))
             addItem(ClipData.Item(second))
         }
         val intent = Intent(Intent.ACTION_SEND_MULTIPLE).apply { clipData = clip }
-        assertEquals(listOf(second, readable), recipient.incomingShare(intent)?.images)
+        assertEquals(listOf(second, readable), recipient.incomingShare(intent)?.files)
+    }
+
+    @Test @Config(sdk = [35])
+    fun directShareRequiresTheCurrentLoginAndJoinedChannelButKeepsThePayloadOnFallback() {
+        val account = ShareAccount("https://zoo.test", "me")
+        val store = PushBinding(app)
+        val binding = store.bind(account.server, account.userId)
+        val target = ConversationTarget(binding, java.util.UUID.randomUUID().toString())
+        store.syncConversations(binding, mapOf(target.channel to ConversationKind.Direct))
+        val intent = Intent(Intent.ACTION_SEND_MULTIPLE).setType("*/*")
+            .putParcelableArrayListExtra(Intent.EXTRA_STREAM, arrayListOf(second, readable))
+            .putExtra(Intent.EXTRA_SHORTCUT_ID, target.id)
+        val share = assertNotNull(recipient.incomingShare(intent))
+        assertEquals(target, share.target)
+        assertEquals(listOf(second, readable), share.files)
+        assertTrue(target.available(app, account))
+        assertFalse(target.available(app, account.copy(server = "https://other.test")))
+        val text = Intent(Intent.ACTION_SEND).putExtra(Intent.EXTRA_TEXT, "共有")
+        fun receive(id: String) = assertNotNull(recipient.incomingShare(text.putExtra(Intent.EXTRA_SHORTCUT_ID, id)))
+        assertEquals(target, receive(target.id).target)
+        assertNull(receive(target.id + ":extra").target)
+        store.syncConversations(binding, emptyMap())
+        assertNull(receive(target.id).target)
+        val next = store.bind(account.server, "other")
+        store.syncConversations(next, mapOf(target.channel to ConversationKind.Direct))
+        assertFalse(target.available(app, account))
+        assertNull(receive(target.id).target)
+        store.forgetAll()
+        assertNull(receive(ConversationTarget(next, target.channel).id).target)
+        assertEquals("共有", receive(target.id).text)
     }
 
     @Test fun refusesUnreadableAndPrivateContent() {
@@ -49,6 +99,41 @@ class IncomingShareTest {
             Uri.parse("content://${app.packageName}.files/private"))) {
             assertNull(recipient.incomingShare(Intent(Intent.ACTION_SEND).putExtra(Intent.EXTRA_STREAM, uri)))
         }
+    }
+
+    @Test fun offlineShareRestoresTheMergedDraftOnceInTheSameAccount() {
+        val account = ShareAccount("https://zoo.example", "me")
+        val directory = accountCacheDirectory(app, account.server, account.userId)
+        val input = accountInputPreferences(app, directory)
+        input.edit().putString("draft:room", "書きかけ").putString("recovered-send:room", "old").apply()
+        val channel = obj("id" to "room", "channel_name" to "開発")
+        val share = IncomingShare("共有本文", emptyList())
+        val append = AndroidChannelCache(app, account).prepareOfflineShare(channel, share)
+        val draft = append(readSavedDraft(app, account, "room"))
+        assertEquals("書きかけ\n共有本文", draft)
+        assertEquals(draft, readSavedDraft(app, account, "room"))
+        assertFalse(input.contains("recovered-send:room"))
+        assertEquals("", readSavedDraft(app, account.copy(userId = "other"), "room"))
+    }
+
+    @Test fun offlineShareKeepsDmAndEncryptedDraftsOnlyInMemory() {
+        val account = ShareAccount("https://zoo.example", "me")
+        val directory = accountCacheDirectory(app, account.server, account.userId)
+        val history = AccountCache(app.noBackupFilesDir.resolve("e2ee-channel-history").resolve(directory.name))
+        val key = zoo.encryptedChannelHistoryKey(zoo.Config(account.server, "/api/shapes", account.userId, false))
+        history.write(key, """["former"]""")
+        fun checkPrivate(channel: zoo.Row) {
+            val share = IncomingShare("共有本文", emptyList())
+            val append = AndroidChannelCache(app, account).prepareOfflineShare(channel, share)
+            assertEquals("共有本文", append(""))
+            assertEquals("", readSavedDraft(app, account, channel.text("id")))
+        }
+        checkPrivate(obj("id" to "dm", "is_dm" to true))
+        checkPrivate(obj("id" to "group", "channel_name" to "dm:group:abc"))
+        checkPrivate(obj("id" to "secret", "encrypted" to true))
+        checkPrivate(obj("id" to "former", "encrypted" to false))
+        history.write(key, "invalid")
+        checkPrivate(obj("id" to "unknown"))
     }
 
     @Test fun readsShareDestinationsOnlyFromTheSavedAccountCache() {

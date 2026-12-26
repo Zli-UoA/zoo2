@@ -12,6 +12,7 @@ import kotlin.test.assertEquals
 import kotlin.test.assertNotNull
 import kotlin.test.assertNull
 import kotlinx.coroutines.awaitCancellation
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.test.runTest
 import org.junit.runner.RunWith
 import org.robolectric.Robolectric
@@ -27,6 +28,48 @@ import zoo.android.phone.AndroidPhoneHost
 class MainActivityAppLinkTest {
     private val server = "https://zoo.example"
     private fun view(url: String) = Intent(Intent.ACTION_VIEW, Uri.parse(url))
+
+    @Test fun newerNavigationCancelsTheWaitingDirectShare() = runTest {
+        val controller = Robolectric.buildActivity(MainActivity::class.java).create()
+        val activity = controller.get()
+        val store = PushBinding(activity)
+        val binding = store.bind(server, "me")
+        val target = ConversationTarget(binding, java.util.UUID.randomUUID().toString())
+        store.syncConversations(binding, mapOf(target.channel to ConversationKind.Channel))
+        for (next in listOf(view("$server/home/posts/42"), Intent("zoo.notification.OPEN"), Intent(AndroidPushRegistration.OPEN_ACTION))) {
+            controller.newIntent(Intent(Intent.ACTION_SEND).putExtra(Intent.EXTRA_TEXT, "共有")
+                .putExtra(Intent.EXTRA_SHORTCUT_ID, target.id))
+            val share = assertNotNull(activity.shared)
+            val waiting = launch(start = kotlinx.coroutines.CoroutineStart.UNDISPATCHED) {
+                share.openDirect { awaitCancellation() }
+            }
+            controller.newIntent(next)
+            assertNull(activity.shared)
+            kotlin.test.assertTrue(waiting.isCancelled)
+
+            controller.newIntent(Intent(Intent.ACTION_SEND).putExtra(Intent.EXTRA_TEXT, "選び直す")
+                .putExtra(Intent.EXTRA_SHORTCUT_ID, target.id))
+            val retry = assertNotNull(activity.shared)
+            retry.openDirect { /* Verification ended without consuming the share. */ }
+            controller.newIntent(next)
+            assertEquals(retry, activity.shared)
+        }
+        controller.destroy()
+    }
+
+    @Test fun restorationSkipsConsumedSharesButAcceptsANewShareWithTheSameText() {
+        val send = Intent(Intent.ACTION_SEND).putExtra(Intent.EXTRA_TEXT, "共有")
+        val first = Robolectric.buildActivity(MainActivity::class.java, Intent(send)).create()
+        assertNotNull(first.get().shared)
+        first.get().finishShare()
+        val saved = android.os.Bundle()
+        first.saveInstanceState(saved).destroy()
+        val restored = Robolectric.buildActivity(MainActivity::class.java, Intent(send)).create(saved)
+        assertNull(restored.get().shared)
+        restored.newIntent(Intent(send))
+        assertEquals("共有", restored.get().shared?.text)
+        restored.destroy()
+    }
 
     @Test
     fun coldStartWaitsForLoginAndNewIntentOpensReplyOverThePreviousPost() = runTest {

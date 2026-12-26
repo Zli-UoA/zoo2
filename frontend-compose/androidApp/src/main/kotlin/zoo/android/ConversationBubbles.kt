@@ -25,14 +25,24 @@ internal enum class ConversationKind { Direct, Group, Channel, Hidden }
 
 internal fun joinedConversations(channels: List<Row>, members: List<Row>, user: String): Map<String, ConversationKind> {
     val joined = members.filter { it.text("user_id") == user }.mapTo(hashSetOf()) { it.text("channel_id") }
-    return channels.filter { it.text("id") in joined }.associate { channel ->
-        val name = channel.text("channel_name")
-        channel.text("id") to when {
-            channel.flag("is_nsfw") || channel.flag("encrypted") || name.startsWith("edm:") -> ConversationKind.Hidden
-            name.startsWith("dm:group:", ignoreCase = true) -> ConversationKind.Group
-            channel.isDmChannel() -> ConversationKind.Direct
-            else -> ConversationKind.Channel
-        }
+    return channels.filter {
+        it.text("id") in joined && !it.present("deleted_at")
+    }.associate { it.text("id") to it.conversationKind() }
+}
+
+internal fun writableConversations(
+    channels: List<Row>, joined: Map<String, ConversationKind>, user: String, isAdmin: Boolean,
+): Set<String> = channels.filter {
+    it.text("id") in joined && joined[it.text("id")] != ConversationKind.Hidden && !it.present("archive_at") && it.allowsPosting(user, isAdmin)
+}.mapTo(mutableSetOf()) { it.text("id") }
+
+private fun Row.conversationKind(): ConversationKind {
+    val name = text("channel_name")
+    return when {
+        flag("is_nsfw") || flag("encrypted") || name.startsWith("edm:") -> ConversationKind.Hidden
+        name.startsWith("dm:group:", ignoreCase = true) -> ConversationKind.Group
+        isDmChannel() -> ConversationKind.Direct
+        else -> ConversationKind.Channel
     }
 }
 
@@ -67,34 +77,98 @@ private fun Context.adaptiveIcon(avatar: Bitmap?): IconCompat {
     return IconCompat.createWithAdaptiveBitmap(bitmap)
 }
 
+private const val SHARE_CATEGORY = "works.zli.zoo.category.CONVERSATION"
+
+private fun conversationCategories(writable: Boolean, label: CharSequence?) =
+    setOf(if (writable && !label.isNullOrBlank() && label.toString() != "Zoo") SHARE_CATEGORY else "works.zli.zoo.category.BUBBLE")
+
+// Updating only categories preserves the bubble, its launch intent and any synchronized avatar.
+internal fun updateShareCategories(context: Context, binding: String, changed: Set<String>, writable: Set<String>) {
+    if (Build.VERSION.SDK_INT < 30 || changed.isEmpty()) return
+    val manager = context.getSystemService(ShortcutManager::class.java)
+    val byId = changed.associateBy { ConversationTarget(binding, it).id }
+    val flags = ShortcutManager.FLAG_MATCH_DYNAMIC or ShortcutManager.FLAG_MATCH_CACHED or ShortcutManager.FLAG_MATCH_PINNED
+    val updates = manager.getShortcuts(flags).mapNotNull { shortcut ->
+        val channel = byId[shortcut.id] ?: return@mapNotNull null
+        android.content.pm.ShortcutInfo.Builder(context, shortcut.id)
+            .setCategories(conversationCategories(channel in writable, shortcut.shortLabel)).build()
+    }
+    if (updates.isNotEmpty() && !runCatching { manager.updateShortcuts(updates) }.getOrDefault(false)) {
+        // If Android throttles updates, drop revoked dynamic targets while keeping long-lived bubbles.
+        val revoked = updates.map { it.id }.filter { byId[it] !in writable }
+        if (revoked.isNotEmpty()) manager.removeDynamicShortcuts(revoked)
+    }
+}
+
+@RequiresApi(30)
+private fun Context.conversationShortcut(target: ConversationTarget, intent: Intent, label: String, icon: IconCompat) =
+    ShortcutInfoCompat.Builder(this, target.id)
+        .setShortLabel(label).setIcon(icon).setIntent(intent)
+        .setPerson(Person.Builder().setName(label).setKey(target.id).setIcon(icon).build())
+        .setCategories(conversationCategories(PushBinding(this).canShare(target), label)).setRank(0)
+        .setLongLived(true).setLocusId(LocusIdCompat(target.id)).build()
+
+internal fun groupShortcutTitle(
+    channel: String, user: String, locale: String, users: List<Row>, members: List<Row>,
+): String = dmDisplay("dm:group:$channel", user, users.associateBy { it.text("id") }, locale, { "Zoo" }) {
+    members.filter { it.text("channel_id") == channel }.map { it.text("user_id") }
+}.title
+
+internal fun Session.groupShortcutTitle(channel: String): String =
+    groupShortcutTitle(channel, config.userId, env.locale, repo.users.rows.value, repo.members.channelListRows.value)
+
+internal fun Session.hideConversation(channelId: String, records: EncryptionRecords): Boolean =
+    records != EncryptionRecords.Loaded || isEncryptedChannel(channelId)
+
+/** Include conversations opened without receiving a notification. Keep a synchronized DM avatar. */
+internal fun Context.recordConversation(account: ShareAccount, channel: Row, title: String, hidden: Boolean) {
+    if (Build.VERSION.SDK_INT < 30) return
+    synchronized(PushBinding.lock) {
+        val store = PushBinding(this)
+        val binding = store.identity().takeIf { it.server == account.server && it.user == account.userId }?.binding ?: return
+        val target = ConversationTarget(binding, channel.text("id"))
+        val kind = store.conversation(target) ?: return
+        if (kind != channel.conversationKind()) return
+        val label = if (hidden || kind == ConversationKind.Hidden) "Zoo" else title.ifBlank { "Zoo" }.take(120)
+        runCatching {
+            val current = getSystemService(ShortcutManager::class.java).dynamicShortcuts.find { it.id == target.id }
+            if (!hidden && current != null && current.isEnabled && current.shortLabel == label && current.categories == conversationCategories(store.canShare(target), label)) {
+                ShortcutManagerCompat.reportShortcutUsed(this, target.id)
+            } else {
+                val shortcut = conversationShortcut(target, target.intent(this), label, adaptiveIcon(null))
+                ShortcutManagerCompat.pushDynamicShortcut(this, shortcut)
+            }
+        }
+    }
+}
+
 /** Called inside PushBinding.lock, including delayed avatar updates. */
 internal fun Notification.Builder.conversation(
     context: Context, binding: String?, row: Row, avatar: Bitmap?, hidden: Boolean, fromPush: Boolean = false,
+    groupTitle: String? = null,
 ): Notification.Builder {
     if (Build.VERSION.SDK_INT < 30 || binding == null || row.text("notification_type") == "reaction") return this
     val target = ConversationTarget(binding, row.text("channel_id"))
     val kind = PushBinding(context).conversation(target) ?: return this
-    return attachConversation(context, target, target.intent(context), row, kind, avatar, hidden, fromPush)
+    return attachConversation(context, target, target.intent(context), row, kind, avatar, hidden, fromPush, groupTitle)
 }
 
 @RequiresApi(30)
 internal fun Notification.Builder.attachConversation(
     context: Context, target: ConversationTarget, intent: Intent, row: Row,
     kind: ConversationKind, avatar: Bitmap?, hidden: Boolean, fromPush: Boolean = false,
+    groupTitle: String? = null,
 ): Notification.Builder {
     val redact = fromPush || hidden || kind == ConversationKind.Hidden
     val label = when {
         redact -> "Zoo"
-        kind == ConversationKind.Group -> context.appText("dms.title")
+        kind == ConversationKind.Group -> groupTitle ?: "Zoo"
         kind == ConversationKind.Direct -> notificationActor(row)
         else -> conversationName(row) ?: "Zoo"
     }.take(120)
     val icon = context.adaptiveIcon(avatar.takeIf { !redact && kind == ConversationKind.Direct })
     val locus = LocusIdCompat(target.id)
-    val shortcut = ShortcutInfoCompat.Builder(context, target.id)
-        .setShortLabel(label).setIcon(icon).setIntent(intent)
-        .setPerson(Person.Builder().setName(label).setKey(target.id).setIcon(icon).build())
-        .setLongLived(true).setLocusId(locus).build()
+    val shortcut = context.conversationShortcut(target, intent, label, icon)
     // A launcher can refuse an update. Keep the ordinary notification usable in that case.
     // FCM cannot supply a trusted label. Keep the shortcut published by the last sync.
     val reuse = fromPush && !hidden && kind != ConversationKind.Hidden && runCatching {

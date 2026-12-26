@@ -1,6 +1,7 @@
 package zoo.android
 
 import android.app.Activity
+import android.content.Intent
 import androidx.compose.runtime.snapshots.Snapshot
 import androidx.compose.runtime.snapshots.SnapshotStateObserver
 import androidx.compose.ui.text.TextRange
@@ -263,6 +264,63 @@ class RestoredSendReconnectTest {
             assertEquals(EntryDelivery.Failed, failed.delivery)
             assertNull(failed.recoverDraft)
             assertFalse(commandId in platform.readPendingSends())
+        }
+    }
+
+    @Test fun newShareActivityCanSaveOfflineOnlyForTheLoginThatReceivedTheShare() = runTest {
+        val account = ShareAccount("https://zoo.test", "me")
+        val store = PushBinding(org.robolectric.RuntimeEnvironment.getApplication())
+        val send = Intent(Intent.ACTION_SEND).putExtra(Intent.EXTRA_TEXT, "オフライン")
+        val signedOut = Robolectric.buildActivity(MainActivity::class.java, Intent(send)).create()
+        val beforeLogin = assertNotNull(signedOut.get().shared)
+        signedOut.destroy()
+        store.bind(account.server, account.userId)
+        val window = Robolectric.buildActivity(MainActivity::class.java, Intent(send)).create()
+        try {
+            val share = assertNotNull(window.get().shared)
+            withState(recordingEngine(mutableListOf())) { platform, state ->
+                suspend fun select(incoming: IncomingShare) = state.receiveShare(incoming, "room",
+                    receivedWithoutSession = !incoming.sameLogin(window.get(), account))
+                assertNotNull(select(beforeLogin))
+                assertEquals("", platform.readDraft("room"))
+                assertNull(select(share))
+                assertEquals("オフライン", platform.readDraft("room"))
+                store.forgetAll()
+                store.bind(account.server, account.userId)
+                assertNotNull(select(share))
+                assertEquals("オフライン", platform.readDraft("room"))
+            }
+        } finally { window.destroy() }
+    }
+
+    @Test fun retryAfterDirectShareTimeoutRequiresCurrentMembership() = runTest {
+        val rooms = kotlinx.coroutines.flow.MutableStateFlow<List<Row>?>(listOf(room))
+        val members = kotlinx.coroutines.flow.MutableStateFlow<List<Row>?>(null)
+        val share = IncomingShare("共有", emptyList(), directRequested = true)
+        withState(recordingEngine(mutableListOf())) { _, state ->
+            assertNotNull(state.receiveShare(share, "room", { true }, rooms, members))
+            members.value = emptyList()
+            assertNotNull(state.receiveShare(share, "room", rooms = rooms, membership = members))
+            assertEquals("", state.draftText("room"))
+            members.value = listOf(obj("channel_id" to "room", "user_id" to "me"))
+            rooms.value = listOf(obj("id" to "room", "posting_policy" to "managers", "created_user_id" to "other"))
+            assertNotNull(state.receiveShare(share, "room", { true }, rooms, members))
+            assertEquals("", state.draftText("room"))
+            rooms.value = listOf(room)
+            assertNull(state.receiveShare(share, "room", rooms = rooms, membership = members))
+            assertEquals("共有", state.draftText("room"))
+        }
+    }
+
+    @Test fun revokedDirectShareDoesNotChangeTheDraftOrNavigate() = runTest {
+        withState(recordingEngine(mutableListOf())) { _, state ->
+            val share = IncomingShare("共有した本文", emptyList())
+            assertNotNull(state.receiveShare(share, "room", room) { false })
+            assertEquals("", state.draftText("room"))
+            assertNull(state.navigation.channelId)
+            assertNull(state.receiveShare(share, "room", room) { true })
+            assertEquals("共有した本文", state.draftText("room"))
+            assertEquals("room", state.navigation.channelId)
         }
     }
 

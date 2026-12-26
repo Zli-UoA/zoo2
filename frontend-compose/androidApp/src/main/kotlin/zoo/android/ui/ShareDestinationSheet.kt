@@ -41,7 +41,7 @@ internal fun ShareDestinationSheet(
     text: String, imageCount: Int, sections: List<ChannelSection>, colors: AndroidColors, busy: Boolean, error: String?,
     cancel: () -> Unit, preview: @Composable () -> Unit = {}, allowCancelWhileBusy: Boolean = false,
     state: ShareDestinationListState = remember { ShareDestinationListState() }, allowSelection: Boolean = true,
-    forwarding: Boolean = false,
+    forwarding: Boolean = false, allowHome: Boolean = true,
     select: (String?) -> Unit,
 ) {
     val query = state.query
@@ -52,7 +52,7 @@ internal fun ShareDestinationSheet(
     val scope = if (hasBothTypes) state.scope else ShareScope.All
     val homeLabel = androidLabel("home.navTitle", "ホーム")
     // 設定でホームを隠しているときは、共有先にホームを出さない。
-    val showHome = LocalHomeVisible.current && !forwarding && allowSelection && scope == ShareScope.All && homeLabel.contains(term, ignoreCase = true)
+    val showHome = allowHome && LocalHomeVisible.current && !forwarding && allowSelection && scope == ShareScope.All && homeLabel.contains(term, ignoreCase = true)
     val matches = remember(sections, term, scope) {
         sections.map { section -> section.copy(channels = section.channels.filter {
             (scope == ShareScope.All || it.direct == (scope == ShareScope.Direct)) &&
@@ -73,7 +73,7 @@ internal fun ShareDestinationSheet(
                     Column(Modifier.fillMaxWidth().padding(vertical = 12.dp)
                         .background(colors.inputSurface, RoundedCornerShape(12.dp)).padding(12.dp),
                         verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                        if (imageCount > 0 || forwarding) preview()
+                        preview()
                         if (text.isNotBlank()) Text(text, color = colors.foreground, fontSize = 15.sp, maxLines = 3, overflow = TextOverflow.Ellipsis)
                         if (imageCount > 0) Text(androidLabel("android.share.imageCount", "画像 $imageCount 件", "count" to imageCount.toString()), color = colors.secondary, fontSize = 12.sp)
                     }

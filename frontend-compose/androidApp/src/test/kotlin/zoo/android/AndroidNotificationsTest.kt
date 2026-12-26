@@ -91,6 +91,26 @@ class AndroidNotificationsTest {
             "channel" to obj("channel_name" to channel), "message" to obj("content" to "body-$id")),
     )
 
+    @Test @Config(sdk = [35])
+    fun openingAPlainRowCannotExposeAnEncryptedConversation() = runTest {
+        val channel = java.util.UUID.randomUUID().toString()
+        val row = obj("id" to channel, "channel_name" to "private", "encrypted" to false)
+        val fixture = Fixture(backgroundScope, channels = listOf(row))
+        try {
+            val context = fixture.activity
+            val store = PushBinding(context)
+            val account = ShareAccount("https://zoo.test", "me")
+            store.syncConversations(store.bind(account.server, "me"), mapOf(channel to ConversationKind.Channel))
+            fun open(records: EncryptionRecords): CharSequence? {
+                context.recordConversation(account, row, "private", fixture.app.hideConversation(channel, records))
+                return context.getSystemService(android.content.pm.ShortcutManager::class.java).dynamicShortcuts.single().shortLabel
+            }
+            assertEquals("Zoo", open(EncryptionRecords.Loading))
+            fixture.app.rememberEncryptedChannel(channel)
+            assertEquals("Zoo", open(EncryptionRecords.Loaded))
+        } finally { fixture.close() }
+    }
+
     private enum class RefreshOwner { Reply, Sync, Restore, Locked }
 
     @Test fun expiredRunningSessionPreservesUnsentPushReply() = checkExpiredReply(RefreshOwner.Reply)

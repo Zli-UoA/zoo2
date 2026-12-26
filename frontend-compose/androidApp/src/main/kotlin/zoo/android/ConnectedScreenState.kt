@@ -164,46 +164,65 @@ internal class ConnectedScreenState(
     /** 暗号化した添付として上げる下書き（[channelFiles] のキー）。 */
     private val encryptedFileKeys = mutableSetOf<String>()
 
-    suspend fun receiveShare(share: IncomingShare, channelId: String?, verifyDestination: Boolean): String? {
-        if (verifyDestination && channelId != null) {
-            val (channels, members) = withTimeoutOrNull(10_000) {
-                combine(app.repo.channels.synchronizedRows, app.repo.members.synchronizedRows, ::Pair)
-                    .first { (channels, members) -> channels != null && members != null }
-            } ?: return app.t("android.share.destinationUnverified")
-            val channel = channels.orEmpty().firstOrNull { it.text("id") == channelId }
-            if (channel == null || !shareChannelAvailable(channel, members.orEmpty(), app.config.userId)) {
-                return app.t("android.share.destinationUnavailable")
-            }
-            return receiveShare(share, channelId, channel)
+    suspend fun receiveShare(
+        share: IncomingShare, channelId: String?,
+        directValid: (() -> Boolean)? = null,
+        rooms: kotlinx.coroutines.flow.StateFlow<List<Row>?> = if (share.directRequested) app.repo.channels.connectionRows else app.repo.channels.synchronizedRows,
+        membership: kotlinx.coroutines.flow.StateFlow<List<Row>?> = if (share.directRequested) app.repo.members.connectionRows else app.repo.members.synchronizedRows,
+        receivedWithoutSession: Boolean = false,
+    ): String? {
+        // The signed-in picker already lists joined, writable channels, including offline drafts.
+        if (channelId == null || (!share.directRequested && !receivedWithoutSession)) {
+            return receiveShare(share, channelId, confirmed = null)
         }
-        return receiveShare(share, channelId, confirmed = null)
+        // A Direct Share shortcut can outlive the previous connection and its membership snapshot.
+        val (channels, members) = withTimeoutOrNull(10_000) {
+            combine(rooms, membership, ::Pair).first { (channels, members) -> channels != null && members != null }
+        } ?: return app.t("android.share.destinationUnverified")
+        val channel = channels.orEmpty().firstOrNull { it.text("id") == channelId }
+        if (channel == null || !channel.allowsPosting(app.config.userId, app.config.isAdmin) ||
+            !shareChannelAvailable(channel, members.orEmpty(), app.config.userId)) {
+            return app.t("android.share.destinationUnavailable")
+        }
+        return receiveShare(share, channelId, channel) {
+            directValid?.invoke() != false &&
+                rooms.value?.firstOrNull { it.text("id") == channelId } == channel &&
+                shareChannelAvailable(channel, membership.value.orEmpty(), app.config.userId)
+        }
     }
 
     /** [confirmed] は、同期し終えた一覧で確かめた共有先の行（確かめていなければ null）。 */
-    internal suspend fun receiveShare(share: IncomingShare, channelId: String?, confirmed: Row?): String? {
+    internal suspend fun receiveShare(
+        share: IncomingShare, channelId: String?, confirmed: Row?, stillValid: () -> Boolean = { true },
+    ): String? {
         if (channelId != null && confirmed != null) {
             // 確かめた共有先が DM・暗号化チャンネルなら、一覧の反映を待たずに、共有した本文を最初からメモリにだけ持つ。
             purgeEncryptedDrafts(listOf(confirmed))
-            if (share.images.isNotEmpty()) {
+            if (share.files.isNotEmpty()) {
                 val records = app.encryptionRecords().first { it != EncryptionRecords.Loading }
                 if (records != EncryptionRecords.Loaded) return app.t("common.writeError")
                 if (confirmed.flag("encrypted")) app.rememberEncryptedChannel(channelId)
             }
         }
-        val files = if (share.images.isEmpty()) null else platform.registerFiles(share.images)
+        val files = if (share.files.isEmpty()) null else platform.registerFiles(share.files)
+        // Reading provider metadata may suspend across logout or a membership change.
+        if (!stillValid()) {
+            files?.let { json.parseToJsonElement(it).jsonObject.array("files").rows() }
+                ?.forEach { platform.action("fileRelease:${it.text("id")}") }
+            return app.t("android.share.destinationUnavailable")
+        }
         if (files != null) {
             val attachments = if (channelId == null) postFiles else attachmentDrafts(channelId, channelId)
             attachments.addShare(files)?.let { return it }
         }
-        fun append(original: String) = listOf(original, share.text).filter { it.isNotBlank() }.joinToString("\n")
         closePreviews()
         if (channelId == null) {
-            postDraft = append(postDraft)
+            postDraft = share.appendTo(postDraft)
             postSelection = TextRange(postDraft.length)
             overlay = "new-post"
         } else {
             val old = draft(channelId)
-            val text = append(old.text)
+            val text = share.appendTo(old.text)
             putDraft(channelId, old.copy(text = text, selection = TextRange(text.length)))
             navigation.thread = null
             overlay = null
@@ -3151,7 +3170,7 @@ internal fun homePostChannels(
         .filter {
             it.text("id") in joined && !it.flag("is_private") && !it.isDmChannel() &&
                 !it.present("archive_at") && !it.present("deleted_at") &&
-                (it.text("posting_policy") != "managers" || canManage(it, userId, isAdmin))
+                it.allowsPosting(userId, isAdmin)
         }
         .map { SelectionItem(it.text("id"), it.text("channel_name")) }
         .sortedBy { it.title }
