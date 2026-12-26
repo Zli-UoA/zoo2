@@ -306,7 +306,7 @@ internal fun TimelineVideoPreview(
     LaunchedEffect(visit) {
         try {
             video = playback.open(resolve = {
-                media.attachmentId?.let { session.attachmentLinks.get(it, force = true) } ?: requireNotNull(media.url)
+                media.attachmentId?.let { session.attachmentLinks.getAfterResume(it) } ?: requireNotNull(media.url)
             }) { url -> downloadPreviewFile(url, cacheDir, ".video", MaxVideoBytes, ::supportedVideoContainer) }
         } catch (cancelled: CancellationException) {
             throw cancelled
