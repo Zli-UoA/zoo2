@@ -681,15 +681,11 @@ class Session(
     }
     val translations by translationClient
 
-    // 履歴のページを閉じても、そのセッションで見つけた暗号文は忘れない。
-    private val translationBlockedChannels = mutableSetOf<String>()
-
     private fun translationAllowed(id: String): Boolean {
         if (!platform.messageTranslationEnabled || !env.visible || !env.online ||
             currentEncryptionRecords != EncryptionRecords.Loaded) return false
         val channel = repo.channels.connectionRows.value?.firstOrNull { it.text("id") == id } ?: return false
-        if (repo.hasEncryptedMessageHistory(id)) translationBlockedChannels.add(id)
-        return id !in translationBlockedChannels && channel.text("encrypted") in setOf("false", "0", "f") &&
+        return !repo.hasLoadedCiphertext(id) && channel.text("encrypted") in setOf("false", "0", "f") &&
             !channel.present("deleted_at") && !channel.text("channel_name").startsWith("edm:") && !isEncryptedChannel(id)
     }
 

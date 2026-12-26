@@ -352,6 +352,7 @@ class SyncedTable(
     initialRows: List<Row> = emptyList(),
     initialCachedPage: PageState? = null,
     private val cacheClock: TimeSource = TimeSource.Monotonic,
+    private val onCiphertext: (() -> Unit)? = null,
 ) {
     private val tableScope =
         CoroutineScope(scope.coroutineContext + SupervisorJob(scope.coroutineContext[Job]))
@@ -469,9 +470,24 @@ class SyncedTable(
         return { readers.update { it - reader } }
     }
 
-    internal fun hasEncryptedMessages(): Boolean =
-        replicatedRows.value.any { it.present("ciphertext") || it.present("epoch") } ||
-            readers.value.any { reader -> reader.window.value?.rows?.any { it.present("ciphertext") || it.present("epoch") } == true }
+    // Labs や表示中のページに関係なく、暗号文が履歴から外れる前に記録する。
+    private var observedCiphertext = false
+    private fun observeMessage(row: Row) {
+        if (onCiphertext != null && !observedCiphertext && (row.present("ciphertext") || row.present("epoch"))) {
+            observedCiphertext = true
+            onCiphertext.invoke()
+        }
+    }
+
+    init {
+        if (onCiphertext != null) initialRows.forEach(::observeMessage)
+    }
+
+    private fun observeSnapshot(snapshot: SubsetSnapshot) {
+        if (onCiphertext != null && !observedCiphertext) snapshot.data.forEach {
+            (it.jsonObject["value"] as? JsonObject)?.let(::observeMessage)
+        }
+    }
 
     private val historyPage = Mutex()
 
@@ -515,6 +531,7 @@ class SyncedTable(
     private suspend fun fetchSubset(subset: SubsetParams, idleTimeoutMillis: Long? = null): SubsetSnapshot {
         val source = streamReady.await()
         val snapshot = subsetRequests.request { source.requestSnapshot(subset, idleTimeoutMillis) }
+        observeSnapshot(snapshot)
         snapshotMetas.update { (it + snapshot.metadata).takeLast(32) }
         // 行は snapshot の配信の中で Shape に入っている。最初のメインのページが届いたら、画面へ反映する。
         if (accepting.value) acceptNow()
@@ -646,7 +663,10 @@ class SyncedTable(
         }, {})
         try {
             // 未読境界の前後など、複数の範囲は並べて取る（応答の順は subsets の順のまま）。
-            val snapshots = coroutineScope { subsets.map { async { source.fetchSnapshot(it) } }.awaitAll() }
+            // 片側の応答が遅い場合も、先に届いた側の暗号文をすぐ記録する。
+            val snapshots = coroutineScope {
+                subsets.map { async { source.fetchSnapshot(it).also(::observeSnapshot) } }.awaitAll()
+            }
             if (epoch != refetchEpoch) return null
             val changes = pending.value ?: return null
             return snapshots.zip(subsets).map { (snapshot, subset) ->
@@ -757,6 +777,7 @@ class SyncedTable(
                     val value = json.parseToJsonElement(raw)
                     if (onDemand) {
                         val cache = CachedFeed.decode(value)
+                        cache.rows.forEach(::observeMessage)
                         serverRows.value = cache.rows
                         cachedPage.value = cache.page
                     } else {
@@ -916,6 +937,9 @@ class SyncedTable(
                             }
                         pendingTxids.addAll(txids)
                         if (onDemand) {
+                            if (changed && !observedCiphertext && onCiphertext != null) batch.forEach {
+                                (it.jsonObject["value"] as? JsonObject)?.let(::observeMessage)
+                            }
                             if (changed) readers.value.forEach { reader -> reader.history.update { it?.applyChanges(batch) } }
                             if (accepting.value && (changed || upToDate)) acceptSnapshot(materialized.currentRows)
                             if (upToDate || (accepting.value && changed)) acceptTxids()
@@ -1240,9 +1264,6 @@ class Repository(
     /** 本文のリンクが指すメッセージ（開いていないチャンネルの 1 件を取る）。 */
     val linkedMessages: LinkedMessages get() = linked.value
 
-    internal fun hasEncryptedMessageHistory(channelId: String): Boolean =
-        dynamic["messages" to channelId]?.hasEncryptedMessages() == true || hasLoadedCiphertext(channelId)
-
     /** リンク、開いている会話、画面遷移用のキャッシュを、購読を始めずに調べる。 */
     fun hasLoadedCiphertext(channelId: String): Boolean =
         linkedMessages.hasCiphertext(channelId) || recentMessages[channelId]?.rows?.any { it.present("ciphertext") } == true
@@ -1270,6 +1291,7 @@ class Repository(
                         initialRows = cached?.rows.orEmpty(),
                         initialCachedPage = cached?.page,
                         cacheClock = clock,
+                        onCiphertext = { observeEncryption(channelId) },
                     )
                 }
             else -> error("Unknown Shape resource")

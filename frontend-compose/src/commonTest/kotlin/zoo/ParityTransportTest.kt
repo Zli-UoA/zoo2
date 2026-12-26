@@ -134,6 +134,22 @@ class ParityTransportTest {
                             headers = headersOf("electric-handle" to listOf("rooms"), "electric-offset" to listOf("1_0"),
                                 "electric-cursor" to listOf("1"), "electric-schema" to listOf("{}"),
                                 "content-type" to listOf("application/json")))
+                    } else if (request.url.encodedPath == "/api/shapes/messages") {
+                        val params = request.url.parameters
+                        val where = params["subset__where"]
+                        val headers = headersOf("electric-handle" to listOf("messages"), "electric-offset" to listOf("1_0"),
+                            "electric-schema" to listOf("{}"), "content-type" to listOf("application/json"))
+                        when {
+                            where != null -> {
+                                val data = if ("id >=" in where)
+                                    """{"key":"m","value":{"id":"m","created_at":"2026-01-01T00:00:00Z","ciphertext":"encrypted"},"headers":{"operation":"insert"}}"""
+                                else ""
+                                respond("""{"metadata":{"xmin":"1","xmax":"1","xip_list":[],"snapshot_mark":1,"database_lsn":"1"},"data":[$data]}""",
+                                    headers = headers)
+                            }
+                            params["offset"] == "now" -> respond("""[{"headers":{"control":"up-to-date"}}]""", headers = headers)
+                            else -> awaitCancellation()
+                        }
                     } else if (request.url.encodedPath == "/api/translate") {
                         requests += (request.body as TextContent).text
                         respond("""{"code":"E2EE_TRANSLATION_UNAVAILABLE"}""", HttpStatusCode.BadRequest)
@@ -149,6 +165,26 @@ class ParityTransportTest {
             test(platform, app, row, requests)
         } finally {
             app.close()
+        }
+    }
+
+    @Test
+    fun historyCiphertextSeenWithLabsOffStillBlocksTranslationAfterLeavingThePage() = runTest {
+        withTranslationSession { platform, app, row, requests ->
+            app.requirePlaintextChannel("c")
+            val table = app.repo.messages("c")
+            val reader = SyncedTable.HistoryReader()
+            val detach = table.attachHistory(reader)
+            val window = assertNotNull(table.openMessageHistory(obj("id" to "m", "created_at" to "2026-01-01T00:00:00Z"), reader))
+            assertTrue(window.rows.single().present("ciphertext"))
+            detach()
+            assertTrue(table.rows.value.isEmpty())
+            assertEquals("""["c"]""", platform.cache[encryptedChannelHistoryKey(app.config)])
+            platform.messageTranslationEnabled = true
+            assertFalse(app.translations.available("c"))
+            assertNull(app.translations.message(row, "ja"))
+            assertNull(app.translations.draft("c", "secret", DraftTarget.English))
+            assertTrue(requests.isEmpty())
         }
     }
 
