@@ -122,7 +122,7 @@ fun messageNoticeIds(rows: List<Row>, federated: List<Row>, user: String, channe
 
 /** Replies use the reply's own post_id. A local mirror can remain unread after its counterpart was read. */
 fun postNoticeIds(rows: List<Row>, federated: List<Row>, user: String): Map<String, Set<String>> {
-    val local = rows.filter { it.text("user_id") == user }.associateBy { it.channelMirrorKey() }
+    val local = rows.filter { it.text("user_id") == user && !it.flag("is_read") }.groupBy { it.channelMirrorKey() }
     val result = mutableMapOf<String, MutableSet<String>>()
     for (item in federated) {
         val post = item.text("post_id")
@@ -132,7 +132,7 @@ fun postNoticeIds(rows: List<Row>, federated: List<Row>, user: String): Map<Stri
             if (id.isNotBlank() && !row.flag("is_read")) result.getOrPut(post) { mutableSetOf() }.add(id)
         }
         addUnread(item)
-        item.federatedMirrorKey()?.let { local[it] }?.let(::addUnread)
+        item.federatedMirrorKey()?.let { local[it]?.forEach(::addUnread) }
     }
     return result
 }
