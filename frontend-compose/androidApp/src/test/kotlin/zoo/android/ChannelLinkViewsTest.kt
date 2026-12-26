@@ -3,6 +3,7 @@ package zoo.android
 import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertNull
+import zoo.obj
 import zoo.ChannelLinkInfo
 import zoo.LinkedChannel
 import zoo.LinkedMessage
@@ -12,6 +13,17 @@ import zoo.android.ui.ChannelLinkView
 import zoo.android.ui.UiIcon
 
 class ChannelLinkViewsTest {
+    @Test
+    fun hashtagsOnlyResolveJoinedVisibleNonDmChannels() {
+        val channels = listOf(
+            obj("id" to "1", "channel_name" to "開発", "is_private" to true),
+            obj("id" to "2", "channel_name" to "未参加"),
+            obj("id" to "3", "channel_name" to "削除", "deleted_at" to "2026-12-01"),
+            obj("id" to "4", "channel_name" to "個人", "is_dm" to true),
+        )
+        assertEquals(mapOf("開発" to "1"), joinedChannelNames(channels, setOf("1", "3", "4", "invisible")))
+    }
+
     private val channel = LinkedChannel("c", "開発", "雑談", isPrivate = false, isDm = false, encrypted = false)
     private val message = LinkedMessage(
         "m", null, "はる", "2026-11-23 07:30:00", LinkedMessageKind.Text, "こんにちは", 0, forwarded = false,

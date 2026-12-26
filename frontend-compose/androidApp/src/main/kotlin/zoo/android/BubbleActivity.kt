@@ -91,6 +91,8 @@ class BubbleActivity : ConversationHostActivity() {
             ) {
                 ConnectedScreens(session, current.platform, current.phone.controller, current.registry,
                     enableNotifications = {}, background = ::finish, navigation = navigation,
+                    // 元のバブルを別の会話に付け替えず、同じログインの会話として参加を再確認する。
+                    openBubbleChannel = { id -> startActivity(target.copy(channel = id).intent(this@BubbleActivity)) },
                     homeScroll = remember { HomeScrollState() }, shareList = remember { ShareDestinationListState() })
             }
         }

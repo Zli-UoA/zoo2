@@ -83,6 +83,7 @@ internal fun ConnectedScreens(
     consumeDestination: () -> Unit = {},
     callPresentation: Int = 0,
     navigation: NavigationHistory,
+    openBubbleChannel: ((String) -> Unit)? = null,
     openIncomingSettings: (() -> Unit)? = null,
     openPictureInPicture: ((String) -> Unit)? = null,
     /** 通話エンジンの WebView（映像タイルを描く）。映像の面に埋め込む。読むと再構成される状態にすること。 */
@@ -807,7 +808,7 @@ internal fun ConnectedScreens(
                 navigation.thread = null
             }
             viewingUnreadWindow -> unreadVisit.id = null
-            navigation.back() != null -> Unit
+            navigation.back { state.overlay = it } != null -> Unit
             else -> {
                 background()
             }
@@ -923,6 +924,7 @@ internal fun ConnectedScreens(
                 conversationMessages, InputState(), lockedTitle = channel.flag("is_dm") && encrypted)
         }
         if (viewingUnreadWindow) return null
+        if (overlay == null && navigation.current.origin?.overlay != null) return null
         val path = if (overlay != null) env.path else navigation.previous?.path ?: return null
         return when (path.substringBefore('?')) {
             "/settings" -> AndroidScreen.Settings(state.settings(env, fullScreenAllowed))
@@ -1188,6 +1190,16 @@ internal fun ConnectedScreens(
     val syncedJoinedIds = remember(syncedMemberships, session.config.userId) {
         syncedJoinedChannels(syncedMemberships, session.config.userId)
     }
+    val syncedChannels by session.repo.channels.connectionRows.collectAsState()
+    val hashtags = remember(state, syncedChannels, syncedJoinedIds, openBubbleChannel) {
+        ChannelHashtags(joinedChannelNames(syncedChannels.orEmpty(), syncedJoinedIds.orEmpty())) { id ->
+            if (openBubbleChannel != null && id != navigation.conversation) openBubbleChannel(id)
+            else {
+                navigation.openHashtag(id, state.overlay)
+                state.overlay = null
+            }
+        }
+    }
     LaunchedEffect(state, channels.isNotEmpty(), env.online, syncedJoinedIds, channelId) {
         // 通信が戻ったときは、画面に届く前の古い値を使わないよう、今の値を読み直す（再接続を始めた時点で null になっている）。
         val joined = syncedJoinedChannels(session.repo.members.connectionRows.value, session.config.userId)
@@ -1427,6 +1439,7 @@ internal fun ConnectedScreens(
                     LocalKitchenReactionImage provides emojiCatalog::kitchenReaction,
                     LocalAndroidTranslation provides { key, args -> session.t(key, *args) },
                     LocalChannelLinks provides channelLinks,
+                    LocalChannelHashtags provides hashtags,
                     LocalForwardedMessage provides forwardedMessage,
                     LocalPostPreviews provides linkedPosts,
                     LocalSavedLinkPreviews provides cachedLinkPreviews,

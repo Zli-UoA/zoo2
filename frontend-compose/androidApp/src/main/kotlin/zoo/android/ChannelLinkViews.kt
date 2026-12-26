@@ -20,11 +20,22 @@ import zoo.android.ui.ChannelLinkBody
 import zoo.android.ui.ChannelLinkProvider
 import zoo.android.ui.ChannelLinkView
 import zoo.android.ui.UiIcon
+import zoo.isDmChannel
+import zoo.present
 import zoo.linkedChannel
 import zoo.messageExcerptNeedsWorkspaceEmoji
 import zoo.parseChannelLink
 import zoo.resolveChannelLink
 import zoo.text
+
+internal fun joinedChannelNames(channels: List<Row>, joined: Set<String>): Map<String, String> = buildMap {
+    for (channel in channels) {
+        val id = channel.text("id")
+        if (id in joined && !channel.present("deleted_at") && !channel.isDmChannel()) {
+            put(channel.text("channel_name"), id)
+        }
+    }
+}
 
 @Composable
 internal fun rememberChannelLinkLists(

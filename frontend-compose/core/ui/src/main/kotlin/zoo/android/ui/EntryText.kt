@@ -109,10 +109,9 @@ internal class EntryHighlight(val terms: List<String>, val style: SpanStyle)
 /** このアプリのチャンネル・メッセージへのリンク。`label` は行き先が分かったときの短い表示。 */
 internal class EntryChannelLink(val label: String?, val messageIcon: Boolean, val open: () -> Unit)
 
-/**
- * What [formatEntry] draws besides the MFM: custom emoji, search marks, whether links can be opened, and the
- * links into this app (`channelLink` returns `null` for other URLs; `bare` tells that the URL itself was written).
- */
+/** 会話一覧で同期した参加先を、本文の #名前 から開く。 */
+class ChannelHashtags(val ids: Map<String, String>, val open: (String) -> Unit)
+val LocalChannelHashtags = staticCompositionLocalOf<ChannelHashtags?> { null }
 val LocalMentionProfiles = staticCompositionLocalOf<Map<String, Row>> { emptyMap() }
 val LocalMentionUsernames = staticCompositionLocalOf<Set<String>> { emptySet() }
 private const val mentionAvatarTag = "mention-avatar"
@@ -126,6 +125,7 @@ private class EntryFormat(
     val mentionProfiles: Map<String, Row>,
     val mentionUsernames: Set<String>,
     val linkColor: Color,
+    val hashtags: ChannelHashtags? = null,
 ) {
     /** リンクのラベル用。中の URL は、リンクにせず、短くせず、行き先も取らない。 */
     fun withoutLinks() = EntryFormat(emoji, mark, links = false, channelLink = null, mentionStyle = null, allowedMentions = emptySet(), mentionProfiles = emptyMap(), mentionUsernames = emptySet(), linkColor = linkColor)
@@ -137,15 +137,26 @@ internal fun formatEntry(
     mentionProfiles: Map<String, Row> = emptyMap(),
     mentionUsernames: Set<String> = emptySet(),
     linkColor: Color = Color.Unspecified,
+    hashtags: ChannelHashtags? = null,
     channelLink: ((url: String, bare: Boolean) -> EntryChannelLink?)? = null,
 ) = buildAnnotatedString {
-    val format = EntryFormat(emoji, highlight?.takeIf { it.terms.isNotEmpty() }, links, channelLink, mentionStyle, allowedMentions, mentionProfiles, mentionUsernames, linkColor)
+    val format = EntryFormat(emoji, highlight?.takeIf { it.terms.isNotEmpty() }, links, channelLink, mentionStyle, allowedMentions, mentionProfiles, mentionUsernames, linkColor, hashtags)
     messageHeadingBlocks(body).forEachIndexed { index, block ->
         if (index > 0) append('\n')
         val level = block.level
         if (level == null) appendBlocks(block.content, format)
         else withStyle(SpanStyle(fontSize = headingScale[level - 1].em,
             fontWeight = AndroidWeights.emphasis)) { appendMfm(block.content, format) }
+    }
+}
+
+/** アバターを埋め込まないカードやプロフィールでも、本文と同じ行き先を使う。 */
+@Composable
+internal fun rememberFormattedText(body: String, linkColor: Color): AnnotatedString {
+    val hashtags = LocalChannelHashtags.current
+    val usernames = LocalMentionUsernames.current
+    return remember(body, linkColor, hashtags, usernames) {
+        formatEntry(body, linkColor = linkColor, hashtags = hashtags, mentionUsernames = usernames)
     }
 }
 
@@ -311,7 +322,7 @@ private fun AnnotatedString.Builder.appendMfm(body: String, format: EntryFormat,
                 if (url == null) append(value)
                 else if (!format.links) {
                     // Plain text with the link's formatting; a bare URL is not parsed again.
-                    if (value == token.url) appendHighlighted(value, format.mark) else appendMfm(value, format, depth + 1)
+                    if (value == token.url) appendHighlighted(value, format.mark) else appendMfm(value, format.withoutLinks(), depth + 1)
                 }
                 else {
                     val bare = token.bare
@@ -375,7 +386,14 @@ private fun AnnotatedString.Builder.appendMfm(body: String, format: EntryFormat,
                 }
                 append(rawName.drop(username.length))
             }
-            "hashtag" -> withStyle(SpanStyle(fontWeight = AndroidWeights.emphasis)) { append(value) }
+            "hashtag" -> {
+                val hashtags = format.hashtags
+                val id = hashtags?.ids?.get(value.drop(1))
+                if (id == null) appendHighlighted(value, format.mark)
+                else withLink(LinkAnnotation.Clickable(channelLinkTag, entryLinkStyles(format.linkColor)) {
+                    hashtags.open(id)
+                }) { appendHighlighted(value, format.mark) }
+            }
             else -> appendHighlighted(value, format.mark)
         }
     }
@@ -540,12 +558,14 @@ internal fun EntryBody(
 ) {
     val mentionProfiles = LocalMentionProfiles.current
     val mentionUsernames = LocalMentionUsernames.current
+    // 検索結果や Bubble でも、URL の展開とは独立に同期済みの名前を引く。
+    val hashtags = LocalChannelHashtags.current
     val channelLinks = entryChannelLinks(body, links && appLinks)
-    val formatted = remember(body, emoji, highlight, links, channelLinks, mentionColors, allowedMentions, mentionProfiles, mentionUsernames) {
+    val formatted = remember(body, emoji, highlight, links, channelLinks, hashtags, mentionColors, allowedMentions, mentionProfiles, mentionUsernames) {
         val lookup: ((String, Boolean) -> EntryChannelLink?)? =
             channelLinks?.let { found -> { url: String, _: Boolean -> found[url] } }
         formatEntry(body, emoji.keys, highlight, links, SpanStyle(fontWeight = AndroidWeights.label),
-            allowedMentions, mentionProfiles, mentionUsernames, linkColor = mentionColors.link, channelLink = lookup)
+            allowedMentions, mentionProfiles, mentionUsernames, linkColor = mentionColors.link, hashtags = hashtags, channelLink = lookup)
     }
     val codes = remember(formatted) {
         entryEmojiCodes(formatted)

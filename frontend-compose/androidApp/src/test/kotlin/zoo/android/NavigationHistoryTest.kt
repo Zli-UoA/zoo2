@@ -6,6 +6,25 @@ import zoo.text
 
 class NavigationHistoryTest {
     @Test
+    fun hashtagBackRestoresTheThreadAndPostOverTheSearchResults() {
+        val history = NavigationHistory("/search?q=dev")
+        history.openHashtag("one", "post")
+        assertEquals("one", history.channelId)
+        history.thread = "root"
+        history.openHashtag("two", null)
+        assertEquals("two", history.channelId)
+        assertNull(history.thread)
+        history.back()
+        assertEquals("one", history.channelId)
+        assertEquals("root", history.thread)
+        history.thread = null
+        var overlay: String? = null
+        assertEquals("/search?q=dev", history.back { overlay = it }?.path)
+        assertEquals("post", overlay)
+        assertFalse(history.canGoBack)
+    }
+
+    @Test
     fun conversationWindowKeepsItsRootWhenFollowingLinks() {
         val history = NavigationHistory("/channels/one", conversation = "one")
         history.navigate("/channels/one?message=first")

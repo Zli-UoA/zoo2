@@ -3,6 +3,8 @@ package zoo.android
 import androidx.compose.runtime.*
 import androidx.compose.runtime.saveable.listSaver
 import kotlinx.serialization.json.JsonObject
+import zoo.ChannelLinkTarget
+import zoo.channelLinkDestination
 import zoo.Environment
 import zoo.Row
 import zoo.channelIdFromPath
@@ -11,7 +13,8 @@ import zoo.obj
 
 /** Each entry owns its state; Back must not retain metadata from the page being left. */
 internal class NavigationHistory(initialPath: String = "/home", val conversation: String? = null) {
-    data class Entry(val path: String, val state: Row)
+    data class Origin(val thread: String?, val overlay: String?)
+    data class Entry(val path: String, val state: Row, val origin: Origin? = null)
 
     companion object {
         val Saver = saver(homeVisible = true)
@@ -68,11 +71,23 @@ internal class NavigationHistory(initialPath: String = "/home", val conversation
         return entry(path, state, entries.size).also { entries.add(it) }
     }
 
+    /** スレッドと投稿詳細はパスに含まれないので、リンクを開いた時点の表示を残す。 */
+    fun openHashtag(id: String, overlay: String?) {
+        if (id == channelId && thread == null && overlay == null) return
+        val from = Origin(thread, overlay)
+        val path = channelLinkDestination(ChannelLinkTarget(id), null, kotlin.time.Clock.System.now().toEpochMilliseconds())
+        val before = current
+        val target = navigate(path)
+        if (before === target) return
+        thread = null
+        entries[entries.lastIndex] = target.copy(origin = from)
+    }
+
     fun replace(path: String): Entry {
         if (conversation != null && channelIdFromPath(path) != conversation) return current
         changePath(path)
         if (path != current.path) revision++
-        return entry(path, current.state, entries.lastIndex).also { entries[entries.lastIndex] = it }
+        return entry(path, current.state, entries.lastIndex).copy(origin = current.origin).also { entries[entries.lastIndex] = it }
     }
 
     fun reset(path: String = "/home") {
@@ -100,10 +115,14 @@ internal class NavigationHistory(initialPath: String = "/home", val conversation
         return true
     }
 
-    fun back(): Entry? {
+    fun back(restoreOverlay: (String?) -> Unit = {}): Entry? {
         if (entries.size == 1) return null
         changePath(entries[entries.lastIndex - 1].path)
-        entries.removeAt(entries.lastIndex)
+        val leaving = entries.removeAt(entries.lastIndex)
+        leaving.origin?.let {
+            thread = it.thread
+            restoreOverlay(it.overlay)
+        }
         revision++
         return current
     }

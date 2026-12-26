@@ -1071,7 +1071,7 @@ fun ColumnScope.BubblePage(
     sessionActions?.invoke()
     Text(androidLabel("android.bubble.description", "入力中の内容がリアルタイムに表示されます"), Modifier.padding(16.dp),
         color = colors.secondary, fontSize = 13.sp)
-    // 入力途中の URL で行き先を取得しないよう、Bubble（Web と同じく素の表示）ではアプリ内リンクを扱わない。
+    // 入力途中の URL は展開しない。#チャンネル は同期済みの一覧だけで解決する。
     CompositionLocalProvider(LocalChannelLinks provides null) {
         TimelineWithInput(screen.entries, screen.input, colors, dispatch, canResize = false)
     }
