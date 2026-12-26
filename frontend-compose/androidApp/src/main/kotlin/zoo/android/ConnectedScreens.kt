@@ -376,6 +376,11 @@ internal fun ConnectedScreens(
     val mentionUsernames = remember(users) { users.map { it.text("user_name") }.toSet() }
     val posts = state.home.posts.map { state.entry(it, usersById) }
     val encrypted = channel?.let { session.isEncryptedChannel(it.text("id")) } == true
+    val notificationLevel = channelId?.let { channelNotificationLevel(notificationSettings, it) }
+    val memberCount = if (channel != null && (channelMembers.isNotEmpty() || !membershipsLoading && syncedChannel != null)) {
+        session.tCount("android.channel.memberCount", channelMembers.size)
+    } else null
+    val channelDetails = channel?.let { state.channelHeaderDetails(it, member, encrypted, notificationLevel, memberCount) }
     var focusFailed by remember(messageTable, env.path) { mutableStateOf(false) }
     val unreadVisit = navigation.current.rememberUnreadVisit(messageTable)
     val linkedMessage = remember(env.path) { focusMessageId(env.path) }?.takeIf {
@@ -980,8 +985,9 @@ internal fun ConnectedScreens(
             state.overlay == "profile" -> state.closeProfile()
             state.overlay == "thread-members" -> state.overlay = "thread-settings"
             state.overlay == "thread-settings" -> state.overlay = null
-            state.overlay in setOf("members", "rename", "archive", "unarchive") -> state.overlay = "channel-settings"
-            state.overlay == "add-member" -> state.overlay = "members"
+            state.overlay == "members" -> state.overlay = state.memberReturnOverlay
+            state.overlay in setOf("rename", "archive", "unarchive") -> state.overlay = "channel-settings"
+            state.overlay == "add-member" -> state.overlay = "members".takeIf { state.memberReturnOverlay != null }
             state.overlay != null -> state.overlay = settingsParent(state.overlay)
             state.collapseInput(channelId, currentThread) -> Unit
             else -> navigation.backFromContent(focusParent, state::backInHistory, background)
@@ -1061,7 +1067,7 @@ internal fun ConnectedScreens(
             if (!canPreviewLiveConversation(focusWindow?.scope, unreadVisit.id != null)) return null
             return AndroidScreen.Conversation(channelId.orEmpty(), conversationTitle, channel.text("description"),
                 conversationMessages, conversationInput(), lockedTitle = channel.isDmChannel() && encrypted,
-                canCall = canCallConversation)
+                canCall = canCallConversation, channelDetails = checkNotNull(channelDetails))
         }
         if (overlay == null && navigation.current.origin?.overlay != null) return null
         val path = if (overlay != null) env.path else navigation.previous?.path ?: return null
@@ -1157,11 +1163,13 @@ internal fun ConnectedScreens(
             sensitive = state.channelSensitive,
             encrypted = state.channelEncrypted.takeIf { state.overlay == "create" && state.channelPrivate },
         )
-        state.overlay in setOf("channel-settings", "archive", "unarchive") && channel != null -> AndroidScreen.ChannelSettings(
-            conversationTitle,
-            state.channelSettings(channel, member, encrypted,
-                channelNotificationLevel(notificationSettings, channel.text("id")), channelMembers, usersById),
-            channel.text("id"))
+        state.overlay in setOf("channel-settings", "channel-notifications", "archive", "unarchive") && channel != null -> {
+            val notificationsOnly = state.overlay == "channel-notifications"
+            AndroidScreen.ChannelSettings(conversationTitle,
+                state.channelSettings(channel, member, encrypted, notificationLevel, channelMembers, usersById,
+                    memberCount, notificationsOnly),
+                channel.text("id"), notificationsOnly = notificationsOnly)
+        }
         state.overlay == "new-post" -> {
             val syncedChannels by session.repo.channels.synchronizedRows.collectAsState()
             val syncedMembers by session.repo.members.synchronizedRows.collectAsState()
@@ -1254,7 +1262,7 @@ internal fun ConnectedScreens(
         channel != null -> AndroidScreen.Conversation(channelId.orEmpty(), conversationTitle, channel.text("description"),
             conversationMessages, conversationInput(),
             lockedTitle = channel.isDmChannel() && encrypted,
-            canCall = canCallConversation,
+            canCall = canCallConversation, channelDetails = checkNotNull(channelDetails),
             focusMessage = if (viewingUnreadWindow) unreadWindow?.targetId else focusMessage,
             // 未読の先頭が削除されても、次のページで同じ移動要求をやり直さない。
             focusRequest = if (viewingUnreadWindow) "unread:${unreadVisit.id}" else focusRequest,

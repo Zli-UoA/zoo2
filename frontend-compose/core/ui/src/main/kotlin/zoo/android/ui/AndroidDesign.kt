@@ -123,3 +123,13 @@ internal object SettingsSwitchDesign {
     val onRadius = 12.dp
     const val durationMillis = 120
 }
+
+internal object ChannelPanelDesign {
+    val maxWidth = 480.dp
+    val elevation = 8.dp
+    val outline = 1.dp
+    val anchorGap = 4.dp
+    val titleSize = 20.sp
+    val summarySize = 14.sp
+    const val expansionMillis = 180
+}

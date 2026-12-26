@@ -25,7 +25,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.text.font.FontWeight
 
-enum class TextActionStyle { Primary, Destructive, Neutral, Plain, CompactWhite }
+enum class TextActionStyle { Primary, Destructive, Neutral, Outlined, Plain, CompactWhite }
 
 @Composable
 fun TextAction(
@@ -43,7 +43,7 @@ fun TextAction(
         TextActionStyle.Primary -> if (enabled) colors.accent else colors.inputBoundary
         TextActionStyle.Destructive -> if (enabled) colors.destructive else colors.inputBoundary
         TextActionStyle.Neutral -> colors.inputSurface
-        TextActionStyle.Plain -> Color.Transparent
+        TextActionStyle.Outlined, TextActionStyle.Plain -> Color.Transparent
         TextActionStyle.CompactWhite -> if (enabled) Color.White else colors.inputSurface
     }
     val ink = when {
@@ -55,6 +55,7 @@ fun TextAction(
     val shape = if (compact) RoundedCornerShape(AndroidControlSize.compactTextCorner) else CircleShape
     val outline = when {
         compact -> Modifier.border(1.dp, colors.inputBoundary, shape)
+        style == TextActionStyle.Outlined -> Modifier.border(1.dp, colors.sheetControlBoundary, shape)
         style == TextActionStyle.Neutral -> Modifier.sheetControlBorder(shape)
         else -> Modifier
     }

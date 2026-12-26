@@ -39,7 +39,12 @@ sealed interface SettingsEntry {
     val id: String
     val title: String
 
-    data class Action(override val id: String, override val title: String, val icon: UiIcon) : SettingsEntry
+    data class Action(
+        override val id: String,
+        override val title: String,
+        val icon: UiIcon = UiIcon.Close,
+        val destructive: Boolean = true,
+    ) : SettingsEntry
     data class Destination(
         override val id: String,
         override val title: String,
@@ -47,7 +52,7 @@ sealed interface SettingsEntry {
         val categoryIcon: UiIcon? = null,
     ) : SettingsEntry
     data class Choice(override val id: String, override val title: String, val selected: Boolean, val description: String? = null) : SettingsEntry
-    data class Information(override val id: String, override val title: String) : SettingsEntry
+    data class Information(override val id: String, override val title: String, val detail: String? = null) : SettingsEntry
     data class Toggle(override val id: String, override val title: String, val enabled: Boolean, val description: String? = null) : SettingsEntry
 }
 
@@ -188,22 +193,11 @@ private fun SettingsRow(
     toggle: (String, Boolean) -> Unit,
 ) {
     if (entry is SettingsEntry.Action) {
-        var confirming by rememberSaveable { mutableStateOf(false) }
-        SettingsActionRow(entry.title, entry.icon, colors, segment, destructive = true) { confirming = true }
-        if (confirming && LocalPageInteractive.current) {
-            ZooDialog(
-                colors,
-                onDismissRequest = { confirming = false },
-                title = { Text(entry.title) },
-                destructive = true,
-                dismissButton = { DialogAction(androidLabel("common.cancel", "キャンセル"), UiIcon.Close) { confirming = false } },
-                confirmButton = {
-                    DialogAction(entry.title, entry.icon) {
-                        confirming = false
-                        open(entry.id)
-                    }
-                },
-            )
+        Box(Modifier.fillMaxWidth().then(segment).padding(SettingsDesign.actionGap),
+            contentAlignment = Alignment.Center) {
+            TextAction(entry.title, colors,
+                style = if (entry.destructive) TextActionStyle.Destructive else TextActionStyle.Outlined,
+                icon = entry.icon) { open(entry.id) }
         }
         return
     }
@@ -217,6 +211,7 @@ private fun SettingsRow(
         is SettingsEntry.Choice -> entry.description
         is SettingsEntry.Destination -> entry.value
         is SettingsEntry.Toggle -> entry.description
+        is SettingsEntry.Information -> entry.detail
         else -> null
     }
     val icon = (entry as? SettingsEntry.Destination)?.categoryIcon

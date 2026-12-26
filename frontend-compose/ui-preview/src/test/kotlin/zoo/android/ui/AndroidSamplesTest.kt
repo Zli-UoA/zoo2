@@ -980,6 +980,7 @@ class AndroidSamplesTest {
             screen = conversation
         }
         ui.onNodeWithText("開発").assertHasClickAction().performClick()
+        ui.onNodeWithText("設定と詳細").assertIsDisplayed().performClick()
         for (label in listOf("すべての投稿", "メンション", "メンション以外を通知しない")) {
             ui.onNodeWithText(label).assertIsDisplayed()
         }
