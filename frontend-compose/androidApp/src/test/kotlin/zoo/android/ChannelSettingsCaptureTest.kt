@@ -1,0 +1,265 @@
+package zoo.android
+
+import android.graphics.Bitmap
+import android.graphics.Canvas
+import android.view.KeyEvent
+import android.view.MotionEvent
+import android.view.View
+import android.view.inspector.WindowInspector
+import androidx.activity.ComponentActivity
+import androidx.activity.compose.setContent
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.key
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.semantics.SemanticsActions
+import androidx.compose.ui.semantics.SemanticsProperties
+import androidx.compose.ui.test.*
+import androidx.compose.ui.test.junit4.v2.createEmptyComposeRule
+import androidx.compose.ui.unit.dp
+import io.ktor.client.HttpClient
+import io.ktor.client.engine.mock.MockEngine
+import java.io.File
+import kotlin.test.assertEquals
+import kotlin.test.assertFalse
+import kotlin.test.assertIs
+import kotlin.test.assertNull
+import kotlin.test.assertTrue
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.cancel
+import org.junit.Rule
+import org.junit.Test
+import org.junit.runner.RunWith
+import org.robolectric.Robolectric
+import org.robolectric.RobolectricTestRunner
+import org.robolectric.RuntimeEnvironment
+import org.robolectric.annotation.Config
+import org.robolectric.annotation.GraphicsMode
+import zoo.Platform
+import zoo.Repository
+import zoo.Session
+import zoo.android.phone.AndroidPhoneHost
+import zoo.android.ui.*
+import zoo.obj
+import zoo.present
+import zoo.text
+
+@RunWith(RobolectricTestRunner::class)
+@Config(sdk = [35], qualifiers = "ja-rJP-w400dp-h900dp-xhdpi")
+@GraphicsMode(GraphicsMode.Mode.NATIVE)
+class ChannelSettingsCaptureTest {
+    @get:Rule val ui = createEmptyComposeRule()
+
+    private val panel = hasTestTag("channel-quick-panel")
+    private fun header() = ui.onNode(hasText("試作展示室") and hasClickAction())
+    private fun panelAction(text: String) = ui.onNode(hasText(text) and hasAnyAncestor(panel))
+
+    @Test fun oneTapOpensPanelAndBackAndOutsideTapDismissIt() = withChannel { fixture ->
+        for (dark in listOf(false, true)) {
+            ui.runOnIdle { fixture.dark = dark }
+            header().performTouchInput { click() }
+            ui.onNode(panel).assertIsDisplayed()
+            ui.onNode(panel).assert(SemanticsMatcher.expectValue(SemanticsProperties.PaneTitle, "チャンネルメニュー"))
+            assertEquals("チャンネルメニューを閉じる", header().fetchSemanticsNode().config[SemanticsActions.OnClick].label)
+            panelAction("メンバーを追加").assertIsDisplayed()
+            panelAction("メンション").assertIsDisplayed()
+            capture(fixture.activity, "channel-quick-panel-${theme(dark)}", popup())
+
+            if (dark) {
+                ui.runOnIdle {
+                    val popup = popup()
+                    popup.dispatchKeyEvent(KeyEvent(KeyEvent.ACTION_DOWN, KeyEvent.KEYCODE_BACK))
+                    popup.dispatchKeyEvent(KeyEvent(KeyEvent.ACTION_UP, KeyEvent.KEYCODE_BACK))
+                }
+            } else {
+                ui.runOnIdle {
+                    val event = MotionEvent.obtain(0, 0, MotionEvent.ACTION_OUTSIDE, -1f, -1f, 0)
+                    try { popup().dispatchTouchEvent(event) } finally { event.recycle() }
+                }
+            }
+            ui.onNode(panel).assertDoesNotExist()
+            assertNull(fixture.state.overlay)
+        }
+
+        header().performClick()
+        panelAction("通知").performClick()
+        ui.onNodeWithText("すべての投稿").assertIsDisplayed()
+        assertEquals("channel-notifications", fixture.state.overlay)
+        ui.runOnIdle { fixture.state.overlay = null }
+        header().performClick()
+        panelAction("メンバー").performClick()
+        assertEquals("members", fixture.state.overlay)
+        assertNull(fixture.state.memberReturnOverlay)
+    }
+
+    @Test fun settingsActionsFollowChannelPermissions() = withChannel { fixture ->
+        for (dark in listOf(false, true)) {
+            ui.runOnIdle { fixture.dark = dark }
+            for (access in Access.entries) {
+                ui.runOnIdle { fixture.access = access }
+                header().performClick()
+                if (access == Access.Manager) panelAction("メンバーを追加").assertIsDisplayed()
+                else panelAction("メンバーを追加").assertDoesNotExist()
+                if (access == Access.Archived) panelAction("通知").assertDoesNotExist()
+                panelAction("設定と詳細").performClick()
+                assertEquals("channel-settings", fixture.state.overlay)
+                ui.onNode(panel).assertDoesNotExist()
+                ui.onNodeWithText("概要").assertIsDisplayed()
+                ui.onNodeWithText("メンバー一覧").assertIsDisplayed()
+                capture(fixture.activity, "channel-settings-${access.name.lowercase()}-${theme(dark)}")
+
+                val entries = fixture.settings().groups.flatMap { it.entries }.associateBy { it.id }
+                assertEquals(access == Access.Manager, "rename" in entries)
+                assertEquals(access == Access.Manager, "add-member" in entries)
+                assertEquals(access != Access.Archived, "notification:mentions" in entries)
+                assertEquals(access != Access.Archived, "pin" in entries)
+                assertEquals(access != Access.Archived, "leave" in entries)
+                assertEquals(access == Access.Manager, "archive" in entries)
+                assertEquals(access == Access.Archived, "unarchive" in entries)
+                if (access == Access.Manager) {
+                    assertTrue(assertIs<SettingsEntry.Action>(entries["archive"]).destructive)
+                    ui.onNodeWithText("アーカイブ").performScrollTo().assertIsDisplayed()
+                    capture(fixture.activity, "channel-settings-manager-actions-${theme(dark)}")
+                }
+                if (access == Access.Archived) assertFalse(assertIs<SettingsEntry.Action>(entries["unarchive"]).destructive)
+                ui.onNodeWithContentDescription("戻る").performClick()
+                header().assertIsDisplayed()
+                ui.onNode(panel).assertDoesNotExist()
+            }
+        }
+    }
+
+    @Test
+    @Config(qualifiers = "ja-rJP-w320dp-h640dp-xhdpi")
+    fun panelAndSettingsScrollAt320DpWith180PercentText() = withChannel(fontScale = 1.8f) { fixture ->
+        assertEquals(1.8f, fixture.activity.resources.configuration.fontScale)
+        ui.runOnIdle { fixture.dark = true }
+        header().performClick()
+        val settings = panelAction("設定と詳細")
+        settings.performScrollTo().assertIsDisplayed()
+        val bounds = settings.getUnclippedBoundsInRoot()
+        assertTrue(bounds.bottom - bounds.top >= 48.dp)
+        capture(fixture.activity, "channel-quick-panel-320-large-dark", popup())
+        settings.performClick()
+        ui.onNodeWithText("アーカイブ").performScrollTo().assertIsDisplayed()
+        capture(fixture.activity, "channel-settings-320-large-dark")
+    }
+
+    @Test
+    @Config(qualifiers = "ja-rJP-w600dp-h960dp-xhdpi")
+    fun panelAndSettingsFit600Dp() = withChannel { fixture ->
+        header().performClick()
+        val settings = panelAction("設定と詳細")
+        settings.assertIsDisplayed()
+        val bounds = ui.onNode(panel).getUnclippedBoundsInRoot()
+        assertTrue(bounds.right - bounds.left <= 600.dp)
+        capture(fixture.activity, "channel-quick-panel-600-light", popup())
+        settings.performClick()
+        ui.onNodeWithText("メンバー一覧").assertIsDisplayed()
+        capture(fixture.activity, "channel-settings-600-light")
+    }
+
+    private enum class Access { Manager, Member, Archived }
+
+    private class Fixture(val activity: ComponentActivity, val state: ConnectedScreenState) {
+        var access by mutableStateOf(Access.Manager)
+        var dark by mutableStateOf(false)
+        private val messages = listOf(
+            "展示台の位置を測りました。",
+            "試作品は棚の右側に置いてあります。",
+            "案内カードの見本ができました。",
+            "照明を当てる角度を少し変えてみます。",
+            "写真を比較しました。右側の配置で進めましょう。",
+            "試作品の配置を更新しました。次回は色の見え方を比べましょう。",
+        ).mapIndexed { index, body ->
+            TimelineItem("sample-$index", if (index % 2 == 0) "サンプル A" else "サンプル B",
+                body, "10:0${index + 1}", authorId = "sample-user-${index % 2}")
+        }
+        val channel get() = obj(
+            "id" to "sample-${access.name}",
+            "channel_name" to "試作展示室",
+            "created_user_id" to if (access == Access.Member) "other" else "me",
+            "topic" to "展示用の試作品と進捗",
+            "description" to "試作品の写真や改善案を共有します。",
+            "archive_at" to if (access == Access.Archived) "2026-01-01T00:00:00Z" else null,
+        )
+        val count = "8 人"
+        fun settings() = AndroidScreen.ChannelSettings(channel.text("channel_name"),
+            state.channelSettings(channel, true, false, "mentions", emptyList(), emptyMap(), count,
+                notificationsOnly = state.overlay == "channel-notifications"),
+            channel.text("id"), notificationsOnly = state.overlay == "channel-notifications")
+        fun conversation() = AndroidScreen.Conversation(channel.text("id"), channel.text("channel_name"), channel.text("description"),
+            messages,
+            InputState(), canCall = !channel.present("archive_at"),
+            channelDetails = state.channelHeaderDetails(channel, true, false, "mentions", count))
+    }
+
+    private fun withChannel(fontScale: Float = 1f, test: (Fixture) -> Unit) {
+        RuntimeEnvironment.setFontScale(fontScale)
+        val controller = Robolectric.buildActivity(ComponentActivity::class.java)
+        controller.get().setTheme(android.R.style.Theme_Material_Light_NoActionBar)
+        val activity = controller.setup().get()
+        val http = HttpClient(MockEngine { error("The channel fixture must use local data") })
+        val scope = CoroutineScope(SupervisorJob())
+        val config = zoo.Config("https://zoo.test", "/api/shapes", "me", false)
+        val platform = testAndroidPlatform(activity, http, config)
+        platform.online(false)
+        val transport = object : Platform by platform {
+            override suspend fun headers() = emptyMap<String, String>()
+        }
+        val session = Session(Repository(config, transport, http, scope, synchronize = false), scope, platform.env)
+        val phone = AndroidPhoneHost(activity, session, http) {}
+        val state = ConnectedScreenState(session, platform, phone.controller)
+        val fixture = Fixture(activity, state)
+        try {
+            activity.setContent {
+                SessionTranslation(session) {
+                    val screen = when (state.overlay) {
+                        "channel-settings", "channel-notifications" -> fixture.settings()
+                        "members" -> AndroidScreen.Directory("メンバー", "", emptyList())
+                        else -> fixture.conversation()
+                    }
+                    key(fixture.access, fixture.dark) {
+                        AndroidScreens(screen, fixture.dark, true, language = "ja", dispatch = { action ->
+                            if (action == AndroidUiAction.Back) state.overlay = null
+                            else state.dispatch(action, screen, fixture.channel, emptyList(), null, null) {}
+                        }) { _, _ -> }
+                    }
+                }
+            }
+            test(fixture)
+        } finally {
+            state.close()
+            phone.close()
+            scope.cancel()
+            http.close()
+            controller.pause().stop().destroy()
+        }
+    }
+
+    private fun popup() = WindowInspector.getGlobalWindowViews().last { it.javaClass.simpleName == "PopupLayout" }
+
+    private fun theme(dark: Boolean) = if (dark) "dark" else "light"
+
+    private fun capture(activity: ComponentActivity, name: String, popup: View? = null) = ui.runOnIdle {
+        val root = activity.findViewById<View>(android.R.id.content)
+        val bitmap = Bitmap.createBitmap(root.width, root.height, Bitmap.Config.ARGB_8888)
+        try {
+            val canvas = Canvas(bitmap)
+            root.draw(canvas)
+            if (popup != null) {
+                val rootLocation = IntArray(2).also(root::getLocationOnScreen)
+                val popupLocation = IntArray(2).also(popup::getLocationOnScreen)
+                canvas.translate((popupLocation[0] - rootLocation[0]).toFloat(), (popupLocation[1] - rootLocation[1]).toFloat())
+                popup.draw(canvas)
+            }
+            val directory = File(System.getProperty("zoo.uiScreenshotDir") ?: "build/reports/ui").apply { mkdirs() }
+            directory.resolve("$name.png").outputStream().use {
+                check(bitmap.compress(Bitmap.CompressFormat.PNG, 100, it))
+            }
+        } finally {
+            bitmap.recycle()
+        }
+    }
+}

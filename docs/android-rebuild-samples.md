@@ -33,6 +33,24 @@
 
 `HomeVisibilityTest` で再撮影できる。
 
+## チャンネルメニューと設定
+
+会話のヘッダーを一度押して表示したメニューと、そこから開いた設定。管理可能な状態では、画面上部でチャンネルの概要・メンバー・通知を確認でき、下へ進むと表示設定・管理・確認付きの退出とアーカイブがある。
+
+| 状態 | ライト | ダーク |
+| --- | --- | --- |
+| チャンネルメニュー | [ライト](images/android-design/channel-settings/channel-quick-panel-light.png) | [ダーク](images/android-design/channel-settings/channel-quick-panel-dark.png) |
+| 設定・管理可能 | [ライト](images/android-design/channel-settings/channel-settings-manager-light.png) | [ダーク](images/android-design/channel-settings/channel-settings-manager-dark.png) |
+| 設定・管理操作と退出 | [ライト](images/android-design/channel-settings/channel-settings-manager-actions-light.png) | [ダーク](images/android-design/channel-settings/channel-settings-manager-actions-dark.png) |
+| 設定・一般メンバー | [ライト](images/android-design/channel-settings/channel-settings-member-light.png) | [ダーク](images/android-design/channel-settings/channel-settings-member-dark.png) |
+| 設定・アーカイブ済み | [ライト](images/android-design/channel-settings/channel-settings-archived-light.png) | [ダーク](images/android-design/channel-settings/channel-settings-archived-dark.png) |
+
+`frontend-compose` で次を実行すると、`androidApp/build/reports/ui/` に上記の PNG と、320dp・文字倍率180%および600dpの確認用 PNG が生成される。
+
+```sh
+./gradlew -Pzoo.android=true :androidApp:testDebugUnitTest --tests '*.ChannelSettingsCaptureTest'
+```
+
 ## 音声処理の設定と通話中のシート
 
 設定画面では「マイクをテスト」もカードにまとめる。通話中のシートでは、カードとシートの縁の間に余白を置く。
@@ -83,7 +101,6 @@
 | プロフィールの過去投稿を再試行 | [ライト](images/android-design/rebuild/profile-history-retry-light.png) | [ダーク](images/android-design/rebuild/profile-history-retry-dark.png) |
 | チャンネル検索 | [ライト](images/android-design/rebuild/directory-light.png) | [ダーク](images/android-design/rebuild/directory-dark.png) |
 | チャンネル作成 | [ライト](images/android-design/rebuild/channel-edit-light.png) | [ダーク](images/android-design/rebuild/channel-edit-dark.png) |
-| チャンネル設定 | [ライト](images/android-design/rebuild/channel-settings-light.png) | [ダーク](images/android-design/rebuild/channel-settings-dark.png) |
 | チャンネルのメンバー | [ライト](images/android-design/rebuild/channel-members-light.png) | [ダーク](images/android-design/rebuild/channel-members-dark.png) |
 | チャンネルのメンバー追加 | [ライト](images/android-design/rebuild/channel-add-member-light.png) | [ダーク](images/android-design/rebuild/channel-add-member-dark.png) |
 | 管理者向け | [ライト](images/android-design/rebuild/settings-admin-light.png) | [ダーク](images/android-design/rebuild/settings-admin-dark.png) |
