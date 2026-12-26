@@ -320,6 +320,8 @@ internal class DisplayCache(context: Context, private val account: ShareAccount)
             else -> null
         }
         val window = DisplayWindow.messages(key, channel, raw, restricted(channel), visible, scope, parent, position)
+        fun MessageHistoryWindow.isDisplayable(): Boolean =
+            belongsToScope() && rows.isNotEmpty() && (window.anchor != null || rows.any { it.text("id") == targetId })
         return window.takeIf {
             if (slot is ConversationSlot.Resume && window.anchor == null) return@takeIf false
             when (slot) {
@@ -333,11 +335,11 @@ internal class DisplayCache(context: Context, private val account: ShareAccount)
                         rows.drop(1).all { it.text("parent_id") == parent && !it.present("deleted_at") }
                 }
                 is ConversationSlot.Focus -> decodeDisplayHistory(window.json)?.let { history ->
-                    !history.isUnread && history.targetId == slot.target && history.belongsToScope()
+                    !history.isUnread && history.targetId == slot.target && history.isDisplayable()
                 } == true
                 is ConversationSlot.Unread -> decodeDisplayHistory(window.json)?.let { history ->
                     history.isUnread && history.cursor == slot.cursor && history.scope == PageScope.Main &&
-                        history.belongsToReader(account.userId) && history.belongsToScope()
+                        history.belongsToReader(account.userId) && history.isDisplayable()
                 } == true
             }
         }
