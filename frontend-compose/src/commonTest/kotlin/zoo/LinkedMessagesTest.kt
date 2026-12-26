@@ -883,6 +883,22 @@ class LinkedChannelTableTest {
     }
 
     @Test
+    fun forbiddenSubsetRevokesEvenWhenLiveWasAllowed() = runTest {
+        val denied = CompletableDeferred<Unit>()
+        val http = timedHttp(subset = { respond("{}", HttpStatusCode.Forbidden) })
+        val table = LinkedChannelTable("denied-subset", config, LinkPlatform(), http, backgroundScope, options,
+            onAccessDenied = { denied.complete(Unit) })
+        try {
+            table.request("m1")
+            denied.await()
+            assertTrue("m1" in table.state.value.failed || table.state.value.failure != null)
+        } finally {
+            table.close()
+            http.close()
+        }
+    }
+
+    @Test
     fun aRejectedSubscriptionIsAFailure() = runTest {
         var requests = 0
         val http = HttpClient(MockEngine { requests++; respond("{}", HttpStatusCode.Forbidden) })
