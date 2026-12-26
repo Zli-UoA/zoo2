@@ -146,7 +146,7 @@ data class TimelineItem(
     val editable: Boolean = false, val canReact: Boolean = false, val canRepost: Boolean = false,
     val replyCount: Int = 0, val replyTo: ReplyParent? = null,
     val repostCount: Long? = null, val reactionCount: Long? = null,
-    val reposted: Boolean = false, val reactions: List<TimelineReaction> = emptyList(),
+    val reposted: Boolean? = false, val reactions: List<TimelineReaction> = emptyList(),
     val attachments: List<Pair<String, String>> = emptyList(), val link: String? = null,
     /** `content_type` が PDF の添付の ID（名前に拡張子がなくてもアプリ内で開く）。 */
     val pdfAttachments: Set<String> = emptySet(),
@@ -2523,8 +2523,8 @@ private fun PostActions(
             UiIconButton(UiIcon.Reply, androidLabel("home.reply", "返信"), colors.secondary.copy(alpha = if (canReply) 1f else .38f),
                 { dispatch(AndroidUiAction.ReplyToPost(entry.id)) }, enabled = canReply,
                 iconSize = AndroidControlSize.postToolbarIcon)
-            UiIconButton(UiIcon.Repost, if (entry.reposted) androidLabel("home.undoRepost", "リノートを取り消す") else androidLabel("home.repost", "リノート"),
-                if (entry.reposted) colors.renote else colors.secondary.copy(alpha = if (entry.canRepost) 1f else .38f),
+            UiIconButton(UiIcon.Repost, if (entry.reposted == true) androidLabel("home.undoRepost", "リノートを取り消す") else androidLabel("home.repost", "リノート"),
+                if (entry.reposted == true) colors.renote else colors.secondary.copy(alpha = if (entry.canRepost) 1f else .38f),
                 { if (entry.canQuoteRenote) choosingRenote = true else dispatch(AndroidUiAction.ActOnEntry(entry, EntryOperation.Repost)) },
                 enabled = entry.canRepost && entry.operationStatus[EntryOperation.Repost] != EntryOperationStatus.Sending,
                 iconSize = AndroidControlSize.postToolbarIcon,

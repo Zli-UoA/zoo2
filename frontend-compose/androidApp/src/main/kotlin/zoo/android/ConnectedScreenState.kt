@@ -1038,13 +1038,38 @@ internal class ConnectedScreenState(
 
     fun operationStatus(action: AndroidUiAction.ActOnEntry) = operationStates[action.item.id to action.operation]
 
+    // 一覧の行ごとに全投稿を探索しない。表示中の投稿に次いで、開いた詳細のキャッシュを使う。
+    private val knownReposts by derivedStateOf {
+        buildMap<String, Boolean> {
+            for (rows in listOf(home.posts, profileTimeline?.posts.orEmpty(), postDetail)) {
+                for (row in rows) {
+                    val post = row.nested("post").ifEmpty { row }
+                    row.nested("display").ifEmpty { post }.text("reposted").toBooleanStrictOrNull()?.let {
+                        put(post.text("id"), it)
+                    }
+                }
+            }
+        }
+    }
+
+    private fun knownRepost(id: String): Boolean? = knownReposts[id] ?: app.cachedHomeDetail("post:$id")
+        .firstNotNullOfOrNull { row ->
+            val post = row.nested("post").ifEmpty { row }
+            if (post.text("id") == id) row.nested("display").ifEmpty { post }.text("reposted").toBooleanStrictOrNull()
+            else null
+        }
+
     fun withLinkCard(entry: TimelineItem): TimelineItem {
         val status = buildMap {
             for (operation in listOf(EntryOperation.React, EntryOperation.Repost, EntryOperation.Delete)) {
                 operationStates[entry.id to operation]?.let { put(operation, it) }
             }
         }
-        return entry.copy(operationStatus = status, linkCard = entry.link?.let {
+        val parent = entry.replyTo?.post
+        val reply = if (parent == null) entry.replyTo else ReplyParent(parent.copy(
+            reposted = parent.reposted ?: knownRepost(parent.id),
+        ))
+        return entry.copy(replyTo = reply, operationStatus = status, linkCard = entry.link?.let {
             summalyCard(it, entry.attachedImageUrls)
         })
     }
@@ -1204,10 +1229,15 @@ internal class ConnectedScreenState(
                 postVisibility = visibilityForDraft(postVisibility)
                 overlay = "new-post"
             }
-            EntryOperation.Repost -> if (post && action.item.canRepost) changeEntry(action) {
-                app.api.request("/api/activitypub/reposts", if (action.item.reposted) "DELETE" else "POST",
-                    obj("post_id" to action.item.id))
-                refreshPost()
+            EntryOperation.Repost -> if (post && action.item.canRepost) {
+                val reposted = action.item.reposted
+                if (reposted == null) openPost(action.item.id)
+                else changeEntry(action) {
+                    app.api.request("/api/activitypub/reposts", if (reposted) "DELETE" else "POST",
+                        obj("post_id" to action.item.id))
+                    app.removeCachedHomeDetail("post:${action.item.id}")
+                    refreshPost()
+                }
             }
             EntryOperation.Attachment -> attachmentAction = action
             EntryOperation.AttachmentPreview -> openAttachment(action, preview = true)

@@ -134,6 +134,53 @@ class QuoteNavigationTest {
     }
 
     @Test
+    fun parentRenoteRequiresKnownStateAndUsesTheParentsOperation() = runTest {
+        val activity = Robolectric.buildActivity(Activity::class.java).setup().get()
+        val methods = mutableListOf<String>()
+        val finish = CompletableDeferred<Unit>()
+        val http = HttpClient(MockEngine { request ->
+            if (request.url.encodedPath != "/api/activitypub/reposts") awaitCancellation()
+            methods += request.method.value
+            finish.await()
+            respond("{}", HttpStatusCode.BadRequest)
+        })
+        val config = zoo.Config("https://zoo.test", "/api/shapes", "me", false)
+        val platform = testAndroidPlatform(activity, http, config)
+        val transport = object : Platform by platform {
+            override suspend fun headers() = emptyMap<String, String>()
+        }
+        val session = Session(Repository(config, transport, http, backgroundScope, synchronize = false), backgroundScope, platform.env)
+        val phone = AndroidPhoneHost(activity, session, http) {}
+        val parent = obj("id" to "root", "visibility" to "public", "content" to "Parent")
+        val reply = obj("id" to "reply", "visibility" to "public", "parent_id" to "root", "parent" to parent)
+        val state = ConnectedScreenState(session, platform, phone.controller, startupHome = zoo.SavedHome("home", listOf(reply)))
+        try {
+            fun child() = state.entry(reply, emptyMap())
+            fun root() = assertNotNull(child().replyTo?.post)
+            fun renote() = state.dispatch(AndroidUiAction.ActOnEntry(root(), EntryOperation.Repost),
+                AndroidScreen.Home(listOf(child())), null, emptyList(), null, null) {}
+            renote()
+            runCurrent()
+            assertEquals("root", state.openedPostId)
+            assertTrue(methods.isEmpty())
+            state.closePost()
+            session.cacheHomeDetail("post:root", listOf(obj("id" to "root", "reposted" to true)))
+            assertEquals(true, root().reposted)
+            renote()
+            runCurrent()
+            assertEquals(listOf("DELETE"), methods)
+            finish.complete(Unit)
+            runCurrent()
+        } finally {
+            state.close()
+            phone.close()
+            session.close()
+            http.close()
+            activity.finish()
+        }
+    }
+
+    @Test
     fun quoteOnlyOriginalStaysOpenWhenTheSourceStillGrantsAccess() = runTest {
         val originalId = "https://social.example/notes/original"
         val original = obj("id" to originalId, "remote" to true, "apub" to true, "visibility" to "public", "content" to "Original")

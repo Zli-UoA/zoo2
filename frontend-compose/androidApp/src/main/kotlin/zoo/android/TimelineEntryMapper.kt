@@ -141,7 +141,7 @@ internal class TimelineEntryMapper(
             canReact = writable || isPost,
             canQuoteRenote = isPost && canQuoteHomePost(data),
             canRepost = isPost && data.text("visibility") in setOf("public", "local", "unlisted"),
-            reposted = metadata.flag("reposted"),
+            reposted = if (isPost) metadata.text("reposted").toBooleanStrictOrNull() else false,
             replyCount = if (isPost) 0 else data.nested("display_data").text("reply_count").toIntOrNull() ?: 0,
             replyTo = if (isPost && !embeddedParent) replyParent(data, users, allowPreview, unknownAuthor) else null,
             repostCount = metadata.text("reposts").toLongOrNull()?.takeIf { it > 0 },
