@@ -50,6 +50,10 @@ import zoo.publicUrlString
 
 internal val LocalEmbedPolicy = compositionLocalOf { EmbedPolicy() }
 
+@Composable
+internal fun rememberEmbedPolicy(sessionPolicy: EmbedPolicy?, startupServer: String?): EmbedPolicy =
+    remember(sessionPolicy, startupServer) { sessionPolicy ?: EmbedPolicy(startupServer.orEmpty()) }
+
 private val tweetHosts = setOf(
     "x.com", "www.x.com", "mobile.x.com",
     "twitter.com", "www.twitter.com", "mobile.twitter.com",

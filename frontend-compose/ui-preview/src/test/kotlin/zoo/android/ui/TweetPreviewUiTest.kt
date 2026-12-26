@@ -7,6 +7,7 @@ import android.webkit.RenderProcessGoneDetail
 import android.webkit.WebView
 import androidx.activity.ComponentActivity
 import androidx.compose.foundation.layout.Column
+import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.assertIsEnabled
 import androidx.compose.ui.test.junit4.createAndroidComposeRule
@@ -32,6 +33,24 @@ import org.robolectric.annotation.GraphicsMode
 @GraphicsMode(GraphicsMode.Mode.NATIVE)
 class TweetPreviewUiTest {
     @get:Rule val ui = createAndroidComposeRule<ComponentActivity>()
+
+    @Test
+    fun restoringAccountBlocksItsServerEvenInsideAnExternalPlayer() {
+        val url = "https://nico.ms/sm9"
+        val player = zoo.PreviewPlayer("https://embed.nicovideo.jp/watch/sm9", 640, 360)
+        ui.setContent {
+            CompositionLocalProvider(LocalEmbedPolicy provides rememberEmbedPolicy(null, "https://zoo.example.org")) {
+                TimelineLinkPreview(url, EntryCard("Video", "", url, summaly = true, player = player), AndroidColors(false)) {}
+            }
+        }
+        ui.onNodeWithText("埋め込みを開く").performClick()
+        ui.runOnIdle {
+            val view = embedWebView()
+            val image = request("https://zoo.example.org/image", false)
+            assertTrue(view.webViewClient.shouldOverrideUrlLoading(view, image))
+            assertEquals(403, view.webViewClient.shouldInterceptRequest(view, image)?.statusCode)
+        }
+    }
 
     @Test
     fun keepsPreviewUntilReadyAndShowsCloseBelowTheEmbed() {
