@@ -824,7 +824,8 @@ private fun Transition<State<AndroidScreen>>.animateChatLayer(depth: Int, releas
     }
 
 private fun AndroidScreen.isDetailOf(parent: AndroidScreen): Boolean = when (this) {
-    is AndroidScreen.ChannelSettings -> parent is AndroidScreen.Conversation
+    is AndroidScreen.ChannelSettings -> parent is AndroidScreen.Conversation ||
+        (notificationsOnly && parent is AndroidScreen.ChannelSettings && !parent.notificationsOnly && parent.id == id)
     is AndroidScreen.EditChannel -> parent is AndroidScreen.ChannelSettings || parent is AndroidScreen.Channels ||
         (parent is AndroidScreen.SettingsDetail && parent.settingsId == "account")
     is AndroidScreen.SettingsDetail -> parent is AndroidScreen.Settings || parent is AndroidScreen.ChannelSettings ||

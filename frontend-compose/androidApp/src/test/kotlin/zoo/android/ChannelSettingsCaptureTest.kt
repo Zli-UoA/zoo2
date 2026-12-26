@@ -102,7 +102,9 @@ class ChannelSettingsCaptureTest {
         panelAction("通知").performClick()
         ui.onNodeWithText("すべての投稿").assertIsDisplayed()
         assertEquals("channel-notifications", fixture.state.overlay)
-        ui.runOnIdle { fixture.state.overlay = null }
+        assertIs<AndroidScreen.Conversation>(fixture.preview())
+        ui.onNodeWithContentDescription("戻る").performClick()
+        assertNull(fixture.state.overlay)
         header().performClick()
         panelAction("メンバー").performClick()
         assertEquals("members", fixture.state.overlay)
@@ -175,10 +177,17 @@ class ChannelSettingsCaptureTest {
                     checkRow("通知")
                     ui.onNodeWithText("すべての投稿").assertIsDisplayed()
                     assertEquals("channel-notification-settings", fixture.state.overlay)
+                    assertFalse(assertIs<AndroidScreen.ChannelSettings>(fixture.preview()).notificationsOnly)
+                    if (access == Access.Manager) {
+                        kotlinx.coroutines.runBlocking { fixture.gesture.progress.snapTo(.75f) }
+                        capture(fixture.activity, "channel-notification-back-${theme(dark)}")
+                        kotlinx.coroutines.runBlocking { fixture.gesture.progress.snapTo(0f) }
+                    }
                     ui.onNodeWithContentDescription("戻る").performClick()
                     assertEquals("channel-settings", fixture.state.overlay)
                 }
                 checkRow("チャンネル情報")
+                assertFalse(assertIs<AndroidScreen.ChannelSettings>(fixture.preview()).notificationsOnly)
                 ui.onNodeWithText("展示用の試作品と進捗").assertIsDisplayed()
                 ui.onNodeWithText("試作品の写真や改善案を共有します。").assertIsDisplayed()
                 if (access == Access.Manager) {
@@ -275,8 +284,9 @@ class ChannelSettingsCaptureTest {
             "archive_at" to if (access == Access.Archived) "2026-01-01T00:00:00Z" else null,
         )
         val count = "8 人"
-        private val notificationsOnly get() = state.overlay in setOf("channel-notifications", "channel-notification-settings")
-        fun settings() = AndroidScreen.ChannelSettings(channel.text("channel_name"),
+        val gesture = BackGesture()
+        fun preview() = channelBackPreview(state.overlay, { settings(false) }, ::conversation)
+        fun settings(notificationsOnly: Boolean = state.overlay in setOf("channel-notifications", "channel-notification-settings")) = AndroidScreen.ChannelSettings(channel.text("channel_name"),
             state.channelSettings(channel, true, encrypted, "mentions", emptyList(), emptyMap(), count,
                 notificationsOnly = notificationsOnly),
             channel.text("id"), notificationsOnly = notificationsOnly)
@@ -313,7 +323,7 @@ class ChannelSettingsCaptureTest {
                         else -> fixture.conversation()
                     }
                     key(fixture.access, fixture.dark) {
-                        AndroidScreens(screen, fixture.dark, true, language = "ja", dispatch = { action ->
+                        AndroidScreens(screen, fixture.dark, true, language = "ja", backGesture = fixture.gesture, backPreview = fixture::preview, dispatch = { action ->
                             if (action == AndroidUiAction.Back) state.overlay = settingsParent(state.overlay)
                             else state.dispatch(action, screen, fixture.channel, emptyList(), null, null) {}
                         }) { _, _ -> }

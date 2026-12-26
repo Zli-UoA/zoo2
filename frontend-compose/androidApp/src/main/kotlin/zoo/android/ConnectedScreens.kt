@@ -1057,17 +1057,26 @@ internal fun ConnectedScreens(
         canTranslate = canTranslate)
     val canCallConversation = channel != null && navigation.conversation == null && !channel.present("archive_at") &&
         env.online && call == null && !encrypted && (!channel.isDmChannel() || member)
+    fun channelSettingsScreen(row: Row, notificationsOnly: Boolean) = AndroidScreen.ChannelSettings(
+        conversationTitle,
+        state.channelSettings(row, member, encrypted, notificationLevel, channelMembers, usersById,
+            memberCount, notificationsOnly),
+        row.text("id"), notificationsOnly = notificationsOnly,
+    )
+
     // 戻り先を現在の表示データから組み立てられるときだけ、操作を伴わないプレビューを出す。
     fun backPreview(): AndroidScreen? {
         val overlay = state.overlay
         if (overlay in setOf("post", "profile") && !state.returnsToBaseScreen) return null
-        if (overlay in setOf("thread-members", "members", "channel-info", "add-member", "edit-entry")) return null
+        if (overlay in setOf("thread-members", "members", "add-member", "edit-entry")) return null
         if (currentThread != null && (overlay != null || channel == null)) return null
         if (channel != null && (currentThread != null || overlay != null)) {
-            if (!canPreviewLiveConversation(focusWindow?.scope, unreadVisit.id != null)) return null
-            return AndroidScreen.Conversation(channelId.orEmpty(), conversationTitle, channel.text("description"),
-                conversationMessages, conversationInput(), lockedTitle = channel.isDmChannel() && encrypted,
-                canCall = canCallConversation, channelDetails = checkNotNull(channelDetails))
+            return channelBackPreview(overlay, settings = { channelSettingsScreen(channel, false) }) {
+                if (!canPreviewLiveConversation(focusWindow?.scope, unreadVisit.id != null)) null
+                else AndroidScreen.Conversation(channelId.orEmpty(), conversationTitle, channel.text("description"),
+                    conversationMessages, conversationInput(), lockedTitle = channel.isDmChannel() && encrypted,
+                    canCall = canCallConversation, channelDetails = checkNotNull(channelDetails))
+            }
         }
         if (overlay == null && navigation.current.origin?.overlay != null) return null
         val path = if (overlay != null) env.path else navigation.previous?.path ?: return null
@@ -1161,13 +1170,8 @@ internal fun ConnectedScreens(
             privateChannel = state.channelPrivate, saveError = state.channelSaveError,
             sensitive = state.channelSensitive, encrypted = state.channelEncrypted.takeIf { state.channelPrivate },
         )
-        state.overlay in setOf("channel-settings", "channel-notifications", "channel-notification-settings", "archive", "unarchive") && channel != null -> {
-            val notificationsOnly = state.overlay in setOf("channel-notifications", "channel-notification-settings")
-            AndroidScreen.ChannelSettings(conversationTitle,
-                state.channelSettings(channel, member, encrypted, notificationLevel, channelMembers, usersById,
-                    memberCount, notificationsOnly),
-                channel.text("id"), notificationsOnly = notificationsOnly)
-        }
+        state.overlay in setOf("channel-settings", "channel-notifications", "channel-notification-settings", "archive", "unarchive") && channel != null ->
+            channelSettingsScreen(channel, state.overlay in setOf("channel-notifications", "channel-notification-settings"))
         state.overlay == "new-post" -> {
             val syncedChannels by session.repo.channels.synchronizedRows.collectAsState()
             val syncedMembers by session.repo.members.synchronizedRows.collectAsState()
@@ -1878,6 +1882,13 @@ internal fun NavigationHistory.backFromContent(
         backInHistory() == null -> background()
     }
 }
+
+// 通知は設定と会話の両方から開ける。戻る確定時と同じ親画面を使う。
+internal fun channelBackPreview(
+    overlay: String?,
+    settings: () -> AndroidScreen.ChannelSettings,
+    conversation: () -> AndroidScreen.Conversation?,
+): AndroidScreen? = if (settingsParent(overlay) == "channel-settings") settings() else conversation()
 
 // 履歴を開いたスレッドやその上の設定では、通常の会話と表示範囲が異なる。
 internal fun canPreviewLiveConversation(focusScope: PageScope?, fromUnreadWindow: Boolean): Boolean =
