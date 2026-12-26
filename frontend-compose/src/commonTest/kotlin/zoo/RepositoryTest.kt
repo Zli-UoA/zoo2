@@ -64,6 +64,69 @@ private class FakePlatform : Platform {
 @OptIn(ExperimentalCoroutinesApi::class)
 class RepositoryTest {
     @Test
+    fun privateChannelsWaitForMembershipAndAnInvitationClearsAnEarlierDenial() = runTest {
+        val channelsArrive = CompletableDeferred<Unit>()
+        val membersArrive = CompletableDeferred<Unit>()
+        val ready = """{"headers":{"control":"up-to-date"}}"""
+        var membershipsSent = false
+        val http = HttpClient(MockEngine) {
+            engine {
+                dispatcher = StandardTestDispatcher(testScheduler)
+                addHandler { request ->
+                    val live = request.url.parameters["live"] == "true"
+                    when (request.url.encodedPath) {
+                        "/api/shapes/messages" -> respond("[]", HttpStatusCode.NotFound)
+                        "/api/shapes/channels" -> {
+                            if (live) awaitCancellation()
+                            channelsArrive.await()
+                            val rows = listOf("created", "invited").joinToString(",") { id ->
+                                """{"key":"$id","value":{"id":"$id","is_private":true},"headers":{"operation":"insert"}}"""
+                            }
+                            respond("[$rows,$ready]", headers = protocolHeaders())
+                        }
+                        "/api/shapes/channel_users" -> {
+                            if (!live) respond("[$ready]", headers = protocolHeaders())
+                            else {
+                                if (membershipsSent) awaitCancellation()
+                                membersArrive.await()
+                                membershipsSent = true
+                                val events = listOf("created", "invited").joinToString("") { id ->
+                                    """data: {"key":"$id","value":{"channel_id":"$id","user_id":"${config.userId}"},"headers":{"operation":"insert"}}""" + "\n\n"
+                                }
+                                respond(events + "data: $ready\n\n", headers = headersOf(
+                                    "content-type" to listOf("text/event-stream"),
+                                    "electric-offset" to listOf("2_0"),
+                                    "electric-handle" to listOf("h"),
+                                    "electric-cursor" to listOf("2"),
+                                ))
+                            }
+                        }
+                        else -> awaitCancellation()
+                    }
+                }
+            }
+        }
+        val repository = Repository(config, FakePlatform(), http, backgroundScope)
+        try {
+            repository.messages("invited")
+            runCurrent()
+            assertEquals(setOf("invited"), repository.channelsWithoutAccess.value)
+            assertEquals(emptyList(), repository.members.connectionRows.value)
+
+            channelsArrive.complete(Unit)
+            runCurrent()
+            assertEquals(setOf("created", "invited"), repository.channels.connectionRows.value.orEmpty().map { it.text("id") }.toSet())
+            assertEquals(setOf("invited"), repository.channelsWithoutAccess.value)
+
+            membersArrive.complete(Unit)
+            runCurrent()
+            assertTrue(repository.channelsWithoutAccess.value.isEmpty())
+        } finally {
+            repository.close()
+        }
+    }
+
+    @Test
     fun deniedMessageShapeDiscardsCachedRowsWhileTheChannelDirectoryIsUnavailable() = runTest {
         val platform = FakePlatform()
         val denied = CompletableDeferred<Unit>()

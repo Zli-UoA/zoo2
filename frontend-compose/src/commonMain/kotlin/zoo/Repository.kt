@@ -1318,6 +1318,9 @@ class Repository(
     init {
         scope.launch {
             var knownChannels = emptySet<String>()
+            var knownJoined = emptySet<String>()
+            var previouslyAccessible = emptySet<String>()
+            var lostMembership = emptySet<String>()
             var refusedByDirectory = emptySet<String>()
             combine(channels.displayRows, channels.connectionRows, members.connectionRows) { displayed, current, memberships ->
                 Triple(displayed, current, memberships)
@@ -1326,18 +1329,27 @@ class Repository(
                 val listed = current ?: displayed
                 val joined = memberships?.asSequence()?.filter { it.text("user_id") == config.userId }
                     ?.map { it.text("channel_id") }?.toSet()
+                if (joined != null) {
+                    lostMembership = (lostMembership + (knownJoined - joined)) - joined
+                    knownJoined = joined
+                }
                 val present = listed.filterNot { it.present("deleted_at") }.mapTo(mutableSetOf()) { it.text("id") }
-                val left = listed.filter { (it.flag("is_private") || it.isDmChannel()) &&
-                    joined != null && it.text("id") !in joined }.map { it.text("id") }
+                val privateChannels = listed.filter { it.flag("is_private") || it.isDmChannel() }
+                    .mapTo(mutableSetOf()) { it.text("id") }
+                val left = privateChannels.intersect(lostMembership)
                 val refused = (knownChannels - present).takeIf { current != null }.orEmpty() + left
                 refused.forEach(::denyChannelAccess)
                 if (current != null && joined != null) {
-                    val restored = ((refusedByDirectory + recheckDeniedAccess) - refused).intersect(present)
+                    val accessible = present - (privateChannels - joined)
+                    // 拒否のあとに招待で一覧と参加の両方がそろったら、再接続を待たず開ける。
+                    val restored = (refusedByDirectory + recheckDeniedAccess + (accessible - previouslyAccessible))
+                        .intersect(accessible).intersect(deniedChannels.value)
                     restored.forEach { dynamic.remove("messages" to it)?.close() }
                     deniedChannels.update { it - restored }
                     recheckDeniedAccess = emptySet()
                     refusedByDirectory = (refusedByDirectory + refused) - restored
                     knownChannels = present
+                    previouslyAccessible = accessible
                 } else {
                     refusedByDirectory += refused
                 }
@@ -1356,8 +1368,10 @@ class Repository(
         val params = mapOf("channel_id" to channelId)
         val keys = listOf(shapeCacheKey(config, "messages", params, onDemand = true)) +
             listOf("messages", "attachments", "message_reactions").map { shapeCacheKey(config, it, params) }
+        val previousRemoval = cacheRemovals[channelId]
         val removal = scope.launch(start = CoroutineStart.UNDISPATCHED) {
             withContext(NonCancellable) {
+                previousRemoval?.join()
                 // 取り消した取得やキャッシュへの書き込みが終わってから削除する。
                 table?.awaitClosed()
                 for (key in keys) {
