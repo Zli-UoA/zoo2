@@ -1328,10 +1328,26 @@ class Repository(
             else -> error("Unknown Shape resource")
         }
 
+    private val confirmedChannels = mutableSetOf<String>()
+
+    /** A server denial also removes the previous confirmation, even if membership did not change. */
+    suspend fun confirmChannels(current: Set<String>, restore: suspend (Set<String>) -> Unit = {}): Set<String> {
+        confirmedChannels.retainAll(current)
+        val granted = current - confirmedChannels
+        confirmedChannels.addAll(granted)
+        if (granted.isNotEmpty()) {
+            restore(granted)
+            if (linked.isInitialized()) linkedMessages.allow(granted intersect confirmedChannels)
+        }
+        return granted
+    }
+
     suspend fun invalidateChannel(channelId: String) = invalidateChannels(setOf(channelId))
 
     suspend fun invalidateChannels(ids: Set<String>) {
         if (ids.isEmpty()) return
+        confirmedChannels.removeAll(ids)
+        linkedMessages.invalidate(ids)
         ids.forEach(::forgetChannel)
         withContext(NonCancellable) { platform.revokeChannels(ids) }
     }
@@ -1341,7 +1357,6 @@ class Repository(
         closeChannel(channelId, keepInMemory = false)
         recentMessages.remove(channelId)
         savedMessagePages.remove(channelId)
-        if (linked.isInitialized()) linkedMessages.invalidate(channelId)
     }
 
     private val channelReaders = mutableMapOf<String, Int>()
@@ -1397,6 +1412,7 @@ class Repository(
      * 控えが [PREFETCH_STALE_AFTER] より古いときだけ取り直す（既読状態 API は最新メッセージの時刻を返さないので、時間で補う）。
      */
     internal fun canPrefetchChannel(channelId: String, unreadSince: Long? = null): Boolean {
+        if (linked.isInitialized() && channelId in linkedMessages.deniedChannels.value) return false
         if (!synchronize || navigationCacheLimit <= 0 || ("messages" to channelId) in dynamic) return false
         val cached = savedMessagePages[channelId] ?: return true
         if (unreadSince == null) return false

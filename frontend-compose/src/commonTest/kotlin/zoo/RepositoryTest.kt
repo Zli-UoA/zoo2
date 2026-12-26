@@ -229,6 +229,26 @@ class RepositoryTest {
         )
 
     @Test
+    fun retainedChannelCanReopenAfterRevocationWithoutAMembershipChange() = runTest {
+        val http = HttpClient(MockEngine { error("unexpected request") })
+        val repo = Repository(config, FakePlatform(), http, backgroundScope, synchronize = false)
+        val release = repo.retainChannel("room")
+        try {
+            val before = repo.messages("room")
+            repo.confirmChannels(setOf("room"))
+            repo.invalidateChannel("room")
+            assertTrue("room" in repo.linkedMessages.deniedChannels.value)
+            assertEquals(setOf("room"), repo.confirmChannels(setOf("room")))
+            assertTrue("room" !in repo.linkedMessages.deniedChannels.value)
+            assertTrue(before !== repo.messages("room"))
+        } finally {
+            release()
+            repo.close()
+            http.close()
+        }
+    }
+
+    @Test
     fun publicSessionDoesNotReadPrivateCachesOrStartShapeRequests() = runTest {
         val platform = FakePlatform()
         var requests = 0

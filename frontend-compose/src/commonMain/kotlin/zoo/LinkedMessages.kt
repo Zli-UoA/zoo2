@@ -414,6 +414,11 @@ class LinkedMessages(
     /** 暗号文の行を見たチャンネル。増えたら、表示中のリンクも判定し直す。 */
     private val ciphertextChannels = MutableStateFlow(emptySet<String>())
     val channelsWithCiphertext: StateFlow<Set<String>> = ciphertextChannels.asStateFlow()
+    private val denied = MutableStateFlow(emptySet<String>())
+    val deniedChannels = denied.asStateFlow()
+    private fun rejected(id: String) = LinkedMessageState(LinkedRow.Failed,
+        id in ciphertextChannels.value, accessRejected = true)
+
     /** 使う行がない購読ができるたびに進め、空きを待つ取得に知らせる。 */
     private val vacancies = MutableStateFlow(0)
 
@@ -425,6 +430,7 @@ class LinkedMessages(
     /** 要求を出さずに、いま分かっている状態を返す（最初の描画用）。 */
     fun peek(channelId: String, messageId: String): LinkedMessageState {
         if (!fetchable(messageId)) return LinkedMessageState(LinkedRow.Missing)
+        if (channelId in denied.value) return rejected(channelId)
         val rows = openRows(channelId)?.value
         val source = entries[channelId]?.source?.state?.value
         val ciphertext = sawCiphertext(channelId, rows, source)
@@ -442,7 +448,10 @@ class LinkedMessages(
     fun observe(channelId: String, messageId: String): Flow<LinkedMessageState> {
         if (!fetchable(messageId)) return flowOf(LinkedMessageState(LinkedRow.Missing))
         // 暗号文は、同じチャンネルのほかのリンクの取得で見つかることもある。
-        return combine(rowState(channelId, messageId), ciphertextChannels) { state, seen ->
+        val visible = denied.map { channelId in it }.distinctUntilChanged().flatMapLatest { blocked ->
+            if (blocked) flowOf(rejected(channelId)) else rowState(channelId, messageId)
+        }
+        return combine(visible, ciphertextChannels) { state, seen ->
             if (channelId in seen) state.copy(hasCiphertext = true) else state
         }.distinctUntilChanged()
     }
@@ -487,6 +496,7 @@ class LinkedMessages(
     }
 
     private fun result(key: Key, state: LinkedChannelSource.State, late: Boolean): LinkedMessageState {
+        if (key.channelId in denied.value) return rejected(key.channelId)
         val row = state.rows[key.messageId]
         // 再試行されない失敗（認証や権限の 4xx）は、その前に取得できた行があっても出さない。
         val current = when {
@@ -542,6 +552,7 @@ class LinkedMessages(
 
     /** 購読を使い始める。上限まで使っていて空けられなければ `null`。 */
     private fun acquire(channelId: String): Entry? {
+        if (channelId in denied.value) return null
         val entry = entries[channelId] ?: run {
             if (entries.size >= maxChannels && !closeIdle()) return null
             Entry(openSource(channelId)).also { entries[channelId] = it }
@@ -581,12 +592,20 @@ class LinkedMessages(
         entry.source.close()
     }
 
-    internal fun invalidate(channelId: String) {
-        entries[channelId]?.let {
-            it.release?.cancel()
-            remove(channelId, it)
+    internal fun allow(ids: Set<String>) {
+        denied.update { it - ids }
+    }
+
+    internal fun invalidate(ids: Set<String>) {
+        denied.update { it + ids }
+        ids.forEach { channelId ->
+            entries[channelId]?.let {
+                it.release?.cancel()
+                remove(channelId, it)
+            }
         }
-        results.keys.removeAll { it.channelId == channelId }
+        results.keys.removeAll { it.channelId in ids }
+        vacancies.update { it + 1 }
     }
 
     fun refresh() {

@@ -71,6 +71,25 @@ class LinkedMessagesTest {
     }
 
     @Test
+    fun denialFailsWaitingLinksUntilAccessIsConfirmedAgain() = runTest {
+        val loader = loader()
+        val waiting = observe(loader)
+        loader.invalidate(setOf("c1"))
+        runCurrent()
+        assertEquals(LinkedRow.Failed, waiting.last.row)
+        assertTrue(waiting.last.accessRejected)
+        assertTrue(loader.peek("c1", "m1").accessRejected)
+        assertTrue(observe(loader).last.accessRejected)
+        assertEquals(1, sources.size)
+        loader.allow(setOf("c1"))
+        runCurrent()
+        assertEquals(2, sources.size)
+        sources.last().deliver(message)
+        runCurrent()
+        assertEquals(LinkedRow.Found(message), waiting.last.row)
+    }
+
+    @Test
     fun linksToTheSameChannelShareOneSubscription() = runTest {
         val loader = loader()
         val first = observe(loader)
