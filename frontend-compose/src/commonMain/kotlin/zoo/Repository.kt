@@ -187,6 +187,9 @@ sealed interface UnreadWindowResult {
     data object Unavailable : UnreadWindowResult
 }
 
+/** Stable message ID and actual lazy-list offset; neither contains display text. */
+data class ConversationViewport(val messageId: String?, val offset: Int, val followTail: Boolean)
+
 /** A contiguous history range opened at a message or at the first unread boundary. */
 data class MessageHistoryWindow internal constructor(
     val cursor: String?,
@@ -196,16 +199,27 @@ data class MessageHistoryWindow internal constructor(
     internal val olderCursor: Pair<String, String>?,
     internal val newerCursor: Pair<String, String>?,
     internal val records: Map<String, Row>,
-    private val unreadKeys: Set<String> = emptySet(),
+    internal val unreadKeys: Set<String> = emptySet(),
     internal val snapshots: Map<String, SnapshotMetadata> = emptyMap(),
+    private val restoredTarget: String? = null,
 ) : UnreadWindowResult {
     val rows: List<Row> = records.values.toList()
     val isUnread: Boolean get() = readerId != null
     val hasOlder: Boolean get() = olderCursor != null
     val hasNewer: Boolean get() = newerCursor != null
-    val targetId: String? = if (readerId == null) anchor.second else records.entries.firstOrNull { (key, row) ->
+    val targetId: String? = restoredTarget ?: if (readerId == null) anchor.second else records.entries.firstOrNull { (key, row) ->
         key in unreadKeys && row.text("user_id") != readerId
     }?.value?.text("id")
+
+    val displayPage: PageState get() = PageState(loaded = true, hasOlder = hasOlder,
+        oldest = rows.firstOrNull()?.let { it.text("created_at") to it.text("id") })
+
+    fun belongsToReader(userId: String) = readerId == userId
+
+    fun belongsToScope(): Boolean {
+        val parent = (scope as? PageScope.Replies)?.rootId.orEmpty()
+        return rows.all { it.text("parent_id") == parent && !it.present("deleted_at") }
+    }
 
     internal fun append(records: Map<String, Row>, next: Pair<String, String>?, metadata: SnapshotMetadata): MessageHistoryWindow =
         copy(records = this.records + records, newerCursor = next, snapshots = snapshots + records.keys.associateWith { metadata },
@@ -220,6 +234,56 @@ data class MessageHistoryWindow internal constructor(
         return if (amended === records) this else copy(records = amended)
     }
 }
+
+/** A bounded slice of a displayed history, with the tuple cursors needed on either side. */
+fun MessageHistoryWindow.encodeDisplayHistory(viewportId: String? = null): String {
+    val ordered = records.entries.toList()
+    val center = ordered.indexOfFirst { it.value.text("id") == viewportId }.takeIf { it >= 0 }
+        ?: ordered.indexOfFirst { it.value.text("id") == targetId }.coerceAtLeast(0)
+    val start = (center - MESSAGE_PAGE_SIZE / 2).coerceIn(0, (ordered.size - MESSAGE_PAGE_SIZE).coerceAtLeast(0))
+    val retained = ordered.drop(start).take(MESSAGE_PAGE_SIZE)
+    fun Row.cursor() = text("created_at") to text("id")
+    return buildJsonObject {
+        put("rows", JsonArray(retained.map { it.value }))
+        put("history", buildJsonObject {
+            fun tuple(name: String, cursor: Pair<String, String>?) {
+                cursor?.let { put(name, JsonArray(listOf(JsonPrimitive(it.first), JsonPrimitive(it.second)))) }
+            }
+            tuple("anchor", anchor)
+            tuple("before", if (start > 0) retained.first().value.cursor() else olderCursor)
+            tuple("after", if (start + retained.size < ordered.size) retained.last().value.cursor() else newerCursor)
+            put("keys", JsonArray(retained.map { JsonPrimitive(it.key) }))
+            targetId?.let { put("target", it) }
+            cursor?.let { put("cursor", it) }
+            readerId?.let { put("reader", it) }
+            (scope as? PageScope.Replies)?.rootId?.let { put("parent", it) }
+            put("unread", JsonArray(retained.filter { it.key in unreadKeys }.map { JsonPrimitive(it.key) }))
+        })
+    }.toString()
+}
+
+fun decodeDisplayHistory(raw: String): MessageHistoryWindow? = runCatching {
+    val body = json.parseToJsonElement(raw).jsonObject
+    val history = body.getValue("history").jsonObject
+    fun tuple(name: String): Pair<String, String>? = history[name]?.jsonArray?.let {
+        require(it.size == 2)
+        it[0].jsonPrimitive.content to it[1].jsonPrimitive.content
+    }
+    val rows = body.getValue("rows").jsonArray
+    val keys = history.getValue("keys").jsonArray
+    require(rows.size == keys.size && rows.size <= MESSAGE_PAGE_SIZE)
+    val records = keys.zip(rows).associate { (key, row) -> key.jsonPrimitive.content to row.jsonObject }
+    require(records.size == rows.size)
+    val target = history.text("target").takeIf(String::isNotEmpty)
+    MessageHistoryWindow(
+        history.text("cursor").takeIf(String::isNotEmpty),
+        history.text("parent").takeIf(String::isNotEmpty)?.let(PageScope::Replies) ?: PageScope.Main,
+        requireNotNull(tuple("anchor")),
+        history.text("reader").takeIf(String::isNotEmpty), tuple("before"), tuple("after"), records,
+        history.getValue("unread").jsonArray.map { it.jsonPrimitive.content }.toSet(),
+        restoredTarget = target,
+    )
+}.getOrNull()
 
 private fun applyHistoryChanges(records: Map<String, Row>, batch: JsonArray): Map<String, Row> {
     var amended: MutableMap<String, Row>? = null
@@ -342,6 +406,42 @@ internal fun cacheFeed(rows: List<Row>, page: PageState): CachedFeed {
         listOfNotNull(page.oldest, retainedOldest).maxWith(compareBy({ it.first }, { it.second }))
     } else page.oldest
     return CachedFeed(retained, page.copy(loading = false, hasOlder = page.hasOlder || trimmed, oldest = oldest))
+}
+
+/** 取得済みの行の中で、対象が `created_at`・`id` の並びで [oldest] 以降（古い側の端を含む）か。 */
+fun pageCovers(oldest: Pair<String, String>?, createdAt: String, id: String): Boolean {
+    if (oldest == null) return false
+    val byTime = oldest.first.compareTo(createdAt)
+    return byTime < 0 || (byTime == 0 && oldest.second <= id)
+}
+
+fun encodeDisplayMain(rows: List<Row>, page: PageState, viewport: ConversationViewport): String {
+    val ordered = rows.filter { it.text("parent_id").isEmpty() && !it.present("deleted_at") &&
+        pageCovers(page.oldest, it.text("created_at"), it.text("id")) }.sortedWith(::compareNewestFirst)
+    val anchor = ordered.indexOfFirst { it.text("id") == viewport.messageId }
+    val start = if (anchor < 0) 0 else
+        (anchor - MESSAGE_PAGE_SIZE / 2).coerceIn(0, (ordered.size - MESSAGE_PAGE_SIZE).coerceAtLeast(0))
+    val retained = ordered.drop(start).take(MESSAGE_PAGE_SIZE)
+    val oldest = retained.lastOrNull()?.let { it.text("created_at") to it.text("id") } ?: page.oldest
+    return CachedFeed(retained, page.copy(
+        hasOlder = page.hasOlder || start + retained.size < ordered.size, oldest = oldest,
+    )).encode()
+}
+
+fun encodeDisplayReplies(rows: List<Row>, rootId: String, page: PageState, viewportId: String?): String? {
+    val root = rows.firstOrNull { it.text("id") == rootId && it.text("parent_id").isEmpty() } ?: return null
+    if (root.present("deleted_at")) return null
+    val ordered = rows.filter { it.text("parent_id") == rootId && !it.present("deleted_at") &&
+        pageCovers(page.oldest, it.text("created_at"), it.text("id")) }.sortedWith(::compareNewestFirst)
+    // Replies open at their root. Keep the older edge when there is no viewport yet.
+    val anchor = ordered.indexOfFirst { it.text("id") == viewportId }
+    val start = if (anchor < 0) (ordered.size - MESSAGE_PAGE_SIZE).coerceAtLeast(0)
+        else (anchor - MESSAGE_PAGE_SIZE / 2).coerceIn(0, (ordered.size - MESSAGE_PAGE_SIZE).coerceAtLeast(0))
+    val retained = ordered.drop(start).take(MESSAGE_PAGE_SIZE)
+    val oldest = retained.lastOrNull()?.let { it.text("created_at") to it.text("id") } ?: page.oldest
+    return CachedFeed(listOf(root) + retained, page.copy(
+        hasOlder = page.hasOlder || start + retained.size < ordered.size, oldest = oldest,
+    )).encode()
 }
 
 fun shapeCacheKey(config: Config, name: String, params: Map<String, String> = emptyMap(), onDemand: Boolean = false): String =
@@ -511,6 +611,11 @@ class SyncedTable(
         }
     }
 
+    private var cacheAccessGeneration: Long? = null
+
+    fun displayCacheGeneration(syncGeneration: Int): Long? =
+        cacheAccessGeneration?.takeIf { persist && synchronize && syncGeneration == refetchEpoch && tableScope.isActive }
+
     private val historyPage = Mutex()
 
     private var worker = startSync(readCache = true)
@@ -640,31 +745,42 @@ class SyncedTable(
     }
 
     /** 通知・リンク・検索の対象や、スレッドの親を、1 行だけ取る。窓の外でもよく、削除済みの行も取る。 */
-    suspend fun loadAround(id: String): Boolean {
-        if (!onDemand || !synchronize) return false
-        return fetchAround(id).getOrDefault(false)
-    }
+    suspend fun loadAround(id: String): Boolean = lookupMessage(id).getOrDefault(false)
+
+    suspend fun lookupMessage(id: String): Result<Boolean> =
+        if (onDemand && synchronize) fetchAround(id) else Result.success(false)
 
     /** Unread uses the server's verified cursor, then the same history window as a message link. */
-    suspend fun unreadWindow(cursor: String?, readerId: String, reader: HistoryReader = defaultReader): UnreadWindowResult? {
+    suspend fun unreadWindow(
+        cursor: String?, readerId: String, reader: HistoryReader = defaultReader,
+        viewport: Row? = null, savedBoundary: String? = null,
+    ): UnreadWindowResult? {
         if (!onDemand || !synchronize) return null
         val epoch = refetchEpoch
         val channel = params.getValue("channel_id").encodeURLPathPart()
-        val state = ZooApi(config, platform, http)
-            .request("/api/channels/$channel/read-state?boundary=1").jsonObject
+        val state = try {
+            ZooApi(config, platform, http).request("/api/channels/$channel/read-state?boundary=1").jsonObject
+        } catch (failure: ApiException) {
+            if (failure.status in setOf(403, 404, 410)) onAccessDenied?.invoke()
+            throw failure
+        }
         if (epoch != refetchEpoch || state.text("last_read_at").ifEmpty { null } != cursor) return null
         val target = when (val boundary = state["unread_boundary"]) {
             JsonNull -> return UnreadWindowResult.Unavailable
             is JsonObject -> boundary
             else -> return null
         }
-        return openHistory(target, PageScope.Main, reader, cursor, readerId)
+        val anchor = viewport?.takeIf { savedBoundary == target.text("id") } ?: target
+        return openHistory(anchor, PageScope.Main, reader, cursor, readerId,
+            boundary = target.text("created_at") to target.text("id"))
     }
 
-    suspend fun openMessageHistory(target: Row, reader: HistoryReader = defaultReader): MessageHistoryWindow? {
+    suspend fun openMessageHistory(
+        target: Row, reader: HistoryReader = defaultReader, focusedId: String? = null,
+    ): MessageHistoryWindow? {
         if (!onDemand || !synchronize || target.present("deleted_at")) return null
         val scope = target.text("parent_id").takeIf { it.isNotEmpty() }?.let(PageScope::Replies) ?: PageScope.Main
-        return openHistory(target, scope, reader)
+        return openHistory(target, scope, reader, focusedId = focusedId)
     }
 
     private data class HistoryPage(val records: Map<String, Row>, val next: Pair<String, String>?, val metadata: SnapshotMetadata) {
@@ -707,6 +823,9 @@ class SyncedTable(
                 }
                 HistoryPage(applyHistoryChanges(records, JsonArray(relevantChanges)), next, snapshot.metadata)
             }
+        } catch (failure: ShapeHttpException) {
+            if (failure.deniesChannelShapeAccess()) onAccessDenied?.invoke()
+            throw failure
         } finally {
             unsubscribe()
         }
@@ -718,6 +837,8 @@ class SyncedTable(
         reader: HistoryReader,
         cursor: String? = null,
         readerId: String? = null,
+        boundary: Pair<String, String>? = null,
+        focusedId: String? = null,
     ): MessageHistoryWindow? {
         val anchor = target.text("created_at") to target.text("id")
         if (anchor.first.isEmpty() || anchor.second.isEmpty()) return null
@@ -727,13 +848,20 @@ class SyncedTable(
                 pageSubset(scope, anchor, newer = false, limit = MESSAGE_PAGE_SIZE / 2),
                 pageSubset(scope, anchor, newer = true, limit = MESSAGE_PAGE_SIZE / 2, includeAnchor = true),
             )) ?: return null
+            val records = older.records.toList().asReversed().toMap() + newer.records
+            val alternateAnchor = boundary != null && boundary != anchor
+            val unreadKeys = when {
+                alternateAnchor -> records.filterValues { pageCovers(boundary, it.text("created_at"), it.text("id")) }.keys
+                readerId != null -> newer.records.keys
+                else -> emptySet()
+            }
             val window = MessageHistoryWindow(
-                cursor, scope, anchor, readerId, older.next, newer.next,
-                older.records.toList().asReversed().toMap() + newer.records,
-                if (readerId != null) newer.records.keys else emptySet(),
-                older.snapshots + newer.snapshots,
+                cursor, scope, anchor, readerId, older.next, newer.next, records,
+                unreadKeys, older.snapshots + newer.snapshots,
+                restoredTarget = focusedId ?: boundary?.second?.takeIf { alternateAnchor },
             )
-            if (window.targetId == null || window.rows.none { it.text("id") == window.targetId }) return null
+            val required = if (alternateAnchor || focusedId != null) anchor.second else window.targetId
+            if (window.targetId == null || window.rows.none { it.text("id") == required }) return null
             reader.history.value = window
             // StateFlow can retain the previous equal window. Paging checks its anchor by identity.
             return reader.history.value
@@ -787,12 +915,14 @@ class SyncedTable(
         requested.value = emptyList()
         pages.value = emptyMap()
         generation.value = refetchEpoch
+        cacheAccessGeneration = null
         return tableScope.launch {
             if (!synchronize) {
                 loading.value = false
                 return@launch
             }
             val epoch = if (onDemand && persist) platform.channelGeneration(params.getValue("channel_id")) else 0L
+            if (onDemand && persist) cacheAccessGeneration = epoch
             if (onDemand && persist && readCache) {
                 try {
                     legacyCacheKeys.forEach { platform.removeCache(it) }

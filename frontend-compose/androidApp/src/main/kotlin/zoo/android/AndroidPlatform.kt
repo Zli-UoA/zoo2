@@ -579,6 +579,21 @@ internal class AndroidPlatform(
         runCatching { cache.db.transaction { generation(id) } }.getOrNull() ?: -1L
     }
 
+    suspend fun readConversation(channel: String, slot: ConversationSlot) = withContext(Dispatchers.IO) {
+        if (slot == ConversationSlot.Main || slot is ConversationSlot.Replies) cache.readBaseConversation(channel, slot)
+        else cache.readConversation(channel, slot)
+    }
+
+    suspend fun writeConversation(
+        channel: String, slot: ConversationSlot, generation: Long, raw: String?, position: ConversationViewport?,
+    ) = withContext(Dispatchers.IO) { cache.writeConversation(channel, slot, generation, raw, position) }
+
+    suspend fun discardConversation(channel: String, slot: ConversationSlot, epoch: Long) =
+        withContext(Dispatchers.IO) { cache.discardConversation(channel, slot, epoch) }
+
+    suspend fun showConversation(channel: String, slot: ConversationSlot, visible: Boolean) =
+        withContext(Dispatchers.IO) { cache.showConversation(channel, slot, visible) }
+
     override suspend fun saveChannel(key: String, value: String, generation: Long) =
         withContext(Dispatchers.IO) { cache.write(key, value, generation) }
 

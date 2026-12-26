@@ -14,10 +14,3 @@ internal fun displayAttachments(row: Row): List<Row> = row.nested("display_data"
 /** Keep federated keys so the chip can draw them and allow removal of an owned reaction. */
 internal fun displayReactions(row: Row): List<Row> =
     row.nested("display_data").array("reactions").rows()
-
-/** 取得済みの行の中で、[target] が `created_at`・`id` の並びで [oldest] 以降（古い側の端を含む）か。 */
-internal fun pageCovers(oldest: Pair<String, String>?, createdAt: String, id: String): Boolean {
-    if (oldest == null) return false
-    val byTime = oldest.first.compareTo(createdAt)
-    return byTime < 0 || (byTime == 0 && oldest.second <= id)
-}

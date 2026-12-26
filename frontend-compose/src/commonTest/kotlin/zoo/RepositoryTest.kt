@@ -1810,6 +1810,12 @@ class RepositoryTest {
             assertEquals((23..126).map { "m" + it.toString().padStart(3, '0') }, expanded.rows.map { it.text("id") })
             assertSame(window, bubble.window.value)
             detach()
+            val retained = assertNotNull(decodeDisplayHistory(expanded.encodeDisplayHistory("m075")))
+            assertEquals((50..99).map { "m" + it.toString().padStart(3, '0') }, retained.rows.map { it.text("id") })
+            assertEquals(timestamp to "m050", retained.olderCursor)
+            assertEquals(timestamp to "m099", retained.newerCursor)
+            assertEquals("m100", retained.targetId)
+            assertEquals(PageScope.Replies("root"), retained.scope)
             assertFalse(expanded.hasOlder || expanded.hasNewer)
             assertEquals(latest, table.rows.value)
 

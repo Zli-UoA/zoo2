@@ -9,6 +9,14 @@ import org.robolectric.RuntimeEnvironment
 import org.robolectric.annotation.Config
 import org.robolectric.annotation.SQLiteMode
 import zoo.ChannelReadPosition
+import zoo.ConversationViewport
+import zoo.PageScope
+import zoo.PageState
+import zoo.decodeCachedMessagePage
+import zoo.decodeDisplayHistory
+import zoo.encodeDisplayReplies
+import zoo.obj
+import zoo.text
 import zoo.JoinedThread
 import zoo.channelReadPositionsCacheKey
 import zoo.encodeChannelReadPositions
@@ -27,6 +35,124 @@ class DisplayDatabaseTest {
     private val messages = shapeCacheKey(config, "messages", mapOf("channel_id" to "c"), onDemand = true)
     private val raw = """{"rows":[{"channel_id":"c","id":"m","content":"body"}]}"""
     private val legacy get() = AccountCache(accountCacheDirectory(context, user.server, user.userId))
+
+    private fun traceSql(sql: String, args: Array<out Any?>): String {
+        val values = args.iterator()
+        return Regex("[?]").replace(sql) {
+            when (val value = values.next()) {
+                null -> "NULL"
+                is Number -> value.toString()
+                is Boolean -> if (value) "1" else "0"
+                is ByteArray -> "X'" + value.joinToString("") { "%02x".format(it) } + "'"
+                else -> android.database.DatabaseUtils.sqlEscapeString(value.toString())
+            }
+        }
+    }
+
+    @Test fun conversationWindowsRestoreIndependentlyAndRejectOldGenerations() {
+        val cache = DisplayCache(context, user)
+        val channel = obj("id" to "c", "channel_name" to "general", "is_dm" to false, "encrypted" to false)
+        cache.write(rooms, "[$channel]")
+        val epoch = cache.db.transaction { generation("c") }!!
+        val main = ConversationSlot.Main
+        val replies = ConversationSlot.Replies("root")
+        val focus = ConversationSlot.Focus("r2")
+        val unread = ConversationSlot.Unread("01")
+        val root = obj("id" to "root", "channel_id" to "c", "created_at" to "01")
+        val r2 = obj("id" to "r2", "channel_id" to "c", "parent_id" to "root", "created_at" to "02")
+        val reply = assertNotNull(encodeDisplayReplies(listOf(root, r2), "root", PageState(true, oldest = "02" to "r2"), "r2"))
+        val focused = """{"rows":[$r2],"history":{"anchor":["02","r2"],"after":["02","r2"],"target":"r2","parent":"root","keys":["r2"],"unread":[]}}"""
+        val boundary = """{"rows":[$root],"history":{"anchor":["01","root"],"target":"root","cursor":"01","reader":"me","keys":["root"],"unread":["root"]}}"""
+        val viewport = ConversationViewport("r2", 17, false)
+        cache.write(messages, """{"rows":[$root]}""", epoch)
+        cache.writeConversation("c", main, epoch, null, ConversationViewport("root", 9, false))
+        cache.writeConversation("c", replies, epoch, reply, viewport)
+        cache.writeConversation("c", focus, epoch, focused, viewport)
+        cache.writeConversation("c", unread, epoch, boundary, null)
+
+        cache.db.close(erase = false)
+        val reopened = DisplayCache(context, user)
+        val mainWindow = assertNotNull(reopened.readConversation("c", main))
+        assertEquals(listOf(root), decodeCachedMessagePage(mainWindow.raw).first)
+        assertEquals(ConversationViewport("root", 9, false), mainWindow.viewport)
+        val thread = assertNotNull(reopened.readConversation("c", replies))
+        assertEquals(listOf(root, r2), decodeCachedMessagePage(thread.raw).first)
+        assertEquals(viewport, thread.viewport)
+        val history = assertNotNull(decodeDisplayHistory(assertNotNull(reopened.readConversation("c", focus)).raw))
+        assertEquals(PageScope.Replies("root"), history.scope)
+        assertTrue(history.hasNewer)
+        assertEquals("01", decodeDisplayHistory(assertNotNull(reopened.readConversation("c", unread)).raw)?.cursor)
+        assertNull(reopened.readConversation("c", ConversationSlot.Unread("02")))
+        assertNull(reopened.readConversation("c", ConversationSlot.Replies("other")))
+        assertNull(DisplayCache(context, user.copy(userId = "other")).readConversation("c", replies))
+
+        val resume = ConversationSlot.Resume("root")
+        val near = ConversationViewport("r2", 41, false)
+        reopened.writeConversation("c", resume, epoch, reply, near)
+        assertEquals(viewport, reopened.readConversation("c", replies)?.viewport)
+        assertEquals(near, reopened.readBaseConversation("c", replies)?.viewport)
+        reopened.writeConversation("c", replies, epoch, reply, viewport)
+        assertNull(reopened.readConversation("c", resume))
+        assertEquals(viewport, reopened.readBaseConversation("c", replies)?.viewport)
+
+        reopened.revoke(setOf("c"))
+        for (slot in listOf(main, replies, focus, unread)) assertNull(reopened.readConversation("c", slot))
+        reopened.allow(setOf("c"), listOf(channel), emptyList())
+        assertTrue(assertNotNull(reopened.db.transaction { generation("c") }) > epoch)
+        reopened.writeConversation("c", replies, epoch, reply, viewport)
+        assertNull(reopened.readConversation("c", replies))
+    }
+
+    @Test fun scopedProjectionNeverPersistsPlaintextOrCursorsForOmittedEncryptedRows() {
+        val cache = DisplayCache(context, user)
+        cache.write(rooms, """[{"id":"c","encrypted":true}]""")
+        val epoch = cache.db.transaction { generation("c") }!!
+        val cipher = """{"algorithm":"m.megolm.v1.aes-sha2","sender_key":"sender","session_id":"session","device_id":"device","ciphertext":"opaque","extra":"private-marker"}"""
+        val root = """{"id":"root","channel_id":"c","ciphertext":$cipher,"content":"private-marker"}"""
+        val reply = """{"id":"r","channel_id":"c","parent_id":"root","content":"private-marker","attachments":["private-marker"]}"""
+        val slot = ConversationSlot.Replies("root")
+        cache.writeConversation("c", slot, epoch,
+            """{"rows":[$root,$reply],"has_older":true,"oldest_id":"r","oldest_time":"time"}""", null)
+        val saved = assertNotNull(cache.readConversation("c", slot))
+        val (rows, coverage) = decodeCachedMessagePage(saved.raw)
+        assertEquals(listOf("root"), rows.map { it.text("id") })
+        assertTrue("opaque" in saved.raw)
+        assertNull(coverage)
+        cache.writeConversation("c", ConversationSlot.Focus("r"), epoch,
+            """{"rows":[$reply],"history":{"anchor":["time","r"],"target":"r","parent":"root","keys":["r"],"unread":[]}}""",
+            ConversationViewport("r", 7, false))
+        assertNull(cache.readConversation("c", ConversationSlot.Focus("r")))
+        assertFalse("private-marker" in cache.db.file.readBytes().decodeToString())
+    }
+
+    /** Replay the SQLite operations behind the scoped cache and position-only updates. */
+    @Test fun scopedConversationLoadAndPositionHaveAnIndexedBound() {
+        val account = user.copy(userId = "scope-fixture")
+        val trace = mutableListOf<String>()
+        val db = DisplayDatabase.open(context, account) { sql, args -> trace += traceSql(sql, args) }
+        val cache = DisplayCache(context, account)
+        val cfg = zoo.Config(account.server, "/api/shapes", account.userId, false)
+        cache.write(shapeCacheKey(cfg, "channels"),
+            """[{"id":"room","channel_name":"general","is_dm":false,"encrypted":false}]""")
+        val root = obj("id" to "root", "channel_id" to "room", "created_at" to "00")
+        val ids = (1..50).map { "reply-" + it.toString().padStart(2, '0') }
+        val rows = listOf(root) + ids.map { obj("id" to it, "parent_id" to "root", "channel_id" to "room", "created_at" to "01") }
+        val slot = ConversationSlot.Replies("root")
+        val body = assertNotNull(encodeDisplayReplies(rows, "root", PageState(true, oldest = "01" to ids.first()), ids[24]))
+        val epoch = db.transaction { generation("room") }!!
+        trace += "-- save"
+        cache.writeConversation("room", slot, epoch, body, ConversationViewport(ids[24], 24, false))
+        trace += "-- read"
+        assertEquals(rows.size, decodeCachedMessagePage(assertNotNull(cache.readConversation("room", slot)).raw).first.size)
+        trace += "-- position"
+        cache.writeConversation("room", slot, epoch, null, ConversationViewport(ids[25], 16, false))
+        trace += "-- missing"
+        assertNull(cache.readConversation("room", ConversationSlot.Replies("missing")))
+        trace += "-- end"
+        assertEquals(ConversationViewport(ids[25], 16, false), cache.readConversation("room", slot)?.viewport)
+        java.io.File("build/display-conversation.sql").writeText(trace.joinToString("\n"))
+        db.close(erase = true)
+    }
 
     @Test fun batchCommitsTogetherAndReverseLookupFollowsRollbackAndRevocation() {
         val db = DisplayDatabase.open(context, user)
@@ -342,16 +468,7 @@ class DisplayDatabaseTest {
             val account = user.copy(userId = "fixture$removed")
             val trace = mutableListOf<String>()
             val db = DisplayDatabase.open(context, account, budget = 16_384) { sql, args ->
-                val values = args.iterator()
-                trace += Regex("[?]").replace(sql) {
-                    when (val value = values.next()) {
-                        null -> "NULL"
-                        is Number -> value.toString()
-                        is Boolean -> if (value) "1" else "0"
-                        is ByteArray -> "X'" + value.joinToString("") { "%02x".format(it) } + "'"
-                        else -> android.database.DatabaseUtils.sqlEscapeString(value.toString())
-                    }
-                }
+                trace += traceSql(sql, args)
             }
             val cache = DisplayCache(context, account)
             val cfg = zoo.Config(account.server, "/api/shapes", account.userId, false)
