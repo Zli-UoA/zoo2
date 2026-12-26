@@ -289,6 +289,19 @@ class TelecomIntegrationTest {
         }
     }
 
+    @Test fun headsetAnswerWithPermissionNeedsNoVisibleActivity() = runTest {
+        Fixture(backgroundScope).use {
+            it.shadow.grantPermissions(android.Manifest.permission.RECORD_AUDIO)
+            it.microphoneAllowed = false // No Activity can handle a permission prompt.
+            runCurrent()
+            it.ring().onAnswer()
+            runCurrent()
+            assertNotNull(it.shadow.nextStartedService)
+            assertNull(it.shadow.nextStartedActivity)
+            assertFalse(it.host.controller.error)
+        }
+    }
+
     @Test fun headsetAnswerWithoutMicrophoneOpensPermissionFlowAndKeepsNotification() = runTest {
         Fixture(backgroundScope).use {
             it.shadow.denyPermissions(android.Manifest.permission.RECORD_AUDIO)

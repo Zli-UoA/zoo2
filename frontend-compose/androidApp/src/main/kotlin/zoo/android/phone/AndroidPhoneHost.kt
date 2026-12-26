@@ -99,6 +99,11 @@ internal class AndroidPhoneHost(
     var prepareCamera: suspend () -> Unit = { error("Camera permission unavailable") }
     /** 通話中のエンジンの WebView。映像の面に埋め込む。 */
     var videoView by mutableStateOf<View?>(null); private set
+    // Telecom can answer while all Activities are stopped. Only a permission prompt needs a window.
+    private val ensureMicrophone: suspend () -> Unit = {
+        if (context.checkSelfPermission(Manifest.permission.RECORD_AUDIO) != PackageManager.PERMISSION_GRANTED) prepare()
+    }
+
     val controller: PhoneController = PhoneController(
         app.scope,
         request = { path, method, body -> app.api.request(path, method, body) },
@@ -115,8 +120,8 @@ internal class AndroidPhoneHost(
             }
         },
         telecom = this,
-        prepare = { check(available); prepare() },
-        requestMicrophone = prepare,
+        prepare = { check(available); ensureMicrophone() },
+        requestMicrophone = ensureMicrophone,
         waiting = ::waiting,
         uuid = { UUID.randomUUID().toString() },
         initialAudioProcessing = readCallAudioProcessing(preferences),
