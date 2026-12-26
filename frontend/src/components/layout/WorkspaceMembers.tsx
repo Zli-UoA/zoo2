@@ -91,14 +91,16 @@ export function WorkspaceMembers({ manageRoles = false }: { manageRoles?: boolea
   }
   return (
     <div className="space-y-4">
-      <p className="text-sm text-muted-foreground">{t("settings.membersDescription")}</p>
+      <p className="text-sm text-muted-foreground">
+        {manageRoles && isAdmin ? t("settings.membersDescription") : t("members.title")}
+      </p>
       <Input
         type="search"
         className="w-full"
         value={query}
         onChange={(event) => setQuery(event.target.value)}
-        placeholder={t("members.search")}
-        aria-label={t("members.search")}
+        placeholder={t("settings.findMember")}
+        aria-label={t("settings.findMember")}
       />
       {loading || usersQuery.isLoading ? <p role="status">{t("common.loading")}</p> : null}
       {(error && !target) || usersQuery.isLoadingError || usersQuery.isCrashed ? (
@@ -153,7 +155,7 @@ export function WorkspaceMembers({ manageRoles = false }: { manageRoles?: boolea
         <p className="text-sm text-muted-foreground">{t("members.usersEmpty")}</p>
       ) : null}
       <ConfirmActionDialog
-        open={target !== null}
+        open={manageRoles && isAdmin && target !== null}
         onOpenChange={(open) => {
           if (!open) {
             setTarget(null);

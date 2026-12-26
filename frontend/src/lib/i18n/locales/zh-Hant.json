@@ -298,6 +298,8 @@
     "invalidState": "目前狀態無法執行此操作。"
   },
   "settings": {
+    "audio": "音訊與裝置",
+    "appAdmin": "應用程式發文設定與核准",
     "personal": "個人設定",
     "services": "服務與裝置",
     "account": "帳號與個人資料",
@@ -322,6 +324,7 @@
     "member": "成員",
     "makeAdmin": "設為管理員",
     "removeAdmin": "移除管理員",
+    "findMember": "搜尋成員",
     "membersDescription": "檢視 Zoo 成員。管理員可變更權限。",
     "roleConfirm": "將 {{name}} 的權限變更為「{{role}}」。",
     "lastAdmin": "無法移除最後一位管理員或開發用固定管理員。",
@@ -2228,7 +2231,7 @@
     },
     "settings": {
       "title": "調整個人設定",
-      "description": "已進入顯示與操作設定。透過標示的分頁調整顯示和操作。之後可透過指南針按鈕重新開啟導覽。"
+      "description": "已進入顯示與操作。透過標示的分頁調整顯示和操作。之後可透過指南針按鈕重新開啟導覽。"
     },
     "slack": {
       "title": "連結 Slack",
@@ -2240,7 +2243,7 @@
   },
   "sip": {
     "title": "電話（SIP）",
-    "description": "管理個人和社團共用的線路及電話機。連接所選的一條線路進行撥號和接聽。接聽來電需要瀏覽器保持開啟並連線。",
+    "description": "註冊個人線路，連接個人或獲准使用的共用線路來撥打和接聽電話。接聽電話時須保持此瀏覽器連線。",
     "refresh": "重新整理",
     "addLine": "新增線路",
     "loading": "載入中…",

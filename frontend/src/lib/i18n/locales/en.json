@@ -298,6 +298,8 @@
     "invalidState": "This action cannot be performed in the current state."
   },
   "settings": {
+    "audio": "Audio and devices",
+    "appAdmin": "App posting and approval",
     "personal": "Personal settings",
     "services": "Services and device",
     "account": "Account and profile",
@@ -322,6 +324,7 @@
     "member": "Member",
     "makeAdmin": "Make administrator",
     "removeAdmin": "Remove administrator",
+    "findMember": "Search members",
     "membersDescription": "View Zoo members. Administrators can change roles.",
     "roleConfirm": "Change {{name}} to {{role}}.",
     "lastAdmin": "The last administrator or fixed development administrator cannot be removed.",
@@ -2228,7 +2231,7 @@
     },
     "settings": {
       "title": "Make Zoo your own",
-      "description": "This is Display and controls settings. Use the highlighted tabs to adjust display and behavior. You can restart the tour with the compass button."
+      "description": "You’re in Display and controls. Use the highlighted tabs to adjust display and behavior. You can restart the tour with the compass button."
     },
     "slack": {
       "title": "Connect Slack",
@@ -2240,7 +2243,7 @@
   },
   "sip": {
     "title": "Phone (SIP)",
-    "description": "Manage personal and circle-shared lines and phones. Connect one selected line to make and receive calls. Incoming calls require this browser to remain open and connected.",
+    "description": "Register a personal line and connect to it or an assigned shared line. Keep this browser connected to receive calls.",
     "refresh": "Refresh",
     "addLine": "Add line",
     "loading": "Loading…",

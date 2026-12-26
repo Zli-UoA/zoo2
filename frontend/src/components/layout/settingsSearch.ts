@@ -1,17 +1,12 @@
-export const SETTINGS_TABS = [
-  "account",
-  "display",
-  "notifications",
-  "call",
-  "encryption",
-  "workspace",
-  "device",
-  "labs",
-  "admin",
+export const SETTINGS_GROUPS = [
+  { id: "personal", tabs: ["account", "display", "notifications", "call", "encryption"] },
+  { id: "services", tabs: ["workspace", "device", "labs"] },
+  { id: "admin", tabs: ["admin"] },
 ] as const;
-export type SettingsTab = (typeof SETTINGS_TABS)[number];
+export type SettingsTab = (typeof SETTINGS_GROUPS)[number]["tabs"][number];
+export const SETTINGS_TABS = SETTINGS_GROUPS.flatMap<SettingsTab>((group) => group.tabs);
 
-const sections = {
+export const SETTINGS_SECTIONS = {
   account: ["activitypub"],
   display: [],
   notifications: [],
@@ -31,7 +26,7 @@ const sections = {
     "integrations",
   ],
 } as const satisfies Record<SettingsTab, readonly string[]>;
-export type SettingsAnchor = (typeof sections)[SettingsTab][number];
+export type SettingsAnchor = (typeof SETTINGS_SECTIONS)[SettingsTab][number];
 
 export interface SettingsSearch {
   tab?: SettingsTab;
@@ -50,7 +45,9 @@ export interface SettingsSearch {
 export function normalizeSettingsSearch(search: Record<string, unknown>): SettingsSearch {
   // 管理と利用が混在していた旧タブは、必ず利用者側の詳細へ移す。
   let tab = SETTINGS_TABS.find((id) => id === search.tab) ?? "display";
-  let section = (sections[tab] as readonly SettingsAnchor[]).find((id) => id === search.section);
+  let section = (SETTINGS_SECTIONS[tab] as readonly SettingsAnchor[]).find(
+    (id) => id === search.section,
+  );
   switch (search.tab) {
     case "devices":
       tab = "encryption";

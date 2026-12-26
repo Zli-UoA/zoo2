@@ -298,6 +298,8 @@
     "invalidState": "而家嘅狀態做唔到呢個操作。"
   },
   "settings": {
+    "audio": "音訊同裝置",
+    "appAdmin": "應用程式發文設定同審批",
     "personal": "個人設定",
     "services": "服務同裝置",
     "account": "帳戶同個人資料",
@@ -322,6 +324,7 @@
     "member": "成員",
     "makeAdmin": "設為管理員",
     "removeAdmin": "移除管理員",
+    "findMember": "搜尋成員",
     "membersDescription": "查看 Zoo 成員。管理員可以改權限。",
     "roleConfirm": "將 {{name}} 嘅權限改成「{{role}}」。",
     "lastAdmin": "唔可以移除最後一位管理員或者開發用固定管理員。",
@@ -2228,7 +2231,7 @@
     },
     "settings": {
       "title": "調整個人設定",
-      "description": "而家係顯示同操作設定。用框住嘅分頁調整顯示同操作。之後可以撳指南針掣重睇導覽。"
+      "description": "而家係顯示同操作。用框住嘅分頁調整顯示同操作。之後可以撳指南針掣重睇導覽。"
     },
     "slack": {
       "title": "連結 Slack",
@@ -2240,7 +2243,7 @@
   },
   "sip": {
     "title": "電話（SIP）",
-    "description": "管理個人同社團共用嘅線路及電話機。連接揀咗嘅一條線路打出或接聽電話。接聽來電需要瀏覽器保持開啟同連線。",
+    "description": "登記個人線路，再連接個人或者獲准用嘅共用線路打電話。要接電話就要保持呢個瀏覽器連線。",
     "refresh": "重新整理",
     "addLine": "新增線路",
     "loading": "載入中…",

@@ -99,6 +99,11 @@ export function SipPanelView(props: SipPanelViewProps) {
       <p className="text-sm text-muted-foreground">
         {t(sharedOnly ? "settings.sharedSip" : "sip.description")}
       </p>
+      {directory.enabled && !sharedOnly ? (
+        <p className="text-xs text-muted-foreground">
+          {t("sip.addLine")} · {t("settings.scopeAccount")}
+        </p>
+      ) : null}
       <div className="flex flex-wrap gap-2">
         <Button type="button" variant="outline" onClick={props.onRefresh} disabled={loading}>
           {t("sip.refresh")}
@@ -136,14 +141,7 @@ export function SipPanelView(props: SipPanelViewProps) {
                       .filter((line) => line.can_connect)
                       .map((line) => (
                         <option key={line.id} value={line.id}>
-                          {line.name} · {t(line.shared ? "sip.shared" : "sip.personal")} ·{" "}
-                          {t(
-                            line.shared
-                              ? sharedOnly
-                                ? "settings.scopeWorkspace"
-                                : "settings.scopeDevice"
-                              : "settings.scopeAccount",
-                          )}
+                          {line.name} · {t(line.shared ? "sip.shared" : "sip.personal")}
                           {line.phone_number ? ` · ${line.phone_number}` : ""}
                         </option>
                       ))}

@@ -298,6 +298,8 @@
     "invalidState": "当前状态无法执行此操作。"
   },
   "settings": {
+    "audio": "音频与设备",
+    "appAdmin": "应用发帖设置与审批",
     "personal": "个人设置",
     "services": "服务与设备",
     "account": "账号与个人资料",
@@ -322,6 +324,7 @@
     "member": "成员",
     "makeAdmin": "设为管理员",
     "removeAdmin": "移除管理员",
+    "findMember": "搜索成员",
     "membersDescription": "查看 Zoo 成员。管理员可更改权限。",
     "roleConfirm": "将 {{name}} 的权限更改为“{{role}}”。",
     "lastAdmin": "无法移除最后一位管理员或开发用固定管理员。",
@@ -2228,7 +2231,7 @@
     },
     "settings": {
       "title": "设置适合自己的 Zoo",
-      "description": "已进入显示与操作设置。通过高亮选项卡调整显示和操作。之后可通过指南针按钮重新打开导览。"
+      "description": "已进入显示与操作。通过高亮选项卡调整显示和操作。之后可通过指南针按钮重新打开导览。"
     },
     "slack": {
       "title": "连接 Slack",
@@ -2240,7 +2243,7 @@
   },
   "sip": {
     "title": "电话（SIP）",
-    "description": "管理个人和社团共享的线路及电话机。连接所选的一条线路进行呼入和呼出。接听来电需要浏览器保持打开并连接。",
+    "description": "注册个人线路，连接个人或获准使用的共享线路来拨打和接听电话。接听电话时需保持此浏览器连接。",
     "refresh": "刷新",
     "addLine": "添加线路",
     "loading": "正在加载…",
