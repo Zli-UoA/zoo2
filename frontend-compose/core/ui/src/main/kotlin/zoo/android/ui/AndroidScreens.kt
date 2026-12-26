@@ -805,7 +805,7 @@ private fun RenderAndroidScreen(
                 if (screen.viewportError && screen.online) {
                     TimelineLoadError(colors) { dispatch(AndroidUiAction.RetryProfileViewport) }
                 }
-                Timeline(screen.posts, colors, Modifier.weight(1f), dispatch, posts = true,
+                Timeline(screen.posts, colors, Modifier.weight(1f), dispatch, posts = true, showReplyContext = true,
                     loadOlder = if (screen.loadOlder) { { dispatch(AndroidUiAction.LoadOlderPosts) } } else null,
                     onViewport = { ids, atTop -> dispatch(AndroidUiAction.ProfileViewport(ids, atTop)) },
                     footer = if (screen.loadingOlder || screen.olderError && screen.online) {
