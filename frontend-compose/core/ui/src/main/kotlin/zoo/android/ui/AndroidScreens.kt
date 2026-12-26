@@ -23,10 +23,12 @@ import androidx.compose.ui.geometry.Rect
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
+import androidx.compose.animation.EnterExitState
 import androidx.compose.animation.EnterTransition
 import androidx.compose.animation.ExitTransition
 import androidx.compose.animation.core.tween
 import androidx.compose.animation.slideInHorizontally
+import androidx.compose.animation.slideOutHorizontally
 import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
@@ -737,6 +739,9 @@ fun AndroidScreens(
             (transition.isRunning || transition.currentState != transition.targetState)
         // 指を離した位置と向きは、履歴の更新後もこの遷移が終わるまで保つ。
         val released = remember(from.routeKey(), to.routeKey()) { backGesture?.releaseFor(to) ?: 0f }
+        val settingsRelease = released.takeIf {
+            from is AndroidScreen.SettingsDetail && from.parent == TopPage.Settings && from.isDetailOf(to)
+        } ?: 0f
         if (pageScreen.routeKey() == currentRoute) SideEffect {
             backGesture?.previewing(if (detailColors != null && destination?.chatDepth() == -1) destination else preview)
         }
@@ -771,6 +776,16 @@ fun AndroidScreens(
                                 }
                             } using null
                         }
+                        settingsRelease != 0f -> {
+                            val remaining = kotlin.math.sign(settingsRelease) - settingsRelease * BackMotion.travelFraction
+                            val slide = slideOutHorizontally(tween(BackMotion.closeMillis, easing = LinearOutSlowInEasing)) {
+                                (it * remaining).roundToInt()
+                            }
+                            (EnterTransition.None togetherWith slide).apply {
+                                // 詳細 → カテゴリ → 設定トップの順に下に重ねる。
+                                targetContentZIndex = if (target is AndroidScreen.Settings) -2f else -1f
+                            } using null
+                        }
                         released != 0f -> EnterTransition.None togetherWith ExitTransition.None
                         // 遷移の途中で戻ると、元の画面が下に残っている。手前の画面だけを消す。
                         settledRoute == target.routeKey() && source.routeKey() != settledRoute ->
@@ -787,7 +802,13 @@ fun AndroidScreens(
                 val release = remember(layer > to.chatDepth()) {
                     released.takeIf { layer == from.chatDepth() } ?: 0f
                 }
-                val motion = if (!chat) Modifier else {
+                val settingsOffset = remember(this.transition.targetState == EnterExitState.PostExit) {
+                    settingsRelease.takeIf { page.routeKey() == from.routeKey() } ?: 0f
+                }
+                val motion = if (settingsOffset != 0f) {
+                    // slideOutHorizontally は、指を離した位置から残りの距離だけ動かす。
+                    Modifier.graphicsLayer { translationX = size.width * BackMotion.travelFraction * settingsOffset }
+                } else if (!chat) Modifier else {
                     val position = when (layer) {
                         1 -> conversation
                         2 -> thread

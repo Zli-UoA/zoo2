@@ -712,10 +712,11 @@ class PredictiveBackTest {
             ui.runOnIdle { dispatcher.dispatchOnBackCancelled() }
             assertEquals(initial, choiceLeft())
             swipe(0.6f)
-            ui.runOnIdle { dispatcher.onBackPressed() }
+            assertContinuesAfterRelease(session.t("theme.dark"), movingRight = true)
             navigationSetting.assertIsDisplayed()
             assertEquals("/settings", navigation.current.path)
-            ui.runOnIdle { dispatcher.onBackPressed() }
+            swipe(0.45f)
+            assertContinuesAfterRelease(session.t("androidTabs.title"), movingRight = true)
             ui.onNodeWithText(session.t("settings.personal")).assertIsDisplayed()
             ui.runOnIdle { dispatcher.onBackPressed() }
             ui.runOnIdle {
